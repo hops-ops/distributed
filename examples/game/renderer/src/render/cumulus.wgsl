@@ -1,8 +1,10 @@
-// Convective density and the curved atmospheric shell follow the shared
-// AllWeatherJS port in distributed_game_world::weather::clouds (MIT).
+// Traces all clouds into a panorama of the sky: how much of the sun and how
+// much of the sky reaches them, how thin they are and how much they hide.
+// The curved shell follows distributed_game_world::weather::clouds (MIT).
+// The layer is a model at a third of its real size: a base at 307 stands for
+// clouds at 900 m.
 struct SkyFrame {
     conditions:vec4<f32>, // cover, rain, snow, storm
-    cover_phase:vec4<f32>, // periodic coverage UV
     sun:vec4<f32>,
     output:vec4<f32>,
     front:vec4<f32>, // relative XZ, half width, strength
@@ -13,15 +15,13 @@ struct SkyFrame {
     art_pos:vec4<f32>, // periodic observer across/along, seed, clock
     strata:vec4<f32>, // development, alignment, shelf, cirrus
     aloft:vec4<f32>, // ripples, stratus, live storm along/across grain phase
-    grain_phase:array<vec4<f32>,6>, // independent wrapped world-space texture cycles
+    drift:array<vec4<f32>,6>, // where the observer stands in the noise of each period (sky_model.rs), cycles in a metre
     volume:vec4<f32>, // optical density, depth (m), reciprocal depth, spare
 }
 @group(0) @binding(0) var<uniform> sky:SkyFrame;
 @group(0) @binding(1) var<storage,read_write> panorama:array<u32>;
 @group(1) @binding(0) var grain_map:texture_2d<f32>;
 @group(1) @binding(1) var grain_sampler:sampler;
-@group(1) @binding(2) var clime_map:texture_2d<f32>;
-@group(1) @binding(3) var clime_sampler:sampler;
 
 fn layer(p:vec2<f32>,i:f32)->vec2<f32>{
     let k=i-floor(i/48.)*48.;
@@ -164,68 +164,56 @@ fn authored_density(p:vec3<f32>,h:f32,fine:bool)->f32{
     return smoothstep(.055,.61,mass)*(1.-smoothstep(.92,1.,h));
 }
 
-fn density(p:vec3<f32>,h:f32,fine:bool)->f32{
+fn drifting(p:vec3<f32>,i:u32)->vec2<f32> {return grain(p*sky.drift[i].w+sky.drift[i].xyz)-vec2(.466,.5);}
+// Moist air rises in cells, wherever a region has enough of it, and turns to
+// cloud at one height. The more there is, the higher the heap grows.
+fn heap(p:vec3<f32>,h:f32)->f32 {
+    let cloud=sky.conditions.x;
+    let front=smoothstep(.55,.95,cloud);
+    let region=drifting(vec3(p.x,0.,p.z),0u);
+    let cell=drifting(p*vec3(1.,.45,1.),1u);
+    let billow=drifting(p,2u);
+    let supply=cloud-.44+1.15*region.y+.35*region.x+.85*cell.x+.30*cell.y;
+    return supply+(.42+.5*h)*billow.x-mix(1.15,.55,front)*h;
+}
+fn density(p:vec3<f32>,h:f32,fine:bool)->f32 {
     if sky.art.x>.5 {return authored_density(p,h,fine);}
     if h<=0. || h>=1. {return 0.;}
-    let cloud=sky.conditions.x;
-    let front=smoothstep(.42,.95,cloud);
-    let adv=p+vec3(-152.,-271.,44.);
-    let column=adv-vec3(0.,438.8,0.)*h+vec3(-51.,6.,32.)*h*h;
-    let uv=(column.xz+vec2(.48,-.41)*column.y)/52428.8+vec2(.247,.685)+sky.cover_phase.xy;
-    let clime=textureSampleLevel(clime_map,clime_sampler,uv,0.).rg;
-    let weather=clime.r;
-    let water=smoothstep(.348,.611,clime.g);
-    let lift=grain(column/4480.+vec3(.23,.36,.83)+sky.grain_phase[0].xyz);
-    let cell=grain(column.zxy*vec3(.000147,.000096,.000168)+vec3(.14,.81,.24)+sky.grain_phase[1].xyz);
-    let convection=smoothstep(.29,.72,cell.y+.31*(cell.x-.43));
-    let rising=(lift.y-.5)*.792+(weather-.5)*.779+.132*(lift.x-.46)+.358*(cell.y-.493)+.125*(cell.x-.473);
-    let heat=1.-.55*sky.conditions.z;
-    let head=heat*(.156+1.424*max(rising,.0)+.145*convection);
-    let lift_h=h*h*(.6+.76*convection);
-    var q=adv+vec3(-153.,12.,72.)*lift_h;
-    q+=91.*vec3(lift.y-.45,.4*(lift.x-.53),.52-lift.y);
-    q.y+=32.*(cell.y-.48);
-    let billow=grain(q/1320.+vec3(.74,.132,.57)+sky.grain_phase[2].xyz);
-    let belly=(1.-.72*front)*(.13*(billow.x-.47)+.042*(billow.y-.48));
-    var base=h-.109+belly+.135*(lift.x-.45)+(.115+.14*front)*(billow.y-.5)
-        +.077*(billow.x-.468)+.092*(weather-.48)+.089*(convection-.45);
-    let shelf=1.-smoothstep(-.058,.113,base);
-    let tower=(.31-.094*heat-.187*convection)*h*h+(.357-.114*convection)*h*h*h;
-    var mass=rising+(billow.x-.46)*(.261+.451*h)+.192*(billow.y-.5)
-        -.151-tower+head*h*.37-(.30-.12*front)*shelf;
-    let shoulder=smoothstep(.023,.24,h)*(1.-smoothstep(.247,.599,h));
-    mass+=shoulder*(.024+.077*(billow.x-.49))*(1.-front);
-    mass+=.433*(cloud-.32)+(.022+.071*front)*(water-.5);
-    mass+=clamp(2.44*h-.51,.0,1.)*(.178*(convection-.46)+.107*(lift.y-.41)+.082*(billow.y-.5));
-    mass-=(1.-smoothstep(.318,.587,cloud))*(.058+.061*smoothstep(.04,.79,sky.sun.w));
-    let stratus=.097-.57*abs(h-.27)+.28*(billow.x-.465)+.31*(weather-.5)+.25*(lift.y-.5)+front*(water-.5)*.136;
-    mass=max(mass,stratus-.296*(1.-front))-.98*(1.-smoothstep(0.,.31,cloud));
-    if sky.conditions.w>.01 {
-        // Upturned leading roll and anvil beneath the storm shelf.
-        let curl=.25*(billow.y-.47)+.15*(lift.y-.43)+.11*(weather-.47);
-        let roll=.196-3.25*(h-.26)*(h-.26)+curl;
-        let cap=.13-.84*abs(h-.794)+.58*curl;
-        mass=mix(mass,max(mass,max(roll,cap)),sky.conditions.w);
-        base+=sky.conditions.w*(-.072+.66*(billow.x-.495)+.4*(billow.y-.46)+.34*(lift.x-.48));
-    }
-    if mass<-.17{return 0.;}
+    var mass=heap(p,h);
+    if mass<-.16 {return 0.;}
+    var low=h-.05;
     if fine {
-        let fold=q+(billow.y-.45)*92.*vec3(1.,-.7,.45);
-        let grit=grain(fold.yzx/345.+vec3(.26,.205,.05)+sky.grain_phase[3].xyz);
-        let fray=grain((fold.zxy+28.*(grit.y-.48))/94.+vec3(.03,.61,.205)+sky.grain_phase[4].xyz);
-        let erosion=(grit.x-.49)*.202+.095*(grit.y-.5);
-        let shred=fray.x-.503+.64*(fray.y-.5);
-        let curls=(erosion*(.64+.79*h)+.09*shred)*(1.+.87*sky.conditions.w*(1.-smoothstep(.15,.43,h)));
-        mass+=1.01*curls;
-        base+=.49*curls;
-        if mass<.115||base<.078 {
-            let fringe=grain((fold+9.*shred)/34.+sky.grain_phase[5].xyz);
-            let edge=(fringe.x-.48)*.061+(fringe.y-.53)*.028;
-            mass+=edge*.53;
-            base+=.485*edge;
-        }
+        // Rain clouds sag.
+        let sag=drifting(p,2u);
+        low+=smoothstep(.6,.95,sky.conditions.x)*(.95*sag.y+.4*sag.x);
+        let curl=drifting(p,3u);
+        let fray=drifting(p+40.*vec3(curl,curl.x),4u);
+        mass+=.36*curl.x+.20*fray.x;
+        low+=(.06+.10*sky.conditions.w)*curl.y+.03*fray.x;
     }
-    return smoothstep(-.02,.177,mass)*smoothstep(-.033,.088,base)*(1.-smoothstep(.9,1.,h));
+    return smoothstep(0.,.11,mass)*smoothstep(-.02,.035,low);
+}
+// Ice far above, drawn out into fibres. `lean` is where the wind blows there.
+fn fibres(at:vec2<f32>,lean:f32,slice:f32)->f32 {
+    let region=grain(vec3(at.yx,slice))-.5;
+    let bend=grain(vec3(at,slice+.46))-.5;
+    let curl=grain(vec3(3.*at,slice+.21))-.5;
+    // Whole numbers of cycles, as the place in them is wrapped: `lean` is a
+    // multiple of a fifth, and these are multiples of five.
+    let across=at.y+lean*at.x+.045*bend.y+.009*curl.y;
+    let streak=grain(vec3(at.x,5.*across,slice+.12))-.5;
+    let fibre=grain(vec3(2.*at.x,15.*across,slice+.33))-.5;
+    let hair=grain(vec3(4.*at.x,35.*across,slice+.71))-.5;
+    let much=smoothstep(.04,.55,region.y+.5*region.x+.4*curl.x);
+    let thread=smoothstep(-.25,.70,.70*streak.x+.60*fibre.x+.40*hair.x+.45*bend.x);
+    return much*mix(.16*much,1.,thread);
+}
+// Two heights of it, each with a wind of its own.
+fn cirrus(ray:vec3<f32>)->f32 {
+    let p=ray*range(ray.y,2600.-sky.observer.x);
+    let at=p.xz*sky.drift[5].w+sky.drift[5].xz;
+    let clear=(1.-fibres(at,.4,.31))*(1.-.7*fibres(at+.37,-.2,.83));
+    return (1.-clear)*smoothstep(.02,.2,ray.y)*.75;
 }
 
 // Low, world-anchored shelf, turbulent updrafts and shower curtains.
@@ -309,7 +297,6 @@ fn altitude(t:f32,c:f32)->f32{
 }
 fn trace(ray:vec3<f32>,offset:f32)->vec4<f32>{
     let cloud=sky.conditions.x;
-    if cloud<.09 && sky.front.w<.001 {return vec4(0.);}
     let observer_height=sky.observer.x;
     let start=range(ray.y,max(1.,307.-observer_height));
     // Grazing rays travel much farther through the layer. Stratify in
@@ -341,47 +328,64 @@ fn trace(ray:vec3<f32>,offset:f32)->vec4<f32>{
             let light=exp(-2.4*local-1.9*far);
             let weight=trans*attenuation;
             let relative_h=smoothstep(30.,295.,h+observer_height);
-            brightness+=weight*(.065+.82*light+.13*(1.-rho)+.16*relative_h);
+            brightness+=weight*light;
             height+=weight*relative_h;
             rim+=weight*(1.-rho)*light;
             trans*=1.-attenuation;
             if trans<.018 {break;}
         }
     }
-    for(var k=0;k<steps;k++){
-        if trans<.018 {break;}
-        let t=start+(f32(k)+offset)*delta;
-        let h=altitude(t,ray.y);
-        let p=ray*t;
-        let rho=density(p,h,true);
-        if rho<=.002{continue;}
-        let absorb=1.-exp(-rho*delta*sigma);
-        // Low-frequency extinction toward the sun plus local silver lining.
-        let local=density(p+sun*39.,h+sun.y*39.*sky.volume.z,false);
-        let far=density(p+sun*123.,h+sun.y*123.*sky.volume.z,false);
-        let light=exp(-(1.68*local+1.31*far)*sky.volume.x);
-        let weight=trans*absorb;
-        brightness+=weight*(.075+.79*light+.23*(1.-rho)+.28*h);
-        height+=weight*h;
-        rim+=weight*(1.-rho)*light;
-        trans*=1.-absorb;
-        if trans<.018{break;}
+    let fine=delta/3.;
+    let flat=sky.art.x<.5;
+    for(var k=0;k<steps && trans>.018;k++) {
+        // Most of the sky is empty. Look closer only where it may not be.
+        let near=start+(f32(k)+.5)*delta;
+        if flat && heap(ray*near,altitude(near,ray.y))<-.30 {continue;}
+        for(var j=0;j<3 && trans>.018;j++) {
+            let t=start+f32(k)*delta+(f32(j)+offset)*fine;
+            let h=altitude(t,ray.y);
+            let p=ray*t;
+            let rho=density(p,h,true);
+            if rho<=.002 {continue;}
+            let absorb=1.-exp(-rho*fine*sigma);
+            var deep=0.;
+            var reach=14.;
+            for(var i=0;i<4;i++) {
+                deep+=density(p+sun*reach,h+sun.y*reach*sky.volume.z,false)*reach;
+                reach*=2.1;
+            }
+            // Light that has scattered many times goes deeper than the first.
+            let tau=deep*sigma*sky.volume.x;
+            let light=.62*exp(-tau)+.27*exp(-.32*tau)+.11*exp(-.08*tau);
+            let weight=trans*absorb;
+            brightness+=weight*light;
+            height+=weight*smoothstep(-.04,.36,h);
+            rim+=weight*(1.-rho)*exp(-tau);
+            trans*=1.-absorb;
+        }
+    }
+    if flat {
+        let ice=trans*cirrus(ray)*(1.-smoothstep(.5,.9,cloud));
+        brightness+=ice*.75; height+=ice; rim+=ice*.35;
+        trans-=ice;
     }
     let opacity=1.-trans;
-    return vec4(vec3(brightness,height,rim)/max(.00001,opacity),opacity);
+    // The rays stop just short of black, and the sun would still shine through.
+    return vec4(vec3(brightness,height,rim)/max(.00001,opacity),min(1.,opacity/.98));
 }
 @compute @workgroup_size(8,8,1)
 fn main(@builtin(global_invocation_id) id:vec3<u32>){
     let x=id.x+u32(sky.output.x);
     let uv=(vec2<f32>(f32(x),f32(id.y))+.5)/sky.output.zw;
     let angle=(uv.x-.5)*6.283185307;
-    let y=uv.y*uv.y;
-    let l=sqrt(max(.0,1.-y*y));
+    let up=1.570796327*uv.y*uv.y;
+    let y=sin(up);
+    let l=cos(up);
     let ray=vec3(sin(angle)*l,y,-cos(angle)*l);
     let offset=fract(52.9829189*fract(dot(vec2<f32>(f32(x),f32(id.y)),vec2(.06711056,.00583715))));
     var bits=x*1664525u+id.y*1013904223u+0x9e3779b9u;
     bits=(bits^(bits>>16u))*0x7feb352du;
     bits=(bits^(bits>>15u))*0x846ca68bu;
     let jitter=f32((bits^(bits>>16u))>>8u)/16777216.;
-    panorama[u32(sky.output.y)+id.y*u32(sky.output.z)+x]=pack4x8unorm(trace(ray,select(.04+.92*offset,.14+.72*jitter,sky.art.x>.5)));
+    panorama[u32(sky.output.y)+id.y*u32(sky.output.z)+x]=pack4x8unorm(trace(ray,select(.35+.3*offset,.14+.72*jitter,sky.art.x>.5)));
 }

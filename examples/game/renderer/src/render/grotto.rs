@@ -67,7 +67,10 @@ impl Grotto {
         };
         let (rock, gem, cap, pool, shaft) = futures_util::try_join!(
             make(include_str!("grotto/rock.wgsl"), Over::Opaque),
-            make(include_str!("grotto/gem.wgsl"), Over::Opaque),
+            make(
+                concat!(include_str!("shard.wgsl"), include_str!("grotto/gem.wgsl")),
+                Over::Opaque
+            ),
             make(include_str!("grotto/cap.wgsl"), Over::Opaque),
             make(include_str!("grotto/pool.wgsl"), Over::Water),
             make(include_str!("grotto/shaft.wgsl"), Over::Light),
@@ -130,7 +133,7 @@ impl Grotto {
     }
 }
 
-fn skin(skin: Skin) -> Result<Arc<BufferGeometry>, String> {
+pub(super) fn skin(skin: Skin) -> Result<Arc<BufferGeometry>, String> {
     let mut mesh = mesh_from(skin.positions, skin.uv, skin.indices)?;
     set_colors(&mut mesh, skin.colors)?;
     mesh.set_attribute(

@@ -50,6 +50,9 @@ impl Programs {
         let color = ShaderProgram::with_surface(
             gpu.renderer(),
             concat!(
+                include_str!("homeless.wgsl"),
+                include_str!("sunlight.wgsl"),
+                "\n",
                 include_str!("avatar/deform.wgsl"),
                 "\n",
                 include_str!("avatar/shade.wgsl"),

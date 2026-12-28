@@ -570,11 +570,13 @@ mod tests {
         assert_eq!(cover.texcoords.len(), vertices.len() * 2);
         assert_eq!(cover.wind.len(), vertices.len() * 2);
         assert_eq!(cover.colors.len(), vertices.len() * 3);
-        assert!(cover.texcoords.iter().all(|v| (0. ..=1.).contains(v)));
-        assert!(cover.maps.iter().all(|&m| matches!(
-            m,
-            PlantTexture::Stem | PlantTexture::Leaf | PlantTexture::Fruit
-        )));
+        // Only the chart of a leaf is moved, by its number and its shape.
+        for (uv, &map) in cover.texcoords.as_chunks::<2>().0.iter().zip(&cover.maps) {
+            let leaf = map == PlantTexture::Leaf;
+            assert!(leaf || matches!(map, PlantTexture::Stem | PlantTexture::Fruit));
+            assert_eq!(leaf, uv[1] >= 2.);
+            assert!(leaf || uv.iter().all(|v| (0. ..=1.).contains(v)));
+        }
         for &[x, y, z] in vertices {
             assert!(y.is_finite());
             assert!(

@@ -5,12 +5,16 @@
 //! With its share of the mortar it is as long as two are wide, and every wall,
 //! opening and level is a number of quarters and courses, so that a mason cuts
 //! hardly any.
-use super::{Form, Frame, Hall, Material, Plan};
+use super::{
+    material::{LATHED, VESSEL},
+    Form, Frame, Hall, Material, Plan, Seat,
+};
 
 mod joinery;
 mod roof;
 #[cfg(test)]
 mod tests;
+mod things;
 mod works;
 use works::{Face, Space, Span, Works, TIES};
 use Material::{Brick, Concrete, Glass, Glasswool, Iron, Limestone, Oak, Pine, Plasterboard, Tile};
@@ -110,7 +114,6 @@ const GOING: i16 = 205;
 
 /// Paint on wood.
 const WHITE: u8 = 1;
-const RED: u8 = 2;
 const BLUE: u8 = 3;
 const OILED: u8 = 4;
 /// Colour of cloth.
@@ -142,6 +145,9 @@ pub fn shop(key: u32, on: Frame) -> Plan {
     works.roof();
     works.gutters();
     works.fittings();
+    works.lamps();
+    works.trade();
+    works.room();
     let mut plan = works.plan;
     // From the plaster of one wall to that of the other.
     let inside = THICK + SHEETS[1];
@@ -224,11 +230,22 @@ impl Works {
             [0.98, 1.],
             [1., 1.],
         ];
+        self.round([x, y], half, up, Iron, &COLUMN);
+    }
+
+    /// Something round about an upright line.
+    fn round(
+        &mut self,
+        [x, y]: [i16; 2],
+        half: i16,
+        up: Span,
+        what: Material,
+        profile: &'static [[f32; 2]],
+    ) -> &mut Seat {
         let space = [[x - half, y - half, up[0]], [x + half, y + half, up[1]]];
-        self.put(space, Iron).form = Form::Round {
-            profile: &COLUMN,
-            flutes: 0,
-        };
+        let seat = self.put(space, what);
+        seat.form = Form::Round { profile, flutes: 0 };
+        seat
     }
 
     /// One course around a chimney. Below the roof its back is a wall.
@@ -283,6 +300,12 @@ impl Works {
         let free = [fire[0] + 2, fire[1] - 2];
         let hearth = breast.space(free, [0, BREAST[1][0] - THICK - 4], [BASE, FLOOR]);
         self.put(hearth, Limestone);
+        // A plate of cast iron keeps the fire off the wall.
+        let deep = BREAST[1][0] - THICK;
+        self.put(
+            breast.space(free, [deep - 24, deep - 4], [FLOOR, mantel - 4]),
+            Iron,
+        );
         // The floor stays clear of it, and settles on its own.
         let [mut lo, mut hi] = BREAST;
         (lo[1], hi[0], hi[1]) = (lo[1] - 4, hi[0] + 4, hi[1] + 4);
@@ -331,7 +354,9 @@ impl Works {
         for y in [15, 45].map(|v| lo[1] + (hi[1] - lo[1]) / 60 * v) {
             let at = [x - 130, y - 130, hi[2] + 60];
             let space = [at, [x + 130, y + 130, hi[2] + 560]];
-            self.put(space, Tile).form = Form::Round {
+            let pot = self.put(space, Tile);
+            pot.paint = VESSEL;
+            pot.form = Form::Round {
                 profile: &POT,
                 flutes: 0,
             };
@@ -427,7 +452,7 @@ impl Works {
                 let up = [from * COURSE, course * COURSE];
                 if up[0] < up[1] {
                     for gap in self.gaps(on, [THICK, on.long - THICK], [HALF, THICK], up) {
-                        let step = [3 * THICK, 3 * HALF * (from / TIES % 2)];
+                        let step = [5 * THICK, 5 * HALF * (from / TIES % 2)];
                         self.blocks(on, gap, [HALF, THICK], up, step, Concrete);
                     }
                 }
@@ -448,7 +473,16 @@ impl Works {
             // Gables carry no more than the roof, and are half as thick.
             if on.turn % 2 == 1 {
                 for course in TOP / COURSE.. {
-                    let from = roof::over((course + 1) * COURSE).max(HALF);
+                    let over = roof::over((course + 1) * COURSE).max(0);
+                    // At its feet it is parted from the bricks on the cornice, which
+                    // hangs over and sinks more.
+                    if over < HALF - QUARTER {
+                        let up = [course * COURSE, (course + 1) * COURSE];
+                        for foot in [[over, HALF - 2], [on.long - HALF + 2, on.long - over]] {
+                            self.put(on.space(foot, [0, HALF], up), Brick);
+                        }
+                    }
+                    let from = over.max(HALF);
                     if from + HALF > on.long / 2 {
                         break;
                     }
@@ -463,41 +497,39 @@ impl Works {
     /// middle. All along the wall it would carry it where it settles.
     fn plaster(&mut self) {
         for on in WALLS {
-            let end = if on.turn % 2 == 0 {
-                THICK
-            } else {
-                THICK + PLASTER
-            };
-            let reach = [end, on.long - end];
-            let mut row = |deep: Span, up: Span, long: i16, what: Material| {
+            let mut row = |deep: Span, up: Span, what: Material, paint: u8| {
                 let hidden = deep[1] == SHEETS[0];
+                // In a corner it ends at what lines the other wall.
+                let end = THICK + deep[1] * (on.turn % 2) as i16;
+                let reach = [end, on.long - end];
                 let deep = deep.map(|v| THICK + v);
                 // Timbers in the wall stay bare.
                 for [a, b] in self.gaps(on, reach, [THICK - 4, deep[1]], up) {
                     // It touches none of them, and so it carries nothing.
-                    for ends in cuts([a + 2, b - 2], long, 0).windows(2) {
+                    for ends in cuts([a + 2, b - 2], 1600, 0).windows(2) {
                         // What is hidden holds the middle only: a long one
                         // would bend with the wall.
                         let bare = if hidden { (ends[1] - ends[0]) / 4 } else { 0 };
                         let along = [ends[0] + bare, ends[1] - bare];
-                        self.lay(on.space(along, deep, up), what).paint = WHITE;
+                        self.lay(on.space(along, deep, up), what).paint = paint;
                     }
                 }
             };
             for [from, to] in [
                 [FLOOR + 150, GIRDER],
                 [GIRDER, JOISTS],
+                [JOISTS, UPPER - 30],
                 [UPPER + 150, SILL],
                 [SILL, HEAD],
                 [HEAD, HEAD + LINTEL],
                 [HEAD + LINTEL, TOP],
             ] {
                 let middle = (from + to) / 2;
-                row([0, SHEETS[0]], [middle - 40, middle + 40], 1200, Pine);
-                row(SHEETS, [from + 2, to - 2], 1200, Plasterboard);
+                row([0, SHEETS[0]], [middle - 40, middle + 40], Pine, WHITE);
+                row(SHEETS, [from + 2, to - 2], Plasterboard, LATHED);
             }
             for floor in [FLOOR, UPPER] {
-                row([0, PLASTER], [floor + 4, floor + 150], 1200, Pine);
+                row([0, PLASTER], [floor + 4, floor + 150], Pine, WHITE);
             }
         }
     }

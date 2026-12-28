@@ -131,6 +131,16 @@ pub fn fallback_room(
     // Babylon swaps the whole grid layer for the native dressing at once.
     // Keep the rock faces in the stone batch to avoid an extra draw call.
     architecture::line_trenches(&mut built, &ctx, &layout, &bed);
+    for shard in std::mem::take(&mut built.shards) {
+        let color = if shard.hue < 0.5 {
+            [0.31, 0.89, 0.86]
+        } else {
+            [0.52, 0.30, 0.92]
+        };
+        for face in shard.faces() {
+            built.face(&face, color);
+        }
+    }
     let hearths = built
         .hearths
         .iter()

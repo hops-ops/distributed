@@ -61,8 +61,9 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
     let blade = blades[turf.starts[u32(p.x)] + vertex_instance_index];
     let reach = length(u.camera.xyz-blade.root.xyz);
     let t = grass_row(uv.y,reach,vec3(turf.near_end,turf.middle_end,turf.far_end));
-    blade_t = t;
     let tip = blade.tip.xyz;
+    // Light gets down to the foot of a short one.
+    blade_t = mix(1.,t,.5+.5*smoothstep(.07,.16,length(tip)));
     let bow = length(tip.xz)*.34;
     let shape = vec3(tip.x*(.18+.82*t),tip.y+bow*(1.-t),tip.z*(.18+.82*t));
     let tangent = normalize(vec3(tip.x*(.18+1.64*t),tip.y+bow*(1.-2.*t),tip.z*(.18+1.64*t)));
@@ -94,12 +95,13 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let t = s.uv.y;
     let side = abs(s.uv.x);
     let V = normalize(u.camera.xyz-s.position);
-    let L = climate.sun.xyz;
+    // The moon takes over from the sun, as in atmosphere.rs.
+    let L = select(climate.sun.xyz,climate.moon.xyz,climate.moon.w>.55);
     var N = normalize(s.local_normal);
     if dot(N,V)<0. {N = -N;}
     // Sky light, self-occlusion and a thin translucent margin. Preserve
     // the soil's directional shadows from architecture, rocks and actors.
-    let occlusion = .13 + .87*smoothstep(.0,.84,t);
+    let occlusion = .20 + .80*smoothstep(.0,.75,t);
     let diffuse = .27+.73*max(0.,dot(N,L));
     let through = max(0.,dot(-N,L));
     let rim = pow(max(0.,dot(-V,L)),5.);
@@ -115,15 +117,25 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             }
         }
     }
-    let beam = (day*climate.solar.rgb + evening*climate.optics.w*vec3(.19,.26,.41))*shadow;
+    // Weak enough that a meadow at night is as dark as the stones around it.
+    let beam = (day*climate.solar.rgb + evening*climate.optics.w*vec3(.10,.11,.16))*shadow;
     let scatter = vec3(1.18,1.,.50)*through*(.54+rim*.68);
     let spine = 1.-smoothstep(.005,.15,side);
     let edge = smoothstep(.76,.99,side);
     let detail = s.color.a*(.20*edge+.16*spine-.09*side);
-    let tip = mix(vec3(.51,.68,.69),vec3(1.28,1.15,.81),t);
+    let tip = mix(vec3(.61,.68,.60),vec3(1.24,1.14,.84),t);
     let body = s.color.rgb * tip * (1.+detail);
     let indirect = sky*(.87+.25*max(N.y,0.)) + climate.optics.x*.6;
-    let light = indirect + beam * (diffuse + scatter);
+    // Blades throw the light on to one another, so the shaded side is not dark.
+    var fires = vec3(0.);
+    for(var i=0u;i<light_count();i++){
+        if light_type(i)!=1. || all(u.light_color[i].rgb<=vec3(0.)) {continue;}
+        let way = u.light_position[i].xyz-s.position;
+        let far = length(way);
+        let fades = saturate(1.-pow(far/u.light_params[i].x,4.));
+        fires += u.light_color[i].rgb*(over_rim(i,s.position)*fades*fades/max(far*far,.01)*(.3+.7*abs(dot(N,way/max(far,.01)))));
+    }
+    let light = .31830989*fires + 1.35*indirect + beam * (1.25*diffuse + 1.5*scatter + vec3(.40,.36,.22));
     let wax = (gleam*(.031+.057*climate.haze.w)+.036*rim*edge) * beam;
     // The game targets an unorm canvas. Convert the leaf radiance here
     // before the renderer mixes it with the display-space valley fog.

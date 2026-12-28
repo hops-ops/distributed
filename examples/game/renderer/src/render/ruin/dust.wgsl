@@ -1,19 +1,29 @@
-// What flies when stone breaks: lime dust that swells and drifts off, and chips
+// What flies when something breaks: dust that swells and drifts off, and bits
 // that jump out of it. All of it follows from the time since the blow.
 // custom[0]: when that was, how large, how high above the ground, a number.
-// custom[1]: out of what was hit, and whether chips, sparks or splinters fly.
+// custom[1]: out of what was hit.
+// custom[2]: colour of the dust, and how thick it is.
+// custom[3]: colour of the bits, and what they are.
 const LASTS:f32=2.8;
+const CHIPS:f32=0.;
+const SPARKS:f32=1.;
+const SPLINTERS:f32=2.;
+const SHARDS:f32=3.;
+const TUFTS:f32=4.;
+// A charge throws up soil, or water where it goes off below a surface.
+const EARTH:f32=5.;
+const SPRAY:f32=6.;
 fn puff_age()->f32{return climate.field.x-u.custom[0].x;}
-fn puff_flies(kind:f32)->bool{return abs(u.custom[1].w-kind)<.5;}
-fn impact_charge()->bool{return u.custom[1].w>2.5;}
+fn puff_flies(kind:f32)->bool{return abs(u.custom[3].w-kind)<.5;}
+fn impact_charge()->bool{return u.custom[3].w>4.5;}
 // Sparks and splinters fly along their length. Where one is, and that length as
 // the camera sees it.
-struct Shard {at:vec3<f32>,along:vec2<f32>,wide:f32}
-fn shard(k:vec3<f32>,turn:f32,age:f32)->Shard{
+struct Streak {at:vec3<f32>,along:vec2<f32>,wide:f32}
+fn streak(k:vec3<f32>,turn:f32,age:f32)->Streak{
     let n=u.custom[1].xyz;
     let a=normalize(cross(n,select(vec3(0.,1.,0.),vec3(1.,0.,0.),abs(n.y)>.9)));
     let way=normalize(n*(.25+.9*k.y)+(a*cos(turn)+cross(n,a)*sin(turn))*(.35+.75*k.z));
-    let hot=puff_flies(1.);
+    let hot=puff_flies(SPARKS);
     let speed=select(1.2+2.4*k.y,2.6+5.2*k.y*k.y,hot);
     let lasts=select(.75+.5*k.z,.12+.2*k.z,hot);
     let t=min(age,lasts);
@@ -23,7 +33,7 @@ fn shard(k:vec3<f32>,turn:f32,age:f32)->Shard{
     let v=(way*speed*exp(-slow*t)-vec3(0.,9.81*t,0.))*vec3(1.,1.,-1.);
     let seen=vec2(dot(v,camera_right()),dot(v,camera_up()));
     let left=smoothstep(lasts,.55*lasts,age);
-    var s:Shard;
+    var s:Streak;
     s.at=way*speed*flown-vec3(0.,4.905*t*t,0.);
     // Not into the ground.
     s.at.y=max(s.at.y,.01-u.custom[0].z);
@@ -54,27 +64,34 @@ fn deform(r:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
             at+=vec3(0.,loft,.0)+u.custom[1].xyz*spread*.64;
         }
     } else if impact_charge() {
-        let spray=puff_flies(4.);
         let t=min(age,1.8);
         let launch=out*(1.13+2.36*k.z)+u.custom[1].xyz*1.75;
         at=launch*t+vec3(0.,t*(2.25+4.9*k.y-4.905*t),0.);
-        let radius=select(.024+.09*k.x*k.x,.014+.038*k.x,spray);
+        let radius=select(.024+.09*k.x*k.x,.014+.038*k.x,puff_flies(SPRAY));
         wide=radius*smoothstep(-.28,.03,at.y)*(1.-smoothstep(1.38,1.8,age));
         spin+=t*(6.+9.*k.x);
-    } else if !puff_flies(0.) {
-        let s=shard(k,turn,age);
+    } else if puff_flies(SPARKS) || puff_flies(SPLINTERS) {
+        let s=streak(k,turn,age);
         let c=vec2(uv.x,2.*uv.y-1.);
         let across=normalize(vec2(-s.along.y,s.along.x)+vec2(0.,1e-6))*s.wide;
         let q=s.along*c.x+across*c.y;
         return s.at+(camera_right()*q.x+camera_up()*q.y)*vec3(1.,1.,-1.);
+    } else if puff_flies(TUFTS) {
+        // The air holds it: it is thrown a little, and sinks.
+        let far=(1.-exp(-3.*age))/3.;
+        at=(out*(.4+1.3*k.z)+u.custom[1].xyz*.8+vec3(0.,.9*k.y,0.))*far;
+        at+=vec3(.12*climate.field.y*age+.05*sin(2.*age+turn),-(.10+.22*k.z)*age,0.);
+        at.y=max(at.y,.02-u.custom[0].z);
+        wide=(.018+.055*k.y*k.z)*smoothstep(LASTS,LASTS-.8,age);
+        spin+=(k.y-.5)*2.*age;
     } else {
         // It comes down where the ground is, and lies there.
         let up=1.1+2.6*k.y;
         let drop=u.custom[0].z;
         let lands=(up+sqrt(up*up+19.62*max(drop,0.)))/9.81;
         let t=min(age,lands);
-        at=out*(.5+1.7*k.z)*t+vec3(0.,up*t-4.905*t*t,0.);
-        wide=(.010+.020*k.y*k.z)*smoothstep(LASTS,LASTS-.5,age);
+        at=out*((.5+1.7*k.z)*t+.4*size*k.y)+vec3(0.,up*t-4.905*t*t,0.);
+        wide=(.010+select(.020,.034,puff_flies(SHARDS))*k.y*k.z)*smoothstep(LASTS,LASTS-.5,age);
         spin+=14.*(k.y-.3)*t;
     }
     let c=vec2(uv.x,2.*uv.y-1.);
@@ -95,40 +112,56 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let sun=climate.solar.rgb*climate.solar.w*sunbeam(s.position);
     let sky=mix(vec3(.030,.038,.056),vec3(.62,.65,.70),day);
     // A card's own numbers, as `cards` rolled them.
-    if s.color.r<0. && puff_flies(1.) {
+    let light=.6*sky+.55*sun;
+    let bits=u.custom[3].rgb;
+    if s.color.r<0. && puff_flies(SPARKS) {
         // It glows, and cools off.
         let heat=exp(-7.*age)*(1.-abs(c.y))*(.6+.4*c.x);
         return vec4(mix(vec3(1.6,.42,.07),vec3(5.,3.6,1.9),heat)*heat*2.,0.);
     }
-    if s.color.r<0. && puff_flies(2.) {
-        return vec4(mix(vec3(.30,.19,.10),vec3(.66,.48,.29),s.color.g)*(.6*sky+.55*sun),1.);
+    if s.color.r<0. && puff_flies(SPLINTERS) {
+        return vec4(bits*(.6+.7*s.color.g)*light,1.);
+    }
+    if s.color.r<0. && puff_flies(TUFTS) {
+        let fray=puff_noise(c*3.+s.color.gb*17.);
+        let a=smoothstep(.15,.6,1.-length(c)*(.75+.7*fray));
+        return vec4(bits*light*a,a)*.9;
+    }
+    if s.color.r<0. && puff_flies(SHARDS) {
+        // Three corners. It flashes when it turns to the light.
+        if c.y<-.6 || abs(c.x)*1.7>.95-c.y*(.9+.5*s.color.g) {discard;}
+        let flash=pow(abs(sin(age*(9.+14.*s.color.g)+6.28*s.color.b)),24.);
+        let a=.30+.5*flash;
+        return vec4(bits*light*a+sun*flash*1.6+sky*flash*.5,a);
     }
     if s.color.r<0. {
-        // Chips are broken shapes, not squares.
+        // Chips are broken shapes, not squares. Some are of the mortar.
         let edge=abs(c.x)*.9+abs(c.y+.35*c.x)*.75;
         if edge>.8 {discard;}
-        if puff_flies(4.) {
+        if puff_flies(SPRAY) {
             let glint=smoothstep(.2,.9,c.y);
             return vec4((vec3(.45,.74,.78)+glint)*(sky+.64*sun)*.73,.76);
         }
-        if puff_flies(3.) {
+        if puff_flies(EARTH) {
             let clod=mix(vec3(.105,.049,.018),vec3(.38,.226,.11),s.color.g);
             let face=select(.66,1.27,c.y>.12-.38*c.x);
             return vec4(clod*(sky+.85*sun)*face*(.84+.34*c.y),1.);
         }
-        return vec4(vec3(.52,.42,.31)*(.6*sky+.55*sun),1.);
+        return vec4(mix(bits,u.custom[2].rgb,step(.6,s.color.g))*light,1.);
     }
+    let thick=u.custom[2].w;
+    if thick<=0. {discard;}
     let seed=s.color.gb*31.;
     let wisp=puff_noise(c*1.7+seed)*.65+puff_noise(c*4.1+seed.yx+.3*age)*.35;
     let body=max(1.-dot(c,c),0.);
     let near=smoothstep(.25,1.1,length(s.view_position));
-    let alpha=near*smoothstep(0.,.05,age)*pow(1.-age/LASTS,1.7)*.50*smoothstep(.08,.32,u.custom[0].y)*body*smoothstep(.22,.80,wisp*(.45+.8*body));
-    if puff_flies(4.) {
+    let alpha=min(near*smoothstep(0.,.05,age)*pow(1.-age/LASTS,1.7)*.50*thick*smoothstep(.08,.32,u.custom[0].y)*body*smoothstep(.22,.80,wisp*(.45+.8*body)),.95);
+    if puff_flies(SPRAY) {
         let spray=mix(vec3(.43,.67,.71),vec3(.91,.97,1.),wisp);
         let mist=alpha*(1.-smoothstep(.28,1.4,age));
         return vec4(spray*(sky+.51*sun)*mist,mist);
     }
-    if puff_flies(3.) {
+    if puff_flies(EARTH) {
         let heat=exp(-7.3*age);
         let flash=heat*near*body*body*wisp*clamp(u.custom[0].y-.68,0.,1.);
         let dust=mix(vec3(.137,.078,.037),vec3(.53,.358,.193),wisp);
@@ -136,6 +169,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let opacity=alpha*1.26;
         return vec4(dust*(sky+.44*sun)*opacity+light*flash,opacity);
     }
-    let color=vec3(.80,.755,.68)*(sky+.40*sun);
+    let color=u.custom[2].rgb*(sky+.40*sun);
     return vec4(color*alpha,alpha);
 }

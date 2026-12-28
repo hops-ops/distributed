@@ -27,9 +27,9 @@ jobs:
   game-demos:
     name: Game demos smoke (examples/game)
     runs-on: ubuntu-latest
-    # A cold build of the game, cells and renderer took 33 minutes before
-    # finishing the signed-in browser scenario and the three Redis checks.
-    timeout-minutes: 50
+    # On a slow runner, the cold builds and other tests take 36 minutes. Then
+    # come up to 15 for the signed-in browser scenario and the Redis checks.
+    timeout-minutes: 65
     # The shared ticket rate limiter's Lua script and the leaderboard store
     # (conformance suite, projector, GraphQL boards) run against a real Redis.
     services:

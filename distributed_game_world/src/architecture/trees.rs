@@ -1,0 +1,667 @@
+//! Trees and ferns. The wood is modelled down to the boughs. Each bough ends in a
+//! tuft of sprays, and a renderer cuts the twigs and leaves out of a spray in its
+//! shader, so a leafy branch costs a dozen triangles.
+use super::{
+    add, blend, cross, objects::curved_limb, scaled, tint, unit, Color, Mesh, Placement, Point,
+    Random, Region, Surface,
+};
+use std::f32::consts::{PI, TAU};
+
+/// What grows. A renderer knows by it how to cut a spray.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Plant {
+    /// The beeches and oaks of an old wood.
+    Ancient,
+    Elm,
+    Oak,
+    Birch,
+    Acacia,
+    /// The low tree of an orchard.
+    Fig,
+    Pine,
+    Spruce,
+    Fern,
+}
+
+impl Plant {
+    /// A tree as it grows in a region.
+    pub fn of(region: Region, rng: &mut Random) -> Self {
+        if region == Region::Highlands || (region == Region::Forest && rng.sample() < 0.3) {
+            return if rng.sample() < 0.68 {
+                Self::Spruce
+            } else {
+                Self::Pine
+            };
+        }
+        let roll = rng.sample();
+        match region {
+            Region::Steppe => Self::Acacia,
+            Region::Forest if roll < 0.72 => Self::Oak,
+            Region::Forest => Self::Birch,
+            _ if roll > 0.78 => Self::Birch,
+            _ => Self::Elm,
+        }
+    }
+
+    /// Whether the leaves stay through the winter.
+    pub fn evergreen(self) -> bool {
+        matches!(self, Self::Pine | Self::Spruce)
+    }
+}
+
+/// Rows along a spray and across it.
+const ROWS: usize = 4;
+pub const COLUMNS: usize = 3;
+/// So many vertices has a spray. They follow one another in the mesh.
+pub const SHEET: usize = ROWS * COLUMNS;
+/// Length and half the width of a spray, in the units that its leaves are
+/// measured in. An old tree has sprays of about that many metres, and a young
+/// one smaller sprays with smaller leaves.
+pub const SPRAY: [f32; 2] = [3.2, 1.2];
+/// So many patterns of twigs has each kind.
+const PATTERNS: usize = 64;
+
+/// Where each vertex lies on its spray: across it from its stem, plus 8 times
+/// the number of the spray, and along it from its foot. Every kind of plant has
+/// 64 numbers, in the order of `Plant`. For wood the second value is negative:
+/// one less than the height above the root turned upside down. The fronds of
+/// ferns are a unit long and two units wide.
+pub fn spray_uv(mesh: &Mesh) -> Vec<f32> {
+    let mut uv = vec![0.; 2 * mesh.materials.len()];
+    for place in &mesh.placements {
+        let plant = place.plant.unwrap_or(Plant::Ancient);
+        let start = place.vertices.start;
+        let mut leaf = 0;
+        for vertex in place.vertices.clone() {
+            let (spray, i) = (leaf / (ROWS * COLUMNS), leaf % (ROWS * COLUMNS));
+            let number = plant as usize * PATTERNS + (start / 7 + spray) % PATTERNS;
+            let at = if mesh.materials[vertex] == Surface::Foliage {
+                leaf += 1;
+                let across = 2. * (i % COLUMNS) as f32 / (COLUMNS - 1) as f32 - 1.;
+                let along = (i / COLUMNS) as f32 / (ROWS - 1) as f32;
+                let [long, wide] = if plant == Plant::Fern { [1.; 2] } else { SPRAY };
+                [8. * number as f32 + wide * across, long * along]
+            } else {
+                let height = mesh.positions[3 * vertex + 1] - place.elevation;
+                [8. * number as f32, -1. - height.max(0.)]
+            };
+            uv[2 * vertex..2 * vertex + 2].copy_from_slice(&at);
+        }
+    }
+    uv
+}
+
+/// A leafy sheet from `root`. The shape gives how far along each of the axes it
+/// lies, from its foot (0 to 1) and its stem (-1 to 1).
+fn sheet(
+    mesh: &mut Mesh,
+    root: Point,
+    axes: [Point; 3],
+    [shade, sun]: [Color; 2],
+    shape: impl Fn(f32, f32) -> Point,
+) {
+    let first = mesh.materials.len() as u32;
+    for row in 0..ROWS {
+        let t = row as f32 / (ROWS - 1) as f32;
+        for column in 0..COLUMNS {
+            let u = 2. * column as f32 / (COLUMNS - 1) as f32 - 1.;
+            let at = axes.into_iter().zip(shape(t, u));
+            let at = at.fold(root, |at, (axis, far)| add(at, scaled(axis, far)));
+            mesh.positions.extend(at);
+            mesh.colors.extend(blend(shade, sun, t));
+            mesh.materials.push(Surface::Foliage);
+        }
+    }
+    let across = COLUMNS as u32;
+    for row in 0..ROWS as u32 - 1 {
+        for column in 0..across - 1 {
+            let a = first + row * across + column;
+            mesh.indices
+                .extend([a, a + 1, a + across + 1, a, a + across + 1, a + across]);
+        }
+    }
+}
+
+/// Out towards `turn`, up, and across.
+fn level(turn: f32) -> [Point; 3] {
+    let (s, c) = turn.sin_cos();
+    [[c, 0., s], [0., 1., 0.], [-s, 0., c]]
+}
+
+/// Points on the stems of all sprays, where fruit can hang.
+pub fn twigs(mesh: &Mesh) -> Vec<Point> {
+    let leaves = (0..mesh.materials.len()).filter(|&i| mesh.materials[i] == Surface::Foliage);
+    leaves
+        .skip(2 * COLUMNS + COLUMNS / 2)
+        .step_by(SHEET)
+        .map(|i| [0, 1, 2].map(|axis| mesh.positions[3 * i + axis]))
+        .collect()
+}
+
+/// A fern at `origin`: a ring of fronds about `long` metres long that rise and
+/// arch over.
+pub fn fern(mesh: &mut Mesh, origin: Point, long: f32, seed: u32) {
+    let start = mesh.materials.len();
+    let mut rng = Random::new(seed);
+    let turn = rng.range(0., TAU);
+    let count = 6 + (rng.sample() * 5.) as u32;
+    let light = rng.range(0.8, 1.2);
+    let green = [[0.055, 0.105, 0.028], [0.19, 0.30, 0.072]].map(|c| tint(c, light));
+    for i in 0..count {
+        let a = turn + TAU * (i as f32 + rng.range(-0.3, 0.3)) / count as f32;
+        let long = long * rng.range(0.75, 1.1);
+        let steep = rng.range(0.75, 1.05);
+        let droop = rng.range(0.55, 0.8);
+        sheet(mesh, origin, level(a), green, |t, u| {
+            let out = long * (0.24 * t + 0.6 * t * t);
+            let up = long * (steep * t - droop * t * t);
+            [out, up - 0.035 * long * u * u, 0.21 * long * u]
+        });
+    }
+    place(mesh, start, origin, 0., Plant::Fern);
+}
+
+fn place(mesh: &mut Mesh, start: usize, origin: Point, radius: f32, plant: Plant) {
+    mesh.placements.push(Placement {
+        vertices: start..mesh.materials.len(),
+        center: [origin[0], origin[2]],
+        radius,
+        elevation: origin[1],
+        plant: Some(plant),
+    });
+}
+
+/// How a tree is built. Lengths are shares of its height.
+struct Habit {
+    /// Metres, for the thinnest and for the thickest stem.
+    tall: [f32; 2],
+    /// Where the lowest limb leaves the stem, and where the leaves begin.
+    fork: f32,
+    foot: f32,
+    /// Half the width of the crown, and how high up in it that is.
+    reach: f32,
+    waist: f32,
+    limbs: usize,
+    /// The crown is made of so many tufts, with so many sprays in each.
+    tufts: [usize; 2],
+    /// The radius of a tuft as a share of `reach`.
+    tuft: f32,
+    /// How far tufts gather around the ends of the limbs, with sky between them,
+    /// from the even spread of 0.
+    billow: f32,
+    /// How far a spray bends down.
+    droop: f32,
+    /// Half the width of the stem, as a share of the radius of its site.
+    bole: f32,
+    bark: Color,
+    /// Leaves in the shade of the crown and at its edge.
+    leaves: [Color; 2],
+}
+
+impl Plant {
+    fn habit(self, rng: &mut Random) -> Habit {
+        let elm = Habit {
+            tall: [6.4, 9.6],
+            fork: 0.24,
+            foot: 0.24,
+            reach: 0.42,
+            waist: 0.42,
+            limbs: 6,
+            tufts: [26, 7],
+            tuft: 0.35,
+            billow: 0.45,
+            droop: 0.5,
+            bole: 0.40,
+            bark: [0.33, 0.275, 0.21],
+            leaves: [[0.100, 0.155, 0.064], [0.310, 0.440, 0.185]],
+        };
+        match self {
+            Self::Ancient => Habit {
+                tall: [11.5, 14.],
+                fork: 0.33,
+                foot: 0.36,
+                reach: 0.52,
+                waist: 0.30,
+                limbs: 7,
+                tuft: 0.30,
+                billow: 0.3,
+                bole: 0.44,
+                // Beech, oak and the odd one that turns early.
+                leaves: match (rng.sample() * 8.) as u32 {
+                    0..=3 => [[0.095, 0.165, 0.040], [0.24, 0.34, 0.080]],
+                    4..=6 => [[0.075, 0.14, 0.044], [0.185, 0.29, 0.085]],
+                    _ => [[0.19, 0.20, 0.050], [0.43, 0.38, 0.10]],
+                },
+                ..elm
+            },
+            Self::Oak => Habit {
+                tall: [7., 10.],
+                fork: 0.22,
+                foot: 0.23,
+                reach: 0.50,
+                waist: 0.36,
+                tuft: 0.30,
+                billow: 0.5,
+                droop: 0.3,
+                bole: 0.42,
+                bark: [0.30, 0.26, 0.205],
+                leaves: [[0.088, 0.133, 0.060], [0.280, 0.390, 0.175]],
+                ..elm
+            },
+            Self::Birch => Habit {
+                tall: [8., 11.5],
+                fork: 0.25,
+                foot: 0.22,
+                reach: 0.25,
+                waist: 0.36,
+                limbs: 7,
+                tufts: [26, 7],
+                tuft: 0.44,
+                billow: 0.15,
+                droop: 2.2,
+                bole: 0.29,
+                bark: [0.62, 0.60, 0.54],
+                leaves: [[0.165, 0.205, 0.130], [0.400, 0.480, 0.310]],
+            },
+            Self::Acacia => Habit {
+                tall: [5.2, 7.2],
+                fork: 0.36,
+                foot: 0.66,
+                reach: 0.62,
+                waist: 0.45,
+                limbs: 5,
+                tufts: [20, 8],
+                tuft: 0.30,
+                billow: 0.35,
+                droop: 0.,
+                bole: 0.34,
+                bark: [0.34, 0.27, 0.195],
+                leaves: [[0.150, 0.185, 0.080], [0.330, 0.385, 0.160]],
+            },
+            Self::Fig => Habit {
+                tall: [4.4, 5.6],
+                fork: 0.40,
+                foot: 0.44,
+                reach: 0.48,
+                waist: 0.40,
+                tufts: [16, 8],
+                tuft: 0.42,
+                billow: 0.2,
+                bole: 0.38,
+                bark: [0.36, 0.34, 0.30],
+                leaves: [[0.110, 0.165, 0.060], [0.255, 0.360, 0.125]],
+                ..elm
+            },
+            Self::Pine => Habit {
+                tall: [8., 12.],
+                fork: 0.42,
+                foot: 0.42,
+                reach: 0.36,
+                waist: 0.35,
+                tufts: [24, 7],
+                tuft: 0.32,
+                billow: 0.55,
+                droop: 0.,
+                bole: 0.33,
+                bark: [0.35, 0.280, 0.230],
+                leaves: [[0.066, 0.092, 0.060], [0.165, 0.215, 0.125]],
+                ..elm
+            },
+            Self::Spruce => Habit {
+                tall: [8.5, 13.],
+                reach: 0.20,
+                bole: 0.34,
+                bark: [0.32, 0.280, 0.245],
+                leaves: [[0.078, 0.125, 0.080], [0.190, 0.285, 0.175]],
+                ..elm
+            },
+            Self::Elm | Self::Fern => elm,
+        }
+    }
+}
+
+/// Grow a tree from its root collar at `origin`. Everything below head height
+/// stays within `r` of it.
+pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
+    let start = mesh.materials.len();
+    let mut rng = Random::new(seed);
+    let habit = plant.habit(&mut rng);
+    let bark = tint(habit.bark, rng.range(0.85, 1.12));
+    let light = rng.range(0.86, 1.14);
+    let leaves = habit.leaves.map(|c| tint(c, light));
+    let turn = rng.range(0., TAU);
+    let polar = |a: f32, out: f32, up: f32| [a.cos() * out, up, a.sin() * out];
+    let stout = if plant == Plant::Ancient {
+        rng.sample()
+    } else {
+        ((r - 0.45) / 0.4).clamp(0., 1.)
+    };
+    let tall = (habit.tall[0] + stout * (habit.tall[1] - habit.tall[0])) * rng.range(0.94, 1.06);
+    let lean = tall * rng.range(0.008, 0.04);
+    let bow = rng.range(-0.02, 0.02) * tall;
+    // Where a limb leaves the stem, that turns the other way.
+    let crook = if plant.evergreen() { 0. } else { 0.05 * tall };
+    let axis = |t: f32| {
+        let bent = crook * (t - habit.fork).max(0.) * (13. * t + turn).sin();
+        let side = polar(turn + 1.6, bow * (PI * t.max(0.)).sin() + bent, 0.);
+        add(add(origin, side), polar(turn, lean * t, tall * t))
+    };
+    // Whoever walks below keeps the lowest leaves out of the way.
+    let head = if plant == Plant::Ancient { 2.25 } else { 1.95 };
+
+    // The bole flares into buttresses that run out between the roots.
+    const SIDES: usize = 13;
+    let heights = [
+        -0.35 / tall,
+        0.12 / tall,
+        0.5 / tall,
+        1.1 / tall,
+        0.2,
+        0.33,
+        0.46,
+        0.58,
+        0.70,
+        0.82,
+        0.95,
+    ];
+    let taper = |t: f32| {
+        let wide = habit.bole * r * (1. - t.max(0.)).powf(0.8);
+        // Each limb takes its share of the stem, until that is a twig itself.
+        let k = ((t - habit.fork) / (0.55 * (1. - habit.fork))).clamp(0., 1.);
+        let left = if plant.evergreen() {
+            1.
+        } else {
+            1. - 0.86 * k * (2. - k)
+        };
+        wide * left
+    };
+    let first = mesh.materials.len();
+    let widths = heights.map(|t| taper(t) + 0.005);
+    curved_limb(mesh, &heights.map(axis), &widths, SIDES, bark);
+    for (ring, flare) in [0.42, 0.34, 0.17, 0.05].into_iter().enumerate() {
+        for side in 0..SIDES {
+            let i = 3 * (first + ring * SIDES + side);
+            let [x, _, z] = axis(heights[ring]);
+            let a = (mesh.positions[i + 2] - z).atan2(mesh.positions[i] - x);
+            let buttress = 0.5 + 0.5 * (5. * a + turn).cos();
+            let out = flare * r * (0.25 + 0.75 * buttress * buttress);
+            mesh.positions[i] += out * a.cos();
+            mesh.positions[i + 2] += out * a.sin();
+        }
+    }
+
+    if plant.evergreen() {
+        // Below the living boughs the dead ones stay on for years.
+        for i in 0..14 {
+            let up = 2.1 + 0.12 * i as f32 * rng.range(0.8, 1.2);
+            let foot = axis(up / tall);
+            let a = turn + 2.4 * i as f32;
+            let long = rng.range(0.2, 1.1);
+            let sag = long * rng.range(0.05, 0.3);
+            let bend = add(foot, polar(a, 0.55 * long, -sag));
+            let end = add(foot, polar(a + rng.range(-0.3, 0.3), long, -0.8 * sag));
+            let widths = [0.014, 0.009, 0.003];
+            curved_limb(mesh, &[foot, bend, end], &widths, 3, tint(bark, 1.15));
+        }
+    }
+    if plant == Plant::Spruce {
+        // Whorls of boughs: the old ones hang and lift their ends, the young
+        // ones rise. Each one is bent down on both sides of its stem.
+        let mut up = 3.3;
+        while up < tall - 0.25 {
+            let k = up / tall;
+            let long = tall * habit.reach * (1. - k).powf(0.78) + 0.16;
+            let count = if k < 0.7 { 6 } else { 4 };
+            let whorl = turn + up * 7.1;
+            for i in 0..count {
+                let a = whorl + TAU * (i as f32 + rng.range(-0.28, 0.28)) / count as f32;
+                let long = long * rng.range(0.68, 1.16);
+                let foot = axis(k + rng.range(-0.012, 0.012));
+                let rise = 0.95 * k - 0.42 + rng.range(-0.12, 0.12);
+                let fold = 0.85 - 0.5 * k;
+                let leaves = leaves.map(|c| tint(c, rng.range(0.85, 1.15)));
+                sheet(mesh, foot, level(a), leaves, |t, u| {
+                    let wide = long * 0.40 * u;
+                    let hang = (rise - 0.18) * t + 0.30 * t * t * t;
+                    [long * t, long * hang - fold * wide.abs(), 0.9 * wide]
+                });
+            }
+            up += (0.30 + 0.24 * (1. - k)) * rng.range(0.85, 1.15);
+        }
+        // The leader: three narrow sprays that stand up.
+        for i in 0..3 {
+            let a = turn + TAU * i as f32 / 3.;
+            sheet(mesh, axis(0.93), level(a), leaves, |t, u| {
+                [0.16 * t * (1. - t), 0.1 * tall * t, 0.17 * u]
+            });
+        }
+    } else {
+        let wide = tall * habit.reach;
+        // Great limbs rise steeply, then level out under the light.
+        let mut forks = Vec::new();
+        let mut ends = vec![axis(0.88)];
+        for i in 0..habit.limbs {
+            let k = i as f32 / habit.limbs as f32;
+            let a = turn + 2.4 * i as f32;
+            let foot = axis(habit.fork + 0.4 * (1. - habit.fork) * k);
+            let up = tall * (habit.foot + (1. - habit.foot) * (0.35 + 0.45 * k));
+            let out = wide * 0.62 * (1. - 0.3 * k);
+            let at = |t: f32| {
+                let high = (up - foot[1] + origin[1]) * (1. - (1. - t) * (1. - t));
+                add(foot, polar(a + 0.35 * t * t, out * t, high))
+            };
+            let thick = 0.56 * habit.bole * r * (1. - 0.45 * k);
+            let points = [0., 0.2, 0.45, 0.72, 1.].map(at);
+            let radii = [1., 0.78, 0.55, 0.33, 0.14].map(|w| w * thick);
+            curved_limb(mesh, &points, &radii, 6, bark);
+            ends.push(points[4]);
+            forks.extend(points.into_iter().zip(radii).skip(1));
+        }
+        forks.extend([0.5, 0.58, 0.7, 0.82, 0.88, 0.95].map(|t| (axis(t), taper(t))));
+
+        // Tufts of twigs fill the outline of the crown. The bough of each one
+        // leaves the nearest limb below it.
+        let heart = axis(habit.foot + (1. - habit.foot) * habit.waist);
+        let [tufts, sprays] = habit.tufts;
+        for i in 0..tufts {
+            let size = wide * habit.tuft * rng.range(0.72, 1.28);
+            let k = (i as f32 + rng.sample()) / tufts as f32;
+            let (low, high) = (
+                (tall * habit.foot).max(head) + 0.6 * size,
+                tall - 0.7 * size,
+            );
+            let far = if k < habit.waist {
+                1. - k / habit.waist
+            } else {
+                (k - habit.waist) / (1. - habit.waist)
+            };
+            let a = turn + 2.4 * i as f32 + rng.range(-0.3, 0.3);
+            // No crown is round: it bulges to some sides.
+            let bulge = 1. + 0.13 * (2. * a + tall).sin() + 0.10 * (3. * a + 5. * k).sin();
+            let out = (wide * bulge * (1. - far * far).sqrt() - 0.9 * size).max(0.);
+            let trunk = axis((low + (high - low) * k) / tall);
+            let at = add(trunk, polar(a, out * rng.range(0.75, 1.1), 0.));
+            let far = |p: &Point| (0..3).map(|i| (p[i] - at[i]).powi(2)).sum::<f32>();
+            let end = ends.iter().min_by(|a, b| far(a).total_cmp(&far(b)));
+            let at = blend(at, *end.expect("a stem has a top"), habit.billow);
+
+            let gap = |p: Point| {
+                let [x, y, z] = add(at, scaled(p, -1.));
+                let long = (x * x + y * y + z * z).sqrt();
+                long + 2. * (0.4 * long - y).max(0.)
+            };
+            let (from, thick) = *forks
+                .iter()
+                .min_by(|a, b| gap(a.0).total_cmp(&gap(b.0)))
+                .expect("a stem has forks");
+            let middle = add(blend(from, at, 0.5), [0., 0.08 * size, 0.]);
+            let thick = (0.6 * thick).min(0.05 * size);
+            let widths = [thick, 0.6 * thick, 0.008];
+            curved_limb(mesh, &[from, middle, at], &widths, 3, bark);
+
+            let front = unit(add(at, scaled(heart, -1.)));
+            let side = unit(cross(front, [0.31, 0.95, 0.05]));
+            let light = rng.range(0.85, 1.12);
+            for j in 0..sprays {
+                let k = 1. - 1.45 * (j as f32 + rng.sample()) / sprays as f32;
+                let (s, c) = (2.4 * j as f32 + rng.range(-0.4, 0.4)).sin_cos();
+                let ring = (1. - k * k).max(0.).sqrt();
+                let along = [
+                    scaled(front, k),
+                    scaled(side, ring * c),
+                    scaled(cross(front, side), ring * s),
+                ];
+                let along = along.into_iter().fold([0.; 3], add);
+                // It bends down and to any side, which turns its face outward.
+                let bend = [0., -habit.droop, 0.];
+                let bend = bend.map(|v| v + rng.range(-0.6, 0.6));
+                let across = unit(cross(along, bend));
+                let axes = [along, cross(across, along), across];
+                let long = 1.25 * size * rng.range(0.8, 1.2);
+                let half = long * SPRAY[1] / SPRAY[0];
+                let leaves = leaves.map(|c| tint(c, light * rng.range(0.9, 1.1)));
+                sheet(mesh, at, axes, leaves, |t, u| {
+                    let down = (0.5 + 0.2 * habit.droop) * t * t - 0.12 * u * u;
+                    [long * (t - 0.2 * t * t), long * down, half * u]
+                });
+            }
+        }
+    }
+    // The lowest twigs level out above it, but never into one plane.
+    const EASE: f32 = 0.6;
+    for i in start..mesh.materials.len() {
+        let y = &mut mesh.positions[3 * i + 1];
+        let over = *y - origin[1] - head;
+        if mesh.materials[i] == Surface::Foliage && over < EASE {
+            *y += EASE * (over / EASE - 1.).exp() - over;
+        }
+    }
+    darken(mesh, start);
+    place(mesh, start, origin, r, plant);
+}
+
+/// Little light gets to the inside of a crown and to its lower side.
+fn darken(mesh: &mut Mesh, start: usize) {
+    let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
+    let leafy = |mesh: &Mesh, i: usize| mesh.materials[i] == Surface::Foliage;
+    for i in (start..mesh.materials.len()).filter(|&i| leafy(mesh, i)) {
+        for axis in 0..3 {
+            low[axis] = low[axis].min(mesh.positions[3 * i + axis]);
+            high[axis] = high[axis].max(mesh.positions[3 * i + axis]);
+        }
+    }
+    for i in start..mesh.materials.len() {
+        let q: Point = std::array::from_fn(|k| {
+            let half = 0.5 * (high[k] - low[k]);
+            (mesh.positions[3 * i + k] - low[k]) / half - 1.
+        });
+        if q[1] < -1. {
+            continue;
+        }
+        let out = q.iter().map(|v| v * v).sum::<f32>().min(1.);
+        let light = (0.42 + 0.50 * out + 0.16 * q[1]).clamp(0.3, 1.);
+        // The stem shows through the leaves.
+        let light = if leafy(mesh, i) { light } else { light.sqrt() };
+        for v in &mut mesh.colors[3 * i..3 * i + 3] {
+            *v *= light;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TREES: [Plant; 8] = [
+        Plant::Ancient,
+        Plant::Elm,
+        Plant::Oak,
+        Plant::Birch,
+        Plant::Acacia,
+        Plant::Fig,
+        Plant::Pine,
+        Plant::Spruce,
+    ];
+
+    #[test]
+    fn crowns_spread_above_a_head_and_feet_keep_to_their_site() {
+        for (seed, plant) in (0..160).zip(TREES.into_iter().cycle()) {
+            let old = plant == Plant::Ancient;
+            let r = if old { 0.95 } else { 0.45 } + 0.4 * (seed as f32 / 160.);
+            let origin = [3., 0.4, -2.];
+            let mut mesh = Mesh::default();
+            tree(&mut mesh, plant, origin, r, seed);
+            let uv = spray_uv(&mesh);
+            assert_eq!(uv.len(), 2 * mesh.materials.len());
+            assert!(mesh.indices.len() / 3 < 3200, "{}", mesh.indices.len() / 3);
+            let (head, wide) = if old {
+                (2.2, 6. ..10.)
+            } else {
+                (1.9, 1.2..6.2)
+            };
+            let (mut reach, mut sectors) = (0_f32, 0_u8);
+            for (i, p) in mesh.positions.as_chunks::<3>().0.iter().enumerate() {
+                assert!(p.iter().all(|v| v.is_finite()));
+                let q = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
+                let out = q[0].hypot(q[2]);
+                let leaf = mesh.materials[i] == Surface::Foliage;
+                assert_eq!(leaf, uv[2 * i + 1] >= 0.);
+                let kind = (uv[2 * i] / 8. + 0.5) as usize / PATTERNS;
+                assert_eq!(kind, plant as usize);
+                reach = reach.max(out);
+                assert!(
+                    q[1] > head || (!leaf && out <= 1.1 * r),
+                    "{plant:?} {seed}: {q:?} {r}"
+                );
+                if leaf && out > 0.8 {
+                    sectors |= 1 << ((q[2].atan2(q[0]).rem_euclid(TAU) * 8. / TAU) as u8 % 8);
+                }
+            }
+            assert!(wide.contains(&reach), "{plant:?} {seed}: {reach}");
+            assert_eq!(sectors, u8::MAX, "bare side on {plant:?} {seed}");
+        }
+    }
+
+    #[test]
+    fn figs_hang_in_the_crown_as_many_as_there_is_fruit() {
+        use crate::botany::{figs, Detail, Root, Species};
+        for seed in 0..12 {
+            let origin = [3., 0.4, -2.];
+            let mut mesh = Mesh::default();
+            tree(&mut mesh, Plant::Fig, origin, 0.49, seed);
+            let twigs = twigs(&mesh);
+            let mut root = Root::new(Species::Fig, origin, seed);
+            root.height = 3.3;
+            let mut hang = |fruit| {
+                root.state.fruit = fruit;
+                figs(&root, &twigs, Detail::Near).positions
+            };
+            assert!(hang(0.).is_empty());
+            let (some, all) = (hang(0.4), hang(1.));
+            assert!(!some.is_empty() && some.len() < all.len());
+            for p in all.as_chunks::<3>().0 {
+                let near = |q: &Point| (0..3).map(|i| (p[i] - q[i]).powi(2)).sum::<f32>();
+                let gap = twigs.iter().map(near).fold(f32::MAX, f32::min).sqrt();
+                assert!(gap < 0.45 && p[1] > origin[1] + 1.4, "{seed}: {p:?} {gap}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fern_arches_over_its_root_and_counts_its_fronds_apart_from_the_leaves() {
+        let mut mesh = Mesh::default();
+        tree(&mut mesh, Plant::Ancient, [0.; 3], 1., 3);
+        let trunk = mesh.materials.len();
+        fern(&mut mesh, [5., 1., 0.], 1.2, 9);
+        let uv = spray_uv(&mesh);
+        for (i, p) in mesh.positions.as_chunks::<3>().0.iter().enumerate() {
+            let first = (8 * PATTERNS * Plant::Fern as usize) as f32 - 4.;
+            assert_eq!(uv[2 * i] > first, i >= trunk);
+            if i >= trunk {
+                assert!((0. ..=1.).contains(&uv[2 * i + 1]));
+                assert!((p[0] - 5.).hypot(p[2]) < 1.5 && (0.9..1.9).contains(&p[1]));
+            }
+        }
+    }
+}

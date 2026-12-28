@@ -183,8 +183,30 @@ fn fallen_leaves(p:vec2<f32>,wet:f32,detail:f32)->vec4<f32>{
     }
     return vec4(mix(vec3(.19,.115,.060),litter.rgb,detail)*(1.-.35*wet),litter.w*detail);
 }
+// Short blades of grass lying across one another, 4 mm wide: how far up the topmost
+// one is seen, 0 between them to 1 at a tip.
+fn sward(p:vec2<f32>)->f32{
+    var top=0.;
+    for(var k=0;k<4;k++){
+        let turned=array<vec2<f32>,4>(vec2(1.,0.),vec2(.6,.8),vec2(-.8,.6),vec2(.28,-.96))[k];
+        let q=vec2(dot(p,turned),dot(p,vec2(-turned.y,turned.x)))*(10.+1.5*f32(k))+f32(k)*3.7;
+        let tuft=stone_cell(vec3(floor(q.x),41.+f32(k),floor(q.y)),4096.);
+        let a=tuft.x*6.2832;
+        let o=fract(q)-.5;
+        let l=vec2(o.x*cos(a)+o.y*sin(a),o.y*cos(a)-o.x*sin(a));
+        let row=(l.y+.12*(tuft.y-.5)*sin(l.x*5.+tuft.z*6.))*25.;
+        let r=fract(sin(floor(row)*12.9898+tuft.y*78.233)*43758.5453);
+        let t=(l.x+.6)/(.35+.75*r);
+        let across=abs(2.*fract(row)-1.);
+        if t>1. || across>1.-t*t*t {continue;}
+        let whole=1.-smoothstep(.34,.5,max(abs(o.x),abs(o.y)));
+        top=max(top,(.25+.45*t+.3*r)*(1.-.35*across)*whole);
+    }
+    return top;
+}
 fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let p=s.uv1*40.;
+    let pixel=max(length(dpdx(p)),length(dpdy(p)));
     let detail=1.-smoothstep(9.,32.,length(s.view_position));
     let soil=textureSample(color_map,color_sampler,p.yx*.675+vec2(.35,.07)).r;
     let fine=textureSample(color_map,color_sampler,p*1.75).r;
@@ -222,6 +244,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     // saltwater survey. Draw the wet fringe at the routed water height.
     // Small random variations break up the glossy meniscus on rough ground.
     let saline=clamp(s.color.a-1.,0.,1.);
+    // By a pond or a brook the soil is soaked for a hand's breadth.
+    let fresh=1.-smoothstep(.02,.22,saline);
+    let soaked=fresh*(1.-smoothstep(.02,.115,height+.030*mottling+.30*(grain-.86)));
     let ridge=.047*mottling+.09*(soil-.8)+.04*(warp-.75);
     let shore_height=s.position.y-climate.ground.w;
     let pale=smoothstep(.03,.66,saline)*smoothstep(-1.32,-.24,shore_height)
@@ -250,12 +275,22 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     // Across the blade fade the ground carries the same tufts. Average
     // out the individual shoots, retaining the larger patches and litter.
     // Only the green fraction of the surveyed soil can turn to thatch.
-    let turf=smoothstep(.012,.114,s.color.g-.81*s.color.r)*smoothstep(.10,.34,height);
-    var dry=0.;
+    let turf=smoothstep(.012,.114,s.color.g-.81*s.color.r)*smoothstep(mix(.10,.04,fresh),mix(.34,.15,fresh),height);
     if turf>0. {
+        // Further off only the tufts are seen, and then their mean.
+        var blades=.5;
+        if pixel<.05 {
+            let tufts=.05+.55*stone_noise(vec3(p.x,2.,p.y),450.)+.35*stone_noise(vec3(p.x,6.,p.y),1400.);
+            blades=mix(tufts,.5,smoothstep(.02,.05,pixel));
+        }
+        if pixel<.006 {blades=mix(sward(p),blades,smoothstep(.002,.006,pixel));}
+        let green=regional_color(dot(s.color.rgb,vec3(.213,.715,.072))*vec3(.75,1.14,.30),climate.region_canopy.rgb,.72);
+        // Near the eye the ground lies in the shade of its blades, also where they leave a gap.
+        let shadow=mix(.42,1.,smoothstep(6.,26.,length(s.view_position)));
+        inland=mix(inland,green*shadow*(.35+1.3*blades)*relief*(1.+.1*mottling)*(1.-.33*damp_variation),.8*turf);
         let canopy=grass_canopy(s.uv1/32.,max(s.uv2,vec2(0.)),height,settled.y,climate.grass,.5);
         let straw=mix(canopy.cured,1.,grass_straw_tint(grass_bleaching(canopy,.5)));
-        dry=mix(straw,1.,canopy.litter);
+        let dry=mix(straw,1.,canopy.litter);
         let light=dot(inland,vec3(.24,.68,.08));
         let thatch=light*mix(vec3(1.32,.85,.35),vec3(1.66,1.15,.54),canopy.clump);
         inland=mix(inland,thatch,turf*dry*(1.-.22*detail));
@@ -351,10 +386,10 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     // irregular fine patches instead of a solid white band.
     let exposed=smoothstep(-.015,.026,height);
     let bubbles=smoothstep(.86,.96,fine+.04*bank.y+.035*mottling);
-    let stranded=bank.y*exposed*(.12+.88*bubbles)*.44;
+    let stranded=bank.y*exposed*(.12+.88*bubbles)*.44*(1.-fresh);
     let frozen=clamp(.67*bank.y+.39*bank.z,0.,1.);
     let foam=mix(stranded,frozen,bank.w);
-    var ground=mix(sand,vec3(.82,.94,.92),foam);
+    var ground=mix(sand*mix(1.,mix(.72,.46,smoothstep(-.06,0.,height)),soaked),vec3(.82,.94,.92),foam);
     // Fresh water rolls its stones round. They lie thickest under it and
     // thin out up the bank.
     cobble=vec4(0.);
@@ -362,14 +397,23 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     if bed>.01 {
         let rare=1.02-.86*bed*smoothstep(-.75,.35,mottling);
         let big=cobbles(p+.12*mottling,72.,rare+.25);
-        let small=cobbles(p.yx+vec2(3.1,7.7),200.,rare);
+        var small=cobbles(p.yx+vec2(3.1,7.7),200.,rare+.10);
+        var rise=.07*small.z;
+        // Gravel lies between them.
+        if small.z<=0. && pixel<.02 {
+            small=cobbles(p+vec2(5.3,1.9),560.,rare-.10);
+            rise=.03*small.z;
+        }
+        if big.z>.02 {rise=.20*big.z;}
         let one=select(small*vec4(1.,1.,.36,1.),big,big.z>.02);
         if one.z>0. {
             let cool=mix(vec3(.17,.185,.20),vec3(.44,.45,.44),fract(one.w*7.1));
             let warm=mix(vec3(.30,.20,.14),vec3(.60,.50,.38),fract(one.w*11.3));
             var pebble=mix(cool,warm,step(.55,one.w));
-            pebble=mix(pebble,vec3(.72,.70,.66),step(.94,one.w));
-            pebble*=(.80+.28*grain+.20*(stones.w-.5))*mix(.62,.46+.54*smoothstep(.0,.25,height),.9);
+            pebble=mix(pebble,vec3(.60,.58,.54),step(.95,one.w));
+            pebble*=(.80+.28*grain+.20*(stones.w-.5))
+                // What stands out of the water is dry on top.
+                *mix(.50,1.,smoothstep(.030,.065,height+rise+.02*mottling));
             let edge=smoothstep(0.,.13,one.z);
             ground=mix(ground*mix(.45,1.,edge),pebble,edge);
             cobble=vec4(one.xy,edge,one.w);
@@ -439,9 +483,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         outcrop_tilt=rock.tilt;
     }
     frost=max(frost,summit_snow(p,s.position.y,s.local_normal.y)*step(underground(s.position),.02));
-    soil_weather=vec2(frost,wet);
-    let powder=mix(vec3(.46,.61,.76),vec3(.85,.91,.97),.29+.63*lee)
-        *(.77+.16*relief+.09*drift)*(1.-.22*pressed.z);
+    // Nothing glistens under water.
+    soil_weather=vec2(frost,max(wet,.92*soaked)*mix(1.,smoothstep(-.05,.0,height),fresh));
+    let powder=SNOW*(.76+.12*lee+.10*relief+.09*drift)*(1.-.22*pressed.z);
     var shaded=mix(ground,powder,frost*.92);
     s6k_on=u.custom[0].x;
     s6k_tilt=vec3(0.);
@@ -450,11 +494,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         // The atlas has a single mip. Choose the layers and UVs before
         // sampling so a floor and the ground never fetch one another's maps.
         var layer=2;
-        if turf>.35 { layer=0; }
-        else if dune>.35 || pale>.35 { layer=1; }
-        else if moss_hint(s) { layer=3; }
+        if dune>.35 || pale>.35 { layer=1; }
+        else if moss_hint(s,mottling) { layer=3; }
         if bare>.45 { layer=4; }
-        if frost>.45 { layer=5; }
         let floor_tile=cobble.z>.2;
         let uv=p*.18*select(1.,1.35,floor_tile);
         let alb=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,select(layer,14,floor_tile),0.);
@@ -462,15 +504,17 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let luma=vec3(.2126,.7152,.0722);
         let tint=shaded/max(dot(shaded,luma),.08);
         var mapped=s6k_srgb(alb.rgb)*mix(vec3(1.),tint,.28)*mix(.72,1.08,nrm.b);
-        // Keep the atlas grain as the grass cures. Reapplying its green
-        // pigment here would erase the straw just beyond the blade cutoff.
-        if layer==0 && !floor_tile {
-            mapped=mix(mapped,tint*dot(mapped,luma),dry);
-        }
-        shaded=mix(shaded,mapped,.82*(1.-.55*frost));
+        // The scan of bare ground is of red clay that dried out. It lends its cracks
+        // to the earth that is here, but not its colour.
+        if layer==2 && !floor_tile {mapped=mix(mapped,tint*dot(mapped,luma)*.85,.80);}
+        // No scan shows earth that is trodden, and turf and snow are drawn above.
+        let trodden=smoothstep(.10,.55,verge);
+        // Nor any the bed of a pond.
+        s6k_on=(1.-frost)*(1.-turf*(1.-bare))*(1.-fresh*(1.-smoothstep(.04,.26,height+.06*mottling)));
+        shaded=mix(shaded,mapped,.82*s6k_on*(1.-trodden));
         s6k_tilt=vec3(nrm.xy*2.-1.,0.);
         s6k_rough=clamp(alb.a,.28,.96);
-        shaded*=mix(1.,nrm.b,.55);
+        shaded*=mix(1.,nrm.b,.55*s6k_on);
     }
     // The second UV stores negative cut depth in place of living straw.
     // Draw fractured turf, a humus seam, iron-rich subsoil and coarse till
@@ -514,8 +558,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     }
     return vec4(shaded*paw_shade(s.position),1.);
 }
-fn moss_hint(s:VertexOut)->bool{
-    return s.color.g>s.color.r*1.05 && s.local_normal.y>.55;
+// The colour runs evenly from vertex to vertex. Without the spots its limit is a straight line.
+fn moss_hint(s:VertexOut,spots:f32)->bool{
+    return s.color.g>s.color.r*(1.05+.12*spots) && s.local_normal.y>.55;
 }
 fn s6k_srgb(c:vec3<f32>)->vec3<f32>{
     let lo=c/12.92;

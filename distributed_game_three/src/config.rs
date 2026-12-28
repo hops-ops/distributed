@@ -68,6 +68,9 @@ pub struct RendererConfig {
     pub zoom_step: f64,
     /// MSAA sample count for the offscreen target.
     pub samples: u32,
+    /// Finish a frame as a camera would: less light where things meet, and
+    /// bright light that rolls off instead of ending at white.
+    pub photographic: bool,
     /// When true, the canvas and target use the sRGB view of the surface
     /// format. Mob Pit's Babylon palette match uses `false` (unorm).
     pub srgb: bool,
@@ -92,6 +95,7 @@ impl Default for RendererConfig {
             distance_max: 60.0,
             zoom_step: 1.08,
             samples: 1,
+            photographic: false,
             srgb: true,
         }
     }

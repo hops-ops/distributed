@@ -71,6 +71,9 @@ impl Herd {
         let program = ShaderProgram::with_surface(
             gpu.renderer(),
             concat!(
+                include_str!("homeless.wgsl"),
+                include_str!("sunlight.wgsl"),
+                "\n",
                 include_str!("quadruped.wgsl"),
                 "\n",
                 include_str!("quadruped-color.wgsl")

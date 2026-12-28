@@ -13,8 +13,8 @@ fn polished(c:Cut,kind:i32)->Finish{
     let joint=mortar(c,.0012+.0016*(dent.x-.4)*fine(c,.012)+flake,.007,mix(.004,.014,r.x));
 
     // Cream, as iron in it rusts, and grey where it is still pure.
-    var color=mix(vec3(.620,.585,.515),vec3(.640,.628,.600),.5*r.x+.5*broad.x);
-    color*=mix(.86,1.08,r.w);
+    var color=mix(vec3(.620,.570,.480),vec3(.640,.628,.600),.7*r.x+.3*broad.x);
+    color*=mix(.93,1.05,r.w);
     // Mica lies in nearly level sheets, some of them bent a little. Few of the
     // veins are wider than a line.
     let lie=c.high+.10*(broad.y-.5)+.018*(lump.y-.5)+.22*(r.y-.5)*(q.x+q.y)+3.*c.tone;
@@ -25,14 +25,29 @@ fn polished(c:Cut,kind:i32)->Finish{
     color*=.94+.12*sheet.z;
     color=mix(color,vec3(.400,.405,.395),.45*smoothstep(.55,.90,sheet.x)*own.z+.50*vein);
 
-    // Rust, soot and clean runs, one beside the other.
-    let dirt=soot(c);
-    let run=grains(c.place*vec3(1.,.06,1.),.045);
-    color=mix(color,color*vec3(.95,.87,.74),.7*out*smoothstep(.45,.80,.6*broad.y+.4*run.y));
+    // Rain runs on over the joints, and so do its stains: they follow the place
+    // in the building. Only what fell keeps its own.
+    let fell=abs(c.place.y-c.level)>.06;
+    let at=select(vec3(c.place.x,c.high,c.place.z)+.03*r.xyz,q,fell);
+    let down=select(vec3(0.,1.,0.),c.rise,fell);
+    let run=grains(at*(1.-.96*down),.045);
+    let wide=grains(at*(1.-.96*down),.16);
+    let zone=grains(at*(1.-.5*down),.95);
+    let dirt=step(.0001,c.below)*out*smoothstep(.60,.82,zone.x)*smoothstep(.46,.66,.5*run.z+.5*wide.x);
+    color=mix(color,color*vec3(.95,.87,.74),.55*out*smoothstep(.40,.75,.7*zone.y+.3*run.y));
     // Where no rain gets, soot and gypsum grew to a crust, and it flakes off.
-    let flaked=smoothstep(.46,.60,.50*run.x+.20*lump.z+.18*dent.x+.12*sugar.y);
-    color=mix(color,color*vec3(.80,.69,.55),.55*flaked*smoothstep(.45,.75,broad.z)*out*old);
-    color=mix(color,vec3(.150,.132,.110),.85*flaked*smoothstep(.35,.95,dirt)*(.55+.45*dent.y)*old);
+    let flaked=smoothstep(.36,.54,.50*wide.x+.20*lump.z+.18*dent.x+.12*sugar.y);
+    color=mix(color,color*vec3(.80,.69,.55),.55*flaked*smoothstep(.50,.80,zone.z)*out*old);
+    color=mix(color,vec3(.150,.132,.110),.78*flaked*dirt*(.55+.45*dent.y)*old);
+    // The paint of something round is how many flutes run up it, as many on each
+    // quarter. Dirt stays in their hollows.
+    if c.paint>0 && c.below>0. {
+        let around=abs(c.q*(1.-c.rise));
+        let least=around.x+around.y+around.z-max(around.x,max(around.y,around.z));
+        let flute=fract((.5+.6366*asin(least/length(around)))*f32(c.paint/4));
+        let hollow=4.*flute*(1.-flute);
+        color*=1.-.34*hollow*hollow*(.45+.55*lump.z)*old;
+    }
     // It lets a little light through, most of it at an edge.
     color*=1.+.10*(1.-smoothstep(0.,.03,joint.edge))*old;
 
@@ -42,9 +57,10 @@ fn polished(c:Cut,kind:i32)->Finish{
     var relief=.0030*broad.x+.0022*lump.y+.0009*dent.y*out*fine(c,.013)+.0003*sugar.x*out*fine(c,.003)-.6*hole;
     color=mix(color,vec3(.160,.145,.120),.75*joint.fill*old);
     relief+=joint.relief*old;
-    color=mix(color,vec3(.690,.680,.655)*(.80+.40*sugar.x),.92*c.fresh);
-    relief+=c.fresh*(.012*lump.x+.005*dent.x+.0012*sugar.x);
-    return Finish(color,relief,vec3(0.),mix(mix(.30,.66,out),.78,c.fresh),0.);
+    // It breaks in a few wide curves, and each is as matt as sugar.
+    color=mix(color,vec3(.640,.632,.610)*(.74+.52*sugar.x),.92*c.fresh);
+    relief+=c.fresh*(.024*broad.y+.0016*lump.x+.0003*sugar.x);
+    return Finish(color,relief,vec3(0.),mix(mix(.30,.66,out),1.,c.fresh),0.);
 }
 // The two crystals closest to a place, and how much of the pixel is the first.
 struct Crystals {one:vec3<f32>,two:vec3<f32>,share:f32};
@@ -64,28 +80,28 @@ fn crystals(c:Cut,q:vec3<f32>,size:f32)->Crystals{
 }
 // Black mica, dark red garnet or grey quartz, and whether there is any.
 fn mineral(r:vec3<f32>,often:f32)->vec4<f32>{
-    let color=mix(mix(vec3(.030,.027,.026),vec3(.085,.075,.070),r.y),vec3(.150,.062,.045),step(.86,r.z));
+    let color=mix(mix(vec3(.045,.040,.037),vec3(.330,.285,.240),r.y*r.y),vec3(.150,.062,.045),step(.86,r.z));
     return vec4(color,step(r.x,often));
 }
 fn worktop(c:Cut)->Finish{
     let q=c.own;
     let flow=grains(q*vec3(1.,1.6,1.),.13);
-    let lump=grains(q.yzx,.026);
-    let dent=detail(c,q.zxy,.0085);
-    let grit=detail(c,q,.0026);
+    let lump=grains(q.yzx,.016);
+    let dent=detail(c,q.zxy,.0060);
+    let grit=detail(c,q,.0020);
     // Large pale feldspar that grew into each other, with glassy quartz and a
     // little rust between.
-    var color=mix(vec3(.500,.450,.370),vec3(.690,.665,.600),smoothstep(.30,.70,.5*lump.x+.35*dent.x+.15*grit.x));
-    let quartz=smoothstep(.54,.62,.55*lump.y+.35*dent.y+.10*grit.y);
-    color=mix(color,vec3(.330,.310,.275)*(.85+.30*grit.z),.80*quartz);
+    var color=mix(vec3(.500,.450,.370),vec3(.690,.665,.600),smoothstep(.25,.75,.35*lump.x+.40*dent.x+.25*grit.x));
+    let quartz=smoothstep(.50,.72,.30*lump.y+.50*dent.y+.20*grit.y);
+    color=mix(color,vec3(.400,.380,.340)*(.85+.30*grit.z),.75*quartz);
     let rust=1.-smoothstep(.0,.055,abs(.6*lump.x+.4*dent.z-.5));
-    color=mix(color,vec3(.400,.235,.150),.55*rust*smoothstep(.45,.65,flow.y));
-    // Mica and other dark grains gathered in clouds.
-    let cloud=smoothstep(.40,.72,.65*flow.x+.35*lump.z);
-    let speck=crystals(c,q+.0015*(dent-.5),.0040);
-    let dark=mix(mineral(speck.two,.06+.42*cloud),mineral(speck.one,.06+.42*cloud),speck.share);
-    let shown=fine(c,.0055);
-    color=mix(color,dark.rgb,mix(.06+.40*cloud,dark.a,shown));
+    color=mix(color,vec3(.400,.235,.150),.55*rust*smoothstep(.45,.65,flow.y)*fine(c,.012));
+    // Mica and other dark grains gathered in clouds, drawn out one way.
+    let cloud=smoothstep(.40,.66,.50*flow.x+.50*lump.z);
+    let speck=crystals(c,(q+.0024*(dent-.5)+.0016*(grit-.5))*vec3(.6,1.,1.),.0033);
+    let dark=mix(mineral(speck.two,.06+.30*cloud),mineral(speck.one,.06+.30*cloud),speck.share);
+    let shown=fine(c,.0048);
+    color=mix(color,dark.rgb,mix(.06+.30*cloud,dark.a,shown));
     color*=.92+.16*grit.x;
     let rough_=vec3(.440,.420,.390)*(.7+.6*grit.y);
     color=mix(color,rough_*(.5+color),c.fresh);

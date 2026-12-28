@@ -20,7 +20,7 @@ pub(crate) struct ExportDimensions {
     bounds_metres: [[f32; 3]; 2],
     dimensions_metres: [f32; 3],
 }
-const SURFACES: [Surface; 11] = [
+const SURFACES: [Surface; 12] = [
     Surface::Masonry,
     Surface::Rock,
     Surface::Timber,
@@ -32,6 +32,7 @@ const SURFACES: [Surface; 11] = [
     Surface::Cut,
     Surface::Paving,
     Surface::PavingInlay,
+    Surface::Boards,
 ];
 
 fn cross(a: Point, b: Point) -> Point {
@@ -203,6 +204,7 @@ fn material(role: Surface, concept: &ParsedConcept) -> Value {
         Surface::Cut => ("Weathered stone", 0.91, 0.),
         Surface::Paving => ("Paving stone", 0.88, 0.),
         Surface::PavingInlay => ("Glazed paving inlay", 0.58, 0.),
+        Surface::Boards => ("Old boards", 0.86, 0.),
     };
     let mut value = json!({
         "name":name,

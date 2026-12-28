@@ -1,6 +1,10 @@
 //! Where a piece belongs, how large it is and which form it has, and the voxels
 //! that it is made of.
-use super::{Material, CELL, MOST, V3};
+use super::{
+    goods,
+    material::{LATHED, LIT},
+    Breaks, Material, BARK, BURNING, CELL, MOST, V3, VESSEL,
+};
 
 /// How a block of voxels is bent into the shape of a piece. All of it is on a
 /// cube from 0 to 1, whatever the size of the piece.
@@ -9,21 +13,81 @@ pub enum Form {
     Block,
     /// A stone of an arch: at its foot it is this part of its width along x.
     Wedge(f32),
+    /// Its top leans along x. How high it is at both ends, from 0 to 1.
+    Slope([f32; 2]),
+    /// A block with so many bars up each of its four sides and sharp grooves
+    /// between them, like a triglyph.
+    Bars(u8),
+    /// A stone of a ring, like those of a round tower or of an arch: x goes
+    /// around it, y along its axis and z out from there.
+    Arc {
+        /// Half of the angle that it spans.
+        half: f32,
+        /// The radius within, as a part of the one without.
+        inner: f32,
+        /// By which part of itself the radius without is less where y ends.
+        lean: f32,
+    },
+    /// A stave of a cask, or a part of its hoop: x goes around an upright axis and
+    /// y out from there.
+    Stave {
+        /// Half of the angle that it spans.
+        half: f32,
+        /// The radius within, as a part of the one without.
+        inner: f32,
+        /// The radius at some heights, as of something round.
+        profile: &'static [[f32; 2]],
+    },
+    /// A picket: from this part of its height on it narrows along x to a blunt
+    /// point.
+    Point(f32),
     /// Round about z, like a drum of a column, a capital or a chimney pot.
     Round {
         /// Its radius at some heights, from 0 to 1 both, the lowest first.
         profile: &'static [[f32; 2]],
-        /// How many flutes run up its side.
+        /// How many flutes run up its side: as many on each quarter.
         flutes: u8,
     },
 }
+
+/// How deep a flute is in its middle, as a part of the radius.
+pub const FLUTE: f32 = 0.07;
 
 /// As wide everywhere.
 pub static DRUM: [[f32; 2]; 2] = [[0., 1.], [1., 1.]];
 
 impl Form {
+    /// Whether it fills its box, but for what is carved into its sides.
+    pub fn is_box(&self) -> bool {
+        matches!(self, Self::Block | Self::Bars(_))
+    }
+
+    pub(super) fn is_round(&self) -> bool {
+        matches!(self, Self::Round { .. })
+    }
+
+    /// How high a slope is at a place along it.
+    fn high([a, b]: [f32; 2], x: f32) -> f32 {
+        a + (b - a) * x
+    }
+
+    /// How wide something with straight sides is along x at a height.
+    pub fn across(&self, z: f32) -> f32 {
+        const BLUNT: f32 = 0.1;
+        match *self {
+            Self::Wedge(foot) => foot + (1. - foot) * z,
+            Self::Point(from) => 1. - (1. - BLUNT) * ((z - from) / (1. - from)).max(0.),
+            _ => 1.,
+        }
+    }
+
+    /// Where the box of a stave begins, as a part of its largest radius.
+    fn foot(half: f32, inner: f32, profile: &[[f32; 2]]) -> f32 {
+        inner * half.cos() * profile.iter().map(|p| p[1]).fold(1., f32::min)
+    }
+
     /// How wide something round is at a height.
-    fn wide(profile: &[[f32; 2]], z: f32) -> f32 {
+    pub fn wide(profile: &[[f32; 2]], z: f32) -> f32 {
         let above = profile.iter().position(|p| p[0] >= z);
         match above {
             Some(0) => profile[0][1],
@@ -37,8 +101,33 @@ impl Form {
 
     pub fn bend(&self, [x, y, z]: V3) -> V3 {
         match *self {
-            Self::Block => [x, y, z],
-            Self::Wedge(foot) => [0.5 + (x - 0.5) * (foot + (1. - foot) * z), y, z],
+            Self::Block | Self::Bars(_) => [x, y, z],
+            Self::Wedge(_) | Self::Point(_) => [0.5 + (x - 0.5) * self.across(z), y, z],
+            Self::Slope(ends) => [x, y, z * Self::high(ends, x)],
+            Self::Arc { half, inner, lean } => {
+                let r = inner + (1. - lean * y - inner) * z;
+                let (s, c) = ((2. * x - 1.) * half).sin_cos();
+                let foot = inner * half.cos();
+                [
+                    0.5 + 0.5 * r * s / half.sin(),
+                    y,
+                    (r * c - foot) / (1. - foot),
+                ]
+            }
+            Self::Stave {
+                half,
+                inner,
+                profile,
+            } => {
+                let r = (inner + (1. - inner) * y) * Self::wide(profile, z);
+                let (s, c) = ((2. * x - 1.) * half).sin_cos();
+                let foot = Self::foot(half, inner, profile);
+                [
+                    0.5 + 0.5 * r * s / half.sin(),
+                    (r * c - foot) / (1. - foot),
+                    z,
+                ]
+            }
             Self::Round { profile, .. } => {
                 // The square becomes a disc, its rim the circle.
                 let r = 0.5 * Self::wide(profile, z);
@@ -55,8 +144,29 @@ impl Form {
     /// Where [`Form::bend`] took a point from.
     pub fn unbend(&self, [x, y, z]: V3) -> V3 {
         match *self {
-            Self::Block => [x, y, z],
-            Self::Wedge(foot) => [0.5 + (x - 0.5) / (foot + (1. - foot) * z).max(1e-3), y, z],
+            Self::Block | Self::Bars(_) => [x, y, z],
+            Self::Wedge(_) | Self::Point(_) => [0.5 + (x - 0.5) / self.across(z).max(1e-3), y, z],
+            Self::Slope(ends) => [x, y, z / Self::high(ends, x).max(1e-3)],
+            Self::Arc { half, inner, lean } => {
+                let foot = inner * half.cos();
+                let (a, b) = ((2. * x - 1.) * half.sin(), foot + (1. - foot) * z);
+                let deep = 1. - lean * y - inner;
+                [
+                    0.5 + 0.5 * a.atan2(b) / half,
+                    y,
+                    (a.hypot(b) - inner) / deep.max(1e-3),
+                ]
+            }
+            Self::Stave {
+                half,
+                inner,
+                profile,
+            } => {
+                let foot = Self::foot(half, inner, profile);
+                let (a, b) = ((2. * x - 1.) * half.sin(), foot + (1. - foot) * y);
+                let r = a.hypot(b) / Self::wide(profile, z).max(1e-3);
+                [0.5 + 0.5 * a.atan2(b) / half, (r - inner) / (1. - inner), z]
+            }
             Self::Round { profile, .. } => {
                 let r = 0.5 * Self::wide(profile, z).max(1e-3);
                 let (x, y) = ((x - 0.5) / r, (y - 0.5) / r);
@@ -78,13 +188,39 @@ impl Form {
     /// Which part of its box it fills.
     fn fills(&self) -> f32 {
         match *self {
-            Self::Block => 1.,
+            Self::Block | Self::Bars(_) => 1.,
             Self::Wedge(foot) => 0.5 * (1. + foot),
-            Self::Round { profile, .. } => {
-                let round = |i: i32| Self::wide(profile, (i as f32 + 0.5) / 16.).powi(2);
-                std::f32::consts::FRAC_PI_4 * (0..16).map(round).sum::<f32>() / 16.
+            Self::Point(from) => from + 0.5 * (1. - from) * (1. + self.across(1.)),
+            Self::Slope(ends) => Self::high(ends, 0.5),
+            Self::Arc { half, inner, lean } => {
+                let out = 1. - lean + lean * lean / 3.;
+                half * (out - inner * inner) / (2. * half.sin() * (1. - inner * half.cos()))
+            }
+            Self::Stave {
+                half,
+                inner,
+                profile,
+            } => {
+                let foot = Self::foot(half, inner, profile);
+                let ring = half * (1. - inner * inner) * Self::square(profile);
+                ring / (2. * half.sin() * (1. - foot))
+            }
+            Self::Round { profile, flutes } => {
+                let hollow = if flutes > 0 {
+                    FLUTE * (4. - 1.6 * FLUTE) / 3.
+                } else {
+                    0.
+                };
+                let disc = std::f32::consts::FRAC_PI_4 * (1. - hollow);
+                disc * Self::square(profile)
             }
         }
+    }
+
+    /// The mean of the square of a radius over all heights.
+    fn square(profile: &[[f32; 2]]) -> f32 {
+        let at = |i: i32| Self::wide(profile, (i as f32 + 0.5) / 16.).powi(2);
+        (0..16).map(at).sum::<f32>() / 16.
     }
 }
 
@@ -159,14 +295,28 @@ impl Seat {
         Self { paint, ..self }
     }
 
+    /// How it comes apart.
+    pub fn breaks(&self) -> Breaks {
+        match (self.material, self.paint) {
+            (Material::Plasterboard, LATHED) => Breaks::Flakes,
+            _ => self.material.traits().breaks,
+        }
+    }
+
     pub fn volume(&self) -> usize {
         self.grid.iter().map(|&n| usize::from(n)).product()
+    }
+
+    /// Whether one can look into it, like into a cup.
+    pub fn is_hollow(&self) -> bool {
+        self.paint & VESSEL != 0
     }
 
     /// kg of one voxel.
     pub(super) fn weight(&self) -> f32 {
         let all: f32 = self.size.iter().map(|&v| f32::from(v) * 1e-3).product();
-        all * self.form.fills() * self.material.traits().density / self.volume() as f32
+        let wall = if self.is_hollow() { 0.25 } else { 1. };
+        all * wall * self.form.fills() * self.material.traits().density / self.volume() as f32
     }
 
     /// Edges of a voxel (m).
@@ -191,6 +341,16 @@ impl Seat {
         let unit = std::array::from_fn(|k| voxels[k] / f32::from(self.grid[k]));
         let unit = self.form.bend(unit);
         std::array::from_fn(|k| (f32::from(self.at[k]) + f32::from(self.size[k]) * unit[k]) * 1e-3)
+    }
+
+    /// The middle of all its voxels, on the lattice (m). No form is uneven but
+    /// along x, so one row through it will do.
+    pub(super) fn center(&self) -> V3 {
+        let [x, y, z] = self.grid;
+        let n = f32::from(x) * f32::from(z);
+        let row = (0..x).flat_map(|x| (0..z).map(move |z| [x, z].map(|v| f32::from(v) + 0.5)));
+        row.map(|[x, z]| self.point([x, 0.5 * f32::from(y), z]))
+            .fold([0.; 3], |sum, p| std::array::from_fn(|k| sum[k] + p[k] / n))
     }
 
     /// The middle of a voxel, on the lattice (m).
@@ -222,6 +382,31 @@ impl Seat {
         self.cell().iter().all(|v| (v - CELL).abs() < 1e-4)
     }
 
+    /// Whether a body gets past it although it stands firm: wool, and what is no
+    /// larger than a hand, like the knob of a door.
+    pub fn gives_way(&self) -> bool {
+        self.material == Material::Glasswool || self.size.iter().all(|&v| v < 100)
+    }
+
+    /// Whether one sees through it. The glass of a lamp is white.
+    pub fn is_clear(&self) -> bool {
+        self.material == Material::Glass && self.paint != LIT
+    }
+
+    /// Whether somebody put it down there, and nothing but its weight holds it.
+    pub fn is_loose(&self) -> bool {
+        match self.material {
+            Material::Ceramic | Material::Tin | Material::Food => true,
+            // A picture and a board hang on their wall, and a note sticks to a door.
+            Material::Paper => ![goods::PRINT, goods::CHALK, goods::NOTE].contains(&self.paint),
+            // A bottle, but neither a pane nor a lamp.
+            Material::Glass => self.form.is_round() && self.is_clear(),
+            // A bread board, a spoon, a log.
+            Material::Pine => [goods::CARVED, goods::LOG, BARK, BURNING].contains(&self.paint),
+            _ => false,
+        }
+    }
+
     /// One voxel thin.
     pub fn is_board(&self) -> bool {
         self.grid.contains(&1)
@@ -234,7 +419,7 @@ impl Seat {
 }
 
 /// A set of voxels of one seat.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cells(pub(super) [u64; MOST / 64]);
 
 impl Cells {
@@ -262,6 +447,15 @@ impl Cells {
     }
 
     pub fn iter(self) -> impl Iterator<Item = usize> {
-        (0..MOST).filter(move |&i| self.has(i))
+        let words = self.0.into_iter().enumerate();
+        words.flat_map(|(at, mut word)| {
+            std::iter::from_fn(move || {
+                let next = 64 * at + word.trailing_zeros() as usize;
+                (word != 0).then(|| {
+                    word &= word - 1;
+                    next
+                })
+            })
+        })
     }
 }

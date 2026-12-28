@@ -126,6 +126,7 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 	streetStats(): Uint32Array;
 	streetPose(): Float64Array;
 	triangles(): number;
+	built(): boolean;
 	sync(json: string, elapsedMs: number): void;
 	render(dtMs: number): void;
 	effectStats(): Uint32Array;
@@ -1532,7 +1533,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		if (arrival?.status === 'pending') {
 			pit.reportArrivalFrame({
 				attempt: arrival.id,
-				sceneReady: crewReady && lastRoom === here && lastSeed === seed && roomLayout !== undefined && view.triangles() > 0,
+				sceneReady: crewReady && lastRoom === here && lastSeed === seed && roomLayout !== undefined && view.triangles() > 0 && view.built(),
 				// First person uses this body as the camera. In orbit, require
 				// its chest to project through the camera that just rendered.
 				playerRendered: me !== undefined && me.k === `${here}:${hello?.entity}` &&

@@ -525,7 +525,7 @@ impl Building {
                 // doors and the small gap between paired shops clear.
                 let along = self.local(0., 0.)[0];
                 let side = -along.signum();
-                if hall || (along.abs() > 10. && (self.key >> 19) % 3 != 0) {
+                if hall || (along.abs() > 10. && !(self.key >> 19).is_multiple_of(3)) {
                     let x = side * (w + 0.47);
                     put(
                         Part::StreetTree,

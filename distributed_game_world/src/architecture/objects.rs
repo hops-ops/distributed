@@ -1,4 +1,4 @@
-use super::*;
+use super::{trees::Plant, *};
 
 pub(super) fn column(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, rng: &mut Random) {
     let stone = tint(palette.stone, rng.range(0.84, 1.09));
@@ -69,16 +69,28 @@ pub(super) fn column(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, 
         }
         return;
     }
-    let pedestal = [
-        (-0.04, r * 0.98, stone, Surface::Masonry),
-        (0.14, r * 0.98, stone, Surface::Masonry),
-        (0.21, r * 0.88, tint(stone, 1.15), Surface::Masonry),
-        (0.39, r * 0.88, stone, Surface::Masonry),
-        (0.44, r * 0.91, shadow, Surface::Masonry),
-        (0.50, r * 0.91, GOLD, Surface::Metal),
-        (0.57, r * 0.67, stone, Surface::Masonry),
-    ];
-    mesh.lathe_tagged(origin, &pedestal, 12, angle, 0.);
+    let mut lay = |side: &[(f32, f32)], stones| {
+        let side: Vec<_> = side.iter().map(|&(y, part)| (y, r * part)).collect();
+        course(mesh, origin, &side, stones, stone);
+    };
+    lay(
+        &[(-0.04, 0.98), (0.17, 0.98), (0.19, 0.965), (0.19, 0.78)],
+        8,
+    );
+    lay(
+        &[(0.19, 0.86), (0.37, 0.86), (0.39, 0.845), (0.39, 0.60)],
+        7,
+    );
+    lay(
+        &[
+            (0.39, 0.70),
+            (0.43, 0.745),
+            (0.50, 0.745),
+            (0.55, 0.70),
+            (0.57, 0.63),
+        ],
+        4,
+    );
     mesh.lathe(
         origin,
         &[
@@ -91,38 +103,24 @@ pub(super) fn column(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, 
         angle,
         0.15,
     );
-    mesh.lathe_tagged(
+    mesh.lathe(
         origin,
         &[
-            (1.93, r * 0.60, stone, Surface::Masonry),
-            (1.99, r * 0.69, stone, Surface::Masonry),
-            (2.04, r * 0.69, BRONZE, Surface::Metal),
-            (2.15, r * 0.73, TEAL, Surface::Roof),
-            (2.19, r * 0.75, GOLD, Surface::Metal),
-            (2.30, r * 0.96, stone, Surface::Masonry),
-            (2.36, r * 0.96, stone, Surface::Masonry),
-            (2.4, r * 0.86, tint(stone, 1.07), Surface::Masonry),
+            (1.93, r * 0.58, stone),
+            (1.97, r * 0.64, stone),
+            (2.02, r * 0.64, stone),
+            (2.05, r * 0.60, stone),
+            (2.10, r * 0.61, stone),
+            (2.17, r * 0.68, stone),
+            (2.25, r * 0.83, stone),
+            (2.28, r * 0.95, stone),
+            (2.38, r * 0.95, stone),
+            (2.4, r * 0.93, stone),
         ],
-        12,
+        36,
         angle,
         0.,
     );
-    // Bright inset cartouches on the lower pedestal, and small creeping vines.
-    for k in 0..6 {
-        let a = angle + TAU / 24. + k as f32 * TAU / 6.;
-        let (s, c) = a.sin_cos();
-        let at = |u: f32, y: f32| add(origin, [r * 0.86 * c - u * s, y, r * 0.86 * s + u * c]);
-        mesh.face_as(
-            &[
-                at(-r * 0.10, 0.30),
-                at(0., 0.23),
-                at(r * 0.10, 0.30),
-                at(0., 0.39),
-            ],
-            TEAL,
-            Surface::Roof,
-        );
-    }
     for _ in 0..2 {
         let a = rng.range(0., TAU);
         for j in 0..8 {
@@ -146,46 +144,121 @@ pub(super) fn column(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, 
     }
 }
 
+/// Blocks laid in a ring with open joints. `side` climbs the outside and may
+/// turn in over the top, as (height, radius).
+fn course(mesh: &mut Mesh, origin: Point, side: &[(f32, f32)], stones: usize, stone: Color) {
+    const JOINT: f32 = 0.004;
+    const WORN: f32 = 0.013;
+    let reach = side.iter().fold(0_f32, |far, (_, r)| far.max(*r));
+    let arc = TAU / stones as f32;
+    let steps = (48 / stones).max(2);
+    // Each block falls back toward the joints at its ends.
+    let mut across = vec![(JOINT / reach, WORN)];
+    let first = (JOINT + WORN) / reach;
+    across.extend((0..=steps).map(|k| (first + (arc - 2. * first) * k as f32 / steps as f32, 0.)));
+    across.push((arc - JOINT / reach, WORN));
+    let bed: Vec<_> = side
+        .iter()
+        .map(|&(y, r)| (y, r - 0.02, tint(stone, 0.35)))
+        .collect();
+    mesh.lathe(origin, &bed, 36, 0., 0.);
+    for i in 0..stones {
+        let turn = arc * (i as f32 + 0.5 * (stones % 2) as f32);
+        let paint = tint(stone, 0.84 + 0.07 * ((i * 7 + stones) % 5) as f32);
+        let at = |(y, r): (f32, f32), (a, back): (f32, f32)| {
+            let (s, c) = (turn + a).sin_cos();
+            add(origin, [(r - back) * c, y, (r - back) * s])
+        };
+        for rise in side.windows(2) {
+            for along in across.windows(2) {
+                mesh.face(
+                    &[
+                        at(rise[0], along[0]),
+                        at(rise[1], along[0]),
+                        at(rise[1], along[1]),
+                        at(rise[0], along[1]),
+                    ],
+                    paint,
+                );
+            }
+        }
+    }
+}
+
 pub(super) fn altar(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette) {
-    let stone = palette.stone;
-    mesh.lathe_tagged(
-        origin,
-        &[
-            (-0.04, r * 0.99, stone, Surface::Masonry),
-            (0.16, r * 0.99, stone, Surface::Masonry),
-            (0.25, r * 0.85, stone, Surface::Masonry),
-            (0.40, r * 0.85, tint(stone, 0.83), Surface::Masonry),
-            (0.46, r * 0.82, GOLD, Surface::Metal),
-            (0.57, r * 0.68, stone, Surface::Masonry),
-            (1.58, r * 0.53, stone, Surface::Masonry),
-            (1.65, r * 0.59, stone, Surface::Masonry),
-            (1.72, r * 0.63, DEEP_TEAL, Surface::Roof),
-            (1.81, r * 0.64, TEAL, Surface::Roof),
-            (1.86, r * 0.68, GOLD, Surface::Metal),
-            (1.91, r * 0.55, BRONZE, Surface::Metal),
-        ],
-        12,
-        TAU / 24.,
-        0.,
+    const IRON: Color = [0.25, 0.21, 0.18];
+    let mut lay = |side: &[(f32, f32)], stones| {
+        let side: Vec<_> = side.iter().map(|&(y, part)| (y, r * part)).collect();
+        course(mesh, origin, &side, stones, palette.stone);
+    };
+    lay(
+        &[(-0.04, 0.99), (0.15, 0.99), (0.17, 0.975), (0.17, 0.78)],
+        10,
     );
-    // A hollow hammered bowl. The reversed inward slope leads to a dark bed
-    // of coals, where the renderer places the animated flames.
-    mesh.lathe_tagged(
-        origin,
-        &[
-            (1.88, r * 0.46, BRONZE, Surface::Metal),
-            (2.03, r * 0.53, BRONZE, Surface::Metal),
-            (2.22, r * 0.76, tint(GOLD, 0.78), Surface::Metal),
-            (2.28, r * 0.83, GOLD, Surface::Metal),
-            (2.36, r * 0.83, GOLD, Surface::Metal),
-            (2.36, r * 0.70, tint(GOLD, 1.12), Surface::Metal),
-            (2.18, r * 0.49, BRONZE, Surface::Metal),
-            (2.09, r * 0.29, [0.19, 0.09, 0.035], Surface::Rock),
-        ],
-        12,
-        0.,
-        0.,
+    lay(
+        &[(0.17, 0.86), (0.33, 0.86), (0.35, 0.845), (0.35, 0.60)],
+        9,
     );
+    lay(
+        &[
+            (0.35, 0.70),
+            (0.39, 0.735),
+            (0.45, 0.735),
+            (0.49, 0.70),
+            (0.51, 0.655),
+        ],
+        6,
+    );
+    for (k, stones) in [7, 6, 7].into_iter().enumerate() {
+        let foot = 0.51 + 0.33 * k as f32;
+        let wide = 0.64 - 0.022 * k as f32;
+        lay(
+            &[
+                (foot, wide - 0.010),
+                (foot + 0.012, wide),
+                (foot + 0.32, wide - 0.022),
+                (foot + 0.33, wide - 0.032),
+            ],
+            stones,
+        );
+    }
+    lay(
+        &[
+            (1.50, 0.565),
+            (1.54, 0.60),
+            (1.60, 0.665),
+            (1.63, 0.70),
+            (1.78, 0.70),
+            (1.80, 0.685),
+            (1.80, 0.28),
+        ],
+        5,
+    );
+    // An iron bowl on a foot, its rim rolled over. The reversed inward slope
+    // leads to the bed of coals, where the renderer places the flames.
+    let bowl = [
+        (1.79, 0.34),
+        (1.83, 0.34),
+        (1.86, 0.23),
+        (1.93, 0.21),
+        (1.98, 0.30),
+        (2.05, 0.47),
+        (2.13, 0.62),
+        (2.22, 0.74),
+        (2.30, 0.815),
+        (2.335, 0.845),
+        (2.36, 0.84),
+        (2.368, 0.81),
+        (2.35, 0.775),
+        (2.24, 0.66),
+        (2.14, 0.49),
+    ];
+    let mut bowl: Vec<_> = bowl
+        .into_iter()
+        .map(|(y, part)| (y, r * part, IRON, Surface::Metal))
+        .collect();
+    bowl.push((2.09, r * 0.29, [0.19, 0.09, 0.035], Surface::Rock));
+    mesh.lathe_tagged(origin, &bowl, 48, 0., 0.);
     // Three charred billets nest above the coals just below the rim.
     for j in 0..3 {
         let (s, c) = (TAU * j as f32 / 3. + 0.43).sin_cos();
@@ -211,33 +284,6 @@ pub(super) fn altar(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette) {
         origin: add(origin, [0., 2.256, 0.]),
         radius: r * 0.68,
     });
-    for j in 0..8 {
-        let (s, c) = (TAU * j as f32 / 8.).sin_cos();
-        let at = |u: f32, y: f32, relief: f32| {
-            let radius = r * (0.68 - (y - 0.57) * 0.15 / 1.01 + relief);
-            add(origin, [radius * c - u * s, y, radius * s + u * c])
-        };
-        mesh.face_as(
-            &[
-                at(0., 0.79, 0.002),
-                at(r * 0.10, 1.06, 0.002),
-                at(0., 1.35, 0.002),
-                at(-r * 0.10, 1.06, 0.002),
-            ],
-            DEEP_TEAL,
-            Surface::Roof,
-        );
-        mesh.face_as(
-            &[
-                at(0., 0.94, 0.011),
-                at(r * 0.054, 1.06, 0.011),
-                at(0., 1.20, 0.011),
-                at(-r * 0.054, 1.06, 0.011),
-            ],
-            GOLD,
-            Surface::Metal,
-        );
-    }
 }
 
 fn roots(mesh: &mut Mesh, origin: Point, r: f32, trunk: Color, angle: f32, rng: &mut Random) {
@@ -317,14 +363,6 @@ pub(super) fn curved_limb(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CrownForm {
-    Acacia,
-    Oak,
-    Birch,
-    Elm,
-}
-
 // Rounded perimeter, raised midrib and curled shoulders give each blade
 // a layered silhouette from both below and above. Oak has broader lobes;
 // birch tapers to a fine point, and acacia keeps the narrow leaflet shape.
@@ -334,15 +372,15 @@ fn canopy_leaf(
     angle: f32,
     dimensions: [f32; 3],
     color: Color,
-    form: CrownForm,
+    form: Plant,
 ) {
     let [length, width, pitch] = dimensions;
     let (s, c) = angle.sin_cos();
     let (base_width, tip_width) = match form {
-        CrownForm::Acacia => (0.72, 0.61),
-        CrownForm::Oak => (0.90, 0.82),
-        CrownForm::Birch => (0.99, 0.43),
-        CrownForm::Elm => (0.82, 0.71),
+        Plant::Acacia => (0.72, 0.61),
+        Plant::Oak => (0.90, 0.82),
+        Plant::Birch => (0.99, 0.43),
+        _ => (0.82, 0.71),
     };
     let boundary = [
         [-0.50, 0., 0.01, 0.72],
@@ -367,14 +405,14 @@ fn canopy_leaf(
     };
     for (i, p) in boundary.into_iter().enumerate() {
         emit(p);
-        if form == CrownForm::Oak && i == 1 {
+        if form == Plant::Oak && i == 1 {
             emit([-0.055, 0.59, -0.09, 0.91]);
-        } else if form == CrownForm::Oak && i == 4 {
+        } else if form == Plant::Oak && i == 4 {
             emit([-0.053, -0.56, -0.10, 0.90]);
         }
     }
     emit([-0.035, 0., 0.43, 1.08]);
-    let sides = if form == CrownForm::Oak { 8 } else { 6 };
+    let sides = if form == Plant::Oak { 8 } else { 6 };
     for i in 0..sides {
         mesh.indices
             .extend([index + i, index + (i + 1) % sides, index + sides]);
@@ -382,7 +420,7 @@ fn canopy_leaf(
 }
 
 struct BroadCanopy {
-    form: CrownForm,
+    form: Plant,
     colors: [Color; 2],
 }
 
@@ -439,9 +477,9 @@ impl BroadCanopy {
                 Surface::Foliage,
             );
             let width = match self.form {
-                CrownForm::Acacia => 0.30,
-                CrownForm::Birch => 0.40,
-                CrownForm::Oak | CrownForm::Elm => 0.48,
+                Plant::Acacia => 0.30,
+                Plant::Birch => 0.40,
+                _ => 0.48,
             };
             for (j, t) in [0.13, 0.38, 0.65].into_iter().enumerate() {
                 for side in [-1., 1.] {
@@ -639,28 +677,22 @@ pub(super) fn tree_for_region(
     region: Region,
     palette: &Palette,
     rng: &mut Random,
-) -> super::Crown {
-    if region == Region::Highlands || (region == Region::Forest && rng.sample() < 0.19) {
+) -> Plant {
+    let form = Plant::of(region, rng);
+    if form.evergreen() {
         conifer(mesh, origin, r, palette, rng);
-        return super::Crown::Evergreen;
+        return form;
     }
     let variety = rng.sample();
-    let form = match region {
-        Region::Steppe => CrownForm::Acacia,
-        Region::Forest if variety < 0.72 => CrownForm::Oak,
-        Region::Forest => CrownForm::Birch,
-        Region::Meadow if variety > 0.78 => CrownForm::Birch,
-        _ => CrownForm::Elm,
-    };
     let (height, spread, crown_depth, leaf_scale) = match form {
-        CrownForm::Acacia => (rng.range(4.5, 5.8), rng.range(2.25, 3.00), 0.34, 0.22),
-        CrownForm::Oak => (rng.range(6.1, 7.7), rng.range(2.05, 2.65), 0.59, 0.24),
-        CrownForm::Birch => (rng.range(6.4, 7.9), rng.range(1.60, 2.10), 0.67, 0.23),
-        CrownForm::Elm => (rng.range(5.1, 6.8), rng.range(1.95, 2.55), 0.49, 0.24),
+        Plant::Acacia => (rng.range(4.5, 5.8), rng.range(2.25, 3.00), 0.34, 0.22),
+        Plant::Oak => (rng.range(6.1, 7.7), rng.range(2.05, 2.65), 0.59, 0.24),
+        Plant::Birch => (rng.range(6.4, 7.9), rng.range(1.60, 2.10), 0.67, 0.23),
+        _ => (rng.range(5.1, 6.8), rng.range(1.95, 2.55), 0.49, 0.24),
     };
     let lean = rng.range(0., TAU);
     let (s, c) = lean.sin_cos();
-    let crook = if form == CrownForm::Birch {
+    let crook = if form == Plant::Birch {
         rng.range(0.16, 0.39)
     } else {
         rng.range(0.28, 0.71)
@@ -668,12 +700,12 @@ pub(super) fn tree_for_region(
     let lower = add(origin, [c * crook * 0.38, height * 0.37, s * crook * 0.38]);
     let fork = add(origin, [c * crook, height * 0.59, s * crook]);
     let top = add(origin, [c * crook * 1.12, height, s * crook * 1.12]);
-    let trunk = if form == CrownForm::Birch {
+    let trunk = if form == Plant::Birch {
         tint([0.79, 0.76, 0.65], rng.range(0.93, 1.08))
     } else {
         tint(BARK, rng.range(0.86, 1.17))
     };
-    let slender = if form == CrownForm::Birch { 0.84 } else { 1. };
+    let slender = if form == Plant::Birch { 0.84 } else { 1. };
     curved_limb(
         mesh,
         &[origin, lower, fork, top],
@@ -689,18 +721,18 @@ pub(super) fn tree_for_region(
     roots(mesh, origin, r, trunk, lean, rng);
 
     let colors = match form {
-        CrownForm::Acacia => [[0.24, 0.38, 0.13], [0.62, 0.72, 0.26]],
-        CrownForm::Oak => [[0.12, 0.32, 0.18], [0.39, 0.66, 0.24]],
-        CrownForm::Birch => [[0.19, 0.40, 0.17], [0.72, 0.85, 0.35]],
-        CrownForm::Elm if variety < 0.18 => [[0.47, 0.29, 0.10], [0.95, 0.67, 0.20]],
-        CrownForm::Elm if variety < 0.27 => [[0.51, 0.25, 0.23], [0.95, 0.65, 0.57]],
+        Plant::Acacia => [[0.24, 0.38, 0.13], [0.62, 0.72, 0.26]],
+        Plant::Oak => [[0.12, 0.32, 0.18], [0.39, 0.66, 0.24]],
+        Plant::Birch => [[0.19, 0.40, 0.17], [0.72, 0.85, 0.35]],
+        Plant::Elm if variety < 0.18 => [[0.47, 0.29, 0.10], [0.95, 0.67, 0.20]],
+        Plant::Elm if variety < 0.27 => [[0.51, 0.25, 0.23], [0.95, 0.65, 0.57]],
         _ => [
             blend(palette.leaves, [0.14, 0.32, 0.10], 0.53),
             blend(palette.leaves, [0.68, 0.86, 0.29], 0.34),
         ],
     };
     let crown = BroadCanopy { form, colors };
-    let branches = if form == CrownForm::Oak || form == CrownForm::Birch {
+    let branches = if form == Plant::Oak || form == Plant::Birch {
         4
     } else {
         4 + (rng.sample() * 2.) as usize
@@ -710,12 +742,12 @@ pub(super) fn tree_for_region(
         let a = lean + TAU * i as f32 / branches as f32 + rng.range(-0.29, 0.29);
         let (s, c) = a.sin_cos();
         let (start, taper, y) = match form {
-            CrownForm::Birch => (
+            Plant::Birch => (
                 add(fork, scaled(add(top, scaled(fork, -1.)), 0.48 * tier)),
                 1. - tier * 0.36,
                 height * (0.72 + 0.23 * tier + rng.range(-0.04, 0.02)),
             ),
-            CrownForm::Acacia => (
+            Plant::Acacia => (
                 if i % 2 == 0 { lower } else { fork },
                 1.,
                 height * rng.range(0.79, 0.93),
@@ -786,11 +818,11 @@ pub(super) fn tree_for_region(
     }
     // The leader disappears into a compact central spray. Acacia has a
     // low umbrella; the taller forms retain an offset, lifted crown top.
-    let summit = if form == CrownForm::Acacia { 1 } else { 2 };
+    let summit = if form == Plant::Acacia { 1 } else { 2 };
     for j in 0..summit {
         let a = lean + j as f32 * TAU / 2.4;
         let (s, c) = a.sin_cos();
-        let distance = if form == CrownForm::Birch { 0.20 } else { 0.29 };
+        let distance = if form == Plant::Birch { 0.20 } else { 0.29 };
         let tip = add(top, [c * spread * distance, -0.21, s * spread * distance]);
         curved_limb(mesh, &[top, tip], &[r * 0.04, 0.014], 3, trunk);
         crown.spray(
@@ -805,81 +837,15 @@ pub(super) fn tree_for_region(
             rng,
         );
     }
-    super::Crown::Deciduous
+    form
 }
 
-pub(super) fn crystal(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, rng: &mut Random) {
-    mesh.lathe_tagged(
-        origin,
-        &[
-            (-0.04, r * 0.98, palette.stone, Surface::Masonry),
-            (0.15, r * 0.98, palette.stone, Surface::Masonry),
-            (0.26, r * 0.85, GOLD, Surface::Metal),
-            (0.43, r * 0.79, palette.stone, Surface::Masonry),
-        ],
-        10,
-        0.,
-        0.,
-    );
-    let glint = [0.31, 0.89, 0.86];
-    let angle = rng.range(0., TAU);
-    for i in 0..5 {
-        let (s, c) = (angle + TAU * i as f32 / 5.).sin_cos();
-        let main = i == 0;
-        let pos = if main {
-            origin
-        } else {
-            add(origin, [r * 0.53 * c, 0., r * 0.53 * s])
-        };
-        let h = if main { 2.4 } else { rng.range(1.18, 1.81) };
-        let width = r * if main { 0.44 } else { 0.24 };
-        let lower = add(pos, [0., 0.39, 0.]);
-        let upper = add(pos, [c * r * 0.12, h - width * 0.62, s * r * 0.12]);
-        mesh.limb_as(
-            lower,
-            upper,
-            [width * 0.81, width],
-            TEAL,
-            6,
-            Surface::Crystal,
-        );
-        let tip = add(upper, [c * r * 0.10, width * 0.62, s * r * 0.10]);
-        mesh.limb_as(upper, tip, [width, 0.018], glint, 6, Surface::Crystal);
-    }
-}
-
-/// A spray of bare crystals pushing out of the ground, `height` to its tallest
-/// tip. The host decides where a visitor may walk.
-pub fn outcrop(mesh: &mut Mesh, origin: Point, height: f32, seed: u32) {
-    let mut rng = Random::new(seed);
-    let turn = rng.range(0., TAU);
-    let count = 4 + (rng.range(0., 3.)) as usize;
-    for i in 0..count {
-        let (s, c) = (turn + TAU * i as f32 / count as f32 + rng.range(-0.3, 0.3)).sin_cos();
-        // The tallest stands nearly upright and the rest lean out from it.
-        let (long, lean) = if i == 0 {
-            (height, 0.08)
-        } else {
-            (height * rng.range(0.34, 0.74), rng.range(0.22, 0.62))
-        };
-        let width = 0.05 + long * rng.range(0.085, 0.125);
-        let foot = add(origin, [c * width * 0.9, -0.12, s * width * 0.9]);
-        let reach = |t: f32| add(foot, [c * lean * long * t, long * t, s * lean * long * t]);
-        let (body, shoulder) = (reach(0.78), reach(1.));
-        let hue = rng.range(0., 1.);
-        let color = std::array::from_fn(|k| {
-            [0.10, 0.74, 0.80][k] * (1. - hue) + [0.52, 0.30, 0.92][k] * hue
-        });
-        mesh.limb_as(
-            foot,
-            body,
-            [width * 0.86, width],
-            color,
-            6,
-            Surface::Crystal,
-        );
-        mesh.limb_as(body, shoulder, [width, 0.012], color, 6, Surface::Crystal);
-    }
+/// Crystals on a low rock that they have broken out of.
+pub(super) fn crystal(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, seed: u32) {
+    let half = [r * 0.98, 0.55, r * 0.92];
+    let center = add(origin, [0., -0.08, 0.]);
+    geology::stone(mesh, center, half, 0.2, 10, palette.rock, seed);
+    outcrop(mesh, add(origin, [0., 0.38, 0.]), 2.1, seed ^ 0x51);
 }
 
 #[cfg(test)]
@@ -900,7 +866,7 @@ mod tree_tests {
                     &Palette::for_region(region),
                     &mut Random::new(seed),
                 );
-                if crown == super::super::Crown::Evergreen {
+                if crown.evergreen() {
                     continue;
                 }
                 broadleaf += 1;

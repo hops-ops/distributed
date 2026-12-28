@@ -202,12 +202,7 @@ impl WaterRenderer {
         self.spray.node
     }
 
-    pub async fn new(
-        gpu: &mut GpuApp,
-        field: &GpuBuffer,
-        clouds: &GpuBuffer,
-        relief: &GpuBuffer,
-    ) -> Result<Self, String> {
+    pub async fn new(gpu: &mut GpuApp, field: &GpuBuffer, sky: &GpuBuffer) -> Result<Self, String> {
         let shore = ShoreAtlas::new();
         let shore_buffer = GpuBuffer::new(gpu.renderer(), &shore.bytes, BufferAccess::Read)
             .map_err(|e| e.to_string())?;
@@ -221,13 +216,13 @@ impl WaterRenderer {
             "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
             include_str!("aurora.wgsl"),
-            clouds::PANORAMA,
-            environment::ranges(5),
+            panorama::shader(4),
             include_str!("water/sky.wgsl"),
             SHORE_SHADER,
             include_str!("water/optics.wgsl"),
             include_str!("water/spectrum.wgsl"),
             include_str!("water/hull.wgsl"),
+            include_str!("water/fresh.wgsl"),
             include_str!("water/surface.wgsl")
         );
         let seed = game_sim::mobpit::DEFAULT_SEED;
@@ -238,14 +233,7 @@ impl WaterRenderer {
                 ShaderProgram::with_projection(
                     gpu.renderer(),
                     &shader,
-                    &[
-                        field,
-                        &shore_buffer,
-                        &wave_buffer,
-                        &impact_buffer,
-                        clouds,
-                        relief,
-                    ],
+                    &[field, &shore_buffer, &wave_buffer, &impact_buffer, sky],
                     &[],
                     include_str!("water/project.wgsl"),
                 )

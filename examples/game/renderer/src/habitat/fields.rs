@@ -426,6 +426,14 @@ impl FieldPlan {
         self.parcels.iter().any(|r| r.contains(p, margin))
     }
 
+    /// Keep only some of the crops.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn retain(&mut self, keep: impl Fn(&Root) -> bool) {
+        for parcel in &mut self.parcels {
+            parcel.roots.retain(&keep);
+        }
+    }
+
     /// The field's cached crowns and geometry remain in the ordinary cover
     /// draw. Dynamic fire, season and soil pigments use the same scar sample.
     pub(crate) fn append(
@@ -750,6 +758,18 @@ mod tests {
     }
 
     #[test]
+    fn crops_go_where_something_buries_them() {
+        let (.., mut plan) = fixture(3, 4, Some("rootBed"));
+        let count = |plan: &FieldPlan| plan.parcels.iter().map(|p| p.roots.len()).sum::<usize>();
+        let all = count(&plan);
+        let middle = plan.parcels[0].center[0];
+        let free = |r: &Root| r.position[0] > middle;
+        plan.retain(free);
+        assert!((1..all).contains(&count(&plan)));
+        assert!(plan.parcels.iter().flat_map(|p| &p.roots).all(free));
+    }
+
+    #[test]
     fn a_charge_tears_out_only_the_part_of_a_field_it_hits() {
         let (ctx, _, bed, _, _, plan) = fixture(-12, 18, Some("rootBed"));
         let [x, y] = plan.parcels[0].center;
@@ -788,6 +808,7 @@ mod tests {
     fn real_room_parcels_preserve_terrain_routes_sites_and_seasonal_budget() {
         for (x, y, id) in [
             (3, 4, "rootBed"),
+            (-3, 2, "medieval"),
             (-12, 18, "vegetables"),
             (0, 2, "medieval"),
             (-1, -2, "saxonGarden"),

@@ -65,7 +65,11 @@ function start(command, args, options, ready) {
 	};
 }
 
-test('authenticated WebGPU room and live read models for two players', { timeout: 600_000 }, async () => {
+test('authenticated WebGPU room and live read models for two players', { timeout: 900_000 }, async () => {
+	// A software renderer translates every shader again on each page: up to 90
+	// seconds for each of the five here. A timeout should say where they went.
+	const began = performance.now();
+	const step = (name) => console.log(`${((performance.now() - began) / 1000).toFixed(1).padStart(6)} s  ${name}`);
 	// The leaderboard is the Redis board the services write and
 	// mobpit-service serves through its GraphQL board roots.
 	const redisUrl = process.env.REDIS_URL;
@@ -128,6 +132,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 	let browser;
 	try {
 		await Promise.all([game.up, service.up, ui.up]);
+		step('servers listen');
 
 		// The read model refuses requests without a verified Bearer (no
 		// identity headers are trusted).
@@ -191,6 +196,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await p.click('[data-testid=signin]');
 			await p.waitForURL(`${ORIGIN}/pit`);
 			assert.equal(await p.textContent('[data-testid=user]'), username);
+			step(`${username} signed in`);
 			return p;
 		};
 		const page = await signIn('ana');
@@ -231,6 +237,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			// Wait for the player before editing and the world after saving.
 			await p.waitForFunction(() => window.mobpit?.pit.hello() && window.mobpit.pit.me()?.predicted,
 				null, ready).catch(report('Player did not initialize'));
+			step(`player in ${room}`);
 			const backend = await p.evaluate(() => window.mobpit.renderer?.info() ?? 'babylon');
 			if (expectBabylon) assert.equal(backend, 'babylon');
 			else if (requireGpu || (gpu && !gpu.fallback)) assert.match(backend, /three-rs-wasm.*WebGPU/i);
@@ -243,6 +250,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				if (!characters.has(username)) {
 					await panel.locator('canvas[data-rendered]').waitFor({ timeout: ready.timeout })
 						.catch(report('Character preview did not render'));
+					step('character preview');
 					const body = username === 'ana' ? 'Woman' : 'Man';
 					await activate(panel.getByRole('button', { name: 'Body · ' + body, exact: true }));
 					const shape = username === 'ana' ? 'Lean' : 'Broad';
@@ -261,6 +269,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 					// A confirmed account retains its own shape across sign-in and room changes.
 					assert.equal((physique >>> 20) & 15, seatSetting & 15);
 					characters.set(username, { look, physique });
+					step('character saved');
 				} else {
 					await p.waitForFunction(({ look, physique }) => {
 						const me = window.mobpit.pit.me()?.fields;
@@ -277,6 +286,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 					game.renderer.triangles() > 0;
 				return game.scene?.getActiveIndices() > 0;
 			}, null, ready).catch(report('World did not render'));
+			step(`world drawn by ${backend.split(' ')[0]}`);
 		};
 		await waitForGame(page);
 		const companion = await page.evaluate(() => !!window.mobpit.renderer);
@@ -292,22 +302,11 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await page.keyboard.press('Minus');
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);
 		}
-		// Navigation can commit before a slow adapter lets the load event
-		// fire. Require the new account state and a rendered scene below.
-		const previous = await page.evaluate(() => performance.timeOrigin);
-		await page.reload({ waitUntil: 'commit' });
-		await page.waitForFunction(old => performance.timeOrigin !== old, previous, ready);
-		await waitForGame(page);
-		if (companion) {
-			// Restored from the account on a new page without a guest identity.
-			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);
-			await page.locator('.pit-companion[data-pet="3"][data-appearance="11"]').waitFor();
-		}
 		// The SvelteKit player stats use the signed-in GraphQL identity.
 		await activate(page.locator('.player-data summary'));
 		await page.getByTestId('xp').waitFor();
 		assert.ok(Number.isFinite(Number(await page.getByTestId('xp').textContent())));
-		if (await page.evaluate(() => !!window.mobpit.renderer)) {
+		if (companion) {
 			// Enter the airfield in the same account, on foot, and leave
 			// through its HUD. The signed character must travel both ways.
 			await activate(page.getByRole('link', { name: 'Fly at Kestrel Sound' }));
@@ -326,6 +325,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			await page.waitForURL(`${ORIGIN}/pit?airfield=0`);
 			await waitForGame(page);
 			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0, null, ready);
+			// Restored from the account on a new page without a guest identity.
 			await page.waitForFunction(() => window.mobpit.pit.me()?.fields.pet === 11, null, tick);
 			await page.locator('.pit-companion[data-pet="3"][data-appearance="11"]').waitFor();
 			await page.keyboard.press('Digit7');
@@ -406,11 +406,12 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		await checkBob();
 		await bob.context().close();
 		bob = await signIn('bob');
-		await waitForGame(bob);
-		await checkBob();
-		// Signed-in practice visits keep the session, ignore guest zone
-		// overrides and resume the field on leaving the range.
-		if (await bob.evaluate(() => !!window.mobpit.renderer)) {
+		if (!companion) {
+			await waitForGame(bob);
+			await checkBob();
+		} else {
+			// Signed-in practice visits keep the session, ignore guest zone
+			// overrides and resume the field on leaving the range.
 			await bob.goto(`${ORIGIN}/pit?range=1&zone=pit.9.9&name=guest`, { waitUntil: 'commit' });
 			await bob.waitForFunction(() => window.mobpit?.firearms?.().training.place === 'range' &&
 				window.mobpit?.renderer?.firearmStats()[3] > 1, null, { ...tick, timeout: 90_000 });

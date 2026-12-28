@@ -14,11 +14,11 @@ fn brick(c:Cut,kind:i32)->Finish{
     let sand=detail(c,q.yxz,.0014);
     // Its edges wore off, more on soft ones, and here and there one broke.
     let chip=.009*smoothstep(.66,.86,grains(q.zyx,.021).x)*r.z;
-    let ragged=.0036*(lump.x-.5)+.0030*(dent.x-.5)+.0014*(grit.x-.5);
+    let ragged=.0060*(lump.x-.5)+.0024*(dent.x-.5)+.0016*(grit.x-.5);
     let joint=mortar(c,.0050+ragged+chip,mix(.0012,.0070,wall.x*wall.x*1.6),mix(.004,.012,r.x));
 
     // From orange over red to brown, as the kiln had it.
-    var color=mix(vec3(.405,.255,.185),vec3(.325,.196,.152),r.y);
+    var color=mix(vec3(.372,.250,.192),vec3(.300,.198,.162),r.y);
     color=mix(color,vec3(.430,.290,.190),.8*step(.90,r.z));
     color=mix(color,vec3(.215,.145,.125),.8*step(.86,r.w));
     color*=mix(.78,1.20,r.x);
@@ -27,15 +27,15 @@ fn brick(c:Cut,kind:i32)->Finish{
     color=mix(color,vec3(.150,.115,.105),.45*scorch);
     // Folds where the clay did not fill the mould, and pits where a straw burnt.
     let fold=detail(c,vec3(q.x*.22,q.y,q.z)+.010*(lump-.5),.0095);
-    let crease=smoothstep(.62,.84,fold.x)*smoothstep(.40,.70,lump.z+.30*(r.y-.5));
+    let crease=smoothstep(.62,.84,fold.x)*smoothstep(.52,.80,lump.z+.40*(r.y-.5));
     let pit=pocks(c,q,.017,.35+.6*r.z);
-    color*=.84+.32*lump.y;
+    color*=(.76+.48*lump.y)*(.90+.20*dent.y);
     color*=1.+.62*(sand.x-.5)+.50*(grit.y-.5)+.36*(dent.z-.5);
     // Grains of the sand that kept it from sticking to the mould.
     color=mix(color,vec3(.500,.400,.300),.38*smoothstep(.60,.80,sand.z*.6+grit.z*.4));
-    color*=1.-.22*crease;
+    color*=1.-.38*crease;
     color*=1.-min(.5,170.*pit);
-    var relief=.0026*lump.x+.0010*dent.z+.0004*dent.y+.0007*grit.y+.0004*sand.x-.0011*crease-pit;
+    var relief=.0040*lump.x+.0019*dent.z+.0012*grit.y+.0005*sand.x-.0024*crease-pit;
     var rough=.93;
     if (c.paint&1)==1 {
         // Ash melted on it and ran, and cracked when it cooled.
@@ -50,7 +50,7 @@ fn brick(c:Cut,kind:i32)->Finish{
     lime*=1.+.60*(grit.x-.5)+.60*(sand.y-.5);
     let smear=(1.-joint.fill)*(1.-smoothstep(.0,.005,joint.edge+.016*(dent.x-.30)+.010*(lump.x-.5)))*fine(c,.006);
     color=mix(color,lime,max(joint.fill,.65*smear)*old);
-    relief+=joint.relief*old+(.0007*grit.x+.0005*sand.y)*joint.fill;
+    relief=relief*(1.-joint.fill)+joint.relief*old+(.0007*grit.x+.0005*sand.y)*joint.fill;
 
     // Salt that came out white, soot, and lichen.
     color=mix(color,vec3(.560,.535,.490),.42*smoothstep(.50,.80,wall.z*.7+.3*lump.x)*(.4+.6*grit.z)*old*(1.-c.inside));
@@ -62,24 +62,42 @@ fn brick(c:Cut,kind:i32)->Finish{
     let grown=lichen(c,q,.55*smoothstep(.50,.75,.7*wall.y+.3*r.y+.2*c.up));
     color=mix(color,grown.rgb,grown.a);
 
-    // Inside it is lighter, and full of grit.
-    let core=mix(vec3(.420,.285,.215),vec3(.500,.365,.285),dent.x)*(.70+.40*sand.x+.25*grit.x);
+    // Inside it is raw and red, and full of grit.
+    let crumb=mix(vec3(.430,.190,.115),vec3(.520,.265,.165),dent.x)*(.62+.45*sand.x+.35*grit.x);
+    let core=mix(crumb,vec3(.590,.500,.400),.55*smoothstep(.66,.80,grit.y));
     color=mix(color,core,.92*c.fresh);
     relief+=c.fresh*(.007*lump.x+.004*dent.x+.0015*grit.x);
     return Finish(color,relief,(r.xyz-.5)*.07*old,rough,0.);
 }
-// What old walls have inside: rubble and broken bricks in lime.
+// What old walls have inside: broken bricks, more or less in courses, in more
+// lime than the front would show.
 fn rubble_core(c:Cut)->Finish{
     let q=c.own;
     let lump=grains(q,.045);
-    let grit=grains(q.zxy,.0042);
-    let stone=strewn(q,.085);
-    let bare=1.-smoothstep(.026,.034,stone.x+.022*(lump.x-.5));
-    let lime=vec3(.500,.455,.370)*(.78+.30*lump.y+.24*grit.x);
-    var rock=mix(vec3(.300,.270,.225),vec3(.450,.400,.315),stone.y);
-    rock=mix(rock,vec3(.330,.180,.130),step(.70,stone.z))*(.80+.40*grit.y);
-    let color=mix(lime,rock,bare)*(1.-.35*smoothstep(.022,.036,stone.x)*bare);
-    return Finish(color,.007*bare*lump.z+.004*lump.x+.0012*grit.x*fine(c,.004),vec3(0.),.95,0.);
+    let dent=detail(c,q.yzx,.014);
+    let grit=detail(c,q.zxy,.0042);
+    // On a level face one sees their wide sides, on any other one the courses.
+    let lies=c.low>49.;
+    let level=select(select(q.xy,q.xz,c.rise.y>.5),q.yz,c.rise.x>.5);
+    let at=select(vec2(dot(q,1.-c.rise),c.high),level,lies)+.016*(lump.yx-.5)+.006*(dent.yx-.5);
+    let thick=select(.075,.112,lies);
+    let row=at.y/thick;
+    let r=roll(vec3(floor(row),floor(c.tone*97.),5.));
+    let along=at.x/mix(.105,.190,r.x)+7.*r.y;
+    let own=roll(vec3(floor(along),floor(row),floor(c.tone*89.)));
+    // No two are as long, and lime is all there is where one is missing.
+    let across=(.5-abs(fract(along)-.5))*.13-.012*own.x;
+    let bed=(.5-abs(fract(row)-.5))*thick-.006*own.y;
+    let edge=min(across,bed)-.05*step(.88,own.z);
+    let bare=smoothstep(.002,.008,edge-.012*smoothstep(.50,.80,lump.z));
+    let lime=vec3(.500,.455,.370)*(.72+.34*lump.y+.18*dent.z+.30*grit.x);
+    var clay=mix(vec3(.350,.215,.160),vec3(.245,.150,.120),own.x);
+    clay=mix(clay,vec3(.400,.270,.180),step(.75,own.y))*(.62+.40*dent.y+.40*grit.y);
+    // Lime sticks to them, and a shadow lies where they stand back.
+    clay=mix(clay,lime,.55*smoothstep(.52,.74,.6*dent.x+.4*lump.y));
+    let color=mix(lime*(1.-.40*smoothstep(-.006,.002,edge)),clay,bare);
+    let relief=.010*bare*(.4+own.z)+.007*lump.x+.004*dent.x+.0012*grit.x;
+    return Finish(color,relief,(own-.5)*.22*bare,.95,0.);
 }
 fn concrete(c:Cut)->Finish{
     if c.paint>0 {return rubble_core(c);}
@@ -97,20 +115,27 @@ fn concrete(c:Cut)->Finish{
     let grain=grains(vec3(q.x*.05,q.y*.05,0.)+vec3(0.,0.,c.high),.004);
     color*=.88+.24*plank.x+.12*(grain.x-.5)*fine(c,.006);
     let fin=covers(c,gap,.0018)*old*step(.4,plank.y);
+    color*=1.-.22*fin;
     // Bubbles rose along the form.
     let hole=pocks(c,q,.040,.8)*old;
     color*=1.+.22*(sand.x-.5)*fine(c,.003)+.20*(dent.x-.5)*fine(c,.02);
     color*=1.-min(.55,200.*hole);
-    let dirt=soot(c);
-    color*=1.-.50*dirt*(.6+.4*dent.y)*old;
+    // Water ran down it: it left dirt, lime, and rust from the iron inside.
+    let run=grains(c.place*vec3(1.,.07,1.),.060);
+    let far=grains(c.place*vec3(1.,.5,1.),1.1);
+    color*=1.-.44*smoothstep(.42,.74,.5*run.x+.5*far.x)*(.6+.4*dent.y)*old;
+    color=mix(color,vec3(.560,.545,.505),.40*smoothstep(.54,.76,.5*run.y+.5*far.y)*old);
+    color=mix(color,color*vec3(1.02,.76,.52),.70*smoothstep(.60,.78,.5*run.z+.5*far.z)*old);
     let seam=joint(c,.0025)*old;
     color*=1.-.55*seam;
-    var relief=.0014*lump.y+.0007*dent.y*fine(c,.02)+.0004*grain.x*fine(c,.006)+.0002*sand.x*fine(c,.003)+.0013*fin-hole-.004*seam;
+    var relief=.0014*lump.y+.0007*dent.y*fine(c,.02)+.0004*grain.x*fine(c,.006)+.0002*sand.x*fine(c,.003)+.0013*fin*fine(c,.003)-hole-.004*seam;
     // Gravel shows where it broke.
-    let stone=strewn(q,.021);
-    let pebble=1.-smoothstep(.0085,.0105,stone.x+.002*(dent.x-.5));
-    let core=mix(vec3(.420,.405,.370)*(.8+.4*sand.x),mix(vec3(.210,.200,.190),vec3(.460,.400,.330),stone.y),pebble);
-    color=mix(color,core,.92*c.fresh);
-    relief+=c.fresh*(.006*lump.x+.005*pebble+.001*sand.x);
+    if c.fresh>0. {
+        let stone=strewn(q,.021);
+        let pebble=1.-smoothstep(.0085,.0105,stone.x+.002*(dent.x-.5));
+        let core=mix(vec3(.420,.405,.370)*(.8+.4*sand.x),mix(vec3(.210,.200,.190),vec3(.460,.400,.330),stone.y),pebble);
+        color=mix(color,core,.92*c.fresh);
+        relief+=c.fresh*(.006*lump.x+.005*pebble+.001*sand.x);
+    }
     return Finish(color,relief,vec3(0.),.92,0.);
 }

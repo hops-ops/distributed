@@ -2,6 +2,7 @@
 //! contacts remain in absolute room space; only their GPU upload is rebased.
 //! Roofs are rasterized once from the actual streamed architecture batch.
 use super::*;
+use crate::architecture::stones::Skin;
 use crate::exposure::SurfaceRain;
 use distributed_game_three::three_rs_wasm::math::Vector2;
 use distributed_game_world::{
@@ -119,6 +120,50 @@ impl RoofGrid {
                     *cell = RoofSample { height: y, cover };
                 }
             }
+        }
+    }
+}
+
+/// A map of the roofs of a building for climate.wgsl: how high they are, in
+/// twelfths of a metre from 2 m below the ground, or 0 where there is none.
+pub(super) struct Shelter {
+    /// Where it begins in its room (m).
+    pub from: [f32; 2],
+    pub heights: [u8; Self::SIDE * Self::SIDE],
+}
+impl Shelter {
+    pub const SIDE: usize = 64;
+
+    /// Cells twice as wide as those of a grid, around the middle of what is in it.
+    /// A wall on its own shelters nothing, so a cell needs a roof all over.
+    fn of(grid: &RoofGrid) -> Self {
+        let high = |x: usize, y: usize| grid.cells[y * ROOF_WIDTH + x].height;
+        let half = ROOF_WIDTH / 2;
+        let filled = |i: &usize| {
+            let (a, b) = (2 * i, 2 * i + 1);
+            let any = |of: &dyn Fn(usize, usize) -> f32| {
+                (0..ROOF_WIDTH).any(|j| of(a, j).max(of(b, j)).is_finite())
+            };
+            [any(&high), any(&|i, j| high(j, i))]
+        };
+        let from = [0, 1].map(|k| {
+            let mut all = (0..half).filter(|i| filled(i)[k]);
+            let first = all.next().unwrap_or(0);
+            let last = all.next_back().unwrap_or(first);
+            (first + last).div_ceil(2).saturating_sub(Self::SIDE / 2)
+        });
+        let heights = std::array::from_fn(|i| {
+            let [x, y] = [from[0] + i % Self::SIDE, from[1] + i / Self::SIDE];
+            if x.max(y) >= half {
+                return 0;
+            }
+            let all = (0..4).map(|k| high(2 * x + k % 2, 2 * y + k / 2));
+            let least = all.fold(f32::MAX, f32::min);
+            ((least + 2.) * 12.).round().clamp(0., 255.) as u8
+        });
+        Self {
+            from: from.map(|v| (ROOF_MIN + 2. * ROOF_CELL * v as f64) as f32),
+            heights,
         }
     }
 }
@@ -243,19 +288,27 @@ impl Patch {
 
 /// Select exposed sloped roof triangles, distributed across structures. A
 /// drainage chart ends at a true low eave, rather than an interior roof tile.
-fn roofs(structures: &Architecture) -> (RoofGrid, Vec<Patch>) {
+fn roofs(structures: &Architecture, built: &Skin) -> (RoofGrid, Vec<Patch>) {
+    fn triangles<'a>(
+        positions: &'a [f32],
+        indices: &'a [u32],
+    ) -> impl Iterator<Item = (u32, [Vector3; 3])> + 'a {
+        let positions = positions.as_chunks::<3>().0;
+        let corners = indices.as_chunks::<3>().0.iter();
+        corners.map(|ids| (ids[0], ids.map(|i| point(positions[i as usize]))))
+    }
     let mut grid = RoofGrid::empty();
-    let positions = structures.positions.as_chunks::<3>().0;
     let mut candidates = Vec::new();
-    for ids in structures.indices.as_chunks::<3>().0 {
-        let p = ids.map(|i| point(positions[i as usize]));
+    let grown = triangles(&structures.positions, &structures.indices)
+        .map(|(i, p)| (p, structures.materials[i as usize] == Surface::Foliage));
+    let built = triangles(&built.positions, &built.indices).map(|(_, p)| (p, false));
+    for (p, foliage) in grown.chain(built) {
         let [a, b, c] = p;
         let normal = (b - a).cross(c - a);
         let area = normal.length() * 0.5;
         if area < 0.0001 || normal.y.abs() < 1e-5 || p.iter().all(|p| p.y < 0.12) {
             continue;
         }
-        let foliage = structures.materials[ids[0] as usize] == Surface::Foliage;
         grid.triangle(p, if foliage { 0.55 } else { 1. });
         let vertical = normal.y.abs() / (area * 2.);
         // A folded leaf has a smaller catchment than a slope of slate.
@@ -345,24 +398,25 @@ struct Tile {
     roof_patches: Vec<Patch>,
     static_patches: Vec<Patch>,
     /// What stands of a wall or a cottage, and the damage that it shows.
-    ruin: Option<(Vec<u8>, RoofGrid)>,
+    ruin: Option<(Vec<u8>, RoofGrid, Shelter)>,
     pool: Option<SurfacePool>,
 }
 impl Tile {
     fn roof(&self, p: Vector2) -> Option<RoofSample> {
-        let ruin = self.ruin.as_ref().and_then(|(_, grid)| grid.sample(p));
+        let ruin = self.ruin.as_ref().and_then(|(_, grid, _)| grid.sample(p));
         let other = self.roof.sample(p);
         let higher = |a: &RoofSample, b: &RoofSample| a.height.total_cmp(&b.height);
         ruin.into_iter().chain(other).max_by(higher)
     }
     fn shelter(&mut self, ruin: &ruin::Ruin) {
-        if self.ruin.as_ref().is_none_or(|(d, _)| *d != ruin.damage) {
+        if self.ruin.as_ref().is_none_or(|(d, ..)| *d != ruin.damage) {
             let mut grid = RoofGrid::empty();
             for [a, b, c, d] in ruin.faces() {
                 grid.triangle([a, b, c].map(point), 1.);
                 grid.triangle([b, c, d].map(point), 1.);
             }
-            self.ruin = Some((ruin.damage.clone(), grid));
+            let shelter = Shelter::of(&grid);
+            self.ruin = Some((ruin.damage.clone(), grid, shelter));
         }
     }
     fn ensure_pool(&mut self, room: &RoomChunk, listener: Vector3) -> Result<(), String> {
@@ -724,9 +778,10 @@ impl Rain {
         ctx: &PitRoomContext,
         layout: &PitRoomLayout,
         structures: &Architecture,
+        built: &Skin,
     ) {
         let key = (ctx.x, ctx.y);
-        let (roof, roof_patches) = roofs(structures);
+        let (roof, roof_patches) = roofs(structures, built);
         self.tiles.insert(
             key,
             Tile {
@@ -742,6 +797,11 @@ impl Rain {
         );
     }
 
+    /// The roofs of what was built in a room.
+    pub(super) fn shelter(&self, room: RoomKey) -> Option<&Shelter> {
+        Some(&self.tiles.get(&room)?.ruin.as_ref()?.2)
+    }
+
     /// On an actual tree-scar transition rasterize only the living tree
     /// batch. The permanent roofs remain cached, and the same merged sample
     /// supplies both falling rain contacts and exposed drainage channels.
@@ -749,7 +809,7 @@ impl Rain {
         let Some(tile) = self.tiles.get_mut(&(ctx.x, ctx.y)) else {
             return;
         };
-        let (tree_roof, tree_patches) = roofs(trees);
+        let (tree_roof, tree_patches) = roofs(trees, &Skin::default());
         tile.roof = tile.static_roof.clone();
         for (roof, canopy) in tile.roof.cells.iter_mut().zip(tree_roof.cells) {
             if canopy.height > roof.height {

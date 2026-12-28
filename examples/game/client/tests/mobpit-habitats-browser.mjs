@@ -28,6 +28,7 @@ async function checkMeadowSlam(page) {
 		const sync = renderer.sync.bind(renderer);
 		let player;
 		let state = 0;
+		let drawn = 0;
 		renderer.setCamera(2.6, 0.63, 9.6);
 		renderer.sync = (json, dt) => {
 			if (!player) {
@@ -37,6 +38,7 @@ async function checkMeadowSlam(page) {
 			}
 			renderer.setFollow(player.rx * roomSize + player.x, player.z + 1.2, player.ry * roomSize + player.y, 10_000);
 			renderer.shake(0, 0, 0);
+			drawn++;
 			return sync(JSON.stringify([player, {
 				k: 'meadow-slam', kind: 'mob', rx: player.rx, ry: player.ry,
 				x: player.x + 2.6, y: player.y + 1.1, z: player.z + 0.13,
@@ -47,9 +49,10 @@ async function checkMeadowSlam(page) {
 			state = winding ? 2 : 0;
 			renderer.setGrass(quality, 1.55, 0, false, 0);
 			// The captures are compared pixel by pixel. The camera takes some
-			// seconds to settle over the ground of the staged spot.
+			// seconds to settle over the ground of the staged spot. Not every
+			// animation frame draws one.
 			for (let from, moved = 1; moved > 0.02;) {
-				for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+				for (const before = drawn; drawn < before + 2;) await new Promise(requestAnimationFrame);
 				const to = renderer.project(player.rx * roomSize + player.x, player.z, player.ry * roomSize + player.y);
 				if (from) moved = Math.hypot(to[0] - from[0], to[1] - from[1]);
 				from = to;
@@ -99,7 +102,7 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 		await page.evaluate(() => localStorage.setItem('game-demos.name', 'Explorer'));
 		const cards = page.locator('main a');
 		const zones = await cards.evaluateAll(links => links.map(link => new URL(link.href).searchParams.get('zone')));
-		assert.equal(zones.length, 38);
+		assert.equal(zones.length, 39);
 		assert.ok(zones.includes(AIRFIELD_ZONE));
 		assert.equal(new Set(zones).size, zones.length);
 		for (const landmark of ['storm', 'smithy', 'fall', 'garden', 'tree', 'vent', 'deep', 'home']) {

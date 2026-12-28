@@ -1,12 +1,14 @@
 //! What a joiner makes: the front of the shop, windows, doors, the stairs, and
 //! what a shop needs within.
+use super::roof::tie;
 use super::works::{leans, Face, Sash, Span, Works};
 use super::{
-    cuts, Concrete, Form, Glass, Glasswool, Iron, Limestone, Oak, Pine, Plasterboard, Tile, ARCH,
-    BACK, BASE, BEAM, BLUE, COURSE, FLOOR, FRONT, GOING, HALF, HEAD, JOIST, JOISTS, LINEN, LINTEL,
-    LONG, OILED, OPENING, OUT, PLASTER, QUARTER, RED, RISE, SILL, STEPS, THICK, UPPER, WELL, WHITE,
+    cuts, joist_at, Concrete, Form, Glass, Glasswool, Iron, Limestone, Oak, Pine, Plasterboard,
+    ARCH, BACK, BASE, BEAM, BLUE, COURSE, FLOOR, FRONT, GOING, HALF, HEAD, JOIST, JOISTS, LATHED,
+    LINEN, LINTEL, LONG, OILED, OPENING, OUT, PLASTER, QUARTER, RISE, SHEETS, SILL, STEPS, THICK,
+    UPPER, WELL, WHITE,
 };
-use crate::masonry::Frame;
+use crate::masonry::{material::LIT, Frame, DRUM};
 
 /// Clear height of the doors.
 const DOOR: i16 = 2100;
@@ -23,10 +25,11 @@ impl Works {
         let ends = [10 * QUARTER, LONG - 10 * QUARTER];
         self.keep(on.space(ends, [0, THICK + PLASTER], [FLOOR, BEAM]));
         let middle = LONG / 2;
-        let door = [middle - 550, middle + 550];
+        // Twice as wide as a player, who then gets in without aiming.
+        let door = [middle - 750, middle + 750];
         // One timber carries the wall from pier to pier, or it would sag and rack
         // the joiner's work, which ends just below. Iron behind the glass helps.
-        let iron = [door[0] - POST - 68, door[1] + POST + 68];
+        let iron = [door[0] - POST, door[1] + POST];
         for x in iron {
             self.column([x, 184], 64, [BASE, BEAM]);
         }
@@ -43,7 +46,7 @@ impl Works {
             for x in [ends[0], ends[1] - POST] {
                 // Beside the piers they line all of the opening.
                 let door = x + POST == door[0] || x == door[1];
-                let deep = [30, if door { 118 } else { THICK }];
+                let deep = [30, if door { 118 } else { THICK + PLASTER }];
                 let post = on.space([x, x + POST], deep, [BASE + 60, top]);
                 self.put(post, Pine).paint = BLUE;
             }
@@ -52,7 +55,10 @@ impl Works {
         self.put(on.space(door, [-300, -60], [0, BASE - 15]), Limestone);
         let head = on.space(door, [30, 118], [FLOOR + DOOR, top]);
         self.put(head, Pine).paint = BLUE;
-        self.leaf_of_door(on, door[0], 118);
+        // It folds to one side, away from the stairs.
+        for i in 0..2 {
+            self.leaf_of_door(on, [door[0] + 44 * i, 118], 740);
+        }
 
         for bay in [
             [ends[0] + 4 + POST, door[0] - POST],
@@ -96,24 +102,25 @@ impl Works {
                 &light([30, 38], 26, [6, 1]),
             );
             // Behind the glass, clear of the iron, the best of what it sells.
-            // On the side of the stairs there is less room.
+            // On the side of the stairs it stands higher than who goes there, on
+            // one leg and nailed to the last post. That leg stands on the stones
+            // of the wall, where there is no floor yet.
             let left = bay[1] < middle;
-            let along = if left {
-                [bay[0], iron[0] - 68]
+            let (along, deep, leg, up) = if left {
+                let along = [bay[0], iron[0] - 68];
+                (along, 540, [490, 535], [FLOOR, cill + 50])
             } else {
-                [iron[1] + 68, bay[1]]
+                let along = [iron[1] + 68, bay[1]];
+                (along, 280, [178, 223], [BASE, FLOOR + 1780])
             };
-            let deep = if left { 540 } else { 280 };
-            let (up, foot) = ([cill + 20, cill + 50], [FLOOR, cill + 20]);
-            self.put(on.space(along, [118, deep], up), Pine).paint = OILED;
-            for x in [along[0] + 20, along[1] - 70] {
-                self.put(on.space([x, x + 45], [deep - 50, deep - 5], foot), Pine);
+            let (under, top) = (up[1] - 30, up[1]);
+            self.put(on.space(along, [118, deep], [under, top]), Pine)
+                .paint = OILED;
+            let legs = [along[0] + 20, along[1] - 70];
+            for x in &legs[..if left { 2 } else { 1 }] {
+                self.put(on.space([*x, x + 45], leg, [up[0], under]), Pine);
             }
-            self.goods(along, [200, up[1]], true);
-            if left {
-                self.goods(along, [400, up[1]], false);
-                self.goods([along[0] + 120, along[1] - 120], [400, up[1] + 260], false);
-            }
+            self.window_goods(along, top, left);
         }
 
         // The board with the name, between two brackets and below a cornice.
@@ -148,11 +155,13 @@ impl Works {
     /// Letters of wood on the board over the front: thick strokes down, thin
     /// ones across, and a serif where one ends.
     fn sign(&mut self, text: &str, foot: i16) {
-        const THICK: f32 = 40.;
+        const THICK: f32 = 34.;
         const THIN: f32 = 12.;
+        /// Painters of signs draw letters wide, to be read from across the street.
+        const WIDE: f32 = 1.3;
         // Between two letters, and between two words.
-        const APART: f32 = 20.;
-        const SPACE: f32 = 70.;
+        const APART: f32 = 42.;
+        const SPACE: f32 = 60.;
         // How wide each is, and its strokes: from where to where, along and up
         // twice, and how wide.
         type Letter = (f32, &'static [[f32; 5]]);
@@ -223,17 +232,18 @@ impl Works {
                 _ => (SPACE, &[]),
             }
         };
-        let long: f32 = text.chars().map(|c| letter(c).0 + APART).sum();
+        let long: f32 = text.chars().map(|c| WIDE * letter(c).0 + APART).sum();
         let mut left = 0.5 * (f32::from(LONG) - long + APART);
         for of in text.chars() {
             let (wide, strokes) = letter(of);
             for &[x, z, to_x, to_z, thick] in strokes {
+                let [x, to_x] = [x, to_x].map(|v| WIDE * v);
                 let half = 0.5 * (to_x - x).atan2(to_z - z);
                 let frame = Frame {
                     at: [left + x, -35., f32::from(foot) + z].map(|v| v * 1e-3),
                     turn: [0., half.sin(), 0., half.cos()],
                 };
-                let on = self.lattice(frame);
+                let on = self.plan.lattice(frame);
                 let long = (to_x - x).hypot(to_z - z) as i16;
                 let side = thick as i16 / 2;
                 // Thin ones lie a little deeper.
@@ -241,18 +251,18 @@ impl Works {
                 let stroke = self.lay([[-side, -out, 0], [side, 0, long]], Pine);
                 (stroke.frame, stroke.paint) = (on, WHITE);
             }
-            left += wide + APART;
+            left += WIDE * wide + APART;
         }
     }
 
     /// A door that stands open: its lower half has panels and its upper one
     /// panes. It hangs at a place along a wall, so far in from its front.
-    fn leaf_of_door(&mut self, on: Face, hinge: i16, deep: i16) {
+    fn leaf_of_door(&mut self, on: Face, [hinge, deep]: [i16; 2], long: i16) {
         let at = on.space([hinge; 2], [deep; 2], [0; 2])[0];
         let leaf = Face {
             at: [at[0], at[1]],
             turn: (on.turn + 1) % 4,
-            long: 1080,
+            long,
         };
         let (thick, up) = ([0, 44], [FLOOR + 10, FLOOR + DOOR - 10]);
         let half = up[0] + 850;
@@ -300,18 +310,16 @@ impl Works {
         let reach = [a - 3 * QUARTER, b + 3 * QUARTER];
         let ties = on.space(reach, [HALF, THICK - 4], up);
         self.put(ties, Concrete).paint = 1;
-        let board = on.space(
-            [a - QUARTER, b + QUARTER],
-            [HALF, THICK + 40],
-            [SILL, SILL + 25],
-        );
+        // One of them is beside the stairs, where nobody shall catch on it.
+        let flush = THICK + SHEETS[1];
+        let board = on.space([a - QUARTER, b + QUARTER], [HALF, flush], [SILL, SILL + 25]);
         self.put(board, Pine).paint = WHITE;
         self.head(on, [a, b], HEAD, key);
 
         // The box stands on that board and touches no brick.
         let [low, high] = [SILL + 25, HEAD - 44];
         let [c, d] = [a + 24, b - 24];
-        let deep = [HALF + 4, THICK + PLASTER];
+        let deep = [HALF + 4, flush];
         let ends = [a - QUARTER + 4, b + QUARTER - 4];
         for (along, up) in [
             ([ends[0], c], [low, HEAD - 4]),
@@ -382,7 +390,7 @@ impl Works {
         ] {
             self.put(on.space(along, [90, 200], up), Pine).paint = BLUE;
         }
-        self.leaf_of_door(on, c, 200);
+        self.leaf_of_door(on, [c, 200], 1080);
     }
 
     /// Treads and risers between two strings, and a rail on the open side.
@@ -400,39 +408,49 @@ impl Works {
         // Each stands on the back of the tread below it. Thin ones would tip.
         const RISER: i16 = 100;
         let foot = far - TREADS * GOING;
-        let x = [from + BOARD, to - BOARD];
+        // Nothing sticks out beside the way up, or a player's shoulders catch on
+        // it. So the steps reach the wall, where no string is to be seen.
+        let x = [from + BOARD, to];
         self.keep([[from, foot - 40, FLOOR], [to, near, JOISTS]]);
         self.keep([[from, near, FLOOR], [to, far, UPPER]]);
         for i in 0..TREADS {
             let y = foot + GOING * i;
             let z = FLOOR + RISE * i;
             let up = [z, z + RISE - TREAD];
+            // The first one ends at the newel, which is in line with the rail.
+            let x = [if i > 0 { x[0] } else { from + 88 }, x[1]];
             // The first step is one block, which holds the strings as well.
             let thick = if i > 0 { RISER } else { RISER + GOING };
             let riser = [y + NOSE, y + NOSE + thick];
-            self.put([[x[0], riser[0], up[0]], [x[1], riser[1], up[1]]], Pine);
+            self.put([[x[0], riser[0], up[0]], [x[1], riser[1], up[1]]], Pine)
+                .paint = WHITE;
             let behind = (riser[0] + RISER + GOING).min(far + 78);
-            self.put([[x[0], y, up[1]], [x[1], behind, z + RISE]], Pine);
+            self.put([[x[0], y, up[1]], [x[1], behind, z + RISE]], Pine)
+                .paint = OILED;
         }
         // The last riser hangs on the floor above. That sinks with the walls, and
         // so posts of their own carry the stairs, at half their height and below
         // the last tread.
         let up = [FLOOR + RISE * TREADS + 2, UPPER - 31];
         let riser = [far + NOSE, far + 80];
-        self.put([[x[0], riser[0], up[0]], [x[1], riser[1], up[1]]], Pine);
+        self.put([[x[0], riser[0], up[0]], [x[1], riser[1], up[1]]], Pine)
+            .paint = WHITE;
         for i in [TREADS / 2, TREADS - 1] {
             let y = foot + GOING * i + NOSE + RISER + 10;
             let up = [FLOOR, FLOOR + RISE * (i + 1) - TREAD];
             for x in [x[0] + 10, x[1] - 90] {
-                self.put([[x, y, up[0]], [x + 80, y + 80, up[1]]], Pine);
+                self.put([[x, y, up[0]], [x + 80, y + 80, up[1]]], Pine)
+                    .paint = WHITE;
             }
         }
         // One board goes along the edge of the well and carries the rail.
         let edge = WELL[0][0];
         let board = [[edge - JOIST / 2, near, UPPER - 29], [from, far, UPPER]];
         self.put(board, Pine).paint = OILED;
-        // Beside the well the plaster goes on, where elsewhere the floor is.
+        // Beside the well the plaster goes on, where elsewhere the floor and its
+        // skirting are.
         let wall = LONG - THICK;
+        self.keep([[wall - PLASTER, near, JOISTS], [wall, far, UPPER + 150]]);
         for y in cuts([near, far], 800, 0).windows(2) {
             let bare = (y[1] - y[0]) / 4;
             let up = [JOISTS + COURSE, JOISTS + 2 * COURSE];
@@ -440,22 +458,23 @@ impl Works {
             self.put(batten, Pine);
             let sheet = [
                 [wall - 32, y[0] + 2, JOISTS + 2],
-                [wall - 20, y[1], UPPER + 2],
+                [wall - 20, y[1], UPPER + 150],
             ];
-            self.put(sheet, Plasterboard).paint = WHITE;
+            self.put(sheet, Plasterboard).paint = LATHED;
         }
-        // Strings and rail lie along the line through the noses.
+        // Strings and rail lie along the line through the noses. A leaning piece is
+        // felt every few centimetres only: where the rail begins, most of its
+        // balusters are found.
         let line = Frame {
             at: [0, foot, FLOOR + RISE].map(|v| f32::from(v) * 1e-3),
             turn: leans(f32::from(RISE) / f32::from(GOING)),
         };
-        let on = self.lattice(line);
+        let on = self.plan.lattice(line);
         let steep = f32::from(GOING).hypot(f32::from(RISE)) / f32::from(GOING);
         let long = (steep * f32::from(TREADS * GOING)) as i16;
         for (x, up, out, paint) in [
-            ([from, from + BOARD], [60, long - 160], [-200, 45], WHITE),
-            ([to - BOARD, to], [60, long - 160], [-200, 45], WHITE),
-            ([from + 40, from + 85], [584, long + 480], [660, 705], 0),
+            ([from, from + BOARD], [190, long - 210], [-200, 45], WHITE),
+            ([from + 40, from + 85], [764, long + 455], [660, 705], 0),
         ] {
             let space = [[x[0], up[0], out[0]], [x[1], up[1], out[1]]];
             let seat = self.lay(space, Pine);
@@ -469,60 +488,35 @@ impl Works {
         // well.
         for i in 0..TREADS - 1 {
             let tread = FLOOR + RISE * (i + 1);
-            for y in [40, 40 + GOING / 2] {
+            // The newel is where the very first would be.
+            for y in [40, 40 + GOING / 2].into_iter().skip(usize::from(i == 0)) {
                 let rail = tread + y * RISE / GOING + (660. * steep) as i16;
-                post([from + 54, foot + GOING * i + y], 28, [tread, rail + 4]);
+                // Let into it a little, as it leans and their tops are level.
+                post([from + 54, foot + GOING * i + y], 28, [tread, rail + 8]);
             }
         }
         let rail = [UPPER + 880, UPPER + 925];
-        for y in (near + 130..far - 60).step_by(140) {
+        for y in (near + 130..far - 140).step_by(140) {
             post([edge - 39, y], 28, [UPPER, rail[0]]);
         }
         for x in (edge + 120..to - 60).step_by(140) {
             post([x, near - 39], 28, [UPPER, rail[0]]);
         }
-        post([from + 22, foot - 80], 80, [FLOOR, FLOOR + 1100]);
+        // The first one stands beside a step, or it would be in the way to them.
+        post([from + 5, foot + 26], 80, [FLOOR, FLOOR + 1200]);
         post([edge - 60, near - 60], 80, [UPPER, UPPER + 1000]);
-        post([edge - 80, far], 80, [UPPER, UPPER + 1050]);
-        post([from + 22, far], 80, [UPPER, UPPER + 1050]);
+        // The last two stand back from the landing, which is hardly wider than a player.
+        post([edge - 80, far - 84], 80, [UPPER, UPPER + 1050]);
+        post([from + 5, far - 84], 80, [UPPER - RISE, UPPER + 1050]);
         let along = [
             [edge - 47, near + 24, rail[0]],
-            [edge - 2, far - 4, rail[1]],
+            [edge - 2, far - 88, rail[1]],
         ];
         self.put(along, Pine);
         self.put(
             [[edge + 24, near - 47, rail[0]], [to, near - 2, rail[1]]],
             Pine,
         );
-    }
-
-    /// What stands on a shelf: jars, or boxes of tea.
-    fn goods(&mut self, along: Span, [y, z]: [i16; 2], jars: bool) {
-        static JAR: Form = Form::Round {
-            profile: &[
-                [0., 0.7],
-                [0.08, 0.9],
-                [0.5, 1.],
-                [0.72, 0.9],
-                [0.8, 0.62],
-                [0.81, 0.76],
-                [0.9, 0.7],
-                [1., 0.2],
-            ],
-            flutes: 0,
-        };
-        let [wide, high] = if jars { [130, 230] } else { [210, 260] };
-        let n = (along[1] - along[0]) / (wide + 20);
-        for i in 0..n {
-            let x = along[0] + ((along[1] - along[0]) / n * (2 * i + 1) - wide) / 2;
-            let lo = [x, y - wide / 2, z];
-            let space = [lo, [lo[0] + wide, lo[1] + wide, z + high]];
-            if jars {
-                self.put(space, Tile).form = JAR;
-            } else {
-                self.put(space, Pine).paint = [BLUE, RED, OILED][i as usize % 3];
-            }
-        }
     }
 
     /// A chest of thin boards, in which tea comes.
@@ -541,9 +535,36 @@ impl Works {
         }
     }
 
+    /// Globes of milk glass on rods: over the counter, behind the window so that
+    /// the street sees it, and upstairs. Too close to a wall they burn it white.
+    pub fn lamps(&mut self) {
+        static GLOBE: [[f32; 2]; 9] = [
+            [0., 0.4],
+            [0.05, 0.62],
+            [0.15, 0.85],
+            [0.3, 0.97],
+            [0.5, 1.],
+            [0.7, 0.96],
+            [0.85, 0.81],
+            [0.95, 0.6],
+            [1., 0.5],
+        ];
+        let joist = |i| [joist_at(i) + JOIST / 2, JOISTS];
+        for ([x, top], y, foot) in [
+            (joist(2), 3500, FLOOR + 1750),
+            (joist(1), 1100, FLOOR + 1900),
+            (tie(3), 1800, UPPER + 1900),
+        ] {
+            let neck = foot + 180;
+            self.round([x, y], 90, [foot, neck], Glass, &GLOBE).paint = LIT;
+            self.round([x, y], 45, [neck, neck + 25], Iron, &DRUM);
+            self.round([x, y], 10, [neck + 25, top], Iron, &DRUM);
+        }
+    }
+
     /// A counter, and shelves on the wall behind it.
     pub fn fittings(&mut self) {
-        let (x, y) = ([760, 2960], [3360, 3880]);
+        let (x, y) = ([760, 3000], [3360, 3880]);
         let top = FLOOR + 920;
         // Upright boards between a plinth and the top.
         for x in [x[0], (x[0] + x[1]) / 2 - 20, x[1] - 40] {
@@ -575,10 +596,7 @@ impl Works {
                 let along = [bay[0] + 30, bay[1]];
                 self.put([[along[0], y[0], z], [along[1], y[1], z + 25]], Pine)
                     .paint = WHITE;
-                if i < 5 {
-                    let jars = (k + i as usize).is_multiple_of(2);
-                    self.goods(along, [behind - 150, z + 25], jars);
-                }
+                self.stock([k as i16, i], [(along[0] + along[1]) / 2, z + 25]);
             }
         }
         // The stock is upstairs.

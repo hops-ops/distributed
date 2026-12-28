@@ -3,8 +3,10 @@
 
 use distributed_game_world::weather::clouds::CloudscapeSpec;
 
-pub(crate) const GRAIN_PHASES: usize = 6;
-const COVER_PERIOD: f64 = 52_428.8;
+/// After how many metres the noise of the clouds repeats itself: regions of
+/// moist air, heaps, their billows, curls and frays, and the ice far above.
+pub(crate) const PERIODS: [f64; 6] = [7400., 1730., 1010., 370., 110., 12_000.];
+const SEED_RANGE: f64 = 52_428.8;
 // The storm grain wavelengths are 168, 62 and 15 metres. This is their
 // least common multiple, allowing one continuous wrapped advection phase.
 const STORM_PERIOD: f64 = 26_040.;
@@ -78,54 +80,27 @@ impl CloudProfile {
 
 fn seeded_offset(seed: u32, salt: u32) -> f64 {
     let fraction = |s| f64::from(distributed_game_world::variation(s ^ salt) >> 8) / 16_777_216.;
-    (fraction(seed) - fraction(game_sim::mobpit::DEFAULT_SEED)) * COVER_PERIOD
+    (fraction(seed) - fraction(game_sim::mobpit::DEFAULT_SEED)) * SEED_RANGE
 }
 
-/// Coverage UV offset and the six grain coordinates. Each is already in
-/// texture cycles, wrapped independently to retain the exact wavelengths.
-/// The extra drift in the fine erosion layers matches the shader's original
-/// shear rates. Local ray positions are added after the floating-origin split.
-pub(crate) fn background(
-    observer: [f64; 3],
-    flow: [f64; 3],
-    seed: u32,
-) -> ([f32; 4], [[f32; 4]; GRAIN_PHASES]) {
-    let seed_shift = [
+/// Where the observer stands in the noise of each period, in cycles, and what
+/// part of a cycle a metre is. The finer ones drift faster, so that the clouds
+/// change while they pass. Each is wrapped here, where a world far from its
+/// origin still has the digits for it.
+pub(crate) fn drift(observer: [f64; 3], flow: [f64; 3], seed: u32) -> [[f32; 4]; PERIODS.len()] {
+    let start = [
         seeded_offset(seed, 0xe3a7_44d1),
         0.,
         seeded_offset(seed, 0x17fd_08a9),
     ];
-    let origin = std::array::from_fn::<_, 3, _>(|i| observer[i] + flow[i] + seed_shift[i]);
-    let wrap = |v: f64| v.rem_euclid(1.) as f32;
-    let cover = [
-        wrap((origin[0] + 0.48 * origin[1]) / COVER_PERIOD),
-        wrap((origin[2] - 0.41 * origin[1]) / COVER_PERIOD),
-        0.,
-        0.,
-    ];
-    let phase = |v: [f64; 3], scale: [f64; 3]| {
-        [
-            wrap(v[0] * scale[0]),
-            wrap(v[1] * scale[1]),
-            wrap(v[2] * scale[2]),
-            0.,
-        ]
-    };
-    let extra = |factor: f64| std::array::from_fn::<_, 3, _>(|i| origin[i] + flow[i] * factor);
-    let [a, b, c] = extra(0.09);
-    let [d, e, f] = extra(0.19);
-    let grain = [
-        phase(origin, [1. / 4480.; 3]),
-        phase(
-            [origin[2], origin[0], origin[1]],
-            [0.000147, 0.000096, 0.000168],
-        ),
-        phase(origin, [1. / 1320.; 3]),
-        phase([b, c, a], [1. / 345.; 3]),
-        phase([f, d, e], [1. / 94.; 3]),
-        phase(extra(0.092), [1. / 34.; 3]),
-    ];
-    (cover, grain)
+    std::array::from_fn(|i| {
+        let faster = 1. + 0.05 * i as f64;
+        let at = |k: usize| {
+            let along = observer[k] + flow[k] * faster + start[k];
+            (along / PERIODS[i]).rem_euclid(1.) as f32
+        };
+        [at(0), at(1), at(2), (1. / PERIODS[i]) as f32]
+    })
 }
 
 /// Vertical displacement in metres and rotating-deck phase in radians.
@@ -168,7 +143,13 @@ pub(crate) fn visibility(
     let light = mix(mix(mix(1.1, 0.8, wet), 0.7, tempest), 0.76, mist);
     let near_boss = (1. - f64::from(boss_distance) / 6.).clamp(0., 1.);
     let close = 1. - 0.5 * near_boss;
-    [clear * close, fade * close, light * (1. - 0.2 * near_boss)]
+    // The haze begins sooner near a boss, but what is large stays in sight.
+    let end = clear + fade;
+    [
+        clear * close,
+        end - clear * close,
+        light * (1. - 0.2 * near_boss),
+    ]
 }
 
 #[cfg(test)]
@@ -254,52 +235,28 @@ mod tests {
     }
 
     #[test]
-    fn background_phases_follow_the_same_world_point_across_signed_room_cuts() {
+    fn clouds_stand_still_when_the_origin_moves_with_the_observer() {
         let seed = 0xdead_beef;
         let flow = [52_380.4, 3.2, -92_111.8];
-        let displacement = [40., 2., -40.];
+        let step = [40., 2., -40.];
         for origin in [
             [-40_000_000., 1.5, 40_000_000.],
             [40_000_000., -2.2, -40_000_000.],
         ] {
-            let translated = std::array::from_fn(|i| origin[i] + displacement[i]);
-            let (cover_a, grain_a) = background(origin, flow, seed);
-            let (cover_b, grain_b) = background(translated, flow, seed);
-            let [x, y, z] = displacement;
-            let mask_delta = [(x + 0.48 * y) / COVER_PERIOD, (z - 0.41 * y) / COVER_PERIOD];
-            for i in 0..2 {
-                assert!(
-                    difference(cover_a[i].into(), f64::from(cover_b[i]) - mask_delta[i], 1.) < 1e-6
-                );
-            }
-            let detail_delta = [
-                displacement.map(|v| v / 4480.),
-                [z * 0.000147, x * 0.000096, y * 0.000168],
-                displacement.map(|v| v / 1320.),
-                [y / 345., z / 345., x / 345.],
-                [z / 94., x / 94., y / 94.],
-                displacement.map(|v| v / 34.),
-            ];
-            for i in 0..GRAIN_PHASES {
-                for j in 0..3 {
-                    assert!(
-                        difference(
-                            grain_a[i][j].into(),
-                            f64::from(grain_b[i][j]) - detail_delta[i][j],
-                            1.
-                        ) < 1e-6
-                    );
+            let a = drift(origin, flow, seed);
+            let b = drift(std::array::from_fn(|i| origin[i] + step[i]), flow, seed);
+            for i in 0..PERIODS.len() {
+                for k in 0..3 {
+                    let moved = f64::from(b[i][k]) - step[k] / PERIODS[i];
+                    assert!(difference(a[i][k].into(), moved, 1.) < 1e-6);
                 }
             }
-            assert_ne!(
-                background(origin, flow, seed),
-                background(origin, flow, seed ^ 1)
-            );
+            assert_ne!(a, drift(origin, flow, seed ^ 1));
         }
     }
 
     #[test]
-    fn fog_and_light_follow_local_conditions_and_preserve_boss_scaling() {
+    fn fog_and_light_follow_local_conditions_and_thicken_near_a_boss() {
         use distributed_game_world::weather::forecast::Preset;
         let at = |preset: Preset, distance| {
             let c = preset.conditions();
@@ -322,7 +279,8 @@ mod tests {
         assert!(approaching.into_iter().zip(storm).all(|(a, b)| a > b));
         let boss = at(Preset::Clear, 0);
         assert_eq!(boss[0], 18.);
-        assert_eq!(boss[1], 35.);
+        // One sees as far as elsewhere, or half a castle would be missing.
+        assert_eq!(boss[0] + boss[1], 106.);
         assert!((boss[2] - 0.88).abs() < 1e-9);
     }
 }

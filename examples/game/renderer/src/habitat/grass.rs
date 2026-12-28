@@ -32,6 +32,8 @@ pub(crate) struct Tile {
     pub height: f32,
     pub radius: f32,
     pub cover: f32,
+    /// Whether some of it is mown.
+    pub lawn: bool,
 }
 
 impl Tile {
@@ -44,6 +46,8 @@ impl Tile {
 #[derive(Default)]
 pub(crate) struct Survey {
     pub tiles: Vec<Tile>,
+    /// Lowest and highest x and y of what is mown.
+    pub lawn: Option<[[f32; 2]; 2]>,
     base: Arc<[u8]>,
     pub upload: Option<Arc<[u8]>>,
 }
@@ -90,7 +94,8 @@ impl Survey {
                     let clearance = clear.cover(point, |margin| fields.contains(point, margin));
                     if clearance > 0. {
                         let [a, b, c] = meadow::vertex_normal(terrain, row, col);
-                        stand = meadow::stand(ctx, point, [-a / b, -c / b], h, clearance, coast);
+                        let wild = meadow::stand(ctx, point, [-a / b, -c / b], h, clearance, coast);
+                        stand = clear.mow(point, wild);
                     }
                 }
                 bytes.extend(h.to_le_bytes());
@@ -102,7 +107,8 @@ impl Survey {
         }
         let base: Arc<[u8]> = bytes.into();
         Self {
-            tiles: Self::tiles(&base),
+            tiles: Self::tiles(&base, clear.lawn),
+            lawn: clear.lawn,
             upload: Some(Arc::clone(&base)),
             base,
         }
@@ -128,11 +134,11 @@ impl Survey {
                 data[at + 4..at + 8].fill(0);
             }
         }
-        self.tiles = Self::tiles(&page);
+        self.tiles = Self::tiles(&page, self.lawn);
         self.upload = Some(page);
     }
 
-    fn tiles(bytes: &[u8]) -> Vec<Tile> {
+    fn tiles(bytes: &[u8], lawn: Option<[[f32; 2]; 2]>) -> Vec<Tile> {
         let mut tiles = Vec::with_capacity(TILES * TILES);
         for index in 0..TILES * TILES {
             let start = (index % TILES + (index / TILES) * SIDE) * CELLS;
@@ -152,7 +158,12 @@ impl Survey {
                 // The height range is fixed for the life of the page. The
                 // view only adds the current grass length to this bound.
                 let half_height = (high - low) * 0.5 + 0.48;
+                let from = [index % TILES, index / TILES].map(|v| v as f32 * WIDTH - HALF);
+                let meets = |[min, max]: [[f32; 2]; 2]| {
+                    (0..2).all(|k| min[k] < from[k] + WIDTH && from[k] < max[k])
+                };
                 tiles.push(Tile {
+                    lawn: lawn.is_some_and(meets),
                     index: index as u8,
                     height: (low + high) * 0.5 + 0.48,
                     radius: HALF_DIAGONAL.hypot(half_height + 0.014),
@@ -233,6 +244,58 @@ mod tests {
         assert!(scraped > 0);
         page.excavate(&bed, &Default::default());
         assert_eq!(page.upload.unwrap(), before);
+    }
+
+    #[test]
+    fn blades_stand_closer_where_the_lawn_of_a_house_is() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 1,
+            y: 2,
+        };
+        let bed = terrain(&ctx);
+        let layout = pit_room(&ctx);
+        let sites = Sites::new(&ctx, &layout, &bed);
+        let settlement = crate::architecture::settlement_plan(&ctx, &layout, &bed, &sites, false);
+        let fields = FieldPlan::survey(&ctx, &layout, &bed, &sites, &settlement.roads, None);
+        let coast = drainage::coast(ctx.seed, (ctx.x, ctx.y));
+        let survey = Survey::new(&ctx, &layout, &bed, &settlement, &sites, &fields, &coast);
+        let [min, max] = survey.lawn.expect("a house stands here");
+        for tile in &survey.tiles {
+            let index = usize::from(tile.index);
+            let middle = [index % TILES, index / TILES].map(|v| (v as f32 + 0.5) * WIDTH - HALF);
+            let apart = (0..2).map(|k| (min[k] - middle[k]).max(middle[k] - max[k]));
+            assert_eq!(tile.lawn, apart.fold(f32::MIN, f32::max) < WIDTH / 2.);
+        }
+        assert!(survey.tiles.iter().any(|tile| tile.lawn));
+        assert!(survey.tiles.iter().any(|tile| !tile.lawn));
+    }
+
+    /// Worn earth lies where something stands: no blade grows there, and what
+    /// lies in the open is no part of it.
+    #[test]
+    fn the_ground_is_worn_only_where_no_grass_grows() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -1,
+            y: 2,
+        };
+        let bed = terrain(&ctx);
+        let layout = pit_room(&ctx);
+        let sites = Sites::new(&ctx, &layout, &bed);
+        let settlement = crate::architecture::settlement_plan(&ctx, &layout, &bed, &sites, false);
+        let clear = Clearings::new(&layout, &settlement.roads, &sites);
+        let garden = sites.garden.expect("a garden");
+        assert!(clear.taken(garden.center));
+        let side = 2 * HALF as usize;
+        let open = (0..side * side)
+            .map(|i| [i % side, i / side].map(|v| v as f32 + 0.5 - HALF))
+            .filter(|&p| {
+                let cover = clear.cover(p, |_| false);
+                assert!(!clear.taken(p) || cover == 0., "{p:?}");
+                cover == 1.
+            });
+        assert!(open.count() > 100);
     }
 
     #[test]

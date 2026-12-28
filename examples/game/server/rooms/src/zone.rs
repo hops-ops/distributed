@@ -66,7 +66,7 @@ use game_sim::mobpit::{
     self as rooms, admissible_with_open, borough_of, hood_of, pair_shard, parse_room, pit_world,
     room_zone, FieldGuideFn, FloorPatchFn, LaserHit, LaserPathFn, PitRoomContext, PitRoomFn,
     RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn, TellPiecesFn, BOSS_TIER,
-    GROUND_MASK, LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR, LAYER_PIECE,
+    GROUND_MASK, LASER_BOUNCES, LASER_ENDS, LASER_MASK, LASER_RANGE, LAYER_FLOOR, LAYER_PIECE,
 };
 use game_sim::mobpit::{
     city,
@@ -2688,7 +2688,7 @@ impl MobPit {
                             .is_some_and(|m| m.state != MobState::Dead)
                     })
                 });
-                trace.stop_at(ctx.colliders(), LAYER_BARRIER | rooms::STREET_SOLIDS);
+                trace.stop_at(ctx.colliders(), LASER_ENDS);
                 let path = trace
                     .hits
                     .iter()

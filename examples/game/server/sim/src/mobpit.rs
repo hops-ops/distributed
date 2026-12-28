@@ -405,6 +405,9 @@ pub struct RoomMovement {
     /// How many of the ground's colliders never change. The stones of the
     /// ruin come after them.
     firm: usize,
+    /// How many there are with what stands of the city and of the ruin, and of
+    /// which damage to either that is.
+    stood: (usize, Option<[Vec<u8>; 2]>),
     /// City inventory changes independently of the surrounding masonry.
     parking: street::Parking,
     curb: usize,
@@ -443,6 +446,7 @@ impl RoomMovement {
             solids: SkiffClearance::new(context, &layout, &sites),
             damage: city::Damage::default(),
             firm: ground.len(),
+            stood: (0, None),
             parking: street::Parking::default(),
             curb: 0,
             ground,
@@ -468,16 +472,23 @@ impl RoomMovement {
 
     /// Take the stones of the wall as they are now.
     pub fn tell(&mut self, report: &ruin::PiecesReport) {
-        self.ground.truncate(self.firm);
-        self.damage = city::Damage::read(&report.city);
-        if !self.layout.city.is_empty() {
-            street::fixtures(&mut self.ground, &self.damage);
-        }
-        add_city(&mut self.ground, &self.layout.city, &self.damage);
-        if let Some(plan) = &self.ruin {
-            for (solid, base) in report.solids(plan) {
+        // What lies around changes far more often than what stands.
+        let stands = [&report.city, &report.damage];
+        if self.stood.1.as_ref().map(|s| s.each_ref()) != Some(stands) {
+            self.ground.truncate(self.firm);
+            self.damage = city::Damage::read(&report.city);
+            if !self.layout.city.is_empty() {
+                street::fixtures(&mut self.ground, &self.damage);
+            }
+            add_city(&mut self.ground, &self.layout.city, &self.damage);
+            for (solid, base) in self.ruin.iter().flat_map(|plan| report.standing(plan)) {
                 self.ground.push_with_base(solid, base);
             }
+            self.stood = (self.ground.len(), Some(stands.map(Clone::clone)));
+        }
+        self.ground.truncate(self.stood.0);
+        for (solid, base) in self.ruin.iter().flat_map(|plan| report.lying(plan)) {
+            self.ground.push_with_base(solid, base);
         }
         self.curb = self.ground.len();
         self.parking = street::Parking::read(&self.context, &report.parking);
@@ -1760,10 +1771,15 @@ pub const LAYER_PARKED: u32 = 1 << 6;
 pub const LAYER_FIXTURE: u32 = 1 << 7;
 /// Solid scenery shared by swept melee, laser termination and walking.
 pub const STREET_SOLIDS: u32 = LAYER_PIECE | LAYER_PARKED | LAYER_FIXTURE;
+/// Pieces that give way to a body, but not to a blade or a shot: wool, and
+/// what lies there that is light.
+pub const LAYER_SOFT: u32 = 1 << 8;
 /// What a laser meets: everything but the holes' footprints.
 pub const LASER_MASK: u32 = !LAYER_HOLE;
+/// What a laser ends at. It bounces off everything else.
+pub const LASER_ENDS: u32 = LAYER_BARRIER | STREET_SOLIDS | LAYER_SOFT;
 /// What can be stood on: everything but the laser barrier, and the stones.
-pub const GROUND_MASK: u32 = !(LAYER_BARRIER | STREET_SOLIDS);
+pub const GROUND_MASK: u32 = !(LAYER_BARRIER | STREET_SOLIDS | LAYER_SOFT);
 /// How high the laser barrier reaches (m): above any shot's whole range.
 const BARRIER_HEIGHT: f32 = 1000.0;
 /// Height of the room walls and obstacles a laser meets (m).
@@ -2855,7 +2871,7 @@ fn laser_path_in(shot: &LaserShot, colliders: &Colliders) -> Vec<LaserHit> {
     )
     .mask(LASER_MASK);
     let mut trace = collide::bounce(ray, LASER_BOUNCES, |r| colliders.raycast(r));
-    trace.stop_at(colliders, LAYER_BARRIER | STREET_SOLIDS);
+    trace.stop_at(colliders, LASER_ENDS);
     let mut path: Vec<LaserHit> = trace
         .hits
         .iter()
@@ -3158,7 +3174,7 @@ fn mob_slots(seed: u32, at: (i32, i32)) -> Vec<RoomMob> {
                 x * x + y * y < r * r
             })
         };
-        while ring > 6. && (upland.craggy(ring * dx, ring * dy, 0.8) || built(ring)) {
+        while ring > 6. && upland.craggy(ring * dx, ring * dy, 0.8) || ring > 5. && built(ring) {
             ring -= 0.5;
         }
         // Elites only where it is dangerous; brutes grow with danger.
