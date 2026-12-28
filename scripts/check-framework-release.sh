@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Read-only preflight, shared by the simulated version bump and real tag workflow.
+# Preflight that publishes nothing, shared by the simulated version bump and real tag workflow.
 set -euo pipefail
 
 tag="${1:?expected a framework release tag}"
@@ -36,3 +36,24 @@ check_npm_member() {
 }
 check_npm_member js @hops-ops/distributed
 check_npm_member domains/sdk @hops-ops/distributed-domain-sdk
+
+# crates.io refuses a crate over 10 MiB and a version it has had before, even a
+# yanked one. It says so only after the crates before that one are published, and
+# a dry run lets both pass.
+if ! rehearsal=$(cargo publish --workspace --locked --dry-run --no-verify 2>&1); then
+  echo "$rehearsal" >&2
+  exit 1
+fi
+if grep "already exists on crates.io" <<< "$rehearsal" >&2; then
+  echo "$tag was used before: release the next version instead" >&2
+  exit 1
+fi
+packed="$(cargo metadata --locked --no-deps --format-version 1 | jq -r .target_directory)/package"
+crate=$(find "$packed" -name "distributed-${tag#v}.crate")
+[[ -n "$crate" ]] || { echo "No packed crate of $tag in $packed" >&2; exit 1; }
+large=$(find "$packed" -name "*-${tag#v}.crate" -size +10485760c -exec ls -l {} +)
+if [[ -n "$large" ]]; then
+  echo "Too large for crates.io, which takes 10485760 bytes. Exclude files in its Cargo.toml:" >&2
+  echo "$large" >&2
+  exit 1
+fi
