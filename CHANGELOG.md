@@ -1,29 +1,10 @@
-# Distributed 5.0.0
+### What's changed in v5.13.5
 
-**Upgrading from v4?** Read the [migration guide](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md)
-before deploying. Keep the Rust framework, the CLI and the JavaScript client
-on the same version.
+* perf(game): pace Mob Pit neighbor replication and drain input backlog (#566) (by @patrickleet)
 
-- **Commands and projections.** Typed commands use a shared command ledger.
-  Projections own read model writes. Snapshot projections use source versions
-  to ignore older inputs, and stream-ordered projections stop on an ordering
-  violation.
-- **GraphQL and TypeScript.** Run authorized queries inside an application-owned
-  SQLx transaction. The [query client](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/guides/query-client.md)
-  runs generated queries over HTTP, including during SvelteKit server rendering.
-- **Operations.** Use `distributed projections stopped`, `distributed outbox failed`
-  and `distributed dead-letters list` to investigate delivery failures. A failed
-  outbox row holds later messages in its stream until you requeue or discard it.
-- **Games and leaderboards.** `distributed_game` and `distributed_game_macros`
-  support authoritative multiplayer zones. Leaderboards have moved to
-  `distributed_leaderboard`.
+  Coalesce distant observer snapshots while preserving entity update phases and player acknowledgments. Reuse immutable Wasm room layouts and scale input pacing with sustained queue depth. Include a reproducible observer traffic replay.
 
-## Before upgrading
+  [[tasks/optimize-mob-pit-neighbor-replication-and-input-pacing]]
 
-Plan a broker cutover. The v4 and v5 wire formats cannot share a broker.
-Review [storage migration 0020](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md#storage)
-before upgrading an existing database. It clears projector receipts and
-releases stopped partitions. Stream-ordered projections that cannot tolerate
-reapplying inputs need a rebuild.
 
-[Full comparison with v4.12.3](https://github.com/hops-ops/distributed/compare/v4.12.3...v5.0.0)
+See full diff: [v5.13.4...v5.13.5](https://github.com/hops-ops/distributed/compare/v5.13.4...v5.13.5)
