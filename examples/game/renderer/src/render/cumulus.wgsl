@@ -183,13 +183,14 @@ fn density(p:vec3<f32>,h:f32,fine:bool)->f32 {
     if mass<-.16 {return 0.;}
     var low=h-.05;
     if fine {
-        // Rain clouds sag.
+        // Rain clouds sag, and hang down in rags.
+        let front=smoothstep(.6,.95,sky.conditions.x);
         let sag=drifting(p,2u);
-        low+=smoothstep(.6,.95,sky.conditions.x)*(.95*sag.y+.4*sag.x);
+        low+=front*(.95*sag.y+.4*sag.x);
         let curl=drifting(p,3u);
         let fray=drifting(p+40.*vec3(curl,curl.x),4u);
         mass+=.36*curl.x+.20*fray.x;
-        low+=(.06+.10*sky.conditions.w)*curl.y+.03*fray.x;
+        low+=(.06+.28*front)*curl.y+(.03+.16*front)*fray.x;
     }
     return smoothstep(0.,.11,mass)*smoothstep(-.02,.035,low);
 }
