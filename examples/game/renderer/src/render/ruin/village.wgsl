@@ -65,31 +65,6 @@ fn daub(c:Cut)->Finish{
     let relief=.0075*lump.x+.0009*dent.x+.0006*sand.x-.0012*thin-.0014*split+.010*c.fresh*dent.y;
     return Finish(color*mix(1.,.9,1.-old),relief,vec3(0.),.95,0.);
 }
-// How wide a log split where it dried: thin lines along it that end in points, and
-// on its ends one gap down to the heart and shorter ones around it.
-fn checks(c:Cut,heart:vec2<f32>)->f32{
-    if c.face==0 {
-        let p=c.q.yz-heart;
-        let far=length(p);
-        let part=atan2(p.y,p.x)*1.75+c.tone*50.;
-        let r=roll(vec3(floor(part),c.tone*997.,11.));
-        let aside=abs(fract(part)-.3-.4*r.x)/1.75*far;
-        let deep=smoothstep(0.,.05,far-select(.022+.085*r.y,.004,r.z>.86));
-        let wide=deep*select(.0011,.0030,r.z>.86);
-        return 1.-smoothstep(wide,wide+.0008+c.pixel,aside+step(deep,.01));
-    }
-    // Around a log, or across a board.
-    let v=select(c.on.y,atan2(c.q.z-heart.y,c.q.y-heart.x)*.12,c.half.y>40.);
-    let x=c.own.x;
-    let row=floor(v/.038+c.tone*31.);
-    let r=roll(vec3(row,c.tone*997.,13.));
-    let at=x/(.45+.7*r.x)+r.y*9.;
-    let k=roll(vec3(row,floor(at),c.tone*997.));
-    let sway=.0035*sin(x*7.+k.y*40.)+.0012*sin(x*23.+k.z*40.);
-    let aside=abs((fract(v/.038+c.tone*31.)-.3-.4*k.y)*.038+sway);
-    let wide=(.0006+.0034*k.z*k.z*k.z)*sin(3.1416*fract(at))*step(k.x,.62);
-    return covers(c,aside,wide);
-}
 // Pine that nobody painted. Sun and rain turn it grey, it stays brown where little
 // of them gets to, and it splits along the grain as it dries.
 fn greyed(c:Cut,wood:vec4<f32>,g:Grain,heart:vec2<f32>)->Finish{
@@ -126,7 +101,7 @@ fn silvered(c:Cut,wood:vec4<f32>)->vec4<f32>{
     let damp=smoothstep(.50,.80,blot.y+.35*exp(-c.high/.30));
     silver=mix(silver,vec3(.255,.285,.130)*(.6+.8*streak.x),.62*damp);
     var color=mix(wood.rgb,silver,out*clamp(.84+.7*(blot.x-.5),0.,1.));
-    let split=checks(c,heartwood(c.tone,.20))*out;
+    let split=checks(c,heartwood(c.tone,.34))*out;
     color*=1.-.82*split;
     return vec4(color,mix(wood.a,.0010*fibre.y*fine(c,.005)-.006*split*fine(c,.006),out));
 }

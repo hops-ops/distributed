@@ -59,6 +59,31 @@ fn eased(c:Cut,r:f32)->f32{
     let e=clamp(1.-c.edge/r,0.,1.);
     return -r*(1.-sqrt(1.-.94*e*e))*fine(c,1.6*r);
 }
+// How wide a log split where it dried: thin lines along it that end in points, and
+// on its ends one gap down to the heart and shorter ones around it.
+fn checks(c:Cut,heart:vec2<f32>)->f32{
+    if c.face==0 {
+        let p=c.q.yz-heart;
+        let far=length(p);
+        let part=atan2(p.y,p.x)*1.75+c.tone*50.;
+        let r=roll(vec3(floor(part),c.tone*997.,11.));
+        let aside=abs(fract(part)-.3-.4*r.x)/1.75*far;
+        let deep=smoothstep(0.,.05,far-select(.022+.085*r.y,.004,r.z>.86));
+        let wide=deep*select(.0011,.0030,r.z>.86);
+        return 1.-smoothstep(wide,wide+.0008+c.pixel,aside+step(deep,.01));
+    }
+    // Around a log, or across a board.
+    let v=select(c.on.y,atan2(c.q.z-heart.y,c.q.y-heart.x)*.12,c.half.y>40.);
+    let x=c.own.x;
+    let row=floor(v/.038+c.tone*31.);
+    let r=roll(vec3(row,c.tone*997.,13.));
+    let at=x/(.45+.7*r.x)+r.y*9.;
+    let k=roll(vec3(row,floor(at),c.tone*997.));
+    let sway=.0035*sin(x*7.+k.y*40.)+.0012*sin(x*23.+k.z*40.);
+    let aside=abs((fract(v/.038+c.tone*31.)-.3-.4*k.y)*.038+sway);
+    let wide=(.0006+.0034*k.z*k.z*k.z)*sin(3.1416*fract(at))*step(k.x,.62);
+    return covers(c,aside,wide);
+}
 // Oak, for old timbers as well: its colour, and how high it stands. Rings,
 // checks and fibres each leave before they are finer than a pixel.
 fn oak(c:Cut)->vec4<f32>{
@@ -66,7 +91,7 @@ fn oak(c:Cut)->vec4<f32>{
     let near=fine(c,.0055);
     let mid=fine(c,.013);
     // Each came out of another part of its trunk.
-    let heart=vec2(fract(tone*31.7)-.5,fract(tone*17.3)-.5)*.34;
+    let heart=heartwood(tone,.34);
     let sway=vec2(stone_noise(vec3(q.x*.45,tone*40.,3.),60.),stone_noise(vec3(q.x*.45,9.,tone*40.),60.))-.5;
     let r=length(q.yz-heart-.05*sway)+.010*stone_noise(vec3(q.x*.5,q.yz)+tone*7.,420.);
     let ring=fract(r*62.);
@@ -74,7 +99,7 @@ fn oak(c:Cut)->vec4<f32>{
     // Fibres and the checks that opened when it dried.
     let fibre=mix(.5,stone_noise(vec3(q.x*.030,q.yz)+tone*3.,5200.),near);
     let streak=mix(.5,stone_noise(vec3(q.x*.10,q.yz)+tone*5.,900.),fine(c,.040));
-    let check=smoothstep(.77,.90,stone_noise(vec3(q.x*.050,q.yz)+tone*11.,1500.))*(1.-c.fresh)*mid;
+    let check=checks(c,heart)*(1.-c.fresh);
     let warm=mix(vec3(.245,.150,.082),vec3(.360,.235,.130),fract(tone*5.3));
     // Rain and sun turn it grey.
     let grey=mix(vec3(.215,.195,.170),vec3(.345,.320,.285),fract(tone*9.1));
@@ -275,6 +300,18 @@ fn lumber(c:Cut,kind:i32)->Finish{
             let worn=(1.-smoothstep(.0008,.0045,c.edge+.004*(g.streak.y-.4)))*fine(c,.004);
             board=mix(board,vec3(.420,.230,.120),.50*worn);
             look=Finish(board,.3*wood.a,vec3(0.),.18+.14*g.streak.z+.2*worn+.4*old,0.);
+            if old>0. && c.inside<1. {
+                // In the weather it is as dark and cracked as the beams, black where
+                // the nails bleed, and its foot is rotten from splashed earth.
+                let beam=oak(c);
+                let slow=grains(vec3(c.own.x*.10,c.own.yz),.026);
+                var rained=beam.rgb*mix(vec3(.62,.60,.60),vec3(1.12,1.08,1.02),slow.x);
+                rained*=1.-.30*smoothstep(.50,.80,slow.y);
+                rained=mix(rained,vec3(.075,.062,.044),.70*exp(-c.high/.20)*(.4+.8*slow.z));
+                look.color=mix(rained,look.color,c.inside);
+                look.relief=mix(beam.a,look.relief,c.inside);
+                look.rough=mix(.86,look.rough,c.inside);
+            }
         }
     }
     // Boards never meet without a line of shade.
