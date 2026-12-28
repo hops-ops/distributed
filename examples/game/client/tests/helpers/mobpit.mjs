@@ -183,8 +183,11 @@ export async function walkTo(pit, obstacles, [tx, ty], seen = { max: 0 }, timeou
 export async function walkThroughDoor(pit, [dx, dy], timeoutMs = 30_000, along = 1.7) {
 	const { client } = pit;
 	const from = pit.room();
-	const deadline = Date.now() + timeoutMs;
+	const last = Date.now() + 4 * timeoutMs;
+	let deadline = Date.now() + timeoutMs;
 	const trace = [];
+	let blocked = 0;
+	let aside = 0;
 	const settled = () => {
 		const room = pit.room();
 		const me = pit.me();
@@ -198,6 +201,9 @@ export async function walkThroughDoor(pit, [dx, dy], timeoutMs = 30_000, along =
 			const me = pit.me();
 			const at = pit.position();
 			if (at !== undefined) trace.push({ t: Date.now(), room: me.zoneId, predicted: me.predicted, dead: playerFields(me).dead, bound: client.predictor?.active === true, ...at });
+			// Killed on the way: it starts over from where the room puts it.
+			const dead = at !== undefined && playerFields(me).dead;
+			if (dead) deadline = Math.min(Date.now() + timeoutMs, last);
 			let input = { mx: 0, my: 0, buttons: 0 };
 			if (at !== undefined) {
 				// Beside the pillar on the door's axis, through the gap, and on
@@ -206,9 +212,22 @@ export async function walkThroughDoor(pit, [dx, dy], timeoutMs = 30_000, along =
 				const size = 2 * 20;
 				const tx = rx * size + (dx !== 0 ? dx * 24 : along);
 				const ty = ry * size + (dy !== 0 ? dy * 24 : along);
-				const ddx = tx - at.x;
-				const ddy = ty - at.y;
+				let ddx = tx - at.x;
+				let ddy = ty - at.y;
 				const len = Math.max(Math.hypot(ddx, ddy), 1e-3);
+				// A wall square in its way holds it for good: step aside then,
+				// left and right in turn and further each time. (Not in the
+				// doorway, where it waits for the next room.)
+				const before = trace.at(-16);
+				if (aside === 0 && !dead && len > 5 && before !== undefined && Math.hypot(at.x - before.x, at.y - before.y) < 0.5) {
+					blocked += 1;
+					aside = 15 * blocked;
+				}
+				if (aside > 0) {
+					aside -= 1;
+					const side = blocked % 2 === 0 ? 1 : -1;
+					[ddx, ddy] = [-side * ddy, side * ddx];
+				}
 				input = { mx: Math.round((ddx / len) * 127), my: Math.round((ddy / len) * 127), buttons: 0 };
 			}
 			client.sendInput(input);

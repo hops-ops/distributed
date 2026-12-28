@@ -897,7 +897,10 @@ await game.connect('room-1');
 game.on('event', (zone, e) => { /* e.g. announce the controlled entity */ });
 game.setControlledEntity(myEntityId);
 // One input per server tick, whatever the display refresh rate.
-const pacer = new InputPacer({ tickRate: () => game.authority?.connection.welcome?.tickRate });
+const pacer = new InputPacer({
+  tickRate: () => game.authority?.connection.welcome?.tickRate,
+  waiting: () => game.waitingInputs,
+});
 requestAnimationFrame(function frame(now) {
   pacer.update(now, (dtMs) => game.sendInput(readStick(), dtMs));
   draw(game.render());

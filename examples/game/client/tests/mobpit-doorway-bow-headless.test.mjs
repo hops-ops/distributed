@@ -7,14 +7,16 @@
  * it left is asleep, and walks back into it. A mob that chased it through
  * the doorway keeps its home room awake (a crossing in flight), so it is
  * hunted down first. Prediction must stay exact
- * the whole way: no correction of the own player, and the drawn position
- * never moves more than one tick's walk between frames — across both
- * doorways too.
+ * through the doorways: no correction of the own player, and the drawn
+ * position never moves more than one tick's walk between frames.
+ * The fight can bring walls down. A stone that comes to rest in front of
+ * the player stops it in the room before the client knows, so corrections
+ * among the rubble further inside do not count.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { BUTTON, isMob, mobFields, PIT_RULES, playerFields } from '../src/generated/mobpit/index.ts';
+import { BUTTON, isMob, mobFields, PIT_RULES, PIT_WORLD, playerFields } from '../src/generated/mobpit/index.ts';
 import { createMobPitClient, MobPitApi, roomZone } from '../src/mobpit/client.ts';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { memoryStorage, sleep, until } from './helpers/demo-server.mjs';
@@ -22,6 +24,9 @@ import { largestStep, mobCentreHeight, startPit, walkThroughDoor } from './helpe
 
 /** One tick's walk (5 m/s at 30 Hz) plus a dash frame's worth of slack. */
 const STEP = 0.5;
+
+/** How far from the middle of a room a doorway begins (m). */
+const DOORWAY = PIT_WORLD.roomSize / 2 - 4;
 
 /** The home room a visitor names (`MobView.from`), or undefined for a room's own mob. */
 function homeRoom(zone, from) {
@@ -120,8 +125,9 @@ test('a doorway into a sleeping room after a bow fight: no correction, no jump',
 		const corrections = [];
 		pit.client.on('correction', (c) => {
 			const me = pit.me();
-			const dead = me !== undefined && playerFields(me).dead;
-			corrections.push({ room: pit.room(), at: Date.now(), m: Math.hypot(c.errors.x ?? 0, c.errors.y ?? 0), errors: c.errors, dead });
+			const { x = 0, dead = false } = me === undefined ? {} : playerFields(me);
+			const out = Math.max(Math.abs(x), Math.abs(x + (c.errors.x ?? 0)));
+			corrections.push({ room: pit.room(), out, m: Math.hypot(c.errors.x ?? 0, c.errors.y ?? 0), errors: c.errors, dead });
 		});
 		await pit.client.connect('pit.0.0');
 		await pit.ready;
@@ -141,7 +147,7 @@ test('a doorway into a sleeping room after a bow fight: no correction, no jump',
 			// room's call, not a prediction error: a dead player's inputs are
 			// ignored while the page still walks it.
 			const hurt = (c) => (c.errors.hp ?? 0) !== 0 || c.dead;
-			const fresh = corrections.slice(before).filter((c) => c.m > 0.05 && !hurt(c));
+			const fresh = corrections.slice(before).filter((c) => c.m > 0.05 && c.out > DOORWAY && !hurt(c));
 			const hits = corrections.slice(before).filter(hurt).length;
 			if (hits > 0) console.error(`round ${round}: ${hits} hit or death corrections (not counted)`);
 			console.error(

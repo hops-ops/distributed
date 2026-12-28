@@ -199,6 +199,9 @@ export type GameClientEvents = {
 	zoneClosed: [string, GameCloseInfo];
 };
 
+/** A queue is what waits through this many Deltas, not a burst or a late Delta. */
+const WAITS = 20;
+
 type Zone = {
 	zoneId: string;
 	role: ZoneRole;
@@ -238,6 +241,8 @@ export class GameClient<TInput = unknown> {
 	#handoffBridge: RenderedEntity | undefined;
 	/** Several source replicas can still be visible during a fast crossing. */
 	readonly #handedOff = new WeakMap<EntityReplica, number>();
+	/** Waiting inputs at each of the last Deltas (`waitingInputs`). */
+	readonly #waits: number[] = [];
 	/** Inputs cross independently of whether an avatar is available to draw. */
 	#carry:
 		| {
@@ -321,6 +326,14 @@ export class GameClient<TInput = unknown> {
 	/** Commands awaiting acknowledgement, including those carried into a new zone before Welcome. */
 	get pendingInputCount(): number {
 		return (this.#predictor?.pending.length ?? 0) + (this.#carry?.unsent.length ?? 0);
+	}
+
+	/**
+	 * Inputs that wait in the authority's queue: the unacknowledged ones that
+	 * the round trip does not explain, at the least over the last Deltas.
+	 */
+	get waitingInputs(): number {
+		return this.#waits.length < WAITS ? 0 : Math.min(...this.#waits);
 	}
 
 	/** Simulation pose in the authority's frame, including while awaiting its first Delta. */
@@ -718,12 +731,26 @@ export class GameClient<TInput = unknown> {
 			// Ack even before an Event tells us which avatar to bind.
 			const correction = this.#predictor.reconcile(delta.ackSeq, entity?.fields, this.#scheduler.now());
 			this.#settleBridge();
+			this.#noteWaits(zone.connection);
 			if (correction !== undefined && Object.keys(correction.resolved).length > 0) {
 				this.#emitter.emit('correction', correction);
 			}
 		}
 		this.#emitter.emit('delta', zone.zoneId, delta);
 		if (zone === this.#authority) this.#finishHandoff(zone, 'complete');
+	}
+
+	#noteWaits({ clock, welcome }: GameConnection): void {
+		// The last round trip: the smoothed one is slow to notice a longer way.
+		const rtt = clock.samples.at(-1)?.rtt;
+		if (rtt === undefined) {
+			// A new connection: what waited at the last one says nothing here.
+			this.#waits.length = 0;
+			return;
+		}
+		const underWay = Math.ceil((rtt * (welcome?.tickRate || 30)) / 1000);
+		this.#waits.push(Math.max(0, this.pendingInputCount - underWay));
+		if (this.#waits.length > WAITS) this.#waits.shift();
 	}
 
 	/** The first usable pose may arrive via either a Delta or setControlledEntity. */

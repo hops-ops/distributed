@@ -254,7 +254,10 @@ const room = createRoomClient({
 }); // predicts with wasm/room.wasm; `room.prediction.ready` once loaded
 room.on('hello', (hello) => room.client.setControlledEntity(hello.entity)); // typed payload
 await room.client.connect('room-1');
-const pacer = new InputPacer({ tickRate: () => room.client.authority?.connection.welcome?.tickRate });
+const pacer = new InputPacer({
+  tickRate: () => room.client.authority?.connection.welcome?.tickRate,
+  waiting: () => room.client.waitingInputs,
+});
 requestAnimationFrame(function frame(now) {
   pacer.update(now, (dtMs) => room.client.sendInput({ dx: readKeys() }, dtMs)); // one input per tick
   for (const e of room.client.render()) if (isDot(e)) draw(dotFields(e).x); // typed fields

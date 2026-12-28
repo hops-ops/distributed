@@ -1094,7 +1094,10 @@ pit.on('kill', (kill, zoneId) => {
 
 // ---- input ----
 const sampler = new InputSampler(window, host?.paused);
-const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
+const commandFrames = new InputPacer({
+	tickRate: () => client.authority?.connection.welcome?.tickRate,
+	waiting: () => client.waitingInputs
+});
 
 // Ranged: R, a click or RT fires along the view (first person: where you
 // look; third person: the camera's heading). The laser bounces off walls,

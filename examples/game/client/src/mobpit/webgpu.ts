@@ -959,7 +959,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const sampler = new InputSampler(window, () => paused() || arms.modal || !!living?.browsing() || companions.open(), 'melee');
 	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
-	const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
+	const commandFrames = new InputPacer({
+		tickRate: () => client.authority?.connection.welcome?.tickRate,
+		waiting: () => client.waitingInputs
+	});
 	let chargeQueued = false;
 	const fieldPad = new FieldPad();
 	window.addEventListener('blur', () => fieldPad.reset(), { signal });

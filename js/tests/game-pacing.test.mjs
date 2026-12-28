@@ -143,3 +143,124 @@ test('GameClient: the controlled entity moves smoothly through each predicted st
 	assert.ok(Math.abs(x() - 50) < 0.01, `the prediction at the end of the step: ${x()}`);
 	client.close();
 });
+
+/** Plays for `seconds` against a room `away(t)` ms away that takes one input a tick,
+ * and up to four when they come late. It answers `patchRate` times a second, on a
+ * clock of its own. `network(t)` is false while nothing gets through to the room.
+ * Returns the unanswered inputs and the inputs sent, second by second. */
+async function play({ seconds, roomRate = 30, patchRate = 20, away = () => 40, network: open = () => true }) {
+	const network = new FakeNetwork();
+	const scheduler = new FakeScheduler();
+	const later = (ms, run) => scheduler.setTimeout(run, ms);
+	let room;
+	let queue = [];
+	let held = [];
+	const arrive = (m) => {
+		if (!open(scheduler.time)) held.push(m);
+		else if (m.type === 'Input') queue.push(m.seq);
+		else if (m.type === 'Ping') {
+			later(away(scheduler.time), () => room.send({ type: 'Pong', clientTime: m.clientTime, serverTime: 10_000 + scheduler.time }));
+		}
+	};
+	network.onMessage = (conn, m) => {
+		if (m.type === 'Hello') (room = conn).send(welcome({ serverTime: 10_000 }));
+		else later(away(scheduler.time), () => arrive(m));
+	};
+	const client = new GameClient({
+		url: (zone) => `ws://game.test/zones/${zone}`,
+		ticket: () => 't',
+		socket: network.factory,
+		scheduler,
+		prediction: {
+			encodeInput: (dx) => new Uint8Array([dx]),
+			predict: (s, dx) => ({ x: s.x + dx }),
+			controlledEntity: () => 1
+		}
+	});
+	await client.connect('z1');
+	room.send(delta({ creates: [avatar(1, 0)] }));
+
+	let [credits, ackSeq, serverTick] = [4, 0, 100];
+	const tick = () => {
+		if (open(scheduler.time)) for (const m of held.splice(0)) arrive(m);
+		credits = Math.min(4, credits + 1);
+		for (; credits > 0 && queue.length > 0; credits -= 1) ackSeq = queue.shift();
+		serverTick += 1;
+		later(1000 / roomRate, tick);
+	};
+	tick();
+	const patch = () => {
+		const answer = delta({ serverTick, ackSeq });
+		later(away(scheduler.time), () => room.send(answer));
+		later(1000 / patchRate, patch);
+	};
+	later(17, patch);
+	const pacer = new InputPacer({ tickRate: () => 30, waiting: () => client.waitingInputs });
+	let sent = 0;
+	const frame = () => {
+		sent += pacer.update(scheduler.time, (dt) => client.sendInput(1, dt));
+		later(1000 / 60, frame);
+	};
+	frame();
+	const story = [];
+	for (let s = 0; s < seconds; s += 1) {
+		sent = 0;
+		await scheduler.advance(1000);
+		story.push({ pending: client.pendingInputCount, sent });
+	}
+	client.close();
+	return story;
+}
+
+test('inputs that a stalled network held up do not stay in the queue of the room', async () => {
+	const calm = await play({ seconds: 8 });
+	assert.ok(calm.every(({ sent }) => sent >= 29 && sent <= 31), `full pace: ${JSON.stringify(calm)}`);
+	const usual = calm.at(-1).pending;
+	assert.ok(usual <= 4, `${usual} inputs under way at 80 ms`);
+
+	const stalled = await play({ seconds: 8, network: (t) => t < 2_100 || t > 2_600 });
+	assert.ok(stalled[2].pending > usual + 5, `held up: ${JSON.stringify(stalled)}`);
+	assert.ok(stalled.at(-1).pending <= usual + 1, `still waiting: ${JSON.stringify(stalled)}`);
+	assert.ok(stalled.at(-1).sent >= 29, `full pace again: ${JSON.stringify(stalled)}`);
+});
+
+test('a longer way to the room, or one that answers rarely, is no queue', async () => {
+	const least = (story) => Math.min(...story.map(({ sent }) => sent));
+	const farther = await play({ seconds: 12, away: (t) => (t < 4_050 ? 40 : 200) });
+	assert.ok(least(farther) >= 29, JSON.stringify(farther));
+	for (const patchRate of [5, 10, 30]) {
+		const story = await play({ seconds: 12, patchRate });
+		assert.ok(least(story.slice(4)) >= 29, `${patchRate} Hz: ${JSON.stringify(story)}`);
+	}
+});
+
+test('a room that runs slower than its rate does not fall further and further behind', async () => {
+	const story = await play({ seconds: 20, roomRate: 28 });
+	assert.ok(story.at(-1).pending <= story[2].pending + 3, JSON.stringify(story));
+});
+
+test('inputs that waited in one room do not slow the player down in the next', async () => {
+	const network = new FakeNetwork();
+	const scheduler = new FakeScheduler();
+	network.onMessage = (conn, m) => {
+		if (m.type === 'Hello') conn.send(welcome({ zoneId: conn.zoneId, serverTime: 10_000 }));
+		// The next room has not answered a Ping yet.
+		if (m.type === 'Ping' && conn.zoneId === 'z1') conn.send({ type: 'Pong', clientTime: m.clientTime, serverTime: 10_000 });
+	};
+	const client = new GameClient({
+		url: (zone) => `ws://game.test/zones/${zone}`,
+		ticket: () => 't',
+		socket: network.factory,
+		scheduler,
+		prediction: { encodeInput: () => new Uint8Array(1), predict: (s) => s, controlledEntity: () => 1 }
+	});
+	await client.connect('z1');
+	await scheduler.advance(1_100);
+	for (let i = 0; i < 7; i += 1) client.sendInput(1);
+	for (let i = 0; i < 30; i += 1) network.last('z1').send(delta({ serverTick: 101 + i }));
+	assert.equal(client.waitingInputs, 7);
+	await client.connect('z2');
+	network.last('z2').send(delta({ creates: [avatar(1, 0)] }));
+	assert.equal(client.waitingInputs, 0);
+	client.close();
+});
