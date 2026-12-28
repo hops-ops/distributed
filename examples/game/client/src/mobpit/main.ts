@@ -776,7 +776,7 @@ type Culled = {
 	/** Hit stop: drawn frozen until then (performance.now ms). */
 	stopUntil: number;
 };
-type PlayerVisual = { kind: 'player'; body: Mesh; blade: Mesh; arc: Mesh; strike: StrikeArea; nose: Mesh; detailed: boolean } & HpBar & Culled;
+type PlayerVisual = { kind: 'player'; body: Mesh; blade: Mesh; arc: Mesh; strike: StrikeArea; nose: Mesh } & HpBar & Culled;
 /**
  * `edge`: last seen near its room's side (it may be crossing); `slide`: it
  * just came across from the room next door and glides from where its old
@@ -839,9 +839,8 @@ function updateStrike(visual: PlayerVisual, zone: string, x: number, y: number, 
 }
 
 function createPlayer(entity: RenderedEntity, mine: boolean): PlayerVisual {
-	const native = habitats?.actor(entity.key, false, 0, mine ? 0x6cc4ff : 0xf2a65a);
-	const body = native ?? CreateCapsule(entity.key, { radius: PLAYER_RADIUS, height: 1.8 }, scene);
-	if (!native) body.material = mine ? mats.me : mats.other;
+	const body = CreateCapsule(entity.key, { radius: PLAYER_RADIUS, height: 1.8 }, scene);
+	body.material = mine ? mats.me : mats.other;
 	const nose = CreateBox(`${entity.key}-nose`, { width: 0.35, height: 0.15, depth: 0.2 }, scene);
 	nose.material = mats.blade;
 	const nativeBlade = habitats?.sword(`${entity.key}-blade`);
@@ -850,7 +849,7 @@ function createPlayer(entity: RenderedEntity, mine: boolean): PlayerVisual {
 	// Swing wedge: the server's cone draped over the floor and water.
 	const strike = { positions: new Float32Array(STRIKE_VERTICES * 3), indices: new Array<number>(STRIKE_INDEX_COUNT).fill(0) };
 	const arc = strikeMesh(`${entity.key}-arc`, strike);
-	return { kind: 'player', body, blade, arc, strike, nose, detailed: native !== undefined, culled: false, lastHp: Number.NaN, stopUntil: 0, ...hpBar(entity.key, mats.playerHpFill) };
+	return { kind: 'player', body, blade, arc, strike, nose, culled: false, lastHp: Number.NaN, stopUntil: 0, ...hpBar(entity.key, mats.playerHpFill) };
 }
 
 // ---- slam warnings, draped on the floor ----
@@ -950,7 +949,7 @@ function createMob(entity: RenderedEntity): MobVisual {
 	const tier = mobFields(entity).tier || 1;
 	const t = TIERS[tier] ?? TIERS[1]!;
 	// The round tiers in three levels; a box (grunt, brute) cannot go lower.
-	const native = habitats?.actor(entity.key,true,tier,Number.parseInt((tierMats.get(tier) ?? mats.other).diffuseColor.toHexString().slice(1),16));
+	const native = habitats?.guardian(entity.key, tier);
 	const levels = native ? undefined : mobLodTemplates(tier);
 	let body: TransformNode;
 	let lod: Lod | undefined;
@@ -1530,8 +1529,7 @@ stage.onFrame((now, dtMs) => {
 					walkerSample = { room, x, y, depth: PIT_WORLD.waterLevel - ground, lift: Math.max(0, z - ground) };
 				}
 			}
-			visual.body.material = dead ? mats.dead : visual.detailed && habitats ? habitats.actors : mine ? mats.me : mats.other;
-			if (visual.detailed) visual.body.rotation.y = -face;
+			visual.body.material = dead ? mats.dead : mine ? mats.me : mats.other;
 			visual.nose.position.copyFrom(at(x + Math.cos(face) * 0.5, y + Math.sin(face) * 0.5, 1.3 + z));
 			visual.nose.rotation.y = -face;
 			// Blade sweeps through the swing cone while `swing` counts down to 0.
@@ -1551,7 +1549,7 @@ stage.onFrame((now, dtMs) => {
 			showHp(visual, at(x, y, top), dead ? 0 : player.hp / PLAYER_HP, dtMs);
 			visual.hpBack.setEnabled(visible && !hidden);
 			visual.body.setEnabled(visible && !hidden);
-			visual.nose.setEnabled(visible && !dead && !hidden && !visual.detailed);
+			visual.nose.setEnabled(visible && !dead && !hidden);
 			if (mine) me = { at: visual.body.position, hp: player.hp, dead };
 		}
 	}

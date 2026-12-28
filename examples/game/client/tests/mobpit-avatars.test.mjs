@@ -35,22 +35,19 @@ test('a remount shares the downloads and never installs on the released renderer
 	assert.deepEqual(requests, ['/mobpit-renderer/vesper/kael.glb', '/mobpit-renderer/vesper/lyra.glb']);
 });
 
-test('download and import failures keep procedural players and do not reject the mount', async (t) => {
-	const warn = t.mock.method(console, 'warn', () => {});
+test('download and import failures reject installation and allow a fresh attempt', async (t) => {
 	const view = { setAvatars: t.mock.fn(() => { throw new Error('invalid GLB'); }) };
 	let status = 404;
 	t.mock.method(globalThis, 'fetch', async () => new Response('bad asset', { status }));
 	const { signal } = new AbortController();
 	const load = avatarLoader(signal, () => view);
-	assert.equal(await load(view), false);
+	await assert.rejects(load(view), /HTTP 404/);
 	assert.equal(view.setAvatars.mock.callCount(), 0);
-	assert.match(warn.mock.calls[0].arguments[1].message, /HTTP 404/);
 	status = 200;
-	assert.equal(await load(view), false);
+	await assert.rejects(load(view), /invalid GLB/);
 	assert.equal(view.setAvatars.mock.callCount(), 1);
-	assert.match(warn.mock.calls[1].arguments[1].message, /invalid GLB/);
 	view.setAvatars = t.mock.fn();
-	assert.equal(await load(view), true, 'opening the editor can retry a transient failure');
+	assert.equal(await load(view), true, 'retry installs the character on the same renderer');
 	assert.equal(view.setAvatars.mock.callCount(), 1);
 });
 
@@ -87,6 +84,32 @@ test('the bundle imports once, survives device replacement and closes on teardow
 	controller.abort();
 	assert.equal(await load(current), false);
 	assert.equal(models.free.mock.callCount(), 1);
+});
+
+test('download progress measures Vesper bytes only when the response length is usable', async t => {
+	const view = {};
+	for (const [headers, expected] of [
+		[{ 'Content-Length': '4' }, [0.25, 1]],
+		[{ 'Content-Length': '4', 'Content-Encoding': 'gzip' }, [1]],
+		[{}, [1]]
+	]) {
+		const response = new Response(new ReadableStream({
+			start(controller) {
+				controller.enqueue(Uint8Array.of(1));
+				controller.enqueue(Uint8Array.of(2, 3, 4));
+				controller.close();
+			}
+		}), { headers });
+		const request = t.mock.method(globalThis, 'fetch', async () => response);
+		const progress = [];
+		const load = avatarLoader(new AbortController().signal, () => view, async bytes => {
+			assert.deepEqual(bytes, Uint8Array.of(1, 2, 3, 4));
+			return { install() {}, free() {} };
+		}, fraction => progress.push(fraction));
+		assert.equal(await load(view), true);
+		assert.deepEqual(progress, expected);
+		request.mock.restore();
+	}
 });
 
 test('an unsupported bundle falls back to both portable GLBs', async t => {

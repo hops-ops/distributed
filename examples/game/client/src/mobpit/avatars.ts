@@ -41,21 +41,38 @@ export function avatarPreparation(glue: AvatarBindings, gluePath: string, signal
 	};
 }
 
-async function model(name: string, signal: AbortSignal): Promise<Uint8Array> {
+type Progress = (fraction?: number) => void;
+
+async function model(name: string, signal: AbortSignal, progress?: Progress): Promise<Uint8Array> {
 	const path = '/mobpit-renderer/vesper/' + name;
 	const response = await fetch(path, { signal });
 	if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}`);
+	// Content-Length only describes the bytes we read on an unencoded response.
+	const size = Number(response.headers.get('content-length'));
+	if (progress && response.body && size > 0 && !response.headers.has('content-encoding')) {
+		let received = 0;
+		const stream = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+			transform(chunk, controller) {
+				received += chunk.byteLength;
+				if (received < size) progress(received / size);
+				controller.enqueue(chunk);
+			}
+		}));
+		return new Uint8Array(await new Response(stream).arrayBuffer());
+	}
 	return new Uint8Array(await response.arrayBuffer());
 }
 
-async function load(signal: AbortSignal, prepare?: PrepareAvatars): Promise<Library> {
+async function load(signal: AbortSignal, prepare?: PrepareAvatars, progress?: Progress): Promise<Library> {
 	if (prepare) {
 		try {
-			const bytes = await model('vesper-v2.zst', signal);
+			const bytes = await model('vesper-v2.zst', signal, progress);
 			signal.throwIfAborted();
+			progress?.(1);
 			return await prepare(bytes);
 		} catch (error) {
 			signal.throwIfAborted();
+			progress?.();
 			console.warn('Vesper bundle unavailable. Loading the individual models.', error);
 		}
 	}
@@ -65,10 +82,10 @@ async function load(signal: AbortSignal, prepare?: PrepareAvatars): Promise<Libr
 
 /** Reuse imported models on renderer recovery. The document owns the
  * library and each live renderer holds its own reference to the same data. */
-export function avatarLoader(signal: AbortSignal, active: () => AvatarTarget | undefined, prepare?: PrepareAvatars) {
+export function avatarLoader(signal: AbortSignal, active: () => AvatarTarget | undefined, prepare?: PrepareAvatars, progress?: Progress) {
 	// Overlap the first download and expansion with GPU initialization.
 	// Installation below observes failures even if they precede mount.
-	let models = signal.aborted ? undefined : load(signal, prepare);
+	let models = signal.aborted ? undefined : load(signal, prepare, progress);
 	void models?.catch(() => {});
 	const release = () => {
 		void models?.then(library => library.free(), () => {});
@@ -77,7 +94,7 @@ export function avatarLoader(signal: AbortSignal, active: () => AvatarTarget | u
 	signal.addEventListener('abort', release, { once: true });
 	return async (view: AvatarTarget) => {
 		if (signal.aborted) return false;
-		const pending = models ??= load(signal, prepare);
+		const pending = models ??= load(signal, prepare, progress);
 		try {
 			const library = await pending;
 			// A remount can free this wasm object while the downloads are pending.
@@ -85,11 +102,9 @@ export function avatarLoader(signal: AbortSignal, active: () => AvatarTarget | u
 			library.install(view);
 			return true;
 		} catch (error) {
-			if (!signal.aborted && active() === view && pending === models) {
-				release();
-				console.warn('Mob Pit could not load Vesper avatars. Keeping procedural players.', error);
-			}
-			return false;
+			if (signal.aborted || active() !== view || pending !== models) return false;
+			release();
+			throw error;
 		}
 	};
 }

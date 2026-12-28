@@ -41,7 +41,7 @@ interface NativeHabitat {
 	FallbackOcean?: NativeOcean;
 	FallbackSky?: NativeSky;
 	fallbackRoom(seed: number, x: number, y: number, near: boolean, plants?: string): NativeRoom;
-	fallbackActor(mob: boolean, tier: number, color: number): NativeMesh;
+	fallbackGuardian(tier: number): NativeMesh;
 	fallbackSword(): NativeMesh;
 	fallbackSurface(): NativeSurface;
 }
@@ -386,12 +386,12 @@ export class FallbackHabitat {
 			native.free();
 		}
 	}
-	actor(name: string, mob: boolean, tier: number, color: number): Mesh | undefined {
-		const key = `${mob}:${tier}:${color}`;
+	guardian(name: string, tier: number): Mesh | undefined {
+		const key = String(tier);
 		let template = this.templates.get(key);
 		if (!template) {
-			const height = mob ? [0.9, 0.9, 1.5, 2.0, 2.8][tier] ?? 0.9 : 1.8;
-			template = mesh(`habitat-template-${key}`, this.api.fallbackActor(mob, tier, color), this.scene, this.actors, -height / 2);
+			const height = [0.9, 0.9, 1.5, 2.0, 2.8][tier] ?? 0.9;
+			template = mesh(`habitat-template-${key}`, this.api.fallbackGuardian(tier), this.scene, this.actors, -height / 2);
 			if (!template) return undefined;
 			template.setEnabled(false);
 			this.templates.set(key, template);

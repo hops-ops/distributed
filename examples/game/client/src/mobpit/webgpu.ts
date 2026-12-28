@@ -200,7 +200,7 @@ function showStatus(message: string): void {
 // The canvas exposes the device that wgpu configured for this view.
 const inputEvents = new AbortController();
 const cover = airfield ? arrivalPage(inputEvents.signal, 'kestrel', 'Mob Pit / Airfield', 'Kestrel Sound', 'Preparing aircraft')
-	: habitats ? arrivalPage(inputEvents.signal, 'castle', 'An endless world', 'Mob Pit', 'Building the world') : undefined;
+	: arrivalPage(inputEvents.signal, 'castle', 'An endless world', 'Mob Pit', 'Building the world');
 let activeContext: GPUCanvasContext | undefined;
 let activeDevice: GPUDevice | undefined;
 let activeView: PitView | undefined;
@@ -342,7 +342,7 @@ async function loadRenderer() {
 		const start = parseRoom(forcedZone ?? DEFAULT_ZONE);
 		if (start) terrain?.prime({ seed: PIT_WORLD.defaultSeed, x: start[0], y: start[1] });
 		const prepare = avatarPreparation(glue, gluePath, inputEvents.signal);
-		const loadAvatars = avatarLoader(inputEvents.signal, () => activeView, prepare);
+		const loadAvatars = avatarLoader(inputEvents.signal, () => activeView, prepare, cover.progress);
 		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield);
 		return { step: glue.pitStepFields, view, glue, loadAvatars, terrain };
 	} catch (error) {
@@ -574,22 +574,17 @@ function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; 
 const { api, pitApi, connection, hudOptions, join } = pitSession(name);
 
 void loadRenderer()
-	.then(mounted => {
+	.then(async mounted => {
 		activeView = mounted.view;
 		observeRenderer();
 		if (stopped) releaseRenderer();
-		else start(mounted);
+		else if (await cover.install(() => mounted.loadAvatars(mounted.view)) && !stopped) start(mounted);
 	})
 	.catch(recover);
 
 function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<ReturnType<typeof loadRenderer>>): void {
 	let view = initial;
-	let avatarsReady = loadAvatars(view);
-	let crewReady = !airfield;
-	if (airfield) {
-		cover?.joining('Joining the airfield');
-		void avatarsReady.then(() => { crewReady = true; });
-	}
+	if (airfield) cover.joining('Joining the airfield');
 	let remounting: { camera: number[]; effects: number[] } | undefined;
 	let reports: Float64Array = new Float64Array();
 	let predictionClient: MobPitClient | undefined;
@@ -936,12 +931,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const character = wardrobe({
 		pit, signal, catalog,
 		preview: async canvas => {
-			const loaded = await avatarsReady;
 			if (signal.aborted || remounting) throw new Error('Renderer is unavailable');
-			if (!loaded) {
-				avatarsReady = loadAvatars(view);
-				if (!await avatarsReady) throw new Error('Character models unavailable');
-			}
 			return view.fittingRoom(canvas, reduceMotion.matches);
 		},
 		blocked: () => !!remounting || !!host?.paused() || (airfield && !!(Number((client.predicted() ?? pit.me()?.fields)?.motor) & 15)),
@@ -1583,14 +1573,14 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		if (arrival?.status === 'pending') {
 			pit.reportArrivalFrame({
 				attempt: arrival.id,
-				sceneReady: crewReady && (arrival.kind === 'handoff' || complete(activeDevice)) && lastRoom === here && lastSeed === seed && roomLayout !== undefined && view.triangles() > 0 && view.built(),
+				sceneReady: (arrival.kind === 'handoff' || complete(activeDevice)) && lastRoom === here && lastSeed === seed && roomLayout !== undefined && view.triangles() > 0 && view.built(),
 				// First person uses this body as the camera. In orbit, require
 				// its chest to project through the camera that just rendered.
 				playerRendered: me !== undefined && me.k === `${here}:${hello?.entity}` &&
 					(first || view.project(me.rx * ROOM_SIZE + me.x, me.z + 1.2, me.ry * ROOM_SIZE + me.y).length === 2)
 			});
 		} else if (arrival?.status === 'playable') {
-			cover?.show();
+			cover.show();
 			if (prepared !== view && !software && complete(activeDevice)) {
 				prepared = view;
 				view.prepareMore();
@@ -1602,7 +1592,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			if (!paused()) hud.frame({ entities: rendered.length });
 			flight.visible(!paused());
 			flight.sound(view);
-			if (state && at && me && crewReady) {
+			if (state && at && me) {
 				packMotion(motion, state);
 				const info = glue.flightInstruments(flightState(motion, state), reports, seed);
 				flight.update(instrumentState(state, info), controls.pad(), first, view.forwardX(), view.forwardY(),
@@ -1792,7 +1782,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				pacing = new FramePacing();
 				pixels = 0;
 				watchSoftwareInput();
-				avatarsReady = loadAvatars(view);
+				if (!await cover.install(() => loadAvatars(view)) || stopped) return;
 				living?.invalidate();
 				prepareMaterials(view);
 			} catch (error) {
@@ -1839,7 +1829,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		hud.row('Status', 'connected');
 	})().catch((error: unknown) => {
 		if (!stopped) hud.row('Status', `failed: ${String(error)}`);
-		cover?.show();
+		cover.show();
 		if (!stopped && airfield) {
 			showStatus(`Unable to join Kestrel Sound. ${String(error)}`);
 		}

@@ -23,3 +23,17 @@
 }
 .pit-arrival.castle { --still: url('../atlas/castle.webp'); }
 .pit-arrival.kestrel { --still: url('../atlas/kestrel.webp'); }
+.pit-arrival progress { width: min(270px, 76vw); height: 7px; margin-top: 12px; accent-color: #ffca70; }
+.pit-arrival button {
+	pointer-events: auto;
+	margin-top: 16px;
+	padding: 10px 24px;
+	border: none;
+	border-radius: 5px;
+	background: #ffca70;
+	color: #0b1a20;
+	font: 600 15px system-ui, sans-serif;
+	cursor: pointer;
+}
+.pit-arrival button:hover { background: #ffe9b9; }
+.pit-arrival button:focus-visible { outline: 2px solid #fff5de; outline-offset: 3px; }

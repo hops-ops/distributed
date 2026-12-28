@@ -71,10 +71,8 @@ pub(crate) use storm::StormFrame;
 pub(crate) use underwater::UnderwaterFrame;
 
 pub(super) struct Environment {
-    actors: HashMap<u32, Arc<BufferGeometry>>,
     /// By tier, and by how close one is.
     guardians: Vec<Vec<guardians::Statue>>,
-    pub sword: Arc<BufferGeometry>,
     pub view_sword: Arc<BufferGeometry>,
     pub cover: Vegetation,
     pub grass: grass::Grass,
@@ -454,7 +452,6 @@ impl Environment {
         light.position = Vector3::new(-53., 58., -36.);
         let shade = shade::Shade::new(gpu)?;
         Ok(Self {
-            actors: HashMap::new(),
             // It takes too long to carve one while somebody plays.
             guardians: (1..=4)
                 .map(|tier| {
@@ -491,7 +488,6 @@ impl Environment {
             contacts: traffic::EMPTY,
             lamps: [[0.; 4]; _],
             companions: quadruped::EMPTY,
-            sword: actor_geometry(actors::sword())?,
             view_sword: actor_geometry(actors::view_sword())?,
             cover,
             grass,
@@ -756,16 +752,6 @@ impl Environment {
         sky.position = eye;
         sky.visible = !self.below;
         Ok(())
-    }
-
-    /// The plain figure of a person.
-    pub fn actor(&mut self, color: u32) -> Result<Arc<BufferGeometry>, String> {
-        if let Some(g) = self.actors.get(&color) {
-            return Ok(Arc::clone(g));
-        }
-        let g = actor_geometry(actors::adventurer(color))?;
-        self.actors.insert(color, Arc::clone(&g));
-        Ok(g)
     }
 
     pub fn guardian(&self, tier: u8, lod: usize) -> &guardians::Statue {

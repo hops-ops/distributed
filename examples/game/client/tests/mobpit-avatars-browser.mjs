@@ -10,6 +10,51 @@ async function expectPlayers(page, kael, lyra) {
 	}, [kael, lyra]);
 }
 
+test('WebGPU waits for Vesper before joining and retries failed model downloads in place', { timeout: 90_000 }, async () => {
+	const h = await startBrowserPit();
+	const pending = Promise.withResolvers();
+	try {
+		const page = await h.browser.newPage();
+		const errors = [];
+		const zones = [];
+		const downloads = [];
+		page.on('pageerror', error => errors.push(error.message));
+		page.on('websocket', socket => {
+			const path = new URL(socket.url()).pathname;
+			if (path.startsWith('/zones/')) zones.push(path);
+		});
+		let unavailable = true;
+		await page.route('**/mobpit-renderer/vesper/*', async route => {
+			const asset = new URL(route.request().url()).pathname.split('/').pop();
+			downloads.push(asset);
+			if (!unavailable) return route.continue();
+			await pending.promise;
+			await route.fulfill({ status: 503, body: 'Offline' });
+		});
+		await page.goto(h.url + '/mobpit/webgpu/?name=Kael&zone=pit.0.0', { waitUntil: 'domcontentloaded' });
+		await page.getByText('Loading your character…').waitFor();
+		assert.deepEqual(zones, []);
+		pending.resolve();
+		const retry = page.getByRole('button', { name: 'Retry', exact: true });
+		await retry.waitFor();
+		assert.deepEqual(zones, []);
+		assert.equal(await page.evaluate(() => !!window.mobpit?.pit), false);
+		assert.deepEqual(downloads.sort(), ['kael.glb', 'lyra.glb', 'vesper-v2.zst']);
+		unavailable = false;
+		await retry.click();
+		await page.waitForFunction(() => window.mobpit?.pit.arrival.snapshot()?.status === 'playable');
+		await expectPlayers(page, 1, 0);
+		assert.equal(new URL(page.url()).pathname, '/mobpit/webgpu/');
+		assert.ok(zones.includes('/zones/pit.0.0'));
+		assert.equal(await retry.count(), 0);
+		assert.equal(downloads.at(-1), 'vesper-v2.zst');
+		assert.deepEqual(errors, []);
+	} finally {
+		pending.resolve();
+		await h.stop();
+	}
+});
+
 test('habitat hair retains its pigment between lightning flashes', { timeout: 90_000 }, async t => {
 	const h = await startBrowserPit();
 	try {
@@ -17,6 +62,7 @@ test('habitat hair retains its pigment between lightning flashes', { timeout: 90
 			world: 'habitats', camera: 'close', hour: 16, weather: 'clear'
 		});
 		await expectPlayers(page, 1, 0);
+		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
 		const catalog = await page.evaluate(() => JSON.parse(window.mobpit.renderer.wardrobeCatalog()));
 		const hair = catalog.features.find(f => f.key === 'hairColor');
 		const looks = [0, 5].map(color => choose(catalog.starters[0], hair, color));
@@ -75,6 +121,19 @@ test('WebGPU peers agree on player models, camera visibility and replicated acti
 			await page.keyboard.press('KeyK');
 			await expectPlayers(page, 1, 1);
 		}));
+
+		// Cross the old 45 m mesh switch with LOD enabled. Feed the same
+		// replicated peer to the renderer on both sides of the boundary.
+		const models = await kael.page.evaluate(() => {
+			const view = window.mobpit.renderer;
+			view.setLod(true);
+			const peer = { k: 'peer', kind: 'player', avatar: 1, hp: 100, ry: 0, x: 0, y: 0 };
+			return [0, 2, 0].map(rx => {
+				view.sync(JSON.stringify([{ ...peer, rx }]), 16);
+				return Array.from(view.avatarStats().slice(0, 3));
+			});
+		});
+		assert.deepEqual(models, [[1, 0, 1], [1, 0, 1], [1, 0, 1]]);
 
 		const creditPath = await kael.page.getByText('Animation credits', { exact: true }).getAttribute('href');
 		const notices = await kael.page.request.get(new URL(creditPath, h.url).href);
