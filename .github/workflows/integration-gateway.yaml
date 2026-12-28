@@ -203,13 +203,13 @@ jobs:
           node tests/gateway-worker/run.mjs
       - name: Measure actual native and workerd origin/client savings
         run: 'cargo test --no-default-features --features gateway-graphql-native,sqlite --test graphql graphql_query_protocol::load::separate_origin_and_client_savings -- --ignored --nocapture'
+      - name: Prove actual DO coordination, SQL reduction, restart and cancellation
+        run: 'cargo test --no-default-features --features gateway-graphql-native,sqlite --test graphql graphql_query_protocol::worker_ -- --ignored --nocapture --test-threads=1'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: gateway-delivery-load
-          path: tests/gateway-worker/artifacts/load-report.json
-      - name: Prove actual DO coordination, SQL reduction, restart and cancellation
-        run: 'cargo test --no-default-features --features gateway-graphql-native,sqlite --test graphql graphql_query_protocol::worker_ -- --ignored --nocapture --test-threads=1'
+          path: tests/gateway-worker/artifacts/
 
   application:
     if: github.event_name == 'workflow_dispatch' || inputs.checks == '["all"]' || contains(fromJSON(inputs.checks), 'gateway-application')
