@@ -126,7 +126,8 @@ test('a doorway into a sleeping room after a bow fight: no correction, no jump',
 		pit.client.on('correction', (c) => {
 			const me = pit.me();
 			const { x = 0, dead = false } = me === undefined ? {} : playerFields(me);
-			corrections.push({ room: pit.room(), x, m: Math.hypot(c.errors.x ?? 0, c.errors.y ?? 0), errors: c.errors, dead });
+			const out = Math.max(Math.abs(x), Math.abs(x + (c.errors.x ?? 0)));
+			corrections.push({ room: pit.room(), out, m: Math.hypot(c.errors.x ?? 0, c.errors.y ?? 0), errors: c.errors, dead });
 		});
 		await pit.client.connect('pit.0.0');
 		await pit.ready;
@@ -146,7 +147,7 @@ test('a doorway into a sleeping room after a bow fight: no correction, no jump',
 			// room's call, not a prediction error: a dead player's inputs are
 			// ignored while the page still walks it.
 			const hurt = (c) => (c.errors.hp ?? 0) !== 0 || c.dead;
-			const fresh = corrections.slice(before).filter((c) => c.m > 0.05 && Math.abs(c.x) > DOORWAY && !hurt(c));
+			const fresh = corrections.slice(before).filter((c) => c.m > 0.05 && c.out > DOORWAY && !hurt(c));
 			const hits = corrections.slice(before).filter(hurt).length;
 			if (hits > 0) console.error(`round ${round}: ${hits} hit or death corrections (not counted)`);
 			console.error(

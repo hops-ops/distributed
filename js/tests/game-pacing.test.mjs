@@ -144,10 +144,11 @@ test('GameClient: the controlled entity moves smoothly through each predicted st
 	client.close();
 });
 
-/** Plays for `seconds` against a room 40 ms away that takes one input a tick, and up
- * to four when they come late. `network(t)` is false while nothing gets through to
- * the room. Returns the unanswered inputs and the inputs sent, second by second. */
-async function play({ seconds, roomRate = 30, network: open = () => true }) {
+/** Plays for `seconds` against a room `away(t)` ms away that takes one input a tick,
+ * and up to four when they come late. It answers `patchRate` times a second, on a
+ * clock of its own. `network(t)` is false while nothing gets through to the room.
+ * Returns the unanswered inputs and the inputs sent, second by second. */
+async function play({ seconds, roomRate = 30, patchRate = 20, away = () => 40, network: open = () => true }) {
 	const network = new FakeNetwork();
 	const scheduler = new FakeScheduler();
 	const later = (ms, run) => scheduler.setTimeout(run, ms);
@@ -158,12 +159,12 @@ async function play({ seconds, roomRate = 30, network: open = () => true }) {
 		if (!open(scheduler.time)) held.push(m);
 		else if (m.type === 'Input') queue.push(m.seq);
 		else if (m.type === 'Ping') {
-			later(40, () => room.send({ type: 'Pong', clientTime: m.clientTime, serverTime: 10_000 + scheduler.time - 40 }));
+			later(away(scheduler.time), () => room.send({ type: 'Pong', clientTime: m.clientTime, serverTime: 10_000 + scheduler.time }));
 		}
 	};
 	network.onMessage = (conn, m) => {
 		if (m.type === 'Hello') (room = conn).send(welcome({ serverTime: 10_000 }));
-		else later(40, () => arrive(m));
+		else later(away(scheduler.time), () => arrive(m));
 	};
 	const client = new GameClient({
 		url: (zone) => `ws://game.test/zones/${zone}`,
@@ -184,11 +185,16 @@ async function play({ seconds, roomRate = 30, network: open = () => true }) {
 		if (open(scheduler.time)) for (const m of held.splice(0)) arrive(m);
 		credits = Math.min(4, credits + 1);
 		for (; credits > 0 && queue.length > 0; credits -= 1) ackSeq = queue.shift();
-		const answer = delta({ serverTick: (serverTick += 1), ackSeq });
-		later(40, () => room.send(answer));
+		serverTick += 1;
 		later(1000 / roomRate, tick);
 	};
 	tick();
+	const patch = () => {
+		const answer = delta({ serverTick, ackSeq });
+		later(away(scheduler.time), () => room.send(answer));
+		later(1000 / patchRate, patch);
+	};
+	later(17, patch);
 	const pacer = new InputPacer({ tickRate: () => 30, waiting: () => client.waitingInputs });
 	let sent = 0;
 	const frame = () => {
@@ -216,6 +222,16 @@ test('inputs that a stalled network held up do not stay in the queue of the room
 	assert.ok(stalled[2].pending > usual + 5, `held up: ${JSON.stringify(stalled)}`);
 	assert.ok(stalled.at(-1).pending <= usual + 1, `still waiting: ${JSON.stringify(stalled)}`);
 	assert.ok(stalled.at(-1).sent >= 29, `full pace again: ${JSON.stringify(stalled)}`);
+});
+
+test('a longer way to the room, or one that answers rarely, is no queue', async () => {
+	const least = (story) => Math.min(...story.map(({ sent }) => sent));
+	const farther = await play({ seconds: 12, away: (t) => (t < 4_050 ? 40 : 200) });
+	assert.ok(least(farther) >= 29, JSON.stringify(farther));
+	for (const patchRate of [5, 10, 30]) {
+		const story = await play({ seconds: 12, patchRate });
+		assert.ok(least(story.slice(4)) >= 29, `${patchRate} Hz: ${JSON.stringify(story)}`);
+	}
 });
 
 test('a room that runs slower than its rate does not fall further and further behind', async () => {
