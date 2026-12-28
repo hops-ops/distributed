@@ -98,6 +98,41 @@ async fn program(
     Ok(Arc::new(Material::Basic(material)))
 }
 
+/// Ice, which is lit like the snow on it and mirrors the sky.
+async fn frozen(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Arc<Material>, String> {
+    let source = [
+        include_str!("climate.wgsl"),
+        include_str!("stone.wgsl"),
+        include_str!("sight.wgsl"),
+        include_str!("ruin/rooms.wgsl"),
+        include_str!("sunlight.wgsl"),
+        include_str!("cascade/ice.wgsl"),
+    ]
+    .join("\n");
+    let surface = concat!(
+        include_str!("cavern.wgsl"),
+        "fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
+            var result=input;
+            result.normal=face*select(-1.,1.,dot(s.normal,input.normal)>=0.);
+            result.roughness=rough;
+            let eye=normalize(u.camera.xyz-s.position);
+            let ray=reflect(-eye,vec3(0.,1.,0.));
+            let part=.02+.98*pow(1.-max(eye.y,0.),5.);
+            result.emissive+=gloss*part*linear(behind(ray));
+            return without_sky(s,result,.6);
+        }"
+    );
+    let program =
+        ShaderProgram::with_surface(gpu.renderer(), &source, surface, AIR, &[climate], &[])
+            .await
+            .map_err(|e| e.to_string())?;
+    let mut material = MeshStandardMaterial::default();
+    material.properties.vertex_program = Some(Arc::new(program));
+    material.properties.vertex_colors = true;
+    material.properties.side = Side::Double;
+    Ok(Arc::new(Material::Standard(material)))
+}
+
 fn geometry(data: Geometry) -> Result<Arc<BufferGeometry>, String> {
     let mut mesh = mesh_from(data.positions, data.uv, data.indices)?;
     set_colors(&mut mesh, data.colors)?;
@@ -124,6 +159,7 @@ fn attach(
     let node = gpu.scene_mut().get_mut(id).map_err(|e| e.to_string())?;
     node.name = name.into();
     node.render_order = order;
+    node.receive_shadow = true;
     Ok(id)
 }
 
@@ -181,7 +217,7 @@ impl CascadeRenderer {
         let (curtain, spray, ice) = futures_util::try_join!(
             program(gpu, climate, include_str!("cascade/curtain.wgsl"), false),
             program(gpu, climate, include_str!("cascade/spray.wgsl"), true),
-            program(gpu, climate, include_str!("cascade/ice.wgsl"), false),
+            frozen(gpu, climate),
         )?;
         // Water crashing from the spring is an aerated, depth-writing
         // surface. The shallow plunge foam uses the same program but blends
