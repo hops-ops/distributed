@@ -40,7 +40,7 @@ description = "CQRS/ES framework for Rust using Plain Old Rust Structs — appen
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-exclude = ["/domains", "/js/ui"]
+exclude = ["/.*", "/domains", "/examples/game", "/js/ui"]
 keywords = ["event-sourcing", "cqrs", "ddd", "aggregate", "domain-driven-design"]
 categories = ["data-structures", "database"]
 
