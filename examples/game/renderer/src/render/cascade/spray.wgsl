@@ -32,6 +32,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     return p+vec3(push.x+wind.x,state.y+height,push.y+wind.y)+right*uv.x*radius+up*(uv.y*2.-1.)*radius*stretch;
 }
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
+    if faded(s) {discard;}
     let state=u.custom[0];let supply=clamp(u.custom[2].y,0.,1.);
     let seed=s.color.rgb;
     let age=parcel_age(seed,state.z,supply,state.w);

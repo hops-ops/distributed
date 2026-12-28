@@ -1,9 +1,9 @@
 /**
  * The stones of old walls, from the rooms to the renderer and to the predictor.
- * What stands is a field of a room's pit, and each thing that came loose is an
- * entity of its own.
+ * Each part of a building of which something is gone is an entity of its own, and
+ * so is each thing that came loose.
  */
-import { isLoose, isPit, looseFields, pitFields } from '#mobpit';
+import { isLoose, isPit, isRuin, looseFields, pitFields, ruinFields } from '#mobpit';
 import type { PiecesReport } from '#mobpit';
 import type { RenderedEntity } from '@hops-ops/distributed/game';
 import { parseRoom } from './client.ts';
@@ -27,6 +27,29 @@ export function sameBytes(a: Uint8Array | undefined, b: Uint8Array): boolean {
 /** Two bits per member. Missing bytes describe an intact building. */
 export function cityStanding(damage: Uint8Array | undefined, member: number): boolean {
 	return (((damage?.[member >> 2] ?? 0) >> ((member & 3) * 2)) & 3) !== 3;
+}
+
+/** What stands no longer of the building in each room, part by part. */
+export function ruins(rendered: readonly RenderedEntity[]): Map<string, Uint8Array[]> {
+	const parts = rendered.filter(row => !row.stale && isRuin(row)).sort((a, b) => a.id - b.id);
+	const rooms = new Map<string, Uint8Array[]>();
+	for (const part of parts) {
+		const room = rooms.get(part.zoneId) ?? [];
+		room.push(ruinFields(part).damage);
+		rooms.set(part.zoneId, room);
+	}
+	return rooms;
+}
+
+/** All parts of a building together. */
+export function whole(parts: readonly Uint8Array[]): Uint8Array {
+	const all = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+	let at = 0;
+	for (const part of parts) {
+		all.set(part, at);
+		at += part.length;
+	}
+	return all;
 }
 
 export function pieces(tell: (report: PiecesReport) => void) {
@@ -63,18 +86,24 @@ export function pieces(tell: (report: PiecesReport) => void) {
 			next = moving ? 0 : now + STILL;
 			const news: string[] = [];
 			const unseen = new Set(sent.keys());
+			const broken = ruins(rendered);
 			for (const row of rendered) {
 				if (row.stale || !isPit(row)) continue;
 				const at = parseRoom(row.zoneId);
 				if (!at) continue;
-				const { ruin, cityDamage, parking } = pitFields(row);
+				const { ruin: count, cityDamage, parking } = pitFields(row);
 				unseen.delete(row.zoneId);
+				const parts = broken.get(row.zoneId) ?? [];
 				const stones = loose.get(row.zoneId);
 				const state = stones ? JSON.stringify(stones) : '';
 				const last = sent.get(row.zoneId);
+				// Who comes late or comes back gets the parts over some patches. Until
+				// then the last whole one counts, or old damage would look like a new blow.
+				const ruin = parts.length < count ? last?.ruin : whole(parts);
+				if (!ruin) continue;
 				if (!(crossing && row.zoneId === here) && last && last.loose === state &&
 					sameBytes(last.ruin, ruin) && sameBytes(last.city, cityDamage) && sameBytes(last.parking, parking)) continue;
-				sent.set(row.zoneId, { ruin: ruin.slice(), city: cityDamage.slice(), parking: parking.slice(), loose: state });
+				sent.set(row.zoneId, { ruin, city: cityDamage.slice(), parking: parking.slice(), loose: state });
 				news.push(JSON.stringify({ rx: at[0], ry: at[1], damage: [...ruin], city: [...cityDamage], parking: [...parking], loose: stones ?? [] }));
 			}
 			for (const id of unseen) sent.delete(id);

@@ -5,7 +5,7 @@ use crate::masonry::{roll, Form, Frame, Material, Plan, Seat};
 use Material::{Brick, Glass, Limestone};
 
 /// The turn of something that rises by so much for each metre inward.
-pub(super) fn leans(rise: f32) -> [f32; 4] {
+pub(in crate::masonry) fn leans(rise: f32) -> [f32; 4] {
     let half = 0.5 * rise.atan();
     [half.sin(), 0., 0., half.cos()]
 }
@@ -20,14 +20,14 @@ fn patches(at: [i16; 2], wide: f32) -> f32 {
 }
 
 /// Some of the lattice: its lower and its upper corner (mm).
-pub(super) type Space = [[i16; 3]; 2];
+pub(in crate::masonry) type Space = [[i16; 3]; 2];
 /// From where to where along one axis (mm).
-pub(super) type Span = [i16; 2];
+pub(in crate::masonry) type Span = [i16; 2];
 
 /// The front of a wall: its foot at the left end, as one sees it, by how many
 /// quarter turns it looks away from the front of the building, and its length.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Face {
+pub(in crate::masonry) struct Face {
     pub at: [i16; 2],
     pub turn: u8,
     pub long: i16,
@@ -72,7 +72,7 @@ impl Face {
 
 /// How the bricks of a wall overlap.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Bond {
+pub(in crate::masonry) enum Bond {
     /// Long and short sides take turns in every course.
     Flemish,
     /// Only every so many courses short sides, which tie the wall together.
@@ -82,7 +82,7 @@ pub(super) enum Bond {
 }
 
 /// From one course of ties to the next.
-pub(super) const TIES: i16 = 8;
+pub(in crate::masonry) const TIES: i16 = 8;
 
 impl Bond {
     /// Whether a brick ends so many quarters along a course. Courses with an
@@ -100,7 +100,7 @@ impl Bond {
 }
 
 /// A frame around some panes.
-pub(super) struct Sash {
+pub(in crate::masonry) struct Sash {
     /// Width of the stiles at its ends, of the rails below and above, and of
     /// the bars.
     pub stile: i16,
@@ -115,7 +115,7 @@ pub(super) struct Sash {
 }
 
 /// A building that grows. What comes later makes room for what is there.
-pub(super) struct Works {
+pub(in crate::masonry) struct Works {
     pub plan: Plan,
     /// What is taken, by something or by an opening. Bricks are not in it.
     taken: Vec<Space>,
@@ -160,13 +160,6 @@ impl Works {
         let size = std::array::from_fn(|k| hi[k] - lo[k]);
         self.plan.seats.push(Seat::new(lo, size, material));
         self.plan.seats.last_mut().expect("it was just laid")
-    }
-
-    /// Another lattice, on that of the building.
-    pub fn lattice(&mut self, frame: Frame) -> u16 {
-        let frames = &mut self.plan.frames;
-        frames.push(frame.on(&frames[0]));
-        frames.len() as u16 - 1
     }
 
     /// What is left of a space along an axis, between all that reaches into it.
@@ -333,7 +326,7 @@ impl Works {
                 at: [middle * 1e-3, 0., low * 1e-3],
                 turn: [0., (0.5 * turn).sin(), 0., (0.5 * turn).cos()],
             };
-            let on = self.lattice(frame.on(&on.frame()));
+            let on = self.plan.lattice(frame.on(&on.frame()));
             let seat = Seat::new(at, size, if key { Limestone } else { Brick });
             self.plan
                 .seats

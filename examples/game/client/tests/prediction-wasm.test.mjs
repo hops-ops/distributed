@@ -183,8 +183,9 @@ function measure(fn, iterations, runs = 7) {
 		for (let i = 0; i < iterations; i += 1) fn(i);
 		samples.push(Number(process.hrtime.bigint() - start) / 1000 / iterations);
 	}
-	samples.sort((a, b) => a - b);
-	return samples[Math.floor(runs / 2)];
+	// The fastest run is what the code costs. The others also measure what
+	// else the machine was doing.
+	return Math.min(...samples);
 }
 
 test('cost: generating a room in WASM', async () => {
@@ -194,7 +195,7 @@ test('cost: generating a room in WASM', async () => {
 	const seed = generated.PIT_WORLD.defaultSeed;
 	// A different room every call (no cache inside or outside the module).
 	const roomUs = measure((i) => pures.pitRoom({ seed, x: (i % 97) - 48, y: Math.floor(i / 97) - 20 }), 2000);
-	console.log(`room generation cost (Node ${process.version}, µs, median): ${JSON.stringify({ roomUs })}`);
+	console.log(`room generation cost (Node ${process.version}, µs, fastest): ${JSON.stringify({ roomUs })}`);
 	// The page builds up to 5 rooms per doorway; it must fit in a frame easily.
 	assert.ok(roomUs < 500, `pit_room took ${roomUs} µs`);
 });
@@ -230,7 +231,7 @@ test('cost: one predicted step and a reconciliation replaying 10 inputs at 30 Hz
 	}
 	// 30 Hz leaves 33 ms per frame; a reconciliation per Delta (20 Hz) plus
 	// one step per input (30 Hz) must be a rounding error of it.
-	console.log(`prediction cost (Node ${process.version}, µs, median): ${JSON.stringify(report)}`);
+	console.log(`prediction cost (Node ${process.version}, µs, fastest): ${JSON.stringify(report)}`);
 	for (const [name, r] of Object.entries(report)) {
 		assert.ok(r.reconcile10Us < 1000, `${name}: reconcile with 10 pending took ${r.reconcile10Us} µs`);
 		const perSecondMs = (r.reconcile10Us * 20 + r.predictUs * 30) / 1000;

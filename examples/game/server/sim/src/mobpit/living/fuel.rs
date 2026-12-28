@@ -11,7 +11,7 @@ use crate::{
         drainage::{coast, BASIN},
         meadow::{self, Clearings},
         roads::{settlement_recipes, RoadNetwork},
-        terrain, RoomTerrain, DOORWAYS, DOOR_HALF,
+        terrain, village, RoomTerrain, DOORWAYS, DOOR_HALF,
     },
 };
 use distributed_game_world::{
@@ -189,7 +189,7 @@ impl FuelSurvey {
         ground: impl Fn(f32, f32) -> Option<f32>,
     ) -> Self {
         let terrain = terrain(ctx);
-        let recipes = settlement_recipes(ctx, layout, &terrain, false);
+        let recipes = settlement_recipes(ctx, layout, &terrain);
         let roads = RoadNetwork::for_room(layout, &terrain, &recipes, &sites);
         Self::build(ctx, layout, sites, &terrain, &roads, &recipes, ground)
     }
@@ -202,7 +202,7 @@ impl FuelSurvey {
         terrain: &RoomTerrain,
         roads: Option<&RoadNetwork>,
     ) -> Self {
-        let recipes = settlement_recipes(ctx, layout, terrain, false);
+        let recipes = settlement_recipes(ctx, layout, terrain);
         let owned;
         let roads = if let Some(roads) = roads {
             roads
@@ -225,6 +225,7 @@ impl FuelSurvey {
         ground: impl Fn(f32, f32) -> Option<f32>,
     ) -> Self {
         let ledges: Vec<_> = sites.ledge().collect();
+        let village = village::sites(layout, recipes, terrain);
         let settled_trees = || {
             layout
                 .obstacles
@@ -252,7 +253,10 @@ impl FuelSurvey {
                 .obstacles
                 .iter()
                 .zip(recipes)
-                .any(|(o, recipe)| *recipe != Recipe::Tree && disk([o.x, o.y], o.r))
+                .zip(&village)
+                .any(|((o, recipe), village)| {
+                    *recipe != Recipe::Tree && village.is_none() && disk([o.x, o.y], o.r)
+                })
                 || layout.holes.iter().any(|h| rect(h.x0, h.y0, h.x1, h.y1))
                 || layout.ramps.iter().any(|r| rect(r.x0, r.y0, r.x1, r.y1))
                 || layout
@@ -269,7 +273,7 @@ impl FuelSurvey {
                 .filter(|h| h.is_finite() && *h >= DRY)
         };
         let coast = coast(ctx.seed, (ctx.x, ctx.y));
-        let clear = Clearings::new(layout, roads, &sites);
+        let clear = Clearings::new(layout, &village, roads, &sites);
         let mut samples = [[EMPTY; SAMPLES]; CELLS];
         let mut beds = vec![[SampleBed::default(); SAMPLES]; CELLS];
         for (i, heights) in samples.iter_mut().enumerate() {
@@ -308,7 +312,8 @@ impl FuelSurvey {
                     }
                 });
                 let clearance = clear.cover(point, |_| false);
-                let stand = meadow::stand(ctx, point, slope, elevation, clearance, &coast);
+                let wild = meadow::stand(ctx, point, slope, elevation, clearance, &coast);
+                let stand = clear.mow(point, wild);
                 let moisture = fuel_moisture(layout.biome)
                     + 0.06 * stand.shade
                     + 0.09 * (1. - (low - BASIN.level()).max(0.) / 0.45).max(0.);
@@ -591,7 +596,7 @@ mod tests {
             let y = field.min_y + (i / usize::from(field.nx)) as f32 * field.cell;
             *height = ground(x, y).unwrap_or(crate::mobpit::TERRAIN_HOLE);
         }
-        let recipes = settlement_recipes(ctx, layout, &field, false);
+        let recipes = settlement_recipes(ctx, layout, &field);
         FuelSurvey::build(
             ctx,
             layout,
@@ -704,7 +709,7 @@ mod tests {
         let layout = pit_room(&ctx);
         let movement = RoomMovement::new(ctx);
         let field = movement.terrain();
-        let recipes = settlement_recipes(&ctx, &layout, &field, false);
+        let recipes = settlement_recipes(&ctx, &layout, &field);
         let survey = FuelSurvey::from_terrain(&ctx, &layout, movement.sites(), &field, None);
         let mut altars = 0;
         let mut wood = 0;
@@ -751,7 +756,7 @@ mod tests {
             let movement = RoomMovement::new(ctx);
             let field = terrain(&ctx);
             assert_eq!(movement.terrain(), field);
-            let recipes = settlement_recipes(&ctx, &layout, &field, false);
+            let recipes = settlement_recipes(&ctx, &layout, &field);
             let roads = RoadNetwork::for_room(&layout, &field, &recipes, &movement.sites());
             let authority = FuelSurvey::new(&ctx, &layout, movement.sites(), |x, y| {
                 movement.ground().terrain()?.height_at([x, y]).map(|p| p.0)

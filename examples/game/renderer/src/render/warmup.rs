@@ -1,7 +1,81 @@
-//! WebGPU can defer a pipeline's native compilation until its first draw.
-//! On a road out of town several expensive materials first enter the
-//! frustum together. Exercise their real pipelines while the city loads.
+//! What needs a new shader shows only once that is translated, which can take
+//! seconds. On a road out of town several expensive materials first enter the
+//! frustum together, a first shot brings its beam and the dust, and a wall
+//! opens before the camera. Ask for all these once the first picture is there.
 use super::*;
+
+const MIRRORED: Vector3 = Vector3::new(1., 1., -1.);
+
+/// Identical indices guarantee no covered pixels, even if a shader
+/// displaces its vertices.
+fn triangle() -> Result<BufferGeometry, String> {
+    attribute_mesh(vec![0.; 3], vec![0.; 2], vec![0; 3])
+}
+
+/// Draw a material under `root`, for as long as that stays.
+fn prepare(
+    gpu: &mut GpuApp,
+    root: Object3D,
+    material: &Arc<Material>,
+    geometry: &Arc<BufferGeometry>,
+    [cast, receive]: [bool; 2],
+    scale: Vector3,
+) -> Result<(), String> {
+    let mesh = gpu
+        .spawn_with_material(
+            root,
+            Arc::clone(geometry),
+            Arc::clone(material),
+            Default::default(),
+        )
+        .map_err(|e| e.to_string())?;
+    let node = gpu.scene_mut().get_mut(mesh).map_err(|e| e.to_string())?;
+    node.frustum_culled = false;
+    node.cast_shadow = cast;
+    node.receive_shadow = receive;
+    node.scale = scale;
+    Ok(())
+}
+
+impl Inner {
+    /// What a shot brings into the picture: its light, and dust and powder in a
+    /// room, whose frame runs the other way along z. It stays there with nothing
+    /// to see, as each number of lights that shine takes a pipeline of its own.
+    pub(super) fn prepare_shot(&mut self) -> Result<(), String> {
+        let bolt = self.particles.bolt(0, 0.);
+        let gpu = &mut self.gpu;
+        let root = gpu.scene_mut().insert(NodeKind::Group);
+        let ribbon = &self.particles.ribbon;
+        prepare(gpu, root, &bolt, ribbon, [false; 2], Vector3::ZERO)?;
+        if let Some(env) = &mut self.environment {
+            let mut card = triangle()?;
+            set_colors(&mut card, vec![1.; 3])?;
+            let dust = &env.dust.material;
+            prepare(gpu, root, dust, &Arc::new(card), [false, true], MIRRORED)?;
+            // A guardian that comes between the player and the camera, too small to see.
+            let (open, statue) = (&env.idols[1], &env.guardian(1, 2).shape);
+            prepare(gpu, root, open, statue, [false, true], 1e-5 * MIRRORED)?;
+            let powder = &env.stones[ruin::POWDER];
+            // One face without any size.
+            let nothing = crate::architecture::stones::Skin {
+                positions: vec![0.; 3],
+                normals: vec![0., 1., 0.],
+                uv: vec![0.; 2],
+                uv1: vec![0.; 2],
+                uv2: vec![0.; 2],
+                colors: vec![0.; 4],
+                indices: vec![0; 3],
+            };
+            let dressed = ruin::mesh(nothing, &[])?;
+            prepare(gpu, root, powder, &dressed, [false, true], MIRRORED)?;
+            // Walls, and those that open before the camera.
+            for look in [&env.solid, &env.stones[ruin::SOLID]] {
+                prepare(gpu, root, look, &dressed, [false, true], MIRRORED)?;
+            }
+        }
+        Ok(())
+    }
+}
 
 impl Environment {
     pub(super) fn prepare_road(
@@ -9,10 +83,8 @@ impl Environment {
         gpu: &mut GpuApp,
         avatar: &avatar::Programs,
     ) -> Result<Object3D, String> {
-        // Identical indices guarantee no covered pixels, even if a shader
-        // displaces its vertices. Match the layouts and handedness of the
-        // actual water, lit foliage, rocks, fire, foam and spray geometry.
-        let triangle = || attribute_mesh(vec![0.; 3], vec![0.; 2], vec![0; 3]);
+        // Match the layouts and handedness of the actual water, lit
+        // foliage, rocks, fire, foam and spray geometry.
         let sheet = Arc::new(triangle()?);
         let mut colored = triangle()?;
         set_colors(&mut colored, vec![1.; 3])?;
@@ -34,47 +106,35 @@ impl Environment {
         let mut tree = plant.clone();
         tree.set_attribute("uv2", uv()?);
         let (plant, tree) = (Arc::new(plant), Arc::new(tree));
+        let wall = crate::architecture::stones::Skin {
+            positions: vec![0.; 3],
+            normals: vec![0., 1., 0.],
+            uv: vec![0.; 2],
+            uv1: vec![0.; 2],
+            uv2: vec![0.; 2],
+            colors: vec![1.; 4],
+            indices: vec![0; 3],
+        };
+        let wall = ruin::mesh(wall, &[])?;
         let root = gpu.scene_mut().insert(NodeKind::Group);
         gpu.scene_mut()
             .get_mut(root)
             .map_err(|e| e.to_string())?
-            .scale
-            .z = -1.;
-        let mut prepare = |material: &Arc<Material>,
-                           geometry: &Arc<BufferGeometry>,
-                           cast,
-                           receive,
-                           scale_z|
-         -> Result<(), String> {
-            let mesh = gpu
-                .spawn_with_material(
-                    root,
-                    Arc::clone(geometry),
-                    Arc::clone(material),
-                    Default::default(),
-                )
-                .map_err(|e| e.to_string())?;
-            let node = gpu.scene_mut().get_mut(mesh).map_err(|e| e.to_string())?;
-            node.frustum_culled = false;
-            node.cast_shadow = cast;
-            node.receive_shadow = receive;
-            node.scale.z = scale_z;
-            Ok(())
-        };
+            .scale = MIRRORED;
         // Mirrored and ordinary Vesper accessories use different front
         // faces, even when double sided. Either can arrive mid-drive.
         let accessory = avatar.accessory();
-        for scale_z in [1., -1.] {
-            prepare(&accessory, &tree, true, true, scale_z)?;
+        for scale in [Vector3::ONE, MIRRORED] {
+            prepare(gpu, root, &accessory, &tree, [true; 2], scale)?;
         }
         for (material, geometry, cast, receive) in [
             (&traffic::glazing(&self.traffic), &surface, false, true),
             (&self.water.material, &sheet, false, false),
             (&self.wood.tree, &tree, true, true),
+            (&self.fronts[0], &wall, true, true),
             (&self.cascades.rock, &surface, false, true),
             (&self.cascades.curtain, &surface, false, false),
             (&self.cascades.pool, &surface, false, false),
-            (&self.dust.material, &card, false, false),
             (&self.cascades.spray, &card, false, false),
             (&self.cascades.ice, &surface, false, false),
             (&self.finishes.rock(), &surface, false, true),
@@ -82,7 +142,7 @@ impl Environment {
             (&self.fire.material, &plant, false, false),
             (&self.cover.material, &plant, false, true),
         ] {
-            prepare(material, geometry, cast, receive, 1.)?;
+            prepare(gpu, root, material, geometry, [cast, receive], Vector3::ONE)?;
         }
         // Mist, grass, surf and tyre spray already have meshes, hidden
         // until their first use on a drive. Reuse their live
@@ -111,9 +171,9 @@ impl Environment {
             let node = gpu.scene_mut().get_mut(copy).map_err(|e| e.to_string())?;
             node.frustum_culled = false;
             node.receive_shadow = receive;
-            node.scale.z = -1.;
+            node.scale = MIRRORED;
         }
-        self.road_prepared = true;
+        self.road_due = false;
         Ok(root)
     }
 }

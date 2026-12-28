@@ -186,6 +186,9 @@ impl fmt::Display for Entry {
                 "input client {} seq {seq} client_tick {client_tick} payload {payload:02x?}",
                 client.0
             )?,
+            Stimulus::DropInput { client, seq } => {
+                write!(f, "drop input client {} seq {seq}", client.0)?
+            }
             Stimulus::Content { client, version } => {
                 write!(f, "content client {} {version}", client.0)?
             }

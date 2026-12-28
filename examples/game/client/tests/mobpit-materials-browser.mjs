@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
-import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { openPit, picture, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const panel = page => page.locator('#habitat-controls');
 const finish = page => panel(page).locator('[name=finish]');
@@ -62,7 +62,7 @@ async function capture(page) {
 	});
 	const center = await page.evaluate(() => [...window.mobpit.renderer.project(...window.workshopSample)]);
 	assert.equal(center.length, 2);
-	return page.screenshot({
+	return picture(page, {
 		clip: { x: Math.round(center[0] - 65), y: Math.round(center[1] - 29), width: 130, height: 58 }
 	});
 }
@@ -201,7 +201,7 @@ async function groundShot(page) {
 		for (let i = 0; i < 10; i++) await new Promise(requestAnimationFrame);
 	}, PIT_WORLD.roomSize);
 	const { width, height } = page.viewportSize();
-	return page.screenshot({ clip: { x: Math.floor(width / 2) - 117, y: Math.floor(height / 2) - 76, width: 234, height: 152 } });
+	return picture(page, { clip: { x: Math.floor(width / 2) - 117, y: Math.floor(height / 2) - 76, width: 234, height: 152 } });
 }
 
 test('one local image changes a region, recovers on remount and restores the previous materials', { timeout: 90_000 }, async () => {

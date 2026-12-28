@@ -1,9 +1,7 @@
 //! Bounded location search for an imported building that has no actual
 //! site in the currently rendered room window. No zone is opened, and no
 //! road geometry, settlement mesh or other presentation state is created.
-use super::{
-    recipe_homes, settlement_recipes, PitRoomContext, PitRoomLayout, DWELLING_FOUNDATION_LOOK,
-};
+use super::{preview_site, settlement_recipes, PitRoomContext, PitRoomLayout};
 use game_sim::mobpit::{
     boss_room, drainage::offshore_room, hood_of, pit_room, terrain, MAX_ROOM, ROOM_SIZE,
 };
@@ -24,28 +22,6 @@ impl HomeSite {
             self.point[1] + (i64::from(self.owner[1]) - i64::from(origin.y)) as f32 * ROOM_SIZE,
         ]
     }
-}
-
-fn choose(
-    origin: &PitRoomContext,
-    owner: &PitRoomContext,
-    points: impl Iterator<Item = [f32; 2]>,
-) -> Option<HomeSite> {
-    points
-        .map(|point| HomeSite {
-            owner: [owner.x, owner.y],
-            point,
-        })
-        .min_by(|a, b| {
-            let distance = |home: &HomeSite| {
-                let p = home.relative_to(origin);
-                p[0] * p[0] + p[1] * p[1]
-            };
-            distance(a)
-                .total_cmp(&distance(b))
-                .then(a.point[0].total_cmp(&b.point[0]))
-                .then(a.point[1].total_cmp(&b.point[1]))
-        })
 }
 
 fn offsets() -> Vec<[i32; 2]> {
@@ -115,9 +91,13 @@ impl HomeSearch {
         }
         if let Some((ctx, layout)) = self.pending.take() {
             let ground = terrain(&ctx);
-            let recipes = settlement_recipes(&ctx, &layout, &ground, true);
-            if let Some(home) = choose(origin, &ctx, recipe_homes(&recipes, &layout)) {
-                self.finish(Some(home));
+            let recipes = settlement_recipes(&ctx, &layout, &ground);
+            if let Some(i) = preview_site(&layout, &ground, &recipes) {
+                let o = &layout.obstacles[i];
+                self.finish(Some(HomeSite {
+                    owner: [ctx.x, ctx.y],
+                    point: [o.x, o.y],
+                }));
             }
             return true;
         }
@@ -135,23 +115,10 @@ impl HomeSearch {
                 continue;
             }
             let layout = pit_room(&ctx);
-            // Allocated dwelling foundations always receive Recipe::House
-            // and remain homes through settlement promotion. They need no
-            // repeated terrain survey for this static bearing.
-            if let Some(home) = choose(
-                origin,
-                &ctx,
-                layout
-                    .obstacles
-                    .iter()
-                    .filter(|o| o.look == DWELLING_FOUNDATION_LOOK)
-                    .map(|o| [o.x, o.y]),
-            ) {
-                self.finish(Some(home));
-            } else if layout
+            if layout
                 .obstacles
                 .iter()
-                .any(|o| o.r >= 0.8 && !matches!(o.look, 2 | 3))
+                .any(|o| o.r >= 0.8 && matches!(o.look, 0 | 1))
             {
                 self.pending = Some((ctx, layout));
             }

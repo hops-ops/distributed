@@ -1139,8 +1139,12 @@ fn sites(
                 }
                 let fetch = ((near.min(mid) - 0.14) * 1.6).clamp(0., 1.)
                     * (0.42 + 0.58 * (far / 0.85).clamp(0., 1.));
+                // No swell reaches a pond or a brook.
                 let water = drainage::survey(origin.0, key, local[0], local[1]);
-                let exposure = water.sea.max(0.04 + 0.31 * sea.wind).clamp(0., 1.) * fetch;
+                let exposure = water.sea * fetch;
+                if exposure < 0.05 {
+                    continue;
+                }
                 if !room.living.broken(local)
                     && living::ice_thickness(&room.context, local, survey.seconds) > 0.03
                 {

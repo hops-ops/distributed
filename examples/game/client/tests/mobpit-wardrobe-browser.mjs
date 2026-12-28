@@ -20,10 +20,14 @@ async function expectIndependentProfiles(page, { starters, everyday, physique })
 		let stage;
 		try {
 			stage = await window.mobpit.renderer.fittingRoom(canvas, true);
+			const { complete } = await import('/src/mobpit/pipelines.ts');
+			const { device } = canvas.getContext('webgpu').getConfiguration();
 			const ctx = new OffscreenCanvas(size, size).getContext('2d', { willReadFrequently: true });
-			return starters.map(look => {
+			const profiles = [];
+			for (const look of starters) {
+				const draw = shape => stage.draw(look, everyday, -Math.PI / 2, 0, 0, 0, 0, 0, 0, 0, 0, shape);
 				const sample = shape => {
-					stage.draw(look, everyday, -Math.PI / 2, 0, 0, 0, 0, 0, 0, 0, 0, shape);
+					draw(shape);
 					ctx.drawImage(canvas, 0, 0, size, size);
 					const pixels = ctx.getImageData(0, 0, size, size).data;
 					// The white shirt and blue denim stand out from the teal
@@ -43,9 +47,12 @@ async function expectIndependentProfiles(page, { starters, everyday, physique })
 					};
 					return { chest: edge(124, -1), seat: edge(193, 1), front: edge(199, -1) };
 				};
+				draw(0);
+				while (!complete(device)) await new Promise(requestAnimationFrame);
 				sample(0);
-				return options.map(sample);
-			});
+				profiles.push(options.map(sample));
+			}
+			return profiles;
 		} finally {
 			stage?.free();
 			canvas.remove();

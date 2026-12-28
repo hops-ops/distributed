@@ -157,12 +157,16 @@ impl Wardrobe {
             }
         }
         node.visible = false;
-        node.cast_shadow = self.shadows;
+        // What is in a face or flat on it does not change the outline of the shadow.
+        let flat = [
+            "Eyes", "Mouth", "Lash", "Brow", "Hairline", "Roots", "Flyaways",
+        ];
+        node.cast_shadow = self.shadows && !flat.iter().any(|part| node.name.starts_with(part));
         node.receive_shadow = self.shadows;
         if let NodeKind::Mesh(m) = &mut node.kind {
-            let properties = Arc::make_mut(&mut m.materials[0]).properties_mut();
-            properties.vertex_program = Some(self.program.color.clone());
-            properties.shadow_program.clone_from(&self.program.shadow);
+            let material = Arc::make_mut(&mut m.materials[0]);
+            self.program.dress(material);
+            let properties = material.properties_mut();
             // Both WebGPU views use 4x MSAA. Keep depth writes and let the
             // mask cover individual samples along a strand.
             if node.name.starts_with("Flyaways_") {

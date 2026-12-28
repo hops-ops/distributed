@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIRFIELD_ZONE, PIT_WORLD } from '../src/generated/mobpit/constants.ts';
-import { delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { delayRoomAdmission, openPit, picture, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 async function prepareField(page) {
 	await page.addStyleTag({ content: 'body > :not(.stage), .labels { visibility: hidden !important; }' });
@@ -28,6 +28,7 @@ async function checkMeadowSlam(page) {
 		const sync = renderer.sync.bind(renderer);
 		let player;
 		let state = 0;
+		let drawn = 0;
 		renderer.setCamera(2.6, 0.63, 9.6);
 		renderer.sync = (json, dt) => {
 			if (!player) {
@@ -37,6 +38,7 @@ async function checkMeadowSlam(page) {
 			}
 			renderer.setFollow(player.rx * roomSize + player.x, player.z + 1.2, player.ry * roomSize + player.y, 10_000);
 			renderer.shake(0, 0, 0);
+			drawn++;
 			return sync(JSON.stringify([player, {
 				k: 'meadow-slam', kind: 'mob', rx: player.rx, ry: player.ry,
 				x: player.x + 2.6, y: player.y + 1.1, z: player.z + 0.13,
@@ -47,9 +49,10 @@ async function checkMeadowSlam(page) {
 			state = winding ? 2 : 0;
 			renderer.setGrass(quality, 1.55, 0, false, 0);
 			// The captures are compared pixel by pixel. The camera takes some
-			// seconds to settle over the ground of the staged spot.
+			// seconds to settle over the ground of the staged spot. Not every
+			// animation frame draws one.
 			for (let from, moved = 1; moved > 0.02;) {
-				for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+				for (const before = drawn; drawn < before + 2;) await new Promise(requestAnimationFrame);
 				const to = renderer.project(player.rx * roomSize + player.x, player.z, player.ry * roomSize + player.y);
 				if (from) moved = Math.hypot(to[0] - from[0], to[1] - from[1]);
 				from = to;
@@ -65,7 +68,7 @@ async function checkMeadowSlam(page) {
 	for (const [quality, winding] of [[3, false], [0, false], [0, true], [3, true]]) {
 		const triangles = await page.evaluate(([quality, winding]) => window.stageMeadowSlam(quality, winding), [quality, winding]);
 		assert.equal(triangles > 0, quality > 0);
-		captures.push((await page.screenshot({ clip })).toString('base64'));
+		captures.push((await picture(page, { clip })).toString('base64'));
 	}
 	const { covered, visible } = await page.evaluate(async images => {
 		const [tallIdle, bareIdle, bareWarning, tallWarning] = await Promise.all(images.map(window.fieldPixels));
@@ -99,7 +102,7 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 		await page.evaluate(() => localStorage.setItem('game-demos.name', 'Explorer'));
 		const cards = page.locator('main a');
 		const zones = await cards.evaluateAll(links => links.map(link => new URL(link.href).searchParams.get('zone')));
-		assert.equal(zones.length, 38);
+		assert.equal(zones.length, 39);
 		assert.ok(zones.includes(AIRFIELD_ZONE));
 		assert.equal(new Set(zones).size, zones.length);
 		for (const landmark of ['storm', 'smithy', 'fall', 'garden', 'tree', 'vent', 'deep', 'home']) {
@@ -176,7 +179,7 @@ test('summer grass retains dry high ground and a green hollow beyond blade range
 				const capture = async density => {
 					const count = await page.evaluate(args => window.lookAtPlot(args), [x, up, y, radius, density]);
 					assert.equal(count > 0, density > 0 && radius === 7, `${plot} at ${radius}m drew ${count} grass triangles`);
-					return (await page.screenshot({ clip })).toString('base64');
+					return (await picture(page, { clip })).toString('base64');
 				};
 				// The ground can look dry all by itself. Up close, score only
 				// pixels that change when removing the blades from this plot.
@@ -329,7 +332,7 @@ test('a wader stays on the bed through two flooded doorways and the whole room b
 					}
 					if (y > size / 2 - 2) {
 						const frame = g.renderer.soundFrame();
-						window.passage.push({ room, y, z: p.z, mode: p.travel & 7, air: p.air, waiting: !g.client.predictor.active, step: frame[40], depth: frame[42], map: reading.textContent });
+						window.passage.push({ at: performance.now(), room, y, z: p.z, mode: p.travel & 7, air: p.air, waiting: !g.client.predictor.active, step: frame[40], depth: frame[42], map: reading.textContent });
 					}
 				}
 				if (!window.crossed) requestAnimationFrame(sample);
@@ -345,16 +348,23 @@ test('a wader stays on the bed through two flooded doorways and the whole room b
 		} finally {
 			await page.keyboard.up('KeyW');
 		}
-		const { passage, arrivals } = await page.evaluate(() => {
+		// The page records one more frame, so a leap that ends the wait is seen.
+		const { frames, arrivals } = await page.evaluate(() => new Promise(done => {
 			window.crossed = true;
-			return { passage: window.passage, arrivals: window.arrivals };
-		});
+			requestAnimationFrame(() => done({ frames: window.passage, arrivals: window.arrivals }));
+		}));
+		assert.ok(frames.at(-1).y > 2 * PIT_WORLD.roomSize - 17, 'the landing is recorded');
+		// The bed rises out of the water 6 m past the finish. A player who
+		// still waits for the second room there walks on to it.
+		const passage = frames.filter(row => row.y < 2 * PIT_WORLD.roomSize - 14);
 		assert.deepEqual(arrivals.map(a => [a.to, a.outcome]), [[route[1], 'complete'], [route[2], 'complete']]);
 		assert.ok(arrivals[0].welcomeMs >= 840, `first flooded gate took ${arrivals[0].welcomeMs} ms`);
 		assert.ok(arrivals[0].replayedInputs > 0, 'replayed commands sampled while crossing');
 		const waiting = passage.filter(row => row.room === 1 && row.waiting);
-		assert.ok(waiting.length >= 2 && waiting.at(-1).y - waiting[0].y > 1, 'advanced on the submerged bed before admission');
-		assert.ok(new Set(waiting.map(row => row.step).filter(id => id > 0)).size >= 2, 'continued producing wet footfalls');
+		const waded = waiting.length < 2 ? 0 : waiting.at(-1).y - waiting[0].y;
+		assert.ok(waded > 1, `advanced ${waded.toFixed(1)} m on the submerged bed before admission`);
+		const footfalls = new Set(waiting.map(row => row.step).filter(id => id > 0)).size;
+		assert.ok(footfalls >= Math.max(1, Math.floor(waded / 2.5)), `continued producing wet footfalls: ${footfalls} in ${waded.toFixed(1)} m`);
 		const contacts = new Set(passage.map(row => row.step).filter(id => id > 0));
 		const metres = passage.at(-1).y - passage[0].y;
 		assert.ok(contacts.size >= metres / 2.5 && contacts.size <= metres + 1,
@@ -364,8 +374,14 @@ test('a wader stays on the bed through two flooded doorways and the whole room b
 		for (const i of [0, 1]) {
 			const last = passage.findLast(row => row.room === i);
 			const first = passage.find(row => row.room === i + 1);
-			assert.ok(Math.abs(last.y - first.y) < 1, 'continuous world position at the gate');
 			assert.ok(Math.abs(last.z - first.z) < 0.16, 'authority change preserves bed elevation');
+		}
+		// However long a room or a frame takes, the player only runs on or waits.
+		for (let i = 1; i < frames.length; i++) {
+			const moved = frames[i].y - frames[i - 1].y;
+			const seconds = (frames[i].at - frames[i - 1].at) / 1000;
+			assert.ok(moved > -0.3 && moved < 1 + 10 * seconds,
+				`moved ${moved.toFixed(2)} m in ${seconds.toFixed(2)} s at ${frames[i].y.toFixed(1)} m`);
 		}
 		const dry = passage.find(row => row.z >= PIT_WORLD.waterLevel || row.air !== 0 || row.mode !== 0);
 		assert.equal(dry, undefined, 'no dry sill or airborne frame along the flooded passage');

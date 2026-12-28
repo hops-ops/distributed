@@ -50,7 +50,7 @@ fn species(guild: Guild, ground_cover: bool, moisture: f32, key: u32) -> Species
         ],
         (Guild::Young, true, false) => &[Lawn, Meadow, WhiteClover, Plantain, Stonecrop, RedClover],
         (Guild::Young, false, true) => &[
-            Bramble, Nettle, Fiddlehead, WoodFern, RedClover, Yarrow, Butterbur, Bracken,
+            Bramble, Nettle, Fiddlehead, WoodFern, RedClover, Yarrow, Bracken,
         ],
         (Guild::Young, false, false) => &[
             Meadow, RedClover, Chicory, Nettle, WildCarrot, Yarrow, Bramble, Hay,
@@ -70,7 +70,6 @@ fn species(guild: Guild, ground_cover: bool, moisture: f32, key: u32) -> Species
             Bracken,
             RoyalFern,
             HartsTongue,
-            Butterbur,
             WildGarlic,
             WoodAnemone,
         ],
@@ -250,10 +249,9 @@ mod tests {
             r.species,
             Species::Bramble | Species::Nettle | Species::Fiddlehead
         )));
-        assert!(mature.iter().any(|r| matches!(
-            r.species,
-            Species::OstrichFern | Species::RoyalFern | Species::Butterbur
-        )));
+        assert!(mature
+            .iter()
+            .any(|r| matches!(r.species, Species::OstrichFern | Species::RoyalFern)));
         let guilds = |v: &[Root]| v.iter().map(|r| r.species).collect::<HashSet<_>>();
         assert_ne!(guilds(&pioneers), guilds(&young));
         assert_ne!(guilds(&young), guilds(&mature));

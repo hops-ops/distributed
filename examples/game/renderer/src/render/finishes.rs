@@ -68,17 +68,19 @@ impl Finishes {
             .map_err(|e| e.to_string())?;
         let growth = growth::Growth::new(gpu).await?;
         let shader = format!(
-            "{}\n{}\n{}\n{}\nconst LAVA_LEVEL:f32={};\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\nconst LAVA_LEVEL:f32={};\n{}",
             include_str!("climate.wgsl"),
             include_str!("stone.wgsl"),
             include_str!("magma-state.wgsl"),
             include_str!("sight.wgsl"),
+            include_str!("sunlight.wgsl"),
             crate::fissure::LAVA_LEVEL,
-            include_str!("canopy.wgsl"),
             concat!(
-                include_str!("city-window.wgsl"),
-                "\n",
                 include_str!("city.wgsl"),
+                "\n",
+                include_str!("ruin/cut.wgsl"),
+                "\n",
+                include_str!("hewn.wgsl"),
                 "\n",
                 include_str!("masonry.wgsl")
             )
@@ -93,7 +95,7 @@ impl Finishes {
                 "\n",
                 include_str!("glaze.wgsl")
             ),
-            "fn transform_output(c:vec4<f32>)->vec4<f32>{return cave_air(c);}",
+            AIR,
             &[field, molten, &growth.cells],
             &[
                 (&pigment.view, &pigment.sampler),
@@ -117,22 +119,8 @@ impl Finishes {
         p.shadow_program = Some(Arc::new(
             ShadowProgram::new(
                 gpu.renderer(),
-                concat!(
-                    include_str!("canopy.wgsl"),
-                    "\n",
-                    include_str!("city-window.wgsl"),
-                    r#"
-fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
-    if !tree_batch() && s.uv.y>127.9 && s.uv.y<137.1 {
-        let role=i32(floor((s.uv.y-127.9)*.5));
-        if role!=3 {
-            let sash=city_sash(city_chart(s.uv,role),role,.004);
-            if sash.cut<0. && (s.uv.x<0. || sash.frame<.5) {discard;}
-        }
-    }
-    return base;
-}"#
-                ),
+                "fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
+                fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{return base;}",
             )
             .await
             .map_err(|e| e.to_string())?,

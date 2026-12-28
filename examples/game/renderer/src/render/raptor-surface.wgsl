@@ -1,5 +1,6 @@
 fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var m=base;
+    m.shadow_position=vec3(1.e6);
     let part=i32(round(s.uv.x));
     let sheen=u.custom[2];
     let color=s.color.rgb;
@@ -26,5 +27,5 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         let line=1.-smoothstep(.02,.19,abs(s.uv.y-sheen.w));
         m.emissive+=sheen.rgb*(line*.92+edge*.42+.08);
     }
-    return m;
+    return without_sky(s,m,.48);
 }

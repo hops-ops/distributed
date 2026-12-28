@@ -7,66 +7,48 @@ mod deck;
 pub mod foundry;
 pub mod geology;
 mod objects;
-pub mod old_growth;
 mod rock;
+mod shard;
 mod structures;
+pub mod trees;
 pub use crate::settlement::{
     plan, plan_settlement, ObjectKind, ObjectSite, Recipe, Region, SiteSurvey,
 };
 pub use deck::PavedDeck;
-pub use objects::outcrop;
 pub use rock::rock_cut;
+pub use shard::{outcrop, Shard};
 pub use structures::{gateway, portal_ring, BuildingStyle, RoofForm};
 
 impl Recipe {
     /// Emit a single asset in local coordinates. Hearths are returned as
-    /// sockets in the mesh; flames and lighting belong to the renderer.
+    /// sockets in the mesh; flames and lighting belong to the renderer. What
+    /// is built of pieces is a [`Village`](crate::masonry::Village).
     pub fn emit(self, mesh: &mut Mesh, origin: Point, radius: f32, region: Region, seed: u32) {
-        self.emit_facing(mesh, origin, radius, region, seed, None);
-    }
-
-    /// Face entrances toward an actual approach. The angle rotates the
-    /// local +Z facade about the vertical axis.
-    pub fn emit_facing(
-        self,
-        mesh: &mut Mesh,
-        origin: Point,
-        radius: f32,
-        region: Region,
-        seed: u32,
-        facing: Option<f32>,
-    ) {
         if !radius.is_finite() || radius <= 0.0 || !origin.iter().all(|v| v.is_finite()) {
             return;
         }
         let start = mesh.positions.len() / 3;
         let palette = Palette::for_region(region);
         let mut rng = Random::new(seed);
-        let mut crown = None;
+        let mut plant = None;
         match self {
             Self::Column => objects::column(mesh, origin, radius, &palette, &mut rng),
             Self::Boulder => geology::boulder(mesh, origin, radius, palette.rock, seed),
             Self::Tree => {
-                crown = Some(objects::tree_for_region(
+                plant = Some(objects::tree_for_region(
                     mesh, origin, radius, region, &palette, &mut rng,
                 ));
             }
-            Self::Crystal => objects::crystal(mesh, origin, radius, &palette, &mut rng),
+            Self::Crystal => objects::crystal(mesh, origin, radius, &palette, seed),
             Self::Altar => objects::altar(mesh, origin, radius, &palette),
-            Self::Pagoda | Self::Watchtower | Self::Sunspire | Self::Pavilion => {
-                structures::temple(mesh, origin, radius, region, self, &mut rng, facing)
-            }
-            Self::RuinedArch => structures::ruin(mesh, origin, radius, &palette, &mut rng),
-            Self::House | Self::Market | Self::Guildhall | Self::Colonnade => {
-                structures::civil(mesh, origin, radius, region, self, &mut rng, facing)
-            }
+            _ => return,
         }
         mesh.placements.push(Placement {
             vertices: start..mesh.positions.len() / 3,
             center: [origin[0], origin[2]],
             radius,
             elevation: origin[1],
-            crown,
+            plant,
         });
     }
 }
@@ -176,14 +158,6 @@ pub struct FireBowl {
     pub radius: f32,
 }
 
-/// Leaf retention through a winter. This is determined when the tree is
-/// generated, including mixed stands in a single forest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Crown {
-    Deciduous,
-    Evergreen,
-}
-
 /// A complete asset can be faded or highlighted inside a batched mesh.
 /// Vertex indices refer to triples, not individual components.
 #[derive(Clone, Debug, PartialEq)]
@@ -193,7 +167,8 @@ pub struct Placement {
     pub radius: f32,
     /// Local height of the footing, independent of the room waterline.
     pub elevation: f32,
-    pub crown: Option<Crown>,
+    /// What grows here, if anything does.
+    pub plant: Option<trees::Plant>,
 }
 
 /// Authored surface role, independent of the region's vertex pigments.
@@ -217,6 +192,9 @@ pub enum Surface {
     Paving = 9,
     /// Glazed inlays set into the paving.
     PavingInlay = 10,
+    /// Old bare boards. Their colour tells how each differs from the others,
+    /// how far its grain leans (0 upright, 1 level), and where its middle is.
+    Boards = 11,
 }
 
 #[derive(Default)]
@@ -227,6 +205,8 @@ pub struct Mesh {
     pub materials: Vec<Surface>,
     pub indices: Vec<u32>,
     pub hearths: Vec<FireBowl>,
+    /// Crystals, which are not among the faces above.
+    pub shards: Vec<Shard>,
     pub placements: Vec<Placement>,
     /// Glass vertices of each glazed window, excluding its timberwork.
     /// A renderer can project the whole opening as one view into a room.
@@ -478,15 +458,6 @@ mod tests {
             Recipe::Tree,
             Recipe::Crystal,
             Recipe::Altar,
-            Recipe::Pagoda,
-            Recipe::Watchtower,
-            Recipe::Sunspire,
-            Recipe::Pavilion,
-            Recipe::RuinedArch,
-            Recipe::House,
-            Recipe::Market,
-            Recipe::Colonnade,
-            Recipe::Guildhall,
         ];
         for region in [
             Region::Highlands,
@@ -519,7 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn civil_facades_fit_collision_circles_even_with_authored_styles() {
+    fn a_facade_fits_its_collision_circle_in_any_style() {
         for radius in [0.65, 0.78, 1.4, 3.5] {
             for roof in [
                 RoofForm::Gabled,
@@ -555,73 +526,18 @@ mod tests {
                     }
                 }
             }
-            for recipe in [
-                Recipe::House,
-                Recipe::Market,
-                Recipe::Colonnade,
-                Recipe::Guildhall,
-            ] {
-                for region in [
-                    Region::Highlands,
-                    Region::Steppe,
-                    Region::Forest,
-                    Region::Meadow,
-                ] {
-                    let mut mesh = Mesh::default();
-                    recipe.emit(&mut mesh, [0.; 3], radius, region, 11);
-                    for &[x, y, z] in mesh.positions.as_chunks::<3>().0 {
-                        if y <= 2.4 {
-                            assert!(
-                                x.hypot(z) <= radius + 1e-5,
-                                "{recipe:?} exceeds {radius}: {x}, {y}, {z}"
-                            );
-                        }
-                    }
-                }
-            }
         }
-    }
-
-    #[test]
-    fn ordinary_dwelling_frontages_and_market_stands_have_human_scale() {
-        for (radius, min_width) in [(2.25, 2.90), (3.20, 4.15)] {
-            let mut house = Mesh::default();
-            Recipe::House.emit_facing(&mut house, [0.; 3], radius, Region::Meadow, 73, Some(0.));
-            let mut lo = f32::INFINITY;
-            let mut hi = f32::NEG_INFINITY;
-            for &[x, y, _] in house.positions.as_chunks::<3>().0 {
-                if (y - 2.4).abs() < 0.01 {
-                    lo = lo.min(x);
-                    hi = hi.max(x);
-                }
-            }
-            assert!(hi - lo >= min_width, "facade: {} m", hi - lo);
-        }
-        let mut stall = Mesh::default();
-        Recipe::Market.emit(&mut stall, [0.; 3], 1.2, Region::Meadow, 73);
-        validate(&stall);
-        assert!(stall.materials.contains(&Surface::Fabric));
-        assert!(stall.materials.contains(&Surface::Timber));
-        assert!(!stall.materials.contains(&Surface::Crystal));
     }
 
     #[test]
     fn representative_assets_distinguish_authored_surface_roles() {
         use Surface::*;
         for (recipe, expected) in [
-            (Recipe::Column, &[Masonry, Roof, Metal, Foliage][..]),
+            (Recipe::Column, &[Masonry, Foliage][..]),
             (Recipe::Boulder, &[Rock]),
             (Recipe::Tree, &[Timber, Foliage]),
-            (Recipe::Crystal, &[Masonry, Metal, Crystal]),
-            (Recipe::Altar, &[Masonry, Timber, Roof, Metal, Rock]),
-            (
-                Recipe::Pagoda,
-                &[Masonry, Timber, Roof, Metal, Foliage, Fabric, Crystal],
-            ),
-            (
-                Recipe::RuinedArch,
-                &[Masonry, Timber, Roof, Metal, Foliage, Fabric],
-            ),
+            (Recipe::Crystal, &[Rock]),
+            (Recipe::Altar, &[Masonry, Timber, Metal]),
         ] {
             let mut mesh = Mesh::default();
             recipe.emit(&mut mesh, [0., 0., 0.], 1.4, Region::Forest, 81);
@@ -665,10 +581,10 @@ mod tests {
     }
 
     #[test]
-    fn skyline_recipes_have_distinct_silhouettes() {
-        let peak = |recipe: Recipe, region| {
+    fn trees_of_the_highlands_are_taller_than_those_of_the_steppe() {
+        let peak = |region| {
             let mut mesh = Mesh::default();
-            recipe.emit(&mut mesh, [0., 0., 0.], 1.6, region, 9);
+            Recipe::Tree.emit(&mut mesh, [0., 0., 0.], 1.6, region, 9);
             mesh.positions
                 .as_chunks::<3>()
                 .0
@@ -676,11 +592,7 @@ mod tests {
                 .map(|p| p[1])
                 .fold(0., f32::max)
         };
-        assert!(peak(Recipe::Pagoda, Region::Forest) > 5.9);
-        assert!(peak(Recipe::Watchtower, Region::Highlands) > 5.6);
-        assert!(peak(Recipe::Sunspire, Region::Steppe) > 4.9);
-        assert!(peak(Recipe::Pavilion, Region::Meadow) < 4.2);
-        assert!(peak(Recipe::Tree, Region::Highlands) > peak(Recipe::Tree, Region::Steppe));
+        assert!(peak(Region::Highlands) > peak(Region::Steppe));
     }
 
     #[test]
@@ -688,8 +600,6 @@ mod tests {
         let mut mesh = Mesh::default();
         gateway(&mut mesh, [0., 0., 0.], 0., 2.5, 0.4, Region::Meadow);
         validate(&mesh);
-        assert!(mesh.materials.contains(&Surface::Metal));
-        assert!(mesh.materials.contains(&Surface::Masonry));
         for &[x, y, z] in mesh.positions.as_chunks::<3>().0 {
             assert!(z.abs() <= 0.203);
             assert!(x.abs() >= 2.5 - 1e-5 || y >= 3.9 - 1e-5);

@@ -39,6 +39,11 @@ fn outside(root:vec3<f32>,tip:vec3<f32>,width:f32)->bool {
     return false;
 }
 
+// Whether a place, from the corner of a room (m), is mown.
+fn is_mown(room:GrassRoom,p:vec2<f32>)->bool {
+    return all(p>40.*unpack2x16unorm(room.planting.z)) && all(p<40.*unpack2x16unorm(room.planting.w));
+}
+
 fn grow(id:u32, batch:u32) -> Blade {
     let page = batch >> 24u;
     let tile = (batch >> 16u) & 255u;
@@ -91,7 +96,7 @@ fn grow(id:u32, batch:u32) -> Blade {
         let support=mix(mix(corners.x,corners.y,f.x),mix(corners.z,corners.w,f.x),f.y);
         traits/=mix(1.,max(.27,support),shoulder);
     }
-    var growth = traits.x * smoothstep(.018,.17,ground-water);
+    var growth = traits.x * smoothstep(.018,.075,ground-water);
     let warnings = select(0u,turf.warning_count,(batch & 1u)!=0u);
     for (var n=0u;n<warnings;n++) {
         let disc=turf.warnings[n];
@@ -106,12 +111,16 @@ fn grow(id:u32, batch:u32) -> Blade {
         let uneven=smoothstep(.29,.69,edge_clump+.48*(grass_noise(world,1753u)-.5));
         growth*=mix(1.,mix(.018,1.37,uneven),shoulder);
     }
-    let count = 6.25 * curve.x * growth * rate;
+    // A mower leaves a lawn short and even. Its leaves are narrow, and stand close
+    // together near the eye, as crowd() in grass.rs has it.
+    let mown = is_mown(room,xy);
+    let crowd = select(1.,1.+3./(1.+distance*distance/16.),mown);
+    let count = 6.25 * curve.x * growth * rate * crowd;
     let rank = (f32(index)+.5)/max(count,.01);
     if rank>=1. { return Blade(); }
     let bunch = grass_noise(world,2048u);
     let tuft = grass_noise(world,5304u);
-    let vigor = smoothstep(.07,.93,bunch*.63+tuft*.37);
+    let vigor = mix(smoothstep(.07,.93,bunch*.63+tuft*.37),.6,select(0.,.7,mown));
     // Break up the edge of lanes. A dense central stand keeps its full
     // length while the occasional short blade strays into the verge.
     let verge = smoothstep(.03,.71,growth + .32*(tuft-.5));
@@ -130,24 +139,40 @@ fn grow(id:u32, batch:u32) -> Blade {
     let thickness = (1.-smoothstep(.72,1.,rank))*(1.-smoothstep(.76*curve.w,curve.w,distance));
     let live = thickness*(1.-smoothstep(.13,.79,fire))*(1.-smoothstep(.36,1.03,dew.x)*.93);
     if live<.015 { return Blade(); }
+    // Snow presses most of a meadow down. Tufts and single stalks stand out of it.
+    let buried = smoothstep(.15,.55,dew.x);
+    if buried*(1.18-.62*smoothstep(.35,.80,tuft)) > v.w { return Blade(); }
     let stand = saturate(traits.zw);
     let canopy = grass_canopy(world,stand,ground-water,dew.y,climate.grass,vigor);
-    let clump = canopy.clump;
+    let clump = mix(canopy.clump,.5,select(0.,.7,mown));
     let form = grass_form(room.planting.y,stand.x,stand.y,clump,tuft,v.y);
     let fine = form==1u;
     let oat = form==2u;
     // The same stems dry first at every density and level of detail.
     // Narrow the transition for nearly all-green or all-straw patches.
-    let band = clamp(min(canopy.cured,1.-canopy.cured),.001,.06);
+    // What frost has bitten is straw.
+    let share = mix(canopy.cured,.96,buried);
+    let band = clamp(min(share,1.-share),.001,.06);
     let order = (255.*v.z+.5)/256.;
-    let cured = smoothstep(1.-band,1.+band,order+canopy.cured);
-    let dry = max(cured,grass_bleaching(canopy,v.z));
-    // A flowering culm always occupies the first lane of a workgroup.
-    let stalk = (index & 63u)==0u && v.w < climate.grass.w * (.045+.38*clump) * (1.-dew.x) * (1.-.89*shoulder);
+    let cured = smoothstep(1.-band,1.+band,order+share);
+    let dry = max(cured,grass_bleaching(canopy,v.z))*select(1.,.4,mown);
+    // A flowering culm always occupies the first lane of a workgroup, and a
+    // small flower the first of either half. Those stand in drifts, mostly of
+    // one kind: buttercups where it is moist, daisies and clover where not.
+    // Poppies have fields of their own, with cornflowers in between.
+    let ripe = select(climate.grass.w*(1.-dew.x)*(1.-.89*shoulder),0.,mown || (index & 31u)!=0u);
+    let field = grass_noise(world,29u)+.14*(r.y-.5);
+    let drift = max(smoothstep(.16,.56,.75*grass_noise(world,131u)+.25*tuft),1.8*smoothstep(.54,.66,field));
+    let bloom = 1.-v.w < ripe*drift*(1.-.7*stand.x)*(1.-.3*stand.y)*(1.-.8*climate.grass.y) && fire<.05;
+    let kind = grass_noise(world,47u)+.30*(r.y-.5)-.14*stand.y;
+    let stalk = bloom || ((index & 32u)==0u && v.w < ripe*(.045+.38*clump));
+    let flower = select(3u+u32(kind>.44)+u32(kind>.58),6u+u32(v.x>.7),field>.58);
+    let head = select(form,flower,bloom);
     let tall = smoothstep(.87,1.,r.x) * .28 * (1.-shoulder);
     let scale = select(select(1.,.61+.44*vigor,fine),1.18,oat);
-    let length_m = scale * traits.y * select(.70+.49*r.x+tall,1.49+.32*r.x,stalk) * (.62+.58*vigor+.20*clump) * (.53+.47*verge)
+    var length_m = scale * traits.y * select(.70+.49*r.x+tall,select(1.49+.32*r.x,1.36+.3*r.x,bloom),stalk) * (.62+.58*vigor+.20*clump) * (.53+.47*verge)
         * (1.-min(.34,.70*canopy.litter)) * turf.contact.w * mix(.44,1.,sqrt(live)) * mix(1.,.36+.51*smoothstep(.27,.84,tuft),shoulder);
+    if mown {length_m=LAWN*(.8+.3*r.x)*turf.contact.w*mix(.44,1.,sqrt(live));}
     let turns = fract(r.y+.0035*v.y);
     let angle = turns*6.2831853;
     let away = vec2(cos(angle),sin(angle));
@@ -160,7 +185,7 @@ fn grow(id:u32, batch:u32) -> Blade {
     let spread = select(away*(.12+.45*r.z) + tuftDir*.22, away*.15+tuftDir*.38, fine);
     // Some old stems lodge together under the next flush of growth.
     // Keep flowering stalks upright so the ear stays on its tangent.
-    let lodging = select(dry*smoothstep(.64,1.,v.x + canopy.litter*.48),0.,stalk);
+    let lodging = select(dry*smoothstep(.64,1.,v.x + canopy.litter*.48),0.,stalk || mown);
     let natural = (spread * select(1.,.36,stalk) + breeze*(.75+.43*v.y)*(1.-.19*cured))*flex
         + tuftDir*.75*lodging + away*(.23*dry*v.y);
     let bend = mix(natural,pressed.xy/max(.17,pressed.z)+natural*.12,lay);
@@ -185,30 +210,37 @@ fn grow(id:u32, batch:u32) -> Blade {
     let breadth = select(select(1.,.69,fine),1.34,oat);
     let leaf = (.0073+.010*v.x)*breadth*mix(.79,1.19,clump)*(1.-.21*shoulder)*(1.-.14*dry);
     // Negative width identifies a flowering stem to both draw batches.
-    let width = select(leaf,-.0029,stalk)
-        * min(5.6,inverseSqrt(rate)) * sqrt(live);
+    let width = select(leaf*select(1.,.32,mown),-.0029,stalk)
+        * min(5.6,inverseSqrt(rate*select(1.,.25*crowd,mown))) * sqrt(live);
     // Keep stalks whose ears or windblown chaff can enter from off screen.
     let foot = root-vec3(0.,.013,0.);
     if !stalk && outside(foot,offset3,width) {return Blade();}
     var tint = grass_green(stand.y,vigor,.72*r.w+.28*clump);
-    tint *= mix(vec3(.58,.74,.91),vec3(1.21,1.10,1.04),clump);
-    if fine { tint = mix(tint,tint*vec3(.90,.95,1.12)+vec3(.017,.018,.036),1.-stand.x*.75); }
-    if oat { tint *= vec3(.69,.89,1.26); }
+    tint *= mix(vec3(.66,.76,.72),vec3(1.21,1.10,1.0),clump);
+    if fine { tint = mix(tint,tint*vec3(.95,.98,1.)+vec3(.020,.020,.016),1.-stand.x*.75); }
+    if oat { tint *= vec3(.80,.94,.96); }
+    if mown {
+        // The mower lays the grass away from the eye in one row and towards it in the next.
+        let row = select(-1.,1.,fract(xy.x*.9)<.5);
+        tint = mix(tint,vec3(.25,.37,.13),.7)*(1.+.07*row);
+    }
     tint = regional_color(tint,climate.region_canopy.xyz,.72);
     // A canopy dye or the blue cast of woodland oats must never turn
     // bleached stems green again. Wet straw still darkens in the rain.
     let fibre = grass_straw(r.w,.76*clump+.24*tuft);
     tint = mix(tint,fibre,grass_straw_tint(dry));
-    if stalk { tint = mix(tint,fibre,.68); }
+    if stalk && !bloom { tint = mix(tint,fibre,.68); }
     tint *= (1.-dew.y*.23)*(1.-.78*fire)*(.79+.36*v.y);
-    tint = mix(tint,vec3(.5,.59,.61),dew.x*dew.x*.83);
+    // Snow stays on what bends over. The rest is bleached.
+    tint = mix(tint,.55*tint+vec3(.215,.165,.100),buried);
+    tint = mix(tint,vec3(.80,.85,.93),buried*step(1.-.55*smoothstep(.25,.75,stretch),r.y));
     if heat > .015 {
         // Dry to straw and catch reflected light while the moving edge
         // shortens the blade. A cold scar never lights regrowth.
         let lit = smoothstep(.012,.64,heat);
         tint = mix(tint,vec3(.82,.28,.035)*(.60+.78*tuft),lit);
     }
-    let twist = select((v.z-.5)*2.2*flex,f32(form),stalk);
+    let twist = select((v.z-.5)*2.2*flex,f32(head),stalk);
     let surface = dry*(1.-dew.x*dew.x)*(1.-smoothstep(.015,.64,heat));
     return Blade(vec4(foot,width),
         vec4(offset3,twist),tint,pack2x16unorm(vec2(turns,surface)));
@@ -237,11 +269,11 @@ fn main(@builtin(global_invocation_id) invocation:vec3<u32>) {
         if count>0u {
             first = turf.starts[level] + atomicAdd(&draws[level].instances,count);
         }
-        // Only the first lane can grow a head.
-        if blade.root.w<0. && level<2u {
-            let head = atomicAdd(&draws[4].instances,1u);
-            stems[arrayLength(&stems)-1u-head] = blade;
-        }
+    }
+    // Only the first lane of either half can grow a head.
+    if blade.root.w<0. && level<2u {
+        let head = atomicAdd(&draws[4].instances,1u);
+        stems[arrayLength(&stems)-1u-head] = blade;
     }
     workgroupBarrier();
     if alive {

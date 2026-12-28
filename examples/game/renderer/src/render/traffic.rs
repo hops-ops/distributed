@@ -26,6 +26,12 @@ pub(super) async fn material(gpu: &GpuApp, field: &GpuBuffer) -> Result<Arc<Mate
         "\n",
         include_str!("sight.wgsl"),
         "\n",
+        include_str!("sunlight.wgsl"),
+        "\n",
+        include_str!("ruin/cut.wgsl"),
+        "\n",
+        include_str!("ruin/rooms.wgsl"),
+        "\n",
         include_str!("traffic.wgsl"),
         "\n",
         include_str!("traffic-paint.wgsl")
@@ -38,7 +44,7 @@ pub(super) async fn material(gpu: &GpuApp, field: &GpuBuffer) -> Result<Arc<Mate
             "\n",
             include_str!("traffic-surface.wgsl")
         ),
-        "fn transform_output(c:vec4<f32>)->vec4<f32>{return cave_air(c);}",
+        AIR,
         &[field],
         &[],
     )
@@ -79,7 +85,12 @@ struct Shape {
 impl Shape {
     fn upload(style: Style) -> Result<Self, String> {
         let geometry = |layer: crate::traffic::Layer| -> Result<_, String> {
-            let mut mesh = mesh_from(layer.positions, layer.uv, layer.indices)?;
+            let normals = BufferAttribute::new(layer.normals(), 3, false);
+            let mut mesh = attribute_mesh(layer.positions, layer.uv, layer.indices)?;
+            mesh.set_attribute(
+                "normal",
+                Attribute::F32(normals.map_err(|e| e.to_string())?),
+            );
             set_colors(&mut mesh, layer.colors)?;
             Ok(Arc::new(mesh))
         };

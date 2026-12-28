@@ -57,7 +57,7 @@ use distributed_game::{
     schema, ConsumePolicy, Ctx, Entities, Entity, EntityId, EntitySchema, FactOutcome,
     FactSettlement, GameEvent, GameInput, GameRecord, GameSurface, InputCreditState, InputCredits,
     LeaveReason, ObserverId, Origin, PlayerId, Project, Replicated, TransferIds, VerifiedPrincipal,
-    View, WorldView, Zone, ZoneSender,
+    View, Viewer, WorldView, Zone, ZoneSender,
 };
 use game_sim::arena::{self as movement, PLAYER_RADIUS};
 use game_sim::mobpit::airfield as flight;
@@ -66,7 +66,7 @@ use game_sim::mobpit::{
     self as rooms, admissible_with_open, borough_of, hood_of, pair_shard, parse_room, pit_world,
     room_zone, FieldGuideFn, FloorPatchFn, LaserHit, LaserPathFn, PitRoomContext, PitRoomFn,
     RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn, TellPiecesFn, BOSS_TIER,
-    GROUND_MASK, LASER_BOUNCES, LASER_MASK, LASER_RANGE, LAYER_BARRIER, LAYER_FLOOR, LAYER_PIECE,
+    GROUND_MASK, LASER_BOUNCES, LASER_ENDS, LASER_MASK, LASER_RANGE, LAYER_FLOOR, LAYER_PIECE,
 };
 use game_sim::mobpit::{
     city,
@@ -377,9 +377,9 @@ pub struct PitView {
     pub plantings: u32,
     /// Sparse fire revision, quarter-second time and current membership.
     pub fireline: String,
-    /// What stands no longer of the room's old wall
-    /// (`masonry::wire::pack_damage`).
-    pub ruin: Vec<u8>,
+    /// How many parts of the room's building are told ([`RuinView`]). Who comes
+    /// late gets them over some patches.
+    pub ruin: u16,
     /// Two bits of damage per addressable city member.
     pub city_damage: Vec<u8>,
     /// Compact curb inventory. An occupied vehicle rides in its player's row.
@@ -398,6 +398,16 @@ pub struct PitView {
 pub struct FirePatchView {
     /// The versioned patch state, including its authoritative time.
     pub data: String,
+}
+
+/// What stands no longer of a part of the room's building. Each blow changes one
+/// or two of them, and nobody is sent the others again.
+#[derive(Debug, Clone, PartialEq, Replicated)]
+#[replicated(kind = "ruin", id = 11, global)]
+pub struct RuinView {
+    /// One of what `masonry::wire::pack_damage` makes. Put together in the order of
+    /// their ids they are the damage of all.
+    pub damage: Vec<u8>,
 }
 
 /// Stones that came out of a wall together. They move as one.
@@ -724,20 +734,20 @@ pub enum PitEvent {
         /// the mob it hit, if any), for the beam and the impact marks.
         path: Vec<LaserHit>,
     },
-    /// A laser beam that came in from the room next door (a shot through
-    /// an open side or a doorway), to everyone watching this room: where it
-    /// entered, what it met, where it stopped.
+    /// A laser beam in this room, to everyone who watches it: where it began,
+    /// what it met, where it stopped. It is another player's, or it came in from
+    /// the room next door (a shot through an open side or a doorway).
     #[game_event(id = 11)]
     Beam {
         /// The shooter's shot id (its own room's [`PitEvent::Shot`]).
         shot: u16,
         /// The shooter's name.
         by: String,
-        /// Where it came in (room-local).
+        /// Where it began (room-local).
         x: f32,
-        /// Where it came in.
+        /// Where it began.
         y: f32,
-        /// Where it came in (height).
+        /// Where it began (height).
         z: f32,
         /// Surfaces it met, as in [`PitEvent::Shot::path`].
         path: Vec<LaserHit>,
@@ -1397,6 +1407,9 @@ struct Mob {
     away: Option<cross::Away>,
     /// Following a player who left through a side ([`cross`]).
     follow: Option<cross::Follow>,
+    /// To which side it walks around what stands in its way: 1 is left, and 0 if it
+    /// goes straight on.
+    round: f32,
 }
 
 impl Mob {
@@ -2688,7 +2701,7 @@ impl MobPit {
                             .is_some_and(|m| m.state != MobState::Dead)
                     })
                 });
-                trace.stop_at(ctx.colliders(), LAYER_BARRIER | rooms::STREET_SOLIDS);
+                trace.stop_at(ctx.colliders(), LASER_ENDS);
                 let path = trace
                     .hits
                     .iter()
@@ -2738,16 +2751,37 @@ impl MobPit {
                     RANGED_DAMAGE,
                 );
             }
+            let by = self
+                .players
+                .get(&fire.player)
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
             if let Some(leg) = leaves {
                 // Past this room's side: the room beyond resolves the rest.
-                let by = self
-                    .players
-                    .get(&fire.player)
-                    .map(|p| p.name.clone())
-                    .unwrap_or_default();
                 let (rx, ry) = self.room.room;
                 let to = room_zone((rx + leg.step.0, ry + leg.step.1));
-                ctx.send_zone_for(fire.player, &to, &leg.message(fire.shot, by, age));
+                ctx.send_zone_for(fire.player, &to, &leg.message(fire.shot, by.clone(), age));
+            }
+            let beam = PitEvent::Beam {
+                shot: fire.shot,
+                by,
+                x: fire.origin[0],
+                y: fire.origin[1],
+                z: fire.origin[2],
+                path: path.clone(),
+                end_x: at[0],
+                end_y: at[1],
+                end_z: at[2],
+                hit: mob,
+            };
+            // The shooter's own page has drawn it already.
+            let everyone = ctx.players().map(|p| Viewer::from(p.id));
+            let others: Vec<_> = everyone
+                .chain(ctx.observers().map(|o| o.id.into()))
+                .filter(|&viewer| viewer != fire.player.into())
+                .collect();
+            for viewer in others {
+                ctx.send(viewer, &beam);
             }
             ctx.send(
                 fire.player,
@@ -2964,8 +2998,7 @@ impl MobPit {
                     }
                 }
             }
-            let m = &mut self.mobs[i];
-            [m.x, m.y] = self.movement.tread(from, [m.x, m.y], radius);
+            self.mobs[i].tread(&self.movement, from, radius);
             // Mobs stay in their room (open sides have no wall to stop them).
             self.mobs[i].settle_horizontal(ctx.colliders(), radius);
         }
@@ -3158,6 +3191,7 @@ pub use arms::GunLeg;
 mod airfield;
 mod condition;
 mod cross;
+mod detour;
 mod encounter;
 mod landscape;
 mod melee;
@@ -3183,6 +3217,7 @@ impl Zone for MobPit {
             PitView,
             FirePatchView,
             LooseView,
+            RuinView,
             encounter::LootView,
             seating::RiderView,
             HandsView,
@@ -3229,6 +3264,9 @@ impl Zone for MobPit {
         for rider in &self.street.alighting {
             rider.replicate(out);
         }
+        for (id, part) in self.ruin.iter().flat_map(ruin::Ruin::parts) {
+            out.add(id, &part);
+        }
         for (id, stone) in self.ruin.iter().flat_map(ruin::Ruin::views) {
             out.add(id, &stone);
         }
@@ -3273,6 +3311,7 @@ impl Zone for MobPit {
                     visit: None,
                     away: None,
                     follow: None,
+                    round: 0.,
                 };
                 mob.refresh_support(&landscape, movement.ground());
                 mob
@@ -4153,10 +4192,7 @@ impl Project<PitView> for MobPit {
                 parking: self.movement.parking_bytes(),
                 street: self.street.packet(),
                 cabins: seating::cabins(&self.players),
-                ruin: self
-                    .ruin
-                    .as_ref()
-                    .map_or_else(Vec::new, |r| r.damage.clone()),
+                ruin: clamp16(self.ruin.iter().flat_map(ruin::Ruin::parts).count()),
                 airborne: self.landscape.airborne(),
                 workshop: self.landscape.forge.encode(),
                 pending: clamp16(self.pending.len()),

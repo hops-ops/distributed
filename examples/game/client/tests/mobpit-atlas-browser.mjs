@@ -27,7 +27,7 @@ test('world atlas discovers rooms without admission and carries real bearings in
 				const query = new URL(n.closest('a').href).searchParams;
 				return [query.get('zone'), query.get('toward'), n.textContent.trim()];
 			}));
-		assert.equal(cards.length, 37);
+		assert.equal(cards.length, 38);
 		const field = await linkFor(/^Airfield$/);
 		assert.equal(field.pathname, '/mobpit/webgpu/');
 		assert.equal(field.searchParams.get('zone'), AIRFIELD_ZONE);
@@ -262,7 +262,7 @@ test('field guide routes work without loading the renderer or joining a room', {
 		await page.getByRole('link', { name: /Field guide/ }).click();
 		const chapters = page.locator('#chapters a');
 		await chapters.first().waitFor();
-		assert.equal(await chapters.count(), 15);
+		assert.equal(await chapters.count(), 16);
 		for (const link of await chapters.all()) {
 			await link.click();
 			const hash = await link.getAttribute('href');

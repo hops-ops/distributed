@@ -24,6 +24,8 @@ export type Sample = Readonly<{
 	fire: boolean;
 	/** Interact on the standard gamepad's Y / Triangle button. */
 	interact: boolean;
+	/** Gamepad buttons pressed while commands waited (see `keep`). */
+	kept: ReadonlySet<number>;
 }>;
 
 const UP = ['KeyW', 'ArrowUp'];
@@ -38,6 +40,7 @@ const DEADZONE = 0.15;
 export class InputSampler {
 	readonly #down = new Set<string>();
 	readonly #taps = new Set<string>();
+	#kept = new Set<number>();
 	readonly #melee: boolean;
 	#blurred = false;
 	#usingPad = false;
@@ -76,6 +79,15 @@ export class InputSampler {
 	#clear(): void {
 		this.#down.clear();
 		this.#taps.clear();
+		this.#kept.clear();
+	}
+
+	/** This command frame is left out: keep what is pressed for the next one.
+	 * The standard bindings remember no taps, and a gamepad has no events. */
+	keep(): void {
+		if (this.#blocked?.() || this.#blurred) return this.#clear();
+		for (const code of this.#down) this.#taps.add(code);
+		firstGamepad()?.buttons.forEach((button, i) => { if (button.value > 0.5) this.#kept.add(i); });
 	}
 
 	#any(codes: readonly string[]): boolean {
@@ -89,7 +101,7 @@ export class InputSampler {
 		const driving = mode === 'drive';
 		if (this.#blocked?.()) {
 			this.#clear();
-			return { x: 0, y: 0, action: false, guard: false, alt: false, jump: false, fire: false, interact: false };
+			return { x: 0, y: 0, action: false, guard: false, alt: false, jump: false, fire: false, interact: false, kept: new Set() };
 		}
 		let x = (this.#any(RIGHT) ? 1 : 0) - (this.#any(LEFT) ? 1 : 0);
 		let y = (this.#any(UP) ? 1 : 0) - (this.#any(DOWN) ? 1 : 0);
@@ -99,6 +111,8 @@ export class InputSampler {
 		let alt = this.#melee ? this.#any(['KeyE']) || (driving && shift) : this.#any(ALT);
 		let jump = this.#any(JUMP);
 		this.#taps.clear();
+		const kept = this.#kept;
+		this.#kept = new Set();
 		let fire = false;
 		let interact = false;
 		const pad = this.#blurred ? undefined : firstGamepad();
@@ -110,8 +124,9 @@ export class InputSampler {
 			const throttle = pad.buttons[7]?.value ?? 0;
 			const brake = pad.buttons[6]?.value ?? 0;
 			const stick = Math.hypot(gx, gy) > DEADZONE;
-			interact = standard && !!pad.buttons[3]?.pressed;
-			if (standard && (stick || interact || pad.buttons[2]?.pressed || pad.buttons[1]?.pressed ||
+			const pressed = (i: number) => pad.buttons[i]?.pressed === true || kept.has(i);
+			interact = standard && pressed(3);
+			if (standard && (stick || interact || pressed(2) || pressed(1) ||
 				brake > 0.05 || throttle > 0.05)) {
 				this.#usingPad = true;
 			}
@@ -127,18 +142,18 @@ export class InputSampler {
 			}
 			// Standard mapping (Xbox and PlayStation alike): 0 A/Cross, 1 B/Circle,
 			// 2 X/Square, 3 Y/Triangle, 4 LB, 5 RB.
-			action ||= pad.buttons[2]?.pressed === true || pad.buttons[5]?.pressed === true;
-			alt ||= pad.buttons[1]?.pressed === true || pad.buttons[4]?.pressed === true;
-			jump ||= pad.buttons[0]?.pressed === true;
-			guard ||= !driving && this.#melee && standard && brake > 0.5;
-			fire = !driving && throttle > 0.5;
+			action ||= pressed(2) || pressed(5);
+			alt ||= pressed(1) || pressed(4);
+			jump ||= pressed(0);
+			guard ||= !driving && this.#melee && standard && (brake > 0.5 || kept.has(6));
+			fire = !driving && (throttle > 0.5 || kept.has(7));
 		}
 		const length = Math.hypot(x, y);
 		if (!driving && length > 1) {
 			x /= length;
 			y /= length;
 		}
-		return { x, y, action, guard, alt, jump, fire, interact };
+		return { x, y, action, guard, alt, jump, fire, interact, kept };
 	}
 
 	dispose(): void {

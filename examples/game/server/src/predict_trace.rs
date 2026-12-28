@@ -595,7 +595,7 @@ fn broken((x, y): (i32, i32), gone: impl Fn([f32; 3]) -> bool) -> PiecesReport {
         y: context.y,
         city: Vec::new(),
         parking: Vec::new(),
-        damage: wire::pack_damage(plan, &standing),
+        damage: wire::pack_damage(plan, &standing).concat(),
         loose,
     }
 }

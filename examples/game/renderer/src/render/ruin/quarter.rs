@@ -1,0 +1,161 @@
+//! What stands in a quarter of a room: many small meshes for those who are near,
+//! of which only those that change are made anew, and one for all who are far
+//! away. A frame has time for one part.
+use super::*;
+
+struct Part {
+    places: Vec<stones::Place>,
+    area: Area,
+    range: Range,
+    surface: Option<clip::Surface>,
+    stale: bool,
+    /// What the whole quarter has of it, and whether it changed since.
+    flat: Option<Skin>,
+    old: bool,
+}
+
+pub(super) struct Quarter {
+    parts: Vec<Part>,
+    area: Area,
+    /// Whether light goes through it. That is drawn apart from the rest.
+    clear: bool,
+    range: Range,
+    /// All of it for those who are far away, and whether that has to be put
+    /// together anew.
+    whole: Option<clip::Surface>,
+    stale: bool,
+    /// Which part had its turn.
+    last: usize,
+}
+
+impl Quarter {
+    pub fn all(plan: &Plan) -> Vec<Self> {
+        let part = |pair: stones::Pair| Part {
+            places: pair.iter().map(|p| p.0).collect(),
+            area: pair.iter().fold(pair[0].1, |all, p| around(all, p.1)),
+            range: Range::Distant,
+            surface: None,
+            stale: true,
+            flat: None,
+            old: true,
+        };
+        let quarter = |pairs: Vec<_>| {
+            let parts: Vec<_> = pairs.into_iter().map(part).collect();
+            Self {
+                area: parts
+                    .iter()
+                    .fold(parts[0].area, |all, p| around(all, p.area)),
+                clear: parts[0].places[0].0 == CLEAR,
+                parts,
+                range: Range::Distant,
+                whole: None,
+                stale: true,
+                last: 0,
+            }
+        };
+        stones::quarters(plan).into_iter().map(quarter).collect()
+    }
+
+    /// Whether all of it was drawn at least once.
+    pub fn built(&self) -> bool {
+        let drawn = |part: &Part| part.surface.is_some() || !part.stale;
+        self.whole.is_some() || !self.stale || self.parts.iter().all(drawn)
+    }
+
+    /// What of it light does not go through.
+    pub fn surfaces(&self) -> impl Iterator<Item = &clip::Surface> {
+        let parts = self.parts.iter().filter_map(|p| p.surface.as_ref());
+        let all = self.whole.iter().chain(parts);
+        all.filter(|_| !self.clear)
+    }
+
+    /// Something changed in the places that this tells.
+    pub fn spoil(&mut self, changed: impl Fn(stones::Place) -> bool) {
+        for part in &mut self.parts {
+            if part.places.iter().any(|&place| changed(place)) {
+                (part.stale, part.old) = (true, true);
+            }
+        }
+    }
+
+    /// Look again how far away an `eye` in the room is.
+    pub fn look(&mut self, eye: Vector3) {
+        let eye = [eye.x, eye.y, eye.z].map(|v| v as f32);
+        self.range = self.range.next(self.area, eye);
+        for part in &mut self.parts {
+            let next = part.range.next(part.area, eye);
+            part.stale |= next != part.range;
+            part.range = next;
+        }
+    }
+
+    /// Draw one part anew if that is due, with what `add` adds for a place. What
+    /// was there stays until all that takes its place is ready.
+    pub fn mend(
+        &mut self,
+        gpu: &mut GpuApp,
+        parent: Object3D,
+        looks: &Looks,
+        plan: &Plan,
+        add: impl Fn(&mut Skin, stones::Place, Range),
+    ) -> Result<bool, String> {
+        let made = |part: &Part, range| {
+            let mut skin = Skin::default();
+            for &place in &part.places {
+                add(&mut skin, place, range);
+            }
+            skin.blacken(plan);
+            skin
+        };
+        let show = |gpu: &mut GpuApp, skin: Skin| {
+            put(gpu, parent, looks, usize::from(self.clear), skin, &[])?
+                .map(|node| clip::Surface::mounted(gpu, node))
+                .transpose()
+        };
+        let remove = |gpu: &mut GpuApp, old: &mut Option<clip::Surface>| match old.take() {
+            Some(old) => gpu.dispose(old.node).map_err(|e| e.to_string()),
+            None => Ok(()),
+        };
+        let parts = &mut self.parts;
+        if self.range != Range::Distant {
+            if let Some(i) = stones::turn(&mut self.last, parts.len(), |i| parts[i].stale) {
+                let part = &mut parts[i];
+                let skin = made(part, part.range);
+                remove(gpu, &mut part.surface)?;
+                part.surface = show(gpu, skin)?;
+                part.stale = false;
+                return Ok(true);
+            }
+            remove(gpu, &mut self.whole)?;
+            self.stale = true;
+            for part in parts {
+                (part.flat, part.old) = (None, true);
+            }
+            return Ok(false);
+        }
+        if let Some(i) = stones::turn(&mut self.last, parts.len(), |i| parts[i].old) {
+            parts[i].flat = Some(made(&parts[i], Range::Distant));
+            parts[i].old = false;
+            self.stale = true;
+        }
+        if parts.iter().any(|part| part.flat.is_none()) {
+            return Ok(true);
+        }
+        let busy = self.stale;
+        if self.stale {
+            let mut skin = Skin::default();
+            parts
+                .iter()
+                .flat_map(|part| &part.flat)
+                .for_each(|flat| skin.join(flat));
+            remove(gpu, &mut self.whole)?;
+            self.whole = show(gpu, skin)?;
+            self.stale = false;
+        }
+        for part in parts {
+            remove(gpu, &mut part.surface)?;
+            part.stale = true;
+        }
+        Ok(busy)
+    }
+}

@@ -35,6 +35,45 @@ impl PitRenderer {
         Ok(true)
     }
 
+    /// A laser met something at a place of a room that looks along the normal: it
+    /// is charred there for a while, and smokes.
+    #[expect(clippy::too_many_arguments, reason = "a room, a place and a normal")]
+    pub fn burn(
+        &self,
+        rx: i32,
+        ry: i32,
+        x: f32,
+        y: f32,
+        z: f32,
+        nx: f32,
+        ny: f32,
+        nz: f32,
+    ) -> Result<(), String> {
+        let inner = &mut *self.inner.borrow_mut();
+        let (Some(room), Some(env)) = (inner.rooms.get(&(rx, ry)), &mut inner.environment) else {
+            return Ok(());
+        };
+        let corner = Vector3::new(rx.into(), 0., -f64::from(ry)) * f64::from(ROOM_SIZE);
+        env.burns
+            .mark(corner + Vector3::new(x.into(), z.into(), -f64::from(y)));
+        if inner.clock.reduced {
+            return Ok(());
+        }
+        let blow = ruin::Blow {
+            at: [x, y, z],
+            size: 0.16,
+            normal: [nx, ny, nz],
+            of: ruin::Hit::Burn,
+            blade: false,
+            after: 0.,
+            weight: 0.,
+        };
+        env.dust
+            .raise(&mut inner.gpu, room.root, &[blow], env.time, |a, b| {
+                sample_height(&room.terrain, a, b)
+            })
+    }
+
     /// Transient effects are sent separately from the persistent edit so
     /// crossing a room boundary never replays an explosion.
     #[wasm_bindgen(js_name = blast)]
@@ -51,19 +90,21 @@ impl PitRenderer {
         }
         let level = room.stage([x, y]);
         let submerged = level - z > 0.035;
-        let (height, size, flies) = if submerged {
+        let (height, size, of) = if submerged {
             let strength = (4.2 - (level - z) * 0.7).clamp(1., 4.);
             env.water.impact(&room.context, x, y, z, level, strength);
-            (level, strength * 0.48, ruin::Flies::Spray)
+            (level, strength * 0.48, ruin::Hit::Water)
         } else {
-            (z, 2.18, ruin::Flies::Earth)
+            (z, 2.18, ruin::Hit::Earth)
         };
         let mut blows = vec![ruin::Blow {
             at: [x, y, height + 0.1],
             size,
             normal: [0., 0., 1.],
-            flies,
+            of,
+            blade: false,
             after: 0.,
+            weight: 0.,
         }];
         // Uneven jets radiate from the impact, each with its own delay
         // and trajectory. Keep the same bounded pool as collapsing walls.
@@ -87,8 +128,10 @@ impl PitRenderer {
                 at: [x + c * radius, y + s * radius, height],
                 size: size * (0.44 + 0.25 * roll(2)),
                 normal: [c * 0.8, s * 0.8, 0.6],
-                flies,
+                of,
+                blade: false,
                 after: 0.018 + radius * 0.023,
+                weight: 0.,
             });
         }
         env.dust
@@ -98,10 +141,41 @@ impl PitRenderer {
     }
 }
 
+/// Where the walls of a building are, and the floor and the ceiling of a storey in
+/// it (`RoomChunk::shelter`).
+pub(super) type Walls = [[f32; 4]; 2];
+
 pub(super) struct Masonry {
     pub surface: clip::Surface,
+    /// What is built of pieces, and its panes, which cast no shadow.
+    pub works: Option<clip::Surface>,
+    pub panes: Option<Object3D>,
+    pub lamps: Vec<crate::architecture::city::Lamp>,
+    pub rooms: Vec<crate::architecture::city::Lamp>,
+    /// The light in the storey that somebody was in last.
+    pub light: Option<(Walls, Vec<[f32; 4]>)>,
     pub footings: crate::architecture::Footings,
     pub fragments: Option<Object3D>,
+}
+
+impl Masonry {
+    pub fn surfaces(&self) -> impl Iterator<Item = &clip::Surface> {
+        std::iter::once(&self.surface).chain(&self.works)
+    }
+
+    pub fn nodes(&self) -> impl Iterator<Item = Object3D> + '_ {
+        self.surfaces().map(|s| s.node).chain(self.panes)
+    }
+
+    pub fn light(&mut self, walls: Walls) -> &[[f32; 4]] {
+        let light = self.light.take().filter(|(of, _)| *of == walls);
+        let light = light.unwrap_or_else(|| {
+            let [[w, n, e, s], [_, _, floor, ceiling]] = walls;
+            let room = [[w, -s, floor], [e, -n, -ceiling]];
+            (walls, crate::architecture::city::light(room, &self.rooms))
+        });
+        &self.light.insert(light).1
+    }
 }
 
 impl RoomChunk {

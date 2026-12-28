@@ -48,6 +48,7 @@ pub mod portal;
 pub mod ruin;
 pub mod temple;
 pub mod upland;
+pub mod village;
 pub mod wonders;
 
 use distributed_game::collide::{self, layer, Collider, Colliders, Heightfield, Ray, Uphill, HOLE};
@@ -395,6 +396,9 @@ impl PitState {
 pub struct RoomMovement {
     context: PitRoomContext,
     sites: living::Sites,
+    village: Vec<Option<ruin::Site>>,
+    /// What stands in the way of somebody on foot, but for pieces.
+    round: Vec<skiff::Circle>,
     solids: SkiffClearance,
     ground: Colliders,
     damage: city::Damage,
@@ -405,6 +409,10 @@ pub struct RoomMovement {
     /// How many of the ground's colliders never change. The stones of the
     /// ruin come after them.
     firm: usize,
+    /// How many there are with what stands of the city and of the ruin, and of
+    /// which damage to either that is.
+    stood: (usize, Option<[Vec<u8>; 2]>),
+    stands: ruin::Stands,
     /// City inventory changes independently of the surrounding masonry.
     parking: street::Parking,
     curb: usize,
@@ -430,19 +438,31 @@ impl RoomMovement {
     fn on_ground(context: PitRoomContext, field: Heightfield) -> Self {
         let at = (context.x, context.y);
         let layout = pit_room(&context);
+        let terrain = RoomTerrain::from_heightfield(&field);
+        let recipes = roads::settlement_recipes(&context, &layout, &terrain);
+        let village = village::sites(&layout, &recipes, &terrain);
         let ground = room_bed(field, at, &layout.ramps, &layout.platforms);
         let sites = living::Sites::survey(&context, &layout, |x, y| {
             ground.terrain()?.height_at([x, y]).map(|p| p.0)
         });
-        let ruin = ruin::plan(&context, &sites, |x, y| {
+        let ruin = ruin::plan(&context, &sites, &village, |x, y| {
             Some(ground.terrain()?.height_at([x, y])?.0)
         });
         Self {
             context,
             sites,
+            round: layout
+                .movement_circles(&sites)
+                .enumerate()
+                .filter(|&(i, _)| !matches!(village.get(i), Some(Some(_))))
+                .map(|(_, circle)| circle)
+                .collect(),
+            village,
             solids: SkiffClearance::new(context, &layout, &sites),
             damage: city::Damage::default(),
             firm: ground.len(),
+            stood: (0, None),
+            stands: Vec::new(),
             parking: street::Parking::default(),
             curb: 0,
             ground,
@@ -468,16 +488,25 @@ impl RoomMovement {
 
     /// Take the stones of the wall as they are now.
     pub fn tell(&mut self, report: &ruin::PiecesReport) {
-        self.ground.truncate(self.firm);
-        self.damage = city::Damage::read(&report.city);
-        if !self.layout.city.is_empty() {
-            street::fixtures(&mut self.ground, &self.damage);
-        }
-        add_city(&mut self.ground, &self.layout.city, &self.damage);
-        if let Some(plan) = &self.ruin {
-            for (solid, base) in report.solids(plan) {
-                self.ground.push_with_base(solid, base);
+        // What lies around changes far more often than what stands.
+        let stands = [&report.city, &report.damage];
+        if self.stood.1.as_ref().map(|s| s.each_ref()) != Some(stands) {
+            self.ground.truncate(self.firm);
+            self.damage = city::Damage::read(&report.city);
+            if !self.layout.city.is_empty() {
+                street::fixtures(&mut self.ground, &self.damage);
             }
+            add_city(&mut self.ground, &self.layout.city, &self.damage);
+            if let Some(plan) = &self.ruin {
+                for (solid, base) in report.standing(plan, &mut self.stands) {
+                    self.ground.push_with_base(solid, base);
+                }
+            }
+            self.stood = (self.ground.len(), Some(stands.map(Clone::clone)));
+        }
+        self.ground.truncate(self.stood.0);
+        for (solid, base) in self.ruin.iter().flat_map(|plan| report.lying(plan)) {
+            self.ground.push_with_base(solid, base);
         }
         self.curb = self.ground.len();
         self.parking = street::Parking::read(&self.context, &report.parking);
@@ -550,7 +579,14 @@ impl RoomMovement {
     /// Reuse the same bed the player stands on, including the overlap.
     pub fn colliders(&self) -> Colliders {
         let PitRoomContext { seed, x, y } = self.context;
-        add_room_solids(seed, (x, y), self.ground.clone(), self.sites, &self.layout)
+        add_room_solids(
+            seed,
+            (x, y),
+            self.ground.clone(),
+            self.sites,
+            &self.layout,
+            &self.village,
+        )
     }
 
     /// A room to cast rays in, as far as a client has been told about it: its
@@ -638,7 +674,7 @@ impl RoomMovement {
         let circles = if state.travel & living::MODE == living::BOAT {
             self.solids.at([state.x, state.y])
         } else {
-            &self.solids.local
+            &self.round
         };
         if yard::practice((self.context.x, self.context.y)) {
             let mut next = step_among(state, input, &[], &self.ground, 0);
@@ -1485,7 +1521,10 @@ pub fn room_obstacles(seed: u32, room: (i32, i32)) -> (u8, Vec<Obstacle>) {
         {
             drainage::open_beach(seed, room, &mut pillars, true);
         }
-        pillars.retain(|o: &Obstacle| !upland.craggy(o.x, o.y, o.r));
+        let holes = room_holes(seed, room);
+        pillars.retain(|o: &Obstacle| {
+            !upland.craggy(o.x, o.y, o.r) && clear_of_holes(o.x, o.y, o.r, &holes)
+        });
         return (0, pillars);
     }
     let mut keep: Vec<(f32, f32, f32)> = KEEP.to_vec();
@@ -1760,10 +1799,15 @@ pub const LAYER_PARKED: u32 = 1 << 6;
 pub const LAYER_FIXTURE: u32 = 1 << 7;
 /// Solid scenery shared by swept melee, laser termination and walking.
 pub const STREET_SOLIDS: u32 = LAYER_PIECE | LAYER_PARKED | LAYER_FIXTURE;
+/// Pieces that give way to a body, but not to a blade or a shot: wool, and
+/// what lies there that is light.
+pub const LAYER_SOFT: u32 = 1 << 8;
 /// What a laser meets: everything but the holes' footprints.
 pub const LASER_MASK: u32 = !LAYER_HOLE;
+/// What a laser ends at. It bounces off everything else.
+pub const LASER_ENDS: u32 = LAYER_BARRIER | STREET_SOLIDS | LAYER_SOFT;
 /// What can be stood on: everything but the laser barrier, and the stones.
-pub const GROUND_MASK: u32 = !(LAYER_BARRIER | STREET_SOLIDS);
+pub const GROUND_MASK: u32 = !(LAYER_BARRIER | STREET_SOLIDS | LAYER_SOFT);
 /// How high the laser barrier reaches (m): above any shot's whole range.
 const BARRIER_HEIGHT: f32 = 1000.0;
 /// Height of the room walls and obstacles a laser meets (m).
@@ -2658,6 +2702,7 @@ pub fn room_colliders(seed: u32, room: (i32, i32)) -> Colliders {
         movement.ground,
         movement.sites,
         &movement.layout,
+        &movement.village,
     )
 }
 
@@ -2667,6 +2712,7 @@ fn add_room_solids(
     mut ground: Colliders,
     sites: living::Sites,
     layout: &PitRoomLayout,
+    village: &[Option<ruin::Site>],
 ) -> Colliders {
     if yard::practice(room) {
         // Only rays travel past the firing apron. No doorway or next
@@ -2692,6 +2738,9 @@ fn add_room_solids(
     let mut colliders = ground;
     let mut fallback = None;
     for (index, o) in layout.obstacles.iter().enumerate() {
+        if village[index].is_some() {
+            continue;
+        }
         let center = [o.x, o.y];
         let level = colliders
             .terrain()
@@ -2855,7 +2904,7 @@ fn laser_path_in(shot: &LaserShot, colliders: &Colliders) -> Vec<LaserHit> {
     )
     .mask(LASER_MASK);
     let mut trace = collide::bounce(ray, LASER_BOUNCES, |r| colliders.raycast(r));
-    trace.stop_at(colliders, LAYER_BARRIER | STREET_SOLIDS);
+    trace.stop_at(colliders, LASER_ENDS);
     let mut path: Vec<LaserHit> = trace
         .hits
         .iter()
@@ -3158,7 +3207,7 @@ fn mob_slots(seed: u32, at: (i32, i32)) -> Vec<RoomMob> {
                 x * x + y * y < r * r
             })
         };
-        while ring > 6. && (upland.craggy(ring * dx, ring * dy, 0.8) || built(ring)) {
+        while ring > 6. && upland.craggy(ring * dx, ring * dy, 0.8) || ring > 5. && built(ring) {
             ring -= 0.5;
         }
         // Elites only where it is dangerous; brutes grow with danger.
@@ -4639,7 +4688,13 @@ mod tests {
                 let terrain = room_terrain(DEFAULT_SEED, (x, y));
                 let levels = obstacle_levels(DEFAULT_SEED, (x, y));
                 let colliders = room_colliders(DEFAULT_SEED, (x, y));
-                for (o, level) in room_obstacles(DEFAULT_SEED, (x, y)).1.iter().zip(levels) {
+                let room = RoomMovement::new(PitRoomContext {
+                    seed: DEFAULT_SEED,
+                    x,
+                    y,
+                });
+                let obstacles = room_obstacles(DEFAULT_SEED, (x, y)).1;
+                for ((o, level), village) in obstacles.iter().zip(levels).zip(&room.village) {
                     for (dx, dy) in RING8 {
                         let (px, py) = (o.x + dx * (o.r + 0.3), o.y + dy * (o.r + 0.3));
                         let h = terrain.height_at([px, py]).map_or(level, |(h, _)| h);
@@ -4667,6 +4722,10 @@ mod tests {
                         around - level < 0.5,
                         "pit.{x}.{y}: {o:?} at {level} sunk in a {around} m hill"
                     );
+                    // A building is as high as its pieces.
+                    if village.is_some() {
+                        continue;
+                    }
                     // Its top stands its full height over its ground.
                     let top = colliders
                         .ground_at([o.x, o.y], LAYER_SOLID)

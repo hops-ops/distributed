@@ -65,9 +65,8 @@ import {
 	PIT_RULES,
 	PIT_WORLD,
 	isMob,
-	isLoot,
-	isPillar,
 	isPit,
+	isPlayer,
 	mobFields,
 	PATTERNS,
 	pitFields,
@@ -78,8 +77,9 @@ import {
 	type Ramp,
 	type RoomTerrain
 } from '#mobpit';
-import { cityStanding } from './pieces.ts';
+import { cityStanding, ruins, whole } from './pieces.ts';
 import { host, pitSession } from './host.ts';
+import { waitsForRoom } from './idle-input.ts';
 import { Hud } from '../shared/hud.ts';
 import { cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
 import { easeOutCubic, Pool, Trauma, tween } from '../shared/feel.ts';
@@ -1071,7 +1071,7 @@ function popup(key: string, zoneId: string, x: number, y: number, text: string, 
 	stage.labels.set(`popup:${key}`, p.mesh, text, 0.6, `pit-pop ${className}`);
 }
 
-// A laser that came through from the room next door: that room's leg of it.
+// Another player's laser, or a leg of one that came from the room next door.
 pit.on('beam', (b, zoneId) => {
 	const points = [placeIn(zoneId, b.x, b.y, b.z), ...b.path.map((h) => placeIn(zoneId, h.x, h.y, h.z)), placeIn(zoneId, b.endX, b.endY, b.endZ)];
 	beam(points, b.hit !== undefined ? beamMats.hit : beamMats.miss, 0.04, BEAM_MS * 2);
@@ -1093,7 +1093,10 @@ pit.on('kill', (kill, zoneId) => {
 
 // ---- input ----
 const sampler = new InputSampler(window, host?.paused);
-const commandFrames = new InputPacer({ tickRate: () => client.authority?.connection.welcome?.tickRate });
+const commandFrames = new InputPacer({
+	tickRate: () => client.authority?.connection.welcome?.tickRate,
+	waiting: () => client.waitingInputs
+});
 
 // Ranged: R, a click or RT fires along the view (first person: where you
 // look; third person: the camera's heading). The laser bounces off walls,
@@ -1126,6 +1129,7 @@ window.addEventListener('pointerup', (e) => {
 });
 
 function sendCommandFrame(): void {
+	if (waitsForRoom(playerFields({ fields: client.predicted() ?? {} }), pit.room(), client.pendingInputCount)) return sampler.keep();
 	const s = sampler.sample();
 	// RT held fires at the fire cooldown.
 	if (s.fire) fireQueued = true;
@@ -1425,18 +1429,22 @@ stage.onFrame((now, dtMs) => {
 				if (changed) {
 					chunk.damage = city.slice();
 					for (const { member, instance } of chunk.city) instance.setEnabled(cityStanding(city, member));
+					toldCity = undefined;
 				}
-				if (here === entity.zoneId && (changed || toldCity !== here)) {
+				if (here === entity.zoneId && toldCity !== here) {
 					const [x, y] = chunk.room;
-					pit.pures.tellPieces({ seed: chunk.seed, x, y, damage: fields.ruin, city, parking: fields.parking, loose: new Uint8Array() });
-					toldCity = here;
+					const parts = ruins(rendered).get(here) ?? [];
+					if (parts.length >= fields.ruin) {
+						pit.pures.tellPieces({ seed: chunk.seed, x, y, damage: whole(parts), city, parking: fields.parking, loose: new Uint8Array() });
+						toldCity = here;
+					}
 				}
 			}
 			continue;
 		}
-		// Pillars are static: every room's are drawn with its chunk. An
-		// arena's loot is drawn by the WebGPU page only.
-		if (isPillar(entity) || isLoot(entity)) continue;
+		// Pillars are static: every room's are drawn with its chunk. All else is
+		// drawn by the WebGPU page only.
+		if (!isMob(entity) && !isPlayer(entity)) continue;
 		// Yours: predicted, or the SDK's hold of it during a doorway handoff.
 		const mine =
 			entity.predicted || (authority !== undefined && hello !== undefined && entity.zoneId === authority.zoneId && entity.id === hello.entity);

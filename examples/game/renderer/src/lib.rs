@@ -83,6 +83,9 @@ mod avatar_keys;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/environment/deposits.rs"]
 mod deposits;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/clip/holes.rs"]
+mod holes;
 #[cfg(any(target_arch = "wasm32", test))]
 mod region;
 #[cfg(target_arch = "wasm32")]
@@ -111,12 +114,18 @@ mod lightning_model;
 mod wildfire_incident;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod guardian;
+#[cfg(any(target_arch = "wasm32", test))]
 mod habitat;
+#[cfg(any(target_arch = "wasm32", test))]
+mod tumble;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod actors;
 #[cfg(any(target_arch = "wasm32", test))]
 mod architecture;
+#[cfg(any(target_arch = "wasm32", test))]
+mod carve;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/cascade/model.rs"]
 mod cascade_model;

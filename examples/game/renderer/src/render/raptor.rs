@@ -22,17 +22,19 @@ pub(super) struct Bird {
 }
 
 impl Flock {
-    pub async fn new(gpu: &GpuApp, habitats: bool) -> Result<Self, String> {
+    pub async fn new(gpu: &GpuApp, climate: Option<&GpuBuffer>) -> Result<Self, String> {
         let color = ShaderProgram::with_surface(
             gpu.renderer(),
             concat!(
+                include_str!("sunlight.wgsl"),
+                "\n",
                 include_str!("raptor.wgsl"),
                 "\n",
                 include_str!("raptor-color.wgsl")
             ),
-            include_str!("raptor-surface.wgsl"),
+            &[super::around(climate), include_str!("raptor-surface.wgsl")].join("\n"),
             include_str!("raptor-output.wgsl"),
-            &[],
+            climate.as_slice(),
             &[],
         )
         .await
@@ -41,7 +43,7 @@ impl Flock {
         mat.properties.vertex_program = Some(Arc::new(color));
         mat.properties.side = Side::Double;
         mat.properties.vertex_colors = true;
-        if habitats {
+        if climate.is_some() {
             let shadow = ShadowProgram::new(
                 gpu.renderer(),
                 concat!(
@@ -66,6 +68,7 @@ impl Flock {
         e: &Drawn,
         visible: bool,
         dt: f64,
+        indoors: impl Fn(Vector3) -> bool,
     ) -> Result<(), String> {
         let kind = if visible && !e.dead && e.drive == 0 && e.kind == ActorKind::Player {
             e.pet
@@ -116,7 +119,7 @@ impl Flock {
                 .filter(|a| a.visible)
                 .map(|a| a.perch(gpu.scene_mut(), body.root))
                 .transpose()?;
-            bird.fly(gpu, e, dt.clamp(0., 0.15), socket)?;
+            bird.fly(gpu, e, dt.clamp(0., 0.15), socket, indoors)?;
         }
         Ok(())
     }
@@ -129,6 +132,7 @@ impl Bird {
         e: &Drawn,
         dt: f64,
         socket: Option<Vector3>,
+        indoors: impl Fn(Vector3) -> bool,
     ) -> Result<(), String> {
         let state = e.pet_status as u8;
         let [x, y, z, _] = e.pet_offset.to_le_bytes();
@@ -138,17 +142,6 @@ impl Bird {
         let arc = (std::f64::consts::PI * t).sin().powi(2);
         let reach = if dive { arc } else { 0. };
         let speed = f64::from(e.vx.hypot(e.vy));
-        let resting = socket.is_some()
-            && speed < 0.09
-            && action == 0
-            && !e.airborne
-            && e.travel & game_sim::mobpit::living::MODE == 0
-            && e.swing == 0
-            && e.shot == 0
-            && e.defense == 0;
-        self.rest = if resting { self.rest + dt } else { 0. };
-        self.fold = (self.fold + dt * if self.rest > 3.2 { 1.09 } else { -4.7 }).clamp(0., 1.);
-        let perched = self.fold * self.fold * (3. - 2. * self.fold);
         let cruise = (speed / 5.).min(1.);
         let owl = self.kind == 2;
         let beat = if owl { 3.15 } else { 3.85 };
@@ -168,6 +161,19 @@ impl Bird {
         let bank = (self.age * 0.73).sin() * (1. - cruise);
         let trail = right * (1.31 + drift * 0.14) - forward * (0.09 + 0.64 * cruise - bank * 0.82)
             + Vector3::new(0., 1.83 + 0.089 * (self.age * 2.2).sin(), 0.);
+        // It has no room to fly in a house, nor through its wall.
+        let housed = indoors(Vector3::ZERO) || indoors(trail);
+        let still = speed < 0.09
+            && !e.airborne
+            && e.travel & game_sim::mobpit::living::MODE == 0
+            && e.swing == 0
+            && e.shot == 0
+            && e.defense == 0;
+        let resting = action == 0 && (housed || socket.is_some() && still);
+        self.rest = if resting { self.rest + dt } else { 0. };
+        let settles = resting && (housed || self.rest > 3.2);
+        self.fold = (self.fold + dt * if settles { 1.09 } else { -4.7 }).clamp(0., 1.);
+        let perched = self.fold * self.fold * (3. - 2. * self.fold);
         let ease = 1. - (-5.4 * dt).exp();
         self.offset = if self.offset == Vector3::ZERO {
             trail
@@ -212,7 +218,9 @@ impl Bird {
             );
         // The toes come forward as the breast pitches up. Align them
         // with the animated shoulder when the wings are fully tucked.
-        let pad = socket.unwrap_or(self.offset) + right * 0.037 - forward * 0.05
+        // In first person nobody sees the own shoulder.
+        let shoulder = right * 0.24 - forward * 0.12 + Vector3::new(0., 1.42, 0.);
+        let pad = socket.unwrap_or(shoulder) + right * 0.037 - forward * 0.05
             + Vector3::new(0., 0.234, 0.);
         node.position += (pad - node.position) * perched
             + Vector3::new(0., 0.23 * (std::f64::consts::PI * perched).sin(), 0.);

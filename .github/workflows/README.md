@@ -236,7 +236,9 @@ lookup cannot verify publishing permissions.
 
 The existing main-branch version workflow owns the framework tag.
 `bash scripts/check-framework-release.sh vX.Y.Z` checks the locked Rust
-workspace and npm identities locally. Pass the version in the checkout.
+workspace and npm identities locally, packs every crate, and refuses a crate
+too large for crates.io or a version it has had before. Nothing is published
+before this has passed. Pass the version in the checkout.
 The each-feature job repeats the check on a temporary version bump.
 
 The tag job requires a new tag pointing at the triggering commit on main.

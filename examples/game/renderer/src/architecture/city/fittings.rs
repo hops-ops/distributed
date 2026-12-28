@@ -4,7 +4,7 @@ use super::*;
 use city::Flight;
 
 impl Shop<'_> {
-    pub(super) fn rail(&mut self, p: CitySolid, c: Color) {
+    pub(super) fn rail(&mut self, p: CitySolid) {
         let length = (p.x1 - p.x0).max(p.y1 - p.y0);
         let along_x = p.x1 - p.x0 > 1.;
         let (x, z) = ((p.x0 + p.x1) * 0.5, (p.y0 + p.y1) * 0.5);
@@ -14,22 +14,17 @@ impl Shop<'_> {
             } else {
                 [w, h, length]
             };
-            self.block([x, y, z], size, c, Surface::Timber);
+            self.block([x, y, z], size, of::WOOD);
         }
         let count = (length / 0.29).round() as i32;
         for i in 0..=count {
             let t = (i as f32 / count as f32 - 0.5) * length;
             let [u, v] = if along_x { [x + t, z] } else { [x, z + t] };
             let w = if i == 0 || i == count { 0.105 } else { 0.041 };
-            self.block([u, p.base, v], [w, p.top - p.base, w], c, Surface::Timber);
+            self.block([u, p.base, v], [w, p.top - p.base, w], of::WOOD);
             if i == 0 || i == count {
-                self.block([u, p.top, v], [0.15, 0.052, 0.15], OAK, Surface::Timber);
-                self.block(
-                    [u, p.top + 0.052, v],
-                    [0.09, 0.057, 0.09],
-                    GOLD,
-                    Surface::Metal,
-                );
+                self.block([u, p.top, v], [0.15, 0.052, 0.15], of::BOARD);
+                self.block([u, p.top + 0.052, v], [0.09, 0.057, 0.09], of::BRASS);
             }
         }
         if !along_x {
@@ -51,18 +46,8 @@ impl Shop<'_> {
             (-p.y1 + 0.67, 0.5 * (p.x0 + p.x1))
         };
         let h = p.base + 0.57;
-        self.block(
-            [x, h - 0.232, z],
-            [0.81, 0.464, 0.127],
-            GOLD,
-            Surface::Metal,
-        );
-        self.block(
-            [x, h - 0.207, z],
-            [0.763, 0.414, 0.138],
-            INK,
-            Surface::Metal,
-        );
+        self.block([x, h - 0.232, z], [0.81, 0.464, 0.127], of::BRASS);
+        self.block([x, h - 0.207, z], [0.763, 0.414, 0.138], of::IRON);
         for sign in [-1., 1.] {
             let z = z + sign * 0.074;
             for (i, glyph) in letters.bytes().enumerate() {
@@ -73,8 +58,7 @@ impl Shop<'_> {
                             [u, h - 0.128, z],
                             [u + arm * 0.068, h + 0.128, z],
                             0.016,
-                            GOLD,
-                            Surface::Metal,
+                            of::BRASS,
                         );
                     }
                 } else {
@@ -83,12 +67,7 @@ impl Shop<'_> {
                         (0., 0.032, 0.256),
                         (0.128, 0.102, 0.02),
                     ] {
-                        self.block(
-                            [u, h + offset - t * 0.5, z],
-                            [w, t, 0.018],
-                            GOLD,
-                            Surface::Metal,
-                        );
+                        self.block([u, h + offset - t * 0.5, z], [w, t, 0.018], of::BRASS);
                     }
                 }
             }
@@ -108,14 +87,13 @@ impl Shop<'_> {
                 [x, f.base + h + 0.13, f.start],
                 [x, f.top + h + 0.13, f.end],
                 r,
-                WOOD,
-                Surface::Timber,
+                of::WOOD,
             );
         }
         for i in 0..=f.steps {
             let [z, y] = f.tread(i);
             let w = if i == 0 || i == f.steps { 0.099 } else { 0.046 };
-            self.block([x, y, z + sign * 0.039], [w, 1., w], WOOD, Surface::Timber);
+            self.block([x, y, z + sign * 0.039], [w, 1., w], of::WOOD);
         }
     }
 
@@ -123,15 +101,6 @@ impl Shop<'_> {
         let b = self.b;
         let (w, d, y, top) = (b.width, b.depth, b.floor(level), b.floor(level + 1));
         let hall = b.trade == Trade::Hall;
-        if level == 0 {
-            let first = self.m.materials.len();
-            self.m.top_as(
-                &ring([0., 0.022, 0.], w - WALL * 0.7, d - WALL * 0.7).map(|p| self.point(p)),
-                OAK,
-                Surface::Timber,
-            );
-            self.tag(first, BOARDS, 0);
-        }
         let rug = if hall && level == 0 {
             1.05
         } else if level > 0 {
@@ -174,83 +143,32 @@ impl Shop<'_> {
         let mid = (left + right) * 0.5;
         let h = top - city::JOIST;
         for z in [-d * 0.61, 0., d * 0.61] {
-            self.block(
-                [mid, h - 0.138, z],
-                [right - left, 0.14, 0.158],
-                WOOD,
-                Surface::Timber,
-            );
+            self.block([mid, h - 0.138, z], [right - left, 0.14, 0.158], of::WOOD);
         }
         // Keep the bottom of the lantern safely above a walking player.
         let drop = h - lamp_height(b, level) - 0.18;
-        self.beam([0., h, 0.], [0., h - drop, 0.], 0.026, INK, Surface::Metal);
-        self.lantern(
-            [0., h - drop - 0.375, 0.],
-            if hall && level == 0 { 1.68 } else { 0.94 },
-        );
+        self.beam([0., h, 0.], [0., h - drop, 0.], 0.022, of::IRON);
+        let k = if hall && level == 0 { 1.68 } else { 0.94 };
+        self.room_lamp([0., h - drop - 0.375, 0.], k);
     }
 
-    pub(super) fn lantern(&mut self, [x, y, z]: Point, k: f32) {
-        let origin = self.point([x, y, z]);
-        self.m.lathe_as(
-            origin,
-            &[
-                (0., 0.078 * k, LAMP),
-                (0.057 * k, 0.126 * k, LAMP),
-                (0.273 * k, 0.144 * k, LAMP),
-                (0.32 * k, 0.094 * k, LAMP),
-            ],
-            6,
-            0.,
-            0.,
-            Surface::Crystal,
-        );
-        for (h, r) in [(-0.027, 0.133), (0.291, 0.175)] {
-            self.block(
-                [x, y + k * h, z],
-                [2. * r * k, 0.054 * k, 2. * r * k],
-                INK,
-                Surface::Metal,
-            );
-        }
-        for side in [-1., 1.] {
-            self.block(
-                [x + side * k * 0.106, y, z],
-                [0.018 * k, 0.31 * k, 0.021 * k],
-                INK,
-                Surface::Metal,
-            );
-        }
-    }
-
-    pub(super) fn partition(&mut self, p: CitySolid, c: Color) {
+    pub(super) fn partition(&mut self, p: CitySolid) {
         let w = p.x1 - p.x0;
         let x = (p.x0 + p.x1) * 0.5;
         let d = p.y1 - p.y0;
-        self.surface(p, tint(STONE, 0.89), Surface::Masonry);
+        self.solid(p, of::PLASTER);
         for u in [p.x0 + 0.067, p.x1 - 0.067] {
             self.block(
                 [u, p.base, p.y0 + d * 0.5],
                 [0.138, p.top - p.base, d + 0.044],
-                c,
-                Surface::Timber,
+                of::WOOD,
             );
         }
         for h in [p.base + 0.06, p.base + 0.95, p.top - 0.12] {
-            self.block(
-                [x, h, p.y0 + d * 0.5],
-                [w, 0.086, d + 0.06],
-                c,
-                Surface::Timber,
-            );
+            self.block([x, h, p.y0 + d * 0.5], [w, 0.086, d + 0.06], of::WOOD);
         }
         // A framed woven panel on the sleeping side.
-        self.block(
-            [x, p.base + 1.29, p.y0],
-            [0.98, 1.06, 0.051],
-            c,
-            Surface::Timber,
-        );
+        self.block([x, p.base + 1.29, p.y0], [0.98, 1.06, 0.051], of::WOOD);
         let z = p.y0 - 0.027;
         let h = p.base + 1.34;
         let first = self.m.materials.len();
@@ -269,7 +187,7 @@ impl Shop<'_> {
 
     /// An upholstered settle against the partition, facing the shelves.
     /// Keep it out of the central aisle.
-    pub(super) fn settle(&mut self, p: CitySolid, timber: Color) {
+    pub(super) fn settle(&mut self, p: CitySolid) {
         let (x, y, z) = ((p.x0 + p.x1) * 0.5, p.base, (p.y0 + p.y1) * 0.5);
         let (w, d) = (p.x1 - p.x0, p.y1 - p.y0);
         let level = city::level(p.member);
@@ -278,62 +196,47 @@ impl Shop<'_> {
         } else {
             DYES[(self.b.key as usize + level as usize) % DYES.len()]
         };
-        self.block([x, y + 0.29, z], [w, 0.118, d], timber, Surface::Timber);
-        self.block(
-            [x, y + 0.38, p.y0 + 0.048],
-            [w, 0.57, 0.108],
-            timber,
-            Surface::Timber,
-        );
+        self.block([x, y + 0.29, z], [w, 0.118, d], of::WOOD);
+        self.block([x, y + 0.38, p.y0 + 0.048], [w, 0.57, 0.108], of::WOOD);
         self.block(
             [x, y + 0.931, p.y0 + 0.055],
             [w + 0.054, 0.055, 0.15],
-            OAK,
-            Surface::Timber,
+            of::BOARD,
         );
         for sign in [-1., 1.] {
             let u = x + sign * (w * 0.5 - 0.062);
             for v in [p.y0 + 0.06, p.y1 - 0.08] {
-                self.block([u, y, v], [0.104, 0.686, 0.112], timber, Surface::Timber);
+                self.block([u, y, v], [0.104, 0.686, 0.112], of::WOOD);
             }
-            self.block(
-                [u, y + 0.665, z],
-                [0.126, 0.069, d + 0.05],
-                OAK,
-                Surface::Timber,
-            );
+            self.block([u, y + 0.665, z], [0.126, 0.069, d + 0.05], of::BOARD);
             self.block(
                 [u, y + 0.604, p.y1 - 0.079],
                 [0.11, 0.044, 0.123],
-                GOLD,
-                Surface::Metal,
+                of::BRASS,
             );
         }
         let width = (w - 0.25) / 3.;
         for i in -1..=1 {
             let u = x + i as f32 * width;
-            self.block(
+            self.cloth(
                 [u, y + 0.41, z + 0.05],
                 [width - 0.016, 0.103, d - 0.066],
                 dye,
-                Surface::Fabric,
             );
-            self.block(
+            self.cloth(
                 [u, y + 0.51, p.y0 + 0.13],
                 [width - 0.023, 0.376, 0.084],
                 tint(dye, 0.77),
-                Surface::Fabric,
             );
             self.block(
                 [u, y + 0.69, p.y0 + 0.178],
                 [0.042, 0.044, 0.015],
-                GOLD,
-                Surface::Metal,
+                of::BRASS,
             );
         }
     }
 
-    pub(super) fn counter(&mut self, p: CitySolid, c: Color) {
+    pub(super) fn counter(&mut self, p: CitySolid) {
         let l = city::level(p.member);
         let x = (p.x0 + p.x1) * 0.5;
         let z = (p.y0 + p.y1) * 0.5;
@@ -345,108 +248,61 @@ impl Shop<'_> {
                 self.block(
                     [a, p.base, b],
                     [0.096, p.top - p.base - 0.088, 0.096],
-                    c,
-                    Surface::Timber,
+                    of::WOOD,
                 );
             }
         }
         if bed {
-            self.block([x, p.base + 0.28, z], [w, 0.124, d], c, Surface::Timber);
-            self.block(
-                [x, p.base + 0.4, z],
-                [w, 0.164, d - 0.13],
-                STONE,
-                Surface::Fabric,
-            );
-            self.block(
-                [x, p.base + 0.35, p.y0 + 0.05],
-                [w, 0.58, 0.08],
-                c,
-                Surface::Timber,
-            );
-            self.block(
+            self.block([x, p.base + 0.28, z], [w, 0.124, d], of::WOOD);
+            self.cloth([x, p.base + 0.4, z], [w, 0.164, d - 0.13], STONE);
+            self.block([x, p.base + 0.35, p.y0 + 0.05], [w, 0.58, 0.08], of::WOOD);
+            self.cloth(
                 [x, p.base + 0.55, p.y0 + 0.37],
                 [w - 0.12, 0.133, 0.44],
                 [0.92, 0.83, 0.68],
-                Surface::Fabric,
             );
-            self.block(
+            self.cloth(
                 [x, p.base + 0.54, z + 0.25],
                 [w + 0.016, 0.121, d - 0.59],
                 self.dye,
-                Surface::Fabric,
             );
             for v in [p.y0 + 0.67, p.y1 - 0.23] {
-                self.block(
-                    [x, p.base + 0.657, v],
-                    [w + 0.016, 0.011, 0.034],
-                    GOLD,
-                    Surface::Fabric,
-                );
+                self.cloth([x, p.base + 0.657, v], [w + 0.016, 0.011, 0.034], GOLD);
             }
             return;
         }
-        self.block(
-            [x, p.top - 0.11, z],
-            [w + 0.054, 0.11, d + 0.06],
-            OAK,
-            Surface::Timber,
-        );
+        self.block([x, p.top - 0.11, z], [w + 0.054, 0.11, d + 0.06], of::BOARD);
         if l == 0 {
             self.block(
                 [x, p.base + 0.054, z],
                 [w - 0.12, 0.87, d - 0.135],
-                c,
-                Surface::Timber,
+                of::WOOD,
             );
             for u in [p.y0 + 0.11, z, p.y1 - 0.11] {
                 self.block(
                     [p.x0 + 0.04, p.base + 0.09, u],
                     [0.08, 0.79, 0.078],
-                    OAK,
-                    Surface::Timber,
+                    of::BOARD,
                 );
             }
         }
         if self.b.trade == Trade::Inn {
             for i in [-1., 0., 1.] {
-                self.m.lathe_as(
-                    self.point([x, p.top, z + 0.56 * i]),
-                    &[
-                        (0., 0.091, COPPER),
-                        (0.19, 0.1, COPPER),
-                        (0.26, 0.042, COPPER),
-                        (0.34, 0.037, COPPER),
-                    ],
-                    7,
-                    0.,
-                    0.,
-                    Surface::Metal,
-                );
+                let jug = [[0., 0.091], [0.19, 0.1], [0.26, 0.042], [0.34, 0.037]];
+                self.turn([x, p.top, z + 0.56 * i], &jug, 12, of::COPPER);
             }
         } else {
             for (i, &dye) in DYES.iter().enumerate().take(3) {
                 let a = x + i as f32 * 0.026;
                 let y = p.top + i as f32 * 0.067;
-                self.block(
-                    [a, y, z - 0.37],
-                    [0.402, 0.068, 0.312],
-                    dye,
-                    Surface::Fabric,
-                );
-                self.block(
+                self.cloth([a, y, z - 0.37], [0.402, 0.068, 0.312], dye);
+                self.cloth(
                     [a - 0.012, y + 0.014, z - 0.37],
                     [0.39, 0.039, 0.306],
                     STONE,
-                    Surface::Fabric,
                 );
             }
-            self.block(
-                [x, p.top, z + 0.33],
-                [0.31, 0.011, 0.47],
-                STONE,
-                Surface::Fabric,
-            );
+            self.cloth([x, p.top, z + 0.33], [0.31, 0.011, 0.47], STONE);
         }
     }
 
@@ -460,7 +316,7 @@ impl Shop<'_> {
         let dz = (p.y1 - p.y0) / count as f32;
         for i in 0..=count {
             let z = p.y0 + i as f32 * dz;
-            self.block([cx, p.base, z], [w, 2.24, 0.082], WOOD, Surface::Timber);
+            self.block([cx, p.base, z], [w, 2.24, 0.082], of::WOOD);
             if i == count {
                 break;
             }
@@ -486,15 +342,13 @@ impl Shop<'_> {
             self.block(
                 [cx, p.base + 0.53 * i as f32, (p.y0 + p.y1) * 0.5],
                 [w + 0.045, h, p.y1 - p.y0],
-                if i == 4 { OAK } else { WOOD },
-                Surface::Timber,
+                if i == 4 { of::BOARD } else { of::WOOD },
             );
         }
         self.block(
             [front + sign * (w - 0.054), p.base, (p.y0 + p.y1) * 0.5],
             [0.081, 2.24, p.y1 - p.y0],
-            WOOD,
-            Surface::Timber,
+            of::WOOD,
         );
     }
 }

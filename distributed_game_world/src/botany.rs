@@ -7,16 +7,19 @@
 
 mod catalog;
 mod contact;
+mod creeper;
 mod mesh;
 mod planting;
 mod succession;
 mod support;
+mod weeds;
 
 pub use catalog::{Species, BIOMES, CATALOG, SURFACES};
 pub use contact::{Actor, Contact, ContactController};
+pub use creeper::{creep, creeper_mesh, feet, Joint};
 pub use mesh::{
-    get_plant_data, get_plant_map, kelp_mesh, reef_crust, trellis_crop_mesh, Mesh, Organ, PlantMap,
-    PlantTexture,
+    figs, get_plant_data, get_plant_map, kelp_mesh, reef_crust, trellis_crop_mesh, LeafShape, Mesh,
+    Organ, PlantMap, PlantTexture,
 };
 pub use planting::{
     bed_plan, cell_seed, field_rows, garden_seed_species, habitat, habitats, lagoon_plan, scatter,
@@ -25,9 +28,10 @@ pub use planting::{
 };
 pub use succession::{forest_succession, Succession};
 pub use support::{
-    attached_climber_mesh, climber_mesh, hedge_mesh, hop_plan, train_climber, trained_climber_mesh,
-    vine_plan, Colony, ColonyCell, ColonyEdit, HedgeShape, SupportPath, SurfacePoint, TrellisPlan,
+    climber_mesh, hedge_mesh, hop_plan, train_climber, trained_climber_mesh, vine_plan, Colony,
+    ColonyCell, ColonyEdit, HedgeShape, SupportPath, SurfacePoint, TrellisPlan,
 };
+pub use weeds::{weeds, weeds_mesh, Weed};
 
 pub type Vec3 = [f32; 3];
 pub type Rgb = [f32; 3];
@@ -457,10 +461,16 @@ mod tests {
         assert_eq!(mesh.positions.len() / 3, mesh.organs.len());
         assert_eq!(mesh.positions.len() / 3, mesh.maps.len());
         assert_eq!(mesh.positions.len() / 3 * 2, mesh.texcoords.len());
-        assert!(mesh
-            .texcoords
-            .iter()
-            .all(|v| v.is_finite() && (0. ..=1.).contains(v)));
+        for (uv, &map) in mesh.texcoords.as_chunks::<2>().0.iter().zip(&mesh.maps) {
+            // A strip is moved by twice the number and the shape of its leaf.
+            let [number, shape] = uv.map(|v| (v / 2. + 0.25).floor());
+            assert!(number < 32. && shape <= LeafShape::Ivy as u8 as f32);
+            assert!(number == 0. || shape > 0.);
+            assert!(shape == 0. || map == PlantTexture::Leaf);
+            assert!([uv[0] - 2. * number, uv[1] - 2. * shape]
+                .iter()
+                .all(|v| (0. ..=1.).contains(v)));
+        }
         assert_eq!(mesh.indices.len() % 3, 0);
         assert!(mesh
             .indices
@@ -519,32 +529,64 @@ mod tests {
         assert_eq!(CATALOG.iter().filter(|i| i.submerged()).count(), 16);
     }
     #[test]
-    fn folded_leaf_uvs_are_local_and_follow_the_ridge() {
+    fn a_flower_is_no_wider_on_a_taller_plant() {
+        for (species, widest) in [
+            (Species::Poppy, 0.045),
+            (Species::OxeyeDaisy, 0.03),
+            (Species::Cornflower, 0.025),
+            (Species::RedClover, 0.03),
+        ] {
+            for taller in [1., 2.] {
+                let mut root = Root::new(species, [0.; 3], 713);
+                root.height *= taller;
+                let mesh = get_plant_data(&root, Detail::Near);
+                let point = |i: u32| {
+                    let at = i as usize * 3;
+                    [0, 1, 2].map(|k| mesh.positions[at + k])
+                };
+                let faces = mesh.indices.as_chunks::<3>().0.iter();
+                let longest = faces
+                    .filter(|face| mesh.organs[face[0] as usize] == Organ::Flower)
+                    .map(|&[a, b, _]| {
+                        let [a, b] = [point(a), point(b)];
+                        (a[0] - b[0]).hypot(a[2] - b[2])
+                    })
+                    .fold(0., f32::max);
+                assert!(longest > 0. && longest < widest, "{species:?} {longest}");
+            }
+        }
+    }
+    #[test]
+    fn a_leaf_is_a_strip_that_keeps_its_number_at_every_tier() {
         let root = Root::new(Species::Stonecrop, [0.; 3], 713);
         let mesh = get_plant_data(&root, Detail::Macro);
         valid(&mesh);
-        let p = mesh.positions.as_chunks::<3>().0;
         let uv = mesh.texcoords.as_chunks::<2>().0;
-        // The first folded leaf has a base, two shoulders, a tip, two
-        // tapered edges and a raised centre point shared by four faces.
-        assert_eq!(&mesh.maps[..7], &[PlantTexture::Leaf; 7]);
-        assert_eq!(
-            &uv[..7],
-            &[
-                [0.5, 0.],
-                [0., 0.43],
-                [1., 0.43],
-                [0.5, 1.],
-                [0.215, 0.74],
-                [0.785, 0.74],
-                [0.5, 0.43],
-            ]
-        );
-        for axis in [0, 2] {
-            assert!((p[6][axis] - (p[1][axis] + p[2][axis]) * 0.5).abs() < 1e-6);
+        assert!(mesh.maps.iter().all(|&m| m == PlantTexture::Leaf));
+        let [number, shape] = uv[0];
+        assert_eq!(shape, 2. * LeafShape::Oval as u8 as f32);
+        for (i, uv) in uv[..12].iter().enumerate() {
+            assert_eq!(uv[0] - number, (i % 2) as f32);
+            assert!((uv[1] - shape - (i / 2) as f32 / 5.).abs() < 1e-6);
         }
-        assert!(p[6][1] > (p[1][1] + p[2][1]) * 0.5);
-        assert_eq!(&mesh.indices[..6], &[0, 1, 6, 0, 6, 2]);
+        // Its upper side faces up.
+        assert!(mesh.normals().as_chunks::<3>().0[..6]
+            .iter()
+            .all(|n| n[1] > 0.));
+        let numbers = |detail| {
+            let mesh = get_plant_data(&root, detail);
+            let mut all = mesh
+                .texcoords
+                .iter()
+                .step_by(2)
+                .map(|u| (u / 2. + 0.25) as u32)
+                .collect::<Vec<_>>();
+            all.dedup();
+            all
+        };
+        let far = numbers(Detail::Far);
+        assert!(far.len() > 2);
+        assert_eq!(far, numbers(Detail::Macro)[..far.len()]);
         let moved = Root {
             yaw: root.yaw + 1.7,
             position: [13., 7., -9.],
@@ -566,19 +608,19 @@ mod tests {
         valid(&pad);
         let p = pad.positions.as_chunks::<3>().0;
         let uv = pad.texcoords.as_chunks::<2>().0;
-        assert_eq!(&pad.maps[..14], &[PlantTexture::Pad; 14]);
-        assert_eq!(uv[0], [0.5, 0.5]);
-        for i in 1..14 {
-            // The first pad has no local rotation. Its UV directions
-            // follow the rays from its actual attachment to the rim.
-            let xy = [uv[i][0] - 0.5, uv[i][1] - 0.5];
-            let xz = [p[i][0] - p[0][0], p[i][2] - p[0][2]];
-            assert!((xy[0] * xz[1] - xy[1] * xz[0]).abs() < 1e-6);
-            assert!(xy[0] * xz[0] + xy[1] * xz[1] > 0.);
-            let r = (xy[0] * xy[0] + xy[1] * xy[1]).sqrt();
-            assert!((0.43..=0.501).contains(&r));
-        }
-        assert!(pad.maps.contains(&PlantTexture::Tissue));
+        // It lies flat on the water, with its notch towards the plant, and is as
+        // long as it is wide.
+        let shape = 2. * LeafShape::Pad as u8 as f32;
+        assert!(uv[..16]
+            .iter()
+            .all(|uv| (0. ..=1.).contains(&(uv[1] - shape))));
+        assert!(p[..16]
+            .iter()
+            .all(|p| (0. ..0.1 * root.height).contains(&p[1])));
+        let far = |i: usize, j: usize| (p[i][0] - p[j][0]).hypot(p[i][2] - p[j][2]);
+        assert!((far(0, 3) - far(0, 12)).abs() < 1e-5);
+        let from_plant = |i: usize| p[i][0].hypot(p[i][2]);
+        assert!(from_plant(0) + from_plant(3) < from_plant(12) + from_plant(15));
 
         let mut root = Root::new(Species::TurtleGrass, [0.; 3], 713);
         root.water_depth = 0.19;
@@ -816,6 +858,12 @@ mod tests {
         let mut spring = Root::new(Species::GrapeHyacinth, [0.; 3], 713);
         spring.state.season = Season::Summer;
         assert_eq!(get_plant_data(&spring, Detail::Mid).triangle_count(), 0);
+        for (species, stays) in [(Species::Nettle, false), (Species::HartsTongue, true)] {
+            let mut herb = Root::new(species, [0.; 3], 713);
+            herb.state.season = Season::Winter;
+            let leaves = get_plant_data(&herb, Detail::Mid).triangle_count();
+            assert_eq!(leaves > 0, stays);
+        }
     }
     #[test]
     fn mature_fig_holds_real_produce_and_cold_water_kelp_stays_submerged() {
@@ -845,7 +893,8 @@ mod tests {
             }
             leaf_range[0] = leaf_range[0].min(point[1]);
             leaf_range[1] = leaf_range[1].max(point[1]);
-            if *uv != [0.5, 0.] {
+            // The foot of its midrib.
+            if uv.map(|v| v % 2.) != [0.5, 0.] {
                 continue;
             }
             // The leaf starts at its own petiole, and their sway chart
@@ -982,6 +1031,17 @@ mod tests {
         );
         valid(&cone);
         assert_ne!(cone.positions, boxy.positions);
+        // It is closed but for its foot: every edge above that has two sides.
+        let mut edges = std::collections::HashMap::new();
+        for [a, b, c] in boxy.indices.as_chunks::<3>().0 {
+            for [a, b] in [[a, b], [b, c], [c, a]] {
+                *edges.entry([a.min(b), a.max(b)]).or_insert(0) += 1;
+            }
+        }
+        let foot = |i: &u32| boxy.positions[*i as usize * 3 + 1] < 1e-6;
+        assert!(edges
+            .iter()
+            .all(|([a, b], &n)| n == if foot(a) && foot(b) { 1 } else { 2 }));
     }
     #[test]
     fn contact_controller_preserves_actor_identity_and_clears_teleports() {

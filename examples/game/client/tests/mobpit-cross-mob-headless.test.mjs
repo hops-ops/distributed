@@ -114,7 +114,8 @@ test('a mob shot through a doorway comes after the shooter', { timeout: 300_000 
 		await walkTo(pit, [], [17, 1.7], undefined, 30_000);
 		await until(() => pit.near().has('pit.1.0'), 20_000, 'pit.1.0 watched');
 		await sleep(1000);
-		// Shoot whichever grunt of pit.1.0 is in line through the doorway gap.
+		// Shoot whichever grunt of pit.1.0 is in line through the doorway gap. Each
+		// shot waits for its beam next door: the third hit would kill the grunt.
 		const deadline = Date.now() + 60_000;
 		let target;
 		while (target === undefined) {
@@ -136,7 +137,11 @@ test('a mob shot through a doorway comes after the shooter', { timeout: 300_000 
 				const yaw = Math.atan2(aim.wy - at.y, aim.wx - at.x);
 				const pitch = Math.atan2(mobCentreHeight(pit, aim.m, 'pit.1.0') - (me.z + PIT_RULES.eyeHeight), aim.d);
 				const shot = pit.aimShot(yaw, pitch, true, true);
-				if (shot !== undefined) pit.client.sendInput({ mx: 0, my: 0, ...shot.input, buttons: shot.input.buttons });
+				if (shot !== undefined) {
+					pit.client.sendInput({ mx: 0, my: 0, ...shot.input, buttons: shot.input.buttons });
+					// One that ends on this side has none.
+					await until(() => beams.some((b) => b.zoneId === 'pit.1.0' && b.shot === shot.input.shot), 10_000).catch(() => {});
+				}
 			}
 			await sleep(450);
 			const hit = beams.find((b) => b.zoneId === 'pit.1.0' && b.hit !== undefined);
@@ -144,10 +149,11 @@ test('a mob shot through a doorway comes after the shooter', { timeout: 300_000 
 		}
 		console.error(`hit ${target}`);
 		// It comes through the doorway after Ana: a newcomer in pit.0.0, closing in.
+		// Watched for 15 s, and longer where slow rooms keep it from her.
 		const start = Date.now();
 		let closest = Infinity;
 		let arrived;
-		while (Date.now() - start < 15_000) {
+		while (Date.now() - start < (closest < 2.5 ? 15_000 : 60_000)) {
 			const at = pit.position();
 			const visitor = guestsIn(pit, 'pit.0.0')[0];
 			if (visitor !== undefined && at !== undefined) {

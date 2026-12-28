@@ -71,7 +71,8 @@ fn basalt_column(p:vec2<f32>)->vec2<f32>{
 fn slate_sheet(q:vec3<f32>)->f32{return .35*q.x+.175*q.z+.45*q.y;}
 
 // Colour of the beds, which stays readable from far off, and a slow noise.
-fn stone_bed(q:vec3<f32>,code:vec2<f32>)->vec4<f32>{
+// Water runs only where the face is `steep`.
+fn stone_bed(q:vec3<f32>,code:vec2<f32>,steep:f32)->vec4<f32>{
     let kind=rock_kind(code);
     let broad=stone_noise(q,5.);
     let warp=stone_noise(q+vec3(7.,3.,1.),20.);
@@ -105,16 +106,18 @@ fn stone_bed(q:vec3<f32>,code:vec2<f32>)->vec4<f32>{
         case 3: {
             let column=stone_noise(q*vec3(1.,.02,1.),64.);
             color=mix(vec3(.050,.052,.060),vec3(.150,.146,.150),.55*column+.45*tone.x);
-            color=mix(color,vec3(.26,.135,.070),.62*smoothstep(.56,.80,.6*streak+.4*warp));
+            // Rust, where water has stood in the cracks.
+            let rust=stone_noise(q.zxy*vec3(1.,1.,.4),190.);
+            color=mix(color,vec3(.215,.135,.085),.50*smoothstep(.56,.80,.35*streak+.25*warp+.40*rust));
         }
         default: {
             // Pale, and flushed with pink where the feldspar gathers. Water
             // leaves black curtains on it, and shells of it have come away.
             color=mix(vec3(.420,.410,.400),vec3(.600,.575,.540),.25*tone.x+.75*broad);
-            color=mix(color,vec3(.610,.430,.365),.80*smoothstep(.44,.66,warp));
+            color=mix(color,vec3(.570,.450,.395),.65*smoothstep(.40,.72,.65*broad+.35*warp));
             color*=.90+.20*streak;
             let curtain=stone_noise(q*vec3(1.,.035,1.)+vec3(0.,5.,0.),40.);
-            color*=1.-.62*smoothstep(.58,.74,.7*curtain+.3*streak);
+            color*=1.-.62*steep*smoothstep(.58,.74,.7*curtain+.3*streak);
         }
     }
     return vec4(color,warp);
@@ -157,7 +160,7 @@ fn granite_crystals(q:vec3<f32>,away:f32,color:ptr<function,vec3<f32>>)->vec2<f3
 fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
     let kind=rock_kind(code);
     let close=1.-smoothstep(14.,46.,away);
-    let bed=stone_bed(q,code);
+    let bed=stone_bed(q,code,1.-smoothstep(.25,.65,abs(n.y)));
     let warp=bed.w;
     let grain=stone_noise(q,120.);
     let grit=stone_grit(q,away);
@@ -213,7 +216,7 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
     let fertile=array(-.05,-.13,0.,.05)[kind];
     let lichen=smoothstep(.58,.66,.55*grain+.45*warp+.16*open-.05+.20*grit+fertile);
     var crust=mix(vec3(.43,.43,.27),vec3(.55,.53,.46),small.z);
-    if kind==SLATE || kind==BASALT {crust=mix(vec3(.46,.47,.42),vec3(.58,.33,.08),step(.62,small.z));}
+    if kind==SLATE || kind==BASALT {crust=mix(vec3(.46,.47,.42),vec3(.42,.30,.12),step(.80,small.z));}
     color=mix(color,crust,.42*lichen);
     let moss=smoothstep(.62,.72,.5*warp+.5*grain+.26*open+.24*grit+fertile)*open;
     color=mix(color,vec3(.115,.155,.055)*(1.+1.1*grit),.8*moss);
@@ -244,4 +247,26 @@ fn stone_face(n:vec3<f32>,at:vec3<f32>,relief:f32,strength:f32)->vec3<f32>{
     let tilt=slope/max(abs(det),1.e-9);
     let steep=length(tilt);
     return normalize(n-tilt*strength*min(1.,1.6/max(steep,1.e-6)));
+}
+// How much a laser charred a place, and how hot that still is. `built` is the same
+// place where it does not move.
+fn burn(at:vec3<f32>,built:vec3<f32>)->vec2<f32>{
+    var most=vec2(0.);
+    for(var i=0;i<24;i++){
+        let mark=climate.burns[i];
+        if mark.w<=0. {break;}
+        // A face may lie a little deeper than where the room says that it was hit.
+        let far=max(distance(at,mark.xyz)-.04,0.);
+        if far>.13 {continue;}
+        let age=mark.w-1.;
+        let fray=.05*(stone_noise(built,1100.)-.5)+.03*(stone_noise(built,3600.)-.5);
+        let char_=(1.-smoothstep(.0,.09,far+fray))*(1.-smoothstep(90.,120.,age));
+        most=max(most,vec2(char_,(1.-smoothstep(.0,.025+.03*exp(-2.*age),far+.6*fray))*exp(-1.7*age)));
+    }
+    return most;
+}
+// It is black there, and brown around it.
+fn scorched(color:vec3<f32>,much:f32)->vec3<f32>{
+    let brown=color*mix(vec3(1.),vec3(.40,.25,.15),smoothstep(0.,.45,much));
+    return mix(brown,vec3(.016,.014,.013),.93*smoothstep(.40,.80,much));
 }

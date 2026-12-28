@@ -1,6 +1,7 @@
 /** First playable frame evidence across a real rendered Mob Pit doorway. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { BUTTON } from '../src/generated/mobpit/index.ts';
 import { alignWithDoorway, delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 function assertPlayable(sample, kind, destination) {
@@ -35,6 +36,24 @@ async function warmUp(page) {
 		for (let i = 0; i < 3; i++) {
 			await new Promise(requestAnimationFrame);
 			await queue.onSubmittedWorkDone();
+		}
+	});
+}
+
+/** Keep the buttons of each command, by whether the player could see the place. */
+function recordCommands() {
+	let mobpit;
+	const sent = window.sent = { pending: [], playable: [] };
+	Object.defineProperty(window, 'mobpit', {
+		get: () => mobpit,
+		set(value) {
+			mobpit = value;
+			const { client, pit } = value;
+			const send = client.sendInput.bind(client);
+			client.sendInput = (input, ...rest) => {
+				sent[pit.arrival.snapshot()?.status]?.push(input.buttons);
+				return send(input, ...rest);
+			};
 		}
 	});
 }
@@ -149,13 +168,19 @@ test('initial arrival and real handoff have distinct first playable frames', { t
 	try {
 		const source = 'pit.23.-6';
 		const target = 'pit.24.-6';
-		const { page, errors } = await openPit(h, 'webgpu', 'ArrivalBrowser', source, {}, undefined, pageOptions);
+		const { page, errors } = await openPit(h, 'webgpu', 'ArrivalBrowser', source, {}, page => page.addInitScript(recordCommands), pageOptions);
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable', null, { timeout: 30_000 });
 		await assertWebGpu(page);
 		const snapshot = () => page.evaluate(() => window.mobpit.pit.arrival.snapshot());
 		const initial = await snapshot();
 		await warmUp(page);
 		assertPlayable(initial, 'initial', source);
+		// Mobs leave a player alone who explores. That holds while the place
+		// loads, and no longer.
+		await page.waitForFunction(() => window.sent.playable.length > 0);
+		const { pending: early, playable: late } = await page.evaluate(() => window.sent);
+		assert.ok(early.length > 0 && early.every(buttons => buttons & BUTTON.explore), JSON.stringify(early));
+		assert.ok(late.every(buttons => !(buttons & BUTTON.explore)), JSON.stringify(late));
 		// Delay the arrival evidence from the renderer while the actual rendering,
 		// movement and network handoff run normally. Even once the destination
 		// is authoritative and ready to draw, playability requires a frame report.

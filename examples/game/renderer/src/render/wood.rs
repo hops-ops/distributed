@@ -1,5 +1,5 @@
-//! The old wood: trees whose shader cuts every leaf out of flat sprays, and the
-//! sunbeams that come down between them.
+//! The look of every tree, whose shader cuts the leaves out of flat sprays, and
+//! the sunbeams that come down between those of an old wood.
 use super::*;
 use distributed_game_three::{
     three_rs_wasm::{material::MeshStandardMaterial, shadow::ShadowProgram},
@@ -11,7 +11,7 @@ use game_sim::{
 };
 
 pub(super) struct Wood {
-    /// For the geometry of `old_growth::old_tree` under `spray_uv`.
+    /// For the geometry of `trees::tree` under `spray_uv`.
     pub tree: Arc<Material>,
     /// The mist, and what floats in it.
     pub(super) air: Vec<Object3D>,
@@ -22,16 +22,22 @@ pub(super) struct Wood {
 
 impl Wood {
     pub async fn prepare(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Attach<Self>, String> {
-        let spray = include_str!("wood/spray.wgsl");
         let source = [
             include_str!("climate.wgsl"),
             include_str!("stone.wgsl"),
             include_str!("sight.wgsl"),
-            spray,
+            include_str!("leaf.wgsl"),
+            include_str!("sunlight.wgsl"),
+            include_str!("leaflight.wgsl"),
+            include_str!("wood/spray.wgsl"),
             include_str!("wood/tree.wgsl"),
         ]
         .join("\n");
-        let cut = format!("{spray}\nfn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{{if s.uv.y<0. {{return base;}} return vec4(spray(s.uv).x*sunny(s.uv));}}");
+        let cut = concat!(
+            include_str!("leaf.wgsl"),
+            include_str!("wood/spray.wgsl"),
+            include_str!("wood/shadow.wgsl")
+        );
         let inputs = [climate];
         let air_program = async |shade: &str| {
             let source = [
@@ -53,7 +59,7 @@ impl Wood {
                 &inputs,
                 &[],
             ),
-            ShadowProgram::new(gpu.renderer(), &cut),
+            ShadowProgram::new(gpu.renderer(), cut),
             air_program(include_str!("wood/air.wgsl")),
             air_program(include_str!("wood/motes.wgsl")),
         )
@@ -62,6 +68,8 @@ impl Wood {
         let p = &mut mat.properties;
         p.vertex_colors = true;
         p.side = Side::Double;
+        // The edge of a leaf is finer than a pixel.
+        p.alpha_to_coverage = true;
         p.vertex_program = Some(Arc::new(program));
         p.shadow_program = Some(Arc::new(shadow));
 

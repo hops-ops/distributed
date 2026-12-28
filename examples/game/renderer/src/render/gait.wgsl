@@ -76,6 +76,12 @@ fn gait_knee(g: GaitPose, side: f32) -> vec3<f32> {
     return vec3(0.02, 0.49, side * 0.145) * (g.height / 1.8);
 }
 
+// How much a leg is on its way ahead, off the ground.
+fn gait_lifted(g: GaitPose, side: f32) -> f32 {
+    let stride = g.phase + select(0.0, 3.14159265, side > 0.0);
+    return max(0.0, cos(stride + 0.3)) * g.moving * (1.0 - g.airborne);
+}
+
 fn gait_leg_angles(g: GaitPose, side: f32) -> vec2<f32> {
     let stride = g.phase + select(0.0, 3.14159265, side > 0.0);
     let contact = sin(stride);
@@ -86,9 +92,11 @@ fn gait_leg_angles(g: GaitPose, side: f32) -> vec2<f32> {
     let recovery = max(0.0, sin(stride + 0.64));
     let knee = -recovery * (0.52 + 0.14 * g.wet) * strength;
     let tucked = 0.20 + 0.10 * side;
+    // Legs as short as those of a guardian have to bend a lot to clear the ground.
+    let lifted = g.mob * gait_lifted(g, side);
     return vec2(
-        forward + tucked * g.airborne + 0.07 * g.charge,
-        knee - (0.39 - 0.11 * side) * g.airborne - 0.18 * g.charge,
+        forward + tucked * g.airborne + 0.07 * g.charge + 0.36 * lifted,
+        knee - (0.39 - 0.11 * side) * g.airborne - 0.18 * g.charge - 0.58 * lifted,
     );
 }
 
@@ -99,6 +107,27 @@ fn gait_leg(p: vec3<f32>, g: GaitPose, side: f32, lower: bool) -> vec3<f32> {
         q = gait_joint(q, gait_knee(g, side), angle.y, 0.0, 0.0);
     }
     return gait_joint(q, gait_hip(g, side), angle.x, 0.0, 0.0);
+}
+
+// Where the shin of a guardian stands on its foot (`Build::ankle` of guardian.rs).
+fn gait_ankle(g: GaitPose, side: f32) -> vec3<f32> {
+    let high = select(select(0.133, 0.094, g.tier < 3.5), 0.148, g.tier < 2.5);
+    let knee = gait_knee(g, side);
+    return vec3(knee.x, high * g.height, knee.z);
+}
+
+// How far the toes of a guardian point up. The foot that bears it lies flat on the
+// ground, and the other one hangs a little.
+fn gait_sole(g: GaitPose, side: f32) -> f32 {
+    let angle = gait_leg_angles(g, side);
+    let hangs = max(0.18 * gait_lifted(g, side), 0.6 * g.airborne);
+    return hangs * (angle.x + angle.y + gait_pitch(g));
+}
+
+fn gait_foot(p: vec3<f32>, g: GaitPose, side: f32) -> vec3<f32> {
+    let angle = gait_leg_angles(g, side);
+    let turn = gait_sole(g, side) - angle.x - angle.y - gait_pitch(g);
+    return gait_leg(gait_joint(p, gait_ankle(g, side), turn, 0.0, 0.0), g, side, true);
 }
 
 fn gait_shoulder(g: GaitPose, side: f32) -> vec3<f32> {
@@ -175,10 +204,14 @@ fn gait_quad_leg(p: vec3<f32>, g: GaitPose, leg: i32, paw: bool) -> vec3<f32> {
     return gait_joint(q, hip, pitch, 0.04 * side * sin(phase) * strength, 0.0);
 }
 
-fn gait_lean(p: vec3<f32>, g: GaitPose) -> vec3<f32> {
+fn gait_pitch(g: GaitPose) -> f32 {
     // A brisk stride inclines the body forward. A charging sentinel bears
     // its weight down before striking, without moving the collision origin.
-    let pitch = -0.047 * g.moving - 0.065 * g.charge + 0.06 * g.airborne;
+    return -0.047 * g.moving - 0.065 * g.charge + 0.06 * g.airborne;
+}
+
+fn gait_lean(p: vec3<f32>, g: GaitPose) -> vec3<f32> {
+    let pitch = gait_pitch(g);
     let roll = 0.023 * sin(g.phase) * g.moving * (1.0 - g.airborne);
     let q = gait_rot_x(gait_rot_z(p, pitch), roll);
     return vec3(q.x, q.y * (1.0 - 0.055 * g.charge), q.z);
@@ -188,7 +221,9 @@ fn gait_ground_offset(g: GaitPose) -> f32 {
     // Both stance feet use the same analytic hip/knee transforms as the
     // mesh. Correct the minimum sole height, then include a small rise
     // between contacts. Jump height itself remains the simulation's job.
-    var bottom = 0.0;
+    var bottom = select(0.0, g.height, g.mob > 0.5);
+    // The soles of the stone ones that walk upright have a round rim this thick.
+    let rim = select(0.0, 0.075 * gait_radius(g), g.mob > 0.5 && g.tier > 1.5);
     if g.mob > 0.5 && g.tier < 1.5 {
         for (var leg = 0; leg < 4; leg += 1) {
             let x = select(-0.50, 0.52, leg < 2) * 0.5;
@@ -197,21 +232,30 @@ fn gait_ground_offset(g: GaitPose) -> f32 {
             let planted = gait_lean(gait_quad_leg(point, g, leg, true), g);
             bottom = min(bottom, planted.y);
         }
+    } else if g.mob > 0.5 {
+        for (var index = 0; index < 2; index += 1) {
+            let side = select(-1.0, 1.0, index == 1);
+            let ankle = gait_ankle(g, side);
+            let pitch = gait_sole(g, side);
+            // From the ankle to the heel and to the toes.
+            let ends = vec2(-0.085, 0.38) * gait_radius(g) * sin(pitch);
+            let sole = min(ends.x, ends.y) - (ankle.y - rim) * cos(pitch);
+            bottom = min(bottom, gait_lean(gait_leg(ankle, g, side, true), g).y + sole);
+        }
     } else {
         for (var index = 0; index < 2; index += 1) {
             let side = select(-1.0, 1.0, index == 1);
-            let radius = gait_radius(g);
-            let span = select(0.145, select(0.42, 0.30, g.tier > 2.5 && g.tier < 3.5) * radius, g.mob > 0.5);
-            let heel = select(-0.108, -0.17 * radius, g.mob > 0.5);
-            let toe = select(0.206, 0.50 * radius, g.mob > 0.5);
-            let scale = select(g.height / 1.8, 1.0, g.mob > 0.5);
-            let left = gait_lean(gait_leg(vec3(heel, 0.0, side * span) * scale, g, side, true), g);
-            let right = gait_lean(gait_leg(vec3(toe, 0.0, side * span) * scale, g, side, true), g);
+            let scale = g.height / 1.8;
+            let left = gait_lean(gait_leg(vec3(-0.108, 0.0, side * 0.145) * scale, g, side, true), g);
+            let right = gait_lean(gait_leg(vec3(0.206, 0.0, side * 0.145) * scale, g, side, true), g);
             bottom = min(bottom, min(left.y, right.y));
         }
     }
+    let on_ground = (1.0 - g.airborne) * (1.0 - g.dead);
+    // Stone does not bounce: one of its feet always bears a guardian.
+    if g.mob > 0.5 { return (rim - bottom) * on_ground; }
     let bob = (0.008 + 0.009 * (1.0 - cos(g.phase * 2.0))) * g.height * g.moving;
-    return (clamp(-bottom, 0.0, g.height * 0.075) + bob) * (1.0 - g.airborne) * (1.0 - g.dead);
+    return (clamp(-bottom, 0.0, g.height * 0.075) + bob) * on_ground;
 }
 
 fn gait_sword(p: vec3<f32>, g: GaitPose) -> vec3<f32> {
@@ -623,7 +667,9 @@ fn deform(p: vec3<f32>, n: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     var q = p;
     if tag >= 2 && tag <= 5 {
         let side = select(-1.0, 1.0, tag == 3 || tag == 5);
-        q = gait_leg(p, g, side, tag >= 4);
+        // The feet of a guardian are stones of their own (`FOOT` of guardian.rs).
+        if g.mob > 0.5 && fract(-uv.x) > 0.1 { q = gait_foot(p, g, side); }
+        else { q = gait_leg(p, g, side, tag >= 4); }
     } else if tag >= 6 && tag <= 9 {
         let side = select(-1.0, 1.0, tag == 7 || tag == 9);
         q = gait_arm(p, g, side, tag >= 8);

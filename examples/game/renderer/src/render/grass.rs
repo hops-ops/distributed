@@ -16,6 +16,8 @@ const WORKGROUP: usize = 64;
 const GROUPS: usize = 6144;
 const _: () = assert!(WORKGROUP == 64);
 const CAPACITY: usize = WORKGROUP * GROUPS;
+/// The most flowering heads that one workgroup grows, as in grow.wgsl.
+const HEADS: usize = 2;
 // drawIndexedIndirect takes five 32-bit words. The compute pass fills
 // instance_count for each ribbon level and the flowering heads.
 const COMMAND_BYTES: usize = 5 * 4;
@@ -46,6 +48,12 @@ const CURVES: [Density; 3] = [
     },
 ];
 const _: () = assert!(SIZE == 128);
+
+/// How many times closer the blades of a lawn stand this far from the eye (m), as
+/// in grow.wgsl.
+fn crowd(distance: f32) -> f32 {
+    1. + 3. / (1. + (distance / 4.).powi(2))
+}
 
 /// Even the one-triangle horizon blade has a point. All levels keep the
 /// same root, lateral basis, tip position and order within the field.
@@ -78,7 +86,7 @@ fn geometry(position: Vec<f32>, uv: Vec<f32>, indices: Vec<u32>) -> Result<Buffe
 }
 
 /// Share the index list across all seed heads. The second coordinate of
-/// each vertex addresses a row of three local positions and their lighting.
+/// each vertex addresses a row of a local position per head and their lighting.
 /// Negative values still designate the detached windblown husk.
 fn flowers(gpu: &GpuApp) -> Result<(BufferGeometry, GpuBuffer, u32), String> {
     let heads = Form::ALL.map(Spike::grow);
@@ -161,14 +169,15 @@ impl Grass {
         let meadow = buffer(PAGE_BYTES * MAX_ROOMS, BufferAccess::Read)?;
         let blocks = buffer(GROUPS * 4, BufferAccess::Read)?;
         let tracks = buffer(SIZE * SIZE * 4, BufferAccess::Read)?;
-        // Candidate ranges bound the survivors for each level. At most one
-        // stalk per group also writes a head, growing from the other end.
-        let stems = buffer((CAPACITY + GROUPS) * 48, BufferAccess::ReadWrite)?;
+        // Candidate ranges bound the survivors for each level. A few stalks
+        // per group also write a head, growing from the other end.
+        let stems = buffer((CAPACITY + HEADS * GROUPS) * 48, BufferAccess::ReadWrite)?;
         let commands = buffer(COMMAND_BYTES * COMMANDS, BufferAccess::ReadWrite)?;
         let common = [
             include_str!("climate.wgsl"),
             BLADES,
             &include_str!("grass/frame.wgsl").replace("WARNING_CAPACITY", &WARNINGS.to_string()),
+            &format!("const LAWN:f32={:?};", game_sim::mobpit::meadow::LAWN),
         ]
         .join("\n");
         let compute = [
@@ -179,7 +188,12 @@ impl Grass {
         ]
         .join("\n");
         let (ear, variants, spike_triangles) = flowers(gpu)?;
-        let draw = [common.as_str(), include_str!("grass/draw.wgsl")].join("\n");
+        let draw = [
+            common.as_str(),
+            include_str!("sunlight.wgsl"),
+            include_str!("grass/draw.wgsl"),
+        ]
+        .join("\n");
         let inputs = [
             climate, &frame, scorch, &meadow, &blocks, &tracks, &stems, verge, &commands,
         ];
@@ -266,7 +280,7 @@ impl Grass {
         }
         let level = geometry.indirect_offset / COMMAND_BYTES;
         Some(if level == BLADE_ROWS.len() {
-            (self.stats[0] + self.stats[1]) / WORKGROUP as u32
+            (self.stats[0] + self.stats[1]) * HEADS as u32 / WORKGROUP as u32
         } else {
             self.stats[level]
         })
@@ -277,7 +291,7 @@ impl Grass {
             self.footprint.clear();
         }
         self.quality = quality.min(3);
-        self.form = if usize::from(form) <= Form::ALL.len() {
+        self.form = if usize::from(form) <= Form::GRASSES.len() {
             form
         } else {
             0
@@ -392,6 +406,25 @@ impl Grass {
         });
     }
 
+    /// Something that lies on the ground, on the axes of the scene.
+    pub fn lies(&mut self, [lo, hi]: [[f32; 2]; 2]) {
+        let size: [f32; 2] = std::array::from_fn(|k| hi[k] - lo[k]);
+        // Round prints in a row along it, that press down what is beside it too.
+        let long = usize::from(size[1] > size[0]);
+        let radius = 0.5 * size[1 - long] + 0.30;
+        let count = (size[long] / radius).ceil().max(1.);
+        for i in 0..count as usize {
+            let mut position: [f32; 2] = std::array::from_fn(|k| 0.5 * (lo[k] + hi[k]));
+            position[long] = lo[long] + (i as f32 + 0.5) / count * size[long];
+            self.bodies.push(Contact {
+                // It does not move, so its place tells it from the others.
+                id: position[0].to_bits() ^ position[1].to_bits().rotate_left(16),
+                position,
+                radius,
+            });
+        }
+    }
+
     fn dispatch_list(
         &mut self,
         curve: Density,
@@ -413,8 +446,9 @@ impl Grass {
             {
                 continue;
             }
-            let groups =
-                ((curve.at(near) * WIDTH * WIDTH * tile.cover).ceil() as usize).div_ceil(WORKGROUP);
+            let crowd = if tile.lawn { crowd(near) } else { 1. };
+            let blades = curve.at(near) * crowd * WIDTH * WIDTH * tile.cover;
+            let groups = (blades.ceil() as usize).div_ceil(WORKGROUP);
             // Switch only once every root in this tile can use the next
             // mesh. Sort by the same bound to keep each level contiguous.
             let level = MERGE.partition_point(|&d| near >= d);
@@ -468,7 +502,7 @@ impl Grass {
         }
         // Only one root per workgroup can bear a spike. The near and
         // middle batches are contiguous at the beginning of the blade array.
-        let ears = (self.stats[0] + self.stats[1]) / WORKGROUP as u32;
+        let ears = (self.stats[0] + self.stats[1]) * HEADS as u32 / WORKGROUP as u32;
         let object = gpu
             .scene_mut()
             .get_mut(self.spike)
@@ -592,6 +626,17 @@ impl Grass {
                 &game_sim::grid::mix(room.context.seed, 0x6752, rx, ry).to_le_bytes(),
             );
             header[i + 36..i + 40].copy_from_slice(&u32::from(self.form).to_le_bytes());
+            // In parts of the room, from its south-west corner.
+            let lawn = room.grass.lawn.unwrap_or_default().into_iter().flatten();
+            for (dst, at) in header[i + 40..i + 48]
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(lawn)
+            {
+                let part = ((at / ROOM_SIZE + 0.5) * 65535.) as u16;
+                dst.copy_from_slice(&part.to_le_bytes());
+            }
             self.dispatch_list(curve, eye, frustum, room, page, origin);
         }
         // Retire spent discs first if every room attacks in one frame.

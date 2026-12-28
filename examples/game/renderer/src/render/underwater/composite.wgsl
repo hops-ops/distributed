@@ -67,7 +67,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if reached && climate.sun.y>.025 {
         let depth_gain=exp(-depth_below*(.145+.32*(1.-clarity)));
         let focus=smoothstep(.10,.83,caustic)*depth_gain*facing*daylight*clarity*(.17+.83*beam);
-        let tint=vec3(.50,.91,1.);
+        let tint=mix(vec3(.50,.91,1.),vec3(.95,.85,.48),water_fresh());
         color+=(incident+vec3(.046))*tint*focus*1.72*transmission;
     }
     // Integrate shafts through the same clipped view segment, projecting
@@ -88,7 +88,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             shafts+=beam*layer;
         }
         let gain=shafts*.53*(1.-exp(-path*.72))*phase_gain*daylight*(.11+.89*beam);
-        let tint=mix(vec3(.13,.39,.54),vec3(.19,.53,.58),column.surface.w);
+        let tint=mix(mix(vec3(.13,.39,.54),vec3(.19,.53,.58),column.surface.w),vec3(.42,.42,.20),water_fresh());
         color+=tint*tint*gain*(.55+.45*clarity);
     }
     // Tiny wave lensing and absorption rise smoothly through the meniscus.

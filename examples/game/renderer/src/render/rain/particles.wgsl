@@ -24,13 +24,15 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
         let side=cross(view,axis);
         var right=camera_right();
         if length(side)>0.001 { right=normalize(side); }
-        let width=drop.shape.y*mix(0.28,1.,smoothstep(0.,0.74,uv.y));
+        // Wide enough to be seen from afar, and no bar close to the eye.
+        let widest=min(drop.shape.y,.0012+.0016*length(u.camera.xyz-anchor));
+        let width=widest*mix(0.28,1.,smoothstep(0.,0.74,uv.y));
         return anchor-axis*drop.shape.x*(1.-uv.y)+right*x*width;
     }
     if kind>1.5 && kind<3.5 {
         // Contacts follow the actual sampled surface slope. Expanding rings
         // sit on the ground or water plane, rather than facing the camera.
-        var radius=drop.shape.y*(0.34+0.94*drop.shape.x);
+        var radius=drop.shape.y*(0.15+0.42*drop.shape.x);
         if kind>2.5 {radius=drop.shape.y*(0.42+0.63*drop.shape.x);}
         let horizontal=vec2(x,y)*radius;
         let rise=drop.motion.x*horizontal.x-drop.motion.y*horizontal.y;
@@ -38,6 +40,9 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     }
     var radius=drop.shape.x;
     if kind>3.5 {radius=drop.shape.y;}
+    // One flake is a few millimetres, and a clump of them a centimetre or two.
+    // Far away it still takes a pixel or two.
+    else if kind<1.5 {let far=length(u.camera.xyz-anchor); radius=clamp(radius,.0034*far,.008+.0052*far);}
     let spin=drop.shape.z;
     let rotated=vec2(x*cos(spin)-y*sin(spin),x*sin(spin)+y*cos(spin));
     return anchor+(camera_right()*rotated.x+camera_up()*rotated.y)*radius;
@@ -64,18 +69,21 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         opacity*=profile*fade*(.36+.32*tip);
         color=mix(tint*.75,bright,tip);
         if kind>4.5 {opacity*=1.18;color=mix(color,vec3(.88,.96,1.),tip*.44);}
-        opacity*=smoothstep(.24,.88,distance)*(1.-smoothstep(18.,28.,distance));
+        // The closer, the faster it crosses the view, and the less one sees.
+        opacity*=smoothstep(.24,.88,distance)*min(1.,.08+.15*distance)*(1.-smoothstep(18.,28.,distance));
     } else if kind<1.5 {
-        // Snow has a feathered scattering edge and a small crystalline core.
-        // Three crossing spokes fade continuously into a soft flake rather
-        // than turning into flat opaque discs at oblique angles.
-        let angle=atan2(uv.y,uv.x);
-        let spokes=pow(abs(cos(angle*3.)),8.)*(1.-smoothstep(.24,.88,radial));
-        let core=1.-smoothstep(.11,.60,radial);
-        let halo=(1.-smoothstep(.38,1.,radial))*.18;
-        opacity*=clamp(core*.75+spokes*.55+halo,0.,1.)*.93;
+        // Flakes that caught on each other: a soft lump, none like the next. At
+        // this distance no eye makes out the crystals.
+        let turn=drop.shape.z*vec3(1.,2.3,3.1)+vec3(0.,2.1,4.4);
+        var lump=exp(-7.*dot(uv,uv));
+        for(var k=0;k<3;k++) {
+            let q=uv-.38*vec2(cos(turn[k]),sin(turn[k]));
+            lump+=.62*exp(-(11.+4.*f32(k))*dot(q,q));
+        }
+        opacity*=min(1.25*lump,1.)*(1.-smoothstep(.75,1.,radial))*.94;
         color=mix(tint,vec3(.96,.98,1.),.7)*(.8+.2*daylight);
-        opacity*=smoothstep(.18,.64,distance)*(1.-smoothstep(19.,29.,distance));
+        // Close to the eye it is out of focus.
+        opacity*=smoothstep(.18,2.4,distance)*(1.-smoothstep(19.,29.,distance));
     } else if kind<2.5 {
         // Growing thin Fresnel ring and short-lived splash crown on the
         // real contacting plane. Wet ground carries a brighter reflection.
@@ -108,6 +116,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // retaining the small contacts on the actual interface.
     if kind<1.5 || kind>3.5 {
         opacity*=1.-smoothstep(.02,.20,climate.edge.w);
+    }
+    // Neither falls through a roof. Beads run off its edge.
+    if kind<3.5 || kind>4.5 {
+        opacity*=(1.-indoors(s.position))*(1.-sheltered(s.position));
     }
     return vec4(color,clamp(opacity,0.,.96));
 }

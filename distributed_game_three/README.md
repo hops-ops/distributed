@@ -25,6 +25,10 @@ gesture. `three-rs-wasm` is pinned at
 `e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e` (edition 2024, rustc 1.94+).
 The crate is `publish = false` because that pin is a git revision.
 
+`RendererConfig::photographic` finishes a frame as a camera would. Places
+where things meet get less of the light around them, seen from the depth
+of the frame, and bright light rolls off instead of ending at white.
+
 Mob Pit's wasm-bindgen page stays in `examples/game/renderer` and calls
 this crate for the GPU work. Room layout, `pit_step` and entity sync stay
 in that demo. `examples/game/three_scene` is a second consumer: connected

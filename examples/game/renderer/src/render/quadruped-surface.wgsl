@@ -1,5 +1,6 @@
 fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var m=base;
+    m.shadow_position=vec3(1.e6);
     let part=i32(round(s.uv.x));
     let info=u.custom[0];
     let color=pigment;
@@ -56,5 +57,5 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     if part==9 && info.y>=2. {m.emissive+=vec3(.62,.31,.072)*(.45+.013*min(floor(info.y),13.));}
     if part==8 || part==18 {m.emissive+=energy*(strength*.93);}
     m.emissive+=energy*edge*strength*.75;
-    return m;
+    return without_sky(s,m,.48);
 }

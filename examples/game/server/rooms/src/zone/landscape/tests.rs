@@ -1948,7 +1948,7 @@ fn a_laser_on_paving_or_bare_ground_cannot_ignite_other_fuel_in_its_cell() {
     let layout = rooms::pit_room(&land.context);
     let movement = RoomMovement::new(land.context);
     let terrain = movement.terrain();
-    let recipes = settlement_recipes(&land.context, &layout, &terrain, false);
+    let recipes = settlement_recipes(&land.context, &layout, &terrain);
     let roads = RoadNetwork::for_room(&layout, &terrain, &recipes, &land.sites);
     let laser = |land: &mut Landscape, point @ [x, y]: [f32; 2]| {
         let z = movement

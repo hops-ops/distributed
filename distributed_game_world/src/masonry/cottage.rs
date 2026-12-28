@@ -2,21 +2,27 @@
 //! It is as long as it is along x, and its door is in the wall at the front,
 //! where y is 0.
 use super::{
-    roll,
+    about, roll,
     wall::{course, fit, STONE},
-    Cells, Frame, Hall, Material, Plan, Seat, CELL,
+    Cells, Form, Frame, Hall, Material, Plan, Seat, CELL,
 };
-use std::f32::consts::SQRT_2;
+use std::f32::consts::{FRAC_PI_2, SQRT_2};
+
+mod goods;
+mod hearth;
 
 /// Outer length and depth, in cells.
 pub const LONG: i16 = 92;
 pub const DEEP: i16 = 62;
 /// How far the roof reaches beyond the walls, in cells.
 pub const EAVES: [i16; 2] = [3, 5];
+/// The walls, the timber and both sides of the roof lie on the first lattices.
+/// On the others is what stands in it.
+pub const LATTICES: u16 = 4;
 /// Level of the floor that one stands on.
 pub const FLOOR: i16 = 2;
 /// Thickness of the walls.
-const THICK: i16 = 5;
+pub(super) const THICK: i16 = 5;
 /// Undersides and tops of the window sills, the tops of door and windows, the
 /// tops of their lintels, and the tops of the walls. A course ends at each.
 const LEVELS: [i16; 5] = [11, 13, 31, 34, 37];
@@ -52,9 +58,11 @@ pub fn cottage(key: u32, on: Frame) -> Plan {
     let roof = roof();
     let mut plan = Plan {
         frames: vec![on, roof.on(&on)],
+        ground: vec![0],
         seats: Vec::new(),
         // The boards of the roof lie ten cells above the walls here.
         halls: vec![Hall {
+            frame: 0,
             from: [THICK, THICK, FLOOR].map(|v| v * 70),
             to: [LONG - THICK, DEEP - THICK, LEVELS[4] + 10].map(|v| v * 70),
             pitch: 1.,
@@ -72,7 +80,7 @@ pub fn cottage(key: u32, on: Frame) -> Plan {
     let openings = [
         open(0, [16, 24], 19, 0),
         open(0, [54, 64], 12, sill),
-        open(1, [30, 50], 12, sill),
+        open(1, [30, 44], 12, sill),
         open(3, [22, 28], 12, sill),
     ];
 
@@ -82,7 +90,7 @@ pub fn cottage(key: u32, on: Frame) -> Plan {
         let [_, u, w] = roof.find(at).map(|v| v / CELL);
         let ridge = f32::from(SLOPE);
         let plate = z < top + 2 && !(4..DEEP - 4).contains(&y);
-        let beam = (2..LONG - 2).contains(&x) && u > ridge - 2.4 && w > -2.4;
+        let beam = (hearth::STACK[0][1]..LONG - 2).contains(&x) && u > ridge - 2.4 && w > -2.4;
         w < -0.4 && u < ridge - 0.4 && !plate && !beam
     };
     // The cell of a voxel.
@@ -243,30 +251,53 @@ pub fn cottage(key: u32, on: Frame) -> Plan {
         oak(1, [x, -7, 0], [2, SLOPE + 7, 2]);
         oak(1, [x, SLOPE, -SLOPE - 6], [2, 2, SLOPE + 8]);
     }
-    for x in [2, LONG / 2] {
-        oak(1, [x, SLOPE - 2, -2], [LONG / 2 - 2, 2, 2]);
+    // The beam begins at the chimney.
+    for [from, to] in [[hearth::STACK[0][1], LONG / 2], [LONG / 2, LONG - 2]] {
+        oak(1, [from, SLOPE - 2, -2], [to - from, 2, 2]);
     }
-    // Boards from the eaves up. Those of the back cover the ends at the ridge.
-    let mut joints: &[i16] = &[];
+    // Boards from the eaves up, on lattices with x up the slope and z out of it.
+    // Those of the back cover the ends at the ridge.
+    let front = plan.part(1, [0, 0, 140], about(2, FRAC_PI_2));
+    let back = plan.part(1, [0, (SLOPE + 2) * 70, 0], [-0.5, -0.5, -0.5, 0.5]);
+    let mut joints = [0; 2];
     for row in 0..26 {
-        // No two rows in a row end on the same rafter.
+        // The chimney goes through the last two of each slope.
+        let [left, right] = hearth::STACK[0];
+        let cut = row % 13 > 10;
+        // No two rows in a row end on the same rafter, and none is a stub.
         joints = loop {
-            let any = [&[40][..], &[52], &[28, 64], &[16, 52], &[40, 76]][roll(0, 4) as usize];
-            if !any.iter().any(|x| joints.contains(x)) {
+            let any = [[28, 64], [16, 52], [40, 76], [28, 52], [40, 64]][roll(0, 4) as usize];
+            if !any
+                .iter()
+                .any(|x| joints.contains(x) || cut && x - right < 12)
+            {
                 break any;
             }
         };
-        let mut from = -EAVES[0];
-        for &to in joints.iter().chain(&[LONG + EAVES[0]]) {
-            let up = row % 13 * 4;
-            if row < 13 {
-                oak(1, [from, up - 8, 2], [to - from, 4, 1]);
+        let (first, from) = if cut {
+            (Some([-EAVES[0], left]), right)
+        } else {
+            (None, -EAVES[0])
+        };
+        let ends = joints.into_iter().chain([LONG + EAVES[0]]);
+        let rest = ends.scan(from, |from, to| Some([std::mem::replace(from, to), to]));
+        for [from, to] in first.into_iter().chain(rest) {
+            let (side, foot, along) = if row < 13 {
+                (front, -8 * 70, -to)
             } else {
-                oak(1, [from, SLOPE + 2, up - SLOPE - 7], [to - from, 1, 4]);
-            }
-            from = to;
+                (back, -(SLOPE + 7) * 70 - 55, from)
+            };
+            // Their ends do not touch: only the rafter below holds both.
+            let at = [foot + row % 13 * 280, along * 70 + 2, 0];
+            let board = Seat::new(at, [280, (to - from) * 70 - 4, 70], Material::Oak);
+            // The next one begins on its thin edge.
+            let lapped = board.form(Form::Slope([1., 0.5]));
+            plan.seats.push(lapped.on(side));
         }
     }
+    hearth::chimney(&mut plan, &mut roll);
+    hearth::fire(&mut plan);
+    goods::goods(&mut plan);
     plan
 }
 

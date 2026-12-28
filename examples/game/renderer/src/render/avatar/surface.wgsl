@@ -37,6 +37,7 @@ fn vesper_key(i:u32)->bool {
 
 fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var m=base;
+    m.shadow_position=vec3(1.e6);
     let kind=u.custom[7].x;
     let near=u.custom[7].y;
     let normal=normalize(s.normal);
@@ -167,5 +168,5 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             m.emissive+=incident*reflectance*(1.-.71*m.roughness)*max(leather,max(coat,m.metalness));
         }
     }
-    return m;
+    return without_sky(s,m,.48);
 }

@@ -4,6 +4,7 @@ use super::{Arc, Color, NodeKind, Object3D, Quaternion, ShaderProgram};
 use crate::wardrobe::Outfit;
 use distributed_game_three::three_rs_wasm::{
     gltf::{import_animated, AnimatedGltf},
+    material::{Material, MeshStandardMaterial, Texture},
     scene::Scene,
     shadow::ShadowProgram,
 };
@@ -31,25 +32,51 @@ use template::{Template, Wardrobe};
 pub(super) struct Programs {
     color: Arc<ShaderProgram>,
     shadow: Option<Arc<ShadowProgram>>,
+    white: Arc<Texture>,
+    flat: Arc<Texture>,
 }
 
 impl Programs {
     /// The untextured, double-sided parts in the Vesper wardrobe,
     /// including cuffs, carried items and the skin visible in open shoes.
-    pub(super) fn accessory(&self) -> Arc<super::Material> {
-        use distributed_game_three::three_rs_wasm::material::MeshStandardMaterial;
+    pub(super) fn accessory(&self) -> Arc<Material> {
         let mut material = MeshStandardMaterial::default();
         material.properties.vertex_colors = true;
         material.properties.side = super::Side::Double;
-        material.properties.vertex_program = Some(Arc::clone(&self.color));
-        material.properties.shadow_program.clone_from(&self.shadow);
-        Arc::new(super::Material::Standard(material))
+        let mut material = Material::Standard(material);
+        self.dress(&mut material);
+        Arc::new(material)
     }
 
-    pub async fn new(gpu: &super::GpuApp, habitats: bool) -> Result<Self, String> {
+    /// Each combination of maps is one more shader to translate, and this is a
+    /// long one. So every part has all of them, plain where its model has none.
+    fn dress(&self, material: &mut Material) {
+        let maps = match material {
+            Material::Standard(m) => Some(m),
+            Material::Physical(m) => Some(&mut m.base),
+            _ => None,
+        };
+        if let Some(m) = maps {
+            m.properties.map.get_or_insert_with(|| self.white.clone());
+            m.normal_map.get_or_insert_with(|| self.flat.clone());
+            m.occlusion_map.get_or_insert_with(|| self.white.clone());
+        }
+        let properties = material.properties_mut();
+        properties.vertex_program = Some(self.color.clone());
+        properties.shadow_program.clone_from(&self.shadow);
+    }
+
+    /// Without a `climate` nobody knows of rooms, caves and street lamps.
+    pub async fn new(
+        gpu: &super::GpuApp,
+        shadows: bool,
+        climate: Option<&super::GpuBuffer>,
+    ) -> Result<Self, String> {
         let color = ShaderProgram::with_surface(
             gpu.renderer(),
             concat!(
+                include_str!("sunlight.wgsl"),
+                "\n",
                 include_str!("avatar/deform.wgsl"),
                 "\n",
                 include_str!("avatar/shade.wgsl"),
@@ -58,15 +85,15 @@ impl Programs {
                 "\n",
                 include_str!("avatar/condition.wgsl")
             ),
-            include_str!("avatar/surface.wgsl"),
+            &[super::around(climate), include_str!("avatar/surface.wgsl")].join("\n"),
             include_str!("avatar/output.wgsl"),
-            &[],
+            climate.as_slice(),
             &[],
         )
         .await
         .map_err(error)?;
         // The depth and color passes must agree on the final silhouette.
-        let shadow = if habitats {
+        let shadow = if shadows {
             Some(Arc::new(
                 ShadowProgram::new(
                     gpu.renderer(),
@@ -81,9 +108,12 @@ impl Programs {
         } else {
             None
         };
+        let plain = |rgba: [u8; 4]| Texture::from_rgba(1, 1, rgba.to_vec(), false).map(Arc::new);
         Ok(Self {
             color: Arc::new(color),
             shadow,
+            white: plain([255; 4]).map_err(error)?,
+            flat: plain([128, 128, 255, 255]).map_err(error)?,
         })
     }
 }

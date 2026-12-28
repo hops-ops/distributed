@@ -98,12 +98,13 @@ export type GamePredictionOptions<TInput> = PredictorOptions<TInput> &
 		 */
 		handoffPose?: 'drawn' | 'predicted' | 'interpolated';
 		/**
-		 * An explicit maxPending also bounds the unacknowledged commands
-		 * carried to a new authority. When full, prefer to discard the
-		 * first redundant frame of held input, keeping individual actions.
-		 * Falls back to dropping the oldest, as the host input queue does.
+		 * Unacknowledged inputs the client runs ahead of the room, also
+		 * across a handoff (default 256). At the limit `sendInput` does
+		 * nothing, so the entity stands still until the room catches up.
+		 * Set it to the host's input capacity: the room drops what is over
+		 * that, and the entity would be thrown back by as much.
 		 */
-		canCoalesceHandoffInputs?: (older: TInput, newer: TInput) => boolean;
+		maxPending?: number;
 		/**
 		 * Draw each predicted step as motion over its input interval
 		 * (fixed-timestep interpolation; default true). The controlled
@@ -198,6 +199,9 @@ export type GameClientEvents = {
 	zoneClosed: [string, GameCloseInfo];
 };
 
+/** A queue is what waits through this many Deltas, not a burst or a late Delta. */
+const WAITS = 20;
+
 type Zone = {
 	zoneId: string;
 	role: ZoneRole;
@@ -237,6 +241,8 @@ export class GameClient<TInput = unknown> {
 	#handoffBridge: RenderedEntity | undefined;
 	/** Several source replicas can still be visible during a fast crossing. */
 	readonly #handedOff = new WeakMap<EntityReplica, number>();
+	/** Waiting inputs at each of the last Deltas (`waitingInputs`). */
+	readonly #waits: number[] = [];
 	/** Inputs cross independently of whether an avatar is available to draw. */
 	#carry:
 		| {
@@ -320,6 +326,14 @@ export class GameClient<TInput = unknown> {
 	/** Commands awaiting acknowledgement, including those carried into a new zone before Welcome. */
 	get pendingInputCount(): number {
 		return (this.#predictor?.pending.length ?? 0) + (this.#carry?.unsent.length ?? 0);
+	}
+
+	/**
+	 * Inputs that wait in the authority's queue: the unacknowledged ones that
+	 * the round trip does not explain, at the least over the last Deltas.
+	 */
+	get waitingInputs(): number {
+		return this.#waits.length < WAITS ? 0 : Math.min(...this.#waits);
 	}
 
 	/** Simulation pose in the authority's frame, including while awaiting its first Delta. */
@@ -438,12 +452,14 @@ export class GameClient<TInput = unknown> {
 
 	/**
 	 * Send an input on the authoritative connection and apply it to the
-	 * prediction. Returns the sequence number, or undefined if not sent.
+	 * prediction. Returns the sequence number, or undefined if not sent
+	 * (yet: a handoff keeps it for the target) or at `maxPending`.
 	 */
 	sendInput(input: TInput, dtMs?: number): number | undefined {
 		const authority = this.#authority;
 		const prediction = this.#options.prediction;
 		if (authority === undefined || prediction === undefined) return undefined;
+		if (this.pendingInputCount >= (prediction.maxPending ?? 256)) return undefined;
 		const connection = authority.connection;
 		const tickRate = connection.welcome?.tickRate || 30;
 		const dt = dtMs ?? this.#options.inputDtMs ?? 1000 / tickRate;
@@ -456,16 +472,7 @@ export class GameClient<TInput = unknown> {
 				carry.pose = { ...carry.pose, fields };
 			}
 			if (!connection.canSendInput()) {
-				const queue = carry.unsent;
-				queue.push({ input, dtMs: dt });
-				const limit = prediction.maxPending;
-				if (limit !== undefined && queue.length > limit) {
-					const redundant = prediction.canCoalesceHandoffInputs;
-					const index = redundant
-						? queue.findIndex(({ input }, i) => i + 1 < queue.length && redundant(input, queue[i + 1]!.input))
-						: 0;
-					queue.splice(Math.max(0, index), 1);
-				}
+				carry.unsent.push({ input, dtMs: dt });
 				return undefined;
 			}
 		}
@@ -724,12 +731,26 @@ export class GameClient<TInput = unknown> {
 			// Ack even before an Event tells us which avatar to bind.
 			const correction = this.#predictor.reconcile(delta.ackSeq, entity?.fields, this.#scheduler.now());
 			this.#settleBridge();
+			this.#noteWaits(zone.connection);
 			if (correction !== undefined && Object.keys(correction.resolved).length > 0) {
 				this.#emitter.emit('correction', correction);
 			}
 		}
 		this.#emitter.emit('delta', zone.zoneId, delta);
 		if (zone === this.#authority) this.#finishHandoff(zone, 'complete');
+	}
+
+	#noteWaits({ clock, welcome }: GameConnection): void {
+		// The last round trip: the smoothed one is slow to notice a longer way.
+		const rtt = clock.samples.at(-1)?.rtt;
+		if (rtt === undefined) {
+			// A new connection: what waited at the last one says nothing here.
+			this.#waits.length = 0;
+			return;
+		}
+		const underWay = Math.ceil((rtt * (welcome?.tickRate || 30)) / 1000);
+		this.#waits.push(Math.max(0, this.pendingInputCount - underWay));
+		if (this.#waits.length > WAITS) this.#waits.shift();
 	}
 
 	/** The first usable pose may arrive via either a Delta or setControlledEntity. */

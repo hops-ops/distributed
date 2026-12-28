@@ -648,31 +648,37 @@ test('a timed-out handoff releases the previous observer and its proximity wake'
 	assert.equal(prior.closed, true, 'a failed crossing must not keep the destination awake');
 });
 
-test('the handoff replay budget includes pending source inputs and keeps the latest control', async t => {
-	for (const [priority, expected] of [[false, [2, 2, 3]], [true, [1, 2, 3]]]) {
-		const { client, zone, scheduler, transfer, inputs, metrics } = crossingHarness(t, {
-			maxPending: 3,
-			canCoalesceHandoffInputs: priority ? (a, b) => a === b : undefined
-		});
-		await client.connect('z1');
-		zone('z1').send(delta({ creates: [avatar(1, 9)] }));
+test('a player ahead of a slow room stands still at the input limit and is never thrown back', async t => {
+	const { client, zone, scheduler, transfer, inputs, metrics } = crossingHarness(t, { maxPending: 3 });
+	const x = () => Math.round(client.predicted().x * 100) / 100;
+	const walk = (steps) => Array.from({ length: steps }, () => {
 		client.sendInput(1);
-		client.sendInput(2);
-		assert.equal(client.pendingInputCount, 2);
-		transfer('z1', 'z2', 0);
-		await scheduler.advance(10);
-		assert.equal(client.pendingInputCount, 2);
-		client.sendInput(2);
-		client.sendInput(2);
-		client.sendInput(3);
-		assert.equal(client.pendingInputCount, 3);
-		zone('z2').send(welcome({ zoneId: 'z2' }));
-		assert.equal(client.pendingInputCount, 3);
-		assert.deepEqual(inputs('z2'), expected.map((dx, i) => [i + 1, dx]));
-		zone('z2').send(delta({ ackSeq: 3, creates: [avatar(1, 5)] }));
-		assert.equal(client.pendingInputCount, 0);
-		assert.equal(metrics[0].replayedInputs, 3);
+		return x();
+	});
+	await client.connect('z1');
+	zone('z1').send(delta({ creates: [avatar(1, 14)] }));
+	// The source is behind: what it has not acknowledged is still replayed.
+	assert.deepEqual(walk(5), [15, 16, 17, 17, 17]);
+	assert.deepEqual(inputs('z1'), [[1, 1], [2, 1], [3, 1]]);
+	zone('z1').send(delta({ ackSeq: 1, creates: [avatar(1, 15)] }));
+	assert.equal(x(), 17);
+	assert.deepEqual(walk(2), [18, 18]);
+	// The target is late: the source's unacknowledged steps count as well.
+	transfer('z1', 'z2', 3);
+	await scheduler.advance(10);
+	assert.equal(client.pendingInputCount, 1);
+	assert.deepEqual(walk(4), [9, 10, 10, 10]);
+	assert.equal(client.pendingInputCount, 3);
+	zone('z2').send(welcome({ zoneId: 'z2' }));
+	assert.deepEqual(inputs('z2'), [[1, 1], [2, 1], [3, 1]]);
+	assert.deepEqual(walk(1), [10]);
+	// The room's own steps, one after the other, end where the player waits.
+	for (const ackSeq of [1, 2, 3]) {
+		zone('z2').send(delta({ ackSeq, creates: [avatar(1, ackSeq + 7)] }));
+		assert.equal(x(), 10);
 	}
+	assert.deepEqual(walk(1), [11]);
+	assert.equal(metrics[0].replayedInputs, 3);
 });
 
 function expectCrossingX(client, drawn, predicted) {

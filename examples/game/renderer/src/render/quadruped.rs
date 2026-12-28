@@ -67,17 +67,23 @@ impl Frame<'_> {
 }
 
 impl Herd {
-    pub async fn new(gpu: &GpuApp, habitats: bool) -> Result<Self, String> {
+    pub async fn new(gpu: &GpuApp, climate: Option<&GpuBuffer>) -> Result<Self, String> {
         let program = ShaderProgram::with_surface(
             gpu.renderer(),
             concat!(
+                include_str!("sunlight.wgsl"),
+                "\n",
                 include_str!("quadruped.wgsl"),
                 "\n",
                 include_str!("quadruped-color.wgsl")
             ),
-            include_str!("quadruped-surface.wgsl"),
+            &[
+                super::around(climate),
+                include_str!("quadruped-surface.wgsl"),
+            ]
+            .join("\n"),
             include_str!("raptor-output.wgsl"),
-            &[],
+            climate.as_slice(),
             &[],
         )
         .await
@@ -86,7 +92,7 @@ impl Herd {
         mat.properties.vertex_program = Some(Arc::new(program));
         mat.properties.side = Side::Double;
         mat.properties.vertex_colors = true;
-        if habitats {
+        if climate.is_some() {
             let shadow = ShadowProgram::new(
                 gpu.renderer(),
                 concat!(

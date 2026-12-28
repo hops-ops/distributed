@@ -10,7 +10,7 @@ import { solid, useWorld, type Point } from './sight.ts';
 
 export type Warning = { bearing: number; distance: number };
 export type Particle = {
-	kind: 'cloud' | 'fragments' | 'mark' | 'water' | 'blast' | 'flash' | 'canister';
+	kind: 'cloud' | 'fragments' | 'mark' | 'water' | 'blast' | 'flash' | 'canister' | 'bolt';
 	age?: number;
 	sparks?: number;
 	chips?: number;

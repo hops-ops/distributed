@@ -37,6 +37,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     return p+vec3(-shape.y*sway,state.y*t*t+fill*0.05*(1.-t),shape.x*sway);
 }
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
+    if faded(s) {discard;}
     let state=u.custom[0];let shape=u.custom[1];let t=state.z;let liquid=1.-state.x;
     let delivery=clamp(u.custom[2].y,0.,1.);
     if shape.w>0.5{

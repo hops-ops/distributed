@@ -40,29 +40,6 @@ body.ks-field .webgpu-hud { z-index: 24; }
 .ks nav :is(a,button):hover { color: var(--sun); }
 .ks nav span { font-size: 18px; }
 .ks kbd { font: 600 11px/1.4 "SFMono-Regular", Menlo, monospace; border: 1px solid #f1f0df95; border-radius: 4px; padding: 2px 5px; white-space: nowrap; min-width: 10px; text-align: center; box-shadow: 0 1px 3px #0002; background: #1421284d; }
-.ks-arrival {
-	position: fixed;
-	inset: 0;
-	z-index: 28;
-	display: grid;
-	align-items: end;
-	padding: 8vh 6vw;
-	background: linear-gradient(24deg, #051218f5, #071924a1 28%, #0b223a11 65%), #162836 url('../../atlas/kestrel.webp') center/cover;
-	color: #fffcf3;
-	pointer-events: none;
-	transition: opacity .43s ease-out;
-	font-family: 'Helvetica Neue', Arial, sans-serif;
-	text-shadow: 0 2px 6px #10222b55;
-}
-.ks-arrival.ks-arrived { opacity: 0; }
-.ks-arrival h1 { margin: 8px 0 21px; font-size: clamp(36px, 5.2vw, 78px); line-height: 1.1; letter-spacing: -.056em; font-weight: 620; color: inherit; }
-.ks-arrival small { font: 600 12px/1.2 'SFMono-Regular', Menlo, monospace; letter-spacing: .14em; text-transform: uppercase; color: #ffca70; }
-.ks-arrival span { font-size: 15px; display: flex; align-items: center; gap: 10px; }
-.ks-arrival span::before { content: ''; width: 9px; height: 9px; transform: rotate(45deg); border: 2px solid #ffca70; }
-@media (prefers-reduced-motion: no-preference) {
-	.ks-arrival span::before { animation: ks-beacon 1.45s infinite ease-in-out; }
-	@keyframes ks-beacon { 50% { opacity: .4; transform: rotate(135deg); background: #ffca70; } }
-}
 .ks-controls { right: var(--gap); bottom: var(--gap); gap: 18px; flex-wrap: wrap; justify-content: flex-end; }
 .ks-controls span { display: flex; gap: 7px; font-size: 13px; align-items: center; }
 .ks-prompt {

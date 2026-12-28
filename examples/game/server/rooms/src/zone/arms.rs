@@ -502,7 +502,7 @@ impl MobPit {
                     Target::Static(i) => ctx
                         .colliders()
                         .get(i)
-                        .is_some_and(|c| c.layers & (LAYER_BARRIER | rooms::STREET_SOLIDS) != 0),
+                        .is_some_and(|c| c.layers & rooms::LASER_ENDS != 0),
                     _ => false,
                 };
                 if !beam || r.bounces == 0 || absorbs {

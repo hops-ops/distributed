@@ -91,6 +91,7 @@ enum InItem {
         client_tick: u32,
         payload: Vec<u8>,
     },
+    DropInput(u32),
     Ping(f64),
 }
 
@@ -501,6 +502,11 @@ impl<Z: CelldZone> Inner<Z> {
                     host.push_input(ClientId(client), seq, client_tick, &payload);
                 }
             }
+            InItem::DropInput(seq) => {
+                if let Some(host) = self.host.as_mut() {
+                    host.drop_input(ClientId(client), seq);
+                }
+            }
             InItem::Ping(client_time) => {
                 let server_time = self.host.as_ref().map_or(0.0, |h| h.server_time_ms());
                 if let Ok(pong) = (ServerMessage::Pong {
@@ -904,6 +910,11 @@ impl<Z: CelldZone> ZoneObject<Z> {
                 Gate::Drop { warn } => {
                     if warn {
                         send_error(&ws, error::RATE_LIMITED, "message dropped");
+                    }
+                    if let Ok(ClientMessage::Input { seq, .. }) = msg {
+                        self.inner
+                            .borrow_mut()
+                            .receive(client, InItem::DropInput(seq));
                     }
                     return Ok(());
                 }

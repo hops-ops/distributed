@@ -1,5 +1,6 @@
 //! What a master would check before anybody pays for the shop.
 use super::*;
+use crate::masonry::tests::walk;
 use std::collections::BTreeSet;
 
 /// So that the walls begin at 0.
@@ -40,15 +41,6 @@ fn no_joint_lies_above_a_joint() {
 
 #[test]
 fn one_walks_in_and_up_the_stairs() {
-    // Somebody this wide and tall, who steps this high (m).
-    let [wide, tall, step] = [0.34, 1.7, 0.36];
-    let plan = shop(7, HERE);
-    let pieces = plan.built().pieces;
-    let boxes: Vec<_> = pieces
-        .iter()
-        .flat_map(|p| p.boxes(&plan, &Frame::level([0.; 3])))
-        .collect();
-    let mut feet = f32::from(BASE) * 1e-3;
     // From the street through the door, up, around the well and to the front.
     let way = [
         [2.75, -0.6],
@@ -58,26 +50,6 @@ fn one_walks_in_and_up_the_stairs() {
         [3.4, 4.3],
         [3.4, 0.8],
     ];
-    for leg in way.windows(2) {
-        for i in 0..=100 {
-            let at: [f32; 2] =
-                std::array::from_fn(|k| leg[0][k] + (leg[1][k] - leg[0][k]) * i as f32 / 100.);
-            let off = |[lo, hi]: &[[f32; 3]; 2]| {
-                let away = |k: usize| (lo[k] - at[k]).max(at[k] - hi[k]).max(0.);
-                away(0).hypot(away(1))
-            };
-            let below = boxes
-                .iter()
-                .filter(|b| off(b) == 0. && b[1][2] < feet + step);
-            feet = below
-                .map(|b| b[1][2])
-                .fold(f32::from(BASE) * 1e-3, f32::max);
-            let hits = |b: &&[[f32; 3]; 2]| {
-                off(b) < wide && b[1][2] > feet + step + 0.02 && b[0][2] < feet + tall
-            };
-            let hit = boxes.iter().find(hits);
-            assert!(hit.is_none(), "{at:?} at {feet} m: {hit:?}");
-        }
-    }
+    let feet = walk(&shop(7, HERE), &way, f32::from(BASE) * 1e-3);
     assert!((feet - f32::from(UPPER) * 1e-3).abs() < 1e-3, "{feet}");
 }

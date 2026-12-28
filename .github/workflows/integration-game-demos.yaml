@@ -17,6 +17,11 @@ on:
   workflow_call:
 
 env:
+  # Git waits forever for a download that stalls. With a limit it gives up,
+  # and cargo tries again if it uses git's own client.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "30"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   CARGO_TERM_COLOR: always
   # File and line in backtraces, without the full debug info that makes up
   # most of a dev build's link time and cache size.
@@ -27,9 +32,9 @@ jobs:
   game-demos:
     name: Game demos smoke (examples/game)
     runs-on: ubuntu-latest
-    # A cold build of the game, cells and renderer took 33 minutes before
-    # finishing the signed-in browser scenario and the three Redis checks.
-    timeout-minutes: 50
+    # On a slow runner, the cold builds and other tests take 36 minutes. Then
+    # come up to 15 for the signed-in browser scenario and the Redis checks.
+    timeout-minutes: 65
     # The shared ticket rate limiter's Lua script and the leaderboard store
     # (conformance suite, projector, GraphQL boards) run against a real Redis.
     services:
@@ -64,11 +69,14 @@ jobs:
             examples/game/cells -> target
           shared-key: game-demos
           save-if: ${{ github.event_name != 'pull_request' }}
-      - name: Install celld (pinned) and worker-build
+      - name: Install celld (pinned)
         run: |
           scripts/celld.sh install
           echo "CELLD_BIN=$HOME/.local/bin/celld" >> "$GITHUB_ENV"
-          cargo install worker-build --version 0.8.7 --locked
+      # Both ready-built: compiling them took four minutes of every run.
+      - uses: taiki-e/install-action@4a76afe23f9e08d2d9550fb56e556444e8611d21 # v2.90.4
+        with:
+          tool: worker-build@0.8.7,wasm-pack@0.15.0
       - name: Install SvelteKit demo dependencies and Chromium
         working-directory: examples/game/sveltekit
         run: npm ci --no-audit --no-fund && npx playwright install --with-deps chromium

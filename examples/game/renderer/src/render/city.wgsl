@@ -1,27 +1,35 @@
-// The brick courses, paving, glazing and shop stock are generated from
-// coordinates in metres or the charts in architecture/city.rs.
+// Paving, shop stock and woven cloth are generated from coordinates in metres or
+// the charts in architecture/city.rs.
 const CITY:i32=128;
+
+fn city_line(d:f32,width:f32,aa:f32)->f32 {
+    return 1.-smoothstep(width-aa,width+aa,abs(d));
+}
 
 fn city_box(p:vec2<f32>,wh:vec2<f32>,aa:f32)->f32 {
     let d=abs(p)-wh;
     return 1.-smoothstep(-aa,aa,max(d.x,d.y));
 }
 
-fn city_joint(at:vec2<f32>,size:f32,pixel:f32)->f32 {
-    let edge=.5-abs(fract(at)-.5);
-    return (1.-smoothstep(size-pixel,size+pixel,min(edge.x,edge.y)))*(1.-smoothstep(.13,.57,pixel));
-}
+// How far out in the road a place is, from the edge of its kerb.
+fn kerbside(p:vec2<f32>)->f32 {return length(max(vec2(4.06)-abs(p),vec2(0.)))-1.;}
 
 // A six-metre carriageway in the heritage quarter. The radius at each
 // corner matches street::KERB. Distance is measured in metres so markings,
 // aggregate and cast joints keep their scale even from a sixth-floor window.
-fn street(p:vec2<f32>,apron:vec2<f32>,c:vec3<f32>)->vec3<f32>{
+// The ground is flat, but one looks down on a road that lies lower than what people
+// walk on: `slant` is how far the eye's ray goes aside for each metre down.
+fn street(at:vec2<f32>,apron:vec2<f32>,c:vec3<f32>,slant:vec2<f32>)->vec3<f32>{
     let aa=max(.001,.52*max(apron.x,apron.y));
+    const STEP=.065;
+    let out=kerbside(at);
+    let low=kerbside(at+slant*STEP);
+    let p=select(at,at+slant*STEP,out>0.);
     let q=select(p,p.yx,abs(p.x)>abs(p.y));
     let lane=abs(q.x);
     let along=abs(q.y);
-    let r=length(max(vec2(4.06)-abs(p),vec2(0.)))-1.;
-    let road=smoothstep(-aa,aa,r);
+    let r=select(out,max(low,0.),out>0.);
+    let road=smoothstep(-aa,aa,out);
     let grit=magma_hash(floor(p*114.));
     let fines=(grit.x-.5)*(1.-smoothstep(.002,.014,aa));
     let stone=(magma_noise(p*32.7)-.5)*(1.-smoothstep(.008,.058,aa));
@@ -46,9 +54,16 @@ fn street(p:vec2<f32>,apron:vec2<f32>,c:vec3<f32>)->vec3<f32>{
     cement*=1.-.51*joint-.065*groove+.074*lip-.38*chip-.28*smoothstep(.54,.87,dirt);
     // Faint dark fans under roof edges and a wider gutter at the lip.
     cement*=1.-.29*smoothstep(4.35,5.72,lane);
+    // Moss in the joints that nobody walks on, chewing gum, and what was spilt.
+    cement=mix(cement,vec3(.085,.105,.045),.75*joint*smoothstep(.42,.62,weather)*smoothstep(4.4,5.6,lane));
+    let spat=magma_hash(floor(p*3.1)+7.);
+    let gum=city_line(length(fract(p*3.1)-.2-.6*spat)/3.1,.007+.010*spat.y,aa)*step(.62,magma_hash(floor(p*3.1)+31.).x)*(1.-smoothstep(.004,.016,aa));
+    cement*=1.-.42*gum-.20*smoothstep(.60,.74,magma_noise(p*.93+19.))*smoothstep(.35,.6,porous);
     let kerb=city_line(r+.073,.106,aa);
     let saw=city_line(fract(along*1.25)-.5,.012,aa*1.25);
-    cement=mix(cement,vec3(.645,.609,.543)*(.91+.19*weather-.46*saw+.15*stone),kerb);
+    // Granite, rubbed dark by tyres along its edge.
+    let granite=vec3(.500,.485,.460)*(.80+.30*casting.y+.19*weather-.46*saw+.40*stone+.30*fines);
+    cement=mix(cement,granite*(1.-.30*exp(-abs(r)/.03)),kerb);
     // Rolled asphalt. The tar between the two tyre tracks retains its
     // colour. Polished wheel paths and old utility patches catch the rain.
     let tracks=city_line(abs(lane-1.49)-.766,.153,.18)*smoothstep(3.5,6.3,along);
@@ -84,83 +99,15 @@ fn street(p:vec2<f32>,apron:vec2<f32>,c:vec3<f32>)->vec3<f32>{
     let iron=city_box(vec2(grate_at,r-.154),vec2(.382,.148),aa);
     let grill=city_line(fract(grate_at*11.)-.5,.207,11.*aa)*city_line(r-.154,.106,aa);
     wearing*=1.-.19*gutter-.40*city_line(r,.028,aa)-.135*city_line(r-.282,.017,aa);
+    // Rain leaves its silt along the kerb, most in the corners.
+    let silt=exp(-r/(.07+.16*cloud))*smoothstep(.25,.65,.6*weather+.5*porous);
+    wearing=mix(wearing,vec3(.120,.098,.068)*(.75+.5*stone+.4*fines),.85*silt);
     wearing=mix(wearing,vec3(.153,.141,.127)*(1.-.88*grill),iron);
+    // The side of the kerb, darker toward the road.
+    let side=1.-smoothstep(-aa,aa,low);
+    let deep=clamp(out/max(out-low,.001),0.,1.);
+    wearing=mix(wearing,mix(granite*.62,vec3(.095,.080,.060),.25+.65*deep*deep),side);
     return mix(cement,wearing,road);
-}
-
-// A torn diagonal follows a branching, staggered mortar joint. All damage
-// states retain the same origin when a second blow extends the fracture.
-fn city_fracture(p:vec2<f32>,seed:f32,aa:f32)->f32 {
-    let h=p.y+.04*magma_noise(vec2(p.x*29.,seed));
-    let shift=magma_noise(vec2(floor(h*17.),seed))-.5;
-    let u=p.x+.109*shift+.19*sin(3.5*h+seed);
-    let fork=abs(abs(u)-max(.0,.39*(h-.5)));
-    return city_line(fork,.008,aa);
-}
-
-fn city_wall(face:vec2<f32>,code:i32,aa:f32,stone:vec3<f32>,pigment:vec3<f32>,at:vec3<f32>,normal:vec3<f32>,view:vec3<f32>)->vec4<f32>{
-    let role=code&7;
-    let chart=city_chart(face,role);
-    let grade=code>>3;
-    let uv=vec2((chart.x%2.)-.5,chart.y);
-    let key=magma_hash(vec2(floor(chart.x*.5),31.));
-    let shop=role==1;
-    let hall=role==2;
-    let solid=role==3;
-    let plaster=role==4;
-    let weather=magma_noise((at.xz+at.y)*1.94);
-    let u=select(at.x,at.z,abs(normal.x)>.5);
-    var tile=vec2(u,at.y)*select(vec2(2.57,5.75),vec2(1.28,2.76),hall);
-    tile.x+=.5*floor(tile.y);
-    let block=magma_hash(floor(tile));
-    let mortar=city_joint(tile,.039,aa*6.);
-    let lime=select(.0,.68,plaster);
-    let stonework=mix(stone,pigment,.61)*(.83+.27*weather)*mix(.79+.31*block.x,1.,lime);
-    var wall=mix(stonework,vec3(.34,.284,.223),mortar*(1.-lime)*.79);
-    let sash=city_sash(chart,role,aa);
-    let cut=sash.cut;
-    let p=sash.p;
-    let r=sash.r;
-    let frame=sash.frame;
-    let pane=select(1.-smoothstep(-aa,aa,cut),0.,solid);
-    if face.x<0. && pane>.5 {discard;}
-    let trim=select(city_line(cut-.027,.029,aa),0.,solid);
-    // Deep jambs, damp lower courses and soot under the eaves.
-    let shade=1.-.29*exp(-13.*abs(uv.y-1.))-.31*exp(-11.*abs(uv.y));
-    wall*=shade*(.96+.04*weather);
-    let rim=select(vec3(.64,.519,.39),vec3(.109,.061,.036),shop);
-    wall=mix(wall,rim*(.88+.11*block.y),trim);
-    let occupancy=smoothstep(.26,.51,key.x+.13*select(0.,1.,shop));
-    let light=occupancy*(1.-.89*climate.sun.w);
-    // Day glass catches the sky above the roofline across the street.
-    let ridge=floor(7.*p.x+key.x*4.);
-    let skyline=.44+.18*magma_hash(vec2(ridge,key.y)).x+.13*p.x;
-    let sky=smoothstep(skyline-.046,skyline+.038,p.y);
-    let cool=mix(vec3(.05,.074,.082),vec3(.305,.379,.416),.72*sky+.28*clamp(p.y,0.,1.));
-    let candle=mix(vec3(.67,.233,.056),vec3(1.22,.657,.237),key.y);
-    let folds=.81+.14*sin(53.*p.x+2.*key.y)+.05*sin(125.*p.x);
-    let curtain=smoothstep(.52+key.x*.37,.96,r+.17*p.y)*select(1.,0.,shop);
-    var glass=mix(cool,candle,light)*mix(1.,folds*.63,curtain)*(.59+.42*p.y);
-    if grade==2 { glass*=.13; }
-    // Close glass transmits the actual room behind it. Keep a highlight
-    // along the lead and retain the curtain on either side of a sash.
-    let d=length(view);
-    let clear_range=select(9.2,17.5,grade==2 || climate.house[1].w<0.);
-    if pane>.95 && frame<.12 && curtain<.46 && d<clear_range {
-        discard;
-    }
-    glass=mix(glass,vec3(.042,.029,.021),frame);
-    let opening=1.-.48*exp(-max(0.,-cut)*16.);
-    var color=mix(wall,glass*opening,pane);
-    var emission=pane*(.25+.72*light)*(1.-frame);
-    if grade>0 {
-        let split=city_fracture(uv,key.x*8.,aa);
-        let second=city_fracture(vec2(uv.x-.27,1.-uv.y),key.x*8.+2.,aa);
-        let crack=max(split,select(0.,second,grade>1));
-        color*=1.-.91*crack;
-        emission*=1.-crack;
-    }
-    return vec4(color,emission);
 }
 
 fn city_stock(p:vec2<f32>,pigment:vec3<f32>,aa:f32)->vec3<f32>{
@@ -220,24 +167,6 @@ fn city_weave(uv:vec2<f32>,code:i32,c:vec3<f32>,aa:f32)->vec3<f32> {
         motif=max(motif,city_box(p-vec2(-.05,.239),vec2(.215,.029),aa));
     }
     return mix(c,vec3(.86,.578,.197),clamp(border+select(.91,.48,code==24)*motif,0.,1.));
-}
-
-fn city_timber(uv:vec2<f32>,c:vec3<f32>,pixel:f32,grade:i32)->vec3<f32>{
-    let v=uv.y*7.46;
-    let u=uv.x*.614+.41*floor(v);
-    let plank=vec2(u,v);
-    let seed=magma_hash(floor(plank));
-    let knots=magma_noise(plank*vec2(3.,1.3));
-    let grain=.94+.057*sin(34.*(v+.043*knots)+seed.x*17.);
-    let joint=max(city_line(fract(v+.5)-.5,.026,pixel*6.),city_line(fract(u+.5)-.5,.003,pixel*.8))
-        *(1.-smoothstep(.038,.093,pixel));
-    let oak=mix(vec3(.372,.155,.065),vec3(.492,.259,.124),seed.y);
-    var board=mix(oak,c,.39)*grain*(.83+.28*seed.x)*(.92+.18*knots)*(1.-.67*joint);
-    if grade>0 {
-        let crack=city_line(fract(v)-.38-.169*knots,.028,pixel*4.)*step(.60-.17*f32(grade),seed.x);
-        board*=1.-.93*crack;
-    }
-    return board;
 }
 
 // Ambient occlusion below the chassis and feet survives in the shade of

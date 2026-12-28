@@ -1,8 +1,8 @@
 //! Deterministic building recipes over reserved foundations.
-use crate::variation;
+use crate::{masonry::Village, variation};
 
 /// Regional visual grammar.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Region {
     Highlands,
     Steppe,
@@ -44,7 +44,7 @@ pub struct SiteSurvey {
 
 /// Object recipes share one palette and compatible foundation dimensions.
 /// Architecture above the collision height is decorative skyline geometry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Recipe {
     Column,
     Boulder,
@@ -77,6 +77,12 @@ impl Recipe {
                 | Self::Guildhall
         )
     }
+}
+
+/// Whether the ground is level enough for foundations. Only what was built once
+/// has a terrace: a boulder or a tree on a mountain stands on its slope.
+fn level(site: &ObjectSite, survey: &SiteSurvey) -> bool {
+    survey.slope * 2. * site.radius < Village::DEPTH
 }
 
 fn distance(a: ObjectSite, b: ObjectSite) -> f32 {
@@ -116,7 +122,7 @@ fn plan_surveyed(
         .filter_map(|(i, site)| {
             let near = site.center[0].hypot(site.center[1]);
             let survey = surveys.get(i);
-            let eligible = survey.is_none_or(|s| s.dry_fraction >= 0.40)
+            let eligible = survey.is_none_or(|s| s.dry_fraction >= 0.40 && level(site, s))
                 && matches!(site.kind, ObjectKind::Column | ObjectKind::Boulder)
                 && site.radius >= 0.78;
             let score =
@@ -147,7 +153,7 @@ fn plan_surveyed(
                     && s.radius >= 0.65
                     && surveys
                         .get(*i)
-                        .is_none_or(|survey| survey.dry_fraction > 0.65)
+                        .is_none_or(|survey| survey.dry_fraction > 0.65 && level(s, survey))
             })
             .max_by(|(a, _), (b, _)| noise(seed, *a).total_cmp(&noise(seed, *b)))
         {
@@ -238,7 +244,7 @@ fn plan_surveyed(
 
 /// Develop suitable sites into a group of houses, a market and occasionally
 /// a civic hall. Existing natural cover, altars and crystal outcrops remain.
-/// Wet terraces and exposed high slopes get sparse or ruined architecture.
+/// Wet terraces get sparse or ruined architecture, and slopes none.
 /// Each result occupies the corresponding site's original collision circle.
 pub fn plan_settlement(
     seed: u32,
@@ -261,7 +267,7 @@ pub fn plan_settlement(
         let site = sites[i];
         matches!(site.kind, ObjectKind::Column | ObjectKind::Boulder)
             && site.radius >= 1.00
-            && survey.slope <= 0.42
+            && level(&site, &survey)
             && survey.dry_fraction >= 0.89
             && survey.access_fraction >= 0.625
             && matches!(
@@ -366,7 +372,7 @@ mod tests {
             .collect::<Vec<_>>();
         let dry = SiteSurvey {
             elevation: 0.8,
-            slope: 0.08,
+            slope: 0.03,
             water_distance: 4.,
             gate_distance: 12.,
             dry_fraction: 1.,
@@ -390,6 +396,9 @@ mod tests {
             .iter()
             .any(|r| matches!(r, Recipe::House | Recipe::Guildhall | Recipe::Market)));
         assert!(recipes.iter().filter(|&&r| r == Recipe::Altar).count() >= 2);
+        let steep = SiteSurvey { slope: 0.3, ..dry };
+        let mountain = plan_settlement(17, Region::Meadow, &sites, &vec![steep; sites.len()]);
+        assert!(mountain.iter().all(|r| !r.building()));
         let all_wet = plan_settlement(17, Region::Meadow, &sites, &vec![wet; sites.len()]);
         assert!(all_wet.iter().all(|r| !r.building()));
     }
@@ -405,7 +414,7 @@ mod tests {
             .collect::<Vec<_>>();
         let dry = SiteSurvey {
             elevation: 0.2,
-            slope: 0.12,
+            slope: 0.03,
             water_distance: 5.,
             gate_distance: 10.,
             dry_fraction: 1.,
