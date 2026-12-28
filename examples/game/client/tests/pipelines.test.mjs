@@ -83,3 +83,12 @@ test('a broken shader is reported where any other is, and does not hold up the r
 	assert.deepEqual(errors, ['material pipeline']);
 	assert.equal(complete(device), true);
 });
+
+test('a software renderer draws nothing until it can draw everything', () => {
+	const device = new GPUDevice();
+	device.adapterInfo = { architecture: 'swiftshader' };
+	const wall = device.createRenderPipeline(material('wall'));
+	assert.equal(translations.length, 0);
+	assert.equal(complete(device), true);
+	assert.deepEqual(frame(wall), ['wall']);
+});

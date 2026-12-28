@@ -1,9 +1,12 @@
+import { softwareAdapter } from './frame-pacing.ts';
+
 /**
  * Shaders translated side by side. The renderer asks for a pipeline in the frame
  * that first needs it, and the browser translates one after the other while the
  * page stands still: 17 seconds on a first visit. Here the renderer gets a
  * stand-in at once, and what it draws with that is left out until the real one is
- * there.
+ * there. Not on a software renderer: the processor that translates also draws,
+ * and pictures with something left out only hold up the whole one.
  */
 const waiting = new Map<GPURenderPipeline, GPUDevice>();
 const ready = new WeakMap<GPURenderPipeline, GPURenderPipeline>();
@@ -17,7 +20,7 @@ export function translateAside(): void {
 	GPUDevice.prototype.createRenderPipeline = function (descriptor) {
 		// Those of the scene, which is drawn anew each frame. The others, such as
 		// that of the sky's light, may draw once and keep what they drew.
-		if (descriptor.label !== 'material pipeline') return createRenderPipeline.call(this, descriptor);
+		if (descriptor.label !== 'material pipeline' || softwareAdapter(this)) return createRenderPipeline.call(this, descriptor);
 		const standIn = {} as GPURenderPipeline;
 		waiting.set(standIn, this);
 		void this.createRenderPipelineAsync(descriptor)
