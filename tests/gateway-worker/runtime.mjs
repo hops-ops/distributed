@@ -33,10 +33,12 @@ function build(){
 export async function startRuntime({apiOrigin,uiOrigin=apiOrigin,mode='all',auth='anonymous',port=0,artifact='query-workerd.log',requestBytes=16*1024*1024}={}){
   build();port ||= await freePort();const publicOrigin=`http://127.0.0.1:${port}`;let log='';
   const bindings={PUBLIC_ORIGIN:publicOrigin,UI_ORIGIN:uiOrigin,API_ORIGIN:apiOrigin,DELIVERY_MODE:mode,AUTH:auth,REQUEST_BYTES:String(requestBytes)};
-  const mf=await startWorkers({
+  const save=async()=>{await mkdir(path.join(root,'artifacts'),{recursive:true});await writeFile(path.join(root,'artifacts',artifact),log);};
+  let mf;
+  try{mf=await startWorkers({
     handleStructuredLogs:({level,message})=>{log+=`${level}: ${message}\n`;},
     workers:[{...worker('gateway',bindings),unsafeDirectSockets:[{host:'127.0.0.1',port,proxy:false}]}],
-  });
-  const stop=async()=>{await mf.dispose();await mkdir(path.join(root,'artifacts'),{recursive:true});await writeFile(path.join(root,'artifacts',artifact),log);};
+  });}catch(error){log+=`${error.stack}\n`;await save();throw error;}
+  const stop=async()=>{await mf.dispose();await save();};
   return {publicOrigin,port,stop,logs:()=>log};
 }
