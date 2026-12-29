@@ -113,7 +113,9 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 					const frames = [];
 					const start = performance.now();
 					// Several renders can see one authoritative snapshot. Keep those
-					// samples, but require a moving window within a bounded time.
+					// samples, but require a moving window within a bounded time. It is
+					// a long time because celld holds a room's messages until the writes
+					// of an arrival are on disk: 1.4 s was seen on a busy machine.
 					do {
 						await new Promise(requestAnimationFrame);
 						const { authority, predictor } = p.client;
@@ -124,7 +126,7 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 						frames.push({ gap: Math.hypot(me.fields.x - g.x, me.fields.y - g.y), pending: predictor.pending.length, x: g.x });
 						if (frames.length >= 3 && performance.now() - start >= 300 &&
 							(g.x - frames[0].x) * direction > 0.5) break;
-					} while (performance.now() - start < 1_500);
+					} while (performance.now() - start < 8_000);
 					return frames;
 				}, i % 2 ? -1 : 1));
 			} catch (error) {
