@@ -9,6 +9,7 @@ mod daylight;
 mod district;
 use district::District;
 mod facade;
+pub(crate) mod far;
 mod fittings;
 pub(crate) mod fixtures;
 mod signs;
@@ -307,6 +308,21 @@ impl Shop<'_> {
     }
 }
 
+/// A number of its own for each house.
+fn own(b: &Building) -> f32 {
+    grid::unit(grid::hash32(b.key ^ 77))
+}
+
+/// The storeys that are lit in the evening, one bit for each: all of the hall, shops, and most
+/// of the flats over them.
+fn lit(b: &Building) -> u32 {
+    if b.trade == Trade::Hall {
+        !0
+    } else {
+        1 | grid::hash32(b.key ^ 5) | grid::hash32(b.key ^ 6)
+    }
+}
+
 pub(super) fn build(
     m: &mut Architecture,
     trees: &mut Architecture,
@@ -320,7 +336,7 @@ pub(super) fn build(
     street::pave(m, cuts);
     finish(first..m.materials.len(), STREET);
     let buildings = city::buildings(ctx.seed, (ctx.x, ctx.y));
-    let district = District::at(ctx);
+    let district = District::at(ctx.seed, (ctx.x, ctx.y));
     if !state.skyline() && (ctx.x + ctx.y) % 2 == 0 {
         street::garlands(m, &mut works, &buildings, state);
     }
@@ -342,27 +358,14 @@ pub(super) fn build(
             Trade::Inn => DYES[0],
             Trade::Cloth => DYES[(b.key as usize >> 8) % 6],
         };
-        let style = if b.trade == Trade::Hall {
-            Style::Ashlar
-        } else if b.key & 4 == 0 {
-            Style::Brick
-        } else if b.key & 8 != 0 {
-            Style::Timbered
-        } else {
-            Style::Render
-        };
+        let style = Style::of(&b);
         let ([x, z], [w, d]) = (b.center, [b.width, b.depth]);
         let [w, d] = if b.turn % 2 == 1 { [d, w] } else { [w, d] };
         let [w, d] = [w, d].map(|v| v - 0.16);
         works.hall = [x - w, z - d, x + w, z + d, b.roof()];
-        let tone = grid::unit(grid::hash32(b.key ^ 77));
+        let tone = own(&b);
         works.tone = tone;
-        // The hall, shops, and most of the flats over them.
-        works.lit = if b.trade == Trade::Hall {
-            !0
-        } else {
-            1 | grid::hash32(b.key ^ 5) | grid::hash32(b.key ^ 6)
-        };
+        works.lit = lit(&b);
         Shop {
             m,
             trees,

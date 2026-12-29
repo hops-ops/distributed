@@ -100,6 +100,7 @@ impl Flock {
         .await
         .map_err(|e| e.to_string())?;
         let mut mat = MeshStandardMaterial::default();
+        mat.properties.fog = climate.is_none();
         mat.properties.vertex_program = Some(Arc::new(color));
         mat.properties.side = Side::Double;
         if climate.is_some() {

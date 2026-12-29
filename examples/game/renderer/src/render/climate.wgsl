@@ -26,7 +26,7 @@ struct Climate {
     gain: vec4<f32>, // exposure of the clear sky RGB, light from all of the sky
     glow: vec4<f32>, // how much brighter haze is toward the sun RGB, how much hides the clear sky
     land: vec4<f32>, // the ground far off RGB, height of the eye
-    fog: vec4<f32>, // fog start and end, pet portrait span (m, 0 off), spare
+    fog: vec4<f32>, // where haze begins and is complete, how far plants are drawn, pet portrait span (m, 0 off)
     region_stone: vec4<f32>, // normalized pigment RGB, optional material strength
     region_earth: vec4<f32>,
     region_timber: vec4<f32>,
@@ -62,6 +62,12 @@ struct Climate {
     // How steeply the eye looks up to the land behind what fades, 64 ways around
     // from +X toward -Z (Land::rims).
     rims: array<vec4<f32>,16>,
+    // The rooms as far as one sees (country.rs): that of the hero in the 32×32
+    // after which noise repeats, then 31×31 around it, from the southwest on.
+    rooms: array<vec4<u32>,242>,
+    // How much of itself each of the 5×5 rooms around the hero shows, from the southwest
+    // on. What it does not is seen as from afar.
+    present: array<vec4<f32>,7>,
     deposits: vec4<f32>, // live clock, fraction between the two samples
     weather_pages: array<vec4<u32>,111>, // 21×21 packed snow/wetness pairs
     shelter: vec4<f32>, // where the map of that house's roofs begins, whether there is one
@@ -151,24 +157,55 @@ fn grown()->vec3<f32> {
     return mix(mix(vec3(.195,.210,.094),vec3(.34,.27,.12),.75*climate.grass.y),
         vec3(.80,.86,.93),clamp(climate.ground.x*1.4,0.,1.));
 }
-// Level ground, so far away.
-fn plain(ray:vec3<f32>,away:f32)->vec3<f32> {
-    let end=climate.land.rgb+mix(.08,.3,climate.sun.w)*sunward(ray);
-    return mix(daylit(grown(),vec3(0.,1.,0.),away*normalize(ray)),end,lost(away,0.));
+const COUNTRY=31;
+fn country_room(i:vec2<i32>)->u32 {
+    if any(i<vec2(0)) || any(i>=vec2(COUNTRY)) {return 3u<<16u;}
+    let k=u32(i.x+COUNTRY*i.y);
+    return climate.rooms[1u+k/4u][k%4u];
 }
-// What the ground fades into, and the plain from there to the mountains: paler
-// and darker meadows, and rows of trees, each twice as near as the last one.
+// What grows in a room of the map, and in A how wild it is.
+fn country_soil(room:u32)->vec4<f32> {
+    let biome=(room>>16u)&3u;
+    var soil=vec4(.204,.235,.088,0.);
+    if biome==0u {soil=vec4(.215,.205,.120,.6);}
+    if biome==1u {soil=vec4(.265,.203,.111,.3);}
+    if biome==2u {soil=vec4(.140,.165,.070,1.);}
+    if (room&(1u<<18u))!=0u {soil=vec4(.085,.095,.045,1.);}
+    if (room&(1u<<20u))!=0u {soil=vec4(.210,.205,.195,0.);}
+    return soil;
+}
+// Where on the map a view of level ground ends that is `away` long.
+fn country_at(way:vec3<f32>,away:f32)->vec2<f32> {
+    return vec2(climate.beholder.x,-climate.beholder.y)/40.+COUNTRY*.5+vec2(way.x,-way.z)*away/40.;
+}
+// Level ground so far away, on the whole: the color of its room. What stands before the
+// land goes over into this. The land itself, and all there is on it, is in country.wgsl.
+fn plain(ray:vec3<f32>,away:f32)->vec3<f32> {
+    let way=normalize(ray);
+    let soil=country_soil(country_room(vec2<i32>(floor(country_at(way,away)))));
+    let base=mix(mix(soil.rgb,vec3(.34,.27,.12),.75*climate.grass.y*(1.-.5*soil.a)),
+        vec3(.80,.86,.93),clamp(climate.ground.x*1.4,0.,1.));
+    return mix(daylit(base,vec3(0.,1.,0.),away*way),land_end(ray),lost(away,0.));
+}
+// What the haze ends in that way.
+fn land_end(ray:vec3<f32>)->vec3<f32> {return climate.land.rgb+mix(.08,.3,climate.sun.w)*sunward(ray);}
+// What the ground fades into, and from the end of the map to the mountains paler and
+// darker meadows, and rows of trees, each twice as near as the last one.
 fn far_land(ray:vec3<f32>)->vec3<f32> {
     let r=normalize(ray);
-    let level=plain(ray,max(1.,climate.land.w)/max(-r.y,.0001));
-    if r.y>=0. || r.y<-.10 {return level;}
+    return meadows(r)*plain(r,land_ahead(r));
+}
+fn land_ahead(r:vec3<f32>)->f32 {return max(1.,climate.land.w)/max(-r.y,.0001);}
+fn meadows(r:vec3<f32>)->vec3<f32> {
+    let past=smoothstep(480.,720.,land_ahead(r));
+    if r.y>=0. || past<=0. {return vec3(1.);}
     let away=r.xz/max(-r.y,.003);
     let size=vec3(.03,.1,.3);
     let fields=vec3(sky_noise(away*size.x+7.),sky_noise(away*size.y),sky_noise(away*size.z))-.5;
     // Toward the horizon first the small ones get too thin for the screen.
     let wide=smoothstep(vec3(0.),size*.006,vec3(r.y*r.y));
     let seen=exp(-2.*murk());
-    var shade=vec3(1.+.7*seen*dot(fields*wide,vec3(.5,.3,.2))*smoothstep(-.10,-.07,r.y));
+    var shade=vec3(1.+.7*seen*dot(fields*wide,vec3(.5,.3,.2))*past);
     let to=normalize(r.xz);
     for(var k=0u;k<5u;k++) {
         let near=f32(1u<<k);
@@ -180,9 +217,9 @@ fn far_land(ray:vec3<f32>)->vec3<f32> {
         let crown=.55*sky_noise(place*min(400.,1200./near))+.45*sky_noise(place*min(700.,3000./near));
         let top=foot+.0028*pow(near,.75)*grove*(.35+crown);
         let trees=grove*smoothstep(foot-.0010,foot,r.y)*(1.-smoothstep(top-.0008,top+.0008,r.y));
-        shade*=mix(vec3(1.),vec3(.55,.63,.61),trees*(.45+.1*f32(k))*seen);
+        shade*=mix(vec3(1.),vec3(.55,.63,.61),trees*(.45+.1*f32(k))*seen*past);
     }
-    return level*shade;
+    return shade;
 }
 // The light of a colour of the frame, and how the frame keeps a light.
 fn linear(color:vec3<f32>)->vec3<f32> {let c=color*color; return c/(1.-min(.4*c,vec3(.9)));}
@@ -225,13 +262,17 @@ fn slopes(ray:vec3<f32>)->vec3<f32> {
 fn behind(ray:vec3<f32>)->vec3<f32> {
     let direction=normalize(ray);
     let up=direction.y;
-    // Only the two narrow transition bands need more than one landscape.
-    if up<=0. {return far_land(ray);}
-    if up>=.24 {return heaven(direction)+sunward(ray);}
+    // Only the two narrow transition bands need more than one landscape. Each is asked
+    // for in one place, as a shader takes in all of it wherever it is.
+    var other=vec3(0.);
+    if up<.02 {other=far_land(ray);}
+    if up<=0. {return other;}
+    if up>.12 {other=heaven(direction)+sunward(ray);}
+    if up>=.24 {return other;}
     let hills=slopes(ray);
-    if up<.02 {return mix(far_land(ray),hills,smoothstep(0.,.02,up));}
+    if up<.02 {return mix(other,hills,smoothstep(0.,.02,up));}
     if up<=.12 {return hills;}
-    return mix(hills,heaven(direction)+sunward(ray),smoothstep(.12,.24,up));
+    return mix(hills,other,smoothstep(.12,.24,up));
 }
 // How much a mountain hides of the sky that way.
 fn hidden(ray:vec3<f32>)->f32 {
@@ -241,14 +282,12 @@ fn hidden(ray:vec3<f32>)->f32 {
     return 1.-smoothstep(rim-.03,rim,ray.y/max(length(ray.xz),.01));
 }
 // Ground far off that looks along `face`, `rise` high over the datum. The lowest
-// goes over into the plain.
-fn distant(base:vec3<f32>,face:vec3<f32>,rise:f32,ray:vec3<f32>)->vec3<f32> {
+// goes over into the plain: A says how much of it.
+fn distant(base:vec3<f32>,face:vec3<f32>,rise:f32,ray:vec3<f32>)->vec4<f32> {
+    if rise<=1. {return vec4(0.,0.,0.,1.);}
     let away=length(ray);
-    if rise<=1. {return plain(ray,away);}
     let air=heaven(ray/away)+sunward(ray);
-    let lit=mix(daylit(base,face,ray),air,lost(away,rise));
-    if rise>=17. {return lit;}
-    return mix(lit,plain(ray,away),1.-smoothstep(1.,17.,rise));
+    return vec4(mix(daylit(base,face,ray),air,lost(away,rise)),1.-smoothstep(1.,17.,rise));
 }
 // A mountain behind a thing, without its details: grass and woods, rock higher
 // up, and the snow of the season.
@@ -256,7 +295,9 @@ fn hillside(ray:vec3<f32>,rise:f32)->vec3<f32> {
     let bare=mix(grown(),vec3(.15,.14,.13),smoothstep(20.,38.,rise)*(1.-climate.ground.x));
     let base=mix(bare,vec3(.80,.86,.93),smoothstep(45.,53.,rise));
     let toward=normalize(ray.xz+vec2(.001));
-    return distant(base,normalize(vec3(-toward.x,1.8,-toward.y)),rise,ray);
+    let seen=distant(base,normalize(vec3(-toward.x,1.8,-toward.y)),rise,ray);
+    if seen.a<=0. {return seen.rgb;}
+    return mix(seen.rgb,plain(ray,length(ray)),seen.a);
 }
 
 // The low tail can rest well beyond the body on either side of a
@@ -415,6 +456,30 @@ fn indoors(p:vec3<f32>)->f32 {
     let eaves=select(wall.x,wall.y,size.x>size.y);
     return roof.y*smoothstep(-.09,-.03,min(wall.x,wall.y))
         *(1.-smoothstep(0.,.06,p.y-roof.x-max(0.,roof.w)*max(eaves,0.)));
+}
+
+// How much of itself one of the 5×5 rooms shows. The halls of the temple have an end of their
+// own.
+fn room_present(at:vec2<i32>)->f32 {
+    if climate.caves[0].z>1.5 {return 1.;}
+    if any(at<vec2(0)) || any(at>vec2(4)) {return 0.;}
+    let i=at.x+5*at.y;
+    return climate.present[i/4][i%4];
+}
+// The same for what stands at a place. A wall between two rooms stands in the one closer
+// to the hero.
+fn present(p:vec3<f32>)->f32 {
+    let q=p.xz-.3*sign(p.xz-climate.wonder.zw);
+    return room_present(vec2<i32>(floor(vec2(q.x,-q.y)*.025+2.5)));
+}
+// The same for the ground there, which goes over into that of the next room.
+fn ground_present(p:vec3<f32>)->f32 {
+    let q=vec2(p.x,-p.z)*.025+2.5;
+    let i=vec2<i32>(floor(q)); let f=fract(q)-.5;
+    let own=room_present(i);
+    let k=1.-smoothstep(vec2(.3),vec2(.5),abs(f));
+    let next=vec2<i32>(sign(f));
+    return min(own,min(max(room_present(i+vec2(next.x,0)),k.x),max(room_present(i+vec2(0,next.y)),k.y)));
 }
 
 // How far a place lies in an old wood, under its leaves.

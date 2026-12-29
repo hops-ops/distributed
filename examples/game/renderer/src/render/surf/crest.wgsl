@@ -70,5 +70,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // What is behind it is in its color already.
     let raised=smoothstep(.02,.22,elevation)*smoothstep(.045,.22,w.shore.w);
     let alpha=edge*w.life.x*max(raised,foam*.95);
-    return aired(vec4(color,alpha*smoothstep(w.center.y-.05,w.center.y+.04,u.camera.y)),s);
+    return thinned(vec4(color,alpha*smoothstep(w.center.y-.05,w.center.y+.04,u.camera.y)),s);
 }

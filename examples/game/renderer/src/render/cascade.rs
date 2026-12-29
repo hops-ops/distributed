@@ -77,13 +77,13 @@ async fn program(
     .await
     .map_err(|e| e.to_string())?;
     let mut material = MeshBasicMaterial::default();
+    material.properties.fog = false;
     material.properties.vertex_program = Some(Arc::new(shader));
     material.properties.vertex_colors = true;
     material.properties.side = Side::Double;
     material.properties.transparent = transparent;
     material.properties.depth_write = !transparent;
     material.properties.force_single_pass = true;
-    material.properties.fog = true;
     Ok(Arc::new(Material::Basic(material)))
 }
 
@@ -108,6 +108,7 @@ async fn lit(
             .await
             .map_err(|e| e.to_string())?;
     let mut material = MeshStandardMaterial::default();
+    material.properties.fog = false;
     material.properties.vertex_program = Some(Arc::new(program));
     material.properties.vertex_colors = true;
     material.properties.side = Side::Double;

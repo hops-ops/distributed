@@ -164,7 +164,7 @@ fn livery(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if s.uv.x>=128. {
         let pivot=fract(s.uv/64.)*64.-32.;
         let radius=select(0.,.17,fixture_slot(s.uv)<8u && fixture_angle(s.uv)==0.);
-        let mask=sight_mask(pivot,radius,s.view_position);
+        let mask=sight_mask(pivot,radius,s);
         if fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))))<mask {discard;}
         let finish=u32(s.uv.y/64.);
         if finish==11u {

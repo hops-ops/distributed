@@ -73,7 +73,7 @@ fn snow_at(s:VertexOut,much:f32)->vec3<f32>{
     if much>0. {
         let rough=.35+.65*smoothstep(.35,.7,stone_noise(p,34.));
         clod=mix(.5,stone_noise(p,520.),1.-smoothstep(.02,.07,pixel));
-        grain=mix(.5,stone_noise(p.zxy,4200.),1.-smoothstep(.003,.009,pixel));
+        grain=mix(.5,stone_noise(p+vec3(0.,7.,0.),4200.),1.-smoothstep(.003,.009,pixel));
         let fine=stone_noise(p,13000.)*(1.-smoothstep(.0008,.0026,pixel));
         // What flies hides what lies.
         relief=drifted(p)+rough*(1.-.8*blown)*(.012*clod+.0016*grain+.0006*fine);

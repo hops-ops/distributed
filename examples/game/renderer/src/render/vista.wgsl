@@ -22,7 +22,7 @@ fn summit_snow(p:vec2<f32>,rise:f32,up:f32)->f32{
 }
 // `p` is the place on the phase lattice, `rise` its height over the datum, `n`
 // the ground's normal, and `ray` leads there from the eye.
-// The caller brings stone.wgsl.
+// The caller brings stone.wgsl and country.wgsl.
 fn vista(p:vec2<f32>,kind:vec2<f32>,rise:f32,n:vec3<f32>,ray:vec3<f32>)->vec3<f32>{
     let broad=crag_noise(p,64.);
     let grain=.6*crag_noise(p,256.)+.4*crag_noise(p.yx,512.);
@@ -35,5 +35,7 @@ fn vista(p:vec2<f32>,kind:vec2<f32>,rise:f32,n:vec3<f32>,ray:vec3<f32>)->vec3<f3
     let cover=max(summit_snow(p,rise,n.y),clamp(climate.ground.x*1.4,0.,1.)*smoothstep(.70,.86,n.y+.14*(grain-.5)));
     let base=mix(mix(grown,rock,bare),vec3(.80,.86,.93),cover);
     let face=normalize(n+vec3(grain-.5,0.,broad-.5)*.5*bare);
-    return distant(base,face,rise+3.*(broad-.5),ray);
+    let seen=distant(base,face,rise+3.*(broad-.5),ray);
+    if seen.a<=0. {return seen.rgb;}
+    return mix(seen.rgb,country(ray,length(ray)),seen.a);
 }

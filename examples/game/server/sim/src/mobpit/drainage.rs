@@ -58,6 +58,13 @@ pub fn survey_square(
     }
 }
 
+/// How high the ground of a room stands at a place, before water wears it down.
+pub fn dry_ground(seed: u32, room: (i32, i32)) -> impl Fn(f32, f32) -> f32 {
+    // Not the shared one: whoever looks at many rooms would push out those close by.
+    let (relief, land) = (Relief::new(seed, room), upland::upland(seed, room));
+    move |x, y| relief.height(x, y) + land.at(x, y)
+}
+
 /// High ground sheds its water.
 fn drained(mut field: water::Survey, height: f32) -> water::Survey {
     if height > 0. {

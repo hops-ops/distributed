@@ -85,7 +85,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let aside=uphill(on,dot(s.position,level));
     let gap=s.uv2-abs(on);
     let pixel=max(length(fwidth(s.view_position))*.7,1.e-5);
-    let clear=1.-max(opened(s),sight_fog(s.view_position));
+    let clear=1.-max(opened(s),sight_fog(s));
     if clear<=0. {discard;}
     let ware=(i32(round(s.uv1.y))%8192)/32;
     if ware==7 {

@@ -12,9 +12,9 @@ use std::f32::consts::PI;
 
 /// Height of the lamp over a crossing.
 const LAMP: f32 = MIDDLE + 3.;
-const HAZE: Color = Color(Vector3::new(0.030, 0.055, 0.085));
-/// Metres to where the haze begins and ends.
-const AIR: (f64, f64) = (8., 74.);
+pub(super) const HAZE: [f32; 3] = [0.030, 0.055, 0.085];
+/// Metres to where the haze begins and ends, as `Environment::haze`.
+pub(super) const REACH: [f64; 3] = [8., 74., 74.];
 const DOWN: [f32; 4] = [1.0, 0.52, 0.16, 0.];
 const UP: [f32; 4] = [0.16, 0.46, 0.62, 0.];
 
@@ -167,11 +167,12 @@ impl Temple {
     pub fn light(gpu: &mut GpuApp) -> Result<(), String> {
         let (sun, fill) = (gpu.sun_node(), gpu.hemi_node());
         let scene = gpu.scene_mut();
-        scene.background = HAZE;
+        let color = Color(Vector3::from(HAZE.map(f64::from)));
+        scene.background = color;
         scene.fog = Some(Fog::Linear {
-            color: HAZE,
-            near: AIR.0,
-            far: AIR.1,
+            color,
+            near: REACH[0],
+            far: REACH[1],
         });
         let node = scene.get_mut(sun).map_err(|e| e.to_string())?;
         node.position = Vector3::new(0.16, 1., 0.1).normalize() * 82.;

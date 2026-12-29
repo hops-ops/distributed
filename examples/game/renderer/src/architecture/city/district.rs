@@ -14,8 +14,8 @@ pub(super) enum District {
 }
 
 impl District {
-    pub(super) fn at(ctx: &PitRoomContext) -> Self {
-        let (x, y) = city::block(ctx.seed, (ctx.x, ctx.y)).unwrap_or_default();
+    pub(super) fn at(seed: u32, room: (i32, i32)) -> Self {
+        let (x, y) = city::block(seed, room).unwrap_or_default();
         match (x, y) {
             (0, 0) => Self::Market,
             (_, y) if y > x.abs() => Self::North,

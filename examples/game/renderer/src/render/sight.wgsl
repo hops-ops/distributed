@@ -1,18 +1,14 @@
-fn sight_fog(v:vec3<f32>)->f32{
-    // A fully fogged crown or arch must reveal the skyline behind it.
-    // Stop occluding the dome before its fragments flatten to the fog tint.
-    let end=u.fog_params.z;
-    return smoothstep(end-3.,end-1.,-v.z);
-}
+// What a room hardly shows any more must not hide what stands behind it.
+fn sight_fog(s:VertexOut)->f32{return 1.-smoothstep(0.,.1,present(s.position));}
 // Whether this pixel shows what is behind a thing that goes out of sight.
 fn faded(s:VertexOut)->bool{
-    return fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))))<sight_fog(s.view_position);
+    return fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))))<sight_fog(s);
 }
 
 // Occlude by the footprint of a whole object in a batched room, including
 // its fire. The sight line ends just short of the player's chest. A high
 // orbit can see over short objects. Walls retain a local cutaway instead.
-fn sight_mask(site:vec2<f32>,radius:f32,v:vec3<f32>)->f32{return max(sight_fog(v),sight_cut(site,radius,v));}
+fn sight_mask(site:vec2<f32>,radius:f32,s:VertexOut)->f32{return max(sight_fog(s),sight_cut(site,radius,s.view_position));}
 fn sight_cut(site:vec2<f32>,radius:f32,v:vec3<f32>)->f32{
     if climate.edge.z<.25 {return 0.;}
     // A wall immediately in front of the orbit camera fills both sides

@@ -452,6 +452,21 @@ pub(crate) fn build_stonework(
     (mesh, tags, trees, dressing, works)
 }
 
+/// Each obstacle of a room has a random number of its own.
+pub(crate) fn site_key(ctx: &PitRoomContext, i: usize) -> u32 {
+    let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
+    grid::hash32(seed ^ (i as u32).wrapping_mul(0x9e37_79b9))
+}
+
+/// The tree that grows from that number, in an old `wood` or outside of one.
+pub(crate) fn planted(wood: bool, biome: u8, key: u32) -> Plant {
+    if wood {
+        Plant::Ancient
+    } else {
+        Plant::of(region(biome), &mut Random::new(key))
+    }
+}
+
 fn finish_parts(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
@@ -683,15 +698,11 @@ fn assemble(
             continue;
         }
         let origin = [o.x, height(terrain, o.x, o.y), o.y];
-        let key = grid::hash32(seed ^ (i as u32).wrapping_mul(0x9e37_79b9));
+        let key = site_key(ctx, i);
         let facing = roads.approaches()[i];
         if recipe == Recipe::Tree {
             if let Some(trees) = trees.as_deref_mut() {
-                let plant = if wood {
-                    Plant::Ancient
-                } else {
-                    Plant::of(visual_region, &mut Random::new(key))
-                };
+                let plant = planted(wood, layout.biome, key);
                 trees::tree(trees, plant, origin, o.r, key);
                 continue;
             }
