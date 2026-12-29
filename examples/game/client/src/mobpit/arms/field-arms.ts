@@ -78,6 +78,7 @@ type Options = {
 	audio?: HTMLInputElement;
 	canvas: HTMLCanvasElement;
 	effect: Effect;
+	playersReady(): boolean;
 	paused(): boolean;
 	reduced(): boolean;
 };
@@ -441,7 +442,8 @@ export function fieldArms(o: Options) {
 	if (params.get('walkthrough') === '1') walk.start();
 
 	function step(base: PitInput, body: PlayerFields): PitInput {
-		const selection = practice.selection();
+		const selection = practice.selection(o.playersReady);
+		if (selection === null) return { ...base, mx: 0, my: 0, buttons: BUTTON.explore };
 		if (selection) return enlist(hud.modal || practice.hold ? { ...base, mx: 0, my: 0 } : base, kit, selection);
 		if (!id) {
 			if (!practice.pending) return base;

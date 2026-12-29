@@ -14,7 +14,12 @@ const info = (page) =>
 	});
 
 async function open(server, name, place) {
-	const tab = await openPit(server, 'webgpu', name, 'pit.0.0', { debug: '0', s6k: '0', world: 'grid', [place]: '1' });
+	const models = [];
+	const tab = await openPit(server, 'webgpu', name, 'pit.0.0', { debug: '0', s6k: '0', world: 'grid', [place]: '1' },
+		page => page.on('request', request => {
+			const path = new URL(request.url()).pathname;
+			if (path.startsWith('/mobpit-renderer/vesper/')) models.push(path.split('/').pop());
+		}));
 	const { page } = tab;
 	await page.waitForFunction(
 		(where) => {
@@ -26,7 +31,7 @@ async function open(server, name, place) {
 	);
 	assert.equal((await info(page)).zone, place === 'range' ? RANGE_ZONE : YARD_ZONE);
 	assert.equal(await page.evaluate(() => window.mobpit.preparation()), undefined, 'sealed practice sites need no terrain worker');
-	return tab;
+	return { ...tab, models };
 }
 
 function aim(page, x, y, z) {
@@ -94,7 +99,7 @@ async function checkRangeHud(page) {
 test('the generated range scores live fire at 10 and 100 metres and groups wall strikes', { timeout: 160000 }, async () => {
 	const server = await startBrowserPit();
 	try {
-		const { page, errors } = await open(server, 'Scout', 'range');
+		const { page, errors, models } = await open(server, 'Scout', 'range');
 		await checkRangeHud(page);
 		await capturePointer(page);
 		await page.mouse.down({ button: 'right' });
@@ -152,6 +157,38 @@ test('the generated range scores live fire at 10 and 100 metres and groups wall 
 		await page.keyboard.press('KeyJ');
 		await page.waitForFunction(() => window.mobpit.firearms().grenades === 3);
 		assert.equal((await info(page)).smoke, 0);
+		assert.deepEqual(models, [], 'the solo range uses only procedural actors');
+		await page.keyboard.press('KeyH');
+		await page.waitForFunction(() => window.mobpit.renderer.avatarStats()[0] === 1);
+		assert.deepEqual(models, ['vesper-v2.zst'], 'orbit reveals the fitted character');
+		assert.deepEqual(errors, []);
+	} finally {
+		await server.stop();
+	}
+});
+
+test('a yard signup waits for visible players and survives a failed download', { timeout: 120000 }, async () => {
+	const server = await startBrowserPit();
+	try {
+		const { page, errors, models } = await open(server, 'Scout', 'yard');
+		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
+		await page.evaluate(() => window.mobpit.remountRenderer());
+		await page.waitForFunction(() => window.mobpit.renderer.firearmStats()[3] > 1);
+		assert.deepEqual(models, [], 'recovering a solo renderer still needs no rig');
+		let offline = true;
+		await page.route('**/mobpit-renderer/vesper/*', route => offline
+			? route.fulfill({ status: 503, body: 'Unavailable' })
+			: route.continue());
+		await capturePointer(page);
+		await page.keyboard.press('KeyJ');
+		const retry = page.getByRole('button', { name: 'Retry', exact: true });
+		await retry.waitFor();
+		await page.waitForFunction(() => !document.pointerLockElement);
+		assert.deepEqual((await info(page)).training.fighters, []);
+		offline = false;
+		await retry.click();
+		await page.waitForFunction(() => window.mobpit.firearms().training.fighters.length === 1);
+		assert.equal(models.filter(f => f === 'vesper-v2.zst').length, 2);
 		assert.deepEqual(errors, []);
 	} finally {
 		await server.stop();
@@ -181,6 +218,7 @@ test(
 			await a.waitForFunction(() => window.mobpit.firearms().training.warden?.shots[1] > 0, null, { timeout: 30000 });
 			const drill = await info(a);
 			assert.ok(drill.received > 0 && drill.gpu[6] > 0);
+			assert.deepEqual(scout.models, [], 'the first-person training unit uses no character files');
 			await a.keyboard.press('KeyJ');
 			await a.waitForFunction(() => !window.mobpit.firearms().training.warden);
 			const hunter = await open(server, 'Hunter', 'yard');
@@ -203,6 +241,7 @@ test(
 			await b.keyboard.press('Digit3');
 			await b.keyboard.press('KeyJ');
 			for (const p of [a, b]) await p.waitForFunction((live) => window.mobpit.firearms().training.phase === live, LIVE);
+			for (const peer of [scout, hunter]) assert.deepEqual(peer.models, ['vesper-v2.zst']);
 			await b.waitForFunction(() => {
 				const s = window.mobpit.firearms();
 				return s.locked && s.weapon === 'rifle' && (s.arms & 15) === 3 && s.mag === 11 && s.smoke === 2;

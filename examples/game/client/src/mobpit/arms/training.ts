@@ -114,7 +114,8 @@ export function training(o: Options) {
 	// cannot obscure the sight picture or mask a fighter's footsteps.
 	function present(id: number) {
 		if (id === player()) return true;
-		if (drill) return false;
+		// Peer filtering runs just before the first local update starts the drill.
+		if (drill || (initial && here() === 'yard' && o.params.has('warden'))) return false;
 		return !mine || !match || match.phase === WAITING || fighters.some((f) => f.entity === id && !f.gone);
 	}
 	fx.audience(present, (id) => felt(drill || match?.phase !== LIVE ? undefined : tieOf(fighters, player(), id)));
@@ -469,8 +470,10 @@ export function training(o: Options) {
 		changed() {
 			if (mine && (match?.phase === WAITING || match?.phase === READY) && wish === undefined) wish = WISH.edit;
 		},
-		selection() {
+		selection(playersReady: () => boolean) {
 			if (wish === undefined || wish === WISH.practise || wish === WISH.leave) return;
+			// Leave the wish queued until we can draw everyone in the match.
+			if (!playersReady()) return null;
 			const action = wish + 10;
 			wish = undefined;
 			return action;

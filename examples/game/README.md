@@ -208,6 +208,8 @@ teams, **U** for free-for-all or **Shift + J** for private Warden practice.
 carbine and its visor turns red before it fires. A blue visor and a double
 chirp signal a reload. Break sight behind cover or smoke, then move quietly.
 The Warden can hear shots and reloads within 30 m.
+Solo first-person practice uses no character files. Holster, open the
+wardrobe or play with another person to load the fitted characters.
 
 Select your primary, sidearm and grenades in **Loadout** before the first
 countdown ends. Each player match locks those weapons and fittings until

@@ -3225,12 +3225,16 @@ impl Inner {
         };
         let model = usize::from(entity.avatar == 1);
         let warden = entity.warden.is_some() && self.training.is_some();
+        let hide = entity.mine && self.first_person && entity.pilot.is_none();
+        // A solo first-person drill needs a camera anchor, never a skin.
+        // An orbit view changes the appearance key and builds the real rig.
+        let anchor = person && hide && self.training.is_some();
         let appearance = Some(Appearance {
             kind: entity.kind,
             mine: entity.mine,
             tier: entity.tier,
             color,
-            model: (person && !warden).then_some(model),
+            model: (person && !warden && !anchor).then_some(model),
         });
         let rebuild = self
             .bodies
@@ -3250,7 +3254,7 @@ impl Inner {
             }
             // Human players use their own wardrobe. The yard's local
             // training unit uses an articulated target on the same body.
-            let models = if person && !warden {
+            let models = if person && !warden && !anchor {
                 Some(
                     self.avatars
                         .as_ref()
@@ -3260,7 +3264,14 @@ impl Inner {
                 None
             };
             let root = self.gpu.scene_mut().insert(NodeKind::Group);
-            let (visual, avatar) = if let Some(site) = self.training.as_mut().filter(|_| warden) {
+            let (visual, avatar) = if anchor {
+                let group = self.gpu.scene_mut().insert(NodeKind::Group);
+                self.gpu
+                    .scene_mut()
+                    .add(root, group)
+                    .map_err(|err| err.to_string())?;
+                (group, None)
+            } else if let Some(site) = self.training.as_mut().filter(|_| warden) {
                 let (shell, material) = site.warden()?;
                 let id = self.spawn_material(root, shell, material, Pose::default())?;
                 (id, None)
@@ -3470,7 +3481,6 @@ impl Inner {
             .ok_or_else(|| format!("missing body {}", entity.k))?;
         let driving = game_sim::mobpit::street::Drive(entity.drive).kind();
         body.seen = true;
-        let hide = entity.mine && self.first_person && entity.pilot.is_none();
         if mob && person {
             let shown = body.raider.drive(
                 crate::raider::Seen {
