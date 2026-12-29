@@ -52,7 +52,7 @@ import { FieldPad } from './field-pad.ts';
 import { petCoat, petKind } from './companion-input.ts';
 import { encounterHud } from './encounter-hud.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
-import { canSkipIdle, waitsForRoom } from './idle-input.ts';
+import { canSkipIdle, settled, waitsForRoom } from './idle-input.ts';
 import { expedition } from './expedition.ts';
 import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
@@ -1055,11 +1055,15 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	};
 
 	let lastOrdinaryInput = -Infinity;
+	let idleButtons: number | undefined;
+	let savedStep = false;
 	const exploreIdle: PitInput = {
 		mx: 0, my: 0, buttons: BUTTON.explore, yaw: 0, pitch: 0, shot: 0, delayMs: 0
 	};
 	const drivePacing = new DrivePacing(PIT_RULES.inputCapacity);
 	const sendCommandFrame = (tickMs: number): void => {
+		const previousIdle = idleButtons;
+		idleButtons = undefined;
 		const body = playerFields({ fields: client.predicted() ?? pit.me()?.fields ?? {} });
 		riding = !!body.drive;
 		if (waitsForRoom(body, pit.room(), client.pendingInputCount)) return sampler.keep();
@@ -1136,9 +1140,33 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		if (interval === undefined) return;
 		if (!riding && canSkipIdle(body, input, client.predictor?.pending, now - lastOrdinaryInput) &&
 			client.authority?.connection.canSendInput()) return;
+		// Save exactly one duplicate stationary command. A release, a mode
+		// change and the steps that finish motion must still reach the room.
+		if (!riding && settled(body, input)) {
+			idleButtons = input.buttons;
+			if (!savedStep && previousIdle === idleButtons) {
+				savedStep = true;
+				return;
+			}
+		}
 		const seq = client.sendInput(input, interval);
 		if (seq !== undefined) lastOrdinaryInput = now;
 		pit.noteArrivalInput(seq);
+	};
+
+	// Spend that step on keydown so the next picture already has predicted
+	// motion. Start the next full interval here, keeping the same tick budget
+	// even across rapid taps. All pacer callers use the same monotonic clock.
+	sampler.onMove = () => {
+		if (!savedStep || idleButtons === undefined || arms.active || arms.pending || document.hidden ||
+			client.waitingInputs || !client.authority?.connection.canSendInput() || pit.arrival.snapshot()?.status !== 'playable') return;
+		rendererAction(() => {
+			savedStep = false;
+			idleButtons = undefined;
+			commandFrames.reset();
+			commandFrames.update(performance.now(), sendCommandFrame);
+			sendCommandFrame(commandFrames.intervalMs);
+		});
 	};
 
 	const crosshair = document.createElement('div');
@@ -1203,7 +1231,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		const studio = software && character.usingAdapter();
 		const closingPreview = previewActive && !studio;
 		previewActive = studio;
-		commandFrames.update(now, sendCommandFrame);
+		commandFrames.update(performance.now(), sendCommandFrame);
 		const covered = character.open() && joining?.status === 'playable';
 		// The loading page hides the world. Once the player has appeared,
 		// keep streaming the scene at a lower rate while materials compile.

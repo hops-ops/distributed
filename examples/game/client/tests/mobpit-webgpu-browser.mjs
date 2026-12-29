@@ -177,6 +177,45 @@ test('WebGPU and Babylon orbit, zoom and presentation agree across the four biom
 	}
 });
 
+test('WebGPU spends one idle step on a direction tap before the next animation frame', { timeout: 120_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'FirstStep', 'pit.0.0');
+		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
+		const start = await page.evaluate(() => window.mobpit.client.predictor.lastAck);
+		await page.waitForFunction(seq => {
+			const { client } = window.mobpit;
+			return client.predictor.lastAck >= seq + 5 && !client.waitingInputs;
+		}, start);
+		const tap = await page.evaluate(() => {
+			const { client } = window.mobpit;
+			const p = client.predictor;
+			const before = client.predicted();
+			const seq = p.pending.at(-1)?.seq ?? p.lastAck;
+			const key = (type, repeat = false, target = window) =>
+				target.dispatchEvent(new KeyboardEvent(type, { code: 'KeyD', repeat, bubbles: true }));
+			const text = document.body.appendChild(document.createElement('input'));
+			key('keydown', false, text);
+			key('keyup', false, text);
+			text.remove();
+			const typed = p.pending.some(step => step.seq > seq);
+			key('keydown');
+			key('keydown', true);
+			key('keyup');
+			const after = client.predicted();
+			return { typed, seq, ack: p.lastAck, sent: p.pending.filter(step => step.seq > seq),
+				moved: after.x !== before.x || after.y !== before.y };
+		});
+		assert.equal(tap.typed, false);
+		assert.equal(tap.sent.length, 1);
+		assert.ok(tap.sent[0].seq > tap.ack && tap.moved);
+		await page.waitForFunction(seq => window.mobpit.client.predictor.lastAck > seq, tap.seq + 2);
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
 test('WebGPU turns the local avatar before acknowledgment and holds it still while dead', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
