@@ -170,13 +170,23 @@ as the active species. Switching, recalling and crossing a doorway preserve
 each animal's look. In the pet menu, choose a swatch or press **minus** to cycle
 the current animal's coat.
 
-[Quadrupeds](src/quadruped.rs) use original, species-specific lofts and
-rest skeletons. Each frame the stride solver fits four feet to the terrain.
-The colour and shadow passes use the same joints. Players share two mesh
-resolutions per species. Only the near mesh carries individual guard hairs.
-The environment uses the animal's location for wakes, grass, contact shadows
-and footprints. In third person, **0** moves the orbit to the animal and
-**Escape** restores the player's camera.
+[Quadrupeds](src/quadruped.rs) share one close mesh and one distant mesh per
+species. The [skin builder](src/quadruped/volume.rs) joins the torso, neck
+and legs into one surface. On the close mesh the [groom](src/quadruped/groom.rs)
+samples that surface by area, carrying pigment, joint weights and normals
+into each lock. The colour and shadow passes share the pose, including the
+longer coats and the swing of each [collar](src/quadruped/collar.rs)
+pendant. The mesh test caps the two resolutions at 80,000 and 16,000
+triangles. Switching coats reuses the existing mesh.
+
+The [track](src/quadruped/track.rs) smooths the pet in world coordinates
+before the [gait solver](src/quadruped/gait.rs) measures travel. Feet stay
+planted through turns, with a separate slope under each pad. The same
+positions drive contact shadows and footprints. Wakes and grass respond
+at the animal's location, even when the owner has crossed a room boundary.
+In third person **0** moves the orbit to the animal. Zooming in moves
+the aim from the chest to the animated head. **Escape** restores the
+player's camera.
 
 [Companion audio](audio/src/companion.rs) combines synthesized wings,
 impacts and bells with four original animal calls generated using OpenAI

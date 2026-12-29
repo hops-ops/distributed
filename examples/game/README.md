@@ -750,7 +750,8 @@ as it looks around. Press **0** or **Escape** to restore the player’s view.
 Press **minus** to cycle the active animal's coat, or select a swatch in
 **Pets**. Bramble has sable, black and tan, and frost coats. Miso has
 ginger, silver and tuxedo. Flint has chestnut, ivory and slate.
-Each animal keeps its own coat after a switch, recall or login.
+Silver, frost and ivory have longer fur. Each animal keeps its own coat
+after a switch, recall or login.
 Changing a coat leaves combat, cooldowns and your shared level alone.
 With weapons holstered, press left or right on the D-pad to cycle,
 up to use the ability, and down to toggle the close camera.
@@ -775,10 +776,13 @@ toward your character. Each level through 13 adds one damage to automatic
 attacks and two damage or healing to Stoop, Mend, Pounce and Charge.
 Your choice and the cooldown persist with your character.
 
-Birds settle on your shoulder when you stop. Ground animals follow on foot,
-paddle through deep water and rest or graze when you linger. Companions
-wait while you drive or respawn. Other WebGPU players see the same
-companion. Enable **Sound** in Habitats to hear calls and attacks. The
+Birds settle on your shoulder when you stop. Ground animals follow on foot
+and leave paw or hoof prints in snow, sand and soft mud. They paddle through
+deep water and shake off at the first quiet stop. Reduced motion skips
+the shake. Pause for a few seconds to see Bramble sit and catch a
+breath, Miso settle with tail curled around both front paws, or Flint graze.
+Companions wait while you drive or respawn. Other WebGPU players see the
+same companion. Enable **Sound** in Habitats to hear calls and attacks. The
 Babylon page has no companion controls or models.
 
 **Jumping** is part of the predicted step: Mob Pit's state is the Arena
