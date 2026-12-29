@@ -68,6 +68,8 @@
 	left: 0;
 	box-shadow: 0 3px 10px #0005;
 	background: #0d2627;
+	width: max-content;
+	max-width: min(300px, calc(100vw - 54px));
 	padding: 9px 12px;
 	border-color: var(--pet-tint);
 }
@@ -209,7 +211,18 @@
 .pet-training p { margin: 8px 0 0; font-size: 12px; color: var(--quiet); }
 .pet-actions { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
 #pit-pet-list .pet-actions button { justify-content: center; flex: 1; border-color: var(--line); height: 38px; text-align: center; }
+#pit-pet-list .pet-actions .pet-greet {
+	color: var(--pet-tint);
+	border-color: color-mix(in srgb, var(--pet-tint) 55%, transparent);
+	background: color-mix(in srgb, var(--pet-tint) 7%, transparent);
+}
+#pit-pet-list .pet-greet svg { width: 15px; flex: none; }
 #pit-pet-list .pet-actions button:disabled { opacity: .57; }
+@media (max-width: 445px) {
+	#pit-pet-list .pet-actions button { padding-inline: 3px; }
+	#pit-pet-list .pet-actions .pet-greet { flex: 1.2; flex-direction: column; gap: 2px; }
+	#pit-pet-list .pet-greet svg { width: 13px; }
+}
 @media (max-width: 650px) {
 	#pit-pet-list { left: min(0px, 296px - 50vw); padding: 0 10px 10px; }
 	#pit-pet-list header { height: 42px; gap: 6px; margin-bottom: 6px; }

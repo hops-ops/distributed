@@ -766,6 +766,18 @@ different surfaces and the shake after a swim.
 With weapons holstered, press left or right on the D-pad to cycle,
 up to use the ability, and down to toggle the close camera.
 
+To greet your companion, holster your weapon and stand still in an
+open spot on dry ground. Wait for combat to end and your pet to catch up.
+Open **Pets** with **9** or the controller's Menu button. Choose the
+heart to pet Bramble or Miso, scratch Flint, or call Ember or Rime to
+your shoulder. On wide screens, press Left from the roster, then Enter
+or A. Other players can see the greeting. It lasts four seconds and
+gives no XP. Move, attack or use an ability to end it early.
+
+In third person the camera briefly frames you together. You can still
+drag and zoom. First person, the companion portrait and reduced motion
+keep your chosen view.
+
 | Companion | Automatic attack at level 1 | Ability at level 1 | Unlock at level 2 |
 | --- | --- | --- | --- |
 | Ember, red-tailed hawk | Talons deal 6 damage every 2 s | Stoop dives for 22 damage | +5 damage at or below one third enemy HP |

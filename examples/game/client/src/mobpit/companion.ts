@@ -1,12 +1,13 @@
 import type { PlayerFields, TrainingEvent } from '#mobpit';
 import { bondRank, guide, guidePanel, species } from './companion-guide.ts';
-import { CompanionOrders, petCharm, petCoat, petKind } from './companion-input.ts';
+import { CompanionOrders, greeting, greetingBlocked, petCharm, petCoat, petKind } from './companion-input.ts';
 import type { FieldAction } from './field-pad.ts';
 import './companion.css';
 
 type Owner = Pick<PlayerFields, 'pet' | 'level' | 'petStatus' | 'dead' | 'drive' | 'hp'>;
 
 const paw = 'M12 10c-3 0-8 6-8 9 0 5 6 1 8 1s8 4 8-1c0-3-5-9-8-9M1 9a2 3 0 1 0 4 0 2 3 0 1 0-4 0m5-4a2.4 3.5 0 1 0 5 0 2.4 3.5 0 1 0-5 0m7 0a2.4 3.5 0 1 0 5 0 2.4 3.5 0 1 0-5 0m6 4a2 3 0 1 0 4 0 2 3 0 1 0-4 0';
+const heart = 'M12 21.5C10.5 20 1.5 14 1.5 7.9a5.7 5.7 0 0 1 10.5-3.1 5.7 5.7 0 0 1 10.5 3.1C22.5 14 13.5 20 12 21.5Z';
 const icon = (path: string) => `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="${path}"/></svg>`;
 
 /** Selection, contact and cooldowns come from the authoritative player snapshot. */
@@ -21,6 +22,7 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 		<div id="pit-pet-list" role="group" aria-label="Companions" hidden>
 			${guide}
 			<div class="pet-actions">
+				<button type="button" class="pet-greet" hidden>${icon(heart)}<span></span></button>
 				<button type="button" class="pet-camera" aria-keyshortcuts="0" aria-pressed="false" hidden><span>Focus companion</span><kbd>0</kbd></button>
 				<button type="button" data-kind="0">Recall companion</button>
 			</div>
@@ -36,6 +38,7 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 	const toast = row.querySelector<HTMLButtonElement>('.pet-earned-toast')!;
 	const recall = list.querySelector<HTMLButtonElement>('button[data-kind="0"]')!;
 	const options = [...panel.roster, recall];
+	const greet = list.querySelector<HTMLButtonElement>('.pet-greet')!;
 	const camera = list.querySelector<HTMLButtonElement>('.pet-camera')!;
 	const coats = list.querySelector<HTMLDivElement>('.pet-coats')!;
 	const swatches = [...coats.querySelectorAll('button')];
@@ -57,11 +60,15 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 	let rejected = 0;
 	let preview = 1;
 	let until = 0;
-	const notify = (i: number, next: number) => {
-		const named = species[i].name + ' · Bond ' + (next + 1);
-		toast.textContent = named + (next === 1 ? ' · Choose a charm' : ' · Charms improved');
+	let refused = false;
+	const notice = (message: string) => {
+		toast.textContent = message;
 		toast.hidden = false;
 		until = performance.now() + 5200;
+	};
+	const notify = (i: number, next: number) => {
+		const named = species[i].name + ' · Bond ' + (next + 1);
+		notice(named + (next === 1 ? ' · Choose a charm' : ' · Charms improved'));
 	};
 
 	const menu = (open: boolean) => {
@@ -95,6 +102,10 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 		}
 	};
 	camera.addEventListener('click', portrait, { signal });
+	greet.addEventListener('click', () => {
+		if (blocked() || greet.disabled || !pet || !connected()) return;
+		if (orders.greet(pet)) menu(false);
+	}, { signal });
 	const choose = (kind: number) => {
 		if (blocked() || call.disabled) return;
 		menu(false);
@@ -131,7 +142,7 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 		let to = enabled[(enabled.indexOf(current) + (backwards ? -1 : 1) + enabled.length) % enabled.length];
 		// On a wide layout Right jumps from the roster to the pet’s gear.
 		if (horizontal && panel.roster.includes(current) && !matchMedia('(max-width: 650px)').matches) {
-			to = (backwards ? enabled.at(-1) :
+			to = (backwards ? (enabled.includes(greet) ? greet : enabled.at(-1)) :
 				enabled.find(b => b.closest('.pet-card, .pet-actions'))) ?? to;
 		}
 		to?.focus();
@@ -206,6 +217,12 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 			const cooldown = (petStatus >> 8) & 15;
 			const guard = (petStatus >> 12) & 7;
 			const noTarget = !!(petStatus & 0x8000);
+			const visiting = greeting(petStatus);
+			const declined = greetingBlocked(petStatus);
+			if (!refused && declined && list.hidden && !blocked()) {
+				notice('After combat, stand still in an open spot near your companion.');
+			}
+			refused = declined;
 			if (pet !== petKind(owner.pet)) rejected = 0;
 			pet = petKind(owner.pet);
 			coat = petCoat(owner.pet);
@@ -232,11 +249,19 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 				action === 1 ? who?.attack : action ? who?.power :
 				cooldown ? cooldown + ' s' : owlFull ? 'Mend · Full' :
 				noTarget ? 'No target' : who?.power;
-			const key = [owner.pet, level, status, cooldown, !!drive, dead, action, pet || preview, orders.charm, rejected].join('/');
+			const key = [owner.pet, level, status, cooldown, !!drive, dead, action, visiting, pet || preview, orders.charm, rejected].join('/');
 			if (!changed && last === key) return;
 			last = key;
 			name.textContent = who ? who.name + ' · Lv ' + level : 'Call hawk';
-			call.querySelector('path')!.setAttribute('d', (who ?? species[0]).icon);
+			call.querySelector('path')!.setAttribute('d', visiting ? heart : (who ?? species[0]).icon);
+			row.toggleAttribute('data-greeting', visiting);
+			greet.hidden = !who;
+			greet.disabled = !!(drive || dead || action || visiting);
+			if (who) {
+				const verb = pet < 3 ? 'Greet' : pet === 5 ? 'Scratch' : 'Pet';
+				greet.querySelector('span')!.textContent = verb + ' ' + who.name;
+				greet.title = 'Stand still near ' + who.name + ' outside combat';
+			}
 			const next = species[pet];
 			const unlock = level >= 2 ? '' : 'Level 2 · ';
 			call.title = (who ? who.name + ' · ' + unlock + who.trait + '. ' : '') +
@@ -247,8 +272,8 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 				cooldown, lock: dead, xp: known?.xp ?? empty });
 			// When a save hides the focused Remove button or a cast disables gear,
 			// keep the D-pad and keyboard in the book.
-			if (!list.hidden && panel.buttons.includes(current) && (current.disabled || current.hidden)) {
-				(panel.buttons[1].disabled ? panel.roster[(pet || preview) - 1] : panel.buttons[1]).focus();
+			if (!list.hidden && (panel.buttons.includes(current) || current === greet) && (current.disabled || current.hidden)) {
+				(current === greet || panel.buttons[1].disabled ? panel.roster[(pet || preview) - 1] : panel.buttons[1]).focus();
 			}
 			recall.disabled = !pet;
 			coats.hidden = !who?.coats;

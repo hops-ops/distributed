@@ -102,6 +102,10 @@ impl Visit {
         self.contact.is_some()
     }
 
+    pub fn framing(&self) -> f64 {
+        self.timing.envelope(0., 0.321, 0.205)
+    }
+
     pub fn pose(
         &self,
         stance: Stance<'_>,
@@ -389,6 +393,7 @@ mod tests {
             assert_eq!(pose.q[6..], idle.q[6..]);
             assert_eq!(hips, rest);
             assert!(!visit.hands_busy());
+            assert!(visit.framing() > 0.99);
         }
     }
 

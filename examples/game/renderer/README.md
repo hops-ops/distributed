@@ -179,6 +179,15 @@ packs the action clock, cooldown and guard timers together with a ground
 animal's heading, speed, swim state and position relative to the owner.
 Birds use the position word for the endpoint of the current dive.
 
+A greeting is a one-shot order for the current species (`0x300 | kind`).
+While the action is idle, the low five bits of `pet_status` count down
+from 30 in steps of four room ticks. A value of 31 briefly signals a
+declined request. An attack owns the same bits during combat and always
+takes priority. The room checks the walk to the hand and back to heel.
+The [greeting](src/greeting.rs) coordinates the player's pose with the
+animal's head, using the same clock for both. A local [camera](src/render/portrait.rs)
+frames the pair independently of the player's movement and aim.
+
 In `PlayerView.pet`, bits 0–2 identify the species, 3–4 the coat and
 5–6 the equipped charm. Bit 7 marks a fully trained animal wearing a charm.
 The public snapshot only describes the active pet. The [private roster](../server/crawler/src/companions.rs)

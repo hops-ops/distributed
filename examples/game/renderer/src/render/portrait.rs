@@ -45,9 +45,119 @@ impl Portrait {
     }
 }
 
+/// A brief two-shot during a deliberate greeting. Frame the near side
+/// of the pair, including the hand and the pet's face. Work in camera
+/// space only, so aiming and movement retain the original player orbit.
+#[derive(Clone, Copy)]
+pub(crate) struct Pair {
+    pub target: Vector3,
+    yaw: f64,
+    pitch: f64,
+    height: f64,
+    width: f64,
+    orbit: [f64; 3],
+}
+
+impl Pair {
+    pub fn new(
+        owner: Vector3,
+        face: f64,
+        kind: u8,
+        hand: Option<Vector3>,
+        amount: f64,
+        stature: f64,
+        orbit: [f64; 3],
+    ) -> Self {
+        use game_sim::mobpit::companion::{CAT, DOG, GOAT};
+        let (s, c) = face.sin_cos();
+        let right = Vector3::new(s, 0., c);
+        let front = Vector3::new(c, 0., -s);
+        let side = hand.map_or(1., |p| p.dot(right).signum());
+        // Forward and lateral framing, target elevation, and the vertical
+        // and horizontal spans in metres. Allow time to fold the wings or
+        // lower onto one knee before easing in to the closer composition.
+        let (x, z, y, h, w, angle, pitch) = match kind {
+            CAT => (
+                0.14,
+                0.293,
+                0.945 - 0.265 * amount,
+                2.39 - 0.55 * amount,
+                1.31,
+                0.424,
+                0.331,
+            ),
+            DOG => (
+                0.13,
+                0.425,
+                1. - 0.035 * amount,
+                2.36 - 0.315 * amount,
+                1.65,
+                0.39,
+                0.246,
+            ),
+            GOAT => (0.14, 0.46, 1.042, 2.42 - 0.272 * amount, 1.78, 0.461, 0.224),
+            _ => (
+                0.012,
+                0.135 + 0.37 * (1. - amount),
+                1.67 * stature,
+                2.68 - 1.46 * amount,
+                2.64 - 1.71 * amount,
+                0.233,
+                0.172,
+            ),
+        };
+        Self {
+            target: owner + front * x + right * (side * z) + Vector3::Y * y,
+            yaw: face + angle * side,
+            pitch,
+            height: h,
+            width: w,
+            orbit,
+        }
+    }
+
+    /// Let the user orbit and zoom relative to the opening shot. Never
+    /// write those offsets back into the control state.
+    pub fn view(self, aspect: f64, fov: f64, [yaw, pitch, distance]: [f64; 3]) -> [f64; 3] {
+        let [alpha, beta, radius] = self.orbit;
+        let span = self.height.max(self.width / aspect.max(0.37));
+        let range = span / (2. * (0.5 * fov).tan());
+        [
+            self.yaw + yaw - alpha,
+            (self.pitch + pitch + beta - std::f64::consts::FRAC_PI_2).clamp(0.08, 1.54),
+            range * (distance / radius.max(0.1)).clamp(0.65, 3.),
+        ]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_greeting_frames_both_sides_and_manual_orbits_still_work() {
+        use game_sim::mobpit::companion::{CAT, DOG, GOAT, OWL};
+        use std::f64::consts::FRAC_PI_2;
+        for kind in [DOG, CAT, GOAT, OWL] {
+            for face in [0., 1.13, 3.09, -2.974_f64] {
+                for sign in [-1., 1.] {
+                    let hand = Vector3::new(face.sin(), 0., face.cos()) * sign;
+                    let origin = [-2., 1.37, 3.25];
+                    let shot = Pair::new(Vector3::ZERO, face, kind, Some(hand), 1., 1., origin);
+                    let orbit = [FRAC_PI_2 + origin[0], FRAC_PI_2 - origin[1], origin[2]];
+                    let [yaw, pitch, d] = shot.view(1.78, 0.93, orbit);
+                    let landscape = shot.view(1.78, 0.8, orbit);
+                    let narrow = shot.view(0.54, 0.93, orbit);
+                    assert!(shot.target.dot(hand) > 0.);
+                    assert!((yaw - FRAC_PI_2 - face) * sign > 0.);
+                    assert!(pitch > 0. && d > 1. && landscape[2] > d && narrow[2] > d);
+                    let manual = shot.view(1.78, 0.93, [orbit[0] + 0.3, orbit[1], orbit[2] * 1.2]);
+                    assert!((manual[0] - yaw - 0.3).abs() < 1e-6);
+                    assert!((manual[2] - 1.2 * d).abs() < 1e-6);
+                }
+            }
+        }
+    }
 
     #[test]
     fn zoom_tracks_the_face_and_cannot_crop_a_portrait_more_on_a_phone() {

@@ -53,6 +53,23 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		await selection(1);
 		const call = page.locator('.pit-companion button').first();
 		assert.match(await call.textContent(), /Ember/);
+		// A gesture is a room action. Both players see it, but it never
+		// changes the orbit used to aim movement or the peer's own HUD.
+		const orbitBefore = await page.evaluate(() => Array.from(window.mobpit.cameraState()));
+		await page.keyboard.press('Digit9');
+		await page.keyboard.press('ArrowLeft');
+		assert.equal(await page.locator('.pet-greet:focus').textContent(), 'Greet Ember');
+		await page.keyboard.press('Enter');
+		const greeting = page.locator('.pit-companion[data-greeting]');
+		await Promise.all([
+			greeting.waitFor(),
+			peer.page.waitForFunction(() => window.mobpit.client.render().some(e => {
+				const remaining = e.fields.pet_status & 255;
+				return e.fields.name === 'Scout' && remaining >= 1 && remaining <= 30;
+			}))
+		]);
+		assert.equal(await peer.page.locator('.pit-companion[data-greeting]').count(), 0);
+		assert.deepEqual(await page.evaluate(() => Array.from(window.mobpit.cameraState())), orbitBefore);
 		const start = await page.evaluate(() => window.mobpit.pit.me().fields);
 		await page.keyboard.down('KeyW');
 		try {
@@ -63,6 +80,7 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		} finally {
 			await page.keyboard.up('KeyW');
 		}
+		await greeting.waitFor({ state: 'hidden', timeout: 2500 });
 		const playerOrbit = await page.evaluate(() => window.mobpit.cameraState().slice(0, 3));
 		await page.keyboard.press('Digit0');
 		await page.waitForFunction(() => Math.abs(window.mobpit.cameraState()[2] - 3.05) < 0.001);
@@ -106,7 +124,10 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		await page.keyboard.press('ArrowUp');
 		await page.keyboard.press('Enter');
 		await selection(3);
-		// Guard is usable even if the nearest enemy has followed Walker
+		await page.keyboard.press('Digit9');
+		await page.getByRole('button', { name: 'Pet Bramble' }).click();
+		await greeting.waitFor();
+		// Guard interrupts the gesture even if the nearest enemy has followed Walker
 		// out of range. Stoop and Pounce hit live targets in the room tests.
 		await page.keyboard.press('Digit8');
 		// A room snapshot can arrive between draws. Check the rendered button
@@ -118,6 +139,7 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 				.some(e => e.fields.name === 'Scout' && (e.fields.pet_status >> 8 & 15) > 0))
 		]);
 
+		assert.equal(await greeting.count(), 0);
 		await page.keyboard.press('Minus');
 		await selection(3, 1);
 
@@ -212,6 +234,11 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 			const { air, held } = window.mobpit.pit.me().fields;
 			return air === 0 && !held;
 		}), true);
+		await pressOnce(9);
+		await pressOnce(14);
+		assert.equal(await book.locator('.pet-greet:focus').textContent(), 'Scratch Flint');
+		await pressOnce(0);
+		await pad.locator('.pit-companion[data-greeting]').waitFor();
 		await pressOnce(9);
 		await pressOnce(1);
 		await book.waitFor({ state: 'hidden' });

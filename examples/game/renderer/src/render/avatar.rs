@@ -486,6 +486,12 @@ impl Avatar {
         self.travel.firearm = pose;
     }
 
+    pub(super) fn greeting(&self) -> (f64, f64) {
+        let stature = if self.index == 0 { 1. } else { 0.934 };
+        let height = self.outfit.map_or(1., |o| o.scale()[1]);
+        (self.travel.visit.framing(), stature * height)
+    }
+
     pub(super) fn heading(&self) -> f64 {
         self.motion.heading
     }

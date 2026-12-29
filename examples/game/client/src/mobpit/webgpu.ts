@@ -51,7 +51,7 @@ import { rarity, readyFrame } from './encounter.ts';
 import { companionHud } from './companion.ts';
 import { companionBuilder } from './companion-preparation.ts';
 import { FieldPad } from './field-pad.ts';
-import { petCoat, petKind } from './companion-input.ts';
+import { greeting, petCoat, petKind } from './companion-input.ts';
 import { encounterHud } from './encounter-hud.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
 import { canSkipIdle, settled, waitsForRoom } from './idle-input.ts';
@@ -468,6 +468,7 @@ type Drawn = {
 	pet_status?: number;
 	pet_offset?: number;
 	pet_focus?: boolean;
+	pet_view?: number[];
 	pet_level?: number;
 	/** A mob that is a person: the seed of its look and kit. */
 	raider?: number;
@@ -1022,6 +1023,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	const ground = earthUpdates(report => pit.pures.loaded() && pit.pures.tellEarth(report));
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	let priorOrbit: Float64Array | undefined;
+	let greetingOrbit: number[] | undefined;
 	const companions = companionHud(panels.xpPanel, signal,
 		(): boolean => airfield || paused() || arms.modal || !!living?.browsing(),
 		() => client.authority?.connection.canSendInput() ?? false, kind => activeView?.prepareCompanion?.(kind));
@@ -1606,6 +1608,15 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			if (me) me.pet_focus = undefined;
 			if (priorOrbit && !first) view.setCamera(priorOrbit[0], priorOrbit[1], priorOrbit[2]);
 			priorOrbit = undefined;
+		}
+		// Leave explicit portraits and first-person controls alone. This
+		// is the reference for manual camera offsets, never a new aim.
+		if (me && !first && !me.pet_focus && !reduceMotion.matches && greeting(me.pet_status ?? 0)) {
+			greetingOrbit ??= Array.from(view.cameraState());
+			me.pet_view = greetingOrbit;
+		} else {
+			greetingOrbit = undefined;
+			if (me) me.pet_view = undefined;
 		}
 		// The exponential follow uses the same elapsed time as the player.
 		// Capping it like a physics step leaves the camera behind after a hitch.
