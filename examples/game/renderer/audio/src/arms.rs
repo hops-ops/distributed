@@ -172,6 +172,7 @@ pub(super) struct Mixer {
     restore: f32,
     volume: f32,
     level: f32,
+    level_step: f32,
 }
 
 /// Parameters for one field event, before distance attenuation.
@@ -209,6 +210,7 @@ impl Mixer {
             restore: (-7. / rate).exp(),
             volume: 1.,
             level: 1.,
+            level_step: 1. / (0.006 * rate),
         }
     }
 
@@ -216,6 +218,12 @@ impl Mixer {
         let db = (-10. * bounded(injured, 0., 1.) - 6. * bounded(suppressed, 0., 1.)).max(-12.);
         self.target = 10_f32.powf(db / 20.);
         self.volume = bounded(volume, 0., 1.);
+        // Idle blocks skip rendering. A change in silence must already
+        // apply to the pressure front of the next shot.
+        if self.tail == 0 {
+            self.level = self.volume;
+            self.shelf = self.target;
+        }
     }
 
     pub fn space(&mut self, distances: [f32; 3]) {
@@ -346,22 +354,26 @@ impl Mixer {
             let early = self.returns.step(direct);
             let wet = self.room.step(mix.room);
             self.shelf += (self.target - self.shelf) * self.glide;
-            self.level += (self.volume - self.level) * self.glide;
+            // A live fader takes at most six milliseconds to reach an
+            // exact mute. The slower hearing response stays independent.
+            self.level += (self.volume - self.level).clamp(-self.level_step, self.level_step);
             self.duck += (self.send - self.duck) * self.glide.min(1.) * 7.;
             self.send *= self.restore;
             for (i, out) in [l, r].into_iter().enumerate() {
                 let sample = direct[i] + early[i] + wet[i];
                 self.low[i] += (sample - self.low[i]) * self.cut;
                 let voice = self.low[i] + (sample - self.low[i]) * self.shelf;
-                let input =
-                    *out * (1. - self.duck * self.level) + self.level * (voice + mix.ears[i]);
+                let input = *out * (1. - self.duck) + voice + mix.ears[i];
                 // A soft knee above -6 dB leaves the quiet parts unchanged.
                 let over = (input.abs() - 0.5).max(0.);
-                *out = if over > 0. {
+                let mixed = if over > 0. {
                     input.signum() * (0.5 + over / (1. + over / 0.48))
                 } else {
                     input
                 };
+                // Set the level after compression so the slider scales
+                // peaks and tails equally. At zero pass the ambience through.
+                *out += (mixed - *out) * self.level;
             }
         }
         delayed.copy_within(work.len()..work.len() + MAX_DELAY, 0);

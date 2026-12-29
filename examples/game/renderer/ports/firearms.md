@@ -201,8 +201,11 @@ incoming rounds and low health muffle the world. At the training grounds
 [wind and breaking water](../../client/src/mobpit/arms/harbour.ts) use the
 existing habitat soundscape. The shore holds its bearing as you turn. The
 workbench fades it out so you can audition the fittings. An AudioWorklet
-runs the mix independently of frame rate. No recording, music or network
-sound service is required.
+runs the mix independently of frame rate. The effects fader follows the
+compressor, so turning it down scales both the attack and the tail. Changes
+in silence apply to the first sample. During playback the fader takes up
+to 6 ms to avoid a click. No recording, music or network sound service is
+required.
 
 From `examples/game` after `./renderer/build.sh`, render a 21-second
 stereo audition through the actual guest. Use a new filename each time.

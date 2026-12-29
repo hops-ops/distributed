@@ -165,6 +165,57 @@ fn reports_have_direction_and_distance_and_cover_takes_the_top_off() {
 }
 
 #[test]
+fn effects_level_scales_even_the_first_transient_without_muting_the_environment() {
+    for rate in [8_000, 44_100, 48_000, 96_000] {
+        let render = |level, fade| {
+            let mut bus = Mixer::new(rate, 123);
+            // Change the level in silence, then again during a loud report.
+            bus.listen(0., 0., level);
+            bus.render(&mut [0.; 128], &mut [0.; 128]);
+            bus.cue(Cue {
+                id: 1,
+                kind: 5,
+                gain: 1.,
+                pan: 0.,
+                metres: 0.,
+                enclosure: 0.4,
+                blocked: false,
+                rear: 0.,
+            });
+            let mut samples = Vec::new();
+            for block in 0..8 {
+                if fade && block == 1 {
+                    bus.listen(0., 0., 0.);
+                }
+                let mut l = [0.125; 128];
+                let mut r = [-0.125; 128];
+                bus.render(&mut l, &mut r);
+                samples.extend(l.into_iter().zip(r).map(|(l, r)| [l - 0.125, r + 0.125]));
+            }
+            samples
+        };
+        let full = render(1., false);
+        assert!(full.iter().flatten().any(|x| x.abs() > 0.5));
+        for level in [0., 0.01, 0.1, 0.5] {
+            let quiet = render(level, false);
+            for (f, q) in full.iter().flatten().zip(quiet.iter().flatten()) {
+                assert!(
+                    (f * level - q).abs() < 1e-6,
+                    "rate {rate}, level {level}, {f} -> {q}"
+                );
+            }
+        }
+        let fade = render(1., true);
+        assert_eq!(fade[..128], full[..128]);
+        assert!(fade[128..144].iter().flatten().any(|x| x.abs() > 0.001));
+        assert!(fade[128 + rate as usize / 125..]
+            .iter()
+            .flatten()
+            .all(|x| *x == 0.));
+    }
+}
+
+#[test]
 fn overlapping_events_remain_bounded_and_release_all_voices() {
     let mut mixer = Mixer::new(44100, 1);
     for id in (1..=34).cycle().take(180) {
