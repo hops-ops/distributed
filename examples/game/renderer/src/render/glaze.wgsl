@@ -59,6 +59,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
         result.emissive=(result.emissive+road_light.rgb)*(1.-road_light.w);
     }
     result.emissive+=growth_light;
+    result=snowed(s,result);
     if s.uv1.x>.001 {
         for(var i=0u;i<light_count();i++){
             if light_type(i)==1. {

@@ -363,8 +363,9 @@ fn dripped(p:vec2<f32>,pixel:f32)->vec2<f32> {
     }
     return .35*seen*tilt;
 }
-// Snow is all but white. What is blue about it is the light of the sky.
-const SNOW=vec3<f32>(.86,.89,.92);
+// Snow is all but white, and what is blue about it is the light of the sky. This is less than
+// it throws back: an eye that looks at it takes in less of everything.
+const SNOW=vec3<f32>(.64,.665,.695);
 fn deposition(position:vec3<f32>)->vec2<f32> {
     let open=(1.-underground(position))*(1.-indoors(position))*(1.-.95*sheltered(position));
     if climate.deposits.x<.5 { return vec2(climate.ground.x,climate.haze.w)*open; }

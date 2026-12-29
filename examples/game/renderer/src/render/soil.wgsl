@@ -478,8 +478,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     frost=max(frost,summit_snow(p,s.position.y,s.local_normal.y)*step(underground(s.position),.02));
     // Nothing glistens under water.
     soil_weather=vec2(frost,max(wet,.92*soaked)*mix(1.,smoothstep(-.05,.0,height),fresh));
-    let powder=SNOW*(.76+.12*lee+.10*relief+.09*drift);
-    var shaded=mix(ground,powder,frost*.92);
+    var shaded=mix(ground,snow_at(s,frost),frost);
     s6k_on=u.custom[0].x;
     s6k_tilt=vec3(0.);
     s6k_rough=.78;

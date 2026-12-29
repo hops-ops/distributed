@@ -170,7 +170,7 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     let sky=outdoors(n.y*.5+.5);
     let color=fragment_diffuse.rgb*(1.-result.metalness)*.31830989;
     if house>0. {
-        dazzle=mix(1.,2.6,house*used_to()*climate.sun.w);
+        dazzle*=mix(1.,2.6,house*used_to()*climate.sun.w);
         result.emissive+=house*color*(room_light(s.position,n,outdoors(.6))-sky);
         return result;
     }

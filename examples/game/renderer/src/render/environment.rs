@@ -319,7 +319,7 @@ impl Environment {
             .map_err(|e| e.to_string())?;
         let grass = grass::Grass::new(gpu, &field, &wildfire.scorch, &verge).await?;
         let bank = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
             distributed_game_world::grass::CANOPY,
             water::SHORE_SHADER,
@@ -327,6 +327,7 @@ impl Environment {
             include_str!("grass/verge.wgsl"),
             include_str!("stone.wgsl"),
             include_str!("tread.wgsl"),
+            include_str!("snow.wgsl"),
             include_str!("soil.wgsl"),
             include_str!("sunlight.wgsl"),
             include_str!("vista.wgsl")

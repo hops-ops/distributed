@@ -322,7 +322,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // Leave only a trace of tinted diffuse pigment on its surface.
     if id==10 && s.uv1.x<0. { masonry=s.color.rgb*.055; }
     let up=smoothstep(.21,.94,s.local_normal.y);
-    var frost=select(deposits.x*up*select(1.,0.,id==12),pad,natural);
+    // It fills the joints of a path.
+    var frost=select(deposits.x*select(up,1.,paved)*select(1.,0.,id==12),pad,natural);
     if id==8 && frost>.0 {
         // Powder rests on the ridges of overlapping sprays. The lower folds
         // shed it, exposing the dark needles even under a heavy snowfall.
@@ -354,6 +355,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     }
     let burnt=burn(s.position,s.position);
     growth_light+=vec3(2.2,.29,.019)*burnt.y;
-    masonry=scorched(mix(masonry*(1.-rain),SNOW*(.8+.2*albedo.a),frost),burnt.x);
+    masonry=scorched(mix(masonry*(1.-rain),snow_at(s,frost),frost),burnt.x);
     return vec4(masonry*(1.-road_light.w)*paw_shade(s.position),1.);
 }

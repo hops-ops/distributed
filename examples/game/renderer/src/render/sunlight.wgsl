@@ -78,7 +78,7 @@ fn over_rim(i:u32,at:vec3<f32>)->f32{
     return smoothstep(.55,1.2,far)*(1.-.97*smoothstep(.38,.80,-way.y/max(far,.01))*smoothstep(.50,.75,far));
 }
 // How much brighter the sun is on a surface to an eye that is used to a room.
-var<private> dazzle:f32=1.;
+var<private> dazzle:vec3<f32>=vec3(1.);
 // How much of the light of a lamp gets to a place: none through the walls of a house.
 // A flame is no point, and does not shine on what faces away from it, however rough
 // that is.
