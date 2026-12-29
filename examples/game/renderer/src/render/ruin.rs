@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 
 mod quarter;
 use quarter::Quarter;
+pub(super) type WallMeshes = MeshCache<BufferGeometry>;
 
 /// How many loose stones are drawn as one.
 const BATCH: usize = 32;
@@ -447,10 +448,20 @@ pub(super) fn put(
     if skin.indices.is_empty() {
         return Ok(None);
     }
+    mount(gpu, parent, looks, look, mesh(skin, extra)?).map(Some)
+}
+
+fn mount(
+    gpu: &mut GpuApp,
+    parent: Object3D,
+    looks: &Looks,
+    look: usize,
+    geometry: Arc<BufferGeometry>,
+) -> Result<Object3D, String> {
     let node = gpu
         .spawn_with_material(
             parent,
-            mesh(skin, extra)?,
+            geometry,
             Arc::clone(&looks[look]),
             Default::default(),
         )
@@ -462,7 +473,7 @@ pub(super) fn put(
     // Powder lies below all else that one sees through. Panes come after water
     // and fire, before rain and dust.
     item.render_order = [0, 7, -1][look];
-    Ok(Some(node))
+    Ok(node)
 }
 
 impl Ruin {
@@ -548,7 +559,7 @@ impl Ruin {
         &mut self,
         gpu: &mut GpuApp,
         parent: Object3D,
-        looks: &Looks,
+        (looks, meshes): (&Looks, &mut WallMeshes),
         plants: Option<(&Vegetation, Season)>,
         eye: Vector3,
         ground: impl Fn(f32, f32) -> f32,
@@ -563,7 +574,7 @@ impl Ruin {
         let mut busy = false;
         for quarter in &mut self.quarters {
             quarter.look(eye);
-            busy = busy || quarter.mend(gpu, parent, looks, plan, add)?;
+            busy = busy || quarter.mend(gpu, parent, (looks, meshes), plan, add)?;
         }
         if busy {
             return Ok(());

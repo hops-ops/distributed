@@ -33,7 +33,7 @@ pub(crate) const PAGE: usize = ROOTS / 8;
 pub(crate) const BYTES: usize = PAGE * (SIDE * SIDE) as usize;
 const _: () = assert!(BYTES * 8 * 4 * 8 < 1 << 24);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Catalogue {
     slot: usize,
     column: u32,

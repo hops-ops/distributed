@@ -95,7 +95,9 @@ mod wildfire;
 mod wood;
 use crate::habitat;
 use crate::locomotion::within_a_turn;
-use crate::room_window::{self, RoomWindow, StreamBudget, TerrainCache, CITY_REACH, HABITAT_REACH};
+use crate::room_window::{
+    self, MeshCache, RoomWindow, StreamBudget, TerrainCache, CITY_REACH, HABITAT_REACH,
+};
 use crate::step::step_components;
 use crate::terrain_mesh::visible_terrain;
 use crate::wall_layout::wall_pieces;
@@ -1522,7 +1524,8 @@ struct RoomChunk {
     // The latest prepared detail can be one frame ahead of the GPU. Last, how
     // often stones had fallen on the plants.
     foliage: Option<(Detail, Season, u32)>,
-    pending_cover: Option<foreground::Prepared>,
+    pending_cover: Option<Arc<foreground::Prepared>>,
+    saved_cover: [std::sync::Weak<foreground::Prepared>; 5],
     cover: Option<clip::Surface>,
     root: Object3D,
     terrain: RoomTerrain,
@@ -1810,6 +1813,7 @@ impl RoomChunk {
         &mut self,
         gpu: &mut GpuApp,
         vegetation: &Vegetation,
+        meshes: &mut MeshCache<foreground::Prepared>,
         eye: Vector3,
         season: Season,
         budget: &mut StreamBudget,
@@ -1850,7 +1854,23 @@ impl RoomChunk {
         if !budget.admit(self.cover.is_none() && distance < 11.) {
             return Ok(());
         }
-        if !ready {
+        // Only a change of viewing distance may reuse another detail.
+        // Replanting, fire, seasonal growth and falling masonry affect all
+        // versions of the room, including ones that are off screen.
+        if replant
+            || self.cover_cut
+            || self.living.cover_changed()
+            || self
+                .foliage
+                .is_none_or(|(_, was, rubble)| was != season || rubble != heaps)
+        {
+            self.saved_cover = Default::default();
+        }
+        let saved = self.saved_cover[detail as usize].upgrade();
+        if !ready && saved.is_some() {
+            self.foliage = Some((detail, season, heaps));
+            self.pending_cover = saved;
+        } else if !ready {
             // A turn or a season/preset change invalidates an unshown mesh.
             self.pending_cover = None;
             self.living.preparing_cover();
@@ -2065,7 +2085,10 @@ impl RoomChunk {
                 );
             }
             if !batch.indices.is_empty() {
-                self.pending_cover = Some(foreground::Prepared::new(batch, catalogue, detail)?);
+                let prepared = Arc::new(foreground::Prepared::new(batch, catalogue, detail)?);
+                self.saved_cover[detail as usize] =
+                    meshes.remember(&prepared, mesh_bytes(&prepared.geometry));
+                self.pending_cover = Some(prepared);
                 // Keep the current plants until the full-detail upload can
                 // use its own frame. Always fill a bare tile immediately.
                 if detail == Detail::Near && self.cover.is_some() && !budget.cold {
@@ -2084,10 +2107,11 @@ impl RoomChunk {
         self.cover = Some(foreground::spawn(
             gpu,
             self.root,
-            prepared.geometry,
+            Arc::clone(&prepared.geometry),
             vegetation,
         )?);
-        self.foreground.install(prepared.catalogue, prepared.sites);
+        self.foreground
+            .install(prepared.catalogue.clone(), prepared.sites.clone());
         self.clip_roots(gpu, vegetation)?;
 
         Ok(())
@@ -2210,6 +2234,8 @@ struct Inner {
     ahead: Option<(PitRoomContext, game_sim::mobpit::RoomMovement)>,
     pending_rooms: Vec<(i32, i32)>,
     terrain_cache: TerrainCache,
+    wall_meshes: ruin::WallMeshes,
+    plant_meshes: MeshCache<foreground::Prepared>,
     bodies: HashMap<String, Body>,
     avatars: Option<Rc<avatar::Models>>,
     focus: Option<(u32, i32, i32)>,
@@ -2397,6 +2423,8 @@ impl Inner {
             rooms: HashMap::new(),
             pending_rooms: Vec::new(),
             terrain_cache: TerrainCache::default(),
+            wall_meshes: MeshCache::new(32 * 1024 * 1024),
+            plant_meshes: MeshCache::new(16 * 1024 * 1024),
             bodies: HashMap::new(),
             avatars: None,
             focus: None,
@@ -3120,6 +3148,7 @@ impl Inner {
             planting: None,
             foliage: None,
             pending_cover: None,
+            saved_cover: Default::default(),
             cover: None,
             root,
             terrain: ground,
@@ -4434,7 +4463,14 @@ impl Inner {
                 let here =
                     Some((room.context.x, room.context.y)) == self.focus.map(|(_, x, y)| (x, y));
                 loop {
-                    wall.mend(&mut self.gpu, room.root, &stones, plants, eye, ground)?;
+                    wall.mend(
+                        &mut self.gpu,
+                        room.root,
+                        (&stones, &mut self.wall_meshes),
+                        plants,
+                        eye,
+                        ground,
+                    )?;
                     if !here || wall.built() {
                         break;
                     }
@@ -4941,7 +4977,14 @@ impl Inner {
                     trees.bend(&mut self.gpu, wind, env.time * 1.76)?;
                 }
                 let season = env.cycle.plant_season();
-                room.update_cover(&mut self.gpu, &env.cover, eye - root, season, &mut budget)?;
+                room.update_cover(
+                    &mut self.gpu,
+                    &env.cover,
+                    &mut self.plant_meshes,
+                    eye - root,
+                    season,
+                    &mut budget,
+                )?;
             }
             // Give resident rooms priority over distant foundation surveys.
             // Only the active room can request an authored preview.
@@ -6346,6 +6389,23 @@ fn mesh_from(
         .compute_vertex_normals()
         .map_err(|err| err.to_string())?;
     Ok(geometry)
+}
+
+/// Payload of the indexed, all-f32 wall and vegetation meshes.
+fn mesh_bytes(geometry: &BufferGeometry) -> usize {
+    let attributes: usize = geometry
+        .attributes
+        .values()
+        .map(|attr| match attr {
+            Attribute::F32(a) => std::mem::size_of_val(a.array()),
+            _ => unreachable!("expected float mesh attributes"),
+        })
+        .sum();
+    attributes
+        + geometry
+            .index
+            .as_ref()
+            .map_or(0, |indices| std::mem::size_of_val(indices.as_slice()))
 }
 
 /// The water shaders compute normals from their waves. Keep the uploaded

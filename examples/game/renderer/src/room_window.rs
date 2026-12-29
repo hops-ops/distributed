@@ -5,13 +5,48 @@ use game_sim::{
     arena::HALF,
     mobpit::{RoomTerrain, PASSAGE, TERRAIN_CELL},
 };
-use std::collections::HashSet;
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::{Arc, Weak},
+};
 
 type Address = (i32, i32);
 type Focus = (u32, i32, i32);
 
 const RANGE: i32 = 2;
 pub(crate) const MAX_ROOMS: usize = (2 * RANGE as usize + 1).pow(2);
+
+/// Orbiting the player repeatedly crosses the same detail thresholds.
+/// Keep recent geometry alive (and thus its resident GPU buffers) within
+/// a single byte budget across rooms. Each room owns its weak lookups so
+/// replacing or damaging one cannot resurrect an obsolete mesh.
+pub(crate) struct MeshCache<T> {
+    recent: VecDeque<(usize, Arc<T>)>,
+    remaining: usize,
+    limit: usize,
+}
+
+impl<T> MeshCache<T> {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            recent: VecDeque::new(),
+            remaining: limit,
+            limit,
+        }
+    }
+
+    pub fn remember(&mut self, data: &Arc<T>, bytes: usize) -> Weak<T> {
+        if bytes == 0 || bytes > self.limit {
+            return Weak::new();
+        }
+        while self.remaining < bytes {
+            self.remaining += self.recent.pop_front().unwrap().0;
+        }
+        self.remaining -= bytes;
+        self.recent.push_back((bytes, Arc::clone(data)));
+        Arc::downgrade(data)
+    }
+}
 
 /// Height samples can arrive before a focus change or wait here until
 /// a pending outer room is built. Keep one window at most (~774 KiB).
@@ -169,12 +204,16 @@ pub(crate) struct CoverRefresh {
 }
 
 impl CoverRefresh {
+    pub fn pending(&self) -> bool {
+        self.pending
+    }
+
     pub fn dirty(&mut self) {
         self.pending = true;
     }
 
     pub fn due(&self, quarter: u64) -> bool {
-        self.pending && self.last.is_none_or(|t| quarter < t || quarter - t >= 3)
+        self.pending() && self.last.is_none_or(|t| quarter < t || quarter - t >= 3)
     }
 
     /// Consume only on admission to the streaming budget, before preparing
@@ -190,6 +229,23 @@ impl CoverRefresh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_meshes_share_a_byte_budget_and_cannot_pin_evicted_detail() {
+        let mut cache = MeshCache::new(10);
+        let a = cache.remember(&Arc::new(1), 6);
+        let b = cache.remember(&Arc::new(2), 4);
+        assert_eq!(a.upgrade().as_deref(), Some(&1));
+        assert!(cache.remember(&Arc::new(3), 11).upgrade().is_none());
+        assert!(a.upgrade().is_some());
+        let shown = b.upgrade().unwrap();
+        let c = cache.remember(&Arc::new(4), 8);
+        assert!(a.upgrade().is_none());
+        assert!(b.upgrade().is_some());
+        drop(shown);
+        assert!(b.upgrade().is_none());
+        assert!(c.upgrade().is_some());
+    }
 
     #[test]
     fn the_city_skyline_survives_handoffs_without_exposing_missing_water_at_the_edge() {
