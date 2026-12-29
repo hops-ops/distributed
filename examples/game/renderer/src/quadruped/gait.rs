@@ -35,6 +35,42 @@ pub(crate) struct Pose {
     pub progress: f32,
 }
 
+/// Rotate the rib cage about its centre as the shoulders and pelvis
+/// take different heights. Keep breathing and the seated curl local.
+/// The skin, gaze, tail clearance and four leg mounts share this frame.
+struct Back {
+    shoulder: Vec2,
+    hip: Vec2,
+    sin: f32,
+    shorten: f32,
+}
+
+impl Back {
+    fn new(breed: Breed, front: f32, rear: f32, sit: f32) -> Self {
+        let shoulder = Vec2::from(breed.leg(false)[0]);
+        let hip = Vec2::from(breed.leg(true)[0]);
+        let rise = front - rear;
+        let tilt = ease(0.032, 0.13, rise.abs()) * (1. - ease(0., 0.4, sit));
+        let sin = (rise / (shoulder.x - hip.x)).clamp(-0.64, 0.64) * tilt;
+        Self {
+            shoulder,
+            hip,
+            sin,
+            shorten: (1. - sin * sin).sqrt() - 1.,
+        }
+    }
+    /// Extra correction beyond the vertical displacement of a pivot.
+    /// See back_shift in the common colour and shadow skin.
+    fn shift(&self, p: Vec2, front: bool) -> Vec2 {
+        let pivot = if front { self.shoulder } else { self.hip };
+        let y = p.y - 0.5 * (self.shoulder.y + self.hip.y);
+        Vec2::new(
+            self.shorten * p.x - self.sin * y,
+            self.shorten * y + self.sin * (p.x - pivot.x),
+        )
+    }
+}
+
 impl Pose {
     /// The center of the head in model space. Track the neck and the
     /// skull while keeping the camera independent of eye or ear motion.
@@ -49,7 +85,8 @@ impl Pose {
 
     fn landmark(&self, breed: Breed, point: Vec2) -> [f32; 3] {
         let [origin, skull] = breed.head_bind().map(Vec2::from);
-        let [rise, _, _, sit] = self.rows[1];
+        let [rise, rear, _, sit] = self.rows[1];
+        let shift = Back::new(breed, rise, rear, sit).shift(origin, true);
         let [bend, pitch, turn, _] = self.rows[2];
         let tilt = if breed.0 == DOG {
             0.17 * turn.signum() * ease(0.43, 0.90, turn.abs()) * ease(0.055, 0.31, pitch)
@@ -62,8 +99,8 @@ impl Pose {
         let offset = Vec2::from_angle(bend).rotate(local);
         let side = Vec2::from_angle(twist).rotate(Vec2::new(offset.x, rotated.z));
         [
-            origin.x + side.x - 0.055 * sit,
-            origin.y + offset.y + rise,
+            origin.x + side.x - 0.055 * sit + shift.x,
+            origin.y + offset.y + rise + shift.y,
             side.y,
         ]
     }
@@ -83,7 +120,7 @@ const GOAT_NOSE: Vec2 = Vec2::new(0.669, 0.702);
 /// At rest a goat reaches beyond the forefeet. Solve for the height of
 /// its nose. Re-sample at the new horizontal reach on a grade.
 fn grazing_bend(
-    rise: f32,
+    shoulder: Vec2,
     turn: f32,
     pitch: f32,
     age: f32,
@@ -98,9 +135,9 @@ fn grazing_bend(
     let chew = 0.012 * (age * 6.4).sin();
     let lift = 0.066 * ease(0.38, 0.97, (age * 1.73).cos());
     for _ in 0..3 {
-        let x = origin.x + (bend + angle).cos() * reach;
-        let ground = floor(Vec2::new(x, tip.z)).unwrap_or(rise + 0.052);
-        let y = ground + 0.049 + chew + lift - (origin.y + rise);
+        let x = origin.x + shoulder.x + (bend + angle).cos() * reach;
+        let ground = floor(Vec2::new(x, tip.z)).unwrap_or(shoulder.y + 0.052);
+        let y = ground + 0.049 + chew + lift - (origin.y + shoulder.y);
         bend = ((y / reach).clamp(-0.994, 0.).asin() - angle).clamp(-1.91, -0.63);
     }
     bend
@@ -644,10 +681,13 @@ impl Motion {
             - 0.16 * moving
             - 0.468 * beat.headbutt;
         let mut yaw = look.head.x + 0.047 * self.turn + 0.39 * shake.head;
+        let back = Back::new(self.breed, front, rear, lower);
+        neck += 0.21 * back.sin;
         if graze > 0. {
             yaw += graze * (0.158 * (idle * 1.35).sin() - yaw);
             let chew = 0.62 + 0.045 * (idle * 2.71).sin();
-            let bend = grazing_bend(front, yaw, chew, idle, floor);
+            let shoulder = back.shift(self.breed.head_bind()[0].into(), true) + Vec2::Y * front;
+            let bend = grazing_bend(shoulder, yaw, chew, idle, floor);
             pitch += graze * (chew - pitch);
             neck += graze * (bend - neck);
         }
@@ -669,7 +709,10 @@ impl Motion {
                 tail::Swing {
                     lower,
                     swim,
-                    rear,
+                    rear: {
+                        let [x, y, _, _] = self.breed.tail()[0];
+                        back.shift(Vec2::new(x, y), false) + Vec2::Y * rear
+                    },
                     wag,
                     bend: tail,
                     age: idle * relax,
@@ -748,7 +791,7 @@ impl Motion {
                 let mount = Vec2::new(
                     hip[0] + Placement::GLIDE * advance + tuck * lower,
                     hip[1] + rise + self.bank * at.y,
-                );
+                ) + back.shift(hip.into(), !hind);
                 foot.release(rest, mount, gait);
                 let load = if dropping {
                     0.
@@ -1243,6 +1286,32 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_climb_rotates_the_shoulders_and_pelvis_without_stretching_the_back() {
+        for kind in [DOG, CAT, GOAT] {
+            let breed = Breed(kind);
+            let neck = Vec2::from(breed.head_bind()[0]);
+            let [x, y, _, _] = breed.tail()[0];
+            let tail = Vec2::new(x, y);
+            let length = neck.distance(tail);
+            for rise in [-0.27, -0.18, 0., 0.18, 0.27] {
+                let back = Back::new(breed, rise, 0., 0.);
+                let high = neck + back.shift(neck, true) + rise * Vec2::Y;
+                let low = tail + back.shift(tail, false);
+                assert!((high.distance(low) - length).abs() < 1e-6);
+                assert!((high.y - low.y - (neck.y - tail.y)) * rise >= 0.);
+                if rise == 0. {
+                    assert_eq!(high, neck);
+                    assert_eq!(low, tail);
+                }
+            }
+            // Sitting has its own shorter, rounded spine.
+            let seated = Back::new(breed, 0., -0.321, 1.);
+            assert_eq!(seated.shift(neck, true), Vec2::ZERO);
+            assert_eq!(seated.shift(tail, false), Vec2::ZERO);
         }
     }
 

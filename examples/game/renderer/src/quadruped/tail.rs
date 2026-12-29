@@ -162,7 +162,7 @@ pub(super) fn write_bind(source: &mut String) {
 pub(super) struct Swing {
     pub lower: f32,
     pub swim: f32,
-    pub rear: f32,
+    pub rear: Vec2,
     pub wag: f32,
     pub bend: f32,
     pub age: f32,
@@ -212,9 +212,9 @@ pub(super) fn clearance(breed: Breed, swing: Swing, floor: impl Fn(Vec2) -> Opti
         let yaw = wag * (0.42 + 0.58 * amount) + lag * (1. - amount) - turn * 0.063 * amount;
         let angled = Quat::from_rotation_z(bend * (0.44 + 0.56 * amount)) * (center - base);
         let q = base + Quat::from_rotation_y(-yaw) * angled;
-        if let Some(ground) = floor(Vec2::new(q.x + 0.107 * lower, q.z)) {
+        if let Some(ground) = floor(Vec2::new(q.x + rear.x + 0.107 * lower, q.z)) {
             let margin = end[3] + 0.009;
-            let gap = ground + margin - q.y - rear;
+            let gap = ground + margin - q.y - rear.y;
             lift = lift.max(gap / ease(0., 0.46, t));
         }
     }
@@ -280,7 +280,7 @@ mod tests {
             };
             let seated = || Swing {
                 lower: 1.,
-                rear,
+                rear: Vec2::Y * rear,
                 ..Default::default()
             };
             let rise = clearance(breed, seated(), rock);

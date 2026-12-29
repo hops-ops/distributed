@@ -61,6 +61,25 @@ fn fold_link(p:vec3<f32>, link:Fold, sit:f32, swim:f32, t:f32)->vec3<f32>{
 }
 
 // Work from the tip to the root so each parent carries all its children.
+// Match Back in the gait solver. Subtract the shear introduced by the
+// two independent support heights. Rotate the rib cage as one piece,
+// leaving shallow breathing and the seated curl on their original arcs.
+fn back_shift(p:vec2<f32>,spine:f32)->vec2<f32>{
+    let trunk=u.custom[1];
+    let index=(i32(u.custom[0].x)-3)*4;
+    let front=leg_bind[index].xy;
+    let hip=leg_bind[index+2].xy;
+    let rise=trunk.x-trunk.y;
+    let tilt=smoothstep(.032,.13,abs(rise))*(1.-smoothstep(0.,.4,trunk.w));
+    let s=clamp(rise/(front.x-hip.x),-.64,.64)*tilt;
+    let c=sqrt(1.-s*s)-1.;
+    let y=p.y-.5*(front.y+hip.y);
+    // The upper leg takes the weight below the sternum. Avoid
+    // swinging its near side across a planted limb on the far side.
+    let shoulder=smoothstep(-.194,-.044,y);
+    return vec2(shoulder*(c*p.x-s*y),c*y+s*(p.x-mix(hip.x,front.x,spine)));
+}
+
 fn brush(p:vec3<f32>, t:f32)->vec3<f32>{
     let info=u.custom[0];
     let trunk=u.custom[1];
@@ -85,7 +104,7 @@ fn brush(p:vec3<f32>, t:f32)->vec3<f32>{
     let turn=tail.x*(.42+.58*amount)+wave-u.custom[15].w*.063*amount;
     let xy=hinge.xy+animal_turn(q.xy-hinge.xy,bend);
     let xz=hinge.xz+animal_turn(vec2(xy.x,q.z)-hinge.xz,turn);
-    return vec3(xz.x+.107*trunk.w,xy.y+trunk.y+fract(trunk.z)*smoothstep(0.,.46,t),xz.y);
+    return vec3(xz.x+.107*trunk.w,xy.y+trunk.y+fract(trunk.z)*smoothstep(0.,.46,t),xz.y)+vec3(back_shift(hinge.xy,0.),0.);
 }
 
 // Spread part of a long glance down the neck. The band follows
@@ -107,6 +126,7 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     let cat=info.x==4.;
     let pivots=head_bind[i32(info.x)-3];
     let neck=pivots.xy;
+    let raised_neck=vec3(back_shift(neck,1.)+vec2(-.055*trunk.w,trunk.x),0.);
     let skull=pivots.zw;
     // Rotate the whole clasp by the neck weight at its pin. Bending
     // each edge separately would squash the stone when the goat grazes.
@@ -116,7 +136,7 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         let weight=smoothstep(neck.y-.046,skull.y-.031,height);
         let xy=neck+animal_turn(p.xy-neck,nod.x*weight);
         let tag=neck_turn(vec3(xy,p.z),neck,twist,weight);
-        return tag+vec3(-.055*trunk.w,trunk.x,0.);
+        return tag+raised_neck;
     }
     // Only the tack sewn to the band deforms with the neck. Swing
     // the metal as a rigid piece beneath its ring, even when grazing.
@@ -130,7 +150,7 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         let xy=animal_turn(p.xy-hinge,swing);
         let yz=animal_turn(vec2(xy.y,p.z),rock);
         let bell=neck_turn(vec3(anchor.x+xy.x,anchor.y+yz.x,yz.y),neck,twist,scarf);
-        return bell+vec3(-.055*trunk.w,trunk.x,0.);
+        return bell+raised_neck;
     }
     let breath=.014*sin(info.z*select(2.91,3.7,cat));
     let spine=smoothstep(-.255,.222,p.x);
@@ -138,6 +158,7 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     var q=p;
     if joint==0 {
         q.z*=1.+breath;
+        q+=vec3(back_shift(p.xy,spine),0.);
         q.y+=rise+p.z*u.custom[14].w;
         q.x+=mix(.107,-.055,spine)*trunk.w;
         // Round the back between the supported pelvis and the shoulders
@@ -150,7 +171,7 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         // remaining weight stays on the spine as the shoulders glide.
         let scarf=smoothstep(neck.y-.046,skull.y-.031,p.y);
         let neck_xy=neck+animal_turn(p.xy-neck,nod.x*scarf);
-        let nape=neck_turn(vec3(neck_xy,p.z),neck,twist,scarf)+vec3(-.055*trunk.w,trunk.x,0.);
+        let nape=neck_turn(vec3(neck_xy,p.z),neck,twist,scarf)+raised_neck;
         // See limb_binding. Use the same bone for the full lock of fur.
         let limb=10+i32(bitcast<u32>(uv.x)&3u);
         let leg=uv.x*2.5;
@@ -261,8 +282,7 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         } else {
             q=raised;
         }
-        q.x-=.055*trunk.w;
-        q.y+=trunk.x;
+        q+=raised_neck;
         if joint==1 && nod.x<-.96 {
             // The grazing goat has all four hooves down. Continue the
             // slope under its chin and sweep the tips back as they meet it.
