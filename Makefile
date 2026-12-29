@@ -157,3 +157,8 @@ compose-down:
 .PHONY: load-suite
 load-suite:
 	$(CARGO) test --release --features http,grpc,sqlite,postgres,kafka,nats,rabbitmq,redis-streams --test services microsvc::load::counter_matrix -- --ignored --exact --nocapture
+
+# Opt-in. Live queries under a per-user row policy: docs/live/README.md.
+.PHONY: live-load-suite
+live-load-suite:
+	$(CARGO) test --release --no-default-features --features gateway-graphql-native,sqlite,postgres --test graphql graphql_live_load::fan_out -- --ignored --exact --nocapture
