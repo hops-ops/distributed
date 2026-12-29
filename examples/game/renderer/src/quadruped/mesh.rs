@@ -195,12 +195,12 @@ impl Animal {
                 self.uv.extend([joint as f32 + (u - 0.5) * 0.8, t]);
             }
         }
-        self.stitch(first, rows, cols);
+        self.stitch(first, rows, cols, joint == HEAD);
     }
 
     // A pole or the folded edge of a paw collapses one side of each
     // boundary quad. Keep both UVs but only send its nonzero triangle.
-    fn stitch(&mut self, first: u32, rows: u32, cols: u32) {
+    fn stitch(&mut self, first: u32, rows: u32, cols: u32, mirror: bool) {
         let points = self.positions.as_chunks::<3>().0;
         let same = |l: u32, r: u32| points[l as usize] == points[r as usize];
         let stride = cols + 1;
@@ -208,11 +208,19 @@ impl Animal {
             for j in 0..cols {
                 let a = first + stride * i + j;
                 let b = a + stride;
+                // Mirror the diagonal on the second half of the skull.
+                // On the distant mesh a broad triangle would otherwise
+                // cut through one eyelid just before the fold.
+                let (upper, lower) = if mirror && j >= cols / 2 {
+                    (a + 1, b)
+                } else {
+                    (a, b + 1)
+                };
                 if !(i == 0 && same(a, a + 1) || j + 1 == cols && same(a + 1, b + 1)) {
-                    self.indices.extend([a, a + 1, b + 1]);
+                    self.indices.extend([a, a + 1, lower]);
                 }
                 if !(i + 1 == rows && same(b, b + 1) || j == 0 && same(a, b)) {
-                    self.indices.extend([b + 1, b, a]);
+                    self.indices.extend([b + 1, b, upper]);
                 }
             }
         }

@@ -241,9 +241,13 @@ impl Animal {
                 normals[start] = sum;
             }
         }
+        let orbit = self.breed.orbit();
         for (i, n) in normals.iter_mut().enumerate() {
-            *n = n.normalize_or(Vec3::Y);
             let p = self.position(i);
+            if self.coords(i).x.round() as u8 == EYE {
+                *n = orbit.normal(p);
+            }
+            *n = n.normalize_or(Vec3::Y);
             if self.breed.0 != GOAT && p.y < 0.113 && p.y > 0.043 {
                 *n = self.breed.ankle_normal(p, *n);
             }

@@ -4,6 +4,7 @@
 use super::{mesh::*, Breed, CAT, DOG};
 use glam::{vec3, Vec3};
 
+const DOME: f32 = 0.0051;
 pub(super) const LID_TRAVEL: f32 = 0.0039;
 
 #[derive(Clone, Copy)]
@@ -64,7 +65,9 @@ impl Orbit {
         let fade = ease(2.04, 1.12, r2.sqrt()) * ease(0.063, 0.034, q.z.abs());
         let brow = ease(1., 1.38, q.y) * ease(2.3, 1.52, q.y);
         let rim = ease(0.72, 1.34, r2) * ease(2.74, 1.6, r2);
-        let socket = -0.006 + 0.005 * r2.min(1.37) + 0.007 * brow + 0.002 * rim;
+        // Bring the socket up to the edge of the shut lids without
+        // covering either canthus on the simpler skull.
+        let socket = -0.0039 + 0.0052 * r2.min(1.1) + 0.007 * brow + 0.0008 * rim;
         let mut depth = self.forward;
         depth.z *= p.z.signum();
         p + depth * ((socket - q.z) * fade)
@@ -76,7 +79,9 @@ impl Orbit {
         let near = ease(0.063, 0.032, q.z.abs());
         let tear = ease(0.55, 0.09, (q.x + 0.98).hypot(q.y + 0.11));
         let crease = ease(1.46, 0.98, r) * ease(-0.8, 0.36, q.y);
-        let liner = ease(1.27, 0.93, r).max(tear);
+        // Keep the shadow at the tear duct. The moving waterline,
+        // including the dark edge of the closed lid, is shaded on the eye.
+        let liner = (0.15 * ease(1.27, 0.93, r)).max(tear);
         let lower = ease(2.31, 1.36, r) * ease(-0.08, -0.91, q.y);
         let color = if cat {
             let light = mix(ink, rgb(0xffe4bf), 0.94 * near * lower);
@@ -87,22 +92,29 @@ impl Orbit {
         } else {
             ink
         };
-        mix(color, rgb(0x271819), near * liner.max(0.61 * crease))
+        mix(color, rgb(0x271819), near * liner.max(0.31 * crease))
+    }
+
+    // Shade the exposed dome independently of the narrow lip folded
+    // under the skull. Its returning triangles would otherwise turn
+    // the normal sideways and leave a dark outline even in a blink.
+    pub(super) fn normal(self, p: Vec3) -> Vec3 {
+        let q = self.local(p);
+        let slope = (q.x - self.tilt * q.y) * self.across / self.across.length_squared()
+            + q.y * self.up / self.up.length_squared();
+        let mut n = self.forward + (2. * DOME) * slope;
+        n.z *= p.z.signum();
+        n
     }
 
     fn point(self, a: f32, v: f32, detail: bool) -> Vec3 {
         let arch = (1. - a * a).max(0.).powf(0.7);
         let b = v * arch;
-        // Turn the edge back under the fur. It would otherwise stand
-        // clear of the socket in profile. The coarser skull needs a
-        // longer return to reach between its more widely spaced rings.
+        // Turn the edge back under the fur. The more widely spaced
+        // rings on the distant skull need another millimetre at the crown.
         let rim = ease(0.881, 1., a.abs().max(v.abs()));
-        let edge = if detail {
-            0.0019 - 0.0059 * rim
-        } else {
-            0.0029 - 0.0108 * rim
-        };
-        let bulge = edge + 0.0051 * (1. - a * a - b * b);
+        let edge = if detail { 0.0019 } else { 0.0029 } - 0.0059 * rim;
+        let bulge = edge + DOME * (1. - a * a - b * b);
         self.center + a * self.across + (b + self.tilt * a) * self.up + bulge * self.forward
     }
 }
@@ -115,7 +127,7 @@ impl Animal {
         self.patch(EYE, [17, 28], |t, u| {
             let mut p = orbit.point(u * 2. - 1., t * 2. - 1., detail);
             p.z *= side;
-            let ink = breed.mask(p.to_array());
+            let ink = orbit.surround(p, breed.mask(p.to_array()), breed.0 == CAT);
             (p.to_array(), ink)
         });
     }
@@ -148,28 +160,44 @@ mod tests {
                             .any(|p| p.truncate().length() < 1.8 && p.z.abs() < 0.04)
                     })
                     .collect();
-                let mut sample = [0; 2];
-                for (i, &[u, v]) in parts.iter().enumerate() {
-                    if u.round() as u8 != EYE {
-                        continue;
-                    }
-                    let q = local(i);
-                    let x = (u - f32::from(EYE)) * 2.5;
-                    let y = 2. * v - 1.;
-                    assert!((q.x - x).abs() < 1.0e-5);
+                let gap = |p: Vec3| {
                     let skull = skin
                         .iter()
-                        .filter_map(|face| depth(face, q))
+                        .filter_map(|face| depth(face, p))
                         .reduce(f32::max)
                         .unwrap();
-                    let edge = x.abs().max(y.abs());
-                    if edge < 0.81 {
-                        let shut = q.z - LID_TRAVEL * (1. - x * x) * (1. - y * y);
-                        assert!(shut > skull);
-                        sample[0] += 1;
-                    } else if edge > 0.999 {
-                        assert!(q.z < skull);
-                        sample[1] += 1;
+                    p.z - skull
+                };
+                let mut sample = [0; 3];
+                for face in mesh.indices.as_chunks::<3>().0 {
+                    if parts[face[0] as usize][0].round() as u8 != EYE {
+                        continue;
+                    }
+                    // The vertex shader compresses the dome, then the GPU
+                    // interpolates the result. A long edge on the distant
+                    // eye can cross the skin before its last vertex.
+                    let [a, b, c] = face.map(|i| {
+                        let [u, v] = parts[i as usize];
+                        let x = (u - f32::from(EYE)) * 2.5;
+                        let y = 2. * v - 1.;
+                        let mut p = local(i as usize);
+                        assert!((p.x - x).abs() < 1.0e-5);
+                        p.z -= LID_TRAVEL * (1. - x * x) * (1. - y * y);
+                        (p, x.abs().max(y.abs()))
+                    });
+                    for ((p, r), (q, s)) in [(a, b), (b, c), (c, a)] {
+                        if r > 0.999 {
+                            assert!(gap(p) < -0.0005);
+                            sample[1] += 1;
+                        } else if r < 0.81 {
+                            assert!(gap(p) > 0.0005);
+                            sample[0] += 1;
+                            if s > 0.81 {
+                                let edge = p.lerp(q, (0.81 - r) / (s - r));
+                                assert!(gap(edge) > 0.0005);
+                                sample[2] += 1;
+                            }
+                        }
                     }
                 }
                 assert!(sample.into_iter().all(|n| n > 0));

@@ -54,7 +54,14 @@ fn coat_pigment(j:i32,c:vec3<f32>)->vec3<f32>{
 }
 
 fn transform_vertex_normal(n:vec3<f32>)->vec3<f32>{
-    let delta=pose_point(bind_point+.002*n,joint_uv)-posed_point;
+    var dir=n;
+    if round(joint_uv.x)==4. {
+        // As the cornea recedes, flatten its slope toward the plane of
+        // the socket before applying the head and neck rotations.
+        let axis=eye_axis[i32(u.custom[0].x)-3]*vec3(1.,1.,sign(bind_point.z));
+        dir=mix(n,axis,.76*u.custom[2].w);
+    }
+    let delta=pose_point(bind_point+.002*dir,joint_uv)-posed_point;
     return delta*inverseSqrt(max(1.e-18,dot(delta,delta)));
 }
 
@@ -163,7 +170,7 @@ fn grain(s:VertexOut,part:i32,p:vec3<f32>,width:f32)->f32 {
 var<private> cornea:f32;
 var<private> catchlight:f32;
 var<private> lid_light:f32;
-fn eye_color(s:VertexOut,skin:vec3<f32>,width:f32)->vec3<f32>{
+fn eye_color(s:VertexOut,skin:vec3<f32>,width:f32,spread:f32)->vec3<f32>{
     let info=u.custom[0];
     let cat=info.x==4.;
     let goat=info.x==5.;
@@ -186,14 +193,19 @@ fn eye_color(s:VertexOut,skin:vec3<f32>,width:f32)->vec3<f32>{
     let water=min(margin*arch,.95-abs(a));
     let aa=clamp(1.9*width,.018,.113);
     cornea=smoothstep(-aa,aa,water)*(1.-smoothstep(.94,1.,blink));
+    // Continue the short hair on the cheek and brow over the moving
+    // lids. Keep the waterline narrow even when the two edges meet.
+    let p=vec3(s.uv1,s.uv2.x);
+    damp=coat_water(2,p.y);
+    let dry=1.-.622*damp-.168*smoothstep(.50,.94,damp);
+    let hair=grain(s,2,p,spread);
     let liner=vec3(.012,.006,.005);
-    let fringe=comb(vec2(b*41.+a*8.,a*4.))*(1.-smoothstep(.014,.049,width));
-    let crease=1.-smoothstep(.028,.19,abs(h-upper-.261));
-    let fold=(1.-.36*crease)*(1.-.25*smoothstep(.54,1.,abs(h)));
-    let tint=skin*fold*(.59+.14*h+.65*fringe);
-    let seam=smoothstep(-.243,-.047,water);
-    let lid=mix(coat_pigment(2,tint),liner,seam);
-    fibre_height=(1.-cornea)*(.00051*fringe-.0011*seam);
+    let seam=smoothstep(-.164-aa,-.044+aa,water);
+    let crease=1.-smoothstep(.028,.19,abs(h-upper-.253)*arch);
+    let fold=1.-.22*crease*(1.-blink)-.27*smoothstep(-.41,-.08,water);
+    let color_lid=coat_pigment(2,skin)*max(.28,.98+.9*hair);
+    let lid=mix(color_lid*fold*dry,liner,seam);
+    fibre_height=(1.-cornea)*(.00039*hair-.00064*seam);
     let point=vec2(a,b+.012*(1.-a*a));
     let canthus=1.-smoothstep(.02,.16,length(point+vec2(.944,.19)));
     let ahead=select(select(.137,.043,cat),.03,goat);
@@ -495,7 +507,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         return vec4(base.rgb*(1.+leather*.36),base.a);
     }
     if part==4. {
-        pigment=eye_color(s,base.rgb,width);
+        pigment=eye_color(s,base.rgb,width,spread);
         return vec4(pigment,base.a);
     }
     return vec4(pigment*max(.28,.98+fur*select(.9,1.,s.uv2.y>=0.)),base.a);
