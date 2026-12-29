@@ -7,6 +7,7 @@ use super::*;
 use rooms::street::{
     crowd::{population, Person, Traffic},
     incident::{self, Incident},
+    taxi::Walker,
     Impact, Kind, Obstacle,
 };
 
@@ -186,6 +187,19 @@ impl MobPit {
         self.street
             .touching
             .retain(|(_, t)| t.saturating_add(26) > self.tick);
+        let cab = self
+            .tick
+            .is_multiple_of(3)
+            .then(|| {
+                self.movement
+                    .parking()
+                    .0
+                    .iter()
+                    .find(|v| v.taxi.is_some())
+                    .copied()
+            })
+            .flatten();
+        let mut walkers = Vec::new();
         if !self.street.people.is_empty() {
             let mut traffic: Vec<_> = self
                 .movement
@@ -193,7 +207,10 @@ impl MobPit {
                 .0
                 .iter()
                 .filter(|v| v.z.abs() < 1.4)
-                .map(|v| Traffic::new(*v, 0., 0.))
+                .map(|&v| {
+                    let [vx, vy] = v.road_velocity();
+                    Traffic::new(v, vx, vy)
+                })
                 .collect();
             traffic.extend(
                 self.players
@@ -207,6 +224,12 @@ impl MobPit {
                 let fall = self.street.incidents.iter().find(|e| e.resident(i));
                 let resting = fall.is_some_and(|e| now - e.time < incident::REST);
                 let w = self.street.people[i].step(now, &traffic, resting);
+                if cab.is_some() {
+                    walkers.push(Walker {
+                        at: [w.x, w.y],
+                        velocity: [w.vx, w.vy],
+                    });
+                }
                 if fall.is_some() {
                     continue;
                 }
@@ -253,6 +276,57 @@ impl MobPit {
             }
             self.strike_doors(pass, now);
             self.strike_bodies(ctx, pass, now);
+        }
+        if let Some(car) = cab {
+            self.taxi_step(ctx, car, walkers);
+        }
+    }
+
+    fn taxi_step(&mut self, ctx: &mut Ctx<'_, Self>, car: Vehicle, mut walkers: Vec<Walker>) {
+        // Players can park in a previously clear lane. Brake for them
+        // before the physical sweep has to stop the vehicle.
+        let mut motors: Vec<_> = self
+            .movement
+            .parking()
+            .0
+            .iter()
+            .copied()
+            .filter(|v| v.taxi.is_none())
+            .collect();
+        let mut boarding = false;
+        for s in self
+            .players
+            .values()
+            .filter(|p| !p.leaving && p.dead_until.is_none())
+            .map(|p| p.state)
+            .chain(self.street.alighting.iter().map(|p| p.state))
+        {
+            if let Some(v) = Vehicle::under(s) {
+                if v.same_spot(car) {
+                    boarding |= s.dash != 0;
+                } else {
+                    motors.push(v);
+                    if s.vx.hypot(s.vy) > 1.8 {
+                        // Yield before committing to a turn across a
+                        // through lane, while the other driver has room.
+                        for seconds in [0.3, 0.6, 0.9] {
+                            motors.push(Vehicle {
+                                x: v.x + s.vx * seconds,
+                                y: v.y + s.vy * seconds,
+                                ..v
+                            });
+                        }
+                    }
+                }
+            } else if s.z.abs() < 1.5 {
+                walkers.push(Walker {
+                    at: [s.x, s.y],
+                    velocity: [s.vx, s.vy],
+                });
+            }
+        }
+        if self.movement.run_taxi(&walkers, &motors, boarding) {
+            ctx.set_colliders(self.movement.colliders());
         }
     }
 

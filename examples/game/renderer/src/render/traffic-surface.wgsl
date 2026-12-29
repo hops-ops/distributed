@@ -161,7 +161,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             light=vec3(.79,.90,.97)*(.045+daylight*(.058+dish*.37))*(1.+rib);
             light+=vec3(1.,.894,.714)*live*(.11+bulb*.82+dish*.27)*(1.+6.*(1.-daylight));
         }
-        m.emissive=light;
+        let beam=select(u.custom[14].x,u.custom[14].y,panel.z>0.);
+        m.emissive=light*(.04+.96*beam);
     } else if finish==5 {
         m.roughness=.19;
         let stop=u.custom[1].w;
@@ -225,7 +226,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             m.emissive+=vec3(.64,.72,.79)*silk;
             m.roughness+=.25*silk;
         }
-        if finish>=4 && finish<=6 {
+        if finish>=5 && finish<=6 {
             m.emissive*=1.-.96*smoothstep(.54,.78,wear);
         }
         if finish==1 {m.roughness+=.33*wear;}

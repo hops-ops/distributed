@@ -15,6 +15,7 @@ fn wrap(angle: f64) -> f64 {
 
 #[derive(Default)]
 pub(crate) struct Suspension {
+    pub springs: super::springs::Springs,
     shown: Sample,
     last: Option<Sample>,
     rate: f64,
@@ -33,6 +34,7 @@ impl Suspension {
                 .any(|(a, b)| (a - b).abs() > 2.2);
         let previous = self.last.replace(actual).unwrap_or(actual);
         if reset {
+            self.springs = Default::default();
             self.shown = actual;
             self.rate = 0.;
             self.age = 0.;

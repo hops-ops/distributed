@@ -39,11 +39,17 @@ fn unit([x, y]: [f32; 2]) -> [f32; 2] {
 impl Contact {
     fn impact(self, next: PitState) -> Impact {
         let [nx, ny] = self.normal;
+        // Catching a moving cab from behind is a smaller impact than
+        // meeting the same car head-on at the same road speed.
+        let [ox, oy] = match self.obstacle {
+            Obstacle::Parked(other) => other.road_velocity(),
+            _ => [0., 0.],
+        };
         Impact {
             obstacle: self.obstacle,
             at: self.at,
             direction: unit([next.vx, next.vy]),
-            speed: (-(next.vx * nx + next.vy * ny)).max(0.),
+            speed: (-((next.vx - ox) * nx + (next.vy - oy) * ny)).max(0.),
         }
     }
 
@@ -359,6 +365,7 @@ impl RoomMovement {
         (1..=n).find_map(|i| {
             let t = i as f32 / n as f32;
             let at = Vehicle {
+                taxi: None,
                 drive: if i == n {
                     target
                 } else {
@@ -555,6 +562,7 @@ impl RoomMovement {
         if pushed.same_spot(other) && pushed.dents == other.dents {
             return false;
         }
+        pushed.end_service();
         self.parking.0[index] = pushed;
         let bytes = self.parking.pack();
         self.restore_parking(&bytes);

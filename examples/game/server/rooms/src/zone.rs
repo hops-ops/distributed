@@ -1673,6 +1673,10 @@ struct Snapshot {
     city_damage: Vec<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     parking: Vec<u8>,
+    /// Legacy city snapshots predate taxi service. Only add a route once,
+    /// even if a player later drives the taxi out of the block.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    taxi_seeded: bool,
     /// An arena's run and what lies on its floor.
     #[serde(default)]
     encounter: Option<encounter::Saved>,
@@ -1804,16 +1808,6 @@ fn spawn_state(player: PlayerId, ground: &Colliders, room: (i32, i32)) -> MoveSt
             ..MoveState::default()
         };
     }
-    let (x, y) = spawn_point(player);
-    rooms::canonicalize(MoveState {
-        x,
-        y,
-        z: floor_at(ground, x, y),
-        ..MoveState::default()
-    })
-}
-
-fn spawn_point(player: PlayerId) -> (f32, f32) {
     const SPOTS: [(f32, f32); 6] = [
         (-4.5, -4.5),
         (4.5, -4.5),
@@ -1822,7 +1816,31 @@ fn spawn_point(player: PlayerId) -> (f32, f32) {
         (0.0, -5.5),
         (0.0, 5.5),
     ];
-    SPOTS[player.0 as usize % SPOTS.len()]
+    // A taxi can be waiting on the usual arrival spot. Try the other
+    // established entrances in order before falling back to that spot.
+    let first = player.0 as usize % SPOTS.len();
+    let at = |(x, y)| MoveState {
+        x,
+        y,
+        z: floor_at(ground, x, y),
+        ..MoveState::default()
+    };
+    let clear = SPOTS
+        .iter()
+        .cycle()
+        .skip(first)
+        .take(SPOTS.len())
+        .copied()
+        .map(at)
+        .find(|s| {
+            !ground.overlaps(
+                [s.x, s.y],
+                0.37,
+                [s.z + 0.08, s.z + 1.78],
+                rooms::LAYER_PARKED,
+            )
+        });
+    rooms::canonicalize(clear.unwrap_or_else(|| at(SPOTS[first])))
 }
 
 fn step_toward(x: &mut f32, y: &mut f32, tx: f32, ty: f32, stride: f32) -> f32 {
@@ -3273,7 +3291,10 @@ impl Zone for MobPit {
             x: room.room.0,
             y: room.room.1,
         };
-        let movement = RoomMovement::new(context);
+        let mut movement = RoomMovement::new(context);
+        if !movement.layout().city.is_empty() {
+            movement.start_taxi();
+        }
         let layout = movement.layout();
         let pillars = Pillar::of(&layout.obstacles);
         let landscape = landscape::Landscape::new(context, layout, &movement, ctx.unix_ms());
@@ -3978,6 +3999,7 @@ impl Zone for MobPit {
             earth: self.earth.clone(),
             ruin: self.ruin.as_ref().map(ruin::Ruin::save),
             city_damage: self.city_damage.bytes().to_vec(),
+            taxi_seeded: !self.buildings.is_empty(),
             parking: {
                 let mut parked = self.movement.parking().clone();
                 for p in self.players.values().filter(|p| !p.leaving) {
@@ -4054,6 +4076,9 @@ impl Zone for MobPit {
             ruin.restore(saved);
         }
         self.settle_ruin(ctx);
+        if !snapshot.taxi_seeded && !self.buildings.is_empty() && self.movement.start_taxi() {
+            ctx.set_colliders(self.movement.colliders());
+        }
         self.kills = snapshot.kills;
         self.restored = true;
         self.parked = snapshot.parked;
@@ -4195,7 +4220,7 @@ impl Project<PitView> for MobPit {
                 woodland: self.landscape.woods.visible.clone(),
                 fireline: self.landscape.woods.fireline().to_owned(),
                 city_damage: self.city_damage.bytes().to_vec(),
-                parking: self.movement.parking_bytes(),
+                parking: self.movement.visible_parking(),
                 street: self.street.packet(),
                 cabins: seating::cabins(&self.players),
                 ruin: clamp16(self.ruin.iter().flat_map(ruin::Ruin::parts).count()),

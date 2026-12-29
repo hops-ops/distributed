@@ -85,7 +85,11 @@ async function stopAndPark(page, lateParking = false) {
 	}, lateParking);
 	await page.keyboard.press('KeyF');
 	await expectDriver(page, 0);
-	await page.waitForFunction(() => window.mobpit.renderer.soundFrame()[75] === 0);
+	// Stop this motor in both sound slots. A passing cab remains audible.
+	await page.waitForFunction(id => {
+		const audio = window.mobpit.renderer.soundFrame();
+		return audio[75] !== id && audio[87] !== id;
+	}, await continuity.evaluate(t => t.id));
 	await page.locator('.field-wheels').waitFor({ state: 'hidden' });
 	const trace = await continuity.evaluate(t => { t.running = false; return t; });
 	await continuity.dispose();
@@ -99,8 +103,13 @@ async function stopAndPark(page, lateParking = false) {
 }
 
 async function centre(page) {
-	const x = await page.evaluate(() => window.mobpit.pit.me().fields.x);
-	if (Math.abs(x) > 4) await walk(page, x, 0);
+	const [x, y] = await page.evaluate(() => {
+		const p = window.mobpit.pit.me().fields;
+		return [p.x, p.y];
+	});
+	// Leave the sidewalk on the crossing. Its centre stripe can be
+	// occupied by a cab yielding to us in the opposite lane.
+	if (Math.abs(x) > 4) await walk(page, x, Math.sign(y) * 1.17);
 	await walk(page, 0, 0);
 }
 
@@ -412,6 +421,48 @@ test('a rear passenger crosses with the driver, steps out and pulls them from th
 		assert.ok(Math.hypot(former.x - person.x, former.y - person.y) > 0.75);
 		await board(rider.page, 121, 'Car');
 		assert.deepEqual([...driver.errors, ...rider.errors], []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('a local taxi takes a passenger round the market to the next stop', { timeout: 115_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await enter(h, 'MarketFare');
+		await centre(page);
+		await walk(page, -7.26, 0.65);
+		// Stand on the driver's side. The cab may already be partway
+		// around its circuit by the time the city has streamed in.
+		await page.waitForFunction(() => {
+			const { renderer, client, pit } = window.mobpit;
+			const bytes = client.render().find(e => e.kind === 4 && e.zoneId === pit.room())?.fields.parking;
+			if (bytes?.[0] !== 5 || !(renderer.streetPose()[18] & 1)) return false;
+			for (let at = 1; at < bytes.length; at += 19) {
+				if (bytes[at] === 130 && bytes[at + 14] && !(bytes[at + 17] & 127)) return true;
+			}
+			return false;
+		}, null, { timeout: 52_000 });
+		await page.keyboard.press('KeyF');
+		await expectDriver(page, 130);
+		await page.waitForFunction(() => {
+			const { client, renderer } = window.mobpit;
+			const p = client.predictor.authoritative();
+			const audio = renderer.soundFrame();
+			return (p.travel >>> 6) > 0 && !p.dash && Math.hypot(p.vx, p.vy) > 1.5
+				&& renderer.streetPose()[16] === 1
+				&& [75, 87].some(i => audio[i] === 130 && audio[i + 2] > 1.);
+		});
+		await page.waitForFunction(() => {
+			const { client, pit } = window.mobpit;
+			return [pit.me()?.fields, client.predictor.authoritative()].every(p =>
+				(p?.drive & 255) === 130 && p.y < -18.45 && Math.hypot(p.vx, p.vy) < 0.05);
+		}, null, { timeout: 30_000 });
+		await page.keyboard.press('KeyF');
+		await expectDriver(page, 0);
+		const exit = await page.evaluate(() => window.mobpit.client.predictor.authoritative());
+		assert.ok(exit.y < -16 && exit.y > -20, 'step out in the same block');
+		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
 	}

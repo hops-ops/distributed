@@ -479,16 +479,24 @@ The atlas thumbnail comes from the running demo.
 ### Driving and skating
 
 Open **M** at the market. Point or tap to identify a building or a parked
-ride. Amber marks cars and trucks. Mint marks the lighter rides. The map
-shows the live inventory in rooms you can see. On the default seed there
-are 123 rides across the district. All seven kinds start at the market.
+ride. Amber marks cars and trucks, yellow marks a taxi in service, and
+mint marks lighter rides. The map shows live vehicles in the rooms you can
+see. The default seed starts with 123 parked rides and 16 taxi routes.
+All seven kinds of ride are available at the market.
 
 | From the market crossroads | Where to look |
 |---|---|
 | North | Red car on the right beside the guild hall, inline skates on the left |
 | East | Bicycle and moped on the south curb, occupied green car on the north curb |
 | South | Motorcycle on the west side, skateboard on the east side |
-| West | Delivery truck along the north curb |
+| West | Delivery truck on the north curb, yellow cab stop on the south side |
+
+Wait just west of the crossing and tap **F** beside a stopped cab for a
+ride. The driver waits for passengers to settle, yields to walkers and
+vehicles, and stops again in the service lane behind the cottage. Press
+**F** there to get out. Each autonomous route stays in one block. A cab
+taken over by a player can travel anywhere and stays where it is parked.
+The room saves route progress and does not replace a cab that left.
 
 Stand beside a ride and press **F**. Your character steps to the door or
 saddle before the controls engage. **W** accelerates, pedals or pushes.

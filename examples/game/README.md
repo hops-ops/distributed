@@ -123,7 +123,10 @@ buildings share their damage across players and room restores. Outside,
 residents walk to the crossings in Vesper street clothes. Open **M** and
 point at a parked ride. Press **F** beside a door to drive or join a
 stopped car, then press **F** again at a stop to step out. **Shift + F**
-pulls an occupant out. Vehicles can cross the sidewalk and continue
+pulls an occupant out. A yellow cab stops west of the market crossroads
+and in the service lane behind the cottage. Stand by a door and press
+**F** when it stops to ride to the next stop. The driver yields to
+pedestrians and waits for closing doors. Vehicles can cross the sidewalk and continue
 into the countryside. The [driving guide](renderer/README.md#driving-and-skating) covers all seven
 rides and where to find them.
 
