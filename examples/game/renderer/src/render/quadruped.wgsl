@@ -188,35 +188,40 @@ fn winter_tip(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>, size:f32)->vec3<f32>{
     let plush=(cat && coat==1) || (dog && coat==2) || (info.x==5. && coat==1);
     if !plush {return p;}
     let damp=fract(u.custom[3].w)*2.;
-    let strength=select(select(.64,1.35,cat),.69,dog);
+    let strength=select(select(.64,1.19,cat),.69,dog);
     let side=sign(p.z);
-    let clump=sin(p.z*98.+p.x*73.+p.y*34.);
-    let twist=sin(p.z*162.+p.x*59.-p.y*44.);
-    var span=size*strength*(.94+.092*clump);
+    let clump=sin(p.z*97.+p.x*59.+p.y*21.);
+    let twist=sin(p.z*182.+p.x*35.-p.y*32.);
+    let sweep=sin(p.x*32.-p.z*76.+p.y*15.3);
+    let swing=sin(info.z*2.3+11.*p.z+7.*p.x);
+    var span=size*strength*(.97+.082*clump+.108*sweep);
     var fall=vec3(0.);
     let loft=1.-.74*damp;
     if part==0 {
-        let chest=smoothstep(.11,.376,p.x);
-        let shin=smoothstep(.154,.312,p.y);
-        let cloak=smoothstep(.22,.46,p.y);
-        let down=mix(.54,1.103,chest);
+        let chest=smoothstep(.062,.355,p.x-.31*abs(p.z));
+        let shin=smoothstep(.069,.27,p.y);
+        let cloak=smoothstep(.115,.337,p.y);
+        let down=mix(.79,.94,chest);
         let neck=select(select(.658,.49,cat),.586,dog);
         let band=smoothstep(neck-.067,neck+.011,p.y+.13*(p.x-.32))*smoothstep(.155,.28,p.x);
-        span*=shin*(.76+.32*chest)*(1.-.92*band);
+        let falloff=mix(.903,1.02,chest);
+        span*=mix(.323,falloff,shin)*(1.-.91*band);
         let top=smoothstep(.09,.88,n.y);
-        let sweep=mix(-.67,-.137,chest);
-        let out=.375*loft+.048*clump;
-        let tangent=vec3(sweep+.132*clump,-down,.14*twist*cloak);
-        fall=mix(tangent+n*out,vec3(-.78,.10+.044*twist,.19*side),top);
+        let back=mix(-.56,-.202,chest);
+        let out=.27*loft+.085*clump;
+        let lean=mix(.058*sweep,.24*sweep+.077*twist,chest);
+        let tangent=vec3(back+.142*twist,-down,lean+.067*swing-.193*side);
+        let side_fall=mix(n*2.1-vec3(.28,.74,0.),tangent+n*out,cloak);
+        fall=mix(side_fall,vec3(-.79,.138+.072*sweep,.16*side),top);
     } else if part==2 {
         let cheek=1.-smoothstep(.401,.49,p.x);
-        span*=.12+.69*cheek;
+        span*=.12+.61*cheek;
         let crown=smoothstep(.587,.741,p.y);
-        let back=vec3(-.47,-.86,side*.195)+.14*n;
+        let back=vec3(-.44,-.77+.09*twist,side*.148+.156*clump)+.13*n;
         fall=mix(back,vec3(-.73,.019,side*.21),crown);
     } else if part==7 {
         let arc=uv.y;
-        fall=vec3(-.239,-.32,side*.08)+.91*loft*n;
+        fall=vec3(-.196,-.32,side*.09)+select(1.,1.48,cat)*loft*n;
         span*=(1.-smoothstep(.64,.9,arc)*.71);
     } else if part==3 {
         fall=vec3(.12,.71,side*.16)+.36*n;

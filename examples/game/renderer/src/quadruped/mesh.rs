@@ -175,10 +175,15 @@ impl Animal {
         hex: u32,
     ) {
         let ink = rgb(hex);
-        let rings = if radius.iter().any(|&r| r > 0.055) {
-            10
-        } else {
+        let span = radius.into_iter().fold(0., f32::max);
+        let rings = if span <= 0.006 {
+            3
+        } else if span <= 0.018 {
+            4
+        } else if span <= 0.055 {
             6
+        } else {
+            10
         };
         let (s, c) = yaw.sin_cos();
         let (a, b) = tilt.sin_cos();
@@ -262,6 +267,7 @@ mod tests {
                     "pet {kind}, detail {detail}, {triangles} triangles"
                 );
                 let mut locks = [0; 8];
+                let mut curved = 0;
                 for tri in model.indices.as_chunks::<3>().0 {
                     let [a, b, c] = tri.map(|i| i as usize);
                     if model.fibre[2 * a + 1] < 0. {
@@ -269,21 +275,29 @@ mod tests {
                     }
                     let joint = model.uv[2 * a].round() as u8;
                     assert!(matches!(joint, BODY | BEARD | HEAD | EAR | TAIL));
-                    locks[joint as usize] += 1;
-                    assert_eq!([a, b, c].map(|i| model.fibre[2 * i + 1]), [0., 0., 1.]);
+                    let ts = [a, b, c].map(|i| model.fibre[2 * i + 1]);
+                    match ts {
+                        [0., 0., 1.] => (),
+                        [0., 0., 0.5] => curved += 1,
+                        [0., 0.5, 0.5] | [0.5, 0.5, 1.] => (),
+                        _ => panic!("unexpected ribbon {ts:?}"),
+                    }
+                    if ts[2] == 1. {
+                        locks[joint as usize] += 1;
+                    }
                     // Each tuft follows the same joints as its own root.
+                    let weight = |i: usize| model.uv[2 * i + 1].abs() % 2.;
                     for i in [b, c] {
                         assert_eq!(model.uv[2 * i], model.uv[2 * a]);
-                        let y = model.uv[2 * i + 1];
-                        assert_eq!(y < 0., i == c);
-                        let weight = if i == c { (-y) % 2. } else { y };
-                        assert!((weight - model.uv[2 * a + 1]).abs() < 0.00002);
+                        assert_eq!(model.uv[2 * i + 1] < 0., model.fibre[2 * i + 1] > 0.);
+                        assert!((weight(i) - weight(a)).abs() < 0.00002);
                         assert_eq!(
                             &model.normals[3 * i..3 * i + 3],
                             &model.normals[3 * a..3 * a + 3]
                         );
                     }
                 }
+                assert_eq!(curved > 0, detail);
                 assert_eq!(locks[BEARD as usize] > 0, detail && kind == GOAT);
                 for joint in [BODY, HEAD, EAR, TAIL] {
                     assert_eq!(locks[joint as usize] > 750, detail);

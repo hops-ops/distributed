@@ -279,14 +279,15 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
             let t=s.uv2.y;
             let phase=s.uv1.y;
             let across=s.uv1.x/(1.01-t);
-            let stripe=comb(vec2(across*4.6+phase*74.+.42*t,t*1.76+phase*13.));
-            fur=stripe*.49+.11*(phase-.5);
+            let wisps=phase*71.+.37*t+.27*sin(t*3.4+phase*17.);
+            let stripe=comb(vec2(across*3.7+wisps,t*1.38+phase*13.));
+            fur=stripe*.347+.06*(phase-.5)-.056*(1.-t);
         } else {
             fur=grain(s,i32(part),p,spread);
         }
         fur*=(1.-smoothstep(7.,11.,distance))*(1.+.21*damp);
     }
-    fibre_height=fur*select(.00089,.00031,s.uv2.y>=0.);
+    fibre_height=fur*select(.00089,.00024,s.uv2.y>=0.);
     if part>=14. && part<=17. && u.custom[0].x==5. {
         let wall=vec2(around,lengthwise);
         let grain=comb(wall*vec2(91.,5.))*(1.-smoothstep(.003,.023,width));

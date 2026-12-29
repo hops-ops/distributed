@@ -54,7 +54,8 @@ impl Breed {
                 // should never grow out through a dark forehead.
                 let [sx, sy] = self.head_bind()[1];
                 let buried = ease(sx - 0.165, sx - 0.092, p.x) * ease(sy - 0.075, sy - 0.012, p.y);
-                let length = bloom * (1. - 0.78 * shin) * (1. - 0.86 * tuck) * (1. - buried);
+                let short = if cat { 0.61 } else { 0.78 };
+                let length = bloom * (1. - short * shin) * (1. - 0.86 * tuck) * (1. - buried);
                 Guide {
                     direction,
                     length,
@@ -251,26 +252,48 @@ impl Animal {
         let breadth = (length * width).clamp(0.0011, 0.0054) * (0.79 + 0.39 * seed.unit());
         let wing = (cross + twist * n) * (0.5 * breadth);
         let base = p - n * 0.00042;
-        let colour = ink * (0.84 + 0.34 * seed.unit());
+        let colour = ink * (0.889 + 0.235 * seed.unit());
         let phase = seed.unit();
         let start = (self.positions.len() / 3) as u32;
-        for (q, side, t) in [(base - wing, -1., 0.), (base + wing, 1., 0.), (tip, 0., 1.)] {
+        let mut point = |q: Vec3, side: f32, t: f32| {
             self.positions.extend(q.to_array());
             self.normals.extend(n.to_array());
             self.colors.extend((colour * (0.88 + 0.29 * t)).to_array());
             // The common vertex and shadow hooks both receive UV0. A
-            // negative second coordinate marks the free tip and carries
-            // the lock length in millimetres. The fraction retains the
+            // negative second coordinate carries distance along the
+            // lock in millimetres. The fraction retains the
             // root's neck weight or curve parameter (always in 0..=1).
             let v = if t == 0. {
                 uv.y
             } else {
-                -(2. * (length * 1000.).round().max(1.) + uv.y)
+                -(2. * (t * length * 1000.).round().max(1.) + uv.y)
             };
             self.uv.extend([uv.x, v]);
             self.chart.extend([side, phase]);
             self.fibre.extend([p.y, t]);
+        };
+        point(base - wing, -1., 0.);
+        point(base + wing, 1., 0.);
+        point(tip, 0., 1.);
+        // The long outer coat first lifts away from the guard hairs below
+        // and then curls down. Short fur stays on a single triangle.
+        let curl = match self.breed.0 {
+            CAT => 0.032,
+            GOAT => 0.038,
+            _ => 0.047,
+        };
+        if length > curl {
+            let roll = (p.x * 41. + p.z * 67. + p.y * 29.).sin();
+            let loft = n * (0.166 + twist * 0.079);
+            let arc = cross * (0.086 * roll + 0.042 * twist);
+            let mid = base.lerp(tip, 0.5) + length * (loft + arc);
+            let fan = 0.55 * wing;
+            point(mid - fan, -0.5, 0.5);
+            point(mid + fan, 0.5, 0.5);
+            self.indices
+                .extend([0, 1, 4, 0, 4, 3, 3, 4, 2].map(|i| start + i));
+        } else {
+            self.indices.extend([start, start + 1, start + 2]);
         }
-        self.indices.extend([start, start + 1, start + 2]);
     }
 }

@@ -50,9 +50,12 @@ impl Animal {
         let goat = self.breed.0 == GOAT;
         let ink = rgb(pigment);
         let inside = rgb(if cat { 0x411c1f } else { 0x080609 });
-        let steps = if self.detail { [32, 64] } else { [19, 40] };
+        let steps = if self.detail { [28, 48] } else { [19, 40] };
         self.patch(NOSE, steps, |t, u| {
-            let (s, c) = ((u - 0.5) * TAU).sin_cos();
+            // Concentrate the samples around the nostril rim. The back
+            // half of the nose sits almost entirely inside the muzzle.
+            let angle = (u - 0.5) * TAU;
+            let (s, c) = (angle - 0.39 * angle.sin()).sin_cos();
             let (height, breadth) = (PI * (t - 0.5)).sin_cos();
             let cheek = breadth.max(0.).powf(if cat { 0.65 } else { 0.86 });
             let z = s * cheek * (0.89 + if cat { 0.43 * height } else { 0.2 * height });
