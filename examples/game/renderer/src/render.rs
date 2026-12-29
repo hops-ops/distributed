@@ -940,8 +940,11 @@ impl PitRenderer {
     /// fewer triangles for small details in the player's hands.
     #[wasm_bindgen(js_name = spareShaders)]
     pub fn spare_shaders(&self) {
-        let mut inner = self.inner.borrow_mut();
+        let inner = &mut *self.inner.borrow_mut();
         inner.arms.software = true;
+        if inner.training.is_some() {
+            inner.avatar_program.practice(&inner.gpu);
+        }
         if let Some(env) = &mut inner.environment {
             env.solid = Arc::clone(&env.stones[ruin::SOLID]);
             env.idols[0] = Arc::clone(&env.idols[1]);
@@ -2147,6 +2150,32 @@ impl PresentedView {
     }
 }
 
+// Bind the same pipeline for cover and a peer's equipment. Only constants
+// change when a second player arrives in the yard or enters the range.
+struct Training {
+    ground: Arc<Material>,
+    replica: Arc<Material>,
+    track: Arc<Material>,
+    health: Arc<Material>,
+}
+
+impl Training {
+    fn new(ground: MeshBasicMaterial) -> Self {
+        let part = |mode, tint| {
+            let mut surface = ground.clone();
+            surface.properties.vertex_uniforms[0][0] = mode;
+            surface.properties.color = palette(tint);
+            Arc::new(Material::Basic(surface))
+        };
+        Self {
+            replica: part(1., 0xffffff),
+            track: part(2., 0x1b1b1b),
+            health: part(2., 0x4caf50),
+            ground: Arc::new(Material::Basic(ground)),
+        }
+    }
+}
+
 struct Inner {
     clock: life::Clock,
     street: traffic::Street,
@@ -2175,7 +2204,7 @@ struct Inner {
     airfield: Option<flight::World>,
     sky: Sky,
     rock: Arc<Material>,
-    training: Option<Arc<Material>>,
+    training: Option<Training>,
     fog_program: Arc<ShaderProgram>,
     particles: particles::Particles,
     avatar_program: avatar::Programs,
@@ -2311,7 +2340,7 @@ impl Inner {
             surface.properties.vertex_program = Some(Arc::new(program));
             surface.properties.side = Side::Double;
             surface.properties.fog = false;
-            Some(Arc::new(Material::Basic(surface)))
+            Some(Training::new(surface))
         } else {
             None
         };
@@ -2323,6 +2352,10 @@ impl Inner {
         let mut box_geometry =
             distributed_game_three::three_rs_wasm::geometry::BoxGeometry::build(1.0, 1.0, 1.0)
                 .map_err(|err| err.to_string())?;
+        if training.is_some() {
+            let count = box_geometry.vertex_count();
+            set_colors(&mut box_geometry, vec![1.; count * 3])?;
+        }
         box_geometry
             .compute_bounding_sphere()
             .map_err(|err| err.to_string())?;
@@ -2719,10 +2752,27 @@ impl Inner {
     }
 
     fn training_mesh(&mut self, root: Object3D, room: (i32, i32)) -> Result<Vec<Object3D>, String> {
-        let material = self.training.as_ref().unwrap_or(&self.rock).clone();
+        let material = self
+            .training
+            .as_ref()
+            .map_or(&self.rock, |t| &t.ground)
+            .clone();
+        // The room root flips north to -Z. Bake that reflection into the
+        // vertices and cancel it on the mesh so the pipeline winding agrees
+        // with a player's weapon. Positions on the parent stay in room units.
+        let base = Pose {
+            scale: Vector3::new(1., 1., -1.),
+            ..Pose::default()
+        };
         let geometry =
-            |m: distributed_game_world::architecture::Mesh| -> Result<Arc<BufferGeometry>, String> {
+            |mut m: distributed_game_world::architecture::Mesh| -> Result<Arc<BufferGeometry>, String> {
                 let uv = crate::training::surface_uv(&m);
+                for p in m.positions.chunks_exact_mut(3) {
+                    p[2] = -p[2];
+                }
+                for face in m.indices.chunks_exact_mut(3) {
+                    face.swap(1, 2);
+                }
                 let mut geo = mesh_from(m.positions, uv, m.indices)?;
                 set_colors(&mut geo, m.colors)?;
                 Ok(Arc::new(geo))
@@ -2731,7 +2781,7 @@ impl Inner {
             root,
             geometry(crate::training::build(room, self.training.is_some()))?,
             Arc::clone(&material),
-            Pose::default(),
+            base,
         )?;
         let mut targets = Vec::new();
         if room == yard::RANGE {
@@ -2743,7 +2793,7 @@ impl Inner {
                 let shape = if target.moving() { &moving } else { &fixed };
                 let pose = Pose {
                     position: Vector3::new(x.into(), z.into(), y.into()),
-                    ..Pose::default()
+                    ..base
                 };
                 targets.push(self.spawn_material(
                     root,
@@ -3366,7 +3416,14 @@ impl Inner {
                     .scene_mut()
                     .add(root, group)
                     .map_err(|err| err.to_string())?;
-                let back_mat = self.material(0x1b1b1b);
+                let (back_mat, fill_mat) = if let Some(t) = &self.training {
+                    (t.track.clone(), t.health.clone())
+                } else {
+                    (
+                        self.material(0x1b1b1b),
+                        self.lit_overlay(if mob { 0xe04848 } else { 0x4caf50 }, 1.0),
+                    )
+                };
                 self.spawn_material(
                     group,
                     Arc::clone(&self.box_geom),
@@ -3376,7 +3433,6 @@ impl Inner {
                         ..Pose::default()
                     },
                 )?;
-                let fill_mat = self.lit_overlay(if mob { 0xe04848 } else { 0x4caf50 }, 1.0);
                 let fill = self.spawn_material(
                     group,
                     Arc::clone(&self.box_geom),
@@ -3868,7 +3924,7 @@ impl Inner {
             &mut self.rack,
             body.root,
             heading,
-            &self.rock,
+            self.training.as_ref().map_or(&self.rock, |t| &t.replica),
             detailed,
         )?;
         if let Some(blade) = body.blade {

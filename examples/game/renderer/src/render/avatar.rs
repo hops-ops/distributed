@@ -4,7 +4,7 @@ use super::{Arc, Color, NodeKind, Object3D, Quaternion, ShaderProgram};
 use crate::wardrobe::Outfit;
 use distributed_game_three::three_rs_wasm::{
     gltf::{import_animated, AnimatedGltf},
-    material::{Material, MeshStandardMaterial, Texture},
+    material::{Material, MeshBasicMaterial, MeshStandardMaterial, Texture},
     scene::Scene,
     shadow::ShadowProgram,
 };
@@ -22,6 +22,7 @@ mod keys;
 mod package;
 mod patterns;
 mod playback;
+mod practice;
 mod template;
 mod trail;
 mod travel;
@@ -34,9 +35,27 @@ pub(super) struct Programs {
     shadow: Option<Arc<ShadowProgram>>,
     white: Arc<Texture>,
     flat: Arc<Texture>,
+    practice: bool,
 }
 
 impl Programs {
+    /// Called before binding any players, only on software WebGPU at
+    /// Fathom. Reuse the rig, geometry, tint and albedo. The yard's fixed
+    /// sunlight needs neither the outdoor climate nor a full PBR pass.
+    pub(super) fn practice(&mut self, gpu: &super::GpuApp) {
+        self.practice = true;
+        self.color = Arc::new(ShaderProgram::with_projection_unvalidated(
+            gpu.renderer(),
+            concat!(
+                include_str!("avatar/deform.wgsl"),
+                "\n",
+                include_str!("avatar/practice.wgsl")
+            ),
+            &[],
+            "fn project_vertex(s:VertexOut, p:vec3f)->VertexOut{return s;}",
+        ));
+    }
+
     /// The untextured, double-sided parts in the Vesper wardrobe,
     /// including cuffs, carried items and the skin visible in open shoes.
     pub(super) fn accessory(&self) -> Arc<Material> {
@@ -51,6 +70,21 @@ impl Programs {
     /// Each combination of maps is one more shader to translate, and this is a
     /// long one. So every part has all of them, plain where its model has none.
     fn dress(&self, material: &mut Material) {
+        if self.practice {
+            let mut properties = material.properties().clone();
+            properties
+                .map
+                .get_or_insert_with(|| Arc::clone(&self.white));
+            properties.vertex_program = Some(Arc::clone(&self.color));
+            // The common layout supplies white for missing vertex colours.
+            // Keep strands cut out, while opaque texels pass unchanged.
+            properties.side = super::Side::Double;
+            properties.vertex_colors = true;
+            properties.alpha_to_coverage = true;
+            properties.alpha_test = properties.alpha_test.max(0.001);
+            *material = Material::Basic(MeshBasicMaterial { properties });
+            return;
+        }
         let maps = match material {
             Material::Standard(m) => Some(m),
             Material::Physical(m) => Some(&mut m.base),
@@ -114,6 +148,7 @@ impl Programs {
             shadow,
             white: plain([255; 4]).map_err(error)?,
             flat: plain([128, 128, 255, 255]).map_err(error)?,
+            practice: false,
         })
     }
 }
@@ -315,6 +350,7 @@ impl Avatar {
                     self.index,
                     outfit.physique,
                 )?;
+                self.wardrobe.practice_mesh(&mut mesh.geometry)?;
                 let properties = Arc::make_mut(&mut mesh.materials[0]).properties_mut();
                 if matches!(node.name.as_str(), "Face" | "Toes") || node.name.starts_with("Body_") {
                     properties.color = skin;

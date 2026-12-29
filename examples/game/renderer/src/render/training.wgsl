@@ -89,8 +89,17 @@ fn shade(s:VertexOut,base:vec4f)->vec4f{
     let to_eye=normalize(eye);
     let sun=normalize(vec3f(-shafts[4],1.,-shafts[5]));
     let pixel=length(fwidth(p));
+    // Health bars and carried weapons use the already-warm ground pipeline.
+    // The gun rotates with the player, unlike cover in room coordinates.
+    if u.custom[0].x==2. {return base;}
+    if u.custom[0].x==1. {
+        let axis=normalize((u.model*vec4f(s.local_normal,0.)).xyz)*local;
+        let diffuse=port_light(p,axis).x*max(0.,dot(sun,axis));
+        let c=base.rgb*(vec3f(.43,.52,.61)+vec3f(1.2,.94,.68)*diffuse);
+        return vec4f(sqrt(c/(c+.78)),1.);
+    }
     if length(p)>160. {return vec4f(port_sky(-to_eye,sun),1.);}
-    let n=normalize(s.local_normal);
+    let n=normalize(s.local_normal)*local;
     let projected=p.xz*abs(n.y)+p.xy*abs(n.z)+p.zy*abs(n.x);
     let grain=port_noise(projected*70.)-.5;
     let mottle=port_noise(projected*2.2+grain*.067);

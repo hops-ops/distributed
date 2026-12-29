@@ -15,6 +15,7 @@ pub(super) struct Template {
     animated: Vec<Object3D>,
     pub playback: playback::Bank,
     pub patterns: patterns::Patterns,
+    practice: super::practice::Layout,
 }
 
 impl Template {
@@ -59,6 +60,7 @@ impl Template {
             animated,
             playback,
             patterns: Default::default(),
+            practice: Default::default(),
         }))
     }
 
@@ -138,6 +140,16 @@ pub(super) struct Wardrobe {
 }
 
 impl Wardrobe {
+    pub fn practice_mesh(
+        &self,
+        geometry: &mut Arc<super::super::BufferGeometry>,
+    ) -> Result<(), String> {
+        if self.program.practice {
+            *geometry = self.template.practice.shared(geometry)?;
+        }
+        Ok(())
+    }
+
     pub fn mixer(&self) -> playback::Mixer {
         self.template.playback.bind(&self.bound)
     }

@@ -203,6 +203,12 @@ test(
 			await b.keyboard.press('Digit3');
 			await b.keyboard.press('KeyJ');
 			for (const p of [a, b]) await p.waitForFunction((live) => window.mobpit.firearms().training.phase === live, LIVE);
+			// The other player must have both a posed character and a carried
+			// weapon, including on the shared software WebGPU material layout.
+			for (const p of [a, b]) await p.waitForFunction(() => {
+				const { renderer } = window.mobpit;
+				return renderer.avatarStats()[0] > 0 && renderer.firearmStats()[5] > 0;
+			});
 			await b.waitForFunction(() => {
 				const s = window.mobpit.firearms();
 				return s.locked && s.weapon === 'rifle' && (s.arms & 15) === 3 && s.mag === 11 && s.smoke === 2;

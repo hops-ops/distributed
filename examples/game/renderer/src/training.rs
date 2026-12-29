@@ -447,11 +447,19 @@ mod tests {
         for source in [
             include_str!("render/training.wgsl"),
             include_str!("render/particles.wgsl"),
+            concat!(
+                include_str!("render/avatar/deform.wgsl"),
+                "\n",
+                include_str!("render/avatar/practice.wgsl"),
+            ),
         ] {
             let hooks = String::from(
                 r#"
-            struct VertexOut { local_normal: vec3f, position: vec3f, local_position:vec3f, uv:vec2f }
-            struct Uniforms { camera:vec4f, model:mat4x4f, custom:array<vec4f,16> }
+            struct VertexOut {
+                local_normal: vec3f, position: vec3f, local_position:vec3f, uv:vec2f,
+                normal:vec3f, view_position:vec3f, clip:vec4f, uv2:vec2f,
+            }
+            struct Uniforms { camera:vec4f, model:mat4x4f, view:mat4x4f, custom:array<vec4f,16> }
             @group(0) @binding(0) var<uniform> u:Uniforms;
             "#,
             ) + source;
