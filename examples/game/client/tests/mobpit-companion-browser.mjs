@@ -18,7 +18,11 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 				window.mobpit.client.render().some(e => e.fields.name === 'Scout' && e.fields.pet === expected), appearance);
 			assert.equal(await peer.page.evaluate(() => window.mobpit.pit.me().fields.pet), 0);
 		};
-		// Admission can precede the first HUD frame or the peer's first snapshot.
+		// Admission can precede the playable frame. The client sends
+		// only idle input while the arrival screen covers a new room.
+		await Promise.all([page, peer.page].map(p => p.waitForFunction(
+			() => window.mobpit.pit.arrival.snapshot()?.status === 'playable'
+		)));
 		await selection(0);
 		await page.keyboard.press('Digit7');
 		await selection(1);
@@ -34,9 +38,20 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		} finally {
 			await page.keyboard.up('KeyW');
 		}
+		const playerOrbit = await page.evaluate(() => window.mobpit.cameraState().slice(0, 3));
+		await page.keyboard.press('Digit0');
+		await page.waitForFunction(() => Math.abs(window.mobpit.cameraState()[2] - 3.05) < 0.001);
+		await page.mouse.move(620, 350);
+		await page.mouse.wheel(0, -260);
+		await page.waitForFunction(() => window.mobpit.cameraState()[2] < 2.55);
 		await call.click();
 		await selection(2);
 		assert.match(await call.textContent(), /Rime/);
+		assert.equal(await page.locator('.pet-camera').getAttribute('aria-pressed'), 'true');
+		assert.ok(await page.evaluate(() => window.mobpit.cameraState()[2] < 2.55));
+		await page.keyboard.press('Digit0');
+		await page.waitForFunction(prior => prior.every((v, i) =>
+			Math.abs(v - window.mobpit.cameraState()[i]) < 0.001), playerOrbit);
 		for (const [kind, name] of [[3, /Bramble/], [4, /Miso/], [5, /Flint/]]) {
 			await page.keyboard.press('Digit7');
 			await selection(kind);

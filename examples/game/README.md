@@ -744,11 +744,11 @@ timers through doorways.
 bar to choose a companion or recall it. **7** cycles through all five
 and recall. Press **8** or click the ability to use it. There is one
 12-second cooldown across all companions, including after a switch.
-In third person, press **0** to focus on your dog, cat or goat.
-Drag to orbit. Scroll in for a portrait that follows the animal’s head
-as it looks around. The player fades out for close portraits. Scroll
-back to include both of you. Press **0** or **Escape** to restore the
-player’s view.
+In third person, press **0** to focus on your companion. Drag to orbit.
+Scroll in for a portrait that follows the animal’s head. The camera widens
+as a bird takes flight and moves in as it perches on your shoulder.
+For a dog, cat or goat, the player fades out up close. Scroll back to
+include both of you. Press **0** or **Escape** to restore the player’s view.
 Press **minus** to cycle the active animal's coat, or select a swatch in
 **Pets**. Bramble has sable, black and tan, and frost coats. Miso has
 ginger, silver and tuxedo. Flint has chestnut, ivory and slate.

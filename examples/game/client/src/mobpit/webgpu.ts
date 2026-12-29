@@ -1467,7 +1467,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			me.pet_focus = true;
 			if (!priorOrbit) {
 				priorOrbit = view.cameraState();
-				view.setCamera(me.face - 0.9, me.pet === 4 ? 1.24 : 1.385, habitats ? 3.05 : 6.5);
+				// Look along the shoulder so that both wings clear the owner's head.
+				const bird = me.pet === 1 || me.pet === 2;
+				view.setCamera(me.face - (bird ? 0.33 : 0.9), me.pet === 4 ? 1.24 : 1.385, habitats ? 3.05 : 6.5);
 			}
 		} else {
 			if (me) me.pet_focus = undefined;
