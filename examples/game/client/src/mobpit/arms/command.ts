@@ -43,7 +43,7 @@ export function armed(input: PitInput, a: Action): PitInput {
 	const sequence = a.shot ? serial(a.shot.id) : a.gear | ((a.seed % 12) << 4) | (pouch << 8);
 	// Only the centre of the shotgun pattern goes over the wire. The room
 	// sweeps each pellet using the serial as the pattern seed.
-	const offset = a.shot?.pellets.length === 1 ? a.shot.pellets[0] : undefined;
+	const offset = a.shot?.pellets.length === 1 ? a.shot.pellets[0] : a.shot?.centre;
 	return {
 		mx: input.mx,
 		my: input.my,

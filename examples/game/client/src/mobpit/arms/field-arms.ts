@@ -144,8 +144,7 @@ export function fieldArms(o: Options) {
 		air = false,
 		travel = 0,
 		sprint = false;
-	let lastSway = { x: 0, y: 0 },
-		focal = 1,
+	let focal = 1,
 		turnX = 0,
 		turnY = 0;
 	let mounted = false,
@@ -238,7 +237,6 @@ export function fieldArms(o: Options) {
 		latched = false;
 		mounted = sprint = false;
 		turnX = turnY = 0;
-		lastSway = { x: 0, y: 0 };
 	}
 	function equip(next: GunId) {
 		if (preference && next !== kit.primary && next !== kit.sidearm) {
@@ -354,6 +352,7 @@ export function fieldArms(o: Options) {
 		ready() {
 			if (!id) return;
 			reset();
+			play.resetAim();
 			if (id !== kit.primary) play.readyNext();
 			equip(kit.primary);
 			hud.refresh();
@@ -802,11 +801,10 @@ export function fieldArms(o: Options) {
 		motion.mode = opts.viewMotion;
 		const shown = emphasis.step(elapsed);
 		const move = motion.step({ dt: Math.min(dt, shown), travel, speed, strafe, sprint, air, vertical, lean });
-		const kick = play.viewKick(dt);
-		const sway = play.sway;
-		if (!hud.modal)
-			camera.look(((kick.side + sway.x - lastSway.x) * DEG) / PIXEL, (-(kick.up + sway.y - lastSway.y) * DEG) / PIXEL);
-		lastSway = { x: sway.x, y: sway.y };
+		if (!hud.modal) {
+			const kick = play.viewKick(Math.min(elapsed, 0.25));
+			camera.look((kick.side * DEG) / PIXEL, (-kick.up * DEG) / PIXEL);
+		}
 		const aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
 		const hipFov = verticalFov(opts.fov + move.widen, aspect);
 		const aimed = hipFov + (zoomedFov(hipFov, g.zoom) - hipFov) * ads;

@@ -3,6 +3,8 @@ import test from 'node:test';
 
 import { Gunplay, SWAY } from '../src/mobpit/arms/gunplay.ts';
 import { GUN_IDS, gun } from '../src/mobpit/arms/loadouts.ts';
+import { armed, DEG } from '../src/mobpit/arms/command.ts';
+import { encodeInput } from '../src/generated/mobpit/input.ts';
 
 const idle = {
 	fire: false,
@@ -312,7 +314,63 @@ test('crouch taps and holds reach both stances in either mode, and a hold to pro
 	assert.deepEqual(play('toggle', [tap(0.1), tap(0.22)]), [undefined, 'sneak', undefined]);
 });
 
-test('at the recoil wall a burst leaves along the same lines at any frame rate, and elsewhere it does not', () => {
+test('render cadence cannot move a shot between 30 Hz commands, including scope sway and shotgun centres', () => {
+	const burst = (id, parts, rate) => {
+		const play = new Gunplay();
+		play.parts[id] = parts;
+		play.equip(id);
+		let yaw = 0.32, pitch = -0.12;
+		const bytes = [];
+		let frames = 0;
+		for (let tick = 0; tick < 160; tick++) {
+			const fire = (tick >= 45 && tick < 68) || (tick >= 76 && tick < 84) || tick === 92 || tick === 126;
+			const { shots } = play.step(1 / 30, { ...idle, ads: true, fire });
+			for (const shot of shots) {
+				const command = armed({ mx: 0, my: 0, buttons: 0, yaw, pitch }, {
+					id, parts, ads: true, seed: 7, shot, stance: 0, lean: 0, delay: 0, gear: 0
+				});
+				bytes.push(encodeInput(command));
+			}
+			// Multiple commands can leave without a frame, and several frames can show one tick.
+			frames += rate;
+			while (frames >= 30) {
+				const k = play.viewKick(1 / rate);
+				yaw -= DEG * k.side;
+				pitch += DEG * k.up;
+				frames -= 30;
+			}
+		}
+		return bytes;
+	};
+	for (const [id, parts] of [...GUN_IDS.map((id) => [id, 0]), ['assault', 0b0001_1001]]) {
+		const fast = burst(id, parts, 144);
+		assert.ok(fast.length > 1, id);
+		for (const rate of [5, 10, 15, 30, 60]) {
+			assert.deepEqual(burst(id, parts, rate), fast, `${id} at ${rate} fps`);
+		}
+	}
+});
+
+test('manual correction spends the visible climb once and a fresh spawn inherits no camera movement', () => {
+	const play = drawn('assault', 30);
+	play.step(1 / 30, { ...idle, fire: true });
+	const climb = play.viewKick(0.1);
+	assert.ok(climb.up > 0);
+	play.steer(-climb.up, -climb.side);
+	let rise = 0;
+	for (let i = 0; i < 120; i++) {
+		play.step(1 / 30, idle);
+		rise += play.viewKick(1 / 30).up;
+		assert.ok(rise >= -1e-8);
+	}
+	assert.ok(rise < 1e-5);
+	play.step(1 / 30, { ...idle, fire: true });
+	play.viewKick(1 / 60);
+	play.resetAim();
+	assert.deepEqual(play.viewKick(1 / 60), { up: 0, side: 0 });
+});
+
+test('the recoil wall removes shot dispersion even across different simulation step sizes', () => {
 	// Where each round leaves, degrees up and right of where the burst began: the view the frames have turned so far
 	// (`viewKick`, the player not correcting) plus the round's own offset. ARMS-REQ-025, gunplay.ts `Intent.pattern`.
 	const burst = (rate, pattern) => {
