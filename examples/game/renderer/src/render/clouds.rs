@@ -275,11 +275,11 @@ impl Clouds {
         pages: [f32; 4],
     ) -> Result<(), String> {
         let now = aloft(sky, origin + eye);
-        let moved = [self.previous, self.current].map(|page| {
-            let way = now - self.seen_from[page as usize];
-            [way.x, way.z]
+        let seen = [self.previous, self.current].map(|page| {
+            let from = self.seen_from[page as usize];
+            Vector3::new(now.x - from.x, from.y, now.z - from.z)
         });
-        self.overcast.cast(gpu, sky, eye, pages, moved)
+        self.overcast.cast(gpu, sky, eye, pages, seen)
     }
 }
 

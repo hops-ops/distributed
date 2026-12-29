@@ -4,22 +4,23 @@
 struct Frame {
     start:vec4<f32>, // from the eye to the first place of both maps XZ
     sun:vec4<f32>, // the way to it, how much the clouds matter
-    pages:vec4<f32>, // as `dome` in climate.wgsl, but how high the clouds are over the eye
-    // How far the clouds have come since each of the two, against the eye.
-    moved:vec4<f32>,
+    pages:vec4<f32>, // as `dome` in climate.wgsl, but how high the clouds are
+    // From where each of the two was seen to the clouds over the eye.
+    seen:array<vec4<f32>,2>,
 }
 @group(0) @binding(0) var<uniform> frame:Frame;
 @group(0) @binding(1) var<storage,read> sky_pages:array<u32>;
 @group(0) @binding(2) var<storage,read_write> field:array<u32>;
 
-fn hidden_by(page:f32,at:vec2<f32>)->f32 {
-    return cloud_page(cloud_place(normalize(vec3(at.x,frame.pages.w,at.y))),u32(page)).a;
+fn hidden_by(page:f32,way:vec3<f32>)->f32 {
+    return cloud_page(cloud_place(normalize(way)),u32(page)).a;
 }
 fn taken(cell:vec2<u32>,map:u32)->f32 {
     let place=vec2<f32>(cell);
     let way=select(frame.start.xy+OVERCAST_STEPS.x*place,frame.start.zw+OVERCAST_STEPS.y*place,map==1u);
     let at=way+frame.sun.xz*frame.pages.w/frame.sun.y;
-    let hidden=mix(hidden_by(frame.pages.x,at+frame.moved.xy),hidden_by(frame.pages.y,at+frame.moved.zw),frame.pages.z);
+    let there=vec3(at.x,0.,at.y);
+    let hidden=mix(hidden_by(frame.pages.x,there+frame.seen[0].xyz),hidden_by(frame.pages.y,there+frame.seen[1].xyz),frame.pages.z);
     // Nothing ends where the wide map does. Some light gets through every cloud.
     let rim=min(place,f32(OVERCAST_SIDE-1u)-place);
     return .88*frame.sun.w*hidden*select(1.,smoothstep(0.,6.,min(rim.x,rim.y)),map==1u);

@@ -188,14 +188,15 @@ fn drop_twig(on:Litter,p:vec2<f32>,few:f32)->Litter{
         // They grew in short straight pieces.
         let bent=dot(o,vec2(-way.y,way.x))+.13*abs(fract(along*2.3+r.y*5.)-.5)-.05*abs(fract(along*6.1+r.x*7.)-.5)-.04;
         let thick=(.005+.008*r.y)*2.5*(1.-.45*along/long);
-        // A side shoot.
-        let shoot=abs(bent-.55*max(along-.05,0.))+.4*thick;
-        let far=min(abs(bent),select(9.,shoot,along<long*.7));
+        // A side shoot, which is thinner.
+        let fork=bent-.55*max(along-.05,0.);
+        let onto=along<long*.7 && abs(fork)+.4*thick<abs(bent);
+        let far=select(abs(bent),abs(fork)+.4*thick,onto);
         if abs(along)>long || far>thick+.06 {continue;}
         if far>thick {litter.color*=mix(.6,1.,(far-thick)/.06); continue;}
-        let round=bent/thick;
+        let round=select(bent,fork/.6,onto)/thick;
         litter.color=mix(vec3(.120,.085,.060),vec3(.330,.285,.225),fract(r.y*7.7))*(1.-.45*round*round);
-        litter.tilt=vec2(-way.y,way.x)*1.3*clamp(round,-1.,1.);
+        litter.tilt=vec2(-way.y,way.x)*1.3*round;
         litter.lies+=1.;
     }
     return litter;
@@ -224,6 +225,7 @@ fn fallen(earth:vec3<f32>,shed:f32,p:vec2<f32>,moss:f32,pigment:vec3<f32>,clumps
     for(var k=3;k<5;k++){litter=drop_leaf(litter,p,k,mix(1.,mix(.86,.30,season),shed),autumn);}
     litter.color=mix(mean,litter.color,near);
     litter.tilt*=near;
+    litter.lies=min(litter.lies,1.)*near;
     return litter;
 }
 // Short blades of grass lying across one another, 4 mm wide: how far up the topmost
@@ -481,7 +483,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let green=mix(vec3(.050,.088,.016),vec3(.210,.330,.055),mix(.5,tuft.x,near)*(.6+.4*stone_noise(vec3(p.x,5.,p.y),260.)));
         shed*=smoothstep(.0,.25,shed+.2*mottling);
         litter=fallen(ground,shed,p,moss,green*(1.-.35*wet),-.022*tuft.yw,near,pixel);
-        ground=litter.color*(1.-.35*wet*min(litter.lies,1.));
+        ground=litter.color*(1.-.35*wet*litter.lies);
     }
     if burnable {
         // Fresh soot is black, the cooler leeward pockets retain pale ash.
@@ -585,7 +587,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         s6k_rough=clamp(alb.a,.28,.96);
         shaded*=mix(1.,nrm.b,.55*s6k_on);
     }
-    let lain=min(litter.lies,1.)*(1.-bare);
+    let lain=litter.lies*(1.-bare);
     if lain>0. {cobble=mix(cobble,vec4(litter.tilt*.55,.8,.5),lain);}
     // The second UV stores negative cut depth in place of living straw.
     // Draw fractured turf, a humus seam, iron-rich subsoil and coarse till
@@ -617,6 +619,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         soil_weather=mix(soil_weather,vec2(0.,damp),margin);
         road_surface*=1.-margin;
         cinders*=1.-margin;
+        powder.much*=1.-margin;
         outcrop.y*=1.-margin;
     }
     let footprint=max(length(dpdx(s.position.xz)),length(dpdy(s.position.xz)));

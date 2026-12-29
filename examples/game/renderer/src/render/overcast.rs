@@ -46,7 +46,7 @@ pub(super) struct Overcast {
 
 impl Overcast {
     pub async fn new(gpu: &GpuApp, pages: &GpuBuffer, field: &GpuBuffer) -> Result<Self, String> {
-        let frame = GpuBuffer::zeroed(gpu.renderer(), 64, BufferAccess::Uniform)
+        let frame = GpuBuffer::zeroed(gpu.renderer(), 80, BufferAccess::Uniform)
             .map_err(|e| e.to_string())?;
         let source = format!(
             "const OVERCAST_SIDE={SIDE}u;\nconst OVERCAST_STEPS=vec2<f32>({},{});\nconst OVERCAST_START={}u;\n{}{}\n{}",
@@ -67,15 +67,15 @@ impl Overcast {
         Ok(Self { frame, kernel })
     }
 
-    /// `pages` are the two of the sky and how far it is between them, `moved` how
-    /// far the clouds have come since each, against the eye.
+    /// `pages` are the two of the sky and how far it is between them, `seen` the way
+    /// that the clouds have come since each, against the eye, and how high that was.
     pub fn cast(
         &self,
         gpu: &GpuApp,
         sky: &atmosphere::SkyCycle,
         eye: Vector3,
         pages: [f32; 4],
-        moved: [[f64; 2]; 2],
+        seen: [Vector3; 2],
     ) -> Result<(), String> {
         let smooth = |from: f64, to: f64, x: f64| {
             let t = ((x - from) / (to - from)).clamp(0., 1.);
@@ -91,10 +91,11 @@ impl Overcast {
         let frame = [
             [a - eye.x, b - eye.z, c - eye.x, d - eye.z],
             [sun.x, sun.y.max(0.06), sun.z, much],
-            [previous, current, between, HEIGHT - eye.y],
-            [moved[0][0], moved[0][1], moved[1][0], moved[1][1]],
+            [previous, current, between, HEIGHT],
+            [seen[0].x, HEIGHT - seen[0].y, seen[0].z, 0.],
+            [seen[1].x, HEIGHT - seen[1].y, seen[1].z, 0.],
         ];
-        let mut bytes = [0; 64];
+        let mut bytes = [0; 80];
         for (v, to) in frame.iter().flatten().zip(bytes.as_chunks_mut::<4>().0) {
             *to = (*v as f32).to_le_bytes();
         }
