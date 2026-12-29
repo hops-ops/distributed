@@ -510,3 +510,31 @@ fn routing_never_misses_a_read_the_filter_admits() {
     }
     assert!(admitted > 1_000 && asleep > 1_000, "{admitted} {asleep}");
 }
+
+#[test]
+#[ignore = "changes are let go only when no read is behind: under steady load the last 1,024 stay"]
+fn a_change_every_read_has_seen_is_let_go() {
+    let mut engine = Named::default();
+    let (alice, bob) = alice_and_bob(&mut engine);
+    assert_eq!(
+        woken(&mut engine, change([owned("a1", "alice")])),
+        ["alice"]
+    );
+    // The two take turns: one of them is always behind, by one change or two.
+    for _ in 0..200 {
+        assert_eq!(woken(&mut engine, change([owned("b1", "bob")])), ["bob"]);
+        while engine.next(alice.id).is_some() {}
+        alice.wait(&mut engine, "alice", &["a1"]);
+        assert_eq!(
+            woken(&mut engine, change([owned("a1", "alice")])),
+            ["alice"]
+        );
+        while engine.next(bob.id).is_some() {}
+        bob.wait(&mut engine, "bob", &["b1"]);
+    }
+    let kept = engine.changes.len();
+    assert!(
+        kept <= 2,
+        "{kept} changes are kept for a read that needs one"
+    );
+}

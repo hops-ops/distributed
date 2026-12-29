@@ -35,6 +35,10 @@ struct LiveNotes {
 
 const TABLE: &str = "live_notes";
 
+mod pace;
+mod race;
+mod wide;
+
 fn registry() -> TableSchemaRegistry {
     let mut registry = TableSchemaRegistry::new();
     registry
