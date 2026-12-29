@@ -394,6 +394,7 @@ fn jaw_paw_and_brow_meet_the_target_surface_on_approach_and_when_crowded() {
             m.y = owner.y + y;
             m.tier = tier;
             assert!(pet.rush(&field, m, CONTACT + 1, 1));
+            assert_eq!(pet.pose(owner, 0).speed, 0.);
             let [x, y, _] = pet.pose(owner, 0).offset;
             let gap = (owner.x + x - m.x).hypot(owner.y + y - m.y) - tier_stats(tier).3;
             assert!(
@@ -552,6 +553,86 @@ fn a_follower_steps_out_of_the_owners_feet_and_does_not_cut_through_a_turn() {
             pet.follow(&field, owner, std::f32::consts::PI, 1);
             let [dx, dy, _] = pet.pose(owner, 0).offset;
             assert!(dx.hypot(dy) > 0.78, "pet {kind} cut across the owner");
+        }
+    }
+}
+
+#[test]
+fn a_follower_turns_before_accelerating_and_faces_forward_again_at_heel() {
+    let h = Hunt::new(1);
+    let room = h.room.zone();
+    let solids = Colliders::new();
+    let field = Field {
+        movement: &room.movement,
+        landscape: &room.landscape,
+        solids: &solids,
+    };
+    let start = MoveState {
+        x: 6.6,
+        y: 4.5,
+        ..Default::default()
+    };
+    let owner = MoveState { x: 4.5, ..start };
+    let angle = |d: f32| d.sin().atan2(d.cos()).abs();
+    for kind in [DOG, CAT, GOAT] {
+        for elapsed in [1, 2, 4] {
+            let dt = f32::from(elapsed) * movement::DT;
+            let mut pet = Trail::start(&field, start, 0., kind);
+            let home = pet.pose(start, 0).offset;
+            let mut last = pet.pose(owner, 0);
+            for _ in 0..(60 / elapsed) {
+                pet.follow(&field, owner, 0., elapsed);
+                let next = pet.pose(owner, 0);
+                let turn = angle(next.yaw - last.yaw);
+                assert!(
+                    turn <= 9. * dt + 0.0001,
+                    "pet {kind} spun {turn} rad in {dt} s"
+                );
+                let travel =
+                    (next.offset[0] - last.offset[0]).hypot(next.offset[1] - last.offset[1]);
+                if travel > 0.001 {
+                    assert!(next.yaw.cos() < -0.32, "pet {kind} ran backwards");
+                }
+                assert!(next.speed <= last.speed + 33. * dt + 0.0001);
+                last = next;
+            }
+            assert!((last.offset[0] - home[0]).abs() < 0.017);
+            assert!(angle(last.yaw) < 0.001 && last.speed == 0.);
+        }
+    }
+}
+
+#[test]
+fn one_step_at_heel_does_not_spin_the_pet_around() {
+    let h = Hunt::new(1);
+    let room = h.room.zone();
+    let solids = Colliders::new();
+    let field = Field {
+        movement: &room.movement,
+        landscape: &room.landscape,
+        solids: &solids,
+    };
+    let start = MoveState {
+        x: 4.5,
+        y: 4.5,
+        ..Default::default()
+    };
+    for kind in [DOG, CAT, GOAT] {
+        for (x, y) in [(-0.21, 0.), (0., 0.29), (0., -0.27)] {
+            let owner = MoveState {
+                x: start.x + x,
+                y: start.y + y,
+                ..start
+            };
+            let mut pet = Trail::start(&field, start, 0., kind);
+            let home = pet.pose(start, 0).offset;
+            for _ in 0..20 {
+                pet.follow(&field, owner, 0., 1);
+                assert_eq!(pet.pose(owner, 0).yaw, 0.);
+            }
+            let at = pet.pose(owner, 0);
+            assert!((home[0] - at.offset[0]).hypot(home[1] - at.offset[1]) < 0.017);
+            assert_eq!(at.speed, 0.);
         }
     }
 }

@@ -181,11 +181,22 @@ impl Trail {
     fn advance(&mut self, field: &Field<'_>, to: Point, dt: f32) {
         let next = field.walk(self.at, to, self.size);
         self.speed = distance(self.at, next) / dt;
-        if self.speed > 0.045 {
-            self.heading = (next[1] - self.at[1]).atan2(next[0] - self.at[0]);
-        }
         self.at = next;
         self.settle(field);
+    }
+
+    /// Turn along the short arc and return how much of it is left.
+    /// At heel the paws can finish turning without any translation.
+    fn turn(&mut self, yaw: f32, dt: f32) -> f32 {
+        if self.heading == yaw {
+            return 0.;
+        }
+        let (s, c) = (yaw - self.heading).sin_cos();
+        let delta = s.atan2(c);
+        let limit = 9. * dt;
+        let remaining = delta - delta.clamp(-limit, limit);
+        self.heading = yaw - remaining;
+        remaining.abs()
     }
 
     pub fn follow(&mut self, field: &Field<'_>, s: MoveState, face: f32, elapsed: u16) {
@@ -202,7 +213,7 @@ impl Trail {
         // formation on every tick in a room full of stationary players.
         if distance(self.at, spots[0]) < 0.016 {
             self.speed = 0.;
-            self.heading = face;
+            self.turn(face, dt);
             self.settle(field);
             return;
         }
@@ -229,17 +240,27 @@ impl Trail {
                 .unwrap_or(home)
         };
         let d = distance(self.at, target);
-        let max = (10.5 * self.support.pace).max(5.);
-        let speed = (6.1 * d).min(max).min(self.speed + 33. * dt);
+        // The return path after a hit often starts almost straight
+        // behind the animal. Set the feet first, then open the stride
+        // as the hips come around. Keep the swept path to the waypoint.
         let t = if d < 0.016 {
+            self.turn(face, dt);
             0.
+        } else if d < 0.39 && self.speed < 1.6 && (self.heading - face).cos() > 0.84 {
+            // Match a small adjustment at heel with one side or back
+            // step. A complete about-face and back would overreact.
+            self.turn(face, dt);
+            let speed = (6.1 * d).min(1.4).min(self.speed + 33. * dt);
+            (speed * dt / d).min(1.)
         } else {
+            let yaw = (target[1] - self.at[1]).atan2(target[0] - self.at[0]);
+            let remaining = self.turn(yaw, dt);
+            let align = (1. - (remaining / 1.21).powi(2)).max(0.);
+            let max = (10.5 * self.support.pace).max(5.) * align;
+            let speed = (6.1 * d).min(max).min(self.speed + 33. * dt);
             (speed * dt / d).min(1.)
         };
         self.advance(field, toward(self.at, target, t), dt);
-        if self.speed < 0.12 {
-            self.heading = face;
-        }
     }
 
     fn gap(&self, m: &Mob) -> f32 {
@@ -291,6 +312,11 @@ impl Trail {
         let t = (f32::from(elapsed) / remaining).min(1.);
         self.advance(field, toward(self.at, self.contact(m), t), dt);
         self.heading = (m.y - self.at[1]).atan2(m.x - self.at[0]);
+        if t == 1. {
+            // Feet hold here for the impact. The return starts at rest
+            // even if the approach used the full speed of a charge.
+            self.speed = 0.;
+        }
         self.gap(m) < 0.02
     }
 }
