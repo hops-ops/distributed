@@ -144,7 +144,7 @@ impl Look {
 // Convert the hand prop once. Its local millimetres become metres
 // under the instance scale, with the finish id in the first UV channel.
 fn canister() -> Result<BufferGeometry, String> {
-    let mut shape = crate::firearms::Shape::new(0, true);
+    let mut shape = crate::firearms::Shape::new(0, crate::firearms::Detail::Replica);
     shape.canister(false);
     let mut xyz = Vec::with_capacity(shape.vertices.len() * 3);
     let mut uv = Vec::with_capacity(shape.vertices.len() * 2);

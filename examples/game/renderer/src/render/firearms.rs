@@ -5,7 +5,7 @@ use super::{Camera, CanvasOutput, GpuApp, Light, NodeKind, Object3D, Vector3};
 use crate::firearms::{
     bounds::Batches,
     pose::{Frame, Uniforms, FOCAL},
-    Kit, Vertex,
+    Detail, Kit, Vertex,
 };
 use distributed_game_three::three_rs_wasm::{
     render_target::{RenderTarget, RenderTargetOptions},
@@ -15,6 +15,7 @@ use distributed_game_three::wgpu::{self, util::DeviceExt};
 
 struct Mesh {
     kit: Kit,
+    detail: Detail,
     batches: Batches,
     geometry: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -201,11 +202,15 @@ impl Pass {
         })
     }
 
-    fn prepare(&mut self, gpu: &GpuApp, kit: Kit) -> usize {
-        if let Some(index) = self.models.iter().position(|m| m.kit == kit) {
+    fn prepare(&mut self, gpu: &GpuApp, kit: Kit, detail: Detail) -> usize {
+        if let Some(index) = self
+            .models
+            .iter()
+            .position(|m| m.kit == kit && m.detail == detail)
+        {
             return index;
         }
-        let mesh = kit.build(false);
+        let mesh = kit.build(detail);
         let upload = |bytes, usage| {
             gpu.renderer()
                 .device
@@ -217,6 +222,7 @@ impl Pass {
         };
         let model = Mesh {
             kit,
+            detail,
             batches: Batches::new(&mesh),
             geometry: upload(
                 bytemuck::cast_slice(&mesh.vertices),
@@ -384,6 +390,7 @@ impl Pass {
 
 #[derive(Default)]
 pub(super) struct Arms {
+    pub software: bool,
     pub frame: Frame,
     pass: Option<Pass>,
     pub frames: u32,
@@ -392,6 +399,15 @@ pub(super) struct Arms {
 }
 
 impl Arms {
+    pub fn stow(&mut self) {
+        // Release depth, lens and mesh allocations. The adapter choice
+        // survives holstering, death, driving and temporary menus.
+        *self = Self {
+            software: self.software,
+            ..Self::default()
+        };
+    }
+
     pub fn present(
         &mut self,
         gpu: &mut GpuApp,
@@ -429,7 +445,12 @@ impl Arms {
                 None,
             );
         }
-        let index = pass.prepare(gpu, kit);
+        let detail = if self.software && !f.preview {
+            Detail::Compact
+        } else {
+            Detail::Full
+        };
+        let index = pass.prepare(gpu, kit, detail);
         pass.scope(gpu, camera, f, kit)?;
         let eye = gpu.scene().get(camera).map_err(|e| e.to_string())?;
         let sun = gpu.scene().get(gpu.sun_node()).map_err(|e| e.to_string())?;

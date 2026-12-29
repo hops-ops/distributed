@@ -150,7 +150,7 @@ mod tests {
                 preview: true,
                 ..idle
             });
-            let mesh = kit.build(false);
+            let mesh = kit.build(Detail::Full);
             for v in &mesh.vertices {
                 let part = v.part as usize;
                 let shown = bench[part] != Mat4::ZERO;

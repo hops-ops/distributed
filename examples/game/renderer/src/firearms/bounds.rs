@@ -124,13 +124,13 @@ impl Batches {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::firearms::{pose::Frame, Kit};
+    use crate::firearms::{pose::Frame, Detail, Kit};
 
     #[test]
     fn visible_vertices_survive_culling_and_focus_covers_the_right_pixels() {
         for (slot, parts) in [(2, 0), (3, 2), (4, 0), (4, 1), (5, 0), (8, 0)] {
             let kit = Kit::checked(slot, parts, 281).unwrap();
-            let shape = kit.build(false);
+            let shape = kit.build(Detail::Full);
             let batches = Batches::new(&shape);
             let hip = Frame {
                 slot,

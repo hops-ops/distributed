@@ -937,11 +937,13 @@ impl PitRenderer {
             .set_pixel_limit(Some(pixels.max(1)));
     }
 
-    /// Without a graphics card it takes many seconds to translate a shader. Do
-    /// without those that only save time.
+    /// On software WebGPU, spare optional shader translations and use
+    /// fewer triangles for small details in the player's hands.
     #[wasm_bindgen(js_name = spareShaders)]
     pub fn spare_shaders(&self) {
-        if let Some(env) = &mut self.inner.borrow_mut().environment {
+        let mut inner = self.inner.borrow_mut();
+        inner.arms.software = true;
+        if let Some(env) = &mut inner.environment {
             env.solid = Arc::clone(&env.stones[ruin::SOLID]);
             env.idols[0] = Arc::clone(&env.idols[1]);
         }
@@ -1255,7 +1257,7 @@ impl PitRenderer {
     pub fn set_firearm(&self, json: &str) -> Result<(), JsValue> {
         let mut inner = self.inner.borrow_mut();
         if json.is_empty() {
-            inner.arms = Default::default();
+            inner.arms.stow();
         } else {
             inner.arms.frame =
                 serde_json::from_str(json).map_err(|err| JsValue::from_str(&err.to_string()))?;
