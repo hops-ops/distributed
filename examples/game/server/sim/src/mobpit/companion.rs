@@ -14,6 +14,21 @@ pub const POUNCE: u8 = 5;
 pub const CHARGE: u8 = 6;
 
 pub const FLIGHT: u8 = 30;
+
+/// A greeting uses the idle action's otherwise empty countdown. Four
+/// room ticks per stamp leave four seconds for approach, contact and
+/// release. An older client still sees an idle companion.
+pub const GREETING: u8 = 30;
+pub const GREETING_STEP: u8 = 4;
+pub fn greeting(status: u32) -> u8 {
+    let clock = status as u8;
+    if clock <= GREETING {
+        clock
+    } else {
+        0
+    }
+}
+
 /// The room found no reachable victim for an explicit offensive order.
 pub const NO_TARGET: u32 = 1 << 15;
 

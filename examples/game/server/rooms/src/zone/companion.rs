@@ -160,6 +160,7 @@ pub(super) struct Companion {
     ticks: u8,
     point: [i8; 3],
     requested: bool,
+    greeting: u8,
     no_target: u8,
     dirty: bool,
     target: Option<(usize, Life)>,
@@ -224,7 +225,11 @@ impl Companion {
     }
 
     pub fn pose(&self, owner: MoveState) -> (u32, u32) {
-        let clock = (self.action << 5) | self.ticks;
+        let clock = if self.greeting != 0 {
+            self.greeting.div_ceil(GREETING_STEP)
+        } else {
+            (self.action << 5) | self.ticks
+        };
         let cooldown = self.bond.cooldown.div_ceil(30) as u8;
         let (status, offset) = if let Some(trail) = &self.trail {
             trail
@@ -270,6 +275,14 @@ impl Companion {
             }
         } else if order == 3 && self.bond.kind() != 0 {
             self.requested = true;
+        } else if order >> 8 == 3
+            && order as u8 == self.bond.kind()
+            && self.bond.kind() != 0
+            && self.action == 0
+            && self.greeting == 0
+            && !self.requested
+        {
+            self.greeting = GREETING * GREETING_STEP;
         } else if order >> 8 == 1 {
             // An absolute, species-specific coat order never calls a pet or
             // resets its guard, movement, attack, cooldown or target.
@@ -289,6 +302,7 @@ impl Companion {
     }
 
     fn land(&mut self) {
+        self.greeting = 0;
         self.target = None;
         self.no_target = 0;
         self.ticks = 0;
@@ -338,6 +352,26 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
         pet.trail = None;
         return None;
     }
+    // There is no action queue or cooldown for a greeting. Preserve
+    // the first tick of every manual order and automatic assist.
+    if pet.greeting != 0 {
+        let quiet = !request
+            && p.approach.alert == 0
+            && p.state.travel & (rooms::living::MODE | rooms::living::USING) == rooms::living::FOOT
+            && p.state.air == 0
+            && p.state.dash == 0
+            && p.state.vx.hypot(p.state.vy) < 0.12
+            && p.swing_anim == 0
+            && p.shot_anim == 0
+            && p.melee.defense() == 0
+            && p.hands.visible() == 0
+            && p.pull.is_none();
+        pet.greeting = if quiet {
+            pet.greeting.saturating_sub(ticks)
+        } else {
+            0
+        };
+    }
     if kind >= DOG {
         let trail = pet
             .trail
@@ -345,6 +379,10 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
         if !trail.remember(field, p.state, p.face, kind) {
             pet.land();
         } else if pet.target.is_none() || pet.ticks <= CONTACT - 3 {
+            if pet.greeting != 0 && trail.greet(field, p.state, p.face, kind, elapsed) {
+                return None;
+            }
+            pet.greeting = 0;
             trail.follow(field, p.state, p.face, elapsed);
         }
     }

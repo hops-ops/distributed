@@ -73,6 +73,75 @@ impl Hunt {
 }
 
 #[test]
+fn an_idle_greeting_is_visible_for_one_visit_and_never_restarts_from_duplicates() {
+    for call in [1, 2, 4, 5, 6] {
+        let kind = selection(call).unwrap();
+        let mut h = Hunt::new(2);
+        let before = h.tick(order(call));
+        let other = if kind == CAT { DOG } else { CAT };
+        assert_eq!(
+            greeting(h.tick(order(0x300 | u16::from(other))).pet_status),
+            0
+        );
+        let touch = order(0x300 | u16::from(kind));
+        let first = h.tick(touch);
+        assert_eq!(greeting(first.pet_status), GREETING, "{kind} {first:?}");
+        h.wait(31);
+        let during = h.tick(order(0x300 | u16::from(kind)));
+        assert_eq!(greeting(during.pet_status), GREETING - 8);
+        assert_eq!(during.pet, before.pet);
+        assert_eq!(during.pet_status >> 8 & 255, 0);
+        if kind >= DOG {
+            let range = |v: &PlayerView| {
+                let [x, y, _] = GroundPose::unpack(v.pet_status, v.pet_offset).offset;
+                x.hypot(y)
+            };
+            assert!((0.48..0.94).contains(&range(&during)));
+            assert!(range(&during) < range(&before) - 0.24);
+        }
+        h.wait(86);
+        let last = h.tick(PitInput::default());
+        assert_eq!(last.pet_status as u8, 0);
+        assert_eq!(h.room.zone().mobs[0].hp, 60);
+    }
+}
+
+#[test]
+fn casting_moving_and_recalling_interrupt_a_greeting_on_the_same_tick() {
+    for next in [
+        order(3),
+        PitInput {
+            mx: 127,
+            ..Default::default()
+        },
+        order(0),
+        PitInput {
+            buttons: PitInput::ATTACK,
+            ..Default::default()
+        },
+    ] {
+        let mut h = Hunt::new(1);
+        h.tick(order(4));
+        let call = h.tick(order(0x300 | u16::from(DOG)));
+        assert_eq!(greeting(call.pet_status), GREETING);
+        h.wait(34);
+        let expected = match next.companion() {
+            Some(3) => GUARD,
+            _ if next.buttons & PitInput::ATTACK != 0 => STRIKE,
+            _ => 0,
+        };
+        let v = h.tick(next);
+        assert_eq!(greeting(v.pet_status), 0);
+        assert_eq!(v.pet_status as u8 >> 5, expected);
+        if expected != 0 {
+            assert_eq!(v.pet_status & 31, u32::from(FLIGHT));
+            let busy = h.tick(order(0x300 | u16::from(DOG)));
+            assert_eq!(busy.pet_status as u8 >> 5, expected);
+        }
+    }
+}
+
+#[test]
 fn no_target_through_walls_or_between_storeys() {
     let h = Hunt::new(1);
     let pit = h.room.zone();
@@ -537,12 +606,18 @@ fn a_follower_steps_out_of_the_owners_feet_and_does_not_cut_through_a_turn() {
         };
         // Both flanks are blocked. A clear spot behind the owner is preferable
         // to planting all four feet inside the player's boots.
-        let outside = Trail::start(&field, owner, 0., kind).pose(owner, 0);
+        let mut waiting = Trail::start(&field, owner, 0., kind);
+        let outside = waiting.pose(owner, 0);
+        // A clear flank at the start does not let a hand or animal pass
+        // through a newly closed door.
+        assert!(!waiting.greet(&passage, owner, 0., kind, 1));
+        assert_eq!(waiting.pose(owner, 0).offset, outside.offset);
         let mut pet = Trail::arrive(&passage, owner, 0., kind, Some(outside));
         // The old flank is across the wall. Choose a reachable position
         // before sending the first frame, even if the old room was open.
         let [x, y, _] = pet.pose(owner, 0).offset;
         assert!(x < -0.8 && y.abs() < 0.1);
+        assert!(!pet.greet(&passage, owner, 0., kind, 1));
         for _ in 0..25 {
             pet.follow(&passage, owner, 0., 1);
         }

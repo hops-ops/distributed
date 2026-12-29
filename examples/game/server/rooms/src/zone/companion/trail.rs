@@ -255,6 +255,56 @@ impl Trail {
         remaining.abs()
     }
 
+    // Let the animal come to the hand on its current side. Both walks
+    // have to be clear. A wall between the two must block a greeting
+    // even when the animal can reach the spot on its own.
+    pub fn greet(
+        &mut self,
+        field: &Field<'_>,
+        s: MoveState,
+        face: f32,
+        kind: u8,
+        elapsed: u16,
+    ) -> bool {
+        let (sin, cos) = face.sin_cos();
+        let home = [s.x, s.y];
+        let side = (self.at[0] - s.x) * sin - (self.at[1] - s.y) * cos;
+        if side.abs() < 0.34 || (face - self.heading).cos() < 0.55 || self.support.travel == SWIM {
+            return false;
+        }
+        let (across, ahead, turn) = match kind {
+            CAT => (0.575, 0., 0.24),
+            GOAT => (0.89, -0.083, 0.21),
+            _ => (0.796, -0.038, 0.27),
+        };
+        let sign = side.signum();
+        let yaw = face + sign * turn;
+        let spot = [
+            s.x + sin * across * sign + cos * ahead,
+            s.y - cos * across * sign + sin * ahead,
+        ];
+        let d = distance(self.at, spot);
+        if d > 0.82
+            || (self.support.z - s.z).abs() > 0.13
+            || (floor_at(field.movement.ground(), spot[0], spot[1]) - s.z).abs() > 0.1
+            || field.at_heel(spot, yaw, self.size, self.reach) != spot
+            || !field.open(home, spot, self.size)
+            || !field.open(self.at, spot, self.size)
+        {
+            return false;
+        }
+        let dt = f32::from(elapsed.min(9)) * movement::DT;
+        self.turn(yaw, dt);
+        let speed = (d * 7.5).min(1.19).min(self.speed + 13. * dt);
+        let t = if d < 0.012 {
+            1.
+        } else {
+            (speed * dt / d).min(1.)
+        };
+        self.advance(field, toward(self.at, spot, t), dt);
+        self.support.travel != SWIM
+    }
+
     pub fn follow(&mut self, field: &Field<'_>, s: MoveState, face: f32, elapsed: u16) {
         let home = [s.x, s.y];
         let dt = f32::from(elapsed.min(9)) * movement::DT;
