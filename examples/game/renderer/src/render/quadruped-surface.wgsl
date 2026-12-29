@@ -21,15 +21,16 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let bump=drift*sign(area)/max(1.e-11,abs(area));
     m.normal=normalize(normal-bump/max(1.,length(bump)*2.4));
     let edge=pow(1.-clamp(dot(normal,v),0.,1.),3.);
-    let eye=part==4 || part==20;
+    let eye=part==4;
     let metal=part==9 || part==19;
     let coat=has_coat(part);
     let world=(transpose(u.view)*vec4(normal,0.)).xyz;
     let sheen=select(select(.80,.49,part==18),.35,metal);
     let hoof=info.x==5. && part>=14 && part<=17;
-    m.roughness=select(select(sheen,.42,hoof),.17,eye || part==5);
+    m.roughness=select(select(sheen,.42,hoof),.29,part==5);
+    if eye {m.roughness=mix(.64,.108,cornea);}
     m.metalness=select(0.,.72,metal);
-    m.emissive=color*select(.017,.22,eye);
+    m.emissive=color*(.017+.19*cornea)+vec3(.99,1.,1.12)*catchlight;
     if coat {
         m.roughness=clamp(.76-fur*.23,.54,.94);
         let lift=smoothstep(-.61,.74,world.y);
@@ -40,16 +41,21 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     }
     if part==4 || part==5 || metal {
         let ray=(transpose(u.view)*vec4(reflect(-v,m.normal),0.)).xyz;
-        let sky=smoothstep(.03,.52,ray.y)*(.041+edge*.211);
+        let reflectivity=select(1.,cornea,eye);
+        let sky=smoothstep(.04,.64,ray.y)*(.025+edge*.135)*reflectivity;
         m.emissive+=vec3(.57,.76,1.)*sky*select(1.,.35,part==5);
+        if eye {
+            let horizon=smoothstep(.03,.17,ray.y)*(1.-smoothstep(.35,.94,ray.y));
+            let clouds=.081+.063*comb(ray.xz*vec2(19.,8.));
+            m.emissive+=vec3(.62,.82,1.)*clouds*horizon*cornea;
+        }
         for(var i=0u;i<light_count();i++) {
             if light_type(i)==0. && any(u.light_color[i].rgb>vec3(0.)) {
                 let d=max(0.,dot(ray,u.light_position[i].xyz));
-                m.emissive+=u.light_color[i].rgb*(.3*pow(d,87.)+.035*pow(d,14.));
+                m.emissive+=reflectivity*u.light_color[i].rgb*(.3*pow(d,87.)+.035*pow(d,14.));
             }
         }
     }
-    if part==20 {m.emissive+=vec3(.96,.91,.85);}
     let energy=select(select(vec3(.06,.54,1.),vec3(1.,.29,.032),info.x==4.),vec3(.82,.92,.17),info.x==5.);
     let strength=max(info.w,u.custom[3].w*.66);
     if part==19 {m.emissive+=energy*(.41+strength);}

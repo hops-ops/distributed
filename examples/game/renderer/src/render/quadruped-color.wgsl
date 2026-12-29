@@ -109,6 +109,78 @@ fn grain(s:VertexOut,part:i32,p:vec3<f32>,width:f32)->f32 {
     return undercoat(vec2(around,s.uv.y)*scale,width);
 }
 
+// Coordinates run from the inner to outer corner on each eye. A glance
+// moves both pupils in the same physical direction. Lids stay attached to
+// the socket and cover the iris from above and below, including reflections.
+var<private> cornea:f32;
+var<private> catchlight:f32;
+fn eye_color(s:VertexOut,skin:vec3<f32>,width:f32)->vec3<f32>{
+    let info=u.custom[0];
+    let cat=info.x==4.;
+    let goat=info.x==5.;
+    let side=sign(s.uv2.x);
+    let a=clamp(2.5*(s.uv.x-4.),-1.,1.);
+    let h=s.uv.y*2.-1.;
+    let arch=pow(max(0.,1.-a*a),.70);
+    let tilt=select(select(.16,.181,cat),.11,goat);
+    let b=h*arch+tilt*a;
+    let blink=clamp(u.custom[2].w,0.,1.);
+    let narrowing=select(select(.138,.08,cat),.11,goat);
+    let closed=.115-.397*arch+.067*a;
+    let upper=mix(.9-.079*a-narrowing+.18*u.custom[13].w,closed-.01,blink);
+    let lower=mix(-.816-.075*a+.36*narrowing,closed+.014,blink);
+    let margin=min(upper-h,h-lower);
+    let water=min(margin*arch,.95-abs(a));
+    let aa=clamp(1.9*width,.018,.113);
+    cornea=smoothstep(-aa,aa,water)*(1.-smoothstep(.94,1.,blink));
+    let liner=vec3(.012,.006,.005);
+    let fringe=comb(vec2(b*41.+a*8.,a*4.))*(1.-smoothstep(.014,.049,width));
+    let fold=1.-.28*(1.-smoothstep(.02,.14,abs(h-upper-.246)));
+    let tint=skin*fold*(.62+.14*h+.32*fringe);
+    let seam=smoothstep(-.198,-.047,water);
+    let lid=mix(coat_pigment(2,tint),liner,seam);
+    fibre_height=(1.-cornea)*(.00051*fringe-.0011*seam);
+    let point=vec2(a,b);
+    let canthus=1.-smoothstep(.05,.22,length(point+vec2(.86,.19)));
+    let ahead=select(select(.124,.04,cat),.079,goat);
+    let glance=vec2(.53*side*u.custom[12].w,1.47*u.custom[13].w);
+    let look=point+vec2(ahead,0.)-glance;
+    let iris=look*select(select(vec2(1.34,.93),vec2(1.226,.89),cat),vec2(1.19,.76),goat);
+    let radius=length(iris);
+    let angle=atan2(iris.y,iris.x+.00001);
+    let rays=comb(vec2(angle*31.,radius*3.4))+.65*comb(vec2(angle*13.,radius*5.1));
+    let limbus=1.-smoothstep(.784,.995,radius+.035*rays);
+    let honey=vec3(.306,.091,.023);
+    let moss=vec3(.284,.41,.175);
+    let topaz=vec3(.491,.252,.079);
+    let shade=select(select(honey,moss,cat),topaz,goat);
+    let fibers=(.9+.52*rays*(1.-smoothstep(.021,.084,width)))*(.75+.29*radius);
+    let glow=1.-.54*smoothstep(-.53,.73,iris.y);
+    let hood=smoothstep(-.07,.58,upper-h);
+    let color=shade*fibers*glow*(.22+.78*hood);
+    let ring=1.-smoothstep(.02,.103,abs(radius-.698+.071*rays));
+    let glint=color*vec3(1.31,.94,.68)*ring*.23;
+    let iris_ink=mix(vec3(.014,.009,.007),color+glint,limbus);
+    let pupil_size=select(.628,.194,cat)+.083*info.w;
+    var pupil=length(iris/vec2(pupil_size,select(.681,.737,cat)));
+    if goat {
+        let q=abs(iris/vec2(.947,.195));
+        pupil=pow(dot(q*q,q*q),.25);
+    }
+    let black=1.-smoothstep(.91-aa,1.+aa,pupil);
+    let pupil_ink=mix(iris_ink,vec3(.0027,.0019,.0032),black);
+    let eye=mix(pupil_ink,vec3(.097,.037,.032),canthus*.82);
+    // A broad reflected patch of sky with a bright glint on its edge.
+    // Anchor to the dome, independent of pupil motion and eye colour.
+    let light=vec2(a+.281*side+.14,b-.264);
+    let flare=length(light*vec2(1.2,.84));
+    let pin=length(light+vec2(.162*side,.051));
+    let line=1.-smoothstep(.003,.038,abs(water-.055));
+    catchlight=cornea*(1.14*(1.-smoothstep(.019,.139+aa,flare))+
+               .51*(1.-smoothstep(.014,.068+aa,pin))+.075*line*smoothstep(0.,.62,-b));
+    return mix(lid,eye,cornea);
+}
+
 var<private> pigment:vec3<f32>;
 var<private> fur:f32;
 var<private> fibre_height:f32;
@@ -147,13 +219,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         fibre_height=leather*.00017;
         return vec4(base.rgb*(1.+leather*.36),base.a);
     }
-    if part==4. && distance<4. {
-        let radial=vec2(around*2.+.19,lengthwise*2.-1.);
-        let iris=atan2(radial.y,radial.x);
-        let spokes=comb(vec2(iris*21.,length(radial)*3.6));
-        let hood=1.-.56*smoothstep(.21,.94,radial.y);
-        let iris_light=(1.+spokes*.39*(1.-smoothstep(.011,.049,width)))*hood;
-        return vec4(base.rgb*iris_light,base.a);
+    if part==4. {
+        pigment=eye_color(s,base.rgb,width);
+        return vec4(pigment,base.a);
     }
     return vec4(pigment*max(.39,.96+fur),base.a);
 }

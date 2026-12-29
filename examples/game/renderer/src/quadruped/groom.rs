@@ -50,7 +50,11 @@ impl Breed {
                 };
                 let height = p.y + (p.x - 0.303) * 0.28;
                 let tuck = ease(0.065, 0.022, (height - band).abs()) * uv.y;
-                let length = bloom * (1. - 0.78 * shin) * (1. - 0.86 * tuck);
+                // The neck ends inside the head. Its pale throat hairs
+                // should never grow out through a dark forehead.
+                let [sx, sy] = self.head_bind()[1];
+                let buried = ease(sx - 0.165, sx - 0.092, p.x) * ease(sy - 0.075, sy - 0.012, p.y);
+                let length = bloom * (1. - 0.78 * shin) * (1. - 0.86 * tuck) * (1. - buried);
                 Guide {
                     direction,
                     length,
@@ -64,7 +68,7 @@ impl Breed {
                     _ => Vec2::new(0.495, 0.754),
                 };
                 let cheek = ease(eye.x - 0.019, eye.x - 0.092, p.x);
-                let short = ease(0.037, 0.066, p.truncate().distance(eye));
+                let short = ease(1.18, 2.14, self.orbit().clearance(p));
                 let plume = if goat {
                     0.016
                 } else if cat {

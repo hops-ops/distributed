@@ -46,7 +46,6 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     let nod=u.custom[2];
     let tail=u.custom[3];
     let cat=info.x==4.;
-    let goat=info.x==5.;
     let pivots=head_bind[i32(info.x)-3];
     let neck=pivots.xy;
     let skull=pivots.zw;
@@ -76,9 +75,14 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         let xz=vec2(hinge.x,.0)+animal_turn(vec2(xy.x-hinge.x,p.z),turn);
         q=vec3(xz.x+.107*trunk.w,max(.021,xy.y+trunk.y),xz.y);
     } else {
-        if joint==4 || joint==20 {
-            let lid=select(select(.754,.621,cat),.842,goat);
-            q.y=mix(q.y,lid,nod.w*.993);
+        if joint==4 {
+            // A closed lid rests against the globe. Keep its corners
+            // anchored to the canthi and round the contact surface.
+            let ab=vec2((uv.x-4.)*2.5,uv.y*2.-1.);
+            let arch=max(0.,1.-ab.x*ab.x);
+            let roll=nod.w*arch*(1.-ab.y*ab.y);
+            let yaw=select(select(.51,.32,cat),1.04,info.x==5.);
+            q-=vec3(cos(yaw),.13,sin(yaw)*sign(p.z))*(.0059*roll);
         }
         if joint==6 {
             let hinge=skull+vec2(.071,-.061);

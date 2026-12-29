@@ -1,12 +1,12 @@
-//! Each head is built outward from a series of skull and muzzle sections.
-//! Lids, eyes and highlights use the same blink centre, including the
-//! goat's horizontal pupils. The muzzle and jaw articulate independently.
+//! The skull, ear cups and articulated muzzle. Shape the brow and
+//! socket in the same local frame as the eyes. Each station specifies
+//! x, center height, vertical radius and half breadth in model space.
 use super::mesh::*;
 use super::*;
 use std::f32::consts::{PI, TAU};
 
 impl Breed {
-    fn mask(self, [x, y, z]: Point) -> Color {
+    pub(super) fn mask(self, [x, y, z]: Point) -> Color {
         let z = z.abs();
         let fur = 0.004 * (x * 137. - z * 108.).cos() + 0.004 * (y * 127. + z * 67.).sin();
         let y = y + fur;
@@ -56,6 +56,7 @@ impl Animal {
         let breed = self.breed;
         let skull: &[[f32; 4]] = match breed.0 {
             DOG => &[
+                [0.255, 0.733, 0., 0.],
                 [0.267, 0.733, 0.029, 0.04],
                 [0.302, 0.739, 0.088, 0.092],
                 [0.357, 0.74, 0.124, 0.124],
@@ -66,8 +67,10 @@ impl Animal {
                 [0.562, 0.694, 0.055, 0.067],
                 [0.611, 0.694, 0.049, 0.056],
                 [0.642, 0.694, 0.028, 0.041],
+                [0.649, 0.694, 0., 0.],
             ],
             CAT => &[
+                [0.22, 0.61, 0., 0.],
                 [0.228, 0.61, 0.025, 0.024],
                 [0.266, 0.616, 0.084, 0.084],
                 [0.328, 0.617, 0.126, 0.126],
@@ -77,8 +80,10 @@ impl Animal {
                 [0.511, 0.588, 0.078, 0.081],
                 [0.54, 0.579, 0.042, 0.054],
                 [0.558, 0.578, 0.022, 0.039],
+                [0.564, 0.578, 0., 0.],
             ],
             _ => &[
+                [0.304, 0.814, 0., 0.],
                 [0.311, 0.814, 0.028, 0.038],
                 [0.353, 0.83, 0.076, 0.085],
                 [0.403, 0.837, 0.114, 0.114],
@@ -87,95 +92,27 @@ impl Animal {
                 [0.556, 0.746, 0.088, 0.081],
                 [0.595, 0.713, 0.071, 0.073],
                 [0.632, 0.696, 0.058, 0.065],
-                [0.654, 0.702, 0.029, 0.043],
+                [0.648, 0.697, 0.032, 0.052],
+                [0.657, 0.697, 0., 0.],
             ],
         };
-        self.loft(HEAD, [44, 40], false, skull, |p, _, _| breed.mask(p));
+        let orbit = breed.orbit();
+        self.patch(HEAD, [58, 64], |t, u| {
+            let [x, y, h, w] = spline(skull, t);
+            let (s, c) = (TAU * u).sin_cos();
+            let p = orbit.sculpt(glam::vec3(x, y - h * c, -w * s));
+            let ink = orbit.surround(p, breed.mask(p.to_array()), breed.0 == CAT);
+            (p.to_array(), ink)
+        });
         self.muzzle();
         for d in [-1., 1.] {
-            self.eye(d, skull);
+            self.eye(d);
             if breed.0 == GOAT {
                 self.horn(d);
                 self.goat_ear(d);
             } else {
                 self.ear(d);
             }
-        }
-    }
-
-    fn eye(&mut self, side: f32, skull: &[[f32; 4]]) {
-        let breed = self.breed;
-        let (x, y, half_width, height, iris) = match breed.0 {
-            DOG => (0.495, 0.754, 0.0205, 0.0159, 0x81411b),
-            CAT => (0.508, 0.621, 0.021, 0.019, 0x9abd61),
-            _ => (0.502, 0.842, 0.023, 0.0128, 0xc89843),
-        };
-        // Measure the skin at the two canthi and across every ring of the
-        // eye. A thin convex cornea sits flush at the corners of the socket.
-        let cat = breed.0 == CAT;
-        let arch = |u: f32| (1. - u * u).max(0.).powf(if cat { 0.91 } else { 0.78 });
-        let surface = |u: f32, v: f32| {
-            let arc = arch(u);
-            let px = x - half_width * (u + if cat { 0.21 * v * arc } else { 0. });
-
-            let py = y + height * (v * arc + 0.127 * u);
-            let [_, center, depth, breadth] = section(skull, px);
-            let extent = (1. - ((py - center) / depth).powi(2)).max(0.).sqrt();
-            let bulge = (1. - v * v).max(0.) * arc;
-            let raise = 0.0017 + 0.0055 * bulge;
-            [
-                px + raise * 0.68,
-                py,
-                (extent * breadth + raise * 0.84) * side,
-            ]
-        };
-        let dark = rgb(0x0e0c0d);
-        let color = rgb(iris);
-        self.patch(EYE, [24, 32], |t, u| {
-            let (a, b) = (u * 2. - 1., t * 2. - 1.);
-            let p = surface(a, b);
-            // Both eyes favour the front, including on a head turn.
-            let ahead = if breed.0 == GOAT { 0.08 } else { 0.223 };
-            let x = (a + ahead) * if breed.0 == GOAT { 1.59 } else { 1.22 };
-            let y = b * arch(a);
-            let radius = x.hypot(y);
-            let (pw, ph) = match breed.0 {
-                CAT => (0.34, 0.92),
-                GOAT => (1.07, 0.205),
-                _ => (0.68, 0.77),
-            };
-            let pupil = ease(1., 0.84, (x / pw).hypot(y / ph));
-            let ring = ease(1.08, 0.89, radius) * ease(1., 0.78, b.abs());
-            let rays = (y.atan2(x) * 19.).sin() * 0.11;
-            let ink = tint(color, (0.91 - 0.62 * y + rays) * (0.76 + 0.44 * radius));
-            (p, mix(dark, ink, ring * (1. - pupil)))
-        });
-        // The lids are part of the skull. The cornea and both catchlights
-        // fold to the dark seam when the animal blinks.
-        for d in [-1., 1.] {
-            let pigment = if d > 0. { 0x241813 } else { 0x492f24 };
-            let points: [[f32; 4]; 9] = std::array::from_fn(|i| {
-                let a = i as f32 * 0.25 - 1.;
-                let [x, y, z] = surface(a, d);
-                [x, y, z, 0.0008 + 0.0013 * (1. - a * a)]
-            });
-            self.sweep(FACE, [21, 6], &points, 0.84, |_, _| (rgb(pigment), 1.));
-        }
-        let [a, b, c] = surface(-0.27, 0.39);
-        self.oval(
-            GLINT,
-            [a + 0.001, b, c + side * 0.001],
-            [height * 0.139; 3],
-            0xe5f3fc,
-        );
-        if self.detail {
-            let [a, b, c] = surface(0.28, -0.39);
-            self.oval(
-                GLINT,
-                [a + 0.001, b, c + side * 0.001],
-                [height * 0.056; 3],
-                0xffd4a5,
-            );
         }
     }
 
@@ -250,7 +187,7 @@ impl Animal {
         let (center, radius, pigment) = match self.breed.0 {
             DOG => ([0.64, 0.703, 0.], [0.032, 0.031, 0.044], 0x292427),
             CAT => ([0.559, 0.587, 0.], [0.015, 0.0135, 0.023], 0xc27a70),
-            _ => ([0.645, 0.707, 0.], [0.019, 0.024, 0.051], 0x4b3832),
+            _ => ([0.649, 0.713, 0.], [0.028, 0.028, 0.054], 0x4b3832),
         };
         let cat = self.breed.0 == CAT;
         let goat = self.breed.0 == GOAT;

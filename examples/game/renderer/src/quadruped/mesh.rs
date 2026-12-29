@@ -18,7 +18,6 @@ pub(super) const LEG: u8 = 10;
 pub(super) const PAW: u8 = 14;
 pub(super) const HORN: u8 = 18;
 pub(super) const TAG: u8 = 19;
-pub(super) const GLINT: u8 = 20;
 pub(super) const HAIR: u8 = 21;
 pub(super) const FACE: u8 = 22;
 
@@ -155,45 +154,6 @@ impl Animal {
                     self.indices.extend([a, a + 1, k, k, k - 1, a]);
                 }
             }
-        }
-    }
-
-    /// A horizontal station is [x, spine height, depth, half breadth].
-    /// For a vertical one the first two components exchange roles.
-    pub(super) fn loft(
-        &mut self,
-        joint: u8,
-        grid: [u32; 2],
-        vertical: bool,
-        rings: &[[f32; 4]],
-        mut color: impl FnMut(Point, f32, f32) -> Color,
-    ) {
-        self.patch(joint, grid, |t, u| {
-            let [a, b, h, w] = spline(rings, t);
-            let (s, c) = (TAU * u).sin_cos();
-            let p = if vertical {
-                [b - h * c, a, w * s]
-            } else {
-                [a, b - h * c, -w * s]
-            };
-            (p, color(p, t, u))
-        });
-        // The head turns independently of the neck. Round the end rings
-        // into a pole so a glance can never expose the inside of the skull.
-        for t in [0., 1.] {
-            let [a, b, h, w] = spline(rings, t);
-            self.patch(joint, [4, grid[1]], |v, u| {
-                let lat = if t == 0. { 1. - v } else { v };
-                let (reach, span) = (lat * PI * 0.5).sin_cos();
-                let (s, c) = (u * TAU).sin_cos();
-                let axial = a + (t * 2. - 1.) * reach * 0.26 * h;
-                let p = if vertical {
-                    [b - h * span * c, axial, w * span * s]
-                } else {
-                    [axial, b - h * span * c, -w * span * s]
-                };
-                (p, color(p, t, u))
-            });
         }
     }
 
