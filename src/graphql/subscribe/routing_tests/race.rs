@@ -251,7 +251,6 @@ mod sqlite {
     }
 
     #[tokio::test]
-    #[ignore = "a commit dropped by its caller is never published, and later commits no longer repair the reads it changed"]
     async fn a_commit_whose_caller_goes_away_still_reaches_live_reads() {
         let file = File::new();
         let store = file.store().await;
@@ -287,7 +286,6 @@ mod postgres {
     }
 
     #[tokio::test]
-    #[ignore = "a commit dropped by its caller is never published, and later commits no longer repair the reads it changed"]
     async fn a_commit_whose_caller_goes_away_still_reaches_live_reads() {
         // A store of its own each time: the pool is slow to hand out a
         // connection again after a commit on it was dropped.

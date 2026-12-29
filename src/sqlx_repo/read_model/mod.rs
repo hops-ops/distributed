@@ -32,6 +32,4 @@ pub(crate) use validation::{
     row_concurrency_conflict, row_values_from_key_and_patch, row_write_values,
     validate_row_expected_version, validate_values_match_key, version_column,
 };
-pub(crate) use write_plan::{
-    apply_read_model_write_plan_in_tx, commit_read_model_tx, row_version_in_tx,
-};
+pub(crate) use write_plan::{apply_read_model_write_plan_in_tx, row_version_in_tx};

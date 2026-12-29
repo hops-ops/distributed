@@ -37,11 +37,15 @@ where
             if self.notify_enabled && !tables.is_empty() {
                 DB::push_change_notify(&mut *tx, &tables).await?;
             }
-            commit_read_model_tx(tx).await?;
-            if !tables.is_empty() {
-                self.publish_read_model_change(crate::read_model::ReadModelChange { tables, rows });
-            }
-            Ok(())
+            self.commit_and_publish(tx, crate::read_model::ReadModelChange { tables, rows })
+                .await
+                .map_err(|err| {
+                    crate::sqlx_repo::read_model_storage_error(
+                        DB::BACKEND,
+                        "commit transaction",
+                        err,
+                    )
+                })
         }
     }
 }

@@ -17,14 +17,6 @@ use crate::table::{
     TableColumn, TableMutation, TableRowMutation, TableSchema, TableStoreError, TableWritePlan,
 };
 
-pub(crate) async fn commit_read_model_tx<DB: SqlxReadModelBackend>(
-    tx: Transaction<'_, DB>,
-) -> Result<(), TableStoreError> {
-    tx.commit()
-        .await
-        .map_err(|err| read_model_storage_error(DB::BACKEND, "commit transaction", err))
-}
-
 /// Apply every mutation of `plan`, returning each row it wrote by table.
 pub(crate) async fn apply_read_model_write_plan_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,

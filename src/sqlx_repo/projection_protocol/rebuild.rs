@@ -182,11 +182,10 @@ where
         if self.projection_notify_enabled() {
             DB::push_change_notify(&mut *tx, &tables).await?;
         }
-        tx.commit()
+        // A rebuild may write every row, so it names tables only.
+        self.commit_and_publish(tx, crate::read_model::ReadModelChange::new(tables))
             .await
             .map_err(|e| protocol_storage_error::<DB>("commit snapshot rebuild", e))?;
-        // A rebuild may write every row, so it names tables only.
-        self.publish_read_model_change(crate::read_model::ReadModelChange::new(tables));
         Ok(plan.rows.len())
     }
 }

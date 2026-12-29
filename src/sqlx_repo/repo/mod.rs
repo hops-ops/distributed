@@ -24,6 +24,7 @@ use sqlx::migrate::{Migrate, Migration, MigrationType, Migrator};
 use sqlx::pool::PoolOptions;
 use sqlx::query_builder::Separated;
 use sqlx::{Encode, Executor, IntoArguments, Pool, QueryBuilder, Row, Transaction, Type};
+use tracing::Instrument as _;
 
 use crate::command_ledger::{
     AttemptFence, CausalCommitBatch, CausalGetStream, CausalRepositoryIdentity,
@@ -47,8 +48,8 @@ use crate::sqlx_repo::projection_protocol::{
     VerifiedRegistrations, PROJECTION_CHANGE_NOTIFY_TABLE,
 };
 use crate::sqlx_repo::read_model::{
-    apply_read_model_write_plan_in_tx, commit_read_model_tx, load_read_model_graph,
-    remember_read_model_schemas, SqlxReadModelBackend,
+    apply_read_model_write_plan_in_tx, load_read_model_graph, remember_read_model_schemas,
+    SqlxReadModelBackend,
 };
 use crate::sqlx_repo::{audited_table_schema_sql, repository_u64_from_i64};
 use crate::table::{
