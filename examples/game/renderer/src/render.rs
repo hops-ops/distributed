@@ -4526,17 +4526,16 @@ impl Inner {
                     })
                 });
                 env.lamps = environment::lamps(lamps, self.follow);
+                let mut lighting: environment::House = [[0.; 4]; _];
+                env.shelter = None;
                 let shop = self.rooms.get_mut(&(origin.1, origin.2)).and_then(|room| {
                     let walls = room.shelter(self.follow)?;
-                    let light = room.structure.as_mut()?.light(walls);
-                    Some(
-                        walls
-                            .into_iter()
-                            .chain(light.iter().copied())
-                            .collect::<Vec<_>>(),
-                    )
+                    Some((walls, room.structure.as_mut()?.light(walls)))
                 });
-                let house = self
+                if let Some((walls, light)) = shop {
+                    lighting[..2].copy_from_slice(&walls);
+                    lighting[2..].copy_from_slice(light);
+                } else if let Some((ruin, hall, walls, room)) = self
                     .rooms
                     .iter_mut()
                     .filter_map(|(&(x, y), room)| {
@@ -4549,16 +4548,13 @@ impl Inner {
                         let x = 0.5 * f64::from(x0 + x1) - self.follow.x;
                         let z = 0.5 * f64::from(z0 + z1) - self.follow.z;
                         x.hypot(z) as u32
-                    });
-                env.house = [[0.; 4]; _];
-                env.shelter = None;
-                if let Some(shop) = shop {
-                    env.house.copy_from_slice(&shop);
-                } else if let Some((ruin, hall, walls, room)) = house {
+                    })
+                {
                     env.shelter = Some(room);
                     let light = walls.into_iter().chain(ruin.daylight(hall));
-                    env.house.iter_mut().zip(light).for_each(|(to, v)| *to = v);
+                    lighting.iter_mut().zip(light).for_each(|(to, v)| *to = v);
                 }
+                env.set_house(&self.gpu, &lighting)?;
                 if self
                     .rooms
                     .values()

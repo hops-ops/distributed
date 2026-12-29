@@ -10,11 +10,14 @@ use distributed_game_world::masonry::daylight;
 use distributed_game_world::{combustion::Hearth, surface, weather::Atmosphere};
 use game_sim::mobpit::meadow::Clearings;
 
-const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>()
+// Keep Climate's two changing spans on either side of the indoor light map.
+// Both the table and the GPU buffer start zeroed.
+const HOUSE_OFFSET: usize = size_of::<atmosphere::Snapshot>()
     + size_of::<crate::region::Swatches>()
     + (tracks::PRINTS + burns::BURNS) * 16
-    + size_of::<Caves>()
-    + size_of::<House>()
+    + size_of::<Caves>();
+const AFTER_HOUSE: usize = HOUSE_OFFSET + size_of::<House>();
+const FIELD_BYTES: usize = AFTER_HOUSE
     + size_of::<traffic::Contacts>()
     + size_of::<quadruped::Contacts>()
     + size_of::<Lamps>()
@@ -92,7 +95,7 @@ pub(super) struct Environment {
     /// Strength of the aurora and of glowing plankton at the viewer.
     pub wonder: [f32; 4],
     pub caves: Caves,
-    pub house: House,
+    house: House,
     /// The map of its roofs, and which way its room lies.
     pub shelter: Option<((i32, i32), [f32; 2])>,
     pub contacts: traffic::Contacts,
@@ -552,6 +555,19 @@ impl Environment {
         self.clouds.set_profile(settings)
     }
 
+    /// Wall damage, a change of rooms or leaving a building can change the
+    /// table. Camera motion and the time of day alone do not.
+    pub fn set_house(&mut self, gpu: &GpuApp, next: &House) -> Result<(), String> {
+        let bytes: &[u8] = bytemuck::cast_slice(next);
+        if bytes != bytemuck::cast_slice::<_, u8>(&self.house) {
+            self.field
+                .write(gpu.renderer(), HOUSE_OFFSET as u64, bytes)
+                .map_err(|e| e.to_string())?;
+            self.house.copy_from_slice(next);
+        }
+        Ok(())
+    }
+
     pub fn set_storm(
         &mut self,
         frame: Option<StormFrame>,
@@ -702,7 +718,7 @@ impl Environment {
             .advance(gpu, self.storm.as_ref(), origin, &self.cycle)?;
         self.underwater
             .advance(gpu, self.submerged, origin, eye, dt)?;
-        let mut bytes = [0; FIELD_BYTES];
+        let mut header = [[0.; 4]; HOUSE_OFFSET / 16];
         let region = self.finishes.region.unwrap_or_default();
         self.tracks.advance(dt);
         self.burns.advance(dt);
@@ -711,23 +727,35 @@ impl Environment {
             .uniforms(origin)
             .chain(std::iter::repeat([0.; 4]));
         let uniforms = values
-            .iter()
-            .chain(&region)
-            .copied()
+            .into_iter()
+            .chain(region)
             .chain(prints.take(tracks::PRINTS))
             .chain(self.burns.uniforms(origin))
-            .chain(self.caves)
-            .chain(self.house)
-            .chain([self.wood.near])
-            .chain(self.contacts)
-            .chain(self.companions.into_iter().flatten())
-            .chain(self.lamps)
-            .chain(self.vista.rims(eye))
-            .flatten();
-        for (v, dst) in uniforms.zip(bytes.as_chunks_mut::<4>().0) {
-            dst.copy_from_slice(&v.to_le_bytes());
+            .chain(self.caves);
+        for (dst, row) in header.iter_mut().zip(uniforms) {
+            *dst = row;
         }
-        let (_, rest) = bytes.split_at_mut(FIELD_BYTES - deposits::SIZE - SHELTER_BYTES);
+        self.field
+            .write(gpu.renderer(), 0, bytemuck::cast_slice(&header))
+            .map_err(|e| e.to_string())?;
+
+        let mut tail = [0; FIELD_BYTES - AFTER_HOUSE];
+        let end = tail.len() - deposits::SIZE - SHELTER_BYTES;
+        let (rows, rest) = tail.split_at_mut(end);
+        let rims = self.vista.rims(eye);
+        let mut offset = 0;
+        for part in [
+            std::slice::from_ref(&self.wood.near),
+            &self.contacts,
+            self.companions.as_flattened(),
+            &self.lamps,
+            &rims,
+        ] {
+            let bytes = bytemuck::cast_slice(part);
+            rows[offset..offset + bytes.len()].copy_from_slice(bytes);
+            offset += bytes.len();
+        }
+        debug_assert_eq!(offset, rows.len());
         let (deposits, shelter) = rest.split_at_mut(deposits::SIZE);
         deposits.copy_from_slice(self.deposits.bytes());
         let over = self
@@ -741,7 +769,7 @@ impl Environment {
             shelter[16..].copy_from_slice(&map.heights);
         }
         self.field
-            .write(gpu.renderer(), 0, &bytes)
+            .write(gpu.renderer(), AFTER_HOUSE as u64, &tail)
             .map_err(|e| e.to_string())?;
         self.cover
             .advance(gpu, dt_ms, wind, &self.air, self.cycle.season)?;
