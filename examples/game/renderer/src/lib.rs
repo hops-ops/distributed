@@ -19,6 +19,9 @@
 mod firearms;
 mod step;
 
+#[cfg(test)]
+mod mesh_probe;
+
 #[cfg(any(target_arch = "wasm32", test))]
 mod raptor;
 

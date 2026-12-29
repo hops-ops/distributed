@@ -124,6 +124,7 @@ impl Animal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh_probe::depth;
     use crate::quadruped::GOAT;
 
     #[test]

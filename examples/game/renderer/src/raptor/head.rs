@@ -109,18 +109,7 @@ impl Head {
             )
         });
         for side in [-1., 1.] {
-            // Put the edge of the cornea in the recessed socket. The
-            // shader draws the lid margin across it without shrinking the iris.
-            m.grid(EYE, [14, 20], [7, 10], |t, u| {
-                let q = Vec2::new(2. * u - 1., 2. * t - 1.);
-                let a = self.eye + q * self.size;
-                let at = Vec2::new(side * a.x, a.y);
-                let bulge =
-                    (1. - q.length_squared()).max(0.) * if self.owl { 0.011 } else { 0.007 };
-                let edge = ease(0.90, 1., q.abs().max_element());
-                let p = self.surface(at, 0.00165 + bulge - 0.0032 * edge);
-                (p.into(), self.pattern(at, 0.4).into())
-            });
+            self.eye(m, side);
         }
         if !distant {
             self.down(m);
@@ -136,6 +125,55 @@ impl Head {
         };
         for p in m.positions[start..].as_chunks_mut::<3>().0 {
             *p = (axis + (Vec3::from(*p) - axis) * factor).into();
+        }
+    }
+
+    fn eye(&self, m: &mut Plumage, side: f32) {
+        // Concentrate the last three rings around the margin of
+        // the lid, with their outside edge turned under the skull.
+        let rings: &[f32] = if m.distant {
+            &[0.34, 0.57, 0.74, 0.859, 0.933, 1.066]
+        } else {
+            &[0.176, 0.344, 0.506, 0.648, 0.762, 0.852, 0.912, 0.97, 1.066]
+        };
+        let spokes = if m.distant { 14 } else { 28 };
+        let tilt = if self.owl { 0.18 } else { 0.14 };
+        let height = if self.owl { 0.011 } else { 0.007 };
+        let mut point = |r: f32, i: u32| {
+            let (s, c) = (TAU * i as f32 / spokes as f32).sin_cos();
+            let q = Vec2::new(c, tilt * c - 0.81 * s) * r;
+            let a = self.eye + q * self.size;
+            let at = Vec2::new(side * a.x, a.y);
+            let fold = ease(0.921, 1.056, r);
+            let offset = if m.distant {
+                0.0031 - 0.008 * fold
+            } else {
+                0.00146 - 0.0042 * fold
+            };
+            let p = self.surface(at, offset + height * (1. - r * r).max(0.));
+            let id = (m.positions.len() / 3) as u32;
+            m.positions.extend(p.to_array());
+            m.colors.extend(self.pattern(at, 0.4).to_array());
+            m.uv.extend([f32::from(EYE) + 0.4 * q.x, 0.5 + 0.5 * q.y]);
+            id
+        };
+        let centre = point(0., 0);
+        let mut prev: Option<u32> = None;
+        for &r in rings {
+            let first = point(r, 0);
+            for i in 1..spokes {
+                point(r, i);
+            }
+            for i in 0..spokes {
+                let j = (i + 1) % spokes;
+                if let Some(a) = prev {
+                    m.indices
+                        .extend([a + i, a + j, first + j, first + j, first + i, a + i]);
+                } else {
+                    m.indices.extend([centre, first + j, first + i]);
+                }
+            }
+            prev = Some(first);
         }
     }
 
@@ -272,6 +310,66 @@ impl Head {
         if !self.owl && !m.distant {
             for side in [0.075, 0.425] {
                 m.oval(HORN, at(0.307, side), [0.0042, 0.002, 0.0019], 0x321d12);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh_probe::depth;
+
+    #[test]
+    fn the_lens_stays_clear_of_the_skull_and_its_rim_returns_under_the_feathers() {
+        for owl in [false, true] {
+            let head = Head::new(owl);
+            let (s, c) = head.eye.x.sin_cos();
+            let forward = Vec3::new(c, head.eye.y.tan(), s).normalize();
+            let across = forward.cross(Vec3::Y).normalize();
+            let up = across.cross(forward);
+            for distant in [false, true] {
+                let mut m = Plumage {
+                    distant,
+                    ..Default::default()
+                };
+                head.build(&mut m);
+                let p = m.positions.as_chunks::<3>().0;
+                let uv = m.uv.as_chunks::<2>().0;
+                let project = |i: u32| {
+                    let a = Vec3::from(p[i as usize]);
+                    Vec3::new(across.dot(a), up.dot(a), forward.dot(a))
+                };
+                let faces = m.indices.as_chunks::<3>().0;
+                let skull: Vec<_> = faces
+                    .iter()
+                    .filter(|f| uv[f[0] as usize][0].round() == f32::from(HEAD))
+                    .map(|f| f.map(project))
+                    .filter(|tri| tri.iter().any(|v| v.z > 0.15))
+                    .collect();
+                let mut inside = [0; 2];
+                for (i, &[u, v]) in uv.iter().enumerate() {
+                    if u.round() != f32::from(EYE) || p[i][2] < 0. {
+                        continue;
+                    }
+                    let x = (u - f32::from(EYE)) * 2.5;
+                    let y = 2. * v - 1. - x * if owl { 0.18 } else { 0.14 };
+                    let r = x.hypot(y / 0.81);
+                    let point = project(i as u32);
+                    let bone = skull
+                        .iter()
+                        .filter_map(|t| depth(t, point))
+                        .reduce(f32::max)
+                        .unwrap();
+                    if r < 0.88 {
+                        assert!(point.z > bone + 0.0005);
+                        inside[0] += 1;
+                    } else if r > 1.04 {
+                        assert!(point.z < bone - 0.0005);
+                        inside[1] += 1;
+                    }
+                }
+                assert!(inside.into_iter().all(|n| n > 0));
             }
         }
     }

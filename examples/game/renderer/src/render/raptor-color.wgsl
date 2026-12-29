@@ -11,42 +11,68 @@ var<private> down_relief:f32;
 
 fn raptor_eye(s:VertexOut,skin:vec3<f32>,p:vec2<f32>,aa:f32)->vec3<f32> {
     let owl = u.custom[3].y>.5;
-    let blink = u.custom[4].x;
+    let blink = max(0.,u.custom[4].x);
     let arch = sqrt(max(0.,1.-1.24*p.x*p.x));
     let tilt = p.x*select(.14,.18,owl);
+    // The lid follows the curve of the orbital rim.
+    let orbit=length(vec2(p.x,(p.y-tilt)*1.24));
     let seam = tilt-.075*arch;
     let lid = mix(tilt+arch*select(.57,.54,owl),seam-.015,blink);
     let base = mix(tilt-arch*select(.595,.63,owl),seam+.015,blink);
-    let gap = min(min(lid-p.y,p.y-base),.872-abs(p.x));
+    let gap = min(min(lid-p.y,p.y-base),.878-orbit);
     eye_wet = smoothstep(-aa,aa,gap)*(1.-smoothstep(.89,.986,blink));
     let rim = smoothstep(-.161,-.046,gap);
     let fold = 1.-.24*exp(-49.*abs(p.y-lid-.174));
-    let edge = mix(skin*fold,vec3(.021,.012,.011),rim);
+    // Downy edges turn into the dry crease without a hard border
+    // where the eye patch returns under the surrounding feathers.
+    let closed=smoothstep(.06,.86,blink);
+    let outer=smoothstep(.71,1.02,orbit);
+    let frame=vec2(p.x+tilt*p.y,p.y-tilt);
+    let flow=vec2(13.*frame.x+2.47*abs(frame.y),4.*frame.y);
+    let fibre=comb(flow)+.59*comb(flow*vec2(2.38,1.65));
+    let lint=fibre*(1.-smoothstep(.022,.089,aa));
+    let margin=1.-smoothstep(.011,.13,abs(gap+.114));
+    let husk=select(vec3(.089,.037,.023),vec3(.506,.539,.583),owl);
+    let cover=mix(skin,husk,.47*closed*(1.-outer)+.055*outer);
+    let feather=cover*fold*(.91+.391*lint+.146*margin);
+    let edge=mix(feather,vec3(.017,.011,.012),rim);
+    down_relief=.00019*lint*(1.-rim)*(1.-eye_wet);
     // The iris stays round in the socket. The advancing lid masks the
     // upper reflection and shades the pupil from above.
     let point = (p-vec2(-.068,.024))*select(vec2(1.36,1.235),vec2(1.27,1.2),owl);
     let r = length(point);
     let angle=atan2(point.y,point.x+.0001);
-    let rays=sin(81.*angle+16.*r)*.16+cos(147.*angle-5.*r)*.12+.085*sin(angle*46.);
-    let fibers = rays*(1.-smoothstep(.019,.075,aa));
-    let iris = select(vec3(.41,.138,.029),vec3(.80,.442,.021),owl);
-    let iris_tone = mix(.44,1.18,smoothstep(.15,.83,r))*(1.05+.78*fibers);
-    let shadow = .42+.58*smoothstep(-.043,.74,lid-p.y);
-    let daylight = 1.-max(.78*indoors(s.position),evening());
-    let pupil = select(.703,.762,owl) - select(.13,.304,owl)*daylight;
-    let amber = iris*shadow*iris_tone;
-    let pigment = mix(vec3(.014,.009,.007),amber,1.-smoothstep(.80,.99,r-.054*fibers));
-    let ball = mix(vec3(.002,.0027,.004),pigment,smoothstep(pupil-aa,pupil+aa,r));
+    let rays=sin(56.*angle+14.*r)*.23+cos(109.*angle-7.*r)*.13+.14*sin(angle*29.);
+    let fibers=rays*(1.-smoothstep(.018,.103,aa));
+    let fleck=comb(16.*point/(r+.001)+.27*sin(r*39.));
+    let shade=select(vec3(.214,.048,.014),vec3(.622,.201,.003),owl);
+    let light=select(vec3(.58,.247,.06),vec3(.983,.694,.053),owl);
+    let shadow=.26+.74*smoothstep(.04,.81,lid-p.y);
+    let daylight=1.-max(.78*indoors(s.position),evening());
+    let pupil=select(.701,.772,owl)-select(.148,.249,owl)*daylight;
+    let band=1.-smoothstep(.003,.055+aa,abs(r-pupil-.093-.047*fibers));
+    let iris=mix(shade,light,smoothstep(.393,.866,r+.067*fibers));
+    let amber=iris*shadow*(1.01+.82*fibers+.51*fleck+.28*band);
+    let pigment=mix(vec3(.012,.009,.007),amber,1.-smoothstep(.788,.975,r-.049*fibers));
+    let ball=mix(vec3(.0016,.0027,.004),pigment,smoothstep(pupil-aa,pupil+aa,r));
     // Recover the side of the face in the bird's frame, even when
     // the owl looks back and one eye crosses the breast midline.
     let axis=turn_feather(s.local_position.xy-vec2(.214,.114),u.custom[3].x*.78+.09);
     let cheek=turn_feather(vec2(axis.x,s.local_position.z),-u.custom[1].w).y;
     let shine = point+vec2(.235*sign(cheek),-.259);
     let shine2 = shine + vec2(.169*sign(cheek),.053);
-    glint = eye_wet*(1.48*(1.-smoothstep(.023,.119+aa,length(shine)))+
+    glint = eye_wet*(1.04*(1.-smoothstep(.023,.119+aa,length(shine)))+
         .55*(1.-smoothstep(.014,.064+aa,length(shine2)))+
-        .073*(1.-smoothstep(.0,.039+aa,abs(gap-.048))))*(.48+.52*daylight);
-    return mix(edge,ball,eye_wet);
+        .044*(1.-smoothstep(.0,.039+aa,abs(gap-.051))))*(.48+.52*daylight);
+    // Negative values move the nictitating membrane from the inner
+    // corner toward the temple. Local +x points out on both eyes.
+    let lead=-1.17-2.34*min(u.custom[4].x,0.)-.23*p.y*p.y;
+    let membrane=1.-smoothstep(lead-.057-aa,lead+.057+aa,p.x);
+    let line=1.-smoothstep(.012,.046+aa,abs(lead-p.x));
+    let wash=vec3(.145,.177,.217)*(.66+.34*shadow);
+    let glaze=mix(ball,wash,.31*membrane+.19*line);
+    glint*=1.-.48*membrane;
+    return mix(edge,glaze,eye_wet);
 }
 
 fn leather(coord:vec2<f32>,dt:f32,dye_base:vec3<f32>){
@@ -169,8 +195,15 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         bird_ink*=1.+.117*scale;
         down_relief=.000109*scale;
     } else if joint==6. {
-        let stria=sin(210.*coord.x+15.*coord.y)*cos(69.*coord.x-7.*coord.y);
-        bird_ink*=1.+.18*stria*(1.-smoothstep(.006,.022,aa));
+        let curve=coord.x+.075*coord.y;
+        let grain=comb(vec2(45.*curve,4.*coord.y));
+        let stria=comb(vec2(109.*curve,24.*coord.y))*(1.-smoothstep(.008,.035,aa));
+        let finish=1.-smoothstep(.009,.041,aa);
+        let wear=smoothstep(.73,1.,coord.y)*.42;
+        let gloss=vec3(.46,.538,.592)*(.026+wear*.084);
+        let edge=1.-smoothstep(.006,.06,abs(sin(3.14159*coord.x)));
+        bird_ink=bird_ink*(1.+.37*grain*finish+.42*stria)+gloss*(.29+.84*edge);
+        down_relief=.000068*grain+.000031*stria;
     } else if joint==9. {
         // Fine, oblique barbs and a soft scalloped tip on the mantle.
         let blade=coord.y+.098*side*side;

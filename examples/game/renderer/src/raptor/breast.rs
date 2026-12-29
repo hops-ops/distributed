@@ -114,7 +114,7 @@ pub(super) fn clasp(m: &mut Plumage, owl: bool) {
                 let roll = ease(0., 0.32, t.min(1. - t));
                 band(0.167 + 0.038 * t, u, 1.12 * roll - 0.12)
             });
-            for pair in m.uv[start..].chunks_exact_mut(2) {
+            for pair in m.uv[start..].as_chunks_mut::<2>().0 {
                 pair[1] += 2.;
             }
         }

@@ -517,6 +517,25 @@ impl Flight {
         pitch + (talons::PITCH - pitch) * folded
     }
 
+    /// Positive is a full blink. On quick head turns a translucent
+    /// third lid sweeps out from the bill instead, using the negative
+    /// half of the same channel. Strike and mend quiet the glance.
+    fn watch(&self, strength: f64) -> (f64, f64) {
+        let (a, da) = (self.age * 1.39).sin_cos();
+        let (db, b) = (self.age * 2.42).sin_cos();
+        let scan = a + 0.56 * b;
+        let glance = (2.1 * scan).tanh() * strength;
+        let interval = if self.owl { 4.77 } else { 3.62 };
+        let phase = self.age % interval;
+        let blink = smooth(0.114, 0.017, (phase - 0.14).abs());
+        let speed = (1.39 * da - 0.56 * 2.42 * db).abs();
+        let turning = smooth(1., 1.83, speed * strength);
+        let duration = if self.owl { 0.129 } else { 0.082 };
+        let clear = smooth(0.26, 0.42, phase) * smooth(interval, interval - 0.19, phase);
+        let film = turning * clear * smooth(duration, 0.012, scan.abs() / speed.max(0.1));
+        (glance, blink - film)
+    }
+
     fn uniforms(&self, f: &Frame, b: &Beat, air: &Formation, pitch: f64, leg: f64) -> Uniforms {
         let Formation {
             folded,
@@ -546,12 +565,8 @@ impl Flight {
             -0.38 * c * effort,
         ]
         .map(|v| v as f32);
-        let scan = (self.age * 1.39).sin() + 0.56 * (self.age * 2.42).cos();
-        let glance = (2.1 * scan).tanh()
-            * (1. - 0.72 * cruise)
-            * strength
-            * (1. - strike.sqrt())
-            * (1. - mend);
+        let (glance, lid) =
+            self.watch((1. - 0.72 * cruise) * strength * (1. - strike.sqrt()) * (1. - mend));
         let gaze = if self.owl { 1.03 } else { 0.48 };
         let fan =
             (0.69 - 0.23 * cruise + 0.31 * hit + 0.27 * mend) * (1. - folded) + 0.245 * folded;
@@ -586,10 +601,8 @@ impl Flight {
         } else {
             0.
         };
-        let interval = if self.owl { 4.77 } else { 3.62 };
-        let blink = (1. - ((self.age % interval) - 0.14).abs() / 0.112).max(0.);
         pose[4] = [
-            (blink * (1. - strike.sqrt())) as f32,
+            (lid * (1. - strike.sqrt())) as f32,
             f32::from(f.portrait),
             ((1. - folded) * (1. - reach)) as f32,
             tuck as f32,
@@ -630,6 +643,30 @@ mod tests {
     fn talons_at(pose: &Pose) -> DVec3 {
         let swing = f64::from(pose.uniforms[1][2]);
         pose.position + pose.rotation * talons::contact(swing) * talons::SCALE
+    }
+
+    #[test]
+    fn quick_turns_use_the_third_lid_but_reduced_motion_keeps_a_normal_blink() {
+        let mut sweep = [0; 2];
+        for (i, kind) in [HAWK, OWL].into_iter().enumerate() {
+            let mut flight = Flight::new(kind, 0., 0);
+            let mut shut = 0;
+            for sample in 0..3600 {
+                flight.age = f64::from(sample) / 120.;
+                let (_, full) = flight.watch(1.);
+                let (_, quiet) = flight.watch(0.18);
+                assert!((-1.0..=1.0).contains(&full));
+                assert_eq!(quiet, full.max(0.));
+                if full < -0.5 {
+                    sweep[i] += 1;
+                }
+                if full > 0.9 {
+                    shut += 1;
+                }
+            }
+            assert!(shut > 0 && sweep[i] > 0);
+        }
+        assert!(sweep[1] > sweep[0]);
     }
 
     #[test]

@@ -117,7 +117,7 @@ impl Animal {
         }
         // Pads and claws ride the same joint but keep their own pigment
         // and roughness. Offset the unused length coordinate out of 0..1.
-        for uv in self.uv[bare..].chunks_exact_mut(2) {
+        for uv in self.uv[bare..].as_chunks_mut::<2>().0 {
             uv[1] += 2.;
         }
     }
@@ -171,6 +171,7 @@ impl Animal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh_probe::depth;
     use glam::{Vec3, Vec3Swizzles};
 
     #[test]

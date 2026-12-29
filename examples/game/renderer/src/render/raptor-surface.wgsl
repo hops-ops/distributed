@@ -42,9 +42,18 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         m.emissive+=charm_light*(.82+.71*length(sheen.rgb)+.34*edge);
     } else if part==4 {
         m.roughness=mix(.74,.14,eye_wet);
-        m.emissive=color*(.04+.27*eye_wet)+glint*vec3(.96,1.,1.12);
+        let ray=(transpose(u.view)*vec4(reflect(-v,m.normal),0.)).xyz;
+        let cloud=.029*smoothstep(-.04,.43,ray.y)+.022*comb(ray.xz*vec2(7.,4.));
+        let sky=cloud*(1.-smoothstep(.49,.87,ray.y))*smoothstep(-.043,.32,ray.y);
+        let sun=sky*eye_wet*(1.-.76*evening());
+        m.emissive=color*(.04+.29*eye_wet)+glint*vec3(.96,1.,1.12)+sun*vec3(.68,.83,1.);
     } else if part==6 || part==11 {
-        m.roughness=.39;
+        let ray=(transpose(u.view)*vec4(reflect(-v,m.normal),0.)).xyz;
+        let dome=smoothstep(.071,.719,ray.y);
+        let horizon=1.-smoothstep(.067,.359,abs(ray.y-.195));
+        let gloss=(.022*dome+.039*horizon)*(.59+edge*.57)*(1.-.79*evening());
+        m.emissive+=vec3(.72,.85,1.)*gloss;
+        m.roughness=.33;
     } else if part==13 {
         m.metalness=.81;
         m.roughness=.32;
