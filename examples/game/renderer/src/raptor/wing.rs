@@ -152,9 +152,6 @@ impl Fan {
         .iter()
         .enumerate()
         {
-            if m.distant && matches!(index, 1 | 3 | 6) {
-                continue;
-            }
             let top = loft > 0.;
             let n = if index == 4 { 24 } else { 19 };
             for i in 0..n {
@@ -164,6 +161,11 @@ impl Fan {
                 let length = (to - from) * (0.89 + 0.19 * random());
                 let width = (0.021 + 0.009 * random()) * (1. + 0.41 * fraction * fraction);
                 let flick = 0.149 * fraction * fraction + 0.017 * random();
+                // Advance the same pattern even for rows that won't
+                // be drawn. Both detail levels share the other feathers.
+                if m.distant && matches!(index, 1 | 3 | 6) {
+                    continue;
+                }
                 let base = if top { self.base } else { self.pale };
                 let rust = if self.owl {
                     0.12
@@ -241,5 +243,46 @@ pub(super) fn build(m: &mut Plumage, owl: bool) {
     for side in [-1., 1.] {
         fan.flight(m, side);
         fan.mantle(m, side);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folded_and_open_wings_keep_the_same_markings_between_detail_levels() {
+        // Each distant covert keeps every second row and column of
+        // an existing feather. Changing detail must not redraw a spot.
+        for owl in [false, true] {
+            let coverts = |distant| {
+                let mut mesh = Plumage {
+                    distant,
+                    ..Default::default()
+                };
+                build(&mut mesh, owl);
+                let mut points = std::collections::HashSet::new();
+                for (i, &[u, v]) in mesh.uv.as_chunks::<2>().0.iter().enumerate() {
+                    if u.round() as u8 == COVERT {
+                        let p = mesh.positions.as_chunks::<3>().0[i];
+                        let c = mesh.colors.as_chunks::<3>().0[i];
+                        points.insert((
+                            p.map(f32::to_bits),
+                            c.map(f32::to_bits),
+                            [u, v].map(f32::to_bits),
+                        ));
+                    }
+                }
+                points
+            };
+            let close = coverts(false);
+            let far = coverts(true);
+            assert!(!far.is_empty() && far.len() < close.len());
+            assert!(
+                far.is_subset(&close),
+                "{} displaced vertices",
+                far.difference(&close).count()
+            );
+        }
     }
 }
