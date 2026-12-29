@@ -1,6 +1,6 @@
 //! One skinned draw per ground companion. Players share geometry and GPU
 //! programs. Only the pose and transform change as each owner moves.
-mod cues;
+use super::companion_cues::{Cue, Ribbons, Signal};
 use super::*;
 use crate::quadruped::{Animal, Breed, Motion, Stride, Track};
 use distributed_game_three::three_rs_wasm::{
@@ -9,13 +9,12 @@ use distributed_game_three::three_rs_wasm::{
 use game_sim::mobpit::companion::{GroundPose, DOG, GOAT};
 
 pub(super) struct Herd {
-    ribbons: cues::Ribbons,
     pub(super) material: Arc<Material>,
     shapes: [Option<Arc<BufferGeometry>>; 6],
 }
 
 pub(super) struct Walker {
-    cues: [Option<cues::Cue>; 2],
+    cues: [Option<Cue>; 2],
     node: Object3D,
     kind: u8,
     detail: bool,
@@ -139,7 +138,6 @@ impl Herd {
             mat.properties.shadow_program = Some(Arc::new(shadow));
         }
         Ok(Self {
-            ribbons: cues::Ribbons::new(gpu).await?,
             material: Arc::new(Material::Standard(mat)),
             shapes: Default::default(),
         })
@@ -148,6 +146,7 @@ impl Herd {
     pub fn sync(
         &mut self,
         gpu: &mut GpuApp,
+        ribbons: &Ribbons,
         body: &mut Body,
         e: &Drawn,
         frame: Frame<'_>,
@@ -260,12 +259,13 @@ impl Herd {
             let [x, y, z] = sample.face(breed).map(f64::from);
             w.face = rotation * Vector3::new(x, y, z) * scale;
         }
-        if !frame.reduced {
-            self.ribbons.sync(gpu, body.root, w, e, &step, &sample)?;
+        let signals = if frame.reduced {
+            [None, None]
         } else {
-            for cue in w.cues.iter_mut().flatten() {
-                cue.hide(gpu)?;
-            }
+            w.signals(e, &step, &sample)
+        };
+        for (slot, mark) in w.cues.iter_mut().zip(signals) {
+            ribbons.sync(gpu, body.root, slot, e, mark)?;
         }
         let node = gpu.scene_mut().get_mut(w.node).map_err(|e| e.to_string())?;
         node.position = w.offset;
@@ -288,6 +288,42 @@ impl Herd {
 }
 
 impl Walker {
+    // The guard can overlap a bite. Only a confirmed strike leaves
+    // a contact mark, at the room position of the jaw, brow or paw.
+    fn signals(
+        &self,
+        e: &Drawn,
+        step: &GroundPose,
+        pose: &crate::quadruped::Pose,
+    ) -> [Option<Signal>; 2] {
+        use game_sim::mobpit::companion::{strike_reach, CHARGE, FLIGHT, GUARD, POUNCE, STRIKE};
+        let state = e.pet_status as u8;
+        let action = state >> 5;
+        let ward = (step.guard > 0).then(|| Signal {
+            action: GUARD,
+            progress: if action == GUARD { pose.progress } else { 1. },
+            time: pose.rows[0][2],
+            heading: f64::from(step.yaw),
+            ..Signal::default()
+        });
+        let contact = matches!(action, STRIKE | CHARGE | POUNCE) && (state & 31) <= FLIGHT / 2;
+        let hit = contact.then(|| {
+            let [x, y, z] = step.offset.map(f64::from);
+            let heading = f64::from(step.yaw);
+            let reach = f64::from(strike_reach(self.kind));
+            Signal {
+                action,
+                heading,
+                progress: 2. * pose.progress - 1.,
+                scale: Breed(self.kind).scale(),
+                time: pose.rows[0][2],
+                at: Vector3::new(x + heading.cos() * reach, z, -y - heading.sin() * reach),
+                ..Signal::default()
+            }
+        });
+        [ward, hit]
+    }
+
     // Project the presentation into the room containing the animal. Its
     // owner may already have crossed a room seam, jumped or boarded a boat.
     pub fn contact(&self, owner: &Drawn, at: Vector3) -> (Drawn, Vector3) {

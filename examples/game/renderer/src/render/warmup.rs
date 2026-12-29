@@ -75,7 +75,7 @@ fn layouts() -> Result<Layouts, String> {
 }
 
 impl Inner {
-    /// Start translating both companion materials and shadow passes once
+    /// Start translating companion materials, shadows and ability effects once
     /// the world is playable. Drop the probes after one frame. No species
     /// mesh is built or uploaded until a player actually brings a pet.
     pub(super) fn prepare_companions(&mut self) -> Result<(), String> {
@@ -92,7 +92,14 @@ impl Inner {
         ] {
             prepare(gpu, root, mat, mesh, [true; 2], Vector3::ONE)?;
         }
-        Ok(())
+        prepare(
+            gpu,
+            root,
+            &self.pet_signals.material,
+            &self.pet_signals.geometry,
+            [false; 2],
+            Vector3::ZERO,
+        )
     }
 
     /// What a shot brings into the picture: its light, and dust and powder in a

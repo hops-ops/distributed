@@ -778,7 +778,13 @@ toward your character. Each level through 13 adds one damage to automatic
 attacks and two damage or healing to Stoop, Mend, Pounce and Charge.
 Your choice and the cooldown persist with your character.
 
-Birds settle on your shoulder when you stop. Ground animals follow on foot
+Birds glide alongside you and settle on the shoulder pad when you stop.
+If an enemy leaves reach, the bird banks back without striking. Watch for
+the marks of the talons on impact. Mend sends two strands of light from
+Rime to the player. Green crosses appear when the room confirms the heal.
+Reduced motion keeps the crosses still and skips the trails.
+
+Ground animals follow on foot
 and leave paw or hoof prints in snow, sand and soft mud. They paddle through
 deep water and shake off at the first quiet stop. Reduced motion skips
 the shake. Pause for a few seconds to see Bramble sit and catch a

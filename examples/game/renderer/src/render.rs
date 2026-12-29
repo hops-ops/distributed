@@ -65,6 +65,7 @@ mod particles;
 mod portrait;
 mod quadruped;
 use portrait::Portrait;
+mod companion_cues;
 mod raptor;
 mod replica;
 mod shards;
@@ -2183,6 +2184,7 @@ struct Inner {
     particles: particles::Particles,
     avatar_program: avatar::Programs,
     flock: raptor::Flock,
+    pet_signals: companion_cues::Ribbons,
     herd: quadruped::Herd,
     pet_camera: Option<Portrait>,
     pet_warmup: Option<Object3D>,
@@ -2342,10 +2344,11 @@ impl Inner {
             (Some(water::Grid::new(&gpu).await?), None)
         };
         let climate = environment.as_ref().map(|e| &e.field);
-        let (avatar_program, flock, herd) = futures_util::try_join!(
+        let (avatar_program, flock, herd, pet_signals) = futures_util::try_join!(
             avatar::Programs::new(&gpu, habitats || airfield, climate),
             raptor::Flock::new(&gpu, climate),
             quadruped::Herd::new(&gpu, climate),
+            companion_cues::Ribbons::new(&gpu),
         )?;
         let interest_geom = Arc::new(ring(0.998, 1.0, 96)?);
         let mob_round = [round_levels(0.8, 0.0, 2.0)?, round_levels(1.2, 0.48, 2.8)?];
@@ -2369,6 +2372,7 @@ impl Inner {
             avatar_program,
             flock,
             herd,
+            pet_signals,
             pet_camera: None,
             pet_warmup: None,
             tint: 0,
@@ -3826,6 +3830,7 @@ impl Inner {
         let home = home.and_then(|room| room.ruin.as_ref());
         self.flock.sync(
             &mut self.gpu,
+            &self.pet_signals,
             body,
             &entity,
             (near && !ghost).then_some(raptor::Frame {
@@ -3845,6 +3850,7 @@ impl Inner {
         )?;
         self.herd.sync(
             &mut self.gpu,
+            &self.pet_signals,
             body,
             &entity,
             quadruped::Frame {

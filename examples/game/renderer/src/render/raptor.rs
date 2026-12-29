@@ -1,5 +1,6 @@
 //! A single indexed mesh per bird, shared by all nearby owners. The bird
 //! lives under the body root, independent of equipment and first-person hide.
+use super::companion_cues::{Cue, Ribbons, Signal};
 use super::*;
 use crate::raptor::{flight, talons, Plumage};
 use distributed_game_three::three_rs_wasm::{
@@ -18,6 +19,7 @@ pub(super) struct Bird {
     kind: u8,
     detail: bool,
     flight: flight::Flight,
+    cue: Option<Cue>,
     bob: f64,
 }
 
@@ -49,6 +51,30 @@ fn step(e: &Drawn, frame: Frame, socket: Option<(Vector3, f64)>) -> flight::Fram
         reduced: frame.reduced,
         dt: frame.dt,
     }
+}
+
+fn signal(action: u8, sample: &flight::Pose, reduced: bool) -> Option<Signal> {
+    let progress = sample.uniforms[2][3];
+    if action == game_sim::mobpit::companion::MEND {
+        return Some(Signal {
+            action,
+            progress,
+            at: sample.position,
+            reduced,
+            ..Signal::default()
+        });
+    }
+    if reduced {
+        return None;
+    }
+    let (at, heading) = sample.contact?;
+    Some(Signal {
+        action,
+        at,
+        heading,
+        progress: 2. * progress - 1.,
+        ..Signal::default()
+    })
 }
 
 fn mesh(model: Plumage) -> Result<Arc<BufferGeometry>, String> {
@@ -101,6 +127,7 @@ impl Flock {
     pub fn sync(
         &mut self,
         gpu: &mut GpuApp,
+        ribbons: &Ribbons,
         body: &mut Body,
         e: &Drawn,
         frame: Option<Frame>,
@@ -109,6 +136,9 @@ impl Flock {
         let kind = if frame.is_some() { e.companion() } else { 0 };
         if body.bird.as_ref().is_some_and(|bird| bird.kind != kind) {
             if let Some(old) = body.bird.take() {
+                if let Some(cue) = old.cue {
+                    gpu.dispose(cue.node).map_err(|e| e.to_string())?;
+                }
                 gpu.dispose(old.guard).map_err(|e| e.to_string())?;
                 gpu.dispose(old.node).map_err(|e| e.to_string())?;
             }
@@ -164,6 +194,7 @@ impl Flock {
                 guard,
                 kind,
                 detail,
+                cue: None,
                 flight: flight::Flight::new(kind, f64::from(e.face), seed),
                 bob: 0.,
             });
@@ -175,7 +206,15 @@ impl Flock {
                 .filter(|a| a.visible)
                 .map(|a| a.perch(gpu.scene_mut(), body.root))
                 .transpose()?;
+            let reduced = frame.reduced;
             let sample = bird.flight.sample(step(e, frame, socket), indoors);
+            ribbons.sync(
+                gpu,
+                body.root,
+                &mut bird.cue,
+                e,
+                signal((e.pet_status as u8) >> 5, &sample, reduced),
+            )?;
             bird.bob = sample.bob;
             let guard = gpu
                 .scene_mut()

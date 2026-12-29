@@ -1,5 +1,63 @@
 // The same three strips make a protective band, a fan of rake marks
 // or two dusty crests and a smaller rim at the point of impact.
+// Mend flows from the owl's feet toward the player. The last strip
+// marks the wearer only once the room confirms the heal.
+fn mend_path(a:vec3f, side:f32, s:f32)->vec3f {
+    let turn=atan2(a.z,a.x+.0001)+side*(4.39*s-.078);
+    let radius=mix(.32,.51,s);
+    let here=vec3f(cos(turn)*radius,.71,sin(turn)*radius);
+    let h=sin(3.14159265*s);
+    return mix(a,here,s)+vec3f(0.,h*(.109+side*.089),0.);
+}
+
+fn mend_strip(lane:f32, t:f32, v:f32, age:f32)->vec3f {
+    let quiet=u.custom[1].z>.5;
+    if lane==2. {
+        let lift=select(smoothstep(.47,1.,age),.45,quiet);
+        let turn=6.2831853*t+.28;
+        let r=.422+.077*lift;
+        return vec3f(r*cos(turn),.26+.86*v+.38*lift,r*sin(turn));
+    }
+    if quiet {return vec3f(0.);}
+    let source=u.custom[2].xyz-vec3f(0.,.109,0.);
+    let side=select(-1.,1.,lane==1.);
+    let head=smoothstep(.03,.515,age);
+    let tail=smoothstep(.36,.797,age);
+    let s=mix(tail,head,t);
+    let p=mend_path(source,side,s);
+    let d=mend_path(source,side,s+.01)-p;
+    let view=(u.model*vec4f(p,1.)).xyz-u.camera.xyz;
+    let edge=cross(d,view);
+    let across=edge*inverseSqrt(max(dot(edge,edge),1.e-9));
+    return p+across*((v-.5)*(.12+.16*t)*(.72+.28*sin(3.141593*t)));
+}
+
+fn mend_tint(lane:f32, t:f32, v:f32, age:f32)->vec4f {
+    let jade=vec3f(.012,.79,.56);
+    let ivory=vec3f(.89,1.,.962);
+    if lane==2. {
+        if age<.5{return vec4f(0.);}
+        let phase=6.*t;
+        let offset=cos(3.14159*floor(phase));
+        let p=abs(vec2f((fract(phase)-.5)*.49,(v-.50)*.86-.138*offset));
+        let mark=max(max(p.x,p.y)-.089,min(p.x,p.y)-.025);
+        let core=1.-smoothstep(-.008,.007,mark);
+        let glow=exp(-max(mark,0.)*19.);
+        let veil=exp(-19.*abs(v-.5));
+        let fade=smoothstep(.49,.545,age)*(1.-smoothstep(.75,.993,age));
+        return vec4f(mix(jade,ivory,core),fade*min(.98,.49*core+.51*glow+.21*veil));
+    }
+    let across=abs(v-.5);
+    let core=1.-smoothstep(.012,.09,across);
+    let glow=exp(-7.*across);
+    let head=exp(-14.*(1.-t));
+    let ends=smoothstep(.0,.16,t)*(1.-smoothstep(.94,1.,t));
+    let pulse=.72+.28*sin(18.84*(t-age*1.7)+lane);
+    let fade=smoothstep(.032,.19,age)*(1.-smoothstep(.53,.768,age));
+    let light=.52*core+.81*glow+.74*head*(1.-smoothstep(.0,.5,across));
+    return vec4f(mix(jade,ivory,core*.89),ends*fade*min(.98,light*pulse));
+}
+
 fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32>{
     let info=u.custom[0];
     let lane=floor(uv.y*.5);
@@ -7,6 +65,18 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32>{
     let t=uv.x;
     let f=clamp(info.y,0.,1.);
     let arc=t*6.2831853;
+    if info.x==3. {return mend_strip(lane,t,v,f);}
+    if info.x==2. || (info.x==1. && u.custom[1].y<3.) {
+        // Follow the three front claws over the crest of the target.
+        let size=select(.83,1.19,info.x==2.);
+        let offset=lane-1.;
+        let s=t*(.49+.51*smoothstep(.0,.22,f));
+        let arc_height=sin(3.141593*s);
+        let width=(v-.5)*.066*sin(3.141593*t);
+        let x=-.51+.77*s+.096*arc_height;
+        let y=.29-.58*s+.16*arc_height+width+.047*offset;
+        return vec3f(x+.15*f+width,y,.154*offset+.165*arc_height)*size;
+    }
     if info.x==4. {
         // Keep the top of the ward above a tall meadow. One wide
         // cylindrical surface carries the shields, with two orbiting rims.
@@ -76,6 +146,15 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let t=s.uv.x;
     let f=clamp(info.y,0.,1.);
     let rim=1.-smoothstep(.012,.095,min(v,1.-v));
+    if info.x==3. {return mend_tint(lane,t,v,f);}
+    if info.x==2. || (info.x==1. && u.custom[1].y<3.) {
+        let color=select(vec3f(1.,.45,.13),vec3f(.13,.7,1.),u.custom[1].y==2.);
+        let mid=abs(v-.5);
+        let glow=1.-smoothstep(.014,.36,mid);
+        let tip=smoothstep(0.,.15,t)*(1.-smoothstep(.8,1.,t));
+        let fade=1.-smoothstep(.176,select(.42,.62,info.x==2.),f);
+        return vec4f(mix(color,vec3f(1.,.999,.907),glow),fade*tip*(.52*glow+.46*(1.-rim)));
+    }
     if info.x==4. {
         let pulse=.5+.5*cos(18.84956*t+info.z*2.2);
         let bright=vec3(.72,.965,1.);

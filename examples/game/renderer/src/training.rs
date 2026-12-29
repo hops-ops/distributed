@@ -454,6 +454,7 @@ mod tests {
         for source in [
             include_str!("render/training.wgsl"),
             include_str!("render/particles.wgsl"),
+            include_str!("render/companion-cues.wgsl"),
         ] {
             let hooks = String::from(
                 r#"

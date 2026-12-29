@@ -26,6 +26,8 @@ pub(crate) struct Pose {
     pub position: DVec3,
     pub rotation: DQuat,
     pub uniforms: Uniforms,
+    /// Confirmed point of impact and heading of the approach.
+    pub contact: Option<(DVec3, f64)>,
     /// Keep the rhythmic body bob out of close-up camera movement.
     pub bob: f64,
 }
@@ -345,6 +347,11 @@ impl Flight {
         let uniforms = self.uniforms(&f, &beat, &air, pitch, leg);
         Pose {
             position: self.last - f.owner,
+            contact: self
+                .dive
+                .as_ref()
+                .filter(|path| beat.dive && path.phase >= 0.5)
+                .map(|path| (path.aim - f.owner, path.direction)),
             rotation,
             uniforms,
             bob: air.bob * (1. - beat.strike),
@@ -647,12 +654,17 @@ mod tests {
                     let t = pose.uniforms[2][3];
                     assert!(t >= prev);
                     if tick < 15 {
-                        assert!(t < 0.5);
+                        assert!(t < 0.5 && pose.contact.is_none());
                     }
                     if i == fps / 2 {
                         assert_eq!(t, 0.5);
                         gap = talons_at(&pose).distance(DVec3::new(7., 0.7, 0.7));
                         assert_eq!(pose.uniforms[4][2], 0.);
+                    }
+                    if t >= 0.5 {
+                        let (at, _) = pose.contact.expect("room confirmed the strike");
+                        let point = DVec3::new(27.5, 0.7, 0.7);
+                        assert!((at + owner).distance(point) < 1e-5);
                     }
                     let at = pose.position + owner;
                     if let Some(p) = last {
@@ -744,6 +756,7 @@ mod tests {
             let at = flight.last;
             let mut prior = flight.sample(frame(0, dt), |_| false);
             assert!(prior.position.distance(at) < 1e-6);
+            assert!(prior.contact.is_none());
             assert!(prior.uniforms[1][2] > 0.8);
             assert_eq!(&prior.uniforms[2][..3], &[0.; 3]);
             for _ in 0..fps * 2 / 3 {
@@ -806,7 +819,7 @@ mod tests {
             if i == 15 {
                 assert!(forward(full.yaw).dot(-pose.position) > 0.65);
                 assert!(pose.uniforms[2][1] > 0.9);
-                assert!(full.dive.is_none());
+                assert!(pose.contact.is_none());
             }
         }
     }
