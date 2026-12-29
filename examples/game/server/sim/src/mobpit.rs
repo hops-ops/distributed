@@ -45,6 +45,7 @@ use skiff::boat_swept_blocked;
 pub use skiff::SkiffClearance;
 pub mod cavern;
 pub mod portal;
+mod rubble;
 pub mod ruin;
 pub mod temple;
 pub mod upland;

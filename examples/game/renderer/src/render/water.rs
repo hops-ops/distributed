@@ -198,8 +198,12 @@ pub(super) struct WaterRenderer {
 }
 
 impl WaterRenderer {
-    pub(super) fn spray_node(&self) -> Object3D {
-        self.spray.node
+    pub(super) fn drops(&self) -> Object3D {
+        self.spray.drops.node
+    }
+
+    pub(super) fn crowns(&self) -> Object3D {
+        self.spray.crowns.node
     }
 
     pub async fn new(gpu: &mut GpuApp, field: &GpuBuffer, sky: &GpuBuffer) -> Result<Self, String> {
@@ -456,8 +460,14 @@ impl WaterRenderer {
             self.impacts = Impacts::default();
             self.splashes.clear();
         }
-        self.spray
-            .draw(gpu, &self.splashes, self.real_time, (x, y), rooms)?;
+        self.spray.draw(
+            gpu,
+            &self.splashes,
+            &self.impacts,
+            self.real_time,
+            (x, y),
+            rooms,
+        )?;
         self.visible.clear();
         self.visible.extend(rooms.iter().filter_map(|(pos, room)| {
             room.surface

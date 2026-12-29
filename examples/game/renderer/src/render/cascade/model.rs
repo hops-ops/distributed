@@ -178,13 +178,15 @@ pub(super) fn curtain(site: FallSite) -> Geometry {
 }
 
 pub(super) fn pool(site: FallSite, terrain: &RoomTerrain) -> Geometry {
+    // Rings close enough to one another for the water to heave.
+    const RINGS: u32 = 14;
     let mut mesh = Geometry::default();
     let center = mesh.vertex(
         point(site.pool, BASE_WATER + 0.035),
         [0.5, 0.5],
         [0., 0., 0.],
     );
-    let n = 40;
+    let n = 48;
     let radius = site.width * 1.22;
     for i in 0..n {
         let a = i as f32 * TAU / n as f32;
@@ -200,23 +202,28 @@ pub(super) fn pool(site: FallSite, terrain: &RoomTerrain) -> Geometry {
             }
             reach *= 0.72;
         }
-        mesh.vertex(
-            point(offset(site.pool, ray, reach), BASE_WATER + 0.035),
-            [
-                0.5 + 0.5 * a.cos() * reach / radius,
-                0.5 + 0.5 * a.sin() * reach / radius,
-            ],
-            [0., 0., 0.],
-        );
+        for ring in 1..=RINGS {
+            let out = reach * ring as f32 / RINGS as f32;
+            let half = 0.5 * out / radius;
+            mesh.vertex(
+                point(offset(site.pool, ray, out), BASE_WATER + 0.035),
+                [0.5 + half * a.cos(), 0.5 + half * a.sin()],
+                [ring as f32 / RINGS as f32, 0., 0.],
+            );
+        }
     }
     for i in 0..n {
-        mesh.indices.extend([center, 1 + (i + 1) % n, 1 + i]);
+        let [a, b] = [i, (i + 1) % n].map(|i| 1 + i * RINGS);
+        mesh.indices.extend([center, b, a]);
+        for ring in 0..RINGS - 1 {
+            mesh.quad(a + ring, b + ring, b + ring + 1, a + ring + 1);
+        }
     }
     mesh
 }
 
 pub(super) fn spray_anchors(site: FallSite) -> Vec<[f32; 3]> {
-    (0..150)
+    (0..220)
         .map(|i| {
             let a = unit(site.seed ^ (i * 273)) * TAU;
             let r = (0.20 + 0.42 * unit(site.seed ^ (i * 56))) * site.width;

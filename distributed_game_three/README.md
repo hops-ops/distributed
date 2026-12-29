@@ -27,7 +27,9 @@ The crate is `publish = false` because that pin is a git revision.
 
 `RendererConfig::photographic` finishes a frame as a camera would. Places
 where things meet get less of the light around them, seen from the depth
-of the frame, and bright light rolls off instead of ending at white.
+of the frame. A large part of the frame that lies in the shade gets
+lighter and keeps its contrast, and bright light rolls off instead of
+ending at white.
 
 Mob Pit's wasm-bindgen page stays in `examples/game/renderer` and calls
 this crate for the GPU work. Room layout, `pit_step` and entity sync stay
