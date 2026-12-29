@@ -177,6 +177,54 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     return q;
 }
 
+// Apply the winter coat in bind space. The compact shadow pass has
+// the same normal and encoded length, so the longer silhouette casts too.
+fn winter_tip(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>, size:f32)->vec3<f32>{
+    let info=u.custom[0];
+    let coat=i32(fract(info.y)*4.);
+    let cat=info.x==4.;
+    let dog=info.x==3.;
+    let part=i32(round(uv.x));
+    let plush=(cat && coat==1) || (dog && coat==2) || (info.x==5. && coat==1);
+    if !plush {return p;}
+    let damp=fract(u.custom[3].w)*2.;
+    let strength=select(select(.64,1.35,cat),.69,dog);
+    let side=sign(p.z);
+    let clump=sin(p.z*98.+p.x*73.+p.y*34.);
+    let twist=sin(p.z*162.+p.x*59.-p.y*44.);
+    var span=size*strength*(.94+.092*clump);
+    var fall=vec3(0.);
+    let loft=1.-.74*damp;
+    if part==0 {
+        let chest=smoothstep(.11,.376,p.x);
+        let shin=smoothstep(.154,.312,p.y);
+        let cloak=smoothstep(.22,.46,p.y);
+        let down=mix(.54,1.103,chest);
+        let neck=select(select(.658,.49,cat),.586,dog);
+        let band=smoothstep(neck-.067,neck+.011,p.y+.13*(p.x-.32))*smoothstep(.155,.28,p.x);
+        span*=shin*(.76+.32*chest)*(1.-.92*band);
+        let top=smoothstep(.09,.88,n.y);
+        let sweep=mix(-.67,-.137,chest);
+        let out=.375*loft+.048*clump;
+        let tangent=vec3(sweep+.132*clump,-down,.14*twist*cloak);
+        fall=mix(tangent+n*out,vec3(-.78,.10+.044*twist,.19*side),top);
+    } else if part==2 {
+        let cheek=1.-smoothstep(.401,.49,p.x);
+        span*=.12+.69*cheek;
+        let crown=smoothstep(.587,.741,p.y);
+        let back=vec3(-.47,-.86,side*.195)+.14*n;
+        fall=mix(back,vec3(-.73,.019,side*.21),crown);
+    } else if part==7 {
+        let arc=uv.y;
+        fall=vec3(-.239,-.32,side*.08)+.91*loft*n;
+        span*=(1.-smoothstep(.64,.9,arc)*.71);
+    } else if part==3 {
+        fall=vec3(.12,.71,side*.16)+.36*n;
+        span*=.41;
+    }
+    return p+span*fall*(1.-.21*damp);
+}
+
 // Only the color pipeline reads these to pose the surface normal.
 var<private> bind_point:vec3<f32>;
 var<private> posed_point:vec3<f32>;
@@ -185,6 +233,11 @@ var<private> joint_uv:vec2<f32>;
 fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     bind_point=p;
     joint_uv=uv;
-    posed_point=pose_point(p,uv);
+    if uv.y<0. {
+        let encoded=-uv.y*.5;
+        joint_uv.y=2.*fract(encoded);
+        bind_point=winter_tip(p,n,joint_uv,.001*floor(encoded));
+    }
+    posed_point=pose_point(bind_point,joint_uv);
     return posed_point;
 }

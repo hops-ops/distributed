@@ -258,7 +258,16 @@ impl Animal {
             self.positions.extend(q.to_array());
             self.normals.extend(n.to_array());
             self.colors.extend((colour * (0.88 + 0.29 * t)).to_array());
-            self.uv.extend(uv.to_array());
+            // The common vertex and shadow hooks both receive UV0. A
+            // negative second coordinate marks the free tip and carries
+            // the lock length in millimetres. The fraction retains the
+            // root's neck weight or curve parameter (always in 0..=1).
+            let v = if t == 0. {
+                uv.y
+            } else {
+                -(2. * (length * 1000.).round().max(1.) + uv.y)
+            };
+            self.uv.extend([uv.x, v]);
             self.chart.extend([side, phase]);
             self.fibre.extend([p.y, t]);
         }

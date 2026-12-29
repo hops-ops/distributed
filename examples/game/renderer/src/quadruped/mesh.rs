@@ -273,7 +273,11 @@ mod tests {
                     assert_eq!([a, b, c].map(|i| model.fibre[2 * i + 1]), [0., 0., 1.]);
                     // Each tuft follows the same joints as its own root.
                     for i in [b, c] {
-                        assert_eq!(&model.uv[2 * i..2 * i + 2], &model.uv[2 * a..2 * a + 2]);
+                        assert_eq!(model.uv[2 * i], model.uv[2 * a]);
+                        let y = model.uv[2 * i + 1];
+                        assert_eq!(y < 0., i == c);
+                        let weight = if i == c { (-y) % 2. } else { y };
+                        assert!((weight - model.uv[2 * a + 1]).abs() < 0.00002);
                         assert_eq!(
                             &model.normals[3 * i..3 * i + 3],
                             &model.normals[3 * a..3 * a + 3]
