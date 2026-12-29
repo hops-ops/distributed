@@ -99,6 +99,47 @@ struct Placement {
     fold: f32,
 }
 
+impl Placement {
+    /// Orient the sole about the contact point on a bank. Once airborne
+    /// it curls around the carpus or hock instead. Return that joint, the
+    /// pad anchor and its slope in the same frame as the skin shader.
+    fn ankle(self, leg: Leg, hind: bool, leap: f32, lower: f32) -> (Point, Point, Vec2) {
+        let [_, _, hock, toe] = leg;
+        let Self {
+            at,
+            lift,
+            plane,
+            curl,
+            fold,
+        } = self;
+        let up = (lift - leap * 0.651).max(0.);
+        let grade = plane.grade * ease(0.1, 0.01, lift) + Vec2::X * curl;
+        let cos = (1. + curl * curl).sqrt().recip();
+        let pad = Vec2::new(
+            at.x + hock[1] * curl * cos,
+            plane.height + lift + toe[1] + hock[1] * (1. - cos),
+        );
+        let axis = Vec2::from(hock) - Vec2::from(toe);
+        let joint = Vec2::new(
+            at.x + axis.x - 0.25 * up + 0.018 * curl + leap * if hind { 0.036 } else { -0.022 },
+            plane.height + lift + hock[1] + 0.17 * up - 0.017 * leap,
+        );
+        // Measure from the rotated pad centre. A sitting hock folds back
+        // along the ground without lengthening the metatarsals as the paw
+        // comes forward.
+        let normal = (1. + grade.length_squared()).sqrt().recip();
+        let centre = pad - toe[1] * Vec2::new(grade.x * normal, 1. - normal);
+        let length = axis.length();
+        let mut line = joint - centre;
+        if fold > 0. {
+            let rest = Vec2::new(-length, 0.01 - grade.x * length);
+            line = line.lerp(rest, fold * (0.48 + 0.52 * lower));
+        }
+        let wrist = centre + length * line.normalize_or(Vec2::Y);
+        (wrist.to_array(), pad.to_array(), grade)
+    }
+}
+
 pub(crate) struct Motion {
     breed: Breed,
     phase: f32,
@@ -259,7 +300,7 @@ impl Motion {
         let graze = if goat { sit } else { 0. };
         let spine = beat.spine();
         let mut front = lift + spine.x + 0.006 * breath + 0.01 * lower - 0.054 * graze;
-        let mut rear = lift + spine.y - (if cat { 0.228 } else { 0.306 }) * lower;
+        let mut rear = lift + spine.y - (if cat { 0.241 } else { 0.322 }) * lower;
         let mut poses = [Placement::default(); 4];
         let mut contacts = [[0.; 4]; 4];
         // As the walk resolves into diagonal pairs, shorten the
@@ -364,7 +405,6 @@ impl Motion {
             let swing = ((phase - stance) / (1. - stance)).clamp(0., 1.);
             let curl = -0.54
                 * (swing * PI * 1.43).sin()
-                * ease(0., 0.065, height)
                 * (1. - water)
                 * (1. - beat.extension)
                 * (1. - beat.plant)
@@ -375,7 +415,7 @@ impl Motion {
                 at,
                 lift: height,
                 plane,
-                curl,
+                curl: curl * ease(0.01, 0.065, height),
                 fold,
             };
             contacts[i] = [at.x + 0.014, plane.height, at.y, ease(0.11, 0., height)];
@@ -392,7 +432,15 @@ impl Motion {
         let limit = if cat { 0.09 } else { 0.115 };
         let slope = (shoulder - center).clamp(-limit, limit);
         front += center + slope;
-        rear += center - slope;
+        let pelvis = center - slope;
+        rear += pelvis;
+        // Once the hind feet have tucked forward they stop supporting
+        // the pelvis. Transfer weight onto the ground below the rump.
+        if lower > 0.3 {
+            if let Some(seat) = floor(Vec2::new(-0.153, 0.)) {
+                rear += ease(0.3, 0.96, lower) * (seat - pelvis).clamp(-0.085, 0.10);
+            }
+        }
         let bank = ((support[0] - support[1] + support[2] - support[3]) * 0.82
             + self.turn * 0.026 * moving)
             .clamp(-0.19, 0.19);
@@ -509,39 +557,17 @@ impl Motion {
             let base = if hind { 2 } else { 0 };
             for side in 0..2 {
                 let i = base + side;
-                let Placement {
-                    at,
-                    plane,
-                    lift,
-                    curl,
-                    fold,
-                } = poses[i];
-                let up = (lift - leap * 0.651).max(0.);
-                let advance = at.x - toe[0] - 0.284 * fold;
-                let pad = [at.x, toe[1] + plane.height + lift];
-                let align = ease(0.1, 0., lift);
+                let foot = poses[i];
+                let at = foot.at;
+                let advance = at.x - toe[0] - 0.284 * foot.fold;
+                let (wrist, pad, grade) = foot.ankle(rest, hind, leap, lower);
                 let expression = [
                     glance.x,
                     glance.y,
                     self.bank + 0.23 * shake.shoulders,
                     self.turn,
                 ][i];
-                pose[12 + i] = [
-                    at.y,
-                    plane.grade.x * align + curl,
-                    plane.grade.y * align,
-                    expression,
-                ];
-                let mut wrist = [
-                    pad[0] + (hock[0] - toe[0]) - 0.25 * up + 0.018 * curl,
-                    pad[1] + (hock[1] - toe[1]) + 0.17 * up,
-                ];
-                wrist[0] += leap * if hind { 0.036 } else { -0.022 };
-                wrist[1] -= 0.017 * leap;
-                if hind {
-                    wrist[0] -= 0.207 * fold;
-                    wrist[1] -= (if cat { 0.078 } else { 0.101 }) * lower;
-                }
+                pose[12 + i] = [at.y, grade.x, grade.y, expression];
                 let rise = if hind { rear } else { front };
                 // The pelvis comes forward under the ribcage on sitting.
                 // Match the shortened spine in the vertex shader.
@@ -706,6 +732,22 @@ mod tests {
         }
     }
 
+    /// Reconstruct the centre of the pad as the vertex shader does. The
+    /// ankle must stay the same distance from it throughout the full gait.
+    fn check_ankles(pose: &Pose, breed: Breed) {
+        for (i, &[contact, _, _, load]) in pose.contacts.iter().enumerate() {
+            let [_, _, hock, toe] = breed.leg(i >= 2);
+            let [x, y, px, py] = pose.rows[5 + i * 2];
+            let [_, forward, side, _] = pose.rows[12 + i];
+            let c = (1. + forward * forward + side * side).sqrt().recip();
+            let centre = [px - toe[1] * forward * c, py - toe[1] * (1. - c)];
+            assert!((len([x, y], centre) - len(hock, toe)).abs() < 2e-6);
+            if load >= 0.98 {
+                assert!((px + 0.014 - contact).abs() < 2e-6);
+            }
+        }
+    }
+
     #[test]
     fn sitting_and_standing_step_each_hind_paw_in_turn() {
         for kind in [DOG, CAT] {
@@ -733,6 +775,7 @@ mod tests {
                         },
                         |at| Some(at.x * 0.066 + at.y * 0.035),
                     );
+                    check_ankles(&pose, breed);
                     let mut lifted = 0;
                     for (i, [x, h, z, load]) in pose.contacts.into_iter().enumerate() {
                         let position = glam::vec3(x, h, z);
@@ -750,8 +793,12 @@ mod tests {
                         lifted += u32::from(up);
                     }
                     off = off.max(lifted);
-                    if pose.rows[1][3] > 0.99 {
+                    if pose.rows[1][3] == 1. {
                         tucked = true;
+                        let height = if kind == CAT { 0.241 } else { 0.322 };
+                        // The ground slopes down behind the tucked feet.
+                        let ground = -0.153 * 0.066;
+                        assert!((pose.rows[1][1] + height - ground).abs() < 0.001);
                         for pad in &pose.contacts[2..] {
                             assert!(pad[0].abs() < 0.042 && pad[3] > 0.99);
                         }
@@ -1003,6 +1050,7 @@ mod tests {
                         |_| Some(ground),
                     );
                     assert!(pose.rows.iter().flatten().all(|v| v.is_finite()));
+                    check_ankles(&pose, m.breed);
                     assert!((0.0..=1.).contains(&pose.progress));
                     if state & 31 == FLIGHT / 2 {
                         assert_eq!(pose.progress, 0.5);

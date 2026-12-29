@@ -24,19 +24,30 @@ fn paw(p:vec3<f32>,joint:i32)->vec3<f32> {
     let heel=leg_bind[r+1];
     let stance=u.custom[12+i];
     let track=half_track[breed]*select(1.,-1.,i%2==1);
-    let rise=dot(p.xz-vec2(heel.z,track),stance.yz);
-    let toe=p.xy+lower.zw-heel.zw+vec2(0.,rise);
     let shift=stance.x-track;
-    // Blend the upper paw into the same moving ankle as the shin.
-    let ankle=bone(p.xy,heel.xy,heel.zw,lower.xy,lower.zw);
-    var q=mix(toe,ankle,smoothstep(heel.w-.01,heel.w+.036,p.y));
-    if joint>=14 { return vec3(q,p.z+shift); }
+    // Rotate the sole onto the support plane about its contact point.
+    // The shortest turn from up to (-grade.x,1,-grade.y) preserves
+    // toe spacing and the section through the hoof on a cross slope.
+    let v=p.xz-vec2(heel.z,track);
+    let grade=stance.yz;
+    let c=inverseSqrt(1.+dot(grade,grade));
+    let rise=dot(v,grade);
+    let sole=v-grade*c*(p.y+c*rise/(1.+c));
+    let toe=vec3(sole.x+lower.z,lower.w-heel.w+c*(p.y+rise),sole.y+stance.x);
+    // Join the shin at the rotated pad centre, with the same weights
+    // for the leg and for the separate pads, toes and nails.
+    let pad=lower.zw-heel.w*vec2(grade.x*c,1.-c);
+    let hinge=bone(p.xy,heel.xy,heel.zw,lower.xy,pad);
+    let lateral=grade.y*c*heel.w*(1.-smoothstep(heel.w,heel.y,p.y));
+    let blend=smoothstep(heel.w-.004,heel.w+.051,p.y);
+    let roll=mix(toe,vec3(hinge,p.z+shift-lateral),blend);
+    if joint>=14 { return roll; }
     let thigh=bone(p.xy,hip.xy,hip.zw,upper.xy,upper.zw);
     let shin=bone(p.xy,hip.zw,heel.xy,upper.zw,lower.xy);
-    q=mix(q,shin,smoothstep(heel.y-.025,heel.y+.026,p.y));
+    var q=mix(roll.xy,shin,smoothstep(heel.y-.025,heel.y+.026,p.y));
     q=mix(q,thigh,smoothstep(hip.w-.051,hip.w+.064,p.y));
     q=mix(q,p.xy+upper.xy-hip.xy,smoothstep(hip.y-.044,hip.y+.078,p.y));
-    return vec3(q,p.z+shift*(1.-smoothstep(heel.y-.04,hip.y,p.y)));
+    return vec3(q,mix(roll.z,p.z,smoothstep(heel.y-.04,hip.y,p.y)));
 }
 
 fn fold_link(p:vec3<f32>, link:Fold, sit:f32, t:f32)->vec3<f32>{
