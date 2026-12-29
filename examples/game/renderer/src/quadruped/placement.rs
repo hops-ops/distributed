@@ -84,6 +84,7 @@ pub(super) struct Foot {
     gathering: f32,
     toe_off: f32,
     loose: bool,
+    in_air: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -108,6 +109,19 @@ pub(super) struct Step {
 }
 
 impl Foot {
+    /// A stride, a landing and a shuffle on the spot can all leave a
+    /// print. Wait for a real lift before accepting another touchdown.
+    pub fn touchdown(&mut self, reset: bool) -> bool {
+        if reset {
+            self.in_air = false;
+        } else if self.raised > 0.019 {
+            self.in_air = true;
+        } else if self.raised < 0.005 {
+            return std::mem::take(&mut self.in_air);
+        }
+        false
+    }
+
     pub fn place(&mut self, travel: Travel, step: Step) -> (Vec2, f32) {
         let requested = step.home + Vec2::X * step.advance;
         let planted = travel.rotation.rotate(self.at) - travel.translation;

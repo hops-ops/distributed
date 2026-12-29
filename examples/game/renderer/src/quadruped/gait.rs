@@ -28,6 +28,7 @@ pub(crate) struct Pose {
     pub rows: [[f32; 4]; 16],
     /// Each sole's local centre, elevation and load for the ground shadow.
     pub contacts: [[f32; 4]; 4],
+    pub landed: [bool; 4],
     pub progress: f32,
 }
 
@@ -519,6 +520,10 @@ impl Motion {
         Pose {
             rows: pose,
             contacts,
+            landed: self
+                .feet
+                .each_mut()
+                .map(|foot| foot.touchdown(travel.reset || input.swimming)),
             progress: beat.t,
         }
     }
@@ -559,6 +564,49 @@ mod tests {
             swimming: false,
             rain: 0.,
             reduced: false,
+        }
+    }
+
+    #[test]
+    fn each_foot_leaves_one_print_per_landing() {
+        for kind in [CAT, DOG, GOAT] {
+            for hz in [30, 60, 120] {
+                let mut animal = Motion::new(Breed(kind), 43);
+                let mut at = Root::default();
+                let dt = 1. / hz as f32;
+                let mut steps = [0; 4];
+                let mut airborne = [false; 4];
+                for i in 0..hz * 3 {
+                    at.xy.x += f64::from(1.83 * dt);
+                    let pose = animal.sample(ground_stride(dt, 1.83, at), |_| Some(0.));
+                    for (j, [_, _, _, load]) in pose.contacts.into_iter().enumerate() {
+                        if pose.landed[j] {
+                            assert!(i > 0 && airborne[j] && load > 0.99);
+                            airborne[j] = false;
+                            steps[j] += 1;
+                        }
+                        if airborne[j] {
+                            assert!(load < 0.999, "missed landing on foot {j}");
+                        }
+                        airborne[j] |= i > 0 && load < 0.89;
+                    }
+                }
+                assert!(
+                    steps.iter().all(|&n| (3..=15).contains(&n)),
+                    "{kind} at {hz} Hz: {steps:?}"
+                );
+                // A recall across the map and swimming are not landings.
+                at.xy.y += 40.;
+                let wade = ground_stride(dt, 0., at);
+                assert!(!animal.sample(wade, |_| Some(0.)).landed.contains(&true));
+                for _ in 0..hz {
+                    let swim = Stride {
+                        swimming: true,
+                        ..ground_stride(dt, 1.83, at)
+                    };
+                    assert!(!animal.sample(swim, |_| None).landed.contains(&true));
+                }
+            }
         }
     }
 

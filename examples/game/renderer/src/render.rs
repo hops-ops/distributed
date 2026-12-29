@@ -3822,9 +3822,9 @@ impl Inner {
             body,
             &entity,
             quadruped::Frame {
-                rain:self.environment.as_ref().map_or(0.,|env|env.air.rain),
+                rain: self.environment.as_ref().map_or(0., |env| env.air.rain),
                 rooms: &self.rooms,
-                distance: eye.distance(position),
+                eye: eye - position,
                 visible: near && !ghost,
                 dt: dt_ms * 0.001,
                 reduced: self.clock.reduced,
@@ -3843,9 +3843,7 @@ impl Inner {
                         if pet.travel == game_sim::mobpit::living::FOOT {
                             walker.shade(&mut env.companions, at, at.distance(eye), portrait);
                             env.grass.actor(&pet, at, room);
-                            if env.air.frost > 0.05 || tracks::loose(room, &pet, env.air.wetness) {
-                                env.tracks.actor(&pet, room);
-                            }
+                            walker.footprints(&pet, &self.rooms, env);
                         }
                     }
                 }

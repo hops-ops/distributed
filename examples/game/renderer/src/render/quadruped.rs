@@ -23,6 +23,7 @@ pub(super) struct Walker {
     track: Track,
     offset: Vector3,
     paws: [[f32; 4]; 4],
+    landed: [bool; 4],
     face: Vector3,
     rise: f64,
 }
@@ -34,7 +35,8 @@ pub(super) const EMPTY: Contacts = [[[0.; 4]; 6]; 4];
 
 pub(super) struct Frame<'a> {
     pub rooms: &'a HashMap<(i32, i32), RoomChunk>,
-    pub distance: f64,
+    /// Eye relative to the owner, in render coordinates.
+    pub eye: Vector3,
     pub visible: bool,
     pub dt: f64,
     pub reduced: bool,
@@ -171,7 +173,11 @@ impl Herd {
             f64::from(e.z),
         );
         let was_close = body.walker.as_ref().is_some_and(|w| w.detail);
-        let detail = frame.distance < if was_close { 9. } else { 7.6 };
+        // A charging animal can be eight metres closer to the lens
+        // than its owner, or running away on the other side.
+        let [x, y, z] = step.offset.map(f64::from);
+        let distance = frame.eye.distance(Vector3::new(x, z, -y));
+        let detail = (e.mine && e.pet_focus) || distance < if was_close { 9. } else { 7.6 };
         let slot = &mut self.shapes[usize::from(kind - DOG) * 2 + usize::from(detail)];
         if slot.is_none() {
             let model = Animal::build(breed, detail);
@@ -207,6 +213,7 @@ impl Herd {
                 track: Track::new(owner, &step),
                 offset: Vector3::ZERO,
                 paws: [[0.; 4]; 4],
+                landed: [false; 4],
                 face: Vector3::ZERO,
                 rise: 0.,
             });
@@ -243,6 +250,7 @@ impl Herd {
         );
         let mut pose = sample.rows;
         w.paws = sample.contacts;
+        w.landed = sample.landed;
         // The first two fractional bits select a coat. A third bit
         // keeps the focused pet visible at portrait distance.
         pose[0][1] += 0.25 * f32::from(e.pet_coat.min(2));
@@ -308,6 +316,29 @@ impl Walker {
             },
             at + self.offset,
         )
+    }
+
+    pub fn footprints(
+        &self,
+        pet: &Drawn,
+        rooms: &HashMap<(i32, i32), RoomChunk>,
+        env: &mut Environment,
+    ) {
+        if !self.landed.contains(&true) {
+            return;
+        }
+        let axis = glam::Vec2::from_angle(self.track.root.heading);
+        let scale = Breed(self.kind).scale();
+        for (i, [x, h, z, _]) in self.paws.into_iter().enumerate() {
+            if self.landed[i] {
+                let delta = axis.rotate(glam::Vec2::new(x, -z)) * scale;
+                let (key, mut point) = locate(pet, Vector3::ZERO, delta);
+                point[2] += h * scale;
+                if let Some(room) = rooms.get(&key) {
+                    env.tracks.companion(pet, room, point, i % 2 == 1, &env.air);
+                }
+            }
+        }
     }
 
     pub fn shade(&self, contacts: &mut Contacts, at: Vector3, distance: f64, focus: bool) {
