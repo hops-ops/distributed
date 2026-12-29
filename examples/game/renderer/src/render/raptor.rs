@@ -8,14 +8,15 @@ use distributed_game_three::three_rs_wasm::{
 
 pub(super) struct Flock {
     pub(super) material: Arc<Material>,
-    shapes: [Option<Arc<BufferGeometry>>; 2],
-    guard: Arc<BufferGeometry>,
+    shapes: [Option<Arc<BufferGeometry>>; 4],
+    guards: [Arc<BufferGeometry>; 2],
 }
 
 pub(super) struct Bird {
     node: Object3D,
     guard: Object3D,
     kind: u8,
+    detail: bool,
     heading: f64,
     phase: f64,
     age: f64,
@@ -67,7 +68,7 @@ impl Flock {
         Ok(Self {
             material: Arc::new(Material::Standard(mat)),
             shapes: Default::default(),
-            guard: mesh(talons::guard())?,
+            guards: [mesh(talons::guard(false))?, mesh(talons::guard(true))?],
         })
     }
 
@@ -76,26 +77,46 @@ impl Flock {
         gpu: &mut GpuApp,
         body: &mut Body,
         e: &Drawn,
-        visible: bool,
+        eye: Option<Vector3>,
         dt: f64,
         indoors: impl Fn(Vector3) -> bool,
     ) -> Result<(), String> {
-        let kind = if visible { e.companion() } else { 0 };
+        let kind = if eye.is_some() { e.companion() } else { 0 };
         if body.bird.as_ref().is_some_and(|bird| bird.kind != kind) {
             if let Some(old) = body.bird.take() {
                 gpu.dispose(old.guard).map_err(|e| e.to_string())?;
                 gpu.dispose(old.node).map_err(|e| e.to_string())?;
             }
         }
-        if !(1..=2).contains(&kind) {
+        let Some(eye) = eye.filter(|_| (1..=2).contains(&kind)) else {
             return Ok(());
+        };
+        // A diving bird can be several metres from the owner. Switch at
+        // different distances on approach and departure to avoid flicker.
+        let (at, was_close) = if let Some(bird) = &body.bird {
+            let node = gpu.scene().get(bird.node).map_err(|e| e.to_string())?;
+            (node.position, bird.detail)
+        } else {
+            (Vector3::Y * 1.8, false)
+        };
+        let detail = e.portrait() || eye.distance(at) < if was_close { 8.4 } else { 6.95 };
+        let slot = &mut self.shapes[usize::from(kind - 1) * 2 + usize::from(detail)];
+        if slot.is_none() {
+            *slot = Some(mesh(Plumage::build(kind == 2, detail))?);
         }
-        if body.bird.is_none() {
-            let slot = &mut self.shapes[usize::from(kind - 1)];
-            if slot.is_none() {
-                *slot = Some(mesh(Plumage::build(kind == 2))?);
+        let shape = slot.as_ref().ok_or("missing plumage")?;
+        let leather = &self.guards[usize::from(detail)];
+        if let Some(bird) = &mut body.bird {
+            if detail != bird.detail {
+                for (id, geometry) in [(bird.node, shape), (bird.guard, leather)] {
+                    let node = gpu.scene_mut().get_mut(id).map_err(|e| e.to_string())?;
+                    if let NodeKind::Mesh(m) = &mut node.kind {
+                        m.geometry = Arc::clone(geometry);
+                    }
+                }
+                bird.detail = detail;
             }
-            let shape = slot.as_ref().ok_or("missing plumage")?;
+        } else {
             let node = gpu
                 .spawn_with_material(
                     body.root,
@@ -107,7 +128,7 @@ impl Flock {
             let guard = gpu
                 .spawn_with_material(
                     body.root,
-                    Arc::clone(&self.guard),
+                    Arc::clone(leather),
                     Arc::clone(&self.material),
                     Default::default(),
                 )
@@ -117,6 +138,7 @@ impl Flock {
                 node,
                 guard,
                 kind,
+                detail,
                 heading: f64::from(e.face),
                 phase,
                 age: phase,

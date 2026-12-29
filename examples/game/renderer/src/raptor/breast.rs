@@ -94,14 +94,24 @@ pub(super) fn build(m: &mut Plumage, owl: bool) {
             owl,
         }
     };
-    m.patch(BODY, 33, 34, |t, u| {
+    let distant = m.distant;
+    m.grid(BODY, [33, 34], [23, 32], |t, u| {
         let az = TAU * u;
         (
-            surface(t, az, 0., owl),
-            (palette.color(t, az, 0.47, 0.21) * 0.84).into(),
+            surface(t, az, if distant { 0.007 } else { 0. }, owl),
+            if distant {
+                palette
+                    .color(t, az, 0.57 + 0.27 * (t * 93. + az * 13.).sin(), 0.36)
+                    .into()
+            } else {
+                (palette.color(t, az, 0.47, 0.21) * 0.84).into()
+            },
         )
     });
 
+    if distant {
+        return;
+    }
     // Stagger wide coverts up the breast. Along the collar the shafts
     // spread to either side instead of crossing the centre of the bib.
     let mut random = scatter(732);

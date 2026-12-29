@@ -87,17 +87,26 @@ impl Head {
 
     pub(super) fn build(&self, m: &mut Plumage) {
         let start = m.positions.len();
-        m.patch(HEAD, 37, 62, |t, u| {
+        let distant = m.distant;
+        m.grid(HEAD, [37, 62], [17, 32], |t, u| {
             let at = Vec2::new((u - 0.5) * TAU, (t - 0.5) * PI);
             (
-                self.surface(at, 0.).into(),
+                self.surface(
+                    at,
+                    if distant {
+                        0.0028 * ease(0.85, 1.62, self.orbital(at).length())
+                    } else {
+                        0.
+                    },
+                )
+                .into(),
                 (self.pattern(at, 0.43) * 0.88).into(),
             )
         });
         for side in [-1., 1.] {
             // Put the edge of the cornea in the recessed socket. The
             // shader draws the lid margin across it without shrinking the iris.
-            m.patch(EYE, 14, 20, |t, u| {
+            m.grid(EYE, [14, 20], [7, 10], |t, u| {
                 let q = Vec2::new(2. * u - 1., 2. * t - 1.);
                 let a = self.eye + q * self.size;
                 let at = Vec2::new(side * a.x, a.y);
@@ -108,7 +117,9 @@ impl Head {
                 (p.into(), self.pattern(at, 0.4).into())
             });
         }
-        self.down(m);
+        if !distant {
+            self.down(m);
+        }
         self.bill(m);
         // Keep the skull, cere and orbital rings on a single scale, with
         // the pivot in the same place for both species.
@@ -232,7 +243,7 @@ impl Head {
             let (nx, ny) = (turn * 2.14).sin_cos();
             [x + s * nx * height, y + s * ny * height, breadth * c]
         };
-        m.patch(HORN, 22, 20, |t, u| {
+        m.grid(HORN, [22, 20], [11, 10], |t, u| {
             let dark = if self.owl { 0x161d25 } else { 0x242634 };
             let wax = if self.owl { 0x676b6f } else { 0xd4a34d };
             let edge = (TAU * u).sin();
@@ -241,7 +252,7 @@ impl Head {
             (at(t, u), (upper * seam).into())
         });
         // The lower mandible fits behind the hook and meets the cutting edge.
-        m.patch(HORN, 9, 14, |t, u| {
+        m.grid(HORN, [9, 14], [4, 8], |t, u| {
             let (s, c) = (TAU * u).sin_cos();
             let p = [
                 base + length * t * 0.754,
@@ -250,7 +261,7 @@ impl Head {
             ];
             (p, mix(0xb49464, 0x242636, ease(0., 0.64, t)).into())
         });
-        if !self.owl {
+        if !self.owl && !m.distant {
             for side in [0.075, 0.425] {
                 m.oval(HORN, at(0.307, side), [0.0042, 0.002, 0.0019], 0x321d12);
             }

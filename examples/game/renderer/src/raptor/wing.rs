@@ -62,7 +62,7 @@ impl Fan {
             );
             let width = if self.owl { 0.046 } else { 0.039 };
             let ink = pigment.lerp(self.dark, 0.13 * s);
-            m.patch(TAIL, 12, 4, |t, u| {
+            m.grid(TAIL, [12, 4], [7, 2], |t, u| {
                 let v = 2. * u - 1.;
                 let spread = width * v * blade(t);
                 let mut p = a.lerp(b, t - 0.054 * v * v * ease(0.83, 1., t));
@@ -108,7 +108,7 @@ impl Fan {
         let cross = (b - a).cross(Vec3::Y).normalize();
         let ink = self.outer.lerp(self.dark, 0.23 * seed);
         let tip = if self.owl { self.outer } else { self.dark };
-        m.patch(joint, 14, 4, |t, u| {
+        m.grid(joint, [14, 4], [8, 2], |t, u| {
             let v = (2. * u - 1.) * side;
             let bias = if self.owl { 0.05 } else { 0.21 };
             let cut = ease(0.43 + 0.11 * seed, 0.67 + 0.12 * seed, t) * leading;
@@ -127,7 +127,7 @@ impl Fan {
     }
 
     fn mantle(&self, m: &mut Plumage, side: f32) {
-        m.patch(ARM, 22, 16, |t, u| {
+        m.grid(ARM, [22, 16], [12, 10], |t, u| {
             let z = 0.035 + 0.448 * t;
             let (up, along) = (TAU * u).sin_cos();
             let section = Section::at(z);
@@ -152,6 +152,9 @@ impl Fan {
         .iter()
         .enumerate()
         {
+            if m.distant && matches!(index, 1 | 3 | 6) {
+                continue;
+            }
             let top = loft > 0.;
             let n = if index == 4 { 24 } else { 19 };
             for i in 0..n {
@@ -175,7 +178,7 @@ impl Fan {
                 } else {
                     0.06 + 0.167 * seed
                 };
-                m.patch(COVERT, 6, 4, |t, u| {
+                m.grid(COVERT, [6, 4], [3, 2], |t, u| {
                     let v = (2. * u - 1.) * side;
                     let w = v * width * (0.48 + 0.52 * blade(t)) * (1. - 0.88 * t.powi(8));
                     let s = Section::at(z + flick * length * t + w);

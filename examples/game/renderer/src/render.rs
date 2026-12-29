@@ -3828,7 +3828,7 @@ impl Inner {
             &mut self.gpu,
             body,
             &entity,
-            near && !ghost,
+            (near && !ghost).then_some(eye - position),
             dt_ms * 0.001,
             |to| {
                 let [x, y] = [entity.x + to.x as f32, entity.y - to.z as f32];

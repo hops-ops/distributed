@@ -22,6 +22,7 @@ const CONTOUR: u8 = 9;
 
 #[derive(Default)]
 pub struct Plumage {
+    distant: bool,
     pub positions: Vec<f32>,
     pub colors: Vec<f32>,
     pub uv: Vec<f32>,
@@ -45,6 +46,16 @@ fn scatter(mut state: u32) -> impl FnMut() -> f32 {
 }
 
 impl Plumage {
+    fn grid(
+        &mut self,
+        joint: u8,
+        near: [u32; 2],
+        far: [u32; 2],
+        sample: impl FnMut(f32, f32) -> (Point, Point),
+    ) {
+        let [rows, cols] = if self.distant { far } else { near };
+        self.patch(joint, rows, cols, sample);
+    }
     fn patch(
         &mut self,
         joint: u8,
@@ -78,7 +89,7 @@ impl Plumage {
 
     fn oval(&mut self, joint: u8, center: Point, radius: Point, color: u32) {
         let c = linear(color);
-        let rings = if radius[0] > 0.06 { 16 } else { 8 };
+        let rings = 8;
         self.patch(joint, rings, rings * 2, |t, u| {
             let (x, r) = ((t - 0.5) * PI).sin_cos();
             let (z, y) = (TAU * u).sin_cos();
@@ -87,8 +98,19 @@ impl Plumage {
         });
     }
 
-    pub fn build(owl: bool) -> Self {
-        let mut m = Self::default();
+    pub fn build(owl: bool, detail: bool) -> Self {
+        let (vertices, triangles) = if detail {
+            (62_000, 64_000)
+        } else {
+            (7_000, 9_000)
+        };
+        let mut m = Self {
+            distant: !detail,
+            positions: Vec::with_capacity(3 * vertices),
+            uv: Vec::with_capacity(2 * vertices),
+            colors: Vec::with_capacity(3 * vertices),
+            indices: Vec::with_capacity(3 * triangles),
+        };
         breast::build(&mut m, owl);
         wing::build(&mut m, owl);
         head::Head::new(owl).build(&mut m);
@@ -103,12 +125,33 @@ impl Plumage {
 mod tests {
     use super::*;
 
+    const LEVELS: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+
+    #[test]
+    fn color_and_shadow_can_deform_the_same_joints() {
+        let source = concat!(
+            "struct Pose {custom:array<vec4<f32>,6>}; var<private> u:Pose;\n",
+            include_str!("render/raptor.wgsl")
+        );
+        let shader = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|err| panic!("{}", err.emit_to_string(source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&shader)
+        .unwrap();
+    }
+
     // The shared GPU skeleton selects the side of the wing from
     // the lateral coordinate. A triangle cannot straddle both wrists.
     #[test]
     fn each_wing_triangle_moves_with_just_one_wrist() {
-        for owl in [false, true] {
-            let mut m = Plumage::default();
+        for (owl, distant) in LEVELS {
+            let mut m = Plumage {
+                distant,
+                ..Default::default()
+            };
             wing::build(&mut m, owl);
             let p = m.positions.as_chunks::<3>().0;
             for tri in m.indices.as_chunks::<3>().0 {
@@ -127,8 +170,11 @@ mod tests {
 
     #[test]
     fn eye_and_bill_are_in_front_of_the_head_pivot() {
-        for owl in [false, true] {
-            let mut m = Plumage::default();
+        for (owl, distant) in LEVELS {
+            let mut m = Plumage {
+                distant,
+                ..Default::default()
+            };
             head::Head::new(owl).build(&mut m);
             let mut sockets = [0; 2];
             let mut orbit = 0_f32;
@@ -157,14 +203,14 @@ mod tests {
 
     #[test]
     fn complete_finite_bilateral_meshes_in_budget() {
-        for owl in [false, true] {
-            let m = Plumage::build(owl);
+        for (owl, distant) in LEVELS {
+            let m = Plumage::build(owl, !distant);
             let n = m.positions.len() / 3;
             assert_eq!(m.uv.len(), 2 * n);
             assert_eq!(m.colors.len(), 3 * n);
             assert!(m.positions.iter().chain(&m.colors).all(|v| v.is_finite()));
             assert!(m.indices.iter().all(|&i| (i as usize) < n));
-            assert!(m.indices.len() / 3 < 65000);
+            assert!(m.indices.len() / 3 < if distant { 10_000 } else { 65_000 });
             for sign in [-1., 1.] {
                 assert!(m
                     .positions

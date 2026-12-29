@@ -24,8 +24,11 @@ fn height(x: f32, z: f32) -> f32 {
     -0.21 * z - 2.64 * z * z - 6.7 * x * x
 }
 
-pub(crate) fn guard() -> Plumage {
-    let mut m = Plumage::default();
+pub(crate) fn guard(detail: bool) -> Plumage {
+    let mut m = Plumage {
+        distant: !detail,
+        ..Default::default()
+    };
     let edge = Vec3::from(linear(0x361f17));
     let leather = Vec3::from(linear(0x69442e));
     let at = |x: f32, z: f32| {
@@ -38,13 +41,16 @@ pub(crate) fn guard() -> Plumage {
         let top = height(a, b);
         [a, top - 0.004 * lip - 0.012 * turn - 0.027 * hem, b]
     };
-    m.patch(LEATHER, 28, 24, |t, u| {
+    m.grid(LEATHER, [28, 24], [12, 10], |t, u| {
         let x = 2. * t - 1.;
         let z = 2. * u - 1.;
         let rim = x.abs().max(z.abs());
         let c = leather.lerp(edge, ease(0.74, 0.93, rim)) * (0.7 + 0.28 * rim);
         (at(x, z), c.into())
     });
+    if !detail {
+        return m;
+    }
     for x in [-0.84, 0.84] {
         for z in [-0.79, 0.79] {
             let [a, h, b] = at(x, z);
@@ -88,11 +94,12 @@ fn shank(m: &mut Plumage, owl: bool, side: f32, ankle: Vec3) {
         );
         pale.lerp(shade, 0.13 + bars * (0.85 - t * 0.42)) * (0.39 + 0.61 * t)
     };
-    m.patch(FOOT, 12, 14, |t, u| {
+    m.grid(FOOT, [12, 14], [6, 8], |t, u| {
         (boot(t, TAU * u, 0.).into(), pigment(t, TAU * u).into())
     });
     let mut random = scatter(117);
-    for i in 0..138 {
+    let wisps = if m.distant { 0 } else { 138 };
+    for i in 0..wisps {
         let root = 0.26 + 0.69 * (i as f32 / 138.);
         let az = TAU * (i as f32 * 0.618034 + 0.037 * random()).fract();
         let length = 0.16 + 0.129 * random();
@@ -109,7 +116,7 @@ fn shank(m: &mut Plumage, owl: bool, side: f32, ankle: Vec3) {
         });
     }
     let base = Vec3::from(linear(if owl { 0x91887a } else { 0xd09743 }));
-    m.patch(FOOT, 14, 10, |t, u| {
+    m.grid(FOOT, [14, 10], [6, 6], |t, u| {
         let (s, c) = (TAU * u).sin_cos();
         let r = 0.011 + 0.0048 * (2. * t - 1.).powi(2);
         let p = knee.lerp(ankle, t) + Vec3::new(c * r, (t - 0.5) * (-0.005), s * r);
@@ -130,7 +137,7 @@ fn tube(
     [a, b, c]: [Vec3; 3],
     shape: impl Fn(f32) -> (f32, Vec3),
 ) {
-    m.patch(joint, segments, 8, |t, u| {
+    m.grid(joint, [segments, 8], [4, 4], |t, u| {
         let (s, cos) = (TAU * u).sin_cos();
         let axis = a.lerp(b, t).lerp(b.lerp(c, t), t);
         let tangent = (b - a).lerp(c - b, t).normalize_or_zero();
@@ -213,7 +220,7 @@ mod tests {
 
     #[test]
     fn eight_claw_tips_grip_the_shoulder_pad() {
-        let saddle = guard();
+        let saddle = guard(true);
         let shoulder = DVec3::new(0.142, 1.47, -0.079);
         let yaw = 0.91;
         let root = perched_root(shoulder, yaw);
