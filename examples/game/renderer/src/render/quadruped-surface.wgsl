@@ -28,7 +28,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     receiver_normal=world;
     let sheen=select(select(.80,.49,part==18),.35,metal);
     let keratin=part>=10 && part<=17 && !coat;
-    m.roughness=select(select(sheen,.46,keratin),.29,part==5);
+    m.roughness=select(select(sheen,.46,keratin),nose_rough,part==5);
     if eye {m.roughness=mix(.73,.159,cornea);}
     if part==20 || part==23 || part==25 {m.roughness=select(.31,.25,part==20);}
     m.metalness=select(0.,.69,metal);
@@ -64,7 +64,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     if part==4 || part==5 || part==20 || metal {
         let ray=(transpose(u.view)*vec4(reflect(-v,m.normal),0.)).xyz;
         // The upper lid occludes most of the sky, especially in a blink.
-        let reflectivity=select(select(1.,.42,part==20),cornea*(.075+.142*lid_light),eye);
+        let gloss=select(1.,nose_gloss,part==5);
+        let reflectivity=select(select(gloss,.42,part==20),cornea*(.075+.142*lid_light),eye);
         let sky=smoothstep(.04,.64,ray.y)*(.027+edge*.085)*reflectivity*(1.-.71*evening());
         m.emissive+=vec3(.57,.76,1.)*sky*select(1.,.35,part==5);
         if metal {

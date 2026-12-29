@@ -244,8 +244,10 @@ impl Animal {
         let orbit = self.breed.orbit();
         for (i, n) in normals.iter_mut().enumerate() {
             let p = self.position(i);
-            if self.coords(i).x.round() as u8 == EYE {
-                *n = orbit.normal(p);
+            match self.coords(i).x.round() as u8 {
+                EYE => *n = orbit.normal(p),
+                NOSE if self.breed.0 == GOAT => self.goat_nose_hair(i, p),
+                _ => {}
             }
             *n = n.normalize_or(Vec3::Y);
             if self.breed.0 != GOAT && p.y < 0.113 && p.y > 0.043 {

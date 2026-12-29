@@ -112,6 +112,7 @@ impl Herd {
                 include_str!("charm-color.wgsl"),
                 include_str!("quadruped-contact.wgsl"),
                 include_str!("quadruped-color.wgsl"),
+                include_str!("quadruped-face.wgsl"),
                 include_str!("quadruped-tack.wgsl"),
             ]
             .join("\n"),

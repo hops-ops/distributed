@@ -47,6 +47,11 @@ impl Breed {
                 let nose = ease(0.578, 0.637, p.x) * ease(0.747, 0.684, p.y);
                 p.z += side * 0.009 * nose * ease(0., 0.038, flank);
                 p.y -= 0.007 * nose;
+                // Hollow the upper lip behind the two swept nostrils.
+                let slope = p.y - 0.704 - 0.38 * (flank - 0.031);
+                let recess =
+                    ease(0.034, 0.014, slope.abs()) * ease(0.033, 0.012, (flank - 0.031).abs());
+                p.x -= 0.004 * recess * ease(0.592, 0.642, p.x);
                 let chin = ease(0.514, 0.586, p.x)
                     * ease(0.65, 0.604, p.x)
                     * ease(0.065, 0.013, flank)
@@ -67,7 +72,7 @@ impl Animal {
         let (center, radius, pigment) = match self.breed.0 {
             DOG => ([0.641, 0.704, 0.], [0.028, 0.0297, 0.041], 0x2c2729),
             CAT => ([0.565, 0.579, 0.], [0.013, 0.0128, 0.0196], 0xc6786f),
-            _ => ([0.647, 0.707, 0.], [0.024, 0.022, 0.056], 0x563c35),
+            _ => ([0.6416, 0.7056, 0.], [0.019, 0.0247, 0.056], 0x543b36),
         };
         let cat = self.breed.0 == CAT;
         let goat = self.breed.0 == GOAT;
@@ -78,25 +83,38 @@ impl Animal {
             // Concentrate the samples around the nostril rim. The back
             // half of the nose sits almost entirely inside the muzzle.
             let angle = (u - 0.5) * TAU;
-            let (s, c) = (angle - 0.39 * angle.sin()).sin_cos();
-            let (height, breadth) = (PI * (t - 0.5)).sin_cos();
+            let latitude = PI * (t - 0.5);
+            let (s, c) = (angle - 0.59 * angle.sin() + 0.122 * (2. * angle).sin()).sin_cos();
+            let (height, breadth) = (latitude - 0.16 * (2. * latitude).sin()).sin_cos();
             let cheek = breadth.max(0.).powf(if cat { 0.65 } else { 0.86 });
             let z = s * cheek * (0.89 + if cat { 0.43 * height } else { 0.2 * height });
             let outer = z.abs();
             let y = height + 0.125 * s * s * cheek;
-            let nostril = if goat { 0.687 } else { 0.566 };
-            let h = y - 0.079 - 0.42 * (outer - nostril);
-            let q = (outer - nostril) / if goat { 0.17 } else { 0.244 };
-            let d = q.hypot((h + 0.094 * q * q) / if goat { 0.52 } else { 0.307 });
-            let slit = ease(0.48, 0.712, outer)
-                * ease(0.13, 0.029, (h + 0.19 + (outer - 0.67) * 0.85).abs());
-            let rim = ease(0.39, 0.05, (d - 1.18).abs());
+            let (d, slit) = if goat {
+                // From a narrow inner corner, sweep up and back toward
+                // the cheek under a rounded fold of cartilage.
+                let q = (outer - 0.556) / 0.279;
+                let h = y + 0.062 - 1.23 * (outer - 0.556) - 0.131 * q * q;
+                (q.hypot(h / (0.257 + 0.046 * q.clamp(-1., 1.))), 0.)
+            } else {
+                let h = y - 0.079 - 0.42 * (outer - 0.566);
+                let q = (outer - 0.566) / 0.244;
+                let slit = ease(0.48, 0.712, outer)
+                    * ease(0.13, 0.029, (h + 0.19 + (outer - 0.67) * 0.85).abs());
+                (q.hypot((h + 0.094 * q * q) / 0.307), slit)
+            };
+            let rim = ease(0.68, 0.08, (d - 1.29).abs());
             let cleft = ease(0.077, 0.013, outer) * ease(0.49, -0.55, y);
             let dark = ease(1.17, 0.72, d).max(slit).max(cleft * 0.56) * ease(0., 0.46, c);
             // Carry the raised edge around the nostril, then taper its
             // relief toward the sides so the outer contour stays smooth.
+            let fold = ease(1.44, 0.37, d).max(0.61 * slit).max(cleft * 0.48);
             let front = ease(0.24, 0.77, c);
-            let x = c * cheek + 0.103 * y + front * (0.096 * rim - 0.342 * dark);
+            let x = if goat {
+                c * cheek - 0.31 * y + front * (0.043 * rim - 0.30 * fold)
+            } else {
+                c * cheek + 0.103 * y + front * (0.071 * rim - 0.343 * fold)
+            };
             let lift = 0.64 + 0.46 * ease(-0.7, 0.8, y) + 0.15 * rim;
             let p = [
                 center[0] + radius[0] * x,
@@ -105,6 +123,20 @@ impl Animal {
             ];
             (p, mix(tint(ink, lift), inside, dark))
         });
+    }
+
+    // The short hair on a goat's muzzle runs up to the edge of each
+    // opening. Keep the UV2 skin flag negative and use the remaining
+    // range to fade both the grain and the gloss along this line.
+    pub(super) fn goat_nose_hair(&mut self, i: usize, p: glam::Vec3) {
+        let side = p.z.abs();
+        let bridge = ease(0.701, 0.721, p.y - 0.19 * side);
+        let below = ease(0.696, 0.681, p.y - 0.31 * side);
+        let edge = ease(0.035, 0.05, side);
+        let ink = &mut self.colors.as_chunks_mut::<3>().0[i];
+        let hair = bridge.max(below).max(edge) * ease(0.008, 0.062, ink[0]);
+        *ink = mix(*ink, self.breed.mask(p.to_array()), hair);
+        self.fibre[2 * i + 1] = -1. - hair;
     }
 
     fn whiskers(&mut self, skull: &[[f32; 4]], side: f32) {
@@ -382,6 +414,49 @@ impl Animal {
 mod tests {
     use super::*;
     use glam::{vec2, Vec2, Vec3};
+
+    #[test]
+    fn both_nostrils_clear_the_muzzle_at_either_detail_level() {
+        use crate::mesh_probe::depth;
+
+        for (kind, snout, dark) in [(DOG, 0.59, 0.008), (CAT, 0.5, 0.11), (GOAT, 0.57, 0.019)] {
+            for detail in [false, true] {
+                let mut head = Animal::empty(Breed(kind), detail);
+                head.head();
+                let point = |i: usize| {
+                    let [x, y, z] = head.positions.as_chunks::<3>().0[i];
+                    Vec3::new(z, y, x)
+                };
+                let joint = |i: usize| head.uv[2 * i].round() as u8;
+                let skin: Vec<_> = head
+                    .indices
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter(|f| joint(f[0] as usize) == HEAD)
+                    .map(|f| f.map(|i| point(i as usize)))
+                    .filter(|f| f.iter().any(|p| p.z > snout))
+                    .collect();
+                // Look along the muzzle at the dark inset on each side,
+                // leaving out the central crease between the two lips.
+                let mut visible = [false; 2];
+                for (i, &[r, _, _]) in head.colors.as_chunks::<3>().0.iter().enumerate() {
+                    let p = point(i);
+                    if joint(i) != NOSE || r >= dark || p.x.abs() < 0.006 {
+                        continue;
+                    }
+                    let face = skin
+                        .iter()
+                        .filter_map(|f| depth(f, p))
+                        .reduce(f32::max)
+                        .unwrap();
+                    assert!(p.z > face + 0.0005, "{kind} detail {detail} at {p:?}");
+                    visible[usize::from(p.x > 0.)] = true;
+                }
+                assert_eq!(visible, [true, true]);
+            }
+        }
+    }
 
     #[test]
     fn each_whisker_turns_about_one_root_behind_its_follicle() {

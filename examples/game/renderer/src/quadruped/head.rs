@@ -60,7 +60,10 @@ impl Breed {
                 let chin = ease(0.71, 0.662, y) * ease(0.538, 0.612, x);
                 let muzzle = ease(0.563, 0.621, x);
                 let dark = mix(base, rgb(0x302526), muzzle);
-                mix(dark, rgb(0xf0deb9), blaze.max(ribbon).max(chin))
+                let coat = mix(dark, rgb(0xf0deb9), blaze.max(ribbon).max(chin));
+                // The blaze ends in dark, short hair around the nose.
+                let bridge = ease(0.615, 0.65, x) * ease(0.042, 0.011, (y - 0.706).abs());
+                mix(coat, rgb(0x352927), 0.93 * bridge)
             }
         }
     }
