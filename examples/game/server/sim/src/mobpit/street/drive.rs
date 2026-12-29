@@ -497,7 +497,7 @@ impl RoomMovement {
                 // The broad phase uses the spatial index. Resolve the
                 // closest point only on an actual hit so a bumper strikes
                 // the precise member, including interior walls and stock.
-                for solid in &self.layout.city {
+                for solid in self.layout.city.iter().chain(&self.debris) {
                     if solid.base >= span[1]
                         || solid.top <= span[0]
                         || !self.damage.stands(solid.member)

@@ -123,6 +123,12 @@ test('Coppercross shares a new entrance, upstairs route and collapse with a late
 		const collapse = await page.evaluate(damage);
 		assert.notDeepEqual(collapse, opening);
 		assert.deepEqual(await visitor.page.evaluate(damage), collapse);
+		// The first three courses settled below the missing deck. Walk
+		// up over them without jumping, then come down into the aisle.
+		await visitor.page.keyboard.press('KeyV');
+		await walk(visitor.page, 8.65, 11.85);
+		await walk(visitor.page, 8.65, 14.36, 0.78);
+		await walk(visitor.page, 8.65, 11.78);
 		assert.deepEqual([...errors, ...visitor.errors], []);
 	} finally {
 		await h.stop();

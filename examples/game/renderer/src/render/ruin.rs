@@ -286,6 +286,21 @@ pub(super) fn city_blows(
                 weight: 0.,
             });
         });
+        b.debris(before, |p| {
+            if after.grade(p.member) <= before.grade(p.member) || !seen.insert(p.member) {
+                return;
+            }
+            let [x, y] = b.point((p.x0 + p.x1) * 0.5, (p.y0 + p.y1) * 0.5);
+            blows.push(Blow {
+                at: [x, y, p.top],
+                normal: [0., 0., 1.],
+                size: 0.78,
+                of: Hit::Piece(Substance::Limestone),
+                blade: false,
+                after: 0.,
+                weight: 0.,
+            });
+        });
     }
     blows
 }

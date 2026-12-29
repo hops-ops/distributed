@@ -456,8 +456,11 @@ To make another entrance, face the stonework beside the front door, fire
 with **R** and strike it up close with **Space**. A broken section opens
 for everyone. Stairs, stock and furnishings can break too. Bring down
 enough load-bearing wall or destroy the floor joists and the unsupported
-storeys collapse. Rubble from these buildings is visual. The mason's cottage
-southwest of the crossroads uses individual stones and beams with physics.
+storeys collapse. Two piles of broken masonry settle on the last surviving
+floor, leaving the central aisle clear. You can climb the broken courses,
+take cover behind them or clear them with a weapon or vehicle. Smaller
+chips are decorative. The mason's cottage southwest of the crossroads
+uses individual stones and beams with physics.
 
 The default seed places 153 multistorey buildings and the cottage across
 25 streamed rooms. The generator surveys a five-by-five site every 80

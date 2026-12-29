@@ -115,9 +115,19 @@ fn slab(m: &mut Architecture, p: Point, [w, h, d]: Point, c: Color, s: Surface) 
 
 /// The plain grid view has the same cutouts but no fine architectural detail.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn boxes(parts: &[CitySolid], damage: &Damage) -> Architecture {
+pub(crate) fn boxes(ctx: &PitRoomContext, parts: &[CitySolid], damage: &Damage) -> Architecture {
     let mut m = Architecture::default();
-    for p in parts.iter().filter(|p| damage.stands(p.member)) {
+    let mut heaps = Vec::new();
+    if !parts.is_empty() && !damage.bytes().is_empty() {
+        for b in city::buildings(ctx.seed, (ctx.x, ctx.y)) {
+            b.debris(damage, |p| heaps.push(b.world(p)));
+        }
+    }
+    for p in parts
+        .iter()
+        .chain(&heaps)
+        .filter(|p| damage.stands(p.member))
+    {
         let color = if p.top - p.base > 1. { STONE } else { OAK };
         slab(
             &mut m,
@@ -256,6 +266,7 @@ impl Shop<'_> {
             if !b.standing(damage, l) {
                 self.stumps(b.floor(l));
                 self.rubble([0., b.floor(l), 0.], b.width * 1.86, b.key, None);
+                b.debris(damage, |course| self.broken_course(course));
                 break;
             }
             if near {
