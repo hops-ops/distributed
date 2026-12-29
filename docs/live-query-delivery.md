@@ -45,7 +45,11 @@ last result holds it, or its new version meets the row policy for the read's
 claims. For `column = claim` in a policy, also inside `and`, `or` and `in`,
 the claim value is taken from the row and looked up, so a commit costs a few
 lookups however many subscribers wait. A commit that writes only rows a
-subscriber may not see neither executes its read nor sends it a frame.
+subscriber may not see never sends it a frame. It does not execute the read
+either, unless the row alone does not decide the policy: `like`, JSON
+operators, timestamps (unless both are spelled alike), and written values that
+JSON cannot hold exactly (an infinite float, a JSON `null`) are left to the
+database, so the read executes and sends nothing.
 
 A read is routed by row when it is a list from its first row over one table,
 without relationships in its selection, filter or policy, its rows are keyed
@@ -56,9 +60,17 @@ say which rows it wrote: a Postgres notification from another process, a
 projection rebuild, or changes missed by a receiver that lagged. A client's
 `where` does not narrow the routing.
 
-A read woken by its own rows executes at once, then at most every 25ms while
-changes keep coming. A change that wakes every read of a table is debounced
-for 100ms first.
+A read woken for its own rows executes at once, then at most every 25ms while
+changes keep coming. A change that no claim value singles reads out for wakes
+every read under the policy, and is debounced for 100ms first: the role has no
+row policy, the policy admits the row to everyone or compares claims other
+than with `=`, or the change does not say which rows it wrote.
+
+A repository publishes a commit in the same task that makes it, so a caller
+that goes away meanwhile hides nothing from live reads. Two kinds of write do
+stay hidden until a later change wakes the read: one by another process or by
+plain SQL that nothing forwards to the engine's change stream, and a commit
+whose acknowledgement was lost with its connection.
 
 ## Failed live executions
 
