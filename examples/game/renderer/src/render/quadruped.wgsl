@@ -235,6 +235,18 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             let axis=eye_axis[i32(info.x)-3];
             q-=axis*vec3(1.,1.,sign(p.z))*(lid_travel*roll);
         }
+        if joint==5 && info.x==3. && trunk.w>0. {
+            // Four short inhalations near the middle of the quiet
+            // pause. Expand the soft rim, leaving the bridge anchored.
+            let phase=info.z*pause_rate;
+            let breath=.5-.5*cos(phase*32.);
+            let rest=trunk.w*(1.-smoothstep(.011,.046,tail.z));
+            let sniff=rest*smoothstep(.879,.986,cos(phase))*breath;
+            let wing=vec2(p.y-.706,abs(p.z)-.023);
+            let lip=(1.-smoothstep(.009,.024,length(wing)))*smoothstep(.639,.65,p.x);
+            let flare=wing*.143+vec2(.00056,.00038);
+            q+=sniff*lip*vec3(.00047,flare.x,sign(p.z)*flare.y);
+        }
         if joint==21 {
             // Pivot the entire curved whisker. The encoded root is
             // shared by every ring, so even a fast turn preserves arc length.

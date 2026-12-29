@@ -525,6 +525,14 @@ impl Motion {
             - 0.16 * moving
             - 0.468 * beat.headbutt;
         let mut yaw = look.head.x + 0.047 * self.turn + 0.39 * shake.head;
+        // Sample the air between pants. One small lift spans the short
+        // sniffs at the nose. Keep the eyes on the owner during a greeting.
+        if self.breed.0 == DOG && lower > 0. {
+            let phase = idle * muzzle::PAUSE_RATE;
+            let sniff = lower * (1. - look.greeting) * ease(0.62, 0.97, phase.cos());
+            pitch += 0.039 * sniff;
+            yaw += 0.043 * sniff * (phase * 3.).sin();
+        }
         neck += 0.21 * back.sin;
         if graze > 0. {
             yaw += graze * (0.158 * (idle * 1.35).sin() - yaw);
@@ -617,7 +625,7 @@ impl Motion {
         if self.breed.0 == DOG {
             // Pant more quickly than the rib cage moves. Pause for a
             // few quiet breaths once seated, and close up to swim.
-            let pause = lower * ease(-0.06, 0.67, (idle * 0.982).cos()) * relax;
+            let pause = lower * ease(-0.06, 0.67, (idle * muzzle::PAUSE_RATE).cos()) * relax;
             let flutter = 0.021 * (idle * 9.6).sin() * relax;
             let pant = 0.119 + 0.017 * breath + flutter + 0.067 * running;
             // Tuck the tongue before the first turn of a shake.

@@ -3,6 +3,9 @@ use super::mesh::*;
 use super::*;
 use std::f32::consts::{PI, TAU};
 
+// One quiet pause in the dog's panting cycle, in radians per second.
+pub(super) const PAUSE_RATE: f32 = 0.982;
+
 // The paired whisker pads are part of the skull. Push the maxilla
 // forward either side of the philtrum and soften the jowls behind it.
 // Whiskers also sample this function, so their roots stay on the skin.
