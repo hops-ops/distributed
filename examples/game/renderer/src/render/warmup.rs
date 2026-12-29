@@ -134,7 +134,7 @@ impl Environment {
             (&self.fronts[0], &wall, true, true),
             (&self.cascades.curtain, &surface, false, true),
             (&self.cascades.pool, &surface, false, true),
-            (&self.cascades.spray, &card, false, false),
+            (&self.cascades.spray, &card, false, true),
             (&self.cascades.ice, &surface, false, true),
             (&self.finishes.rock(), &surface, false, true),
             (&self.reef.fish, &surface, false, false),

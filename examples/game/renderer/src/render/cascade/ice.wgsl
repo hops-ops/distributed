@@ -145,7 +145,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     result.normal=face*select(-1.,1.,dot(s.normal,input.normal)>=0.);
     result.roughness=rough;
     let eye=normalize(u.camera.xyz-s.position);
-    let out=(vec4(face,0.)*u.view).xyz;
+    let out=(vec4(result.normal,0.)*u.view).xyz;
     let ray=reflect(-eye,out);
     let part=.02+.98*pow(1.-max(dot(eye,out),0.),5.);
     result.emissive+=gloss*part*linear(behind(ray));

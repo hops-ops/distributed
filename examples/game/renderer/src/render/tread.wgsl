@@ -52,9 +52,10 @@ fn tread(p:vec2<f32>,look:vec3<f32>,depth:f32,grit:f32,fine:f32)->Tread{
         let d=p-one.xy;
         if dot(d,d)>.5*size*size {continue;}
         let way=vec2(cos(one.z),sin(one.z));
-        let to=vec2(sign(one.w)*dot(d,vec2(way.y,-way.x)),dot(d,way))/size;
+        let to=vec2(sign(one.w)*dot(d,vec2(-way.y,way.x)),dot(d,way))/size;
         let edge=size*foot_edge(to,i32(abs(one.w)*.01));
-        if edge<near {near=edge;print=one;q=to;}
+        // The newer one of two in the same place counts.
+        if edge<=near {near=edge;print=one;q=to;}
     }
     if near>1. {return none;}
     let kind=i32(abs(print.w)*.01);
@@ -63,7 +64,7 @@ fn tread(p:vec2<f32>,look:vec3<f32>,depth:f32,grit:f32,fine:f32)->Tread{
     let worn=1.-fresh;
     let sunk=depth*clamp(size/.36,.4,1.7)*smoothstep(0.,.3,fresh);
     let way=vec2(cos(print.z),sin(print.z));
-    let across=sign(print.w)*vec2(way.y,-way.x);
+    let across=sign(print.w)*vec2(-way.y,way.x);
     let scale=sunk/size;
     // Down along the look until it meets the ground.
     const HIGH=.6; const STEPS=14;
