@@ -91,9 +91,6 @@ impl Animal {
             ],
         };
         self.loft(HEAD, [44, 40], false, skull, |p, _, _| breed.mask(p));
-        if self.detail {
-            self.ruff(skull);
-        }
         self.muzzle();
         for d in [-1., 1.] {
             self.eye(d, skull);
@@ -103,40 +100,6 @@ impl Animal {
             } else {
                 self.ear(d);
             }
-        }
-    }
-
-    // Cheek and nape hairs sweep backwards from the temple. End the
-    // groom before the eye so the cornea stays clear at every head angle.
-    fn ruff(&mut self, skull: &[[f32; 4]]) {
-        let breed = self.breed;
-        let span = match breed.0 {
-            DOG => 0.505,
-            CAT => 0.58,
-            _ => 0.477,
-        };
-        let mut seed = 0x581fa821_u32;
-        let mut rand = || {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            (seed >> 8) as f32 / 16777216.
-        };
-        for _ in 0..1280 {
-            let t = 0.081 + rand() * (span - 0.081);
-            let angle = TAU * rand();
-            let length = (0.66 + 0.68 * rand()) * if breed.0 == DOG { 0.025 } else { 0.017 };
-            let width = 0.013 + 0.026 * rand();
-            let lean = 0.09 * (rand() - 0.5);
-            let point = |u: f32, off: f32| {
-                let (s, c) = (angle + off + u * lean).sin_cos();
-                let [x, y, r, w] = spline(skull, (t - length * 2.2 * u).max(0.));
-                let lift = -0.001 + length * (0.43 * u + 0.17 * (u * PI).sin());
-                [x - 0.006 * u, y + (r + lift) * c, (w + lift) * s]
-            };
-            let ink = tint(breed.mask(point(0., 0.)), 0.62 + 0.62 * rand());
-            self.patch(HEAD, [2, 1], |u, v| {
-                let pos = point(u, (v - 0.5) * width * (1. - u * u));
-                (pos, tint(ink, 0.78 + u * 0.55))
-            });
         }
     }
 
@@ -196,7 +159,7 @@ impl Animal {
                 let [x, y, z] = surface(a, d);
                 [x, y, z, 0.0008 + 0.0013 * (1. - a * a)]
             });
-            self.sweep(HEAD, [21, 6], &points, 0.84, |_, _| (rgb(pigment), 1.));
+            self.sweep(FACE, [21, 6], &points, 0.84, |_, _| (rgb(pigment), 1.));
         }
         let [a, b, c] = surface(-0.27, 0.39);
         self.oval(
@@ -244,27 +207,6 @@ impl Animal {
             )
         };
         self.patch(EAR, [24, 32], pinna);
-        if self.detail {
-            for i in 0..110 {
-                let k = i as f32;
-                let t = 0.12 + 0.72 * (k * 0.61803).fract();
-                let edge = if i % 2 == 0 { 1. } else { -1. };
-                let u = edge * (0.138 + 0.046 * (2.139 * k).sin());
-                let (p, _) = pinna(t, u);
-                let ink = mix(rgb(rim), rgb(outer), 0.33 + 0.28 * (k * 2.14).sin());
-                self.patch(EAR, [1, 1], |along, d| {
-                    let rise = along * (0.016 + 0.01 * (2.57 * k).sin());
-                    (
-                        [
-                            p[0] + 0.009 * along,
-                            p[1] + rise + (d - 0.5) * 0.003 * (1. - along),
-                            p[2] - edge * (0.017 + 0.008 * (1.19 * k).sin()) * along,
-                        ],
-                        ink,
-                    )
-                });
-            }
-        }
     }
 
     fn horn(&mut self, side: f32) {
@@ -349,14 +291,14 @@ impl Animal {
         for side in [-1., 1.] {
             if dog {
                 self.angled(
-                    HEAD,
+                    FACE,
                     [0.573, 0.671, 0.033 * side],
                     [0.066, 0.033, 0.031],
                     [0., 0.018],
                     0x292224,
                 );
                 self.line(
-                    HEAD,
+                    FACE,
                     &[
                         [0.505, 0.657, 0.071 * side, 0.002],
                         [0.548, 0.644, 0.063 * side, 0.006],
@@ -367,13 +309,13 @@ impl Animal {
                 );
             } else if cat {
                 self.oval(
-                    HEAD,
+                    FACE,
                     [0.523, 0.558, 0.038 * side],
                     [0.041, 0.031, 0.036],
                     0xffe5c5,
                 );
                 self.line(
-                    HEAD,
+                    FACE,
                     &[
                         [0.563, 0.578, 0., 0.002],
                         [0.562, 0.556, 0., 0.002],
@@ -384,7 +326,7 @@ impl Animal {
                 );
             } else {
                 self.line(
-                    HEAD,
+                    FACE,
                     &[
                         [0.546, 0.666, 0.061 * side, 0.002],
                         [0.604, 0.662, 0.054 * side, 0.004],
@@ -406,7 +348,7 @@ impl Animal {
                     let sy = y + 0.016 * k;
                     let sx = x - 0.013 * (i % 2) as f32;
                     let reach = (if cat { 0.072 } else { 0.027 }) * (k - 0.58);
-                    self.oval(HEAD, [sx, sy, w * side], [0.003; 3], 0x694a36);
+                    self.oval(FACE, [sx, sy, w * side], [0.003; 3], 0x694a36);
                     self.line(
                         HAIR,
                         &[

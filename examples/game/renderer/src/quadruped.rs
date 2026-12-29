@@ -3,6 +3,7 @@
 mod coat;
 mod feet;
 mod gait;
+mod groom;
 mod head;
 mod mesh;
 mod placement;

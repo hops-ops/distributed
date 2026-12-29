@@ -7,24 +7,24 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let v=normalize(-s.view_position);
     let dx=dpdx(s.view_position);
     let dy=dpdy(s.view_position);
-    let g=cross(dy,dx);
-    if dot(g,g)>1.e-18 {
-        let mapped=normalize(select(-g,g,dot(v,g)>0.));
-        // Keep the softness of the original vertex normals while following
-        // the turned skull and flexing legs under an oblique sun.
-        let weight=select(.26,.63,part>1);
-        m.normal=normalize(mix(m.normal,mapped,weight));
+    let local=(u.view*vec4((u.normal*vec4(s.local_normal,0.)).xyz,0.)).xyz;
+    if dot(local,local)>1.e-14 {
+        let mapped=normalize(local);
+        // Ribbons are two-sided but always lit from the skin outwards.
+        m.normal=select(mapped,-mapped,dot(v,mapped)<0. && s.uv2.y<0.);
     }
     let a=cross(dy,m.normal);
     let b=cross(m.normal,dx);
     let area=dot(dx,a);
     let drift=dpdx(fibre_height)*a+dpdy(fibre_height)*b;
     let normal=m.normal;
-    m.normal=normalize(normal-drift*sign(area)/max(1.e-11,abs(area)));
+    let bump=drift*sign(area)/max(1.e-11,abs(area));
+    m.normal=normalize(normal-bump/max(1.,length(bump)*2.4));
     let edge=pow(1.-clamp(dot(normal,v),0.,1.),3.);
     let eye=part==4 || part==20;
     let metal=part==9 || part==19;
     let coat=has_coat(part);
+    let world=(transpose(u.view)*vec4(normal,0.)).xyz;
     let sheen=select(select(.80,.49,part==18),.35,metal);
     let hoof=info.x==5. && part>=14 && part<=17;
     m.roughness=select(select(sheen,.42,hoof),.17,eye || part==5);
@@ -32,7 +32,6 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     m.emissive=color*select(.017,.22,eye);
     if coat {
         m.roughness=clamp(.76-fur*.23,.54,.94);
-        let world=(transpose(u.view)*vec4(normal,0.)).xyz;
         let lift=smoothstep(-.61,.74,world.y);
         m.emissive+=edge*(vec3(.018,.014,.009)+color*.18)*(.43+.57*lift);
         m.thickness_color=vec3(.19,.102,.051)*sqrt(color);

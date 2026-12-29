@@ -20,12 +20,16 @@ pub(super) const HORN: u8 = 18;
 pub(super) const TAG: u8 = 19;
 pub(super) const GLINT: u8 = 20;
 pub(super) const HAIR: u8 = 21;
+pub(super) const FACE: u8 = 22;
 
 pub(crate) struct Animal {
     pub positions: Vec<f32>,
     pub colors: Vec<f32>,
     pub uv: Vec<f32>,
     pub indices: Vec<u32>,
+    pub normals: Vec<f32>,
+    pub chart: Vec<f32>,
+    pub fibre: Vec<f32>,
     pub(super) breed: Breed,
     pub(super) detail: bool,
 }
@@ -109,6 +113,9 @@ impl Animal {
             colors: vec![],
             uv: vec![],
             indices: vec![],
+            normals: vec![],
+            chart: vec![],
+            fibre: vec![],
             breed,
             detail,
         }
@@ -119,7 +126,7 @@ impl Animal {
         mesh.skin();
         mesh.tail();
         mesh.head();
-
+        mesh.groom();
         mesh
     }
 
@@ -272,6 +279,15 @@ mod tests {
                 let triangles = model.indices.len() / 3;
                 assert_eq!(model.colors.len(), n * 3);
                 assert_eq!(model.uv.len(), n * 2);
+                assert_eq!(model.chart.len(), n * 2);
+                assert_eq!(model.fibre.len(), n * 2);
+                assert_eq!(model.normals.len(), n * 3);
+                assert!(model
+                    .normals
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .all(|&v| glam::Vec3::from(v).is_normalized()));
                 assert!(model
                     .positions
                     .iter()
@@ -282,6 +298,28 @@ mod tests {
                     triangles < if detail { 80_000 } else { 16_000 },
                     "pet {kind}, detail {detail}, {triangles} triangles"
                 );
+                let mut locks = [0; 8];
+                for tri in model.indices.as_chunks::<3>().0 {
+                    let [a, b, c] = tri.map(|i| i as usize);
+                    if model.fibre[2 * a + 1] < 0. {
+                        continue;
+                    }
+                    let joint = model.uv[2 * a].round() as u8;
+                    assert!(matches!(joint, BODY | HEAD | EAR | TAIL));
+                    locks[joint as usize] += 1;
+                    assert_eq!([a, b, c].map(|i| model.fibre[2 * i + 1]), [0., 0., 1.]);
+                    // Each tuft follows the same joints as its own root.
+                    for i in [b, c] {
+                        assert_eq!(&model.uv[2 * i..2 * i + 2], &model.uv[2 * a..2 * a + 2]);
+                        assert_eq!(
+                            &model.normals[3 * i..3 * i + 3],
+                            &model.normals[3 * a..3 * a + 3]
+                        );
+                    }
+                }
+                for joint in [BODY, HEAD, EAR, TAIL] {
+                    assert_eq!(locks[joint as usize] > 750, detail);
+                }
                 for joint in [BODY, HEAD, EAR, EYE, NOSE, TAIL, TAG] {
                     assert!(
                         model

@@ -1,0 +1,249 @@
+//! Guard hairs for the close mesh. Sample the actual skin by surface area,
+//! carrying its normals, pigment and skeletal weights to each root. The
+//! undercoat and the shadow still use the same draw and skeleton.
+use super::mesh::*;
+use super::{Breed, CAT, DOG, GOAT};
+use glam::{vec3, Vec2, Vec3};
+
+struct Root {
+    p: Vec3,
+    n: Vec3,
+    uv: Vec2,
+    ink: Vec3,
+}
+
+struct Guide {
+    direction: Vec3,
+    length: f32,
+    lift: f32,
+}
+
+impl Breed {
+    fn guide(self, part: u8, root: &Root, path: Vec3) -> Guide {
+        let Root { p, n, uv, .. } = *root;
+        let side = p.z.signum();
+        let cat = self.0 == CAT;
+        let goat = self.0 == GOAT;
+        match part {
+            BODY => {
+                // From the spine, sweep back and down around the ribcage.
+                // The throat falls straight down, the shoulders divide into
+                // a trailing fringe and a short, close coat on the shins.
+                let knee = self.leg(p.x < 0.)[1][1];
+                let limb = uv.x * 2.5;
+                let shin = limb * ease(knee + 0.126, knee - 0.047, p.y);
+                let chest = ease(0.20, 0.397, p.x - 0.25 * p.z.abs());
+                let mane = ease(0.13, 0.32, p.x) * ease(knee, knee + 0.14, p.y);
+                let flow = vec3(-1., -0.64 * (1. - n.y.max(0.)), 0.21 * side);
+                let fall = vec3(-0.31, -1., -0.13 * side);
+                let direction = flow.lerp(fall, limb.max(chest).max(uv.y * 0.77));
+                let bloom = match self.0 {
+                    CAT => 0.031 + 0.021 * mane,
+                    GOAT => 0.032 + 0.012 * mane,
+                    _ => 0.036 + 0.024 * mane,
+                };
+                // Compress hair under the band so piping and studs remain visible.
+                let band = match self.0 {
+                    CAT => 0.522,
+                    GOAT => 0.681,
+                    _ => 0.625,
+                };
+                let height = p.y + (p.x - 0.303) * 0.28;
+                let tuck = ease(0.065, 0.022, (height - band).abs()) * uv.y;
+                let length = bloom * (1. - 0.78 * shin) * (1. - 0.86 * tuck);
+                Guide {
+                    direction,
+                    length,
+                    lift: 0.29 + 0.09 * mane,
+                }
+            }
+            HEAD => {
+                let eye = match self.0 {
+                    CAT => Vec2::new(0.508, 0.621),
+                    GOAT => Vec2::new(0.502, 0.842),
+                    _ => Vec2::new(0.495, 0.754),
+                };
+                let cheek = ease(eye.x - 0.019, eye.x - 0.092, p.x);
+                let short = ease(0.037, 0.066, p.truncate().distance(eye));
+                let plume = if goat {
+                    0.016
+                } else if cat {
+                    0.034
+                } else {
+                    0.038
+                };
+                let down = ease(eye.y + 0.052, eye.y - 0.078, p.y);
+                let direction = vec3(-1., 0.36 - down, side * (0.56 - 0.45 * cheek));
+                Guide {
+                    direction,
+                    length: (0.006 + plume * cheek) * short,
+                    lift: 0.18 + 0.21 * cheek,
+                }
+            }
+            EAR => {
+                let direction = if goat {
+                    vec3(-0.26, -0.16, side)
+                } else {
+                    vec3(-0.16, 1., 0.45 * side)
+                };
+                Guide {
+                    direction,
+                    length: 0.011,
+                    lift: 0.29,
+                }
+            }
+            TAIL => {
+                let length = if cat {
+                    0.018
+                } else if goat {
+                    0.033
+                } else {
+                    0.045
+                };
+                Guide {
+                    direction: path,
+                    length: length * ease(1., 0.84, uv.y),
+                    lift: 0.36,
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+/// A stable sequence keeps the markings, hair roots and shadows identical
+/// when two players pick the same animal, even on different clients.
+struct Sequence(u32);
+impl Sequence {
+    fn unit(&mut self) -> f32 {
+        self.0 = self.0.wrapping_mul(1664525).wrapping_add(1013904223);
+        (self.0 >> 8) as f32 / 16_777_216.
+    }
+}
+
+impl Animal {
+    fn position(&self, i: usize) -> Vec3 {
+        Vec3::from_slice(&self.positions[3 * i..])
+    }
+
+    fn coords(&self, i: usize) -> Vec2 {
+        Vec2::from_slice(&self.uv[2 * i..])
+    }
+
+    pub(super) fn groom(&mut self) {
+        let count = self.positions.len() / 3;
+        let mut normals = vec![Vec3::ZERO; count];
+        let mut areas = Vec::new();
+        let mut total = [0.; 8];
+        // UV1 and UV2 hold a point in bind space on the skin. On the
+        // ribbons they hold the taper, random phase and distance to root.
+        for p in self.positions.as_chunks::<3>().0 {
+            self.chart.extend([p[0], p[1]]);
+            self.fibre.extend([p[2], -1.]);
+        }
+        for face in self.indices.as_chunks::<3>().0 {
+            let tri = face.map(|i| i as usize);
+            let [a, b, c] = tri.map(|i| self.position(i));
+            let part = self.coords(tri[0]).x.round() as u8;
+            let mut g = (b - a).cross(c - a);
+            if part == EAR && (self.breed.0 != GOAT || a.z < 0.) {
+                g = -g;
+            }
+            for i in tri {
+                normals[i] += g;
+            }
+            if self.detail && matches!(part, BODY | HEAD | EAR | TAIL) {
+                let area = g.length();
+                if area > 1e-10 {
+                    total[part as usize] += area;
+                    areas.push((tri, part, area));
+                }
+            }
+        }
+        for n in &mut normals {
+            *n = n.normalize_or(Vec3::Y);
+            self.normals.extend(n.to_array());
+        }
+        if !self.detail {
+            return;
+        }
+        let mut seed = Sequence(0x191aa1d5);
+        let mut error = [0.; 8];
+        for (tri, part, area) in areas {
+            let density = match part {
+                HEAD => 4900.,
+                TAIL => {
+                    if self.breed.0 == DOG {
+                        3100.
+                    } else {
+                        2000.
+                    }
+                }
+                EAR => 1100.,
+                _ => 14600.,
+            };
+            let i = part as usize;
+            error[i] += area * density / total[i];
+            let samples = error[i] as usize;
+            error[i] -= samples as f32;
+            if samples == 0 {
+                continue;
+            }
+            let [a, b, c] = tri.map(|i| self.position(i));
+            let [i, j, k] = tri;
+            let [u, v, w] = tri.map(|i| self.coords(i));
+            let [ca, cb, cc] = tri.map(|i| Vec3::from_slice(&self.colors[3 * i..]));
+            let path = if part == TAIL {
+                // Follow the brush in the direction of increasing spline t.
+                ((b - a) * (w.x - u.x) - (c - a) * (v.x - u.x))
+                    * ((v.y - u.y) * (w.x - u.x) - (w.y - u.y) * (v.x - u.x)).signum()
+            } else {
+                Vec3::ZERO
+            };
+            for _ in 0..samples {
+                let t = seed.unit().sqrt();
+                let z = t * seed.unit();
+                let (x, y) = (1. - t, t - z);
+                let root = Root {
+                    p: a * x + b * y + c * z,
+                    n: (normals[i] * x + normals[j] * y + normals[k] * z).normalize_or(Vec3::Y),
+                    uv: u * x + v * y + w * z,
+                    ink: ca * x + cb * y + cc * z,
+                };
+                let guide = self.breed.guide(part, &root, path);
+                if guide.length > 0.002 {
+                    self.lock(root, guide, &mut seed);
+                }
+            }
+        }
+    }
+
+    fn lock(&mut self, root: Root, guide: Guide, seed: &mut Sequence) {
+        let Root { p, n, ink, uv } = root;
+        let flow = guide
+            .direction
+            .reject_from_normalized(n)
+            .normalize_or(n.any_orthonormal_vector());
+        let cross = flow.cross(n);
+        let length = guide.length * (0.64 + 0.65 * seed.unit());
+        let lift = guide.lift * (0.58 + 0.84 * seed.unit());
+        let twist = seed.unit() - 0.5;
+        let lean = 0.084 * (p.x * 82. + p.y * 68. + p.z * 44.).sin() + 0.33 * (seed.unit() - 0.5);
+        let tip = p + length * (flow + n * lift + cross * lean);
+        let breadth = (length * 0.129).clamp(0.0017, 0.0057) * (0.79 + 0.39 * seed.unit());
+        let wing = (cross + twist * n) * (0.5 * breadth);
+        let base = p - n * 0.00042;
+        let colour = ink * (0.84 + 0.34 * seed.unit());
+        let phase = seed.unit();
+        let start = (self.positions.len() / 3) as u32;
+        for (q, side, t) in [(base - wing, -1., 0.), (base + wing, 1., 0.), (tip, 0., 1.)] {
+            self.positions.extend(q.to_array());
+            self.normals.extend(n.to_array());
+            self.colors.extend((colour * (0.88 + 0.29 * t)).to_array());
+            self.uv.extend(uv.to_array());
+            self.chart.extend([side, phase]);
+            self.fibre.extend([length, t]);
+        }
+        self.indices.extend([start, start + 1, start + 2]);
+    }
+}

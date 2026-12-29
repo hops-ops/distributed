@@ -12,7 +12,7 @@ fn comb(q:vec2<f32>)->f32 {
 
 fn has_coat(j:i32)->bool {
     if j>=14 && j<=17 && u.custom[0].x==5. {return false;}
-    return j<4 || j==6 || j==7 || (j>=10 && j<=17) || j==21;
+    return j<4 || j==6 || j==7 || (j>=10 && j<=17) || j==22;
 }
 // The mesh stores pigment in linear light. Keep its painted stripe and
 // saddle boundaries, the darker roots and the original grain of each lock.
@@ -63,6 +63,52 @@ fn coat_pigment(j:i32,c:vec3<f32>)->vec3<f32>{
     let preserve=select(0.,skin,j==3 || j==6 || (j>=14 && j<=17));
     return mix(c,outc,(1.-preserve)*smoothstep(.002,.021,y));
 }
+
+fn transform_vertex_normal(n:vec3<f32>)->vec3<f32>{
+    let delta=pose_point(bind_point+.002*n,joint_uv)-posed_point;
+    return delta*inverseSqrt(max(1.e-18,dot(delta,delta)));
+}
+
+// Lay several lengths of hair over one another. Coordinates are metres
+// in the rest pose. Fade only the frequencies finer than a screen pixel.
+fn undercoat(q:vec2<f32>,footprint:f32)->f32 {
+    let drift=.0021*sin(q.y*57.+q.x*18.)+.0015*sin(q.x*59.-q.y*41.);
+    let tuft=q+vec2(drift,0.);
+    let strand=tuft+vec2(.00065*sin(q.x*147.+q.y*74.),0.);
+    return comb(strand*vec2(942.,68.))*.93*(1.-smoothstep(.00055,.0022,footprint))+
+           comb(tuft*vec2(402.,34.))*.61*(1.-smoothstep(.0014,.0048,footprint))+
+           comb(q*vec2(142.,19.))*.36*(1.-smoothstep(.004,.013,footprint));
+}
+
+fn grain(s:VertexOut,part:i32,p:vec3<f32>,width:f32)->f32 {
+    let cat=u.custom[0].x==4.;
+    let goat=u.custom[0].x==5.;
+    let z=abs(p.z);
+    if part==0 {
+        let y=p.y-select(select(.48,.39,cat),.493,goat);
+        let fall=smoothstep(.006,.147,z);
+        let back=.159*atan2(y,z+.001)-.43*fall*p.x;
+        let bib=.14*atan2(z,p.x-.235);
+        let breast=smoothstep(.198,.369,p.x-.26*z);
+        let down=max(breast,s.uv.y);
+        let leg=clamp(2.5*s.uv.x,0.,1.);
+        let flank=undercoat(vec2(back,p.x),width);
+        let mane=undercoat(vec2(bib-.088*p.y,p.y),width);
+        let limb=undercoat(vec2(p.x-.21*p.y+z*sign(p.x)*.58,p.y)*1.62,width*1.62);
+        return mix(mix(flank,mane,down),limb,leg);
+    }
+    if part==2 {
+        let crown=select(select(.735,.606,cat),.818,goat);
+        let y=p.y-crown;
+        let sweep=.128*atan2(y,z+.0005)-.29*p.x*smoothstep(.008,.109,z);
+        let size=mix(1.1,1.97,smoothstep(.411,.526,p.x));
+        return undercoat(vec2(sweep,p.x)*size,width*size);
+    }
+    let around=(s.uv.x-round(s.uv.x))*1.25;
+    let scale=select(vec2(.337,.19),vec2(.32,.62),part==7);
+    return undercoat(vec2(around,s.uv.y)*scale,width);
+}
+
 var<private> pigment:vec3<f32>;
 var<private> fur:f32;
 var<private> fibre_height:f32;
@@ -71,24 +117,28 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let around=(s.uv.x-part)*1.25;
     let lengthwise=s.uv.y;
     let width=fwidth(around);
-    let fibre=around+.0023*sin(17.*lengthwise+31.*around)+.0016*sin(49.*lengthwise+16.*around);
     let distance=length(s.view_position);
+    let p=vec3(s.uv1,s.uv2.x);
+    let spread=max(length(dpdx(p)),length(dpdy(p)));
     let dither=fract(52.9829189*fract(dot(floor(s.clip.xy),vec2(.06711056,.00583715))));
     if smoothstep(.26,.65,distance)<=dither {discard;}
     pigment=coat_pigment(i32(part),base.rgb);
     fur=0.;
     if has_coat(i32(part)) && distance<11. {
-        let fine=vec2(fibre*541.,lengthwise*39.);
-        let groups=vec2(fibre*246.,lengthwise*24.);
-        let locks=vec2(around*112.,lengthwise*13.);
-        fur=comb(fine)*.77*(1.-smoothstep(.001,.006,width))+
-            comb(groups)*.42*(1.-smoothstep(.004,.014,width))+
-            comb(locks)*.29*(1.-smoothstep(.018,.046,width));
+        if s.uv2.y>=0. {
+            // A tapered tuft carries several finer streaks, each lit along
+            // the interpolated root normal instead of the card's flat face.
+            let t=s.uv2.y;
+            let phase=s.uv1.y;
+            let across=s.uv1.x/(1.01-t);
+            let stripe=comb(vec2(across*4.6+phase*74.+.42*t,t*1.76+phase*13.));
+            fur=stripe*.49+.11*(phase-.5);
+        } else {
+            fur=grain(s,i32(part),p,spread);
+        }
         fur*=1.-smoothstep(7.,11.,distance);
     }
-    // Tips catch light over a darker undercoat. Keep the displacement
-    // in metres so it filters away with the comb at distance.
-    fibre_height=fur*.00123;
+    fibre_height=fur*select(.00089,.00031,s.uv2.y>=0.);
     if part==5. && distance<4. {
         // Fine pores break up the wet reflection across the nose leather.
         let leather=comb(vec2(around*90., lengthwise*45.))*(1.-smoothstep(.006,.023,width));

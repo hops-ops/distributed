@@ -38,7 +38,7 @@ fn paw(p:vec3<f32>,joint:i32)->vec3<f32> {
     return vec3(q,p.z+shift*(1.-smoothstep(heel.y-.04,hip.y,p.y)));
 }
 
-fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
+fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     let joint=i32(round(uv.x));
     if joint>=10 && joint<=17 {return paw(p,joint);}
     let info=u.custom[0];
@@ -102,4 +102,16 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         q=vec3(xy.x-.055*trunk.w,xy.y+trunk.x,q.z);
     }
     return q;
+}
+
+// Only the color pipeline reads these to pose the surface normal.
+var<private> bind_point:vec3<f32>;
+var<private> posed_point:vec3<f32>;
+var<private> joint_uv:vec2<f32>;
+
+fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
+    bind_point=p;
+    joint_uv=uv;
+    posed_point=pose_point(p,uv);
+    return posed_point;
 }

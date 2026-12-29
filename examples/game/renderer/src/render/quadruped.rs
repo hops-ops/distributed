@@ -142,7 +142,15 @@ impl Herd {
         let slot = &mut self.shapes[usize::from(kind - DOG) * 2 + usize::from(detail)];
         if slot.is_none() {
             let model = Animal::build(breed, detail);
-            let mut mesh = mesh_from(model.positions, model.uv, model.indices)?;
+            let mut mesh = attribute_mesh(model.positions, model.uv, model.indices)?;
+            for (name, data, size) in [
+                ("normal", model.normals, 3),
+                ("uv1", model.chart, 2),
+                ("uv2", model.fibre, 2),
+            ] {
+                let buffer = BufferAttribute::new(data, size, false).map_err(|e| e.to_string())?;
+                mesh.set_attribute(name, Attribute::F32(buffer));
+            }
             set_colors(&mut mesh, model.colors)?;
             *slot = Some(Arc::new(mesh));
         }
