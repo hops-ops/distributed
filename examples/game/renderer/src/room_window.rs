@@ -123,6 +123,14 @@ pub(crate) fn visibility(block: Option<Address>, x: f64, y: f64) -> f64 {
     (2.5 * size - far).clamp(HABITAT_REACH, CITY_REACH)
 }
 
+/// How much of itself a room still shows this far off. It is out of sight before it is
+/// dropped at `retire`, and before it leaves the window behind a hero who crosses a doorway.
+pub(crate) fn kept(distance: f64, retire: f64) -> f64 {
+    let gone = retire.min(4. * f64::from(game_sim::arena::HALF)) - 0.5;
+    let t = ((gone - distance) / 8.).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
 impl RoomWindow {
     pub fn plan(
         old: Option<Focus>,

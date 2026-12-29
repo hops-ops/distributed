@@ -12,9 +12,9 @@ use std::f32::consts::PI;
 
 /// Height of the lamp over a crossing.
 const LAMP: f32 = MIDDLE + 3.;
-const HAZE: Color = Color(Vector3::new(0.030, 0.055, 0.085));
-/// Metres to where the haze begins and ends.
-const AIR: (f64, f64) = (8., 74.);
+pub(super) const HAZE: [f32; 3] = [0.030, 0.055, 0.085];
+/// Metres to where the haze begins and ends, as `Environment::haze`.
+pub(super) const REACH: [f64; 3] = [8., 74., 74.];
 const DOWN: [f32; 4] = [1.0, 0.52, 0.16, 0.];
 const UP: [f32; 4] = [0.16, 0.46, 0.62, 0.];
 
@@ -27,15 +27,13 @@ pub(super) struct Temple {
 
 impl Temple {
     pub async fn new(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Self, String> {
-        let material = async |source: &str, fog, additive| {
+        let material = async |source: &str, additive| {
             let source = [include_str!("climate.wgsl"), source].join("\n");
             let program = ShaderProgram::new(gpu.renderer(), &source, &[climate])
                 .await
                 .map_err(|e| e.to_string())?;
             let mut mat = MeshBasicMaterial::default();
             let p = &mut mat.properties;
-            // The halls and the glow thin out by themselves.
-            p.fog = fog;
             p.side = Side::Double;
             p.vertex_program = Some(Arc::new(program));
             if additive {
@@ -60,7 +58,6 @@ impl Temple {
                     include_str!("temple/halls.wgsl"),
                     include_str!("temple/wall.wgsl")
                 ),
-                false,
                 false
             ),
             material(
@@ -68,10 +65,9 @@ impl Temple {
                     include_str!("temple/halls.wgsl"),
                     include_str!("temple/window.wgsl")
                 ),
-                true,
                 false
             ),
-            material(include_str!("temple/glow.wgsl"), false, true),
+            material(include_str!("temple/glow.wgsl"), true),
         )?;
         Ok(Self {
             halls: foundry::geometry(halls())?,
@@ -167,12 +163,7 @@ impl Temple {
     pub fn light(gpu: &mut GpuApp) -> Result<(), String> {
         let (sun, fill) = (gpu.sun_node(), gpu.hemi_node());
         let scene = gpu.scene_mut();
-        scene.background = HAZE;
-        scene.fog = Some(Fog::Linear {
-            color: HAZE,
-            near: AIR.0,
-            far: AIR.1,
-        });
+        scene.background = Color(Vector3::from(HAZE.map(f64::from)));
         let node = scene.get_mut(sun).map_err(|e| e.to_string())?;
         node.position = Vector3::new(0.16, 1., 0.1).normalize() * 82.;
         if let NodeKind::Light(Light::Directional {

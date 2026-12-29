@@ -6,6 +6,7 @@ use distributed_game_three::three_rs_wasm::material::{Filter, MeshBasicMaterial}
 
 /// Rooms from the hero to the farthest trees.
 pub(super) const REACH: i32 = 16;
+const ROOMS: i32 = 2 * REACH + 1;
 /// So many rooms are looked up in one frame.
 pub(super) const PACE: usize = 12;
 
@@ -58,9 +59,10 @@ fn cards(
         let start = (at.len() / 3) as u32;
         let [u, up, v] = tree.root;
         let half = tree.tall * half[tree.row][tree.look];
+        let room = (x + REACH + ROOMS * (y + REACH)) as f32;
         for [s, t] in [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]] {
             at.extend([x as f32 * ROOM_SIZE + u, up, -(y as f32 * ROOM_SIZE + v)]);
-            size.extend([half, tree.tall, tree.key]);
+            size.extend([half, tree.tall, room + tree.key.clamp(0.02, 0.98)]);
             corner.extend([s, t]);
             cell.extend([tree.look as f32, tree.row as f32]);
             color.extend(tree.leaves);
@@ -95,6 +97,7 @@ impl Grove {
 @group(1) @binding(2) var album_sampler:sampler;
 const ALBUM=vec2<f32>({}.,{}.);
 const VIEWS={}.;
+const ROOMS={ROOMS};
 {}
 {}
 {shade}",

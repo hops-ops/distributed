@@ -1107,12 +1107,12 @@ impl Dust {
     }
 }
 
-/// The last step of what is laid `over` the rest: the renderer mixed its haze in as if
-/// nothing were seen through it.
+/// The last step of what is laid `over` the rest, which is in the haze already.
 pub(super) const CLEARED: &str = "fn transform_output(c:vec4<f32>)->vec4<f32>{
-    let deep=-fragment_surface.view_position.z;
-    let haze=smoothstep(u.fog_params.y,u.fog_params.z,deep);
-    return vec4(max(c.rgb-haze*u.fog_color.rgb,vec3(0.)),c.a*(1.-haze));
+    let p=fragment_surface.position;
+    let thick=smoothstep(climate.fog.x,climate.fog.y,-fragment_surface.view_position.z);
+    let far=select(lost(distance(p,u.camera.xyz),p.y),1.,climate.caves[0].z>1.5);
+    return c*(1.-thick*far)*present(p);
 }";
 
 /// Laid over what is there, with its alpha in its colour already.

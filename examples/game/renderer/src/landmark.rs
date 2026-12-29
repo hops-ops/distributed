@@ -10,10 +10,10 @@ pub(crate) const KINDS: [Building; 7] = Building::ALL;
 /// From above, from the front, and on around it.
 const VIEWS: usize = 5;
 /// Pixels along a picture.
-const SIDE: usize = 128;
+const SIDE: usize = 256;
 pub(crate) const SHEET: [usize; 2] = [VIEWS * SIDE, KINDS.len() * SIDE];
 /// Of the places whose height is known this many are in a row, less one.
-const CELLS: usize = 64;
+const CELLS: usize = 128;
 
 /// The shape of a building around the middle of its lot, with the grass at 0.
 #[derive(Default)]
@@ -26,7 +26,7 @@ pub(crate) struct Shape {
 }
 
 /// Pictures of all of them, a row for each. A pixel is what a building has there: the square
-/// roots of its colour, and whether that is glass.
+/// roots of its colour, and 1 for glass, 0 where one sees through it, or else a half.
 pub(crate) struct Album {
     pub pixels: Vec<u8>,
     pub shapes: Vec<Shape>,
@@ -47,8 +47,8 @@ impl Default for Album {
 fn look(seat: &Seat) -> (Color, bool) {
     use Material::*;
     let color = match (seat.material, seat.paint) {
-        (Sandstone, paint) if paint & 8 != 0 => [0.56, 0.47, 0.34],
-        (Sandstone, _) => [0.43, 0.38, 0.29],
+        (Sandstone, paint) if paint & 8 != 0 => [0.58, 0.47, 0.35],
+        (Sandstone, _) => [0.49, 0.39, 0.30],
         (Granite, _) => [0.33, 0.31, 0.28],
         (Limestone, _) => [0.48, 0.455, 0.39],
         (Marble | Plasterboard, _) => [0.68, 0.64, 0.57],
@@ -69,6 +69,19 @@ fn look(seat: &Seat) -> (Color, bool) {
         _ => [0.40, 0.34, 0.27],
     };
     (color, seat.material == Glass)
+}
+
+/// Rain runs down old walls in streaks, and leaves soot on them, most of all high up.
+fn soot([x, y, up]: Point, tall: f32) -> f32 {
+    let noise = |x: f32, y: f32| {
+        let cell = (x / 32.).floor();
+        grid::noise(7, 0x5007, (cell as i32, 0), (x - 32. * cell, y), 1)
+    };
+    let along = x + 0.8 * y;
+    let much = 0.55 * noise(0.45 * along, 0.22 * up)
+        + 0.45 * noise(2.3 * along, 0.5 * up)
+        + 0.25 * up / tall;
+    ((much - 0.54) / 0.32).clamp(0., 1.)
 }
 
 /// The nearest thing at each pixel of a picture.
@@ -109,8 +122,9 @@ fn points(seat: &Seat, on: &Frame, apart: f32, mut put: impl FnMut(Point)) {
 /// One that is being painted.
 struct Sitter {
     plan: Plan,
-    /// How many of its stones are in the pictures.
+    /// How many of its stones are in the pictures, and how many of those are finished.
     done: usize,
+    finished: usize,
     reach: f32,
     tall: f32,
     views: Vec<Spot>,
@@ -135,13 +149,15 @@ impl Sitter {
             tall,
             plan,
             done: 0,
+            finished: 0,
             views: vec![NOTHING; VIEWS * SIDE * SIDE],
         }
     }
 
     /// Put some more stones into the pictures. Says whether there were any.
     fn paint(&mut self) -> bool {
-        const PACE: usize = 40_000;
+        use Material::*;
+        const PACE: usize = 30_000;
         let (reach, tall) = (self.reach, self.tall);
         let across = |v: f32| (0.5 + 0.5 * v / reach) * SIDE as f32;
         let apart = 1.9 * reach / SIDE as f32;
@@ -150,14 +166,21 @@ impl Sitter {
         let mut count = 0;
         while let Some(seat) = self.plan.seats.get(self.done).filter(|_| count < PACE) {
             let (color, glass) = look(seat);
-            let tone = 0.86 + 0.28 * grid::unit(grid::hash32(self.done as u32));
+            let tone = 0.80 + 0.40 * grid::unit(grid::hash32(self.done as u32));
             let color = color.map(|v| v * tone);
+            let old = matches!(
+                seat.material,
+                Sandstone | Granite | Limestone | Marble | Brick
+            );
             let on = &self.plan.frames[usize::from(seat.frame)];
             points(seat, on, apart, |[x, y, up]| {
                 count += 1;
                 if up < 0. {
                     return;
                 }
+                let dirt = if old { soot([x, y, up], tall) } else { 0. };
+                let soot = [0.42, 0.49, 0.54].map(|v| 1. - v * dirt);
+                let color = std::array::from_fn(|k| color[k] * soot[k]);
                 let mut put = |view: usize, u: f32, [low, high]: [f32; 2], near: f32| {
                     let [u, low, high] = [u, low, high].map(|v| (v.max(0.) as usize).min(SIDE - 1));
                     for v in low..=high {
@@ -203,7 +226,11 @@ impl Sitter {
 impl Album {
     /// Paint a little more of them, which takes a few milliseconds. Says whether there was more.
     pub fn paint(&mut self) -> bool {
-        let row = self.shapes.len();
+        let begun = self
+            .sitter
+            .as_ref()
+            .is_some_and(|sitter| sitter.finished > 0);
+        let row = self.shapes.len() - usize::from(begun);
         let Some(&what) = KINDS.get(row) else {
             return false;
         };
@@ -211,24 +238,56 @@ impl Album {
         if sitter.paint() {
             return true;
         }
-        self.shapes.push(sitter.shape());
-        for (view, spots) in sitter.views.chunks_mut(SIDE * SIDE).enumerate() {
+        // One of the pictures at a time.
+        let view = sitter.finished;
+        sitter.finished += 1;
+        if view == 0 {
+            self.shapes.push(sitter.shape());
+        }
+        if let Some(spots) = sitter.views.chunks_mut(SIDE * SIDE).nth(view) {
+            let open = match view {
+                0 => vec![false; spots.len()],
+                _ => open(spots),
+            };
             shade(spots, 2. * sitter.reach / SIDE as f32);
             spread(spots);
-            for (i, spot) in spots.iter().enumerate() {
+            for (i, (spot, open)) in spots.iter().zip(open).enumerate() {
                 let to = 4 * (view * SIDE + i % SIDE + SHEET[0] * (row * SIDE + i / SIDE));
                 let [r, g, b] = spot.color.map(f32::sqrt);
-                for (to, v) in self.pixels[to..]
-                    .iter_mut()
-                    .zip([r, g, b, f32::from(spot.glass)])
-                {
+                let what = match (open, spot.glass) {
+                    (true, _) => 0.,
+                    (_, true) => 1.,
+                    _ => 0.5,
+                };
+                for (to, v) in self.pixels[to..].iter_mut().zip([r, g, b, what]) {
                     *to = (255. * v).round() as u8;
                 }
             }
+            return true;
         }
         self.sitter = None;
         true
     }
+}
+
+/// Where one sees through a building from the side, as through a gate: nothing is there, but
+/// something is above it and on both sides.
+fn open(spots: &[Spot]) -> Vec<bool> {
+    let empty = |i: usize| spots[i].near == f32::MIN;
+    let mut open = vec![false; spots.len()];
+    let mut above = [false; SIDE];
+    for row in (0..SIDE).rev().map(|v| v * SIDE..(v + 1) * SIDE) {
+        let first = row.clone().find(|&i| !empty(i));
+        let last = row.clone().rfind(|&i| !empty(i));
+        for i in row.clone() {
+            let under = &mut above[i % SIDE];
+            *under |= !empty(i);
+            // Not where only some corner was missed.
+            let wide = (i.max(row.start + 1) - 1..=(i + 1).min(row.end - 1)).all(empty);
+            open[i] = *under && wide && first < Some(i) && Some(i) < last;
+        }
+    }
+    open
 }
 
 /// Less light arrives between two things that stand out, as in windows and between columns, and
@@ -254,7 +313,7 @@ fn shade(spots: &mut [Spot], size: f32) {
 /// Where a picture shows nothing it goes on as at the edge of the building, for smaller ones
 /// are made of it.
 fn spread(spots: &mut [Spot]) {
-    for _ in 0..8 {
+    for _ in 0..12 {
         let last = spots.to_vec();
         for (i, spot) in spots.iter_mut().enumerate() {
             if spot.near > f32::MIN {
@@ -404,7 +463,7 @@ mod tests {
         for (row, (what, shape)) in KINDS.iter().zip(&album.shapes).enumerate() {
             let count = shape.indices.len() / 3;
             assert!(
-                (100..3500).contains(&count),
+                (100..9000).contains(&count),
                 "{what:?} has {count} triangles"
             );
             let points = shape.positions.as_chunks::<3>().0;
@@ -427,6 +486,13 @@ mod tests {
                 );
             }
         }
+        // One sees through the gate of the castle.
+        let row = KINDS.iter().position(|&kind| kind == Building::Castle);
+        let row = row.unwrap() * SIDE * SHEET[0];
+        let castle = &album.pixels[4 * row..4 * (row + SIDE * SHEET[0])];
+        let through = castle.as_chunks::<4>().0.iter().filter(|p| p[3] == 0);
+        let through = through.count();
+        assert!((100..6000).contains(&through), "{through}");
         // The house is painted red, and one can see that it has windows.
         let row = KINDS
             .iter()

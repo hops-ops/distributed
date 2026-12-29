@@ -31,12 +31,12 @@ impl View {
 
     /// Where it opens what is in its way to a hero so far ahead, or 0 in the
     /// first person, if fog hides everything from `fog` on.
-    pub fn holes(&self, hero: f64, fog: f64) -> Holes {
+    pub fn holes(&self, hero: f64, fading: bool) -> Holes {
         Holes {
             eye: self.eye,
             ahead: self.ahead,
             hero,
-            fog,
+            fading,
         }
     }
 

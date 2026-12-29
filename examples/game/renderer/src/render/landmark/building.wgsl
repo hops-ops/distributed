@@ -23,13 +23,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let pixels=vec2<f32>(textureDimensions(album))/ALBUM;
     let fine=log2(max(1.,length(ray)*.0011*pixels.x/(2.*look.y)));
     let seen=textureSampleLevel(album,album_sampler,(vec2(view,look.x)+inside)/ALBUM,min(fine,3.));
+    // One sees through a gate.
+    if seen.a<.25 {discard;}
 
     let load=clamp(climate.ground.x*1.4,0.,1.)*smoothstep(.25,.6,own.y);
     let color=mix(seen.rgb*seen.rgb,vec3(.80,.86,.93),load);
     var lit=daylit(color,turned()*own,ray);
     // Somebody is at home.
     let night=1.-smoothstep(.07,.67,climate.sun.w);
-    lit+=vec3(1.,.52,.20)*.8*night*seen.a;
+    lit+=vec3(1.,.52,.20)*.8*night*max(0.,2.*seen.a-1.);
     let end=climate.land.rgb+mix(.08,.3,climate.sun.w)*sunward(ray);
     return vec4(mix(lit,end,lost(length(ray),p.y)),there);
 }

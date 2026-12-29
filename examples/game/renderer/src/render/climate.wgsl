@@ -19,7 +19,7 @@ struct Climate {
     gain: vec4<f32>, // exposure of the clear sky RGB, light from all of the sky
     glow: vec4<f32>, // how much brighter haze is toward the sun RGB, how much hides the clear sky
     land: vec4<f32>, // the ground far off RGB, height of the eye
-    fog: vec4<f32>, // where it begins and where it is complete (m)
+    fog: vec4<f32>, // where haze begins and where it is complete, how far plants are drawn (m)
     region_stone: vec4<f32>, // normalized pigment RGB, optional material strength
     region_earth: vec4<f32>,
     region_timber: vec4<f32>,
@@ -58,6 +58,9 @@ struct Climate {
     // The rooms as far as one sees (country.rs): that of the hero in the 32×32
     // after which noise repeats, then 33×33 around it, from the southwest on.
     rooms: array<vec4<u32>,274>,
+    // How much of itself each of the 5×5 rooms around the hero shows, from the southwest
+    // on. What it does not is seen as from afar.
+    present: array<vec4<f32>,7>,
     deposits: vec4<f32>, // live clock, fraction between the two samples
     weather_pages: array<vec4<u32>,111>, // 21×21 packed snow/wetness pairs
     shelter: vec4<f32>, // where the map of that house's roofs begins, whether there is one
@@ -158,6 +161,13 @@ fn country_pool(c:vec2<i32>)->f32 {
     let k=u32((c.x&3)+4*(c.y&3));
     return f32((country_room(c>>vec2(2u))>>k)&1u);
 }
+// How much of the water at a place is that of the sea.
+fn country_sea(q:vec2<f32>)->f32 {
+    let c=q-.5; let i=vec2<i32>(floor(c)); let k=smoothstep(vec2(0.),vec2(1.),fract(c));
+    let at=vec4(f32((country_room(i)>>19u)&1u),f32((country_room(i+vec2(1,0))>>19u)&1u),
+        f32((country_room(i+vec2(0,1))>>19u)&1u),f32((country_room(i+vec2(1))>>19u)&1u));
+    return mix(mix(at.x,at.y,k.x),mix(at.z,at.w,k.x),k.y);
+}
 // Noise that repeats after 32 rooms, with `n` cells in them.
 fn country_noise(at:vec2<f32>,n:f32)->f32 {
     let p=at*n; let i=floor(p); let f=p-i; let h=f*f*(3.-2.*f);
@@ -255,9 +265,14 @@ fn plain(ray:vec3<f32>,away:f32)->vec3<f32> {
         mix(country_pool(j+vec2(0,1)),country_pool(j+vec2(1)),m.x),m.y);
     if wet>0. {
         let soft=.06+.05*wide;
-        let mirror=heaven(vec3(way.x,-way.y,way.z))+sunward(ray);
-        let clear=mix(.03,1.,pow(1.-min(1.,-way.y),5.));
-        let water=mix(daylit(vec3(.050,.085,.080),up,away*way),mirror,clear);
+        // The waves of the sea turn their faces to the eye, which looks deeper into it,
+        // and higher up into the sky, than in still water.
+        let sea=country_sea(q);
+        let steep=min(1.,.17*sea-way.y);
+        let mirror=heaven(vec3(way.x,steep,way.z))+sunward(ray);
+        let clear=mix(.03,1.,pow(1.-steep,5.));
+        let blue=vec3(.032,.325,.465)*mix(.13,.92,climate.field.w)*(1.-.26*climate.air.x)*(1.+.25*broad+.35*patchy);
+        let water=mix(mix(daylit(vec3(.050,.085,.080),up,away*way),blue,sea),mirror,clear);
         lit=mix(lit,daylit(base*vec3(.62,.60,.60),up,away*way),smoothstep(.22,.45,wet));
         lit=mix(lit,water,smoothstep(.5-soft,.5+soft,wet));
     }
@@ -514,6 +529,30 @@ fn indoors(p:vec3<f32>)->f32 {
     let eaves=select(wall.x,wall.y,size.x>size.y);
     return roof.y*smoothstep(-.09,-.03,min(wall.x,wall.y))
         *(1.-smoothstep(0.,.06,p.y-roof.x-max(0.,roof.w)*max(eaves,0.)));
+}
+
+// How much of itself one of the 5×5 rooms shows. The halls of the temple have an end of their
+// own.
+fn room_present(at:vec2<i32>)->f32 {
+    if climate.caves[0].z>1.5 {return 1.;}
+    if any(at<vec2(0)) || any(at>vec2(4)) {return 0.;}
+    let i=at.x+5*at.y;
+    return climate.present[i/4][i%4];
+}
+// The same for what stands at a place. A wall between two rooms stands in the one closer
+// to the hero.
+fn present(p:vec3<f32>)->f32 {
+    let q=p.xz-.3*sign(p.xz-climate.wonder.zw);
+    return room_present(vec2<i32>(floor(vec2(q.x,-q.y)*.025+2.5)));
+}
+// The same for the ground there, which goes over into that of the next room.
+fn ground_present(p:vec3<f32>)->f32 {
+    let q=vec2(p.x,-p.z)*.025+2.5;
+    let i=vec2<i32>(floor(q)); let f=fract(q)-.5;
+    let own=room_present(i);
+    let k=1.-smoothstep(vec2(.3),vec2(.5),abs(f));
+    let next=vec2<i32>(sign(f));
+    return min(own,min(max(room_present(i+vec2(next.x,0)),k.x),max(room_present(i+vec2(0,next.y)),k.y)));
 }
 
 // How far a place lies in an old wood, under its leaves.

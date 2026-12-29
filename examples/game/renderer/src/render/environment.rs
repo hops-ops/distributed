@@ -27,6 +27,7 @@ const FIELD_BYTES: usize = AFTER_HOUSE
     + size_of::<Lamps>()
     + size_of::<Rims>()
     + size_of::<country::Page>()
+    + size_of::<Present>()
     + size_of::<[f32; 4]>()
     + deposits::SIZE
     + SHELTER_BYTES
@@ -36,6 +37,9 @@ const OVERCAST_BYTES: usize = size_of::<[[f32; 4]; 2]>();
 
 mod verge;
 use verge::{verge_page, VergeAddress, ROAD_BYTES, ROAD_HEADER, ROAD_PAGE, ROAD_SLOTS};
+
+/// How much of itself each of the rooms around the hero shows, as climate.wgsl reads it.
+pub(super) type Present = [[f32; 4]; 7];
 
 /// Up to four caves around the hero, as climate.wgsl reads them.
 pub(super) type Caves = [[f32; 4]; 8];
@@ -106,6 +110,9 @@ pub(super) struct Environment {
     /// Strength of the aurora and of glowing plankton at the viewer.
     pub wonder: [f32; 4],
     pub caves: Caves,
+    pub present: Present,
+    /// Where haze begins, where it is complete and how far plants are drawn (m).
+    pub haze: [f64; 3],
     house: House,
     /// The map of its roofs, and which way its room lies.
     pub shelter: Option<((i32, i32), [f32; 2])>,
@@ -509,6 +516,8 @@ impl Environment {
             cold: 0.,
             wonder: [0.; 4],
             caves: Default::default(),
+            present: Default::default(),
+            haze: [36., 106., room_window::HABITAT_REACH],
             house: [[0.; 4]; HOUSE],
             shelter: None,
             contacts: traffic::EMPTY,
@@ -721,9 +730,10 @@ impl Environment {
             .map_err(|e| e.to_string())?
             .position;
         values[17][3] = eye.y as f32;
-        if let Some(Fog::Linear { near, far, .. }) = gpu.scene().fog {
-            values[18][..2].copy_from_slice(&[near as f32, far as f32]);
+        if self.below {
+            values[17][..3].copy_from_slice(&temple::HAZE);
         }
+        values[18][..3].copy_from_slice(&self.haze.map(|v| v as f32));
         // The underwater compositor and wave underside share the camera's
         // actual position against the surveyed free surface.
         values[2][3] = self
@@ -784,6 +794,7 @@ impl Environment {
             &self.lamps,
             &rims,
             bytemuck::cast_slice(land),
+            &self.present,
         ] {
             let bytes = bytemuck::cast_slice(part);
             rows[offset..offset + bytes.len()].copy_from_slice(bytes);

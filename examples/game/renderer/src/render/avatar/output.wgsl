@@ -1,12 +1,11 @@
 // The pit's unorm canvas takes display RGB. glTF PBR yields linear light, and
-// the renderer has mixed its fog into that. Here it is taken out, and mixed in
-// again as display RGB, in the colour of what is behind.
+// the renderer may have mixed its fog into that. Here it is taken out, and mixed in
+// again as display RGB.
 fn transform_output(value:vec4<f32>)->vec4<f32>{
     let p=fragment_surface.view_position;
     let fog=select(0.,smoothstep(u.fog_params.y,u.fog_params.z,-p.z),u.fog_params.x==1.);
-    var haze=vec3(0.);
-    if fog>0. {haze=air_at(fragment_surface.position,u.fog_params.z);}
-    if fog>=.99999 {return vec4(haze,value.a);}
+    if vanished(fragment_surface.position) {discard;}
+    if fog>=.99999 {return vec4(u.fog_color.rgb,value.a);}
     var linear=(value.rgb-u.fog_color.rgb*fog)/(1.-fog);
     // Positive cutaway distances belong to the local pilot.
     if u.custom[3].w>0. {
@@ -47,5 +46,5 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     if kind==5. {coverage=smoothstep(.07,.81,vesper_coverage);}
     if kind==6. && u.custom[8].w==1. {coverage=1.-.48*u.custom[7].y;}
     if kind==7. {coverage=.62;}
-    return vec4(mix(hit,haze,fog),coverage);
+    return of_room(vec4(mix(hit,u.fog_color.rgb,fog),coverage));
 }

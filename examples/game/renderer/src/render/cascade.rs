@@ -83,7 +83,6 @@ async fn program(
     material.properties.transparent = transparent;
     material.properties.depth_write = !transparent;
     material.properties.force_single_pass = true;
-    material.properties.fog = true;
     Ok(Arc::new(Material::Basic(material)))
 }
 

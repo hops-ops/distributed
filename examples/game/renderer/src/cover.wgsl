@@ -180,7 +180,7 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let edge=select(rim,tissue.a,pad);
     let rib=select(.0,vein*.26+edge*.12-.1,blade||pad);
     vein_relief=(cells+fold+rib)*detail;
-    let fade=smoothstep(u.fog_params.z-5.,u.fog_params.z-1.,distance);
+    let fade=smoothstep(climate.fog.z-5.,climate.fog.z-1.,distance);
     // Keep low orbits readable on a steep riverbank. Open only the narrow
     // cone between the eye and the avatar, leaving plants at its feet intact.
     let between=smoothstep(.50,1.42,climate.edge.z+s.view_position.z);

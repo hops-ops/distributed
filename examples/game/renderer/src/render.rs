@@ -1519,6 +1519,10 @@ struct RoomChunk {
     coast: Option<Coast>,
     settlement: Option<crate::architecture::SettlementPlan>,
     landscape: Option<Object3D>,
+    /// How far what stands here has come in since it was built.
+    risen: f32,
+    /// How much of itself the room shows (`present` in climate.wgsl).
+    present: f32,
     surface: Option<crate::hydrology::Water>,
     static_surfaces: Vec<clip::Surface>,
     hearths: fire::Hearths,
@@ -1703,6 +1707,7 @@ impl RoomChunk {
         gpu: &mut GpuApp,
         env: &mut Environment,
         player: Vector3,
+        dt: f32,
         budget: &mut StreamBudget,
     ) -> Result<(), String> {
         self.living.authored = env.style.is_some();
@@ -1742,6 +1747,7 @@ impl RoomChunk {
             }
             if distance > retire {
                 self.surface = None;
+                (self.risen, self.present) = (0., 0.);
                 return Ok(());
             }
             budget.busy = false;
@@ -1823,6 +1829,12 @@ impl RoomChunk {
                 walls.drifts.lay(gpu, group, &env.snow, ruin)?;
             }
         }
+        if distance < 20. || (budget.cold && self.landscape.is_some()) {
+            self.risen = 1.;
+        } else if self.landscape.is_some() {
+            self.risen = (self.risen + dt / 1.2).min(1.);
+        }
+        self.present = self.risen * room_window::kept(distance, retire) as f32;
         Ok(())
     }
 
@@ -3156,6 +3168,8 @@ impl Inner {
             refresh: false,
             context: ctx,
             landscape: None,
+            risen: 0.,
+            present: 0.,
             surface: None,
             static_surfaces,
             hearths: fire::Hearths::default(),
@@ -4855,23 +4869,24 @@ impl Inner {
         self.gpu.scene_mut().background = sky.color;
         let offset = if self.first_person { 0. } else { self.distance };
         let near = sky.clear_m + offset;
-        self.gpu.scene_mut().fog = Some(Fog::Linear {
+        let far = near + sky.fade_m;
+        // The shaders of the living world mix its haze in themselves (air.wgsl).
+        self.gpu.scene_mut().fog = self.environment.is_none().then_some(Fog::Linear {
             color: sky.color,
             near,
-            far: if self.environment.is_some() {
+            far,
+        });
+        if let Some(env) = &mut self.environment {
+            env.cycle.apply(&mut self.gpu, sky.light)?;
+            if env.below {
+                temple::Temple::light(&mut self.gpu)?;
+                env.haze = temple::REACH;
+            } else {
                 let block = self
                     .focus
                     .and_then(|(seed, x, y)| city::block(seed, (x, y)));
                 let reach = room_window::visibility(block, self.follow.x, -self.follow.z);
-                (near + sky.fade_m).min(offset + reach)
-            } else {
-                near + sky.fade_m
-            },
-        });
-        if let Some(env) = &self.environment {
-            env.cycle.apply(&mut self.gpu, sky.light)?;
-            if env.below {
-                temple::Temple::light(&mut self.gpu)?;
+                env.haze = [near, far, far.min(offset + reach)];
             }
             env.shade.follow(&mut self.gpu, &camera)?;
             // Use this frame's final light direction, including the temple
@@ -4903,12 +4918,8 @@ impl Inner {
                     avatar.cull_parts(self.gpu.scene_mut(), &mut bounds)?;
                 }
             }
-            let plant_limit = match self.gpu.scene().fog {
-                Some(Fog::Linear { far, .. }) => far,
-                _ => f64::INFINITY,
-            };
-            let holes = camera.holes(offset * self.boom_scale, plant_limit);
             for room in self.rooms.values() {
+                let holes = camera.holes(offset * self.boom_scale, room.present < 1.);
                 let root = self
                     .gpu
                     .scene()
@@ -4935,7 +4946,7 @@ impl Inner {
                     .chain(room.reef.iter().filter_map(reef::RoomReef::surface))
                     .chain(room.ruin.iter().flat_map(ruin::Ruin::plants))
                 {
-                    surface.trim_plants(&mut self.gpu, &camera, root, plant_limit)?;
+                    surface.trim_plants(&mut self.gpu, &camera, root, env.haze[2])?;
                 }
             }
         } else {
@@ -5046,6 +5057,7 @@ impl Inner {
             busy: false,
         };
         if let Some(env) = &mut self.environment {
+            env.present = Default::default();
             for room in self.rooms.values_mut() {
                 let root = self
                     .gpu
@@ -5054,7 +5066,14 @@ impl Inner {
                     .map_err(|err| err.to_string())?
                     .position;
                 room.living.tick(&room.context, &self.clock);
-                room.update_landscape(&mut self.gpu, env, self.follow - root, &mut budget)?;
+                let player = self.follow - root;
+                room.update_landscape(&mut self.gpu, env, player, dt, &mut budget)?;
+                let away = self.focus.map_or([-1; 2], |(_, x, y)| {
+                    [room.context.x - x + 2, room.context.y - y + 2]
+                });
+                if away.iter().all(|v| (0..5).contains(v)) {
+                    env.present.as_flattened_mut()[(away[0] + 5 * away[1]) as usize] = room.present;
+                }
                 if room.surface.is_some() {
                     env.water.shore.observe(
                         &room.context,
@@ -5939,11 +5958,11 @@ fn caves_around(ctx: &PitRoomContext) -> environment::Caves {
     caves
 }
 
-/// The end of a material's shader: things far off fade into what is behind them,
-/// and bright ones stay within what a frame can hold.
+/// The end of a material's shader: things go over into what is behind them as their
+/// room goes out of sight, and bright ones stay within what a frame can hold.
 const AIR: &str = concat!(
     include_str!("render/air.wgsl"),
-    "fn transform_output(c:vec4<f32>)->vec4<f32>{let seen=cave_air(c); return vec4(held(seen.rgb),seen.a);}"
+    "fn transform_output(c:vec4<f32>)->vec4<f32>{let seen=of_room(c); return vec4(held(seen.rgb),seen.a);}"
 );
 
 // The pinned three-rs fog first mixes by smoothstep(view depth). Babylon's

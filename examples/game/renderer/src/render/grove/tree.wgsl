@@ -2,7 +2,7 @@
 // over from.
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let root=p+u.model[3].xyz;
-    if absent(root,n) {return p;}
+    if arriving(n)<=0. {return p;}
     let to=root+vec3(0.,.5*n.y,0.)-u.camera.xyz;
     let away=length(to);
     let right=normalize(cross(to,vec3(0.,1.,0.))+vec3(1.e-6,0.,0.));
@@ -11,7 +11,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     return placed(u.camera.xyz+near*(to+n.x*(right*uv.x+up*uv.y)));
 }
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
-    let key=s.local_normal.z;
+    let key=fract(s.local_normal.z);
     // The card is flat. Its normal says how steeply one looks down.
     var toward=normalize(cross(dpdx(s.position),dpdy(s.position)));
     toward*=sign(dot(toward,u.camera.xyz-s.position));
@@ -28,7 +28,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let leaves=select(seen.a,0.,bare);
     let cover=leaves+seen.r*(1.-leaves);
     let dither=fract(52.982*fract(dot(floor(s.clip.xy),vec2(.06711,.005838))));
-    let part=1.25*cover*arriving(s);
+    let part=1.25*cover*arriving(s.local_normal);
     if part<.06 {discard;}
     let there=clamp(part+.25*(dither-.5),0.,1.);
 
