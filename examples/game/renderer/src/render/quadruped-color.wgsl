@@ -389,7 +389,14 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let long=part==0. || part==1. || part==7.;
         let tuft=s.uv2.y>=0.;
         let fill=select(select(.19,.48,tuft),select(.54,.66,tuft),long);
-        scatter_fibres(fill*(1.-.37*damp),distance);
+        var cover=0.;
+        if distance<7.2 {
+            cover=coat_occlusion(s,part)*(1.-smoothstep(3.8,7.2,distance));
+            pigment*=1.-cover;
+        }
+        // Covered areas already have a stable contact shadow. Keep
+        // screen-space occlusion from darkening each crossing hair again.
+        scatter_fibres(min(.865,fill+.45*cover)*(1.-.37*damp),distance);
     }
     if coated && distance<11. {
         if s.uv2.y>=0. {

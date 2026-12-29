@@ -115,18 +115,65 @@ fn neck_turn(p:vec3<f32>,neck:vec2<f32>,angle:f32,weight:f32)->vec3<f32>{
     return vec3(neck.x+d.x,p.y,d.y);
 }
 
+fn neck_twist(yaw:f32)->f32 {
+    return .36*sign(yaw)*max(0.,abs(yaw)-.43);
+}
+fn neck_rise(neck:vec2<f32>)->vec3<f32> {
+    let trunk=u.custom[1];
+    return vec3(back_shift(neck,1.)+vec2(-.055*trunk.w,trunk.x),0.);
+}
+
+fn on_neck(p:vec3<f32>,neck:vec2<f32>,twist:f32,weight:f32)->vec3<f32> {
+    let xy=neck+animal_turn(p.xy-neck,u.custom[2].x*weight);
+    return neck_turn(vec3(xy,p.z),neck,twist,weight);
+}
+
+fn turn_head(p:vec3<f32>,skull:vec2<f32>,twist:f32)->vec3<f32> {
+    let info=u.custom[0];
+    let nod=u.custom[2];
+    var q=p;
+    // The dog cocks its head on a high, sideways glance. Rotate
+    // the entire skull so the ears, tongue and eyes follow it.
+    let bank=select(.87,.49*smoothstep(-1.01,-.34,nod.x),info.x==5.);
+    let look=.17*sign(nod.z)*smoothstep(.43,.90,abs(nod.z))*smoothstep(.055,.31,nod.y);
+    let tilt=select(0.,look,info.x==3.)-bank*u.custom[14].w;
+    let side=animal_turn(vec2(q.y-skull.y,q.z),tilt);
+    q=vec3(q.x,skull.y+side.x,side.y);
+    let cheek=skull.xy+animal_turn(q.xy-skull,nod.y);
+    q=vec3(cheek,q.z);
+    let gaze=vec2(skull.x,0.)+animal_turn(vec2(q.x-skull.x,q.z),nod.z-twist);
+    return vec3(gaze.x,q.y,gaze.y);
+}
+
+// Only the tack sewn to the band deforms with the neck. Swing
+// the metal as a rigid piece beneath its ring, even when grazing.
+fn pendant_pose(p:vec3<f32>,neck:vec2<f32>,skull:vec2<f32>,twist:f32)->vec3<f32> {
+    let info=u.custom[0];
+    let trunk=u.custom[1];
+    let nod=u.custom[2];
+    let hinge=tag_hinge[i32(info.x)-3].xy;
+    let scarf=smoothstep(neck.y-.046,skull.y-.031,hinge.y);
+    let anchor=neck+animal_turn(hinge-neck,nod.x*scarf);
+    let stir=sin(info.z*4.61)*.074+u.custom[15].w*.061;
+    let rock=clamp(2.5*u.custom[14].w+stir,-.53,.53);
+    let swing=clamp((trunk.x-trunk.y)*.63+.056*sin(info.z*6.16)+.13*abs(info.w),-.19,.46);
+    let xy=animal_turn(p.xy-hinge,swing);
+    let yz=animal_turn(vec2(xy.y,p.z),rock);
+    return neck_turn(vec3(anchor.x+xy.x,anchor.y+yz.x,yz.y),neck,twist,scarf);
+}
+
 fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     let joint=i32(round(uv.x));
     if joint>=10 && joint<=17 {return paw(p,joint);}
     let info=u.custom[0];
     let trunk=u.custom[1];
     let nod=u.custom[2];
-    let twist=.36*sign(nod.z)*max(0.,abs(nod.z)-.43);
+    let twist=neck_twist(nod.z);
     let tail=u.custom[3];
     let cat=info.x==4.;
     let pivots=head_bind[i32(info.x)-3];
     let neck=pivots.xy;
-    let raised_neck=vec3(back_shift(neck,1.)+vec2(-.055*trunk.w,trunk.x),0.);
+    let raised_neck=neck_rise(neck);
     let skull=pivots.zw;
     // Rotate the whole clasp by the neck weight at its pin. Bending
     // each edge separately would squash the stone when the goat grazes.
@@ -134,23 +181,10 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         if !charm_shown(joint,info.y) {return vec3(0.);}
         let height=tag_hinge[i32(info.x)-3].z;
         let weight=smoothstep(neck.y-.046,skull.y-.031,height);
-        let xy=neck+animal_turn(p.xy-neck,nod.x*weight);
-        let tag=neck_turn(vec3(xy,p.z),neck,twist,weight);
-        return tag+raised_neck;
+        return on_neck(p,neck,twist,weight)+raised_neck;
     }
-    // Only the tack sewn to the band deforms with the neck. Swing
-    // the metal as a rigid piece beneath its ring, even when grazing.
     if joint==19 || joint==24 {
-        let hinge=tag_hinge[i32(info.x)-3].xy;
-        let scarf=smoothstep(neck.y-.046,skull.y-.031,hinge.y);
-        let anchor=neck+animal_turn(hinge-neck,nod.x*scarf);
-        let stir=sin(info.z*4.61)*.074+u.custom[15].w*.061;
-        let rock=clamp(2.5*u.custom[14].w+stir,-.53,.53);
-        let swing=clamp((trunk.x-trunk.y)*.63+.056*sin(info.z*6.16)+.13*abs(info.w),-.19,.46);
-        let xy=animal_turn(p.xy-hinge,swing);
-        let yz=animal_turn(vec2(xy.y,p.z),rock);
-        let bell=neck_turn(vec3(anchor.x+xy.x,anchor.y+yz.x,yz.y),neck,twist,scarf);
-        return bell+raised_neck;
+        return pendant_pose(p,neck,skull,twist)+raised_neck;
     }
     let breath=.014*sin(info.z*select(2.91,3.7,cat));
     let spine=smoothstep(-.255,.222,p.x);
@@ -176,8 +210,7 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         // The continuous torso carries two independent weights. The
         // remaining weight stays on the spine as the shoulders glide.
         let scarf=smoothstep(neck.y-.046,skull.y-.031,p.y);
-        let neck_xy=neck+animal_turn(p.xy-neck,nod.x*scarf);
-        let nape=neck_turn(vec3(neck_xy,p.z),neck,twist,scarf)+raised_neck;
+        let nape=on_neck(p,neck,twist,scarf)+raised_neck;
         // See limb_binding. Use the same bone for the full lock of fur.
         let limb=10+i32(bitcast<u32>(uv.x)&3u);
         let leg=uv.x*2.5;
@@ -265,28 +298,14 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         let strap=joint==8 || joint==9;
         let scarf=smoothstep(neck.y-.046,skull.y-.031,p.y);
         let weight=select(1.,scarf,strap);
-        if !strap {
-            // The dog cocks its head on a high, sideways glance. Rotate
-            // the entire skull so the ears, tongue and eyes follow it.
-            let bank=select(.87,.49*smoothstep(-1.01,-.34,nod.x),info.x==5.);
-            let look=.17*sign(nod.z)*smoothstep(.43,.90,abs(nod.z))*smoothstep(.055,.31,nod.y);
-            let tilt=select(0.,look,info.x==3.)-bank*u.custom[14].w;
-            let side=animal_turn(vec2(q.y-skull.y,q.z),tilt);
-            q=vec3(q.x,skull.y+side.x,side.y);
-            let cheek=skull.xy+animal_turn(q.xy-skull,nod.y);
-            q=vec3(cheek,q.z);
-            let gaze=vec2(skull.x,0.)+animal_turn(vec2(q.x-skull.x,q.z),nod.z-twist);
-            q=vec3(gaze.x,q.y,gaze.y);
-        }
-        let xy=neck+animal_turn(q.xy-neck,nod.x*weight);
-        let raised=neck_turn(vec3(xy,q.z),neck,twist,weight);
+        if !strap {q=turn_head(q,skull,twist);}
+        let raised=on_neck(q,neck,twist,weight);
         if joint==2 {
             // Keep the fur behind the jaw on the neck as the head turns.
             // Above the ear base the whole head still turns as a unit.
             let back=1.-smoothstep(-.036,.097,p.x-skull.x);
             let under=1.-smoothstep(-.081,.019,p.y-skull.y);
-            let ruff=neck+animal_turn(p.xy-neck,nod.x*scarf);
-            q=mix(raised,neck_turn(vec3(ruff,p.z),neck,twist,scarf),.77*back*under);
+            q=mix(raised,on_neck(p,neck,twist,scarf),.77*back*under);
         } else {
             q=raised;
         }

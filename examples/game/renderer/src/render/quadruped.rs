@@ -110,6 +110,7 @@ impl Herd {
                 &skin,
                 include_str!("fibre.wgsl"),
                 include_str!("charm-color.wgsl"),
+                include_str!("quadruped-contact.wgsl"),
                 include_str!("quadruped-color.wgsl"),
                 include_str!("quadruped-tack.wgsl"),
             ]
