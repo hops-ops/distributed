@@ -178,7 +178,8 @@ fn brushes(at:vec2<f32>,key:f32,fine:f32)->Twig{
         if id<.22 || out>.80 || (top.inside>0. && id<top.key) || twig.y<.15 || twig.y>3.1
             || abs(twig.x)>max(shoot_length(twig.y,1.25,.60),.25) {continue;}
         let turn=atan2(p.y-middle.y,p.x-middle.x)*needles/6.28319+40.*id;
-        let own=leaf_hash(vec2(floor(turn),one.x+91.*one.y));
+        // The count starts over somewhere on the way round, and a needle may stand there.
+        let own=leaf_hash(vec2(floor(turn)-needles*floor(floor(turn)/needles),one.x+91.*one.y));
         let left=.40+.40*own-out;
         // They get thinner to their points.
         let inside=min(left,(.27-.17*out-abs(fract(turn)-.5))*out*6.28319/needles+.02);
