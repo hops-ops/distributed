@@ -43,6 +43,7 @@ import {
 	type PitInput
 } from '#mobpit';
 import { avatarIndex, avatarLoader, avatarPreparation, type AvatarBindings } from './avatars.ts';
+import { runAssetWorker, type GuardianMeshes, type WorkerModule } from './asset-worker.ts';
 import { prepareTerrain } from './terrain-preparation.ts';
 import { wardrobe, type FittingRoom } from './wardrobe.ts';
 import { itemName, read, wearing, type Catalog } from './outfit.ts';
@@ -154,7 +155,11 @@ type RendererGlue = AvatarBindings & FlightGlue & {
 	default: () => Promise<unknown>;
 	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
 	pitStepFrame?(frame: Float64Array, seed: number, x: number, y: number): void;
-	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean, practice?: number, airfield?: boolean): Promise<PitView> };
+	carveGuardians?(): GuardianMeshes;
+	PitRenderer: {
+		mount(canvas: HTMLCanvasElement, habitats: boolean, practice?: number, airfield?: boolean,
+			guardians?: Promise<GuardianMeshes | undefined>): Promise<PitView>;
+	};
 };
 
 const params = new URLSearchParams(location.search);
@@ -323,6 +328,18 @@ function visible(view: PitView, x: number, up: number, y: number, radius: number
 	return projects(x, y) || projects(x + radius, y) || projects(x - radius, y) || projects(x, y + radius) || projects(x, y - radius);
 }
 
+async function prepareGuardians(bindings: WorkerModule): Promise<GuardianMeshes | undefined> {
+	try {
+		return await runAssetWorker<GuardianMeshes>(
+			new Worker(new URL('./guardian-worker.ts', import.meta.url), { type: 'module' }),
+			bindings, inputEvents.signal
+		);
+	} catch {
+		// The renderer can carve the same statues if workers are blocked.
+		return undefined;
+	}
+}
+
 async function loadRenderer() {
 	// Vite appends ?import to relative paths, but the generated bindings
 	// live in public/. Use their absolute URL on the page and in workers.
@@ -336,15 +353,17 @@ async function loadRenderer() {
 	}
 	translateAside();
 	try {
-		const terrain = !airfield && glue.rendererModule && !inputEvents.signal.aborted
-			? prepareTerrain({ gluePath, module: glue.rendererModule() }, inputEvents.signal)
-			: undefined;
+		const bindings = !airfield && glue.rendererModule && !inputEvents.signal.aborted
+			? { gluePath, module: glue.rendererModule() } : undefined;
+		const terrain = bindings && prepareTerrain(bindings, inputEvents.signal);
 		const start = parseRoom(forcedZone ?? DEFAULT_ZONE);
 		if (start) terrain?.prime({ seed: PIT_WORLD.defaultSeed, x: start[0], y: start[1] });
 		const prepare = avatarPreparation(glue, gluePath, inputEvents.signal);
 		const loadAvatars = avatarLoader(inputEvents.signal, () => activeView, prepare, cover.progress);
-		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield);
-		return { step: glue.pitStepFields, view, glue, loadAvatars, terrain };
+		const mount = () => glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield,
+			habitats && bindings && glue.carveGuardians ? prepareGuardians(bindings) : undefined);
+		const view = await mount();
+		return { step: glue.pitStepFields, view, glue, loadAvatars, terrain, mount };
 	} catch (error) {
 		// Mount may have configured a device before a later initialization failed.
 		try {
@@ -582,7 +601,7 @@ void loadRenderer()
 	})
 	.catch(recover);
 
-function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<ReturnType<typeof loadRenderer>>): void {
+function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Awaited<ReturnType<typeof loadRenderer>>): void {
 	let view = initial;
 	if (airfield) cover.joining('Joining the airfield');
 	let remounting: { camera: number[]; effects: number[] } | undefined;
@@ -1806,7 +1825,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				terrain?.prime();
 				view.dispose();
 				releaseRenderer();
-				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield);
+				view = await mount();
 				activeView = view;
 				if (stopped) { releaseRenderer(); return; }
 				view.setCamera(camera[0], camera[1], camera[2]);

@@ -240,12 +240,14 @@ impl PitRenderer {
         habitats: bool,
         training: Option<u8>,
         airfield: Option<bool>,
+        guardians: Option<js_sys::Promise>,
     ) -> Result<PitRenderer, JsValue> {
         let inner = Inner::mount(
             canvas.clone(),
             habitats,
             training.unwrap_or(0),
             airfield.unwrap_or(false),
+            guardians,
         )
         .await
         .map_err(|err| JsValue::from_str(&err))?;
@@ -2272,6 +2274,7 @@ impl Inner {
         habitats: bool,
         practice: u8,
         airfield: bool,
+        guardians: Option<js_sys::Promise>,
     ) -> Result<Self, String> {
         let mut lighting = distributed_game_three::LightingConfig::outdoor();
         lighting.sky = 0xffffff;
@@ -2359,7 +2362,7 @@ impl Inner {
         let (grid, environment) = if airfield {
             (None, None)
         } else if habitats {
-            (None, Some(Environment::new(&mut gpu).await?))
+            (None, Some(Environment::new(&mut gpu, guardians).await?))
         } else {
             (Some(water::Grid::new(&gpu).await?), None)
         };

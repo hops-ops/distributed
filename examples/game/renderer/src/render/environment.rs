@@ -250,7 +250,7 @@ fn actor_geometry(actor: actors::Actor) -> Result<Arc<BufferGeometry>, String> {
 }
 
 impl Environment {
-    pub async fn new(gpu: &mut GpuApp) -> Result<Self, String> {
+    pub async fn new(gpu: &mut GpuApp, statues: Option<js_sys::Promise>) -> Result<Self, String> {
         let field = GpuBuffer::zeroed(gpu.renderer(), FIELD_BYTES as u64, BufferAccess::Uniform)
             .map_err(|e| e.to_string())?;
         let maps = surface::substrate(0x5eeda111);
@@ -456,14 +456,7 @@ impl Environment {
         light.position = Vector3::new(-53., 58., -36.);
         let shade = shade::Shade::new(gpu)?;
         Ok(Self {
-            // It takes too long to carve one while somebody plays.
-            guardians: (1..=4)
-                .map(|tier| {
-                    (0..3)
-                        .map(|lod| guardians::Statue::new(tier, lod))
-                        .collect()
-                })
-                .collect::<Result<_, _>>()?,
+            guardians: guardians::load(statues).await?,
             foundry_fx,
             tracks: tracks::Tracks::default(),
             burns: burns::Burns::default(),
