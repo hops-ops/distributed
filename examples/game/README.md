@@ -743,7 +743,8 @@ timers through doorways.
 **Companions in WebGPU.** Press **9** or click **Pets** above the XP
 bar to choose a companion or recall it. **7** cycles through all five
 and recall. Press **8** or click the ability to use it. There is one
-12-second cooldown across all companions, including after a switch.
+shared cooldown across all companions, including after a switch. It starts
+at 12 seconds.
 In third person, press **0** to focus on your companion. Drag to orbit.
 Scroll in for a portrait that follows the animal’s head. The camera widens
 as a bird takes flight and moves in as it perches on your shoulder.
@@ -777,6 +778,27 @@ All five share your Crawler's XP and level. Kills, loot and damage count
 toward your character. Each level through 13 adds one damage to automatic
 attacks and two damage or healing to Stoop, Mend, Pounce and Charge.
 Your choice and the cooldown persist with your character.
+
+Open **Pets** to check each animal’s bond and compare its two charms.
+An active companion gets its own copy of your kill XP, even if you land
+the finishing blow. A tier 1, 2 or 3 enemy gives 10, 25 or 60 bond XP.
+A boss gives 200. Recalled pets and pets stowed while driving earn none.
+Only you see your team's progress. Other players see the equipped charm
+on the collar or breast.
+
+| Bond | Total XP | Fang improves the automatic attack | Star improves the signature ability |
+| --- | ---: | --- | --- |
+| 1 | 0 | Locked | Locked |
+| 2 | 10 | +1 damage | +4 damage or healing, or +1 s of Guard |
+| 3 | 40 | +1 damage, 0.2 s faster | +4 or +1 s of Guard, 11 s cooldown |
+| 4 | 100 | +2 damage, 0.2 s faster | +8 or +2 s of Guard, 11 s cooldown |
+| 5 | 200 | +2 damage, 0.4 s faster | +8 or +2 s of Guard, 10 s cooldown |
+
+The table shows the total bonus at each rank. Equip one charm per pet.
+You can switch or remove it for free once the ability is ready. An attack
+in flight keeps its original damage. At Bond 5 the charm gains a gold rim.
+On a standard controller with weapons holstered, **Menu** opens the book.
+Use the D-pad to move, **A** to select and **B** to close.
 
 Birds glide alongside you and settle on the shoulder pad when you stop.
 If an enemy leaves reach, the bird banks back without striking. Watch for

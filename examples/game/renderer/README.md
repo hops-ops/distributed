@@ -162,13 +162,22 @@ packs the action clock, cooldown and guard timers together with a ground
 animal's heading, speed, swim state and position relative to the owner.
 Birds use the position word for the endpoint of the current dive.
 
-The low three bits of `PlayerView.pet` identify the species. The remaining
-bits identify its visible coat. Only the active animal's coat travels in
-snapshots. [The private roster](../server/crawler/src/companions.rs)
-stores all three coat choices as base-three digits in the same save byte
-as the active species. Switching, recalling and crossing a doorway preserve
-each animal's look. In the pet menu, choose a swatch or press **minus** to cycle
-the current animal's coat.
+In `PlayerView.pet`, bits 0–2 identify the species, 3–4 the coat and
+5–6 the equipped charm. Bit 7 marks a fully trained animal wearing a charm.
+The public snapshot only describes the active pet. The [private roster](../server/crawler/src/companions.rs)
+stores the three coats as base-three digits in the same save byte as
+the active species. [Each bond](../server/crawler/src/training.rs) has
+its own XP and timestamped equipment choice. A private training event
+updates the owner's menu. Both the client and the room use the generated
+[combat rules](../server/rooms/src/zone/companion.rs).
+
+Each animal shares a [bevelled setting](src/charm.rs) with the two
+reliefs. The collar uses one on each side. The birds wear one at the
+keel on a leather loop. The vertex program selects the visible relief in
+both the colour and the shadow pass. Switching gear takes no additional
+draws or shader compilation. To regenerate the portrait atlas after changing
+an animal, run `node renderer/companion-portraits.mjs` from this demo
+after building the renderer and installing the client browser dependencies.
 
 [Quadrupeds](src/quadruped.rs) share one close mesh and one distant mesh per
 species. The [skin builder](src/quadruped/volume.rs) joins the torso, neck
