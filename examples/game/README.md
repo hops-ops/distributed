@@ -746,7 +746,9 @@ and recall. Press **8** or click the ability to use it. There is one
 12-second cooldown across all companions, including after a switch.
 In third person, press **0** to focus on your dog, cat or goat.
 Drag to orbit. Scroll in for a portrait that follows the animal’s head
-as it looks around. Press **0** or **Escape** to restore the player’s view.
+as it looks around. The player fades out for close portraits. Scroll
+back to include both of you. Press **0** or **Escape** to restore the
+player’s view.
 Press **minus** to cycle the active animal's coat, or select a swatch in
 **Pets**. Bramble has sable, black and tan, and frost coats. Miso has
 ginger, silver and tuxedo. Flint has chestnut, ivory and slate.

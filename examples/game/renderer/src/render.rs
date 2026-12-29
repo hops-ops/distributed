@@ -3439,6 +3439,12 @@ impl Inner {
         let struck = (self.bodies.get(&entity.k))
             .filter(|b| creature && detailed && b.motion.hp > entity.hp as f32)
             .map(|_| self.way_to_player(position));
+        let portrait = !self.first_person && entity.portrait();
+        let reveal = if portrait {
+            quadruped::Portrait::owner(self.distance / self.full_orbit())
+        } else {
+            1.
+        };
         let body = self
             .bodies
             .get_mut(&entity.k)
@@ -3480,7 +3486,8 @@ impl Inner {
             && held.is_none()
             && !(hide && self.arms.frame.slot != 0)
             && Kit(entity.gear.unwrap_or_default()).has(SWORD);
-        body.firearm.animate(held.filter(|_| !hide), dt_ms / 1000.);
+        body.firearm
+            .animate(held.filter(|_| !hide && reveal > 0.5), dt_ms / 1000.);
         if let Some(avatar) = &mut body.avatar {
             avatar.carry(body.firearm.carry);
             avatar.visible = !hide;
@@ -3541,7 +3548,7 @@ impl Inner {
             .get_mut(body.visual)
             .map_err(|err| err.to_string())?;
         let gone = creature && entity.dead;
-        mesh.visible = !hide && !gone;
+        mesh.visible = !hide && !gone && reveal > 0.;
         if !person {
             mesh.cast_shadow = detailed;
             mesh.receive_shadow = detailed;
@@ -3582,6 +3589,10 @@ impl Inner {
                 // The pilot's own hands and lap remain visible. Only cut the
                 // skin around the eyes in the colour pass, preserving shadows.
                 pose[3][3] = 0.16;
+            } else if portrait {
+                // The owner's rig keeps running. Fade it into wide shots,
+                // without bringing the first-person arms into a portrait.
+                pose[3][3] = reveal - 2.;
             } else if !entity.mine && (!mob || !self.first_person) {
                 pose[3][3] = if creature {
                     -2. * mob_radius(entity.tier) as f32
@@ -3836,7 +3847,6 @@ impl Inner {
             },
         )?;
         if let Some(walker) = &body.walker {
-            let portrait = entity.mine && entity.pet_focus && !self.first_person;
             if portrait {
                 self.pet_camera = Some(walker.portrait(position));
             }
@@ -4068,7 +4078,7 @@ impl Inner {
                 .scene_mut()
                 .get_mut(ring)
                 .map_err(|err| err.to_string())?;
-            node.visible = entity.interest > 0.0;
+            node.visible = entity.interest > 0.0 && !portrait;
             node.scale = Vector3::splat(entity.interest);
             node.position.y = 0.03 - base;
         }
@@ -5581,6 +5591,18 @@ enum ActorKind {
     #[default]
     #[serde(other)]
     Other,
+}
+
+impl Drawn {
+    fn portrait(&self) -> bool {
+        use game_sim::mobpit::companion::{DOG, GOAT};
+        self.mine
+            && self.pet_focus
+            && !self.dead
+            && self.drive == 0
+            && self.kind == ActorKind::Player
+            && (DOG..=GOAT).contains(&self.pet)
+    }
 }
 
 #[derive(Default, Deserialize)]

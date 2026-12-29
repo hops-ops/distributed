@@ -394,6 +394,13 @@ pub(super) struct Portrait {
 impl Portrait {
     pub const CLOSE: f64 = 0.41;
 
+    /// A full-body portrait must stay clear even on the side of the
+    /// orbit that passes through the owner's legs. Pull back for a pair.
+    pub fn owner(radius: f64) -> f32 {
+        let t = ((radius - 1.14) / 0.38).clamp(0., 1.) as f32;
+        t * t * (3. - 2. * t)
+    }
+
     /// Preserve the usual full-body orbit. Zooming past the old near
     /// limit eases the focus from the chest up to the moving head.
     pub fn target(&self, radius: f64) -> Vector3 {
