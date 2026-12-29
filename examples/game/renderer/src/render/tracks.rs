@@ -3,12 +3,23 @@
 use super::*;
 use std::collections::VecDeque;
 
-pub(super) const PRINTS: usize = 64;
+pub(super) const PRINTS: usize = 128;
 /// Seconds until wind has filled a print in.
-const LIFE: f32 = 40.;
+const LIFE: f32 = 300.;
+
+/// What stood there, as tread.wgsl knows them.
+#[derive(Clone, Copy)]
+enum Foot {
+    Boot,
+    Bare,
+    Hoof,
+    Paw,
+}
 
 #[derive(Clone, Copy)]
 struct Print {
+    foot: Foot,
+    left: bool,
     at: [f64; 2],
     heading: f32,
     length: f32,
@@ -26,13 +37,15 @@ pub(super) struct Tracks {
     walkers: HashMap<String, Walker>,
 }
 
-/// Whether this actor stands on dune sand.
-pub(super) fn loose(room: &RoomChunk, entity: &Drawn) -> bool {
+/// Whether this actor stands on dune sand or on wet earth.
+pub(super) fn loose(room: &RoomChunk, entity: &Drawn, rain: f32) -> bool {
     room.terrain
         .surface(entity.x, entity.y)
         .is_some_and(|(h, _)| {
             let dry = -crate::hydrology::water_depth(h);
-            game_sim::mobpit::wonders::sand(&room.context, [entity.x, entity.y], dry) > 0.15
+            (0. ..0.3).contains(&dry)
+                || rain > 0.3
+                || game_sim::mobpit::wonders::sand(&room.context, [entity.x, entity.y], dry) > 0.15
         })
 }
 
@@ -46,17 +59,17 @@ impl Tracks {
         if entity.dead || entity.airborne || entity.travel & MODE != FOOT || !grounded {
             return;
         }
-        // Under 25 cm is reserved for pads and split hooves in soil.wgsl.
-        let length = if entity.kind == ActorKind::Companion {
+        let (foot, length) = if entity.kind == ActorKind::Companion {
             match entity.pet {
-                game_sim::mobpit::companion::CAT => 0.10,
-                game_sim::mobpit::companion::DOG => 0.16,
-                _ => 0.18,
+                game_sim::mobpit::companion::CAT => (Foot::Paw, 0.10),
+                game_sim::mobpit::companion::DOG => (Foot::Paw, 0.16),
+                _ => (Foot::Hoof, 0.18),
             }
         } else if entity.kind == ActorKind::Mob {
-            (mob_radius(entity.tier) as f32 * 0.62).clamp(0.3, 0.9)
+            let length = mob_radius(entity.tier) as f32 * 0.62;
+            (Foot::Bare, length.clamp(0.3, 0.9))
         } else {
-            0.36
+            (Foot::Boot, 0.33)
         };
         let at = [
             f64::from(room.context.x) * f64::from(ROOM_SIZE) + f64::from(entity.x),
@@ -85,6 +98,8 @@ impl Tracks {
             self.prints.pop_front();
         }
         self.prints.push_back(Print {
+            foot,
+            left: walker.left,
             at: [at[0] - dy * aside, at[1] + dx * aside],
             // Toes turn out a little.
             heading: dy.atan2(dx) as f32 + 0.13 * side as f32,
@@ -106,8 +121,9 @@ impl Tracks {
         }
     }
 
-    /// Position on the ground plane, heading, then length in centimetres with
-    /// the freshness as its fraction.
+    /// Position on the ground plane, heading, then 100 for each kind of foot
+    /// before this one plus its length in centimetres plus how fresh it is,
+    /// negative for a left one.
     pub fn uniforms(&self, origin: Vector3) -> impl Iterator<Item = [f32; 4]> + '_ {
         self.prints.iter().map(move |p| {
             let fresh = 1. - p.age / LIFE;
@@ -115,7 +131,8 @@ impl Tracks {
                 (p.at[0] - origin.x) as f32,
                 (-p.at[1] - origin.z) as f32,
                 -p.heading,
-                (p.length * 100.).floor() + 0.98 * fresh,
+                if p.left { -1. } else { 1. }
+                    * (100. * f32::from(p.foot as u8) + (p.length * 100.).round() + 0.98 * fresh),
             ]
         })
     }

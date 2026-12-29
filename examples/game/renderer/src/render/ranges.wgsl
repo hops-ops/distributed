@@ -41,7 +41,7 @@ fn ranges(ray:vec3<f32>,behind:vec3<f32>)->vec3<f32> {
     let deep=field.w; let grain=more.y;
     // A closed deck of clouds hangs before the heights, lowest in rain and snow.
     let base=mix(2.2,.8,min(1.,climate.field.z+climate.heat.x+climate.air.z));
-    let q=vec2(atan2(ray.x,-ray.z)*9.,slope*22.);
+    let q=ray.xz/flat*(9.+slope*22.);
     let rags=.9*(sky_noise(q+3.7)-.5)+.5*(sky_noise(q*2.9)-.5);
     solid*=1.-smoothstep(.6,.9,climate.air.x)*smoothstep(base,base+.9,high+rags);
     if solid<.003 {return behind;}

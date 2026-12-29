@@ -1,4 +1,5 @@
 // Matches Environment::advance. All landscape passes use the same snapshot.
+const PRINTS=128;
 struct Climate {
     field: vec4<f32>, // time, wind, rain, daylight
     heat: vec4<f32>,  // snow, first three coals
@@ -24,7 +25,7 @@ struct Climate {
     region_timber: vec4<f32>,
     region_canopy: vec4<f32>,
     region_accent: vec4<f32>,
-    prints: array<vec4<f32>,64>, // footprints: XZ, heading, length in cm + freshness
+    prints: array<vec4<f32>,PRINTS>, // footprints (tracks::Tracks::uniforms), 0 after the last
     // Where a laser burnt something: XYZ, and one more than how long ago (s), the
     // latest one first, 0 after the last.
     burns: array<vec4<f32>,24>,

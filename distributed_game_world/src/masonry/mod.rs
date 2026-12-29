@@ -232,8 +232,7 @@ impl Plan {
     pub fn fires<'a>(&self, seats: impl IntoIterator<Item = &'a Seat>) -> Vec<(V3, f32)> {
         const HAND: f32 = 0.1;
         let mut fires: Vec<[V3; 2]> = Vec::new();
-        let burns = |s: &&Seat| (s.material, s.paint) == (Material::Pine, BURNING);
-        for seat in seats.into_iter().filter(burns) {
+        for seat in seats.into_iter().filter(|seat| seat.burns()) {
             let [lo, hi] = self.box_of(seat);
             let near = |[a, b]: &&mut [V3; 2]| {
                 (0..3).all(|k| a[k] <= hi[k] + HAND && b[k] >= lo[k] - HAND)

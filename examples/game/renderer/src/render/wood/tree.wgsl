@@ -41,13 +41,18 @@ fn scaly(q:vec3<f32>,pigment:vec3<f32>,near:f32,fine:vec3<f32>)->Bark{
     if near<=0. {return Bark(pigment*.85,0.);}
     let grain=stone_noise(q,2600.);
     let layer=stone_noise(q*vec3(1.,.7,1.)+7.,900.);
-    let warp=(1.3*stone_noise(q,420.)-.65)/fine.x;
-    let plate=plates(vec3(q.x+warp,q.y+warp,q.z-warp)*fine);
+    let bend=1.3*stone_noise(q,420.)-.65;
+    let rag=stone_noise(q*vec3(1.,.6,1.)+11.,1300.)-.5;
+    let plate=plates(q*fine+vec3(bend+.35*rag,.5*bend+.6*rag,.35*rag-bend));
     // Joints are wide in some places and closed in others, and rusty inside.
-    let flat_=smoothstep(.0,.02+.20*stone_noise(q+3.,150.),plate.x+.10*(grain-.4));
+    let open=stone_noise(q*vec3(1.,.4,1.)+3.,170.);
+    let flat_=smoothstep(.0,.02+.40*open*open,plate.x+.16*(grain-.40));
     let flake=smoothstep(.44,.50,layer)+smoothstep(.62,.66,layer);
-    let color=pigment*mix(vec3(.50,.40,.34)*(.4+.02*fine.x),vec3(1.),flat_)*(.56+.20*flake+.30*grain)*(.80+.45*plate.y);
-    return Bark(mix(pigment*.85,color,near),(.007*flat_+.002*flake+.002*grain)*near);
+    // Where scales came off lately, the bark is still orange.
+    let fresh=smoothstep(.74,.90,plate.y+.5*(layer-.5));
+    let color=pigment*mix(vec3(.50,.40,.34)*(.4+.02*fine.x),mix(vec3(1.),vec3(1.06,.95,.86),fresh),flat_)
+        *(.56+.20*flake+.30*grain)*(.80+.45*plate.y);
+    return Bark(mix(pigment*.85,color,near),((.006+.005*plate.y)*flat_+.002*flake+.003*grain)*near);
 }
 // White skin with thin dark lines across, black and torn at the foot.
 fn papery(q:vec3<f32>,height:f32,pigment:vec3<f32>,near:f32)->Bark{

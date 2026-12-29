@@ -116,6 +116,38 @@ fn gleam(p:vec3<f32>,ray:vec3<f32>,rough:f32)->vec3<f32> {
     }
     return on*sum;
 }
+// The sun or the moon behind clouds has no image: what comes from there is a wide glow.
+fn veiled(rough:f32)->f32 {
+    let moon=(1.-climate.sun.w)*smoothstep(.52,.98,climate.air.x);
+    return max(rough,.8*clamp(climate.sun.w-climate.solar.w+moon,0.,1.));
+}
+// How much of the sky is behind a house, for a mirror that lies on the ground.
+fn behind_house(p:vec3<f32>,ray:vec3<f32>)->f32 {
+    if climate.shelter.z<.5 {return 0.;}
+    var hidden=0.;
+    for(var far=.4;far<24.;far*=1.45) {hidden=max(hidden,sheltered(p+ray*far));}
+    return hidden;
+}
+// Wet ground: how damp it is, and how much of it is under standing water, whose ripples
+// lean by `tilt`.
+fn filmed(s:VertexOut,input:LitSurface,film:vec2<f32>,tilt:vec2<f32>)->LitSurface {
+    var result=input;
+    result.normal=normalize(mix(input.normal,(u.view*vec4(tilt.x,1.,tilt.y,0.)).xyz,.95*film.y));
+    result.roughness=mix(mix(input.roughness,.36,film.x),.07,film.y);
+    let n=(transpose(u.view)*vec4(result.normal,0.)).xyz;
+    let view=normalize(u.camera.xyz-s.position);
+    let R=reflect(-view,n);
+    let much=.02+.98*pow(1.-clamp(dot(view,n),0.,1.),5.);
+    result.emissive=mix(input.emissive,much*overhead(R),.35*film.x);
+    if film.y>0. {
+        // An eye on dark ground sees more of a mirror than the share of light it throws back.
+        let clear=mix(.13,1.,pow(1.-clamp(dot(view,n),0.,1.),2.3));
+        let shown=mix(overhead(R),vec3(.045,.040,.034)*(.06+.94*climate.sun.w),behind_house(s.position,R));
+        result.emissive=mix(result.emissive,clear*shown,film.y);
+    }
+    result.emissive+=much*mix(film.x,1.,film.y)*gleam(s.position,R,mix(.24,.05,film.y));
+    return result;
+}
 // Takes the light of the sky back out of a surface that lies underground, and
 // some of it under the crowns of an old wood. In a house the light of the room
 // takes its place. The lamps still reach it, and the sun is up to the shadow of

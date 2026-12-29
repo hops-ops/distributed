@@ -46,9 +46,6 @@ fn cold(ctx: &PitRoomContext, p: [f32; 2], seconds: f64) -> f32 {
     )
 }
 
-#[path = "crags.rs"]
-mod crags;
-
 pub(super) use living::FallSite;
 
 pub(super) fn supply(site: FallSite, ctx: &PitRoomContext, seconds: f64, level: f32) -> [f32; 2] {
@@ -132,166 +129,49 @@ impl Geometry {
     }
 }
 
-/// A layered rock body embedded in the high bank. Its broken front is
-/// behind the water curtain, while shelving at the lip leads into the fall.
-pub(super) fn cliff(site: FallSite, terrain: &RoomTerrain) -> Geometry {
-    let mut mesh = Geometry::default();
-    for rock in site.outcrops() {
-        crags::shoulder(&mut mesh, rock, terrain);
-    }
-    let cols = 9;
-    let rows = 7;
-    let side = site.cross();
-    let mut layers: Vec<Vec<[f32; 3]>> = Vec::new();
-    for j in 0..=rows {
-        let t = j as f32 / rows as f32;
-        let rise = lerp(BASE_WATER - 0.12, site.height - 0.018, t);
-        let mut ring = Vec::with_capacity(cols * 2 + 2);
-        for i in 0..cols {
-            let u = i as f32 / (cols - 1) as f32;
-            let spread = site.width
-                * lerp(0.82, 0.55, t)
-                * (0.96 + 0.08 * unit(site.seed ^ (j as u32 * 97)));
-            let w = (2. * u - 1.) * spread;
-            let grain = unit(site.seed ^ (i as u32 * 143 + j as u32 * 29));
-            let f = -0.14
-                - 0.15 * (u * TAU * 2.5 + t * 4.).sin()
-                - 0.11 * grain
-                - (j % 2) as f32 * 0.07;
-            ring.push(site.lip_point(w, f, rise + (grain - 0.5) * 0.15));
-        }
-        // Back of each exposed stratum returns into the surveyed bank, so
-        // the feature emerges from the hillside rather than a floating slab.
-        for i in (0..cols).rev() {
-            let u = i as f32 / (cols - 1) as f32;
-            let w = (2. * u - 1.) * site.width * lerp(0.82, 0.56, t);
-            let p = site.lip_point(w, -0.9 - 0.42 * (1. - t), rise - 0.10);
-            let ground = terrain
-                .surface(p[0], p[2])
-                .map(|v| v.0)
-                .unwrap_or(site.bank);
-            ring.push([
-                p[0],
-                lerp(ground.min(rise - 0.07) - 0.04, rise - 0.08, t),
-                p[2],
-            ]);
-        }
-        layers.push(ring);
-    }
-    for j in 0..rows {
-        let tone = if j % 3 == 1 {
-            [0.29, 0.26, 0.22]
-        } else {
-            [0.41, 0.36, 0.29]
-        };
-        for i in 0..layers[0].len() {
-            let k = (i + 1) % layers[0].len();
-            let f = 0.70 + 0.39 * unit(site.seed ^ (j as u32 * 673 + i as u32));
-            let mut color = tone.map(|v| v * f);
-            if j > 0
-                && (i == 0 || i == cols - 1 || i == cols || i + 1 == layers[0].len())
-                && unit(site.seed ^ (j as u32 * 983 + i as u32)) > 0.62
-            {
-                color = [color[0] * 0.76, color[1] * 1.08, color[2] * 0.65];
-            }
-            mesh.face(
-                &[
-                    layers[j][i],
-                    layers[j][k],
-                    layers[j + 1][k],
-                    layers[j + 1][i],
-                ],
-                color,
-            );
-        }
-    }
-    for i in 0..cols - 1 {
-        let ring = &layers[rows];
-        mesh.face(
-            &[
-                ring[i],
-                ring[i + 1],
-                ring[2 * cols - 2 - i],
-                ring[2 * cols - 1 - i],
-            ],
-            [0.39, 0.38, 0.28],
-        );
-    }
-    // Detached angular talus lodges along the wet foot, outside the central
-    // swimming approach to the pool.
-    for j in 0..7 {
-        let key = site.seed ^ (j * 0x4519);
-        let sign = if j % 2 == 0 { -1. } else { 1. };
-        let p = offset(
-            offset(
-                site.lip,
-                side,
-                sign * (site.width * 0.64 + unit(key) * 0.24),
-            ),
-            site.forward,
-            -0.25 + 0.45 * unit(key ^ 24),
-        );
-        let Some((h, _)) = terrain.surface(p[0], p[1]) else {
-            continue;
-        };
-        if h < BASE_WATER - 0.38 {
-            continue;
-        }
-        let radius = 0.13 + 0.20 * unit(key ^ 4);
-        let mut ring = Vec::new();
-        for i in 0..5 {
-            let a = i as f32 * TAU / 5.;
-            ring.push([p[0] + a.cos() * radius, h - 0.04, p[1] + a.sin() * radius]);
-        }
-        for i in 0..5 {
-            mesh.face(
-                &[
-                    ring[i],
-                    ring[(i + 1) % 5],
-                    [p[0] + radius * 0.18, h + radius * 0.8, p[1]],
-                ],
-                [0.32, 0.31, 0.28],
-            );
-        }
-    }
-    mesh
-}
-
-/// Several longitudinal sheets create the accelerating, widening stream and
-/// separated lace along each side. The vertex chart follows real fall time.
+/// Three sheets, the rearmost first, that run over the shelf and fall in an arc. The
+/// second of `uv` follows real fall time, the second of the colors says which sheet.
 pub(super) fn curtain(site: FallSite) -> Geometry {
     let mut mesh = Geometry::default();
-    let strips = 19;
-    let sections = 26;
+    let strips = 16;
+    let sections = 24;
     let horizontal = distance(site.lip, site.pool);
-    for i in 0..=strips {
-        let u = i as f32 / strips as f32;
-        let side = 2. * u - 1.;
-        let seed = unit(site.seed ^ (i as u32 * 239));
-        for j in 0..=sections {
-            let t = j as f32 / sections as f32;
-            let fall = ((t - 0.16) / 0.84).clamp(0., 1.);
-            let x = side
-                * site.width
-                * (0.43 + 0.06 * (std::f32::consts::PI * fall).sin() + 0.17 * fall.powi(3))
-                + (seed - 0.5) * 0.053
-                + 0.025 * (fall * 18.0 + side * 13.).sin();
-            let f = if t < 0.16 {
-                lerp(-0.88, 0., t / 0.16)
-            } else {
-                horizontal * (1.16 * fall - 0.16 * fall * fall)
-                    + 0.048 * (side * 28.0 + fall * 17.).sin() * (0.25 + 0.75 * fall)
-            };
-            let y = site.height + 0.038 + (0.16 - t).max(0.) * 0.57
-                - (site.drop() + 0.13) * (0.06 * fall + 0.94 * fall * fall);
-            mesh.vertex(site.lip_point(x, f, y), [u, t], [seed, 0.5, 0.]);
+    for sheet in 0..3 {
+        let ahead = sheet as f32 - 1.;
+        let first = mesh.positions.len() as u32 / 3;
+        for i in 0..=strips {
+            let u = i as f32 / strips as f32;
+            let side = 2. * u - 1.;
+            let seed = unit(site.seed ^ (i * 239 + sheet * 7919));
+            for j in 0..=sections {
+                let t = j as f32 / sections as f32;
+                let fall = ((t - 0.16) / 0.84).clamp(0., 1.);
+                let x = side
+                    * site.width
+                    * (0.43 + 0.06 * (std::f32::consts::PI * fall).sin() + 0.17 * fall.powi(3))
+                    + (seed - 0.5) * 0.05 * fall;
+                let f = if t < 0.16 {
+                    lerp(-0.88, 0., t / 0.16)
+                } else {
+                    // What lies on top is the fastest.
+                    horizontal * (1. + 0.13 * ahead) * (1.16 * fall - 0.16 * fall * fall)
+                        + 0.05 * (seed - 0.5) * fall
+                };
+                let y = site.height + 0.038 + 0.012 * ahead + (0.16 - t).max(0.) * 0.57
+                    - (site.drop() + 0.13) * (0.06 * fall + 0.94 * fall * fall);
+                mesh.vertex(
+                    site.lip_point(x, f, y),
+                    [u, t],
+                    [seed, 0.5 * sheet as f32, 0.],
+                );
+            }
         }
-    }
-    for i in 0..strips as u32 {
-        for j in 0..sections {
-            let a = i * (sections + 1) + j;
-            let b = a + sections + 1;
-            mesh.quad(a, b, b + 1, a + 1);
+        for i in 0..strips {
+            for j in 0..sections {
+                let a = first + i * (sections + 1) + j;
+                let b = a + sections + 1;
+                mesh.quad(a, b, b + 1, a + 1);
+            }
         }
     }
     mesh
@@ -336,7 +216,7 @@ pub(super) fn pool(site: FallSite, terrain: &RoomTerrain) -> Geometry {
 }
 
 pub(super) fn spray_anchors(site: FallSite) -> Vec<[f32; 3]> {
-    (0..84)
+    (0..150)
         .map(|i| {
             let a = unit(site.seed ^ (i * 273)) * TAU;
             let r = (0.20 + 0.42 * unit(site.seed ^ (i * 56))) * site.width;
@@ -348,52 +228,64 @@ pub(super) fn spray_anchors(site: FallSite) -> Vec<[f32; 3]> {
         .collect()
 }
 
-fn tapered(
+/// A body of ice round the line from `root` to `tip`. `wide` says how far it reaches
+/// from there, from 0 at the root to 1. Water that ran down it left lumps.
+fn column(
     mesh: &mut Geometry,
     root: [f32; 3],
     tip: [f32; 3],
-    radius: f32,
+    wide: impl Fn(f32) -> f32,
+    [sides, levels]: [u32; 2],
     key: u32,
     color: [f32; 3],
 ) {
-    let n = 8;
-    let levels = 5;
     let start = mesh.positions.len() as u32 / 3;
     for j in 0..=levels {
         let t = j as f32 / levels as f32;
         let c = std::array::from_fn::<_, 3, _>(|i| lerp(root[i], tip[i], t));
-        for i in 0..n {
-            let a = i as f32 * TAU / n as f32;
-            let r = radius * (1. - t).powf(0.78).max(0.035) * (0.84 + 0.25 * unit(key ^ (i * 173)));
+        let swell = 0.86 + 0.32 * unit(key ^ (j * 911));
+        for i in 0..sides {
+            let a = i as f32 * TAU / sides as f32;
+            let r = wide(t) * swell * (0.82 + 0.3 * unit(key ^ (i * 173)));
             mesh.vertex(
                 [c[0] + r * a.cos(), c[1], c[2] + r * a.sin()],
-                [i as f32 / n as f32, t],
+                [i as f32 / sides as f32, t],
                 color,
             );
         }
     }
-    for j in 0..levels as u32 {
-        for i in 0..n {
-            let a = start + j * n + i;
-            let b = start + j * n + (i + 1) % n;
-            mesh.quad(a, b, b + n, a + n);
+    for j in 0..levels {
+        for i in 0..sides {
+            let a = start + j * sides + i;
+            let b = start + j * sides + (i + 1) % sides;
+            mesh.quad(a, b, b + sides, a + sides);
         }
     }
 }
 
+/// What has frozen of the fall. Icicles hang in clusters round those where the most
+/// water ran, and have grown into one another at the top. Some reach the pool, and what
+/// splashed there has frozen to a mound.
 pub(super) fn frozen(site: FallSite, state: FrozenCascade, time: f32) -> Geometry {
     let mut mesh = Geometry::default();
     if state.solid < 0.05 {
         return mesh;
     }
-    let n = 28;
-    for i in 0..n {
+    const CLUSTERS: u32 = 7;
+    const EACH: u32 = 9;
+    let color = [0.65 + 0.23 * state.frost, 0.83, 0.93];
+    for i in 0..CLUSTERS * EACH {
         let key = site.seed ^ (i * 0x7193);
-        let s = 2. * (i as f32 + 0.5) / n as f32 - 1.;
+        let cluster = site.seed ^ ((i / EACH) * 0x5a1d);
+        // From the middle of the cluster outward they get shorter.
+        let out = (i % EACH) as f32 / EACH as f32;
+        let away = if i % 2 == 0 { -1. } else { 1. };
+        let middle = (i / EACH) as f32 + 0.5 + 0.5 * (unit(cluster) - 0.5);
+        let side = 2. * middle / CLUSTERS as f32 - 1. + away * 0.27 * out;
         let root = site.lip_point(
-            s * site.width * 0.52,
-            0.012 + 0.12 * unit(key ^ 174),
-            site.height - 0.025,
+            side * site.width * 0.54,
+            lerp(-0.08, 0.13, unit(key ^ 174)),
+            site.height - 0.05,
         );
         let mut ice = Icicle::new(root, key, i, 0.55 + 0.48 * unit(key));
         // Freeze fractions derive from the local weather. These hanging
@@ -403,26 +295,65 @@ pub(super) fn frozen(site: FallSite, state: FrozenCascade, time: f32) -> Geometr
             -8. * state.solid,
             0.065 + 0.032 * unit(key ^ 75),
         );
-        ice.length = (ice.length * (0.66 + 0.46 * unit(key ^ 15)))
-            .max(site.drop() * state.solid.powi(2) * (0.49 + 0.44 * unit(key ^ 70)))
-            .min(site.drop() * 0.98);
+        let share = lerp(0.35, 1.15, unit(cluster ^ 21)) * (1. - 0.75 * out);
+        ice.length = (ice.length * (0.35 + 0.7 * share))
+            .max(site.drop() * state.solid.powi(2) * share)
+            .min(site.drop() + 0.06);
         if ice.length < 0.025 {
             continue;
         }
         let mut tip = ice.tip(time);
-        tip[0] += site.forward[0] * ice.length * 0.12;
-        tip[2] += site.forward[1] * ice.length * 0.12;
-        let radius = (site.width * 0.028 + ice.radius * 0.67)
-            * (0.66 + 0.58 * unit(key ^ 253))
-            * if i % 5 == 0 { 1.42 } else { 1. };
-        tapered(
-            &mut mesh,
-            root,
-            tip,
-            radius,
-            key,
-            [0.65 + 0.23 * state.frost, 0.83, 0.93],
-        );
+        for (k, way) in [0, 2].into_iter().zip(site.forward) {
+            tip[k] += way * ice.length * 0.09;
+        }
+        let whole = ice.length > site.drop() * 0.97;
+        let thick = (0.022 + 0.034 * ice.length) * (0.75 + 0.5 * unit(key ^ 253));
+        let wide = |t: f32| {
+            // Where it hangs from the ledge it is one with those beside it.
+            let hung = 0.03 * (-9. * t * ice.length).exp();
+            let point = if whole {
+                0.8 + 0.7 * (t - 0.7).max(0.)
+            } else {
+                (1. - t).powf(0.7).max(0.03)
+            };
+            hung + thick * point
+        };
+        // Those that stay thin need no more to look round.
+        let detail = if whole { [9, 8] } else { [6, 4] };
+        column(&mut mesh, root, tip, wide, detail, key, color);
+    }
+    // Heaps that have grown into one another: small ones along the ledge, and larger
+    // ones where it all comes down, the highest in the middle.
+    let mut heap = |at: [f32; 2], level: f32, r: f32, high: f32, key: u32| {
+        let dome = |t: f32| r * (1. - (1. - t).powi(2)).max(0.).sqrt();
+        let [top, foot] = [high, -0.1].map(|h| point(at, level + h));
+        column(&mut mesh, top, foot, dome, [8, 4], key, color);
+    };
+    for i in 0..12u32 {
+        let key = site.seed ^ (i * 0x2b1d);
+        let side = (i as f32 + unit(key)) / 12. - 0.5;
+        let r = lerp(0.07, 0.15, unit(key ^ 3)) * state.solid.sqrt();
+        let at = site.point(1.12 * side * site.width, lerp(-0.1, 0.05, unit(key ^ 7)));
+        heap(at, site.height, r, 0.35 * r, key);
+    }
+    let grown = ((state.solid - 0.35) / 0.5).clamp(0., 1.);
+    if grown > 0. {
+        let middle = [0, 1].map(|k| lerp(site.lip[k], site.pool[k], 0.72));
+        for i in 0..26u32 {
+            let key = site.seed ^ (i * 0x3c6f);
+            let out = (i as f32 / 26.).sqrt();
+            let (s, c) = (i as f32 * 2.399_963).sin_cos();
+            let far = 0.62 * site.width * out;
+            let r = site.width * lerp(0.21, 0.17, out) * lerp(0.85, 1.25, unit(key)) * grown;
+            let high = lerp(0.42, 0.05, out) * lerp(0.7, 1.2, unit(key ^ 9)) * grown;
+            heap(
+                [middle[0] + far * c, middle[1] + far * s],
+                BASE_WATER,
+                r,
+                high,
+                key,
+            );
+        }
     }
     mesh
 }
@@ -1409,7 +1340,6 @@ mod tests {
                 assert!(ground.surface(site.pool[0], site.pool[1]).unwrap().0 < BASE_WATER - 0.3);
                 assert!(site.drop() > 1.9 && site.width > 1.1);
                 for m in [
-                    cliff(site, &ground),
                     curtain(site),
                     pool(site, &ground),
                     frozen(
@@ -1424,7 +1354,7 @@ mod tests {
                 ] {
                     valid(&m);
                     assert!(m.indices.len() > 30);
-                    assert!(m.indices.len() / 3 < 3000);
+                    assert!(m.indices.len() / 3 < 6000);
                 }
                 assert!(!spray_anchors(site).is_empty());
                 let weather = freeze_state(&mut CascadeHistory::default(), &ctx, site, 13.);
