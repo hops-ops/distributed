@@ -345,9 +345,12 @@ fn shade(s:VertexOut, paint:vec4<f32>)->vec4<f32>{
         // running up the horn fray the boundary of each growth layer.
         let t=lengthwise;
         let a=(around+.5)*6.283185;
-        let cut=comb(vec2(around*75.,7.*t));
-        let stria=around+.014*sin(17.*t+3.*sin(a))+.002*cut;
-        let grain=comb(vec2(179.*stria,t*8.))*(1.-smoothstep(.002,.015,width));
+        // Sample on a circle so the fine striations meet at the UV seam.
+        let sweep=vec2(cos(a),sin(a));
+        let cut=comb((11.94+7.*t)*sweep);
+        let stria=a+.088*sin(17.*t+3.*sweep.y)+.013*cut;
+        let grain=comb((28.49+8.*t)*vec2(cos(stria),sin(stria)))*
+                  (1.-smoothstep(.002,.015,width));
         let scale=14.7*t+.117*cos(19.*t)+(.54*sin(a)+.28*cos(3.*a))*.159155;
         let phase=scale+.046*grain+.089*cut;
         let ring=fract(phase+.51);
@@ -355,7 +358,7 @@ fn shade(s:VertexOut, paint:vec4<f32>)->vec4<f32>{
         let ridge=(1.-smoothstep(.078,.27,abs(ring-.505)));
         let relief=(.32*ridge-.68*core)*(1.-smoothstep(.19,.91,t))*
                    (1.-smoothstep(.008,.029,along_pixel));
-        let fleck=comb(vec2(around*19.,t*118.))*(1.-smoothstep(.004,.026,width));
+        let fleck=comb(3.02*sweep+vec2(0.,t*118.))*(1.-smoothstep(.004,.026,width));
         let wear=.54*grain+.39*fleck+.29*cut+relief;
         fibre_height=.00187*wear;
         return vec4(pigment*max(.13,1.+.64*wear),base.a);

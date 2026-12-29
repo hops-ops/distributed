@@ -3,7 +3,27 @@
 //! x, center height, vertical radius and half breadth in model space.
 use super::mesh::*;
 use super::*;
+use glam::{vec3, Vec3};
 use std::f32::consts::{PI, TAU};
+
+// The first two stations define the axis of the horn where it leaves
+// the forehead. The ring at the root must sit inside the skull, even
+// on the outside of the bend on the coarser mesh.
+const ROOT: Vec3 = vec3(0.425, 0.884, 0.060);
+const RISE: Vec3 = vec3(0.399, 0.978, 0.082);
+const FLAT: f32 = 0.86;
+
+/// Weight of the raised skin and tufts around either elliptical base.
+pub(super) fn crown(p: Vec3) -> f32 {
+    if p.y < 0.855 {
+        return 0.;
+    }
+    let d = vec3(p.x, p.y, p.z.abs()) - ROOT;
+    let axis = (RISE - ROOT).normalize();
+    let across = axis.cross(Vec3::Z).normalize();
+    let radius = d.dot(across).hypot(d.dot(axis.cross(across)) / FLAT);
+    ease(0.855, 0.896, p.y) * ease(0.073, 0.044, radius)
+}
 
 impl Breed {
     pub(super) fn mask(self, [x, y, z]: Point) -> Color {
@@ -124,7 +144,10 @@ impl Animal {
             |t| spline(skull, t),
             |_, u, &[x, y, h, w]| {
                 let (s, c) = (TAU * u).sin_cos();
-                let p = orbit.sculpt(breed.snout(glam::vec3(x, y - h * c, -w * s)));
+                let mut p = orbit.sculpt(breed.snout(vec3(x, y - h * c, -w * s)));
+                let base = if breed.0 == GOAT { crown(p) } else { 0. };
+                p.y += 0.008 * base;
+                p.z *= 1. + 0.043 * base;
                 let [cx, cy] = breed.head_bind()[1];
                 let cheek = ease(cx + 0.103, cx + 0.007, x) * ease(cy + 0.026, cy - 0.078, p.y);
                 let mut ink = breed.mask(p.to_array());
@@ -132,14 +155,14 @@ impl Animal {
                     ink = mix(ink, breed.coat(p.to_array()), cheek);
                 }
                 let ink = orbit.surround(p, ink, breed.0 == CAT);
-                (p.to_array(), ink)
+                (p.to_array(), tint(ink, 1. - 0.46 * base * base))
             },
         );
         self.muzzle(skull, first);
         for d in [-1., 1.] {
             self.eye(d);
             if breed.0 == GOAT {
-                self.horn(d);
+                self.horn(d, skull);
                 self.goat_ear(d);
             } else {
                 self.ear(d);
@@ -196,18 +219,19 @@ impl Animal {
         });
     }
 
-    fn horn(&mut self, side: f32) {
+    fn horn(&mut self, side: f32, skull: &[[f32; 4]]) {
         let path = [
-            [0.421, 0.899, 0.064 * side, 0.046],
-            [0.399, 0.978, 0.082 * side, 0.047],
+            [ROOT.x, ROOT.y, ROOT.z * side, 0.046],
+            [RISE.x, RISE.y, RISE.z * side, 0.047],
             [0.367, 1.047, 0.1 * side, 0.042],
             [0.308, 1.097, 0.126 * side, 0.035],
             [0.232, 1.121, 0.154 * side, 0.027],
             [0.148, 1.115, 0.177 * side, 0.019],
             [0.077, 1.093, 0.187 * side, 0.009],
-            [0.03, 1.072, 0.184 * side, 0.0004],
+            [0.03, 1.072, 0.184 * side, 0.],
         ];
-        self.sweep(HORN, [72, 16], &path, 0.86, |t, u| {
+        let first = self.positions.len() / 3;
+        self.sweep(HORN, [70, 20], &path, FLAT, |t, u| {
             let arc = u * TAU;
             let band = (TAU * (14.7 * t + 0.117 * (19. * t).cos())
                 + 0.54 * arc.sin()
@@ -221,6 +245,19 @@ impl Animal {
                 1. + 0.067 * crest + 0.023 * (3. * arc).sin(),
             )
         });
+        // The inner side leaves the skin higher than the outer side.
+        // Shade that crease at the height of the crown on each side.
+        for i in first..self.positions.len() / 3 {
+            if self.uv[2 * i + 1] > 0.18 {
+                break;
+            }
+            let [x, y, z] = self.positions.as_chunks::<3>().0[i];
+            let [_, center, height, width] = section(skull, x);
+            let gap = ((y - center) / height).hypot(z / width);
+            let shade = 0.37 + 0.63 * ease(1.046, 1.24, gap);
+            let ink = &mut self.colors.as_chunks_mut::<3>().0[i];
+            *ink = tint(*ink, shade);
+        }
     }
 
     fn goat_ear(&mut self, side: f32) {
@@ -247,5 +284,67 @@ impl Animal {
             let ink = mix(mantle, blush, cup * (1. - 0.64 * fold));
             (pos, tint(ink, 0.88 + 0.19 * rim + 0.089 * s))
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh_probe::depth;
+
+    #[test]
+    fn both_horns_meet_the_forehead_and_close_at_the_tip() {
+        for detail in [false, true] {
+            let mut mesh = Animal::empty(Breed(GOAT), detail);
+            mesh.head();
+            let n = mesh.positions.len() / 3;
+            mesh.groom();
+            let uv = mesh.uv.as_chunks::<2>().0;
+            let joint = |i: usize| uv[i][0].round() as u8;
+            // Look down on the crown in millimetres. A rim between
+            // vertices can still be exposed on the coarse skull.
+            let point = |i: usize| {
+                let [x, y, z] = mesh.positions.as_chunks::<3>().0[i];
+                vec3(x, z, y) * 1000.
+            };
+            let skull = mesh
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|f| (f[0] as usize) < n && joint(f[0] as usize) == HEAD)
+                .map(|f| f.map(|i| point(i as usize)))
+                .collect::<Vec<_>>();
+            let mut roots = 0;
+            let mut start = 0;
+            for (i, &[u, t]) in uv[..n].iter().enumerate() {
+                if u.round() as u8 != HORN {
+                    continue;
+                }
+                if u == HORN as f32 - 0.4 {
+                    start = i;
+                    if t == 0. {
+                        roots += 1;
+                    }
+                } else if t == 0. {
+                    for k in 0..=8 {
+                        let p = point(i - 1).lerp(point(i), k as f32 / 8.);
+                        let top = skull
+                            .iter()
+                            .filter_map(|f| depth(f, p))
+                            .reduce(f32::max)
+                            .unwrap();
+                        assert!(top - p.z > 3., "exposed horn at {p:?}");
+                    }
+                } else if t == 1. {
+                    assert_eq!(point(start), point(i));
+                }
+                if u == HORN as f32 + 0.4 {
+                    let normal = |j: usize| Vec3::from_slice(&mesh.normals[3 * j..]);
+                    assert!(normal(start).distance(normal(i)) < 1e-5);
+                }
+            }
+            assert_eq!(roots, 2);
+        }
     }
 }

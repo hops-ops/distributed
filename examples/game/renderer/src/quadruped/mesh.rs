@@ -120,6 +120,9 @@ impl Ring {
         let [dx, dy, dz] = self.tangent;
         let (h, mag) = (self.planar, self.length);
         let (s, c) = (u * TAU).sin_cos();
+        if r == 0. {
+            return [x, y, z];
+        }
         let r = (r * gain).max(0.00003);
         let w = r * flat * s;
         [

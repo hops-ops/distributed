@@ -109,13 +109,16 @@ impl Breed {
                     0.
                 };
                 let direction = vec3(-1., 0.36 - down + 0.37 * nape, side * (0.56 - 0.36 * cheek));
+                // Turn the guard hairs up alongside the horns, clear of the eyes.
+                let brim = if goat { super::head::crown(p) } else { 0. };
+                let length = (0.006 + plume * cheek + jowl)
+                    * short
+                    * throat
+                    * (0.92 - 0.45 * ease(eye.y + 0.049, eye.y + 0.091, p.y));
                 Guide {
-                    direction,
-                    length: (0.006 + plume * cheek + jowl)
-                        * short
-                        * throat
-                        * (0.92 - 0.45 * ease(eye.y + 0.049, eye.y + 0.091, p.y)),
-                    lift: 0.146 + 0.161 * cheek - 0.06 * nape,
+                    direction: direction.lerp(vec3(-0.39, 1., 0.12 * side), brim),
+                    length: length + (0.013 - length) * brim,
+                    lift: 0.146 + 0.161 * cheek - 0.06 * nape + 0.57 * brim,
                 }
             }
             JAW => {
@@ -217,7 +220,12 @@ impl Animal {
                 normals[i] += g;
             }
             if self.detail && matches!(part, BODY | BEARD | HEAD | EAR | JAW | TAIL) {
-                let area = g.length();
+                let mut area = g.length();
+                if part == HEAD && self.breed.0 == GOAT {
+                    // Spend the roots buried by the horn on a dense, short fringe.
+                    let base = super::head::crown((a + b + c) / 3.);
+                    area *= 1. + 8. * base * (0.9 - base);
+                }
                 if area > 1e-10 {
                     total[part as usize] += area;
                     areas.push((tri, part, area));
@@ -230,7 +238,7 @@ impl Animal {
         let mut start = 0;
         for (i, &[u, _]) in self.uv.as_chunks::<2>().0.iter().enumerate() {
             let part = u.round();
-            if !matches!(part as u8, TAIL | JAW) {
+            if !matches!(part as u8, TAIL | JAW | HORN) {
                 continue;
             }
             if u == part - 0.4 {
