@@ -66,7 +66,7 @@ async function model(name: string, signal: AbortSignal, progress?: Progress): Pr
 async function load(signal: AbortSignal, prepare?: PrepareAvatars, progress?: Progress): Promise<Library> {
 	if (prepare) {
 		try {
-			const bytes = await model('vesper-v2.zst', signal, progress);
+			const bytes = await model('vesper-v3.zst', signal, progress);
 			signal.throwIfAborted();
 			progress?.(1);
 			return await prepare(bytes);

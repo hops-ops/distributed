@@ -67,7 +67,7 @@
  <title>Mob Pit</title>
  {#if webgpu}
   <link rel="preload" as="fetch" type="application/wasm" crossorigin="anonymous" href="/mobpit-renderer/mobpit_renderer_bg.wasm" />
-  <link rel="preload" as="fetch" crossorigin="anonymous" href="/mobpit-renderer/vesper/vesper-v2.zst" />
+  <link rel="preload" as="fetch" crossorigin="anonymous" href="/mobpit-renderer/vesper/vesper-v3.zst" />
   <link rel="modulepreload" href="/mobpit-renderer/mobpit_renderer.js" />
  {/if}
 </svelte:head>

@@ -4,6 +4,71 @@
 use gltf::json::validation::USize64;
 use std::ops::Range;
 
+/// Undo vesper/bundle.mjs's per-vertex byte deltas in the expanded frame.
+/// Each four-byte block header leaves output behind input. Only the current
+/// attribute needs scratch space, even when both models approach 64 MiB.
+#[derive(Default)]
+pub struct Unpack {
+    read: usize,
+    written: usize,
+    scratch: Vec<u8>,
+}
+
+impl Unpack {
+    /// Restore a bounded slice so the fallback on the browser thread can yield.
+    pub fn step(&mut self, data: &mut Vec<u8>) -> Result<bool, &'static str> {
+        if self.read == 0 {
+            if data.starts_with(b"glTF") {
+                return Ok(true); // A cached v2 pair is already unpacked.
+            }
+            if !data.starts_with(b"VSP3") || data.len() == 4 {
+                return Err("unknown character bundle");
+            }
+            self.read = 4;
+        }
+        let limit = self.read + 2 * 1024 * 1024;
+        while self.read < data.len() {
+            let &[stride, a, b, c] = data[self.read..]
+                .first_chunk()
+                .ok_or("incomplete character block")?;
+            let length = u32::from_le_bytes([a, b, c, 0]) as usize;
+            self.read += 4;
+            if length == 0 || length > data.len() - self.read {
+                return Err("invalid character block length");
+            }
+            let source = self.read..self.read + length;
+            if stride == 0 {
+                data.copy_within(source, self.written);
+            } else {
+                let stride = usize::from(stride);
+                if !matches!(stride, 2 | 4 | 8 | 12 | 16)
+                    || !length.is_multiple_of(stride)
+                    || length > 1024 * 1024
+                {
+                    return Err("invalid character attribute");
+                }
+                self.scratch.clear();
+                self.scratch.extend_from_slice(&data[source]);
+                let output = &mut data[self.written..self.written + length];
+                for (lane, deltas) in self.scratch.chunks_exact(length / stride).enumerate() {
+                    let mut previous = 0_u8;
+                    for (dst, delta) in output[lane..].iter_mut().step_by(stride).zip(deltas) {
+                        previous = previous.wrapping_add(*delta);
+                        *dst = previous;
+                    }
+                }
+            }
+            self.written += length;
+            self.read += length;
+            if self.read >= limit && self.read < data.len() {
+                return Ok(false);
+            }
+        }
+        data.truncate(self.written);
+        Ok(true)
+    }
+}
+
 pub fn glb_length(data: &[u8]) -> Result<usize, &'static str> {
     let header = data.first_chunk::<12>().ok_or("incomplete GLB header")?;
     if &header[..8] != b"glTF\x02\0\0\0" {
@@ -69,6 +134,41 @@ pub fn model(data: &[u8], range: Range<usize>) -> Result<gltf::Gltf, String> {
 mod tests {
     use super::*;
     use gltf::binary::{Glb, Header};
+
+    #[test]
+    fn unpack_keeps_raw_bytes_and_reassembles_wrapping_lanes_across_slices() {
+        let mut old = b"glTF unchanged".to_vec();
+        assert_eq!(Unpack::default().step(&mut old), Ok(true));
+        assert_eq!(old, b"glTF unchanged");
+
+        // A raw block fills the first slice. A short index buffer and an
+        // image follow it. Neither should be overwritten during compaction.
+        let mut data = b"VSP3\x00\x00\x00\x20".to_vec();
+        let raw = 2 * 1024 * 1024;
+        data.resize(raw + 8, 42);
+        data.extend([2, 6, 0, 0, 254, 3, 1, 2, 255, 5]);
+        data.extend([0, 2, 0, 0, 23, 45]);
+        let mut unpack = Unpack::default();
+        assert_eq!(unpack.step(&mut data), Ok(false));
+        assert_eq!(unpack.step(&mut data), Ok(true));
+        assert!(data[..raw].iter().all(|&v| v == 42));
+        assert_eq!(data[raw..], [254, 2, 1, 1, 2, 6, 23, 45]);
+    }
+
+    #[test]
+    fn unpack_rejects_bad_lengths_and_strides_before_copying() {
+        for block in [
+            &[][..],
+            &[0, 1],
+            &[0, 0, 0, 0],
+            &[0, 255, 255, 255, 1],
+            &[1, 1, 0, 0, 1],
+            &[4, 2, 0, 0, 1, 2],
+        ] {
+            let mut data = [b"VSP3", block].concat();
+            assert!(Unpack::default().step(&mut data).is_err(), "{block:?}");
+        }
+    }
 
     fn pack(bin: &[u8], offset: u64) -> Vec<u8> {
         let json = serde_json::json!({
