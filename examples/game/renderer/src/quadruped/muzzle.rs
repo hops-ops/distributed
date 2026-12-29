@@ -15,9 +15,9 @@ impl Breed {
                 let pad = ease(0.48, 0.554, p.x) * ease(0.039, 0.004, (p.y - 0.553).abs());
                 let cheek = ease(0.037, 0.004, (flank - 0.031).abs());
                 let cleft = ease(0.015, 0., flank);
-                p.x += pad * (0.011 * cheek - 0.003 * cleft);
-                p.z += side * pad * 0.004 * ease(0., 0.033, flank);
-                p.y -= 0.004 * pad * cheek;
+                p.x += pad * (0.014 * cheek - 0.004 * cleft);
+                p.z += side * pad * 0.006 * ease(0., 0.033, flank);
+                p.y -= 0.0055 * pad * cheek;
             }
             DOG => {
                 let pad = ease(0.48, 0.563, p.x) * ease(0.046, 0.007, (p.y - 0.669).abs());

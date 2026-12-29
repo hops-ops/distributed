@@ -112,8 +112,8 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             let ab=vec2((uv.x-4.)*2.5,uv.y*2.-1.);
             let arch=max(0.,1.-ab.x*ab.x);
             let roll=nod.w*arch*(1.-ab.y*ab.y);
-            let yaw=select(select(.51,.32,cat),1.04,info.x==5.);
-            q-=vec3(cos(yaw),.13,sin(yaw)*sign(p.z))*(.0059*roll);
+            let axis=eye_axis[i32(info.x)-3];
+            q-=axis*vec3(1.,1.,sign(p.z))*(.0063*roll);
         }
         if joint==1 || joint==6 || joint==20 {
             if joint==1 {

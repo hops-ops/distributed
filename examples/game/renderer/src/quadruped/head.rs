@@ -8,35 +8,36 @@ use std::f32::consts::{PI, TAU};
 impl Breed {
     pub(super) fn mask(self, [x, y, z]: Point) -> Color {
         let z = z.abs();
-        let fur = 0.0025 * (x * 137. - z * 108.).cos() + 0.0025 * (y * 127. + z * 67.).sin();
+        let fur = 0.0032 * (x * 137. - z * 108.).cos() + 0.003 * (y * 127. + z * 67.).sin();
         let y = y + fur;
         match self.0 {
             DOG => {
                 let tan = mix(rgb(0x99552f), rgb(0xe2a567), ease(0.813, 0.70, y));
                 let chin = ease(0.715, 0.646, y) * ease(0.537, 0.433, x);
-                let cheek = mix(tan, rgb(0xf6d7a2), chin);
+                let sideburn = ease(0.097, 0.139, z) * ease(0.742, 0.691, y);
+                let cheek = mix(tan, rgb(0xf6d7a2), chin.max(sideburn * 0.65));
                 // Draw the blaze down the bridge. Let the rust of the
                 // cheeks continue over the brow, below the dark cap.
-                let cap = ease(0.757, 0.824, y - 0.51 * z + 0.19 * (0.481 - x));
+                let cap = ease(0.734, 0.809, y - 0.47 * z + 0.22 * (0.481 - x));
                 let bridge = ease(0.048, 0.012, z) * ease(0.39, 0.507, x);
                 let muzzle = ease(0.476, 0.557, x - 0.14 * z + 0.071 * ease(0.749, 0.672, y));
                 let eye = ease(1.62, 0.71, ((z - 0.067) / 0.035).hypot((y - 0.756) / 0.025))
                     * ease(0.415, 0.49, x);
-                let ash = mix(rgb(0x262026), rgb(0x53403a), ease(0.653, 0.769, y));
+                let ash = mix(rgb(0x211b20), rgb(0x473638), ease(0.679, 0.798, y));
                 let mask = cap.max(bridge).max(muzzle).max(eye);
                 let brow = ease(
                     1.3,
                     0.46,
-                    ((z - 0.069) / 0.035).hypot((y - 0.799 + 0.20 * z) / 0.012),
+                    ((z - 0.064) / 0.024).hypot((y - 0.813 + 0.28 * z) / 0.013),
                 ) * ease(0.414, 0.47, x);
                 let base = mix(cheek, ash, mask);
                 let jowls = ease(0.688, 0.635, y) * ease(0.474, 0.542, x);
                 let charcoal = mix(base, rgb(0x1c171b), jowls);
-                mix(charcoal, rgb(0xd09556), brow * 0.87)
+                mix(charcoal, rgb(0xe7ad68), brow * 0.96)
             }
             CAT => {
                 let base = mix(rgb(0xca6929), rgb(0xf7b563), ease(0.73, 0.569, y));
-                let crown = ease(0.647, 0.694, y) * ease(0.409, 0.476, x);
+                let crown = ease(0.644, 0.68, y) * ease(0.39, 0.47, x);
                 let m = 0.658 + 0.81 * z - 1.47 * (z - 0.04).abs();
                 let fork = ease(0.015, 0.003, (y - m).abs()) * ease(0.443, 0.491, x);
                 let stripe = ease(0.02, 0.87, (z * 173. + y * 9. - x * 7.).cos()) * crown;
@@ -45,7 +46,7 @@ impl Breed {
                     .max(ease(0.014, 0.004, (y - temple + 0.032).abs()) * 0.84)
                     * ease(0.081, 0.118, z);
                 let tabby = mix(base, rgb(0x8a3618), fork.max(stripe).max(cheek) * 0.92);
-                let white = ease(0.599, 0.55, y + z * 0.23);
+                let white = ease(0.619, 0.554, y + z * 0.27);
                 let peach = ease(0.047, 0.013, z) * ease(0.693, 0.606, y);
                 let bib = ease(0.582, 0.503, y) * ease(0.103, 0.055, z);
                 let cheek = mix(tabby, rgb(0xffd6a0), peach * 0.67);
@@ -88,13 +89,13 @@ impl Animal {
                 [0.228, 0.61, 0.025, 0.024],
                 [0.266, 0.616, 0.084, 0.084],
                 [0.328, 0.617, 0.126, 0.126],
-                [0.394, 0.611, 0.138, 0.142],
-                [0.437, 0.605, 0.129, 0.134],
-                [0.47, 0.603, 0.114, 0.116],
+                [0.394, 0.613, 0.141, 0.143],
+                [0.437, 0.606, 0.13, 0.139],
+                [0.47, 0.603, 0.116, 0.122],
                 [0.495, 0.597, 0.095, 0.095],
                 [0.516, 0.586, 0.076, 0.081],
-                [0.534, 0.576, 0.053, 0.071],
-                [0.55, 0.568, 0.04, 0.059],
+                [0.534, 0.573, 0.056, 0.073],
+                [0.55, 0.565, 0.042, 0.063],
                 [0.562, 0.565, 0.029, 0.042],
                 [0.567, 0.565, 0., 0.],
             ],
@@ -161,7 +162,10 @@ impl Animal {
             let root = ease(0.24, 0.04, (t - 0.228).hypot((e + 0.11) * 0.33));
             let x = base[0] + (1. - t) * 0.016 - 0.026 * t * t - e * w * 0.32
                 + w * (0.54 * c - 0.75 * cup + 0.19 * ridge + 0.087 * edge);
-            let flare = if dog { 0.044 } else { 0.063 };
+            // The cutaneous pouch folds back along the outer margin.
+            let pocket = ease(0.74, 0.966, e) * ease(0.13, 0.026, (t - 0.296).abs());
+            let x = x - 0.008 * pocket;
+            let flare = if dog { 0.043 } else { 0.056 };
             let z = side * (base[2] + flare * t + 0.012 * (t * PI).sin() + e * w);
             let skin = mix(
                 rgb(pink),
@@ -173,7 +177,7 @@ impl Animal {
             let ink = mix(coat, lining, cup);
             (
                 [x, base[1] + height * t + 0.013 * e * w / width, z],
-                tint(ink, 0.72 + 0.36 * t + 0.25 * edge),
+                tint(ink, 0.72 + 0.36 * t + 0.25 * edge - 0.41 * pocket),
             )
         });
     }

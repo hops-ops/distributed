@@ -97,16 +97,19 @@ impl Breed {
             EAR => {
                 let arc = ((uv.x - EAR as f32) * 1.25 + 0.5) * std::f32::consts::TAU;
                 let (s, c) = arc.sin_cos();
-                let rim = ease(0.37, 0.092, (c - 0.55).abs()) * ease(0.89, 0.57, uv.y);
+                let rim = ease(0.37, 0.092, (c - 0.555).abs()) * ease(0.96, 0.62, uv.y);
+                let fringe = ease(0.2, 0.36, uv.y) * ease(0.84, 0.54, uv.y);
+                let canal = ease(0.68, 0.91, c) * ease(0.16, 0.33, uv.y);
+                let point = ease(0.78, 0.98, uv.y) * if cat { 0.01 } else { 0.002 };
                 let direction = if goat {
                     vec3(-0.28 + rim * 0.72, -0.04 - s * rim, side)
                 } else {
-                    vec3(-0.16 + rim * 0.77, 1., 0.45 * side - s * rim * 1.64)
+                    vec3(-0.16 + rim * 1.36, 1., 0.45 * side - s * rim * 1.89)
                 };
                 Guide {
                     direction,
-                    length: 0.008 + rim * 0.019,
-                    lift: 0.234 + rim * 0.17,
+                    length: (0.007 + point + rim * (0.011 + 0.021 * fringe)) * (1. - 0.97 * canal),
+                    lift: 0.234 + rim * 0.32,
                 }
             }
             BEARD => Guide {
@@ -201,7 +204,13 @@ impl Animal {
                         2000.
                     }
                 }
-                EAR => 1470.,
+                EAR => {
+                    if self.breed.0 == CAT {
+                        2620.
+                    } else {
+                        2010.
+                    }
+                }
                 BEARD => 1850.,
                 _ => 14600.,
             };
@@ -258,6 +267,13 @@ impl Animal {
         let breadth = (length * width).clamp(0.0011, 0.0054) * (0.79 + 0.39 * seed.unit());
         let wing = (cross + twist * n) * (0.5 * breadth);
         let base = p - n * 0.00042;
+        // Fine tufts along the inner rim are pale against the ear lining.
+        let rim = if uv.x.round() == EAR as f32 {
+            ease(0.013, 0.027, guide.length)
+        } else {
+            0.
+        };
+        let ink = ink.lerp(vec3(0.778, 0.599, 0.379), rim * 0.62);
         let colour = ink * (0.889 + 0.235 * seed.unit());
         let phase = seed.unit();
         let start = (self.positions.len() / 3) as u32;

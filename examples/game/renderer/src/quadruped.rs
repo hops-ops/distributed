@@ -118,6 +118,12 @@ pub(crate) fn skin() -> String {
         write!(source, "vec4<f32>({x:?},{y:?},{a:?},{b:?}),").unwrap();
     }
     source.push_str(");\n");
+    source.push_str("const eye_axis = array<vec3<f32>,3>(");
+    for breed in [Breed(DOG), Breed(CAT), Breed(GOAT)] {
+        let [x, y, z] = breed.orbit().forward.to_array();
+        write!(source, "vec3<f32>({x:?},{y:?},{z:?}),").unwrap();
+    }
+    source.push_str(");\n");
     tail::write_bind(&mut source);
     source.push_str(include_str!("render/quadruped.wgsl"));
     source
