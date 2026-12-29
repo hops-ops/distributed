@@ -121,19 +121,20 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let facing=abs(dot(normalize(s.normal),normalize(s.view_position)));
         cover=clamp(leaf.inside/fine+.5,0.,1.)*step(fract(key*7.7)*.35,facing);
         // On a conifer it bends the boughs down under thick pads, out of which some
-        // needles look at the rim.
-        if deposits.x>0. && !bare(kind) && kind!=FERN {
+        // needles look at the rim. On ivy, which stands upright, none stays.
+        if deposits.x>0. && !bare(kind) && kind!=CREEPER {
             let lump=.62*stone_noise(q,95.)+.38*stone_noise(q,330.)+.45*(over-.6)-.10*leaf.tone;
             pad=smoothstep(.50,.54,(lump+.04)*min(1.,2.*deposits.x))*step(0.,over);
             relief=.10*smoothstep(.50,.95,lump);
-            cover=max(cover,clamp((inside+.06*pad)/fine+.5,0.,1.));
+            if kind!=FERN {cover=max(cover,clamp((inside+.06*pad)/fine+.5,0.,1.));}
         }
         tilt=vec3(fract(key*71.3),fract(key*193.1),fract(key*417.7))-.5;
         // The upper leaves of a tuft are paler, and some turn yellow.
         let green=s.color.rgb*mix(vec3(.45,.46,.42),vec3(1.85,1.75,1.80),leaf.tone);
         color=mix(mix(green,green*vec3(1.3,1.1,.75),smoothstep(.9,1.,leaf.tone)),vec3(.128,.121,.112),leaf.wood);
         // A twig is round: its sunny side shows from behind the sheet too.
-        blade=color*(1.-.6*leaf.wood);
+        // Behind ivy there is a stem.
+        blade=color*(1.-.6*leaf.wood)*select(1.,.25,kind==CREEPER);
     }
     let rise=dot(uphill(inside,s.uv),up);
     // No twig grows into a house.
@@ -169,13 +170,14 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     // their tuft: that is what gives a crown its round billows in the sun.
     let hang=1.2*tilt*(1.-snow);
     // The sun gets a little way into a crown, past some leaves further than past others.
-    let past=select(.55,1.3,plant_kind(s.uv)==0)*(1.+1.4*tilt.x)*step(0.,climate.sun.y);
+    let kind=plant_kind(s.uv);
+    let past=select(select(.55,1.3,kind==0),.08,kind==CREEPER)*(1.+1.4*tilt.x)*step(0.,climate.sun.y);
     result.shadow_position+=past*climate.sun.xyz;
     // Rooms are drawn mirrored.
     let outward=normalize((u.model*vec4(crown+vec3(0.,.001,0.),0.)).xyz);
     let round=(u.view*vec4(outward,0.)).xyz;
     let own=normalize(s.normal)*side;
-    result.normal=normalize(own*.55+round*select(1.,0.,plant_kind(s.uv)==FERN)+hang);
+    result.normal=normalize(own*.55+round*select(1.,0.,kind>=FERN)+hang);
     // The sky lights the snow on a bough or a twig, whichever way that hangs.
     result.normal=normalize(mix(result.normal,.7*face*side+(u.view*vec4(0.,1.,0.,0.)).xyz,snow));
     result.roughness=.42;

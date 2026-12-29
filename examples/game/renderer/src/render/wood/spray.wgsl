@@ -3,6 +3,7 @@
 // long and 2.4 wide. Wood has a negative length. The shadow pass cuts them the
 // same way, so that the sun comes through between the leaves.
 const FERN=8;
+const CREEPER=9;
 
 // The wind takes a tree from the ground of its room up.
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
@@ -250,12 +251,41 @@ fn strewn(uv:vec2<f32>,fine:f32,habit:vec4<f32>,conifer:bool)->Twig{
     if conifer || fine>.03 || blade>0. || whole<-.12 {return Twig(blade,0.,tone,leaf.key);}
     return Twig(twigs(at,number%64.,habit.w),1.,.5,0.);
 }
+// The leaves of ivy hang over one another like tiles, their tips along the spray. From afar
+// each stands for several.
+fn tiled(at:vec2<f32>,key:f32,fine:f32)->Twig{
+    let cell=.36*exp2(ceil(log2(max(fine*3.5,1.))));
+    let p=(at+vec2(37.*key,0.))/cell;
+    let corner=floor(p-.5);
+    var top=Twig(-1.,0.,0.,-1.);
+    for(var k=0;k<4;k++){
+        let one=corner+vec2(f32(k&1),f32(k>>1u));
+        let id=leaf_hash(one);
+        let place=vec2(fract(id*57.3),fract(id*131.7));
+        let middle=one+.5+.7*(place-.5);
+        let there=middle*cell-vec2(37.*key,0.);
+        let d=p-middle;
+        // The spray is ragged: fewer leaves grow at its rim.
+        if dot(d,d)>.8 || id*.5+.85*abs(there.x)>.42+shoot_length(there.y,.75,.9) {continue;}
+        let turn=1.9*(fract(id*17.3)-.5);
+        let size=.62+.22*place.x;
+        let q=vec2(d.x*cos(turn)-d.y*sin(turn),d.x*sin(turn)+d.y*cos(turn))/size;
+        let leaf=cut_leaf(IVY,vec2(q.x,(q.y+.5)*LONG*.9),id*9.);
+        let inside=leaf.inside*size*.5*cell;
+        // The lower one lies on top.
+        if select(inside>top.inside,id>top.key || top.inside<=0.,inside>0.) {
+            top=Twig(inside,0.,clamp((.25+.55*fract(id*7.9)+.45*leaf.vein)*(.55+.45*leaf.quilt),0.,1.),id);
+        }
+    }
+    return top;
+}
 // What of a spray is at this place, for a pixel so `fine`.
 fn spray(uv:vec2<f32>,fine:f32)->Twig{
     let number=floor(uv.x*.125+.5);
     let key=number%64.;
     let kind=plant_kind(uv);
     if kind==FERN {return frond(uv,fine);}
+    if kind==CREEPER {return tiled(vec2(uv.x-8.*number,uv.y),key,fine);}
     var habit=vec4(.125,1.4,0.,.30);
     switch kind {
         case 2: {habit=vec4(.135,1.7,.9,.27);}
