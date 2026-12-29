@@ -1615,7 +1615,11 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 					value.born += slow;
 					value.until += slow;
 				}
-				if (now >= value.until) effects.delete(key);
+				// Grenades and smoke get fresh positions every frame. Drop
+				// the old sample as soon as the track ends, even if its safety
+				// timeout would leave a shell visible inside the fireball.
+				const sampled = value.look?.kind === 'canister' || value.look?.kind === 'cloud';
+				if (now >= value.until || (sampled && value.born < renderStart)) effects.delete(key);
 			}
 			view.effects(
 				JSON.stringify(
@@ -1624,7 +1628,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 						...value,
 						look: value.look && {
 							...value.look,
-							age: value.look.age ?? Math.max(0, (now - value.born) / (value.until - value.born))
+							// Fragment speeds and lifetimes in the impact table use seconds.
+							age: value.look.age ?? Math.max(0, now - value.born) /
+								(value.look.kind === 'fragments' ? 1000 : value.until - value.born)
 						},
 						opacity: value.opacity ?? (value.points.length > 1 && !value.look ? Math.max(0.01, (value.until - now) / (value.until - value.born)) : 1)
 					}))

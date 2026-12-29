@@ -16,13 +16,8 @@ export const materialByte = (m: Material) => MATERIALS.indexOf(m);
 /** RGBA, 0..1. */
 type Rgba = readonly [number, number, number, number];
 
-/**
- * How a hit on each stuff looks. `sparks`: bright additive sparks; `chips`: what is thrown off (dust,
- * splinters, dirt, spray or mist), drawn with the standard blend; `mark`: the decal left on the surface
- * (none on flesh: a body moves, so its mark is the mist alone; water's is a ring that spreads and goes).
- * Every system and mark is one of the pooled ones effects.ts warmed on the draw: only colours, sizes,
- * counts and forces change, so no hit compiles a shader.
- */
+/** One bounded draw carries sparks and chips. Sizes are metres, power
+ * is initial speed in metres per second, and life is in seconds. */
 export type ImpactLook = {
 	sparks: { count: number; colour: Rgba; power: [number, number]; life: [number, number] };
 	chips: { count: number; colour: Rgba; colour2: Rgba; size: [number, number]; power: [number, number]; gravity: number; life: [number, number] };
@@ -64,6 +59,15 @@ export const IMPACT: Record<Material, ImpactLook> = {
 	flesh: {
 		sparks: { count: 0, colour: [0, 0, 0, 0], power: [1, 2], life: [0.1, 0.2] },
 		chips: { count: 8, colour: [0.36, 0.12, 0.1, 0.55], colour2: [0.24, 0.1, 0.09, 0.4], size: [0.04, 0.1], power: [0.3, 0.9], gravity: -1.5, life: [0.25, 0.45] }
+	}
+};
+
+// Ballistic debris clears the short fireball before falling back.
+export const BLAST: ImpactLook = {
+	sparks: { count: 14, colour: [1, 0.65, 0.19, 1], power: [10, 21], life: [0.14, 0.31] },
+	chips: {
+		count: 10, colour: [0.39, 0.32, 0.27, 1], colour2: [0.17, 0.14, 0.13, 1],
+		size: [0.035, 0.104], power: [3.7, 8.3], gravity: -9.8, life: [0.38, 0.71]
 	}
 };
 

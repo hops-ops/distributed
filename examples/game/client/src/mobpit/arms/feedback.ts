@@ -3,7 +3,7 @@ import { parseRoom, ROOM_SIZE, type MobPitClient, type Vec3 } from '../client.ts
 import type { HabitatSound, SoundCue } from '../habitat-sound.ts';
 import { distance, STEP } from './flight.ts';
 import { ReportedPaths } from './reports.ts';
-import { IMPACT, materialOf } from './materials.ts';
+import { BLAST, IMPACT, type ImpactLook, materialOf } from './materials.ts';
 import { Grenades, BOUNCE, REST, STUCK, THROW, SMOKE, POUCH, bearingTo } from './thrown.ts';
 import { Clouds, drawn } from './smoke.ts';
 import { passBy, Suppression } from './suppression.ts';
@@ -14,10 +14,10 @@ export type Particle = {
 	kind: 'cloud' | 'fragments' | 'mark' | 'water' | 'blast' | 'flash' | 'canister' | 'bolt';
 	age?: number;
 	sparks?: number;
-	chips?: number;
 	speed?: [number, number];
-	gravity?: number;
-	dust?: number;
+	sparkLife?: [number, number];
+	chips?: ImpactLook['chips'];
+	clearance?: number;
 };
 
 export type Effect = (
@@ -121,6 +121,16 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 		sound.cue(name, { kind, level, pan, metres, enclosure, blocked, rear });
 	}
 
+	function fragments(at: Vec3, normal: Vec3, look: ImpactLook, bounce = false) {
+		const { sparks, chips } = look;
+		const hot = reduceFlashes() ? 0 : sparks.count;
+		const life = Math.max(hot ? sparks.life[1] : 0, chips.count ? chips.life[1] : 0);
+		if (!life) return;
+		effect([at], bounce ? 0x59eeff : colour(sparks.colour), 1, life * 1000, undefined, normal, {
+			kind: 'fragments', sparks: hot, speed: sparks.power, sparkLife: sparks.life, chips
+		});
+	}
+
 	function contacts(zone: string, hits: readonly ArmsHit[], mine: boolean, origin?: Vec3, suppress = true) {
 		// One compass arc per volley, including multi-pellet impacts. Use
 		// the shooter's origin instead of the point on our own capsule.
@@ -149,15 +159,7 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 					played === 1 ? 1 : 0.45
 				);
 			}
-			const c = bounce ? 0x59eeff : colour(look.sparks.count ? look.sparks.colour : look.chips.colour);
-			effect([p], c, 1, 500, undefined, normal, {
-				kind: 'fragments',
-				sparks: reduceFlashes() ? 0 : look.sparks.count,
-				chips: look.chips.count,
-				dust: colour(look.chips.colour),
-				speed: look.sparks.power,
-				gravity: look.chips.gravity
-			});
+			fragments(p, normal, look, bounce);
 			const mark = look.mark;
 			if (mark && !bounce && h.kind !== 4)
 				effect([p], colour(mark.tint), mark.size * 0.5, mark.spreads ? 530 : 4200, undefined, normal, {
@@ -310,15 +312,15 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 						const d = feels(g.by).suppress ? distance(p, ear) : Infinity;
 						if (d < 15) suppression.round({ strike: d });
 						if (d < 10) knock(1.5 * (1 - d / 10), yaw - Math.atan2(p[1] - ear[1], p[0] - ear[0]));
-						if (!reduceFlashes()) effect([p], 0xffc363, 1.56, 730, undefined, undefined, { kind: 'blast' });
-						effect([p], 0xffae46, 1, 500, undefined, [0, 0, 1], {
-							kind: 'fragments',
-							sparks: reduceFlashes() ? 0 : 12,
-							chips: 12,
-							speed: [6, 13],
-							gravity: -9.8,
-							dust: 0x635145
-						});
+						if (!reduceFlashes()) {
+							// The volume meets the floor below a resting grenade.
+							// Airbursts with no surface close by keep the full plume.
+							const below = trace(p, [0, 0, -1], 2);
+							effect([p], 0xffc363, 1.56, 860, undefined, undefined, {
+								kind: 'blast', clearance: Number.isFinite(below) ? below : undefined
+							});
+						}
+						fragments(p, [0, 0, 1], BLAST);
 					}
 					contacts(zone, g.burst.hits, own(zone, g.by), p, feels(g.by).suppress);
 				}

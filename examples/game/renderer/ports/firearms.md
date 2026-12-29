@@ -94,9 +94,13 @@ the actual distance to contact, which can differ from the painted mark.
   pellet from the last exit even when the next contact comes on a later
   tick. The drill caps the hit before subtracting the effect of cover,
   as in a duel. Tracers and near misses follow the same segments.
-- [Particles](../src/render/particles.wgsl) use pooled scene meshes. The
-  same smoke and impacts are visible through the scope. Smoke blocks
-  target assistance as well as covering the view.
+- [Particles](../src/render/particles.wgsl) use pooled scene meshes.
+  One draw throws up to 24 sparks and chips. The [impact table](../../client/src/mobpit/arms/materials.ts)
+  sets their colour, size, speed, lifetime and gravity by surface.
+  The grenade shell disappears on the first frame of the burst. The
+  rising plume fades where it meets the ground. The scope sees the
+  same smoke and impacts. Smoke blocks target assistance as well as
+  covering the view.
 
 ## Rendering budget
 

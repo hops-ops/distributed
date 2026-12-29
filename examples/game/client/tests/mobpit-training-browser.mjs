@@ -149,11 +149,28 @@ test('the generated range scores live fire at 10 and 100 metres and groups wall 
 		await pouch(2);
 		await page.waitForFunction(() => window.mobpit.firearms().smoke === 2);
 		assert.equal((await info(page)).grenades, 1);
+		// Observe the actual batches sent to the WASM renderer. The shell
+		// must be gone on the first frame of the burst, even at high FPS.
+		await page.evaluate(() => {
+			const r = window.mobpit.renderer;
+			const draw = r.effects.bind(r);
+			r.effects = json => {
+				draw(json);
+				const kinds = JSON.parse(json).map(v => v.look?.kind);
+				if (kinds.includes('blast')) {
+					window.burstFrame = kinds;
+					r.effects = draw;
+				}
+			};
+		});
 		await page.keyboard.down('KeyB');
 		await page.locator('.fp-fuse').waitFor({ state: 'visible' });
 		await page.keyboard.up('KeyB');
 		await page.waitForFunction(() => window.mobpit.firearms().grenades === 0);
 		await pouch(0);
+		const burst = await page.waitForFunction(() => window.burstFrame);
+		const kinds = await burst.jsonValue();
+		assert.ok(kinds.includes('fragments') && !kinds.includes('canister'));
 		await page.keyboard.press('KeyJ');
 		await page.waitForFunction(() => window.mobpit.firearms().grenades === 3);
 		assert.equal((await info(page)).smoke, 0);
