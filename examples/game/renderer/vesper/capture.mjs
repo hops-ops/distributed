@@ -150,26 +150,33 @@ async function film({ shoot, parts }) {
 
 	// Frame the rest shape. Skinned bounds equal the geometry at bind.
 	// The camera orbits a vertical axis, so fit the cylinder around it.
+	// The face mesh runs down the neck, so a head is placed from the eyes:
+	// the skull centre sits behind them and an adult head fits these metres.
 	const box = new T.Box3();
 	for (const o of meshes) {
-		if (shoot.subject === 'head' && !/^(Face|Eyes)$/.test(o.name)) continue;
+		if (shoot.subject === 'head' && o.name !== 'Eyes') continue;
 		o.geometry.computeBoundingBox();
 		box.union(o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld));
 	}
 	const sphere = box.getBoundingSphere(new T.Sphere());
-	const radius = sphere.radius;
-	const tall = (box.max.y - box.min.y) / 2;
-	const wide = Math.hypot(box.max.x - box.min.x, box.max.z - box.min.z) / 2;
+	let tall = (box.max.y - box.min.y) / 2;
+	let wide = Math.hypot(box.max.x - box.min.x, box.max.z - box.min.z) / 2;
+	if (shoot.subject === 'head') {
+		sphere.center.z -= 0.085;
+		tall = 0.14;
+		wide = 0.125;
+	}
 	const camera = new T.PerspectiveCamera(shoot.fov, width / height, 0.05, 20);
 	const slope = Math.tan(T.MathUtils.degToRad(shoot.fov / 2));
 	const tilt = T.MathUtils.degToRad(Math.max(...shoot.elevation.map(Math.abs)));
-	const margin = shoot.subject === 'head' ? 1.3 : 1.06;
+	const margin = shoot.subject === 'head' ? 1.12 : 1.06;
 	const distance =
 		wide + margin * Math.max((tall * Math.cos(tilt) + wide * Math.sin(tilt)) / slope, wide / (slope * camera.aspect));
 	// Depth spans the orbit cylinder: white at its near side, black behind.
-	material.uniforms.range.value.set(distance - wide, distance + wide);
-	camera.near = Math.max(0.05, distance - radius * 1.5);
-	camera.far = distance + radius * 1.5;
+	const reach = shoot.subject === 'head' ? 2 * wide : wide;
+	material.uniforms.range.value.set(distance - reach, distance + reach);
+	camera.near = Math.max(0.05, distance - 1.5);
+	camera.far = distance + 1.5;
 	camera.updateProjectionMatrix();
 
 	const face = meshes.find((o) => o.name === 'Face');
@@ -232,7 +239,6 @@ async function film({ shoot, parts }) {
 		frames,
 		controls,
 		distance,
-		radius,
 		center: sphere.center.toArray(),
 		projection: camera.projectionMatrix.toArray(),
 		revision: T.REVISION
