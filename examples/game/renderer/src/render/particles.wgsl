@@ -16,42 +16,57 @@ fn fx_noise(p:vec3f)->f32{
     return mix(mix(a,b,w.y),mix(c,d,w.y),w.z);
 }
 
+// One independent throw per dart. The time is in seconds so a material's
+// short-lived sparks cannot stretch to match a longer plume of dust.
+fn fx_life(id:f32,hot:bool)->f32{
+    let range=select(u.custom[3].zw,u.custom[3].xy,hot);
+    return max(.001,mix(range.x,range.y,fx_hash(vec3f(id,u.custom[0].z,3.7))));
+}
+
 fn deform(p:vec3f,n:vec3f,uv:vec2f)->vec3f{
     let fx=u.custom[0];
-    if fx.x==6. {
-        let config=u.custom[1];
-        if uv.x>=config.x+config.y{return vec3f(0.);}
-        let hot=uv.x<config.x;
-        let phase=vec3f(uv.x,fx.z,.017);
-        let phi=uv.x*2.4+fx.z;
-        let speed=fx_hash(phase);
-        let angle=.24+1.08*fx_hash(phase.yzx);
-        let dir=vec3f(cos(phi)*sin(angle),cos(angle),sin(phi)*sin(angle));
-        let x=normalize(cross(dir,vec3f(0,1,0)));
-        let z=cross(dir,x);
-        let span=select(.46,.19,hot);
-        let time=min(fx.y*.5,span);
-        let rate=select(mix(.47,1.74,speed),mix(config.z,config.w,speed),hot);
-        let width=select(.015,.005,hot)*(.64+speed*.72);
-        let len=select(.026,.078,hot)*(.56+speed);
-        let dart=(p.x*x+p.z*z)*width+dir*uv.y*len;
-        // Rotate world down into the frame whose +Y follows the surface.
-        let down=-vec3f(u.model[0].y,u.model[1].y,u.model[2].y);
-        let accel=select(-u.custom[2].w*0.5,4.9,hot);
-        return dir*(rate*time)+down*(accel*time*time)+dart;
+    if fx.x!=6. {return p;}
+    let counts=u.custom[1];
+    let cold=u.custom[2];
+    let hot=uv.x<counts.x;
+    let t=fx.y;
+    if uv.x>=counts.x+counts.y || t>=fx_life(uv.x,hot) {return vec3f(0.);}
+
+    let phase=vec3f(uv.x,fx.z,.017);
+    let phi=uv.x*2.4+fx.z;
+    let speed=fx_hash(phase);
+    let angle=.24+1.08*fx_hash(phase.yzx);
+    let dir=vec3f(cos(phi)*sin(angle),cos(angle),sin(phi)*sin(angle));
+    let side=vec3f(-sin(phi),0.,cos(phi));
+    let rate=mix(select(cold.x,counts.z,hot),select(cold.y,counts.w,hot),speed);
+    // Rotate world up into the local frame whose +Y follows the surface.
+    let up=vec3f(u.model[0].y,u.model[1].y,u.model[2].y);
+    let accel=up*select(fx.w,-9.8,hot);
+    let center=dir*rate*t+.5*accel*t*t;
+    let tangent=dir*rate+accel*t;
+    let forward=tangent/max(.0001,length(tangent));
+    let normal=cross(forward,side);
+    if hot {
+        // A short incandescent wake trails the tip along its actual arc.
+        let width=.008+.00078*rate;
+        let tail=min(.031,t)*(1.-uv.y);
+        return center-tangent*tail+(p.x*side+p.z*normal)*width;
     }
-    if fx.x==2. {return p*(.46+.79*(1.-pow(1.-fx.y,3.)));}
-    return p;
+    let seed=fx_hash(phase.zxy);
+    let size=mix(cold.z,cold.w,seed);
+    let spin=seed*6.28+(7.+24.*speed)*t;
+    let long=cos(spin)*forward+sin(spin)*normal;
+    let across=cross(side,long);
+    return center+size*((p.x*side+p.z*across)*.39+long*(uv.y-.5));
 }
 
 // The proxy encloses an optically thick core. The edge breaks up into
 // rising eddies. The core is at least as large as the room's sight blocker.
 fn fx_volume(s:VertexOut,cloud:bool)->vec4f{
     let age=u.custom[0].y;
-    let seconds=select(age*.65,age,cloud);
     let seed=u.custom[0].z;
     let origin=u.model[3].xyz;
-    let size=length(u.model[0].xyz)*.5*select(.46+.79*(1.-pow(max(0.,1.-age),3.)),1.,cloud);
+    let size=length(u.model[0].xyz)*.5;
     let eye=(u.camera.xyz-origin)/max(.001,size);
     let ray=normalize(s.position-u.camera.xyz);
     let p=(s.position-origin)/max(.001,size);
@@ -60,8 +75,11 @@ fn fx_volume(s:VertexOut,cloud:bool)->vec4f{
     let mid=eye-ray*dot(ray,eye);
     let r=length(mid);
     let thickness=sqrt(max(0.,1.-r*r));
+    // A grazing ray traverses less soot. Without the path length,
+    // the enclosure of an airburst leaves a hard circular edge.
+    let path=select(smoothstep(0.,.56,thickness),1.,cloud || inside);
     let core=select(.56,.819,cloud);
-    let slide=vec3f(.055,-.225,-.031)*seconds;
+    let slide=select(vec3f(.28,-1.63,.12),vec3f(.055,-.225,-.031),cloud)*age;
     var density=0.;
     var scatter=0.;
     var flame=0.;
@@ -74,18 +92,25 @@ fn fx_volume(s:VertexOut,cloud:bool)->vec4f{
         let swell=fx_noise(cell);
         let curl=fx_noise(cell.yzx*2.47+slide*1.6+vec3f(swell,0.,-swell));
         let d=.67*swell+.33*curl;
-        let falloff=1.-smoothstep(core-.17,1.02,length(q)+(.46-d)*.3);
-        let mass=falloff*(.23+d)*.79;
+        let edge=length(q)+(.46-d)*select(.84,.3,cloud);
+        let falloff=1.-smoothstep(core-.17,1.02,edge);
+        let mass=falloff*(.23+d)*.79*path;
         let amount=(1.-density)*clamp(mass,0.,1.);
         density+=amount;
         let light=clamp(.29+q.y*.41+(.65-d)*.84+q.z*.09,.0,1.);
         scatter+=light*amount;
-        flame+=amount*smoothstep(.34,.89,1.-length(q)*.58+d*.47-age*1.7);
+        if !cloud {
+            // Hot pockets roll out of a bright core. The near layer of
+            // soot can hide one pocket without cooling the whole shell.
+            let heat=1.06-length(q)*.77+(curl-.45)*.64+(swell-.5)*.58-age*2.16;
+            flame+=amount*smoothstep(.03,.72,heat);
+        }
     }
     let fine=fx_noise(p*27.+slide*3.);
     let lighting=scatter/max(.01,density)+.099*(fine-.5);
     var color=mix(vec3f(.155,.20,.222),vec3f(.79,.831,.791),lighting);
-    var alpha=max(density,1.-smoothstep(core,core+.093,r));
+    // Only gameplay smoke must remain opaque across its sight blocker.
+    var alpha=select(density,max(density,1.-smoothstep(core,core+.093,r)),cloud);
     if inside {alpha=max(.96,density);color+=vec3f(.061,.074,.078);}
     if cloud && !inside {
         // The cloud is centred a metre above the burst. Fade the thin
@@ -95,9 +120,15 @@ fn fx_volume(s:VertexOut,cloud:bool)->vec4f{
     }
     if !cloud {
         let fire=clamp(flame/max(.03,density),0.,1.);
-        let glow=mix(vec3f(.98,.165,.01),vec3f(1.27,.934,.53),fire*fire);
-        color=mix(color*.65,glow,smoothstep(.01,.65,fire));
-        alpha*=1.-smoothstep(.32,1.,age);
+        let soot=mix(vec3f(.075,.064,.059),vec3f(.56,.52,.46),lighting);
+        let hot=smoothstep(.08,.93,fire);
+        let glow=vec3f(1.16,.38+.77*hot,.078+.71*hot*hot);
+        color=mix(soot,glow,smoothstep(.024,.55,fire));
+        alpha*=1.-smoothstep(.27,1.,age);
+        if !inside && u.custom[0].w>=0. {
+            let above=p.y*size+u.custom[0].w;
+            alpha*=smoothstep(-.02,.25,above+.083*(fine-.5));
+        }
     }
     return vec4f(color,alpha);
 }
@@ -115,10 +146,11 @@ fn shade(s:VertexOut,base:vec4f)->vec4f{
     }
     if fx.x==6. {
         let hot=s.uv.x<u.custom[1].x;
-        let life=select(.92,.38,hot)*(.74+.26*fx_hash(vec3f(s.uv.x,fx.z,0.)));
-        let chip=u.custom[2].rgb*(.62+.51*fx_hash(vec3f(s.uv.x,1.,fx.z)));
-        let spark=mix(base.rgb*.74,base.rgb+.38,s.uv.y);
-        return vec4f(select(chip,spark,hot),1.-smoothstep(.07,life,age));
+        let t=age/fx_life(s.uv.x,hot);
+        let chip=mix(u.custom[4],u.custom[5],fx_hash(vec3f(s.uv.x,1.,fx.z)));
+        let spark=vec4f(mix(base.rgb*.72,base.rgb+.62,s.uv.y),.65+.35*s.uv.y);
+        let fragment=select(chip,spark,hot);
+        return vec4f(fragment.rgb,fragment.a*(1.-smoothstep(.32,1.,t)));
     }
     if fx.x==7. {
         let n=normalize((u.model*vec4f(s.local_normal,0.)).xyz);

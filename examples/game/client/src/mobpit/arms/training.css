@@ -97,16 +97,16 @@
 	background: #0a191e93;
 	border: 1px solid var(--rail);
 }
-@media (max-width: 730px), (max-height: 520px) {
+@media (max-width: 870px), (max-height: 610px) {
 	.fp-training {
 		inset: 12px auto auto 12px;
-		max-width: 34vw;
-		padding: 7px 11px;
-		font-size: 10px;
+		max-width: 36vw;
+		padding: 8px 11px;
+		font-size: 11px;
 	}
 	.fp-training strong,
 	.fp-training small {
-		font-size: 8px;
+		font-size: 9px;
 	}
 	.fp-training b {
 		font-size: 14px;
@@ -118,6 +118,39 @@
 	.fp-training svg:not([hidden]) {
 		width: 88px;
 		margin: 5px auto;
+	}
+}
+@media (max-width: 600px) {
+	.fp-training {
+		max-width: min(240px, 56vw);
+	}
+	.fp-field:has(.fp-training:not([hidden])) .fp-compass {
+		left: auto;
+		right: max(14px, env(safe-area-inset-right));
+		transform: none;
+		gap: 6px;
+	}
+	.fp-compass::before,
+	.fp-compass::after {
+		width: 21px;
+	}
+	.fp-training p,
+	.fp-training small {
+		white-space: pre-line;
+	}
+}
+@media (max-height: 400px) and (min-width: 610px) {
+	.fp-training {
+		inset: 8px auto auto 8px;
+		padding: 6px 9px;
+	}
+	.fp-training strong,
+	.fp-training b {
+		display: inline-block;
+		margin: 0 5px 2px 0;
+	}
+	.fp-training p {
+		line-height: 1.25;
 	}
 }
 .fp-training[hidden],

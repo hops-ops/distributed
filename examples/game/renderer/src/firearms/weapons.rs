@@ -45,7 +45,7 @@ impl Shape {
             self.part = Part::Body;
         }
         self.block(Alloy, [0., 21., 280.], [29., 8., 300.], 3.);
-        if !self.coarse {
+        if self.detail != Detail::Replica {
             self.carbine_details(n, spacing);
             self.stamp(18.5, 41., -4., 37.);
         }
@@ -259,7 +259,7 @@ impl Shape {
                 [2., 7., 7.],
                 0.95,
             );
-            if !self.coarse {
+            if self.detail != Detail::Replica {
                 let stitches = 12 + self.pattern() % 6;
                 for i in 0..stitches {
                     let f = -183. + (i as f32 / stitches as f32 - 0.5) * (pad - 34.);
@@ -391,7 +391,7 @@ impl Shape {
         self.grip(17., 0., Grip);
         self.block(Alloy, [0., 28., 115.], [48., 75., 342.], 10.);
         self.block(Paint, [0., 30., -42.], [61., 85., 74.], 12.);
-        if !self.coarse {
+        if self.detail != Detail::Replica {
             for sign in [-1., 1.] {
                 self.block(Alloy, [sign * 30.5, 24., -42.], [1.8, 16., 50.], 0.8);
             }

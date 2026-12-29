@@ -2,6 +2,62 @@
 //! Closed fingers follow separate three-joint arcs so the web of the
 //! thumb, the knuckle pads and the seams wrap the implement.
 use super::*;
+use glam::vec3;
+
+/// The mesh and its hinges use the same landmarks. Both the length of
+/// the fore-end and the grip attachment affect the position of the wrist.
+pub(super) struct Hold {
+    pub wrist: Vec3,
+    pub fingers: Vec3,
+    pub tips: Vec3,
+    pub thumb: Vec3,
+    pub vertical: bool,
+}
+
+impl Kit {
+    pub(super) fn grip_height(self) -> f32 {
+        match self.slot {
+            3 => -17.,
+            5 => -10.,
+            2 => PISTOL_ROOT[1],
+            _ => 0.,
+        }
+    }
+
+    pub(super) fn hold(self, f: f32) -> Hold {
+        if self.slot == 2 {
+            Hold {
+                wrist: vec3(-28., -73., f - 36.),
+                fingers: vec3(-40., -40., f + 8.),
+                tips: vec3(-3., -40., 20.),
+                thumb: vec3(-32., -39., f - 21.),
+                vertical: true,
+            }
+        } else if code(self.parts, GRIP) != 0 {
+            Hold {
+                wrist: vec3(-32., -62., f - 50.),
+                fingers: vec3(-32., -22., f - 4.),
+                tips: vec3(0., -22., f + 28.),
+                thumb: vec3(-28., -34., f - 22.),
+                vertical: true,
+            }
+        } else {
+            let (w, y) = match self.slot {
+                4 => (28., 30.),
+                5 => (35., 0.),
+                8 => (43., 22.),
+                _ => (28., 0.),
+            };
+            Hold {
+                wrist: vec3(-w - 17., y - 47., f - 53.),
+                fingers: vec3(-w - 19., y - 18., f),
+                tips: vec3(w * 0.32, y - 39., f),
+                thumb: vec3(-w - 8., y - 21., f - 38.),
+                vertical: false,
+            }
+        }
+    }
+}
 
 impl Shape {
     fn sleeve(&mut self, hand: [f32; 3], side: f32) {
@@ -79,13 +135,26 @@ impl Shape {
     }
 
     fn finger(&mut self, joints: [[f32; 3]; 4], r: f32) {
+        let tip = match self.part {
+            Part::LeftFingers => Part::LeftTips,
+            Part::Fingers => Part::ReleaseTips,
+            part => part,
+        };
+        self.joints(joints, r, self.part, tip);
+    }
+
+    fn joints(&mut self, joints: [[f32; 3]; 4], r: f32, middle: Part, tip: Part) {
         let [a, b, c, d] = joints;
+        let root = self.part;
         self.link(Leather, a, b, r, r * 0.95);
+        self.part = middle;
         self.link(Grip, b, c, r * 0.96, r * 0.86);
+        self.part = tip;
         self.link(Leather, c, d, r * 0.88, r * 0.79);
         let between = |t| Vec3::from(c).lerp(Vec3::from(d), t).to_array();
         self.link(Grip, between(0.64), d, r * 0.84, r * 0.83);
         self.link(Cloth, between(0.44), between(0.52), r * 0.88, r * 0.88);
+        self.part = root;
     }
 
     /// A cupped grip independent of the active firearm's fore-end. On
@@ -127,11 +196,7 @@ impl Shape {
     }
 
     pub(super) fn hands(&mut self, kit: Kit, s: Sockets) {
-        let dy = match kit.slot {
-            3 => -17.,
-            5 => -10.,
-            _ => 0.,
-        };
+        let dy = kit.grip_height();
         self.part = Part::Right;
         self.sleeve([34., dy - 57., -72.], 1.);
         self.link(
@@ -142,6 +207,7 @@ impl Shape {
             27.,
         );
         self.link(Grip, [39., dy - 58., -48.], [36., dy - 22., -26.], 13., 15.);
+        self.part = Part::Knuckles;
         for i in 0..3 {
             let y = dy - 34. - i as f32 * 18.;
             let z = -i as f32 * 7.;
@@ -155,6 +221,7 @@ impl Shape {
                 9.4,
             );
         }
+        self.part = Part::RightThumb;
         self.finger(
             [
                 [24., dy - 19., -47.],
@@ -164,8 +231,8 @@ impl Shape {
             ],
             11.,
         );
-        self.part = Part::Trigger;
-        self.finger(
+        self.part = Part::Right;
+        self.joints(
             [
                 [30., dy - 17., -17.],
                 [31., dy - 15., 12.],
@@ -173,11 +240,15 @@ impl Shape {
                 [5., dy - 15., 26.],
             ],
             8.6,
+            Part::IndexMiddle,
+            Part::IndexTip,
         );
-        self.part = Part::Left;
         let f = s.support;
+        let hold = kit.hold(f);
+        self.part = Part::LeftSleeve;
+        self.sleeve(hold.wrist.into(), -1.);
+        self.part = Part::Left;
         if kit.slot == 2 {
-            self.sleeve([-28., -73., f - 36.], -1.);
             self.link(
                 Leather,
                 [-33., -66., f - 14.],
@@ -185,45 +256,48 @@ impl Shape {
                 23.,
                 20.,
             );
-            for i in 0..3 {
-                let y = -40. - i as f32 * 18.;
+            self.part = Part::LeftFingers;
+            for i in 0..4 {
+                let y = hold.fingers.y - i as f32 * 17.;
                 self.finger(
                     [
-                        [-40., y, f + 8.],
+                        [hold.fingers.x, y, hold.fingers.z],
                         [-30., y, 14.],
-                        [-3., y, 20.],
-                        [19., y, 15.],
+                        [hold.tips.x, y, hold.tips.z],
+                        [if i == 3 { 10. } else { 19. }, y, 15.],
                     ],
-                    9.,
+                    if i == 3 { 8. } else { 9. },
                 );
             }
+            self.part = Part::LeftThumb;
             self.finger(
                 [
-                    [-32., -39., f - 21.],
+                    hold.thumb.into(),
                     [-41., -21., f + 2.],
                     [-32., -9., 4.],
                     [-23., -4., 35.],
                 ],
                 11.,
             );
-        } else if code(kit.parts, GRIP) != 0 {
-            self.sleeve([-32., -62., f - 50.], -1.);
+        } else if hold.vertical {
             self.link(Leather, [-29., -70., f - 17.], [-26., -26., f], 25., 23.);
+            self.part = Part::LeftFingers;
             for i in 0..4 {
-                let y = -22. - i as f32 * 17.;
+                let y = hold.fingers.y - i as f32 * 17.;
                 self.finger(
                     [
-                        [-32., y, f - 4.],
+                        [hold.fingers.x, y, hold.fingers.z],
                         [-25., y, f + 21.],
-                        [0., y, f + 28.],
+                        [hold.tips.x, y, hold.tips.z],
                         [19., y, f + 14.],
                     ],
                     9.,
                 );
             }
+            self.part = Part::LeftThumb;
             self.finger(
                 [
-                    [-28., -34., f - 22.],
+                    hold.thumb.into(),
                     [-18., -20., f - 35.],
                     [5., -20., f - 30.],
                     [22., -25., f - 5.],
@@ -231,21 +305,8 @@ impl Shape {
                 11.,
             );
         } else {
-            let y = if kit.slot == 4 {
-                30.
-            } else if kit.slot == 8 {
-                22.
-            } else {
-                0.
-            };
-            let w = if kit.slot == 8 {
-                43.
-            } else if kit.slot == 5 {
-                35.
-            } else {
-                28.
-            };
-            self.sleeve([-w - 17., y - 47., f - 53.], -1.);
+            let w = -hold.fingers.x - 19.;
+            let y = hold.fingers.y + 18.;
             self.link(
                 Leather,
                 [-w - 12., y - 32., f - 32.],
@@ -253,14 +314,57 @@ impl Shape {
                 28.,
                 25.,
             );
+            // A gusset on the back of the glove bridges the palm and the
+            // knuckle guards. Follow both the taper and pitch of the hand.
+            let seam = |t: f32, across: f32| {
+                let a = 0.8 + across;
+                let r = 28.2 - 3. * t;
+                [
+                    -w - 12. + 3. * t - a.cos() * r,
+                    y - 32. + 20. * t + 0.931 * a.sin() * r,
+                    f - 32. + 51. * t - 0.365 * a.sin() * r,
+                ]
+            };
+            let strip = |t, width, height| {
+                let [x, y, z] = seam(t, 0.);
+                [x, y, z, width, height]
+            };
+            let (a, b) = 0.8_f32.sin_cos();
+            self.loft(
+                Leather,
+                [
+                    vec3(a, 0.931 * b, -0.365 * b),
+                    vec3(-b, 0.931 * a, -0.365 * a),
+                ],
+                &[
+                    strip(-0.04, 5., 0.65),
+                    strip(0.04, 9., 2.1),
+                    strip(0.9, 8., 1.9),
+                    strip(1., 5., 0.68),
+                ],
+                0.54,
+                12,
+            );
+            for edge in [-0.22, 0.22] {
+                let thread = |t| {
+                    let at = vec3(-b, 0.931 * a, -0.365 * a);
+                    (Vec3::from(seam(t, edge)) + at * 2.25).to_array()
+                };
+                self.link(Grip, thread(0.), thread(1.), 0.75, 0.72);
+                for i in 0..8 {
+                    let t = (i as f32 + 0.18) / 8.;
+                    self.link(Cloth, thread(t), thread(t + 0.07), 0.95, 0.92);
+                }
+            }
+            self.part = Part::LeftFingers;
             for i in 0..4 {
                 let p = f + 34. - i as f32 * 19.;
                 let end = if i == 3 { 0.63 } else { 1. };
                 self.finger(
                     [
-                        [-w - 19., y - 18., p],
+                        [hold.fingers.x, hold.fingers.y, p],
                         [-w * 0.72, y - 36., p + 6.],
-                        [w * 0.32, y - 39., p + 5.],
+                        [hold.tips.x, hold.tips.y, p + 5.],
                         [w * end, y - 23., p],
                     ],
                     9.5,
@@ -278,9 +382,10 @@ impl Shape {
                     }
                 });
             }
+            self.part = Part::LeftThumb;
             self.finger(
                 [
-                    [-w - 8., y - 21., f - 38.],
+                    hold.thumb.into(),
                     [-w - 11., y + 1., f - 18.],
                     [-w - 6., y + 9., f + 12.],
                     [-w + 1., y + 10., f + 39.],

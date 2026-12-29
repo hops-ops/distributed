@@ -1,7 +1,7 @@
 // The foreground has independent depth and optics on the world's device.
 // GPU inputs use the lab's grip origin and millimetres (right, up, forward).
 struct Frame {
-    parts: array<mat4x4f, 13>,
+    parts: array<mat4x4f, 22>,
     view: vec4f,     // aspect, focal length, seconds, sights
     light: vec4f,    // dominant direction in camera space, sky strength
     signal: vec4f,   // flash, heat, magnified view opacity, focus blur
@@ -11,6 +11,12 @@ struct Frame {
     bench: vec4f,    // workbench projection shift and studio switch
     inspection: vec4f, // pan (clip coordinates) and magnification
     focus: vec4f, // actual sight depth (mm), soft and sharp fractions, world radius
+    up: vec4f, // world up in weapon camera space
+    sunlight: vec4f, // direct radiance and visibility at the grip
+    ambient: vec4f, // sky radiance and direct visibility at the muzzle
+    ground: vec4f, // reflected ground light
+    muzzle: vec4f, // camera position of the crown and local distance from grip
+    plume: vec4f, // shot age, shot number, radius in mm, compensator
 }
 @group(0) @binding(0) var<uniform> gun: Frame;
 @group(0) @binding(1) var filtered: sampler;
@@ -74,11 +80,48 @@ fn glint(n: vec3f, v: vec3f, l: vec3f, f0: vec3f, rough: f32) -> vec3f {
     return d*g*f*.25;
 }
 
+// Metal and glass see the same sky, ground and studio light.
+fn surroundings(r: vec3f, rough: f32) -> vec3f {
+    let skyTint=gun.ambient.rgb;
+    // World up rotates with the camera as the player looks up or down.
+    let elevation=dot(r,gun.up.xyz);
+    let horizon=1.-smoothstep(.0,.15+rough*.47,abs(elevation));
+    let band=(r.x+.47)*mix(4.2,6.,gun.bench.y);
+    let strip=exp(-band*band)*smoothstep(-.44,.82,elevation);
+    let field=mix(gun.ground.rgb*.47,skyTint*.59,smoothstep(-.21,.39,elevation));
+    return field+skyTint*(strip*(.77+.67*gun.bench.y)+horizon*.19);
+}
+
+// One coated face from either side. Keep the view down the sight clear.
+// The tint shifts to violet and reflects more light at grazing angles.
+fn coated(n: vec3f, v: vec3f) -> vec4f {
+    let angle=max(0.,1.-abs(dot(n,v)));
+    let rim=angle*angle*angle;
+    let tint=mix(vec3f(.04,.43,.52),vec3f(.34,.21,.64),smoothstep(.02,.72,angle));
+    let light=surroundings(reflect(-v,n),.12)*clamp(gun.light.w,.24,1.6);
+    let sheen=smoothstep(.37,1.27,light.y);
+    return vec4f(min(tint*.56+.52*light,vec3f(1.)),.06+.24*rim+.1*sheen*(1.-.86*gun.view.w));
+}
+
+// Bend the reflected direction across each element. The faint offset
+// ring is a second reflection inside the tube and moves with the eye.
+fn element(uv: vec2f, n: vec3f, v: vec3f, part: u32) -> vec3f {
+    let axes=gun.parts[part];
+    let bend=axes[0].xyz*uv.x+axes[1].xyz*uv.y;
+    let eye=vec2f(dot(v,axes[0].xyz),dot(v,axes[1].xyz));
+    let film=coated(normalize(n+.24*bend),v);
+    let radius=length(uv);
+    let halo=abs(length(uv-eye*.41)-.72);
+    let ghost=1.-smoothstep(.012,.063,halo);
+    let band=smoothstep(.36,.58,dot(uv+eye*.73,vec2f(.77,.64)));
+    let reflection=film.rgb*(film.a+.14+.22*band+.052*ghost);
+    return vec3f(.008,.012,.025)+reflection*(1.-.55*smoothstep(.78,1.,radius));
+}
+
 fn optic(s: Varying, n: vec3f, v: vec3f) -> vec3f {
     let uv = (s.local.xy-vec2f(0.,gun.glass.x))/gun.glass.y;
     let r = length(uv);
-    let glass = vec3f(.004,.018,.028) + vec3f(.14,.24,.32) *
-        (pow(max(0.,1.-abs(dot(n,v))),1.55)+.34*smoothstep(.46,.59,uv.x+uv.y*.63));
+    if gun.signal.z<=0. { return element(uv,n,v,s.part); }
     let scope = textureSampleLevel(image,filtered,vec2f(.5)+vec2f(.5,-.5)*uv,0.).rgb;
     let rim = 1.-smoothstep(.84,1.,r);
     let cross = min(abs(uv.x),abs(uv.y));
@@ -88,7 +131,9 @@ fn optic(s: Varying, n: vec3f, v: vec3f) -> vec3f {
         (1.-smoothstep(.024,.036,abs(uv.x)))*step(.05,r)*step(r,.78);
     let etched = mix(scope,vec3f(.003),max(ink,ticks));
     let dotLight = vec3f(1.,.042,.002)*(1.-smoothstep(.009,.016,r));
-    return mix(glass,(etched+dotLight)*rim,gun.signal.z);
+    let magnified=(etched+dotLight)*rim;
+    if gun.signal.z>=1. { return magnified; }
+    return mix(element(uv,n,v,s.part),magnified,gun.signal.z);
 }
 
 // A cut stencil of seven strokes. The two banks of five digits reproduce
@@ -109,36 +154,99 @@ fn stamp(uv: vec2f, filterSize: f32) -> vec4f {
     return vec4f(.97,.89,.71,ink*.9);
 }
 
+// A short, irregular core, a few incandescent streaks and a much slower
+// wisp. All share one depth-tested patch. Use the shot number to vary the
+// burst without changing the pattern in the middle of a rendered frame.
+fn discharge(at: vec2f) -> vec4f {
+    let t=gun.plume.x;
+    let seed=random(vec3f(gun.plume.y,gun.glass.w,gun.coating.w));
+    let laser=gun.glass.w==8.;
+    let flash=gun.signal.x;
+    let up=normalize(gun.up.xy+vec2f(0.,.001));
+    let p=vec2f(dot(at,vec2f(up.y,-up.x)),dot(at,up));
+    let r=length(p);
+    let warm=select(vec3f(1.,.41,.061),vec3f(.027,.73,1.),laser);
+    let core=select(vec3f(1.,.994,.786),vec3f(.78,1.,1.),laser);
+    var hot=0.;
+    var fringe=0.;
+    if t<.14 {
+        let radius=gun.plume.z*(.81+.33*seed);
+        let uv=p/radius;
+        let d=length(uv);
+        let theta=atan2(uv.y,uv.x+.00001)+seed*6.28;
+        let shape=grain(vec3f(uv*3.4,seed*21.+t*14.));
+        let jets=max(0.,sin(theta*5.+shape*3.))*max(0.,cos(theta*8.+t*24.));
+        let ports=exp(-uv.y*uv.y*34.)*gun.plume.w;
+        let tongues=.09*sin(theta*7.+shape*7.)+.16*cos(theta*3.+seed);
+        let edge=max(.24,.32+.45*shape+.31*jets+.46*ports+tongues);
+        let front=d+2.5*t+.07*sin(theta*4.+shape*8.)*min(1.,d*3.);
+        hot=flash*(1.-smoothstep(.07,edge,front));
+        fringe=flash*(.64*exp(-front*front*1.45)+.29*exp(-abs(front-edge)*8.));
+        if laser {
+            let ring=(r-18.-t*965.)*.23;
+            fringe+=.71*exp(-ring*ring)*(1.-smoothstep(.022,.117,t));
+        } else {
+            // Thin ballistic streaks depart at different angles and speeds.
+            var spark=0.;
+            for (var i=0u;i<4u;i++) {
+                let k=fract(seed*2.71+f32(i)*.618);
+                let angle=(k-.5)*3.65;
+                let dir=vec2f(sin(angle),cos(angle));
+                let v=p+vec2f(0.,3900.*t*t);
+                let along=abs(dot(v,dir)-radius*.45-t*(645.+k*890.));
+                let across=abs(dot(v,vec2f(-dir.y,dir.x)));
+                spark=max(spark,(1.-smoothstep(1.,10.,along))*(1.-smoothstep(.29,1.6,across)));
+            }
+            fringe+=spark*(1.-smoothstep(.027,.129,t));
+        }
+    }
+    let veil=p-vec2f((seed-.67)*t*144.,t*338.);
+    let reach=16.+t*135.;
+    var haze=0.;
+    if !laser && t>.009 && length(veil)<reach*2. {
+        let a=veil/vec2f(reach,1.45*reach);
+        let billow=grain(vec3f(a*1.9,seed*12.+t*3.));
+        let curl=grain(vec3f(a*4.+billow,seed*17.-t*4.));
+        let fog=max(0.,billow*.91+curl*.47-.36);
+        haze=.46*fog*(1.-smoothstep(.17,1.36,length(a)))
+            *smoothstep(.01,.056,t)*(1.-smoothstep(.093,.38,t));
+    }
+    let alpha=min(1.,1.37*hot+fringe+haze)*(1.-smoothstep(169.,195.,r))
+        *(1.-.76*gun.view.w)*(1.-gun.signal.z);
+    if alpha<.003 { discard; }
+    let vapor=mix(vec3f(.64,.69,.72),warm,.32*flash);
+    let fire=mix(warm,core,smoothstep(.043,.48,hot));
+    return vec4f(mix(vapor,fire,min(1.,(hot+fringe)/alpha)),alpha);
+}
+
 @fragment fn surface(s: Varying) -> @location(0) vec4f {
-    var n = normalize(s.n);
+    let n = normalize(s.n);
     let v = normalize(-s.pos);
     let id = s.kind;
     let p = s.local;
     let pixel = max(.001,length(fwidth(p)));
     let inkPixel = length(fwidth(s.detail)*vec2f(3.,5.));
     if id==20u { return stamp(s.detail, inkPixel); }
+    if id==21u { return vec4f(element(s.detail,n,v,s.part),1.); }
     if id==14u { return vec4f(optic(s,n,v),1.); }
     if id==11u {
-        // Anti-reflection film. A tiny reflection across the corner of the
-        // glass leaves the target and the collimated dot unobstructed.
-        let streak = smoothstep(.8,1.,sin((p.x+p.y)*.17));
-        return vec4f(.08,.49,.56,.065+.09*streak);
+        let film=coated(n,v);
+        // Darken only the immediate surround of the emitter while aimed.
+        let d=length(p.xy-vec2f(0.,gun.glass.x));
+        let ink=.67*gun.view.w*(1.-smoothstep(1.03,1.59,d));
+        return vec4f(film.rgb*(1.-ink),film.a+ink);
     }
-    if id==17u {
-        let flicker = random(floor(p*.16+gun.view.z*123.));
-        let c = select(vec3f(1.,.47+.49*flicker,.08+.45*flicker),vec3f(.15,.91,1.),gun.glass.w==8.);
-        return vec4f(c,gun.signal.x*(.49+.51*flicker));
-    }
+    if id==17u { return discharge(p.xy); }
     let seed = gun.coating.a;
     let mottling = grain(p*.071+seed);
     let brush = grain(p*vec3f(.93,1.3,.048)+seed);
-    let grit = random(floor(p*3.6));
-    let fine = mix(brush,grit,.42)-.5;
+    let grainScale = 1.-smoothstep(.18,.81,pixel);
+    let grit = mix(.5,random(floor(p*3.6)),grainScale);
+    let fine = (mix(brush,grit,.42)-.5)*(1.-smoothstep(.73,2.8,pixel));
     var albedo = vec3f(.22,.238,.255);
     var rough=.39;
     var metal=.78;
     var glow=vec3f(0.);
-    var opacity=1.;
     switch id {
         case 1u: {albedo=vec3f(.285,.302,.315); rough=.285; metal=.91;}
         case 2u: {albedo=vec3f(.092,.099,.096); rough=.76; metal=.0;}
@@ -183,7 +291,8 @@ fn stamp(uv: vec2f, filterSize: f32) -> vec4f {
             let fiber = weave*(1.-smoothstep(.42,1.6,pixel));
             albedo=select(vec3f(.187,.146,.118),gun.coating.rgb*.63,textile)
                 * (.72+.2*fiber+.19*fine+.22*mottling+.35*creases);
-            rough=select(.56,.88,textile);
+            // Burnish the crests of the leather and leave the folds matte.
+            rough=select(.68-.24*creases,.86,textile);
             metal=0.;
         }
         case 12u: {glow=vec3f(.16,1.,.69);}
@@ -201,29 +310,54 @@ fn stamp(uv: vec2f, filterSize: f32) -> vec4f {
         }
         default: {}
     }
-    let wear = smoothstep(.57,.83,s.detail.x*.61+brush*.18+mottling*.28)
-        *select(0.,1.,metal>.15);
-    albedo = mix(albedo,vec3f(.66,.67,.635),.56*wear);
-    rough = clamp(rough+.115*fine-.085*wear,.19,.96);
-    albedo *= .91+.13*s.detail.y+.084*fine+.086*mottling;
+    if metal>.15 {
+        // Wear reveals the metal beneath the coating. The local bevel
+        // mask follows moving parts and the scratches are stable at rest.
+        let edge = smoothstep(.44,.89,s.detail.x);
+        let cuts = grain(p*vec3f(.24,.36,.29)+seed*.31);
+        let chip = edge*smoothstep(.29,.67,.65*cuts+.24*mottling+.18*brush);
+        let stripe = abs(fract(.17*p.y+.11*p.x+.016*p.z+seed+.22*mottling)-.5);
+        let width = max(.014,.09*pixel);
+        let nick = (1.-smoothstep(0.,width,stripe))*(.014/width)
+            *smoothstep(.56,.78,.62*mottling+.38*brush);
+        let abrasion = select(.26,.76,id==3u || id==7u || id==5u);
+        let wear = min(.92,chip*abrasion+.72*nick);
+        albedo=mix(albedo,vec3f(.69,.706,.694),wear);
+        rough-=.16*wear;
+        metal=mix(metal,.88,wear);
+    }
+    rough = clamp(rough+.115*fine,.18,.96);
+    albedo *= .89+.13*s.detail.y+.096*fine+.095*mottling;
     let color = albedo*albedo;
     let l = normalize(gun.light.xyz);
-    let sky = clamp(gun.light.w,.2,1.6);
+    let sky = clamp(gun.light.w,.24,1.6);
+    let up = gun.up.xyz;
     let rim = pow(max(0.,1.-abs(dot(n,v))),3.);
     let r = reflect(-v,n);
     let f0 = mix(vec3f(.038),color,metal);
-    let hemi=mix(vec3f(.23,.17,.136),vec3f(.67,.81,1.),n.y*.5+.5);
-    let key=max(dot(n,l),0.)*vec3f(1.,.894,.71);
-    let band = (r.x+.45)*3.8;
-    let strip = exp(-band*band)*smoothstep(-.4,.9,r.y);
-    let reflection = vec3f(.71,.84,1.)*(.08+.45*smoothstep(.12,.78,r.y)+strip*1.12);
-    let fill = glint(n,v,normalize(vec3f(-.68,.52,-.41)),f0,max(.36,rough));
-    let highlights=glint(n,v,l,f0,rough)*vec3f(1.,.89,.72)+fill*vec3f(.44,.65,1.);
-    let flash=gun.signal.x*select(vec3f(1.,.39,.07),vec3f(.05,.64,1.),gun.glass.w==8.);
-    let direct = color*(hemi+1.4*key)*(1.-.6*metal);
-    let bounced = reflection*(f0+rim*.18)*(1.-rough*.68);
-    let lit = (direct+bounced+highlights)*sky + flash*(.09+color*1.6);
-    return vec4f(sqrt(max(lit/(.88+lit),vec3f(0.)))+glow,opacity);
+    let skyTint=gun.ambient.rgb;
+    let earth=gun.ground.rgb;
+    let hemi=mix(earth,skyTint,.5+.5*dot(n,up));
+    let visible=mix(gun.sunlight.a,gun.ambient.a,smoothstep(0.,gun.muzzle.w,p.z));
+    let sun=gun.sunlight.rgb*visible;
+    let key=max(dot(n,l),0.)*sun;
+    let reflection=surroundings(r,rough);
+    let fill = glint(n,v,normalize(up*.56+vec3f(-.68,0.,-.41)),f0,max(.36,rough));
+    let highlights=glint(n,v,l,f0,rough)*sun+fill*skyTint*.84;
+    let direct=color*(hemi+1.4*key)*(1.-.6*metal);
+    let bounced=reflection*(f0+rim*.19)*(1.-rough*.72);
+    var lit=(direct+bounced+highlights)*sky;
+    if gun.signal.x>0. {
+        // Short-range spill falls away along the barrel. Only a small
+        // bounce reaches the shadowed side and the shooter's sleeve.
+        let delta=gun.muzzle.xyz-s.pos;
+        let range=dot(delta,delta);
+        let face=max(0.,dot(n,delta)*inverseSqrt(range+4.));
+        let heat=gun.signal.x*(.15+face)/(1.+range/53000.);
+        let flash=select(vec3f(1.,.32,.052),vec3f(.05,.64,1.),gun.glass.w==8.);
+        lit+=flash*heat*(.56+2.4*color+rim);
+    }
+    return vec4f(sqrt(max(lit/(.86+lit),vec3f(0.)))+glow,1.);
 }
 
 @vertex fn cover(@builtin(vertex_index) i:u32) -> @builtin(position) vec4f {

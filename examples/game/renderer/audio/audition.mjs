@@ -7,12 +7,15 @@ import { CUE } from '../../client/src/mobpit/habitat-sound.ts';
 
 const file = process.argv[2];
 if (!file) throw new Error('Give an output WAV path');
+const rate = Number(process.argv[3] ?? 48000);
+if (!Number.isInteger(rate) || rate < 8000 || rate > 192000) {
+	throw new Error('Give a whole-number sample rate from 8000 to 192000 Hz');
+}
 const bytes = await readFile(
 	fileURLToPath(new URL('../../client/public/mobpit-renderer/mobpit_audio.wasm', import.meta.url))
 );
 const { instance } = await WebAssembly.instantiate(bytes, {});
 const bus = instance.exports;
-const rate = 48000;
 bus.audio_init(rate, 0xc0ffee);
 const take = [];
 const harbour = new Harbour();
@@ -68,7 +71,10 @@ cue(15.7, 'cooled');
 
 for (let i = 0; i < 4; i++) cue(16.32 + i * 0.37, 'step', i > 1 ? 1 : 3, i % 2 ? 0.15 : -0.15);
 cue(17.81, 'slide');
+cue(17.78, 'step', 5, -0.86, 8);
 cue(18.08, 'call', 1, -0.56, 6);
+cue(18.19, 'step', 6, -0.67, 6);
+cue(18.53, 'step', 5, -0.51, 5);
 cue(18.95, 'shot', 4, -0.56, 13, 0.27);
 cue(19.04, 'whiz', 0, 0.71);
 cue(19.24, 'shot', 4);

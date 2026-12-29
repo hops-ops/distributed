@@ -47,7 +47,28 @@ impl Inner {
         let root = gpu.scene_mut().insert(NodeKind::Group);
         let ribbon = &self.particles.ribbon;
         prepare(gpu, root, &bolt, ribbon, [false; 2], Vector3::ZERO)?;
-        if let Some(env) = &mut self.environment {
+        if let Some(site) = &mut self.training {
+            // Practice lighting is fixed. The scope's 1px placeholder and
+            // the next main frame suffice, then retire the whole group.
+            site.warmup = Some(root);
+            let face = Arc::new(mesh_from(vec![0.; 3], vec![0.; 2], vec![0; 3])?);
+            for kind in [particles::Kind::Fragments, particles::Kind::Canister] {
+                let material = Arc::new(Material::Basic(self.particles.surface(kind)));
+                prepare(gpu, root, &material, &face, [false; 2], Vector3::ONE)?;
+            }
+            for alpha in [OPACITY_STEPS, OPACITY_STEPS / 2] {
+                let tracer = self.overlay_material(0, alpha);
+                prepare(
+                    &mut self.gpu,
+                    root,
+                    &tracer,
+                    &face,
+                    [false; 2],
+                    Vector3::ONE,
+                )?;
+            }
+            self.arms.prepare_lens(&mut self.gpu, self.camera)?;
+        } else if let Some(env) = &mut self.environment {
             let mut card = triangle()?;
             set_colors(&mut card, vec![1.; 3])?;
             let dust = &env.dust.material;

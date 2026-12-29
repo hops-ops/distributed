@@ -2,7 +2,8 @@ import { PIT_WORLD, type ArmsHit, type GunfireEvent } from '#mobpit';
 import { parseRoom, ROOM_SIZE, type MobPitClient, type Vec3 } from '../client.ts';
 import type { HabitatSound, SoundCue } from '../habitat-sound.ts';
 import { distance, STEP } from './flight.ts';
-import { IMPACT, materialOf } from './materials.ts';
+import { ReportedPaths } from './reports.ts';
+import { BLAST, IMPACT, type ImpactLook, materialOf } from './materials.ts';
 import { Grenades, BOUNCE, REST, STUCK, THROW, SMOKE, POUCH, bearingTo } from './thrown.ts';
 import { Clouds, drawn } from './smoke.ts';
 import { passBy, Suppression } from './suppression.ts';
@@ -13,10 +14,10 @@ export type Particle = {
 	kind: 'cloud' | 'fragments' | 'mark' | 'water' | 'blast' | 'flash' | 'canister' | 'bolt';
 	age?: number;
 	sparks?: number;
-	chips?: number;
 	speed?: [number, number];
-	gravity?: number;
-	dust?: number;
+	sparkLife?: [number, number];
+	chips?: ImpactLook['chips'];
+	clearance?: number;
 };
 
 export type Effect = (
@@ -71,6 +72,7 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 	let enabled = true;
 	const own = (zone: string, by: number) => pit.room() === zone && pit.hello()?.entity === by;
 	const active = new Map<string, number>();
+	const paths = new ReportedPaths();
 	const warnings: Warning[] = [];
 	let present = (_entity: number) => true;
 	let feels = (_entity: number) => ({ crack: true, suppress: true });
@@ -79,6 +81,7 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 		warnings.length = 0;
 		clouds.clear();
 		active.clear();
+		paths.clear();
 	}
 	const trace = (from: Vec3, dir: Vec3, range: number) => {
 		if (!pit.pures.loaded()) return Infinity;
@@ -118,6 +121,16 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 		sound.cue(name, { kind, level, pan, metres, enclosure, blocked, rear });
 	}
 
+	function fragments(at: Vec3, normal: Vec3, look: ImpactLook, bounce = false) {
+		const { sparks, chips } = look;
+		const hot = reduceFlashes() ? 0 : sparks.count;
+		const life = Math.max(hot ? sparks.life[1] : 0, chips.count ? chips.life[1] : 0);
+		if (!life) return;
+		effect([at], bounce ? 0x59eeff : colour(sparks.colour), 1, life * 1000, undefined, normal, {
+			kind: 'fragments', sparks: hot, speed: sparks.power, sparkLife: sparks.life, chips
+		});
+	}
+
 	function contacts(zone: string, hits: readonly ArmsHit[], mine: boolean, origin?: Vec3, suppress = true) {
 		// One compass arc per volley, including multi-pellet impacts. Use
 		// the shooter's origin instead of the point on our own capsule.
@@ -146,15 +159,7 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 					played === 1 ? 1 : 0.45
 				);
 			}
-			const c = bounce ? 0x59eeff : colour(look.sparks.count ? look.sparks.colour : look.chips.colour);
-			effect([p], c, 1, 500, undefined, normal, {
-				kind: 'fragments',
-				sparks: reduceFlashes() ? 0 : look.sparks.count,
-				chips: look.chips.count,
-				dust: colour(look.chips.colour),
-				speed: look.sparks.power,
-				gravity: look.chips.gravity
-			});
+			fragments(p, normal, look, bounce);
 			const mark = look.mark;
 			if (mark && !bounce && h.kind !== 4)
 				effect([p], colour(mark.tint), mark.size * 0.5, mark.spreads ? 530 : 4200, undefined, normal, {
@@ -176,6 +181,20 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 		}
 	}
 
+	// A pass can follow a reflection or an exit. Measure only the open leg
+	// beside the listener, and play at most one crack per volley.
+	function nearMiss(key: string, from: Vec3, end: Vec3, suppress: boolean) {
+		if (active.has(key)) return;
+		const length = distance(from, end);
+		if (length < 1e-4) return;
+		const travel = end.map((x, j) => (x - from[j]) / length) as Vec3;
+		const pass = passBy(scene(from), scene(travel), scene(end), scene(ear));
+		if (!pass || pass.miss >= 3) return;
+		if (suppress) suppression.round({ pass: pass.miss });
+		placed('whiz', offset(from, travel, pass.along), 0, 0.85);
+		active.set(key, clock() + 1);
+	}
+
 	function gunfire(g: GunfireEvent, zone: string) {
 		const mine = own(g.source || zone, g.by);
 		const start = xyz(zone, g);
@@ -193,26 +212,20 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 					});
 			}
 		}
-		const traces = new Map<number, Vec3[]>();
-		for (const h of g.hits) {
-			const key = zone + ':' + g.by + ':' + g.shot + ':' + h.round;
-			const from = mine
+		for (const [i, path] of paths.read(zone, g)) {
+			const origin = xyz(zone, path.from);
+			const from = mine && !path.exits
 				? offset([start[0] + Math.sin(yaw) * 0.09, start[1] - Math.cos(yaw) * 0.09, start[2] - 0.098], dir, 0.54)
-				: start;
-			const points = traces.get(h.round) ?? [from];
-			const end = xyz(zone, h);
-			if (!mine && response.crack && points.length === 1 && h.round === 0 && !active.has(key)) {
-				const pass = passBy(scene(start), scene(dir), scene(end), scene(ear));
-				if (pass && pass.miss < 3) {
-					if (response.suppress) suppression.round({ pass: pass.miss });
-					placed('whiz', offset(start, dir, pass.along), 0, 0.85);
-					active.set(key, clock() + 1);
-				}
+				: origin;
+			const points = [from];
+			let at = origin;
+			const key = zone + ':' + g.source + ':' + g.by + ':' + g.shot;
+			for (const h of path.hits) {
+				const end = xyz(zone, h);
+				if (!mine && response.crack && h.kind !== 7 && i === 0) nearMiss(key, at, end, response.suppress);
+				at = end;
+				points.push(end);
 			}
-			points.push(end);
-			traces.set(h.round, points);
-		}
-		for (const [i, points] of traces) {
 			if (laser) {
 				effect(points, 0x2fbded, 0.024, 525);
 				if (!reduceFlashes()) effect(points, 0xbfffff, 0.009, 135);
@@ -299,15 +312,15 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 						const d = feels(g.by).suppress ? distance(p, ear) : Infinity;
 						if (d < 15) suppression.round({ strike: d });
 						if (d < 10) knock(1.5 * (1 - d / 10), yaw - Math.atan2(p[1] - ear[1], p[0] - ear[0]));
-						if (!reduceFlashes()) effect([p], 0xffc363, 1.56, 730, undefined, undefined, { kind: 'blast' });
-						effect([p], 0xffae46, 1, 500, undefined, [0, 0, 1], {
-							kind: 'fragments',
-							sparks: reduceFlashes() ? 0 : 12,
-							chips: 12,
-							speed: [6, 13],
-							gravity: -9.8,
-							dust: 0x635145
-						});
+						if (!reduceFlashes()) {
+							// The volume meets the floor below a resting grenade.
+							// Airbursts with no surface close by keep the full plume.
+							const below = trace(p, [0, 0, -1], 2);
+							effect([p], 0xffc363, 1.56, 860, undefined, undefined, {
+								kind: 'blast', clearance: Number.isFinite(below) ? below : undefined
+							});
+						}
+						fragments(p, [0, 0, 1], BLAST);
 					}
 					contacts(zone, g.burst.hits, own(zone, g.by), p, feels(g.by).suppress);
 				}

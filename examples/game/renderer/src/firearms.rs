@@ -1,5 +1,6 @@
 //! A procedural FPS lab kit. Everything from the bent magazine to the eye
 //! relief is in the same grip frame. See ports/firearms.md for provenance.
+pub mod bounds;
 pub mod carry;
 mod gloves;
 mod mounts;
@@ -11,7 +12,7 @@ use game_sim::mobpit::arms::loadouts::{self, code, GRIP, MAGAZINE, MUZZLE, OPTIC
 use glam::{Quat, Vec3};
 #[cfg(target_arch = "wasm32")]
 pub use shape::Vertex;
-pub use shape::{Finish, Part, Shape};
+pub use shape::{Detail, Finish, Part, Shape};
 use Finish::*;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -70,8 +71,26 @@ impl Kit {
         }
     }
 
-    pub fn build(self, coarse: bool) -> Shape {
-        let mut mesh = Shape::new(self.seed, coarse);
+    fn pistol_extension(self) -> f32 {
+        if code(self.parts, MAGAZINE) > 0 {
+            25.
+        } else {
+            0.
+        }
+    }
+
+    pub fn muzzle_end(self, s: Sockets) -> f32 {
+        s.muzzle
+            + match code(self.parts, MUZZLE) {
+                1 => 153.,
+                2 => 66.,
+                _ if self.slot == 2 => 2.,
+                _ => 0.,
+            }
+    }
+
+    pub fn build(self, detail: Detail) -> Shape {
+        let mut mesh = Shape::new(self.seed, detail);
         let mounts = self.sockets();
         match self.slot {
             2 => mesh.pistol(),
@@ -81,9 +100,9 @@ impl Kit {
             _ => mesh.lance(),
         }
         mesh.fittings(self, mounts);
-        if !coarse {
+        if detail != Detail::Replica {
             mesh.hands(self, mounts);
-            mesh.effects(self, mounts);
+            mesh.effects(self);
         }
         mesh
     }
@@ -122,7 +141,7 @@ impl Shape {
                     [3., 60., 28.],
                     1.49,
                 );
-                if !s.coarse {
+                if s.detail != Detail::Replica {
                     let badge = [side * 17., base - 55., -16.];
                     s.rotate(badge, Quat::from_rotation_x(0.68), |m| {
                         m.block(Steel, badge, [1., 12., 12.], 0.4);
@@ -131,7 +150,7 @@ impl Shape {
                 }
             }
             s.pins(16.8, &[[base - 36., -21.], [base - 80., -11.]]);
-            if !s.coarse {
+            if s.detail != Detail::Replica {
                 for i in 0..9 {
                     s.block(
                         Grip,
@@ -204,7 +223,7 @@ impl Shape {
             0.22,
             16,
         );
-        if !self.coarse {
+        if self.detail != Detail::Replica {
             for sign in [-1., 1.] {
                 for f in [-18., 0., 18.] {
                     let mut path = rings(sign * 12.3, 2., 3.);
@@ -232,7 +251,7 @@ impl Shape {
             [17., 4., 10. * n as f32],
             1.,
         );
-        if self.coarse {
+        if self.detail == Detail::Replica {
             return;
         }
         for i in 0..n {
@@ -246,7 +265,7 @@ impl Shape {
     }
 
     fn pins(&mut self, half: f32, centres: &[[f32; 2]]) {
-        if self.coarse {
+        if self.detail == Detail::Replica {
             return;
         }
         for &[h, f] in centres {
@@ -275,6 +294,18 @@ impl Shape {
 mod tests {
     use super::*;
 
+    fn assert_outward(mesh: &Shape) {
+        // The foreground culls back faces, including the front element,
+        // stamped numerals and the camera-facing flash. Ignore collapsed
+        // corners where the triangle has zero area within f32 precision.
+        for face in mesh.indices.as_chunks::<3>().0 {
+            let vertices = face.map(|i| mesh.vertices[i as usize]);
+            let [a, b, c] = vertices.map(|v| Vec3::from(v.position));
+            let normal: Vec3 = vertices.iter().map(|v| Vec3::from(v.normal)).sum();
+            assert!((b - a).cross(c - a).dot(normal) >= -1e-4, "{vertices:?}");
+        }
+    }
+
     #[test]
     fn complete_bounded_meshes_for_all_legal_combinations() {
         for slot in [2, 3, 4, 5, 8] {
@@ -282,18 +313,50 @@ mod tests {
                 let Some(kit) = Kit::checked(slot, parts, 28) else {
                     continue;
                 };
-                let m = kit.build(false);
+                let m = kit.build(Detail::Full);
                 assert!(
                     (1_000..120_000).contains(&m.vertices.len()),
                     "{kit:?}: {} verts",
                     m.vertices.len()
                 );
                 assert!(m.indices.iter().all(|i| (*i as usize) < m.vertices.len()));
+                assert_outward(&m);
                 for v in &m.vertices {
                     assert!(Vec3::from(v.position).is_finite());
                     assert!(Vec3::from(v.normal).is_normalized(), "{kit:?} {v:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn software_keeps_every_part_and_material_with_less_geometry() {
+        use std::collections::BTreeSet;
+        for (slot, parts) in [(2, 0), (3, 2), (4, 0), (4, 1), (5, 0), (8, 0)] {
+            let kit = Kit::checked(slot, parts, 281).unwrap();
+            let full = kit.build(Detail::Full);
+            let compact = kit.build(Detail::Compact);
+            let surfaces = |mesh: &Shape| {
+                mesh.vertices
+                    .iter()
+                    .map(|v| (v.part as u8, v.finish as u8))
+                    .collect::<BTreeSet<_>>()
+            };
+            assert_outward(&compact);
+            assert_eq!(surfaces(&compact), surfaces(&full));
+            assert!(
+                compact.indices.len() * 2 < full.indices.len(),
+                "{kit:?}: {} vs {} triangles",
+                compact.indices.len() / 3,
+                full.indices.len() / 3
+            );
+            assert!(compact
+                .indices
+                .iter()
+                .all(|i| (*i as usize) < compact.vertices.len()));
+            assert!(compact.vertices.iter().all(
+                |v| Vec3::from(v.position).is_finite() && Vec3::from(v.normal).is_normalized()
+            ));
         }
     }
 
@@ -305,7 +368,7 @@ mod tests {
             (4, 1, 104., -4., 12.5),
         ] {
             let kit = Kit::checked(slot, parts, 2).unwrap();
-            let m = kit.build(false);
+            let m = kit.build(Detail::Full);
             let mut count = 0;
             for v in m.vertices.iter().filter(|v| v.finish == Lens as u8 as f32) {
                 let [x, y, z] = v.position;
@@ -313,6 +376,19 @@ mod tests {
                 count += 1;
             }
             assert!(count >= 32);
+            let mut front = m
+                .vertices
+                .iter()
+                .filter(|v| v.finish == Objective as u8 as f32);
+            let inset = match (slot, parts) {
+                (3, 2) => 412.,
+                (3, _) => 312.,
+                _ => 102.,
+            };
+            assert!(front.clone().count() >= 32);
+            assert!(front.all(|v| v.normal == [0., 0., 1.]
+                && (v.position[2] - f - inset).abs() < 0.01
+                && (v.detail[0].hypot(v.detail[1]) - 1.).abs() < 1e-5));
         }
     }
 
@@ -321,7 +397,7 @@ mod tests {
         let generate = |slot, seed| {
             Kit::checked(slot, 0, seed)
                 .unwrap()
-                .build(false)
+                .build(Detail::Full)
                 .vertices
                 .into_iter()
                 .map(|v| v.position)
@@ -344,6 +420,11 @@ fn shader_compiles_and_validates() {
     let source = include_str!("render/firearms.wgsl");
     let module = naga::front::wgsl::parse_str(source)
         .unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
+    let frame = module.types.iter().find_map(|(_, ty)| match &ty.inner {
+        naga::TypeInner::Struct { span, .. } if ty.name.as_deref() == Some("Frame") => Some(*span),
+        _ => None,
+    });
+    assert_eq!(frame, Some(std::mem::size_of::<pose::Uniforms>() as u32));
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::empty(),
