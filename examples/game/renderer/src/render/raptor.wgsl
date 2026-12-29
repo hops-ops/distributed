@@ -5,6 +5,29 @@ fn turn_feather(p:vec2<f32>, a:f32)->vec2<f32> {
     let s=sin(a);
     return vec2(c*p.x-s*p.y,s*p.x+c*p.y);
 }
+// Square distance from the coverts to the middle of the leather.
+// Both sides of the Y follow the keel. The owl carries more down.
+fn to_strap(p:vec3<f32>,a:vec3<f32>,b:vec3<f32>)->f32 {
+    let d=b-a;
+    let v=p-a;
+    let off=v-d*saturate(dot(v,d)/dot(d,d));
+    return dot(off,off);
+}
+fn harness_pressure(p:vec3<f32>,owl:bool)->f32 {
+    if p.x<.103 || p.y>.035 {return 0.;}
+    let side=vec2(p.y,abs(p.z));
+    let down=select(0.,.011,owl);
+    let q=vec3(p.x,side-down*normalize(side-vec2(.036,0.)));
+    let a=vec3(.176,-.085,.009);
+    let b=vec3(.19,-.057,.04);
+    let c=vec3(.189,-.029,.073);
+    let d=vec3(.165,-.01,.098);
+    let e=vec3(.132,.008,.111);
+    let lane=min(min(to_strap(q,a,b),to_strap(q,b,c)),min(to_strap(q,c,d),to_strap(q,d,e)));
+    let disc=q-vec3(.176,-.086,0.);
+    let bezel=1.-smoothstep(.00083,.00193,dot(disc,disc));
+    return max(bezel,1.-smoothstep(.000084,.000534,lane));
+}
 var<private> feather_normal:vec3<f32>;
 fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     let joint=i32(round(uv.x));
@@ -71,7 +94,10 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     } else if joint==8 || joint==9 {
         let keel=vec3(.014,.014,0.);
         let root=normalize((p-keel)*vec3(.27,1.,1.));
-        feather_normal=mix(select(-n,n,dot(n,root)>0.),root,.61);
+        if charm_shown(29,u.custom[3].w) {
+            q-=root*(.0032*harness_pressure(p,u.custom[3].y>.5));
+        }
+        feather_normal=mix(select(-n,n,dot(n,root)>0.),root,.72);
     } else if joint>=3 && joint<=7 {
         let neck=vec2(.214,0.);
         let face=turn_feather(p.xz-neck,body.w)+neck;

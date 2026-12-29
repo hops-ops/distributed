@@ -68,11 +68,11 @@ impl Palette {
                 0.91,
                 (az * 17. + 1.03 * (5. * az + 16. * x).sin() + x * 6. + 1.51 * seed).sin(),
             );
-            let streak = (0.77 * stripe + 0.47 * shaft) * ease(0.39, 0.935, seed + 0.39 * belt);
-            let warmth = 0.038 + 0.13 * flank + 0.21 * neck;
+            let streak = (0.39 * stripe + 0.67 * shaft) * ease(0.41, 0.963, seed + 0.33 * belt);
+            let warmth = 0.084 + 0.18 * flank + 0.43 * neck;
             let breast = pale.lerp(self.back, warmth);
-            let stain = (0.76 + 0.42 * belt + streak * 0.17) * streak + 0.173 * belt;
-            breast.lerp(self.ink, stain.min(0.95))
+            let stain = (0.77 + 0.29 * belt + streak * 0.13) * streak + 0.198 * belt;
+            breast.lerp(self.ink, stain.min(0.92))
         };
         underside.lerp(back, saddle)
     }
@@ -83,7 +83,7 @@ const STRAP: u8 = 29;
 /// Set the pin on the slope of the keel, just clear of the coverts.
 /// Keep the same seating with the lower resolution body.
 pub(super) fn clasp(m: &mut Plumage, owl: bool) {
-    let fit = |dt: f32| Vec3::from(surface(0.753 + dt, PI, 0.013, owl));
+    let fit = |dt: f32| Vec3::from(surface(0.753 + dt, PI, 0.011, owl));
     let tangent = fit(0.001) - fit(-0.001);
     let mut setting = crate::charm::Setting {
         positions: &mut m.positions,
@@ -96,15 +96,28 @@ pub(super) fn clasp(m: &mut Plumage, owl: bool) {
     // beneath the scapular feathers short of the moving wing joint.
     let hide = Vec3::from(linear(if owl { 0x364957 } else { 0x673921 }));
     for side in [-1., 1.] {
-        m.grid(STRAP, [22, 8], [10, 5], |t, u| {
+        let band = |t: f32, u: f32, piping: f32| {
             let (across, thick) = (u * TAU).sin_cos();
             let arch = (1.2 * PI * t).sin();
-            let x = 0.752 + 0.061 * arch - 0.154 * t * t + 0.018 * across;
+            let x = 0.752 + 0.061 * arch - 0.154 * t * t + (0.018 + 0.0025 * piping) * across;
             let az = PI + side * (0.092 + 1.726 * t);
-            let lift = 0.0133 + 0.0036 * thick - 0.028 * ease(0.68, 1., t);
+            let lift = 0.0106 + (0.0033 + 0.0019 * piping) * thick - 0.028 * ease(0.68, 1., t);
             let leather = hide * (0.64 + 0.46 * thick);
             (surface(x, az, lift, owl), leather.into())
-        });
+        };
+        m.grid(STRAP, [22, 8], [10, 5], |t, u| band(t, u, 0.));
+        if !m.distant {
+            // A rolled brass keeper. The distant mesh uses the strip
+            // of brass on the leather itself, in the same place.
+            let start = m.uv.len();
+            m.patch(STRAP, 6, 12, |t, u| {
+                let roll = ease(0., 0.32, t.min(1. - t));
+                band(0.167 + 0.038 * t, u, 1.12 * roll - 0.12)
+            });
+            for pair in m.uv[start..].chunks_exact_mut(2) {
+                pair[1] += 2.;
+            }
+        }
     }
 }
 
@@ -156,8 +169,8 @@ pub(super) fn build(m: &mut Plumage, owl: bool) {
             let fan = az.sin() * ease(0.39, 0.96, origin) * 0.15 + (random() - 0.5) * 0.069;
             m.patch(CONTOUR, 3, 2, |t, u| {
                 let cross = 2. * u - 1.;
-                let tip = (1. - 0.91 * t * t * t) * cross;
-                let x = origin - span * t;
+                let tip = (1. - 0.59 * t * t * t) * cross;
+                let x = origin - span * t * (1. - 0.142 * cross * cross * ease(0.52, 0.99, t));
                 let angle = az + width * tip + fan * t;
                 let p = surface(x, angle, 0.001 + lift * t - 0.002 * tip * tip, owl);
                 let c = palette.color(x, angle, seed, 1. - cross.abs());
@@ -175,7 +188,7 @@ pub(super) fn build(m: &mut Plumage, owl: bool) {
         let width = 0.038 + 0.056 * random();
         let flick = 0.079 * az.sin() * ease(0.41, 0.86, origin) + 0.123 * (random() - 0.5);
         let tail = 0.073 * (random() - 0.5);
-        let dark = palette.color(origin, az, seed, 0.74);
+        let dark = palette.color(origin, az, seed, 0.59);
         let light = palette.color(origin - span, az + flick, seed, 0.32);
         m.patch(HACKLE, 2, 1, |t, u| {
             let x = origin - span * t;
@@ -189,5 +202,46 @@ pub(super) fn build(m: &mut Plumage, owl: bool) {
             );
             (p, (dark.lerp(light, t) * (0.87 + 0.22 * t)).into())
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leather_is_seated_between_the_underside_and_face_of_the_clasp() {
+        for (owl, distant) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut m = Plumage {
+                distant,
+                ..Default::default()
+            };
+            clasp(&mut m, owl);
+            let points = m
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(m.uv.as_chunks::<2>().0);
+            let mut centres = points
+                .clone()
+                .filter(|(_, uv)| **uv == [26., 0.5])
+                .map(|(p, _)| Vec3::from(*p));
+            let back = centres.next().unwrap();
+            let face = centres.next().unwrap();
+            let axis = (face - back).normalize();
+            let mut joined = [false; 2];
+            for (&p, &[u, t]) in points {
+                if u.round() != f32::from(STRAP) || t > 0.11 {
+                    continue;
+                }
+                let d = face - Vec3::from(p);
+                if d.reject_from_normalized(axis).length() < 0.028 {
+                    assert!(d.dot(axis) > 0.003 && d.dot(axis) < face.distance(back));
+                    joined[usize::from(p[2] > 0.)] = true;
+                }
+            }
+            assert_eq!(joined, [true; 2]);
+        }
     }
 }

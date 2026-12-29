@@ -33,6 +33,10 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         if part==28 && dot(g,g)>1.e-19 {
             m.normal=normalize(select(-g,g,dot(v,g)>0.));
         }
+        let ray=(transpose(u.view)*vec4(reflect(-v,m.normal),0.)).xyz;
+        let line=1.-smoothstep(.026,.186,abs(ray.y-.27));
+        let glow=.19*smoothstep(-.21,.71,ray.y)+.36*line;
+        m.emissive+=glow*(1.-.76*evening())*sqrt(color)*charm_metal*vec3(1.,.94,.77);
         m.metalness=charm_metal;
         m.roughness=select(.21+.12*charm_metal,.53-.28*charm_metal,part==29);
         m.emissive+=charm_light*(.82+.71*length(sheen.rgb)+.34*edge);

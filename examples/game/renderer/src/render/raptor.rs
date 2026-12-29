@@ -93,6 +93,7 @@ impl Flock {
                 include_str!("charm.wgsl"),
                 include_str!("raptor.wgsl"),
                 "\n",
+                include_str!("fibre.wgsl"),
                 include_str!("charm-color.wgsl"),
                 include_str!("raptor-color.wgsl")
             ),

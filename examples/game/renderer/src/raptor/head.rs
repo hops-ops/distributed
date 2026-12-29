@@ -180,7 +180,10 @@ impl Head {
             m.patch(DOWN, 2, 1, |t, u| {
                 let tip =
                     at + dir * t + across * ((u * 2. - 1.) * (1. - 0.93 * t * t) + bend * t * t);
-                let pos = self.surface(tip, -0.00025 + lift * t);
+                let mut pos = self.surface(tip, -0.00025 + lift * t);
+                // Loose feathers at the lower cheek overlap the throat.
+                let down = ease(-0.27, -0.88, at.y) * ease(2.06, 0.81, at.x.abs());
+                pos.y -= (0.007 + 0.009 * seed) * down * t * t;
                 (
                     pos.into(),
                     (pigment.lerp(tip_color, 0.68 * t) * (0.87 + 0.25 * t)).into(),

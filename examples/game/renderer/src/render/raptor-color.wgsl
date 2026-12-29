@@ -49,6 +49,60 @@ fn raptor_eye(s:VertexOut,skin:vec3<f32>,p:vec2<f32>,aa:f32)->vec3<f32> {
     return mix(edge,ball,eye_wet);
 }
 
+fn leather(coord:vec2<f32>,dt:f32,dye_base:vec3<f32>){
+    // UV.x goes all the way around the rolled strap. Use its
+    // transverse offset to place a stitched channel at each edge.
+    let x=-sin(3.141593*coord.x);
+    let z=abs(x);
+    let keeper=coord.y>1.5;
+    let y=select(coord.y,.167+.038*(coord.y-2.),keeper);
+    let grain=comb(vec2(x*5.8,y*125.));
+    let outl=comb(vec2(x*12.,y*229.));
+    let dash=fract(29.*y)-.5;
+    let groove=1.-smoothstep(.046,.21,abs(z-.641));
+    let line=length(vec2(.85*max(0.,abs(dash)-.217),z-.641-.079*dash));
+    let close=1.-smoothstep(.004,.019,dt);
+    let seam=(1.-smoothstep(.022,.088,line))*close;
+    let scuff=smoothstep(.75,.988,z);
+    let leather=dye_base*(.96+.32*grain+.16*close*outl-.48*groove+.58*scuff);
+    let linen=select(vec3(.782,.451,.171),vec3(.57,.59,.484),u.custom[3].y>.5);
+    let dye=mix(leather,linen,.89*seam);
+    let bar=abs(y-.186);
+    let buckle=select(1.-smoothstep(.013,.019,bar),1.,keeper);
+    let shine=1.-smoothstep(.001,.006,abs(bar-.009));
+    let metal=select(vec3(.486,.273,.092),vec3(.88,.568,.178),charm_code(u.custom[3].w)>=4);
+    bird_ink=mix(dye,metal*(.97+.24*shine-.27*z),buckle);
+    down_relief=mix(.00033*grain-.00057*groove+.00086*seam,.0016+.0005*shine,buckle);
+    charm_metal=.71*buckle;
+    charm_light=.23*buckle*metal;
+}
+
+fn bib(p:vec3<f32>,footprint:f32) {
+    let owl=u.custom[3].y>.5;
+    if charm_shown(29,u.custom[3].w) {
+        bird_ink*=1.-.54*harness_pressure(p,owl);
+    }
+    let throat=smoothstep(.13,.245,p.x)*smoothstep(-.09,.018,p.y);
+    let flank=smoothstep(.021,.113,abs(p.z));
+    bird_ink*=1.-.31*throat-.07*flank;
+    if footprint>=.016 {return;}
+    // Pigment follows the bend of the keel, under the overlapping barbs.
+    let belt=1.-smoothstep(.018,.149,abs(p.x-.046+.23*abs(p.z)));
+    let lengthwise=p.x+p.y*.89;
+    let crosswise=p.z*(1.+.56*p.x)+.0018*sin(74.*lengthwise+26.*p.z);
+    let tips=comb(vec2(78.*crosswise,13.*lengthwise));
+    let strands=1.-smoothstep(.001,.007,footprint);
+    let banding=1.-smoothstep(.004,.016,footprint);
+    let barb=comb(vec2(crosswise*376.,lengthwise*42.))*strands;
+    let down=comb(vec2(crosswise*619.,lengthwise*34.))*strands;
+    let band=(.34+.66*belt)*banding;
+    let stain=smoothstep(.19,.36,tips+.061*down+.042*barb)*band;
+    let pigment=select(vec3(.21,.115,.104),vec3(.51,.44,.43),owl);
+    let dash=select(stain,stain*.66*flank,owl)*(1.-throat);
+    bird_ink*=mix(vec3(1.),pigment,dash)*(1.+.22*barb+.37*down);
+    down_relief+=.00032*barb+.00028*down;
+}
+
 fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let joint=round(s.uv.x);
     let coord=vec2((s.uv.x-joint)*2.5,s.uv.y);
@@ -69,23 +123,13 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let texel=fwidth(across);
     let narrow=1.-smoothstep(.093,.25,texel);
     let aa=clamp(.66*length(fwidth(coord)),.009,.112);
+    let footprint=length(fwidth(s.local_position));
     let coverage=smoothstep(.29,.83,length(s.view_position));
     let dither=fract(52.9829189*fract(dot(floor(s.clip.xy),vec2(.06711056,.00583715))));
     if u.custom[4].y<.5 && coverage<=dither {discard;}
     bird_ink=base.rgb;
     if joint==29. {
-        let x=cos(3.141593*coord.x);
-        let y=coord.y;
-        let holes=smoothstep(-.68,-.16,sin(164.*y));
-        let seam=(1.-smoothstep(.032,.125,abs(x-.61)))*holes*narrow;
-        let buckle=1.-smoothstep(.016,.023,abs(y-.172));
-        let lip=1.-smoothstep(.08,.36,abs(x));
-        let dye=base.rgb*(.97+.09*sin(y*223.+x*14.)+.8*lip);
-        let metal=select(vec3(.486,.273,.092),vec3(.88,.568,.178),charm_code(u.custom[3].w)>=4);
-        bird_ink=mix(mix(dye,vec3(.47,.31,.164),seam),metal,buckle);
-        down_relief=.00051*seam+.00092*buckle;
-        charm_metal=.69*buckle;
-        charm_light=.21*buckle*metal;
+        leather(coord,abs(dx.y)+abs(dy.y),base.rgb);
     } else if joint>=26. {
         bird_ink=trinket(s.uv,u.custom[3].w,base.r,aa);
         down_relief=charm_relief;
@@ -93,13 +137,15 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         bird_ink=raptor_eye(s,base.rgb,vec2(coord.x,2.*coord.y-1.),aa);
     } else if joint==7. || joint==8. {
         let tip=smoothstep(.22,.94,coord.y);
+        let bib=joint==8.;
         let fuzz=across+dot(base.rgb,vec3(.33,.28,.18));
-        let tuft=.237*sin(12.1*fuzz-.412*coord.y)+.19*sin(20.8*fuzz+coord.y);
-        let plume=tuft*narrow+.158*sin(40.5*fuzz)*(1.-smoothstep(.033,.092,texel));
-        let fringe=coord.y+.097*side-.68*plume;
-        if fringe>1.01 {discard;}
-        down_relief=plume*.00039;
-        bird_ink*=1.+plume+.075*tip;
+        let tuft=comb(vec2(fuzz*6.2,coord.y*1.41));
+        let soft=comb(vec2(fuzz*18.7-.27*tip,coord.y*2.2));
+        let plume=.44*tuft*narrow+.61*soft*(1.-smoothstep(.021,.087,texel));
+        let fringe=coord.y+.16*side-.51*plume;
+        if fringe>1.014 {discard;}
+        down_relief=plume*.00033;
+        bird_ink*=1.+plume+select(.075,.02,bib)*tip;
     } else if joint==12. {
         let edge=max(side,abs(2.*coord.y-1.));
         let band=1.-smoothstep(.005,.014,abs(edge-.809));
@@ -125,7 +171,18 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     } else if joint==6. {
         let stria=sin(210.*coord.x+15.*coord.y)*cos(69.*coord.x-7.*coord.y);
         bird_ink*=1.+.18*stria*(1.-smoothstep(.006,.022,aa));
-    } else if joint==9. || vane || cover {
+    } else if joint==9. {
+        // Fine, oblique barbs and a soft scalloped tip on the mantle.
+        let blade=coord.y+.098*side*side;
+        let stria=comb(vec2(across*13.-4.*coord.y,coord.y*3.));
+        let plume=fine+.55*stria*(1.-smoothstep(.023,.096,texel));
+        if blade>.992+.29*plume {discard;}
+        let edge=smoothstep(.68,.98,side);
+        let shaft=smoothstep(.025,.126,side);
+        let taper=1.-smoothstep(.72,1.,coord.y);
+        bird_ink*=1.+plume-.15*edge+.127*(1.-shaft)*taper;
+        down_relief=.00039*plume+.00035*(1.-shaft)*taper;
+    } else if vane || cover {
         let tip=smoothstep(.65,1.,coord.y);
         let root=smoothstep(.07,.86,coord.y);
         let ledge=.12*ridge*root;
@@ -149,5 +206,6 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         }
         bird_ink*=1.+fine+ledge+tip*.074;
     }
+    if joint==0. || joint==8. || joint==9. {bib(s.local_position,footprint);}
     return vec4(bird_ink,base.a);
 }
