@@ -43,11 +43,11 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     if part==4 || part==5 || metal {
         let ray=(transpose(u.view)*vec4(reflect(-v,m.normal),0.)).xyz;
         let reflectivity=select(1.,cornea,eye);
-        let sky=smoothstep(.04,.64,ray.y)*(.025+edge*.135)*reflectivity;
+        let sky=smoothstep(.04,.64,ray.y)*(.027+edge*.085)*reflectivity*(1.-.71*evening());
         m.emissive+=vec3(.57,.76,1.)*sky*select(1.,.35,part==5);
         if eye {
             let horizon=smoothstep(.03,.17,ray.y)*(1.-smoothstep(.35,.94,ray.y));
-            let clouds=.081+.063*comb(ray.xz*vec2(19.,8.));
+            let clouds=(.031+.058*comb(ray.xz*vec2(19.,8.)))*(1.-.60*evening());
             m.emissive+=vec3(.62,.82,1.)*clouds*horizon*cornea;
         }
         for(var i=0u;i<light_count();i++) {
