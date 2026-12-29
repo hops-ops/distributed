@@ -32,20 +32,58 @@ impl Pose {
     /// The center of the head in model space. Track the neck and the
     /// skull while keeping the camera independent of eye or ear motion.
     pub fn face(&self, breed: Breed) -> [f32; 3] {
-        let [neck, skull] = breed.head_bind().map(Vec2::from);
-        let [rise, _, _, sit] = self.rows[1];
-        let [bend, pitch, turn, _] = self.rows[2];
         let eye = match breed.0 {
             CAT => Vec2::new(0.062, 0.028),
             GOAT => Vec2::new(0.084, 0.032),
             _ => Vec2::new(0.072, 0.041),
         };
-        let forward = Vec2::from_angle(pitch).rotate(eye);
-        let side = Vec2::from_angle(turn).rotate(Vec2::X * forward.x);
-        let local = skull - neck + Vec2::new(side.x, forward.y);
-        let center = neck + Vec2::from_angle(bend).rotate(local);
-        [center.x - 0.055 * sit, center.y + rise, side.y]
+        self.landmark(breed, eye)
     }
+
+    fn landmark(&self, breed: Breed, point: Vec2) -> [f32; 3] {
+        let [origin, skull] = breed.head_bind().map(Vec2::from);
+        let [rise, _, _, sit] = self.rows[1];
+        let [bend, pitch, turn, _] = self.rows[2];
+        let rotated = orient(point, pitch, turn);
+        let local = skull - origin + rotated.truncate();
+        let center = origin + Vec2::from_angle(bend).rotate(local);
+        [center.x - 0.055 * sit, center.y + rise, rotated.z]
+    }
+}
+
+// Pitch the skull first, then turn it around the neck, matching the GPU.
+fn orient(point: Vec2, pitch: f32, turn: f32) -> glam::Vec3 {
+    let forward = Vec2::from_angle(pitch).rotate(point);
+    let side = Vec2::from_angle(turn) * forward.x;
+    glam::vec3(side.x, forward.y, side.y)
+}
+
+const GOAT_NOSE: Vec2 = Vec2::new(0.669, 0.702);
+
+/// At rest a goat reaches beyond the forefeet. Solve for the height of
+/// its nose. Re-sample at the new horizontal reach on a grade.
+fn grazing_bend(
+    rise: f32,
+    turn: f32,
+    pitch: f32,
+    age: f32,
+    floor: impl Fn(Vec2) -> Option<f32>,
+) -> f32 {
+    let [origin, skull] = Breed(GOAT).head_bind().map(Vec2::from);
+    let tip = orient(GOAT_NOSE - skull, pitch, turn);
+    let axis = skull - origin + tip.truncate();
+    let angle = axis.to_angle();
+    let reach = axis.length();
+    let mut bend = -1.53;
+    let chew = 0.012 * (age * 6.4).sin();
+    let lift = 0.066 * ease(0.38, 0.97, (age * 1.73).cos());
+    for _ in 0..3 {
+        let x = origin.x + (bend + angle).cos() * reach;
+        let ground = floor(Vec2::new(x, tip.z)).unwrap_or(rise + 0.052);
+        let y = ground + 0.049 + chew + lift - (origin.y + rise);
+        bend = ((y / reach).clamp(-0.994, 0.).asin() - angle).clamp(-1.91, -0.63);
+    }
+    bend
 }
 
 #[derive(Default, Clone, Copy)]
@@ -163,7 +201,14 @@ impl Motion {
         let relax = if input.reduced { 0. } else { 1. };
         let resting = self.rest > if cat { 2.6 } else { 3.9 };
         let settle = resting && self.rest % 17. < if goat { 9. } else { 13. };
-        self.sit = (self.sit + dt * if settle { 1.3 } else { -5.9 }).clamp(0., 1.);
+        let stand = if resting {
+            1.21
+        } else if goat {
+            3.6
+        } else {
+            4.35
+        };
+        self.sit = (self.sit + dt * if settle { 1.23 } else { -stand }).clamp(0., 1.);
         self.water += (f32::from(input.swimming) - self.water) * (1. - (-dt * 10.).exp());
         let sit = ease(0., 1., self.sit) * relax;
         let idle = self.age;
@@ -216,11 +261,7 @@ impl Motion {
         let lift = moving * bounce * (1. - self.water) + 0.85 * leap;
         let windup = if striking { ease(0.22, 0., t) } else { 0. };
         let lower = if goat { 0. } else { sit };
-        let graze = if goat {
-            sit * (0.75 + 0.25 * (idle * 1.78).sin())
-        } else {
-            0.
-        };
+        let graze = if goat { sit } else { 0. };
         let mut front =
             lift + 0.006 * breath + 0.01 * lower - 0.048 * windup - 0.065 * brace - 0.054 * graze;
         let mut rear = lift - (if cat { 0.228 } else { 0.306 }) * lower - 0.021 * windup;
@@ -314,11 +355,18 @@ impl Motion {
         let look = self.gaze.x;
         let glance = (target - self.gaze) * 0.48 + self.gaze * 0.13;
         let blink = eyelids(idle, cat) * relax;
-        let neck = 0.034 * breath + 0.16 * lower - 0.82 * graze - 0.58 * brace - 0.21 * impact
+        let mut neck = 0.034 * breath + 0.16 * lower - 0.58 * brace - 0.21 * impact
             + 0.13 * bark
             + 0.17 * self.water;
-        let pitch =
-            self.gaze.y - 0.46 * graze - 0.49 * brace + 0.20 * impact + 0.12 * bark - 0.16 * moving;
+        let mut pitch = self.gaze.y - 0.49 * brace + 0.20 * impact + 0.12 * bark - 0.16 * moving;
+        let mut yaw = 0.49 * look + 0.047 * self.turn;
+        if graze > 0. {
+            yaw += graze * (0.158 * (idle * 1.35).sin() - yaw);
+            let chew = 0.62 + 0.045 * (idle * 2.71).sin();
+            let bend = grazing_bend(front, yaw, chew, idle, &floor);
+            pitch += graze * (chew - pitch);
+            neck += graze * (bend - neck);
+        }
         let tail = if cat {
             0.71 * running + 1.09 * lower
         } else {
@@ -327,7 +375,7 @@ impl Motion {
         let jaw = if dog {
             0.074 + 0.035 * breath + 0.21 * bark + 0.16 * impact + 0.08 * running
         } else {
-            0.06 * graze + 0.14 * impact
+            (0.042 + 0.034 * (idle * 6.4).sin()) * graze + 0.14 * impact
         };
         let spark = match action {
             POUNCE => leap,
@@ -341,7 +389,7 @@ impl Motion {
             spark,
         ];
         pose[1] = [front, rear, breath * 0.014, lower];
-        pose[2] = [neck, pitch, 0.49 * look + 0.047 * self.turn, blink];
+        pose[2] = [neck, pitch, yaw, blink];
         pose[3] = [wag * relax, tail, jaw, f32::from(input.guarding)];
 
         for hind in [false, true] {
@@ -421,6 +469,46 @@ fn eyelids(age: f32, cat: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn goat_grazes_just_above_the_grass_on_a_grade() {
+        let breed = Breed(GOAT);
+        let skull = Vec2::from(breed.head_bind()[1]);
+        for grade in [-0.17, 0., 0.22] {
+            let mut m = Motion::new(breed, 91);
+            let height = |p: Vec2| grade * (p.x - 0.22) + p.y * 0.055;
+            for tick in 0..480 {
+                let pose = m.sample(
+                    Stride {
+                        dt: 1. / 60.,
+                        speed: 0.,
+                        level: 1,
+                        state: 0,
+                        guarding: false,
+                        swimming: false,
+                        reduced: false,
+                        root: Root {
+                            xy: glam::DVec2::ZERO,
+                            heading: 0.,
+                        },
+                    },
+                    |p| Some(height(p)),
+                );
+                let [x, y, z] = pose.landmark(breed, GOAT_NOSE - skull);
+                let gap = y - height(Vec2::new(x, z));
+                assert!(
+                    gap > 0.02,
+                    "grade={grade} tick={tick}: muzzle inside floor at {gap}"
+                );
+                if tick > 310 {
+                    assert!(
+                        gap < 0.146,
+                        "grade={grade} tick={tick}: muzzle {gap} above pasture"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn flat_stance_cancels_forward_translation_and_swings_clear() {

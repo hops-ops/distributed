@@ -131,8 +131,15 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         }
         let xy=neck+animal_turn(q.xy-neck,nod.x*weight);
         q=vec3(xy.x-.055*trunk.w,xy.y+trunk.x,q.z);
-        if joint==1 && q.y<.014 {
-            q=vec3(q.x+q.y-.014,.014,q.z);
+        if joint==1 && nod.x<-.96 {
+            // The grazing goat has all four hooves down. Continue the
+            // slope under its chin and sweep the tips back as they meet it.
+            let front=(u.custom[5].w+u.custom[7].w)*.5-.054;
+            let back=(u.custom[9].w+u.custom[11].w)*.5-.054;
+            let ground=front+(front-back)*clamp((q.x-.255)/.558,0.,.68);
+            let clearance=q.y-ground-.014;
+            let fold=.5*(sqrt(clearance*clearance+.00066)-clearance);
+            q=vec3(q.x-.81*fold,q.y+fold,q.z+sign(q.z)*.08*fold);
         }
     }
     return q;

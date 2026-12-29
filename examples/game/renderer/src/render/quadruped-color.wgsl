@@ -184,7 +184,10 @@ fn eye_color(s:VertexOut,skin:vec3<f32>,width:f32)->vec3<f32>{
     let pupil_size=select(.628,.194,cat)+.083*info.w;
     var pupil=length(iris/vec2(pupil_size,select(.681,.737,cat)));
     if goat {
-        let q=abs(iris/vec2(.947,.195));
+        // A grazing goat counter-rotates the eye inside the socket.
+        // The horizontal axis of this eye plane points toward the ear.
+        let pitch=clamp(u.custom[2].x+u.custom[2].y,-.91,.91);
+        let q=abs(animal_turn(iris,-pitch)/vec2(.947,.195));
         pupil=pow(dot(q*q,q*q),.25);
     }
     let black=1.-smoothstep(.91-aa,1.+aa,pupil);
