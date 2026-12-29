@@ -301,6 +301,11 @@ fn skylight()->f32 {
 }
 // How far the lamps in the houses are turned on, at dusk or in a storm.
 fn evening()->f32 {return 1.-smoothstep(.20,.60,climate.sun.w*(1.-.65*climate.air.z));}
+// No two lamps burn alike, and neither do two rooms. Whole turns for the 40 m of a
+// room: a lamp keeps its colour when the scene moves on to the next one.
+fn flame_color(at:vec3<f32>)->vec3<f32> {
+    return mix(vec3(1.,.50,.19),vec3(1.,.76,.48),fract(at.x*1.7+at.y*3.3+at.z*2.3));
+}
 // An eye gets used to how yellow they are, but not quite.
 const LAMP=3.*vec3(1.,.78,.53);
 fn glow(cell:vec2<i32>)->f32 {

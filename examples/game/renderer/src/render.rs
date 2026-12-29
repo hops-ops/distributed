@@ -68,6 +68,7 @@ mod replica;
 mod shards;
 mod synth6k;
 use crate::habitat::focus as close_plants;
+mod lantern;
 mod life;
 mod lightning;
 mod magma;

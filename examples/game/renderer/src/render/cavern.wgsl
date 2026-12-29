@@ -63,11 +63,6 @@ fn outdoors(up:f32)->vec3<f32> {
 }
 // 1 for a face in a room, which the street does not light.
 var<private> roofed=0.;
-// No two lamps burn alike, and neither do two rooms. Whole turns for the 40 m of a
-// room: a lamp keeps its colour when the scene moves on to the next one.
-fn flame_color(at:vec3<f32>)->vec3<f32> {
-    return mix(vec3(1.,.50,.19),vec3(1.,.76,.48),fract(at.x*1.7+at.y*3.3+at.z*2.3));
-}
 // What the lamps and lit windows of a town throw on a face that looks along `n`.
 fn streetlight(p:vec3<f32>,n:vec3<f32>)->vec3<f32> {
     let on=evening();

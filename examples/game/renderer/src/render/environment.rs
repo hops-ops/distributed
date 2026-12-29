@@ -106,6 +106,7 @@ pub(super) struct Environment {
     pub star: star::StarFx,
     pub looks: look::Looks,
     pub wood: wood::Wood,
+    pub lantern: lantern::Lantern,
     pub temple: temple::Temple,
     pub grotto: grotto::Grotto,
     pub shards: Arc<Material>,
@@ -417,7 +418,7 @@ impl Environment {
         warning.properties.side = Side::Double;
         warning.properties.depth_write = false;
         warning.properties.vertex_program = Some(Arc::new(warning_program));
-        let (fire, rain, lightning, tornado, underwater, looks, wood) = futures_util::try_join!(
+        let (fire, rain, lightning, tornado, underwater, looks, wood, lantern) = futures_util::try_join!(
             fire::Flames::prepare(gpu, &field),
             rain::Rain::prepare(gpu, &field),
             lightning::Lightning::prepare(gpu, &field, &pages),
@@ -425,6 +426,7 @@ impl Environment {
             underwater::Underwater::prepare(gpu, &field),
             look::Looks::prepare(gpu, &field),
             wood::Wood::prepare(gpu, &field),
+            lantern::Lantern::prepare(gpu, &field),
         )?;
         let fire = fire(gpu)?;
         let rain = rain(gpu)?;
@@ -467,6 +469,7 @@ impl Environment {
             burns: burns::Burns::default(),
             looks: looks(gpu)?,
             wood: wood(gpu)?,
+            lantern: lantern(gpu)?,
             temple,
             grotto,
             shards,
@@ -754,6 +757,9 @@ impl Environment {
             .map_err(|e| e.to_string())?;
         self.clouds
             .cast(gpu, &self.cycle, eye, origin, values[12])?;
+        // As `evening` in climate.wgsl.
+        let evening = values[5][3] * (1. - 0.65 * values[8][2]) < 0.6;
+        self.lantern.show(gpu, evening && self.lamps[0][0] > 0.)?;
         self.cover
             .advance(gpu, dt_ms, wind, &self.air, self.cycle.season)?;
         let sky = gpu
