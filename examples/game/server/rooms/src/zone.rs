@@ -848,6 +848,9 @@ pub struct WorldTiers {
 /// What services deliver into a room.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitMessage {
+    /// A committed or failed kill in another room, on behalf of the killer.
+    #[game_event(id = 20)]
+    KillSettled(KillUpdate),
     /// A firearm chord crossing a shared edge on behalf of its shooter.
     #[game_event(id = 19)]
     GunLeg(GunLeg),
@@ -968,6 +971,8 @@ pub enum PitMessage {
     /// it shares with this one (sent on behalf of the shooter).
     #[game_event(id = 7)]
     LaserLeg {
+        /// Room in which the shooter fired (also after a second crossing).
+        source: String,
         /// The shooter's shot id.
         shot: u16,
         /// The shooter's name (display only).
@@ -1652,7 +1657,8 @@ impl Player {
 }
 
 struct PendingKill {
-    principal: String,
+    principal: VerifiedPrincipal,
+    reply: Option<String>,
     x: f32,
     y: f32,
     emitted: Duration,
@@ -1793,6 +1799,7 @@ enum Killer {
     Here(PlayerId),
     Next {
         principal: VerifiedPrincipal,
+        source: String,
         name: String,
         companion: u8,
     },
@@ -1992,20 +1999,19 @@ impl MobPit {
             killer_name: name.clone(),
         });
         // Through the host's backlog: never refused for backpressure.
-        let (queued, principal) = match &killer {
-            Killer::Here(player) => (
-                ctx.queue_fact_for(*player, fact),
-                self.players
-                    .get(player)
-                    .map(|p| p.principal.clone())
-                    .unwrap_or_default(),
-            ),
-            Killer::Next { principal, .. } => (
-                ctx.queue_fact_as(principal, fact),
-                principal.as_str().to_string(),
-            ),
+        let (principal, reply) = match killer {
+            Killer::Here(player) => {
+                let Some(owner) = ctx.verified_principal(player) else {
+                    return;
+                };
+                (owner, None)
+            }
+            Killer::Next {
+                principal, source, ..
+            } => (principal, Some(source)),
             Killer::Nobody => return,
         };
+        let queued = ctx.queue_fact_as(&principal, fact);
         // Refused only when the killer left first or the room has no sink:
         // nothing durable to wait for.
         if queued.is_ok() {
@@ -2014,6 +2020,7 @@ impl MobPit {
                 key,
                 PendingKill {
                     principal,
+                    reply,
                     x,
                     y,
                     emitted,
@@ -2580,6 +2587,13 @@ impl MobPit {
             };
             if arrived {
                 p.leaving = true;
+                // The destination may load its profile before our queued
+                // kill settles. Send that later result to the new room.
+                for kill in self.pending.values_mut() {
+                    if kill.principal.as_str() == p.principal {
+                        kill.reply = Some(target.clone());
+                    }
+                }
                 // Mobs chasing it may follow it across, but not to another map.
                 let step = (to.0 - rx, to.1 - ry);
                 if cross::home_side(step) != 0 {
@@ -2795,7 +2809,7 @@ impl MobPit {
                 ctx.send_zone_for(
                     fire.player,
                     &to,
-                    &leg.message(fire.shot, by, companion, age),
+                    &leg.message(ctx.zone_id().to_owned(), fire.shot, by, companion, age),
                 );
             }
             // The shooter's own page has drawn it already.
@@ -3211,10 +3225,12 @@ impl MobPit {
 mod arms;
 mod blast;
 mod companion;
+mod progress;
 mod training;
 pub use arms::duel::MatchFighter;
 pub use arms::GunLeg;
 pub use companion::{CompanionRules, CompanionSkill};
+pub use progress::KillUpdate;
 pub use training::BondRank;
 mod airfield;
 mod condition;
@@ -3679,6 +3695,7 @@ impl Zone for MobPit {
             return;
         }
         match message {
+            PitMessage::KillSettled(update) => self.receive_kill(ctx, from, update),
             PitMessage::SeamView { .. } => {}
             PitMessage::FireContact(packet) => self.landscape.receive_contact(ctx, from, packet),
             PitMessage::FireDouse { x, y, tick, serial } => {
@@ -3858,6 +3875,7 @@ impl Zone for MobPit {
             | PitMessage::Ember { .. }
             | PitMessage::FireContact(_)
             | PitMessage::FireDouse { .. }
+            | PitMessage::KillSettled(_)
             | PitMessage::GunLeg(_)
             | PitMessage::LaserLeg { .. }
             | PitMessage::MobArrive { .. }
@@ -3896,76 +3914,7 @@ impl Zone for MobPit {
         {
             return;
         }
-        let pending = self.pending.remove(&settlement.key);
-        let now = ctx.now();
-        let (principal, x, y, waited_ms) = match &pending {
-            Some(p) => (
-                p.principal.clone(),
-                p.x,
-                p.y,
-                now.saturating_sub(p.emitted)
-                    .as_millis()
-                    .min(u128::from(u32::MAX)) as u32,
-            ),
-            None => (String::new(), 0.0, 0.0, 0),
-        };
-        let player = self.player_by_principal(&principal);
-        match settlement.outcome {
-            FactOutcome::Committed(receipt) => {
-                self.committed += 1;
-                let Ok(kill) = receipt.payload_as::<KillReceipt>() else {
-                    return;
-                };
-                let Some(player) = player else { return };
-                if let Some(p) = self.players.get_mut(&player) {
-                    p.level = p.level.max(kill.level);
-                    p.pet.training.earned(ctx, player, kill.bonds);
-                    p.wardrobe.earned(ctx, player, kill.kills);
-                }
-                ctx.send(
-                    player,
-                    &PitEvent::Saved {
-                        key: settlement.key,
-                        ok: true,
-                        replayed: receipt.replayed,
-                        xp: kill.xp,
-                        total_xp: kill.total_xp,
-                        kills: kill.kills,
-                        level: kill.level,
-                        waited_ms,
-                        x,
-                        y,
-                        error: None,
-                        attempts: 0,
-                    },
-                );
-                ctx.send(
-                    player,
-                    &Self::profile_event(kill.total_xp, kill.level, kill.kills, "settled"),
-                );
-            }
-            FactOutcome::Failed { error, attempts } => {
-                if let Some(player) = player {
-                    ctx.send(
-                        player,
-                        &PitEvent::Saved {
-                            key: settlement.key,
-                            ok: false,
-                            replayed: false,
-                            xp: 0,
-                            total_xp: 0,
-                            kills: 0,
-                            level: 0,
-                            waited_ms,
-                            x,
-                            y,
-                            error: Some(format!("{error:?}")),
-                            attempts,
-                        },
-                    );
-                }
-            }
-        }
+        self.settle_kill(ctx, settlement);
     }
 
     /// The mobs' hit capsules each tick (ranged lag compensation).

@@ -1009,3 +1009,134 @@ fn the_room_only_equips_a_confirmed_unlocked_charm_on_its_intended_pet() {
         .iter()
         .any(|f| f.command() == EQUIP_CHARM));
 }
+
+#[test]
+fn a_companion_award_settling_after_departure_finds_its_owner() {
+    use distributed_game::{FactQueue, FactReceipt, GameEvent, Transfer};
+    use std::sync::Mutex;
+    let mut h = Hunt::new(1);
+    let (facts, script) = FactQueue::scripted(64);
+    let sent = Arc::new(Mutex::new(None));
+    let issued = sent.clone();
+    h.room = h
+        .room
+        .with_facts(facts.with_journal())
+        .with_transfer_issuer(move |req| {
+            *issued.lock().unwrap() = Some(req.clone());
+            Some("next".into())
+        });
+    h.room.zone_mut().mobs[0].hp = 1;
+    h.tick(order(1));
+    h.tick(order(3));
+    h.wait(CONTACT + 3);
+    let kill = h
+        .room
+        .take_emitted_facts()
+        .into_iter()
+        .find(|f| f.input()["companion"] == HAWK && f.input()["tier"].is_number())
+        .expect("a kill queued for Ember");
+    let award = mobpit_crawler::Crawler::default()
+        .record_kill(
+            "keeper",
+            serde_json::from_value(kill.input().clone()).unwrap(),
+        )
+        .unwrap();
+
+    // Walk through with the Crawler command still pending. The snapshot in
+    // the ticket predates the award. No later read or kill supplies it.
+    h.room.zone_mut().place_player(h.player, 20.49, 0.);
+    let next = h.room.tick() as u32 + 1;
+    h.room.push_input(
+        h.client,
+        next,
+        next,
+        &PitInput {
+            mx: 127,
+            buttons: PitInput::EXPLORE,
+            ..Default::default()
+        }
+        .to_payload(),
+    );
+    h.clock.advance(Duration::from_micros(33_334));
+    h.room.advance();
+    let request = sent.lock().unwrap().take().expect("eastward handoff");
+    let zone = request.target_zone;
+    let mut dest = ZoneHost::<MobPit>::new(
+        &zone,
+        HostConfig::default(),
+        Arc::new(h.clock.clone()),
+        RoomConfig::for_zone(&zone, rooms::DEFAULT_SEED).unwrap(),
+    );
+    let (facts, _script) = FactQueue::scripted(64);
+    dest = dest.with_facts(facts.with_journal());
+    let arrival = Transfer {
+        claims: TicketClaims::new("keeper", &zone, u64::MAX, "next", Role::Player),
+        source_zone: h.room.zone_id().into(),
+        issuer: "test".into(),
+        generation: 0,
+        carried: request.carried,
+        departed_at_ms: request.departed_at_ms,
+    };
+    let Viewer::Player(id) = dest.join_transfer(&arrival, 0, "").unwrap().viewer else {
+        panic!("a player");
+    };
+    let bond = |room: &ZoneHost<MobPit>| room.zone().players[&id].pet.training.ticket.bonds.hawk.xp;
+    assert_eq!(bond(&dest), 0);
+    // Outlive the short list of departed players used by chasing mobs.
+    for _ in 0..158 {
+        h.clock.advance(Duration::from_micros(33_334));
+        h.room.advance();
+        dest.advance();
+        h.room.drain_outbound();
+        dest.drain_outbound();
+    }
+    // The idle room no longer ticks at 30 Hz. Deliver on its next poll.
+    assert!(h.room.zone().departed.is_empty());
+    script.push(
+        h.room.tick(),
+        FactSettlement {
+            key: kill.key().into(),
+            command: kill.command().into(),
+            outcome: FactOutcome::Committed(FactReceipt {
+                replayed: false,
+                payload: serde_json::to_value(&award).unwrap(),
+            }),
+        },
+    );
+    for _ in 0..4 {
+        h.clock.advance(Duration::from_micros(33_334));
+        h.room.advance();
+        for envelope in h.room.take_zone_messages() {
+            if envelope.to != zone {
+                continue;
+            }
+            if let Some(message @ PitMessage::KillSettled(_)) =
+                PitMessage::decode_event(envelope.type_id, &envelope.payload).unwrap()
+            {
+                // The payload alone grants no XP. A service delivery or
+                // an envelope with no verified shooter cannot apply it.
+                dest.deliver(distributed_game::ZoneInbound::Message(message));
+                let mut anonymous = envelope.clone();
+                anonymous.id.push_str("/anonymous");
+                anonymous.principal = None;
+                dest.deliver_zone(anonymous).unwrap();
+                dest.advance();
+                assert_eq!(bond(&dest), 0);
+            }
+            dest.deliver_zone(envelope).unwrap();
+        }
+        dest.advance();
+        h.room.drain_outbound();
+        dest.drain_outbound();
+        if bond(&dest) > 0 {
+            break;
+        }
+    }
+    assert_eq!(h.room.zone().stats().pending, 0);
+    assert_eq!(bond(&dest), award.xp as u8);
+    assert_eq!(dest.zone().players[&id].wardrobe.current.kills, 1);
+    assert!(dest
+        .take_emitted_facts()
+        .iter()
+        .all(|f| f.command() != kill.command()));
+}

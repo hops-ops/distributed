@@ -161,6 +161,7 @@ impl MobPit {
         self.ordnance.volleys.push(Volley {
             killer: Killer::Next {
                 principal,
+                source: leg.source.clone(),
                 name: leg.name,
                 companion: leg.companion,
             },

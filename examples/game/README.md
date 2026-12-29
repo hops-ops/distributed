@@ -786,6 +786,11 @@ A boss gives 200. Recalled pets and pets stowed while driving earn none.
 Only you see your team's progress. Other players see the equipped charm
 on the collar or breast.
 
+A shot through a doorway credits the companion you had when you fired.
+The room where the enemy died saves the kill once, then sends the result
+to your room. If you cross several rooms or disconnect before it arrives,
+the next profile load restores the saved XP.
+
 | Bond | Total XP | Fang improves the automatic attack | Star improves the signature ability |
 | --- | ---: | --- | --- |
 | 1 | 0 | Locked | Locked |

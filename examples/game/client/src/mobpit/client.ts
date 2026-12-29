@@ -609,9 +609,13 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		arrival.setReady(attempt.id, 'controls', confirmed && sampledInput && connection.canSendInput() && (typed.prediction?.loaded() ?? true));
 		arrival.rendered(attempt.id);
 	};
-	const profile = latest<pit.Profile>((h) => typed.on('profile', h));
 	// A doorway greeting can precede both its ticket and its cell read.
-	// The same principal keeps the latest earned XP through that gap.
+	// Receipts from the two rooms can arrive in either order. Keep the
+	// player's and each pet's latest earned XP through that gap.
+	let profile: pit.Profile | undefined;
+	typed.on('profile', (next) => {
+		if (!profile || next.kills >= profile.kills) profile = next;
+	});
 	let training: pit.TrainingEvent | undefined;
 	typed.on('training', ({ xp, rejected, earned }) => {
 		training = { xp: xp.map((value, i) => Math.max(value, training?.xp[i] ?? 0)), rejected, earned };
@@ -823,7 +827,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		},
 		hello: hello.get,
 		world: () => world,
-		profile: profile.get,
+		profile: () => profile,
 		training: () => training,
 		room: () => typed.client.authority?.zoneId,
 		me,
