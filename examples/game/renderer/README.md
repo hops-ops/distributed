@@ -33,6 +33,11 @@ inputs and replays the rest. The local avatar turns using the same
 `PitInput::facing` rule as the room. Other players use interpolated snapshots.
 Damage, defense results and equipment changes wait for confirmation.
 
+After movement and cooldowns settle, the WebGPU client saves one duplicate
+idle command. A fresh WASD or arrow press can spend that step immediately.
+The avatar starts moving on the next picture while the room checks the
+input. The next command waits a full tick. Driving uses its own pacer.
+
 On software WebGPU, the fitting room gets the adapter until the dialog
 closes. A timer keeps movement and save commands flowing when the browser
 delays animation callbacks. The timer and the renderer use the same input
@@ -118,6 +123,18 @@ to the renderer. It generates missing terrain synchronously and keeps one
 window of staged or recently evicted grids for quick reversals. See
 [room_window.rs](src/room_window.rs) and
 [terrain-preparation.ts](../client/src/mobpit/terrain-preparation.ts).
+
+The renderer also retains up to 48 MiB of recent wall and plant vertex
+and index data across rooms. Turning back can reuse those GPU buffers.
+Damage invalidates the affected wall variants. Planting, seasonal changes,
+fire and rubble invalidate the affected cover. Close-up crowns stay in
+place when the same plants qualify in the same order at the same detail.
+
+While the page creates the WebGPU device and materials, a short-lived
+[worker](../client/src/mobpit/guardian-worker.ts) uses the compiled Wasm
+module to carve all guardian variants. It transfers the resulting arrays
+to the page for upload. The same carving code runs locally if the worker
+is unavailable, including after device loss.
 
 ### Vesper players
 
@@ -548,6 +565,13 @@ meshes are released after submission. The client samples controls at the
 room tick rate even when the GPU queue is full. Hardware can have two
 frames in flight. A software adapter gets one.
 
+The renderer checks each resident and their shadow against the camera
+before drawing the full rig. Three-rs calculates a garment's bounding
+sphere by posing its vertices on the CPU. The crowd shares a budget of
+8,000 vertices per frame for new bounds, with one larger part allowed to
+use a frame on its own. Clothes remain visible while their bounds are
+pending.
+
 When you drive, the client looks ahead along your velocity for up to one
 second, stopping at the first room edge. This wakes the next room early,
 including when you reverse or slide. While the transfer is pending,
@@ -659,24 +683,18 @@ Look for separate blades around the player's legs. In the browser console,
 `window.mobpit.renderer.grassStats()[4]` reports the candidate triangle budget.
 The GPU drops stems outside the view or excluded by the terrain, density
 and weather before drawing. The game never waits for those counts.
-`window.mobpit.synth6k()` reports the separate terrain and stone texture
-upload. Once `uploaded` is true, compare the surfaces using **B → Land →
-Synth-6K PBR maps**. The switch keeps your choice if WebGPU restarts.
+The ground is drawn without textures from files. Add `&s6k=1` to the
+meadow URL to compare it with scanned maps, which the page then bakes.
+`window.mobpit.synth6k()` reports their upload. Once `uploaded` is true,
+compare the surfaces using **B → Land → Synth-6K PBR maps**. The switch keeps your choice if WebGPU restarts.
 `format` reports the renderer’s atlas format. `bakerCompression` lists
 the compression formats available to the device that baked the maps.
 On a cache hit the worker skips baking, so only the upload format applies.
 The baker keeps one atlas in IndexedDB
 (up to 16 MiB plus metadata), keyed by preset contents, format and bake
 revision. When `cached` is true, the worker skipped GPU baking. The demo can
-still generate the maps with storage disabled. Software WebGPU adapters
-reuse a cached atlas and otherwise use procedural materials to keep the
-CPU available for rendering. Use `&s6k=1` to opt into a software bake.
-Add `&s6k=0` to
-the meadow URL to compare the underlying procedural materials without
-changing the grass setting. Software WebGPU uses procedural surfaces by
-default to leave CPU time for the world and the character preview.
-Use `&s6k=1` to opt into the texture bake on those devices.
-The plain grid route omits both layers.
+still generate the maps with storage disabled. The plain grid route omits
+both layers.
 
 Compare the rise in [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=clear&hour=16.4&season=summer&camera=close&grass=lush)
 with the margins of the water. Exposed leaves bleach from the tips. Cured
@@ -905,6 +923,20 @@ for the grid comparison and the [Three scene example](../three_scene/).
 
 To measure the WebGPU client with the same environment, run `npm run perf:webgpu`
 in the client directory. Select routes with `npm run perf:webgpu -- grid crowd meadow sea storm`.
+Use `npm run perf:webgpu -- retina` to orbit the Habitats entrance for 1,080
+frames in a 1728×1030 viewport at 2× device scale. The report includes FPS,
+frame intervals, the number of callbacks deferred by a full GPU queue and
+each change in drawing resolution. Compare runs on the same display and
+GPU, since refresh rates and available graphics capacity vary.
+
+Set `MOBPIT_CHROMIUM` to the Chrome for Testing executable for the browser
+version you want to measure. Browser versions can differ substantially on
+the same GPU. On Apple Metal with Chromium 159, returning a struct directly
+from each WGSL switch case slowed the Habitats building and foliage passes
+even when the affected material was out of view. Assign the result in each
+case and return once after the switch. Check the entrance and Coppercross
+when changing those shaders.
+
 Use `npm run perf:webgpu -- drive` to take the market car to the shore and
 reverse back. This measures the entire trip across six room transfers.
 The report includes frame intervals, the longest GPU and server delays,

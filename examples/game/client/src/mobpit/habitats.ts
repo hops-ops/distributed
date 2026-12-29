@@ -346,7 +346,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 	}, { signal });
 	document.body.append(panel);
 	let renderer: HabitatRenderer | undefined;
-	if (params.get('s6k') === '0') {
+	if (params.get('s6k') !== '1') {
 		panel.querySelector<HTMLInputElement>('[name=synth6k]')!.closest('label')!.remove();
 		panel.querySelector('#habitat-synth6k-status')!.remove();
 	} else {

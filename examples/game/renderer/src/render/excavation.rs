@@ -268,7 +268,7 @@ impl RoomChunk {
                 ),
             );
         }
-        set_layer_colors(&mut debris, &fragments.colors, tags)?;
+        set_stone_colors(&mut debris, &fragments.colors, tags)?;
         let handle = gpu
             .spawn_with_material(
                 group,
@@ -308,6 +308,7 @@ impl RoomChunk {
                 |(i, p, _)| self.cuts.depth(i) != cuts.depth(i) && coast.exposure(p) >= 0.25;
             self.cover_cut |= cuts.posts().any(coastal) || self.cuts.posts().any(coastal);
         }
+        self.saved_cover = Default::default();
         self.beds.excavate(&self.cuts, &cuts);
         self.terrain = cuts.surface(base);
         self.cuts = cuts;

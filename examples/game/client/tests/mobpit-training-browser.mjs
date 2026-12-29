@@ -16,7 +16,7 @@ const info = (page) =>
 
 async function open(server, name, place) {
 	const models = [];
-	const tab = await openPit(server, 'webgpu', name, 'pit.0.0', { debug: '0', s6k: '0', world: 'grid', [place]: '1' },
+	const tab = await openPit(server, 'webgpu', name, 'pit.0.0', { debug: '0', world: 'grid', [place]: '1' },
 		page => page.on('request', request => {
 			const path = new URL(request.url()).pathname;
 			if (path.startsWith('/mobpit-renderer/vesper/')) models.push(path.split('/').pop());
@@ -399,7 +399,6 @@ test('workbench travels through both practice sites and resumes the actual field
 		const field = 'pit.1.0';
 		const { page, errors } = await openPit(server, 'webgpu', 'Tour', field, {
 			debug: '0',
-			s6k: '0',
 			world: 'grid',
 			fps: '1'
 		});

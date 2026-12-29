@@ -15,6 +15,12 @@ function idle(input: PitInput): boolean {
 		(input.buttons & ~BUTTON.explore) === 0;
 }
 
+/** The room no longer needs command steps to finish a move or a cooldown. */
+export function settled(body: Motion, input: PitInput): boolean {
+	return !body.vx && !body.vy && !body.vz && !body.air && !body.cd && !body.dash && !body.buf &&
+		!body.held && !body.travel && !body.dead && idle(input);
+}
+
 const PASSAGE_END = PIT_WORLD.roomSize / 2 + PIT_WORLD.passage;
 
 /** Whether to leave this command frame out until the room has answered.
@@ -39,10 +45,8 @@ export function canSkipIdle(
 	body: Motion, input: PitInput, pending: readonly PendingInput<PitInput>[] | undefined, sinceSendMs: number
 ): boolean {
 	if (!pending || pending.length < BACKLOG || sinceSendMs >= REFRESH_MS) return false;
-	if (body.vx || body.vy || body.vz || body.air || body.cd || body.dash || body.buf ||
-		body.held || body.travel || body.dead) return false;
 	// A stationary third-person player turns the camera locally. Aim and
 	// all other actions set a button and must reach the room.
 	const previous = pending[pending.length - 1].input;
-	return idle(input) && idle(previous) && input.buttons === previous.buttons;
+	return settled(body, input) && idle(previous) && input.buttons === previous.buttons;
 }

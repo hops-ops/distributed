@@ -16,8 +16,9 @@ fn aired(c:vec4<f32>,s:VertexOut)->vec4<f32> {
 fn air_at(p:vec3<f32>,end:f32)->vec3<f32> {
     if climate.caves[0].z>1.5 {return u.fog_color.rgb;} // the temple has its own haze
     let ray=p-u.camera.xyz;
-    var air=behind(ray);
     let hill=hidden(ray);
+    var air=vec3(0.);
+    if hill<1. {air=behind(ray);}
     if hill>0. {
         // As far as the end of the haze, or to where the plain is nearer.
         let far=ray*min(max(1.,end/length(ray)),max(1.,u.camera.y)/max(-ray.y,.0001));

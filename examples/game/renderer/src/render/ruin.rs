@@ -373,6 +373,10 @@ impl Batch {
 /// The light in a hall.
 struct Light {
     now: Option<Daylight>,
+    /// What that was worked out with, for the patches of sun.
+    dawn: Option<Dawn>,
+    /// Where the sun was, and what its patches throw on.
+    sunshine: Option<(V3, Vec<[f32; 4]>)>,
     /// What is worked out to take its place.
     next: Option<Dawn>,
     /// Whether something broke since that was begun.
@@ -417,6 +421,21 @@ pub(super) struct Ruin {
 type Extra<'a> = (&'a str, Vec<[f32; 4]>);
 
 pub(super) fn mesh(skin: Skin, extra: &[Extra]) -> Result<Arc<BufferGeometry>, String> {
+    piece_mesh(skin, extra, "color")
+}
+
+// The shadow pass requests geometry without vertex colors. Use the otherwise
+// unused tangent on static city walls so both passes share one packed buffer
+// and index buffer. Keep the tone (noise seed) in the untransformed component.
+pub(super) fn facade_mesh(mut skin: Skin) -> Result<Arc<BufferGeometry>, String> {
+    for color in skin.colors.as_chunks_mut::<4>().0 {
+        let [tone, _, up, fresh] = *color;
+        *color = [up, fresh, 1., tone];
+    }
+    piece_mesh(skin, &[], "tangent")
+}
+
+fn piece_mesh(skin: Skin, extra: &[Extra], data: &str) -> Result<Arc<BufferGeometry>, String> {
     let mut mesh = attribute_mesh(skin.positions, skin.uv, skin.indices)?;
     let extra = extra
         .iter()
@@ -425,7 +444,7 @@ pub(super) fn mesh(skin: Skin, extra: &[Extra]) -> Result<Arc<BufferGeometry>, S
         ("normal", skin.normals, 3),
         ("uv1", skin.uv1, 2),
         ("uv2", skin.uv2, 2),
-        ("color", skin.colors, 4),
+        (data, skin.colors, 4),
     ]
     .into_iter()
     .chain(extra)
@@ -436,7 +455,26 @@ pub(super) fn mesh(skin: Skin, extra: &[Extra]) -> Result<Arc<BufferGeometry>, S
     Ok(Arc::new(mesh))
 }
 
-pub(super) fn put(
+/// Only the solid parts of static city fronts use the tangent layout.
+/// Grid Phong materials also disable vertex colors, even on moving stones
+/// that need their joint indices and weights.
+pub(super) fn put_front(
+    gpu: &mut GpuApp,
+    parent: Object3D,
+    fronts: &Looks,
+    look: usize,
+    skin: Skin,
+) -> Result<Option<Object3D>, String> {
+    if look != SOLID {
+        return put(gpu, parent, fronts, look, skin, &[]);
+    }
+    if skin.indices.is_empty() {
+        return Ok(None);
+    }
+    mount(gpu, parent, fronts, SOLID, facade_mesh(skin)?).map(Some)
+}
+
+fn put(
     gpu: &mut GpuApp,
     parent: Object3D,
     looks: &Looks,
@@ -447,10 +485,20 @@ pub(super) fn put(
     if skin.indices.is_empty() {
         return Ok(None);
     }
+    mount(gpu, parent, looks, look, mesh(skin, extra)?).map(Some)
+}
+
+fn mount(
+    gpu: &mut GpuApp,
+    parent: Object3D,
+    looks: &Looks,
+    look: usize,
+    geometry: Arc<BufferGeometry>,
+) -> Result<Object3D, String> {
     let node = gpu
         .spawn_with_material(
             parent,
-            mesh(skin, extra)?,
+            geometry,
             Arc::clone(&looks[look]),
             Default::default(),
         )
@@ -462,7 +510,7 @@ pub(super) fn put(
     // Powder lies below all else that one sees through. Panes come after water
     // and fire, before rain and dust.
     item.render_order = [0, 7, -1][look];
-    Ok(Some(node))
+    Ok(node)
 }
 
 impl Ruin {
@@ -503,6 +551,8 @@ impl Ruin {
                 .iter()
                 .map(|_| Light {
                     now: None,
+                    dawn: None,
+                    sunshine: None,
                     next: None,
                     stale: true,
                 })
@@ -548,7 +598,7 @@ impl Ruin {
         &mut self,
         gpu: &mut GpuApp,
         parent: Object3D,
-        looks: &Looks,
+        (looks, meshes): (&Looks, &mut MeshCache),
         plants: Option<(&Vegetation, Season)>,
         eye: Vector3,
         ground: impl Fn(f32, f32) -> f32,
@@ -563,7 +613,7 @@ impl Ruin {
         let mut busy = false;
         for quarter in &mut self.quarters {
             quarter.look(eye);
-            busy = busy || quarter.mend(gpu, parent, looks, plan, add)?;
+            busy = busy || quarter.mend(gpu, parent, (looks, meshes), plan, add)?;
         }
         if busy {
             return Ok(());
@@ -600,7 +650,8 @@ impl Ruin {
             if let Some(next) = &mut light.next {
                 if let Some(now) = next.advance(LOOKS) {
                     light.now = Some(now);
-                    light.next = None;
+                    light.dawn = light.next.take();
+                    light.sunshine = None;
                 }
             } else {
                 let next = Dawn::new(&self.plan, &self.standing, &self.plan.halls[i]);
@@ -687,13 +738,20 @@ impl Ruin {
 
     /// The light in a hall. That of the day is a part of what there is on the
     /// whole, but a cellar stays darker than a room. Then comes what falls out of it,
-    /// how open its walls are, and where others stand within it.
-    pub fn daylight(&mut self, hall: usize) -> impl Iterator<Item = [f32; 4]> + '_ {
+    /// how open its walls are, where others stand within it, and what the patches throw on
+    /// that the sun makes, which is in that direction.
+    pub fn daylight(&mut self, hall: usize, sun: V3) -> impl Iterator<Item = [f32; 4]> + '_ {
         let light = &mut self.light[hall];
         if light.now.is_none() {
             // Someone is in there already.
-            let hall = &self.plan.halls[hall];
-            light.now = Some(Daylight::of(&self.plan, &self.standing, hall));
+            let mut dawn = Dawn::new(&self.plan, &self.standing, &self.plan.halls[hall]);
+            light.now = dawn.advance(ALL);
+            light.dawn = Some(dawn);
+        }
+        // Its patches creep: two degrees are a few minutes.
+        let near = |was: &V3| (0..3).map(|k| was[k] * sun[k]).sum::<f32>() > 0.9994;
+        if !light.sunshine.as_ref().is_some_and(|(was, _)| near(was)) {
+            light.sunshine = light.dawn.as_ref().map(|d| (sun, d.sunshine(sun)));
         }
         let all = light.now.as_ref();
         let (day, evening) = all.map_or((&[][..], &[][..]), |l| l.light.split_at(ALL));
@@ -701,7 +759,9 @@ impl Ruin {
         let walls = all.map_or(&[][..], |l| l.walls.as_chunks().0);
         let apart = all.map_or(&[][..], |l| l.apart.as_chunks().0);
         let mean = day.iter().map(|l| l[0]).sum::<f32>() / ALL as f32;
-        let day = day.iter().map(move |l| l.map(|v| v / mean.max(0.008)));
+        let part = move |l: &[f32; 4]| l.map(|v| v / mean.max(0.008));
+        let sunshine = light.sunshine.iter().flat_map(|s| &s.1).map(part);
+        let day = day.iter().map(part);
         day.chain(
             evening
                 .iter()
@@ -710,6 +770,7 @@ impl Ruin {
                 .chain(apart)
                 .copied(),
         )
+        .chain(sunshine)
     }
 
     /// Where the hedges of a building like this one stand in the room.
@@ -1085,10 +1146,10 @@ pub(super) async fn looks(
         include_str!("ruin/workshop.wgsl"),
     ]
     .join("\n");
-    let program = async |made: &str| {
+    let program = async |made: &str, facade: bool| {
         ShaderProgram::with_surface(
             gpu.renderer(),
-            &(source.clone() + made),
+            &format!("const FACADE:bool={facade};\n{source}{made}"),
             include_str!("cavern.wgsl"),
             AIR,
             &[climate],
@@ -1114,9 +1175,9 @@ pub(super) async fn looks(
         fn silvered(c:Cut,wood:vec4<f32>)->vec4<f32>{return wood;}",
     ];
     let (plain, town, litter) = (
-        program(&plain.concat()).await?,
-        program(&town.concat()).await?,
-        program(include_str!("ruin/litter.wgsl")).await?,
+        program(&plain.concat(), false).await?,
+        program(&town.concat(), true).await?,
+        program(include_str!("ruin/litter.wgsl"), false).await?,
     );
     let shadow = ShadowProgram::new(
         gpu.renderer(),
@@ -1171,8 +1232,9 @@ pub(super) async fn looks(
     let clear = Arc::new(Material::Basic(clear));
     powder.properties.vertex_program = Some(litter);
     let powder = Arc::new(Material::Standard(powder));
-    Ok([plain, town].map(|program| {
+    Ok([(plain, false), (town, true)].map(|(program, facade)| {
         let mut solid = mat.clone();
+        solid.properties.vertex_colors = !facade;
         solid.properties.vertex_program = Some(program);
         let solid = Arc::new(Material::Standard(solid));
         [solid, Arc::clone(&clear), Arc::clone(&powder)]

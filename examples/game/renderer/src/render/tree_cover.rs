@@ -3,10 +3,7 @@
 //! their true triangles, including their shadows and rain interception.
 use super::*;
 use crate::{
-    architecture::{
-        self,
-        tree_cover::{crown_charts, TreeCoverModel},
-    },
+    architecture::tree_cover::{crown_charts, TreeCoverModel},
     habitat::CoverScars,
 };
 use distributed_game_world::{
@@ -40,15 +37,22 @@ pub(super) struct TreeCover {
     ground: f32,
 }
 
+// Tree shaders read the species from the UV chart. Share the same
+// vertex layout in the color and shadow passes, carrying just the
+// pigment in the unused tangent. See wood/tree.wgsl.
+fn pigment(geometry: &mut BufferGeometry, colors: &[f32]) -> Result<(), String> {
+    let weights = std::iter::repeat_n(1., colors.len() / 3);
+    set_packed_colors(geometry, "tangent", colors, weights)
+}
+
 fn geometry(mesh: Architecture) -> Result<Arc<BufferGeometry>, String> {
-    let tags = architecture::finish_codes(&mesh, 0, &[]);
     let (uv, charts) = (spray_uv(&mesh), crown_charts(&mesh));
     let mut geom = mesh_from(mesh.positions, uv, mesh.indices)?;
     for (name, chart) in ["uv1", "uv2"].into_iter().zip(charts) {
         let chart = BufferAttribute::new(chart, 2, false).map_err(|e| e.to_string())?;
         geom.set_attribute(name, Attribute::F32(chart));
     }
-    set_layer_colors(&mut geom, &mesh.colors, tags)?;
+    pigment(&mut geom, &mesh.colors)?;
     Ok(Arc::new(geom))
 }
 
@@ -56,12 +60,11 @@ fn staged_geometry(
     base: &BufferGeometry,
     mesh: Architecture,
 ) -> Result<Arc<BufferGeometry>, String> {
-    let tags = architecture::finish_codes(&mesh, 0, &[]);
     // A scar only removes complete sprays and changes pigment. Reuse the
     // precomputed normals, texture charts and bounds of the live canopy.
     let mut geom = base.clone();
     geom.set_index(Some(mesh.indices));
-    set_layer_colors(&mut geom, &mesh.colors, tags)?;
+    pigment(&mut geom, &mesh.colors)?;
     Ok(Arc::new(geom))
 }
 

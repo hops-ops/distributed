@@ -38,10 +38,10 @@ struct Climate {
     house: array<vec4<f32>,2>,
     // How much light there is at places in it and where it comes from: that of the
     // day, then that of its lamps, then how much of that falls out on 24×24 places
-    // of the ground, how open 48×12 places of each wall are, and where walls stand
-    // between the places along x and then along y, four in each
-    // (masonry::Daylight).
-    light: array<vec4<f32>,1970>,
+    // of the ground, how open 48×12 places of each wall are, where walls stand
+    // between the places along x and then along y, four in each, and what patches of
+    // sun throw on to the places (masonry::daylight).
+    light: array<vec4<f32>,2470>,
     woods: vec4<f32>, // which of 5x5 rooms are old wood: 15 bits, then 10
     // Road contacts in camera-relative room coordinates. Counts, then
     // two vectors per vehicle and one per person, then 32 paired tyre paths
@@ -49,7 +49,8 @@ struct Climate {
     contacts: array<vec4<f32>,145>,
     companions: array<vec4<f32>,16>, // four animals, four vectors each
     // The lamps and lit windows of a town that give the eye the most light. How many, then for each where it
-    // is, how much light it sends out, which way (XZ), and half of its width and height.
+    // is, how much light it sends out, which way (XZ), and half of its width and height. Beside how many
+    // stands whether a town is among them (see `headlight`).
     lamps: array<vec4<f32>,81>,
     // How steeply the eye looks up to the land behind what fades, 64 ways around
     // from +X toward -Z (Land::rims).
@@ -166,7 +167,9 @@ fn far_land(ray:vec3<f32>)->vec3<f32> {
         let near=f32(1u<<k);
         let place=to+19.*near;
         let foot=-.0040*near*(.75+.5*sky_noise(place*4.));
+        if r.y<=foot-.0010 {continue;}
         let grove=smoothstep(.42,.62,sky_noise(place*7.+5.));
+        if grove<=0. {continue;}
         let crown=.55*sky_noise(place*min(400.,1200./near))+.45*sky_noise(place*min(700.,3000./near));
         let top=foot+.0028*pow(near,.75)*grove*(.35+crown);
         let trees=grove*smoothstep(foot-.0010,foot,r.y)*(1.-smoothstep(top-.0008,top+.0008,r.y));
@@ -213,9 +216,15 @@ fn slopes(ray:vec3<f32>)->vec3<f32> {
 // What a thing fades into that is far off: the plain, over the horizon the
 // mountains until the weather hides them, and then the sky.
 fn behind(ray:vec3<f32>)->vec3<f32> {
-    let up=normalize(ray).y;
-    let over=mix(slopes(ray),heaven(normalize(ray))+sunward(ray),smoothstep(.12,.24,up));
-    return mix(far_land(ray),over,smoothstep(0.,.02,up));
+    let direction=normalize(ray);
+    let up=direction.y;
+    // Only the two narrow transition bands need more than one landscape.
+    if up<=0. {return far_land(ray);}
+    if up>=.24 {return heaven(direction)+sunward(ray);}
+    let hills=slopes(ray);
+    if up<.02 {return mix(far_land(ray),hills,smoothstep(0.,.02,up));}
+    if up<=.12 {return hills;}
+    return mix(hills,heaven(direction)+sunward(ray),smoothstep(.12,.24,up));
 }
 // How much a mountain hides of the sky that way.
 fn hidden(ray:vec3<f32>)->f32 {
@@ -228,8 +237,11 @@ fn hidden(ray:vec3<f32>)->f32 {
 // goes over into the plain.
 fn distant(base:vec3<f32>,face:vec3<f32>,rise:f32,ray:vec3<f32>)->vec3<f32> {
     let away=length(ray);
+    if rise<=1. {return plain(ray,away);}
     let air=heaven(ray/away)+sunward(ray);
-    return mix(mix(daylit(base,face,ray),air,lost(away,rise)),plain(ray,away),1.-smoothstep(1.,17.,rise));
+    let lit=mix(daylit(base,face,ray),air,lost(away,rise));
+    if rise>=17. {return lit;}
+    return mix(lit,plain(ray,away),1.-smoothstep(1.,17.,rise));
 }
 // A mountain behind a thing, without its details: grass and woods, rock higher
 // up, and the snow of the season.
@@ -279,7 +291,7 @@ fn underground(p:vec3<f32>)->f32 {
     var deep=0.;
     for(var i=0u;i<8u;i+=2u) {
         let cave=climate.caves[i];
-        if cave.z<.5 {continue;}
+        if cave.z<.5 {break;} // caves_around packs nearest first, then zeros.
         let q=vec2(p.x-cave.x,cave.y-p.z);
         let edge=max(abs(q.x),abs(q.y));
         if edge>19.6 {continue;}
@@ -305,6 +317,22 @@ fn evening()->f32 {return 1.-smoothstep(.20,.60,climate.sun.w*(1.-.65*climate.ai
 // room: a lamp keeps its colour when the scene moves on to the next one.
 fn flame_color(at:vec3<f32>)->vec3<f32> {
     return mix(vec3(1.,.50,.19),vec3(1.,.76,.48),fract(at.x*1.7+at.y*3.3+at.z*2.3));
+}
+// The light of one of `climate.lamps`. A negative height marks a headlamp, and says how
+// far the road ahead of it is free.
+const HEADLAMP=vec3<f32>(1.,.89,.70);
+fn lamp_light(lamp:vec4<f32>,side:vec4<f32>)->vec3<f32> {
+    return select(flame_color(lamp.xyz),HEADLAMP,side.w<0.)*lamp.w;
+}
+// How much of its light a headlamp sends along `way`, to a place `far` off. It is brightest
+// just under the horizon, and next to nothing goes over that, into the eyes of others.
+fn headlight(side:vec4<f32>,way:vec3<f32>,far:f32)->f32 {
+    let ahead=dot(way.xz,side.xy);
+    if ahead<.05 {return 0.;}
+    let aside=(way.x*side.y-way.z*side.x)/ahead;
+    let up=way.y/ahead;
+    return exp(-9.*aside*aside)/(1.+90.*up*up)*(1.-.96*smoothstep(-.012,.022,up))
+        *(1.-smoothstep(-side.w,.6-side.w,far));
 }
 // An eye gets used to how yellow they are, but not quite.
 const LAMP=3.*vec3(1.,.78,.53);

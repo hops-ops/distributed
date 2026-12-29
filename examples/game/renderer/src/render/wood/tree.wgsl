@@ -23,17 +23,51 @@ fn plates(p:vec3<f32>)->vec2<f32>{
     }
     return vec2(near.y-near.x,key);
 }
-// Ridges as tall as a hand between deep furrows.
+// Bark that no longer fits its trunk splits, lengthwise: how far the nearest split beside
+// this place is from here, and the random number of its ridge. Ridges above one another
+// hang together, so the splits run on, part and meet again.
+fn splits(p:vec3<f32>)->vec2<f32>{
+    let corner=floor(p-.5);
+    var ridges:array<vec4<f32>,8>;
+    var own=0;
+    var key=0.;
+    for(var k=0;k<8;k++){
+        let cell=corner+vec3(f32(k&1),f32((k>>1u)&1),f32(k>>2u));
+        let r=stone_cell(cell,4096.);
+        let to=cell+.5+.7*(r-.5)-p;
+        ridges[k]=vec4(to,length(to));
+        if ridges[k].w<=ridges[own].w {own=k; key=r.y;}
+    }
+    var gap=9.;
+    for(var k=0;k<8;k++){
+        if k==own {continue;}
+        let to=ridges[k]-ridges[own];
+        gap=min(gap,to.w+smoothstep(.45,.80,abs(to.y)/length(to.xyz)));
+    }
+    return vec2(gap,key);
+}
+// Ridges between deep furrows. The oldest splits are the widest, and between them the
+// bark has begun to crack again, as MapSynth by oragnes grows it.
 fn furrowed(q:vec3<f32>,pigment:vec3<f32>,near:f32)->Bark{
     let lichen=.40*smoothstep(.60,.76,stone_noise(q+5.,60.));
     let mean=mix(pigment*.80,vec3(.42,.45,.36),lichen);
     if near<=0. {return Bark(mean,0.);}
     let grain=stone_noise(q*vec3(1.,.6,1.),3400.);
-    let warp=.07*(stone_noise(q*vec3(1.,.5,1.),420.)-.5);
-    let plate=plates(vec3(q.x+warp,q.y*.20+.5*warp,q.z-warp)*28.);
-    let crest=smoothstep(-.02,.42,plate.x+.34*(grain-.5));
-    let color=mean*mix(.30,1.40,crest*(.55+.50*grain))*(.82+.36*plate.y);
-    return Bark(mix(mean,color,near),(.016*crest+.005*grain)*near);
+    let sway=stone_noise(q*vec3(1.,.45,1.),300.)-.5;
+    let rag=stone_noise(q*vec3(1.,.5,1.)+3.,1100.)-.5;
+    let at=vec3(q.x+.08*sway+.012*rag,q.y*.13,q.z-.08*sway-.012*rag);
+    let ridge=splits(at*24.);
+    let age=stone_noise(q*vec3(1.,.35,1.)+17.,240.);
+    let crest=smoothstep(0.,.10+.38*age,ridge.x+.16*(grain-.5));
+    var crack=0.;
+    let close=smoothstep(.8,1.,near);
+    if close>0. {
+        let young=splits(at*vec3(61.,85.,61.)+31.);
+        crack=close*(1.-smoothstep(.02,.11,young.x+.12*(grain-.5)));
+    }
+    let top=crest*(1.-.55*crack);
+    let color=mean*mix(vec3(.26,.22,.19),vec3(1.36),top*(.62+.42*grain))*(.88+.24*ridge.y);
+    return Bark(mix(mean,color,near),(.020*crest-.005*crack*crest+.004*grain)*near);
 }
 // Thin scales over one another, `fine` of them to a metre: the finer, the shallower
 // the joints.
@@ -72,6 +106,9 @@ fn uphill(v:f32,uv:vec2<f32>)->vec2<f32>{
     return vec2(g.x*y.y-g.y*x.y,g.y*x.x-g.x*y.x)/select(det,1.e-9,abs(det)<1.e-9);
 }
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
+    // Undo the model-view transform on the pigment from tree_cover.
+    let world=(vec4(s.tangent.xyz,0.)*u.view).xyz;
+    let pigment=(vec4(world,0.)*u.normal).xyz;
     let q=s.local_position;
     let away=length(s.view_position);
     // The wider side of a pixel on the spray.
@@ -99,17 +136,19 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let near=1.-smoothstep(9.,30.,away);
         var skin:Bark;
         switch kind {
-            case 3: {skin=papery(q,height,s.color.rgb,near);}
-            case 6: {skin=scaly(q,mix(s.color.rgb,s.color.rgb*vec3(1.50,1.27,.95),smoothstep(2.5,5.5,height)),near,vec3(12.,4.5,12.));}
-            case 7: {skin=scaly(q,s.color.rgb,near,vec3(52.,44.,52.));}
-            default: {skin=furrowed(q,s.color.rgb,near);}
+            case 3: {skin=papery(q,height,pigment,near);}
+            case 6: {skin=scaly(q,mix(pigment,pigment*vec3(1.50,1.27,.95),smoothstep(2.5,5.5,height)),near,vec3(12.,4.5,12.));}
+            case 7: {skin=scaly(q,pigment,near,vec3(52.,44.,52.));}
+            default: {skin=furrowed(q,pigment,near);}
         }
         let grain=stone_noise(q*vec3(1.,.4,1.),1700.);
         let damp=stone_noise(q,30.)*.8+.45*exp(-height*1.1)+.42*s.local_normal.y-select(.22,.10,kind==0);
         // None is left on charred bark.
-        let moss=smoothstep(.50,.74,damp+.18*(grain-.5))*smoothstep(.03,.08,s.color.g);
-        color=mix(skin.color,mix(vec3(.060,.085,.024),vec3(.230,.290,.080),grain),moss*.85);
-        relief=skin.relief+.018*moss*grain*near;
+        let moss=smoothstep(.50,.74,damp+.18*(grain-.5))*smoothstep(.03,.08,pigment.g);
+        // Cork is made of fibres. The white skin of a birch is smooth.
+        let fibre=(stone_noise(q*vec3(1.,.4,1.),9000.)-.5)*(1.-smoothstep(1.5,4.5,away))*select(1.,.2,kind==3);
+        color=mix(skin.color*(1.+.9*fibre),mix(vec3(.060,.085,.024),vec3(.230,.290,.080),grain),moss*.85);
+        relief=skin.relief+.018*moss*grain*near+.003*fibre;
     } else {
         // Each distance has leaves of its own size, and one fades into the next.
         // Snow makes twigs thicker, on their upper side.
@@ -130,7 +169,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         }
         tilt=vec3(fract(key*71.3),fract(key*193.1),fract(key*417.7))-.5;
         // The upper leaves of a tuft are paler, and some turn yellow.
-        let green=s.color.rgb*mix(vec3(.45,.46,.42),vec3(1.85,1.75,1.80),leaf.tone);
+        let green=pigment*mix(vec3(.45,.46,.42),vec3(1.85,1.75,1.80),leaf.tone);
         color=mix(mix(green,green*vec3(1.3,1.1,.75),smoothstep(.9,1.,leaf.tone)),vec3(.128,.121,.112),leaf.wood);
         // A twig is round: its sunny side shows from behind the sheet too.
         // Behind ivy there is a stem.
@@ -154,7 +193,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     } else {
         snow=pad;
     }
-    blade*=1.-snow;
+    // Leaves that lie under snow in part are wet and dark.
+    blade*=(1.-snow)*(1.-.75*smoothstep(0.,.4,deposits.x));
     return vec4(mix(color,SNOW,snow*.9),cover);
 }
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{

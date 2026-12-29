@@ -1,6 +1,6 @@
 //! A frame as a camera would take it: less light where things meet, from its
-//! depth, a glow around what is brighter than white, and bright light that rolls
-//! off instead of ending at white.
+//! depth, more of it in large dark parts, a glow around what is brighter than
+//! white, and bright light that rolls off instead of ending at white.
 use super::GpuError;
 use three_rs_wasm::camera::PerspectiveCamera;
 use three_rs_wasm::postprocessing::Effect;
@@ -14,9 +14,15 @@ const STRENGTH: f32 = 3.6;
 /// What is brighter than this glows, and how much of it.
 const GLOWING: f32 = 1.25;
 const GLOW: f32 = 0.22;
+/// So many cells high is the map of how bright the parts of a frame are.
+const CELLS: u32 = 64;
 
 pub(super) struct Photo {
     occlusion: Effect,
+    /// How bright each cell is, and what that makes of the regions of the frame.
+    meter: Effect,
+    region: Effect,
+    cells: [RenderTarget; 3],
     bloom: Bloom,
     between: wgpu::Sampler,
     develop: Effect,
@@ -34,7 +40,7 @@ fn gpu_error(err: three_rs_wasm::Error) -> GpuError {
 
 fn flat(
     renderer: &Renderer,
-    like: &RenderTarget,
+    [width, height]: [u32; 2],
     format: wgpu::TextureFormat,
 ) -> Result<RenderTarget, GpuError> {
     let options = RenderTargetOptions {
@@ -42,8 +48,15 @@ fn flat(
         depth_buffer: false,
         ..Default::default()
     };
-    RenderTarget::with_options(&renderer.device, like.width, like.height, options)
-        .map_err(gpu_error)
+    RenderTarget::with_options(&renderer.device, width, height, options).map_err(gpu_error)
+}
+
+/// The size of the map of a frame.
+fn cells([width, height]: [u32; 2]) -> [u32; 2] {
+    [
+        (CELLS * width).div_ceil(height.max(1)).clamp(1, 4 * CELLS),
+        CELLS,
+    ]
 }
 
 fn view(target: &RenderTarget) -> wgpu::TextureView {
@@ -75,20 +88,30 @@ impl Photo {
             ..Default::default()
         });
         let glow = view(bloom.render(renderer, frame).map_err(gpu_error)?);
+        let size = [frame.width, frame.height];
+        let cell = || flat(renderer, cells(size), format);
+        let cells = [cell()?, cell()?, cell()?];
         let develop = Effect::with_textures(
             renderer,
             shown,
             include_str!("develop.wgsl"),
-            &[(&glow, &between)],
+            &[(&glow, &between), (&view(&cells[2]), &between)],
         )
         .await;
         Ok(Self {
             occlusion: occlusion.map_err(gpu_error)?,
+            meter: Effect::new(renderer, format, include_str!("meter.wgsl"))
+                .await
+                .map_err(gpu_error)?,
+            region: Effect::new(renderer, format, include_str!("region.wgsl"))
+                .await
+                .map_err(gpu_error)?,
+            cells,
             bloom,
             between,
             develop: develop.map_err(gpu_error)?,
-            open: flat(renderer, frame, format)?,
-            done: flat(renderer, frame, shown)?,
+            open: flat(renderer, size, format)?,
+            done: flat(renderer, size, shown)?,
         })
     }
 
@@ -102,8 +125,16 @@ impl Photo {
         let resized = (self.done.width, self.done.height) != (frame.width, frame.height);
         let glow = self.bloom.render(renderer, frame).map_err(gpu_error)?;
         if resized {
+            let [width, height] = cells([frame.width, frame.height]);
+            for target in &mut self.cells {
+                target
+                    .set_size(&renderer.device, width, height)
+                    .map_err(gpu_error)?;
+            }
+            let regions = view(&self.cells[2]);
+            let textures = [(&view(glow), &self.between), (&regions, &self.between)];
             self.develop
-                .set_textures(renderer, &[(&view(glow), &self.between)])
+                .set_textures(renderer, &textures)
                 .map_err(gpu_error)?;
             for target in [&mut self.open, &mut self.done] {
                 target
@@ -128,6 +159,17 @@ impl Photo {
         self.occlusion
             .apply(renderer, frame, None, &self.open)
             .map_err(gpu_error)?;
+        let [bright, guide, region] = &self.cells;
+        self.meter.parameters[0] = [1. / bright.width as f32, 1. / bright.height as f32, 0., 0.];
+        self.meter
+            .apply(renderer, frame, None, bright)
+            .map_err(gpu_error)?;
+        for (smooth, from, to) in [(0., bright, guide), (1., guide, region)] {
+            self.region.parameters[0][0] = smooth;
+            self.region
+                .apply(renderer, from, None, to)
+                .map_err(gpu_error)?;
+        }
         self.develop
             .apply(renderer, frame, Some(&self.open), &self.done)
             .map_err(gpu_error)

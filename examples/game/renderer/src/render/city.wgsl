@@ -209,7 +209,7 @@ fn street_contacts(p:vec2<f32>)->vec4<f32> {
         let dims=climate.contacts[2u+2u*i];
         let d=p-v.xy;
         let dist2=dot(d,d);
-        if dist2>16. && (dims.w==0. || dist2>361.) {continue;}
+        if dist2>16. && (dims.w==0. || dist2>64.) {continue;}
         let x=dot(d,v.zw);
         let z=abs(dot(d,vec2(-v.w,v.z)));
         let wide=step(.71,dims.y);
@@ -223,12 +223,6 @@ fn street_contacts(p:vec2<f32>)->vec4<f32> {
             dark=max(dark,max(under,tread));
         }
         if dims.w!=0. {
-            let beyond=x-dims.x;
-            let span=.25+max(0.,beyond)*.245;
-            let side=abs(z-.88*track)/span;
-            let project=smoothstep(.1,2.4,beyond)*(1.-smoothstep(4.8,15.5,beyond));
-            let pool=project*(1.-smoothstep(.0,1.45,side))/(1.+.051*max(0.,beyond));
-            beam+=vec3(1.,.892,.67)*pool*abs(dims.w)*(.043+.58*night);
             let tail=vec2((x+dims.x+.56)*1.25,(z-.91*track)*2.14);
             let brake=mix(.034,.47,step(dims.w,0.));
             beam+=vec3(1.,.021,.005)*exp(-dot(tail,tail))*brake*abs(dims.w)*(.15+.85*night);

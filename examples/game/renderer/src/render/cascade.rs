@@ -410,6 +410,13 @@ impl RoomCascade {
         self.fall.as_ref().map(|fall| fall.site.pool)
     }
 
+    /// Whether the water at a place is too wild for a plant.
+    pub fn churns(&self, at: [f32; 2]) -> bool {
+        self.fall.as_ref().is_some_and(|Fall { site, .. }| {
+            (at[0] - site.pool[0]).hypot(at[1] - site.pool[1]) < 1.6 * site.width
+        })
+    }
+
     pub fn conditions(&self) -> Option<[f32; 2]> {
         self.fall
             .as_ref()

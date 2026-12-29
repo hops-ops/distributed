@@ -43,7 +43,7 @@ export function avatarPreparation(glue: AvatarBindings, gluePath: string, signal
 
 type Progress = (fraction?: number) => void;
 
-export const AVATAR_BUNDLE = 'vesper-v2.zst';
+export const AVATAR_BUNDLE = 'vesper-v3.zst';
 const modelPath = (name: string) => '/mobpit-renderer/vesper/' + name;
 
 // Overlap the wardrobe download with Wasm compilation. A static preload

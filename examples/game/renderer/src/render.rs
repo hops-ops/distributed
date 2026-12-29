@@ -17,7 +17,9 @@ use distributed_game_three::three_rs_wasm::geometry::{Attribute, BufferGeometry,
 use distributed_game_three::three_rs_wasm::material::{
     Material, MeshBasicMaterial, MeshPhongMaterial, Side, Texture,
 };
-use distributed_game_three::three_rs_wasm::math::{Color, Frustum, Matrix4, Quaternion, Vector3};
+use distributed_game_three::three_rs_wasm::math::{
+    Box3, Color, Frustum, Matrix4, Quaternion, Vector3,
+};
 use distributed_game_three::three_rs_wasm::scene::{Fog, Light, Mesh, NodeKind, Object3D};
 use distributed_game_three::three_rs_wasm::shader::ShaderProgram;
 use distributed_game_three::{RendererConfig, THREE_RS_REV};
@@ -98,7 +100,9 @@ mod wildfire;
 mod wood;
 use crate::habitat;
 use crate::locomotion::within_a_turn;
-use crate::room_window::{self, RoomWindow, StreamBudget, TerrainCache, CITY_REACH, HABITAT_REACH};
+use crate::room_window::{
+    self, MeshCache, RoomWindow, StreamBudget, TerrainCache, CITY_REACH, HABITAT_REACH,
+};
 use crate::step::step_components;
 use crate::terrain_mesh::visible_terrain;
 use crate::wall_layout::wall_pieces;
@@ -241,6 +245,7 @@ impl PitRenderer {
         habitats: bool,
         training: Option<u8>,
         airfield: Option<bool>,
+        guardians: Option<js_sys::Promise>,
         guest: Option<bool>,
     ) -> Result<PitRenderer, JsValue> {
         let inner = Inner::mount(
@@ -248,6 +253,7 @@ impl PitRenderer {
             habitats,
             training.unwrap_or(0),
             airfield.unwrap_or(false),
+            guardians,
             guest.unwrap_or(false),
         )
         .await
@@ -1536,7 +1542,8 @@ struct RoomChunk {
     // The latest prepared detail can be one frame ahead of the GPU. Last, how
     // often stones had fallen on the plants.
     foliage: Option<(Detail, Season, u32)>,
-    pending_cover: Option<foreground::Prepared>,
+    pending_cover: Option<Arc<foreground::Prepared>>,
+    saved_cover: [std::sync::Weak<foreground::Prepared>; 5],
     cover: Option<clip::Surface>,
     root: Object3D,
     terrain: RoomTerrain,
@@ -1824,6 +1831,7 @@ impl RoomChunk {
         &mut self,
         gpu: &mut GpuApp,
         vegetation: &Vegetation,
+        meshes: &mut MeshCache,
         eye: Vector3,
         season: Season,
         budget: &mut StreamBudget,
@@ -1864,7 +1872,23 @@ impl RoomChunk {
         if !budget.admit(self.cover.is_none() && distance < 11.) {
             return Ok(());
         }
-        if !ready {
+        // Only a change of viewing distance may reuse another detail.
+        // Replanting, fire, seasonal growth and falling masonry affect all
+        // versions of the room, including ones that are off screen.
+        if replant
+            || self.cover_cut
+            || self.living.cover_changed()
+            || self
+                .foliage
+                .is_none_or(|(_, was, rubble)| was != season || rubble != heaps)
+        {
+            self.saved_cover = Default::default();
+        }
+        let saved = self.saved_cover[detail as usize].upgrade();
+        if !ready && saved.is_some() {
+            self.foliage = Some((detail, season, heaps));
+            self.pending_cover = saved;
+        } else if !ready {
             // A turn or a season/preset change invalidates an unshown mesh.
             self.pending_cover = None;
             self.living.preparing_cover();
@@ -1911,7 +1935,9 @@ impl RoomChunk {
                 );
                 self.placements.retain(|r| {
                     let (x, y) = (r.position[0], r.position[2]);
-                    if self.fields.contains([x, y], 0.45) {
+                    if self.fields.contains([x, y], 0.45)
+                        || self.waterfall.as_ref().is_some_and(|w| w.churns([x, y]))
+                    {
                         return false;
                     }
                     let dry = -crate::hydrology::water_depth(r.position[1]);
@@ -2079,7 +2105,10 @@ impl RoomChunk {
                 );
             }
             if !batch.indices.is_empty() {
-                self.pending_cover = Some(foreground::Prepared::new(batch, catalogue, detail)?);
+                let prepared = Arc::new(foreground::Prepared::new(batch, catalogue, detail)?);
+                self.saved_cover[detail as usize] =
+                    meshes.remember(&prepared, mesh_bytes(&prepared.geometry));
+                self.pending_cover = Some(prepared);
                 // Keep the current plants until the full-detail upload can
                 // use its own frame. Always fill a bare tile immediately.
                 if detail == Detail::Near && self.cover.is_some() && !budget.cold {
@@ -2098,10 +2127,11 @@ impl RoomChunk {
         self.cover = Some(foreground::spawn(
             gpu,
             self.root,
-            prepared.geometry,
+            Arc::clone(&prepared.geometry),
             vegetation,
         )?);
-        self.foreground.install(prepared.catalogue, prepared.sites);
+        self.foreground
+            .install(prepared.catalogue.clone(), prepared.sites.clone());
         self.clip_roots(gpu, vegetation)?;
 
         Ok(())
@@ -2225,6 +2255,7 @@ struct Inner {
     ahead: Option<(PitRoomContext, game_sim::mobpit::RoomMovement)>,
     pending_rooms: Vec<(i32, i32)>,
     terrain_cache: TerrainCache,
+    room_meshes: MeshCache,
     bodies: HashMap<String, Body>,
     avatars: Option<Rc<avatar::Models>>,
     focus: Option<(u32, i32, i32)>,
@@ -2261,6 +2292,7 @@ impl Inner {
         habitats: bool,
         practice: u8,
         airfield: bool,
+        guardians: Option<js_sys::Promise>,
         guest: bool,
     ) -> Result<Self, String> {
         let mut lighting = distributed_game_three::LightingConfig::outdoor();
@@ -2339,7 +2371,7 @@ impl Inner {
         let (grid, environment) = if airfield {
             (None, None)
         } else if habitats {
-            (None, Some(Environment::new(&mut gpu).await?))
+            (None, Some(Environment::new(&mut gpu, guardians).await?))
         } else {
             (Some(water::Grid::new(&gpu).await?), None)
         };
@@ -2404,6 +2436,7 @@ impl Inner {
             rooms: HashMap::new(),
             pending_rooms: Vec::new(),
             terrain_cache: TerrainCache::default(),
+            room_meshes: MeshCache::new(48 * 1024 * 1024),
             bodies: HashMap::new(),
             avatars: None,
             focus: None,
@@ -3013,7 +3046,7 @@ impl Inner {
                 let uv = crate::architecture::facade_uv(&cut);
                 let tags = crate::architecture::finish_codes(&cut, layout.biome, &hot);
                 let mut geometry = mesh_from(cut.positions, uv, cut.indices)?;
-                set_layer_colors(&mut geometry, &cut.colors, tags)?;
+                set_stone_colors(&mut geometry, &cut.colors, tags)?;
                 (geometry, env.finishes.rock())
             } else {
                 let uv = vec![0.; cut.positions.len() / 3 * 2];
@@ -3148,6 +3181,7 @@ impl Inner {
             planting: None,
             foliage: None,
             pending_cover: None,
+            saved_cover: Default::default(),
             cover: None,
             root,
             terrain: ground,
@@ -3370,7 +3404,10 @@ impl Inner {
                 None
             };
             let swing = if entity.kind == ActorKind::Player && self.airfield.is_none() {
-                let swing_mat = self.lit_overlay(0x4da3ff, 0.3);
+                let swing_mat = match &self.environment {
+                    Some(env) => Arc::clone(&env.stroke),
+                    None => self.lit_overlay(0x4da3ff, 0.3),
+                };
                 let swing = self.spawn_material(
                     root,
                     Arc::clone(&self.spark_geom),
@@ -3995,10 +4032,15 @@ impl Inner {
                                 .map_or(game_sim::mobpit::drainage::BASIN.level(), |r| r.stage(p))
                         })
                 {
-                    let uvs = vec![0.; positions.len() / 3 * 2];
                     if let NodeKind::Mesh(mesh) = &mut node.kind {
+                        let uvs = crate::strike::uvs();
                         mesh.geometry = Arc::new(mesh_from(positions, uvs, indices)?);
                     }
+                }
+                if let NodeKind::Mesh(mesh) = &mut node.kind {
+                    Arc::make_mut(&mut mesh.materials[0])
+                        .properties_mut()
+                        .vertex_uniforms[0][0] = entity.swing as f32 / 6.;
                 }
                 let [x, y] = body.strike.origin();
                 node.position = Vector3::new((x - entity.x) as f64, -base, (entity.y - y) as f64);
@@ -4532,7 +4574,14 @@ impl Inner {
                 let here =
                     Some((room.context.x, room.context.y)) == self.focus.map(|(_, x, y)| (x, y));
                 loop {
-                    wall.mend(&mut self.gpu, room.root, &stones, plants, eye, ground)?;
+                    wall.mend(
+                        &mut self.gpu,
+                        room.root,
+                        (&stones, &mut self.room_meshes),
+                        plants,
+                        eye,
+                        ground,
+                    )?;
                     if !here || wall.built() {
                         break;
                     }
@@ -4626,18 +4675,22 @@ impl Inner {
                         }
                     })
                 });
-                env.lamps = environment::lamps(lamps, self.follow);
+                env.lamps =
+                    environment::lamps(lamps.chain(self.street.beams.iter().copied()), self.follow);
+                let mut lighting: environment::House = [[0.; 4]; _];
+                env.shelter = None;
                 let shop = self.rooms.get_mut(&(origin.1, origin.2)).and_then(|room| {
                     let walls = room.shelter(self.follow)?;
-                    let light = room.structure.as_mut()?.light(walls);
-                    Some(
-                        walls
-                            .into_iter()
-                            .chain(light.iter().copied())
-                            .collect::<Vec<_>>(),
-                    )
+                    Some((walls, room.structure.as_mut()?.light(walls)))
                 });
-                let house = self
+                // Where the light of the sun comes from, as `Cycle::apply` has it, in a room.
+                let sun = env.cycle.sun.sun;
+                let sun = Vector3::new(sun.x, sun.y.max(0.22), sun.z).normalize();
+                let sun = [sun.x, -sun.z, sun.y].map(|v| v as f32);
+                if let Some((walls, light)) = shop {
+                    lighting[..2].copy_from_slice(&walls);
+                    lighting[2..].copy_from_slice(light);
+                } else if let Some((ruin, hall, walls, room)) = self
                     .rooms
                     .iter_mut()
                     .filter_map(|(&(x, y), room)| {
@@ -4650,16 +4703,13 @@ impl Inner {
                         let x = 0.5 * f64::from(x0 + x1) - self.follow.x;
                         let z = 0.5 * f64::from(z0 + z1) - self.follow.z;
                         x.hypot(z) as u32
-                    });
-                env.house = [[0.; 4]; _];
-                env.shelter = None;
-                if let Some(shop) = shop {
-                    env.house.copy_from_slice(&shop);
-                } else if let Some((ruin, hall, walls, room)) = house {
+                    })
+                {
                     env.shelter = Some(room);
-                    let light = walls.into_iter().chain(ruin.daylight(hall));
-                    env.house.iter_mut().zip(light).for_each(|(to, v)| *to = v);
+                    let light = walls.into_iter().chain(ruin.daylight(hall, sun));
+                    lighting.iter_mut().zip(light).for_each(|(to, v)| *to = v);
                 }
+                env.set_house(&self.gpu, &lighting)?;
                 if self
                     .rooms
                     .values()
@@ -4824,6 +4874,32 @@ impl Inner {
             // Use this frame's final light direction, including the temple
             // and the night key. Leave moving debris to three-rs.
             let sun = camera.sun(&self.gpu)?;
+            // Keep the residents' rigs and gait current, even behind the
+            // camera. Skip the whole mesh hierarchy only when neither the
+            // resident nor its shadow can contribute to this picture.
+            let mut bounds = room_window::SkinBudget::default();
+            for body in self.bodies.values_mut() {
+                if !body
+                    .appearance
+                    .is_some_and(|a| a.kind == ActorKind::Resident)
+                {
+                    continue;
+                }
+                let root = self
+                    .gpu
+                    .scene_mut()
+                    .get_mut(body.root)
+                    .map_err(|e| e.to_string())?;
+                // Positions are at the feet. Allow room for a tumble, a
+                // passenger leaning out and clothing around the full rig.
+                let reach = Vector3::splat(3.);
+                let (min, max) = (root.position - reach, root.position + reach);
+                root.visible =
+                    camera.frustum.intersects_box(Box3 { min, max }) || sun.reaches_view(min, max);
+                if let Some(avatar) = body.avatar.as_mut().filter(|a| a.visible && root.visible) {
+                    avatar.cull_parts(self.gpu.scene_mut(), &mut bounds)?;
+                }
+            }
             let plant_limit = match self.gpu.scene().fog {
                 Some(Fog::Linear { far, .. }) => far,
                 _ => f64::INFINITY,
@@ -5031,7 +5107,14 @@ impl Inner {
                     trees.bend(&mut self.gpu, wind, env.time * 1.76)?;
                 }
                 let season = env.cycle.plant_season();
-                room.update_cover(&mut self.gpu, &env.cover, eye - root, season, &mut budget)?;
+                room.update_cover(
+                    &mut self.gpu,
+                    &env.cover,
+                    &mut self.room_meshes,
+                    eye - root,
+                    season,
+                    &mut budget,
+                )?;
             }
             // Give resident rooms priority over distant foundation surveys.
             // Only the active room can request an authored preview.
@@ -6232,6 +6315,20 @@ fn sample_height(terrain: &RoomTerrain, x: f32, y: f32) -> f32 {
     terrain.surface(x, y).map_or(0., |(height, _)| height)
 }
 
+// three-rs-wasm keys geometry by vertex-color use. Shadow draws always
+// disable it, so carry pigment and the finish in the unused tangent to
+// share one buffer. Keep w below the backend's normal-map threshold
+// (abs(w) > 0.5) so painted stone still uses derivative tangents.
+// See stone_surface in masonry.wgsl.
+fn set_stone_colors(
+    mesh: &mut BufferGeometry,
+    colors: &[f32],
+    layers: impl IntoIterator<Item = u8>,
+) -> Result<(), String> {
+    let codes = layers.into_iter().map(|tag| (f32::from(tag) + 1.) / 1024.);
+    set_packed_colors(mesh, "tangent", colors, codes)
+}
+
 /// The renderer uploads RGB as four floats. Opaque batches reuse the spare
 /// channel for a constant per-face material index. Bias it by one to keep
 /// the product of base alpha and vertex alpha reversible in custom shaders.
@@ -6240,18 +6337,27 @@ fn set_layer_colors(
     colors: &[f32],
     layers: impl IntoIterator<Item = impl Into<u32>>,
 ) -> Result<(), String> {
+    let codes = layers.into_iter().map(|tag| tag.into() as f32 + 1.);
+    set_packed_colors(mesh, "color", colors, codes)
+}
+
+fn set_packed_colors(
+    mesh: &mut BufferGeometry,
+    attribute: &str,
+    colors: &[f32],
+    mut codes: impl Iterator<Item = f32>,
+) -> Result<(), String> {
     let count = colors.len() / 3;
     let mut packed = Vec::with_capacity(count * 4);
-    let mut tags = layers.into_iter();
     for &[r, g, b] in colors.as_chunks::<3>().0 {
-        let tag = tags.next().ok_or("Missing surface role")?;
-        packed.extend([r, g, b, tag.into() as f32 + 1.]);
+        let code = codes.next().ok_or("Missing surface role")?;
+        packed.extend([r, g, b, code]);
     }
-    if tags.next().is_some() || !colors.len().is_multiple_of(3) {
+    if codes.next().is_some() || !colors.len().is_multiple_of(3) {
         return Err("Inconsistent material attributes".into());
     }
     mesh.set_attribute(
-        "color",
+        attribute,
         Attribute::F32(BufferAttribute::new(packed, 4, false).map_err(|e| e.to_string())?),
     );
     Ok(())
@@ -6439,6 +6545,23 @@ fn mesh_from(
         .compute_vertex_normals()
         .map_err(|err| err.to_string())?;
     Ok(geometry)
+}
+
+/// Payload of the indexed, all-f32 wall and vegetation meshes.
+fn mesh_bytes(geometry: &BufferGeometry) -> usize {
+    let attributes: usize = geometry
+        .attributes
+        .values()
+        .map(|attr| match attr {
+            Attribute::F32(a) => std::mem::size_of_val(a.array()),
+            _ => unreachable!("expected float mesh attributes"),
+        })
+        .sum();
+    attributes
+        + geometry
+            .index
+            .as_ref()
+            .map_or(0, |indices| std::mem::size_of_val(indices.as_slice()))
 }
 
 /// The water shaders compute normals from their waves. Keep the uploaded
