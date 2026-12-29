@@ -2,15 +2,18 @@
 # requires-python = ">=3.11"
 # dependencies = ["numpy==2.2.6", "opencv-python-headless==4.12.0.88"]
 # ///
-"""Project footage of a capture shoot onto the GNM skin atlas.
+"""Project footage of capture shoots onto the GNM skin atlas.
 
-    uv run vesper/bake.py <shoot> <footage> <out> [size]
-    uv run vesper/bake.py <shoot> --check
+    uv run vesper/bake.py <out> <shoot>=<footage> [<shoot>=<footage> ...] [--size N]
+    uv run vesper/bake.py --check <shoot>
 
 <shoot> is a directory written by capture.mjs. <footage> holds one image
-per frame, named like the frame. Each skin pixel already knows its atlas
-coordinate, so no camera or mesh is read here. --check films a known
-pattern through the shoot and reports how well the atlas recovers it.
+per frame, named like the frame; transparent pixels are left out. Each skin
+pixel already knows its atlas coordinate, so no camera or mesh is read
+here. The result is a skin set:
+albedo.jpg with the actor's own tone divided out, normal.png, roughness.png
+and bake.json. --check films a known pattern through one shoot and reports
+how well the atlas recovers it.
 """
 
 import json
@@ -24,6 +27,9 @@ SKIN = 1
 # Grazing surfaces stretch a pixel over many texels and sit on the outline,
 # where footage is least likely to match the mesh.
 FACING = 0.3
+# The actor's median skin lands here: linear 0.5. The game doubles the
+# atlas and multiplies it by the chosen tone, so brighter skin has headroom.
+NEUTRAL = 188
 
 
 def passes(shoot: Path, name: str):
@@ -66,41 +72,81 @@ def fill(color, known):
     return known[..., None] * color + (1 - known[..., None]) * coarse
 
 
-def bake(shoot: Path, footage, size: int):
-    """footage(name, u, v) returns a BGR image at any size, or None."""
-    record = json.loads((shoot / "shoot.json").read_text())
+def bake(takes, size: int):
+    """takes: (shoot, footage) pairs. footage(name, u, v) returns BGR or None."""
     color = np.zeros((size, size, 3), np.float64)
     weight = np.zeros((size, size), np.float64)
     frames = []
-    for frame in record["frames"]:
-        u, v, part, facing = passes(shoot, frame["name"])
-        image = footage(frame["name"], u, v)
-        if image is None:
-            continue
-        if image.shape[:2] != part.shape:
-            image = cv2.resize(image, part.shape[::-1], interpolation=cv2.INTER_AREA)
-        # Stay two pixels inside every part: outlines never match exactly.
-        inner = cv2.erode((part == SKIN).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
-        use = inner & (facing > FACING)
-        x = np.minimum((u[use] * size).astype(np.intp), size - 1)
-        y = np.minimum((v[use] * size).astype(np.intp), size - 1)
-        w = facing[use] ** 4
-        np.add.at(color, (y, x), image[use] * w[:, None])
-        np.add.at(weight, (y, x), w)
-        frames.append({"name": frame["name"], "pixels": int(use.sum()), **outline_error(image, part)})
-    # Views compete by facing. Any texel a view saw outranks its neighbours.
+    for shoot, footage in takes:
+        record = json.loads((shoot / "shoot.json").read_text())
+        for frame in record["frames"]:
+            u, v, part, facing = passes(shoot, frame["name"])
+            image = footage(frame["name"], u, v)
+            if image is None:
+                continue
+            h, w = part.shape
+            if image.shape[:2] != part.shape:
+                image = cv2.resize(image, (w, h), interpolation=cv2.INTER_CUBIC)
+            # Stay two pixels inside every part: outlines never match exactly.
+            inner = cv2.erode((part == SKIN).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+            use = inner & (facing > FACING)
+            if image.shape[2] == 4:
+                use &= image[..., 3] == 255
+                image = image[..., :3]
+            # A view counts for more where it faces the skin squarely, where
+            # one pixel covers few texels, and away from the frame's edge.
+            uy, ux = np.gradient(u * size)
+            vy, vx = np.gradient(v * size)
+            spread = np.maximum(np.abs(ux * vy - uy * vx), 0.05)
+            rows, cols = np.mgrid[:h, :w]
+            edge = np.clip(np.minimum(np.minimum(rows, h - 1 - rows), np.minimum(cols, w - 1 - cols)) / 96, 0.02, 1)
+            # The fourth power lets the best view of a texel win almost alone:
+            # averaging views that differ by a pixel would blur pores and hair.
+            share = ((facing**8 * edge / spread)[use]) ** 4
+            x = np.minimum((u[use] * size).astype(np.intp), size - 1)
+            y = np.minimum((v[use] * size).astype(np.intp), size - 1)
+            np.add.at(color, (y, x), image[use] * share[:, None])
+            np.add.at(weight, (y, x), share)
+            frames.append(
+                {"shoot": record["shoot"], "name": frame["name"], "pixels": int(use.sum()), **outline_error(image, part)}
+            )
+    # Views compete with each other. Any texel a view saw outranks its neighbours.
     seen = weight > 0
-    mean = (color / np.maximum(weight, 1e-12)[..., None]).astype(np.float32)
+    mean = (color / np.where(seen, weight, 1)[..., None]).astype(np.float32)
     atlas = np.clip(fill(mean, seen.astype(np.float32)), 0, 255)
     report = {
-        "shoot": record["shoot"],
-        "model": record["model"],
         "size": size,
         "frames": frames,
         "texels_seen": int(seen.sum()),
         "atlas_share_seen": round(float(seen.mean()), 4),
     }
-    return atlas.astype(np.uint8), seen, report
+    return atlas, seen, report
+
+
+def skin_set(atlas, seen):
+    """Split flat-lit footage into the maps the game shades with.
+
+    Only the colour is measured. Relief and roughness are read off it:
+    fine dark detail is taken as pits and hair, redder skin as smoother.
+    """
+    tone = np.median(atlas[seen], axis=0)
+    albedo = np.clip(atlas * (NEUTRAL / tone), 0, 255)
+    luma = cv2.cvtColor(albedo.astype(np.uint8), cv2.COLOR_BGR2GRAY).astype(np.float32) / 255
+    soft = lambda a, s: cv2.GaussianBlur(a, (0, 0), s)
+    height = (luma - soft(luma, 2)) + 0.6 * (soft(luma, 2) - soft(luma, 8))
+    # glTF tangent space: red to the right, green up the image, blue outward.
+    dx = cv2.Sobel(height, cv2.CV_32F, 1, 0, ksize=3) * 6
+    dy = cv2.Sobel(height, cv2.CV_32F, 0, 1, ksize=3) * 6
+    normal = np.dstack([np.ones_like(dx), dy, -dx])  # BGR
+    normal /= np.linalg.norm(normal, axis=2, keepdims=True)
+    red = (albedo[..., 2] - albedo[..., 1]) / 255
+    rough = 0.58 - 0.9 * (luma - soft(luma, 16)) - 0.8 * np.maximum(red - 0.1, 0)
+    return (
+        albedo.astype(np.uint8),
+        (normal * 127.5 + 127.5).astype(np.uint8),
+        (np.clip(soft(rough, 1.5), 0.3, 0.85) * 255).astype(np.uint8),
+        [round(float(c), 1) for c in tone[::-1]],
+    )
 
 
 def pattern(u, v):
@@ -110,30 +156,40 @@ def pattern(u, v):
 
 
 if __name__ == "__main__":
-    shoot = Path(sys.argv[1])
-    if sys.argv[2] == "--check":
+    if sys.argv[1] == "--check":
         size = 2048
-        atlas, seen, report = bake(shoot, lambda name, u, v: pattern(u, v), size)
+        atlas, seen, report = bake([(Path(sys.argv[2]), lambda name, u, v: pattern(u, v))], size)
         grid = (np.arange(size) + 0.5) / size
         truth = pattern(*np.meshgrid(grid, grid))
-        error = np.abs(atlas.astype(np.int16) - truth)[seen]
-        print(f"{report['model']} {report['shoot']}: {report['atlas_share_seen']:.1%} of the atlas seen")
+        error = np.abs(atlas - truth)[seen]
+        print(f"{sys.argv[2]}: {report['atlas_share_seen']:.1%} of the atlas seen")
         print(f"smooth channels mean error {error[:, :2].mean():.2f} / 255, stripes {error[:, 2].mean():.2f} / 255")
         assert error[:, :2].mean() < 1.0, "atlas coordinates do not round-trip"
-    else:
-        source, out = Path(sys.argv[2]), Path(sys.argv[3])
-        size = int(sys.argv[4]) if len(sys.argv) > 4 else 4096
+        sys.exit()
+
+    out = Path(sys.argv[1])
+    arguments = sys.argv[2:]
+    size = int(arguments[arguments.index("--size") + 1]) if "--size" in arguments else 4096
+
+    def take(pair):
+        shoot, source = (Path(p) for p in pair.split("="))
 
         def footage(name, u, v):
             for suffix in (".png", ".jpg", ".webp"):
                 if (source / (name + suffix)).exists():
-                    return cv2.imread(str(source / (name + suffix)), cv2.IMREAD_COLOR)
+                    return cv2.imread(str(source / (name + suffix)), cv2.IMREAD_UNCHANGED)
 
-        atlas, seen, report = bake(shoot, footage, size)
-        assert report["frames"], f"No footage in {source} matches a frame of {shoot}"
-        out.mkdir(parents=True, exist_ok=True)
-        cv2.imwrite(str(out / "albedo.png"), atlas)
-        cv2.imwrite(str(out / "seen.png"), seen.astype(np.uint8) * 255)
-        (out / "bake.json").write_text(json.dumps(report, indent="\t") + "\n")
-        drift = np.mean([f["outline_px"] for f in report["frames"]])
-        print(f"{len(report['frames'])} frames, {report['atlas_share_seen']:.1%} of the atlas seen, outline drift {drift:.1f} px")
+        return shoot, footage
+
+    atlas, seen, report = bake([take(a) for a in arguments if "=" in a], size)
+    assert report["frames"], "No footage matches a frame of these shoots"
+    albedo, normal, roughness, tone = skin_set(atlas, seen)
+    out.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(out / "albedo.jpg"), albedo, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    cv2.imwrite(str(out / "normal.png"), normal)
+    cv2.imwrite(str(out / "roughness.png"), roughness)
+    cv2.imwrite(str(out / "seen.png"), seen.astype(np.uint8) * 255)
+    report["tone_rgb"] = tone
+    (out / "bake.json").write_text(json.dumps(report, indent="\t") + "\n")
+    drift = np.mean([f["outline_px"] for f in report["frames"]])
+    print(f"{len(report['frames'])} frames, {report['atlas_share_seen']:.1%} of the atlas seen, outline drift {drift:.1f} px")
