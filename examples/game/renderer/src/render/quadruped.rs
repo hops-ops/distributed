@@ -407,7 +407,7 @@ impl Walker {
             let Some(room) = rooms.get(&key) else {
                 continue;
             };
-            let printed = env.tracks.companion(pet, room, point, i % 2 == 1, &env.air);
+            let printed = env.tracks.companion(pet, room, point, i, &env.air);
             let force = self.gait.step_force(i);
             if local && force > 0. {
                 let surface = if room.stage([point[0], point[1]]) > point[2] + 0.025 {

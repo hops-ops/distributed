@@ -229,9 +229,15 @@ lid stays under the fur and the centre clears the skin through a blink.
 
 The [track](src/quadruped/track.rs) smooths the pet in world coordinates
 before the [gait solver](src/quadruped/gait.rs) measures travel. Feet stay
-planted through turns, with a separate slope under each pad. The same
-positions drive contact shadows and footprints. Wakes and grass respond
-at the animal's location, even when the owner has crossed a room boundary.
+planted through turns, with a separate slope under each pad. The
+[toes](src/quadruped/feet.rs) spread under load and gather as the foot
+lifts. The same contacts drive shadows and [tracks](src/render/tread.wgsl).
+On a bank the shader measures the print along the slope. Look for the
+narrower hind paws, the dog's claw marks and the ridge of sand between the
+two halves of a hoof.
+
+Wakes and grass respond at the animal's location, even when the owner
+has crossed a room boundary.
 A swimmer paddles with its tail trailing behind and shakes off water on
 the bank. The [wet coat](src/quadruped/wet.rs) darkens and clumps at the
 waterline and dries gradually. The shake and spray respect reduced motion.

@@ -10,10 +10,13 @@ const LIFE: f32 = 300.;
 /// What stood there, as tread.wgsl knows them.
 #[derive(Clone, Copy)]
 enum Foot {
-    Boot,
-    Bare,
-    Hoof,
-    Paw,
+    Boot = 0,
+    Bare = 1,
+    Hoof = 2,
+    DogFore = 3,
+    CatFore = 4,
+    DogHind = 5,
+    CatHind = 6,
 }
 
 #[derive(Clone, Copy)]
@@ -113,7 +116,7 @@ impl Tracks {
         pet: &Drawn,
         room: &RoomChunk,
         [x, y, z]: [f32; 3],
-        left: bool,
+        leg: usize,
         air: &distributed_game_world::weather::Atmosphere,
     ) -> bool {
         let Some((ground, _)) = room.terrain.surface(x, y) else {
@@ -124,15 +127,20 @@ impl Tracks {
         {
             return false;
         }
-        let (foot, length) = match pet.pet {
-            game_sim::mobpit::companion::CAT => (Foot::Paw, 0.10),
-            game_sim::mobpit::companion::DOG => (Foot::Paw, 0.16),
-            _ => (Foot::Hoof, 0.18),
+        // Size of the patch sampled by foot_edge in tread.wgsl. Each
+        // footprint sits inside it with room for the raised edge.
+        use game_sim::mobpit::companion::{CAT, DOG};
+        let (foot, length) = match (pet.pet, leg >= 2) {
+            (DOG, false) => (Foot::DogFore, 0.13),
+            (CAT, false) => (Foot::CatFore, 0.08),
+            (DOG, true) => (Foot::DogHind, 0.13),
+            (CAT, true) => (Foot::CatHind, 0.08),
+            _ => (Foot::Hoof, 0.16),
         };
         self.press(Print {
             at: world(room, x, y),
             foot,
-            left,
+            left: leg % 2 == 1,
             heading: pet.face,
             length,
             age: 0.,
