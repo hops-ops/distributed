@@ -1,7 +1,6 @@
 import type { ConceptJob, ConceptReply } from './concept.ts';
 import { checkConceptImage, checkConceptSize } from './concept-image.ts';
-
-const GLUE = '/mobpit-renderer/mobpit_renderer.js';
+import { rendererScript, rendererWasm, type RendererBindings } from './renderer-assets.ts';
 
 type BakedConcept = {
 	metadata(): string;
@@ -9,8 +8,7 @@ type BakedConcept = {
 	free(): void;
 };
 
-type ConceptGlue = {
-	default(): Promise<unknown>;
+type ConceptGlue = RendererBindings & {
 	synthesizeConcept(width: number, height: number, rgb: Uint8Array, material: string, side: number): BakedConcept;
 	synthesizeRegion(width: number, height: number, rgb: Uint8Array): BakedConcept;
 	exportConceptGlb(metadata: string, side: number, packed: Uint8Array): Uint8Array;
@@ -52,8 +50,8 @@ self.onmessage = ({ data: job }: MessageEvent<ConceptJob>) => {
 			// The renderer package is a normal public build artifact, exactly
 			// as in the WebGPU view. This instance never mounts a renderer.
 			const importGlue = new Function('url', 'return import(url)') as (url: string) => Promise<ConceptGlue>;
-			const wasm = await importGlue(GLUE);
-			await wasm.default();
+			const wasm = await importGlue(rendererScript);
+			await wasm.default({ module_or_path: rendererWasm });
 			if (job.kind === 'export') {
 				const { metadata, side, packed } = job.concept;
 				const glb = wasm.exportConceptGlb(metadata, side, packed).slice();

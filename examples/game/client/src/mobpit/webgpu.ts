@@ -66,6 +66,7 @@ import { HabitatSound } from './habitat-sound.ts';
 import { installSynth6k, synth6kTelemetry } from './synth6k.ts';
 import { host, pitSession } from './host.ts';
 import { complete, translateAside } from './pipelines.ts';
+import { rendererScript, rendererWasm, type RendererBindings } from './renderer-assets.ts';
 import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
 import { createMobPitPanels, div } from './panels.ts';
@@ -84,7 +85,6 @@ import {
 	type MobPitClient
 } from './client.ts';
 
-const GLUE_PATH = '/mobpit-renderer/mobpit_renderer.js';
 /** Radians per pixel, matching the renderer's `look` (first, then orbit). */
 const LOOK_PX = { first: 0.0025, orbit: 0.005 } as const;
 const STICK_YAW = 2.6;
@@ -151,8 +151,7 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 	readback(): Promise<Uint8Array>;
 };
 
-type RendererGlue = AvatarBindings & FlightGlue & {
-	default: () => Promise<unknown>;
+type RendererGlue = AvatarBindings & FlightGlue & RendererBindings & {
 	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
 	pitStepFrame?(frame: Float64Array, seed: number, x: number, y: number): void;
 	carveGuardians?(): GuardianMeshes;
@@ -346,11 +345,11 @@ async function prepareGuardians(bindings: WorkerModule): Promise<GuardianMeshes 
 async function loadRenderer() {
 	// Vite appends ?import to relative paths, but the generated bindings
 	// live in public/. Use their absolute URL on the page and in workers.
-	const gluePath = new URL(GLUE_PATH, location.origin).href;
+	const gluePath = new URL(rendererScript, location.origin).href;
 	let glue: RendererGlue;
 	try {
 		glue = await import(/* @vite-ignore */ gluePath);
-		await glue.default();
+		await glue.default({ module_or_path: rendererWasm });
 	} catch (error) {
 		throw new Error(`WebGPU renderer failed to load: ${String(error)}`);
 	}
