@@ -132,7 +132,17 @@ mod tests {
     }
 
     #[test]
-    fn the_rim_of_the_world_has_a_map() {
+    fn the_rim_of_the_world_has_a_view() {
         Country::default().around(DEFAULT_SEED, (MAX_ROOM, -MAX_ROOM));
+        // Beyond it is no room, but one sees there.
+        let (x, y) = (MAX_ROOM + REACH, -MAX_ROOM - REACH);
+        let ctx = game_sim::mobpit::PitRoomContext {
+            seed: DEFAULT_SEED,
+            x,
+            y,
+        };
+        crate::forest::trees(&ctx);
+        crate::architecture::city::far::block(DEFAULT_SEED, (x, y), &Default::default());
+        game_sim::mobpit::ruin::building(DEFAULT_SEED, (x, y));
     }
 }
