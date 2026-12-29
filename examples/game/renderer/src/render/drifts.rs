@@ -1,8 +1,12 @@
 //! The snow on the walls and buildings of a room, laid when it first snows and again
 //! where something broke.
 use super::*;
-use crate::architecture::blanket::{Blanket, Top};
+use crate::architecture::{
+    bank,
+    blanket::{Blanket, Field, Top},
+};
 use distributed_game_three::three_rs_wasm::material::MeshStandardMaterial;
+use game_sim::mobpit::earth::Excavation;
 
 /// How much of the ground has to lie under snow for a blanket to show (blanket.wgsl).
 const LEAST: f32 = 0.35;
@@ -40,8 +44,10 @@ pub(super) async fn material(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Arc<Ma
 pub(super) struct Drifts {
     /// What of its walls and gates it may lie on.
     walls: Vec<Top>,
-    /// With what of the building gone it was laid.
-    laid: Option<Vec<u8>>,
+    /// Where walls, gates and stems come out of the ground.
+    feet: Vec<u32>,
+    /// With what of the building and the ground gone it was laid.
+    laid: Option<(Vec<u8>, Excavation)>,
     node: Option<Object3D>,
 }
 
@@ -50,9 +56,10 @@ fn gone(ruin: Option<&ruin::Ruin>) -> &[u8] {
 }
 
 impl Drifts {
-    pub fn on(walls: Vec<Top>) -> Self {
+    pub fn on(walls: Vec<Top>, feet: Vec<u32>) -> Self {
         Self {
             walls,
+            feet,
             laid: None,
             node: None,
         }
@@ -63,6 +70,7 @@ impl Drifts {
         &self,
         gpu: &mut GpuApp,
         ruin: Option<&ruin::Ruin>,
+        cuts: &Excavation,
         cover: f32,
     ) -> Result<bool, String> {
         let lies = cover > LEAST;
@@ -70,7 +78,9 @@ impl Drifts {
             let node = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
             node.visible = lies;
         }
-        Ok(lies && self.laid.as_deref() != Some(gone(ruin)))
+        let same =
+            |(stones, ground): &(Vec<u8>, Excavation)| stones == gone(ruin) && ground == cuts;
+        Ok(lies && !self.laid.as_ref().is_some_and(same))
     }
 
     pub fn lay(
@@ -79,15 +89,27 @@ impl Drifts {
         parent: Object3D,
         material: &Arc<Material>,
         ruin: Option<&ruin::Ruin>,
+        (ctx, terrain, cuts): (&PitRoomContext, &RoomTerrain, &Excavation),
     ) -> Result<(), String> {
-        self.laid = Some(gone(ruin).to_vec());
+        self.laid = Some((gone(ruin).to_vec(), cuts.clone()));
         if let Some(old) = self.node.take() {
             gpu.dispose(old).map_err(|e| e.to_string())?;
         }
         let mut tops = self.walls.clone();
-        let sides = ruin.into_iter().flat_map(ruin::Ruin::faces);
-        tops.extend(sides.flat_map(Top::of_side));
-        let blanket = Blanket::over(&tops);
+        let mut feet = self.feet.clone();
+        if let Some(ruin) = ruin {
+            tops.extend(ruin.faces().flat_map(Top::of_side));
+            let halves = ruin.faces().flat_map(|[a, b, c, d]| [[a, b, c], [b, c, d]]);
+            feet.extend(bank::feet(halves, |x, y| sample_height(terrain, x, y)));
+        }
+        let field = Field::new(&tops);
+        let mut blanket = Blanket::over(&field);
+        blanket.append(bank::against(&feet, &field, ctx, |[x, y]| {
+            let (high, _) = terrain.surface(x, y)?;
+            // None lies in water, nor where somebody dug.
+            let dry = (-crate::hydrology::water_depth(high) / 0.15).clamp(0., 1.);
+            Some((high, if cuts.disturbed(x, y) { 0. } else { dry }))
+        }));
         if blanket.indices.is_empty() {
             return Ok(());
         }

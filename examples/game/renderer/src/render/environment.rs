@@ -1012,6 +1012,9 @@ impl Environment {
             super::tree_cover::orchard(&mut trees, &root);
         }
         self.rain.register(ctx, layout, &structures, &works.solid);
+        let stems: Vec<_> = (trees.placements.iter())
+            .flat_map(|tree| architecture::bank::of_stem(tree.center, tree.radius))
+            .collect();
         let trees = super::tree_cover::TreeCover::new(
             gpu,
             root,
@@ -1048,12 +1051,14 @@ impl Environment {
             }
         }
         // The roofs of a city are only painted white.
-        let walls = if layout.city.is_empty() {
-            architecture::blanket::of_mesh(&structures, |x, y| sample_height(terrain, x, y))
+        let ground = |x, y| sample_height(terrain, x, y);
+        let drifts = if layout.city.is_empty() {
+            let mut feet = architecture::bank::of_mesh(&structures, ground);
+            feet.extend(stems);
+            drifts::Drifts::on(architecture::blanket::of_mesh(&structures, ground), feet)
         } else {
-            Vec::new()
+            drifts::Drifts::on(Vec::new(), Vec::new())
         };
-        let drifts = drifts::Drifts::on(walls);
         let mut uv = architecture::facade_uv(&structures);
         architecture::city::charts(&structures, &tags, &mut uv);
         let upland = game_sim::mobpit::upland::upland(ctx.seed, (ctx.x, ctx.y));

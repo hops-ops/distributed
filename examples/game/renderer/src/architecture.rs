@@ -26,6 +26,7 @@ use game_sim::{
 };
 use std::f32::consts::FRAC_PI_2;
 
+pub(crate) mod bank;
 pub(crate) mod blanket;
 mod boundary;
 pub(crate) mod cavity;

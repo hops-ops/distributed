@@ -1834,9 +1834,12 @@ impl RoomChunk {
         }
         if let (Some(group), Some(walls)) = (self.landscape, &mut self.structure) {
             let ruin = self.ruin.as_ref();
-            if !city && walls.drifts.show(gpu, ruin, env.air.frost)? && budget.admit(distance < 7.)
+            if !city
+                && walls.drifts.show(gpu, ruin, &self.cuts, env.air.frost)?
+                && budget.admit(distance < 7.)
             {
-                walls.drifts.lay(gpu, group, &env.snow, ruin)?;
+                let ground = (&self.context, &self.terrain, &self.cuts);
+                walls.drifts.lay(gpu, group, &env.snow, ruin, ground)?;
             }
         }
         self.risen = match self.landscape {
