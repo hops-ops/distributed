@@ -1,0 +1,536 @@
+//! Live queries against an oracle: a fresh one-shot query.
+//!
+//! Each seed makes a small schema, roles with row and column policies,
+//! subscribers with different claims, and a stream of commits through the
+//! read-model commit path. It uses only the engine's public surface
+//! (`execute`, `execute_stream`, the change stream), so it holds for any way
+//! of computing frames. Three promises are checked:
+//!
+//! - **Equivalence:** once a commit settles, each subscriber's latest frame
+//!   is what the same document returns as a one-shot query. Every frame before
+//!   that is the answer at one of the commits since the previous frame, in
+//!   commit order; a frame no commit explains is torn or stale.
+//! - **Permission:** every frame holds only rows and columns that
+//!   [`model`], which shares no code with the engine, lets that role see.
+//!   This is the trust boundary the file exists for.
+//! - **Silence:** a commit that leaves a subscriber's answer as it was sends
+//!   that subscriber nothing.
+//!
+//! With the causal protocol the answer is more than its data: [`Answer`] says
+//! what else a frame may bring. A role that a row policy restricts hears of
+//! nothing outside its rows. A role that reads every table whole may also get
+//! a frame that only moves its position, for a commit to the tables it reads.
+//!
+//! Run one seed again, or many new ones:
+//!
+//! ```text
+//! LIVE_ORACLE_SEED=7 cargo test --features graphql,sqlite --test graphql graphql_live_oracle::
+//! LIVE_ORACLE_SEEDS=500 cargo test --features graphql,sqlite --test graphql graphql_live_oracle::
+//! ```
+//!
+//! With `--features graphql,sqlite,postgres` and `DATABASE_URL` the same seeds
+//! also run on Postgres.
+
+mod causal;
+mod generate;
+mod live;
+mod model;
+
+use std::ops::AddAssign;
+use std::time::Duration;
+
+use async_graphql::Request;
+use common::graphql::{session, Db};
+use distributed::graphql::{read, GraphqlEngine, GraphqlEngineBuilder, IdentityConfig};
+use distributed::microsvc::USER_ID_KEY;
+use distributed::read_model::ReadModelChange;
+use distributed::table::{ColumnType, ReadModelCatalog, TableColumn};
+use futures_util::stream::{self, StreamExt};
+use serde_json::{json, Value as Json};
+use tokio_stream::StreamMap;
+
+use causal::{Projector, Row};
+use generate::Rng;
+use live::{Answer, Live, View};
+use model::{Grant, State, Viewer};
+
+const SERVICE: &str = "live-oracle";
+
+/// The seeds every run checks.
+const SEEDS: std::ops::RangeInclusive<u64> = 1..=24;
+
+/// Seeds in flight. A seed mostly waits for the engine's debounce; on
+/// Postgres each one has its own pool of up to `common::POOL_CONNECTIONS`.
+const PARALLEL: usize = 6;
+
+/// Steps per seed: each is a burst of commits, then a settled comparison.
+const STEPS: usize = 8;
+
+/// How long a subscriber may take to catch up before the seed fails. Only a
+/// failing seed waits this long.
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long to listen, after every subscriber has caught up, for a frame that
+/// should not come. The engine executes a change 100 ms after it (the
+/// debounce in `src/graphql/subscribe.rs`) and these reads take milliseconds.
+///
+/// Correctness does not rest on this number. Nothing here fails because time
+/// passed: a frame is judged whenever it arrives, against the commits since
+/// the subscriber's last one. On a machine so slow that a superfluous frame
+/// comes after the window, the next step's listening judges it.
+const QUIET: Duration = Duration::from_millis(300);
+
+/// What the seeds exercised, so that a generator that stopped producing
+/// anything interesting fails instead of passing.
+#[derive(Debug, Default)]
+struct Coverage {
+    frames: usize,
+    /// A commit wrote the root table of a read and its answer stayed as it was.
+    silences: usize,
+    /// Frames whose data was as before and whose causal evidence was not.
+    evidence_only: usize,
+    /// An update moved a row out of, or into, what a subscriber may see.
+    hidden: usize,
+    revealed: usize,
+    rejoins: usize,
+    /// Every document and row policy, to look for the forms they use.
+    forms: String,
+}
+
+impl AddAssign for Coverage {
+    fn add_assign(&mut self, other: Self) {
+        self.frames += other.frames;
+        self.silences += other.silences;
+        self.evidence_only += other.evidence_only;
+        self.hidden += other.hidden;
+        self.revealed += other.revealed;
+        self.rejoins += other.rejoins;
+        self.forms += &other.forms;
+    }
+}
+
+/// How a seed's rows are written, and what its frames carry beside the data.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Writes {
+    Plan,
+    /// The causal protocol is on, but nothing writes revisions.
+    PlanWithProtocol,
+    Projector,
+}
+
+fn engine(db: &Db, writes: Writes, state: &State, roles: &[Vec<Option<Grant>>]) -> GraphqlEngine {
+    let mut catalog = ReadModelCatalog::new(SERVICE);
+    for table in &state.tables {
+        catalog = catalog.table_schema(table.schema.clone());
+    }
+    let names: Vec<String> = (0..roles.len()).map(role_name).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut engine = GraphqlEngine::from_schema_catalog(&catalog, db.pool())
+        .expect("the generated catalog is valid")
+        .identity(IdentityConfig::dev_headers())
+        .roles(&names)
+        // The budget counts page limits, not rows, and three nested lists
+        // with the default page exceed the default one.
+        .max_rows(1_000_000_000)
+        // This test is about what a frame holds, not how soon a loaded
+        // machine sends it.
+        .statement_timeout(SETTLE_TIMEOUT)
+        .change_stream(db.read_model_changes());
+    if writes != Writes::Plan {
+        engine = engine.protocol_token_key([7; 32]);
+    }
+    if writes == Writes::Projector {
+        engine = engine.client_projectors([causal::declaration()]);
+    }
+    for (role, grants) in names.iter().zip(roles) {
+        for (table, grant) in grants.iter().enumerate() {
+            if let Some(grant) = grant {
+                engine = permit(engine, role, table, grant);
+            }
+        }
+    }
+    engine.build().expect("the generated engine is valid")
+}
+
+fn role_name(role: usize) -> String {
+    format!("role{role}")
+}
+
+fn permit(
+    engine: GraphqlEngineBuilder,
+    role: &str,
+    table: usize,
+    grant: &Grant,
+) -> GraphqlEngineBuilder {
+    let mut permission = read().columns(grant.columns.clone());
+    if let Some(rows) = &grant.rows {
+        permission = permission.rows(rows.clone());
+    }
+    if let Some(limit) = grant.limit {
+        permission = permission.limit(limit);
+    }
+    if grant.aggregations {
+        permission = permission.aggregations();
+    }
+    match table {
+        0 => engine.permission::<Row<0>>(role, permission),
+        1 => engine.permission::<Row<1>>(role, permission),
+        _ => engine.permission::<Row<2>>(role, permission),
+    }
+}
+
+async fn check_seed(seed: u64, db: Db) -> Coverage {
+    let mut rng = Rng::new(seed);
+    let writes = *rng.pick(&[Writes::Plan, Writes::PlanWithProtocol, Writes::Projector]);
+    let state = State::empty(&match writes {
+        Writes::Projector => causal::SCHEMAS.clone(),
+        _ => generate::schemas(&mut rng),
+    });
+    let roles = generate::roles(&mut rng, &state);
+    let subscribers = generate::subscribers(&mut rng, &state, &roles);
+    let engine = engine(&db, writes, &state, &roles);
+
+    db.create_tables(state.tables.iter().map(|table| table.schema))
+        .await;
+    let first = generate::first_commit(&mut rng, &state);
+    let mut projector = (writes == Writes::Projector).then(Projector::default);
+    let state = live::write(&db, &mut projector, &state, &first).await;
+    // Postgres costs a table it has no statistics for as if it held thousands
+    // of rows, and then compiles (JIT) a nested read for seconds.
+    if db.is_postgres() {
+        for table in &state.tables {
+            db.execute(format!("ANALYZE {}", table.schema.table_name))
+                .await;
+        }
+    }
+
+    let views: Vec<View> = subscribers
+        .iter()
+        .map(|subscriber| {
+            let mut session = session(&role_name(subscriber.role), &subscriber.claims[USER_ID_KEY]);
+            for (claim, value) in &subscriber.claims {
+                session.set(*claim, value.clone());
+            }
+            View {
+                viewer: Viewer {
+                    grants: &roles[subscriber.role],
+                    claims: &subscriber.claims,
+                },
+                read: &subscriber.read,
+                session,
+                document: format!("{{ {} }}", subscriber.read.render()),
+                pace: subscriber.pace,
+                answers: Vec::new(),
+                last: None,
+                next: 0,
+                replayed: false,
+                frames: 0,
+            }
+        })
+        .collect();
+    let mut live = Live {
+        db: &db,
+        projector,
+        engine,
+        states: vec![state],
+        commits: Vec::new(),
+        coverage: Coverage {
+            // Without table numbers: `children_1` and `children_2` are one form.
+            forms: views
+                .iter()
+                .map(|view| format!("{} {:?}\n", view.document, view.viewer.grants))
+                .collect::<String>()
+                .replace(['0', '1', '2'], ""),
+            ..Coverage::default()
+        },
+        views,
+        frames: StreamMap::new(),
+    };
+
+    live.ask().await;
+    for index in 0..live.views.len() {
+        live.subscribe(index);
+    }
+    live.settle().await;
+
+    for _ in 0..STEPS {
+        // Leave and come back: a late subscriber opens beside a producer that
+        // may be running, or starts one.
+        if rng.chance(25) {
+            let index = rng.below(live.views.len());
+            live.subscribe(index);
+            live.coverage.rejoins += 1;
+        }
+        let commits = live.commits.len();
+        let frames: Vec<usize> = live.views.iter().map(|view| view.frames).collect();
+        // One commit alone, or a burst whose commits fall into one debounce
+        // or straddle several.
+        for _ in 0..*rng.pick(&[1, 1, 2, 3]) {
+            let state = live.states.last().expect("a state");
+            let mutations = generate::commit(&mut rng, state);
+            live.commit(mutations).await;
+            let pause = *rng.pick(&[0, 0, 50, 150]);
+            live.listen(Duration::from_millis(pause)).await;
+        }
+        live.settle().await;
+        live.listen(QUIET).await;
+        // A burst can be answered in several frames, and the last may not
+        // have come yet; after a single commit this returns at once.
+        live.settle().await;
+        live.count_silences(commits, &frames);
+    }
+    live.coverage
+}
+
+/// Which seeds to run, and whether they are the default list.
+fn seeds() -> (Vec<u64>, bool) {
+    let number = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .map(|value| value.parse::<u64>().expect(name))
+    };
+    if let Some(seed) = number("LIVE_ORACLE_SEED") {
+        return (vec![seed], false);
+    }
+    if let Some(count) = number("LIVE_ORACLE_SEEDS") {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a clock after 1970");
+        let first = now.as_micros() as u64;
+        return ((first..first + count).collect(), false);
+    }
+    (SEEDS.collect(), true)
+}
+
+/// Run every seed on its own database from `open`; `None` skips the service.
+async fn check<F>(dialect: &str, setup: &str, features: &str, open: impl Fn() -> F)
+where
+    F: std::future::Future<Output = Option<Db>> + Send + 'static,
+{
+    let (seeds, default) = seeds();
+    let mut results = stream::iter(seeds)
+        .map(|seed| {
+            let open = open();
+            // Its own task, so one seed's panic does not stop the others.
+            let run = tokio::spawn(async move { Some(check_seed(seed, open.await?).await) });
+            async move { (seed, run.await) }
+        })
+        .buffer_unordered(PARALLEL);
+
+    let mut coverage = Coverage::default();
+    let (mut passed, mut failed) = (0, Vec::new());
+    while let Some((seed, result)) = results.next().await {
+        match result {
+            Ok(None) => return,
+            Ok(Some(seen)) => {
+                passed += 1;
+                coverage += seen;
+            }
+            Err(panic) => {
+                eprintln!("seed {seed} failed: {panic}");
+                failed.push(format!(
+                    "{setup}LIVE_ORACLE_SEED={seed} cargo test --features {features} \
+                     --test graphql graphql_live_oracle::{dialect} -- --nocapture"
+                ));
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of {} seeds failed; reproduce with:\n{}",
+        failed.len(),
+        failed.len() + passed,
+        failed.join("\n")
+    );
+    println!(
+        "{passed} seeds passed on {dialect}: {} frames, {} silences, {} evidence-only frames, \
+         {} rows hidden, {} revealed, {} rejoins",
+        coverage.frames,
+        coverage.silences,
+        coverage.evidence_only,
+        coverage.hidden,
+        coverage.revealed,
+        coverage.rejoins
+    );
+    if default {
+        coverage.assert_broad();
+    }
+}
+
+impl Coverage {
+    fn assert_broad(&self) {
+        let Self {
+            frames,
+            silences,
+            evidence_only,
+            hidden,
+            revealed,
+            rejoins,
+            forms,
+        } = self;
+        for (count, what) in [
+            (frames, "frames"),
+            (silences, "silences"),
+            (evidence_only, "evidence-only frames"),
+            (hidden, "rows hidden by an update"),
+            (revealed, "rows revealed by an update"),
+            (rejoins, "rejoins"),
+        ] {
+            assert!(*count > 10, "the default seeds made only {count} {what}");
+        }
+        let missing: Vec<&str> = [
+            "id: { _eq",
+            "order_by:",
+            "limit:",
+            "offset:",
+            "_and:",
+            "_or:",
+            "_not:",
+            "{ children_:",
+            "{ parent_:",
+            "{ joined_:",
+            " children_ {",
+            " parent_ {",
+            " joined_ {",
+            "children__aggregate",
+            "joined__aggregate",
+            "Claim(ClaimRef { header: \"x-user-id\" })",
+            "Claim(ClaimRef { header: \"x-tenant-id\" })",
+            "And([",
+            "Or([",
+            "Not(",
+            "Rel { field: \"children",
+            "Rel { field: \"parent",
+            "Rel { field: \"joined",
+            "limit: Some(",
+        ]
+        .into_iter()
+        .filter(|form| !forms.contains(form))
+        .collect();
+        assert!(missing.is_empty(), "no default seed uses {missing:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite() {
+    let open = || async { Some(Db::sqlite().await) };
+    check("sqlite", "", "graphql,sqlite", open).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres() {
+    let setup = "DATABASE_URL=$DATABASE_URL ";
+    let features = "graphql,sqlite,postgres";
+    let open = || Db::postgres("live queries against the one-shot oracle");
+    check("postgres", setup, features, open).await;
+}
+
+// Defects of one-shot and live reads alike that the seeds found. Each is the
+// smallest case; the generator or the model steps around it by name.
+
+/// The answer to `document` over a `t0` with `rows` of an id and a `shown`.
+async fn answer(db: Db, shown: ColumnType, rows: Json, document: &str) -> Result<Json, String> {
+    let id = TableColumn {
+        primary_key: true,
+        ..TableColumn::new("id", "id", ColumnType::Text)
+    };
+    let shown = TableColumn {
+        nullable: true,
+        ..TableColumn::new("shown", "shown", shown)
+    };
+    let schema = generate::table("t0", vec![id, shown]);
+    db.table(&schema, rows).await;
+    let catalog = ReadModelCatalog::new(SERVICE).table_schema(schema);
+    let engine = GraphqlEngine::from_schema_catalog(&catalog, db.pool())
+        .expect("catalog")
+        .identity(IdentityConfig::dev_headers())
+        .roles(&["user"])
+        .grant_all("user")
+        .build()
+        .expect("engine");
+    let request = Request::new(document);
+    let response = engine.execute(&session("user", "u0"), request).await;
+    Answer::of(response).map(|(answer, _)| answer.data)
+}
+
+#[tokio::test]
+#[ignore = "known defect: SQLite stores a Boolean as 0 or 1, and the engine shows \
+            that number in a field the schema calls Boolean"]
+async fn booleans_are_booleans() {
+    let rows = json!([["r0", true]]);
+    let shown = answer(
+        Db::sqlite().await,
+        ColumnType::Boolean,
+        rows,
+        "{ t0 { shown } }",
+    )
+    .await;
+    assert_eq!(shown, Ok(json!({ "t0": [{ "shown": true }] })));
+}
+
+#[tokio::test]
+#[ignore = "known defect: on SQLite the engine selects hex(column) for a Bytea, \
+            which is '' for NULL, so NULL is shown as empty bytes"]
+async fn null_bytes_are_null() {
+    let rows = json!([["r0", null]]);
+    let shown = answer(
+        Db::sqlite().await,
+        ColumnType::Bytes,
+        rows,
+        "{ t0 { shown } }",
+    )
+    .await;
+    assert_eq!(shown, Ok(json!({ "t0": [{ "shown": null }] })));
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "known defect: _in and _nin on a Timestamptz column omit the ::timestamptz \
+            cast that _eq has, and Postgres rejects the statement"]
+async fn timestamps_compare_with_a_list() {
+    let Some(db) = Db::postgres("a list of timestamps").await else {
+        return;
+    };
+    let document = r#"{ t0(where: { shown: { _in: ["2026-01-01T00:00:00Z"] } }) { shown } }"#;
+    let shown = answer(db, ColumnType::Timestamp, json!([]), document).await;
+    assert_eq!(shown, Ok(json!({ "t0": [] })));
+}
+
+#[tokio::test]
+#[ignore = "known defect: the live hash gate covers the replay beside the answer, so \
+            a second signal for a commit already shown sends the same answer again"]
+async fn a_repeated_signal_is_silent() {
+    let db = Db::sqlite().await;
+    let state = State::empty(&causal::SCHEMAS);
+    let open = Grant {
+        columns: vec!["id".into()],
+        rows: None,
+        limit: None,
+        aggregations: false,
+    };
+    let role = vec![Some(open); state.tables.len()];
+    let engine = engine(&db, Writes::Projector, &state, &[role]);
+    db.create_tables(state.tables.iter().map(|table| table.schema))
+        .await;
+    let mut projector = Some(Projector::default());
+    let mut rng = Rng::new(1);
+    let first = generate::first_commit(&mut rng, &state);
+    let state = live::write(&db, &mut projector, &state, &first).await;
+
+    let request = Request::new("subscription { t0 { id } }");
+    let mut frames = engine.execute_stream(&session("role0", "u0"), request);
+    frames.next().await.expect("the first frame");
+    // Any commit to `t0`: here, its first row again.
+    let again: Vec<_> = first
+        .into_iter()
+        .filter(|mutation| mutation.table_name() == "t0")
+        .take(1)
+        .collect();
+    live::write(&db, &mut projector, &state, &again).await;
+    frames.next().await.expect("the commit's frame");
+
+    db.publish_read_model_change(ReadModelChange::new(["t0"]));
+    let extra = tokio::time::timeout(QUIET, frames.next()).await;
+    assert!(extra.is_err(), "nothing was committed, and got {extra:?}");
+}
