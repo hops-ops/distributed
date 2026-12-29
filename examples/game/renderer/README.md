@@ -604,8 +604,10 @@ always decides where the car ends up.
 Each room accepts 90 outstanding inputs. When more than 45 commands
 await a reply, the client gradually sends fewer repeated pedal and
 steering samples. It continues to sample the controls at 30 Hz and keeps
-four spaces for changes such as braking and releasing the pedal. If the
-transfer queue fills, it drops repeated controls first.
+four spaces for changes such as braking and releasing the pedal. The last
+few repeats stretch over several frames. A steering or pedal change
+interrupts that interpolation. A slow room can still slow the drive,
+and the car has to wait if the full replay budget runs out.
 
 Press **O** to inspect the GPU queue and the most recent ride. The
 maxima measure time between animation callbacks, time between submitted

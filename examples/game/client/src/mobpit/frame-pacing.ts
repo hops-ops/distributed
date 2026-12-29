@@ -238,6 +238,15 @@ export class DrivePacing {
 		this.stretched = false;
 	}
 
+	// At 30 Hz a full replay buffer can account for just three seconds of
+	// driving. Slow the last third of the remaining budget quadratically,
+	// before the final few steps have to cover an entire slow handoff.
+	private repeatRate(slots: number, window: number): number {
+		if (slots <= 0) return 0;
+		const fraction = Math.min(1, slots / window);
+		return Math.max(0.5 / window, fraction * Math.min(1, 3 * fraction));
+	}
+
 	/** Interpolation time for this step, or undefined to hold a duplicate.
 	 * The simulation step and the wire format are always fixed. */
 	interval(input: Controls, pending: number, tickMs: number): number | undefined {
@@ -250,7 +259,7 @@ export class DrivePacing {
 		const reserve = Math.min(4, Math.floor(this.capacity / 4));
 		const window = Math.max(1, this.capacity / 2 - reserve);
 		const slots = this.capacity - reserve - pending;
-		const rate = Math.min(1, Math.max(0, slots / window));
+		const rate = this.repeatRate(slots, window);
 		if (changed || rate === 1) {
 			this.phase = 0;
 		} else {
@@ -261,11 +270,11 @@ export class DrivePacing {
 		this.previous = input;
 		this.stretched = !changed && rate < 1;
 		if (!this.stretched) return tickMs;
-		// At the tail of the queue a duplicate may cost more than six
-		// ticks. Cover the gap until the next available step, including
-		// the slot we just consumed. New input interrupts this blend.
-		const ticks = slots > window / 6 ? 1 / rate :
-			Math.ceil((1 - this.phase) * window / Math.max(1, slots - 1));
+		// During the steeper taper use the remaining phase and the
+		// post-send rate to cover exactly the gap until the next step.
+		// New input interrupts this blend.
+		const ticks = rate > 1 / 3 ? 1 / rate :
+			Math.ceil((1 - this.phase) / this.repeatRate(Math.max(1, slots - 1), window));
 		return tickMs * Math.max(1, ticks);
 	}
 }

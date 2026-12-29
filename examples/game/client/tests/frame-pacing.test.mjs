@@ -217,11 +217,11 @@ test('a long drive with no replies leaves room to brake, release and turn withou
 	const drive = new DrivePacing(90);
 	const gas = { mx: 0, my: 127, buttons: 0, shot: 0 };
 	let pending = 0;
-	for (let i = 0; i < 330; i++) {
+	for (let i = 0; i < 600; i++) {
 		const ms = drive.interval({ ...gas, yaw: i / 10 }, pending, tick);
 		if (i < 45) assert.equal(ms, tick);
 		if (ms !== undefined) {
-			assert.ok(ms >= tick && ms <= tick * 41);
+			assert.ok(ms >= tick && ms <= tick * 82);
 			assert.equal(drive.stretched, ms > tick);
 			pending++;
 		}
@@ -244,7 +244,7 @@ test('the final repeat slots interpolate across slow replies and a brake interru
 	let age = 0;
 	let span = 0;
 	let pending = 82;
-	for (let i = 0; i < 160; i++) {
+	for (let i = 0; i < 320; i++) {
 		age++;
 		const ms = drive.interval(gas, pending, tick);
 		if (ms === undefined) continue;
@@ -257,6 +257,26 @@ test('the final repeat slots interpolate across slow replies and a brake interru
 	assert.equal(pending, 86);
 	assert.equal(drive.interval({ ...gas, buttons: 1 }, pending, tick), tick);
 	assert.equal(drive.stretched, false);
+});
+
+test('a slow room can take twelve seconds to welcome a driver without prediction running dry', () => {
+	const tick = 1000 / 30;
+	const gas = { mx: 0, my: 127, buttons: 0, shot: 0 };
+	const drive = new DrivePacing(90);
+	// Several commands are already outstanding in the previous room.
+	let pending = 32;
+	let until = 0;
+	for (let i = 0; i < 360; i++) {
+		assert.ok(i <= until + 1, `interpolation ran out at tick ${i}`);
+		const ms = drive.interval(gas, pending, tick);
+		if (ms !== undefined) {
+			pending++;
+			until = i + ms / tick;
+		}
+	}
+	assert.ok(pending >= 80 && pending < 86);
+	assert.equal(drive.interval({ ...gas, my: -127 }, pending, tick), tick);
+	assert.equal(drive.interval(gas, 2, tick), tick);
 });
 
 test('a busy authority can drain the replay queue without a burst of stale commands', () => {
