@@ -108,23 +108,22 @@ impl Volume {
             let z = (k as f32 - side as f32) * spacing;
             for (j, &(neck, limbs)) in vertical.iter().enumerate() {
                 let y = origin.y + j as f32 * spacing;
+                let across = [false, true].map(|hind| {
+                    let hip = breed.leg(hind)[0][1];
+                    let tuck = 0.025 * ease(if hind { -0.015 } else { 0. }, 0.106, y - hip);
+                    z.abs() - breed.half_track() + tuck
+                });
+                let fuse = if breed.0 == CAT { 0.06 } else { 0.075 };
+                let blend = 0.012 + fuse * ease(0.19, 0.43, y);
                 for (i, &ribs) in trunk.iter().enumerate() {
                     let x = origin.x + i as f32 * spacing;
-                    let leg = limbs[usize::from(x < 0.)];
-                    let side = z.abs() - breed.half_track();
-                    let tuck = 0.025
-                        * ease(
-                            if x < 0. { -0.015 } else { 0. },
-                            0.106,
-                            y - breed.leg(x < 0.)[0][1],
-                        );
-                    let d = leg.distance(x, side + tuck);
+                    let leg = usize::from(x < 0.);
+                    let d = limbs[leg].distance(x, across[leg]);
                     let body = Vec3::new(ribs.distance(y, z), 0., 0.);
                     let neck = Vec3::new(neck.distance(x, z), 0., 1.);
                     let leg = Vec3::new(d, 1., 0.);
                     let skin = join(body, neck, 0.093);
-                    let fuse = if breed.0 == CAT { 0.06 } else { 0.075 };
-                    samples.push(join(skin, leg, 0.012 + fuse * ease(0.19, 0.43, y)));
+                    samples.push(join(skin, leg, blend));
                 }
             }
         }
@@ -148,10 +147,24 @@ impl Volume {
         let stride = [1, nx, nx * ny];
         let step = [Vec3::X, Vec3::Y, Vec3::Z];
         let mut cells = vec![u32::MAX; self.samples.len()];
+        // Classify the four samples in a YZ face. Consecutive cells
+        // share that face, and only a mixed cell needs the full weights.
+        let face = |i: usize| {
+            let sign = |k: usize| u8::from(self.samples[k].x < 0.);
+            sign(i) | (sign(i + nx) << 1) | (sign(i + nx * ny) << 2) | (sign(i + nx * ny + nx) << 3)
+        };
         for z in 0..nz - 1 {
             for y in 0..ny - 1 {
+                let row = nx * (y + ny * z);
+                let mut left = face(row);
                 for x in 0..nx - 1 {
-                    let cell = x + nx * (y + ny * z);
+                    let cell = row + x;
+                    let right = face(cell + 1);
+                    let mask = left | (right << 4);
+                    left = right;
+                    if mask == 0 || mask == u8::MAX {
+                        continue;
+                    }
                     let offsets = [
                         0,
                         1,
@@ -164,9 +177,6 @@ impl Volume {
                     ];
                     let corners = offsets.map(|i| self.samples[cell + i]);
                     let negative = corners[0].x < 0.;
-                    if corners.iter().all(|p| (p.x < 0.) == negative) {
-                        continue;
-                    }
                     let mut vertex = Vec3::ZERO;
                     let mut weights = Vec2::ZERO;
                     let mut hits = 0.;

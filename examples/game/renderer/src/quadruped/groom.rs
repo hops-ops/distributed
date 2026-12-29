@@ -162,7 +162,11 @@ impl Animal {
     pub(super) fn groom(&mut self) {
         let count = self.positions.len() / 3;
         let mut normals = vec![Vec3::ZERO; count];
-        let mut areas = Vec::new();
+        let mut areas = Vec::with_capacity(if self.detail {
+            self.indices.len() / 3
+        } else {
+            0
+        });
         let mut total = [0.; 8];
         // UV1 and UV2 hold a point in bind space on the skin. On the
         // ribbons they hold taper, random phase, root height and tip fraction.

@@ -111,14 +111,22 @@ pub(super) fn sweep_point(
 
 impl Animal {
     pub(super) fn empty(breed: Breed, detail: bool) -> Self {
+        // These buffers live with the shared geometry. Reserve their
+        // final size up front so the long coat neither copies megabytes
+        // at spawn nor retains the spare capacity from repeated doubling.
+        let (points, faces) = if detail {
+            (108_000, 80_000)
+        } else {
+            (8_000, 16_000)
+        };
         Self {
-            positions: vec![],
-            colors: vec![],
-            uv: vec![],
-            indices: vec![],
-            normals: vec![],
-            chart: vec![],
-            fibre: vec![],
+            positions: Vec::with_capacity(3 * points),
+            colors: Vec::with_capacity(3 * points),
+            uv: Vec::with_capacity(2 * points),
+            indices: Vec::with_capacity(3 * faces),
+            normals: Vec::with_capacity(3 * points),
+            chart: Vec::with_capacity(2 * points),
+            fibre: Vec::with_capacity(2 * points),
             breed,
             detail,
         }
