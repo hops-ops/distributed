@@ -26,10 +26,12 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     let away=textureLoad(history_texture,p,0).y;
     let lean=vec2(leaning(p,away,vec2(1,0)),leaning(p,away,vec2(0,1)));
     var sum=0.; var weight=0.; var relief=0.;
+    var planes=0.;
     for(var x=-2;x<2;x++) {
         for(var y=-2;y<2;y++) {
             let there=textureLoad(history_texture,clamp(p+vec2(x,y),vec2(0),size-1),0).xy;
             relief=max(relief,abs(there.y-away));
+            planes+=select(0.,1.,there.x>0.);
             let edge=abs(x)<2 && abs(y)<2 && there.y<away;
             let off=abs(there.y-away-dot(lean,vec2(f32(x),f32(y))));
             let w=max(1.-off/(.012*away+.02),select(.001,.5,edge))*select(.01,1.,there.x>0.);
@@ -38,10 +40,12 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     }
     // Close fibres break up the plane without forming a corner. With only
     // one reliable depth sample its darkness spreads across all 4 x 4 pixels.
-    // Fade that estimate where support is sparse. Keep genuine depth edges
-    // (for example between blades of grass) and the distant scene intact.
+    // At portrait distance a tuft may stand several centimetres off its
+    // skin. Trust that depth change when multiple planes support it.
+    // Preserve the edge response farther from the lens.
     let reliable=smoothstep(3.,12.,weight);
-    let edge=smoothstep(.034,.068,relief);
+    let layers=smoothstep(1.,5.,planes);
+    let edge=smoothstep(.034,.068,relief)*max(layers,smoothstep(1.15,2.15,away));
     let confidence=max(reliable,max(edge,smoothstep(2.5,4.,away)));
     let open=mix(1.,sum/weight,confidence);
     // What is pale lights its own corners (Jimenez et al. 2016). In good light a
