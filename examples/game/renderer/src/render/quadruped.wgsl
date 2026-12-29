@@ -47,6 +47,9 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     let tail=u.custom[3];
     let cat=info.x==4.;
     let goat=info.x==5.;
+    let pivots=head_bind[i32(info.x)-3];
+    let neck=pivots.xy;
+    let skull=pivots.zw;
     let breath=trunk.z;
     let spine=smoothstep(-.255,.222,p.x);
     let rise=mix(trunk.y,trunk.x,spine);
@@ -57,8 +60,6 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         q.x+=mix(.107,-.055,spine)*trunk.w;
         // The continuous torso carries two independent weights. The
         // remaining weight stays on the spine as the shoulders glide.
-        let neck=select(select(vec2(.254,.484),vec2(.233,.414),cat),vec2(.254,.532),goat);
-        let skull=select(select(vec2(.39,.716),vec2(.36,.606),cat),vec2(.412,.807),goat);
         let scarf=smoothstep(neck.y-.046,skull.y-.031,p.y);
         let neck_xy=neck+animal_turn(p.xy-neck,nod.x*scarf);
         let nape=vec3(neck_xy.x-.055*trunk.w,neck_xy.y+trunk.x,p.z);
@@ -75,8 +76,6 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         let xz=vec2(hinge.x,.0)+animal_turn(vec2(xy.x-hinge.x,p.z),turn);
         q=vec3(xz.x+.107*trunk.w,max(.021,xy.y+trunk.y),xz.y);
     } else {
-        let neck=select(select(vec2(.254,.484),vec2(.233,.414),cat),vec2(.254,.532),goat);
-        let skull=select(select(vec2(.39,.716),vec2(.36,.606),cat),vec2(.412,.807),goat);
         if joint==4 || joint==20 {
             let lid=select(select(.754,.621,cat),.842,goat);
             q.y=mix(q.y,lid,nod.w*.993);

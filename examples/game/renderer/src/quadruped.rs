@@ -30,6 +30,16 @@ impl Breed {
         }
     }
 
+    // Neck pivot and base of the skull. The portrait camera follows
+    // the same bones as the head through grazing, sitting and pouncing.
+    fn head_bind(self) -> [[f32; 2]; 2] {
+        match self.0 {
+            CAT => [[0.233, 0.414], [0.36, 0.606]],
+            GOAT => [[0.254, 0.532], [0.412, 0.807]],
+            _ => [[0.254, 0.484], [0.39, 0.716]],
+        }
+    }
+
     fn half_track(self) -> f32 {
         match self.0 {
             CAT => 0.086,
@@ -96,6 +106,12 @@ pub(crate) fn skin() -> String {
         tracks[0], tracks[1], tracks[2]
     )
     .unwrap();
+    source.push_str("const head_bind = array<vec4<f32>,3>(");
+    for breed in [Breed(DOG), Breed(CAT), Breed(GOAT)] {
+        let [[x, y], [a, b]] = breed.head_bind();
+        write!(source, "vec4<f32>({x:?},{y:?},{a:?},{b:?}),").unwrap();
+    }
+    source.push_str(");\n");
     source.push_str(include_str!("render/quadruped.wgsl"));
     source
 }

@@ -23,6 +23,7 @@ pub(super) struct Walker {
     heading: f64,
     offset: Vector3,
     paws: [[f32; 4]; 4],
+    face: Vector3,
 }
 /// Four nearest land animals. Each row contains a centre/scale, local
 /// orientation/distance, and the four planted pad positions and weights.
@@ -174,6 +175,7 @@ impl Herd {
                 heading: f64::from(step.yaw),
                 offset: goal,
                 paws: [[0.; 4]; 4],
+                face: Vector3::ZERO,
             });
         }
         let Some(w) = body.walker.as_mut() else {
@@ -220,8 +222,14 @@ impl Herd {
         );
         let mut pose = sample.rows;
         w.paws = sample.contacts;
-        // The level's two exact fractional bits select a coat.
+        // The first two fractional bits select a coat. A third bit
+        // keeps the focused pet visible at portrait distance.
         pose[0][1] += 0.25 * f32::from(e.pet_coat.min(2));
+        if e.mine && e.pet_focus {
+            pose[0][1] += 0.125;
+            let [x, y, z] = sample.face(breed).map(f64::from);
+            w.face = Quaternion::from_rotation_y(w.heading) * Vector3::new(x, y, z) * scale;
+        }
         if !frame.reduced {
             self.ribbons.sync(gpu, body.root, w, e, &step, pose[0][2])?;
         } else if let Some(cue) = &w.cue {
@@ -311,12 +319,31 @@ impl Walker {
         }
     }
 
-    pub fn portrait(&self, at: Vector3) -> (Vector3, f64) {
+    pub fn portrait(&self, at: Vector3) -> Portrait {
         let scale = f64::from(Breed(self.kind).scale());
         let height = if self.kind == GOAT { 0.58 } else { 0.49 };
-        (
-            at + self.offset + Vector3::new(0., scale * height, 0.),
+        Portrait {
+            center: at + self.offset + Vector3::new(0., scale * height, 0.),
+            face: at + self.offset + self.face,
             scale,
-        )
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Portrait {
+    center: Vector3,
+    face: Vector3,
+    pub scale: f64,
+}
+
+impl Portrait {
+    pub const CLOSE: f64 = 0.41;
+
+    /// Preserve the usual full-body orbit. Zooming past the old near
+    /// limit eases the focus from the chest up to the moving head.
+    pub fn target(&self, radius: f64) -> Vector3 {
+        let t = ((1. - radius) / (1. - Self::CLOSE)).clamp(0., 1.);
+        self.center + (self.face - self.center) * (t * t * (3. - 2. * t))
     }
 }

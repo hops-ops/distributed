@@ -2180,7 +2180,7 @@ struct Inner {
     avatar_program: avatar::Programs,
     flock: raptor::Flock,
     herd: quadruped::Herd,
-    pet_camera: Option<(Vector3, f64)>,
+    pet_camera: Option<quadruped::Portrait>,
     tint: u32,
     interest_geom: Arc<BufferGeometry>,
     mob_round: [[Arc<BufferGeometry>; 3]; 2],
@@ -5030,8 +5030,8 @@ impl Inner {
         let under = matches!(self.ground(self.follow.x, self.follow.z), Some((_, Some(roof))) if roof > self.follow.y);
         let step = 1. - (-dt_ms / 700.).exp();
         self.roofed += (f64::from(under) - self.roofed) * step;
-        let target = if let Some((center, _)) = self.pet_camera {
-            center
+        let target = if let Some(pet) = self.pet_camera {
+            pet.target(self.distance / self.full_orbit())
         } else if self.first_person {
             self.follow
         } else {
@@ -5081,8 +5081,8 @@ impl Inner {
             // angle before shortening the boom or rising above the water.
             let distance = self.distance + (self.distance.min(8.5) - self.distance) * self.roofed;
             let distance = distance + (distance.min(4.4) - distance) * self.diving;
-            let distance = self.pet_camera.map_or(distance, |(_, scale)| {
-                distance * scale * 1.72 / self.min_orbit()
+            let distance = self.pet_camera.map_or(distance, |pet| {
+                distance * pet.scale * 1.72 / self.full_orbit()
             });
             let level = self.orbit_pitch - 0.24 * self.roofed;
             let pitch = level + (0.25 - level) * self.diving;
@@ -5336,12 +5336,20 @@ impl Inner {
 
     // Keep the arena's shared orbit limits. In Habitats let the player
     // move down to the height of the canopy while retaining the full avatar.
-    fn min_orbit(&self) -> f64 {
+    fn full_orbit(&self) -> f64 {
         if self.environment.is_some() || self.airfield.is_some() {
             2.85
         } else {
             6.0
         }
+    }
+
+    fn min_orbit(&self) -> f64 {
+        let radius = self.full_orbit();
+        if self.pet_camera.is_some() {
+            return radius * quadruped::Portrait::CLOSE;
+        }
+        radius
     }
 
     fn zoom(&mut self, delta: f64) {

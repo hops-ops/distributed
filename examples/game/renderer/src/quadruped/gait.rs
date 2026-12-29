@@ -28,6 +28,26 @@ pub(crate) struct Pose {
     pub contacts: [[f32; 4]; 4],
 }
 
+impl Pose {
+    /// The center of the head in model space. Track the neck and the
+    /// skull while keeping the camera independent of eye or ear motion.
+    pub fn face(&self, breed: Breed) -> [f32; 3] {
+        let [neck, skull] = breed.head_bind().map(Vec2::from);
+        let [rise, _, _, sit] = self.rows[1];
+        let [bend, pitch, turn, _] = self.rows[2];
+        let eye = match breed.0 {
+            CAT => Vec2::new(0.062, 0.028),
+            GOAT => Vec2::new(0.084, 0.032),
+            _ => Vec2::new(0.072, 0.041),
+        };
+        let forward = Vec2::from_angle(pitch).rotate(eye);
+        let side = Vec2::from_angle(turn).rotate(Vec2::X * forward.x);
+        let local = skull - neck + Vec2::new(side.x, forward.y);
+        let center = neck + Vec2::from_angle(bend).rotate(local);
+        [center.x - 0.055 * sit, center.y + rise, side.y]
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 struct Placement {
     at: Vec2,
@@ -451,6 +471,8 @@ mod tests {
                         |_| Some(ground),
                     );
                     assert!(pose.rows.iter().flatten().all(|v| v.is_finite()));
+                    let [eye, height, yaw] = pose.face(m.breed);
+                    assert!(eye > 0.08 && height > 0.01 && yaw.abs() < 0.12);
                     for (i, contact) in pose.contacts.iter().enumerate() {
                         let h = contact[1];
                         let rest = m.breed.leg(i >= 2)[3][1];
