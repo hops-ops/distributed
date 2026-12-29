@@ -309,16 +309,18 @@ impl Motion {
             // The same curve runs backwards on standing. The pad rises
             // before moving and settles after it is under the pelvis.
             let tuck_time = self.sit - 0.432 * other;
-            let goal = if beat.extension > 0. || beat.plant > 0. || rake > 0. || water > 0.02 {
+            let attacking = beat.extension > 0. || beat.plant > 0. || rake > 0.;
+            let tuck = hind && lower > 0. && tuck_time > 0.025 && !attacking && water <= 0.02;
+            let goal = if water > 0.02 {
                 Goal::Free
-            } else if hind && lower > 0. && tuck_time > 0.025 {
-                Goal::Tuck
+            } else if attacking || tuck {
+                Goal::Reach
             } else {
                 Goal::Stride
             };
             let mut fold = 0.;
             let mut target = reach;
-            if goal == Goal::Tuck {
+            if tuck {
                 fold = ease(0.127, 0.39, tuck_time);
                 let swing = ease(0.025, 0.133, tuck_time) * ease(0.498, 0.384, tuck_time);
                 // On a quick push-off the chest has already passed over
@@ -977,6 +979,73 @@ mod tests {
                         let rest = m.breed.leg(i >= 2)[3][1];
                         assert!(pose.rows[5 + i * 2][3] + 1e-5 >= h + rest);
                     }
+                }
+            }
+        }
+    }
+    #[test]
+    fn attack_feet_land_and_hold_through_the_impact_and_pivot() {
+        use game_sim::mobpit::companion::STRIKE;
+        for (kind, action) in [
+            (DOG, STRIKE),
+            (GOAT, STRIKE),
+            (GOAT, CHARGE),
+            (CAT, STRIKE),
+            (CAT, POUNCE),
+        ] {
+            let breed = Breed(kind);
+            for fps in [30, 60, 120] {
+                let dt = 1. / fps as f32;
+                let mut motion = Motion::new(breed, 3);
+                let mut last = [None; 4];
+                let mut landed = [false; 4];
+                let mut points = 0;
+                for frame in 0..fps {
+                    let tick = frame * 30 / fps;
+                    let t = frame as f32 * dt;
+                    let state = (action << 5) | (FLIGHT - tick as u8);
+                    let turn = 8. * (t - 0.6).clamp(0., 0.35);
+                    // Stop on the hit at half a second and turn
+                    // toward the owner as the attack winds down.
+                    let speed = if tick < 15 { 6.2 } else { 0. };
+                    let root = Root {
+                        heading: turn + 0.4 * t.min(0.5),
+                        xy: Vec2::new(6.2, 0.57).as_dvec2() * f64::from(t.min(0.5)),
+                    };
+                    let p = motion.sample(
+                        Stride {
+                            state,
+                            ..ground_stride(dt, speed, root)
+                        },
+                        |_| Some(0.),
+                    );
+                    for (i, [x, _, z, w]) in p.contacts.into_iter().enumerate() {
+                        let local = Vec2::new(x - 0.014, -z);
+                        let pos = root.xy
+                            + (Vec2::from_angle(root.heading).rotate(local) * breed.scale())
+                                .as_dvec2();
+                        if w >= 0.98 {
+                            if frame == fps / 2 {
+                                landed[i] = true;
+                            }
+                            if let Some(prev) = last[i] {
+                                assert!(
+                                    pos.distance(prev) < 0.001,
+                                    "foot {i} slid on frame {frame} ({kind}, {action}, {fps} Hz)"
+                                );
+                                points += 1;
+                            }
+                            last[i] = Some(pos);
+                        } else {
+                            last[i] = None;
+                        }
+                    }
+                }
+                assert!(points > fps / 3, "too few loaded frames");
+                match (kind, action) {
+                    (CAT, POUNCE) => assert_eq!(landed, [true, true, false, false]),
+                    (CAT, STRIKE) => assert!(!landed[0] && landed[2] && landed[3]),
+                    _ => assert_eq!(landed, [true; 4]),
                 }
             }
         }

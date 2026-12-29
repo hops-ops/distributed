@@ -117,8 +117,16 @@ impl Action {
             };
             gait.lerp(target, self.extension)
         } else if self.plant > 0. {
+            // Give the last bound a real swing phase. The jaw or brow
+            // arrives as the paws take weight. Keep that stance through
+            // the recoil, even when the stride underneath is still moving.
             let reach = if hind { -0.167 } else { 0.143 };
-            gait.lerp(Vec2::new(reach + 0.06 * (other - 0.5), 0.), self.plant)
+            let spread = 1. - 0.34 * self.bite;
+            let aim = (reach + 0.06 * (other - 0.5)) * spread;
+            let rise = ease(0.394, if hind { 0.46 } else { 0.432 }, self.t);
+            let swing = 0.088 * rise * ease(0.5, 0.472, self.t);
+            let blend = ease(0.394, 0.488, self.t);
+            gait.lerp(Vec2::new(aim, 0.), blend) + Vec2::Y * swing
         } else {
             gait
         }

@@ -98,9 +98,10 @@ pub(super) struct Foot {
 #[derive(PartialEq, Eq)]
 pub(super) enum Goal {
     Stride,
-    /// Fold up under the pelvis. Release the pad before sliding it forward.
-    Tuck,
-    /// The action supplies the whole trajectory (swimming or attacking).
+    /// An attack or sit supplies the next placement. Release the
+    /// pad before moving it and hold it on the ground after landing.
+    Reach,
+    /// In water the action supplies the entire trajectory.
     Free,
 }
 
