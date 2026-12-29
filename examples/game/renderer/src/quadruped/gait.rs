@@ -130,8 +130,10 @@ fn pad(phase: f32, length: f32, stance: f32, height: f32) -> Point {
     }
     let u = (phase - stance) / (1. - stance);
     let lift = (u * PI).sin().max(0.);
-    let advance = u * u * (3. - 2. * u);
-    [reach * (2. * advance - 1.), height * lift.powf(1.24)]
+    // Recover one stride in world space. Subtract the distance the
+    // shoulder travels so heel and toe meet stance at ground speed.
+    let advance = u * u * (3. - 2. * u) - u * (1. - stance);
+    [length * advance - reach, height * lift.powf(1.24)]
 }
 
 fn write_leg(slots: &mut [[f32; 4]], [a, b, c, d]: Leg) {
@@ -267,7 +269,11 @@ impl Motion {
         let mut rear = lift - (if cat { 0.228 } else { 0.306 }) * lower - 0.021 * windup;
         let mut poses = [Placement::default(); 4];
         let mut contacts = [[0.; 4]; 4];
-        let stance = (if cat { 0.625 } else { 0.60 }) - 0.263 * running;
+        // As the walk resolves into diagonal pairs, shorten the
+        // overlap. The forefoot leaves room for the hind toes to land.
+        let walking = ease(2.16, 0.67, self.speed);
+        let stance = (if cat { 0.418 } else { 0.446 }) + 0.171 * walking - 0.16 * running;
+        let opening = (1. - walking) * 0.032;
         for (i, plant) in poses.iter_mut().enumerate() {
             let hind = i >= 2;
             let other = (i % 2) as f32;
@@ -278,8 +284,7 @@ impl Motion {
             let trot = if hind { 0.5 } else { 0. } + other * 0.5;
             let reach = if goat { 0.07 } else { 0.155 };
             let gallop = if hind { 0.525 } else { 0. } + other * reach;
-            let offset =
-                trot + (walk - trot) * ease(2., 0.6, self.speed) + (gallop - trot) * running;
+            let offset = trot + (walk - trot) * walking + (gallop - trot) * running;
             let phase = (self.phase + offset).fract();
             let clearance = if goat {
                 0.114
@@ -291,7 +296,13 @@ impl Motion {
             let [along, up] = pad(phase, length, stance, clearance + 0.096 * running);
             let (s, c) = (phase * TAU).sin_cos();
             let water = self.water;
-            let advance = moving * ((1. - water) * along + 0.16 * water * c);
+            let placement = if hind {
+                (length * stance * 0.5 + 0.096 + toe[0]).max(opening)
+            } else {
+                opening
+            };
+            let range = along + placement * toe[0].signum();
+            let advance = moving * ((1. - water) * range + 0.16 * water * c);
             let shift = if hind {
                 0.284 * lower - 0.22 * leap
             } else {
@@ -511,6 +522,83 @@ mod tests {
     }
 
     #[test]
+    fn sprint_and_braking_do_not_cross_the_paws_or_drag_a_landing() {
+        for kind in [DOG, CAT, GOAT] {
+            let breed = Breed(kind);
+            for fps in [30, 60, 120] {
+                let dt = 1. / fps as f32;
+                let mut motion = Motion::new(breed, 7);
+                let mut root = Root::default();
+                let mut last = [None; 4];
+                let mut contact_frames = [0; 4];
+                let mut worst: f64 = 0.;
+                let mut when = (0, 0);
+                let mut clearance = f32::MAX;
+                let mut airborne = 0;
+                for frame in 0..fps * 7 {
+                    let t = frame as f32 * dt;
+                    let speed = 4.4 * ease(0., 0.68, t) * ease(5.4, 4.88, t)
+                        + 2.28 * ease(1.87, 2.22, t) * ease(3.13, 2.74, t);
+                    root.heading = 0.77 * ease(1.93, 2.46, t) - 1.42 * ease(3.26, 4.08, t);
+                    let axis = Vec2::from_angle(root.heading);
+                    root.xy += (axis * speed * dt).as_dvec2();
+                    let pose = motion.sample(
+                        Stride {
+                            dt,
+                            speed,
+                            level: 1,
+                            state: 0,
+                            guarding: false,
+                            swimming: false,
+                            reduced: false,
+                            root,
+                        },
+                        |_| Some(0.),
+                    );
+                    for i in 0..2 {
+                        clearance = clearance.min(pose.contacts[i][0] - pose.contacts[i + 2][0]);
+                    }
+                    let mut grounded = false;
+                    for (i, [x, _, z, load]) in pose.contacts.into_iter().enumerate() {
+                        let world = root.xy
+                            + (axis.rotate(Vec2::new(x - 0.014, -z)) * breed.scale()).as_dvec2();
+                        if load >= 0.98 {
+                            if let Some(prev) = last[i] {
+                                if world.distance(prev) > worst {
+                                    worst = world.distance(prev);
+                                    when = (frame, i);
+                                }
+                            }
+                            last[i] = Some(world);
+                            grounded = true;
+                            if speed > 3. {
+                                contact_frames[i] += 1;
+                            }
+                        } else {
+                            last[i] = None;
+                        }
+                    }
+                    if !grounded {
+                        airborne += 1;
+                    }
+                }
+                assert!(clearance >= 0.134, "{kind} {fps}: clearance {clearance}");
+                assert!(worst < 0.001, "{kind} {fps}: slipped {worst} m at {when:?}");
+                // Enforce contact time too, to catch a foot hanging in
+                // the air throughout stance even when slip looks good.
+                assert!(
+                    contact_frames.into_iter().all(|n| n >= fps),
+                    "{kind} {fps}: {contact_frames:?}"
+                );
+                assert!(
+                    airborne < fps,
+                    "{kind} {fps}: {airborne} frames with all four feet up"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn flat_stance_cancels_forward_translation_and_swings_clear() {
         for (length, stance) in [(0.79, 0.59), (1.3, 0.45), (1.72, 0.333)] {
             let start = pad(0., length, stance, 0.19);
@@ -621,7 +709,11 @@ mod tests {
                     }
                 }
                 slips.sort_by(f64::total_cmp);
-                assert!(slips.len() > fps as usize * 12);
+                assert!(
+                    slips.len() > fps as usize * 12,
+                    "{kind} {fps} total {}",
+                    slips.len()
+                );
                 let worst = slips[slips.len() - 1];
                 let p95 = slips[slips.len() * 95 / 100];
                 assert!(

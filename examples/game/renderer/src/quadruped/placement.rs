@@ -103,6 +103,7 @@ impl Foot {
         let requested = step.home + Vec2::X * step.advance;
         let planted = travel.rotation.rotate(self.at) - travel.translation;
         let previous = self.phase;
+        let height = self.raised;
         self.phase = step.phase;
         let swing = (step.phase - step.stance) / (1. - step.stance);
         let moving = step.stride > 0.015;
@@ -111,7 +112,15 @@ impl Foot {
         // backwards. Only a real wrap counts as a fresh touchdown.
         let landed = moving && (previous - step.phase > 0.5 || self.loose);
         let reach = (planted - step.home).abs();
-        let stretched = reach.x > 0.315 || reach.y > 0.067;
+        let side = step.home.x.signum();
+        let flank = step.home.y.signum();
+        // Landing near the edge of reach is fine if the shoulder is
+        // about to travel over that foot. Only unload it on the way out.
+        let inward = (self.at.x - planted.x) * side;
+        let stretched = (inward < 0. && reach.x > 0.315)
+            || (inward > 0. && planted.x * side < 0.083)
+            || reach.y > 0.067
+            || planted.y * flank < 0.052;
         if free || landed || step.settle || swing > 0. {
             self.toe_off = 0.;
         }
@@ -131,7 +140,7 @@ impl Foot {
             self.gathering = (self.gathering + step.dt * 6.).min(1.);
             let s = self.gathering;
             self.at = step.home + self.release * ease(1., 0., s);
-            self.raised = 4. * s * (1. - s) * (0.48 * self.release.length()).min(0.075);
+            self.raised = 4. * s * (1. - s) * (0.48 * self.release.length()).clamp(0.034, 0.075);
             if s >= 1. || !step.settle {
                 self.gathering = 0.;
                 self.release = Vec2::ZERO;
@@ -161,11 +170,27 @@ impl Foot {
         }
         self.loose = step.loose;
 
-        // Keep the limbs on their own side through a particularly sharp
-        // pivot. Actual translation still drives the next recovery beat.
+        if !free {
+            // Touch down before all the weight transfers to a paw.
+            // Preserve that point when speed changes move the phase.
+            let clear = ease(0.011, 0.043, self.raised.max(height));
+            self.at = planted.lerp(self.at, clear);
+        }
         if !step.loose {
-            self.at.x = self.at.x.clamp(step.home.x - 0.34, step.home.x + 0.34);
-            self.at.y = self.at.y.clamp(step.home.y - 0.078, step.home.y + 0.078);
+            // Lift a folding wrist as it runs out of room underneath the
+            // chest. Keep opposing paws apart on a tight pivot or sprint.
+            let along = self.at.x * side;
+            let limit = step.home.x.abs() + 0.353;
+            let tuck = (0.07 - along).max(along - limit);
+            let outer = step.home.y.abs() + 0.078;
+            let across = self.at.y * flank;
+            let cross = (0.047 - across).max(across - outer);
+            self.raised = self
+                .raised
+                .max(0.086 * ease(-0.010, 0.030, tuck))
+                .max(0.05 * ease(-0.010, 0.021, cross));
+            self.at.x = side * along.clamp(0.07, limit);
+            self.at.y = flank * across.clamp(0.047, outer);
         }
         (self.at, self.raised)
     }
