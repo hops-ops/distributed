@@ -1,5 +1,12 @@
 // Matches Environment::advance. All landscape passes use the same snapshot.
 const PRINTS=128;
+struct Footing {
+    center: vec4<f32>, // position and scale
+    guide: vec4<f32>,  // heading, signed camera rank and lift
+    pads: array<vec4<f32>,4>, // local position and weight
+    floor: vec4<f32>,  // grade, seated weight and ground contact
+    brush: array<vec4<f32>,5>, // low tail centres and radii
+}
 struct Climate {
     field: vec4<f32>, // time, wind, rain, daylight
     heat: vec4<f32>,  // snow, first three coals
@@ -47,7 +54,7 @@ struct Climate {
     // two vectors per vehicle and one per person, then 32 paired tyre paths
     // with a midpoint and freshness followed by the two wheel paths.
     contacts: array<vec4<f32>,145>,
-    companions: array<vec4<f32>,24>, // four animals, six vectors each
+    companions: array<Footing,4>,
     // The lamps and lit windows of a town that give the eye the most light. How many, then for each where it
     // is, how much light it sends out, which way (XZ), and half of its width and height. Beside how many
     // stands whether a town is among them (see `headlight`).
@@ -252,23 +259,44 @@ fn hillside(ray:vec3<f32>,rise:f32)->vec3<f32> {
     return distant(base,normalize(vec3(-toward.x,1.8,-toward.y)),rise,ray);
 }
 
+// The rump takes over from the hind feet as the animal sits. The
+// brush can reach well beyond the body on either side of a bank.
+fn rest_load(at:vec2<f32>,ground:vec4<f32>)->f32 {
+    let seat=at-vec2(clamp(at.x,-.208,.008),0.);
+    var load=ground.z*(1.-smoothstep(.155,.246,length(seat)));
+    var prev=climate.companions[0].brush[0];
+    if prev.w>0. {
+        for(var i=1u;i<5u;i++){
+            let tip=climate.companions[0].brush[i];
+            let reach=tip.xz-prev.xz;
+            let t=saturate(dot(at-prev.xz,reach)/max(.0001,dot(reach,reach)));
+            let near=mix(prev,tip,t);
+            let slack=near.y-near.w-dot(ground.xy,near.xz);
+            let down=1.-smoothstep(.024,.122,slack);
+            load=max(load,down*(1.-smoothstep(near.w+.012,near.w+.083,length(at-near.xz))));
+            prev=tip;
+        }
+    }
+    return load;
+}
+
 // Broad occlusion underneath the ribcage and closer, darker contacts
 // underneath each pad. The pads are in the animal's animated local frame.
 fn paw_shade(p:vec3<f32>)->f32 {
     var dark=0.;
-    for(var i=0u;i<24u;i+=6u) {
-        let center=climate.companions[i];
+    for(var i=0u;i<4u;i++) {
+        let center=climate.companions[i].center;
         if center.w<=0. {break;}
         let d=p-center.xyz;
         if dot(d,d)>1.45 {continue;}
-        let axis=climate.companions[i+1u].xy;
+        let axis=climate.companions[i].guide.xy;
         let q=vec2(dot(d.xz,axis*vec2(1.,-1.)),dot(d.xz,axis.yx))/center.w;
         let body=q*vec2(1.79,3.04);
         let up=d.y/center.w;
-        let lift=climate.companions[i+1u].w;
+        let lift=climate.companions[i].guide.w;
         var shade=.48*exp(-1.36*dot(body,body))*(1.-smoothstep(.09,.36,abs(up)+lift));
-        for(var j=2u;j<6u;j++) {
-            let pad=climate.companions[i+j];
+        for(var j=0u;j<4u;j++) {
+            let pad=climate.companions[i].pads[j];
             let diff=q-pad.xz;
             let gap=dot(diff*diff,vec2(98.,162.));
             let contact=1.-smoothstep(.04,.15,abs(up-pad.y));

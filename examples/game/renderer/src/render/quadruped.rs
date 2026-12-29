@@ -2,7 +2,8 @@
 //! programs. Only the pose and transform change as each owner moves.
 use super::companion_cues::{Cue, Ribbons, Signal};
 use super::*;
-use crate::quadruped::{Breed, Exposure, Motion, Stride, Track};
+pub(super) use crate::quadruped::Contacts;
+use crate::quadruped::{Breed, Exposure, Footing, GroundContact, Motion, Stride, Track};
 use distributed_game_three::three_rs_wasm::{
     material::MeshStandardMaterial, shadow::ShadowProgram,
 };
@@ -21,17 +22,13 @@ pub(super) struct Walker {
     track: Track,
     offset: Vector3,
     paws: [[f32; 4]; 4],
+    ground: GroundContact,
     landed: [bool; 4],
     spray: crate::quadruped::Spray,
     seed: u8,
     face: Vector3,
     rise: f64,
 }
-/// Four nearest land animals. Each row contains a centre/scale, local
-/// orientation/distance, and the four planted pad positions and weights.
-/// A negative distance reserves the first row for a close camera shot.
-pub(super) type Contacts = [[[f32; 4]; 6]; 4];
-pub(super) const EMPTY: Contacts = [[[0.; 4]; 6]; 4];
 
 pub(super) struct Frame<'a> {
     pub models: &'a mut companion_models::Models,
@@ -203,6 +200,7 @@ impl Herd {
                 track: Track::new(owner, &step),
                 offset: Vector3::ZERO,
                 paws: [[0.; 4]; 4],
+                ground: GroundContact::default(),
                 landed: [false; 4],
                 spray: Default::default(),
                 seed,
@@ -253,6 +251,7 @@ impl Herd {
         );
         let mut pose = sample.skin_rows();
         w.paws = sample.contacts;
+        w.ground = sample.ground;
         w.landed = sample.landed;
         w.spray = sample.spray;
         // The first two fractional bits select a coat. A third bit
@@ -446,25 +445,23 @@ impl Walker {
         } else {
             distance as f32
         };
-        let mut row = [
-            [
+        let mut row = Footing {
+            center: [
                 at.x as f32,
                 at.y as f32,
                 at.z as f32,
                 Breed(self.kind).scale(),
             ],
-            [cos, sin, rank, self.rise as f32],
-            self.paws[0],
-            self.paws[1],
-            self.paws[2],
-            self.paws[3],
-        ];
+            guide: [cos, sin, rank, self.rise as f32],
+            pads: self.paws,
+            ground: self.ground,
+        };
         for old in contacts {
-            if old[0][3] == 0. {
+            if old.center[3] == 0. {
                 *old = row;
                 break;
             }
-            if old[1][2] > row[1][2] {
+            if old.guide[2] > row.guide[2] {
                 std::mem::swap(old, &mut row);
             }
         }

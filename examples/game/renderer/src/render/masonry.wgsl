@@ -186,10 +186,10 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
             // The ordinary foreground fade is wider than a close orbit.
             // Preserve the ramp below the paws. Remove obstructions
             // only above the support and in front of the animal.
-            let pet=climate.companions[0];
-            if climate.companions[1].z < -1.5 && pet.w>0. {
+            let pet=climate.companions[0].center;
+            if climate.companions[0].guide.z < -1.5 && pet.w>0. {
                 let v=s.view_position;
-                let axis=climate.companions[1];
+                let axis=climate.companions[0].guide;
                 let aim=pet.xyz+vec3(0.,(.51+axis.w)*pet.w,0.);
                 let view=(u.view*vec4(aim,1.)).xyz;
                 let depth=(v.z-view.z)/pet.w;

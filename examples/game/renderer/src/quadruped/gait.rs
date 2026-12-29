@@ -33,6 +33,7 @@ pub(crate) struct Pose {
     pub rows: [[f32; 4]; 16],
     /// Each sole's local centre, elevation and load for the ground shadow.
     pub contacts: [[f32; 4]; 4],
+    pub ground: GroundContact,
     pub landed: [bool; 4],
     pub spray: wet::Spray,
     pub progress: f32,
@@ -296,7 +297,11 @@ impl Motion {
             cycle.beat.striking,
         );
         let head = self.head(&cycle, &body, &look, &floor);
-        let (wag, tail, swim) = self.tail(&cycle, &body, &look, &floor);
+        let brush::Carriage {
+            angles: [wag, tail],
+            swim,
+            ground,
+        } = self.tail(&cycle, &body, &look, &floor);
         let jaw = self.jaw(&cycle);
         let beat = &cycle.beat;
         let spark = match cycle.input.state >> 5 {
@@ -327,7 +332,7 @@ impl Motion {
         rows[1] = [body.front, body.rear, posture + self.tail_lift, cycle.lower];
         rows[2] = head;
         rows[3] = [wag, tail, jaw, self.coat.uniform(cycle.input.guarding)];
-        self.solve_legs(cycle, body, feet, look.eyes, rows)
+        self.solve_legs(cycle, body, feet, look.eyes, rows, ground)
     }
 
     fn advance(&mut self, mut input: Stride) -> Cycle {

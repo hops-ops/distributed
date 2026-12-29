@@ -343,6 +343,7 @@ impl Motion {
         mut poses: [Placement; 4],
         glance: Vec2,
         mut pose: [[f32; 4]; 16],
+        ground: GroundContact,
     ) -> Pose {
         let Cycle {
             shake,
@@ -407,6 +408,7 @@ impl Motion {
             rows: pose,
             spray: shake.spray,
             contacts,
+            ground,
             landed: std::array::from_fn(|i| {
                 self.feet[i].touchdown(travel.reset || input.swimming, poses[i].lift)
             }),

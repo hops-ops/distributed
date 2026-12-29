@@ -27,6 +27,30 @@ pub(crate) use track::Track;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use wet::{Exposure, Spray};
 
+/// Additional points of support for ground cover and contact shadows.
+/// Positions and radii share the paws' local model space.
+#[repr(C)]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct GroundContact {
+    /// Slope along and across the body, seated weight and ground contact.
+    pub floor: [f32; 4],
+    /// The low section of the brush. Zero radius means no contact.
+    pub brush: [[f32; 4]; 5],
+}
+
+/// The nearest companions in Climate. A negative rank keeps the local
+/// animal first, where the camera and the vegetation expect it.
+pub(crate) type Contacts = [Footing; 4];
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct Footing {
+    pub center: [f32; 4],
+    pub guide: [f32; 4],
+    pub pads: [[f32; 4]; 4],
+    pub ground: GroundContact,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Breed(pub u8);
 
@@ -151,19 +175,69 @@ pub(crate) fn skin() -> String {
 
 #[cfg(test)]
 mod shader_tests {
+    fn validate(source: &str) -> naga::Module {
+        let shader = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&shader)
+        .unwrap();
+        shader
+    }
+
+    #[test]
+    fn ground_contacts_fit_between_traffic_and_lamps() {
+        use super::{Contacts, Footing, GroundContact};
+        use naga::TypeInner;
+        use std::mem::offset_of;
+
+        let shader = validate(include_str!("render/climate.wgsl"));
+
+        let layout = |name| {
+            shader
+                .types
+                .iter()
+                .find_map(|(_, ty)| match &ty.inner {
+                    TypeInner::Struct { members, span } if ty.name.as_deref() == Some(name) => {
+                        Some((members, *span as usize))
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (climate, bytes) = layout("Climate");
+        assert!(bytes <= 64 * 1024);
+        let offset = |field| {
+            climate
+                .iter()
+                .find(|m| m.name.as_deref() == Some(field))
+                .unwrap()
+                .offset as usize
+        };
+        assert_eq!(
+            offset("lamps") - offset("companions"),
+            size_of::<Contacts>()
+        );
+        let (animal, stride) = layout("Footing");
+        assert_eq!(stride, size_of::<Footing>());
+        let offsets = [
+            offset_of!(Footing, center),
+            offset_of!(Footing, guide),
+            offset_of!(Footing, pads),
+            offset_of!(Footing, ground),
+            offset_of!(Footing, ground) + offset_of!(GroundContact, brush),
+        ];
+        assert!(animal.iter().map(|m| m.offset as usize).eq(offsets));
+    }
+
     #[test]
     fn shadow_and_color_share_the_bind_skeleton() {
         let source = format!(
             "struct Pose {{custom:array<vec4<f32>,16>}}; var<private> u:Pose;\n{}",
             super::skin()
         );
-        let module = naga::front::wgsl::parse_str(&source)
-            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
-        )
-        .validate(&module)
-        .unwrap();
+        validate(&source);
     }
 }

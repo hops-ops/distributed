@@ -237,7 +237,12 @@ narrower hind paws, the dog's claw marks and the ridge of sand between the
 two halves of a hoof.
 
 Wakes and grass respond at the animal's location, even when the owner
-has crossed a room boundary.
+has crossed a room boundary. Near your pet, [flowering stalks](src/render/grass/grow.wgsl)
+bend clear of loaded feet. When the animal sits, [low leaves](src/cover.wgsl)
+fold under the haunches and the resting [tail](src/quadruped/tail.rs).
+The roots stay in place as the animal gets up. A leap releases the
+pressure. Water plants still follow the current.
+
 A swimmer paddles with its tail trailing behind and shakes off water on
 the bank. The [wet coat](src/quadruped/wet.rs) darkens and clumps at the
 waterline and dries gradually. The shake and spray respect reduced motion.

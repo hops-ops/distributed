@@ -500,7 +500,7 @@ impl Environment {
             shelter: None,
             contacts: traffic::EMPTY,
             lamps: [[0.; 4]; _],
-            companions: quadruped::EMPTY,
+            companions: Default::default(),
             footfalls: audio::Footfalls::default(),
             view_sword: actor_geometry(actors::view_sword())?,
             cover,
@@ -769,7 +769,7 @@ impl Environment {
         for part in [
             std::slice::from_ref(&self.wood.near),
             &self.contacts,
-            self.companions.as_flattened(),
+            bytemuck::cast_slice(&self.companions),
             &self.lamps,
             &rims,
         ] {

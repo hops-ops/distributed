@@ -222,7 +222,10 @@ fn each_foot_leaves_one_print_per_landing() {
                     swimming: true,
                     ..ground_stride(dt, 1.83, at)
                 };
-                assert!(!animal.sample(swim, |_| None).landed.contains(&true));
+                let pose = animal.sample(swim, |_| None);
+                assert!(!pose.landed.contains(&true));
+                assert_eq!(pose.ground.floor[3], 0.);
+                assert_eq!(pose.ground.brush, [[0.; 4]; 5]);
             }
         }
     }
@@ -535,6 +538,12 @@ fn a_seated_tail_stays_on_the_chosen_side_until_the_paws_are_clear() {
                 }
                 if frame == 180 {
                     sat = pose.rows[1][3] == 1.;
+                    let [x, z, lower, weight] = pose.ground.floor;
+                    assert!(grade.abs_diff_eq(Vec2::new(x, z), 0.001));
+                    assert_eq!([lower, weight], [1., 1.]);
+                    for [_, _, z, radius] in pose.ground.brush {
+                        assert!(radius > 0. && z.signum() == grade.y.signum());
+                    }
                     // Decode the two support directions as the shader
                     // does. The sign carries the side of the fold.
                     let bits = plane.abs().to_bits() - 0x2000_0000;
@@ -680,6 +689,7 @@ fn a_drop_tucks_the_hind_legs_then_releases_footprints_on_landing() {
                 let gap = stride.descent;
                 let pose = motion.sample(stride, |_| Some(-gap / breed.scale()));
                 check_legs(&pose, breed);
+                assert_eq!(pose.ground.floor[3], f32::from(gap == 0.));
                 if gap > 0. {
                     assert!(pose.contacts.iter().all(|p| p[3] == 0.));
                     assert!(!pose.landed.contains(&true));
@@ -951,6 +961,11 @@ fn attack_feet_land_and_hold_through_the_impact_and_pivot() {
                     },
                     |_| Some(0.),
                 );
+                if action == POUNCE && (0.16..0.39).contains(&t) {
+                    assert_eq!(p.ground.floor[3], 0.);
+                } else if frame == fps / 2 {
+                    assert_eq!(p.ground.floor[3], 1.);
+                }
                 for (i, [x, _, z, w]) in p.contacts.into_iter().enumerate() {
                     let local = Vec2::new(x - 0.014, -z);
                     let pos = root.xy

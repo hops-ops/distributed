@@ -194,6 +194,26 @@ fn pitch_share(breed: Breed) -> Vec2 {
 }
 
 #[derive(Default)]
+pub(super) struct Contact {
+    pub lift: f32,
+    curve: [[f32; 4]; 5],
+}
+
+impl Contact {
+    /// The first two centres can sit inside the lifted portion of
+    /// the fold. Use the same smooth ramp as the vertex shader.
+    pub fn raised(mut self, breed: Breed, lift: f32) -> [[f32; 4]; 5] {
+        let links = (breed.tail().len() - 1) as f32;
+        for (i, point) in self.curve.iter_mut().enumerate() {
+            if point[3] > 0. {
+                point[1] += lift * ease(0., 0.46, (i + 2) as f32 / links);
+            }
+        }
+        self.curve
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Swing {
     yaw: Vec2,
     bend: f32,
@@ -248,12 +268,13 @@ impl Swing {
 
     /// Lift the hanging part of the tail over ground behind the hips. Keep
     /// the cross section round. An upright cat and a goat need no probes.
-    pub(super) fn clearance(
+    pub(super) fn contact(
         &self,
         breed: Breed,
         rear: Vec2,
         floor: impl Fn(Vec2) -> Option<f32>,
-    ) -> f32 {
+    ) -> Contact {
+        let mut contact = Contact::default();
         let Self {
             lower,
             swim,
@@ -263,7 +284,7 @@ impl Swing {
             yaw,
         } = *self;
         if breed.0 != DOG && (breed.0 != CAT || (lower < 0.2 && swim == 0.)) {
-            return 0.;
+            return contact;
         }
         let chain = joints(breed);
         let turn = |yaw: f32, pitch| Quat::from_rotation_y(-yaw) * Quat::from_rotation_z(pitch);
@@ -289,7 +310,15 @@ impl Swing {
         let normal = Vec3::new(-tilt.x, 1., -tilt.y).normalize();
         let mut frame = Quat::from_rotation_arc(Vec3::Y, normal) * turn(yaw.x, pitch.x);
         let section = (1. + grade.length_squared()).sqrt();
-        let mut lift = 0f32;
+        // The cat folds tight near the rump, then reaches forward
+        // in two longer arcs. Reuse the pivots already sampled for
+        // clearance, with no extra floor queries.
+        let knots = if breed.0 == CAT {
+            [1, 2, 3, 5, 7]
+        } else {
+            [1, 2, 3, 4, 5]
+        };
+        let mut samples = knots.into_iter().zip(&mut contact.curve).peekable();
         let mut rotation_at = rotation(0);
         for (index, (link, end)) in chain.iter().zip(&breed.tail()[1..]).enumerate() {
             frame *= rotation_at;
@@ -304,13 +333,18 @@ impl Swing {
             if index < 1 {
                 continue;
             }
-            if let Some(ground) = floor(Vec2::new(center.x + rear.x + 0.107 * lower, center.z)) {
+            center.x = center.x + rear.x + 0.107 * lower;
+            if let Some((_, point)) = samples.next_if(|(at, _)| *at == index) {
+                *point = [center.x, center.y + rear.y, center.z, end[3]];
+            }
+            if let Some(ground) = floor(Vec2::new(center.x, center.z)) {
                 let t = (index + 1) as f32 / chain.len() as f32;
                 let gap = ground + section * end[3] + 0.009 - center.y - rear.y;
-                lift = lift.max(gap / ease(0., 0.46, t));
+                contact.lift = contact.lift.max(gap / ease(0., 0.46, t));
             }
         }
-        lift.min(0.29)
+        contact.lift = contact.lift.min(0.29);
+        contact
     }
 }
 
@@ -382,12 +416,16 @@ mod tests {
                 lower: 1.,
                 ..Default::default()
             };
-            let rise = seated.clearance(breed, Vec2::Y * rear, rock);
+            let contact = seated.contact(breed, Vec2::Y * rear, rock);
+            let rise = contact.lift;
+            let curve = contact.raised(breed, rise);
+            let end = Vec3::from_slice(&curve[4]);
+            assert!(end.abs_diff_eq(tip + Vec3::Y * rise, 1e-5));
             assert!(
                 tip.y + rise >= 0.126 && rise < 0.15,
                 "{kind}: {tip:?} + {rise}"
             );
-            assert_eq!(seated.clearance(breed, Vec2::Y * rear, |_| None), 0.);
+            assert_eq!(seated.contact(breed, Vec2::Y * rear, |_| None).lift, 0.);
         }
     }
 }

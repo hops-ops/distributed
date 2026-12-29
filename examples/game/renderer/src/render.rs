@@ -3215,7 +3215,7 @@ impl Inner {
         if let Some(env) = &mut self.environment {
             env.water.begin_contacts(elapsed_ms);
             env.grass.begin();
-            env.companions = quadruped::EMPTY;
+            env.companions = Default::default();
             env.footfalls.begin((elapsed_ms * 0.001) as f32);
         }
         self.audio_velocity = [0.; 2];

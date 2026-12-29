@@ -13,6 +13,12 @@ pub(super) struct Sweep {
     reverse: bool,
 }
 
+pub(super) struct Carriage {
+    pub angles: [f32; 2],
+    pub swim: f32,
+    pub ground: GroundContact,
+}
+
 impl Sweep {
     fn follow(&mut self, target: f32, dt: f32, reset: bool) -> Vec2 {
         let track = |now: f32, from: f32, to: f32, rate: f32| {
@@ -95,7 +101,7 @@ impl Motion {
         body: &Support,
         look: &attention::Look,
         floor: &impl Fn(Vec2) -> Option<f32>,
-    ) -> (f32, f32, f32) {
+    ) -> Carriage {
         let (sway, flick, pitch) = self.carriage(cycle, look);
         let breed = self.breed;
         let dt = cycle.input.dt;
@@ -134,21 +140,33 @@ impl Motion {
             yaw.x += lower * if reverse { -space } else { space };
         }
         let swing = tail::Swing::new(yaw, pitch, lower, swim, grade, reverse);
-        let clearance = if cycle.input.swimming {
-            0.
+        let contact = if cycle.input.swimming {
+            tail::Contact::default()
         } else {
             let [x, y, _, _] = breed.tail()[0];
             let rear = body.back.shift(Vec2::new(x, y), false) + Vec2::Y * body.rear;
-            swing.clearance(breed, rear, floor)
+            swing.contact(breed, rear, floor)
         };
+        let clearance = contact.lift;
         // Lift immediately over a rock, ease down on the far side.
         self.tail_lift = if cycle.travel.reset {
             clearance
         } else {
             clearance + (self.tail_lift - clearance).max(0.) * (-dt * 12.).exp()
         };
-        let [wag, carriage] = swing.packed();
-        (wag, carriage, swim)
+        let weight = if cycle.input.swimming || cycle.input.descent > 0. {
+            0.
+        } else {
+            ease(0.32, 0.03, cycle.beat.leap)
+        };
+        Carriage {
+            angles: swing.packed(),
+            swim,
+            ground: GroundContact {
+                floor: [grade.x, grade.y, lower, weight],
+                brush: contact.raised(breed, self.tail_lift),
+            },
+        }
     }
 }
 
