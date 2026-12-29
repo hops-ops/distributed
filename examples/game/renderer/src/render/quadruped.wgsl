@@ -128,12 +128,19 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         q.z*=1.+breath;
         q.y+=rise+p.z*u.custom[14].w;
         q.x+=mix(.107,-.055,spine)*trunk.w;
+        // Round the back between the supported pelvis and the shoulders
+        // as the haunches tuck. The tabby arches further up the spine.
+        let flex=trunk.w*smoothstep(-.384,-.127,p.x)*(1.-smoothstep(-.032,.232,p.x));
+        let back=flex*smoothstep(-.009,.154,p.y-select(.43,.334,cat));
+        q.x-=select(.064,.102,cat)*back;
+        q.y+=select(.034,.041,cat)*back;
         // The continuous torso carries two independent weights. The
         // remaining weight stays on the spine as the shoulders glide.
         let scarf=smoothstep(neck.y-.046,skull.y-.031,p.y);
         let neck_xy=neck+animal_turn(p.xy-neck,nod.x*scarf);
         let nape=vec3(neck_xy.x-.055*trunk.w,neck_xy.y+trunk.x,p.z);
-        let limb=10+select(0,2,p.x<0.)+select(0,1,p.z<0.);
+        // See limb_binding. Use the same bone for the full lock of fur.
+        let limb=10+i32(bitcast<u32>(uv.x)&3u);
         let leg=uv.x*2.5;
         q=q*(1.-leg-uv.y)+nape*uv.y+paw(p,limb)*leg;
     } else if joint==7 {

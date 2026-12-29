@@ -334,6 +334,7 @@ mod tests {
                 );
                 let mut locks = [0; 8];
                 let mut curved = 0;
+                let mut crossings = 0;
                 for tri in model.indices.as_chunks::<3>().0 {
                     let [a, b, c] = tri.map(|i| i as usize);
                     let [p, q, r] =
@@ -354,6 +355,18 @@ mod tests {
                     if ts[2] == 1. {
                         locks[joint as usize] += 1;
                     }
+                    // At the first triangle the base lies just under the
+                    // skin. Keep its leg even when the tuft grows across
+                    // the spine or reaches from the chest toward a hip.
+                    if joint == BODY && ts[1] == 0. && model.uv[2 * a] > 0.001 {
+                        let root = (p + q) * 0.5
+                            + 0.00042 * glam::Vec3::from_slice(&model.normals[3 * a..]);
+                        let limb = |v: glam::Vec3| 2 * u32::from(v.x < 0.) + u32::from(v.z < 0.);
+                        if limb(root) != limb(r) && root.x.abs().min(root.z.abs()) > 1e-6 {
+                            crossings += 1;
+                            assert_eq!(model.uv[2 * a].to_bits() & 3, limb(root));
+                        }
+                    }
                     // Each tuft follows the same joints as its own root.
                     let weight = |i: usize| model.uv[2 * i + 1].abs() % 2.;
                     for i in [b, c] {
@@ -366,6 +379,7 @@ mod tests {
                         );
                     }
                 }
+                assert_eq!(crossings > 0, detail);
                 assert_eq!(curved > 0, detail);
                 assert_eq!(locks[BEARD as usize] > 0, detail && kind == GOAT);
                 for joint in [BODY, HEAD, EAR, TAIL] {

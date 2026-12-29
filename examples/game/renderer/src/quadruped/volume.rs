@@ -72,6 +72,17 @@ fn resolve_saddles(samples: &mut [Vec3], row: usize, plane: usize, spacing: f32)
     }
 }
 
+/// UV.x is a float32 vertex attribute, shared by both skinning passes.
+/// Retain the root's limb in the two low mantissa bits of the weight.
+/// A raised hair, or even a normal sample, can cross a joint boundary.
+pub(super) fn limb_binding(p: Vec3, weight: f32) -> f32 {
+    if weight == 0. {
+        return 0.;
+    }
+    let limb = 2 * u32::from(p.x < 0.) + u32::from(p.z < 0.);
+    f32::from_bits((weight.to_bits() & !3) | limb)
+}
+
 struct Volume {
     samples: Vec<Vec3>,
     origin: Vec3,
@@ -86,7 +97,7 @@ impl Volume {
         let dims = [
             (1.09 / spacing).ceil() as usize + 2,
             (1.02 / spacing).ceil() as usize + 2,
-            side * 2 + 1,
+            side + 1,
         ];
         let origin = Vec3::new(-0.49, -0.071, -(side as f32) * spacing);
         let [nx, ny, nz] = dims;
@@ -129,9 +140,6 @@ impl Volume {
         }
         let plane = nx * ny;
         resolve_saddles(&mut samples, nx, plane, spacing);
-        for k in (0..side).rev() {
-            samples.extend_from_within(k * plane..(k + 1) * plane);
-        }
         Self {
             samples,
             origin,
@@ -147,12 +155,12 @@ impl Volume {
         let stride = [1, nx, nx * ny];
         let step = [Vec3::X, Vec3::Y, Vec3::Z];
         let mut cells = vec![u32::MAX; self.samples.len()];
-        // One bit per X sample, set inside the skin. The opposite flank
-        // uses the same signs in reverse Z order. The outer border stays
-        // empty so the final bit can never start a crossing.
+        let mut seam = Vec::new();
+        // One bit per X sample, set inside the skin. The outer border
+        // stays empty so the final bit can never start a crossing.
         assert!(nx <= u128::BITS as usize);
-        let half = nx * ny * nz.div_ceil(2);
-        let signs: Vec<u128> = self.samples[..half]
+        let signs: Vec<u128> = self
+            .samples
             .chunks_exact(nx)
             .map(|row| {
                 row.iter()
@@ -160,10 +168,9 @@ impl Volume {
                     .fold(0, |mask, p| (mask << 1) | u128::from(p.x < 0.))
             })
             .collect();
-        let plane = |z: usize| ny * z.min(nz - 1 - z);
         for z in 0..nz - 1 {
-            let lo = plane(z);
-            let hi = plane(z + 1);
+            let lo = ny * z;
+            let hi = ny * (z + 1);
             for y in 0..ny - 1 {
                 // Each column of four bits is a YZ face. Only visit a cell
                 // if its two adjacent faces include both signs.
@@ -211,6 +218,19 @@ impl Volume {
                     let p = self.origin
                         + (Vec3::new(x as f32, y as f32, z as f32) + vertex / hits) * self.spacing;
                     mesh.skin_vertex(p, weights / hits);
+                    // The terminal XY plane cuts the spine and belly. Store
+                    // the oriented boundary of this half of the surface.
+                    if z + 2 == nz {
+                        let inside = corners[4].x < 0.;
+                        if (corners[5].x < 0.) != inside {
+                            let b = cells[cell - nx];
+                            seam.push(if inside { [index, b] } else { [b, index] });
+                        }
+                        if (corners[6].x < 0.) != inside {
+                            let b = cells[cell - 1];
+                            seam.push(if inside { [b, index] } else { [index, b] });
+                        }
+                    }
                     // Each edge belongs to four cells, all visited by now.
                     for axis in 0..3 {
                         if (corners[1 << axis].x < 0.) == negative {
@@ -231,6 +251,7 @@ impl Volume {
                 }
             }
         }
+        mesh.reflect(&seam);
     }
 }
 
@@ -266,6 +287,107 @@ impl Animal {
             } else {
                 self.paw(leg, x, z);
             }
+        }
+    }
+
+    // The skeleton and surface are symmetric. Re-evaluate pigment at
+    // reflected positions so the coat grain stays continuous over the back.
+    fn reflect(&mut self, seam: &[[u32; 2]]) {
+        let n = self.uv.len() / 2;
+        self.positions.reserve(self.positions.len());
+        self.colors.reserve(self.colors.len());
+        for i in 0..n {
+            let mut p = Vec3::from_slice(&self.positions[3 * i..]);
+            p.z = -p.z;
+            self.positions.extend(p.to_array());
+            self.colors
+                .extend(self.breed.skin_color(p, self.uv[2 * i] * 2.5));
+        }
+
+        self.bind_limbs(seam);
+        self.uv.extend_from_within(..);
+        for (w, &p) in self
+            .uv
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(self.positions.as_chunks::<3>().0)
+        {
+            w[0] = limb_binding(p.into(), w[0]);
+        }
+
+        // Reflection reverses the winding. Bridge matching boundary
+        // edges in order so every seam edge has two opposing half-edges.
+        let n = n as u32;
+        let end = self.indices.len();
+        self.indices.reserve(end + 6 * seam.len());
+        self.indices.extend_from_within(..);
+        for face in self.indices[end..].as_chunks_mut::<3>().0 {
+            let [a, b, c] = *face;
+            *face = [a + n, c + n, b + n];
+        }
+        for &[a, b] in seam {
+            self.indices.extend([a + n, b + n, a, b + n, b, a]);
+        }
+    }
+
+    // The surface union gives a good boundary for pigment, but its steep
+    // changes in influence would pull a thin strip of skin across the
+    // armpit at full gallop. Diffuse limb weights along the actual surface
+    // once, before growing the coat. Never reach across the gap between
+    // legs. The feet and the neck keep their original bindings.
+    fn bind_limbs(&mut self, seam: &[[u32; 2]]) {
+        let points = self.positions.as_chunks::<3>().0;
+        let uv = self.uv.as_chunks_mut::<2>().0;
+        let n = uv.len();
+        let mut edges = Vec::with_capacity(self.indices.len() / 2);
+        let mut degree = vec![0.; n];
+        for &[a, b, c] in self.indices.as_chunks::<3>().0 {
+            for (i, j) in [(a, b), (b, c), (c, a)] {
+                // Visit each interior edge once. The seam is pinned below.
+                if i >= j {
+                    continue;
+                }
+                let (a, b) = (points[i as usize], points[j as usize]);
+                let inv = (Vec3::from(a) - Vec3::from(b)).length().max(0.002).recip();
+                degree[i as usize] += inv;
+                degree[j as usize] += inv;
+                // Opposing limbs must go through zero on the midline.
+                let opposite = a[0] * b[0] < 0.;
+                edges.push((i, j, if opposite { -inv } else { inv }));
+            }
+        }
+        let ankles = [false, true].map(|hind| self.breed.leg(hind)[2][1]);
+        let mut weights = Vec::with_capacity(n);
+        let mut rate = Vec::with_capacity(n);
+        for ((p, d), w) in points.iter().zip(&mut degree).zip(&*uv) {
+            let h = ankles[usize::from(p[0] < 0.)];
+            rate.push(1.055 * ease(h + 0.006, h + 0.056, p[1]));
+            *d = d.max(1.).recip();
+            weights.push(w[0]);
+        }
+        for &[a, _] in seam {
+            rate[a as usize] = 0.;
+        }
+        let mut sum = vec![0.; n];
+        let mut last = weights.clone();
+        // Keep the diffusion radius similar at the two grid spacings.
+        for _ in 0..if self.detail { 15 } else { 7 } {
+            sum.fill(0.);
+            for &(i, j, k) in &edges {
+                let (i, j) = (i as usize, j as usize);
+                sum[i] += k * weights[j];
+                sum[j] += k * weights[i];
+            }
+            for i in 0..n {
+                let step =
+                    rate[i] * (degree[i] * sum[i] - weights[i]) + 0.74 * (weights[i] - last[i]);
+                last[i] = weights[i];
+                weights[i] = (weights[i] + step).clamp(0., 0.4 * (1. - uv[i][1]).max(0.));
+            }
+        }
+        for (w, weight) in uv.iter_mut().zip(weights) {
+            w[0] = weight;
         }
     }
 
@@ -311,6 +433,22 @@ mod tests {
                         animal.positions.as_chunks::<3>().0[i as usize]
                     );
                 }
+                // No single edge should carry most of a step from a
+                // moving leg to the stationary belly.
+                let binding = |i: u32| {
+                    let w = animal.uv[2 * i as usize];
+                    ((w.to_bits() & 3), 2.5 * w)
+                };
+                for &(i, j) in edges.keys() {
+                    let (a, u) = binding(i);
+                    let (b, v) = binding(j);
+                    let change = if a == b { (u - v).abs() } else { u + v };
+                    let limit = if detail { 0.24 } else { 0.41 };
+                    assert!(
+                        change < limit,
+                        "leg weight jump {change} on {kind} at {i},{j}"
+                    );
+                }
                 let v = animal.positions.len() / 3;
                 let f = animal.indices.len() / 3;
                 assert_eq!(
@@ -328,6 +466,10 @@ mod tests {
                     .zip(animal.uv.as_chunks::<2>().0)
                 {
                     assert!(w[0] >= 0. && w[1] >= 0. && w[0] * 2.5 + w[1] <= 1.001);
+                    if w[0] > 0. {
+                        let leg = 2 * u32::from(p[0] < 0.) + u32::from(p[2] < 0.);
+                        assert_eq!(w[0].to_bits() & 3, leg);
+                    }
                     if p[1] < 0.10 && w[0] > 0.395 {
                         feet[2 * usize::from(p[0] < 0.) + usize::from(p[2] < 0.)] += 1;
                     }

@@ -286,7 +286,10 @@ impl Animal {
     }
 
     fn lock(&mut self, root: Root, guide: Guide, seed: &mut Sequence) {
-        let Root { p, n, ink, uv } = root;
+        let Root { p, n, ink, mut uv } = root;
+        if uv.x.round() as u8 == BODY {
+            uv.x = super::volume::limb_binding(p, uv.x);
+        }
         let flow = guide
             .direction
             .reject_from_normalized(n)
