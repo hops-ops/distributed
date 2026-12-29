@@ -203,12 +203,6 @@ test(
 			await b.keyboard.press('Digit3');
 			await b.keyboard.press('KeyJ');
 			for (const p of [a, b]) await p.waitForFunction((live) => window.mobpit.firearms().training.phase === live, LIVE);
-			// The other player must have both a posed character and a carried
-			// weapon, including on the shared software WebGPU material layout.
-			for (const p of [a, b]) await p.waitForFunction(() => {
-				const { renderer } = window.mobpit;
-				return renderer.avatarStats()[0] > 0 && renderer.firearmStats()[5] > 0;
-			});
 			await b.waitForFunction(() => {
 				const s = window.mobpit.firearms();
 				return s.locked && s.weapon === 'rifle' && (s.arms & 15) === 3 && s.mag === 11 && s.smoke === 2;
@@ -223,9 +217,19 @@ test(
 			assert.equal(await b.locator('[data-id="rifle"]').isEnabled(), true);
 			await b.keyboard.press('Escape');
 			await Promise.all([leaveCover(a), leaveCover(b)]);
+			// The firing line spans 30 m, beyond the usual 24 m exploration
+			// radius. Verify both bodies and guns before shooting across it.
+			const [shooter, { x, y, z }] = await Promise.all([info(a), info(b)]);
+			assert.ok(Math.hypot(shooter.x - x, shooter.y - y) > 29);
+			await Promise.all([aim(a, x, y, z + 1.26), aim(b, shooter.x, shooter.y, shooter.z + 1.26)]);
+			for (const p of [a, b]) {
+				await p.waitForFunction(() => {
+					const { renderer } = window.mobpit;
+					return renderer.avatarStats()[0] > 0 && renderer.firearmStats()[5] > 0;
+				});
+			}
 			await a.mouse.down({ button: 'right' });
 			await a.waitForFunction(() => window.mobpit.firearms().ads > 0.99);
-			const { x, y, z } = await info(b);
 			for (let i = 0; i < 10; i++) {
 				await aim(a, x, y, z + 1.26);
 				await fire(a, 210);
