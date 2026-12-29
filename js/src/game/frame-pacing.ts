@@ -26,6 +26,7 @@ const SOFTWARE_PIXELS = [230_400, 331_776, 518_400, 921_600];
 
 export class FramePacing {
 	private device: Device | undefined;
+	private generation = 0;
 	private outstanding = 0;
 	private level = 2;
 	private start = 0;
@@ -49,6 +50,7 @@ export class FramePacing {
 
 	canRender(device: Device | undefined): boolean {
 		if (device !== this.device) {
+			this.generation++;
 			this.device = device;
 			this.outstanding = 0;
 			this.level = 2;
@@ -82,8 +84,10 @@ export class FramePacing {
 		this.noteActivity(now);
 		this.outstanding++;
 		this.frames++;
+		// A device may be detached and then reused before its old fence settles.
+		const generation = this.generation;
 		const release = () => {
-			if (this.device !== device) return;
+			if (this.generation !== generation) return;
 			this.outstanding--;
 			const end = performance.now();
 			this.completed(now, end, visible);

@@ -201,3 +201,19 @@ test('repeated missed refreshes reduce the budget even when the GPU finishes in 
 	assert.ok(pacing.pixels < initial);
 	assert.equal(pacing.stats().skipped, 220);
 });
+
+test('reattaching the same device ignores fences from its previous use', async () => {
+	const pacing = new FramePacing();
+	const { device, jobs } = adapter(true);
+	pacing.canRender(device);
+	const old = pacing.submitted(undefined, () => assert.fail('stale completion'));
+	pacing.canRender(undefined);
+	pacing.canRender(device);
+	const current = pacing.submitted();
+	jobs[0].done();
+	await old;
+	assert.equal(pacing.canRender(device), false);
+	jobs[1].done();
+	await current;
+	assert.equal(pacing.stats().inFlight, 0);
+});
