@@ -71,20 +71,28 @@ fn streetlight(p:vec3<f32>,n:vec3<f32>)->vec3<f32> {
     for(var i=0;i<i32(climate.lamps[0].x);i++) {
         let lamp=climate.lamps[1+2*i];
         let to=lamp.xyz-p; let far=dot(to,to);
-        if far>256. || dot(n,to)< -.09*sqrt(far) {continue;}
         let side=climate.lamps[2+2*i];
+        let most=select(256.,1296.,side.w<0.);
+        if far>most || dot(n,to)< -.09*sqrt(far) {continue;}
         let ray=to/sqrt(far);
         let out=dot(-ray.xz,side.xy);
         // A flame shines all around as far as the wall lets it, a window ahead, and
         // a flat lamp has a hood over it.
-        let size=4.*side.z*side.w;
+        let size=4.*side.z*max(side.w,0.);
         var much=select(max(out,0.),smoothstep(-.12,.05,out),size<.2);
         if side.w<.1 {much=smoothstep(-.05,.45,ray.y);}
-        let edge=1.-far/256.;
-        sum+=flame_color(lamp.xyz)*lamp.w*much*edge*edge*max(.92*dot(n,ray)+.08,0.)/(far+.3+size);
+        var facing=max(.92*dot(n,ray)+.08,0.); var soft=.3+size;
+        // An eye gets used to a headlamp: what is close does not blind it. A road throws
+        // much of the light back where it came from, though it falls nearly along it.
+        if side.w<0. {
+            much=headlight(side,-ray,sqrt(far));
+            facing=3.6*smoothstep(-.09,.03,dot(n,ray)); soft=150.;
+        }
+        let edge=1.-far/most;
+        sum+=lamp_light(lamp,side)*much*edge*edge*facing/(far+soft);
     }
     // Light that has gone from wall to wall and through the wet air is everywhere.
-    let stray=vec3(.034,.024,.015)*(.6+.4*n.y)*step(1.,climate.lamps[0].x);
+    let stray=vec3(.034,.024,.015)*(.6+.4*n.y)*climate.lamps[0].y;
     return on*(sum*.31830989+stray);
 }
 // What a wet street shows of them, where the eye's ray goes off along `ray`. Each
@@ -104,10 +112,11 @@ fn gleam(p:vec3<f32>,ray:vec3<f32>,rough:f32)->vec3<f32> {
         let x=dot(miss,across); let y=length(miss-across*x);
         let blur=far*rough*vec2(.10+.6*ray.y,1.);
         let turned=select(1.,abs(side.x*across.z-side.y*across.x),any(side.xy!=vec2(0.)));
-        let half=vec2(side.z*max(turned,.1),side.w);
+        let half=vec2(side.z*max(turned,.1),select(side.w,side.z,side.w<0.));
         let wide=half*half+blur*blur;
-        let front=smoothstep(-.12,.05,dot(-ray.xz,side.xy));
-        sum+=flame_color(lamp.xyz)*lamp.w*front*exp(-(x*x/wide.x+y*y/wide.y))/(3.14159265*sqrt(wide.x*wide.y));
+        var front=smoothstep(-.12,.05,dot(-ray.xz,side.xy));
+        if side.w<0. {front*=.004+headlight(side,-ray,0.);}
+        sum+=lamp_light(lamp,side)*front*exp(-(x*x/wide.x+y*y/wide.y))/(3.14159265*sqrt(wide.x*wide.y));
     }
     return on*sum;
 }

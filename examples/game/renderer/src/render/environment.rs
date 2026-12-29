@@ -47,7 +47,7 @@ const HOUSE: usize = 2
 pub(super) type Lamps = [[f32; 4]; 1 + 2 * LAMPS];
 const LAMPS: usize = 40;
 
-/// The lamps of a town that give an eye the most light, in the scene's axes.
+/// The lamps of a town and of vehicles that give an eye the most light, in the scene's axes.
 pub(super) fn lamps(all: impl Iterator<Item = Lamp>, eye: Vector3) -> Lamps {
     let eye = [eye.x, eye.y, eye.z].map(|v| v as f32);
     let share = |l: &Lamp| {
@@ -60,6 +60,8 @@ pub(super) fn lamps(all: impl Iterator<Item = Lamp>, eye: Vector3) -> Lamps {
     let least = all.get(LAMPS).map_or(0., |l| l.0);
     let mut rows = [[0.; 4]; _];
     rows[0][0] = all.len().min(LAMPS) as f32;
+    // Only a town lights the air all around.
+    rows[0][1] = f32::from(all.iter().any(|(_, l)| l.half[1] >= 0.));
     for (to, (share, l)) in rows[1..].as_chunks_mut::<2>().0.iter_mut().zip(all) {
         let near = (3. * (1. - least / share)).clamp(0., 1.);
         let ([x, y, z], [u, v], [wide, high]) = (l.at, l.out, l.half);
@@ -89,6 +91,7 @@ pub(super) struct Environment {
     pub(super) road_due: bool,
     pub trails: traffic::trails::Trails,
     pub warning: Arc<Material>,
+    pub stroke: Arc<Material>,
     pub water: water::WaterRenderer,
     pub cascades: cascade::CascadeRenderer,
     pub reef: reef::ReefRenderer,
@@ -361,7 +364,9 @@ impl Environment {
         );
         let depth =
             format!("{gait}\nfn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{{return base;}}");
-        let (terrain, ground_shadow, program, armor_shadow, warning_program) =
+        let bindings = [&field];
+        let stroke = concat!(include_str!("climate.wgsl"), include_str!("stroke.wgsl"));
+        let (terrain, ground_shadow, program, armor_shadow, warning_program, stroke_program) =
             futures_util::try_join!(
                 async {
                     ShaderProgram::with_surface_texture_types(
@@ -408,6 +413,7 @@ impl Environment {
                 },
                 ShadowProgram::new(gpu.renderer(), &depth),
                 ShaderProgram::new(gpu.renderer(), include_str!("warning.wgsl"), &[]),
+                ShaderProgram::new(gpu.renderer(), stroke, &bindings),
             )
             .map_err(|e| e.to_string())?;
         ground.properties.vertex_program = Some(Arc::new(terrain));
@@ -421,7 +427,10 @@ impl Environment {
         warning.properties.force_single_pass = true;
         warning.properties.side = Side::Double;
         warning.properties.depth_write = false;
+        let mut stroke = warning.clone();
+        stroke.properties.vertex_colors = false;
         warning.properties.vertex_program = Some(Arc::new(warning_program));
+        stroke.properties.vertex_program = Some(Arc::new(stroke_program));
         let (fire, rain, lightning, tornado, underwater, looks, wood, lantern) = futures_util::try_join!(
             fire::Flames::prepare(gpu, &field),
             rain::Rain::prepare(gpu, &field),
@@ -516,6 +525,7 @@ impl Environment {
             traffic,
             road_due: false,
             warning: Arc::new(Material::Basic(warning)),
+            stroke: Arc::new(Material::Basic(stroke)),
             water,
             fire,
             wildfire,

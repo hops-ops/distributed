@@ -7,6 +7,8 @@ struct Powder {
     spark:vec3<f32>, // how many times the light of the sun its crystals throw into the eye
 }
 var<private> powder:Powder;
+// How much of it the wind drives past here (`spindrift`).
+var<private> blown:f32=0.;
 
 // Long ramps against the wind and short steep sides behind them, in metres.
 fn drifted(p:vec3<f32>)->f32{
@@ -43,6 +45,25 @@ fn crystals(p:vec3<f32>,up:vec3<f32>,dx:vec3<f32>,dy:vec3<f32>)->vec3<f32>{
     let hue=clamp(1.5-abs(4.*fract(own.x*7.+40.*(1.-lined))-vec3(1.,2.,3.)),vec3(0.),vec3(1.));
     return 9.*flash*blaze*exp(-near*mix(3.2,.8,rare))*mix(vec3(1.),2.1*hue,.62*step(own.y,.28));
 }
+// How much loose snow a stiff wind drives past a place on the ground, 0 to 1: long ribbons
+// that wander from side to side, in gusts. After the snow of wobble-fx too.
+fn spindrift(p:vec2<f32>,pixel:f32)->f32{
+    let speed=length(climate.wind.xy);
+    let much=smoothstep(1.2,3.2,speed);
+    if much<=0. || pixel>.6 {return 0.;}
+    let way=climate.wind.xy/speed;
+    // The drift of the air is counted against the wind, and is slower down here.
+    let from_=p+.45*climate.wind.zw;
+    let q=vec2(dot(from_,way),from_.y*way.x-from_.x*way.y);
+    let gust=smoothstep(.35,.7,stone_noise(vec3(q.x,q.y,3.),5.));
+    if gust<=0. {return 0.;}
+    let bend=1.1*stone_noise(vec3(q.x*.7,q.y*.5,7.),12.)+.5*stone_noise(vec3(q.x*.8,q.y*.6,11.),34.);
+    let lanes=mix(.5,stone_noise(vec3(q.x*.10,q.y+bend,19.),52.),1.-smoothstep(.15,.6,pixel))
+        +.5*mix(.5,stone_noise(vec3(q.x*.13,q.y+bend,23.),150.),1.-smoothstep(.05,.2,pixel))-.25;
+    // Each is of many strands.
+    let strands=mix(.5,stone_noise(vec3(q.x*.05,q.y+bend,29.),640.),1.-smoothstep(.01,.05,pixel));
+    return much*gust*smoothstep(.40,.95,lanes+.35*(strands-.5));
+}
 // Its colour at a place. `much` of it lies there.
 fn snow_at(s:VertexOut,much:f32)->vec3<f32>{
     let p=s.position;
@@ -54,14 +75,15 @@ fn snow_at(s:VertexOut,much:f32)->vec3<f32>{
         clod=mix(.5,stone_noise(p,520.),1.-smoothstep(.02,.07,pixel));
         grain=mix(.5,stone_noise(p.zxy,4200.),1.-smoothstep(.003,.009,pixel));
         let fine=stone_noise(p,13000.)*(1.-smoothstep(.0008,.0026,pixel));
-        relief=drifted(p)+rough*(.012*clod+.0016*grain+.0006*fine);
+        // What flies hides what lies.
+        relief=drifted(p)+rough*(1.-.8*blown)*(.012*clod+.0016*grain+.0006*fine);
     }
     let n=normalize(s.normal);
     let face=stone_face(n,s.view_position,relief,1.);
     powder=Powder(much,face-n,vec3(0.));
     if much>.3 {powder.spark=crystals(p,normalize((transpose(u.view)*vec4(n,0.)).xyz),dx,dy);}
     // Less of the sky gets down between the clods.
-    return SNOW*(.90+.12*(clod-.5)+.16*(grain-.5));
+    return SNOW*mix(.90+.12*(clod-.5)+.16*(grain-.5),1.08,blown);
 }
 fn snowed(s:VertexOut,input:LitSurface)->LitSurface{
     var result=input;
@@ -72,6 +94,6 @@ fn snowed(s:VertexOut,input:LitSurface)->LitSurface{
     result.roughness=mix(result.roughness,.9,powder.much);
     // It throws light onward rather than back.
     let toward=max(dot(normalize(s.view_position),sun),0.);
-    dazzle*=mix(vec3(1.),.92+.9*pow(toward,4.)+powder.spark,powder.much);
+    dazzle*=mix(vec3(1.),.92+(.9+1.2*blown)*pow(toward,4.)+powder.spark*(1.-blown),powder.much);
     return result;
 }

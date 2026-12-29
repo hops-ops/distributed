@@ -159,7 +159,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             let bulb=1.-smoothstep(.12,.41,r);
             let rib=.11*cos(q.x*105.)*(1.-smoothstep(4.,11.,length(s.view_position)));
             light=vec3(.79,.90,.97)*(.045+daylight*(.058+dish*.37))*(1.+rib);
-            light+=vec3(1.,.894,.714)*live*(.11+bulb*.82+dish*.27)*(1.+2.3*(1.-daylight));
+            light+=vec3(1.,.894,.714)*live*(.11+bulb*.82+dish*.27)*(1.+6.*(1.-daylight));
         }
         m.emissive=light;
     } else if finish==5 {

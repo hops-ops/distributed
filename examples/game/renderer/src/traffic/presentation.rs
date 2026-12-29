@@ -75,10 +75,10 @@ impl Suspension {
 /// Ray from the camera target to a candidate eye in local (x, y, height)
 /// coordinates. Leave room for the near plane in front of surviving walls.
 /// A ray starting in the same masonry is left to the normal cutaway.
-pub fn street_clearance(
+pub fn street_clearance<'a>(
     from: [f32; 3],
     delta: [f32; 3],
-    solids: &[game_sim::mobpit::city::CitySolid],
+    solids: impl IntoIterator<Item = &'a game_sim::mobpit::city::CitySolid>,
     damage: &game_sim::mobpit::city::Damage,
 ) -> f32 {
     let mut limit = 1.0_f32;
