@@ -218,6 +218,9 @@ pub(crate) struct DistributedTrustedPreset {
 }
 
 /// Canonical contents of GraphQL's top-level `extensions.distributed`.
+///
+/// Every operation has one, a live subscription for as long as it is open, so
+/// what most operations leave empty is boxed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DistributedEnvelopeV1 {
@@ -226,11 +229,11 @@ pub(crate) struct DistributedEnvelopeV1 {
     pub(crate) authorization_generation: String,
     pub(crate) cache_scope: OpaqueProtocolToken,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) generation: Option<DistributedGenerationEnvelope>,
+    pub(crate) generation: Option<Box<DistributedGenerationEnvelope>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) operation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) command: Option<DistributedCommandMetadata>,
+    pub(crate) command: Option<Box<DistributedCommandMetadata>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) snapshot: Option<DistributedQuerySnapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -251,7 +254,7 @@ impl DistributedEnvelopeV1 {
             schema_hash: schema_hash.into(),
             authorization_generation: authorization_generation.into(),
             cache_scope,
-            generation: DistributedGenerationEnvelope::from_environment(),
+            generation: DistributedGenerationEnvelope::from_environment().map(Box::new),
             operation,
             command: None,
             snapshot: None,

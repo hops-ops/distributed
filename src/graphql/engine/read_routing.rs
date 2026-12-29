@@ -42,7 +42,7 @@ impl ReadRouting {
 #[derive(Clone)]
 pub(crate) struct ReadRequest {
     policy: ReadConsistency,
-    pub(crate) freshness: Option<FreshnessContext>,
+    pub(crate) freshness: Option<Box<FreshnessContext>>,
 }
 impl ReadRequest {
     pub(crate) fn pool<'a>(
@@ -66,7 +66,7 @@ impl ReadRequest {
                 dependencies.complete = false;
             }
         }
-        match read_target(self.policy, &dependencies, self.freshness.as_ref()) {
+        match read_target(self.policy, &dependencies, self.freshness.as_deref()) {
             ReadTarget::Primary => (&inner.pool, true),
             ReadTarget::Replica => (&routing.replica, false),
         }
@@ -124,7 +124,7 @@ impl GraphqlEngine {
                 serde_json::to_value(context).map_err(|_| DeliveryError::InvalidContext)?;
             let context = FreshnessContext::parse(&context)?;
             context.bind(&self.delivery_identity(session, request)?)?;
-            Some(context)
+            Some(Box::new(context))
         } else {
             None
         };

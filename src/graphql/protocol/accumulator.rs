@@ -93,11 +93,14 @@ pub struct ProtocolResponseAccumulator {
     inner: Arc<ProtocolResponseState>,
 }
 
+/// A live subscription holds one of these for as long as it is open, so what
+/// it does not use is boxed and what it has delivered is freed.
 #[derive(Debug)]
 struct ProtocolResponseState {
     envelope: Mutex<DistributedEnvelopeV1>,
-    projection_request:
-        Mutex<Option<crate::graphql::projection_delta::runtime::ProtocolProjectionRequestSeed>>,
+    projection_request: Mutex<
+        Option<Box<crate::graphql::projection_delta::runtime::ProtocolProjectionRequestSeed>>,
+    >,
     query_snapshot_scope: Mutex<Option<OpaqueProtocolToken>>,
     requested_live_resume: Mutex<RequestedLiveResume>,
     /// `None` is one-shot HTTP execution. `Some` is a stream FIFO containing
@@ -106,7 +109,7 @@ struct ProtocolResponseState {
     dispatch_claimed: Mutex<bool>,
     codec: ProtocolTokenCodec,
     #[cfg(feature = "gateway")]
-    gateway: Mutex<Option<crate::graphql::delivery::GatewayCapture>>,
+    gateway: Mutex<Option<Box<crate::graphql::delivery::GatewayCapture>>>,
 }
 
 impl ProtocolResponseAccumulator {
@@ -159,7 +162,7 @@ impl ProtocolResponseAccumulator {
         if existing.is_some() {
             return Err(ProtocolAccumulatorError::IncomparableProjectionRequest);
         }
-        *existing = Some(request);
+        *existing = Some(Box::new(request));
         Ok(())
     }
 
@@ -923,8 +926,8 @@ impl ProtocolResponseAccumulator {
             .lock()
             .map_err(|_| ProtocolAccumulatorError::Poisoned)?;
         match &envelope.command {
-            None => envelope.command = Some(command),
-            Some(existing) if existing == &command => {}
+            None => envelope.command = Some(Box::new(command)),
+            Some(existing) if **existing == command => {}
             Some(_) => return Err(ProtocolAccumulatorError::MultipleCommands),
         }
         Ok(())
@@ -996,7 +999,7 @@ impl ProtocolResponseAccumulator {
             .inner
             .gateway
             .lock()
-            .map_err(|_| ProtocolAccumulatorError::Poisoned)? = Some(capture);
+            .map_err(|_| ProtocolAccumulatorError::Poisoned)? = Some(Box::new(capture));
         Ok(())
     }
     #[cfg(feature = "gateway")]
@@ -1040,7 +1043,11 @@ impl ProtocolResponseAccumulator {
                 .lock()
                 .map_err(|_| ProtocolAccumulatorError::Poisoned)?;
             match frames.as_mut() {
-                Some(frames) => frames.pop_front().unwrap_or_else(|| envelope.clone()),
+                Some(frames) => {
+                    let frame = frames.pop_front();
+                    frames.shrink_to_fit();
+                    frame.unwrap_or_else(|| envelope.clone())
+                }
                 None => envelope.clone(),
             }
         };
