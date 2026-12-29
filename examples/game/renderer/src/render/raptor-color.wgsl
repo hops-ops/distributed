@@ -129,14 +129,19 @@ fn bib(p:vec3<f32>,footprint:f32) {
     down_relief+=.00032*barb+.00028*down;
 }
 
+// One closed 0..1 interval per blade (also used by the rank trim).
+fn feather_number(length_id:f32)->f32 {
+    return floor(length_id*.5+.25);
+}
 fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let joint=round(s.uv.x);
-    let coord=vec2((s.uv.x-joint)*2.5,s.uv.y);
+    let number=select(0.,feather_number(s.uv.y),joint==1. || joint==2. || joint==14.);
+    let coord=vec2((s.uv.x-joint)*2.5,s.uv.y-2.*number);
     let side=abs(coord.x);
     let vane=joint==1. || joint==2. || joint>=16.;
     let cover=joint==14.;
     let bias=select(4.,8.,vane);
-    let barb=s.uv.y*select(16.,55.,vane)-side*bias;
+    let barb=coord.y*select(16.,55.,vane)-side*bias;
     let dx=dpdx(coord);
     let dy=dpdy(coord);
     let under=dy.x*dx.y<dy.y*dx.x;

@@ -67,14 +67,15 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     // The same charge travels along the vanes during the stoop and mend.
     if part==1 || part==2 || (part>=16 && part<26) {
         // A narrow gold or silver band grows in with the level-two trait.
+        let t=s.uv.y-2.*feather_number(s.uv.y);
         let rank=floor(u.custom[3].w);
         if rank>=2. {
-            let band=1.-smoothstep(.014,.039,abs(s.uv.y-.86));
+            let band=1.-smoothstep(.014,.039,abs(t-.86));
             let trim=mix(vec3(.66,.31,.053),vec3(.21,.69,.74),u.custom[3].y);
             m.emissive+=trim*band*(.17+min(rank,13.)*.013);
             m.roughness-=.35*band;
         }
-        let line=1.-smoothstep(.02,.19,abs(s.uv.y-sheen.w));
+        let line=1.-smoothstep(.02,.19,abs(t-sheen.w));
         m.emissive+=sheen.rgb*(line*.92+edge*.42+.08);
     }
     return without_sky(s,m,.48);
