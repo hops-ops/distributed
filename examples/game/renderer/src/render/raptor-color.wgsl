@@ -141,7 +141,7 @@ fn feather_number(length_id:f32)->f32 {
 fn shade(s:VertexOut, paint:vec4<f32>)->vec4<f32>{
     let base=fibre_base(s,paint);
     let joint=round(s.uv.x);
-    let number=select(0.,feather_number(s.uv.y),joint==1. || joint==2. || joint==14. || joint==6. || joint==12.);
+    let number=select(0.,feather_number(s.uv.y),joint==1. || joint==2. || joint==14. || joint==6. || joint==7. || joint==12.);
     let coord=vec2((s.uv.x-joint)*2.5,s.uv.y-2.*number);
     let side=abs(coord.x);
     let dx=dpdx(coord);
@@ -169,14 +169,21 @@ fn shade(s:VertexOut, paint:vec4<f32>)->vec4<f32>{
     } else if joint==7. || joint==8. {
         let tip=smoothstep(.22,.94,coord.y);
         let bib=joint==8.;
-        let fuzz=across+dot(base.rgb,vec3(.33,.28,.18));
-        let tuft=comb(vec2(fuzz*6.2,coord.y*1.41));
-        let soft=comb(vec2(fuzz*18.7-.27*tip,coord.y*2.2));
-        let plume=.44*tuft*narrow+.61*soft*(1.-smoothstep(.021,.087,texel));
-        let fringe=coord.y+.16*side-.51*plume;
-        if fringe>1.014 {discard;}
-        down_relief=plume*.00033;
-        bird_ink*=1.+plume+select(.075,.02,bib)*tip;
+        // Each tuft tapers through a shoulder halfway to its tip.
+        // Break up both edges into narrow, swept groups of barbs.
+        let span=max(.064,min(1.-.468*coord.y,1.468-1.404*coord.y));
+        let close=1.-smoothstep(.26,.51,texel);
+        let seed=dot(base.rgb,vec3(2.41,1.77,1.64));
+        let line=coord.x+.132*coord.y+.119*side;
+        let group=comb(vec2(2.37*line+seed,.69*coord.y+seed));
+        let tuft=comb(vec2(4.88*line+seed,.98*coord.y+.47*seed));
+        let soft=comb(vec2(12.5*line+.16*tip,1.54*coord.y+seed));
+        let plume=.49*group*close+.71*tuft*narrow+.51*soft*(1.-smoothstep(.054,.115,texel));
+        let edge=side-span+.124+.127*tip+.44*plume;
+        if number==0. && edge*close>.063 {discard;}
+        let hollow=smoothstep(.44,.96,side/span)*close;
+        down_relief=plume*.00042-.00011*hollow;
+        bird_ink*=1.+.77*plume+select(.074,.026,bib)*tip-.102*hollow;
     } else if joint==12. && number!=0. {
         let grain=comb(vec2(coord.x*71.,coord.y*103.))*(1.-smoothstep(.0009,.0034,footprint));
         let bead=abs(coord.x+.26);

@@ -36,10 +36,63 @@ fn turn_head(v:vec3<f32>,nod:vec2<f32>,yaw:f32,level:f32)->vec3<f32>{
     return vec3(turn_feather(vec2(face.x,pitch.y),level),face.y);
 }
 var<private> feather_normal:vec3<f32>;
+
+// An ellipsoid fitted to the keel or the skull. Divide its implicit
+// equation by the gradient length for distance in metres near the skin.
+struct PlumageShell { normal:vec3<f32>, gap:f32 }
+fn plumage_shell(point:vec3<f32>,radii:vec3<f32>,axes:mat3x3<f32>)->PlumageShell {
+    let slope=point/(radii*radii);
+    let factor=inverseSqrt(max(.00001,dot(slope,slope)));
+    return PlumageShell(axes*(slope*factor),.5*(dot(point,slope)-1.)*factor);
+}
+
+// The breast follows some of the reach of a bow. At the join both
+// layers lift towards a common tangent, so a swivel doesn't leave
+// a ball-shaped rim above the shoulders. Leave the wings, harness,
+// eye sockets, bill and the bristles over the nostrils alone.
+fn neck_plumage(pos:vec3<f32>,cap:bool,tip:f32,reach:vec3<f32>,level:f32)->vec3<f32> {
+    let breast=mat3x3(vec3(.765,.644,0.),vec3(-.644,.765,0.),vec3(0.,0.,1.));
+    let keel=transpose(breast)*(pos+vec3(.029,.083,0.));
+    if keel.x<=.175 {return pos;}
+    let lift=.58*reach*smoothstep(.207,.322,keel.x);
+    var q=pos+select(lift,vec3(0.),cap);
+    let nod=u.custom[6].xy;
+    let yaw=u.custom[1].w;
+    let dx=turn_head(vec3(.978,.209,0.),nod,yaw,level);
+    let dy=turn_head(vec3(-.209,.978,0.),nod,yaw,level);
+    let skull=mat3x3(dx,dy,cross(dx,dy));
+    let head=transpose(skull)*(q-vec3(.214,.114,0.)-reach)+vec3(.005,.003,0.);
+    let owl=u.custom[3].y>.5;
+    let eye=select(vec3(.066,-.002,.060),vec3(.117,-.011,.046),owl);
+    let socket=length(vec3(head.xy,abs(head.z))-eye);
+    let chin=head.x+select(.21,.59,owl)*head.y-.14*abs(head.z);
+    let cheek=smoothstep(.034,.055,socket)*(1.-smoothstep(.034,.072,chin));
+    let fade=cheek*smoothstep(.175,.249,keel.x);
+    if fade<=0. {return q;}
+    let back=keel-select(vec3(0.),transpose(breast)*lift,cap);
+    let mantle=plumage_shell(back,select(vec3(.347,.149,.138),vec3(.353,.159,.152),owl),breast);
+    let ruff=plumage_shell(head,select(vec3(.120,.080,.081),vec3(.145,.107,.128),owl),skull);
+    let radius=select(.043,.056,owl);
+    let t=clamp(1.-select(ruff.gap,mantle.gap,cap)/radius,0.,1.22);
+    if t<=0. {return q;}
+    let loft=.31*radius*t*t*fade;
+    q+=select(mantle.normal,ruff.normal,cap)*loft;
+    // Sweep the loose ends back over the coverts, keeping roots seated.
+    let sweep=1.-smoothstep(-.018,.064,head.x);
+    q+=.006*(ruff.normal-.96*mantle.normal)*(tip*tip*fade*smoothstep(0.,1.,t)*sweep);
+    let plane=normalize(ruff.normal+mantle.normal+vec3(.0001));
+    let axis=select(-plane,plane,dot(feather_normal,plane)>0.);
+    feather_normal=mix(feather_normal,axis,.82*fade*saturate(t));
+    return q;
+}
+
 fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     let joint=i32(round(uv.x));
     let wing=u.custom[0];
     let body=u.custom[1];
+    let motion=u.custom[6];
+    let level=-u.custom[3].x*.78-.09;
+    let bow=turn_head(vec3(motion.zw,0.),vec2(0.),body.w,level);
     var q=p;
     feather_normal=n;
     if joint==12 && uv.y>=6. {
@@ -139,10 +192,7 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         feather_normal=mix(select(-n,n,dot(n,root)>0.),root,.72);
     } else if joint>=3 && joint<=7 {
         let centre=vec3(.214,.114,0.);
-        let motion=u.custom[6];
         let nod=motion.xy;
-        let level=-u.custom[3].x*.78-.09;
-        let reach=turn_head(vec3(motion.zw,0.),vec2(0.),body.w,level);
         var normal=n;
         if joint==4 && u.custom[4].x>0. {
             // Flatten the lid into the socket as it crosses the globe.
@@ -168,7 +218,7 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             let puff=(1.-smoothstep(.31,1.18,length(shape)))*u.custom[7].y;
             q+=vec3(.0021,-.0053,.041*p.z)*puff;
         }
-        q=centre+reach+turn_head(q-centre,nod,body.w,level);
+        q=centre+bow+turn_head(q-centre,nod,body.w,level);
         if joint==7 {
             // Blend each tuft into the curvature of the skull. Preserve
             // the tilt toward its tip without faceting the facial disc.
@@ -176,6 +226,10 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             normal=mix(select(-n,n,dot(n,root)>0.),root,.72);
         }
         feather_normal=turn_head(normal,nod,body.w,level);
+    }
+    let cap=joint==3 || (joint==7 && uv.y<1.5);
+    if cap || joint==0 || joint==8 || joint==9 {
+        q=neck_plumage(q,cap,select(0.,uv.y,joint==7),bow,level);
     }
     return q;
 }

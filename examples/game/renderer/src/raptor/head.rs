@@ -263,6 +263,9 @@ impl Head {
                     (0.011 - 0.007 * u, 0.008 + 0.009 * v, 0.019 * u)
                 };
                 let p = self.surface(root, -0.0007);
+                // The disc slopes away from the outside edge of each
+                // shaft. Bury the root under the triangulated skin.
+                let root_depth = Vec3::X * 0.0015;
                 let extent = 0.57 + 0.58 * random();
                 let arc = (random() - 0.5) * 0.014;
                 let tone = if self.owl {
@@ -270,7 +273,8 @@ impl Head {
                 } else {
                     mix(0x37251c, 0x8e5c36, random())
                 };
-                m.patch(DOWN, 2, 1, |t, across| {
+                // The neck can bow independently of these rigid whiskers.
+                m.panel((DOWN, 1), [2, 1], [2, 1], |t, across| {
                     let width = (across - 0.5) * 0.0014 * (1. - 0.94 * t);
                     let travel = Vec3::new(
                         reach * t * (1.38 - 0.38 * t),
@@ -278,7 +282,8 @@ impl Head {
                         side * (flare + arc * t) * t,
                     );
                     (
-                        (p + travel * extent + Vec3::Z * width).into(),
+                        (p + travel * extent + Vec3::Z * width - root_depth * (1. - t).powi(2))
+                            .into(),
                         (tone * (0.97 + 0.12 * t)).into(),
                     )
                 });
@@ -371,6 +376,44 @@ impl Head {
 mod tests {
     use super::*;
     use crate::mesh_probe::depth;
+
+    #[test]
+    fn the_rigid_bristles_are_rooted_in_the_face() {
+        for owl in [false, true] {
+            let mut m = Plumage::default();
+            Head::new(owl).build(&mut m);
+            let uv = m.uv.as_chunks::<2>().0;
+            let points = m.positions.as_chunks::<3>().0;
+            let face = |i: usize| {
+                let [x, y, z] = points[i];
+                Vec3::new(y, z, x)
+            };
+            let skin: Vec<_> = m
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|tri| uv[tri[0] as usize][0].round() == f32::from(HEAD))
+                .map(|tri| tri.map(|i| face(i as usize)))
+                .filter(|tri| tri.iter().any(|q| q.z > Head::PIVOT.x))
+                .collect();
+            let mut roots = [0; 2];
+            for (i, &[u, t]) in uv.iter().enumerate() {
+                if u.round() != f32::from(DOWN) || t != 2. {
+                    continue;
+                }
+                let p = face(i);
+                let bone = skin
+                    .iter()
+                    .filter_map(|tri| depth(tri, p))
+                    .reduce(f32::max)
+                    .unwrap();
+                assert!(p.z + 0.0005 < bone, "{owl} {p:?} {bone}");
+                roots[usize::from(p.y > 0.)] += 1;
+            }
+            assert!(roots[0] > 0 && roots[0] == roots[1]);
+        }
+    }
 
     #[test]
     fn mouth_anchors_sit_inside_both_halves_of_the_bill() {

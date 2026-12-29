@@ -1,6 +1,6 @@
 //! Original raptors in metres, +X forward and +Z to the right. Each feather
 //! is a cambered vane. UV.x carries a joint number plus distance across the
-//! shaft. UV.y carries length and, on the wing, tail and bill, a panel slot.
+//! shaft. UV.y carries length and, where present, a panel slot.
 //! Both passes use the same joint pivots.
 use std::f32::consts::{PI, TAU};
 
