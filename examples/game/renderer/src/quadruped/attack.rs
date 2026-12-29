@@ -1,47 +1,7 @@
-//! The room sends a five-bit countdown, sometimes skipping or repeating
-//! samples. Preserve its contact beat while posing between updates.
+//! Map the room's contact beat to the animal's stance and expression.
 use super::{mesh::ease, Breed, CAT, DOG, GOAT};
-use game_sim::mobpit::companion::{CHARGE, FLIGHT, GUARD, POUNCE, STRIKE};
+use game_sim::mobpit::companion::{CHARGE, GUARD, POUNCE, STRIKE};
 use glam::Vec2;
-
-#[derive(Default)]
-pub(super) struct Clock {
-    state: u8,
-    remaining: f32,
-}
-
-impl Clock {
-    pub fn advance(&mut self, breed: Breed, state: u8, dt: f32) -> Action {
-        let action = state >> 5;
-        let ticks = state & 31;
-        let stamp = f32::from(ticks);
-        let last = self.state & 31;
-        let contact = FLIGHT / 2;
-        if action == 0 || action != self.state >> 5 || ticks > last {
-            self.remaining = stamp.min(f32::from(FLIGHT));
-        } else if last > contact && ticks <= contact {
-            self.remaining = f32::from(contact);
-        } else {
-            // Allow a short extrapolation. Don't start the recoil or the
-            // impact rings before the room has actually confirmed a hit.
-            let edge = if ticks > contact {
-                f32::from(contact) + 0.5
-            } else {
-                0.
-            };
-            let predicted = (self.remaining - dt * 30.).max(stamp - 3.).max(edge);
-            self.remaining = if ticks < last {
-                (predicted + (stamp - predicted) * 0.42)
-                    .clamp(edge, self.remaining)
-                    .min(stamp + 0.7)
-            } else {
-                predicted
-            };
-        }
-        self.state = state;
-        Action::at(breed, action, 1. - self.remaining / f32::from(FLIGHT))
-    }
-}
 
 pub(super) struct Action {
     pub t: f32,
@@ -60,7 +20,7 @@ pub(super) struct Action {
 }
 
 impl Action {
-    fn at(breed: Breed, action: u8, t: f32) -> Self {
+    pub(super) fn at(breed: Breed, action: u8, t: f32) -> Self {
         let striking = matches!(action, STRIKE | POUNCE | CHARGE);
         let hit = f32::from(striking);
         let pounce = f32::from(action == POUNCE);
@@ -157,6 +117,7 @@ impl Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::companion_clock::Clock;
     #[test]
     fn repeated_frames_do_not_reverse_the_leap_or_preempt_contact() {
         for fps in [30, 60, 120] {
@@ -166,7 +127,8 @@ mod tests {
             for frame in 0..fps {
                 let tick = frame * 30 / fps;
                 let stamp = (30 - (tick / 3) * 3) as u8;
-                let a = clock.advance(Breed(CAT), (POUNCE << 5) | stamp, 1. / fps as f32);
+                let phase = clock.advance((POUNCE << 5) | stamp, 1. / fps as f32);
+                let a = Action::at(Breed(CAT), POUNCE, phase);
                 assert!(a.t >= prev && (a.t - prev) < 0.08);
                 if tick < 15 {
                     assert!(a.t < 0.5);
@@ -207,8 +169,9 @@ mod tests {
     #[test]
     fn a_skipped_beat_lands_all_four_hooves_together() {
         let mut clock = Clock::default();
-        clock.advance(Breed(GOAT), (CHARGE << 5) | 18, 1. / 30.);
-        let action = clock.advance(Breed(GOAT), (CHARGE << 5) | 12, 1. / 30.);
+        clock.advance((CHARGE << 5) | 18, 1. / 30.);
+        let phase = clock.advance((CHARGE << 5) | 12, 1. / 30.);
+        let action = Action::at(Breed(GOAT), CHARGE, phase);
         assert_eq!(action.t, 0.5);
         for hind in [false, true] {
             let foot = action.foot(hind, 0., Vec2::new(0.2, 0.15));

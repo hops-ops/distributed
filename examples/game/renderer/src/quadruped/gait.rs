@@ -1,10 +1,10 @@
 //! A phase is one stride. During stance the foot retreats at ground
 //! speed. During swing it recovers along an arc. Solve the elbow or stifle
 //! on the appropriate side of the shoulder-to-wrist line on each frame.
-use super::attack::Clock;
 use super::mesh::ease;
 use super::placement::{Foot, Goal, Plane, Root, Step};
 use super::*;
+use crate::companion_clock::Clock;
 use game_sim::mobpit::companion::{CHARGE, POUNCE};
 use glam::Vec2;
 use std::f32::consts::{PI, TAU};
@@ -173,7 +173,7 @@ impl Motion {
         let dt = input.dt.clamp(0., 0.12);
         self.age = (self.age + dt) % 4096.;
         let action = input.state >> 5;
-        let beat = self.clock.advance(self.breed, input.state, dt);
+        let beat = attack::Action::at(self.breed, action, self.clock.advance(input.state, dt));
         let striking = beat.striking;
         let (brace, bark, impact, leap) = (beat.brace, beat.bark, beat.impact, beat.leap);
         let species = self.breed.0;
