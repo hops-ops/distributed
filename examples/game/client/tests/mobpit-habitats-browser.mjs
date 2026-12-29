@@ -258,13 +258,16 @@ test('habitat batches follow the live player across a room boundary and a render
 		assert.equal(await weather.isVisible(), false);
 		await page.keyboard.press('KeyH');
 		await weather.click();
+		// Live sleet can already exceed the rain threshold before the next
+		// frame applies the override. Check the selected phase as well.
+		await weather.filter({ hasText: 'clear · Local' }).waitFor();
 		await page.keyboard.press('KeyT');
+		await weather.filter({ hasText: 'rain · Local' }).waitFor();
 		await page.waitForFunction(() => window.mobpit.renderer.landscapeStats()[1] > 0.4);
-		assert.match(await weather.textContent(), /rain/);
 		await page.keyboard.press('KeyT');
 		await page.keyboard.press('KeyT');
+		await weather.filter({ hasText: 'snow · Local' }).waitFor();
 		await page.waitForFunction(() => window.mobpit.renderer.landscapeStats()[2] > 0.7);
-		assert.match(await weather.textContent(), /snow/);
 		assert.deepEqual(await guest.page.evaluate(() => Array.from(window.mobpit.renderer.landscapeStats())), [0, 0, 0]);
 		await page.keyboard.press('KeyO');
 		assert.ok(await page.locator('.webgpu-hud').isVisible());

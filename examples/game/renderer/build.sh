@@ -33,7 +33,7 @@ mkdir -p "$dest"
 cp ../client/public/mobpit-renderer/mobpit_renderer{.js,_bg.wasm} "$dest/"
 
 # Node ships the encoder. Neither the studio nor a texture baker is needed.
-node vesper/bundle.mjs target/vesper-v2.zst
+node vesper/bundle.mjs target/vesper-v3.zst ../client/public/mobpit-renderer
 
 # The world generator includes MIT-licensed algorithms ported to Rust/WGSL.
 for dir in ../client/public/mobpit-renderer "$dest"; do
@@ -41,7 +41,7 @@ for dir in ../client/public/mobpit-renderer "$dest"; do
 	cp audio/sound-worklet.js "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/mobpit_audio.wasm" "$dir/"
 	cp "$packs/garden.png" "$dir/"
 	mkdir -p "$dir/materials" "$dir/vesper"
-	cp target/vesper-v2.zst "$dir/vesper/"
+	cp target/vesper-v3.zst "$dir/vesper/"
 	cp vesper/{kael.glb,lyra.glb,VESPER-LICENSE.txt,GNM-LICENSE.txt,MESHOPT-LICENSE.txt,THIRD_PARTY_LICENSES.md,README.md} "$dir/vesper/"
 	mkdir -p "$dir/vesper/motion"
 	cp vesper/motion/sources.json "$dir/vesper/motion/"

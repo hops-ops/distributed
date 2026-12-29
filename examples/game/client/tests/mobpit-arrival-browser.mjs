@@ -96,7 +96,8 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 			// Keep the approach centred before measuring either direction.
 			await alignWithDoorway(page, software && i === 0 ? coldStartMs : undefined);
 			const target = i % 2 ? 'pit.23.-6' : 'pit.24.-6';
-			if (i === 6) await delayRoomAdmission(page, target, 500, { nextOnly: true });
+			// A neighbour observer can reconnect before the player's handoff.
+			if (i === 6) await delayRoomAdmission(page, target, 500, { nextOnly: true, playerOnly: true });
 			const key = i % 2 ? 'KeyA' : 'KeyD';
 			await page.keyboard.down(key);
 			try {

@@ -52,23 +52,26 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
     // Ends at the ground and at the tip of the strip.
     let end=min(p.y,LONG-p.y)+.02;
     let stalk=min(.050-.034*y-out,end);
+    // Returning from individual switch cases is very slow in Chromium 159
+    // on Metal. Keep one exit here and in the other material switches.
+    var result:Leaf;
     switch shape {
         case 2: { // dock: long, with waves at the edge
             let waves=.040*sin(v*8.+key*5.+x)+.026*sin(v*17.+key*3.);
             let w=(.90*blade_width(y,.13,.68,.58)+waves*smoothstep(.13,.3,y)*smoothstep(1.,.8,y));
             let f=feathered(x,v,3.1,.62);
-            return Leaf(max(min(w-out,y-.13),stalk),f.x,f.y);
+            result=Leaf(max(min(w-out,y-.13),stalk),f.x,f.y);
         }
         case 3: { // nettle: a saw
             let tooth=fract(v*3.4-out*.42);
             let w=.98*blade_width(y,.09,.56,.85)*(.76+.24*sqrt(tooth)*smoothstep(1.,.86,tooth));
             let f=feathered(x,v,2.3,.80);
-            return Leaf(max(min(w-out,y-.09),stalk),f.x,f.y);
+            result=Leaf(max(min(w-out,y-.09),stalk),f.x,f.y);
         }
         case 4: { // plantain: ribs from end to end
             let w=.93*blade_width(y,.24,.82,.66);
             let rib=out/max(w,.05)*2.6;
-            return Leaf(max(min(w-out,y-.24),stalk),ridge(rib,.10)*.8,pow(abs(sin(3.14159*rib)),.7));
+            result=Leaf(max(min(w-out,y-.24),stalk),ridge(rib,.10)*.8,pow(abs(sin(3.14159*rib)),.7));
         }
         case 5: { // dandelion: teeth that point back
             let back=fract(v*1.75+out*.95+.2+.25*warp.x);
@@ -76,7 +79,7 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
             let lobe=mix(.22+.78*pow(1.-abs(2.*back-1.),.75),1.,tip);
             let w=.93*blade_width(y,.02,1.35,.70)*lobe;
             let f=feathered(x,v,1.75,-.95);
-            return Leaf(max(min(w-out,end),stalk*1.5),f.x*.6,.7+.3*f.y);
+            result=Leaf(max(min(w-out,end),stalk*1.5),f.x*.6,.7+.3*f.y);
         }
         case 6: { // ivy, vine, geranium: a hand
             let q=vec2(x,(y-.36)*2.)/.98;
@@ -85,7 +88,7 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
             let open=smoothstep(3.14,2.55,abs(a));
             let turn=abs(fract(a/1.25664+.5)-.5)*1.25664;
             let line=1.-smoothstep(.012,.035,r*sin(turn));
-            return Leaf(max(min(far*open-r,end),min(stalk,.36-y)),line,.6+.4*sqrt(abs(sin(r*9.-turn*3.))));
+            result=Leaf(max(min(far*open-r,end),min(stalk,.36-y)),line,.6+.4*sqrt(abs(sin(r*9.-turn*3.))));
         }
         case 7: { // clover: three leaflets with a pale mark
             let q=vec2(x,(y-.42)*2.);
@@ -97,7 +100,7 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
             }
             let r=length(q);
             let mark=smoothstep(.10,.02,abs(r-.42-.25*best.y));
-            return Leaf(max(best.x,min(stalk*.6,.42-y)),max(mark*.5,(1.-smoothstep(.008,.025,best.y))*.7),1.);
+            result=Leaf(max(best.x,min(stalk*.6,.42-y)),max(mark*.5,(1.-smoothstep(.008,.025,best.y))*.7),1.);
         }
         case 8: { // yarrow, carrot: feathers on a feather
             let q=(v-out*.55)*3.4+.5*step(0.,x);
@@ -112,8 +115,8 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
             let cut=min((w-abs(across))/3.4,(finger-.42)*.07);
             let rib=.018-abs(across)/3.4;
             let on=min(max(cut,rib),long-out);
-            if stalk*.6>on {return Leaf(stalk*.6,.4,1.);}
-            return Leaf(on,ridge(q+.5,.06)*.5,1.);
+            if stalk*.6>on {result=Leaf(stalk*.6,.4,1.);}
+            else {result=Leaf(on,ridge(q+.5,.06)*.5,1.);}
         }
         case 9: { // vetch, rose: leaflets in pairs, and one at the tip
             let q=(v-out*.42)*2.1;
@@ -123,7 +126,7 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
             let side=leaflet(vec2(out,v),foot,vec2(sin(turn),cos(turn)),.96*(1.-.05*i),.23);
             let end_=leaflet(vec2(x,v),vec2(0.,.76*LONG),vec2(0.,1.),.24*LONG,.32);
             let l=select(side,end_,end_.x>side.x);
-            return Leaf(max(l.x,min(stalk*.6,.8-y)),(1.-smoothstep(.008,.03,l.y))*.8,1.);
+            result=Leaf(max(l.x,min(stalk*.6,.8-y)),(1.-smoothstep(.008,.03,l.y))*.8,1.);
         }
         case 10: { // fern: leaflets with round lobes, close together
             let q=(v-out*.40)*5.6+.5*step(0.,x);
@@ -137,8 +140,8 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
             let round=sqrt(max(1.-3.6*lobe*lobe,0.));
             let w=.52*pow(max(1.-k,0.),.42)*(.40+.60*round);
             let on=min((w-abs(across))/5.6,long-out);
-            if stalk*.7>on {return Leaf(stalk*.7,.4,1.);}
-            return Leaf(on,(1.-smoothstep(.01,.12,abs(across)))*.4,.65+.35*round);
+            if stalk*.7>on {result=Leaf(stalk*.7,.4,1.);}
+            else {result=Leaf(on,(1.-smoothstep(.01,.12,abs(across)))*.4,.65+.35*round);}
         }
         case 11: { // butterbur: a kidney on a stalk
             let q=vec2(x,(y-.34)*1.62);
@@ -147,7 +150,7 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
             let turn=abs(fract(a*1.91+.5)-.5)/1.91;
             let fork=abs(fract(a*3.82)-.5)/3.82;
             let line=max(1.-smoothstep(.010,.035,r*turn),(1.-smoothstep(.008,.022,r*fork))*step(.5,r)*.7);
-            return Leaf(min(far-r,end),line,.5+.5*leaf_noise(vec2(a*9.,r*8.)));
+            result=Leaf(min(far-r,end),line,.5+.5*leaf_noise(vec2(a*9.,r*8.)));
         }
         case 12: { // box, privet: small leaves in pairs along a twig
             let q=(v-out*.68)*1.9;
@@ -156,7 +159,7 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
             let side=leaflet(vec2(out,v),vec2(0.,(i+.5)/1.9),vec2(sin(turn),cos(turn)),1.02-.07*i,.27);
             let end_=leaflet(vec2(x,v),vec2(0.,.74*LONG),vec2(0.,1.),.25*LONG,.30);
             let l=select(side,end_,end_.x>side.x);
-            return Leaf(max(l.x,min(stalk*.6,2.7-v)),(1.-smoothstep(.01,.05,l.y))*.8,1.-smoothstep(0.,.3,l.y));
+            result=Leaf(max(l.x,min(stalk*.6,2.7-v)),(1.-smoothstep(.01,.05,l.y))*.8,1.-smoothstep(0.,.3,l.y));
         }
         case IVY: { // five points, from where the stalk ends
             let q=vec2(out,v-1.);
@@ -173,14 +176,15 @@ fn cut_leaf(shape:i32,p:vec2<f32>,key:f32)->Leaf{
                     line=min(line,select(1.,abs(rib.x*on.y-rib.y*on.x),dot(rib,on)>0.));
                 }
             }
-            return Leaf(max(inside,min(.05-out,-.2-q.y)),1.-smoothstep(.012,.045,line),.45+.55*smoothstep(0.,.18,line));
+            result=Leaf(max(inside,min(.05-out,-.2-q.y)),1.-smoothstep(.012,.045,line),.45+.55*smoothstep(0.,.18,line));
         }
         default: { // oval, with a point
             let w=.92*blade_width(y,.05,.80,.85);
             let f=feathered(x,v,2.6,.70);
-            return Leaf(max(min(w-out,y-.05),stalk),f.x*.7,.5+.5*f.y);
+            result=Leaf(max(min(w-out,y-.05),stalk),f.x*.7,.5+.5*f.y);
         }
     }
+    return result;
 }
 // How long a leaf is in halves of its width.
 const LONG=3.4;

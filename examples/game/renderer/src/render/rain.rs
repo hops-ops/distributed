@@ -100,18 +100,27 @@ impl RoofGrid {
         if det.abs() < 1e-5 {
             return;
         }
-        let lo = Self::coordinate(xz(a).min(xz(b)).min(xz(c)))
-            .floor()
-            .clamp(Vector2::ZERO, Vector2::splat((ROOF_WIDTH - 1) as f64));
-        let hi = Self::coordinate(xz(a).max(xz(b)).max(xz(c)))
-            .ceil()
-            .clamp(Vector2::ZERO, Vector2::splat((ROOF_WIDTH - 1) as f64));
+        // Only grid centres can catch a drop. Two barycentric weights
+        // can be negative at once. Pad by twice the edge tolerance and
+        // allow for rounding when a centre lies exactly on that limit.
+        const EDGE: f64 = 0.025;
+        let min = Self::coordinate(xz(a).min(xz(b)).min(xz(c)));
+        let max = Self::coordinate(xz(a).max(xz(b)).max(xz(c)));
+        let inset = Vector2::splat(0.5 - 1e-6) - (max - min) * (2. * EDGE);
+        let lo = (min + inset.max(Vector2::ZERO)).floor();
+        let hi = (max - inset).floor().min(max.ceil());
+        if lo.x > hi.x || lo.y > hi.y {
+            return;
+        }
+        let last = Vector2::splat((ROOF_WIDTH - 1) as f64);
+        let lo = lo.clamp(Vector2::ZERO, last);
+        let hi = hi.clamp(Vector2::ZERO, last);
         for j in lo.y as usize..=hi.y as usize {
             for i in lo.x as usize..=hi.x as usize {
                 let q = Vector2::new(i as f64 + 0.5, j as f64 + 0.5) * ROOF_CELL + ROOF_MIN - xz(a);
                 let s = q.perp_dot(v) / det;
                 let t = u.perp_dot(q) / det;
-                if s < -0.025 || t < -0.025 || s + t > 1.025 {
+                if s < -EDGE || t < -EDGE || s + t > 1. + EDGE {
                     continue;
                 }
                 let y = (a.y + s * (b.y - a.y) + t * (c.y - a.y)) as f32;

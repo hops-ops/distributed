@@ -29,14 +29,23 @@ export class FramePacing {
 	private outstanding = 0;
 	private level = 2;
 	private start = 0;
+	private lastActivity = 0;
 	private slow = 0;
 	private fast = 0;
 	private samples = 0;
 	private blocked = 0;
+	private lastBlockedFrame = -1;
 	private latency = 0;
 	private longest = 0;
 	private frames = 0;
 	private skipped = 0;
+
+	// A tab can pause with work in flight. A busy software renderer can
+	// also take seconds per frame, but keeps trying to get a free slot.
+	private noteActivity(now: number) {
+		if (now - this.lastActivity > 12_000) this.start = 0;
+		this.lastActivity = now;
+	}
 
 	canRender(device: Device | undefined): boolean {
 		if (device !== this.device) {
@@ -46,9 +55,16 @@ export class FramePacing {
 			this.start = 0;
 			this.slow = this.fast = this.samples = this.blocked = 0;
 			this.latency = this.longest = this.frames = this.skipped = 0;
+			this.lastBlockedFrame = -1;
 		}
 		if (!device || this.outstanding < (softwareAdapter(device) ? 1 : 2)) return true;
-		this.blocked++;
+		this.noteActivity(performance.now());
+		// A single shader compilation can block dozens of callbacks.
+		// Count one interruption per submitted frame for the controller.
+		if (this.lastBlockedFrame !== this.frames) {
+			this.lastBlockedFrame = this.frames;
+			this.blocked++;
+		}
 		this.skipped++;
 		return false;
 	}
@@ -60,16 +76,17 @@ export class FramePacing {
 	get pixels(): number { return (softwareAdapter(this.device) ? SOFTWARE_PIXELS : PIXELS)[this.level]; }
 
 	/** Share the frame's completion fence with cold-start readiness. */
-	submitted(now = performance.now(), completed?: (start: number, elapsed: number) => void) {
+	submitted(now = performance.now(), completed?: (start: number, elapsed: number) => void, visible = true) {
 		const device = this.device;
 		if (!device) return;
+		this.noteActivity(now);
 		this.outstanding++;
 		this.frames++;
 		const release = () => {
 			if (this.device !== device) return;
 			this.outstanding--;
 			const end = performance.now();
-			this.completed(now, end);
+			this.completed(now, end, visible);
 			completed?.(now, end - now);
 		};
 		const queued = device.queue.onSubmittedWorkDone();
@@ -77,18 +94,30 @@ export class FramePacing {
 		return queued;
 	}
 
-	private completed(submitted: number, now: number): void {
+	private completed(submitted: number, now: number, visible: boolean): void {
+		this.noteActivity(now);
 		const latency = now - submitted;
 		this.longest = Math.max(this.longest, latency);
 		this.latency += (latency - this.latency) * (this.samples ? 0.15 : 1);
-		if (!this.start || now - this.start > 12_000) this.start = now;
+		// Covered frames may lack whole materials or run at a fraction of
+		// the display rate. Start a fresh quality window on return to play.
+		if (!visible) {
+			this.start = 0;
+			return;
+		}
+		if (!this.start) {
+			this.start = now;
+			this.slow = this.fast = this.samples = this.blocked = 0;
+		}
 		this.samples++;
 		if (latency > 36) this.slow++;
 		if (latency < 16) this.fast++;
-		// Isolated long frames can be shader compilation or a background
-		// tab. Require a full window of evidence before reallocating.
-		if (now - this.start < 1800 || this.samples < 12) return;
-		if (this.slow * 3 > this.samples || (this.blocked > this.samples && this.slow > 2)) {
+		// At 120 Hz even a queue that clears in 20 ms can repeatedly miss
+		// a refresh. Respond to those misses as well as long completions.
+		// Give recovery a longer window so brief clear views stay stable.
+		const pressure = this.slow * 3 > this.samples || this.blocked * 4 > this.samples;
+		if (this.samples < 12 || now - this.start < (pressure ? 900 : 2700)) return;
+		if (pressure) {
 			this.level = Math.max(0, this.level - 1);
 		} else if (this.fast > 0.92 * this.samples && this.blocked < 0.03 * this.samples) {
 			this.level = Math.min(PIXELS.length - 1, this.level + 1);

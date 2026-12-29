@@ -32,6 +32,7 @@ const UP = ['KeyW', 'ArrowUp'];
 const DOWN = ['KeyS', 'ArrowDown'];
 const LEFT = ['KeyA', 'ArrowLeft'];
 const RIGHT = ['KeyD', 'ArrowRight'];
+const DIRECTIONS = new Set([...UP, ...DOWN, ...LEFT, ...RIGHT]);
 const GUARD = ['ShiftLeft', 'ShiftRight'];
 const ALT = ['KeyE', 'KeyF'];
 const JUMP = ['KeyQ'];
@@ -48,18 +49,24 @@ export class InputSampler {
 
 	readonly #blocked?: () => boolean;
 
+	/** A fresh movement press, after typing and focus checks and before
+	 * the next command tick. The consumer can sample immediately. */
+	onMove?: () => void;
+
 	constructor(target: Window = window, blocked?: () => boolean, bindings: 'standard' | 'melee' = 'standard') {
 		this.#blocked = blocked;
 		this.#melee = bindings === 'melee';
 		const down = (e: KeyboardEvent) => {
 			if (blocked?.() || isTyping(e)) return;
-			if ([...UP, ...DOWN, ...LEFT, ...RIGHT, 'Space'].includes(e.code)) e.preventDefault();
+			const move = DIRECTIONS.has(e.code);
+			if (move || e.code === 'Space') e.preventDefault();
 			if (e.repeat) return;
 			this.#usingPad = false;
 			this.#down.add(e.code);
 			// Remember presses shorter than a command frame, including the
 			// direction of a quick dodge. Never replay them after a pause.
 			if (this.#melee) this.#taps.add(e.code);
+			if (move && !this.#blurred && !e.ctrlKey && !e.metaKey && !e.altKey) this.onMove?.();
 		};
 		const up = (e: KeyboardEvent) => this.#down.delete(e.code);
 		const blur = () => { this.#blurred = true; this.#clear(); };

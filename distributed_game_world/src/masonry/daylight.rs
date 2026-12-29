@@ -6,6 +6,7 @@ use super::{
     material::{FIRESIDE, LIT},
     turned, Hall, Material, Piece, Plan, V3,
 };
+use std::sync::LazyLock;
 
 /// At how many places it is known, along x, along y and upward.
 pub const PLACES: [usize; 3] = [10, 10, 5];
@@ -85,7 +86,7 @@ pub struct Dawn {
 struct Seen {
     /// Light of the day and of the lamps that comes straight from there.
     first: [[f32; 4]; 2],
-    /// The place at the end of each ray [`around`] that ends on something.
+    /// The place at the end of each ray in [`DIRECTIONS`] that ends on something.
     meets: [Option<usize>; RAYS],
     /// Those close by, and how much each counts here.
     beside: Vec<(usize, f32)>,
@@ -185,32 +186,60 @@ impl Dark {
                 step[k] = -step[k];
             }
         }
+        // Use a constant axis at each crossing. In Wasm, indexing these
+        // arrays with a variable spills the next three edges to memory.
         loop {
-            let k = if next[0] < next[1] { 0 } else { 1 };
-            let k = if next[2] < next[k] { 2 } else { k };
-            if next[k] >= 1. || more[k] == 0 {
-                return (left, 1.);
+            let x = next[0] < next[1];
+            let z = next[2] < if x { next[0] } else { next[1] };
+            let mut cross = |k: usize| {
+                if next[k] >= 1. || more[k] == 0 {
+                    return Some((left, 1.));
+                }
+                at = at.wrapping_add_signed(step[k]);
+                left *= 1. - self.cells[at][k];
+                if left < 0.04 {
+                    return Some((0., next[k]));
+                }
+                more[k] -= 1;
+                next[k] += each[k];
+                None
+            };
+            let end = if z {
+                cross(2)
+            } else if x {
+                cross(0)
+            } else {
+                cross(1)
+            };
+            if let Some(hit) = end {
+                return hit;
             }
-            at = at.wrapping_add_signed(step[k]);
-            left *= 1. - self.cells[at][k];
-            if left < 0.04 {
-                return (0., next[k]);
-            }
-            more[k] -= 1;
-            next[k] += each[k];
         }
     }
 }
 
 impl Dawn {
+    fn coordinates(i: usize) -> [usize; 3] {
+        let [width, depth, _] = PLACES;
+        [i % width, i / width % depth, i / (width * depth)]
+    }
+
+    /// Adjacent places, including the centre, in the same order as the grid.
+    /// The smoothing radius is one and a half steps along each axis.
+    fn nearby(i: usize) -> impl Iterator<Item = usize> {
+        let [width, depth, height] = PLACES;
+        let [x, y, z] = Self::coordinates(i);
+        let span = |at: usize, count| at.saturating_sub(1)..(at + 2).min(count);
+        span(z, height).flat_map(move |k| {
+            span(y, depth)
+                .flat_map(move |j| span(x, width).map(move |i| i + width * (j + depth * k)))
+        })
+    }
+
     /// Where each place is in the box of a hall.
     fn places([lo, hi]: [V3; 2]) -> impl Iterator<Item = V3> {
         (0..ALL).map(move |i| {
-            let of = [
-                i % PLACES[0],
-                i / PLACES[0] % PLACES[1],
-                i / (PLACES[0] * PLACES[1]),
-            ];
+            let of = Self::coordinates(i);
             std::array::from_fn(|k| {
                 lo[k] + (hi[k] - lo[k]) * (of[k] as f32 + 0.5) / PLACES[k] as f32
             })
@@ -337,12 +366,11 @@ impl Dawn {
 
     /// With what walls, floor and ceiling throw on, a few times.
     fn thrown(&self, first: Vec<[f32; 4]>) -> Vec<[f32; 4]> {
-        let ways: Vec<V3> = around(RAYS).collect();
         let mut all = first.clone();
         for _ in 0..3 {
             let last = std::mem::replace(&mut all, first.clone());
             for (light, seen) in all.iter_mut().zip(&self.seen) {
-                for (ray, meets) in ways.iter().zip(seen.meets) {
+                for (ray, meets) in DIRECTIONS.iter().zip(seen.meets) {
                     if let Some(there) = meets {
                         let on = falls(&last[there], ray.map(|v| -v));
                         add(light, BACK * on / RAYS as f32, *ray);
@@ -389,7 +417,7 @@ impl Dawn {
         let size = self.size();
         let far = size.iter().map(|v| v * v).sum::<f32>().sqrt();
         let mut meets = [None; RAYS];
-        for (meets, ray) in meets.iter_mut().zip(around(RAYS)) {
+        for (meets, ray) in meets.iter_mut().zip(DIRECTIONS.iter()) {
             let way = ray.map(|v| v * far);
             let (left, gone) = dark.follow(place, way);
             let there = std::array::from_fn(|k| place[k] + way[k] * gone);
@@ -405,7 +433,7 @@ impl Dawn {
         Seen {
             first: [day, evening],
             meets,
-            beside: (0..ALL).filter_map(much).collect(),
+            beside: Self::nearby(i).filter_map(much).collect(),
         }
     }
 
@@ -426,9 +454,13 @@ impl Dawn {
     /// Put together what was seen from everywhere.
     fn light(&self) -> Daylight {
         let ([lo, hi], size) = (self.ends, self.size());
-        let light: Vec<_> = (0..2)
-            .flat_map(|of| self.thrown(self.seen.iter().map(|s| s.first[of]).collect()))
-            .collect();
+        let thrown = |of: usize| self.thrown(self.seen.iter().map(|s| s.first[of]).collect());
+        let mut light = thrown(0);
+        if self.lamps.is_empty() {
+            light.resize(2 * ALL, [0.; 4]);
+        } else {
+            light.extend(thrown(1));
+        }
         // What gets out spreads from there as from a lit pane.
         let panes: Vec<(V3, V3, f32)> = self
             .openings
@@ -437,6 +469,7 @@ impl Dawn {
                 let there = &light[ALL + self.closest(at)];
                 (at, out, open * falls(there, out.map(|v| -v)))
             })
+            .filter(|p| p.2 > 0.)
             .collect();
         let glow = (0..GLOW * GLOW).map(|i| {
             let of = [i % GLOW, i / GLOW].map(|v| (v as f32 + 0.5) / GLOW as f32);
@@ -506,15 +539,15 @@ pub fn falls(light: &[f32; 4], n: V3) -> f32 {
     light[0] * (even + (1. - even) * lobe)
 }
 
-/// As many directions, spread evenly.
-fn around(count: usize) -> impl Iterator<Item = V3> {
-    (0..count).map(move |i| {
-        let z = 1. - (2 * i + 1) as f32 / count as f32;
+/// Both the direct and reflected light use the same evenly spread directions.
+static DIRECTIONS: LazyLock<[V3; RAYS]> = LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let z = 1. - (2 * i + 1) as f32 / RAYS as f32;
         let (s, c) = (i as f32 * 2.399_963).sin_cos();
         let r = (1. - z * z).sqrt();
         [r * c, r * s, z]
     })
-}
+});
 
 /// Where walls stand between places of [`Daylight::apart`]. Those reach up to the
 /// ceiling, and furniture does not.
@@ -569,6 +602,36 @@ fn openings(dark: &Dark, [lo, hi]: [V3; 2], gable: f32) -> Vec<Opening> {
 mod tests {
     use super::super::{cottage, Building, Frame, Seat};
     use super::*;
+
+    #[test]
+    fn rays_through_a_corner_visit_the_same_faces_in_both_directions() {
+        let mut dark = Dark {
+            from: [0.; 3],
+            size: [2; 3],
+            cells: vec![[1.; 3]; 8],
+        };
+        // Equal distances cross y, x, then z. Any other face stops the ray.
+        for (start, step, indices) in [(0.5, 1., [2, 3, 7]), (1.5, -1., [5, 4, 0])] {
+            let [y, x, z] = indices;
+            dark.cells[y][1] = 0.25;
+            dark.cells[x][0] = 0.5;
+            dark.cells[z][2] = 0.75;
+            let from = [start * CELL; 3];
+            let way = [step * CELL; 3];
+            assert_eq!(dark.follow(from, way), (0.09375, 1.));
+            dark.cells[x][0] = 1.;
+            assert_eq!(dark.follow(from, way), (0., 0.5));
+        }
+    }
+
+    #[test]
+    fn smoothing_visits_only_the_nearby_places_in_grid_order() {
+        let places: Vec<_> = Dawn::places([[0.; 3], PLACES.map(|n| n as f32)]).collect();
+        for (i, p) in places.iter().enumerate() {
+            let near = (0..ALL).filter(|&j| (0..3).all(|k| (p[k] - places[j][k]).abs() < 1.5));
+            assert!(Dawn::nearby(i).eq(near), "place {i}");
+        }
+    }
 
     fn mean(light: &Daylight) -> f32 {
         light.light[..ALL].iter().map(|l| l[0]).sum::<f32>() / ALL as f32

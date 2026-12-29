@@ -493,8 +493,8 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 		},
 		show(on: boolean, blocked: boolean) {
 			document.body.classList.toggle('fp-active', on && !blocked);
-			field.hidden = !on || blocked || panel.open;
-			launch.hidden = on || blocked;
+			field.toggleAttribute('hidden', !on || blocked || panel.open);
+			launch.toggleAttribute('hidden', on || blocked);
 		},
 		update(f: Frame) {
 			const s = settings.values,
@@ -522,16 +522,16 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 			line(heading, String(degree).padStart(3, '0') + '°');
 			line(state, f.now < expires ? message : f.status);
 			threatsAt(f);
-			marker.hidden = f.now > until;
-			scope.hidden = !f.flat;
-			fuse.hidden = !f.fuse;
+			marker.toggleAttribute('hidden', f.now > until);
+			scope.toggleAttribute('hidden', !f.flat);
+			fuse.toggleAttribute('hidden', !f.fuse);
 			if (f.fuse) {
 				line(seconds, f.fuse.toFixed(1) + 's');
 				fuse.style.setProperty('--time', pct(f.fuse / grenade(0).fuse));
 				fuse.classList.toggle('urgent', f.fuse < 1.2);
 			}
-			reticle.hidden = p.ads > 0.58 || !!p.flourish || p.raise < 0.93 || f.hp <= 0 || !!f.fuse;
-			reticle.dataset.shape = s.reticleShape;
+			reticle.toggleAttribute('hidden', p.ads > 0.58 || !!p.flourish || p.raise < 0.93 || f.hp <= 0 || !!f.fuse);
+			if (reticle.dataset.shape !== s.reticleShape) reticle.dataset.shape = s.reticleShape;
 			reticle.style.setProperty('--t', s.reticleThickness + 'px');
 			reticle.style.setProperty('--s', s.reticleSize + 'px');
 			reticle.style.setProperty('--gap', Math.min(96, Math.max(4, f.gap)) + 'px');
@@ -544,7 +544,7 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 				get('.fp-keys').hidden = !showKeys;
 			}
 			line(prompt, f.locked ? '' : f.device !== 'keyboard' ? '' : f.drag ? 'Drag to look' : 'Click to capture mouse');
-			guide.hidden = !f.card;
+			guide.toggleAttribute('hidden', !f.card);
 			if (f.card && lastGuide !== f.card.text) {
 				lastGuide = f.card.text;
 				line(guide, `${f.card.index}/${f.card.total}    ${f.card.text}    ·    ${f.card.skip}`);

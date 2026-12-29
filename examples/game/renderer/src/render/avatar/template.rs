@@ -169,6 +169,9 @@ impl Wardrobe {
             }
         }
         node.visible = false;
+        // Newly bound skins have no cached pose bounds. Equipping a
+        // player enables culling immediately. Residents share the work.
+        node.frustum_culled = node.skin.is_none();
         // What is in a face or flat on it does not change the outline of the shadow.
         let flat = [
             "Eyes", "Mouth", "Lash", "Brow", "Hairline", "Roots", "Flyaways",
