@@ -23,7 +23,10 @@ function arrive(params: URLSearchParams, saved: string) {
 export const load = async (event) => {
 	const joined = await tickets.resolve(event);
 	const params = event.url.searchParams;
-	if (joined === undefined) redirect(303, params.get('city') === '1' ? '/?city=1' : '/');
+	if (joined === undefined) {
+		const city = params.get('city');
+		redirect(303, city === '1' || city === '0' ? `/?city=${city}` : '/');
+	}
 	// The XP board is server-ranked (Redis), not a replica query: load it
 	// here so the first HTML has it; the component then follows `@live`.
 	const session = await event.locals.auth();

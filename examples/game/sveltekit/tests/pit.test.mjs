@@ -153,10 +153,12 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		const gpuArgs = ['--mute-audio', ...webGpuArgs(process.platform === 'linux' || process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')];
 		browser = await chromium.launch({ channel: 'chromium', args: gpuArgs });
 		const probe = await browser.newPage();
-		// Preserve only the named city on sign-in, including behind OIDC.
-		await probe.goto(`${ORIGIN}/pit?city=1&zone=pit.9.9&name=guest`);
-		await probe.waitForURL(`${ORIGIN}/?city=1`);
-		assert.equal(await probe.locator('input[name=redirectTo]').first().inputValue(), '/pit?city=1');
+		// Preserve only the two named trips through sign-in, including behind OIDC.
+		for (const [city, query] of [['1', '?city=1'], ['0', '?city=0'], ['other', '']]) {
+			await probe.goto(`${ORIGIN}/pit?city=${city}&zone=pit.9.9&name=guest`);
+			await probe.waitForURL(`${ORIGIN}/${query}`);
+			assert.equal(await probe.locator('input[name=redirectTo]').first().inputValue(), '/pit' + query);
+		}
 		const gpu = await probe.evaluate(async () => {
 			const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
 			if (!adapter) return null;
