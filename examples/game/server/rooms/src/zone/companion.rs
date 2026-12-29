@@ -13,6 +13,55 @@ const SPECIAL: u16 = 30 * 12;
 const TRAIT_LEVEL: u32 = 2;
 const CONTACT: u8 = 15;
 const MANUAL_PRIORITY: u16 = 6;
+const BONUS_LIMIT: u32 = 12;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, GameRecord)]
+pub struct CompanionSkill {
+    /// Damage of the first automatic attack.
+    pub attack: u8,
+    /// Ticks between assists.
+    pub recovery: u8,
+    /// Damage or healing at level one. Guard uses the separate duration.
+    pub power: u8,
+}
+
+fn skill(kind: u8) -> CompanionSkill {
+    let (attack, recovery, power) = match kind {
+        HAWK => (6, 60, 22),
+        OWL => (4, 75, 18),
+        DOG => (6, 60, 0),
+        CAT => (5, 48, 26),
+        GOAT => (7, 75, 18),
+        _ => (0, 0, 0),
+    };
+    CompanionSkill {
+        attack,
+        recovery,
+        power,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, GameRecord)]
+pub struct CompanionRules {
+    /// Index zero describes the hawk (species one).
+    pub skills: Vec<CompanionSkill>,
+    pub ranks: Vec<BondRank>,
+    pub guard_seconds: u8,
+    pub cooldown_seconds: u8,
+    pub bonus_limit: u32,
+    pub trait_level: u32,
+}
+
+pub(super) fn rules() -> CompanionRules {
+    CompanionRules {
+        skills: (HAWK..=GOAT).map(skill).collect(),
+        ranks: training::ranks().to_vec(),
+        guard_seconds: PROTECTION / 30,
+        cooldown_seconds: (SPECIAL / 30) as u8,
+        bonus_limit: BONUS_LIMIT,
+        trait_level: TRAIT_LEVEL,
+    }
+}
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, GameRecord)]
 pub(super) struct Bond {
@@ -28,7 +77,7 @@ impl Bond {
         coats::visible(self.roster)
     }
 
-    fn kind(self) -> u8 {
+    pub(super) fn kind(self) -> u8 {
         coats::kind(self.roster)
     }
 
@@ -39,7 +88,9 @@ impl Bond {
         self.cooldown = self.cooldown.min(SPECIAL);
         self.recovery = self.recovery.min(75);
         self.guard = if self.kind() == DOG {
-            self.guard.min(PROTECTION).min(self.cooldown.min(255) as u8)
+            self.guard
+                .min(PROTECTION + 60)
+                .min(self.cooldown.min(255) as u8)
         } else {
             0
         };
@@ -102,17 +153,44 @@ impl Life {
 #[derive(Default)]
 pub(super) struct Companion {
     pub bond: Bond,
+    pub training: training::Trainer,
+    /// Damage or healing at launch, even if an equipment receipt arrives mid-flight.
+    bonus: u8,
     action: u8,
     ticks: u8,
     point: [i8; 3],
     requested: bool,
+    greeting: u8,
+    greeting_blocked: u8,
     no_target: u8,
     dirty: bool,
     target: Option<(usize, Life)>,
     trail: Option<Trail>,
 }
 
+// Use the same centimetres, heading and pace as the last public pose.
+// A receiving room owns its ground and never accepts a target or path.
+#[derive(GameRecord)]
+pub(super) struct Formation {
+    motion: u16,
+    offset: u32,
+}
+
+impl Formation {
+    fn pose(self) -> GroundPose {
+        GroundPose::unpack(u32::from(self.motion) << 16, self.offset)
+    }
+}
+
 impl Companion {
+    pub(super) fn formation(&self, owner: MoveState) -> Option<Formation> {
+        let (status, offset) = self.trail.as_ref()?.pose(owner, 0).pack(0, 0);
+        Some(Formation {
+            motion: (status >> 16) as u16,
+            offset,
+        })
+    }
+
     pub fn load(&mut self, roster: u8, stamp: u64, ready_ms: u64, now: u64) {
         if stamp > self.bond.stamp && !self.dirty && coats::valid(roster) {
             if coats::kind(roster) != self.bond.kind() {
@@ -148,7 +226,13 @@ impl Companion {
     }
 
     pub fn pose(&self, owner: MoveState) -> (u32, u32) {
-        let clock = (self.action << 5) | self.ticks;
+        let clock = if self.greeting != 0 {
+            self.greeting.div_ceil(GREETING_STEP)
+        } else if self.action == 0 && self.greeting_blocked != 0 {
+            GREETING_BLOCKED
+        } else {
+            (self.action << 5) | self.ticks
+        };
         let cooldown = self.bond.cooldown.div_ceil(30) as u8;
         let (status, offset) = if let Some(trail) = &self.trail {
             trail
@@ -175,7 +259,18 @@ impl Companion {
         self.requested = false;
     }
 
-    pub fn order(&mut self, order: u16) {
+    pub fn command(&mut self, ctx: &mut Ctx<'_, MobPit>, id: PlayerId, order: u16) {
+        if order >> 8 == 2 {
+            // The benefit of a cast and its cooldown are one choice.
+            if self.bond.cooldown == 0 && !self.requested {
+                self.training.choose(ctx, id, self.bond.kind(), order as u8);
+            }
+        } else {
+            self.order(order);
+        }
+    }
+
+    fn order(&mut self, order: u16) {
         if let Some(kind) = selection(order) {
             if kind != self.bond.kind() {
                 self.switch(kind);
@@ -183,6 +278,15 @@ impl Companion {
             }
         } else if order == 3 && self.bond.kind() != 0 {
             self.requested = true;
+        } else if order >> 8 == 3
+            && order as u8 == self.bond.kind()
+            && self.bond.kind() != 0
+            && self.action == 0
+            && self.greeting == 0
+            && !self.requested
+        {
+            self.greeting = GREETING * GREETING_STEP;
+            self.greeting_blocked = 0;
         } else if order >> 8 == 1 {
             // An absolute, species-specific coat order never calls a pet or
             // resets its guard, movement, attack, cooldown or target.
@@ -202,6 +306,8 @@ impl Companion {
     }
 
     fn land(&mut self) {
+        self.greeting = 0;
+        self.greeting_blocked = 0;
         self.target = None;
         self.no_target = 0;
         self.ticks = 0;
@@ -251,6 +357,28 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
         pet.trail = None;
         return None;
     }
+    // There is no action queue or cooldown for a greeting. Preserve
+    // the first tick of every manual order and automatic assist.
+    let asking = pet.greeting == GREETING * GREETING_STEP;
+    pet.greeting_blocked = pet.greeting_blocked.saturating_sub(ticks);
+    if pet.greeting != 0 {
+        let quiet = !request
+            && p.approach.alert == 0
+            && p.state.travel & (rooms::living::MODE | rooms::living::USING) == rooms::living::FOOT
+            && p.state.air == 0
+            && p.state.dash == 0
+            && p.state.vx.hypot(p.state.vy) < 0.12
+            && p.swing_anim == 0
+            && p.shot_anim == 0
+            && p.melee.defense() == 0
+            && p.hands.visible() == 0
+            && p.pull.is_none();
+        pet.greeting = if quiet {
+            pet.greeting.saturating_sub(ticks)
+        } else {
+            0
+        };
+    }
     if kind >= DOG {
         let trail = pet
             .trail
@@ -258,10 +386,19 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
         if !trail.remember(field, p.state, p.face, kind) {
             pet.land();
         } else if pet.target.is_none() || pet.ticks <= CONTACT - 3 {
+            if pet.greeting != 0 && trail.greet(field, p.state, p.face, kind, elapsed) {
+                return None;
+            }
+            pet.greeting = 0;
             trail.follow(field, p.state, p.face, elapsed);
         }
     }
-    let bonus = p.level.saturating_sub(1).min(12) as i32;
+    // Only signal a refused invitation. Moving on from an accepted
+    // gesture is normal. Never hide an ability with this idle stamp.
+    if asking && pet.greeting == 0 && !request {
+        pet.greeting_blocked = 30;
+    }
+    let bonus = p.level.saturating_sub(1).min(BONUS_LIMIT) as i32;
     let special = request && pet.bond.cooldown == 0;
     // The ability button can still show ready when an automatic strike
     // starts in the room. For the first 200 ms, a valid cast replaces it.
@@ -279,7 +416,8 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
         let mut hit = None;
         if before > CONTACT {
             if pet.action == MEND && pet.ticks <= CONTACT {
-                p.hp = (p.hp + 18 + 2 * bonus).min(PLAYER_HP);
+                p.hp = (p.hp + i32::from(skill(kind).power) + 2 * bonus + i32::from(pet.bonus))
+                    .min(PLAYER_HP);
             } else if let Some((index, life)) = pet.target {
                 let target = mobs
                     .get(index)
@@ -300,19 +438,15 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
                     pet.point = point;
                 }
                 if pet.ticks <= CONTACT {
-                    let damage = match (pet.action, kind) {
-                        (STOOP, _) => 22 + 2 * bonus,
-                        (POUNCE, _) => 26 + 2 * bonus,
-                        (CHARGE, _) => 18 + 2 * bonus,
-                        (_, HAWK | DOG) => 6 + bonus,
-                        (_, CAT) => 5 + bonus,
-                        (_, GOAT) => 7 + bonus,
-                        _ => 4 + bonus,
+                    let damage = if pet.action == STRIKE {
+                        i32::from(skill(kind).attack) + bonus
+                    } else {
+                        i32::from(skill(kind).power) + 2 * bonus
                     };
                     hit = Some(Hit {
                         index,
                         action: pet.action,
-                        damage,
+                        damage: damage + i32::from(pet.bonus),
                     });
                 }
             }
@@ -328,7 +462,6 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
         }
         pet.action = MEND;
     } else if special && kind == DOG {
-        pet.bond.guard = PROTECTION;
         pet.action = GUARD;
     } else {
         if !special && (pet.bond.recovery != 0 || p.approach.alert == 0) {
@@ -367,16 +500,21 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
             p.approach.provoke();
         }
     }
+    let rank = pet.training.benefit(kind, special);
     if special {
-        pet.bond.cooldown = SPECIAL;
+        if pet.action == GUARD {
+            pet.bond.guard = PROTECTION + rank.star_guard * 30;
+        }
+        pet.bond.cooldown = SPECIAL - u16::from(rank.star_haste) * 30;
         pet.dirty = true;
     }
-    pet.no_target = 0;
-    pet.bond.recovery = match kind {
-        CAT => 48,
-        HAWK | DOG => 60,
-        _ => 75,
+    pet.bonus = if special {
+        rank.star_power
+    } else {
+        rank.fang_damage
     };
+    pet.no_target = 0;
+    pet.bond.recovery = skill(kind).recovery - if special { 0 } else { rank.fang_haste };
     pet.ticks = FLIGHT;
     None
 }
@@ -403,6 +541,35 @@ fn shock(origin: &Mob, other: &Mob, solids: &Colliders) -> bool {
 }
 
 impl MobPit {
+    /// Place the follower before the first view, including for an old
+    /// ticket that carries only the species and the combat clocks.
+    pub(super) fn place_companion(
+        &mut self,
+        id: PlayerId,
+        solids: &Colliders,
+        formation: Option<Formation>,
+    ) {
+        let Some(p) = self.players.get_mut(&id) else {
+            return;
+        };
+        let kind = p.pet.bond.kind();
+        if kind < DOG || p.state.drive != 0 || p.dead_until.is_some() {
+            return;
+        }
+        let field = Field {
+            movement: &self.movement,
+            landscape: &self.landscape,
+            solids,
+        };
+        p.pet.trail = Some(Trail::arrive(
+            &field,
+            p.state,
+            p.face,
+            kind,
+            formation.map(Formation::pose),
+        ));
+    }
+
     pub(super) fn refresh_companion_supports(&mut self, solids: &Colliders) {
         let field = Field {
             movement: &self.movement,

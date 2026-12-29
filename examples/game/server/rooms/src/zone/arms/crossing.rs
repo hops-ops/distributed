@@ -8,6 +8,7 @@ use distributed_game::collide::{Exit, Trace};
 pub struct GunLeg {
     pub source: String,
     pub name: String,
+    pub companion: u8,
     pub by: u32,
     pub shot: u16,
     pub round: u8,
@@ -77,13 +78,15 @@ impl MobPit {
             .rewind()
             .latest()
             .map_or(Duration::ZERO, |f| f.time().saturating_sub(v.time));
-        let name = match &v.killer {
+        let (name, companion) = match &v.killer {
             Killer::Here(player) => self
                 .players
                 .get(player)
-                .map(|p| p.name.clone())
+                .map(|p| (p.name.clone(), p.companion_credit()))
                 .unwrap_or_default(),
-            Killer::Next { name, .. } => name.clone(),
+            Killer::Next {
+                name, companion, ..
+            } => (name.clone(), *companion),
             Killer::Nobody => return,
         };
         let leg = PitMessage::GunLeg(GunLeg {
@@ -93,6 +96,7 @@ impl MobPit {
                 v.source.clone()
             },
             name,
+            companion,
             by: v.by,
             shot: v.shot,
             round: r.number,
@@ -157,7 +161,9 @@ impl MobPit {
         self.ordnance.volleys.push(Volley {
             killer: Killer::Next {
                 principal,
+                source: leg.source.clone(),
                 name: leg.name,
+                companion: leg.companion,
             },
             source: leg.source,
             hops: leg.hops,
@@ -253,6 +259,7 @@ mod tests {
     fn a_visiting_round_has_bounded_remaining_flight_and_no_extra_damage() {
         let gun = Ballistics::of(4).unwrap();
         let leg = GunLeg {
+            companion: 3,
             source: "pit.0.0".into(),
             name: "Test".into(),
             by: 1001,

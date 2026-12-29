@@ -44,6 +44,47 @@ fn is_mown(room:GrassRoom,p:vec2<f32>)->bool {
     return all(p>40.*unpack2x16unorm(room.planting.z)) && all(p<40.*unpack2x16unorm(room.planting.w));
 }
 
+// A stem can start beside a paw and still cross it halfway to the
+// flower. Lay it outwards from the root while that foot bears weight.
+fn part_stem(root:vec3<f32>,tip:vec3<f32>,grade:vec2<f32>,height:f32)->vec3<f32> {
+    let animal=climate.companions[0].center;
+    let guide=climate.companions[0].guide;
+    let delta=(root-animal.xyz)/animal.w;
+    let reach=height/animal.w;
+    if dot(delta.xz,delta.xz)>(.85+reach)*(.85+reach) {return tip;}
+    let along=guide.xy*vec2(1.,-1.);
+    let across=guide.yx;
+    let origin=vec2(dot(delta.xz,along),dot(delta.xz,across));
+    let end=vec2(dot(tip.xz,along),dot(tip.xz,across))/animal.w;
+    let inverse=1./max(.0001,dot(end,end));
+    let ground=climate.companions[0].floor;
+    var load=rest_load(origin,ground)*(1.-smoothstep(.06,.31,abs(dot(ground.xy,origin)-delta.y)));
+    for(var j=0u;j<4u;j++){
+        let pad=climate.companions[0].pads[j];
+        let offset=origin-pad.xz;
+        let t=saturate(-dot(offset,end)*inverse);
+        // A stem rooted beside the paw may already point clear.
+        let distance=length(offset+max(t,.33)*end);
+        let down=pad.w*(1.-smoothstep(.06,.31,abs(pad.y-delta.y)));
+        load=max(load,down*(1.-smoothstep(.072,.154,distance)));
+    }
+    let strength=load*ground.w;
+    if strength==0. {return tip;}
+    let axis=clamp(origin.x,-.21,.204);
+    let away=delta.xz-along*axis;
+    let push=away/max(.065,length(away));
+    let flat=min(height*.85,length(tip)*.68)*push;
+    let rise=min(.31*height,clamp(tip.y,.041*animal.w,.069*animal.w));
+    let y=rise+dot(flat,grade);
+    let spread=vec3(flat.x,y,flat.y);
+    let aim=spread*min(1.,height/max(.001,length(spread)));
+    // Let a reversing stem rise a little through the turn. Blending
+    // opposite directions in the ground plane would hide the flower.
+    let arc=length(tip.xz-aim.xz)*strength*(1.-strength);
+    let bend=mix(tip,aim,strength)+vec3(0.,.42*arc,0.);
+    return bend*min(1.,height/max(.001,length(bend)));
+}
+
 fn grow(id:u32, batch:u32) -> Blade {
     let page = batch >> 24u;
     let tile = (batch >> 16u) & 255u;
@@ -193,19 +234,29 @@ fn grow(id:u32, batch:u32) -> Blade {
     let reach = bend*(stretch/max(length(bend),.001));
     let rise = (1.-.59*stretch*stretch)*(1.-.61*lay)*(1.-.29*dew.x)*(1.-.57*lodging);
     var offset3 = vec3(reach.x,rise,reach.y)*length_m;
-    // A low portrait camera can put grass right across the eyes of a
-    // small animal. Lower stems in the sightline only, with a soft verge.
-    // Leave the roots, gameplay cover and persistent track field intact.
-    if climate.companions[1].z<0. && distance<5. {
-        let animal = climate.companions[0];
+    // Lower only the blades that stand between the camera and the local
+    // animal. Leave the roots, warnings and persistent tracks alone.
+    let guide = climate.companions[0].guide;
+    if guide.z<0. && distance<13. {
+        let animal = climate.companions[0].center;
         let axis = turf.eye.xz-animal.xz;
         let delta = root.xz+.55*offset3.xz-animal.xz;
         let t = saturate(dot(delta,axis)/max(.001,dot(axis,axis)));
-        let width_m = (.49+.24*animal.w)*(1.-.42*t);
-        let side = length(delta-t*axis);
-        let part = 1.-smoothstep(.46*width_m,width_m,side);
-        let low = mix(animal.y+.16*animal.w,turf.eye.y-.11,t)-root.y;
+        let width_m = (.39+.22*animal.w)*(1.-.42*t);
+        // Include the muzzle and tail base when the pet is side on.
+        let heading = guide.xy*vec2(1.,-1.);
+        let cross_ray = delta-t*axis;
+        let along = clamp(dot(cross_ray,heading),-.43*animal.w,.66*animal.w);
+        let side = length(cross_ray-heading*along*(1.-t));
+        let near = 1.-smoothstep(6.,11.,length(axis));
+        let part = near*(1.-smoothstep(.44*width_m,width_m,side));
+        let ankle = select(.185,.107,guide.z< -1.);
+        let low = mix(animal.y+ankle*animal.w,turf.eye.y-.11,t)-root.y;
         offset3.y = mix(offset3.y,clamp(low,.06*offset3.y,offset3.y),part);
+        if stalk && near>0. && turf.contact.z>0. {
+            let bent=part_stem(root,offset3,slope*vec2(2.,-2.),length_m);
+            offset3=mix(offset3,bent,near);
+        }
     }
     let breadth = select(select(1.,.69,fine),1.34,oat);
     let leaf = (.0073+.010*v.x)*breadth*mix(.79,1.19,clump)*(1.-.21*shoulder)*(1.-.14*dry);

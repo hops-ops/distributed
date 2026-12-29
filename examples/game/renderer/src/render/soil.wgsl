@@ -100,7 +100,7 @@ fn ripples(p:vec2<f32>)->vec2<f32>{
 }
 // Dry sand: pale grains of quartz among brown ones and a few black. The wind carries the
 // light ones up the ripples, and the heavy dark ones stay in the troughs.
-fn sand_grains(p:vec2<f32>,pixel:f32,mottling:f32,crest:f32)->vec3<f32>{
+fn sand_grains(p:vec2<f32>,pixel:f32,mottling:f32,crest:f32,near:f32)->vec3<f32>{
     let q=vec3(p.x,17.,p.y);
     let drift=stone_noise(q,56.);
     let clump=mix(.5,stone_noise(q.zyx,1000.),1.-smoothstep(.010,.035,pixel));
@@ -108,7 +108,7 @@ fn sand_grains(p:vec2<f32>,pixel:f32,mottling:f32,crest:f32)->vec3<f32>{
     let light=.34+.22*crest+.30*(drift-.5)+.10*mottling+.34*(clump-.5)+.60*(grain-.5);
     let tone=mix(vec3(.235,.145,.080),vec3(.560,.405,.255),clamp(light+.12,0.,1.));
     let black=smoothstep(.80,.90,stone_noise(vec3(p.y,31.,p.x),6000.)+.08*(1.-crest))*(1.-smoothstep(.0015,.004,pixel));
-    return tone*(1.-.6*black);
+    return tone*(1.-(.6-.47*near)*black);
 }
 // Round stones packed in a stream bed, `n` to 40 m: slope, height above the
 // gravel and a random number of the stone. Up a `bank` they get `rare`: its height above
@@ -402,7 +402,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     if give>.05 && length(s.view_position)<30. {
         let sinks=max(max(.055*settled.x,.030*dune),.026*mud);
         let crumbs=.6*stone_noise(vec3(p.x,4.,p.y),700.)+.4*stone_noise(vec3(p.x,8.,p.y),2100.);
-        pressed=tread(s.position.xz,s.position-u.camera.xyz,sinks,crumbs,1.-smoothstep(.004,.014,pixel));
+        pressed=tread(s.position.xz,s.position-u.camera.xyz,s.local_normal,sinks,crumbs,1.-smoothstep(.004,.014,pixel));
         loose_slope=vec3(pressed.slope,give);
     }
     if dune>.01 {
@@ -410,10 +410,25 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let wave=ripples(p);
         let calm=(1.-pressed.turned)*close*dune;
         loose_slope=vec3(loose_slope.xy+vec2(.928,.371)*wave.y*.17*calm,loose_slope.z);
-        let tone=sand_grains(p,pixel,mottling,wave.x*calm);
+        let near=1.-smoothstep(.00072,.0024,pixel);
+        let tone=sand_grains(p,pixel,mottling,wave.x*calm,near);
         let spark=fract(sin(dot(floor(p*46.),vec2(12.9898,78.233)))*43758.5453);
-        let flash=step(.998,fract(spark+dot(normalize(s.view_position),vec3(3.,5.,2.))*.7));
-        let desert=tone+vec3(1.,.86,.62)*flash*close*climate.solar.w*.4;
+        let angle=dot(normalize(s.view_position),vec3(3.,5.,2.))*.7;
+        var flash=step(.998,fract(spark+angle));
+        var grains=tone;
+        if pixel<.0024 {
+            // At paw height a whole glint cell can cross a print.
+            // Resolve the reflection on a single grain of quartz.
+            let cell=p*720.;
+            let chip=stone_cell(vec3(floor(cell.x),47.,floor(cell.y)),28800.);
+            let offset=fract(cell)-.5-.54*(chip.xy-.5);
+            let spread=1.-smoothstep(.002,.075,dot(offset,offset));
+            let facet=1.-smoothstep(.002,.037,abs(fract(chip.z+angle)-.5));
+            let fleck=1.-smoothstep(.06,.215,chip.y);
+            flash=mix(flash,spread*facet,near);
+            grains*=1.+near*(.16*(chip.z-.5)+spread*(.93*(chip.x-.5)-.604*fleck));
+        }
+        let desert=grains+vec3(1.,.86,.62)*flash*close*climate.solar.w*.4;
         inland=mix(inland,desert*(1.-.42*damp_variation),dune);
     }
     // Compacted earth follows actual pavers, with a ragged loose-gravel
@@ -466,7 +481,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let dunes=.94+.075*mottling+.15*(grain-.75);
     let mica=smoothstep(.10,.52,stones.z)*detail*(.26+.52*(1.-wet));
     var calcite=vec3(0.);
-    if pale>0. {calcite=mix(1.12*sand_grains(p,pixel,mottling,.5),vec3(.33,.25,.19),.40*mica+stains);}
+    if pale>0. {calcite=mix(1.12*sand_grains(p,pixel,mottling,.5,0.),vec3(.33,.25,.19),.40*mica+stains);}
     // The surveyed ground pigment distinguishes scoured mineral patches,
     // weathered rock and sheltered turf on each foundation. Retain it in
     // the shell sand instead of painting every island the same colour.

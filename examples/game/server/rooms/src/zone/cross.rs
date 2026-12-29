@@ -144,10 +144,19 @@ pub(super) struct Leg {
 }
 
 impl Leg {
-    pub(super) fn message(&self, shot: u16, by: String, age: Duration) -> PitMessage {
+    pub(super) fn message(
+        &self,
+        source: String,
+        shot: u16,
+        by: String,
+        companion: u8,
+        age: Duration,
+    ) -> PitMessage {
         PitMessage::LaserLeg {
+            source,
             shot,
             by,
+            companion,
             x: self.at[0],
             y: self.at[1],
             z: self.at[2],
@@ -461,8 +470,10 @@ impl MobPit {
         match message {
             PitMessage::GunLeg(leg) => self.receive_round(ctx, from, leg),
             PitMessage::LaserLeg {
+                source,
                 shot,
                 by,
+                companion,
                 x,
                 y,
                 z,
@@ -485,6 +496,7 @@ impl MobPit {
                 };
                 let finite = [x, y, z, dx, dy, dz, dist].iter().all(|v| v.is_finite());
                 if !finite
+                    || parse_room(&source).is_none()
                     || (across + HALF).abs() > 0.6
                     || along.abs() > HALF + 0.1
                     || inward <= 0.0
@@ -495,8 +507,10 @@ impl MobPit {
                     ctx,
                     principal,
                     (fx - rx, fy - ry),
+                    source,
                     shot,
                     by,
+                    companion,
                     [x, y, z],
                     [dx, dy, dz],
                     dist.min(super::RANGE),
@@ -644,8 +658,10 @@ impl MobPit {
         ctx: &mut Ctx<'_, Self>,
         principal: VerifiedPrincipal,
         back: (i32, i32),
+        source: String,
         shot: u16,
         by: String,
+        companion: u8,
         at: [f32; 3],
         dir: [f32; 3],
         dist: f32,
@@ -686,7 +702,9 @@ impl MobPit {
         let hit = trace.entity();
         let killer = Killer::Next {
             principal: principal.clone(),
+            source: source.clone(),
             name: by.clone(),
+            companion,
         };
         if hit.is_none() && !self.hit_street(ctx, trace.end, 2) {
             if let Some(ruin) = self.ruin.as_mut() {
@@ -721,7 +739,11 @@ impl MobPit {
             let (rx, ry) = self.room.room;
             let to = room_zone((rx + leg.step.0, ry + leg.step.1));
             let age = Duration::from_millis(age_ms.into());
-            ctx.send_zone_as(&principal, &to, &leg.message(shot, by, age));
+            ctx.send_zone_as(
+                &principal,
+                &to,
+                &leg.message(source, shot, by, companion, age),
+            );
         }
     }
 }

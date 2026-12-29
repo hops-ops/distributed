@@ -46,6 +46,25 @@ test('what needs a shader is left out until that is translated, and nothing else
 	assert.deepEqual(frame(wall, sky, wall), ['wall', 'sky', 'wall']);
 });
 
+test('the first companion and its shadow can become drawable in either order', async () => {
+	for (const depthFirst of [true, false]) {
+		const device = new GPUDevice();
+		const fur = device.createRenderPipeline(material('fur'));
+		const shadow = device.createRenderPipeline({ label: 'shadow depth', name: 'shadow' });
+		assert.deepEqual(frame(shadow, fur), []);
+		const [color, depth] = translations.splice(0);
+		const [first, last] = depthFirst ? [depth, color] : [color, depth];
+		first();
+		await flush();
+		assert.deepEqual(frame(shadow, fur), [depthFirst ? 'shadow' : 'fur']);
+		assert.equal(complete(device), false);
+		last();
+		await flush();
+		assert.equal(complete(device), true);
+		assert.deepEqual(frame(shadow, fur), ['shadow', 'fur']);
+	}
+});
+
 test('no way to draw gets past it', async () => {
 	const wall = new GPUDevice().createRenderPipeline(material('wall'));
 	const pass = new GPURenderPassEncoder();
@@ -88,7 +107,8 @@ test('a software renderer draws nothing until it can draw everything', () => {
 	const device = new GPUDevice();
 	device.adapterInfo = { architecture: 'swiftshader' };
 	const wall = device.createRenderPipeline(material('wall'));
+	const shadow = device.createRenderPipeline({ label: 'shadow depth', name: 'shadow' });
 	assert.equal(translations.length, 0);
 	assert.equal(complete(device), true);
-	assert.deepEqual(frame(wall), ['wall']);
+	assert.deepEqual(frame(shadow, wall), ['shadow', 'wall']);
 });

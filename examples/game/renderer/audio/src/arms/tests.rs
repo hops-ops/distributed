@@ -341,3 +341,86 @@ fn the_far_ear_is_delayed_across_quantum_boundaries() {
         assert!(a == l && b == r, "delay changed with quantum at {rate}");
     }
 }
+
+#[test]
+fn pet_steps_have_distinct_surfaces_and_follow_the_same_ears_as_the_player() {
+    use crate::layout::paw::*;
+    for rate in [8_000, 44_100, 48_000, 96_000] {
+        let mut signatures = std::collections::HashSet::new();
+        for animal in [DOG, CAT, GOAT] {
+            for surface in [FIRM, LOOSE, SNOW, WADE, SHAKE] {
+                let pan = if animal == CAT { -0.78 } else { 0.78 };
+                let step = [16_777_214., -f32::from(animal + surface), 4., 1.2, pan];
+                let take = |block, repeat| {
+                    let mut mixer = Mixer::new(rate, 17);
+                    mixer.footfalls(&step);
+                    let mut left = vec![0.; rate as usize / 4];
+                    let mut right = left.clone();
+                    for (l, r) in left.chunks_mut(block).zip(right.chunks_mut(block)) {
+                        mixer.render(l, r);
+                        if repeat {
+                            mixer.footfalls(&step);
+                        }
+                    }
+                    assert!(mixer.voices.is_empty());
+                    (left, right)
+                };
+                let (l, r) = take(128, false);
+                let (a, b) = take(361, true);
+                assert!(
+                    l == a && r == b,
+                    "repeat or quantum changed {animal} / {surface}"
+                );
+                let peak = l.iter().chain(&r).fold(0_f32, |v, x| v.max(x.abs()));
+                assert!(
+                    (0.001..0.25).contains(&peak),
+                    "{rate} {animal} / {surface} peak {peak}"
+                );
+                assert!((power(&r) - power(&l)) * pan > 0.);
+                assert!(signatures.insert(power(&l).to_bits()));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pet_cannot_replay_old_steps_or_steal_a_busy_voice() {
+    use crate::layout::{paw::DOG, SLAM};
+    let mut bus = Mixer::new(48_000, 22);
+    let step = |id, material| [id, material, 4., 1.8, -0.4];
+    let dog = -f32::from(DOG);
+    for (id, code) in [
+        (0., dog),
+        (2., SLAM as f32),
+        (4., -10.2),
+        (6., -15.),
+        (8., f32::NAN),
+    ] {
+        bus.footfalls(&step(id, code));
+    }
+    assert!(bus.voices.is_empty());
+    let one = step(2., dog);
+    let two = step(4., dog);
+    bus.footfalls(&[one, two].concat());
+    let count = bus.voices.len();
+    assert!(count > 0);
+    bus.footfalls(&[]);
+    bus.footfalls(&[two, one].concat());
+    assert_eq!(bus.voices.len(), count);
+    for _ in 0..96 {
+        bus.cue(Cue {
+            id: 14,
+            kind: 0,
+            gain: 0.1,
+            pan: 0.,
+            metres: 1.,
+            enclosure: 0.,
+            blocked: false,
+            rear: 0.,
+        });
+    }
+    assert_eq!(bus.voices.len(), VOICES);
+    let seed = bus.seed;
+    bus.footfalls(&step(6., dog));
+    assert_eq!(bus.seed, seed);
+}

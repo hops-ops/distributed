@@ -107,6 +107,7 @@ pub(super) struct Environment {
     pub contacts: traffic::Contacts,
     pub lamps: Lamps,
     pub companions: quadruped::Contacts,
+    pub footfalls: audio::Footfalls,
     pub fire: fire::Flames,
     pub wildfire: wildfire::Wildfire,
     pub magma: magma::Magma,
@@ -499,7 +500,8 @@ impl Environment {
             shelter: None,
             contacts: traffic::EMPTY,
             lamps: [[0.; 4]; _],
-            companions: quadruped::EMPTY,
+            companions: Default::default(),
+            footfalls: audio::Footfalls::default(),
             view_sword: actor_geometry(actors::view_sword())?,
             cover,
             grass,
@@ -608,6 +610,7 @@ impl Environment {
         sky: &mut Sky,
         boss_distance: u8,
         distance: f32,
+        portrait_span: f32,
         origin: Vector3,
         listener: Vector3,
     ) -> Result<(), String> {
@@ -707,6 +710,7 @@ impl Environment {
             .map_err(|e| e.to_string())?
             .position;
         values[17][3] = eye.y as f32;
+        values[18][2] = portrait_span;
         if let Some(Fog::Linear { near, far, .. }) = gpu.scene().fog {
             values[18][..2].copy_from_slice(&[near as f32, far as f32]);
         }
@@ -765,7 +769,7 @@ impl Environment {
         for part in [
             std::slice::from_ref(&self.wood.near),
             &self.contacts,
-            self.companions.as_flattened(),
+            bytemuck::cast_slice(&self.companions),
             &self.lamps,
             &rims,
         ] {
