@@ -49,7 +49,11 @@ impl Breed {
                     _ => 0.625,
                 };
                 let height = p.y + (p.x - 0.303) * 0.28;
-                let tuck = ease(0.065, 0.022, (height - band).abs()) * uv.y;
+                // The tips fall down. Allow for the length of locks
+                // rooted above the strap, then let the bib fan out below it.
+                let gap = height - band;
+                let tuck =
+                    ease(-0.062, -0.023, gap) * ease(0.123, 0.032, gap) * ease(0.083, 0.68, uv.y);
                 // The neck ends inside the head. Its pale throat hairs
                 // should never grow out through a dark forehead.
                 let [sx, sy] = self.head_bind()[1];

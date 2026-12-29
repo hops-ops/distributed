@@ -328,6 +328,21 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         fibre_height=wear*.0019;
         return vec4(pigment*(1.+.52*wear),base.a);
     }
+    if part==8. {
+        pigment=band_color(pigment,around,lengthwise,width);
+        return vec4(pigment,base.a);
+    }
+    if part==19. {
+        pigment=enamel(pigment,around,lengthwise,spread);
+        return vec4(pigment,base.a);
+    }
+    if part==9. || part==24. {
+        let pits=comb(p.yz*710.+p.x*314.)*(1.-smoothstep(.00084,.0037,spread));
+        let patina=comb(p.xy*78.-p.z*81.);
+        fibre_height=pits*.00009;
+        pigment*=1.+.25*pits+.28*patina;
+        return vec4(pigment,base.a);
+    }
     if part==20. {
         let grain=vec2(around*78.,lengthwise*106.);
         let taste=comb(grain)*(1.-smoothstep(.001,.003,spread));

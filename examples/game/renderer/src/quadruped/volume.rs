@@ -236,7 +236,7 @@ impl Breed {
 impl Animal {
     pub(super) fn skin(&mut self) {
         Volume::new(self.breed, self.detail).contour(self);
-        self.collar(self.breed.neck());
+        self.collar();
         for leg in 0..4 {
             let hip = self.breed.leg(leg >= 2);
             let x = hip[3][0];

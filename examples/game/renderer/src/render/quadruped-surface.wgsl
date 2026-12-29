@@ -22,7 +22,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     m.normal=normalize(normal-bump/max(1.,length(bump)*2.4));
     let edge=pow(1.-clamp(dot(normal,v),0.,1.),3.);
     let eye=part==4;
-    let metal=part==9 || part==19;
+    let metal=part==9 || part==19 || part==24;
     let coat=has_coat(part);
     let world=(transpose(u.view)*vec4(normal,0.)).xyz;
     let sheen=select(select(.80,.49,part==18),.35,metal);
@@ -30,7 +30,12 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     m.roughness=select(select(sheen,.42,hoof),.29,part==5);
     if eye {m.roughness=mix(.64,.108,cornea);}
     if part==20 || part==23 {m.roughness=select(.31,.25,part==20);}
-    m.metalness=select(0.,.72,metal);
+    m.metalness=select(0.,.69,metal);
+    if part==8 {m.roughness=.54;}
+    if part==19 {
+        m.metalness=inlay*.63;
+        m.roughness=.211+inlay*.107;
+    }
     m.emissive=color*(.017+.19*cornea)+vec3(.99,1.,1.12)*catchlight;
     if coat {
         m.roughness=clamp(.76-fur*.23-.335*damp,.295,.94);
@@ -45,6 +50,14 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         let reflectivity=select(select(1.,.42,part==20),cornea,eye);
         let sky=smoothstep(.04,.64,ray.y)*(.027+edge*.085)*reflectivity*(1.-.71*evening());
         m.emissive+=vec3(.57,.76,1.)*sky*select(1.,.35,part==5);
+        if metal {
+            // The broad reflection of the sky and a thin line at the
+            // horizon break over the rounded lip and buckle.
+            let band=1.-smoothstep(.024,.20,abs(ray.y-.24));
+            let wash=.116*smoothstep(-.21,.71,ray.y)+.32*band;
+            let glint=wash*(1.-.76*evening())*select(1.,inlay,part==19);
+            m.emissive+=glint*sqrt(color)*vec3(1.,.941,.79);
+        }
         if eye {
             let horizon=smoothstep(.03,.17,ray.y)*(1.-smoothstep(.35,.94,ray.y));
             let clouds=(.031+.058*comb(ray.xz*vec2(19.,8.)))*(1.-.60*evening());
@@ -59,8 +72,13 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     }
     let energy=select(select(vec3(.06,.54,1.),vec3(1.,.29,.032),info.x==4.),vec3(.82,.92,.17),info.x==5.);
     let strength=max(info.w,floor(u.custom[3].w)*.66);
-    if part==19 {m.emissive+=energy*(.41+strength);}
-    if part==9 && info.y>=2. {m.emissive+=vec3(.62,.31,.072)*(.45+.013*min(floor(info.y),13.));}
+    if part==19 {
+        m.emissive+=inlay*(vec3(.335,.209,.081)+energy*(.23+1.27*strength));
+    }
+    if metal && info.y>=2. {
+        let glint=select(.24+.76*edge,inlay,part==19);
+        m.emissive+=glint*vec3(.62,.31,.072)*(.32+.021*min(floor(info.y),13.));
+    }
     if part==8 {m.emissive+=energy*(.22+.31*edge)*strength;}
     if part==18 {
         // Travel along the raised ridges while charging,

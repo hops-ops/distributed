@@ -87,6 +87,19 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     let pivots=head_bind[i32(info.x)-3];
     let neck=pivots.xy;
     let skull=pivots.zw;
+    // Only the tack sewn to the band deforms with the neck. Swing
+    // the metal as a rigid piece beneath its ring, even when grazing.
+    if joint==19 || joint==24 {
+        let hinge=tag_hinge[i32(info.x)-3];
+        let scarf=smoothstep(neck.y-.046,skull.y-.031,hinge.y);
+        let anchor=neck+animal_turn(hinge-neck,nod.x*scarf);
+        let stir=sin(info.z*4.61)*.074+u.custom[15].w*.061;
+        let rock=clamp(2.5*u.custom[14].w+stir,-.53,.53);
+        let swing=clamp((trunk.x-trunk.y)*.63+.056*sin(info.z*6.16)+.13*abs(info.w),-.19,.46);
+        let xy=animal_turn(p.xy-hinge,swing);
+        let yz=animal_turn(vec2(xy.y,p.z),rock);
+        return vec3(anchor.x-.055*trunk.w+xy.x,anchor.y+trunk.x+yz.x,yz.y);
+    }
     let breath=.014*sin(info.z*select(2.91,3.7,cat));
     let spine=smoothstep(-.255,.222,p.x);
     let rise=mix(trunk.y,trunk.x,spine);
@@ -171,7 +184,7 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             q.y-=lip*(.005+.009*seal);
             q.z*=1.+.118*lip*seal;
         }
-        let strap=joint==8 || joint==9 || joint==19;
+        let strap=joint==8 || joint==9;
         let scarf=smoothstep(neck.y-.046,skull.y-.031,p.y);
         let weight=select(1.,scarf,strap);
         if !strap {

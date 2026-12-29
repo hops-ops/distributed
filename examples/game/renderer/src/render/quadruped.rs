@@ -105,6 +105,7 @@ impl Herd {
                 include_str!("sunlight.wgsl"),
                 &skin,
                 include_str!("quadruped-color.wgsl"),
+                include_str!("quadruped-tack.wgsl"),
             ]
             .join("\n"),
             &[

@@ -2,6 +2,7 @@
 //! own rest skeleton. The mesh builder and foot solver share the same pivots.
 mod attack;
 mod coat;
+mod collar;
 mod feet;
 mod gait;
 mod groom;
@@ -122,6 +123,12 @@ pub(crate) fn skin() -> String {
     for breed in [Breed(DOG), Breed(CAT), Breed(GOAT)] {
         let [x, y, z] = breed.orbit().forward.to_array();
         write!(source, "vec3<f32>({x:?},{y:?},{z:?}),").unwrap();
+    }
+    source.push_str(");\n");
+    source.push_str("const tag_hinge = array<vec2<f32>,3>(");
+    for breed in [Breed(DOG), Breed(CAT), Breed(GOAT)] {
+        let [x, y] = breed.hinge();
+        write!(source, "vec2<f32>({x:?},{y:?}),").unwrap();
     }
     source.push_str(");\n");
     tail::write_bind(&mut source);

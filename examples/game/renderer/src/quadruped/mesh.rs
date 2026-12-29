@@ -23,6 +23,7 @@ pub(super) const TONGUE: u8 = 20;
 pub(super) const HAIR: u8 = 21;
 pub(super) const FACE: u8 = 22;
 pub(super) const TOOTH: u8 = 23;
+pub(super) const PENDANT: u8 = 24;
 
 pub(crate) struct Animal {
     pub positions: Vec<f32>,
@@ -161,19 +162,6 @@ impl Animal {
     }
 
     pub(super) fn oval(&mut self, joint: u8, center: Point, radius: Point, hex: u32) {
-        self.angled(joint, center, radius, [0., 0.], hex);
-    }
-
-    /// Local X is the outward normal on a face. A second rotation
-    /// pitches the muzzle, the lower lid or a pad without distorting it.
-    pub(super) fn angled(
-        &mut self,
-        joint: u8,
-        center: Point,
-        radius: Point,
-        [yaw, tilt]: [f32; 2],
-        hex: u32,
-    ) {
         let ink = rgb(hex);
         let span = radius.into_iter().fold(0., f32::max);
         let rings = if span <= 0.006 {
@@ -185,18 +173,11 @@ impl Animal {
         } else {
             10
         };
-        let (s, c) = yaw.sin_cos();
-        let (a, b) = tilt.sin_cos();
         self.patch(joint, [rings, 2 * rings], |t, u| {
             let (x, r) = (PI * (t - 0.5)).sin_cos();
             let (z, y) = (TAU * u).sin_cos();
             let [x, y, z] = [x * radius[0], y * r * radius[1], z * r * radius[2]];
-            let along = b * x - a * y;
-            let p = [
-                center[0] + along * c - z * s,
-                center[1] + a * x + b * y,
-                center[2] + along * s + z * c,
-            ];
+            let p = [center[0] + x, center[1] + y, center[2] + z];
             let color = if (PAW..PAW + 4).contains(&joint) {
                 tint(ink, 0.24 + 0.59 * ease(0., 0.058, p[1]))
             } else {
@@ -302,7 +283,9 @@ mod tests {
                 for joint in [BODY, HEAD, EAR, TAIL] {
                     assert_eq!(locks[joint as usize] > 750, detail);
                 }
-                for joint in [BODY, HEAD, EAR, EYE, NOSE, TAIL, TAG] {
+                for joint in [
+                    BODY, HEAD, EAR, EYE, NOSE, TAIL, COLLAR, BRASS, TAG, PENDANT,
+                ] {
                     assert!(
                         model
                             .uv
