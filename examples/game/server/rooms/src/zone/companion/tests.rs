@@ -107,6 +107,37 @@ fn an_idle_greeting_is_visible_for_one_visit_and_never_restarts_from_duplicates(
 }
 
 #[test]
+fn a_refused_greeting_is_brief_and_never_replays_or_blocks_a_new_order() {
+    for call in [1, 4, 5, 6] {
+        let mut h = Hunt::new(2);
+        let kind = selection(call).unwrap();
+        h.tick(order(call));
+        // Still on alert with nobody left to fight.
+        let pit = h.room.zone_mut();
+        pit.mobs[0].state = MobState::Dead;
+        pit.mobs[0].respawn_at = u64::MAX;
+        pit.players.get_mut(&h.player).unwrap().approach.alert = 10;
+        let ask = order(0x300 | u16::from(kind));
+        let declined = h.tick(ask);
+        assert_eq!(declined.pet_status as u8, GREETING_BLOCKED);
+        assert_eq!(greeting(declined.pet_status), 0);
+        h.wait(15);
+        if kind == DOG {
+            assert_eq!(h.tick(order(3)).pet_status as u8 >> 5, GUARD);
+        } else {
+            if kind == CAT {
+                h.wait(16);
+                assert_eq!(h.tick(PitInput::default()).pet_status as u8, 0);
+            }
+            assert_eq!(
+                greeting(h.tick(order(0x300 | u16::from(kind))).pet_status),
+                GREETING
+            );
+        }
+    }
+}
+
+#[test]
 fn casting_moving_and_recalling_interrupt_a_greeting_on_the_same_tick() {
     for next in [
         order(3),

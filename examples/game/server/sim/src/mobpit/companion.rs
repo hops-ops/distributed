@@ -20,6 +20,9 @@ pub const FLIGHT: u8 = 30;
 /// release. An older client still sees an idle companion.
 pub const GREETING: u8 = 30;
 pub const GREETING_STEP: u8 = 4;
+/// A declined request, distinct from ending an accepted greeting.
+pub const GREETING_BLOCKED: u8 = 31;
+
 pub fn greeting(status: u32) -> u8 {
     let clock = status as u8;
     if clock <= GREETING {

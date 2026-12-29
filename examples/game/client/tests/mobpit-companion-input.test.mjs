@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BUTTON } from '#mobpit';
-import { CompanionOrders, petCharm, petCoat, petKind } from '../src/mobpit/companion-input.ts';
+import { CompanionOrders, greeting, greetingBlocked, petCharm, petCoat, petKind } from '../src/mobpit/companion-input.ts';
 
 test('reconnecting sends the latest choice and stops on confirmation, timeout or death', () => {
 	const orders = new CompanionOrders();
@@ -122,4 +122,37 @@ test('a rejected or stale charm cannot be applied after switching, dying or a ti
 	orders.choose(1, 15000);
 	orders.equip(4, 2, 15001);
 	assert.equal(orders.take(15002, true, false).shot, 1);
+});
+
+test('greetings name one pet, never replay and always yield to a cast', () => {
+	for (const kind of [1, 2, 3, 4, 5]) {
+		const orders = new CompanionOrders();
+		assert.equal(orders.greet(kind), true);
+		orders.observe(kind | 64, false);
+		assert.equal(orders.take(50, true, false).shot, 0x300 | kind);
+		assert.equal(orders.take(850, true, false), undefined);
+		for (const first of ['greet', 'cast']) {
+			orders[first](kind);
+			orders[first === 'cast' ? 'greet' : 'cast'](kind);
+			assert.equal(orders.take(950, true, false).shot, 3);
+			assert.equal(orders.take(951, true, false), undefined);
+		}
+		orders.greet(kind);
+		assert.equal(orders.take(1000, false, true), undefined);
+		assert.equal(orders.take(1001, true, true), undefined);
+		for (const [next, dead] of [[kind, true], [0, false], [1 + (kind % 5), false]]) {
+			orders.greet(kind);
+			orders.observe(next, dead);
+			assert.equal(orders.take(1100, true, false), undefined);
+		}
+		orders.greet(kind);
+		orders.choose(0, 1200);
+		assert.equal(orders.greet(kind), false);
+		assert.equal(orders.take(1201, true, false).shot, 0);
+		assert.equal(orders.take(1202, true, false), undefined);
+	}
+	for (const stamp of [0, 1, 30, 31, 33, 64, 93]) {
+		assert.equal(greeting(0x504300 | stamp), stamp === 1 || stamp === 30);
+		assert.equal(greetingBlocked(0x504300 | stamp), stamp === 31);
+	}
 });

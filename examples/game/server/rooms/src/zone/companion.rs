@@ -161,6 +161,7 @@ pub(super) struct Companion {
     point: [i8; 3],
     requested: bool,
     greeting: u8,
+    greeting_blocked: u8,
     no_target: u8,
     dirty: bool,
     target: Option<(usize, Life)>,
@@ -227,6 +228,8 @@ impl Companion {
     pub fn pose(&self, owner: MoveState) -> (u32, u32) {
         let clock = if self.greeting != 0 {
             self.greeting.div_ceil(GREETING_STEP)
+        } else if self.action == 0 && self.greeting_blocked != 0 {
+            GREETING_BLOCKED
         } else {
             (self.action << 5) | self.ticks
         };
@@ -283,6 +286,7 @@ impl Companion {
             && !self.requested
         {
             self.greeting = GREETING * GREETING_STEP;
+            self.greeting_blocked = 0;
         } else if order >> 8 == 1 {
             // An absolute, species-specific coat order never calls a pet or
             // resets its guard, movement, attack, cooldown or target.
@@ -303,6 +307,7 @@ impl Companion {
 
     fn land(&mut self) {
         self.greeting = 0;
+        self.greeting_blocked = 0;
         self.target = None;
         self.no_target = 0;
         self.ticks = 0;
@@ -354,6 +359,8 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
     }
     // There is no action queue or cooldown for a greeting. Preserve
     // the first tick of every manual order and automatic assist.
+    let asking = pet.greeting == GREETING * GREETING_STEP;
+    pet.greeting_blocked = pet.greeting_blocked.saturating_sub(ticks);
     if pet.greeting != 0 {
         let quiet = !request
             && p.approach.alert == 0
@@ -385,6 +392,11 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
             pet.greeting = 0;
             trail.follow(field, p.state, p.face, elapsed);
         }
+    }
+    // Only signal a refused invitation. Moving on from an accepted
+    // gesture is normal. Never hide an ability with this idle stamp.
+    if asking && pet.greeting == 0 && !request {
+        pet.greeting_blocked = 30;
     }
     let bonus = p.level.saturating_sub(1).min(BONUS_LIMIT) as i32;
     let special = request && pet.bond.cooldown == 0;
