@@ -92,6 +92,7 @@ fn torn(s:VertexOut,fine:f32)->vec4<f32>{
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let fine=max(length(dpdx(s.position)),length(dpdy(s.position)));
     if faded(s) {discard;}
+    translucent=true;
     face=normalize(s.normal);
     face*=select(-1.,1.,dot(face,s.view_position)<0.);
     let up=(u.view*vec4(0.,1.,0.,0.)).xyz;
