@@ -37,7 +37,7 @@ fn coat_pigment(j:i32,c:vec3<f32>)->vec3<f32>{
             // A pale coat with a smoky saddle and dark points.
             let frost=vec3(.94,.91,.86)*(.52+.66*y);
             let slate=vec3(.305,.355,.405)*(.39+4.6*y);
-            outc=mix(slate,frost,max(tan,cream));
+            outc=mix(slate,frost,max(tan*smoothstep(.007,.142,y),cream));
         }
     } else if cat {
         let white=max(cream,smoothstep(.44,.70,c.g));
@@ -87,10 +87,15 @@ fn grain(s:VertexOut,part:i32,p:vec3<f32>,width:f32)->f32 {
     if part==0 {
         let y=p.y-select(select(.48,.39,cat),.493,goat);
         let fall=smoothstep(.006,.147,z);
-        let back=.159*atan2(y,z+.001)-.43*fall*p.x;
+        let back=.159*atan2(y,z+.001)-.348*fall*p.x;
         let bib=.14*atan2(z,p.x-.235);
         let breast=smoothstep(.198,.369,p.x-.26*z);
-        let down=max(breast,s.uv.y);
+        // Sweep from the cheek across the top of the collar. Below
+        // the band the longer guard hairs fall down the chest.
+        let band=select(select(.625,.511,cat),.681,goat);
+        let rise=p.y+.28*(p.x-.303)-band;
+        let turn=smoothstep(-.021,.05,rise)*smoothstep(.046,.113,z);
+        let down=max(breast,s.uv.y)*(1.-turn);
         let leg=clamp(2.5*s.uv.x,0.,1.);
         let flank=undercoat(vec2(back,p.x),width);
         let mane=undercoat(vec2(bib-.088*p.y,p.y),width);
@@ -320,7 +325,12 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
             let across=s.uv1.x/(1.01-t);
             let wisps=phase*71.+.37*t+.27*sin(t*3.4+phase*17.);
             let stripe=comb(vec2(across*3.7+wisps,t*1.38+phase*13.));
-            fur=stripe*.347+.06*(phase-.5)-.056*(1.-t);
+            let fine=comb(vec2(across*9.37+wisps,t*.43+phase*11.));
+            let thread=mix(.21,.34,1.-smoothstep(.61,2.94,distance));
+            fur=stripe*.283+fine*thread+.104*(phase-.5)-.056*(1.-t);
+            if part==3. {
+                pigment*=vec3(.76,.677,.62)+vec3(.174,.160,.145)*t;
+            }
         } else {
             fur=grain(s,i32(part),p,spread);
         }
@@ -388,5 +398,5 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         pigment=eye_color(s,base.rgb,width);
         return vec4(pigment,base.a);
     }
-    return vec4(pigment*max(.39,.96+fur),base.a);
+    return vec4(pigment*max(.28,.98+fur*select(.9,1.,s.uv2.y>=0.)),base.a);
 }

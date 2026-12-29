@@ -203,7 +203,18 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             q=vec3(gaze.x,q.y,gaze.y);
         }
         let xy=neck+animal_turn(q.xy-neck,nod.x*weight);
-        q=vec3(xy.x-.055*trunk.w,xy.y+trunk.x,q.z);
+        if joint==2 {
+            // Keep the fur behind the jaw on the neck as the head turns.
+            // Above the ear base the whole head still turns as a unit.
+            let back=1.-smoothstep(-.036,.097,p.x-skull.x);
+            let under=1.-smoothstep(-.081,.019,p.y-skull.y);
+            let ruff=neck+animal_turn(p.xy-neck,nod.x*scarf);
+            q=mix(vec3(xy,q.z),vec3(ruff,p.z),.77*back*under);
+        } else {
+            q=vec3(xy,q.z);
+        }
+        q.x-=.055*trunk.w;
+        q.y+=trunk.x;
         if joint==1 && nod.x<-.96 {
             // The grazing goat has all four hooves down. Continue the
             // slope under its chin and sweep the tips back as they meet it.

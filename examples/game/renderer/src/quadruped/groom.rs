@@ -44,7 +44,7 @@ impl Breed {
                 };
                 // Compress hair under the band so piping and studs remain visible.
                 let band = match self.0 {
-                    CAT => 0.522,
+                    CAT => 0.511,
                     GOAT => 0.681,
                     _ => 0.625,
                 };
@@ -58,12 +58,17 @@ impl Breed {
                 // should never grow out through a dark forehead.
                 let [sx, sy] = self.head_bind()[1];
                 let buried = ease(sx - 0.165, sx - 0.092, p.x) * ease(sy - 0.075, sy - 0.012, p.y);
+                let nape = ease(0.055, 0.103, p.z.abs())
+                    * ease(0.018, 0.049, gap)
+                    * ease(sy + 0.023, sy - 0.023, p.y);
+                let buried = buried * (1. - 0.72 * nape);
+                let direction = direction.lerp(vec3(-1., -0.42, side * 0.17), nape);
                 let short = if cat { 0.61 } else { 0.78 };
                 let length = bloom * (1. - short * shin) * (1. - 0.86 * tuck) * (1. - buried);
                 Guide {
                     direction,
-                    length,
-                    lift: 0.29 + 0.09 * mane,
+                    length: length + (if goat { 0.004 } else { 0.016 }) * nape,
+                    lift: 0.29 + 0.09 * mane - 0.15 * nape,
                 }
             }
             HEAD => {
@@ -83,19 +88,24 @@ impl Breed {
                     0.038
                 };
                 let down = ease(eye.y + 0.052, eye.y - 0.078, p.y);
+                // Layer the whisker pads over the ruff. Keep the underside
+                // short near the buckle and sweep longer locks past it.
+                let [cx, cy] = self.head_bind()[1];
+                let jaw = ease(cx + 0.084, cx - 0.006, p.x) * ease(cy + 0.008, cy - 0.05, p.y);
+                let nape = jaw * ease(0.046, 0.096, p.z.abs());
                 let throat = if goat {
                     1.
                 } else {
-                    1. - 0.78 * ease(0.46, 0.363, p.x) * ease(eye.y - 0.044, eye.y - 0.103, p.y)
+                    1. - 0.84 * jaw + 0.79 * nape
                 };
-                let direction = vec3(-1., 0.36 - down, side * (0.56 - 0.45 * cheek));
+                let direction = vec3(-1., 0.36 - down + 0.37 * nape, side * (0.56 - 0.36 * cheek));
                 Guide {
                     direction,
                     length: (0.006 + plume * cheek)
                         * short
                         * throat
                         * (0.92 - 0.45 * ease(eye.y + 0.049, eye.y + 0.091, p.y)),
-                    lift: 0.146 + 0.161 * cheek,
+                    lift: 0.146 + 0.161 * cheek - 0.06 * nape,
                 }
             }
             EAR => {
@@ -282,17 +292,24 @@ impl Animal {
         let lean = 0.084 * (p.x * 82. + p.y * 68. + p.z * 44.).sin() + 0.33 * (seed.unit() - 0.5);
         let tip = p + length * (flow + n * lift + cross * lean);
         let head = uv.x.round() == HEAD as f32;
-        let width = if head { 0.084 } else { 0.122 };
+        let ear = uv.x.round() == EAR as f32;
+        let width = if ear {
+            0.078
+        } else if head {
+            0.084
+        } else {
+            0.122
+        };
         let breadth = (length * width).clamp(0.0011, 0.0054) * (0.79 + 0.39 * seed.unit());
         let wing = (cross + twist * n) * (0.5 * breadth);
         let base = p - n * 0.00042;
         // Fine tufts along the inner rim are pale against the ear lining.
-        let rim = if uv.x.round() == EAR as f32 {
+        let rim = if ear {
             ease(0.013, 0.027, guide.length)
         } else {
             0.
         };
-        let ink = ink.lerp(vec3(0.778, 0.599, 0.379), rim * 0.62);
+        let ink = ink.lerp(vec3(0.693, 0.494, 0.31), rim * 0.49);
         let colour = ink * (0.889 + 0.235 * seed.unit());
         let phase = seed.unit();
         let start = (self.positions.len() / 3) as u32;
@@ -319,7 +336,7 @@ impl Animal {
         // The long outer coat first lifts away from the guard hairs below
         // and then curls down. Short fur stays on a single triangle.
         let curl = match self.breed.0 {
-            CAT => 0.032,
+            CAT => 0.0327,
             GOAT => 0.038,
             _ => 0.047,
         };

@@ -39,7 +39,18 @@ impl Breed {
                 )
             }
         };
-        tint(back, 0.58 + 0.45 * ease(underside, underside + 0.23, y))
+        let base = tint(back, 0.58 + 0.45 * ease(underside, underside + 0.23, y));
+        // Carry the cheek markings down the sides of the neck to the
+        // collar. The pale bib continues toward the jaw from below.
+        let [cx, cy] = self.head_bind()[1];
+        let height = y - cy + 0.26 * (x - cx);
+        let ruff =
+            ease(-0.139, -0.04, height) * ease(cx - 0.18, cx - 0.04, x) * ease(0.053, 0.11, flank);
+        if ruff > 0. {
+            mix(base, self.mask([x, y, z]), 0.83 * ruff)
+        } else {
+            base
+        }
     }
 }
 

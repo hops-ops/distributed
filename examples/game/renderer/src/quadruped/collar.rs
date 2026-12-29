@@ -4,7 +4,6 @@ use super::mesh::*;
 use super::{Breed, CAT, DOG, GOAT};
 use std::f32::consts::TAU;
 
-const CLASP: f32 = 0.979;
 const GOLD: u32 = 0xd8a653;
 const SHADOW: u32 = 0x75431d;
 
@@ -13,6 +12,8 @@ struct Band {
     at: f32,
     half: f32,
     leather: Color,
+    clasp: f32,
+    buckle: f32,
 }
 
 fn badge_radius(dog: bool, u: f32) -> f32 {
@@ -27,18 +28,23 @@ impl Breed {
     fn band(self) -> Band {
         let (at, half, leather) = match self.0 {
             DOG => (0.552, 0.025, 0x23566a),
-            CAT => (0.652, 0.019, 0xa73422),
+            CAT => (0.613, 0.019, 0xa73422),
             _ => (0.56, 0.026, 0x485c31),
         };
+        // Set both fittings behind the cat's jaw so they clear the ruff.
+        let clasp = if self.0 == CAT { 1.134 } else { 0.979 };
         Band {
             neck: self.neck(),
             at,
             half,
             leather: rgb(leather),
+            clasp,
+            buckle: clasp + 0.581,
         }
     }
     pub(super) fn clasp_height(self) -> f32 {
-        self.band().fit(0., CLASP, 0.014)[1]
+        let band = self.band();
+        band.fit(0., band.clasp, 0.014)[1]
     }
     pub(super) fn hinge(self) -> [f32; 2] {
         let band = self.band();
@@ -75,7 +81,7 @@ impl Animal {
         if self.detail {
             for i in 0..14 {
                 let a = i as f32 * TAU / 14.;
-                if (a - 1.56).abs() > 0.3 {
+                if (a - band.buckle).abs() > 0.3 {
                     self.oval(BRASS, band.fit(0., a, 0.009), [0.0052; 3], 0xf2c675);
                 }
             }
@@ -121,7 +127,7 @@ impl Animal {
             uv: &mut self.uv,
             indices: &mut self.indices,
         };
-        for angle in [-CLASP, CLASP] {
+        for angle in [-band.clasp, band.clasp] {
             let fit = |dy, da| glam::Vec3::from(band.fit(dy, angle + da, 0.014));
             let up = fit(0.001, 0.) - fit(-0.001, 0.);
             let side = fit(0., 0.01) - fit(0., -0.01);
@@ -130,7 +136,7 @@ impl Animal {
     }
 
     fn buckle(&mut self, band: &Band) {
-        let mid = 1.56;
+        let mid = band.buckle;
         // Square the circle to follow both the collar and the rolled
         // corners of the buckle, including the inside of the frame.
         self.patch(BRASS, [6, 32], |t, u| {

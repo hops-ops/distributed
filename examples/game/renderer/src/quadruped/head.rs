@@ -118,7 +118,13 @@ impl Animal {
             let [x, y, h, w] = spline(skull, t);
             let (s, c) = (TAU * u).sin_cos();
             let p = orbit.sculpt(breed.snout(glam::vec3(x, y - h * c, -w * s)));
-            let ink = orbit.surround(p, breed.mask(p.to_array()), breed.0 == CAT);
+            let [cx, cy] = breed.head_bind()[1];
+            let cheek = ease(cx + 0.103, cx + 0.007, x) * ease(cy + 0.026, cy - 0.078, p.y);
+            let mut ink = breed.mask(p.to_array());
+            if cheek > 0. {
+                ink = mix(ink, breed.coat(p.to_array()), cheek);
+            }
+            let ink = orbit.surround(p, ink, breed.0 == CAT);
             (p.to_array(), ink)
         });
         self.muzzle(skull);
