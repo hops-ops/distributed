@@ -69,6 +69,26 @@ fn stone_blocks(q:vec3<f32>,n:f32)->vec4<f32>{
     }
     return vec4(near.y-near.x,block);
 }
+// Shoots of moss from above, each a star of seven narrow leaves: how the topmost leans
+// at a place in metres, and how bright it is, .5 on average.
+fn moss_shoots(p:vec2<f32>)->vec3<f32>{
+    var top=vec3(0.,0.,.10);
+    var highest=-1.;
+    for(var k=0;k<8;k++){
+        let layer=f32(k>>2u);
+        let q=p*(76.+37.*layer)+5.3*layer;
+        let cell=floor(q-.5)+vec2(f32(k&1),f32((k>>1u)&1));
+        let r=stone_cell(vec3(cell.x,51.+layer,cell.y),4096.);
+        if r.z<highest {continue;}
+        let d=q-cell-.5-.6*(r.xy-.5);
+        let out=length(d);
+        let leaf=abs(cos(3.5*(atan2(d.y,d.x)+6.2832*r.x)));
+        if out>.26+.62*leaf*leaf {continue;}
+        highest=r.z;
+        top=vec3(d*1.5,(.22+.62*r.z)*(.62+.50*leaf)*(.72+.75*out));
+    }
+    return top;
+}
 // The kinds of rock, by the pair of numbers that a vertex carries.
 const GRANITE=0;
 const SANDSTONE=1;
@@ -239,12 +259,16 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
     color=mix(color,crust,.42*lichen);
     let damp=.5*warp+.5*grain+.26*open+fertile;
     let moss=smoothstep(.62,.72,damp+.24*grit)*open;
-    color=mix(color,vec3(.115,.155,.055)*(1.+1.1*grit),.8*moss);
+    var shoots=vec3(0.,0.,.5);
+    let singly=1.-smoothstep(1.5,4.5,away);
+    if moss*singly>0. {shoots=mix(shoots,moss_shoots(q.xz),singly);}
+    color=mix(color,vec3(.115,.155,.055)*(1.+1.1*grit)*(.10+1.8*shoots.z),.8*moss);
     color*=(1.-.66*fissure)*(1.-.35*hairline)*(1.-.42*wet);
 
     var stone:Stone;
     stone.color=color;
-    stone.tilt=.75*((large.yzw-.5)*facets.x+(small.yzw-.5)*facets.y*close)*(1.-.6*moss);
+    stone.tilt=.75*((large.yzw-.5)*facets.x+(small.yzw-.5)*facets.y*close)*(1.-.6*moss)
+        +.45*moss*vec3(shoots.x,0.,shoots.y);
     var gritty=.030*smooth_; // metres
     stone.relief=.026*close*grain*smooth_-.05*fissure-.012*hairline;
     if kind==GRANITE {

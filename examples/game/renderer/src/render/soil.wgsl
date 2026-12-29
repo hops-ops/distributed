@@ -185,36 +185,41 @@ fn drop_twig(on:Litter,p:vec2<f32>,few:f32)->Litter{
         let o=q-i-.5-.5*(r.yz-.5);
         let along=dot(o,way);
         let long=(.22+.30*r.y)*there;
-        let bent=dot(o,vec2(-way.y,way.x))+.10*sin(along*7.+r.y*9.)-.03*sin(along*19.);
-        let thick=(.006+.010*r.y)*2.5*(1.-.45*along/long);
+        // They grew in short straight pieces.
+        let bent=dot(o,vec2(-way.y,way.x))+.13*abs(fract(along*2.3+r.y*5.)-.5)-.05*abs(fract(along*6.1+r.x*7.)-.5)-.04;
+        let thick=(.005+.008*r.y)*2.5*(1.-.45*along/long);
         // A side shoot.
         let shoot=abs(bent-.55*max(along-.05,0.))+.4*thick;
         let far=min(abs(bent),select(9.,shoot,along<long*.7));
         if abs(along)>long || far>thick+.06 {continue;}
         if far>thick {litter.color*=mix(.6,1.,(far-thick)/.06); continue;}
         let round=bent/thick;
-        litter.color=mix(vec3(.085,.062,.045),vec3(.235,.195,.150),r.y)*(1.-.45*round*round);
+        litter.color=mix(vec3(.120,.085,.060),vec3(.330,.285,.225),fract(r.y*7.7))*(1.-.45*round*round);
         litter.tilt=vec2(-way.y,way.x)*1.3*clamp(round,-1.,1.);
         litter.lies+=1.;
     }
     return litter;
 }
 // What lies on `earth`, of which the wood has covered so much as `shed`.
-fn fallen(earth:vec3<f32>,shed:f32,p:vec2<f32>,moss:f32,green:vec3<f32>,near:f32,pixel:f32)->Litter{
+// Of moss come how much there is, its pigment, and which way its clumps lean.
+fn fallen(earth:vec3<f32>,shed:f32,p:vec2<f32>,moss:f32,pigment:vec3<f32>,clumps:vec2<f32>,near:f32,pixel:f32)->Litter{
     // Autumn lays new ones over the moss. In summer few do.
     let autumn=min(climate.grass.y*7.,1.);
     let season=max(autumn,min(climate.grass.z*2.,1.));
     let brown=mix(vec3(.150,.085,.044),vec3(.300,.140,.045),.6*season);
-    let mean=mix(earth,mix(brown,green,moss*(1.-.55*season)),shed);
+    let mean=mix(earth,mix(brown,pigment,moss*(1.-.55*season)),shed);
     var litter=Litter(mean,vec2(0.),0.);
     if near<=0. {return litter;}
     let humus=vec3(.090,.058,.036)*(.6+.8*stone_noise(vec3(p.x,0.,p.y),900.));
     litter.color=mix(earth,humus,shed);
     for(var k=0;k<3;k++){litter=drop_leaf(litter,p,k,mix(1.,.16,shed),0.);}
     let grown=moss*shed;
-    litter.color=mix(litter.color,green,grown);
-    litter.tilt*=1.-grown;
-    litter.lies*=1.-grown;
+    var shoots=vec3(0.,0.,.5);
+    let singly=1.-smoothstep(.002,.006,pixel);
+    if grown*singly>0. {shoots=mix(shoots,moss_shoots(p),singly);}
+    litter.color=mix(litter.color,pigment*(.10+1.8*shoots.z),grown);
+    litter.tilt=mix(litter.tilt,shoots.xy+clumps,grown);
+    litter.lies=mix(litter.lies,.7,grown);
     if pixel<.02 {litter=drop_twig(litter,p,mix(1.,.45,shed));}
     for(var k=3;k<5;k++){litter=drop_leaf(litter,p,k,mix(1.,mix(.86,.30,season),shed),autumn);}
     litter.color=mix(mean,litter.color,near);
@@ -472,10 +477,10 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let near=1.-smoothstep(12.,26.,length(s.view_position));
         let damp_=stone_noise(vec3(p.x,3.,p.y),20.)*.7+.3*stone_noise(vec3(p.x,9.,p.y),90.);
         let moss=smoothstep(.50,.60,damp_+.10*(grain-.86)*5.);
-        let tuft=stone_noise(vec3(p.x,1.,p.y),1400.);
-        let green=mix(vec3(.050,.088,.016),vec3(.210,.330,.055),mix(.5,tuft,near)*(.6+.4*stone_noise(vec3(p.x,5.,p.y),260.)));
+        let tuft=stone_waves(vec3(p.x,1.,p.y),1100.);
+        let green=mix(vec3(.050,.088,.016),vec3(.210,.330,.055),mix(.5,tuft.x,near)*(.6+.4*stone_noise(vec3(p.x,5.,p.y),260.)));
         shed*=smoothstep(.0,.25,shed+.2*mottling);
-        litter=fallen(ground,shed,p,moss,green*(1.-.35*wet),near,pixel);
+        litter=fallen(ground,shed,p,moss,green*(1.-.35*wet),-.022*tuft.yw,near,pixel);
         ground=litter.color*(1.-.35*wet*min(litter.lies,1.));
     }
     if burnable {
