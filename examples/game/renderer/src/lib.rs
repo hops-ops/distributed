@@ -80,6 +80,9 @@ mod wall_layout;
 
 pub use step::{step_components, StepError, STEP_INPUT_LEN, STEP_STATE_LEN};
 
+#[cfg(any(target_arch = "wasm32", test))]
+#[path = "../audio/src/action.rs"]
+mod action;
 #[cfg(target_arch = "wasm32")]
 #[path = "../audio/src/layout.rs"]
 mod audio_layout;

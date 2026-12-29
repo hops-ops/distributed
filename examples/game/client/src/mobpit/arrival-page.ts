@@ -2,7 +2,7 @@ import './arrival-page.css';
 
 /** Covers the canvas while the first shaders are translated and what stands in
  * the place comes in. Behind the words is an in-engine still. */
-export function arrivalPage(signal: AbortSignal, still: 'castle' | 'kestrel', area: string, name: string, doing: string) {
+export function arrivalPage(signal: AbortSignal, still: 'castle' | 'kestrel' | 'practice', area: string, name: string, doing: string) {
 	const page = document.createElement('section');
 	page.className = `pit-arrival ${still}`;
 	const [small, title, label] = ['small', 'h1', 'span'].map((tag) => document.createElement(tag)) as [HTMLElement, HTMLElement, HTMLElement];
@@ -32,8 +32,8 @@ export function arrivalPage(signal: AbortSignal, still: 'castle' | 'kestrel', ar
 		}
 	}
 
-	// A room can target players as soon as they join. Stay outside until
-	// Vesper is installed, and retry asset errors on the same renderer.
+	// The field can target players as soon as they join. The practice
+	// rooms are safe until enlistment. Retry on the same renderer.
 	async function install(attempt: () => Promise<boolean>) {
 		while (!signal.aborted) {
 			try {
@@ -44,6 +44,7 @@ export function arrivalPage(signal: AbortSignal, still: 'castle' | 'kestrel', ar
 			} catch (error) {
 				if (signal.aborted) break;
 				console.warn('Mob Pit could not load Vesper characters.', error);
+				if (document.pointerLockElement) document.exitPointerLock();
 				page.classList.remove('arrived');
 				document.body.append(page);
 				label.textContent = 'Your character couldn’t load.';
@@ -68,7 +69,16 @@ export function arrivalPage(signal: AbortSignal, still: 'castle' | 'kestrel', ar
 
 	return {
 		install, progress,
-		joining(place: string) { label.textContent = place; },
+		characters() {
+			progress();
+			bar.hidden = false;
+			page.classList.remove('arrived');
+			if (!page.isConnected) document.body.append(page);
+		},
+		joining(place: string) {
+			label.textContent = place;
+			bar.hidden = true;
+		},
 		show() {
 			if (!page.isConnected || page.classList.contains('arrived')) return;
 			page.classList.add('arrived');

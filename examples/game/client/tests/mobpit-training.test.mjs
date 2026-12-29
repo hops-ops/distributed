@@ -4,6 +4,7 @@ import cases from './range-cases.json' with { type: 'json' };
 import {
 	RANGE,
 	TARGETS,
+	rangeCard,
 	feet,
 	atWall,
 	onWall,
@@ -18,6 +19,23 @@ import { matchKit } from '../src/mobpit/arms/loadout.ts';
 import { armed, enlist } from '../src/mobpit/arms/command.ts';
 import { BUTTON } from '../src/generated/mobpit/input.ts';
 import { WISH } from '../src/mobpit/arms/match.ts';
+import { fit } from '../src/mobpit/arms/attachments.ts';
+
+test('the workbench uses the marked distances, fitted flight, damage cap and reach of one round or pellet', () => {
+	for (const [id, parts, station, expected] of [
+		['assault', 0, 25, { torso: 27, head: 41, ms: 28, cm: 0.9 }],
+		['assault', 4, 25, { torso: 25, head: 37, ms: 31, cm: 1 }],
+		['rifle', 0, 100, { torso: 89, head: 100, ms: 132, cm: 10.7 }],
+		['shotgun', 0, 10, { torso: 13, head: 17, ms: 25, cm: 0.8 }],
+		['shotgun', 0, 50, undefined],
+		['pistol', 0, 100, undefined],
+		['laser', 0, 100, { torso: 42, head: 63, ms: 0, cm: 0 }]
+	]) {
+		const card = rangeCard(fit(id, parts));
+		assert.deepEqual(card.map((s) => s.metres), [10, 25, 50, 100]);
+		assert.deepEqual(card.find((s) => s.metres === station).hit, expected, id);
+	}
+});
 
 test('Fathom Range has four pairs on shared fixed and fractional ticks', () => {
 	assert.equal(TARGETS.length, 8);

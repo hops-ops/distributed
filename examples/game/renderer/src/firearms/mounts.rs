@@ -7,11 +7,7 @@ impl Shape {
             self.magazine(code(kit.parts, MAGAZINE) > 0, kit.slot == 3);
         } else if kit.slot == 2 {
             self.part = Part::Magazine;
-            let extra = if code(kit.parts, MAGAZINE) > 0 {
-                25.
-            } else {
-                0.
-            };
+            let extra = kit.pistol_extension();
             // Keep the magazine and heel plate on the grip axis through
             // both the short and extended builds.
             self.rotate(
@@ -70,18 +66,12 @@ impl Shape {
             }
             _ => {}
         }
-        if self.coarse {
+        if self.detail == Detail::Replica {
             return;
         }
         // Recess the bore inside a separate chamfered lip. A dark cap
         // lies below the crown even when looking along the barrel.
-        let end = s.muzzle
-            + match code(kit.parts, MUZZLE) {
-                1 => 153.,
-                2 => 66.,
-                _ if kit.slot == 2 => 2.,
-                _ => 0.,
-            };
+        let end = kit.muzzle_end(s);
         let hole = match kit.slot {
             5 => 8.7,
             8 => 12.,
@@ -134,7 +124,7 @@ impl Shape {
                     s.block(Alloy, [corner[0], corner[1], f - 14.], [5., 10., 1.6], 0.7);
                 },
             );
-            if !self.coarse {
+            if self.detail != Detail::Replica {
                 self.block(Steel, [side * 23., h - 1., f - 14.5], [3.8, 27., 1.5], 0.65);
                 for i in 0..3 {
                     self.block(
@@ -167,7 +157,7 @@ impl Shape {
                 [4., 1.7, 1.],
                 0.4,
             );
-            if !self.coarse {
+            if self.detail != Detail::Replica {
                 for i in 0..4 {
                     self.block(
                         Steel,
@@ -181,7 +171,7 @@ impl Shape {
         self.block(Paint, [0., h + 21., f], [39., 6., 30.], 2.4);
         self.block(Steel, [0., h + 18., f + 16.], [42., 3., 6.], 1.);
         self.block(Stripe, [0., h + 21., f - 15.], [16., 1.7, 0.8], 0.3);
-        if !self.coarse {
+        if self.detail != Detail::Replica {
             self.block(Glass, [0., h, f + 3.], [41., 37., 1.], 0.4);
             self.lathe(
                 if prism { Energy } else { Ruby },
@@ -218,7 +208,8 @@ impl Shape {
         self.ring(Alloy, h, f + length - 36., inner, end, 49.);
         self.ring(Brass, h, f + length - 23., end - 1., end + 0.5, 2.5);
         self.ring(Steel, h, f + length + 9., end - 5., end + 1.5, 8.);
-        if !self.coarse {
+        if self.detail != Detail::Replica {
+            self.objective(h, f + length + 14., end - 4.5);
             self.lathe(Lens, 0., h, &[[f, r], [f + 0.1, r]], 48);
             for i in 0..40 {
                 let rotation = Quat::from_rotation_z(TAU * i as f32 / 40.);
@@ -239,7 +230,7 @@ impl Shape {
             self.block(Steel, [0., h - 23., f + p], [39., 17., 19.], 3.);
             self.ring(Paint, h, f + p - 8., inner, r + 4., 16.);
         }
-        if !self.coarse {
+        if self.detail != Detail::Replica {
             let h0 = h - 23.;
             // Clamping shoe and thumbscrew on the sight rail.
             let a = if rifle { 88. } else { 24. };
@@ -265,7 +256,7 @@ impl Shape {
         }
     }
 
-    pub(super) fn effects(&mut self, kit: Kit, s: Sockets) {
+    pub(super) fn effects(&mut self, kit: Kit) {
         if kit.slot != 8 {
             self.part = Part::Brass;
             let r = if kit.slot == 5 { 9. } else { 4.8 };
@@ -286,30 +277,7 @@ impl Shape {
             self.barrel(Silver, 0., -34.3, -34., 3.);
         }
         if code(kit.parts, MUZZLE) != 1 {
-            self.part = Part::Flash;
-            let f = s.muzzle
-                + if code(kit.parts, MUZZLE) == 2 {
-                    66.
-                } else {
-                    0.
-                };
-            self.lathe(
-                Flame,
-                0.,
-                s.bore,
-                &[[f, 9.], [f + 32., 40.], [f + 131., 2.]],
-                16,
-            );
-            for i in 0..7 {
-                let a = TAU * i as f32 / 7.;
-                self.link(
-                    Flame,
-                    [0., s.bore, f],
-                    [a.sin() * 72., s.bore + a.cos() * 72., f + 51.],
-                    14.,
-                    1.,
-                );
-            }
+            self.plume();
         }
         self.canister(true);
         self.throw_hand();

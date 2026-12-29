@@ -3,6 +3,9 @@ import test from 'node:test';
 
 import { SUPPRESSION, Suppression, darkening, passBy, weight } from '../src/mobpit/arms/suppression.ts';
 import { Gunplay } from '../src/mobpit/arms/gunplay.ts';
+import { feedback } from '../src/mobpit/arms/feedback.ts';
+import { BLAST, IMPACT, MATERIALS } from '../src/mobpit/arms/materials.ts';
+import { BURST, FRAG } from '../src/mobpit/arms/thrown.ts';
 
 const FRAME = 1 / 60;
 
@@ -63,6 +66,89 @@ test('the pass is measured once from the flight and the ears, and nothing alongs
 	const s = new Suppression();
 	assert.equal(s.round({ pass: passBy(from, aim, end, { x: 3.2, y: 1.5, z: 20 }).miss }), 0);
 	assert.ok(s.round({ pass: near.miss }) > 0);
+});
+
+test('tracers resume at each exit and only open spans produce a passing sound', t => {
+	const life = new AbortController();
+	t.after(() => life.abort());
+	const sounds = [], trails = [];
+	const fx = feedback({
+		pit: { room: () => 'pit.0.0', hello: () => ({ entity: 9 }), on() {}, pures: { loaded: () => false } },
+		signal: life.signal,
+		sound: { running: true, cue(name) { if (name === 'whiz') sounds.push(name); } },
+		effect(points) { if (points.length > 1) trails.push(points.map(p => p[0])); },
+		reduceFlashes: () => true
+	});
+	const impact = (x, kind, round = 0) => ({ x, y: 0, z: 1.5, kind, round, material: 2 });
+	const fire = (step, hits, by = 3) => fx.gunfire({
+		by, shot: 2, slot: 4, parts: 0, source: '', step, x: -10, y: 0, z: 1.5, dx: 1, dy: 0, dz: 0, hits
+	}, 'pit.0.0');
+	fire(0, [impact(-4, 1), impact(4, 7)]);
+	fire(1, [impact(10, 1)]);
+	assert.deepEqual(trails.at(-1), [4, 10]);
+	assert.deepEqual(sounds, [], 'the listener lies between the entry and exit');
+	fire(0, [impact(-8, 1), impact(-6, 7), impact(-8, 1, 1), impact(-5, 7, 1)], 4);
+	fire(1, [impact(8, 1, 1)], 4);
+	assert.deepEqual(trails.at(-1), [-5, 8]);
+	fire(3, [impact(8, 1)], 4);
+	assert.deepEqual(trails.at(-1), [-6, 8]);
+	assert.deepEqual(sounds, ['whiz']);
+	fire(0, [impact(8, 3), impact(-8, 1)], 5);
+	assert.equal(sounds.length, 2, 'crossing the listener twice still produces one crack');
+});
+
+test('materials set independent spark and debris lifetimes and reduced flashes keep only debris', t => {
+	const life = new AbortController();
+	t.after(() => life.abort());
+	const events = new Map(), particles = [];
+	let reduced = false, gap = 0.025;
+	const fx = feedback({
+		pit: {
+			room: () => 'pit.0.0', hello: () => ({ entity: 9 }),
+			on(event, handler) { events.set(event, handler); },
+			pures: { loaded: () => true, laserPath: ({ x, y, z }) => [{ x, y, z: z - gap, nz: 1 }] }
+		},
+		signal: life.signal,
+		sound: { running: false }, blast() {}, knock() {},
+		reduceFlashes: () => reduced,
+		effect(_points, _color, _radius, ms, _key, _normal, look) {
+			if (look.kind === 'fragments' || look.kind === 'blast') particles.push({ ms, ...look });
+		}
+	});
+	const burst = () => {
+		events.get('thrown')({ by: 3, grenade: 4, kind: FRAG, what: BURST, step: 0, x: 12, y: 0, z: 0, hits: [] }, 'pit.0.0');
+		fx.update([0, 0, 1.5], 0, FRAME, false, new Map());
+	};
+	for (const flashOff of [false, true]) {
+		reduced = flashOff;
+		for (const [material, name] of [...MATERIALS, 'blast'].entries()) {
+			particles.length = 0;
+			const grenade = name === 'blast';
+			if (grenade) burst();
+			else fx.contacts('pit.0.0', [{ kind: 1, material, x: 12, y: 0, z: 0, nx: 0, ny: 0, nz: 1 }], false);
+			const { sparks, chips } = grenade ? BLAST : IMPACT[name];
+			const hot = flashOff ? 0 : sparks.count;
+			assert.equal(particles.some(p => p.kind === 'blast'), grenade && !flashOff);
+			const fragments = particles.find(p => p.kind === 'fragments');
+			if (!hot && !chips.count) {
+				assert.equal(fragments, undefined, 'no empty batches');
+				continue;
+			}
+			assert.equal(fragments.sparks, hot);
+			assert.ok(hot + chips.count <= 24, 'one pooled mesh per contact');
+			assert.deepEqual(fragments.speed, sparks.power);
+			assert.deepEqual(fragments.sparkLife, sparks.life);
+			assert.deepEqual(fragments.chips, chips);
+			assert.equal(fragments.ms, Math.max(hot ? sparks.life[1] : 0, chips.count ? chips.life[1] : 0) * 1000);
+		}
+	}
+	reduced = false;
+	for (const height of [0.025, 5]) {
+		gap = height;
+		particles.length = 0;
+		burst();
+		assert.equal(particles.find(p => p.kind === 'blast').clearance, gap < 2 ? gap : undefined);
+	}
 });
 
 test('sustained fire saturates at the bound instead of growing', () => {

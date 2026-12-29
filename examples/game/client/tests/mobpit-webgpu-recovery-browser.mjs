@@ -203,15 +203,21 @@ test('WebGPU renders incandescent fissures below the grounded player', { timeout
 		const position = await page.evaluate(() => window.mobpit.pit.me().fields);
 		assert.ok(!position.dead && position.z > -1, 'alive and supported on the bed beside the fissure');
 		await page.keyboard.press('KeyH');
-		await page.evaluate(() => {
+		const previous = await page.evaluate(() => {
 			const g = window.mobpit;
 			g.setCamera(g.cameraState()[0], 0.45, 12);
+			return g.feel().pacing.submitted;
 		});
+		// project() uses the last rendered view. A busy GPU can skip both
+		// animation callbacks after setCamera, leaving the old projection.
+		await page.waitForFunction(previous => {
+			const { submitted, inFlight } = window.mobpit.feel().pacing;
+			return submitted - inFlight >= previous + 2;
+		}, previous);
 		// Sample along the seeded western trench at the elevation of its molten
 		// sheet. Wide coverage along the channel excludes individual braziers,
 		// short-lived combat effects and the nearby sunset-lit ground.
-		const sections = await page.evaluate(async () => {
-			await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+		const sections = await page.evaluate(() => {
 			const { pit, renderer } = window.mobpit;
 			const hello = pit.hello();
 			const p = pit.me().fields;

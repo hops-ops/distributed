@@ -4,7 +4,7 @@ use super::{
     attribute_mesh, set_colors, Arc, Attribute, BufferAttribute, BufferGeometry, Material, Mesh,
     NodeKind, Object3D, Quaternion, Vector3,
 };
-use crate::firearms::{carry::Carry, Kit};
+use crate::firearms::{carry::Carry, Detail, Kit};
 use distributed_game_three::three_rs_wasm::scene::Scene;
 
 #[derive(Default)]
@@ -22,7 +22,7 @@ impl Rack {
             self.0.push(entry);
             return Ok(model);
         }
-        let mut shape = kit.build(true);
+        let mut shape = kit.build(Detail::Replica);
         let mut positions = Vec::with_capacity(shape.vertices.len() * 3);
         let mut normals = Vec::with_capacity(positions.capacity());
         let mut colors = Vec::with_capacity(positions.capacity());

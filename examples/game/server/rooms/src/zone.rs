@@ -2079,6 +2079,11 @@ impl MobPit {
     fn interest_radius(&self) -> f32 {
         if self.fleet.is_some() {
             airfield::RADIUS
+        } else if self.room.room == rooms::arms::yard::ROOM {
+            // Opposite starts are 30 m apart, outside the normal 24 m
+            // exploration ring. A duel can span the full room diagonal.
+            // Replicate the bodies and their HandsView for every sight line.
+            rooms::ROOM_SIZE * std::f32::consts::SQRT_2
         } else {
             VIEW_RADIUS
         }
@@ -2383,8 +2388,8 @@ impl MobPit {
                     break;
                 }
             }
+            ctx.set_view(*id, View::new(p.state.x, p.state.y, radius));
             if self.fleet.is_some() {
-                ctx.set_view(*id, View::new(p.state.x, p.state.y, radius));
                 continue;
             }
             p.regen = p.regen.wrapping_add(1);
@@ -2428,7 +2433,6 @@ impl MobPit {
                     },
                 );
             }
-            ctx.set_view(*id, View::new(p.state.x, p.state.y, VIEW_RADIUS));
         }
         for m in &mut self.mobs {
             if m.target.is_some_and(|t| fallen.contains(&t)) {

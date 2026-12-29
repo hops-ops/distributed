@@ -1,9 +1,12 @@
 //! Industrial practice grounds, built from the room's collision recipe.
 //! Architecture uses x, up, north. A room root reflects north into WebGPU.
 //! The floor, line paint, gantries, cover and range signs share one mesh.
+mod freight;
 mod harbour;
+mod lane;
 pub mod light;
-use distributed_game_world::architecture::{tint, Color, Mesh, Point};
+pub mod warden;
+use distributed_game_world::architecture::{tint, Color, Mesh, Point, Surface};
 use game_sim::mobpit::arms::{
     range,
     yard::{self, FLOOR},
@@ -18,7 +21,40 @@ const VERMILION: Color = [0.93, 0.087, 0.014];
 const PETROL: Color = [0.022, 0.21, 0.24];
 const CYAN: Color = [0.056, 0.78, 0.91];
 
+/// Keep the single indexed batch. Each face carries its surface in the
+/// unused UV stream. No material decisions depend on the paint colour.
+pub fn surface_uv(m: &Mesh) -> Vec<f32> {
+    m.materials
+        .iter()
+        .flat_map(|&material| {
+            let code = match material {
+                Surface::Timber => 1.,
+                Surface::Metal => 2.,
+                Surface::Crystal => 3.,
+                Surface::Rock => 4.,
+                Surface::Cut => 5.,
+                Surface::Boards => 6.,
+                Surface::Paving => 7.,
+                Surface::PavingInlay => 8.,
+                _ => 0.,
+            };
+            [code, 0.]
+        })
+        .collect()
+}
+
 fn slab(m: &mut Mesh, [x, h, y]: Point, [w, r, d]: Point, color: Color) {
+    // Avoid a single foreshortened 105 m triangle crossing the camera.
+    // Some software rasterizers clip the whole face at grazing angles.
+    if d > 12. && w < 3. {
+        let n = (d / 6.).ceil() as usize;
+        let length = d / n as f32;
+        for i in 0..n {
+            let along = y - d * 0.5 + (i as f32 + 0.5) * length;
+            slab(m, [x, h, along], [w, r, length], color);
+        }
+        return;
+    }
     let ring = |v| {
         [
             [x - w * 0.5, v, y - d * 0.5],
@@ -36,7 +72,7 @@ fn slab(m: &mut Mesh, [x, h, y]: Point, [w, r, d]: Point, color: Color) {
 fn paint(m: &mut Mesh, x: f32, y: f32, w: f32, d: f32, shade: Color) {
     let (w, d) = (w * 0.5, d * 0.5);
     let z = FLOOR + 0.005;
-    m.top(
+    m.top_as(
         &[
             [x - w, z, y - d],
             [x + w, z, y - d],
@@ -44,6 +80,7 @@ fn paint(m: &mut Mesh, x: f32, y: f32, w: f32, d: f32, shade: Color) {
             [x - w, z, y + d],
         ],
         shade,
+        Surface::PavingInlay,
     );
 }
 
@@ -54,7 +91,7 @@ fn sign(m: &mut Mesh, x: f32, h: f32, y: f32, distance: u32, scale: f32) {
     slab(
         m,
         [x, h, y],
-        [w + scale * 0.38, scale * 1.37, 0.09],
+        [lane::sign_width(distance, scale), scale * 1.37, 0.09],
         GUNMETAL,
     );
     for (i, d) in digits.bytes().enumerate() {
@@ -117,17 +154,27 @@ fn cover(m: &mut Mesh, b: yard::Block) {
     let paintwork = pigment(b);
     let (x, y, h, w, d) = (b.x, b.y, b.h, b.w, b.d);
     let z = FLOOR;
-    // Feet darken toward the slab. Offset the footprint slightly so the
-    // contact stays readable in the grid renderer without shadow maps.
-    paint(
-        m,
-        x + 0.035,
-        y + 0.07,
-        w + 0.17,
-        d + 0.22,
-        [0.055, 0.061, 0.059],
-    );
-    slab(m, [x, z + h * 0.5, y], [w, h, d], paintwork);
+    let material = match b.kind {
+        yard::MIRROR => Surface::Crystal,
+        yard::CONTAINER | yard::BAFFLE => Surface::Metal,
+        yard::BOARD => Surface::Boards,
+        yard::CRATE => Surface::Timber,
+        yard::BANK => Surface::Cut,
+        yard::BERM | yard::WALL => Surface::Paving,
+        _ => Surface::Masonry,
+    };
+    m.with_surface(material, |m| {
+        slab(m, [x, z + h * 0.5, y], [w, h, d], paintwork)
+    });
+    if matches!(b.kind, yard::CONTAINER | yard::BAFFLE) {
+        freight::trim(m, b, paintwork);
+        return;
+    }
+    let trim = if matches!(b.kind, yard::CRATE | yard::MIRROR) {
+        Surface::Metal
+    } else {
+        Surface::Masonry
+    };
     let along_x = w > d;
     let (l, r) = if along_x { (w, d) } else { (d, w) };
     let mut strip = |u: f32, v: f32, t: f32, a: f32, c: f32, e: f32, color: Color| {
@@ -136,61 +183,11 @@ fn cover(m: &mut Mesh, b: yard::Block) {
         } else {
             (x + t, y + u, e, a)
         };
-        slab(m, [xx, z + v, yy], [ww, c, dd], color);
+        m.with_surface(trim, |m| slab(m, [xx, z + v, yy], [ww, c, dd], color));
     };
     for side in [-1., 1.] {
         let f = r * side * 0.5;
         match b.kind {
-            yard::CONTAINER => {
-                // A shipping container's corrugations, corner castings
-                // and double top and bottom rails.
-                let count = (l * 4.).round() as i32;
-                for i in 1..count {
-                    strip(
-                        -l * 0.5 + l * i as f32 / count as f32,
-                        h * 0.5,
-                        f,
-                        0.102,
-                        h - 0.2,
-                        0.073,
-                        tint(paintwork, 0.61),
-                    );
-                }
-                for end in [-1., 1.] {
-                    strip(
-                        end * (l - 0.105) * 0.5,
-                        h * 0.5,
-                        f,
-                        0.114,
-                        h,
-                        0.096,
-                        GUNMETAL,
-                    );
-                    strip(
-                        end * l * 0.5,
-                        h * 0.51,
-                        side * r * 0.28,
-                        0.068,
-                        h - 0.3,
-                        0.048,
-                        EDGE,
-                    );
-                }
-                strip(0., 0.091, f, l, 0.145, 0.108, GUNMETAL);
-                strip(0., h - 0.078, f, l, 0.145, 0.108, tint(paintwork, 1.44));
-                strip(0., 1.8, f + 0.043 * side, 0.66, 0.30, 0.019, WHITE);
-                for i in 0..5 {
-                    strip(
-                        i as f32 * 0.101 - 0.202,
-                        1.79,
-                        f + 0.059 * side,
-                        0.045,
-                        0.164,
-                        0.016,
-                        GUNMETAL,
-                    );
-                }
-            }
             yard::CRATE => {
                 for i in 1..6 {
                     strip(0., h * i as f32 / 6., f, l, 0.018, 0.02, GUNMETAL);
@@ -230,20 +227,6 @@ fn cover(m: &mut Mesh, b: yard::Block) {
                 strip(0., h - 0.04, f, l, 0.08, 0.075, CYAN);
                 for end in [-1., 1.] {
                     strip(l * 0.48 * end, h * 0.5, f, 0.117, h, 0.07, GUNMETAL);
-                }
-            }
-            yard::BAFFLE => {
-                strip(0., h - 0.081, f, l, 0.095, 0.052, YELLOW);
-                for i in 0..(l * 2.) as usize {
-                    strip(
-                        -l * 0.5 + 0.24 + i as f32 * 0.5,
-                        h - 0.08,
-                        f + 0.03 * side,
-                        0.19,
-                        0.102,
-                        0.024,
-                        GUNMETAL,
-                    );
                 }
             }
             _ => {
@@ -307,7 +290,9 @@ pub fn build(room: (i32, i32), sky: bool) -> Mesh {
                 y - d * 0.5 + j as f32 * 3. + 1.5,
             );
             let color = tint(base, 0.90 + noise as f32 * 0.008);
-            slab(&mut m, [x, FLOOR - 0.02, y], [3.974, 0.04, 2.978], color);
+            m.with_surface(Surface::Paving, |m| {
+                slab(m, [x, FLOOR - 0.02, y], [3.974, 0.04, 2.978], color);
+            });
         }
     }
     for b in yard::blocks(room) {
@@ -315,6 +300,7 @@ pub fn build(room: (i32, i32), sky: bool) -> Mesh {
     }
     if lane {
         let line = range::FIRING_Y;
+        lane::service(&mut m);
         paint(&mut m, 0., line + 0.92, 20., 0.105, YELLOW);
         // Station roof, blackened beams and luminous strips.
         slab(
@@ -333,30 +319,29 @@ pub fn build(room: (i32, i32), sky: bool) -> Mesh {
                 WHITE,
             );
         }
-        for distance in [10u32, 25, 50, 100] {
-            let y = line + distance as f32;
-            let s = (distance as f32 * 0.017).max(0.53);
-            // Distance panels are high enough not to mask the moving lanes.
-            for side in [-1., 1.] {
-                let x = side * 9.52;
-                slab(
-                    &mut m,
-                    [x, FLOOR + 1.76, y + 0.4],
-                    [0.113, 3.52, 0.12],
-                    GUNMETAL,
-                );
-                sign(
-                    &mut m,
-                    x * 0.926,
-                    FLOOR + 2.85 + s * 0.55,
-                    y + 0.31,
-                    distance,
-                    s,
-                );
-                paint(&mut m, side * 9.31, y, 1.35, 0.11, YELLOW);
-            }
-            for i in -8..=8 {
-                paint(&mut m, i as f32, y + 0.3, 0.46, 0.056, WHITE);
+        for (x, y, distance, scale) in lane::markers() {
+            let centre = lane::sign_x(x, distance, scale);
+            let height = 2.85 + scale * 0.55;
+            // Distance panels sit above the moving lanes. A small return
+            // connects each fascia to the offset support behind it.
+            slab(
+                &mut m,
+                [x, FLOOR + 1.76, y + 0.4],
+                [0.113, 3.52, 0.12],
+                GUNMETAL,
+            );
+            slab(
+                &mut m,
+                [(x + centre) * 0.5, FLOOR + height.min(3.4), y + 0.393],
+                [(x - centre).abs() + 0.13, 0.11, 0.087],
+                GUNMETAL,
+            );
+            sign(&mut m, centre, FLOOR + height, y + 0.31, distance, scale);
+            paint(&mut m, x.signum() * 9.31, y, 1.35, 0.11, YELLOW);
+            if x > 0. {
+                for i in -8..=8 {
+                    paint(&mut m, i as f32, y + 0.3, 0.46, 0.056, WHITE);
+                }
             }
         }
         for i in 0..range::TARGETS {
@@ -385,13 +370,21 @@ pub fn build(room: (i32, i32), sky: bool) -> Mesh {
             for k in -2..=2 {
                 let (x, y) = (side * 18.9, k as f32 * 7.9);
                 slab(&mut m, [x, FLOOR + 2.8, y], [0.25, 5.6, 0.25], GUNMETAL);
-                slab(&mut m, [x, FLOOR + 5.55, y], [0.4, 0.67, 2.1], EDGE);
+                slab(&mut m, [x, FLOOR + 5.55, y], [0.4, 0.67, 2.1], GUNMETAL);
                 slab(
                     &mut m,
-                    [x - side * 0.232, FLOOR + 5.55, y],
-                    [0.08, 0.41, 1.86],
-                    WHITE,
+                    [x - side * 0.13, FLOOR + 5.89, y],
+                    [0.69, 0.076, 2.19],
+                    EDGE,
                 );
+                for i in -2..=2 {
+                    slab(
+                        &mut m,
+                        [x - side * 0.232, FLOOR + 5.54, y + 0.392 * i as f32],
+                        [0.08, 0.44, 0.344],
+                        WHITE,
+                    );
+                }
             }
             for i in -5..=5 {
                 paint(&mut m, side * 11.45, i as f32 * 3., 0.11, 2.23, YELLOW);
@@ -422,6 +415,7 @@ pub fn target(moving: bool) -> Mesh {
             .max(1e-6);
         let at = |u: f32| std::array::from_fn(|i| a[i] + u * (b[i] - a[i]) / norm);
         let r = c.radius;
+        lane::cast(&mut m, a, b, r);
         let color = if i < 2 { shade } else { GUNMETAL };
         m.limb(at(-r), a, [0.56 * r, r], color, 10);
         m.limb(a, b, [r, r], color, 10);
@@ -455,11 +449,24 @@ mod tests {
             include_str!("render/training.wgsl"),
             include_str!("render/particles.wgsl"),
             include_str!("render/companion-cues.wgsl"),
+            concat!(
+                "const FATHOM = false;\n",
+                include_str!("render/avatar/deform.wgsl"),
+                "\n",
+                include_str!("render/avatar/compact.wgsl"),
+            ),
         ] {
             let hooks = String::from(
                 r#"
-            struct VertexOut { local_normal: vec3f, position: vec3f, local_position:vec3f, uv:vec2f }
-            struct Uniforms { camera:vec4f, model:mat4x4f, custom:array<vec4f,16> }
+            struct VertexOut {
+                local_normal: vec3f, position: vec3f, local_position:vec3f, uv:vec2f,
+                normal:vec3f, view_position:vec3f, clip:vec4f, uv2:vec2f,
+            }
+            struct Uniforms {
+                camera:vec4f, model:mat4x4f, view:mat4x4f, custom:array<vec4f,16>,
+                ambient:vec4f, material:vec4f, light_position:array<vec4f,8>,
+                light_params:array<vec4f,8>, light_color:array<vec4f,8>,
+            }
             @group(0) @binding(0) var<uniform> u:Uniforms;
             "#,
             ) + source;
@@ -483,6 +490,7 @@ mod tests {
         ] {
             assert!(m.indices.len() > 90 && m.indices.len() / 3 < 30000);
             assert_eq!(m.positions.len(), m.colors.len());
+            assert_eq!(surface_uv(&m).len(), m.positions.len() / 3 * 2);
             assert!(m.positions.iter().all(|x| x.is_finite()));
             assert!(m
                 .indices

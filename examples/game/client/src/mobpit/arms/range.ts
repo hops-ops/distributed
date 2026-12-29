@@ -7,6 +7,8 @@
 // byte on the wire. `client/tests/range-cases.json` holds both sides to it.
 
 import TABLE from './range.json' with { type: 'json' };
+import { dropAt } from './flight.ts';
+import { pointsAt, type Gun } from './loadouts.ts';
 import { YARD, LANE } from './yard-site.ts';
 
 const m = (cm: number) => cm / 100;
@@ -56,6 +58,22 @@ export const TARGETS: readonly RangeTarget[] = (TABLE as number[][]).slice(HEAD)
 	health: r[4],
 	moving: r[2] > 0 && r[3] > 0
 }));
+
+const stations = [...new Set(TARGETS.map((t) => t.distance))];
+
+/** Reference values at the marked distances, for a direct shot with a level bore.
+ * The range receipt uses the actual path to the contact, including lateral offset. */
+export function rangeCard(g: Gun) {
+	return stations.map((metres) => ({
+		metres,
+		hit: metres > g.range ? undefined : {
+			torso: pointsAt(g, metres),
+			head: pointsAt(g, metres, 'head'),
+			ms: g.speed ? Math.round((1000 * metres) / g.speed) : 0,
+			cm: g.speed ? Math.round(1000 * dropAt(g.speed, metres)) / 10 : 0
+		}
+	}));
+}
 
 /** Where target `i`'s feet stand at room tick `tick` (fractional), room-local: [x east, y north, z up]. */
 export function feet(i: number, tick: number): [number, number, number] {

@@ -4,7 +4,7 @@ use super::{Arc, Color, NodeKind, Object3D, Quaternion, ShaderProgram};
 use crate::wardrobe::Outfit;
 use distributed_game_three::three_rs_wasm::{
     gltf::{import_animated, AnimatedGltf},
-    material::{Material, MeshStandardMaterial, Texture},
+    material::{Material, MeshBasicMaterial, MeshStandardMaterial, Texture},
     scene::Scene,
     shadow::ShadowProgram,
 };
@@ -17,6 +17,7 @@ use std::{
     rc::Rc,
 };
 mod bundle;
+mod compact;
 mod dynamics;
 mod keys;
 mod package;
@@ -28,15 +29,50 @@ mod travel;
 
 use template::{Template, Wardrobe};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shading {
+    Full,
+    Standard,
+    Albedo,
+}
+
 #[derive(Clone)]
 pub(super) struct Programs {
     color: Arc<ShaderProgram>,
     shadow: Option<Arc<ShadowProgram>>,
     white: Arc<Texture>,
     flat: Arc<Texture>,
+    shading: Shading,
 }
 
 impl Programs {
+    /// Keep surface detail, the studio lighting and the outdoor shadow
+    /// pass on software WebGPU, with a single set of texture bindings.
+    pub(super) fn standard(&mut self) {
+        self.shading = Shading::Standard;
+    }
+
+    /// In the grid and practice sites, use just albedo and room light.
+    pub(super) fn compact(&mut self, gpu: &super::GpuApp, training: bool) {
+        self.shading = Shading::Albedo;
+        let source = [
+            if training {
+                "const FATHOM = true;"
+            } else {
+                "const FATHOM = false;"
+            },
+            include_str!("avatar/deform.wgsl"),
+            include_str!("avatar/compact.wgsl"),
+        ]
+        .join("\n");
+        self.color = Arc::new(ShaderProgram::with_projection_unvalidated(
+            gpu.renderer(),
+            &source,
+            &[],
+            "fn project_vertex(s:VertexOut, p:vec3f)->VertexOut{return s;}",
+        ));
+    }
+
     /// The untextured, double-sided parts in the Vesper wardrobe,
     /// including cuffs, carried items and the skin visible in open shoes.
     pub(super) fn accessory(&self) -> Arc<Material> {
@@ -51,12 +87,35 @@ impl Programs {
     /// Each combination of maps is one more shader to translate, and this is a
     /// long one. So every part has all of them, plain where its model has none.
     fn dress(&self, material: &mut Material) {
+        if self.shading != Shading::Full {
+            let properties = material.properties_mut();
+            properties
+                .map
+                .get_or_insert_with(|| Arc::clone(&self.white));
+            // The common layout supplies white for missing vertex colours.
+            // Keep strands cut out, while opaque texels pass unchanged.
+            properties.side = super::Side::Double;
+            properties.vertex_colors = true;
+            properties.alpha_to_coverage = true;
+            properties.alpha_test = properties.alpha_test.max(0.001);
+            if self.shading == Shading::Albedo {
+                *material = Material::Basic(MeshBasicMaterial {
+                    properties: properties.clone(),
+                });
+            } else if let Material::Physical(m) = material {
+                *material = Material::Standard(m.base.clone());
+            }
+        }
         let maps = match material {
             Material::Standard(m) => Some(m),
             Material::Physical(m) => Some(&mut m.base),
             _ => None,
         };
         if let Some(m) = maps {
+            if self.shading == Shading::Standard {
+                m.metallic_roughness_map
+                    .get_or_insert_with(|| self.white.clone());
+            }
             m.properties.map.get_or_insert_with(|| self.white.clone());
             m.normal_map.get_or_insert_with(|| self.flat.clone());
             m.occlusion_map.get_or_insert_with(|| self.white.clone());
@@ -114,6 +173,7 @@ impl Programs {
             shadow,
             white: plain([255; 4]).map_err(error)?,
             flat: plain([128, 128, 255, 255]).map_err(error)?,
+            shading: Shading::Full,
         })
     }
 }
@@ -336,6 +396,7 @@ impl Avatar {
                     self.index,
                     outfit.physique,
                 )?;
+                self.wardrobe.compact_mesh(&mut mesh.geometry)?;
                 let properties = Arc::make_mut(&mut mesh.materials[0]).properties_mut();
                 if matches!(node.name.as_str(), "Face" | "Toes") || node.name.starts_with("Body_") {
                     properties.color = skin;

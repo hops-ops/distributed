@@ -96,6 +96,21 @@ const software = page => page.addInitScript(() => {
 		}
 		return configure.call(this, config);
 	};
+	// SwiftShader translates a material synchronously per pipeline. Count
+	// translations per canvas so a warm shader cache can't hide a new one.
+	const shaders = new WeakSet(), wardrobe = new WeakMap();
+	const gpu = GPUDevice.prototype;
+	const compile = gpu.createShaderModule, build = gpu.createRenderPipeline;
+	gpu.createShaderModule = function (descriptor) {
+		const module = compile.call(this, descriptor);
+		if (descriptor.code.includes('fn vesper_fibers(')) shaders.add(module);
+		return module;
+	};
+	gpu.createRenderPipeline = function (descriptor) {
+		if (shaders.has(descriptor.fragment?.module)) wardrobe.set(this, (wardrobe.get(this) ?? 0) + 1);
+		return build.call(this, descriptor);
+	};
+	window.wardrobePipelines = canvas => wardrobe.get(canvas.getContext('webgpu').getConfiguration().device);
 });
 
 test('the fitting room draws and saves while the world is waiting for its GPU queue', { timeout: 120_000 }, async () => {
@@ -172,6 +187,7 @@ test('a software adapter draws the creator first and starts terrain after saving
 			{ creator: 1, world: 'habitats' }, software);
 		const panel = page.locator('dialog.vr');
 		await panel.locator('canvas[data-rendered]').waitFor();
+		assert.equal(await panel.locator('canvas').evaluate(canvas => window.wardrobePipelines(canvas)), 1);
 		await panel.locator('canvas').evaluate(canvas => {
 			const { queue } = canvas.getContext('webgpu').getConfiguration().device;
 			const done = queue.onSubmittedWorkDone.bind(queue);
@@ -198,6 +214,7 @@ test('a software adapter draws the creator first and starts terrain after saving
 		await page.evaluate(() => window.finishPortrait());
 		await page.waitForFunction(() => window.mobpit.renderer.triangles() > 0 &&
 			window.mobpit.pit.arrival.snapshot()?.status === 'playable');
+		assert.equal(await page.locator('#stage').evaluate(canvas => window.wardrobePipelines(canvas)), 1);
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();

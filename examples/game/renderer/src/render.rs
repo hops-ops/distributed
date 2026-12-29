@@ -79,7 +79,9 @@ mod mountains;
 mod overcast;
 mod overgrowth;
 mod panorama;
+mod practice;
 mod props;
+use practice::Training;
 mod rain;
 mod reef;
 mod ruin;
@@ -941,11 +943,20 @@ impl PitRenderer {
             .set_pixel_limit(Some(pixels.max(1)));
     }
 
-    /// Without a graphics card it takes many seconds to translate a shader. Do
-    /// without those that only save time.
+    /// On software WebGPU, spare optional shader translations and use
+    /// fewer triangles for small details in the player's hands.
     #[wasm_bindgen(js_name = spareShaders)]
     pub fn spare_shaders(&self) {
-        if let Some(env) = &mut self.inner.borrow_mut().environment {
+        let inner = &mut *self.inner.borrow_mut();
+        inner.arms.software = true;
+        if inner.grid.is_some() || inner.training.is_some() {
+            inner
+                .avatar_program
+                .compact(&inner.gpu, inner.training.is_some());
+        } else {
+            inner.avatar_program.standard();
+        }
+        if let Some(env) = &mut inner.environment {
             env.solid = Arc::clone(&env.stones[ruin::SOLID]);
             env.idols[0] = Arc::clone(&env.idols[1]);
         }
@@ -1262,7 +1273,7 @@ impl PitRenderer {
     pub fn set_firearm(&self, json: &str) -> Result<(), JsValue> {
         let mut inner = self.inner.borrow_mut();
         if json.is_empty() {
-            inner.arms = Default::default();
+            inner.arms.stow();
         } else {
             inner.arms.frame =
                 serde_json::from_str(json).map_err(|err| JsValue::from_str(&err.to_string()))?;
@@ -2181,7 +2192,7 @@ struct Inner {
     airfield: Option<flight::World>,
     sky: Sky,
     rock: Arc<Material>,
-    training: Option<Arc<Material>>,
+    training: Option<Training>,
     fog_program: Arc<ShaderProgram>,
     particles: particles::Particles,
     avatar_program: avatar::Programs,
@@ -2261,7 +2272,12 @@ impl Inner {
         lighting.hemi_intensity = 0.65;
         lighting.sun_color = 0xffffff;
         lighting.sun_intensity = 0.6;
-        lighting.sun_position = distributed_game_three::Vec3::new(20.0, 50.0, 15.0);
+        lighting.sun_position = if matches!(practice, 1 | 2) {
+            let [west, south] = crate::training::light::SLOPE;
+            distributed_game_three::Vec3::new((-west).into(), 1., south.into())
+        } else {
+            distributed_game_three::Vec3::new(20.0, 50.0, 15.0)
+        };
         let config = RendererConfig {
             fov: 0.8_f64.to_degrees(),
             samples: 4,
@@ -2295,26 +2311,7 @@ impl Inner {
             } else {
                 yard::RANGE
             };
-            let field = crate::training::light::field(room);
-            let light = GpuBuffer::new(
-                gpu.renderer(),
-                bytemuck::cast_slice(&field),
-                BufferAccess::Read,
-            )
-            .map_err(|err| err.to_string())?;
-            let program = ShaderProgram::new(
-                gpu.renderer(),
-                include_str!("render/training.wgsl"),
-                &[&light],
-            )
-            .await
-            .map_err(|err| err.to_string())?;
-            let mut surface = MeshBasicMaterial::default();
-            surface.properties.vertex_colors = true;
-            surface.properties.vertex_program = Some(Arc::new(program));
-            surface.properties.side = Side::Double;
-            surface.properties.fog = false;
-            Some(Arc::new(Material::Basic(surface)))
+            Some(Training::new(&gpu, room).await?)
         } else {
             None
         };
@@ -2326,6 +2323,10 @@ impl Inner {
         let mut box_geometry =
             distributed_game_three::three_rs_wasm::geometry::BoxGeometry::build(1.0, 1.0, 1.0)
                 .map_err(|err| err.to_string())?;
+        if training.is_some() {
+            let count = box_geometry.vertex_count();
+            set_colors(&mut box_geometry, vec![1.; count * 3])?;
+        }
         box_geometry
             .compute_bounding_sphere()
             .map_err(|err| err.to_string())?;
@@ -2725,10 +2726,27 @@ impl Inner {
     }
 
     fn training_mesh(&mut self, root: Object3D, room: (i32, i32)) -> Result<Vec<Object3D>, String> {
-        let material = self.training.as_ref().unwrap_or(&self.rock).clone();
+        let material = self
+            .training
+            .as_ref()
+            .map_or(&self.rock, |t| &t.ground)
+            .clone();
+        // The room root flips north to -Z. Bake that reflection into the
+        // vertices and cancel it on the mesh so the pipeline winding agrees
+        // with a player's weapon. Positions on the parent stay in room units.
+        let base = Pose {
+            scale: Vector3::new(1., 1., -1.),
+            ..Pose::default()
+        };
         let geometry =
-            |m: distributed_game_world::architecture::Mesh| -> Result<Arc<BufferGeometry>, String> {
-                let uv = vec![0.; m.positions.len() / 3 * 2];
+            |mut m: distributed_game_world::architecture::Mesh| -> Result<Arc<BufferGeometry>, String> {
+                let uv = crate::training::surface_uv(&m);
+                for p in m.positions.as_chunks_mut::<3>().0 {
+                    p[2] = -p[2];
+                }
+                for face in m.indices.as_chunks_mut::<3>().0 {
+                    face.swap(1, 2);
+                }
                 let mut geo = mesh_from(m.positions, uv, m.indices)?;
                 set_colors(&mut geo, m.colors)?;
                 Ok(Arc::new(geo))
@@ -2737,7 +2755,7 @@ impl Inner {
             root,
             geometry(crate::training::build(room, self.training.is_some()))?,
             Arc::clone(&material),
-            Pose::default(),
+            base,
         )?;
         let mut targets = Vec::new();
         if room == yard::RANGE {
@@ -2749,7 +2767,7 @@ impl Inner {
                 let shape = if target.moving() { &moving } else { &fixed };
                 let pose = Pose {
                     position: Vector3::new(x.into(), z.into(), y.into()),
-                    ..Pose::default()
+                    ..base
                 };
                 targets.push(self.spawn_material(
                     root,
@@ -3140,6 +3158,11 @@ impl Inner {
 
     fn sync(&mut self, json: &str, elapsed_ms: f64) -> Result<(), String> {
         let mut drawn: Vec<Drawn> = serde_json::from_str(json).map_err(|err| err.to_string())?;
+        if let Some(site) = self.training.as_mut() {
+            if !drawn.iter().any(|e| e.warden.is_some()) {
+                site.hide(&self.gpu)?;
+            }
+        }
         self.street_frame(&mut drawn, elapsed_ms)?;
         self.pet_camera = None;
         if let Some(field) = &mut self.airfield {
@@ -3218,12 +3241,17 @@ impl Inner {
             mix_hex(mob_color(entity.tier), self.tint)
         };
         let model = usize::from(entity.avatar == 1);
+        let warden = entity.warden.is_some() && self.training.is_some();
+        let hide = entity.mine && self.first_person && entity.pilot.is_none();
+        // A solo first-person drill needs a camera anchor, never a skin.
+        // An orbit view changes the appearance key and builds the real rig.
+        let anchor = person && hide && self.training.is_some();
         let appearance = Some(Appearance {
             kind: entity.kind,
             mine: entity.mine,
             tier: entity.tier,
             color,
-            model: person.then_some(model),
+            model: (person && !warden && !anchor).then_some(model),
         });
         let rebuild = self
             .bodies
@@ -3241,9 +3269,9 @@ impl Inner {
                     .dispose(previous.root)
                     .map_err(|err| err.to_string())?;
             }
-            // Every person has exactly one rig. Only the diagnostic ghost
-            // and non-human mobs use the simple geometry path.
-            let models = if person {
+            // Human players use their own wardrobe. The yard's local
+            // training unit uses an articulated target on the same body.
+            let models = if person && !warden && !anchor {
                 Some(
                     self.avatars
                         .as_ref()
@@ -3253,7 +3281,18 @@ impl Inner {
                 None
             };
             let root = self.gpu.scene_mut().insert(NodeKind::Group);
-            let (visual, avatar) = if let Some(models) = models {
+            let (visual, avatar) = if anchor {
+                let group = self.gpu.scene_mut().insert(NodeKind::Group);
+                self.gpu
+                    .scene_mut()
+                    .add(root, group)
+                    .map_err(|err| err.to_string())?;
+                (group, None)
+            } else if let Some(site) = self.training.as_mut().filter(|_| warden) {
+                let (shell, material) = site.warden()?;
+                let id = self.spawn_material(root, shell, material, Pose::default())?;
+                (id, None)
+            } else if let Some(models) = models {
                 let avatar = models.spawn(
                     self.gpu.scene_mut(),
                     root,
@@ -3372,7 +3411,14 @@ impl Inner {
                     .scene_mut()
                     .add(root, group)
                     .map_err(|err| err.to_string())?;
-                let back_mat = self.material(0x1b1b1b);
+                let (back_mat, fill_mat) = if let Some(t) = &self.training {
+                    (t.track.clone(), t.health.clone())
+                } else {
+                    (
+                        self.material(0x1b1b1b),
+                        self.lit_overlay(if mob { 0xe04848 } else { 0x4caf50 }, 1.0),
+                    )
+                };
                 self.spawn_material(
                     group,
                     Arc::clone(&self.box_geom),
@@ -3382,7 +3428,6 @@ impl Inner {
                         ..Pose::default()
                     },
                 )?;
-                let fill_mat = self.lit_overlay(if mob { 0xe04848 } else { 0x4caf50 }, 1.0);
                 let fill = self.spawn_material(
                     group,
                     Arc::clone(&self.box_geom),
@@ -3459,7 +3504,6 @@ impl Inner {
             .ok_or_else(|| format!("missing body {}", entity.k))?;
         let driving = game_sim::mobpit::street::Drive(entity.drive).kind();
         body.seen = true;
-        let hide = entity.mine && self.first_person && entity.pilot.is_none();
         if mob && person {
             let shown = body.raider.drive(
                 crate::raider::Seen {
@@ -3496,6 +3540,22 @@ impl Inner {
             && Kit(entity.gear.unwrap_or_default()).has(SWORD);
         body.firearm
             .animate(held.filter(|_| !hide && reveal > 0.5), dt_ms / 1000.);
+        if let (Some(site), Some(gait)) = (self.training.as_mut(), entity.warden) {
+            site.pose(
+                &self.gpu,
+                crate::training::warden::Step {
+                    at: [entity.x, entity.y],
+                    facing: entity.face,
+                    gait,
+                    carry: body.firearm.carry.unwrap_or_default(),
+                    hp: entity.hp as f32,
+                    dt: dt_ms as f32 / 1000.,
+                    reduced: self.clock.reduced
+                        || self.arms.frame.reduced
+                        || self.arms.frame.no_flash,
+                },
+            )?;
+        }
         if let Some(avatar) = &mut body.avatar {
             avatar.carry(body.firearm.carry);
             avatar.visible = !hide;
@@ -3557,12 +3617,15 @@ impl Inner {
             .map_err(|err| err.to_string())?;
         let gone = creature && entity.dead;
         mesh.visible = !hide && !gone && reveal > 0.;
-        if !person {
+        if warden {
+            mesh.quaternion =
+                Quaternion::from_rotation_y(entity.face as f64 + std::f64::consts::FRAC_PI_2);
+        } else if !person {
             mesh.cast_shadow = detailed;
             mesh.receive_shadow = detailed;
             mesh.quaternion = rotation;
         }
-        let animation = if detailed || person {
+        let animation = if detailed || (person && !warden) {
             let mut pose = body.motion.sample(
                 crate::pose::Sample {
                     travel: entity.travel & game_sim::mobpit::living::MODE,
@@ -3910,7 +3973,7 @@ impl Inner {
             &mut self.rack,
             body.root,
             heading,
-            &self.rock,
+            self.training.as_ref().map_or(&self.rock, |t| &t.replica),
             detailed,
         )?;
         if let Some(blade) = body.blade {
@@ -4085,7 +4148,16 @@ impl Inner {
                 .get_mut(bar)
                 .map_err(|err| err.to_string())?;
             node.position.y = if mob { height + 0.31 } else { 2.05 };
-            if detailed {
+            if self.training.is_some() {
+                let distance = (position + Vector3::Y * node.position.y).distance(eye);
+                let vfov = if self.arms.frame.slot == 0 {
+                    1.2
+                } else {
+                    f64::from(self.arms.frame.fov)
+                };
+                let ratio = (distance * (vfov * 0.5).tan() * 0.17).clamp(0.02, 0.72);
+                node.scale = Vector3::new(ratio, 0.51 * ratio, ratio);
+            } else if detailed {
                 // Bound close-up bars in screen space as a mob approaches
                 // the first-person camera. Keep their scale in the distance.
                 let to_bar = position + Vector3::new(0., node.position.y, 0.) - eye;
@@ -4095,6 +4167,14 @@ impl Inner {
             }
             // A fallen raider has no health left to show.
             node.visible = !hide
+                && (self.training.is_none()
+                    || (!entity.dead
+                        && target < 0.999
+                        && crate::training::light::visible(
+                            (entity.rx, entity.ry),
+                            [eye.x as f32, -eye.z as f32, eye.y as f32],
+                            [entity.x, entity.y, entity.z + 1.29],
+                        )))
                 && !(detailed && entity.mine)
                 && !(mob && entity.dead)
                 && (!detailed || !mob || target < 0.999);
@@ -4861,7 +4941,7 @@ impl Inner {
                 None
             }
         } else {
-            None
+            self.training.as_mut().and_then(|site| site.warmup.take())
         };
         let output = if self.environment.is_some() {
             CanvasOutput::Retained
@@ -4872,8 +4952,18 @@ impl Inner {
             && self.arms.frame.kit().is_some()
             && self.street.current.id() == 0
         {
-            self.arms
-                .present(&mut self.gpu, self.camera, sky.light, self.roofed, output)
+            let practice = self
+                .focus
+                .map(|(_, x, y)| (x, y))
+                .filter(|&xy| yard::practice(xy));
+            self.arms.present(
+                &mut self.gpu,
+                self.camera,
+                sky.light,
+                self.roofed,
+                practice,
+                output,
+            )
         } else {
             self.gpu
                 .present_resized(output)
@@ -5654,6 +5744,9 @@ impl Drawn {
 
 #[derive(Default, Deserialize)]
 struct Drawn {
+    /// Gait phase and stride in metres, set only by the local yard drill.
+    #[serde(default)]
+    warden: Option<[f32; 2]>,
     #[serde(default)]
     flight: [u32; 4],
     #[serde(default)]

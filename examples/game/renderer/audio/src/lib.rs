@@ -38,6 +38,7 @@ use distributed_game_world::sound::{
 };
 use std::cell::RefCell;
 
+mod action;
 mod arms;
 mod companion;
 mod flight;
