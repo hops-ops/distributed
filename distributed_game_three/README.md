@@ -61,9 +61,12 @@ of the frame, and bright light rolls off instead of ending at white.
 
 Mob Pit's wasm-bindgen page stays in `examples/game/renderer` and calls
 this crate for the GPU work. Room layout, `pit_step` and entity sync stay
-in that demo. Habitats spawn the same Fox through `GpuApp::spawn_character`.
+in that demo. The live habitats path does not load the Fox. Developers
+can add `guest=fox` to spawn it through `GpuApp::spawn_character`.
 `examples/game/three_scene` is a second consumer: connected floors,
 outside wall corners, a ramp and that Fox, with no Mob Pit room types.
+`examples/game/three_scene/bench.sh` prints the adapter and frame times
+for 1, 20 and 100 animated Foxes with shadows off and on.
 
 ```rust
 use distributed_game_three::{CameraRig, RendererConfig, Vec3};

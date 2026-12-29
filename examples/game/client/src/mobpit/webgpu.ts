@@ -57,6 +57,7 @@ import { expedition } from './expedition.ts';
 import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
+import { guestFoxEnabled } from './guest-fox.ts';
 import { destination, trainingZone } from './arms/yard-site.ts';
 import type { Particle } from './arms/feedback.ts';
 import { fieldArms } from './arms/field-arms.ts';
@@ -154,7 +155,7 @@ type RendererGlue = AvatarBindings & FlightGlue & {
 	default: () => Promise<unknown>;
 	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
 	pitStepFrame?(frame: Float64Array, seed: number, x: number, y: number): void;
-	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean, practice?: number, airfield?: boolean): Promise<PitView> };
+	PitRenderer: { mount(canvas: HTMLCanvasElement, habitats: boolean, practice?: number, airfield?: boolean, guest?: boolean): Promise<PitView> };
 };
 
 const params = new URLSearchParams(location.search);
@@ -167,6 +168,7 @@ const training = practiceIndex !== 0;
 // creator still need the complete wardrobe before play.
 const deferAvatars = training && params.get('creator') !== '1';
 const habitats = !airfield && !training && (host?.habitats ?? (params.get('world') === 'habitats'));
+const guestFox = guestFoxEnabled(habitats, params.get('guest'));
 const closeOrbit = habitats && params.get('camera') === 'close';
 let initialYaw = host || airfield || training ? undefined : arrivalBearing(params.get('toward') ?? (closeOrbit ? 'east' : null));
 const storedName = (() => {
@@ -355,7 +357,7 @@ async function loadRenderer() {
 		const loader = () => avatarLoader(inputEvents.signal, () => activeView, prepare, cover.progress);
 		let library = deferAvatars ? undefined : loader();
 		const loadAvatars = (view: PitView) => (library ??= loader())(view);
-		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield);
+		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield, guestFox);
 		return { step: glue.pitStepFields, view, glue, loadAvatars, terrain };
 	} catch (error) {
 		// Mount may have configured a device before a later initialization failed.
@@ -1850,7 +1852,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				terrain?.prime();
 				view.dispose();
 				releaseRenderer();
-				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield);
+				view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield, guestFox);
 				activeView = view;
 				if (stopped) { releaseRenderer(); return; }
 				view.setCamera(camera[0], camera[1], camera[2]);

@@ -27,6 +27,11 @@ cargo run --release --locked --manifest-path ../../../Cargo.toml \
 cargo run --release --locked --manifest-path ../../../Cargo.toml \
 	-p distributed_game_world --features bake --example bake_garden -- "$packs/garden.png"
 
+# Developer-only shared Fox. The live habitats path never fetches this file.
+mkdir -p ../client/public/characters
+cp ../../../distributed_game_three/assets/fox.glb ../client/public/characters/fox.glb
+cp ../../../distributed_game_three/assets/FOX.md ../client/public/characters/FOX.md
+
 # The authenticated host loads the same renderer module as the standalone page.
 dest=../sveltekit/static/mobpit-renderer
 mkdir -p "$dest"

@@ -195,6 +195,20 @@ impl GpuApp {
         Ok(())
     }
 
+    /// Stop the directional sun from writing the shadow atlas.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError`] when the sun node is stale.
+    pub fn disable_shadows(&mut self) -> Result<(), GpuError> {
+        let sun = self.sun_node();
+        self.scene_mut()
+            .get_mut(sun)
+            .map_err(|err| GpuError(err.to_string()))?
+            .cast_shadow = false;
+        Ok(())
+    }
+
     /// Set whether `node` casts and receives shadows.
     ///
     /// # Errors

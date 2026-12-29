@@ -241,12 +241,14 @@ impl PitRenderer {
         habitats: bool,
         training: Option<u8>,
         airfield: Option<bool>,
+        guest: Option<bool>,
     ) -> Result<PitRenderer, JsValue> {
         let inner = Inner::mount(
             canvas.clone(),
             habitats,
             training.unwrap_or(0),
             airfield.unwrap_or(false),
+            guest.unwrap_or(false),
         )
         .await
         .map_err(|err| JsValue::from_str(&err))?;
@@ -2259,6 +2261,7 @@ impl Inner {
         habitats: bool,
         practice: u8,
         airfield: bool,
+        guest: bool,
     ) -> Result<Self, String> {
         let mut lighting = distributed_game_three::LightingConfig::outdoor();
         lighting.sky = 0xffffff;
@@ -2434,9 +2437,9 @@ impl Inner {
         if !habitats {
             inner.grid_props = Some(props::Batches::new(&mut inner)?);
         }
-        if habitats {
+        if crate::guest_flag::guest_fox_enabled(habitats, guest.then_some("fox")) {
             let parent = inner.gpu.insert_group();
-            inner.guest = Some(guest::Guest::spawn(&mut inner.gpu, parent)?);
+            inner.guest = Some(guest::Guest::spawn(&mut inner.gpu, parent).await?);
         }
         Ok(inner)
     }
