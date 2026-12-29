@@ -6468,7 +6468,7 @@ fn set_stone_colors(
 fn set_fibre_colors(mesh: &mut BufferGeometry, colors: &[f32]) -> Result<(), String> {
     set_packed_colors(
         mesh,
-        "tangent",
+        true,
         colors,
         std::iter::repeat_n(0., colors.len() / 3),
     )

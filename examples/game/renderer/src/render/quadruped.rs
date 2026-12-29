@@ -105,6 +105,7 @@ impl Herd {
             &[
                 include_str!("sunlight.wgsl"),
                 &skin,
+                distributed_game_three::gpu::SHADOW_PAYLOAD_WGSL,
                 include_str!("fibre.wgsl"),
                 include_str!("charm-color.wgsl"),
                 include_str!("quadruped-contact.wgsl"),
