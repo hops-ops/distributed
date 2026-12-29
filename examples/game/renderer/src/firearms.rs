@@ -294,6 +294,18 @@ impl Shape {
 mod tests {
     use super::*;
 
+    fn assert_outward(mesh: &Shape) {
+        // The foreground culls back faces, including single-sided glass,
+        // stamped numerals and the camera-facing flash. Ignore collapsed
+        // corners where the triangle has zero area within f32 precision.
+        for face in mesh.indices.as_chunks::<3>().0 {
+            let vertices = face.map(|i| mesh.vertices[i as usize]);
+            let [a, b, c] = vertices.map(|v| Vec3::from(v.position));
+            let normal: Vec3 = vertices.iter().map(|v| Vec3::from(v.normal)).sum();
+            assert!((b - a).cross(c - a).dot(normal) >= -1e-4, "{vertices:?}");
+        }
+    }
+
     #[test]
     fn complete_bounded_meshes_for_all_legal_combinations() {
         for slot in [2, 3, 4, 5, 8] {
@@ -308,6 +320,7 @@ mod tests {
                     m.vertices.len()
                 );
                 assert!(m.indices.iter().all(|i| (*i as usize) < m.vertices.len()));
+                assert_outward(&m);
                 for v in &m.vertices {
                     assert!(Vec3::from(v.position).is_finite());
                     assert!(Vec3::from(v.normal).is_normalized(), "{kit:?} {v:?}");
@@ -329,6 +342,7 @@ mod tests {
                     .map(|v| (v.part as u8, v.finish as u8))
                     .collect::<BTreeSet<_>>()
             };
+            assert_outward(&compact);
             assert_eq!(surfaces(&compact), surfaces(&full));
             assert!(
                 compact.indices.len() * 2 < full.indices.len(),

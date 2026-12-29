@@ -105,7 +105,13 @@ fn pipeline(
             buffers: if weapon { &buffers } else { &[] },
             compilation_options: Default::default(),
         },
-        primitive: Default::default(),
+        // The view mesh looks along +Z. Its outward normals point toward
+        // the eye on clockwise faces. The composite is a screen triangle.
+        primitive: wgpu::PrimitiveState {
+            front_face: wgpu::FrontFace::Cw,
+            cull_mode: weapon.then_some(wgpu::Face::Back),
+            ..Default::default()
+        },
         depth_stencil: depth.map(|format| wgpu::DepthStencilState {
             format,
             depth_write_enabled: true,

@@ -54,7 +54,8 @@ the actual distance to contact, which can differ from the painted mark.
   the wrist. A cartridge leaves the ejection port at the action's stop.
 - The [foreground pass](../src/render/firearms.rs) owns its depth buffer
   and reuses the indexed build while the trigger, action, magazine, hands
-  and cases move. The [shader](../src/render/firearms.wgsl) shades metal,
+  and cases move. The renderer skips offscreen parts and back faces
+  before shading. The [shader](../src/render/firearms.wgsl) shades metal,
   wood, rubber, cloth, enamel, luminous coils and glass. A procedural
   stencil prints the seed. Paired depth samples shade contact points
   where parts meet. To focus, the composite reconstructs depth in millimetres

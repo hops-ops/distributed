@@ -134,7 +134,7 @@ impl Shape {
                 0.,
             );
         }
-        self.indices.extend([0, 1, 2, 2, 3, 0].map(|i| first + i));
+        self.indices.extend([0, 2, 1, 2, 0, 3].map(|i| first + i));
     }
 
     /// A decimal build number on the receiver, read from either side.
