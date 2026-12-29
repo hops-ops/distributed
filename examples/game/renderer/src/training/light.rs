@@ -1,12 +1,17 @@
 //! Orthographic visibility from a fixed afternoon sun. For each covered
 //! cell, store the topmost intersection of that shaft of sunlight with
-//! the room's cover. Generated once, only for the selected practice floor.
+//! the room's cover and the amount of sky blocked at the floor.
+//! Generated once, only for the selected practice floor.
 use super::*;
 pub const SLOPE: [f32; 2] = [0.82, 0.55];
 const SCALE: f32 = 16.;
 const WEST: f32 = -24.;
 const SOUTH: f32 = -24.;
 const WIDTH: usize = 768;
+// Keep one f32 per sample. The integer is height in 1/1024 m increments,
+// the fraction is the local occlusion. Even the tallest mast leaves ten
+// fractional bits. The paired decode lives in training.wgsl.
+const PRECISION: f32 = 1024.;
 
 struct Sun {
     depth: Vec<f32>,
@@ -33,8 +38,32 @@ impl Sun {
                 let far = exit.min((x - low[0]) / SLOPE[0]);
                 if near < far {
                     let cell = &mut depth[row * WIDTH + col];
-                    *cell = cell.max(far);
+                    *cell = cell.max((far * PRECISION).round());
                 }
+            }
+        }
+    }
+
+    // Ambient light also falls off on the sunny side of an obstacle.
+    // Bake a short skirt at ground level, independent of sun direction.
+    fn contact(b: yard::Block, depth: &mut [f32], rows: usize) {
+        if b.z > FLOOR + 0.01 {
+            return;
+        }
+        let reach = (b.h * 0.48).clamp(0.2, 0.86);
+        let span = |v: f32, radius: f32, limit: usize| {
+            ((v - radius - reach) * SCALE).floor().max(0.) as usize
+                ..(((v + radius + reach) * SCALE).ceil() as usize).min(limit)
+        };
+        let (x, y) = (b.x - WEST, b.y - SOUTH);
+        let columns = span(x, b.w * 0.5, WIDTH);
+        for row in span(y, b.d * 0.5, rows) {
+            let dy = (((row as f32 + 0.5) / SCALE - y).abs() - b.d * 0.5).max(0.);
+            for col in columns.clone() {
+                let dx = (((col as f32 + 0.5) / SCALE - x).abs() - b.w * 0.5).max(0.);
+                let f = (1. - (dx * dx + dy * dy).sqrt() / reach).max(0.);
+                let cell = &mut depth[row * WIDTH + col];
+                *cell = cell.max(cell.floor() + 0.68 * f * f);
             }
         }
     }
@@ -43,6 +72,9 @@ impl Sun {
         let mut depth = vec![0.; WIDTH * rows];
         for b in casters(room) {
             Self::capture(b, &mut depth, rows);
+        }
+        for b in yard::obstacles(room) {
+            Self::contact(b, &mut depth, rows);
         }
         Self { depth, rows }
     }
@@ -152,10 +184,15 @@ mod tests {
         let at = |map: &[f32], x: f32, y: f32| {
             map[8 + ((y - SOUTH) * SCALE) as usize * WIDTH + ((x - WEST) * SCALE) as usize]
         };
-        assert_eq!(at(&yard, 2.1, 1.), 2.7);
+        assert!((at(&yard, 2.1, 1.).floor() / PRECISION - 2.7).abs() < 0.001);
+        // The same texel carries a soft contact on the unshadowed side.
+        let edge = at(&yard, -0.8, 1.);
+        assert_eq!(edge.floor(), 0.);
+        assert!(edge.fract() > at(&yard, -1.1, 1.).fract());
+        assert!(at(&yard, -1.1, 1.).fract() > 0.);
         assert_eq!(at(&yard, -2., 1.), 0.);
         let range = field(yard::RANGE);
-        assert!(at(&range, 0., -14.) > 3.8);
+        assert!(at(&range, 0., -14.).floor() / PRECISION > 3.8);
         assert!(at(&range, 0., 84.) == 0.);
     }
     #[test]

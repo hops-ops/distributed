@@ -2723,7 +2723,7 @@ impl Inner {
         let material = self.training.as_ref().unwrap_or(&self.rock).clone();
         let geometry =
             |m: distributed_game_world::architecture::Mesh| -> Result<Arc<BufferGeometry>, String> {
-                let uv = vec![0.; m.positions.len() / 3 * 2];
+                let uv = crate::training::surface_uv(&m);
                 let mut geo = mesh_from(m.positions, uv, m.indices)?;
                 set_colors(&mut geo, m.colors)?;
                 Ok(Arc::new(geo))

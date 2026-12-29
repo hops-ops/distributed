@@ -17,33 +17,37 @@ fn port_noise(v:vec2f)->f32{
 }
 fn port_sky(ray:vec3f,sun:vec3f)->vec3f{
     let horizon=vec3f(.95,.863,.702);
-    var sky=mix(horizon,vec3f(.18,.474,.685),smoothstep(-.07,.63,ray.y));
+    var sky=mix(horizon,vec3f(.132,.385,.64),smoothstep(-.07,.60,ray.y));
     let p=5.8*ray.xz/(max(.01,ray.y)+.25);
     let clouds=port_noise(p*.61)*.49+port_noise(p*1.4+.721)*.27+port_noise(p*3.37)*.16+port_noise(p*8.4)*.08;
-    let w=smoothstep(.46,.71,clouds)*smoothstep(.01,.29,ray.y);
+    let w=smoothstep(.492,.702,clouds)*smoothstep(.02,.29,ray.y);
     let glow=max(0.,dot(ray,sun));
     sky=mix(sky,vec3f(1.,.978,.91),w*.72);
     return sky+vec3f(1.,.82,.56)*(.22*pow(glow,8.)+.31*pow(glow,65.)+smoothstep(.9994,.9997,glow));
 }
 
-fn sun_sample(ij:vec2i,z:f32,width:i32)->f32 {
-    let h=shafts[8+ij.y*width+ij.x];
-    return smoothstep(z+.021,z+.085,h);
+// One float holds the height in 1/1024 m and fractional ground
+// occlusion. Filter the visibility after the depth test, never before.
+fn sun_sample(ij:vec2i,z:f32,width:i32)->vec2f {
+    let sample=shafts[8+ij.y*width+ij.x];
+    let h=floor(sample)/1024.;
+    return vec2f(smoothstep(z+.021,z+.085,h),fract(sample));
 }
-fn direct_sun(p:vec3f,n:vec3f)->f32{
+fn port_light(p:vec3f,n:vec3f)->vec2f{
     let origin=vec2f(shafts[0],shafts[1]);
     let slope=vec2f(shafts[4],shafts[5]);
     let size=vec2f(shafts[6],shafts[7]);
     let surface_p=p+n*.046;
     let h=surface_p.y-shafts[3];
     let cell=(surface_p.xz+h*slope-origin)*shafts[2]-.5;
-    if any(cell<vec2f(0.))||any(cell>=size-1.){return 1.;}
+    if any(cell<vec2f(0.))||any(cell>=size-1.){return vec2f(1.,0.);}
     let w=i32(size.x);
     let k=vec2i(floor(cell));
     let f=fract(cell);
     let a=mix(sun_sample(k,h,w),sun_sample(k+vec2i(1,0),h,w),f.x);
     let b=mix(sun_sample(k+vec2i(0,1),h,w),sun_sample(k+vec2i(1,1),h,w),f.x);
-    return 1.-.9*mix(a,b,f.y);
+    let sha=mix(a,b,f.y);
+    return vec2f(1.-.92*sha.x,sha.y);
 }
 
 // A single reflection from polished range steel. Test the static cover
@@ -74,7 +78,7 @@ fn port_plate(p:vec3f,ray:vec3f,sun:vec3f)->vec3f {
     }
     if t>=150. {return port_sky(ray,sun);}
     let hit=p+ray*t;
-    let diffuse=albedo*(vec3f(.65,.73,.83)+vec3f(.95,.8,.64)*direct_sun(hit,normal)*max(0.,dot(sun,normal)));
+    let diffuse=albedo*(vec3f(.65,.73,.83)+vec3f(.95,.8,.64)*port_light(hit,normal).x*max(0.,dot(sun,normal)));
     return sqrt(diffuse/(diffuse+.81));
 }
 
@@ -95,14 +99,24 @@ fn shade(s:VertexOut,base:vec4f)->vec4f{
     var factor=1.+(dust-.5)*.125+(mottle-.5)*.15+(salt-.5)*.13+grain*.19*(1.-smoothstep(.01,.11,pixel));
     var bare=base.rgb;
     let height=p.y-shafts[3];
-    if shafts[7]<1000. && abs(n.z)>.98 && distance(bare,vec3f(.38,.71,.77))<.025 {
+    // Surface roles in training::surface_uv. The rear and front of a
+    // silver plate reflect, while the steel edge keeps a satin finish.
+    let role=u32(round(s.uv.x));
+    if role==3u && abs(n.z)>.98 {
         let offset=vec3f(grain,salt-.5,0.)*.003;
         let reflected=port_plate(p,reflect(-to_eye,normalize(n+offset)),sun);
         let patina=vec3f(.43,.66,.71)*factor;
         let silver=mix(patina,reflected*vec3f(.89,1.,1.06),.78);
         return vec4f(silver,1.);
     }
+    let lighting=port_light(p,n);
+    let sunlit=lighting.x;
+    let wall=abs(n.y)<.1;
+    let face=vec2f(dot(p.xz,abs(n.zx)),height);
+    var occlusion=1.;
+    var gloss=.065;
     if abs(height)<.013 && n.y>.98 {
+        occlusion=1.-lighting.y;
         // Slab edges hold grime. A worn arc of two tyre tracks crosses
         // both the expansion joints and the paint in the loading area.
         let lane=shafts[7]>1000.;
@@ -116,26 +130,62 @@ fn shade(s:VertexOut,base:vec4f)->vec4f{
         let pits=smoothstep(.54,.82,salt*.46+mottle*.37+grain*.31+dust*.17);
         let grind=(1.-smoothstep(0.,.13,border))*(.13+.24*salt);
         factor*=1.-grind-tyre*(.09+.24*dust)-.076*smoothstep(.65,.68,dust);
-        if height>.002 {
+        if role==8u {
             bare=mix(bare,vec3f(.18,.19,.17),min(1.,pits*.85+tyre*.26));
         }
-    } else if abs(n.y)<.1 && height>=0. && height<4. {
-        // Rain streaks on the wall and darker salt deposits at its foot.
-        let streaks=port_noise(vec2f((p.x+p.z)*6.,height*.52)+salt*.03);
-        factor*=1.+(streaks-.5)*.18-.21*(1.-smoothstep(.03,.45+streaks*.6,height));
+    } else if role==4u || role==5u {
+        // Faults pick out the ledges in the cut rock. The earth bank on
+        // the range is finer, with compressed lifts of sand and clay.
+        let ledge=(height+.25*mottle+.7*dust+.08*(p.x+p.z))*select(1.2,3.7,role==5u);
+        let band=port_noise(vec2f(ledge,face.x*.45));
+        let shale=smoothstep(.52,.79,band+.21*(salt-.5));
+        bare=mix(bare,bare*vec3f(1.41,1.23,1.07),shale);
+        factor*=.7+.5*band+.23*(salt-.5);
+        gloss=.016;
+    } else if wall && height>=0. && height<4. {
+        let streaks=port_noise(face*vec2f(6.,.52)+salt*.03);
+        let foot=1.-smoothstep(.015,.42+streaks*.45,height);
+        factor*=1.+(streaks-.5)*.24-.31*foot;
+        occlusion=1.-.42*foot;
+        if role==1u || role==6u {
+            let board=floor(height*select(5.45,4.1667,role==6u));
+            let fiber=port_noise(vec2f(face.x*1.75,height*71.+board*1.3+mottle*2.));
+            let ring=sin(height*137.+dust*12.+fiber*1.6);
+            factor*=.91+.38*(fiber-.5)+.17*port_hash(vec2f(board,2.))+.072*ring*(1.-smoothstep(.012,.065,pixel));
+            bare=mix(bare,vec3f(.22,.14,.084),.45*foot);
+            gloss=.023;
+        } else if role==2u {
+            let patina=.25*salt+.32*mottle+.38*streaks+.26*foot+.12*grain;
+            let rust=smoothstep(.765,.91,patina);
+            bare=mix(bare,vec3f(.23,.069,.028),rust*.68);
+            let scratch=smoothstep(.71,.87,.64*salt+.26*dust+.21*grain);
+            bare=mix(bare,vec3f(.48,.50,.47),scratch*.34*(1.-smoothstep(.018,.073,pixel)));
+            gloss=.27*(1.-rust);
+        } else if role==7u {
+            // Holes left by the form ties in poured concrete, with a
+            // small chip at the rim and a dark streak just below.
+            let pitch=vec2f(1.18,.65);
+            let offset=(fract((face+vec2f(.12,.08))/pitch)-.5)*pitch;
+            let r=length(offset)+grain*.007;
+            let aa=clamp(pixel*.4,.003,.048);
+            let visible=1.-smoothstep(.034,.092,pixel);
+            let hole=1.-smoothstep(.021-aa,.021+aa,r);
+            let rim=1.-smoothstep(.029-aa,.029+aa,r);
+            let trail=(1.-smoothstep(.01,.046,abs(offset.x)))*smoothstep(-.31,-.021,offset.y)*step(offset.y,0.);
+            factor*=1.+visible*(.27*rim-.94*hole-.21*trail);
+            gloss=.017;
+        }
     }
-    let sunlit=direct_sun(p,n);
-    let sky=vec3f(.50,.62,.77)*(.65+.35*n.y)+vec3f(.19,.145,.09)*(1.-n.y);
-    let contact=mix(.72,1.,smoothstep(shafts[3],shafts[3]+.44,p.y)+max(0.,n.y)*.84);
-    let light=sky*min(contact,1.)+vec3f(1.04,.87,.62)*sunlit*max(0.,dot(sun,n));
+    let sky=vec3f(.38,.52,.72)*(.66+.34*n.y)+vec3f(.14,.103,.061)*(1.-n.y);
+    let light=sky*occlusion+vec3f(1.21,.96,.66)*sunlit*max(0.,dot(sun,n));
     let edge=pow(1.-clamp(dot(n,to_eye),0.,1.),3.);
     let white=vec3f(1.,.81,.63)*sunlit*pow(max(0.,dot(reflect(-sun,n),to_eye)),40.);
-    var c=bare*light*factor+.074*white+(.008+.054*edge)*sky;
+    var c=bare*light*factor+gloss*white+(.005+(.042+gloss*.38)*edge)*sky*occlusion;
     // Orange and cyan safety markings retain contrast in the shade.
     let safety=select(0.,1.,bare.r>.71 || bare.b>.68);
     c+=safety*bare*.32;
     let d=length(eye);
-    let air=select(.009,.0029,shafts[7]>1000.);
+    let air=select(.006,.0024,shafts[7]>1000.);
     let veil=1.-exp(-air*max(0.,d-9.));
     let pastel=mix(vec3f(.70,.80,.84),vec3f(.99,.86,.71),pow(max(0.,dot(-to_eye,sun)),4.));
     let display=sqrt(c/(c+vec3f(.81)));
