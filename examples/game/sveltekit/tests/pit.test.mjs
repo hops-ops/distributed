@@ -153,7 +153,10 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		const gpuArgs = ['--mute-audio', ...webGpuArgs(process.platform === 'linux' || process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')];
 		browser = await chromium.launch({ channel: 'chromium', args: gpuArgs });
 		const probe = await browser.newPage();
-		await probe.goto(ORIGIN);
+		// Preserve only the named city on sign-in, including behind OIDC.
+		await probe.goto(`${ORIGIN}/pit?city=1&zone=pit.9.9&name=guest`);
+		await probe.waitForURL(`${ORIGIN}/?city=1`);
+		assert.equal(await probe.locator('input[name=redirectTo]').first().inputValue(), '/pit?city=1');
 		const gpu = await probe.evaluate(async () => {
 			const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
 			if (!adapter) return null;
@@ -323,6 +326,21 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		await activate(page.locator('.player-data summary'));
 		await page.getByTestId('xp').waitFor();
 		assert.ok(Number.isFinite(Number(await page.getByTestId('xp').textContent())));
+		const cityLink = page.getByRole('link', { name: 'Visit Coppercross' });
+		assert.equal(await cityLink.getAttribute('href'), '/pit?city=1');
+		// Exercise the signed route even on the slow software adapter.
+		const market = await fetch(`${ORIGIN}/pit?city=1&zone=pit.9.9`, { headers: { cookie }, redirect: 'manual' });
+		assert.equal(market.status, 200);
+		assert.ok((await market.text()).includes('href="/pit?city=0"'), 'the signed market has a return link');
+		if (companion && !gpu?.fallback) {
+			await activate(cityLink);
+			await waitForGame(page, false, 'pit.20.-60');
+			await page.waitForFunction(() => window.mobpit.renderer.streetStats()[6] > 4, null, ready);
+			await activate(page.locator('.player-data summary'));
+			await activate(page.getByRole('link', { name: 'Return to entrance' }));
+			await waitForGame(page);
+			await activate(page.locator('.player-data summary'));
+		}
 		if (companion) {
 			// Enter the airfield in the same account, on foot, and leave
 			// through its HUD. The signed character must travel both ways.

@@ -1,4 +1,5 @@
 import { PIT_WORLD, type MobpitPures, type PitRoomContext, type RoomTerrain } from '#mobpit';
+import { MARKET } from './coppercross.ts';
 import { iceAt, waterLevel, type RoomSurvey } from './map-survey.ts';
 
 export const MAP_TILE_SIZE = 128;
@@ -20,7 +21,7 @@ const namedSites = new Map<string, string>([
 	['-3,-1', 'Ink World'], ['-4,-3', 'Neon World'], ['9,-1', 'Crystal Cavern'], ['10,-2', 'Neon Cavern'],
 	['-3,-13', 'Basalt Pass'], ['-1,-20', 'Slate Pass'], ['-3,20', 'Sandstone Pass'], ['60,-4', 'Granite Pass'],
 	['4,0', 'Old Wood'], ['4,-1', 'Temple Portal'], ['1,-1', 'Mason’s Wall'],
-	['2,-2', 'Mason’s Cottage'], ['20,-60', 'Coppercross'], ['428,-106', 'Kestrel Sound']
+	['2,-2', 'Mason’s Cottage'], [`${MARKET.x},${MARKET.y}`, 'Coppercross'], ['428,-106', 'Kestrel Sound']
 ]);
 
 export function atlasName({ seed, x, y }: PitRoomContext): string | undefined {

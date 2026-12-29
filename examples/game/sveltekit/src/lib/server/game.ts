@@ -103,7 +103,7 @@ export const tickets = createGameTicketHandler({
 });
 
 /** `pit.<x>.<y>` → `[x, y]`. */
-function parseRoom(zone: string | undefined): [number, number] | undefined {
+export function parseRoom(zone: string | undefined): [number, number] | undefined {
 	const m = zone === undefined ? null : /^pit\.(-?\d+)\.(-?\d+)$/.exec(zone);
 	return m === null ? undefined : [Number(m[1]), Number(m[2])];
 }

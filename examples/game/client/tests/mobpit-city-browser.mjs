@@ -88,6 +88,9 @@ test('Coppercross shares a new entrance, upstairs route and collapse with a late
 		await floor('Floor I');
 		await page.keyboard.press('KeyM');
 		await page.locator('.pit-rooms.chart-open').waitFor();
+		const way = page.getByRole('button', { name: /Coppercross.*Track/ });
+		await way.click();
+		assert.equal(await page.locator('.chart-market').getAttribute('aria-pressed'), 'true');
 		assert.equal(await map.getAttribute('data-floor'), null);
 		await page.keyboard.press('Escape');
 		await floor('Floor I');

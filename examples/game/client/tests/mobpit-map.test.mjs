@@ -4,8 +4,17 @@ import test from 'node:test';
 import { createMobpitPures, PIT_WORLD } from '../src/generated/mobpit/index.ts';
 import { atlasName, chartRoom, rasterTopography, surveyPoint, surveyableRoom, MAP_TILE_SIZE } from '../src/mobpit/map-topography.ts';
 import { floorAt, parkedRides, rideNear } from '../src/mobpit/map-city.ts';
+import { marketBearing } from '../src/mobpit/coppercross.ts';
 import { TerrainMap } from '../src/mobpit/map-tiles.ts';
 import { nearestPassage, passageProfile } from '../src/mobpit/map-passage.ts';
+
+test('the Coppercross compass guides from spawn and points back after an overshoot', () => {
+	const here = (x, y) => marketBearing(x, y, PIT_WORLD.roomSize);
+	assert.equal(here(0, 0).label, 'SSE · 2.53 km');
+	assert.equal(here(800, -2400).label, 'Market');
+	assert.equal(here(810, -2400).label, 'W · 10 m');
+	assert.equal(here(800, -2425).angle, 0);
+});
 
 const water = (pixels, col, row) => {
 	const k = (row * MAP_TILE_SIZE + col) * 4;

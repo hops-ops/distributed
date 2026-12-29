@@ -85,6 +85,12 @@
   <a href={habitats ? '/pit?world=grid' : '/pit'} data-sveltekit-reload>
    {habitats ? 'Show grid' : 'Explore habitats'}
   </a>
+  {#if data.city}
+   <a href="/pit?city=0" data-sveltekit-reload>Return to entrance</a>
+   <p>Coppercross · Press M for the street map. Find the red car north of the crossroads and press F beside it.</p>
+  {:else}
+   <a href="/pit?city=1" data-sveltekit-reload>Visit Coppercross</a>
+  {/if}
   {#if webgpu}<a href="/pit?airfield=1" data-sveltekit-reload>Fly at Kestrel Sound</a>{/if}
  {/if}
  {#if webgpu && !atField}

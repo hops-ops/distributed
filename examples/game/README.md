@@ -107,6 +107,15 @@ opens the seed collection. Choose **Field guide** in the atlas for
 [interactive routes](http://localhost:5173/guide/) or see the
 [world guide](renderer/README.md#habitats) for controls and verification.
 
+From the signed-in game, choose **Player stats → Visit Coppercross** or open
+`/pit?city=1`. This opens the market in room `pit.20.-60` with your character.
+To travel there yourself, open the map with **M** and choose **Track** next
+to Coppercross. The compass points straight to the market, about 2.53 km
+south-southeast of the entrance on the default seed.
+Use **Player stats → Return to entrance** to get back to `pit.0.0`.
+The [standalone market](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&toward=north)
+uses the local demo's guest login.
+
 In [Coppercross](renderer/README.md#walking-coppercross), the world keeps
 running while you explore furnished shops and climb the guild hall's six
 upper floors. The minimap switches to a floor plan as you enter. The

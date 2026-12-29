@@ -1,4 +1,5 @@
 import { PIT_WORLD, type MobpitPures, type CityLot, type Platform } from '#mobpit';
+import { MARKET, marketBearing } from './coppercross.ts';
 import { drawPassage, nearestPassage, passageProfile, type Passage } from './map-passage.ts';
 import { surveyableRoom } from './map-topography.ts';
 import { parseRoomSurveys, type Landmark, type SiteKind } from './map-survey.ts';
@@ -49,7 +50,15 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 	streetHint.className = 'street-hint';
 	streetHint.textContent = 'Point or tap to identify a building or parked ride';
 	features.append(flame, scar, streetHint);
-	panel.prepend(header);
+	const market = document.createElement('button');
+	market.className = 'chart-market';
+	market.type = 'button';
+	market.title = 'Mark the market in room ' + MARKET.x + ', ' + MARKET.y + ' on the compass';
+	market.innerHTML = '<i aria-hidden="true">↑</i>Coppercross <span></span><b>Track</b>';
+	const arrow = market.querySelector('i')!, bearing = market.querySelector('span')!;
+	const tracking = market.querySelector('b')!;
+	market.hidden = true;
+	panel.prepend(header, market);
 	panel.append(key, features, profile);
 	const location = header.querySelector('small')!;
 	const heading = header.querySelector('strong')!;
@@ -57,6 +66,13 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 	const [out, into, close] = header.querySelectorAll('button');
 	const events = new AbortController();
 	const { signal } = events;
+	let guiding = false;
+	market.setAttribute('aria-pressed', 'false');
+	market.addEventListener('click', () => {
+		guiding = !guiding;
+		market.setAttribute('aria-pressed', String(guiding));
+		tracking.textContent = guiding ? 'Clear' : 'Track';
+	}, { signal });
 	let expanded = false;
 	let span = ROOM * 3;
 	let pointer: { u: number; v: number } | undefined;
@@ -247,10 +263,54 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 		events.abort();
 	}, { signal });
 
+	function guide(ctx: CanvasRenderingContext2D, seed: number, cx: number, cy: number, width: number) {
+		if (!expanded && (!guiding || canvas.dataset.floor)) return;
+		const available = seed === PIT_WORLD.defaultSeed && surveyableRoom(Math.round(cx / ROOM), Math.round(cy / ROOM));
+		if (expanded && market.hidden === available) market.hidden = !available;
+		if (!available) return;
+		const { angle, metres, label } = marketBearing(cx, cy, ROOM);
+		if (expanded) {
+			if (bearing.textContent !== label) bearing.textContent = label;
+			const rotation = 'rotate(' + Math.round(angle * 180 / Math.PI) + 'deg)';
+			if (arrow.style.transform !== rotation) arrow.style.transform = rotation;
+		}
+		if (!guiding || metres < 6) return;
+		// The minimap clips to a circle. Stay inside the north tick and
+		// scale bar. Switch to a ring when the actual junction is visible.
+		const limit = width / 2 - 38;
+		const radius = width * metres / span;
+		ctx.save();
+		ctx.translate(width / 2, width / 2);
+		ctx.rotate(angle);
+		ctx.translate(0, -Math.min(limit, radius));
+		ctx.beginPath();
+		if (radius > limit) {
+			ctx.moveTo(0, -9);
+			ctx.lineTo(7, 6);
+			ctx.lineTo(0, 3);
+			ctx.lineTo(-7, 6);
+			ctx.closePath();
+			ctx.fillStyle = '#ffe598';
+			ctx.fill();
+			ctx.strokeStyle = '#102526';
+			ctx.lineWidth = 2;
+		} else {
+			ctx.arc(0, 0, 7, 0, Math.PI * 2);
+			ctx.strokeStyle = '#102526';
+			ctx.lineWidth = 5;
+			ctx.stroke();
+			ctx.strokeStyle = '#ffe598';
+			ctx.lineWidth = 2.5;
+		}
+		ctx.stroke();
+		ctx.restore();
+	}
+
 	function read(ctx: CanvasRenderingContext2D, seed: number, cx: number, cy: number, width: number,
 		layout: (seed: number, x: number, y: number) => { platforms: readonly Platform[]; lots: readonly CityLot[] } | undefined) {
 		centre.x = cx;
 		centre.y = cy;
+		guide(ctx, seed, cx, cy, width);
 		if (!expanded) return;
 		if (selectionSeed !== undefined && selectionSeed !== seed) select();
 		selectionSeed = seed;

@@ -1,24 +1,27 @@
 <script lang="ts">
+	import { page } from '$app/state';
 	let { data } = $props();
+	const city = $derived(page.url.searchParams.get('city') === '1');
+	const destination = $derived(city ? '/pit?city=1' : '/pit');
 </script>
 
 <main>
 	{#if data.session?.user}
 		<p>Signed in as <strong>{data.session.user.name}</strong>.</p>
-		<a href="/pit" data-testid="enter">Enter the pit →</a>
+		<a href={destination} data-testid="enter">{city ? 'Visit Coppercross' : 'Enter the pit'} →</a>
 	{:else}
-		<h1>Sign in</h1>
+		<h1>{city ? 'Sign in to visit Coppercross' : 'Sign in'}</h1>
 		{#if data.oidcAuth}
 			<form method="POST">
 				<input type="hidden" name="providerId" value="oidc" />
-				<input type="hidden" name="redirectTo" value="/pit" />
+				<input type="hidden" name="redirectTo" value={destination} />
 				<button data-testid="signin-oidc">Sign in with your account</button>
 			</form>
 		{/if}
 		{#if data.devAuth}
 			<form method="POST">
 				<input type="hidden" name="providerId" value="dev" />
-				<input type="hidden" name="redirectTo" value="/pit" />
+				<input type="hidden" name="redirectTo" value={destination} />
 				<label>Username <input name="username" required pattern="[a-z][a-z0-9_\-]{'{'}2,15{'}'}" /></label>
 				<button data-testid="signin">Sign in</button>
 			</form>
