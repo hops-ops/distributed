@@ -7,6 +7,7 @@ use std::ops::Range;
 
 mod daylight;
 mod facade;
+pub(crate) mod far;
 mod fittings;
 pub(crate) mod fixtures;
 mod signs;
@@ -285,6 +286,31 @@ impl Shop<'_> {
     }
 }
 
+/// A number of its own for each house.
+fn own(b: &Building) -> f32 {
+    grid::unit(grid::hash32(b.key ^ 77))
+}
+
+/// Which of the colours of render it has.
+fn coat(b: &Building) -> u8 {
+    ((b.key >> 5) % 6) as u8
+}
+
+/// What its joinery is painted with, as `render/ruin/lumber.wgsl` numbers it.
+fn paint(b: &Building) -> u8 {
+    [11, 3, 12, 13, 2, 14][(b.key >> 8) as usize % 6]
+}
+
+/// The storeys that are lit in the evening, one bit for each: all of the hall, shops, and most
+/// of the flats over them.
+fn lit(b: &Building) -> u32 {
+    if b.trade == Trade::Hall {
+        !0
+    } else {
+        1 | grid::hash32(b.key ^ 5) | grid::hash32(b.key ^ 6)
+    }
+}
+
 pub(super) fn build(
     m: &mut Architecture,
     trees: &mut Architecture,
@@ -319,27 +345,14 @@ pub(super) fn build(
             Trade::Inn => DYES[0],
             Trade::Cloth => DYES[(b.key as usize >> 8) % 6],
         };
-        let style = if b.trade == Trade::Hall {
-            Style::Ashlar
-        } else if b.key & 4 == 0 {
-            Style::Brick
-        } else if b.key & 8 != 0 {
-            Style::Timbered
-        } else {
-            Style::Render
-        };
+        let style = Style::of(&b);
         let ([x, z], [w, d]) = (b.center, [b.width, b.depth]);
         let [w, d] = if b.turn % 2 == 1 { [d, w] } else { [w, d] };
         let [w, d] = [w, d].map(|v| v - 0.16);
         works.hall = [x - w, z - d, x + w, z + d, b.roof()];
-        let tone = grid::unit(grid::hash32(b.key ^ 77));
+        let tone = own(&b);
         works.tone = tone;
-        // The hall, shops, and most of the flats over them.
-        works.lit = if b.trade == Trade::Hall {
-            !0
-        } else {
-            1 | grid::hash32(b.key ^ 5) | grid::hash32(b.key ^ 6)
-        };
+        works.lit = lit(&b);
         Shop {
             m,
             trees,
@@ -349,8 +362,8 @@ pub(super) fn build(
             dye,
             style,
             tone,
-            coat: ((b.key >> 5) % 6) as u8,
-            paint: [11, 3, 12, 13, 2, 14][(b.key >> 8) as usize % 6],
+            coat: coat(&b),
+            paint: paint(&b),
             quoins: matches!(style, Style::Brick | Style::Render) && b.key & 16 != 0,
             shutters: b.key % 3 == 1,
             awning: b.key % 5 < 2,

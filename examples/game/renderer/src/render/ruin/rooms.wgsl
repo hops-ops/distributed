@@ -16,7 +16,7 @@ fn opened(s:VertexOut)->f32{
     let room=hero*(1.-smoothstep(2.7,3.4,length(v.xy)))*smoothstep(.2,1.1,climate.edge.z+v.z)*step(.25,climate.edge.z);
     // What one stands on stays.
     let floor=indoors(s.position)*(1.-smoothstep(.02,.10,s.position.y-climate.house[1].z));
-    return max(room,sight_mask(vec2(0.),0.,v))*(1.-step(.01,floor));
+    return max(room,sight_mask(vec2(0.),0.,s))*(1.-step(.01,floor));
 }
 // How open a wall is there: 0 west, 1 east, 2 south, 3 north. `on` goes from its
 // west or south end to the other, and from the floor to the eaves.

@@ -194,6 +194,7 @@ impl Flames {
         p.transparent = true;
         p.depth_write = false;
         p.vertex_colors = true;
+        p.fog = false;
         p.force_single_pass = true;
         p.blending = Some(super::ruin::over());
         p.side = Side::Double;

@@ -177,7 +177,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     }
     let rise=dot(uphill(inside,s.uv),up);
     // No twig grows into a house.
-    if cover<=0. || indoors(s.position)>.5 || dither<sight_mask(vec2(0.),0.,s.view_position) {discard;}
+    if cover<=0. || indoors(s.position)>.5 || dither<sight_mask(vec2(0.),0.,s) {discard;}
     face=stone_face(normalize(s.normal),s.view_position,relief,1.);
     color*=1.-.30*deposits.y*select(.4,1.,bark);
     // Snow lies on the upper sides, in lumps between the leaves.

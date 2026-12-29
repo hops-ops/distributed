@@ -156,13 +156,19 @@ mod climbers;
 #[cfg(any(target_arch = "wasm32", test))]
 mod concept;
 #[cfg(any(target_arch = "wasm32", test))]
+mod country;
+#[cfg(any(target_arch = "wasm32", test))]
 mod facade_uv;
 #[cfg(any(target_arch = "wasm32", test))]
 mod fissure;
 #[cfg(any(target_arch = "wasm32", test))]
 mod flight_camera;
 #[cfg(any(target_arch = "wasm32", test))]
+mod forest;
+#[cfg(any(target_arch = "wasm32", test))]
 mod hydrology;
+#[cfg(any(target_arch = "wasm32", test))]
+mod landmark;
 #[cfg(any(target_arch = "wasm32", test))]
 mod locomotion;
 #[cfg(any(target_arch = "wasm32", test))]

@@ -169,7 +169,7 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
     craft_normal=normalize(n*sqrt(max(.08,1.-dot(tangent,tangent)))+
         (t*tangent.x+b*tangent.y)*(strength*scale));
     let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
-    var occlusion_mask=sight_fog(s.view_position);
+    var occlusion_mask=sight_fog(s);
     let apron=fwidth(s.local_position.xz);
     if !paved {
         if climate.house[1].w<0. {
@@ -199,7 +199,7 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
                 let near=1.-smoothstep(.142,.224,-v.z);
                 occlusion_mask=max(occlusion_mask,max(near,hide));
             } else {
-                occlusion_mask=sight_mask(s.uv2,s.uv1.y,s.view_position);
+                occlusion_mask=sight_mask(s.uv2,s.uv1.y,s);
             }
         }
     }

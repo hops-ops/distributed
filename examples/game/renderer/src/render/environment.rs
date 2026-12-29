@@ -1,6 +1,10 @@
 //! One set of environmental GPU resources per device. Rooms own their meshes.
 use super::*;
-use crate::{actors, architecture, skyline::Rims};
+use crate::{
+    actors, architecture,
+    country::{self, Country},
+    skyline::Rims,
+};
 use distributed_game_three::three_rs_wasm::material::{Filter, MeshStandardMaterial, Wrapping};
 use distributed_game_three::three_rs_wasm::math::Vector2;
 use distributed_game_three::three_rs_wasm::shadow::ShadowProgram;
@@ -22,15 +26,22 @@ const FIELD_BYTES: usize = AFTER_HOUSE
     + size_of::<quadruped::Contacts>()
     + size_of::<Lamps>()
     + size_of::<Rims>()
+    + size_of::<country::Page>()
+    + size_of::<Present>()
     + size_of::<[f32; 4]>()
     + deposits::SIZE
     + SHELTER_BYTES
     + OVERCAST_BYTES;
+// What a browser has to allow for one block of uniforms, and most allow no more.
+const _: () = assert!(FIELD_BYTES <= 65_536);
 const SHELTER_BYTES: usize = 16 + rain::Shelter::SIDE * rain::Shelter::SIDE;
 const OVERCAST_BYTES: usize = size_of::<[[f32; 4]; 2]>();
 
 mod verge;
 use verge::{verge_page, VergeAddress, ROAD_BYTES, ROAD_HEADER, ROAD_PAGE, ROAD_SLOTS};
+
+/// How much of itself each of the rooms around the hero shows, as climate.wgsl reads it.
+pub(super) type Present = [[f32; 4]; 7];
 
 /// Up to four caves around the hero, as climate.wgsl reads them.
 pub(super) type Caves = [[f32; 4]; 8];
@@ -101,6 +112,9 @@ pub(super) struct Environment {
     /// Strength of the aurora and of glowing plankton at the viewer.
     pub wonder: [f32; 4],
     pub caves: Caves,
+    pub present: Present,
+    /// Where haze begins, where it is complete and how far plants are drawn (m).
+    pub haze: [f64; 3],
     house: House,
     /// The map of its roofs, and which way its room lies.
     pub shelter: Option<((i32, i32), [f32; 2])>,
@@ -128,6 +142,9 @@ pub(super) struct Environment {
     /// Whether the hero is down in the temple, out of the weather.
     pub below: bool,
     pub vista: vista::Vista,
+    country: Country,
+    pub grove: grove::Grove,
+    pub landmarks: landmark::Landmarks,
     pub tracks: tracks::Tracks,
     pub burns: burns::Burns,
     pub finishes: finishes::Finishes,
@@ -173,8 +190,9 @@ async fn dome(gpu: &GpuApp, field: &GpuBuffer, pages: &GpuBuffer) -> Result<Arc<
     let mut mat = MeshBasicMaterial::default();
     let p = &mut mat.properties;
     let source = format!(
-        "{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}",
         include_str!("climate.wgsl"),
+        include_str!("country.wgsl"),
         include_str!("aurora.wgsl"),
         panorama::shader(1),
         include_str!("sky.wgsl")
@@ -263,6 +281,7 @@ impl Environment {
         let maps = surface::substrate(0x5eeda111);
         let mut ground = MeshStandardMaterial::default();
         ground.properties.vertex_colors = true;
+        ground.properties.fog = false;
         // Six tiles to a room, laid out by the ground's second coordinates.
         // The first ones name its rock.
         let paint = |data| -> Result<Arc<Texture>, String> {
@@ -329,7 +348,7 @@ impl Environment {
             .map_err(|e| e.to_string())?;
         let grass = grass::Grass::new(gpu, &field, &wildfire.scorch, &verge).await?;
         let bank = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
             distributed_game_world::grass::CANOPY,
             water::SHORE_SHADER,
@@ -340,6 +359,7 @@ impl Environment {
             include_str!("snow.wgsl"),
             include_str!("soil.wgsl"),
             include_str!("sunlight.wgsl"),
+            include_str!("country.wgsl"),
             include_str!("vista.wgsl")
         );
         let gravel = gpu
@@ -354,6 +374,7 @@ impl Environment {
         // 16 per-draw constants. No vertex buffer is recreated for a step.
         let mut armor = MeshStandardMaterial::default();
         armor.properties.vertex_colors = true;
+        armor.properties.fog = false;
         armor.properties.flat_shading = true;
         armor.properties.side = Side::Double;
         let gait = include_str!("gait.wgsl");
@@ -433,16 +454,19 @@ impl Environment {
         stroke.properties.vertex_colors = false;
         warning.properties.vertex_program = Some(Arc::new(warning_program));
         stroke.properties.vertex_program = Some(Arc::new(stroke_program));
-        let (fire, rain, lightning, tornado, underwater, looks, wood, lantern) = futures_util::try_join!(
-            fire::Flames::prepare(gpu, &field),
-            rain::Rain::prepare(gpu, &field),
-            lightning::Lightning::prepare(gpu, &field, &pages),
-            storm::Tornado::prepare(gpu, &field, &grain),
-            underwater::Underwater::prepare(gpu, &field),
-            look::Looks::prepare(gpu, &field),
-            wood::Wood::prepare(gpu, &field),
-            lantern::Lantern::prepare(gpu, &field),
-        )?;
+        let (fire, rain, lightning, tornado, underwater, looks, wood, lantern, grove, landmarks) =
+            futures_util::try_join!(
+                fire::Flames::prepare(gpu, &field),
+                rain::Rain::prepare(gpu, &field),
+                lightning::Lightning::prepare(gpu, &field, &pages),
+                storm::Tornado::prepare(gpu, &field, &grain),
+                underwater::Underwater::prepare(gpu, &field),
+                look::Looks::prepare(gpu, &field),
+                wood::Wood::prepare(gpu, &field),
+                lantern::Lantern::prepare(gpu, &field),
+                grove::Grove::prepare(gpu, &field),
+                landmark::Landmarks::prepare(gpu, &field),
+            )?;
         let fire = fire(gpu)?;
         let rain = rain(gpu)?;
         let lightning = lightning(gpu)?;
@@ -477,6 +501,8 @@ impl Environment {
             burns: burns::Burns::default(),
             looks: looks(gpu)?,
             wood: wood(gpu)?,
+            grove: grove(gpu)?,
+            landmarks: landmarks(gpu)?,
             lantern: lantern(gpu)?,
             temple,
             grotto,
@@ -489,6 +515,7 @@ impl Environment {
             trails: traffic::trails::Trails::new(gpu, &field).await?,
             below: false,
             vista,
+            country: Country::default(),
             star,
             cascades,
             reef,
@@ -496,6 +523,8 @@ impl Environment {
             cold: 0.,
             wonder: [0.; 4],
             caves: Default::default(),
+            present: Default::default(),
+            haze: [36., 106., room_window::HABITAT_REACH],
             house: [[0.; 4]; HOUSE],
             shelter: None,
             contacts: traffic::EMPTY,
@@ -710,10 +739,11 @@ impl Environment {
             .map_err(|e| e.to_string())?
             .position;
         values[17][3] = eye.y as f32;
-        values[18][2] = portrait_span;
-        if let Some(Fog::Linear { near, far, .. }) = gpu.scene().fog {
-            values[18][..2].copy_from_slice(&[near as f32, far as f32]);
+        if self.below {
+            values[17][..3].copy_from_slice(&temple::HAZE);
         }
+        values[18][..3].copy_from_slice(&self.haze.map(|v| v as f32));
+        values[18][3] = portrait_span;
         // The underwater compositor and wave underside share the camera's
         // actual position against the surveyed free surface.
         values[2][3] = self
@@ -765,6 +795,7 @@ impl Environment {
         let end = weather.len() - deposits::SIZE - SHELTER_BYTES;
         let (rows, rest) = weather.split_at_mut(end);
         let rims = self.vista.rims(eye);
+        let land = self.country.around(self.verge_seed, (focus.x, focus.y));
         let mut offset = 0;
         for part in [
             std::slice::from_ref(&self.wood.near),
@@ -772,6 +803,8 @@ impl Environment {
             bytemuck::cast_slice(&self.companions),
             &self.lamps,
             &rims,
+            bytemuck::cast_slice(land),
+            &self.present,
         ] {
             let bytes = bytemuck::cast_slice(part);
             rows[offset..offset + bytes.len()].copy_from_slice(bytes);

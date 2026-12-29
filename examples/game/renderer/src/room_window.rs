@@ -123,6 +123,14 @@ pub(crate) fn visibility(block: Option<Address>, x: f64, y: f64) -> f64 {
     (2.5 * size - far).clamp(HABITAT_REACH, CITY_REACH)
 }
 
+/// How much of itself a room still shows this far off. It is out of sight before it is
+/// dropped at `retire`, and before it leaves the window behind a hero who crosses a doorway.
+pub(crate) fn kept(distance: f64, retire: f64) -> f64 {
+    let gone = retire.min(4. * f64::from(game_sim::arena::HALF)) - 0.5;
+    let t = ((gone - distance) / 8.).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
 impl RoomWindow {
     pub fn plan(
         old: Option<Focus>,
@@ -264,6 +272,18 @@ mod tests {
         drop(shown);
         assert!(b.upgrade().is_none());
         assert!(c.upgrade().is_some());
+    }
+
+    #[test]
+    fn a_room_is_whole_when_it_is_built_and_out_of_sight_before_it_goes() {
+        let window = f64::from(RANGE) * 2. * f64::from(game_sim::arena::HALF);
+        for retire in [HABITAT_REACH, CITY_REACH].map(|reach| reach + 14.) {
+            assert_eq!(kept(retire, retire), 0.);
+            assert_eq!(kept(window, retire), 0.);
+            let seen: Vec<_> = (0..100).map(|m| kept(m.into(), retire)).collect();
+            assert!(seen.is_sorted_by(|near, far| near >= far));
+        }
+        assert_eq!(kept(HABITAT_REACH + 5., HABITAT_REACH + 14.), 1.);
     }
 
     #[test]

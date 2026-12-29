@@ -11,7 +11,7 @@ use distributed_game_three::{
 use distributed_game_world::masonry::{
     center,
     daylight::{Dawn, Daylight, ALL},
-    moved, wire, Breaks, Building, Cells, Frame, Hall, Loose, Piece, Plan, V3,
+    moved, wire, Breaks, Building, Cells, Frame, Hall, Loose, Piece, Plan, Seat, V3,
 };
 use std::collections::BTreeSet;
 
@@ -571,6 +571,19 @@ impl Ruin {
         }
     }
 
+    /// How much of what was built in an area still stands, from 0 to 1.
+    pub fn left(&self, [lo, hi]: Area) -> f32 {
+        let there = |seat: &Seat| {
+            let ends = self.plan.box_of(seat);
+            (0..2).all(|k| (lo[k]..hi[k]).contains(&(0.5 * (ends[0][k] + ends[1][k]))))
+        };
+        let seats = self.plan.seats.iter().filter(|seat| there(seat));
+        let built: usize = seats.map(|seat| seat.cells.count()).sum();
+        let standing = self.standing.iter().filter(|p| there(p.seat(&self.plan)));
+        let standing: usize = standing.map(|piece| piece.cells.count()).sum();
+        standing as f32 / built.max(1) as f32
+    }
+
     /// Whether all that stands was drawn at least once.
     pub fn built(&self) -> bool {
         self.quarters.iter().all(Quarter::built)
@@ -1094,12 +1107,12 @@ impl Dust {
     }
 }
 
-/// The last step of what is laid `over` the rest: the renderer mixed its haze in as if
-/// nothing were seen through it.
+/// The last step of what is laid `over` the rest, which is in the haze already.
 pub(super) const CLEARED: &str = "fn transform_output(c:vec4<f32>)->vec4<f32>{
-    let deep=-fragment_surface.view_position.z;
-    let haze=smoothstep(u.fog_params.y,u.fog_params.z,deep);
-    return vec4(max(c.rgb-haze*u.fog_color.rgb,vec3(0.)),c.a*(1.-haze));
+    let p=fragment_surface.position;
+    let thick=smoothstep(climate.fog.x,climate.fog.y,-fragment_surface.view_position.z);
+    let far=select(lost(distance(p,u.camera.xyz),p.y),1.,climate.caves[0].z>1.5);
+    return c*(1.-thick*far)*present(p);
 }";
 
 /// Laid over what is there, with its alpha in its colour already.
@@ -1188,6 +1201,7 @@ pub(super) async fn looks(
     .map_err(|e| e.to_string())?;
     let mut mat = MeshStandardMaterial::default();
     mat.properties.vertex_colors = true;
+    mat.properties.fog = false;
     let mut powder = mat.clone();
     powder.properties.transparent = true;
     powder.properties.depth_write = false;
@@ -1224,6 +1238,7 @@ pub(super) async fn looks(
     let mut clear = MeshBasicMaterial::default();
     let p = &mut clear.properties;
     p.vertex_colors = true;
+    p.fog = false;
     p.transparent = true;
     p.blending = Some(over());
     p.depth_write = false;

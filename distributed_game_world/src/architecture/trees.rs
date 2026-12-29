@@ -454,6 +454,29 @@ impl Plant {
             Self::Elm | Self::Fern | Self::Ivy => elm,
         }
     }
+
+    /// The habit of one tree in its own colours, which way it is turned, and how tall it is.
+    fn grow(self, r: f32, rng: &mut Random) -> (Habit, f32, f32) {
+        let mut habit = self.habit(rng);
+        habit.bark = tint(habit.bark, rng.range(0.85, 1.12));
+        let light = rng.range(0.86, 1.14);
+        habit.leaves = habit.leaves.map(|c| tint(c, light));
+        let turn = rng.range(0., TAU);
+        let stout = if self == Self::Ancient {
+            rng.sample()
+        } else {
+            ((r - 0.45) / 0.4).clamp(0., 1.)
+        };
+        let [low, high] = habit.tall;
+        let tall = (low + stout * (high - low)) * rng.range(0.94, 1.06);
+        (habit, turn, tall)
+    }
+
+    /// How tall the `tree` is that grows from this seed, and the colour of its outer leaves.
+    pub fn stature(self, r: f32, seed: u32) -> (f32, Color) {
+        let (habit, _, tall) = self.grow(r, &mut Random::new(seed));
+        (tall, habit.leaves[1])
+    }
 }
 
 /// Grow a tree from its root collar at `origin`. Everything below head height
@@ -461,18 +484,9 @@ impl Plant {
 pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
     let start = mesh.materials.len();
     let mut rng = Random::new(seed);
-    let habit = plant.habit(&mut rng);
-    let bark = tint(habit.bark, rng.range(0.85, 1.12));
-    let light = rng.range(0.86, 1.14);
-    let leaves = habit.leaves.map(|c| tint(c, light));
-    let turn = rng.range(0., TAU);
+    let (habit, turn, tall) = plant.grow(r, &mut rng);
+    let Habit { bark, leaves, .. } = habit;
     let polar = |a: f32, out: f32, up: f32| [a.cos() * out, up, a.sin() * out];
-    let stout = if plant == Plant::Ancient {
-        rng.sample()
-    } else {
-        ((r - 0.45) / 0.4).clamp(0., 1.)
-    };
-    let tall = (habit.tall[0] + stout * (habit.tall[1] - habit.tall[0])) * rng.range(0.94, 1.06);
     let lean = tall * rng.range(0.008, 0.04);
     let bow = rng.range(-0.02, 0.02) * tall;
     // Where a limb leaves the stem, that turns the other way.

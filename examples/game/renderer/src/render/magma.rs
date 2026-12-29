@@ -37,7 +37,8 @@ impl Magma {
             include_str!("magma-state.wgsl")
         );
         let surface = format!(
-            "{common}\nconst MAGMA_SIZE=vec2<i32>({FIELD_WIDTH},{FIELD_LENGTH});\nconst MAGMA_RELIEF:f32={};\n{}",
+            "{common}\n{}\nconst MAGMA_SIZE=vec2<i32>({FIELD_WIDTH},{FIELD_LENGTH});\nconst MAGMA_RELIEF:f32={};\n{}",
+            include_str!("air.wgsl"),
             fissure::RELIEF,
             include_str!("magma.wgsl")
         );
@@ -46,7 +47,7 @@ impl Magma {
             .map_err(|e| e.to_string())?;
         let mut material = MeshBasicMaterial::default();
         material.properties.side = Side::Double;
-        material.properties.fog = true;
+        material.properties.fog = false; // magma.wgsl mixes it in
         material.properties.vertex_program = Some(Arc::new(program));
 
         let source = format!("{common}\n{}", include_str!("magma-vapor.wgsl"));

@@ -38,6 +38,7 @@ pub(super) async fn material(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Arc<Ma
     .await
     .map_err(|e| e.to_string())?;
     let mut mat = MeshStandardMaterial::default();
+    mat.properties.fog = false;
     mat.properties.vertex_colors = true;
     mat.properties.vertex_program = Some(Arc::new(program));
     mat.properties.shadow_program = Some(Arc::new(shadow));

@@ -58,6 +58,7 @@ pub(super) async fn material(gpu: &GpuApp, field: &GpuBuffer) -> Result<Arc<Mate
         .await
         .map_err(|e| e.to_string())?;
     let mut m = MeshStandardMaterial::default();
+    m.properties.fog = false;
     m.properties.vertex_colors = true;
     m.properties.flat_shading = true;
     m.properties.side = Side::Double;

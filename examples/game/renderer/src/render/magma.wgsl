@@ -73,5 +73,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let radiance=smoothstep(.09,.65,exposed)*smoothstep(.28,.78,heat);
     let glow=u.custom[1].y*(.075+.13*grain+fissures*.34)*(.34+.66*heat);
     let warm=vec3(1.,.16,.028)*glow*(1.-radiance);
-    return vec4(mix(crust+warm,lava,radiance),1.);
+    return aired(vec4(mix(crust+warm,lava,radiance),1.),s);
 }

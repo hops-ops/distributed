@@ -45,10 +45,11 @@ pub(super) struct Vista {
 impl Vista {
     pub async fn new(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Self, String> {
         let source = format!(
-            "const REACH={:.1};\n{}\n{}\n{}\n{}",
+            "const REACH={:.1};\n{}\n{}\n{}\n{}\n{}",
             2.5 * ROOM_SIZE,
             include_str!("climate.wgsl"),
             include_str!("stone.wgsl"),
+            include_str!("country.wgsl"),
             include_str!("vista.wgsl"),
             include_str!("vista_far.wgsl"),
         );

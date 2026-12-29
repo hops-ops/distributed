@@ -14,6 +14,7 @@ fn stone_cell(i:vec3<f32>,wrap:f32)->vec3<f32>{
     return fract((a.xxy+a.yxx)*a.zyx);
 }
 // Smooth noise, `n` cells to 40 m, and after it how fast it rises to a metre each way.
+// Only x and z repeat: for another pattern move `q` up, and never swap y with one of them.
 fn stone_waves(q:vec3<f32>,n:f32)->vec4<f32>{
     let p=q*n*.025;
     let i=floor(p); let f=fract(p); let h=f*f*(3.-2.*f);
@@ -164,9 +165,9 @@ fn stone_bed(q:vec3<f32>,code:vec2<f32>,steep:f32)->vec4<f32>{
             let column=stone_noise(q*vec3(1.,.02,1.),64.);
             color=mix(vec3(.135,.138,.146),vec3(.285,.277,.270),.55*column+.45*tone.x);
             // Lichen, where the rain runs seldom.
-            color=mix(color,vec3(.340,.335,.285),.55*smoothstep(.55,.75,.6*warp+.4*stone_noise(q.yzx,150.))*(1.-streak));
+            color=mix(color,vec3(.340,.335,.285),.55*smoothstep(.55,.75,.6*warp+.4*stone_noise(q+vec3(0.,31.,0.),150.))*(1.-streak));
             // Rust, where water has stood in the cracks.
-            let rust=stone_noise(q.zxy*vec3(1.,1.,.4),190.);
+            let rust=stone_noise(q*vec3(1.,.4,1.)+vec3(0.,47.,0.),190.);
             color=mix(color,vec3(.215,.135,.085),.50*smoothstep(.56,.80,.35*streak+.25*warp+.40*rust));
         }
         default: {
@@ -189,7 +190,7 @@ fn granite_crystals(q:vec3<f32>,away:f32,color:ptr<function,vec3<f32>>)->vec2<f3
     var relief=0.;
     let base=*color;
     // Dark clots, which are what shows of the mica from far off.
-    let clot=stone_noise(q.yzx,230.);
+    let clot=stone_noise(q+vec3(0.,23.,0.),230.);
     *color*=1.-.34*smoothstep(.60,.80,clot)*(1.-smoothstep(20.,60.,away));
     let near=1.-smoothstep(5.,17.,away);
     if near>0. {
@@ -242,7 +243,7 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
     let grain=stone_noise(q,120.);
     let grits=stone_grit(q,away);
     let grit=grits.x;
-    let bent=q+.8*(vec3(warp,stone_noise(q.yzx,28.),stone_noise(q.zxy,20.))-.5)+.07*grit;
+    let bent=q+.8*(vec3(warp,stone_noise(q+vec3(0.,61.,0.),28.),stone_noise(q+vec3(0.,83.,0.),20.))-.5)+.07*grit;
     // Upright blocks, split again into smaller ones. How a rock breaks is
     // what tells it from the others close by.
     var broken=bent*vec3(1.,.62,1.);
@@ -291,7 +292,7 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
     if kind==GRANITE {crystals=granite_crystals(q,away,&color);}
     var filled=0.;
     if kind==SLATE {
-        filled=vein(q,warp,grain,stone_noise(q.zxy,700.),away)*(1.-smoothstep(30.,60.,away));
+        filled=vein(q,warp,grain,stone_noise(q+vec3(0.,13.,0.),700.),away)*(1.-smoothstep(30.,60.,away));
         color=mix(color,vec3(.61,.585,.54)*(.55+.55*grain+.45*grit),.90*filled);
     }
     let open=smoothstep(.05,.75,n.y);
