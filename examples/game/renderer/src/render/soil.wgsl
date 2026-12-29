@@ -127,6 +127,45 @@ fn cobbles(p:vec2<f32>,n:f32,rare:f32,bank:vec4<f32>)->vec4<f32>{
     }
     return best;
 }
+// How much of a place is hidden by what has come down from the rock above.
+var<private> strewn:f32;
+// Pieces of rock of three sizes, the larger ones on top and fewer of them, where there is
+// so much `rubble`. `q` is in the room, in metres.
+fn splinters(q:vec3<f32>,code:vec2<f32>,rubble:f32,pixel:f32,away:f32)->Stone{
+    var stone:Stone;
+    stone.rough=.9;
+    strewn=smoothstep(.12,.55,rubble);
+    var whence=.5;
+    var tone=.8;
+    for(var k=0;k<3;k++){
+        let n=array(620.,290.,150.)[k];
+        let wide=40./n;
+        let seen=1.-smoothstep(.2*wide,.6*wide,pixel);
+        if seen<=0. {continue;}
+        var at=q.zxy;
+        if k==1 {at=q+vec3(3.,5.,1.);}
+        if k==2 {at=q.yzx+vec3(7.,2.,9.);}
+        let piece=stone_blocks(at,n);
+        // Whole ones lie at the edge too.
+        if k==0 {strewn=mix(strewn,step(.35,rubble+.45*(piece.y-.5)),seen);}
+        else if piece.y<1.-array(1.,.40,.15)[k]*rubble {continue;}
+        else {strewn=max(strewn,seen);}
+        whence=mix(whence,piece.z,seen);
+        // Little light reaches down beside a piece.
+        let rim=smoothstep(.02,.20,piece.x);
+        tone=mix(tone,(.70+.60*piece.w)*(.28+.72*rim),seen);
+        stone.relief=mix(stone.relief,wide*(.25*f32(k)+.30*rim),seen);
+        stone.tilt=mix(stone.tilt,(piece.yzw-.5)*1.3,seen);
+    }
+    let grit=stone_grit(q,away);
+    // Each broke from a bed of its own, and dust has settled on all.
+    var rock=stone_bed(vec3(q.x,30.*whence,q.z),code,0.).rgb;
+    if rock_kind(code)==GRANITE {granite_crystals(q+3.*whence,away,&rock);}
+    let dust=(.045+dot(rock,vec3(.30,.59,.11)))*vec3(1.05,.92,.76);
+    stone.color=mix(rock,dust,.45)*tone*(.86+.5*grit.x);
+    stone.grit=.012*grit.yzw;
+    return stone;
+}
 // What an old wood has shed, piece upon piece: the colour on top, how that leans, and
 // how high it lies in thicknesses of a leaf. That every piece comes to rest on those
 // before it, and is the more rotten the longer it has lain, is from MapSynth
@@ -334,7 +373,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         // Near the eye the ground lies in the shade of its blades, also where they leave a gap.
         let shadow=mix(.42,1.,smoothstep(6.,26.,length(s.view_position)));
         inland=mix(inland,green*shadow*(.35+1.3*blades)*relief*(1.+.1*mottling)*(1.-.33*damp_variation),.8*turf);
-        let canopy=grass_canopy(s.uv1/32.,max(s.uv2,vec2(0.)),height,settled.y,climate.grass,.5);
+        let canopy=grass_canopy(s.uv1/32.,clamp(s.uv2,vec2(0.),vec2(1.)),height,settled.y,climate.grass,.5);
         let straw=mix(canopy.cured,1.,grass_straw_tint(grass_bleaching(canopy,.5)));
         let dry=mix(straw,1.,canopy.litter);
         let light=dot(inland,vec3(.24,.68,.08));
@@ -535,8 +574,16 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         outcrop=vec3(rock.relief,bare,rock.rough);
         outcrop_tilt=rock.tilt-rock.grit;
     }
+    let rubble=clamp(s.uv2.y-1.,0.,1.)*(1.-bare)*(1.-road_surface.x);
+    strewn=0.;
+    if rubble>0. {
+        let rock=splinters(vec3(p.x-20.,s.position.y,p.y-20.),s.uv,rubble,pixel,rock_away);
+        ground=mix(ground,rock.color*(1.-.42*wet),strewn);
+        outcrop=vec3(mix(rock.relief,outcrop.x,bare),max(bare,strewn),mix(rock.rough,outcrop.z,bare));
+        outcrop_tilt=mix(rock.tilt-rock.grit,outcrop_tilt,bare);
+    }
     // Bare soil crumbles into clods and grit, and small stones stick out of it.
-    let naked=(1.-turf)*(1.-dune)*(1.-pale)*(1.-bare)*(1.-shed)*(1.-road_surface.x);
+    let naked=(1.-strewn)*(1.-turf)*(1.-dune)*(1.-pale)*(1.-bare)*(1.-shed)*(1.-road_surface.x);
     let floor_tile=cobble.z>.2;
     if naked>.01 {
         let shown=naked*(1.-min(cobble.z,1.)*step(.5,bed));
@@ -584,7 +631,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let trodden=smoothstep(.10,.55,verge);
         // Nor any the bed of a pond, nor a wood. Seen from above, as they are laid, they
         // would run down a cliff in streaks.
-        s6k_on=(1.-shed)*(1.-bare)*(1.-frost)*(1.-naked)*(1.-turf)*(1.-fresh*(1.-smoothstep(.04,.26,height+.06*mottling)));
+        s6k_on=(1.-shed)*(1.-bare)*(1.-strewn)*(1.-frost)*(1.-naked)*(1.-turf)*(1.-fresh*(1.-smoothstep(.04,.26,height+.06*mottling)));
         shaded=mix(shaded,mapped,.82*s6k_on*(1.-trodden));
         s6k_tilt=vec3(nrm.xy*2.-1.,0.);
         s6k_rough=clamp(alb.a,.28,.96);
