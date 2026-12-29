@@ -169,16 +169,15 @@ where
         complete_command_in_tx(&mut tx, completion).await?;
     }
 
-    tx.commit()
+    let change = crate::read_model::ReadModelChange {
+        tables: changed_tables,
+        rows: changed_rows,
+    };
+    repository
+        .commit_and_publish(tx, change)
         .await
         .map_err(|err| repository_storage_error::<DB>("commit transaction", err))?;
 
-    if !changed_tables.is_empty() {
-        repository.publish_read_model_change(crate::read_model::ReadModelChange {
-            tables: changed_tables,
-            rows: changed_rows,
-        });
-    }
     for stream in batch.streams {
         stream.entity.mark_committed();
     }

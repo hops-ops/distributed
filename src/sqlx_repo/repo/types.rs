@@ -120,6 +120,25 @@ where
         let _ = self.read_model_change_tx.send(change);
     }
 
+    /// Commit `tx` and publish the `change` it made. Both run in a task of
+    /// their own: a caller that goes away while the database commits leaves
+    /// neither undone, and live reads hear of every row it wrote.
+    pub(crate) async fn commit_and_publish(
+        &self,
+        tx: Transaction<'static, DB>,
+        change: crate::read_model::ReadModelChange,
+    ) -> Result<(), sqlx::Error> {
+        let repository = self.clone();
+        let committed = async move {
+            tx.commit().await?;
+            repository.publish_read_model_change(change);
+            Ok(())
+        };
+        tokio::spawn(committed.in_current_span())
+            .await
+            .map_err(|stopped| sqlx::Error::Io(stopped.into()))?
+    }
+
     pub(crate) fn verified_registrations(&self) -> &VerifiedRegistrations {
         &self.verified_registrations
     }
