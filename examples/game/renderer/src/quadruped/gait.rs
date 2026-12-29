@@ -110,6 +110,7 @@ pub(crate) struct Motion {
     speed: f32,
     rest: f32,
     sit: f32,
+    tail_lift: f32,
     water: f32,
     coat: wet::Coat,
     clock: Clock,
@@ -159,6 +160,7 @@ impl Motion {
             speed: 0.,
             rest: 0.,
             sit: 0.,
+            tail_lift: 0.,
             water: 0.,
             coat: wet::Coat::default(),
             clock: Clock::default(),
@@ -366,9 +368,9 @@ impl Motion {
             .clamp(-0.19, 0.19);
         self.bank += (bank - self.bank) * (1. - (-11. * dt).exp());
         let wag = if dog {
-            (0.32 + 0.22 * lower + 0.17 * bark) * (idle * 8.31).sin()
+            (0.32 - 0.205 * lower + 0.17 * bark) * (idle * 8.31).cos()
         } else if cat {
-            0.31 * (idle * 2.4).sin() + 0.12 * (idle * 5.23).cos() + 0.64 * lower
+            (0.31 * (idle * 2.4).cos() + 0.12 * (idle * 5.23).cos()) * (1. - 0.83 * lower)
         } else {
             0.43 * (idle * 10.1).sin() * ease(0.17, 0.74, (idle * 1.19).cos())
         };
@@ -397,9 +399,32 @@ impl Motion {
             neck += graze * (bend - neck);
         }
         let tail = if cat {
-            0.71 * running + 1.09 * lower
+            0.71 * running * (1. - lower)
         } else {
-            -0.41 * running - 0.15 - 0.06 * breath
+            (-0.41 * running - 0.15 - 0.06 * breath) * (1. - lower)
+        };
+        let wag = wag * relax + 0.28 * shake.tail;
+        let clearance = if input.swimming {
+            0.
+        } else {
+            tail::clearance(
+                self.breed,
+                tail::Swing {
+                    lower,
+                    rear,
+                    wag,
+                    bend: tail,
+                    age: idle * relax,
+                    turn: self.turn,
+                },
+                &floor,
+            )
+        };
+        // Lift immediately over a rock, ease down on the far side.
+        self.tail_lift = if travel.reset {
+            clearance
+        } else {
+            clearance + (self.tail_lift - clearance).max(0.) * (-dt * 12.).exp()
         };
         let jaw = if dog {
             beat.dog_jaw(0.074 + 0.035 * breath + 0.21 * bark + 0.08 * running)
@@ -419,12 +444,12 @@ impl Motion {
             idle * relax,
             spark,
         ];
-        pose[1] = [front, rear, breath * 0.014, lower];
+        pose[1] = [front, rear, self.tail_lift, lower];
         pose[2] = [neck, pitch, yaw, blink];
         // The whole bit denotes Guard. The low half of the fraction
         // stores moisture independently of the combat state.
         pose[3] = [
-            wag * relax + 0.28 * shake.tail,
+            wag,
             tail,
             jaw,
             f32::from(input.guarding) + 0.5 * self.coat.wet,

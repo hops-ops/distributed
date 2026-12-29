@@ -10,6 +10,7 @@ mod mesh;
 mod muzzle;
 mod orbit;
 mod placement;
+mod tail;
 mod track;
 mod volume;
 mod wet;
@@ -117,6 +118,7 @@ pub(crate) fn skin() -> String {
         write!(source, "vec4<f32>({x:?},{y:?},{a:?},{b:?}),").unwrap();
     }
     source.push_str(");\n");
+    tail::write_bind(&mut source);
     source.push_str(include_str!("render/quadruped.wgsl"));
     source
 }
