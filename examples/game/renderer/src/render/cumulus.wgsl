@@ -296,6 +296,11 @@ fn altitude(t:f32,c:f32)->f32{
     let h=t*(t+84000.*c);
     return (h/(sqrt(1764000000.+h)+42000.)+sky.observer.x-307.)*sky.volume.z;
 }
+// Where a ray is after so many metres, with the bend of the earth.
+fn front_place(ray:vec3<f32>,t:f32)->vec3<f32>{
+    let curved=t*(t+84000.*ray.y);
+    return vec3(ray.x*t,curved/(sqrt(1764000000.+curved)+42000.),ray.z*t);
+}
 fn trace(ray:vec3<f32>,offset:f32)->vec4<f32>{
     let cloud=sky.conditions.x;
     let observer_height=sky.observer.x;
@@ -316,24 +321,26 @@ fn trace(ray:vec3<f32>,offset:f32)->vec4<f32>{
         let high=range(ray.y,max(2.,clamp(sky.heading.w,48.,120.)+247.-observer_height));
         let n=i32(clamp(24.+(high-low)*.008,28.,44.));
         let step_size=(high-low)/f32(n);
-        for(var j=0;j<n;j++){
-            let t=low+(f32(j)+offset)*step_size;
-            let curved=t*(t+84000.*ray.y);
-            let h=curved/(sqrt(1764000000.+curved)+42000.);
-            let p=vec3(ray.x*t,h,ray.z*t);
-            let rho=storm_density(p,true);
-            if rho<.002 {continue;}
-            let attenuation=1.-exp(-rho*step_size*.062);
-            let local=storm_density(p+sun*28.,false);
-            let far=storm_density(p+sun*78.,false);
-            let light=exp(-2.4*local-1.9*far);
-            let weight=trans*attenuation;
-            let relative_h=smoothstep(30.,295.,h+observer_height);
-            brightness+=weight*light;
-            height+=weight*relative_h;
-            rim+=weight*(1.-rho)*light;
-            trans*=1.-attenuation;
-            if trans<.018 {break;}
+        // Closer together only where there is some of it, as below.
+        let part=step_size/3.;
+        for(var j=0;j<n && trans>.018;j++){
+            let middle=low+(f32(j)+.5)*step_size;
+            if storm_density(front_place(ray,middle),false)<.0005 && storm_density(front_place(ray,middle+.5*step_size),false)<.0005 {continue;}
+            for(var i=0;i<3 && trans>.018;i++){
+                let p=front_place(ray,low+f32(j)*step_size+(f32(i)+offset)*part);
+                let rho=storm_density(p,true);
+                if rho<.002 {continue;}
+                let attenuation=1.-exp(-rho*part*.062);
+                let local=storm_density(p+sun*28.,false);
+                let far=storm_density(p+sun*78.,false);
+                let light=exp(-2.4*local-1.9*far);
+                let weight=trans*attenuation;
+                let relative_h=smoothstep(30.,295.,p.y+observer_height);
+                brightness+=weight*light;
+                height+=weight*relative_h;
+                rim+=weight*(1.-rho)*light;
+                trans*=1.-attenuation;
+            }
         }
     }
     let fine=delta/3.;
