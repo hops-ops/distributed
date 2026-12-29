@@ -98,6 +98,18 @@ fn ripples(p:vec2<f32>)->vec2<f32>{
     let height=smoothstep(0.,.70,phase)*smoothstep(1.,.70,phase);
     return vec2(height,smoothstep(0.,.35,phase)*smoothstep(.74,.60,phase)-2.1*smoothstep(.70,.82,phase)*smoothstep(1.,.90,phase));
 }
+// Dry sand: pale grains of quartz among brown ones and a few black. The wind carries the
+// light ones up the ripples, and the heavy dark ones stay in the troughs.
+fn sand_grains(p:vec2<f32>,pixel:f32,mottling:f32,crest:f32)->vec3<f32>{
+    let q=vec3(p.x,17.,p.y);
+    let drift=stone_noise(q,56.);
+    let clump=mix(.5,stone_noise(q.zyx,1000.),1.-smoothstep(.010,.035,pixel));
+    let grain=mix(.5,stone_noise(q,8000.),1.-smoothstep(.0015,.005,pixel));
+    let light=.34+.22*crest+.30*(drift-.5)+.10*mottling+.34*(clump-.5)+.60*(grain-.5);
+    let tone=mix(vec3(.235,.145,.080),vec3(.560,.405,.255),clamp(light+.12,0.,1.));
+    let black=smoothstep(.80,.90,stone_noise(q.yzx,6000.)+.08*(1.-crest))*(1.-smoothstep(.0015,.004,pixel));
+    return tone*(1.-.6*black);
+}
 // Round stones packed in a stream bed, `n` to 40 m: slope, height above the
 // gravel and a random number of the stone. Up a `bank` they get `rare`: its height above
 // the water, how much that changes in a metre, and how many more there are in the water.
@@ -398,10 +410,10 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let wave=ripples(p);
         let calm=(1.-pressed.turned)*close*dune;
         loose_slope=vec3(loose_slope.xy+vec2(.928,.371)*wave.y*.17*calm,loose_slope.z);
-        let tone=mix(vec3(.66,.41,.21),vec3(.86,.62,.38),clamp(.52+.13*mottling+.7*(grain-.86),0.,1.));
+        let tone=sand_grains(p,pixel,mottling,wave.x*calm);
         let spark=fract(sin(dot(floor(p*46.),vec2(12.9898,78.233)))*43758.5453);
         let flash=step(.998,fract(spark+dot(normalize(s.view_position),vec3(3.,5.,2.))*.7));
-        let desert=tone*(.92+.16*wave.x*calm)+vec3(1.,.86,.62)*flash*close*climate.solar.w*.55;
+        let desert=tone+vec3(1.,.86,.62)*flash*close*climate.solar.w*.4;
         inland=mix(inland,desert*(1.-.42*damp_variation),dune);
     }
     // Compacted earth follows actual pavers, with a ragged loose-gravel
@@ -453,7 +465,8 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let stains=(.29*tide+.23*high_tide)*smoothstep(-.68,.62,mottling);
     let dunes=.94+.075*mottling+.15*(grain-.75);
     let mica=smoothstep(.10,.52,stones.z)*detail*(.26+.52*(1.-wet));
-    let calcite=mix(vec3(.91,.78,.55),vec3(.47,.36,.27),.40*mica+stains);
+    var calcite=vec3(0.);
+    if pale>0. {calcite=mix(1.12*sand_grains(p,pixel,mottling,.5),vec3(.33,.25,.19),.40*mica+stains);}
     // The surveyed ground pigment distinguishes scoured mineral patches,
     // weathered rock and sheltered turf on each foundation. Retain it in
     // the shell sand instead of painting every island the same colour.
