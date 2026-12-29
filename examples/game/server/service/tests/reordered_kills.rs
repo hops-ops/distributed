@@ -26,6 +26,7 @@ async fn two_kills() -> Vec<Message> {
             mob: mob.into(),
             tier,
             name: "ana".into(),
+            companion: Some(3),
         };
         // The cell's command causes the event, as a settled fact's does.
         ana.entity_mut().set_causation_id(format!("kill-{mob}"));

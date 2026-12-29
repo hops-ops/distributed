@@ -144,10 +144,17 @@ pub(super) struct Leg {
 }
 
 impl Leg {
-    pub(super) fn message(&self, shot: u16, by: String, age: Duration) -> PitMessage {
+    pub(super) fn message(
+        &self,
+        shot: u16,
+        by: String,
+        companion: u8,
+        age: Duration,
+    ) -> PitMessage {
         PitMessage::LaserLeg {
             shot,
             by,
+            companion,
             x: self.at[0],
             y: self.at[1],
             z: self.at[2],
@@ -463,6 +470,7 @@ impl MobPit {
             PitMessage::LaserLeg {
                 shot,
                 by,
+                companion,
                 x,
                 y,
                 z,
@@ -497,6 +505,7 @@ impl MobPit {
                     (fx - rx, fy - ry),
                     shot,
                     by,
+                    companion,
                     [x, y, z],
                     [dx, dy, dz],
                     dist.min(super::RANGE),
@@ -646,6 +655,7 @@ impl MobPit {
         back: (i32, i32),
         shot: u16,
         by: String,
+        companion: u8,
         at: [f32; 3],
         dir: [f32; 3],
         dist: f32,
@@ -687,6 +697,7 @@ impl MobPit {
         let killer = Killer::Next {
             principal: principal.clone(),
             name: by.clone(),
+            companion,
         };
         if hit.is_none() && !self.hit_street(ctx, trace.end, 2) {
             if let Some(ruin) = self.ruin.as_mut() {
@@ -721,7 +732,7 @@ impl MobPit {
             let (rx, ry) = self.room.room;
             let to = room_zone((rx + leg.step.0, ry + leg.step.1));
             let age = Duration::from_millis(age_ms.into());
-            ctx.send_zone_as(&principal, &to, &leg.message(shot, by, age));
+            ctx.send_zone_as(&principal, &to, &leg.message(shot, by, companion, age));
         }
     }
 }

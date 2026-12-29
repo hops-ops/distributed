@@ -29,7 +29,7 @@
 //! with a new generation.
 //!
 //! A kill emits a typed fact **without awaiting storage**: the Crawler
-//! cell command's own input, `RecordKillInput { mob, tier, name }`, keyed by
+//! cell command's own input, `RecordKillInput { mob, tier, name, companion }`, keyed by
 //! `m{mob}` and its generation and emitted for the killer (the host binds
 //! the verified principal; the cell decides the XP). The settlement arrives
 //! in [`Zone::on_fact_settled`] on a later tick and is pushed to the killer
@@ -962,6 +962,8 @@ pub enum PitMessage {
         shot: u16,
         /// The shooter's name (display only).
         by: String,
+        /// Active animal at the shooter's edge. Zero when travelling alone.
+        companion: u8,
         /// Where it crosses the shared side (this room's coordinates).
         x: f32,
         /// Where it crosses.
@@ -1616,6 +1618,14 @@ struct Player {
 }
 
 impl Player {
+    fn companion_credit(&self) -> u8 {
+        if self.dead_until.is_some() || self.state.drive != 0 {
+            0
+        } else {
+            self.pet.bond.kind()
+        }
+    }
+
     /// A blow comes from `source`, seen from them. What their guard and
     /// steel let through of it.
     fn defend(&mut self, source: [f32; 2], damage: i32) -> melee::Contact {
@@ -1771,6 +1781,7 @@ enum Killer {
     Next {
         principal: VerifiedPrincipal,
         name: String,
+        companion: u8,
     },
     /// A stone that fell for no one's doing.
     Nobody,
@@ -1929,14 +1940,16 @@ impl MobPit {
             Some(v) => (v.held.from().to_string(), v.home_id, v.generation),
             None => (ctx.zone_id().to_string(), id, m.generation),
         };
-        let (name, killer_id) = match &killer {
+        let (name, killer_id, companion) = match &killer {
             Killer::Here(player) => {
                 let Some(p) = self.players.get(player) else {
                     return;
                 };
-                (p.name.clone(), p.id.get())
+                (p.name.clone(), p.id.get(), p.companion_credit())
             }
-            Killer::Next { name, .. } => (name.clone(), 0),
+            Killer::Next {
+                name, companion, ..
+            } => (name.clone(), 0, *companion),
             Killer::Nobody => return,
         };
         self.kills += 1;
@@ -1944,6 +1957,7 @@ impl MobPit {
         let input = RecordKillInput {
             mob: format!("{home}/m{home_id}"),
             tier,
+            companion: (companion != 0).then_some(companion),
             name: name.clone(),
         };
         let fact = if m.visit.is_some() {
@@ -2751,10 +2765,10 @@ impl MobPit {
                     RANGED_DAMAGE,
                 );
             }
-            let by = self
+            let (by, companion) = self
                 .players
                 .get(&fire.player)
-                .map(|p| p.name.clone())
+                .map(|p| (p.name.clone(), p.companion_credit()))
                 .unwrap_or_default();
             let origin = fire.origin;
             let leg = leaves.as_ref();
@@ -2763,7 +2777,11 @@ impl MobPit {
                 // Past this room's side: the room beyond resolves the rest.
                 let (rx, ry) = self.room.room;
                 let to = room_zone((rx + leg.step.0, ry + leg.step.1));
-                ctx.send_zone_for(fire.player, &to, &leg.message(fire.shot, by, age));
+                ctx.send_zone_for(
+                    fire.player,
+                    &to,
+                    &leg.message(fire.shot, by, companion, age),
+                );
             }
             // The shooter's own page has drawn it already.
             let everyone = ctx.players().map(|p| Viewer::from(p.id));

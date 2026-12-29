@@ -28,7 +28,7 @@ impl Bond {
         coats::visible(self.roster)
     }
 
-    fn kind(self) -> u8 {
+    pub(super) fn kind(self) -> u8 {
         coats::kind(self.roster)
     }
 

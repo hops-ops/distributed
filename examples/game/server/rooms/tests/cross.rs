@@ -121,6 +121,19 @@ fn a_laser_through_a_doorway_kills_a_mob_next_door_for_the_shooter() {
     // Someone in the room next door (it ticks; in the game, the shooter's
     // page keeps it awake from beside the doorway).
     join(&mut b, "bo");
+    // A dog on Ana's side should earn the bond, even though the player
+    // and animal cannot be looked up in the room that records the kill.
+    a.push_input(
+        client,
+        1,
+        0,
+        &PitInput {
+            buttons: PitInput::BED_TWO | PitInput::NO_COMP | PitInput::DIVE,
+            shot: 4,
+            ..PitInput::default()
+        }
+        .to_payload(),
+    );
     for _ in 0..3 {
         tick(&mut a, &mut b, &clock);
     }
@@ -156,7 +169,7 @@ fn a_laser_through_a_doorway_kills_a_mob_next_door_for_the_shooter() {
     for n in 1..=20u16 {
         a.push_input(
             client,
-            u32::from(n),
+            u32::from(n) + 1,
             a.tick() as u32,
             &PitInput {
                 buttons: PitInput::FIRE | PitInput::NO_COMP,
@@ -199,6 +212,7 @@ fn a_laser_through_a_doorway_kills_a_mob_next_door_for_the_shooter() {
         .find(|f| f.principal() == Some("ana"))
         .expect("a kill fact for ana");
     assert!(kill.key().contains("pit.1.0"), "{}", kill.key());
+    assert_eq!(kill.input()["companion"], game_sim::mobpit::companion::DOG);
 }
 
 #[test]
