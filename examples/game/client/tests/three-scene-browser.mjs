@@ -38,6 +38,23 @@ test('second consumer draws connected floors and remounts with one orbit per ges
 		const device = await deviceReport(tab.page);
 		console.log('three-scene device', JSON.stringify(device));
 		assert.match(device.renderer, /WebGPU|BrowserWebGpu|Gl|Vulkan|Metal|Dx12/i);
+		const closeShot = await tab.page.screenshot();
+		const floor = await tab.page.evaluate(async (b64) => {
+			const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+			const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+			const ctx = canvas.getContext('2d');
+			ctx.drawImage(bitmap, 0, 0);
+			bitmap.close();
+			const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+			const at = (x, y) => {
+				const i = (y * canvas.width + x) * 4;
+				return [image.data[i], image.data[i + 1], image.data[i + 2]];
+			};
+			return { sky: at(Math.min(900, canvas.width - 20), 20), floor: at(Math.floor(canvas.width * 0.5), 500) };
+		}, closeShot.toString('base64'));
+		console.log('three-scene floor vs sky', floor);
+		const floorDelta = Math.abs(floor.floor[0] - floor.sky[0]) + Math.abs(floor.floor[1] - floor.sky[1]) + Math.abs(floor.floor[2] - floor.sky[2]);
+		assert.ok(floorDelta > 36, `floor ${floor.floor} matches sky ${floor.sky}`);
 		await tab.page.evaluate(() => window.threeScene.setCamera(-Math.PI / 2, 1.4, 18));
 		await tab.page.waitForTimeout(300);
 		const capture = await tab.page.screenshot();

@@ -21,7 +21,9 @@
     "test:webgpu": "node --test --test-concurrency=1 tests/mobpit-*-browser.mjs",
     "perf:webgpu": "node tests/mobpit-webgpu-perf.mjs",
     "test:webgpu-channel": "node --test tests/mobpit-webgpu-channel.mjs",
-    "test:webgpu-parity": "node --test --test-concurrency=1 tests/mobpit-webgpu-parity.mjs tests/three-scene-browser.mjs"
+    "test:webgpu-parity": "node --test --test-concurrency=1 tests/mobpit-webgpu-parity.mjs tests/three-scene-browser.mjs tests/character-shadows-browser.mjs",
+    "test:character-shadows": "node --test --test-concurrency=1 tests/character-shadows-browser.mjs",
+    "bench:characters": "bash ../three_scene/bench.sh"
   },
   "dependencies": {
     "@babylonjs/core": "9.30.0",

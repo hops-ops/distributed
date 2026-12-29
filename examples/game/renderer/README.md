@@ -2,7 +2,10 @@
 
 Mob Pit uses [`distributed_game_three`](../../../distributed_game_three), the shared
 `three-rs-wasm` client renderer, to render the same multiplayer world as the
-Babylon.js page. The signed-in WebGPU route `/pit` opens Habitats. The standalone demos start on the grid.
+Babylon.js page. The live habitats path does not load the shared Fox.
+Developers can open `/mobpit/webgpu/?world=habitats&guest=fox` to spawn that
+character through `GpuApp::spawn_character`, the same path
+`examples/game/three_scene` uses. The signed-in WebGPU route `/pit` opens Habitats. The standalone demos start on the grid.
 [Habitats](#habitats) adds the procedural landscape, climate, materials and
 living systems to that world.
 

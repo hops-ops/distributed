@@ -7,3 +7,5 @@ src/generated/
 public/mobpit-renderer/
 # second-consumer package from examples/game/three_scene/build.sh
 public/three-scene/
+# Shared Fox sample, copied by three_scene/build.sh for the guest=fox switch.
+public/characters/

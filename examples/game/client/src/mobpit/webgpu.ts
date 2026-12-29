@@ -58,6 +58,7 @@ import { expedition } from './expedition.ts';
 import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
+import { guestFoxEnabled } from './guest-fox.ts';
 import { destination, trainingZone } from './arms/yard-site.ts';
 import type { Particle } from './arms/feedback.ts';
 import { fieldArms } from './arms/field-arms.ts';
@@ -157,7 +158,7 @@ type RendererGlue = AvatarBindings & FlightGlue & RendererBindings & {
 	carveGuardians?(): GuardianMeshes;
 	PitRenderer: {
 		mount(canvas: HTMLCanvasElement, habitats: boolean, practice?: number, airfield?: boolean,
-			guardians?: Promise<GuardianMeshes | undefined>): Promise<PitView>;
+			guardians?: Promise<GuardianMeshes | undefined>, guest?: boolean): Promise<PitView>;
 	};
 };
 
@@ -171,6 +172,7 @@ const training = practiceIndex !== 0;
 // creator still need the complete wardrobe before play.
 const deferAvatars = training && params.get('creator') !== '1';
 const habitats = !airfield && !training && (host?.habitats ?? (params.get('world') === 'habitats'));
+const guestFox = guestFoxEnabled(habitats, params.get('guest'));
 const closeOrbit = habitats && params.get('camera') === 'close';
 let initialYaw = host || airfield || training ? undefined : arrivalBearing(params.get('toward') ?? (closeOrbit ? 'east' : null));
 const storedName = (() => {
@@ -375,7 +377,7 @@ async function loadRenderer() {
 		let library = deferAvatars ? undefined : loader();
 		const loadAvatars = (view: PitView) => (library ??= loader())(view);
 		const mount = () => glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield,
-			habitats && bindings && glue.carveGuardians ? prepareGuardians(bindings) : undefined);
+			habitats && bindings && glue.carveGuardians ? prepareGuardians(bindings) : undefined, guestFox);
 		const view = await mount();
 		return { step: glue.pitStepFields, view, glue, loadAvatars, terrain, mount };
 	} catch (error) {

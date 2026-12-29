@@ -122,6 +122,8 @@ mod wildfire_incident;
 #[cfg(any(target_arch = "wasm32", test))]
 mod guardian;
 #[cfg(any(target_arch = "wasm32", test))]
+mod guest_flag;
+#[cfg(any(target_arch = "wasm32", test))]
 mod habitat;
 #[cfg(any(target_arch = "wasm32", test))]
 mod tumble;

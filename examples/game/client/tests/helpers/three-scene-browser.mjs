@@ -15,13 +15,14 @@ export async function startSceneBrowser() {
 		process.env.GAME_CODEGEN = 'external';
 		vite = await createServer({ root: CLIENT, cacheDir: 'node_modules/.vite-three-scene-browser', server: { host: '127.0.0.1', port, strictPort: true }, logLevel: 'warn' });
 		await vite.listen();
-		const args = ['--enable-unsafe-webgpu'];
-		if (process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1') args.push('--use-gl=angle', '--use-angle=swiftshader');
+		// Headed Chromium on this VM presents the WebGPU canvas. Headless
+		// SwiftShader leaves a blank canvas and readback fails to map.
+		const headed = Boolean(process.env.DISPLAY) && process.env.THREE_SCENE_HEADLESS !== '1';
 		browser = await chromium.launch({
 			channel: 'chromium',
 			executablePath: process.env.MOBPIT_CHROMIUM,
-			headless: true,
-			args
+			headless: !headed,
+			args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist']
 		});
 		return {
 			browser,

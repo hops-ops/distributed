@@ -62,6 +62,7 @@ mod grass;
 mod grotto;
 mod growth;
 mod guardians;
+mod guest;
 mod look;
 mod particles;
 mod quadruped;
@@ -245,6 +246,7 @@ impl PitRenderer {
         training: Option<u8>,
         airfield: Option<bool>,
         guardians: Option<js_sys::Promise>,
+        guest: Option<bool>,
     ) -> Result<PitRenderer, JsValue> {
         let inner = Inner::mount(
             canvas.clone(),
@@ -252,6 +254,7 @@ impl PitRenderer {
             training.unwrap_or(0),
             airfield.unwrap_or(false),
             guardians,
+            guest.unwrap_or(false),
         )
         .await
         .map_err(|err| JsValue::from_str(&err))?;
@@ -2222,6 +2225,7 @@ struct Inner {
     avatar_program: avatar::Programs,
     flock: raptor::Flock,
     herd: quadruped::Herd,
+    guest: Option<guest::Guest>,
     pet_camera: Option<(Vector3, f64)>,
     tint: u32,
     interest_geom: Arc<BufferGeometry>,
@@ -2289,6 +2293,7 @@ impl Inner {
         practice: u8,
         airfield: bool,
         guardians: Option<js_sys::Promise>,
+        guest: bool,
     ) -> Result<Self, String> {
         let mut lighting = distributed_game_three::LightingConfig::outdoor();
         lighting.sky = 0xffffff;
@@ -2398,6 +2403,7 @@ impl Inner {
             avatar_program,
             flock,
             herd,
+            guest: None,
             pet_camera: None,
             tint: 0,
             interest_geom,
@@ -2463,6 +2469,10 @@ impl Inner {
         };
         if !habitats {
             inner.grid_props = Some(props::Batches::new(&mut inner)?);
+        }
+        if crate::guest_flag::guest_fox_enabled(habitats, guest.then_some("fox")) {
+            let parent = inner.gpu.insert_group();
+            inner.guest = Some(guest::Guest::spawn(&mut inner.gpu, parent).await?);
         }
         Ok(inner)
     }
@@ -4507,6 +4517,14 @@ impl Inner {
 
     fn render_frame(&mut self, dt_ms: f64) -> Result<(), String> {
         self.clock.advance(dt_ms);
+        if let Some(guest) = self.guest.as_mut() {
+            guest.tick(
+                &mut self.gpu,
+                self.follow,
+                dt_ms * 0.001,
+                self.clock.reduced,
+            )?;
+        }
         let diving = if self.clock.travel == game_sim::mobpit::living::DIVE {
             1.
         } else {
