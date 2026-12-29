@@ -151,9 +151,9 @@ test('repeated doorways keep the moving server ghost and input queue close to ba
 			return { gap: median(frames.map(f => f.gap)), pending: median(frames.map(f => f.pending)) };
 		});
 		console.log('moving server ghost', { startup, returns, crossings: summary });
-		// What accumulates stays. A queue that is short again on a later visit was
-		// long because the machine was busy.
-		const growth = visits => Math.min(...visits.slice(3)) - median(visits.slice(0, 3));
+		// What accumulates is still there on the last two visits. A queue that was
+		// long on only one of them was long because the machine was busy.
+		const growth = visits => Math.min(...visits.slice(-2)) - median(visits.slice(0, 3));
 		assert.ok(growth(returns) <= 2, 'pending commands accumulated on return to the original room');
 		// Compare three moving visits per direction before and after the
 		// delayed admission, keeping terrain and direction consistent.

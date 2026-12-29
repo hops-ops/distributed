@@ -107,7 +107,7 @@ fn sand_grains(p:vec2<f32>,pixel:f32,mottling:f32,crest:f32)->vec3<f32>{
     let grain=mix(.5,stone_noise(q,8000.),1.-smoothstep(.0015,.005,pixel));
     let light=.34+.22*crest+.30*(drift-.5)+.10*mottling+.34*(clump-.5)+.60*(grain-.5);
     let tone=mix(vec3(.235,.145,.080),vec3(.560,.405,.255),clamp(light+.12,0.,1.));
-    let black=smoothstep(.80,.90,stone_noise(q.yzx,6000.)+.08*(1.-crest))*(1.-smoothstep(.0015,.004,pixel));
+    let black=smoothstep(.80,.90,stone_noise(vec3(p.y,31.,p.x),6000.)+.08*(1.-crest))*(1.-smoothstep(.0015,.004,pixel));
     return tone*(1.-.6*black);
 }
 // Round stones packed in a stream bed, `n` to 40 m: slope, height above the
