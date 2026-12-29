@@ -10,8 +10,9 @@ fn before(at:vec3<f32>)->vec3<f32>{
     let way=at-u.camera.xyz;
     return transpose(turned())*(u.camera.xyz+way*(1.-min(.5,2./length(way)))-u.model[3].xyz);
 }
-// In four steps for the samples of a pixel, and in a few more for the pixels beside each other.
+// The building itself turns into land with the distance, so this comes in before half of it
+// is lost.
 fn arriving(s:VertexOut)->f32{
-    let dither=fract(52.982*fract(dot(floor(s.clip.xy),vec2(.06711,.005838))));
-    return clamp(1.25*smoothstep(climate.fog.x,climate.fog.y,2.-s.view_position.z)+.25*(dither-.5),0.,1.);
+    let lost=smoothstep(climate.fog.x,climate.fog.y,2.-s.view_position.z);
+    return lost*(2.-lost);
 }

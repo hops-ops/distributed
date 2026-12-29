@@ -11,7 +11,7 @@ use distributed_game_three::{
 use distributed_game_world::masonry::{
     center,
     daylight::{Dawn, Daylight, ALL},
-    moved, wire, Breaks, Building, Cells, Frame, Hall, Loose, Piece, Plan, V3,
+    moved, wire, Breaks, Building, Cells, Frame, Hall, Loose, Piece, Plan, Seat, V3,
 };
 use std::collections::BTreeSet;
 
@@ -569,6 +569,19 @@ impl Ruin {
             lit: false,
             told: false,
         }
+    }
+
+    /// How much of what was built in an area still stands, from 0 to 1.
+    pub fn left(&self, [lo, hi]: Area) -> f32 {
+        let there = |seat: &Seat| {
+            let ends = self.plan.box_of(seat);
+            (0..2).all(|k| (lo[k]..hi[k]).contains(&(0.5 * (ends[0][k] + ends[1][k]))))
+        };
+        let seats = self.plan.seats.iter().filter(|seat| there(seat));
+        let built: usize = seats.map(|seat| seat.cells.count()).sum();
+        let standing = self.standing.iter().filter(|p| there(p.seat(&self.plan)));
+        let standing: usize = standing.map(|piece| piece.cells.count()).sum();
+        standing as f32 / built.max(1) as f32
     }
 
     /// Whether all that stands was drawn at least once.

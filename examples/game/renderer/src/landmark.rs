@@ -121,10 +121,18 @@ impl Sitter {
         let size = what.size();
         let corner = [-0.5 * size[0], -0.5 * size[1], -what.depth()];
         let plan = what.plan(0x5ee, Frame::level(corner));
-        let tops = plan.seats.iter().map(|seat| plan.box_of(seat)[1][2]);
+        let (mut wide, mut tall) = (0_f32, 0_f32);
+        for [low, high] in plan.seats.iter().map(|seat| plan.box_of(seat)) {
+            tall = tall.max(high[2]);
+            if high[2] > 0. {
+                let ends = [low[0], low[1], high[0], high[1]];
+                wide = ends.iter().fold(wide, |wide, v| wide.max(v.abs()));
+            }
+        }
         Self {
-            tall: tops.fold(0.1, f32::max),
-            reach: 0.5 * size[0].max(size[1]) + what.eaves(),
+            // The outermost cells stay empty, so that its walls close.
+            reach: wide * CELLS as f32 / (CELLS - 2) as f32,
+            tall,
             plan,
             done: 0,
             views: vec![NOTHING; VIEWS * SIDE * SIDE],
@@ -205,7 +213,7 @@ impl Album {
         }
         self.shapes.push(sitter.shape());
         for (view, spots) in sitter.views.chunks_mut(SIDE * SIDE).enumerate() {
-            shade(spots);
+            shade(spots, 2. * sitter.reach / SIDE as f32);
             spread(spots);
             for (i, spot) in spots.iter().enumerate() {
                 let to = 4 * (view * SIDE + i % SIDE + SHEET[0] * (row * SIDE + i / SIDE));
@@ -223,24 +231,23 @@ impl Album {
     }
 }
 
-/// Less light arrives where something close by stands out: between columns, in windows and
-/// below eaves.
-fn shade(spots: &mut [Spot]) {
-    const NEAR: usize = 3;
-    let widest = |of: &[f32], step: usize| -> Vec<f32> {
-        let most = |i: usize| {
-            let at = i / step % SIDE;
-            let line = at.saturating_sub(NEAR)..(at + NEAR + 1).min(SIDE);
-            let all = line.map(|k| of[i + k * step - at * step]);
-            all.fold(f32::MIN, f32::max)
-        };
-        (0..of.len()).map(most).collect()
-    };
+/// Less light arrives between two things that stand out, as in windows and between columns, and
+/// below what does, as under eaves. A pixel is `size` wide (m).
+fn shade(spots: &mut [Spot], size: f32) {
+    let far = (1. / size) as isize;
     let depths: Vec<_> = spots.iter().map(|spot| spot.near).collect();
-    let around = widest(&widest(&depths, 1), SIDE);
-    for (spot, around) in spots.iter_mut().zip(around) {
-        let deep = ((around - spot.near) / 1.2).clamp(0., 1.);
-        spot.color = spot.color.map(|v| v * (1. - 0.6 * deep));
+    let side = SIDE as isize;
+    for (i, spot) in spots.iter_mut().enumerate() {
+        let [x, y] = [i % SIDE, i / SIDE].map(|v| v as isize);
+        let nearest = |[to_x, to_y]: [isize; 2]| {
+            let line = (1..=far).map(|k| [x + k * to_x, y + k * to_y]);
+            let inside = line.filter(|at| at.iter().all(|v| (0..side).contains(v)));
+            let depths = inside.map(|[x, y]| depths[(x + side * y) as usize]);
+            depths.fold(f32::MIN, f32::max)
+        };
+        let beside = nearest([-1, 0]).min(nearest([1, 0]));
+        let deep = (beside.max(nearest([0, 1])) - spot.near) / 1.2;
+        spot.color = spot.color.map(|v| v * (1. - 0.6 * deep.clamp(0., 1.)));
     }
 }
 
@@ -344,6 +351,25 @@ fn cut(cells: &[f32], most: f32) -> Shape {
 mod tests {
     use super::*;
 
+    /// Each edge has a face on both sides, but for those on the grass.
+    fn assert_closed(shape: &Shape) {
+        let points = shape.positions.as_chunks::<3>().0;
+        let mut edges = std::collections::HashMap::new();
+        for face in shape.indices.as_chunks::<3>().0 {
+            for k in 0..3 {
+                let [a, b] = [face[k], face[(k + 1) % 3]];
+                *edges.entry([a.min(b), a.max(b)]).or_insert(0) += 1;
+            }
+        }
+        for (edge, count) in edges {
+            let ends = edge.map(|i| points[i as usize]);
+            assert!(
+                count == 2 || ends.iter().all(|p| p[1] < 0.02),
+                "{ends:?} {count}"
+            );
+        }
+    }
+
     #[test]
     fn a_roof_takes_few_triangles_and_no_crack_opens_in_it() {
         // A gable of 40 x 20 cells, with a chimney.
@@ -367,52 +393,54 @@ mod tests {
         );
         let points = shape.positions.as_chunks::<3>().0;
         assert!(points.iter().any(|p| p[1] == 9.));
-        // Each edge has a face on both sides, but for those on the grass.
-        let mut edges = std::collections::HashMap::new();
-        for face in shape.indices.as_chunks::<3>().0 {
-            for k in 0..3 {
-                let [a, b] = [face[k], face[(k + 1) % 3]];
-                *edges.entry([a.min(b), a.max(b)]).or_insert(0) += 1;
-            }
-        }
-        for (edge, count) in edges {
-            let on_grass = edge.iter().all(|&i| points[i as usize][1] < 0.02);
-            assert!(count == 2 || on_grass, "{edge:?} {count}");
-        }
+        assert_closed(&shape);
     }
 
     #[test]
-    fn zz_shapes() {
+    fn every_building_is_painted_from_all_sides() {
         let mut album = Album::default();
-        let (mut most, mut all, mut frames) = (0_f32, 0., 0);
-        loop {
-            let t = std::time::Instant::now();
-            let more = album.paint();
-            let t = t.elapsed().as_secs_f32() * 1e3;
-            (most, all, frames) = (most.max(t), all + t, frames + 1);
-            if !more {
-                break;
-            }
-        }
-        println!("reach: {frames} frames, {all:.0} ms, longest {most:.1}");
-        for (kind, shape) in KINDS.iter().zip(&album.shapes) {
-            println!(
-                "{kind:?} reach {:.1} tall {:.1}: {} triangles",
-                shape.reach,
-                shape.tall,
-                shape.indices.len() / 3
+        while album.paint() {}
+        assert_eq!(album.shapes.len(), KINDS.len());
+        for (row, (what, shape)) in KINDS.iter().zip(&album.shapes).enumerate() {
+            let count = shape.indices.len() / 3;
+            assert!(
+                (100..3500).contains(&count),
+                "{what:?} has {count} triangles"
             );
-        }
-        if let Ok(out) = std::env::var("OUT") {
-            let [w, h] = SHEET;
-            let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
-            for y in 0..h {
-                let y = y / SIDE * SIDE + SIDE - 1 - y % SIDE;
-                for x in 0..w {
-                    ppm.extend(&album.pixels[4 * (x + w * y)..][..3]);
-                }
+            let points = shape.positions.as_chunks::<3>().0;
+            assert_closed(shape);
+            let top = points.iter().fold(0_f32, |top, p| top.max(p[1]));
+            assert!((top - shape.tall).abs() < 0.1, "{what:?} {top}");
+            assert!(points
+                .iter()
+                .all(|p| p[0].abs() <= shape.reach && p[2].abs() <= shape.reach));
+            for view in 0..VIEWS {
+                // Low in the middle of each side something stands.
+                let up = if view == 0 { SIDE / 2 } else { SIDE / 5 };
+                let across = view * SIDE + SIDE / 2;
+                let at = 4 * (across + SHEET[0] * (row * SIDE + up));
+                // But for the yard of a castle, seen from above.
+                let open = *what == Building::Castle && view == 0;
+                assert!(
+                    open || album.pixels[at..at + 3].iter().any(|&v| v > 20),
+                    "{what:?} {view}"
+                );
             }
-            std::fs::write(out, ppm).unwrap();
         }
+        // The house is painted red, and one can see that it has windows.
+        let row = KINDS
+            .iter()
+            .position(|&kind| kind == Building::House)
+            .unwrap();
+        let side = (0..SIDE * SIDE).map(|i| {
+            let at = 4 * (2 * SIDE + i % SIDE + SHEET[0] * (row * SIDE + i / SIDE));
+            &album.pixels[at..at + 4]
+        });
+        let (mut red, mut glass) = (0, 0);
+        for pixel in side {
+            red += usize::from(pixel[0] > 120 && pixel[1] < 100);
+            glass += usize::from(pixel[3] == 255);
+        }
+        assert!(red > 3000 && glass > 60, "{red} {glass}");
     }
 }

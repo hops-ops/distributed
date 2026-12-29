@@ -2733,6 +2733,10 @@ impl Inner {
                     let ground = |x, y| sample_height(&room.terrain, x, y);
                     env.dust
                         .raise(&mut self.gpu, room.root, &blows, env.time, ground)?;
+                    if let (Some(wall), Some(site)) = (&room.ruin, room.living.sites.ruin) {
+                        let left = wall.left(site.area());
+                        env.landmarks.heed(&mut self.gpu, &room.context, left)?;
+                    }
                 }
                 if self.focus.is_some_and(|(_, x, y)| (x, y) == at) {
                     let report =
@@ -3118,6 +3122,10 @@ impl Inner {
             let stones = self.stones();
             if let Some(news) = self.news.get(&(x, y)) {
                 wall.show(&mut self.gpu, root, &stones, news)?;
+                if let (Some(env), Some(site)) = (&mut self.environment, living.sites.ruin) {
+                    let left = wall.left(site.area());
+                    env.landmarks.heed(&mut self.gpu, &ctx, left)?;
+                }
             }
             ruin = Some(wall);
         }

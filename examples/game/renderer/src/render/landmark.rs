@@ -20,6 +20,8 @@ pub(super) struct Landmarks {
     root: Object3D,
     seed: u32,
     known: HashMap<Room, Vec<Object3D>>,
+    /// Where one came down, with the seed.
+    fallen: HashSet<(u32, Room)>,
 }
 
 /// The corners of a shape, with where each is once more in place of its normal.
@@ -65,11 +67,12 @@ const ALBUM=vec2<f32>({}.,{}.);
             |source| ShaderProgram::with_textures(gpu.renderer(), source, &buffers, &textures);
         let (building, shadow) = futures_util::try_join!(program(&building), program(&shadow))
             .map_err(|e| e.to_string())?;
+        // One is seen through another part of itself nowhere, for it is drawn with its depth.
         let materials = [building, shadow].map(|program| {
             let mut mat = MeshBasicMaterial::default();
             mat.properties.fog = false;
             mat.properties.side = Side::Double;
-            mat.properties.alpha_to_coverage = true;
+            mat.properties.transparent = true;
             mat.properties.vertex_program = Some(Arc::new(program));
             mat
         });
@@ -86,6 +89,7 @@ const ALBUM=vec2<f32>({}.,{}.);
                 root: gpu.insert_group(),
                 seed: 0,
                 known: HashMap::new(),
+                fallen: HashSet::new(),
             })
         }))
     }
@@ -129,6 +133,28 @@ const ALBUM=vec2<f32>({}.,{}.);
         Ok(())
     }
 
+    /// So much is left of the building of a room. Once most of it came down it is not shown
+    /// from afar either.
+    pub fn heed(
+        &mut self,
+        gpu: &mut GpuApp,
+        ctx: &PitRoomContext,
+        left: f32,
+    ) -> Result<(), String> {
+        let room = (ctx.x, ctx.y);
+        let news = if left < 0.5 {
+            self.fallen.insert((ctx.seed, room))
+        } else {
+            self.fallen.remove(&(ctx.seed, room))
+        };
+        if news && ctx.seed == self.seed {
+            for item in self.known.remove(&room).into_iter().flatten() {
+                gpu.dispose(item).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
     /// Keep the buildings around the hero's room, where the axes begin.
     pub fn follow(&mut self, gpu: &mut GpuApp, ctx: &PitRoomContext) -> Result<(), String> {
         self.paint(gpu)?;
@@ -142,6 +168,8 @@ const ALBUM=vec2<f32>({}.,{}.);
         };
         let old = self.seed != ctx.seed;
         self.seed = ctx.seed;
+        self.fallen
+            .retain(|(seed, room)| *seed == ctx.seed && !far(room));
         for (_, items) in self.known.extract_if(|room, _| old || far(room)) {
             for item in items {
                 gpu.dispose(item).map_err(|e| e.to_string())?;
@@ -162,6 +190,9 @@ const ALBUM=vec2<f32>({}.,{}.);
     }
 
     fn build(&self, gpu: &mut GpuApp, room: Room) -> Result<Vec<Object3D>, String> {
+        if self.fallen.contains(&(self.seed, room)) {
+            return Ok(Vec::new());
+        }
         let Some(site) = ruin::building(self.seed, room) else {
             return Ok(Vec::new());
         };
