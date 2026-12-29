@@ -49,17 +49,46 @@ impl Sun {
 }
 
 fn casters(room: (i32, i32)) -> impl Iterator<Item = yard::Block> {
-    yard::obstacles(room).chain((room == yard::RANGE).then_some(yard::Block {
-        x: 0.,
-        y: range::FIRING_Y - 0.98,
-        z: FLOOR + 3.765,
-        w: 21.,
-        d: 6.2,
-        h: 0.17,
+    // Only the silhouettes important at ground level. These volumes
+    // affect light, never collision or a player's line of fire.
+    let beam = |[x, y, bottom]: [f32; 3], [w, d, h]: [f32; 3]| yard::Block {
+        x,
+        y,
+        z: FLOOR + bottom,
+        w,
+        d,
+        h,
         kind: yard::BAFFLE,
         thickness: 0,
         material: 1,
-    }))
+    };
+    let roof = beam([0., range::FIRING_Y - 0.98, 3.765], [21., 6.2, 0.17]);
+    let masts = lane::masts().flat_map(move |(x, y, h)| {
+        [
+            beam([x, y, 0.], [0.17, 0.17, h]),
+            beam([x, y, h - 0.09], [2.34, 0.22, 0.98]),
+        ]
+    });
+    let markers = lane::markers().flat_map(move |(x, y, distance, scale)| {
+        [
+            beam([x, y + 0.4, 0.], [0.113, 0.12, 3.52]),
+            beam(
+                [
+                    lane::sign_x(x, distance, scale),
+                    y + 0.31,
+                    2.85 - 0.135 * scale,
+                ],
+                [lane::sign_width(distance, scale), 0.09, scale * 1.37],
+            ),
+        ]
+    });
+    let lighting = std::iter::once(roof).chain(masts).chain(markers);
+    yard::obstacles(room).chain(
+        (room == yard::RANGE)
+            .then_some(lighting)
+            .into_iter()
+            .flatten(),
+    )
 }
 
 /// The weapon has its own projection. Evaluate two sun rays against the

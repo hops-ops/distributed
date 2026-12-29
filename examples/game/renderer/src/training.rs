@@ -2,6 +2,7 @@
 //! Architecture uses x, up, north. A room root reflects north into WebGPU.
 //! The floor, line paint, gantries, cover and range signs share one mesh.
 mod harbour;
+mod lane;
 pub mod light;
 use distributed_game_world::architecture::{tint, Color, Mesh, Point};
 use game_sim::mobpit::arms::{
@@ -19,6 +20,17 @@ const PETROL: Color = [0.022, 0.21, 0.24];
 const CYAN: Color = [0.056, 0.78, 0.91];
 
 fn slab(m: &mut Mesh, [x, h, y]: Point, [w, r, d]: Point, color: Color) {
+    // Avoid a single foreshortened 105 m triangle crossing the camera.
+    // Some software rasterizers clip the whole face at grazing angles.
+    if d > 12. && w < 3. {
+        let n = (d / 6.).ceil() as usize;
+        let length = d / n as f32;
+        for i in 0..n {
+            let along = y - d * 0.5 + (i as f32 + 0.5) * length;
+            slab(m, [x, h, along], [w, r, length], color);
+        }
+        return;
+    }
     let ring = |v| {
         [
             [x - w * 0.5, v, y - d * 0.5],
@@ -54,7 +66,7 @@ fn sign(m: &mut Mesh, x: f32, h: f32, y: f32, distance: u32, scale: f32) {
     slab(
         m,
         [x, h, y],
-        [w + scale * 0.38, scale * 1.37, 0.09],
+        [lane::sign_width(distance, scale), scale * 1.37, 0.09],
         GUNMETAL,
     );
     for (i, d) in digits.bytes().enumerate() {
@@ -315,6 +327,7 @@ pub fn build(room: (i32, i32), sky: bool) -> Mesh {
     }
     if lane {
         let line = range::FIRING_Y;
+        lane::service(&mut m);
         paint(&mut m, 0., line + 0.92, 20., 0.105, YELLOW);
         // Station roof, blackened beams and luminous strips.
         slab(
@@ -333,30 +346,35 @@ pub fn build(room: (i32, i32), sky: bool) -> Mesh {
                 WHITE,
             );
         }
-        for distance in [10u32, 25, 50, 100] {
-            let y = line + distance as f32;
-            let s = (distance as f32 * 0.017).max(0.53);
-            // Distance panels are high enough not to mask the moving lanes.
-            for side in [-1., 1.] {
-                let x = side * 9.52;
-                slab(
-                    &mut m,
-                    [x, FLOOR + 1.76, y + 0.4],
-                    [0.113, 3.52, 0.12],
-                    GUNMETAL,
-                );
-                sign(
-                    &mut m,
-                    x * 0.926,
-                    FLOOR + 2.85 + s * 0.55,
-                    y + 0.31,
-                    distance,
-                    s,
-                );
-                paint(&mut m, side * 9.31, y, 1.35, 0.11, YELLOW);
-            }
-            for i in -8..=8 {
-                paint(&mut m, i as f32, y + 0.3, 0.46, 0.056, WHITE);
+        for (x, y, distance, scale) in lane::markers() {
+            let centre = lane::sign_x(x, distance, scale);
+            // Distance panels sit above the moving lanes. A small return
+            // connects each fascia to the offset support behind it.
+            slab(
+                &mut m,
+                [x, FLOOR + 1.76, y + 0.4],
+                [0.113, 3.52, 0.12],
+                GUNMETAL,
+            );
+            slab(
+                &mut m,
+                [(x + centre) * 0.5, FLOOR + 3.14, y + 0.393],
+                [(x - centre).abs() + 0.13, 0.11, 0.087],
+                GUNMETAL,
+            );
+            sign(
+                &mut m,
+                centre,
+                FLOOR + 2.85 + scale * 0.55,
+                y + 0.31,
+                distance,
+                scale,
+            );
+            paint(&mut m, x.signum() * 9.31, y, 1.35, 0.11, YELLOW);
+            if x > 0. {
+                for i in -8..=8 {
+                    paint(&mut m, i as f32, y + 0.3, 0.46, 0.056, WHITE);
+                }
             }
         }
         for i in 0..range::TARGETS {
@@ -422,6 +440,7 @@ pub fn target(moving: bool) -> Mesh {
             .max(1e-6);
         let at = |u: f32| std::array::from_fn(|i| a[i] + u * (b[i] - a[i]) / norm);
         let r = c.radius;
+        lane::cast(&mut m, a, b, r);
         let color = if i < 2 { shade } else { GUNMETAL };
         m.limb(at(-r), a, [0.56 * r, r], color, 10);
         m.limb(a, b, [r, r], color, 10);
