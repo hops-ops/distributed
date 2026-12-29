@@ -123,7 +123,7 @@ impl Breed {
             },
             TAIL => {
                 let length = if cat {
-                    0.018
+                    0.027
                 } else if goat {
                     0.033
                 } else {
@@ -131,8 +131,8 @@ impl Breed {
                 };
                 Guide {
                     direction: path,
-                    length: length * ease(1., 0.84, uv.y),
-                    lift: 0.36,
+                    length: length * ease(1.025, 0.805, uv.y),
+                    lift: if cat { 0.261 } else { 0.36 },
                 }
             }
             _ => unreachable!(),
@@ -189,6 +189,19 @@ impl Animal {
                 }
             }
         }
+        // The two edges of a swept UV chart have different texture
+        // coordinates at the same position. Join their normals before
+        // the winter coat displaces that skin or a crack opens at the seam.
+        let mut start = 0;
+        for (i, &[u, _]) in self.uv.as_chunks::<2>().0.iter().enumerate() {
+            if u == TAIL as f32 - 0.4 {
+                start = i;
+            } else if u == TAIL as f32 + 0.4 {
+                let sum = normals[i] + normals[start];
+                normals[i] = sum;
+                normals[start] = sum;
+            }
+        }
         for n in &mut normals {
             *n = n.normalize_or(Vec3::Y);
             self.normals.extend(n.to_array());
@@ -201,13 +214,11 @@ impl Animal {
         for (tri, part, area) in areas {
             let density = match part {
                 HEAD => 4900.,
-                TAIL => {
-                    if self.breed.0 == DOG {
-                        3100.
-                    } else {
-                        2000.
-                    }
-                }
+                TAIL => match self.breed.0 {
+                    DOG => 3100.,
+                    CAT => 3860.,
+                    _ => 2000.,
+                },
                 EAR => {
                     if self.breed.0 == CAT {
                         2620.

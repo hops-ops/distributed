@@ -220,6 +220,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_silver_tail_stays_closed_when_the_coat_lifts() {
+        for detail in [false, true] {
+            let mut cat = Animal::empty(Breed(CAT), detail);
+            cat.tail();
+            let rings = cat.positions.len() / 3;
+            cat.groom();
+            let lifted = |i: usize| {
+                let p = glam::Vec3::from_slice(&cat.positions[3 * i..]);
+                let n = glam::Vec3::from_slice(&cat.normals[3 * i..]);
+                p + 0.015 * n
+            };
+            let mut first = 0;
+            for i in 1..rings {
+                // A new cross section starts when the angle wraps.
+                if cat.uv[2 * i] < cat.uv[2 * (i - 1)] {
+                    assert!(lifted(first).distance(lifted(i - 1)) < 1e-6);
+                    first = i;
+                }
+            }
+            assert!(first > 0);
+            assert!(lifted(first).distance(lifted(rings - 1)) < 1e-6);
+        }
+    }
+
+    #[test]
     fn complete_meshes_share_joint_order_and_fit_the_geometry_budget() {
         for kind in [DOG, CAT, GOAT] {
             for detail in [false, true] {

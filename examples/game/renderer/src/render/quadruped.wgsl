@@ -253,7 +253,7 @@ fn winter_tip(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>, size:f32)->vec3<f32>{
         fall=mix(back,vec3(-.73,.019,side*.21),crown);
     } else if part==7 {
         let arc=uv.y;
-        fall=vec3(-.196,-.32,side*.09)+select(1.,1.48,cat)*loft*n;
+        fall=vec3(-.196,-.32,side*.09)+select(1.,.43,cat)*loft*n;
         span*=(1.-smoothstep(.64,.9,arc)*.71);
     } else if part==3 {
         fall=vec3(.12,.71,side*.16)+.36*n;
@@ -274,6 +274,14 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         let encoded=-uv.y*.5;
         joint_uv.y=2.*fract(encoded);
         bind_point=winter_tip(p,n,joint_uv,.001*floor(encoded));
+    }
+    // Carry the silver tail's dense undercoat and its guard hairs
+    // together. Wet fur lies closer, as does the curl under a seated cat.
+    if round(uv.x)==7. && u.custom[0].x==4. && i32(fract(u.custom[0].y)*4.)==1 {
+        let wet=2.*fract(u.custom[3].w);
+        let t=joint_uv.y;
+        let plume=smoothstep(.02,.27,t)*(1.-smoothstep(.67,1.,t));
+        bind_point+=n*.015*plume*(1.-.66*wet)*(1.-.52*u.custom[1].w);
     }
     posed_point=pose_point(bind_point,joint_uv);
     return posed_point;
