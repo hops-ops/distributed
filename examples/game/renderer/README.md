@@ -968,8 +968,11 @@ to within one centimetre while predicted speed is at least 2 m/s.
 Use `MOBPIT_DRIVE_LATENCY_MS=150 npm run perf:webgpu -- drive` to delay
 room traffic throughout the drive. To test a slow first crossing, run
 `MOBPIT_DRIVE_DELAY_MS=11000 npm run perf:webgpu -- drive`. Only the first
-driver admission is delayed. The benchmark still requires the same car
-to make all six crossings and checks the replay against room capacity.
+driver admission is delayed. The benchmark requires the same car to make
+all six crossings and checks the replay against room capacity. With an
+injected delay, a second without a draw fails the run. For injected delays
+of up to 12 seconds, a second in place at a reported speed of at least
+2 m/s also fails.
 
 The `crowd` scene adds eight synthetic Vesper players around the local player
 on the client. It exercises the renderer with a single authority connection.
