@@ -136,11 +136,18 @@ impl Spring {
             .map(move |i| self.rock(i))
     }
 
+    /// The top of the rock that lies over the source.
+    pub fn cap(self) -> f32 {
+        self.height + 0.38 + 0.22 * unit(self.seed ^ 0x0ca9)
+    }
+
     /// The height in each triple is the absolute top of the rock.
     pub fn ledge(self) -> impl Iterator<Item = (Point, f32, f32)> {
-        [-0.42, 0., 0.42]
+        [(-0.69, 0.59, self.height), (-0.98, 0.3, self.cap())]
             .into_iter()
-            .map(move |v| (self.point(self.width * v, -0.69), 0.59, self.height))
+            .flat_map(move |(ahead, radius, top)| {
+                [-0.42, 0., 0.42].map(|v| (self.point(self.width * v, ahead), radius, top))
+            })
             .chain(self.outcrops().map(|r| (r.center, r.radius, r.top)))
     }
 

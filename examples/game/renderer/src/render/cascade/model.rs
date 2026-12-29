@@ -284,7 +284,7 @@ pub(super) fn frozen(site: FallSite, state: FrozenCascade, time: f32) -> Geometr
         let side = 2. * middle / CLUSTERS as f32 - 1. + away * 0.27 * out;
         let root = site.lip_point(
             side * site.width * 0.54,
-            lerp(-0.08, 0.13, unit(key ^ 174)),
+            lerp(-0.10, 0.02, unit(key ^ 174)),
             site.height - 0.05,
         );
         let mut ice = Icicle::new(root, key, i, 0.55 + 0.48 * unit(key));
