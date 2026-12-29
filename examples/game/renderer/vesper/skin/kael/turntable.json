@@ -1,0 +1,53 @@
+{
+	"model": "kael",
+	"shoot": "turntable",
+	"generator": "mflux-community/z-image-turbo-controlnet-union-2-1-mflux-q8",
+	"revision": "22d15619d158aaf35725dabb8c1998852d444a75",
+	"base": "z-image-turbo-controlnet-union-2.1",
+	"license": "Apache-2.0 (Tongyi-MAI/Z-Image-Turbo, alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1)",
+	"tool": "mflux 0.25.0",
+	"seed": 11,
+	"steps": 8,
+	"strength": 0.8,
+	"until": 5,
+	"lead": 4,
+	"template": "A raw, unretouched full-length medical photograph, {view}, of a lean, athletic 35 year old man standing upright, barefoot, his straight arms held out away from his sides with open hands, wearing only plain light grey boxer briefs. His head is shaved, with short dark stubble on the scalp and jaw. Natural male body hair: dark hair across the chest and down the middle of the belly, dark hair on the forearms, thighs and lower legs. Light olive skin with clearly visible pores, veins on the forearms and the backs of the hands, creased knuckles, a few small moles, uneven skin tone, slightly redder elbows and knees. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. The whole body is in frame, extremely sharp and high resolution, every hair in focus.",
+	"views": [
+		{
+			"name": "Rest_0_000",
+			"prompt": "A raw, unretouched full-length medical photograph, front view, of a lean, athletic 35 year old man standing upright, barefoot, his straight arms held out away from his sides with open hands, wearing only plain light grey boxer briefs. His head is shaved, with short dark stubble on the scalp and jaw. Natural male body hair: dark hair across the chest and down the middle of the belly, dark hair on the forearms, thighs and lower legs. Light olive skin with clearly visible pores, veins on the forearms and the backs of the hands, creased knuckles, a few small moles, uneven skin tone, slightly redder elbows and knees. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. The whole body is in frame, extremely sharp and high resolution, every hair in focus.",
+			"scale": 0.75,
+			"kept": 0.0929
+		},
+		{
+			"name": "Rest_0_003",
+			"prompt": "A raw, unretouched full-length medical photograph, three-quarter view from the subject's left, of a lean, athletic 35 year old man standing upright, barefoot, his straight arms held out away from his sides with open hands, wearing only plain light grey boxer briefs. His head is shaved, with short dark stubble on the scalp and jaw. Natural male body hair: dark hair across the chest and down the middle of the belly, dark hair on the forearms, thighs and lower legs. Light olive skin with clearly visible pores, veins on the forearms and the backs of the hands, creased knuckles, a few small moles, uneven skin tone, slightly redder elbows and knees. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. The whole body is in frame, extremely sharp and high resolution, every hair in focus.",
+			"scale": 0.75,
+			"kept": 0.4857
+		},
+		{
+			"name": "Rest_0_021",
+			"prompt": "A raw, unretouched full-length medical photograph, three-quarter view from the subject's right, of a lean, athletic 35 year old man standing upright, barefoot, his straight arms held out away from his sides with open hands, wearing only plain light grey boxer briefs. His head is shaved, with short dark stubble on the scalp and jaw. Natural male body hair: dark hair across the chest and down the middle of the belly, dark hair on the forearms, thighs and lower legs. Light olive skin with clearly visible pores, veins on the forearms and the backs of the hands, creased knuckles, a few small moles, uneven skin tone, slightly redder elbows and knees. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. The whole body is in frame, extremely sharp and high resolution, every hair in focus.",
+			"scale": 0.75,
+			"kept": 0.488
+		},
+		{
+			"name": "Rest_0_009",
+			"prompt": "A raw, unretouched full-length medical photograph, rear view from the subject's left, of a lean, athletic 35 year old man standing upright, barefoot, his straight arms held out away from his sides with open hands, wearing only plain light grey boxer briefs. His head is shaved, with short dark stubble on the scalp and jaw. Natural male body hair: dark hair across the chest and down the middle of the belly, dark hair on the forearms, thighs and lower legs. Light olive skin with clearly visible pores, veins on the forearms and the backs of the hands, creased knuckles, a few small moles, uneven skin tone, slightly redder elbows and knees. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. The whole body is in frame, extremely sharp and high resolution, every hair in focus.",
+			"scale": 0.75,
+			"kept": 0.2006
+		},
+		{
+			"name": "Rest_0_015",
+			"prompt": "A raw, unretouched full-length medical photograph, rear view from the subject's right, of a lean, athletic 35 year old man standing upright, barefoot, his straight arms held out away from his sides with open hands, wearing only plain light grey boxer briefs. His head is shaved, with short dark stubble on the scalp and jaw. Natural male body hair: dark hair across the chest and down the middle of the belly, dark hair on the forearms, thighs and lower legs. Light olive skin with clearly visible pores, veins on the forearms and the backs of the hands, creased knuckles, a few small moles, uneven skin tone, slightly redder elbows and knees. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. The whole body is in frame, extremely sharp and high resolution, every hair in focus.",
+			"scale": 0.75,
+			"kept": 0.4102
+		},
+		{
+			"name": "Rest_0_012",
+			"prompt": "A raw, unretouched full-length medical photograph, back view, seen from directly behind, of a lean, athletic 35 year old man standing upright, barefoot, his straight arms held out away from his sides with open hands, wearing only plain light grey boxer briefs. His head is shaved, with short dark stubble on the scalp and jaw. Natural male body hair: dark hair across the chest and down the middle of the belly, dark hair on the forearms, thighs and lower legs. Light olive skin with clearly visible pores, veins on the forearms and the backs of the hands, creased knuckles, a few small moles, uneven skin tone, slightly redder elbows and knees. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. The whole body is in frame, extremely sharp and high resolution, every hair in focus.",
+			"scale": 0.75,
+			"kept": 0.5958
+		}
+	]
+}

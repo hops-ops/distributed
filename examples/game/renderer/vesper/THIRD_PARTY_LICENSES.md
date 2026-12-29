@@ -1,4 +1,4 @@
-# Mob Pit animation credits
+# Mob Pit animation and skin credits
 
 ## 100STYLE Dataset (2022)
 
@@ -31,3 +31,24 @@ records each input file, license, SHA-256, frame range and baked sample count.
 The source tree stores the record in vesper/motion/sources.json.
 The body's GNM and mesh processing notices are supplied separately in
 GNM-LICENSE.txt and MESHOPT-LICENSE.txt.
+
+## Generated skin
+
+The photographed skin of Kael in `vesper/skin/kael` shows no real person. An
+image model painted it over depth renders of the Vesper mesh
+([`paint.py`](paint.py)), and [`bake.py`](bake.py) projected the pictures
+onto the GNM skin atlas. Nobody's photograph was an input. That folder holds
+the prompts as `.txt` files and one `.json` record per shoot of how it was
+painted: model revision, seed, settings and every view in order.
+
+| Used for | Component | License |
+|---|---|---|
+| Image model | [Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo), Tongyi-MAI | Apache-2.0 |
+| Depth and inpainting control | [Z-Image-Turbo-Fun-Controlnet-Union-2.1](https://huggingface.co/alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1), Alibaba PAI | Apache-2.0 |
+| 8-bit MLX weights of both | [mflux-community/z-image-turbo-controlnet-union-2-1-mflux-q8](https://huggingface.co/mflux-community/z-image-turbo-controlnet-union-2-1-mflux-q8), revision `22d15619d158aaf35725dabb8c1998852d444a75` | Apache-2.0 |
+| Runner | [mflux](https://github.com/filipstrand/mflux) 0.25.0 | MIT |
+
+The licenses were read from each model's Hugging Face record and from PyPI
+on 2026-12-29. None of these components is distributed with the game: only
+the baked skin is. It is part of our Vesper work under the
+[MIT license](VESPER-LICENSE.txt).
