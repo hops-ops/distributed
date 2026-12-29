@@ -5,6 +5,8 @@ import { PersistentPureCache, contentHash, openPureCacheStore } from '@hops-ops/
 import { createGelatinSynth6k } from '../../vendor/synth-6k/src/gelatin-synth6k.js';
 
 const SIDE = 512;
+// Down to 64², where a row of any format is still the 256 bytes that WebGPU copies.
+const LEVELS = 4;
 const TERRAIN = [
 	'ultra/grass_turf.s6k', 'classic/sand_dry.s6k', 'classic/cracked_mud.s6k',
 	'classic/moss_rock.s6k', 'classic/basalt_rock.s6k', 'classic/snow.s6k'
@@ -24,7 +26,7 @@ export type Atlas = {
 };
 
 /** The Rust pack reader expects terrain colors, terrain normals, then the
- * wall and floor pairs. Each texture row already has 256-byte alignment. */
+ * wall and floor pairs, all in full size, then all in half size, and so on. */
 export function atlasLayout(format: Format) {
 	const header = new Uint8Array(HEADER);
 	header.set([0x53, 0x36, 0x4b, 0x31]); // S6K1
@@ -33,11 +35,12 @@ export function atlasLayout(format: Format) {
 	view.setUint32(8, FORMATS[format], true);
 	view.setUint32(12, TERRAIN.length, true);
 	view.setUint32(16, 1, true);
-	const bytesPerRow = format === 'rgba8' ? SIDE * 4 : SIDE / 4 * 16;
-	const rows = format === 'rgba8' ? SIDE : SIDE / 4;
-	const map = bytesPerRow * rows;
-	const size = map * PRESETS.length * 2;
-	const offset = (i: number, normal: boolean) => map * (i < TERRAIN.length
+	const bytesPerRow = SIDE * 4;
+	const map = bytesPerRow * (format === 'rgba8' ? SIDE : SIDE / 4);
+	// Each level takes a quarter of the one before.
+	const start = (level: number) => map * PRESETS.length * 2 * 4 * (1 - 4 ** -level) / 3;
+	const size = start(LEVELS);
+	const offset = (i: number, normal: boolean, level = 0) => start(level) + map / 4 ** level * (i < TERRAIN.length
 		? i + (normal ? TERRAIN.length : 0) : 2 * i + Number(normal));
 	const valid = (data: Uint8Array) => data.byteLength === HEADER + size && header.every((byte, i) => byte === data[i]);
 	return { header, bytesPerRow, size, offset, valid };
@@ -68,14 +71,18 @@ async function bake(presets: Uint8Array[], format: Format, allowSoftware: boolea
 			for (const [i, bytes] of presets.entries()) {
 				signal?.throwIfAborted();
 				const material = await baker.bakeMaterial(bytes, {
-					size: SIDE, format, generateMips: false,
+					size: SIDE, format, generateMips: true,
 					antiRepeat: i < TERRAIN.length ? null : { uvRepeat: 4, seed: 11 }
 				});
 				try {
 					const encoder = device.createCommandEncoder();
 					for (const [texture, normal] of [[material.tex0, false], [material.tex1, true]] as const) {
 						if (!texture) throw new Error('Missing Synth-6K texture');
-						encoder.copyTextureToBuffer({ texture }, { buffer: stage, bytesPerRow, offset: offset(i, normal) }, [SIDE, SIDE]);
+						for (let level = 0; level < LEVELS; level++) {
+							const side = SIDE >> level;
+							encoder.copyTextureToBuffer({ texture, mipLevel: level },
+								{ buffer: stage, bytesPerRow: bytesPerRow >> level, offset: offset(i, normal, level) }, [side, side]);
+						}
 					}
 					device.queue.submit([encoder.finish()]);
 				} finally {
@@ -117,7 +124,7 @@ export async function prepareAtlas(wanted: string, signal?: AbortSignal, allowSo
 	let written!: () => void;
 	const flushed = new Promise<void>(resolve => { written = resolve; });
 	const cache = new PersistentPureCache<Uint8Array<ArrayBuffer>>({
-		identity: () => 'synth6k-6.1.0-atlas-v1',
+		identity: () => 'synth6k-6.1.0-atlas-v2',
 		open: () => openPureCacheStore(indexedDB, { database: 'mobpit-synth6k-v1', store: 'maps', timeout }),
 		slots: 1, maxBytes: header.length + size, timeout,
 		encode: packed => packed.buffer,

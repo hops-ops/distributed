@@ -483,16 +483,17 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     s6k_on=u.custom[0].x;
     s6k_tilt=vec3(0.);
     s6k_rough=.78;
+    let across=dpdx(p); let along=dpdy(p);
     if s6k_on!=0. {
-        // The atlas has a single mip. Choose the layers and UVs before
-        // sampling so a floor and the ground never fetch one another's maps.
+        // Choose the layers and UVs before sampling so a floor and the
+        // ground never fetch one another's maps.
         var layer=2;
         if dune>.35 || pale>.35 { layer=1; }
         else if moss_hint(s,mottling) { layer=3; }
         if bare>.45 { layer=4; }
-        let uv=p*.18*select(1.,1.35,floor_tile);
-        let alb=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,select(layer,14,floor_tile),0.);
-        let nrm=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,select(layer+6,15,floor_tile),0.);
+        let per_metre=.18*select(1.,1.35,floor_tile); let uv=p*per_metre;
+        let alb=textureSampleGrad(s6k_atlas,s6k_atlas_smp,uv,select(layer,14,floor_tile),across*per_metre,along*per_metre);
+        let nrm=textureSampleGrad(s6k_atlas,s6k_atlas_smp,uv,select(layer+6,15,floor_tile),across*per_metre,along*per_metre);
         let luma=vec3(.2126,.7152,.0722);
         let tint=shaded/max(dot(shaded,luma),.08);
         var mapped=s6k_srgb(alb.rgb)*mix(vec3(1.),tint,.28)*mix(.72,1.08,nrm.b);

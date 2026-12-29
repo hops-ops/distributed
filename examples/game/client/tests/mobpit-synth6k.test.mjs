@@ -100,11 +100,15 @@ test('the baker writes each map into its layer with aligned rows and a checked p
 		assert.equal(header.length, 24);
 		const view = new DataView(header.buffer);
 		assert.deepEqual([4, 8, 12, 16, 20].map(i => view.getUint32(i, true)), [512, code, 6, 1, 0]);
-		assert.equal(size, 16 * bytes);
+		assert.equal(size, 16 * bytes * (1 + 1 / 4 + 1 / 16 + 1 / 64));
 		assert.equal(bytesPerRow % 256, 0);
 		assert.equal(bytesPerRow * (code ? 128 : 512), bytes);
 		const layers = Array.from({ length: 8 }, (_, i) => [offset(i, false) / bytes, offset(i, true) / bytes]);
 		assert.deepEqual(layers, [[0, 6], [1, 7], [2, 8], [3, 9], [4, 10], [5, 11], [12, 13], [14, 15]]);
+		// Smaller copies follow in the same order, with rows WebGPU can still copy.
+		assert.deepEqual([1, 2, 3].map(level => offset(0, false, level) / bytes), [16, 20, 21]);
+		assert.equal(offset(7, true, 3) + bytes / 64, size);
+		assert.equal((bytesPerRow >> 3) % 256, 0);
 		const pack = new Uint8Array(header.length + size);
 		pack.set(header);
 		assert.ok(valid(pack));
