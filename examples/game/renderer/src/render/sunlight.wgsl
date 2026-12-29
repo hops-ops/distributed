@@ -97,5 +97,5 @@ fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
     if light_type(i)!=0. {return color;}
     if u.shadow_params[i].x==0. {return dazzle*color;}
     let far_side=translucent && dot(out,sun_ray())<0.;
-    return dazzle*sunlit(s.position,select(out,-out,far_side))*color;
+    return dazzle*below_clouds(s.position)*sunlit(s.position,select(out,-out,far_side))*color;
 }

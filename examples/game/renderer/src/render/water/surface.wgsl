@@ -336,7 +336,7 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let path=wade/max(0.14,-refracted.y);
     let bed=water_bed(surface.view_position,refracted,path,at,gap);
     let lit=mix(.13,.92,daylight)*(1.-.26*climate.air.x);
-    let direct=clamp(climate.solar.w,0.,1.);
+    let direct=clamp(climate.solar.w,0.,1.)*below_clouds(surface.position);
     let backdrop=sea_sky(reflected,sun,moon,daylight,climate.moon.w);
     let sun_ray=refract(-sun,n,1./1.333);
     let focus=sea_caustic(p+sun_ray.xz*wade/max(0.22,-sun_ray.y),t)*(.7+.3*sea_noise(p*.8+vec2(t*.08,-t*.06)));

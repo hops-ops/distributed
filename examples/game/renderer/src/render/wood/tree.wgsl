@@ -181,7 +181,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     let n=(transpose(u.view)*vec4(own+hang,0.)).xyz;
     // Sunlight is thrown from leaf to leaf, and comes out on that side of the crown.
     let lump=.5+.5*dot(outward,climate.sun.xyz);
-    let beam=climate.solar.rgb*climate.solar.w;
+    let beam=climate.solar.rgb*climate.solar.w*below_clouds(s.position);
     result.emissive+=blade*(vec3(1.2,1.25,1.)*through_leaf(result.shadow_position,n)
         +vec3(.90,.95,.70)*beam*(.04+.14*lump*lump));
     return without_sky(s,result,.6);

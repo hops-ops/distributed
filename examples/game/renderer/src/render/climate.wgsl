@@ -58,8 +58,39 @@ struct Climate {
     weather_pages: array<vec4<u32>,111>, // 21×21 packed snow/wetness pairs
     shelter: vec4<f32>, // where the map of that house's roofs begins, whether there is one
     roofs: array<vec4<u32>,256>, // 64×64 heights, half a metre apart (rain::Shelter)
+    overcast: vec4<f32>, // where the next two maps begin XZ
+    beholder: vec4<f32>, // the eye XZ
+    // How much of the sun the clouds take at 64×64 places 5 m apart, and at as many
+    // 40 m apart (overcast.wgsl).
+    shades: array<vec4<u32>,512>,
 };
 @group(1) @binding(0) var<uniform> climate: Climate;
+
+fn shade_of_clouds(k:u32)->f32 {
+    return f32((climate.shades[k/16u][k/4u%4u]>>(8u*(k%4u)))&255u)/255.;
+}
+// Out of the map that begins with `k`, none beside it.
+fn shade_at(p:vec2<f32>,k:u32)->f32 {
+    if any(p<vec2(0.)) || any(p>=vec2(63.)) {return 0.;}
+    let i=vec2<u32>(p); let f=fract(p);
+    let j=k+64u*i.y+i.x;
+    return mix(mix(shade_of_clouds(j),shade_of_clouds(j+1u),f.x),
+        mix(shade_of_clouds(j+64u),shade_of_clouds(j+65u),f.x),f.y);
+}
+// How much of the sun the clouds leave to a place.
+fn below_clouds(at:vec3<f32>)->f32 {
+    let p=(at.xz-climate.overcast.xy)/5.;
+    let out=abs(p-31.5);
+    let wide=smoothstep(22.,31.,max(out.x,out.y));
+    var shade=0.;
+    if wide<1. {shade=(1.-wide)*shade_at(p,0u);}
+    if wide>0. {shade+=wide*shade_at((at.xz-climate.overcast.zw)/40.,4096u);}
+    return 1.-shade;
+}
+// The same for a place as far away as `way` is long.
+fn far_below_clouds(way:vec3<f32>)->f32 {
+    return below_clouds(vec3(climate.beholder.x,0.,climate.beholder.y)+way);
+}
 
 // The air is brighter on the side of a low sun.
 fn sunward(ray:vec3<f32>)->vec3<f32> {
@@ -99,9 +130,9 @@ fn lost(away:f32,rise:f32)->f32 {
     return 1.-exp(-away*(.0007+.0075*wet+.07*climate.air.y*climate.air.y*min(1.,9./max(rise,1.))));
 }
 // Ground that looks along `face`, under the sky, the sun and the moon, and in the
-// light that the meadows before it throw back.
-fn daylit(base:vec3<f32>,face:vec3<f32>)->vec3<f32> {
-    let beam=1.55*mix(vec3(1.,.95,.84),vec3(1.,.55,.30),climate.air.w)*climate.solar.w;
+// light that the meadows before it throw back. It is as far away as `way` is long.
+fn daylit(base:vec3<f32>,face:vec3<f32>,way:vec3<f32>)->vec3<f32> {
+    let beam=1.55*mix(vec3(1.,.95,.84),vec3(1.,.55,.30),climate.air.w)*climate.solar.w*far_below_clouds(way);
     let sky=mix(vec3(.62,.76,.98),vec3(.10,.15,.27),climate.moon.w)*(.42+.30*face.y);
     let meadow=vec3(.11,.13,.08)*(1.-face.y)*max(0.,climate.sun.y);
     return base*(sky+beam*(max(0.,dot(face,climate.sun.xyz))+meadow)
@@ -115,7 +146,7 @@ fn grown()->vec3<f32> {
 // Level ground, so far away.
 fn plain(ray:vec3<f32>,away:f32)->vec3<f32> {
     let end=climate.land.rgb+mix(.08,.3,climate.sun.w)*sunward(ray);
-    return mix(daylit(grown(),vec3(0.,1.,0.)),end,lost(away,0.));
+    return mix(daylit(grown(),vec3(0.,1.,0.),away*normalize(ray)),end,lost(away,0.));
 }
 // What the ground fades into, and the plain from there to the mountains: paler
 // and darker meadows, and rows of trees, each twice as near as the last one.
@@ -198,7 +229,7 @@ fn hidden(ray:vec3<f32>)->f32 {
 fn distant(base:vec3<f32>,face:vec3<f32>,rise:f32,ray:vec3<f32>)->vec3<f32> {
     let away=length(ray);
     let air=heaven(ray/away)+sunward(ray);
-    return mix(mix(daylit(base,face),air,lost(away,rise)),plain(ray,away),1.-smoothstep(1.,17.,rise));
+    return mix(mix(daylit(base,face,ray),air,lost(away,rise)),plain(ray,away),1.-smoothstep(1.,17.,rise));
 }
 // A mountain behind a thing, without its details: grass and woods, rock higher
 // up, and the snow of the season.

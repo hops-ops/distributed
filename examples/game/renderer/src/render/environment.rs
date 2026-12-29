@@ -21,7 +21,8 @@ const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>()
     + size_of::<Rims>()
     + size_of::<[f32; 4]>()
     + deposits::SIZE
-    + SHELTER_BYTES;
+    + SHELTER_BYTES
+    + size_of::<[[f32; 4]; 2]>();
 const SHELTER_BYTES: usize = 16 + rain::Shelter::SIDE * rain::Shelter::SIDE;
 
 mod verge;
@@ -248,8 +249,7 @@ fn actor_geometry(actor: actors::Actor) -> Result<Arc<BufferGeometry>, String> {
 
 impl Environment {
     pub async fn new(gpu: &mut GpuApp) -> Result<Self, String> {
-        let field = GpuBuffer::zeroed(gpu.renderer(), FIELD_BYTES as u64, BufferAccess::Uniform)
-            .map_err(|e| e.to_string())?;
+        let field = overcast::field(gpu, FIELD_BYTES);
         let maps = surface::substrate(0x5eeda111);
         let mut ground = MeshStandardMaterial::default();
         ground.properties.vertex_colors = true;
@@ -272,7 +272,7 @@ impl Environment {
             .upload_texture(&Arc::new(clouds::atlas()?))
             .map_err(|e| e.to_string())?;
         let (clouds, mountains, magma) = futures_util::try_join!(
-            clouds::Clouds::new(gpu, &pages, &grain),
+            clouds::Clouds::new(gpu, &pages, &field, &grain),
             mountains::Mountains::new(gpu, &pages),
             magma::Magma::new(gpu, &field),
         )?;
@@ -731,8 +731,13 @@ impl Environment {
         for (v, dst) in uniforms.zip(bytes.as_chunks_mut::<4>().0) {
             dst.copy_from_slice(&v.to_le_bytes());
         }
-        let (_, rest) = bytes.split_at_mut(FIELD_BYTES - deposits::SIZE - SHELTER_BYTES);
-        let (deposits, shelter) = rest.split_at_mut(deposits::SIZE);
+        let (rest, clouded) = bytes.split_at_mut(FIELD_BYTES - 32);
+        let overcast = overcast::corners(eye).into_iter().chain([eye.x, eye.z]);
+        for (v, dst) in overcast.zip(clouded.as_chunks_mut::<4>().0) {
+            *dst = (v as f32).to_le_bytes();
+        }
+        let from = rest.len() - deposits::SIZE - SHELTER_BYTES;
+        let (deposits, shelter) = rest[from..].split_at_mut(deposits::SIZE);
         deposits.copy_from_slice(self.deposits.bytes());
         let over = self
             .shelter
@@ -747,6 +752,8 @@ impl Environment {
         self.field
             .write(gpu.renderer(), 0, &bytes)
             .map_err(|e| e.to_string())?;
+        self.clouds
+            .cast(gpu, &self.cycle, eye, origin, values[12])?;
         self.cover
             .advance(gpu, dt_ms, wind, &self.air, self.cycle.season)?;
         let sky = gpu
