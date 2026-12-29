@@ -45,37 +45,41 @@ impl Animal {
         ];
         // Sample the centres and grooves of all four digits at both distances.
         let grid = if self.detail { [22, 32] } else { [22, 16] };
-        self.patch(foot, grid, |t, u| {
-            let [along, up, breadth, split] = spline(&profile, t);
-            // Two leading digits and shorter flanking ones, with just
-            // a hint of the longer inside toe. The fur bridges the roots.
-            let side = 2. * u - 1.;
-            let edge = 4. * (side.abs() - 0.75).max(0.);
-            let side = side + (side.signum() - side) * edge * edge;
-            let medial = -side * z.signum();
-            let radius = side * side;
-            let taper = (1. - radius * radius).sqrt();
-            let split = split.clamp(0., 1.);
-            let pad = ease(0.032, 0.078, along);
-            let gap = ease(0.92, 0., (TAU * side).sin().abs());
-            let groove = gap * split * if cat { 0.78 } else { 1. };
-            let slope = ease(0.012, 0.042, up);
-            let roll = 0.011 * radius - 0.005 * medial;
-            let lobe = roll * pad + 0.0095 * groove * (1. - 0.51 * slope);
-            let forward = 0.016 + (along - 0.016 - lobe) * taper;
-            let raised = up - slope * (0.0066 * groove + 0.004 * pad * radius);
-            let round = if raised < 0.032 {
-                (1. - radius.powi(4)).sqrt()
-            } else {
-                (1. - radius * (0.43 + 0.57 * radius)).sqrt()
-            };
-            let y = 0.032 + (raised - 0.032) * round;
-            let across = side * (1. + (breadth - 1.) * taper * taper);
-            let p = glam::vec3(x + length * forward, y, z + width * across);
-            let shade = 0.44 + 0.56 * ease(0., 0.046, y);
-            let tinting = shade * (1. - 0.32 * groove * (1. - 0.37 * slope));
-            (p.to_array(), tint(breed.skin_color(p, 1.), tinting))
-        });
+        self.rows(
+            foot,
+            grid,
+            |t| spline(&profile, t),
+            |_, u, &[along, up, breadth, split]| {
+                // Two leading digits and shorter flanking ones, with just
+                // a hint of the longer inside toe. The fur bridges the roots.
+                let side = 2. * u - 1.;
+                let edge = 4. * (side.abs() - 0.75).max(0.);
+                let side = side + (side.signum() - side) * edge * edge;
+                let medial = -side * z.signum();
+                let radius = side * side;
+                let taper = (1. - radius * radius).sqrt();
+                let split = split.clamp(0., 1.);
+                let pad = ease(0.032, 0.078, along);
+                let gap = ease(0.92, 0., (TAU * side).sin().abs());
+                let groove = gap * split * if cat { 0.78 } else { 1. };
+                let slope = ease(0.012, 0.042, up);
+                let roll = 0.011 * radius - 0.005 * medial;
+                let lobe = roll * pad + 0.0095 * groove * (1. - 0.51 * slope);
+                let forward = 0.016 + (along - 0.016 - lobe) * taper;
+                let raised = up - slope * (0.0066 * groove + 0.004 * pad * radius);
+                let round = if raised < 0.032 {
+                    (1. - radius.powi(4)).sqrt()
+                } else {
+                    (1. - radius * (0.43 + 0.57 * radius)).sqrt()
+                };
+                let y = 0.032 + (raised - 0.032) * round;
+                let across = side * (1. + (breadth - 1.) * taper * taper);
+                let p = glam::vec3(x + length * forward, y, z + width * across);
+                let shade = 0.44 + 0.56 * ease(0., 0.046, y);
+                let tinting = shade * (1. - 0.32 * groove * (1. - 0.37 * slope));
+                (p.to_array(), tint(breed.skin_color(p, 1.), tinting))
+            },
+        );
         if !self.detail {
             return;
         }

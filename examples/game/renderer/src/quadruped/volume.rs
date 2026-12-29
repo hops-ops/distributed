@@ -147,24 +147,34 @@ impl Volume {
         let stride = [1, nx, nx * ny];
         let step = [Vec3::X, Vec3::Y, Vec3::Z];
         let mut cells = vec![u32::MAX; self.samples.len()];
-        // Classify the four samples in a YZ face. Consecutive cells
-        // share that face, and only a mixed cell needs the full weights.
-        let face = |i: usize| {
-            let sign = |k: usize| u8::from(self.samples[k].x < 0.);
-            sign(i) | (sign(i + nx) << 1) | (sign(i + nx * ny) << 2) | (sign(i + nx * ny + nx) << 3)
-        };
+        // One bit per X sample, set inside the skin. The opposite flank
+        // uses the same signs in reverse Z order. The outer border stays
+        // empty so the final bit can never start a crossing.
+        assert!(nx <= u128::BITS as usize);
+        let half = nx * ny * nz.div_ceil(2);
+        let signs: Vec<u128> = self.samples[..half]
+            .chunks_exact(nx)
+            .map(|row| {
+                row.iter()
+                    .rev()
+                    .fold(0, |mask, p| (mask << 1) | u128::from(p.x < 0.))
+            })
+            .collect();
+        let plane = |z: usize| ny * z.min(nz - 1 - z);
         for z in 0..nz - 1 {
+            let lo = plane(z);
+            let hi = plane(z + 1);
             for y in 0..ny - 1 {
-                let row = nx * (y + ny * z);
-                let mut left = face(row);
-                for x in 0..nx - 1 {
-                    let cell = row + x;
-                    let right = face(cell + 1);
-                    let mask = left | (right << 4);
-                    left = right;
-                    if mask == 0 || mask == u8::MAX {
-                        continue;
-                    }
+                // Each column of four bits is a YZ face. Only visit a cell
+                // if its two adjacent faces include both signs.
+                let [a, b, c, d] = [lo + y, lo + y + 1, hi + y, hi + y + 1].map(|i| signs[i]);
+                let any = a | b | c | d;
+                let all = a & b & c & d;
+                let mut mixed = (any | (any >> 1)) & !(all & (all >> 1));
+                while mixed != 0 {
+                    let x = mixed.trailing_zeros() as usize;
+                    mixed &= mixed - 1;
+                    let cell = nx * (y + ny * z) + x;
                     let offsets = [
                         0,
                         1,

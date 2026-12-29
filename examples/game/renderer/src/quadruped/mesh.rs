@@ -88,30 +88,43 @@ pub(super) fn section(keys: &[[f32; 4]], x: f32) -> [f32; 4] {
     spline(keys, (lo + hi) * 0.5)
 }
 
-/// Sample a swept surface and its radial offset in the local cross section.
-/// A tail's outer hairs and its skin need the same tangent frame.
-pub(super) fn sweep_point(
-    keys: &[[f32; 4]],
-    flat: f32,
-    t: f32,
-    u: f32,
-    gain: f32,
-    lift: f32,
-) -> Point {
-    let [x, y, z, r] = spline(keys, t);
-    let a = spline(keys, (t - 0.002).max(0.));
-    let b = spline(keys, (t + 0.002).min(1.));
-    let [dx, dy, dz] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let mag = dx.hypot(dy).hypot(dz).max(1e-8);
-    let h = dx.hypot(dy).max(1e-8);
-    let (s, c) = (u * TAU).sin_cos();
-    let r = (r * gain + lift).max(0.00003);
-    let w = r * flat * s;
-    [
-        x - dy * r * c / h - dx * dz * w / (mag * h),
-        y + dx * r * c / h - dy * dz * w / (mag * h),
-        z + h * w / mag,
-    ]
+// All the points in a row share the same centre and tangent. Keep
+// that frame even when a horn doubles back on itself.
+struct Ring {
+    center: [f32; 4],
+    tangent: Point,
+    length: f32,
+    planar: f32,
+}
+
+impl Ring {
+    fn at(keys: &[[f32; 4]], t: f32) -> Self {
+        let a = spline(keys, (t - 0.002).max(0.));
+        let b = spline(keys, (t + 0.002).min(1.));
+        let tangent = std::array::from_fn(|i| b[i] - a[i]);
+        let [dx, dy, dz] = tangent;
+        let h = dx.hypot(dy);
+        Self {
+            center: spline(keys, t),
+            tangent,
+            length: h.hypot(dz).max(1e-8),
+            planar: h.max(1e-8),
+        }
+    }
+
+    fn point(&self, flat: f32, u: f32, gain: f32) -> Point {
+        let [x, y, z, r] = self.center;
+        let [dx, dy, dz] = self.tangent;
+        let (h, mag) = (self.planar, self.length);
+        let (s, c) = (u * TAU).sin_cos();
+        let r = (r * gain).max(0.00003);
+        let w = r * flat * s;
+        [
+            x - dy * r * c / h - dx * dz * w / (mag * h),
+            y + dx * r * c / h - dy * dz * w / (mag * h),
+            z + h * w / mag,
+        ]
+    }
 }
 
 impl Animal {
@@ -152,6 +165,16 @@ impl Animal {
         grid: [u32; 2],
         mut sample: impl FnMut(f32, f32) -> (Point, Color),
     ) {
+        self.rows(joint, grid, |_| (), |t, u, _| sample(t, u));
+    }
+
+    pub(super) fn rows<R>(
+        &mut self,
+        joint: u8,
+        grid: [u32; 2],
+        row: impl Fn(f32) -> R,
+        mut sample: impl FnMut(f32, f32, &R) -> (Point, Color),
+    ) {
         let [rows, cols] = if self.detail {
             grid
         } else {
@@ -160,9 +183,10 @@ impl Animal {
         let first = (self.positions.len() / 3) as u32;
         for i in 0..=rows {
             let t = i as f32 / rows as f32;
+            let profile = row(t);
             for j in 0..=cols {
                 let u = j as f32 / cols as f32;
-                let (p, c) = sample(t, u);
+                let (p, c) = sample(t, u, &profile);
                 self.positions.extend(p);
                 self.colors.extend(c);
                 self.uv.extend([joint as f32 + (u - 0.5) * 0.8, t]);
@@ -228,16 +252,21 @@ impl Animal {
         flat: f32,
         mut coat: impl FnMut(f32, f32) -> (Color, f32),
     ) {
-        self.patch(joint, grid, |t, u| {
-            let (ink, gain) = coat(t, u);
-            let p = sweep_point(keys, flat, t, u, gain, 0.);
-            let color = if (PAW..PAW + 4).contains(&joint) {
-                tint(ink, 0.24 + 0.59 * ease(0., 0.058, p[1]))
-            } else {
-                ink
-            };
-            (p, color)
-        });
+        self.rows(
+            joint,
+            grid,
+            |t| Ring::at(keys, t),
+            |t, u, ring| {
+                let (ink, gain) = coat(t, u);
+                let p = ring.point(flat, u, gain);
+                let color = if (PAW..PAW + 4).contains(&joint) {
+                    tint(ink, 0.24 + 0.59 * ease(0., 0.058, p[1]))
+                } else {
+                    ink
+                };
+                (p, color)
+            },
+        );
     }
 
     pub(super) fn line(&mut self, joint: u8, keys: &[[f32; 4]], hex: u32) {

@@ -182,19 +182,23 @@ impl Animal {
             [0.627, 0.624, 0.018, 0.035],
             [0.633, 0.621, 0., 0.],
         ];
-        self.patch(JAW, [22, 24], |t, u| {
-            let [x, y, h, w] = spline(&jaw, t);
-            let (s, c) = (TAU * u).sin_cos();
-            let chin = mix(rgb(0x987657), rgb(0x403234), ease(0.5, 0.92, t));
-            let outer = mix(chin, rgb(0x21191b), ease(0.74, 0.14, c));
-            let lining = mix(rgb(0x160d11), rgb(0x572529), ease(-0.42, -1., c));
-            let ink = mix(outer, lining, ease(0.03, -0.47, c));
-            let hollow = ease(-0.46, -0.91, c) * ease(0.625, 0.596, x) * ease(0.50, 0.56, x);
-            (
-                [x, y - h * c - 0.009 * hollow, w * s],
-                tint(ink, 0.57 + 0.46 * t),
-            )
-        });
+        self.rows(
+            JAW,
+            [22, 24],
+            |t| spline(&jaw, t),
+            |t, u, &[x, y, h, w]| {
+                let (s, c) = (TAU * u).sin_cos();
+                let chin = mix(rgb(0x987657), rgb(0x403234), ease(0.5, 0.92, t));
+                let outer = mix(chin, rgb(0x21191b), ease(0.74, 0.14, c));
+                let lining = mix(rgb(0x160d11), rgb(0x572529), ease(-0.42, -1., c));
+                let ink = mix(outer, lining, ease(0.03, -0.47, c));
+                let hollow = ease(-0.46, -0.91, c) * ease(0.625, 0.596, x) * ease(0.50, 0.56, x);
+                (
+                    [x, y - h * c - 0.009 * hollow, w * s],
+                    tint(ink, 0.57 + 0.46 * t),
+                )
+            },
+        );
         // Build the tongue flat. X measures travel along the floor of
         // the mouth and over the lip. The vertex pose curls the free end,
         // so a half-retracted tongue still follows the moving jaw.
@@ -212,20 +216,24 @@ impl Animal {
             [0.692, 0.655, 0.0024, 0.0101],
             [0.694, 0.655, 0., 0.],
         ];
-        self.patch(TONGUE, [29, 24], |t, u| {
-            let [x, y, h, w] = spline(&tongue, t);
-            let (s, c) = (TAU * u).sin_cos();
-            let rim = ease(0.55, 0.96, s.abs());
-            let groove = ease(0.43, 0., s.abs()) * ease(0., 0.78, c);
-            let trough = ease(0.96, 0.57, t);
-            let fold = 0.0027 * s * s * trough - 0.0029 * groove;
-            let curl = h * c + fold * ease(0.001, 0.005, h);
-            let reach = 0.003 * ease(0.35, 0.93, t) * s * w / 0.027;
-            let red = mix(rgb(0x622032), rgb(0xd87780), ease(0.2, 0.71, t));
-            let bright = 0.56 + 0.44 * ease(-0.69, 0.77, c);
-            let ink = tint(red, bright * (1. - groove * 0.32 - rim * 0.13));
-            ([x + reach, y + curl, w * s], ink)
-        });
+        self.rows(
+            TONGUE,
+            [29, 24],
+            |t| spline(&tongue, t),
+            |t, u, &[x, y, h, w]| {
+                let (s, c) = (TAU * u).sin_cos();
+                let rim = ease(0.55, 0.96, s.abs());
+                let groove = ease(0.43, 0., s.abs()) * ease(0., 0.78, c);
+                let trough = ease(0.96, 0.57, t);
+                let fold = 0.0027 * s * s * trough - 0.0029 * groove;
+                let curl = h * c + fold * ease(0.001, 0.005, h);
+                let reach = 0.003 * ease(0.35, 0.93, t) * s * w / 0.027;
+                let red = mix(rgb(0x622032), rgb(0xd87780), ease(0.2, 0.71, t));
+                let bright = 0.56 + 0.44 * ease(-0.69, 0.77, c);
+                let ink = tint(red, bright * (1. - groove * 0.32 - rim * 0.13));
+                ([x + reach, y + curl, w * s], ink)
+            },
+        );
         if !self.detail {
             return;
         }
