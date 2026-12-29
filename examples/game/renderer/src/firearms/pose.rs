@@ -118,6 +118,12 @@ impl Frame {
         let eye = vec3(0., -s.sight, s.relief - s.lens);
         let mut p = hip.lerp(eye, aims);
         let mut a = angles * (1. - aims);
+        // Hold the stock closer to the centreline on portrait screens.
+        // Scale the resting yaw with the lateral offset so the barrel
+        // keeps pointing inwards. The sight axis and eye relief stay fixed.
+        let shoulder = (aspect - 0.16).clamp(0.25, 1.);
+        p.x *= shoulder;
+        a.x *= shoulder;
         p += vec3(5., -255., -86.) * stow + vec3(-41., -75., -58.) * sprint;
         a += vec3(-9., -35., 24.) * stow + vec3(-23., -17., 28.) * sprint;
         p += vec3(-42., if pistol { 83. } else { 52. }, -14.) * reload;
@@ -272,8 +278,8 @@ impl Frame {
             let reach = if releasing { smooth(0., 0.48, t) } else { 0. };
             let drop = if releasing { smooth(0.3, 0.84, t) } else { 0. };
             let amount = if self.reduced { 0.36 } else { 1. };
-            let at = vec3(-107., -312. + 241. * armed, 355.)
-                + vec3(83., 98., 195.) * reach * amount
+            let at = vec3(-107. * shoulder, -312. + 241. * armed, 355.)
+                + vec3(83. * shoulder, 98., 195.) * reach * amount
                 - Vec3::Y * drop * 327.;
             let angle = Quat::from_rotation_z(0.21 - 0.5 * reach)
                 * Quat::from_rotation_x(0.18 + 0.89 * reach);
@@ -390,6 +396,35 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portrait_keeps_the_resting_sight_in_frame_and_aims_at_the_same_pixel() {
+        for (slot, parts) in [(2, 0), (3, 2), (4, 1), (5, 0), (8, 0)] {
+            let frame = Frame {
+                slot,
+                parts,
+                raise: 1.,
+                shot_age: 2.,
+                ..Frame::default()
+            };
+            let kit = frame.kit().unwrap();
+            let s = kit.sockets();
+            for aspect in [0.42, 0.5, 1., 1.6] {
+                let project = |ads| {
+                    let u = Frame { ads, ..frame }.uniforms(kit, aspect, [0.; 4]);
+                    let matrix = Mat4::from_cols_array_2d(&u.matrices[Part::Body as usize]);
+                    let q = matrix.transform_point3(vec3(0., s.sight, s.lens));
+                    q.truncate() * (FOCAL / q.z) / glam::Vec2::new(aspect, 1.)
+                };
+                let p = project(0.);
+                assert!(
+                    p.x > 0. && p.x < 0.86 && p.y.abs() < 1.,
+                    "slot {slot} at {aspect}, {p:?}"
+                );
+                assert!(project(1.).length() < 1e-5);
+            }
+        }
+    }
 
     #[test]
     fn the_flame_dies_before_the_wisp_and_accessibility_removes_both() {

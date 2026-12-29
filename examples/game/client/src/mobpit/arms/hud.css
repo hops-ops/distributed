@@ -861,7 +861,7 @@ body:has(.fp-panel[open]) .labels {
 		min-width: 170px;
 	}
 	.fp-vitals > div {
-		width: 58px;
+		width: 74px;
 	}
 	.fp-keys {
 		bottom: 105px;
@@ -872,5 +872,37 @@ body:has(.fp-panel[open]) .labels {
 	.fp-guide {
 		font-size: 11px;
 		top: 46px;
+	}
+}
+@media (max-height: 480px) and (min-width: 610px) {
+	.fp-vitals,
+	.fp-ammo {
+		bottom: 12px;
+		transform: scale(0.76);
+		transform-origin: left bottom;
+	}
+	.fp-vitals > div {
+		width: 74px;
+	}
+	.fp-ammo {
+		transform-origin: right bottom;
+	}
+	.fp-keys {
+		bottom: 16px;
+	}
+	.fp-keys button {
+		padding: 6px;
+		font-size: 11px;
+	}
+	.fp-interact {
+		bottom: 55px;
+		font-size: 11px;
+	}
+}
+@media (max-width: 380px) {
+	.fp-vitals {
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 2px;
 	}
 }

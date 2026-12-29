@@ -368,9 +368,9 @@ export function training(o: Options) {
 			text(desc, `${h.region}   ·   ${h.damage} damage\n${h.distance}   ·   ${h.time}`);
 		} else {
 			text(info, `${hits} hits   /   ${downs} down`);
-			text(desc, 'Orange   Fixed    ·    Cyan   Moving\n10   /   25   /   50   /   100 m\nRecoil wall    ←    6.5 m');
+			text(desc, 'Orange fixed   ·   Cyan moving\n10   /   25   /   50   /   100 m\n←   Recoil wall   6.5 m');
 		}
-		text(foot, 'J   Refill      Y   Reset      L   Travel');
+		text(foot, 'J  Refill    Y  Reset    L  Travel');
 	}
 	let lastBoard = '';
 	function showResults() {

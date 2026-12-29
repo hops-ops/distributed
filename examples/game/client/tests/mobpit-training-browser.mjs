@@ -69,10 +69,33 @@ async function strafeToBoard(page) {
 	await page.waitForTimeout(350);
 }
 
+async function checkRangeHud(page) {
+	const original = page.viewportSize();
+	await page.locator('.fp-training').waitFor({ state: 'visible' });
+	for (const [width, height] of [[390, 780], [704, 366], [800, 540]]) {
+		await page.setViewportSize({ width, height });
+		const clear = await page.evaluate(() => {
+			const box = (name) => document.querySelector('.fp-' + name).getBoundingClientRect();
+			const card = box('training');
+			const compass = box('compass');
+			return (
+				card.right < compass.left &&
+				card.bottom < innerHeight / 2 &&
+				box('interact').top > innerHeight * 0.6 &&
+				box('keys').top > innerHeight * 0.6 &&
+				box('vitals').right < box('ammo').left
+			);
+		});
+		assert.ok(clear, `training HUD leaves the sights clear at ${width} × ${height}`);
+	}
+	await page.setViewportSize(original);
+}
+
 test('the generated range scores live fire at 10 and 100 metres and groups wall strikes', { timeout: 160000 }, async () => {
 	const server = await startBrowserPit();
 	try {
 		const { page, errors } = await open(server, 'Scout', 'range');
+		await checkRangeHud(page);
 		await capturePointer(page);
 		await page.mouse.down({ button: 'right' });
 		await page.waitForFunction(() => window.mobpit.firearms().ads > 0.98);
