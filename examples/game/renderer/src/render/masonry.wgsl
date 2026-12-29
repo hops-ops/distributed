@@ -74,8 +74,8 @@ fn crusts(p:vec2<f32>,fray:f32)->vec2<f32>{
 }
 fn stone_surface(vertex:VertexOut)->VertexOut {
     var s=vertex;
-    let world=(vec4(s.tangent.xyz,0.)*u.view).xyz;
-    s.color=vec4((vec4(world,0.)*u.normal).xyz,s.tangent.w*1024.);
+    let data=shadow_payload(s);
+    s.color=vec4(data.xyz,data.w*1024.);
     return s;
 }
 fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{

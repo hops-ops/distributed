@@ -42,7 +42,7 @@ pub(super) struct TreeCover {
 // pigment in the unused tangent. See wood/tree.wgsl.
 fn pigment(geometry: &mut BufferGeometry, colors: &[f32]) -> Result<(), String> {
     let weights = std::iter::repeat_n(1., colors.len() / 3);
-    set_packed_colors(geometry, "tangent", colors, weights)
+    set_packed_colors(geometry, true, colors, weights)
 }
 
 fn geometry(mesh: Architecture) -> Result<Arc<BufferGeometry>, String> {

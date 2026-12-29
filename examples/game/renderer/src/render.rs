@@ -6308,7 +6308,7 @@ fn set_stone_colors(
     layers: impl IntoIterator<Item = u8>,
 ) -> Result<(), String> {
     let codes = layers.into_iter().map(|tag| (f32::from(tag) + 1.) / 1024.);
-    set_packed_colors(mesh, "tangent", colors, codes)
+    set_packed_colors(mesh, true, colors, codes)
 }
 
 /// The renderer uploads RGB as four floats. Opaque batches reuse the spare
@@ -6320,12 +6320,12 @@ fn set_layer_colors(
     layers: impl IntoIterator<Item = impl Into<u32>>,
 ) -> Result<(), String> {
     let codes = layers.into_iter().map(|tag| tag.into() as f32 + 1.);
-    set_packed_colors(mesh, "color", colors, codes)
+    set_packed_colors(mesh, false, colors, codes)
 }
 
 fn set_packed_colors(
     mesh: &mut BufferGeometry,
-    attribute: &str,
+    shadow_payload: bool,
     colors: &[f32],
     mut codes: impl Iterator<Item = f32>,
 ) -> Result<(), String> {
@@ -6338,8 +6338,12 @@ fn set_packed_colors(
     if codes.next().is_some() || !colors.len().is_multiple_of(3) {
         return Err("Inconsistent material attributes".into());
     }
+    if shadow_payload {
+        return distributed_game_three::gpu::set_shadow_payload(mesh, packed)
+            .map_err(|e| e.to_string());
+    }
     mesh.set_attribute(
-        attribute,
+        "color",
         Attribute::F32(BufferAttribute::new(packed, 4, false).map_err(|e| e.to_string())?),
     );
     Ok(())

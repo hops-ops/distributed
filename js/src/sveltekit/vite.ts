@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import {
 	lstat,
 	mkdir,
@@ -142,6 +143,9 @@ export type DistributedSvelteKitClientCompiler = Readonly<{
 
 
 export type DistributedSvelteKitViteOptions = Readonly<{
+	/** Environment name to public wasm-bindgen script path under static/.
+	 * Exposes { script, wasm } with a shared revision, or null if absent. */
+	wasmBindings?: Readonly<Record<string, string>>;
 	/** Project root used for distributed cwd, document globs, and output containment. */
 	cwd?: string;
 	/** Executable invoked without a shell. Defaults to `distributed`. */
@@ -200,10 +204,32 @@ type ResolvedIntegration = Readonly<{
 }>;
 
 
+function bindingDefines(root: string, bindings: Readonly<Record<string, string>>) {
+	const define: Record<string, string> = {};
+	for (const [name, script] of Object.entries(bindings)) {
+		if (!/^[A-Z][A-Z0-9_]*$/.test(name) || !/^\/(?:[\w-]+\/)*[\w.-]+\.js$/.test(script)) {
+			throw new Error('Invalid wasmBindings entry for ' + name);
+		}
+		const wasm = script.slice(0, -3) + '_bg.wasm';
+		const gluePath = join(root, 'static', script);
+		const wasmPath = join(root, 'static', wasm);
+		const key = 'import.meta.env.' + name;
+		if (!existsSync(gluePath) && !existsSync(wasmPath)) {
+			define[key] = 'null';
+			continue;
+		}
+		const version = createHash('sha256').update(readFileSync(gluePath))
+			.update(readFileSync(wasmPath)).digest('hex').slice(0, 16);
+		define[key] = JSON.stringify({ script: script + '?v=' + version, wasm: wasm + '?v=' + version });
+	}
+	return { define };
+}
+
 /** Minimal structural Vite plugin type; avoids making Vite a runtime dependency. */
 export type DistributedSvelteKitVitePlugin = Readonly<{
 	name: string;
 	enforce: 'pre';
+	config(config: { root?: string }): { define: Record<string, string> } | undefined;
 	configResolved(
 		config: Readonly<{
 			root: string;
@@ -281,6 +307,9 @@ export function distributedSvelteKit(
 	return {
 		name: '@hops-ops/distributed:sveltekit',
 		enforce: 'pre',
+		config(config) {
+			if (options.wasmBindings) return bindingDefines(config.root ?? process.cwd(), options.wasmBindings);
+		},
 		async configResolved(config): Promise<void> {
 			if (resolved !== undefined) {
 				throw new Error(

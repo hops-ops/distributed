@@ -44,7 +44,7 @@
    liveVersion: async () => (await (await fetch('/api/game/content')).json()).version
   });
   const babylon = new URL(location.href).searchParams.get('renderer') === 'babylon'
-   || !import.meta.env.MOBPIT_WEBGPU || !('gpu' in navigator);
+   || !import.meta.env.MOBPIT_RENDERER || !('gpu' in navigator);
   if (atField && babylon) {
    failure = 'Kestrel Sound requires WebGPU. Choose Return to Mob Pit under Player stats.';
    return;

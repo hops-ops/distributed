@@ -1,14 +1,7 @@
-import type { PendingInput } from '@hops-ops/distributed/game';
 import { AIRFIELD_ZONE, BUTTON, PIT_RULES, PIT_WORLD, type PitInput, type PlayerFields } from '#mobpit';
 
 type Motion = Pick<PlayerFields,
 	'vx' | 'vy' | 'vz' | 'dash' | 'cd' | 'air' | 'held' | 'buf' | 'travel' | 'dead'>;
-
-// At 30 Hz this is 400 ms of commands waiting for the room. Without
-// backpressure even a stationary player can put thousands of idle frames
-// ahead of a pet order. Keep sending twice a second through a long stall.
-const BACKLOG = 12;
-const REFRESH_MS = 500;
 
 function idle(input: PitInput): boolean {
 	return input.mx === 0 && input.my === 0 && input.shot === 0 && input.delayMs === 0 &&
@@ -37,16 +30,4 @@ export function waitsForRoom(
 	const stopped = (at: number, speed: number) => Math.abs(at) > PASSAGE_END - 0.01 && speed === 0;
 	return unanswered >= PIT_RULES.inputCapacity ||
 		unanswered > 0 && room !== AIRFIELD_ZONE && (stopped(x, vx) || stopped(y, vy));
-}
-
-/** Only collapse repeats. Always send a release, a change in exploration
- * mode and every step used to finish motion or advance the jump buffer. */
-export function canSkipIdle(
-	body: Motion, input: PitInput, pending: readonly PendingInput<PitInput>[] | undefined, sinceSendMs: number
-): boolean {
-	if (!pending || pending.length < BACKLOG || sinceSendMs >= REFRESH_MS) return false;
-	// A stationary third-person player turns the camera locally. Aim and
-	// all other actions set a button and must reach the room.
-	const previous = pending[pending.length - 1].input;
-	return settled(body, input) && idle(previous) && input.buttons === previous.buttons;
 }

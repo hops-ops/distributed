@@ -421,7 +421,7 @@ pub(super) struct Ruin {
 type Extra<'a> = (&'a str, Vec<[f32; 4]>);
 
 pub(super) fn mesh(skin: Skin, extra: &[Extra]) -> Result<Arc<BufferGeometry>, String> {
-    piece_mesh(skin, extra, "color")
+    piece_mesh(skin, extra, false)
 }
 
 // The shadow pass requests geometry without vertex colors. Use the otherwise
@@ -432,11 +432,18 @@ pub(super) fn facade_mesh(mut skin: Skin) -> Result<Arc<BufferGeometry>, String>
         let [tone, _, up, fresh] = *color;
         *color = [up, fresh, 1., tone];
     }
-    piece_mesh(skin, &[], "tangent")
+    piece_mesh(skin, &[], true)
 }
 
-fn piece_mesh(skin: Skin, extra: &[Extra], data: &str) -> Result<Arc<BufferGeometry>, String> {
+fn piece_mesh(skin: Skin, extra: &[Extra], facade: bool) -> Result<Arc<BufferGeometry>, String> {
     let mut mesh = attribute_mesh(skin.positions, skin.uv, skin.indices)?;
+    if facade {
+        distributed_game_three::gpu::set_shadow_payload(&mut mesh, skin.colors)
+            .map_err(|e| e.to_string())?;
+    } else {
+        let colors = BufferAttribute::new(skin.colors, 4, false).map_err(|e| e.to_string())?;
+        mesh.set_attribute("color", Attribute::F32(colors));
+    }
     let extra = extra
         .iter()
         .map(|(name, data)| (*name, data.as_flattened().to_vec(), 4));
@@ -444,7 +451,6 @@ fn piece_mesh(skin: Skin, extra: &[Extra], data: &str) -> Result<Arc<BufferGeome
         ("normal", skin.normals, 3),
         ("uv1", skin.uv1, 2),
         ("uv2", skin.uv2, 2),
-        (data, skin.colors, 4),
     ]
     .into_iter()
     .chain(extra)
@@ -1129,6 +1135,7 @@ pub(super) async fn looks(
         include_str!("ruin/cut.wgsl"),
         include_str!("ruin/rooms.wgsl"),
         include_str!("sunlight.wgsl"),
+        distributed_game_three::gpu::SHADOW_PAYLOAD_WGSL,
         include_str!("ruin/stones.wgsl"),
     ]
     .join("\n");

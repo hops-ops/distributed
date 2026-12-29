@@ -52,3 +52,29 @@ cargo test -p distributed_game_three
 cargo clippy -p distributed_game_three --all-targets -- -D warnings
 cargo check -p distributed_game_three --target wasm32-unknown-unknown
 ```
+
+## Rendering under load
+
+The browser controller is `FramePacing` from `@hops-ops/distributed/game`.
+Sample input before checking `canRender(device)`. When the queue has room,
+size the backing buffer using `pixels` as an area ceiling, draw, and call
+`submitted()` once after the last pass. It shares a completion promise with
+startup code and allows two outstanding frames on hardware or one on software.
+Pass `false` as the third argument for covered startup draws.
+
+For a rigid mesh with no authored tangents, `gpu::set_shadow_payload` stores
+four floats per vertex in the unused tangent attribute. Include
+`gpu::SHADOW_PAYLOAD_WGSL` in the surface shader and read `shadow_payload(s)`.
+Share the geometry handle and disable vertex colors so the shadow and color
+passes use the same cached buffers. Keep authored tangents for materials
+that depend on them.
+
+### Metal benchmark
+
+After building the Mob Pit renderer and game client, run `npm run perf:metal`
+in `examples/game/client` on a Mac with hardware WebGPU. The test rotates the
+camera for 1,080 submitted frames in Coppercross with the real material library
+and a 2× display scale. It rejects software adapters and records frame intervals,
+CPU time, backing sizes and queue completion latency. Queue latency includes
+browser scheduling. Use `METAL_P95_MS` to enforce a frame interval budget on
+an otherwise idle benchmark machine.

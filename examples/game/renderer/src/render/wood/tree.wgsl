@@ -106,9 +106,7 @@ fn uphill(v:f32,uv:vec2<f32>)->vec2<f32>{
     return vec2(g.x*y.y-g.y*x.y,g.y*x.x-g.x*y.x)/select(det,1.e-9,abs(det)<1.e-9);
 }
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
-    // Undo the model-view transform on the pigment from tree_cover.
-    let world=(vec4(s.tangent.xyz,0.)*u.view).xyz;
-    let pigment=(vec4(world,0.)*u.normal).xyz;
+    let pigment=shadow_payload(s).xyz;
     let q=s.local_position;
     let away=length(s.view_position);
     // The wider side of a pixel on the spray.

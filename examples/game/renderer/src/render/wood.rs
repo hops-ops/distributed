@@ -96,6 +96,7 @@ impl Wood {
             include_str!("sunlight.wgsl"),
             include_str!("leaflight.wgsl"),
             include_str!("wood/spray.wgsl"),
+            distributed_game_three::gpu::SHADOW_PAYLOAD_WGSL,
             include_str!("wood/tree.wgsl"),
         ]
         .join("\n");
