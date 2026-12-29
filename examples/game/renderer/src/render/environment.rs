@@ -587,6 +587,7 @@ impl Environment {
         sky: &mut Sky,
         boss_distance: u8,
         distance: f32,
+        portrait_span: f32,
         origin: Vector3,
         listener: Vector3,
     ) -> Result<(), String> {
@@ -686,6 +687,7 @@ impl Environment {
             .map_err(|e| e.to_string())?
             .position;
         values[17][3] = eye.y as f32;
+        values[18][2] = portrait_span;
         if let Some(Fog::Linear { near, far, .. }) = gpu.scene().fog {
             values[18][..2].copy_from_slice(&[near as f32, far as f32]);
         }

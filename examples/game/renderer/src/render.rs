@@ -4513,12 +4513,13 @@ impl Inner {
         // Occluders compare their depth with the subject. Pet orbits
         // scale with the animal, so the player orbit can be metres
         // behind the subject, especially for a close portrait of a cat.
-        let subject_distance = if self.first_person {
-            0.
+        let (subject_distance, portrait_span) = if self.first_person {
+            (0., 0.)
         } else if let Some(pet) = self.pet_camera {
-            eye.distance(pet.target(self.distance / self.full_orbit()))
+            let distance = eye.distance(pet.target(self.distance / self.full_orbit()));
+            (distance, distance.min(pet.full))
         } else {
-            self.distance * self.boom_scale
+            (self.distance * self.boom_scale, 0.)
         };
         if let Some(env) = &mut self.environment {
             env.dust.settle(&mut self.gpu, env.time);
@@ -4648,6 +4649,7 @@ impl Inner {
                 &mut self.sky,
                 boss_distance,
                 subject_distance as f32,
+                portrait_span as f32,
                 world_origin,
                 self.follow,
             )?;

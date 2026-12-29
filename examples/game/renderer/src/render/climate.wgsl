@@ -19,7 +19,7 @@ struct Climate {
     gain: vec4<f32>, // exposure of the clear sky RGB, light from all of the sky
     glow: vec4<f32>, // how much brighter haze is toward the sun RGB, how much hides the clear sky
     land: vec4<f32>, // the ground far off RGB, height of the eye
-    fog: vec4<f32>, // where it begins and where it is complete (m)
+    fog: vec4<f32>, // fog start and end, pet portrait span (m, 0 off), spare
     region_stone: vec4<f32>, // normalized pigment RGB, optional material strength
     region_earth: vec4<f32>,
     region_timber: vec4<f32>,

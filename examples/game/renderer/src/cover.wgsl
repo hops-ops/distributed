@@ -201,7 +201,18 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let between=smoothstep(.50,1.42,climate.edge.z+s.view_position.z);
     let radius=clamp(distance/max(1.,climate.edge.z),.32,1.);
     let center=length(s.view_position.xy*vec2(1.2,.82))/radius;
-    let cut=between*(1.-smoothstep(.56,1.03,center));
+    var cut=between*(1.-smoothstep(.56,1.03,center));
+    // A perched bird or cat can be closer than the start of the
+    // normal cutaway. Scale the near cone to the pet, taper it out
+    // at the focus plane and leave stones and the ground untouched.
+    let span=climate.fog.z;
+    if span>0. && !mineral {
+        let depth=-s.view_position.z;
+        let front=smoothstep(.002,.132*span,climate.edge.z-depth);
+        let width=max(.1*span,min(depth,.92*span));
+        let q=s.view_position.xy/(vec2(.66,.464)*width)-vec2(0.,.092);
+        cut=max(cut,front*(1.-smoothstep(.82,1.28,length(q))));
+    }
     // A diver can swim into soft reef growth. Keep the immediate eye
     // clear in first-person view while the surrounding reef stays visible.
     let dive_eye=climate.edge.w>.015 && climate.edge.z<.25;

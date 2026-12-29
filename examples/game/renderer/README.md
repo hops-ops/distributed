@@ -186,7 +186,9 @@ samples that surface by area, carrying pigment, joint weights and normals
 into each lock. The colour and shadow passes share the pose, including the
 longer coats and the swing of each [collar](src/quadruped/collar.rs)
 pendant. The mesh test caps the two resolutions at 80,000 and 16,000
-triangles. Switching coats reuses the existing mesh.
+triangles. Switching coats reuses the existing mesh. The [eye sockets](src/quadruped/orbit.rs)
+are cut into each skull. A mesh test verifies that the outer edge of the
+lid stays under the fur and the centre clears the skin through a blink.
 
 The [track](src/quadruped/track.rs) smooths the pet in world coordinates
 before the [gait solver](src/quadruped/gait.rs) measures travel. Feet stay
@@ -194,8 +196,10 @@ planted through turns, with a separate slope under each pad. The same
 positions drive contact shadows and footprints. Wakes and grass respond
 at the animal's location, even when the owner has crossed a room boundary.
 In third person **0** moves the orbit to the animal. Zooming in moves
-the aim from the chest to the animated head. **Escape** restores the
-player's camera.
+the aim from the chest to the animated head. A short orbit also scales the
+[foliage cutaway](src/cover.wgsl) to the animal. Leaves in front of the
+lens fade while the plants behind the subject stay visible. **Escape**
+restores the player's camera.
 
 [Companion audio](audio/src/companion.rs) combines synthesized wings,
 impacts and bells with four original animal calls generated using OpenAI
