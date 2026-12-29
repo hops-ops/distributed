@@ -132,6 +132,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         grit=vec4(mix(stone.xy,small.yx,.19),.57+.46*dark,clamp(1.12-.58*dark,.52,1.));
     }
     let occlusion=textureSample(mr_map,mr_sampler,s.uv).r;
+    let rock_away=stone_away(s.view_position);
     let dx=dpdx(s.view_position);
     let dy=dpdy(s.view_position);
     let stx=select(dpdx(uv),gx,flag);
@@ -218,7 +219,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         // Falling water keeps it wet (architecture/spring.rs).
         let splash=(s.uv.x-step(.5,s.uv.x))/.45;
         let wet=max(deposits.y,smoothstep(.40,.60,splash+.7*(stone_noise(s.local_position,90.)-.5))*step(.01,splash));
-        rock=bedrock(s.local_position,s.uv,s.local_normal,length(s.view_position),wet);
+        rock=bedrock(s.local_position,s.uv,s.local_normal,rock_away,wet);
         let hue=s.color.rgb/max(dot(s.color.rgb,vec3(.2126,.7152,.0722)),.03);
         masonry=rock.color*mix(vec3(1.),hue,.45);
         craft_detail.b=rock.rough;

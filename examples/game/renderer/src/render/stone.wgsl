@@ -29,15 +29,18 @@ fn standing(p:vec2<f32>,up:f32,wet:f32)->f32{
     let lie=.7*stone_noise(vec3(p.x,17.,p.y),18.)+.3*stone_noise(vec3(p.x,29.,p.y),50.);
     return .30*(lie-.5)+.010-.12*(1.-clamp(wet,0.,1.))-9.*(1.-up);
 }
-// Grit from 12 cm down to 1.6 cm around zero. Each size leaves before it is
-// finer than the pixels.
-fn stone_grit(q:vec3<f32>,away:f32)->f32{
-    var sum=0.;
+// How far off a face has pixels as large as here, if one looks straight at it.
+fn stone_away(q:vec3<f32>)->f32{return sqrt(length(cross(dpdx(q),dpdy(q))))/.0013;}
+// Grit from 12 cm down to 1.6 cm around zero: how much it shows in the colour, and in
+// the relief. Each size leaves before it is finer than the pixels. The slope of a relief
+// is taken from two of them each way, so that has to leave sooner.
+fn stone_grit(q:vec3<f32>,away:f32)->vec2<f32>{
+    var sum=vec2(0.);
     let sizes=array(vec3(320.,.42,24.),vec3(960.,.34,9.),vec3(2560.,.30,3.6));
     for(var k=0;k<3;k++){
         let size=sizes[k];
-        let share=size.y*(1.-smoothstep(size.z,2.2*size.z,away));
-        if share<=0. {break;}
+        let share=size.y*(1.-smoothstep(size.z*vec2(1.,.45),size.z*vec2(2.2,1.),vec2(away)));
+        if share.x<=0. {break;}
         sum+=share*(2.*stone_noise(q.zxy*vec3(1.,1.3,1.)+f32(k)*1.7,size.x)-1.);
     }
     return sum;
@@ -161,7 +164,7 @@ fn granite_crystals(q:vec3<f32>,away:f32,color:ptr<function,vec3<f32>>)->vec2<f3
         let pale=mix(vec3(.66,.45,.38),vec3(.68,.61,.54),step(.6,big.z))*(.84+.24*big.w);
         *color=mix(*color,pale,.70*body*far);
         gloss=mix(gloss,.20,body*far);
-        relief+=.004*body*far;
+        relief+=.004*body*(1.-smoothstep(6.,14.,away));
     }
     return vec2(relief,gloss);
 }
@@ -171,7 +174,8 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
     let bed=stone_bed(q,code,1.-smoothstep(.25,.65,abs(n.y)));
     let warp=bed.w;
     let grain=stone_noise(q,120.);
-    let grit=stone_grit(q,away);
+    let grits=stone_grit(q,away);
+    let grit=grits.x;
     let bent=q+.8*(vec3(warp,stone_noise(q.yzx,28.),stone_noise(q.zxy,20.))-.5)+.07*grit;
     // Upright blocks, split again into smaller ones. How a rock breaks is
     // what tells it from the others close by.
@@ -233,10 +237,10 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
     var stone:Stone;
     stone.color=color;
     stone.tilt=((large.yzw-.5)*facets.x+(small.yzw-.5)*facets.y*close)*(1.-.6*moss);
-    stone.relief=close*(.026*grain+.030*grit)*smooth_-.05*fissure-.012*hairline;
+    stone.relief=close*(.026*grain+.030*grits.y)*smooth_-.05*fissure-.012*hairline;
     if kind==GRANITE {
         // The edges of a block have gone round.
-        stone.relief=close*(.018*grain+.008*grit+crystals.x)-.16*close*pow(1.-smoothstep(0.,.17,large.x),2.)-.05*fissure;
+        stone.relief=close*(.018*grain+.008*grits.y+crystals.x)-.16*close*pow(1.-smoothstep(0.,.17,large.x),2.)-.05*fissure;
     }
     if kind==SANDSTONE {
         // Wind wears the soft layers back.

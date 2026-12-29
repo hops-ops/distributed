@@ -174,6 +174,7 @@ fn sward(p:vec2<f32>)->f32{
 fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let p=s.uv1*40.;
     let pixel=max(length(dpdx(p)),length(dpdy(p)));
+    let rock_away=stone_away(s.position);
     let detail=1.-smoothstep(9.,32.,length(s.view_position));
     let soil=textureSample(color_map,color_sampler,p.yx*.675+vec2(.35,.07)).r;
     let fine=textureSample(color_map,color_sampler,p*1.75).r;
@@ -448,7 +449,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let q=vec3(p.x-20.,s.position.y,p.y-20.);
         // Moss needs light.
         let open=vec3(1.,1.-underground(s.position),1.);
-        let rock=bedrock(q,s.uv,s.local_normal*open,length(s.view_position),wet);
+        let rock=bedrock(q,s.uv,s.local_normal*open,rock_away,wet);
         ground=mix(ground,rock.color,bare);
         frost*=mix(1.,smoothstep(.45,.75,s.local_normal.y),bare);
         outcrop=vec3(rock.relief,bare,rock.rough);
