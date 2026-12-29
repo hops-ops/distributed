@@ -3,6 +3,7 @@
 //! glass. Both passes share Mob Pit's device, scene and presentation.
 use super::{Camera, CanvasOutput, GpuApp, NodeKind, Object3D, Vector3};
 use crate::firearms::{
+    bounds::Batches,
     pose::{Frame, Uniforms, FOCAL},
     Kit, Vertex,
 };
@@ -14,6 +15,7 @@ use distributed_game_three::wgpu::{self, util::DeviceExt};
 
 struct Mesh {
     kit: Kit,
+    batches: Batches,
     geometry: wgpu::Buffer,
     indices: wgpu::Buffer,
     elements: u32,
@@ -215,6 +217,7 @@ impl Pass {
         };
         let model = Mesh {
             kit,
+            batches: Batches::new(&mesh),
             geometry: upload(
                 bytemuck::cast_slice(&mesh.vertices),
                 wgpu::BufferUsages::VERTEX,
@@ -323,7 +326,7 @@ impl Pass {
                 );
             }
         }
-        {
+        let rect = {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("view weapon"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -351,9 +354,12 @@ impl Pass {
             pass.set_bind_group(0, &self.paint, &[]);
             pass.set_vertex_buffer(0, mesh.geometry.slice(..));
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.elements, 0, 0..1);
-        }
-        {
+            mesh.batches
+                .draw(data, self.view.width, self.view.height, |range| {
+                    pass.draw_indexed(range, 0, 0..1)
+                })
+        };
+        if let Some([x, y, width, height]) = rect {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("foreground focus"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -368,6 +374,7 @@ impl Pass {
                 ..Default::default()
             });
             pass.set_pipeline(&self.overlay);
+            pass.set_scissor_rect(x, y, width, height);
             pass.set_bind_group(0, &self.composite, &[]);
             pass.draw(0..3, 0..1);
         }

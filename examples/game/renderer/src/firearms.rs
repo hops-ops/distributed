@@ -1,5 +1,6 @@
 //! A procedural FPS lab kit. Everything from the bent magazine to the eye
 //! relief is in the same grip frame. See ports/firearms.md for provenance.
+pub mod bounds;
 pub mod carry;
 mod gloves;
 mod mounts;

@@ -50,7 +50,7 @@ pub struct Frame {
 #[repr(C)]
 #[derive(bytemuck::Pod, bytemuck::Zeroable, Clone, Copy)]
 pub struct Uniforms {
-    matrices: [[[f32; 4]; 4]; Part::COUNT],
+    pub(super) matrices: [[[f32; 4]; 4]; Part::COUNT],
     pub view: [f32; 4],
     pub light: [f32; 4],
     pub signal: [f32; 4],
