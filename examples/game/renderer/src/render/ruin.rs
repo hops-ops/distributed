@@ -17,7 +17,6 @@ use std::collections::BTreeSet;
 
 mod quarter;
 use quarter::Quarter;
-pub(super) type WallMeshes = MeshCache<BufferGeometry>;
 
 /// How many loose stones are drawn as one.
 const BATCH: usize = 32;
@@ -559,7 +558,7 @@ impl Ruin {
         &mut self,
         gpu: &mut GpuApp,
         parent: Object3D,
-        (looks, meshes): (&Looks, &mut WallMeshes),
+        (looks, meshes): (&Looks, &mut MeshCache),
         plants: Option<(&Vegetation, Season)>,
         eye: Vector3,
         ground: impl Fn(f32, f32) -> f32,

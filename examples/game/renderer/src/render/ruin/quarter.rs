@@ -100,7 +100,7 @@ impl Quarter {
         &mut self,
         gpu: &mut GpuApp,
         parent: Object3D,
-        (looks, meshes): (&Looks, &mut WallMeshes),
+        (looks, meshes): (&Looks, &mut MeshCache),
         plan: &Plan,
         add: impl Fn(&mut Skin, stones::Place, Range),
     ) -> Result<bool, String> {

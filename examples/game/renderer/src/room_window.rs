@@ -18,15 +18,18 @@ pub(crate) const MAX_ROOMS: usize = (2 * RANGE as usize + 1).pow(2);
 
 /// Orbiting the player repeatedly crosses the same detail thresholds.
 /// Keep recent geometry alive (and thus its resident GPU buffers) within
-/// a single byte budget across rooms. Each room owns its weak lookups so
-/// replacing or damaging one cannot resurrect an obsolete mesh.
-pub(crate) struct MeshCache<T> {
-    recent: VecDeque<(usize, Arc<T>)>,
+/// a single byte budget across walls, plants and rooms. Each room owns
+/// its weak lookups so replacing or damaging one cannot resurrect an
+/// obsolete mesh.
+pub(crate) struct MeshCache {
+    // The store only needs to retain a strong reference. Each caller
+    // keeps its own typed weak reference and controls invalidation.
+    recent: VecDeque<(usize, Arc<dyn std::any::Any>)>,
     remaining: usize,
     limit: usize,
 }
 
-impl<T> MeshCache<T> {
+impl MeshCache {
     pub fn new(limit: usize) -> Self {
         Self {
             recent: VecDeque::new(),
@@ -35,7 +38,7 @@ impl<T> MeshCache<T> {
         }
     }
 
-    pub fn remember(&mut self, data: &Arc<T>, bytes: usize) -> Weak<T> {
+    pub fn remember<T: 'static>(&mut self, data: &Arc<T>, bytes: usize) -> Weak<T> {
         if bytes == 0 || bytes > self.limit {
             return Weak::new();
         }
@@ -43,7 +46,7 @@ impl<T> MeshCache<T> {
             self.remaining += self.recent.pop_front().unwrap().0;
         }
         self.remaining -= bytes;
-        self.recent.push_back((bytes, Arc::clone(data)));
+        self.recent.push_back((bytes, data.clone()));
         Arc::downgrade(data)
     }
 }
@@ -234,7 +237,7 @@ mod tests {
     fn recent_meshes_share_a_byte_budget_and_cannot_pin_evicted_detail() {
         let mut cache = MeshCache::new(10);
         let a = cache.remember(&Arc::new(1), 6);
-        let b = cache.remember(&Arc::new(2), 4);
+        let b = cache.remember(&Arc::new([2_u8; 4]), 4);
         assert_eq!(a.upgrade().as_deref(), Some(&1));
         assert!(cache.remember(&Arc::new(3), 11).upgrade().is_none());
         assert!(a.upgrade().is_some());
