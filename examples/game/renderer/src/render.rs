@@ -948,6 +948,8 @@ impl PitRenderer {
             inner
                 .avatar_program
                 .compact(&inner.gpu, inner.training.is_some());
+        } else {
+            inner.avatar_program.standard();
         }
         if let Some(env) = &mut inner.environment {
             env.solid = Arc::clone(&env.stones[ruin::SOLID]);

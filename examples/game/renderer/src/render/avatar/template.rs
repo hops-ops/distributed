@@ -144,7 +144,7 @@ impl Wardrobe {
         &self,
         geometry: &mut Arc<super::super::BufferGeometry>,
     ) -> Result<(), String> {
-        if self.program.compact {
+        if self.program.shading != super::Shading::Full {
             *geometry = self.template.compact.shared(geometry)?;
         }
         Ok(())

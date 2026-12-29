@@ -29,20 +29,32 @@ mod travel;
 
 use template::{Template, Wardrobe};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shading {
+    Full,
+    Standard,
+    Albedo,
+}
+
 #[derive(Clone)]
 pub(super) struct Programs {
     color: Arc<ShaderProgram>,
     shadow: Option<Arc<ShadowProgram>>,
     white: Arc<Texture>,
     flat: Arc<Texture>,
-    compact: bool,
+    shading: Shading,
 }
 
 impl Programs {
-    /// Use one layout for the grid and training on software WebGPU. The
-    /// outdoor and airfield shadow passes still need the full material.
+    /// Keep surface detail, the studio lighting and the outdoor shadow
+    /// pass on software WebGPU, with a single set of texture bindings.
+    pub(super) fn standard(&mut self) {
+        self.shading = Shading::Standard;
+    }
+
+    /// In the grid and practice sites, use just albedo and room light.
     pub(super) fn compact(&mut self, gpu: &super::GpuApp, training: bool) {
-        self.compact = true;
+        self.shading = Shading::Albedo;
         let source = [
             if training {
                 "const FATHOM = true;"
@@ -75,20 +87,24 @@ impl Programs {
     /// Each combination of maps is one more shader to translate, and this is a
     /// long one. So every part has all of them, plain where its model has none.
     fn dress(&self, material: &mut Material) {
-        if self.compact {
-            let mut properties = material.properties().clone();
+        if self.shading != Shading::Full {
+            let properties = material.properties_mut();
             properties
                 .map
                 .get_or_insert_with(|| Arc::clone(&self.white));
-            properties.vertex_program = Some(Arc::clone(&self.color));
             // The common layout supplies white for missing vertex colours.
             // Keep strands cut out, while opaque texels pass unchanged.
             properties.side = super::Side::Double;
             properties.vertex_colors = true;
             properties.alpha_to_coverage = true;
             properties.alpha_test = properties.alpha_test.max(0.001);
-            *material = Material::Basic(MeshBasicMaterial { properties });
-            return;
+            if self.shading == Shading::Albedo {
+                *material = Material::Basic(MeshBasicMaterial {
+                    properties: properties.clone(),
+                });
+            } else if let Material::Physical(m) = material {
+                *material = Material::Standard(m.base.clone());
+            }
         }
         let maps = match material {
             Material::Standard(m) => Some(m),
@@ -96,6 +112,10 @@ impl Programs {
             _ => None,
         };
         if let Some(m) = maps {
+            if self.shading == Shading::Standard {
+                m.metallic_roughness_map
+                    .get_or_insert_with(|| self.white.clone());
+            }
             m.properties.map.get_or_insert_with(|| self.white.clone());
             m.normal_map.get_or_insert_with(|| self.flat.clone());
             m.occlusion_map.get_or_insert_with(|| self.white.clone());
@@ -153,7 +173,7 @@ impl Programs {
             shadow,
             white: plain([255; 4]).map_err(error)?,
             flat: plain([128, 128, 255, 255]).map_err(error)?,
-            compact: false,
+            shading: Shading::Full,
         })
     }
 }

@@ -117,8 +117,11 @@ and [albedo shader](../src/render/avatar/compact.wgsl) on software adapters.
 This keeps the equipped clothes, skinning, facial motion and dyes while
 avoiding a separate lighting pipeline for each combination of texture maps.
 The grid uses the room's sun, hemisphere and point lights. Practice uses
-fixed afternoon light. The studio, outdoor world and airfield keep the
-full material on every adapter. The yard, targets and carried guns
+fixed afternoon light. On software adapters the studio, outdoor world and
+airfield share a standard material layout for skin, hair and clothing. It
+keeps normal, colour, occlusion and roughness maps, along with the original
+lighting, weather and shadow passes. Hardware keeps the full physical
+materials. The yard, targets and carried guns
 share a [training shader](../src/render/training.wgsl). Practice loads
 only its own room and does not schedule outdoor terrain preparation.
 

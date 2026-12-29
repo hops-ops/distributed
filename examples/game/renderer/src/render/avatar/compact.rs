@@ -22,14 +22,19 @@ impl Layout {
                 return Ok(entry.packed.clone());
             }
         }
-        // The basic shader uses the albedo UV and the face's hairline mask.
-        // Drop unused tangent deltas with their base. The engine evaluates
+        // Preserve UV1 for fabric detail and UV2 for the hairline mask.
+        // The standard shader can derive tangents from the surface. Drop
+        // unused tangent deltas with their base. The engine evaluates
         // every remaining morph channel when calculating the posed bounds.
         let mut copy = (**geometry).clone();
         copy.delete_attribute("tangent");
         copy.morph_attributes.remove("tangent");
-        copy.delete_attribute("uv1");
-        for (name, components, value) in [("uv", 2, 0.), ("uv2", 2, 0.), ("color", 3, 1.)] {
+        for (name, components, value) in [
+            ("uv", 2, 0.),
+            ("uv1", 2, 0.),
+            ("uv2", 2, 0.),
+            ("color", 3, 1.),
+        ] {
             if copy.get_attribute(name).is_none() {
                 let values = vec![value; components * copy.vertex_count()];
                 let data =
