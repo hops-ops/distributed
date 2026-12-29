@@ -172,11 +172,8 @@ impl Environment {
             .air
             .iter()
             .map(|&id| (id, &card))
-            .chain([
-                (self.lantern.air, &card),
-                (self.water.spray_node(), &card),
-                (self.trails.draws[0], &card),
-            ])
+            .chain([(self.lantern.air, &card), (self.trails.draws[0], &card)])
+            .chain(self.water.spray_nodes().map(|id| (id, &card)))
             .chain(self.surf.batches().map(|id| (id, &sheet)))
             .chain(self.grass.batches.first().map(|&id| (id, &sheet)))
         {
