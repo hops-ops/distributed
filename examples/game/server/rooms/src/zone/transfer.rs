@@ -143,15 +143,18 @@ pub(super) struct Arrival {
     pub locals: u8,
     pub hands: super::arms::Hands,
     pub training: super::training::Ticket,
+    pub formation: Option<super::companion::Formation>,
 }
 
 pub(super) fn unpack(carried: &[u8]) -> Arrival {
     // from_bytes rejects trailing bytes, so a longer equipment ticket
     // cannot silently lose its final fields to an earlier decoder.
     let mut training = super::training::Ticket::default();
-    let riding = from_bytes::<super::training::Handoff>(carried)
+    let mut formation = None;
+    let riding = from_bytes::<super::PetHandoff>(carried)
         .map(|row| {
-            training = row.training;
+            training = row.training.unwrap_or_default();
+            formation = row.formation;
             row.actor
         })
         .or_else(|_| from_bytes::<super::ArmedHandoff>(carried))
@@ -178,6 +181,7 @@ pub(super) fn unpack(carried: &[u8]) -> Arrival {
             locals,
             hands,
             training,
+            formation,
         };
     }
     let (transfer, outfit, condition) = unpack_legacy(carried);
@@ -189,6 +193,7 @@ pub(super) fn unpack(carried: &[u8]) -> Arrival {
         locals: 0,
         hands: Default::default(),
         training,
+        formation,
     }
 }
 
@@ -488,9 +493,10 @@ mod tests {
         training.bonds.goat.xp = 60;
         training.bonds.goat.charm = mobpit_crawler::training::STAR;
         training.bonds.goat.stamp = 19;
-        let good = super::super::training::Handoff {
+        let good = super::super::PetHandoff {
             actor: armed,
-            training,
+            training: Some(training),
+            formation: None,
         };
         let equipped = unpack(&to_bytes(&good));
         assert_eq!(equipped.training, training);

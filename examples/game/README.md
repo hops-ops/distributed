@@ -816,8 +816,10 @@ the marks of the talons on impact. Mend sends two strands of light from
 Rime to the player. Green crosses appear when the room confirms the heal.
 Reduced motion keeps the crosses still and skips the trails.
 
-Ground animals follow on foot
-and leave paw or hoof prints in snow, sand and soft mud. They paddle through
+Ground animals follow on foot and leave paw or hoof prints in snow, sand
+and soft mud. At a room boundary a nearby pet keeps its stride if the way
+is clear. After you stop, watch Bramble tilt his head, Miso blink slowly
+and Flint nod as they look up at you. Ground animals paddle through
 deep water and shake off at the first quiet stop. Reduced motion skips
 the shake. Pause for a few seconds to see Bramble sit and catch a
 breath, Miso settle with tail curled around both front paws, or Flint graze.

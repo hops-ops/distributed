@@ -537,7 +537,12 @@ fn a_follower_steps_out_of_the_owners_feet_and_does_not_cut_through_a_turn() {
         };
         // Both flanks are blocked. A clear spot behind the owner is preferable
         // to planting all four feet inside the player's boots.
-        let mut pet = Trail::start(&passage, owner, 0., kind);
+        let outside = Trail::start(&field, owner, 0., kind).pose(owner, 0);
+        let mut pet = Trail::arrive(&passage, owner, 0., kind, Some(outside));
+        // The old flank is across the wall. Choose a reachable position
+        // before sending the first frame, even if the old room was open.
+        let [x, y, _] = pet.pose(owner, 0).offset;
+        assert!(x < -0.8 && y.abs() < 0.1);
         for _ in 0..25 {
             pet.follow(&passage, owner, 0., 1);
         }

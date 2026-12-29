@@ -1577,6 +1577,14 @@ struct ArmedHandoff {
     hands: arms::Hands,
 }
 
+// Only the latest ticket has a pose. Keep every earlier prefix intact.
+#[derive(GameRecord)]
+struct PetHandoff {
+    actor: ArmedHandoff,
+    training: Option<training::Ticket>,
+    formation: Option<companion::Formation>,
+}
+
 /// Only the player can request quiet exploration. An accepted attack
 /// overrides it for five seconds, even across a room change.
 const ALERT_TICKS: u8 = 150;
@@ -2487,8 +2495,13 @@ impl MobPit {
                 let fractures = self.landscape.carried_fractures(to);
                 let armed = p.hands != arms::Hands::default();
                 let training = p.pet.training.ticket;
-                let trained = training != training::Ticket::default();
-                let with_companion = trained || p.pet.bond != companion::Bond::default();
+                let training = (training != training::Ticket::default()).then_some(training);
+                // A portal can lead to another map. Only neighbouring rooms
+                // share a stretch of ground on both sides of the boundary.
+                let formation =
+                    rooms::crossing(p.state.x, p.state.y).and_then(|_| p.pet.formation(p.state));
+                let has_pet_state = training.is_some() || formation.is_some();
+                let with_companion = has_pet_state || p.pet.bond != companion::Bond::default();
                 if armed
                     || with_companion
                     || p.locals != 0
@@ -2511,7 +2524,7 @@ impl MobPit {
                             actor,
                             bond: p.pet.bond,
                         };
-                        if armed || trained {
+                        if armed || has_pet_state {
                             let actor = ArmedHandoff {
                                 actor: seating::Handoff {
                                     riding,
@@ -2519,9 +2532,17 @@ impl MobPit {
                                 },
                                 hands: p.hands,
                             };
-                            if trained {
-                                ctx.handoff(player, &target, &training::Handoff { actor, training })
-                                    .is_ok()
+                            if has_pet_state {
+                                ctx.handoff(
+                                    player,
+                                    &target,
+                                    &PetHandoff {
+                                        actor,
+                                        training,
+                                        formation,
+                                    },
+                                )
+                                .is_ok()
                             } else {
                                 ctx.handoff(player, &target, &actor).is_ok()
                             }
@@ -3486,6 +3507,7 @@ impl Zone for MobPit {
             locals,
             hands,
             training,
+            formation,
         } = transfer::unpack(&carried);
         self.landscape.advance(ctx);
         self.landscape.apply_carried_fractures(from_zone, fractures);
@@ -3556,6 +3578,7 @@ impl Zone for MobPit {
             }
             p.wardrobe.movement(&mut p.state);
         }
+        self.place_companion(player, ctx.colliders(), formation);
     }
 
     fn on_leave(&mut self, ctx: &mut Ctx<'_, Self>, player: PlayerId, reason: LeaveReason) {

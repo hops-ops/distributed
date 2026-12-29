@@ -166,7 +166,29 @@ pub(super) struct Companion {
     trail: Option<Trail>,
 }
 
+// Use the same centimetres, heading and pace as the last public pose.
+// A receiving room owns its ground and never accepts a target or path.
+#[derive(GameRecord)]
+pub(super) struct Formation {
+    motion: u16,
+    offset: u32,
+}
+
+impl Formation {
+    fn pose(self) -> GroundPose {
+        GroundPose::unpack(u32::from(self.motion) << 16, self.offset)
+    }
+}
+
 impl Companion {
+    pub(super) fn formation(&self, owner: MoveState) -> Option<Formation> {
+        let (status, offset) = self.trail.as_ref()?.pose(owner, 0).pack(0, 0);
+        Some(Formation {
+            motion: (status >> 16) as u16,
+            offset,
+        })
+    }
+
     pub fn load(&mut self, roster: u8, stamp: u64, ready_ms: u64, now: u64) {
         if stamp > self.bond.stamp && !self.dirty && coats::valid(roster) {
             if coats::kind(roster) != self.bond.kind() {
@@ -469,6 +491,35 @@ fn shock(origin: &Mob, other: &Mob, solids: &Colliders) -> bool {
 }
 
 impl MobPit {
+    /// Place the follower before the first view, including for an old
+    /// ticket that carries only the species and the combat clocks.
+    pub(super) fn place_companion(
+        &mut self,
+        id: PlayerId,
+        solids: &Colliders,
+        formation: Option<Formation>,
+    ) {
+        let Some(p) = self.players.get_mut(&id) else {
+            return;
+        };
+        let kind = p.pet.bond.kind();
+        if kind < DOG || p.state.drive != 0 || p.dead_until.is_some() {
+            return;
+        }
+        let field = Field {
+            movement: &self.movement,
+            landscape: &self.landscape,
+            solids,
+        };
+        p.pet.trail = Some(Trail::arrive(
+            &field,
+            p.state,
+            p.face,
+            kind,
+            formation.map(Formation::pose),
+        ));
+    }
+
     pub(super) fn refresh_companion_supports(&mut self, solids: &Colliders) {
         let field = Field {
             movement: &self.movement,

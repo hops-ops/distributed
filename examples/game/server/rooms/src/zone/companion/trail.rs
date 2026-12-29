@@ -112,18 +112,42 @@ impl Field<'_> {
 
 impl Trail {
     pub fn start(field: &Field<'_>, s: MoveState, face: f32, kind: u8) -> Self {
+        Self::arrive(field, s, face, kind, None)
+    }
+
+    pub fn arrive(
+        field: &Field<'_>,
+        s: MoveState,
+        face: f32,
+        kind: u8,
+        pose: Option<GroundPose>,
+    ) -> Self {
         let size = Size::of(kind);
         let home = [s.x, s.y];
-        let at = stations(s, face, size.heel)
-            .into_iter()
-            .find(|&p| field.open(home, p, size))
-            .unwrap_or(home);
+        // A nearby follower shares the strip of walkable ground in the
+        // doorway. Keep its gait there, but do not resume a distant charge
+        // or jump a new wall to reach the old position.
+        let carried = pose.and_then(|p| {
+            let at = [s.x + p.offset[0], s.y + p.offset[1]];
+            (distance(home, at) <= 2.8 && field.open(home, at, size)).then_some((
+                at,
+                p.yaw,
+                p.speed.min(10.5),
+            ))
+        });
+        let (at, heading, speed) = carried.unwrap_or_else(|| {
+            let at = stations(s, face, size.heel)
+                .into_iter()
+                .find(|&p| field.open(home, p, size))
+                .unwrap_or(home);
+            (at, face, 0.)
+        });
         let mut trail = Self {
             at,
-            heading: face,
+            heading,
             size,
             reach: strike_reach(kind),
-            speed: 0.,
+            speed,
             support: Default::default(),
             contact: None,
             steps: VecDeque::from([home]),

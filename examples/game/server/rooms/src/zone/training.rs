@@ -54,12 +54,6 @@ pub(super) struct Ticket {
     pending: Option<EquipCharmInput>,
 }
 
-#[derive(GameRecord)]
-pub(super) struct Handoff {
-    pub actor: ArmedHandoff,
-    pub training: Ticket,
-}
-
 #[derive(Default)]
 pub(super) struct Trainer {
     pub ticket: Ticket,
