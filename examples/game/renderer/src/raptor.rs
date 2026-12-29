@@ -4,6 +4,7 @@
 use std::f32::consts::{PI, TAU};
 
 mod breast;
+pub(crate) mod flight;
 mod head;
 pub(crate) mod talons;
 mod wing;

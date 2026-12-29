@@ -26,7 +26,7 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         // Elbow back, wrist forward. The forearm coverts line up
         // over the secondaries, then the primaries sweep back to
         // overlap beside the tail. Keep the upper surface outwards.
-        let sweep=smoothstep(.18,.974,u.custom[3].z);
+        let sweep=max(u.custom[4].w,smoothstep(.18,.974,u.custom[3].z));
         let behind=.146-p.x;
         let cover=span+.46*behind;
         let slope=.077+.079*smoothstep(.058,.35,span);

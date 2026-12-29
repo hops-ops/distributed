@@ -24,6 +24,24 @@ fn height(x: f32, z: f32) -> f32 {
     -0.21 * z - 2.64 * z * z - 6.7 * x * x
 }
 
+// Midpoint of the longest front claws with the toes open, in the
+// unpitched body frame. The GPU swings the feet about the same joint.
+pub(super) fn contact(swing: f64) -> DVec3 {
+    let reach = FRONT + HOOK;
+    let depth = (height(reach, STANCE) + height(reach, -STANCE)) * 0.5;
+    let claw = DVec3::new(
+        f64::from(GRIP[0] + reach),
+        f64::from(GRIP[1] + depth + TIP),
+        0.,
+    );
+    let hinge = DVec3::new(0.008, -0.073, 0.);
+    DQuat::from_rotation_z(-PITCH) * (hinge + DQuat::from_rotation_z(swing) * (claw - hinge))
+}
+const FRONT: f32 = 0.054;
+const HOOK: f32 = 0.022;
+const STANCE: f32 = 0.041;
+const TIP: f32 = -0.0002;
+
 pub(crate) fn guard(detail: bool) -> Plumage {
     let mut m = Plumage {
         distant: !detail,
@@ -155,7 +173,7 @@ fn tube(
 pub(super) fn build(m: &mut Plumage, owl: bool, side: f32) {
     let grip = Vec3::from(GRIP);
     let sole = |x: f32, z: f32, y: f32| grip + Vec3::new(x, height(x, z) + y, z);
-    let z = side * 0.041;
+    let z = side * STANCE;
     let ankle = sole(-0.012, z, 0.012);
     shank(m, owl, side, ankle);
     let foot = Vec3::from(linear(if owl { 0x81786e } else { 0xc5903c }));
@@ -163,7 +181,7 @@ pub(super) fn build(m: &mut Plumage, owl: bool, side: f32) {
     for digit in -1..=2 {
         let rear = digit == 2;
         let x = match digit {
-            0 => 0.054,
+            0 => FRONT,
             2 => -0.052,
             _ => 0.042,
         };
@@ -181,8 +199,8 @@ pub(super) fn build(m: &mut Plumage, owl: bool, side: f32) {
             (width, foot * (0.8 + 0.18 * band))
         });
         let direction = x.signum();
-        let point = x + 0.022 * direction;
-        let tip = sole(point, end, -0.0002);
+        let point = x + HOOK * direction;
+        let tip = sole(point, end, TIP);
         let arch = knuckle + Vec3::new(0.030 * direction, 0.002, 0.);
         tube(m, CLAW, 9, [knuckle, arch, tip], |t| {
             let width = 0.00682 * (1. - t.powf(1.28)).max(0.026);

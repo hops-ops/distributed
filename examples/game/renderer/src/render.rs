@@ -3828,8 +3828,16 @@ impl Inner {
             &mut self.gpu,
             body,
             &entity,
-            (near && !ghost).then_some(eye - position),
-            dt_ms * 0.001,
+            (near && !ghost).then_some(raptor::Frame {
+                eye: eye - position,
+                owner: Vector3::new(
+                    f64::from(entity.rx) * f64::from(ROOM_SIZE) + f64::from(entity.x),
+                    position.y,
+                    -f64::from(entity.ry) * f64::from(ROOM_SIZE) - f64::from(entity.y),
+                ),
+                dt: dt_ms * 0.001,
+                reduced: self.clock.reduced,
+            }),
             |to| {
                 let [x, y] = [entity.x + to.x as f32, entity.y - to.z as f32];
                 home.is_some_and(|ruin| ruin.shelters([x, y, (position.y + to.y) as f32]))
