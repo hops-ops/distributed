@@ -48,6 +48,8 @@ pub(super) struct Drifts {
     feet: Vec<u32>,
     /// With what of the building and the ground gone it was laid.
     laid: Option<(Vec<u8>, Excavation)>,
+    /// Where it lies against something.
+    banks: Vec<[f32; 2]>,
     node: Option<Object3D>,
 }
 
@@ -61,13 +63,14 @@ impl Drifts {
             walls,
             feet,
             laid: None,
+            banks: Vec::new(),
             node: None,
         }
     }
 
     /// Show it under so much snow. Returns whether it has to be laid first.
     pub fn show(
-        &self,
+        &mut self,
         gpu: &mut GpuApp,
         ruin: Option<&ruin::Ruin>,
         cuts: &Excavation,
@@ -78,9 +81,15 @@ impl Drifts {
             let node = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
             node.visible = lies;
         }
-        let same =
-            |(stones, ground): &(Vec<u8>, Excavation)| stones == gone(ruin) && ground == cuts;
-        Ok(lies && !self.laid.as_ref().is_some_and(same))
+        let Some((stones, ground)) = &mut self.laid else {
+            return Ok(lies);
+        };
+        // Holes away from the banks change nothing.
+        let dug = |&[x, y]: &[f32; 2]| ground.disturbed(x, y) != cuts.disturbed(x, y);
+        if ground != cuts && !self.banks.iter().any(dug) {
+            *ground = cuts.clone();
+        }
+        Ok(lies && (stones != gone(ruin) || ground != cuts))
     }
 
     pub fn lay(
@@ -104,12 +113,15 @@ impl Drifts {
         }
         let field = Field::new(&tops);
         let mut blanket = Blanket::over(&field);
-        blanket.append(bank::against(&feet, &field, ctx, |[x, y]| {
+        let bank = bank::against(&feet, &field, ctx, |[x, y]| {
             let (high, _) = terrain.surface(x, y)?;
             // None lies in water, nor where somebody dug.
             let dry = (-crate::hydrology::water_depth(high) / 0.15).clamp(0., 1.);
             Some((high, if cuts.disturbed(x, y) { 0. } else { dry }))
-        }));
+        });
+        let corners = bank.positions.as_chunks::<3>().0;
+        self.banks = corners.iter().map(|&[x, _, y]| [x, y]).collect();
+        blanket.append(bank);
         if blanket.indices.is_empty() {
             return Ok(());
         }
