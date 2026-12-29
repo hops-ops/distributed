@@ -3016,7 +3016,7 @@ impl Inner {
                 let uv = crate::architecture::facade_uv(&cut);
                 let tags = crate::architecture::finish_codes(&cut, layout.biome, &hot);
                 let mut geometry = mesh_from(cut.positions, uv, cut.indices)?;
-                set_layer_colors(&mut geometry, &cut.colors, tags)?;
+                set_stone_colors(&mut geometry, &cut.colors, tags)?;
                 (geometry, env.finishes.rock())
             } else {
                 let uv = vec![0.; cut.positions.len() / 3 * 2];
@@ -6189,6 +6189,20 @@ fn sample_height(terrain: &RoomTerrain, x: f32, y: f32) -> f32 {
     terrain.surface(x, y).map_or(0., |(height, _)| height)
 }
 
+// three-rs-wasm keys geometry by vertex-color use. Shadow draws always
+// disable it, so carry pigment and the finish in the unused tangent to
+// share one buffer. Keep w below the backend's normal-map threshold
+// (abs(w) > 0.5) so painted stone still uses derivative tangents.
+// See stone_surface in masonry.wgsl.
+fn set_stone_colors(
+    mesh: &mut BufferGeometry,
+    colors: &[f32],
+    layers: impl IntoIterator<Item = u8>,
+) -> Result<(), String> {
+    let codes = layers.into_iter().map(|tag| (f32::from(tag) + 1.) / 1024.);
+    set_packed_colors(mesh, "tangent", colors, codes)
+}
+
 /// The renderer uploads RGB as four floats. Opaque batches reuse the spare
 /// channel for a constant per-face material index. Bias it by one to keep
 /// the product of base alpha and vertex alpha reversible in custom shaders.
@@ -6197,18 +6211,27 @@ fn set_layer_colors(
     colors: &[f32],
     layers: impl IntoIterator<Item = impl Into<u32>>,
 ) -> Result<(), String> {
+    let codes = layers.into_iter().map(|tag| tag.into() as f32 + 1.);
+    set_packed_colors(mesh, "color", colors, codes)
+}
+
+fn set_packed_colors(
+    mesh: &mut BufferGeometry,
+    attribute: &str,
+    colors: &[f32],
+    mut codes: impl Iterator<Item = f32>,
+) -> Result<(), String> {
     let count = colors.len() / 3;
     let mut packed = Vec::with_capacity(count * 4);
-    let mut tags = layers.into_iter();
     for &[r, g, b] in colors.as_chunks::<3>().0 {
-        let tag = tags.next().ok_or("Missing surface role")?;
-        packed.extend([r, g, b, tag.into() as f32 + 1.]);
+        let code = codes.next().ok_or("Missing surface role")?;
+        packed.extend([r, g, b, code]);
     }
-    if tags.next().is_some() || !colors.len().is_multiple_of(3) {
+    if codes.next().is_some() || !colors.len().is_multiple_of(3) {
         return Err("Inconsistent material attributes".into());
     }
     mesh.set_attribute(
-        "color",
+        attribute,
         Attribute::F32(BufferAttribute::new(packed, 4, false).map_err(|e| e.to_string())?),
     );
     Ok(())

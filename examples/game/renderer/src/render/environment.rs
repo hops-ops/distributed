@@ -1020,7 +1020,7 @@ impl Environment {
             "uv2",
             Attribute::F32(BufferAttribute::new(centers, 2, false).map_err(|e| e.to_string())?),
         );
-        set_layer_colors(&mut stone, &structures.colors, tags)?;
+        set_stone_colors(&mut stone, &structures.colors, tags)?;
         let handle = gpu
             .spawn_with_material(
                 root,

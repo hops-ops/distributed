@@ -268,7 +268,7 @@ impl RoomChunk {
                 ),
             );
         }
-        set_layer_colors(&mut debris, &fragments.colors, tags)?;
+        set_stone_colors(&mut debris, &fragments.colors, tags)?;
         let handle = gpu
             .spawn_with_material(
                 group,

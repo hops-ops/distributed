@@ -101,6 +101,9 @@ impl Environment {
                 .map(Attribute::F32)
                 .map_err(|e| e.to_string())
         };
+        let mut rock = (*surface).clone();
+        set_stone_colors(&mut rock, &[1.; 3], [0])?;
+        let rock = Arc::new(rock);
         let mut plant = (*surface).clone();
         plant.set_attribute("uv1", uv()?);
         let mut tree = plant.clone();
@@ -130,13 +133,13 @@ impl Environment {
         for (material, geometry, cast, receive) in [
             (&traffic::glazing(&self.traffic), &surface, false, true),
             (&self.water.material, &sheet, false, false),
-            (&self.wood.tree, &tree, true, true),
+            (&self.wood.tree, &wall, true, true),
             (&self.fronts[0], &wall, true, true),
             (&self.cascades.curtain, &surface, false, true),
             (&self.cascades.pool, &surface, false, true),
             (&self.cascades.spray, &card, false, true),
             (&self.cascades.ice, &surface, false, true),
-            (&self.finishes.rock(), &surface, false, true),
+            (&self.finishes.rock(), &rock, false, true),
             (&self.reef.fish, &surface, false, false),
             (&self.fire.material, &plant, false, false),
             (&self.cover.material, &plant, false, true),

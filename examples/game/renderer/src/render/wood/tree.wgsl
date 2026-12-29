@@ -72,6 +72,9 @@ fn uphill(v:f32,uv:vec2<f32>)->vec2<f32>{
     return vec2(g.x*y.y-g.y*x.y,g.y*x.x-g.x*y.x)/select(det,1.e-9,abs(det)<1.e-9);
 }
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
+    // Undo the model-view transform on the pigment from tree_cover.
+    let world=(vec4(s.tangent.xyz,0.)*u.view).xyz;
+    let pigment=(vec4(world,0.)*u.normal).xyz;
     let q=s.local_position;
     let away=length(s.view_position);
     // The wider side of a pixel on the spray.
@@ -99,15 +102,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let near=1.-smoothstep(9.,30.,away);
         var skin:Bark;
         switch kind {
-            case 3: {skin=papery(q,height,s.color.rgb,near);}
-            case 6: {skin=scaly(q,mix(s.color.rgb,s.color.rgb*vec3(1.50,1.27,.95),smoothstep(2.5,5.5,height)),near,vec3(12.,4.5,12.));}
-            case 7: {skin=scaly(q,s.color.rgb,near,vec3(52.,44.,52.));}
-            default: {skin=furrowed(q,s.color.rgb,near);}
+            case 3: {skin=papery(q,height,pigment,near);}
+            case 6: {skin=scaly(q,mix(pigment,pigment*vec3(1.50,1.27,.95),smoothstep(2.5,5.5,height)),near,vec3(12.,4.5,12.));}
+            case 7: {skin=scaly(q,pigment,near,vec3(52.,44.,52.));}
+            default: {skin=furrowed(q,pigment,near);}
         }
         let grain=stone_noise(q*vec3(1.,.4,1.),1700.);
         let damp=stone_noise(q,30.)*.8+.45*exp(-height*1.1)+.42*s.local_normal.y-select(.22,.10,kind==0);
         // None is left on charred bark.
-        let moss=smoothstep(.50,.74,damp+.18*(grain-.5))*smoothstep(.03,.08,s.color.g);
+        let moss=smoothstep(.50,.74,damp+.18*(grain-.5))*smoothstep(.03,.08,pigment.g);
         color=mix(skin.color,mix(vec3(.060,.085,.024),vec3(.230,.290,.080),grain),moss*.85);
         relief=skin.relief+.018*moss*grain*near;
     } else {
@@ -130,7 +133,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         }
         tilt=vec3(fract(key*71.3),fract(key*193.1),fract(key*417.7))-.5;
         // The upper leaves of a tuft are paler, and some turn yellow.
-        let green=s.color.rgb*mix(vec3(.45,.46,.42),vec3(1.85,1.75,1.80),leaf.tone);
+        let green=pigment*mix(vec3(.45,.46,.42),vec3(1.85,1.75,1.80),leaf.tone);
         color=mix(mix(green,green*vec3(1.3,1.1,.75),smoothstep(.9,1.,leaf.tone)),vec3(.128,.121,.112),leaf.wood);
         // A twig is round: its sunny side shows from behind the sheet too.
         // Behind ivy there is a stem.
