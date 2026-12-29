@@ -94,6 +94,7 @@ RULES = [
     (("scripts/check-framework-release.sh",), {"all-features"}),
     (("js/",), {"js-client", "gateway-freshness", "e2e-ui", "game-demos"}),
     (("examples/game/sveltekit/", "examples/game/renderer/"), {"game-demos"}),
+    (("examples/denoiser/", "distributed_game_denoiser/"), CORE),
     (("examples/game/", "game_services/", "distributed_game_babylon/"), GAME),
     (
         (
