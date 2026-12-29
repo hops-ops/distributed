@@ -424,8 +424,9 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
         let cracks=sea_cells(p*3.2+sea_noise(p*3.2)*0.4);
         let hairline=1.0-smoothstep(0.014,0.055,cracks);
         let snow=deposition(surface.position).x*sea_noise(p*3.2);
-        let frost_color=mix(vec3(0.20,0.40,0.48),vec3(0.73,0.86,0.89),snow+0.23);
-        let frozen=mix(frost_color,vec3(0.92,0.99,1.),hairline*0.65)+sky*0.26;
+        // It is thin and clear: a grey film on the dark water, white where it is cracked.
+        let film_=mix(color,vec3(.36,.45,.48),.30+.25*sea_noise(p*1.6));
+        let frozen=mix(film_,vec3(.86,.92,.94),max(hairline*.45,min(snow*1.6,1.)));
         color=mix(color,frozen*mix(0.34,1.0,daylight),ice);
     }
     let film=smoothstep(0.,0.035,wade)*receiver_fade*clipped_edge;

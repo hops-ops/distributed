@@ -155,10 +155,6 @@ pub fn fallback_room(
     if let Some(p) = sites.smithy {
         append_smithy(&mut stone, &ctx, &layout, &bed, p);
     }
-    if let Some(fall) = sites.fall {
-        let (positions, colors, indices) = crate::render::static_cliff(fall, &bed);
-        stone.append(positions, colors, indices);
-    }
     let mut roots =
         habitat::plants_with_garden(&ctx, &layout, &bed, planting.as_deref(), sites.garden);
     let footprints: Vec<_> = sites.cylinders().chain(sites.ledge()).collect();
