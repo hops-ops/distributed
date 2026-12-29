@@ -133,7 +133,8 @@ fn bib(p:vec3<f32>,footprint:f32) {
 fn feather_number(length_id:f32)->f32 {
     return floor(length_id*.5+.25);
 }
-fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
+fn shade(s:VertexOut, paint:vec4<f32>)->vec4<f32>{
+    let base=fibre_base(s,paint);
     let joint=round(s.uv.x);
     let number=select(0.,feather_number(s.uv.y),joint==1. || joint==2. || joint==14.);
     let coord=vec2((s.uv.x-joint)*2.5,s.uv.y-2.*number);

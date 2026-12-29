@@ -219,7 +219,8 @@ var<private> pigment:vec3<f32>;
 var<private> fur:f32;
 var<private> damp:f32;
 var<private> fibre_height:f32;
-fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
+fn shade(s:VertexOut, paint:vec4<f32>)->vec4<f32>{
+    let base=fibre_base(s,paint);
     let part=round(s.uv.x);
     let around=(s.uv.x-part)*1.25;
     let lengthwise=s.uv.y;

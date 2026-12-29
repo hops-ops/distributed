@@ -79,7 +79,7 @@ fn signal(action: u8, sample: &flight::Pose, reduced: bool) -> Option<Signal> {
 
 fn mesh(model: Plumage) -> Result<Arc<BufferGeometry>, String> {
     let mut geometry = mesh_from(model.positions, model.uv, model.indices)?;
-    set_colors(&mut geometry, model.colors)?;
+    set_fibre_colors(&mut geometry, &model.colors)?;
     Ok(Arc::new(geometry))
 }
 
@@ -108,7 +108,6 @@ impl Flock {
         let mut mat = MeshStandardMaterial::default();
         mat.properties.vertex_program = Some(Arc::new(color));
         mat.properties.side = Side::Double;
-        mat.properties.vertex_colors = true;
         if climate.is_some() {
             let shadow = ShadowProgram::new(
                 gpu.renderer(),

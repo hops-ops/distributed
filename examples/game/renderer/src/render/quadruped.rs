@@ -130,7 +130,6 @@ impl Herd {
         let mut mat = MeshStandardMaterial::default();
         mat.properties.vertex_program = Some(Arc::new(program));
         mat.properties.side = Side::Double;
-        mat.properties.vertex_colors = true;
         // The one-frame warm-up has no pose. Use a valid skeleton there too.
         mat.properties.vertex_uniforms[0][0] = f32::from(DOG);
         if climate.is_some() {
@@ -197,7 +196,7 @@ impl Herd {
                 let buffer = BufferAttribute::new(data, size, false).map_err(|e| e.to_string())?;
                 mesh.set_attribute(name, Attribute::F32(buffer));
             }
-            set_colors(&mut mesh, model.colors)?;
+            set_fibre_colors(&mut mesh, &model.colors)?;
             *slot = Some(Arc::new(mesh));
         }
         let shape = slot.as_ref().ok_or("missing companion geometry")?;

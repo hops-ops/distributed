@@ -6406,6 +6406,17 @@ fn set_stone_colors(
     set_packed_colors(mesh, "tangent", colors, codes)
 }
 
+// Companions have no tangent-space normal map. Keep their pigment
+// available to fibre_base without a second upload for the shadow.
+fn set_fibre_colors(mesh: &mut BufferGeometry, colors: &[f32]) -> Result<(), String> {
+    set_packed_colors(
+        mesh,
+        "tangent",
+        colors,
+        std::iter::repeat_n(0., colors.len() / 3),
+    )
+}
+
 /// The renderer uploads RGB as four floats. Opaque batches reuse the spare
 /// channel for a constant per-face material index. Bias it by one to keep
 /// the product of base alpha and vertex alpha reversible in custom shaders.

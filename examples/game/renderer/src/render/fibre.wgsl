@@ -1,3 +1,12 @@
+// The sun uses the non-vertex-color variant of each geometry. Store
+// pigment in the unused tangent so both passes can bind the same
+// buffers, as for stone. Undo the model and view transforms here.
+fn fibre_base(s:VertexOut,paint:vec4<f32>)->vec4<f32>{
+    let world=(vec4(s.tangent.xyz,0.)*u.view).xyz;
+    let dye=(vec4(world,0.)*u.normal).xyz;
+    return paint*vec4(dye,1.);
+}
+
 // The opaque material can return some indirect light to a patch of
 // fur or down. The photographic pass consumes the excess over alpha 1.
 var<private> fibre_fill:f32;

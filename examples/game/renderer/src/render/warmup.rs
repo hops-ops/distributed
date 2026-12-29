@@ -90,7 +90,9 @@ impl Inner {
             (&self.flock.material, &surface),
             (&self.herd.material, &tree),
         ] {
-            prepare(gpu, root, mat, mesh, [true; 2], Vector3::ONE)?;
+            let mut shape = (**mesh).clone();
+            set_fibre_colors(&mut shape, &[1.; 3])?;
+            prepare(gpu, root, mat, &Arc::new(shape), [true; 2], Vector3::ONE)?;
         }
         prepare(
             gpu,
