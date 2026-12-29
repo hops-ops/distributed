@@ -384,8 +384,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let grain=vec2(around*78.,lengthwise*106.);
         let taste=comb(grain)*(1.-smoothstep(.001,.003,spread));
         let ripple=comb(grain*vec2(.23,.15));
-        fibre_height=taste*.00021+ripple*.00014;
-        pigment*=1.+.21*taste+.13*ripple;
+        let fold=(1.-smoothstep(.0006,.0036,abs(p.z+.0006*ripple)))*smoothstep(.001,.005,p.y-.655);
+        fibre_height=taste*.00021+ripple*.00014-.0005*fold;
+        pigment*=1.+.23*taste+.15*ripple-.287*fold;
         return vec4(pigment,base.a);
     }
     if part==5. && distance<4. {

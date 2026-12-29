@@ -113,6 +113,7 @@ pub(crate) struct Motion {
     sit: f32,
     tail_lift: f32,
     water: f32,
+    pant: f32,
     coat: wet::Coat,
     clock: Clock,
 }
@@ -163,6 +164,7 @@ impl Motion {
             sit: 0.,
             tail_lift: 0.,
             water: 0.,
+            pant: 0.,
             coat: wet::Coat::default(),
             clock: Clock::default(),
         }
@@ -460,7 +462,20 @@ impl Motion {
             let pause = lower * ease(-0.06, 0.67, (idle * 0.982).cos()) * relax;
             let flutter = 0.021 * (idle * 9.6).sin() * relax;
             let pant = 0.119 + 0.017 * breath + flutter + 0.067 * running;
-            beat.dog_jaw(pant * (1. - pause) * (1. - self.water) + 0.21 * bark)
+            let target = if input.swimming {
+                0.
+            } else {
+                pant * (1. - pause)
+            };
+            // A slower first breath on leaving water keeps the tongue from
+            // snapping out as paddling gives way to a run. Let the bark and
+            // bite override the breathing rate so the jaws meet on contact.
+            self.pant = if travel.reset {
+                target
+            } else {
+                self.pant + (target - self.pant).clamp(-0.68 * dt, 0.36 * dt)
+            };
+            beat.dog_jaw(self.pant + 0.21 * bark)
         } else {
             (0.042 + 0.034 * (idle * 6.4).sin()) * graze + 0.14 * impact
         };
@@ -669,6 +684,26 @@ mod tests {
                 .rows[3][2];
         }
         assert!(last < 0.005);
+    }
+
+    #[test]
+    fn a_swimming_dog_takes_a_gradual_first_breath_on_land() {
+        for hz in [30, 60, 120] {
+            let mut dog = Motion::new(Breed(DOG), 11);
+            let dt = 1. / hz as f32;
+            let stride = |swimming| Stride {
+                swimming,
+                ..ground_stride(dt, 3.8, Root::default())
+            };
+            let mut previous = dog.sample(stride(true), |_| None).rows[3][2];
+            assert_eq!(previous, 0.);
+            for _ in 0..hz / 2 {
+                let open = dog.sample(stride(false), |_| Some(0.)).rows[3][2];
+                assert!(open - previous <= 0.37 * dt);
+                previous = open;
+            }
+            assert!(previous > 0.08);
+        }
     }
 
     #[test]

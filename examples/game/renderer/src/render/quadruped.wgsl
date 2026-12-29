@@ -147,22 +147,28 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
                 let beard=chin+animal_turn(q.xy-chin,gravity);
                 q=vec3(beard,q.z+drop*(.002*u.custom[15].w+.005*sin(2.8*info.z)));
             }
+            let seal=1.-smoothstep(.014,.088,tail.z);
             if joint==20 {
                 let tip=smoothstep(.29,.98,uv.y);
-                let close=1.-smoothstep(.025,.083,tail.z);
-                let bark=smoothstep(.217,.31,tail.z);
-                let tuck=max(max(close,bark),clamp(-info.w,0.,1.));
-                // Pull the tongue up behind the teeth before the jaws meet.
-                let rest=vec3(.51+.068*uv.y,.639+.003*tip+.012*close,p.z*.83);
+                let close=1.-smoothstep(.052,.105,tail.z);
+                // Both the bark and the bite retract the tongue. Let
+                // running pant harder without accidentally triggering either.
+                let tuck=max(close,abs(info.w));
+                // Slide along the floor of the mouth. Bend a quarter
+                // circle over the lip and continue down its tangent.
                 let pant=sin(info.z*9.6-1.7*tip);
                 let wag=sin(info.z*3.3)-.71*u.custom[15].w;
-                q.y+=tip*(.028*tail.z+.0036*pant);
-                q.z+=.004*tip*wag;
-                q.x+=.004*tip*pant;
-                q=mix(q,rest,tuck);
+                let reach=(p.x-.512)/.182;
+                let x=p.x+reach*(mix(-.011,.003,smoothstep(.08,.22,tail.z))+.0042*pant-.104*tuck);
+                let extra=x-.625;
+                let bend=clamp(extra/.024,0.,1.52);
+                let tangent=extra-.024*bend;
+                let y=p.y-.007+.020*seal;
+                let arc=animal_turn(vec2(tangent,y-.626),-bend);
+                let side=p.z*(1.-.13*tuck)+smoothstep(-.014,.06,extra)*(.005*wag-.004);
+                q=vec3(.625+arc.x,.626+arc.y,side);
             }
             if joint==6 && info.x==3. {
-                let seal=1.-smoothstep(.014,.088,tail.z);
                 let lip=smoothstep(.482,.63,p.x)*seal;
                 q.y+=.025*lip;
                 q.x-=.009*lip;

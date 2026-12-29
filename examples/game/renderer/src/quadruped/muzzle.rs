@@ -25,6 +25,11 @@ impl Breed {
                 p.z += side * 0.007 * pad * ease(0., 0.034, flank);
                 p.y -= 0.007 * pad * lip;
                 p.x += 0.003 * pad * lip;
+                // An arch between the jowls gives the tongue room to
+                // slide forward without piercing the upper lip.
+                let arch =
+                    ease(0.54, 0.596, p.x) * ease(0.044, 0.023, flank) * ease(0.683, 0.652, p.y);
+                p.y += 0.009 * arch;
             }
             _ => {
                 let nose = ease(0.578, 0.637, p.x) * ease(0.747, 0.684, p.y);
@@ -50,7 +55,7 @@ impl Animal {
         let goat = self.breed.0 == GOAT;
         let ink = rgb(pigment);
         let inside = rgb(if cat { 0x411c1f } else { 0x080609 });
-        let steps = if self.detail { [28, 48] } else { [19, 40] };
+        let steps = if self.detail { [30, 52] } else { [19, 40] };
         self.patch(NOSE, steps, |t, u| {
             // Concentrate the samples around the nostril rim. The back
             // half of the nose sits almost entirely inside the muzzle.
@@ -70,7 +75,10 @@ impl Animal {
             let rim = ease(0.39, 0.05, (d - 1.18).abs());
             let cleft = ease(0.077, 0.013, outer) * ease(0.49, -0.55, y);
             let dark = ease(1.17, 0.72, d).max(slit).max(cleft * 0.56) * ease(0., 0.46, c);
-            let x = c * cheek + 0.103 * y + 0.113 * rim - 0.32 * dark;
+            // Carry the raised edge around the nostril, then taper its
+            // relief toward the sides so the outer contour stays smooth.
+            let front = ease(0.24, 0.77, c);
+            let x = c * cheek + 0.103 * y + front * (0.096 * rim - 0.342 * dark);
             let lift = 0.64 + 0.46 * ease(-0.7, 0.8, y) + 0.15 * rim;
             let p = [
                 center[0] + radius[0] * x,
@@ -108,7 +116,7 @@ impl Animal {
             let [x, y, z] = root.to_array();
             // Pores are small enough to be occluded by the hairs at a
             // normal play distance. Stagger each row as it turns outwards.
-            let radius = 0.0021 + 0.0004 * (t * 3.3).sin();
+            let radius = (if cat { 0.00175 } else { 0.0014 }) + 0.00028 * (t * 3.3).sin();
             let pore = rgb(spot);
             self.patch(FACE, [3, 5], |t, u| {
                 let (s, c) = (u * TAU).sin_cos();
@@ -171,7 +179,7 @@ impl Animal {
             [0.528, 0.625, 0.032, 0.061],
             [0.58, 0.625, 0.029, 0.051],
             [0.609, 0.622, 0.026, 0.046],
-            [0.627, 0.62, 0.015, 0.035],
+            [0.627, 0.624, 0.018, 0.035],
             [0.633, 0.621, 0., 0.],
         ];
         self.patch(JAW, [22, 24], |t, u| {
@@ -181,42 +189,42 @@ impl Animal {
             let outer = mix(chin, rgb(0x21191b), ease(0.74, 0.14, c));
             let lining = mix(rgb(0x160d11), rgb(0x572529), ease(-0.42, -1., c));
             let ink = mix(outer, lining, ease(0.03, -0.47, c));
-            ([x, y - h * c, w * s], tint(ink, 0.57 + 0.46 * t))
+            let hollow = ease(-0.46, -0.91, c) * ease(0.625, 0.596, x) * ease(0.50, 0.56, x);
+            (
+                [x, y - h * c - 0.009 * hollow, w * s],
+                tint(ink, 0.57 + 0.46 * t),
+            )
         });
-        // The sides curl up over the canines before the tongue rolls
-        // over the lip. Round the free end in the direction of the curl.
-        self.patch(TONGUE, [24, 24], |t, u| {
-            let [x, y, h, w] = spline(
-                &[
-                    [0.514, 0.646, 0., 0.],
-                    [0.544, 0.648, 0.008, 0.032],
-                    [0.582, 0.65, 0.011, 0.031],
-                    [0.616, 0.646, 0.010, 0.027],
-                    [0.637, 0.639, 0.009, 0.0278],
-                    [0.652, 0.628, 0.008, 0.029],
-                    [0.658, 0.610, 0.007, 0.027],
-                    [0.66, 0.597, 0.005, 0.022],
-                    [0.658, 0.589, 0., 0.],
-                ],
-                t,
-            );
+        // Build the tongue flat. X measures travel along the floor of
+        // the mouth and over the lip. The vertex pose curls the free end,
+        // so a half-retracted tongue still follows the moving jaw.
+        let tongue = [
+            [0.512, 0.647, 0., 0.],
+            [0.54, 0.652, 0.006, 0.023],
+            [0.57, 0.656, 0.0065, 0.025],
+            [0.594, 0.657, 0.0069, 0.024],
+            [0.616, 0.657, 0.0075, 0.024],
+            [0.632, 0.656, 0.0075, 0.026],
+            [0.648, 0.655, 0.007, 0.027],
+            [0.664, 0.655, 0.0065, 0.0274],
+            [0.677, 0.655, 0.0058, 0.0258],
+            [0.686, 0.655, 0.0046, 0.019],
+            [0.692, 0.655, 0.0024, 0.0101],
+            [0.694, 0.655, 0., 0.],
+        ];
+        self.patch(TONGUE, [29, 24], |t, u| {
+            let [x, y, h, w] = spline(&tongue, t);
             let (s, c) = (TAU * u).sin_cos();
-            let roll = ease(0.397, 0.91, t);
-            let (down, out) = (roll * 1.49).sin_cos();
-            let rim = ease(0.58, 0.92, s.abs());
-            let groove = ease(0.42, 0., s.abs()) * ease(0., 0.83, c);
-            let fold = 0.0035 * s * s * (1. - roll) - 0.0027 * groove;
-            let lift = h * c + fold * ease(0.001, 0.005, h);
-            let reach = 0.0036 * roll * s * w / 0.029;
-            let red = mix(rgb(0x662533), rgb(0xda7676), ease(0.22, 0.72, t));
-            let bright = 0.49 + 0.51 * ease(-0.69, 0.77, c);
-            let ink = tint(red, bright * (1. - groove * 0.31 - rim * 0.13));
-            let p = [
-                x + lift * down + reach * out,
-                y + lift * out - reach * down,
-                w * s - 0.006 * roll,
-            ];
-            (p, ink)
+            let rim = ease(0.55, 0.96, s.abs());
+            let groove = ease(0.43, 0., s.abs()) * ease(0., 0.78, c);
+            let trough = ease(0.96, 0.57, t);
+            let fold = 0.0027 * s * s * trough - 0.0029 * groove;
+            let curl = h * c + fold * ease(0.001, 0.005, h);
+            let reach = 0.003 * ease(0.35, 0.93, t) * s * w / 0.027;
+            let red = mix(rgb(0x622032), rgb(0xd87780), ease(0.2, 0.71, t));
+            let bright = 0.56 + 0.44 * ease(-0.69, 0.77, c);
+            let ink = tint(red, bright * (1. - groove * 0.32 - rim * 0.13));
+            ([x + reach, y + curl, w * s], ink)
         });
         if !self.detail {
             return;
