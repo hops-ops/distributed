@@ -320,6 +320,7 @@ pub fn build(room: (i32, i32), sky: bool) -> Mesh {
         }
         for (x, y, distance, scale) in lane::markers() {
             let centre = lane::sign_x(x, distance, scale);
+            let height = 2.85 + scale * 0.55;
             // Distance panels sit above the moving lanes. A small return
             // connects each fascia to the offset support behind it.
             slab(
@@ -330,18 +331,11 @@ pub fn build(room: (i32, i32), sky: bool) -> Mesh {
             );
             slab(
                 &mut m,
-                [(x + centre) * 0.5, FLOOR + 3.14, y + 0.393],
+                [(x + centre) * 0.5, FLOOR + height.min(3.4), y + 0.393],
                 [(x - centre).abs() + 0.13, 0.11, 0.087],
                 GUNMETAL,
             );
-            sign(
-                &mut m,
-                centre,
-                FLOOR + 2.85 + scale * 0.55,
-                y + 0.31,
-                distance,
-                scale,
-            );
+            sign(&mut m, centre, FLOOR + height, y + 0.31, distance, scale);
             paint(&mut m, x.signum() * 9.31, y, 1.35, 0.11, YELLOW);
             if x > 0. {
                 for i in -8..=8 {

@@ -131,12 +131,12 @@ mod tests {
         let head = [0., 1.6, 0.];
         cast(&mut mesh, head, head, 0.12);
         assert!(!mesh.positions.is_empty());
-        for p in mesh.positions.chunks_exact(3) {
+        for p in mesh.positions.as_chunks::<3>().0 {
             assert_eq!(p[1], 0.009);
             let axis = Vec2::new(p[0], p[2]) - Vec2::from(light::SLOPE) * 1.6;
             assert!((0.119..0.171).contains(&axis.length()));
         }
-        for tri in mesh.indices.chunks_exact(3) {
+        for tri in mesh.indices.as_chunks::<3>().0 {
             let pt = |index: u32| glam::Vec3::from_slice(&mesh.positions[index as usize * 3..]);
             let a = pt(tri[0]);
             assert!((pt(tri[1]) - a).cross(pt(tri[2]) - a).y > 0.);

@@ -28,7 +28,7 @@ impl Batches {
             let mut end = start;
             // Start a new box across a gap or a long run along the barrel.
             let depth = vertex(shape.indices[start]).position[2];
-            for triangle in shape.indices[start..].chunks_exact(3).take(192) {
+            for triangle in shape.indices[start..].as_chunks::<3>().0.iter().take(192) {
                 let first = vertex(triangle[0]);
                 if first.part != part || (depth - first.position[2]).abs() > 96. {
                     break;
