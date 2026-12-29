@@ -237,7 +237,8 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
     var crust=mix(vec3(.43,.43,.27),vec3(.55,.53,.46),small.z);
     if kind==SLATE || kind==BASALT {crust=mix(vec3(.46,.47,.42),vec3(.42,.30,.12),step(.80,small.z));}
     color=mix(color,crust,.42*lichen);
-    let moss=smoothstep(.62,.72,.5*warp+.5*grain+.26*open+.24*grit+fertile)*open;
+    let damp=.5*warp+.5*grain+.26*open+fertile;
+    let moss=smoothstep(.62,.72,damp+.24*grit)*open;
     color=mix(color,vec3(.115,.155,.055)*(1.+1.1*grit),.8*moss);
     color*=(1.-.66*fissure)*(1.-.35*hairline)*(1.-.42*wet);
 
@@ -256,6 +257,10 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
         let layer=stone_noise(vec3(q.x*.3+3.*warp,q.y*4.6+4.4*warp,q.z*.3),20.);
         stone.relief+=.07*layer*close;
     }
+    // Moss swells into cushions that are steep at the rim. The round is Overclock.js's,
+    // https://github.com/Cookiebubba/Overclock.js (MIT).
+    let cushion=clamp((damp-.63)*4.,0.,1.)*open;
+    stone.relief+=.024*close*sqrt(cushion*(2.-cushion));
     stone.grit=gritty*grits.yzw;
     stone.rough=clamp(select(.86,.62,kind==SLATE)-.18*grit-.16*wet-crystals.y*(1.-moss),.30,.97);
     return stone;
