@@ -330,7 +330,9 @@ test('a wader stays on the bed through two flooded doorways and the whole room b
 						g.setCamera(-Math.PI / 2, 1.13, 10.8);
 						aligned = true;
 					}
-					if (y > size / 2 - 2) {
+					// The ford is deep from here on. A step can be read for a tenth of a
+					// second only, so slow frames miss some: watch more than one or two.
+					if (y > size / 2 - 10) {
 						const frame = g.renderer.soundFrame();
 						window.passage.push({ at: performance.now(), room, y, z: p.z, mode: p.travel & 7, air: p.air, waiting: !g.client.predictor.active, step: frame[40], depth: frame[42], map: reading.textContent });
 					}
