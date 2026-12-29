@@ -32,6 +32,36 @@ browser without premultiplication or color conversion. A page keeps one
 device-independent library through renderer replacement. Each mounted
 player gets independent pose, animation and material state.
 
+## Photographed skin
+
+A skin set in `vesper/skin/<model>/` replaces the painted skin of that model
+in the bundle. The checked-in GLBs stay as they are. Every map uses the
+atlas in `TEXCOORD_0`:
+
+- `albedo.jpg` is sRGB color with no skin tone of its own. The median skin is
+  sRGB 188, linear 0.5. The shader doubles it and multiplies by the tone.
+- `normal.png` is a glTF normal map. Green points up the image.
+- `roughness.png` is 8-bit gray.
+
+[`build.sh`](../build.sh) attaches the sets it finds. To do it by hand and
+check the result with the studio's Khronos validator:
+
+```sh
+node vesper/attach.mjs vesper/kael.glb vesper/skin/kael target/kael.glb /path/to/gnm-studio
+node vesper/bundle.mjs target/vesper-v2.zst target/kael.glb vesper/lyra.glb
+```
+
+[Attaching](attach.mjs) also turns the skin's bitangents to the glTF direction
+and takes the painted blush and lips out of the face's vertex colors. Their
+occlusion stays. One extra tile in the emissive slot carries the pores,
+thickness and folds for the game's shader. That slot is also how the shader
+knows the skin is photographed. It then skips the beard shadow, the shaved
+scalp tint, blush, freckles and mottling, and the fixed body roughness.
+
+`?skin=classic` on the game page loads the painted models instead. From
+`examples/game/client`, `node tests/mobpit-skin-compare.mjs` renders both in
+the fitting room and saves a sheet of close-ups.
+
 ## Materials and secondary motion
 
 The baker authors all added surface detail deterministically. [Complexion](complexion.mjs)

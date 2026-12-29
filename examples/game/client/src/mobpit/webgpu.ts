@@ -341,7 +341,8 @@ async function loadRenderer() {
 			: undefined;
 		const start = parseRoom(forcedZone ?? DEFAULT_ZONE);
 		if (start) terrain?.prime({ seed: PIT_WORLD.defaultSeed, x: start[0], y: start[1] });
-		const prepare = avatarPreparation(glue, gluePath, inputEvents.signal);
+		// Only the bundle has photographed skins. The single GLBs are classic.
+		const prepare = params.get('skin') === 'classic' ? undefined : avatarPreparation(glue, gluePath, inputEvents.signal);
 		const loadAvatars = avatarLoader(inputEvents.signal, () => activeView, prepare, cover.progress);
 		const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield);
 		return { step: glue.pitStepFields, view, glue, loadAvatars, terrain };

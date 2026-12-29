@@ -42,6 +42,14 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let near=u.custom[7].y;
     let normal=normalize(s.normal);
     let view=normalize(-s.view_position);
+    let photo=EMISSIVE_MAP && (kind==1. || kind==3.);
+    if photo {
+        // Pores are finer than a photographed texel. Up close, add their
+        // tile to the relief that the material sampled.
+        let depth=select(.35,.43,kind==1.)*near;
+        let pore=(textureSample(emissive_map,emissive_sampler,s.uv*7.).rg*2.-1.)*depth;
+        m.normal=normalize(m.normal+normalize(s.tangent.xyz)*pore.x+normalize(s.bitangent)*pore.y);
+    }
     let fres=1.-clamp(dot(m.normal,view),0.,1.);
     let color=fragment_diffuse.rgb;
     if kind==1. || kind==3. {
@@ -50,7 +58,12 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         if kind==1. {
             // The chart travels with the facial expressions. Red contains
             // a thickness mask, blue the signed detail of folds and lips.
-            let dermis=textureSample(mr_map,mr_sampler,s.uv1).rgb;
+            var dermis=vec3(0.);
+            if photo {
+                dermis=textureSample(emissive_map,emissive_sampler,clamp(s.uv1,vec2(0.),vec2(1.))).bba;
+            } else {
+                dermis=textureSample(mr_map,mr_sampler,s.uv1).rgb;
+            }
             let xy=vec2(abs(s.uv1.x-.5)*180.,s.uv1.y*240.+1470.);
             lips=vesper_gauss(xy,vec2(0.,1533.),vec2(20.,6.5));
             let tear=vesper_gauss(xy,vec2(31.,1597.55+4.9*vesper_sq((xy.x-31.)/16.)),vec2(14.,.76));
@@ -58,8 +71,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             let grain=vesper_noise(s.uv1*vec2(179.,245.))-.5;
             m.normal=vesper_relief(s,m.normal,((dermis.b-.5)*.0011+.000043*grain)*near);
             m.roughness=mix(m.roughness,.20,tear*.88);
-            m.roughness=clamp(m.roughness+.073*grain*near,.235,.72);
-        } else {
+            if !photo {m.roughness=clamp(m.roughness+.073*grain*near,.235,.72);}
+        } else if !photo {
             m.roughness=.55;
         }
         // Thin tissue transmits warmer wavelengths. Use the light loop's
