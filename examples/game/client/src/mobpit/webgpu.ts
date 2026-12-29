@@ -60,6 +60,7 @@ import { pieces, type PiecesView } from './pieces.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
 import { destination, trainingZone } from './arms/yard-site.ts';
 import type { Particle } from './arms/feedback.ts';
+import { DEFENSE_LIFT, defenseSheet, hitLook, HIT_PLAY, meleeSheet, mobHitLift, swingingMelee, type HitSheet } from './hits.ts';
 import { fieldArms } from './arms/field-arms.ts';
 import { weaponState } from './arms/command.ts';
 import { HabitatSound } from './habitat-sound.ts';
@@ -878,7 +879,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		applyMotion();
 		reduceMotion.addEventListener('change', applyMotion, { signal: inputEvents.signal });
 	}
-	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; normal?: Vec3; opacity?: number; look?: Particle }>();
+	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; normal?: Vec3; opacity?: number; look?: Particle; hold?: number }>();
 	let effectSeq = 0;
 	const worldPoint = (zone: string, point: Vec3): Vec3 => {
 		const [rx, ry] = parseRoom(zone) ?? [0, 0];
@@ -888,6 +889,62 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		const born = performance.now();
 		effects.set(key, { points, color, radius, born, until: born + ms, normal, look });
 		return key;
+	}
+	const hitFlipbooks = params.get('hits') !== '0';
+	const claimedHits = new Map<string, number>();
+	function claimHit(key: string): void {
+		claimedHits.set(key, performance.now() + 450);
+	}
+	function hitClaimed(key: string): boolean {
+		return (claimedHits.get(key) ?? 0) > performance.now();
+	}
+	function burst(at: Vec3, sheet: HitSheet, key: string): void {
+		if (!hitFlipbooks || reduceMotion.matches) return;
+		const play = HIT_PLAY[sheet];
+		effect([at], 0xffffff, play.size, play.ms, key, undefined, hitLook(sheet));
+		const held = effects.get(key);
+		// A software frame can take longer than the play window. Start the
+		// clock when the card is actually presented, not when the hit arrived.
+		if (held) held.hold = play.ms;
+	}
+	const seenHp = new Map<string, number>();
+	const seenDefense = new Map<string, number>();
+	function noteCombat(): void {
+		const reach = PIT_RULES.attackRange + PIT_WORLD.playerRadius + 1.5;
+		const rows: Drawn[] = [];
+		for (const entity of withoutHomeCopies(client.render())) {
+			const row = drawnOf(entity, false);
+			if (row) rows.push(row);
+		}
+		for (const row of rows) {
+			const previous = seenHp.get(row.k);
+			seenHp.set(row.k, row.hp);
+			if (row.kind === 'player') {
+				const defense = defenseSheet(row.defense);
+				const before = seenDefense.get(row.k);
+				seenDefense.set(row.k, row.defense ?? 0);
+				if (defense && before !== undefined && before !== row.defense) {
+					burst(
+						[row.rx * ROOM_SIZE + row.x, row.ry * ROOM_SIZE + row.y, row.z + DEFENSE_LIFT],
+						defense,
+						`hit-${defense}:${row.k}:${performance.now()}`
+					);
+				}
+			}
+			if (row.kind !== 'mob' || previous === undefined || previous <= row.hp || hitClaimed(row.k)) continue;
+			const swing = swingingMelee(rows, row, ROOM_SIZE, reach);
+			if (!swing) continue;
+			claimHit(row.k);
+			burst(
+				[row.rx * ROOM_SIZE + row.x, row.ry * ROOM_SIZE + row.y, row.z + mobHitLift(row.tier)],
+				meleeSheet(swing.combo, previous - row.hp),
+				`hit-melee:${row.k}:${performance.now()}`
+			);
+		}
+		for (const key of seenHp.keys()) if (!rows.some((row) => row.k === key)) {
+			seenHp.delete(key);
+			seenDefense.delete(key);
+		}
 	}
 	/** A mark that lasts for as long as it is asked for each frame: an
 	 * arena's rune, its portals and what lies on its floor. One point with
@@ -989,6 +1046,29 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		}
 		killed.set(key, now);
 		crossing.delete(key);
+		if (hitClaimed(key)) return;
+		const killer = `${zone}:${event.killer}`;
+		const reach = PIT_RULES.attackRange + PIT_WORLD.playerRadius + 1.5;
+		const rows: Drawn[] = [];
+		for (const entity of withoutHomeCopies(client.render())) {
+			const row = drawnOf(entity, false);
+			if (row) rows.push(row);
+		}
+		const victim = { rx: parseRoom(zone)?.[0] ?? 0, ry: parseRoom(zone)?.[1] ?? 0, x: event.x, y: event.y };
+		const swing = swingingMelee(rows, victim, ROOM_SIZE, reach);
+		const striker = rows.find((row) => row.k === killer);
+		if (!swing && !(striker && (striker.swing || striker.combo))) return;
+		claimHit(key);
+		const fallenMob = rows.find((row) => row.k === key);
+		burst(worldPoint(zone, [event.x, event.y, mobHitLift(fallenMob?.tier)]), meleeSheet(swing?.combo ?? striker?.combo, 0), `hit-kill:${key}:${now}`);
+	});
+	pit.on('gunfire', (report, zone) => {
+		for (const hit of report.hits) if (hit.damage) claimHit(`${zone}:${hit.target}`);
+	});
+	pit.on('bash', (report, zone) => {
+		if (!report.hit.damage) return;
+		claimHit(`${zone}:${report.hit.target}`);
+		burst(worldPoint(zone, [report.hit.x, report.hit.y, report.hit.z]), report.hit.damage >= 16 ? 'heavy' : 'blade', `hit-bash:${zone}:${report.by}:${report.hit.target}`);
 	});
 
 	const signal = inputEvents.signal;
@@ -1269,6 +1349,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	let lastStats = -Infinity;
 	const drawn: Drawn[] = [];
 	const audible: Drawn[] = [];
+	const bodies: Drawn[] = [];
 	const seen = new Set<string>();
 	const names = new Map<string, string>();
 	const hits: { row: Drawn; drop: number }[] = [];
@@ -1302,6 +1383,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		const closingPreview = previewActive && !studio;
 		previewActive = studio;
 		commandFrames.update(performance.now(), sendCommandFrame);
+		noteCombat();
 		const covered = character.open() && joining?.status === 'playable';
 		// The loading page hides the world. Once the player has appeared,
 		// keep streaming the scene at a lower rate while materials compile.
@@ -1369,6 +1451,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		if (airfield) reports = stands(rendered, hello && `${here}:${hello.entity}`);
 		drawn.length = 0;
 		audible.length = 0;
+		bodies.length = 0;
 		seen.clear();
 		names.clear();
 		hits.length = 0;
@@ -1462,6 +1545,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			}
 			const displayed = previous !== undefined && now < previous.stopUntil ? { ...previous.row, hp: row.hp, held: true } : row;
 			health.set(row.k, { hp: row.hp, stopUntil: previous?.stopUntil ?? 0, row: displayed });
+			bodies.push(row);
 			if (mine && row.kind === 'player') {
 				// The ring belongs to the network demo, not on the grass of a world.
 				displayed.interest = habitats ? 0 : hello?.viewRadius ?? 0;
@@ -1494,6 +1578,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			const size = Math.min(1, hit.drop / 25);
 			const beat = hit.row.dead ? 80 : 20 + 10 * size;
 			stop(hit.row, beat);
+			// Incoming damage keeps hit-stop and trauma. Blade cards are
+			// queued from replicated HP, combo and kill events in noteCombat.
 			if (hit.row.mine) {
 				trauma.add(0.3 + 0.3 * size);
 				let nearest: Drawn | undefined;
@@ -1665,11 +1751,16 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 					value.born += slow;
 					value.until += slow;
 				}
+				if (value.hold !== undefined) {
+					value.born = now;
+					value.until = now + value.hold;
+					value.hold = undefined;
+				}
 				// Grenades and smoke get fresh positions every frame. Drop
 				// the old sample as soon as the track ends, even if its safety
 				// timeout would leave a shell visible inside the fireball.
 				const sampled = value.look?.kind === 'canister' || value.look?.kind === 'cloud';
-				if (now >= value.until || (sampled && value.born < renderStart)) effects.delete(key);
+				if (value.hold === undefined && (now >= value.until || (sampled && value.born < renderStart))) effects.delete(key);
 			}
 			view.effects(
 				JSON.stringify(

@@ -1,0 +1,59 @@
+{
+  "source": "TsubuNova v5.1.0 flipbooks",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2026 TsubuNova contributors",
+  "tile": 128,
+  "columns": 8,
+  "rows": 8,
+  "frames": 64,
+  "alpha": "premultiplied",
+  "file": "atlas.webp",
+  "sha256": "3aa300aa14b5a00bbf4db8e4284d25824e64c94ea45c1369a49c182c972f8f7e",
+  "bytes": 134770,
+  "sheets": [
+    {
+      "id": "blade",
+      "first": 24,
+      "last": 29,
+      "seconds": 0.34,
+      "size": 0.78,
+      "from": "volcanic-blow",
+      "sourceName": "Volcanic Blow",
+      "crop": [
+        36,
+        40,
+        217,
+        221
+      ],
+      "sourceDuration": 1.64,
+      "sourceCamera": {
+        "yaw": 26.36,
+        "pitch": 15.47,
+        "zoom": 1,
+        "ortho": false
+      }
+    },
+    {
+      "id": "parry",
+      "first": 14,
+      "last": 36,
+      "seconds": 0.36,
+      "size": 0.88,
+      "from": "cross-parry",
+      "sourceName": "Cross Parry",
+      "crop": [
+        22,
+        18,
+        218,
+        214
+      ],
+      "sourceDuration": 1.71,
+      "sourceCamera": {
+        "yaw": 26.36,
+        "pitch": 15.47,
+        "zoom": 1,
+        "ortho": false
+      }
+    }
+  ]
+}

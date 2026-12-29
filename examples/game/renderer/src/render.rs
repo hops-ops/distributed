@@ -62,6 +62,7 @@ mod grass;
 mod grotto;
 mod growth;
 mod guardians;
+mod hits;
 mod look;
 mod particles;
 mod quadruped;
@@ -98,6 +99,7 @@ mod water;
 mod wildfire;
 mod wood;
 use crate::habitat;
+use crate::hit_flip;
 use crate::locomotion::within_a_turn;
 use crate::room_window::{
     self, MeshCache, RoomWindow, StreamBudget, TerrainCache, CITY_REACH, HABITAT_REACH,
@@ -2219,6 +2221,8 @@ struct Inner {
     training: Option<Training>,
     fog_program: Arc<ShaderProgram>,
     particles: particles::Particles,
+    hits: hits::Hits,
+    hits_warmed: bool,
     avatar_program: avatar::Programs,
     flock: raptor::Flock,
     herd: quadruped::Herd,
@@ -2321,6 +2325,7 @@ impl Inner {
                     .map(Arc::new)
                     .map_err(|e| e.to_string())
             })?;
+        let hits = hits::Hits::new(&mut gpu).await?;
         let mut rock = MeshPhongMaterial::default();
         rock.properties.vertex_colors = true;
         // The grid needs radial fog. In Habitats, replicas use the standard
@@ -2395,6 +2400,8 @@ impl Inner {
             training,
             fog_program,
             particles,
+            hits,
+            hits_warmed: false,
             avatar_program,
             flock,
             herd,
@@ -4197,9 +4204,48 @@ impl Inner {
 
     fn sync_effects(&mut self, json: &str) -> Result<(), String> {
         if self.effects.is_empty() && json == "[]" {
-            return Ok(());
+            return self.hits.clear(&mut self.gpu);
         }
         let rows: Vec<EffectRow> = serde_json::from_str(json).map_err(|err| err.to_string())?;
+        let eye = clip::View::new(&self.gpu)?.eye;
+        let focus = self.focus;
+        let (_, focus_x, focus_y) = focus.unwrap_or((0, 0, 0));
+        let mut solids = Vec::new();
+        for (&(rx, ry), room) in &self.rooms {
+            let ox = (rx - focus_x) as f32 * ROOM_SIZE;
+            let oy = (ry - focus_y) as f32 * ROOM_SIZE;
+            for obstacle in &room.layout.obstacles {
+                solids.push(hit_flip::Solid {
+                    x: obstacle.x + ox,
+                    z: -(obstacle.y + oy),
+                    r: obstacle.r,
+                });
+            }
+        }
+        self.hits.sync(
+            &mut self.gpu,
+            &rows,
+            eye,
+            |x, up, y| {
+                Vector3::new(
+                    x - focus_x as f64 * ROOM_SIZE as f64,
+                    up,
+                    -(y - focus_y as f64 * ROOM_SIZE as f64),
+                )
+            },
+            &solids,
+        )?;
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|row| {
+                row.look
+                    .as_ref()
+                    .is_none_or(|look| look.kind != particles::Kind::Hit)
+            })
+            .collect();
+        if self.effects.is_empty() && rows.is_empty() {
+            return Ok(());
+        }
         let seen: HashSet<_> = rows
             .iter()
             .filter(|row| !row.points.is_empty())
@@ -4519,6 +4565,17 @@ impl Inner {
             return self.draw_airfield(dt_ms);
         }
         self.place_camera(dt_ms)?;
+        // Software adapters skip prepareMore, so compile the hit pipeline on
+        // the first drawn frame and drop the tiny warm card on the next.
+        if !self.hits_warmed {
+            if self.hits.idle() {
+                let eye = clip::View::new(&self.gpu)?.eye;
+                self.hits.warm(&mut self.gpu, eye)?;
+            }
+            self.hits_warmed = true;
+        } else if self.hits.only_warm() {
+            self.hits.clear(&mut self.gpu)?;
+        }
         // Sample the player first. Limit the new outer row to one terrain
         // mesh and its GPU uploads per frame, even at a diagonal crossing.
         if let (Some((seed, x, y)), Some((rx, ry))) = (self.focus, self.pending_rooms.pop()) {
