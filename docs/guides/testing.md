@@ -207,8 +207,10 @@ jobs that own them:
 | `distributed_game` `celld_facts`, `celld_zone_lease`, `celld_zone_state` (1 each), `world` (2 of 21), `celld_zone` (8) | a built test Worker and celld (`fleet` also docker and the aws CLI) | `integration-celld.yaml`, job `storage` |
 | the other ignored tests: `graphql_unique_key_live`, the gateway worker, load and Postgres-replica tests, the ignored `distributed_cli` tests | a browser, Node, wasm32, a Postgres replica | their own jobs (`integration-e2e-ui.yaml`, `integration-gateway.yaml`, `tests/gateway-postgres/run.py`, `integration-distributed-cli.yaml`) |
 
-Two more ignored tests are measurements run by hand, not live tests:
-`distributed_game` `alloc_report` and `replication::tests::dense_room_patch_build`.
+Four more ignored tests are measurements run by hand, not live tests:
+`distributed_game` `alloc_report` and `replication::tests::dense_room_patch_build`,
+and the two load suites below, `microsvc::load::counter_matrix` and
+`graphql_live_load::fan_out`.
 
 The celld, OIDC and OTel jobs run their live tests through
 `scripts/expect-tests-passed.sh <count>`,
@@ -356,6 +358,15 @@ temporary schema. `LOAD_NATS_URL`, `LOAD_AMQP_URL`, `LOAD_KAFKA_BROKERS` and
 `LOAD_REDIS_URL` each add a broker path backed by the memory repository.
 The suite uses unique namespaces and leaves broker resources for the service
 owner to discard with the test environment.
+
+### Measuring live queries
+
+`make live-load-suite` connects thousands of signed-in WebSocket subscribers,
+each live on its own rows, to a GraphQL server in a process of its own, then
+commits one row change at a time. It reports SQL executions, frames and bytes
+per commit, commit-to-screen latency and server memory per subscriber. How to
+run it, what each number means and the recorded baseline are in
+[docs/live/](../live/README.md).
 
 ## Coverage Reporting
 

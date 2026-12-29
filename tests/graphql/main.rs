@@ -19,6 +19,12 @@ mod graphql_http;
 mod graphql_identity;
 #[cfg(all(feature = "graphql", any(feature = "sqlite", feature = "postgres")))]
 mod graphql_literal_text;
+#[cfg(all(
+    feature = "gateway-graphql-native",
+    feature = "sqlite",
+    feature = "postgres"
+))]
+mod graphql_live_load;
 #[cfg(all(feature = "graphql", feature = "sqlite"))]
 mod graphql_live_oracle;
 #[cfg(all(feature = "graphql", feature = "sqlite"))]

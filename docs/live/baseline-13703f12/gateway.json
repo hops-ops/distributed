@@ -1,0 +1,867 @@
+{
+  "version": 1,
+  "revision": "13703f12ba35e656c3155e41c81ef45148256e1c",
+  "candidateChanges": false,
+  "node": "v26.15.1",
+  "platform": "darwin",
+  "participants": 100,
+  "repetitions": 1,
+  "payloadCharacters": 4096,
+  "measurement": "actual HTTP bodies and WebSocket application frames; excludes headers/TLS/framing",
+  "limits": {
+    "snapshotEntries": 128,
+    "snapshotBytes": 2097152,
+    "entryBytes": 262144,
+    "flightGroups": 8,
+    "consumers": 128,
+    "flightBytes": 262144,
+    "liveGroups": 4,
+    "liveFrameBytes": 65536
+  },
+  "rows": [
+    {
+      "host": "native",
+      "mode": "none",
+      "query": {
+        "origin": {
+          "producers": 0,
+          "resultExecutions": 100,
+          "subscribers": 0,
+          "validations": 0
+        },
+        "wire": {
+          "httpRequestBytes": 5500,
+          "httpResponseBytes": 519200,
+          "wsRequestBytes": 0,
+          "wsResponseBytes": 0,
+          "wsConnections": 0
+        },
+        "clientResponseBytes": 519200,
+        "latencyMs": {
+          "min": 174.170209,
+          "p50": 1526.4487089999998,
+          "p95": 2137.626583,
+          "max": 2157.0793750000003
+        }
+      },
+      "live": {
+        "logicalSubscriptions": 100,
+        "upstreamSubscriptions": 100,
+        "originProducers": 1,
+        "origin": {
+          "producers": 1,
+          "resultExecutions": 101,
+          "subscribers": 100,
+          "validations": 0
+        },
+        "wire": {
+          "httpRequestBytes": 0,
+          "httpResponseBytes": 0,
+          "wsRequestBytes": 76290,
+          "wsResponseBytes": 1104480,
+          "wsConnections": 100
+        },
+        "clientFrameBytes": 1104480,
+        "initialLatencyMs": {
+          "min": 22.342915999999605,
+          "p50": 53.081749999999374,
+          "p95": 125.91470799999979,
+          "max": 171.53820799999994
+        },
+        "commitFanoutMs": 314.8271659999991
+      },
+      "decisions": [],
+      "subjectControls": "query and live scope differ; separate producer",
+      "invalidation": "new projection returned; old cache envelope rejected"
+    },
+    {
+      "host": "native",
+      "mode": "flights",
+      "query": {
+        "origin": {
+          "producers": 0,
+          "resultExecutions": 1,
+          "subscribers": 0,
+          "validations": 101
+        },
+        "wire": {
+          "httpRequestBytes": 11220,
+          "httpResponseBytes": 90330,
+          "wsRequestBytes": 0,
+          "wsResponseBytes": 0,
+          "wsConnections": 0
+        },
+        "clientResponseBytes": 528800,
+        "latencyMs": {
+          "min": 1367.1285000000007,
+          "p50": 1370.9509170000001,
+          "p95": 1377.728959,
+          "max": 1378.9475829999992
+        }
+      },
+      "live": {
+        "logicalSubscriptions": 100,
+        "upstreamSubscriptions": 100,
+        "originProducers": 1,
+        "origin": {
+          "producers": 1,
+          "resultExecutions": 101,
+          "subscribers": 100,
+          "validations": 0
+        },
+        "wire": {
+          "httpRequestBytes": 0,
+          "httpResponseBytes": 0,
+          "wsRequestBytes": 76290,
+          "wsResponseBytes": 1104480,
+          "wsConnections": 100
+        },
+        "clientFrameBytes": 1104480,
+        "initialLatencyMs": {
+          "min": 23.18537500000093,
+          "p50": 51.79324999999881,
+          "p95": 187.71187500000087,
+          "max": 310.8144579999989
+        },
+        "commitFanoutMs": 549.5089579999985
+      },
+      "decisions": [
+        {
+          "live": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "metrics": [
+            null,
+            1
+          ],
+          "query": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "subjectControls": "query and live scope differ; separate producer",
+      "invalidation": "new projection returned; old cache envelope rejected"
+    },
+    {
+      "host": "native",
+      "mode": "snapshots",
+      "query": {
+        "origin": {
+          "producers": 0,
+          "resultExecutions": 0,
+          "subscribers": 0,
+          "validations": 100
+        },
+        "wire": {
+          "httpRequestBytes": 11000,
+          "httpResponseBytes": 84200,
+          "wsRequestBytes": 0,
+          "wsResponseBytes": 0,
+          "wsConnections": 0
+        },
+        "clientResponseBytes": 528800,
+        "latencyMs": {
+          "min": 250.99816599999758,
+          "p50": 425.1000000000022,
+          "p95": 871.9032079999997,
+          "max": 884.4001669999998
+        },
+        "warmup": {
+          "origin": {
+            "producers": 0,
+            "resultExecutions": 1,
+            "subscribers": 0,
+            "validations": 2
+          },
+          "wire": {
+            "httpRequestBytes": 330,
+            "httpResponseBytes": 6972,
+            "wsRequestBytes": 0,
+            "wsResponseBytes": 0,
+            "wsConnections": 0
+          },
+          "clientBytes": 5288
+        }
+      },
+      "live": {
+        "logicalSubscriptions": 100,
+        "upstreamSubscriptions": 100,
+        "originProducers": 1,
+        "origin": {
+          "producers": 1,
+          "resultExecutions": 101,
+          "subscribers": 100,
+          "validations": 0
+        },
+        "wire": {
+          "httpRequestBytes": 0,
+          "httpResponseBytes": 0,
+          "wsRequestBytes": 76290,
+          "wsResponseBytes": 1105180,
+          "wsConnections": 100
+        },
+        "clientFrameBytes": 1105180,
+        "initialLatencyMs": {
+          "min": 23.78649999999834,
+          "p50": 57.33587500000067,
+          "p95": 200.98762499999793,
+          "max": 277.31041600000026
+        },
+        "commitFanoutMs": 564.8417499999996
+      },
+      "decisions": [
+        {
+          "live": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "metrics": [
+            {
+              "fillBypasses": 0,
+              "hits": 100,
+              "invalidations": 1,
+              "misses": 3,
+              "staleRejections": 1
+            },
+            1
+          ],
+          "query": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "subjectControls": "query and live scope differ; separate producer",
+      "invalidation": "new projection returned; old cache envelope rejected"
+    },
+    {
+      "host": "native",
+      "mode": "live",
+      "recovery": {
+        "origin": {
+          "producers": 0,
+          "resultExecutions": 1,
+          "subscribers": 0,
+          "validations": 1
+        },
+        "wire": {
+          "httpRequestBytes": 928,
+          "httpResponseBytes": 842,
+          "wsRequestBytes": 1610,
+          "wsResponseBytes": 5472,
+          "wsConnections": 2
+        },
+        "clientFrameBytes": 5442,
+        "cursorResets": 1,
+        "slowClientResets": 0
+      },
+      "query": {
+        "origin": {
+          "producers": 0,
+          "resultExecutions": 100,
+          "subscribers": 0,
+          "validations": 0
+        },
+        "wire": {
+          "httpRequestBytes": 5500,
+          "httpResponseBytes": 519600,
+          "wsRequestBytes": 0,
+          "wsResponseBytes": 0,
+          "wsConnections": 0
+        },
+        "clientResponseBytes": 519600,
+        "latencyMs": {
+          "min": 894.4482080000016,
+          "p50": 1505.7109999999993,
+          "p95": 1937.4869580000013,
+          "max": 1953.4574999999968
+        }
+      },
+      "live": {
+        "logicalSubscriptions": 100,
+        "upstreamSubscriptions": 1,
+        "originProducers": 1,
+        "origin": {
+          "producers": 1,
+          "resultExecutions": 2,
+          "subscribers": 1,
+          "validations": 100
+        },
+        "wire": {
+          "httpRequestBytes": 75800,
+          "httpResponseBytes": 84200,
+          "wsRequestBytes": 66385,
+          "wsResponseBytes": 13568,
+          "wsConnections": 101
+        },
+        "clientFrameBytes": 1105580,
+        "initialLatencyMs": {
+          "min": 22.84545799999978,
+          "p50": 46.29083299999911,
+          "p95": 109.04616600000008,
+          "max": 127.7221669999999
+        },
+        "commitFanoutMs": 299.7617079999982
+      },
+      "decisions": [
+        {
+          "live": [
+            0,
+            0,
+            3,
+            0,
+            4,
+            0,
+            0
+          ],
+          "metrics": [
+            null,
+            0
+          ],
+          "query": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "subjectControls": "query and live scope differ; separate producer",
+      "invalidation": "new projection returned; old cache envelope rejected"
+    },
+    {
+      "host": "workerd",
+      "mode": "none",
+      "query": {
+        "origin": {
+          "producers": 0,
+          "resultExecutions": 100,
+          "subscribers": 0,
+          "validations": 0
+        },
+        "wire": {
+          "httpRequestBytes": 5500,
+          "httpResponseBytes": 519600,
+          "wsRequestBytes": 0,
+          "wsResponseBytes": 0,
+          "wsConnections": 0
+        },
+        "clientResponseBytes": 519600,
+        "latencyMs": {
+          "min": 296.7386669999978,
+          "p50": 2119.358500000002,
+          "p95": 2680.4843330000003,
+          "max": 2829.9196660000016
+        }
+      },
+      "live": {
+        "logicalSubscriptions": 100,
+        "upstreamSubscriptions": 100,
+        "originProducers": 1,
+        "origin": {
+          "producers": 1,
+          "resultExecutions": 101,
+          "subscribers": 100,
+          "validations": 0
+        },
+        "wire": {
+          "httpRequestBytes": 0,
+          "httpResponseBytes": 0,
+          "wsRequestBytes": 76290,
+          "wsResponseBytes": 1105580,
+          "wsConnections": 100
+        },
+        "clientFrameBytes": 1105580,
+        "initialLatencyMs": {
+          "min": 26.945208000019193,
+          "p50": 55.66554200000246,
+          "p95": 144.77683399998932,
+          "max": 375.43370899997535
+        },
+        "commitFanoutMs": 207.53562499998952
+      },
+      "decisions": [],
+      "subjectControls": "query and live scope differ; separate producer",
+      "invalidation": "new projection returned; old cache envelope rejected"
+    },
+    {
+      "host": "workerd",
+      "mode": "flights",
+      "query": {
+        "origin": {
+          "producers": 0,
+          "resultExecutions": 1,
+          "subscribers": 0,
+          "validations": 101
+        },
+        "wire": {
+          "httpRequestBytes": 11220,
+          "httpResponseBytes": 90334,
+          "wsRequestBytes": 0,
+          "wsResponseBytes": 0,
+          "wsConnections": 0
+        },
+        "clientResponseBytes": 529200,
+        "latencyMs": {
+          "min": 2559.6027919999906,
+          "p50": 2590.29670799998,
+          "p95": 2595.020790999988,
+          "max": 2622.969624999998
+        }
+      },
+      "live": {
+        "logicalSubscriptions": 100,
+        "upstreamSubscriptions": 100,
+        "originProducers": 1,
+        "origin": {
+          "producers": 1,
+          "resultExecutions": 101,
+          "subscribers": 100,
+          "validations": 0
+        },
+        "wire": {
+          "httpRequestBytes": 0,
+          "httpResponseBytes": 0,
+          "wsRequestBytes": 144100,
+          "wsResponseBytes": 1109300,
+          "wsConnections": 200
+        },
+        "clientFrameBytes": 1124874,
+        "initialLatencyMs": {
+          "min": 30.033290999999736,
+          "p50": 57.92183300000033,
+          "p95": 119.2398749999993,
+          "max": 182.35308400000213
+        },
+        "commitFanoutMs": 281.6150000000198
+      },
+      "decisions": [
+        {
+          "live": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "metrics": [
+            null,
+            0
+          ],
+          "query": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "live": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "metrics": [
+            null,
+            0
+          ],
+          "query": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "live": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "metrics": [
+            null,
+            0
+          ],
+          "query": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "live": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "metrics": [
+            null,
+            1
+          ],
+          "query": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "subjectControls": "query and live scope differ; separate producer",
+      "invalidation": "new projection returned; old cache envelope rejected"
+    },
+    {
+      "host": "workerd",
+      "mode": "snapshots",
+      "query": {
+        "origin": {
+          "producers": 0,
+          "resultExecutions": 0,
+          "subscribers": 0,
+          "validations": 100
+        },
+        "wire": {
+          "httpRequestBytes": 11000,
+          "httpResponseBytes": 84200,
+          "wsRequestBytes": 0,
+          "wsResponseBytes": 0,
+          "wsConnections": 0
+        },
+        "clientResponseBytes": 529200,
+        "latencyMs": {
+          "min": 96.27312500000698,
+          "p50": 732.03483400002,
+          "p95": 925.5245419999992,
+          "max": 973.1988750000019
+        },
+        "warmup": {
+          "origin": {
+            "producers": 0,
+            "resultExecutions": 1,
+            "subscribers": 0,
+            "validations": 2
+          },
+          "wire": {
+            "httpRequestBytes": 330,
+            "httpResponseBytes": 6976,
+            "wsRequestBytes": 0,
+            "wsResponseBytes": 0,
+            "wsConnections": 0
+          },
+          "clientBytes": 5292
+        }
+      },
+      "live": {
+        "logicalSubscriptions": 100,
+        "upstreamSubscriptions": 100,
+        "originProducers": 1,
+        "origin": {
+          "producers": 1,
+          "resultExecutions": 101,
+          "subscribers": 100,
+          "validations": 0
+        },
+        "wire": {
+          "httpRequestBytes": 0,
+          "httpResponseBytes": 0,
+          "wsRequestBytes": 144100,
+          "wsResponseBytes": 1109300,
+          "wsConnections": 200
+        },
+        "clientFrameBytes": 1127760,
+        "initialLatencyMs": {
+          "min": 24.006750000000466,
+          "p50": 49.22225000002072,
+          "p95": 120.3872080000001,
+          "max": 909.8145829999994
+        },
+        "commitFanoutMs": 187.7123750000028
+      },
+      "decisions": [
+        {
+          "live": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "metrics": [
+            {
+              "fillBypasses": 0,
+              "hits": 100,
+              "invalidations": 1,
+              "misses": 3,
+              "staleRejections": 1
+            },
+            0
+          ],
+          "query": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "live": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "metrics": [
+            {
+              "fillBypasses": 0,
+              "hits": 0,
+              "invalidations": 1,
+              "misses": 0,
+              "staleRejections": 0
+            },
+            0
+          ],
+          "query": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "live": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "metrics": [
+            {
+              "fillBypasses": 0,
+              "hits": 0,
+              "invalidations": 1,
+              "misses": 0,
+              "staleRejections": 0
+            },
+            0
+          ],
+          "query": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "live": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "metrics": [
+            {
+              "fillBypasses": 0,
+              "hits": 0,
+              "invalidations": 1,
+              "misses": 0,
+              "staleRejections": 0
+            },
+            1
+          ],
+          "query": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "subjectControls": "query and live scope differ; separate producer",
+      "invalidation": "new projection returned; old cache envelope rejected"
+    },
+    {
+      "host": "workerd",
+      "mode": "live",
+      "recovery": {
+        "origin": {
+          "producers": 0,
+          "resultExecutions": 22,
+          "subscribers": 0,
+          "validations": 3
+        },
+        "wire": {
+          "httpRequestBytes": 2444,
+          "httpResponseBytes": 2526,
+          "wsRequestBytes": 3707,
+          "wsResponseBytes": 123370,
+          "wsConnections": 5
+        },
+        "clientFrameBytes": 131366,
+        "cursorResets": 1,
+        "slowClientResets": 1
+      },
+      "query": {
+        "origin": {
+          "producers": 0,
+          "resultExecutions": 100,
+          "subscribers": 0,
+          "validations": 0
+        },
+        "wire": {
+          "httpRequestBytes": 5500,
+          "httpResponseBytes": 519600,
+          "wsRequestBytes": 0,
+          "wsResponseBytes": 0,
+          "wsConnections": 0
+        },
+        "clientResponseBytes": 519600,
+        "latencyMs": {
+          "min": 139.07166700001108,
+          "p50": 563.7470420000027,
+          "p95": 707.9217920000083,
+          "max": 717.0595420000027
+        }
+      },
+      "live": {
+        "logicalSubscriptions": 100,
+        "upstreamSubscriptions": 1,
+        "originProducers": 1,
+        "origin": {
+          "producers": 1,
+          "resultExecutions": 2,
+          "subscribers": 1,
+          "validations": 100
+        },
+        "wire": {
+          "httpRequestBytes": 75800,
+          "httpResponseBytes": 84200,
+          "wsRequestBytes": 66385,
+          "wsResponseBytes": 13568,
+          "wsConnections": 101
+        },
+        "clientFrameBytes": 1122099,
+        "initialLatencyMs": {
+          "min": 26.16591700000572,
+          "p50": 38.216958000004524,
+          "p95": 54.13104199999361,
+          "max": 76.36324999999488
+        },
+        "commitFanoutMs": 157.95100000000093
+      },
+      "decisions": [
+        {
+          "live": [
+            0,
+            0,
+            4,
+            1,
+            25,
+            0,
+            0
+          ],
+          "metrics": [
+            null,
+            0
+          ],
+          "query": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "live": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "metrics": [
+            null,
+            0
+          ],
+          "query": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "live": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "metrics": [
+            null,
+            0
+          ],
+          "query": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "live": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "metrics": [
+            null,
+            0
+          ],
+          "query": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "subjectControls": "query and live scope differ; separate producer",
+      "invalidation": "new projection returned; old cache envelope rejected"
+    }
+  ]
+}
