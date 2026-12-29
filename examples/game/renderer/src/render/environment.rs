@@ -43,7 +43,7 @@ const HOUSE: usize = 2
 pub(super) type Lamps = [[f32; 4]; 1 + 2 * LAMPS];
 const LAMPS: usize = 40;
 
-/// The lamps of a town that give an eye the most light, in the scene's axes.
+/// The lamps of a town and of vehicles that give an eye the most light, in the scene's axes.
 pub(super) fn lamps(all: impl Iterator<Item = Lamp>, eye: Vector3) -> Lamps {
     let eye = [eye.x, eye.y, eye.z].map(|v| v as f32);
     let share = |l: &Lamp| {
@@ -56,6 +56,8 @@ pub(super) fn lamps(all: impl Iterator<Item = Lamp>, eye: Vector3) -> Lamps {
     let least = all.get(LAMPS).map_or(0., |l| l.0);
     let mut rows = [[0.; 4]; _];
     rows[0][0] = all.len().min(LAMPS) as f32;
+    // Only a town lights the air all around.
+    rows[0][1] = f32::from(all.iter().any(|(_, l)| l.half[1] >= 0.));
     for (to, (share, l)) in rows[1..].as_chunks_mut::<2>().0.iter_mut().zip(all) {
         let near = (3. * (1. - least / share)).clamp(0., 1.);
         let ([x, y, z], [u, v], [wide, high]) = (l.at, l.out, l.half);

@@ -389,6 +389,23 @@ pub(crate) fn handles(kind: Kind) -> P {
         _ => [0.; 3],
     }
 }
+/// Where the headlamps are (forward, height, to the right), half of how wide one is, and
+/// how much light it sends ahead, as `Lamp::power` counts it.
+pub(crate) fn headlamps(kind: Kind) -> (Vec<P>, f32, f32) {
+    let shape = kind.chassis();
+    let front = shape.half + 0.02;
+    let pair = |height: f32, apart: f32| vec![[front, height, -apart], [front, height, apart]];
+    let [_, bar, _] = handles(kind);
+    let single = || vec![[shape.axles * 0.5, bar - 0.108, 0.]];
+    match kind {
+        Kind::Car => (pair(0.623, 0.54), 0.15, 300.),
+        Kind::Truck => (pair(0.721, 0.711), 0.16, 340.),
+        Kind::Motorcycle => (single(), 0.10, 240.),
+        Kind::Moped => (single(), 0.10, 130.),
+        Kind::Bicycle => (single(), 0.04, 24.),
+        Kind::Skateboard | Kind::Skates => (Vec::new(), 0., 0.),
+    }
+}
 pub(crate) fn seat(kind: Kind) -> P {
     match kind {
         Kind::Bicycle => [-0.157, 0.871, 0.],

@@ -4618,7 +4618,8 @@ impl Inner {
                         }
                     })
                 });
-                env.lamps = environment::lamps(lamps, self.follow);
+                env.lamps =
+                    environment::lamps(lamps.chain(self.street.beams.iter().copied()), self.follow);
                 let shop = self.rooms.get_mut(&(origin.1, origin.2)).and_then(|room| {
                     let walls = room.shelter(self.follow)?;
                     let light = room.structure.as_mut()?.light(walls);
