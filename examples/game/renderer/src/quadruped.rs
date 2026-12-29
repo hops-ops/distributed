@@ -122,6 +122,12 @@ pub(crate) fn skin() -> String {
         write!(source, "vec4<f32>({x:?},{y:?},{a:?},{b:?}),").unwrap();
     }
     source.push_str(");\n");
+    source.push_str("const muzzle_axis = array<vec4<f32>,3>(");
+    for breed in [Breed(DOG), Breed(CAT), Breed(GOAT)] {
+        let [h, d, a, b] = breed.muzzle_axis();
+        write!(source, "vec4<f32>({h:?},{d:?},{a:?},{b:?}),").unwrap();
+    }
+    source.push_str(");\n");
     writeln!(source, "const lid_travel = {:?};", orbit::LID_TRAVEL).unwrap();
     writeln!(source, "const pause_rate = {:?};", muzzle::PAUSE_RATE).unwrap();
     source.push_str("const eye_axis = array<vec3<f32>,3>(");

@@ -19,6 +19,28 @@ struct Guide {
 }
 
 impl Breed {
+    /// Height at the brow, drop to the nose, and the X interval where
+    /// the muzzle slopes away from the eyes. The shader paints the
+    /// short coat around this same curve, including eyelids and lips.
+    pub(super) fn muzzle_axis(self) -> [f32; 4] {
+        match self.0 {
+            CAT => [0.612, 0.05, 0.411, 0.57],
+            GOAT => [0.83, 0.136, 0.422, 0.651],
+            _ => [0.735, 0.044, 0.397, 0.556],
+        }
+    }
+
+    fn cheek_flow(self, p: Vec3, n: Vec3) -> Vec3 {
+        let [height, drop, a, b] = self.muzzle_axis();
+        let t = ((p.x - a) / (b - a)).clamp(0., 1.);
+        let level = height - drop * t * t * (3. - 2. * t);
+        let slope = drop * 6. * t * (1. - t) / (b - a);
+        // Follow a constant angle around the muzzle. Its gradient
+        // crossed with the surface normal runs toward the ears.
+        let radial = vec3(-slope * p.z, -p.z, p.y - level);
+        radial.cross(n).normalize_or(Vec3::NEG_X)
+    }
+
     fn guide(self, part: u8, root: &Root, path: Vec3) -> Guide {
         let Root { p, n, uv, .. } = *root;
         let side = p.z.signum();
@@ -108,7 +130,8 @@ impl Breed {
                 } else {
                     0.
                 };
-                let direction = vec3(-1., 0.36 - down + 0.37 * nape, side * (0.56 - 0.36 * cheek));
+                let drape = vec3(-1., 0.36 - down + 0.37 * nape, side * (0.56 - 0.36 * cheek));
+                let direction = self.cheek_flow(p, n).lerp(drape, 0.12 + 0.32 * cheek);
                 // Turn the guard hairs up alongside the horns, clear of the eyes.
                 let brim = if goat { super::head::crown(p) } else { 0. };
                 let length = (0.006 + plume * cheek + jowl)

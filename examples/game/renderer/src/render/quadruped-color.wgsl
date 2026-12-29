@@ -155,29 +155,22 @@ fn grain(s:VertexOut,part:i32,p:vec3<f32>,width:f32)->f32 {
         return .71*undercoat(chin*vec2(1.25,1.62),width);
     }
     if part==2 {
-        let brow=select(select(.755,.631,cat),.835,goat);
-        let rise=p.y-brow;
-        // Hair lies up the nose, divides over the eyes and fans out
-        // through the cheeks. Blend grains, never the UVs, at each whorl.
-        let forward=smoothstep(.366,.531,p.x);
-        let bridge=p.y-.59*p.x;
-        let fan=(.49-.26*smoothstep(-.061,.046,rise));
-        let across=p.z*(1.-.16*smoothstep(-.04,.11,rise));
-        let crown=vec2(across+.019*p.x,bridge);
-        let pad=vec2(p.y+fan*z-.191*p.x,z-.62*p.x);
-        let side=vec2(p.y-.397*p.x+.29*z,p.x);
-        let down=smoothstep(-.006,.083,-rise);
-        let end=select(select(.614,.536,cat),.599,goat);
-        let split=smoothstep(.014,.059,z+.39*max(0.,p.x-end));
+        // Use the same axis as the guard hairs. One continuous grain
+        // follows the muzzle up across the brow and over the eyelids.
+        let axis=muzzle_axis[i32(u.custom[0].x)-3];
+        let lat=p.y-axis.x+axis.y*smoothstep(axis.z,axis.w,p.x);
+        let radius=length(vec2(lat,p.z));
+        let theta=atan2(p.z,select(.00001,lat+.00001,radius>.001));
+        let stem=p.x-.42*radius;
+        let fringe=.0018*sin(stem*89.+theta*2.)+.0013*sin(66.*stem-7.*theta);
+        let flow=theta*.112+.009*sin(theta)+fringe;
+        let furrow=vec2(flow,stem*1.99);
         let fine=smoothstep(.428,.548,p.x);
-        // Filter across the growth direction of each patch. The hair
-        // on the bridge and pads is shorter and denser than the ruff.
-        let under=undercoat(crown*vec2(1.32,2.13),1.32*width);
-        let away=undercoat(pad*vec2(1.42,2.31),1.42*width);
-        let ruff=undercoat(side*vec2(1.07,1.26),1.07*width);
-        let faces=mix(under,away,split*max(down,.56));
+        let footprint=width*clamp(.173/max(.001,radius),1.33,3.04);
+        let hair=undercoat(furrow,footprint)*smoothstep(.004,.025,radius);
         let spot=comb(vec2(p.y+p.x*.71,p.z)*vec2(1067.,839.));
-        return mix(ruff,faces,forward)+spot*.36*fine*(1.-smoothstep(.00082,.0022,1.25*width));
+        let contrast=mix(.998,1.21,smoothstep(.00053,.0018,footprint));
+        return contrast*hair+spot*.39*fine*(1.-smoothstep(.00069,.00175,1.25*width));
     }
     let around=(s.uv.x-round(s.uv.x))*1.25;
     let scale=select(vec2(.337,.19),vec2(.32,.62),part==7);
