@@ -34,6 +34,39 @@ pub(super) fn pave(m: &mut Architecture, cuts: &game_sim::mobpit::earth::Excavat
     }
 }
 
+/// Whether it has slates on its roof, or tiles.
+pub(super) fn slated(b: &Building) -> bool {
+    (b.key >> 4) % 2 == 1
+}
+
+/// The roof of a house: how high it rises, and its corners at the eaves and at the ridge. All but
+/// the hall have one.
+pub(super) struct Slopes {
+    pub rise: f32,
+    /// It ends in two gables, which the first and the third of its sides are.
+    pub gable: bool,
+    pub foot: [Point; 4],
+    pub cap: [Point; 4],
+}
+
+impl Slopes {
+    pub fn of(b: &Building) -> Self {
+        let (w, d, h) = (b.width, b.depth, b.roof());
+        let rise = 1.71 + grid::unit(grid::hash32(b.key ^ 761)) * 1.49;
+        let gable = b.key % 3 == 2;
+        Self {
+            rise,
+            gable,
+            foot: ring([0., h + 0.074, 0.], w + 0.183, d + 0.183),
+            cap: ring(
+                [0., h + rise, 0.],
+                if gable { 0.062 } else { w * 0.624 },
+                if gable { d + 0.175 } else { 0.066 },
+            ),
+        }
+    }
+}
+
 impl Shop<'_> {
     pub(super) fn tree(&mut self, p: CitySolid, grade: u8) {
         let (x, z) = ((p.x0 + p.x1) * 0.5, (p.y0 + p.y1) * 0.5);
@@ -291,7 +324,7 @@ impl Shop<'_> {
 
     /// What its roof is laid with, and a piece of it.
     pub(super) fn cover(&self) -> (Of, Of) {
-        if (self.b.key >> 4) % 2 == 1 {
+        if slated(&self.b) {
             (of::SLATES, of::SLATE)
         } else {
             (of::TILES, of::TILE)
@@ -368,15 +401,13 @@ impl Shop<'_> {
             }
             return;
         }
-        let rise = 1.71 + grid::unit(grid::hash32(b.key ^ 761)) * 1.49;
         let (cover, ridge) = self.cover();
-        let foot = ring([0., h + 0.074, 0.], w + 0.183, d + 0.183);
-        let gable = b.key % 3 == 2;
-        let cap = ring(
-            [0., h + rise, 0.],
-            if gable { 0.062 } else { w * 0.624 },
-            if gable { d + 0.175 } else { 0.066 },
-        );
+        let Slopes {
+            rise,
+            gable,
+            foot,
+            cap,
+        } = Slopes::of(&b);
         for i in 0..4 {
             let j = (i + 1) % 4;
             let corners = [foot[i], cap[i], cap[j], foot[j]];

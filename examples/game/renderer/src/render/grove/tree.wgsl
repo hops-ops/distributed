@@ -23,9 +23,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let season=u.custom[0].x;
     let evergreen=s.uv1.y>4.5;
     let birch=s.uv1.y>2.5 && s.uv1.y<3.5;
-    // In winter only the twigs are left between the limbs.
+    // In winter only the wood is left.
     let bare=season>2.5 && !evergreen;
-    let leaves=seen.a*select(1.,.34,bare);
+    let leaves=select(seen.a,0.,bare);
     let cover=leaves+seen.r*(1.-leaves);
     let dither=fract(52.982*fract(dot(floor(s.clip.xy),vec2(.06711,.005838))));
     let part=1.25*cover*arriving(s);
@@ -40,7 +40,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         green=green.ggb*vec3(1.08,mix(select(.46,.80,birch),.96,fract(key*17.3)),.62)+vec3(.25*green.r,0.,0.);
     }
     let bark=select(vec3(.27,.225,.175),vec3(.50,.48,.43),birch);
-    var color=mix(bark,select(green*tone,.8*bark,bare),leaves/max(cover,.01));
+    // Twigs are darker, and where a pixel is not full there are only some.
+    let wood=bark*mix(.50,1.,smoothstep(.35,.9,seen.r));
+    var color=mix(wood,green*tone,leaves/max(cover,.01));
     let load=clamp(climate.ground.x*1.4,0.,1.)*smoothstep(-.1,.5,lift+.3*(tone-.7))*select(.85,.35,bare);
     color=mix(color,vec3(.80,.86,.93),load);
 

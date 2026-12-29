@@ -195,6 +195,18 @@ fn country_path(q:vec2<f32>,wide:f32)->f32 {
     let edge=.3+.7*wide;
     return 1.-smoothstep(.95-edge,.95+edge,off);
 }
+// As in city.wgsl: two roads cross in a room, with pavement in between.
+fn country_street(q:vec2<f32>,at:vec2<f32>,wide:f32)->vec3<f32> {
+    let p=abs(fract(q)-.5)*40.;
+    let lane=min(p.x,p.y); let along=max(p.x,p.y);
+    let out=length(max(vec2(4.06)-p,vec2(0.)))-1.;
+    let soft=.05+.6*wide;
+    let worn=.86+.28*country_noise(at,2048.);
+    let flags=vec3(.440,.425,.385)*worn;
+    var tar=vec3(.185,.185,.182)*worn;
+    tar=mix(tar,vec3(.58,.56,.49),.5*(1.-smoothstep(.79-.5*soft,.79+.5*soft,abs(along-4.72)))*(1.-smoothstep(2.68-soft,2.68+soft,lane)));
+    return mix(flags,tar,smoothstep(-soft,soft,out));
+}
 // Level ground, so far away.
 fn plain(ray:vec3<f32>,away:f32)->vec3<f32> {
     let end=climate.land.rgb+mix(.08,.3,climate.sun.w)*sunward(ray);
@@ -233,6 +245,7 @@ fn plain(ray:vec3<f32>,away:f32)->vec3<f32> {
     base=mix(base,vec3(.205,.150,.090),(.30+.35*soil.a)*earth)*(1.+.35*broad+.45*patchy+.75*tufts);
     let path=country_path(q,wide);
     if path>0. {base=mix(base,vec3(.290,.268,.210)*(.80+.45*country_noise(at,2048.)),.8*path);}
+    if (country_room(vec2<i32>(floor(q)))&(1u<<20u))!=0u {base=country_street(q,at,wide);}
     base=mix(base,vec3(.80,.86,.93),clamp(climate.ground.x*1.4,0.,1.));
     var lit=daylit(base,up,away*way);
 

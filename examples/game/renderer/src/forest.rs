@@ -179,6 +179,19 @@ impl Sitter {
         there.then(|| (0.25 * tuft + 0.75 * roll(0.17, 23)).clamp(0., 1.))
     }
 
+    /// Whether a twig is at that place of a spray, as `lace` in render/wood/spray.wgsl has
+    /// them: shoots leave its stem to both sides in turn.
+    fn twig([u, v]: [f32; 2]) -> bool {
+        let number = (u / 8. + 0.5).floor();
+        let across = u - 8. * number;
+        let roll = |a: i32, b: i32| grid::unit(grid::mix(number as u32, 31, a, b));
+        let (out, side) = (across.abs(), i32::from(across > 0.));
+        let foot = (v - 1.3 * out) / 0.6 + 0.5 * side as f32;
+        let long = SPRAY[1] * roll(foot.floor() as i32, side);
+        let off = 0.36 * (foot - foot.floor() - 0.5);
+        roll(0, 2) > 0.5 && (out < 0.03 || off.abs() < 0.025 && out < long)
+    }
+
     fn paint(&self, pitch: f32, pixels: &mut [u8], place: [usize; 2]) {
         let (sin, cos) = pitch.sin_cos();
         let scale = 0.5 * FINE as f32 / self.half;
@@ -193,6 +206,7 @@ impl Sitter {
         let screen: Vec<_> = positions.iter().map(|&p| seen(p)).collect();
         // How near the wood is, and the leaves with their light and their face.
         let mut wood = vec![f32::MIN; FINE * FINE];
+        let mut twigs = vec![false; FINE * FINE];
         let mut leaves = vec![[f32::MIN, 0., 0.]; FINE * FINE];
         for face in self.mesh.indices.as_chunks::<3>().0 {
             let face = face.map(|i| i as usize);
@@ -226,11 +240,12 @@ impl Sitter {
                         wood[at] = wood[at].max(near);
                         continue;
                     }
+                    let spot = [0, 1].map(|k| blend(&|i| self.uv[2 * i + k]));
+                    twigs[at] |= Self::twig(spot);
                     if near <= leaves[at][0] {
                         continue;
                     }
-                    let Some(tone) = Self::leaf([0, 1].map(|k| blend(&|i| self.uv[2 * i + k])))
-                    else {
+                    let Some(tone) = Self::leaf(spot) else {
                         continue;
                     };
                     let color = [0, 1, 2].map(|k| blend(&|i| self.mesh.colors[3 * i + k]));
@@ -255,7 +270,12 @@ impl Sitter {
                 for part in 0..PARTS * PARTS {
                     let at = PARTS * x + part % PARTS + FINE * (PARTS * y + part / PARTS);
                     let (near, [leaf, light, up]) = (wood[at], leaves[at]);
-                    sum[0] += f32::from(near > f32::MIN);
+                    // A twig is thinner than that part of a pixel.
+                    sum[0] += if near > f32::MIN {
+                        1.
+                    } else {
+                        0.3 * f32::from(twigs[at])
+                    };
                     // Wood in front of the leaves hides them.
                     if leaf > near {
                         sum[1] += 0.5 * light;

@@ -2710,6 +2710,10 @@ impl Inner {
                     if rebuild && self.news.contains_key(&at) {
                         blows.extend(ruin::city_blows(&room.context, &room.city.damage, &damage));
                     }
+                    if let Some(env) = &mut self.environment {
+                        env.landmarks
+                            .heed_street(&mut self.gpu, &room.context, &damage)?;
+                    }
                     room.city.damage = damage;
                     if rebuild && self.environment.is_none() {
                         if let Some(old) = room.city_grid.take() {
@@ -3062,6 +3066,10 @@ impl Inner {
         let mut city = crate::architecture::city::State::default();
         if let Some(news) = self.news.get(&(x, y)) {
             city.damage = city::Damage::read(&news.city);
+            if let Some(env) = &mut self.environment {
+                env.landmarks
+                    .heed_street(&mut self.gpu, &ctx, &city.damage)?;
+            }
         }
         let mut city_grid = None;
         if self.environment.is_none() {

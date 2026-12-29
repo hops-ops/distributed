@@ -26,6 +26,7 @@ const WEST: u32 = 1 << 22;
 const SOUTH: u32 = 1 << 23;
 
 fn survey(seed: u32, room: Room) -> u32 {
+    let town = city::block(seed, room).is_some();
     let step = 2. * game_sim::arena::HALF / POOLS as f32;
     let axis: [f32; POOLS] =
         std::array::from_fn(|i| (i as f32 + 0.5) * step - game_sim::arena::HALF);
@@ -34,7 +35,8 @@ fn survey(seed: u32, room: Room) -> u32 {
     let mut sea = 0;
     for k in 0..POOLS * POOLS {
         let sample = water(k % POOLS, k / POOLS);
-        bits |= u32::from(sample.depth > 0.) << k;
+        // A town is drained.
+        bits |= u32::from(sample.depth > 0. && !town) << k;
         sea += usize::from(sample.sea > 0.5);
     }
     let middle = grid::CELL / 2.;
@@ -43,7 +45,7 @@ fn survey(seed: u32, room: Room) -> u32 {
     let is = |bit: u32, so: bool| if so { bit } else { 0 };
     bits | is(WOOD, wood(seed, room))
         | is(SEA, 2 * sea > POOLS * POOLS)
-        | is(CITY, city::block(seed, room).is_some())
+        | is(CITY, town)
         | is(HIGH, !upland(seed, room).level())
         | is(WEST, open & 2 == 0)
         | is(SOUTH, open & 8 == 0)

@@ -1,28 +1,35 @@
 //! The buildings of the rooms that are too far off to be drawn: the shape of each
-//! (landmark.rs) where it stands, and its shadow.
+//! (landmark.rs) where it stands, the blocks of a town (architecture/city/far.rs), and their
+//! shadows.
 use super::{
     grove::{around, picture, Room, PACE, REACH},
     *,
 };
+use crate::architecture::city::far;
 use crate::landmark::{Album, Shape, KINDS, SHEET};
 use distributed_game_three::three_rs_wasm::material::MeshBasicMaterial;
-use game_sim::mobpit::ruin;
+use game_sim::mobpit::{city::Damage, ruin};
 use std::f64::consts::FRAC_PI_2;
 
 pub(super) struct Landmarks {
     /// Until all of its pictures are painted.
     album: Option<Album>,
     climate: GpuBuffer,
-    /// How the buildings are drawn, and their shadows.
-    materials: [MeshBasicMaterial; 2],
-    /// The same with the shape of each kind.
-    kinds: Vec<(Arc<BufferGeometry>, [Arc<Material>; 2])>,
+    /// How shadows are drawn, buildings that stand alone, and blocks of a town.
+    materials: [MeshBasicMaterial; 3],
+    /// The shape of each kind, how it is drawn, and its shadow.
+    kinds: Vec<(Arc<BufferGeometry>, Looks)>,
+    block: Option<Looks>,
     root: Object3D,
     seed: u32,
     known: HashMap<Room, Vec<Object3D>>,
     /// Where one came down, with the seed.
     fallen: HashSet<(u32, Room)>,
+    /// What is damaged in the towns, in the same way.
+    streets: HashMap<(u32, Room), Damage>,
 }
+
+type Looks = [Arc<Material>; 2];
 
 /// The corners of a shape, with where each is once more in place of its normal.
 fn mesh(shape: &Shape) -> Result<BufferGeometry, String> {
@@ -35,6 +42,35 @@ fn mesh(shape: &Shape) -> Result<BufferGeometry, String> {
     }
     mesh.set_index(Some(shape.indices.clone()));
     Ok(mesh)
+}
+
+fn block_mesh(block: far::Far) -> Result<BufferGeometry, String> {
+    let north = |points: Vec<f32>| -> Vec<f32> {
+        let points = points.as_chunks::<3>().0;
+        points.iter().flat_map(|&[x, up, y]| [x, up, -y]).collect()
+    };
+    let mut mesh = BufferGeometry::default();
+    for (name, data, wide) in [
+        ("position", north(block.positions), 3),
+        ("normal", north(block.normals), 3),
+        ("uv", block.uv, 2),
+        ("uv1", block.panes, 2),
+        ("color", block.colors, 3),
+    ] {
+        let data = BufferAttribute::new(data, wide, false).map_err(|e| e.to_string())?;
+        mesh.set_attribute(name, Attribute::F32(data));
+    }
+    mesh.set_index(Some(block.indices));
+    Ok(mesh)
+}
+
+/// The look of something that reaches so far from its middle (m), and that of its shadow.
+fn looks([shadow, own]: [&MeshBasicMaterial; 2], row: f32, reach: f32, tall: f32) -> Looks {
+    [own, shadow].map(|mat| {
+        let mut mat = mat.clone();
+        mat.properties.vertex_uniforms[0] = [row, reach, tall, 0.];
+        Arc::new(Material::Basic(mat))
+    })
 }
 
 impl Landmarks {
@@ -58,17 +94,19 @@ const ALBUM=vec2<f32>({}.,{}.);
                 include_str!("landmark/shape.wgsl"),
             )
         };
-        let [building, shadow] = [
-            source(include_str!("landmark/building.wgsl")),
+        let [shadow, building, block] = [
             source(include_str!("landmark/shadow.wgsl")),
+            source(include_str!("landmark/building.wgsl")),
+            source(include_str!("landmark/block.wgsl")),
         ];
         let (buffers, textures) = ([climate], [(&blank.view, &blank.sampler)]);
         let program =
             |source| ShaderProgram::with_textures(gpu.renderer(), source, &buffers, &textures);
-        let (building, shadow) = futures_util::try_join!(program(&building), program(&shadow))
-            .map_err(|e| e.to_string())?;
+        let (shadow, building, block) =
+            futures_util::try_join!(program(&shadow), program(&building), program(&block))
+                .map_err(|e| e.to_string())?;
         // One is seen through another part of itself nowhere, for it is drawn with its depth.
-        let materials = [building, shadow].map(|program| {
+        let mut materials = [shadow, building, block].map(|program| {
             let mut mat = MeshBasicMaterial::default();
             mat.properties.fog = false;
             mat.properties.side = Side::Double;
@@ -76,6 +114,7 @@ const ALBUM=vec2<f32>({}.,{}.);
             mat.properties.vertex_program = Some(Arc::new(program));
             mat
         });
+        materials[2].properties.vertex_colors = true;
         let climate = GpuBuffer {
             buffer: climate.buffer.clone(),
             access: climate.access,
@@ -86,10 +125,12 @@ const ALBUM=vec2<f32>({}.,{}.);
                 climate,
                 materials,
                 kinds: Vec::new(),
+                block: None,
                 root: gpu.insert_group(),
                 seed: 0,
                 known: HashMap::new(),
                 fallen: HashSet::new(),
+                streets: HashMap::new(),
             })
         }))
     }
@@ -122,15 +163,37 @@ const ALBUM=vec2<f32>({}.,{}.);
                 )
                 .map_err(|e| e.to_string())?;
         }
+        let [shadow, building, block] = &self.materials;
         for (row, shape) in shapes.iter().enumerate() {
-            let looks = self.materials.each_ref().map(|mat| {
-                let mut mat = mat.clone();
-                mat.properties.vertex_uniforms[0] = [row as f32, shape.reach, shape.tall, 0.];
-                Arc::new(Material::Basic(mat))
-            });
+            let looks = looks([shadow, building], row as f32, shape.reach, shape.tall);
             self.kinds.push((Arc::new(mesh(shape)?), looks));
         }
+        self.block = Some(looks([shadow, block], 0., 0.5 * ROOM_SIZE, 0.));
         Ok(())
+    }
+
+    fn forget(&mut self, gpu: &mut GpuApp, ctx: &PitRoomContext) -> Result<(), String> {
+        if ctx.seed == self.seed {
+            for item in self.known.remove(&(ctx.x, ctx.y)).into_iter().flatten() {
+                gpu.dispose(item).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// This is damaged in a block of a town.
+    pub fn heed_street(
+        &mut self,
+        gpu: &mut GpuApp,
+        ctx: &PitRoomContext,
+        damage: &Damage,
+    ) -> Result<(), String> {
+        let old = self.streets.entry((ctx.seed, (ctx.x, ctx.y))).or_default();
+        if old.same_structure(damage) {
+            return Ok(());
+        }
+        old.clone_from(damage);
+        self.forget(gpu, ctx)
     }
 
     /// So much is left of the building of a room. Once most of it came down it is not shown
@@ -147,10 +210,8 @@ const ALBUM=vec2<f32>({}.,{}.);
         } else {
             self.fallen.remove(&(ctx.seed, room))
         };
-        if news && ctx.seed == self.seed {
-            for item in self.known.remove(&room).into_iter().flatten() {
-                gpu.dispose(item).map_err(|e| e.to_string())?;
-            }
+        if news {
+            self.forget(gpu, ctx)?;
         }
         Ok(())
     }
@@ -170,6 +231,8 @@ const ALBUM=vec2<f32>({}.,{}.);
         self.seed = ctx.seed;
         self.fallen
             .retain(|(seed, room)| *seed == ctx.seed && !far(room));
+        self.streets
+            .retain(|(seed, room), _| *seed == ctx.seed && !far(room));
         for (_, items) in self.known.extract_if(|room, _| old || far(room)) {
             for item in items {
                 gpu.dispose(item).map_err(|e| e.to_string())?;
@@ -190,39 +253,51 @@ const ALBUM=vec2<f32>({}.,{}.);
     }
 
     fn build(&self, gpu: &mut GpuApp, room: Room) -> Result<Vec<Object3D>, String> {
-        if self.fallen.contains(&(self.seed, room)) {
-            return Ok(Vec::new());
+        let mut items = Vec::new();
+        let damage = self.streets.get(&(self.seed, room));
+        let block = far::block(self.seed, room, damage.unwrap_or(&Damage::default()));
+        if let (Some(block), Some(looks)) = (block, &self.block) {
+            let block = Arc::new(block_mesh(block)?);
+            items.extend(self.place(gpu, room, ([0.; 2], 0), &block, looks)?);
         }
-        let Some(site) = ruin::building(self.seed, room) else {
-            return Ok(Vec::new());
-        };
-        let Some(kind) = KINDS.iter().position(|&kind| kind == site.what) else {
-            return Ok(Vec::new());
-        };
-        let (shape, looks) = &self.kinds[kind];
-        let spawn = |(look, name): (&Arc<Material>, &str)| {
+        let site = ruin::building(self.seed, room);
+        let site = site.filter(|_| !self.fallen.contains(&(self.seed, room)));
+        if let Some(site) = site {
+            let kind = KINDS.iter().position(|&kind| kind == site.what);
+            if let Some((shape, looks)) = kind.map(|kind| &self.kinds[kind]) {
+                items.extend(self.place(gpu, room, (site.at, site.turn), shape, looks)?);
+            }
+        }
+        Ok(items)
+    }
+
+    /// Put something with its shadow into a room, turned by so many quarters.
+    fn place(
+        &self,
+        gpu: &mut GpuApp,
+        room: Room,
+        ([x, y], turn): ([f32; 2], u8),
+        shape: &Arc<BufferGeometry>,
+        looks: &Looks,
+    ) -> Result<[Object3D; 2], String> {
+        let mut items = [self.root; 2];
+        for (item, look) in items.iter_mut().zip(looks) {
             let (shape, look) = (Arc::clone(shape), Arc::clone(look));
-            let item = gpu
+            *item = gpu
                 .spawn_with_material(self.root, shape, look, Default::default())
                 .map_err(|e| e.to_string())?;
-            let node = gpu.scene_mut().get_mut(item).map_err(|e| e.to_string())?;
-            node.name = name.into();
-            let [x, y] = site.at.map(f64::from);
+            let node = gpu.scene_mut().get_mut(*item).map_err(|e| e.to_string())?;
+            node.name = "Far building".into();
             node.position = Vector3::new(
-                f64::from(room.0) * ROOM + x,
+                f64::from(room.0) * ROOM + f64::from(x),
                 0.,
-                -f64::from(room.1) * ROOM - y,
+                -f64::from(room.1) * ROOM - f64::from(y),
             );
-            node.quaternion = Quaternion::from_rotation_y(f64::from(site.turn) * FRAC_PI_2);
+            node.quaternion = Quaternion::from_rotation_y(f64::from(turn) * FRAC_PI_2);
             node.cast_shadow = false;
             node.receive_shadow = false;
-            Ok(item)
-        };
-        looks
-            .iter()
-            .zip(["Far building", "Its shadow"])
-            .map(spawn)
-            .collect()
+        }
+        Ok(items)
     }
 }
 
