@@ -86,6 +86,15 @@ pub(super) struct Foot {
     loose: bool,
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum Goal {
+    Stride,
+    /// Fold up under the pelvis. Release the pad before sliding it forward.
+    Tuck,
+    /// The action supplies the whole trajectory (swimming or attacking).
+    Free,
+}
+
 pub(super) struct Step {
     pub home: Vec2,
     pub advance: f32,
@@ -94,7 +103,7 @@ pub(super) struct Step {
     pub stance: f32,
     pub stride: f32,
     pub dt: f32,
-    pub loose: bool,
+    pub goal: Goal,
     pub settle: bool,
 }
 
@@ -107,7 +116,7 @@ impl Foot {
         self.phase = step.phase;
         let swing = (step.phase - step.stance) / (1. - step.stance);
         let moving = step.stride > 0.015;
-        let free = step.loose || travel.reset;
+        let free = step.goal != Goal::Stride || travel.reset;
         // Small changes in the walk/trot offset can run the phase slightly
         // backwards. Only a real wrap counts as a fresh touchdown.
         let landed = moving && (previous - step.phase > 0.5 || self.loose);
@@ -168,15 +177,19 @@ impl Foot {
             self.at = planted;
             self.raised = (self.raised - step.dt * 0.95).max(0.);
         }
-        self.loose = step.loose;
+        self.loose = step.goal != Goal::Stride;
 
-        if !free {
+        if !travel.reset && step.goal != Goal::Free {
             // Touch down before all the weight transfers to a paw.
             // Preserve that point when speed changes move the phase.
             let clear = ease(0.011, 0.043, self.raised.max(height));
-            self.at = planted.lerp(self.at, clear);
+            // A transition can join a swing part way through its arc.
+            // Limit how quickly the unloaded foot can catch up, allowing
+            // for the body's own motion on a fast stride.
+            let arc = 3.85 * step.dt + 2.11 * travel.translation.length();
+            self.at = planted + ((self.at - planted) * clear).clamp_length_max(arc);
         }
-        if !step.loose {
+        if step.goal == Goal::Stride {
             // Lift a folding wrist as it runs out of room underneath the
             // chest. Keep opposing paws apart on a tight pivot or sprint.
             let along = self.at.x * side;
@@ -238,7 +251,7 @@ mod tests {
                     stance: 0.58,
                     stride: 1.,
                     dt: 1. / 60.,
-                    loose: false,
+                    goal: Goal::Stride,
                     settle: false,
                 },
             );

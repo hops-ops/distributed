@@ -3,7 +3,7 @@
 //! on the appropriate side of the shoulder-to-wrist line on each frame.
 use super::attack::Clock;
 use super::mesh::ease;
-use super::placement::{Foot, Plane, Root, Step};
+use super::placement::{Foot, Goal, Plane, Root, Step};
 use super::*;
 use game_sim::mobpit::companion::{CHARGE, POUNCE};
 use glam::Vec2;
@@ -95,6 +95,7 @@ struct Placement {
     plane: Plane,
     lift: f32,
     curl: f32,
+    fold: f32,
 }
 
 pub(crate) struct Motion {
@@ -286,24 +287,40 @@ impl Motion {
             ) * moving;
             let reach = beat.foot(hind, other, gait);
             let rake = if i == 0 { beat.rake } else { 0. };
-            let shift = if hind { 0.284 * lower } else { 0.011 * lower };
+            // Tuck one hock at a time while the forelegs bear weight.
+            // The same curve runs backwards on standing. The pad rises
+            // before moving and settles after it is under the pelvis.
+            let tuck_time = self.sit - 0.432 * other;
+            let goal = if beat.extension > 0. || beat.plant > 0. || rake > 0. || water > 0.02 {
+                Goal::Free
+            } else if hind && lower > 0. && tuck_time > 0.025 {
+                Goal::Tuck
+            } else {
+                Goal::Stride
+            };
+            let mut fold = 0.;
+            let mut target = reach;
+            if goal == Goal::Tuck {
+                fold = ease(0.127, 0.39, tuck_time);
+                let swing = ease(0.025, 0.133, tuck_time) * ease(0.498, 0.384, tuck_time);
+                // On a quick push-off the chest has already passed over
+                // the paw. Don't pull it forward into the trailing wrist.
+                target.x = reach.x * (1. - fold) + (0.284 - 0.154 * moving) * fold;
+                target.y = reach.y.max(0.059 * swing);
+            }
             let home = Vec2::new(toe[0], (1. - 2. * other) * self.breed.half_track());
             let settle = self.rest > if hind == (other == 0.) { 0.12 } else { 0.305 };
             let (at, height) = self.feet[i].place(
                 travel,
                 Step {
                     home,
-                    advance: reach.x + shift,
-                    lift: reach.y,
+                    advance: target.x,
+                    lift: target.y,
                     phase,
                     stance,
                     stride,
                     dt,
-                    loose: lower > 0.
-                        || beat.extension > 0.
-                        || beat.plant > 0.
-                        || rake > 0.
-                        || water > 0.02,
+                    goal,
                     settle: settle && lower == 0.,
                 },
             );
@@ -327,6 +344,7 @@ impl Motion {
                 lift: height,
                 plane,
                 curl,
+                fold,
             };
             contacts[i] = [at.x + 0.014, plane.height, at.y, ease(0.11, 0., height)];
         }
@@ -423,9 +441,10 @@ impl Motion {
                     plane,
                     lift,
                     curl,
+                    fold,
                 } = poses[i];
                 let up = (lift - leap * 0.651).max(0.);
-                let advance = at.x - toe[0] - if hind { 0.284 * lower } else { 0.011 * lower };
+                let advance = at.x - toe[0] - 0.284 * fold;
                 let pad = [at.x, toe[1] + plane.height + lift];
                 let align = ease(0.1, 0., lift);
                 let expression = [
@@ -447,7 +466,7 @@ impl Motion {
                 wrist[0] += leap * if hind { 0.036 } else { -0.022 };
                 wrist[1] -= 0.017 * leap;
                 if hind {
-                    wrist[0] -= 0.207 * lower;
+                    wrist[0] -= 0.207 * fold;
                     wrist[1] -= (if cat { 0.078 } else { 0.101 }) * lower;
                 }
                 let rise = if hind { rear } else { front };
@@ -498,6 +517,126 @@ fn eyelids(age: f32, cat: bool) -> f32 {
 mod tests {
     use super::*;
     use game_sim::mobpit::companion::{FLIGHT, GUARD};
+
+    fn ground_stride(dt: f32, speed: f32, root: Root) -> Stride {
+        Stride {
+            dt,
+            speed,
+            root,
+            level: 1,
+            state: 0,
+            guarding: false,
+            swimming: false,
+            rain: 0.,
+            reduced: false,
+        }
+    }
+
+    #[test]
+    fn sitting_and_standing_step_each_hind_paw_in_turn() {
+        for kind in [DOG, CAT] {
+            for fps in [30, 60, 120] {
+                let breed = Breed(kind);
+                let mut motion = Motion::new(breed, 9);
+                let mut last = [None; 4];
+                let mut worst = 0f32;
+                let mut swings = [0; 4];
+                let mut airborne = [false; 4];
+                let mut off = 0;
+                let mut tucked = false;
+                for _ in 0..15 * fps {
+                    let pose = motion.sample(
+                        Stride {
+                            dt: 1. / fps as f32,
+                            speed: 0.,
+                            level: 1,
+                            state: 0,
+                            guarding: false,
+                            swimming: false,
+                            rain: 0.,
+                            reduced: false,
+                            root: Root::default(),
+                        },
+                        |at| Some(at.x * 0.066 + at.y * 0.035),
+                    );
+                    let mut lifted = 0;
+                    for (i, [x, h, z, load]) in pose.contacts.into_iter().enumerate() {
+                        let position = glam::vec3(x, h, z);
+                        if load >= 0.98 {
+                            if let Some(previous) = last[i] {
+                                worst = worst.max(position.distance(previous) * breed.scale());
+                            }
+                            last[i] = Some(position);
+                        } else {
+                            last[i] = None;
+                        }
+                        let up = load < 0.65;
+                        swings[i] += u32::from(up && !airborne[i]);
+                        airborne[i] = up;
+                        lifted += u32::from(up);
+                    }
+                    off = off.max(lifted);
+                    if pose.rows[1][3] > 0.99 {
+                        tucked = true;
+                        for pad in &pose.contacts[2..] {
+                            assert!(pad[0].abs() < 0.042 && pad[3] > 0.99);
+                        }
+                    }
+                }
+                assert!(tucked && motion.sit == 0.);
+                assert!(worst < 0.001, "{kind} {fps}Hz slid {worst} m");
+                assert_eq!(swings, [0, 0, 2, 2]);
+                assert_eq!(off, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn walking_out_of_a_sit_releases_each_pad_before_it_moves() {
+        for kind in [DOG, CAT] {
+            let breed = Breed(kind);
+            for fps in [30, 60, 120] {
+                let dt = 1. / fps as f32;
+                for delay in [0.21, 0.55, 1.2] {
+                    let mut motion = Motion::new(breed, 11);
+                    motion.rest = if kind == DOG { 3.8 } else { 2.5 };
+                    let mut root = Root::default();
+                    let mut last = [None; 4];
+                    let mut worst = 0f32;
+                    let mut nearest = 1f32;
+                    let mut swing_speed = 0f32;
+                    for frame in 0..fps * 3 {
+                        let t = frame as f32 * dt - delay - 0.1;
+                        let speed = (t * 23.).clamp(0., 4.4);
+                        root.xy.x += f64::from(dt * speed);
+                        let pose = motion.sample(ground_stride(dt, speed, root), |_| Some(0.));
+                        for i in 0..2 {
+                            nearest = nearest.min(pose.contacts[i][0] - pose.contacts[i + 2][0]);
+                        }
+                        for (i, [x, _, z, load]) in pose.contacts.into_iter().enumerate() {
+                            let position = Vec2::new(x, z) * breed.scale() + root.xy.as_vec2();
+                            if let Some((previous, weight)) = last[i] {
+                                let delta = position.distance(previous);
+                                if weight >= 0.98 && load >= 0.98 {
+                                    worst = worst.max(delta);
+                                }
+                                if (0. ..0.27).contains(&t) {
+                                    swing_speed = swing_speed.max(delta / dt);
+                                }
+                            }
+                            last[i] = Some((position, load));
+                        }
+                    }
+                    // Peak swing may exceed running speed, but the first
+                    // stride mustn't teleport a foot between two poses.
+                    assert!(
+                        nearest > 0.13 && worst < 0.001 && swing_speed < 12.5,
+                        "{kind}, {fps}, {delay}: clearance {nearest}, slip {worst}, peak {swing_speed} m/s"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_steep_bank_moves_the_feet_farther_than_the_spine() {
@@ -591,20 +730,7 @@ mod tests {
                     root.heading = 0.77 * ease(1.93, 2.46, t) - 1.42 * ease(3.26, 4.08, t);
                     let axis = Vec2::from_angle(root.heading);
                     root.xy += (axis * speed * dt).as_dvec2();
-                    let pose = motion.sample(
-                        Stride {
-                            dt,
-                            speed,
-                            level: 1,
-                            state: 0,
-                            guarding: false,
-                            swimming: false,
-                            rain: 0.,
-                            reduced: false,
-                            root,
-                        },
-                        |_| Some(0.),
-                    );
+                    let pose = motion.sample(ground_stride(dt, speed, root), |_| Some(0.));
                     for i in 0..2 {
                         clearance = clearance.min(pose.contacts[i][0] - pose.contacts[i + 2][0]);
                     }
@@ -734,20 +860,9 @@ mod tests {
                     root.heading = (t * 0.74).sin() * 0.38;
                     let axis = Vec2::from_angle(root.heading);
                     root.xy += (axis * dt * speed).as_dvec2();
-                    let pose = motion.sample(
-                        Stride {
-                            dt,
-                            speed,
-                            level: 1,
-                            state: 0,
-                            guarding: false,
-                            swimming: false,
-                            rain: 0.,
-                            reduced: false,
-                            root,
-                        },
-                        |at| Some(0.22 * at.x + 0.13 * at.y),
-                    );
+                    let pose = motion.sample(ground_stride(dt, speed, root), |at| {
+                        Some(0.22 * at.x + 0.13 * at.y)
+                    });
                     for (i, contact) in pose.contacts.into_iter().enumerate() {
                         let [x, y, z, load] = contact;
                         let foot = Vec2::new(x - 0.014, -z);
