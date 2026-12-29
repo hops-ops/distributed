@@ -30,7 +30,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let keratin=part>=10 && part<=17 && !coat;
     m.roughness=select(select(sheen,.46,keratin),.29,part==5);
     if eye {m.roughness=mix(.73,.159,cornea);}
-    if part==20 || part==23 {m.roughness=select(.31,.25,part==20);}
+    if part==20 || part==23 || part==25 {m.roughness=select(.31,.25,part==20);}
     m.metalness=select(0.,.69,metal);
     if part==8 {m.roughness=.54;}
     if part==19 {
@@ -45,6 +45,9 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         m.thickness_color=vec3(.19,.102,.051)*sqrt(color);
         m.thickness=vec4(.27,.011,.64,3.2);
         m.thickness_scale=select(.72,2.,part==3)*(1.-.52*damp);
+        if part==6 {
+            m.roughness=mix(m.roughness,.365,lining);
+        }
     }
     if part==4 || part==5 || part==20 || metal {
         let ray=(transpose(u.view)*vec4(reflect(-v,m.normal),0.)).xyz;
@@ -101,6 +104,9 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         let sweep=smoothstep(.64,.97,line)*(1.-smoothstep(.96,1.,line));
         m.emissive+=energy*strength*(.083+.37*sweep+.23*edge);
     }
-    m.emissive+=energy*edge*strength*.75;
+    // Keep the effect on the outline of the muzzle. The inside
+    // of a bark should stay dark enough to see the tongue and teeth.
+    let mouth=select(lining,1.,part==20 || part==23 || part==25);
+    m.emissive+=energy*edge*strength*(.75-.68*mouth);
     return without_sky(s,m,.48);
 }

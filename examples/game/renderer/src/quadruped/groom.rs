@@ -100,14 +100,33 @@ impl Breed {
                 } else {
                     1. - 0.84 * jaw + 0.79 * nape
                 };
+                let jowl = if self.0 == DOG {
+                    0.012
+                        * ease(0.421, 0.478, p.x)
+                        * ease(0.546, 0.498, p.x)
+                        * ease(0.686, 0.627, p.y)
+                } else {
+                    0.
+                };
                 let direction = vec3(-1., 0.36 - down + 0.37 * nape, side * (0.56 - 0.36 * cheek));
                 Guide {
                     direction,
-                    length: (0.006 + plume * cheek)
+                    length: (0.006 + plume * cheek + jowl)
                         * short
                         * throat
                         * (0.92 - 0.45 * ease(eye.y + 0.049, eye.y + 0.091, p.y)),
                     lift: 0.146 + 0.161 * cheek - 0.06 * nape,
+                }
+            }
+            JAW => {
+                // A short fringe flows from the chin into the cheek,
+                // clear of the wet edge and the floor of the mouth.
+                let chin =
+                    ease(0.626, 0.608, p.y) * ease(0.496, 0.527, p.x) * ease(0.627, 0.591, p.x);
+                Guide {
+                    direction: vec3(-1., -0.41, 0.21 * side),
+                    length: 0.014 * chin,
+                    lift: 0.18,
                 }
             }
             EAR => {
@@ -197,7 +216,7 @@ impl Animal {
             for i in tri {
                 normals[i] += g;
             }
-            if self.detail && matches!(part, BODY | BEARD | HEAD | EAR | TAIL) {
+            if self.detail && matches!(part, BODY | BEARD | HEAD | EAR | JAW | TAIL) {
                 let area = g.length();
                 if area > 1e-10 {
                     total[part as usize] += area;
@@ -210,9 +229,13 @@ impl Animal {
         // the winter coat displaces that skin or a crack opens at the seam.
         let mut start = 0;
         for (i, &[u, _]) in self.uv.as_chunks::<2>().0.iter().enumerate() {
-            if u == TAIL as f32 - 0.4 {
+            let part = u.round();
+            if !matches!(part as u8, TAIL | JAW) {
+                continue;
+            }
+            if u == part - 0.4 {
                 start = i;
-            } else if u == TAIL as f32 + 0.4 {
+            } else if u == part + 0.4 {
                 let sum = normals[i] + normals[start];
                 normals[i] = sum;
                 normals[start] = sum;
@@ -247,6 +270,7 @@ impl Animal {
                     }
                 }
                 BEARD => 1850.,
+                JAW => 1040.,
                 _ => 14600.,
             };
             let i = part as usize;
@@ -300,7 +324,7 @@ impl Animal {
         let twist = seed.unit() - 0.5;
         let lean = 0.084 * (p.x * 82. + p.y * 68. + p.z * 44.).sin() + 0.33 * (seed.unit() - 0.5);
         let tip = p + length * (flow + n * lift + cross * lean);
-        let head = uv.x.round() == HEAD as f32;
+        let head = matches!(uv.x.round() as u8, HEAD | JAW);
         let ear = uv.x.round() == EAR as f32;
         let width = if ear {
             0.078

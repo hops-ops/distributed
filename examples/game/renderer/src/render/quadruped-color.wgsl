@@ -319,6 +319,7 @@ fn lock_grain(uv:vec2<f32>,t:f32,width:f32)->f32 {
     return value;
 }
 
+var<private> lining:f32;
 var<private> pigment:vec3<f32>;
 var<private> fur:f32;
 var<private> damp:f32;
@@ -397,6 +398,13 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         // Covered areas already have a stable contact shadow. Keep
         // screen-space occlusion from darkening each crossing hair again.
         scatter_fibres(min(.865,fill+.45*cover)*(1.-.37*damp),distance);
+        if part==6. && !tuft {
+            // The lining keeps its pigment and wet sheen through
+            // coat changes. Blend into short fur across the rim.
+            lining=smoothstep(-.22,.37,cos(around*6.283185))*
+                   smoothstep(.46,.53,p.x)*smoothstep(.622,.638,p.y);
+            pigment=mix(pigment,base.rgb*(1.-.58*cover),lining);
+        }
     }
     if coated && distance<11. {
         if s.uv2.y>=0. {
@@ -412,10 +420,20 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
             let group=.283*(s.uv1.y-.5)-.13*(1.-s.uv2.y);
             fur+=damp*group*(1.-smoothstep(.68,1.61,ribbon));
         }
-        fur*=(1.-smoothstep(7.,11.,distance))*(1.+.21*damp);
+        fur*=(1.-smoothstep(7.,11.,distance))*(1.+.21*damp)*(1.-lining);
     }
     let nap=select(.00089,.00039,part==2.)*(1.-.28*damp);
     fibre_height=mouth+fur*select(nap,.00024,s.uv2.y>=0.);
+    if lining>0. {
+        // A slightly ridged wet lip turns in towards the tongue.
+        // Keep the groove continuous across the mirrored sides.
+        let arc=sin(around*6.283185);
+        let q=vec2(p.x*98.,abs(arc)*5.);
+        let ripples=comb(q)*(1.-smoothstep(.001,.009,spread));
+        let rim=lining*(1.-smoothstep(.18,.67,cos(around*6.283185)));
+        fibre_height+=lining*ripples*.00023+.00057*rim;
+        pigment*=1.+lining*(.18*ripples-.13)+.22*rim;
+    }
     if part>=14. && part<=17. && u.custom[0].x==5. {
         let bow=.068*cos(around*6.283+.89*lengthwise);
         let wall=vec2(around+.023*lengthwise,lengthwise+bow);

@@ -36,6 +36,12 @@ impl Breed {
                 let arch =
                     ease(0.54, 0.596, p.x) * ease(0.044, 0.023, flank) * ease(0.683, 0.652, p.y);
                 p.y += 0.009 * arch;
+                // Continue the cheek below the hinge. The upper lip
+                // covers the back of the jaw even at full extension.
+                let cheek =
+                    ease(0.424, 0.479, p.x) * ease(0.548, 0.494, p.x) * ease(0.686, 0.619, p.y);
+                p.y -= 0.023 * cheek;
+                p.z += 0.008 * side * cheek * ease(0., 0.037, flank);
             }
             _ => {
                 let nose = ease(0.578, 0.637, p.x) * ease(0.747, 0.684, p.y);
@@ -185,10 +191,13 @@ impl Animal {
     fn pant(&mut self) {
         // The lips turn in over the floor of the mouth. Shade the
         // underside as fur and the inner surface as wet gums.
+        let breed = self.breed;
         let jaw = [
-            [0.439, 0.64, 0., 0.],
-            [0.478, 0.628, 0.029, 0.052],
-            [0.528, 0.625, 0.032, 0.061],
+            [0.433, 0.666, 0., 0.],
+            [0.462, 0.65, 0.023, 0.045],
+            [0.485, 0.638, 0.028, 0.059],
+            [0.51, 0.63, 0.031, 0.063],
+            [0.541, 0.625, 0.033, 0.059],
             [0.58, 0.625, 0.029, 0.051],
             [0.609, 0.622, 0.026, 0.046],
             [0.627, 0.624, 0.018, 0.035],
@@ -196,19 +205,30 @@ impl Animal {
         ];
         self.rows(
             JAW,
-            [22, 24],
+            [28, 28],
             |t| spline(&jaw, t),
-            |t, u, &[x, y, h, w]| {
+            |_, u, &[x, y, h, w]| {
                 let (s, c) = (TAU * u).sin_cos();
-                let chin = mix(rgb(0x987657), rgb(0x403234), ease(0.5, 0.92, t));
-                let outer = mix(chin, rgb(0x21191b), ease(0.74, 0.14, c));
-                let lining = mix(rgb(0x160d11), rgb(0x572529), ease(-0.42, -1., c));
-                let ink = mix(outer, lining, ease(0.03, -0.47, c));
+                // Carry the throat into a narrower chin. Roll each lip
+                // up beside the tongue, leaving a hollow along the middle.
+                let corner = ease(0.463, 0.535, x);
+                let sides = ease(-0.81, -0.32, c) * ease(0.22, -0.24, c);
+                let rim = sides * corner * ease(0.631, 0.595, x);
                 let hollow = ease(-0.46, -0.91, c) * ease(0.625, 0.596, x) * ease(0.50, 0.56, x);
-                (
-                    [x, y - h * c - 0.009 * hollow, w * s],
-                    tint(ink, 0.57 + 0.46 * t),
-                )
+                let high = y - h * c - 0.009 * hollow + 0.0085 * rim;
+                let z = -w * s * (1. - 0.17 * c.max(0.) + 0.047 * rim);
+                let throat = breed.mask([x, high + 0.009, z]);
+                let bib = ease(0.88, 0.37, c) * 0.026;
+                let chin = mix(throat, rgb(0x403334), ease(0.51, 0.605, x + bib));
+                let outer = mix(chin, rgb(0x21191b), ease(0.72, 0.17, c) * corner);
+                let gum = ease(-0.52, -1., c) * ease(0.624, 0.64, high);
+                let lining = mix(rgb(0x160d11), rgb(0x4c242a), gum);
+                let ink = mix(
+                    outer,
+                    lining,
+                    ease(0.05, -0.49, c) * corner * ease(0.631, 0.643, high),
+                );
+                ([x, high, z], tint(ink, 0.74 + 0.26 * ease(0.502, 0.626, x)))
             },
         );
         // Build the tongue flat. X measures travel along the floor of
@@ -250,10 +270,24 @@ impl Animal {
             return;
         }
         for side in [-1., 1.] {
+            // A lower canine seats just ahead of the upper one. The
+            // roots travel with the lip when the jaws meet.
+            self.sweep(
+                LOWER_CANINE,
+                [8, 8],
+                &[
+                    [0.614, 0.621, 0.032 * side, 0.0032],
+                    [0.619, 0.633, 0.034 * side, 0.0043],
+                    [0.622, 0.644, 0.033 * side, 0.003],
+                    [0.624, 0.652, 0.032 * side, 0.00036],
+                ],
+                0.86,
+                |t, _| (mix(rgb(0x62443c), rgb(0xdecaa9), t), 1.),
+            );
             // The upper canines belong to the skull even when the
             // lower jaw drops away during a bark.
             for (x, width, tip, r) in [
-                (0.602, 0.036, 0.629, 0.0067),
+                (0.594, 0.036, 0.629, 0.0067),
                 (0.58, 0.039, 0.637, 0.0044),
                 (0.558, 0.043, 0.638, 0.0057),
             ] {
@@ -338,6 +372,44 @@ impl Animal {
 mod tests {
     use super::*;
     use glam::{vec2, Vec2, Vec3};
+
+    #[test]
+    fn lower_canines_pass_in_front_of_the_upper_teeth() {
+        let breed = Breed(DOG);
+        let hinge = Vec2::from(breed.head_bind()[1]) + vec2(0.071, -0.061);
+        let mut mesh = Animal::empty(breed, true);
+        mesh.pant();
+        let teeth = |joint| {
+            mesh.positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(mesh.uv.as_chunks::<2>().0)
+                .filter(move |(_, uv)| uv[0].round() as u8 == joint)
+                .map(|(&[x, y, _], _)| vec2(x, y))
+        };
+        let upper = teeth(TOOTH);
+        let front = upper.clone().map(|p| p.x).reduce(f32::max).unwrap();
+        let bottom = upper.map(|p| p.y).reduce(f32::min).unwrap();
+        // Follow the seal and hinge in pose_point, including the
+        // intermediate poses as a pant closes into a bite.
+        for k in 0..=90 {
+            let angle = k as f32 * 0.005;
+            let seal = 1. - ease(0.014, 0.088, angle);
+            let turn = Vec2::from_angle(-angle);
+            let lower = teeth(LOWER_CANINE).map(|p| {
+                let lip = ease(0.482, 0.63, p.x) * seal;
+                let q = p + vec2(-0.009, 0.025) * lip;
+                hinge + turn.rotate(q - hinge)
+            });
+            let back = lower.clone().map(|p| p.x).reduce(f32::min).unwrap();
+            let top = lower.map(|p| p.y).reduce(f32::max).unwrap();
+            assert!(
+                (back - front).max(bottom - top) > 0.001,
+                "at {angle} radians"
+            );
+        }
+    }
 
     #[test]
     fn the_chin_opens_without_tearing_the_cheeks() {

@@ -25,6 +25,7 @@ pub(super) const HAIR: u8 = 21;
 pub(super) const FACE: u8 = 22;
 pub(super) const TOOTH: u8 = 23;
 pub(super) const PENDANT: u8 = 24;
+pub(super) const LOWER_CANINE: u8 = 25;
 
 pub(crate) struct Animal {
     pub positions: Vec<f32>,
@@ -345,7 +346,13 @@ mod tests {
                         continue;
                     }
                     let joint = model.uv[2 * a].round() as u8;
-                    assert!(matches!(joint, BODY | BEARD | HEAD | EAR | TAIL));
+                    assert!(matches!(joint, BODY | BEARD | HEAD | EAR | JAW | TAIL));
+                    if joint == JAW && p.z.abs() < 0.015 {
+                        assert!(
+                            model.normals[3 * a + 1] < -0.5,
+                            "chin hair points away from the tongue"
+                        );
+                    }
                     let ts = [a, b, c].map(|i| model.fibre[2 * i + 1]);
                     match ts {
                         [0., 0., 1.] => (),
@@ -383,6 +390,7 @@ mod tests {
                 assert_eq!(crossings > 0, detail);
                 assert_eq!(curved > 0, detail);
                 assert_eq!(locks[BEARD as usize] > 0, detail && kind == GOAT);
+                assert_eq!(locks[JAW as usize] > 0, detail && kind == DOG);
                 for joint in [BODY, HEAD, EAR, TAIL] {
                     assert_eq!(locks[joint as usize] > 750, detail);
                 }
