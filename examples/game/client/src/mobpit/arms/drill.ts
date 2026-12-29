@@ -74,7 +74,14 @@ export class Drill {
 	#facing = 0;
 	constructor(options: Options, p: Player) {
 		this.options = options;
-		this.brain = new Warden({ nodes: NODES, floor: YARD.floor, sight, seed: options.seed, tier: options.tier });
+		this.brain = new Warden({
+			nodes: NODES,
+			floor: YARD.floor,
+			sight,
+			traversable: (a, b) => unblocked(triple(a), triple(b)),
+			seed: options.seed,
+			tier: options.tier
+		});
 		this.name = 'Warden ' + TIERS[options.tier].rank;
 		this.#reset(p);
 	}

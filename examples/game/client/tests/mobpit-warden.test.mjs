@@ -312,9 +312,10 @@ test('he_flanks_after_six_seconds: in one position six seconds, he flanks by a r
 		assert.ok(r.frames.slice(i).some((x) => x.clear), `seed ${seed}: the flank never found the player`);
 		flanks++;
 	}
-	// A player who moves on more than 2.5 m every five seconds is never flanked.
+	// Moving more than 2.5 m every five seconds and firing from the new
+	// position gives him enough information to discard the old flank.
 	for (const seed of SEEDS.slice(0, 8)) {
-		const r = fight({ seed, tier: 2, harmless: true, seconds: 40, model: (t) => body({ x: -18 + (Math.floor(t / 5) % 2) * (CAMP + 0.6), y: 14 }) });
+		const r = fight({ seed, tier: 2, harmless: true, seconds: 40, model: (t) => body({ x: -18 + (Math.floor(t / 5) % 2) * (CAMP + 0.6), y: 14, firing: t % 5 < 0.04 }) });
 		assert.ok(!r.frames.some((f) => f.doing === 'flank'), `seed ${seed}: flanked a player who kept moving`);
 	}
 	assert.equal(flanks, 24);
@@ -342,7 +343,7 @@ test('he holds an angle: with no line on you he waits where he has one on where 
 			assert.ok(sight({ x: f.x, y: f.y, z: 1.5 }, { x: f.knownX, y: f.knownY, z: 1.28 }), 'holding with no line');
 			assert.deepEqual([f.knownX, f.knownY], [-4, 8]);
 		}
-		// He holds for the tier's hold, or until he hears where they went (5.5 s out of sight), then moves on.
+		// He holds for the tier's hold, or until he starts searching after 5.5 seconds of silence.
 		assert.ok(end < r.frames.length, 'held to the end');
 		const lasted = r.frames[end].at - r.frames[first].at, until = Math.min(TIERS[tier].hold, r.frames[hide].at + 5.5 - r.frames[first].at);
 		assert.ok(lasted >= until - 2 * TICK && lasted < until + 0.1, `held ${lasted.toFixed(2)} s, not ${until.toFixed(2)}`);
@@ -353,15 +354,98 @@ test('he holds an angle: with no line on you he waits where he has one on where 
 	console.log('holds (s), tier I, II, III: ' + [0, 8, 16].map((i) => held.slice(i, i + 8).map((h) => h.toFixed(2)).join(' ')).join(' | '));
 });
 
-test('he_presses_on_a_reload, and when you are hurt: he closes on you; otherwise he holds his ground', () => {
+test('a quiet move, change of stance or injury out of sight gives the Warden no new information', () => {
+	// Start on identical marks. No sight past the first second. Comparing
+	// two whole traces also catches hidden input to route or flank scoring.
+	const trace = (hidden) => {
+		let clear = true;
+		const w = new Warden({ nodes: NODES, floor: 0, sight: (a, b) => clear && sight(a, b), traversable: sight, seed: 12, tier: 1 });
+		const p = body();
+		w.place(p);
+		w.node = w.nearest(-20, 15);
+		[w.x, w.y] = NODES[w.node];
+		for (let i = 0; i < 60; i++) w.step(TICK, p, true);
+		assert.ok(w.clear);
+		clear = false;
+		const frames = [];
+		for (let k = 0; k < 900; k++) {
+			const out = w.step(TICK, hidden(k), true);
+			assert.deepEqual([w.knownX, w.knownY], [p.x, p.y]);
+			assert.equal(out.rounds.length, 0);
+			assert.notEqual(w.doing, 'press');
+			if (k % 6 === 0) frames.push([w.x, w.y, w.face, w.doing, ...w.path]);
+		}
+		assert.ok(frames.some(([x, y]) => x !== frames[0][0] || y !== frames[0][1]), 'he must search');
+		return frames;
+	};
+	const moved = trace((k) => body({ x: 3 + k / 100, y: -6, health: 5, stance: 'crouched', lean: 1 }));
+	assert.deepEqual(moved, trace(() => body()));
+});
+
+test('a sound gives away one position within earshot and smoke never closes the walking graph', () => {
+	const nodes = [[0, 0], [7, 0], [14, 0], [21, 0]];
+	const w = new Warden({ nodes, floor: 0, sight: () => false, traversable: () => true, seed: 7, tier: 1 });
+	w.place(body({ x: 21, y: 0 }));
+	assert.deepEqual(w.route(0, 3).at(-1), 3);
+	const hear = (x, signal) => {
+		w.step(TICK, body({ x, y: 0, ...signal }), true);
+		assert.equal(w.clear, false);
+		return w.knownX;
+	};
+	assert.equal(hear(42, { firing: true }), 21);
+	assert.equal(hear(18, { reloading: true }), 18);
+	assert.equal(w.doing, 'press');
+	assert.equal(hear(16, { reloading: true }), 18);
+	assert.equal(hear(15, {}), 18);
+	assert.equal(hear(12, { firing: true }), 12);
+
+	// No graph path through a real wall means no direct fallback either.
+	const blocked = new Warden({ nodes: [[0, 0], [8, 0]], floor: 0, sight: () => false, seed: 8, tier: 1 });
+	const p = body({ x: 12, y: 0, reloading: true });
+	blocked.place(p);
+	assert.deepEqual(blocked.route(0, 1), []);
+	for (let i = 0; i < 480; i++) blocked.step(TICK, p, true);
+	assert.deepEqual([blocked.x, blocked.y], [0, 0]);
+});
+
+test('mid-leg decisions stay clear of solid cover and a cornered Warden makes space', () => {
+	for (const seed of SEEDS) {
+		fight({ seed, tier: 0, seconds: 30, model: (t) => body({ x: -5 + (Math.floor(t) % 2 ? 1.5 : 0), y: 14, speed: 1.5 }), each(w) {
+			for (const [x0, y0, , x1, y1] of BOXES)
+				assert.ok(w.x < x0 || w.x > x1 || w.y < y0 || w.y > y1, `seed ${seed} at ${w.x},${w.y}`);
+		}});
+	}
+	const nodes = [[0, 0], [8, 0], [-6, 0]];
+	const w = new Warden({ nodes, floor: 0, sight: () => true, seed: 91, tier: 2 });
+	const p = body({ x: 15, y: 0 });
+	w.place(p);
+	w.x = w.y = w.node = 0;
+	for (let i = 0; i < 48; i++) w.step(TICK, p, true);
+	assert.equal(w.x, 0, 'holds at a good distance');
+	p.x = 2;
+	for (let i = 0; i < 90; i++) {
+		w.step(TICK, p, true);
+		assert.ok(w.x <= 0);
+	}
+	assert.ok(w.x < -2 && Math.abs(w.face) < 0.01);
+});
+
+test('he_presses_on_a_reload, and when he sees you hurt: he closes on you; otherwise he holds his ground', () => {
 	/** Moving 3 m every 4 s (never camped), reloading or hurt from `at` seconds. */
 	const run = (seed, tier, cause) => {
 		let at;
 		const r = fight({
 			seed, tier, harmless: true, seconds: 18,
+			start(w) {
+				// Both players start in view across the north lane. Every
+				// seed can witness the injury before deciding to press.
+				w.x = -20;
+				w.y = 15;
+				w.node = w.nearest(w.x, w.y);
+			},
 			model: (t, w) => {
 				// The cause starts once he has settled in to fight from ten metres or more.
-				if (at === undefined && t > 3 && t < 14 && (w.doing === 'fight' || w.doing === 'hold') && !w.path.length && Math.hypot(w.x - -5, w.y - 14) > 10) at = t;
+				if (at === undefined && t > 1 && w.clear && w.doing === 'fight' && !w.path.length && Math.hypot(w.x - -5, w.y - 14) > 10) at = t;
 				const on = at !== undefined && t >= at && t < at + carbine.reload;
 				return body({ x: -5 + (Math.floor(t / 4) % 2) * 3, y: 14, reloading: cause === 'reload' && on, health: cause === 'hurt' && on ? 30 : 100 });
 			}
@@ -387,7 +471,7 @@ test('he_presses_on_a_reload, and when you are hurt: he closes on you; otherwise
 		assert.ok(!calm.frames.some((f) => f.doing === 'press'), 'pressed with no cause');
 		pressed++;
 	}
-	assert.ok(pressed >= 24, `${pressed} presses judged`);
+	assert.equal(pressed, 48);
 	console.log(`${pressed} presses judged, each against the same round with no cause`);
 	// The hurt threshold is the tier's aggression: 50 health presses tiers II and III, not I.
 	assert.ok(TIERS[0].press < 50 && TIERS[1].press >= 50 && TIERS[2].press >= 50);
@@ -414,7 +498,7 @@ function noviceMatch(seed, tier) {
 	const score = [0, 0];
 	while (score[0] < 3 && score[1] < 3) {
 		const n = { hp: 100, hurt: -9, mag: 30, reload: 0, seen: 0, shot: 0, burst: 0, rest: 0, fired: false };
-		const me = (t) => body({ x: -5 + (Math.floor(t) % 2 ? 1.5 : -1.5), health: n.hp, reloading: n.reload > 0, firing: n.fired });
+		const me = (t) => body({ x: -5 + 1.5 * Math.sin(1.4 * t), speed: Math.abs(2.1 * Math.cos(1.4 * t)), health: n.hp, reloading: n.reload > 0, firing: n.fired });
 		w.place(me(0));
 		for (let k = 0; k < 210; k++) w.step(TICK, me(0), false);
 		let winner = 2;
@@ -433,6 +517,9 @@ function noviceMatch(seed, tier) {
 			if (n.reload > 0 && (n.reload -= TICK) <= 0) n.mag = 30;
 			n.rest -= TICK;
 			n.shot -= TICK;
+			// Waiting to acquire the target cannot bank five rounds for
+			// an instantaneous burst. Keep fractional time inside a burst.
+			if (n.burst === 0) n.shot = Math.max(0, n.shot);
 			if (at && n.seen >= REACT && n.burst <= 0 && n.rest <= 0 && n.mag > 0 && n.reload <= 0) n.burst = 5;
 			if (!at) n.burst = 0;
 			while (at && n.burst > 0 && n.shot <= 0 && n.mag > 0) {
@@ -461,7 +548,7 @@ test('a novice wins most matches at the first tier, and fewer at each tier above
 	const won = TIERS.map((_, tier) => seeds.filter((seed) => noviceMatch(seed, tier)).length);
 	console.log('novice matches won of 60, by tier: ' + won.join(', '));
 	assert.ok(won[0] > 30, `the novice won ${won[0]} of 60 at tier I`);
-	assert.ok(won[0] > won[1] && won[1] >= won[2]);
+	assert.ok(won[0] > won[1] && won[1] > won[2]);
 });
 
 test('the same seed and the same player replay him exactly at 30 and at 120 frames a second', () => {
