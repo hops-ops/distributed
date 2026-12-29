@@ -1236,8 +1236,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		// The loading page hides the world. Once the player has appeared,
 		// keep streaming the scene at a lower rate while materials compile.
 		// Draw immediately when ready. Controls above still run every tick.
-		const compiling = joining?.kind === 'initial' && joining.status === 'pending' &&
-			joining.readyAt.player !== undefined && !complete(activeDevice);
+		const loading = joining?.kind === 'initial' && joining.status === 'pending';
+		const compiling = loading && joining.readyAt.player !== undefined && !complete(activeDevice);
 		if (incomplete || studio || closingPreview || (covered && now - last < 100) ||
 			(compiling && now - last < 64) || !pacing.canRender(activeDevice)) {
 			const owner = pit.me();
@@ -1508,8 +1508,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			if (priorOrbit && !first) view.setCamera(priorOrbit[0], priorOrbit[1], priorOrbit[2]);
 			priorOrbit = undefined;
 		}
+		// The exponential follow uses the same elapsed time as the player.
+		// Capping it like a physics step leaves the camera behind after a hitch.
 		if (me !== undefined) view.setFollow(me.rx * ROOM_SIZE + me.x,
-			me.z + (airfield && first ? 1.62 : 1.2), me.ry * ROOM_SIZE + me.y, dt * 1000);
+			me.z + (airfield && first ? 1.62 : 1.2), me.ry * ROOM_SIZE + me.y, elapsedMs);
 		trauma.add(view.struck());
 		const shake = trauma.update(dt);
 		if (reduceMotion.matches) view.shake(0, 0, 0);
@@ -1603,7 +1605,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				me.rx * ROOM_SIZE + me.x, me.ry * ROOM_SIZE + me.y, me.vx ?? 0, me.vy ?? 0
 			);
 		}
-		pacing.submitted(submitted, rideTimings.completed);
+		pacing.submitted(submitted, rideTimings.completed, !loading && !covered);
 		if (arrival?.status === 'pending') {
 			pit.reportArrivalFrame({
 				attempt: arrival.id,

@@ -62,7 +62,7 @@ export class FramePacing {
 
 	get pixels(): number { return PIXELS[this.level]; }
 
-	submitted(now = performance.now(), completed?: (start: number, elapsed: number) => void): void {
+	submitted(now = performance.now(), completed?: (start: number, elapsed: number) => void, visible = true): void {
 		const device = this.device;
 		if (!device) return;
 		this.outstanding++;
@@ -71,16 +71,22 @@ export class FramePacing {
 			if (this.device !== device) return;
 			this.outstanding--;
 			const end = performance.now();
-			this.completed(now, end);
+			this.completed(now, end, visible);
 			completed?.(now, end - now);
 		};
 		void device.queue.onSubmittedWorkDone().then(release, release);
 	}
 
-	private completed(submitted: number, now: number): void {
+	private completed(submitted: number, now: number, visible: boolean): void {
 		const latency = now - submitted;
 		this.longest = Math.max(this.longest, latency);
 		this.latency += (latency - this.latency) * (this.samples ? 0.15 : 1);
+		// Covered frames may lack whole materials or run at a fraction of
+		// the display rate. Start a fresh quality window on return to play.
+		if (!visible) {
+			this.start = 0;
+			return;
+		}
 		if (!this.start || now - this.start > 12_000) {
 			this.start = now;
 			this.slow = this.fast = this.samples = this.blocked = 0;

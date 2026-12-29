@@ -76,6 +76,31 @@ test('a single missed frame leaves the resolution alone, sustained pressure lowe
 	assert.ok(pacing.pixels >= pixels);
 });
 
+test('covered draws free the GPU slot without changing the visible resolution', async t => {
+	let time = 100;
+	t.mock.method(performance, 'now', () => time);
+	const pacing = new FramePacing();
+	const initial = pacing.pixels;
+	const { device } = adapter();
+	device.queue.onSubmittedWorkDone = () => Promise.resolve();
+	const sample = async (visible, latency) => {
+		assert.ok(pacing.canRender(device));
+		pacing.submitted(time, undefined, visible);
+		time += latency;
+		await Promise.resolve();
+		assert.equal(pacing.stats().inFlight, 0);
+	};
+	for (let i = 0; i < 70; i++) {
+		await sample(false, 4);
+		time += 60;
+	}
+	assert.equal(pacing.pixels, initial);
+	for (let i = 0; i < 40; i++) await sample(false, 60);
+	assert.equal(pacing.pixels, initial);
+	for (let i = 0; i < 300; i++) await sample(true, 10);
+	assert.ok(pacing.pixels > initial);
+});
+
 test('driving distinguishes deferred frames, blocked callbacks and late replies without counting time in a hidden tab', () => {
 	const ride = new RideTimings();
 	ride.drawn(true, 0);
