@@ -1,9 +1,9 @@
 //! Reusable `three-rs-wasm` client renderer for `distributed_game` titles.
 //!
 //! Host builds expose the pure layer: [`math`], [`coords`], [`camera`],
-//! [`scene`], [`mesh`], [`material`], [`lighting`], [`input`] and
-//! [`config`]. Games and this crate's unit tests use that layer without a
-//! GPU.
+//! [`scene`], [`mesh`], [`material`], [`lighting`], [`input`],
+//! [`character`] and [`config`]. Games and this crate's unit tests use
+//! that layer without a GPU.
 //!
 //! On `wasm32` the [`gpu`] module mounts a canvas, owns the
 //! `three-rs-wasm` scene and runs the WebGPU frame. Downstream wasm crates
@@ -17,6 +17,7 @@
 #![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
 
 pub mod camera;
+pub mod character;
 pub mod config;
 pub mod coords;
 pub mod input;
@@ -40,6 +41,10 @@ pub use three_rs_wasm;
 pub use wgpu;
 
 pub use camera::{CameraRig, ViewMode};
+pub use character::{
+    inspect_glb, CharacterError, CharacterInfo, ClipBlend, ShadowSettings, FOX_ATTRIBUTION,
+    FOX_GLB, FOX_METRE_SCALE,
+};
 pub use config::{ConfigError, RendererConfig};
 pub use coords::{game_to_three, three_to_game, yaw_to_quaternion};
 pub use input::OrbitInput;

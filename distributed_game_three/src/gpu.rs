@@ -30,7 +30,10 @@ use crate::mesh::MeshData;
 use crate::scene::Transform;
 use crate::THREE_RS_REV;
 
+mod character;
 mod photo;
+
+pub use character::Character;
 
 /// GPU / scene failure as a string the page can show.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1124,7 +1127,7 @@ fn canvas_size(canvas: &HtmlCanvasElement, max_pixels: Option<u32>) -> ((f64, f6
     ((f64::from(width), f64::from(height)), pixels.into())
 }
 
-fn to_three(v: Vec3) -> Vector3 {
+pub(crate) fn to_three(v: Vec3) -> Vector3 {
     Vector3::new(v.x, v.y, v.z)
 }
 

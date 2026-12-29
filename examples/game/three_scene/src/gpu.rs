@@ -3,8 +3,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use distributed_game_three::gpu::{listen_orbit, GpuApp, GpuNode, OrbitListeners, Pose};
-use distributed_game_three::{RendererConfig, Vec3};
+use distributed_game_three::gpu::{listen_orbit, Character, GpuApp, OrbitListeners, Pose};
+use distributed_game_three::{RendererConfig, ShadowSettings, Vec3, FOX_GLB, FOX_METRE_SCALE};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
@@ -15,7 +15,7 @@ use crate::layout::{connected_floors, outside_walls, ramp, WALL_HEIGHT};
 pub struct SceneApp {
     app: Rc<RefCell<GpuApp>>,
     listeners: RefCell<Option<OrbitListeners>>,
-    marker: GpuNode,
+    fox: RefCell<Character>,
     frames: Cell<u32>,
 }
 
@@ -28,47 +28,78 @@ impl SceneApp {
     /// A string naming the adapter, surface or mesh failure.
     pub async fn mount(canvas: HtmlCanvasElement) -> Result<SceneApp, JsValue> {
         console_error_panic_hook::set_once();
-        let mut gpu = GpuApp::mount(canvas.clone(), RendererConfig::default())
+        let mut config = RendererConfig::default();
+        config.lighting.sun_intensity = 1.6;
+        config.lighting.hemi_intensity = 0.85;
+        config.background = 0x1a2228;
+        let mut gpu = GpuApp::mount(canvas.clone(), config)
             .await
             .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        gpu.enable_shadows(ShadowSettings {
+            extent: 24.0,
+            far: 120.0,
+            ..ShadowSettings::character()
+        })
+        .map_err(|err| JsValue::from_str(&err.to_string()))?;
         let root = gpu.insert_group();
         for floor in connected_floors() {
-            gpu.spawn_mesh(root, &floor.mesh(), 0x3d4a3a, Pose::default())
+            let node = gpu
+                .spawn_mesh(root, &floor.mesh(), 0x8a9a78, Pose::default())
+                .map_err(|err| JsValue::from_str(&err.to_string()))?;
+            gpu.set_shadows(node, false, true)
                 .map_err(|err| JsValue::from_str(&err.to_string()))?;
         }
-        gpu.spawn_mesh(root, &ramp().mesh(), 0x8a6a3a, Pose::default())
+        let ramp = gpu
+            .spawn_mesh(root, &ramp().mesh(), 0x8a6a3a, Pose::default())
+            .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        gpu.set_shadows(ramp, true, true)
             .map_err(|err| JsValue::from_str(&err.to_string()))?;
         for (x, y, size_x, size_y) in outside_walls() {
-            gpu.spawn_box(
-                root,
-                0x6b5a48,
-                Pose {
-                    position: Vec3::new(f64::from(x), f64::from(WALL_HEIGHT) * 0.5, f64::from(y)),
-                    scale: Vec3::new(f64::from(size_x), f64::from(WALL_HEIGHT), f64::from(size_y)),
-                    yaw: 0.0,
-                },
-            )
-            .map_err(|err| JsValue::from_str(&err.to_string()))?;
+            let wall = gpu
+                .spawn_box(
+                    root,
+                    0x6b5a48,
+                    Pose {
+                        position: Vec3::new(
+                            f64::from(x),
+                            f64::from(WALL_HEIGHT) * 0.5,
+                            f64::from(y),
+                        ),
+                        scale: Vec3::new(
+                            f64::from(size_x),
+                            f64::from(WALL_HEIGHT),
+                            f64::from(size_y),
+                        ),
+                        yaw: 0.0,
+                    },
+                )
+                .map_err(|err| JsValue::from_str(&err.to_string()))?;
+            gpu.set_shadows(wall, true, true)
+                .map_err(|err| JsValue::from_str(&err.to_string()))?;
         }
-        let marker = gpu
-            .spawn_sphere(
+        let mut fox = gpu
+            .spawn_character(
                 root,
-                0xc45c26,
+                FOX_GLB,
                 Pose {
-                    position: Vec3::new(4.0, 0.6, 4.0),
-                    scale: Vec3::new(1.2, 1.2, 1.2),
-                    yaw: 0.0,
+                    position: Vec3::new(8.0, 0.0, 4.0),
+                    scale: Vec3::new(FOX_METRE_SCALE, FOX_METRE_SCALE, FOX_METRE_SCALE),
+                    yaw: 0.9,
                 },
+                true,
             )
             .map_err(|err| JsValue::from_str(&err.to_string()))?;
-        gpu.set_follow(Vec3::new(8.0, 1.2, 4.0));
+        fox.play("Walk")
+            .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        gpu.set_follow(Vec3::new(8.0, 0.55, 4.0));
+        gpu.camera_mut().set_babylon_orbit(-0.7, 0.92, 9.0);
         let app = Rc::new(RefCell::new(gpu));
         let listeners =
             listen_orbit(&canvas, &app).map_err(|err| JsValue::from_str(&err.to_string()))?;
         Ok(Self {
             app,
             listeners: RefCell::new(Some(listeners)),
-            marker,
+            fox: RefCell::new(fox),
             frames: Cell::new(0),
         })
     }
@@ -78,7 +109,7 @@ impl SceneApp {
         self.listeners.borrow_mut().take();
     }
 
-    /// Advance the marker and present one frame.
+    /// Advance the fox and present one frame.
     ///
     /// # Errors
     ///
@@ -87,11 +118,21 @@ impl SceneApp {
         let mut gpu = self.app.borrow_mut();
         self.frames.set(self.frames.get().wrapping_add(1));
         let t = f64::from(self.frames.get()) * dt_ms.max(1.0) / 1000.0;
+        let cycle = (t * 0.35).sin() * 0.5 + 0.5;
+        let mut fox = self.fox.borrow_mut();
+        fox.crossfade("Walk", "Run", cycle)
+            .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        fox.update(&mut gpu, dt_ms.max(1.0) / 1000.0)
+            .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        let yaw = 0.9 + t * 0.45;
         gpu.set_position(
-            self.marker,
-            Vec3::new(4.0 + t.sin() * 2.0, 0.6, 4.0 + t.cos() * 1.5),
+            fox.root(),
+            Vec3::new(8.0 + yaw.cos() * 1.4, 0.0, 4.0 + yaw.sin() * 1.1),
         )
         .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        gpu.set_yaw(fox.root(), yaw + std::f64::consts::FRAC_PI_2)
+            .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        gpu.set_follow(Vec3::new(8.0, 0.55, 4.0));
         gpu.render()
             .map_err(|err| JsValue::from_str(&err.to_string()))
     }
