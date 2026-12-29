@@ -18,6 +18,7 @@ pub struct SceneApp {
     foxes: RefCell<Vec<Character>>,
     frames: Cell<u32>,
     shadows: Cell<bool>,
+    held: Cell<bool>,
 }
 
 #[wasm_bindgen]
@@ -131,7 +132,27 @@ impl SceneApp {
             foxes: RefCell::new(foxes),
             frames: Cell::new(0),
             shadows: Cell::new(shadows),
+            held: Cell::new(false),
         })
+    }
+
+    /// Freeze every Fox on `clip` at `time` seconds so two captures share a pose.
+    ///
+    /// # Errors
+    ///
+    /// A string when the clip is missing or the mixer rejects the sample.
+    #[wasm_bindgen(js_name = holdPose)]
+    pub fn hold_pose(&self, clip: &str, time: f64) -> Result<(), JsValue> {
+        let mut gpu = self.app.borrow_mut();
+        for fox in self.foxes.borrow_mut().iter_mut() {
+            fox.play(clip)
+                .map_err(|err| JsValue::from_str(&err.to_string()))?;
+            fox.update(&mut gpu, time.max(0.0))
+                .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        }
+        self.held.set(true);
+        gpu.render()
+            .map_err(|err| JsValue::from_str(&err.to_string()))
     }
 
     /// Drop listeners so a remount sees one orbit response per gesture.
@@ -146,15 +167,17 @@ impl SceneApp {
     /// A string when the device rejects the frame.
     pub fn render(&self, dt_ms: f64) -> Result<(), JsValue> {
         let mut gpu = self.app.borrow_mut();
-        self.frames.set(self.frames.get().wrapping_add(1));
-        let t = f64::from(self.frames.get()) * dt_ms.max(1.0) / 1000.0;
-        let cycle = (t * 0.35).sin() * 0.5 + 0.5;
-        let dt = dt_ms.max(1.0) / 1000.0;
-        for fox in self.foxes.borrow_mut().iter_mut() {
-            fox.crossfade("Walk", "Run", cycle)
-                .map_err(|err| JsValue::from_str(&err.to_string()))?;
-            fox.update(&mut gpu, dt)
-                .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        if !self.held.get() {
+            self.frames.set(self.frames.get().wrapping_add(1));
+            let t = f64::from(self.frames.get()) * dt_ms.max(1.0) / 1000.0;
+            let cycle = (t * 0.35).sin() * 0.5 + 0.5;
+            let dt = dt_ms.max(1.0) / 1000.0;
+            for fox in self.foxes.borrow_mut().iter_mut() {
+                fox.crossfade("Walk", "Run", cycle)
+                    .map_err(|err| JsValue::from_str(&err.to_string()))?;
+                fox.update(&mut gpu, dt)
+                    .map_err(|err| JsValue::from_str(&err.to_string()))?;
+            }
         }
         gpu.render()
             .map_err(|err| JsValue::from_str(&err.to_string()))

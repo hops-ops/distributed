@@ -572,6 +572,17 @@ smoke() {
 	"$HERE/renderer/build.sh"
 	arrival_tests() (cd "$CLIENT" && GAME_DEMOS_BIN="$BIN" npm run --silent test:arrival)
 	keep_output arrival-tests arrival_tests
+	log "three_scene: frozen Fox pose, lit ground and contact shadow"
+	"$HERE/three_scene/build.sh"
+	shadow_tests() (
+		cd "$CLIENT"
+		if [[ -z "${DISPLAY:-}" ]] && command -v xvfb-run >/dev/null; then
+			xvfb-run -a npm run --silent test:character-shadows
+		else
+			npm run --silent test:character-shadows
+		fi
+	)
+	keep_output character-shadows shadow_tests
 	log "sveltekit: game client generated (deterministic); distributed build (GraphQL client, svelte-check, vite build + game codegen/WASM); headless Playwright"
 	ensure_sveltekit
 	ensure_client

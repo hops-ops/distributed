@@ -17,6 +17,7 @@ type SceneView = {
 	adapterName(): string;
 	shadowsEnabled(): boolean;
 	readback(): Promise<Uint8Array>;
+	holdPose(clip: string, time: number): void;
 };
 
 type SceneGlue = {
@@ -66,6 +67,7 @@ declare global {
 			remount(): Promise<string>;
 			adapterName(): string;
 			frameTimes(): number[];
+			holdPose(clip: string, time: number): void;
 			count: number;
 			shadows: boolean;
 		};
@@ -89,6 +91,7 @@ window.threeScene = {
 	},
 	adapterName: () => view.adapterName(),
 	frameTimes: () => frameTimes.slice(),
+	holdPose: (clip: string, time: number) => view.holdPose(clip, time),
 	count,
 	shadows
 };

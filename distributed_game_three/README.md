@@ -65,6 +65,11 @@ in that demo. The live habitats path does not load the Fox. Developers
 can add `guest=fox` to spawn it through `GpuApp::spawn_character`.
 `examples/game/three_scene` is a second consumer: connected floors,
 outside wall corners, a ramp and that Fox, with no Mob Pit room types.
+Heightfield triangles face +Y so the ground is visible from above and
+can receive the sun shadow. `examples/game/client` runs
+`npm run test:character-shadows` on a frozen Walk pose: ground pixels
+must differ from the sky, the patch under the Fox must darken with
+shadows on, and distant ground must stay put.
 `examples/game/three_scene/bench.sh` prints the adapter and frame times
 for 1, 20 and 100 animated Foxes with shadows off and on.
 

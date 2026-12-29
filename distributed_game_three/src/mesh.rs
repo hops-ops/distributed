@@ -118,13 +118,16 @@ impl Heightfield {
                 {
                     continue;
                 }
+                // Counter-clockwise from +Y so the front face is the lit
+                // ground. The opposite winding is culled from above and
+                // leaves the sky showing through.
                 indices.extend([
                     a,
-                    a + 1,
+                    a + nx as u32,
                     a + nx as u32 + 1,
                     a,
                     a + nx as u32 + 1,
-                    a + nx as u32,
+                    a + 1,
                 ]);
             }
         }
@@ -231,6 +234,28 @@ mod tests {
         let mesh = flat().mesh();
         assert_eq!(mesh.vertex_count(), 4);
         assert_eq!(mesh.indices.len(), 6);
+    }
+
+    #[test]
+    fn heightfield_mesh_faces_up_so_the_ground_is_not_culled() {
+        let mesh = flat().mesh();
+        let point = |index: u32| {
+            let i = index as usize * 3;
+            [
+                mesh.positions[i],
+                mesh.positions[i + 1],
+                mesh.positions[i + 2],
+            ]
+        };
+        for triangle in mesh.indices.as_chunks::<3>().0 {
+            let a = point(triangle[0]);
+            let b = point(triangle[1]);
+            let c = point(triangle[2]);
+            let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let ny = ab[2] * ac[0] - ab[0] * ac[2];
+            assert!(ny > 0.0, "heightfield triangle must face +Y, ny={ny}");
+        }
     }
 
     #[test]
