@@ -122,6 +122,14 @@ full material on every adapter. The yard, targets and carried guns
 share a [training shader](../src/render/training.wgsl). Practice loads
 only its own room and does not schedule outdoor terrain preparation.
 
+After the first playable frame on hardware, the range and yard
+[prepare](../src/render/warmup.rs) the shot, debris and grenade materials
+for both the main view and the scope. The scope uses one sample per pixel
+and the main view uses four, so each needs its own pipelines. They use
+the existing one-pixel lens placeholder and triangles that cover no pixels.
+The temporary draws retire after one frame. This keeps a short-lived
+impact from disappearing while the browser compiles its shader.
+
 A solo first-person session in the range or against the Warden needs
 no Vesper download. The camera follows an empty anchor. Visitors who
 share the firing mark appear once their bodies separate. Their outfits

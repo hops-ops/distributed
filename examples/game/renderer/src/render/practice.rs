@@ -2,7 +2,7 @@
 //! A new player or starting a drill only changes the bound geometry and uniforms.
 use super::{
     mesh_from, palette, set_colors, Arc, BufferAccess, BufferGeometry, GpuApp, GpuBuffer, Material,
-    MeshBasicMaterial, ShaderProgram, Side, Vector3,
+    MeshBasicMaterial, Object3D, ShaderProgram, Side, Vector3,
 };
 use crate::training::{
     light,
@@ -11,6 +11,7 @@ use crate::training::{
 use distributed_game_three::three_rs_wasm::math::Sphere;
 
 pub(super) struct Training {
+    pub warmup: Option<Object3D>,
     pub ground: Arc<Material>,
     pub replica: Arc<Material>,
     pub track: Arc<Material>,
@@ -54,6 +55,7 @@ impl Training {
             Arc::new(Material::Basic(surface))
         };
         Ok(Self {
+            warmup: None,
             replica: part(1., 0xffffff),
             track: part(2., 0x0c1d22),
             health: part(2., 0xffb257),

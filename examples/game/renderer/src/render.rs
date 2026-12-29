@@ -4882,7 +4882,7 @@ impl Inner {
                 None
             }
         } else {
-            None
+            self.training.as_mut().and_then(|site| site.warmup.take())
         };
         let output = if self.environment.is_some() {
             CanvasOutput::Retained

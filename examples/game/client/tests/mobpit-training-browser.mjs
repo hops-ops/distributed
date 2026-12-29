@@ -102,6 +102,19 @@ test('the generated range scores live fire at 10 and 100 metres and groups wall 
 		const { page, errors, models } = await open(server, 'Scout', 'range');
 		await checkRangeHud(page);
 		await capturePointer(page);
+		// Hardware translates materials asynchronously and omits the draws
+		// until they're ready. A first impact can be gone by then. Count any
+		// late requests through the first magnified hit without timing the GPU.
+		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable' && window.mobpit.feel().complete);
+		await page.evaluate(() => {
+			const device = GPUDevice.prototype;
+			const create = device.createRenderPipelineAsync;
+			window.lateMaterials = [];
+			device.createRenderPipelineAsync = function (descriptor) {
+				if (descriptor.label === 'material pipeline') window.lateMaterials.push(descriptor.multisample?.count ?? 1);
+				return create.call(this, descriptor);
+			};
+		});
 		await page.mouse.down({ button: 'right' });
 		await page.waitForFunction(() => window.mobpit.firearms().ads > 0.98);
 		await aim(page, -3.5, -6, 3.22);
@@ -127,6 +140,7 @@ test('the generated range scores live fire at 10 and 100 metres and groups wall 
 		assert.equal(far.training.last.target, 6, JSON.stringify(far.training));
 		assert.ok(Math.abs(far.training.last.distance - 10000) < 60);
 		assert.ok(far.training.last.time > 100 && far.training.last.time < 180);
+		assert.deepEqual(await page.evaluate(() => window.lateMaterials), [], 'the main and scope views had their first hit ready');
 		await page.keyboard.up('Shift');
 		await page.mouse.up({ button: 'right' });
 		await page.keyboard.press('KeyJ');

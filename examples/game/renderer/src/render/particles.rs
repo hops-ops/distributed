@@ -72,17 +72,23 @@ impl Particles {
         })
     }
 
-    pub fn material(&self, row: &EffectRow, look: &Look) -> Arc<Material> {
-        if look.kind == Kind::Bolt {
-            return self.bolt(row.color, row.radius);
-        }
+    pub(super) fn surface(&self, kind: Kind) -> MeshBasicMaterial {
         let mut m = MeshBasicMaterial::default();
         let p = &mut m.properties;
         p.vertex_program = Some(self.program.clone());
         p.side = Side::Double;
         p.fog = false;
-        p.transparent = look.kind != Kind::Canister;
+        p.transparent = kind != Kind::Canister;
         p.depth_write = !p.transparent;
+        m
+    }
+
+    pub fn material(&self, row: &EffectRow, look: &Look) -> Arc<Material> {
+        if look.kind == Kind::Bolt {
+            return self.bolt(row.color, row.radius);
+        }
+        let mut m = self.surface(look.kind);
+        let p = &mut m.properties;
         p.color = palette(row.color);
         // Salt each birth, without hashing frame time in the shader.
         let seed = row

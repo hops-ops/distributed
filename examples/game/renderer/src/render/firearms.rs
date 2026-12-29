@@ -405,6 +405,16 @@ pub(super) struct Arms {
 }
 
 impl Arms {
+    /// The scope uses one sample where the main picture uses four. Asking for
+    /// both pipelines here keeps a first impact visible through the glass.
+    pub(super) fn prepare_lens(&self, gpu: &mut GpuApp, camera: Object3D) -> Result<(), String> {
+        if let Some(pass) = self.pass.as_ref().filter(|p| p.lens.width == 1) {
+            gpu.render_to(camera, &pass.lens)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     pub fn stow(&mut self) {
         // Release depth, lens and mesh allocations. The adapter choice
         // survives holstering, death, driving and temporary menus.
