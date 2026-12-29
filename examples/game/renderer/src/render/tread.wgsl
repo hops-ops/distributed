@@ -66,8 +66,8 @@ fn tread(p:vec2<f32>,look:vec3<f32>,depth:f32,grit:f32,fine:f32)->Tread{
     let way=vec2(cos(print.z),sin(print.z));
     let across=sign(print.w)*vec2(-way.y,way.x);
     let scale=sunk/size;
-    // Down along the look until it meets the ground.
-    const HIGH=.6; const STEPS=14;
+    // Down along the look until it meets the ground, from above the highest rim of `dent`.
+    const HIGH=.86; const STEPS=16;
     let pace=(1.+HIGH)/f32(STEPS);
     let shift=vec2(dot(look.xz,across),dot(look.xz,way))*scale/max(-look.y,.22*length(look));
     var z=HIGH; var at=q-shift*HIGH; var over=z-dent(at,kind,worn,grit,fine);

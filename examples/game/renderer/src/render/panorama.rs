@@ -49,8 +49,9 @@ const SUN_SIDES=vec4(-1.92,-.64,.64,1.92); // where shadows were surveyed, from 
 
 pub(super) fn shader(binding: u32) -> String {
     format!(
-        "@group(1) @binding({binding}) var<storage,read> sky_pages:array<u32>;\n{}{}\n{}",
+        "@group(1) @binding({binding}) var<storage,read> sky_pages:array<u32>;\n{}{}\n{}\n{}",
         layout(),
+        include_str!("cloud_page.wgsl"),
         include_str!("panorama.wgsl"),
         include_str!("ranges.wgsl")
     )

@@ -22,7 +22,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
     result.normal=normalize(input.normal+offset*(1.-.68*max(snow,clamp(1.-s.color.a,0.,1.)))+loose);
     let broken=(u.view*vec4(outcrop_tilt*vec3(1.,1.,-1.),0.)).xyz;
     let round=(u.view*vec4(cobble.x,0.,-cobble.y,0.)).xyz*cobble.z;
-    result.normal=normalize(result.normal+.9*round);
+    result.normal=normalize(result.normal+.9*round*(1.-snow));
     let face=stone_face(normalize(input.normal+broken),s.view_position,outcrop.x,1.);
     result.normal=normalize(mix(result.normal,face,outcrop.y*(1.-.7*snow)));
     let mapped=(u.view*vec4(s6k_tilt.x,0.,-s6k_tilt.y,0.)).xyz;
@@ -33,13 +33,13 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
     result.roughness=mix(result.roughness,outcrop.z,outcrop.y);
     result.roughness=mix(result.roughness,mix(.62,.24,wet),cobble.z);
     result.roughness=mix(result.roughness,.94,cinders.x*(1.-wet)*.88);
-    result.roughness=mix(result.roughness,.88,snow);
     result.roughness=mix(result.roughness,s6k_rough,.72*s6k_on);
     result.emissive+=vec3(2.2,.29,.019)*cinders.y;
     let furrow=(u.view*vec4(tyre_slope.x,0.,tyre_slope.y,0.)).xyz;
     result.normal=normalize(result.normal+furrow);
     result.roughness=mix(result.roughness,.62-.33*wet,tyre_slope.z);
     if wet>0. {result=filmed(s,result,vec2(.6*wet*(1.-snow),pool.x),pool.yz);}
+    result=snowed(s,result);
     result.roughness=veiled(result.roughness);
     return without_sky(s,result,.24);
 }

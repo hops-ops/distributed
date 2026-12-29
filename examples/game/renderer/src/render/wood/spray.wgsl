@@ -3,6 +3,7 @@
 // long and 2.4 wide. Wood has a negative length. The shadow pass cuts them the
 // same way, so that the sun comes through between the leaves.
 const FERN=8;
+const CREEPER=9;
 
 // The wind takes a tree from the ground of its room up.
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
@@ -30,21 +31,24 @@ struct Twig {
 }
 fn plant_kind(uv:vec2<f32>)->i32{return i32(floor(uv.x*.125+.5)/64.);}
 
-// The frond of a fern, a unit long: pairs of toothed leaflets on a stalk.
-fn frond(uv:vec2<f32>)->Twig{
+// The frond of a fern, a unit long: pairs of toothed leaflets on a stalk. From afar one
+// pair stands for two or four.
+const FROND=.21;
+fn frond(uv:vec2<f32>,fine:f32)->Twig{
+    let pairs=19.*exp2(-clamp(ceil(log2(max(fine*57.,1.))),0.,2.));
     let key=floor(uv.x*.125+.5);
     let s=uv.y;
-    let x=(uv.x-8.*key+.10*sin(s*2.6+key)*s)*.21;
+    let x=(uv.x-8.*key+.10*sin(s*2.6+key)*s)*FROND;
     let out=abs(x);
     let stalk=.0085-.006*s-out;
     let k=clamp((s-.10)/.90,0.,1.);
     let long=.20*pow(sin(3.1416*pow(k,.62)),.75);
-    let q=(s-out*.42)*19.+.5*step(0.,x);
+    let q=(s-out*.42)*pairs+.5*step(0.,x);
     let j=floor(q);
     let tip=out/max(long,.001);
-    let teeth=.09*abs(fract(out*62.)-.5);
+    let teeth=.09*mix(abs(fract(out*62.)-.5),.25,smoothstep(.002,.006,fine));
     let wide=.46*pow(max(1.-tip,0.),.55)-teeth;
-    let on=min(min((wide-abs(fract(q)-.5))/19.,s-.10),(.93+.12*leaf_hash(vec2(j+40.*step(0.,x),key))-tip)*long);
+    let on=min(min((wide-abs(fract(q)-.5))/pairs,s-.10),(.93+.12*leaf_hash(vec2(j+40.*step(0.,x),key))-tip)*long);
     let vein=smoothstep(0.,.10,abs(fract(q)-.5));
     return Twig(max(stalk,on),step(on,stalk)*.6,(.35+.45*leaf_hash(vec2(j,key+3.)))*(.6+.4*vein),0.);
 }
@@ -178,7 +182,8 @@ fn brushes(at:vec2<f32>,key:f32,fine:f32)->Twig{
         if id<.22 || out>.80 || (top.inside>0. && id<top.key) || twig.y<.15 || twig.y>3.1
             || abs(twig.x)>max(shoot_length(twig.y,1.25,.60),.25) {continue;}
         let turn=atan2(p.y-middle.y,p.x-middle.x)*needles/6.28319+40.*id;
-        let own=leaf_hash(vec2(floor(turn),one.x+91.*one.y));
+        // The count starts over somewhere on the way round, and a needle may stand there.
+        let own=leaf_hash(vec2(floor(turn)-needles*floor(floor(turn)/needles),one.x+91.*one.y));
         let left=.40+.40*own-out;
         // They get thinner to their points.
         let inside=min(left,(.27-.17*out-abs(fract(turn)-.5))*out*6.28319/needles+.02);
@@ -246,16 +251,41 @@ fn strewn(uv:vec2<f32>,fine:f32,habit:vec4<f32>,conifer:bool)->Twig{
     if conifer || fine>.03 || blade>0. || whole<-.12 {return Twig(blade,0.,tone,leaf.key);}
     return Twig(twigs(at,number%64.,habit.w),1.,.5,0.);
 }
+// The leaves of ivy hang over one another like tiles, their tips along the spray. From afar
+// each stands for several.
+fn tiled(at:vec2<f32>,key:f32,fine:f32)->Twig{
+    let cell=.36*exp2(ceil(log2(max(fine*3.5,1.))));
+    let p=(at+vec2(37.*key,0.))/cell;
+    let corner=floor(p-.5);
+    var top=Twig(-1.,0.,0.,-1.);
+    for(var k=0;k<4;k++){
+        let one=corner+vec2(f32(k&1),f32(k>>1u));
+        let id=leaf_hash(one);
+        let place=vec2(fract(id*57.3),fract(id*131.7));
+        let middle=one+.5+.7*(place-.5);
+        let there=middle*cell-vec2(37.*key,0.);
+        let d=p-middle;
+        // The spray is ragged: fewer leaves grow at its rim.
+        if dot(d,d)>.8 || id*.5+.85*abs(there.x)>.42+shoot_length(there.y,.75,.9) {continue;}
+        let turn=1.9*(fract(id*17.3)-.5);
+        let size=.62+.22*place.x;
+        let q=vec2(d.x*cos(turn)-d.y*sin(turn),d.x*sin(turn)+d.y*cos(turn))/size;
+        let leaf=cut_leaf(IVY,vec2(q.x,(q.y+.5)*LONG*.9),id*9.);
+        let inside=leaf.inside*size*.5*cell;
+        // The lower one lies on top.
+        if select(inside>top.inside,id>top.key || top.inside<=0.,inside>0.) {
+            top=Twig(inside,0.,clamp((.25+.55*fract(id*7.9)+.45*leaf.vein)*(.55+.45*leaf.quilt),0.,1.),id);
+        }
+    }
+    return top;
+}
 // What of a spray is at this place, for a pixel so `fine`.
 fn spray(uv:vec2<f32>,fine:f32)->Twig{
     let number=floor(uv.x*.125+.5);
     let key=number%64.;
     let kind=plant_kind(uv);
-    if kind==FERN {
-        if fine<.02 {return frond(uv);}
-        let k=clamp((uv.y-.1)/.9,0.,1.);
-        return Twig(.80*pow(sin(3.1416*pow(k,.62)),.75)-abs(uv.x-8.*number),0.,.4,0.);
-    }
+    if kind==FERN {return frond(uv,fine);}
+    if kind==CREEPER {return tiled(vec2(uv.x-8.*number,uv.y),key,fine);}
     var habit=vec4(.125,1.4,0.,.30);
     switch kind {
         case 2: {habit=vec4(.135,1.7,.9,.27);}

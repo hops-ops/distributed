@@ -61,6 +61,11 @@ of a 1,024 × 192 panorama. Sky and reflections blend between finished
 pages while the next page is being drawn. The extra controls use one
 additional uniform vector, with no change to the number of panoramas.
 
+Clouds shade the ground. `overcast.wgsl` looks from each place along the sunlight
+up to their height and reads the panorama there, so the sun and the ground go dark
+together. It fills two maps of 64 × 64 places in the shared climate block, one for
+the rooms around the eye and one for 2.5 km of plain.
+
 Live front motion, damage, snow and rainfall remain on the world clock.
 The GPU receives bounded phase offsets computed in double precision for
 the world cover, erosion, rotating deck and separate noise wavelengths.

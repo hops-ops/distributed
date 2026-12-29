@@ -184,7 +184,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let inside=1.-smoothstep(-.6,0.,s.color.b);
     var built=vec3(s.uv.x,s.uv.y,s.uv1.x);
     if dressed {built+=vec3(tone*17.3,fract(tone*7.3)*13.,fract(tone*3.7)*11.);}
-    let grit=stone_grit(built,away);
+    let grit=stone_grit(built,away).x;
     // A break is only as fresh as the noise lets it be near its rim.
     var fresh=0.;
     if s.color.a>.12 {fresh=smoothstep(.30,.62,s.color.a+.35*(stone_noise(built,900.)-.5));}
