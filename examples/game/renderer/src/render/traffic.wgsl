@@ -94,7 +94,12 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32> {
             // sprung body follows weight transfer under braking and cornering.
             let right=p.z>0.;
             let spin=select(u.custom[5].zw,u.custom[5].xy,code==1);
-            let wheel=wheel_rotate(p.xy-centre,-select(spin.x,spin.y,right))+centre;
+            let lift=select(u.custom[12].zw,u.custom[12].xy,code==1);
+            let flat=select(u.custom[13].zw,u.custom[13].xy,code==1);
+            // The tread turns through a fixed contact patch as the rim
+            // sinks. Flatten the rubber only below the wheel centre.
+            let tyre=wheel_rotate(p.xy-centre,-select(spin.x,spin.y,right))+centre;
+            let wheel=vec2(tyre.x,max(tyre.y,select(flat.x,flat.y,right))+select(lift.x,lift.y,right));
             if code==2 { return vec3(wheel,p.z); }
             let pivot=vec2(car.x,sign(p.z)*u.custom[2].x);
             let dir=wheel_rotate(vec2(wheel.x,p.z)-pivot,-select(car.z,action.x,right))+pivot;

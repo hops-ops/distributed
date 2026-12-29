@@ -18,7 +18,9 @@ mod damage;
 mod drive;
 pub mod incident;
 mod motion;
+pub mod ruts;
 mod seats;
+pub mod taxi;
 pub use drive::{Impact, Obstacle};
 pub use seats::Seat;
 
@@ -30,6 +32,7 @@ const LAST: u8 = 250;
 const PER_BLOCK: u8 = 10;
 const RAISED: u8 = 2;
 const OCCUPIED: u8 = 4;
+const SERVICE: u8 = 5;
 const DAMAGED: u8 = 3;
 const FORMAT: u8 = 1;
 
@@ -175,6 +178,8 @@ impl Drive {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vehicle {
+    /// Only a resident at the wheel can hold a local route.
+    pub taxi: Option<taxi::Taxi>,
     /// Seats occupied by local residents. The authority moves this mask
     /// from the parking row to the driver and back, independently of input.
     pub locals: u8,
@@ -200,6 +205,7 @@ impl Vehicle {
         drive.kind().map(|_| Self {
             drive,
             locals: 0,
+            taxi: None,
             dents: state.dents,
             x: state.x,
             y: state.y,
@@ -316,6 +322,7 @@ pub fn bays(c: &PitRoomContext) -> Vec<Vehicle> {
     let mut park = |n, x: f32, y: f32, a: f32| {
         let drive = Drive::new(base + n, a, 0.);
         slots.push(Vehicle {
+            taxi: None,
             locals: crowd::waiting(c.seed, drive),
             drive,
             dents: 0,
@@ -386,6 +393,7 @@ impl Parking {
             Some(&RAISED) => 9,
             Some(&DAMAGED) => 13,
             Some(&OCCUPIED) => 14,
+            Some(&SERVICE) => 19,
             _ => return default(),
         };
         if !(bytes.len() - 1).is_multiple_of(size) || bytes.len() > 1 + size * LAST as usize {
@@ -398,6 +406,7 @@ impl Parking {
                 u32::from(row[0]) | (u32::from(u16::from_le_bytes([row[5], row[6]])) & 16383) << 8,
             );
             let v = Vehicle {
+                taxi: None,
                 drive,
                 x: coord(1),
                 y: coord(3),
@@ -418,16 +427,30 @@ impl Parking {
             {
                 return default();
             }
-            out.0.push(v);
+            if size == 19 && row[14] != 0 {
+                let Some(taxi) = taxi::Taxi::read(&row[14..]).and_then(|t| t.restore(v)) else {
+                    return default();
+                };
+                out.0.push(taxi);
+            } else {
+                out.0.push(v);
+            }
         }
         out
     }
 
     pub fn pack(&self) -> Vec<u8> {
-        let occupied = self.0.iter().any(|v| v.locals != 0);
+        self.encode(true)
+    }
+
+    fn encode(&self, save: bool) -> Vec<u8> {
+        let occupied = self.0.iter().any(|v| v.locals != 0 || v.taxi.is_some());
         let damaged = occupied || self.0.iter().any(|v| v.dents != 0);
         let raised = damaged || self.0.iter().any(|v| v.z.abs() >= 0.001);
-        let (format, size) = if occupied {
+        let service = self.0.iter().any(|v| v.taxi.is_some());
+        let (format, size) = if service {
+            (SERVICE, 19)
+        } else if occupied {
             (OCCUPIED, 14)
         } else if damaged {
             (DAMAGED, 13)
@@ -452,6 +475,14 @@ impl Parking {
             }
             if occupied {
                 out.push(v.locals);
+            }
+            if service {
+                let mut info = v.taxi.map_or([0; 5], taxi::Taxi::bytes);
+                if !save {
+                    // No curb patch for each tenth of a second at a stop.
+                    info[4] = 0;
+                }
+                out.extend_from_slice(&info);
             }
         }
         out
@@ -510,10 +541,18 @@ impl RoomMovement {
     }
 
     pub fn parking_bytes(&self) -> Vec<u8> {
+        self.encode_parking(true)
+    }
+
+    pub fn visible_parking(&self) -> Vec<u8> {
+        self.encode_parking(false)
+    }
+
+    fn encode_parking(&self, save: bool) -> Vec<u8> {
         if self.layout.city.is_empty() && self.parking.0.is_empty() {
             Vec::new()
         } else {
-            self.parking.pack()
+            self.parking.encode(save)
         }
     }
 
@@ -530,6 +569,9 @@ impl RoomMovement {
         };
         let present = v.locals & seat.mask() != 0;
         v.locals &= !seat.mask();
+        if seat == Seat::DRIVER {
+            v.end_service();
+        }
         present
     }
 

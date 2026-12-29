@@ -107,6 +107,16 @@ opens the seed collection. Choose **Field guide** in the atlas for
 [interactive routes](http://localhost:5173/guide/) or see the
 [world guide](renderer/README.md#habitats) for controls and verification.
 
+From the signed-in game, choose **Player stats → Visit Coppercross** or open
+`/pit?city=1`. This opens the market in room `pit.20.-60` with your character.
+You can also open the map with **M** and choose **Visit** next to
+Coppercross. Choose **Entrance** on the city map to return. To travel on
+foot or by road, choose **Track**. The compass points to the market, about 2.53 km
+south-southeast of the entrance on the default seed.
+Use **Player stats → Return to entrance** to get back to `pit.0.0`.
+The [standalone market](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&toward=north)
+uses the local demo's guest login.
+
 In [Coppercross](renderer/README.md#walking-coppercross), the world keeps
 running while you explore furnished shops and climb the guild hall's six
 upper floors. The minimap switches to a floor plan as you enter. The
@@ -114,7 +124,10 @@ buildings share their damage across players and room restores. Outside,
 residents walk to the crossings in Vesper street clothes. Open **M** and
 point at a parked ride. Press **F** beside a door to drive or join a
 stopped car, then press **F** again at a stop to step out. **Shift + F**
-pulls an occupant out. Vehicles can cross the sidewalk and continue
+pulls an occupant out. A yellow cab stops west of the market crossroads
+and in the service lane behind the cottage. Stand by a door and press
+**F** when it stops to ride to the next stop. The driver yields to
+pedestrians and waits for closing doors. Vehicles can cross the sidewalk and continue
 into the countryside. The [driving guide](renderer/README.md#driving-and-skating) covers all seven
 rides and where to find them.
 

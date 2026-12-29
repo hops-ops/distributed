@@ -89,6 +89,9 @@ type Controls = { mx: number; my: number; buttons: number; shot: number };
 export class DrivePacing {
 	private previous?: Controls;
 	private phase = 0;
+	/** A repeated command is stretched over several draws. The displayed
+	 * car should follow that interpolation, even at full wheel speed. */
+	stretched = false;
 	private readonly capacity: number;
 
 	constructor(capacity: number) {
@@ -98,6 +101,18 @@ export class DrivePacing {
 	reset(): void {
 		this.previous = undefined;
 		this.phase = 0;
+		this.stretched = false;
+	}
+
+	// At 30 Hz a full replay buffer can account for just three seconds of
+	// driving. A turn and its release can each interrupt a blend and
+	// need an immediate repeat. Taper cubically over the last 40% of
+	// the window so those steps are still available late in a handoff.
+	// The rate floor limits any one blend to 69 ticks at capacity 90.
+	private repeatRate(slots: number, window: number): number {
+		if (slots <= 0) return 0;
+		const fraction = Math.min(1, slots / window);
+		return Math.max(0.6 / window, fraction * Math.min(1, 6 * fraction * fraction));
 	}
 
 	/** Interpolation time for this step, or undefined to hold a duplicate.
@@ -110,17 +125,27 @@ export class DrivePacing {
 		// Full rate through half the queue. Reserve four changes (e.g.
 		// brake, release, turn, straighten) even if replies stop entirely.
 		const reserve = Math.min(4, Math.floor(this.capacity / 4));
-		const rate = Math.min(1, Math.max(0, (this.capacity - reserve - pending) / (this.capacity / 2 - reserve)));
+		const window = Math.max(1, this.capacity / 2 - reserve);
+		const slots = this.capacity - reserve - pending;
+		const rate = this.repeatRate(slots, window);
 		if (changed || rate === 1) {
-			this.phase = 0;
+			// A turn or brake takes one tick. Start the stretched repeat
+			// on the next tick so the car keeps moving while replies lag.
+			// Never spend a reserved slot on that repeat.
+			this.phase = changed && slots > 1 ? 1 - this.repeatRate(slots - 1, window) : 0;
 		} else {
 			this.phase += rate;
 			if (this.phase < 1) return undefined;
 			this.phase -= 1;
 		}
 		this.previous = input;
-		// An urgent change always starts immediately. Repeated steps can
-		// interpolate across the longer interval when the server falls behind.
-		return changed ? tickMs : tickMs / Math.max(1 / 6, rate);
+		this.stretched = !changed && rate < 1;
+		if (!this.stretched) return tickMs;
+		// During the steeper taper use the remaining phase and the
+		// post-send rate to cover exactly the gap until the next step.
+		// New input interrupts this blend.
+		const ticks = rate > 1 / 3 ? 1 / rate :
+			Math.ceil((1 - this.phase) / this.repeatRate(Math.max(1, slots - 1), window));
+		return tickMs * Math.max(1, ticks);
 	}
 }

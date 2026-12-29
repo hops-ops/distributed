@@ -795,6 +795,7 @@ impl Environment {
         let end = weather.len() - deposits::SIZE - SHELTER_BYTES;
         let (rows, rest) = weather.split_at_mut(end);
         let rims = self.vista.rims(eye);
+        self.lamps[0][2] = self.cycle.weather.clock.hour as f32;
         let land = self.country.around(self.verge_seed, (focus.x, focus.y));
         let mut offset = 0;
         for part in [

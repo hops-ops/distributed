@@ -23,6 +23,12 @@ impl Panels {
             .max(self.grade(1).max(self.grade(7)).saturating_sub(3));
         f32::from(front.saturating_sub(5)) * 0.1
     }
+    /// Severe corner damage reaches a tyre. Front left and right, then
+    /// rear left and right, matching the four contact patches in the rig.
+    pub fn tyres(self) -> [f32; 4] {
+        [1, 7, 3, 5].map(|i| f32::from(self.grade(i).saturating_sub(8)) / 7.)
+    }
+
     pub fn alignment(self) -> f32 {
         let bent = |i| f32::from(self.grade(i).saturating_sub(8));
         (bent(1) - bent(7)) * 0.006
@@ -76,6 +82,7 @@ impl RoomMovement {
             _ => 6.4,
         };
         vehicle.dents = vehicle.damage(at, speed, speed);
+        vehicle.end_service();
         let length = length(vehicle.x - x, vehicle.y - y).max(0.01);
         Some([(vehicle.x - x) / length, (vehicle.y - y) / length])
     }
@@ -88,6 +95,7 @@ mod tests {
     #[test]
     fn scratches_are_local_and_severe_impacts_buckle_adjacent_panels() {
         let mut car = Vehicle {
+            taxi: None,
             drive: Drive::new(1, FRAC_PI_2, 0.),
             x: 0.,
             y: 0.,

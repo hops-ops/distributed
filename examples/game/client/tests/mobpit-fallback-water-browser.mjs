@@ -217,6 +217,14 @@ test('Babylon requests native habitat geometry only for the optional habitat vie
 		const notice = await event.boundingBox();
 		assert.ok(notice.width > 0 && notice.x + notice.width <= panel.x && notice.height < 40);
 		await capture(page, 'fallback-passage');
+		await page.setViewportSize({ width: 800, height: 400 });
+		const [chart, sections, cityRow] = await Promise.all(
+			[map, profile, page.locator('.chart-destination')].map(item => item.boundingBox())
+		);
+		assert.ok(chart.x + chart.width <= sections.x && chart.y < sections.y + sections.height &&
+			sections.y < chart.y + chart.height, 'passage diagrams sit beside the map in landscape');
+		assert.ok(cityRow.width > chart.width, 'the city controls span both columns');
+		await page.setViewportSize({ width: 800, height: 450 });
 		await page.getByRole('button', { name: 'Clear pin' }).click();
 		await page.waitForFunction(() => document.querySelector('.chart-key b').textContent.startsWith('You'));
 		await page.keyboard.press('Escape');

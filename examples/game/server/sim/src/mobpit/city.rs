@@ -3,6 +3,8 @@
 use super::{drainage, grid, ruin, upland, GameRecord};
 use std::cell::Cell;
 
+mod rubble;
+
 type Room = (i32, i32);
 type Cached = Option<(u32, Room, bool)>;
 thread_local! {
@@ -99,7 +101,15 @@ impl Damage {
             let prefix = &bytes[..bytes.len().min(usize::from(STREET) / 4)];
             &prefix[..prefix.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1)]
         }
-        walls(&self.0) == walls(&other.0)
+        let heaps = |damage: &Self| {
+            let start = usize::from(rubble::PILES) / 4;
+            let mut bytes = [0_u8; LOTS / 2];
+            if let Some(piles) = damage.0.get(start..) {
+                bytes[..piles.len()].copy_from_slice(piles);
+            }
+            bytes
+        };
+        walls(&self.0) == walls(&other.0) && heaps(self) == heaps(other)
     }
 
     pub fn grade(&self, member: u16) -> u8 {
@@ -203,7 +213,7 @@ impl Damage {
                 }
             }
             let mut nearest = 0.025;
-            b.parts(|_, p| {
+            let mut consider = |p: CitySolid| {
                 let dist = (p.x0 - x)
                     .max(x - p.x1)
                     .max(p.y0 - y)
@@ -214,8 +224,14 @@ impl Damage {
                     hit = Some(p.member);
                     nearest = dist;
                 }
-            });
+            };
+            b.parts(|_, p| consider(p));
+            b.debris(self, &mut consider);
             let Some(id) = hit else { continue };
+            if id >= rubble::PILES {
+                self.mark(id, self.grade(id).saturating_add(force).min(3));
+                return true;
+            }
             let level = level(id);
             let slot = (id % MEMBERS as u16) as u8;
             // Thick joists take three direct blows even from a laser.
@@ -234,6 +250,14 @@ impl Damage {
             // too little bearing wall is left, the stack it carried falls.
             if slot == DECK || (slot < FLIGHT && !b.supported(self, level)) {
                 let first = if slot == DECK { level + 1 } else { level };
+                // A new collapse can bury previously cleared rubble.
+                if first <= b.floors && b.standing(self, first) {
+                    for pile in b.piles() {
+                        if self.grade(pile) != 0 {
+                            self.mark(pile, 0);
+                        }
+                    }
+                }
                 for storey in first..=b.floors {
                     for part in 0..MEMBERS as u8 {
                         self.mark(b.id(storey, part), 3);
@@ -1129,6 +1153,103 @@ mod tests {
             }
         }
         assert_eq!(count, 153);
+    }
+
+    #[test]
+    fn broken_masonry_supports_a_walker_stops_a_shot_and_can_be_cleared() {
+        let buildings = buildings(DEFAULT_SEED, HUB);
+        let b = *buildings.iter().find(|b| b.trade == Trade::Hall).unwrap();
+        let mut room = RoomMovement::new(context(HUB));
+        let mut damage = Damage::default();
+        let [x, y] = b.center;
+        for _ in 0..3 {
+            assert!(damage.strike(&buildings, [x, y, b.floor(1) - 0.1], 1));
+        }
+        let fresh = damage.clone();
+        let report = |room: &mut RoomMovement, d: &Damage| {
+            let city = d.bytes().to_vec();
+            assert_eq!(Damage::read(&city), *d);
+            assert!(city.len() <= 512);
+            room.tell(&ruin::PiecesReport {
+                city,
+                ..Default::default()
+            });
+        };
+        report(&mut room, &damage);
+        let mut courses = Vec::new();
+        b.debris(&damage, |p| courses.push(b.world(p)));
+        assert_eq!(courses.len(), 6);
+        let peak = courses[2];
+        let (u, v) = ((peak.x0 + peak.x1) * 0.5, (peak.y0 + peak.y1) * 0.5);
+        let ray = Ray::new([u, v, 1.45], [0., 0., -1.], 1.46).mask(LAYER_PIECE);
+        let mut walker = PitState {
+            x: u,
+            y: y + 0.97,
+            travel: super::super::living::LIFT,
+            ..Default::default()
+        };
+        let mut high = 0_f32;
+        for _ in 0..36 {
+            walker = room.step(
+                walker,
+                PitInput {
+                    my: 127,
+                    ..Default::default()
+                },
+            );
+            high = high.max(walker.z);
+        }
+        assert!((high - peak.top).abs() < 0.01, "{high} {peak:?} {walker:?}");
+        for h in [0.78, 0.52, 0.26] {
+            let point = room.ground().raycast(&ray).unwrap().point;
+            assert!((point[2] - h).abs() < 0.01);
+            assert!(damage.strike(&buildings, point, 1));
+            assert!(!fresh.same_structure(&damage));
+            report(&mut room, &damage);
+        }
+        assert!(room.ground().raycast(&ray).is_none());
+        assert_eq!(room.debris.len(), 3);
+        assert!(room.debris.iter().all(|p| p.member == courses[3].member));
+        report(&mut room, &Damage::default());
+        assert!(room.debris.is_empty());
+    }
+
+    #[test]
+    fn every_pile_lands_on_the_remaining_slab_and_leaves_the_central_aisle_open() {
+        for x in 18..=22 {
+            for y in -62..=-58 {
+                for b in buildings(DEFAULT_SEED, (x, y)) {
+                    for first in 0..=b.floors {
+                        let mut damage = Damage::default();
+                        damage.mark(b.id(first, COLLAPSED), 3);
+                        let mut n = 0;
+                        b.debris(&damage, |p| {
+                            n += 1;
+                            assert!(p.x0 < p.x1 && p.y0 < p.y1 && p.top > p.base);
+                            assert!(p.x0 >= DOOR || p.x1 <= -DOOR, "{p:?} {b:?}");
+                            assert!(
+                                p.x0 > -b.width
+                                    && p.x1 < b.width
+                                    && p.y0 > -b.depth
+                                    && p.y1 < b.depth
+                            );
+                            if first > 0 {
+                                let f = b.stair(first - 1);
+                                assert!(
+                                    p.x1 <= f.x0
+                                        || p.x0 >= f.x1
+                                        || p.y0 >= f.start.max(f.end)
+                                        || p.y1 <= f.start.min(f.end),
+                                    "{b:?} {f:?} {p:?}"
+                                );
+                            }
+                            assert!((b.floor(first)..=b.floor(first) + 0.79).contains(&p.base));
+                        });
+                        assert_eq!(n, 6);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

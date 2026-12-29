@@ -1566,11 +1566,12 @@ struct RoomChunk {
 fn grid_buildings(
     gpu: &mut GpuApp,
     root: Object3D,
+    ctx: &PitRoomContext,
     layout: &PitRoomLayout,
     damage: &city::Damage,
     material: &Arc<Material>,
 ) -> Result<Option<Object3D>, String> {
-    let mesh = crate::architecture::city::boxes(&layout.city, damage);
+    let mesh = crate::architecture::city::boxes(ctx, &layout.city, damage);
     if mesh.positions.is_empty() {
         return Ok(None);
     }
@@ -2754,6 +2755,7 @@ impl Inner {
                         room.city_grid = grid_buildings(
                             &mut self.gpu,
                             room.root,
+                            &room.context,
                             &room.layout,
                             &room.city.damage,
                             &self.rock,
@@ -3105,7 +3107,8 @@ impl Inner {
         }
         let mut city_grid = None;
         if self.environment.is_none() {
-            city_grid = grid_buildings(&mut self.gpu, root, &layout, &city.damage, &self.rock)?;
+            city_grid =
+                grid_buildings(&mut self.gpu, root, &ctx, &layout, &city.damage, &self.rock)?;
             for platform in &layout.platforms {
                 let width = (platform.x1 - platform.x0) as f64;
                 let depth = (platform.y1 - platform.y0) as f64;
@@ -5998,6 +6001,8 @@ struct Drawn {
     drive: u32,
     #[serde(default)]
     pending_exit: u8,
+    #[serde(default)]
+    stretched: bool,
     #[serde(default)]
     dents: u32,
     #[serde(default)]

@@ -500,6 +500,7 @@ type Drawn = {
 	travel?: number;
 	drive?: number;
 	pending_exit?: number;
+	stretched?: boolean;
 	approach?: number;
 	dents?: number;
 	throttle?: number;
@@ -1413,6 +1414,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 					row.pulling = cabin.pulling;
 					row.locals = cabin.locals;
 				}
+				if (mine && predicting && player.drive && drivePacing.stretched) row.stretched = true;
 				if (mine) {
 					companions.show(player, view.view() === 'first', pit.training());
 					field?.companion(petKind(player.pet), player.petStatus);

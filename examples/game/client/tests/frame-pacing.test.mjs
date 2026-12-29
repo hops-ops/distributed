@@ -52,11 +52,12 @@ test('a long drive with no replies leaves room to brake, release and turn withou
 	const drive = new DrivePacing(90);
 	const gas = { mx: 0, my: 127, buttons: 0, shot: 0 };
 	let pending = 0;
-	for (let i = 0; i < 330; i++) {
+	for (let i = 0; i < 600; i++) {
 		const ms = drive.interval({ ...gas, yaw: i / 10 }, pending, tick);
 		if (i < 45) assert.equal(ms, tick);
 		if (ms !== undefined) {
-			assert.ok(ms >= tick && ms <= 200.001);
+			assert.ok(ms >= tick && ms <= tick * 82);
+			assert.equal(drive.stretched, ms > tick);
 			pending++;
 		}
 	}
@@ -68,6 +69,94 @@ test('a long drive with no replies leaves room to brake, release and turn withou
 	assert.equal(drive.interval(gas, 0, tick), tick, 'promptly resumes at full rate');
 	drive.reset();
 	assert.equal(drive.interval(gas, 88, tick), tick, 'another driver starts fresh');
+});
+
+test('a steering change is immediate and the next repeat carries it through a slow reply', () => {
+	const tick = 1000 / 30;
+	const gas = { mx: 0, my: 127, buttons: 0, shot: 0 };
+	const turn = { ...gas, mx: 96 };
+	for (const pending of [71, 78, 82, 83, 84]) {
+		const drive = new DrivePacing(90);
+		drive.interval(gas, 0, tick);
+		assert.equal(drive.interval(turn, pending, tick), tick);
+		assert.equal(drive.stretched, false);
+		const span = drive.interval(turn, pending + 1, tick);
+		assert.ok(span > tick, `no interpolation after the turn with ${pending} commands pending`);
+		assert.equal(drive.stretched, true);
+		assert.equal(drive.interval(turn, pending + 2, tick), undefined, 'no burst of repeats');
+		assert.equal(drive.interval({ ...turn, buttons: 1 }, pending + 2, tick), tick);
+	}
+	const drive = new DrivePacing(90);
+	assert.equal(drive.interval(turn, 85, tick), tick);
+	assert.equal(drive.interval(turn, 86, tick), undefined, 'the four reserved slots are for controls');
+});
+
+test('the final repeat slots interpolate across slow replies and a brake interrupts immediately', () => {
+	const drive = new DrivePacing(90);
+	const tick = 1000 / 30;
+	const gas = { mx: 0, my: 127, buttons: 0, shot: 0 };
+	assert.equal(drive.interval(gas, 0, tick), tick);
+	let age = 0;
+	let span = 0;
+	let pending = 82;
+	for (let i = 0; i < 320; i++) {
+		age++;
+		const ms = drive.interval(gas, pending, tick);
+		if (ms === undefined) continue;
+		if (span) assert.ok(Math.abs(age - span) <= 1, `${age} ticks until next input, ${span} interpolated`);
+		assert.ok(drive.stretched);
+		span = ms / tick;
+		age = 0;
+		pending++;
+	}
+	assert.equal(pending, 86);
+	assert.equal(drive.interval({ ...gas, buttons: 1 }, pending, tick), tick);
+	assert.equal(drive.stretched, false);
+});
+
+test('a slow room can take twelve seconds to welcome a driver without prediction running dry', () => {
+	const tick = 1000 / 30;
+	const gas = { mx: 0, my: 127, buttons: 0, shot: 0 };
+	const drive = new DrivePacing(90);
+	// Several commands are already outstanding in the previous room.
+	let pending = 32;
+	let until = 0;
+	for (let i = 0; i < 360; i++) {
+		assert.ok(i <= until + 1, `interpolation ran out at tick ${i}`);
+		const ms = drive.interval(gas, pending, tick);
+		if (ms !== undefined) {
+			pending++;
+			until = i + ms / tick;
+		}
+	}
+	assert.ok(pending >= 80 && pending < 86);
+	assert.equal(drive.interval({ ...gas, my: -127 }, pending, tick), tick);
+	assert.equal(drive.interval(gas, 2, tick), tick);
+});
+
+test('turning and straightening keep the car moving during a twelve-second handoff', () => {
+	const tick = 1000 / 30;
+	const gas = { mx: 0, my: 127, buttons: 0, shot: 0 };
+	const turn = { ...gas, mx: 127 };
+	// A turn and its release can interrupt two blends and draw down
+	// four commands. Try both a tap and a full second at every tick.
+	for (const held of [2, 32]) {
+		for (let start = 0; start < 360; start++) {
+			const drive = new DrivePacing(90);
+			let pending = 32;
+			let until = 0;
+			for (let i = 0; i < 360; i++) {
+				const input = i >= start && i < start + held ? turn : gas;
+				const span = drive.interval(input, pending, tick);
+				if (i === start || i === start + held) assert.equal(span, tick);
+				if ((i - until) * tick >= 250) assert.fail(`motion ran out at ${i} after turning at ${start} for ${held} ticks`);
+				if (span === undefined) continue;
+				pending++;
+				until = i + span / tick;
+			}
+			assert.ok(pending <= 86, 'four commands remain available for the driver');
+		}
+	}
 });
 
 test('a busy authority can drain the replay queue without a burst of stale commands', () => {

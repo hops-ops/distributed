@@ -238,6 +238,14 @@ try {
 				const { PIT_RULES } = await import('../src/generated/mobpit/constants.ts');
 				assert.ok(first.replayedInputs <= PIT_RULES.inputCapacity);
 				if (admissionDelay >= 1000) assert.ok(first.replayedInputs > 0);
+				// A car frozen in place can still complete every handoff.
+				// Distinguish a long hold with live draws from a browser
+				// that wasn't submitting frames while the room was late.
+				assert.ok(scene.ride.draw < 1000, `no frames submitted for ${scene.ride.draw} ms`);
+				if (admissionDelay <= 12_000) {
+					assert.ok(scene.longestHoldMs < 1000,
+						`moving car held for ${scene.longestHoldMs} ms, longest draw gap ${scene.ride.draw} ms`);
+				}
 			}
 		} else assert.equal(timings.length, count);
 		assert.ok(scene.calls.beginRenderPass > 0 && scene.avatars > 0);

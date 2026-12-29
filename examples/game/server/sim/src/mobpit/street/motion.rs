@@ -65,11 +65,17 @@ impl Vehicle {
         let top = if reverse { s.reverse } else { s.speed };
         let pull = if reverse { s.pull.min(3.45) } else { s.pull };
         let wear = Panels(self.dents);
+        let flat = if kind.enclosed() && self.dents != 0 {
+            wear.tyres().into_iter().fold(0., f32::max)
+        } else {
+            0.
+        };
+        let adhesion = surface.grip * (1. - 0.26 * flat);
         let torque = engine
             * pull
             * (1. - 0.60 * (initial / top).powi(2)).max(0.1)
             * (1. - 0.48 * wear.engine());
-        let grip = s.grip * surface.grip;
+        let grip = s.grip * adhesion;
         let powered = matches!(
             kind,
             Kind::Car | Kind::Truck | Kind::Motorcycle | Kind::Moped
@@ -90,8 +96,9 @@ impl Vehicle {
         };
         let brakes = s.brakes * service.max(if locking { 0.49 } else { 0. });
         let slip0 = (state.vy * fx - state.vx * fy).abs();
-        let drag = s.drag + speed * speed * 0.0036 + surface.drag + slip0 * 0.12;
-        let rolling = approach(speed, 0., DT * (brakes * surface.grip + drag));
+        let scrub = flat * (0.64 + 0.082 * initial);
+        let drag = s.drag + speed * speed * 0.0036 + surface.drag + slip0 * 0.12 + scrub;
+        let rolling = approach(speed, 0., DT * (brakes * adhesion + drag));
         let mut speed = if stopping {
             rolling
         } else {
@@ -119,6 +126,26 @@ impl Vehicle {
             target,
             (rack * DT).min((last - target).abs() * 0.38 + 0.012),
         );
+        // Steering can move the rack in the air. Brakes can lock the
+        // wheels. Neither can redirect the centre of mass until landing.
+        if !state.grounded() {
+            let mut drive = Drive::new(
+                self.drive.id(),
+                self.drive.yaw() + Drive::yaw_rate(state) * DT,
+                wheel,
+            );
+            drive.0 |= (u32::from(stopping || hand) << 29)
+                | (u32::from(engine.abs() > 0.02) << 30)
+                | (u32::from(hard) << 31);
+            return PitState {
+                x: state.x + state.vx * DT,
+                y: state.y + state.vy * DT,
+                drive: drive.0,
+                buf: (engine * 127.).round() as i8 as u8,
+                held: hand,
+                ..state
+            };
+        }
         let rear = match kind {
             Kind::Skateboard | Kind::Skates => 0.,
             _ => 0.5 * s.axles,
@@ -126,7 +153,14 @@ impl Vehicle {
         let curvature = libm::tanf(wheel * s.lock) / s.axles;
         let path = curvature / (1. + (curvature * rear).powi(2)).sqrt();
         let fast = ((initial - 2.) / 5.).clamp(0., 1.);
-        let available = grip * (1. - service * 0.38);
+        // Share the tyre budget between longitudinal force and cornering.
+        // Beyond peak grip, keep a little lateral friction during a slide.
+        let longitudinal = if stopping {
+            service * 0.86
+        } else {
+            0.76 * (torque.abs() / grip.max(0.01)).min(1.)
+        };
+        let available = grip * (1. - longitudinal * longitudinal).sqrt();
         let yaw_grip = if locking {
             s.grip * (1. + 1.05 * fast)
         } else {

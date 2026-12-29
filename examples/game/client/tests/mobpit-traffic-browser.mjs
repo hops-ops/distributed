@@ -85,7 +85,11 @@ async function stopAndPark(page, lateParking = false) {
 	}, lateParking);
 	await page.keyboard.press('KeyF');
 	await expectDriver(page, 0);
-	await page.waitForFunction(() => window.mobpit.renderer.soundFrame()[75] === 0);
+	// Stop this motor in both sound slots. A passing cab remains audible.
+	await page.waitForFunction(id => {
+		const audio = window.mobpit.renderer.soundFrame();
+		return audio[75] !== id && audio[87] !== id;
+	}, await continuity.evaluate(t => t.id));
 	await page.locator('.field-wheels').waitFor({ state: 'hidden' });
 	const trace = await continuity.evaluate(t => { t.running = false; return t; });
 	await continuity.dispose();
@@ -99,8 +103,17 @@ async function stopAndPark(page, lateParking = false) {
 }
 
 async function centre(page) {
-	const x = await page.evaluate(() => window.mobpit.pit.me().fields.x);
-	if (Math.abs(x) > 4) await walk(page, x, 0);
+	const [x, y] = await page.evaluate(() => {
+		const p = window.mobpit.pit.me().fields;
+		return [p.x, p.y];
+	});
+	// From the south entrance the taxi turns towards us and stops to
+	// yield. Cross on the east side instead of walking into its bumper.
+	if (Math.abs(x) > 4) await walk(page, x, Math.sign(y) * 1.17);
+	else if (y < -4) {
+		await walk(page, 1.7, y);
+		await walk(page, 1.7, 0);
+	}
 	await walk(page, 0, 0);
 }
 
@@ -342,6 +355,17 @@ test('the market car drives over the city limit, locks its wheels, parks on the 
 		await page.waitForFunction(() => window.mobpit.feel().complete);
 		assert.deepEqual(await page.evaluate(() => window.roadShaders), prepared);
 		assert.deepEqual(errors, []);
+		// A fresh renderer has no local tyre history. It must get both
+		// impressions from the room even after the driver disconnects.
+		await page.close();
+		const visitor = await enter(h, 'BankWalker', 'pit.20.-57');
+		await visitor.page.waitForFunction(() => {
+			const { client, pit, renderer } = window.mobpit;
+			const earth = client.render().find(r => !r.stale && r.zoneId === pit.room() && r.kind === 4)?.fields.earth;
+			return earth?.[0] === 255 && earth[1] === 255 && earth[2] > 0
+				&& earth[2] <= 32 && renderer.streetPose()[13] > 0 && pit.me()?.fields.drive === 0;
+		});
+		assert.deepEqual(visitor.errors, []);
 	} finally {
 		await h.stop();
 	}
@@ -412,6 +436,44 @@ test('a rear passenger crosses with the driver, steps out and pulls them from th
 		assert.ok(Math.hypot(former.x - person.x, former.y - person.y) > 0.75);
 		await board(rider.page, 121, 'Car');
 		assert.deepEqual([...driver.errors, ...rider.errors], []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('a local taxi takes a passenger round the market to the next stop', { timeout: 115_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await enter(h, 'MarketFare');
+		await centre(page);
+		await walk(page, -7.26, 0.65);
+		// The first cab may be about to pull away. Catch its next arrival
+		// using the same stopped, reachable taxi prompt the player sees.
+		await page.waitForFunction(() => window.mobpit.renderer.streetRide() !== 'Taxi');
+		await page.waitForFunction(() => {
+			const { renderer } = window.mobpit;
+			return renderer.streetRide() === 'Taxi' && (renderer.streetPose()[18] & 1) !== 0;
+		}, null, { timeout: 52_000 });
+		await page.keyboard.press('KeyF');
+		await expectDriver(page, 130);
+		await page.waitForFunction(() => {
+			const { client, renderer } = window.mobpit;
+			const p = client.predictor.authoritative();
+			const audio = renderer.soundFrame();
+			return (p.travel >>> 6) > 0 && !p.dash && Math.hypot(p.vx, p.vy) > 1.5
+				&& renderer.streetPose()[16] === 1
+				&& [75, 87].some(i => audio[i] === 130 && audio[i + 2] > 1.);
+		});
+		await page.waitForFunction(() => {
+			const { client, pit } = window.mobpit;
+			return [pit.me()?.fields, client.predictor.authoritative()].every(p =>
+				(p?.drive & 255) === 130 && p.y < -18.45 && Math.hypot(p.vx, p.vy) < 0.05);
+		}, null, { timeout: 30_000 });
+		await page.keyboard.press('KeyF');
+		await expectDriver(page, 0);
+		const exit = await page.evaluate(() => window.mobpit.client.predictor.authoritative());
+		assert.ok(exit.y < -16 && exit.y > -20, 'step out in the same block');
+		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
 	}

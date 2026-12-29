@@ -403,6 +403,7 @@ pub struct RoomMovement {
     solids: SkiffClearance,
     ground: Colliders,
     damage: city::Damage,
+    debris: Vec<city::CitySolid>,
     layout: PitRoomLayout,
     original: Option<Heightfield>,
     excavation: earth::Excavation,
@@ -461,6 +462,7 @@ impl RoomMovement {
             village,
             solids: SkiffClearance::new(context, &layout, &sites),
             damage: city::Damage::default(),
+            debris: Vec::new(),
             firm: ground.len(),
             stood: (0, None),
             stands: Vec::new(),
@@ -498,6 +500,14 @@ impl RoomMovement {
                 street::fixtures(&mut self.ground, &self.damage);
             }
             add_city(&mut self.ground, &self.layout.city, &self.damage);
+            self.debris.clear();
+            if !self.layout.city.is_empty() && !self.damage.bytes().is_empty() {
+                let c = self.context;
+                for b in city::buildings(c.seed, (c.x, c.y)) {
+                    b.debris(&self.damage, |p| self.debris.push(b.world(p)));
+                }
+                add_city(&mut self.ground, &self.debris, &self.damage);
+            }
             if let Some(plan) = &self.ruin {
                 for (solid, base) in report.standing(plan, &mut self.stands) {
                     self.ground.push_with_base(solid, base);
@@ -2624,7 +2634,7 @@ pub fn floor_patch(patch: &FloorPatch) -> Vec<f32> {
                             y: ry,
                         },
                         |cuts| {
-                            if let Some(field) = ground.terrain() {
+                            if let Some(field) = ground.terrain().filter(|_| !cuts.is_empty()) {
                                 let field = cuts.field(field);
                                 ground =
                                     std::mem::take(&mut ground).with_terrain(field, LAYER_FLOOR);

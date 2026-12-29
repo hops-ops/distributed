@@ -116,12 +116,14 @@ enum Key {
     Local,
     Driver(String),
     Bay(i32, i32, usize),
+    Taxi(i32, i32),
 }
 
 struct Frame {
     key: Key,
     cabin: seats::Cabin,
     tilt: Quaternion,
+    travel: [f32; 4],
     throttle: f32,
     hand: bool,
     dents: u32,
@@ -272,7 +274,15 @@ impl Street {
                 f32::from(f.dents != 0),
             ];
             uniforms[10] = f.cabin.angles;
-            uniforms[11] = [f32::from(f.cabin.mask), f32::from(f.driver), 0., 0.];
+            uniforms[12] = f.travel;
+            uniforms[13] = panels.tyres().map(|flat| flat * 0.067);
+            uniforms[14][..2].copy_from_slice(&crate::traffic::lamps(panels));
+            uniforms[11] = [
+                f32::from(f.cabin.mask),
+                f32::from(f.driver),
+                f32::from(model.windows.is_some()),
+                0.,
+            ];
             uniforms[9] = [
                 model.pose.burnout,
                 f32::from(f.loose),
@@ -348,7 +358,10 @@ impl Inner {
         let active = drawn.iter().any(|e| e.drive != 0)
             || self.rooms.iter().any(|(&(x, y), room)| {
                 (x - rx).abs().max((y - ry).abs()) <= 1
-                    && (doors(room) || !room.parking.0.is_empty() || !room.incidents.is_empty())
+                    && (doors(room)
+                        || !room.parking.0.is_empty()
+                        || !room.incidents.is_empty()
+                        || !room.cuts.ruts.is_empty())
             });
         if !active
             && self.street.current.id() == 0
@@ -370,7 +383,8 @@ impl Inner {
         let material = self
             .environment
             .as_ref()
-            .map_or(&self.rock, |env| &env.traffic);
+            .map_or(&self.rock, |env| &env.traffic)
+            .clone();
         let mut frames = Vec::new();
         let local = drawn
             .iter()
@@ -406,6 +420,7 @@ impl Inner {
                         heading: f64::from(d.yaw()),
                     },
                     dt,
+                    e.stretched,
                 );
             e.x = (sample.point[0] - x) as f32;
             e.y = (sample.point[1] - y) as f32;
@@ -455,6 +470,7 @@ impl Inner {
                 key,
                 cabin,
                 tilt: Quaternion::IDENTITY,
+                travel: [0.; 4],
                 throttle: e.throttle,
                 hand: e.hand,
                 dents: e.dents,
@@ -469,9 +485,7 @@ impl Inner {
                 vy: e.vy,
             });
         }
-        self.street
-            .suspension
-            .retain(|key, _| occupied.contains(key));
+        let player_drivers = frames.iter().filter(|f| f.driver).count() as u32;
         let me = frames.iter().find(|f| f.mine);
         let drive = me.map_or(Drive(0), |f| f.drive);
         let speed = me.map_or(0., |f| f.vx.hypot(f.vy)) as f64;
@@ -492,8 +506,13 @@ impl Inner {
                             ..Default::default()
                         })
                     })
-                    .and_then(|v| v.drive.kind())
-                    .map(Kind::name);
+                    .map(|v| {
+                        if v.taxi.is_some() {
+                            "Taxi"
+                        } else {
+                            v.drive.kind().unwrap().name()
+                        }
+                    });
             }
         }
         let mut crowd = Vec::new();
@@ -509,7 +528,7 @@ impl Inner {
                     let (fallen, open, cue) = props::Props::animate(
                         &mut self.gpu,
                         room,
-                        material,
+                        &material,
                         drawn,
                         dt as f32,
                         self.clock.reduced,
@@ -555,6 +574,7 @@ impl Inner {
                 for f in &frames[..driving] {
                     let offset = f.at - base;
                     let v = Vehicle {
+                        taxi: None,
                         drive: f.drive,
                         locals: f.cabin.locals,
                         dents: f.dents,
@@ -577,17 +597,48 @@ impl Inner {
                     {
                         if !frame.driver {
                             frame.cabin.locals = v.locals;
+                            frame.cabin.taxi = v.taxi;
+                            frame.driver = v.taxi.is_some();
                         }
                     } else {
+                        let [vx, vy] = v.road_velocity();
                         if v.z.abs() < 1.5 {
-                            traffic.push(Traffic::new(*v, 0., 0.));
+                            traffic.push(Traffic::new(*v, vx, vy));
                         }
-                        frames.push(Frame::parked(
-                            Key::Bay(x, y, slot),
-                            *v,
-                            pos,
-                            room.layout.city.is_empty(),
-                        ));
+                        let key = if v.taxi.is_some() {
+                            Key::Taxi(x, y)
+                        } else {
+                            Key::Bay(x, y, slot)
+                        };
+                        let mut frame =
+                            Frame::parked(key.clone(), *v, pos, room.layout.city.is_empty());
+                        if v.taxi.is_some() {
+                            occupied.insert(key.clone());
+                            let sample = self.street.suspension.entry(key).or_default().update(
+                                Sample {
+                                    point: [
+                                        f64::from(x) * 40. + f64::from(v.x),
+                                        f64::from(y) * 40. + f64::from(v.y),
+                                        f64::from(v.z),
+                                    ],
+                                    velocity: [f64::from(vx), f64::from(vy), 0.],
+                                    heading: f64::from(v.drive.yaw()),
+                                },
+                                dt,
+                                false,
+                            );
+                            frame.driver = true;
+                            frame.at.x = sample.point[0] - f64::from(rx) * 40.;
+                            frame.at.z = -sample.point[1] + f64::from(ry) * 40.;
+                            frame.drive = Drive(
+                                Drive::new(v.drive.id(), sample.heading as f32, v.drive.steer()).0
+                                    | (v.drive.0 & 0xe000_0000),
+                            );
+                            frame.vx = sample.velocity[0] as f32;
+                            frame.vy = sample.velocity[1] as f32;
+                            frame.throttle = if v.drive.power() { 0.42 } else { 0. };
+                        }
+                        frames.push(frame);
                     }
                 }
                 if self.environment.is_none() || self.avatars.is_none() {
@@ -692,8 +743,15 @@ impl Inner {
                 ]);
             }
         }
+        self.street
+            .suspension
+            .retain(|key, _| occupied.contains(key));
         for frame in &mut frames {
-            self.road_attitude(frame);
+            let base = frame.at.y;
+            self.road_attitude(frame, dt);
+            if frame.mine {
+                self.follow.y += frame.at.y - base;
+            }
             self.street
                 .seats
                 .hear(frame, drawn, &mut self.street.acoustic, self.follow);
@@ -702,7 +760,7 @@ impl Inner {
             }
             self.street.upload(
                 &mut self.gpu,
-                material,
+                &material,
                 frame,
                 frame.at.distance(self.follow),
                 dt as f32,
@@ -764,7 +822,7 @@ impl Inner {
         crowd.truncate(12);
         self.street.stats = [
             frames.iter().filter(|f| !f.driver).count() as u32,
-            frames.iter().filter(|f| f.driver).count() as u32,
+            player_drivers,
             crowd.len() as u32,
             crowd
                 .iter()
@@ -796,6 +854,16 @@ impl Inner {
                             hand: f.hand,
                         }),
                 );
+                let eye = [self.follow.x as f32, self.follow.z as f32];
+                for (&(i, j), room) in &self.rooms {
+                    if (i - rx).abs().max((j - ry).abs()) <= 1 && !room.cuts.ruts.is_empty() {
+                        self.street.rubber.survey(
+                            &room.cuts.ruts,
+                            [(i - rx) as f32 * ROOM_SIZE, (ry - j) as f32 * ROOM_SIZE],
+                            eye,
+                        );
+                    }
+                }
                 let mut rows = contacts(&mut frames, drawn, rx, ry, self.follow);
                 rows[0][2] = self.street.rubber.write(&mut rows[CONTACTS..], x, z);
                 rows[0][3] = f32::from(rows[CONTACTS..].iter().step_by(3).any(|v| v[3] < 0.));
@@ -823,37 +891,72 @@ impl Inner {
 
     /// Sample all four tyre contacts in their owning rooms so a vehicle
     /// can crest a ridge or cross the seam on a banked hillside.
-    fn road_attitude(&self, f: &mut Frame) {
+    fn road_attitude(&mut self, f: &mut Frame, dt: f64) {
         let Some((_, rx, ry)) = self.focus else {
             return;
         };
-        let shape = f.drive.kind().unwrap().chassis();
+        let kind = f.drive.kind().unwrap();
+        let shape = kind.chassis();
         let [u, w] = f.drive.axis().map(f64::from);
         let half = 0.5 * f64::from(shape.axles);
-        let track = f64::from(shape.width) * 0.84;
+        let track = if kind.enclosed() {
+            f64::from(tyres::half_track(kind))
+        } else {
+            f64::from(shape.width) * 0.84
+        };
         let height = |ahead: f64, right: f64| {
             let x = f.at.x + u * ahead + w * right;
             let y = -f.at.z + w * ahead - u * right;
             let i = ((x + 20.) / 40.).floor() as i32;
             let j = ((y + 20.) / 40.).floor() as i32;
             let bed = self.rooms.get(&(rx + i, ry + j)).and_then(|room| {
-                room.living.support(
-                    &room.terrain,
-                    (x - 40. * i as f64) as f32,
-                    (y - 40. * j as f64) as f32,
-                )
+                let x = (x - 40. * i as f64) as f32;
+                let y = (y - 40. * j as f64) as f32;
+                let h = room.living.support(&room.terrain, x, y)?;
+                let raised = kind.enclosed()
+                    && !room.layout.city.is_empty()
+                    && !room.cuts.disturbed(x, y)
+                    && f.at.y.abs() < 0.3;
+                Some(if raised {
+                    h + crate::traffic::springs::kerb(x, y)
+                } else if room.cuts.ruts.is_empty() {
+                    h
+                } else {
+                    // Sample the single track down the spine of a bicycle,
+                    // even though its body still banks with the cross slope.
+                    let offset = if kind.enclosed() { 0. } else { right };
+                    let wheel = [x - (w * offset) as f32, y + (u * offset) as f32];
+                    h - room.cuts.ruts.depth(wheel[0], wheel[1])
+                })
             });
             let floor = f.at.y - 0.018;
             bed.map(f64::from)
                 .filter(|v| (v - floor).abs() < 1.4)
                 .unwrap_or(floor)
         };
-        let [fl, fr, rl, rr] = [
+        let bed = [
             height(half, -track),
             height(half, track),
             height(-half, -track),
             height(-half, track),
         ];
+        if kind.enclosed() {
+            let sink = game_sim::mobpit::street::Panels(f.dents).tyres();
+            let bed = std::array::from_fn(|i| bed[i] - 0.067 * f64::from(sink[i]));
+            let mut parked = crate::traffic::springs::Springs::default();
+            let springs = self
+                .street
+                .suspension
+                .get_mut(&f.key)
+                .map_or(&mut parked, |v| &mut v.springs);
+            let contact = springs.support(kind, f.at.y - 0.018, bed, half, track, dt);
+            f.tilt = Quaternion::from_rotation_z(contact.pitch)
+                * Quaternion::from_rotation_x(contact.bank);
+            f.at.y += contact.rise;
+            f.travel = contact.travel;
+            return;
+        }
+        let [fl, fr, rl, rr] = bed;
         let pitch = ((fl + fr - rl - rr) * 0.25).atan2(half).clamp(-0.64, 0.64);
         let bank = ((fl + rl - fr - rr) * 0.25).atan2(track).clamp(-0.55, 0.55);
         f.tilt = Quaternion::from_rotation_z(pitch) * Quaternion::from_rotation_x(bank);
@@ -864,7 +967,12 @@ impl Inner {
     fn headlights(&self, f: &Frame) -> Vec<Lamp> {
         let (places, half, power) = crate::traffic::headlamps(f.drive.kind().unwrap());
         let turn = Quaternion::from_rotation_y(f.drive.yaw().into()) * f.tilt;
+        let lenses = crate::traffic::lamps(game_sim::mobpit::street::Panels(f.dents));
         let lamp = |at: [f32; 3]| {
+            let power = power * lenses[usize::from(at[2] > 0.)];
+            if power <= 0. {
+                return None;
+            }
             let at = f.at + turn * Vector3::from_array(at.map(f64::from));
             // As far as any part of the beam gets.
             let free = [-0.13, 0., 0.13]
@@ -873,14 +981,14 @@ impl Inner {
                 .fold(0., f32::max);
             let ahead = turn * Vector3::X;
             let flat = ahead.x.hypot(ahead.z).max(1e-6);
-            Lamp {
+            Some(Lamp {
                 at: at.as_vec3().to_array(),
                 out: [ahead.x / flat, ahead.z / flat].map(|v| v as f32),
                 half: [half, -free],
                 power,
-            }
+            })
         };
-        places.into_iter().map(lamp).collect()
+        places.into_iter().filter_map(lamp).collect()
     }
 
     /// How many metres a headlamp shines before a wall of the town stops it. It passes a post.
