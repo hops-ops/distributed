@@ -154,7 +154,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     } else {
         snow=pad;
     }
-    blade*=1.-snow;
+    // Leaves that lie under snow in part are wet and dark.
+    blade*=(1.-snow)*(1.-.75*smoothstep(0.,.4,deposits.x));
     return vec4(mix(color,SNOW,snow*.9),cover);
 }
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{

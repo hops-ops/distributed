@@ -557,6 +557,10 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         ground=mix(ground,crumbly,shown);
     }
     frost=max(frost,summit_snow(p,s.position.y,s.local_normal.y)*step(underground(s.position),.02));
+    if settled.x>0. && height>0. {
+        blown=spindrift(p,pixel)*smoothstep(0.,.2,settled.x);
+        frost=max(frost,.85*blown);
+    }
     // Nothing glistens under water.
     soil_weather=vec2(frost,max(wet,.92*soaked)*mix(1.,smoothstep(-.05,.0,height),fresh));
     var shaded=mix(ground,snow_at(s,frost),frost);
