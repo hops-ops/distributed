@@ -19,7 +19,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
 }
 
 fn tile_uv(sheet:f32,frame:f32,uv:vec2<f32>)->vec2<f32>{
-    let i=clamp(frame,0.,63.);
+    let i=floor(clamp(frame,0.,63.)+0.5);
     let col=i-8.*floor(i/8.);
     let row=floor(i/8.);
     // Half-texel inset keeps bilinear samples inside the tile.

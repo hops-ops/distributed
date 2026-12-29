@@ -2223,6 +2223,8 @@ struct Inner {
     particles: particles::Particles,
     hits: hits::Hits,
     hits_warmed: bool,
+    /// Last effect payload. Hit cards are placed again after the camera moves.
+    hit_json: Option<String>,
     avatar_program: avatar::Programs,
     flock: raptor::Flock,
     herd: quadruped::Herd,
@@ -2402,6 +2404,7 @@ impl Inner {
             particles,
             hits,
             hits_warmed: false,
+            hit_json: None,
             avatar_program,
             flock,
             herd,
@@ -4202,8 +4205,8 @@ impl Inner {
         Ok(())
     }
 
-    fn sync_effects(&mut self, json: &str) -> Result<(), String> {
-        if self.effects.is_empty() && json == "[]" {
+    fn place_hits(&mut self, json: &str) -> Result<(), String> {
+        if json == "[]" {
             return self.hits.clear(&mut self.gpu);
         }
         let rows: Vec<EffectRow> = serde_json::from_str(json).map_err(|err| err.to_string())?;
@@ -4234,7 +4237,16 @@ impl Inner {
                 )
             },
             &solids,
-        )?;
+        )
+    }
+
+    fn sync_effects(&mut self, json: &str) -> Result<(), String> {
+        self.hit_json = Some(json.to_owned());
+        if self.effects.is_empty() && json == "[]" {
+            return self.hits.clear(&mut self.gpu);
+        }
+        self.place_hits(json)?;
+        let rows: Vec<EffectRow> = serde_json::from_str(json).map_err(|err| err.to_string())?;
         let rows: Vec<_> = rows
             .into_iter()
             .filter(|row| {
@@ -4565,6 +4577,11 @@ impl Inner {
             return self.draw_airfield(dt_ms);
         }
         self.place_camera(dt_ms)?;
+        // effects() runs before render(), so the first placement saw the
+        // previous camera. Place the cards again now that the eye has moved.
+        if let Some(json) = self.hit_json.clone() {
+            self.place_hits(&json)?;
+        }
         // Software adapters skip prepareMore, so compile the hit pipeline on
         // the first drawn frame and drop the tiny warm card on the next.
         if !self.hits_warmed {

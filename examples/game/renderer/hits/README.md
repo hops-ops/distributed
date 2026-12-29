@@ -26,9 +26,11 @@ original archive is not committed.
 
 Classic melee has no hit event. A card plays when a mob's replicated HP
 drops and a nearby player still has a replicated swing or combo, or when a
-kill event names that mob and the killer was in a melee chain. Gunfire
-claims the target first, so a shot does not also flash a blade. Block and
-parry play from the replicated defense byte. The play clock starts when the
+kill event names that mob and the killer was in a melee chain. The kill
+card waits one combat observation, because the server broadcasts the kill
+before the gunfire or bash report. That report cancels the blade. A later
+melee drop still gets its own card. Block and parry play from the
+replicated defense byte. The play clock starts when the
 card is presented, so a slow frame still shows the hit.
 
 `?hits=0` turns the cards off so the older hit-stop can be compared.

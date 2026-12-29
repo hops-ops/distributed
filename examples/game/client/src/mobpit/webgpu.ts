@@ -891,12 +891,17 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		return key;
 	}
 	const hitFlipbooks = params.get('hits') !== '0';
-	const claimedHits = new Map<string, number>();
-	function claimHit(key: string): void {
-		claimedHits.set(key, performance.now() + 450);
+	// Gunfire and bash arrive after the kill they caused. Hold the claim
+	// across a slow frame so that lethal report can cancel a blade card.
+	const firearmClaims = new Map<string, number>();
+	const cardedHp = new Map<string, number>();
+	const pendingKills = new Map<string, { at: Vec3; sheet: HitSheet; key: string; seen: boolean }>();
+	function claimFirearm(key: string): void {
+		firearmClaims.set(key, performance.now() + 2000);
+		pendingKills.delete(key);
 	}
-	function hitClaimed(key: string): boolean {
-		return (claimedHits.get(key) ?? 0) > performance.now();
+	function firearmClaimed(key: string): boolean {
+		return (firearmClaims.get(key) ?? 0) > performance.now();
 	}
 	function burst(at: Vec3, sheet: HitSheet, key: string): void {
 		if (!hitFlipbooks || reduceMotion.matches) return;
@@ -916,9 +921,20 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			const row = drawnOf(entity, false);
 			if (row) rows.push(row);
 		}
+		// Kill is broadcast before the gunfire or bash that caused it.
+		// Wait until this observation so that report can cancel the card.
+		for (const [key, pending] of pendingKills) {
+			if (!pending.seen) {
+				pending.seen = true;
+				continue;
+			}
+			pendingKills.delete(key);
+			if (!firearmClaimed(key)) burst(pending.at, pending.sheet, pending.key);
+		}
 		for (const row of rows) {
 			const previous = seenHp.get(row.k);
 			seenHp.set(row.k, row.hp);
+			if (previous !== undefined && row.hp > previous) cardedHp.delete(row.k);
 			if (row.kind === 'player') {
 				const defense = defenseSheet(row.defense);
 				const before = seenDefense.get(row.k);
@@ -931,10 +947,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 					);
 				}
 			}
-			if (row.kind !== 'mob' || previous === undefined || previous <= row.hp || hitClaimed(row.k)) continue;
+			if (row.kind !== 'mob' || previous === undefined || previous <= row.hp || firearmClaimed(row.k)) continue;
+			// A lethal drop waits for the kill event. Kill is broadcast
+			// before the gunfire or bash report that caused it.
+			if (row.hp <= 0 || cardedHp.get(row.k) === row.hp) continue;
 			const swing = swingingMelee(rows, row, ROOM_SIZE, reach);
 			if (!swing) continue;
-			claimHit(row.k);
+			cardedHp.set(row.k, row.hp);
 			burst(
 				[row.rx * ROOM_SIZE + row.x, row.ry * ROOM_SIZE + row.y, row.z + mobHitLift(row.tier)],
 				meleeSheet(swing.combo, previous - row.hp),
@@ -1046,7 +1065,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		}
 		killed.set(key, now);
 		crossing.delete(key);
-		if (hitClaimed(key)) return;
+		if (firearmClaimed(key) || cardedHp.get(key) === 0) return;
 		const killer = `${zone}:${event.killer}`;
 		const reach = PIT_RULES.attackRange + PIT_WORLD.playerRadius + 1.5;
 		const rows: Drawn[] = [];
@@ -1058,17 +1077,25 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		const swing = swingingMelee(rows, victim, ROOM_SIZE, reach);
 		const striker = rows.find((row) => row.k === killer);
 		if (!swing && !(striker && (striker.swing || striker.combo))) return;
-		claimHit(key);
+		cardedHp.set(key, 0);
 		const fallenMob = rows.find((row) => row.k === key);
-		burst(worldPoint(zone, [event.x, event.y, mobHitLift(fallenMob?.tier)]), meleeSheet(swing?.combo ?? striker?.combo, 0), `hit-kill:${key}:${now}`);
+		pendingKills.set(key, {
+			at: worldPoint(zone, [event.x, event.y, mobHitLift(fallenMob?.tier)]),
+			sheet: meleeSheet(striker?.combo ?? swing?.combo, 0),
+			key: `hit-kill:${key}:${now}`,
+			seen: false
+		});
 	});
 	pit.on('gunfire', (report, zone) => {
-		for (const hit of report.hits) if (hit.damage) claimHit(`${zone}:${hit.target}`);
+		for (const hit of report.hits) if (hit.damage) claimFirearm(`${zone}:${hit.target}`);
 	});
 	pit.on('bash', (report, zone) => {
 		if (!report.hit.damage) return;
-		claimHit(`${zone}:${report.hit.target}`);
-		burst(worldPoint(zone, [report.hit.x, report.hit.y, report.hit.z]), report.hit.damage >= 16 ? 'heavy' : 'blade', `hit-bash:${zone}:${report.by}:${report.hit.target}`);
+		const key = `${zone}:${report.hit.target}`;
+		claimFirearm(key);
+		const entity = client.render().find((row) => row.key === `${zone}:${report.by}`);
+		const striker = entity ? drawnOf(entity, false) : undefined;
+		burst(worldPoint(zone, [report.hit.x, report.hit.y, report.hit.z]), meleeSheet(striker?.combo, 0), `hit-bash:${zone}:${report.by}:${report.hit.target}`);
 	});
 
 	const signal = inputEvents.signal;

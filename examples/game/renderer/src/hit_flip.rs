@@ -49,7 +49,7 @@ impl Burst {
     pub fn frame(self) -> f32 {
         let look = LOOKS[self.sheet.min(SHEETS - 1) as usize];
         let span = (look.last.saturating_sub(look.first)).max(1) as f32;
-        look.first as f32 + self.age.clamp(0., 1.) * span
+        look.first as f32 + (self.age.clamp(0., 1.) * span).round()
     }
 }
 
@@ -184,6 +184,8 @@ mod tests {
         assert!(frame >= LOOKS[0].first as f32 && frame <= LOOKS[0].last as f32);
         assert_eq!(Burst { age: 0., ..burst }.frame(), LOOKS[0].first as f32);
         assert_eq!(Burst { age: 1., ..burst }.frame(), LOOKS[0].last as f32);
+        assert_eq!(Burst { age: 0.1, ..burst }.frame(), 25.);
+        assert_eq!(frame.fract(), 0.);
     }
 
     #[test]
