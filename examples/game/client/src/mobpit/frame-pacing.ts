@@ -239,12 +239,14 @@ export class DrivePacing {
 	}
 
 	// At 30 Hz a full replay buffer can account for just three seconds of
-	// driving. Slow the last third of the remaining budget quadratically,
-	// before the final few steps have to cover an entire slow handoff.
+	// driving. A turn and its release can each interrupt a blend and
+	// need an immediate repeat. Taper cubically over the last 40% of
+	// the window so those steps are still available late in a handoff.
+	// The rate floor limits any one blend to 69 ticks at capacity 90.
 	private repeatRate(slots: number, window: number): number {
 		if (slots <= 0) return 0;
 		const fraction = Math.min(1, slots / window);
-		return Math.max(0.5 / window, fraction * Math.min(1, 3 * fraction));
+		return Math.max(0.6 / window, fraction * Math.min(1, 6 * fraction * fraction));
 	}
 
 	/** Interpolation time for this step, or undefined to hold a duplicate.

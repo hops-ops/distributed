@@ -299,6 +299,31 @@ test('a slow room can take twelve seconds to welcome a driver without prediction
 	assert.equal(drive.interval(gas, 2, tick), tick);
 });
 
+test('turning and straightening keep the car moving during a twelve-second handoff', () => {
+	const tick = 1000 / 30;
+	const gas = { mx: 0, my: 127, buttons: 0, shot: 0 };
+	const turn = { ...gas, mx: 127 };
+	// A turn and its release can interrupt two blends and draw down
+	// four commands. Try both a tap and a full second at every tick.
+	for (const held of [2, 32]) {
+		for (let start = 0; start < 360; start++) {
+			const drive = new DrivePacing(90);
+			let pending = 32;
+			let until = 0;
+			for (let i = 0; i < 360; i++) {
+				const input = i >= start && i < start + held ? turn : gas;
+				const span = drive.interval(input, pending, tick);
+				if (i === start || i === start + held) assert.equal(span, tick);
+				if ((i - until) * tick >= 250) assert.fail(`motion ran out at ${i} after turning at ${start} for ${held} ticks`);
+				if (span === undefined) continue;
+				pending++;
+				until = i + span / tick;
+			}
+			assert.ok(pending <= 86, 'four commands remain available for the driver');
+		}
+	}
+});
+
 test('a busy authority can drain the replay queue without a burst of stale commands', () => {
 	const drive = new DrivePacing(90);
 	const tick = 1000 / 30;
