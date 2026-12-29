@@ -21,6 +21,13 @@ use super::engine::{GraphqlEngine, MutationRefusal};
 use super::identity::{AuthError, IdentityConfig, ResolvedIdentity};
 use crate::command_dispatch::VerifiedPrincipal;
 
+/// The read buffer of a client's WebSocket: allocated when it connects, kept
+/// while it is idle, and the most one read takes. Clients send pongs and short
+/// operations; a longer message still arrives, up to the socket's maximum, in
+/// a buffer that grows to its length. tungstenite's default is 128 KiB, for
+/// every connection.
+pub(crate) const WEBSOCKET_READ_BUFFER_BYTES: usize = 512;
+
 /// DevHeaders baked into GraphiQL for local exploration (not production security).
 const GRAPHIQL_DEV_USER: &str = "demo";
 const GRAPHIQL_DEV_ROLE: &str = "user";
@@ -454,6 +461,7 @@ async fn graphql_ws_upgrade(
     let guard = options.guard;
     upgrade
         .protocols(ALL_WEBSOCKET_PROTOCOLS)
+        .read_buffer_size(WEBSOCKET_READ_BUFFER_BYTES)
         .on_upgrade(move |socket| {
             serve_graphql_ws(
                 socket,
