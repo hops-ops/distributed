@@ -12,17 +12,21 @@ fn stone_cell(i:vec3<f32>,wrap:f32)->vec3<f32>{
     a+=dot(a,a.yxz+33.33);
     return fract((a.xxy+a.yxx)*a.zyx);
 }
-// Smooth noise, `n` cells to 40 m.
-fn stone_noise(q:vec3<f32>,n:f32)->f32{
+// Smooth noise, `n` cells to 40 m, and after it how fast it rises to a metre each way.
+fn stone_waves(q:vec3<f32>,n:f32)->vec4<f32>{
     let p=q*n*.025;
     let i=floor(p); let f=fract(p); let h=f*f*(3.-2.*f);
     let at=vec2(0.,1.);
-    let low=mix(mix(stone_cell(i,n).x,stone_cell(i+at.yxx,n).x,h.x),
-        mix(stone_cell(i+at.xxy,n).x,stone_cell(i+at.yxy,n).x,h.x),h.z);
-    let high=mix(mix(stone_cell(i+at.xyx,n).x,stone_cell(i+at.yyx,n).x,h.x),
-        mix(stone_cell(i+at.xyy,n).x,stone_cell(i+at.yyy,n).x,h.x),h.z);
-    return mix(low,high,h.y);
+    // Four edges along x, by z and then y: where they start and end.
+    let start=vec4(stone_cell(i,n).x,stone_cell(i+at.xxy,n).x,stone_cell(i+at.xyx,n).x,stone_cell(i+at.xyy,n).x);
+    let end=vec4(stone_cell(i+at.yxx,n).x,stone_cell(i+at.yxy,n).x,stone_cell(i+at.yyx,n).x,stone_cell(i+at.yyy,n).x);
+    let edges=mix(start,end,h.x);
+    let sides=mix(edges.xz,edges.yw,h.z);
+    let rise=mix(end.xz-start.xz,end.yw-start.yw,h.z);
+    let slope=vec3(mix(rise.x,rise.y,h.y),sides.y-sides.x,mix(edges.y-edges.x,edges.w-edges.z,h.y));
+    return vec4(mix(sides.x,sides.y,h.y),slope*6.*f*(1.-f)*n*.025);
 }
+fn stone_noise(q:vec3<f32>,n:f32)->f32{return stone_waves(q,n).x;}
 // How high rain stands over flat ground, in metres: it runs together where that has
 // settled, and off a slope. `up` is the vertical part of the way out of the ground.
 fn standing(p:vec2<f32>,up:f32,wet:f32)->f32{
@@ -31,17 +35,17 @@ fn standing(p:vec2<f32>,up:f32,wet:f32)->f32{
 }
 // How far off a face has pixels as large as here, if one looks straight at it.
 fn stone_away(q:vec3<f32>)->f32{return sqrt(length(cross(dpdx(q),dpdy(q))))/.0013;}
-// Grit from 12 cm down to 1.6 cm around zero: how much it shows in the colour, and in
-// the relief. Each size leaves before it is finer than the pixels. The slope of a relief
-// is taken from two of them each way, so that has to leave sooner.
-fn stone_grit(q:vec3<f32>,away:f32)->vec2<f32>{
-    var sum=vec2(0.);
+// Grit from 12 cm down to 1.6 cm around zero, and its slope. Each size leaves before it is
+// finer than the pixels.
+fn stone_grit(q:vec3<f32>,away:f32)->vec4<f32>{
+    var sum=vec4(0.);
     let sizes=array(vec3(320.,.42,24.),vec3(960.,.34,9.),vec3(2560.,.30,3.6));
     for(var k=0;k<3;k++){
         let size=sizes[k];
-        let share=size.y*(1.-smoothstep(size.z*vec2(1.,.45),size.z*vec2(2.2,1.),vec2(away)));
+        let share=size.y*(1.-smoothstep(size.z*vec2(1.,.7),size.z*vec2(2.2,1.7),vec2(away)));
         if share.x<=0. {break;}
-        sum+=share*(2.*stone_noise(q.zxy*vec3(1.,1.3,1.)+f32(k)*1.7,size.x)-1.);
+        let grain=stone_waves(q.zxy*vec3(1.,1.3,1.)+f32(k)*1.7,size.x);
+        sum+=share.xyyy*vec4(2.*grain.x-1.,2.*grain.zwy*vec3(1.3,1.,1.));
     }
     return sum;
 }
@@ -236,17 +240,20 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
 
     var stone:Stone;
     stone.color=color;
-    stone.tilt=((large.yzw-.5)*facets.x+(small.yzw-.5)*facets.y*close)*(1.-.6*moss);
-    stone.relief=close*(.026*grain+.030*grits.y)*smooth_-.05*fissure-.012*hairline;
+    stone.tilt=.75*((large.yzw-.5)*facets.x+(small.yzw-.5)*facets.y*close)*(1.-.6*moss);
+    var gritty=.030*smooth_; // metres
+    stone.relief=.026*close*grain*smooth_-.05*fissure-.012*hairline;
     if kind==GRANITE {
         // The edges of a block have gone round.
-        stone.relief=close*(.018*grain+.008*grits.y+crystals.x)-.16*close*pow(1.-smoothstep(0.,.17,large.x),2.)-.05*fissure;
+        gritty=.008;
+        stone.relief=close*(.018*grain+crystals.x)-.16*close*pow(1.-smoothstep(0.,.17,large.x),2.)-.05*fissure;
     }
     if kind==SANDSTONE {
         // Wind wears the soft layers back.
         let layer=stone_noise(vec3(q.x*.3+3.*warp,q.y*4.6+4.4*warp,q.z*.3),20.);
         stone.relief+=.07*layer*close;
     }
+    stone.tilt-=gritty*grits.yzw;
     stone.rough=clamp(select(.86,.62,kind==SLATE)-.18*grit-.16*wet-crystals.y*(1.-moss),.30,.97);
     return stone;
 }

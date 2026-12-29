@@ -238,7 +238,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         }
         // Snow lies where a rock is flat enough, thick enough to hide its facets. It
         // stays in the hollows longest.
-        let flat_=s.local_normal.y+.5*rock.tilt.y+.34*(stone_noise(s.local_position,60.)-.5);
+        let flat_=s.local_normal.y+.67*rock.tilt.y+.34*(stone_noise(s.local_position,60.)-.5);
         let least=mix(.95,.52,smoothstep(0.,.8,deposits.x));
         pad=smoothstep(0.,.15,deposits.x)*smoothstep(least-.06,least+.06,flat_);
         rock.tilt*=1.-pad;
@@ -258,7 +258,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         craft_detail.b=rock.rough;
     }
     let lain=mix(n,(u.view*vec4(0.,1.,0.,0.)).xyz,.6*pad);
-    let broken=stone_face(normalize(lain+.75*(u.view*vec4(rock.tilt*vec3(1.,1.,-1.),0.)).xyz),s.view_position,rock.relief,1.);
+    let broken=stone_face(normalize(lain+(u.view*vec4(rock.tilt*vec3(1.,1.,-1.),0.)).xyz),s.view_position,rock.relief,1.);
     craft_normal=select(craft_normal,broken,natural || squared || iron);
     let running=stone_face(n,s.view_position,skin,1.);
     if natural {craft_normal=normalize(mix(craft_normal,running,.8*film.x));}
