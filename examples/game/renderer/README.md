@@ -467,6 +467,13 @@ The default seed places 153 multistorey buildings and the cottage across
 rooms, avoiding the starting region, mountains and open sea. The street
 continues across each open room edge. Perimeter gates lead into the country.
 
+The two illuminated clocks on the Guild Hall follow local game time. Look
+for the brass lamps inside, the standards hanging from the gallery and
+the guards below the upper windows. Each fitting belongs to the wall,
+counter or railing that holds it. Slate roofs and rooftop tanks mark the
+north side. Gables and timber guards are common in the west. The eastern
+and southern streets have painted shutters, balcony rails and planters.
+
 The server, browser predictor and renderer share the seeded Rust plan.
 Each room stores two damage bits per member, up to 512 bytes for a ruined
 block and zero for an intact one. The room restores damage from its
@@ -537,7 +544,9 @@ and **B / Circle** pulls the handbrake.
 For a first drive, take the red car north past the guild hall. Try a
 low-speed turn at the next crossing, or keep going into the countryside.
 You can drive across pavements, yards and room boundaries. Rocks, steep
-slopes, deep water and walls still matter. The bike and motorcycle lean,
+slopes, deep water and walls still matter. Each car wheel follows the ground independently. A hard corner impact
+can flatten a tyre or put out one headlamp. The seats and steering wheel
+stay visible through the glass after you get out. The bike and motorcycle lean,
 the skateboard carves and the inline skates alternate strides. Enable
 sound under **B → Play & sound** to hear the engine change gear, tyres
 on different surfaces, bicycle freewheels, skate wheels, door latches

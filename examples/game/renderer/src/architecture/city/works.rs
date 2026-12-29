@@ -42,6 +42,7 @@ pub(super) mod of {
     pub const PAPER: Of = Of::new(Glass, 6);
     /// How a lamp lights the air around it.
     pub const GLOW: Of = Of::new(Glass, 7);
+    pub const DIAL: Of = Of::new(Tin, 7);
     /// Bricks and lime, as a wall is inside.
     pub const CORE: Of = Of::new(Concrete, 1);
     pub const BRICKWORK: Of = Of(26, 0);

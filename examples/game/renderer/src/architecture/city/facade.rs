@@ -318,7 +318,9 @@ impl Shop<'_> {
         let (x, sill) = (hole.x, hole.sill);
         let depth = [z, z + deep];
         let of = [of::painted(1), of::painted(11), of::painted(2), of::IRON][usize::from(frame)];
-        self.bar(
+        // The rebate buries one face of each outside rail. A flat
+        // lintel has one continuous bar across both halves of the bay.
+        self.stroke(
             [
                 [x - hole.half, sill + 0.5 * wide],
                 [x + hole.half, sill + 0.5 * wide],
@@ -326,10 +328,30 @@ impl Shop<'_> {
             1.3 * wide,
             depth,
             of,
+            |axis, far| axis == 2 || (axis == 1 && far),
         );
+        if hole.rise == 0. {
+            let y = hole.spring - 0.5 * wide;
+            self.stroke(
+                [[x - hole.half, y], [x + hole.half, y]],
+                wide,
+                depth,
+                of,
+                |axis, far| axis == 2 || (axis == 1 && !far),
+            );
+        }
         for sign in [-1., 1.] {
             let u = x + sign * (hole.half - 0.5 * wide);
-            self.bar([[u, sill], [u, hole.spring]], wide, depth, of);
+            self.stroke(
+                [[u, sill], [u, hole.spring]],
+                wide,
+                depth,
+                of,
+                |axis, far| axis == 2 || (axis == 1 && far == (sign > 0.)),
+            );
+            if hole.rise == 0. {
+                continue;
+            }
             for ends in head.windows(2) {
                 let [p, q] = [ends[0], ends[1]].map(|[u, h]| {
                     // Half its width within the opening.
@@ -404,10 +426,12 @@ impl Shop<'_> {
         let size = [wide, hole.spring - hole.sill - 0.03, 0.035];
         for sign in [-1., 1.] {
             let u = hole.x + sign * (hole.half - 0.5 * wide);
-            self.block(
+            // Only the free edge and the two sides of the fabric show.
+            self.piece(
                 [u, hole.sill + 0.02, z],
                 size,
                 of::cloth(1 + (own * 3.) as u8),
+                |axis, far| axis == 2 || (axis == 0 && far == (sign < 0.)),
             );
         }
     }
@@ -509,7 +533,8 @@ impl Shop<'_> {
         let ground = level == 0;
         let hall = self.b.trade == Trade::Hall;
         let near = self.state.near();
-        let kind = if door {
+        let dial = hall && level == 1 && matches!(side, 0 | 3) && a < -0.90 && b > 0.90;
+        let kind = if door || dial {
             Bay::Blind
         } else if ground && hall {
             Bay::Hall
@@ -574,6 +599,9 @@ impl Shop<'_> {
                 self.lay(&shape, front, (back, false), lining);
             }
             self.trim(p, [a, b], side, (kind, None), z);
+            if dial {
+                self.guild_clock([0., p.base + 1.46, z]);
+            }
             return;
         };
         if self.state.skyline() {
@@ -755,6 +783,9 @@ impl Shop<'_> {
             self.timbers([a, b], last, [p.base, top], hole, z);
         }
         let Some(hole) = hole else { return };
+        if level > 0 && side == 0 {
+            self.balcony(p, [x, hole.sill, z], w);
+        }
         let sill = 2. * hole.half + 0.16;
         self.mount(
             [x, hole.sill - 0.119, z - 0.02],
@@ -784,17 +815,19 @@ impl Shop<'_> {
         let wide = 0.13;
         for sign in [-1., 1.] {
             let u = x + sign * (hole.half + 0.5 * wide - 0.012);
-            self.mount(
+            self.piece(
                 [u, hole.sill, middle],
                 [wide, hole.spring - hole.sill, depth],
                 frame,
+                |axis, far| axis == 0 || (axis == 2 && !far),
             );
             if level > 0 && self.shutters && side.is_multiple_of(2) && w > 1.85 {
                 let leaf = 0.5 * w - hole.half - wide - 0.02;
-                self.mount(
+                self.piece(
                     [u + sign * 0.5 * (wide + leaf), hole.sill + 0.02, z - 0.045],
                     [leaf, hole.spring - hole.sill - 0.03, 0.045],
                     of::boarded(self.paint),
+                    |axis, far| if axis == 2 { !far } else { near },
                 );
             }
         }

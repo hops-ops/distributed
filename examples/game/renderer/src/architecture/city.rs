@@ -6,6 +6,8 @@ use game_sim::mobpit::city::{self, Building, CitySolid, Damage, Part, Trade, DOO
 use std::ops::Range;
 
 mod daylight;
+mod district;
+use district::District;
 mod facade;
 mod fittings;
 pub(crate) mod fixtures;
@@ -146,6 +148,7 @@ struct Shop<'a> {
     trees: &'a mut Architecture,
     works: &'a mut Works,
     b: Building,
+    district: District,
     state: &'a State,
     dye: Color,
     style: Style,
@@ -232,7 +235,14 @@ impl Shop<'_> {
             match part {
                 Part::Deck | Part::Gallery if near => self.solid(p, of::FLOOR),
                 Part::Stair if near => {
-                    self.solid(p, of::WOOD);
+                    let mid = [(p.x0 + p.x1) * 0.5, p.base, (p.y0 + p.y1) * 0.5];
+                    // The solid top is completely concealed by its tread.
+                    self.piece(
+                        mid,
+                        [p.x1 - p.x0, p.top - p.base, p.y1 - p.y0],
+                        of::WOOD,
+                        |axis, far| axis != 1 || !far,
+                    );
                     self.block(
                         [(p.x0 + p.x1) * 0.5, p.top - 0.055, (p.y0 + p.y1) * 0.5],
                         [p.x1 - p.x0 + 0.035, 0.056, p.y1 - p.y0 + 0.044],
@@ -286,7 +296,8 @@ impl Shop<'_> {
                 }
                 if !near {
                     let deck = [2. * b.width, 0.02, 2. * b.depth];
-                    self.block([0., h - 0.02, 0.], deck, of::FLOOR);
+                    // The surrounding cornice covers the cut edges.
+                    self.piece([0., h - 0.02, 0.], deck, of::FLOOR, |axis, _| axis == 1);
                 }
                 if l == b.floors {
                     self.crown();
@@ -309,6 +320,7 @@ pub(super) fn build(
     street::pave(m, cuts);
     finish(first..m.materials.len(), STREET);
     let buildings = city::buildings(ctx.seed, (ctx.x, ctx.y));
+    let district = District::at(ctx);
     if !state.skyline() && (ctx.x + ctx.y) % 2 == 0 {
         street::garlands(m, &mut works, &buildings, state);
     }
@@ -356,12 +368,13 @@ pub(super) fn build(
             trees,
             works: &mut works,
             b,
+            district,
             state,
             dye,
             style,
             tone,
-            coat: ((b.key >> 5) % 6) as u8,
-            paint: [11, 3, 12, 13, 2, 14][(b.key >> 8) as usize % 6],
+            coat: district.limewash(b.key),
+            paint: district.paint(b.key),
             quoins: matches!(style, Style::Brick | Style::Render) && b.key & 16 != 0,
             shutters: b.key % 3 == 1,
             awning: b.key % 5 < 2,
@@ -522,6 +535,59 @@ mod tests {
             .sum()
     }
 
+    fn triangle_budget(detail: Distance) -> usize {
+        match detail {
+            Distance::Interior => 140_000,
+            Distance::Street => 30_000,
+            Distance::Skyline => 8_000,
+        }
+    }
+
+    #[test]
+    fn every_market_block_fits_its_geometry_budget_at_all_distances() {
+        for y in -62..=-58 {
+            for x in 18..=22 {
+                let ctx = PitRoomContext {
+                    seed: DEFAULT_SEED,
+                    x,
+                    y,
+                };
+                let mut sizes = [0; 3];
+                for (i, detail) in [Distance::Interior, Distance::Street, Distance::Skyline]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let mut mesh = Architecture::default();
+                    let state = State {
+                        detail,
+                        ..Default::default()
+                    };
+                    let works = build(
+                        &mut mesh,
+                        &mut Architecture::default(),
+                        &ctx,
+                        &state,
+                        &Default::default(),
+                        |_, _| {},
+                    );
+                    sizes[i] = (mesh.indices.len()
+                        + works.solid.indices.len()
+                        + works.panes.indices.len())
+                        / 3;
+                    assert!(
+                        sizes[i] < triangle_budget(detail),
+                        "{ctx:?} {detail:?} {}",
+                        sizes[i]
+                    );
+                }
+                assert!(
+                    sizes[2] < sizes[1] && sizes[1] < sizes[0],
+                    "{ctx:?} {sizes:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_front_has_no_gap_between_its_wall_and_its_windows() {
         for (x, y) in [(20, -60), (21, -60), (22, -62)] {
@@ -583,12 +649,7 @@ mod tests {
                 let count = |skin: &crate::architecture::stones::Skin| skin.indices.len() / 3;
                 let triangles = m.indices.len() / 3 + count(&works.solid) + count(&works.panes);
                 eprintln!("room {x}/{y}, {detail:?}: {triangles} triangles");
-                let budget = match detail {
-                    Distance::Interior => 140_000,
-                    Distance::Street => 30_000,
-                    Distance::Skyline => 8_000,
-                };
-                assert!(triangles < budget);
+                assert!(triangles < triangle_budget(detail));
                 assert_eq!(tags.contains(&(BAYS + STOCK)), near);
                 assert!(!works.lamps.is_empty());
             }
@@ -653,6 +714,7 @@ mod tests {
         let mut works = Works::default();
         Shop {
             b,
+            district: District::Market,
             m: &mut Architecture::default(),
             trees: &mut Architecture::default(),
             works: &mut works,

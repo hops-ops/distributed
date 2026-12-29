@@ -291,7 +291,7 @@ impl Shop<'_> {
 
     /// What its roof is laid with, and a piece of it.
     pub(super) fn cover(&self) -> (Of, Of) {
-        if (self.b.key >> 4) % 2 == 1 {
+        if self.district.slate(self.b.key) {
             (of::SLATES, of::SLATE)
         } else {
             (of::TILES, of::TILE)
@@ -371,7 +371,7 @@ impl Shop<'_> {
         let rise = 1.71 + grid::unit(grid::hash32(b.key ^ 761)) * 1.49;
         let (cover, ridge) = self.cover();
         let foot = ring([0., h + 0.074, 0.], w + 0.183, d + 0.183);
-        let gable = b.key % 3 == 2;
+        let gable = self.district.gable(b.key);
         let cap = ring(
             [0., h + rise, 0.],
             if gable { 0.062 } else { w * 0.624 },
@@ -430,32 +430,33 @@ impl Shop<'_> {
                 self.beam(middle, cap[i], 0.15, of::OAK);
             }
         }
-        // Along the ridge lie caps, one over the end of the next.
+        // A single ridge avoids overlapping coplanar caps at a distance.
         let (long, half) = if gable {
             (2. * d + 0.39, true)
         } else {
             (1.26 * w, false)
         };
-        let caps = if self.state.skyline() {
-            1.
+        let size = if half {
+            [0.24, 0.07, long + 0.03]
         } else {
-            (long / 0.34).round()
+            [long + 0.03, 0.07, 0.24]
         };
-        for i in 0..caps as i32 {
-            let at = long * ((i as f32 + 0.5) / caps - 0.5);
-            let (p, size) = if half {
-                ([0., h + rise - 0.03, at], [0.24, 0.07, long / caps + 0.03])
-            } else {
-                ([at, h + rise - 0.03, 0.], [long / caps + 0.03, 0.07, 0.24])
-            };
-            self.block(p, size, ridge);
-        }
+        self.piece([0., h + rise - 0.03, 0.], size, ridge, |axis, far| {
+            axis != 1 || far
+        });
+        self.roof_detail(h, rise, gable);
         let (x, z) = (0.56 * w, 0.53 * d);
         self.block([x, h + 0.09, z], [0.683, rise + 0.31, 0.573], of::BRICKWORK);
         self.block([x, h + rise + 0.4, z], [0.789, 0.142, 0.68], of::STONE);
         for side in [-1., 1.] {
             let pot = [[0., 0.11], [0.293, 0.095], [0.31, 0.125], [0.355, 0.125]];
-            self.turn([x + side * 0.157, h + rise + 0.54, z], &pot, 12, of::TILE);
+            let sides = if self.state.near() { 8 } else { 5 };
+            self.turn(
+                [x + side * 0.157, h + rise + 0.54, z],
+                &pot,
+                sides,
+                of::TILE,
+            );
         }
     }
 }

@@ -707,6 +707,7 @@ impl Environment {
             .map_err(|e| e.to_string())?
             .position;
         values[17][3] = eye.y as f32;
+        values[18][2] = self.cycle.weather.clock.hour as f32;
         if let Some(Fog::Linear { near, far, .. }) = gpu.scene().fog {
             values[18][..2].copy_from_slice(&[near as f32, far as f32]);
         }
