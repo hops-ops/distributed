@@ -19,6 +19,84 @@ fn pan(delta: Vector3, right: Vector3) -> f32 {
     right.dot(horizontal.normalize_or_zero()).clamp(-1., 1.) as f32
 }
 
+/// Keep a landing across the gap between two sound frames. The listener
+/// follows the owner and the panning follows the camera, even in portrait.
+#[derive(Default)]
+pub(super) struct Footfalls {
+    recent: [Option<Step>; audio_layout::IMPACT_SLOTS],
+    next: u32,
+    voice: u8,
+}
+
+#[derive(Clone, Copy)]
+struct Step {
+    id: u32,
+    code: u8,
+    force: f32,
+    offset: Vector3,
+    age: f32,
+}
+
+impl Footfalls {
+    pub fn begin(&mut self, dt: f32) {
+        if self.voice == 0 {
+            self.recent.fill(None);
+        }
+        self.voice = 0;
+        for step in self.recent.iter_mut().flatten() {
+            step.age += dt;
+        }
+    }
+
+    pub fn listen(&mut self, voice: u8) {
+        self.voice = voice;
+    }
+
+    pub fn add(&mut self, surface: u8, force: f32, offset: Vector3) {
+        let code = self.voice + surface;
+        // A diagonal trot lands on two feet together. Give it one attack.
+        if self.recent[0].is_some_and(|hit| hit.age < 0.051) {
+            return;
+        }
+        self.recent.rotate_right(1);
+        // Exact even u24 IDs. Street impacts use odd IDs.
+        self.next = (self.next + 2) & 0xff_ffff;
+        self.next = self.next.max(2);
+        self.recent[0] = Some(Step {
+            id: self.next,
+            code,
+            force,
+            offset,
+            age: 0.,
+        });
+    }
+
+    pub fn write(&self, right: Vector3, frame: &mut [f32]) {
+        if self.voice == 0 {
+            return;
+        }
+        // Always give traffic first choice of the three impact slots.
+        let empty = frame[audio_layout::IMPACT_START..]
+            .as_chunks_mut::<{ audio_layout::IMPACT_WIDTH }>()
+            .0
+            .iter_mut()
+            .filter(|row| row[0] == 0.);
+        let fresh =
+            self.recent.iter().flatten().filter(|hit| {
+                hit.age < 0.095 && hit.code & !audio_layout::paw::SURFACE == self.voice
+            });
+        for (row, hit) in empty.zip(fresh) {
+            *row = [
+                hit.id as f32,
+                -f32::from(hit.code),
+                hit.force,
+                hit.offset.length() as f32,
+                pan(hit.offset, right),
+            ];
+        }
+    }
+}
+
 pub(super) fn append_water(
     inner: &Inner,
     env: &Environment,

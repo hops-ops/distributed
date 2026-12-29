@@ -359,6 +359,7 @@ mod tests {
                 companion: 0,
                 companion_stamp: 0,
                 companion_ready_ms: 0,
+                bonds: Default::default(),
                 wear_version: 0,
                 marked_ms: 0,
                 marks: 0,

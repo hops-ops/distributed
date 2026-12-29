@@ -1,26 +1,34 @@
-fn strand_hash(q:vec2<f32>)->f32 {
-    var a=fract(q.xyx*vec3(.1031,.103,.0973));
-    a+=dot(a,a.yzx+33.33);
-    return fract((a.x+a.y)*a.z);
+fn has_coat(j:i32,t:f32)->bool {
+    // The second UV interval on the foot is bare skin and claws.
+    if j>=14 && j<=17 {return u.custom[0].x!=5. && t<1.5;}
+    return j<4 || j==6 || j==7 || j==22;
 }
-fn comb(q:vec2<f32>)->f32 {
-    let cell=floor(q);
-    let t=smoothstep(vec2(0.),vec2(1.),fract(q));
-    return mix(mix(strand_hash(cell),strand_hash(cell+vec2(1.,0.)),t.x),
-               mix(strand_hash(cell+vec2(0.,1.)),strand_hash(cell+vec2(1.)),t.x),t.y)-.5;
+// The tabby's pale hair below the eyes would leave two white wedges
+// on a tuxedo cat. Carry one asymmetrical blaze up from the bib instead.
+fn tuxedo(s:VertexOut,bib:f32,spread:f32)->f32 {
+    let p=vec3(s.uv1,s.uv2.x);
+    let lock=s.uv2.y>=0.;
+    let height=select(p.y,p.z,lock);
+    let cheek=bib*(1.-smoothstep(.547,.587,height));
+    if lock || p.x<=.402 {return cheek;}
+    let bridge=abs(p.z-.0041*sin(p.y*67.)-.0021);
+    let pad=p.y+.329*bridge+.122*(.545-p.x);
+    let wave=.0027*sin(p.z*213.+p.x*93.)+.0021*sin(p.z*109.-p.y*149.);
+    let hair=vec2(p.z-.37*p.x+.13*p.y,p.y-.68*p.x);
+    let fine=comb(hair*vec2(562.,79.))*(1.-smoothstep(.00076,.0032,spread));
+    let edge=wave+.0067*fine;
+    let lip=1.-smoothstep(.582,.605,pad+edge);
+    let stripe=1.-smoothstep(.64,.663,p.y+2.23*bridge+edge);
+    return mix(cheek,max(lip,stripe),smoothstep(.402,.477,p.x));
 }
 
-fn has_coat(j:i32)->bool {
-    if j>=14 && j<=17 && u.custom[0].x==5. {return false;}
-    return j<4 || j==6 || j==7 || (j>=10 && j<=17) || j==21;
-}
 // The mesh stores pigment in linear light. Keep its painted stripe and
 // saddle boundaries, the darker roots and the original grain of each lock.
 // A single species mesh can serve players with different coats side by side.
-fn coat_pigment(j:i32,c:vec3<f32>)->vec3<f32>{
+fn coat_pigment(j:i32,c:vec3<f32>,s:VertexOut,spread:f32)->vec3<f32>{
     let info=u.custom[0];
     let coat=i32(fract(info.y)*4.);
-    if coat==0 || !has_coat(j) {return c;}
+    if coat==0 {return c;}
     let dog=info.x==3.;
     let cat=info.x==4.;
     let y=dot(c,vec3(.25,.65,.10));
@@ -37,16 +45,17 @@ fn coat_pigment(j:i32,c:vec3<f32>)->vec3<f32>{
             // A pale coat with a smoky saddle and dark points.
             let frost=vec3(.94,.91,.86)*(.52+.66*y);
             let slate=vec3(.305,.355,.405)*(.39+4.6*y);
-            outc=mix(slate,frost,max(tan,cream));
+            outc=mix(slate,frost,max(tan*smoothstep(.007,.142,y),cream));
         }
     } else if cat {
-        let white=max(cream,smoothstep(.44,.70,c.g));
+        var white=max(cream,smoothstep(.44,.70,c.g));
         if coat==1 {
             // Silver mackerel. Preserve the dark bars in the tail and flanks.
             outc=vec3(.78,.84,.93)*pow(y,.85);
         } else {
             // Tuxedo. Leave a little of the stripe in the charcoal guard hairs.
-            outc=vec3(.024,.030,.045)*(.38+y);
+            outc=vec3(.017,.018,.021)*(.398+1.032*y);
+            if j==2 {white=tuxedo(s,white,spread);}
         }
         outc=mix(outc,vec3(.95,.91,.84)*(.24+.89*y),white);
     } else {
@@ -58,50 +67,341 @@ fn coat_pigment(j:i32,c:vec3<f32>)->vec3<f32>{
             outc=mix(steel,vec3(.77,.79,.80)*(.15+y),smoothstep(.19,.50,c.g));
         }
     }
-    // Keep warm skin in the ears and mouth, dark seams and paw pads.
+    // Keep warm skin in the ears and mouth, and dark seams.
     let skin=smoothstep(.13,.30,c.r-c.g)*smoothstep(.47,.81,c.b/max(c.g,.001));
-    let preserve=select(0.,skin,j==3 || j==6 || (j>=14 && j<=17));
+    let preserve=select(0.,skin,j==3 || j==6);
     return mix(c,outc,(1.-preserve)*smoothstep(.002,.021,y));
 }
+
+fn transform_vertex_normal(n:vec3<f32>)->vec3<f32>{
+    var dir=n;
+    if round(joint_uv.x)==4. {
+        // As the cornea recedes, flatten its slope toward the plane of
+        // the socket before applying the head and neck rotations.
+        let axis=eye_axis[i32(u.custom[0].x)-3]*vec3(1.,1.,sign(bind_point.z));
+        dir=mix(n,axis,.76*u.custom[2].w);
+    }
+    let delta=pose_point(bind_point+.002*dir,joint_uv)-posed_point;
+    return delta*inverseSqrt(max(1.e-18,dot(delta,delta)));
+}
+
+// Lay several lengths of hair over one another. Coordinates are metres
+// in the rest pose. Fade only the frequencies finer than a screen pixel.
+fn undercoat(q:vec2<f32>,footprint:f32)->f32 {
+    let drift=.0021*sin(q.y*57.+q.x*18.)+.0015*sin(q.x*59.-q.y*41.);
+    let tuft=q+vec2(drift,0.);
+    let strand=tuft+vec2(.00065*sin(q.x*147.+q.y*74.),0.);
+    var clumps=0.;
+    if damp>.01 {
+        let ridge=comb(tuft*vec2(66.,10.));
+        clumps=.51*damp*ridge*(1.-smoothstep(.008,.021,footprint));
+    }
+    return clumps+comb(strand*vec2(942.,68.))*.93*(1.-smoothstep(.00055,.0022,footprint))+
+           comb(tuft*vec2(402.,34.))*.61*(1.-smoothstep(.0014,.0048,footprint))+
+           comb(q*vec2(142.,19.))*.36*(1.-smoothstep(.004,.013,footprint));
+}
+
+// Lay the hairs down the shins. Wrap the grain around the axis of
+// each segment in the same bind pose that drives the foot solver.
+fn leg_grain(p:vec3<f32>,width:f32)->f32 {
+    let breed=i32(u.custom[0].x)-3;
+    let r=breed*4+select(0,2,p.x<0.);
+    let hip=leg_bind[r];
+    let heel=leg_bind[r+1];
+    let ankle=mix(heel.z,heel.x,saturate((p.y-heel.w)/(heel.y-heel.w)));
+    let knee=mix(ankle,hip.z,saturate((p.y-heel.y)/(hip.w-heel.y)));
+    let x=mix(knee,hip.x,saturate((p.y-hip.w)/(hip.y-hip.w)));
+    let local=vec2(p.x-x,abs(p.z)-half_track[breed]);
+    let angle=atan2(local.x,abs(local.y)+.001);
+    let scale=.037+.025*smoothstep(heel.y,hip.y,p.y);
+    let sweep=angle*scale+.032*p.y+.11*local.y;
+    return undercoat(vec2(sweep,p.y)*1.72,width*1.72);
+}
+
+fn grain(s:VertexOut,part:i32,p:vec3<f32>,width:f32)->f32 {
+    let cat=u.custom[0].x==4.;
+    let goat=u.custom[0].x==5.;
+    let z=abs(p.z);
+    // Outer coat vertices store t separately from their packed depth.
+    let t=select(s.uv.y,-2.-s.uv2.y,s.uv2.y< -1.5);
+    if part==0 {
+        let y=p.y-select(select(.48,.39,cat),.493,goat);
+        let fall=smoothstep(.006,.147,z);
+        let back=.159*atan2(y,z+.001)-.348*fall*p.x;
+        let bib=.14*atan2(z,p.x-.235);
+        let breast=smoothstep(.198,.369,p.x-.26*z);
+        // Sweep from the cheek across the top of the collar. Below
+        // the band the longer guard hairs fall down the chest.
+        let band=select(select(.625,.511,cat),.681,goat);
+        let rise=p.y+.28*(p.x-.303)-band;
+        let turn=smoothstep(-.021,.05,rise)*smoothstep(.046,.113,z);
+        let down=max(breast,t)*(1.-turn);
+        let leg=clamp(2.5*s.uv.x,0.,1.);
+        let flank=undercoat(vec2(back,p.x),width);
+        let mane=undercoat(vec2(bib-.088*p.y,p.y),width);
+        let body=mix(flank,mane,down);
+        if leg==0. {return body;}
+        return mix(body,leg_grain(p,width),leg);
+    }
+    if part>=14 && part<=17 {
+        let breed=i32(u.custom[0].x)-3;
+        let ankle=leg_bind[breed*4+select(1,3,p.x<0.)];
+        let radial=vec2(p.x-ankle.z+.051,z-half_track[breed]);
+        let fan=.097*atan2(radial.y,radial.x);
+        let digits=undercoat(vec2(fan,length(radial)-p.y)*1.65,width*1.65);
+        let bridge=smoothstep(.032,.064,p.y-.14*abs(radial.y));
+        return mix(.75*digits,leg_grain(p,width),bridge)*smoothstep(.013,.029,p.y);
+    }
+    if part==6 {
+        let chin=vec2(p.z-.17*p.x,p.y+.36*p.x);
+        return .71*undercoat(chin*vec2(1.25,1.62),width);
+    }
+    if part==2 {
+        // Use the same axis as the guard hairs. One continuous grain
+        // follows the muzzle up across the brow and over the eyelids.
+        let axis=muzzle_axis[i32(u.custom[0].x)-3];
+        let lat=p.y-axis.x+axis.y*smoothstep(axis.z,axis.w,p.x);
+        let radius=length(vec2(lat,p.z));
+        let theta=atan2(p.z,select(.00001,lat+.00001,radius>.001));
+        let stem=p.x-.42*radius;
+        let fringe=.0018*sin(stem*89.+theta*2.)+.0013*sin(66.*stem-7.*theta);
+        let flow=theta*.112+.009*sin(theta)+fringe;
+        let furrow=vec2(flow,stem*1.99);
+        let fine=smoothstep(.428,.548,p.x);
+        let footprint=width*clamp(.173/max(.001,radius),1.33,3.04);
+        let hair=undercoat(furrow,footprint)*smoothstep(.004,.025,radius);
+        let spot=comb(vec2(p.y+p.x*.71,p.z)*vec2(1067.,839.));
+        let contrast=mix(.998,1.21,smoothstep(.00053,.0018,footprint));
+        return contrast*hair+spot*.39*fine*(1.-smoothstep(.00069,.00175,1.25*width));
+    }
+    let around=(s.uv.x-round(s.uv.x))*1.25;
+    let scale=select(vec2(.337,.19),vec2(.32,.62),part==7);
+    return undercoat(vec2(around,t)*scale,width);
+}
+
+// A lock narrows toward the tip. Keep the broad strands parallel as
+// the edges converge and taper only the fine streaks. Average each
+// frequency away before it shimmers or aliases to a darker stripe.
+fn lock_grain(uv:vec2<f32>,t:f32,width:f32)->f32 {
+    let phase=uv.y;
+    var value=.037*(phase-.5)-.012*(1.-t);
+    if width<1.47 {
+        let tuft=1.-smoothstep(.52,1.47,width);
+        let lock=1.-smoothstep(.21,.615,width);
+        let band=comb(vec2(uv.x*1.144+phase*17.+t*.502,t*.53+phase*28.));
+        value+=.362*band*tuft*(1.-.51*lock);
+        if lock>0. {
+            let fibre=comb(vec2(uv.x*2.888+phase*23.+t*.233,t*.419+phase*41.));
+            value+=.422*fibre*lock;
+        }
+    }
+    let pixel=width/max(.018,1.01-t);
+    if pixel<.71 {
+        let across=uv.x/(1.01-t);
+        let wisps=phase*71.+.37*t+.27*sin(t*3.4+phase*17.);
+        let stripe=comb(vec2(across*3.7+wisps,t*1.38+phase*13.));
+        value+=.233*stripe*(1.-smoothstep(.287,.71,pixel));
+        if pixel<.31 {
+            let fine=comb(vec2(across*9.37+wisps,t*.43+phase*11.));
+            value+=.24*fine*(1.-smoothstep(.11,.31,pixel));
+        }
+    }
+    return value;
+}
+
+var<private> lining:f32;
 var<private> pigment:vec3<f32>;
 var<private> fur:f32;
+var<private> damp:f32;
 var<private> fibre_height:f32;
-fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
+fn shade(s:VertexOut, paint:vec4<f32>)->vec4<f32>{
+    let base=fibre_base(s,paint);
     let part=round(s.uv.x);
     let around=(s.uv.x-part)*1.25;
     let lengthwise=s.uv.y;
     let width=fwidth(around);
-    let fibre=around+.0023*sin(17.*lengthwise+31.*around)+.0016*sin(49.*lengthwise+16.*around);
+    let along_pixel=fwidth(lengthwise);
     let distance=length(s.view_position);
+    let p=vec3(s.uv1,s.uv2.x);
+    let dx=dpdx(p);
+    let dy=dpdy(p);
+    let spread=max(length(dx),length(dy));
+    let ribbon=length(vec2(dx.x,dy.x));
     let dither=fract(52.9829189*fract(dot(floor(s.clip.xy),vec2(.06711056,.00583715))));
-    if smoothstep(.26,.65,distance)<=dither {discard;}
-    pigment=coat_pigment(i32(part),base.rgb);
+    let focus=fract(u.custom[0].y*4.)>=.5;
+    let fade=select(1.,.32,focus);
+    if smoothstep(.26*fade,.65*fade,distance)<=dither {discard;}
+    if part>=26. {
+        pigment=trinket(s.uv,u.custom[0].y,base.r,width*2.);
+        fibre_height=charm_relief;
+        return vec4(pigment,base.a);
+    }
+    let coated=has_coat(i32(part),lengthwise);
+    pigment=base.rgb;
+    if coated {pigment=coat_pigment(i32(part),base.rgb,s,spread);}
+    var mouth=0.;
+    if part==2. && s.uv2.y<0. {
+        let relief=lip(p,spread,pigment);
+        pigment=relief.rgb;
+        mouth=relief.a;
+    }
+    // Keep the warm ear lining visible under white and black markings.
+    // The tufts along its rim still inherit the coat.
+    if part==3. && s.uv2.y<0. {
+        let cat=u.custom[0].x==4.;
+        let goat=u.custom[0].x==5.;
+        let a=(around+.5)*6.283185;
+        let span=sin(a)*select(sign(p.z),1.,goat);
+        let curl=cos(a);
+        let t=lengthwise;
+        let bowl=smoothstep(.365,.735,curl)*smoothstep(.127,.32,t)*(1.-smoothstep(.73,.963,t));
+        let fold=span-.62*t+.51;
+        let canal=length(vec2((span+.023)*.54,t-.346));
+        let root=1.-smoothstep(.053,.296,canal);
+        let ridge=(1.-smoothstep(.07,.18,abs(fold)))*(1.-smoothstep(.45,.68,t));
+        let tone=select(select(vec3(.239,.085,.062),vec3(.472,.167,.122),cat),vec3(.329,.155,.097),goat);
+        let thin=comb(vec2(span*.8+t*.56,t)*vec2(14.,3.));
+        let skin=tone*(.56+.52*t+.077*thin+.23*ridge);
+        let shadow=.42+.52*(1.-root);
+        let cup=mix(skin*shadow,vec3(.025,.008,.007),root*.681);
+        let rim=smoothstep(.18,.486,curl)*(1.-smoothstep(.568,.72,curl));
+        pigment=mix(pigment*(1.+rim*.48),cup,bowl);
+    }
     fur=0.;
-    if has_coat(i32(part)) && distance<11. {
-        let fine=vec2(fibre*541.,lengthwise*39.);
-        let groups=vec2(fibre*246.,lengthwise*24.);
-        let locks=vec2(around*112.,lengthwise*13.);
-        fur=comb(fine)*.77*(1.-smoothstep(.001,.006,width))+
-            comb(groups)*.42*(1.-smoothstep(.004,.014,width))+
-            comb(locks)*.29*(1.-smoothstep(.018,.046,width));
-        fur*=1.-smoothstep(7.,11.,distance);
+    damp=0.;
+    if coated {
+        // Match the moisture on each strand to the skin at its root.
+        // Shorter face hair dries first after leaving the water.
+        let height=select(p.y,s.uv2.x,s.uv2.y>=0.);
+        damp=coat_water(i32(part),height);
+        let soak=smoothstep(.50,.94,damp);
+        pigment*=1.-.622*damp-.168*soak;
+        // Light scatters through neighbouring hairs. Preserve the deeper
+        // shadows in a wet coat and under the short hair around the eyes.
+        let long=part==0. || part==1. || part==7.;
+        let tuft=s.uv2.y>=0.;
+        // The depth of the nearest tip can jump by the full length
+        // of a lock at a pixel boundary. Most of its indirect light
+        // comes from neighbouring hairs. Keep self-shadow on the skin.
+        let fill=select(select(.19,.81,tuft),select(.645,.86,tuft),long);
+        var cover=0.;
+        if distance<7.2 {
+            cover=coat_occlusion(s,part)*(1.-smoothstep(3.8,7.2,distance));
+            pigment*=1.-cover;
+        }
+        // Covered areas already have a stable contact shadow. Keep
+        // screen-space occlusion from darkening each crossing hair again.
+        let scatter=min(.924,fill+select(.45,.126,tuft)*cover);
+        scatter_fibres(scatter*(1.-.37*damp),distance);
+        if part==6. && !tuft {
+            // The lining keeps its pigment and wet sheen through
+            // coat changes. Blend into short fur across the rim.
+            lining=smoothstep(-.22,.37,cos(around*6.283185))*
+                   smoothstep(.46,.53,p.x)*smoothstep(.622,.638,p.y);
+            pigment=mix(pigment,base.rgb*(1.-.58*cover),lining);
+        }
     }
-    // Tips catch light over a darker undercoat. Keep the displacement
-    // in metres so it filters away with the comb at distance.
-    fibre_height=fur*.00123;
-    if part==5. && distance<4. {
-        // Fine pores break up the wet reflection across the nose leather.
-        let leather=comb(vec2(around*90., lengthwise*45.))*(1.-smoothstep(.006,.023,width));
-        fibre_height=leather*.00017;
-        return vec4(base.rgb*(1.+leather*.36),base.a);
+    if coated && distance<11. {
+        if s.uv2.y>=0. {
+            let t=s.uv2.y;
+            fur=lock_grain(s.uv1,t,ribbon);
+            if part==3. {
+                pigment*=vec3(.76,.677,.62)+vec3(.174,.160,.145)*t;
+            }
+        } else {
+            fur=grain(s,i32(part),p,spread);
+        }
+        if damp>.01 && s.uv2.y>=0. {
+            let group=.283*(s.uv1.y-.5)-.13*(1.-s.uv2.y);
+            fur+=damp*group*(1.-smoothstep(.68,1.61,ribbon));
+        }
+        fur*=(1.-smoothstep(7.,11.,distance))*(1.+.21*damp)*(1.-lining);
     }
-    if part==4. && distance<4. {
-        let radial=vec2(around*2.+.19,lengthwise*2.-1.);
-        let iris=atan2(radial.y,radial.x);
-        let spokes=comb(vec2(iris*21.,length(radial)*3.6));
-        let hood=1.-.56*smoothstep(.21,.94,radial.y);
-        let iris_light=(1.+spokes*.39*(1.-smoothstep(.011,.049,width)))*hood;
-        return vec4(base.rgb*iris_light,base.a);
+    let nap=select(.00089,.00039,part==2.)*(1.-.28*damp);
+    fibre_height=mouth+fur*select(nap,.00024,s.uv2.y>=0.);
+    if lining>0. {
+        // A slightly ridged wet lip turns in towards the tongue.
+        // Keep the groove continuous across the mirrored sides.
+        let arc=sin(around*6.283185);
+        let q=vec2(p.x*98.,abs(arc)*5.);
+        let ripples=comb(q)*(1.-smoothstep(.001,.009,spread));
+        let rim=lining*(1.-smoothstep(.18,.67,cos(around*6.283185)));
+        fibre_height+=lining*ripples*.00023+.00057*rim;
+        pigment*=1.+lining*(.18*ripples-.13)+.22*rim;
     }
-    return vec4(pigment*max(.39,.96+fur),base.a);
+    if part>=14. && part<=17. && lengthwise>=4. {
+        let grain=comb(p.xz*875.)*(1.-smoothstep(.0006,.0028,spread));
+        let mottling=comb(p.xz*184.)*(1.-smoothstep(.003,.008,spread));
+        fibre_height=.00033*grain+.00014*mottling;
+        return vec4(pigment*(1.+.28*grain+.29*mottling),base.a);
+    }
+    if part>=14. && part<=17. && u.custom[0].x==5. {
+        // Wrap the striations around the toe so both ends of the
+        // chart meet. The worn edge interrupts the growth rings.
+        let a=6.283185*(around+.029*lengthwise);
+        let circle=vec2(cos(a),sin(a));
+        let t=lengthwise+.066*cos(a+.79*lengthwise);
+        let grain=comb(13.48*circle+vec2(t*2.,0.))*(1.-smoothstep(.003,.023,width));
+        let bands=comb(vec2(1.87*circle.y,19.*t+.18*circle.x))*(1.-smoothstep(.017,.09,along_pixel));
+        let wear=1.-smoothstep(.095,.203,lengthwise+.086*grain+.038*bands);
+        let relief=.73*grain+.47*bands-.25*wear;
+        fibre_height=relief*.00157;
+        return vec4(pigment*(1.+.76*relief+.49*wear),base.a);
+    }
+    if part==18. {
+        // The rings follow the raised bands in the mesh. Short fibres
+        // running up the horn fray the boundary of each growth layer.
+        let t=lengthwise;
+        let a=(around+.5)*6.283185;
+        // Sample on a circle so the fine striations meet at the UV seam.
+        let sweep=vec2(cos(a),sin(a));
+        let cut=comb((11.94+7.*t)*sweep);
+        let stria=a+.088*sin(17.*t+3.*sweep.y)+.013*cut;
+        let grain=comb((28.49+8.*t)*vec2(cos(stria),sin(stria)))*
+                  (1.-smoothstep(.002,.015,width));
+        let scale=14.7*t+.117*cos(19.*t)+(.54*sin(a)+.28*cos(3.*a))*.159155;
+        let phase=scale+.046*grain+.089*cut;
+        let ring=fract(phase+.51);
+        let core=(1.-smoothstep(.031,.138,abs(ring-.298)));
+        let ridge=(1.-smoothstep(.078,.27,abs(ring-.505)));
+        let relief=(.32*ridge-.68*core)*(1.-smoothstep(.19,.91,t))*
+                   (1.-smoothstep(.008,.029,along_pixel));
+        let fleck=comb(3.02*sweep+vec2(0.,t*118.))*(1.-smoothstep(.004,.026,width));
+        let wear=.54*grain+.39*fleck+.29*cut+relief;
+        fibre_height=.00187*wear;
+        return vec4(pigment*max(.13,1.+.64*wear),base.a);
+    }
+    if part==8. {
+        pigment=band_color(pigment,around,lengthwise,width);
+        return vec4(pigment,base.a);
+    }
+    if part==19. {
+        pigment=enamel(pigment,around,lengthwise,spread);
+        return vec4(pigment,base.a);
+    }
+    if part==9. || part==24. {
+        let pits=comb(p.yz*710.+p.x*314.)*(1.-smoothstep(.00084,.0037,spread));
+        let patina=comb(p.xy*78.-p.z*81.);
+        fibre_height=pits*.00009;
+        pigment*=1.+.25*pits+.28*patina;
+        return vec4(pigment,base.a);
+    }
+    if part==20. {
+        let grain=vec2(around*78.,lengthwise*106.);
+        let taste=comb(grain)*(1.-smoothstep(.001,.003,spread));
+        let ripple=comb(grain*vec2(.23,.15));
+        let fold=(1.-smoothstep(.0006,.0036,abs(p.z+.0006*ripple)))*smoothstep(.001,.005,p.y-.655);
+        fibre_height=taste*.00021+ripple*.00014-.0005*fold;
+        pigment*=1.+.23*taste+.15*ripple-.287*fold;
+        return vec4(pigment,base.a);
+    }
+    if part==5. {
+        pigment=nose_detail(s,base.rgb,vec2(width,along_pixel),spread);
+        return vec4(pigment,base.a);
+    }
+    if part==4. {
+        pigment=eye_color(s,base.rgb,width,spread);
+        return vec4(pigment,base.a);
+    }
+    return vec4(pigment*max(.28,.98+fur*select(.9,1.,s.uv2.y>=0.)),base.a);
 }

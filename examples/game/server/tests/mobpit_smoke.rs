@@ -172,7 +172,7 @@ async fn facts_commit_once_and_board_rebuilds_identically() {
         .unwrap();
     let (_demo, _stop) = start(listener, &celld, world.clone()).await;
     let sink = kill_sink(world.celld()).unwrap();
-    let input = json!({ "mob": "pit-1/m3", "tier": 2, "name": "Ana" });
+    let input = json!({ "mob": "pit-1/m3", "tier": 2, "name": "Ana", "companion": 4 });
 
     let first = sink
         .commit(&kill_fact("kill:t:pit-1:m3:0", "guest-ana", input.clone()))
@@ -192,6 +192,8 @@ async fn facts_commit_once_and_board_rebuilds_identically() {
         .await
         .unwrap();
     assert!(replay.replayed, "same key replays the receipt");
+    assert_eq!(replay.payload["bonds"]["cat"]["xp"], 25);
+    assert_eq!(replay.payload["bonds"]["dog"]["xp"], 0);
     assert_eq!(replay.payload, first.payload);
 
     // Inputs cannot carry identity or rewards; facts need a principal.

@@ -7,5 +7,5 @@ fn transform_output(c:vec4<f32>)->vec4<f32>{
     if fog>=.99999 {return vec4(haze,c.a);}
     let light=max((c.rgb-u.fog_color.rgb*fog)/(1.-fog),vec3(0.));
     let rgb=srgb_output(light/(1.+.43*light));
-    return vec4(mix(rgb,haze,fog),c.a);
+    return vec4(mix(rgb,haze,fog),c.a+fibre_fill);
 }

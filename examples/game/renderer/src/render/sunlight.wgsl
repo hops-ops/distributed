@@ -81,6 +81,9 @@ fn over_rim(i:u32,at:vec3<f32>)->f32{
 var<private> dazzle:vec3<f32>=vec3(1.);
 // The sun gets through what is drawn, and is on both of its sides.
 var<private> translucent:bool=false;
+// A moving surface may provide the world normal of the shadow receiver.
+// Use the smooth posed skin before fine coat detail perturbs its normal.
+var<private> receiver_normal:vec3<f32>;
 // How much of the light of a lamp gets to a place: none through the walls of a house.
 // A flame is no point, and does not shine on what faces away from it, however rough
 // that is.
@@ -92,7 +95,10 @@ fn lamplit(lamp:vec3<f32>,at:vec3<f32>,n:vec3<f32>)->f32{
 }
 fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
     if all(color<=vec3(0.)) {return color;}
-    let out=normalize((vec4(s.normal,0.)*u.view).xyz)*select(-1.,1.,fragment_front);
+    var out=receiver_normal;
+    if dot(out,out)<1.e-12 {
+        out=normalize((vec4(s.normal,0.)*u.view).xyz)*select(-1.,1.,fragment_front);
+    }
     if light_type(i)==1. {return over_rim(i,s.position)*lamplit(u.light_position[i].xyz,s.position,out)*color;}
     if light_type(i)!=0. {return color;}
     if u.shadow_params[i].x==0. {return dazzle*color;}

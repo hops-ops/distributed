@@ -19,8 +19,21 @@
 mod firearms;
 mod step;
 
+#[cfg(test)]
+mod mesh_probe;
+
 #[cfg(any(target_arch = "wasm32", test))]
 mod raptor;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod companion_clock;
+#[cfg(any(target_arch = "wasm32", test))]
+mod greeting;
+#[cfg(test)]
+mod rig_fixture;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod charm;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod quadruped;
@@ -92,6 +105,9 @@ mod deposits;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/clip/holes.rs"]
 mod holes;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/portrait.rs"]
+mod portrait;
 #[cfg(any(target_arch = "wasm32", test))]
 mod region;
 #[cfg(target_arch = "wasm32")]

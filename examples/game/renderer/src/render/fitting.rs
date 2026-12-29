@@ -308,6 +308,7 @@ impl FittingRoom {
                     dt: dt / 1000.,
                     reduced: self.reduced,
                     solid: None,
+                    contact: None,
                 },
                 |_, _| Some(0.),
             )
