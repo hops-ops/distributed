@@ -839,12 +839,12 @@ pub struct WorldTiers {
 /// What services deliver into a room.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitMessage {
-    /// Advance notice for a local driver deciding whether to turn across a lane.
-    #[game_event(id = 20)]
-    Approach(ApproachingVehicle),
     /// A firearm chord crossing a shared edge on behalf of its shooter.
     #[game_event(id = 19)]
     GunLeg(GunLeg),
+    /// Advance notice for a local driver deciding whether to turn across a lane.
+    #[game_event(id = 21)]
+    Approach(ApproachingVehicle),
     /// A contact face from the cardinal room identified by the envelope.
     #[game_event(id = 17)]
     FireContact(crate::seams::FireContact),
@@ -3847,9 +3847,9 @@ impl Zone for MobPit {
             | PitMessage::Ember { .. }
             | PitMessage::FireContact(_)
             | PitMessage::FireDouse { .. }
-            | PitMessage::Approach(_)
             | PitMessage::GunLeg(_)
             | PitMessage::LaserLeg { .. }
+            | PitMessage::Approach(_)
             | PitMessage::MobArrive { .. }
             | PitMessage::MobBeat { .. }
             | PitMessage::MobLease { .. }

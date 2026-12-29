@@ -19,7 +19,7 @@ struct Climate {
     gain: vec4<f32>, // exposure of the clear sky RGB, light from all of the sky
     glow: vec4<f32>, // how much brighter haze is toward the sun RGB, how much hides the clear sky
     land: vec4<f32>, // the ground far off RGB, height of the eye
-    fog: vec4<f32>, // fog start and end (m), local solar hour, spare
+    fog: vec4<f32>, // where it begins and where it is complete (m)
     region_stone: vec4<f32>, // normalized pigment RGB, optional material strength
     region_earth: vec4<f32>,
     region_timber: vec4<f32>,
@@ -49,8 +49,8 @@ struct Climate {
     contacts: array<vec4<f32>,145>,
     companions: array<vec4<f32>,16>, // four animals, four vectors each
     // The lamps and lit windows of a town that give the eye the most light. How many, then for each where it
-    // is, how much light it sends out, which way (XZ), and half of its width and height. Beside how many
-    // stands whether a town is among them (see `headlight`).
+    // is, how much light it sends out, which way (XZ), and half of its width and height.
+    // The count shares its row with the town flag (y) and the local solar hour (z).
     lamps: array<vec4<f32>,81>,
     // How steeply the eye looks up to the land behind what fades, 64 ways around
     // from +X toward -Z (Land::rims).

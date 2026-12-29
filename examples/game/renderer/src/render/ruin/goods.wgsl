@@ -133,13 +133,14 @@ fn dial(surface:Cut)->Finish{
     let on=c.q.xy*scale;
     let far=length(on);
     let turn=atan2(on.x,on.y)/6.2831853;
+    let solar_hour=climate.lamps[0].z;
     var ink=0.;
     let hour=abs(fract(turn*12.+.5)-.5)*far*.5236;
     let minute=abs(fract(turn*60.+.5)-.5)*far*.10472;
     ink=max(ink,covers(c,hour,.0022)*step(.108,far)*step(far,.126));
     ink=max(ink,.8*covers(c,minute,.0007)*step(.118,far)*step(far,.126));
     for(var k=0;k<2;k++){
-        let a=6.2831853*fract(climate.fog.z*select(1./12.,1.,k==1));
+        let a=6.2831853*fract(solar_hour*select(1./12.,1.,k==1));
         let way=vec2(sin(a),cos(a));
         let along=dot(on,way);
         ink=max(ink,covers(c,dot(on,vec2(way.y,-way.x)),select(.0032,.0022,k==1))*step(-.018,along)*step(along,select(.070,.104,k==1)));
