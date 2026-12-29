@@ -5296,7 +5296,14 @@ impl Inner {
         let (dx, dy) = (cell(x), cell(-z));
         let key = (rx + dx as i32, ry + dy as i32);
         let [x, y] = [x - dx * size, -z - dy * size].map(|v| v as f32);
-        let (ground, _) = self.rooms.get(&key)?.terrain.surface(x, y)?;
+        let room = self.rooms.get(&key)?;
+        let ground = if self.pet_camera.is_some() {
+            // A low orbit can pass through a ramp and see the underside
+            // of the very surface supporting the animal.
+            room.living.support(&room.terrain, x, y)?
+        } else {
+            room.terrain.surface(x, y)?.0
+        };
         let upland = game_sim::mobpit::upland::upland(seed, key);
         let roof = upland.roof(x, y).map(f64::from);
         Some((f64::from(ground), roof))
@@ -5312,14 +5319,18 @@ impl Inner {
         };
         let flat = offset.x.hypot(offset.z);
         let length = offset.length();
-        let clearance = if self.pet_camera.is_some() { 0.2 } else { 0.7 };
+        let (clearance, radius) = if self.pet_camera.is_some() {
+            (0.2, 0.36)
+        } else {
+            (0.7, 1.)
+        };
         let mut slope = f64::NEG_INFINITY;
         for i in 1..=SAMPLES {
             let t = f64::from(i) / f64::from(SAMPLES);
             if let Some((ground, None)) =
                 self.ground(target.x + offset.x * t, target.z + offset.z * t)
             {
-                slope = slope.max((ground + clearance - target.y) / (flat * t).max(1.));
+                slope = slope.max((ground + clearance - target.y) / (flat * t).max(radius));
             }
         }
         let pitch = offset.y.atan2(flat);
