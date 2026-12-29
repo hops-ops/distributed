@@ -18,13 +18,13 @@
 //! | `Table` | for each table it names | for each table it reads, unless it is routed by row |
 //! | `Row` | for each row it writes | for each row its last result holds |
 //! | `Admitted` | for the claim values its new row admits | for its own claim values |
-//! | `Undecided` | when the rows or a column the policy reads are not known | always, if it is routed by row |
+//! | `Everyone` | when no claim value singles out the reads it may alter | always, if it is routed by row |
 //!
 //! So a commit costs a few index lookups per row and shape, however many
 //! reads wait. What a woken read does with the change is its own decision
 //! ([`RowRead::touched_by`]); being offered one too many is harmless.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
@@ -51,7 +51,7 @@ enum Subject<'a> {
     /// Shape, alternative, and the claim values that alternative compares.
     Admitted(u64, usize, &'a [BindValue]),
     /// Shape.
-    Undecided(u64),
+    Everyone(u64),
 }
 
 /// An index entry: the hash of a [`Subject`], so that a waiting read costs a
@@ -71,16 +71,15 @@ impl From<Subject<'_>> for Topic {
 #[derive(Clone, Debug)]
 pub(crate) struct Interest {
     topics: Vec<Topic>,
-    /// Asked for row by row: a change that wakes the read almost always
-    /// alters it.
-    pub(crate) routed: bool,
+    /// The shape of a read that is routed by row.
+    shape: Option<Arc<Shape>>,
 }
 
 impl Interest {
     pub(crate) fn any_change() -> Self {
         Self {
             topics: vec![Subject::AnyChange.into()],
-            routed: false,
+            shape: None,
         }
     }
 
@@ -90,8 +89,15 @@ impl Interest {
                 .into_iter()
                 .map(|table| Subject::Table(table.as_ref()).into())
                 .collect(),
-            routed: false,
+            shape: None,
         }
+    }
+
+    /// Whether `change` wakes this read for its own rows, and not every read
+    /// of its tables or its shape with it.
+    pub(crate) fn singled_out(&self, change: &ReadModelChange) -> bool {
+        let shape = self.shape.as_ref();
+        shape.is_some_and(|shape| shape.offers(change).is_some())
     }
 }
 
@@ -166,19 +172,15 @@ impl Shape {
     /// from the row.
     fn meets(&self, row: &RowValues, claims: Claims<'_>) -> Option<Vec<(usize, Vec<BindValue>)>> {
         let mut cells = serde_json::Map::new();
-        let mut known = true;
         self.policy.visit_columns(|name| {
             let column = self.schema.columns.iter().find(|c| c.column_name == name);
-            match column.zip(row.get(name)) {
-                Some((column, value)) => {
-                    cells.insert(column.field_name.clone(), value.clone().into_json());
+            // A cell that is left out is unknown to the policy, not false.
+            if let Some((column, value)) = column.zip(row.get(name)) {
+                if let Some(cell) = cell(&column.column_type, value) {
+                    cells.insert(column.field_name.clone(), cell);
                 }
-                None => known = false,
             }
         });
-        if !known {
-            return None;
-        }
         let mut met = Vec::new();
         'alternatives: for (index, alternative) in self.alternatives.iter().enumerate() {
             let fails =
@@ -199,15 +201,20 @@ impl Shape {
         Some(met)
     }
 
-    /// The topics `change` offers, or `None` when it is not decidable.
-    fn offers(&self, change: &RowChange) -> Option<Vec<Topic>> {
-        let mut topics = vec![self.written_row(change)?];
-        if let Some(row) = &change.row {
-            topics.extend(
-                self.meets(row, &|_, _| None)?
-                    .iter()
-                    .map(|(index, values)| Topic::from(Subject::Admitted(self.id, *index, values))),
-            );
+    /// The topics `change` offers the reads it may alter, or `None` when that
+    /// may be every read of the shape: it does not name its rows, or a row is
+    /// admitted whatever the claims, or that is not decidable.
+    fn offers(&self, change: &ReadModelChange) -> Option<Vec<Topic>> {
+        let mut topics = Vec::new();
+        for change in change.rows.get(&self.schema.table_name)? {
+            topics.push(self.written_row(change)?);
+            let Some(row) = &change.row else { continue };
+            for (index, values) in self.meets(row, &|_, _| None)? {
+                if values.is_empty() {
+                    return None;
+                }
+                topics.push(Subject::Admitted(self.id, index, &values).into());
+            }
         }
         Some(topics)
     }
@@ -317,6 +324,18 @@ fn stored(column_type: &ColumnType, value: &RowValue) -> Option<BindValue> {
     }
 }
 
+/// A written value as [`FilterExpr::evaluate`] reads it. `None` when JSON has
+/// no such value (it would read as NULL), or when the database stores another:
+/// JSON written to a column of another type.
+fn cell(column_type: &ColumnType, value: &RowValue) -> Option<JsonValue> {
+    let exact = match value {
+        RowValue::F64(number) => number.is_finite(),
+        RowValue::Json(json) => *column_type == ColumnType::Json && !json.is_null(),
+        _ => true,
+    };
+    exact.then(|| value.clone().into_json())
+}
+
 /// A key column of a query result's row evidence, spelled as [`stored`] does.
 /// The compiler selects integer keys as decimal text.
 fn evidence_value(column_type: &ColumnType, value: &JsonValue) -> Option<BindValue> {
@@ -386,6 +405,7 @@ impl RowRead {
             .alternatives
             .iter()
             .enumerate()
+            .filter(|(_, alternative)| !alternative.equal.is_empty())
             .map(|(index, alternative)| {
                 let values = self.values(alternative)?;
                 Some(Subject::Admitted(self.shape.id, index, &values).into())
@@ -396,11 +416,11 @@ impl RowRead {
             // here, the whole table is the safe answer.
             return Interest::tables([&self.shape.schema.table_name]);
         };
-        topics.push(Subject::Undecided(self.shape.id).into());
+        topics.push(Subject::Everyone(self.shape.id).into());
         topics.extend(&held.0);
         Interest {
             topics,
-            routed: true,
+            shape: Some(Arc::clone(&self.shape)),
         }
     }
 
@@ -452,12 +472,12 @@ pub(crate) struct LiveEngine<W> {
     shapes: HashMap<String, Vec<Arc<Shape>>>,
     reads: HashMap<ReadId, Read<W>>,
     index: BTreeSet<(Topic, ReadId)>,
-    /// The newest changes, kept while some read is behind.
+    /// The newest changes, from the first one that some read has yet to see.
     changes: VecDeque<Arc<ReadModelChange>>,
     /// How many changes were ever published: the position after the newest.
     published: u64,
-    /// Reads that are not waiting.
-    behind: usize,
+    /// How many reads are not waiting, by the position they are at.
+    behind: BTreeMap<u64, usize>,
     next_id: u64,
 }
 
@@ -486,7 +506,7 @@ impl<W> Default for LiveEngine<W> {
             index: BTreeSet::new(),
             changes: VecDeque::new(),
             published: 0,
-            behind: 0,
+            behind: BTreeMap::new(),
             next_id: 0,
         }
     }
@@ -530,13 +550,13 @@ impl<W> LiveEngine<W> {
     /// How many changes were published, once every read has seen them all.
     #[cfg(test)]
     pub(crate) fn settled(&self) -> Option<u64> {
-        (self.behind == 0).then_some(self.published)
+        self.behind.is_empty().then_some(self.published)
     }
 
     /// Open a read. It sees every change published from here on.
     pub(crate) fn open(&mut self) -> ReadId {
         let read = ReadId(self.next_id());
-        self.behind += 1;
+        self.arrive(self.published, 1);
         self.reads.insert(
             read,
             Read {
@@ -554,39 +574,34 @@ impl<W> LiveEngine<W> {
         for topic in closed.topics {
             self.index.remove(&(topic, read));
         }
-        if matches!(closed.state, State::Behind(_)) {
-            self.caught_up();
+        if let State::Behind(position) = closed.state {
+            self.leave(position);
         }
     }
 
     /// `read` executes now, on a snapshot that holds every change published
     /// so far.
     pub(crate) fn skip(&mut self, read: ReadId) {
-        if let Some(Read {
-            state: State::Behind(position),
-            ..
-        }) = self.reads.get_mut(&read)
-        {
-            *position = self.published;
+        if let Some(position) = self.position(read) {
+            self.advance(read, position, self.published);
         }
     }
 
     /// The next change `read` has yet to see, whatever it touches. `None`
     /// when there is none: the read may wait.
     pub(crate) fn next(&mut self, read: ReadId) -> Option<Arc<ReadModelChange>> {
-        let State::Behind(position) = &mut self.reads.get_mut(&read)?.state else {
-            return None;
-        };
-        let missing = usize::try_from(self.published - *position).unwrap_or(usize::MAX);
+        let position = self.position(read)?;
+        let missing = usize::try_from(self.published - position).unwrap_or(usize::MAX);
         if missing == 0 {
             return None;
         }
         let Some(index) = self.changes.len().checked_sub(missing) else {
-            *position = self.published;
+            self.advance(read, position, self.published);
             return Some(Arc::default());
         };
-        *position += 1;
-        Some(Arc::clone(&self.changes[index]))
+        let change = Arc::clone(&self.changes[index]);
+        self.advance(read, position, position + 1);
+        Some(change)
     }
 
     /// `read` has seen every change (see [`next`](Self::next)) and waits for
@@ -603,15 +618,43 @@ impl<W> LiveEngine<W> {
                 .extend(waiting.topics.iter().map(|topic| (*topic, read)));
         }
         let was = std::mem::replace(&mut waiting.state, State::Waiting(wake));
-        if matches!(was, State::Behind(_)) {
-            self.caught_up();
+        if let State::Behind(position) = was {
+            self.leave(position);
         }
     }
 
-    fn caught_up(&mut self) {
-        self.behind -= 1;
-        if self.behind == 0 {
-            self.changes.clear();
+    /// The first change `read` has yet to see, unless it waits.
+    fn position(&self, read: ReadId) -> Option<u64> {
+        match self.reads.get(&read)?.state {
+            State::Behind(position) => Some(position),
+            State::Waiting(_) => None,
+        }
+    }
+
+    fn advance(&mut self, read: ReadId, from: u64, to: u64) {
+        if let Some(read) = self.reads.get_mut(&read) {
+            read.state = State::Behind(to);
+            self.arrive(to, 1);
+            self.leave(from);
+        }
+    }
+
+    fn arrive(&mut self, position: u64, reads: usize) {
+        *self.behind.entry(position).or_default() += reads;
+    }
+
+    /// One read leaves `position`. Changes that no other has yet to see go.
+    fn leave(&mut self, position: u64) {
+        if let Some(reads) = self.behind.get_mut(&position) {
+            *reads -= 1;
+            if *reads == 0 {
+                self.behind.remove(&position);
+            }
+        }
+        let first = self.behind.keys().next().unwrap_or(&self.published);
+        let missing = usize::try_from(self.published - first).unwrap_or(usize::MAX);
+        while self.changes.len() > missing {
+            self.changes.pop_front();
         }
     }
 
@@ -638,9 +681,11 @@ impl<W> LiveEngine<W> {
                 woken.push(wake);
             }
         }
-        self.behind += woken.len();
+        if !woken.is_empty() {
+            self.arrive(position, woken.len());
+        }
         self.published += 1;
-        if self.behind > 0 {
+        if !self.behind.is_empty() {
             if self.changes.len() == MAX_CHANGES {
                 self.changes.pop_front();
             }
@@ -665,15 +710,10 @@ impl<W> LiveEngine<W> {
         for table in &change.tables {
             topics.insert(Subject::Table(table).into());
             for shape in self.shapes.get(table).into_iter().flatten() {
-                let decided = change.rows.get(table).and_then(|rows| {
-                    rows.iter()
-                        .map(|row| shape.offers(row))
-                        .collect::<Option<Vec<_>>>()
-                });
-                match decided {
-                    Some(rows) => topics.extend(rows.into_iter().flatten()),
+                match shape.offers(change) {
+                    Some(offered) => topics.extend(offered),
                     None => {
-                        topics.insert(Subject::Undecided(shape.id).into());
+                        topics.insert(Subject::Everyone(shape.id).into());
                     }
                 }
             }

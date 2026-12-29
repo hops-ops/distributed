@@ -556,13 +556,11 @@ mod sqlite {
     }
 
     #[tokio::test]
-    #[ignore = "a stored JSON null reads as SQL NULL to the live engine: the row never appears"]
     async fn a_json_null_is_not_sql_null() {
         null_or_not("doc", RowValue::Json(Json::Null)).await;
     }
 
     #[tokio::test]
-    #[ignore = "a stored non-finite float reads as SQL NULL to the live engine: the row never appears"]
     async fn an_infinite_float_is_not_null() {
         null_or_not("score", RowValue::F64(f64::INFINITY)).await;
     }
@@ -653,19 +651,16 @@ mod postgres {
     }
 
     #[tokio::test]
-    #[ignore = "a stored JSON null reads as SQL NULL to the live engine: the row never appears"]
     async fn a_json_null_is_not_sql_null() {
         null_or_not("live_json_null", "doc", RowValue::Json(Json::Null)).await;
     }
 
     #[tokio::test]
-    #[ignore = "a stored non-finite float reads as SQL NULL to the live engine: the row never appears"]
     async fn an_infinite_float_is_not_null() {
         null_or_not("live_infinity", "score", RowValue::F64(f64::INFINITY)).await;
     }
 
     #[tokio::test]
-    #[ignore = "a stored non-finite float reads as SQL NULL to the live engine: the row never appears"]
     async fn a_nan_is_not_null() {
         null_or_not("live_nan", "score", RowValue::F64(f64::NAN)).await;
     }

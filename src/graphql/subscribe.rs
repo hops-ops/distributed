@@ -62,11 +62,11 @@ use super::surface::Surface;
 /// [`GraphqlEngineBuilder::live_concurrency`]: super::GraphqlEngineBuilder::live_concurrency
 pub const DEFAULT_LIVE_CONCURRENCY: usize = 8;
 
-/// How long a read that wakes for its whole table waits for more changes to
-/// coalesce: every read of the table wakes with it.
+/// How long a read waits for more changes to coalesce when every read of its
+/// table or its row policy wakes with it.
 const DEBOUNCE: Duration = Duration::from_millis(100);
 
-/// The least time between two executions of a read that wakes for its own
+/// The least time between two executions of a read that is woken for its own
 /// rows. The first change after a quiet spell executes at once; a burst
 /// costs one execution per interval and no frame waits longer than it.
 const ROUTED_INTERVAL: Duration = Duration::from_millis(25);
@@ -405,9 +405,7 @@ where
                         None => return self.retire(None),
                     }
                 };
-                // A change that does not name its rows wakes every read of
-                // its tables, routed or not.
-                let settled = if interest.routed && !change.rows.is_empty() {
+                let settled = if interest.singled_out(&change) {
                     started + ROUTED_INTERVAL
                 } else {
                     Instant::now() + DEBOUNCE

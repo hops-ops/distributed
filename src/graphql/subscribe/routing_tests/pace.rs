@@ -89,7 +89,6 @@ fn written(mutation: TableMutation) -> ReadModelChange {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "a row that wakes every read of its table skips the 100ms debounce: four times the executions"]
 async fn a_change_that_wakes_every_read_of_a_table_is_debounced() {
     // What the table costs when the change does not name its rows, which is
     // also what every change cost before reads were routed.
