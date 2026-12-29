@@ -953,7 +953,10 @@ impl PitRenderer {
         if let Some(env) = &mut inner.environment {
             env.road_due = true;
         }
-        inner.prepare_shot().map_err(|e| JsValue::from_str(&e))
+        inner.prepare_shot().map_err(|e| JsValue::from_str(&e))?;
+        inner
+            .prepare_companions()
+            .map_err(|e| JsValue::from_str(&e))
     }
 
     #[wasm_bindgen(js_name = setReducedMotion)]
@@ -2180,6 +2183,7 @@ struct Inner {
     flock: raptor::Flock,
     herd: quadruped::Herd,
     pet_camera: Option<quadruped::Portrait>,
+    pet_warmup: Option<Object3D>,
     tint: u32,
     interest_geom: Arc<BufferGeometry>,
     mob_round: [[Arc<BufferGeometry>; 3]; 2],
@@ -2364,6 +2368,7 @@ impl Inner {
             flock,
             herd,
             pet_camera: None,
+            pet_warmup: None,
             tint: 0,
             interest_geom,
             mob_round,
@@ -4821,7 +4826,7 @@ impl Inner {
                 .present_resized(output)
                 .map_err(|err| err.to_string())
         };
-        if let Some(group) = warmup {
+        for group in warmup.into_iter().chain(self.pet_warmup.take()) {
             self.gpu.dispose(group).map_err(|err| err.to_string())?;
         }
         result?;

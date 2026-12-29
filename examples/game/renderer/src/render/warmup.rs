@@ -37,7 +37,64 @@ fn prepare(
     Ok(())
 }
 
+/// Zero-area triangles with the same attributes as each live mesh.
+struct Layouts {
+    card: Arc<BufferGeometry>,
+    surface: Arc<BufferGeometry>,
+    plant: Arc<BufferGeometry>,
+    tree: Arc<BufferGeometry>,
+}
+
+fn layouts() -> Result<Layouts, String> {
+    let mut colored = triangle()?;
+    set_colors(&mut colored, vec![1.; 3])?;
+    let card = Arc::new(colored.clone());
+    colored.set_attribute(
+        "normal",
+        Attribute::F32(
+            BufferAttribute::new(vec![0., 1., 0.], 3, false).map_err(|e| e.to_string())?,
+        ),
+    );
+    let surface = Arc::new(colored);
+    let uv = || {
+        BufferAttribute::new(vec![0.; 2], 2, false)
+            .map(Attribute::F32)
+            .map_err(|e| e.to_string())
+    };
+    let mut plant = (*surface).clone();
+    plant.set_attribute("uv1", uv()?);
+    let mut tree = plant.clone();
+    tree.set_attribute("uv2", uv()?);
+    let (plant, tree) = (Arc::new(plant), Arc::new(tree));
+    Ok(Layouts {
+        card,
+        surface,
+        plant,
+        tree,
+    })
+}
+
 impl Inner {
+    /// Start translating both companion materials and shadow passes once
+    /// the world is playable. Drop the probes after one frame. No species
+    /// mesh is built or uploaded until a player actually brings a pet.
+    pub(super) fn prepare_companions(&mut self) -> Result<(), String> {
+        if self.airfield.is_some() || self.pet_warmup.is_some() {
+            return Ok(());
+        }
+        let Layouts { surface, tree, .. } = layouts()?;
+        let gpu = &mut self.gpu;
+        let root = gpu.scene_mut().insert(NodeKind::Group);
+        self.pet_warmup = Some(root);
+        for (mat, mesh) in [
+            (&self.flock.material, &surface),
+            (&self.herd.material, &tree),
+        ] {
+            prepare(gpu, root, mat, mesh, [true; 2], Vector3::ONE)?;
+        }
+        Ok(())
+    }
+
     /// What a shot brings into the picture: its light, and dust and powder in a
     /// room, whose frame runs the other way along z. It stays there with nothing
     /// to see, as each number of lights that shine takes a pipeline of its own.
@@ -86,26 +143,12 @@ impl Environment {
         // Match the layouts and handedness of the actual water, lit
         // foliage, rocks, fire, foam and spray geometry.
         let sheet = Arc::new(triangle()?);
-        let mut colored = triangle()?;
-        set_colors(&mut colored, vec![1.; 3])?;
-        let card = Arc::new(colored.clone());
-        colored.set_attribute(
-            "normal",
-            Attribute::F32(
-                BufferAttribute::new(vec![0., 1., 0.], 3, false).map_err(|e| e.to_string())?,
-            ),
-        );
-        let surface = Arc::new(colored);
-        let uv = || {
-            BufferAttribute::new(vec![0.; 2], 2, false)
-                .map(Attribute::F32)
-                .map_err(|e| e.to_string())
-        };
-        let mut plant = (*surface).clone();
-        plant.set_attribute("uv1", uv()?);
-        let mut tree = plant.clone();
-        tree.set_attribute("uv2", uv()?);
-        let (plant, tree) = (Arc::new(plant), Arc::new(tree));
+        let Layouts {
+            card,
+            surface,
+            plant,
+            tree,
+        } = layouts()?;
         let wall = crate::architecture::stones::Skin {
             positions: vec![0.; 3],
             normals: vec![0., 1., 0.],

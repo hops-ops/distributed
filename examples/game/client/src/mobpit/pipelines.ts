@@ -18,9 +18,12 @@ export const complete = (device: GPUDevice | undefined): boolean =>
 export function translateAside(): void {
 	const { createRenderPipeline } = GPUDevice.prototype;
 	GPUDevice.prototype.createRenderPipeline = function (descriptor) {
-		// Those of the scene, which is drawn anew each frame. The others, such as
-		// that of the sky's light, may draw once and keep what they drew.
-		if (descriptor.label !== 'material pipeline' || softwareAdapter(this)) return createRenderPipeline.call(this, descriptor);
+		// Mob Pit redraws the scene and its shadow maps every frame. Prepare
+		// both passes together so a new companion's depth shader cannot
+		// block the first draw. One-shot passes such as sky lighting must
+		// finish immediately because later frames reuse their output.
+		const repeated = descriptor.label === 'material pipeline' || descriptor.label === 'shadow depth';
+		if (!repeated || softwareAdapter(this)) return createRenderPipeline.call(this, descriptor);
 		const standIn = {} as GPURenderPipeline;
 		waiting.set(standIn, this);
 		void this.createRenderPipelineAsync(descriptor)

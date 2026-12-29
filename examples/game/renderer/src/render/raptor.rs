@@ -6,7 +6,7 @@ use distributed_game_three::three_rs_wasm::{
 };
 
 pub(super) struct Flock {
-    material: Arc<Material>,
+    pub(super) material: Arc<Material>,
     shapes: [Option<Arc<BufferGeometry>>; 2],
 }
 

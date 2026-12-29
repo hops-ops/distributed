@@ -10,7 +10,7 @@ use game_sim::mobpit::companion::{GroundPose, DOG, GOAT};
 
 pub(super) struct Herd {
     ribbons: cues::Ribbons,
-    material: Arc<Material>,
+    pub(super) material: Arc<Material>,
     shapes: [Option<Arc<BufferGeometry>>; 6],
 }
 
@@ -123,6 +123,8 @@ impl Herd {
         mat.properties.vertex_program = Some(Arc::new(program));
         mat.properties.side = Side::Double;
         mat.properties.vertex_colors = true;
+        // The one-frame warm-up has no pose. Use a valid skeleton there too.
+        mat.properties.vertex_uniforms[0][0] = f32::from(DOG);
         if climate.is_some() {
             let shadow = ShadowProgram::new(
                 gpu.renderer(),
