@@ -24,8 +24,10 @@ const FIELD_BYTES: usize = AFTER_HOUSE
     + size_of::<Rims>()
     + size_of::<[f32; 4]>()
     + deposits::SIZE
-    + SHELTER_BYTES;
+    + SHELTER_BYTES
+    + OVERCAST_BYTES;
 const SHELTER_BYTES: usize = 16 + rain::Shelter::SIDE * rain::Shelter::SIDE;
+const OVERCAST_BYTES: usize = size_of::<[[f32; 4]; 2]>();
 
 mod verge;
 use verge::{verge_page, VergeAddress, ROAD_BYTES, ROAD_HEADER, ROAD_PAGE, ROAD_SLOTS};
@@ -108,6 +110,7 @@ pub(super) struct Environment {
     pub star: star::StarFx,
     pub looks: look::Looks,
     pub wood: wood::Wood,
+    pub lantern: lantern::Lantern,
     pub temple: temple::Temple,
     pub grotto: grotto::Grotto,
     pub shards: Arc<Material>,
@@ -251,8 +254,7 @@ fn actor_geometry(actor: actors::Actor) -> Result<Arc<BufferGeometry>, String> {
 
 impl Environment {
     pub async fn new(gpu: &mut GpuApp, statues: Option<js_sys::Promise>) -> Result<Self, String> {
-        let field = GpuBuffer::zeroed(gpu.renderer(), FIELD_BYTES as u64, BufferAccess::Uniform)
-            .map_err(|e| e.to_string())?;
+        let field = overcast::field(gpu, FIELD_BYTES);
         let maps = surface::substrate(0x5eeda111);
         let mut ground = MeshStandardMaterial::default();
         ground.properties.vertex_colors = true;
@@ -275,7 +277,7 @@ impl Environment {
             .upload_texture(&Arc::new(clouds::atlas()?))
             .map_err(|e| e.to_string())?;
         let (clouds, mountains, magma) = futures_util::try_join!(
-            clouds::Clouds::new(gpu, &pages, &grain),
+            clouds::Clouds::new(gpu, &pages, &field, &grain),
             mountains::Mountains::new(gpu, &pages),
             magma::Magma::new(gpu, &field),
         )?;
@@ -322,7 +324,7 @@ impl Environment {
             .map_err(|e| e.to_string())?;
         let grass = grass::Grass::new(gpu, &field, &wildfire.scorch, &verge).await?;
         let bank = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
             distributed_game_world::grass::CANOPY,
             water::SHORE_SHADER,
@@ -330,6 +332,7 @@ impl Environment {
             include_str!("grass/verge.wgsl"),
             include_str!("stone.wgsl"),
             include_str!("tread.wgsl"),
+            include_str!("snow.wgsl"),
             include_str!("soil.wgsl"),
             include_str!("sunlight.wgsl"),
             include_str!("vista.wgsl")
@@ -419,7 +422,7 @@ impl Environment {
         warning.properties.side = Side::Double;
         warning.properties.depth_write = false;
         warning.properties.vertex_program = Some(Arc::new(warning_program));
-        let (fire, rain, lightning, tornado, underwater, looks, wood) = futures_util::try_join!(
+        let (fire, rain, lightning, tornado, underwater, looks, wood, lantern) = futures_util::try_join!(
             fire::Flames::prepare(gpu, &field),
             rain::Rain::prepare(gpu, &field),
             lightning::Lightning::prepare(gpu, &field, &pages),
@@ -427,6 +430,7 @@ impl Environment {
             underwater::Underwater::prepare(gpu, &field),
             look::Looks::prepare(gpu, &field),
             wood::Wood::prepare(gpu, &field),
+            lantern::Lantern::prepare(gpu, &field),
         )?;
         let fire = fire(gpu)?;
         let rain = rain(gpu)?;
@@ -462,6 +466,7 @@ impl Environment {
             burns: burns::Burns::default(),
             looks: looks(gpu)?,
             wood: wood(gpu)?,
+            lantern: lantern(gpu)?,
             temple,
             grotto,
             shards,
@@ -736,8 +741,14 @@ impl Environment {
             .map_err(|e| e.to_string())?;
 
         let mut tail = [0; FIELD_BYTES - AFTER_HOUSE];
-        let end = tail.len() - deposits::SIZE - SHELTER_BYTES;
-        let (rows, rest) = tail.split_at_mut(end);
+        // The compute pass fills the cloud maps just beyond this CPU span.
+        let (weather, clouded) = tail.split_at_mut(FIELD_BYTES - AFTER_HOUSE - OVERCAST_BYTES);
+        let overcast = overcast::corners(eye).into_iter().chain([eye.x, eye.z]);
+        for (v, dst) in overcast.zip(clouded.as_chunks_mut::<4>().0) {
+            *dst = (v as f32).to_le_bytes();
+        }
+        let end = weather.len() - deposits::SIZE - SHELTER_BYTES;
+        let (rows, rest) = weather.split_at_mut(end);
         let rims = self.vista.rims(eye);
         let mut offset = 0;
         for part in [
@@ -767,6 +778,11 @@ impl Environment {
         self.field
             .write(gpu.renderer(), AFTER_HOUSE as u64, &tail)
             .map_err(|e| e.to_string())?;
+        self.clouds
+            .cast(gpu, &self.cycle, eye, origin, values[12])?;
+        // As `evening` in climate.wgsl.
+        let evening = values[5][3] * (1. - 0.65 * values[8][2]) < 0.6;
+        self.lantern.show(gpu, evening && self.lamps[0][0] > 0.)?;
         self.cover
             .advance(gpu, dt_ms, wind, &self.air, self.cycle.season)?;
         let sky = gpu

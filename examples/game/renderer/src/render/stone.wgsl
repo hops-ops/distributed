@@ -4,6 +4,7 @@ struct Stone {
     color:vec3<f32>,
     relief:f32, // metres in front of the drawn face
     tilt:vec3<f32>, // of the broken faces, in the room's frame
+    grit:vec3<f32>, // how fast the grit on them rises, each way
     rough:f32,
 }
 fn stone_cell(i:vec3<f32>,wrap:f32)->vec3<f32>{
@@ -12,33 +13,42 @@ fn stone_cell(i:vec3<f32>,wrap:f32)->vec3<f32>{
     a+=dot(a,a.yxz+33.33);
     return fract((a.xxy+a.yxx)*a.zyx);
 }
-// Smooth noise, `n` cells to 40 m.
-fn stone_noise(q:vec3<f32>,n:f32)->f32{
+// Smooth noise, `n` cells to 40 m, and after it how fast it rises to a metre each way.
+fn stone_waves(q:vec3<f32>,n:f32)->vec4<f32>{
     let p=q*n*.025;
     let i=floor(p); let f=fract(p); let h=f*f*(3.-2.*f);
     let at=vec2(0.,1.);
-    let low=mix(mix(stone_cell(i,n).x,stone_cell(i+at.yxx,n).x,h.x),
-        mix(stone_cell(i+at.xxy,n).x,stone_cell(i+at.yxy,n).x,h.x),h.z);
-    let high=mix(mix(stone_cell(i+at.xyx,n).x,stone_cell(i+at.yyx,n).x,h.x),
-        mix(stone_cell(i+at.xyy,n).x,stone_cell(i+at.yyy,n).x,h.x),h.z);
-    return mix(low,high,h.y);
+    // Four edges along x, by z and then y: where they start and end.
+    let start=vec4(stone_cell(i,n).x,stone_cell(i+at.xxy,n).x,stone_cell(i+at.xyx,n).x,stone_cell(i+at.xyy,n).x);
+    let end=vec4(stone_cell(i+at.yxx,n).x,stone_cell(i+at.yxy,n).x,stone_cell(i+at.yyx,n).x,stone_cell(i+at.yyy,n).x);
+    let edges=mix(start,end,h.x);
+    let sides=mix(edges.xz,edges.yw,h.z);
+    let rise=mix(end.xz-start.xz,end.yw-start.yw,h.z);
+    let slope=vec3(mix(rise.x,rise.y,h.y),sides.y-sides.x,mix(edges.y-edges.x,edges.w-edges.z,h.y));
+    return vec4(mix(sides.x,sides.y,h.y),slope*6.*f*(1.-f)*n*.025);
 }
+fn stone_noise(q:vec3<f32>,n:f32)->f32{return stone_waves(q,n).x;}
 // How high rain stands over flat ground, in metres: it runs together where that has
 // settled, and off a slope. `up` is the vertical part of the way out of the ground.
 fn standing(p:vec2<f32>,up:f32,wet:f32)->f32{
     let lie=.7*stone_noise(vec3(p.x,17.,p.y),18.)+.3*stone_noise(vec3(p.x,29.,p.y),50.);
     return .30*(lie-.5)+.010-.12*(1.-clamp(wet,0.,1.))-9.*(1.-up);
 }
-// Grit from 12 cm down to 1.6 cm around zero. Each size leaves before it is
+// How far off a face has pixels as large as here, if one looks straight at it.
+fn stone_away(q:vec3<f32>)->f32{return sqrt(length(cross(dpdx(q),dpdy(q))))/.0013;}
+// Skewed to all faces of a room, or the cells of the finest noise show as squares on them.
+const SKEWED=mat3x3<f32>(0.,.8,.6,-.8,.36,-.48,-.6,-.48,.64);
+// Grit from 12 cm down to 1.6 cm around zero, and its slope. Each size leaves before it is
 // finer than the pixels.
-fn stone_grit(q:vec3<f32>,away:f32)->f32{
-    var sum=0.;
+fn stone_grit(q:vec3<f32>,away:f32)->vec4<f32>{
+    var sum=vec4(0.);
     let sizes=array(vec3(320.,.42,24.),vec3(960.,.34,9.),vec3(2560.,.30,3.6));
     for(var k=0;k<3;k++){
         let size=sizes[k];
-        let share=size.y*(1.-smoothstep(size.z,2.2*size.z,away));
-        if share<=0. {break;}
-        sum+=share*(2.*stone_noise(q.zxy*vec3(1.,1.3,1.)+f32(k)*1.7,size.x)-1.);
+        let share=size.y*(1.-smoothstep(size.z*vec2(1.,.55),size.z*vec2(2.2,1.35),vec2(away)));
+        if share.x<=0. {break;}
+        let grain=stone_waves(SKEWED*q+f32(k)*1.7,size.x);
+        sum+=share.xyyy*vec4(2.*grain.x-1.,2.*grain.yzw*SKEWED);
     }
     return sum;
 }
@@ -58,6 +68,26 @@ fn stone_blocks(q:vec3<f32>,n:f32)->vec4<f32>{
         else if far<near.y {near.y=far;}
     }
     return vec4(near.y-near.x,block);
+}
+// Shoots of moss from above, each a star of seven narrow leaves: how the topmost leans
+// at a place in metres, and how bright it is, .5 on average.
+fn moss_shoots(p:vec2<f32>)->vec3<f32>{
+    var top=vec3(0.,0.,.10);
+    var highest=-1.;
+    for(var k=0;k<8;k++){
+        let layer=f32(k>>2u);
+        let q=p*(76.+37.*layer)+5.3*layer;
+        let cell=floor(q-.5)+vec2(f32(k&1),f32((k>>1u)&1));
+        let r=stone_cell(vec3(cell.x,51.+layer,cell.y),4096.);
+        if r.z<highest {continue;}
+        let d=q-cell-.5-.6*(r.xy-.5);
+        let out=length(d);
+        let leaf=abs(cos(3.5*(atan2(d.y,d.x)+6.2832*r.x)));
+        if out>.26+.62*leaf*leaf {continue;}
+        highest=r.z;
+        top=vec3(d*1.5,(.22+.62*r.z)*(.62+.50*leaf)*(.72+.75*out));
+    }
+    return top;
 }
 // The kinds of rock, by the pair of numbers that a vertex carries.
 const GRANITE=0;
@@ -161,7 +191,7 @@ fn granite_crystals(q:vec3<f32>,away:f32,color:ptr<function,vec3<f32>>)->vec2<f3
         let pale=mix(vec3(.66,.45,.38),vec3(.68,.61,.54),step(.6,big.z))*(.84+.24*big.w);
         *color=mix(*color,pale,.70*body*far);
         gloss=mix(gloss,.20,body*far);
-        relief+=.004*body*far;
+        relief+=.004*body*(1.-smoothstep(6.,14.,away));
     }
     return vec2(relief,gloss);
 }
@@ -171,7 +201,8 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
     let bed=stone_bed(q,code,1.-smoothstep(.25,.65,abs(n.y)));
     let warp=bed.w;
     let grain=stone_noise(q,120.);
-    let grit=stone_grit(q,away);
+    let grits=stone_grit(q,away);
+    let grit=grits.x;
     let bent=q+.8*(vec3(warp,stone_noise(q.yzx,28.),stone_noise(q.zxy,20.))-.5)+.07*grit;
     // Upright blocks, split again into smaller ones. How a rock breaks is
     // what tells it from the others close by.
@@ -226,24 +257,36 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
     var crust=mix(vec3(.43,.43,.27),vec3(.55,.53,.46),small.z);
     if kind==SLATE || kind==BASALT {crust=mix(vec3(.46,.47,.42),vec3(.42,.30,.12),step(.80,small.z));}
     color=mix(color,crust,.42*lichen);
-    let moss=smoothstep(.62,.72,.5*warp+.5*grain+.26*open+.24*grit+fertile)*open;
-    color=mix(color,vec3(.115,.155,.055)*(1.+1.1*grit),.8*moss);
+    let damp=.5*warp+.5*grain+.26*open+fertile;
+    let moss=smoothstep(.62,.72,damp+.24*grit)*open;
+    var shoots=vec3(0.,0.,.5);
+    let singly=1.-smoothstep(1.5,4.5,away);
+    if moss*singly>0. {shoots=mix(shoots,moss_shoots(q.xz),singly);}
+    color=mix(color,vec3(.115,.155,.055)*(1.+1.1*grit)*(.10+1.8*shoots.z),.8*moss);
     color*=(1.-.66*fissure)*(1.-.35*hairline)*(1.-.42*wet);
 
     var stone:Stone;
     stone.color=color;
-    stone.tilt=((large.yzw-.5)*facets.x+(small.yzw-.5)*facets.y*close)*(1.-.6*moss);
-    stone.relief=close*(.026*grain+.030*grit)*smooth_-.05*fissure-.012*hairline;
+    stone.tilt=.75*((large.yzw-.5)*facets.x+(small.yzw-.5)*facets.y*close)*(1.-.6*moss)
+        +.45*moss*vec3(shoots.x,0.,shoots.y);
+    var gritty=.030*smooth_; // metres
+    stone.relief=.026*close*grain*smooth_-.05*fissure-.012*hairline;
     if kind==GRANITE {
         // The edges of a block have gone round.
-        stone.relief=close*(.018*grain+.008*grit+crystals.x)-.16*close*pow(1.-smoothstep(0.,.17,large.x),2.)-.05*fissure;
+        gritty=.008;
+        stone.relief=close*(.018*grain+crystals.x)-.16*close*pow(1.-smoothstep(0.,.17,large.x),2.)-.05*fissure;
     }
     if kind==SANDSTONE {
         // Wind wears the soft layers back.
         let layer=stone_noise(vec3(q.x*.3+3.*warp,q.y*4.6+4.4*warp,q.z*.3),20.);
         stone.relief+=.07*layer*close;
     }
-    stone.rough=clamp(select(.86,.62,kind==SLATE)-.18*grit-.45*wet-crystals.y*(1.-moss),.30,.97);
+    // Moss swells into cushions that are steep at the rim. The round is Overclock.js's,
+    // https://github.com/Cookiebubba/Overclock.js (MIT).
+    let cushion=clamp((damp-.63)*4.,0.,1.)*open;
+    stone.relief+=.024*close*sqrt(cushion*(2.-cushion));
+    stone.grit=gritty*grits.yzw;
+    stone.rough=clamp(select(.86,.62,kind==SLATE)-.18*grit-.16*wet-crystals.y*(1.-moss),.30,.97);
     return stone;
 }
 // Tilt a view-space normal by the relief's screen derivatives.

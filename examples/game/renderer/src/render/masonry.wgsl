@@ -132,6 +132,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         grit=vec4(mix(stone.xy,small.yx,.19),.57+.46*dark,clamp(1.12-.58*dark,.52,1.));
     }
     let occlusion=textureSample(mr_map,mr_sampler,s.uv).r;
+    let rock_away=stone_away(s.view_position);
     let dx=dpdx(s.view_position);
     let dy=dpdy(s.view_position);
     let stx=select(dpdx(uv),gx,flag);
@@ -214,20 +215,34 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var rock:Stone;
     let natural=id==4 && !paved;
     var pad=0.; // of snow on it
+    var skin=0.; // of water that runs down it, in metres
     if natural {
         // Falling water keeps it wet (architecture/spring.rs).
         let splash=(s.uv.x-step(.5,s.uv.x))/.45;
         let wet=max(deposits.y,smoothstep(.40,.60,splash+.7*(stone_noise(s.local_position,90.)-.5))*step(.01,splash));
-        rock=bedrock(s.local_position,s.uv,s.local_normal,length(s.view_position),wet);
+        rock=bedrock(s.local_position,s.uv,s.local_normal,rock_away,wet);
         let hue=s.color.rgb/max(dot(s.color.rgb,vec3(.2126,.7152,.0722)),.03);
         masonry=rock.color*mix(vec3(1.),hue,.45);
         craft_detail.b=rock.rough;
+        if wet>.2 && rock_away<30. {
+            // It is dark where it is damp, and shines only where water runs down it: a skin that
+            // keeps to its ways and hides the grit, thick enough for ripples. After the cliffs of
+            // Ravine, https://github.com/diffusionstudio/procedural-webgpu-vegitation (MIT,
+            // Copyright (c) 2026 Diffusion Studio Inc.).
+            let p=s.local_position;
+            let ways=.62*stone_noise(vec3(p.x,.16*p.y,p.z),170.)+.38*stone_noise(vec3(p.x,.22*p.y,p.z),560.);
+            let ripple=stone_noise(vec3(p.x,.30*p.y+.34*climate.field.x,p.z),820.);
+            film.x=wet*smoothstep(.40,.56,ways)*(1.-smoothstep(12.,30.,rock_away));
+            skin=film.x*(.003+.010*ripple)*(1.-smoothstep(4.,9.,rock_away));
+            craft_detail.b=mix(rock.rough,.16,film.x);
+        }
         // Snow lies where a rock is flat enough, thick enough to hide its facets. It
         // stays in the hollows longest.
-        let flat_=s.local_normal.y+.5*rock.tilt.y+.34*(stone_noise(s.local_position,60.)-.5);
+        let flat_=s.local_normal.y+.67*rock.tilt.y+.34*(stone_noise(s.local_position,60.)-.5);
         let least=mix(.95,.52,smoothstep(0.,.8,deposits.x));
         pad=smoothstep(0.,.15,deposits.x)*smoothstep(least-.06,least+.06,flat_);
-        rock.tilt*=1.-pad;
+        rock.tilt=(rock.tilt-rock.grit)*(1.-pad);
+        film.x*=1.-pad;
         rock.relief=mix(rock.relief,.045+.03*stone_noise(s.local_position,90.),pad);
     }
     let squared=id<4 && !paved && (finish_code(s)&CITY)==0 && !use_finish(s,id);
@@ -236,10 +251,18 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         masonry=rock.color;
         craft_detail.b=rock.rough;
     }
+    let iron=id==7 && is_iron(s.color.rgb);
+    if iron {
+        rock=forged(s.local_position,s.local_normal.y,s.color.rgb,.7*max(length(dx),length(dy)));
+        masonry=rock.color;
+        craft_detail.b=rock.rough;
+    }
     let lain=mix(n,(u.view*vec4(0.,1.,0.,0.)).xyz,.6*pad);
-    let broken=stone_face(normalize(lain+.75*(u.view*vec4(rock.tilt*vec3(1.,1.,-1.),0.)).xyz),s.view_position,rock.relief,1.);
-    craft_normal=select(craft_normal,broken,natural || squared);
-    if climate.region_stone.w>0. && raw_craft(s)<11 && !squared {
+    let broken=stone_face(normalize(lain+(u.view*vec4(rock.tilt*vec3(1.,1.,-1.),0.)).xyz),s.view_position,rock.relief,1.);
+    craft_normal=select(craft_normal,broken,natural || squared || iron);
+    let running=stone_face(n,s.view_position,skin,1.);
+    if natural {craft_normal=normalize(mix(craft_normal,running,.8*film.x));}
+    if climate.region_stone.w>0. && raw_craft(s)<11 && !squared && !iron {
         var dye=climate.region_stone.rgb;
         if id==5 { dye=climate.region_timber.rgb; }
         if id>=6 { dye=climate.region_accent.rgb; }
@@ -316,7 +339,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // Leave only a trace of tinted diffuse pigment on its surface.
     if id==10 && s.uv1.x<0. { masonry=s.color.rgb*.055; }
     let up=smoothstep(.21,.94,s.local_normal.y);
-    var frost=select(deposits.x*up*select(1.,0.,id==12),pad,natural);
+    // It fills the joints of a path.
+    var frost=select(deposits.x*select(up,1.,paved)*select(1.,0.,id==12),pad,natural);
     if id==8 && frost>.0 {
         // Powder rests on the ridges of overlapping sprays. The lower folds
         // shed it, exposing the dark needles even under a heavy snowfall.
@@ -348,6 +372,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     }
     let burnt=burn(s.position,s.position);
     growth_light+=vec3(2.2,.29,.019)*burnt.y;
-    masonry=scorched(mix(masonry*(1.-rain),SNOW*(.8+.2*albedo.a),frost),burnt.x);
+    masonry=scorched(mix(masonry*(1.-rain),snow_at(s,frost),frost),burnt.x);
     return vec4(masonry*(1.-road_light.w)*paw_shade(s.position),1.);
 }

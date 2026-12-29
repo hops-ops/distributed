@@ -25,6 +25,22 @@ fn stars(ray:vec3<f32>,moon:f32)->vec3<f32>{
     light+=vec3(.72,.85,1.)*((1.-crater)*smoothstep(.99985,.99989,moon)+.36*pow(moon,700.)+.15*pow(moon,48.));
     return light*smoothstep(.01,.15,ray.y);
 }
+// Six-sided crystals of ice in the air bend light by at least 22 degrees: a ring about the sun
+// whose inner edge is red, and a bright spot at each side of it. After wobble-fx,
+// https://github.com/dxu/wobble-fx (MIT, Copyright (c) 2026 dxu).
+fn halo(ray:vec3<f32>,sun:vec3<f32>)->vec3<f32>{
+    let off=degrees(acos(clamp(dot(ray,sun),-1.,1.)));
+    let past=vec3(off)-vec3(21.6,21.85,22.15);
+    let ring=smoothstep(vec3(-.35),vec3(.3),past)*exp(-.85*max(past,vec3(0.)));
+    let high=degrees(asin(ray.y)-asin(sun.y));
+    let level=length(sun.xz);
+    let around=degrees(acos(clamp(dot(ray.xz,sun.xz)/max(length(ray.xz)*level,.0001),-1.,1.)));
+    let beyond=vec3(around)-vec3(21.5,22.1,22.9)/max(level,.4);
+    let dogs=smoothstep(vec3(-.45),vec3(.35),beyond)*exp(-max(beyond,vec3(0.))*vec3(.8,.62,.55)-pow(high/.95,2.));
+    // The crystals drift in patches. The colours overlap, so that only the edge shows any.
+    let patchy=.45+.55*smoothstep(.2,.7,sky_noise(5.*ray.xz+.02*climate.wind.zw));
+    return .5*patchy*mix(vec3(dot(ring,vec3(.34))),ring,.62)+.8*dogs+.02*exp(-.035*off);
+}
 fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let r=normalize(s.local_position);
     // The horizon completely covers the sky below it.
@@ -44,6 +60,8 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let off=acos(clamp(dot(sun,r),-1.,1.));
     let clear=1.-climate.glow.w;
     light+=climate.solar.rgb*clear*smoothstep(-.012,.03,sun.y)*(40.*smoothstep(.0085,.0062,off)+.0022/(off*off+.0004)*exp(-off*5.));
+    let frost=smoothstep(.3,.8,deposition(u.camera.xyz).x)*clear*smoothstep(.02,.12,sun.y);
+    if frost>.01 && off<.9 {light+=.55*frost*climate.solar.rgb*halo(r,sun);}
     light=cloudy(r,light);
     // Faint primary rainbow opposite the sun following a shower.
     let arc=dot(-sun,r)-.747;

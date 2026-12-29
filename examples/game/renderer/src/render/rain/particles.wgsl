@@ -82,6 +82,13 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         }
         opacity*=min(1.25*lump,1.)*(1.-smoothstep(.75,1.,radial))*.94;
         color=mix(tint,vec3(.96,.98,1.),.7)*(.8+.2*daylight);
+        // It passes most light onward, so it is bright with the sun behind it. As it turns, its
+        // faces flash. After wobble-fx, https://github.com/dxu/wobble-fx (MIT, 2026 dxu).
+        let toward=dot(normalize(s.position-u.camera.xyz),climate.sun.xyz);
+        let beam=climate.solar.rgb*climate.solar.w*smoothstep(0.,.06,climate.sun.y)*(1.-.85*climate.air.x);
+        let own=fract(43.7*drop.shape.z);
+        let turned=pow(abs(sin(climate.field.x*(1.5+4.*own)+40.*own)),30.);
+        color+=beam*(.05/pow(1.52-1.44*toward,1.5)+1.2*turned*step(.6,fract(own*17.)));
         // Close to the eye it is out of focus.
         opacity*=smoothstep(.18,2.4,distance)*(1.-smoothstep(19.,29.,distance));
     } else if kind<2.5 {

@@ -28,8 +28,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if edge<=0. {discard;}
     let spark=exp(-miss*miss/(reach.x*reach.x));
     let dim=.000121/(reach.x*reach.x);
-    if day>.5 {return vec4(edge*spark*dim*sunbeam(s.position)*vec3(1.,.93,.66)*(2.*day-1.),1.);}
+    if day>.5 {return vec4(edge*spark*dim*sunbeam(s.position)*vec3(1.,.93,.66)*(2.*day-1.),0.);}
     let lit=smoothstep(-.1,.9,sin(climate.field.x*(.5+.6*s.color.r)+6.2832*s.color.g));
     let halo=.0018/(miss*miss+.004)*smoothstep(.3,.14,miss);
-    return vec4(edge*lit*(1.-2.*day)*(vec3(.95,1.,.35)*spark*min(1.,3.*dim)+vec3(.55,.75,.12)*halo),1.);
+    return vec4(edge*lit*(1.-2.*day)*(vec3(.95,1.,.35)*spark*min(1.,3.*dim)+vec3(.55,.75,.12)*halo),0.);
 }

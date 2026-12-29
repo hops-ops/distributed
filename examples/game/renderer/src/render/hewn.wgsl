@@ -61,5 +61,5 @@ fn hewn(q:vec3<f32>,up:f32,paint:vec3<f32>,region:i32,pixel:f32)->Stone{
     let moss=smoothstep(.69,.88,damp);
     color=mix(color,mix(vec3(.055,.078,.020),vec3(.165,.210,.060),.5*dent.x+.5*grit.x),.88*moss);
     relief+=.010*moss*(.6+.8*dent.y);
-    return Stone(color,relief,vec3(0.),mix(.92,.97,moss));
+    return Stone(color,relief,vec3(0.),vec3(0.),mix(.92,.97,moss));
 }

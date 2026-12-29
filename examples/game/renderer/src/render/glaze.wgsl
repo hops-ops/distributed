@@ -9,7 +9,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     } else {
         let face=select(-1.,1.,dot(s.normal,input.normal)>=0.);
         result.normal=craft_normal*face;
-        result.metalness=select(0.,.66,id==7);
+        result.metalness=select(0.,.66*bare,id==7);
         result.roughness=clamp(craft_detail.b-moisture*.30,.17,.96);
     }
     if paved {
@@ -39,7 +39,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     if id==10 || id==7 {
         let sun=pow(max(0.,dot(R,climate.sun.xyz)),24.);
         let sheen=select(.13,.24,id==10);
-        result.emissive+=s.color.rgb*(sheen*(.58+.72*fresnel)+.48*sun*climate.sun.w);
+        result.emissive+=bare*s.color.rgb*(sheen*(.58+.72*fresnel)+.48*sun*climate.sun.w);
     }
     // Warm lanterns and stained glass also glow after sunset.
     if id==10 && s.color.r>s.color.b*1.85 && s.color.r>s.color.g*1.24 {
@@ -59,6 +59,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
         result.emissive=(result.emissive+road_light.rgb)*(1.-road_light.w);
     }
     result.emissive+=growth_light;
+    result=snowed(s,result);
     if s.uv1.x>.001 {
         for(var i=0u;i<light_count();i++){
             if light_type(i)==1. {
