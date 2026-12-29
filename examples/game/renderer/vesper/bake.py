@@ -10,9 +10,9 @@
 <shoot> is a directory written by capture.mjs. <footage> holds one image
 per frame, named like the frame; transparent pixels are left out. Each skin
 pixel already knows its atlas coordinate, so no camera or mesh is read
-here. The result is a skin set:
-albedo.jpg with the actor's own tone divided out, normal.png, roughness.png
-and bake.json. --check films a known pattern through one shoot and reports
+here. The result is a skin set: albedo.jpg with the actor's own tone
+divided out, and bake.json, which says per frame how the person fills the
+mesh's outline. --check films a known pattern through one shoot and reports
 how well the atlas recovers it.
 """
 
@@ -25,11 +25,16 @@ import numpy as np
 
 SKIN = 1
 # Grazing surfaces stretch a pixel over many texels and sit on the outline,
-# where footage is least likely to match the mesh.
-FACING = 0.3
-# The actor's median skin lands here: linear 0.5. The game doubles the
+# where footage is least likely to match the mesh and where stubble seen
+# edge-on is a dark rim. Past 60 degrees a neighbouring view sees it better.
+FACING = 0.5
+# The actor's bare skin lands here: linear 0.5. The game doubles the
 # atlas and multiplies it by the chosen tone, so brighter skin has headroom.
 NEUTRAL = 188
+# Stubble, hair, lips and creases are all darker than bare skin and nothing
+# is brighter, so bare skin is this percentile of the atlas, not its median.
+# The median of a shaved head is stubble, and dividing by it clips the face.
+BARE = 75
 
 
 def passes(shoot: Path, name: str):
@@ -39,21 +44,26 @@ def passes(shoot: Path, name: str):
     return u / 65535.0, v / 65535.0, part, facing / 65535.0
 
 
-def outline_error(image, part):
-    """Compare the person in the footage with the mesh outline, in pixels."""
-    h, w = part.shape
-    border = np.concatenate([image[:8].reshape(-1, 3), image[-8:].reshape(-1, 3)])
-    away = np.linalg.norm(image.astype(np.float32) - np.median(border, 0), axis=2)
-    person = cv2.morphologyEx((away > 40).astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-    mesh = (part > 0).astype(np.uint8)
-    union = np.count_nonzero(person | mesh)
-    edge = cv2.Canny(mesh * 255, 50, 150) > 0
-    if not person.any() or not edge.any():
-        return {"overlap": 0.0, "outline_px": float(max(h, w))}
-    drift = cv2.distanceTransform(1 - cv2.Canny(person * 255, 50, 150) // 255, cv2.DIST_L2, 3)
+def backdrop(image, part):
+    """Pixels that show the backdrop: its colour, in one piece with the mesh's surroundings."""
+    # The top rows are backdrop in every shoot. The bottom ones may be shoulders.
+    key = np.median(image[:8, :, :3].reshape(-1, 3), 0)
+    like = (np.abs(image[..., :3].astype(np.int16) - key).max(axis=2) < 10).astype(np.uint8)
+    labels = cv2.connectedComponents(like, connectivity=4)[1]
+    return (like > 0) & np.isin(labels, np.unique(labels[(part == 0) & (like > 0)]))
+
+
+def outline_error(empty, part):
+    """How the person in the footage fills the mesh's outline, as shares. empty: its backdrop pixels.
+
+    bare: mesh pixels that show the backdrop, the person is smaller.
+    spill: pixels up to 24 px outside the mesh that are not backdrop.
+    """
+    mesh = part > 0
+    near = cv2.dilate(mesh.astype(np.uint8), np.ones((49, 49), np.uint8)) > 0
     return {
-        "overlap": round(np.count_nonzero(person & mesh) / union, 4),
-        "outline_px": round(float(drift[edge].mean()), 2),
+        "bare": round(float(empty[mesh].mean()), 4),
+        "spill": round(float((~empty)[near & ~mesh].mean()), 4),
     }
 
 
@@ -89,7 +99,9 @@ def bake(takes, size: int):
                 image = cv2.resize(image, (w, h), interpolation=cv2.INTER_CUBIC)
             # Stay two pixels inside every part: outlines never match exactly.
             inner = cv2.erode((part == SKIN).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
-            use = inner & (facing > FACING)
+            # Where the person is slimmer than the mesh, the backdrop is not skin.
+            empty = backdrop(image, part)
+            use = inner & (facing > FACING) & (cv2.dilate(empty.astype(np.uint8), np.ones((5, 5), np.uint8)) == 0)
             if image.shape[2] == 4:
                 use &= image[..., 3] == 255
                 image = image[..., :3]
@@ -103,12 +115,23 @@ def bake(takes, size: int):
             # The fourth power lets the best view of a texel win almost alone:
             # averaging views that differ by a pixel would blur pores and hair.
             share = ((facing**8 * edge / spread)[use]) ** 4
-            x = np.minimum((u[use] * size).astype(np.intp), size - 1)
-            y = np.minimum((v[use] * size).astype(np.intp), size - 1)
-            np.add.at(color, (y, x), image[use] * share[:, None])
-            np.add.at(weight, (y, x), share)
+            # Each pixel lands on the four texels around its coordinate. Where
+            # footage is coarser than the atlas, nearest texels would leave
+            # holes for the fill to smear over.
+            x, y = u[use] * size - 0.5, v[use] * size - 0.5
+            left, top = np.floor(x).astype(np.intp), np.floor(y).astype(np.intp)
+            for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1)):
+                part_share = share * np.abs(1 - dx - (x - left)) * np.abs(1 - dy - (y - top))
+                at = (np.clip(top + dy, 0, size - 1), np.clip(left + dx, 0, size - 1))
+                np.add.at(color, at, image[use] * part_share[:, None])
+                np.add.at(weight, at, part_share)
             frames.append(
-                {"shoot": record["shoot"], "name": frame["name"], "pixels": int(use.sum()), **outline_error(image, part)}
+                {
+                    "shoot": record["shoot"],
+                    "name": frame["name"],
+                    "pixels": int(use.sum()),
+                    **outline_error(empty, part),
+                }
             )
     # Views compete with each other. Any texel a view saw outranks its neighbours.
     seen = weight > 0
@@ -123,30 +146,14 @@ def bake(takes, size: int):
     return atlas, seen, report
 
 
-def skin_set(atlas, seen):
-    """Split flat-lit footage into the maps the game shades with.
+def neutral(atlas, seen):
+    """The atlas with the actor's bare skin tone divided out, and that tone as RGB.
 
-    Only the colour is measured. Relief and roughness are read off it:
-    fine dark detail is taken as pits and hair, redder skin as smoother.
+    The game shades with this one map. It reads relief and roughness off it
+    while drawing, since flat-lit footage measures neither.
     """
-    tone = np.median(atlas[seen], axis=0)
-    albedo = np.clip(atlas * (NEUTRAL / tone), 0, 255)
-    luma = cv2.cvtColor(albedo.astype(np.uint8), cv2.COLOR_BGR2GRAY).astype(np.float32) / 255
-    soft = lambda a, s: cv2.GaussianBlur(a, (0, 0), s)
-    height = (luma - soft(luma, 2)) + 0.6 * (soft(luma, 2) - soft(luma, 8))
-    # glTF tangent space: red to the right, green up the image, blue outward.
-    dx = cv2.Sobel(height, cv2.CV_32F, 1, 0, ksize=3) * 6
-    dy = cv2.Sobel(height, cv2.CV_32F, 0, 1, ksize=3) * 6
-    normal = np.dstack([np.ones_like(dx), dy, -dx])  # BGR
-    normal /= np.linalg.norm(normal, axis=2, keepdims=True)
-    red = (albedo[..., 2] - albedo[..., 1]) / 255
-    rough = 0.58 - 0.9 * (luma - soft(luma, 16)) - 0.8 * np.maximum(red - 0.1, 0)
-    return (
-        albedo.astype(np.uint8),
-        (normal * 127.5 + 127.5).astype(np.uint8),
-        (np.clip(soft(rough, 1.5), 0.3, 0.85) * 255).astype(np.uint8),
-        [round(float(c), 1) for c in tone[::-1]],
-    )
+    tone = np.percentile(atlas[seen], BARE, axis=0)
+    return np.clip(atlas * (NEUTRAL / tone), 0, 255).astype(np.uint8), [round(float(c), 1) for c in tone[::-1]]
 
 
 def pattern(u, v):
@@ -183,13 +190,10 @@ if __name__ == "__main__":
 
     atlas, seen, report = bake([take(a) for a in arguments if "=" in a], size)
     assert report["frames"], "No footage matches a frame of these shoots"
-    albedo, normal, roughness, tone = skin_set(atlas, seen)
+    albedo, report["tone_rgb"] = neutral(atlas, seen)
     out.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(out / "albedo.jpg"), albedo, [cv2.IMWRITE_JPEG_QUALITY, 92])
-    cv2.imwrite(str(out / "normal.png"), normal)
-    cv2.imwrite(str(out / "roughness.png"), roughness)
-    cv2.imwrite(str(out / "seen.png"), seen.astype(np.uint8) * 255)
-    report["tone_rgb"] = tone
     (out / "bake.json").write_text(json.dumps(report, indent="\t") + "\n")
-    drift = np.mean([f["outline_px"] for f in report["frames"]])
-    print(f"{len(report['frames'])} frames, {report['atlas_share_seen']:.1%} of the atlas seen, outline drift {drift:.1f} px")
+    bare, spill = (np.mean([f[k] for f in report["frames"]]) for k in ("bare", "spill"))
+    print(f"{len(report['frames'])} frames, {report['atlas_share_seen']:.1%} of the atlas seen")
+    print(f"outline: {bare:.1%} of the mesh shows backdrop, {spill:.1%} of its surroundings do not")

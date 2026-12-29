@@ -10,10 +10,11 @@
 Z-Image Turbo with the Fun ControlNet Union (Apache-2.0, Apple silicon):
 the depth pass sets the geometry and the skin that earlier views already
 painted is held fixed, so the actor stays one person all the way round.
-The first view is free. Footage lands in <out>, one image per frame, with
-actor.json recording the model, prompt, seed and order. bake.py projects
-that footage onto the atlas. Footage is transparent where a view only
-repeats what an earlier one painted.
+The first view is free. Later ones follow the broad colours painted so far.
+Footage lands in <out>, one image per frame, with actor.json recording the
+model, prompt, seed and order. bake.py projects that footage onto the
+atlas. Footage is transparent where a view only repeats what an earlier
+one painted.
 
 The prompt file may contain {view}, replaced by the camera's side.
 """
@@ -44,6 +45,11 @@ LICENSE = "Apache-2.0 (Tongyi-MAI/Z-Image-Turbo, alibaba-pai/Z-Image-Turbo-Fun-C
 # The working atlas only has to remember what was painted. It is coarser
 # than the footage so that every texel a view covers gets a pixel.
 ATLAS = 2048
+# The size bake.py writes by default: a view is judged by the pixels it has
+# for each of those texels.
+BAKED = 4096
+# Seen this well, skin is final: within 45 degrees at nearly a pixel a texel.
+GOOD = 0.6
 BACKDROP = 128
 
 
@@ -70,8 +76,25 @@ def latent(model, image, width, height):
     return ZImageLatentCreator.pack_latents(model.vae.encode(array), height=height, width=width)
 
 
-def generate(model, prompt, depth, known, keep, seed, steps, strength, until):
-    """depth, known: RGB uint8. keep: float 0 to 1 where known must survive."""
+def broad(latents, sigma):
+    """The latents without their detail: a blur over height and width."""
+    array = np.array(latents.astype(mx.float32))
+    flat = array.reshape(-1, *array.shape[-2:])
+    blurred = np.stack([cv2.GaussianBlur(channel, (0, 0), sigma) for channel in flat])
+    return mx.array(blurred.reshape(array.shape)).astype(latents.dtype)
+
+
+def generate(model, prompt, depth, known, keep, follow, seed, steps, strength, until, lead):
+    """depth, known: RGB uint8. keep, follow: float 0 to 1.
+
+    known survives where keep is set. Where follow is set it is a poorer
+    look at the same skin: for the first lead steps the picture's broad
+    colours are moved onto it, and everything finer is generated freely.
+    Starting from known instead would carry its blur into the result. So
+    would leading to the last step: blurred latents hold how fine the
+    texture is, not only its colour. The tone that drifts in the free steps
+    is put back on the finished picture, where a blur is only colour.
+    """
     height, width = depth.shape[:2]
     config = Config(
         width=width,
@@ -98,8 +121,11 @@ def generate(model, prompt, depth, known, keep, seed, steps, strength, until):
     # With nothing to keep, the pipeline's plain text-to-image input is zero.
     context = mx.concatenate([control, mask, held if hold.any() else mx.zeros_like(held)], axis=0)
     sigmas = config.scheduler.sigmas
+    area = lambda a: mx.array(cv2.resize(a, (width // 8, height // 8), interpolation=cv2.INTER_AREA))[None, None]
+    coarse = area(follow).astype(control.dtype)
+    blur = width / 8 / 32
     latents = noise
-    for t in config.time_steps:
+    for t in range(steps):
         # The first steps settle the shape. The last ones are left free to
         # add pores and hair, which a depth pass would otherwise smooth away.
         residuals = (
@@ -113,14 +139,19 @@ def generate(model, prompt, depth, known, keep, seed, steps, strength, until):
             timestep=t, x=latents, cap_feats=text, sigmas=sigmas, controlnet_block_samples=residuals
         )
         latents = config.scheduler.step(noise=velocity, timestep=t, latents=latents)
-        # Put the kept skin back at this step's noise level.
+        # What known looks like at this step's noise level.
         s = sigmas[t + 1].astype(latents.dtype)
-        latents = mask * ((1 - s) * clean + s * noise) + (1 - mask) * latents
+        noised = (1 - s) * clean + s * noise
+        if t < lead:
+            latents = latents + coarse * (broad(noised, blur) - broad(latents, blur))
+        latents = mask * noised + (1 - mask) * latents
         mx.eval(latents)
     decoded = VAEUtil.decode(
         vae=model.vae, latent=ZImageLatentCreator.unpack_latents(latents, height, width), tiling_config=None
     )
-    image = np.clip(ImageUtil._to_numpy(ImageUtil._denormalize(decoded))[0] * 255, 0, 255).astype(np.uint8)
+    image = ImageUtil._to_numpy(ImageUtil._denormalize(decoded))[0].astype(np.float32) * 255
+    wide = lambda a: cv2.GaussianBlur(a.astype(np.float32), (0, 0), blur * 8)
+    image = np.clip(image + follow[..., None] * (wide(known) - wide(image)), 0, 255).astype(np.uint8)
     # Kept pixels return untouched, with a soft edge into the new skin.
     # Alpha marks what this view generated itself: only that is footage.
     soft = cv2.GaussianBlur(cv2.erode(keep, np.ones((9, 9), np.float32)), (0, 0), 3)[..., None]
@@ -137,6 +168,7 @@ if __name__ == "__main__":
     parser.add_argument("--steps", type=int, default=8)
     parser.add_argument("--strength", type=float, default=0.8)
     parser.add_argument("--until", type=int, default=8, help="steps that follow the depth pass")
+    parser.add_argument("--lead", type=int, default=4, help="steps that follow the broad colours painted so far")
     parser.add_argument("--scale", type=float, default=1, help="generate smaller than the shoot")
     parser.add_argument("--views", help="frame names in painting order; default: front first, then outward")
     parser.add_argument("--every", type=int, default=1, help="use every nth turn of the shoot")
@@ -149,7 +181,10 @@ if __name__ == "__main__":
         order = args.views.split(",")
     else:
         turns = sorted({f["turn"] for f in frames.values()})[:: args.every]
-        outward = lambda f: (abs(f["elevation"]), abs((f["turn"] + 180) % 360 - 180), f["turn"])
+        # Elevations in the shoot's order, each from the front outward, so
+        # every view borders skin that is already painted.
+        levels = list(dict.fromkeys(f["elevation"] for f in record["frames"]))
+        outward = lambda f: (levels.index(f["elevation"]), abs((f["turn"] + 180) % 360 - 180), f["turn"])
         order = [f["name"] for f in sorted(frames.values(), key=outward) if f["turn"] in turns]
     template = args.prompt.read_text().strip()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -164,7 +199,9 @@ if __name__ == "__main__":
     weights = snapshot_download(WEIGHTS)
     model = ZImageTurboControlnet(model_config=ConfigResolution.resolve(weights, BASE), model_path=weights)
     width, height = record["size"]
-    done = []
+    # Continuing in the same folder keeps the record of the earlier views.
+    record_path = args.out / "actor.json"
+    done = json.loads(record_path.read_text())["views"] if args.atlas == args.out and record_path.exists() else []
     for name in order:
         frame = frames[name]
         u, v, part, facing = passes(args.shoot, name)
@@ -176,19 +213,48 @@ if __name__ == "__main__":
         painted = cv2.remap(fill(color, (best > 0).astype(np.float32)), x, y, cv2.INTER_LINEAR)
         # A view rarely lands on every texel it covers: close the gaps.
         earlier = cv2.remap(cv2.dilate(best, np.ones((5, 5), np.uint8)), x, y, cv2.INTER_NEAREST)
-        # Keep skin that an earlier view saw about as well as this one does.
-        keep = (skin & (earlier > 0) & (earlier >= facing - 0.15)).astype(np.uint8)
+        # How well this view sees the skin: squarely, away from the frame's
+        # edge, where a body is cut off and the model smears it, and with
+        # enough generated pixels per texel of the baked atlas. A closer
+        # shoot then repaints what a wider one left coarse, and a wider one
+        # keeps the detail.
+        rows, cols = np.mgrid[:height, :width]
+        edge = np.clip(np.minimum(np.minimum(rows, height - 1 - rows), np.minimum(cols, width - 1 - cols)) / 96, 0.1, 1)
+        uy, ux = np.gradient(u * BAKED)
+        vy, vx = np.gradient(v * BAKED)
+        texels = np.maximum(np.abs(ux * vy - uy * vx), 1e-3)
+        sight = facing * edge * np.minimum(args.scale / np.sqrt(texels), 1)
+        # Keep skin an earlier view saw well, or about as well as this one
+        # does. Painting it again for a slightly better angle leaves the face
+        # a patchwork of small pieces that never quite match.
+        keep = (skin & (earlier > 0) & (earlier >= np.minimum(GOOD, 0.85 * sight))).astype(np.uint8)
         keep = cv2.morphologyEx(keep, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
         known = cv2.cvtColor(np.clip(painted, 0, 255).astype(np.uint8), cv2.COLOR_BGR2RGB)
+        # Skin an earlier view painted but saw poorly is painted again. Its
+        # broad colours are followed, so a scalp or a tan stays one all round.
+        # So is bare skin close to it, which known fills with the colours
+        # nearby: left free, a strip between two painted sides comes out bald.
+        follow = (skin & (earlier > 0)).astype(np.float32)
+        follow = np.where(skin, np.clip(2.5 * cv2.GaussianBlur(follow, (0, 0), width / 12), 0, 1), 0)
         # The backdrop is held too, so the actor's outline has to be the mesh's.
         backdrop = cv2.erode((part == 0).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
-        known[backdrop] = BACKDROP
+        known[part == 0] = BACKDROP
         keep = (keep | backdrop).astype(np.float32)
         prompt = template.replace("{view}", side(frame["turn"], frame["elevation"]))
         start = time.time()
         small = lambda a: cv2.resize(a, (int(width * args.scale) // 16 * 16, int(height * args.scale) // 16 * 16))
         image = generate(
-            model, prompt, small(depth), small(known), small(keep), args.seed, args.steps, args.strength, args.until
+            model,
+            prompt,
+            small(depth),
+            small(known),
+            small(keep),
+            small(follow),
+            args.seed,
+            args.steps,
+            args.strength,
+            args.until,
+            args.lead,
         )
         image = cv2.resize(cv2.cvtColor(image, cv2.COLOR_RGBA2BGRA), (width, height), interpolation=cv2.INTER_CUBIC)
         cv2.imwrite(str(args.out / f"{name}.png"), image)
@@ -198,10 +264,17 @@ if __name__ == "__main__":
         image = image[..., :3]
         tx = np.minimum((u[use] * ATLAS).astype(np.intp), ATLAS - 1)
         ty = np.minimum((v[use] * ATLAS).astype(np.intp), ATLAS - 1)
-        better = facing[use] > best[ty, tx]
+        better = sight[use] > best[ty, tx]
         color[ty[better], tx[better]] = image[use][better]
-        best[ty[better], tx[better]] = facing[use][better]
-        done.append({"name": name, "prompt": prompt, "kept": round(float(keep[skin].mean()), 4)})
+        best[ty[better], tx[better]] = sight[use][better]
+        done.append(
+            {
+                "name": name,
+                "prompt": prompt,
+                "scale": args.scale,
+                "kept": round(float(keep[skin].mean()), 4),
+            }
+        )
         print(f"{name}: kept {keep[skin].mean():.0%} of the skin in view, {time.time() - start:.0f} s", flush=True)
         cv2.imwrite(str(args.out / "working.png"), np.clip(color, 0, 255).astype(np.uint8))
         cv2.imwrite(str(args.out / "facing.png"), (best * 65535).astype(np.uint16))
@@ -209,6 +282,7 @@ if __name__ == "__main__":
             "model": record["model"],
             "shoot": record["shoot"],
             "generator": WEIGHTS,
+            "revision": Path(weights).name,
             "base": BASE,
             "license": LICENSE,
             "tool": "mflux 0.25.0",
@@ -216,8 +290,8 @@ if __name__ == "__main__":
             "steps": args.steps,
             "strength": args.strength,
             "until": args.until,
-            "scale": args.scale,
+            "lead": args.lead,
             "template": template,
             "views": done,
         }
-        (args.out / "actor.json").write_text(json.dumps(actor, indent="\t") + "\n")
+        record_path.write_text(json.dumps(actor, indent="\t") + "\n")

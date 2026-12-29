@@ -22,13 +22,21 @@ const cache = resolve(dir, '../target/capture');
 // depth range for the whole shoot, so a video model sees stable brightness.
 export const shoots = {
 	// Whole body at rest, for large-scale skin colour and body hair.
-	turntable: { subject: 'body', size: [1152, 1536], frames: 24, fov: 30, elevation: [0] },
+	turntable: { subject: 'body', size: [1536, 2048], frames: 24, fov: 30, elevation: [0] },
 	// Head and neck: complexion, scalp and beard growth.
-	head: { subject: 'head', size: [1536, 1536], frames: 16, fov: 20, elevation: [0, 30, -25] },
+	head: { subject: 'head', size: [1536, 1536], frames: 16, fov: 20, elevation: [0, 65, 30, -25] },
 	// One held pose per facial control, for wrinkle and fold maps.
 	expressions: { subject: 'head', size: [1536, 1536], frames: 3, fov: 20, elevation: [0], sweep: 90, poses: true },
 	// The same orbit as continuous motion, for a video model.
-	orbit: { subject: 'body', size: [720, 1280], frames: 81, fov: 30, elevation: [0] }
+	orbit: { subject: 'body', size: [720, 1280], frames: 81, fov: 30, elevation: [0] },
+	// Closer passes over the body, for chest, arm and leg hair. span is the
+	// slice of the standing body in frame, as shares of its height. wide is
+	// the orbit's radius in metres. aside moves the orbit's axis that many
+	// metres to the character's left: an arm is seen from the front and back.
+	torso: { subject: 'body', span: [0.5, 0.9], wide: 0.36, size: [1536, 1536], frames: 16, fov: 30, elevation: [0] },
+	legs: { subject: 'body', span: [0, 0.53], wide: 0.34, size: [1152, 1536], frames: 16, fov: 30, elevation: [0] },
+	'left-arm': { subject: 'body', span: [0.44, 0.84], wide: 0.36, aside: 0.46, size: [1536, 1536], frames: 2, fov: 30, elevation: [0] },
+	'right-arm': { subject: 'body', span: [0.44, 0.84], wide: 0.36, aside: -0.46, size: [1536, 1536], frames: 2, fov: 30, elevation: [0] }
 };
 
 // Skin meshes share the GNM atlas in TEXCOORD_0. The other parts are in
@@ -72,7 +80,7 @@ async function film({ shoot, parts }) {
 
 	// Channel meanings by pass. 0: depth, 1: view normal, 2: atlas coordinate.
 	const material = new T.ShaderMaterial({
-		uniforms: { pass: { value: 0 }, id: { value: 0 }, range: { value: new T.Vector2() } },
+		uniforms: { pass: { value: 0 }, id: { value: 0 }, claim: { value: 1 }, range: { value: new T.Vector2() } },
 		vertexShader: `
 			#include <common>
 			#include <morphtarget_pars_vertex>
@@ -97,6 +105,7 @@ async function film({ shoot, parts }) {
 		fragmentShader: `
 			uniform float pass;
 			uniform float id;
+			uniform float claim;
 			uniform vec2 range;
 			varying vec3 vNormal;
 			varying vec2 vUv;
@@ -105,7 +114,7 @@ async function film({ shoot, parts }) {
 				vec3 n = normalize(vNormal) * (gl_FrontFacing ? 1. : -1.);
 				if (pass < .5) gl_FragColor = vec4(vec3(1. - (vDepth - range.x) / (range.y - range.x)), 1.);
 				else if (pass < 1.5) gl_FragColor = vec4(n * .5 + .5, 1.);
-				else gl_FragColor = vec4(vUv, id / 255., n.z);
+				else gl_FragColor = vec4(vUv, id / 255., n.z * claim);
 			}`,
 		side: T.DoubleSide
 	});
@@ -115,8 +124,13 @@ async function film({ shoot, parts }) {
 		const id = parts.findIndex((p) => new RegExp(p).test(o.name)) + 1;
 		o.frustumCulled = false;
 		o.material = material;
+		// A head shoot cuts the shoulders off at the frame's edge, where a
+		// generated picture is at its worst. They face nothing there, so no
+		// footage of them reaches the atlas and a body shoot paints them.
+		const claim = shoot.subject === 'head' && o.name !== 'Face' ? 0 : 1;
 		o.onBeforeRender = () => {
 			material.uniforms.id.value = id;
+			material.uniforms.claim.value = claim;
 			material.uniformsNeedUpdate = true;
 		};
 		meshes.push(o);
@@ -140,12 +154,24 @@ async function film({ shoot, parts }) {
 		tall = 0.14;
 		wide = 0.125;
 	}
+	if (shoot.span) {
+		const height = box.max.y - box.min.y;
+		sphere.center.y = box.min.y + (height * (shoot.span[0] + shoot.span[1])) / 2;
+		tall = (height * (shoot.span[1] - shoot.span[0])) / 2;
+		wide = shoot.wide ?? wide;
+		sphere.center.x += shoot.aside ?? 0;
+	}
 	const camera = new T.PerspectiveCamera(shoot.fov, width / height, 0.05, 20);
 	const slope = Math.tan(T.MathUtils.degToRad(shoot.fov / 2));
-	const tilt = T.MathUtils.degToRad(Math.max(...shoot.elevation.map(Math.abs)));
+	// The tilted cylinder is tallest in frame at some elevation between level and overhead.
+	const high = Math.max(
+		...shoot.elevation.map((e) => {
+			const tilt = T.MathUtils.degToRad(Math.abs(e));
+			return tall * Math.cos(tilt) + wide * Math.sin(tilt);
+		})
+	);
 	const margin = shoot.subject === 'head' ? 1.12 : 1.06;
-	const distance =
-		wide + margin * Math.max((tall * Math.cos(tilt) + wide * Math.sin(tilt)) / slope, wide / (slope * camera.aspect));
+	const distance = wide + margin * Math.max(high / slope, wide / (slope * camera.aspect));
 	// Depth spans the orbit cylinder: white at its near side, black behind.
 	const reach = shoot.subject === 'head' ? 2 * wide : wide;
 	material.uniforms.range.value.set(distance - reach, distance + reach);

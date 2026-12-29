@@ -3,3 +3,5 @@
 # The root .gitignore drops nested lockfiles. This crate is its own
 # workspace and pins a git revision of three-rs-wasm, so the lock stays.
 !Cargo.lock
+# Generated footage of a skin set. The baked set beside it is what ships.
+/vesper/skin/*/footage/

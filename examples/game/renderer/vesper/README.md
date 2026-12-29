@@ -37,7 +37,7 @@ player gets independent pose, animation and material state.
 A skin set in `vesper/skin/<model>/` replaces the painted skin of that model
 in the bundle. The checked-in GLBs stay as they are. The set is one file,
 `albedo.jpg`, on the atlas in `TEXCOORD_0`: sRGB color with no skin tone of
-its own. The median skin is sRGB 188, linear 0.5. The shader doubles it and
+its own. Bare skin is sRGB 188, linear 0.5. The shader doubles it and
 multiplies by the tone.
 
 The [shader](../src/render/avatar/surface.wgsl) reads relief and roughness off
@@ -62,6 +62,40 @@ the shaved scalp tint, blush, freckles and mottling, and the painted roughness.
 `?skin=classic` on the game page loads the painted models instead. From
 `examples/game/client`, `node tests/mobpit-skin-compare.mjs` renders both in
 the fitting room and saves a sheet of close-ups.
+
+### Making a skin set
+
+No person is photographed. An image model paints one, view by view, over
+renders of the mesh, and every pixel of those renders knows its place on the
+atlas:
+
+```sh
+node vesper/capture.mjs head kael deps shoots
+uv run vesper/paint.py shoots/kael/head footage/head vesper/skin/kael/head.txt --until 5
+uv run vesper/bake.py vesper/skin/kael shoots/kael/head=footage/head
+```
+
+- [`capture.mjs`](capture.mjs) renders a shoot of the model: per frame a
+  depth pass, a normal pass and a pass holding each pixel's atlas coordinate,
+  the part of the body and how squarely the camera sees it. The same command
+  gives the same bytes. `deps` holds `three` and `playwright`. A `head` shoot
+  claims the head alone: the frame cuts its shoulders off, and a body shoot
+  paints them better.
+- [`paint.py`](paint.py) generates a flat-lit person who follows the depth
+  pass, one view at a time, with Z-Image Turbo and its ControlNet on Apple
+  silicon. Skin an earlier view saw well is held fixed. Skin it saw poorly is
+  painted again and keeps its broad colours, so the actor stays one person
+  with one haircut all the way round. `--atlas` continues from an earlier
+  shoot: paint the head first, then the whole body, then the closer `torso`,
+  `legs` and arm shoots, which repaint what the wider one left coarse.
+- [`bake.py`](bake.py) projects the footage onto the atlas, divides the
+  actor's own tone out and writes `albedo.jpg` with `bake.json`. Give it every
+  shoot at once. `--check <shoot>` films a known pattern instead and reports
+  how well the atlas recovers it.
+
+The prompts and the record of each shoot (model, revision, seed, settings and
+views) sit beside the set. The footage itself is not checked in. See the
+[credits](THIRD_PARTY_LICENSES.md#generated-skin) for the models' licenses.
 
 ## Materials and secondary motion
 
