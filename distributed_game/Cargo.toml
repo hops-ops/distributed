@@ -49,7 +49,7 @@ tracing = "0.1"
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"], optional = true }
 distributed = { workspace = true, optional = true }
 axum = { version = "0.8", default-features = false, features = ["ws", "tokio", "http1"], optional = true }
-hmac = { version = "0.12", optional = true }
+hmac = { version = "0.13", optional = true }
 sha2 = { version = "0.10", optional = true }
 base64 = { version = "0.23", optional = true }
 tokio-tungstenite = { version = "0.30", optional = true }
