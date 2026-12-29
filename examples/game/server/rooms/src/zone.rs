@@ -1638,6 +1638,9 @@ struct Player {
     fire_cd: u8,
     shot_anim: u8,
     approach: Approach,
+    /// Whether it has moved since it came in. Before that it may still wait for the
+    /// first picture, and the ice below it waits too.
+    moved: bool,
     /// Handed to a neighbouring room: no more steps here.
     leaving: bool,
     /// Told it must reload at the entrance (it runs older content).
@@ -2316,7 +2319,9 @@ impl MobPit {
                     p.state,
                     p.swing_anim == 0 && p.shot_anim == 0,
                 );
-                let feedback = if self.landscape.tread(p.state, input) {
+                p.moved |= (input.mx, input.my) != (0, 0)
+                    || input.buttons & (PitInput::DASH | PitInput::JUMP) != 0;
+                let feedback = if p.moved && self.landscape.tread(p.state, input) {
                     self.landscape.publish_fracture(ctx, [p.state.x, p.state.y]);
                     Some("Ice fractured")
                 } else if let Some((plot, seed)) = input.sowing() {
@@ -3229,6 +3234,7 @@ impl MobPit {
                 fire_cd: combat.fire_cd,
                 shot_anim: combat.shot_anim,
                 approach: Approach::default(),
+                moved: false,
                 leaving: false,
                 told_stale: false,
                 waiting_for_driver: None,
