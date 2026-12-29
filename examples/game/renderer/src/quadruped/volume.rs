@@ -181,7 +181,7 @@ impl Volume {
 }
 
 impl Breed {
-    fn skin_color(self, p: Vec3, leg: f32) -> Color {
+    pub(super) fn skin_color(self, p: Vec3, leg: f32) -> Color {
         let base = self.coat(p.to_array());
         if leg <= 0. {
             return base;

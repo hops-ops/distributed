@@ -27,11 +27,12 @@ fn paw(p:vec3<f32>,joint:i32)->vec3<f32> {
     let rise=dot(p.xz-vec2(heel.z,track),stance.yz);
     let toe=p.xy+lower.zw-heel.zw+vec2(0.,rise);
     let shift=stance.x-track;
-    if joint>=14 { return vec3(toe,p.z+shift); }
-    let thigh=bone(p.xy,hip.xy,hip.zw,upper.xy,upper.zw);
-    let shin=bone(p.xy,hip.zw,heel.xy,upper.zw,lower.xy);
+    // Blend the upper paw into the same moving ankle as the shin.
     let ankle=bone(p.xy,heel.xy,heel.zw,lower.xy,lower.zw);
     var q=mix(toe,ankle,smoothstep(heel.w-.01,heel.w+.036,p.y));
+    if joint>=14 { return vec3(select(q,toe,breed==2),p.z+shift); }
+    let thigh=bone(p.xy,hip.xy,hip.zw,upper.xy,upper.zw);
+    let shin=bone(p.xy,hip.zw,heel.xy,upper.zw,lower.xy);
     q=mix(q,shin,smoothstep(heel.y-.025,heel.y+.026,p.y));
     q=mix(q,thigh,smoothstep(hip.w-.051,hip.w+.064,p.y));
     q=mix(q,p.xy+upper.xy-hip.xy,smoothstep(hip.y-.044,hip.y+.078,p.y));

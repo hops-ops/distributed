@@ -97,6 +97,11 @@ fn grain(s:VertexOut,part:i32,p:vec3<f32>,width:f32)->f32 {
         let limb=undercoat(vec2(p.x-.21*p.y+z*sign(p.x)*.58,p.y)*1.62,width*1.62);
         return mix(mix(flank,mane,down),limb,leg);
     }
+    if part>=14 && part<=17 {
+        let limb=undercoat(vec2(p.x-.21*p.y+z*sign(p.x)*.58,p.y)*1.62,width*1.62);
+        let digits=undercoat(vec2(p.z-.36*p.y,.75*p.x-p.y)*1.83,width*1.83);
+        return mix(.74*digits,limb,smoothstep(.049,.077,p.y))*smoothstep(.017,.033,p.y);
+    }
     if part==6 {
         let chin=vec2(p.z-.17*p.x,p.y+.36*p.x);
         return .71*undercoat(chin*vec2(1.25,1.62),width);
@@ -269,6 +274,14 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         fur*=1.-smoothstep(7.,11.,distance);
     }
     fibre_height=fur*select(.00089,.00031,s.uv2.y>=0.);
+    if part>=14. && part<=17. && u.custom[0].x==5. {
+        let wall=vec2(around,lengthwise);
+        let grain=comb(wall*vec2(91.,5.))*(1.-smoothstep(.003,.023,width));
+        let growth=comb(wall*vec2(5.,26.))*(1.-smoothstep(.013,.05,width));
+        let wear=.51*grain+.28*growth;
+        fibre_height=wear*.00096;
+        return vec4(pigment*(1.+.53*wear),base.a);
+    }
     if part==18. {
         let stria=around+.018*sin(17.*lengthwise+9.*around);
         let grain=comb(vec2(217.*stria,lengthwise*8.))*(1.-smoothstep(.002,.012,width));
