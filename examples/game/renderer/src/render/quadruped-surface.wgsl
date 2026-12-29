@@ -39,6 +39,18 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     }
     m.emissive=color*(.017+.19*cornea)+vec3(.99,1.,1.12)*catchlight;
     if coat {
+        // Where sunlight skims the coat, adjacent hairs share most of
+        // the same light. Ease into shadow over the smooth skin and
+        // keep a short lock from pointing back across the horizon.
+        for(var i=0u;i<light_count();i++) {
+            if light_type(i)==0. && u.shadow_params[i].x!=0. && any(u.light_color[i].rgb>vec3(0.)) {
+                let facing=dot(world,u.light_position[i].xyz);
+                dazzle*=smoothstep(0.,.23,facing);
+                let relief=.14+.86*smoothstep(0.,.542,facing);
+                m.normal=normalize(mix(normal,m.normal,relief));
+                break;
+            }
+        }
         m.roughness=clamp(.76-fur*.23-.431*damp,.312,.94);
         let lift=smoothstep(-.61,.74,world.y);
         m.emissive+=edge*(vec3(.018,.014,.009)+color*.18)*(.43+.57*lift)*(1.-.56*damp);
