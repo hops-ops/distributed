@@ -38,9 +38,43 @@ pub(super) struct Frame<'a> {
     pub visible: bool,
     pub dt: f64,
     pub reduced: bool,
+    pub rain: f32,
+}
+
+/// The owner, the pet and the four feet can occupy different rooms.
+/// Rebase the pet and any sample from its skin with the same convention.
+fn locate(owner: &Drawn, offset: Vector3, delta: glam::Vec2) -> ((i32, i32), [f32; 3]) {
+    let x = owner.x + offset.x as f32 + delta.x;
+    let y = owner.y - offset.z as f32 + delta.y;
+    let [rx, ry] = [x, y].map(|v| (v / ROOM_SIZE).round() as i32);
+    (
+        (owner.rx + rx, owner.ry + ry),
+        [
+            x - rx as f32 * ROOM_SIZE,
+            y - ry as f32 * ROOM_SIZE,
+            owner.z + offset.y as f32,
+        ],
+    )
 }
 
 impl Frame<'_> {
+    fn rain_at(&self, owner: &Drawn, offset: Vector3, breed: Breed) -> f32 {
+        if self.rain <= 0. {
+            return 0.;
+        }
+        let (key, [x, y, z]) = locate(owner, offset, glam::Vec2::ZERO);
+        if self
+            .rooms
+            .get(&key)
+            .and_then(|room| room.ruin.as_ref())
+            .is_some_and(|roof| roof.shelters([x, y, z + 0.45 * breed.scale()]))
+        {
+            0.
+        } else {
+            self.rain
+        }
+    }
+
     /// Sample in room-local metres. A pad can cross before its owner
     /// does, so locate the room again for each point on its sole.
     fn ground(
@@ -52,16 +86,10 @@ impl Frame<'_> {
         at: glam::Vec2,
     ) -> Option<f32> {
         let delta = axis.rotate(glam::Vec2::new(at.x, -at.y)) * scale;
-        let x = entity.x + offset.x as f32 + delta.x;
-        let y = entity.y - offset.z as f32 + delta.y;
-        let [rx, ry] = [x, y].map(|v| (v / ROOM_SIZE).round() as i32);
-        let room = self.rooms.get(&(entity.rx + rx, entity.ry + ry))?;
-        let floor = room.living.support(
-            &room.terrain,
-            x - rx as f32 * ROOM_SIZE,
-            y - ry as f32 * ROOM_SIZE,
-        )?;
-        let dh = (floor - entity.z - offset.y as f32) / scale;
+        let (key, [x, y, z]) = locate(entity, offset, delta);
+        let room = self.rooms.get(&key)?;
+        let floor = room.living.support(&room.terrain, x, y)?;
+        let dh = (floor - z) / scale;
         (dh.abs() < 0.34).then_some(dh)
     }
 }
@@ -201,6 +229,7 @@ impl Herd {
                 state: e.pet_status as u8,
                 guarding: step.guard > 0,
                 swimming: step.swimming,
+                rain: frame.rain_at(e, w.offset, breed),
                 reduced: frame.reduced,
                 root,
             },
@@ -262,19 +291,17 @@ impl Walker {
         };
         let state = owner.pet_status as u8;
         let step = GroundPose::unpack(owner.pet_status, owner.pet_offset);
-        let x = owner.x + self.offset.x as f32;
-        let y = owner.y - self.offset.z as f32;
-        let [rx, ry] = [x, y].map(|v| (v / ROOM_SIZE).round() as i32);
+        let ((rx, ry), [x, y, z]) = locate(owner, self.offset, glam::Vec2::ZERO);
         (
             Drawn {
                 k: format!("pet/{}/{}", self.kind, owner.k),
                 kind: ActorKind::Companion,
                 pet: self.kind,
-                rx: owner.rx + rx,
-                ry: owner.ry + ry,
-                x: x - rx as f32 * ROOM_SIZE,
-                y: y - ry as f32 * ROOM_SIZE,
-                z: owner.z + self.offset.y as f32,
+                rx,
+                ry,
+                x,
+                y,
+                z,
                 travel: if step.swimming { SWIM } else { FOOT },
                 airborne: state >> 5 == POUNCE && state & 31 > 15,
                 face: self.track.root.heading,

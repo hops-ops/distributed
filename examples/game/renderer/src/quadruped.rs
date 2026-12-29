@@ -12,6 +12,7 @@ mod orbit;
 mod placement;
 mod track;
 mod volume;
+mod wet;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) use gait::{Motion, Pose, Stride};

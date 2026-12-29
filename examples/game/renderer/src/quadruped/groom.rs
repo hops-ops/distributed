@@ -151,7 +151,7 @@ impl Animal {
         let mut areas = Vec::new();
         let mut total = [0.; 8];
         // UV1 and UV2 hold a point in bind space on the skin. On the
-        // ribbons they hold the taper, random phase and distance to root.
+        // ribbons they hold taper, random phase, root height and tip fraction.
         for p in self.positions.as_chunks::<3>().0 {
             self.chart.extend([p[0], p[1]]);
             self.fibre.extend([p[2], -1.]);
@@ -260,7 +260,7 @@ impl Animal {
             self.colors.extend((colour * (0.88 + 0.29 * t)).to_array());
             self.uv.extend(uv.to_array());
             self.chart.extend([side, phase]);
-            self.fibre.extend([length, t]);
+            self.fibre.extend([p.y, t]);
         }
         self.indices.extend([start, start + 1, start + 2]);
     }

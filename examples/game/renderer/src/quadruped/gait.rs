@@ -19,6 +19,7 @@ pub(crate) struct Stride {
     pub state: u8,
     pub guarding: bool,
     pub swimming: bool,
+    pub rain: f32,
     pub reduced: bool,
     pub root: Root,
 }
@@ -109,6 +110,7 @@ pub(crate) struct Motion {
     rest: f32,
     sit: f32,
     water: f32,
+    coat: wet::Coat,
     clock: Clock,
 }
 
@@ -157,6 +159,7 @@ impl Motion {
             rest: 0.,
             sit: 0.,
             water: 0.,
+            coat: wet::Coat::default(),
             clock: Clock::default(),
         }
     }
@@ -202,6 +205,9 @@ impl Motion {
         } else {
             self.rest + dt
         };
+        let shake = self
+            .coat
+            .update(dt, input.swimming, input.rain, self.rest, input.reduced);
         let relax = if input.reduced { 0. } else { 1. };
         let resting = self.rest > if cat { 2.6 } else { 3.9 };
         let settle = resting && self.rest % 17. < if goat { 9. } else { 13. };
@@ -320,8 +326,16 @@ impl Motion {
         // The spine follows the support polygon. Separate the terrain
         // response from a leap or a high-stepping front leg.
         let support = poses.map(|p| p.plane.height);
-        front += (support[0] + support[1]) * 0.46;
-        rear += (support[2] + support[3]) * 0.46;
+        // At a steep bank the front legs flex and the hind legs reach.
+        // Limit the rise across the rib cage, keeping each foot on its
+        // own support. Never shear the whole spine to span a step.
+        let shoulder = (support[0] + support[1]) * 0.46;
+        let hip = (support[2] + support[3]) * 0.46;
+        let center = (shoulder + hip) * 0.5;
+        let limit = if cat { 0.09 } else { 0.115 };
+        let slope = (shoulder - center).clamp(-limit, limit);
+        front += center + slope;
+        rear += center - slope;
         let bank = ((support[0] - support[1] + support[2] - support[3]) * 0.82
             + self.turn * 0.026 * moving)
             .clamp(-0.19, 0.19);
@@ -339,12 +353,12 @@ impl Motion {
         self.gaze = self.gaze.lerp(target, 1. - (-7.8 * dt).exp());
         let look = self.gaze.x;
         let glance = (target - self.gaze) * 0.48 + self.gaze * 0.13;
-        let blink = eyelids(idle, cat) * relax;
+        let blink = (eyelids(idle, cat) * f32::from(!striking)).max(0.88 * shake.squint) * relax;
         let mut neck = 0.034 * breath + 0.16 * lower - 0.58 * brace - 0.21 * impact
             + 0.13 * bark
             + 0.17 * self.water;
         let mut pitch = self.gaze.y - 0.49 * brace + 0.20 * impact + 0.12 * bark - 0.16 * moving;
-        let mut yaw = 0.49 * look + 0.047 * self.turn;
+        let mut yaw = 0.49 * look + 0.047 * self.turn + 0.39 * shake.head;
         if graze > 0. {
             yaw += graze * (0.158 * (idle * 1.35).sin() - yaw);
             let chew = 0.62 + 0.045 * (idle * 2.71).sin();
@@ -375,7 +389,14 @@ impl Motion {
         ];
         pose[1] = [front, rear, breath * 0.014, lower];
         pose[2] = [neck, pitch, yaw, blink];
-        pose[3] = [wag * relax, tail, jaw, f32::from(input.guarding)];
+        // The whole bit denotes Guard. The low half of the fraction
+        // stores moisture independently of the combat state.
+        pose[3] = [
+            wag * relax + 0.28 * shake.tail,
+            tail,
+            jaw,
+            f32::from(input.guarding) + 0.5 * self.coat.wet,
+        ];
 
         for hind in [false, true] {
             let rest = self.breed.leg(hind);
@@ -393,7 +414,12 @@ impl Motion {
                 let advance = at.x - toe[0] - if hind { 0.284 * lower } else { 0.011 * lower };
                 let pad = [at.x, toe[1] + plane.height + lift];
                 let align = ease(0.1, 0., lift);
-                let expression = [glance.x, glance.y, self.bank, self.turn][i];
+                let expression = [
+                    glance.x,
+                    glance.y,
+                    self.bank + 0.23 * shake.shoulders,
+                    self.turn,
+                ][i];
                 pose[12 + i] = [
                     at.y,
                     plane.grade.x * align + curl,
@@ -460,6 +486,36 @@ mod tests {
     use game_sim::mobpit::companion::{FLIGHT, GUARD};
 
     #[test]
+    fn a_steep_bank_moves_the_feet_farther_than_the_spine() {
+        for kind in [DOG, CAT, GOAT] {
+            let mut m = Motion::new(Breed(kind), 17);
+            let pose = m.sample(
+                Stride {
+                    dt: 1. / 30.,
+                    speed: 0.,
+                    level: 1,
+                    state: 0,
+                    guarding: true,
+                    swimming: false,
+                    rain: 1.,
+                    reduced: true,
+                    root: Root::default(),
+                },
+                |p| Some(if p.x > 0. { 0.209 } else { -0.227 }),
+            );
+            let [front, rear, _, _] = pose.rows[1];
+            assert!((front - rear).abs() <= 0.232);
+            for (i, contact) in pose.contacts.iter().enumerate() {
+                let floor = if i < 2 { 0.209 } else { -0.227 };
+                let rest = m.breed.leg(i >= 2)[3][1];
+                assert!((contact[1] - floor).abs() < 1e-6);
+                assert!((pose.rows[5 + 2 * i][3] - rest - floor).abs() < 1e-6);
+            }
+            assert!((1.0..1.5).contains(&pose.rows[3][3]));
+        }
+    }
+
+    #[test]
     fn goat_grazes_just_above_the_grass_on_a_grade() {
         let breed = Breed(GOAT);
         let skull = Vec2::from(breed.head_bind()[1]);
@@ -475,6 +531,7 @@ mod tests {
                         state: 0,
                         guarding: false,
                         swimming: false,
+                        rain: 0.,
                         reduced: false,
                         root: Root {
                             xy: glam::DVec2::ZERO,
@@ -528,6 +585,7 @@ mod tests {
                             state: 0,
                             guarding: false,
                             swimming: false,
+                            rain: 0.,
                             reduced: false,
                             root,
                         },
@@ -621,6 +679,7 @@ mod tests {
                             state,
                             guarding: action == GUARD,
                             swimming: water,
+                            rain: 0.,
                             reduced: false,
                             root: Root {
                                 xy: glam::DVec2::new(f64::from(frame) * f64::from(speed) / 30., 0.),
@@ -669,6 +728,7 @@ mod tests {
                             state: 0,
                             guarding: false,
                             swimming: false,
+                            rain: 0.,
                             reduced: false,
                             root,
                         },

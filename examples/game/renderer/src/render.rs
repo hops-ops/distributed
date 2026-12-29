@@ -3821,6 +3821,7 @@ impl Inner {
             body,
             &entity,
             quadruped::Frame {
+                rain:self.environment.as_ref().map_or(0.,|env|env.air.rain),
                 rooms: &self.rooms,
                 distance: eye.distance(position),
                 visible: near && !ghost,

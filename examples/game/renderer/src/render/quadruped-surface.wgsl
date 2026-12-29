@@ -33,12 +33,12 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     m.metalness=select(0.,.72,metal);
     m.emissive=color*(.017+.19*cornea)+vec3(.99,1.,1.12)*catchlight;
     if coat {
-        m.roughness=clamp(.76-fur*.23,.54,.94);
+        m.roughness=clamp(.76-fur*.23-.335*damp,.295,.94);
         let lift=smoothstep(-.61,.74,world.y);
-        m.emissive+=edge*(vec3(.018,.014,.009)+color*.18)*(.43+.57*lift);
+        m.emissive+=edge*(vec3(.018,.014,.009)+color*.18)*(.43+.57*lift)*(1.-.56*damp);
         m.thickness_color=vec3(.19,.102,.051)*sqrt(color);
         m.thickness=vec4(.27,.011,.64,3.2);
-        m.thickness_scale=select(.72,2.,part==3);
+        m.thickness_scale=select(.72,2.,part==3)*(1.-.52*damp);
     }
     if part==4 || part==5 || metal {
         let ray=(transpose(u.view)*vec4(reflect(-v,m.normal),0.)).xyz;
@@ -58,7 +58,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         }
     }
     let energy=select(select(vec3(.06,.54,1.),vec3(1.,.29,.032),info.x==4.),vec3(.82,.92,.17),info.x==5.);
-    let strength=max(info.w,u.custom[3].w*.66);
+    let strength=max(info.w,floor(u.custom[3].w)*.66);
     if part==19 {m.emissive+=energy*(.41+strength);}
     if part==9 && info.y>=2. {m.emissive+=vec3(.62,.31,.072)*(.45+.013*min(floor(info.y),13.));}
     if part==8 {m.emissive+=energy*(.22+.31*edge)*strength;}

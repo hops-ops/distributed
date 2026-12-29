@@ -243,6 +243,7 @@ fn lip(p:vec3<f32>,width:f32,c:vec3<f32>)->vec3<f32> {
 
 var<private> pigment:vec3<f32>;
 var<private> fur:f32;
+var<private> damp:f32;
 var<private> fibre_height:f32;
 fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let part=round(s.uv.x);
@@ -259,6 +260,14 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     pigment=coat_pigment(i32(part),base.rgb);
     if part==2. && s.uv2.y<0. {pigment=lip(p,spread,pigment);}
     fur=0.;
+    damp=0.;
+    if has_coat(i32(part)) {
+        // Match the moisture on each strand to the skin at its root.
+        // Shorter face hair dries first after leaving the water.
+        let height=select(p.y,s.uv2.x,s.uv2.y>=0.);
+        damp=fract(u.custom[3].w)*2.*(1.-.58*smoothstep(.41,.76,height));
+        pigment*=1.-.42*damp;
+    }
     if has_coat(i32(part)) && distance<11. {
         if s.uv2.y>=0. {
             // A tapered tuft carries several finer streaks, each lit along
@@ -271,7 +280,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         } else {
             fur=grain(s,i32(part),p,spread);
         }
-        fur*=1.-smoothstep(7.,11.,distance);
+        fur*=(1.-smoothstep(7.,11.,distance))*(1.+.21*damp);
     }
     fibre_height=fur*select(.00089,.00031,s.uv2.y>=0.);
     if part>=14. && part<=17. && u.custom[0].x==5. {
