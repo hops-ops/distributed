@@ -2726,10 +2726,10 @@ impl Inner {
         let geometry =
             |mut m: distributed_game_world::architecture::Mesh| -> Result<Arc<BufferGeometry>, String> {
                 let uv = crate::training::surface_uv(&m);
-                for p in m.positions.chunks_exact_mut(3) {
+                for p in m.positions.as_chunks_mut::<3>().0 {
                     p[2] = -p[2];
                 }
-                for face in m.indices.chunks_exact_mut(3) {
+                for face in m.indices.as_chunks_mut::<3>().0 {
                     face.swap(1, 2);
                 }
                 let mut geo = mesh_from(m.positions, uv, m.indices)?;
