@@ -245,8 +245,8 @@ mod tests {
                         assert!(
                             edges.insert((i, j), ()).is_none(),
                             "non-manifold edge on {kind}, detail {detail}: {:?} {:?}",
-                            &animal.positions.as_chunks::<3>().0[i as usize],
-                            &animal.positions.as_chunks::<3>().0[j as usize]
+                            animal.positions.as_chunks::<3>().0[i as usize],
+                            animal.positions.as_chunks::<3>().0[j as usize]
                         );
                     }
                 }
@@ -254,7 +254,7 @@ mod tests {
                     assert!(
                         edges.contains_key(&(j, i)),
                         "hole on {kind} {detail} at {i},{j} near {:?}",
-                        &animal.positions.as_chunks::<3>().0[i as usize]
+                        animal.positions.as_chunks::<3>().0[i as usize]
                     );
                 }
                 let v = animal.positions.len() / 3;
