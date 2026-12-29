@@ -35,6 +35,33 @@ fn sea_runup(p:vec2<f32>,flow:f32,rain:f32)->f32 {
     return 0.016*sin(t*0.19+dot(q,vec2(4.,3.)))+rain*0.021+
         sin(dot(q,vec2(134.,80.))-t*2.12)*group*(0.038+0.044*contact_grid[0].z)*(1.0-flow*0.41);
 }
+// The ring that runs out from a contact: the way across its crest, how far from the crest
+// this is, and how high it still is.
+fn contact_ring(d:vec2<f32>,data:vec4<f32>,age:f32,strength:f32)->vec4<f32> {
+    // Elliptical metric from water::interaction::ripple. The gradient
+    // uses the same metric so the reflected highlights move with the crest.
+    let packet=d-data.xy*(.043*age/(age+.18));
+    let axis=packet-data.xy*(.29*dot(packet,data.xy)/(8.+dot(data.xy,data.xy)));
+    let dist=sqrt(max(0.,dot(packet,axis)));
+    let r=dist-age*2.5;
+    return vec4(axis/max(.0001,dist),r,strength*0.031*exp(-age*1.98-r*r*3.0));
+}
+// Each crest is a lens that gathers the sun on the bed below, and the trough beside it
+// goes without. How much light a place of the bed gets, 1 where the water is flat.
+// As in Overclock.js, https://github.com/Cookiebubba/Overclock.js (MIT, Copyright (c) 2026
+// The engine contributors).
+fn contact_light(p:vec2<f32>,wade:f32,pixel:f32)->f32 {
+    var bend=0.;
+    for(var i=0u;i<u32(contact_grid[0].y);i++) {
+        let e=contact_grid[1u+i*2u];
+        let ring=contact_ring(sea_delta(p,e.xy),contact_grid[2u+i*2u],e.z,e.w);
+        bend+=ring.w*144.*cos(ring.z*12.);
+    }
+    let area=1.-.25*min(wade,1.)*bend;
+    let blur=.20+3.*pixel;
+    let light=min(sqrt((1.+blur*blur)/(area*area+blur*blur)),3.);
+    return mix(light,1.,smoothstep(.04,.16,pixel));
+}
 // Height, slope-x/z and suspended sediment from a bounded contact history.
 // How much the same contacts stir the water, for the plankton in it.
 var<private> sea_stirred:f32;
@@ -46,17 +73,12 @@ fn sea_contacts(p:vec2<f32>)->vec4<f32> {
         let e=contact_grid[1u+i*2u];let data=contact_grid[2u+i*2u];
         let age=e.z;
         let d=sea_delta(p,e.xy);
-        // Elliptical metric from water::interaction::ripple. The gradient
-        // uses the same metric so the reflected highlights move with the crest.
         sea_stirred+=e.w*exp(-age*1.15)*(1.-smoothstep(2.3,3.2,age))*
             exp(-dot(d,d)/(.10+.75*age));
-        let packet=d-data.xy*(.043*age/(age+.18));
-        let axis=packet-data.xy*(.29*dot(packet,data.xy)/(8.+dot(data.xy,data.xy)));
-        let dist=sqrt(max(0.,dot(packet,axis)));
-        let r=dist-age*2.5;
-        let envelope=e.w*0.031*exp(-age*1.98-r*r*3.0);
-        result.x+=envelope*cos(r*12.0);
-        result=vec4(result.x,result.yz+(axis/max(.0001,dist))*(-envelope*(12.0*sin(r*12.0)+6.0*r*cos(r*12.0))),result.w);
+        let ring=contact_ring(d,data,age,e.w);
+        let r=ring.z;
+        result.x+=ring.w*cos(r*12.0);
+        result=vec4(result.x,result.yz-ring.xy*ring.w*(12.0*sin(r*12.0)+6.0*r*cos(r*12.0)),result.w);
         let drift=d-age*vec2(0.07,0.025)-data.xy*(0.16*age/(age+0.17));
         let along=dot(drift,data.xy);
         let d2=dot(drift,drift)-along*along/(5.6+dot(data.xy,data.xy));
@@ -175,16 +197,27 @@ fn sea_rain(p:vec2<f32>,t:f32,rain:f32)->vec3<f32> {
 }
 // The gap between the two nearest Voronoi seeds is a frost crack or a
 // bubble membrane. Jittered cells break the straight computational lattice.
-fn sea_cells(p:vec2<f32>)->f32 {
-    let i=vec2<i32>(floor(p));var first=10.;var second=10.;
+// After it a random number of the cell. The cells repeat after `n`, a power of two.
+fn sea_cells(p:vec2<f32>,n:i32)->vec2<f32> {
+    let i=vec2<i32>(floor(p));var first=10.;var second=10.;var nearest=i;
     for(var z=-1;z<=1;z++){for(var x=-1;x<=1;x++){
         let j=i+vec2(x,z);
-        let centre=vec2<f32>(j)+vec2(sea_hash(j),sea_hash(j+vec2(123,47)))*0.83+0.085;
+        let k=j&vec2(n-1);
+        let centre=vec2<f32>(j)+vec2(sea_hash(k),sea_hash(k+vec2(123,47)))*0.83+0.085;
         let d=dot(p-centre,p-centre);
         second=min(second,max(first,d));
-        first=min(first,d);
+        if d<first {first=d;nearest=k;}
     }}
-    return sqrt(second)-sqrt(first);
+    return vec2(sqrt(second)-sqrt(first),sea_hash(nearest+vec2(71,19)));
+}
+// Where ice ends it is broken into floes, that lie farther apart and are fewer the less
+// of the water it covers.
+fn sea_floes(p:vec2<f32>,much:f32,pixel:f32)->f32 {
+    if much<=0. || much>=1. {return much;}
+    let floe=sea_cells(p*.8+.35*vec2(sea_noise(p*3.2),sea_noise(p*3.2+17.)),1024);
+    let whole=smoothstep(0.,.05,much-mix(.06,.80,floe.y));
+    let gap=.55*(1.-much)*(1.-much);
+    return mix(whole*smoothstep(gap,gap+.03+pixel,floe.x),much,smoothstep(.15,.6,pixel));
 }
 // Water-to-air Fresnel power. The critical angle is evaluated with the
 // inverse refractive index of the above-water branch; TIR retains all light.
@@ -243,7 +276,7 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let stage=water_stage(surface.uv);
     let signed_depth=surface.color.r+stage.x;let sea=surface.color.g;let flow=surface.color.b;
     let history=shore_sample(surface.uv);
-    let ice=clamp(history.w,0.,1.);let rain=clamp(shore_rain(surface.uv),0.,1.);
+    let cold=clamp(history.w,0.,1.);let ice=sea_floes(p,cold,pixel);let rain=clamp(shore_rain(surface.uv),0.,1.);
     let wind=clamp(climate.field.y,0.,1.);let daylight=clamp(climate.field.w,0.,1.);
     let eye=normalize(u.camera.xyz-surface.position);
     let distance=length(surface.view_position);
@@ -254,7 +287,7 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let liquid=1.0-ice;
     let swash=sea_runup(p,flow,rain)*(1.0-smoothstep(0.04,0.23,signed_depth));
     let wave_height=(a.displacement.x+b.displacement.x+0.40*c.displacement.x+hull.height)*smoothstep(0.,0.24,signed_depth);
-    let wave=(wave_height*(1.-ice*.95)+(swash+contact.x)*liquid)*(1.-ice*.8);
+    let wave=(wave_height*(1.-cold*.95)+(swash+contact.x)*(1.-cold))*(1.-cold*.8);
     let depth=select(signed_depth+wave,max(signed_depth+wave,history.z),history.z>0.001);
     let wade=max(0.0,depth);
     if wade==0. || hull.exclusion==1. {return vec4(0.);}
@@ -340,6 +373,9 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let backdrop=sea_sky(reflected,sun,moon,daylight,climate.moon.w);
     let sun_ray=refract(-sun,n,1./1.333);
     let focus=sea_caustic(p+sun_ray.xz*wade/max(0.22,-sun_ray.y),t)*(.7+.3*sea_noise(p*.8+vec2(t*.08,-t*.06)));
+    // From where the eye sees the bed back up along the light to the surface.
+    let entry=p+refracted.xz*path+sun_ray.xz*wade/min(-.22,sun_ray.y);
+    let rings=1.+direct*(contact_light(entry,wade,pixel)-1.);
     let jacobian=a.shading.z*b.shading.z*c.shading.z;
     // A soft, spreading silt plume dissipates into the current.
     let plume=.36*(1.-exp(-contact.w*(0.5+0.6*sea_noise(p*6.4-t*0.12))));
@@ -347,7 +383,7 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     if fresh<1. {
         let transmission=exp(-bed.w*vec3(3.48,1.49,1.08));
         let scatter=mix(vec3(0.021,0.46,0.50),vec3(0.01,0.21,0.36),sea*0.77);
-        var body=bed.rgb*transmission+scatter*(1.-transmission)*lit;
+        var body=bed.rgb*transmission*rings+scatter*(1.-transmission)*lit;
         body+=vec3(.021,.065,.078)*smoothstep(.002,.27,bed.w)*daylight;
         body=mix(body,vec3(0.37,0.53,0.34)*lit,plume);
         let concentration=clamp(1.0/max(0.22,jacobian),0.0,3.6);
@@ -366,7 +402,7 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
         let glint=max(.5,1.+.9*direct*(focus-.25)*smoothstep(0.,.06,wade)*detail*(.35+.65*motion)
             +1.5*direct*brook_net(p+sun_ray.xz*wade,wade,speed,pixel,t));
         let silt=mix(mix(SILT,GLOW,green),vec3(.115,.078,.040),plume)*lit*lit;
-        let body=linear(bed.rgb)*through*glint+silt*(1.-through*(1.-plume));
+        let body=linear(bed.rgb)*through*glint*rings+silt*(1.-through*(1.-plume));
         let mirrored=pond_mirror(surface.view_position,reflected,linear(backdrop));
         color=mix(color,shown(mix(body,mirrored,f)),fresh);
     }
@@ -413,7 +449,7 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     var foam=0.;
     // The nine-cell search only contributes where foam is present.
     if foam_mass>0. && liquid>0. {
-        let web=sea_cells(p*6.4+whorl*0.65);
+        let web=sea_cells(p*6.4+whorl*0.65,4096).x;
         let lace=1.0-smoothstep(0.035,0.22,web);
         foam=foam_mass*mix(0.08+0.92*lace,0.63,foam_mass)*(0.7+0.3*pore)*liquid;
         color=mix(color,mix(vec3(0.45,0.58,0.57),vec3(0.90,0.97,0.94),pore)*mix(0.33,1.,daylight),foam);
@@ -423,7 +459,7 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let stir=sea_stirred+hull.foam*1.3+foam*.85+.55*crest+.35*spectral_foam;
     color+=sea_plankton(p,stir*smoothstep(0.,.05,wade),t)*liquid;
     if ice>0.025 {
-        let cracks=sea_cells(p*3.2+sea_noise(p*3.2)*0.4);
+        let cracks=sea_cells(p*3.2+sea_noise(p*3.2)*0.4,4096).x;
         let hairline=1.0-smoothstep(0.014,0.055,cracks);
         let snow=deposition(surface.position).x*sea_noise(p*3.2);
         // It is thin and clear: a grey film on the dark water, white where it is cracked.
