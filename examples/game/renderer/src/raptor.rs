@@ -82,7 +82,16 @@ impl Plumage {
                 self.colors.extend(color);
                 if i > 0 && j > 0 {
                     let a = k - cols - 2;
-                    self.indices.extend([a, a + 1, k, k, k - 1, a]);
+                    // At a pole the neighbouring columns share one position.
+                    // Keep both UVs and omit the collapsed half of the quad.
+                    let p = self.positions.as_chunks::<3>().0;
+                    let same = |i: u32| p[i as usize] == p[i as usize + 1];
+                    if i != 1 || !same(a) {
+                        self.indices.extend([a, a + 1, k]);
+                    }
+                    if i != rows || !same(k - 1) {
+                        self.indices.extend([k, k - 1, a]);
+                    }
                 }
             }
         }
@@ -94,6 +103,7 @@ impl Plumage {
         self.patch(joint, rings, rings * 2, |t, u| {
             let (x, r) = ((t - 0.5) * PI).sin_cos();
             let (z, y) = (TAU * u).sin_cos();
+            let r = r.max(0.);
             let p = [x, r * y, r * z];
             (std::array::from_fn(|i| center[i] + radius[i] * p[i]), c)
         });
@@ -103,7 +113,7 @@ impl Plumage {
         let (vertices, triangles) = if detail {
             (62_000, 64_000)
         } else {
-            (7_000, 9_000)
+            (7_000, 9_400)
         };
         let mut m = Self {
             distant: !detail,
@@ -213,6 +223,10 @@ mod tests {
             assert_eq!(m.colors.len(), 3 * n);
             assert!(m.positions.iter().chain(&m.colors).all(|v| v.is_finite()));
             assert!(m.indices.iter().all(|&i| (i as usize) < n));
+            for &tri in m.indices.as_chunks::<3>().0 {
+                let [a, b, c] = tri.map(|i| glam::Vec3::from_slice(&m.positions[3 * i as usize..]));
+                assert!((b - a).cross(c - a).length_squared() > 0.);
+            }
             assert!(m.indices.len() / 3 < if distant { 10_000 } else { 65_000 });
             for sign in [-1., 1.] {
                 assert!(m

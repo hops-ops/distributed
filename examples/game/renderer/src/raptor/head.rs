@@ -89,7 +89,12 @@ impl Head {
         let start = m.positions.len();
         let distant = m.distant;
         m.grid(HEAD, [37, 62], [17, 32], |t, u| {
-            let at = Vec2::new((u - 0.5) * TAU, (t - 0.5) * PI);
+            let azimuth = if t == 0. || t == 1. {
+                0.
+            } else {
+                (u - 0.5) * TAU
+            };
+            let at = Vec2::new(azimuth, (t - 0.5) * PI);
             (
                 self.surface(
                     at,
