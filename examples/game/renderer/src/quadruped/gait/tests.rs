@@ -130,6 +130,7 @@ fn check_in_waits_for_the_shake_and_respects_reduced_motion() {
     for kind in [DOG, CAT, GOAT] {
         for reduced in [false, true] {
             let mut motion = Motion::new(Breed(kind), 0);
+            let mut settled = None;
             for frame in 0..750 {
                 let step = Stride {
                     owner: glam::vec3(0.36, -1.1, 0.),
@@ -142,6 +143,11 @@ fn check_in_waits_for_the_shake_and_respects_reduced_motion() {
                 if reduced {
                     assert_eq!(turn, 0.);
                     assert_eq!(pose.rows[12][3], 0.);
+                    if frame >= 150 {
+                        let [swing, pitch, _, _] = pose.rows[3];
+                        let tail = [swing, pitch];
+                        assert_eq!(tail, *settled.get_or_insert(tail));
+                    }
                 } else if frame < 150 {
                     assert!(turn < 0.55);
                 } else if frame == 210 {
@@ -430,6 +436,7 @@ fn check_legs(pose: &Pose, breed: Breed) {
 #[test]
 fn sitting_and_standing_step_each_hind_paw_in_turn() {
     for kind in [DOG, CAT] {
+        let mut fold = [0.; 15 * 30];
         for fps in [30, 60, 120] {
             let breed = Breed(kind);
             let mut motion = Motion::new(breed, 9);
@@ -439,7 +446,7 @@ fn sitting_and_standing_step_each_hind_paw_in_turn() {
             let mut airborne = [false; 4];
             let mut off = 0;
             let mut tucked = false;
-            for _ in 0..15 * fps {
+            for frame in 1..=15 * fps {
                 let pose = motion.sample(
                     Stride {
                         dt: 1. / fps as f32,
@@ -457,6 +464,16 @@ fn sitting_and_standing_step_each_hind_paw_in_turn() {
                     |at| Some(at.x * 0.066 + at.y * 0.035),
                 );
                 check_legs(&pose, breed);
+                // Sample the seated curl at the same wall times. A late
+                // start here is magnified at the end of a long tail.
+                if (frame * 30) % fps == 0 {
+                    let reference = &mut fold[(frame * 30 / fps) - 1];
+                    if fps == 30 {
+                        *reference = pose.rows[1][3];
+                    } else {
+                        assert!((*reference - pose.rows[1][3]).abs() < 0.002);
+                    }
+                }
                 let mut lifted = 0;
                 for (i, [x, h, z, load]) in pose.contacts.into_iter().enumerate() {
                     if pose.landed[i] {
@@ -492,6 +509,40 @@ fn sitting_and_standing_step_each_hind_paw_in_turn() {
             assert!(worst < 0.001, "{kind} {fps}Hz slid {worst} m");
             assert_eq!(swings, [0, 0, 2, 2]);
             assert_eq!(off, 1);
+        }
+    }
+}
+
+#[test]
+fn a_seated_tail_stays_on_the_chosen_side_until_the_paws_are_clear() {
+    for kind in [DOG, CAT] {
+        for grade in [Vec2::new(-0.73, -0.41), Vec2::new(0.71, 0.42)] {
+            let breed = Breed(kind);
+            let mut animal = Motion::new(breed, 55);
+            let mut sat = false;
+            for frame in 0..=425 {
+                // Change the support under the paws after the curl has
+                // formed. The tail must unwind on the same side.
+                let side = if frame < 300 { grade.y } else { -grade.y };
+                let pose = animal.sample(ground_stride(1. / 30., 0., Root::default()), |p| {
+                    Some(p.x * grade.x + p.y * side)
+                });
+                check_legs(&pose, breed);
+                let plane = pose.rows[3][1];
+                assert!(plane.is_normal());
+                if pose.rows[1][3] > 0. {
+                    assert_eq!(plane < 0., grade.y < 0.);
+                }
+                if frame == 180 {
+                    sat = pose.rows[1][3] == 1.;
+                    // Decode the two support directions as the shader
+                    // does. The sign carries the side of the fold.
+                    let bits = plane.abs().to_bits() - 0x2000_0000;
+                    let slope = |shift: u32| ((bits >> shift) & 1023) as f32 / 512. - 1.;
+                    assert!(Vec2::new(slope(10), slope(20)).abs_diff_eq(grade, 0.001));
+                }
+            }
+            assert!(sat && animal.sit == 0.);
         }
     }
 }

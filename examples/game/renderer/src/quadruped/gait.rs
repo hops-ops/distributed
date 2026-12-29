@@ -10,6 +10,7 @@ use game_sim::mobpit::companion::{CHARGE, POUNCE};
 use glam::Vec2;
 use std::f32::consts::TAU;
 
+mod brush;
 mod limbs;
 use limbs::Placement;
 
@@ -203,6 +204,7 @@ pub(crate) struct Motion {
     speed: f32,
     rest: f32,
     sit: f32,
+    sweep: brush::Sweep,
     tail_lift: f32,
     water: f32,
     pant: f32,
@@ -236,6 +238,7 @@ struct Support {
     front: f32,
     rear: f32,
     gait: f32,
+    grade: Vec2,
     back: Back,
 }
 
@@ -254,6 +257,7 @@ impl Motion {
             speed: 0.,
             rest: 0.,
             sit: 0.,
+            sweep: brush::Sweep::default(),
             tail_lift: 0.,
             water: 0.,
             pant: 0.,
@@ -387,16 +391,20 @@ impl Motion {
             self.rest = 0.;
         }
         let relax = if input.reduced { 0. } else { 1. };
-        let resting = self.rest > if cat { 2.6 } else { 3.9 };
-        let settle = resting && self.rest % attention::REST_CYCLE < if goat { 9. } else { 13. };
-        let stand = if resting {
-            1.21
-        } else if goat {
-            3.6
+        // Count only the part of this frame spent in the new pose.
+        // A whole extra step at either end of a sit can put the tip
+        // of a curled tail several centimetres ahead on a slower client.
+        let pause = if cat { 2.6 } else { 3.9 };
+        let rise = if goat { 9. } else { 13. };
+        let elapsed = self.rest % attention::REST_CYCLE;
+        let change = if self.rest <= pause {
+            -dt * if goat { 3.6 } else { 4.35 }
+        } else if elapsed < rise {
+            1.23 * dt.min(self.rest - pause).min(elapsed)
         } else {
-            4.35
+            -1.21 * dt.min(elapsed - rise)
         };
-        self.sit = (self.sit + dt * if settle { 1.23 } else { -stand }).clamp(0., 1.);
+        self.sit = (self.sit + change).clamp(0., 1.);
         let immersion = f32::from(input.swimming);
         self.water = if travel.reset {
             immersion
@@ -522,11 +530,21 @@ impl Motion {
         front += self.terrain.x;
         let pelvis = self.terrain.y;
         rear += pelvis;
+        let grade = (poses[2].plane.grade + poses[3].plane.grade) * 0.5;
         // Once the hind feet have tucked forward they stop supporting
         // the pelvis. Transfer weight onto the ground below the rump.
-        if lower > 0.3 {
+        if lower > 0. {
             if let Some(seat) = floor(Vec2::new(-0.153, 0.)) {
-                rear += ease(0.3, 0.96, lower) * (seat - pelvis).clamp(-0.085, 0.10);
+                // A rounded rump touches a slope above its centre sample.
+                // It reaches farther fore and aft than across the seat.
+                // Take the weight early if the ground rises behind us.
+                let rise = seat + (grade * grade).dot(Vec2::new(0.052, 0.024)) - pelvis;
+                let weight = if rise > 0. {
+                    ease(0., 0.55, lower)
+                } else {
+                    ease(0.3, 0.96, lower)
+                };
+                rear += weight * rise.clamp(-0.085, 0.18);
             }
         }
         let roll = 0.062 * wave.sin() * self.water * relax;
@@ -539,6 +557,7 @@ impl Motion {
             front,
             rear,
             gait,
+            grade,
             back: Back::new(self.breed, front, rear, lower),
         }
     }
@@ -596,71 +615,6 @@ impl Motion {
             neck += graze * (bend - neck);
         }
         [neck, pitch, yaw, blink]
-    }
-
-    fn tail(
-        &mut self,
-        cycle: &Cycle,
-        body: &Support,
-        look: &attention::Look,
-        floor: &impl Fn(Vec2) -> Option<f32>,
-    ) -> (f32, f32, f32) {
-        let Cycle {
-            lower,
-            running,
-            breath,
-            relax,
-            ..
-        } = *cycle;
-        let idle = self.age;
-        let cat = self.breed.0 == CAT;
-        let goat = self.breed.0 == GOAT;
-        let wag = if self.breed.0 == DOG {
-            (0.32 - 0.205 * lower + 0.17 * cycle.beat.bark + 0.19 * look.greeting)
-                * (idle * 8.31).cos()
-        } else if cat {
-            (0.31 * (idle * 2.4).cos() + 0.12 * (idle * 5.23).cos()) * (1. - 0.83 * lower)
-                + 0.093 * look.greeting * (idle * 4.17).sin()
-        } else {
-            0.43 * (idle * 10.1).sin() * ease(0.17, 0.74, (idle * 1.19).cos())
-        };
-        let tail = if cat {
-            0.71 * running * (1. - lower)
-        } else {
-            (-0.41 * running - 0.15 - 0.06 * breath) * (1. - lower)
-        };
-        // The brush follows the water instead of the running cadence.
-        // Leave enough rotation for the tail already curled under a sit.
-        let swim = (self.water * (1. - lower) * 1024.).round() / 1024.;
-        let tail = tail * (1. - swim) + (0.14 * f32::from(goat) + 0.019 * breath) * swim;
-        let wag = wag * relax * (1. - 0.79 * swim) + 0.28 * cycle.shake.tail;
-        let clearance = if cycle.input.swimming {
-            0.
-        } else {
-            tail::clearance(
-                self.breed,
-                tail::Swing {
-                    lower,
-                    swim,
-                    rear: {
-                        let [x, y, _, _] = self.breed.tail()[0];
-                        body.back.shift(Vec2::new(x, y), false) + Vec2::Y * body.rear
-                    },
-                    wag,
-                    bend: tail,
-                    age: idle * relax,
-                    turn: self.turn,
-                },
-                floor,
-            )
-        };
-        // Lift immediately over a rock, ease down on the far side.
-        self.tail_lift = if cycle.travel.reset {
-            clearance
-        } else {
-            clearance + (self.tail_lift - clearance).max(0.) * (-cycle.input.dt * 12.).exp()
-        };
-        (wag, tail, swim)
     }
 
     fn jaw(&mut self, cycle: &Cycle) -> f32 {

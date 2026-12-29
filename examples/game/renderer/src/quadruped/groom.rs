@@ -426,6 +426,13 @@ impl Animal {
             1.
         };
         let length = guide.length * (0.64 + 0.65 * seed.unit()) * length_scale;
+        // Leave room for the longest winter cuffs to sweep down
+        // over the toes without reaching past a planted sole.
+        let length = if part == BODY {
+            length.min(0.46 * p.y)
+        } else {
+            length
+        };
         let lift = guide.lift * (0.58 + 0.84 * seed.unit());
         let twist = seed.unit() - 0.5;
         let spread = if loose { 0.23 } else { 0.33 };

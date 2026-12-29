@@ -5,6 +5,14 @@ fn animal_turn(v:vec2<f32>, angle:f32)->vec2<f32> {
     return vec2(v.x*c-v.y*s, v.x*s+v.y*c);
 }
 
+// The shortest rotation from up to normalize(-grade.x,1,-grade.y).
+// Use the same frame for a loaded paw and a resting brush.
+fn on_slope(v:vec3<f32>,grade:vec2<f32>,c:f32)->vec3<f32>{
+    let rise=dot(v.xz,grade);
+    let xz=v.xz-grade*c*(v.y+c*rise/(1.+c));
+    return vec3(xz.x,c*(v.y+rise),xz.y);
+}
+
 fn bone(p:vec2<f32>,a:vec2<f32>,b:vec2<f32>,start:vec2<f32>,end:vec2<f32>)->vec2<f32> {
     let rest=b-a;
     let axis=end-start;
@@ -26,8 +34,6 @@ fn paw(p:vec3<f32>,joint:i32)->vec3<f32> {
     let track=half_track[breed]*select(1.,-1.,i%2==1);
     let shift=stance.x-track;
     // Rotate the sole onto the support plane about its contact point.
-    // The shortest turn from up to (-grade.x,1,-grade.y) preserves
-    // toe spacing and the section through the hoof on a cross slope.
     // See Pose::skin_rows. Flex in the tangent plane before tilting
     // the foot. Compression leaves the pad bottoms at height zero.
     let code=round(.5*stance.z);
@@ -50,9 +56,8 @@ fn paw(p:vec3<f32>,joint:i32)->vec3<f32> {
         }
     }
     let c=inverseSqrt(1.+dot(grade,grade));
-    let rise=dot(v,grade);
-    let sole=v-grade*c*(height+c*rise/(1.+c));
-    let toe=vec3(sole.x+lower.z,lower.w-heel.w+c*(height+rise),sole.y+stance.x);
+    let sole=on_slope(vec3(v.x,height,v.y),grade,c);
+    let toe=vec3(lower.z,lower.w-heel.w,stance.x)+sole;
     // Join the shin at the rotated pad centre, with the same weights
     // for the leg and for the separate pads, toes and nails.
     let pad=lower.zw-heel.w*vec2(grade.x*c,1.-c);
@@ -69,17 +74,28 @@ fn paw(p:vec3<f32>,joint:i32)->vec3<f32> {
     return vec3(q,mix(roll.z,p.z,smoothstep(heel.y-.04,hip.y,p.y)));
 }
 
-fn fold_link(p:vec3<f32>, link:Fold, sit:f32, swim:f32, t:f32)->vec3<f32>{
+fn turn_brush(v:vec3<f32>,angles:vec2<f32>)->vec3<f32>{
+    let xy=animal_turn(v.xy,angles.y);
+    let xz=animal_turn(vec2(xy.x,v.z),angles.x);
+    return vec3(xz.x,xy.y,xz.y);
+}
+
+fn fold_link(p:vec3<f32>, link:Fold, sit:f32, swim:f32, t:f32, flex:vec2<f32>)->vec3<f32>{
     let w=clamp(.5+(t-link.at.w)*link.span.w,0.,1.);
     if w==0. {return p;}
-    let q=normalize(vec4(0.,0.,0.,1.-sit-swim)+link.turn*sit+link.trail*swim);
     // Round the corner over a quadratic arc. The pivot offset is zero
     // at each end of the blend, greatest halfway between the bones.
     let v=p-link.at.xyz+(1.-w)*link.span.xyz;
-    return p+2.*w*cross(q.xyz,cross(q.xyz,v)+q.w*v);
+    var arc=v;
+    if any(flex!=vec2(0.)) {arc=turn_brush(v,flex);}
+    if sit>0. || swim>0. {
+        let curl=select(link.turn,link.other,u.custom[3].y<0.);
+        let q=normalize(vec4(0.,0.,0.,1.-sit-swim)+curl*sit+link.trail*swim);
+        arc+=2.*cross(q.xyz,cross(q.xyz,arc)+q.w*arc);
+    }
+    return p+w*(arc-v);
 }
 
-// Work from the tip to the root so each parent carries all its children.
 // Match Back in the gait solver. Subtract the shear introduced by the
 // two independent support heights. Rotate the rib cage as one piece,
 // leaving shallow breathing and the seated curl on their original arcs.
@@ -99,31 +115,69 @@ fn back_shift(p:vec2<f32>,spine:f32)->vec2<f32>{
     return vec2(shoulder*(c*p.x-s*y),c*y+s*(p.x-mix(hip.x,front.x,spine)));
 }
 
+fn carriage(packed:f32)->vec3<f32>{
+    let bits=bitcast<u32>(abs(packed))-0x20000000u;
+    return vec3<f32>(vec3(bits,bits>>10u,bits>>20u)&vec3(1023u))/512.-1.;
+}
+
+// Let long guard hairs bend sideways as they touch the ground.
+// A smooth contact keeps the lighting continuous across the fold.
+// Bound the deflection where the ground falls away beyond the feet.
+fn settle_coat(p:vec3<f32>,grade:vec2<f32>,slide:vec2<f32>,limit:f32)->vec3<f32>{
+    let d=dot(grade,p.xz)+.0015-p.y;
+    let press=min(limit,(d+sqrt(d*d+.000084))*.5);
+    return p+press*vec3(slide.x,1.+dot(grade,slide),slide.y);
+}
+
 fn brush(p:vec3<f32>, t:f32)->vec3<f32>{
-    let info=u.custom[0];
+    let kind=u.custom[0].x;
     let trunk=u.custom[1];
     let tail=u.custom[3];
-    let cat=info.x==4.;
+    let cat=kind==4.;
     let hinge=select(select(dog_fold[0].at.xyz,cat_fold[0].at.xyz,cat),
-                     vec3(-.345,.577,0.),info.x==5.);
-    var q=p;
+                     vec3(-.345,.577,0.),kind==5.);
+    // Match Swing::packed. The first angle acts at the hip. The
+    // second is relative to the moving frame of the middle link.
+    let code=i32(tail.x);
+    let yaw=vec2<f32>(vec2(code&4095,code>>12u))/2048.-1.;
+    let slopes=carriage(tail.y);
+    let dog=max(smoothstep(.035,.42,-slopes.y),smoothstep(.25,1.,trunk.w));
+    let weight=select(dog,smoothstep(0.,.32,trunk.w),cat);
+    let grade=slopes.yz*select(weight,0.,kind==5.);
+    let pitch=slopes.x*select(dog_fold_pitch,cat_fold_pitch,cat);
+    let flex=vec2(yaw.y,pitch.y);
     let swim=max(0.,floor(trunk.z))/1024.;
+    var q=p;
+    // A standing animal bends just one link. During a fold, work
+    // from the tip to the root so each parent carries its children.
     if trunk.w>0. || swim>0. {
         if cat {
-            for(var i=cat_fold_last;i>=0;i--){q=fold_link(q,cat_fold[i],trunk.w,swim,t);}
-        } else if info.x==3. {
-            for(var i=dog_fold_last;i>=0;i--){q=fold_link(q,dog_fold[i],trunk.w,swim,t);}
+            for(var i=cat_fold_last;i>=0;i--){
+                q=fold_link(q,cat_fold[i],trunk.w,swim,t,select(vec2(0.),flex,i==cat_fold_hinge));
+            }
+        } else if kind==3. {
+            for(var i=dog_fold_last;i>=0;i--){
+                q=fold_link(q,dog_fold[i],trunk.w,swim,t,select(vec2(0.),flex,i==dog_fold_hinge));
+            }
         }
+    } else if cat {
+        q=fold_link(q,cat_fold[cat_fold_hinge],0.,0.,t,flex);
+    } else if kind==3. {
+        q=fold_link(q,dog_fold[dog_fold_hinge],0.,0.,t,flex);
     }
-    let amount=smoothstep(.0,.87,t);
-    let bend=tail.y*(.44+.56*amount);
-    // A slight phase lead at the base lets the tip follow the hips.
-    let lag=-sin(info.z*select(8.31,2.4,cat))*(.24-.15*trunk.w)*(1.-.78*swim);
-    let wave=select(lag*(1.-amount),0.,info.x==5.);
-    let turn=tail.x*(.42+.58*amount)+wave-u.custom[15].w*.063*amount;
-    let xy=hinge.xy+animal_turn(q.xy-hinge.xy,bend);
-    let xz=hinge.xz+animal_turn(vec2(xy.x,q.z)-hinge.xz,turn);
-    return vec3(xz.x+.107*trunk.w,xy.y+trunk.y+fract(trunk.z)*smoothstep(0.,.46,t),xz.y)+vec3(back_shift(hinge.xy,0.),0.);
+    let v=turn_brush(q-hinge,vec2(yaw.x,select(pitch.x,slopes.x,kind==5.)));
+    let c=inverseSqrt(1.+dot(grade,grade));
+    q=hinge+on_slope(v,grade,c);
+    let shift=vec2(.107*trunk.w,trunk.y+fract(trunk.z)*smoothstep(0.,.46,t));
+    q+=vec3(shift+back_shift(hinge.xy,0.),0.);
+    if kind!=5. && swim<.35 {
+        let run=smoothstep(.34,.91,t);
+        let slide=select(vec2(.58*run-.41,.63),vec2(.57,.28-.65*run),cat);
+        let along=slide*vec2(1.,select(1.,-1.,tail.y<0.));
+        let pressed=settle_coat(q,slopes.yz,along,select(.118,.074,cat));
+        q=mix(pressed,q,smoothstep(0.,.35,swim));
+    }
+    return q;
 }
 
 // Spread part of a long glance down the neck. The band follows
@@ -242,6 +296,13 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         let limb=10+i32(bitcast<u32>(uv.x)&3u);
         let leg=uv.x*2.5;
         q=q*(1.-leg-uv.y)+nape*uv.y+paw(p,limb)*leg;
+        if trunk.w>.2 && p.x<0. && p.y<.54 {
+            let slide=vec2(-.46,.39*clamp(24.*p.z,-1.,1.));
+            let pressed=settle_coat(q,carriage(tail.y).yz,slide,.034);
+            let seat=smoothstep(.2,.9,trunk.w)*smoothstep(0.,.12,-p.x);
+            let band=smoothstep(.069,.154,p.y)*(1.-smoothstep(.43,.54,p.y));
+            q=mix(q,pressed,seat*band);
+        }
     } else if joint==7 {
         q=brush(p,uv.y);
     } else {

@@ -359,6 +359,9 @@ mod tests {
                     }
                     let joint = model.uv[2 * a].round() as u8;
                     assert!(matches!(joint, BODY | BEARD | HEAD | EAR | JAW | TAIL));
+                    if joint == BODY {
+                        assert!(p.y.min(q.y).min(r.y) >= 0., "hair below the sole on {kind}");
+                    }
                     if joint == JAW && p.z.abs() < 0.015 {
                         assert!(
                             model.normals[3 * a + 1] < -0.5,

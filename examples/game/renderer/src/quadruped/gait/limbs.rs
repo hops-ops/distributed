@@ -357,6 +357,7 @@ impl Motion {
             rear,
             gait,
             back,
+            ..
         } = body;
         let dropping = input.descent > 0.;
         let leap = beat.leap;
@@ -379,7 +380,13 @@ impl Motion {
                 let rise = if hind { rear } else { front };
                 // The pelvis comes forward under the ribcage on sitting.
                 // Match the shortened spine in the vertex shader.
-                let tuck = if hind { 0.107 } else { -0.055 };
+                // On a steep ascent, sit back a little to open the
+                // angle at the knee without sliding a planted pad.
+                let tuck = if hind {
+                    0.107 - foot.fold * 0.035 * ease(0.4, 0.8, foot.plane.grade.x)
+                } else {
+                    -0.055
+                };
                 let mount = Vec2::new(
                     hip[0] + Placement::GLIDE * advance + tuck * lower,
                     hip[1] + rise + self.bank * at.y,
