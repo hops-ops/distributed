@@ -2624,7 +2624,7 @@ pub fn floor_patch(patch: &FloorPatch) -> Vec<f32> {
                             y: ry,
                         },
                         |cuts| {
-                            if let Some(field) = ground.terrain() {
+                            if let Some(field) = ground.terrain().filter(|_| !cuts.is_empty()) {
                                 let field = cuts.field(field);
                                 ground =
                                     std::mem::take(&mut ground).with_terrain(field, LAYER_FLOOR);

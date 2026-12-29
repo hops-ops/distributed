@@ -3996,7 +3996,11 @@ impl Zone for MobPit {
                 .map(|fleet| fleet.save(&self.players))
                 .unwrap_or_default(),
             landscape: self.landscape.snapshot(),
-            earth: self.earth.clone(),
+            earth: if self.street.ruts_dirty {
+                self.movement.cuts().pack()
+            } else {
+                self.earth.clone()
+            },
             ruin: self.ruin.as_ref().map(ruin::Ruin::save),
             city_damage: self.city_damage.bytes().to_vec(),
             taxi_seeded: !self.buildings.is_empty(),

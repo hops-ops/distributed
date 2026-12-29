@@ -18,6 +18,7 @@ mod damage;
 mod drive;
 pub mod incident;
 mod motion;
+pub mod ruts;
 mod seats;
 pub mod taxi;
 pub use drive::{Impact, Obstacle};

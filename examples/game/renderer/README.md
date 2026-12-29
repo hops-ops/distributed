@@ -544,11 +544,13 @@ The Rust simulation and WebAssembly predictor share steering, powered
 and braked tyre forces, limited lateral grip, drag and the effect of slopes.
 Braking hard can lock the wheels. The handbrake locks the rear axle while
 the fronts keep turning. On dirt, adding power can spin the driven wheels.
-Pairs of ruts and skid marks follow the tyres across room boundaries and
-fade within 24 seconds. The ruts use shaded relief and leave the collision
-surface unchanged. A blast can break through the asphalt and leave a
-physical crater. The wheels then run on loose soil. Parked vehicles settle
-with the bed, and intact foundations keep their support.
+Skid marks fade within 24 seconds. Dirt keeps the latest 32 pairs of
+grooves per room. The server joins straight sections, saves them when the
+room sleeps and sends them to later visitors. Spin digs deeper. Wheels
+sink into the tracks and meet more rolling resistance. Walking, drainage
+and the terrain mesh use the coarser half-metre soil grid. A blast can
+erase tracks, break through the asphalt and leave a physical crater.
+Parked vehicles settle with the bed. Intact foundations keep their support.
 
 A glancing blow can scrape one panel. A harder crash buckles neighbouring
 panels, pulls the steering off line and can cost engine power. Impacts can

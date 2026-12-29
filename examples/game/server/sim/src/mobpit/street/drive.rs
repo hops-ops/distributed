@@ -130,7 +130,12 @@ impl RoomMovement {
         }
     }
 
-    fn road_surface(&self, v: Vehicle, speed: f32, water: living::WaterContact) -> motion::Surface {
+    pub(super) fn road_surface(
+        &self,
+        v: Vehicle,
+        speed: f32,
+        water: living::WaterContact,
+    ) -> motion::Surface {
         let bed = self.ground.ground_at([v.x, v.y], GROUND_MASK);
         let [u, w] = v.drive.axis();
         let paved = (!self.layout.city.is_empty() && !self.excavation.disturbed(v.x, v.y))
@@ -148,11 +153,17 @@ impl RoomMovement {
             };
         }
         let rough = if paved { 0. } else { 0.14 };
+        let loose = !paved && depth <= 0.012;
+        let rut_drag = if loose {
+            4. * self.excavation.ruts.support(v)
+        } else {
+            0.
+        };
         motion::Surface {
             grip: 1. - rough * 2.15 - 0.21 * depth,
-            drag: rough + depth * (0.22 + 0.18 * speed),
+            drag: rough + rut_drag + depth * (0.22 + 0.18 * speed),
             downhill: if paved { 0. } else { downhill },
-            loose: !paved && depth <= 0.012,
+            loose,
         }
     }
 
@@ -162,7 +173,18 @@ impl RoomMovement {
         mut next: PitState,
         water: living::WaterContact,
     ) -> PitState {
-        let z = self.road_height([next.x, next.y], state.z, water);
+        let mut z = self.road_height([next.x, next.y], state.z, water);
+        if !self.excavation.ruts.is_empty()
+            && z >= self.dry.level([next.x, next.y], water.level) + 0.01
+            && self
+                .ground
+                .ground_at([next.x, next.y], GROUND_MASK)
+                .is_some_and(|bed| (z - bed.height).abs() < 0.01)
+        {
+            if let Some(v) = Vehicle::of(next) {
+                z -= self.excavation.ruts.support(v);
+            }
+        }
         let fall = (state.vz - GRAVITY * DT).max(-15.5);
         if z >= state.z + fall * DT || (state.grounded() && z >= state.z - STEP_UP) {
             next.z = z;

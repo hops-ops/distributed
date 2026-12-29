@@ -352,7 +352,10 @@ impl Inner {
         let active = drawn.iter().any(|e| e.drive != 0)
             || self.rooms.iter().any(|(&(x, y), room)| {
                 (x - rx).abs().max((y - ry).abs()) <= 1
-                    && (doors(room) || !room.parking.0.is_empty() || !room.incidents.is_empty())
+                    && (doors(room)
+                        || !room.parking.0.is_empty()
+                        || !room.incidents.is_empty()
+                        || !room.cuts.ruts.is_empty())
             });
         if !active
             && self.street.current.id() == 0
@@ -845,6 +848,16 @@ impl Inner {
                             hand: f.hand,
                         }),
                 );
+                let eye = [self.follow.x as f32, self.follow.z as f32];
+                for (&(i, j), room) in &self.rooms {
+                    if (i - rx).abs().max((j - ry).abs()) <= 1 && !room.cuts.ruts.is_empty() {
+                        self.street.rubber.survey(
+                            &room.cuts.ruts,
+                            [(i - rx) as f32 * ROOM_SIZE, (ry - j) as f32 * ROOM_SIZE],
+                            eye,
+                        );
+                    }
+                }
                 let mut rows = contacts(&mut frames, drawn, rx, ry, self.follow);
                 rows[0][2] = self.street.rubber.write(&mut rows[CONTACTS..], x, z);
                 rows[0][3] = f32::from(rows[CONTACTS..].iter().step_by(3).any(|v| v[3] < 0.));
@@ -900,8 +913,14 @@ impl Inner {
                     && f.at.y.abs() < 0.3;
                 Some(if raised {
                     h + crate::traffic::springs::kerb(x, y)
-                } else {
+                } else if room.cuts.ruts.is_empty() {
                     h
+                } else {
+                    // Sample the single track down the spine of a bicycle,
+                    // even though its body still banks with the cross slope.
+                    let offset = if kind.enclosed() { 0. } else { right };
+                    let wheel = [x - (w * offset) as f32, y + (u * offset) as f32];
+                    h - room.cuts.ruts.depth(wheel[0], wheel[1])
                 })
             });
             let floor = f.at.y - 0.018;

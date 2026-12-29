@@ -17,7 +17,9 @@ impl PitRenderer {
             return Ok(false);
         };
         let next = Excavation::unpack(cuts).ok_or("Invalid soil runs")?;
-        if next != room.cuts {
+        if next.same_floor(&room.cuts) {
+            room.cuts.ruts = next.ruts;
+        } else {
             room.recut(
                 &mut inner.gpu,
                 inner.environment.as_mut(),

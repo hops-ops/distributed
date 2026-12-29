@@ -243,7 +243,7 @@ impl Vehicle {
         self.drive.axis().map(|v| speed * v)
     }
 
-    pub(super) fn end_service(&mut self) {
+    pub(in crate::mobpit) fn end_service(&mut self) {
         if self.taxi.take().is_some() {
             self.drive = Drive::new(self.drive.id(), self.drive.yaw(), 0.);
         }

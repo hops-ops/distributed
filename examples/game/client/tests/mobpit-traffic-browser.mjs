@@ -351,6 +351,17 @@ test('the market car drives over the city limit, locks its wheels, parks on the 
 		await page.waitForFunction(() => window.mobpit.feel().complete);
 		assert.deepEqual(await page.evaluate(() => window.roadShaders), prepared);
 		assert.deepEqual(errors, []);
+		// A fresh renderer has no local tyre history. It must get both
+		// impressions from the room even after the driver disconnects.
+		await page.close();
+		const visitor = await enter(h, 'BankWalker', 'pit.20.-57');
+		await visitor.page.waitForFunction(() => {
+			const { client, pit, renderer } = window.mobpit;
+			const earth = client.render().find(r => !r.stale && r.zoneId === pit.room() && r.kind === 4)?.fields.earth;
+			return earth?.[0] === 255 && earth[1] === 255 && earth[2] > 0
+				&& earth[2] <= 32 && renderer.streetPose()[13] > 0 && pit.me()?.fields.drive === 0;
+		});
+		assert.deepEqual(visitor.errors, []);
 	} finally {
 		await h.stop();
 	}

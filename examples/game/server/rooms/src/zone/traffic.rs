@@ -13,6 +13,7 @@ use rooms::street::{
 
 pub(super) struct Street {
     people: Vec<Person>,
+    pub(super) ruts_dirty: bool,
     pub(super) alighting: Vec<seating::Rider>,
     incidents: Vec<Incident>,
     /// A continuous shove is a single hit until the bodies separate.
@@ -23,6 +24,7 @@ impl Street {
     pub fn new(ctx: &PitRoomContext, city: bool) -> Self {
         Self {
             people: if city { population(ctx) } else { Vec::new() },
+            ruts_dirty: false,
             incidents: Vec::new(),
             alighting: Vec::new(),
             touching: Vec::new(),
@@ -267,7 +269,9 @@ impl MobPit {
                 self.absorb(pass, 0.075);
             }
         }
+        let mut pressed = false;
         for pass in passes {
+            pressed |= self.movement.press_wheels(pass.start, pass.end);
             if let Some(hit) = pass.hit.filter(|h| h.speed >= 0.75) {
                 self.crash(ctx, pass, hit, now);
             }
@@ -276,6 +280,13 @@ impl MobPit {
             }
             self.strike_doors(pass, now);
             self.strike_bodies(ctx, pass, now);
+        }
+        // Coalesce 30 Hz wheel contacts, flushing the final centimetres
+        // immediately on braking, leaving or crossing a room boundary.
+        self.street.ruts_dirty |= pressed;
+        if self.street.ruts_dirty && (!pressed || self.tick.is_multiple_of(6)) {
+            self.earth = self.movement.cuts().pack();
+            self.street.ruts_dirty = false;
         }
         if let Some(car) = cab {
             self.taxi_step(ctx, car, walkers);
@@ -517,6 +528,39 @@ impl MobPit {
 mod tests {
     use super::*;
     use distributed_game::collide::Collider;
+
+    #[test]
+    fn sleeping_before_the_next_earth_update_keeps_the_last_impression() {
+        use distributed_game::{HostConfig, ManualClock, ZoneHost};
+        let make = || {
+            ZoneHost::<MobPit>::new(
+                "pit.20.-57",
+                HostConfig::default(),
+                std::sync::Arc::new(ManualClock::new()),
+                RoomConfig::for_zone("pit.20.-57", rooms::DEFAULT_SEED).unwrap(),
+            )
+        };
+        let mut host = make();
+        let pit = host.zone_mut();
+        let start = MoveState {
+            x: 3.,
+            y: -14.,
+            z: floor_at(pit.movement.ground(), 3., -14.),
+            drive: rooms::street::Drive::new(121, 0., 0.).0,
+            travel: rooms::street::WHEELS,
+            ..Default::default()
+        };
+        pit.street.ruts_dirty = pit
+            .movement
+            .press_wheels(start, MoveState { x: 3.3, ..start });
+        assert!(pit.street.ruts_dirty && pit.earth.is_empty());
+        let expected = pit.movement.cuts().clone();
+        let bytes = host.hibernate_state().unwrap();
+        let mut restored = make();
+        restored.restore(&bytes, "");
+        assert_eq!(restored.zone().movement.cuts(), &expected);
+        assert_eq!(restored.zone().earth, expected.pack());
+    }
 
     #[test]
     fn a_contact_has_one_impulse_and_cannot_knock_someone_through_a_wall() {

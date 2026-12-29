@@ -9,11 +9,7 @@ pub(crate) const ROWS: usize = PAIRS * 3;
 const SECONDS: f32 = 24.;
 
 pub(crate) fn half_track(kind: Kind) -> f32 {
-    match kind {
-        Kind::Car => 0.772,
-        Kind::Truck => 0.808,
-        _ => 0.,
-    }
+    kind.half_track()
 }
 
 /// Both front wheel axes intersect the rear axle at the same instantaneous
@@ -79,6 +75,7 @@ pub(crate) struct Marks {
     seed: Option<u32>,
     sliding: Vec<(u8, bool, bool, Axle, bool)>,
     recent: VecDeque<Segment>,
+    soil: Vec<(f32, [[f32; 4]; 3])>,
 }
 
 impl Marks {
@@ -86,6 +83,7 @@ impl Marks {
         self.sliding.is_empty() && self.recent.is_empty()
     }
     pub fn update(&mut self, seed: u32, dt: f32, drivers: impl Iterator<Item = Contact>) {
+        self.soil.clear();
         if self.seed.replace(seed) != Some(seed) {
             self.sliding.clear();
             self.recent.clear();
@@ -111,13 +109,7 @@ impl Marks {
             let Some(kind) = drive.kind() else {
                 continue;
             };
-            let width = match kind {
-                Kind::Truck => 0.144,
-                Kind::Car => 0.113,
-                Kind::Bicycle => 0.034,
-                Kind::Motorcycle | Kind::Moped => 0.078,
-                Kind::Skateboard | Kind::Skates => 0.038,
-            } * if loose { -1. } else { 1. };
+            let width = f32::from(kind.tread_mm()) * if loose { -0.001 } else { 0.001 };
             for front in [false, true] {
                 if front && (!kind.enclosed() || hand || !drive.skid() || !drive.braking()) {
                     continue;
@@ -164,8 +156,49 @@ impl Marks {
         self.sliding.retain(|(.., seen)| *seen);
     }
 
-    pub fn write(&self, rows: &mut [[f32; 4]], x: f64, z: f64) -> f32 {
-        for (line, vectors) in self.recent.iter().zip(rows.as_chunks_mut::<3>().0) {
+    /// Rebase saved tracks from the neighbouring blocks to this camera.
+    /// The scratch vector retains its capacity between frames.
+    pub fn survey(
+        &mut self,
+        ruts: &game_sim::mobpit::street::ruts::Ruts,
+        origin: [f32; 2],
+        eye: [f32; 2],
+    ) {
+        for rut in ruts.newest() {
+            let strips = rut.strips().map(|[ax, ay, bx, by]| {
+                [
+                    origin[0] + ax,
+                    origin[1] - ay,
+                    origin[0] + bx,
+                    origin[1] - by,
+                ]
+            });
+            let center = |i: usize| strips.iter().map(|s| s[i] + s[i + 2]).sum::<f32>() * 0.25;
+            let [x, z] = [center(0), center(1)];
+            let d = (x - eye[0]).powi(2) + (z - eye[1]).powi(2);
+            if d <= 42. * 42. {
+                let strength = (0.39 + f32::from(rut.depth_mm) * 0.014).min(1.);
+                self.soil.push((
+                    d,
+                    [
+                        [x, z, strength, -0.001 * f32::from(rut.width_mm)],
+                        strips[0],
+                        strips[1],
+                    ],
+                ));
+            }
+        }
+    }
+
+    pub fn write(&mut self, rows: &mut [[f32; 4]], x: f64, z: f64) -> f32 {
+        let slots = rows.as_chunks_mut::<3>().0;
+        // Fresh contacts cover the distance between server updates. Keep
+        // room for confirmed impressions even on a very long slide.
+        let live = self
+            .recent
+            .len()
+            .min(slots.len() - self.soil.len().min(slots.len() / 2));
+        for (line, vectors) in self.recent.iter().rev().zip(&mut slots[..live]) {
             let project = |a: Axle, s| {
                 [
                     (a.at[0] - x + s * a.side[0]) as f32,
@@ -190,7 +223,11 @@ impl Marks {
                 strip(1.),
             ];
         }
-        self.recent.len() as f32
+        self.soil.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        for (target, (_, saved)) in slots[live..].iter_mut().zip(&self.soil) {
+            *target = *saved;
+        }
+        (live + self.soil.len()).min(slots.len()) as f32
     }
 }
 
@@ -225,6 +262,29 @@ mod tests {
         assert_eq!(marks.recent.len(), 3);
         assert!(marks.recent[0].width < 0. && marks.recent[2].width > 0.);
         assert!((marks.recent[2].end.at[0] - marks.recent[1].end.at[0] - 2.58).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_late_arrival_sees_confirmed_grooves_in_the_nearest_block_first() {
+        use game_sim::mobpit::earth::Excavation;
+        let mut bytes = vec![255, 255, 1];
+        for c in [0_i16, 77, 0, -77, 100, 77, 100, -77] {
+            bytes.extend(c.to_le_bytes());
+        }
+        bytes.extend([113, 24]);
+        let saved = Excavation::unpack(&bytes).unwrap();
+        let mut marks = Marks::default();
+        let mut packet = [[0.; 4]; ROWS];
+        for x in [120., 40., 0.] {
+            marks.survey(&saved.ruts, [x, 0.], [10., 0.]);
+        }
+        assert_eq!(marks.write(&mut packet, 0., 0.), 2.);
+        assert_eq!(packet[0][0], 0.5);
+        assert!(packet[0][3] < 0.);
+        assert_eq!(packet[1], [0., -0.77, 1., -0.77]);
+        assert_eq!(packet[5], [40., 0.77, 41., 0.77]);
+        marks.update(7, 0.1, std::iter::empty());
+        assert_eq!(marks.write(&mut packet, 0., 0.), 0.);
     }
 
     #[test]
