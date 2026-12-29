@@ -6,6 +6,7 @@ mod gait;
 mod groom;
 mod head;
 mod mesh;
+mod muzzle;
 mod orbit;
 mod placement;
 mod volume;

@@ -6,6 +6,7 @@ use std::f32::consts::{PI, TAU};
 pub(super) type Point = [f32; 3];
 pub(super) type Color = [f32; 3];
 pub(super) const BODY: u8 = 0;
+pub(super) const BEARD: u8 = 1;
 pub(super) const HEAD: u8 = 2;
 pub(super) const EAR: u8 = 3;
 pub(super) const EYE: u8 = 4;
@@ -18,8 +19,10 @@ pub(super) const LEG: u8 = 10;
 pub(super) const PAW: u8 = 14;
 pub(super) const HORN: u8 = 18;
 pub(super) const TAG: u8 = 19;
+pub(super) const TONGUE: u8 = 20;
 pub(super) const HAIR: u8 = 21;
 pub(super) const FACE: u8 = 22;
+pub(super) const TOOTH: u8 = 23;
 
 pub(crate) struct Animal {
     pub positions: Vec<f32>,
@@ -265,7 +268,7 @@ mod tests {
                         continue;
                     }
                     let joint = model.uv[2 * a].round() as u8;
-                    assert!(matches!(joint, BODY | HEAD | EAR | TAIL));
+                    assert!(matches!(joint, BODY | BEARD | HEAD | EAR | TAIL));
                     locks[joint as usize] += 1;
                     assert_eq!([a, b, c].map(|i| model.fibre[2 * i + 1]), [0., 0., 1.]);
                     // Each tuft follows the same joints as its own root.
@@ -277,6 +280,7 @@ mod tests {
                         );
                     }
                 }
+                assert_eq!(locks[BEARD as usize] > 0, detail && kind == GOAT);
                 for joint in [BODY, HEAD, EAR, TAIL] {
                     assert_eq!(locks[joint as usize] > 750, detail);
                 }

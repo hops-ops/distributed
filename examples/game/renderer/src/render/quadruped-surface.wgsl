@@ -29,6 +29,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let hoof=info.x==5. && part>=14 && part<=17;
     m.roughness=select(select(sheen,.42,hoof),.29,part==5);
     if eye {m.roughness=mix(.64,.108,cornea);}
+    if part==20 || part==23 {m.roughness=select(.31,.25,part==20);}
     m.metalness=select(0.,.72,metal);
     m.emissive=color*(.017+.19*cornea)+vec3(.99,1.,1.12)*catchlight;
     if coat {

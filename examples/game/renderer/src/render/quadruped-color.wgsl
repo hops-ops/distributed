@@ -97,12 +97,32 @@ fn grain(s:VertexOut,part:i32,p:vec3<f32>,width:f32)->f32 {
         let limb=undercoat(vec2(p.x-.21*p.y+z*sign(p.x)*.58,p.y)*1.62,width*1.62);
         return mix(mix(flank,mane,down),limb,leg);
     }
+    if part==6 {
+        let chin=vec2(p.z-.17*p.x,p.y+.36*p.x);
+        return .71*undercoat(chin*vec2(1.25,1.62),width);
+    }
     if part==2 {
-        let crown=select(select(.735,.606,cat),.818,goat);
-        let y=p.y-crown;
-        let sweep=.128*atan2(y,z+.0005)-.29*p.x*smoothstep(.008,.109,z);
-        let size=mix(1.1,1.97,smoothstep(.411,.526,p.x));
-        return undercoat(vec2(sweep,p.x)*size,width*size);
+        let brow=select(select(.755,.631,cat),.835,goat);
+        let rise=p.y-brow;
+        // Hair lies up the nose, divides over the eyes and fans out
+        // through the cheeks. Blend grains, never the UVs, at each whorl.
+        let forward=smoothstep(.366,.531,p.x);
+        let bridge=p.y-.59*p.x;
+        let fan=(.49-.26*smoothstep(-.061,.046,rise));
+        let across=p.z*(1.-.16*smoothstep(-.04,.11,rise));
+        let crown=vec2(across+.019*p.x,bridge);
+        let pad=vec2(p.y+fan*z-.191*p.x,z-.62*p.x);
+        let side=vec2(p.y-.397*p.x+.29*z,p.x);
+        let down=smoothstep(-.006,.083,-rise);
+        let end=select(select(.614,.536,cat),.599,goat);
+        let split=smoothstep(.014,.059,z+.39*max(0.,p.x-end));
+        let fine=smoothstep(.428,.548,p.x);
+        let under=undercoat(crown*vec2(1.32,2.13),width);
+        let away=undercoat(pad*vec2(1.42,2.31),width);
+        let ruff=undercoat(side*vec2(1.07,1.26),width);
+        let faces=mix(under,away,split*max(down,.56));
+        let spot=comb(vec2(p.y+p.x*.71,p.z)*vec2(1067.,839.));
+        return mix(ruff,faces,forward)+spot*.36*fine*(1.-smoothstep(.00082,.0022,width));
     }
     let around=(s.uv.x-round(s.uv.x))*1.25;
     let scale=select(vec2(.337,.19),vec2(.32,.62),part==7);
@@ -181,6 +201,38 @@ fn eye_color(s:VertexOut,skin:vec3<f32>,width:f32)->vec3<f32>{
     return mix(lid,eye,cornea);
 }
 
+// The philtrum and lip split lie on the moving skin, including the
+// cleft between the two cat whisker pads. Width is in model metres.
+fn lip(p:vec3<f32>,width:f32,c:vec3<f32>)->vec3<f32> {
+    let cat=u.custom[0].x==4.;
+    let goat=u.custom[0].x==5.;
+    let z=abs(p.z);
+    let gate=select(select(.51,.515,cat),.589,goat);
+    if p.x<gate {return c;}
+    var edge=.644 + .012*smoothstep(.047,.073,z) + .008*smoothstep(.601,.643,p.x);
+    var nose=.698;
+    var thickness=.0048;
+    var ink=vec3(.006,.004,.007);
+    if cat {
+        edge=.535+.012*(1.-smoothstep(.0,.032,z))+.003*smoothstep(.033,.059,z);
+        nose=.579;
+        thickness=.00142;
+        ink=vec3(.073,.02,.017);
+    } else if goat {
+        edge=.663+.008*(1.-smoothstep(.0,.043,z))+.0017*cos(z*131.);
+        nose=.704;
+        thickness=.00152;
+        ink=vec3(.037,.014,.013);
+    }
+    let philtrum=max(z-.00094,max(edge-p.y,p.y-nose));
+    let crack=min(philtrum,abs(p.y-edge)-thickness);
+    let aa=clamp(width*.5,.0003,.0027);
+    let end=smoothstep(gate,gate+.031,p.x);
+    let fade=1.-smoothstep(-aa,aa,crack);
+    let cushion=1.-smoothstep(.0,.006,crack);
+    return mix(c,ink,end*(.29*cushion+.71*fade));
+}
+
 var<private> pigment:vec3<f32>;
 var<private> fur:f32;
 var<private> fibre_height:f32;
@@ -197,6 +249,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let fade=select(1.,.32,focus);
     if smoothstep(.26*fade,.65*fade,distance)<=dither {discard;}
     pigment=coat_pigment(i32(part),base.rgb);
+    if part==2. && s.uv2.y<0. {pigment=lip(p,spread,pigment);}
     fur=0.;
     if has_coat(i32(part)) && distance<11. {
         if s.uv2.y>=0. {
@@ -213,6 +266,19 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         fur*=1.-smoothstep(7.,11.,distance);
     }
     fibre_height=fur*select(.00089,.00031,s.uv2.y>=0.);
+    if part==18. {
+        let stria=around+.018*sin(17.*lengthwise+9.*around);
+        let grain=comb(vec2(217.*stria,lengthwise*8.))*(1.-smoothstep(.002,.012,width));
+        let rings=comb(vec2(around*16.,lengthwise*138.))*(1.-smoothstep(.004,.026,width));
+        let wear=.6*grain+.57*rings;
+        fibre_height=wear*.0019;
+        return vec4(pigment*(1.+.52*wear),base.a);
+    }
+    if part==20. {
+        let taste=comb(p.xz*vec2(517.,772.))*(1.-smoothstep(.001,.003,spread));
+        fibre_height=taste*.00016;
+        return vec4(pigment*(1.+taste*.21),base.a);
+    }
     if part==5. && distance<4. {
         // Fine pores break up the wet reflection across the nose leather.
         let leather=comb(vec2(around*90., lengthwise*45.))*(1.-smoothstep(.006,.023,width));

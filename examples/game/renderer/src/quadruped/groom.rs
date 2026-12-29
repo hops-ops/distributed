@@ -68,7 +68,8 @@ impl Breed {
                     _ => Vec2::new(0.495, 0.754),
                 };
                 let cheek = ease(eye.x - 0.019, eye.x - 0.092, p.x);
-                let short = ease(1.18, 2.14, self.orbit().clearance(p));
+                let hairline = ease(if cat { 0.554 } else { 0.637 }, 0.49, p.x);
+                let short = ease(1.18, 2.14, self.orbit().clearance(p)) * hairline;
                 let plume = if goat {
                     0.016
                 } else if cat {
@@ -80,8 +81,10 @@ impl Breed {
                 let direction = vec3(-1., 0.36 - down, side * (0.56 - 0.45 * cheek));
                 Guide {
                     direction,
-                    length: (0.006 + plume * cheek) * short,
-                    lift: 0.18 + 0.21 * cheek,
+                    length: (0.006 + plume * cheek)
+                        * short
+                        * (0.92 - 0.45 * ease(eye.y + 0.049, eye.y + 0.091, p.y)),
+                    lift: 0.146 + 0.161 * cheek,
                 }
             }
             EAR => {
@@ -96,6 +99,11 @@ impl Breed {
                     lift: 0.29,
                 }
             }
+            BEARD => Guide {
+                direction: vec3(-0.21, -1., 0.082 * side),
+                length: 0.024 + 0.047 * ease(0.12, 0.86, uv.y),
+                lift: 0.134,
+            },
             TAIL => {
                 let length = if cat {
                     0.018
@@ -156,7 +164,7 @@ impl Animal {
             for i in tri {
                 normals[i] += g;
             }
-            if self.detail && matches!(part, BODY | HEAD | EAR | TAIL) {
+            if self.detail && matches!(part, BODY | BEARD | HEAD | EAR | TAIL) {
                 let area = g.length();
                 if area > 1e-10 {
                     total[part as usize] += area;
@@ -183,7 +191,8 @@ impl Animal {
                         2000.
                     }
                 }
-                EAR => 1100.,
+                EAR => 1470.,
+                BEARD => 1850.,
                 _ => 14600.,
             };
             let i = part as usize;
@@ -234,7 +243,9 @@ impl Animal {
         let twist = seed.unit() - 0.5;
         let lean = 0.084 * (p.x * 82. + p.y * 68. + p.z * 44.).sin() + 0.33 * (seed.unit() - 0.5);
         let tip = p + length * (flow + n * lift + cross * lean);
-        let breadth = (length * 0.129).clamp(0.0017, 0.0057) * (0.79 + 0.39 * seed.unit());
+        let head = uv.x.round() == HEAD as f32;
+        let width = if head { 0.084 } else { 0.122 };
+        let breadth = (length * width).clamp(0.0011, 0.0054) * (0.79 + 0.39 * seed.unit());
         let wing = (cross + twist * n) * (0.5 * breadth);
         let base = p - n * 0.00042;
         let colour = ink * (0.84 + 0.34 * seed.unit());

@@ -8,44 +8,58 @@ use std::f32::consts::{PI, TAU};
 impl Breed {
     pub(super) fn mask(self, [x, y, z]: Point) -> Color {
         let z = z.abs();
-        let fur = 0.004 * (x * 137. - z * 108.).cos() + 0.004 * (y * 127. + z * 67.).sin();
+        let fur = 0.0025 * (x * 137. - z * 108.).cos() + 0.0025 * (y * 127. + z * 67.).sin();
         let y = y + fur;
         match self.0 {
             DOG => {
-                let base = mix(rgb(0xb76a35), rgb(0xe6ac68), ease(0.745, 0.665, y));
-                let cap = ease(0.725, 0.801, y - 0.91 * z + 0.28 * (0.483 - x));
-                let mask = ease(0.423, 0.508, x + 0.04 * ease(0.745, 0.70, y));
-                let cream = ease(0.711, 0.638, y) * ease(0.517, 0.43, x);
-                let face = mix(base, rgb(0xefd5ac), cream);
-                let bark = mix(rgb(0x15151a), rgb(0x423431), ease(0.65, 0.78, y));
-                let brow = ease(1.05, 0.51, ((x - 0.477) / 0.021).hypot((y - 0.785) / 0.014))
-                    * ease(0.05, 0.076, z);
-                mix(mix(face, bark, mask.max(cap)), rgb(0xc08347), brow)
+                let tan = mix(rgb(0x99552f), rgb(0xe2a567), ease(0.813, 0.70, y));
+                let chin = ease(0.715, 0.646, y) * ease(0.537, 0.433, x);
+                let cheek = mix(tan, rgb(0xf6d7a2), chin);
+                // Draw the blaze down the bridge. Let the rust of the
+                // cheeks continue over the brow, below the dark cap.
+                let cap = ease(0.757, 0.824, y - 0.51 * z + 0.19 * (0.481 - x));
+                let bridge = ease(0.048, 0.012, z) * ease(0.39, 0.507, x);
+                let muzzle = ease(0.476, 0.557, x - 0.14 * z + 0.071 * ease(0.749, 0.672, y));
+                let eye = ease(1.62, 0.71, ((z - 0.067) / 0.035).hypot((y - 0.756) / 0.025))
+                    * ease(0.415, 0.49, x);
+                let ash = mix(rgb(0x262026), rgb(0x53403a), ease(0.653, 0.769, y));
+                let mask = cap.max(bridge).max(muzzle).max(eye);
+                let brow = ease(
+                    1.3,
+                    0.46,
+                    ((z - 0.069) / 0.035).hypot((y - 0.799 + 0.20 * z) / 0.012),
+                ) * ease(0.414, 0.47, x);
+                let base = mix(cheek, ash, mask);
+                let jowls = ease(0.688, 0.635, y) * ease(0.474, 0.542, x);
+                let charcoal = mix(base, rgb(0x1c171b), jowls);
+                mix(charcoal, rgb(0xd09556), brow * 0.87)
             }
             CAT => {
-                let ginger = mix(rgb(0xe67a23), rgb(0xf3ae58), ease(0.73, 0.61, y));
-                // The tabby M narrows towards the eyes and forks at the brow.
-                let arc = 0.672 + z * 0.55 - 1.53 * (z - 0.042).abs();
-                let bar = ease(0.024, 0.004, (y - arc).abs()) * ease(0.444, 0.488, x);
-                let stripe =
-                    ease(0.19, 0.8, (z * 161. + x * 17. - y * 15.).sin()) * ease(0.65, 0.716, y);
-                let cheek = ease(0.017, 0.003, (y - 0.586 - (x - 0.43) * 0.64).abs())
-                    * ease(0.064, 0.102, z);
-                let base = mix(ginger, rgb(0x8d371b), bar.max(stripe).max(cheek));
-                let blaze = ease(0.069, 0.005, z) * ease(0.67, 0.58, y);
-                mix(base, rgb(0xffe6bd), blaze.max(ease(0.572, 0.524, y)))
+                let base = mix(rgb(0xca6929), rgb(0xf7b563), ease(0.73, 0.569, y));
+                let crown = ease(0.647, 0.694, y) * ease(0.409, 0.476, x);
+                let m = 0.658 + 0.81 * z - 1.47 * (z - 0.04).abs();
+                let fork = ease(0.015, 0.003, (y - m).abs()) * ease(0.443, 0.491, x);
+                let stripe = ease(0.02, 0.87, (z * 173. + y * 9. - x * 7.).cos()) * crown;
+                let temple = 0.612 + 0.49 * (x - 0.437);
+                let cheek = ease(0.014, 0.004, (y - temple).abs())
+                    .max(ease(0.014, 0.004, (y - temple + 0.032).abs()) * 0.84)
+                    * ease(0.081, 0.118, z);
+                let tabby = mix(base, rgb(0x8a3618), fork.max(stripe).max(cheek) * 0.92);
+                let white = ease(0.599, 0.55, y + z * 0.23);
+                let peach = ease(0.047, 0.013, z) * ease(0.693, 0.606, y);
+                let bib = ease(0.582, 0.503, y) * ease(0.103, 0.055, z);
+                let cheek = mix(tabby, rgb(0xffd6a0), peach * 0.67);
+                mix(cheek, rgb(0xffebce), white.max(bib))
             }
             _ => {
-                let base = mix(rgb(0x553427), rgb(0x9b643e), ease(0.706, 0.936, y));
-                let blaze = ease(0.047, 0.023, z + 0.006 * (67. * x).sin()) * ease(0.383, 0.47, x);
+                let base = mix(rgb(0x4c3023), rgb(0x9e6741), ease(0.698, 0.928, y));
+                let blaze = ease(0.039, 0.016, z + 0.006 * (67. * x).sin()) * ease(0.383, 0.47, x);
                 let ribbon =
-                    ease(0.029, 0.012, (x + 0.69 * y - 1.036).abs()) * ease(0.069, 0.09, z);
-                let muzzle = ease(0.589, 0.621, x);
-                mix(
-                    mix(base, rgb(0x2a2120), muzzle),
-                    rgb(0xf1dfb9),
-                    blaze.max(ribbon).max(ease(0.67, 0.627, y)),
-                )
+                    ease(0.026, 0.009, (x + 0.69 * y - 1.036).abs()) * ease(0.069, 0.09, z);
+                let chin = ease(0.71, 0.662, y) * ease(0.538, 0.612, x);
+                let muzzle = ease(0.563, 0.621, x);
+                let dark = mix(base, rgb(0x302526), muzzle);
+                mix(dark, rgb(0xf0deb9), blaze.max(ribbon).max(chin))
             }
         }
     }
@@ -75,12 +89,14 @@ impl Animal {
                 [0.266, 0.616, 0.084, 0.084],
                 [0.328, 0.617, 0.126, 0.126],
                 [0.394, 0.611, 0.138, 0.142],
-                [0.439, 0.604, 0.13, 0.134],
-                [0.481, 0.595, 0.109, 0.108],
-                [0.511, 0.588, 0.078, 0.081],
-                [0.54, 0.579, 0.042, 0.054],
-                [0.558, 0.578, 0.022, 0.039],
-                [0.564, 0.578, 0., 0.],
+                [0.437, 0.605, 0.129, 0.134],
+                [0.47, 0.603, 0.114, 0.116],
+                [0.495, 0.597, 0.095, 0.095],
+                [0.516, 0.586, 0.076, 0.081],
+                [0.534, 0.576, 0.053, 0.071],
+                [0.55, 0.568, 0.04, 0.059],
+                [0.562, 0.565, 0.029, 0.042],
+                [0.567, 0.565, 0., 0.],
             ],
             _ => &[
                 [0.304, 0.814, 0., 0.],
@@ -100,11 +116,11 @@ impl Animal {
         self.patch(HEAD, [58, 64], |t, u| {
             let [x, y, h, w] = spline(skull, t);
             let (s, c) = (TAU * u).sin_cos();
-            let p = orbit.sculpt(glam::vec3(x, y - h * c, -w * s));
+            let p = orbit.sculpt(breed.snout(glam::vec3(x, y - h * c, -w * s)));
             let ink = orbit.surround(p, breed.mask(p.to_array()), breed.0 == CAT);
             (p.to_array(), ink)
         });
-        self.muzzle();
+        self.muzzle(skull);
         for d in [-1., 1.] {
             self.eye(d);
             if breed.0 == GOAT {
@@ -158,10 +174,18 @@ impl Animal {
             [0.03, 1.072, 0.184 * side, 0.0004],
         ];
         self.sweep(HORN, [72, 16], &path, 0.86, |t, u| {
-            let band = (t * TAU * 14. + 0.6 * (u * TAU).sin()).cos();
-            let crest = ease(-0.15, 0.93, band) * ease(0.87, 0.34, t);
-            let bone = mix(rgb(0x49352a), rgb(0xdab988), ease(0., 0.75, t));
-            (tint(bone, 0.81 + 0.51 * crest), 1. + 0.124 * crest)
+            let arc = u * TAU;
+            let band = (TAU * (14.7 * t + 0.117 * (19. * t).cos())
+                + 0.54 * arc.sin()
+                + 0.28 * (3. * arc).cos())
+            .cos();
+            let crest = ease(-0.28, 0.93, band) * ease(0.88, 0.24, t);
+            let bone = mix(rgb(0x372c28), rgb(0xb49772), ease(0., 0.82, t));
+            let wear = mix(bone, rgb(0x786251), ease(0.75, 1., t));
+            (
+                tint(wear, 0.86 + 0.27 * crest),
+                1. + 0.067 * crest + 0.023 * (3. * arc).sin(),
+            )
         });
     }
 
@@ -178,175 +202,5 @@ impl Animal {
             let ink = mix(rgb(0x6a402e), rgb(0xe9c797), ease(0.0, 0.33, c));
             (pos, mix(ink, rgb(0xa95f50), inside))
         });
-    }
-
-    // The nose leather widens at the top, with an inset pair of nares.
-    // Model the slit and the rim in the surface so both the shadow and
-    // the sky reflection follow the recess from a grazing angle.
-    fn nose(&mut self) {
-        let (center, radius, pigment) = match self.breed.0 {
-            DOG => ([0.64, 0.703, 0.], [0.032, 0.031, 0.044], 0x292427),
-            CAT => ([0.559, 0.587, 0.], [0.015, 0.0135, 0.023], 0xc27a70),
-            _ => ([0.649, 0.713, 0.], [0.028, 0.028, 0.054], 0x4b3832),
-        };
-        let cat = self.breed.0 == CAT;
-        let goat = self.breed.0 == GOAT;
-        let ink = rgb(pigment);
-        let inside = rgb(if cat { 0x411c1f } else { 0x080609 });
-        let steps = if self.detail { [32, 64] } else { [19, 40] };
-        self.patch(NOSE, steps, |t, u| {
-            let (s, c) = ((u - 0.5) * TAU).sin_cos();
-            let (height, breadth) = (PI * (t - 0.5)).sin_cos();
-            let cheek = breadth.max(0.).powf(if cat { 0.65 } else { 0.86 });
-            let z = s * cheek * (0.89 + if cat { 0.43 * height } else { 0.2 * height });
-            let outer = z.abs();
-            let y = height + 0.125 * s * s * cheek;
-            let h = y - 0.075 - 0.37 * (outer - 0.52);
-            let q = (outer - 0.53) / if goat { 0.154 } else { 0.205 };
-            let d = q.hypot((h + 0.10 * q * q) / if goat { 0.35 } else { 0.263 });
-            let slit = ease(0.49, 0.76, outer)
-                * ease(0.13, 0.029, (h + 0.19 + (outer - 0.67) * 0.85).abs());
-            let rim = ease(0.39, 0.05, (d - 1.18).abs());
-            let cleft = ease(0.077, 0.013, outer) * ease(0.49, -0.55, y);
-            let dark = ease(1.17, 0.72, d).max(slit).max(cleft * 0.56) * ease(0., 0.46, c);
-            let x = c * cheek + 0.104 * y + 0.091 * rim - 0.235 * dark;
-            let lift = 0.64 + 0.46 * ease(-0.7, 0.8, y) + 0.15 * rim;
-            let p = [
-                center[0] + radius[0] * x,
-                center[1] + radius[1] * y,
-                radius[2] * z,
-            ];
-            (p, mix(tint(ink, lift), inside, dark))
-        });
-    }
-
-    fn muzzle(&mut self) {
-        let breed = self.breed;
-        let dog = breed.0 == DOG;
-        let cat = breed.0 == CAT;
-        self.nose();
-        for side in [-1., 1.] {
-            if dog {
-                self.angled(
-                    FACE,
-                    [0.573, 0.671, 0.033 * side],
-                    [0.066, 0.033, 0.031],
-                    [0., 0.018],
-                    0x292224,
-                );
-                self.line(
-                    FACE,
-                    &[
-                        [0.505, 0.657, 0.071 * side, 0.002],
-                        [0.548, 0.644, 0.063 * side, 0.006],
-                        [0.611, 0.64, 0.045 * side, 0.006],
-                        [0.639, 0.65, 0.009 * side, 0.003],
-                    ],
-                    0x120f12,
-                );
-            } else if cat {
-                self.oval(
-                    FACE,
-                    [0.523, 0.558, 0.038 * side],
-                    [0.041, 0.031, 0.036],
-                    0xffe5c5,
-                );
-                self.line(
-                    FACE,
-                    &[
-                        [0.563, 0.578, 0., 0.002],
-                        [0.562, 0.556, 0., 0.002],
-                        [0.551, 0.538, 0.031 * side, 0.002],
-                        [0.54, 0.54, 0.047 * side, 0.001],
-                    ],
-                    0x582821,
-                );
-            } else {
-                self.line(
-                    FACE,
-                    &[
-                        [0.546, 0.666, 0.061 * side, 0.002],
-                        [0.604, 0.662, 0.054 * side, 0.004],
-                        [0.64, 0.669, 0.034 * side, 0.004],
-                        [0.655, 0.67, 0., 0.002],
-                    ],
-                    0x251a18,
-                );
-            }
-            if self.detail && (dog || cat) {
-                let ink = if cat { 0xffecd8 } else { 0x44372d };
-                for i in 0..6 {
-                    let k = i as f32 / 5.;
-                    let (x, y, w, l) = if cat {
-                        (0.544, 0.551, 0.062, 0.133)
-                    } else {
-                        (0.587, 0.665, 0.061, 0.048)
-                    };
-                    let sy = y + 0.016 * k;
-                    let sx = x - 0.013 * (i % 2) as f32;
-                    let reach = (if cat { 0.072 } else { 0.027 }) * (k - 0.58);
-                    self.oval(FACE, [sx, sy, w * side], [0.003; 3], 0x694a36);
-                    self.line(
-                        HAIR,
-                        &[
-                            [sx, sy, w * side, 0.0011],
-                            [sx + 0.006, sy + reach * 0.7, (w + l * 0.55) * side, 0.0009],
-                            [
-                                sx - (if cat { 0.037 } else { 0.016 }),
-                                sy + reach - 0.013,
-                                (w + l) * side,
-                                0.00016,
-                            ],
-                        ],
-                        ink,
-                    );
-                }
-            }
-        }
-        if dog {
-            self.angled(
-                JAW,
-                [0.558, 0.634, 0.],
-                [0.079, 0.024, 0.056],
-                [0., -0.08],
-                0x1e181a,
-            );
-            self.angled(
-                JAW,
-                [0.549, 0.617, 0.],
-                [0.082, 0.023, 0.048],
-                [0., -0.095],
-                0x9c765e,
-            );
-            self.angled(
-                JAW,
-                [0.604, 0.641, 0.],
-                [0.05, 0.01, 0.027],
-                [0., -0.056],
-                0xd87374,
-            );
-        } else if cat {
-            self.oval(JAW, [0.508, 0.53, 0.], [0.047, 0.03, 0.045], 0xf7e2c6);
-        } else {
-            self.oval(JAW, [0.593, 0.652, 0.], [0.057, 0.027, 0.051], 0xb39373);
-            for i in 0..11 {
-                let a = i as f32 * 2.4;
-                let x = 0.569 + 0.019 * a.cos();
-                let z = 0.026 * a.sin();
-                let len = 0.159 + 0.024 * (a * 1.7).sin();
-                self.sweep(
-                    JAW,
-                    [10, 6],
-                    &[
-                        [x, 0.66, z, 0.017],
-                        [x - 0.015, 0.61, z * 0.89, 0.019],
-                        [x - 0.031, 0.56, z * 0.75, 0.014],
-                        [x - 0.04, 0.65 - len, z * 1.14, 0.0005],
-                    ],
-                    0.87,
-                    |t, _| (mix(rgb(0x3c2824), rgb(0x97643b), t * 0.76), 1.),
-                );
-            }
-        }
     }
 }

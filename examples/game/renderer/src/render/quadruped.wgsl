@@ -84,7 +84,22 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             let yaw=select(select(.51,.32,cat),1.04,info.x==5.);
             q-=vec3(cos(yaw),.13,sin(yaw)*sign(p.z))*(.0059*roll);
         }
-        if joint==6 {
+        if joint==1 || joint==6 || joint==20 {
+            if joint==1 {
+                // Keep the long hair hanging down under a lowered muzzle.
+                let chin=vec2(.565,.646);
+                let drop=smoothstep(.0,.076,chin.y-p.y);
+                let swing=.05*sin(info.z*4.15)+.04*sin(info.z*2.28);
+                let gravity=drop*(tail.z-nod.x-nod.y+swing);
+                let beard=chin+animal_turn(q.xy-chin,gravity);
+                q=vec3(beard,q.z+drop*(.002*u.custom[15].w+.005*sin(2.8*info.z)));
+            }
+            if joint==20 {
+                let tip=smoothstep(.56,.679,p.x);
+                q.x-=tip*.052*smoothstep(.165,.31,tail.z);
+                q.y+=tip*(.066*tail.z-.004+.005*sin(info.z*8.3)*min(tail.z*8.,1.));
+                q.z+=tip*(.004*sin(info.z*3.3)-.002*u.custom[15].w);
+            }
             let hinge=skull+vec2(.071,-.061);
             q=vec3(hinge+animal_turn(q.xy-hinge,-tail.z),q.z);
         }
@@ -94,8 +109,8 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         }
         let strap=joint==8 || joint==9 || joint==19;
         let scarf=smoothstep(neck.y-.046,skull.y-.031,p.y);
-        let weight=select(1.,scarf,joint==1 || strap);
-        if joint!=1 && !strap {
+        let weight=select(1.,scarf,strap);
+        if !strap {
             let cheek=skull.xy+animal_turn(q.xy-skull,nod.y);
             q=vec3(cheek,q.z);
             let gaze=vec2(skull.x,0.)+animal_turn(vec2(q.x-skull.x,q.z),nod.z);
@@ -103,6 +118,9 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         }
         let xy=neck+animal_turn(q.xy-neck,nod.x*weight);
         q=vec3(xy.x-.055*trunk.w,xy.y+trunk.x,q.z);
+        if joint==1 && q.y<.014 {
+            q=vec3(q.x+q.y-.014,.014,q.z);
+        }
     }
     return q;
 }
