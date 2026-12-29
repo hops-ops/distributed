@@ -73,6 +73,117 @@ impl Hunt {
 }
 
 #[test]
+fn an_idle_greeting_is_visible_for_one_visit_and_never_restarts_from_duplicates() {
+    for call in [1, 2, 4, 5, 6] {
+        let kind = selection(call).unwrap();
+        let mut h = Hunt::new(2);
+        let before = h.tick(order(call));
+        let other = if kind == CAT { DOG } else { CAT };
+        assert_eq!(
+            greeting(h.tick(order(0x300 | u16::from(other))).pet_status),
+            0
+        );
+        let touch = order(0x300 | u16::from(kind));
+        let first = h.tick(touch);
+        assert_eq!(greeting(first.pet_status), GREETING, "{kind} {first:?}");
+        h.wait(31);
+        let during = h.tick(order(0x300 | u16::from(kind)));
+        assert_eq!(greeting(during.pet_status), GREETING - 8);
+        assert_eq!(during.pet, before.pet);
+        assert_eq!(during.pet_status >> 8 & 255, 0);
+        if kind >= DOG {
+            let range = |v: &PlayerView| {
+                let [x, y, _] = GroundPose::unpack(v.pet_status, v.pet_offset).offset;
+                x.hypot(y)
+            };
+            assert!((0.48..0.94).contains(&range(&during)));
+            assert!(range(&during) < range(&before) - 0.24);
+        }
+        h.wait(86);
+        let last = h.tick(PitInput::default());
+        assert_eq!(last.pet_status as u8, 0);
+        assert_eq!(h.room.zone().mobs[0].hp, 60);
+        if kind >= DOG {
+            // Step back out to heel without spinning away from a second
+            // invitation. The room should accept it even mid-step.
+            let mut end = last;
+            for _ in 0..11 {
+                let pose = GroundPose::unpack(end.pet_status, end.pet_offset);
+                assert!(pose.yaw.cos() > 0.94, "turned away at heel {kind} {pose:?}");
+                end = h.tick(PitInput::default());
+            }
+            assert_eq!(greeting(h.tick(touch).pet_status), GREETING);
+        }
+    }
+}
+
+#[test]
+fn a_refused_greeting_is_brief_and_never_replays_or_blocks_a_new_order() {
+    for call in [1, 4, 5, 6] {
+        let mut h = Hunt::new(2);
+        let kind = selection(call).unwrap();
+        h.tick(order(call));
+        // Still on alert with nobody left to fight.
+        let pit = h.room.zone_mut();
+        pit.mobs[0].state = MobState::Dead;
+        pit.mobs[0].respawn_at = u64::MAX;
+        pit.players.get_mut(&h.player).unwrap().approach.alert = 10;
+        let ask = order(0x300 | u16::from(kind));
+        let declined = h.tick(ask);
+        assert_eq!(declined.pet_status as u8, GREETING_BLOCKED);
+        assert_eq!(greeting(declined.pet_status), 0);
+        h.wait(15);
+        if kind == DOG {
+            assert_eq!(h.tick(order(3)).pet_status as u8 >> 5, GUARD);
+        } else {
+            if kind == CAT {
+                h.wait(16);
+                assert_eq!(h.tick(PitInput::default()).pet_status as u8, 0);
+            }
+            assert_eq!(
+                greeting(h.tick(order(0x300 | u16::from(kind))).pet_status),
+                GREETING
+            );
+        }
+    }
+}
+
+#[test]
+fn casting_moving_and_recalling_interrupt_a_greeting_on_the_same_tick() {
+    for next in [
+        order(3),
+        PitInput {
+            mx: 127,
+            ..Default::default()
+        },
+        order(0),
+        PitInput {
+            buttons: PitInput::ATTACK,
+            ..Default::default()
+        },
+    ] {
+        let mut h = Hunt::new(1);
+        h.tick(order(4));
+        let call = h.tick(order(0x300 | u16::from(DOG)));
+        assert_eq!(greeting(call.pet_status), GREETING);
+        h.wait(34);
+        let expected = match next.companion() {
+            Some(3) => GUARD,
+            _ if next.buttons & PitInput::ATTACK != 0 => STRIKE,
+            _ => 0,
+        };
+        let v = h.tick(next);
+        assert_eq!(greeting(v.pet_status), 0);
+        assert_eq!(v.pet_status as u8 >> 5, expected);
+        if expected != 0 {
+            assert_eq!(v.pet_status & 31, u32::from(FLIGHT));
+            let busy = h.tick(order(0x300 | u16::from(DOG)));
+            assert_eq!(busy.pet_status as u8 >> 5, expected);
+        }
+    }
+}
+
+#[test]
 fn no_target_through_walls_or_between_storeys() {
     let h = Hunt::new(1);
     let pit = h.room.zone();
@@ -256,13 +367,19 @@ fn mend_never_overheals_or_resets_on_switch_or_recall() {
         },
         bond,
     };
-    let (arrival, outfit, condition, carried, _, _) = transfer::unpack(&to_bytes(&ticket));
+    let transfer::Arrival {
+        transfer: arrival,
+        outfit,
+        condition,
+        bond: carried,
+        ..
+    } = transfer::unpack(&to_bytes(&ticket));
     assert_eq!(carried, bond);
     assert_eq!(arrival.0, Some(p.state));
     assert_eq!(to_bytes(&outfit.unwrap()), outfit_bytes);
     assert!(condition.is_some());
     assert_eq!(
-        transfer::unpack(&to_bytes(&ticket.actor.fight)).3,
+        transfer::unpack(&to_bytes(&ticket.actor.fight)).bond,
         Bond::default()
     );
     let old = BirdHandoff {
@@ -273,7 +390,7 @@ fn mend_never_overheals_or_resets_on_switch_or_recall() {
         stamp: 601,
     };
     assert_eq!(
-        transfer::unpack(&to_bytes(&old)).3,
+        transfer::unpack(&to_bytes(&old)).bond,
         Bond {
             roster: OWL,
             cooldown: 190,
@@ -363,7 +480,8 @@ fn pounce_reaches_the_actual_victim_and_veteran_cats_ambush_healthy_targets() {
         assert_eq!(h.room.zone().mobs[0].hp, hp);
         let impact = h.tick(order(5));
         let pose = GroundPose::unpack(impact.pet_status, impact.pet_offset);
-        assert!((4.0..4.2).contains(&pose.offset[0]), "{pose:?}");
+        let gap = (5. - pose.offset[0]).hypot(pose.offset[1]) - tier_stats(2).3;
+        assert!((gap - strike_reach(CAT)).abs() < 0.01, "{pose:?}");
         assert_eq!(h.room.zone().mobs[0].hp, expected);
         h.wait(FLIGHT + 5);
         let view = h.room.zone().player_view(h.player).unwrap();
@@ -371,6 +489,70 @@ fn pounce_reaches_the_actual_victim_and_veteran_cats_ambush_healthy_targets() {
         assert!(x.hypot(y) < 1.35);
         assert_eq!(h.room.zone().mobs[0].hp, expected);
     }
+}
+
+#[test]
+fn jaw_paw_and_brow_meet_the_target_surface_on_approach_and_when_crowded() {
+    let mut hunt = Hunt::new(1);
+    let pit = hunt.room.zone_mut();
+    let owner = pit.players[&hunt.player].state;
+    let solids = Colliders::new();
+    let field = Field {
+        movement: &pit.movement,
+        landscape: &pit.landscape,
+        solids: &solids,
+    };
+    let m = &mut pit.mobs[0];
+    for kind in [DOG, CAT, GOAT] {
+        for (tier, distance) in [(1, 3.), (2, 0.6), (1, 0.)] {
+            let mut pet = Trail::start(&field, owner, 0., kind);
+            let [x, y, _] = pet.pose(owner, 0).offset;
+            m.x = owner.x + x + distance;
+            m.y = owner.y + y;
+            m.tier = tier;
+            assert!(pet.rush(&field, m, CONTACT + 1, 1));
+            assert_eq!(pet.pose(owner, 0).speed, 0.);
+            let [x, y, _] = pet.pose(owner, 0).offset;
+            let gap = (owner.x + x - m.x).hypot(owner.y + y - m.y) - tier_stats(tier).3;
+            assert!(
+                (gap - strike_reach(kind)).abs() < 0.001,
+                "{kind} {tier} {gap}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stepping_back_from_an_enemy_stops_at_a_wall_without_canceling_a_valid_hit() {
+    use distributed_game::collide::Collider;
+    let mut hunt = Hunt::new(1);
+    let pit = hunt.room.zone_mut();
+    let owner = pit.players[&hunt.player].state;
+    let open = Colliders::new();
+    let field = Field {
+        movement: &pit.movement,
+        landscape: &pit.landscape,
+        solids: &open,
+    };
+    let mut pet = Trail::start(&field, owner, 0., DOG);
+    let [x, y, _] = pet.pose(owner, 0).offset;
+    let wall = owner.x + x - 0.54;
+    let mut solids = Colliders::new();
+    solids.push_with_base(Collider::aabb([wall - 0.1, 0.], [wall, 9.], 3.), -2.);
+    let blocked = Field {
+        solids: &solids,
+        ..field
+    };
+    let m = &mut pit.mobs[0];
+    m.x = owner.x + x + 0.46;
+    m.y = owner.y + y;
+    assert!(pet.can_reach(&blocked, m));
+    assert!(pet.rush(&blocked, m, CONTACT + 1, 1));
+    let after = pet.pose(owner, 0).offset[0];
+    assert!(
+        after < x && owner.x + after >= wall + 0.26,
+        "{x} -> {after}"
+    );
 }
 
 #[test]
@@ -466,7 +648,18 @@ fn a_follower_steps_out_of_the_owners_feet_and_does_not_cut_through_a_turn() {
         };
         // Both flanks are blocked. A clear spot behind the owner is preferable
         // to planting all four feet inside the player's boots.
-        let mut pet = Trail::start(&passage, owner, 0., kind);
+        let mut waiting = Trail::start(&field, owner, 0., kind);
+        let outside = waiting.pose(owner, 0);
+        // A clear flank at the start does not let a hand or animal pass
+        // through a newly closed door.
+        assert!(!waiting.greet(&passage, owner, 0., kind, 1));
+        assert_eq!(waiting.pose(owner, 0).offset, outside.offset);
+        let mut pet = Trail::arrive(&passage, owner, 0., kind, Some(outside));
+        // The old flank is across the wall. Choose a reachable position
+        // before sending the first frame, even if the old room was open.
+        let [x, y, _] = pet.pose(owner, 0).offset;
+        assert!(x < -0.8 && y.abs() < 0.1);
+        assert!(!pet.greet(&passage, owner, 0., kind, 1));
         for _ in 0..25 {
             pet.follow(&passage, owner, 0., 1);
         }
@@ -488,6 +681,136 @@ fn a_follower_steps_out_of_the_owners_feet_and_does_not_cut_through_a_turn() {
             pet.follow(&field, owner, std::f32::consts::PI, 1);
             let [dx, dy, _] = pet.pose(owner, 0).offset;
             assert!(dx.hypot(dy) > 0.78, "pet {kind} cut across the owner");
+        }
+    }
+}
+
+#[test]
+fn an_animal_at_heel_leaves_room_for_the_muzzle_at_a_wall() {
+    use distributed_game::collide::Collider;
+    let hunt = Hunt::new(1);
+    let room = hunt.room.zone();
+    let open = Colliders::new();
+    let field = Field {
+        movement: &room.movement,
+        landscape: &room.landscape,
+        solids: &open,
+    };
+    let owner = MoveState {
+        x: 4.5,
+        y: 4.5,
+        ..Default::default()
+    };
+    for kind in [DOG, CAT, GOAT] {
+        let mut pet = Trail::start(&field, owner, 0., kind);
+        let [x, y, _] = pet.pose(owner, 0).offset;
+        let wall = owner.x + x + strike_reach(kind) * 0.81;
+        let at = owner.y + y;
+        // The wall is well clear of the owner's path and the pet's
+        // shoulders. Only the muzzle would intersect it at rest.
+        let slab = Collider::aabb([wall, at - 0.14], [wall + 0.07, at + 0.14], 3.);
+        let mut solids = Colliders::new();
+        solids.push_with_base(slab, -2.);
+        let blocked = Field {
+            solids: &solids,
+            ..field
+        };
+        let initial = Trail::start(&blocked, owner, 0., kind).pose(owner, 0);
+        assert!(owner.x + initial.offset[0] + strike_reach(kind) < wall);
+        assert!((initial.offset[1] - y).abs() < 0.001);
+        let arrived =
+            Trail::arrive(&blocked, owner, 0., kind, Some(pet.pose(owner, 0))).pose(owner, 0);
+        assert_eq!(arrived.offset, initial.offset);
+        for (scene, goal) in [(&blocked, initial.offset[0]), (&field, x)] {
+            for _ in 0..50 {
+                pet.follow(scene, owner, 0., 1);
+                let pose = pet.pose(owner, 0);
+                assert!((pose.offset[1] - y).abs() < 0.001);
+                assert!(pose.yaw.abs() < 0.001);
+            }
+            let end = pet.pose(owner, 0);
+            assert!((end.offset[0] - goal).abs() < 0.017);
+            assert_eq!(end.speed, 0.);
+        }
+    }
+}
+
+#[test]
+fn a_follower_turns_before_accelerating_and_faces_forward_again_at_heel() {
+    let h = Hunt::new(1);
+    let room = h.room.zone();
+    let solids = Colliders::new();
+    let field = Field {
+        movement: &room.movement,
+        landscape: &room.landscape,
+        solids: &solids,
+    };
+    let start = MoveState {
+        x: 6.6,
+        y: 4.5,
+        ..Default::default()
+    };
+    let owner = MoveState { x: 4.5, ..start };
+    let angle = |d: f32| d.sin().atan2(d.cos()).abs();
+    for kind in [DOG, CAT, GOAT] {
+        for elapsed in [1, 2, 4] {
+            let dt = f32::from(elapsed) * movement::DT;
+            let mut pet = Trail::start(&field, start, 0., kind);
+            let home = pet.pose(start, 0).offset;
+            let mut last = pet.pose(owner, 0);
+            for _ in 0..(60 / elapsed) {
+                pet.follow(&field, owner, 0., elapsed);
+                let next = pet.pose(owner, 0);
+                let turn = angle(next.yaw - last.yaw);
+                assert!(
+                    turn <= 9. * dt + 0.0001,
+                    "pet {kind} spun {turn} rad in {dt} s"
+                );
+                let travel =
+                    (next.offset[0] - last.offset[0]).hypot(next.offset[1] - last.offset[1]);
+                if travel > 0.001 {
+                    assert!(next.yaw.cos() < -0.32, "pet {kind} ran backwards");
+                }
+                assert!(next.speed <= last.speed + 33. * dt + 0.0001);
+                last = next;
+            }
+            assert!((last.offset[0] - home[0]).abs() < 0.017);
+            assert!(angle(last.yaw) < 0.001 && last.speed == 0.);
+        }
+    }
+}
+
+#[test]
+fn one_step_at_heel_does_not_spin_the_pet_around() {
+    let h = Hunt::new(1);
+    let room = h.room.zone();
+    let solids = Colliders::new();
+    let field = Field {
+        movement: &room.movement,
+        landscape: &room.landscape,
+        solids: &solids,
+    };
+    let start = MoveState {
+        x: 4.5,
+        y: 4.5,
+        ..Default::default()
+    };
+    for kind in [DOG, CAT, GOAT] {
+        for (x, y) in [(-0.21, 0.), (0., 0.29), (0., -0.27)] {
+            let owner = MoveState {
+                x: start.x + x,
+                y: start.y + y,
+                ..start
+            };
+            let mut pet = Trail::start(&field, start, 0., kind);
+            let home = pet.pose(start, 0).offset;
+            for _ in 0..20 {
+                pet.follow(&field, owner, 0., 1);
+                assert_eq!(pet.pose(owner, 0).yaw, 0.);
+            }
+            let at = pet.pose(owner, 0);
+            assert!((home[0] - at.offset[0]).hypot(home[1] - at.offset[1]) < 0.017);
+            assert_eq!(at.speed, 0.);
         }
     }
 }
@@ -658,7 +981,7 @@ fn a_coat_is_specific_to_the_active_pet_and_cannot_restart_guard() {
         (0x10c, 19), // stale cat order
         (0x11b, 19), // unknown dog coat
         (0x113, 19), // duplicate
-        (0x20b, 19), // reserved prefix
+        (0x20b, 19), // locked charm
         (0x10b, 11), // black dog
     ]
     .into_iter()
@@ -701,4 +1024,291 @@ fn changing_coat_mid_pounce_keeps_contact_and_attack_damage() {
     assert_eq!(at.pet_status as u8 >> 5, POUNCE);
     h.wait(CONTACT - 7);
     assert_eq!(h.room.zone().mobs[0].hp, 60 - 26);
+}
+
+fn equip(hunt: &mut Hunt, species: u8, charm: u8, xp: u8) {
+    let p = hunt.room.zone_mut().players.get_mut(&hunt.player).unwrap();
+    *p.pet.training.ticket.bonds.get_mut(species).unwrap() = mobpit_crawler::training::Training {
+        xp,
+        charm,
+        stamp: 1,
+    };
+}
+
+#[test]
+fn fang_boosts_each_automatic_attack_and_uses_the_equipment_at_launch() {
+    use mobpit_crawler::training::{FANG, STAR};
+    for (call, kind, damage, recovery) in [
+        (1, HAWK, 6, 60),
+        (2, OWL, 4, 75),
+        (4, DOG, 6, 60),
+        (5, CAT, 5, 48),
+        (6, GOAT, 7, 75),
+    ] {
+        let mut h = Hunt::new(1);
+        equip(&mut h, kind, FANG, 200);
+        h.room.zone_mut().mobs[0].tier = 2;
+        let view = h.tick(order(call));
+        assert_eq!(view.pet, kind | FANG << 5 | 128);
+        h.room
+            .zone_mut()
+            .players
+            .get_mut(&h.player)
+            .unwrap()
+            .approach
+            .provoke();
+        h.wait(1);
+        let pet = &h.room.zone().players[&h.player].pet;
+        assert_eq!(pet.action, STRIKE);
+        assert_eq!(pet.bond.recovery, recovery - 12);
+        equip(&mut h, kind, STAR, 200);
+        h.wait(CONTACT);
+        assert_eq!(h.room.zone().mobs[0].hp, 60 - damage - 2);
+        // The next automatic strike uses the new path. Star never
+        // shortens the time between automatic hits.
+        h.wait(recovery - 12 - CONTACT);
+        assert_eq!(h.room.zone().players[&h.player].pet.bond.recovery, recovery);
+        h.wait(CONTACT);
+        assert_eq!(h.room.zone().mobs[0].hp, 60 - 2 * damage - 2);
+    }
+}
+
+#[test]
+fn star_changes_the_species_power_and_the_shared_cooldown_only_on_cast() {
+    use mobpit_crawler::training::{FANG, STAR};
+    for (call, kind, damage, recovery) in [
+        (1, HAWK, 22, 60),
+        (2, OWL, 0, 75),
+        (4, DOG, 0, 60),
+        (5, CAT, 26, 48),
+        (6, GOAT, 18, 75),
+    ] {
+        let mut h = Hunt::new(1);
+        equip(&mut h, kind, STAR, 200);
+        h.room.zone_mut().mobs[0].tier = 2;
+        h.tick(order(call));
+        let p = h.room.zone_mut().players.get_mut(&h.player).unwrap();
+        p.hp = 40;
+        p.regen = 1;
+        let start = h.tick(order(3));
+        assert_eq!(start.pet_status >> 8 & 15, 10);
+        let pet = &h.room.zone().players[&h.player].pet;
+        assert_eq!(pet.bond.recovery, recovery);
+        if kind == DOG {
+            assert_eq!(
+                GroundPose::unpack(start.pet_status, start.pet_offset).guard,
+                6
+            );
+            assert_eq!(pet.bond.validated().guard, 180);
+        }
+        equip(&mut h, kind, FANG, 200);
+        h.wait(CONTACT - 1);
+        let p = h.room.zone_mut().players.get_mut(&h.player).unwrap();
+        p.hp = 40;
+        p.regen = 1;
+        h.wait(1);
+        let expected = if damage == 0 { 0 } else { damage + 8 };
+        assert_eq!(h.room.zone().mobs[0].hp, 60 - expected);
+        let p = &h.room.zone().players[&h.player];
+        assert_eq!(p.hp, if kind == OWL { 66 } else { 40 });
+        assert_eq!(p.pet.bond.cooldown, 300 - u16::from(CONTACT));
+        assert_eq!(h.tick(order(0)).pet, 0);
+        let called = h.tick(order(if kind == DOG { 2 } else { 4 }));
+        assert_eq!(called.pet_status >> 8 & 15, 10);
+        assert_eq!(called.pet_status >> 12 & 7, 0);
+    }
+}
+
+#[test]
+fn the_room_only_equips_a_confirmed_unlocked_charm_on_its_intended_pet() {
+    use distributed_game::{FactQueue, FactReceipt};
+    use mobpit_crawler::{training::STAR, CharmReceipt, EquipCharmInput, EQUIP_CHARM};
+    let mut h = Hunt::new(1);
+    let (facts, script) = FactQueue::scripted(24);
+    h.room = h.room.with_facts(facts.with_journal());
+    h.tick(order(4));
+    h.tick(order(0x113)); // frost coat
+    h.tick(order(0x213)); // locked
+    equip(&mut h, DOG, 0, 10);
+    h.tick(order(0x214)); // different animal
+    h.tick(order(0x21b)); // invalid charm
+    assert!(!h
+        .room
+        .take_emitted_facts()
+        .iter()
+        .any(|f| f.command() == EQUIP_CHARM));
+    let request = h.tick(order(0x213));
+    assert_eq!(request.pet, DOG | 16);
+    h.tick(order(0x213)); // retry while pending
+    let facts = h.room.take_emitted_facts();
+    let mut matching = facts.iter().filter(|f| f.command() == EQUIP_CHARM);
+    let fact = matching.next().unwrap();
+    assert!(matching.next().is_none());
+    let input: EquipCharmInput = serde_json::from_value(fact.input().clone()).unwrap();
+    assert_eq!((input.species, input.charm), (DOG, STAR));
+    // Switch before the cell answers. Receiving a charm cannot summon its owner.
+    assert_eq!(h.tick(order(5)).pet, CAT);
+    let receipt = CharmReceipt {
+        species: DOG,
+        training: mobpit_crawler::training::Training {
+            xp: 10,
+            charm: STAR,
+            stamp: input.stamp,
+        },
+    };
+    script.push(
+        h.room.tick(),
+        FactSettlement {
+            key: fact.key().into(),
+            command: EQUIP_CHARM.into(),
+            outcome: FactOutcome::Committed(FactReceipt {
+                payload: serde_json::to_value(receipt).unwrap(),
+                replayed: false,
+            }),
+        },
+    );
+    h.wait(8);
+    assert_eq!(h.room.zone().player_view(h.player).unwrap().pet, CAT);
+    let dog = h.tick(order(4));
+    assert_eq!(dog.pet, DOG | 16 | STAR << 5);
+    let guard = h.tick(order(3));
+    assert_eq!(guard.pet_status >> 12 & 7, 5);
+    assert_eq!(guard.pet_status >> 8 & 15, 12);
+    h.tick(order(0x20b));
+    assert!(!h
+        .room
+        .take_emitted_facts()
+        .iter()
+        .any(|f| f.command() == EQUIP_CHARM));
+}
+
+#[test]
+fn a_companion_award_settling_after_departure_finds_its_owner() {
+    use distributed_game::{FactQueue, FactReceipt, GameEvent, Transfer};
+    use std::sync::Mutex;
+    let mut h = Hunt::new(1);
+    let (facts, script) = FactQueue::scripted(64);
+    let sent = Arc::new(Mutex::new(None));
+    let issued = sent.clone();
+    h.room = h
+        .room
+        .with_facts(facts.with_journal())
+        .with_transfer_issuer(move |req| {
+            *issued.lock().unwrap() = Some(req.clone());
+            Some("next".into())
+        });
+    h.room.zone_mut().mobs[0].hp = 1;
+    h.tick(order(1));
+    h.tick(order(3));
+    h.wait(CONTACT + 3);
+    let kill = h
+        .room
+        .take_emitted_facts()
+        .into_iter()
+        .find(|f| f.input()["companion"] == HAWK && f.input()["tier"].is_number())
+        .expect("a kill queued for Ember");
+    let award = mobpit_crawler::Crawler::default()
+        .record_kill(
+            "keeper",
+            serde_json::from_value(kill.input().clone()).unwrap(),
+        )
+        .unwrap();
+
+    // Walk through with the Crawler command still pending. The snapshot in
+    // the ticket predates the award. No later read or kill supplies it.
+    h.room.zone_mut().place_player(h.player, 20.49, 0.);
+    let next = h.room.tick() as u32 + 1;
+    h.room.push_input(
+        h.client,
+        next,
+        next,
+        &PitInput {
+            mx: 127,
+            buttons: PitInput::EXPLORE,
+            ..Default::default()
+        }
+        .to_payload(),
+    );
+    h.clock.advance(Duration::from_micros(33_334));
+    h.room.advance();
+    let request = sent.lock().unwrap().take().expect("eastward handoff");
+    let zone = request.target_zone;
+    let mut dest = ZoneHost::<MobPit>::new(
+        &zone,
+        HostConfig::default(),
+        Arc::new(h.clock.clone()),
+        RoomConfig::for_zone(&zone, rooms::DEFAULT_SEED).unwrap(),
+    );
+    let (facts, _script) = FactQueue::scripted(64);
+    dest = dest.with_facts(facts.with_journal());
+    let arrival = Transfer {
+        claims: TicketClaims::new("keeper", &zone, u64::MAX, "next", Role::Player),
+        source_zone: h.room.zone_id().into(),
+        issuer: "test".into(),
+        generation: 0,
+        carried: request.carried,
+        departed_at_ms: request.departed_at_ms,
+    };
+    let Viewer::Player(id) = dest.join_transfer(&arrival, 0, "").unwrap().viewer else {
+        panic!("a player");
+    };
+    let bond = |room: &ZoneHost<MobPit>| room.zone().players[&id].pet.training.ticket.bonds.hawk.xp;
+    assert_eq!(bond(&dest), 0);
+    // Outlive the short list of departed players used by chasing mobs.
+    for _ in 0..158 {
+        h.clock.advance(Duration::from_micros(33_334));
+        h.room.advance();
+        dest.advance();
+        h.room.drain_outbound();
+        dest.drain_outbound();
+    }
+    // The idle room no longer ticks at 30 Hz. Deliver on its next poll.
+    assert!(h.room.zone().departed.is_empty());
+    script.push(
+        h.room.tick(),
+        FactSettlement {
+            key: kill.key().into(),
+            command: kill.command().into(),
+            outcome: FactOutcome::Committed(FactReceipt {
+                replayed: false,
+                payload: serde_json::to_value(&award).unwrap(),
+            }),
+        },
+    );
+    for _ in 0..4 {
+        h.clock.advance(Duration::from_micros(33_334));
+        h.room.advance();
+        for envelope in h.room.take_zone_messages() {
+            if envelope.to != zone {
+                continue;
+            }
+            if let Some(message @ PitMessage::KillSettled(_)) =
+                PitMessage::decode_event(envelope.type_id, &envelope.payload).unwrap()
+            {
+                // The payload alone grants no XP. A service delivery or
+                // an envelope with no verified shooter cannot apply it.
+                dest.deliver(distributed_game::ZoneInbound::Message(message));
+                let mut anonymous = envelope.clone();
+                anonymous.id.push_str("/anonymous");
+                anonymous.principal = None;
+                dest.deliver_zone(anonymous).unwrap();
+                dest.advance();
+                assert_eq!(bond(&dest), 0);
+            }
+            dest.deliver_zone(envelope).unwrap();
+        }
+        dest.advance();
+        h.room.drain_outbound();
+        dest.drain_outbound();
+        if bond(&dest) > 0 {
+            break;
+        }
+    }
+    assert_eq!(h.room.zone().stats().pending, 0);
+    assert_eq!(bond(&dest), award.xp as u8);
+    assert_eq!(dest.zone().players[&id].wardrobe.current.kills, 1);
+    assert!(dest
+        .take_emitted_facts()
+        .iter()
+        .all(|f| f.command() != kill.command()));
 }

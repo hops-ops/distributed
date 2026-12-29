@@ -205,13 +205,24 @@ impl Leg {
         hips: Vector3,
         rotation: Quaternion,
     ) -> [Quaternion; 3] {
+        self.solve_with_knee(ankle, pitch, hips, rotation, 0.13)
+    }
+
+    pub(crate) fn solve_with_knee(
+        &self,
+        ankle: Vector3,
+        pitch: f64,
+        hips: Vector3,
+        rotation: Quaternion,
+        out: f64,
+    ) -> [Quaternion; 3] {
         let side = self.socket.x.signum();
         let reach = ankle - hips - rotation * self.socket;
         let (thigh, shin) = bend(
             self.thigh.length(),
             self.shin.length(),
             reach,
-            Vector3::new(side * 0.13, 0., 1.),
+            Vector3::new(side * out, 0., 1.),
         );
         let upper = Quaternion::from_rotation_arc(self.thigh.normalize(), thigh);
         let lower = Quaternion::from_rotation_arc(self.shin.normalize(), shin);
@@ -360,26 +371,7 @@ mod tests {
     #[test]
     fn both_rigs_plant_the_heel_and_roll_over_a_stationary_toe() {
         for name in ["kael", "lyra"] {
-            let bytes = std::fs::read(format!("vesper/{name}.glb")).unwrap();
-            let size = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
-            let asset: serde_json::Value = serde_json::from_slice(&bytes[20..20 + size]).unwrap();
-            let offset = |key: &str| {
-                let node = asset["nodes"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|n| n["name"] == key)
-                    .unwrap();
-                let xyz = &node["translation"];
-                Vector3::from_array(std::array::from_fn(|i| xyz[i].as_f64().unwrap()))
-            };
-            let rest = offset("hips");
-            let leg = Leg {
-                socket: offset("right_leg"),
-                thigh: offset("right_knee"),
-                shin: offset("right_foot"),
-                toe: offset("right_toe_base"),
-            };
+            let (_, rest, [leg, _]) = crate::rig_fixture::player(name);
             let height = (rest + leg.socket + leg.thigh + leg.shin).y;
             for speed in [1.2, 2., 3., 4., 5.] {
                 let motion = Motion {

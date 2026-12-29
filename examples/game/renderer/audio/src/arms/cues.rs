@@ -8,6 +8,8 @@ use super::{
 };
 use crate::action;
 
+mod paws;
+
 pub(super) struct Paint<'a> {
     pub mix: &'a mut Mixer,
     pub level: f32,
@@ -51,6 +53,7 @@ impl Paint<'_> {
         let pitch = self.pitch * (1. + random(&mut self.mix.seed) * 0.012);
         let frequency = (hz * pitch).min(sr * 0.43);
         let (step, sweep) = match shape {
+            Pcm(_) => (pitch / sr, 1.),
             Sine(to) => {
                 let end = (to * pitch).min(sr * 0.43);
                 (
@@ -73,8 +76,15 @@ impl Paint<'_> {
         // Starting a noise stream directly from the pitch generator would
         // replay the previous layer's noise just a few samples later.
         let noise = self.mix.seed.rotate_left(13).wrapping_mul(0x9e37_79b9);
+        // Clip envelopes are baked in. Finish on their last frame
+        // at the actual sample rate and the pitch chosen for this step.
+        let (clip, hold, decay) = match shape {
+            Pcm(bytes) => (bytes, bytes.len() as f32 / (48_000. * pitch), 0.),
+            _ => (&[][..], hold, decay),
+        };
         self.mix.add(Voice {
             wait: per(self.delay + t),
+            clip,
             remaining: per(attack + hold + decay),
             noise,
             filter: filter(shape, frequency, q, sr),
@@ -86,7 +96,11 @@ impl Paint<'_> {
             attack: 0.,
             rise: 1. / (attack * sr).max(1.),
             sustain: per(attack + hold),
-            decay: (-6.9 / (decay * sr)).exp(),
+            decay: if decay > 0. {
+                (-6.9 / (decay * sr)).exp()
+            } else {
+                0.
+            },
             cutoff: self.cutoff,
             low: 0.,
             lr: [((1. - pan) * 0.5).sqrt(), ((1. + pan) * 0.5).sqrt()],

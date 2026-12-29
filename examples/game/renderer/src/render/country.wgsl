@@ -57,17 +57,17 @@ fn country(ray:vec3<f32>,away:f32)->vec3<f32> {
     let way=normalize(ray);
     let up=vec3(0.,1.,0.);
     let level=max(length(way.xz),.0001);
-    let eye=vec2(climate.beholder.x,-climate.beholder.y)/40.+16.5;
+    let eye=vec2(climate.beholder.x,-climate.beholder.y)/40.+COUNTRY*.5;
     let toward=vec2(way.x,-way.z)/level;
     let q=eye+toward*away*level/40.;
     let gone=lost(away,0.);
     if gone>.995 {return end;}
     // Past the map nothing is known of it.
-    let rim=max(abs(q.x-16.5),abs(q.y-16.5));
-    if rim>16.5 {return mix(daylit(grown(),up,away*way),end,gone);}
+    let rim=max(abs(q.x-COUNTRY*.5),abs(q.y-COUNTRY*.5));
+    if rim>COUNTRY*.5 {return mix(daylit(grown(),up,away*way),end,gone);}
     // Of a pixel's size on the ground, along the view.
     let wide=away*.0011/max(-way.y,.02);
-    let at=(vec2<f32>(climate.rooms[0].xy)+q-16.5)/32.;
+    let at=(vec2<f32>(climate.rooms[0].xy)+q-COUNTRY*.5)/32.;
     let rough=vec2(country_noise(at,128.),country_noise(at+.5,128.))-.5;
     // Patches, tufts and what is too small to be told apart, until pixels are wider.
     let broad=country_noise(at,224.)-.5;
@@ -139,7 +139,7 @@ fn country(ray:vec3<f32>,away:f32)->vec3<f32> {
         next[y]+=pace[y];
         room[y]+=on[y];
     }
-    let known=1.-smoothstep(14.5,16.5,rim);
+    let known=1.-smoothstep(COUNTRY*.5-2.,COUNTRY*.5,rim);
     if known<1. {lit=mix(daylit(grown(),up,away*way),lit,known);}
     return mix(lit,end,gone);
 }

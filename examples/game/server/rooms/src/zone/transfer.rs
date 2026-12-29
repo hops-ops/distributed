@@ -135,17 +135,29 @@ type Transfer = (
     Melee,
 );
 
-pub(super) fn unpack(
-    carried: &[u8],
-) -> (
-    Transfer,
-    Option<super::wardrobe::Ticket>,
-    Option<super::condition::Ticket>,
-    super::companion::Bond,
-    u8,
-    super::arms::Hands,
-) {
-    let riding = from_bytes::<super::ArmedHandoff>(carried)
+pub(super) struct Arrival {
+    pub transfer: Transfer,
+    pub outfit: Option<super::wardrobe::Ticket>,
+    pub condition: Option<super::condition::Ticket>,
+    pub bond: super::companion::Bond,
+    pub locals: u8,
+    pub hands: super::arms::Hands,
+    pub training: super::training::Ticket,
+    pub formation: Option<super::companion::Formation>,
+}
+
+pub(super) fn unpack(carried: &[u8]) -> Arrival {
+    // from_bytes rejects trailing bytes, so a longer equipment ticket
+    // cannot silently lose its final fields to an earlier decoder.
+    let mut training = super::training::Ticket::default();
+    let mut formation = None;
+    let riding = from_bytes::<super::PetHandoff>(carried)
+        .map(|row| {
+            training = row.training.unwrap_or_default();
+            formation = row.formation;
+            row.actor
+        })
+        .or_else(|_| from_bytes::<super::ArmedHandoff>(carried))
         .map(|row| (row.actor.riding, row.actor.locals, row.hands.checked()))
         .or_else(|_| {
             from_bytes::<super::seating::Handoff>(carried)
@@ -161,24 +173,28 @@ pub(super) fn unpack(
         if let Some(s) = transfer.0.as_mut().filter(|s| s.drive != 0) {
             s.dents = actor.dents;
         }
-        return (
+        return Arrival {
             transfer,
-            actor.wardrobe,
-            Some(actor.condition),
-            ticket.bond.validated(),
+            outfit: actor.wardrobe,
+            condition: Some(actor.condition),
+            bond: ticket.bond.validated(),
             locals,
             hands,
-        );
+            training,
+            formation,
+        };
     }
     let (transfer, outfit, condition) = unpack_legacy(carried);
-    (
+    Arrival {
         transfer,
         outfit,
         condition,
-        Default::default(),
-        0,
-        Default::default(),
-    )
+        bond: Default::default(),
+        locals: 0,
+        hands: Default::default(),
+        training,
+        formation,
+    }
 }
 
 fn unpack_legacy(
@@ -359,7 +375,12 @@ mod tests {
         // Original wire suffix, all single-byte values. Current look, gear,
         // revision, kills, then the pending flag and requested look and gear.
         bytes.extend([3, 22, 7, 4, 1, 5, 9]);
-        let ((position, credits, combat, _, _, carried), outfit, wear, _, _, _) = unpack(&bytes);
+        let Arrival {
+            transfer: (position, credits, combat, _, _, carried),
+            outfit,
+            condition: wear,
+            ..
+        } = unpack(&bytes);
         assert_eq!(position, Some(state));
         assert!(credits.is_some());
         assert_eq!(combat.unwrap().hp, 29);
@@ -370,11 +391,11 @@ mod tests {
         let mut fitted = bytes[..bytes.len() - 7].to_owned();
         fitted.extend([3, 22, 40, 7, 4, 1, 5, 9, 80]);
         assert_eq!(
-            to_bytes(&unpack(&fitted).1.unwrap()),
+            to_bytes(&unpack(&fitted).outfit.unwrap()),
             [3, 22, 40, 7, 4, 0, 1, 5, 9, 80]
         );
         bytes.pop();
-        assert!(unpack(&bytes).1.is_none(), "reject a truncated edit");
+        assert!(unpack(&bytes).outfit.is_none(), "reject a truncated edit");
     }
 
     #[test]
@@ -408,7 +429,12 @@ mod tests {
             wardrobe: Some(from_bytes(&[3, 22, 40, 7, 4, 3, 1, 5, 9, 80]).unwrap()),
             condition: Default::default(),
         };
-        let (arrival, outfit, kit, _, _, _) = unpack(&to_bytes(&ticket));
+        let Arrival {
+            transfer: arrival,
+            outfit,
+            condition: kit,
+            ..
+        } = unpack(&to_bytes(&ticket));
         assert_eq!(
             to_bytes(&outfit.unwrap()),
             [3, 22, 40, 7, 4, 3, 1, 5, 9, 80]
@@ -425,13 +451,25 @@ mod tests {
             actor: ticket,
             bond,
         };
-        let (arrival, outfit, kit, companion, seats, _) = unpack(&to_bytes(&carried));
+        let Arrival {
+            transfer: arrival,
+            outfit,
+            condition: kit,
+            bond: companion,
+            locals: seats,
+            ..
+        } = unpack(&to_bytes(&carried));
         assert_eq!(seats, 0);
         let car = super::super::seating::Handoff {
             riding: carried,
             locals: 10,
         };
-        let (with_riders, _, _, passenger_pet, seats, _) = unpack(&to_bytes(&car));
+        let Arrival {
+            transfer: with_riders,
+            bond: passenger_pet,
+            locals: seats,
+            ..
+        } = unpack(&to_bytes(&car));
         assert_eq!(
             (with_riders.0, passenger_pet, seats),
             (Some(state), bond, 10)
@@ -439,10 +477,33 @@ mod tests {
         let mut hands = super::super::arms::Hands::default();
         hands.grenades = 0;
         let armed = super::super::ArmedHandoff { actor: car, hands };
-        let (mounted, _, _, mounted_pet, seats, carried_hands) = unpack(&to_bytes(&armed));
+        let Arrival {
+            transfer: mounted,
+            bond: mounted_pet,
+            locals: seats,
+            hands: carried_hands,
+            training,
+            ..
+        } = unpack(&to_bytes(&armed));
         assert_eq!((mounted.0, mounted_pet, seats), (Some(state), bond, 10));
         assert_eq!(mounted_pet.visible(), 5 | (2 << 3));
         assert_eq!(carried_hands, hands);
+        assert_eq!(training, Default::default());
+        let mut training = training;
+        training.bonds.goat.xp = 60;
+        training.bonds.goat.charm = mobpit_crawler::training::STAR;
+        training.bonds.goat.stamp = 19;
+        let good = super::super::PetHandoff {
+            actor: armed,
+            training: Some(training),
+            formation: None,
+        };
+        let equipped = unpack(&to_bytes(&good));
+        assert_eq!(equipped.training, training);
+        assert_eq!(equipped.transfer.0, Some(state));
+        assert_eq!(equipped.bond, bond);
+        assert_eq!(equipped.locals, 10);
+        assert_eq!(equipped.hands, hands);
         assert_eq!(companion, bond);
         assert_eq!(arrival.0, Some(state));
         assert_eq!(

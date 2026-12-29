@@ -43,6 +43,7 @@ pub(super) struct Travel {
     pub melee: crate::melee::Melee,
     pub firearm: Option<crate::firearms::carry::Carry>,
     rig: crate::melee::Rig,
+    pub(super) visit: crate::greeting::Visit,
 }
 
 impl Travel {
@@ -124,6 +125,7 @@ impl Travel {
             arm_clearance: 0.,
             melee: Default::default(),
             firearm: None,
+            visit: Default::default(),
             rig,
         })
     }
@@ -256,6 +258,18 @@ impl Travel {
                 }
             }
         }
+        self.visit.pose(
+            crate::greeting::Stance {
+                rig: &self.rig,
+                legs: [&self.sides[1].bind, &self.sides[0].bind],
+                rest: self.rest,
+                stature: self.stature,
+                heading: motion.heading,
+            },
+            surface,
+            &mut body,
+            &mut hips,
+        );
         scene.get_mut(self.hips).map_err(super::error)?.position = hips;
         for (id, q) in self.controls.into_iter().zip(body.q) {
             let node = scene.get_mut(id).map_err(super::error)?;

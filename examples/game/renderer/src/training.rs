@@ -448,6 +448,7 @@ mod tests {
         for source in [
             include_str!("render/training.wgsl"),
             include_str!("render/particles.wgsl"),
+            include_str!("render/companion-cues.wgsl"),
             concat!(
                 "const FATHOM = false;\n",
                 include_str!("render/avatar/deform.wgsl"),

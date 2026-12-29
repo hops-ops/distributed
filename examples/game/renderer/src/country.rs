@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 type Room = (i32, i32);
 
-/// Rooms from the middle to the rim.
-const REACH: i32 = 16;
+/// Rooms from the middle to the rim. The block of uniforms that they are in is full.
+pub(crate) const REACH: i32 = 15;
 const SIDE: usize = 2 * REACH as usize + 1;
 /// The middle room, then four rooms in each, from the southwest on to the east.
 pub(crate) type Page = [[u32; 4]; 1 + (SIDE * SIDE).div_ceil(4)];

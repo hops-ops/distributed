@@ -14,7 +14,12 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     }
     // A peer crossing the camera must not block the controlled player.
     if u.custom[3].w<0. {
-        let coverage=smoothstep(.19,.68,length(p));
+        // Ground portraits fade the owner from -2 (out) to -1. Peers
+        // keep the ordinary cutaway at -1. The falconer uses -0.5 so
+        // the face beside a perched bird stays solid at portrait zoom.
+        let d=length(p);
+        let coverage=select((2.+u.custom[3].w)*smoothstep(.19,.68,d),
+                            smoothstep(.13,.31,d),u.custom[3].w>-.75);
         let pattern=fract(52.9829189*fract(dot(floor(fragment_surface.clip.xy),vec2(.06711056,.00583715))));
         if coverage<=pattern {discard;}
     }

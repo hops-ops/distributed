@@ -326,6 +326,107 @@ fn a_delayed_skiff_arrives_with_the_receiving_rooms_current_before_any_input() {
 }
 
 #[test]
+fn a_companion_keeps_its_side_when_the_owner_crosses_a_room_boundary() {
+    use game_sim::mobpit::{
+        companion::{GroundPose, CAT, DOG, GOAT},
+        ROOM_SIZE,
+    };
+
+    for (source, target, kind, dir, initial) in [
+        ("pit.0.0", "pit.1.0", DOG, [1., 0.], -1.),
+        ("pit.0.0", "pit.1.0", CAT, [1., 0.], 1.),
+        ("pit.-1.-2", "pit.0.-2", GOAT, [1., 0.], -1.),
+        ("pit.6.8", "pit.6.9", CAT, [0., 1.], -1.),
+        ("pit.1.0", "pit.0.0", GOAT, [-1., 0.], 1.),
+        ("pit.0.0", "pit.0.-1", DOG, [0., -1.], 1.),
+    ] {
+        let clock = ManualClock::new().with_unix_origin_ms(1_798_011_322_000);
+        let issued = Issued::default();
+        let mut room = host_issuing(source, &clock, issued.clone());
+        let (client, player) = join(&mut room, "ana");
+        for (id, ..) in room.zone().mob_positions() {
+            room.zone_mut().place_mob(id, -15., -15.);
+        }
+        room.zone_mut()
+            .place_player(player, dir[0] * 17.7, dir[1] * 17.7);
+        // Call the animal while facing either way. Turning to leave
+        // keeps it on the nearer side.
+        let mut seq = 0;
+        walk(
+            &mut room,
+            &clock,
+            client,
+            &mut seq,
+            dir.map(|a| initial * a),
+            1,
+        );
+        let call = u16::from(kind) + 1;
+        for shot in std::iter::once(call).chain((kind == DOG).then_some(3)) {
+            seq += 1;
+            let order = PitInput {
+                buttons: PitInput::BED_TWO | PitInput::NO_COMP | PitInput::DIVE,
+                shot,
+                ..Default::default()
+            };
+            room.push_input(
+                client,
+                seq,
+                seq,
+                &distributed_game::GameInput::to_payload(&order),
+            );
+            tick(&mut room, &clock);
+        }
+        let (mut previous, request) = loop {
+            let view = room.zone().player_view(player).unwrap();
+            walk(&mut room, &clock, client, &mut seq, dir, 1);
+            if let Some(request) = issued.lock().unwrap().take() {
+                break (view, request);
+            }
+            assert!(seq < 100, "no doorway crossing in {source}");
+        };
+        assert_eq!(request.target_zone, target);
+        let mut next = host(target, &clock);
+        let transfer = Transfer {
+            claims: TicketClaims::new("ana", target, u64::MAX, "t2", Role::Player),
+            source_zone: source.into(),
+            issuer: "test".into(),
+            generation: 0,
+            carried: request.carried,
+            departed_at_ms: request.departed_at_ms,
+        };
+        let joined = next.join_transfer(&transfer, 0, "").expect("transfer join");
+        let Viewer::Player(arrived) = joined.viewer else {
+            panic!("player")
+        };
+        previous.x -= dir[0] * ROOM_SIZE;
+        previous.y -= dir[1] * ROOM_SIZE;
+        let mut seq = 0;
+        // Include the view on arrival, before the receiving room's
+        // first tick. Each step should cover one tick at the reported
+        // pace, within the resolution of the two packed positions.
+        for _ in 0..3 {
+            let view = next.zone().player_view(arrived).unwrap();
+            let from = GroundPose::unpack(previous.pet_status, previous.pet_offset);
+            let pose = GroundPose::unpack(view.pet_status, view.pet_offset);
+            let dx = view.x + pose.offset[0] - (previous.x + from.offset[0]);
+            let dy = view.y + pose.offset[1] - (previous.y + from.offset[1]);
+            let dz = view.z + pose.offset[2] - (previous.z + from.offset[2]);
+            let (sin, cos) = pose.yaw.sin_cos();
+            let side = dir[0] * pose.offset[1] - dir[1] * pose.offset[0];
+            assert_eq!(view.pet, kind);
+            assert_eq!(pose.guard > 0, kind == DOG);
+            assert_eq!(pose.swimming, source == "pit.6.8");
+            assert!(side * initial < -0.8, "{source} {pose:?}");
+            assert!(dz.abs() < 0.12);
+            let error = (dx - cos * pose.speed / 30.).hypot(dy - sin * pose.speed / 30.);
+            assert!(pose.speed > 2. && error < 0.03, "{source} {error} {pose:?}");
+            previous = view;
+            walk(&mut next, &clock, joined.client, &mut seq, dir, 1);
+        }
+    }
+}
+
+#[test]
 fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
     use distributed_game::ZoneInbound;
     use mobpit_rooms::PitMessage;
@@ -354,6 +455,7 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
             companion: 0,
             companion_stamp: 0,
             companion_ready_ms: 0,
+            bonds: Default::default(),
             wear_version: 1,
             marked_ms: 1,
             marks: 0x0321,

@@ -376,6 +376,8 @@ export type MobPitClient = pit.MobpitClient &
 		/** The tiers above the room (hood, borough, city), latest. */
 		world(): pit.WorldTiers | undefined;
 		profile(): pit.Profile | undefined;
+		/** Private bond XP, in species order. */
+		training(): pit.TrainingEvent | undefined;
 		/** The room the player is in (authority zone). */
 		room(): string | undefined;
 		/** The own player as rendered now (predicted; held through a handoff). */
@@ -607,7 +609,17 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		arrival.setReady(attempt.id, 'controls', confirmed && sampledInput && connection.canSendInput() && (typed.prediction?.loaded() ?? true));
 		arrival.rendered(attempt.id);
 	};
-	const profile = latest<pit.Profile>((h) => typed.on('profile', h));
+	// A doorway greeting can precede both its ticket and its cell read.
+	// Receipts from the two rooms can arrive in either order. Keep the
+	// player's and each pet's latest earned XP through that gap.
+	let profile: pit.Profile | undefined;
+	typed.on('profile', (next) => {
+		if (!profile || next.kills >= profile.kills) profile = next;
+	});
+	let training: pit.TrainingEvent | undefined;
+	typed.on('training', ({ xp, rejected, earned }) => {
+		training = { xp: xp.map((value, i) => Math.max(value, training?.xp[i] ?? 0)), rejected, earned };
+	});
 	// Only the own room's view of the tiers (watched neighbours send theirs too).
 	let world: pit.WorldTiers | undefined;
 	typed.on('world', (w, zoneId) => {
@@ -815,7 +827,8 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		},
 		hello: hello.get,
 		world: () => world,
-		profile: profile.get,
+		profile: () => profile,
+		training: () => training,
 		room: () => typed.client.authority?.zoneId,
 		me,
 		position: () => {

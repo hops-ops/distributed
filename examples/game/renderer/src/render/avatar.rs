@@ -1,6 +1,7 @@
 //! Vesper players share imported geometry and textures. Bind a fresh hierarchy
 //! and mixer for each player, then sample it from distance travelled.
 use super::{Arc, Color, NodeKind, Object3D, Quaternion, ShaderProgram};
+use crate::raptor::talons::Perch;
 use crate::wardrobe::Outfit;
 use distributed_game_three::three_rs_wasm::{
     gltf::{import_animated, AnimatedGltf},
@@ -210,7 +211,13 @@ impl Models {
         let mixer = wardrobe.mixer();
         let travel = travel::Travel::new(scene, &nodes)?;
         let twist = crate::twist::Rig::new(scene, &nodes)?;
+        // Bind-space -X is the keeper's right. Read the arm once before
+        // the mixer applies a pose or the wardrobe scales the model.
+        let (arm, _) =
+            dynamics::anchor(scene, travel.right_arm(), Some(model), super::Vector3::ZERO)?;
         Ok(Avatar {
+            arm_span: -arm.x,
+            hair_span: None,
             mount,
             model,
             outfit: None,
@@ -316,6 +323,8 @@ fn validate(data: AnimatedGltf) -> Result<Rc<Template>, String> {
 pub(super) struct Avatar {
     pub mount: Object3D,
     model: Object3D,
+    arm_span: f64,
+    hair_span: Option<f64>,
     outfit: Option<Outfit>,
     wardrobe: Wardrobe,
     next_bound: usize,
@@ -343,6 +352,7 @@ pub(super) struct Tick<'a> {
     pub wind: super::Vector3,
     /// What a strike that begins now will meet, in the world.
     pub solid: Option<crate::melee::Solid>,
+    pub contact: Option<crate::greeting::Contact>,
 }
 
 impl Avatar {
@@ -367,22 +377,57 @@ impl Avatar {
         Ok(())
     }
 
-    /// Shoulder socket in the player root, after animation and physique scaling.
-    pub(super) fn perch(&self, scene: &Scene, root: Object3D) -> Result<super::Vector3, String> {
-        Ok(dynamics::anchor(
+    /// The top of the pad in the player root after animation and scaling.
+    pub(super) fn perch(&mut self, scene: &Scene, root: Object3D) -> Result<Option<Perch>, String> {
+        let Some(outfit) = self.outfit else {
+            return Ok(None);
+        };
+        let (shoulder, _) = dynamics::anchor(
             scene,
             self.travel.right_arm(),
             Some(root),
             super::Vector3::ZERO,
-        )?
-        .0)
+        )?;
+        let hair = self.hair_span(scene, outfit)?;
+        Ok(Some(Perch::fit(
+            shoulder,
+            self.heading(),
+            outfit,
+            self.arm_span,
+            hair,
+        )))
+    }
+
+    // Resolve the bind-space width only for a keeper with a bird.
+    // Flyaways come and go with detail. Measure the solid backing so
+    // a change of camera distance never shifts the foot placement.
+    fn hair_span(&mut self, scene: &Scene, outfit: Outfit) -> Result<f64, String> {
+        if let Some(span) = self.hair_span {
+            return Ok(span);
+        }
+        let mut span = 0_f32;
+        for &id in &self.wardrobe.shown {
+            let part = scene.get(id).map_err(error)?;
+            if outfit.fabric(&part.name) != 4. {
+                continue;
+            }
+            if let Some(super::Attribute::F32(p)) =
+                part.geometry().and_then(|g| g.get_attribute("position"))
+            {
+                let vertices = p.array().as_chunks::<3>().0;
+                span = vertices.iter().map(|p| -p[0]).fold(span, f32::max);
+            }
+        }
+        let span = f64::from(span);
+        self.hair_span = Some(span);
+        Ok(span)
     }
 
     pub(super) fn focus(&self, scene: &Scene) -> Result<super::Vector3, String> {
         self.dynamics.focus(scene)
     }
 
-    fn dress(&mut self, scene: &mut Scene, outfit: Outfit, resident: bool) -> Result<(), String> {
+    fn dress(&mut self, scene: &mut Scene, outfit: Outfit) -> Result<(), String> {
         if self.outfit == Some(outfit) {
             return Ok(());
         }
@@ -393,11 +438,15 @@ impl Avatar {
         let skin = Color(Color::from_hex(target).0 / Color::from_hex(base).0);
         self.wardrobe.equip(scene, outfit)?;
         self.next_bound = 0;
+        let cut = outfit.kit.haircut(outfit.look);
+        if self
+            .outfit
+            .is_some_and(|old| old.kit.haircut(old.look) != cut)
+        {
+            self.hair_span = None;
+        }
         for &id in &self.wardrobe.shown {
             let node = scene.get_mut(id).map_err(error)?;
-            if !resident {
-                node.frustum_culled = true;
-            }
             if let NodeKind::Mesh(mesh) = &mut node.kind {
                 self.wardrobe.template.patterns.fit(
                     &node.name,
@@ -420,10 +469,8 @@ impl Avatar {
                     "Side_part" | "Flyaways_2" => 2.,
                     "Ponytail" | "Flyaways_4" => 4.,
                     "Mohawk" | "Flyaways_5" => 5.,
-                    "Face" | "Roots" => outfit.kit.haircut(outfit.look) as f32,
-                    n if n.starts_with("Groom_") || n.starts_with("Flyaways_") => {
-                        outfit.kit.haircut(outfit.look) as f32
-                    }
+                    "Face" | "Roots" => cut as f32,
+                    n if n.starts_with("Groom_") || n.starts_with("Flyaways_") => cut as f32,
                     n if n.starts_with("Trousers") || n.starts_with("legs_") => {
                         outfit.kit.get(vesper::LEGS) as f32
                     }
@@ -468,6 +515,12 @@ impl Avatar {
         self.travel.firearm = pose;
     }
 
+    pub(super) fn greeting(&self) -> (f64, f64) {
+        let stature = if self.index == 0 { 1. } else { 0.934 };
+        let height = self.outfit.map_or(1., |o| o.scale()[1]);
+        (self.travel.visit.framing(), stature * height)
+    }
+
     pub(super) fn heading(&self) -> f64 {
         self.motion.heading
     }
@@ -487,14 +540,44 @@ impl Avatar {
             reduced,
             wind,
             solid,
+            contact,
         } = tick;
+        let on_foot =
+            !entity.airborne && !entity.dead && entity.travel & game_sim::mobpit::living::MODE == 0;
+        // Local prediction may start an attack or traversal before the
+        // room cancels its greeting. Give the action both hands at once.
+        if !on_foot
+            || entity.dash > 0
+            || entity.swing > 0
+            || entity.shot > 0
+            || entity.defense > 0
+            || self.travel.firearm.is_some()
+            || entity.drive != 0
+            || entity.pilot.is_some()
+            || entity.reach.is_some()
+        {
+            self.travel.visit = Default::default();
+        } else {
+            let stamp = if entity.vx.hypot(entity.vy) < 0.12 {
+                game_sim::mobpit::companion::greeting(entity.pet_status)
+            } else {
+                0
+            };
+            self.travel.visit.advance(
+                entity.companion(),
+                stamp,
+                contact,
+                if entity.held { 0. } else { dt },
+                reduced,
+            );
+        }
         let outfit = Outfit {
             look: entity
                 .look
                 .unwrap_or_else(|| vesper::starter(if self.index == 0 { "Kael" } else { "Lyra" })),
             kit: {
                 let gear = entity.gear.unwrap_or(vesper::EVERYDAY);
-                if self.travel.firearm.is_some() {
+                if self.travel.firearm.is_some() || self.travel.visit.hands_busy() {
                     Kit(vesper::SHIELD.set(SWORD.set(gear, 0), 0))
                 } else {
                     Kit(gear)
@@ -512,11 +595,9 @@ impl Avatar {
                 || entity.reach.is_some()
                 || (pose[1][2] < 0. && pose[4][0] + pose[4][1] + pose[4][2] >= 0.5),
         };
-        self.dress(scene, outfit, entity.kind == super::ActorKind::Resident)?;
+        self.dress(scene, outfit)?;
         let armed = outfit.kit.has(SWORD);
         let length = self.travel.leg_length();
-        let on_foot =
-            !entity.airborne && !entity.dead && entity.travel & game_sim::mobpit::living::MODE == 0;
         self.motion.advance(
             crate::locomotion::Sample {
                 distance: distance.into(),
@@ -679,8 +760,16 @@ impl Avatar {
             (outfit.kit.get(vesper::NECK) == 1).then_some(clock),
         )?;
         let time = if input.enabled { clock as f32 } else { 0. };
+        // A skinned part's cached bounds come from its first pose. The
+        // standing head can be outside the frame while the kneeling head
+        // is in the centre. Draw nearby players' skins as a unit through
+        // hand contact and release. Residents keep their own culling budget.
+        let reaching = outfit.close && self.travel.visit.hands_busy();
         for &id in &self.wardrobe.shown {
             let mesh = scene.get_mut(id).map_err(error)?;
+            if entity.kind != super::ActorKind::Resident {
+                mesh.frustum_culled = !reaching || mesh.skin.is_none();
+            }
             let count = mesh.morph_weights.len();
             if count == 14
                 || (count == 2 && matches!(mesh.name.as_str(), "Mouth" | "Beard" | "Face"))

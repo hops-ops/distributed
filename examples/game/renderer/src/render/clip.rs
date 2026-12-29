@@ -115,23 +115,34 @@ impl Surface {
             unreachable!("plants have signed compliance");
         };
         // cover.wgsl encodes floating organs as -(8 + flex). At maximum
-        // wind, |sway| <= .33 * 1.22 * flex, |shove| <= .87 * flex and
-        // |flutter| <= .33 * .16 * flex. Only floaters follow the stage.
+        // wind, |sway| <= .33 * 1.22 * flex and |flutter| <= .33 * .16 * flex.
+        // Player and animal can overlap with a shove of (.87 + .54 * 1.11)
+        // times flex. Dry leaves can also fold down .18 m under a paw
+        // with .56 of that outwards. Only floaters follow the stage.
         let mut flex = 0_f32;
         let mut lift = 0.;
+        let mut bend = 0.;
         for &[_, value] in wind.array().as_chunks::<2>().0 {
             if value <= -8. {
                 flex = flex.max(-value - 8.);
                 lift = f64::from(distributed_game_world::ecology::MAX_RISE);
             } else {
                 flex = flex.max(value.abs());
+                if value > 0. {
+                    bend = 0.18;
+                }
             }
         }
         let f = f64::from(flex);
+        let spread = 0.56 * bend;
         Self::padded(
             node,
             geometry,
-            Vector3::new(1.3 * f, 0.57 * f + lift, 1.1 * f),
+            Vector3::new(
+                1.9 * f + spread,
+                0.05 * f + (1.08 * f).max(bend) + lift,
+                1.7 * f + spread,
+            ),
             |y| y,
         )
     }

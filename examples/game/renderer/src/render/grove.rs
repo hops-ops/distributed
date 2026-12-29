@@ -4,8 +4,8 @@ use super::*;
 use crate::forest::{self, Album, Tree};
 use distributed_game_three::three_rs_wasm::material::{Filter, MeshBasicMaterial};
 
-/// Rooms from the hero to the farthest trees.
-pub(super) const REACH: i32 = 16;
+/// Trees stand as far off as the map shows the ground under them.
+pub(super) use crate::country::REACH;
 const ROOMS: i32 = 2 * REACH + 1;
 /// So many rooms are looked up in one frame.
 pub(super) const PACE: usize = 12;

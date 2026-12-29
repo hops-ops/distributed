@@ -32,6 +32,8 @@ const FIELD_BYTES: usize = AFTER_HOUSE
     + deposits::SIZE
     + SHELTER_BYTES
     + OVERCAST_BYTES;
+// What a browser has to allow for one block of uniforms, and most allow no more.
+const _: () = assert!(FIELD_BYTES <= 65_536);
 const SHELTER_BYTES: usize = 16 + rain::Shelter::SIDE * rain::Shelter::SIDE;
 const OVERCAST_BYTES: usize = size_of::<[[f32; 4]; 2]>();
 
@@ -119,6 +121,7 @@ pub(super) struct Environment {
     pub contacts: traffic::Contacts,
     pub lamps: Lamps,
     pub companions: quadruped::Contacts,
+    pub footfalls: audio::Footfalls,
     pub fire: fire::Flames,
     pub wildfire: wildfire::Wildfire,
     pub magma: magma::Magma,
@@ -526,7 +529,8 @@ impl Environment {
             shelter: None,
             contacts: traffic::EMPTY,
             lamps: [[0.; 4]; _],
-            companions: quadruped::EMPTY,
+            companions: Default::default(),
+            footfalls: audio::Footfalls::default(),
             view_sword: actor_geometry(actors::view_sword())?,
             cover,
             grass,
@@ -635,6 +639,7 @@ impl Environment {
         sky: &mut Sky,
         boss_distance: u8,
         distance: f32,
+        portrait_span: f32,
         origin: Vector3,
         listener: Vector3,
     ) -> Result<(), String> {
@@ -738,6 +743,7 @@ impl Environment {
             values[17][..3].copy_from_slice(&temple::HAZE);
         }
         values[18][..3].copy_from_slice(&self.haze.map(|v| v as f32));
+        values[18][3] = portrait_span;
         // The underwater compositor and wave underside share the camera's
         // actual position against the surveyed free surface.
         values[2][3] = self
@@ -794,7 +800,7 @@ impl Environment {
         for part in [
             std::slice::from_ref(&self.wood.near),
             &self.contacts,
-            self.companions.as_flattened(),
+            bytemuck::cast_slice(&self.companions),
             &self.lamps,
             &rims,
             bytemuck::cast_slice(land),

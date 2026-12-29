@@ -183,7 +183,24 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
                 occlusion_mask=max(occlusion_mask,max(near,cut*smoothstep(.12,.43,depth)));
             }
         } else {
-            occlusion_mask=sight_mask(s.uv2,s.uv1.y,s);
+            // The ordinary foreground fade is wider than a close orbit.
+            // Preserve the ramp below the paws. Remove obstructions
+            // only above the support and in front of the animal.
+            let pet=climate.companions[0].center;
+            if climate.companions[0].guide.z < -1.5 && pet.w>0. {
+                let v=s.view_position;
+                let axis=climate.companions[0].guide;
+                let aim=pet.xyz+vec3(0.,(.51+axis.w)*pet.w,0.);
+                let view=(u.view*vec4(aim,1.)).xyz;
+                let depth=(v.z-view.z)/pet.w;
+                let elevation=(s.position.y-pet.y)/pet.w;
+                let above=smoothstep(.12,.187,elevation);
+                let hide=above*smoothstep(.158,.276,depth);
+                let near=1.-smoothstep(.142,.224,-v.z);
+                occlusion_mask=max(occlusion_mask,max(near,hide));
+            } else {
+                occlusion_mask=sight_mask(s.uv2,s.uv1.y,s);
+            }
         }
     }
     if dither<occlusion_mask {discard;}

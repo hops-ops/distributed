@@ -266,6 +266,19 @@ pub struct SplashSample {
     pub kind: SplashKind,
 }
 
+/// A drop shed above a surface. The horizontal position and velocity
+/// use the same axes and phase period as a water impact.
+#[derive(Clone, Copy, Debug)]
+pub struct Droplet {
+    pub position: [f32; 2],
+    pub height: f32,
+    /// Y is vertical, as in [SplashSample].
+    pub velocity: [f32; 3],
+    pub born: f32,
+    pub radius: f32,
+    pub opacity: f32,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Drop {
     origin: [f32; 2],
@@ -288,6 +301,9 @@ impl Drop {
             return None;
         }
         let air = age < self.flight;
+        if !air && !self.ring {
+            return None;
+        }
         let t = age.min(self.flight);
         let [vx, vy, vz] = self.velocity;
         // Closed-form ballistic arc with a short, decaying horizontal
@@ -300,7 +316,7 @@ impl Drop {
         ];
         let (height, velocity, radius, alpha, progress, kind) = if air {
             (
-                self.level + (vy * t - 0.5 * GRAVITY * t * t).max(0.),
+                self.level + (vy * t - 0.5 * GRAVITY * t * t),
                 [
                     vx * (-t * 0.7).exp(),
                     vy - GRAVITY * t,
@@ -407,23 +423,75 @@ impl Splashes {
                 ring: i % 3 == 0,
                 priority,
             };
-            if self.drops.len() < MAX_SPLASHES {
-                self.drops.push(drop);
-            } else if let Some(slot) = (0..MAX_SPLASHES)
-                .filter(|&i| {
-                    self.drops[i].priority < priority
-                        || (self.drops[i].priority == priority
-                            && self.drops[i].expires() - event.born < 0.12)
-                })
-                .min_by(|&a, &b| {
-                    self.drops[a]
-                        .priority
-                        .cmp(&self.drops[b].priority)
-                        .then_with(|| self.drops[a].expires().total_cmp(&self.drops[b].expires()))
-                })
-            {
-                self.drops[slot] = drop;
-            }
+            self.insert(drop, event.born);
+        }
+    }
+
+    /// Add one droplet released in the air. It falls to the given
+    /// surface without disturbing the water or leaving a reentry ring.
+    pub fn release(&mut self, drop: Droplet, floor: f32, priority: Priority) {
+        let gap = drop.height - floor;
+        if gap <= 0.
+            || !gap.is_finite()
+            || drop.radius <= 0.
+            || !drop.radius.is_finite()
+            || !drop.born.is_finite()
+            || !drop.opacity.is_finite()
+            || drop.opacity <= 0.
+            || !drop
+                .position
+                .into_iter()
+                .chain(drop.velocity)
+                .all(f32::is_finite)
+        {
+            return;
+        }
+        let up = drop.velocity[1];
+        let landing = (up * up + 2. * GRAVITY * gap).sqrt();
+        let flight = if up < 0. {
+            2. * gap / (landing - up)
+        } else {
+            (landing + up) / GRAVITY
+        };
+        if !flight.is_finite() || flight <= 0. {
+            return;
+        }
+        if self.drops.len() == MAX_SPLASHES {
+            self.advance(drop.born);
+        }
+        self.insert(
+            Drop {
+                origin: drop.position,
+                level: drop.height,
+                velocity: drop.velocity,
+                born: drop.born,
+                flight,
+                radius: drop.radius,
+                opacity: drop.opacity.min(1.),
+                ring: false,
+                priority,
+            },
+            drop.born,
+        );
+    }
+
+    fn insert(&mut self, drop: Drop, time: f32) {
+        let priority = drop.priority;
+        if self.drops.len() < MAX_SPLASHES {
+            self.drops.push(drop);
+        } else if let Some(slot) = (0..MAX_SPLASHES)
+            .filter(|&i| {
+                self.drops[i].priority < priority
+                    || (self.drops[i].priority == priority && self.drops[i].expires() - time < 0.12)
+            })
+            .min_by(|&a, &b| {
+                self.drops[a]
+                    .priority
+                    .cmp(&self.drops[b].priority)
+                    .then_with(|| self.drops[a].expires().total_cmp(&self.drops[b].expires()))
+            })
+        {
+            self.drops[slot] = drop;
         }
     }
 }
@@ -818,6 +886,69 @@ mod tests {
         assert_eq!(splash.silt, 0.);
         assert!(walker.stroke(sample(0.7, 0.60, 2.0, 0.97), 1280.).is_none());
         assert!(!walker.was_landing());
+    }
+
+    #[test]
+    fn drops_can_fall_below_the_emitter_without_a_water_impact() {
+        let mut spray = Splashes::default();
+        let floor = -0.47;
+        let release = Droplet {
+            position: [1279.98, 7.],
+            height: floor + 0.58,
+            velocity: [1.5, 0., -0.3],
+            born: 0.125,
+            radius: 0.007,
+            opacity: 0.8,
+        };
+        for up in [-1.2, 0., 1.35] {
+            let mut drop = release;
+            drop.velocity[1] = up;
+            spray.release(drop, floor, Priority::Remote);
+            let flight = spray.drops[0].flight;
+            assert!(spray.samples(0., 1280.).next().is_none());
+            let mut fell = false;
+            for i in 0..120 {
+                let dt = flight * (i as f32 / 120.);
+                let p = spray.samples(drop.born + dt, 1280.).next().unwrap();
+                assert_eq!(p.kind, SplashKind::Drop);
+                assert!(p.height > floor && p.radius == drop.radius);
+                assert!(
+                    (p.height - (drop.height + up * dt - 0.5 * GRAVITY * dt * dt)).abs() < 1e-5
+                );
+                fell |= p.height < drop.height - 0.08 && p.position[0] < 1.;
+            }
+            assert!(fell);
+            assert!(
+                (drop.height + up * flight - 0.5 * GRAVITY * flight * flight - floor).abs() < 1e-5
+            );
+            assert!(spray.samples(drop.born + flight, 1280.).next().is_none());
+            spray.advance(drop.born + flight);
+            assert!(spray.drops.is_empty());
+        }
+        for h in [floor - 1., floor, f32::NAN] {
+            spray.release(
+                Droplet {
+                    height: h,
+                    ..release
+                },
+                floor,
+                Priority::Local,
+            );
+        }
+        assert!(spray.drops.is_empty());
+        for _ in 0..2 * MAX_SPLASHES {
+            spray.release(release, floor, Priority::Remote);
+        }
+        assert_eq!(spray.drops.len(), MAX_SPLASHES);
+        spray.release(release, floor, Priority::Local);
+        assert_eq!(
+            spray
+                .drops
+                .iter()
+                .filter(|p| p.priority == Priority::Local)
+                .count(),
+            1
+        );
     }
 
     #[test]

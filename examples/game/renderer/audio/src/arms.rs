@@ -1,10 +1,10 @@
 //! A bounded stereo effects bus for the field arms.
 //!
 //! A cue schedules several short voices in sample time. Only the cue handler
-//! computes filters and envelope coefficients. A voice is either filtered
-//! noise or a swept oscillator. A four-line, damped feedback delay network
+//! computes filters and envelope coefficients. Voices use filtered noise,
+//! swept oscillators or short embedded contacts. A damped delay network
 //! gives the reports a shared space. Ear cues bypass both that room and the
-//! wounded/suppressed shelf. No files, sample bank or per-quantum allocation.
+//! wounded/suppressed shelf. No I/O or per-quantum allocation.
 use super::{bounded, MAX_FRAMES};
 use std::f32::consts::TAU;
 
@@ -36,6 +36,7 @@ enum Timbre {
     /// A high-passed pressure release whose upper cutoff falls to this Hz.
     Hiss(f32),
     Sine(f32),
+    Pcm(&'static [u8]),
 }
 
 struct Voice {
@@ -45,6 +46,7 @@ struct Voice {
     // Coefficients and history of a transposed direct form II biquad.
     filter: [f32; 5],
     state: [f32; 2],
+    clip: &'static [u8],
     phase: f32,
     step: f32,
     sweep: f32,
@@ -67,7 +69,11 @@ struct Voice {
 
 impl Voice {
     fn sample(&mut self) -> f32 {
-        let x = if self.step > 0. {
+        let x = if !self.clip.is_empty() {
+            let value = crate::companion::pcm(self.clip, self.phase);
+            self.phase += self.step;
+            value
+        } else if self.step > 0. {
             // Parabolic sine with a correction term. Phase wraps at ±1.
             self.phase += self.step;
             if self.phase >= 1. {
@@ -155,6 +161,7 @@ pub(super) struct Mixer {
     rate: f32,
     seed: u32,
     voices: Vec<Voice>,
+    recent_paws: [u32; 8],
     work: Vec<Mix>,
     // Per-voice delay offsets share one preallocated stereo accumulation
     // buffer, including carry between AudioWorklet quanta.
@@ -195,6 +202,7 @@ impl Mixer {
             rate,
             seed: seed.max(1),
             voices: Vec::with_capacity(VOICES),
+            recent_paws: [0; 8],
             work: vec![Mix::default(); MAX_FRAMES],
             delayed: vec![[0.; 2]; MAX_FRAMES + MAX_DELAY],
             room: Room::new(rate),
@@ -230,7 +238,54 @@ impl Mixer {
         self.returns.probe(distances, self.tail == 0);
     }
 
+    /// The owner’s paw and hoof contacts arrive over the same short
+    /// history as road impacts. Ignore repeats even if a slot changed or
+    /// a busy street temporarily left no space in the control frame.
+    pub fn footfalls(&mut self, packet: &[f32]) {
+        use crate::layout::{paw, IMPACT_WIDTH};
+        for &[id, material, force, metres, pan] in packet.as_chunks::<IMPACT_WIDTH>().0 {
+            let code = (-material) as u8;
+            let animal = code & !paw::SURFACE;
+            let surface = code & paw::SURFACE;
+            if -material != f32::from(code)
+                || !matches!(animal, paw::DOG | paw::CAT | paw::GOAT)
+                || surface > paw::SHAKE
+                || !(1. ..=16_777_215.).contains(&id)
+                || id.fract() != 0.
+                || self.recent_paws.contains(&(id as u32))
+            {
+                continue;
+            }
+            self.recent_paws.rotate_right(1);
+            self.recent_paws[0] = id as u32;
+            // Drop this step before it would steal an existing voice.
+            if self.voices.len() > VOICES - 10 {
+                continue;
+            }
+            let gain = bounded(force, 0., 1.) * if surface == paw::SHAKE { 1. } else { 0.66 };
+            // Use the same roll-off and early reflections as the player's steps.
+            if let Some(mut paint) = self.spatial(&Cue {
+                id: 14,
+                kind: 0,
+                gain,
+                pan,
+                metres,
+                enclosure: 0.,
+                blocked: false,
+                rear: 0.,
+            }) {
+                paint.paw(animal, surface);
+            }
+        }
+    }
+
     pub fn cue(&mut self, c: Cue) {
+        if let Some(mut paint) = self.spatial(&c) {
+            paint.play(c.id, c.kind);
+        }
+    }
+
+    fn spatial(&mut self, c: &Cue) -> Option<Paint<'_>> {
         let distance = bounded(c.metres, 0., 1501.);
         let pan = bounded(c.pan, -1., 1.);
         let room = bounded(c.enclosure, 0., 1.);
@@ -257,7 +312,7 @@ impl Mixer {
             18000. / (1. + distance * 0.022 + rear * 3.3)
         };
         if level < 0.001 {
-            return;
+            return None;
         }
         let pitch = 1. + random(&mut self.seed) * 0.047;
         let rate = self.rate;
@@ -271,7 +326,7 @@ impl Mixer {
             19 | 22 | 32 => 0.000042,      // pin, near miss, steel target
             _ => 0.00060,
         };
-        let mut paint = Paint {
+        Some(Paint {
             mix: self,
             level,
             // The muzzle carries much further than the action and brass.
@@ -292,8 +347,7 @@ impl Mixer {
             },
             cutoff: 1. - (-TAU * cutoff / rate).exp(),
             dry: matches!(c.id, 25..=30),
-        };
-        paint.play(c.id, c.kind);
+        })
     }
 
     fn add(&mut self, v: Voice) {
@@ -392,7 +446,7 @@ fn filter(shape: Timbre, hz: f32, q: f32, rate: f32) -> [f32; 5] {
         Timbre::Low => [(1. - cos) * 0.5, 1. - cos, (1. - cos) * 0.5],
         Timbre::High | Timbre::Hiss(_) => [(1. + cos) * 0.5, -1. - cos, (1. + cos) * 0.5],
         Timbre::Band => [alpha, 0., -alpha],
-        Timbre::Sine(_) => return [0.; 5],
+        Timbre::Sine(_) | Timbre::Pcm(_) => return [0.; 5],
     };
     [
         b[0] * a,
