@@ -1,5 +1,6 @@
 //! Sculpted companions. +X forward, +Y up, +Z right. Each species has its
 //! own rest skeleton. The mesh builder and foot solver share the same pivots.
+mod attack;
 mod coat;
 mod feet;
 mod gait;
@@ -13,7 +14,7 @@ mod track;
 mod volume;
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use gait::{Motion, Stride};
+pub(crate) use gait::{Motion, Pose, Stride};
 use game_sim::mobpit::companion::{CAT, DOG, GOAT};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use mesh::Animal;

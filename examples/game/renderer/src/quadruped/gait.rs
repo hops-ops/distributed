@@ -1,10 +1,11 @@
 //! A phase is one stride. During stance the foot retreats at ground
 //! speed. During swing it recovers along an arc. Solve the elbow or stifle
 //! on the appropriate side of the shoulder-to-wrist line on each frame.
+use super::attack::Clock;
 use super::mesh::ease;
 use super::placement::{Foot, Plane, Root, Step};
 use super::*;
-use game_sim::mobpit::companion::{CHARGE, FLIGHT, GUARD, POUNCE, STRIKE};
+use game_sim::mobpit::companion::{CHARGE, POUNCE};
 use glam::Vec2;
 use std::f32::consts::{PI, TAU};
 
@@ -26,6 +27,7 @@ pub(crate) struct Pose {
     pub rows: [[f32; 4]; 16],
     /// Each sole's local centre, elevation and load for the ground shadow.
     pub contacts: [[f32; 4]; 4],
+    pub progress: f32,
 }
 
 impl Pose {
@@ -107,8 +109,7 @@ pub(crate) struct Motion {
     rest: f32,
     sit: f32,
     water: f32,
-    clock: f32,
-    last: u8,
+    clock: Clock,
 }
 
 fn len([x, y]: Point, b: Point) -> f32 {
@@ -156,8 +157,7 @@ impl Motion {
             rest: 0.,
             sit: 0.,
             water: 0.,
-            clock: 0.,
-            last: 0,
+            clock: Clock::default(),
         }
     }
 
@@ -166,7 +166,9 @@ impl Motion {
         let dt = input.dt.clamp(0., 0.12);
         self.age = (self.age + dt) % 4096.;
         let action = input.state >> 5;
-        let striking = matches!(action, STRIKE | POUNCE | CHARGE);
+        let beat = self.clock.advance(input.state, dt);
+        let striking = beat.striking;
+        let (brace, bark, impact, leap) = (beat.brace, beat.bark, beat.impact, beat.leap);
         let species = self.breed.0;
         let cat = species == CAT;
         let dog = species == DOG;
@@ -214,35 +216,6 @@ impl Motion {
         self.water += (f32::from(input.swimming) - self.water) * (1. - (-dt * 10.).exp());
         let sit = ease(0., 1., self.sit) * relax;
         let idle = self.age;
-        // Keep the beat continuous between the 30 Hz authority samples.
-        let stamp = f32::from(input.state & 31);
-        self.clock = if self.last != input.state {
-            stamp
-        } else {
-            (self.clock - dt * 30.).max(stamp - 1.)
-        };
-        self.last = input.state;
-        let t = 1. - (self.clock / f32::from(FLIGHT)).clamp(0., 1.);
-        let impact = if striking {
-            ease(0.21, 0.48, t) * ease(0.7, 0.52, t)
-        } else {
-            0.
-        };
-        let leap = if action == POUNCE {
-            ((t / 0.55).min(1.) * PI).sin().max(0.)
-        } else {
-            0.
-        };
-        let brace = if action == CHARGE {
-            ease(0., 0.15, t) * ease(0.68, 0.44, t)
-        } else {
-            0.
-        };
-        let bark = if action == GUARD {
-            ease(0., 0.25, t) * ease(0.93, 0.4, t)
-        } else {
-            0.
-        };
         let estimated = 0.72 * actual + 0.28 * input.speed / self.breed.scale();
         self.speed += (estimated - self.speed) * (1. - (-15. * dt).exp());
         let running = ease(2.25, if goat { 4.6 } else { 5.6 }, self.speed);
@@ -260,13 +233,12 @@ impl Motion {
         let breath = (idle * if cat { 3.7 } else { 2.91 }).sin() * relax;
         let bounce = -(if cat { 0.011 } else { 0.018 }) * (2. * wave - 0.28).sin()
             + (if goat { 0.047 } else { 0.033 }) * running * (wave - 0.4).sin();
-        let lift = moving * bounce * (1. - self.water) + 0.85 * leap;
-        let windup = if striking { ease(0.22, 0., t) } else { 0. };
+        let lift = moving * bounce * (1. - self.water) * (1. - beat.extension) * (1. - beat.plant);
         let lower = if goat { 0. } else { sit };
         let graze = if goat { sit } else { 0. };
-        let mut front =
-            lift + 0.006 * breath + 0.01 * lower - 0.048 * windup - 0.065 * brace - 0.054 * graze;
-        let mut rear = lift - (if cat { 0.228 } else { 0.306 }) * lower - 0.021 * windup;
+        let spine = beat.spine();
+        let mut front = lift + spine.x + 0.006 * breath + 0.01 * lower - 0.054 * graze;
+        let mut rear = lift + spine.y - (if cat { 0.228 } else { 0.306 }) * lower;
         let mut poses = [Placement::default(); 4];
         let mut contacts = [[0.; 4]; 4];
         // As the walk resolves into diagonal pairs, shorten the
@@ -302,25 +274,25 @@ impl Motion {
                 opening
             };
             let range = along + placement * toe[0].signum();
-            let advance = moving * ((1. - water) * range + 0.16 * water * c);
-            let shift = if hind {
-                0.284 * lower - 0.22 * leap
-            } else {
-                0.011 * lower + 0.21 * leap
-            };
+            let gait = Vec2::new(
+                (1. - water) * range + 0.16 * water * c,
+                up * (1. - water) + (0.15 + 0.071 * s) * water,
+            ) * moving;
+            let reach = beat.foot(hind, other, gait);
+            let shift = if hind { 0.284 * lower } else { 0.011 * lower };
             let home = Vec2::new(toe[0], (1. - 2. * other) * self.breed.half_track());
             let settle = self.rest > if hind == (other == 0.) { 0.12 } else { 0.305 };
             let (at, height) = self.feet[i].place(
                 travel,
                 Step {
                     home,
-                    advance: advance + shift,
-                    lift: moving * (up * (1. - water) + (0.15 + 0.071 * s) * water) + leap * 0.95,
+                    advance: reach.x + shift,
+                    lift: reach.y,
                     phase,
                     stance,
                     stride,
                     dt,
-                    loose: lower > 0. || leap > 0. || water > 0.02,
+                    loose: lower > 0. || beat.extension > 0. || beat.plant > 0. || water > 0.02,
                     settle: settle && lower == 0.,
                 },
             );
@@ -334,7 +306,9 @@ impl Motion {
                 * (swing * PI * 1.43).sin()
                 * ease(0., 0.065, height)
                 * (1. - water)
-                * (1. - leap);
+                * (1. - beat.extension)
+                * (1. - beat.plant)
+                - (if hind { 0.41 } else { 0.18 }) * leap;
             *plant = Placement {
                 at,
                 lift: height,
@@ -415,7 +389,7 @@ impl Motion {
                     lift,
                     curl,
                 } = poses[i];
-                let up = (lift - leap * 0.95).max(0.);
+                let up = (lift - leap * 0.651).max(0.);
                 let advance = at.x - toe[0] - if hind { 0.284 * lower } else { 0.011 * lower };
                 let pad = [at.x, toe[1] + plane.height + lift];
                 let align = ease(0.1, 0., lift);
@@ -430,6 +404,8 @@ impl Motion {
                     pad[0] + (hock[0] - toe[0]) - 0.25 * up + 0.018 * curl,
                     pad[1] + (hock[1] - toe[1]) + 0.17 * up,
                 ];
+                wrist[0] += leap * if hind { 0.036 } else { -0.022 };
+                wrist[1] -= 0.017 * leap;
                 if hind {
                     wrist[0] -= 0.207 * lower;
                     wrist[1] -= (if cat { 0.078 } else { 0.101 }) * lower;
@@ -454,6 +430,7 @@ impl Motion {
         Pose {
             rows: pose,
             contacts,
+            progress: beat.t,
         }
     }
 }
@@ -480,6 +457,7 @@ fn eyelids(age: f32, cat: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use game_sim::mobpit::companion::{FLIGHT, GUARD};
 
     #[test]
     fn goat_grazes_just_above_the_grass_on_a_grade() {
@@ -652,6 +630,10 @@ mod tests {
                         |_| Some(ground),
                     );
                     assert!(pose.rows.iter().flatten().all(|v| v.is_finite()));
+                    assert!((0.0..=1.).contains(&pose.progress));
+                    if state & 31 == FLIGHT / 2 {
+                        assert_eq!(pose.progress, 0.5);
+                    }
                     let [eye, height, yaw] = pose.face(m.breed);
                     assert!(eye > 0.08 && height > 0.01 && yaw.abs() < 0.12);
                     for (i, contact) in pose.contacts.iter().enumerate() {

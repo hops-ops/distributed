@@ -24,6 +24,7 @@ pub(super) struct Walker {
     offset: Vector3,
     paws: [[f32; 4]; 4],
     face: Vector3,
+    rise: f64,
 }
 /// Four nearest land animals. Each row contains a centre/scale, local
 /// orientation/distance, and the four planted pad positions and weights.
@@ -179,6 +180,7 @@ impl Herd {
                 offset: Vector3::ZERO,
                 paws: [[0.; 4]; 4],
                 face: Vector3::ZERO,
+                rise: 0.,
             });
         }
         let Some(w) = body.walker.as_mut() else {
@@ -218,10 +220,12 @@ impl Herd {
         if e.mine && e.pet_focus {
             pose[0][1] += 0.125;
             let [x, y, z] = sample.face(breed).map(f64::from);
+            // Follow the jump without bobbing on ordinary strides.
+            w.rise = f64::from((pose[1][0] + pose[1][1] - 0.19).max(0.) * 0.5);
             w.face = rotation * Vector3::new(x, y, z) * scale;
         }
         if !frame.reduced {
-            self.ribbons.sync(gpu, body.root, w, e, &step, pose[0][2])?;
+            self.ribbons.sync(gpu, body.root, w, e, &step, &sample)?;
         } else if let Some(cue) = &w.cue {
             gpu.scene_mut()
                 .get_mut(cue.node)
@@ -313,7 +317,7 @@ impl Walker {
         let scale = f64::from(Breed(self.kind).scale());
         let height = if self.kind == GOAT { 0.58 } else { 0.49 };
         Portrait {
-            center: at + self.offset + Vector3::new(0., scale * height, 0.),
+            center: at + self.offset + Vector3::new(0., scale * (height + self.rise), 0.),
             face: at + self.offset + self.face,
             scale,
         }

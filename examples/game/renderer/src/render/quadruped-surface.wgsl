@@ -61,7 +61,14 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let strength=max(info.w,u.custom[3].w*.66);
     if part==19 {m.emissive+=energy*(.41+strength);}
     if part==9 && info.y>=2. {m.emissive+=vec3(.62,.31,.072)*(.45+.013*min(floor(info.y),13.));}
-    if part==8 || part==18 {m.emissive+=energy*(strength*.93);}
+    if part==8 {m.emissive+=energy*(.22+.31*edge)*strength;}
+    if part==18 {
+        // Travel along the raised ridges while charging,
+        // leaving the grain of the horn visible during the charge.
+        let line=fract(s.uv.y*8.-info.z*1.82);
+        let sweep=smoothstep(.64,.97,line)*(1.-smoothstep(.96,1.,line));
+        m.emissive+=energy*strength*(.083+.37*sweep+.23*edge);
+    }
     m.emissive+=energy*edge*strength*.75;
     return without_sky(s,m,.48);
 }

@@ -60,7 +60,7 @@ impl Ribbons {
         w: &mut Walker,
         e: &Drawn,
         step: &GroundPose,
-        age: f32,
+        pose: &crate::quadruped::Pose,
     ) -> Result<(), String> {
         let state = e.pet_status as u8;
         let remaining = state & 31;
@@ -127,18 +127,23 @@ impl Ribbons {
         node.render_order = 2;
         let progress = if guard {
             if action == GUARD {
-                1. - f32::from(remaining) / f32::from(FLIGHT)
+                pose.progress
             } else {
                 1.
             }
         } else {
-            1. - f32::from(remaining) / f32::from(FLIGHT / 2)
+            2. * pose.progress - 1.
         };
         if let NodeKind::Mesh(m) = &mut node.kind {
             let uniforms = &mut Arc::make_mut(&mut m.materials[0])
                 .properties_mut()
                 .vertex_uniforms;
-            uniforms[0] = [f32::from(mode), progress, age, f32::from(e.pet_level)];
+            uniforms[0] = [
+                f32::from(mode),
+                progress,
+                pose.rows[0][2],
+                f32::from(e.pet_level),
+            ];
             uniforms[1] = [Breed(w.kind).scale(), f32::from(w.kind), 0., 0.];
         }
         Ok(())
