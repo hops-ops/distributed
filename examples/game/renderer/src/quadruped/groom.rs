@@ -41,8 +41,7 @@ impl Breed {
         radial.cross(n).normalize_or(Vec3::NEG_X)
     }
 
-    fn guide(self, part: u8, root: &Root, path: Vec3) -> Guide {
-        let Root { p, n, uv, .. } = *root;
+    fn guide(self, part: u8, p: Vec3, n: Vec3, uv: Vec2, path: Vec3) -> Guide {
         let side = p.z.signum();
         let cat = self.0 == CAT;
         let goat = self.0 == GOAT;
@@ -216,6 +215,45 @@ impl Animal {
         Vec2::from_slice(&self.uv[2 * i..])
     }
 
+    // A distant player sees one opaque coat. Place its surface partway
+    // up the same guard hairs that form the silhouette in close views.
+    fn outer_coat(&mut self, i: usize, p: Vec3, n: Vec3) {
+        let uv = self.coords(i);
+        let part = uv.x.round() as u8;
+        let cover = match part {
+            BODY => {
+                // Inside the bend of a leg the skins may nearly touch.
+                // Comb those hairs flat up to the belly and armpits.
+                let fold = ease(0.066, 0.027, p.z.abs())
+                    * ease(0.10, 0.166, p.x.abs())
+                    * ease(0.415, 0.287, p.y);
+                let ruff = ease(0.114, 0.341, p.x) * ease(0.227, 0.375, p.y);
+                (0.52 + 0.31 * ruff) * (1. - fold) * ease(0.062, 0.153, p.y)
+            }
+            TAIL if self.breed.0 == CAT => 0.53,
+            TAIL => 0.62,
+            HEAD => {
+                0.59 * ease(0.29, 0.36, p.x)
+                    * ease(0.49, 0.426, p.x)
+                    * ease(0.015, 0.053, p.z.abs())
+            }
+            BEARD => {
+                // The chin hairs hang below the tapered core.
+                let drape = ease(0.085, 0.95, uv.y);
+                let q = p + vec3(-0.011, -0.049, 0.41 * p.z) * drape;
+                self.positions[3 * i..3 * i + 3].copy_from_slice(q.as_ref());
+                return;
+            }
+            _ => return,
+        };
+        let guide = self.breed.guide(part, p, n, uv, Vec3::ZERO);
+        // The skin and shadow programs read tenths of a millimetre
+        // above the root. Keep the original coordinate for the grain.
+        let depth = guide.length * guide.lift * cover;
+        self.uv[2 * i + 1] = 2. * (1. + (10000. * depth).round()) + uv.y;
+        self.fibre[2 * i + 1] = -2. - uv.y;
+    }
+
     pub(super) fn groom(&mut self) {
         let count = self.positions.len() / 3;
         let mut normals = vec![Vec3::ZERO; count];
@@ -285,6 +323,9 @@ impl Animal {
                 *n = self.breed.ankle_normal(p, *n);
             }
             self.normals.extend(n.to_array());
+            if !self.detail {
+                self.outer_coat(i, p, *n);
+            }
         }
         if !self.detail {
             return;
@@ -338,7 +379,7 @@ impl Animal {
                     uv: u * x + v * y + w * z,
                     ink: ca * x + cb * y + cc * z,
                 };
-                let guide = self.breed.guide(part, &root, path);
+                let guide = self.breed.guide(part, root.p, root.n, root.uv, path);
                 if guide.length > 0.002 {
                     self.lock(root, guide, &mut seed);
                 }
@@ -455,6 +496,58 @@ impl Animal {
                 .extend([0, 1, 4, 0, 4, 3, 3, 4, 2].map(|i| start + i));
         } else {
             self.indices.extend([start, start + 1, start + 2]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distant_coat_keeps_the_skin_weights_and_clears_the_leg_folds() {
+        for kind in [DOG, CAT, GOAT] {
+            let mut mesh = Animal::empty(Breed(kind), false);
+            mesh.skin();
+            mesh.tail();
+            mesh.head();
+            let weights = mesh.uv.clone();
+            mesh.groom();
+
+            let mut depth = vec![0.; mesh.positions.len() / 3];
+            let mut peaks = [0.0_f32; 8];
+            for (i, d) in depth.iter_mut().enumerate() {
+                let uv = mesh.coords(i);
+                let part = uv.x.round() as u8;
+                if !matches!(part, BODY | HEAD | TAIL) {
+                    assert!(uv.x >= 7.5 || uv.y < 2.);
+                    continue;
+                }
+                let t = weights[2 * i + 1];
+                assert_eq!(weights[2 * i].to_bits(), uv.x.to_bits());
+                assert!((uv.y % 2. - t).abs() < 0.00002);
+                assert!((-2. - mesh.fibre[2 * i + 1] - t).abs() < 1e-6);
+                *d = ((uv.y * 0.5).floor() - 1.) * 0.0001;
+                assert!((0.0..0.021).contains(d));
+                peaks[part as usize] = peaks[part as usize].max(*d);
+            }
+            for part in [BODY, HEAD, TAIL] {
+                assert!(peaks[part as usize] > 0.003);
+            }
+            // An unbounded offset inverted part of the inner thigh,
+            // even on a standing cat with a dry coat.
+            for t in mesh.indices.as_chunks::<3>().0 {
+                let ids = t.map(|j| j as usize);
+                if depth[ids[0]] + depth[ids[1]] + depth[ids[2]] == 0. {
+                    continue;
+                }
+                let area = |[a, b, c]: [Vec3; 3]| (b - a).cross(c - a);
+                let skin = area(ids.map(|i| mesh.position(i)));
+                let coat = area(ids.map(|i| {
+                    mesh.position(i) + Vec3::from_slice(&mesh.normals[3 * i..]) * depth[i]
+                }));
+                assert!(skin.dot(coat) > 0., "fold in pet {kind} at {ids:?}");
+            }
         }
     }
 }

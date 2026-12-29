@@ -400,7 +400,7 @@ fn damp_tip(p:vec3<f32>,n:vec3<f32>,size:f32,part:i32,wet:f32)->vec3<f32>{
 }
 
 // Both shadow and color receive the strand length in bind space.
-fn coat_tip(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>, size:f32)->vec3<f32>{
+fn coat_point(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>, units:f32, shell:bool)->vec3<f32>{
     let info=u.custom[0];
     let coat=i32(fract(info.y)*4.);
     let cat=info.x==4.;
@@ -408,6 +408,19 @@ fn coat_tip(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>, size:f32)->vec3<f32>{
     let part=i32(round(uv.x));
     let plush=(cat && coat==1) || (dog && coat==2) || (info.x==5. && coat==1);
     let damp=coat_water(part,p.y);
+    if shell {
+        // The distant surface follows the average depth of the coat.
+        // A loose lock can swing through its neighbour. The skin cannot.
+        let depth=.0001*(units-1.);
+        let winter=select(select(.72,1.12,cat),select(1.45,.79,cat),part==7);
+        // Keep the tight folds of the leg and the collar clear.
+        let trim=select(1.,1.-1.86*uv.x-.56*uv.y,part==0);
+        let extra=select(0.,min(.014,depth*winter*trim),plush);
+        let down=select(select(.27,.43,part==7),1.43,part==0);
+        let fall=vec3(-.21,-down,0.)+n*select(.75,1.,part==7);
+        return p+n*depth*(1.-.65*damp)+fall*extra*(1.-.91*damp);
+    }
+    let size=.001*units;
     var tip=p;
     if damp>.001 {tip=damp_tip(p,n,size,part,damp);}
     if !plush {return tip;}
@@ -461,10 +474,13 @@ var<private> joint_uv:vec2<f32>;
 fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     bind_point=p;
     joint_uv=uv;
-    if uv.y<0. {
-        let encoded=-uv.y*.5;
+    // Tufts use negative lengths in millimetres. On the distant mesh
+    // a second positive interval packs the depth of the same coat.
+    let shell=uv.y>=2. && uv.x<7.5;
+    if uv.y<0. || shell {
+        let encoded=abs(uv.y)*.5;
         joint_uv.y=2.*fract(encoded);
-        bind_point=coat_tip(p,n,joint_uv,.001*floor(encoded));
+        bind_point=coat_point(p,n,joint_uv,floor(encoded),shell);
     }
     // Carry the silver tail's dense undercoat and its guard hairs
     // together. Wet fur lies closer, as does the curl under a seated cat.

@@ -122,6 +122,8 @@ fn grain(s:VertexOut,part:i32,p:vec3<f32>,width:f32)->f32 {
     let cat=u.custom[0].x==4.;
     let goat=u.custom[0].x==5.;
     let z=abs(p.z);
+    // Outer coat vertices store t separately from their packed depth.
+    let t=select(s.uv.y,-2.-s.uv2.y,s.uv2.y< -1.5);
     if part==0 {
         let y=p.y-select(select(.48,.39,cat),.493,goat);
         let fall=smoothstep(.006,.147,z);
@@ -133,7 +135,7 @@ fn grain(s:VertexOut,part:i32,p:vec3<f32>,width:f32)->f32 {
         let band=select(select(.625,.511,cat),.681,goat);
         let rise=p.y+.28*(p.x-.303)-band;
         let turn=smoothstep(-.021,.05,rise)*smoothstep(.046,.113,z);
-        let down=max(breast,s.uv.y)*(1.-turn);
+        let down=max(breast,t)*(1.-turn);
         let leg=clamp(2.5*s.uv.x,0.,1.);
         let flank=undercoat(vec2(back,p.x),width);
         let mane=undercoat(vec2(bib-.088*p.y,p.y),width);
@@ -174,7 +176,7 @@ fn grain(s:VertexOut,part:i32,p:vec3<f32>,width:f32)->f32 {
     }
     let around=(s.uv.x-round(s.uv.x))*1.25;
     let scale=select(vec2(.337,.19),vec2(.32,.62),part==7);
-    return undercoat(vec2(around,s.uv.y)*scale,width);
+    return undercoat(vec2(around,t)*scale,width);
 }
 
 // A lock narrows toward the tip. Keep the broad strands parallel as
