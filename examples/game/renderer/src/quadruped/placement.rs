@@ -52,6 +52,23 @@ pub(super) struct Plane {
 }
 
 impl Plane {
+    /// The normal step limit rejects the sides of platforms. At full
+    /// extension a paw can be farther up or down a continuous ramp.
+    /// Check halfway along the reach before accepting that height.
+    pub(super) fn reachable(at: Vec2, read: &impl Fn(Vec2) -> Option<f32>) -> Option<f32> {
+        let height = read(at)?;
+        let rise = height.abs();
+        if rise < 0.34
+            || (rise < 0.56
+                && rise < 0.10 + 0.95 * at.length()
+                && read(at * 0.5).is_some_and(|middle| (middle - height * 0.5).abs() < 0.113))
+        {
+            Some(height)
+        } else {
+            None
+        }
+    }
+
     /// Sample a centre and four points across the load-bearing part of
     /// the sole. At a ridge lift the whole foot to the highest residual.
     /// A wall above a toe is not a support plane.
@@ -120,12 +137,12 @@ pub(super) struct Step {
 impl Foot {
     /// A stride, a landing and a shuffle on the spot can all leave a
     /// print. Wait for a real lift before accepting another touchdown.
-    pub fn touchdown(&mut self, reset: bool) -> bool {
+    pub fn touchdown(&mut self, reset: bool, lift: f32) -> bool {
         if reset {
             self.in_air = false;
-        } else if self.raised > 0.019 {
+        } else if lift > 0.019 {
             self.in_air = true;
-        } else if self.raised < 0.005 {
+        } else if lift < 0.005 {
             return std::mem::take(&mut self.in_air);
         }
         false
@@ -248,6 +265,27 @@ mod tests {
         let wall = Plane::fit(Vec2::ZERO, &|p| Some(if p.x > 0.04 { 0.91 } else { 0. }));
         assert_eq!(wall.grade, Vec2::ZERO);
         assert_eq!(wall.height, 0.);
+    }
+
+    #[test]
+    fn a_long_stride_can_follow_a_ramp_but_not_a_cliff() {
+        let at = Vec2::new(0.55, 0.08);
+        for sign in [-1., 1.] {
+            let rise = sign * 0.45;
+            let ramp = |p: Vec2| Some(rise * p.x / at.x);
+            assert_eq!(Plane::reachable(at, &ramp), Some(rise));
+            for lip in [0.17, 0.42] {
+                assert_eq!(
+                    Plane::reachable(at, &|p| Some(if p.x > lip { rise } else { 0. })),
+                    None
+                );
+            }
+            assert_eq!(Plane::reachable(at, &|p| (p.x > 0.4).then_some(rise)), None);
+            assert_eq!(
+                Plane::reachable(at * 0.25, &|p| Some(rise * p.x / (0.25 * at.x))),
+                None
+            );
+        }
     }
 
     #[test]

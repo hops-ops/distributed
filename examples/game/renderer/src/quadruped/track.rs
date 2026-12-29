@@ -8,6 +8,8 @@ use glam::{DVec2, DVec3};
 pub(crate) struct Track {
     pub root: Root,
     height: f64,
+    support: f64,
+    vertical: Option<f64>,
     velocity: DVec2,
     last_state: u8,
 }
@@ -21,8 +23,20 @@ impl Track {
                 heading: step.yaw,
             },
             height: at.z,
+            support: at.z,
+            vertical: None,
             velocity: DVec2::ZERO,
             last_state: 0,
+        }
+    }
+
+    /// Distance still to fall after leaving a ledge. Ordinary smoothing,
+    /// swimming and scripted leaps do not put the animal in free fall.
+    pub fn descent(&self) -> f32 {
+        if self.vertical.is_some() {
+            (self.height - self.support).max(0.) as f32
+        } else {
+            0.
         }
     }
 
@@ -50,7 +64,7 @@ impl Track {
             let angle =
                 self.root.heading + (turn.sin().atan2(turn.cos()) * ease as f32).clamp(-rate, rate);
             self.root.heading = angle.sin().atan2(angle.cos());
-            self.height += (target.z - self.height) * if contact { 1. } else { ease };
+            self.elevate(target.z, dt, ease, contact, step.swimming || rush);
 
             // Exact step of a critically damped spring. Compensate for
             // its delay with the velocity reported by the room. Keep the
@@ -83,6 +97,31 @@ impl Track {
         }
         self.last_state = state;
         self.root.xy.extend(self.height) - owner
+    }
+
+    fn elevate(&mut self, floor: f64, dt: f64, ease: f64, contact: bool, controlled: bool) {
+        let step = self.support - floor;
+        if controlled {
+            self.vertical = None;
+        } else if self.vertical.is_none()
+            && (0.28..=1.02).contains(&step)
+            && self.height - floor > 0.18
+        {
+            // The path can leave a ramp up to 78 cm above the next
+            // support. Launch from the last lip even when smoothing
+            // is still bringing the pet up the incline.
+            self.height = self.height.max(self.support);
+            self.vertical = Some(0.82);
+        }
+        self.support = floor;
+        if let Some(speed) = self.vertical {
+            let next = speed - dt * f64::from(game_sim::mobpit::GRAVITY);
+            self.height += dt * (speed + next) * 0.5;
+            self.vertical = (self.height > floor).then_some(next);
+            self.height = self.height.max(floor);
+        } else {
+            self.height += (floor - self.height) * if contact { 1. } else { ease };
+        }
     }
 }
 
@@ -191,6 +230,48 @@ mod tests {
                 assert!(p.x - f64::from(step.offset[0]) < 0.075);
                 assert_eq!(path.root.heading, 0.);
             }
+        }
+    }
+
+    #[test]
+    fn stepping_off_a_ledge_follows_one_arc_between_snapshots() {
+        let step = walking(4.);
+        for fps in [30, 60, 120] {
+            let mut path = Track::new(DVec3::Z * 0.68, &step);
+            let dt = 1. / f64::from(fps);
+            for frame in 1..=fps / 2 {
+                let t = f64::from(frame) * dt;
+                let owner = DVec3::X * (4. * t);
+                let at = path.follow(owner, &step, 0, dt);
+                let floor =
+                    (0.68 + 0.82 * t - 0.5 * f64::from(game_sim::mobpit::GRAVITY) * t * t).max(0.);
+                assert!((at.z - floor).abs() < 1e-6);
+                assert!((f64::from(path.descent()) - floor).abs() < 1e-6);
+                // A second scene pass at the same timestamp must not
+                // advance the arc or launch another one.
+                assert_eq!(at, path.follow(owner, &step, 0, 0.));
+            }
+            assert_eq!(path.descent(), 0.);
+        }
+    }
+
+    #[test]
+    fn small_steps_water_and_scripted_travel_do_not_launch_a_drop() {
+        for (drop, swimming, state, x) in [
+            (0.18, false, 0, 0.),
+            (0.71, true, 0, 0.),
+            (0.71, false, POUNCE << 5 | FLIGHT, 0.),
+            (0.71, false, STRIKE << 5 | FLIGHT, 0.),
+            (0.71, false, CHARGE << 5 | FLIGHT, 0.),
+            (0.71, false, 0, 5.),
+            (1.62, false, 0, 0.),
+        ] {
+            let mut step = walking(6.);
+            let mut path = Track::new(DVec3::Z * drop, &step);
+            step.swimming = swimming;
+            let at = path.follow(DVec3::X * x, &step, state, 1. / 30.);
+            assert_eq!(path.descent(), 0.);
+            assert!(at.z < drop);
         }
     }
 

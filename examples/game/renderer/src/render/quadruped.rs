@@ -94,8 +94,7 @@ impl Frame<'_> {
         let (key, [x, y, z]) = locate(entity, offset, delta);
         let room = self.rooms.get(&key)?;
         let floor = room.living.support(&room.terrain, x, y)?;
-        let dh = (floor - z) / scale;
-        (dh.abs() < 0.34).then_some(dh)
+        Some((floor - z) / scale)
     }
 }
 
@@ -232,6 +231,15 @@ impl Herd {
         let root = w.track.root;
         let rotation = Quaternion::from_rotation_y(f64::from(root.heading));
         let axis = glam::Vec2::from_angle(root.heading);
+        // On an ascent the spring may still be below a platform's
+        // sloping surface. Lift the entire rendered animal with it.
+        if !step.swimming {
+            if let Some(rise) = frame.ground(e, w.offset, axis, 1., glam::Vec2::ZERO) {
+                if (0.0..0.28).contains(&rise) {
+                    w.offset.y += f64::from(rise);
+                }
+            }
+        }
         let sample = w.gait.sample(
             Stride {
                 dt: dt as f32,
@@ -240,6 +248,7 @@ impl Herd {
                 state: e.pet_status as u8,
                 guarding: step.guard > 0,
                 swimming: step.swimming,
+                descent: w.track.descent(),
                 exposure: frame.exposure(e, w.offset, breed),
                 reduced: frame.reduced,
                 root,
@@ -352,7 +361,7 @@ impl Walker {
                 y,
                 z,
                 travel: if step.swimming { SWIM } else { FOOT },
-                airborne: state >> 5 == POUNCE && state & 31 > 15,
+                airborne: self.track.descent() > 0. || (state >> 5 == POUNCE && state & 31 > 15),
                 face: self.track.root.heading,
                 ..Default::default()
             },

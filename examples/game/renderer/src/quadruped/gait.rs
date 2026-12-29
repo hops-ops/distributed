@@ -19,6 +19,7 @@ pub(crate) struct Stride {
     pub state: u8,
     pub guarding: bool,
     pub swimming: bool,
+    pub descent: f32,
     pub exposure: wet::Exposure,
     pub reduced: bool,
     pub root: Root,
@@ -121,7 +122,7 @@ impl Placement {
 
     /// Estimate the height at which this pair can still touch down.
     /// The lowest planted paw matters more than an airborne neighbour.
-    fn support(pair: &[Self], leg: Leg, walking: f32) -> f32 {
+    fn support(pair: &[Self], leg: Leg, walking: f32, floor: &impl Fn(Vec2) -> Option<f32>) -> f32 {
         let [hip, elbow, hock, toe] = leg;
         let base = (pair[0].plane.height + pair[1].plane.height) * 0.46;
         let reach = len(hip, elbow) + len(elbow, hock) + len(hock, toe) + 0.04;
@@ -131,7 +132,30 @@ impl Placement {
             p.plane.height + p.lift + toe[1] + extension - hip[1]
         };
         let low = limit(pair[0]).min(limit(pair[1]));
-        base - 0.82 * (base - low).clamp(0., 0.135) * walking
+        // A foot at full extension may already have passed the lip
+        // of a ramp. Bias the estimate back under its shoulder or hip.
+        let base = base - 0.82 * (base - low).clamp(0., 0.072) * walking;
+        let bias = 0.53 * walking * ease(0.02, 0.077, base.abs());
+        if bias > 0. {
+            let under = floor(Vec2::new(hip[0], 0.)).unwrap_or_default();
+            base + bias * (under - base)
+        } else {
+            base
+        }
+    }
+
+    /// If the terrain falls away under a moving foot, release the pad
+    /// before it pulls the shoulder or pelvis out of the torso.
+    fn release(&mut self, leg: Leg, mount: Vec2, walking: f32) {
+        if walking <= 0. {
+            return;
+        }
+        let [hip, elbow, hock, toe] = leg;
+        let length = len(hip, elbow) + len(elbow, hock) + len(hock, toe) + 0.068;
+        let dx = self.at.x - mount.x;
+        let reach = (length * length - dx * dx).max(0.).sqrt();
+        let shortage = mount.y - reach - toe[1] - self.plane.height - self.lift;
+        self.lift += shortage.max(0.) * walking;
     }
 
     /// Orient the sole about the contact point on a bank. Once airborne
@@ -289,6 +313,7 @@ impl Motion {
     }
 
     pub fn sample(&mut self, input: Stride, floor: impl Fn(Vec2) -> Option<f32>) -> Pose {
+        let floor = |at| Plane::reachable(at, &floor);
         let mut pose = [[0.; 4]; 16];
         let dt = input.dt.clamp(0., 0.12);
         self.age = (self.age + dt) % 4096.;
@@ -322,6 +347,7 @@ impl Motion {
         self.rest = if input.speed > 0.11
             || actual > 0.1
             || input.swimming
+            || input.descent > 0.
             || action != 0
             || input.guarding
         {
@@ -380,6 +406,8 @@ impl Motion {
         let moving = ease(0.02, 0.66, self.speed).max(self.water);
         let length =
             if cat { 0.735 } else { 0.79 } + 0.29 * ease(0.1, 2.25, self.speed) + 0.57 * running;
+        let steep = ease(0.12, 0.21, (self.terrain.x - self.terrain.y).abs());
+        let length = length * (1. - 0.27 * steep);
         let length = length + pivot * (0.304 - length);
         let stride = length * moving;
         let progress = if stride > 0.015 {
@@ -408,6 +436,10 @@ impl Motion {
         let heave = self.water * relax * (wave * 2. - 0.81).sin();
         front += 0.011 * heave;
         rear -= 0.004 * heave;
+        let dropping = input.descent > 0.;
+        let tuck_air = ease(0., 0.36, input.descent);
+        front -= 0.033 * tuck_air;
+        rear += 0.047 * tuck_air;
         let mut poses = [Placement::default(); 4];
         let mut contacts = [[0.; 4]; 4];
         // As the walk resolves into diagonal pairs, shorten the
@@ -466,14 +498,22 @@ impl Motion {
             let tuck = hind && lower > 0. && tuck_time > 0.025 && !attacking && water <= 0.02;
             let goal = if water > 0.02 {
                 Goal::Free
-            } else if attacking || tuck {
+            } else if attacking || tuck || dropping {
                 Goal::Reach
             } else {
                 Goal::Stride
             };
             let mut fold = 0.;
             let mut target = reach;
-            if tuck {
+            if dropping {
+                // Reach for the landing with the forelegs. Leave the
+                // hind feet above the lip while the hips clear it.
+                target = if hind {
+                    Vec2::new(-0.093 * tuck_air, 0.056 + 0.093 * tuck_air)
+                } else {
+                    Vec2::new(0.067 + 0.089 * tuck_air, 0.021 + 0.074 * tuck_air)
+                };
+            } else if tuck {
                 fold = ease(0.127, 0.39, tuck_time);
                 let swing = ease(0.025, 0.133, tuck_time) * ease(0.498, 0.384, tuck_time);
                 // On a quick push-off the chest has already passed over
@@ -510,7 +550,12 @@ impl Motion {
             let plane = if input.swimming || leap > 0.3 {
                 Plane::default()
             } else {
-                Plane::fit(at, &floor)
+                let support = Plane::fit(at, &floor);
+                if dropping && support.height < 0. {
+                    Plane::default()
+                } else {
+                    support
+                }
             };
             let swing = ((phase - stance) / (1. - stance)).clamp(0., 1.);
             let curl = -0.54
@@ -529,7 +574,6 @@ impl Motion {
                 curl: curl * ease(0.01, 0.065, height),
                 fold,
             };
-            contacts[i] = [at.x + 0.014, plane.height, at.y, ease(0.11, 0., height)];
         }
         // The spine follows the support polygon. Separate the terrain
         // response from a leap or a high-stepping front leg.
@@ -537,14 +581,18 @@ impl Motion {
         // At a steep bank the front legs flex and the hind legs reach.
         // Limit the rise across the rib cage, keeping each foot on its
         // own support. Never shear the whole spine to span a step.
-        let gait = moving * (1. - beat.extension) * (1. - beat.plant);
-        let shoulder = Placement::support(&poses[..2], self.breed.leg(false), gait);
-        let hip = Placement::support(&poses[2..], self.breed.leg(true), gait);
+        let gait = if dropping || input.swimming {
+            0.
+        } else {
+            moving * (1. - beat.extension) * (1. - beat.plant)
+        };
+        let shoulder = Placement::support(&poses[..2], self.breed.leg(false), gait, &floor);
+        let hip = Placement::support(&poses[2..], self.breed.leg(true), gait, &floor);
         let center = (shoulder + hip) * 0.5;
-        let limit = if cat { 0.09 } else { 0.115 };
+        let limit = if cat { 0.09 } else { 0.115 } + 0.049 * gait;
         let slope = (shoulder - center).clamp(-limit, limit);
         // Crouch toward the low side once the spine stops tilting.
-        let center = center - 0.74 * ((shoulder - center).abs() - limit).max(0.);
+        let center = center - 0.74 * ((shoulder - center).abs() - limit).max(0.) * (1. - gait);
         // Follow the bank without giving every step of the feet to
         // the spine. Keep jumps and the breathing rhythm independent.
         let ground = Vec2::new(center + slope, center - slope);
@@ -599,7 +647,7 @@ impl Motion {
         if graze > 0. {
             yaw += graze * (0.158 * (idle * 1.35).sin() - yaw);
             let chew = 0.62 + 0.045 * (idle * 2.71).sin();
-            let bend = grazing_bend(front, yaw, chew, idle, &floor);
+            let bend = grazing_bend(front, yaw, chew, idle, floor);
             pitch += graze * (chew - pitch);
             neck += graze * (bend - neck);
         }
@@ -627,7 +675,7 @@ impl Motion {
                     age: idle * relax,
                     turn: self.turn,
                 },
-                &floor,
+                floor,
             )
         };
         // Lift immediately over a rock, ease down on the far side.
@@ -684,7 +732,7 @@ impl Motion {
             let base = if hind { 2 } else { 0 };
             for side in 0..2 {
                 let i = base + side;
-                let foot = poses[i];
+                let foot = &mut poses[i];
                 let at = foot.at;
                 let advance = at.x - toe[0] - 0.284 * foot.fold;
                 let expression = [
@@ -701,6 +749,13 @@ impl Motion {
                     hip[0] + Placement::GLIDE * advance + tuck * lower,
                     hip[1] + rise + self.bank * at.y,
                 );
+                foot.release(rest, mount, gait);
+                let load = if dropping {
+                    0.
+                } else {
+                    ease(0.11, 0., foot.lift)
+                };
+                contacts[i] = [at.x + 0.014, foot.plane.height, at.y, load];
                 let (leg, grade) = foot.solve(rest, hind, leap, lower, mount);
                 pose[12 + i] = [at.y, grade.x, grade.y, expression];
                 write_leg(&mut pose[4 + i * 2..], leg);
@@ -709,10 +764,9 @@ impl Motion {
         Pose {
             rows: pose,
             contacts,
-            landed: self
-                .feet
-                .each_mut()
-                .map(|foot| foot.touchdown(travel.reset || input.swimming)),
+            landed: std::array::from_fn(|i| {
+                self.feet[i].touchdown(travel.reset || input.swimming, poses[i].lift)
+            }),
             progress: beat.t,
         }
     }
@@ -732,6 +786,7 @@ mod tests {
             state: 0,
             guarding: false,
             swimming: false,
+            descent: 0.,
             exposure: wet::Exposure::default(),
             reduced: false,
             owner: glam::Vec3::ZERO,
@@ -1099,6 +1154,7 @@ mod tests {
                             state: 0,
                             guarding: false,
                             swimming: false,
+                            descent: 0.,
                             exposure: wet::Exposure::default(),
                             reduced: false,
                             owner: glam::Vec3::ZERO,
@@ -1202,6 +1258,7 @@ mod tests {
                     state: 0,
                     guarding: true,
                     swimming: false,
+                    descent: 0.,
                     exposure: wet::Exposure {
                         rain: 1.,
                         depth: 0.,
@@ -1222,6 +1279,50 @@ mod tests {
                 assert!((pose.rows[5 + 2 * i][3] - rest - floor).abs() < 1e-6);
             }
             assert!((1.0..1.5).contains(&pose.rows[3][3]));
+        }
+    }
+
+    #[test]
+    fn a_drop_tucks_the_hind_legs_then_releases_footprints_on_landing() {
+        for kind in [DOG, CAT, GOAT] {
+            let breed = Breed(kind);
+            for fps in [30, 60, 120] {
+                let mut motion = Motion::new(breed, 11);
+                let dt = 1. / fps as f32;
+                let mut events = 0;
+                for i in 0..fps {
+                    let t = i as f32 * dt;
+                    let root = Root {
+                        xy: glam::DVec2::X * f64::from(4.5 * t),
+                        ..Root::default()
+                    };
+                    let mut stride = ground_stride(dt, 4.5, root);
+                    let fall = t - 0.25;
+                    if fall >= 0. {
+                        stride.descent = (0.72 + 0.82 * fall
+                            - 0.5 * game_sim::mobpit::GRAVITY * fall * fall)
+                            .max(0.);
+                    }
+                    let gap = stride.descent;
+                    let pose = motion.sample(stride, |_| Some(-gap / breed.scale()));
+                    check_legs(&pose, breed);
+                    if gap > 0. {
+                        assert!(pose.contacts.iter().all(|p| p[3] == 0.));
+                        assert!(!pose.landed.contains(&true));
+                        if gap > 0.42 {
+                            assert!(pose.rows[9][3] > pose.rows[5][3]);
+                        }
+                    } else if fall > 0. {
+                        for (j, mark) in pose.landed.iter().enumerate() {
+                            if *mark {
+                                assert!(pose.contacts[j][3] > 0.99);
+                                events += 1;
+                            }
+                        }
+                    }
+                }
+                assert!(events >= 4);
+            }
         }
     }
 
@@ -1275,6 +1376,7 @@ mod tests {
                         state: 0,
                         guarding: false,
                         swimming: false,
+                        descent: 0.,
                         exposure: wet::Exposure::default(),
                         reduced: false,
                         owner: glam::Vec3::ZERO,
@@ -1411,6 +1513,7 @@ mod tests {
                             state,
                             guarding: action == GUARD,
                             swimming: water,
+                            descent: 0.,
                             exposure: wet::Exposure::default(),
                             reduced: false,
                             owner: glam::Vec3::ZERO,
