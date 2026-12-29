@@ -90,8 +90,10 @@ impl Flock {
             concat!(
                 include_str!("sunlight.wgsl"),
                 "\n",
+                include_str!("charm.wgsl"),
                 include_str!("raptor.wgsl"),
                 "\n",
+                include_str!("charm-color.wgsl"),
                 include_str!("raptor-color.wgsl")
             ),
             &[super::around(climate), include_str!("raptor-surface.wgsl")].join("\n"),
@@ -109,6 +111,7 @@ impl Flock {
             let shadow = ShadowProgram::new(
                 gpu.renderer(),
                 concat!(
+                    include_str!("charm.wgsl"),
                     include_str!("raptor.wgsl"),
                     "\nfn shade(s:VertexOut,c:vec4<f32>)->vec4<f32>{return c;}"
                 ),
@@ -207,7 +210,8 @@ impl Flock {
                 .map(|a| a.perch(gpu.scene_mut(), body.root))
                 .transpose()?;
             let reduced = frame.reduced;
-            let sample = bird.flight.sample(step(e, frame, socket), indoors);
+            let mut sample = bird.flight.sample(step(e, frame, socket), indoors);
+            sample.uniforms[3][3] += crate::charm::packed(e.pet_charm);
             ribbons.sync(
                 gpu,
                 body.root,

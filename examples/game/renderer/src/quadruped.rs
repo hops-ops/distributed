@@ -125,13 +125,15 @@ pub(crate) fn skin() -> String {
         write!(source, "vec3<f32>({x:?},{y:?},{z:?}),").unwrap();
     }
     source.push_str(");\n");
-    source.push_str("const tag_hinge = array<vec2<f32>,3>(");
+    source.push_str("const tag_hinge = array<vec3<f32>,3>(");
     for breed in [Breed(DOG), Breed(CAT), Breed(GOAT)] {
         let [x, y] = breed.hinge();
-        write!(source, "vec2<f32>({x:?},{y:?}),").unwrap();
+        let clasp = breed.clasp_height();
+        write!(source, "vec3<f32>({x:?},{y:?},{clasp:?}),").unwrap();
     }
     source.push_str(");\n");
     tail::write_bind(&mut source);
+    source.push_str(include_str!("render/charm.wgsl"));
     source.push_str(include_str!("render/quadruped.wgsl"));
     source
 }

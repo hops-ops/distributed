@@ -7,7 +7,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let v=normalize(-s.view_position);
     // The surface normal follows the bending primary, including its twist.
     let g=cross(dpdy(s.view_position),dpdx(s.view_position));
-    let wing=part==1 || part==2 || part>=14;
+    let wing=part==1 || part==2 || (part>=14 && part<26);
     if wing && dot(g,g)>1.e-19 {
         m.normal=normalize(select(-g,g,dot(v,g)>0.));
     }
@@ -29,7 +29,14 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let shift=dpdx(down_relief)*a+dpdy(down_relief)*b;
     let bump=shift*sign(area)/max(1.e-11,abs(area));
     m.normal=normalize(m.normal-bump/max(1.,length(bump)*3.3));
-    if part==4 {
+    if part>=26 {
+        if part==28 && dot(g,g)>1.e-19 {
+            m.normal=normalize(select(-g,g,dot(v,g)>0.));
+        }
+        m.metalness=charm_metal;
+        m.roughness=select(.21+.12*charm_metal,.53-.28*charm_metal,part==29);
+        m.emissive+=charm_light*(.82+.71*length(sheen.rgb)+.34*edge);
+    } else if part==4 {
         m.roughness=mix(.74,.14,eye_wet);
         m.emissive=color*(.04+.27*eye_wet)+glint*vec3(.96,1.,1.12);
     } else if part==6 || part==11 {
@@ -44,9 +51,9 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         m.emissive+=edge*(color*.025+vec3(.008,.005,.003));
     }
     // The same charge travels along the vanes during the stoop and mend.
-    if part==1 || part==2 || part>=16 {
+    if part==1 || part==2 || (part>=16 && part<26) {
         // A narrow gold or silver band grows in with the level-two trait.
-        let rank=u.custom[3].w;
+        let rank=floor(u.custom[3].w);
         if rank>=2. {
             let band=1.-smoothstep(.014,.039,abs(s.uv.y-.86));
             let trim=mix(vec3(.66,.31,.053),vec3(.21,.69,.74),u.custom[3].y);

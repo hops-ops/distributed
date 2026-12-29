@@ -73,7 +73,23 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let dither=fract(52.9829189*fract(dot(floor(s.clip.xy),vec2(.06711056,.00583715))));
     if u.custom[4].y<.5 && coverage<=dither {discard;}
     bird_ink=base.rgb;
-    if joint==4. {
+    if joint==29. {
+        let x=cos(3.141593*coord.x);
+        let y=coord.y;
+        let holes=smoothstep(-.68,-.16,sin(164.*y));
+        let seam=(1.-smoothstep(.032,.125,abs(x-.61)))*holes*narrow;
+        let buckle=1.-smoothstep(.016,.023,abs(y-.172));
+        let lip=1.-smoothstep(.08,.36,abs(x));
+        let dye=base.rgb*(.97+.09*sin(y*223.+x*14.)+.8*lip);
+        let metal=select(vec3(.486,.273,.092),vec3(.88,.568,.178),charm_code(u.custom[3].w)>=4);
+        bird_ink=mix(mix(dye,vec3(.47,.31,.164),seam),metal,buckle);
+        down_relief=.00051*seam+.00092*buckle;
+        charm_metal=.69*buckle;
+        charm_light=.21*buckle*metal;
+    } else if joint>=26. {
+        bird_ink=trinket(s.uv,u.custom[3].w,base.r,aa);
+        down_relief=charm_relief;
+    } else if joint==4. {
         bird_ink=raptor_eye(s,base.rgb,vec2(coord.x,2.*coord.y-1.),aa);
     } else if joint==7. || joint==8. {
         let tip=smoothstep(.22,.94,coord.y);

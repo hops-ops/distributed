@@ -260,9 +260,14 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let p=vec3(s.uv1,s.uv2.x);
     let spread=max(length(dpdx(p)),length(dpdy(p)));
     let dither=fract(52.9829189*fract(dot(floor(s.clip.xy),vec2(.06711056,.00583715))));
-    let focus=fract(u.custom[0].y*4.)>.25;
+    let focus=fract(u.custom[0].y*4.)>=.5;
     let fade=select(1.,.32,focus);
     if smoothstep(.26*fade,.65*fade,distance)<=dither {discard;}
+    if part>=26. {
+        pigment=trinket(s.uv,u.custom[0].y,base.r,width*2.);
+        fibre_height=charm_relief;
+        return vec4(pigment,base.a);
+    }
     pigment=coat_pigment(i32(part),base.rgb);
     if part==2. && s.uv2.y<0. {pigment=lip(p,spread,pigment);}
     // Keep the warm ear lining visible under white and black markings.

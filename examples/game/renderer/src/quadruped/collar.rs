@@ -4,6 +4,7 @@ use super::mesh::*;
 use super::{Breed, CAT, DOG, GOAT};
 use std::f32::consts::TAU;
 
+const CLASP: f32 = 0.979;
 const GOLD: u32 = 0xd8a653;
 const SHADOW: u32 = 0x75431d;
 
@@ -35,6 +36,9 @@ impl Breed {
             half,
             leather: rgb(leather),
         }
+    }
+    pub(super) fn clasp_height(self) -> f32 {
+        self.band().fit(0., CLASP, 0.014)[1]
     }
     pub(super) fn hinge(self) -> [f32; 2] {
         let band = self.band();
@@ -77,6 +81,7 @@ impl Animal {
             }
             self.buckle(&band);
         }
+        self.clasps(&band);
         let [x, y] = self.breed.hinge();
         // Two interlocking rings. The first is fixed to the strap.
         self.patch(BRASS, [6, 20], |t, u| {
@@ -101,6 +106,26 @@ impl Animal {
             self.bell(x + 0.008, y - 0.022);
         } else {
             self.badge(x + 0.007, y - 0.023);
+        }
+    }
+
+    fn clasps(&mut self, band: &Band) {
+        let radius = match self.breed.0 {
+            CAT => 0.031,
+            DOG => 0.039,
+            _ => 0.041,
+        };
+        let mut settings = crate::charm::Setting {
+            positions: &mut self.positions,
+            colors: &mut self.colors,
+            uv: &mut self.uv,
+            indices: &mut self.indices,
+        };
+        for angle in [-CLASP, CLASP] {
+            let fit = |dy, da| glam::Vec3::from(band.fit(dy, angle + da, 0.014));
+            let up = fit(0.001, 0.) - fit(-0.001, 0.);
+            let side = fit(0., 0.01) - fit(0., -0.01);
+            settings.place(fit(0., 0.), up.cross(side), radius);
         }
     }
 

@@ -421,6 +421,8 @@ type Drawn = {
 	gear?: number;
 	pet?: number;
 	pet_coat?: number;
+	/** Confirmed charm, including the mastery flag. */
+	pet_charm?: number;
 	pet_status?: number;
 	pet_offset?: number;
 	pet_focus?: boolean;
@@ -536,6 +538,7 @@ function drawnOf(entity: RenderedEntity, mine: boolean, wave?: { depth: number; 
 		gear: player.gear,
 		pet: petKind(player.pet) || undefined,
 		pet_coat: petCoat(player.pet) || undefined,
+		pet_charm: (player.pet >> 5) || undefined,
 		pet_status: player.petStatus || undefined,
 		pet_offset: player.petOffset || undefined,
 		pet_level: player.pet ? player.level : undefined,

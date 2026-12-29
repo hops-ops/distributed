@@ -72,6 +72,15 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     }
     let energy=select(select(vec3(.06,.54,1.),vec3(1.,.29,.032),info.x==4.),vec3(.82,.92,.17),info.x==5.);
     let strength=max(info.w,floor(u.custom[3].w)*.66);
+    if part>=26 {
+        let facet=cross(dy,dx);
+        if part==28 && dot(facet,facet)>1.e-19 {
+            m.normal=normalize(select(-facet,facet,dot(v,facet)>0.));
+        }
+        m.metalness=charm_metal;
+        m.roughness=.21+.12*charm_metal;
+        m.emissive+=charm_light*(.82+.71*strength+.34*edge);
+    }
     if part==19 {
         m.emissive+=inlay*(vec3(.335,.209,.081)+energy*(.23+1.27*strength));
     }

@@ -329,6 +329,18 @@ test('only the owner sees bond XP and both players see a confirmed charm', { tim
 		assert.equal(await list.locator('.pet-bond').textContent(), 'Bond 2');
 		assert.equal(await star.isDisabled(), true, 'no change during ability recovery');
 		const peer = await openPit(h, 'webgpu', 'Birch', 'pit.0.0', { world: 'grid', explore: '1' });
+		// Both pages render the same cat. Observe the WebGPU draw packets
+		// as well as the room byte so that an omitted charm is caught.
+		await peer.page.keyboard.press('KeyK'); // include off-screen players
+		await Promise.all([page, peer.page].map(p => p.evaluate(() => {
+			const view = window.mobpit.renderer;
+			const sync = view.sync.bind(view);
+			view.sync = (json, dt) => {
+				sync(json, dt);
+				const pet = JSON.parse(json).find(e => e.pet === 4);
+				window.presentedGear = pet?.pet_coat === 1 ? (pet.pet_charm ?? 0) : undefined;
+			};
+		})));
 		await page.bringToFront();
 		await page.setViewportSize({ width: 844, height: 390 });
 		await list.getByRole('button', { name: 'Silver coat' }).tap();
@@ -337,6 +349,8 @@ test('only the owner sees bond XP and both players see a confirmed charm', { tim
 			await page.waitForFunction(gear => window.mobpit.pit.me().fields.pet === gear, expected);
 			await peer.page.waitForFunction(gear => window.mobpit.client.render().some(e =>
 				e.fields.name === 'Sage' && e.fields.pet === gear), expected);
+			await Promise.all([page, peer.page].map(p =>
+				p.waitForFunction(charm => window.presentedGear === charm, expected >> 5)));
 		};
 		await visibleGear(4 | 1 << 3 | 2 << 5);
 		const skills = list.locator('.pet-skills dd');

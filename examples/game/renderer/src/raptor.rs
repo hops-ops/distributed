@@ -113,6 +113,7 @@ impl Plumage {
             indices: Vec::with_capacity(3 * triangles),
         };
         breast::build(&mut m, owl);
+        breast::clasp(&mut m, owl);
         wing::build(&mut m, owl);
         head::Head::new(owl).build(&mut m);
         for sign in [-1., 1.] {
@@ -132,6 +133,7 @@ mod tests {
     fn color_and_shadow_can_deform_the_same_joints() {
         let source = concat!(
             "struct Pose {custom:array<vec4<f32>,6>}; var<private> u:Pose;\n",
+            include_str!("render/charm.wgsl"),
             include_str!("render/raptor.wgsl")
         );
         let shader = naga::front::wgsl::parse_str(source)

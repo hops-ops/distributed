@@ -87,10 +87,19 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     let pivots=head_bind[i32(info.x)-3];
     let neck=pivots.xy;
     let skull=pivots.zw;
+    // Rotate the whole clasp by the neck weight at its pin. Bending
+    // each edge separately would squash the stone when the goat grazes.
+    if joint>=26 {
+        if !charm_shown(joint,info.y) {return vec3(0.);}
+        let height=tag_hinge[i32(info.x)-3].z;
+        let weight=smoothstep(neck.y-.046,skull.y-.031,height);
+        let xy=neck+animal_turn(p.xy-neck,nod.x*weight);
+        return vec3(xy.x-.055*trunk.w,xy.y+trunk.x,p.z);
+    }
     // Only the tack sewn to the band deforms with the neck. Swing
     // the metal as a rigid piece beneath its ring, even when grazing.
     if joint==19 || joint==24 {
-        let hinge=tag_hinge[i32(info.x)-3];
+        let hinge=tag_hinge[i32(info.x)-3].xy;
         let scarf=smoothstep(neck.y-.046,skull.y-.031,hinge.y);
         let anchor=neck+animal_turn(hinge-neck,nod.x*scarf);
         let stir=sin(info.z*4.61)*.074+u.custom[15].w*.061;

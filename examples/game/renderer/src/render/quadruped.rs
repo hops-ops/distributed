@@ -103,6 +103,7 @@ impl Herd {
             &[
                 include_str!("sunlight.wgsl"),
                 &skin,
+                include_str!("charm-color.wgsl"),
                 include_str!("quadruped-color.wgsl"),
                 include_str!("quadruped-tack.wgsl"),
             ]
@@ -251,7 +252,7 @@ impl Herd {
         w.landed = sample.landed;
         // The first two fractional bits select a coat. A third bit
         // keeps the focused pet visible at portrait distance.
-        pose[0][1] += 0.25 * f32::from(e.pet_coat.min(2));
+        pose[0][1] += 0.25 * f32::from(e.pet_coat.min(2)) + crate::charm::packed(e.pet_charm);
         // Follow the jump without bobbing on ordinary strides.
         w.rise = f64::from((pose[1][0] + pose[1][1] - 0.19).max(0.) * 0.5);
         if e.mine && e.pet_focus {

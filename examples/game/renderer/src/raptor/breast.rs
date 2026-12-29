@@ -78,6 +78,36 @@ impl Palette {
     }
 }
 
+const STRAP: u8 = 29;
+
+/// Set the pin on the slope of the keel, just clear of the coverts.
+/// Keep the same seating with the lower resolution body.
+pub(super) fn clasp(m: &mut Plumage, owl: bool) {
+    let fit = |dt: f32| Vec3::from(surface(0.753 + dt, PI, 0.013, owl));
+    let tangent = fit(0.001) - fit(-0.001);
+    let mut setting = crate::charm::Setting {
+        positions: &mut m.positions,
+        colors: &mut m.colors,
+        uv: &mut m.uv,
+        indices: &mut m.indices,
+    };
+    setting.place(fit(0.), tangent.cross(Vec3::Z), 0.034);
+    // A split leather loop passes under the setting, then disappears
+    // beneath the scapular feathers short of the moving wing joint.
+    let hide = Vec3::from(linear(if owl { 0x364957 } else { 0x673921 }));
+    for side in [-1., 1.] {
+        m.grid(STRAP, [22, 8], [10, 5], |t, u| {
+            let (across, thick) = (u * TAU).sin_cos();
+            let arch = (1.2 * PI * t).sin();
+            let x = 0.752 + 0.061 * arch - 0.154 * t * t + 0.018 * across;
+            let az = PI + side * (0.092 + 1.726 * t);
+            let lift = 0.0133 + 0.0036 * thick - 0.028 * ease(0.68, 1., t);
+            let leather = hide * (0.64 + 0.46 * thick);
+            (surface(x, az, lift, owl), leather.into())
+        });
+    }
+}
+
 pub(super) fn build(m: &mut Plumage, owl: bool) {
     let palette = if owl {
         Palette {

@@ -12,6 +12,9 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     let body=u.custom[1];
     var q=p;
     feather_normal=n;
+    if joint>=26 {
+        return select(vec3(0.),p,charm_shown(joint,u.custom[3].w));
+    }
     if joint==1 || joint>=14 {
         let side=sign(p.z);
         let span=abs(p.z);

@@ -26,6 +26,9 @@ mod raptor;
 mod companion_clock;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod charm;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod quadruped;
 
 #[cfg(any(target_arch = "wasm32", test))]
