@@ -71,6 +71,14 @@ impl Kit {
         }
     }
 
+    fn pistol_extension(self) -> f32 {
+        if code(self.parts, MAGAZINE) > 0 {
+            25.
+        } else {
+            0.
+        }
+    }
+
     pub fn muzzle_end(self, s: Sockets) -> f32 {
         s.muzzle
             + match code(self.parts, MUZZLE) {

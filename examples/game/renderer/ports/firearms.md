@@ -35,6 +35,13 @@ handling simulation to Mob Pit's input sampler. The workbench, HUD and
 controller share one loadout. Settings, seed, loadout and Warden results
 are local to the browser. Blocked storage falls back to the current session.
 
+The [range card](../../client/src/mobpit/arms/range.ts) in **Loadout**
+shows direct damage at the four marked distances. Each figure is for
+one hit, so the Breakwater lists damage per pellet. A dash means the
+round cannot reach that far. Flight time and drop assume level aim.
+Fittings update the same numbers used by the drill. The range reports
+the actual distance to contact, which can differ from the painted mark.
+
 - [Shape](../src/firearms/shape.rs) sweeps sections, rounds edges and
   generates vertex normals. [Weapons](../src/firearms/weapons.rs) describe
   the five receivers in millimetres, right, up and forward. The seed

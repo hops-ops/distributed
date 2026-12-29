@@ -127,7 +127,10 @@ test(
 			await a.locator('[data-number]').press('Tab');
 			// A workbench preview uses the fitted muzzle without spending a
 			// round, announcing a shot to peers, or changing the serial.
+			const torso = a.locator('.fp-ballistics tbody tr').first().locator('td');
+			assert.deepEqual(await torso.allTextContents(), ['27', '27', '21', '19']);
 			await a.locator('[data-fit="4"]').click();
+			assert.deepEqual(await torso.allTextContents(), ['27', '25', '19', '19']);
 			const audition = a.locator('[data-act="audition"]');
 			await audition.click();
 			const [report] = await cues(a, 'shot');
@@ -309,7 +312,10 @@ test(
 			assert.equal(await page.locator('.fp-panel[open]').getAttribute('data-tab'), 'bench');
 			await pressPad(page, 15);
 			await pressPad(page, 0);
-			assert.equal((await stats(page)).id, 'rifle');
+			const selection = await stats(page);
+			assert.equal(selection.id, 'rifle');
+			await page.waitForFunction((n) => window.mobpit.renderer.firearmStats()[3] > n, selection.gpu[3]);
+			assert.equal((await stats(page)).gpu[0], 3, 'the next workbench frame must show the selected rifle');
 			await pressPad(page, 13);
 			await pressPad(page, 13);
 			await pressPad(page, 15);

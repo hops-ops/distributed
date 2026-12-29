@@ -325,8 +325,22 @@ impl Frame {
             let [panel, yaw, tilt] = self.bench;
             let width = 1. - panel.clamp(0., 0.9);
             let bottom = (-panel).clamp(0., 0.9);
-            let span = (1.62 * aspect * width).min(1.74 * (1. - bottom));
-            let z = (length * FOCAL / span).max(435.);
+            let span = (1.62 * aspect * width).min(1.67 * (1. - bottom));
+            // The pistol is nearly as tall as it is long. Include the grip
+            // and the heel of a fitted magazine when framing it, even as it
+            // turns towards the camera.
+            let (axis, distance) = if pistol {
+                // Keep the near end clear of the distance table. The
+                // closer the heel can swing, the more depth it needs.
+                let extension = kit.pistol_extension();
+                (
+                    -49. - extension * 0.5,
+                    length * 0.5 + (410. + 1.5 * extension) / (1. - bottom),
+                )
+            } else {
+                (-24., 435.)
+            };
+            let z = (length * FOCAL / span).max(distance);
             let at = vec3(0., 0., z);
             let drift = if self.reduced {
                 0.
@@ -334,7 +348,7 @@ impl Frame {
                 4. * (0.6 * self.time).sin()
             };
             let q = rotation(vec3(-77. + drift + yaw, 4., -12. + tilt));
-            let centre = vec3(0., -24., length * 0.5 - rear);
+            let centre = vec3(0., axis, length * 0.5 - rear);
             bench = [1. - width, 1., bottom, span];
             transforms.fill(Mat4::ZERO);
             for part in [Part::Body, Part::Action, Part::Magazine, Part::Trigger] {
@@ -396,6 +410,51 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unzoomed_stock_and_extended_magazines_clear_the_bench_readouts() {
+        // At 740 CSS pixels high the distances begin at 73% of the screen.
+        // Beyond 15 degrees of tilt the readout is hidden for inspection.
+        for (slot, parts) in [
+            (2, 0),
+            (2, 64),
+            (2, 68),
+            (2, 72),
+            (3, 66),
+            (4, 80),
+            (5, 72),
+            (8, 0),
+        ] {
+            let kit = Kit::checked(slot, parts, 29).unwrap();
+            let mesh = kit.build(Detail::Full);
+            for yaw in [0., 75., 180., 255.] {
+                for tilt in [-15., 0., 15.] {
+                    let frame = Frame {
+                        slot,
+                        parts,
+                        preview: true,
+                        bench: [0.23, yaw, tilt],
+                        inspection: [0., 0., 1.],
+                        ..Frame::default()
+                    };
+                    let u = frame.uniforms(kit, 2., [0.; 4]);
+                    let transforms = u.matrices.map(|m| Mat4::from_cols_array_2d(&m));
+                    for v in &mesh.vertices {
+                        let m = transforms[v.part as usize];
+                        if m == Mat4::ZERO {
+                            continue;
+                        }
+                        let p = m.transform_point3(Vec3::from_array(v.position));
+                        let y = (1. - p.y * FOCAL / p.z) * 0.5;
+                        assert!(
+                            (0.12..0.71).contains(&y),
+                            "{slot}/{parts} at {yaw}/{tilt} overlaps at {y}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn portrait_keeps_the_resting_sight_in_frame_and_aims_at_the_same_pixel() {

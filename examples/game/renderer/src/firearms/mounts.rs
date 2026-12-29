@@ -7,11 +7,7 @@ impl Shape {
             self.magazine(code(kit.parts, MAGAZINE) > 0, kit.slot == 3);
         } else if kit.slot == 2 {
             self.part = Part::Magazine;
-            let extra = if code(kit.parts, MAGAZINE) > 0 {
-                25.
-            } else {
-                0.
-            };
+            let extra = kit.pistol_extension();
             // Keep the magazine and heel plate on the grip axis through
             // both the short and extended builds.
             self.rotate(

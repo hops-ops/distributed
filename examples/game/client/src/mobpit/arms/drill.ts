@@ -7,7 +7,7 @@ import { fit } from './attachments.ts';
 import { type feedback, scene } from './feedback.ts';
 import { distance, Pierce, type V3 } from './flight.ts';
 import { ReportedPaths } from './reports.ts';
-import { damageAt, isGun, loadoutAt } from './loadouts.ts';
+import { isGun, loadoutAt, pointsAt } from './loadouts.ts';
 import { LIVE, READY, ROUND, OVER, Tally } from './match.ts';
 import { MOVES } from './moves.ts';
 import { type Fire } from './recap.ts';
@@ -161,9 +161,7 @@ export class Drill {
 					const met = meetShape(shape, [b.x, b.y, YARD.floor], p, dir, n);
 					if (met) {
 						const at = p.map((x, i) => x + dir[i] * met.t) as V3;
-						// Ballistics::points rounds and caps before the room applies the share.
-						const base = damageAt(kit, flown + met.t, partClass(met.part));
-						const points = Math.min(100, Math.round(base)) * pierce.share();
+						const points = pointsAt(kit, flown + met.t, partClass(met.part)) * pierce.share();
 						this.#hit(at, points, met.part, g, g.shot, round);
 						break;
 					}

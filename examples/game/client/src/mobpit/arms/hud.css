@@ -706,6 +706,51 @@ body:has(.fp-panel[open]) .labels {
 	color: white;
 	font-size: 17px;
 }
+.fp-ballistics {
+	margin: 18px auto 0;
+	width: 100%;
+	border-collapse: collapse;
+	font: 600 12px/1.35 ui-monospace, monospace;
+	font-variant-numeric: tabular-nums;
+	text-align: right;
+	color: var(--bone);
+}
+.fp-ballistics :is(th, td) {
+	padding: 3px 4px;
+}
+.fp-ballistics th:first-child {
+	text-align: left;
+	font: 600 11px/1.35 system-ui, sans-serif;
+}
+.fp-ballistics thead {
+	border-block: 1px solid var(--rail);
+	color: var(--mint);
+}
+.fp-ballistics thead th:first-child {
+	color: var(--gold);
+	text-transform: uppercase;
+	letter-spacing: 0.08em;
+}
+.fp-ballistics tbody th,
+.fp-ballistics td[aria-label] {
+	color: var(--fine);
+}
+/* Keep the figures next to the build while changing fittings. In a small
+   window the same table scrolls with the controls below the last socket. */
+@media (min-width: 980px) and (min-height: 740px) {
+	.fp-ballistics {
+		position: fixed;
+		bottom: 12dvh;
+		left: calc(50vw + 195px + clamp(6px, 2vw, 40px));
+		transform: translateX(-50%);
+		width: min(480px, 43vw);
+		pointer-events: none;
+		text-shadow: 0 1px 3px #061219;
+	}
+	.fp-panel:has(.fp-inspect:is(:active, [data-tilted], [data-zoom]:not([data-zoom='1.0']))) .fp-ballistics {
+		visibility: hidden;
+	}
+}
 .fp-finishes button {
 	flex: 1;
 	background: var(--paint);

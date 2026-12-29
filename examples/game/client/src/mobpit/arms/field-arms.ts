@@ -798,8 +798,11 @@ export function fieldArms(o: Options) {
 		}
 		if (camera.view() !== 'first') camera.setView('first');
 		const opts = options();
-		const g = play.gunOf(play.weapon);
-		const ads = smooth(play.ads);
+		// A selection changes the workbench immediately. The held weapon
+		// still completes its normal put-away and draw on the input clock.
+		const preview = hud.preview;
+		const g = play.gunOf(preview ? id : play.weapon);
+		const ads = preview ? 0 : smooth(play.ads);
 		motion.mode = opts.viewMotion;
 		const shown = emphasis.step(elapsed);
 		const move = motion.step({ dt: Math.min(dt, shown), travel, speed, strafe, sprint, air, vertical, lean });
@@ -811,13 +814,13 @@ export function fieldArms(o: Options) {
 		const hipFov = verticalFov(opts.fov + move.widen, aspect);
 		const aimed = hipFov + (zoomedFov(hipFov, g.zoom) - hipFov) * ads;
 		focal = focalRatio(aimed, hipFov);
-		const lens = opticWanted(opts.renderedOptic, g.optic, true);
+		const lens = !preview && opticWanted(opts.renderedOptic, g.optic, true);
 		const scope = lens ? lensShown(play.ads) : 0;
 		const fov = lens && g.optic ? surroundFov(hipFov, ads, g.optic) : aimed;
 		const flat = !!g.scope && !lens && ads > 0.92;
 		const focusAt = focus.step({ dt, aimed: ads, reloading: !!play.reload, scope });
 		const blur =
-			!hud.preview && focusWanted(opts, { flashes: reduceFlashes(), motion: opts.viewMotion !== 'full' })
+			!preview && focusWanted(opts, { flashes: reduceFlashes(), motion: opts.viewMotion !== 'full' })
 				? radii(focusAt, 1)
 				: { sights: 0, reload: 0 };
 		const { dp, dr } = flourishPose(play.flourish, play.weapon);
@@ -868,9 +871,9 @@ export function fieldArms(o: Options) {
 			dry: !play.mag,
 			shift,
 			turn,
-			preview: hud.preview,
-			bench: hud.preview ? hud.bench : undefined,
-			inspection: hud.preview ? hud.inspection : undefined
+			preview,
+			bench: preview ? hud.bench : undefined,
+			inspection: preview ? hud.inspection : undefined
 		};
 		camera.setFirearm(JSON.stringify({ ...frame, flat }));
 		sceneActive = true;
