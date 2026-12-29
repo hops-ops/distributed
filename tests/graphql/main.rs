@@ -20,6 +20,8 @@ mod graphql_identity;
 #[cfg(all(feature = "graphql", any(feature = "sqlite", feature = "postgres")))]
 mod graphql_literal_text;
 #[cfg(all(feature = "graphql", feature = "sqlite"))]
+mod graphql_live_oracle;
+#[cfg(all(feature = "graphql", feature = "sqlite"))]
 mod graphql_oidc_authentik;
 #[cfg(all(feature = "graphql", feature = "sqlite"))]
 mod graphql_oidc_keycloak;
