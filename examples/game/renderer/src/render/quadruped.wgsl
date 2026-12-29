@@ -104,8 +104,21 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             q=vec3(hinge+animal_turn(q.xy-hinge,-tail.z),q.z);
         }
         if joint==3 {
-            let twitch=sin(info.z*17.+sign(p.z))*.15*smoothstep(.72,1.,cos(info.z*1.86+sign(p.z)));
-            q.x+=twitch*max(0.,p.y-skull.y);
+            let side=sign(p.z);
+            let goat=info.x==5.;
+            let anchor=select(select(vec3(.375,.786,.079),vec3(.353,.663,.078),cat),vec3(.399,.83,.066),goat);
+            let base=anchor*vec3(1.,1.,side);
+            let folded=smoothstep(.0,.48,uv.y);
+            let pulse=sin(info.z*16.+side*.9)*smoothstep(.785,1.,cos(info.z*1.96+side*1.39));
+            let alert=nod.z*.24+u.custom[12].w*.36;
+            let twitch=(.26*pulse+.061*sin(info.z*2.71+side))*side;
+            let pinned=info.w*.25+smoothstep(.16,.31,tail.z)*.21;
+            let yaw=folded*(twitch-alert+side*pinned);
+            let pitch=folded*(.17*pulse-.26*pinned+.052*side*nod.z);
+            let d=q-base;
+            let twist=animal_turn(d.xz,yaw);
+            let tip=animal_turn(vec2(d.y,twist.y),pitch*side);
+            q=base+vec3(twist.x,tip);
         }
         let strap=joint==8 || joint==9 || joint==19;
         let scarf=smoothstep(neck.y-.046,skull.y-.031,p.y);

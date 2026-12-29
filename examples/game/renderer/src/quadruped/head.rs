@@ -135,31 +135,47 @@ impl Animal {
     fn ear(&mut self, side: f32) {
         let dog = self.breed.0 == DOG;
         let (base, height, width) = if dog {
-            ([0.376, 0.802, 0.074], 0.173, 0.068)
+            ([0.375, 0.786, 0.079], 0.173, 0.068)
         } else {
-            ([0.349, 0.679, 0.085], 0.156, 0.081)
+            ([0.353, 0.663, 0.078], 0.16, 0.078)
         };
-        let (outer, inner, rim) = if dog {
-            (0x3d2c28, 0x84534e, 0xd5a364)
+        let (outer, rim, pink, deep) = if dog {
+            (0x372523, 0x765239, 0xa26357, 0x28171a)
         } else {
-            (0xc46825, 0xcf7965, 0xffdfa5)
+            (0xb75f23, 0xeda868, 0xd98e77, 0x64332a)
         };
-        let pinna = |t: f32, u: f32| {
-            let (s, c) = (u * TAU).sin_cos();
-            let w = width * (1. - t).powf(0.68) * (0.96 + 0.15 * (t * PI).sin());
-            let recess = ease(0.18, 0.53, c) * ease(0.02, 0.26, t) * ease(0.97, 0.80, t);
-            let x = base[0] + (1. - t) * 0.016 - t * 0.023 - side * s * w * 0.36
-                + w * (0.57 * c - 0.39 * recess);
-            let z = side * (base[2] + 0.061 * t + 0.018 * t * t) + s * w;
-            let lip = ease(0.15, 0.6, c) * (1. - recess);
-            let ink = mix(mix(rgb(outer), rgb(rim), lip), rgb(inner), recess);
-            let depth = 1. - 0.37 * recess * ease(0.8, 0.14, t);
+        // An outer helix folds over a recessed concha, with a second
+        // cartilage fold emerging above the opening to the canal.
+        self.patch(EAR, [25, 35], |t, u| {
+            let (s, c) = (TAU * u).sin_cos();
+            let e = side * s;
+            let shape = 0.87 + 0.19 * (PI * (t + 0.075)).sin();
+            let w = width
+                * (1. - t).powf(if dog { 0.55 } else { 0.64 })
+                * shape
+                * ease(0., 0.302, t).sqrt();
+            let cup = ease(0.263, 0.76, c) * ease(0.047, 0.265, t) * ease(0.991, 0.856, t);
+            let edge = ease(0.28, 0.034, (c - 0.445).abs()) * ease(0.01, 0.21, t);
+            let ridge =
+                ease(0.25, 0.043, (e + 0.56 - 1.36 * (t - 0.18)).abs()) * cup * ease(0.61, 0.38, t);
+            let root = ease(0.24, 0.04, (t - 0.228).hypot((e + 0.11) * 0.33));
+            let x = base[0] + (1. - t) * 0.016 - 0.026 * t * t - e * w * 0.32
+                + w * (0.54 * c - 0.75 * cup + 0.19 * ridge + 0.087 * edge);
+            let flare = if dog { 0.044 } else { 0.063 };
+            let z = side * (base[2] + flare * t + 0.012 * (t * PI).sin() + e * w);
+            let skin = mix(
+                rgb(pink),
+                rgb(deep),
+                (0.59 * root + 0.48 * ease(0.78, 0.28, t)).clamp(0., 1.),
+            );
+            let lining = mix(skin, rgb(rim), ridge * 0.72);
+            let coat = mix(rgb(outer), rgb(rim), ease(-0.36, 0.48, c));
+            let ink = mix(coat, lining, cup);
             (
-                [x, base[1] + height * t, z],
-                tint(ink, (0.63 + 0.5 * t) * depth),
+                [x, base[1] + height * t + 0.013 * e * w / width, z],
+                tint(ink, 0.72 + 0.36 * t + 0.25 * edge),
             )
-        };
-        self.patch(EAR, [24, 32], pinna);
+        });
     }
 
     fn horn(&mut self, side: f32) {
@@ -190,17 +206,28 @@ impl Animal {
     }
 
     fn goat_ear(&mut self, side: f32) {
-        self.patch(EAR, [15, 24], |t, u| {
-            let (s, c) = (TAU * u).sin_cos();
-            let r = 0.051 * (t * PI).sin().max(0.).powf(0.65);
-            let inside = ease(0.24, 0.62, c) * ease(0.05, 0.29, t) * ease(0.96, 0.74, t);
+        // A broad curved ear with a rolled, pale edge and an inset canal.
+        self.patch(EAR, [22, 32], |t, u| {
+            let (s, c) = (u * TAU).sin_cos();
+            let r = 0.056 * (t * PI).sin().max(0.).powf(0.68) * (1.14 - 0.26 * t);
+            let cup = ease(0.30, 0.795, c) * ease(0.09, 0.42, t) * ease(0.985, 0.754, t);
+            let rim = ease(0.245, 0.016, (c - 0.52).abs());
+            let fold = ease(0.27, 0.048, (s + 0.46 - (t - 0.383) * 0.86).abs())
+                * cup
+                * ease(0.71, 0.38, t);
             let pos = [
-                0.393 - 0.078 * t + r * (0.42 * c - 0.37 * inside),
-                0.838 + 0.025 * t + 0.031 * (PI * t).sin() + r * s,
-                side * (0.074 + 0.205 * t),
+                0.399 - 0.077 * t + r * (0.42 * c - 0.57 * cup + 0.06 * rim + 0.16 * fold),
+                0.83 + 0.021 * t + 0.031 * (PI * t).sin() + r * (s + 0.162 * c),
+                side * (0.066 + 0.219 * t),
             ];
-            let ink = mix(rgb(0x6a402e), rgb(0xe9c797), ease(0.0, 0.33, c));
-            (pos, mix(ink, rgb(0xa95f50), inside))
+            let mantle = mix(rgb(0x633625), rgb(0xe7c99b), ease(-0.02, 0.54, c));
+            let blush = mix(
+                rgb(0x522220),
+                rgb(0xc28b72),
+                ease(0.223, 0.786, t + 0.11 * s),
+            );
+            let ink = mix(mantle, blush, cup * (1. - 0.64 * fold));
+            (pos, tint(ink, 0.88 + 0.19 * rim + 0.089 * s))
         });
     }
 }

@@ -88,15 +88,18 @@ impl Breed {
                 }
             }
             EAR => {
+                let arc = ((uv.x - EAR as f32) * 1.25 + 0.5) * std::f32::consts::TAU;
+                let (s, c) = arc.sin_cos();
+                let rim = ease(0.37, 0.092, (c - 0.55).abs()) * ease(0.89, 0.57, uv.y);
                 let direction = if goat {
-                    vec3(-0.26, -0.16, side)
+                    vec3(-0.28 + rim * 0.72, -0.04 - s * rim, side)
                 } else {
-                    vec3(-0.16, 1., 0.45 * side)
+                    vec3(-0.16 + rim * 0.77, 1., 0.45 * side - s * rim * 1.64)
                 };
                 Guide {
                     direction,
-                    length: 0.011,
-                    lift: 0.29,
+                    length: 0.008 + rim * 0.019,
+                    lift: 0.234 + rim * 0.17,
                 }
             }
             BEARD => Guide {

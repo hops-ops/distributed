@@ -334,7 +334,12 @@ impl Motion {
             CHARGE => brace,
             _ => bark,
         };
-        pose[0] = [f32::from(species), f32::from(input.level), idle, spark];
+        pose[0] = [
+            f32::from(species),
+            f32::from(input.level),
+            idle * relax,
+            spark,
+        ];
         pose[1] = [front, rear, breath * 0.014, lower];
         pose[2] = [neck, pitch, 0.49 * look + 0.047 * self.turn, blink];
         pose[3] = [wag * relax, tail, jaw, f32::from(input.guarding)];
