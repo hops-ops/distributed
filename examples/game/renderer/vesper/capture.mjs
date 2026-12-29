@@ -1,0 +1,289 @@
+// Render a Vesper model as control passes for a generated capture session.
+// A generative model films a person who follows the depth and normal passes.
+// The coordinate pass says which point of the skin atlas each pixel shows,
+// so the footage projects back onto the mesh without reconstruction.
+//
+//   node vesper/capture.mjs <shoot> [model] [deps] [out]
+//
+// deps holds node_modules with three@0.188.0 and playwright. The default is
+// target/capture. The passes go to <out>/<model>/<shoot>, default target/capture.
+import assert from 'node:assert/strict';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolve, join } from 'node:path';
+import { deflateSync, crc32 } from 'node:zlib';
+
+const dir = fileURLToPath(new URL('.', import.meta.url));
+const cache = resolve(dir, '../target/capture');
+
+// Angles are degrees. Azimuth 0 faces the character and turns to its left.
+// A subject is the part of the body the camera frames. Each view keeps one
+// depth range for the whole shoot, so a video model sees stable brightness.
+export const shoots = {
+	// Whole body at rest, for large-scale skin colour and body hair.
+	turntable: { subject: 'body', size: [1152, 1536], frames: 24, fov: 30, elevation: [0] },
+	// Head and neck: complexion, scalp and beard growth.
+	head: { subject: 'head', size: [1536, 1536], frames: 16, fov: 20, elevation: [0, 30, -25] },
+	// One held pose per facial control, for wrinkle and fold maps.
+	expressions: { subject: 'head', size: [1536, 1536], frames: 3, fov: 20, elevation: [0], sweep: 90, poses: true },
+	// The same orbit as continuous motion, for a video model.
+	orbit: { subject: 'body', size: [720, 1280], frames: 81, fov: 30, elevation: [0] }
+};
+
+// Skin meshes share the GNM atlas in TEXCOORD_0. The other parts are in
+// frame so the model sees a whole person. Their coordinates mean nothing.
+const parts = [/^(Face|Body_\d+)$/, /^Eyes$/, /^Mouth$/, /^Toes$/, /^Boxers$/];
+const part = (name) => parts.findIndex((p) => p.test(name)) + 1;
+
+function png(width, height, channels, depth, data) {
+	const stride = width * channels * (depth / 8);
+	assert.equal(data.length, stride * height);
+	const raw = Buffer.alloc((stride + 1) * height);
+	for (let y = 0; y < height; y++) data.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
+	const chunk = (type, body) => {
+		const out = Buffer.alloc(body.length + 12);
+		out.writeUInt32BE(body.length);
+		out.write(type, 4, 'latin1');
+		body.copy(out, 8);
+		out.writeUInt32BE(crc32(out.subarray(4, body.length + 8)), body.length + 8);
+		return out;
+	};
+	const head = Buffer.alloc(13);
+	head.writeUInt32BE(width);
+	head.writeUInt32BE(height, 4);
+	head[8] = depth;
+	head[9] = { 1: 0, 3: 2, 4: 6 }[channels];
+	return Buffer.concat([
+		Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'),
+		chunk('IHDR', head),
+		chunk('IDAT', deflateSync(raw, { level: 6 })),
+		chunk('IEND', Buffer.alloc(0))
+	]);
+}
+
+// Keep the rig and the capture subject. One scene, no clips: the shoot
+// poses the facial controls itself and the body rests in its bind A-pose.
+function subject(glb) {
+	const length = glb.readUInt32LE(12);
+	const doc = JSON.parse(glb.subarray(20, 20 + length));
+	const roots = doc.scenes[0].nodes.filter((i) => doc.nodes[i].mesh === undefined);
+	const meshes = doc.nodes.flatMap((n, i) => (n.mesh !== undefined && part(n.name) ? [i] : []));
+	assert.ok(meshes.some((i) => doc.nodes[i].name === 'Face'));
+	doc.scenes = [{ name: 'Capture', nodes: [...roots, ...meshes] }];
+	doc.scene = 0;
+	doc.animations = [];
+	let json = Buffer.from(JSON.stringify(doc));
+	json = Buffer.concat([json, Buffer.alloc((4 - (json.length % 4)) % 4, 0x20)]);
+	const rest = glb.subarray(20 + length);
+	const header = Buffer.alloc(20);
+	header.write('glTF', 'latin1');
+	header.writeUInt32LE(2, 4);
+	header.writeUInt32LE(20 + json.length + rest.length, 8);
+	header.writeUInt32LE(json.length, 12);
+	header.write('JSON', 16, 'latin1');
+	return Buffer.concat([header, json, rest]);
+}
+
+// Runs in the page. Returns the frame list after posting every pass.
+async function film({ shoot, parts }) {
+	const T = await import('three');
+	const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+	const [width, height] = shoot.size;
+	const renderer = new T.WebGLRenderer({ antialias: false, alpha: true });
+	renderer.setSize(width, height, false);
+	renderer.setClearColor(0, 0);
+	const { scene } = await new GLTFLoader().loadAsync('/subject.glb');
+	scene.updateMatrixWorld(true);
+
+	// Channel meanings by pass. 0: depth, 1: view normal, 2: atlas coordinate.
+	const material = new T.ShaderMaterial({
+		uniforms: { pass: { value: 0 }, id: { value: 0 }, range: { value: new T.Vector2() } },
+		vertexShader: `
+			#include <common>
+			#include <morphtarget_pars_vertex>
+			#include <skinning_pars_vertex>
+			varying vec3 vNormal;
+			varying vec2 vUv;
+			varying float vDepth;
+			void main() {
+				#include <beginnormal_vertex>
+				#include <morphnormal_vertex>
+				#include <skinbase_vertex>
+				#include <skinnormal_vertex>
+				#include <defaultnormal_vertex>
+				#include <begin_vertex>
+				#include <morphtarget_vertex>
+				#include <skinning_vertex>
+				#include <project_vertex>
+				vNormal = transformedNormal;
+				vUv = uv;
+				vDepth = -mvPosition.z;
+			}`,
+		fragmentShader: `
+			uniform float pass;
+			uniform float id;
+			uniform vec2 range;
+			varying vec3 vNormal;
+			varying vec2 vUv;
+			varying float vDepth;
+			void main() {
+				vec3 n = normalize(vNormal) * (gl_FrontFacing ? 1. : -1.);
+				if (pass < .5) gl_FragColor = vec4(vec3(1. - (vDepth - range.x) / (range.y - range.x)), 1.);
+				else if (pass < 1.5) gl_FragColor = vec4(n * .5 + .5, 1.);
+				else gl_FragColor = vec4(vUv, id / 255., n.z);
+			}`,
+		side: T.DoubleSide
+	});
+	const meshes = [];
+	scene.traverse((o) => {
+		if (!o.isMesh) return;
+		const id = parts.findIndex((p) => new RegExp(p).test(o.name)) + 1;
+		o.frustumCulled = false;
+		o.material = material;
+		o.onBeforeRender = () => {
+			material.uniforms.id.value = id;
+			material.uniformsNeedUpdate = true;
+		};
+		meshes.push(o);
+	});
+
+	// Frame the rest shape. Skinned bounds equal the geometry at bind.
+	// The camera orbits a vertical axis, so fit the cylinder around it.
+	const box = new T.Box3();
+	for (const o of meshes) {
+		if (shoot.subject === 'head' && !/^(Face|Eyes)$/.test(o.name)) continue;
+		o.geometry.computeBoundingBox();
+		box.union(o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld));
+	}
+	const sphere = box.getBoundingSphere(new T.Sphere());
+	const radius = sphere.radius;
+	const tall = (box.max.y - box.min.y) / 2;
+	const wide = Math.hypot(box.max.x - box.min.x, box.max.z - box.min.z) / 2;
+	const camera = new T.PerspectiveCamera(shoot.fov, width / height, 0.05, 20);
+	const slope = Math.tan(T.MathUtils.degToRad(shoot.fov / 2));
+	const tilt = T.MathUtils.degToRad(Math.max(...shoot.elevation.map(Math.abs)));
+	const margin = shoot.subject === 'head' ? 1.3 : 1.06;
+	const distance =
+		wide + margin * Math.max((tall * Math.cos(tilt) + wide * Math.sin(tilt)) / slope, wide / (slope * camera.aspect));
+	// Depth spans the orbit cylinder: white at its near side, black behind.
+	material.uniforms.range.value.set(distance - wide, distance + wide);
+	camera.near = Math.max(0.05, distance - radius * 1.5);
+	camera.far = distance + radius * 1.5;
+	camera.updateProjectionMatrix();
+
+	const face = meshes.find((o) => o.name === 'Face');
+	const controls = Object.keys(face.morphTargetDictionary).slice(0, 12);
+	const poses = shoot.poses ? ['Rest', ...controls] : ['Rest'];
+	const target = new T.WebGLRenderTarget(width, height, { type: T.FloatType, format: T.RGBAFormat });
+	const pixels = new Float32Array(width * height * 4);
+	const frames = [];
+	for (const pose of poses)
+		for (const elevation of shoot.elevation)
+			for (let i = 0; i < shoot.frames; i++) {
+				for (const o of meshes)
+					if (o.morphTargetDictionary)
+						for (const [name, slot] of Object.entries(o.morphTargetDictionary))
+							o.morphTargetInfluences[slot] = Number(name === pose);
+				const sweep = shoot.sweep ?? 360;
+				const turn = sweep === 360 ? (i / shoot.frames) * 360 : (i / (shoot.frames - 1) - 0.5) * sweep;
+				const a = T.MathUtils.degToRad(turn),
+					e = T.MathUtils.degToRad(elevation);
+				camera.position
+					.set(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e))
+					.multiplyScalar(distance)
+					.add(sphere.center);
+				camera.lookAt(sphere.center);
+				camera.updateMatrixWorld(true);
+				const name = [pose, elevation, String(i).padStart(3, '0')].join('_');
+				for (const [pass, label] of ['depth', 'normal', 'atlas'].entries()) {
+					material.uniforms.pass.value = pass;
+					renderer.setRenderTarget(target);
+					renderer.clear();
+					renderer.render(scene, camera);
+					renderer.readRenderTargetPixels(target, 0, 0, width, height, pixels);
+					// Top row first. Depth is 16-bit grey, the normal 8-bit
+					// color and the atlas 16-bit u, v, part and facing.
+					const wide = label !== 'normal';
+					const channels = label === 'depth' ? 1 : label === 'normal' ? 3 : 4;
+					const out = new Uint8Array(width * height * channels * (wide ? 2 : 1));
+					const view = new DataView(out.buffer);
+					for (let y = 0, p = 0; y < height; y++)
+						for (let x = 0; x < width; x++) {
+							const q = ((height - 1 - y) * width + x) * 4;
+							const covered = label !== 'atlas' || pixels[q + 2] !== 0;
+							for (let c = 0; c < channels; c++, p++) {
+								let v = pixels[q + c];
+								if (label === 'atlas' && c === 2) v = (v * 255) / 65535;
+								v = covered ? Math.min(1, Math.max(0, v)) : 0;
+								if (wide) view.setUint16(p * 2, Math.round(v * 65535));
+								else out[p] = Math.round(v * 255);
+							}
+						}
+					const reply = await fetch(`/pass/${name}.${label}.png?channels=${channels}&depth=${wide ? 16 : 8}`, {
+						method: 'POST',
+						body: out
+					});
+					if (!reply.ok) throw Error('Could not store ' + name);
+				}
+				frames.push({ name, pose, elevation, turn, view: camera.matrixWorldInverse.toArray() });
+			}
+	return {
+		frames,
+		controls,
+		distance,
+		radius,
+		center: sphere.center.toArray(),
+		projection: camera.projectionMatrix.toArray(),
+		revision: T.REVISION
+	};
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+	const [label = 'turntable', model = 'kael', deps = cache, base = cache] = process.argv.slice(2);
+	const shoot = shoots[label];
+	if (!shoot) throw Error('Choose a shoot: ' + Object.keys(shoots).join(', '));
+	const require = createRequire(resolve(deps, 'package.json'));
+	const three = resolve(deps, 'node_modules/three');
+	const { chromium } = require('playwright');
+	const out = join(resolve(base), model, label);
+	await mkdir(out, { recursive: true });
+	const glb = subject(await readFile(resolve(dir, model + '.glb')));
+	const [width, height] = shoot.size;
+
+	// Software rendering keeps the passes independent of the graphics card.
+	const browser = await chromium.launch({
+		headless: true,
+		args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']
+	});
+	const page = await browser.newPage();
+	page.on('pageerror', (e) => console.error(e));
+	const writes = [];
+	await page.route('http://capture.invalid/**', async (route) => {
+		const url = new URL(route.request().url());
+		const reply = (body, contentType) => route.fulfill({ body, contentType });
+		if (url.pathname === '/') {
+			const map = { imports: { three: '/three/build/three.module.js', 'three/addons/': '/three/examples/jsm/' } };
+			return reply(`<!doctype html><script type="importmap">${JSON.stringify(map)}</script>`, 'text/html');
+		}
+		if (url.pathname === '/subject.glb') return reply(glb, 'model/gltf-binary');
+		if (url.pathname.startsWith('/three/'))
+			return reply(await readFile(join(three, url.pathname.slice(7))), 'text/javascript');
+		if (url.pathname.startsWith('/pass/')) {
+			const channels = Number(url.searchParams.get('channels'));
+			const depth = Number(url.searchParams.get('depth'));
+			const file = join(out, url.pathname.slice(6));
+			writes.push(writeFile(file, png(width, height, channels, depth, route.request().postDataBuffer())));
+			return reply('', 'text/plain');
+		}
+		return route.fulfill({ status: 404 });
+	});
+	await page.goto('http://capture.invalid/');
+	const result = await page.evaluate(film, { shoot, parts: parts.map((p) => p.source) });
+	await Promise.all(writes);
+	await browser.close();
+	assert.equal(result.revision, '188');
+	const record = { model, shoot: label, ...shoot, parts: parts.map((p) => p.source), ...result };
+	await writeFile(join(out, 'shoot.json'), JSON.stringify(record, null, '\t') + '\n');
+	console.log(`${result.frames.length} frames of ${model} ${label} in ${out}`);
+}
