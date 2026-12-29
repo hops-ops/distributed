@@ -37,6 +37,14 @@ impl Root {
     }
 }
 
+impl Travel {
+    /// Direction each hip or shoulder is moving in the current body
+    /// frame. During a pivot, front and rear steps go opposite ways.
+    pub fn at(self, home: Vec2) -> Vec2 {
+        self.translation + home - self.rotation.rotate(home)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Plane {
     pub height: f32,
@@ -98,7 +106,7 @@ pub(super) enum Goal {
 
 pub(super) struct Step {
     pub home: Vec2,
-    pub advance: f32,
+    pub advance: Vec2,
     pub lift: f32,
     pub phase: f32,
     pub stance: f32,
@@ -123,7 +131,7 @@ impl Foot {
     }
 
     pub fn place(&mut self, travel: Travel, step: Step) -> (Vec2, f32) {
-        let requested = step.home + Vec2::X * step.advance;
+        let requested = step.home + step.advance;
         let planted = travel.rotation.rotate(self.at) - travel.translation;
         let previous = self.phase;
         let height = self.raised;
@@ -142,7 +150,7 @@ impl Foot {
         let inward = (self.at.x - planted.x) * side;
         let stretched = (inward < 0. && reach.x > 0.315)
             || (inward > 0. && planted.x * side < 0.083)
-            || reach.y > 0.067
+            || reach.y > 0.098
             || planted.y * flank < 0.052;
         if free || landed || step.settle || swing > 0. {
             self.toe_off = 0.;
@@ -200,7 +208,7 @@ impl Foot {
             // A transition can join a swing part way through its arc.
             // Limit how quickly the unloaded foot can catch up, allowing
             // for the body's own motion on a fast stride.
-            let arc = 3.85 * step.dt + 2.11 * travel.translation.length();
+            let arc = 3.85 * step.dt + 2.11 * travel.at(step.home).length();
             self.at = planted + ((self.at - planted) * clear).clamp_length_max(arc);
         }
         if step.goal == Goal::Stride {
@@ -209,7 +217,7 @@ impl Foot {
             let along = self.at.x * side;
             let limit = step.home.x.abs() + 0.353;
             let tuck = (0.07 - along).max(along - limit);
-            let outer = step.home.y.abs() + 0.078;
+            let outer = step.home.y.abs() + 0.109;
             let across = self.at.y * flank;
             let cross = (0.047 - across).max(across - outer);
             self.raised = self
@@ -259,7 +267,7 @@ mod tests {
                 travel,
                 Step {
                     home: Vec2::new(0.266, 0.102),
-                    advance: 0.1,
+                    advance: Vec2::X * 0.1,
                     lift: 0.,
                     phase: t * 0.03,
                     stance: 0.58,

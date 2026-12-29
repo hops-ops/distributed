@@ -228,13 +228,22 @@ impl Motion {
         let idle = self.age;
         let estimated = 0.72 * actual + 0.28 * input.speed / self.breed.scale();
         self.speed += (estimated - self.speed) * (1. - (-15. * dt).exp());
-        let running = ease(2.25, if goat { 4.6 } else { 5.6 }, self.speed);
+        // A pivot or side-step needs shorter, quicker diagonal steps.
+        // Measure the forward fraction using the same travel as the phase.
+        let direction = if distance > 1e-6 {
+            travel.translation.x / distance
+        } else {
+            1.
+        };
+        let pivot = (1. - ease(0.15, 0.90, direction)) * (1. - self.water);
+        let running = ease(2.25, if goat { 4.6 } else { 5.6 }, self.speed) * (1. - pivot);
         let moving = ease(0.02, 0.66, self.speed).max(self.water);
         let length =
             if cat { 0.735 } else { 0.79 } + 0.29 * ease(0.1, 2.25, self.speed) + 0.57 * running;
+        let length = length + pivot * (0.304 - length);
         let stride = length * moving;
         let progress = if stride > 0.015 {
-            (distance / stride).min(dt * if cat { 6.4 } else { 5.85 })
+            (distance / stride).min(dt * (if cat { 6.4 } else { 5.85 } + 1.98 * pivot))
         } else {
             0.
         };
@@ -253,9 +262,10 @@ impl Motion {
         let mut contacts = [[0.; 4]; 4];
         // As the walk resolves into diagonal pairs, shorten the
         // overlap. The forefoot leaves room for the hind toes to land.
-        let walking = ease(2.16, 0.67, self.speed);
+        let walking = ease(2.16, 0.67, self.speed) * (1. - pivot);
         let stance = (if cat { 0.418 } else { 0.446 }) + 0.171 * walking - 0.16 * running;
-        let opening = (1. - walking) * 0.032;
+        let stance = stance + (0.53 - stance) * pivot;
+        let opening = (1. - walking) * 0.032 * (1. - pivot);
         for (i, plant) in poses.iter_mut().enumerate() {
             let hind = i >= 2;
             let other = (i % 2) as f32;
@@ -275,7 +285,12 @@ impl Motion {
             } else {
                 0.091
             };
-            let [along, up] = pad(phase, length, stance, clearance + 0.096 * running);
+            let [along, up] = pad(
+                phase,
+                length,
+                stance,
+                clearance * (1. - 0.39 * pivot) + 0.096 * running,
+            );
             let (s, c) = (phase * TAU).sin_cos();
             let water = self.water;
             let placement = if hind {
@@ -313,11 +328,21 @@ impl Motion {
             }
             let home = Vec2::new(toe[0], (1. - 2. * other) * self.breed.half_track());
             let settle = self.rest > if hind == (other == 0.) { 0.12 } else { 0.305 };
+            let mut advance = Vec2::X * target.x;
+            if goal == Goal::Stride && pivot > 0. {
+                // Reach into the turn. Keep left and right pads on their
+                // own sides while the hips and shoulders counterstep.
+                let step = travel.at(home) / distance.max(1e-6);
+                let reach = (step * along * moving).clamp_length_max(0.142);
+                let flank = home.y.signum();
+                let width = (reach.y * flank).clamp(0.054 - home.y.abs(), 0.093);
+                advance = advance.lerp(Vec2::new(reach.x, width * flank), pivot);
+            }
             let (at, height) = self.feet[i].place(
                 travel,
                 Step {
                     home,
-                    advance: target.x,
+                    advance,
                     lift: target.y,
                     phase,
                     stance,
@@ -952,6 +977,74 @@ mod tests {
                         let rest = m.breed.leg(i >= 2)[3][1];
                         assert!(pose.rows[5 + i * 2][3] + 1e-5 >= h + rest);
                     }
+                }
+            }
+        }
+    }
+    #[test]
+    fn turning_in_place_and_stepping_sideways_keep_the_stance_under_the_body() {
+        for kind in [DOG, CAT, GOAT] {
+            let breed = Breed(kind);
+            for fps in [30, 60, 120] {
+                let dt = 1. / fps as f32;
+                for (turn, side, back) in [
+                    (9., 0., 0.),
+                    (7.8, 0., 0.),
+                    (-6., 0., 0.),
+                    (0., 1.1, 0.),
+                    (0., -1.4, 0.),
+                    (0., 0., -1.1),
+                ] {
+                    let mut motion = Motion::new(breed, 7);
+                    let mut previous = [None; 4];
+                    let mut worst = 0f64;
+                    let mut reach = 0f32;
+                    let mut both = 0;
+                    let mut down = [0; 4];
+                    for frame in 0..fps {
+                        let t = frame as f32 * dt;
+                        let root = Root {
+                            heading: t * turn,
+                            xy: Vec2::new(back * t, side * t).as_dvec2(),
+                        };
+                        let axis = Vec2::from_angle(root.heading);
+                        let p = motion
+                            .sample(ground_stride(dt, side.abs() + back.abs(), root), |_| {
+                                Some(0.)
+                            });
+                        let mut planted = 0;
+                        for (i, [x, _, z, w]) in p.contacts.into_iter().enumerate() {
+                            let local = Vec2::new(x - 0.014, -z);
+                            let at = root.xy + (axis.rotate(local) * breed.scale()).as_dvec2();
+                            if turn != 0. || side != 0. {
+                                reach = reach.max((local.x - breed.leg(i >= 2)[3][0]).abs());
+                            }
+                            if w >= 0.98 {
+                                planted += 1;
+                                down[i] += 1;
+                                if let Some(last) = previous[i] {
+                                    worst = worst.max(at.distance(last));
+                                }
+                                previous[i] = Some(at);
+                            } else {
+                                previous[i] = None;
+                            }
+                        }
+                        if planted >= 2 {
+                            both += 1;
+                        }
+                    }
+                    let case = (kind, fps, turn, side, back);
+                    assert!(worst < 0.001, "{case:?} slipped {worst} m");
+                    assert!(reach < 0.15, "{case:?} reached {reach} m forward");
+                    assert!(
+                        both * 10 >= 6 * fps,
+                        "{case:?} balanced for only {both} frames"
+                    );
+                    assert!(
+                        down.iter().all(|&n| n * 4 >= fps),
+                        "{case:?} stance {down:?}"
+                    );
                 }
             }
         }

@@ -45,7 +45,8 @@ impl Track {
             let dt = dt.min(0.12);
             let ease = 1. - (-dt * if rush { 33. } else { 17. }).exp();
             let turn = step.yaw - self.root.heading;
-            let rate = (dt * if rush { 15. } else { 7.5 }) as f32;
+            let approach = rush && state & 31 > FLIGHT / 2;
+            let rate = (dt * if approach { 15. } else { 9. }) as f32;
             let angle =
                 self.root.heading + (turn.sin().atan2(turn.cos()) * ease as f32).clamp(-rate, rate);
             self.root.heading = angle.sin().atan2(angle.cos());
@@ -55,13 +56,19 @@ impl Track {
             // its delay with the velocity reported by the room. Keep the
             // displayed position behind the most recent valid sample.
             let (frequency, lead) = if rush { (31., 0.036) } else { (18., 0.069) };
-            // During a rush the head points at the victim, even when a
-            // closing enemy makes the animal step back. The wire speed
-            // is unsigned. Recover the direction before applying lead.
-            let mut velocity = DVec2::from_angle(f64::from(step.yaw)) * f64::from(step.speed);
-            if rush && state & 31 > FLIGHT / 2 && velocity.dot(delta) < 0. {
-                velocity = -velocity;
-            }
+            // The wire speed is unsigned. During a strike the head still
+            // points at a closing victim. At heel the animal can side-step
+            // while facing forward. Use the short displacement for those
+            // steps and the reported heading at a sustained run.
+            let speed = f64::from(step.speed);
+            let axis = DVec2::from_angle(f64::from(step.yaw));
+            let velocity = if approach && axis.dot(delta) < 0. {
+                -axis * speed
+            } else if !approach && speed <= 1.6 {
+                delta.normalize_or_zero() * speed
+            } else {
+                axis * speed
+            };
             let error = -delta - velocity * lead;
             let impulse = (self.velocity + error * frequency) * dt;
             let decay = (-frequency * dt).exp();
@@ -148,6 +155,23 @@ mod tests {
             };
             let rendered = owner + path.follow(owner, &pose, 0, 1. / 60.);
             assert_eq!(rendered, start.extend(0.));
+        }
+    }
+
+    #[test]
+    fn side_and_back_steps_stay_on_the_path_to_heel() {
+        for axis in [DVec2::Y, -DVec2::Y, -DVec2::X] {
+            let mut step = walking(1.2);
+            let mut path = Track::new(DVec3::ZERO, &step);
+            let start = path.root.xy;
+            for frame in 1..=9 {
+                let target = start + axis * (f64::from(frame) * 0.04);
+                step.offset = target.extend(0.).as_vec3().to_array();
+                let at = path.follow(DVec3::ZERO, &step, 0, 1. / 30.).truncate() - start;
+                assert!(at.perp_dot(axis).abs() < 0.000001);
+                assert!(at.dot(axis) > 0. && at.dot(axis) <= (target - start).length() + 1e-6);
+                assert_eq!(path.root.heading, 0.);
+            }
         }
     }
 
