@@ -33,13 +33,13 @@ where
                     )
                 })?;
             reject_causal_table_writes_in_tx(&mut tx, &tables).await?;
-            apply_read_model_write_plan_in_tx(&mut tx, plan).await?;
+            let rows = apply_read_model_write_plan_in_tx(&mut tx, plan).await?;
             if self.notify_enabled && !tables.is_empty() {
                 DB::push_change_notify(&mut *tx, &tables).await?;
             }
             commit_read_model_tx(tx).await?;
             if !tables.is_empty() {
-                self.publish_read_model_change(crate::read_model::ReadModelChange { tables });
+                self.publish_read_model_change(crate::read_model::ReadModelChange { tables, rows });
             }
             Ok(())
         }

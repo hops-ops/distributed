@@ -18,7 +18,7 @@ pub(crate) mod plan;
 mod scan;
 mod workspace;
 
-pub use change::ReadModelChange;
+pub use change::{ReadModelChange, RowChange};
 pub use distributed_macros::ReadModel;
 
 use serde::{de::DeserializeOwned, Serialize};

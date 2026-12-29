@@ -1159,6 +1159,30 @@ pub async fn live_subscription_emits_pathless_fence_when_a_record_leaves_the_res
     );
 }
 
+/// A role no row policy restricts follows its projector's position, so a
+/// commit reaches it even when it writes no row the read shows.
+pub async fn unrestricted_live_subscription_follows_commits_outside_its_page(db: Db) {
+    let ProtocolFixture {
+        repository,
+        bus,
+        engine,
+    } = protocol_fixture_with_retention(db, 10).await;
+    project_item_with_id(&repository, &bus, 2, "outside", "outside the page").await;
+    let mut stream = engine.execute_stream(
+        &user_session(),
+        Request::new(
+            "subscription { causal_query_views(order_by: [{ title: asc }], limit: 1) { title } }",
+        ),
+    );
+    let root = "causal_query_views";
+    let initial = next_wire_frame(&mut stream).await;
+    assert_live_frame(&initial, root, "causal row", "2", false);
+
+    delete_item_with_id(&repository, &bus, 3, "outside").await;
+    let moved = next_wire_frame(&mut stream).await;
+    assert_live_frame(&moved, root, "causal row", "3", false);
+}
+
 pub async fn resumed_suffix_coalesces_delete_recreate_and_repeated_upserts(db: Db) {
     let fixture = protocol_fixture_with_retention(db, 10).await;
     let mut initial_stream = fixture
@@ -3289,6 +3313,7 @@ on_each_dialect! { ;
     live_subscription_refresh_failure_is_terminal_and_never_takes_later_metadata,
     live_subscription_replays_delete_tombstone_and_observation,
     live_subscription_emits_pathless_fence_when_a_record_leaves_the_result,
+    unrestricted_live_subscription_follows_commits_outside_its_page,
     resumed_suffix_coalesces_delete_recreate_and_repeated_upserts,
     multi_root_causal_query_fails_before_merging_independent_snapshots,
     row_filtered_surface_never_exposes_partition_wide_live_activity,

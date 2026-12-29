@@ -7,9 +7,9 @@
 //! 1. The first subscriber creates the entry; the producer's first execution
 //!    is that subscriber's first frame. A later subscriber opens with its own
 //!    execution (it may resume from its own cursors), then follows the entry.
-//! 2. The producer listens on [`ChangeHub`]. On a change that touches its last
-//!    result it debounces, executes once, and publishes the frame to every
-//!    subscriber.
+//! 2. The producer waits in the [`ChangeHub`], which wakes it only for a
+//!    change that can alter its last result (`super::live_engine`). It then
+//!    executes once and publishes the frame to every subscriber.
 //! 3. Each subscriber keeps its own hash gate and protocol envelope. A frame
 //!    whose replay starts where the subscriber's last frame ended is taken as
 //!    is; otherwise (the subscriber joined between frames, or skipped one
@@ -40,14 +40,18 @@ use std::time::Duration;
 use async_graphql::Value;
 use futures_util::stream::BoxStream;
 use futures_util::Stream;
-use tokio::sync::{broadcast, watch, RwLock, Semaphore};
+use tokio::sync::{broadcast, oneshot, watch, RwLock, Semaphore};
+use tokio::time::Instant;
 
 use crate::read_model::ReadModelChange;
+use crate::table::TableSchema;
 
 use super::compile::{BindValue, QueryPlan, SqlPlan};
 use super::engine::EngineInner;
 use super::execute::{execute_plan, ProtocolEvidence, ProtocolRead};
 use super::external_roots::{ExternalKey, ExternalRead};
+use super::filter::FilterExpr;
+use super::live_engine::{HeldRows, Interest, LiveEngine, ReadId, Shape};
 use super::protocol::{ProtocolResponseAccumulator, RequestedLiveResume};
 use super::schema::client_error;
 use super::surface::Surface;
@@ -58,61 +62,114 @@ use super::surface::Surface;
 /// [`GraphqlEngineBuilder::live_concurrency`]: super::GraphqlEngineBuilder::live_concurrency
 pub const DEFAULT_LIVE_CONCURRENCY: usize = 8;
 
-/// How long a producer waits after a change for more to coalesce.
+/// How long a read that wakes for its whole table waits for more changes to
+/// coalesce: every read of the table wakes with it.
 const DEBOUNCE: Duration = Duration::from_millis(100);
 
-/// Fan-out hub for read-model change notifications.
-#[derive(Clone, Debug)]
+/// The least time between two executions of a read that wakes for its own
+/// rows. The first change after a quiet spell executes at once; a burst
+/// costs one execution per interval and no frame waits longer than it.
+const ROUTED_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Fan-out hub for read-model change notifications: it wakes the live reads a
+/// change can alter and no others.
+#[derive(Clone, Debug, Default)]
 pub struct ChangeHub {
-    tx: broadcast::Sender<ReadModelChange>,
+    engine: Arc<Mutex<LiveEngine<oneshot::Sender<()>>>>,
 }
 
 impl ChangeHub {
     pub fn new() -> Self {
-        let (tx, _) = broadcast::channel(256);
-        Self { tx }
+        Self::default()
     }
 
     /// Active live producers (one per shared live read).
     pub fn subscriber_count(&self) -> usize {
-        self.tx.receiver_count()
-    }
-
-    pub fn subscribe(&self) -> broadcast::Receiver<ReadModelChange> {
-        self.tx.subscribe()
+        lock(&self.engine).len()
     }
 
     /// Publish a change. An empty table set means "everything changed" (the
     /// lag signal the forwarder sends).
     pub fn publish(&self, change: ReadModelChange) {
-        let _ = self.tx.send(change);
+        let woken = lock(&self.engine).publish(change);
+        for wake in woken {
+            // A producer that stopped meanwhile needs no waking.
+            let _ = wake.send(());
+        }
     }
 
     /// Forward an external receiver into this hub until the source closes.
     pub fn spawn_forward_from(&self, mut rx: broadcast::Receiver<ReadModelChange>) {
-        let tx = self.tx.clone();
+        let hub = self.clone();
         tokio::spawn(async move {
             loop {
                 match rx.recv().await {
-                    Ok(change) => {
-                        let _ = tx.send(change);
-                    }
+                    Ok(change) => hub.publish(change),
+                    // Empty tables = all-dirty for subscribers.
                     Err(broadcast::error::RecvError::Lagged(_)) => {
-                        // Empty tables = all-dirty for subscribers.
-                        let _ = tx.send(ReadModelChange {
-                            tables: BTreeSet::new(),
-                        });
+                        hub.publish(ReadModelChange::default());
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
         });
     }
+
+    pub(crate) fn shape(&self, schema: &TableSchema, policy: Option<&FilterExpr>) -> Arc<Shape> {
+        lock(&self.engine).shape(schema, policy)
+    }
+
+    fn changes(&self) -> Changes {
+        Changes {
+            engine: Arc::downgrade(&self.engine),
+            read: lock(&self.engine).open(),
+        }
+    }
 }
 
-impl Default for ChangeHub {
-    fn default() -> Self {
-        Self::new()
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The hub's changes as one producer sees them, from when it was opened. It
+/// does not keep the hub alive.
+struct Changes {
+    engine: Weak<Mutex<LiveEngine<oneshot::Sender<()>>>>,
+    read: ReadId,
+}
+
+impl Changes {
+    /// The next change the read has not seen, waiting for one that offers
+    /// what `interest` asks for. `None` once the hub is gone.
+    async fn next(&self, interest: &Interest) -> Option<Arc<ReadModelChange>> {
+        loop {
+            let woken = {
+                let engine = self.engine.upgrade()?;
+                let mut engine = lock(&engine);
+                if let Some(change) = engine.next(self.read) {
+                    return Some(change);
+                }
+                let (wake, woken) = oneshot::channel();
+                engine.wait(self.read, interest, wake);
+                woken
+            };
+            woken.await.ok()?;
+        }
+    }
+
+    /// An execution that starts now sees every change published so far.
+    fn skip(&self) {
+        if let Some(engine) = self.engine.upgrade() {
+            lock(&engine).skip(self.read);
+        }
+    }
+}
+
+impl Drop for Changes {
+    fn drop(&mut self) {
+        if let Some(engine) = self.engine.upgrade() {
+            lock(&engine).close(self.read);
+        }
     }
 }
 
@@ -157,6 +214,12 @@ pub(crate) trait LiveRead: Send + Sync + 'static {
 
     /// Whether `change` can alter the read whose last frame is `last`.
     fn touched_by(&self, last: &LiveFrame<Self::Meta>, change: &ReadModelChange) -> bool;
+
+    /// Which changes to offer to [`touched_by`](Self::touched_by) while the
+    /// read waits: at least every one it accepts.
+    fn interest(&self, _last: &LiveFrame<Self::Meta>) -> Interest {
+        Interest::any_change()
+    }
 }
 
 /// Records a frame's metadata into one subscriber's response envelope.
@@ -264,17 +327,18 @@ where
                     frames: sender,
                     shared: Arc::clone(&shared),
                 };
-                // Subscribe before the first read so no change slips between.
-                tokio::spawn(producer.run(hub.subscribe(), resume.clone()));
+                // Listen before the first read so no change slips between.
+                tokio::spawn(producer.run(hub.changes(), resume.clone()));
                 (frames, shared, false)
             }
         };
-        let seen = frames.borrow().as_ref().map_or(0, |frame| frame.version);
         drop(entries);
         let subscriber = Subscriber {
             shared,
             frames,
-            seen,
+            // Not the channel's version: the producer already runs, and a
+            // frame it has published by now is this subscriber's first.
+            seen: 0,
             resume,
             own_first: joined,
             last_hash: None,
@@ -321,42 +385,39 @@ where
     K: Clone + Eq + Hash + Send + Sync + 'static,
     R: LiveRead,
 {
-    async fn run(
-        self,
-        mut changes: broadcast::Receiver<ReadModelChange>,
-        first: RequestedLiveResume,
-    ) {
+    async fn run(self, changes: Changes, first: RequestedLiveResume) {
         let shared = Arc::clone(&self.shared);
         let mut resume = first;
         let mut version = 0;
+        let mut started = Instant::now();
         let mut last: Option<Arc<Published<R::Meta>>> = None;
         loop {
             if let Some(Ok(frame)) = last.as_ref().map(|published| &published.result) {
                 // Wait for a change to what the last frame read.
-                loop {
-                    let Some(change) = self.while_watched(changes.recv()).await else {
+                let interest = shared.read.interest(frame);
+                let change = loop {
+                    let Some(change) = self.while_watched(changes.next(&interest)).await else {
                         return;
                     };
                     match change {
-                        Ok(change) if shared.read.touched_by(frame, &change) => break,
-                        Ok(_) => continue,
-                        Err(broadcast::error::RecvError::Lagged(_)) => break,
-                        Err(broadcast::error::RecvError::Closed) => return self.retire(None),
+                        Some(change) if shared.read.touched_by(frame, &change) => break change,
+                        Some(_) => continue,
+                        None => return self.retire(None),
                     }
-                }
+                };
+                // A change that does not name its rows wakes every read of
+                // its tables, routed or not.
+                let settled = if interest.routed && !change.rows.is_empty() {
+                    started + ROUTED_INTERVAL
+                } else {
+                    Instant::now() + DEBOUNCE
+                };
                 if self
-                    .while_watched(tokio::time::sleep(DEBOUNCE))
+                    .while_watched(tokio::time::sleep_until(settled))
                     .await
                     .is_none()
                 {
                     return;
-                }
-                loop {
-                    match changes.try_recv() {
-                        Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => {}
-                        Err(broadcast::error::TryRecvError::Empty) => break,
-                        Err(broadcast::error::TryRecvError::Closed) => return self.retire(None),
-                    }
                 }
             }
             // Lock, then permit: whoever holds a permit is executing, never
@@ -367,10 +428,12 @@ where
             let Some(Ok(_permit)) = self.while_watched(shared.permits.acquire()).await else {
                 return;
             };
-            let Some(result) = self
-                .while_watched(shared.read.execute(resume.clone()))
-                .await
-            else {
+            changes.skip();
+            started = Instant::now();
+            // Boxed so that a waiting producer does not carry the space its
+            // execution needs.
+            let execution = Box::pin(shared.read.execute(resume.clone()));
+            let Some(result) = self.while_watched(execution).await else {
                 return;
             };
             version += 1;
@@ -504,7 +567,8 @@ impl<R: LiveRead> Subscriber<R> {
             .borrow()
             .as_ref()
             .map_or(0, |frame| frame.version);
-        shared.read.execute(self.resume.clone()).await
+        // Boxed for the same reason as the producer's.
+        Box::pin(shared.read.execute(self.resume.clone())).await
     }
 }
 
@@ -534,8 +598,16 @@ pub(crate) struct PlanRead {
     protocol: Option<(Arc<Surface>, ProtocolResponseAccumulator)>,
 }
 
+/// What a catalog frame carries besides its value.
+pub(crate) struct PlanMeta {
+    evidence: Option<ProtocolEvidence>,
+    /// The rows in the frame, when they and the row policy decide which
+    /// commits alter it.
+    held: Option<HeldRows>,
+}
+
 impl LiveRead for PlanRead {
-    type Meta = Option<ProtocolEvidence>;
+    type Meta = PlanMeta;
 
     async fn execute(&self, resume: RequestedLiveResume) -> LiveResult<Self::Meta> {
         let read = self
@@ -554,7 +626,10 @@ impl LiveRead for PlanRead {
                 hash: response_hash(&executed.value),
                 value: executed.value,
                 next: RequestedLiveResume::Absent,
-                meta: None,
+                meta: PlanMeta {
+                    evidence: None,
+                    held: executed.held,
+                },
             });
         };
         let hash = hash_json(&(&executed.value, &evidence.snapshot, &evidence.live));
@@ -564,16 +639,34 @@ impl LiveRead for PlanRead {
             .filter(|live| live.mode == super::protocol::DistributedLiveMode::Resumable)
             .map(|live| RequestedLiveResume::Cursors(live.cursors.clone()))
             .unwrap_or(RequestedLiveResume::Absent);
+        // A resumable frame also carries its projections' positions, which
+        // every commit to them moves.
+        let held = executed
+            .held
+            .filter(|_| matches!(next, RequestedLiveResume::Absent));
         Ok(LiveFrame {
             value: executed.value,
             hash,
             next,
-            meta: Some(evidence),
+            meta: PlanMeta {
+                evidence: Some(evidence),
+                held,
+            },
         })
     }
 
-    fn touched_by(&self, _last: &LiveFrame<Self::Meta>, change: &ReadModelChange) -> bool {
-        footprint_hits(&self.footprint, change)
+    fn interest(&self, last: &LiveFrame<Self::Meta>) -> Interest {
+        match (&self.plan.rows, &last.meta.held) {
+            (Some(rows), Some(held)) => rows.interest(held),
+            _ => Interest::tables(&self.footprint),
+        }
+    }
+
+    fn touched_by(&self, last: &LiveFrame<Self::Meta>, change: &ReadModelChange) -> bool {
+        match (&self.plan.rows, &last.meta.held) {
+            (Some(rows), Some(held)) => rows.touched_by(held, change),
+            _ => footprint_hits(&self.footprint, change),
+        }
     }
 }
 
@@ -620,11 +713,11 @@ pub(crate) fn live_query_stream(
         bytes_hex_paths: plan.bytes_hex_paths.clone(),
         protocol: shared_protocol.as_ref().map(|(scope, ..)| scope.clone()),
     };
-    let record: Record<Option<ProtocolEvidence>> = Box::new(move |meta| {
+    let record: Record<PlanMeta> = Box::new(move |meta| {
         let Some(protocol) = &protocol else {
             return Ok(());
         };
-        let evidence = meta.as_ref().ok_or_else(evidence_failed)?;
+        let evidence = meta.evidence.as_ref().ok_or_else(evidence_failed)?;
         protocol
             .record_query_metadata(evidence.snapshot.clone(), evidence.live.clone())
             .map_err(|_| evidence_failed())
@@ -691,5 +784,7 @@ pub fn spawn_change_forwarder(hub: ChangeHub, rx: broadcast::Receiver<ReadModelC
     hub.spawn_forward_from(rx);
 }
 
+#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
+mod routing_tests;
 #[cfg(test)]
 mod tests;

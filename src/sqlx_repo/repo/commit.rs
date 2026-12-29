@@ -113,6 +113,7 @@ where
     }
 
     let mut changed_tables = std::collections::BTreeSet::new();
+    let mut changed_rows = std::collections::BTreeMap::new();
 
     if let Some(direct_projection) = &direct_projection {
         let evidence = apply_same_transaction_projection_in_tx(
@@ -127,8 +128,19 @@ where
             .as_mut()
             .expect("direct projection completion was validated before opening its transaction");
         completion.attach_direct_projection(&evidence)?;
-        for mutation in &direct_projection.mutations {
-            changed_tables.insert(mutation.mutation.table_name().to_string());
+        for staged in &direct_projection.mutations {
+            let table = staged.mutation.table_name().to_string();
+            // Validated as one full-row upsert.
+            if let TableMutation::UpsertRow(upsert) = &staged.mutation {
+                changed_rows
+                    .entry(table.clone())
+                    .or_insert_with(Vec::new)
+                    .push(RowChange {
+                        key: upsert.key.clone(),
+                        row: Some(upsert.values.clone()),
+                    });
+            }
+            changed_tables.insert(table);
         }
         changed_tables.insert(PROJECTION_CHANGE_NOTIFY_TABLE.to_string());
     }
@@ -164,6 +176,7 @@ where
     if !changed_tables.is_empty() {
         repository.publish_read_model_change(crate::read_model::ReadModelChange {
             tables: changed_tables,
+            rows: changed_rows,
         });
     }
     for stream in batch.streams {

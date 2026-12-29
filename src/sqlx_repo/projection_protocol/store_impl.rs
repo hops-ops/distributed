@@ -507,7 +507,7 @@ where
                 .cursor
                 .clone();
 
-            apply_read_model_write_plan_in_tx(&mut tx, write_plan).await?;
+            let rows = apply_read_model_write_plan_in_tx(&mut tx, write_plan).await?;
             Self::insert_changes_in_tx(&mut tx, &changes).await?;
             Self::upsert_records_in_tx(&mut tx, &records).await?;
             Self::insert_observations_in_tx(&mut tx, &observations).await?;
@@ -546,6 +546,7 @@ where
             })?;
             self.publish_read_model_change(crate::read_model::ReadModelChange {
                 tables: changed_tables,
+                rows,
             });
             Ok(ProjectionCommitResult {
                 outcome: ProjectionCommitOutcome::Applied,
@@ -669,9 +670,7 @@ where
             tx.commit().await.map_err(|error| {
                 protocol_storage_error::<DB>("commit projection failure", error)
             })?;
-            self.publish_read_model_change(crate::read_model::ReadModelChange {
-                tables: changed_tables,
-            });
+            self.publish_read_model_change(crate::read_model::ReadModelChange::new(changed_tables));
             Ok(failure)
         }
     }
