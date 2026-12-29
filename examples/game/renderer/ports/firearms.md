@@ -79,6 +79,10 @@ are local to the browser. Blocked storage falls back to the current session.
   takes its wrists from the same carbine pose as a human opponent.
   WebGPU assembles its 15 rigid groups in one draw. A hidden opponent
   leaves no projected shadow. Cover also hides the damage meter.
+- [Reported paths](../../client/src/mobpit/arms/reports.ts) follow each
+  pellet from the last exit even when the next contact comes on a later
+  tick. The drill caps the hit before subtracting the effect of cover,
+  as in a duel. Tracers and near misses follow the same segments.
 - [Particles](../src/render/particles.wgsl) use pooled scene meshes. The
   same smoke and impacts are visible through the scope. Smoke blocks
   target assistance as well as covering the view.

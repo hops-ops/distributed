@@ -2,6 +2,7 @@ import { PIT_WORLD, type ArmsHit, type GunfireEvent } from '#mobpit';
 import { parseRoom, ROOM_SIZE, type MobPitClient, type Vec3 } from '../client.ts';
 import type { HabitatSound, SoundCue } from '../habitat-sound.ts';
 import { distance, STEP } from './flight.ts';
+import { ReportedPaths } from './reports.ts';
 import { IMPACT, materialOf } from './materials.ts';
 import { Grenades, BOUNCE, REST, STUCK, THROW, SMOKE, POUCH, bearingTo } from './thrown.ts';
 import { Clouds, drawn } from './smoke.ts';
@@ -71,6 +72,7 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 	let enabled = true;
 	const own = (zone: string, by: number) => pit.room() === zone && pit.hello()?.entity === by;
 	const active = new Map<string, number>();
+	const paths = new ReportedPaths();
 	const warnings: Warning[] = [];
 	let present = (_entity: number) => true;
 	let feels = (_entity: number) => ({ crack: true, suppress: true });
@@ -79,6 +81,7 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 		warnings.length = 0;
 		clouds.clear();
 		active.clear();
+		paths.clear();
 	}
 	const trace = (from: Vec3, dir: Vec3, range: number) => {
 		if (!pit.pures.loaded()) return Infinity;
@@ -176,6 +179,20 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 		}
 	}
 
+	// A pass can follow a reflection or an exit. Measure only the open leg
+	// beside the listener, and play at most one crack per volley.
+	function nearMiss(key: string, from: Vec3, end: Vec3, suppress: boolean) {
+		if (active.has(key)) return;
+		const length = distance(from, end);
+		if (length < 1e-4) return;
+		const travel = end.map((x, j) => (x - from[j]) / length) as Vec3;
+		const pass = passBy(scene(from), scene(travel), scene(end), scene(ear));
+		if (!pass || pass.miss >= 3) return;
+		if (suppress) suppression.round({ pass: pass.miss });
+		placed('whiz', offset(from, travel, pass.along), 0, 0.85);
+		active.set(key, clock() + 1);
+	}
+
 	function gunfire(g: GunfireEvent, zone: string) {
 		const mine = own(g.source || zone, g.by);
 		const start = xyz(zone, g);
@@ -193,26 +210,20 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 					});
 			}
 		}
-		const traces = new Map<number, Vec3[]>();
-		for (const h of g.hits) {
-			const key = zone + ':' + g.by + ':' + g.shot + ':' + h.round;
-			const from = mine
+		for (const [i, path] of paths.read(zone, g)) {
+			const origin = xyz(zone, path.from);
+			const from = mine && !path.exits
 				? offset([start[0] + Math.sin(yaw) * 0.09, start[1] - Math.cos(yaw) * 0.09, start[2] - 0.098], dir, 0.54)
-				: start;
-			const points = traces.get(h.round) ?? [from];
-			const end = xyz(zone, h);
-			if (!mine && response.crack && points.length === 1 && h.round === 0 && !active.has(key)) {
-				const pass = passBy(scene(start), scene(dir), scene(end), scene(ear));
-				if (pass && pass.miss < 3) {
-					if (response.suppress) suppression.round({ pass: pass.miss });
-					placed('whiz', offset(start, dir, pass.along), 0, 0.85);
-					active.set(key, clock() + 1);
-				}
+				: origin;
+			const points = [from];
+			let at = origin;
+			const key = zone + ':' + g.source + ':' + g.by + ':' + g.shot;
+			for (const h of path.hits) {
+				const end = xyz(zone, h);
+				if (!mine && response.crack && h.kind !== 7 && i === 0) nearMiss(key, at, end, response.suppress);
+				at = end;
+				points.push(end);
 			}
-			points.push(end);
-			traces.set(h.round, points);
-		}
-		for (const [i, points] of traces) {
 			if (laser) {
 				effect(points, 0x2fbded, 0.024, 525);
 				if (!reduceFlashes()) effect(points, 0xbfffff, 0.009, 135);

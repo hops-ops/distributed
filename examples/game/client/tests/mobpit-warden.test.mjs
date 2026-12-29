@@ -7,6 +7,7 @@ import {
 import { damageAt, gun } from '../src/mobpit/arms/loadouts.ts';
 import { partClass } from '../src/mobpit/arms/regions.ts';
 import { Drill } from '../src/mobpit/arms/drill.ts';
+import { LIVE } from '../src/mobpit/arms/match.ts';
 
 // ---- a yard of boxes: room coordinates, x east, y north, z up, the floor at 0 ----
 // Perimeter walls 4 m tall, a long wall in the middle, four blocks, two short walls, and a waist-high
@@ -52,6 +53,48 @@ for (let x = -25; x <= 25; x += 5) for (let y = -15; y <= 15; y += 5) {
 const carbine = gun('assault');
 const D = Math.PI / 180;
 const body = (o = {}) => ({ x: -5, y: 14, z: 0, stance: 'standing', height: 1.74, facing: -Math.PI / 2, health: 100, reloading: false, firing: false, speed: 0, ...o });
+
+test('Warden damage follows the same path and penetration budget across server ticks', () => {
+	const player = body({ x: -15, y: 0, z: 2, facing: 0 });
+	const contact = (x, kind, z) => ({ x, y: 0, z, kind, round: 0, material: 2 });
+	for (const [slot, parts, z, boards, damage] of [
+		[4, 0, 3.2, 1, 23], // 27 × 250 / 300
+		[4, 0, 3.2, 2, 18],
+		[3, 0, 3.2, 1, 85],
+		[3, 0, 3.6, 1, 89], // cap the head hit at 100 before penetration
+		[3, 4, 3.2, 1, 84] // suppressed rifle has 405 penetration
+	]) {
+		for (const split of [false, true]) {
+			const hits = [];
+			const fx = { contacts(zone, contacts) { hits.push(...contacts); } };
+			const drill = new Drill({ fx, seed: 41, tier: 0, entity: 123, ready() {}, tally() {} }, player);
+			drill.phase = LIVE;
+			Object.assign(drill.brain, { x: 10, y: 0, face: Math.PI });
+			const shot = { by: 123, slot, parts, x: -15, y: 0, z, shot: 1, source: '' };
+			const cover = Array.from({ length: boards }, (_, i) =>
+				[contact(-8 + 6 * i, 1, z), contact(-6 + 6 * i, 7, z)]).flat();
+			const end = contact(18, 1, z);
+			drill.shot({ ...shot, step: 0, hits: split ? cover : [...cover, end] });
+			if (split) drill.shot({ ...shot, step: 1, hits: [end] });
+			assert.deepEqual(hits.map(hit => hit.damage), [damage], JSON.stringify({ slot, parts, z, boards, split }));
+			assert.equal(drill.hits[0], 1);
+		}
+	}
+});
+
+test('a later contact cannot hit a Warden who moved behind the travelled segment', () => {
+	const player = body({ x: -15, y: 0, z: 2, facing: 0 });
+	const drill = new Drill({ fx: { contacts: () => assert.fail('travelled twice') }, seed: 41, tier: 0,
+		entity: 123, ready() {}, tally() {} }, player);
+	drill.phase = LIVE;
+	const fire = (step, hits) => drill.shot({ by: 123, slot: 4, parts: 0, x: -15, y: 0, z: 3.2,
+		shot: 1, source: '', step, hits: hits.map(([x, kind]) => ({ x, kind, y: 0, z: 3.2, round: 0 })) });
+	Object.assign(drill.brain, { x: -6, y: 1, face: Math.PI });
+	fire(0, [[-3, 1], [-1, 7]]);
+	drill.brain.y = 0;
+	fire(1, [[18, 1]]);
+	assert.equal(drill.hits[0], 0);
+});
 
 test('the drill sounds each alternating heel at contact across render rates', () => {
 	const player = body({ x: -15, y: 0, z: 2, facing: 0, reloading: true });

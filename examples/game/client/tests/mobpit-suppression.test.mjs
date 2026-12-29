@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { SUPPRESSION, Suppression, darkening, passBy, weight } from '../src/mobpit/arms/suppression.ts';
 import { Gunplay } from '../src/mobpit/arms/gunplay.ts';
+import { feedback } from '../src/mobpit/arms/feedback.ts';
 
 const FRAME = 1 / 60;
 
@@ -63,6 +64,35 @@ test('the pass is measured once from the flight and the ears, and nothing alongs
 	const s = new Suppression();
 	assert.equal(s.round({ pass: passBy(from, aim, end, { x: 3.2, y: 1.5, z: 20 }).miss }), 0);
 	assert.ok(s.round({ pass: near.miss }) > 0);
+});
+
+test('tracers resume at each exit and only open spans produce a passing sound', t => {
+	const life = new AbortController();
+	t.after(() => life.abort());
+	const sounds = [], trails = [];
+	const fx = feedback({
+		pit: { room: () => 'pit.0.0', hello: () => ({ entity: 9 }), on() {}, pures: { loaded: () => false } },
+		signal: life.signal,
+		sound: { running: true, cue(name) { if (name === 'whiz') sounds.push(name); } },
+		effect(points) { if (points.length > 1) trails.push(points.map(p => p[0])); },
+		reduceFlashes: () => true
+	});
+	const impact = (x, kind, round = 0) => ({ x, y: 0, z: 1.5, kind, round, material: 2 });
+	const fire = (step, hits, by = 3) => fx.gunfire({
+		by, shot: 2, slot: 4, parts: 0, source: '', step, x: -10, y: 0, z: 1.5, dx: 1, dy: 0, dz: 0, hits
+	}, 'pit.0.0');
+	fire(0, [impact(-4, 1), impact(4, 7)]);
+	fire(1, [impact(10, 1)]);
+	assert.deepEqual(trails.at(-1), [4, 10]);
+	assert.deepEqual(sounds, [], 'the listener lies between the entry and exit');
+	fire(0, [impact(-8, 1), impact(-6, 7), impact(-8, 1, 1), impact(-5, 7, 1)], 4);
+	fire(1, [impact(8, 1, 1)], 4);
+	assert.deepEqual(trails.at(-1), [-5, 8]);
+	fire(3, [impact(8, 1)], 4);
+	assert.deepEqual(trails.at(-1), [-6, 8]);
+	assert.deepEqual(sounds, ['whiz']);
+	fire(0, [impact(8, 3), impact(-8, 1)], 5);
+	assert.equal(sounds.length, 2, 'crossing the listener twice still produces one crack');
 });
 
 test('sustained fire saturates at the bound instead of growing', () => {
