@@ -21,7 +21,9 @@ use super::protocol::{
     ProtocolResponseAccumulator, RequestedLiveResume,
 };
 use super::schema::{client_error, execution_privilege};
-use super::subscribe::{response_hash, LiveFrame, LiveQueryStream, LiveRead, LiveResult, Record};
+use super::subscribe::{
+    names_a_table, response_hash, LiveFrame, LiveQueryStream, LiveRead, LiveResult, Record,
+};
 use super::surface::external::external_types;
 use super::surface::{
     ExternalField, ExternalReadError, ExternalReadExecutor, ExternalReadResult, ExternalRoot,
@@ -283,8 +285,8 @@ impl Request {
             arguments: self.arguments.clone(),
             session: self.session.clone(),
         };
-        let record: Record<ExternalMeta> =
-            Box::new(move |meta: &ExternalMeta| self.record_protocol(&meta.scope, true));
+        let record: Record<serde_json::Value> =
+            Box::new(move |scope| self.record_protocol(scope, true));
         inner.live.external.subscribe(
             &inner.change_hub,
             key,
@@ -314,47 +316,37 @@ pub(crate) struct ExternalRead {
     session: Session,
 }
 
-/// What an external frame carries besides its value.
-pub(crate) struct ExternalMeta {
-    /// What was read (bound into the protocol scope token).
-    scope: serde_json::Value,
-    /// The change keys after which the read re-executes.
-    change_keys: Vec<String>,
-}
-
 impl LiveRead for ExternalRead {
-    type Meta = ExternalMeta;
+    /// What was read (bound into the protocol scope token).
+    type Meta = serde_json::Value;
+    /// The change keys after which the read re-executes.
+    type Held = Vec<String>;
 
-    async fn execute(&self, _resume: RequestedLiveResume) -> LiveResult<ExternalMeta> {
+    async fn execute(
+        &self,
+        _resume: RequestedLiveResume,
+    ) -> LiveResult<(LiveFrame<Self::Meta>, Self::Held)> {
         let result = self
             .executor
             .execute(&self.root, &self.arguments, &self.session)
             .await
             .map_err(|error: ExternalReadError| client_error(error.code(), error.message))?;
         let value = graphql_value(result.value)?;
-        Ok(LiveFrame {
+        let frame = LiveFrame {
             hash: response_hash(&value),
             value,
             // An external result is snapshot mode: nothing to resume.
             next: RequestedLiveResume::Absent,
-            meta: ExternalMeta {
-                scope: result.scope,
-                change_keys: result.change_keys,
-            },
-        })
+            meta: result.scope,
+        };
+        Ok((frame, result.change_keys))
     }
 
-    fn interest(&self, last: &LiveFrame<ExternalMeta>) -> Interest {
-        Interest::tables(&last.meta.change_keys)
+    fn interest(&self, change_keys: &Self::Held) -> Interest {
+        Interest::tables(change_keys)
     }
 
-    /// A change to one of the last read's keys; an empty set means "all".
-    fn touched_by(&self, last: &LiveFrame<ExternalMeta>, change: &ReadModelChange) -> bool {
-        change.tables.is_empty()
-            || last
-                .meta
-                .change_keys
-                .iter()
-                .any(|key| change.tables.contains(key))
+    fn touched_by(&self, change_keys: &Self::Held, change: &ReadModelChange) -> bool {
+        names_a_table(change, change_keys)
     }
 }

@@ -78,6 +78,16 @@ struct LiveResumeTokenMaterial<'a> {
     position: String,
 }
 
+/// What every token an accumulator issues is bound to besides its own
+/// material: the cache scope (itself a MAC over every authorization input of
+/// the request) and the schema hash. Two accumulators with the same scope and
+/// codec issue identical query and live tokens.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct TokenScope {
+    cache_scope: OpaqueProtocolToken,
+    schema_hash: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct ProtocolResponseAccumulator {
     inner: Arc<ProtocolResponseState>,
@@ -116,25 +126,25 @@ impl ProtocolResponseAccumulator {
         }
     }
 
-    /// What every token this accumulator issues is bound to besides its own
-    /// material: the cache scope (itself a MAC over every authorization input
-    /// of the request) and the schema hash. Two accumulators with the same
-    /// scope and codec issue identical query and live tokens.
-    pub(crate) fn token_scope(&self) -> Result<(String, String), ProtocolAccumulatorError> {
-        self.with_envelope(|envelope| {
-            (
-                envelope.cache_scope.as_str().to_owned(),
-                envelope.schema_hash.clone(),
-            )
+    pub(crate) fn token_scope(&self) -> Result<TokenScope, ProtocolAccumulatorError> {
+        self.with_envelope(|envelope| TokenScope {
+            cache_scope: envelope.cache_scope.clone(),
+            schema_hash: envelope.schema_hash.clone(),
         })
     }
 
-    /// A fresh accumulator that issues exactly this one's tokens and shares
-    /// none of its response state: what a shared live execution evidences
-    /// with, so no subscriber's accumulator is touched by another's frame.
-    pub(crate) fn issuer(&self) -> Result<Self, ProtocolAccumulatorError> {
-        let envelope = self.with_envelope(Clone::clone)?;
-        Ok(Self::new(envelope, self.inner.codec.clone()))
+    /// A fresh accumulator that issues the tokens of `scope` and has no
+    /// response of its own: what a shared live execution evidences with, so no
+    /// subscriber's accumulator is touched by another's frame.
+    pub(crate) fn issuer(scope: &TokenScope, codec: ProtocolTokenCodec) -> Self {
+        let TokenScope {
+            cache_scope,
+            schema_hash,
+        } = scope.clone();
+        Self::new(
+            DistributedEnvelopeV1::new(schema_hash, "", cache_scope, None),
+            codec,
+        )
     }
 
     pub(crate) fn bind_projection_request(
