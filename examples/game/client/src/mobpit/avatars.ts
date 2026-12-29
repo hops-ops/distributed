@@ -43,8 +43,22 @@ export function avatarPreparation(glue: AvatarBindings, gluePath: string, signal
 
 type Progress = (fraction?: number) => void;
 
+export const AVATAR_BUNDLE = 'vesper-v2.zst';
+const modelPath = (name: string) => '/mobpit-renderer/vesper/' + name;
+
+// Overlap the wardrobe download with Wasm compilation. A static preload
+// in either host would also fetch it for first-person solo practice.
+export function preloadAvatars(): void {
+	const preload = document.createElement('link');
+	preload.rel = 'preload';
+	preload.as = 'fetch';
+	preload.crossOrigin = 'anonymous';
+	preload.href = modelPath(AVATAR_BUNDLE);
+	document.head.append(preload);
+}
+
 async function model(name: string, signal: AbortSignal, progress?: Progress): Promise<Uint8Array> {
-	const path = '/mobpit-renderer/vesper/' + name;
+	const path = modelPath(name);
 	const response = await fetch(path, { signal });
 	if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}`);
 	// Content-Length only describes the bytes we read on an unencoded response.
@@ -66,7 +80,7 @@ async function model(name: string, signal: AbortSignal, progress?: Progress): Pr
 async function load(signal: AbortSignal, prepare?: PrepareAvatars, progress?: Progress): Promise<Library> {
 	if (prepare) {
 		try {
-			const bytes = await model('vesper-v2.zst', signal, progress);
+			const bytes = await model(AVATAR_BUNDLE, signal, progress);
 			signal.throwIfAborted();
 			progress?.(1);
 			return await prepare(bytes);

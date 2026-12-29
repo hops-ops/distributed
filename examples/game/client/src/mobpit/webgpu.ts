@@ -42,7 +42,7 @@ import {
 	playerFields,
 	type PitInput
 } from '#mobpit';
-import { avatarIndex, avatarLoader, avatarPreparation, type AvatarBindings } from './avatars.ts';
+import { avatarIndex, avatarLoader, avatarPreparation, preloadAvatars, type AvatarBindings } from './avatars.ts';
 import { prepareTerrain } from './terrain-preparation.ts';
 import { wardrobe, type FittingRoom } from './wardrobe.ts';
 import { itemName, read, wearing, type Catalog } from './outfit.ts';
@@ -331,16 +331,7 @@ function visible(view: PitView, x: number, up: number, y: number, radius: number
 }
 
 async function loadRenderer() {
-	// Overlap the bundle with Wasm compilation only for entries that need
-	// it. A static preload on either host would also fetch it for solo play.
-	if (!deferAvatars) {
-		const preload = document.createElement('link');
-		preload.rel = 'preload';
-		preload.as = 'fetch';
-		preload.crossOrigin = 'anonymous';
-		preload.href = '/mobpit-renderer/vesper/vesper-v2.zst';
-		document.head.append(preload);
-	}
+	if (!deferAvatars) preloadAvatars();
 	// Vite appends ?import to relative paths, but the generated bindings
 	// live in public/. Use their absolute URL on the page and in workers.
 	const gluePath = new URL(GLUE_PATH, location.origin).href;
