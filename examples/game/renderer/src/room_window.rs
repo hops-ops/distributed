@@ -196,6 +196,22 @@ impl StreamBudget {
     }
 }
 
+/// Limit CPU skinning for first-use bounding spheres across the crowd.
+/// One oversized garment must still be able to make progress on its own.
+#[derive(Default)]
+pub(crate) struct SkinBudget(usize);
+
+impl SkinBudget {
+    pub fn admit(&mut self, vertices: usize) -> bool {
+        let next = self.0 + vertices;
+        if self.0 != 0 && next > 8_000 {
+            return false;
+        }
+        self.0 = next;
+        true
+    }
+}
+
 /// Flames, blade loss and ground glow use the live field. Rebuilding all
 /// understory geometry for each metre the fire crosses stalls two frames.
 /// First damage is immediate. During sustained spread, collect changes
@@ -315,6 +331,18 @@ mod tests {
         cover.begin(21);
         cover.dirty();
         assert!(cover.due(2)); // world clock correction
+    }
+
+    #[test]
+    fn new_resident_bounds_share_a_frame_and_large_parts_still_progress() {
+        let mut budget = SkinBudget::default();
+        assert!(budget.admit(5_000));
+        assert!(!budget.admit(4_000));
+        assert!(budget.admit(3_000));
+        assert!(!budget.admit(1));
+        let mut next = SkinBudget::default();
+        assert!(next.admit(12_000));
+        assert!(!next.admit(1));
     }
 
     #[test]

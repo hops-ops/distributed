@@ -151,6 +151,7 @@ impl Models {
             model,
             outfit: None,
             wardrobe,
+            next_bound: 0,
             flight: 0.,
             lean: 0.,
             mixer,
@@ -253,6 +254,7 @@ pub(super) struct Avatar {
     model: Object3D,
     outfit: Option<Outfit>,
     wardrobe: Wardrobe,
+    next_bound: usize,
     pub(super) flight: f64,
     lean: f64,
     twist: crate::twist::Rig,
@@ -280,6 +282,27 @@ pub(super) struct Tick<'a> {
 }
 
 impl Avatar {
+    /// Three-rs skins every vertex on the CPU the first time a garment's
+    /// bounding sphere is needed. Draw the whole resident immediately, then
+    /// turn on per-part culling within a shared budget over subsequent frames.
+    pub(super) fn cull_parts(
+        &mut self,
+        scene: &mut Scene,
+        budget: &mut crate::room_window::SkinBudget,
+    ) -> Result<(), String> {
+        for &id in &self.wardrobe.shown[self.next_bound..] {
+            let node = scene.get_mut(id).map_err(error)?;
+            if !node.frustum_culled
+                && !budget.admit(node.geometry().map_or(0, |g| g.vertex_count()))
+            {
+                break;
+            }
+            node.frustum_culled = true;
+            self.next_bound += 1;
+        }
+        Ok(())
+    }
+
     /// Shoulder socket in the player root, after animation and physique scaling.
     pub(super) fn perch(&self, scene: &Scene, root: Object3D) -> Result<super::Vector3, String> {
         Ok(dynamics::anchor(
@@ -295,7 +318,7 @@ impl Avatar {
         self.dynamics.focus(scene)
     }
 
-    fn dress(&mut self, scene: &mut Scene, outfit: Outfit) -> Result<(), String> {
+    fn dress(&mut self, scene: &mut Scene, outfit: Outfit, resident: bool) -> Result<(), String> {
         if self.outfit == Some(outfit) {
             return Ok(());
         }
@@ -305,8 +328,12 @@ impl Avatar {
         let (target, base) = outfit.skin();
         let skin = Color(Color::from_hex(target).0 / Color::from_hex(base).0);
         self.wardrobe.equip(scene, outfit)?;
+        self.next_bound = 0;
         for &id in &self.wardrobe.shown {
             let node = scene.get_mut(id).map_err(error)?;
+            if !resident {
+                node.frustum_culled = true;
+            }
             if let NodeKind::Mesh(mesh) = &mut node.kind {
                 self.wardrobe.template.patterns.fit(
                     &node.name,
@@ -420,7 +447,7 @@ impl Avatar {
                 || entity.reach.is_some()
                 || (pose[1][2] < 0. && pose[4][0] + pose[4][1] + pose[4][2] >= 0.5),
         };
-        self.dress(scene, outfit)?;
+        self.dress(scene, outfit, entity.kind == super::ActorKind::Resident)?;
         let armed = outfit.kit.has(SWORD);
         let length = self.travel.leg_length();
         let on_foot =

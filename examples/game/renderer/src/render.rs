@@ -4762,7 +4762,8 @@ impl Inner {
             // Keep the residents' rigs and gait current, even behind the
             // camera. Skip the whole mesh hierarchy only when neither the
             // resident nor its shadow can contribute to this picture.
-            for body in self.bodies.values() {
+            let mut bounds = room_window::SkinBudget::default();
+            for body in self.bodies.values_mut() {
                 if !body
                     .appearance
                     .is_some_and(|a| a.kind == ActorKind::Resident)
@@ -4780,6 +4781,9 @@ impl Inner {
                 let (min, max) = (root.position - reach, root.position + reach);
                 root.visible =
                     camera.frustum.intersects_box(Box3 { min, max }) || sun.reaches_view(min, max);
+                if let Some(avatar) = body.avatar.as_mut().filter(|a| a.visible && root.visible) {
+                    avatar.cull_parts(self.gpu.scene_mut(), &mut bounds)?;
+                }
             }
             let plant_limit = match self.gpu.scene().fog {
                 Some(Fog::Linear { far, .. }) => far,
