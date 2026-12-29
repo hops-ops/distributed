@@ -166,6 +166,18 @@ async fn subscribers_to_one_read_share_one_execution_per_change() {
     }
 }
 
+/// The producer runs on another thread and may publish its first frame before
+/// `subscribe` returns. That is a race no fake can hold open, so open many.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_subscriber_gets_a_frame_published_before_it_listens() {
+    for open in 0..20_000 {
+        let (hub, registry, store) = (ChangeHub::new(), registry(1), Store::default());
+        let mut stream = follow(&registry, &hub, "q", &store);
+        let first = tokio::time::timeout(Duration::from_secs(20), next_value(&mut stream));
+        assert_eq!(first.await, Ok(0), "read {open} never opened");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn different_keys_never_share() {
     let (hub, registry, store) = (ChangeHub::new(), registry(8), Store::default());

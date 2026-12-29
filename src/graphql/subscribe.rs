@@ -332,12 +332,13 @@ where
                 (frames, shared, false)
             }
         };
-        let seen = frames.borrow().as_ref().map_or(0, |frame| frame.version);
         drop(entries);
         let subscriber = Subscriber {
             shared,
             frames,
-            seen,
+            // Not the channel's version: the producer already runs, and a
+            // frame it has published by now is this subscriber's first.
+            seen: 0,
             resume,
             own_first: joined,
             last_hash: None,
