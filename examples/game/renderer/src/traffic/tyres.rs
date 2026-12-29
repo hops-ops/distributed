@@ -80,7 +80,7 @@ pub(crate) struct Marks {
 
 impl Marks {
     pub fn is_empty(&self) -> bool {
-        self.sliding.is_empty() && self.recent.is_empty()
+        self.sliding.is_empty() && self.recent.is_empty() && self.soil.is_empty()
     }
     pub fn update(&mut self, seed: u32, dt: f32, drivers: impl Iterator<Item = Contact>) {
         self.soil.clear();
@@ -283,7 +283,12 @@ mod tests {
         assert!(packet[0][3] < 0.);
         assert_eq!(packet[1], [0., -0.77, 1., -0.77]);
         assert_eq!(packet[5], [40., 0.77, 41., 0.77]);
+        assert!(
+            !marks.is_empty(),
+            "the next room must clear the old contacts"
+        );
         marks.update(7, 0.1, std::iter::empty());
+        assert!(marks.is_empty());
         assert_eq!(marks.write(&mut packet, 0., 0.), 0.);
     }
 

@@ -161,7 +161,7 @@ impl Ruts {
         deepest
     }
 
-    pub(super) fn support(&self, v: Vehicle) -> f32 {
+    pub(in crate::mobpit) fn support(&self, v: Vehicle) -> f32 {
         let Some(kind) = v.drive.kind().filter(|_| !self.is_empty()) else {
             return 0.;
         };
@@ -332,6 +332,48 @@ mod tests {
         assert_eq!(cut.pack(), mixed);
         cut.ruts.clear_under([0., 0.], 2.);
         assert_eq!(cut.pack(), post);
+    }
+
+    #[test]
+    fn a_parked_truck_follows_a_blast_and_the_restored_ruts() {
+        let mut room = RoomMovement::new(PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 0,
+            y: 0,
+        });
+        let (x, y) = (7., 0.);
+        let top = room.terrain().surface(x, y).unwrap().0;
+        let truck = PitState {
+            x,
+            y,
+            z: top,
+            drive: Drive::new(122, 0., 0.).0,
+            travel: living::LIFT | WHEELS,
+            ..Default::default()
+        };
+        let v = Vehicle::of(truck).unwrap();
+        let mut cuts = Excavation::default();
+        for front in [false, true] {
+            let points = axle(v, Kind::Truck, front);
+            assert!(cuts.ruts.press(Rut {
+                from: quantize(points.map(|[x, y]| [x - 0.5, y])),
+                to: quantize(points.map(|[x, y]| [x + 0.5, y])),
+                width_mm: Kind::Truck.tread_mm(),
+                depth_mm: 32,
+            }));
+        }
+        let z = top - cuts.ruts.support(v);
+        assert!((top - z - 0.032).abs() < 0.001);
+        room.set_cuts(cuts.clone());
+        let mut parked = Parking::default();
+        parked.put(PitState { z, ..truck }, 0);
+        room.restore_parking(&parked.pack());
+        assert!(room.excavate([x, y, top]));
+        let bottom = room.terrain().surface(x, y).unwrap().0;
+        assert!(bottom < top - 1.);
+        assert!((room.parking().0[0].z - bottom).abs() < 0.001);
+        room.set_cuts(cuts);
+        assert!((room.parking().0[0].z - z).abs() < 0.001);
     }
 
     #[test]

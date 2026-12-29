@@ -236,6 +236,26 @@ test('a long drive with no replies leaves room to brake, release and turn withou
 	assert.equal(drive.interval(gas, 88, tick), tick, 'another driver starts fresh');
 });
 
+test('a steering change is immediate and the next repeat carries it through a slow reply', () => {
+	const tick = 1000 / 30;
+	const gas = { mx: 0, my: 127, buttons: 0, shot: 0 };
+	const turn = { ...gas, mx: 96 };
+	for (const pending of [71, 78, 82, 83, 84]) {
+		const drive = new DrivePacing(90);
+		drive.interval(gas, 0, tick);
+		assert.equal(drive.interval(turn, pending, tick), tick);
+		assert.equal(drive.stretched, false);
+		const span = drive.interval(turn, pending + 1, tick);
+		assert.ok(span > tick, `no interpolation after the turn with ${pending} commands pending`);
+		assert.equal(drive.stretched, true);
+		assert.equal(drive.interval(turn, pending + 2, tick), undefined, 'no burst of repeats');
+		assert.equal(drive.interval({ ...turn, buttons: 1 }, pending + 2, tick), tick);
+	}
+	const drive = new DrivePacing(90);
+	assert.equal(drive.interval(turn, 85, tick), tick);
+	assert.equal(drive.interval(turn, 86, tick), undefined, 'the four reserved slots are for controls');
+});
+
 test('the final repeat slots interpolate across slow replies and a brake interrupts immediately', () => {
 	const drive = new DrivePacing(90);
 	const tick = 1000 / 30;

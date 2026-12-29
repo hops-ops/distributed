@@ -419,11 +419,13 @@ impl RoomMovement {
         };
         let ctx = self.context;
         let buildings = city::buildings(ctx.seed, (ctx.x, ctx.y));
+        // A blast can erase the very tracks supporting a parked vehicle.
+        let prior_ruts = self.excavation.ruts.clone();
         let changed = self
             .excavation
             .carve(field, ctx, &self.layout, &self.sites, &buildings, at);
         if changed {
-            self.set_floor();
+            self.set_floor(&prior_ruts);
         }
         changed
     }
@@ -440,12 +442,12 @@ impl RoomMovement {
         if cuts.same_floor(&self.excavation) {
             self.excavation.ruts = cuts.ruts;
         } else {
-            self.excavation = cuts;
-            self.set_floor();
+            let prior = std::mem::replace(&mut self.excavation, cuts);
+            self.set_floor(&prior.ruts);
         }
     }
 
-    fn set_floor(&mut self) {
+    fn set_floor(&mut self, prior_ruts: &street::ruts::Ruts) {
         let original = self
             .original
             .get_or_insert_with(|| self.ground.terrain().expect("room floor").clone());
@@ -458,9 +460,12 @@ impl RoomMovement {
             for v in &mut self.parking.0 {
                 let at = [v.x, v.y];
                 if let (Some((was, _)), Some((now, _))) = (prior.height_at(at), bed.height_at(at)) {
-                    if (v.z - was).abs() < 0.025 && (now - was).abs() > 0.001 {
+                    let old_support = was - prior_ruts.support(*v);
+                    let new_support = now - self.excavation.ruts.support(*v);
+                    let on_bed = (v.z - was).abs() < 0.025 || (v.z - old_support).abs() < 0.025;
+                    if on_bed && (new_support - old_support).abs() > 0.001 {
                         v.end_service();
-                        v.z = now;
+                        v.z = new_support;
                         moved = true;
                     }
                 }

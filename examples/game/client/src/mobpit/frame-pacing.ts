@@ -261,7 +261,10 @@ export class DrivePacing {
 		const slots = this.capacity - reserve - pending;
 		const rate = this.repeatRate(slots, window);
 		if (changed || rate === 1) {
-			this.phase = 0;
+			// A turn or brake takes one tick. Start the stretched repeat
+			// on the next tick so the car keeps moving while replies lag.
+			// Never spend a reserved slot on that repeat.
+			this.phase = changed && slots > 1 ? 1 - this.repeatRate(slots - 1, window) : 0;
 		} else {
 			this.phase += rate;
 			if (this.phase < 1) return undefined;
