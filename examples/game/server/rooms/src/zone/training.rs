@@ -87,20 +87,38 @@ impl Trainer {
     /// Only this player learns the XP of recalled animals. A remote
     /// player sees the equipped charm via PlayerView.pet.
     pub fn send(&self, ctx: &mut Ctx<'_, MobPit>, id: PlayerId, rejected: u8) {
-        let xp = self.ticket.bonds.animals().map(|pet| pet.xp).to_vec();
-        ctx.send(id, &PitEvent::Training { xp, rejected });
+        ctx.send(id, &self.progress(rejected, false));
     }
 
-    pub fn merge(&mut self, ctx: &mut Ctx<'_, MobPit>, id: PlayerId, bonds: Bonds) {
-        let previous = self.ticket.bonds;
-        self.ticket.bonds.merge(bonds);
-        if previous != self.ticket.bonds {
+    fn progress(&self, rejected: u8, earned: bool) -> PitEvent {
+        let xp = self.ticket.bonds.animals().map(|pet| pet.xp).to_vec();
+        PitEvent::Training {
+            xp,
+            rejected,
+            earned,
+        }
+    }
+
+    pub fn earned(&mut self, ctx: &mut Ctx<'_, MobPit>, id: PlayerId, bonds: Bonds) {
+        if self.merge(bonds) {
+            ctx.send(id, &self.progress(0, true));
+        }
+    }
+
+    pub fn load(&mut self, ctx: &mut Ctx<'_, MobPit>, id: PlayerId, bonds: Bonds) {
+        if self.merge(bonds) {
             self.send(ctx, id, 0);
         }
     }
 
+    fn merge(&mut self, bonds: Bonds) -> bool {
+        let previous = self.ticket.bonds;
+        self.ticket.bonds.merge(bonds);
+        previous != self.ticket.bonds
+    }
+
     pub fn arrive(&mut self, ctx: &mut Ctx<'_, MobPit>, id: PlayerId, ticket: Ticket) {
-        self.merge(ctx, id, ticket.bonds);
+        self.load(ctx, id, ticket.bonds);
         if let Some(input) = ticket.pending {
             self.submit(ctx, id, input);
         }

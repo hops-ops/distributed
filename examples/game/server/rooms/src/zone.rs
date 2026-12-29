@@ -654,9 +654,14 @@ pub enum PitEvent {
     #[game_event(id = 2)]
     Profile(Profile),
     /// Private XP in species order. Rejected is zero except when the cell
-    /// could not confirm the named animal's equipment.
+    /// could not confirm the named animal's equipment. Earned distinguishes
+    /// a new award from a saved roster arriving during admission.
     #[game_event(id = 25)]
-    Training { xp: Vec<u8>, rejected: u8 },
+    Training {
+        xp: Vec<u8>,
+        rejected: u8,
+        earned: bool,
+    },
     /// Broadcast the tick a mob dies (the fact is only queued).
     #[game_event(id = 3)]
     Kill {
@@ -3768,7 +3773,7 @@ impl Zone for MobPit {
                     // The flight room uses island coordinates and has no
                     // combat floor. Keep the account's selection for home.
                     if self.fleet.is_none() {
-                        p.pet.training.merge(ctx, id, bonds);
+                        p.pet.training.load(ctx, id, bonds);
                         p.pet.load(
                             companion,
                             companion_stamp,
@@ -3914,7 +3919,7 @@ impl Zone for MobPit {
                 let Some(player) = player else { return };
                 if let Some(p) = self.players.get_mut(&player) {
                     p.level = p.level.max(kill.level);
-                    p.pet.training.merge(ctx, player, kill.bonds);
+                    p.pet.training.earned(ctx, player, kill.bonds);
                     p.wardrobe.earned(ctx, player, kill.kills);
                 }
                 ctx.send(

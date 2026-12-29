@@ -31,6 +31,7 @@ test('a hawk kill settles for its owner and shared progress survives a cold rest
 		await until(() => pit.profile()?.kills, 12_000, 'first kill settled');
 		assert.deepEqual([pit.profile().xp, pit.profile().kills], [10, 1]);
 		assert.deepEqual([...pit.training().xp], [10, 0, 0, 0, 0]);
+		assert.equal(pit.training().earned, true);
 		await hunt(pit, () => pit.profile().level >= 2, 60_000);
 		await until(() => pit.unsaved.size === 0, 10_000, 'all kills settled');
 		await until(() => !(pit.me()?.fields.pet_status >> 8 & 15), 15_000, 'shared cooldown ended');
@@ -47,6 +48,7 @@ test('a hawk kill settles for its owner and shared progress survives a cold rest
 		assert.deepEqual([pit.profile().xp, pit.profile().kills], [xp, kills]);
 		assert.equal(pit.me().fields.pet, 33);
 		assert.deepEqual([...pit.training().xp], bonds);
+		assert.equal(pit.training().earned, false, 'restoring a saved team is not another award');
 	} finally {
 		pit?.client.close();
 		await server.stop();

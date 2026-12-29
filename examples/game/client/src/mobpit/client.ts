@@ -613,8 +613,8 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 	// A doorway greeting can precede both its ticket and its cell read.
 	// The same principal keeps the latest earned XP through that gap.
 	let training: pit.TrainingEvent | undefined;
-	typed.on('training', ({ xp, rejected }) => {
-		training = { xp: xp.map((value, i) => Math.max(value, training?.xp[i] ?? 0)), rejected };
+	typed.on('training', ({ xp, rejected, earned }) => {
+		training = { xp: xp.map((value, i) => Math.max(value, training?.xp[i] ?? 0)), rejected, earned };
 	});
 	// Only the own room's view of the tiers (watched neighbours send theirs too).
 	let world: pit.WorldTiers | undefined;
