@@ -74,7 +74,9 @@ mod magma;
 mod mountains;
 mod overgrowth;
 mod panorama;
+mod practice;
 mod props;
+use practice::Training;
 mod rain;
 mod reef;
 mod ruin;
@@ -2150,32 +2152,6 @@ impl PresentedView {
     }
 }
 
-// Bind the same pipeline for cover and a peer's equipment. Only constants
-// change when a second player arrives in the yard or enters the range.
-struct Training {
-    ground: Arc<Material>,
-    replica: Arc<Material>,
-    track: Arc<Material>,
-    health: Arc<Material>,
-}
-
-impl Training {
-    fn new(ground: MeshBasicMaterial) -> Self {
-        let part = |mode, tint| {
-            let mut surface = ground.clone();
-            surface.properties.vertex_uniforms[0][0] = mode;
-            surface.properties.color = palette(tint);
-            Arc::new(Material::Basic(surface))
-        };
-        Self {
-            replica: part(1., 0xffffff),
-            track: part(2., 0x1b1b1b),
-            health: part(2., 0x4caf50),
-            ground: Arc::new(Material::Basic(ground)),
-        }
-    }
-}
-
 struct Inner {
     clock: life::Clock,
     street: traffic::Street,
@@ -2321,26 +2297,7 @@ impl Inner {
             } else {
                 yard::RANGE
             };
-            let field = crate::training::light::field(room);
-            let light = GpuBuffer::new(
-                gpu.renderer(),
-                bytemuck::cast_slice(&field),
-                BufferAccess::Read,
-            )
-            .map_err(|err| err.to_string())?;
-            let program = ShaderProgram::new(
-                gpu.renderer(),
-                include_str!("render/training.wgsl"),
-                &[&light],
-            )
-            .await
-            .map_err(|err| err.to_string())?;
-            let mut surface = MeshBasicMaterial::default();
-            surface.properties.vertex_colors = true;
-            surface.properties.vertex_program = Some(Arc::new(program));
-            surface.properties.side = Side::Double;
-            surface.properties.fog = false;
-            Some(Training::new(surface))
+            Some(Training::new(&gpu, room).await?)
         } else {
             None
         };
@@ -3184,6 +3141,11 @@ impl Inner {
 
     fn sync(&mut self, json: &str, elapsed_ms: f64) -> Result<(), String> {
         let mut drawn: Vec<Drawn> = serde_json::from_str(json).map_err(|err| err.to_string())?;
+        if let Some(site) = self.training.as_mut() {
+            if !drawn.iter().any(|e| e.warden.is_some()) {
+                site.hide(&self.gpu)?;
+            }
+        }
         self.street_frame(&mut drawn, elapsed_ms)?;
         self.pet_camera = None;
         if let Some(field) = &mut self.airfield {
@@ -3262,12 +3224,13 @@ impl Inner {
             mix_hex(mob_color(entity.tier), self.tint)
         };
         let model = usize::from(entity.avatar == 1);
+        let warden = entity.warden.is_some() && self.training.is_some();
         let appearance = Some(Appearance {
             kind: entity.kind,
             mine: entity.mine,
             tier: entity.tier,
             color,
-            model: person.then_some(model),
+            model: (person && !warden).then_some(model),
         });
         let rebuild = self
             .bodies
@@ -3285,9 +3248,9 @@ impl Inner {
                     .dispose(previous.root)
                     .map_err(|err| err.to_string())?;
             }
-            // Every person has exactly one rig. Only the diagnostic ghost
-            // and non-human mobs use the simple geometry path.
-            let models = if person {
+            // Human players use their own wardrobe. The yard's local
+            // training unit uses an articulated target on the same body.
+            let models = if person && !warden {
                 Some(
                     self.avatars
                         .as_ref()
@@ -3297,7 +3260,11 @@ impl Inner {
                 None
             };
             let root = self.gpu.scene_mut().insert(NodeKind::Group);
-            let (visual, avatar) = if let Some(models) = models {
+            let (visual, avatar) = if let Some(site) = self.training.as_mut().filter(|_| warden) {
+                let (shell, material) = site.warden()?;
+                let id = self.spawn_material(root, shell, material, Pose::default())?;
+                (id, None)
+            } else if let Some(models) = models {
                 let avatar = models.spawn(
                     self.gpu.scene_mut(),
                     root,
@@ -3539,6 +3506,22 @@ impl Inner {
             && !(hide && self.arms.frame.slot != 0)
             && Kit(entity.gear.unwrap_or_default()).has(SWORD);
         body.firearm.animate(held.filter(|_| !hide), dt_ms / 1000.);
+        if let (Some(site), Some(gait)) = (self.training.as_mut(), entity.warden) {
+            site.pose(
+                &self.gpu,
+                crate::training::warden::Step {
+                    at: [entity.x, entity.y],
+                    facing: entity.face,
+                    gait,
+                    carry: body.firearm.carry.unwrap_or_default(),
+                    hp: entity.hp as f32,
+                    dt: dt_ms as f32 / 1000.,
+                    reduced: self.clock.reduced
+                        || self.arms.frame.reduced
+                        || self.arms.frame.no_flash,
+                },
+            )?;
+        }
         if let Some(avatar) = &mut body.avatar {
             avatar.carry(body.firearm.carry);
             avatar.visible = !hide;
@@ -3600,12 +3583,15 @@ impl Inner {
             .map_err(|err| err.to_string())?;
         let gone = creature && entity.dead;
         mesh.visible = !hide && !gone;
-        if !person {
+        if warden {
+            mesh.quaternion =
+                Quaternion::from_rotation_y(entity.face as f64 + std::f64::consts::FRAC_PI_2);
+        } else if !person {
             mesh.cast_shadow = detailed;
             mesh.receive_shadow = detailed;
             mesh.quaternion = rotation;
         }
-        let animation = if detailed || person {
+        let animation = if detailed || (person && !warden) {
             let mut pose = body.motion.sample(
                 crate::pose::Sample {
                     travel: entity.travel & game_sim::mobpit::living::MODE,
@@ -4099,7 +4085,16 @@ impl Inner {
                 .get_mut(bar)
                 .map_err(|err| err.to_string())?;
             node.position.y = if mob { height + 0.31 } else { 2.05 };
-            if detailed {
+            if self.training.is_some() {
+                let distance = (position + Vector3::Y * node.position.y).distance(eye);
+                let vfov = if self.arms.frame.slot == 0 {
+                    1.2
+                } else {
+                    f64::from(self.arms.frame.fov)
+                };
+                let ratio = (distance * (vfov * 0.5).tan() * 0.17).clamp(0.02, 0.72);
+                node.scale = Vector3::new(ratio, 0.51 * ratio, ratio);
+            } else if detailed {
                 // Bound close-up bars in screen space as a mob approaches
                 // the first-person camera. Keep their scale in the distance.
                 let to_bar = position + Vector3::new(0., node.position.y, 0.) - eye;
@@ -4109,6 +4104,14 @@ impl Inner {
             }
             // A fallen raider has no health left to show.
             node.visible = !hide
+                && (self.training.is_none()
+                    || (!entity.dead
+                        && target < 0.999
+                        && crate::training::light::visible(
+                            (entity.rx, entity.ry),
+                            [eye.x as f32, -eye.z as f32, eye.y as f32],
+                            [entity.x, entity.y, entity.z + 1.29],
+                        )))
                 && !(detailed && entity.mine)
                 && !(mob && entity.dead)
                 && (!detailed || !mob || target < 0.999);
@@ -5646,6 +5649,9 @@ enum ActorKind {
 
 #[derive(Default, Deserialize)]
 struct Drawn {
+    /// Gait phase and stride in metres, set only by the local yard drill.
+    #[serde(default)]
+    warden: Option<[f32; 2]>,
     #[serde(default)]
     flight: [u32; 4],
     #[serde(default)]

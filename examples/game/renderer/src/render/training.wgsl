@@ -1,7 +1,39 @@
 // Fathom. All material detail and air are evaluated in room metres.
 // The first eight floats describe the sun map in training/light.rs.
 @group(1) @binding(0) var<storage,read> shafts:array<f32>;
-fn deform(p:vec3f,n:vec3f,uv:vec2f)->vec3f {return p;}
+// The drill unit uses one rigid transform per plate group. The buffer is
+// zero on the range, during duels and while the Warden is hidden in smoke.
+struct Joint { rotation:vec4f, offset:vec4f }
+struct Motor {
+    at:vec4f, lights:vec4f, joints:array<Joint,15>,
+    spine:vec4f, boots:vec4f, weapon:vec4f,
+}
+@group(1) @binding(1) var<storage,read> motor:Motor;
+fn motor_turn(q:vec4f,p:vec3f)->vec3f {
+    return p+2.*cross(q.xyz,cross(q.xyz,p)+q.w*p);
+}
+fn deform(p:vec3f,n:vec3f,uv:vec2f)->vec3f {
+    if u.custom[0].x==3. {
+        let joint=motor.joints[u32(uv.y)];
+        let extended=vec3f(p.x,p.y*joint.offset.w,p.z);
+        return joint.offset.xyz+motor_turn(joint.rotation,extended);
+    }
+    return p;
+}
+fn motor_line(p:vec2f,a:vec2f,b:vec2f,r:f32)->f32 {
+    let v=b-a;
+    let t=clamp(dot(p-a,v)/max(.00001,dot(v,v)),0.,1.);
+    return 1.-smoothstep(r*.72,r+.045,distance(p,a+t*v));
+}
+fn motor_shadow(p:vec2f)->f32 {
+    if motor.at.z<.5 || any(abs(p-motor.at.xy)>vec2f(2.5)) {return 0.;}
+    let a=motor.spine;
+    let f=motor.boots;
+    let g=motor.weapon;
+    let torso=motor_line(p,a.xy,a.zw,.16);
+    let legs=max(motor_line(p,a.zw,f.xy,.08),motor_line(p,a.zw,f.zw,.08));
+    return max(max(torso,legs),motor_line(p,g.xy,g.zw,.074));
+}
 
 fn port_hash(v:vec2f)->f32{
     let q=fract(v.xyx*vec3f(.1031,.1030,.0973));
@@ -92,10 +124,40 @@ fn shade(s:VertexOut,base:vec4f)->vec4f{
     // Health bars and carried weapons use the already-warm ground pipeline.
     // The gun rotates with the player, unlike cover in room coordinates.
     if u.custom[0].x==2. {return base;}
-    if u.custom[0].x==1. {
-        let axis=normalize((u.model*vec4f(s.local_normal,0.)).xyz)*local;
-        let diffuse=port_light(p,axis).x*max(0.,dot(sun,axis));
-        let c=base.rgb*(vec3f(.43,.52,.61)+vec3f(1.2,.94,.68)*diffuse);
+    if u.custom[0].x==1. || u.custom[0].x==3. {
+        let rig=u.custom[0].x==3.;
+        var normal=s.local_normal;
+        var metal=s.local_position;
+        if rig {
+            let joint=motor.joints[u32(round(s.uv.y))];
+            let scale=vec3f(1.,max(.01,joint.offset.w),1.);
+            normal=motor_turn(joint.rotation,normal/scale);
+            // Undo the joint motion so grime follows the moving panels.
+            let inv=joint.rotation*vec4f(-1.,-1.,-1.,1.);
+            metal=motor_turn(inv,metal-joint.offset.xyz)/scale;
+        }
+        let axis=normalize((u.model*vec4f(normal,0.)).xyz)*local;
+        let direct=port_light(p,axis).x;
+        let diffuse=direct*max(0.,dot(sun,axis));
+        let rim=1.-clamp(dot(to_eye,axis),0.,1.);
+        let specular=pow(max(0.,dot(to_eye,reflect(-sun,axis))),32.);
+        let plane=metal.xz*abs(s.local_normal.y)+metal.xy*abs(s.local_normal.z)+metal.zy*abs(s.local_normal.x);
+        let wear=port_noise(plane*43.);
+        let clear=1.-smoothstep(.003,.025,pixel);
+        let paint=base.rgb*(.90+.17*wear);
+        let blemish=port_hash(floor(plane*470.));
+        let nick=clear*smoothstep(1.18,1.44,wear+blemish*.47);
+        let worn=mix(paint,vec3f(.23,.26,.28),nick);
+        var c=worn*(vec3f(.35,.44,.53)*(.76+.24*axis.y)+vec3f(1.42,1.09,.78)*diffuse);
+        c+=vec3f(.085,.13,.16)*rim*rim+vec3f(.31,.26,.19)*specular*direct;
+        if rig {
+            let l=motor.lights;
+            let alert=mix(vec3f(1.9,.69,.06),vec3f(7.,.035,.008),l.x);
+            let signal=mix(alert,vec3f(.03,2.5,2.9),l.y)*l.w;
+            c+=.23*worn*worn.r;
+            if s.uv.x>.5 {c=signal+vec3f(1.9,1.1,.38)*l.z;}
+            c+=vec3f(.61,.36,.092)*motor.at.w;
+        }
         return vec4f(sqrt(c/(c+.78)),1.);
     }
     if length(p)>160. {return vec4f(port_sky(-to_eye,sun),1.);}
@@ -119,13 +181,14 @@ fn shade(s:VertexOut,base:vec4f)->vec4f{
         return vec4f(silver,1.);
     }
     let lighting=port_light(p,n);
-    let sunlit=lighting.x;
+    var sunlit=lighting.x;
     let wall=abs(n.y)<.1;
     let face=vec2f(dot(p.xz,abs(n.zx)),height);
     var occlusion=1.;
     var gloss=.065;
     if abs(height)<.013 && n.y>.98 {
         occlusion=1.-lighting.y;
+        sunlit*=1.-.87*motor_shadow(p.xz);
         // Slab edges hold grime. A worn arc of two tyre tracks crosses
         // both the expansion joints and the paint in the loading area.
         let lane=shafts[7]>1000.;

@@ -6,6 +6,7 @@ import {
 } from '../src/mobpit/arms/warden.ts';
 import { damageAt, gun } from '../src/mobpit/arms/loadouts.ts';
 import { partClass } from '../src/mobpit/arms/regions.ts';
+import { Drill } from '../src/mobpit/arms/drill.ts';
 
 // ---- a yard of boxes: room coordinates, x east, y north, z up, the floor at 0 ----
 // Perimeter walls 4 m tall, a long wall in the middle, four blocks, two short walls, and a waist-high
@@ -51,6 +52,39 @@ for (let x = -25; x <= 25; x += 5) for (let y = -15; y <= 15; y += 5) {
 const carbine = gun('assault');
 const D = Math.PI / 180;
 const body = (o = {}) => ({ x: -5, y: 14, z: 0, stance: 'standing', height: 1.74, facing: -Math.PI / 2, health: 100, reloading: false, firing: false, speed: 0, ...o });
+
+test('the drill sounds each alternating heel at contact across render rates', () => {
+	const player = body({ x: -15, y: 0, z: 2, facing: 0, reloading: true });
+	let baseline;
+	for (const hz of [60, 20, 144]) {
+		const impacts = [];
+		const fx = {
+			placed(name, at, kind) {
+				if (name === 'step') impacts.push({ kind, z: at[2] });
+			},
+			trace: () => Infinity,
+			gunfire() {}
+		};
+		const drill = new Drill({ fx, seed: 41, tier: 0, entity: 123, ready() {}, tally() {} }, player);
+		for (let n = 0; n < 8 * hz; n++) {
+			const before = impacts.length;
+			drill.step(1 / hz, player);
+			if (impacts.length === before) continue;
+			assert.ok(n >= 2.5 * hz, 'the ready countdown is stationary');
+			assert.equal(impacts.length, before + 1);
+			const { warden: [cycle], z } = drill.actor();
+			const hit = impacts.at(-1);
+			const left = before % 2 === 0;
+			assert.equal(hit.kind, left ? 5 : 6);
+			assert.equal(hit.z, z + 0.075);
+			const sinceContact = cycle - (left ? 0.5 : 0);
+			assert.ok(sinceContact >= 0 && sinceContact <= 0.12, 'footfall falls within a frame of ground contact');
+		}
+		assert.ok(impacts.length >= 10);
+		baseline ??= impacts;
+		assert.deepEqual(impacts, baseline);
+	}
+});
 /** Round the yard at 3 m/s, in and out of his sight. */
 function walker(t) {
 	const P = 2 * (48 + 32), s = (t * 3) % P;

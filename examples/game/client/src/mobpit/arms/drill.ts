@@ -70,6 +70,7 @@ export class Drill {
 	#sinceHurt = 0;
 	#flash = 0;
 	#foot = 0;
+	#reach = 0;
 	#fired = false;
 	#facing = 0;
 	constructor(options: Options, p: Player) {
@@ -90,7 +91,7 @@ export class Drill {
 		this.health = 100;
 		this.phase = READY;
 		this.left = 2.5;
-		this.#sinceHurt = this.#foot = this.#flash = 0;
+		this.#sinceHurt = this.#foot = this.#reach = this.#flash = 0;
 		this.#fired = false;
 		this.brain.place(p);
 	}
@@ -220,11 +221,19 @@ export class Drill {
 		this.#fired = false;
 		const out = b.step(dt, p, true);
 		const pos = world([b.x, b.y, YARD.floor + 1.32]);
-		this.#foot += Math.hypot(b.drawn.x - before.x, b.drawn.y - before.y);
-		if (this.#foot > 1.56) {
-			fx.placed('step', pos, 0, 0.82);
-			this.#foot = 0;
+		// A full gait cycle goes from one right heel strike to the next.
+		// Count travel rather than time so a stop never adds a phantom step.
+		const after = b.drawn;
+		const travel = Math.hypot(after.x - before.x, after.y - before.y);
+		this.#reach = Math.min(1.1, 0.4 + 0.15 * b.speed);
+		const next = this.#foot + travel / this.#reach;
+		if (Math.floor(next) > Math.floor(this.#foot)) {
+			const left = Math.floor(next) % 2 === 1;
+			const offset = left ? 0.13 : -0.13;
+			const sole = world([after.x - Math.sin(b.face) * offset, after.y + Math.cos(b.face) * offset, YARD.floor + 0.075]);
+			fx.placed('step', sole, left ? 5 : 6, 0.66);
 		}
+		this.#foot = next % 2;
 		for (const c of out.calls) {
 			fx.placed('call', pos, c.call === 'reload' ? 1 : 0, 0.78);
 			if (c.call === 'reload') fx.placed('magout', pos);
@@ -280,6 +289,7 @@ export class Drill {
 			4 | (b.shouldered ? 1 << 12 : 0) | (3 << 15) | (pitch << 18) | (this.#flash ? 3 << 26 : 0) | (b.reload ? 1 << 28 : 0);
 		return {
 			k: 'range-warden',
+			warden: [this.#foot * 0.5, this.#reach],
 			kind: 'player' as const,
 			avatar: 0,
 			rx: YARD.zoneX,

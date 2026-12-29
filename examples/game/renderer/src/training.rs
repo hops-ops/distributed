@@ -5,6 +5,7 @@ mod freight;
 mod harbour;
 mod lane;
 pub mod light;
+pub mod warden;
 use distributed_game_world::architecture::{tint, Color, Mesh, Point, Surface};
 use game_sim::mobpit::arms::{
     range,

@@ -123,6 +123,33 @@ fn casters(room: (i32, i32)) -> impl Iterator<Item = yard::Block> {
     )
 }
 
+/// A bar above the head can clear a wall that conceals the whole body.
+/// Only show damage if the line to the torso is clear. This is a finite
+/// segment in room coordinates, including a camera parallel to a slab.
+pub fn visible(room: (i32, i32), eye: Point, torso: Point) -> bool {
+    !yard::obstacles(room).any(|b| {
+        let center = [b.x, b.y, b.z + b.h * 0.5];
+        let sizes = [b.w, b.d, b.h];
+        let (mut enter, mut exit) = (0_f32, 1_f32);
+        for i in 0..3 {
+            let d = torso[i] - eye[i];
+            let gap = center[i] - eye[i];
+            let half = sizes[i] * 0.5;
+            if d.abs() < 1e-6 {
+                if gap.abs() > half {
+                    return false;
+                }
+            } else {
+                let t = gap / d;
+                let r = half / d.abs();
+                enter = enter.max(t - r);
+                exit = exit.min(t + r);
+            }
+        }
+        exit >= enter
+    })
+}
+
 /// The weapon has its own projection. Evaluate two sun rays against the
 /// casters in room metres instead of keeping a second copy of the map.
 /// Soften the transition over the width of the hand at the edge of shade.
@@ -178,6 +205,19 @@ pub fn field(room: (i32, i32)) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_damage_meter_cannot_advertise_someone_behind_cover() {
+        let z = FLOOR + 1.35;
+        for (from, to, clear) in [
+            ([-15., 0., z], [15., 0., z], false),
+            ([15., 0., z], [-15., 0., z], false),
+            ([-15., 0., z], [-13., 0., z], true),
+            ([-15., 0., z + 6.], [15., 0., z + 6.], true),
+        ] {
+            assert_eq!(visible(yard::ROOM, from, to), clear);
+        }
+    }
     #[test]
     fn shadow_is_cast_downrange_from_cover_and_does_not_reach_the_far_target() {
         let yard = field(yard::ROOM);

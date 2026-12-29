@@ -670,6 +670,26 @@ impl Paint<'_> {
                 self.voice(0.011, High, 2150., 0.7, 0.067, 0.009, 0., 0.21, 0., 0.36);
                 self.tone(0.077, 390., 890., 0.042, 0.08);
             }
+            5 | 6 => {
+                // Warden. The ankle stops against its pin after the sole
+                // lands. A short actuator sweep releases it under load.
+                let ratio = if kind == 5 { 1. } else { 0.917 };
+                self.knock(0.014 + heel, 1040. * ratio, 4.4, 0.20, 0.095);
+                self.tone(0.018, 425. * ratio, 348. * ratio, 0.073, 0.11);
+                self.click(0.041 + heel, 3070. * ratio, 0.047);
+                self.voice(
+                    0.057,
+                    Sine(394. * ratio),
+                    246. * ratio,
+                    1.,
+                    0.024,
+                    0.024,
+                    0.,
+                    0.077,
+                    0.,
+                    0.08,
+                );
+            }
             _ => self.knock(0.043 + heel, 2710., 1.2, 0.09, 0.068),
         }
         self.voice(
