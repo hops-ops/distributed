@@ -29,6 +29,7 @@ export class FramePacing {
 	private fast = 0;
 	private samples = 0;
 	private blocked = 0;
+	private lastBlockedFrame = -1;
 	private latency = 0;
 	private longest = 0;
 	private frames = 0;
@@ -42,9 +43,15 @@ export class FramePacing {
 			this.start = 0;
 			this.slow = this.fast = this.samples = this.blocked = 0;
 			this.latency = this.longest = this.frames = this.skipped = 0;
+			this.lastBlockedFrame = -1;
 		}
 		if (!device || this.outstanding < (softwareAdapter(device) ? 1 : 2)) return true;
-		this.blocked++;
+		// A single shader compilation can block dozens of callbacks.
+		// Count one interruption per submitted frame for the controller.
+		if (this.lastBlockedFrame !== this.frames) {
+			this.lastBlockedFrame = this.frames;
+			this.blocked++;
+		}
 		this.skipped++;
 		return false;
 	}
@@ -74,14 +81,19 @@ export class FramePacing {
 		const latency = now - submitted;
 		this.longest = Math.max(this.longest, latency);
 		this.latency += (latency - this.latency) * (this.samples ? 0.15 : 1);
-		if (!this.start || now - this.start > 12_000) this.start = now;
+		if (!this.start || now - this.start > 12_000) {
+			this.start = now;
+			this.slow = this.fast = this.samples = this.blocked = 0;
+		}
 		this.samples++;
 		if (latency > 36) this.slow++;
 		if (latency < 16) this.fast++;
-		// Isolated long frames can be shader compilation or a background
-		// tab. Require a full window of evidence before reallocating.
-		if (now - this.start < 1800 || this.samples < 12) return;
-		if (this.slow * 3 > this.samples || (this.blocked > this.samples && this.slow > 2)) {
+		// At 120 Hz even a queue that clears in 20 ms can repeatedly miss
+		// a refresh. Respond to those misses as well as long completions.
+		// Give recovery a longer window so brief clear views stay stable.
+		const pressure = this.slow * 3 > this.samples || this.blocked * 4 > this.samples;
+		if (this.samples < 12 || now - this.start < (pressure ? 900 : 2700)) return;
+		if (pressure) {
 			this.level = Math.max(0, this.level - 1);
 		} else if (this.fast > 0.92 * this.samples && this.blocked < 0.03 * this.samples) {
 			this.level = Math.min(PIXELS.length - 1, this.level + 1);

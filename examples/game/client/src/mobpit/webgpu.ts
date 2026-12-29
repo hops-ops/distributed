@@ -1205,7 +1205,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		previewActive = studio;
 		commandFrames.update(now, sendCommandFrame);
 		const covered = character.open() && joining?.status === 'playable';
-		if (incomplete || studio || closingPreview || (covered && now - last < 100) || !pacing.canRender(activeDevice)) {
+		// The loading page hides the world. Once the player has appeared,
+		// keep streaming the scene at a lower rate while materials compile.
+		// Draw immediately when ready. Controls above still run every tick.
+		const compiling = joining?.kind === 'initial' && joining.status === 'pending' &&
+			joining.readyAt.player !== undefined && !complete(activeDevice);
+		if (incomplete || studio || closingPreview || (covered && now - last < 100) ||
+			(compiling && now - last < 64) || !pacing.canRender(activeDevice)) {
 			const owner = pit.me();
 			if (owner) companions.show(playerFields(owner), view.view() === 'first');
 			return;

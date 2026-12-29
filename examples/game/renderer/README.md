@@ -902,6 +902,12 @@ for the grid comparison and the [Three scene example](../three_scene/).
 
 To measure the WebGPU client with the same environment, run `npm run perf:webgpu`
 in the client directory. Select routes with `npm run perf:webgpu -- grid crowd meadow sea storm`.
+Use `npm run perf:webgpu -- retina` to orbit the Habitats entrance for 1,080
+frames in a 1728×1030 viewport at 2× device scale. The report includes FPS,
+frame intervals, the number of callbacks deferred by a full GPU queue and
+each change in drawing resolution. Compare runs on the same display and
+GPU, since refresh rates and available graphics capacity vary.
+
 Use `npm run perf:webgpu -- drive` to take the market car to the shore and
 reverse back. This measures the entire trip across six room transfers.
 The report includes frame intervals, the longest GPU and server delays,

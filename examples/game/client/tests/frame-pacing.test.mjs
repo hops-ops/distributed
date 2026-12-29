@@ -161,3 +161,38 @@ test('a busy authority can drain the replay queue without a burst of stale comma
 	assert.ok(sent > 90 && sent < 110);
 	assert.ok(pending < 80);
 });
+
+test('repeated missed refreshes reduce the budget even when the GPU finishes in under 36 ms', async t => {
+	let time = 200;
+	t.mock.method(performance, 'now', () => time);
+	const { device, jobs } = adapter();
+	const pacing = new FramePacing();
+	const initial = pacing.pixels;
+	const submit = () => {
+		assert.ok(pacing.canRender(device));
+		pacing.submitted();
+		time += 8;
+	};
+	submit();
+	submit();
+	// Many callbacks held up by one shader compile are a single interruption.
+	for (let i = 0; i < 120; i++) {
+		assert.equal(pacing.canRender(device), false);
+		time += 8;
+	}
+	for (let i = 0; i < 30; i++) {
+		jobs.shift().done();
+		await Promise.resolve();
+		submit();
+	}
+	assert.equal(pacing.pixels, initial);
+	for (let i = 0; i < 100; i++) {
+		assert.equal(pacing.canRender(device), false);
+		time += 8;
+		jobs.shift().done();
+		await Promise.resolve();
+		submit();
+	}
+	assert.ok(pacing.pixels < initial);
+	assert.equal(pacing.stats().skipped, 220);
+});
