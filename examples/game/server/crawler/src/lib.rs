@@ -605,6 +605,10 @@ pub struct CompanionReceipt {
     Deserialize,
     distributed::command::CommandInput,
     distributed_game::FactCommand,
+    Copy,
+    PartialEq,
+    Eq,
+    distributed_game::GameRecord,
 )]
 #[fact(command = EQUIP_CHARM)]
 pub struct EquipCharmInput {

@@ -39,7 +39,9 @@ impl Bond {
         self.cooldown = self.cooldown.min(SPECIAL);
         self.recovery = self.recovery.min(75);
         self.guard = if self.kind() == DOG {
-            self.guard.min(PROTECTION).min(self.cooldown.min(255) as u8)
+            self.guard
+                .min(PROTECTION + 60)
+                .min(self.cooldown.min(255) as u8)
         } else {
             0
         };
@@ -102,6 +104,9 @@ impl Life {
 #[derive(Default)]
 pub(super) struct Companion {
     pub bond: Bond,
+    pub training: training::Trainer,
+    /// Damage or healing at launch, even if an equipment receipt arrives mid-flight.
+    bonus: u8,
     action: u8,
     ticks: u8,
     point: [i8; 3],
@@ -175,7 +180,18 @@ impl Companion {
         self.requested = false;
     }
 
-    pub fn order(&mut self, order: u16) {
+    pub fn command(&mut self, ctx: &mut Ctx<'_, MobPit>, id: PlayerId, order: u16) {
+        if order >> 8 == 2 {
+            // The benefit of a cast and its cooldown are one choice.
+            if self.bond.cooldown == 0 && !self.requested {
+                self.training.choose(ctx, id, self.bond.kind(), order as u8);
+            }
+        } else {
+            self.order(order);
+        }
+    }
+
+    fn order(&mut self, order: u16) {
         if let Some(kind) = selection(order) {
             if kind != self.bond.kind() {
                 self.switch(kind);
@@ -279,7 +295,7 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
         let mut hit = None;
         if before > CONTACT {
             if pet.action == MEND && pet.ticks <= CONTACT {
-                p.hp = (p.hp + 18 + 2 * bonus).min(PLAYER_HP);
+                p.hp = (p.hp + 18 + 2 * bonus + i32::from(pet.bonus)).min(PLAYER_HP);
             } else if let Some((index, life)) = pet.target {
                 let target = mobs
                     .get(index)
@@ -312,7 +328,7 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
                     hit = Some(Hit {
                         index,
                         action: pet.action,
-                        damage,
+                        damage: damage + i32::from(pet.bonus),
                     });
                 }
             }
@@ -328,7 +344,6 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
         }
         pet.action = MEND;
     } else if special && kind == DOG {
-        pet.bond.guard = PROTECTION;
         pet.action = GUARD;
     } else {
         if !special && (pet.bond.recovery != 0 || p.approach.alert == 0) {
@@ -367,16 +382,25 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
             p.approach.provoke();
         }
     }
+    let rank = pet.training.benefit(kind, special);
     if special {
-        pet.bond.cooldown = SPECIAL;
+        if pet.action == GUARD {
+            pet.bond.guard = PROTECTION + rank.star_guard * 30;
+        }
+        pet.bond.cooldown = SPECIAL - u16::from(rank.star_haste) * 30;
         pet.dirty = true;
     }
+    pet.bonus = if special {
+        rank.star_power
+    } else {
+        rank.fang_damage
+    };
     pet.no_target = 0;
     pet.bond.recovery = match kind {
         CAT => 48,
         HAWK | DOG => 60,
         _ => 75,
-    };
+    } - if special { 0 } else { rank.fang_haste };
     pet.ticks = FLIGHT;
     None
 }

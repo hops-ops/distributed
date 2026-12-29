@@ -354,6 +354,7 @@ fn a_doorway_roundtrip_preserves_combat_state_on_wet_and_dry_ground() {
             companion: 0,
             companion_stamp: 0,
             companion_ready_ms: 0,
+            bonds: Default::default(),
             wear_version: 1,
             marked_ms: 1,
             marks: 0x0321,

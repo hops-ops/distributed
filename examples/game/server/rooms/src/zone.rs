@@ -199,7 +199,7 @@ pub struct PlayerView {
     #[correct(replace)]
     pub wear: u32,
     /// Low three bits select recall, hawk, owl, dog, cat or goat.
-    /// Upper bits select the active animal's coat only.
+    /// Bits 3–4 select the coat, 5–6 the equipped charm and 7 its master trim.
     #[correct(replace)]
     pub pet: u8,
     /// Action and ticks, cooldown and guard seconds, heading and locomotion.
@@ -653,6 +653,10 @@ pub enum PitEvent {
     /// Durable progress.
     #[game_event(id = 2)]
     Profile(Profile),
+    /// Private XP in species order. Rejected is zero except when the cell
+    /// could not confirm the named animal's equipment.
+    #[game_event(id = 25)]
+    Training { xp: Vec<u8>, rejected: u8 },
     /// Broadcast the tick a mob dies (the fact is only queued).
     #[game_event(id = 3)]
     Kill {
@@ -906,6 +910,7 @@ pub enum PitMessage {
         companion: u8,
         companion_stamp: u64,
         companion_ready_ms: u64,
+        bonds: mobpit_crawler::training::Bonds,
         wear_version: u32,
         marked_ms: u64,
         marks: u32,
@@ -1261,6 +1266,8 @@ pub struct MobTier {
 pub struct PitRules {
     /// Number of unacknowledged inputs that fit in a room.
     pub input_capacity: u8,
+    /// Bond thresholds and both equipment paths in ascending rank order.
+    pub bond_ranks: Vec<BondRank>,
     /// Every tier.
     pub tiers: Vec<MobTier>,
     /// `state` names by value.
@@ -1350,6 +1357,7 @@ pub fn arena_rules() -> ArenaRules {
 pub fn pit_rules() -> PitRules {
     PitRules {
         input_capacity: INPUT_CAPACITY,
+        bond_ranks: training::ranks().to_vec(),
         tiers: TIERS
             .iter()
             .map(|&tier| {
@@ -2137,7 +2145,7 @@ impl MobPit {
                     continue;
                 }
                 if let Some(order) = input.companion() {
-                    p.pet.order(order);
+                    p.pet.command(ctx, *id, order);
                 }
                 if input.ready() {
                     self.encounter.ask(*id);
@@ -2462,7 +2470,9 @@ impl MobPit {
             let arrived = if !held && parse_room(&target).is_some() {
                 let fractures = self.landscape.carried_fractures(to);
                 let armed = p.hands != arms::Hands::default();
-                let with_companion = p.pet.bond != companion::Bond::default();
+                let training = p.pet.training.ticket;
+                let trained = training != training::Ticket::default();
+                let with_companion = trained || p.pet.bond != companion::Bond::default();
                 if armed
                     || with_companion
                     || p.locals != 0
@@ -2485,20 +2495,20 @@ impl MobPit {
                             actor,
                             bond: p.pet.bond,
                         };
-                        if armed {
-                            let actor = seating::Handoff {
-                                riding,
-                                locals: p.locals,
-                            };
-                            ctx.handoff(
-                                player,
-                                &target,
-                                &ArmedHandoff {
-                                    actor,
-                                    hands: p.hands,
+                        if armed || trained {
+                            let actor = ArmedHandoff {
+                                actor: seating::Handoff {
+                                    riding,
+                                    locals: p.locals,
                                 },
-                            )
-                            .is_ok()
+                                hands: p.hands,
+                            };
+                            if trained {
+                                ctx.handoff(player, &target, &training::Handoff { actor, training })
+                                    .is_ok()
+                            } else {
+                                ctx.handoff(player, &target, &actor).is_ok()
+                            }
                         } else if p.locals != 0 {
                             ctx.handoff(
                                 player,
@@ -3189,14 +3199,17 @@ impl MobPit {
         );
         ctx.send(player, &PitEvent::World(self.world.clone()));
         p.wardrobe.send(ctx, player, "current");
+        p.pet.training.send(ctx, player, 0);
     }
 }
 
 mod arms;
 mod blast;
 mod companion;
+mod training;
 pub use arms::duel::MatchFighter;
 pub use arms::GunLeg;
+pub use training::BondRank;
 mod airfield;
 mod condition;
 mod cross;
@@ -3439,14 +3452,15 @@ impl Zone for MobPit {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
-        let (
-            (state, credits, combat, approach, fractures, melee),
-            ticket,
+        let transfer::Arrival {
+            transfer: (state, credits, combat, approach, fractures, melee),
+            outfit: ticket,
             condition,
             bond,
             locals,
             hands,
-        ) = transfer::unpack(&carried);
+            training,
+        } = transfer::unpack(&carried);
         self.landscape.advance(ctx);
         self.landscape.apply_carried_fractures(from_zone, fractures);
         if let Some(budget) = credits {
@@ -3500,6 +3514,7 @@ impl Zone for MobPit {
             p.approach = approach;
             if self.fleet.is_none() {
                 p.pet.bond = bond;
+                p.pet.training.arrive(ctx, player, training);
             }
             if let Some(v) = Vehicle::of(at) {
                 p.locals =
@@ -3735,6 +3750,7 @@ impl Zone for MobPit {
                 companion,
                 companion_stamp,
                 companion_ready_ms,
+                bonds,
                 wear_version,
                 marked_ms,
                 marks,
@@ -3751,6 +3767,7 @@ impl Zone for MobPit {
                     // The flight room uses island coordinates and has no
                     // combat floor. Keep the account's selection for home.
                     if self.fleet.is_none() {
+                        p.pet.training.merge(ctx, id, bonds);
                         p.pet.load(
                             companion,
                             companion_stamp,
@@ -3847,6 +3864,10 @@ impl Zone for MobPit {
     }
 
     fn on_fact_settled(&mut self, ctx: &mut Ctx<'_, Self>, settlement: FactSettlement) {
+        if settlement.is::<mobpit_crawler::EquipCharmInput>() {
+            self.settle_charm(ctx, settlement);
+            return;
+        }
         if settlement.is::<mobpit_crawler::SaveCompanionInput>() {
             return;
         }
@@ -3892,6 +3913,7 @@ impl Zone for MobPit {
                 let Some(player) = player else { return };
                 if let Some(p) = self.players.get_mut(&player) {
                     p.level = p.level.max(kill.level);
+                    p.pet.training.merge(ctx, player, kill.bonds);
                     p.wardrobe.earned(ctx, player, kill.kills);
                 }
                 ctx.send(
@@ -4146,7 +4168,7 @@ impl Project<PlayerView> for Player {
                 physique: self.wardrobe.current.physique,
                 condition: self.condition.body(),
                 wear: self.condition.visible(self.wardrobe.kit()),
-                pet: self.pet.bond.visible(),
+                pet: self.pet.training.appearance(self.pet.bond.visible()),
                 pet_status,
                 pet_offset,
             },

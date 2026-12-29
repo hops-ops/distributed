@@ -1,86 +1,107 @@
 import { BUTTON, type PitInput } from '#mobpit';
 
-// The original protocol reserves shot 3 for an ability. A coat order
-// includes its species so a delayed packet can never change a different pet.
+// Shot 3 is reserved for an ability. Appearance orders include the
+// species so a late packet cannot change a newly summoned pet.
+const CALL = 0;
 const CAST = 3;
 const COAT = 0x100;
+const CHARM = 0x200;
 const RETRY_MS = 750;
 const EXPIRE_MS = 12_000;
 
 export const petKind = (appearance: number) => appearance & 7;
-export const petCoat = (appearance: number) => appearance >> 3;
+export const petCoat = (appearance: number) => (appearance >> 3) & 3;
+export const petCharm = (appearance: number) => (appearance >> 5) & 3;
 
-/** Repeat absolute choices until the room confirms them. Casts are one-shot. */
+type Pending = { order: number; retryAt: number; expires: number };
+
+/** Repeat absolute choices until the room confirms them. An equipment save
+ * can take longer than a coat change. Neither should cancel the other. */
 export class CompanionOrders {
-	#selection?: number;
+	#pending = new Map<number, Pending>();
 	#cast?: number;
-	#retryAt = 0;
-	#expires = 0;
 
 	get choice(): number | undefined {
-		return this.#selection === undefined ? undefined : petKind(this.#selection);
+		const first = this.#pending.values().next().value;
+		return first && petKind(first.order);
 	}
 
 	get coat(): number | undefined {
-		return this.#selection !== undefined && this.#selection >= COAT
-			? petCoat(this.#selection - COAT) : undefined;
+		const coat = this.#pending.get(COAT);
+		return coat && (coat.order >> 3);
+	}
+
+	get charm(): number | undefined {
+		const charm = this.#pending.get(CHARM);
+		return charm && (charm.order >> 3);
 	}
 
 	clear() {
-		this.#cast = this.#selection = undefined;
+		this.#cast = undefined;
+		this.#pending.clear();
 	}
 
 	choose(kind: number, now: number) {
-		this.#cast = undefined;
-		this.#queue(kind, now);
+		this.clear();
+		this.#queue(CALL, kind, now);
 	}
 
 	recolor(kind: number, coat: number, now: number) {
-		if (kind < 3 || kind > 5 || coat < 0 || coat > 2) return;
-		if (this.#selection !== undefined && this.#selection < COAT) return;
-		this.#queue(COAT | coat << 3 | kind, now);
+		if (kind < 3 || kind > 5 || coat < 0 || coat > 2 || this.#pending.has(CALL)) return;
+		this.#queue(COAT, coat << 3 | kind, now);
 	}
 
-	#queue(order: number, now: number) {
-		this.#selection = order;
-		this.#retryAt = 0;
-		this.#expires = now + EXPIRE_MS;
+	equip(kind: number, charm: number, now: number) {
+		if (kind < 1 || kind > 5 || charm < 0 || charm > 2 || this.#pending.has(CALL)) return;
+		this.#queue(CHARM, charm << 3 | kind, now);
+	}
+
+	rejectCharm(kind: number) {
+		const request = this.#pending.get(CHARM);
+		if (request && petKind(request.order) === kind) this.#pending.delete(CHARM);
+	}
+
+	#queue(slot: number, order: number, now: number) {
+		this.#pending.set(slot, { order, retryAt: 0, expires: now + EXPIRE_MS });
 	}
 
 	cast(pet: number) {
-		if (pet && (this.#selection === undefined || this.#selection >= COAT)) this.#cast = pet;
+		if (pet && !this.#pending.has(CALL)) this.#cast = pet;
 	}
 
 	observe(appearance: number, dead: boolean) {
+		if (dead) return this.clear();
 		const kind = petKind(appearance);
-		if (dead || this.#cast !== kind) this.#cast = undefined;
-		const order = this.#selection;
-		if (order === undefined) return;
-		// Always send the last choice once. The snapshot might still show
-		// the original pet after two quick presses in opposite directions.
-		const matched = order >= COAT ? appearance === order - COAT : kind === order;
-		if (dead || (order >= COAT && kind !== this.choice) || (this.#retryAt && matched)) {
-			this.#selection = undefined;
+		if (this.#cast !== kind) this.#cast = undefined;
+		for (const [slot, { order, retryAt }] of this.#pending) {
+			// Send the last choice at least once, even on a quick return
+			// to the original pet before the next snapshot.
+			const match = slot === CALL ? kind === order :
+				(slot === COAT ? petCoat(appearance) : petCharm(appearance)) === (order >> 3);
+			if ((slot !== CALL && kind !== petKind(order)) || (retryAt && match)) this.#pending.delete(slot);
+		}
+	}
+
+	#next(now: number, connected: boolean): number | undefined {
+		if (this.#cast !== undefined) {
+			this.#cast = undefined;
+			return connected ? CAST : undefined;
+		}
+		for (const [slot, choice] of this.#pending) {
+			if (now >= choice.expires) {
+				this.#pending.delete(slot);
+				continue;
+			}
+			if (!connected || now < choice.retryAt) continue;
+			choice.retryAt = now + RETRY_MS;
+			if (slot) return slot | choice.order;
+			return choice.order >= CAST ? choice.order + 1 : choice.order;
 		}
 	}
 
 	take(now: number, connected: boolean, explore: boolean): PitInput | undefined {
-		let shot: number;
-		if (this.#cast !== undefined) {
-			this.#cast = undefined;
-			if (!connected) return;
-			shot = CAST;
-		} else {
-			const order = this.#selection;
-			if (order === undefined) return;
-			if (now >= this.#expires) {
-				this.#selection = undefined;
-				return;
-			}
-			if (!connected || now < this.#retryAt) return;
-			this.#retryAt = now + RETRY_MS;
-			shot = order >= CAST && order < COAT ? order + 1 : order;
-		}
+		const shot = this.#next(now, connected);
+		if (shot === undefined) return;
 		return {
 			mx: 0, my: 0, yaw: 0, pitch: 0, shot, delayMs: 0,
 			buttons: BUTTON.bedTwo | BUTTON.noComp | BUTTON.dive | (explore ? BUTTON.explore : 0)

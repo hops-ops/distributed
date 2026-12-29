@@ -256,13 +256,19 @@ fn mend_never_overheals_or_resets_on_switch_or_recall() {
         },
         bond,
     };
-    let (arrival, outfit, condition, carried, _, _) = transfer::unpack(&to_bytes(&ticket));
+    let transfer::Arrival {
+        transfer: arrival,
+        outfit,
+        condition,
+        bond: carried,
+        ..
+    } = transfer::unpack(&to_bytes(&ticket));
     assert_eq!(carried, bond);
     assert_eq!(arrival.0, Some(p.state));
     assert_eq!(to_bytes(&outfit.unwrap()), outfit_bytes);
     assert!(condition.is_some());
     assert_eq!(
-        transfer::unpack(&to_bytes(&ticket.actor.fight)).3,
+        transfer::unpack(&to_bytes(&ticket.actor.fight)).bond,
         Bond::default()
     );
     let old = BirdHandoff {
@@ -273,7 +279,7 @@ fn mend_never_overheals_or_resets_on_switch_or_recall() {
         stamp: 601,
     };
     assert_eq!(
-        transfer::unpack(&to_bytes(&old)).3,
+        transfer::unpack(&to_bytes(&old)).bond,
         Bond {
             roster: OWL,
             cooldown: 190,
@@ -803,7 +809,7 @@ fn a_coat_is_specific_to_the_active_pet_and_cannot_restart_guard() {
         (0x10c, 19), // stale cat order
         (0x11b, 19), // unknown dog coat
         (0x113, 19), // duplicate
-        (0x20b, 19), // reserved prefix
+        (0x20b, 19), // locked charm
         (0x10b, 11), // black dog
     ]
     .into_iter()
@@ -846,4 +852,160 @@ fn changing_coat_mid_pounce_keeps_contact_and_attack_damage() {
     assert_eq!(at.pet_status as u8 >> 5, POUNCE);
     h.wait(CONTACT - 7);
     assert_eq!(h.room.zone().mobs[0].hp, 60 - 26);
+}
+
+fn equip(hunt: &mut Hunt, species: u8, charm: u8, xp: u8) {
+    let p = hunt.room.zone_mut().players.get_mut(&hunt.player).unwrap();
+    *p.pet.training.ticket.bonds.get_mut(species).unwrap() = mobpit_crawler::training::Training {
+        xp,
+        charm,
+        stamp: 1,
+    };
+}
+
+#[test]
+fn fang_boosts_each_automatic_attack_and_uses_the_equipment_at_launch() {
+    use mobpit_crawler::training::{FANG, STAR};
+    for (call, kind, damage, recovery) in [
+        (1, HAWK, 6, 60),
+        (2, OWL, 4, 75),
+        (4, DOG, 6, 60),
+        (5, CAT, 5, 48),
+        (6, GOAT, 7, 75),
+    ] {
+        let mut h = Hunt::new(1);
+        equip(&mut h, kind, FANG, 200);
+        h.room.zone_mut().mobs[0].tier = 2;
+        let view = h.tick(order(call));
+        assert_eq!(view.pet, kind | FANG << 5 | 128);
+        h.room
+            .zone_mut()
+            .players
+            .get_mut(&h.player)
+            .unwrap()
+            .approach
+            .provoke();
+        h.wait(1);
+        let pet = &h.room.zone().players[&h.player].pet;
+        assert_eq!(pet.action, STRIKE);
+        assert_eq!(pet.bond.recovery, recovery - 12);
+        equip(&mut h, kind, STAR, 200);
+        h.wait(CONTACT);
+        assert_eq!(h.room.zone().mobs[0].hp, 60 - damage - 2);
+        // The next automatic strike uses the new path. Star never
+        // shortens the time between automatic hits.
+        h.wait(recovery - 12 - CONTACT);
+        assert_eq!(h.room.zone().players[&h.player].pet.bond.recovery, recovery);
+        h.wait(CONTACT);
+        assert_eq!(h.room.zone().mobs[0].hp, 60 - 2 * damage - 2);
+    }
+}
+
+#[test]
+fn star_changes_the_species_power_and_the_shared_cooldown_only_on_cast() {
+    use mobpit_crawler::training::{FANG, STAR};
+    for (call, kind, damage, recovery) in [
+        (1, HAWK, 22, 60),
+        (2, OWL, 0, 75),
+        (4, DOG, 0, 60),
+        (5, CAT, 26, 48),
+        (6, GOAT, 18, 75),
+    ] {
+        let mut h = Hunt::new(1);
+        equip(&mut h, kind, STAR, 200);
+        h.room.zone_mut().mobs[0].tier = 2;
+        h.tick(order(call));
+        let p = h.room.zone_mut().players.get_mut(&h.player).unwrap();
+        p.hp = 40;
+        p.regen = 1;
+        let start = h.tick(order(3));
+        assert_eq!(start.pet_status >> 8 & 15, 10);
+        let pet = &h.room.zone().players[&h.player].pet;
+        assert_eq!(pet.bond.recovery, recovery);
+        if kind == DOG {
+            assert_eq!(
+                GroundPose::unpack(start.pet_status, start.pet_offset).guard,
+                6
+            );
+            assert_eq!(pet.bond.validated().guard, 180);
+        }
+        equip(&mut h, kind, FANG, 200);
+        h.wait(CONTACT - 1);
+        let p = h.room.zone_mut().players.get_mut(&h.player).unwrap();
+        p.hp = 40;
+        p.regen = 1;
+        h.wait(1);
+        let expected = if damage == 0 { 0 } else { damage + 8 };
+        assert_eq!(h.room.zone().mobs[0].hp, 60 - expected);
+        let p = &h.room.zone().players[&h.player];
+        assert_eq!(p.hp, if kind == OWL { 66 } else { 40 });
+        assert_eq!(p.pet.bond.cooldown, 300 - u16::from(CONTACT));
+        assert_eq!(h.tick(order(0)).pet, 0);
+        let called = h.tick(order(if kind == DOG { 2 } else { 4 }));
+        assert_eq!(called.pet_status >> 8 & 15, 10);
+        assert_eq!(called.pet_status >> 12 & 7, 0);
+    }
+}
+
+#[test]
+fn the_room_only_equips_a_confirmed_unlocked_charm_on_its_intended_pet() {
+    use distributed_game::{FactQueue, FactReceipt};
+    use mobpit_crawler::{training::STAR, CharmReceipt, EquipCharmInput, EQUIP_CHARM};
+    let mut h = Hunt::new(1);
+    let (facts, script) = FactQueue::scripted(24);
+    h.room = h.room.with_facts(facts.with_journal());
+    h.tick(order(4));
+    h.tick(order(0x113)); // frost coat
+    h.tick(order(0x213)); // locked
+    equip(&mut h, DOG, 0, 10);
+    h.tick(order(0x214)); // different animal
+    h.tick(order(0x21b)); // invalid charm
+    assert!(!h
+        .room
+        .take_emitted_facts()
+        .iter()
+        .any(|f| f.command() == EQUIP_CHARM));
+    let request = h.tick(order(0x213));
+    assert_eq!(request.pet, DOG | 16);
+    h.tick(order(0x213)); // retry while pending
+    let facts = h.room.take_emitted_facts();
+    let mut matching = facts.iter().filter(|f| f.command() == EQUIP_CHARM);
+    let fact = matching.next().unwrap();
+    assert!(matching.next().is_none());
+    let input: EquipCharmInput = serde_json::from_value(fact.input().clone()).unwrap();
+    assert_eq!((input.species, input.charm), (DOG, STAR));
+    // Switch before the cell answers. Receiving a charm cannot summon its owner.
+    assert_eq!(h.tick(order(5)).pet, CAT);
+    let receipt = CharmReceipt {
+        species: DOG,
+        training: mobpit_crawler::training::Training {
+            xp: 10,
+            charm: STAR,
+            stamp: input.stamp,
+        },
+    };
+    script.push(
+        h.room.tick(),
+        FactSettlement {
+            key: fact.key().into(),
+            command: EQUIP_CHARM.into(),
+            outcome: FactOutcome::Committed(FactReceipt {
+                payload: serde_json::to_value(receipt).unwrap(),
+                replayed: false,
+            }),
+        },
+    );
+    h.wait(8);
+    assert_eq!(h.room.zone().player_view(h.player).unwrap().pet, CAT);
+    let dog = h.tick(order(4));
+    assert_eq!(dog.pet, DOG | 16 | STAR << 5);
+    let guard = h.tick(order(3));
+    assert_eq!(guard.pet_status >> 12 & 7, 5);
+    assert_eq!(guard.pet_status >> 8 & 15, 12);
+    h.tick(order(0x20b));
+    assert!(!h
+        .room
+        .take_emitted_facts()
+        .iter()
+        .any(|f| f.command() == EQUIP_CHARM));
 }

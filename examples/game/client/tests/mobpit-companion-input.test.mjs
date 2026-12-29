@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BUTTON } from '#mobpit';
-import { CompanionOrders } from '../src/mobpit/companion-input.ts';
+import { CompanionOrders, petCharm, petCoat, petKind } from '../src/mobpit/companion-input.ts';
 
 test('reconnecting sends the latest choice and stops on confirmation, timeout or death', () => {
 	const orders = new CompanionOrders();
@@ -78,4 +78,48 @@ test('a coat binds to the current species, gives way to a cast and expires on sw
 	orders.recolor(4, 0, 20);
 	orders.observe(5, false);
 	assert.equal(orders.take(22, true, false), undefined);
+});
+
+test('a coat and a charm confirm independently, even with master trim', () => {
+	const orders = new CompanionOrders();
+	orders.equip(5, 2, 0);
+	orders.recolor(5, 1, 20);
+	assert.equal(orders.take(21, true, false).shot, 0x215);
+	assert.equal(orders.take(22, true, false).shot, 0x10d);
+	orders.observe(13, false);
+	assert.equal(orders.coat, undefined);
+	assert.equal(orders.charm, 2);
+	assert.equal(orders.take(821, true, false).shot, 0x215);
+	const mastered = 13 | 64 | 128;
+	orders.observe(mastered, false);
+	assert.equal(orders.choice, undefined);
+	assert.equal(orders.take(2000, true, false), undefined);
+	assert.deepEqual([petKind(mastered), petCoat(mastered), petCharm(mastered)], [5, 1, 2]);
+	orders.recolor(5, 2, 2010);
+	assert.equal(orders.take(2011, true, false).shot, 0x115);
+	orders.observe(21 | 64 | 128, false);
+	assert.equal(orders.coat, undefined);
+});
+
+test('a rejected or stale charm cannot be applied after switching, dying or a timeout', () => {
+	const orders = new CompanionOrders();
+	for (const [kind, charm] of [[0, 1], [6, 2], [1, 3], [1, -1]]) orders.equip(kind, charm, 0);
+	assert.equal(orders.take(10, true, false), undefined);
+	orders.equip(1, 1, 50);
+	orders.rejectCharm(2);
+	orders.cast(1);
+	assert.equal(orders.take(51, true, false).shot, 3);
+	assert.equal(orders.take(52, true, false).shot, 0x209);
+	orders.rejectCharm(1);
+	assert.equal(orders.charm, undefined);
+	for (const [appearance, dead] of [[2, false], [1, true]]) {
+		orders.equip(1, 0, 100);
+		orders.observe(appearance, dead);
+		assert.equal(orders.take(150, true, false), undefined);
+	}
+	orders.equip(1, 0, 1000);
+	assert.equal(orders.take(14000, true, false), undefined);
+	orders.choose(1, 15000);
+	orders.equip(4, 2, 15001);
+	assert.equal(orders.take(15002, true, false).shot, 1);
 });

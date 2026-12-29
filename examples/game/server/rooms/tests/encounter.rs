@@ -275,6 +275,7 @@ fn a_drop_is_owned_once_its_crawler_says_so_and_can_then_be_worn() {
         companion: 0,
         companion_stamp: 0,
         companion_ready_ms: 0,
+        bonds: Default::default(),
         wear_version: 0,
         marked_ms: 0,
         marks: 0,
