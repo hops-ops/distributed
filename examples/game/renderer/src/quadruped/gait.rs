@@ -19,7 +19,7 @@ pub(crate) struct Stride {
     pub state: u8,
     pub guarding: bool,
     pub swimming: bool,
-    pub rain: f32,
+    pub exposure: wet::Exposure,
     pub reduced: bool,
     pub root: Root,
     /// Owner relative to the displayed root, in world metres (Z up).
@@ -289,7 +289,7 @@ impl Motion {
         let drying = self.coat.drying_off();
         let shake = self
             .coat
-            .update(dt, input.swimming, input.rain, self.rest, input.reduced);
+            .update(dt, input.swimming, input.exposure, self.rest, input.reduced);
         // Finish shaking off the water before looking back or sitting.
         if drying && !self.coat.drying_off() {
             self.rest = 0.;
@@ -616,14 +616,7 @@ impl Motion {
         // the integer part so both can act while stepping onto a bank.
         pose[1] = [front, rear, 1024. * swim + self.tail_lift, lower];
         pose[2] = [neck, pitch, yaw, blink];
-        // The whole bit denotes Guard. The low half of the fraction
-        // stores moisture independently of the combat state.
-        pose[3] = [
-            wag,
-            tail,
-            jaw,
-            f32::from(input.guarding) + 0.5 * self.coat.wet,
-        ];
+        pose[3] = [wag, tail, jaw, self.coat.uniform(input.guarding)];
 
         for hind in [false, true] {
             let rest = self.breed.leg(hind);
@@ -685,7 +678,7 @@ mod tests {
             state: 0,
             guarding: false,
             swimming: false,
-            rain: 0.,
+            exposure: wet::Exposure::default(),
             reduced: false,
             owner: glam::Vec3::ZERO,
         }
@@ -941,7 +934,7 @@ mod tests {
                             }
                         }
                         if i > 0 {
-                            for pair in drives.chunks_exact(2) {
+                            for pair in drives.as_chunks::<2>().0 {
                                 assert!(
                                     pair[0] * pair[1] < 1e-7,
                                     "{kind} {fps} {speed} {drives:?}"
@@ -1048,7 +1041,7 @@ mod tests {
                             state: 0,
                             guarding: false,
                             swimming: false,
-                            rain: 0.,
+                            exposure: wet::Exposure::default(),
                             reduced: false,
                             owner: glam::Vec3::ZERO,
                             root: Root::default(),
@@ -1151,7 +1144,10 @@ mod tests {
                     state: 0,
                     guarding: true,
                     swimming: false,
-                    rain: 1.,
+                    exposure: wet::Exposure {
+                        rain: 1.,
+                        depth: 0.,
+                    },
                     reduced: true,
                     owner: glam::Vec3::ZERO,
                     root: Root::default(),
@@ -1186,7 +1182,7 @@ mod tests {
                         state: 0,
                         guarding: false,
                         swimming: false,
-                        rain: 0.,
+                        exposure: wet::Exposure::default(),
                         reduced: false,
                         owner: glam::Vec3::ZERO,
                         root: Root {
@@ -1322,7 +1318,7 @@ mod tests {
                             state,
                             guarding: action == GUARD,
                             swimming: water,
-                            rain: 0.,
+                            exposure: wet::Exposure::default(),
                             reduced: false,
                             owner: glam::Vec3::ZERO,
                             root: Root {

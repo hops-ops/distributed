@@ -39,7 +39,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     }
     m.emissive=color*(.017+.19*cornea)+vec3(.99,1.,1.12)*catchlight;
     if coat {
-        m.roughness=clamp(.76-fur*.23-.335*damp,.295,.94);
+        m.roughness=clamp(.76-fur*.23-.431*damp,.312,.94);
         let lift=smoothstep(-.61,.74,world.y);
         m.emissive+=edge*(vec3(.018,.014,.009)+color*.18)*(.43+.57*lift)*(1.-.56*damp);
         m.thickness_color=vec3(.19,.102,.051)*sqrt(color);
@@ -75,7 +75,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         }
     }
     let energy=select(select(vec3(.06,.54,1.),vec3(1.,.29,.032),info.x==4.),vec3(.82,.92,.17),info.x==5.);
-    let strength=max(info.w,floor(u.custom[3].w)*.66);
+    let guard=f32(u32(u.custom[3].w)&1u);
+    let strength=max(info.w,guard*.66);
     if part>=26 {
         let facet=cross(dy,dx);
         if part==28 && dot(facet,facet)>1.e-19 {

@@ -2,7 +2,7 @@
 //! programs. Only the pose and transform change as each owner moves.
 use super::companion_cues::{Cue, Ribbons, Signal};
 use super::*;
-use crate::quadruped::{Animal, Breed, Motion, Stride, Track};
+use crate::quadruped::{Animal, Breed, Exposure, Motion, Stride, Track};
 use distributed_game_three::three_rs_wasm::{
     material::MeshStandardMaterial, shadow::ShadowProgram,
 };
@@ -59,20 +59,24 @@ fn locate(owner: &Drawn, offset: Vector3, delta: glam::Vec2) -> ((i32, i32), [f3
 }
 
 impl Frame<'_> {
-    fn rain_at(&self, owner: &Drawn, offset: Vector3, breed: Breed) -> f32 {
-        if self.rain <= 0. {
-            return 0.;
-        }
+    fn exposure(&self, owner: &Drawn, offset: Vector3, breed: Breed) -> Exposure {
         let (key, [x, y, z]) = locate(owner, offset, glam::Vec2::ZERO);
-        if self
-            .rooms
-            .get(&key)
-            .and_then(|room| room.ruin.as_ref())
-            .is_some_and(|roof| roof.shelters([x, y, z + 0.45 * breed.scale()]))
-        {
-            0.
-        } else {
-            self.rain
+        let Some(room) = self.rooms.get(&key) else {
+            return Exposure {
+                rain: self.rain,
+                depth: 0.,
+            };
+        };
+        let sheltered = self.rain > 0.
+            && room
+                .ruin
+                .as_ref()
+                .is_some_and(|roof| roof.shelters([x, y, z + 0.45 * breed.scale()]));
+        Exposure {
+            rain: if sheltered { 0. } else { self.rain },
+            // Use the displayed root. Platforms and frozen water already
+            // carry it above the surface even in a deep basin.
+            depth: (room.stage([x, y]) - z) / breed.scale(),
         }
     }
 
@@ -236,7 +240,7 @@ impl Herd {
                 state: e.pet_status as u8,
                 guarding: step.guard > 0,
                 swimming: step.swimming,
-                rain: frame.rain_at(e, w.offset, breed),
+                exposure: frame.exposure(e, w.offset, breed),
                 reduced: frame.reduced,
                 root,
                 owner: -offset.as_vec3(),

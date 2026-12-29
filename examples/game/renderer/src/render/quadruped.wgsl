@@ -277,17 +277,50 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     return q;
 }
 
-// Apply the winter coat in bind space. The compact shadow pass has
-// the same normal and encoded length, so the longer silhouette casts too.
-fn winter_tip(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>, size:f32)->vec3<f32>{
+// The brush trails at the waterline even when its rest pose is upright.
+// Use the body scale of each species for the soaked band on the chest.
+fn coat_water(part:i32, height:f32)->f32{
+    // The damp band on a wader recedes from its belly to its toes.
+    let state=u.custom[3].w;
+    let wet=fract(state)*2.;
+    if state<2. && wet<.001 {return wet;}
+    let depth=floor(state*.5)/256.;
+    let wade=smoothstep(.0,.071,depth)*(1.-smoothstep(depth-.009,depth+.077,height));
+    if part==7 {return max(wet,wade);}
+    let animal=u.custom[0].x;
+    let line=select(select(.491,.418,animal==4.),.517,animal==5.);
+    let above=smoothstep(line-.002,line+.224,height);
+    return max(wade,wet*(1.-.49*above));
+}
+// Saturated guard hairs settle on the body and converge along the
+// growth lines. This runs before the joints move, including in shadows.
+fn damp_tip(p:vec3<f32>,n:vec3<f32>,size:f32,part:i32,wet:f32)->vec3<f32>{
+    let long=part==0 || part==7;
+    let mane=select(select(.09,.15,part==2),.269,long);
+    let crown=smoothstep(.21,.83,abs(n.y));
+    let side=vec3(.72,.65,-.25*sign(p.z));
+    let tuft=mix(side,vec3(.135,.16,.974),crown);
+    let seed=dot(p,tuft);
+    let gather=sin(273.*seed+2.1*sin(35.*p.y-17.*p.x));
+    let pull=min(.00458,size*.174)*gather;
+    let down=vec3(0.,-.219*size,0.)-tuft*pull;
+    let slip=down-dot(down,n)*n;
+    let tilt=slip*select(.54,1.,long)-n*(mane*size);
+    return p+wet*tilt;
+}
+
+// Both shadow and color receive the strand length in bind space.
+fn coat_tip(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>, size:f32)->vec3<f32>{
     let info=u.custom[0];
     let coat=i32(fract(info.y)*4.);
     let cat=info.x==4.;
     let dog=info.x==3.;
     let part=i32(round(uv.x));
     let plush=(cat && coat==1) || (dog && coat==2) || (info.x==5. && coat==1);
-    if !plush {return p;}
-    let damp=fract(u.custom[3].w)*2.;
+    let damp=coat_water(part,p.y);
+    var tip=p;
+    if damp>.001 {tip=damp_tip(p,n,size,part,damp);}
+    if !plush {return tip;}
     let strength=select(select(.64,1.19,cat),.69,dog);
     let side=sign(p.z);
     let clump=sin(p.z*97.+p.x*59.+p.y*21.);
@@ -327,7 +360,7 @@ fn winter_tip(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>, size:f32)->vec3<f32>{
         fall=vec3(.12,.71,side*.16)+.36*n;
         span*=.41;
     }
-    return p+span*fall*(1.-.21*damp);
+    return tip+span*fall*(1.-.52*damp);
 }
 
 // Only the color pipeline reads these to pose the surface normal.
@@ -341,12 +374,12 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     if uv.y<0. {
         let encoded=-uv.y*.5;
         joint_uv.y=2.*fract(encoded);
-        bind_point=winter_tip(p,n,joint_uv,.001*floor(encoded));
+        bind_point=coat_tip(p,n,joint_uv,.001*floor(encoded));
     }
     // Carry the silver tail's dense undercoat and its guard hairs
     // together. Wet fur lies closer, as does the curl under a seated cat.
     if round(uv.x)==7. && u.custom[0].x==4. && i32(fract(u.custom[0].y)*4.)==1 {
-        let wet=2.*fract(u.custom[3].w);
+        let wet=coat_water(7,p.y);
         let t=joint_uv.y;
         let plume=smoothstep(.02,.27,t)*(1.-smoothstep(.67,1.,t));
         bind_point+=n*.015*plume*(1.-.66*wet)*(1.-.52*u.custom[1].w);

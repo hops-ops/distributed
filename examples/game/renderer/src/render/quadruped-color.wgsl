@@ -64,7 +64,12 @@ fn undercoat(q:vec2<f32>,footprint:f32)->f32 {
     let drift=.0021*sin(q.y*57.+q.x*18.)+.0015*sin(q.x*59.-q.y*41.);
     let tuft=q+vec2(drift,0.);
     let strand=tuft+vec2(.00065*sin(q.x*147.+q.y*74.),0.);
-    return comb(strand*vec2(942.,68.))*.93*(1.-smoothstep(.00055,.0022,footprint))+
+    var clumps=0.;
+    if damp>.01 {
+        let ridge=comb(tuft*vec2(66.,10.));
+        clumps=.51*damp*ridge*(1.-smoothstep(.008,.021,footprint));
+    }
+    return clumps+comb(strand*vec2(942.,68.))*.93*(1.-smoothstep(.00055,.0022,footprint))+
            comb(tuft*vec2(402.,34.))*.61*(1.-smoothstep(.0014,.0048,footprint))+
            comb(q*vec2(142.,19.))*.36*(1.-smoothstep(.004,.013,footprint));
 }
@@ -376,8 +381,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         // Match the moisture on each strand to the skin at its root.
         // Shorter face hair dries first after leaving the water.
         let height=select(p.y,s.uv2.x,s.uv2.y>=0.);
-        damp=fract(u.custom[3].w)*2.*(1.-.58*smoothstep(.41,.76,height));
-        pigment*=1.-.42*damp;
+        damp=coat_water(i32(part),height);
+        let soak=smoothstep(.50,.94,damp);
+        pigment*=1.-.622*damp-.168*soak;
         // Light scatters through neighbouring hairs. Preserve the deeper
         // shadows in a wet coat and under the short hair around the eyes.
         let long=part==0. || part==1. || part==7.;
@@ -395,9 +401,13 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         } else {
             fur=grain(s,i32(part),p,spread);
         }
+        if damp>.01 && s.uv2.y>=0. {
+            let group=.283*(s.uv1.y-.5)-.13*(1.-s.uv2.y);
+            fur+=damp*group*(1.-smoothstep(.68,1.61,ribbon));
+        }
         fur*=(1.-smoothstep(7.,11.,distance))*(1.+.21*damp);
     }
-    let nap=select(.00089,.00039,part==2.);
+    let nap=select(.00089,.00039,part==2.)*(1.-.28*damp);
     fibre_height=mouth+fur*select(nap,.00024,s.uv2.y>=0.);
     if part>=14. && part<=17. && u.custom[0].x==5. {
         let bow=.068*cos(around*6.283+.89*lengthwise);
