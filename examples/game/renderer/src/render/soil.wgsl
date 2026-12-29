@@ -574,7 +574,6 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         var layer=2;
         if dune>.35 || pale>.35 { layer=1; }
         else if moss_hint(s,mottling) { layer=3; }
-        if bare>.45 { layer=4; }
         let per_metre=.18*select(1.,1.35,floor_tile); let uv=p*per_metre;
         let alb=textureSampleGrad(s6k_atlas,s6k_atlas_smp,uv,select(layer,14,floor_tile),across*per_metre,along*per_metre);
         let nrm=textureSampleGrad(s6k_atlas,s6k_atlas_smp,uv,select(layer+6,15,floor_tile),across*per_metre,along*per_metre);
@@ -583,9 +582,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         var mapped=s6k_srgb(alb.rgb)*mix(vec3(1.),tint,.28)*mix(.72,1.08,nrm.b);
         // No scan shows earth that is trodden, and turf, snow and loose soil are drawn above.
         let trodden=smoothstep(.10,.55,verge);
-        // Nor any the bed of a pond.
-        // Where one gives way to another neither is seen, nor in a wood.
-        s6k_on=(1.-shed)*smoothstep(0.,.25,abs(bare-.45))*(1.-frost)*(1.-naked)*(1.-turf*(1.-bare))*(1.-fresh*(1.-smoothstep(.04,.26,height+.06*mottling)));
+        // Nor any the bed of a pond, nor a wood. Seen from above, as they are laid, they
+        // would run down a cliff in streaks.
+        s6k_on=(1.-shed)*(1.-bare)*(1.-frost)*(1.-naked)*(1.-turf)*(1.-fresh*(1.-smoothstep(.04,.26,height+.06*mottling)));
         shaded=mix(shaded,mapped,.82*s6k_on*(1.-trodden));
         s6k_tilt=vec3(nrm.xy*2.-1.,0.);
         s6k_rough=clamp(alb.a,.28,.96);
