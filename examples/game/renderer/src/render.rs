@@ -3967,15 +3967,17 @@ impl Inner {
                     && game_sim::mobpit::companion::greeting(entity.pet_status) != 0
             }) {
                 let (amount, stature) = avatar.greeting();
-                self.pair = Some(portrait::Pair::new(
-                    position,
-                    entity.face.into(),
-                    entity.companion(),
-                    contact.map(|p| p[0]),
-                    amount,
-                    stature,
-                    orbit,
-                ));
+                self.pair = (amount > 0.).then(|| {
+                    portrait::Pair::new(
+                        position,
+                        entity.face.into(),
+                        entity.companion(),
+                        contact.map(|p| p[0]),
+                        amount,
+                        stature,
+                        orbit,
+                    )
+                });
             }
         }
         let home = self.rooms.get(&(entity.rx, entity.ry));
@@ -4603,7 +4605,7 @@ impl Inner {
         if self.airfield.is_some() {
             return self.draw_airfield(dt_ms);
         }
-        self.place_camera(dt_ms)?;
+        let target = self.place_camera(dt_ms)?;
         // Sample the player first. Limit the new outer row to one terrain
         // mesh and its GPU uploads per frame, even at a diagonal crossing.
         if let (Some((seed, x, y)), Some((rx, ry))) = (self.focus, self.pending_rooms.pop()) {
@@ -4686,11 +4688,11 @@ impl Inner {
         // behind the subject, especially for a close portrait of a cat.
         let (subject_distance, portrait_span) = if self.first_person {
             (0., 0.)
-        } else if let Some(pair) = self.pair {
-            let distance = eye.distance(pair.target);
+        } else if self.pair.is_some() {
+            let distance = eye.distance(target);
             (distance, distance)
         } else if let Some(pet) = self.pet_camera {
-            let distance = eye.distance(pet.target(self.distance / self.full_orbit()));
+            let distance = eye.distance(target);
             (distance, distance.min(pet.full))
         } else {
             (self.distance * self.boom_scale, 0.)
@@ -5271,7 +5273,7 @@ impl Inner {
         self.gpu.resize_to_canvas().map_err(|err| err.to_string())
     }
 
-    fn place_camera(&mut self, dt_ms: f64) -> Result<(), String> {
+    fn place_camera(&mut self, dt_ms: f64) -> Result<Vector3, String> {
         let frame = self.arms.frame;
         let armed = self.first_person && self.street.current.id() == 0 && frame.kit().is_some();
         let (width, height) = self.gpu.size();
@@ -5303,9 +5305,7 @@ impl Inner {
         let under = matches!(self.ground(self.follow.x, self.follow.z), Some((_, Some(roof))) if roof > self.follow.y);
         let step = 1. - (-dt_ms / 700.).exp();
         self.roofed += (f64::from(under) - self.roofed) * step;
-        let target = if let Some(pair) = self.pair {
-            pair.target
-        } else if let Some(pet) = self.pet_camera {
+        let target = if let Some(pet) = self.pet_camera {
             pet.target(self.distance / self.full_orbit())
         } else if self.first_person {
             self.follow
@@ -5315,11 +5315,12 @@ impl Inner {
             } else {
                 0.0
             };
-            Vector3::new(
+            let player = Vector3::new(
                 self.follow.x,
                 self.flight_camera.height(height),
                 self.follow.z,
-            )
+            );
+            self.pair.map_or(player, |pair| pair.target(player))
         };
         if self.first_person {
             self.dive_boom = None;
@@ -5371,6 +5372,7 @@ impl Inner {
                 pair.view(
                     aspect,
                     fov,
+                    nominal,
                     [self.orbit_yaw, self.orbit_pitch, self.distance],
                 )
             });
@@ -5423,7 +5425,7 @@ impl Inner {
         camera.quaternion *= Quaternion::from_rotation_z(
             self.shake.z - if armed { f64::from(frame.roll) } else { 0. },
         );
-        Ok(())
+        Ok(target)
     }
 
     /// Height of the ground under a point of the render frame, and of the roof

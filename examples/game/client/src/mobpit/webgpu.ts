@@ -1023,7 +1023,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	const ground = earthUpdates(report => pit.pures.loaded() && pit.pures.tellEarth(report));
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	let priorOrbit: Float64Array | undefined;
-	let greetingOrbit: number[] | undefined;
+	let greetingOrbit: number[] | null | undefined;
 	const companions = companionHud(panels.xpPanel, signal,
 		(): boolean => airfield || paused() || arms.modal || !!living?.browsing(),
 		() => client.authority?.connection.canSendInput() ?? false, kind => activeView?.prepareCompanion?.(kind));
@@ -1609,15 +1609,16 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			if (priorOrbit && !first) view.setCamera(priorOrbit[0], priorOrbit[1], priorOrbit[2]);
 			priorOrbit = undefined;
 		}
-		// Leave explicit portraits and first-person controls alone. This
-		// is the reference for manual camera offsets, never a new aim.
-		if (me && !first && !me.pet_focus && !reduceMotion.matches && greeting(me.pet_status ?? 0)) {
-			greetingOrbit ??= Array.from(view.cameraState());
-			me.pet_view = greetingOrbit;
-		} else {
+		// The player can take the camera back at any time. Once they
+		// do, wait for a new greeting before moving the view again.
+		if (!me || !greeting(me.pet_status ?? 0)) {
 			greetingOrbit = undefined;
-			if (me) me.pet_view = undefined;
+		} else if (first || me.pet_focus || reduceMotion.matches) {
+			greetingOrbit = null;
+		} else if (greetingOrbit === undefined) {
+			greetingOrbit = Array.from(view.cameraState());
 		}
+		if (me) me.pet_view = greetingOrbit ?? undefined;
 		// The exponential follow uses the same elapsed time as the player.
 		// Capping it like a physics step leaves the camera behind after a hitch.
 		if (me !== undefined) view.setFollow(me.rx * ROOM_SIZE + me.x,

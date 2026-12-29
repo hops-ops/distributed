@@ -775,9 +775,10 @@ or A. With **Sound** on, listen for a chirp, hoot, snuffle, purr or bleat
 as your pet responds. Other players can see the greeting. It lasts four
 seconds and gives no XP. Move, attack or use an ability to end it early.
 
-In third person the camera briefly frames you together. You can still
-drag and zoom. First person, the companion portrait and reduced motion
-keep your chosen view.
+In third person the camera moves in to frame you together, then eases
+back out. You can still drag and zoom. Switch to first person or a
+companion portrait to take back the camera for the rest of the greeting.
+Reduced motion keeps your chosen view.
 
 | Companion | Automatic attack at level 1 | Ability at level 1 | Unlock at level 2 |
 | --- | --- | --- | --- |

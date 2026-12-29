@@ -24,6 +24,8 @@ pub(crate) struct Stance<'a> {
     pub heading: f64,
 }
 
+const DURATION: f64 = (GREETING * GREETING_STEP) as f64 / 30.;
+
 #[derive(Default)]
 pub(crate) struct Greeting {
     phase: f64,
@@ -40,8 +42,7 @@ impl Greeting {
                 self.phase = target;
                 self.blend = 0.;
             } else {
-                let duration = f64::from(GREETING * GREETING_STEP) / 30.;
-                self.phase = (self.phase + dt / duration).clamp(target, target + 0.0625);
+                self.phase = (self.phase + dt / DURATION).clamp(target, target + 0.0625);
             }
             self.blend = (self.blend + dt * 3.2).min(1.);
         } else {
@@ -58,7 +59,7 @@ impl Greeting {
     /// A single breath or syllable, in seconds since the invitation.
     /// Silent and remote players see the same movement as the owner.
     pub fn pulse(&self, start: f64, peak: f64, fall: f64, end: f64) -> f64 {
-        let t = self.phase * f64::from(GREETING * GREETING_STEP) / 30.;
+        let t = self.phase * DURATION;
         smooth((t - start) / (peak - start)) * smooth((end - t) / (end - fall)) * smooth(self.blend)
     }
 
@@ -73,12 +74,15 @@ impl Greeting {
 #[derive(Default)]
 pub(crate) struct Visit {
     contact: Option<Contact>,
+    approach: f64,
     kind: u8,
     timing: Greeting,
     reduced: bool,
 }
 
 impl Visit {
+    const TRAVEL: f64 = 1.42;
+
     pub fn advance(
         &mut self,
         kind: u8,
@@ -95,7 +99,13 @@ impl Visit {
         }
         self.reduced = reduced;
         let can_reach = contact.is_some() || matches!(kind, HAWK | OWL);
+        let prior = self.timing.phase;
         self.timing.advance(if can_reach { stamp } else { 0 }, dt);
+        self.approach = if stamp == 0 || !can_reach || reduced || self.timing.phase < prior {
+            0.
+        } else {
+            (self.approach + dt).min(Self::TRAVEL)
+        };
         if stamp > 0 && can_reach {
             self.contact = contact;
         } else if self.timing.blend == 0. {
@@ -110,7 +120,9 @@ impl Visit {
     }
 
     pub fn framing(&self) -> f64 {
-        self.timing.envelope(0., 0.321, 0.205)
+        // Move in on elapsed time, never jump to contact on a delayed
+        // opening stamp. Start home while the animal is still in reach.
+        smooth(self.approach.min((1. - self.timing.phase) * DURATION) / Self::TRAVEL)
     }
 
     pub fn pose(
@@ -405,6 +417,33 @@ mod tests {
     }
 
     #[test]
+    fn the_camera_ramps_on_local_time_and_leaves_before_the_last_stamp() {
+        for hz in [30, 60, 120] {
+            let dt = 1. / f64::from(hz);
+            let mut visit = Visit::default();
+            let ticks = i32::from(GREETING_STEP) * hz / 30;
+            let mut last = 0.;
+            for i in 0..ticks * i32::from(GREETING) {
+                let stamp = GREETING - (i / ticks) as u8;
+                visit.advance(OWL, stamp, None, dt, false);
+                let weight = visit.framing();
+                assert!((weight - last).abs() < 1.1 * dt, "{hz} Hz, frame {i}");
+                if i == 2 * hz {
+                    assert_eq!(weight, 1.);
+                }
+                last = weight;
+            }
+            assert!(last < 0.002);
+            // No zero stamp between invitations. A delayed first
+            // packet must not cut back to the previous close-up.
+            visit.advance(OWL, GREETING - 8, None, dt, false);
+            assert!(visit.framing() < 0.002);
+            visit.advance(OWL, 19, None, dt, true);
+            assert_eq!(visit.framing(), 0.);
+        }
+    }
+
+    #[test]
     fn repeated_or_skipped_stamps_and_walking_away_release_the_grip() {
         let mut v = Visit::default();
         let touching = Some([V::X, V::Y, V::Z]);
@@ -418,6 +457,7 @@ mod tests {
         assert!(v.timing.phase >= 1. - 11. / f64::from(GREETING));
         v.advance(CAT, 0, None, 1. / 60., false);
         assert!(v.hands_busy() && v.timing.blend < 1.);
+        assert_eq!(v.framing(), 0.);
         for _ in 0..14 {
             v.advance(CAT, 0, None, 1. / 60., false);
         }

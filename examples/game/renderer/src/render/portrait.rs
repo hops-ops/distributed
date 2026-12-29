@@ -50,8 +50,9 @@ impl Portrait {
 /// space only, so aiming and movement retain the original player orbit.
 #[derive(Clone, Copy)]
 pub(crate) struct Pair {
-    pub target: Vector3,
-    yaw: f64,
+    target: Vector3,
+    amount: f64,
+    turn: f64,
     pitch: f64,
     height: f64,
     width: f64,
@@ -106,26 +107,58 @@ impl Pair {
                 0.172,
             ),
         };
+        // From behind, look along the animal's flank, or over the
+        // keeper's shoulder at a perched bird. Pick the shorter arc
+        // only from the original orbit so manual drags never switch sides.
+        let (profile, back, down) = match kind {
+            CAT => (-1.394, 0.151, 0.068),
+            DOG => (-1.244, 0.347, 0.178),
+            GOAT => (-1.18, 0.245, 0.197),
+            _ => (2.18, 0., 0.),
+        };
+        let arc = |bearing| crate::locomotion::within_a_turn(face + bearing * side - orbit[0]);
+        let (forward, across) = (arc(angle), arc(profile));
+        let lateral = across.abs() < forward.abs();
+        // In profile, centre the animal from nose to tail and make
+        // room at the bottom of the frame for all four feet.
+        let (x, y, pitch, height, width) = if lateral && hand.is_some() {
+            (x - back, y - down, pitch - 0.073, h * 1.14, w * 1.25)
+        } else {
+            (x, y, pitch, h, w)
+        };
         Self {
             target: owner + front * x + right * (side * z) + Vector3::Y * y,
-            yaw: face + angle * side,
+            amount,
+            turn: if lateral { across } else { forward },
             pitch,
-            height: h,
-            width: w,
+            height,
+            width,
             orbit,
         }
     }
 
-    /// Let the user orbit and zoom relative to the opening shot. Never
-    /// write those offsets back into the control state.
-    pub fn view(self, aspect: f64, fov: f64, [yaw, pitch, distance]: [f64; 3]) -> [f64; 3] {
-        let [alpha, beta, radius] = self.orbit;
+    pub fn target(self, player: Vector3) -> Vector3 {
+        player.lerp(self.target, self.amount)
+    }
+
+    /// The controls keep their original orbit. Use the shortest arc and
+    /// change magnification by a constant ratio per unit of eased time.
+    pub fn view(
+        self,
+        aspect: f64,
+        fov: f64,
+        [yaw, pitch, distance]: [f64; 3],
+        [_, tilt, zoom]: [f64; 3],
+    ) -> [f64; 3] {
+        let [_, beta, radius] = self.orbit;
         let span = self.height.max(self.width / aspect.max(0.37));
         let range = span / (2. * (0.5 * fov).tan());
+        let aimed = (self.pitch + tilt + beta - std::f64::consts::FRAC_PI_2).clamp(0.08, 1.54);
+        let cropped = range * (zoom / radius.max(0.1)).clamp(0.65, 3.);
         [
-            self.yaw + yaw - alpha,
-            (self.pitch + pitch + beta - std::f64::consts::FRAC_PI_2).clamp(0.08, 1.54),
-            range * (distance / radius.max(0.1)).clamp(0.65, 3.),
+            yaw + self.turn * self.amount,
+            pitch + (aimed - pitch) * self.amount,
+            distance * (cropped / distance).powf(self.amount),
         ]
     }
 }
@@ -143,18 +176,59 @@ mod tests {
                 for sign in [-1., 1.] {
                     let hand = Vector3::new(face.sin(), 0., face.cos()) * sign;
                     let origin = [-2., 1.37, 3.25];
-                    let shot = Pair::new(Vector3::ZERO, face, kind, Some(hand), 1., 1., origin);
+                    let shot = Pair::new(
+                        Vector3::ZERO,
+                        face,
+                        kind,
+                        (kind != OWL).then_some(hand),
+                        1.,
+                        1.,
+                        origin,
+                    );
                     let orbit = [FRAC_PI_2 + origin[0], FRAC_PI_2 - origin[1], origin[2]];
-                    let [yaw, pitch, d] = shot.view(1.78, 0.93, orbit);
-                    let landscape = shot.view(1.78, 0.8, orbit);
-                    let narrow = shot.view(0.54, 0.93, orbit);
-                    assert!(shot.target.dot(hand) > 0.);
-                    assert!((yaw - FRAC_PI_2 - face) * sign > 0.);
+                    let [yaw, pitch, d] = shot.view(1.78, 0.93, orbit, orbit);
+                    let landscape = shot.view(1.78, 0.8, orbit, orbit);
+                    let narrow = shot.view(0.54, 0.93, orbit, orbit);
+                    let shoulder = if kind == OWL { hand * sign } else { hand };
+                    assert!(shot.target.dot(shoulder) > 0.);
                     assert!(pitch > 0. && d > 1. && landscape[2] > d && narrow[2] > d);
-                    let manual = shot.view(1.78, 0.93, [orbit[0] + 0.3, orbit[1], orbit[2] * 1.2]);
+                    let input = [orbit[0] + 0.3, orbit[1], orbit[2] * 1.2];
+                    let manual = shot.view(1.78, 0.93, input, input);
                     assert!((manual[0] - yaw - 0.3).abs() < 1e-6);
                     assert!((manual[2] - 1.2 * d).abs() < 1e-6);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_greeting_starts_on_the_player_boom_and_takes_the_short_arc() {
+        use game_sim::mobpit::companion::{CAT, DOG, GOAT, HAWK, OWL};
+        use std::f64::consts::{FRAC_PI_2, PI, TAU};
+        let target = Vector3::Y * 0.75;
+        for kind in [CAT, DOG, GOAT, HAWK, OWL] {
+            for i in -36..=36 {
+                // Include accumulated full turns and a terrain-adjusted player boom.
+                let alpha = 2. * TAU + f64::from(i) * PI / 36.;
+                let input = [alpha + FRAC_PI_2, 0.5, 12.8];
+                let nominal = [input[0], 0.42, 8.5];
+                let start = [alpha, FRAC_PI_2 - 0.5, 12.8];
+                let hand = (kind >= DOG).then_some(Vector3::Z);
+                let shot = |t| Pair::new(Vector3::ZERO, 0., kind, hand, t, 1., start);
+                let view = |t| shot(t).view(1.6, 0.93, nominal, input);
+                assert_eq!(shot(0.).target(target), target);
+                assert_eq!(view(0.), nominal);
+                let [yaw, _, near] = view(1.);
+                assert!((yaw - nominal[0]).abs() < 2.4);
+                if i == 0 {
+                    assert!(yaw > nominal[0]);
+                }
+                if i == 36 || i == -36 {
+                    assert_eq!(yaw > nominal[0], hand.is_some());
+                }
+                let half = view(0.5);
+                assert!((half[0] - 0.5 * (yaw + nominal[0])).abs() < 1e-8);
+                assert!(near < half[2] && half[2] < nominal[2]);
             }
         }
     }
