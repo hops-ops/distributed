@@ -3598,9 +3598,13 @@ impl Inner {
                 // skin around the eyes in the colour pass, preserving shadows.
                 pose[3][3] = 0.16;
             } else if portrait {
-                // The owner's rig keeps running. Fade it into wide shots,
-                // without bringing the first-person arms into a portrait.
-                pose[3][3] = reveal - 2.;
+                // Keep the shoulder beneath a perched bird. Its close camera
+                // only cuts away geometry right against the lens.
+                pose[3][3] = if entity.pet < game_sim::mobpit::companion::DOG {
+                    -0.5
+                } else {
+                    reveal - 2.
+                };
             } else if !entity.mine && (!mob || !self.first_person) {
                 pose[3][3] = if creature {
                     -2. * mob_radius(entity.tier) as f32
