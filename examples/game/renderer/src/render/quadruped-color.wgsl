@@ -329,15 +329,24 @@ fn shade(s:VertexOut, paint:vec4<f32>)->vec4<f32>{
         fibre_height+=lining*ripples*.00023+.00057*rim;
         pigment*=1.+lining*(.18*ripples-.13)+.22*rim;
     }
+    if part>=14. && part<=17. && lengthwise>=4. {
+        let grain=comb(p.xz*875.)*(1.-smoothstep(.0006,.0028,spread));
+        let mottling=comb(p.xz*184.)*(1.-smoothstep(.003,.008,spread));
+        fibre_height=.00033*grain+.00014*mottling;
+        return vec4(pigment*(1.+.28*grain+.29*mottling),base.a);
+    }
     if part>=14. && part<=17. && u.custom[0].x==5. {
-        let bow=.068*cos(around*6.283+.89*lengthwise);
-        let wall=vec2(around+.023*lengthwise,lengthwise+bow);
-        let grain=comb(wall*vec2(79.,5.))*(1.-smoothstep(.003,.023,width));
-        let growth=comb(wall*vec2(4.,21.))*(1.-smoothstep(.017,.09,along_pixel));
-        let band=1.-smoothstep(.018,.067,abs(wall.y-.678));
-        let wear=.57*grain+.41*growth+.18*band;
-        fibre_height=wear*.0013;
-        return vec4(pigment*(1.+.63*wear),base.a);
+        // Wrap the striations around the toe so both ends of the
+        // chart meet. The worn edge interrupts the growth rings.
+        let a=6.283185*(around+.029*lengthwise);
+        let circle=vec2(cos(a),sin(a));
+        let t=lengthwise+.066*cos(a+.79*lengthwise);
+        let grain=comb(13.48*circle+vec2(t*2.,0.))*(1.-smoothstep(.003,.023,width));
+        let bands=comb(vec2(1.87*circle.y,19.*t+.18*circle.x))*(1.-smoothstep(.017,.09,along_pixel));
+        let wear=1.-smoothstep(.095,.203,lengthwise+.086*grain+.038*bands);
+        let relief=.73*grain+.47*bands-.25*wear;
+        fibre_height=relief*.00157;
+        return vec4(pigment*(1.+.76*relief+.49*wear),base.a);
     }
     if part==18. {
         // The rings follow the raised bands in the mesh. Short fibres

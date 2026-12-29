@@ -251,7 +251,7 @@ impl Herd {
                 }
             },
         );
-        let mut pose = sample.rows;
+        let mut pose = sample.skin_rows();
         w.paws = sample.contacts;
         w.landed = sample.landed;
         w.spray = sample.spray;

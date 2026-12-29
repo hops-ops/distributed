@@ -28,12 +28,31 @@ fn paw(p:vec3<f32>,joint:i32)->vec3<f32> {
     // Rotate the sole onto the support plane about its contact point.
     // The shortest turn from up to (-grade.x,1,-grade.y) preserves
     // toe spacing and the section through the hoof on a cross slope.
-    let v=p.xz-vec2(heel.z,track);
-    let grade=stance.yz;
+    // See Pose::skin_rows. Flex in the tangent plane before tilting
+    // the foot. Compression leaves the pad bottoms at height zero.
+    let code=round(.5*stance.z);
+    let grade=vec2(stance.y,stance.z-2.*code);
+    var v=p.xz-vec2(heel.z,track);
+    var height=p.y;
+    if joint>=14 {
+        let load=code/63.;
+        if breed==2 {
+            // The two rigid walls part slightly about the joined heel.
+            let wall=clamp(v.y/.004,-1.,1.);
+            let lever=max(0.,v.x+.021)*(1.-smoothstep(.032,.079,p.y));
+            v.y+=(load-.46)*.043*lever*wall;
+        } else {
+            let pad=smoothstep(-.027,.046,v.x)*(1.-smoothstep(.039,.078,p.y));
+            let flex=pad*(load-.57);
+            v.y*=1.+flex*select(.124,.156,breed==1);
+            v.x*=1.+flex*.052;
+            height*=1.-flex*.162;
+        }
+    }
     let c=inverseSqrt(1.+dot(grade,grade));
     let rise=dot(v,grade);
-    let sole=v-grade*c*(p.y+c*rise/(1.+c));
-    let toe=vec3(sole.x+lower.z,lower.w-heel.w+c*(p.y+rise),sole.y+stance.x);
+    let sole=v-grade*c*(height+c*rise/(1.+c));
+    let toe=vec3(sole.x+lower.z,lower.w-heel.w+c*(height+rise),sole.y+stance.x);
     // Join the shin at the rotated pad centre, with the same weights
     // for the leg and for the separate pads, toes and nails.
     let pad=lower.zw-heel.w*vec2(grade.x*c,1.-c);

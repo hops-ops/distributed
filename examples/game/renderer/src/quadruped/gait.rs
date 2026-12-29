@@ -74,6 +74,22 @@ impl Back {
 }
 
 impl Pose {
+    /// Share the cross slope with a six-bit load for each foot. Plane::fit
+    /// bounds the slope to ±0.87 and curl only changes the forward slope.
+    /// A step of two leaves both signs unambiguous and keeps the slope
+    /// within 0.000004 of the solver value. See paw in quadruped.wgsl.
+    pub fn skin_rows(&self) -> [[f32; 4]; 16] {
+        let mut rows = self.rows;
+        // Share the tail's swim blend so paddling can't look planted,
+        // even as the paws pass through the waterline on a bank.
+        let swimming = rows[1][2].floor().max(0.) / 1024.;
+        for (stance, contact) in rows[12..].iter_mut().zip(self.contacts) {
+            let load = ease(0.32, 1., contact[3]) * (1. - swimming);
+            stance[2] += 2. * (63. * load).round();
+        }
+        rows
+    }
+
     /// The center of the head in model space. Track the neck and the
     /// skull while keeping the camera independent of eye or ear motion.
     pub fn face(&self, breed: Breed) -> [f32; 3] {

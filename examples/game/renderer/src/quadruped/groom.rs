@@ -84,14 +84,19 @@ impl Breed {
                     * ease(sy + 0.023, sy - 0.023, p.y);
                 let buried = buried * (1. - 0.72 * nape);
                 let direction = direction.lerp(vec3(-1., -0.42, side * 0.17), nape);
-                let cuff = ease(0.128, 0.088, p.y) * ease(0.048, 0.073, p.y);
+                let cuff = if goat {
+                    ease(0.149, 0.109, p.y) * ease(0.054, 0.079, p.y)
+                } else {
+                    ease(0.128, 0.088, p.y) * ease(0.048, 0.073, p.y)
+                };
                 let short = if cat { 0.61 } else { 0.78 };
                 let length = bloom * (1. - short * shin) * (1. - 0.86 * tuck) * (1. - buried)
-                    + 0.0076 * cuff;
+                    + (if goat { 0.017 } else { 0.0076 }) * cuff;
                 Guide {
                     direction,
                     length: length + (if goat { 0.004 } else { 0.016 }) * nape,
-                    lift: 0.29 + 0.09 * mane - 0.15 * nape + 0.156 * cuff,
+                    lift: 0.29 + 0.09 * mane - 0.15 * nape
+                        + (if goat { 0.074 } else { 0.156 }) * cuff,
                 }
             }
             HEAD => {
@@ -286,6 +291,10 @@ impl Animal {
                     // Spend the roots buried by the horn on a dense, short fringe.
                     let base = super::head::crown((a + b + c) / 3.);
                     area *= 1. + 8. * base * (0.9 - base);
+                } else if part == BODY && self.breed.0 == GOAT {
+                    // Concentrate the short fringe where it overlaps the hoof.
+                    let y = (a.y + b.y + c.y) / 3.;
+                    area *= 1. + 2.25 * ease(0.059, 0.081, y) * ease(0.134, 0.102, y);
                 }
                 if area > 1e-10 {
                     total[part as usize] += area;
@@ -297,9 +306,10 @@ impl Animal {
         // coordinates at the same position. Join their normals before
         // the winter coat displaces that skin or a crack opens at the seam.
         let mut start = 0;
-        for (i, &[u, _]) in self.uv.as_chunks::<2>().0.iter().enumerate() {
+        for (i, &[u, t]) in self.uv.as_chunks::<2>().0.iter().enumerate() {
             let part = u.round();
-            if !matches!(part as u8, TAIL | JAW | HORN) {
+            let bare = (self.breed.0 == GOAT || t >= 2.) && (PAW..PAW + 4).contains(&(part as u8));
+            if !bare && !matches!(part as u8, TAIL | JAW | HORN) {
                 continue;
             }
             if u == part - 0.4 {

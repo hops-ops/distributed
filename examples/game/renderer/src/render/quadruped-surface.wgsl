@@ -29,6 +29,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let sheen=select(select(.80,.49,part==18),.35,metal);
     let keratin=part>=10 && part<=17 && !coat;
     m.roughness=select(select(sheen,.46,keratin),nose_rough,part==5);
+    if keratin && s.uv.y>=4. {m.roughness=.68;}
     if eye {m.roughness=mix(.73,.159,cornea);}
     if part==20 || part==23 || part==25 {m.roughness=select(.31,.25,part==20);}
     m.metalness=select(0.,.69,metal);

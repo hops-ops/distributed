@@ -155,6 +155,29 @@ fn check_in_waits_for_the_shake_and_respects_reduced_motion() {
 }
 
 #[test]
+fn skin_preserves_the_bank_and_unloads_each_foot_independently() {
+    let mut dog = Motion::new(Breed(DOG), 19);
+    let mut pose = dog.sample(ground_stride(0., 0., Root::default()), |_| Some(0.));
+    for i in 0..=100 {
+        for (j, grade) in [-0.87, -0.235, 0.042, 0.87].into_iter().enumerate() {
+            pose.rows[12 + j][2] = grade;
+            pose.contacts[j][3] = ((i + 25 * j) % 101) as f32 * 0.01;
+        }
+        for support in [1., 0.5, 0.] {
+            pose.rows[1][2] = 1024. * (1. - support) + 0.19;
+            let rows = pose.skin_rows();
+            for (j, row) in rows[12..].iter().enumerate() {
+                let code = (0.5 * row[2]).round();
+                let grade = row[2] - 2. * code;
+                assert!((grade - pose.rows[12 + j][2]).abs() <= 0.000004);
+                let force = support * ease(0.32, 1., pose.contacts[j][3]);
+                assert!((code / 63. - force).abs() < 0.008);
+            }
+        }
+    }
+}
+
+#[test]
 fn each_foot_leaves_one_print_per_landing() {
     for kind in [CAT, DOG, GOAT] {
         for hz in [30, 60, 120] {

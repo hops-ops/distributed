@@ -196,8 +196,8 @@ impl Breed {
                 mix(mix(rgb(0xee9549), rgb(0xa34917), bars), rgb(0xffedd1), sock)
             }
             _ => {
-                let boot = ease(0.19, 0.125, y).max(ease(0.061, 0.024, (y - knee).abs()));
-                mix(rgb(0xf8ecd4), rgb(0x372824), boot)
+                let boot = mix(rgb(0x624934), rgb(0xf8ecd4), ease(0.065, 0.148, y));
+                mix(boot, rgb(0x372824), ease(0.061, 0.024, (y - knee).abs()))
             }
         }
     }
