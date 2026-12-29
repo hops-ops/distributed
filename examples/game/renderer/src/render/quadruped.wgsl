@@ -50,10 +50,10 @@ fn paw(p:vec3<f32>,joint:i32)->vec3<f32> {
     return vec3(q,mix(roll.z,p.z,smoothstep(heel.y-.04,hip.y,p.y)));
 }
 
-fn fold_link(p:vec3<f32>, link:Fold, sit:f32, t:f32)->vec3<f32>{
+fn fold_link(p:vec3<f32>, link:Fold, sit:f32, swim:f32, t:f32)->vec3<f32>{
     let w=clamp(.5+(t-link.at.w)*link.span.w,0.,1.);
     if w==0. {return p;}
-    let q=normalize(mix(vec4(0.,0.,0.,1.),link.turn,sit));
+    let q=normalize(vec4(0.,0.,0.,1.-sit-swim)+link.turn*sit+link.trail*swim);
     // Round the corner over a quadratic arc. The pivot offset is zero
     // at each end of the blend, greatest halfway between the bones.
     let v=p-link.at.xyz+(1.-w)*link.span.xyz;
@@ -69,22 +69,23 @@ fn brush(p:vec3<f32>, t:f32)->vec3<f32>{
     let hinge=select(select(dog_fold[0].at.xyz,cat_fold[0].at.xyz,cat),
                      vec3(-.345,.577,0.),info.x==5.);
     var q=p;
-    if trunk.w>0. {
+    let swim=floor(trunk.z)/1024.;
+    if trunk.w>0. || swim>0. {
         if cat {
-            for(var i=cat_fold_last;i>=0;i--){q=fold_link(q,cat_fold[i],trunk.w,t);}
-        } else {
-            for(var i=dog_fold_last;i>=0;i--){q=fold_link(q,dog_fold[i],trunk.w,t);}
+            for(var i=cat_fold_last;i>=0;i--){q=fold_link(q,cat_fold[i],trunk.w,swim,t);}
+        } else if info.x==3. {
+            for(var i=dog_fold_last;i>=0;i--){q=fold_link(q,dog_fold[i],trunk.w,swim,t);}
         }
     }
     let amount=smoothstep(.0,.87,t);
     let bend=tail.y*(.44+.56*amount);
     // A slight phase lead at the base lets the tip follow the hips.
-    let lag=-sin(info.z*select(8.31,2.4,cat))*(.24-.15*trunk.w);
+    let lag=-sin(info.z*select(8.31,2.4,cat))*(.24-.15*trunk.w)*(1.-.78*swim);
     let wave=select(lag*(1.-amount),0.,info.x==5.);
     let turn=tail.x*(.42+.58*amount)+wave-u.custom[15].w*.063*amount;
     let xy=hinge.xy+animal_turn(q.xy-hinge.xy,bend);
     let xz=hinge.xz+animal_turn(vec2(xy.x,q.z)-hinge.xz,turn);
-    return vec3(xz.x+.107*trunk.w,xy.y+trunk.y+trunk.z*smoothstep(0.,.46,t),xz.y);
+    return vec3(xz.x+.107*trunk.w,xy.y+trunk.y+fract(trunk.z)*smoothstep(0.,.46,t),xz.y);
 }
 
 // Spread part of a long glance down the neck. The band follows
@@ -222,7 +223,9 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             let d=q-base;
             let twist=animal_turn(d.xz,yaw);
             let tip=animal_turn(vec2(d.y,twist.y),pitch*side);
-            q=base+vec3(twist.x,tip);
+            let water=floor(trunk.z)/1024.;
+            let back=select(select(.36,.405,cat),.143,goat);
+            q=base+vec3(animal_turn(vec2(twist.x,tip.x),water*back*folded),tip.y);
         }
         if (joint==2 || joint==21 || joint==22) && info.x==3. {
             let seal=1.-smoothstep(.027,.102,tail.z);

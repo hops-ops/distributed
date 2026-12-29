@@ -1,5 +1,5 @@
 //! A fold starts at the pelvis and propagates along the brush. Fit a
-//! relative rotation per joint from the standing and resting centre lines.
+//! relative rotation per joint from the standing, resting and swimming poses.
 //! Keeping bone lengths fixed avoids collapsing the tail mid-way through
 //! a sit. The same chain drives the coat, shadow and terrain probes.
 use super::{mesh::ease, Breed, CAT, DOG};
@@ -46,8 +46,16 @@ const BLEND: f32 = 0.67;
 struct Joint {
     pivot: Vec3,
     turn: Quat,
+    trail: Quat,
     span: Vec3,
     start: f32,
+}
+
+impl Joint {
+    // Match fold_link in the vertex and shadow passes.
+    fn rotation(&self, sit: f32, swim: f32) -> Quat {
+        (Quat::IDENTITY * (1. - sit - swim) + self.turn * sit + self.trail * swim).normalize()
+    }
 }
 
 fn joints(breed: Breed) -> &'static [Joint] {
@@ -88,22 +96,35 @@ fn joints(breed: Breed) -> &'static [Joint] {
     chain.get_or_init(|| {
         let bind = breed.tail();
         assert_eq!(bind.len(), at.len());
-        let mut parent = Quat::IDENTITY;
+        // The first vertebra stays at the pelvis. Water resistance
+        // straightens the rest of the brush, dipping the middle just
+        // below the waterline. Preserve a little of its sideways curl.
+        let surface: &[f32] = if breed.0 == CAT {
+            &[0.443, 0.418, 0.398, 0.394, 0.407, 0.42, 0.428, 0.423, 0.42]
+        } else {
+            &[0.541, 0.507, 0.478, 0.466, 0.472, 0.491, 0.503]
+        };
+        let mut resting = Quat::IDENTITY;
+        let mut swimming = Quat::IDENTITY;
         bind.windows(2)
             .zip(at.windows(2))
             .enumerate()
             .map(|(i, (from, to))| {
                 let pivot = Vec3::from_slice(&from[0]);
                 let axis = Vec3::from_slice(&from[1]) - pivot;
+                let align = |parent: &mut Quat, direction: Vec3| {
+                    let local = parent.conjugate() * direction.normalize();
+                    let turn = Quat::from_rotation_arc(axis.normalize(), local);
+                    *parent = (*parent * turn).normalize();
+                    turn
+                };
                 let goal = Vec3::from_array(to[1]) - Vec3::from_array(to[0]);
-                let turn = Quat::from_rotation_arc(
-                    axis.normalize(),
-                    parent.conjugate() * goal.normalize(),
-                );
-                parent = (parent * turn).normalize();
+                let dip = surface[i + 1] - surface[i];
+                let trailing = Vec3::new(-axis.length(), dip, axis.z * 0.54);
                 Joint {
                     pivot,
-                    turn,
+                    turn: align(&mut resting, goal),
+                    trail: align(&mut swimming, trailing),
                     span: if i == 0 { Vec3::ZERO } else { axis * BLEND },
                     start: i as f32 / (bind.len() - 1) as f32,
                 }
@@ -113,7 +134,9 @@ fn joints(breed: Breed) -> &'static [Joint] {
 }
 
 pub(super) fn write_bind(source: &mut String) {
-    source.push_str("struct Fold { at:vec4<f32>, turn:vec4<f32>, span:vec4<f32>, }\n");
+    source.push_str(
+        "struct Fold { at:vec4<f32>, turn:vec4<f32>, trail:vec4<f32>, span:vec4<f32>, }\n",
+    );
     for (breed, name) in [(Breed(DOG), "dog_fold"), (Breed(CAT), "cat_fold")] {
         let bones = joints(breed);
         writeln!(source, "const {name}_last = {};", bones.len() - 1).unwrap();
@@ -122,11 +145,12 @@ pub(super) fn write_bind(source: &mut String) {
             let [x, y, z] = j.pivot.to_array();
             let t = j.start;
             let [i, k, l, w] = j.turn.to_array();
+            let [a, b, c, d] = j.trail.to_array();
             let [dx, dy, dz] = j.span.to_array();
             let rate = bones.len() as f32 / (2. * BLEND);
             writeln!(
                 source,
-                "Fold(vec4<f32>({x:?},{y:?},{z:?},{t:?}),vec4<f32>({i:?},{k:?},{l:?},{w:?}),vec4<f32>({dx:?},{dy:?},{dz:?},{rate:?})),"
+                "Fold(vec4<f32>({x:?},{y:?},{z:?},{t:?}),vec4<f32>({i:?},{k:?},{l:?},{w:?}),vec4<f32>({a:?},{b:?},{c:?},{d:?}),vec4<f32>({dx:?},{dy:?},{dz:?},{rate:?})),"
             )
             .unwrap();
         }
@@ -137,6 +161,7 @@ pub(super) fn write_bind(source: &mut String) {
 #[derive(Default)]
 pub(super) struct Swing {
     pub lower: f32,
+    pub swim: f32,
     pub rear: f32,
     pub wag: f32,
     pub bend: f32,
@@ -150,13 +175,14 @@ pub(super) struct Swing {
 pub(super) fn clearance(breed: Breed, swing: Swing, floor: impl Fn(Vec2) -> Option<f32>) -> f32 {
     let Swing {
         lower,
+        swim,
         rear,
         wag,
         bend,
         age,
         turn,
     } = swing;
-    if breed.0 != DOG && (breed.0 != CAT || lower < 0.2) {
+    if breed.0 != DOG && (breed.0 != CAT || (lower < 0.2 && swim == 0.)) {
         return 0.;
     }
     let chain = joints(breed);
@@ -165,10 +191,10 @@ pub(super) fn clearance(breed: Breed, swing: Swing, floor: impl Fn(Vec2) -> Opti
     let mut frame = Quat::IDENTITY;
     let mut lift = 0f32;
     let rate = if breed.0 == CAT { 2.4 } else { 8.31 };
-    let lag = -(age * rate).sin() * (0.24 - 0.15 * lower);
+    let lag = -(age * rate).sin() * (0.24 - 0.15 * lower) * (1. - 0.78 * swim);
     for (index, (link, end)) in chain.iter().zip(&breed.tail()[1..]).enumerate() {
         let t = (index + 1) as f32 / chain.len() as f32;
-        frame *= Quat::IDENTITY.lerp(link.turn, lower);
+        frame *= link.rotation(lower, swim);
         point += frame * (Vec3::from_slice(end) - link.pivot);
         if index < 1 {
             continue;
@@ -177,9 +203,9 @@ pub(super) fn clearance(breed: Breed, swing: Swing, floor: impl Fn(Vec2) -> Opti
         // At a pivot the neighbouring link contributes half its
         // rotation over half its blend span (see fold_link).
         let mut center = point;
-        if lower > 0. {
+        if lower > 0. || swim > 0. {
             if let Some(next) = chain.get(index + 1) {
-                let rotation = Quat::IDENTITY.lerp(next.turn, lower);
+                let rotation = next.rotation(lower, swim);
                 center += frame * (rotation * next.span - next.span) * 0.25;
             }
         }
@@ -201,34 +227,39 @@ mod tests {
 
     // Evaluate the rotations in shader order. The support calculation
     // runs forward, whereas each vertex runs from its own tip to the hip.
-    fn fold(breed: Breed, t: f32, index: usize) -> Vec3 {
+    fn fold(breed: Breed, sit: f32, swim: f32, index: usize) -> Vec3 {
         let mut point = Vec3::from_slice(&breed.tail()[index]);
         for link in joints(breed)[..index].iter().rev() {
-            point = link.pivot + Quat::IDENTITY.lerp(link.turn, t) * (point - link.pivot);
+            point = link.pivot + link.rotation(sit, swim) * (point - link.pivot);
         }
         point
     }
 
     #[test]
-    fn a_sitting_tail_wraps_around_the_flank_at_full_length() {
-        for kind in [CAT, DOG] {
+    fn resting_and_paddling_preserve_the_entire_chain() {
+        for (kind, drop, waterline) in [(CAT, 0.228, 0.418), (DOG, 0.306, 0.491)] {
             let breed = Breed(kind);
             let chain = joints(breed);
-            let drop = if kind == CAT { 0.228 } else { 0.306 };
             for sample in 0..=40 {
-                let sit = sample as f32 / 40.;
-                let mut prev = chain[0].pivot;
-                for (i, j) in chain.iter().enumerate() {
-                    let end = fold(breed, sit, i + 1);
-                    let rest = Vec3::from_slice(&breed.tail()[i + 1]) - j.pivot;
-                    assert!((end.distance(prev) - rest.length()).abs() < 1e-5);
-                    prev = end;
-                }
-                if sample == 40 {
-                    let tip = prev + Vec3::new(0.107, -drop, 0.);
-                    assert!((0.02..0.11).contains(&tip.y), "{kind}: {tip:?}");
-                    assert!(tip.z > 0.135);
-                    assert_eq!(tip.x > 0.15, kind == CAT);
+                let t = sample as f32 / 40.;
+                // Three transitions. Wet ground can interrupt a sit.
+                for (sit, swim) in [(t, 0.), (0., t), (1. - t, t)] {
+                    let mut prev = chain[0].pivot;
+                    for (i, j) in chain.iter().enumerate() {
+                        let end = fold(breed, sit, swim, i + 1);
+                        let rest = Vec3::from_slice(&breed.tail()[i + 1]) - j.pivot;
+                        assert!((end.distance(prev) - rest.length()).abs() < 1e-5);
+                        if swim == 1. {
+                            assert!(end.x < prev.x && (end.y - waterline).abs() < 0.03);
+                        }
+                        prev = end;
+                    }
+                    if sit == 1. {
+                        let tip = prev + Vec3::new(0.107, -drop, 0.);
+                        assert!((0.02..0.11).contains(&tip.y), "{kind}: {tip:?}");
+                        assert!(tip.z > 0.135);
+                        assert_eq!(tip.x > 0.15, kind == CAT);
+                    }
                 }
             }
         }
@@ -239,7 +270,7 @@ mod tests {
         for kind in [CAT, DOG] {
             let breed = Breed(kind);
             let rear = if kind == CAT { -0.228 } else { -0.306 };
-            let tip = fold(breed, 1., joints(breed).len()) + Vec3::new(0.107, rear, 0.);
+            let tip = fold(breed, 1., 0., joints(breed).len()) + Vec3::new(0.107, rear, 0.);
             let rock = |at: Vec2| {
                 Some(if at.distance(Vec2::new(tip.x, tip.z)) < 0.12 {
                     0.117

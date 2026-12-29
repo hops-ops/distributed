@@ -267,6 +267,11 @@ impl Motion {
         } else {
             self.rest + dt
         };
+        // A pet entering view mid-stroke is already soaked, even if
+        // this first sample has no elapsed time.
+        if travel.reset && input.swimming {
+            self.coat.wet = 1.;
+        }
         let drying = self.coat.drying_off();
         let shake = self
             .coat
@@ -291,7 +296,12 @@ impl Motion {
             4.35
         };
         self.sit = (self.sit + dt * if settle { 1.23 } else { -stand }).clamp(0., 1.);
-        self.water += (f32::from(input.swimming) - self.water) * (1. - (-dt * 10.).exp());
+        let immersion = f32::from(input.swimming);
+        self.water = if travel.reset {
+            immersion
+        } else {
+            self.water + (immersion - self.water) * (1. - (-dt * 10.).exp())
+        };
         let sit = ease(0., 1., self.sit) * relax;
         let idle = self.age;
         let estimated = 0.72 * actual + 0.28 * input.speed / self.breed.scale();
@@ -508,7 +518,11 @@ impl Motion {
         } else {
             (-0.41 * running - 0.15 - 0.06 * breath) * (1. - lower)
         };
-        let wag = wag * relax + 0.28 * shake.tail;
+        // The brush follows the water instead of the running cadence.
+        // Leave enough rotation for the tail already curled under a sit.
+        let swim = (self.water * (1. - lower) * 1024.).round() / 1024.;
+        let tail = tail * (1. - swim) + (0.14 * f32::from(goat) + 0.019 * breath) * swim;
+        let wag = wag * relax * (1. - 0.79 * swim) + 0.28 * shake.tail;
         let clearance = if input.swimming {
             0.
         } else {
@@ -516,6 +530,7 @@ impl Motion {
                 self.breed,
                 tail::Swing {
                     lower,
+                    swim,
                     rear,
                     wag,
                     bend: tail,
@@ -567,7 +582,9 @@ impl Motion {
             idle * relax,
             spark,
         ];
-        pose[1] = [front, rear, self.tail_lift, lower];
+        // The tail lift never exceeds 0.29 m. Store the swim blend in
+        // the integer part so both can act while stepping onto a bank.
+        pose[1] = [front, rear, 1024. * swim + self.tail_lift, lower];
         pose[2] = [neck, pitch, yaw, blink];
         // The whole bit denotes Guard. The low half of the fraction
         // stores moisture independently of the combat state.
@@ -853,6 +870,39 @@ mod tests {
                 .rows[3][2];
         }
         assert!(last < 0.005);
+    }
+
+    #[test]
+    fn first_sight_in_water_and_a_smooth_return_to_shore() {
+        for kind in [CAT, DOG, GOAT] {
+            for fps in [30, 60, 120] {
+                let dt = 1. / fps as f32;
+                let mut animal = Motion::new(Breed(kind), 11);
+                let start = Stride {
+                    swimming: true,
+                    ..ground_stride(0., 2., Root::default())
+                };
+                let pose = animal.sample(start, |_| None);
+                assert_eq!(pose.rows[1][2], 1024.);
+                assert_eq!(pose.rows[3][3], 0.5);
+                let mut blend = 1.;
+                for _ in 0..fps {
+                    let on_land = Stride {
+                        guarding: kind == DOG,
+                        ..ground_stride(dt, 2., Root::default())
+                    };
+                    let pose = animal.sample(on_land, |_| Some(0.));
+                    let packed = pose.rows[1][2];
+                    let now = packed.floor() / 1024.;
+                    assert!(now <= blend && blend - now < 10. * dt);
+                    assert!((0.0..=0.29).contains(&packed.fract()));
+                    assert_eq!(pose.rows[3][3].floor(), f32::from(kind == DOG));
+                    assert!((0.45..0.50).contains(&pose.rows[3][3].fract()));
+                    blend = now;
+                }
+                assert_eq!(blend, 0.);
+            }
+        }
     }
 
     #[test]
