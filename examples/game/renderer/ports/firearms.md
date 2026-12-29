@@ -61,9 +61,12 @@ the actual distance to contact, which can differ from the painted mark.
   where parts meet. To focus, the composite reconstructs depth in millimetres
   and measures it relative to the current sight. While reloading it can
   instead soften a copy of the world behind the hands. Reduced motion or
-  reduced flashes disable both effects. In the rendered scope the lens
-  samples a second view of the scene. The flat scope option
-  saves that scene pass. Other players use a cached, lower-detail build
+  reduced flashes disable both effects. The front lens and eyepiece
+  reflect the same sky or studio as the receiver. The reflex sight has a
+  faint coating and a dark surround to keep the dot legible against bright
+  targets. In the rendered scope the eyepiece samples a second view of
+  the scene. The flat scope option saves that scene pass. Other players
+  use a cached, lower-detail build
   with the same fittings and one of twelve compact finish codes.
 - The gun follows the world's sky and sunlight. At Fathom, two
   [sun probes](../src/training/light.rs) test the grip and muzzle against

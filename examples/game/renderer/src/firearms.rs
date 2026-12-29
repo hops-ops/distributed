@@ -295,7 +295,7 @@ mod tests {
     use super::*;
 
     fn assert_outward(mesh: &Shape) {
-        // The foreground culls back faces, including single-sided glass,
+        // The foreground culls back faces, including the front element,
         // stamped numerals and the camera-facing flash. Ignore collapsed
         // corners where the triangle has zero area within f32 precision.
         for face in mesh.indices.as_chunks::<3>().0 {
@@ -376,6 +376,19 @@ mod tests {
                 count += 1;
             }
             assert!(count >= 32);
+            let mut front = m
+                .vertices
+                .iter()
+                .filter(|v| v.finish == Objective as u8 as f32);
+            let inset = match (slot, parts) {
+                (3, 2) => 412.,
+                (3, _) => 312.,
+                _ => 102.,
+            };
+            assert!(front.clone().count() >= 32);
+            assert!(front.all(|v| v.normal == [0., 0., 1.]
+                && (v.position[2] - f - inset).abs() < 0.01
+                && (v.detail[0].hypot(v.detail[1]) - 1.).abs() < 1e-5));
         }
     }
 

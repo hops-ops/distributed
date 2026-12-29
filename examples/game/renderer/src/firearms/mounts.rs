@@ -209,6 +209,7 @@ impl Shape {
         self.ring(Brass, h, f + length - 23., end - 1., end + 0.5, 2.5);
         self.ring(Steel, h, f + length + 9., end - 5., end + 1.5, 8.);
         if self.detail != Detail::Replica {
+            self.objective(h, f + length + 14., end - 4.5);
             self.lathe(Lens, 0., h, &[[f, r], [f + 0.1, r]], 48);
             for i in 0..40 {
                 let rotation = Quat::from_rotation_z(TAU * i as f32 / 40.);

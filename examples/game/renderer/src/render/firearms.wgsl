@@ -80,11 +80,48 @@ fn glint(n: vec3f, v: vec3f, l: vec3f, f0: vec3f, rough: f32) -> vec3f {
     return d*g*f*.25;
 }
 
+// Metal and glass see the same sky, ground and studio light.
+fn surroundings(r: vec3f, rough: f32) -> vec3f {
+    let skyTint=gun.ambient.rgb;
+    // World up rotates with the camera as the player looks up or down.
+    let elevation=dot(r,gun.up.xyz);
+    let horizon=1.-smoothstep(.0,.15+rough*.47,abs(elevation));
+    let band=(r.x+.47)*mix(4.2,6.,gun.bench.y);
+    let strip=exp(-band*band)*smoothstep(-.44,.82,elevation);
+    let field=mix(gun.ground.rgb*.47,skyTint*.59,smoothstep(-.21,.39,elevation));
+    return field+skyTint*(strip*(.77+.67*gun.bench.y)+horizon*.19);
+}
+
+// One coated face from either side. Keep the view down the sight clear.
+// The tint shifts to violet and reflects more light at grazing angles.
+fn coated(n: vec3f, v: vec3f) -> vec4f {
+    let angle=max(0.,1.-abs(dot(n,v)));
+    let rim=angle*angle*angle;
+    let tint=mix(vec3f(.04,.43,.52),vec3f(.34,.21,.64),smoothstep(.02,.72,angle));
+    let light=surroundings(reflect(-v,n),.12)*clamp(gun.light.w,.24,1.6);
+    let sheen=smoothstep(.37,1.27,light.y);
+    return vec4f(min(tint*.56+.52*light,vec3f(1.)),.06+.24*rim+.1*sheen*(1.-.86*gun.view.w));
+}
+
+// Bend the reflected direction across each element. The faint offset
+// ring is a second reflection inside the tube and moves with the eye.
+fn element(uv: vec2f, n: vec3f, v: vec3f, part: u32) -> vec3f {
+    let axes=gun.parts[part];
+    let bend=axes[0].xyz*uv.x+axes[1].xyz*uv.y;
+    let eye=vec2f(dot(v,axes[0].xyz),dot(v,axes[1].xyz));
+    let film=coated(normalize(n+.24*bend),v);
+    let radius=length(uv);
+    let halo=abs(length(uv-eye*.41)-.72);
+    let ghost=1.-smoothstep(.012,.063,halo);
+    let band=smoothstep(.36,.58,dot(uv+eye*.73,vec2f(.77,.64)));
+    let reflection=film.rgb*(film.a+.14+.22*band+.052*ghost);
+    return vec3f(.008,.012,.025)+reflection*(1.-.55*smoothstep(.78,1.,radius));
+}
+
 fn optic(s: Varying, n: vec3f, v: vec3f) -> vec3f {
     let uv = (s.local.xy-vec2f(0.,gun.glass.x))/gun.glass.y;
     let r = length(uv);
-    let glass = vec3f(.004,.018,.028) + vec3f(.14,.24,.32) *
-        (pow(max(0.,1.-abs(dot(n,v))),1.55)+.34*smoothstep(.46,.59,uv.x+uv.y*.63));
+    if gun.signal.z<=0. { return element(uv,n,v,s.part); }
     let scope = textureSampleLevel(image,filtered,vec2f(.5)+vec2f(.5,-.5)*uv,0.).rgb;
     let rim = 1.-smoothstep(.84,1.,r);
     let cross = min(abs(uv.x),abs(uv.y));
@@ -94,7 +131,9 @@ fn optic(s: Varying, n: vec3f, v: vec3f) -> vec3f {
         (1.-smoothstep(.024,.036,abs(uv.x)))*step(.05,r)*step(r,.78);
     let etched = mix(scope,vec3f(.003),max(ink,ticks));
     let dotLight = vec3f(1.,.042,.002)*(1.-smoothstep(.009,.016,r));
-    return mix(glass,(etched+dotLight)*rim,gun.signal.z);
+    let magnified=(etched+dotLight)*rim;
+    if gun.signal.z>=1. { return magnified; }
+    return mix(element(uv,n,v,s.part),magnified,gun.signal.z);
 }
 
 // A cut stencil of seven strokes. The two banks of five digits reproduce
@@ -188,12 +227,14 @@ fn discharge(at: vec2f) -> vec4f {
     let pixel = max(.001,length(fwidth(p)));
     let inkPixel = length(fwidth(s.detail)*vec2f(3.,5.));
     if id==20u { return stamp(s.detail, inkPixel); }
+    if id==21u { return vec4f(element(s.detail,n,v,s.part),1.); }
     if id==14u { return vec4f(optic(s,n,v),1.); }
     if id==11u {
-        // Anti-reflection film. A tiny reflection across the corner of the
-        // glass leaves the target and the collimated dot unobstructed.
-        let streak = smoothstep(.8,1.,sin((p.x+p.y)*.17));
-        return vec4f(.08,.49,.56,.065+.09*streak);
+        let film=coated(n,v);
+        // Darken only the immediate surround of the emitter while aimed.
+        let d=length(p.xy-vec2f(0.,gun.glass.x));
+        let ink=.67*gun.view.w*(1.-smoothstep(1.03,1.59,d));
+        return vec4f(film.rgb*(1.-ink),film.a+ink);
     }
     if id==17u { return discharge(p.xy); }
     let seed = gun.coating.a;
@@ -300,14 +341,7 @@ fn discharge(at: vec2f) -> vec4f {
     let visible=mix(gun.sunlight.a,gun.ambient.a,smoothstep(0.,gun.muzzle.w,p.z));
     let sun=gun.sunlight.rgb*visible;
     let key=max(dot(n,l),0.)*sun;
-    // A broad patch of sky, a soft horizon and a narrow studio strip.
-    // World up rotates with the camera as the player looks up or down.
-    let elevation=dot(r,up);
-    let horizon=1.-smoothstep(.0,.15+rough*.47,abs(elevation));
-    let band=(r.x+.47)*mix(4.2,6.,gun.bench.y);
-    let strip=exp(-band*band)*smoothstep(-.44,.82,elevation);
-    let field=mix(earth*.47,skyTint*.59,smoothstep(-.21,.39,elevation));
-    let reflection=field+skyTint*(strip*(.77+.67*gun.bench.y)+horizon*.19);
+    let reflection=surroundings(r,rough);
     let fill = glint(n,v,normalize(up*.56+vec3f(-.68,0.,-.41)),f0,max(.36,rough));
     let highlights=glint(n,v,l,f0,rough)*sun+fill*skyTint*.84;
     let direct=color*(hemi+1.4*key)*(1.-.6*metal);

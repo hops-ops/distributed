@@ -71,6 +71,7 @@ pub enum Finish {
     Shell,
     Checkering,
     Stamp,
+    Objective,
 }
 
 /// The workbench and hardware view use the full cut. Software keeps the
@@ -138,6 +139,20 @@ impl Shape {
     }
 
     /// A decimal build number on the receiver, read from either side.
+    /// Front element, seated just inside the scope's retaining ring.
+    /// The unit disk coordinates drive the optical curvature in the shader.
+    pub(super) fn objective(&mut self, y: f32, z: f32, radius: f32) {
+        let first = self.vertices.len();
+        let rim: [_; 48] = std::array::from_fn(|i| {
+            let (s, c) = (TAU * i as f32 / 48.).sin_cos();
+            Vec3::new(c * radius, y + s * radius, z)
+        });
+        self.cap(&rim, Vec3::Z, Finish::Objective, false);
+        for v in &mut self.vertices[first..] {
+            v.detail = [v.position[0] / radius, (v.position[1] - y) / radius];
+        }
+    }
+
     /// Each quad carries its own digit and local UV. The shader draws the
     /// strokes, so changing paint cannot change the topology or depth.
     pub(super) fn stamp(&mut self, half: f32, y: f32, z: f32, width: f32) {
