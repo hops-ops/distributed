@@ -25,6 +25,13 @@ pub(super) fn scatter(
         if crate::habitat::reserved(layout, x, y) || plan.roads.covers([x, y]) {
             continue;
         }
+        // Water that comes down washes the bed there clean.
+        if plan
+            .fall
+            .is_some_and(|f| (x - f.pool[0]).hypot(y - f.pool[1]) < f.width)
+        {
+            continue;
+        }
         let Some((ground, slope)) = terrain.surface(x, y) else {
             continue;
         };

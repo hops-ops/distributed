@@ -1908,7 +1908,9 @@ impl RoomChunk {
                 );
                 self.placements.retain(|r| {
                     let (x, y) = (r.position[0], r.position[2]);
-                    if self.fields.contains([x, y], 0.45) {
+                    if self.fields.contains([x, y], 0.45)
+                        || self.waterfall.as_ref().is_some_and(|w| w.churns([x, y]))
+                    {
                         return false;
                     }
                     let dry = -crate::hydrology::water_depth(r.position[1]);
