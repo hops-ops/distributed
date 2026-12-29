@@ -129,7 +129,9 @@ async function measure({ name, count: target }) {
 			handoffs.push({ to, outcome, ms: Math.round(durationMs), welcomeMs: Math.round(welcomeMs), replayedInputs }));
 		await window.driveCourse();
 	}
-	const deadline = performance.now() + 90_000;
+	// Allow the same time per frame on the longer Retina route. The
+	// slowest Metal configurations take over 90 seconds for 1,080 frames.
+	const deadline = performance.now() + target * 250;
 	while (!drive && frames.length < target && performance.now() < deadline) await new Promise(raf);
 	window.requestAnimationFrame = raf;
 	const timings = drive ? frames : frames.slice(0, target);
