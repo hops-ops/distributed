@@ -199,6 +199,20 @@ fn pad(phase: f32, length: f32, stance: f32, height: f32) -> Point {
     [length * advance - reach, height * lift.powf(1.24)]
 }
 
+// Keep alternating strokes even at a gallop. The hind pair starts
+// just ahead of the opposite forepaw. Push down and back, then
+// tuck the wrist and recover forward close to the chest.
+fn paddle(wave: f32, hind: bool, side: f32) -> (Vec2, f32) {
+    let stroke = wave + if hind { TAU * 0.61 } else { 0. } + side * PI;
+    let (s, c) = stroke.sin_cos();
+    let sweep = if hind {
+        Vec2::new(-0.056 + 0.144 * c, 0.14 - 0.075 * s - 0.021 * c)
+    } else {
+        Vec2::new(0.057 + 0.173 * c, 0.154 - 0.09 * s - 0.026 * c)
+    };
+    (sweep, -0.25 + 0.34 * s + 0.07 * c)
+}
+
 fn write_leg(slots: &mut [[f32; 4]], [a, b, c, d]: Leg) {
     slots[0] = [a[0], a[1], b[0], b[1]];
     slots[1] = [c[0], c[1], d[0], d[1]];
@@ -325,7 +339,13 @@ impl Motion {
         } else {
             0.
         };
-        self.phase = (self.phase + progress * (1. - self.water) + dt * 1.95 * self.water).fract();
+        let tread = match species {
+            CAT => 1.52,
+            GOAT => 1.27,
+            _ => 1.37,
+        };
+        let rate = tread + 0.71 * ease(0.16, 2.5, self.speed);
+        self.phase = (self.phase + progress * (1. - self.water) + dt * rate * self.water).fract();
         let wave = self.phase * TAU;
         let breath = (idle * if cat { 3.7 } else { 2.91 }).sin() * relax;
         let bounce = -(if cat { 0.011 } else { 0.018 }) * (2. * wave - 0.28).sin()
@@ -336,6 +356,10 @@ impl Motion {
         let spine = beat.spine();
         let mut front = lift + spine.x + 0.006 * breath + 0.01 * lower - 0.054 * graze;
         let mut rear = lift + spine.y - (if cat { 0.241 } else { 0.322 }) * lower;
+        // A little rise on each pull, with the pelvis following.
+        let heave = self.water * relax * (wave * 2. - 0.81).sin();
+        front += 0.011 * heave;
+        rear -= 0.004 * heave;
         let mut poses = [Placement::default(); 4];
         let mut contacts = [[0.; 4]; 4];
         // As the walk resolves into diagonal pairs, shorten the
@@ -369,7 +393,6 @@ impl Motion {
                 stance,
                 clearance * (1. - 0.39 * pivot) + 0.096 * running,
             );
-            let (s, c) = (phase * TAU).sin_cos();
             let water = self.water;
             let placement = if hind {
                 (length * stance * 0.5 + 0.096 + toe[0]).max(opening)
@@ -377,10 +400,14 @@ impl Motion {
                 opening
             };
             let range = along + placement * toe[0].signum();
-            let gait = Vec2::new(
-                (1. - water) * range + 0.16 * water * c,
-                up * (1. - water) + (0.15 + 0.071 * s) * water,
-            ) * moving;
+            let land = Vec2::new(range, up);
+            let (gait, paddle_curl) = if water > 0.0001 {
+                let (sweep, curl) = paddle(wave, hind, other);
+                (land.lerp(sweep, water), curl * water)
+            } else {
+                (land, 0.)
+            };
+            let gait = gait * moving;
             let reach = beat.foot(hind, other, gait);
             let rake = if i == 0 { beat.rake } else { 0. };
             // Tuck one hock at a time while the forelegs bear weight.
@@ -444,6 +471,7 @@ impl Motion {
                 * (1. - beat.extension)
                 * (1. - beat.plant)
                 * (1. - rake)
+                + paddle_curl
                 - 0.45 * rake
                 - (if hind { 0.41 } else { 0.18 }) * leap;
             *plant = Placement {
@@ -476,7 +504,9 @@ impl Motion {
                 rear += ease(0.3, 0.96, lower) * (seat - pelvis).clamp(-0.085, 0.10);
             }
         }
-        let bank = ((support[0] - support[1] + support[2] - support[3]) * 0.82
+        let roll = 0.062 * wave.sin() * self.water * relax;
+        let bank = (roll
+            + (support[0] - support[1] + support[2] - support[3]) * 0.82
             + self.turn * 0.026 * moving)
             .clamp(-0.19, 0.19);
         self.bank += (bank - self.bank) * (1. - (-11. * dt).exp());
@@ -870,6 +900,62 @@ mod tests {
                 .rows[3][2];
         }
         assert!(last < 0.005);
+    }
+
+    #[test]
+    fn paddling_alternates_even_at_speed_and_recovers_above_the_power_stroke() {
+        for kind in [CAT, DOG, GOAT] {
+            for fps in [30, 60, 120] {
+                for speed in [0., 2., 7.] {
+                    let mut animal = Motion::new(Breed(kind), 29);
+                    let dt = 1. / fps as f32;
+                    let mut last = [0.; 4];
+                    let mut stroke = [0.; 4];
+                    for i in 0..(3 * fps) {
+                        let root = Root {
+                            xy: glam::DVec2::new(
+                                f64::from(i) * f64::from(speed) / f64::from(fps),
+                                0.,
+                            ),
+                            heading: 0.,
+                        };
+                        let pose = animal.sample(
+                            Stride {
+                                swimming: true,
+                                ..ground_stride(dt, speed, root)
+                            },
+                            |_| None,
+                        );
+                        check_ankles(&pose, animal.breed);
+                        let mut drives = [0.; 4];
+                        for paw in 0..4 {
+                            // Measure reach before the wrist flexes at reversal.
+                            let x = pose.contacts[paw][0];
+                            let y = pose.rows[5 + 2 * paw][3];
+                            drives[paw] = x - last[paw];
+                            last[paw] = x;
+                            if i > 0 {
+                                // Positive horizontal travel must be higher on
+                                // average than the backward part of the loop.
+                                stroke[paw] += (y - 0.18) * drives[paw];
+                            }
+                        }
+                        if i > 0 {
+                            for pair in drives.chunks_exact(2) {
+                                assert!(
+                                    pair[0] * pair[1] < 1e-7,
+                                    "{kind} {fps} {speed} {drives:?}"
+                                );
+                            }
+                        }
+                    }
+                    assert!(
+                        stroke.into_iter().all(|area| area > 0.08),
+                        "{kind} {fps} {speed} {stroke:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
