@@ -62,7 +62,9 @@ mod growth;
 mod guardians;
 mod look;
 mod particles;
+mod portrait;
 mod quadruped;
+use portrait::Portrait;
 mod raptor;
 mod replica;
 mod shards;
@@ -2182,7 +2184,7 @@ struct Inner {
     avatar_program: avatar::Programs,
     flock: raptor::Flock,
     herd: quadruped::Herd,
-    pet_camera: Option<quadruped::Portrait>,
+    pet_camera: Option<Portrait>,
     pet_warmup: Option<Object3D>,
     tint: u32,
     interest_geom: Arc<BufferGeometry>,
@@ -3440,8 +3442,8 @@ impl Inner {
             .filter(|b| creature && detailed && b.motion.hp > entity.hp as f32)
             .map(|_| self.way_to_player(position));
         let portrait = !self.first_person && entity.portrait();
-        let reveal = if portrait {
-            quadruped::Portrait::owner(self.distance / self.full_orbit())
+        let reveal = if portrait && entity.pet >= game_sim::mobpit::companion::DOG {
+            Portrait::owner(self.distance / self.full_orbit())
         } else {
             1.
         };
@@ -3846,6 +3848,9 @@ impl Inner {
                 reduced: self.clock.reduced,
             },
         )?;
+        if let Some(bird) = body.bird.as_ref().filter(|_| portrait) {
+            self.pet_camera = Some(bird.portrait(&self.gpu, position)?);
+        }
         if let Some(walker) = &body.walker {
             if portrait {
                 self.pet_camera = Some(walker.portrait(position));
@@ -4490,7 +4495,7 @@ impl Inner {
             grid.advance(&self.gpu, dt_ms, self.sky)?;
         }
         // Occluders compare their depth with the subject. Pet orbits
-        // scale with the animal, so the player's dial can be metres
+        // scale with the animal, so the player orbit can be metres
         // behind the subject, especially for a close portrait of a cat.
         let subject_distance = if self.first_person {
             0.
@@ -5033,7 +5038,8 @@ impl Inner {
     fn place_camera(&mut self, dt_ms: f64) -> Result<(), String> {
         let frame = self.arms.frame;
         let armed = self.first_person && self.street.current.id() == 0 && frame.kit().is_some();
-        let (width, height) = (self.gpu.size().0, self.gpu.size().1);
+        let (width, height) = self.gpu.size();
+        let aspect = f64::from(width) / f64::from(height).max(1.);
         if let NodeKind::Camera(Camera::Perspective(camera)) = &mut self
             .gpu
             .scene_mut()
@@ -5041,7 +5047,7 @@ impl Inner {
             .map_err(|err| err.to_string())?
             .kind
         {
-            camera.aspect = (width as f64) / (height as f64).max(1.0);
+            camera.aspect = aspect;
             camera.fov = if armed {
                 f64::from(frame.fov.clamp(0.04, 2.5))
             } else if self.first_person {
@@ -5113,7 +5119,7 @@ impl Inner {
             let distance = self.distance + (self.distance.min(8.5) - self.distance) * self.roofed;
             let distance = distance + (distance.min(4.4) - distance) * self.diving;
             let distance = self.pet_camera.map_or(distance, |pet| {
-                distance * pet.scale * 1.72 / self.full_orbit()
+                pet.distance(distance / self.full_orbit(), aspect)
             });
             let level = self.orbit_pitch - 0.24 * self.roofed;
             let pitch = level + (0.25 - level) * self.diving;
@@ -5378,7 +5384,7 @@ impl Inner {
     fn min_orbit(&self) -> f64 {
         let radius = self.full_orbit();
         if self.pet_camera.is_some() {
-            return radius * quadruped::Portrait::CLOSE;
+            return radius * Portrait::CLOSE;
         }
         radius
     }
@@ -5610,14 +5616,17 @@ enum ActorKind {
 }
 
 impl Drawn {
+    fn companion(&self) -> u8 {
+        if !self.dead && self.drive == 0 && self.kind == ActorKind::Player {
+            self.pet
+        } else {
+            0
+        }
+    }
+
     fn portrait(&self) -> bool {
-        use game_sim::mobpit::companion::{DOG, GOAT};
-        self.mine
-            && self.pet_focus
-            && !self.dead
-            && self.drive == 0
-            && self.kind == ActorKind::Player
-            && (DOG..=GOAT).contains(&self.pet)
+        use game_sim::mobpit::companion::{GOAT, HAWK};
+        self.mine && self.pet_focus && (HAWK..=GOAT).contains(&self.companion())
     }
 }
 

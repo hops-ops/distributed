@@ -70,11 +70,7 @@ impl Flock {
         dt: f64,
         indoors: impl Fn(Vector3) -> bool,
     ) -> Result<(), String> {
-        let kind = if visible && !e.dead && e.drive == 0 && e.kind == ActorKind::Player {
-            e.pet
-        } else {
-            0
-        };
+        let kind = if visible { e.companion() } else { 0 };
         if body.bird.as_ref().is_some_and(|bird| bird.kind != kind) {
             if let Some(old) = body.bird.take() {
                 gpu.dispose(old.node).map_err(|e| e.to_string())?;
@@ -126,6 +122,24 @@ impl Flock {
 }
 
 impl Bird {
+    fn perched(&self) -> f64 {
+        self.fold * self.fold * (3. - 2. * self.fold)
+    }
+
+    pub fn portrait(&self, gpu: &GpuApp, at: Vector3) -> Result<Portrait, String> {
+        // Sample the same transformation as the wing root, including
+        // the dive, bank and handoff to the animated shoulder socket.
+        let node = gpu.scene().get(self.node).map_err(|e| e.to_string())?;
+        let point = |p| at + node.position + node.quaternion * (node.scale * p);
+        let folded = self.perched();
+        Ok(Portrait {
+            center: point(Vector3::new(0.015, 0.052, 0.)),
+            face: point(Vector3::new(0.233, 0.116, 0.)),
+            full: 1.96 - 1.07 * folded,
+            close: if self.kind == 2 { 0.44 } else { 0.395 },
+        })
+    }
+
     fn fly(
         &mut self,
         gpu: &mut GpuApp,
@@ -173,7 +187,7 @@ impl Bird {
         self.rest = if resting { self.rest + dt } else { 0. };
         let settles = resting && (housed || self.rest > 3.2);
         self.fold = (self.fold + dt * if settles { 1.09 } else { -4.7 }).clamp(0., 1.);
-        let perched = self.fold * self.fold * (3. - 2. * self.fold);
+        let perched = self.perched();
         let ease = 1. - (-5.4 * dt).exp();
         self.offset = if self.offset == Vector3::ZERO {
             trail
@@ -269,7 +283,12 @@ impl Bird {
         ];
         let interval = if owl { 4.77 } else { 3.62 };
         let blink = (1. - ((self.age % interval) - 0.14).abs() / 0.112).max(0.);
-        pose[4] = [(blink * f64::from(!dive)) as f32, 0., 0., 0.];
+        pose[4] = [
+            (blink * f64::from(!dive)) as f32,
+            f32::from(e.portrait()),
+            0.,
+            0.,
+        ];
         if let NodeKind::Mesh(m) = &mut node.kind {
             apply_pose(m, &pose);
         }

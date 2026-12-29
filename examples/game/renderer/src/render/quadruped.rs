@@ -152,11 +152,7 @@ impl Herd {
         e: &Drawn,
         frame: Frame<'_>,
     ) -> Result<(), String> {
-        let kind = if frame.visible && !e.dead && e.drive == 0 && e.kind == ActorKind::Player {
-            e.pet
-        } else {
-            0
-        };
+        let kind = if frame.visible { e.companion() } else { 0 };
         if body.walker.as_ref().is_some_and(|w| w.kind != kind) {
             if let Some(old) = body.walker.take() {
                 for cue in old.cues.into_iter().flatten() {
@@ -395,32 +391,8 @@ impl Walker {
         Portrait {
             center: at + self.offset + Vector3::new(0., scale * (height + self.rise), 0.),
             face: at + self.offset + self.face,
-            scale,
+            full: 1.72 * scale,
+            close: 1.72 * scale * Portrait::CLOSE,
         }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Portrait {
-    center: Vector3,
-    face: Vector3,
-    pub scale: f64,
-}
-
-impl Portrait {
-    pub const CLOSE: f64 = 0.41;
-
-    /// A full-body portrait must stay clear even on the side of the
-    /// orbit that passes through the owner's legs. Pull back for a pair.
-    pub fn owner(radius: f64) -> f32 {
-        let t = ((radius - 1.14) / 0.38).clamp(0., 1.) as f32;
-        t * t * (3. - 2. * t)
-    }
-
-    /// Preserve the usual full-body orbit. Zooming past the old near
-    /// limit eases the focus from the chest up to the moving head.
-    pub fn target(&self, radius: f64) -> Vector3 {
-        let t = ((1. - radius) / (1. - Self::CLOSE)).clamp(0., 1.);
-        self.center + (self.face - self.center) * (t * t * (3. - 2. * t))
     }
 }
