@@ -360,9 +360,13 @@ impl Trail {
         let t = if d < 0.016 {
             self.turn(face, dt);
             0.
-        } else if d < 0.39 && self.speed < 1.6 && (self.heading - face).cos() > 0.84 {
-            // Match a small adjustment at heel with one side or back
-            // step. A complete about-face and back would overreact.
+        } else if (d < 0.39 || (d < 0.56 && s.vx.hypot(s.vy) < 0.12))
+            && self.speed < 1.6
+            && (self.heading - face).cos() > 0.84
+        {
+            // At a standstill allow the full diagonal step from a hand
+            // back to heel. An about-face and back turns the animal away
+            // from a second invitation and makes the paws scramble.
             self.turn(face, dt);
             let speed = (6.1 * d).min(1.4).min(self.speed + 33. * dt);
             (speed * dt / d).min(1.)

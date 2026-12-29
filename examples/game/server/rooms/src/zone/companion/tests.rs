@@ -103,6 +103,17 @@ fn an_idle_greeting_is_visible_for_one_visit_and_never_restarts_from_duplicates(
         let last = h.tick(PitInput::default());
         assert_eq!(last.pet_status as u8, 0);
         assert_eq!(h.room.zone().mobs[0].hp, 60);
+        if kind >= DOG {
+            // Step back out to heel without spinning away from a second
+            // invitation. The room should accept it even mid-step.
+            let mut end = last;
+            for _ in 0..11 {
+                let pose = GroundPose::unpack(end.pet_status, end.pet_offset);
+                assert!(pose.yaw.cos() > 0.94, "turned away at heel {kind} {pose:?}");
+                end = h.tick(PitInput::default());
+            }
+            assert_eq!(greeting(h.tick(touch).pet_status), GREETING);
+        }
     }
 }
 
