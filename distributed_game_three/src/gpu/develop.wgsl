@@ -25,17 +25,25 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     // of something closer shows some of that as well.
     let away=textureLoad(history_texture,p,0).y;
     let lean=vec2(leaning(p,away,vec2(1,0)),leaning(p,away,vec2(0,1)));
-    var sum=0.; var weight=0.;
+    var sum=0.; var weight=0.; var relief=0.;
     for(var x=-2;x<2;x++) {
         for(var y=-2;y<2;y++) {
             let there=textureLoad(history_texture,clamp(p+vec2(x,y),vec2(0),size-1),0).xy;
+            relief=max(relief,abs(there.y-away));
             let edge=abs(x)<2 && abs(y)<2 && there.y<away;
             let off=abs(there.y-away-dot(lean,vec2(f32(x),f32(y))));
             let w=max(1.-off/(.012*away+.02),select(.001,.5,edge))*select(.01,1.,there.x>0.);
             sum+=abs(there.x)*w; weight+=w;
         }
     }
-    let open=sum/weight;
+    // Close fibres break up the plane without forming a corner. With only
+    // one reliable depth sample its darkness spreads across all 4 x 4 pixels.
+    // Fade that estimate where support is sparse. Keep genuine depth edges
+    // (for example between blades of grass) and the distant scene intact.
+    let reliable=smoothstep(3.,12.,weight);
+    let edge=smoothstep(.034,.068,relief);
+    let confidence=max(reliable,max(edge,smoothstep(2.5,4.,away)));
+    let open=mix(1.,sum/weight,confidence);
     // What is pale lights its own corners (Jimenez et al. 2016). In good light a
     // surface looks brighter than it is.
     let bright=.6*min(color.rgb,vec3(1.));
