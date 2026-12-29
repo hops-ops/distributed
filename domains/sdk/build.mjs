@@ -47,7 +47,8 @@ export async function build({ documentsOnly = false } = {}) {
   const pkg = JSON.parse(await readFile('package.json', 'utf8'));
   const requireFromDomain = createRequire(resolve('package.json'));
   const sdk = JSON.parse(await readFile(new URL('package.json', import.meta.url), 'utf8'));
-  if (pkg.devDependencies?.[sdk.name] !== sdk.version) {
+  const declared = pkg.devDependencies?.[sdk.name];
+  if (declared !== sdk.version && !(typeof declared === 'string' && declared.startsWith('file:'))) {
     throw Error(pkg.name + ' requires a matching ' + sdk.name + ' version');
   }
   if (documentsOnly) {

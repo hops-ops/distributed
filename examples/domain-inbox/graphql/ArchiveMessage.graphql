@@ -1,0 +1,5 @@
+mutation ArchiveMessage($commandId: ID!, $input: ArchiveMessageInput!) {
+  inbox_archive(commandId: $commandId, input: $input) {
+    stream_id
+  }
+}

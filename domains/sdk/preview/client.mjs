@@ -35,6 +35,8 @@ export async function runPreviewOperation(endpoint, operation, variables = {}, {
   }
 }
 
+export { createWorkbenchClient, controlWorkbench, loadWorkbenchState } from './fixture-client.mjs';
+
 /** Adapt a projected snapshot and the story's live commands to a package view. */
 export function previewUiClient(snapshot, execute, actor = 'alice', role = null) {
   return {

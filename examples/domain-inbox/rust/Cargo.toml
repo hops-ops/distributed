@@ -1,0 +1,17 @@
+[package]
+name = "distributed_domain_inbox"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Sample inbox domain package for the Distributed workbench"
+
+[dependencies]
+distributed = { path = "../../..", features = ["graphql", "sqlite"] }
+distributed_domain_support = { path = "../../../domains/support/rust" }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
+
+[[bin]]
+name = "inbox-preview"
+path = "src/main.rs"

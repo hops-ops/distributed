@@ -3,8 +3,37 @@ use super::manifest::{inside, text};
 use super::{architecture, resolve_domain};
 use serde_json::json;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+pub(super) fn workbench(path: Option<&Path>, native: Native) -> Result<()> {
+    let root = match path {
+        Some(path) => path.to_path_buf(),
+        None => default_workbench_package()?,
+    };
+    run(&root, native)
+}
+
+fn default_workbench_package() -> Result<PathBuf> {
+    let cwd = std::env::current_dir()?;
+    if cwd.join("distributed.toml").is_file() {
+        return Ok(cwd);
+    }
+    let mut cursor = cwd;
+    loop {
+        let sample = cursor.join("examples/domain-inbox");
+        if sample.join("distributed.toml").is_file() {
+            return Ok(sample);
+        }
+        if !cursor.pop() {
+            break;
+        }
+    }
+    Err(
+        "no package directory given and examples/domain-inbox was not found; pass a package path"
+            .into(),
+    )
+}
 
 pub(super) fn run(path: &Path, native: Native) -> Result<()> {
     let root = path.canonicalize()?;

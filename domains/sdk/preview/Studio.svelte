@@ -3,10 +3,12 @@
   import Inspector from './Inspector.svelte';
   import Architecture from './Architecture.svelte';
   import Playground from './Playground.svelte';
+  import HostFrame from './HostFrame.svelte';
+  import { controlWorkbench, createWorkbenchClient, loadWorkbenchState } from './fixture-client.mjs';
 
-  let { title, stories, hasArchitecture, directory } = $props();
+  let { title, stories, hasArchitecture, directory, workbench = false } = $props();
   const initial = new URLSearchParams(location.search).get('story');
-  let selected = $state(stories.findIndex(story => story.id === initial));
+  let selected = $state(Math.max(0, stories.findIndex(story => story.id === initial)));
   let width = $state('wide');
   let revision = $state(0);
   let requests = $state.raw([]);
@@ -15,11 +17,29 @@
   let variables = $state.raw(null);
   const changeRecipient = value => { recipient = value; };
   let inspecting = $state(true);
-  let story = $derived(stories[Math.max(0, selected)]);
+  let theme = $state('dark');
+  let actor = $state('alice');
+  let scenario = $state('unread');
+  let connection = $state('online');
+  let mode = $state('fixture');
+  let hostState = $state.raw(null);
+  let session = $state.raw(null);
+  let client = $state.raw(
+    workbench
+      ? createWorkbenchClient({
+          actor,
+          onSession: value => session = value,
+          onConnection: value => connection = value
+        })
+      : null
+  );
+  let story = $derived(stories[Math.max(0, selected)] ?? stories[0]);
+  let hostProblem = $state('');
   const playgroundEndpoint = $derived(
     story?.playground?.endpoints?.[recipient] ?? story?.playground?.endpoint
   );
   const playground = $derived(variables && story?.playground ? { ...story.playground, variables } : story?.playground);
+  const hosted = $derived(Boolean(workbench && story && !story.operation && !story.live));
 
   function reset() {
     requests = [];
@@ -29,8 +49,25 @@
   }
 
   function select(id) {
-    selected = stories.findIndex(candidate => candidate.id === id);
+    const index = stories.findIndex(candidate => candidate.id === id);
+    selected = index < 0 ? 0 : index;
     reset();
+  }
+
+  async function applyControl(patch) {
+    if (!workbench) return;
+    hostProblem = '';
+    try {
+      hostState = await controlWorkbench(patch);
+      actor = hostState.actor;
+      scenario = hostState.scenario;
+      connection = hostState.connection;
+      mode = hostState.mode;
+      session = hostState.session;
+      reset();
+    } catch (error) {
+      hostProblem = error.message;
+    }
   }
 
   onMount(() => {
@@ -40,12 +77,24 @@
       const request = event.detail;
       const storyOperation = story?.operations?.some(operation => operation.name === request.name);
       const playgroundOperation = request.endpoint === playgroundEndpoint && request.name === 'Playground query';
-      if (storyOperation || playgroundOperation) {
-        requests = [{ ...request, id: ++requestNumber }, ...requests].slice(0, 12);
+      const workbenchRequest = request.endpoint?.startsWith('/__preview/workbench');
+      if (storyOperation || playgroundOperation || workbenchRequest || request.kind) {
+        requests = [{ ...request, id: ++requestNumber }, ...requests].slice(0, 24);
       }
     };
     window.addEventListener('distributed:preview-operation', record);
+    if (workbench) {
+      void loadWorkbenchState().then(state => {
+        hostState = state;
+        actor = state.actor;
+        scenario = state.scenario;
+        connection = state.connection;
+        mode = state.mode;
+        session = state.session;
+      }).catch(error => { hostProblem = error.message; });
+    }
     return () => {
+      client?.close();
       window.removeEventListener('distributed:preview-operation', record);
       window.removeEventListener('popstate', restore);
     };
@@ -64,17 +113,18 @@
   <header>
     <div class="identity">
       <span class="mark" aria-hidden="true"></span>
-      {#if directory}<a href={directory}>All packages</a>{:else}<span>Package preview</span>{/if}
+      {#if directory}<a href={directory}>All packages</a>{:else}<span>Domain workbench</span>{/if}
     </div>
     <span class="title">{title}</span>
   </header>
 
   {#if story}
     <aside>
+      <p class="package">{title}</p>
       <nav aria-label="Stories">
       {#each [
         { label: 'Live workflows', items: stories.filter(item => item.live) },
-        { label: 'Component stories', items: stories.filter(item => !item.live && !item.operation) },
+        { label: 'Components', items: stories.filter(item => !item.live && !item.operation) },
         { label: 'GraphQL operations', items: stories.filter(item => item.operation) }
       ] as group}
         {#if group.items.length}
@@ -95,34 +145,80 @@
           {#if story.description}<p>{story.description}</p>{/if}
         </div>
         <div class="controls">
+          {#if workbench && hostState}
+            <label>Scenario
+              <select value={scenario} onchange={event => applyControl({ scenario: event.currentTarget.value })}>
+                {#each hostState.scenarios as item}
+                  <option value={item.id}>{item.name}</option>
+                {/each}
+              </select>
+            </label>
+            <label>Actor
+              <select value={actor} onchange={event => applyControl({ actor: event.currentTarget.value })}>
+                {#each hostState.actors as item}
+                  <option value={item.id}>{item.name}</option>
+                {/each}
+              </select>
+            </label>
+            <label>Data
+              <select value={mode} onchange={event => applyControl({ mode: event.currentTarget.value })}>
+                <option value="fixture">Seeded fixtures</option>
+                <option value="live" disabled={!hostState.liveAvailable}>Live runtime</option>
+              </select>
+            </label>
+            <label>Connection
+              <select value={connection} onchange={event => applyControl({ connection: event.currentTarget.value })}>
+                <option value="online">Online</option>
+                <option value="reconnecting">Reconnecting</option>
+                <option value="offline">Offline</option>
+              </select>
+            </label>
+          {/if}
+          <label>Theme
+            <select bind:value={theme}>
+              <option value="dark">Dark</option>
+              <option value="light">Light</option>
+              <option value="contrast">Contrast</option>
+            </select>
+          </label>
           <label>Viewport
             <select bind:value={width}>
               <option value="wide">Flexible</option>
+              <option value="tablet">768 px</option>
               <option value="narrow">390 px</option>
             </select>
           </label>
-          <button onclick={reset}>Reset story</button>
+          <button onclick={() => workbench ? applyControl({ reset: true }) : reset()}>Reset story</button>
           {#if playground}<Playground example={playground} endpoint={playgroundEndpoint} />{/if}
           {#if hasArchitecture}
             {#key story.id}<Architecture endpoint={(story.props?.workflow?.endpoint ?? '/__preview') + '/architecture'} />{/key}
           {/if}
           <button aria-expanded={inspecting} onclick={() => inspecting = !inspecting}>Inspector</button>
         </div>
+        {#if hostProblem}<p class="problem" role="alert">{hostProblem}</p>{/if}
       </div>
       <div class="workspace" class:inspecting>
-        <div class="canvas">
-          <div class:narrow={width === 'narrow'} class="viewport" aria-label="Story preview">
-            {#key revision}
-              <story.component
-                {...story.props}
-                {...(story.playground?.endpoints ? { onRecipientChange: changeRecipient } : {})}
-                {...(story.props?.workflow ? { onVariablesChange: value => variables = value } : {})}
-              />
+        <div class="canvas" data-theme={theme}>
+          <div class:narrow={width === 'narrow'} class:tablet={width === 'tablet'} class="viewport" aria-label="Story preview">
+            {#key revision + ':' + scenario + ':' + actor + ':' + mode}
+              {#if hosted && client}
+                <HostFrame {client} {theme}>
+                  <story.component {...story.props} />
+                </HostFrame>
+              {:else if hosted}
+                <p>Connecting the fixture host…</p>
+              {:else}
+                <story.component
+                  {...story.props}
+                  {...(story.playground?.endpoints ? { onRecipientChange: changeRecipient } : {})}
+                  {...(story.props?.workflow ? { onVariablesChange: value => variables = value } : {})}
+                />
+              {/if}
             {/key}
           </div>
         </div>
         {#if inspecting}
-          <Inspector {story} {requests} />
+          <Inspector {story} {requests} {session} {connection} />
         {/if}
       </div>
     </main>
@@ -140,60 +236,66 @@
 </div>
 
 <style>
-  :global(body) { margin: 0; }
+  :global(body) { margin: 0; background: #0d1016; }
   .frame {
-    --ink: #25332a;
-    --muted: #586359;
-    --line: #d0d5c6;
-    --paper: #f6f6eb;
+    --ink: #e8edf5;
+    --muted: #9aa6b8;
+    --line: #2a3140;
+    --paper: #12151c;
     display: grid;
-    grid-template-columns: 14rem minmax(0, 1fr);
+    grid-template-columns: 15rem minmax(0, 1fr);
     grid-template-rows: auto 1fr;
     min-height: 100vh;
     background: var(--paper);
     color: var(--ink);
-    font: 15px/1.5 Verdana, sans-serif;
+    font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
   }
   header {
     display: flex; align-items: center; justify-content: space-between; gap: 1rem;
-    grid-column: 1 / -1; padding: 1rem clamp(1rem, 3vw, 2.5rem);
-    background: #203529; color: #f5f5e8; border-bottom: 3px solid #a9c67b;
+    grid-column: 1 / -1; padding: .85rem 1.2rem;
+    background: #0d1016; color: #f3eef8; border-bottom: 1px solid #2a3140;
   }
-  .identity { display: flex; align-items: center; gap: .7rem; font: 600 .8rem ui-monospace, monospace; letter-spacing: .07em; text-transform: uppercase; }
+  .identity { display: flex; align-items: center; gap: .7rem; font: 650 .72rem ui-sans-serif, system-ui, sans-serif; letter-spacing: .12em; text-transform: uppercase; color: #f0b429; }
   .identity a { color: inherit; text-underline-offset: .2em; }
-  .mark { width: .75rem; height: .75rem; background: #ccdf9f; transform: rotate(45deg); }
-  .title { overflow-wrap: anywhere; font-family: ui-monospace, monospace; color: #dbe8cf; }
-  aside { border-right: 1px solid var(--line); padding: 1.5rem .8rem; background: #edf0e2; }
-  h2 { font: 600 .75rem ui-monospace, monospace; letter-spacing: .09em; text-transform: uppercase; margin: 0 .7rem .75rem; color: var(--muted); }
-  nav { display: grid; gap: .3rem; }
+  .mark { width: .7rem; height: .7rem; background: #f0b429; transform: rotate(45deg); }
+  .title { overflow-wrap: anywhere; font-family: ui-monospace, monospace; color: #c5d0de; }
+  aside { border-right: 1px solid var(--line); padding: 1.1rem .75rem; background: #10141c; }
+  .package { margin: 0 .55rem 1rem; font: 650 .78rem ui-monospace, monospace; color: #f0b429; }
+  h2 { font: 650 .68rem ui-sans-serif, system-ui, sans-serif; letter-spacing: .12em; text-transform: uppercase; margin: 0 .55rem .55rem; color: var(--muted); }
+  nav { display: grid; gap: .2rem; }
   nav h2 { margin-top: 1rem; }
   nav h2:first-child { margin-top: 0; }
-  nav a { display: block; padding: .55rem .7rem; color: inherit; text-decoration: none; border: 1px solid transparent; border-radius: .3rem; }
-  nav a:hover, nav a[aria-current] { background: #dce7cb; border-color: #c7d6b6; }
+  nav a { display: block; padding: .5rem .65rem; color: inherit; text-decoration: none; border: 1px solid transparent; border-radius: .4rem; }
+  nav a:hover, nav a[aria-current] { background: #1c2230; border-color: #343c4d; }
   main { min-width: 0; display: grid; grid-template-rows: auto 1fr; }
-  .toolbar { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 1rem; padding: 1.4rem clamp(1rem, 3vw, 2.5rem); border-bottom: 1px solid var(--line); }
-  h1 { font: 500 clamp(1.7rem, 3vw, 2.5rem)/1.1 Georgia, serif; margin: 0; }
-  p { margin: .5rem 0 0; color: var(--muted); font-size: .86rem; }
-  .controls, label { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; font-size: .77rem; }
-  select, button { font: inherit; color: inherit; background: #fffef6; border: 1px solid #a6b19e; padding: .4rem .55rem; border-radius: .25rem; }
+  .toolbar { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 1rem; padding: 1rem 1.2rem; border-bottom: 1px solid var(--line); }
+  h1 { font: 650 1.45rem/1.15 "Segoe UI", system-ui, sans-serif; margin: 0; }
+  p { margin: .4rem 0 0; color: var(--muted); font-size: .86rem; }
+  .controls, label { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; font-size: .75rem; color: var(--muted); }
+  select, button, .controls :global(button) { font: inherit; color: var(--ink); background: #1a1f2a; border: 1px solid #343c4d; padding: .38rem .55rem; border-radius: .35rem; }
+  .problem { color: #ff8a8a; margin: .4rem 0 0; }
   button { cursor: pointer; }
-  :is(a, button, select):focus-visible { outline: 2px solid #3f6b30; outline-offset: 2px; }
+  :is(a, button, select):focus-visible { outline: 2px solid #f0b429; outline-offset: 2px; }
   .workspace { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); }
-  .workspace.inspecting { grid-template-columns: minmax(0, 1fr) minmax(17rem, 26%); }
-  @media (max-width: 1000px) { .workspace.inspecting { grid-template-columns: minmax(0, 1fr); } }
+  .workspace.inspecting { grid-template-columns: minmax(0, 1fr) minmax(18rem, 28%); }
+  @media (max-width: 1100px) { .workspace.inspecting { grid-template-columns: minmax(0, 1fr); } }
   .canvas {
-    padding: clamp(.8rem, 4vw, 3rem);
-    background: radial-gradient(#acb89d 1px, transparent 1px) #e4ead9;
-    background-size: 16px 16px;
+    padding: clamp(.8rem, 3vw, 2rem);
+    background: radial-gradient(#2a3140 1px, transparent 1px) #0f131a;
+    background-size: 18px 18px;
   }
+  .canvas[data-theme='light'] { background: radial-gradient(#d9d1bf 1px, transparent 1px) #efe8d8; background-size: 18px 18px; }
   .viewport {
-    box-sizing: border-box; width: 100%; max-width: 70rem; min-height: 19rem; margin-inline: auto;
-    padding: clamp(.75rem, 3vw, 2rem); border: 1px solid #a8b29c; border-radius: .4rem;
-    background: #fffef6; box-shadow: 0 12px 24px #20352913; overflow-wrap: anywhere;
+    box-sizing: border-box; width: 100%; max-width: 72rem; min-height: 22rem; margin-inline: auto;
+    padding: clamp(.75rem, 2.5vw, 1.4rem); border: 1px solid #343c4d; border-radius: .6rem;
+    background: #14111a; box-shadow: 0 18px 40px #0006; overflow-wrap: anywhere;
   }
+  .canvas[data-theme='light'] .viewport { background: #f7f4ea; border-color: #d5ccb6; }
+  .canvas[data-theme='contrast'] .viewport { background: #000; border-color: #fff; }
   .viewport.narrow { max-width: 390px; }
+  .viewport.tablet { max-width: 768px; }
   .empty { padding: 2rem; grid-column: 1 / -1; }
-  @media (max-width: 650px) {
+  @media (max-width: 720px) {
     .frame { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; }
     aside { padding: .7rem; border-right: 0; border-bottom: 1px solid var(--line); }
     h2 { margin-bottom: .45rem; }

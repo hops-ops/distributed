@@ -1,0 +1,4 @@
+node_modules
+dist
+.domain-build-*
+.svelte-kit

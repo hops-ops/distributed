@@ -21,7 +21,7 @@
   },
   "scripts": {
     "prepack": "node stage.mjs",
-    "test": "node --test test.mjs pack.test.mjs",
+    "test": "node --test test.mjs pack.test.mjs workbench.test.mjs",
     "quality": "npm test"
   },
   "peerDependencies": {

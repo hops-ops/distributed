@@ -1,0 +1,21 @@
+schema_version = 1
+name = "inbox"
+
+[rust]
+path = "rust"
+
+[client]
+path = "web"
+exports = [".", "./Inbox.svelte", "./Compose.svelte", "./MessageCard.svelte", "./UnreadBadge.svelte", "./styles.css", "./graphql/*.graphql"]
+
+[operations]
+MyInbox = "graphql/MyInbox.graphql"
+InboxStats = "graphql/InboxStats.graphql"
+SendMessage = "graphql/SendMessage.graphql"
+MarkRead = "graphql/MarkRead.graphql"
+ArchiveMessage = "graphql/ArchiveMessage.graphql"
+
+[commands]
+SendMessage = "inbox.send"
+MarkRead = "inbox.mark_read"
+ArchiveMessage = "inbox.archive"

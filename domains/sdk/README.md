@@ -63,10 +63,12 @@ SDK version in devDependencies and declare cross-domain imports as normal
 npm dependencies. Only the host compiles the selected operations into its
 authorized client.
 
-## Package stories
+## Package stories and the workbench
 
 With esbuild installed in the npm member, `distributed package preview .`
 from the package root builds the client and starts the loopback preview.
+`distributed package workbench` opens the same shell. From this repository,
+with no path, it loads the sample inbox in `examples/domain-inbox`.
 Place an authored catalog in `preview/stories.mjs` in that npm member.
 Export a `title` and a `stories` array with a stable `id`, visible `name`,
 Svelte `component` and optional `props` and `description`. Import the
@@ -80,6 +82,11 @@ include those tests in `distributed package test`.
 
 A live story sets `live: true`. A package's `preview/host.mjs` exports
 `startHost()`, returning `request(path, body)` and a `close()` function.
+For the workbench, also return `workbench` with `catalog()`, `control()`,
+`execute()`, `read()` and `subscribe()`. Component stories then receive a
+real `UiClient` from that host: seeded reads, commands, optimistic updates
+and live snapshots. Drive the packaged components through this host rather
+than mocking the views.
 The SDK limits those requests to the preview's origin. The optional
 `describe()` supplies read-model schemas, projections, aggregates and events
 for the walkthrough. A host can include a `sourceFiles` map keyed by
