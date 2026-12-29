@@ -139,6 +139,7 @@ fn grain(s:VertexOut,part:i32,p:vec3<f32>,width:f32)->f32 {
 // the socket and cover the iris from above and below, including reflections.
 var<private> cornea:f32;
 var<private> catchlight:f32;
+var<private> lid_light:f32;
 fn eye_color(s:VertexOut,skin:vec3<f32>,width:f32)->vec3<f32>{
     let info=u.custom[0];
     let cat=info.x==4.;
@@ -150,27 +151,32 @@ fn eye_color(s:VertexOut,skin:vec3<f32>,width:f32)->vec3<f32>{
     let tilt=select(select(.195,.194,cat),.11,goat);
     let b=h*arch+tilt*a;
     let blink=clamp(u.custom[2].w,0.,1.);
-    let narrowing=select(select(.138,.08,cat),.11,goat);
+    let narrowing=select(select(.223,.131,cat),.157,goat);
     let closed=.115-.397*arch+.067*a;
-    let upper=mix(.863-.095*a-narrowing+.29*u.custom[13].w,closed-.01,blink);
-    let lower=mix(-.846+.06*a+.32*narrowing,closed+.014,blink);
+    // Dogs have a higher inner brow. The cat's eye opens toward
+    // the temple, and the goat looks out under a flatter upper lid.
+    let lift=select(select(.096,-.056,cat),.039,goat)*a;
+    let inner=1.-smoothstep(-.86,-.19,a);
+    let upper=mix(.877-lift-narrowing+.29*u.custom[13].w-.083*inner,closed-.01,blink);
+    let lower=mix(-.84+.133*a+.39*narrowing+.108*inner,closed+.014,blink);
     let margin=min(upper-h,h-lower);
     let water=min(margin*arch,.95-abs(a));
     let aa=clamp(1.9*width,.018,.113);
     cornea=smoothstep(-aa,aa,water)*(1.-smoothstep(.94,1.,blink));
     let liner=vec3(.012,.006,.005);
     let fringe=comb(vec2(b*41.+a*8.,a*4.))*(1.-smoothstep(.014,.049,width));
-    let fold=1.-.28*(1.-smoothstep(.02,.14,abs(h-upper-.246)));
-    let tint=skin*fold*(.62+.14*h+.32*fringe);
-    let seam=smoothstep(-.198,-.047,water);
+    let crease=1.-smoothstep(.028,.19,abs(h-upper-.261));
+    let fold=(1.-.36*crease)*(1.-.25*smoothstep(.54,1.,abs(h)));
+    let tint=skin*fold*(.59+.14*h+.65*fringe);
+    let seam=smoothstep(-.243,-.047,water);
     let lid=mix(coat_pigment(2,tint),liner,seam);
     fibre_height=(1.-cornea)*(.00051*fringe-.0011*seam);
     let point=vec2(a,b+.012*(1.-a*a));
     let canthus=1.-smoothstep(.02,.16,length(point+vec2(.944,.19)));
-    let ahead=select(select(.124,.04,cat),.079,goat);
-    let glance=vec2(.53*side*u.custom[12].w,1.47*u.custom[13].w);
+    let ahead=select(select(.137,.043,cat),.03,goat);
+    let glance=vec2(.53*side*u.custom[12].w,select(1.29,.42,goat)*u.custom[13].w);
     let look=point+vec2(ahead,0.)-glance;
-    let iris=look*select(select(vec2(1.175,.921),vec2(1.205,.922),cat),vec2(1.19,.76),goat);
+    let iris=look*select(select(vec2(1.127,.895),vec2(1.157,.992),cat),vec2(1.13,.985),goat);
     let coat=i32(fract(info.y)*4.);
     let dark=max(evening(),.71*indoors(s.position));
     let surprise=clamp(abs(info.w),0.,1.);
@@ -180,36 +186,39 @@ fn eye_color(s:VertexOut,skin:vec3<f32>,width:f32)->vec3<f32>{
     let limbus=1.-smoothstep(.784,.995,radius+.035*rays);
     let honey=select(vec3(.193,.065,.017),vec3(.273,.166,.075),coat==2);
     let moss=select(select(vec3(.24,.368,.15),vec3(.084,.297,.379),coat==1),vec3(.417,.263,.067),coat==2);
-    let topaz=vec3(.491,.252,.079);
+    let topaz=vec3(.426,.208,.053);
     let shade=select(select(honey,moss,cat),topaz,goat);
-    let fibers=(.9+.52*rays*(1.-smoothstep(.021,.084,width)))*(.75+.29*radius);
+    let fibers=(.9+.78*rays*(1.-smoothstep(.021,.084,width)))*(.75+.29*radius);
     let glow=1.-.54*smoothstep(-.53,.73,iris.y);
-    let hood=smoothstep(-.07,.58,upper-h);
-    let color=shade*fibers*glow*(.22+.78*hood);
+    let hood=smoothstep(-.086,.73,(upper-h)*arch);
+    lid_light=hood*smoothstep(-.01,.26,water);
+    let color=shade*fibers*glow*(.14+.86*hood);
     let ring=1.-smoothstep(.02,.103,abs(radius-.698+.071*rays));
     let glint=color*vec3(1.31,.94,.68)*ring*.23;
     let iris_ink=mix(vec3(.008,.005,.003),color+glint,limbus);
-    let resting=select(.666,.378,cat);
+    let resting=select(.646,.337,cat);
     let pupil_size=mix(resting,.837,dark)+(.078+.054*dark)*surprise;
     var pupil=length(iris/vec2(pupil_size,select(.681,.757,cat)+.11*dark));
     if goat {
         // A grazing goat counter-rotates the eye inside the socket.
         // The horizontal axis of this eye plane points toward the ear.
         let pitch=clamp(u.custom[2].x+u.custom[2].y,-.91,.91);
-        let q=abs(animal_turn(iris,-pitch)/vec2(.947,.181+.15*dark));
-        pupil=pow(dot(q*q,q*q),.25);
+        let q=abs(animal_turn(iris,-pitch)/vec2(.869,.253+.19*dark));
+        pupil=pow(dot(q*q,q*q),.25)+.074*rays;
     }
     let black=1.-smoothstep(.91-aa,1.+aa,pupil);
     let pupil_ink=mix(iris_ink,vec3(.0027,.0019,.0032),black);
-    let eye=mix(pupil_ink,vec3(.097,.037,.032),canthus*.82);
+    let rim=1.-smoothstep(0.,.068+aa,water);
+    let red=mix(vec3(.106,.043,.035),vec3(.06,.02,.018),canthus);
+    let eye=mix(pupil_ink,red,max(canthus*.89,.46*rim));
     // A broad reflected patch of sky with a bright glint on its edge.
     // Anchor to the dome, independent of pupil motion and eye colour.
-    let light=vec2(a+.251*side+.13,b-.241);
+    let light=vec2(a+.236*side+.133,b-select(.25,.319,goat));
     let flare=length(light*vec2(1.14,.909));
     let pin=length(light+vec2(.162*side,.051));
     let line=1.-smoothstep(.003,.046,abs(water-.048));
-    catchlight=cornea*(1.52*(1.-smoothstep(.025,.128+aa,flare))+
-               .54*(1.-smoothstep(.009,.061+aa,pin))+.105*line*smoothstep(0.,.62,-b));
+    catchlight=cornea*(1.05*(1.-smoothstep(.018,.094+aa,flare))+
+               .42*(1.-smoothstep(.007,.047+aa,pin))+.121*line*smoothstep(0.,.62,-b));
     return mix(lid,eye,cornea);
 }
 
@@ -256,6 +265,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let around=(s.uv.x-part)*1.25;
     let lengthwise=s.uv.y;
     let width=fwidth(around);
+    let along_pixel=fwidth(lengthwise);
     let distance=length(s.view_position);
     let p=vec3(s.uv1,s.uv2.x);
     let spread=max(length(dpdx(p)),length(dpdy(p)));
@@ -326,12 +336,24 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         return vec4(pigment*(1.+.53*wear),base.a);
     }
     if part==18. {
-        let stria=around+.018*sin(17.*lengthwise+9.*around);
-        let grain=comb(vec2(217.*stria,lengthwise*8.))*(1.-smoothstep(.002,.012,width));
-        let rings=comb(vec2(around*16.,lengthwise*138.))*(1.-smoothstep(.004,.026,width));
-        let wear=.6*grain+.57*rings;
-        fibre_height=wear*.0019;
-        return vec4(pigment*(1.+.52*wear),base.a);
+        // The rings follow the raised bands in the mesh. Short fibres
+        // running up the horn fray the boundary of each growth layer.
+        let t=lengthwise;
+        let a=(around+.5)*6.283185;
+        let cut=comb(vec2(around*75.,7.*t));
+        let stria=around+.014*sin(17.*t+3.*sin(a))+.002*cut;
+        let grain=comb(vec2(179.*stria,t*8.))*(1.-smoothstep(.002,.015,width));
+        let scale=14.7*t+.117*cos(19.*t)+(.54*sin(a)+.28*cos(3.*a))*.159155;
+        let phase=scale+.046*grain+.089*cut;
+        let ring=fract(phase+.51);
+        let core=(1.-smoothstep(.031,.138,abs(ring-.298)));
+        let ridge=(1.-smoothstep(.078,.27,abs(ring-.505)));
+        let relief=(.32*ridge-.68*core)*(1.-smoothstep(.19,.91,t))*
+                   (1.-smoothstep(.008,.029,along_pixel));
+        let fleck=comb(vec2(around*19.,t*118.))*(1.-smoothstep(.004,.026,width));
+        let wear=.54*grain+.39*fleck+.29*cut+relief;
+        fibre_height=.00187*wear;
+        return vec4(pigment*max(.13,1.+.64*wear),base.a);
     }
     if part==8. {
         pigment=band_color(pigment,around,lengthwise,width);

@@ -28,7 +28,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let sheen=select(select(.80,.49,part==18),.35,metal);
     let hoof=info.x==5. && part>=14 && part<=17;
     m.roughness=select(select(sheen,.42,hoof),.29,part==5);
-    if eye {m.roughness=mix(.64,.108,cornea);}
+    if eye {m.roughness=mix(.73,.159,cornea);}
     if part==20 || part==23 {m.roughness=select(.31,.25,part==20);}
     m.metalness=select(0.,.69,metal);
     if part==8 {m.roughness=.54;}
@@ -47,7 +47,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     }
     if part==4 || part==5 || part==20 || metal {
         let ray=(transpose(u.view)*vec4(reflect(-v,m.normal),0.)).xyz;
-        let reflectivity=select(select(1.,.42,part==20),cornea,eye);
+        // The upper lid occludes most of the sky, especially in a blink.
+        let reflectivity=select(select(1.,.42,part==20),cornea*(.075+.142*lid_light),eye);
         let sky=smoothstep(.04,.64,ray.y)*(.027+edge*.085)*reflectivity*(1.-.71*evening());
         m.emissive+=vec3(.57,.76,1.)*sky*select(1.,.35,part==5);
         if metal {
@@ -60,13 +61,15 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         }
         if eye {
             let horizon=smoothstep(.03,.17,ray.y)*(1.-smoothstep(.35,.94,ray.y));
-            let clouds=(.031+.058*comb(ray.xz*vec2(19.,8.)))*(1.-.60*evening());
-            m.emissive+=vec3(.62,.82,1.)*clouds*horizon*cornea;
+            let clouds=(.016+.034*comb(ray.xz*vec2(19.,8.)))*(1.-.62*evening());
+            m.emissive+=vec3(.62,.82,1.)*clouds*horizon*cornea*lid_light;
         }
         for(var i=0u;i<light_count();i++) {
             if light_type(i)==0. && any(u.light_color[i].rgb>vec3(0.)) {
                 let d=max(0.,dot(ray,u.light_position[i].xyz));
-                m.emissive+=reflectivity*u.light_color[i].rgb*(.3*pow(d,87.)+.035*pow(d,14.));
+                let sun=select(.3,.19,eye)*pow(d,select(87.,790.,eye))+
+                        select(.035,.007,eye)*pow(d,select(14.,36.,eye));
+                m.emissive+=reflectivity*u.light_color[i].rgb*sun;
             }
         }
     }

@@ -135,7 +135,7 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             let arch=max(0.,1.-ab.x*ab.x);
             let roll=nod.w*arch*(1.-ab.y*ab.y);
             let axis=eye_axis[i32(info.x)-3];
-            q-=axis*vec3(1.,1.,sign(p.z))*(.0063*roll);
+            q-=axis*vec3(1.,1.,sign(p.z))*(lid_travel*roll);
         }
         if joint==1 || joint==6 || joint==20 {
             if joint==1 {

@@ -119,6 +119,7 @@ pub(crate) fn skin() -> String {
         write!(source, "vec4<f32>({x:?},{y:?},{a:?},{b:?}),").unwrap();
     }
     source.push_str(");\n");
+    writeln!(source, "const lid_travel = {:?};", orbit::LID_TRAVEL).unwrap();
     source.push_str("const eye_axis = array<vec3<f32>,3>(");
     for breed in [Breed(DOG), Breed(CAT), Breed(GOAT)] {
         let [x, y, z] = breed.orbit().forward.to_array();
