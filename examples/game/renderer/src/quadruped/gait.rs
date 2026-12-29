@@ -222,6 +222,15 @@ impl Motion {
         }
     }
 
+    /// Transfers of weight under a seated animal can press a print,
+    /// but make no running sound. Attenuate the lighter hind pair and
+    /// use the same speed as the gait, including in-place pivots.
+    pub fn step_force(&self, foot: usize) -> f32 {
+        let load = if foot < 2 { 1. } else { 0.62 };
+        let weight = 0.34 + 0.66 * ease(0., 5.5, self.speed);
+        load * weight * ease(0.16, 0., self.rest)
+    }
+
     pub fn sample(&mut self, input: Stride, floor: impl Fn(Vec2) -> Option<f32>) -> Pose {
         let floor = |at| Plane::reachable(at, &floor);
         let cycle = self.advance(input);

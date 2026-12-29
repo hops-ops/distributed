@@ -761,6 +761,8 @@ ginger, silver and tuxedo. Flint has chestnut, ivory and slate.
 Silver, frost and ivory have longer fur. Each animal keeps its own coat
 after a switch, recall or login.
 Changing a coat leaves combat, cooldowns and your shared level alone.
+Turn on **Sound** in Habitats to hear your pet's paws or hooves on
+different surfaces and the shake after a swim.
 With weapons holstered, press left or right on the D-pad to cycle,
 up to use the ability, and down to toggle the close camera.
 

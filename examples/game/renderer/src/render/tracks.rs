@@ -115,14 +115,14 @@ impl Tracks {
         [x, y, z]: [f32; 3],
         left: bool,
         air: &distributed_game_world::weather::Atmosphere,
-    ) {
+    ) -> bool {
         let Some((ground, _)) = room.terrain.surface(x, y) else {
-            return;
+            return false;
         };
         if (z - ground).abs() > 0.12
             || (air.frost <= 0.05 && !loose_at(room, [x, y], ground, air.wetness))
         {
-            return;
+            return false;
         }
         let (foot, length) = match pet.pet {
             game_sim::mobpit::companion::CAT => (Foot::Paw, 0.10),
@@ -137,6 +137,7 @@ impl Tracks {
             length,
             age: 0.,
         });
+        true
     }
 
     fn press(&mut self, print: Print) {

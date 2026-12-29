@@ -90,7 +90,7 @@ Each step pairs a slosh with a quieter spray of droplets. The two banks vary ind
 
 ## Browser integration
 
-The `mobpit_audio` crate in `examples/game/renderer/audio` builds an import-free WebAssembly guest. The browser creates its AudioContext and downloads the guest on an explicit Sound checkbox gesture. `sound-worklet.js` performs synchronous calls to the Rust mixer on the audio thread. The main-thread `habitat-sound.ts` transfers a 75-float control record at up to 30 Hz. The first 40 values carry weather, roof and runoff, the anchored strike and up to three nearby fire sources. Values 40–44 retain the footfall ID, strength, depth, speed and pan. Values 45–50 carry two waterfall strengths, distances and pans, values 51–54 carry surf and skiff energy and pans, and values 55–56 carry immersion and movement. Values 57–74 carry two nearest active workshop slots with stable source ID, stage, interpolated authority elapsed time, stage-start clock modulo 65536 seconds, heat, liquid fraction, distance and pan. Water source collection runs only when the controller requests a frame. Continuous water and underwater synthesis use fixed, seeded filter voices with no per-sample allocation. Dry inactive voices are skipped. The guest checks event IDs so repeated control frames trigger each contact and strike once. The worklet reads planar stereo PCM from the guest’s exported memory. Volume acts on the native output gain. Visibility suspension, opt-out, remount and re-enable are handled by the browser controller. This integration is used by the WebGPU habitat page.
+The `mobpit_audio` crate in `examples/game/renderer/audio` builds an import-free WebAssembly guest. The browser creates its AudioContext and downloads the guest on an explicit Sound checkbox gesture. `sound-worklet.js` performs synchronous calls to the Rust mixer on the audio thread. The main-thread `habitat-sound.ts` transfers a 114-float control record at up to 30 Hz. The first 40 values carry weather, roof and runoff, the anchored strike and up to three nearby fire sources. Values 40–44 retain the footfall ID, strength, depth, speed and pan. Values 45–50 carry two waterfall strengths, distances and pans, values 51–54 carry surf and skiff energy and pans, and values 55–56 carry immersion and movement. Values 57–74 carry two nearest active workshop slots with stable source ID, stage, interpolated authority elapsed time, stage-start clock modulo 65536 seconds, heat, liquid fraction, distance and pan. Water source collection runs only when the controller requests a frame. Continuous water and underwater synthesis use fixed, seeded filter voices with no per-sample allocation. Dry inactive voices are skipped. The guest checks event IDs so repeated control frames trigger each contact and strike once. The worklet reads planar stereo PCM from the guest’s exported memory. Volume acts on the native output gain. Visibility suspension, opt-out, remount and re-enable are handled by the browser controller. This integration is used by the WebGPU habitat page.
 
 The reusable DSP retains all ten cue families and offline scoring. The live
 smithy uses stage-specific fire timbres and heat/liquid controls for the
@@ -102,6 +102,25 @@ starts at the current operation time without replaying old impacts, and idle
 workshops retire their voices. Nearby active wildfire emitters also contribute
 to the bounded fire source selection. The Babylon fallback has its own simpler
 presentation path.
+
+## Ground companions
+
+The [renderer](../src/render/audio.rs) fills unused impact slots with the
+local pet's paw, hoof or coat contacts. Street impacts take priority.
+An even ID identifies a landing for up to 95 ms across successive control
+frames. A negative material selects the animal and surface, followed by
+normalized strength, distance in metres and listener-relative pan.
+Older guests clamp negative materials to silence.
+
+The [gait](../src/quadruped/gait.rs) supplies the weight of each landing.
+Hind feet hit more softly. Feet landing within 51 ms of one another share
+a single attack. The [contact bank](../audio/clips/footfalls.wav) has
+fourteen 128 ms takes of original Foley generated with OpenAI Sound.
+The [mixer](../audio/src/arms/cues/paws.rs) varies the take, pitch and
+secondary contacts, then applies the same stereo delays and room returns
+as the player's footsteps. A shake uses one short swish per half-turn,
+so a new movement interrupts it. No steps play while the pet is swimming,
+resting, airborne or stowed.
 
 ## Street vehicles
 

@@ -930,6 +930,7 @@ impl PitRenderer {
         let mut frame = env.sound_frame(inner.follow, right);
         audio::append_water(&inner, env, camera.position, right, &mut frame);
         inner.street.audio(right, &mut frame);
+        env.footfalls.write(right, &mut frame);
         frame
     }
 
@@ -3177,6 +3178,7 @@ impl Inner {
             env.water.begin_contacts(elapsed_ms);
             env.grass.begin();
             env.companions = quadruped::EMPTY;
+            env.footfalls.begin((elapsed_ms * 0.001) as f32);
         }
         self.audio_velocity = [0.; 2];
         if let Some((left, _)) = &mut self.knock {
@@ -3961,7 +3963,7 @@ impl Inner {
                         );
                         if !pet.airborne {
                             env.grass.actor(&pet, at, room);
-                            walker.footprints(&pet, &self.rooms, env);
+                            walker.footfalls(entity.mine, &pet, &self.rooms, env);
                             if entity.mine || at.distance(eye) < 12. {
                                 for drop in walker.droplets() {
                                     env.water.shed(room, &pet, entity.mine, drop);

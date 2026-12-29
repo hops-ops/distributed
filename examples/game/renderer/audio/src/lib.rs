@@ -24,7 +24,8 @@
 //!   tyre slip, distance, pan, loose ground, wheelspin, engine damage and
 //!   water depth. Parked motors are silent.
 //! - 99..114: up to three recent impacts. Exact 24-bit ID, material,
-//!   closing speed in m/s, distance in metres and pan.
+//!   closing speed in m/s, distance in metres and pan. Negative materials
+//!   describe the local companion's steps and shake, with normalized force.
 //!
 //! `audio_init` resets an instance at the AudioContext sample rate. The host
 //! writes the frame to `audio_frame_ptr`, then calls `audio_update`. It asks
@@ -200,6 +201,9 @@ impl Guest {
         );
         synth.set_fire_sources(&sources[..count]);
         self.road.update(values);
+        if let Some(bus) = self.arms.as_mut() {
+            bus.footfalls(&values[layout::IMPACT_START..]);
+        }
         // Frames arrive in order over one message port. A contact persists
         // across several control frames to tolerate missed animation frames.
         let contact = &values[layout::FIRE_END..layout::CONTACT_END];
@@ -388,6 +392,15 @@ mod tests {
         b.init(48000, 17);
         control(&mut a);
         control(&mut b);
+        for guest in [&mut a, &mut b] {
+            guest.frame[layout::IMPACT_START..][..layout::IMPACT_WIDTH].copy_from_slice(&[
+                2.,
+                -f32::from(layout::paw::GOAT),
+                4.,
+                1.6,
+                0.74,
+            ]);
+        }
         a.apply();
         b.apply();
         a.render(1024);

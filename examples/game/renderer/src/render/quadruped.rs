@@ -382,25 +382,54 @@ impl Walker {
             .drops(Breed(self.kind), self.seed, self.track.root.heading)
     }
 
-    pub fn footprints(
+    pub fn footfalls(
         &self,
+        local: bool,
         pet: &Drawn,
         rooms: &HashMap<(i32, i32), RoomChunk>,
         env: &mut Environment,
     ) {
+        use crate::audio_layout::paw;
+        let voice = match self.kind {
+            DOG => paw::DOG,
+            GOAT => paw::GOAT,
+            _ => paw::CAT,
+        };
+        if local {
+            env.footfalls.listen(voice);
+            if let Some(force) = self.spray.swish() {
+                env.footfalls.add(paw::SHAKE, force, self.offset);
+            }
+        }
         if !self.landed.contains(&true) {
             return;
         }
         let axis = glam::Vec2::from_angle(self.track.root.heading);
         let scale = Breed(self.kind).scale();
         for (i, [x, h, z, _]) in self.paws.into_iter().enumerate() {
-            if self.landed[i] {
-                let delta = axis.rotate(glam::Vec2::new(x, -z)) * scale;
-                let (key, mut point) = locate(pet, Vector3::ZERO, delta);
-                point[2] += h * scale;
-                if let Some(room) = rooms.get(&key) {
-                    env.tracks.companion(pet, room, point, i % 2 == 1, &env.air);
-                }
+            if !self.landed[i] {
+                continue;
+            }
+            let delta = axis.rotate(glam::Vec2::new(x, -z)) * scale;
+            let (key, mut point) = locate(pet, Vector3::ZERO, delta);
+            point[2] += h * scale;
+            let Some(room) = rooms.get(&key) else {
+                continue;
+            };
+            let printed = env.tracks.companion(pet, room, point, i % 2 == 1, &env.air);
+            let force = self.gait.step_force(i);
+            if local && force > 0. {
+                let surface = if room.stage([point[0], point[1]]) > point[2] + 0.025 {
+                    paw::WADE
+                } else if !printed {
+                    paw::FIRM
+                } else if env.air.frost > 0.05 {
+                    paw::SNOW
+                } else {
+                    paw::LOOSE
+                };
+                let offset = Vector3::new(delta.x.into(), (h * scale).into(), -f64::from(delta.y));
+                env.footfalls.add(surface, force, self.offset + offset);
             }
         }
     }

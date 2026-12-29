@@ -62,17 +62,16 @@ impl Voice {
                 (1. - x * x).powi(2)
             };
             if self.kind >= 3 {
-                let call = sample.map_or(0., |(source, gain, speed)| pcm(source, t * speed) * gain);
+                let call = sample.map_or(0., |(source, gain, speed)| {
+                    pcm(&source[44..], t * speed) * gain
+                });
                 let effect = match (self.kind, self.action) {
-                    // A short run of hooves followed by a single low impact.
+                    // Hooves follow the actual stride. The charge adds
+                    // air rushing past the horns and the low impact.
                     (5, 6) => {
-                        let hoof = pulse(0.047, 0.04)
-                            + pulse(0.167, 0.04)
-                            + pulse(0.271, 0.041)
-                            + pulse(0.35, 0.04);
-                        let ring = (t * TAU * 1098.).sin() + 0.46 * (t * TAU * 1561.).sin();
+                        let rush = 0.57 * air + 0.43 * self.low;
                         let blow = (t * TAU * (135. - 60. * t)).sin() + self.low * 0.61;
-                        0.036 * hoof * (air + 0.43 * ring) + pulse(0.51, 0.093) * 0.091 * blow
+                        0.045 * pulse(0.327, 0.223) * rush + pulse(0.51, 0.093) * 0.091 * blow
                     }
                     (4, 5) => 0.064 * (pulse(0.3, 0.22) + pulse(0.524, 0.062)) * air,
                     (_, 1) => 0.037 * (pulse(0.441, 0.113) * air + pulse(0.506, 0.061) * self.low),
@@ -116,9 +115,9 @@ const BLEAT: &[u8] = include_bytes!("../clips/bleat.wav");
 
 // Canonical mono 24 kHz, signed 16-bit PCM. Validate the fixed WAVE header
 // in the asset test and interpolate at the actual AudioContext rate.
-fn pcm(source: &[u8], t: f32) -> f32 {
+pub(super) fn pcm(source: &[u8], t: f32) -> f32 {
     let pos = 24000. * t;
-    let start = 44 + (pos as usize) * 2;
+    let start = (pos as usize) * 2;
     let Some(pair) = source.get(start..start + 4) else {
         return 0.;
     };

@@ -168,6 +168,8 @@ fn each_foot_leaves_one_print_per_landing() {
                     if pose.landed[j] {
                         assert!(i > 0 && airborne[j] && load > 0.99);
                         airborne[j] = false;
+                        assert!((0.1..=1.).contains(&animal.step_force(j)));
+                        assert!(animal.step_force(0) > animal.step_force(2));
                         steps[j] += 1;
                     }
                     if airborne[j] {
@@ -432,6 +434,9 @@ fn sitting_and_standing_step_each_hind_paw_in_turn() {
                 check_legs(&pose, breed);
                 let mut lifted = 0;
                 for (i, [x, h, z, load]) in pose.contacts.into_iter().enumerate() {
+                    if pose.landed[i] {
+                        assert_eq!(motion.step_force(i), 0., "sitting and standing are quiet");
+                    }
                     let position = glam::vec3(x, h, z);
                     if load >= 0.98 {
                         if let Some(previous) = last[i] {

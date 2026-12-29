@@ -195,17 +195,23 @@ before the [gait solver](src/quadruped/gait.rs) measures travel. Feet stay
 planted through turns, with a separate slope under each pad. The same
 positions drive contact shadows and footprints. Wakes and grass respond
 at the animal's location, even when the owner has crossed a room boundary.
+A swimmer paddles with its tail trailing behind and shakes off water on
+the bank. The [wet coat](src/quadruped/wet.rs) darkens and clumps at the
+waterline and dries gradually. The shake and spray respect reduced motion.
+
 In third person **0** moves the orbit to the animal. Zooming in moves
 the aim from the chest to the animated head. A short orbit also scales the
 [foliage cutaway](src/cover.wgsl) to the animal. Leaves in front of the
 lens fade while the plants behind the subject stay visible. **Escape**
 restores the player's camera.
 
-[Companion audio](audio/src/companion.rs) combines synthesized wings,
-impacts and bells with four original animal calls generated using OpenAI
-Sound. The [trimmed calls](audio/clips/) are 24 kHz, 16-bit mono PCM.
-The Habitats audio worklet decodes them from the Wasm module, so the
-browser needs no additional fetch or audio permission beyond enabling Sound.
+With **Sound** enabled in Habitats, your animal's [paws or hooves](audio/src/arms/cues/paws.rs)
+land on firm ground, loose soil, snow or shallow water. The sound follows
+the same feet as the prints. A wet coat swishes in time with each turn of
+the head. The [worklet](ports/sound.md#ground-companions) combines synthesis
+with four [animal calls](audio/src/companion.rs) and fourteen short contacts
+generated using OpenAI Sound. The [trimmed clips](audio/clips/) are 24 kHz,
+16-bit mono PCM in the optional audio module.
 
 ### Melee combat
 

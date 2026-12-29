@@ -22,6 +22,19 @@ pub(crate) struct Spray {
 }
 
 impl Spray {
+    /// One swish per half-turn. Allow the sound a short attack so it
+    /// peaks when the head is travelling fastest. If the animal moves
+    /// off early there are no more passes to sound.
+    pub fn swish(self) -> Option<f32> {
+        const ATTACK: f32 = 0.038;
+        let pass = |t: f32| (phase(t + ATTACK) / std::f32::consts::PI) as u32;
+        if pass(self.until) == pass(self.from) {
+            return None;
+        }
+        let speed = envelope((self.from + self.until) * 0.5 + ATTACK);
+        (speed > 0.1).then_some(speed)
+    }
+
     pub fn drops(self, breed: Breed, seed: u8, heading: f32) -> impl Iterator<Item = Droplet> {
         const RATE: f32 = 206.;
         let index = |t: f32| (t * RATE + 0.5) as u32;
@@ -230,6 +243,32 @@ mod tests {
             assert!(coat.wet < 0.03);
         }
     }
+    #[test]
+    fn swishes_follow_each_pass_of_the_head_and_stop_with_the_shake() {
+        for fps in [24, 30, 60, 120] {
+            let dt = 1. / fps as f32;
+            for (reduced, interrupt, count) in
+                [(false, false, 7), (false, true, 2), (true, false, 0)]
+            {
+                let mut coat = Coat {
+                    needs_shake: true,
+                    wet: 1.,
+                    ..Default::default()
+                };
+                let passes = (0..fps)
+                    .filter_map(|i| {
+                        let t = i as f32 * dt;
+                        let rest = if interrupt && t >= 0.22 { 0. } else { t + 1. };
+                        coat.update(dt, false, Exposure::default(), rest, reduced)
+                            .spray
+                            .swish()
+                    })
+                    .count();
+                assert_eq!(passes, count, "at {fps} Hz");
+            }
+        }
+    }
+
     #[test]
     fn wading_drains_from_the_belly_without_leaking_into_guard_or_a_shake() {
         for fps in [30, 60, 120] {
