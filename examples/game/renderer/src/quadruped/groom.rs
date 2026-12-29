@@ -63,12 +63,14 @@ impl Breed {
                     * ease(sy + 0.023, sy - 0.023, p.y);
                 let buried = buried * (1. - 0.72 * nape);
                 let direction = direction.lerp(vec3(-1., -0.42, side * 0.17), nape);
+                let cuff = ease(0.128, 0.088, p.y) * ease(0.048, 0.073, p.y);
                 let short = if cat { 0.61 } else { 0.78 };
-                let length = bloom * (1. - short * shin) * (1. - 0.86 * tuck) * (1. - buried);
+                let length = bloom * (1. - short * shin) * (1. - 0.86 * tuck) * (1. - buried)
+                    + 0.0076 * cuff;
                 Guide {
                     direction,
                     length: length + (if goat { 0.004 } else { 0.016 }) * nape,
-                    lift: 0.29 + 0.09 * mane - 0.15 * nape,
+                    lift: 0.29 + 0.09 * mane - 0.15 * nape + 0.156 * cuff,
                 }
             }
             HEAD => {
@@ -216,8 +218,12 @@ impl Animal {
                 normals[start] = sum;
             }
         }
-        for n in &mut normals {
+        for (i, n) in normals.iter_mut().enumerate() {
             *n = n.normalize_or(Vec3::Y);
+            let p = self.position(i);
+            if self.breed.0 != GOAT && p.y < 0.113 && p.y > 0.043 {
+                *n = self.breed.ankle_normal(p, *n);
+            }
             self.normals.extend(n.to_array());
         }
         if !self.detail {

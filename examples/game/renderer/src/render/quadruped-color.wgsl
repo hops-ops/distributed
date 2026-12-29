@@ -10,9 +10,10 @@ fn comb(q:vec2<f32>)->f32 {
                mix(strand_hash(cell+vec2(0.,1.)),strand_hash(cell+vec2(1.)),t.x),t.y)-.5;
 }
 
-fn has_coat(j:i32)->bool {
-    if j>=14 && j<=17 && u.custom[0].x==5. {return false;}
-    return j<4 || j==6 || j==7 || (j>=10 && j<=17) || j==22;
+fn has_coat(j:i32,t:f32)->bool {
+    // The second UV interval on the foot is bare skin and claws.
+    if j>=14 && j<=17 {return u.custom[0].x!=5. && t<1.5;}
+    return j<4 || j==6 || j==7 || j==22;
 }
 // The mesh stores pigment in linear light. Keep its painted stripe and
 // saddle boundaries, the darker roots and the original grain of each lock.
@@ -20,7 +21,7 @@ fn has_coat(j:i32)->bool {
 fn coat_pigment(j:i32,c:vec3<f32>)->vec3<f32>{
     let info=u.custom[0];
     let coat=i32(fract(info.y)*4.);
-    if coat==0 || !has_coat(j) {return c;}
+    if coat==0 {return c;}
     let dog=info.x==3.;
     let cat=info.x==4.;
     let y=dot(c,vec3(.25,.65,.10));
@@ -58,9 +59,9 @@ fn coat_pigment(j:i32,c:vec3<f32>)->vec3<f32>{
             outc=mix(steel,vec3(.77,.79,.80)*(.15+y),smoothstep(.19,.50,c.g));
         }
     }
-    // Keep warm skin in the ears and mouth, dark seams and paw pads.
+    // Keep warm skin in the ears and mouth, and dark seams.
     let skin=smoothstep(.13,.30,c.r-c.g)*smoothstep(.47,.81,c.b/max(c.g,.001));
-    let preserve=select(0.,skin,j==3 || j==6 || (j>=14 && j<=17));
+    let preserve=select(0.,skin,j==3 || j==6);
     return mix(c,outc,(1.-preserve)*smoothstep(.002,.021,y));
 }
 
@@ -78,6 +79,23 @@ fn undercoat(q:vec2<f32>,footprint:f32)->f32 {
     return comb(strand*vec2(942.,68.))*.93*(1.-smoothstep(.00055,.0022,footprint))+
            comb(tuft*vec2(402.,34.))*.61*(1.-smoothstep(.0014,.0048,footprint))+
            comb(q*vec2(142.,19.))*.36*(1.-smoothstep(.004,.013,footprint));
+}
+
+// Lay the hairs down the shins. Wrap the grain around the axis of
+// each segment in the same bind pose that drives the foot solver.
+fn leg_grain(p:vec3<f32>,width:f32)->f32 {
+    let breed=i32(u.custom[0].x)-3;
+    let r=breed*4+select(0,2,p.x<0.);
+    let hip=leg_bind[r];
+    let heel=leg_bind[r+1];
+    let ankle=mix(heel.z,heel.x,saturate((p.y-heel.w)/(heel.y-heel.w)));
+    let knee=mix(ankle,hip.z,saturate((p.y-heel.y)/(hip.w-heel.y)));
+    let x=mix(knee,hip.x,saturate((p.y-hip.w)/(hip.y-hip.w)));
+    let local=vec2(p.x-x,abs(p.z)-half_track[breed]);
+    let angle=atan2(local.x,abs(local.y)+.001);
+    let scale=.037+.025*smoothstep(heel.y,hip.y,p.y);
+    let sweep=angle*scale+.032*p.y+.11*local.y;
+    return undercoat(vec2(sweep,p.y)*1.72,width*1.72);
 }
 
 fn grain(s:VertexOut,part:i32,p:vec3<f32>,width:f32)->f32 {
@@ -99,13 +117,18 @@ fn grain(s:VertexOut,part:i32,p:vec3<f32>,width:f32)->f32 {
         let leg=clamp(2.5*s.uv.x,0.,1.);
         let flank=undercoat(vec2(back,p.x),width);
         let mane=undercoat(vec2(bib-.088*p.y,p.y),width);
-        let limb=undercoat(vec2(p.x-.21*p.y+z*sign(p.x)*.58,p.y)*1.62,width*1.62);
-        return mix(mix(flank,mane,down),limb,leg);
+        let body=mix(flank,mane,down);
+        if leg==0. {return body;}
+        return mix(body,leg_grain(p,width),leg);
     }
     if part>=14 && part<=17 {
-        let limb=undercoat(vec2(p.x-.21*p.y+z*sign(p.x)*.58,p.y)*1.62,width*1.62);
-        let digits=undercoat(vec2(p.z-.36*p.y,.75*p.x-p.y)*1.83,width*1.83);
-        return mix(.74*digits,limb,smoothstep(.049,.077,p.y))*smoothstep(.017,.033,p.y);
+        let breed=i32(u.custom[0].x)-3;
+        let ankle=leg_bind[breed*4+select(1,3,p.x<0.)];
+        let radial=vec2(p.x-ankle.z+.051,z-half_track[breed]);
+        let fan=.097*atan2(radial.y,radial.x);
+        let digits=undercoat(vec2(fan,length(radial)-p.y)*1.65,width*1.65);
+        let bridge=smoothstep(.032,.064,p.y-.14*abs(radial.y));
+        return mix(.75*digits,leg_grain(p,width),bridge)*smoothstep(.013,.029,p.y);
     }
     if part==6 {
         let chin=vec2(p.z-.17*p.x,p.y+.36*p.x);
@@ -283,7 +306,9 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         fibre_height=charm_relief;
         return vec4(pigment,base.a);
     }
-    pigment=coat_pigment(i32(part),base.rgb);
+    let coated=has_coat(i32(part),lengthwise);
+    pigment=base.rgb;
+    if coated {pigment=coat_pigment(i32(part),base.rgb);}
     if part==2. && s.uv2.y<0. {pigment=lip(p,spread,pigment);}
     // Keep the warm ear lining visible under white and black markings.
     // The tufts along its rim still inherit the coat.
@@ -309,14 +334,14 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     }
     fur=0.;
     damp=0.;
-    if has_coat(i32(part)) {
+    if coated {
         // Match the moisture on each strand to the skin at its root.
         // Shorter face hair dries first after leaving the water.
         let height=select(p.y,s.uv2.x,s.uv2.y>=0.);
         damp=fract(u.custom[3].w)*2.*(1.-.58*smoothstep(.41,.76,height));
         pigment*=1.-.42*damp;
     }
-    if has_coat(i32(part)) && distance<11. {
+    if coated && distance<11. {
         if s.uv2.y>=0. {
             // A tapered tuft carries several finer streaks, each lit along
             // the interpolated root normal instead of the card's flat face.
@@ -338,12 +363,14 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     }
     fibre_height=fur*select(.00089,.00024,s.uv2.y>=0.);
     if part>=14. && part<=17. && u.custom[0].x==5. {
-        let wall=vec2(around,lengthwise);
-        let grain=comb(wall*vec2(91.,5.))*(1.-smoothstep(.003,.023,width));
-        let growth=comb(wall*vec2(5.,26.))*(1.-smoothstep(.013,.05,width));
-        let wear=.51*grain+.28*growth;
-        fibre_height=wear*.00096;
-        return vec4(pigment*(1.+.53*wear),base.a);
+        let bow=.068*cos(around*6.283+.89*lengthwise);
+        let wall=vec2(around+.023*lengthwise,lengthwise+bow);
+        let grain=comb(wall*vec2(79.,5.))*(1.-smoothstep(.003,.023,width));
+        let growth=comb(wall*vec2(4.,21.))*(1.-smoothstep(.017,.09,along_pixel));
+        let band=1.-smoothstep(.018,.067,abs(wall.y-.678));
+        let wear=.57*grain+.41*growth+.18*band;
+        fibre_height=wear*.0013;
+        return vec4(pigment*(1.+.63*wear),base.a);
     }
     if part==18. {
         // The rings follow the raised bands in the mesh. Short fibres

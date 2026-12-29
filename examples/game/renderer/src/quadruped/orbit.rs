@@ -125,20 +125,6 @@ impl Animal {
 mod tests {
     use super::*;
     use crate::quadruped::GOAT;
-    // Intersect a line down the optical axis with one triangle of skin.
-    // The analytic socket is smoother than the low resolution skull.
-    fn depth([a, b, c]: &[Vec3; 3], q: Vec3) -> Option<f32> {
-        let u = *b - *a;
-        let v = *c - *a;
-        let p = (q - *a).truncate();
-        let area = u.truncate().perp_dot(v.truncate());
-        if area.abs() < 1.0e-7 {
-            return None;
-        }
-        let s = p.perp_dot(v.truncate()) / area;
-        let t = u.truncate().perp_dot(p) / area;
-        (s >= -1.0e-4 && t >= -1.0e-4 && s + t <= 1.0001).then_some(a.z + s * u.z + t * v.z)
-    }
 
     #[test]
     fn both_lids_join_the_skull_without_burying_the_centre_during_a_blink() {

@@ -23,11 +23,11 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let edge=pow(1.-clamp(dot(normal,v),0.,1.),3.);
     let eye=part==4;
     let metal=part==9 || part==19 || part==24;
-    let coat=has_coat(part);
+    let coat=has_coat(part,s.uv.y);
     let world=(transpose(u.view)*vec4(normal,0.)).xyz;
     let sheen=select(select(.80,.49,part==18),.35,metal);
-    let hoof=info.x==5. && part>=14 && part<=17;
-    m.roughness=select(select(sheen,.42,hoof),.29,part==5);
+    let keratin=part>=10 && part<=17 && !coat;
+    m.roughness=select(select(sheen,.46,keratin),.29,part==5);
     if eye {m.roughness=mix(.73,.159,cornea);}
     if part==20 || part==23 {m.roughness=select(.31,.25,part==20);}
     m.metalness=select(0.,.69,metal);
