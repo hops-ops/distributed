@@ -42,54 +42,8 @@ const HOOK: f32 = 0.022;
 const STANCE: f32 = 0.041;
 const TIP: f32 = -0.0002;
 
-pub(crate) fn guard(detail: bool) -> Plumage {
-    let mut m = Plumage {
-        distant: !detail,
-        ..Default::default()
-    };
-    let edge = Vec3::from(linear(0x361f17));
-    let leather = Vec3::from(linear(0x69442e));
-    let at = |x: f32, z: f32| {
-        let radius = x.abs().max(z.abs());
-        let lip = ease(0.80, 1., radius);
-        let turn = ease(0.925, 1., radius);
-        let hem = ease(0.79, 1., z);
-        let a = x * 0.109 * (1. - 0.275 * z.powi(4) - 0.043 * turn);
-        let b = z * 0.094 * (1. - 0.218 * x.powi(4) - 0.031 * turn);
-        let top = height(a, b);
-        [a, top - 0.004 * lip - 0.012 * turn - 0.027 * hem, b]
-    };
-    m.grid(LEATHER, [28, 24], [12, 10], |t, u| {
-        let x = 2. * t - 1.;
-        let z = 2. * u - 1.;
-        let rim = x.abs().max(z.abs());
-        let c = leather.lerp(edge, ease(0.74, 0.93, rim)) * (0.7 + 0.28 * rim);
-        (at(x, z), c.into())
-    });
-    if !detail {
-        return m;
-    }
-    for x in [-0.84, 0.84] {
-        for z in [-0.79, 0.79] {
-            let [a, h, b] = at(x, z);
-            m.patch(BRASS, 4, 7, |t, u| {
-                let (s, c) = (TAU * u).sin_cos();
-                let size = 0.006 * t;
-                let x = a + size * c;
-                let z = b + size * s;
-                (
-                    [
-                        x,
-                        h + height(x, z) - height(a, b) + 0.003 * (1. - 1.2 * t * t),
-                        z,
-                    ],
-                    linear(0xd49b4e),
-                )
-            });
-        }
-    }
-    m
-}
+mod guard;
+pub(crate) use guard::{guard, Perch};
 
 fn shank(m: &mut Plumage, owl: bool, side: f32, ankle: Vec3) {
     let knee = Vec3::new(-0.023, -0.121, 0.051 * side);
@@ -237,47 +191,90 @@ mod tests {
     }
 
     #[test]
-    fn eight_claw_tips_grip_the_shoulder_pad() {
-        let saddle = guard(true);
-        let shoulder = DVec3::new(0.142, 1.47, -0.079);
-        let yaw = 0.91;
-        let root = perched_root(shoulder, yaw);
-        let rotation = DQuat::from_rotation_y(yaw);
-        let torso = rotation * DQuat::from_rotation_z(PITCH);
-        let bind = glam::Quat::from_rotation_z(-PITCH as f32);
-        for owl in [false, true] {
-            for side in [-1., 1.] {
-                let mut leg = Plumage::default();
-                build(&mut leg, owl, side);
-                let mut forward = 0;
-                let mut rear = 0;
-                let mut peak = 0_f32;
-                for (p, &[joint, t]) in leg
-                    .positions
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .zip(leg.uv.as_chunks::<2>().0)
-                {
-                    if (joint.round() as u8) != CLAW || t != 1. {
-                        continue;
-                    }
-                    let toe = (bind * Vec3::from(*p)).as_dvec3();
-                    let world = root + torso * toe * SCALE;
-                    let contact = (rotation.inverse() * (world - shoulder) / SCALE).as_vec3();
-                    let y = pad(&saddle, contact.xz()).expect("claw missed the pad");
-                    let gap = (y - contact.y).abs() * SCALE as f32;
-                    peak = peak.max(gap);
-                    if joint == f32::from(CLAW) {
-                        if contact.x > 0. {
-                            forward += 1;
-                        } else {
-                            rear += 1;
-                        }
+    fn pad_reaches_the_arm_across_builds_and_hairstyles() {
+        use crate::wardrobe::Outfit;
+        use game_sim::vesper::{Kit, BUILD, COAT, EVERYDAY, SHOULDERS};
+        let yaw = -1.22;
+        let yaw_to_local = DQuat::from_rotation_y(-yaw);
+        for name in ["kael", "lyra"] {
+            let (rig, _, _) = crate::rig_fixture::player(name);
+            let arm = -rig.chain[0].iter().map(|p| p.x).sum::<f64>();
+            for build in 0..=7 {
+                for (slot, layer) in [(COAT, 0), (COAT, 1), (COAT, 2), (SHOULDERS, 2)] {
+                    let outfit = Outfit {
+                        look: BUILD.set(0, build),
+                        kit: Kit(slot.set(EVERYDAY, layer)),
+                        physique: 0,
+                        stowed: false,
+                        close: true,
+                    };
+                    let width = outfit.scale()[0];
+                    let shoulder = DVec3::new(0.23, 1.46, -0.17);
+                    for hair in [0., 0.083, 0.148, 0.178] {
+                        let grip = Perch::fit(shoulder, yaw, outfit, arm, hair);
+                        let local = yaw_to_local * (grip.point - shoulder);
+                        let clearance = local.z + (arm - hair.max(0.080)) * width;
+                        // Includes the inward swing of the shoulder as
+                        // the keeper lifts their chin toward the bird.
+                        assert!(clearance > 0.1, "{name}, {build}, {hair}: {clearance}");
+                        assert!((local.z - grip.extension).abs() < 0.034);
+                        assert!((0.6..=1.).contains(&grip.lining));
+                        assert!(grip.extension >= 0. && grip.extension < 0.16);
+                        assert!(local.x.abs() < 1e-9 && grip.yaw == yaw);
                     }
                 }
-                assert_eq!((forward, rear), (3, 1));
-                assert!(peak < 0.001, "clearance {peak} m");
+            }
+        }
+    }
+
+    #[test]
+    fn eight_claw_tips_grip_the_shoulder_pad() {
+        for detail in [false, true] {
+            let saddle = guard(detail);
+            assert!(saddle.indices.len() / 3 < if detail { 4500 } else { 900 });
+            let shoulder = DVec3::new(0.142, 1.47, -0.079);
+            let yaw = 0.91;
+            let root = perched_root(shoulder, yaw);
+            let rotation = DQuat::from_rotation_y(yaw);
+            let torso = rotation * DQuat::from_rotation_z(PITCH);
+            let bind = glam::Quat::from_rotation_z(-PITCH as f32);
+            for owl in [false, true] {
+                for side in [-1., 1.] {
+                    let mut leg = Plumage {
+                        distant: !detail,
+                        ..Default::default()
+                    };
+                    build(&mut leg, owl, side);
+                    let mut forward = 0;
+                    let mut rear = 0;
+                    let mut peak = 0_f32;
+                    for (p, &[joint, t]) in leg
+                        .positions
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .zip(leg.uv.as_chunks::<2>().0)
+                    {
+                        if (joint.round() as u8) != CLAW || t != 1. {
+                            continue;
+                        }
+                        let toe = (bind * Vec3::from(*p)).as_dvec3();
+                        let world = root + torso * toe * SCALE;
+                        let contact = (rotation.inverse() * (world - shoulder) / SCALE).as_vec3();
+                        let y = pad(&saddle, contact.xz()).expect("claw missed the pad");
+                        let gap = (y - contact.y).abs() * SCALE as f32;
+                        peak = peak.max(gap);
+                        if joint == f32::from(CLAW) {
+                            if contact.x > 0. {
+                                forward += 1;
+                            } else {
+                                rear += 1;
+                            }
+                        }
+                    }
+                    assert_eq!((forward, rear), (3, 1));
+                    assert!(peak < 0.001, "detail {detail}, clearance {peak} m");
+                }
             }
         }
     }

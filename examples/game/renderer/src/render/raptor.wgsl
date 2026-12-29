@@ -42,6 +42,21 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     let body=u.custom[1];
     var q=p;
     feather_normal=n;
+    if joint==12 && uv.y>=6. {
+        // Stretch the inside of the bolster back over the deltoid.
+        // Leave the pad and the contact patch beneath the toes rigid.
+        let reach=u.custom[0].x;
+        let span=saturate((.011-p.z)/.089);
+        q.z-=reach*span;
+        // A shallow lining over cloth and a deeper one over armor.
+        // Scale about the crown so leather still meets the saddle.
+        let thickness=u.custom[0].y;
+        q.y+=(thickness-1.)*(p.y+.010+6.7*p.x*p.x);
+        feather_normal.y/=thickness;
+        feather_normal.x-=(thickness-1.)*13.4*p.x*feather_normal.y;
+        feather_normal.z/=1.+select(0.,reach/.089,span>0.);
+        return q;
+    }
     if joint>=26 {
         return select(vec3(0.),p,charm_shown(joint,u.custom[3].w));
     }

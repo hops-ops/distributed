@@ -66,7 +66,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         m.metalness=.81;
         m.roughness=.32;
     } else if part==12 || part==10 {
-        m.roughness=.57;
+        m.metalness=.77*pad_metal;
+        m.roughness=.57-.25*pad_metal;
     } else {
         m.thickness_color=vec3(.135,.083,.05)*sqrt(max(color,vec3(0.)));
         m.emissive+=edge*(color*.025+vec3(.008,.005,.003));

@@ -1,6 +1,7 @@
 //! Vesper players share imported geometry and textures. Bind a fresh hierarchy
 //! and mixer for each player, then sample it from distance travelled.
 use super::{Arc, Color, NodeKind, Object3D, Quaternion, ShaderProgram};
+use crate::raptor::talons::Perch;
 use crate::wardrobe::Outfit;
 use distributed_game_three::three_rs_wasm::{
     gltf::{import_animated, AnimatedGltf},
@@ -206,7 +207,13 @@ impl Models {
         let mixer = wardrobe.mixer();
         let travel = travel::Travel::new(scene, &nodes)?;
         let twist = crate::twist::Rig::new(scene, &nodes)?;
+        // Bind-space -X is the keeper's right. Read the arm once before
+        // the mixer applies a pose or the wardrobe scales the model.
+        let (arm, _) =
+            dynamics::anchor(scene, travel.right_arm(), Some(model), super::Vector3::ZERO)?;
         Ok(Avatar {
+            arm_span: -arm.x,
+            hair_span: None,
             mount,
             model,
             outfit: None,
@@ -312,6 +319,8 @@ fn validate(data: AnimatedGltf) -> Result<Rc<Template>, String> {
 pub(super) struct Avatar {
     pub mount: Object3D,
     model: Object3D,
+    arm_span: f64,
+    hair_span: Option<f64>,
     outfit: Option<Outfit>,
     wardrobe: Wardrobe,
     next_bound: usize,
@@ -364,36 +373,50 @@ impl Avatar {
         Ok(())
     }
 
-    /// Top of the falconer's pad in the player root, after animation and
-    /// physique scaling. Armor stands proud of the shirt and bare shoulder.
-    pub(super) fn perch(
-        &self,
-        scene: &Scene,
-        root: Object3D,
-    ) -> Result<(super::Vector3, f64), String> {
+    /// The top of the pad in the player root after animation and scaling.
+    pub(super) fn perch(&mut self, scene: &Scene, root: Object3D) -> Result<Option<Perch>, String> {
+        let Some(outfit) = self.outfit else {
+            return Ok(None);
+        };
         let (shoulder, _) = dynamics::anchor(
             scene,
             self.travel.right_arm(),
             Some(root),
             super::Vector3::ZERO,
         )?;
-        let (up, out) = self.outfit.map_or((0.083, 0.), |outfit| {
-            let kit = outfit.kit;
-            let (rise, offset) = if kit.get(vesper::SHOULDERS) >= 2 {
-                (0.137, 0.011)
-            } else if kit.get(vesper::COAT) > 1 {
-                (0.116, 0.029)
-            } else if kit.get(vesper::SHIRT) == 0 {
-                (0.074, -0.006)
-            } else {
-                (0.086, -0.005)
-            };
-            let [width, height, _] = outfit.scale();
-            (rise * height, offset * width)
-        });
-        let heading = self.heading();
-        let right = super::Vector3::new(heading.sin(), 0., heading.cos());
-        Ok((shoulder + super::Vector3::Y * up + right * out, heading))
+        let hair = self.hair_span(scene, outfit)?;
+        Ok(Some(Perch::fit(
+            shoulder,
+            self.heading(),
+            outfit,
+            self.arm_span,
+            hair,
+        )))
+    }
+
+    // Resolve the bind-space width only for a keeper with a bird.
+    // Flyaways come and go with detail. Measure the solid backing so
+    // a change of camera distance never shifts the foot placement.
+    fn hair_span(&mut self, scene: &Scene, outfit: Outfit) -> Result<f64, String> {
+        if let Some(span) = self.hair_span {
+            return Ok(span);
+        }
+        let mut span = 0_f32;
+        for &id in &self.wardrobe.shown {
+            let part = scene.get(id).map_err(error)?;
+            if outfit.fabric(&part.name) != 4. {
+                continue;
+            }
+            if let Some(super::Attribute::F32(p)) =
+                part.geometry().and_then(|g| g.get_attribute("position"))
+            {
+                let vertices = p.array().as_chunks::<3>().0;
+                span = vertices.iter().map(|p| -p[0]).fold(span, f32::max);
+            }
+        }
+        let span = f64::from(span);
+        self.hair_span = Some(span);
+        Ok(span)
     }
 
     pub(super) fn focus(&self, scene: &Scene) -> Result<super::Vector3, String> {
@@ -411,6 +434,13 @@ impl Avatar {
         let skin = Color(Color::from_hex(target).0 / Color::from_hex(base).0);
         self.wardrobe.equip(scene, outfit)?;
         self.next_bound = 0;
+        let cut = outfit.kit.haircut(outfit.look);
+        if self
+            .outfit
+            .is_some_and(|old| old.kit.haircut(old.look) != cut)
+        {
+            self.hair_span = None;
+        }
         for &id in &self.wardrobe.shown {
             let node = scene.get_mut(id).map_err(error)?;
             if let NodeKind::Mesh(mesh) = &mut node.kind {
@@ -435,10 +465,8 @@ impl Avatar {
                     "Side_part" | "Flyaways_2" => 2.,
                     "Ponytail" | "Flyaways_4" => 4.,
                     "Mohawk" | "Flyaways_5" => 5.,
-                    "Face" | "Roots" => outfit.kit.haircut(outfit.look) as f32,
-                    n if n.starts_with("Groom_") || n.starts_with("Flyaways_") => {
-                        outfit.kit.haircut(outfit.look) as f32
-                    }
+                    "Face" | "Roots" => cut as f32,
+                    n if n.starts_with("Groom_") || n.starts_with("Flyaways_") => cut as f32,
                     n if n.starts_with("Trousers") || n.starts_with("legs_") => {
                         outfit.kit.get(vesper::LEGS) as f32
                     }

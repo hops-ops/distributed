@@ -196,14 +196,13 @@ impl Flock {
             });
         }
         if let Some(bird) = &mut body.bird {
-            let socket = body
-                .avatar
-                .as_ref()
-                .filter(|a| a.visible)
-                .map(|a| a.perch(gpu.scene_mut(), body.root))
-                .transpose()?;
+            let socket = match body.avatar.as_mut().filter(|a| a.visible) {
+                Some(avatar) => avatar.perch(gpu.scene(), body.root)?,
+                None => None,
+            };
             let reduced = frame.reduced;
-            let mut sample = bird.flight.sample(step(e, frame, socket), indoors);
+            let grip = socket.map(|p| (p.point, p.yaw));
+            let mut sample = bird.flight.sample(step(e, frame, grip), indoors);
             sample.uniforms[3][3] += crate::charm::packed(e.pet_charm);
             ribbons.sync(
                 gpu,
@@ -218,15 +217,17 @@ impl Flock {
                 .get_mut(bird.guard)
                 .map_err(|e| e.to_string())?;
             guard.visible = socket.is_some();
-            if let Some((at, heading)) = socket {
-                guard.position = at;
-                guard.quaternion = Quaternion::from_rotation_y(heading);
+            if let Some(pad) = socket {
+                guard.position = pad.point;
+                guard.quaternion = Quaternion::from_rotation_y(pad.yaw);
                 guard.scale = Vector3::splat(talons::SCALE);
                 guard.cast_shadow = true;
                 guard.receive_shadow = true;
                 guard.matrix_world_needs_update = true;
                 if let NodeKind::Mesh(m) = &mut guard.kind {
                     let mut pose = crate::pose::Uniforms::default();
+                    pose[0][0] = (pad.extension / talons::SCALE) as f32;
+                    pose[0][1] = pad.lining;
                     pose[3][2] = bird.flight.perched() as f32;
                     pose[4][1] = f32::from(e.portrait());
                     apply_pose(m, &pose);

@@ -8,6 +8,7 @@ var<private> bird_ink:vec3<f32>;
 var<private> eye_wet:f32;
 var<private> glint:f32;
 var<private> down_relief:f32;
+var<private> pad_metal:f32;
 
 fn raptor_eye(s:VertexOut,skin:vec3<f32>,p:vec2<f32>,aa:f32)->vec3<f32> {
     let owl = u.custom[3].y>.5;
@@ -140,7 +141,7 @@ fn feather_number(length_id:f32)->f32 {
 fn shade(s:VertexOut, paint:vec4<f32>)->vec4<f32>{
     let base=fibre_base(s,paint);
     let joint=round(s.uv.x);
-    let number=select(0.,feather_number(s.uv.y),joint==1. || joint==2. || joint==14. || joint==6.);
+    let number=select(0.,feather_number(s.uv.y),joint==1. || joint==2. || joint==14. || joint==6. || joint==12.);
     let coord=vec2((s.uv.x-joint)*2.5,s.uv.y-2.*number);
     let side=abs(coord.x);
     let dx=dpdx(coord);
@@ -176,6 +177,38 @@ fn shade(s:VertexOut, paint:vec4<f32>)->vec4<f32>{
         if fringe>1.014 {discard;}
         down_relief=plume*.00033;
         bird_ink*=1.+plume+select(.075,.02,bib)*tip;
+    } else if joint==12. && number!=0. {
+        let grain=comb(vec2(coord.x*71.,coord.y*103.))*(1.-smoothstep(.0009,.0034,footprint));
+        let bead=abs(coord.x+.26);
+        let wire=select(0.,1.-smoothstep(.068,.125+aa,bead),number==2.);
+        var hide=base.rgb*(1.+.83*grain);
+        down_relief=.00052*grain+.00064*wire;
+        if number==3. {
+            // Roll the facing over the lining. Measure the strap in model
+            // metres so a longer support doesn't stretch its rivets.
+            let span=.142+u.custom[0].x*(.142/.089);
+            let z=(coord.y-.237)*span;
+            let y=-sin(3.14159*coord.x);
+            let trim=abs(y-.22);
+            let layer=smoothstep(.096,.157,trim);
+            let belt=1.-smoothstep(.0105,.013+footprint,abs(z));
+            let seam=abs(abs(z)-.008);
+            let thread=(1.-smoothstep(.00042,.00081+footprint,seam))*
+                smoothstep(-.32,.26,cos(208.*coord.x))*(1.-smoothstep(.0013,.0034,footprint));
+            let r=length(vec2(z,(.024+.044*u.custom[0].y)*(y-.22)));
+            let cap=1.-smoothstep(.0054,.0061+min(.0014,footprint),r);
+            let bevel=1.-smoothstep(.00018,.00094+footprint,abs(r-.0046));
+            let dome=1.-smoothstep(.0,.0058,r);
+            let button=vec3(.54,.243,.064)*(.47+.51*smoothstep(.185,.295,y)+.38*dome-.41*bevel);
+            hide*=.49+.4*layer+.25*smoothstep(.21,.53,y);
+            hide=mix(hide,vec3(.043,.017,.009)*(1.+.68*grain),belt);
+            hide=mix(hide,vec3(.27,.16,.085),thread);
+            hide=mix(hide,button,cap);
+            down_relief+=.0014*layer+.0018*belt+.00047*thread+cap*(.0013+.0019*dome-.00036*bevel);
+            pad_metal=cap;
+        }
+        pad_metal=max(pad_metal,wire);
+        bird_ink=mix(hide,vec3(.36,.172,.048),wire);
     } else if joint==12. {
         let edge=max(side,abs(2.*coord.y-1.));
         let band=1.-smoothstep(.005,.014,abs(edge-.809));
