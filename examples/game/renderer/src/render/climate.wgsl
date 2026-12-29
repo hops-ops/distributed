@@ -1,5 +1,12 @@
 // Matches Environment::advance. All landscape passes use the same snapshot.
 const PRINTS=128;
+struct Footing {
+    center: vec4<f32>, // position and scale
+    guide: vec4<f32>,  // heading, signed camera rank and lift
+    pads: array<vec4<f32>,4>, // local position and weight
+    floor: vec4<f32>,  // grade, seated weight and ground contact
+    brush: array<vec4<f32>,5>, // low tail centres and radii
+}
 struct Climate {
     field: vec4<f32>, // time, wind, rain, daylight
     heat: vec4<f32>,  // snow, first three coals
@@ -19,7 +26,7 @@ struct Climate {
     gain: vec4<f32>, // exposure of the clear sky RGB, light from all of the sky
     glow: vec4<f32>, // how much brighter haze is toward the sun RGB, how much hides the clear sky
     land: vec4<f32>, // the ground far off RGB, height of the eye
-    fog: vec4<f32>, // where it begins and where it is complete (m)
+    fog: vec4<f32>, // fog start and end, pet portrait span (m, 0 off), spare
     region_stone: vec4<f32>, // normalized pigment RGB, optional material strength
     region_earth: vec4<f32>,
     region_timber: vec4<f32>,
@@ -47,7 +54,7 @@ struct Climate {
     // two vectors per vehicle and one per person, then 32 paired tyre paths
     // with a midpoint and freshness followed by the two wheel paths.
     contacts: array<vec4<f32>,145>,
-    companions: array<vec4<f32>,16>, // four animals, four vectors each
+    companions: array<Footing,4>,
     // The lamps and lit windows of a town that give the eye the most light. How many, then for each where it
     // is, how much light it sends out, which way (XZ), and half of its width and height.
     // The count shares its row with the town flag (y) and the local solar hour (z).
@@ -252,29 +259,70 @@ fn hillside(ray:vec3<f32>,rise:f32)->vec3<f32> {
     return distant(base,normalize(vec3(-toward.x,1.8,-toward.y)),rise,ray);
 }
 
-// Broad occlusion underneath the ribcage and closer, darker contacts
-// underneath each pad. The pads are in the animal's animated local frame.
+// The low tail can rest well beyond the body on either side of a
+// bank. Measure distance to the moving links in the animal's frame.
+fn brush_weight(i:u32,at:vec2<f32>,grade:vec2<f32>,margin:vec2<f32>)->f32 {
+    var prev=climate.companions[i].brush[0];
+    if prev.w==0. {return 0.;}
+    var weight=0.;
+    for(var j=1u;j<5u;j++) {
+        let tip=climate.companions[i].brush[j];
+        let reach=tip.xz-prev.xz;
+        let t=saturate(dot(at-prev.xz,reach)/max(.0001,dot(reach,reach)));
+        let near=mix(prev,tip,t);
+        let slack=near.y-near.w-dot(grade,near.xz);
+        let down=1.-smoothstep(.024,.122,slack);
+        let edge=length(at-near.xz)-near.w;
+        weight=max(weight,down*(1.-smoothstep(margin.x,margin.y,edge)));
+        prev=tip;
+    }
+    return weight;
+}
+
+// The rump takes over from the hind feet as the animal sits.
+fn rest_load(at:vec2<f32>,ground:vec4<f32>)->f32 {
+    let seat=at-vec2(clamp(at.x,-.208,.008),0.);
+    let load=ground.z*(1.-smoothstep(.155,.246,length(seat)));
+    return max(load,brush_weight(0u,at,ground.xy,vec2(.012,.083)));
+}
+
+// The broad shadow under the ribcage softens with lift. Pads, haunches
+// and brush block some of the remaining light. Take the strongest of
+// those contacts so that close feet still leave visible ground between.
 fn paw_shade(p:vec3<f32>)->f32 {
     var dark=0.;
-    for(var i=0u;i<16u;i+=4u) {
-        let center=climate.companions[i];
+    for(var i=0u;i<4u;i++) {
+        let center=climate.companions[i].center;
         if center.w<=0. {break;}
         let d=p-center.xyz;
         if dot(d,d)>1.45 {continue;}
-        let axis=climate.companions[i+1u].xy;
-        let q=vec2(dot(d.xz,axis*vec2(1.,-1.)),dot(d.xz,axis.yx))/center.w;
+        let guide=climate.companions[i].guide;
+        let floor=climate.companions[i].floor;
+        let q=vec2(dot(d.xz,guide.xy*vec2(1.,-1.)),dot(d.xz,guide.yx))/center.w;
+        let up=d.y/center.w;
+        let h=abs(up-dot(q,floor.xy));
         let body=q*vec2(1.79,3.04);
-        var shade=.48*exp(-1.36*dot(body,body));
-        for(var j=2u;j<4u;j++) {
-            let pad=climate.companions[i+j];
-            let dx=q.x-pad.xy;
-            let dz=q.y-vec2(.1,-.1);
-            let gap=dx*dx*78.+dz*dz*121.;
-            shade+=.68*dot(exp(-gap),pad.zw);
+        let broad=.312*exp(-1.36*dot(body,body))*(1.-smoothstep(.09,.36,h+guide.w));
+        var contact=0.;
+        if floor.w>0. {
+            for(var j=0u;j<4u;j++) {
+                let pad=climate.companions[i].pads[j];
+                let diff=q-pad.xz;
+                let gap=dot(diff*diff,vec2(138.,236.));
+                let level=abs(up-pad.y-dot(diff,floor.xy));
+                let press=pad.w*(1.-smoothstep(.028,.116,level));
+                contact=max(contact,.67*exp(-gap)*press);
+            }
+            if h<.16 {
+                let hip=(q+vec2(.143,0.))*vec2(5.26,6.8);
+                let seat=.63*floor.z*exp(-dot(hip,hip));
+                let tail=.49*brush_weight(i,q,floor.xy,vec2(-.018,.064));
+                contact=max(contact,max(seat,tail)*(1.-smoothstep(.03,.16,h)));
+            }
         }
-        dark=max(dark,shade*(1.-smoothstep(.09,.36,abs(d.y)/center.w)));
+        dark=max(dark,broad+(1.-broad)*contact*floor.w);
     }
-    return 1.-min(.91,dark);
+    return 1.-dark;
 }
 
 // Mix pigments at the material stage. This retains the surface lighting,

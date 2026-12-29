@@ -179,27 +179,93 @@ packs the action clock, cooldown and guard timers together with a ground
 animal's heading, speed, swim state and position relative to the owner.
 Birds use the position word for the endpoint of the current dive.
 
-The low three bits of `PlayerView.pet` identify the species. The remaining
-bits identify its visible coat. Only the active animal's coat travels in
-snapshots. [The private roster](../server/crawler/src/companions.rs)
-stores all three coat choices as base-three digits in the same save byte
-as the active species. Switching, recalling and crossing a doorway preserve
-each animal's look. In the pet menu, choose a swatch or press **minus** to cycle
-the current animal's coat.
+A greeting is a one-shot order for the current species (`0x300 | kind`).
+While the action is idle, the low five bits of `pet_status` count down
+from 30 in steps of four room ticks. A value of 31 briefly signals a
+declined request. An attack owns the same bits during combat and always
+takes priority. The room checks the walk to the hand and back to heel.
+The [greeting](src/greeting.rs) coordinates the player's pose with the
+animal's head, using the same clock for both. A local [camera](src/render/portrait.rs)
+frames the pair independently of the player's movement and aim.
 
-[Quadrupeds](src/quadruped.rs) use original, species-specific lofts and
-rest skeletons. Each frame the stride solver fits four feet to the terrain.
-The colour and shadow passes use the same joints. Players share two mesh
-resolutions per species. Only the near mesh carries individual guard hairs.
-The environment uses the animal's location for wakes, grass, contact shadows
-and footprints. In third person, **0** moves the orbit to the animal and
-**Escape** restores the player's camera.
+In `PlayerView.pet`, bits 0–2 identify the species, 3–4 the coat and
+5–6 the equipped charm. Bit 7 marks a fully trained animal wearing a charm.
+The public snapshot only describes the active pet. The [private roster](../server/crawler/src/companions.rs)
+stores the three coats as base-three digits in the same save byte as
+the active species. [Each bond](../server/crawler/src/training.rs) has
+its own XP and timestamped equipment choice. A private training event
+updates the owner's menu. Both the client and the room use the generated
+[combat rules](../server/rooms/src/zone/companion.rs).
 
-[Companion audio](audio/src/companion.rs) combines synthesized wings,
-impacts and bells with four original animal calls generated using OpenAI
-Sound. The [trimmed calls](audio/clips/) are 24 kHz, 16-bit mono PCM.
-The Habitats audio worklet decodes them from the Wasm module, so the
-browser needs no additional fetch or audio permission beyond enabling Sound.
+Each animal shares a [bevelled setting](src/charm.rs) with the two
+reliefs. The collar uses one on each side. The birds wear one at the
+keel on a leather loop. The vertex program selects the visible relief in
+both the colour and the shadow pass. Switching gear takes no additional
+draws or shader compilation. To regenerate the portrait atlas after changing
+an animal, run `node renderer/companion-portraits.mjs` from this demo
+after building the renderer and installing the client browser dependencies.
+
+One [model cache](src/render/companion_models.rs) serves all owners.
+A selection starts a [worker](../client/src/mobpit/companion-worker.ts)
+while the order travels to the room. Another player's animal requests
+detail when it first comes close. The worker uses the same compiled
+WebAssembly module as the game and transfers the vertex and index arrays.
+The page runs one job at a time and releases the worker after each transfer.
+An animal can already move, land a hit or take off on its distant mesh.
+Swapping in the detailed mesh keeps its pose and action clock intact.
+Blocked workers and standalone replays build on the page. The shadow and
+colour passes bind the same buffers, with the pigment in the spare tangent.
+
+[Quadrupeds](src/quadruped.rs) share one close mesh and one distant mesh per
+species. The [skin builder](src/quadruped/volume.rs) joins the torso, neck
+and legs into one surface. On the close mesh the [groom](src/quadruped/groom.rs)
+samples that surface by area, carrying pigment, joint weights and normals
+into each lock. The colour and shadow passes share the pose, including the
+longer coats and the swing of each [collar](src/quadruped/collar.rs)
+pendant. The mesh test caps the two resolutions at 80,000 and 16,000
+triangles. Switching coats reuses the existing mesh. The [eye sockets](src/quadruped/orbit.rs)
+are cut into each skull. A mesh test verifies that the outer edge of the
+lid stays under the fur and the centre clears the skin through a blink.
+
+The [track](src/quadruped/track.rs) smooths the pet in world coordinates
+before the [gait solver](src/quadruped/gait.rs) measures travel. Feet stay
+planted through turns, with a separate slope under each pad. The
+[toes](src/quadruped/feet.rs) spread under load and gather as the foot
+lifts. The same contacts drive shadows and [tracks](src/render/tread.wgsl).
+On a bank the shader measures the print along the slope. Look for the
+narrower hind paws, the dog's claw marks and the ridge of sand between the
+two halves of a hoof.
+
+Wakes and grass respond at the animal's location, even when the owner
+has crossed a room boundary. Near your pet, [flowering stalks](src/render/grass/grow.wgsl)
+bend clear of loaded feet. When the animal sits, [low leaves](src/cover.wgsl)
+fold under the haunches and the resting [tail](src/quadruped/tail.rs).
+The roots stay in place as the animal gets up. A leap releases the
+pressure. Water plants still follow the current.
+
+The [contact shadows](src/render/climate.wgsl) follow the slope under
+the paws. The nearest four animals share a buffer with the ground and
+foliage. When a pet tucks its feet close together, only the strongest
+contact darkens the light beneath its body.
+
+A swimmer paddles with its tail trailing behind and shakes off water on
+the bank. The [wet coat](src/quadruped/wet.rs) darkens and clumps at the
+waterline and dries gradually. The shake and spray respect reduced motion.
+
+In third person **0** moves the orbit to the animal. Zooming in moves
+the aim from the chest to the animated head. A short orbit also scales the
+[foliage cutaway](src/cover.wgsl) to the animal. Leaves in front of the
+lens fade while the plants behind the subject stay visible. **Escape**
+restores the player's camera.
+
+With **Sound** enabled in Habitats, your animal's [paws or hooves](audio/src/arms/cues/paws.rs)
+land on firm ground, loose soil, snow or shallow water. The sound follows
+the same feet as the prints. A wet coat swishes in time with each turn of
+the head. The [worklet](ports/sound.md#ground-companions) combines synthesis
+with four [animal calls](audio/src/companion.rs) and fourteen short contacts
+generated using OpenAI Sound. The [trimmed clips](audio/clips/) are 24 kHz
+mono PCM. The five softer [responses to greetings](audio/src/companion/reply.rs)
+use a separate 16 kHz bank. All clips live in the optional audio module.
 
 ### Melee combat
 

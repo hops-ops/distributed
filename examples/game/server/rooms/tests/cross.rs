@@ -10,8 +10,9 @@ use std::time::Duration;
 use distributed_game::collide::layer;
 use distributed_game::protocol::ServerMessage;
 use distributed_game::{
-    ClientId, FactQueue, GameEvent, GameInput, HandoffRequest, HostConfig, ManualClock, Outbound,
-    PlayerId, Role, TicketClaims, Viewer, Zone, ZoneHost,
+    ClientId, FactOutcome, FactQueue, FactReceipt, FactSettlement, GameEvent, GameInput,
+    HandoffRequest, HostConfig, ManualClock, Outbound, PlayerId, Role, TicketClaims, Viewer, Zone,
+    ZoneHost,
 };
 use game_sim::mobpit::encounter::{Phase, NEAREST, RUNE_TICKS, TELEGRAPH_TICKS};
 use game_sim::mobpit::{room_ground, room_zone};
@@ -116,11 +117,25 @@ fn visitors(room: &ZoneHost<MobPit>, own: usize) -> usize {
 fn a_laser_through_a_doorway_kills_a_mob_next_door_for_the_shooter() {
     let clock = ManualClock::new();
     let mut a = host("pit.0.0", &clock);
-    let mut b = host("pit.1.0", &clock);
+    let (facts, script) = FactQueue::scripted(64);
+    let mut b = host("pit.1.0", &clock).with_facts(facts.with_journal());
     let (client, ana) = join(&mut a, "ana");
     // Someone in the room next door (it ticks; in the game, the shooter's
     // page keeps it awake from beside the doorway).
     join(&mut b, "bo");
+    // A dog on Ana's side should earn the bond, even though the player
+    // and animal cannot be looked up in the room that records the kill.
+    a.push_input(
+        client,
+        1,
+        0,
+        &PitInput {
+            buttons: PitInput::BED_TWO | PitInput::NO_COMP | PitInput::DIVE,
+            shot: 4,
+            ..PitInput::default()
+        }
+        .to_payload(),
+    );
     for _ in 0..3 {
         tick(&mut a, &mut b, &clock);
     }
@@ -156,7 +171,7 @@ fn a_laser_through_a_doorway_kills_a_mob_next_door_for_the_shooter() {
     for n in 1..=20u16 {
         a.push_input(
             client,
-            u32::from(n),
+            u32::from(n) + 1,
             a.tick() as u32,
             &PitInput {
                 buttons: PitInput::FIRE | PitInput::NO_COMP,
@@ -199,6 +214,42 @@ fn a_laser_through_a_doorway_kills_a_mob_next_door_for_the_shooter() {
         .find(|f| f.principal() == Some("ana"))
         .expect("a kill fact for ana");
     assert!(kill.key().contains("pit.1.0"), "{}", kill.key());
+    assert_eq!(kill.input()["companion"], game_sim::mobpit::companion::DOG);
+
+    // The receipt comes back to Ana, including her dog's private XP.
+    // No further kill or reconnect in pit.0.0 should be needed.
+    let award = mobpit_crawler::Crawler::default()
+        .record_kill("ana", serde_json::from_value(kill.input().clone()).unwrap())
+        .unwrap();
+    script.push(
+        b.tick(),
+        FactSettlement {
+            command: kill.command().into(),
+            key: kill.key().into(),
+            outcome: FactOutcome::Committed(FactReceipt {
+                payload: serde_json::to_value(&award).unwrap(),
+                replayed: false,
+            }),
+        },
+    );
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        // tick returns events on the second endpoint.
+        seen.extend(tick(&mut b, &mut a, &clock));
+        pump(&mut a, &mut b);
+    }
+    assert!(seen.iter().any(|e| matches!(e, PitEvent::Profile(p)
+        if p.xp == award.total_xp && p.source == "settled")));
+    assert!(seen
+        .iter()
+        .any(|e| matches!(e, PitEvent::Training { xp, earned: true, .. }
+        if xp == &[0, 0, award.xp as u8, 0, 0])));
+    assert!(seen
+        .iter()
+        .any(|e| matches!(e, PitEvent::Saved { ok: true, key, x, .. }
+        if key == kill.key() && (*x - 24.).abs() < 0.5)));
+    assert_eq!(a.zone().stats().pending, 0);
+    assert_eq!(b.zone().stats().pending, 0);
 }
 
 #[test]

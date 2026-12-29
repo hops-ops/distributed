@@ -761,16 +761,37 @@ timers through doorways.
 **Companions in WebGPU.** Press **9** or click **Pets** above the XP
 bar to choose a companion or recall it. **7** cycles through all five
 and recall. Press **8** or click the ability to use it. There is one
-12-second cooldown across all companions, including after a switch.
-In third person, press **0** to focus on your dog, cat or goat.
-Drag to orbit, then press **0** or **Escape** to return to the player.
+shared cooldown across all companions, including after a switch. It starts
+at 12 seconds.
+In third person, press **0** to focus on your companion. Drag to orbit.
+Scroll in for a portrait that follows the animal’s head. The camera widens
+as a bird takes flight and moves in as it perches on your shoulder.
+For a dog, cat or goat, the player fades out up close. Scroll back to
+include both of you. Press **0** or **Escape** to restore the player’s view.
 Press **minus** to cycle the active animal's coat, or select a swatch in
 **Pets**. Bramble has sable, black and tan, and frost coats. Miso has
 ginger, silver and tuxedo. Flint has chestnut, ivory and slate.
-Each animal keeps its own coat after a switch, recall or login.
+Silver, frost and ivory have longer fur. Each animal keeps its own coat
+after a switch, recall or login.
 Changing a coat leaves combat, cooldowns and your shared level alone.
+Turn on **Sound** in Habitats to hear your pet's paws or hooves on
+different surfaces and the shake after a swim.
 With weapons holstered, press left or right on the D-pad to cycle,
 up to use the ability, and down to toggle the close camera.
+
+To greet your companion, holster your weapon and stand still in an
+open spot on dry ground. Wait for combat to end and your pet to catch up.
+Open **Pets** with **9** or the controller's Menu button. Choose the
+heart to pet Bramble or Miso, scratch Flint, or call Ember or Rime to
+your shoulder. On wide screens, press Left from the roster, then Enter
+or A. With **Sound** on, listen for a chirp, hoot, snuffle, purr or bleat
+as your pet responds. Other players can see the greeting. It lasts four
+seconds and gives no XP. Move, attack or use an ability to end it early.
+
+In third person the camera moves in to frame you together, then eases
+back out. You can still drag and zoom. Switch to first person or a
+companion portrait to take back the camera for the rest of the greeting.
+Reduced motion keeps your chosen view.
 
 | Companion | Automatic attack at level 1 | Ability at level 1 | Unlock at level 2 |
 | --- | --- | --- | --- |
@@ -792,10 +813,47 @@ toward your character. Each level through 13 adds one damage to automatic
 attacks and two damage or healing to Stoop, Mend, Pounce and Charge.
 Your choice and the cooldown persist with your character.
 
-Birds settle on your shoulder when you stop. Ground animals follow on foot,
-paddle through deep water and rest or graze when you linger. Companions
-wait while you drive or respawn. Other WebGPU players see the same
-companion. Enable **Sound** in Habitats to hear calls and attacks. The
+Open **Pets** to check each animal’s bond and compare its two charms.
+An active companion gets its own copy of your kill XP, even if you land
+the finishing blow. A tier 1, 2 or 3 enemy gives 10, 25 or 60 bond XP.
+A boss gives 200. Recalled pets and pets stowed while driving earn none.
+Only you see your team's progress. Other players see the equipped charm
+on the collar or breast.
+
+A shot through a doorway credits the companion you had when you fired.
+The room where the enemy died saves the kill once, then sends the result
+to your room. If you cross several rooms or disconnect before it arrives,
+the next profile load restores the saved XP.
+
+| Bond | Total XP | Fang improves the automatic attack | Star improves the signature ability |
+| --- | ---: | --- | --- |
+| 1 | 0 | Locked | Locked |
+| 2 | 10 | +1 damage | +4 damage or healing, or +1 s of Guard |
+| 3 | 40 | +1 damage, 0.2 s faster | +4 or +1 s of Guard, 11 s cooldown |
+| 4 | 100 | +2 damage, 0.2 s faster | +8 or +2 s of Guard, 11 s cooldown |
+| 5 | 200 | +2 damage, 0.4 s faster | +8 or +2 s of Guard, 10 s cooldown |
+
+The table shows the total bonus at each rank. Equip one charm per pet.
+You can switch or remove it for free once the ability is ready. An attack
+in flight keeps its original damage. At Bond 5 the charm gains a gold rim.
+On a standard controller with weapons holstered, **Menu** opens the book.
+Use the D-pad to move, **A** to select and **B** to close.
+
+Birds glide alongside you and settle on the shoulder pad when you stop.
+If an enemy leaves reach, the bird banks back without striking. Watch for
+the marks of the talons on impact. Mend sends two strands of light from
+Rime to the player. Green crosses appear when the room confirms the heal.
+Reduced motion keeps the crosses still and skips the trails.
+
+Ground animals follow on foot and leave paw or hoof prints in snow, sand
+and soft mud. At a room boundary a nearby pet keeps its stride if the way
+is clear. After you stop, watch Bramble tilt his head, Miso blink slowly
+and Flint nod as they look up at you. Ground animals paddle through
+deep water and shake off at the first quiet stop. Reduced motion skips
+the shake. Pause for a few seconds to see Bramble sit and catch a
+breath, Miso settle with tail curled around both front paws, or Flint graze.
+Companions wait while you drive or respawn. Other WebGPU players see the
+same companion. Enable **Sound** in Habitats to hear calls and attacks. The
 Babylon page has no companion controls or models.
 
 **Jumping** is part of the predicted step: Mob Pit's state is the Arena

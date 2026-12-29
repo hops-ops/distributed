@@ -18,6 +18,7 @@ pub(super) struct Trail {
     heading: f32,
     speed: f32,
     size: Size,
+    reach: f32,
     support: MobSupport,
     contact: Option<landscape::MobContact>,
     steps: VecDeque<Point>,
@@ -104,6 +105,29 @@ impl Field<'_> {
         prev
     }
 
+    /// The walk sweep fits the shoulders. At heel, keep enough space
+    /// beyond them for the muzzle. A short ray at chin height sees the
+    /// end of a ramp without treating its climbable slope as a wall.
+    fn at_heel(&self, spot: Point, face: f32, size: Size, reach: f32) -> Point {
+        let z = floor_at(self.movement.ground(), spot[0], spot[1]);
+        let (sin, cos) = face.sin_cos();
+        let room = reach + 0.055;
+        let ray = Ray::new(
+            [spot[0], spot[1], z + size.height * 0.49],
+            [cos, sin, 0.],
+            room,
+        )
+        .mask(rooms::LAYER_SOLID | rooms::LAYER_RAMP | rooms::STREET_SOLIDS);
+        let Some(hit) = self.solids.raycast(&ray) else {
+            return spot;
+        };
+        if distributed_game::collide::walkable(hit.normal) {
+            return spot;
+        }
+        let back = room - hit.distance;
+        [spot[0] - cos * back, spot[1] - sin * back]
+    }
+
     fn open(&self, from: Point, to: Point, size: Size) -> bool {
         distance(self.walk(from, to, size), to) < 0.005
     }
@@ -111,17 +135,51 @@ impl Field<'_> {
 
 impl Trail {
     pub fn start(field: &Field<'_>, s: MoveState, face: f32, kind: u8) -> Self {
+        Self::arrive(field, s, face, kind, None)
+    }
+
+    pub fn arrive(
+        field: &Field<'_>,
+        s: MoveState,
+        face: f32,
+        kind: u8,
+        pose: Option<GroundPose>,
+    ) -> Self {
         let size = Size::of(kind);
+        let reach = strike_reach(kind);
         let home = [s.x, s.y];
-        let at = stations(s, face, size.heel)
-            .into_iter()
-            .find(|&p| field.open(home, p, size))
-            .unwrap_or(home);
+        // A nearby follower shares the strip of walkable ground in the
+        // doorway. Keep its gait there, but do not resume a distant charge
+        // or jump a new wall to reach the old position.
+        let carried = pose.and_then(|p| {
+            let at = [s.x + p.offset[0], s.y + p.offset[1]];
+            if distance(home, at) > 2.8 || !field.open(home, at, size) {
+                return None;
+            }
+            // Preserve a running stride through the doorway. A stopped
+            // animal may now face a wall that the old room could not see.
+            let rest = if p.speed == 0. {
+                field.at_heel(at, p.yaw, size, reach)
+            } else {
+                at
+            };
+            (rest == at || (distance(home, rest) <= 2.8 && field.open(home, rest, size)))
+                .then_some((rest, p.yaw, p.speed.min(10.5)))
+        });
+        let (at, heading, speed) = carried.unwrap_or_else(|| {
+            let at = stations(s, face, size.heel)
+                .into_iter()
+                .map(|p| field.at_heel(p, face, size, reach))
+                .find(|&p| field.open(home, p, size))
+                .unwrap_or(home);
+            (at, face, 0.)
+        });
         let mut trail = Self {
             at,
-            heading: face,
+            heading,
             size,
-            speed: 0.,
+            reach,
+            speed,
             support: Default::default(),
             contact: None,
             steps: VecDeque::from([home]),
@@ -179,11 +237,72 @@ impl Trail {
     fn advance(&mut self, field: &Field<'_>, to: Point, dt: f32) {
         let next = field.walk(self.at, to, self.size);
         self.speed = distance(self.at, next) / dt;
-        if self.speed > 0.045 {
-            self.heading = (next[1] - self.at[1]).atan2(next[0] - self.at[0]);
-        }
         self.at = next;
         self.settle(field);
+    }
+
+    /// Turn along the short arc and return how much of it is left.
+    /// At heel the paws can finish turning without any translation.
+    fn turn(&mut self, yaw: f32, dt: f32) -> f32 {
+        if self.heading == yaw {
+            return 0.;
+        }
+        let (s, c) = (yaw - self.heading).sin_cos();
+        let delta = s.atan2(c);
+        let limit = 9. * dt;
+        let remaining = delta - delta.clamp(-limit, limit);
+        self.heading = yaw - remaining;
+        remaining.abs()
+    }
+
+    // Let the animal come to the hand on its current side. Both walks
+    // have to be clear. A wall between the two must block a greeting
+    // even when the animal can reach the spot on its own.
+    pub fn greet(
+        &mut self,
+        field: &Field<'_>,
+        s: MoveState,
+        face: f32,
+        kind: u8,
+        elapsed: u16,
+    ) -> bool {
+        let (sin, cos) = face.sin_cos();
+        let home = [s.x, s.y];
+        let side = (self.at[0] - s.x) * sin - (self.at[1] - s.y) * cos;
+        if side.abs() < 0.34 || (face - self.heading).cos() < 0.55 || self.support.travel == SWIM {
+            return false;
+        }
+        let (across, ahead, turn) = match kind {
+            CAT => (0.575, 0., 0.24),
+            GOAT => (0.89, -0.083, 0.21),
+            _ => (0.796, -0.038, 0.27),
+        };
+        let sign = side.signum();
+        let yaw = face + sign * turn;
+        let spot = [
+            s.x + sin * across * sign + cos * ahead,
+            s.y - cos * across * sign + sin * ahead,
+        ];
+        let d = distance(self.at, spot);
+        if d > 0.82
+            || (self.support.z - s.z).abs() > 0.13
+            || (floor_at(field.movement.ground(), spot[0], spot[1]) - s.z).abs() > 0.1
+            || field.at_heel(spot, yaw, self.size, self.reach) != spot
+            || !field.open(home, spot, self.size)
+            || !field.open(self.at, spot, self.size)
+        {
+            return false;
+        }
+        let dt = f32::from(elapsed.min(9)) * movement::DT;
+        self.turn(yaw, dt);
+        let speed = (d * 7.5).min(1.19).min(self.speed + 13. * dt);
+        let t = if d < 0.012 {
+            1.
+        } else {
+            (speed * dt / d).min(1.)
+        };
+        self.advance(field, toward(self.at, spot, t), dt);
+        self.support.travel != SWIM
     }
 
     pub fn follow(&mut self, field: &Field<'_>, s: MoveState, face: f32, elapsed: u16) {
@@ -196,11 +315,20 @@ impl Trail {
         if distance(self.at, spots[1]) < distance(self.at, spots[0]) {
             spots.swap(0, 1);
         }
+        // Query only the first choice on the common clear path. The
+        // corrected spot must still pass the same two walk sweeps.
+        let mut choices = spots
+            .into_iter()
+            .map(|p| field.at_heel(p, face, self.size, self.reach))
+            .peekable();
         // At rest, refresh water and ice but avoid sweeping the whole
         // formation on every tick in a room full of stationary players.
-        if distance(self.at, spots[0]) < 0.016 {
+        if choices
+            .peek()
+            .is_some_and(|&p| distance(self.at, p) < 0.016)
+        {
             self.speed = 0.;
-            self.heading = face;
+            self.turn(face, dt);
             self.settle(field);
             return;
         }
@@ -210,8 +338,7 @@ impl Trail {
         // before resorting to the owner's trail around obstructions.
         let d = distance(self.at, home);
         let count = if d < 2.5 { spots.len() } else { 1 };
-        let target = if let Some(spot) = spots
-            .into_iter()
+        let target = if let Some(spot) = choices
             .take(count)
             .find(|&p| field.open(home, p, self.size) && open(p))
         {
@@ -227,24 +354,50 @@ impl Trail {
                 .unwrap_or(home)
         };
         let d = distance(self.at, target);
-        let max = (10.5 * self.support.pace).max(5.);
-        let speed = (6.1 * d).min(max).min(self.speed + 33. * dt);
+        // The return path after a hit often starts almost straight
+        // behind the animal. Set the feet first, then open the stride
+        // as the hips come around. Keep the swept path to the waypoint.
         let t = if d < 0.016 {
+            self.turn(face, dt);
             0.
+        } else if (d < 0.39 || (d < 0.56 && s.vx.hypot(s.vy) < 0.12))
+            && self.speed < 1.6
+            && (self.heading - face).cos() > 0.84
+        {
+            // At a standstill allow the full diagonal step from a hand
+            // back to heel. An about-face and back turns the animal away
+            // from a second invitation and makes the paws scramble.
+            self.turn(face, dt);
+            let speed = (6.1 * d).min(1.4).min(self.speed + 33. * dt);
+            (speed * dt / d).min(1.)
         } else {
+            let yaw = (target[1] - self.at[1]).atan2(target[0] - self.at[0]);
+            let remaining = self.turn(yaw, dt);
+            let align = (1. - (remaining / 1.21).powi(2)).max(0.);
+            let max = (10.5 * self.support.pace).max(5.) * align;
+            let speed = (6.1 * d).min(max).min(self.speed + 33. * dt);
             (speed * dt / d).min(1.)
         };
         self.advance(field, toward(self.at, target, t), dt);
-        if self.speed < 0.12 {
-            self.heading = face;
-        }
     }
 
+    fn gap(&self, m: &Mob) -> f32 {
+        distance(self.at, [m.x, m.y]) - tier_stats(m.tier).3 - self.reach
+    }
+
+    // A mob can run into us during the windup. Make space for the head
+    // or paw instead of diving through the target. The usual sweep in
+    // advance() still limits any step back against a wall.
     fn contact(&self, m: &Mob) -> Point {
         let to = [m.x, m.y];
-        let reach = tier_stats(m.tier).3 + 0.92 * self.size.height * 0.5;
-        let t = 1. - reach / distance(self.at, to).max(reach);
-        toward(self.at, to, t)
+        let d = distance(self.at, to);
+        let reach = tier_stats(m.tier).3 + self.reach;
+        if d < 0.001 {
+            let (s, c) = self.heading.sin_cos();
+            [self.at[0] - reach * c, self.at[1] - reach * s]
+        } else {
+            toward(self.at, to, 1. - reach / d)
+        }
     }
 
     /// The owner and the pet must both have a clear approach. A ray at
@@ -268,7 +421,7 @@ impl Trail {
                     .solids
                     .raycast(&Ray::new(at, dir, len).mask(LASER_MASK))
                     .is_none())
-            && field.open(self.at, self.contact(m), self.size)
+            && (self.gap(m) <= 0. || field.open(self.at, self.contact(m), self.size))
     }
 
     pub fn rush(&mut self, field: &Field<'_>, m: &Mob, before: u8, elapsed: u16) -> bool {
@@ -277,6 +430,11 @@ impl Trail {
         let t = (f32::from(elapsed) / remaining).min(1.);
         self.advance(field, toward(self.at, self.contact(m), t), dt);
         self.heading = (m.y - self.at[1]).atan2(m.x - self.at[0]);
-        distance(self.at, self.contact(m)) < 0.02
+        if t == 1. {
+            // Feet hold here for the impact. The return starts at rest
+            // even if the approach used the full speed of a charge.
+            self.speed = 0.;
+        }
+        self.gap(m) < 0.02
     }
 }

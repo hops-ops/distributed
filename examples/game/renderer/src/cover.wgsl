@@ -58,8 +58,44 @@ fn deform(position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
         * (1.0 - smoothstep(0.4, 1.6, abs(world.y - center.y - 0.45)))
         * min(1.0, radius * 10.0) * flex;
     let direction = delta / max(distance, 0.08);
-    let shove = direction * push * 0.87;
-    return position + vec3(sway + shove.x, lift - 0.12 * sway - push * 0.51, 0.42 * sway + flutter + shove.y);
+    var shove = direction * push * 0.87;
+    var lower = push * 0.51;
+    let guide = climate.companions[0].guide;
+    if guide.z<0. && flex>0. && !wet {
+        // Part soft leaves around the moving shoulders. The foliage
+        // springs back under a leap without disturbing stone or reeds.
+        let pet=climate.companions[0].center;
+        let heading=guide.xy*vec2(1.,-1.);
+        let p=(world-pet.xyz)/pet.w;
+        let lateral=p.xz-heading*clamp(dot(p.xz,heading),-.39,.52);
+        let side=length(lateral);
+        let envelope=(1.-smoothstep(.19,.76,side))*(1.-smoothstep(.25,.90,abs(p.y-.27)));
+        let pressure=flex*envelope*climate.companions[0].floor.w*(1.-smoothstep(.03,.49,guide.w));
+        shove+=lateral/max(.14,side)*pressure*.54*pet.w;
+        lower+=pressure*.57;
+        // A rosette may be stiff in the breeze and still yield under
+        // a foot. Bend the leaf down to the local ground, leaving its
+        // root free of any vertical offset.
+        if side<.69 && abs(p.y)<.68 {
+            let at=vec2(dot(p.xz,heading),dot(p.xz,guide.yx));
+            let ground=climate.companions[0].floor;
+            let bed=dot(ground.xy,at);
+            let h=p.y-bed;
+            var load=rest_load(at,ground);
+            var sole=0.;
+            for(var i=0u;i<4u;i++) {
+                let pad=climate.companions[0].pads[i];
+                let d=length((at-pad.xz)*vec2(.78,1.));
+                sole=max(sole,pad.w*(1.-smoothstep(.064,.146,d)));
+            }
+            load=max(load,sole);
+            let flatten=load*ground.w*(1.-smoothstep(.18,.37,h));
+            let bend=clamp((h-.006*(1.-sole))*pet.w,0.,.18)*flatten;
+            lower=max(lower,bend);
+            shove+=lateral/max(.094,side)*bend*.56;
+        }
+    }
+    return position + vec3(sway + shove.x, lift - 0.12 * sway - lower, 0.42 * sway + flutter + shove.y);
 }
 
 var<private> leaf_relief:f32;
@@ -186,7 +222,18 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let between=smoothstep(.50,1.42,climate.edge.z+s.view_position.z);
     let radius=clamp(distance/max(1.,climate.edge.z),.32,1.);
     let center=length(s.view_position.xy*vec2(1.2,.82))/radius;
-    let cut=between*(1.-smoothstep(.56,1.03,center));
+    var cut=between*(1.-smoothstep(.56,1.03,center));
+    // A perched bird or cat can be closer than the start of the
+    // normal cutaway. Scale the near cone to the pet, taper it out
+    // at the focus plane and leave stones and the ground untouched.
+    let span=climate.fog.z;
+    if span>0. && !mineral {
+        let depth=-s.view_position.z;
+        let front=smoothstep(.002,.132*span,climate.edge.z-depth);
+        let width=max(.1*span,min(depth,.92*span));
+        let q=s.view_position.xy/(vec2(.66,.464)*width)-vec2(0.,.092);
+        cut=max(cut,front*(1.-smoothstep(.82,1.28,length(q))));
+    }
     // A diver can swim into soft reef growth. Keep the immediate eye
     // clear in first-person view while the surrounding reef stays visible.
     let dive_eye=climate.edge.w>.015 && climate.edge.z<.25;
@@ -221,5 +268,10 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     if carved {vein_relief=0.;}
     let tissue_color=winter*(1.+vein_relief)*mix(vec3(1.),young,select(0.,.64,blade));
     leaf_pigment=tissue_color*(1.-frost);
-    return vec4(mix(tissue_color,SNOW,select(.73,.95,carved)*frost),skin.a);
+    // The same contact darkens the leaf that folds beneath a paw.
+    var pigment=mix(tissue_color,SNOW,select(.73,.95,carved)*frost);
+    if terrestrial>0. && !mineral {
+        pigment*=paw_shade(s.position);
+    }
+    return vec4(pigment,skin.a);
 }

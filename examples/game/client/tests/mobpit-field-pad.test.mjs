@@ -41,3 +41,21 @@ test('holstering a weapon with Up and resuming or replacing a pad cannot trigger
 	input.reset();
 	assert.equal(input.read(pad(10), false), undefined);
 });
+
+test('a menu press never casts, and confirming a pet does not jump on close', () => {
+	const input = new FieldPad();
+	input.read(pad(), false);
+	assert.equal(input.read(pad(9), false), 'menu');
+	assert.equal(input.read(pad(9), false, true), undefined);
+	for (const [key, action] of [[12, 'up'], [13, 'down'], [14, 'left'], [15, 'right'], [1, 'back'], [0, 'accept']]) {
+		input.read(pad(), false, true);
+		assert.equal(input.read(pad(key), false, true), action);
+		assert.equal(input.read(pad(key), false, true), undefined);
+	}
+	assert.equal(input.consumed, true);
+	assert.equal(input.read(pad(0), false), undefined);
+	assert.equal(input.consumed, true);
+	input.read(pad(), false);
+	assert.equal(input.consumed, false);
+	assert.equal(input.read(pad(12), false), 'ability');
+});

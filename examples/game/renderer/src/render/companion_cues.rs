@@ -1,11 +1,22 @@
-//! The authority confirms a four-second guard or the contact half of a
-//! strike. Keep the impact fixed where it landed as the animal runs home.
+//! One depth-tested ribbon mesh shared by all companion abilities.
+//! Each animal creates a node on demand and reuses it between casts.
 use super::*;
-use game_sim::mobpit::companion::{CHARGE, FLIGHT, GUARD, POUNCE, STRIKE};
+use game_sim::mobpit::companion::{GUARD, MEND};
+
+#[derive(Default)]
+pub(super) struct Signal {
+    pub action: u8,
+    pub progress: f32,
+    pub time: f32,
+    pub scale: f32,
+    pub at: Vector3,
+    pub heading: f64,
+    pub reduced: bool,
+}
 
 pub(super) struct Ribbons {
-    geometry: Arc<BufferGeometry>,
-    material: Arc<Material>,
+    pub geometry: Arc<BufferGeometry>,
+    pub material: Arc<Material>,
 }
 
 pub(super) struct Cue {
@@ -13,6 +24,19 @@ pub(super) struct Cue {
     anchor: Vector3,
     heading: f64,
     active: u8,
+}
+
+impl Cue {
+    fn hide(&mut self, gpu: &mut GpuApp) -> Result<(), String> {
+        if self.active != 0 {
+            gpu.scene_mut()
+                .get_mut(self.node)
+                .map_err(|e| e.to_string())?
+                .visible = false;
+            self.active = 0;
+        }
+        Ok(())
+    }
 }
 
 impl Ribbons {
@@ -24,7 +48,7 @@ impl Ribbons {
         props.transparent = true;
         props.force_single_pass = true;
         props.vertex_program = Some(Arc::new(
-            ShaderProgram::new(gpu.renderer(), include_str!("cues.wgsl"), &[])
+            ShaderProgram::new(gpu.renderer(), include_str!("companion-cues.wgsl"), &[])
                 .await
                 .map_err(|e| e.to_string())?,
         ));
@@ -53,25 +77,23 @@ impl Ribbons {
         })
     }
 
+    /// Retain the small mesh between casts. A ward follows the wearer.
+    /// A strike stays at the initial world point through room rebases.
     pub fn sync(
         &self,
         gpu: &mut GpuApp,
         root: Object3D,
-        w: &mut Walker,
+        slot: &mut Option<Cue>,
         e: &Drawn,
-        step: &GroundPose,
-        age: f32,
+        signal: Option<Signal>,
     ) -> Result<(), String> {
-        let state = e.pet_status as u8;
-        let remaining = state & 31;
-        let action = state >> 5;
-        let guard = step.guard > 0;
-        let contact = matches!(action, STRIKE | CHARGE | POUNCE) && remaining <= FLIGHT / 2;
-        let show = guard || contact;
-        if !show && w.cue.is_none() {
+        let Some(signal) = signal else {
+            if let Some(cue) = slot {
+                cue.hide(gpu)?;
+            }
             return Ok(());
-        }
-        if w.cue.is_none() {
+        };
+        if slot.is_none() {
             let node = gpu
                 .spawn_with_material(
                     root,
@@ -80,44 +102,32 @@ impl Ribbons {
                     Default::default(),
                 )
                 .map_err(|e| e.to_string())?;
-            w.cue = Some(Cue {
+            *slot = Some(Cue {
                 node,
                 anchor: Vector3::ZERO,
                 heading: 0.,
                 active: 0,
             });
         }
-        let Some(cue) = &mut w.cue else {
+        let Some(cue) = slot else {
             return Ok(());
         };
-        let node = gpu
-            .scene_mut()
-            .get_mut(cue.node)
-            .map_err(|e| e.to_string())?;
-        node.visible = show;
-        if !show {
-            cue.active = 0;
-            return Ok(());
-        }
         let owner = Vector3::new(
             f64::from(e.rx) * f64::from(ROOM_SIZE) + f64::from(e.x),
             f64::from(e.z),
             -f64::from(e.ry) * f64::from(ROOM_SIZE) - f64::from(e.y),
         );
-        let mode = if guard { GUARD } else { action };
-        if cue.active != mode {
-            let [x, y, z] = step.offset.map(f64::from);
-            cue.heading = f64::from(step.yaw);
-            let reach = f64::from(Breed(w.kind).scale()) * 0.56;
-            cue.anchor = owner
-                + Vector3::new(
-                    x + cue.heading.cos() * reach,
-                    z,
-                    -y - cue.heading.sin() * reach,
-                );
-            cue.active = mode;
+        if cue.active != signal.action {
+            cue.heading = signal.heading;
+            cue.anchor = owner + signal.at;
+            cue.active = signal.action;
         }
-        node.position = if guard {
+        let node = gpu
+            .scene_mut()
+            .get_mut(cue.node)
+            .map_err(|e| e.to_string())?;
+        node.visible = true;
+        node.position = if matches!(cue.active, GUARD | MEND) {
             Vector3::ZERO
         } else {
             cue.anchor - owner
@@ -125,21 +135,24 @@ impl Ribbons {
         node.quaternion = Quaternion::from_rotation_y(cue.heading);
         node.matrix_world_needs_update = true;
         node.render_order = 2;
-        let progress = if guard {
-            if action == GUARD {
-                1. - f32::from(remaining) / f32::from(FLIGHT)
-            } else {
-                1.
-            }
-        } else {
-            1. - f32::from(remaining) / f32::from(FLIGHT / 2)
-        };
         if let NodeKind::Mesh(m) = &mut node.kind {
             let uniforms = &mut Arc::make_mut(&mut m.materials[0])
                 .properties_mut()
                 .vertex_uniforms;
-            uniforms[0] = [f32::from(mode), progress, age, f32::from(e.pet_level)];
-            uniforms[1] = [Breed(w.kind).scale(), f32::from(w.kind), 0., 0.];
+            uniforms[0] = [
+                f32::from(signal.action),
+                signal.progress,
+                signal.time,
+                f32::from(e.pet_level),
+            ];
+            uniforms[1] = [
+                signal.scale,
+                f32::from(e.companion()),
+                f32::from(signal.reduced),
+                0.,
+            ];
+            let [x, y, z] = signal.at.as_vec3().to_array();
+            uniforms[2] = [x, y, z, 0.];
         }
         Ok(())
     }

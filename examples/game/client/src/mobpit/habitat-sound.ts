@@ -1,6 +1,8 @@
 // Browser-side controller for the import-free Rust AudioWorklet guest. The
 // main thread only transfers compact environmental state and controls the
 // native output gain. Synthesis and PCM mixing take place in the worklet.
+import { greeting } from './companion-input.ts';
+
 const ROOT = '/mobpit-renderer/';
 export const FRAME_LENGTH = 114;
 const FRAME_INTERVAL = 1000 / 30;
@@ -32,6 +34,8 @@ export class HabitatSound {
 	private lastSent = -Infinity;
 	private pet = 0;
 	private lastAction = 0;
+	private lastVisit = 0;
+	private answering = false;
 	private seenStrikes = new Set<number>();
 
 	private airfield: boolean;
@@ -129,6 +133,8 @@ export class HabitatSound {
 		this.attempt = undefined;
 		this.starting = undefined;
 		this.ready = false;
+		this.answering = false;
+		this.lastVisit = 0;
 		this.queue.length = 0;
 		const node = this.node;
 		const gain = this.gain;
@@ -202,19 +208,41 @@ export class HabitatSound {
 	private visibility(): void {
 		const context = this.context;
 		if (!context || context.state === 'closed') return;
-		if (document.hidden) void context.suspend().catch(() => {});
-		else if (context.state !== 'running') void context.resume().catch(() => {});
+		if (document.hidden) {
+			this.endGreeting();
+			this.lastVisit = 0;
+			void context.suspend().catch(() => {});
+		} else if (context.state !== 'running') void context.resume().catch(() => {});
 	}
 
-	/** Only a new summon or launch on this player triggers a call. */
+	private endGreeting(): void {
+		if (this.answering) this.node?.port.postMessage({ type: 'greeting', kind: 0 });
+		this.answering = false;
+	}
+
+	/** Only the local companion calls. Follow the clock even when muted so
+	 * a late start, re-enable or repeated frame cannot replay a sound. */
 	companion(kind: number, status: number): void {
 		const action = (status >> 5) & 7;
-		const cue = kind && (kind !== this.pet || (action && action !== this.lastAction));
-		this.pet = kind;
-		this.lastAction = action;
-		if (cue && this.ready && this.context?.state === 'running' && !document.hidden) {
-			this.node?.port.postMessage({ type: 'companion', kind, action });
+		const stamp = greeting(status) ? status & 255 : 0;
+		const changed = kind !== this.pet;
+		const audible = this.ready && this.context?.state === 'running' && !document.hidden;
+		if (!stamp || changed || !audible) this.endGreeting();
+		if (kind && audible) {
+			// Hand contact is earlier than the answering nod on the shoulder.
+			// Accept skipped snapshots but never play after the gesture.
+			const contact = kind === 1 ? 15 : kind === 2 ? 14 : 21;
+			if (!changed && !this.answering && this.lastVisit > contact &&
+				stamp <= contact && stamp >= contact - 3) {
+				this.node?.port.postMessage({ type: 'greeting', kind });
+				this.answering = true;
+			} else if (!stamp && (changed || (action && action !== this.lastAction))) {
+				this.node?.port.postMessage({ type: 'companion', kind, action });
+			}
 		}
+		this.pet = kind;
+		this.lastVisit = stamp;
+		this.lastAction = action;
 	}
 
 	/** Forward at most one control frame per ~33 ms. The Wasm-backed source

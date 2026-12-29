@@ -3,7 +3,10 @@
 //! Everything is mixed on the worklet thread without file or network I/O.
 use std::f32::consts::TAU;
 
+mod reply;
+
 pub struct Voice {
+    reply: reply::Reply,
     dt: f32,
     seed: u32,
     age: f32,
@@ -17,6 +20,7 @@ pub struct Voice {
 impl Voice {
     pub const fn new(rate: u32) -> Self {
         Self {
+            reply: reply::Reply::new(),
             dt: 1. / rate as f32,
             seed: 0x751cfa4b,
             age: 2.,
@@ -28,16 +32,22 @@ impl Voice {
         }
     }
 
+    pub fn greet(&mut self, kind: u32) {
+        self.reply.greet(kind);
+    }
+
     pub fn cue(&mut self, kind: u32, action: u32) {
         if !(1..=5).contains(&kind) || !(action <= 1 || action == kind + 1) {
             return;
         }
+        self.greet(0);
         self.kind = kind;
         self.action = action;
         self.age = 0.;
     }
 
     pub fn mix(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.reply.mix(self.dt, left, right);
         let special = self.action >= 2;
         let sample = match (self.kind, self.action) {
             (3, 0) => Some((BARK, 0.14, 1.)),
@@ -62,17 +72,16 @@ impl Voice {
                 (1. - x * x).powi(2)
             };
             if self.kind >= 3 {
-                let call = sample.map_or(0., |(source, gain, speed)| pcm(source, t * speed) * gain);
+                let call = sample.map_or(0., |(source, gain, speed)| {
+                    pcm(&source[44..], t * speed) * gain
+                });
                 let effect = match (self.kind, self.action) {
-                    // A short run of hooves followed by a single low impact.
+                    // Hooves follow the actual stride. The charge adds
+                    // air rushing past the horns and the low impact.
                     (5, 6) => {
-                        let hoof = pulse(0.047, 0.04)
-                            + pulse(0.167, 0.04)
-                            + pulse(0.271, 0.041)
-                            + pulse(0.35, 0.04);
-                        let ring = (t * TAU * 1098.).sin() + 0.46 * (t * TAU * 1561.).sin();
+                        let rush = 0.57 * air + 0.43 * self.low;
                         let blow = (t * TAU * (135. - 60. * t)).sin() + self.low * 0.61;
-                        0.036 * hoof * (air + 0.43 * ring) + pulse(0.51, 0.093) * 0.091 * blow
+                        0.045 * pulse(0.327, 0.223) * rush + pulse(0.51, 0.093) * 0.091 * blow
                     }
                     (4, 5) => 0.064 * (pulse(0.3, 0.22) + pulse(0.524, 0.062)) * air,
                     (_, 1) => 0.037 * (pulse(0.441, 0.113) * air + pulse(0.506, 0.061) * self.low),
@@ -116,9 +125,12 @@ const BLEAT: &[u8] = include_bytes!("../clips/bleat.wav");
 
 // Canonical mono 24 kHz, signed 16-bit PCM. Validate the fixed WAVE header
 // in the asset test and interpolate at the actual AudioContext rate.
-fn pcm(source: &[u8], t: f32) -> f32 {
-    let pos = 24000. * t;
-    let start = 44 + (pos as usize) * 2;
+pub(super) fn pcm(source: &[u8], t: f32) -> f32 {
+    interpolate(source, 24000. * t)
+}
+
+fn interpolate(source: &[u8], pos: f32) -> f32 {
+    let start = (pos as usize) * 2;
     let Some(pair) = source.get(start..start + 4) else {
         return 0.;
     };

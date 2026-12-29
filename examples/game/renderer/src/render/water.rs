@@ -553,6 +553,35 @@ impl WaterRenderer {
         Ok(())
     }
 
+    /// Once free of the coat a drop follows its own arc. Preserve the
+    /// sub-frame release time and the same phase origin as a footfall.
+    pub fn shed(
+        &mut self,
+        room: &RoomChunk,
+        pet: &Drawn,
+        local: bool,
+        mut drop: interaction::Droplet,
+    ) {
+        if self.reduced_motion {
+            return;
+        }
+        drop.position = hydrology::phase(
+            &room.context,
+            pet.x + drop.position[0],
+            pet.y + drop.position[1],
+        )
+        .map(|x| x * ROOM_SIZE);
+        drop.height += pet.z;
+        drop.born += self.real_time;
+        let priority = if local {
+            Priority::Local
+        } else {
+            Priority::Remote
+        };
+        let level = pet.z.max(room.stage([pet.x, pet.y]));
+        self.splashes.release(drop, level, priority);
+    }
+
     pub fn begin_contacts(&mut self, elapsed_ms: f64) {
         self.contacts.advance(elapsed_ms);
         let now = self.contacts.now();
