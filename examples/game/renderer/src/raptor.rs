@@ -1,6 +1,6 @@
 //! Original raptors in metres, +X forward and +Z to the right. Each feather
 //! is a cambered vane. UV.x carries a joint number plus distance across the
-//! shaft. UV.y carries length and, on the wing and tail, a pattern slot.
+//! shaft. UV.y carries length and, on the wing, tail and bill, a panel slot.
 //! Both passes use the same joint pivots.
 use std::f32::consts::{PI, TAU};
 
@@ -58,6 +58,22 @@ impl Plumage {
         let [rows, cols] = if self.distant { far } else { near };
         self.patch(joint, rows, cols, sample);
     }
+    // The gap between slots lets the fragment shader recover both the
+    // panel number and 0..1 length, even at a shared joint's endpoints.
+    fn panel(
+        &mut self,
+        (joint, slot): (u8, usize),
+        near: [u32; 2],
+        far: [u32; 2],
+        sample: impl FnMut(f32, f32) -> (Point, Point),
+    ) {
+        let start = self.uv.len();
+        self.grid(joint, near, far, sample);
+        for [_, t] in self.uv[start..].as_chunks_mut::<2>().0 {
+            *t += 2. * slot as f32;
+        }
+    }
+
     fn patch(
         &mut self,
         joint: u8,
@@ -135,20 +151,22 @@ impl Plumage {
 }
 
 #[cfg(test)]
+const LEVELS: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    const LEVELS: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
-
     #[test]
     fn color_and_shadow_can_deform_the_same_joints() {
-        let source = concat!(
-            "struct Pose {custom:array<vec4<f32>,7>}; var<private> u:Pose;\n",
+        let source = format!(
+            "struct Pose {{custom:array<vec4<f32>,{}>}}; var<private> u:Pose;\n{}{}",
+            flight::Uniforms::default().len(),
             include_str!("render/charm.wgsl"),
             include_str!("render/raptor.wgsl")
         );
-        let shader = naga::front::wgsl::parse_str(source)
-            .unwrap_or_else(|err| panic!("{}", err.emit_to_string(source)));
+        let shader = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|err| panic!("{}", err.emit_to_string(&source)));
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::empty(),

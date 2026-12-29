@@ -128,8 +128,32 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         let nod=motion.xy;
         let level=-u.custom[3].x*.78-.09;
         let reach=turn_head(vec3(motion.zw,0.),vec2(0.),body.w,level);
-        q=centre+reach+turn_head(p-centre,nod,body.w,level);
         var normal=n;
+        if joint==4 && u.custom[4].x>0. {
+            // Flatten the lid into the socket as it crosses the globe.
+            let owl=u.custom[3].y>.5;
+            let x=(uv.x-4.)*2.5;
+            let y=(2.*uv.y-1.-x*select(.14,.18,owl))/.81;
+            let dome=max(0.,1.-x*x-y*y);
+            let cover=smoothstep(.08,.96,u.custom[4].x);
+            let axis=normalize(p-centre);
+            // Retain support at the rim as the centre draws back.
+            q-=axis*(dome*(.6+.4*dome)*cover*select(.0047,.0069,owl));
+            normal=mix(select(-n,n,dot(n,axis)>0.),axis,cover);
+        } else if joint==6 && uv.y>=2. {
+            // The mouth lining stretches between the fixed upper bill
+            // and the rotating jaw. The tongue sits on the lower jaw.
+            let root=u.custom[7].zw;
+            let flex=select(1.,uv.y-4.,uv.y>=4. && uv.y<=5.);
+            let hinge=-u.custom[7].x*flex;
+            q=vec3(root+turn_feather(p.xy-root,hinge),p.z);
+            normal=vec3(turn_feather(n.xy,hinge),n.z);
+        } else if (joint==3 || joint==7) && u.custom[7].y>0. {
+            let shape=(p-vec3(.251,.047,0.))*vec3(16.,18.,14.);
+            let puff=(1.-smoothstep(.31,1.18,length(shape)))*u.custom[7].y;
+            q+=vec3(.0021,-.0053,.041*p.z)*puff;
+        }
+        q=centre+reach+turn_head(q-centre,nod,body.w,level);
         if joint==7 {
             // Blend each tuft into the curvature of the skull. Preserve
             // the tilt toward its tip without faceting the facial disc.

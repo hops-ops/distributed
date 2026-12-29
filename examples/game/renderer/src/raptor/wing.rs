@@ -21,25 +21,6 @@ const PRIMARY: [(f32, f32); 10] = [
     (-0.342, 0.606),
 ];
 
-// Leave a gap of one between blades so the fragment shader can
-// recover both the feather number and 0..1 length even at a vertex.
-// The ten primaries already have distinct joints and use slot zero.
-impl Plumage {
-    fn feather(
-        &mut self,
-        (joint, slot): (u8, usize),
-        near: [u32; 2],
-        far: [u32; 2],
-        sample: impl FnMut(f32, f32) -> (Point, Point),
-    ) {
-        let start = self.uv.len();
-        self.grid(joint, near, far, sample);
-        for [_, t] in self.uv[start..].as_chunks_mut::<2>().0 {
-            *t += 2. * slot as f32;
-        }
-    }
-}
-
 struct Fan {
     owl: bool,
     base: Vec3,
@@ -82,7 +63,7 @@ impl Fan {
             );
             let width = if self.owl { 0.046 } else { 0.039 };
             let ink = pigment.lerp(self.dark, 0.13 * s);
-            m.feather((TAIL, i), [12, 4], [7, 2], |t, u| {
+            m.panel((TAIL, i), [12, 4], [7, 2], |t, u| {
                 let v = 2. * u - 1.;
                 let spread = width * v * blade(t);
                 let mut p = a.lerp(b, t - 0.054 * v * v * ease(0.83, 1., t));
@@ -130,7 +111,7 @@ impl Fan {
         let cross = (b - a).cross(Vec3::Y).normalize();
         let ink = self.outer.lerp(self.dark, 0.23 * seed);
         let tip = if self.owl { self.outer } else { self.dark };
-        m.feather(blade_id, [14, 4], [8, 2], |t, u| {
+        m.panel(blade_id, [14, 4], [8, 2], |t, u| {
             let v = (2. * u - 1.) * side;
             let bias = if self.owl { 0.05 } else { 0.21 };
             let cut = ease(0.43 + 0.11 * seed, 0.67 + 0.12 * seed, t) * leading;
@@ -214,7 +195,7 @@ impl Fan {
                     (false, false) => (0.12, 0.03 + 0.119 * seed),
                 };
                 let ink = base.lerp(self.dark, seed * rust);
-                m.feather(
+                m.panel(
                     (COVERT, index * COVERTS_PER_ROW + i),
                     [6, 4],
                     [3, 2],

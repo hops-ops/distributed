@@ -16,27 +16,31 @@ fn raptor_eye(s:VertexOut,skin:vec3<f32>,p:vec2<f32>,aa:f32)->vec3<f32> {
     let tilt = p.x*select(.14,.18,owl);
     // The lid follows the curve of the orbital rim.
     let orbit=length(vec2(p.x,(p.y-tilt)*1.24));
-    let seam = tilt-.075*arch;
+    let seam = tilt-.235*arch*arch+.034*p.x;
     let lid = mix(tilt+arch*select(.57,.54,owl),seam-.015,blink);
     let base = mix(tilt-arch*select(.595,.63,owl),seam+.015,blink);
     let gap = min(min(lid-p.y,p.y-base),.878-orbit);
     eye_wet = smoothstep(-aa,aa,gap)*(1.-smoothstep(.89,.986,blink));
-    let rim = smoothstep(-.161,-.046,gap);
+    let closed=smoothstep(.06,.86,blink);
+    let rim = smoothstep(mix(-.161,-.083,closed),mix(-.046,-.024,closed),gap);
     let fold = 1.-.24*exp(-49.*abs(p.y-lid-.174));
     // Downy edges turn into the dry crease without a hard border
     // where the eye patch returns under the surrounding feathers.
-    let closed=smoothstep(.06,.86,blink);
-    let outer=smoothstep(.71,1.02,orbit);
+    let outer=smoothstep(.56,1.02,orbit);
     let frame=vec2(p.x+tilt*p.y,p.y-tilt);
     let flow=vec2(13.*frame.x+2.47*abs(frame.y),4.*frame.y);
     let fibre=comb(flow)+.59*comb(flow*vec2(2.38,1.65));
     let lint=fibre*(1.-smoothstep(.022,.089,aa));
     let margin=1.-smoothstep(.011,.13,abs(gap+.114));
-    let husk=select(vec3(.089,.037,.023),vec3(.506,.539,.583),owl);
-    let cover=mix(skin,husk,.47*closed*(1.-outer)+.055*outer);
-    let feather=cover*fold*(.91+.391*lint+.146*margin);
-    let edge=mix(feather,vec3(.017,.011,.012),rim);
-    down_relief=.00019*lint*(1.-rim)*(1.-eye_wet);
+    let husk=select(vec3(.107,.049,.029),vec3(.682,.649,.61),owl);
+    let cover=mix(skin,husk,closed*(.75-.77*outer)+.055*outer);
+    let shadow_line=1.-smoothstep(.035,.291,abs(gap+.04));
+    let feather=cover*fold*(.998+.44*lint+.093*margin-.39*shadow_line);
+    let trace=1.-closed*smoothstep(.618,.908,orbit+.14*lint);
+    let fringe=smoothstep(.53,.972,orbit+.28*lint)*closed;
+    let socket=mix(feather,skin*.962,fringe);
+    let edge=mix(socket,vec3(.017,.011,.012),rim*trace);
+    down_relief=(.00023*lint*(1.-rim)-.00048*shadow_line+.00024*margin)*(1.-fringe)*(1.-eye_wet);
     // The iris stays round in the socket. The advancing lid masks the
     // upper reflection and shades the pupil from above.
     let point = (p-vec2(-.068,.024))*select(vec2(1.36,1.235),vec2(1.27,1.2),owl);
@@ -136,7 +140,7 @@ fn feather_number(length_id:f32)->f32 {
 fn shade(s:VertexOut, paint:vec4<f32>)->vec4<f32>{
     let base=fibre_base(s,paint);
     let joint=round(s.uv.x);
-    let number=select(0.,feather_number(s.uv.y),joint==1. || joint==2. || joint==14.);
+    let number=select(0.,feather_number(s.uv.y),joint==1. || joint==2. || joint==14. || joint==6.);
     let coord=vec2((s.uv.x-joint)*2.5,s.uv.y-2.*number);
     let side=abs(coord.x);
     let dx=dpdx(coord);
@@ -160,6 +164,7 @@ fn shade(s:VertexOut, paint:vec4<f32>)->vec4<f32>{
         down_relief=charm_relief;
     } else if joint==4. {
         bird_ink=raptor_eye(s,base.rgb,vec2(coord.x,2.*coord.y-1.),aa);
+        scatter_fibres(.27*(1.-eye_wet),length(s.view_position));
     } else if joint==7. || joint==8. {
         let tip=smoothstep(.22,.94,coord.y);
         let bib=joint==8.;
@@ -193,6 +198,11 @@ fn shade(s:VertexOut, paint:vec4<f32>)->vec4<f32>{
         let scale=cos(55.*coord.y+cos(3.*coord.x));
         bird_ink*=1.+.117*scale;
         down_relief=.000109*scale;
+    } else if joint==6. && number>=2. {
+        // The fold and tongue stay damp inside the hard ridges.
+        let grain=comb(coord*vec2(14.,27.))*(1.-smoothstep(.011,.054,aa));
+        bird_ink*=1.+.22*grain;
+        down_relief=.000044*grain;
     } else if joint==6. {
         let curve=coord.x+.075*coord.y;
         let grain=comb(vec2(45.*curve,4.*coord.y));

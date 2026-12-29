@@ -1,13 +1,13 @@
 //! The room owns targets and damage. Sample its one-second attack in
 //! continuous world coordinates so moving the owner cannot drag an impact
 //! along behind them. Return only the pose relative to the current owner.
-use super::talons;
+use super::{head::Head, talons};
 use crate::{companion_clock::Clock, greeting::Greeting};
 use game_sim::mobpit::companion::{greeting, MEND, OWL, STOOP, STRIKE};
 use glam::{DQuat, DVec3};
 use std::f64::consts::{PI, TAU};
 
-type Uniforms = [[f32; 4]; 7];
+pub(super) type Uniforms = [[f32; 4]; 8];
 
 pub(crate) struct Frame {
     pub owner: DVec3,
@@ -591,11 +591,28 @@ impl Flight {
             0.035 * answer
         };
         let turn = if self.owl { -1.47 } else { -1.26 };
-        let lid = lid.max(greet * smooth(if self.owl { 0.6 } else { 0.836 }, 1., nod));
+        // An idle greeting must preserve the signed third-lid sweep.
+        let blink = greet * smooth(if self.owl { 0.6 } else { 0.836 }, 1., nod);
+        let lid = lid.max(blink) + lid.min(0.) * (1. - greet);
         // Reach from the base of the neck before dipping the bill.
         // Rotating around the skull alone buries the hook in the ruff.
         let extend = if self.owl { 0.061 } else { 0.042 } + 0.009 * answer;
         pose[6] = [bow, cant, extend, 0.011].map(|v| (greet * v) as f32);
+        // The hawk's short chirp and the owl's rounder hoot follow the
+        // nod. The throat settles a fraction after the beak closes.
+        let (gape, throat) = if self.owl {
+            (
+                0.133 * self.greeting.pulse(2.13, 2.34, 2.53, 2.77),
+                self.greeting.pulse(2.04, 2.33, 2.56, 2.89),
+            )
+        } else {
+            (
+                0.226 * self.greeting.pulse(2.01, 2.136, 2.25, 2.4),
+                self.greeting.pulse(1.93, 2.104, 2.27, 2.53),
+            )
+        };
+        let [x, y] = Head::new(self.owl).hinge();
+        pose[7] = [(greet * gape) as f32, (greet * throat) as f32, x, y];
         let fan =
             (0.69 - 0.23 * cruise + 0.31 * hit + 0.27 * mend) * (1. - folded) + 0.245 * folded;
         pose[1] = [
@@ -678,11 +695,13 @@ mod tests {
         let mut sweep = [0; 2];
         for (i, kind) in [HAWK, OWL].into_iter().enumerate() {
             let mut flight = Flight::new(kind, 0., 0);
+            let mut reduced = Flight::new(kind, 0., 0);
             let mut shut = 0;
-            for sample in 0..3600 {
-                flight.age = f64::from(sample) / 120.;
-                let (_, full) = flight.watch(1.);
-                let (_, quiet) = flight.watch(0.18);
+            for _ in 0..3600 {
+                let mut f = frame(0, 1. / 120.);
+                let full = flight.sample(frame(0, f.dt), |_| false).uniforms[4][0];
+                f.reduced = true;
+                let quiet = reduced.sample(f, |_| false).uniforms[4][0];
                 assert!((-1.0..=1.0).contains(&full));
                 assert_eq!(quiet, full.max(0.));
                 if full < -0.5 {
@@ -761,6 +780,7 @@ mod tests {
                 let dt = 1. / f64::from(fps);
                 let mut peak_bow = 0.0_f32;
                 let mut peak_cant = 0.0_f32;
+                let mut bill = 0.0_f32;
                 let mut blink = false;
                 let mut last = None;
                 for i in 0..fps * 5 / 2 {
@@ -786,12 +806,18 @@ mod tests {
                     assert!(at.distance(shoulder) < 1e-6);
                     peak_bow = peak_bow.max(bow);
                     peak_cant = peak_cant.max(cant.abs());
+                    let [opening, throat, ..] = pose.uniforms[7];
+                    if opening > 0.02 {
+                        assert!(i * 2 >= 4 * fps && throat > 0.2);
+                    }
+                    bill = bill.max(opening);
                     if i * 2 >= fps * 3 {
                         assert!(gaze < -0.90);
                         blink |= pose.uniforms[4][0] > 0.9;
                     }
                 }
                 assert!(blink);
+                assert!((0.115..0.23).contains(&bill));
                 if reduced {
                     assert!(peak_bow < 0.50 && peak_cant < 0.13);
                 } else if kind == OWL {
@@ -805,6 +831,7 @@ mod tests {
                     if i == fps / 2 {
                         assert!(strike.contact.is_some());
                         assert_eq!(strike.uniforms[6], [0.; 4]);
+                        assert_eq!(strike.uniforms[7][..2], [0.; 2]);
                         assert!(talons_at(&strike).distance(DVec3::new(7., 0.7, 0.7)) < 1e-5);
                     }
                 }

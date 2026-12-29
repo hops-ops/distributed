@@ -23,6 +23,25 @@ impl Head {
         Self { owl, eye, size }
     }
 
+    fn proportions(&self) -> Vec3 {
+        if self.owl {
+            Vec3::new(0.90, 0.865, 0.895)
+        } else {
+            Vec3::new(0.847, 0.834, 0.803)
+        }
+    }
+
+    const PIVOT: Vec3 = Vec3::new(0.214, 0.114, 0.);
+
+    fn bill_root(&self) -> Vec2 {
+        Vec2::new(if self.owl { 318. / 1000. } else { 0.291 }, 0.079)
+    }
+
+    pub(super) fn hinge(&self) -> [f32; 2] {
+        let axis = Self::PIVOT.truncate();
+        (axis + (self.bill_root() - axis) * self.proportions().truncate()).into()
+    }
+
     fn orbital(&self, at: Vec2) -> Vec2 {
         (Vec2::new(at.x.abs(), at.y) - self.eye) / self.size
     }
@@ -66,7 +85,7 @@ impl Head {
                 0.21 * streak + 0.26 * ease(0.86, 2.37, az),
             );
             let brow = ease(2.7, 1., distance) * ease(0.24, 0.88, q.y);
-            snow * (1. - 0.91 * fleck) * (1. - 0.76 * shadow - 0.12 * brow)
+            snow * (1. - 0.91 * fleck) * (1. - 0.56 * shadow - 0.09 * brow)
         } else {
             let cheek = ease(0.04, -0.33, v + 0.056 * streak) * ease(1.82, 0.71, az);
             let crown = mix(0x462820, 0x98613d, 0.35 * streak + 0.38 * seed);
@@ -82,7 +101,9 @@ impl Head {
                 .lerp(Vec3::from(linear(0x331c15)), slash.max(0.87 * mask))
                 .lerp(Vec3::from(linear(0x24171a)), shadow)
         };
-        ink * (0.78 + 0.33 * seed)
+        let cheek = if self.owl { 0.178 } else { 0.279 };
+        let base = ease(cheek, 0.038, az) * ease(0.24, 0.067, (v + 0.19).abs());
+        ink * (0.78 + 0.33 * seed) * (1. - 0.92 * base)
     }
 
     pub(super) fn build(&self, m: &mut Plumage) {
@@ -117,12 +138,8 @@ impl Head {
         self.bill(m);
         // Keep the skull, cere and orbital rings on a single scale, with
         // the pivot in the same place for both species.
-        let axis = Vec3::new(0.214, 0.114, 0.);
-        let factor = if self.owl {
-            Vec3::new(0.90, 0.865, 0.895)
-        } else {
-            Vec3::new(0.847, 0.834, 0.803)
-        };
+        let axis = Self::PIVOT;
+        let factor = self.proportions();
         for p in m.positions[start..].as_chunks_mut::<3>().0 {
             *p = (axis + (Vec3::from(*p) - axis) * factor).into();
         }
@@ -138,7 +155,7 @@ impl Head {
         };
         let spokes = if m.distant { 14 } else { 28 };
         let tilt = if self.owl { 0.18 } else { 0.14 };
-        let height = if self.owl { 0.011 } else { 0.007 };
+        let height = if self.owl { 0.0086 } else { 0.006 };
         let mut point = |r: f32, i: u32| {
             let (s, c) = (TAU * i as f32 / spokes as f32).sin_cos();
             let q = Vec2::new(c, tilt * c - 0.81 * s) * r;
@@ -241,7 +258,7 @@ impl Head {
                     Vec2::new(side * (0.135 + 0.16 * u), 0.23 - 0.36 * v)
                 };
                 let (reach, fall, flare) = if self.owl {
-                    (0.025 - 0.014 * u, 0.023 + 0.011 * v, 0.014 * (u - 0.26))
+                    (0.015 - 0.008 * u, 0.016 + 0.009 * v, 0.011 * (u + 0.04))
                 } else {
                     (0.011 - 0.007 * u, 0.008 + 0.009 * v, 0.019 * u)
                 };
@@ -272,10 +289,12 @@ impl Head {
     fn bill(&self, m: &mut Plumage) {
         // Top ridge, cutting edge and recurved tip. The cere sits behind
         // the hard keratin of the hook, wider and lower than its apex.
-        let (base, length, width) = if self.owl {
-            (318. / 1000., 0.058, 0.016)
+        let root = self.bill_root();
+        let base = root.x;
+        let (length, width) = if self.owl {
+            (0.058, 0.016)
         } else {
-            (0.291, 0.098, 0.024)
+            (0.098, 0.024)
         };
         let at = |t: f32, u: f32| -> Point {
             let (s, c) = (TAU * u).sin_cos();
@@ -298,14 +317,47 @@ impl Head {
             (at(t, u), (upper * seam).into())
         });
         // The lower mandible fits behind the hook and meets the cutting edge.
-        m.grid(HORN, [9, 14], [4, 8], |t, u| {
+        m.panel((HORN, 1), [11, 16], [6, 8], |t, u| {
             let (s, c) = (TAU * u).sin_cos();
+            let tip = 1. - ease(0.86, 1., t);
             let p = [
-                base + length * t * 0.754,
-                0.079 + 0.0065 * t + 0.0085 * s * (1. - 0.74 * t),
-                width * 0.91 * c * (1. - 0.73 * t),
+                base + length * t * if self.owl { 0.705 } else { 0.747 },
+                root.y + 0.0065 * t + 0.0085 * s * (1. - 0.74 * t) * tip,
+                width * 0.91 * c * (1. - 0.73 * t) * tip,
             ];
-            (p, mix(0xb49464, 0x242636, ease(0., 0.64, t)).into())
+            let bill = if self.owl { 0x141a20 } else { 0x242632 };
+            (p, mix(0xb49464, bill, ease(0., 0.64, t)).into())
+        });
+        // The tongue sits on the inside of the lower bill. Keep the
+        // base buried in the cheek and taper its tip before the hook.
+        m.panel((HORN, 3), [9, 10], [4, 6], |t, u| {
+            let (s, c) = (TAU * u).sin_cos();
+            let r = 1. - t * t;
+            let p = [
+                base + length * (0.07 + 0.55 * t),
+                0.0871 + r * (0.0033 * s - 0.00064 * (1. - c * c)),
+                width * 0.6 * c * r,
+            ];
+            (p, mix(0x271416, 0x9a5247, t * 0.74).into())
+        });
+        // A flexible fold connects the lower bill to the cere at
+        // the corners. The cheeks hide the back of the mouth.
+        m.panel((HORN, 2), [5, 14], [3, 8], |t, u| {
+            let (s, c) = (TAU * u).sin_cos();
+            let pleat = 4. * t * (1. - t);
+            let end = if self.owl {
+                0.356 - 0.002 * t
+            } else {
+                0.345 - 0.006 * t
+            };
+            let p = [
+                end - (0.46 * (end - base) * (1. - c) + 0.0049 * pleat),
+                0.092 - 0.0083 * t,
+                width * s * (0.68 - 0.30 * t) * (1. - 0.14 * pleat),
+            ];
+            let lip = if self.owl { 0x433737 } else { 0x704339 };
+            let rim = ease(0.87, 0.319, c) * (1. - 0.36 * pleat);
+            (p, mix(0x1a0a0f, lip, rim).into())
         });
         if !self.owl && !m.distant {
             for side in [0.075, 0.425] {
@@ -319,6 +371,57 @@ impl Head {
 mod tests {
     use super::*;
     use crate::mesh_probe::depth;
+
+    #[test]
+    fn mouth_anchors_sit_inside_both_halves_of_the_bill() {
+        // The two ends of the lining follow their own mandible rigidly.
+        // Vertical rays in the bind pose measure the seal at every seam vertex.
+        for (owl, distant) in crate::raptor::LEVELS {
+            let mut m = Plumage {
+                distant,
+                ..Default::default()
+            };
+            Head::new(owl).build(&mut m);
+            let uv = m.uv.as_chunks::<2>().0;
+            let points = m.positions.as_chunks::<3>().0;
+            let project = |i: u32| {
+                let [x, y, z] = points[i as usize];
+                Vec3::new(x, z, y)
+            };
+            for (end, shell) in [(4., 0.), (5., 2.)] {
+                let faces: Vec<_> = m
+                    .indices
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter(|tri| {
+                        let [u, v] = uv[tri[0] as usize];
+                        u.round() == f32::from(HORN) && (shell..=shell + 1.).contains(&v)
+                    })
+                    .map(|tri| tri.map(project))
+                    .collect();
+                let mut count = 0;
+                for (i, &[u, v]) in uv.iter().enumerate() {
+                    if u.round() != f32::from(HORN) || v != end {
+                        continue;
+                    }
+                    let p = project(i as u32);
+                    let (min, max) = faces
+                        .iter()
+                        .filter_map(|t| depth(t, p))
+                        .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), y| {
+                            (a.min(y), b.max(y))
+                        });
+                    assert!(
+                        min + 0.0005 < p.z && p.z < max - 0.0005,
+                        "{owl} {distant} {end} {p:?}"
+                    );
+                    count += 1;
+                }
+                assert!(count > 0);
+            }
+        }
+    }
 
     #[test]
     fn the_lens_stays_clear_of_the_skull_and_its_rim_returns_under_the_feathers() {
@@ -336,15 +439,12 @@ mod tests {
                 head.build(&mut m);
                 let p = m.positions.as_chunks::<3>().0;
                 let uv = m.uv.as_chunks::<2>().0;
-                let project = |i: u32| {
-                    let a = Vec3::from(p[i as usize]);
-                    Vec3::new(across.dot(a), up.dot(a), forward.dot(a))
-                };
+                let project = |a: Vec3| Vec3::new(across.dot(a), up.dot(a), forward.dot(a));
                 let faces = m.indices.as_chunks::<3>().0;
                 let skull: Vec<_> = faces
                     .iter()
                     .filter(|f| uv[f[0] as usize][0].round() == f32::from(HEAD))
-                    .map(|f| f.map(project))
+                    .map(|f| f.map(|i| project(Vec3::from(p[i as usize]))))
                     .filter(|tri| tri.iter().any(|v| v.z > 0.15))
                     .collect();
                 let mut inside = [0; 2];
@@ -355,7 +455,11 @@ mod tests {
                     let x = (u - f32::from(EYE)) * 2.5;
                     let y = 2. * v - 1. - x * if owl { 0.18 } else { 0.14 };
                     let r = x.hypot(y / 0.81);
-                    let point = project(i as u32);
+                    // A closed lid loses most of the dome in raptor.wgsl.
+                    let pos = Vec3::from(p[i]);
+                    let dome = (1. - r * r).max(0.);
+                    let retreat = dome * (0.6 + 0.4 * dome) * if owl { 0.0069 } else { 0.0047 };
+                    let point = project(pos - (pos - Head::PIVOT).normalize() * retreat);
                     let bone = skull
                         .iter()
                         .filter_map(|t| depth(t, point))
