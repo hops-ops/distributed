@@ -2,7 +2,7 @@
 //! cell, store the topmost intersection of that shaft of sunlight with
 //! the room's cover. Generated once, only for the selected practice floor.
 use super::*;
-const SLOPE: [f32; 2] = [0.82, 0.55];
+pub const SLOPE: [f32; 2] = [0.82, 0.55];
 const SCALE: f32 = 16.;
 const WEST: f32 = -24.;
 const SOUTH: f32 = -24.;
@@ -41,28 +41,47 @@ impl Sun {
     fn for_room(room: (i32, i32)) -> Self {
         let rows = if room == yard::RANGE { 2048 } else { WIDTH };
         let mut depth = vec![0.; WIDTH * rows];
-        for b in yard::obstacles(room) {
+        for b in casters(room) {
             Self::capture(b, &mut depth, rows);
-        }
-        if room == yard::RANGE {
-            Self::capture(
-                yard::Block {
-                    x: 0.,
-                    y: range::FIRING_Y - 0.98,
-                    z: FLOOR + 3.765,
-                    w: 21.,
-                    d: 6.2,
-                    h: 0.17,
-                    kind: yard::BAFFLE,
-                    thickness: 0,
-                    material: 1,
-                },
-                &mut depth,
-                rows,
-            );
         }
         Self { depth, rows }
     }
+}
+
+fn casters(room: (i32, i32)) -> impl Iterator<Item = yard::Block> {
+    yard::obstacles(room).chain((room == yard::RANGE).then_some(yard::Block {
+        x: 0.,
+        y: range::FIRING_Y - 0.98,
+        z: FLOOR + 3.765,
+        w: 21.,
+        d: 6.2,
+        h: 0.17,
+        kind: yard::BAFFLE,
+        thickness: 0,
+        material: 1,
+    }))
+}
+
+/// The weapon has its own projection. Evaluate two sun rays against the
+/// casters in room metres instead of keeping a second copy of the map.
+/// Soften the transition over the width of the hand at the edge of shade.
+pub fn sunlight(room: (i32, i32), probes: [[f32; 3]; 2]) -> [f32; 2] {
+    let mut light = [1_f32; 2];
+    for b in casters(room) {
+        for (amount, [x, y, z]) in light.iter_mut().zip(probes) {
+            let dx = x - b.x;
+            let dy = y - b.y;
+            let enter = (b.z - z)
+                .max(0.)
+                .max((dx - 0.5 * b.w) / SLOPE[0])
+                .max((dy - 0.5 * b.d) / SLOPE[1]);
+            let exit = (b.z + b.h - z)
+                .min((dx + 0.5 * b.w) / SLOPE[0])
+                .min((dy + 0.5 * b.d) / SLOPE[1]);
+            *amount = amount.min((0.5 + (enter - exit) * 4.).max(0.));
+        }
+    }
+    light
 }
 
 pub fn field(room: (i32, i32)) -> Vec<f32> {
@@ -109,6 +128,19 @@ mod tests {
         let range = field(yard::RANGE);
         assert!(at(&range, 0., -14.) > 3.8);
         assert!(at(&range, 0., 84.) == 0.);
+    }
+    #[test]
+    fn the_barrel_can_emerge_from_the_shadow_of_the_range_roof() {
+        let z = FLOOR + 1.36;
+        let edge = range::FIRING_Y - 0.98 + 3.1 + SLOPE[1] * (FLOOR + 3.935 - z);
+        let sample = |dy| [0., edge + dy, z];
+        assert_eq!(
+            sunlight(yard::RANGE, [sample(-0.3), sample(0.28)]),
+            [0., 1.]
+        );
+        let [middle, above] = sunlight(yard::RANGE, [sample(0.), [0., edge, FLOOR + 4.2]]);
+        assert!((middle - 0.5).abs() < 0.001);
+        assert_eq!(above, 1.);
     }
     #[test]
     fn plates_reflect_only_the_static_cover_in_the_yard() {

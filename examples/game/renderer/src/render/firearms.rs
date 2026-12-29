@@ -1,7 +1,7 @@
 //! Draw the view weapon and hands in a single indexed pass. The magnifier
 //! is a second, square render of the same world, only while looking through
 //! glass. Both passes share Mob Pit's device, scene and presentation.
-use super::{Camera, CanvasOutput, GpuApp, NodeKind, Object3D, Vector3};
+use super::{Camera, CanvasOutput, GpuApp, Light, NodeKind, Object3D, Vector3};
 use crate::firearms::{
     bounds::Batches,
     pose::{Frame, Uniforms, FOCAL},
@@ -398,6 +398,7 @@ impl Arms {
         camera: Object3D,
         sky: f64,
         roof: f64,
+        practice: Option<(i32, i32)>,
         output: CanvasOutput,
     ) -> Result<(), String> {
         self.flashed = false;
@@ -439,7 +440,57 @@ impl Arms {
             -l.z as f32,
             (sky * (1. - 0.55 * roof)) as f32,
         ];
-        let data = f.uniforms(kit, w as f32 / h.max(1) as f32, key);
+        let mut data = f.uniforms(kit, w as f32 / h.max(1) as f32, key);
+        if !f.preview {
+            let up = eye.quaternion.inverse() * Vector3::Y;
+            data.up = [up.x as f32, up.y as f32, -up.z as f32, 0.];
+            if let Some(room) = practice {
+                // The camera looks along -Z. Both the room and the view
+                // mesh use +Z forward, on opposite sides of the camera.
+                let probes = [data.matrices[0][3], data.muzzle].map(|[x, y, z, _]| {
+                    let offset = Vector3::new(x.into(), y.into(), -f64::from(z)) / 1000.;
+                    let pos = eye.position + eye.quaternion * offset;
+                    [pos.x as f32, -pos.z as f32, pos.y as f32]
+                });
+                let [rear, front] = crate::training::light::sunlight(room, probes);
+                data.sunlight = [1.08, 0.87, 0.62, rear];
+                data.ambient = [0.57, 0.73, 0.94, front];
+            } else {
+                let fill = gpu
+                    .scene()
+                    .get(gpu.hemi_node())
+                    .map_err(|e| e.to_string())?;
+                // Follow the same moving sun, moon, weather and hemisphere
+                // as the world. Preserve some skylight under a roof.
+                let radiance = |c: Vector3, power: f64, visibility: f64| {
+                    (c * power).extend(visibility).as_vec4().to_array()
+                };
+                let visibility = 1. - 0.86 * roof;
+                if let NodeKind::Light(Light::Directional {
+                    color, intensity, ..
+                }) = &sun.kind
+                {
+                    data.sunlight = radiance(
+                        color.0,
+                        (*intensity / std::f64::consts::PI).clamp(0.2, 1.45),
+                        visibility,
+                    );
+                }
+                if let NodeKind::Light(Light::Hemisphere {
+                    sky,
+                    ground,
+                    intensity,
+                    ..
+                }) = &fill.kind
+                {
+                    let bounce = (*intensity / std::f64::consts::PI).clamp(0.4, 1.35);
+                    data.ambient = radiance(sky.0, bounce, visibility);
+                    if ground.0.length_squared() > 0. {
+                        data.ground = radiance(ground.0, 0.54 * bounce, 0.);
+                    }
+                }
+            }
+        }
         gpu.present_resized_with(|renderer, target| pass.draw(renderer, target, index, &data))
             .map_err(|e| e.to_string())?;
         self.flashed = data.signal[0] > 0.;

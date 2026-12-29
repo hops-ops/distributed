@@ -71,6 +71,16 @@ impl Kit {
         }
     }
 
+    pub fn muzzle_end(self, s: Sockets) -> f32 {
+        s.muzzle
+            + match code(self.parts, MUZZLE) {
+                1 => 153.,
+                2 => 66.,
+                _ if self.slot == 2 => 2.,
+                _ => 0.,
+            }
+    }
+
     pub fn build(self, coarse: bool) -> Shape {
         let mut mesh = Shape::new(self.seed, coarse);
         let mounts = self.sockets();
@@ -84,7 +94,7 @@ impl Kit {
         mesh.fittings(self, mounts);
         if !coarse {
             mesh.hands(self, mounts);
-            mesh.effects(self, mounts);
+            mesh.effects(self);
         }
         mesh
     }

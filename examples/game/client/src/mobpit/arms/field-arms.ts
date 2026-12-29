@@ -163,6 +163,7 @@ export function fieldArms(o: Options) {
 	let counts = inventory((2 << 24) | (1 << 26)),
 		kind: Kind = kit.grenade;
 	let heldPin = false;
+	let fired: { weapon: GunId; at: number } | undefined;
 	let lastIntent: Intent = {
 		ads: false,
 		fire: false,
@@ -231,6 +232,7 @@ export function fieldArms(o: Options) {
 		slide = rest = pin = 0;
 		released = -Infinity;
 		heldPin = false;
+		fired = undefined;
 		close.cancel();
 		latched = false;
 		mounted = sprint = false;
@@ -631,7 +633,8 @@ export function fieldArms(o: Options) {
 		for (const c of cues) if (c !== 'loaded' && c !== 'bashHit') cue(c);
 		const shot = shots[0];
 		if (shot) {
-			perf.shot(performance.now());
+			fired = { weapon: shot.weapon, at: performance.now() };
+			perf.shot(fired.at);
 			perf.first('shot');
 			if (shot.weapon === 'laser') perf.first('blast');
 			report(shot.weapon, play.heat);
@@ -843,7 +846,10 @@ export function fieldArms(o: Options) {
 			emptyReload: !!play.reload?.empty,
 			sprint: sprintMix,
 			bash: play.bash ? play.bash.time / play.bash.length : 0,
-			shotAge: play.time - play.lastShot,
+			// Commands run at the room tick. Animate the action, ejection and
+			// muzzle plume on the finer presentation clock between ticks.
+			shotAge: fired?.weapon === play.weapon ? Math.max(0, (now - fired.at) / 1000) : 9,
+			shot: play.shotId & 4095,
 			heat: play.heat,
 			time: now / 1000,
 			scope,

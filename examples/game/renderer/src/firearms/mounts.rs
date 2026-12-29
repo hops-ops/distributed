@@ -75,13 +75,7 @@ impl Shape {
         }
         // Recess the bore inside a separate chamfered lip. A dark cap
         // lies below the crown even when looking along the barrel.
-        let end = s.muzzle
-            + match code(kit.parts, MUZZLE) {
-                1 => 153.,
-                2 => 66.,
-                _ if kit.slot == 2 => 2.,
-                _ => 0.,
-            };
+        let end = kit.muzzle_end(s);
         let hole = match kit.slot {
             5 => 8.7,
             8 => 12.,
@@ -265,7 +259,7 @@ impl Shape {
         }
     }
 
-    pub(super) fn effects(&mut self, kit: Kit, s: Sockets) {
+    pub(super) fn effects(&mut self, kit: Kit) {
         if kit.slot != 8 {
             self.part = Part::Brass;
             let r = if kit.slot == 5 { 9. } else { 4.8 };
@@ -286,30 +280,7 @@ impl Shape {
             self.barrel(Silver, 0., -34.3, -34., 3.);
         }
         if code(kit.parts, MUZZLE) != 1 {
-            self.part = Part::Flash;
-            let f = s.muzzle
-                + if code(kit.parts, MUZZLE) == 2 {
-                    66.
-                } else {
-                    0.
-                };
-            self.lathe(
-                Flame,
-                0.,
-                s.bore,
-                &[[f, 9.], [f + 32., 40.], [f + 131., 2.]],
-                16,
-            );
-            for i in 0..7 {
-                let a = TAU * i as f32 / 7.;
-                self.link(
-                    Flame,
-                    [0., s.bore, f],
-                    [a.sin() * 72., s.bore + a.cos() * 72., f + 51.],
-                    14.,
-                    1.,
-                );
-            }
+            self.plume();
         }
         self.canister(true);
         self.throw_hand();

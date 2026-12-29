@@ -23,6 +23,7 @@ pub struct Frame {
     pub sprint: f32,
     pub bash: f32,
     pub shot_age: f32,
+    pub shot: u32,
     pub heat: f32,
     pub time: f32,
     pub scope: f32,
@@ -51,7 +52,7 @@ pub struct Frame {
 #[repr(C)]
 #[derive(bytemuck::Pod, bytemuck::Zeroable, Clone, Copy)]
 pub struct Uniforms {
-    pub(super) matrices: [[[f32; 4]; 4]; Part::COUNT],
+    pub(crate) matrices: [[[f32; 4]; 4]; Part::COUNT],
     pub view: [f32; 4],
     pub light: [f32; 4],
     pub signal: [f32; 4],
@@ -61,6 +62,12 @@ pub struct Uniforms {
     pub bench: [f32; 4],
     pub inspection: [f32; 4],
     pub focus: [f32; 4],
+    pub up: [f32; 4],
+    pub sunlight: [f32; 4],
+    pub ambient: [f32; 4],
+    pub ground: [f32; 4],
+    pub muzzle: [f32; 4],
+    pub plume: [f32; 4],
 }
 
 pub const FOCAL: f32 = 2.2460368; // 1/tan(48°/2) as in the lab
@@ -244,14 +251,20 @@ impl Frame {
             Mat4::ZERO
         };
         transforms[Part::Brass as usize] *= case;
-        let flash = if self.reduced || self.no_flash || code(kit.parts, MUZZLE) == 1 {
-            0.
-        } else {
+        let length = kit.muzzle_end(s);
+        let muzzle = model.transform_point3(vec3(0., s.bore, length));
+        let fitting = code(kit.parts, MUZZLE);
+        let lit = !self.reduced && !self.no_flash && fitting != 1 && (0.0..0.38).contains(&age);
+        let flash = if lit {
             1. - smooth(0.012, 0.068, age)
+        } else {
+            0.
         };
-        if flash <= 0. {
-            transforms[Part::Flash as usize] = Mat4::ZERO;
-        }
+        transforms[Part::Flash as usize] = if lit {
+            Mat4::from_translation(muzzle + model.z_axis.truncate() * 28.)
+        } else {
+            Mat4::ZERO
+        };
         let t = self.release;
         let mut hand = Mat4::ZERO;
         let mut body = Mat4::ZERO;
@@ -302,13 +315,7 @@ impl Frame {
                 5 => 320.,
                 _ => 87.,
             };
-            let length = rear
-                + s.muzzle
-                + match code(kit.parts, MUZZLE) {
-                    1 => 153.,
-                    2 => 66.,
-                    _ => 0.,
-                };
+            let length = rear + kit.muzzle_end(s);
             // Place the camera on the grip axis then shift the projection.
             // A lateral camera offset would enlarge one end of the stock.
             let [panel, yaw, tilt] = self.bench;
@@ -333,6 +340,24 @@ impl Frame {
         let (base, accent) = kit.finish();
         Uniforms {
             matrices: transforms.map(|m| m.to_cols_array_2d()),
+            muzzle: muzzle.extend(length).to_array(),
+            plume: [
+                age,
+                (self.shot % 4096) as f32,
+                match kit.slot {
+                    2 => 42.,
+                    3 => 88.,
+                    5 => 74.,
+                    8 => 55.,
+                    _ => 60.,
+                },
+                f32::from(fitting == 2),
+            ],
+            // Studio defaults. The playing view inherits the scene lights.
+            up: [0., 1., 0., 0.],
+            sunlight: [1., 0.89, 0.745, 1.],
+            ambient: [0.69, 0.83, 1., 1.],
+            ground: [0.31, 0.24, 0.18, 0.],
             view: [aspect, FOCAL, self.time, self.ads],
             light: if self.preview {
                 [-0.49, 0.74, -0.53, 1.53]
@@ -367,6 +392,54 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_flame_dies_before_the_wisp_and_accessibility_removes_both() {
+        let shot = Frame {
+            slot: 4,
+            raise: 1.,
+            shot: 7,
+            shot_age: 0.009,
+            ..Frame::default()
+        };
+        let sample = |f: Frame| {
+            let u = f.uniforms(f.kit().unwrap(), 1.6, [0.; 4]);
+            let patch = Mat4::from_cols_array_2d(&u.matrices[Part::Flash as usize]);
+            (u.signal[0] > 0., patch != Mat4::ZERO)
+        };
+        assert_eq!(sample(shot), (true, true));
+        assert_eq!(
+            sample(Frame {
+                shot_age: 0.11,
+                ..shot
+            }),
+            (false, true)
+        );
+        for frame in [
+            Frame {
+                shot_age: 0.4,
+                ..shot
+            },
+            Frame {
+                preview: true,
+                ..shot
+            },
+            Frame {
+                reduced: true,
+                ..shot
+            },
+            Frame {
+                no_flash: true,
+                ..shot
+            },
+            Frame {
+                parts: 1 << (2 * MUZZLE),
+                ..shot
+            },
+        ] {
+            assert_eq!(sample(frame), (false, false));
+        }
+    }
 
     #[test]
     fn shell_loading_keeps_the_receiver_raised_and_the_pump_forward() {

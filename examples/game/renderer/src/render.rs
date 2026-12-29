@@ -2252,7 +2252,12 @@ impl Inner {
         lighting.hemi_intensity = 0.65;
         lighting.sun_color = 0xffffff;
         lighting.sun_intensity = 0.6;
-        lighting.sun_position = distributed_game_three::Vec3::new(20.0, 50.0, 15.0);
+        lighting.sun_position = if matches!(practice, 1 | 2) {
+            let [west, south] = crate::training::light::SLOPE;
+            distributed_game_three::Vec3::new((-west).into(), 1., south.into())
+        } else {
+            distributed_game_three::Vec3::new(20.0, 50.0, 15.0)
+        };
         let config = RendererConfig {
             fov: 0.8_f64.to_degrees(),
             samples: 4,
@@ -4814,8 +4819,18 @@ impl Inner {
             && self.arms.frame.kit().is_some()
             && self.street.current.id() == 0
         {
-            self.arms
-                .present(&mut self.gpu, self.camera, sky.light, self.roofed, output)
+            let practice = self
+                .focus
+                .map(|(_, x, y)| (x, y))
+                .filter(|&xy| yard::practice(xy));
+            self.arms.present(
+                &mut self.gpu,
+                self.camera,
+                sky.light,
+                self.roofed,
+                practice,
+                output,
+            )
         } else {
             self.gpu
                 .present_resized(output)

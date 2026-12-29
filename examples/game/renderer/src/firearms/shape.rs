@@ -111,6 +111,22 @@ impl Shape {
         });
     }
 
+    /// A camera-facing patch anchored beyond the actual crown. The
+    /// surface shader evaluates the flame and smoke in millimetres.
+    pub(super) fn plume(&mut self) {
+        self.part = Part::Flash;
+        let first = self.vertices.len() as u32;
+        for [x, y] in [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]] {
+            self.vertex(
+                Vec3::new(x * 196., y * 196., 0.),
+                Vec3::NEG_Z,
+                Finish::Flame,
+                0.,
+            );
+        }
+        self.indices.extend([0, 1, 2, 2, 3, 0].map(|i| first + i));
+    }
+
     /// A decimal build number on the receiver, read from either side.
     /// Each quad carries its own digit and local UV. The shader draws the
     /// strokes, so changing paint cannot change the topology or depth.
