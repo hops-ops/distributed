@@ -336,7 +336,9 @@ async function loadRenderer() {
 	}
 	translateAside();
 	try {
-		const terrain = !airfield && glue.rendererModule && !inputEvents.signal.aborted
+		// Practice sites are sealed and the simulation supplies a constant
+		// floor. None of the normal window or forecast strip is needed.
+		const terrain = !airfield && !training && glue.rendererModule && !inputEvents.signal.aborted
 			? prepareTerrain({ gluePath, module: glue.rendererModule() }, inputEvents.signal)
 			: undefined;
 		const start = parseRoom(forcedZone ?? DEFAULT_ZONE);
@@ -1196,7 +1198,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		// deliver the account. Allow play even if the profile never arrives.
 		const joining = pit.arrival.snapshot();
 		const steers = joining?.status !== 'pending' || joining.kind === 'handoff' || joining.readyAt.controls !== undefined;
-		const incomplete = software && (character.awaitingProfile() || !steers) &&
+		const incomplete = software && (character.awaitingProfile() || !steers || (training && firstPlayer === undefined)) &&
 			(firstPlayer === undefined || now - firstPlayer < 30_000);
 		// The studio timer may still be driving this tick. Yield back to
 		// the browser to present the save before submitting the landscape.
@@ -1210,7 +1212,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 			if (owner) companions.show(playerFields(owner), view.view() === 'first');
 			return;
 		}
-		if (habitats && pixels !== pacing.pixels) {
+		if ((habitats || (training && software)) && pixels !== pacing.pixels) {
 			pixels = pacing.pixels;
 			view.setFramePixels(pixels);
 		}
@@ -1569,16 +1571,25 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				me.rx * ROOM_SIZE + me.x, me.ry * ROOM_SIZE + me.y, me.vx ?? 0, me.vy ?? 0
 			);
 		}
-		pacing.submitted(submitted, rideTimings.completed);
+		const queued = pacing.submitted(submitted, rideTimings.completed);
 		if (arrival?.status === 'pending') {
-			pit.reportArrivalFrame({
+			const picture = {
 				attempt: arrival.id,
 				sceneReady: (arrival.kind === 'handoff' || complete(activeDevice)) && lastRoom === here && lastSeed === seed && roomLayout !== undefined && view.triangles() > 0 && view.built(),
 				// First person uses this body as the camera. In orbit, require
 				// its chest to project through the camera that just rendered.
 				playerRendered: me !== undefined && me.k === `${here}:${hello?.entity}` &&
 					(first || view.project(me.rx * ROOM_SIZE + me.x, me.z + 1.2, me.ry * ROOM_SIZE + me.y).length === 2)
-			});
+			};
+			// A cold software driver can spend seconds compiling only after
+			// submit. Keep sampling input, but report play when the picture
+			// finishes. A handoff already has a live scene and its own clock.
+			if (software && queued && arrival.kind !== 'handoff' && picture.sceneReady && picture.playerRendered) {
+				const device = activeDevice;
+				void queued.then(() => {
+					if (!stopped && !remounting && device === activeDevice) pit.reportArrivalFrame(picture);
+				}, () => { /* device recovery owns a rejected submission */ });
+			} else pit.reportArrivalFrame(picture);
 		} else if (arrival?.status === 'playable') {
 			cover.show();
 			if (prepared !== view && !software && complete(activeDevice)) {

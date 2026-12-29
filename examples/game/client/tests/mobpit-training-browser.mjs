@@ -25,6 +25,7 @@ async function open(server, name, place) {
 		{ timeout: 30000 }
 	);
 	assert.equal((await info(page)).zone, place === 'range' ? RANGE_ZONE : YARD_ZONE);
+	assert.equal(await page.evaluate(() => window.mobpit.preparation()), undefined, 'sealed practice sites need no terrain worker');
 	return tab;
 }
 
