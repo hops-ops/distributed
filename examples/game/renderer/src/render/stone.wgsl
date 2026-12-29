@@ -216,6 +216,24 @@ fn granite_crystals(q:vec3<f32>,away:f32,color:ptr<function,vec3<f32>>)->vec2<f3
     }
     return vec2(relief,gloss);
 }
+// Old cracks that quartz has filled, as in Ravine by Diffusion Studio: two sets of planes
+// that cross, few of them open, and those only in parts. How much of a pixel is filled.
+// `warp` is a noise of metres, `swell` one of a few decimetres, and `rag` of centimetres.
+fn vein(q:vec3<f32>,warp:f32,swell:f32,rag:f32,away:f32)->f32{
+    let pixel=.0013*away;
+    var most=0.;
+    for(var k=0;k<2;k++){
+        // Whole numbers of planes go into a room.
+        let lie=array(vec3(.60,.35,.30),vec3(-.25,.42,.50))[k];
+        let at=dot(q,lie)+.55*warp+.06*swell+.022*rag;
+        let own=stone_cell(vec3(floor(at),23.,f32(k)),array(12.,10.)[k]);
+        if own.x>.36 {continue;}
+        let far=abs(fract(at)-.5)/length(lie);
+        let wide=(.010+.034*own.y)*(smoothstep(.30,.66,swell+.4*(own.z-.5))+.5*(rag-.5));
+        most=max(most,(1.-smoothstep(-pixel,pixel,far-wide))*clamp(2.*wide/pixel,0.,1.));
+    }
+    return most;
+}
 fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
     let kind=rock_kind(code);
     let close=1.-smoothstep(14.,46.,away);
@@ -271,6 +289,11 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
     color*=.86+.28*grain+.72*grit*smooth_;
     var crystals=vec2(0.,0.); // relief and gloss
     if kind==GRANITE {crystals=granite_crystals(q,away,&color);}
+    var filled=0.;
+    if kind==SLATE {
+        filled=vein(q,warp,grain,stone_noise(q.zxy,700.),away)*(1.-smoothstep(30.,60.,away));
+        color=mix(color,vec3(.61,.585,.54)*(.55+.55*grain+.45*grit),.90*filled);
+    }
     let open=smoothstep(.05,.75,n.y);
     // Little grows on dry sandstone, and most on old lava.
     let fertile=array(-.05,-.13,0.,.05)[kind];
@@ -320,12 +343,14 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
             stone.color*=(1.-.60*near.x*thick.y)*(1.-.40*near.z*thin.y);
         }
     }
+    // Quartz outlasts the rock.
+    stone.relief+=.010*filled*(1.-smoothstep(3.,9.,away));
     // Moss swells into cushions that are steep at the rim. The round is Overclock.js's,
     // https://github.com/Cookiebubba/Overclock.js (MIT).
     let cushion=clamp((damp-.63)*4.,0.,1.)*open;
     stone.relief+=.024*close*sqrt(cushion*(2.-cushion));
     stone.grit=gritty*grits.yzw;
-    stone.rough=clamp(select(.86,.62,kind==SLATE)-.18*grit-.16*wet-crystals.y*(1.-moss),.30,.97);
+    stone.rough=clamp(select(.86,.62,kind==SLATE)-.18*grit-.16*wet-(crystals.y+.25*filled)*(1.-moss),.30,.97);
     return stone;
 }
 // Tilt a view-space normal by the relief's screen derivatives.
