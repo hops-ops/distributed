@@ -31,7 +31,7 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     let edge=pow(1.-facing,3.);
     let translucence=select(select(.025,.16,leaf||pad),.24,petal);
     let transmission=clamp(.33-dot(world_n,climate.sun.xyz),0.,1.);
-    let lit=climate.solar.rgb*climate.solar.w*transmission;
+    let lit=climate.solar.rgb*climate.solar.w*below_clouds(s.position)*transmission;
     let thin=translucence*(1.-.31*tissue.r)*(.44+.56*facing);
     let fresnel=climate.haze.rgb*(.11+.89*climate.sun.w)*edge;
     result.roughness=clamp(.77-.25*wet-.18*wax+vein_relief*.23,.24,.91);

@@ -44,22 +44,11 @@ fn air(ray:vec3<f32>)->vec3<f32> {
     return mix(clear,horizon(ray),1.-(1.-dust)*(1.-climate.glow.w))+ember(vec3(ray.x,y,ray.z))*(1.-climate.glow.w);
 }
 
-fn cloud_texel(i:vec2<i32>,base:u32)->vec4<f32> {
-    let address=clamp(i.y,0,CLOUD_SIZE.y-1)*CLOUD_SIZE.x+(i.x+CLOUD_SIZE.x)%CLOUD_SIZE.x;
-    let texel=unpack4x8unorm(sky_pages[base+u32(address)]);
-    return vec4(texel.rgb*texel.a,texel.a);
-}
-fn cloud_page(i:vec2<i32>,f:vec2<f32>,base:u32)->vec4<f32> {
-    return mix(mix(cloud_texel(i,base),cloud_texel(i+vec2(1,0),base),f.x),
-        mix(cloud_texel(i+vec2(0,1),base),cloud_texel(i+vec2(1,1),base),f.x),f.y);
-}
 // How much of the sun and of the sky reaches the cloud, how thin it is, and
 // how much it hides.
 fn cloud_sample(ray:vec3<f32>)->vec4<f32> {
-    let p=vec2((atan2(ray.x,-ray.z)*.159154943+.5),sqrt(asin(clamp(ray.y,0.,1.))*.636619772))*vec2<f32>(CLOUD_SIZE)-.5;
-    let i=vec2<i32>(floor(p));
-    let f=fract(p);
-    let field=mix(cloud_page(i,f,u32(climate.dome.x)),cloud_page(i,f,u32(climate.dome.y)),climate.dome.z);
+    let p=cloud_place(ray);
+    let field=mix(cloud_page(p,u32(climate.dome.x)),cloud_page(p,u32(climate.dome.y)),climate.dome.z);
     return vec4(field.rgb/max(field.a,.001),field.a);
 }
 fn cloudy(ray:vec3<f32>,behind:vec3<f32>)->vec3<f32> {

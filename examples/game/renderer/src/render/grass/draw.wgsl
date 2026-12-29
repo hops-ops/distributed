@@ -131,7 +131,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let gleam = pow(max(0.,dot(N,normalize(V+L+vec3(.00001)))),19.);
     let sky = mix(vec3(.022,.048,.094),vec3(.26,.365,.45),skylight());
     let evening = 1.-climate.sun.w;
-    let day = climate.solar.w;
+    let day = climate.solar.w*below_clouds(s.position);
     var shadow = 1.;
     if RECEIVE_SHADOW {
         for(var i=0u;i<light_count();i++){

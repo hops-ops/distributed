@@ -7,7 +7,9 @@
 //! albedo from sRGB.
 
 use super::*;
-use crate::synth6k_pack::{self, Header, FORMAT_ASTC, FORMAT_BC7, FORMAT_RGBA8, TERRAIN_LAYERS};
+use crate::synth6k_pack::{
+    self, Header, FORMAT_ASTC, FORMAT_BC7, FORMAT_RGBA8, LEVELS, TERRAIN_LAYERS,
+};
 use distributed_game_three::three_rs_wasm::texture_gpu::GpuTexture;
 use distributed_game_three::wgpu;
 
@@ -49,8 +51,9 @@ fn sampler(device: &wgpu::Device) -> wgpu::Sampler {
         address_mode_w: wgpu::AddressMode::Repeat,
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::FilterMode::Nearest,
-        anisotropy_clamp: 1,
+        mipmap_filter: wgpu::FilterMode::Linear,
+        // Ground is nearly always seen at a low angle.
+        anisotropy_clamp: 8,
         ..Default::default()
     })
 }
@@ -64,7 +67,7 @@ fn create_atlas(gpu: &GpuApp, format: u32) -> GpuTexture {
             height: SIDE,
             depth_or_array_layers: ATLAS_LAYERS,
         },
-        mip_level_count: 1,
+        mip_level_count: LEVELS,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu_format(format),
@@ -83,31 +86,37 @@ fn create_atlas(gpu: &GpuApp, format: u32) -> GpuTexture {
     }
 }
 
-fn write_maps(gpu: &GpuApp, target: &GpuTexture, format: u32, bytes: &[u8]) {
-    let (bpr, rows) = if format == FORMAT_RGBA8 {
-        (SIDE * 4, SIDE)
-    } else {
-        ((SIDE / 4) * 16, SIDE / 4)
-    };
-    gpu.renderer().queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &target.texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        bytes,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(bpr),
-            rows_per_image: Some(rows),
-        },
-        wgpu::Extent3d {
-            width: SIDE,
-            height: SIDE,
-            depth_or_array_layers: ATLAS_LAYERS,
-        },
-    );
+fn write_maps(gpu: &GpuApp, target: &GpuTexture, format: u32, mut bytes: &[u8]) {
+    for level in 0..LEVELS {
+        let side = SIDE >> level;
+        // A row of 4×4 blocks takes as many bytes as a row of RGBA8.
+        let rows = if format == FORMAT_RGBA8 {
+            side
+        } else {
+            side / 4
+        };
+        let (maps, smaller) = bytes.split_at((side * 4 * rows * ATLAS_LAYERS) as usize);
+        gpu.renderer().queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target.texture,
+                mip_level: level,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            maps,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(side * 4),
+                rows_per_image: Some(rows),
+            },
+            wgpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: ATLAS_LAYERS,
+            },
+        );
+        bytes = smaller;
+    }
 }
 
 impl Maps {

@@ -1,10 +1,15 @@
-// Ponds and brooks. They are brown and olive from what rots and floats in them,
-// clear only as far as an arm reaches, and calm enough to be a mirror.
+// Ponds and brooks, calm enough to be a mirror. Most are brown and olive from what rots
+// and floats in them, and clear only as far as an arm reaches.
 // Light is linear in here.
 
 // How much of each colour a metre of it takes away, and what it gives back.
 const PEAT=vec3<f32>(1.75,1.60,3.2);
 const SILT=vec3<f32>(.021,.022,.007);
+// Some come out of bare rock: green, and clear for metres. The numbers are from Ravine,
+// https://github.com/diffusionstudio/procedural-webgpu-vegitation (MIT, Copyright (c) 2026
+// Diffusion Studio Inc.).
+const MELT=vec3<f32>(.424,.194,.229);
+const GLOW=vec3<f32>(.012,.074,.066);
 
 // Value noise and its slope. `n` cells fill the 1280 m after which the phase repeats.
 fn pond_noise(p:vec2<f32>,n:i32)->vec3<f32> {
@@ -16,6 +21,8 @@ fn pond_noise(p:vec2<f32>,n:i32)->vec3<f32> {
     let e=a-b-c+d;
     return vec3(a+(b-a)*t.x+(c-a)*t.y+e*t.x*t.y,vec2(b-a+e*t.y,c-a+e*t.x)*dt);
 }
+// How much of the water of a region is green.
+fn from_rock(p:vec2<f32>)->f32 {return smoothstep(.46,.58,pond_noise(p,8).x);}
 // How the surface leans. Gusts roughen patches of a pond and leave the rest smooth.
 // Over the stones of a brook ripples stand in one place, and only their crests tremble.
 fn pond_slope(p:vec2<f32>,short:vec2<f32>,shortest:vec2<f32>,current:vec2<f32>,wade:f32,pixel:f32,t:f32)->vec2<f32> {

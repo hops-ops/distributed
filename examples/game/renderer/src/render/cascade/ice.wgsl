@@ -5,6 +5,13 @@ var<private> rough:f32=.45;
 // How much of the clear ice is not under snow, and mirrors.
 var<private> gloss:f32=0.;
 var<private> relief:f32=0.;
+// How fast more of it rises to a metre each way, in the room's frame.
+var<private> rise:vec3<f32>=vec3(0.);
+// Bumps, stretched, that stay until they are finer than a pixel. Their slope comes with them.
+fn bumps(q:vec3<f32>,stretch:vec3<f32>,n:f32,pixel:f32)->vec4<f32>{
+    let near=1.-smoothstep(6./n,16./n,pixel);
+    return vec4(.5,0.,0.,0.)+near*(stone_waves(q*stretch,n)*vec4(1.,stretch)-vec4(.5,0.,0.,0.));
+}
 fn ice_hash(p:vec2<f32>)->f32{return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 fn ice_noise(p:vec2<f32>)->f32{
     let i=floor(p);let f=fract(p);let h=f*f*(3.-2.*f);
@@ -108,15 +115,16 @@ fn sheet(s:VertexOut,fine:f32)->vec3<f32>{
 fn pigment(s:VertexOut,fine:f32)->vec3<f32>{
     if u.custom[1].w>=.5 {
         let q=s.local_position;
-        let flow=stone_noise(q*vec3(1.,.13,1.),700.);
-        let thread=mix(stone_noise(q*vec3(1.,.09,1.),2600.),.5,smoothstep(.003,.010,fine));
-        let lump=stone_noise(q*vec3(1.,.42,1.),360.);
-        let bubbles=mix(stone_noise(q,2100.),.5,smoothstep(.003,.010,fine));
+        let pixel=.0013*stone_away(s.view_position);
+        let flow=bumps(q,vec3(1.,.13,1.),700.,pixel);
+        let thread=bumps(q,vec3(1.,.09,1.),2600.,pixel);
+        let lump=bumps(q,vec3(1.,.42,1.),360.,pixel);
+        let bubbles=bumps(SKEWED*q,vec3(1.),2100.,pixel);
         // An icicle grew in rings, a centimetre each.
         let steep=1.-smoothstep(.2,.6,abs(s.local_normal.y));
-        let rings=stone_noise(q*vec3(.12,1.,.12),4200.)*steep*(1.-smoothstep(.002,.008,fine));
-        relief=.014*lump+.007*flow+.004*thread+.004*rings+.003*bubbles;
-        let milk=.25+.75*smoothstep(.30,.72,.40*flow+.30*thread+.30*bubbles+.45*(lump-.5)+.16*(1.-steep));
+        let rings=steep*bumps(q,vec3(.12,1.,.12),4200.,pixel);
+        rise=(.014*lump+.007*flow+.003*thread+.0011*rings).yzw+.002*bubbles.yzw*SKEWED;
+        let milk=.25+.75*smoothstep(.30,.72,.48*flow.x+.38*thread.x+.14*bubbles.x+.45*(lump.x-.5)+.16*(1.-steep));
         gloss=.8;
         rough=.16;
         // One looks deeper into it the straighter one looks.
@@ -137,7 +145,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let fine=max(length(dpdx(s.uv)),length(dpdy(s.uv)));
     if faded(s) {discard;}
     let color=pigment(s,fine);
-    face=stone_face(normalize(s.normal),s.view_position,relief,1.);
+    face=stone_face(normalize(normalize(s.normal)-(u.view*vec4(rise*vec3(1.,1.,-1.),0.)).xyz),s.view_position,relief,1.);
     return vec4(color,1.);
 }
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{

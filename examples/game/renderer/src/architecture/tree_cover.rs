@@ -257,9 +257,15 @@ mod tests {
             }
             let model = TreeCoverModel::new(source);
             assert!(!model.empty());
-            let healthy = model.mesh(&[0, 0], Season::Summer);
-            let hot = model.mesh(&[7, 0], Season::Summer);
-            let recovering = model.mesh(&[3, 0], Season::Summer);
+            // The first tree is burnt so badly, with the ivy on it if there is any.
+            let burnt = |grade| -> Vec<u8> {
+                let all = model.source.placements.iter();
+                all.map(|p| if p.center[0] < 0. { grade } else { 0 })
+                    .collect()
+            };
+            let healthy = model.mesh(&burnt(0), Season::Summer);
+            let hot = model.mesh(&burnt(7), Season::Summer);
+            let recovering = model.mesh(&burnt(3), Season::Summer);
             assert_eq!(hot.positions, healthy.positions);
             let first = healthy.placements[0].vertices.clone();
             assert!(healthy.indices.len() > recovering.indices.len());
@@ -298,18 +304,19 @@ mod tests {
                 };
                 assert!(r > 1.5 * g && g > 1.5 * b && r > 0.8 * healthy.colors[rgb][1]);
             }
-            let after = healthy.placements[1].vertices.start * 3;
+            let other = healthy.placements.iter().find(|p| p.center[0] > 0.);
+            let after = other.unwrap().vertices.start * 3;
             assert_eq!(hot.colors[after..], healthy.colors[after..]);
             let mut symbols = [b'0'; 100];
             symbols[22] = b'_';
             let state = CoverScars::from_woodland(std::str::from_utf8(&symbols).unwrap());
-            assert_eq!(model.revision(&state), [7, 0]);
-            assert!(model.matches_revision(&state, &[7, 0]));
-            assert!(!model.matches_revision(&state, &[0, 0]));
+            assert_eq!(model.revision(&state), burnt(7));
+            assert!(model.matches_revision(&state, &burnt(7)));
+            assert!(!model.matches_revision(&state, &burnt(0)));
             symbols[22] = b'0';
             symbols[44] = b'_';
             let unrelated = CoverScars::from_woodland(std::str::from_utf8(&symbols).unwrap());
-            assert_eq!(model.revision(&unrelated), [0, 0]);
+            assert_eq!(model.revision(&unrelated), burnt(0));
         }
     }
 

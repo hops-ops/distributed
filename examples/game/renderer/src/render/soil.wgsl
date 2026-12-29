@@ -127,28 +127,106 @@ fn cobbles(p:vec2<f32>,n:f32,rare:f32,bank:vec4<f32>)->vec4<f32>{
     }
     return best;
 }
-// Dead leaves lying over one another, in whole metres of the phase lattice: colour, and
-// how high the topmost lies.
-fn fallen_leaves(p:vec2<f32>,wet:f32,detail:f32)->vec4<f32>{
-    var litter=vec4(vec3(.120,.075,.043)*(.75+.5*stone_noise(vec3(p.x,0.,p.y),200.)),.0);
-    if detail<=0. {return vec4(.19,.115,.060,0.);}
-    for(var k=0;k<3;k++){
-        let turned=array<vec2<f32>,3>(vec2(1.,0.),vec2(.6,.8),vec2(-.8,.6))[k];
-        let q=vec2(dot(p,turned),dot(p,vec2(-turned.y,turned.x)))*(5.+1.5*f32(k))+f32(k)*3.7;
-        let r=stone_cell(vec3(floor(q.x),23.+f32(k),floor(q.y)),4096.);
-        if r.z<.22 {continue;}
+// What an old wood has shed, piece upon piece: the colour on top, how that leans, and
+// how high it lies in thicknesses of a leaf. That every piece comes to rest on those
+// before it, and is the more rotten the longer it has lain, is from MapSynth
+// (https://github.com/xirtus/Mapsynth).
+struct Litter{
+    color:vec3<f32>,
+    tilt:vec2<f32>,
+    lies:f32,
+}
+// One leaf in most cells of layer `k`, `few` of them empty, and as `fresh` as that.
+// The last before they end are small, so that none is cut through.
+fn drop_leaf(on:Litter,p:vec2<f32>,k:i32,few:f32,fresh:f32)->Litter{
+    // Turns that keep whole metres of the phase lattice.
+    let turned=array<vec2<f32>,5>(vec2(1.,0.),vec2(.6,.8),vec2(-.8,.6),vec2(.28,-.96),vec2(-.96,-.28))[k];
+    let q=vec2(dot(p,turned),dot(p,vec2(-turned.y,turned.x)))*(6.+.5*f32(k))+f32(k)*3.7;
+    let r=stone_cell(vec3(floor(q.x),23.+f32(k),floor(q.y)),4096.);
+    let there=smoothstep(0.,.10,r.z-few);
+    if there<=0. {return on;}
+    var litter=on;
+    let old=fract(r.y*17.3+r.x*3.1);
+    let a=r.x*6.2832;
+    let way=vec2(cos(a),sin(a));
+    let o=fract(q)-.5-.30*(r.xy-.5);
+    let l=vec2(dot(o,way),dot(o,vec2(-way.y,way.x)))/((.27+.10*old)*there);
+    // An oak's: lobes, wider towards the tip, and a stalk.
+    let run=clamp(l.x,-1.,1.);
+    let wide=.56*sqrt(1.-run*run)*(1.+.25*run)*(1.-.30*pow(abs(sin(run*7.5+.6)),1.5));
+    let edge=max(wide,.035*step(l.x,-.8)*step(-1.35,l.x))-abs(l.y);
+    // It keeps the light from what lies next to it.
+    litter.color*=mix(1.,.50+.50*smoothstep(0.,.30,-edge),step(abs(l.x),1.15)*step(edge,0.));
+    if edge<=0. {return litter;}
+    let rib=max(smoothstep(.055,.02,abs(l.y)),.6*smoothstep(.10,.03,abs(fract(run*3.6-abs(l.y)*2.4)-.5)));
+    var c=mix(vec3(.260,.125,.058),vec3(.390,.245,.115),r.y);
+    let turning=mix(mix(vec3(.600,.330,.050),vec3(.560,.190,.040),step(.45,r.y)),vec3(.370,.070,.030),step(.82,r.y));
+    c=mix(c,turning,smoothstep(.25,.75,fresh+.5*(old-.5)));
+    // What dried first curled up, and what lies long is nearly earth.
+    c*=(.60+.50*old)*mix(1.,.72,smoothstep(.16,.0,edge)*(1.-fresh))*(1.+.35*rib);
+    litter.color=c;
+    let curl=.5+1.1*old;
+    litter.tilt=way*(.35*(r.y-.5)+.25*run*curl)*turned.x+(vec2(-way.y,way.x)*(1.5*curl*l.y-.45*sign(l.y)*rib));
+    litter.tilt=litter.tilt.x*turned+litter.tilt.y*vec2(-turned.y,turned.x);
+    litter.lies+=1.;
+    return litter;
+}
+// Twigs as thick as a pencil, most of them no longer than a foot.
+fn drop_twig(on:Litter,p:vec2<f32>,few:f32)->Litter{
+    var litter=on;
+    let q=p*2.5;
+    for(var k=0;k<4;k++){
+        let i=floor(q-.5)+vec2(f32(k&1),f32(k>>1));
+        let r=stone_cell(vec3(i.x,31.,i.y),4096.);
+        let there=smoothstep(0.,.10,r.z-few);
+        if there<=0. {continue;}
         let a=r.x*6.2832;
-        let o=fract(q)-.5-.34*(r.yz-.5);
-        let l=vec2(o.x*cos(a)+o.y*sin(a),o.y*cos(a)-o.x*sin(a))/.46;
-        let wide=.52*(1.-l.x*l.x)*(1.-.18*sin(l.x*17.));
-        if abs(l.x)>1. || abs(l.y)>wide {continue;}
-        let rib=1.-.35*smoothstep(.07,.02,min(abs(l.y),abs(fract(l.x*3.+abs(l.y)*2.)-.5)*.5+.02));
-        var c=mix(vec3(.40,.185,.070),vec3(.54,.33,.115),r.y);
-        c=mix(c,vec3(.25,.155,.095),step(.6,r.x));
-        c*=(.62+.55*r.z)*rib;
-        litter=vec4(c,.3+.35*f32(k)*(1.-abs(l.y)/max(wide,.05)*.4));
+        let way=vec2(cos(a),sin(a));
+        let o=q-i-.5-.5*(r.yz-.5);
+        let along=dot(o,way);
+        let long=(.22+.30*r.y)*there;
+        // They grew in short straight pieces.
+        let bent=dot(o,vec2(-way.y,way.x))+.13*abs(fract(along*2.3+r.y*5.)-.5)-.05*abs(fract(along*6.1+r.x*7.)-.5)-.04;
+        let thick=(.005+.008*r.y)*2.5*(1.-.45*along/long);
+        // A side shoot, which is thinner.
+        let fork=bent-.55*max(along-.05,0.);
+        let onto=along<long*.7 && abs(fork)+.4*thick<abs(bent);
+        let far=select(abs(bent),abs(fork)+.4*thick,onto);
+        if abs(along)>long || far>thick+.06 {continue;}
+        if far>thick {litter.color*=mix(.6,1.,(far-thick)/.06); continue;}
+        let round=select(bent,fork/.6,onto)/thick;
+        litter.color=mix(vec3(.120,.085,.060),vec3(.330,.285,.225),fract(r.y*7.7))*(1.-.45*round*round);
+        litter.tilt=vec2(-way.y,way.x)*1.3*round;
+        litter.lies+=1.;
     }
-    return vec4(mix(vec3(.19,.115,.060),litter.rgb,detail)*(1.-.35*wet),litter.w*detail);
+    return litter;
+}
+// What lies on `earth`, of which the wood has covered so much as `shed`.
+// Of moss come how much there is, its pigment, and which way its clumps lean.
+fn fallen(earth:vec3<f32>,shed:f32,p:vec2<f32>,moss:f32,pigment:vec3<f32>,clumps:vec2<f32>,near:f32,pixel:f32)->Litter{
+    // Autumn lays new ones over the moss. In summer few do.
+    let autumn=min(climate.grass.y*7.,1.);
+    let season=max(autumn,min(climate.grass.z*2.,1.));
+    let brown=mix(vec3(.150,.085,.044),vec3(.300,.140,.045),.6*season);
+    let mean=mix(earth,mix(brown,pigment,moss*(1.-.55*season)),shed);
+    var litter=Litter(mean,vec2(0.),0.);
+    if near<=0. {return litter;}
+    let humus=vec3(.090,.058,.036)*(.6+.8*stone_noise(vec3(p.x,0.,p.y),900.));
+    litter.color=mix(earth,humus,shed);
+    for(var k=0;k<3;k++){litter=drop_leaf(litter,p,k,mix(1.,.16,shed),0.);}
+    let grown=moss*shed;
+    var shoots=vec3(0.,0.,.5);
+    let singly=1.-smoothstep(.002,.006,pixel);
+    if grown*singly>0. {shoots=mix(shoots,moss_shoots(p),singly);}
+    litter.color=mix(litter.color,pigment*(.10+1.8*shoots.z),grown);
+    litter.tilt=mix(litter.tilt,shoots.xy+clumps,grown);
+    litter.lies=mix(litter.lies,.7,grown);
+    if pixel<.02 {litter=drop_twig(litter,p,mix(1.,.45,shed));}
+    for(var k=3;k<5;k++){litter=drop_leaf(litter,p,k,mix(1.,mix(.86,.30,season),shed),autumn);}
+    litter.color=mix(mean,litter.color,near);
+    litter.tilt*=near;
+    litter.lies=min(litter.lies,1.)*near;
+    return litter;
 }
 // Short blades of grass lying across one another, 4 mm wide: how far up the topmost
 // one is seen, 0 between them to 1 at a tip.
@@ -174,6 +252,7 @@ fn sward(p:vec2<f32>)->f32{
 fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let p=s.uv1*40.;
     let pixel=max(length(dpdx(p)),length(dpdy(p)));
+    let rock_away=stone_away(s.position);
     let detail=1.-smoothstep(9.,32.,length(s.view_position));
     let soil=textureSample(color_map,color_sampler,p.yx*.675+vec2(.35,.07)).r;
     let fine=textureSample(color_map,color_sampler,p*1.75).r;
@@ -394,15 +473,17 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         }
     }
     // An old wood sheds its leaves on the earth between moss and paths.
-    let shed=wooded(s.position)*smoothstep(.03,.20,height+.08*mottling)*(1.-.8*road_surface.x);
+    var shed=wooded(s.position)*smoothstep(.03,.20,height+.08*mottling)*(1.-.8*road_surface.x);
+    var litter=Litter(vec3(0.),vec2(0.),0.);
     if shed>0. {
         let near=1.-smoothstep(12.,26.,length(s.view_position));
-        let leaves=fallen_leaves(p,wet,near);
         let damp_=stone_noise(vec3(p.x,3.,p.y),20.)*.7+.3*stone_noise(vec3(p.x,9.,p.y),90.);
-        let moss=smoothstep(.50,.60,damp_+.10*(grain-.86)*5.-.05*leaves.w);
-        let tuft=stone_noise(vec3(p.x,1.,p.y),1400.);
-        let green=mix(vec3(.050,.088,.016),vec3(.210,.330,.055),mix(.5,tuft,near)*(.6+.4*stone_noise(vec3(p.x,5.,p.y),260.)));
-        ground=mix(ground,mix(leaves.rgb,green,moss),shed*smoothstep(.0,.25,shed+.2*mottling));
+        let moss=smoothstep(.50,.60,damp_+.10*(grain-.86)*5.);
+        let tuft=stone_waves(vec3(p.x,1.,p.y),1100.);
+        let green=mix(vec3(.050,.088,.016),vec3(.210,.330,.055),mix(.5,tuft.x,near)*(.6+.4*stone_noise(vec3(p.x,5.,p.y),260.)));
+        shed*=smoothstep(.0,.25,shed+.2*mottling);
+        litter=fallen(ground,shed,p,moss,green*(1.-.35*wet),-.022*tuft.yw,near,pixel);
+        ground=litter.color*(1.-.35*wet*litter.lies);
     }
     if burnable {
         // Fresh soot is black, the cooler leeward pockets retain pale ash.
@@ -448,11 +529,11 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let q=vec3(p.x-20.,s.position.y,p.y-20.);
         // Moss needs light.
         let open=vec3(1.,1.-underground(s.position),1.);
-        let rock=bedrock(q,s.uv,s.local_normal*open,length(s.view_position),wet);
+        let rock=bedrock(q,s.uv,s.local_normal*open,rock_away,wet);
         ground=mix(ground,rock.color,bare);
         frost*=mix(1.,smoothstep(.45,.75,s.local_normal.y),bare);
         outcrop=vec3(rock.relief,bare,rock.rough);
-        outcrop_tilt=rock.tilt;
+        outcrop_tilt=rock.tilt-rock.grit;
     }
     // Bare soil crumbles into clods and grit, and small stones stick out of it.
     let naked=(1.-turf)*(1.-dune)*(1.-pale)*(1.-bare)*(1.-shed)*(1.-road_surface.x);
@@ -478,33 +559,36 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     frost=max(frost,summit_snow(p,s.position.y,s.local_normal.y)*step(underground(s.position),.02));
     // Nothing glistens under water.
     soil_weather=vec2(frost,max(wet,.92*soaked)*mix(1.,smoothstep(-.05,.0,height),fresh));
-    let powder=SNOW*(.76+.12*lee+.10*relief+.09*drift);
-    var shaded=mix(ground,powder,frost*.92);
+    var shaded=mix(ground,snow_at(s,frost),frost);
     s6k_on=u.custom[0].x;
     s6k_tilt=vec3(0.);
     s6k_rough=.78;
+    let across=dpdx(p); let along=dpdy(p);
     if s6k_on!=0. {
-        // The atlas has a single mip. Choose the layers and UVs before
-        // sampling so a floor and the ground never fetch one another's maps.
+        // Choose the layers and UVs before sampling so a floor and the
+        // ground never fetch one another's maps.
         var layer=2;
         if dune>.35 || pale>.35 { layer=1; }
         else if moss_hint(s,mottling) { layer=3; }
         if bare>.45 { layer=4; }
-        let uv=p*.18*select(1.,1.35,floor_tile);
-        let alb=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,select(layer,14,floor_tile),0.);
-        let nrm=textureSampleLevel(s6k_atlas,s6k_atlas_smp,uv,select(layer+6,15,floor_tile),0.);
+        let per_metre=.18*select(1.,1.35,floor_tile); let uv=p*per_metre;
+        let alb=textureSampleGrad(s6k_atlas,s6k_atlas_smp,uv,select(layer,14,floor_tile),across*per_metre,along*per_metre);
+        let nrm=textureSampleGrad(s6k_atlas,s6k_atlas_smp,uv,select(layer+6,15,floor_tile),across*per_metre,along*per_metre);
         let luma=vec3(.2126,.7152,.0722);
         let tint=shaded/max(dot(shaded,luma),.08);
         var mapped=s6k_srgb(alb.rgb)*mix(vec3(1.),tint,.28)*mix(.72,1.08,nrm.b);
         // No scan shows earth that is trodden, and turf, snow and loose soil are drawn above.
         let trodden=smoothstep(.10,.55,verge);
         // Nor any the bed of a pond.
-        s6k_on=(1.-frost)*(1.-naked)*(1.-turf*(1.-bare))*(1.-fresh*(1.-smoothstep(.04,.26,height+.06*mottling)));
+        // Where one gives way to another neither is seen, nor in a wood.
+        s6k_on=(1.-shed)*smoothstep(0.,.25,abs(bare-.45))*(1.-frost)*(1.-naked)*(1.-turf*(1.-bare))*(1.-fresh*(1.-smoothstep(.04,.26,height+.06*mottling)));
         shaded=mix(shaded,mapped,.82*s6k_on*(1.-trodden));
         s6k_tilt=vec3(nrm.xy*2.-1.,0.);
         s6k_rough=clamp(alb.a,.28,.96);
         shaded*=mix(1.,nrm.b,.55*s6k_on);
     }
+    let lain=litter.lies*(1.-bare);
+    if lain>0. {cobble=mix(cobble,vec4(litter.tilt*.55,.8,.5),lain);}
     // The second UV stores negative cut depth in place of living straw.
     // Draw fractured turf, a humus seam, iron-rich subsoil and coarse till
     // in section. Keep the bands on the old surface, even on hillsides.
@@ -535,6 +619,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         soil_weather=mix(soil_weather,vec2(0.,damp),margin);
         road_surface*=1.-margin;
         cinders*=1.-margin;
+        powder.much*=1.-margin;
         outcrop.y*=1.-margin;
     }
     let footprint=max(length(dpdx(s.position.xz)),length(dpdy(s.position.xz)));

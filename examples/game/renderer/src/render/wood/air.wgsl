@@ -1,7 +1,7 @@
 // The air under the crowns. Mist takes the light of the sun wherever the
 // leaves let it through, which the shadow map knows for any point in the air.
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
-    return u.camera.xyz+camera_forward()+camera_right()*uv.x/u.projection[0].x+camera_up()*(2.*uv.y-1.)/u.projection[1].y;
+    return pane(uv);
 }
 // Metres to the top of the mist.
 const CROWNS=12.;

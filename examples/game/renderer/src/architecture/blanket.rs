@@ -11,7 +11,7 @@ const CELL: f32 = 0.1;
 /// From the middle of a room to beyond the walls around it.
 const REACH: f32 = ROOM_SIZE / 2. + 1.;
 const SIDE: usize = (2. * REACH / CELL) as usize;
-/// Two tops no further apart are one to the snow (m).
+/// Two tops no further apart, square to them, are one to the snow (m).
 const STEP: f32 = 0.09;
 /// It slides off of what is steeper: how much of a slope is level.
 const STEEP: f32 = 0.64;
@@ -26,6 +26,8 @@ pub(crate) struct Top {
     corners: [V3; 3],
     /// How high it is where x and y are 0, and how much higher for each metre along them.
     plane: V3,
+    /// How much of its slope is level.
+    level: f32,
     /// Snow stays on it. It keeps that from what is below in any case.
     holds: bool,
 }
@@ -45,6 +47,7 @@ impl Top {
         (level > 0.05).then_some(Self {
             corners,
             plane: [a[1] - x * a[0] - y * a[2], x, y],
+            level,
             holds: holds && level > STEEP,
         })
     }
@@ -190,11 +193,15 @@ impl Blanket {
             self.normals.extend(out.map(|v| v / long));
             self.uv.extend([lift, 0.]);
         }
-        let turn = if around {
-            [0, 1, 2, 0, 2, 3]
+        // It folds along the higher one of its diagonals, as snow fills a fold.
+        let mut turn = if b.at[1] + c.at[1] > a.at[1] + d.at[1] + 1e-3 {
+            [0, 1, 3, 1, 2, 3]
         } else {
-            [0, 2, 1, 0, 3, 2]
+            [0, 1, 2, 0, 2, 3]
         };
+        if !around {
+            turn.reverse();
+        }
         self.indices.extend(turn.map(|i: u32| first + i));
     }
 }
@@ -214,6 +221,19 @@ fn runs_on([a0, a1]: [[Corner; 2]; 2], [b0, b1]: [[Corner; 2]; 2]) -> bool {
     })
 }
 
+/// Which it is along x and along y.
+type Cell = [isize; 2];
+
+/// Where a part of a cell is (m).
+fn place(cell: isize, part: f32) -> f32 {
+    (cell as f32 + part) * CELL - REACH
+}
+
+/// The middle of the edge between two cells.
+fn between([a, b]: [Cell; 2]) -> [f32; 2] {
+    [0, 1].map(|k| 0.5 * (place(a[k], 0.5) + place(b[k], 0.5)))
+}
+
 struct Field<'a> {
     tops: &'a [Top],
     /// Which of them is the highest over each cell.
@@ -223,14 +243,13 @@ struct Field<'a> {
 impl<'a> Field<'a> {
     fn new(tops: &'a [Top]) -> Self {
         let mut cells: Vec<Option<u32>> = vec![None; SIDE * SIDE];
-        let place = |i: usize| (i as f32 + 0.5) * CELL - REACH;
         for (i, top) in tops.iter().enumerate() {
             let [x, y] = [0, 1].map(|axis| {
                 let [from, to] = top.ends(axis).map(|v| (v + REACH) / CELL - 0.5);
                 from.ceil().max(0.) as usize..(to.floor() + 1.).clamp(0., SIDE as f32) as usize
             });
             for (x, y) in y.flat_map(|y| x.clone().map(move |x| (x, y))) {
-                let at = [x, y].map(place);
+                let at = [x, y].map(|v| place(v as isize, 0.5));
                 let cell = &mut cells[y * SIDE + x];
                 let higher = cell.is_none_or(|old| tops[old as usize].high(at) < top.high(at));
                 if higher && top.covers(at) {
@@ -238,68 +257,163 @@ impl<'a> Field<'a> {
                 }
             }
         }
-        Self { tops, cells }
+        let mut field = Self { tops, cells };
+        field.bridge();
+        field
     }
 
-    fn at(&self, x: isize, y: isize) -> Option<&Top> {
+    /// The snow runs on over what is steep and no wider than a cell, like the end of a
+    /// board on a ridge.
+    fn bridge(&mut self) {
+        let mut over = Vec::new();
+        for (i, &cell) in self.cells.iter().enumerate() {
+            let [x, y] = [i % SIDE, i / SIDE].map(|v| v as isize);
+            let at = [x, y].map(|v| place(v, 0.5));
+            let Some(steep) = cell.map(|i| &self.tops[i as usize]) else {
+                continue;
+            };
+            if steep.level > STEEP {
+                continue;
+            }
+            let beside = |x: isize, y: isize| {
+                let near = |top: &&Top| (top.high(at) - steep.high(at)).abs() * top.level <= STEP;
+                let top = self.at([x, y]).filter(|top| top.holds).filter(near)?;
+                Some((top.high(at), self.cells[y as usize * SIDE + x as usize]))
+            };
+            let across = [(1, 0), (0, 1), (1, 1), (1, -1)].into_iter();
+            let sides = across.filter_map(|(dx, dy)| {
+                let [a, b] = [beside(x + dx, y + dy)?, beside(x - dx, y - dy)?];
+                Some(if a.0 > b.0 { a.1 } else { b.1 })
+            });
+            over.extend(sides.take(1).map(|top| (i, top)));
+        }
+        for (i, top) in over {
+            self.cells[i] = top;
+        }
+    }
+
+    fn at(&self, [x, y]: Cell) -> Option<&Top> {
         let inside = |v: isize| (0..SIDE as isize).contains(&v);
         let cell = (inside(x) && inside(y)).then(|| self.cells[y as usize * SIDE + x as usize]);
         cell.flatten().map(|i| &self.tops[i as usize])
     }
 
+    /// Whether two tops meet between their cells, over a ridge or in a valley. Which of
+    /// those is told by the first: it is above where the other one goes on.
+    fn bend(&self, cells: [Cell; 2]) -> Option<bool> {
+        let [a, b] = [self.at(cells[0])?, self.at(cells[1])?];
+        let [p, q] = cells.map(|cell| cell.map(|v| place(v, 0.5)));
+        let over = [b.high(p) - a.high(p), a.high(q) - b.high(q)];
+        let ridge = over.iter().all(|&v| v > 1e-3);
+        (ridge || over.iter().all(|&v| v < -1e-3)).then_some(ridge)
+    }
+
+    /// Whether the snow runs on from a cell to one beside it.
+    fn joins(&self, cells: [Cell; 2]) -> bool {
+        let tops = cells.map(|cell| self.at(cell).filter(|top| top.holds));
+        let [Some(a), Some(b)] = tops else {
+            return false;
+        };
+        let at = between(cells);
+        let apart = (a.high(at) - b.high(at)).abs() * a.level.min(b.level);
+        apart <= STEP || self.bend(cells).is_some()
+    }
+
+    /// Whether a cell is lower than the snow at a height there, which ends toward it.
+    /// Against what is higher it lies.
+    fn falls(&self, cell: Cell, at: [f32; 2], high: f32) -> bool {
+        self.at(cell)
+            .is_none_or(|top| top.high(at) < high + if top.holds { 0. } else { STEP })
+    }
+
+    /// A corner of the snow on a cell. All around it that the snow joins have the same.
+    fn corner(&self, cell: Cell, side: [usize; 2]) -> Corner {
+        let way = side.map(|s| 2 * s as isize - 1);
+        // Those around it, this one first, and on which side of it they are.
+        let sides =
+            [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(|v: [isize; 2]| [0, 1].map(|k| v[k] * way[k]));
+        let ring = sides.map(|v| [0, 1].map(|k| cell[k] + (v[k] + way[k]) / 2));
+        // Most lie in the middle of something flat.
+        let flat = |top: &Top, own: &Top| {
+            let even = |k: usize| (top.plane[k] - own.plane[k]).abs() < 1e-4;
+            top.holds && (0..3).all(even)
+        };
+        let own = self.at(cell);
+        if let Some(own) = own.filter(|own| {
+            let mut ring = ring.iter().map(|&cell| self.at(cell));
+            ring.all(|top| top.is_some_and(|top| flat(top, own)))
+        }) {
+            let at = [0, 1].map(|k| place(cell[k], side[k] as f32));
+            return Corner {
+                at: [at[0], own.high(at), at[1]],
+                lift: 1.,
+                out: [-own.plane[1], 1., -own.plane[2]],
+            };
+        }
+        let joins: [bool; 4] = std::array::from_fn(|i| self.joins([ring[i], ring[(i + 1) % 4]]));
+        let mut one = [true, joins[0], false, joins[3]];
+        one[2] = one[1] && joins[1] || one[3] && joins[2];
+        one[1] |= one[2] && joins[1];
+        one[3] |= one[2] && joins[2];
+        let those = || {
+            (0..4)
+                .filter(|&i| one[i])
+                .filter_map(|i| Some((i, self.at(ring[i])?)))
+        };
+        // What sticks out over a ridge is no part of the roof, and else the highest counts.
+        let high = |at: [f32; 2]| {
+            let over = |i: usize, j: usize| self.bend([ring[i], ring[j]]) == Some(true);
+            let each = those().map(|(i, top)| {
+                let ridges = those().filter(|&(j, _)| j != i && over(i, j));
+                ridges
+                    .map(|(_, top)| top.high(at))
+                    .fold(top.high(at), f32::min)
+            });
+            each.fold(f32::MIN, f32::max)
+        };
+        let mut at = [0, 1].map(|k| place(cell[k], side[k] as f32));
+        let here = high(at);
+        let ends = [0, 1, 2, 3].map(|i| !one[i] && self.falls(ring[i], at, here));
+        // On a rim it looks half up.
+        let mut out = [0.; 3];
+        for (_, top) in those() {
+            let part = 1. / those().count() as f32;
+            for (out, v) in out.iter_mut().zip([-top.plane[1], 1., -top.plane[2]]) {
+                *out += part * v;
+            }
+        }
+        for k in 0..2 {
+            let beyond = [[1, 2], [2, 3]][k];
+            let d = way[k] as f32;
+            if !beyond.iter().any(|&i| one[i]) && beyond.iter().any(|&i| ends[i]) {
+                // One of many triangles may end further on.
+                let edges = those().map(|(_, top)| top.ends(k)[side[k]]);
+                let edges = edges.filter(|edge| (edge - at[k]).abs() < CELL);
+                let edge = edges.map(|edge| d * edge).reduce(f32::max);
+                at[k] = edge.map_or(at[k], |edge| d * edge) + d * OVER;
+            }
+            let away = (0..4).filter(|&i| ends[i]).map(|i| sides[i][k]);
+            out[2 * k] += away.sum::<isize>().signum() as f32;
+        }
+        Corner {
+            at: [at[0], high(at), at[1]],
+            lift: if ends.contains(&true) { RIM } else { 1. },
+            out,
+        }
+    }
+
     /// The snow on a cell, and what hangs over its four sides.
     fn quads(&self, x: usize, y: usize) -> [Option<Quad>; 5] {
-        let (x, y) = (x as isize, y as isize);
-        let Some(&top) = self.at(x, y).filter(|top| top.holds) else {
+        let cell = [x as isize, y as isize];
+        let Some(top) = self.at(cell).filter(|top| top.holds) else {
             return [None; 5];
         };
-        let place = |v: isize, part: f32| (v as f32 + part) * CELL - REACH;
-        // Whether it ends toward a cell beside this one. Against what is higher it lies.
         let ends = |dx: isize, dy: isize| {
-            let between = [
-                place(x, 0.5 + 0.5 * dx as f32),
-                place(y, 0.5 + 0.5 * dy as f32),
-            ];
-            self.at(x + dx, y + dy).is_none_or(|other| {
-                let slack = if other.holds { -STEP } else { STEP };
-                other.high(between) < top.high(between) + slack
-            })
+            let cells = [cell, [cell[0] + dx, cell[1] + dy]];
+            let at = between(cells);
+            !self.joins(cells) && self.falls(cells[1], at, top.high(at))
         };
-        let corner = |sx: usize, sy: usize| {
-            let [dx, dy] = [sx, sy].map(|s| 2 * s as isize - 1);
-            let (a, b) = (ends(dx, 0), ends(0, dy));
-            let rim = a || b || ends(dx, dy);
-            let mut at = [place(x, sx as f32), place(y, sy as f32)];
-            // On a rim it looks half up.
-            let mut out = [-top.plane[1], 1., -top.plane[2]];
-            for (k, (ends, s, d)) in [(a, sx, dx), (b, sy, dy)].into_iter().enumerate() {
-                if ends {
-                    let edge = top.ends(k)[s];
-                    // One of many triangles may end further on.
-                    if (edge - at[k]).abs() < CELL {
-                        at[k] = edge;
-                    }
-                    at[k] += d as f32 * OVER;
-                }
-                if ends || rim && !(a || b) {
-                    out[2 * k] += d as f32;
-                }
-            }
-            // The highest of those that it joins here.
-            let beside = [(dx, 0), (0, dy), (dx, dy)].into_iter();
-            let beside = beside.filter_map(|(dx, dy)| self.at(x + dx, y + dy));
-            let beside = beside
-                .filter(|other| other.holds)
-                .map(|other| other.high(at));
-            let own = top.high(at);
-            let joined = beside.filter(|high| (high - own).abs() <= STEP);
-            Corner {
-                at: [at[0], joined.fold(own, f32::max), at[1]],
-                lift: if rim { RIM } else { 1. },
-                out,
-            }
-        };
-        let [a, b, c, d] = [corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1)];
+        let [a, b, c, d] = [[0, 0], [1, 0], [0, 1], [1, 1]].map(|side| self.corner(cell, side));
         let foot = |corner: Corner, out: V3| Corner {
             lift: 0.,
             out,
@@ -428,6 +542,41 @@ mod tests {
         let blanket = Blanket::over(&tops);
         let count = blanket.indices.len() / 3;
         assert!(area(&blanket) > 50. && count < 20_000, "{count}");
+    }
+
+    #[test]
+    fn it_runs_on_over_the_ridges_of_a_roof() {
+        use distributed_game_world::architecture::{Recipe::*, Region::*};
+        use distributed_game_world::masonry::{wire, Building, Frame, Village};
+        for (what, region, radius) in [
+            (Pavilion, Highlands, 1.2),
+            (Pavilion, Highlands, 1.47),
+            (Pavilion, Forest, 1.2),
+            (Pavilion, Forest, 1.47),
+            (Watchtower, Highlands, 1.47),
+        ] {
+            let village = Village::on(what, region, radius).expect("built of pieces");
+            let plan = Building::Village(village).plan(5, Frame::level([0.; 3]));
+            // The turned end of the post in the middle.
+            let post = plan.seats.iter().max_by_key(|s| s.at[2]).expect("a roof");
+            let at = [0, 1].map(|k| 1e-3 * (f32::from(post.at[k]) + 0.5 * f32::from(post.size[k])));
+            let standing = wire::unpack_damage(&plan, &[]);
+            let sides = standing.iter().flat_map(|piece| piece.sides(&plan));
+            let sides = sides.map(|side| side.map(|[x, y, z]| [x, z, y]));
+            let tops: Vec<_> = sides.flat_map(Top::of_side).collect();
+            let blanket = Blanket::over(&tops);
+            let points = blanket.positions.as_chunks::<3>().0.iter();
+            let near = points.zip(blanket.uv.as_chunks::<2>().0).filter(|(p, _)| {
+                let far = (p[0] - at[0]).abs().max((p[2] - at[1]).abs());
+                (0.35..0.8).contains(&far)
+            });
+            let lifts: Vec<_> = near.map(|(_, uv)| uv[0]).collect();
+            let rims = lifts.iter().filter(|&&lift| lift < 1.).count();
+            assert!(
+                lifts.len() > 400 && rims * 50 < lifts.len(),
+                "{village:?}: {rims}"
+            );
+        }
     }
 
     #[test]

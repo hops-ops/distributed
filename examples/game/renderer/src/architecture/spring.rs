@@ -1,7 +1,7 @@
 //! The rock that a spring breaks out of. Its beds run through all of it at the same
 //! height, joints split them, and the water runs off the edge of one.
 use super::*;
-use distributed_game_world::architecture::geology::{bed, stone};
+use distributed_game_world::architecture::geology::{bed, ledge, stone};
 use game_sim::mobpit::living::FallSite;
 
 pub(super) fn cliff(
@@ -21,7 +21,7 @@ pub(super) fn cliff(
             - 0.15
     };
     let highest = site.outcrops().map(|part| part.top);
-    let highest = highest.fold(site.height, f32::max);
+    let highest = highest.fold(site.cap(), f32::max);
     // From the top down: where each bed ends below, and how far it stands back. The
     // water runs over the top of one. Thin ones are soft.
     let mut beds = Vec::new();
@@ -72,20 +72,56 @@ pub(super) fn cliff(
             part.seed,
         );
     }
-    // Behind the water, in three.
+    // Behind the water each bed is one ledge. The top one stands out over the others, and
+    // the water comes from a dark slot between it and the rock that lies on it.
+    const BACK: f32 = -1.28;
+    const SLOT: f32 = 0.13;
     let turn = site.cross()[1].atan2(site.cross()[0]);
-    for (i, side) in [-0.5, 0., 0.5].into_iter().enumerate() {
-        let at = site.point(side * site.width, -0.62);
-        let half = [0.34 * site.width, 0.62];
-        let floor = foot(at, 0.6);
-        pile(
-            at,
-            half,
-            site.height + 0.015,
-            floor,
-            turn,
-            site.seed ^ (i as u32 + 77),
+    let mut layer = |[low, high]: [f32; 2], front: f32, half: f32, seed: u32| {
+        let [x, y] = site.point(0., 0.5 * (front + BACK));
+        let size = [half, high - low, 0.5 * (front - BACK)];
+        let color = tint(rock, 0.85 + 0.3 * grid::unit(seed));
+        ledge(mesh, [x, low, y], size, turn, color, seed);
+    };
+    let floor = foot(site.point(0., -0.62), 0.6);
+    let mut high = site.height;
+    for (i, &(low, back)) in beds.iter().enumerate() {
+        if low > high - 0.05 || high < floor {
+            continue;
+        }
+        let key = grid::hash32(site.seed ^ (i as u32 + 77).wrapping_mul(0x9e37_79b9));
+        let roll = |k: u32| grid::unit(grid::hash32(key ^ k));
+        let front = if high == site.height {
+            -0.02
+        } else {
+            -0.10 - 0.16 * roll(2) - 0.6 * (1. - back)
+        };
+        layer(
+            [low, high],
+            front,
+            site.width * (0.70 + 0.12 * roll(1)),
+            key,
         );
+        high = low;
+    }
+    let over = site.height + SLOT;
+    layer(
+        [over, site.cap()],
+        -0.62,
+        0.62 * site.width,
+        site.seed ^ 0x51,
+    );
+    layer(
+        [site.height - 0.02, over + 0.02],
+        -1.05,
+        0.6 * site.width,
+        site.seed ^ 0x52,
+    );
+    for (i, side) in [-0.55, 0.55].into_iter().enumerate() {
+        let [x, y] = site.point(side * site.width, -0.94);
+        let size = [0.11 * site.width, SLOT + 0.04, 0.27];
+        let seed = site.seed ^ (0x53 + i as u32);
+        ledge(mesh, [x, site.height - 0.02, y], size, turn, rock, seed);
     }
     // And what broke off lies at its foot, out of the way of the water.
     for i in 0..9u32 {

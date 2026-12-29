@@ -18,8 +18,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32> {
     let lumps=stone_noise(q,260.);
     let small=stone_noise(q,900.);
     if s.uv.x<RIM*(.10+.75*smoothstep(.35,.75,.7*lumps+.3*small)) && s.local_normal.y<.6 {discard;}
-    let near=1.-smoothstep(6.,20.,length(s.view_position));
-    let relief=.020*lumps+(.006*small+.002*stone_noise(q,4200.))*near;
-    face=stone_face(normalize(s.normal),s.view_position,relief,1.);
-    return vec4(SNOW*(.90+.08*lumps+.04*small),1.);
+    face=stone_face(normalize(s.normal),s.view_position,.020*lumps,1.);
+    return vec4(snow_at(s,1.),1.);
 }

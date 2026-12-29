@@ -78,7 +78,9 @@ fn over_rim(i:u32,at:vec3<f32>)->f32{
     return smoothstep(.55,1.2,far)*(1.-.97*smoothstep(.38,.80,-way.y/max(far,.01))*smoothstep(.50,.75,far));
 }
 // How much brighter the sun is on a surface to an eye that is used to a room.
-var<private> dazzle:f32=1.;
+var<private> dazzle:vec3<f32>=vec3(1.);
+// The sun gets through what is drawn, and is on both of its sides.
+var<private> translucent:bool=false;
 // How much of the light of a lamp gets to a place: none through the walls of a house.
 // A flame is no point, and does not shine on what faces away from it, however rough
 // that is.
@@ -94,5 +96,6 @@ fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
     if light_type(i)==1. {return over_rim(i,s.position)*lamplit(u.light_position[i].xyz,s.position,out)*color;}
     if light_type(i)!=0. {return color;}
     if u.shadow_params[i].x==0. {return dazzle*color;}
-    return dazzle*sunlit(s.position,out)*color;
+    let far_side=translucent && dot(out,sun_ray())<0.;
+    return dazzle*below_clouds(s.position)*sunlit(s.position,select(out,-out,far_side))*color;
 }
