@@ -122,27 +122,92 @@ pub(super) fn column(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, 
         0.,
     );
     for _ in 0..2 {
-        let a = rng.range(0., TAU);
-        for j in 0..8 {
-            let a = a + j as f32 * 0.19;
+        ivy(mesh, origin, r, palette, rng);
+    }
+}
+
+/// A stem of ivy that winds up a round column from the ground, and its leaves.
+fn ivy(mesh: &mut Mesh, origin: Point, r: f32, palette: &Palette, rng: &mut Random) {
+    let start = rng.range(0., TAU);
+    let turn = if rng.sample() < 0.5 { 0.075 } else { -0.075 };
+    let top = rng.range(1.0, 1.85);
+    // How far out the column is at a height: its steps, then the shaft.
+    let wide = |y: f32| match y {
+        ..0.19 => 0.975,
+        ..0.39 => 0.86,
+        ..0.57 => 0.745,
+        _ => 0.65 - 0.085 * (y - 0.74).max(0.),
+    };
+    let count = (top / 0.045) as usize;
+    let mut a = start;
+    let joints: Vec<(Point, f32)> = (0..=count)
+        .map(|i| {
+            a += turn * rng.range(0.3, 1.7);
+            let y = 0.045 * i as f32;
             let (s, c) = a.sin_cos();
-            let y = 0.57 + j as f32 * 0.135;
-            let radius = r * (0.65 - (y - 0.74).max(0.) * 0.085);
-            let root = add(origin, [radius * c, y, radius * s]);
-            let tip = add(root, [-s * 0.16, -0.12, c * 0.16]);
-            mesh.face_as(
-                &[
-                    root,
-                    add(root, [c * 0.025, -0.11, s * 0.025]),
-                    tip,
-                    add(tip, [-c * 0.025, 0.055, -s * 0.025]),
-                ],
-                tint(palette.moss, rng.range(0.75, 1.15)),
-                Surface::Foliage,
-            );
+            let far = r * wide(y) + 0.006;
+            (add(origin, [far * c, y, far * s]), a)
+        })
+        .collect();
+    let points: Vec<_> = joints.iter().step_by(2).map(|&(p, _)| p).collect();
+    let radii: Vec<_> = (0..=count)
+        .step_by(2)
+        .map(|i| 0.009 - 0.006 * i as f32 / count as f32)
+        .collect();
+    let bark = blend(palette.moss, [0.16, 0.11, 0.07], 0.8);
+    mesh.with_surface(Surface::Foliage, |mesh| {
+        curved_limb(mesh, &points, &radii, 3, bark);
+    });
+    for (i, &(at, a)) in joints.iter().enumerate().skip(5) {
+        let old = 1. - i as f32 / count as f32;
+        let (s, c) = a.sin_cos();
+        let out = [c, 0., s];
+        for side in [-1., 1.] {
+            if rng.sample() > 0.45 + 0.5 * old {
+                continue;
+            }
+            // It hangs from its stalk, away from the stem, with its face to the light.
+            let hang = side * rng.range(0.4, 1.7);
+            let along = [-s * hang.sin(), -hang.cos(), c * hang.sin()];
+            let face = unit(add(out, [0., rng.range(0.1, 0.7), 0.]));
+            let across = unit(cross(face, along));
+            let along = cross(across, face);
+            let long = rng.range(0.045, 0.062) + 0.035 * old;
+            let foot = add(at, add(scaled(out, 0.022), scaled(along, 0.03)));
+            let color = tint(palette.moss, rng.range(0.30, 0.55) + 0.25 * (1. - old));
+            let first = mesh.positions.len() as u32 / 3;
+            let mut emit = |u: f32, v: f32, up: f32, tone: f32| {
+                let flat = add(scaled(along, u * long), scaled(across, v * long));
+                mesh.positions
+                    .extend(add(foot, add(flat, scaled(face, up * long))));
+                mesh.colors.extend(tint(color, tone));
+                mesh.materials.push(Surface::Foliage);
+            };
+            emit(0.38, 0., 0.10, 1.25);
+            // Five points, the middle one the longest, and between them bays.
+            for [u, v] in LOBES {
+                emit(u, v, -0.10 * v.abs(), 0.92);
+            }
+            for j in 0..LOBES.len() as u32 {
+                let next = first + 1 + (j + 1) % LOBES.len() as u32;
+                mesh.indices.extend([first, next, first + 1 + j]);
+            }
         }
     }
 }
+
+/// The outline of a leaf of ivy, along it from its stalk and across.
+const LOBES: [[f32; 2]; 9] = [
+    [-0.14, 0.27],
+    [0.13, 0.47],
+    [0.38, 0.60],
+    [0.54, 0.35],
+    [1., 0.],
+    [0.54, -0.35],
+    [0.38, -0.60],
+    [0.13, -0.47],
+    [-0.14, -0.27],
+];
 
 /// Blocks laid in a ring with open joints. `side` climbs the outside and may
 /// turn in over the top, as (height, radius).

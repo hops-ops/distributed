@@ -319,13 +319,14 @@ impl Environment {
             .map_err(|e| e.to_string())?;
         let grass = grass::Grass::new(gpu, &field, &wildfire.scorch, &verge).await?;
         let bank = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
             distributed_game_world::grass::CANOPY,
             water::SHORE_SHADER,
             include_str!("fire_ground.wgsl"),
             include_str!("grass/verge.wgsl"),
             include_str!("stone.wgsl"),
+            include_str!("tread.wgsl"),
             include_str!("soil.wgsl"),
             include_str!("sunlight.wgsl"),
             include_str!("vista.wgsl")
@@ -704,7 +705,9 @@ impl Environment {
             .advance(gpu, self.submerged, origin, eye, dt)?;
         let mut bytes = [0; FIELD_BYTES];
         let region = self.finishes.region.unwrap_or_default();
-        self.tracks.advance(dt);
+        // What falls fills them in sooner than the wind.
+        self.tracks
+            .advance(dt * (1. + 8. * (self.air.snow + self.air.rain)));
         self.burns.advance(dt);
         let prints = self
             .tracks
@@ -962,9 +965,11 @@ impl Environment {
         let upland = game_sim::mobpit::upland::upland(ctx.seed, (ctx.x, ctx.y));
         let points = structures.positions.as_chunks::<3>().0;
         let uvs = uv.as_chunks_mut::<2>().0.iter_mut();
-        for ((uv, &[x, _, y]), surface) in uvs.zip(points).zip(&structures.materials) {
+        for ((uv, &at), surface) in uvs.zip(points).zip(&structures.materials) {
             if *surface == Surface::Rock {
-                *uv = strata::code(strata::rock(&upland, layout.biome, x, y));
+                *uv = strata::code(strata::rock(&upland, layout.biome, at[0], at[2]));
+                let wet = |site| architecture::spring::splashed(site, at);
+                uv[0] += 0.45 * plan.fall.map_or(0., wet);
             }
         }
         architecture::windows::project_windows(&structures, &mut uv, &mut radiance);

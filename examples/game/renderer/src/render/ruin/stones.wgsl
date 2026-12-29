@@ -278,7 +278,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     color=max(mix(vec3(dot(color,vec3(.2126,.7152,.0722))),color,1.+.35*drinks),vec3(0.))*(1.-.52*drinks);
     rough=mix(mix(rough,.36,.8*rain.x),.07,rain.y);
     relief*=1.-.85*rain.y;
-    let snow=snowed(cut,settled.x,outward.y+.12*grit,dressed);
+    let snow=snowed(cut,settled.x,outward.y+.12*grit,dressed,dressed && bed==1.);
     if snow>0. {
         // It fills the joints, and lies smooth.
         relief=mix(relief,.002*grit,snow);
@@ -392,14 +392,22 @@ fn rained(c:Cut,up:f32,wet:f32)->vec2<f32>{
     return wet*vec2(mix(wall*smoothstep(-.7,-.1,up),1.,level),smoothstep(.985,.998,up)*smoothstep(.46,.58,bend.x));
 }
 // How much of a face snow hides that looks so far up. It melts in patches.
-fn snowed(c:Cut,deep:f32,up:f32,dressed:bool)->f32{
+fn snowed(c:Cut,deep:f32,up:f32,dressed:bool,stone:bool)->f32{
     if deep<=0. {return 0.;}
     // It hangs over the lower edges of the boards, tiles and slates of a roof.
     let steep=length(ascent);
     let below=(dot(c.half,abs(ascent))-dot(c.on,ascent))/max(steep,.1);
     let lip=(1.-smoothstep(.030,.045,below))*f32(dressed && c.face<2)*smoothstep(-.85,-.80,up)*(1.-smoothstep(-.12,-.02,up));
-    let lies=max(smoothstep(.35,.80,up),lip);
-    if lies<=0. || deep>.9 {return lies;}
+    var lies=max(smoothstep(.35,.80,up),lip);
+    if lies<=0. {return 0.;}
+    if stone {
+        // It slid off in places where a stone slopes, and along the lower edge. What
+        // is level and wide lies under a blanket (blanket.wgsl).
+        let keeps=.55*stone_noise(c.place,110.)+.30*stone_noise(c.place,420.)+.15*stone_noise(c.place,1600.);
+        lies*=smoothstep(-.03,.03,keeps-mix(.52,.42,smoothstep(.75,.95,up)));
+        lies*=max(smoothstep(-.004,.004,below-.22*(.60-keeps)),f32(steep<.1));
+    }
+    if deep>.9 {return lies;}
     let bare=.65*stone_noise(c.place,36.)+.35*stone_noise(c.place,150.);
     return lies*smoothstep(-.09,.09,1.2*deep-.1-bare);
 }

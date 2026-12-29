@@ -14,8 +14,6 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     }
     if paved {
         result.roughness=max(result.roughness,select(.62,.50,id==6)-moisture*.19);
-        result.roughness=mix(mix(result.roughness,.36,film.x),.07,film.y);
-        result.normal=normalize(mix(result.normal,normalize(s.normal)*select(-1.,1.,dot(s.normal,input.normal)>=0.)+(u.view*vec4(film_tilt.x,0.,film_tilt.y,0.)).xyz,.95*film.y));
     }
     let world_n=(transpose(u.view)*vec4(result.normal,0.)).xyz;
     let view=normalize(u.camera.xyz-s.position);
@@ -36,11 +34,8 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     let fresnel=pow(1.-clamp(dot(view,world_n),.0,1.),4.);
     let gloss=.012+(.14+.17*fresnel)*(1.-result.roughness);
     result.emissive=sky*gloss*(.38+result.metalness+moisture*.55)*(.18+.82*climate.sun.w)*(1.-.92*underground(s.position));
-    if film.x>0. {
-        let much=.02+.98*pow(1.-clamp(dot(view,world_n),0.,1.),5.);
-        result.emissive=mix(result.emissive,much*overhead(R),mix(.35*film.x,1.,film.y));
-        result.emissive+=much*mix(film.x,1.,film.y)*gleam(s.position,R,mix(.24,.05,film.y));
-    }
+    if film.x>0. {result=filmed(s,result,film,film_tilt);}
+    if paved {result.roughness=veiled(result.roughness);}
     if id==10 || id==7 {
         let sun=pow(max(0.,dot(R,climate.sun.xyz)),24.);
         let sheen=select(.13,.24,id==10);

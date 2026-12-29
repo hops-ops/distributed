@@ -79,6 +79,78 @@ pub fn stone(
     }
 }
 
+/// A piece of a bed of rock, as joints cut it: level on top and steep at the sides.
+/// `origin` is the middle of its underside. It reaches `long` and `broad` far from there
+/// along and across `turn`, and `dip` is how much it rises for each metre along x and z.
+pub fn bed(
+    mesh: &mut Mesh,
+    origin: Point,
+    [long, high, broad]: Point,
+    turn: f32,
+    dip: [f32; 2],
+    color: Color,
+    seed: u32,
+) {
+    const SIDES: usize = 16;
+    let mut rng = Random::new(seed);
+    // The joints around it: which way each looks, how near it is, and how it leans.
+    let count = 5 + rng.range(0., 3.) as usize;
+    let joints: Vec<[f32; 4]> = (0..count)
+        .map(|i| {
+            let a = TAU * (i as f32 + rng.range(-0.28, 0.28)) / count as f32;
+            [
+                a.cos(),
+                a.sin(),
+                rng.range(0.72, 1.),
+                rng.range(-0.07, 0.03),
+            ]
+        })
+        .collect();
+    let chips: [f32; SIDES] = std::array::from_fn(|_| rng.range(0., 1.));
+    let (ts, tc) = turn.sin_cos();
+    let round = 0.045_f32.min(0.25 * high);
+    let small = long.min(broad);
+    // How high each ring lies, and how far in.
+    let rings = [
+        (0., round),
+        (round, 0.),
+        (high - round, 0.),
+        (high, 1.6 * round),
+    ];
+    let first = mesh.materials.len() as u32;
+    let mut put = |p: Point| {
+        mesh.positions.extend(p);
+        mesh.colors.extend(color);
+        mesh.materials.push(Surface::Rock);
+    };
+    for (k, (up, inset)) in rings.into_iter().enumerate() {
+        for (i, chip) in chips.into_iter().enumerate() {
+            let (s, c) = (TAU * i as f32 / SIDES as f32).sin_cos();
+            let reach = joints
+                .iter()
+                .map(|&[x, z, near, lean]| (near + lean * up / high) / (c * x + s * z).max(0.05))
+                .fold(1., f32::min);
+            // Its edges are chipped, most where the frost gets in from above.
+            let r = reach - (inset + [0., 0.02, 0.02, 0.05][k] * chip) / small;
+            let (along, across) = (c * r * long, s * r * broad);
+            let (x, z) = (along * tc - across * ts, along * ts + across * tc);
+            put(add(origin, [x, up + dip[0] * x + dip[1] * z, z]));
+        }
+    }
+    put(add(origin, [0., high, 0.]));
+    let last = rings.len() - 1;
+    let at = |ring: usize, side: usize| first + (ring * SIDES + side % SIDES) as u32;
+    for side in 0..SIDES {
+        for ring in 0..last {
+            let [a, b] = [side, side + 1].map(|side| at(ring, side));
+            let [c, d] = [side, side + 1].map(|side| at(ring + 1, side));
+            mesh.indices.extend([a, c, b, b, c, d]);
+        }
+        mesh.indices
+            .extend([at(last, side), at(last + 1, 0), at(last, side + 1)]);
+    }
+}
+
 /// A boulder with the blocks that broke off it, inside a circle of radius `r`.
 pub fn boulder(mesh: &mut Mesh, origin: Point, r: f32, color: Color, seed: u32) {
     let mut rng = Random::new(seed);
@@ -143,6 +215,35 @@ mod tests {
                     let out = n[0] * a[0] + n[1] * a[1] + n[2] * a[2];
                     assert!(out > 0., "seed {seed} fine {fine}: {out}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bed_stays_in_its_box_and_faces_outwards() {
+        for seed in 0..40 {
+            let mut mesh = Mesh::default();
+            let high = 0.1 + 0.015 * seed as f32;
+            bed(
+                &mut mesh,
+                [0.; 3],
+                [0.9, high, 0.6],
+                0.,
+                [0.; 2],
+                [0.5; 3],
+                seed,
+            );
+            let points = mesh.positions.as_chunks::<3>().0;
+            assert!(points.iter().all(|p| {
+                let [x, y, z] = *p;
+                (x / 0.9).hypot(z / 0.6) <= 1.0001 && (-1e-4..=high + 1e-4).contains(&y)
+            }));
+            for face in mesh.indices.as_chunks::<3>().0 {
+                let [a, b, c] = face.map(|i| points[i as usize]);
+                let minus = |p: Point, q: Point| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+                let n = cross(minus(b, a), minus(c, a));
+                let out = n[0] * a[0] + n[1] * (a[1] - 0.5 * high) + n[2] * a[2];
+                assert!(out > 0., "seed {seed}: {out}");
             }
         }
     }
