@@ -68,7 +68,13 @@ pub fn stand(
     // In an old wood it grows in glades, and thin between them.
     let canopy = super::wonders::canopy(ctx, [x, y]);
     let glade = super::ease((climate.patch - 0.52) / 0.14);
-    let turf = clearance * (1. - steep) * (1. - high) * (1. - 0.93 * canopy * (1. - glade));
+    // Little finds hold between broken rock.
+    let rubble = super::upland::upland(ctx.seed, (ctx.x, ctx.y)).rubble(x, y);
+    let turf = clearance
+        * (1. - steep)
+        * (1. - high)
+        * (1. - 0.93 * canopy * (1. - glade))
+        * (1. - 0.95 * rubble);
     let mut stand = Stand::survey(climate, slope, turf, salt);
     stand.shade = stand.shade.max(0.8 * canopy);
     stand

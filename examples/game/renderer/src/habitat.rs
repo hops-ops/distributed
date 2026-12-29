@@ -29,7 +29,10 @@ use game_sim::{
     },
 };
 
-use game_sim::mobpit::meadow::climate as site;
+use game_sim::mobpit::{
+    meadow::climate as site,
+    upland::{upland, Rock},
+};
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn ground_colors(
@@ -88,6 +91,7 @@ pub(crate) fn coastal_samples<'a>(
 ) -> impl Iterator<Item = ([f32; 3], [f32; 2], f32)> + 'a {
     let lawn = game_sim::mobpit::ruin::building(ctx.seed, (ctx.x, ctx.y))
         .and_then(game_sim::mobpit::meadow::lawn);
+    let upland = upland(ctx.seed, (ctx.x, ctx.y));
     let footings: Vec<_> = layout
         .obstacles
         .iter()
@@ -156,13 +160,29 @@ pub(crate) fn coastal_samples<'a>(
             let color = color.map(|v| v * (1. - 0.48 * shade * shade * edge) * (1. - 0.32 * wet));
             let dune = game_sim::mobpit::wonders::sand(ctx, [x, y], -depth);
             let color: [f32; 3] = std::array::from_fn(|i| color[i] + (DUNE[i] - color[i]) * dune);
+            // Dust and splinters of the rock fill the gaps in what has rolled down.
+            let rubble = upland.rubble(x, y);
+            let dust = match upland.rock(x, y) {
+                Rock::Granite => [0.40, 0.33, 0.27],
+                Rock::Sandstone => [0.50, 0.30, 0.19],
+                Rock::Slate => [0.25, 0.205, 0.17],
+                Rock::Basalt => [0.22, 0.18, 0.15],
+            };
+            let color: [f32; 3] =
+                std::array::from_fn(|i| color[i] + (dust[i] - color[i]) * 0.9 * rubble);
             // Clearance, salt and grade only affect blade count and length.
             let stand = distributed_game_world::grass::Stand::survey(environment, [0.; 2], 1., 0.);
             let p = [x, y];
             if lawn.is_some_and(|[min, max]| (0..2).all(|k| min[k] < p[k] && p[k] < max[k])) {
                 return (LAWN, [0.4 * stand.straw, stand.shade], 0.);
             }
-            (color, [stand.straw, stand.shade], dune)
+            // No grass shades the soil there. The channel carries the rubble, over one.
+            let shade = if rubble > 0. {
+                1. + rubble
+            } else {
+                stand.shade
+            };
+            (color, [stand.straw, shade], dune)
         })
 }
 

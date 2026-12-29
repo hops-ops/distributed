@@ -358,6 +358,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let up=smoothstep(.21,.94,s.local_normal.y);
     // It fills the joints of a path.
     var frost=select(deposits.x*select(up,1.,paved)*select(1.,0.,id==12),pad,natural);
+    if paved && deposits.x>0. {
+        blown=spindrift(s.position.xz,max(length(dx),length(dy)))*up*smoothstep(0.,.2,deposits.x);
+        frost=max(frost,.85*blown);
+    }
     if id==8 && frost>.0 {
         // Powder rests on the ridges of overlapping sprays. The lower folds
         // shed it, exposing the dark needles even under a heavy snowfall.

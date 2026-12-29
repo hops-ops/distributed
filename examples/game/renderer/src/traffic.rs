@@ -389,6 +389,23 @@ pub(crate) fn handles(kind: Kind) -> P {
         _ => [0.; 3],
     }
 }
+/// Where the headlamps are (forward, height, to the right), half of how wide one is, and
+/// how much light it sends ahead, as `Lamp::power` counts it.
+pub(crate) fn headlamps(kind: Kind) -> (Vec<P>, f32, f32) {
+    let shape = kind.chassis();
+    let front = shape.half + 0.02;
+    let pair = |height: f32, apart: f32| vec![[front, height, -apart], [front, height, apart]];
+    let [_, bar, _] = handles(kind);
+    let single = || vec![[shape.axles * 0.5, bar - 0.108, 0.]];
+    match kind {
+        Kind::Car => (pair(0.623, 0.54), 0.15, 300.),
+        Kind::Truck => (pair(0.721, 0.711), 0.16, 340.),
+        Kind::Motorcycle => (single(), 0.10, 240.),
+        Kind::Moped => (single(), 0.10, 130.),
+        Kind::Bicycle => (single(), 0.04, 24.),
+        Kind::Skateboard | Kind::Skates => (Vec::new(), 0., 0.),
+    }
+}
 pub(crate) fn seat(kind: Kind) -> P {
     match kind {
         Kind::Bicycle => [-0.157, 0.871, 0.],
@@ -414,6 +431,33 @@ mod tests {
                     let glass = foot[0] + (top[0] - foot[0]) * h;
                     assert!(x < glass, "{kind:?} dashboard at {x}, {y} beyond {glass}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_beam_starts_at_the_glass_of_each_headlamp() {
+        for id in 121..=127 {
+            let style = Style::new(Drive(id), true, false);
+            let (lamps, half, _) = headlamps(style.kind);
+            let body = style.build().body;
+            let glass = |i: &usize| body.uv[2 * i + 1] == f32::from(HEAD.1);
+            let glass: Vec<P> = (0..body.uv.len() / 2)
+                .filter(glass)
+                .map(|i| [0, 1, 2].map(|k| body.positions[3 * i + k]))
+                .collect();
+            assert_eq!(lamps.is_empty(), glass.is_empty(), "{style:?}");
+            for [x, y, z] in lamps {
+                let near = |p: &&P| (p[1] - y).hypot(p[2] - z) < 0.3;
+                let own: Vec<_> = glass.iter().filter(near).collect();
+                let edge = |k: usize, pick: fn(f32, f32) -> f32| {
+                    own.iter().map(|p| p[k]).reduce(pick).expect("glass")
+                };
+                let middle = |k: usize| 0.5 * (edge(k, f32::min) + edge(k, f32::max));
+                let off = (middle(1) - y).hypot(middle(2) - z);
+                let ahead = x - edge(0, f32::max);
+                assert!(off < half, "{style:?}: {off} beside its glass");
+                assert!((-0.05..0.12).contains(&ahead), "{style:?}: {ahead} ahead");
             }
         }
     }

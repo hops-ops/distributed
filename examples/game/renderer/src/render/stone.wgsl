@@ -38,12 +38,12 @@ fn standing(p:vec2<f32>,up:f32,wet:f32)->f32{
 fn stone_away(q:vec3<f32>)->f32{return sqrt(length(cross(dpdx(q),dpdy(q))))/.0013;}
 // Skewed to all faces of a room, or the cells of the finest noise show as squares on them.
 const SKEWED=mat3x3<f32>(0.,.8,.6,-.8,.36,-.48,-.6,-.48,.64);
-// Grit from 12 cm down to 1.6 cm around zero, and its slope. Each size leaves before it is
+// Grit from 12 cm down to half a centimetre around zero, and its slope. Each size leaves before it is
 // finer than the pixels.
 fn stone_grit(q:vec3<f32>,away:f32)->vec4<f32>{
     var sum=vec4(0.);
-    let sizes=array(vec3(320.,.42,24.),vec3(960.,.34,9.),vec3(2560.,.30,3.6));
-    for(var k=0;k<3;k++){
+    let sizes=array(vec3(320.,.42,24.),vec3(960.,.34,9.),vec3(2560.,.30,3.6),vec3(8000.,.26,1.3));
+    for(var k=0;k<4;k++){
         let size=sizes[k];
         let share=size.y*(1.-smoothstep(size.z*vec2(1.,.55),size.z*vec2(2.2,1.35),vec2(away)));
         if share.x<=0. {break;}
@@ -105,6 +105,20 @@ fn basalt_column(p:vec2<f32>)->vec2<f32>{
 }
 // Slate splits into sheets, which lean the way the simulation's fins do.
 fn slate_sheet(q:vec3<f32>)->f32{return .35*q.x+.175*q.z+.45*q.y;}
+// Flat sheets broken off one behind the other, about 1.7/n metres thick, each of which
+// ends somewhere: how far it stands out here, and how much of the gap below it is seen.
+fn cleaved(q:vec3<f32>,n:f32,ends:f32)->vec2<f32>{
+    let at=slate_sheet(q)*n;
+    // Some are thrice as thick as others.
+    let sheet=at+.9*sin(at*.8975979)+.35*stone_noise(q,ends);
+    let much=stone_cell(vec3(floor(sheet),11.,n),7.*n).x;
+    let broken=smoothstep(.42,.58,stone_noise(q+vec3(3.*much,9.*much,0.),ends));
+    let run=fract(sheet);
+    return vec2(min(run/.86,(1.-run)/.14)*much,1.-smoothstep(.04,.20,run))*broken;
+}
+// Height in a bed of sandstone, along the thin layers in it. The wind laid them down on
+// the slope of a dune, and each dune leaned its own way. After it 0 where one ends.
+var<private> dune:vec2<f32>;
 
 // Colour of the beds, which stays readable from far off, and a slow noise.
 // Water runs only where the face is `steep`.
@@ -119,7 +133,8 @@ fn stone_bed(q:vec3<f32>,code:vec2<f32>,steep:f32)->vec4<f32>{
     if kind==SANDSTONE {bed=q.y*1.15+2.2*broad+.5*warp;}
     let run=fract(bed);
     let layer=floor(bed);
-    let tone=mix(stone_cell(vec3(3.,layer,5.),64.),stone_cell(vec3(3.,layer+1.,5.),64.),smoothstep(.80,1.,run));
+    let own=stone_cell(vec3(3.,layer,5.),64.);
+    let tone=mix(own,stone_cell(vec3(3.,layer+1.,5.),64.),smoothstep(.80,1.,run));
     var color=vec3(0.);
     switch kind {
         case 1: {
@@ -129,19 +144,25 @@ fn stone_bed(q:vec3<f32>,code:vec2<f32>,steep:f32)->vec4<f32>{
             color=mix(color,vec3(.385,.185,.125),.8*smoothstep(.62,.80,tone.y));
             color=mix(color,vec3(.720,.610,.460),smoothstep(.76,.90,tone.z));
             let bands=stone_cell(vec3(9.,floor(bed*3.7),5.),64.).x;
-            let thin=stone_noise(vec3(q.x,q.y*9.+(tone.y-.5)*5.*(q.x+q.z)*.4+1.5*warp,q.z),10.);
+            let slope=sin(.6283185*q.x+6.*own.x)+sin(.6283185*q.z+6.*own.z);
+            dune=vec2(q.y+1.1*(own.y-.5)*slope+.16*warp,smoothstep(0.,.04,min(run,1.-run)));
+            let thin=stone_noise(vec3(q.x,dune.x*9.,q.z),10.);
             color*=(.86+.20*bands)*(.84+.26*thin)*(.84+.24*streak);
         }
         case 2: {
             let sheet=stone_noise(vec3(q.x*.5,slate_sheet(q)*22.,q.z*.5),20.);
-            color=mix(vec3(.085,.105,.135),vec3(.205,.235,.275),sheet);
-            color=mix(color,vec3(.20,.165,.225),.65*smoothstep(.50,.68,broad+.2*(warp-.5)));
-            color=mix(color,vec3(.155,.205,.180),.65*smoothstep(.50,.32,broad+.2*(warp-.5)));
-            color*=.72+.50*streak;
+            color=mix(vec3(.175,.172,.168),vec3(.345,.338,.325),sheet);
+            // Some of it is flushed with purple, some with green.
+            color*=mix(vec3(1.),vec3(1.02,.97,1.02),smoothstep(.50,.68,broad+.2*(warp-.5)));
+            color*=mix(vec3(1.),vec3(.95,1.02,.98),smoothstep(.50,.32,broad+.2*(warp-.5)));
+            // Water that seeps out between the sheets leaves rust.
+            let seep=stone_noise(vec3(q.x,slate_sheet(q)*5.,q.z),30.);
+            color=mix(color,vec3(.330,.215,.120),.60*smoothstep(.60,.78,.7*seep+.3*streak));
+            color*=.78+.44*streak;
         }
         case 3: {
             let column=stone_noise(q*vec3(1.,.02,1.),64.);
-            color=mix(vec3(.085,.088,.098),vec3(.215,.208,.206),.55*column+.45*tone.x);
+            color=mix(vec3(.135,.138,.146),vec3(.285,.277,.270),.55*column+.45*tone.x);
             // Lichen, where the rain runs seldom.
             color=mix(color,vec3(.340,.335,.285),.55*smoothstep(.55,.75,.6*warp+.4*stone_noise(q.yzx,150.))*(1.-streak));
             // Rust, where water has stood in the cracks.
@@ -194,6 +215,24 @@ fn granite_crystals(q:vec3<f32>,away:f32,color:ptr<function,vec3<f32>>)->vec2<f3
         relief+=.004*body*(1.-smoothstep(6.,14.,away));
     }
     return vec2(relief,gloss);
+}
+// Old cracks that quartz has filled, as in Ravine by Diffusion Studio: two sets of planes
+// that cross, few of them open, and those only in parts. How much of a pixel is filled.
+// `warp` is a noise of metres, `swell` one of a few decimetres, and `rag` of centimetres.
+fn vein(q:vec3<f32>,warp:f32,swell:f32,rag:f32,away:f32)->f32{
+    let pixel=.0013*away;
+    var most=0.;
+    for(var k=0;k<2;k++){
+        // Whole numbers of planes go into a room.
+        let lie=array(vec3(.60,.35,.30),vec3(-.25,.42,.50))[k];
+        let at=dot(q,lie)+.55*warp+.06*swell+.022*rag;
+        let own=stone_cell(vec3(floor(at),23.,f32(k)),array(12.,10.)[k]);
+        if own.x>.36 {continue;}
+        let far=abs(fract(at)-.5)/length(lie);
+        let wide=(.010+.034*own.y)*(smoothstep(.30,.66,swell+.4*(own.z-.5))+.5*(rag-.5));
+        most=max(most,(1.-smoothstep(-pixel,pixel,far-wide))*clamp(2.*wide/pixel,0.,1.));
+    }
+    return most;
 }
 fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
     let kind=rock_kind(code);
@@ -250,6 +289,11 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
     color*=.86+.28*grain+.72*grit*smooth_;
     var crystals=vec2(0.,0.); // relief and gloss
     if kind==GRANITE {crystals=granite_crystals(q,away,&color);}
+    var filled=0.;
+    if kind==SLATE {
+        filled=vein(q,warp,grain,stone_noise(q.zxy,700.),away)*(1.-smoothstep(30.,60.,away));
+        color=mix(color,vec3(.61,.585,.54)*(.55+.55*grain+.45*grit),.90*filled);
+    }
     let open=smoothstep(.05,.75,n.y);
     // Little grows on dry sandstone, and most on old lava.
     let fertile=array(-.05,-.13,0.,.05)[kind];
@@ -280,13 +324,33 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
         // Wind wears the soft layers back.
         let layer=stone_noise(vec3(q.x*.3+3.*warp,q.y*4.6+4.4*warp,q.z*.3),20.);
         stone.relief+=.07*layer*close;
+        // Thin ones, of coarse sand and fine by turns.
+        let near=1.-smoothstep(vec2(4.,1.6),vec2(12.,5.),vec2(away));
+        if near.x>0. {
+            let coarse=stone_noise(vec3(q.x,dune.x*16.,q.z),50.);
+            let fine=stone_noise(vec3(q.z,dune.x*16.,q.x),160.);
+            stone.color*=1.+(.34*near.x*(coarse-.5)+.26*near.y*(fine-.5))*(1.-moss);
+            stone.relief+=(.010*near.x*coarse+.004*near.y*fine)*dune.y;
+        }
     }
+    if kind==SLATE {
+        // The relief goes before its edges are finer than the pixels.
+        let near=1.-smoothstep(vec4(14.,6.,4.,1.5),vec4(40.,14.,12.,4.),vec4(away));
+        if near.x>0. {
+            let thick=cleaved(q,14.,44.);
+            let thin=cleaved(q,56.,90.);
+            stone.relief+=.050*near.y*thick.x+.012*near.w*thin.x;
+            stone.color*=(1.-.60*near.x*thick.y)*(1.-.40*near.z*thin.y);
+        }
+    }
+    // Quartz outlasts the rock.
+    stone.relief+=.010*filled*(1.-smoothstep(3.,9.,away));
     // Moss swells into cushions that are steep at the rim. The round is Overclock.js's,
     // https://github.com/Cookiebubba/Overclock.js (MIT).
     let cushion=clamp((damp-.63)*4.,0.,1.)*open;
     stone.relief+=.024*close*sqrt(cushion*(2.-cushion));
     stone.grit=gritty*grits.yzw;
-    stone.rough=clamp(select(.86,.62,kind==SLATE)-.18*grit-.16*wet-crystals.y*(1.-moss),.30,.97);
+    stone.rough=clamp(select(.86,.62,kind==SLATE)-.18*grit-.16*wet-(crystals.y+.25*filled)*(1.-moss),.30,.97);
     return stone;
 }
 // Tilt a view-space normal by the relief's screen derivatives.

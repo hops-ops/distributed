@@ -1914,7 +1914,9 @@ impl RoomChunk {
                 );
                 self.placements.retain(|r| {
                     let (x, y) = (r.position[0], r.position[2]);
-                    if self.fields.contains([x, y], 0.45) {
+                    if self.fields.contains([x, y], 0.45)
+                        || self.waterfall.as_ref().is_some_and(|w| w.churns([x, y]))
+                    {
                         return false;
                     }
                     let dry = -crate::hydrology::water_depth(r.position[1]);
@@ -3371,7 +3373,10 @@ impl Inner {
                 None
             };
             let swing = if entity.kind == ActorKind::Player && self.airfield.is_none() {
-                let swing_mat = self.lit_overlay(0x4da3ff, 0.3);
+                let swing_mat = match &self.environment {
+                    Some(env) => Arc::clone(&env.stroke),
+                    None => self.lit_overlay(0x4da3ff, 0.3),
+                };
                 let swing = self.spawn_material(
                     root,
                     Arc::clone(&self.spark_geom),
@@ -4032,10 +4037,15 @@ impl Inner {
                                 .map_or(game_sim::mobpit::drainage::BASIN.level(), |r| r.stage(p))
                         })
                 {
-                    let uvs = vec![0.; positions.len() / 3 * 2];
                     if let NodeKind::Mesh(mesh) = &mut node.kind {
+                        let uvs = crate::strike::uvs();
                         mesh.geometry = Arc::new(mesh_from(positions, uvs, indices)?);
                     }
+                }
+                if let NodeKind::Mesh(mesh) = &mut node.kind {
+                    Arc::make_mut(&mut mesh.materials[0])
+                        .properties_mut()
+                        .vertex_uniforms[0][0] = entity.swing as f32 / 6.;
                 }
                 let [x, y] = body.strike.origin();
                 node.position = Vector3::new((x - entity.x) as f64, -base, (entity.y - y) as f64);
@@ -4666,7 +4676,8 @@ impl Inner {
                         }
                     })
                 });
-                env.lamps = environment::lamps(lamps, self.follow);
+                env.lamps =
+                    environment::lamps(lamps.chain(self.street.beams.iter().copied()), self.follow);
                 let shop = self.rooms.get_mut(&(origin.1, origin.2)).and_then(|room| {
                     let walls = room.shelter(self.follow)?;
                     let light = room.structure.as_mut()?.light(walls);

@@ -105,6 +105,7 @@ impl Inner {
     /// What a shot brings into the picture: its light, and dust and powder in a
     /// room, whose frame runs the other way along z. It stays there with nothing
     /// to see, as each number of lights that shine takes a pipeline of its own.
+    /// And how far a stroke and a slam reach, and the water that they throw up.
     pub(super) fn prepare_shot(&mut self) -> Result<(), String> {
         let bolt = self.particles.bolt(0, 0.);
         let gpu = &mut self.gpu;
@@ -133,6 +134,26 @@ impl Inner {
             }
             self.arms.prepare_lens(&mut self.gpu, self.camera)?;
         } else if let Some(env) = &mut self.environment {
+            let mut plain = mesh_from(vec![0.; 3], vec![0.; 2], vec![0; 3])?;
+            let crown = gpu.scene().get(env.water.crowns());
+            let NodeKind::Mesh(crown) = &crown.map_err(|e| e.to_string())?.kind else {
+                unreachable!("a sheet of water is a mesh");
+            };
+            let crown = Arc::clone(&crown.materials[0]);
+            let shape = Arc::new(plain.clone());
+            for look in [&env.stroke, &crown] {
+                prepare(gpu, root, look, &shape, [false; 2], Vector3::ONE)?;
+            }
+            set_colors(&mut plain, vec![1.; 3])?;
+            let warning = &env.warning;
+            prepare(
+                gpu,
+                root,
+                warning,
+                &Arc::new(plain),
+                [false; 2],
+                Vector3::ONE,
+            )?;
             let mut card = triangle()?;
             set_colors(&mut card, vec![1.; 3])?;
             let dust = &env.dust.material;
@@ -224,7 +245,7 @@ impl Environment {
             .map(|&id| (id, &card))
             .chain([
                 (self.lantern.air, &card),
-                (self.water.spray_node(), &card),
+                (self.water.drops(), &card),
                 (self.trails.draws[0], &card),
             ])
             .chain(self.surf.batches().map(|id| (id, &sheet)))

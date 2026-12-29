@@ -1,4 +1,4 @@
-//! The blue melee marker shares the authority's polar floor survey. Angles
+//! The marker of a stroke shares the authority's polar floor survey. Angles
 //! are measured from +x in the gameplay plane. GPU local +z points south.
 use game_sim::{
     arena::PLAYER_RADIUS,
@@ -12,6 +12,14 @@ const RINGS: usize = 6;
 const SAMPLES: usize = 64;
 const SEGMENTS: usize = 16;
 const POINTS: usize = 1 + RINGS * (SEGMENTS + 1);
+
+/// Where each point is across the stroke and from its middle outward, up to 1.
+pub(crate) fn uvs() -> Vec<f32> {
+    let rings = (1..=RINGS).flat_map(|r| {
+        (0..=SEGMENTS).flat_map(move |k| [k as f32 / SEGMENTS as f32, r as f32 / RINGS as f32])
+    });
+    [0.5, 0.].into_iter().chain(rings).collect()
+}
 
 #[derive(Default)]
 pub(crate) struct Strike {
@@ -130,6 +138,7 @@ mod tests {
         let half = ROOM_SIZE / 2.;
         let (west, indices) = marker.update(&room, half, 0., 0., water).unwrap();
         assert_eq!(marker.origin(), [half, 0.]);
+        assert_eq!(uvs().len() / 2, west.len() / 3);
         let tip = POINTS - 1 - SEGMENTS / 2;
         assert!((west[tip * 3] - (2.2 + PLAYER_RADIUS)).abs() < 1e-5);
         assert!(west[tip * 3 + 2].abs() < 1e-5);

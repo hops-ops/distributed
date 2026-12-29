@@ -49,7 +49,8 @@ struct Climate {
     contacts: array<vec4<f32>,145>,
     companions: array<vec4<f32>,24>, // four animals, six vectors each
     // The lamps and lit windows of a town that give the eye the most light. How many, then for each where it
-    // is, how much light it sends out, which way (XZ), and half of its width and height.
+    // is, how much light it sends out, which way (XZ), and half of its width and height. Beside how many
+    // stands whether a town is among them (see `headlight`).
     lamps: array<vec4<f32>,81>,
     // How steeply the eye looks up to the land behind what fades, 64 ways around
     // from +X toward -Z (Land::rims).
@@ -307,6 +308,22 @@ fn evening()->f32 {return 1.-smoothstep(.20,.60,climate.sun.w*(1.-.65*climate.ai
 // room: a lamp keeps its colour when the scene moves on to the next one.
 fn flame_color(at:vec3<f32>)->vec3<f32> {
     return mix(vec3(1.,.50,.19),vec3(1.,.76,.48),fract(at.x*1.7+at.y*3.3+at.z*2.3));
+}
+// The light of one of `climate.lamps`. A negative height marks a headlamp, and says how
+// far the road ahead of it is free.
+const HEADLAMP=vec3<f32>(1.,.89,.70);
+fn lamp_light(lamp:vec4<f32>,side:vec4<f32>)->vec3<f32> {
+    return select(flame_color(lamp.xyz),HEADLAMP,side.w<0.)*lamp.w;
+}
+// How much of its light a headlamp sends along `way`, to a place `far` off. It is brightest
+// just under the horizon, and next to nothing goes over that, into the eyes of others.
+fn headlight(side:vec4<f32>,way:vec3<f32>,far:f32)->f32 {
+    let ahead=dot(way.xz,side.xy);
+    if ahead<.05 {return 0.;}
+    let aside=(way.x*side.y-way.z*side.x)/ahead;
+    let up=way.y/ahead;
+    return exp(-9.*aside*aside)/(1.+90.*up*up)*(1.-.96*smoothstep(-.012,.022,up))
+        *(1.-smoothstep(-side.w,.6-side.w,far));
 }
 // An eye gets used to how yellow they are, but not quite.
 const LAMP=3.*vec3(1.,.78,.53);
