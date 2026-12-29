@@ -131,7 +131,10 @@ impl Animal {
             let [x, y, r, w] = section(skull, x);
             let point = glam::vec3(x, y - r * arc.cos(), w * side * arc.sin());
             let root = self.breed.snout(point);
-            let [x, y, z] = root.to_array();
+            // Use the same pivot as the shader. X and Y share one float
+            // to 0.13 mm, finer than the radius of the whisker base.
+            let xy = (root.x * 4096.).round() + root.y;
+            let (x, y, z) = (xy.floor() / 4096., xy.fract(), root.z);
             // Pores are small enough to be occluded by the hairs at a
             // normal play distance. Stagger each row as it turns outwards.
             let radius = (if cat { 0.00175 } else { 0.0014 }) + 0.00028 * (t * 3.3).sin();
@@ -158,6 +161,7 @@ impl Animal {
             let drift = (1.2 - col) * length * 0.125;
             let sag = length * (0.182 + 0.14 * (t * 1.71).sin());
             let size = if cat { 0.00074 } else { 0.00061 };
+            let first = self.uv.len();
             self.sweep(
                 HAIR,
                 [8, 4],
@@ -185,6 +189,12 @@ impl Animal {
                 1.,
                 |t, _| (tint(rgb(ink), 0.58 + 0.49 * t), 1.),
             );
+            // Store the hinge of the hair beneath its follicle. The
+            // shader rotates each shaft about its own root, on both
+            // the moving lip and the skin just above it.
+            for uv in self.uv[first..].as_chunks_mut::<2>().0 {
+                *uv = [f32::from(HAIR) + z - side * 0.002, xy];
+            }
         }
     }
 
@@ -372,6 +382,29 @@ impl Animal {
 mod tests {
     use super::*;
     use glam::{vec2, Vec2, Vec3};
+
+    #[test]
+    fn each_whisker_turns_about_one_root_behind_its_follicle() {
+        for kind in [DOG, CAT] {
+            let mesh = Animal::build(Breed(kind), true);
+            let uv = mesh.uv.as_chunks::<2>().0;
+            let points = mesh.positions.as_chunks::<3>().0;
+            let mut shafts = 0;
+            for (i, &[u, v]) in uv.iter().enumerate() {
+                if u.round() as u8 != HAIR || (i > 0 && uv[i - 1] == [u, v]) {
+                    continue;
+                }
+                let root = Vec3::new(v.floor() / 4096., v.fract(), u - f32::from(HAIR));
+                let pore = Vec3::from(points[i - 1]);
+                let base = Vec3::from(points[i]);
+                assert_eq!(uv[i - 1][0].round() as u8, FACE);
+                assert!(base.distance(root) < 0.0008);
+                assert!((0.0019..0.0021).contains(&(pore.z.abs() - root.z.abs())));
+                shafts += 1;
+            }
+            assert_eq!(shafts, 24);
+        }
+    }
 
     #[test]
     fn lower_canines_pass_in_front_of_the_upper_teeth() {

@@ -162,6 +162,14 @@ fn pendant_pose(p:vec3<f32>,neck:vec2<f32>,skull:vec2<f32>,twist:f32)->vec3<f32>
     return neck_turn(vec3(anchor.x+xy.x,anchor.y+yz.x,yz.y),neck,twist,scarf);
 }
 
+// Close the upper lip against the jaw. A pore and the full length
+// of its whisker must follow the same point on the skin.
+fn lip_offset(p:vec3<f32>,jaw:f32)->vec3<f32> {
+    let seal=1.-smoothstep(.027,.102,jaw);
+    let lip=(1.-smoothstep(.651,.684,p.y))*smoothstep(.486,.58,p.x);
+    return vec3(0.,-lip*(.005+.009*seal),p.z*.118*lip*seal);
+}
+
 fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     let joint=i32(round(uv.x));
     if joint>=10 && joint<=17 {return paw(p,joint);}
@@ -226,6 +234,27 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             let roll=nod.w*arch*(1.-ab.y*ab.y);
             let axis=eye_axis[i32(info.x)-3];
             q-=axis*vec3(1.,1.,sign(p.z))*(lid_travel*roll);
+        }
+        if joint==21 {
+            // Pivot the entire curved whisker. The encoded root is
+            // shared by every ring, so even a fast turn preserves arc length.
+            let root=vec3(floor(uv.y)/4096.,fract(uv.y),uv.x-21.);
+            if info.z>0. {
+                let side=sign(root.z);
+                let arm=p-root;
+                let eyes=u.custom[12].w;
+                let roll=u.custom[14].w;
+                let wet=floor(trunk.z)/1024.;
+                let lag=side*(.29*roll-.017*u.custom[15].w);
+                let strike=select(abs(info.w),max(info.w,tail.z/.14),cat);
+                let face=select(.163,.532,cat)*strike+.109*abs(eyes);
+                let lead=face+lag-.29*wet;
+                let tilt=.105*strike-.176*wet+.118*roll*side;
+                let sweep=animal_turn(arm.xz,-side*lead);
+                let rise=animal_turn(vec2(arm.y,sweep.y),-side*tilt);
+                q=root+vec3(sweep.x,rise);
+            }
+            if !cat {q+=lip_offset(root,tail.z);}
         }
         let mandible=joint==2 && info.x!=3. && uv.y>0.;
         let lower_jaw=joint==6 || joint==25;
@@ -294,11 +323,8 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             let back=select(select(.36,.405,cat),.143,goat);
             q=base+vec3(animal_turn(vec2(twist.x,tip.x),water*back*folded),tip.y);
         }
-        if (joint==2 || joint==21 || joint==22) && info.x==3. {
-            let seal=1.-smoothstep(.027,.102,tail.z);
-            let lip=(1.-smoothstep(.651,.684,p.y))*smoothstep(.486,.58,p.x);
-            q.y-=lip*(.005+.009*seal);
-            q.z*=1.+.118*lip*seal;
+        if (joint==2 || joint==22) && info.x==3. {
+            q+=lip_offset(p,tail.z);
         }
         let strap=joint==8 || joint==9;
         let scarf=smoothstep(neck.y-.046,skull.y-.031,p.y);

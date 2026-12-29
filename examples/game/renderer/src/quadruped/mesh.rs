@@ -1,6 +1,7 @@
 //! UV.x packs a joint number and a local coordinate around a cross section.
 //! UV.y follows its length or carries the jaw weight on cat and goat heads.
-//! The torso uses both components for joint weights.
+//! The torso uses both components for joint weights. On a whisker
+//! the two values instead locate its root in three dimensions.
 use super::*;
 use std::f32::consts::{PI, TAU};
 
