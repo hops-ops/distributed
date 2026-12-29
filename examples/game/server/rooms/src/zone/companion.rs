@@ -13,6 +13,55 @@ const SPECIAL: u16 = 30 * 12;
 const TRAIT_LEVEL: u32 = 2;
 const CONTACT: u8 = 15;
 const MANUAL_PRIORITY: u16 = 6;
+const BONUS_LIMIT: u32 = 12;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, GameRecord)]
+pub struct CompanionSkill {
+    /// Damage of the first automatic attack.
+    pub attack: u8,
+    /// Ticks between assists.
+    pub recovery: u8,
+    /// Damage or healing at level one. Guard uses the separate duration.
+    pub power: u8,
+}
+
+fn skill(kind: u8) -> CompanionSkill {
+    let (attack, recovery, power) = match kind {
+        HAWK => (6, 60, 22),
+        OWL => (4, 75, 18),
+        DOG => (6, 60, 0),
+        CAT => (5, 48, 26),
+        GOAT => (7, 75, 18),
+        _ => (0, 0, 0),
+    };
+    CompanionSkill {
+        attack,
+        recovery,
+        power,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, GameRecord)]
+pub struct CompanionRules {
+    /// Index zero describes the hawk (species one).
+    pub skills: Vec<CompanionSkill>,
+    pub ranks: Vec<BondRank>,
+    pub guard_seconds: u8,
+    pub cooldown_seconds: u8,
+    pub bonus_limit: u32,
+    pub trait_level: u32,
+}
+
+pub(super) fn rules() -> CompanionRules {
+    CompanionRules {
+        skills: (HAWK..=GOAT).map(skill).collect(),
+        ranks: training::ranks().to_vec(),
+        guard_seconds: PROTECTION / 30,
+        cooldown_seconds: (SPECIAL / 30) as u8,
+        bonus_limit: BONUS_LIMIT,
+        trait_level: TRAIT_LEVEL,
+    }
+}
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, GameRecord)]
 pub(super) struct Bond {
@@ -277,7 +326,7 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
             trail.follow(field, p.state, p.face, elapsed);
         }
     }
-    let bonus = p.level.saturating_sub(1).min(12) as i32;
+    let bonus = p.level.saturating_sub(1).min(BONUS_LIMIT) as i32;
     let special = request && pet.bond.cooldown == 0;
     // The ability button can still show ready when an automatic strike
     // starts in the room. For the first 200 ms, a valid cast replaces it.
@@ -295,7 +344,8 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
         let mut hit = None;
         if before > CONTACT {
             if pet.action == MEND && pet.ticks <= CONTACT {
-                p.hp = (p.hp + 18 + 2 * bonus + i32::from(pet.bonus)).min(PLAYER_HP);
+                p.hp = (p.hp + i32::from(skill(kind).power) + 2 * bonus + i32::from(pet.bonus))
+                    .min(PLAYER_HP);
             } else if let Some((index, life)) = pet.target {
                 let target = mobs
                     .get(index)
@@ -316,14 +366,10 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
                     pet.point = point;
                 }
                 if pet.ticks <= CONTACT {
-                    let damage = match (pet.action, kind) {
-                        (STOOP, _) => 22 + 2 * bonus,
-                        (POUNCE, _) => 26 + 2 * bonus,
-                        (CHARGE, _) => 18 + 2 * bonus,
-                        (_, HAWK | DOG) => 6 + bonus,
-                        (_, CAT) => 5 + bonus,
-                        (_, GOAT) => 7 + bonus,
-                        _ => 4 + bonus,
+                    let damage = if pet.action == STRIKE {
+                        i32::from(skill(kind).attack) + bonus
+                    } else {
+                        i32::from(skill(kind).power) + 2 * bonus
                     };
                     hit = Some(Hit {
                         index,
@@ -396,11 +442,7 @@ fn step(p: &mut Player, mobs: &[Mob], field: &Field<'_>, elapsed: u16) -> Option
         rank.fang_damage
     };
     pet.no_target = 0;
-    pet.bond.recovery = match kind {
-        CAT => 48,
-        HAWK | DOG => 60,
-        _ => 75,
-    } - if special { 0 } else { rank.fang_haste };
+    pet.bond.recovery = skill(kind).recovery - if special { 0 } else { rank.fang_haste };
     pet.ticks = FLIGHT;
     None
 }

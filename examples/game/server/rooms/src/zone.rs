@@ -1266,8 +1266,8 @@ pub struct MobTier {
 pub struct PitRules {
     /// Number of unacknowledged inputs that fit in a room.
     pub input_capacity: u8,
-    /// Bond thresholds and both equipment paths in ascending rank order.
-    pub bond_ranks: Vec<BondRank>,
+    /// Baseline pet skills and both training paths.
+    pub companions: CompanionRules,
     /// Every tier.
     pub tiers: Vec<MobTier>,
     /// `state` names by value.
@@ -1357,7 +1357,7 @@ pub fn arena_rules() -> ArenaRules {
 pub fn pit_rules() -> PitRules {
     PitRules {
         input_capacity: INPUT_CAPACITY,
-        bond_ranks: training::ranks().to_vec(),
+        companions: companion::rules(),
         tiers: TIERS
             .iter()
             .map(|&tier| {
@@ -3209,6 +3209,7 @@ mod companion;
 mod training;
 pub use arms::duel::MatchFighter;
 pub use arms::GunLeg;
+pub use companion::{CompanionRules, CompanionSkill};
 pub use training::BondRank;
 mod airfield;
 mod condition;
