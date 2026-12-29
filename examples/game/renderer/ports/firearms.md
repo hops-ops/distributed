@@ -96,11 +96,14 @@ the background during a reload. The triangle count in the diagnostics
 reports the cached mesh before clipping.
 
 Software WebGPU uses fewer radial subdivisions and bevels in the held
-model. Opening Loadout restores the full inspection mesh. At the practice
-sites software adapters also use a shared [wardrobe layout](../src/render/avatar/practice.rs)
-and a fixed-sun material. This keeps the equipped clothes, skinning,
-facial motion and dyes while avoiding a separate lighting pipeline for
-each combination of texture maps. The yard, targets and carried guns
+model. Opening Loadout restores the full inspection mesh. The grid and
+practice sites share a [wardrobe layout](../src/render/avatar/compact.rs)
+and [albedo shader](../src/render/avatar/compact.wgsl) on software adapters.
+This keeps the equipped clothes, skinning, facial motion and dyes while
+avoiding a separate lighting pipeline for each combination of texture maps.
+The grid uses the room's sun, hemisphere and point lights. Practice uses
+fixed afternoon light. The studio, outdoor world and airfield keep the
+full material on every adapter. The yard, targets and carried guns
 share a [training shader](../src/render/training.wgsl). Practice loads
 only its own room and does not schedule outdoor terrain preparation.
 
@@ -144,7 +147,13 @@ stance, checks slide entry speed and bounds the slide against the same
 curve the client uses. Both sides normalize movement before applying
 the stance penalty.
 
-The client wraps the shot number once, when encoding the 10-bit serial.
+The client keeps a running shot number. Encoding the command and predicting
+the shotgun pattern both use the same 10-bit serial, from 1 to 1023. The
+room spreads eight pellets around the shell's aim by up to 3.8 degrees from
+the hip or 2.9 degrees behind the sights. Running, sliding and landing
+can move the whole pattern. The reticle includes both contributions.
+The recoil wall removes aim dispersion and keeps the pellet spread.
+
 A new ticket for the same body starts a fresh sequence. Token reconnects
 and doorway transfers keep the sequence. Neither path refills magazines
 or clears the room's cadence and heat checks.

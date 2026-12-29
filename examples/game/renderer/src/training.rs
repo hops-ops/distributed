@@ -449,9 +449,10 @@ mod tests {
             include_str!("render/training.wgsl"),
             include_str!("render/particles.wgsl"),
             concat!(
+                "const FATHOM = false;\n",
                 include_str!("render/avatar/deform.wgsl"),
                 "\n",
-                include_str!("render/avatar/practice.wgsl"),
+                include_str!("render/avatar/compact.wgsl"),
             ),
         ] {
             let hooks = String::from(
@@ -460,7 +461,11 @@ mod tests {
                 local_normal: vec3f, position: vec3f, local_position:vec3f, uv:vec2f,
                 normal:vec3f, view_position:vec3f, clip:vec4f, uv2:vec2f,
             }
-            struct Uniforms { camera:vec4f, model:mat4x4f, view:mat4x4f, custom:array<vec4f,16> }
+            struct Uniforms {
+                camera:vec4f, model:mat4x4f, view:mat4x4f, custom:array<vec4f,16>,
+                ambient:vec4f, material:vec4f, light_position:array<vec4f,8>,
+                light_params:array<vec4f,8>, light_color:array<vec4f,8>,
+            }
             @group(0) @binding(0) var<uniform> u:Uniforms;
             "#,
             ) + source;

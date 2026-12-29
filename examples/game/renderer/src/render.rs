@@ -944,8 +944,10 @@ impl PitRenderer {
     pub fn spare_shaders(&self) {
         let inner = &mut *self.inner.borrow_mut();
         inner.arms.software = true;
-        if inner.training.is_some() {
-            inner.avatar_program.practice(&inner.gpu);
+        if inner.grid.is_some() || inner.training.is_some() {
+            inner
+                .avatar_program
+                .compact(&inner.gpu, inner.training.is_some());
         }
         if let Some(env) = &mut inner.environment {
             env.solid = Arc::clone(&env.stones[ruin::SOLID]);

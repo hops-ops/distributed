@@ -1,4 +1,4 @@
-//! A single vertex layout for the practice wardrobe on software adapters.
+//! A single vertex layout for the wardrobe on software adapters.
 //! Apply it after fitting so it cannot change the studio's model or poses.
 use distributed_game_three::three_rs_wasm::{
     attribute::BufferAttribute,

@@ -17,12 +17,12 @@ use std::{
     rc::Rc,
 };
 mod bundle;
+mod compact;
 mod dynamics;
 mod keys;
 mod package;
 mod patterns;
 mod playback;
-mod practice;
 mod template;
 mod trail;
 mod travel;
@@ -35,22 +35,27 @@ pub(super) struct Programs {
     shadow: Option<Arc<ShadowProgram>>,
     white: Arc<Texture>,
     flat: Arc<Texture>,
-    practice: bool,
+    compact: bool,
 }
 
 impl Programs {
-    /// Called before binding any players, only on software WebGPU at
-    /// Fathom. Reuse the rig, geometry, tint and albedo. The yard's fixed
-    /// sunlight needs neither the outdoor climate nor a full PBR pass.
-    pub(super) fn practice(&mut self, gpu: &super::GpuApp) {
-        self.practice = true;
+    /// Use one layout for the grid and training on software WebGPU. The
+    /// outdoor and airfield shadow passes still need the full material.
+    pub(super) fn compact(&mut self, gpu: &super::GpuApp, training: bool) {
+        self.compact = true;
+        let source = [
+            if training {
+                "const FATHOM = true;"
+            } else {
+                "const FATHOM = false;"
+            },
+            include_str!("avatar/deform.wgsl"),
+            include_str!("avatar/compact.wgsl"),
+        ]
+        .join("\n");
         self.color = Arc::new(ShaderProgram::with_projection_unvalidated(
             gpu.renderer(),
-            concat!(
-                include_str!("avatar/deform.wgsl"),
-                "\n",
-                include_str!("avatar/practice.wgsl")
-            ),
+            &source,
             &[],
             "fn project_vertex(s:VertexOut, p:vec3f)->VertexOut{return s;}",
         ));
@@ -70,7 +75,7 @@ impl Programs {
     /// Each combination of maps is one more shader to translate, and this is a
     /// long one. So every part has all of them, plain where its model has none.
     fn dress(&self, material: &mut Material) {
-        if self.practice {
+        if self.compact {
             let mut properties = material.properties().clone();
             properties
                 .map
@@ -148,7 +153,7 @@ impl Programs {
             shadow,
             white: plain([255; 4]).map_err(error)?,
             flat: plain([128, 128, 255, 255]).map_err(error)?,
-            practice: false,
+            compact: false,
         })
     }
 }
@@ -350,7 +355,7 @@ impl Avatar {
                     self.index,
                     outfit.physique,
                 )?;
-                self.wardrobe.practice_mesh(&mut mesh.geometry)?;
+                self.wardrobe.compact_mesh(&mut mesh.geometry)?;
                 let properties = Arc::make_mut(&mut mesh.materials[0]).properties_mut();
                 if matches!(node.name.as_str(), "Face" | "Toes") || node.name.starts_with("Body_") {
                     properties.color = skin;
