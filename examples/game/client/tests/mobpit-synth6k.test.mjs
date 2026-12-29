@@ -49,14 +49,6 @@ test('Synth-6K runtime sources stay free of node: imports', async () => {
 	}
 });
 
-test('a software adapter can keep procedural surfaces without starting a texture worker', async () => {
-	const view = { synth6kFormat() { assert.fail('unexpected texture request'); } };
-	const result = await installSynth6k(view, new AbortController().signal, false, false);
-	assert.equal(result.reason, 'Software adapter');
-	assert.equal(result.uploaded, false);
-	assert.equal(synth6kTelemetry().enabled, false);
-});
-
 test('only hardware or explicit software baking requests a device on a cache miss', async (t) => {
 	const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
 	t.after(() => {

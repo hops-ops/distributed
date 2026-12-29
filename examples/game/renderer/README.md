@@ -680,24 +680,18 @@ Look for separate blades around the player's legs. In the browser console,
 `window.mobpit.renderer.grassStats()[4]` reports the candidate triangle budget.
 The GPU drops stems outside the view or excluded by the terrain, density
 and weather before drawing. The game never waits for those counts.
-`window.mobpit.synth6k()` reports the separate terrain and stone texture
-upload. Once `uploaded` is true, compare the surfaces using **B → Land →
-Synth-6K PBR maps**. The switch keeps your choice if WebGPU restarts.
+The ground is drawn without textures from files. Add `&s6k=1` to the
+meadow URL to compare it with scanned maps, which the page then bakes.
+`window.mobpit.synth6k()` reports their upload. Once `uploaded` is true,
+compare the surfaces using **B → Land → Synth-6K PBR maps**. The switch keeps your choice if WebGPU restarts.
 `format` reports the renderer’s atlas format. `bakerCompression` lists
 the compression formats available to the device that baked the maps.
 On a cache hit the worker skips baking, so only the upload format applies.
 The baker keeps one atlas in IndexedDB
 (up to 16 MiB plus metadata), keyed by preset contents, format and bake
 revision. When `cached` is true, the worker skipped GPU baking. The demo can
-still generate the maps with storage disabled. Software WebGPU adapters
-reuse a cached atlas and otherwise use procedural materials to keep the
-CPU available for rendering. Use `&s6k=1` to opt into a software bake.
-Add `&s6k=0` to
-the meadow URL to compare the underlying procedural materials without
-changing the grass setting. Software WebGPU uses procedural surfaces by
-default to leave CPU time for the world and the character preview.
-Use `&s6k=1` to opt into the texture bake on those devices.
-The plain grid route omits both layers.
+still generate the maps with storage disabled. The plain grid route omits
+both layers.
 
 Compare the rise in [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=clear&hour=16.4&season=summer&camera=close&grass=lush)
 with the margins of the water. Exposed leaves bleach from the tips. Cured

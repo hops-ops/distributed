@@ -140,6 +140,12 @@ test('the rider stays attached to a pitching skiff through delayed admission and
 				const g = window.mobpit;
 				return g.pit.room() === to && g.client.predictor.active && g.pit.me()?.fields.y > -17;
 			}, next, { timeout: 15_000 });
+			// A frame moves the oars by a tenth of a second at most. Where frames take
+			// longer than that, the skiff is across before the first whole stroke.
+			await page.waitForFunction(() => {
+				const tips = window.voyage.filter(r => r.pose[11] > 0.85).map(r => r.pose[9]);
+				return tips.some(y => y < -0.08) && tips.some(y => y > 0.25);
+			}, null, { timeout: 15_000 });
 		} finally {
 			await page.keyboard.up('KeyW');
 		}

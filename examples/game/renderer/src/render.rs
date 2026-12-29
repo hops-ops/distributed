@@ -4665,6 +4665,10 @@ impl Inner {
                     let walls = room.shelter(self.follow)?;
                     Some((walls, room.structure.as_mut()?.light(walls)))
                 });
+                // Where the light of the sun comes from, as `Cycle::apply` has it, in a room.
+                let sun = env.cycle.sun.sun;
+                let sun = Vector3::new(sun.x, sun.y.max(0.22), sun.z).normalize();
+                let sun = [sun.x, -sun.z, sun.y].map(|v| v as f32);
                 if let Some((walls, light)) = shop {
                     lighting[..2].copy_from_slice(&walls);
                     lighting[2..].copy_from_slice(light);
@@ -4684,7 +4688,7 @@ impl Inner {
                     })
                 {
                     env.shelter = Some(room);
-                    let light = walls.into_iter().chain(ruin.daylight(hall));
+                    let light = walls.into_iter().chain(ruin.daylight(hall, sun));
                     lighting.iter_mut().zip(light).for_each(|(to, v)| *to = v);
                 }
                 env.set_house(&self.gpu, &lighting)?;

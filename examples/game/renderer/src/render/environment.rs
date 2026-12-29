@@ -40,7 +40,8 @@ const HOUSE: usize = 2
     + 2 * daylight::ALL
     + daylight::GLOW * daylight::GLOW / 4
     + daylight::WALLS[0] * daylight::WALLS[1]
-    + daylight::ALL / 2;
+    + daylight::ALL / 2
+    + daylight::ALL;
 
 /// How many lamps there are, and for each where it is, its light, which way it
 /// shines, and half of its size, as climate.wgsl reads them.
