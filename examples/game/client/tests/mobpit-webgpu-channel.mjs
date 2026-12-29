@@ -16,7 +16,10 @@ test('a skiff can row repeated round trips through the open channel', { timeout:
 			world: 'habitats', weather: 'clear', hour: '15.39',
 			toward: 'north', sea: 'windsea', clouds: 'cloudStreets'
 		}, p => p.setViewportSize({ width: 1440, height: 810 }));
-		await page.waitForFunction(() => window.mobpit.feel().world?.action?.includes('Board skiff'));
+		// The world can advertise the boat under the arrival screen, while
+		// the client is still sending idle input to the server.
+		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable'
+			&& window.mobpit.feel().world?.action?.includes('Board skiff'));
 		await page.keyboard.press('KeyF', { delay: 100 });
 		await page.waitForFunction(() => window.mobpit.renderer.skiffStats().length === 15
 			&& window.mobpit.feel().world?.mode === 3);
