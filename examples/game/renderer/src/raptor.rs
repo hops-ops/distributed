@@ -3,6 +3,8 @@
 //! shaft, UV.y is distance down it. Both passes use the same joint pivots.
 use std::f32::consts::{PI, TAU};
 
+mod head;
+
 type Point = [f32; 3];
 const BODY: u8 = 0;
 const WING: u8 = 1;
@@ -60,7 +62,7 @@ impl Plumage {
         });
     }
 
-    // Hooked beaks and digits follow a curved axis with a tapered cross section.
+    // The digits follow a curved axis with a tapered cross section.
     fn hook(&mut self, joint: u8, [a, b, c]: [Point; 3], width: f32, color: u32) {
         let pigment = linear(color);
         self.patch(joint, 10, 10, |t, u| {
@@ -198,94 +200,8 @@ impl Plumage {
                 true,
             );
         }
-        let r = if owl { 0.137 } else { 0.103 };
-        // A brow ridge and a long nape, with stippled crown feathers.
-        m.patch(HEAD, 32, 48, |t, u| {
-            let (x, w) = ((t - 0.5) * PI).sin_cos();
-            let (z, y) = (u * TAU).sin_cos();
-            let p = [
-                0.214 + r * x * (1.13 - 0.13 * x),
-                0.112 + r * w * y * (0.89 + 0.12 * x),
-                r * w * z,
-            ];
-            let spots = (u * TAU * 21. + t * 4.).sin() * (t * PI * 28.).cos();
-            let shade = 0.82 + 0.19 * spots - 0.49 * spots.max(0.).powi(3) + 0.13 * y;
-            (p, linear(hood).map(|c| c * shade))
-        });
+        head::Head::new(owl).build(&mut m);
         for sign in [-1., 1.] {
-            // Facial discs on the owl, eye stripes on the hawk.
-            let (x, z, iris) = if owl {
-                (0.335, 0.053, 0xf5ad29)
-            } else {
-                (0.282, 0.079, 0xffba36)
-            };
-            let eye = if owl { 0.029 } else { 0.019 };
-            if owl {
-                // Radiating facial ruff. Fine, alternating arcs around each
-                // eye lead from the charcoal mask to the pale outer edge.
-                m.patch(HEAD, 10, 72, |t, u| {
-                    let angle = TAU * u;
-                    let (y, z) = angle.sin_cos();
-                    let fringe = (angle * 33. + 2.8 * t).cos();
-                    let radius = t * (1. + 0.036 * fringe);
-                    let p = [
-                        0.346 - 0.044 * radius.powi(3) + 0.0025 * fringe,
-                        0.12 + 0.101 * y * radius,
-                        (0.052 + 0.082 * z * radius).max(0.) * sign,
-                    ];
-                    let rim = 0.45 * t.powi(9);
-                    let value = (0.25 + t).min(1.) + 0.13 * fringe - rim;
-                    (p, linear(pale).map(|c| c * value))
-                });
-                m.oval(
-                    HEAD,
-                    [0.325, 0.127, z * sign],
-                    [0.022, 0.051, 0.045],
-                    0x54463f,
-                );
-            } else {
-                m.oval(
-                    HEAD,
-                    [0.236, 0.085, 0.074 * sign],
-                    [0.06, 0.05, 0.028],
-                    pale,
-                );
-                m.oval(
-                    HEAD,
-                    [0.245, 0.116, 0.081 * sign],
-                    [0.063, 0.023, 0.023],
-                    0x241920,
-                );
-                m.oval(
-                    HEAD,
-                    [0.26, 0.082, 0.085 * sign],
-                    [0.022, 0.044, 0.016],
-                    hood,
-                );
-            }
-            m.oval(EYE, [x, 0.13, z * sign], [eye; 3], iris);
-            m.oval(
-                EYE,
-                [x + eye * 0.48, 0.131, (z + eye * 0.31) * sign],
-                [eye * 0.74; 3],
-                0x0e0a0a,
-            );
-            m.oval(
-                EYE,
-                [x + eye * 1.08, 0.132 + eye * 0.29, (z + eye * 0.4) * sign],
-                [eye * 0.14; 3],
-                0xfffbef,
-            );
-            m.hook(
-                HEAD,
-                [
-                    [x + 0.018, 0.144, (z - 0.028) * sign],
-                    [x, 0.18, (z + 0.022) * sign],
-                    [0.161, if owl { 0.245 } else { 0.159 }, (r + 0.015) * sign],
-                ],
-                0.019,
-                hood,
-            );
             // The arm has a rounded leading edge under the rows of coverts.
             m.patch(WING, 18, 12, |t, u| {
                 let (y, x) = (u * TAU).sin_cos();
@@ -401,18 +317,6 @@ impl Plumage {
                 );
             }
         }
-        let x = if owl { 0.334 } else { 0.3 };
-        m.oval(HEAD, [x, 0.106, 0.], [0.04, 0.029, 0.036], 0xe6a232);
-        m.hook(
-            HORN,
-            [
-                [x, 0.108, 0.],
-                [x + 0.075, 0.115, 0.],
-                [x + 0.047, 0.046, 0.],
-            ],
-            0.033,
-            if owl { 0x372c29 } else { 0x6a4730 },
-        );
         m
     }
 }
@@ -420,6 +324,37 @@ impl Plumage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eye_and_bill_are_in_front_of_the_head_pivot() {
+        for owl in [false, true] {
+            let mut m = Plumage::default();
+            head::Head::new(owl).build(&mut m);
+            let mut sockets = [0; 2];
+            let mut orbit = 0_f32;
+            let mut hook = 0_f32;
+            for (&[x, _, z], &[joint, _]) in m
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(m.uv.as_chunks::<2>().0)
+            {
+                match joint.round() as u8 {
+                    EYE => {
+                        assert!(x > 0.214);
+                        sockets[usize::from(z > 0.)] += 1;
+                        orbit = orbit.max(x);
+                    }
+                    HORN => hook = hook.max(x),
+                    _ => (),
+                }
+            }
+            assert_eq!(sockets[0], sockets[1]);
+            assert!(sockets[0] > 0 && hook > orbit);
+        }
+    }
+
     #[test]
     fn complete_finite_bilateral_meshes_in_budget() {
         for owl in [false, true] {

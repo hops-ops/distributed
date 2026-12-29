@@ -5,11 +5,13 @@ fn turn_feather(p:vec2<f32>, a:f32)->vec2<f32> {
     let s=sin(a);
     return vec2(c*p.x-s*p.y,s*p.x+c*p.y);
 }
+var<private> feather_normal:vec3<f32>;
 fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     let joint=i32(round(uv.x));
     let wing=u.custom[0];
     let body=u.custom[1];
     var q=p;
+    feather_normal=n;
     if joint==1 {
         let side=sign(p.z);
         let span=abs(p.z);
@@ -39,12 +41,17 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         let neck=vec2(.214,0.);
         let face=turn_feather(p.xz-neck,body.w)+neck;
         let centre=vec2(.214,.114);
-        var height=p.y;
-        if joint==4 {
-            height=mix(p.y,.13,u.custom[4].x*.98);
-        }
-        let level=turn_feather(vec2(face.x,height)-centre,-u.custom[3].x*.78-.09);
+        let level=turn_feather(vec2(face.x,p.y)-centre,-u.custom[3].x*.78-.09);
         q=vec3(centre+level,face.y);
+        var normal=n;
+        if joint==7 {
+            // Blend each tuft into the curvature of the skull. Preserve
+            // the tilt toward its tip without faceting the facial disc.
+            let root=normalize((p-vec3(centre,0.))*vec3(.76,1.,.89));
+            normal=mix(select(-n,n,dot(n,root)>0.),root,.72);
+        }
+        let azimuth=turn_feather(normal.xz,body.w);
+        feather_normal=vec3(turn_feather(vec2(azimuth.x,normal.y),-u.custom[3].x*.78-.09),azimuth.y);
     }
     return q;
 }

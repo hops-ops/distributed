@@ -3,17 +3,40 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     m.shadow_position=vec3(1.e6);
     let part=i32(round(s.uv.x));
     let sheen=u.custom[2];
-    let color=s.color.rgb;
+    let color=bird_ink;
     let v=normalize(-s.view_position);
     // The surface normal follows the bending primary, including its twist.
     let g=cross(dpdy(s.view_position),dpdx(s.view_position));
     if (part==1 || part==2) && dot(g,g)>1.e-19 {
         m.normal=normalize(select(-g,g,dot(v,g)>0.));
     }
+    if part>=3 && part!=5 {
+        let local=(u.view*vec4((u.normal*vec4(s.local_normal,0.)).xyz,0.)).xyz;
+        if dot(local,local)>1.e-14 {
+            m.normal=normalize(select(-local,local,dot(v,local)>0.));
+        }
+    }
     let edge=pow(1.-clamp(dot(m.normal,v),0.,1.),3.);
-    m.roughness=select(.76,.17,part==4);
+    m.roughness=.76;
     m.metalness=0.;
-    m.emissive=color*select(.044,.26,part==4)+edge*color*.13;
+    m.emissive=color*(.038+edge*.105);
+    let dx=dpdx(s.view_position);
+    let dy=dpdy(s.view_position);
+    let a=cross(dy,m.normal);
+    let b=cross(m.normal,dx);
+    let area=dot(dx,a);
+    let shift=dpdx(down_relief)*a+dpdy(down_relief)*b;
+    let bump=shift*sign(area)/max(1.e-11,abs(area));
+    m.normal=normalize(m.normal-bump/max(1.,length(bump)*3.3));
+    if part==4 {
+        m.roughness=mix(.74,.14,eye_wet);
+        m.emissive=color*(.04+.27*eye_wet)+glint*vec3(.96,1.,1.12);
+    } else if part==6 {
+        m.roughness=.39;
+    } else {
+        m.thickness_color=vec3(.135,.083,.05)*sqrt(max(color,vec3(0.)));
+        m.emissive+=edge*(color*.025+vec3(.008,.005,.003));
+    }
     // The same charge travels along the vanes during the stoop and mend.
     if part==1 || part==2 {
         // A narrow gold or silver band grows in with the level-two trait.

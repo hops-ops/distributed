@@ -1,14 +1,94 @@
+// Pigment is evaluated before lighting. A closed eyelid needs a dry
+// feather surface even though the cornea beneath it stays curved.
+fn transform_vertex_normal(n:vec3<f32>)->vec3<f32>{
+    return feather_normal;
+}
+
+var<private> bird_ink:vec3<f32>;
+var<private> eye_wet:f32;
+var<private> glint:f32;
+var<private> down_relief:f32;
+
+fn raptor_eye(s:VertexOut,skin:vec3<f32>,p:vec2<f32>,aa:f32)->vec3<f32> {
+    let owl = u.custom[3].y>.5;
+    let blink = u.custom[4].x;
+    let arch = sqrt(max(0.,1.-1.24*p.x*p.x));
+    let tilt = p.x*select(.14,.18,owl);
+    let seam = tilt-.075*arch;
+    let lid = mix(tilt+arch*select(.57,.54,owl),seam-.015,blink);
+    let base = mix(tilt-arch*select(.595,.63,owl),seam+.015,blink);
+    let gap = min(min(lid-p.y,p.y-base),.872-abs(p.x));
+    eye_wet = smoothstep(-aa,aa,gap)*(1.-smoothstep(.89,.986,blink));
+    let rim = smoothstep(-.161,-.046,gap);
+    let fold = 1.-.24*exp(-49.*abs(p.y-lid-.174));
+    let edge = mix(skin*fold,vec3(.021,.012,.011),rim);
+    // The iris stays round in the socket. The advancing lid masks the
+    // upper reflection and shades the pupil from above.
+    let point = (p-vec2(-.068,.024))*select(vec2(1.36,1.235),vec2(1.27,1.2),owl);
+    let r = length(point);
+    let angle=atan2(point.y,point.x+.0001);
+    let rays=sin(81.*angle+16.*r)*.16+cos(147.*angle-5.*r)*.12+.085*sin(angle*46.);
+    let fibers = rays*(1.-smoothstep(.019,.075,aa));
+    let iris = select(vec3(.41,.138,.029),vec3(.80,.442,.021),owl);
+    let iris_tone = mix(.44,1.18,smoothstep(.15,.83,r))*(1.05+.78*fibers);
+    let shadow = .42+.58*smoothstep(-.043,.74,lid-p.y);
+    let daylight = 1.-max(.78*indoors(s.position),evening());
+    let pupil = select(.703,.762,owl) - select(.13,.304,owl)*daylight;
+    let amber = iris*shadow*iris_tone;
+    let pigment = mix(vec3(.014,.009,.007),amber,1.-smoothstep(.80,.99,r-.054*fibers));
+    let ball = mix(vec3(.002,.0027,.004),pigment,smoothstep(pupil-aa,pupil+aa,r));
+    // Recover the side of the face in the bird's frame, even when
+    // the owl looks back and one eye crosses the breast midline.
+    let axis=turn_feather(s.local_position.xy-vec2(.214,.114),u.custom[3].x*.78+.09);
+    let cheek=turn_feather(vec2(axis.x,s.local_position.z),-u.custom[1].w).y;
+    let shine = point+vec2(.235*sign(cheek),-.259);
+    let shine2 = shine + vec2(.169*sign(cheek),.053);
+    glint = eye_wet*(1.48*(1.-smoothstep(.023,.119+aa,length(shine)))+
+        .55*(1.-smoothstep(.014,.064+aa,length(shine2)))+
+        .073*(1.-smoothstep(.0,.039+aa,abs(gap-.048))))*(.48+.52*daylight);
+    return mix(edge,ball,eye_wet);
+}
+
 fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let joint=round(s.uv.x);
+    let coord=vec2((s.uv.x-joint)*2.5,s.uv.y);
+    let side=abs(coord.x);
     let vane=joint==1. || joint==2.;
-    let side=abs(s.uv.x-joint)*2.5;
-    let barb=s.uv.y*55.-side*8.;
+    let bias=select(6.,8.,vane);
+    let barb=s.uv.y*select(9.,55.,vane)-side*bias;
     let width=fwidth(barb);
     let ridge=1.-smoothstep(.0,.047+fwidth(side),side);
-    let fine=(.071*sin(6.283*barb)+.042*sin(10.17*barb))*(1.-smoothstep(.15,.74,width));
+    let resolved=1.-smoothstep(.15,.74,width);
+    let fine=(.086*sin(6.283*barb)+.063*sin(10.17*barb))*resolved;
+    // Turn the shortest vanes into soft, swept groups of barbs.
+    let across=coord.x*(1.-.33*coord.y)+.21*sin(2.8*coord.y+.46*coord.x);
+    let texel=fwidth(across);
+    let narrow=1.-smoothstep(.11,.36,texel);
+    let aa=clamp(.66*length(fwidth(coord)),.009,.112);
     let coverage=smoothstep(.29,.83,length(s.view_position));
     let dither=fract(52.9829189*fract(dot(floor(s.clip.xy),vec2(.06711056,.00583715))));
     if u.custom[4].y<.5 && coverage<=dither {discard;}
-    if vane {return vec4(base.rgb*(1.+fine+ridge*.28),base.a);}
-    return base;
+    bird_ink=base.rgb;
+    if joint==4. {
+        bird_ink=raptor_eye(s,base.rgb,vec2(coord.x,2.*coord.y-1.),aa);
+    } else if joint==7. {
+        let tip=smoothstep(.22,.94,coord.y);
+        let fuzz=across+dot(base.rgb,vec3(.63,.43,.231));
+        let tuft=.33*sin(12.4*fuzz-.29*coord.y)+.24*sin(21.8*fuzz+coord.y);
+        let plume=tuft*narrow+.24*sin(43.5*fuzz)*(1.-smoothstep(.052,.119,texel));
+        let fringe=coord.y+.17*side*side-.56*plume;
+        if fringe>1.09 {discard;}
+        down_relief=plume*.00039;
+        bird_ink*=1.+plume+.075*tip;
+    } else if joint==6. {
+        let stria=sin(210.*coord.x+15.*coord.y)*cos(69.*coord.x-7.*coord.y);
+        bird_ink*=1.+.18*stria*(1.-smoothstep(.006,.022,aa));
+    } else if joint==0. || vane {
+        let tip=smoothstep(.65,1.,coord.y);
+        let root=smoothstep(.07,.86,coord.y);
+        let ledge=.12*ridge*root;
+        down_relief=(fine*.00089+ledge*.00066)*root;
+        bird_ink*=1.+fine+ledge+tip*.074;
+    }
+    return vec4(bird_ink,base.a);
 }
