@@ -2143,7 +2143,7 @@ impl RoomChunk {
     }
 }
 
-fn apply_pose(mesh: &mut Mesh, pose: &crate::pose::Uniforms) {
+fn apply_pose(mesh: &mut Mesh, pose: &[[f32; 4]]) {
     let uniforms = &mut Arc::make_mut(&mut mesh.materials[0])
         .properties_mut()
         .vertex_uniforms;

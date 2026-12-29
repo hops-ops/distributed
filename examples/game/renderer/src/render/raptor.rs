@@ -32,7 +32,7 @@ pub(super) struct Frame<'a> {
 
 fn step(e: &Drawn, frame: Frame<'_>, socket: Option<(Vector3, f64)>) -> flight::Frame {
     let speed = f64::from(e.vx.hypot(e.vy));
-    let still = speed < 0.09
+    let still = speed < 0.12
         && !e.airborne
         && e.travel & game_sim::mobpit::living::MODE == 0
         && e.swing == 0

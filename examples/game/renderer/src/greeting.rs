@@ -6,7 +6,7 @@ use crate::melee::{align, Rig};
 use crate::motion_bank::Frame;
 #[cfg(target_arch = "wasm32")]
 use distributed_game_three::three_rs_wasm::math::{Quaternion as Q, Vector3 as V};
-use game_sim::mobpit::companion::{CAT, GOAT, GREETING, GREETING_STEP};
+use game_sim::mobpit::companion::{CAT, GOAT, GREETING, GREETING_STEP, HAWK, OWL};
 #[cfg(not(target_arch = "wasm32"))]
 use glam::{DQuat as Q, DVec3 as V};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -25,17 +25,53 @@ pub(crate) struct Stance<'a> {
 }
 
 #[derive(Default)]
+pub(crate) struct Greeting {
+    phase: f64,
+    blend: f64,
+}
+
+impl Greeting {
+    // A room stamp lasts four ticks. Fill in repeated stamps and bound
+    // extrapolation if the player's next update is delayed.
+    pub fn advance(&mut self, stamp: u8, dt: f64) {
+        if stamp > 0 {
+            let target = 1. - f64::from(stamp) / f64::from(GREETING);
+            if self.blend == 0. || self.phase > target + 0.23 {
+                self.phase = target;
+                self.blend = 0.;
+            } else {
+                let duration = f64::from(GREETING * GREETING_STEP) / 30.;
+                self.phase = (self.phase + dt / duration).clamp(target, target + 0.0625);
+            }
+            self.blend = (self.blend + dt * 3.2).min(1.);
+        } else {
+            self.blend = (self.blend - dt * 4.6).max(0.);
+        }
+    }
+
+    pub fn envelope(&self, start: f64, full: f64, release: f64) -> f64 {
+        smooth((self.phase - start) / (full - start))
+            * smooth((1. - self.phase) / release)
+            * smooth(self.blend)
+    }
+
+    // The keeper acknowledges the landing first. The bird answers a
+    // moment later. Both read the same room clock across all viewers.
+    pub fn nod(&self, delay: f64) -> f64 {
+        let t = self.phase - delay;
+        smooth((t - 0.32) / 0.115) * smooth((0.553 - t) / 0.118)
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct Visit {
     contact: Option<Contact>,
     kind: u8,
-    phase: f64,
-    blend: f64,
+    timing: Greeting,
     reduced: bool,
 }
 
 impl Visit {
-    // A room stamp lasts four ticks. Fill in repeated stamps and bound
-    // extrapolation if the player's next update is delayed.
     pub fn advance(
         &mut self,
         kind: u8,
@@ -51,22 +87,12 @@ impl Visit {
             };
         }
         self.reduced = reduced;
-        if stamp > 0 && contact.is_some() {
-            let target = 1. - f64::from(stamp) / f64::from(GREETING);
-            if self.contact.is_none() || self.phase > target + 0.23 {
-                self.phase = target;
-                self.blend = 0.;
-            } else {
-                let duration = f64::from(GREETING * GREETING_STEP) / 30.;
-                self.phase = (self.phase + dt / duration).clamp(target, target + 0.0625);
-            }
+        let can_reach = contact.is_some() || matches!(kind, HAWK | OWL);
+        self.timing.advance(if can_reach { stamp } else { 0 }, dt);
+        if stamp > 0 && can_reach {
             self.contact = contact;
-            self.blend = (self.blend + dt * 3.2).min(1.);
-        } else {
-            self.blend = (self.blend - dt * 4.6).max(0.);
-            if self.blend == 0. {
-                self.contact = None;
-            }
+        } else if self.timing.blend == 0. {
+            self.contact = None;
         }
     }
 
@@ -84,6 +110,26 @@ impl Visit {
         hips: &mut V,
     ) {
         let Some(points) = self.contact else {
+            if matches!(self.kind, HAWK | OWL) && self.timing.blend > 0. {
+                let turn = self.timing.envelope(0.09, 0.30, 0.23);
+                let nod = if self.reduced {
+                    0.
+                } else {
+                    self.timing.nod(0.)
+                };
+                // The eye is forward of the head pivot. Incline the
+                // neck away from the breast before looking up, with a
+                // steeper angle on the narrower shoulder.
+                let neck = Q::from_rotation_z(-0.224 - (1. - stance.scale()) * 1.19)
+                    * Q::from_rotation_y(-0.51)
+                    * Q::from_rotation_x(-0.23);
+                let pitch = -0.542 - (1. - stance.scale()) * 0.76 + 0.157 * nod;
+                let gaze = Q::from_rotation_z(-0.12)
+                    * Q::from_rotation_y(-1.36)
+                    * Q::from_rotation_x(pitch);
+                body.q[4] = body.q[4].slerp(neck, turn);
+                body.q[5] = body.q[5].slerp(neck.inverse() * gaze, turn);
+            }
             return;
         };
         let Stance {
@@ -93,9 +139,8 @@ impl Visit {
             stature: [width, height, depth],
             heading,
         } = stance;
-        let t = self.phase;
-        let envelope =
-            |a, b, c| smooth((t - a) / (b - a)) * smooth((1. - t) / c) * smooth(self.blend);
+        let t = self.timing.phase;
+        let envelope = |a, b, c| self.timing.envelope(a, b, c);
         let weight = envelope(0.060, 0.313, 0.204);
         let hand = envelope(0.033, 0.281, 0.168);
         let anchored = envelope(0., 0.052, 0.038);
@@ -317,6 +362,37 @@ mod tests {
     use game_sim::mobpit::companion::DOG;
 
     #[test]
+    fn greeting_a_bird_turns_the_head_and_leaves_the_hands_free() {
+        let (rig, rest, legs) = crate::rig_fixture::player("lyra");
+        for kind in [HAWK, OWL] {
+            let mut visit = Visit::default();
+            for frame in 0..90 {
+                visit.advance(kind, GREETING - frame / 8, None, 1. / 60., false);
+            }
+            let mut pose = crate::motion_bank::Clip::Idle.sample(0.);
+            let idle = pose;
+            let mut hips = rest;
+            visit.pose(
+                Stance {
+                    rig: &rig,
+                    legs: legs.each_ref(),
+                    rest,
+                    stature: [1.; 3],
+                    heading: 0.,
+                },
+                |_, _| None,
+                &mut pose,
+                &mut hips,
+            );
+            let look = pose.q[4] * pose.q[5] * V::Z;
+            assert!(look.x < -0.65 && look.y > 0.1);
+            assert_eq!(pose.q[6..], idle.q[6..]);
+            assert_eq!(hips, rest);
+            assert!(!visit.hands_busy());
+        }
+    }
+
+    #[test]
     fn repeated_or_skipped_stamps_and_walking_away_release_the_grip() {
         let mut v = Visit::default();
         let touching = Some([V::X, V::Y, V::Z]);
@@ -325,17 +401,17 @@ mod tests {
         }
         assert!(v.hands_busy());
         let t = 1. - 17. / f64::from(GREETING);
-        assert!(v.phase >= t && v.phase <= t + 0.063);
+        assert!(v.timing.phase >= t && v.timing.phase <= t + 0.063);
         v.advance(CAT, 11, touching, 1. / 60., false);
-        assert!(v.phase >= 1. - 11. / f64::from(GREETING));
+        assert!(v.timing.phase >= 1. - 11. / f64::from(GREETING));
         v.advance(CAT, 0, None, 1. / 60., false);
-        assert!(v.hands_busy() && v.blend < 1.);
+        assert!(v.hands_busy() && v.timing.blend < 1.);
         for _ in 0..14 {
             v.advance(CAT, 0, None, 1. / 60., false);
         }
         assert!(!v.hands_busy());
         v.advance(CAT, GREETING, touching, 1. / 60., true);
-        assert!(v.hands_busy() && v.phase < 0.01);
+        assert!(v.hands_busy() && v.timing.phase < 0.01);
         v.advance(DOG, 0, None, 1. / 60., false);
         assert!(!v.hands_busy());
     }

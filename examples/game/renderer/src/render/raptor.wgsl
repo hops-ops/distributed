@@ -28,6 +28,13 @@ fn harness_pressure(p:vec3<f32>,owl:bool)->f32 {
     let bezel=1.-smoothstep(.00083,.00193,dot(disc,disc));
     return max(bezel,1.-smoothstep(.000084,.000534,lane));
 }
+// Bow along the bill before yawing the head toward the keeper.
+fn turn_head(v:vec3<f32>,nod:vec2<f32>,yaw:f32,level:f32)->vec3<f32>{
+    let cant=turn_feather(v.yz,nod.y);
+    let pitch=turn_feather(vec2(v.x,cant.x),-nod.x);
+    let face=turn_feather(vec2(pitch.x,cant.y),yaw);
+    return vec3(turn_feather(vec2(face.x,pitch.y),level),face.y);
+}
 var<private> feather_normal:vec3<f32>;
 fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     let joint=i32(round(uv.x));
@@ -116,20 +123,20 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         }
         feather_normal=mix(select(-n,n,dot(n,root)>0.),root,.72);
     } else if joint>=3 && joint<=7 {
-        let neck=vec2(.214,0.);
-        let face=turn_feather(p.xz-neck,body.w)+neck;
-        let centre=vec2(.214,.114);
-        let level=turn_feather(vec2(face.x,p.y)-centre,-u.custom[3].x*.78-.09);
-        q=vec3(centre+level,face.y);
+        let centre=vec3(.214,.114,0.);
+        let motion=u.custom[6];
+        let nod=motion.xy;
+        let level=-u.custom[3].x*.78-.09;
+        let reach=turn_head(vec3(motion.zw,0.),vec2(0.),body.w,level);
+        q=centre+reach+turn_head(p-centre,nod,body.w,level);
         var normal=n;
         if joint==7 {
             // Blend each tuft into the curvature of the skull. Preserve
             // the tilt toward its tip without faceting the facial disc.
-            let root=normalize((p-vec3(centre,0.))*vec3(.76,1.,.89));
+            let root=normalize((p-centre)*vec3(.76,1.,.89));
             normal=mix(select(-n,n,dot(n,root)>0.),root,.72);
         }
-        let azimuth=turn_feather(normal.xz,body.w);
-        feather_normal=vec3(turn_feather(vec2(azimuth.x,normal.y),-u.custom[3].x*.78-.09),azimuth.y);
+        feather_normal=turn_head(normal,nod,body.w,level);
     }
     return q;
 }

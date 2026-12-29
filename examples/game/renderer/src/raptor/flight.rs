@@ -2,10 +2,12 @@
 //! continuous world coordinates so moving the owner cannot drag an impact
 //! along behind them. Return only the pose relative to the current owner.
 use super::talons;
-use crate::{companion_clock::Clock, pose::Uniforms};
-use game_sim::mobpit::companion::{MEND, OWL, STOOP, STRIKE};
+use crate::{companion_clock::Clock, greeting::Greeting};
+use game_sim::mobpit::companion::{greeting, MEND, OWL, STOOP, STRIKE};
 use glam::{DQuat, DVec3};
 use std::f64::consts::{PI, TAU};
+
+type Uniforms = [[f32; 4]; 7];
 
 pub(crate) struct Frame {
     pub owner: DVec3,
@@ -43,6 +45,7 @@ pub(crate) struct Flight {
     rest: f64,
     landing: f64,
     clock: Clock,
+    greeting: Greeting,
     owner: Option<DVec3>,
     last: DVec3,
     velocity: DVec3,
@@ -297,6 +300,7 @@ impl Flight {
             rest: 0.,
             landing: 0.,
             clock: Clock::default(),
+            greeting: Greeting::default(),
             owner: None,
             last: DVec3::ZERO,
             velocity: DVec3::ZERO,
@@ -319,7 +323,9 @@ impl Flight {
             self.dive = None;
             self.cruise = (f.speed / 5.).min(1.);
             self.clock = Clock::default();
+            self.greeting = Greeting::default();
         }
+        self.greeting.advance(greeting(u32::from(f.state)), dt);
         let t = f64::from(self.clock.advance(f.state, dt as f32));
         let beat = Beat::new(f.state >> 5, t, self.dive.as_ref());
         let launch = self.perched();
@@ -417,7 +423,8 @@ impl Flight {
         let housed = indoors(DVec3::ZERO) || indoors(station);
         let resting = action == 0 && (housed || f.socket.is_some() && f.still);
         self.rest = if resting { self.rest + dt } else { 0. };
-        let rate = if resting && (housed || self.rest > 3.15) {
+        let invited = greeting(u32::from(f.state)) != 0 && f.socket.is_some();
+        let rate = if resting && (housed || invited || self.rest > 3.15) {
             if housed {
                 2.43
             } else {
@@ -568,13 +575,34 @@ impl Flight {
         let (glance, lid) =
             self.watch((1. - 0.72 * cruise) * strength * (1. - strike.sqrt()) * (1. - mend));
         let gaze = if self.owl { 1.03 } else { 0.48 };
+        // Face the keeper once both feet are on the shoulder. The owl
+        // cocks its head, the hawk dips its bill and blinks more quickly.
+        let greet = self.greeting.envelope(0.205, 0.381, 0.204) * smooth(0.67, 1., folded);
+        let nod = self.greeting.nod(if self.owl { 0.163 } else { 0.109 });
+        let answer = nod * strength;
+        let bow = if self.owl {
+            0.476 + 0.074 * answer
+        } else {
+            0.425 + 0.163 * answer
+        };
+        let cant = if self.owl {
+            0.055 + 0.284 * answer
+        } else {
+            0.035 * answer
+        };
+        let turn = if self.owl { -1.47 } else { -1.26 };
+        let lid = lid.max(greet * smooth(if self.owl { 0.6 } else { 0.836 }, 1., nod));
+        // Reach from the base of the neck before dipping the bill.
+        // Rotating around the skull alone buries the hook in the ruff.
+        let extend = if self.owl { 0.061 } else { 0.042 } + 0.009 * answer;
+        pose[6] = [bow, cant, extend, 0.011].map(|v| (greet * v) as f32);
         let fan =
             (0.69 - 0.23 * cruise + 0.31 * hit + 0.27 * mend) * (1. - folded) + 0.245 * folded;
         pose[1] = [
             0.115 + 0.102 * c * effort - 0.19 * hit,
             fan,
             leg,
-            gaze * glance,
+            gaze * glance * (1. - greet) + turn * greet,
         ]
         .map(|v| v as f32);
         let glow = match action {
@@ -720,6 +748,66 @@ mod tests {
                 let hit = flight.sample(sweep(action, 12, dt), |_| false);
                 assert_eq!(hit.uniforms[2][3], 0.5);
                 assert!(talons_at(&hit).distance(DVec3::new(7., 0.7, 0.7)) < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn greet_on_the_shoulder_then_release_for_a_cast() {
+        use game_sim::mobpit::companion::{GREETING, GREETING_STEP};
+        for kind in [HAWK, OWL] {
+            for (fps, reduced) in [(30, false), (60, true), (120, false)] {
+                let mut flight = Flight::new(kind, 0., 17);
+                let dt = 1. / f64::from(fps);
+                let mut peak_bow = 0.0_f32;
+                let mut peak_cant = 0.0_f32;
+                let mut blink = false;
+                let mut last = None;
+                for i in 0..fps * 5 / 2 {
+                    let tick = i * 30 / fps;
+                    let stamp = GREETING - tick as u8 / GREETING_STEP;
+                    let mut f = frame(stamp, dt);
+                    f.reduced = reduced;
+                    let (shoulder, yaw) = f.socket.unwrap();
+                    let pose = flight.sample(f, |_| false);
+                    assert!(pose.contact.is_none());
+                    let [bow, cant, ..] = pose.uniforms[6];
+                    let gaze = pose.uniforms[1][3];
+                    if let Some(prev) = last {
+                        let delta: f32 = gaze - prev;
+                        assert!(delta.abs() < 0.26, "{kind} at {fps}, {i} jumped {delta}");
+                    }
+                    last = Some(gaze);
+                    if i * 10 < fps * 11 {
+                        continue;
+                    }
+                    let grip = DVec3::from_array(talons::GRIP.map(f64::from));
+                    let at = pose.position + DQuat::from_rotation_y(yaw) * grip * talons::SCALE;
+                    assert!(at.distance(shoulder) < 1e-6);
+                    peak_bow = peak_bow.max(bow);
+                    peak_cant = peak_cant.max(cant.abs());
+                    if i * 2 >= fps * 3 {
+                        assert!(gaze < -0.90);
+                        blink |= pose.uniforms[4][0] > 0.9;
+                    }
+                }
+                assert!(blink);
+                if reduced {
+                    assert!(peak_bow < 0.50 && peak_cant < 0.13);
+                } else if kind == OWL {
+                    assert!(peak_cant > 0.29);
+                } else {
+                    assert!(peak_bow > 0.57);
+                }
+                for i in 0..=fps / 2 {
+                    let strike =
+                        flight.sample(sweep(STOOP, FLIGHT - (i * 30 / fps) as u8, dt), |_| false);
+                    if i == fps / 2 {
+                        assert!(strike.contact.is_some());
+                        assert_eq!(strike.uniforms[6], [0.; 4]);
+                        assert!(talons_at(&strike).distance(DVec3::new(7., 0.7, 0.7)) < 1e-5);
+                    }
+                }
             }
         }
     }

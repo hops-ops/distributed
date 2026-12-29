@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn color_and_shadow_can_deform_the_same_joints() {
         let source = concat!(
-            "struct Pose {custom:array<vec4<f32>,6>}; var<private> u:Pose;\n",
+            "struct Pose {custom:array<vec4<f32>,7>}; var<private> u:Pose;\n",
             include_str!("render/charm.wgsl"),
             include_str!("render/raptor.wgsl")
         );
