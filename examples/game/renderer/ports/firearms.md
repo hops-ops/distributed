@@ -115,10 +115,13 @@ share a [training shader](../src/render/training.wgsl). Practice loads
 only its own room and does not schedule outdoor terrain preparation.
 
 A solo first-person session in the range or against the Warden needs
-no Vesper download. The camera follows an empty anchor. The first visible
-human, orbit view, character fitting or multiplayer signup loads the
-wardrobe once. A failed download can be retried before the client sends
-the signup. The field and airfield still install characters before joining.
+no Vesper download. The camera follows an empty anchor. Visitors who
+share the firing mark appear once their bodies separate. Their outfits
+load in the background so movement and fire can continue. Orbit view,
+character fitting and multiplayer signup wait for that same wardrobe.
+A failed download can be retried before the client sends the signup.
+The overlap check never hides a match participant. The field and
+airfield still install characters before joining.
 
 ## Authority and units
 

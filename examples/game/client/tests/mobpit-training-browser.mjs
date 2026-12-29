@@ -167,6 +167,51 @@ test('the generated range scores live fire at 10 and 100 metres and groups wall 
 	}
 });
 
+test('a shared firing station stays clear until the other shooter steps aside', { timeout: 120000 }, async () => {
+	const server = await startBrowserPit();
+	try {
+		const scout = await open(server, 'Scout', 'range');
+		const hunter = await open(server, 'Hunter', 'range');
+		for (const [tab, name] of [[scout, 'Hunter'], [hunter, 'Scout']]) {
+			await tab.page.waitForFunction(other => window.mobpit.client.render().some(e =>
+				!e.stale && e.fields.name === other), name);
+			const { gpu } = await info(tab.page);
+			await tab.page.waitForFunction(frame => window.mobpit.renderer.firearmStats()[3] > frame + 2, gpu[3]);
+			assert.deepEqual(tab.models, [], 'a gun inside the camera should not load a player rig');
+		}
+		// The other outfit may take longer to arrive than this entire walk.
+		// It must not stop the player or release the held movement key.
+		const download = Promise.withResolvers();
+		await hunter.page.route('**/mobpit-renderer/vesper/*', async route => {
+			await download.promise;
+			await route.continue();
+		});
+		try {
+			await capturePointer(hunter.page);
+			await strafeToBoard(hunter.page);
+			assert.deepEqual(hunter.models, ['vesper-v2.zst']);
+			await hunter.page.keyboard.press('KeyH');
+			await hunter.page.locator('.pit-arrival:not(.arrived)').waitFor();
+		} finally {
+			download.resolve();
+		}
+		await hunter.page.waitForFunction(() => window.mobpit.renderer.avatarStats()[0] > 0);
+		assert.deepEqual(hunter.models, ['vesper-v2.zst'], 'orbit shares the pending download');
+		await hunter.page.keyboard.press('Digit1');
+		await hunter.page.waitForFunction(() => (window.mobpit.firearms().arms & 15) === 4);
+		const { x, y, z } = await info(hunter.page);
+		await aim(scout.page, x, y, z + 1.2);
+		await scout.page.waitForFunction(() => {
+			const { renderer } = window.mobpit;
+			return renderer.avatarStats()[0] > 0 && renderer.firearmStats()[5] > 0;
+		});
+		assert.deepEqual(scout.models, ['vesper-v2.zst']);
+		assert.deepEqual([...scout.errors, ...hunter.errors], []);
+	} finally {
+		await server.stop();
+	}
+});
+
 test('a yard signup waits for visible players and survives a failed download', { timeout: 120000 }, async () => {
 	const server = await startBrowserPit();
 	try {

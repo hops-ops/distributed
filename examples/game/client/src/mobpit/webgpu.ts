@@ -607,24 +607,39 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	let view = initial;
 	if (airfield) cover.joining('Joining the airfield');
 	let remounting: { camera: number[]; effects: number[] } | undefined;
-	let installed = !deferAvatars;
-	let installing: Promise<boolean> | undefined;
+	let avatarsInstalled = !deferAvatars;
+	let avatarRequest: Promise<boolean> | undefined;
+	let waitingForAvatars: Promise<boolean> | undefined;
+	let retryVisitorsAt = 0;
+	function requestAvatars() {
+		return avatarRequest ??= loadAvatars(view).then(ok => {
+			avatarsInstalled = ok;
+			return ok;
+		}).finally(() => { avatarRequest = undefined; });
+	}
+	function visitorsReady(now: number) {
+		// Streaming a bystander's outfit should never interrupt a held key,
+		// trigger or reload. Enlisting and orbit can join this same request.
+		if (!avatarsInstalled && !avatarRequest && now >= retryVisitorsAt) {
+			void requestAvatars().catch(() => { retryVisitorsAt = performance.now() + 30_000; });
+		}
+		return avatarsInstalled;
+	}
 	function installPlayers() {
-		if (installing) return installing;
+		if (waitingForAvatars) return waitingForAvatars;
 		cover.characters();
-		installing = cover.install(() => loadAvatars(view)).then(ok => {
-			installed = ok;
-			installing = undefined;
+		waitingForAvatars = cover.install(requestAvatars).then(ok => {
+			waitingForAvatars = undefined;
 			// The studio has a separate canvas. It can suspend world frames
 			// on software adapters, so release an already playable view here.
 			if (ok && pit.arrival.snapshot()?.status === 'playable') cover.show();
 			return ok;
 		});
-		return installing;
+		return waitingForAvatars;
 	}
 	function playersReady() {
-		if (!installed) void installPlayers();
-		return installed;
+		if (!avatarsInstalled) void installPlayers();
+		return avatarsInstalled;
 	}
 	let reports: Float64Array = new Float64Array();
 	let predictionClient: MobPitClient | undefined;
@@ -972,15 +987,15 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		pit, signal, catalog,
 		preview: async canvas => {
 			if (signal.aborted || remounting) throw new Error('Renderer is unavailable');
-			if (!installed && !await installPlayers()) throw new Error('Characters are unavailable');
+			if (!avatarsInstalled && !await installPlayers()) throw new Error('Characters are unavailable');
 			return view.fittingRoom(canvas, reduceMotion.matches);
 		},
-		blocked: () => !!remounting || !!installing || !!host?.paused() || (airfield && !!(Number((client.predicted() ?? pit.me()?.fields)?.motor) & 15)),
+		blocked: () => !!remounting || !!waitingForAvatars || !!host?.paused() || (airfield && !!(Number((client.predicted() ?? pit.me()?.fields)?.motor) & 15)),
 		// Named demo links go straight to play. Account creation and the
 		// normal standalone entry offer a first-time creator.
 		start: params.get('creator') === '1' ? 'open' : airfield || training || (!host && params.has('name')) ? 'play' : 'create'
 	});
-	const paused = () => !!remounting || !!installing || !!host?.paused() || character.open();
+	const paused = () => !!remounting || !!waitingForAvatars || !!host?.paused() || character.open();
 	const controls = airfield ? flightControls(signal, paused) : undefined;
 	const flight = airfield ? flightDisplay(canvas, signal, !!host) : undefined;
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
@@ -1246,7 +1261,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		previewActive = studio;
 		commandFrames.update(now, sendCommandFrame);
 		const covered = character.open() && joining?.status === 'playable';
-		if (installing || incomplete || studio || closingPreview || (covered && now - last < 100) || !pacing.canRender(activeDevice)) {
+		if (waitingForAvatars || incomplete || studio || closingPreview || (covered && now - last < 100) || !pacing.canRender(activeDevice)) {
 			const owner = pit.me();
 			if (owner) companions.show(playerFields(owner), view.view() === 'first');
 			return;
@@ -1474,9 +1489,20 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		for (const [key, time] of killed) if (now - time > 2000) killed.delete(key);
 		const mode = view.view();
 		const first = mode === 'first';
-		// The private drill filtered its spectators above. Never submit a
-		// picture with a missing human, including the first frame in orbit.
-		if (!installed && drawn.some(row => row.kind === 'player' && (!row.mine || !first))) {
+		if (training && first) {
+			// Everyone arrives at the same firing mark. Keep another visitor's
+			// body and gun out of the camera until the two bodies separate.
+			// Match participants stay visible at any distance, even in melee.
+			for (let i = drawn.length - 1; i >= 0; i--) {
+				const other = drawn[i];
+				if (other.kind !== 'player' || other.mine || other.tie !== undefined) continue;
+				const overlaps = !me || Math.hypot(distance(me, other), me.z - other.z) < 2 * PIT_WORLD.playerRadius;
+				if (overlaps || !visitorsReady(now)) drawn.splice(i, 1);
+			}
+		}
+		// Only bystanders can stream in. Wait for the whole roster before
+		// a match, and for the local character before switching to orbit.
+		if (!avatarsInstalled && drawn.some(row => row.kind === 'player' && (!row.mine || !first))) {
 			void installPlayers();
 			return;
 		}
@@ -1812,7 +1838,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		cameraState: () => remounting ? [...remounting.camera] : Array.from(view.cameraState()),
 		setCamera: (alpha: number, beta: number, radius: number) => activeView?.setCamera(alpha, beta, radius),
 		async remountRenderer() {
-			if (remounting || installing || stopped) return;
+			if (remounting || waitingForAvatars || stopped) return;
 			// Telemetry and player input can arrive while the old Wasm object
 			// has been released but the new adapter is still mounting.
 			const camera = Array.from(view.cameraState());
@@ -1838,7 +1864,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 				pacing = new FramePacing();
 				pixels = 0;
 				watchSoftwareInput();
-				if ((installed && !await cover.install(() => loadAvatars(view))) || stopped) return;
+				if ((avatarsInstalled && !await cover.install(() => loadAvatars(view))) || stopped) return;
 				living?.invalidate();
 				prepareMaterials(view);
 			} catch (error) {
