@@ -144,6 +144,7 @@ impl Animal {
         let skull = breed.skull();
         let orbit = breed.orbit();
         let first = self.positions.len() / 3;
+        let start = self.indices.len();
         self.rows(
             HEAD,
             [58, 64],
@@ -164,7 +165,7 @@ impl Animal {
                 (p.to_array(), tint(ink, 1. - 0.46 * base * base))
             },
         );
-        self.muzzle(skull, first);
+        self.muzzle(skull, first, start);
         for d in [-1., 1.] {
             self.eye(d);
             if breed.0 == GOAT {

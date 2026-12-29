@@ -5,6 +5,7 @@ use super::mesh::ease;
 use super::placement::{Foot, Plane, Root, Travel};
 use super::*;
 use crate::companion_clock::Clock;
+use crate::greeting::Greeting;
 use game_sim::mobpit::companion::{CHARGE, POUNCE};
 use glam::Vec2;
 use std::f32::consts::TAU;
@@ -191,6 +192,7 @@ pub(crate) struct Motion {
     pant: f32,
     coat: wet::Coat,
     clock: Clock,
+    visit: Greeting,
 }
 
 // One update of the clock, root and gait for all four feet and the
@@ -241,6 +243,7 @@ impl Motion {
             pant: 0.,
             coat: wet::Coat::default(),
             clock: Clock::default(),
+            visit: Greeting::default(),
         }
     }
 
@@ -312,6 +315,10 @@ impl Motion {
         let dt = input.dt;
         self.age = (self.age + dt) % 4096.;
         let action = input.state >> 5;
+        self.visit.advance(
+            game_sim::mobpit::companion::greeting(u32::from(input.state)),
+            dt.into(),
+        );
         let beat = attack::Action::at(self.breed, action, self.clock.advance(input.state, dt));
         let species = self.breed.0;
         let cat = species == CAT;
@@ -651,6 +658,7 @@ impl Motion {
         } = *cycle;
         let idle = self.age;
         let dt = cycle.input.dt;
+        let syllable = |a, b, c, d| self.visit.pulse(a, b, c, d) as f32 * relax;
         if self.breed.0 == DOG {
             // Pant more quickly than the rib cage moves. Pause for a
             // few quiet breaths once seated, and close up to swim.
@@ -662,7 +670,9 @@ impl Motion {
             let target = if cycle.input.swimming || closing {
                 0.
             } else {
-                pant * (1. - pause)
+                let huff = syllable(1.11, 1.29, 1.38, 1.53);
+                let sniff = syllable(1.39, 1.72, 1.94, 2.15);
+                (pant * (1. - pause) + 0.026 * huff) * (1. - sniff)
             };
             // A slower first breath on leaving water keeps the tongue from
             // snapping out as paddling gives way to a run. Let the bark and
@@ -674,7 +684,14 @@ impl Motion {
             };
             cycle.beat.dog_jaw(self.pant + 0.21 * cycle.beat.bark)
         } else {
-            (0.042 + 0.034 * (idle * 6.4).sin()) * graze + 0.14 * cycle.beat.impact
+            let voice = if self.breed.0 == CAT {
+                // A closed-mouth trill. Lift the whisker pads without
+                // opening the mouth for the longer purr.
+                0.016 * syllable(1.13, 1.31, 1.45, 1.64)
+            } else {
+                0.106 * syllable(1.145, 1.35, 1.62, 1.99)
+            };
+            (0.042 + 0.034 * (idle * 6.4).sin()) * graze + (0.14 * cycle.beat.impact).max(voice)
         }
     }
 }

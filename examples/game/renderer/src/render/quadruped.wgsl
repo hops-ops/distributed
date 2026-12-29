@@ -235,13 +235,15 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             let axis=eye_axis[i32(info.x)-3];
             q-=axis*vec3(1.,1.,sign(p.z))*(lid_travel*roll);
         }
-        if joint==5 && info.x==3. && trunk.w>0. {
+        if joint==5 && info.x==3. && (trunk.w>0. || trunk.z<0.) {
             // Four short inhalations near the middle of the quiet
             // pause. Expand the soft rim, leaving the bridge anchored.
             let phase=info.z*pause_rate;
             let breath=.5-.5*cos(phase*32.);
             let rest=trunk.w*(1.-smoothstep(.011,.046,tail.z));
-            let sniff=rest*smoothstep(.879,.986,cos(phase))*breath;
+            let touch=max(0.,-floor(trunk.z))/1024.;
+            let inhale=touch*(1.-smoothstep(.007,.08,tail.z));
+            let sniff=rest*smoothstep(.879,.986,cos(phase))*breath+inhale;
             let wing=vec2(p.y-.706,abs(p.z)-.023);
             let lip=(1.-smoothstep(.009,.024,length(wing)))*smoothstep(.639,.65,p.x);
             let flare=wing*.143+vec2(.00056,.00038);
@@ -281,7 +283,7 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
                 q=vec3(beard,q.z+drop*(.002*u.custom[15].w+.005*sin(2.8*info.z)));
             }
             let seal=1.-smoothstep(.014,.088,tail.z);
-            if joint==20 {
+            if joint==20 && info.x==3. {
                 let tip=smoothstep(.29,.98,uv.y);
                 let close=1.-smoothstep(.052,.105,tail.z);
                 // Both the bark and the bite retract the tongue. Let
@@ -311,7 +313,9 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             // the chin drops. The teeth follow the bone throughout.
             let fold=(1.-smoothstep(.469,.548,p.x))*smoothstep(.608,.655,p.y);
             let weight=select(1.,1.-fold,joint==6);
-            let jaw=tail.z*select(weight,uv.y,mandible);
+            // The goat's folded lining shares its lips' two jaw weights.
+            let lining=joint==20 && info.x==5.;
+            let jaw=tail.z*select(weight,uv.y,mandible || lining);
             q=vec3(hinge+animal_turn(q.xy-hinge,-jaw),q.z);
         }
         if joint==3 {

@@ -118,3 +118,36 @@ fn the_hand_follows_the_head_and_the_feet_stay_on_the_slope() {
         }
     }
 }
+
+#[test]
+fn the_muzzle_follows_contact_even_without_sound() {
+    for (kind, start, end) in [(DOG, 1.67, 1.98), (CAT, 1.29, 1.48), (GOAT, 1.32, 1.66)] {
+        for fps in [30, 60, 120] {
+            let dt = 1. / fps as f32;
+            let mut animal = Motion::new(Breed(kind), 92);
+            let mut peak = 0.0_f32;
+            let mut sniff = 1.0_f32;
+            for frame in 0..(4 * fps) {
+                let t = frame as f32 * dt;
+                let mut step = ground_stride(dt, 0., Root::default());
+                step.state = GREETING - (frame * 30 / fps) as u8 / GREETING_STEP;
+                let jaw = animal.sample(step, |_| Some(0.)).rows[3][2];
+                if (start..end).contains(&t) {
+                    peak = peak.max(jaw);
+                    sniff = sniff.min(jaw);
+                } else if t < 1. || t > 2.55 {
+                    if kind == DOG && t > 0.42 {
+                        assert!(jaw > 0.07);
+                    } else if kind != DOG {
+                        assert_eq!(jaw, 0.);
+                    }
+                }
+            }
+            match kind {
+                DOG => assert!(sniff < 0.012),
+                CAT => assert!((0.012..0.02).contains(&peak)),
+                _ => assert!((0.093..0.115).contains(&peak)),
+            }
+        }
+    }
+}

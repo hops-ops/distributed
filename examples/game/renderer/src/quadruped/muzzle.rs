@@ -3,6 +3,8 @@ use super::mesh::*;
 use super::*;
 use std::f32::consts::{PI, TAU};
 
+mod lips;
+
 // One quiet pause in the dog's panting cycle, in radians per second.
 pub(super) const PAUSE_RATE: f32 = 0.982;
 
@@ -365,18 +367,20 @@ impl Animal {
                 let edge = 0.543 - 0.010 * ease(0.018, 0.045, z.abs());
                 ease(0.426, 0.501, x) * ease(edge, 0.492, y)
             } else {
-                let drop = ((0.681 - y) / 0.060).clamp(0., 1.);
-                ease(0.496, 0.566, x) * (0.65 * drop + 0.35 * ease(0., 1., drop))
+                lips::weight([x, y, z])
             };
         }
     }
 
-    pub(super) fn muzzle(&mut self, skull: &[[f32; 4]], first: usize) {
+    pub(super) fn muzzle(&mut self, skull: &[[f32; 4]], first: usize, start: usize) {
         let breed = self.breed;
         let dog = breed.0 == DOG;
         let cat = breed.0 == CAT;
         if !dog {
             self.bind_chin(first);
+        }
+        if breed.0 == GOAT {
+            self.part_lips(start);
         }
         self.nose();
         if self.detail && (dog || cat) {
@@ -548,7 +552,10 @@ mod tests {
                     });
                     for (a, b) in [(0, 1), (1, 2), (2, 0)] {
                         assert!(
-                            open[a].distance(open[b]) <= 1.55 * rest[a].distance(rest[b]) + 1e-6
+                            open[a].distance(open[b])
+                                <= (if breed.0 == GOAT { 1.31 } else { 1.55 })
+                                    * rest[a].distance(rest[b])
+                                    + 1e-6
                         );
                     }
                     let normal = |[a, b, c]: [Vec3; 3]| (b - a).cross(c - a);

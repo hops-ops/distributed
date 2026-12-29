@@ -55,6 +55,13 @@ impl Greeting {
             * smooth(self.blend)
     }
 
+    /// A single breath or syllable, in seconds since the invitation.
+    /// Silent and remote players see the same movement as the owner.
+    pub fn pulse(&self, start: f64, peak: f64, fall: f64, end: f64) -> f64 {
+        let t = self.phase * f64::from(GREETING * GREETING_STEP) / 30.;
+        smooth((t - start) / (peak - start)) * smooth((end - t) / (end - fall)) * smooth(self.blend)
+    }
+
     // The keeper acknowledges the landing first. The bird answers a
     // moment later. Both read the same room clock across all viewers.
     pub fn nod(&self, delay: f64) -> f64 {
