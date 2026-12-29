@@ -7,6 +7,9 @@ use game_sim::mobpit::companion::{greeting, MEND, OWL, STOOP, STRIKE};
 use glam::{DQuat, DVec3};
 use std::f64::consts::{PI, TAU};
 
+mod landing;
+use landing::Landing;
+
 pub(super) type Uniforms = [[f32; 4]; 8];
 
 pub(crate) struct Frame {
@@ -42,8 +45,7 @@ pub(crate) struct Flight {
     course: f64,
     cruise: f64,
     roll: f64,
-    rest: f64,
-    landing: f64,
+    landing: Landing,
     clock: Clock,
     greeting: Greeting,
     owner: Option<DVec3>,
@@ -297,8 +299,7 @@ impl Flight {
             course: face,
             cruise: 0.,
             roll: 0.,
-            rest: 0.,
-            landing: 0.,
+            landing: Landing::default(),
             clock: Clock::default(),
             greeting: Greeting::default(),
             owner: None,
@@ -309,7 +310,7 @@ impl Flight {
     }
 
     pub fn perched(&self) -> f64 {
-        smooth(0., 1., self.landing)
+        self.landing.folded()
     }
 
     pub fn sample(&mut self, f: Frame, indoors: impl Fn(DVec3) -> bool) -> Pose {
@@ -320,6 +321,7 @@ impl Flight {
             self.course = f.face;
             self.yaw = f.face;
             self.roll = 0.;
+            self.landing.rebase();
             self.dive = None;
             self.cruise = (f.speed / 5.).min(1.);
             self.clock = Clock::default();
@@ -394,14 +396,7 @@ impl Flight {
         indoors: impl Fn(DVec3) -> bool,
     ) -> Formation {
         let strength = if f.reduced { 0.18 } else { 1. };
-        let Beat {
-            action,
-            dive,
-            mend,
-            strike,
-            t,
-            ..
-        } = *b;
+        let Beat { mend, strike, .. } = *b;
         self.age += dt;
         let speed = (f.speed / 5.).min(1.);
         self.cruise += (speed - self.cruise) * gain(6.6, dt);
@@ -421,29 +416,9 @@ impl Flight {
             + front * (-0.19 - 0.59 * cruise + 0.57 * sway)
             + DVec3::Y * (1.84 + 0.074 * strength * (self.age * 1.99).sin());
         let housed = indoors(DVec3::ZERO) || indoors(station);
-        let resting = action == 0 && (housed || f.socket.is_some() && f.still);
-        self.rest = if resting { self.rest + dt } else { 0. };
-        let invited = greeting(u32::from(f.state)) != 0 && f.socket.is_some();
-        let rate = if resting && (housed || invited || self.rest > 3.15) {
-            if housed {
-                2.43
-            } else {
-                0.98
-            }
-        } else if dive {
-            -4.37
-        } else {
-            -2.96
-        };
-        self.landing = (self.landing + dt * rate).clamp(0., 1.);
-        if dive {
-            self.landing = self.landing.min(1. - smooth(0., 0.33, t));
-        }
+        self.landing.advance(f, b, housed, dt);
         let folded = self.perched();
-        let (pad, pad_yaw) = f
-            .socket
-            .unwrap_or((across * 0.24 - front * 0.12 + DVec3::Y * 1.43, f.face));
-        let shoulder = talons::perched_root(pad, pad_yaw);
+        let (path, pad_yaw) = self.landing.path(f, station, &mut self.course, dt);
         let glide =
             cruise * ((self.age * 2.1).sin() + 0.34 * (self.age * 3.13).cos() + 0.47).clamp(0., 1.);
         let effort = strength
@@ -453,7 +428,7 @@ impl Flight {
             * (1. - folded);
         let bob = -0.017 * s * effort;
         let perch_lift = 0.208 * strength * (PI * folded).sin();
-        let home = f.owner + station.lerp(shoulder, folded) + DVec3::Y * (bob + perch_lift);
+        let home = f.owner + path + DVec3::Y * (bob + perch_lift);
         let idle = self.course + 0.413 * sway;
         let drift = (DVec3::Y * 0.31 - across * 0.39) * mend * strength;
         Formation {
@@ -501,8 +476,12 @@ impl Flight {
         let step = delta * gain(speed, dt);
         self.yaw = wrap(self.yaw + step.clamp(-limit * dt, limit * dt));
         // Match the socket exactly once the toes are bearing weight.
-        let align = smooth(0.69, 1., folded);
-        self.yaw = wrap(self.yaw + wrap(pad_yaw - self.yaw) * align);
+        if folded >= 0.96 {
+            self.yaw = pad_yaw;
+        } else if folded > 0.4 {
+            let align = 1. - (1. - smooth(0.4, 0.96, folded)).powf(30. * dt);
+            self.yaw = wrap(self.yaw + wrap(pad_yaw - self.yaw) * align);
+        }
         let bank = (delta * 0.45 + 0.19 * turn).clamp(-0.63, 0.63) * (1. - folded) * strength;
         self.roll += (bank - self.roll) * gain(9.2, dt);
         let roll = self.roll * (1. - folded);
@@ -835,6 +814,95 @@ mod tests {
                         assert!(talons_at(&strike).distance(DVec3::new(7., 0.7, 0.7)) < 1e-5);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn reversing_or_jumping_away_releases_the_last_pad() {
+        for (fps, reduced) in [(30, false), (60, true), (120, false)] {
+            let dt = 1. / f64::from(fps);
+            for (angle, recall) in [
+                (-PI, false),
+                (-PI * 0.5, false),
+                (PI * 0.5, false),
+                (PI, false),
+                (PI, true),
+            ] {
+                let mut flight = Flight::new(OWL, 0., 71);
+                let mut prior = DVec3::ZERO;
+                for _ in 0..fps {
+                    let mut f = frame(0, dt);
+                    f.reduced = reduced;
+                    prior = flight.sample(f, |_| true).position;
+                }
+                assert_eq!(flight.perched(), 1.);
+                let mut airborne = false;
+                for tick in 0..fps * 3 / 2 {
+                    let greet = recall && tick * 8 >= fps;
+                    let mut f = frame(
+                        if greet {
+                            game_sim::mobpit::companion::GREETING
+                        } else {
+                            0
+                        },
+                        dt,
+                    );
+                    f.reduced = reduced;
+                    f.face = angle;
+                    f.speed = if greet { 0. } else { 4.2 };
+                    f.still = greet;
+                    let base = f.socket.unwrap().0;
+                    f.socket = Some((DQuat::from_rotation_y(angle) * base, angle));
+                    let p = flight.sample(f, |_| false).position;
+                    assert!(
+                        p.x.hypot(p.z) > 0.202,
+                        "crossed the keeper at {angle}, {tick}/{fps}"
+                    );
+                    if tick == 0 {
+                        assert!(p.z > if angle == -PI * 0.5 { 0.26 } else { 0.21 });
+                    }
+                    let speed = p.distance(prior) / dt;
+                    assert!(
+                        speed < 12.5,
+                        "instant handoff at {angle}, {tick}/{fps}: {speed}"
+                    );
+                    airborne |= flight.perched() == 0.;
+                    prior = p;
+                }
+                assert!(airborne, "depart before accepting a new greeting");
+                assert_eq!(flight.perched(), f64::from(recall));
+            }
+        }
+    }
+
+    #[test]
+    fn a_last_second_change_of_heading_keeps_the_approach_outside_the_face() {
+        // Turn at the speed of a grounded keeper with a 180 degree
+        // change of aim just as the feet come down.
+        use game_sim::mobpit::companion::GREETING;
+        for fps in [30, 60, 120] {
+            let dt = 1. / f64::from(fps);
+            for angle in [-PI, PI] {
+                let mut flight = Flight::new(HAWK, 0., 12);
+                let mut yaw = 0.;
+                for tick in 0..fps * 5 / 4 {
+                    let mut f = frame(GREETING, dt);
+                    if tick * 10 > fps * 6 {
+                        f.face = angle;
+                    }
+                    yaw += ((f.face - yaw) * gain(22., dt)).clamp(-22. * dt, 22. * dt);
+                    let pad = DQuat::from_rotation_y(yaw) * f.socket.unwrap().0;
+                    f.socket = Some((pad, yaw));
+                    let p = flight.sample(f, |_| false).position;
+                    if flight.perched() > 0.83 {
+                        assert!(
+                            p.dot(right(yaw)) > 0.21,
+                            "approached inside the shoulder at {tick}/{fps}"
+                        );
+                    }
+                }
+                assert_eq!(flight.perched(), 1.);
             }
         }
     }
