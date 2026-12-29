@@ -196,9 +196,10 @@ export function fieldArms(o: Options) {
 		if (name === 'reload') perf.first('reload');
 		if (soundOn()) sound.cue(name, { level, pan, kind, enclosure: fx.enclosure });
 	};
-	const report = (weapon: GunId, heat = 0) => {
+	const report = (weapon: GunId, heat = 0, floor = 0) => {
 		const texture = weapon === 'laser' ? Math.round(heat * 15) << 10 : codeAt(kit.parts[weapon] ?? 0, 'muzzle') << 8;
-		cue('shot', gun(weapon).slot | texture);
+		// Bits 14–16 carry the landing surface for local ejected cases.
+		cue('shot', gun(weapon).slot | texture | (floor << 14));
 	};
 	const fx = feedback({
 		pit,
@@ -637,7 +638,7 @@ export function fieldArms(o: Options) {
 			perf.shot(fired.at);
 			perf.first('shot');
 			if (shot.weapon === 'laser') perf.first('blast');
-			report(shot.weapon, play.heat);
+			report(shot.weapon, play.heat, lastActor ? footing(lastActor) : 0);
 			rumble.play(activeGamepad(), 'fire');
 			motion.kick(kickStrength(play.gun?.kick.pattern[0]?.[0] ?? 1));
 		}

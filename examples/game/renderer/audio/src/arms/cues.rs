@@ -6,12 +6,15 @@ use super::{
     Timbre::{self, *},
     Voice,
 };
+use crate::action;
 
 pub(super) struct Paint<'a> {
     pub mix: &'a mut Mixer,
     pub level: f32,
+    pub mechanism: f32,
     pub pan: f32,
-    pub angle: f32,
+    pub lag: usize,
+    pub shadow_cut: f32,
     pub pitch: f32,
     pub room: f32,
     pub delay: f32,
@@ -40,13 +43,25 @@ impl Paint<'_> {
         let per = |secs: f32| (secs * sr).round() as usize;
         let pitch = self.pitch * (1. + random(&mut self.mix.seed) * 0.012);
         let frequency = (hz * pitch).min(sr * 0.43);
-        let (step, sweep) = if let Sine(to) = shape {
-            (
-                frequency * 2. / sr,
-                ((to * pitch).min(sr * 0.43) / frequency).powf(1. / (decay * sr)),
-            )
-        } else {
-            (0., 1.)
+        let (step, sweep) = match shape {
+            Sine(to) => {
+                let end = (to * pitch).min(sr * 0.43);
+                (
+                    frequency * 2. / sr,
+                    (end / frequency).powf(1. / (decay * sr)),
+                )
+            }
+            Hiss(to) => {
+                let end = 1. - (-std::f32::consts::TAU * to / sr).exp();
+                // The start follows occlusion. A release never brightens a muffled cue.
+                (
+                    0.,
+                    (end / self.cutoff)
+                        .min(1.)
+                        .powf(1. / ((attack + hold + decay) * sr)),
+                )
+            }
+            _ => (0., 1.),
         };
         // Starting a noise stream directly from the pitch generator would
         // replay the previous layer's noise just a few samples later.
@@ -71,11 +86,10 @@ impl Paint<'_> {
             send: send * (0.075 + 0.175 * self.room),
             dry: self.dry,
             priority: peak * (if self.dry { 5. } else { 1. }),
-            far_ear: usize::from(self.angle < 0.),
-            lag: per(0.00060 * self.angle.abs()),
+            far_ear: usize::from(self.pan < 0.),
+            lag: self.lag,
             shadow: 0.,
-            shadow_cut: 1.
-                - (-std::f32::consts::TAU * 16500. / ((1. + 5. * self.angle.abs()) * sr)).exp(),
+            shadow_cut: self.shadow_cut,
         });
     }
 
@@ -120,7 +134,7 @@ impl Paint<'_> {
         self.mix.send = self.mix.send.max(0.44 * self.level.min(1.));
         self.voice(
             0.,
-            High,
+            Hiss(230.),
             2400.,
             0.7,
             if muted { 0.20 } else { 0.80 },
@@ -261,45 +275,118 @@ impl Paint<'_> {
                 0.8,
             );
         }
-        self.level = held;
+        self.level = held * self.mechanism;
         if slot == 2 {
             self.knock(0.053, 1710., 2.8, 0.48, 0.07);
             self.click(0.065, 2750., 0.18);
         } else if slot == 4 {
             self.knock(0.045, 940., 4.5, 0.48, 0.073);
         }
-        self.click(
-            if slot == 3 { 0.07 } else { 0.032 },
-            if slot == 2 { 4300. } else { 3420. },
-            0.12,
-        );
-        if slot == 3 || slot == 5 {
-            let t = if slot == 5 { 0.19 } else { 0.29 };
-            // Opposed strokes of the pump or bolt. The latch strikes
-            // at the end of each, after the rail has scraped past.
-            let travel = if slot == 5 { 0.14 } else { 0.10 };
-            self.slide(t, 0.95, 0.34);
-            self.knock(t + 0.047, 1210., 2.4, 0.44, 0.12);
-            self.click(t + 0.051, 2200., 0.24);
-            self.slide(t + travel, 1.26, 0.29);
-            self.thud(t + travel + 0.048, 950., 0.66, 0.13);
-            self.click(t + travel + 0.056, 2900., 0.29);
-        }
-        let t = if slot == 5 {
-            0.8
-        } else if slot == 3 {
-            0.92
+        let stroke = action::manual(slot as u8);
+        if let Some(stroke) = stroke {
+            let [pull, back, push, home] = stroke.travel;
+            let pitch = if slot == 3 { 1.21 } else { 0.84 };
+            for (start, end, ratio) in [(pull, back, pitch), (push, home, pitch * 1.22)] {
+                let length = end - start;
+                self.voice(
+                    start,
+                    Band,
+                    1670. * ratio,
+                    1.47,
+                    0.24,
+                    length * 0.25,
+                    length * 0.44,
+                    length * 0.4,
+                    -0.1,
+                    0.27,
+                );
+                self.slide(end - 0.072, ratio, 0.28);
+            }
+            self.knock(stroke.eject, 3050., 3.4, 0.17, 0.052);
+            self.knock(back, 1060. * pitch, 2.4, 0.44, 0.12);
+            self.click(back, 2400. * pitch, 0.29);
+            self.thud(home, 950. * pitch, 0.66, 0.13);
+            self.click(home, 2450. * pitch, 0.29);
+            if slot == 3 {
+                self.click(action::BOLT_LIFT[0], 2400., 0.16);
+                let lock = action::BOLT_LIFT[3];
+                self.knock(lock - 0.023, 1110., 3., 0.32, 0.103);
+                self.click(lock, 3270., 0.32);
+                self.tone(lock, 580., 380., 0.074, 0.067);
+            } else {
+                self.tone(home, 318., 207., 0.15, 0.099);
+            }
         } else {
-            0.54
-        } + self.drift(0.08);
-        let brass = if slot == 5 { 1800. } else { 4930. } + self.drift(490.);
-        for (dt, amp, pan) in [(0., 0.056, 0.6), (0.089, 0.031, 0.71), (0.146, 0.018, 0.74)] {
+            self.click(0.032, if slot == 2 { 4300. } else { 3420. }, 0.12);
+        }
+        let landing = stroke.map_or(0., |s| s.eject) + 0.62 + self.drift(0.051);
+        self.case(landing, slot == 5, (kind >> 14) & 7);
+    }
+
+    fn case(&mut self, t: f32, hull: bool, floor: u32) {
+        // Wide plastic hulls tumble. Metal cases skip across hard ground.
+        let side = 0.56 + self.drift(0.12);
+        let brass = if hull { 1800. } else { 4930. } + self.drift(390.);
+        let gap = if hull { 0.073 } else { 0.096 } + self.drift(0.016);
+        match floor {
+            1 => self.voice(t, Sine(847.), 855., 1., 0.04, 0.0006, 0., 0.24, side, 0.6),
+            2 => self.voice(t, Band, 530., 2.6, 0.22, 0.0006, 0., 0.14, side, 0.32),
+            3 => {
+                self.voice(t, Band, 910., 1.15, 0.105, 0.001, 0., 0.109, side, 0.12);
+                self.voice(
+                    t + 0.007,
+                    Band,
+                    3190.,
+                    1.6,
+                    0.046,
+                    0.005,
+                    0.,
+                    0.12,
+                    side,
+                    0.08,
+                );
+                return;
+            }
+            4 => {
+                self.voice(
+                    t,
+                    Hiss(280.),
+                    2280.,
+                    0.69,
+                    0.092,
+                    0.003,
+                    0.,
+                    0.185,
+                    side,
+                    0.3,
+                );
+                self.voice(
+                    t + 0.009,
+                    Sine(1370.),
+                    630.,
+                    1.,
+                    0.039,
+                    0.003,
+                    0.,
+                    0.059,
+                    side,
+                    0.18,
+                );
+                return;
+            }
+            _ => {}
+        }
+        for (dt, amp, pan) in [
+            (0., 0.056, side),
+            (gap, 0.031, side + 0.12),
+            (gap * 1.56, 0.018, side + 0.18),
+        ] {
             self.voice(
                 t + dt,
                 Sine(brass * 0.97),
                 brass,
                 1.,
-                amp,
+                amp * if hull || floor == 2 { 0.48 } else { 1. },
                 0.0004,
                 0.,
                 0.105,
@@ -309,8 +396,8 @@ impl Paint<'_> {
             self.voice(
                 t + dt,
                 Band,
-                2400.,
-                5.,
+                if hull { 890. } else { 2400. },
+                if hull { 2. } else { 5. },
                 amp * 2.4,
                 0.0004,
                 0.,
@@ -353,7 +440,18 @@ impl Paint<'_> {
         // The capacitor snaps, then the field collapses. The coils
         // break up more audibly as the cell approaches its vent.
         self.mix.send = self.mix.send.max(0.36 * self.level.min(1.));
-        self.voice(0., High, 3900., 0.75, 0.77, 0.0003, 0.002, 0.060, 0., 0.85);
+        self.voice(
+            0.,
+            Hiss(240.),
+            3900.,
+            0.75,
+            0.71,
+            0.0003,
+            0.002,
+            0.060,
+            0.,
+            0.85,
+        );
         self.knock(0.001, 1780., 0.85, 0.63, 0.105);
         self.tone(0., 2310. + 220. * heat, 370., 0.35, 0.176);
         // Opposite detunings leave a shivering edge after the impulse.
@@ -440,6 +538,7 @@ impl Paint<'_> {
         match material {
             1 => {
                 self.knock(0., 3300., 1.8, 0.39, 0.03);
+                self.tone(0.003, 740., 714., 0.075, 0.39);
                 self.tone(0., 2350., 2290., 0.16, 0.34);
                 self.tone(0.001, 3710., 3650., 0.084, 0.22);
                 self.tone(0.002, 5900., 5800., 0.036, 0.12);
@@ -448,16 +547,23 @@ impl Paint<'_> {
                 self.tone(0., 380., 240., 0.23, 0.08);
                 self.knock(0., 900., 3., 0.77, 0.085);
                 self.knock(0.009, 2200., 2.5, 0.35, 0.041);
+                self.scatter(1380., 0.15, 0.021);
             }
             3 => {
                 self.thud(0., 320., 1.12, 0.14);
                 self.tone(0., 105., 50., 0.27, 0.12);
                 self.knock(0.019, 1200., 0.9, 0.22, 0.18);
+                self.scatter(740., 0.17, 0.043);
             }
             4 => {
-                self.voice(0., High, 2600., 0.5, 0.21, 0.008, 0., 0.26, 0., 0.6);
+                self.voice(0., Hiss(140.), 2600., 0.5, 0.26, 0.008, 0., 0.26, 0., 0.6);
                 self.tone(0.01, 300., 900., 0.11, 0.08);
                 self.knock(0.031, 1500., 1.2, 0.3, 0.27);
+                for i in 0..3 {
+                    let at = 0.051 + 0.045 * i as f32 + self.drift(0.019);
+                    let hz = 590. + self.drift(220.);
+                    self.tone(at, hz, hz * 1.88, 0.047, 0.062);
+                }
             }
             5 => {
                 self.thud(0., 670., 0.96, 0.115);
@@ -469,7 +575,30 @@ impl Paint<'_> {
                 self.thud(0.002, 700., 0.6, 0.103);
                 self.voice(0.004, High, 5100., 0.7, 0.13, 0.0005, 0., 0.029, 0.03, 0.45);
                 self.knock(0.026, 4210., 3., 0.15, 0.045);
+                self.scatter(2990., 0.16, 0.052);
             }
+        }
+    }
+
+    /// A few fragments fan out after contact, then settle. Their spacing
+    /// and spectrum vary with the material independently of the first hit.
+    fn scatter(&mut self, hz: f32, level: f32, gap: f32) {
+        for i in 1..=3 {
+            let time = (i as f32 + self.drift(0.41)) * gap;
+            let centre = hz * (1. + self.drift(0.46));
+            let pan = self.drift(0.56);
+            self.voice(
+                time,
+                Band,
+                centre,
+                2.3,
+                level / i as f32,
+                0.0006,
+                0.,
+                0.063,
+                pan,
+                0.43,
+            );
         }
     }
 
@@ -559,9 +688,13 @@ impl Paint<'_> {
 
     fn blast(&mut self) {
         self.mix.send = 0.62;
-        self.voice(0., High, 1700., 0.7, 0.88, 0.001, 0., 0.106, 0., 0.85);
+        self.voice(0., Hiss(325.), 1700., 0.7, 0.88, 0.001, 0., 0.106, 0., 0.85);
         self.thud(0.004, 770., 2.15, 0.93);
-        self.tone(0.004, 120., 28., 0.91, 1.08);
+        self.tone(0.004, 120., 28., 0.75, 1.03);
+        self.voice(
+            0.012, Band, 1040., 0.92, 1.11, 0.006, 0.023, 0.33, -0.14, 0.93,
+        );
+        self.scatter(860., 0.52, 0.102);
         for side in [-0.83, 0.83] {
             self.voice(0.074, Low, 310., 0.77, 1.84, 0.07, 0.025, 1.79, side, 1.);
         }
@@ -619,7 +752,7 @@ impl Paint<'_> {
                 self.click(0.09, 3900., 0.28);
             }
             9 => {
-                self.voice(0., High, 3200., 0.65, 0.21, 0.03, 0., 1.36, 0., 0.6);
+                self.voice(0., Hiss(160.), 3200., 0.65, 0.18, 0.03, 0., 1.36, 0., 0.6);
                 self.voice(0.016, Band, 900., 1.4, 0.34, 0.05, 0., 1.10, 0.15, 0.3);
                 self.click(0., 2400., 0.2);
             }
@@ -662,6 +795,7 @@ impl Paint<'_> {
             20 => self.blast(),
             21 => self.voice(0., High, 2400., 0.7, 0.13, 0.063, 1.04, 0.86, 0., 0.41),
             22 => {
+                self.voice(0., Hiss(180.), 1840., 0.7, 0.17, 0.003, 0., 0.086, 0., 0.42);
                 self.tone(0., 3420., 1550., 0.106, 0.22);
                 self.knock(0., 3800., 3., 0.25, 0.03);
             }

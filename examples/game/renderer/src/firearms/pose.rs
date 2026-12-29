@@ -2,6 +2,7 @@
 //! common frame. A moving part and the hand operating it share a transform.
 mod grasp;
 use super::*;
+use crate::action;
 use glam::{vec3, Mat4};
 use serde::Deserialize;
 
@@ -148,10 +149,13 @@ impl Frame {
         } else {
             0.
         };
-        let cycle = match kit.slot {
-            3 => pulse(0.16, 0.4, 0.55, 0.81, age),
-            5 => pulse(0.12, 0.27, 0.33, 0.48, age),
-            _ => 1. - smooth(0.009, 0.074, age),
+        let stroke = action::manual(kit.slot);
+        let cycle = match stroke {
+            Some(action::Stroke {
+                travel: [a, b, c, d],
+                ..
+            }) => pulse(a, b, c, d, age),
+            None => 1. - smooth(0.009, 0.074, age),
         }
         .max(rack)
         .max(if (self.dry || self.empty_reload) && pistol {
@@ -167,7 +171,8 @@ impl Frame {
         };
         let mut slide = Mat4::from_translation(-Vec3::Z * cycle * travel);
         let bolt = if rifle {
-            pulse(0.1, 0.22, 0.8, 0.94, age).max(rack)
+            let [a, b, c, d] = action::BOLT_LIFT;
+            pulse(a, b, c, d, age).max(rack)
         } else {
             0.
         };
@@ -230,14 +235,7 @@ impl Frame {
             Mat4::ZERO
         };
         self.support_hand(kit, &mut transforms, movement, reach, insert);
-        let eject = age
-            - if shotgun {
-                0.25
-            } else if rifle {
-                0.37
-            } else {
-                0.
-            };
+        let eject = age - stroke.map_or(0., |s| s.eject);
         let case = if (0.0..0.54).contains(&eject) && !self.reduced {
             Mat4::from_rotation_translation(
                 Quat::from_rotation_y(32. * eject) * Quat::from_rotation_x(12. * eject),

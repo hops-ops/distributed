@@ -55,6 +55,57 @@ fn reports_have_transients_bodies_space_and_independent_timelines() {
 }
 
 #[test]
+fn manual_actions_hit_their_stops_in_sync_with_the_view_model() {
+    use crate::action;
+    for slot in [3, 5] {
+        let stroke = action::manual(slot).unwrap();
+        let [pull, back, push, home] = stroke.travel;
+        assert!(pull < stroke.eject && stroke.eject < back && back < push);
+        for rate in [44100, 48000, 96000] {
+            let (near, _) = run(rate, 127, slot as u32, 0., 0., false);
+            let (far, _) = run(rate, 127, slot as u32, 0., 13., false);
+            let window = |s: &[f32], time: f32| {
+                let at = (time * rate as f32).round() as usize;
+                // First differences isolate the strike from the long low report.
+                let samples = &s[at..at + rate as usize / 100];
+                let edge = samples.windows(2).map(|p| p[1] - p[0]).collect::<Vec<_>>();
+                power(&edge)
+            };
+            for t in [back, home]
+                .into_iter()
+                .chain((slot == 3).then_some(action::BOLT_LIFT[3]))
+            {
+                let transient = window(&near, t);
+                assert!(
+                    transient > 1e-6 && transient > window(&near, t - 0.015) * 1.6,
+                    "slot {slot} at {t} ({rate} Hz): {transient}"
+                );
+                assert!(
+                    transient > window(&far, t) * 3.,
+                    "the action should fall away faster than the muzzle"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn only_the_landing_changes_on_different_surfaces() {
+    let base = 4u32 | (1 << 8);
+    let floor = |n: u32| run(48000, 128, base | (n << 14), 0., 0., false).1;
+    let concrete = floor(0);
+    let landing = 48000 / 2;
+    let mut takes = vec![concrete];
+    for material in 1..=4 {
+        let take = floor(material);
+        assert!(take[..landing] == takes[0][..landing]);
+        assert!(takes.iter().all(|old| take[landing..] != old[landing..]));
+        takes.push(take);
+    }
+    assert!(power(&takes[3][landing..]) < power(&takes[0][landing..]) * 0.5);
+}
+
+#[test]
 fn shots_vary_in_a_burst_and_the_lance_breaks_up_with_heat() {
     let mut mixer = Mixer::new(48000, 1234);
     let mut attack = || {
@@ -170,6 +221,43 @@ fn the_range_ring_arrives_after_the_shot_and_the_hinge_follows_the_plate() {
         power(&down[start + 11520..start + 15500])
             > power(&ring[start + 11520..start + 15500]) * 3.
     );
+}
+
+#[test]
+fn warden_warnings_carry_direction_without_disappearing_in_mono() {
+    for rate in [8_000, 44_100, 48_000, 96_000, 192_000] {
+        for kind in [0, 1] {
+            for pan in [-1., -0.78, -0.56, -0.33, 0.33, 0.56, 0.78, 1.] {
+                let mut bus = Mixer::new(rate, 0xc0ffee);
+                bus.cue(Cue {
+                    id: 31,
+                    kind,
+                    gain: 1.,
+                    pan,
+                    metres: 6.,
+                    enclosure: 0.42,
+                    blocked: false,
+                    rear: 0.,
+                });
+                let mut l = vec![0.; rate as usize / 4];
+                let mut r = l.clone();
+                for (a, b) in l.chunks_mut(128).zip(r.chunks_mut(128)) {
+                    bus.render(a, b);
+                }
+                let stereo = (power(&l) + power(&r)) * 0.5;
+                let mono = l
+                    .iter()
+                    .zip(&r)
+                    .map(|(a, b)| (a + b) * 0.5)
+                    .collect::<Vec<_>>();
+                assert!(
+                    power(&mono) > 0.56 * stereo,
+                    "{rate} Hz, kind {kind}, pan {pan}"
+                );
+                assert!((power(&r) - power(&l)) * pan.signum() > 0.25 * stereo);
+            }
+        }
+    }
 }
 
 #[test]

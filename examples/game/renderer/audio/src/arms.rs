@@ -33,6 +33,8 @@ enum Timbre {
     Low,
     Band,
     High,
+    /// A high-passed pressure release whose upper cutoff falls to this Hz.
+    Hiss(f32),
     Sine(f32),
 }
 
@@ -75,6 +77,7 @@ impl Voice {
             let p = 4. * self.phase * (1. - self.phase.abs());
             p * (0.775 + 0.225 * p.abs())
         } else {
+            self.cutoff *= self.sweep;
             let white = random(&mut self.noise);
             let [a, b, c, d, e] = self.filter;
             let y = white * a + self.state[0];
@@ -250,13 +253,26 @@ impl Mixer {
         }
         let pitch = 1. + random(&mut self.seed) * 0.047;
         let rate = self.rate;
+        let side = if distance > 0. { pan.abs() } else { 0. };
+        // Half a cycle of interaural delay can cancel a narrow warning in
+        // mono. Limit the delay for those cues, retaining level and treble
+        // differences. Every layer of one event shares its arrival time.
+        let delay_limit = match c.id {
+            31 => 0.000055,                // Warden radio
+            13 if c.kind == 1 => 0.000033, // ringing metal
+            19 | 22 | 32 => 0.000042,      // pin, near miss, steel target
+            _ => 0.00060,
+        };
         let mut paint = Paint {
             mix: self,
             level,
+            // The muzzle carries much further than the action and brass.
+            mechanism: (2.5 / distance.max(2.5)) / (reference / distance.max(reference)),
             // Spatial voices reach the far ear later and darker. Keep a
             // little crossfeed even when a sound is directly to one side.
             pan: if distance > 0. { pan * 0.86 } else { pan },
-            angle: if distance > 0. { pan } else { 0. },
+            lag: (rate * (0.00060 * side).min(delay_limit)).round() as usize,
+            shadow_cut: 1. - (-TAU * 16500. / ((1. + 5. * side) * rate)).exp(),
             pitch,
             room,
             // The hit marker is immediate. Sound from a steel plate has
@@ -362,7 +378,7 @@ fn filter(shape: Timbre, hz: f32, q: f32, rate: f32) -> [f32; 5] {
     let a = 1. / (1. + alpha);
     let b = match shape {
         Timbre::Low => [(1. - cos) * 0.5, 1. - cos, (1. - cos) * 0.5],
-        Timbre::High => [(1. + cos) * 0.5, -1. - cos, (1. + cos) * 0.5],
+        Timbre::High | Timbre::Hiss(_) => [(1. + cos) * 0.5, -1. - cos, (1. + cos) * 0.5],
         Timbre::Band => [alpha, 0., -alpha],
         Timbre::Sine(_) => return [0.; 5],
     };
