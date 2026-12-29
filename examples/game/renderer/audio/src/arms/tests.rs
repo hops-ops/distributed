@@ -55,6 +55,23 @@ fn reports_have_transients_bodies_space_and_independent_timelines() {
 }
 
 #[test]
+fn reports_keep_their_level_across_output_rates() {
+    for slot in [2, 3, 4, 5, 8] {
+        let energy = |rate| {
+            let (l, r) = run(rate, 128, slot, 0., 0., false);
+            power(&l) + power(&r)
+        };
+        let reference = energy(48000);
+        for rate in [44100, 96000, 192000] {
+            // The noise changes with the clock. A fixed-width band
+            // losing 3 dB each time the rate doubles is audible.
+            let db = 10. * (energy(rate) / reference).log10();
+            assert!(db.abs() < 1.5, "rate {rate}, gun {slot}, change {db} dB");
+        }
+    }
+}
+
+#[test]
 fn manual_actions_hit_their_stops_in_sync_with_the_view_model() {
     use crate::action;
     for slot in [3, 5] {

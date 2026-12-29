@@ -40,6 +40,13 @@ impl Paint<'_> {
         let pan = (self.pan + side * (1. - self.pan.abs())).clamp(-1., 1.);
         let sr = self.mix.rate;
         let peak = amp * self.level;
+        // The mix was tuned at 48 kHz. At twice that rate the same
+        // bandwidth admits half the white-noise power. Compensate the
+        // bounded bands without changing voice priorities or oscillators.
+        let gain = match shape {
+            Low | Band => peak * (sr / 48_000.).sqrt(),
+            _ => peak,
+        };
         let per = |secs: f32| (secs * sr).round() as usize;
         let pitch = self.pitch * (1. + random(&mut self.mix.seed) * 0.012);
         let frequency = (hz * pitch).min(sr * 0.43);
@@ -75,7 +82,7 @@ impl Paint<'_> {
             phase: 0.,
             step,
             sweep,
-            gain: peak,
+            gain,
             attack: 0.,
             rise: 1. / (attack * sr).max(1.),
             sustain: per(attack + hold),

@@ -203,6 +203,8 @@ Wasm audio guest. Each [cue](../audio/src/arms/cues.rs) schedules filtered
 noise, oscillators, pitch sweeps and envelopes in sample time. Up to 96
 voices share a stereo room tail. Each report uses independent noise
 streams, with a short pressure front and two stages of reflections.
+The low-pass and band-pass layers scale their input with the square
+root of the sample rate so they keep their level on high-rate devices.
 The Striker slide and carbine action have distinct timings. The
 Breakwater pump and Fathom bolt each have two sliding strokes. The
 [action timings](../audio/src/action.rs) also drive the hands and cases.
@@ -229,9 +231,12 @@ required.
 
 From `examples/game` after `./renderer/build.sh`, render a 21-second
 stereo audition through the actual guest. Use a new filename each time.
+The optional second argument selects the sample rate in Hz, defaulting
+to 48000.
 
 ```sh
 node renderer/audio/audition.mjs /tmp/mob-pit-firing-line.wav
+node renderer/audio/audition.mjs /tmp/mob-pit-firing-line-96k.wav 96000
 ```
 
 The sequence covers the pistol and reload, an automatic burst, a scoped

@@ -7,12 +7,15 @@ import { CUE } from '../../client/src/mobpit/habitat-sound.ts';
 
 const file = process.argv[2];
 if (!file) throw new Error('Give an output WAV path');
+const rate = Number(process.argv[3] ?? 48000);
+if (!Number.isInteger(rate) || rate < 8000 || rate > 192000) {
+	throw new Error('Give a whole-number sample rate from 8000 to 192000 Hz');
+}
 const bytes = await readFile(
 	fileURLToPath(new URL('../../client/public/mobpit-renderer/mobpit_audio.wasm', import.meta.url))
 );
 const { instance } = await WebAssembly.instantiate(bytes, {});
 const bus = instance.exports;
-const rate = 48000;
 bus.audio_init(rate, 0xc0ffee);
 const take = [];
 const harbour = new Harbour();
