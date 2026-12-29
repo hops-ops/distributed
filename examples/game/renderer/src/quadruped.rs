@@ -1,6 +1,7 @@
 //! Sculpted companions. +X forward, +Y up, +Z right. Each species has its
 //! own rest skeleton. The mesh builder and foot solver share the same pivots.
 mod attack;
+mod attention;
 mod coat;
 mod collar;
 mod feet;

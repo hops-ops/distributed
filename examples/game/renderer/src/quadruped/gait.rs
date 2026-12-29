@@ -22,6 +22,8 @@ pub(crate) struct Stride {
     pub rain: f32,
     pub reduced: bool,
     pub root: Root,
+    /// Owner relative to the displayed root, in world metres (Z up).
+    pub owner: glam::Vec3,
 }
 
 pub(crate) struct Pose {
@@ -48,17 +50,30 @@ impl Pose {
         let [origin, skull] = breed.head_bind().map(Vec2::from);
         let [rise, _, _, sit] = self.rows[1];
         let [bend, pitch, turn, _] = self.rows[2];
-        let rotated = orient(point, pitch, turn);
+        let tilt = if breed.0 == DOG {
+            0.17 * turn.signum() * ease(0.43, 0.90, turn.abs()) * ease(0.055, 0.31, pitch)
+        } else {
+            0.
+        };
+        let twist = 0.36 * turn.signum() * (turn.abs() - 0.43).max(0.);
+        let rotated = orient(point, pitch, turn - twist, tilt);
         let local = skull - origin + rotated.truncate();
-        let center = origin + Vec2::from_angle(bend).rotate(local);
-        [center.x - 0.055 * sit, center.y + rise, rotated.z]
+        let offset = Vec2::from_angle(bend).rotate(local);
+        let side = Vec2::from_angle(twist).rotate(Vec2::new(offset.x, rotated.z));
+        [
+            origin.x + side.x - 0.055 * sit,
+            origin.y + offset.y + rise,
+            side.y,
+        ]
     }
 }
 
-// Pitch the skull first, then turn it around the neck, matching the GPU.
-fn orient(point: Vec2, pitch: f32, turn: f32) -> glam::Vec3 {
-    let forward = Vec2::from_angle(pitch).rotate(point);
-    let side = Vec2::from_angle(turn) * forward.x;
+// Pitch the skull before yaw, matching the GPU. A curious dog also
+// cocks its head toward the owner around its local forward axis.
+fn orient(point: Vec2, pitch: f32, turn: f32, tilt: f32) -> glam::Vec3 {
+    let (sin, cos) = tilt.sin_cos();
+    let forward = Vec2::from_angle(pitch).rotate(Vec2::new(point.x, point.y * cos));
+    let side = Vec2::from_angle(turn).rotate(Vec2::new(forward.x, point.y * sin));
     glam::vec3(side.x, forward.y, side.y)
 }
 
@@ -74,7 +89,7 @@ fn grazing_bend(
     floor: impl Fn(Vec2) -> Option<f32>,
 ) -> f32 {
     let [origin, skull] = Breed(GOAT).head_bind().map(Vec2::from);
-    let tip = orient(GOAT_NOSE - skull, pitch, turn);
+    let tip = orient(GOAT_NOSE - skull, pitch, turn, 0.);
     let axis = skull - origin + tip.truncate();
     let angle = axis.to_angle();
     let reach = axis.length();
@@ -147,7 +162,7 @@ pub(crate) struct Motion {
     feet: [Foot; 4],
     bank: f32,
     turn: f32,
-    gaze: Vec2,
+    attention: attention::Attention,
     age: f32,
     speed: f32,
     rest: f32,
@@ -198,7 +213,7 @@ impl Motion {
             feet: [Foot::default(); 4],
             bank: 0.,
             turn: 0.,
-            gaze: Vec2::ZERO,
+            attention: attention::Attention::new(seed),
             age: f32::from(seed) * 0.113,
             speed: 0.,
             rest: 0.,
@@ -252,12 +267,22 @@ impl Motion {
         } else {
             self.rest + dt
         };
+        let drying = self.coat.drying_off();
         let shake = self
             .coat
             .update(dt, input.swimming, input.rain, self.rest, input.reduced);
+        // Finish shaking off the water before looking back or sitting.
+        if drying && !self.coat.drying_off() {
+            self.rest = 0.;
+        }
+        let quiet = if self.coat.drying_off() {
+            0.
+        } else {
+            self.rest
+        };
         let relax = if input.reduced { 0. } else { 1. };
         let resting = self.rest > if cat { 2.6 } else { 3.9 };
-        let settle = resting && self.rest % 17. < if goat { 9. } else { 13. };
+        let settle = resting && self.rest % attention::REST_CYCLE < if goat { 9. } else { 13. };
         let stand = if resting {
             1.21
         } else if goat {
@@ -445,30 +470,32 @@ impl Motion {
             + self.turn * 0.026 * moving)
             .clamp(-0.19, 0.19);
         self.bank += (bank - self.bank) * (1. - (-11. * dt).exp());
+        let look = self
+            .attention
+            .update(self.breed, &input, idle, quiet, moving, striking);
         let wag = if dog {
-            (0.32 - 0.205 * lower + 0.17 * bark) * (idle * 8.31).cos()
+            (0.32 - 0.205 * lower + 0.17 * bark + 0.19 * look.greeting) * (idle * 8.31).cos()
         } else if cat {
             (0.31 * (idle * 2.4).cos() + 0.12 * (idle * 5.23).cos()) * (1. - 0.83 * lower)
+                + 0.093 * look.greeting * (idle * 4.17).sin()
         } else {
             0.43 * (idle * 10.1).sin() * ease(0.17, 0.74, (idle * 1.19).cos())
         };
-        // A short saccade leads a head turn. Let the eyes hold each
-        // fixation, then track the next stimulus independently of breathing.
-        let target = attention(idle) * relax * (1. - 0.77 * moving) * f32::from(!striking);
-        self.gaze = self.gaze.lerp(target, 1. - (-7.8 * dt).exp());
-        let look = self.gaze.x;
-        let glance = (target - self.gaze) * 0.48 + self.gaze * 0.13;
-        let blink = (eyelids(idle, cat) * f32::from(!striking)).max(0.88 * shake.squint) * relax;
+        let glance = look.eyes;
+        let blink = look.blink.max(0.88 * shake.squint * relax);
         let mut neck = 0.034 * breath + 0.16 * lower - 0.58 * brace - 0.21 * impact
             + 0.13 * bark
             + 0.17 * self.water
             - 0.533 * beat.headbutt
             - 0.123 * beat.bite
-            + 0.093 * beat.rake;
-        let mut pitch = self.gaze.y - 0.49 * brace + 0.20 * impact + 0.12 * bark
+            + 0.093 * beat.rake
+            + 0.082 * look.greeting;
+        let mut pitch = look.head.y - 0.105 * lower * look.greeting - 0.49 * brace
+            + 0.20 * impact
+            + 0.12 * bark
             - 0.16 * moving
             - 0.468 * beat.headbutt;
-        let mut yaw = 0.49 * look + 0.047 * self.turn + 0.39 * shake.head;
+        let mut yaw = look.head.x + 0.047 * self.turn + 0.39 * shake.head;
         if graze > 0. {
             yaw += graze * (0.158 * (idle * 1.35).sin() - yaw);
             let chew = 0.62 + 0.045 * (idle * 2.71).sin();
@@ -597,25 +624,6 @@ impl Motion {
     }
 }
 
-fn attention(age: f32) -> Vec2 {
-    // Repeatable per-animal, non-uniform pauses. No render-frame randomness.
-    let t = (age * 0.48 + 0.15 * (age * 0.98).sin()).floor();
-    Vec2::new((2.31 * t + 0.5).sin() * 0.84, 0.108 * (1.79 * t).cos())
-}
-
-fn eyelids(age: f32, cat: bool) -> f32 {
-    let t = age % 13.57;
-    let blink = |when: f32, width: f32| {
-        let elapsed = (t - when) / width;
-        ease(0., 0.31, elapsed) * ease(1., 0.42, elapsed)
-    };
-    blink(0.34, 0.215)
-        .max(blink(3.81, if cat { 0.6 } else { 0.19 }))
-        .max(blink(8.45, 0.201))
-        .max(blink(8.84, 0.158))
-        .max(blink(11.72, 0.22))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -632,6 +640,141 @@ mod tests {
             swimming: false,
             rain: 0.,
             reduced: false,
+            owner: glam::Vec3::ZERO,
+        }
+    }
+
+    #[test]
+    fn a_greeting_tracks_the_owner_on_either_side_without_stepping() {
+        for (kind, leash) in [(DOG, 1.21), (CAT, 0.95), (GOAT, 1.28)] {
+            let breed = Breed(kind);
+            for fps in [30, 60, 120] {
+                let dt = 1. / fps as f32;
+                for heading in [0., PI * 0.5, PI, -PI * 0.46] {
+                    for side in [-1., 1.] {
+                        let mut animal = Motion::new(breed, 0);
+                        let mut alone = Motion::new(breed, 0);
+                        let root = Root {
+                            xy: glam::DVec2::new(39.97, 40.03),
+                            heading,
+                        };
+                        let owner =
+                            Vec2::from_angle(heading).rotate(Vec2::new(0.36, -side * leash));
+                        let mut last = 0.;
+                        let mut tracking = false;
+                        let mut blink = false;
+                        let mut lifted = 0.;
+                        for frame in 1..=fps * 2 {
+                            let time = frame as f32 * dt;
+                            let at_heel = Stride {
+                                owner: owner.extend(0.),
+                                ..ground_stride(dt, 0., root)
+                            };
+                            let p = animal.sample(at_heel, |_| Some(0.));
+                            let neutral = alone.sample(ground_stride(dt, 0., root), |_| Some(0.));
+                            assert_eq!(p.contacts, neutral.contacts);
+                            assert_eq!(p.landed, neutral.landed);
+                            let [_, pitch, yaw, lid] = p.rows[2];
+                            assert!((yaw - last).abs() <= 5.31 * dt);
+                            last = yaw;
+                            if (0.4..0.56).contains(&time) && yaw.abs() < 0.5 {
+                                tracking |= p.rows[12][3] * side > 0.14;
+                            }
+                            if (0.8..1.31).contains(&time) {
+                                assert!(side * yaw > 0.74 && p.face(breed)[2] * side > 0.02);
+                                blink |= lid > 0.9;
+                            }
+                            if frame == fps {
+                                let face = glam::Vec3::from(p.face(breed));
+                                let front = glam::Vec3::from(p.landmark(breed, Vec2::X))
+                                    - glam::Vec3::from(p.landmark(breed, Vec2::ZERO));
+                                let target =
+                                    glam::vec3(0.36, 1.56, side * leash) - face * breed.scale();
+                                let aligned = front.dot(target.normalize());
+                                // Goat eyes look out to the sides of the skull.
+                                assert!(
+                                    aligned > if kind == GOAT { 0.78 } else { 0.94 },
+                                    "{kind} {aligned}"
+                                );
+                            }
+                            if kind == GOAT {
+                                if time <= 0.67 {
+                                    lifted = pitch;
+                                }
+                                if (1. ..1.04).contains(&time) {
+                                    assert!(pitch < lifted - 0.035);
+                                }
+                            }
+                        }
+                        assert!(tracking);
+                        assert_eq!(blink, kind == CAT);
+                        assert!(last.abs() < 0.46);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_greeting_does_not_compete_with_combat_or_turn_through_the_back() {
+        use game_sim::mobpit::companion::STRIKE;
+        for kind in [DOG, CAT, GOAT] {
+            for (owner, near) in [
+                (glam::vec3(-1.2, 0.08, 0.), false),
+                (glam::vec3(0.2, 4., 0.), false),
+                (glam::vec3(0.3, -1., 2.), false),
+                (glam::vec3(0.4, 1., 0.), true),
+            ] {
+                let mut at_heel = Motion::new(Breed(kind), 0);
+                let mut alone = Motion::new(Breed(kind), 0);
+                for frame in 0..86 {
+                    let mut step = ground_stride(1. / 60., 0., Root::default());
+                    if frame >= 60 {
+                        step.state = (STRIKE << 5) | (FLIGHT - (frame - 60) / 2);
+                    }
+                    let other = Stride { owner, ..step };
+                    let p = at_heel.sample(other, |_| Some(0.));
+                    let control = alone.sample(step, |_| Some(0.));
+                    if !near {
+                        assert_eq!(p.rows, control.rows);
+                    }
+                    if frame == 59 && near {
+                        assert!(p.rows[2][2] < -0.75);
+                    }
+                    if frame >= 74 {
+                        assert!(p.rows[2][2].abs() < 0.025);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn check_in_waits_for_the_shake_and_respects_reduced_motion() {
+        for kind in [DOG, CAT, GOAT] {
+            for reduced in [false, true] {
+                let mut motion = Motion::new(Breed(kind), 0);
+                for frame in 0..750 {
+                    let step = Stride {
+                        owner: glam::vec3(0.36, -1.1, 0.),
+                        swimming: frame < 60,
+                        reduced,
+                        ..ground_stride(1. / 60., 0., Root::default())
+                    };
+                    let pose = motion.sample(step, |_| Some(0.));
+                    let [bend, _, turn, _] = pose.rows[2];
+                    if reduced {
+                        assert_eq!(turn, 0.);
+                        assert_eq!(pose.rows[12][3], 0.);
+                    } else if frame < 150 {
+                        assert!(turn < 0.55);
+                    } else if frame == 210 {
+                        assert!(turn > 0.76);
+                    } else if kind == GOAT && frame == 540 {
+                        assert!(bend < -1. && turn.abs() < 0.19);
+                    }
+                }
+            }
         }
     }
 
@@ -771,6 +914,7 @@ mod tests {
                             swimming: false,
                             rain: 0.,
                             reduced: false,
+                            owner: glam::Vec3::ZERO,
                             root: Root::default(),
                         },
                         |at| Some(at.x * 0.066 + at.y * 0.035),
@@ -873,6 +1017,7 @@ mod tests {
                     swimming: false,
                     rain: 1.,
                     reduced: true,
+                    owner: glam::Vec3::ZERO,
                     root: Root::default(),
                 },
                 |p| Some(if p.x > 0. { 0.209 } else { -0.227 }),
@@ -907,6 +1052,7 @@ mod tests {
                         swimming: false,
                         rain: 0.,
                         reduced: false,
+                        owner: glam::Vec3::ZERO,
                         root: Root {
                             xy: glam::DVec2::ZERO,
                             heading: 0.,
@@ -1042,6 +1188,7 @@ mod tests {
                             swimming: water,
                             rain: 0.,
                             reduced: false,
+                            owner: glam::Vec3::ZERO,
                             root: Root {
                                 xy: glam::DVec2::new(f64::from(frame) * f64::from(speed) / 30., 0.),
                                 heading: 0.,

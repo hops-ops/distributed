@@ -239,6 +239,7 @@ impl Herd {
                 rain: frame.rain_at(e, w.offset, breed),
                 reduced: frame.reduced,
                 root,
+                owner: -offset.as_vec3(),
             },
             |point| {
                 if detail {

@@ -87,12 +87,21 @@ fn brush(p:vec3<f32>, t:f32)->vec3<f32>{
     return vec3(xz.x+.107*trunk.w,xy.y+trunk.y+trunk.z*smoothstep(0.,.46,t),xz.y);
 }
 
+// Spread part of a long glance down the neck. The band follows
+// locally. Rigid metal fittings use one weight at the attachment.
+fn neck_turn(p:vec3<f32>,neck:vec2<f32>,angle:f32,weight:f32)->vec3<f32>{
+    if angle==0. {return p;}
+    let d=animal_turn(vec2(p.x-neck.x,p.z),angle*weight);
+    return vec3(neck.x+d.x,p.y,d.y);
+}
+
 fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     let joint=i32(round(uv.x));
     if joint>=10 && joint<=17 {return paw(p,joint);}
     let info=u.custom[0];
     let trunk=u.custom[1];
     let nod=u.custom[2];
+    let twist=.36*sign(nod.z)*max(0.,abs(nod.z)-.43);
     let tail=u.custom[3];
     let cat=info.x==4.;
     let pivots=head_bind[i32(info.x)-3];
@@ -105,7 +114,8 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         let height=tag_hinge[i32(info.x)-3].z;
         let weight=smoothstep(neck.y-.046,skull.y-.031,height);
         let xy=neck+animal_turn(p.xy-neck,nod.x*weight);
-        return vec3(xy.x-.055*trunk.w,xy.y+trunk.x,p.z);
+        let tag=neck_turn(vec3(xy,p.z),neck,twist,weight);
+        return tag+vec3(-.055*trunk.w,trunk.x,0.);
     }
     // Only the tack sewn to the band deforms with the neck. Swing
     // the metal as a rigid piece beneath its ring, even when grazing.
@@ -118,7 +128,8 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         let swing=clamp((trunk.x-trunk.y)*.63+.056*sin(info.z*6.16)+.13*abs(info.w),-.19,.46);
         let xy=animal_turn(p.xy-hinge,swing);
         let yz=animal_turn(vec2(xy.y,p.z),rock);
-        return vec3(anchor.x-.055*trunk.w+xy.x,anchor.y+trunk.x+yz.x,yz.y);
+        let bell=neck_turn(vec3(anchor.x+xy.x,anchor.y+yz.x,yz.y),neck,twist,scarf);
+        return bell+vec3(-.055*trunk.w,trunk.x,0.);
     }
     let breath=.014*sin(info.z*select(2.91,3.7,cat));
     let spine=smoothstep(-.255,.222,p.x);
@@ -138,7 +149,7 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         // remaining weight stays on the spine as the shoulders glide.
         let scarf=smoothstep(neck.y-.046,skull.y-.031,p.y);
         let neck_xy=neck+animal_turn(p.xy-neck,nod.x*scarf);
-        let nape=vec3(neck_xy.x-.055*trunk.w,neck_xy.y+trunk.x,p.z);
+        let nape=neck_turn(vec3(neck_xy,p.z),neck,twist,scarf)+vec3(-.055*trunk.w,trunk.x,0.);
         // See limb_binding. Use the same bone for the full lock of fur.
         let limb=10+i32(bitcast<u32>(uv.x)&3u);
         let leg=uv.x*2.5;
@@ -221,21 +232,29 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         let scarf=smoothstep(neck.y-.046,skull.y-.031,p.y);
         let weight=select(1.,scarf,strap);
         if !strap {
+            // The dog cocks its head on a high, sideways glance. Rotate
+            // the entire skull so the ears, tongue and eyes follow it.
+            if info.x==3. && abs(nod.z)>.43 && nod.y>.055 {
+                let tilt=.17*sign(nod.z)*smoothstep(.43,.90,abs(nod.z))*smoothstep(.055,.31,nod.y);
+                let side=animal_turn(vec2(q.y-skull.y,q.z),tilt);
+                q=vec3(q.x,skull.y+side.x,side.y);
+            }
             let cheek=skull.xy+animal_turn(q.xy-skull,nod.y);
             q=vec3(cheek,q.z);
-            let gaze=vec2(skull.x,0.)+animal_turn(vec2(q.x-skull.x,q.z),nod.z);
+            let gaze=vec2(skull.x,0.)+animal_turn(vec2(q.x-skull.x,q.z),nod.z-twist);
             q=vec3(gaze.x,q.y,gaze.y);
         }
         let xy=neck+animal_turn(q.xy-neck,nod.x*weight);
+        let raised=neck_turn(vec3(xy,q.z),neck,twist,weight);
         if joint==2 {
             // Keep the fur behind the jaw on the neck as the head turns.
             // Above the ear base the whole head still turns as a unit.
             let back=1.-smoothstep(-.036,.097,p.x-skull.x);
             let under=1.-smoothstep(-.081,.019,p.y-skull.y);
             let ruff=neck+animal_turn(p.xy-neck,nod.x*scarf);
-            q=mix(vec3(xy,q.z),vec3(ruff,p.z),.77*back*under);
+            q=mix(raised,neck_turn(vec3(ruff,p.z),neck,twist,scarf),.77*back*under);
         } else {
-            q=vec3(xy,q.z);
+            q=raised;
         }
         q.x-=.055*trunk.w;
         q.y+=trunk.x;

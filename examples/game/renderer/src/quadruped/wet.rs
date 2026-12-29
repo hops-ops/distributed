@@ -18,6 +18,10 @@ pub(super) struct Shake {
 }
 
 impl Coat {
+    pub fn drying_off(&self) -> bool {
+        self.needs_shake || self.shake > 0.
+    }
+
     pub fn update(
         &mut self,
         dt: f32,
