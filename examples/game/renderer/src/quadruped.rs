@@ -6,6 +6,7 @@ mod gait;
 mod head;
 mod mesh;
 mod placement;
+mod volume;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) use gait::{Motion, Stride};

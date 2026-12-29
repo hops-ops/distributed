@@ -55,6 +55,16 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         q.z*=1.+breath;
         q.y+=rise+p.z*u.custom[14].w;
         q.x+=mix(.107,-.055,spine)*trunk.w;
+        // The continuous torso carries two independent weights. The
+        // remaining weight stays on the spine as the shoulders glide.
+        let neck=select(select(vec2(.254,.484),vec2(.233,.414),cat),vec2(.254,.532),goat);
+        let skull=select(select(vec2(.39,.716),vec2(.36,.606),cat),vec2(.412,.807),goat);
+        let scarf=smoothstep(neck.y-.046,skull.y-.031,p.y);
+        let neck_xy=neck+animal_turn(p.xy-neck,nod.x*scarf);
+        let nape=vec3(neck_xy.x-.055*trunk.w,neck_xy.y+trunk.x,p.z);
+        let limb=10+select(0,2,p.x<0.)+select(0,1,p.z<0.);
+        let leg=uv.x*2.5;
+        q=q*(1.-leg-uv.y)+nape*uv.y+paw(p,limb)*leg;
     } else if joint==7 {
         let t=uv.y;
         let hinge=select(vec2(-.331,.54),vec2(-.322,.448),cat);

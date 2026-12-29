@@ -1,12 +1,11 @@
-//! Closed cross sections for the skin. UV.x stores the joint number plus a
-//! local coordinate around the ring, UV.y follows the direction of the hair.
+//! UV.x packs a joint number and a local coordinate around a cross section.
+//! UV.y follows its length. The torso uses both components for joint weights.
 use super::*;
 use std::f32::consts::{PI, TAU};
 
 pub(super) type Point = [f32; 3];
 pub(super) type Color = [f32; 3];
 pub(super) const BODY: u8 = 0;
-pub(super) const NECK: u8 = 1;
 pub(super) const HEAD: u8 = 2;
 pub(super) const EAR: u8 = 3;
 pub(super) const EYE: u8 = 4;
@@ -104,17 +103,20 @@ pub(super) fn sweep_point(
 }
 
 impl Animal {
-    pub fn build(breed: Breed, detail: bool) -> Self {
-        let mut mesh = Self {
+    pub(super) fn empty(breed: Breed, detail: bool) -> Self {
+        Self {
             positions: vec![],
             colors: vec![],
             uv: vec![],
             indices: vec![],
             breed,
             detail,
-        };
-        mesh.trunk();
-        mesh.legs();
+        }
+    }
+
+    pub fn build(breed: Breed, detail: bool) -> Self {
+        let mut mesh = Self::empty(breed, detail);
+        mesh.skin();
         mesh.tail();
         mesh.head();
 
@@ -280,20 +282,7 @@ mod tests {
                     triangles < if detail { 80_000 } else { 16_000 },
                     "pet {kind}, detail {detail}, {triangles} triangles"
                 );
-                for joint in [
-                    BODY,
-                    NECK,
-                    HEAD,
-                    EAR,
-                    EYE,
-                    NOSE,
-                    TAIL,
-                    TAG,
-                    LEG,
-                    LEG + 1,
-                    LEG + 2,
-                    LEG + 3,
-                ] {
+                for joint in [BODY, HEAD, EAR, EYE, NOSE, TAIL, TAG] {
                     assert!(
                         model
                             .uv

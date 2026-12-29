@@ -5,7 +5,7 @@ use super::*;
 use std::f32::consts::{PI, TAU};
 
 impl Breed {
-    fn coat(self, [x, y, z]: Point) -> Color {
+    pub(super) fn coat(self, [x, y, z]: Point) -> Color {
         let grain =
             0.008 * (83. * x + 14. * y + 32. * z).sin() + 0.004 * (147. * z + 88. * y).cos();
         let flank = z.abs();
@@ -43,10 +43,9 @@ impl Breed {
     }
 }
 
-impl Animal {
-    pub(super) fn trunk(&mut self) {
-        let breed = self.breed;
-        let rings: &[[f32; 4]] = match breed.0 {
+impl Breed {
+    pub(super) fn ribs(self) -> &'static [[f32; 4]] {
+        match self.0 {
             DOG => &[
                 [-0.403, 0.487, 0.021, 0.024],
                 [-0.377, 0.477, 0.085, 0.084],
@@ -85,9 +84,11 @@ impl Animal {
                 [0.328, 0.51, 0.165, 0.126],
                 [0.382, 0.516, 0.055, 0.05],
             ],
-        };
-        self.loft(BODY, [60, 44], false, rings, |p, _, _| breed.coat(p));
-        let neck: &[[f32; 4]] = match breed.0 {
+        }
+    }
+
+    pub(super) fn neck(self) -> &'static [[f32; 4]] {
+        match self.0 {
             DOG => &[
                 [0.37, 0.235, 0.116, 0.118],
                 [0.454, 0.233, 0.17, 0.156],
@@ -114,157 +115,84 @@ impl Animal {
                 [0.829, 0.406, 0.096, 0.088],
                 [0.868, 0.439, 0.066, 0.064],
             ],
-        };
-        self.loft(NECK, [26, 36], true, neck, |p, _, _| breed.coat(p));
-        self.collar(neck);
-        if !self.detail {
-            return;
-        }
-        // Grow short, tapered guard hairs out of the underlying surface.
-        // Their roots follow the same pattern as the skin. Uneven lengths
-        // along the shoulders break up the silhouette in raking light.
-        let mut seed = 0x8a3d70c1u32;
-        let mut rand = || {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            (seed >> 8) as f32 / 16777216.
-        };
-        for (part, keys, count) in [(BODY, rings, 2600), (NECK, neck, 1300)] {
-            let vertical = part == NECK;
-            for _ in 0..count {
-                let t = 0.085 + rand() * 0.82;
-                let angle = rand() * TAU;
-                let length = (0.48 + 0.85 * rand())
-                    * match breed.0 {
-                        CAT => 0.018,
-                        DOG => 0.029,
-                        _ => 0.033,
-                    };
-                let width = 0.0011 + 0.0029 * rand();
-                let shade = 0.72 + rand() * 0.51;
-                let lean = (rand() - 0.5) * 0.029;
-                let at = |along: f32, side: f32| {
-                    let (s, c) = (angle + side + along * lean).sin_cos();
-                    let [axis, center, r, w] =
-                        spline(keys, t - along * length * if vertical { 2.4 } else { 1.3 });
-                    let lift = -0.0014 + length * (0.39 * along + 0.061 * (along * PI).sin());
-                    let x = center + c * (r + lift);
-                    let z = s * (w + lift);
-                    if vertical {
-                        [x, axis, z]
-                    } else {
-                        [axis, x, z]
-                    }
-                };
-                let color = tint(breed.coat(at(0., 0.)), shade);
-                self.patch(part, [2, 1], |u, v| {
-                    let p = at(u, (v - 0.5) * (1. - u * u) * width * 7.);
-                    (p, tint(color, 0.83 + u * 0.42))
-                });
-            }
         }
     }
 
-    pub(super) fn legs(&mut self) {
-        let breed = self.breed;
-        for i in 0..4 {
-            let hind = i >= 2;
-            let side = if i % 2 == 0 { 1. } else { -1. };
-            let joint = LEG + i;
-            let [hip, knee, hock, pad] = breed.leg(hind);
-            let z = side * breed.half_track();
-            let f = match breed.0 {
-                CAT => 0.91,
-                GOAT => 0.86,
-                _ => 1.,
-            };
-            // Calf and gaskin fill out the *inside* of the bend. Keep
-            // the bony carpus and hock distinctive, with a much straighter
-            // line from them to the ground than from the shoulder.
-            let thigh = if hind { 0.129 } else { 0.101 };
-            let muscle = if hind { 1.2 } else { 1. };
-            let shin = |u: f32, r: f32, w: f32| {
-                [
-                    hock[1] + (knee[1] - hock[1]) * u,
-                    hock[0] + (knee[0] - hock[0]) * u,
-                    r * f,
-                    w * f,
-                ]
-            };
-            let rings = [
-                [pad[1] - 0.012, pad[0], 0.033 * f, 0.031 * f],
-                [
-                    pad[1] + 0.025,
-                    0.46 * pad[0] + 0.54 * hock[0],
-                    0.034 * f,
-                    0.032 * f,
-                ],
-                [
-                    hock[1] - 0.019,
-                    0.1 * pad[0] + 0.9 * hock[0],
-                    0.032 * f,
-                    0.03 * f,
-                ],
-                shin(0.045, 0.037, 0.036),
-                shin(0.21, 0.037, 0.033),
-                shin(0.48, 0.04 * muscle, 0.035),
-                shin(0.78, 0.048 * muscle, 0.04),
-                shin(0.95, 0.061 * muscle, 0.05),
-                [
-                    knee[1] + 0.033,
-                    knee[0] * 0.78 + hip[0] * 0.22,
-                    thigh * 0.79,
-                    0.058,
-                ],
-                [
-                    knee[1] + 0.079,
-                    knee[0] * 0.45 + hip[0] * 0.55,
-                    thigh * 0.96,
-                    thigh * 0.63,
-                ],
-                [hip[1] - 0.025, hip[0], thigh, thigh * 0.71],
-                [hip[1] + 0.038, hip[0] - 0.009, thigh * 0.83, thigh * 0.62],
-                [hip[1] + 0.079, hip[0] - 0.011, thigh * 0.48, thigh * 0.40],
-                [hip[1] + 0.103, hip[0] - 0.016, thigh * 0.15, thigh * 0.14],
-            ];
-            self.patch(joint, [29, 18], |t, u| {
-                let [y, x, r, w] = spline(&rings, t);
-                let (s, c) = (u * TAU).sin_cos();
-                let p = [x - r * c, y, z + s * w - side * 0.023 * ease(0.79, 1., t)];
-                let y = y + 0.009 * s;
-                let fur = match breed.0 {
-                    DOG => mix(rgb(0xe9bc80), rgb(0xb66d38), ease(0.123, 0.34, y)),
-                    CAT => {
-                        let sock = ease(0.14, 0.096, y);
-                        let bars = ease(0.023, 0.005, (y - 0.245).abs()).max(ease(
-                            0.02,
-                            0.006,
-                            (y - 0.176).abs(),
-                        ));
-                        mix(mix(rgb(0xee9549), rgb(0xa34917), bars), rgb(0xffedd1), sock)
-                    }
-                    _ => {
-                        let boot =
-                            ease(0.19, 0.125, y).max(ease(0.061, 0.024, (y - knee[1]).abs()));
-                        mix(rgb(0xf8ecd4), rgb(0x372824), boot)
-                    }
-                };
-                let color = mix(fur, breed.coat(p), ease(0.52, 0.79, t));
-                (
-                    p,
-                    tint(
-                        color,
-                        (0.68 + 0.31 * s * side) * (0.64 + 0.36 * ease(0.05, 0.217, y)),
-                    ),
-                )
-            });
-            if breed.0 == GOAT {
-                self.hoof(i, pad[0], z);
-            } else {
-                self.paw(i, pad[0], z);
+    pub(super) fn limb(self, hind: bool) -> [[f32; 4]; 14] {
+        let [hip, knee, hock, pad] = self.leg(hind);
+        let f = match self.0 {
+            CAT => 0.91,
+            GOAT => 0.86,
+            _ => 1.,
+        };
+        // Calf and gaskin fill out the *inside* of the bend. Keep
+        // the bony carpus and hock distinctive, with a much straighter
+        // line from them to the ground than from the shoulder.
+        let thigh = if hind { 0.129 } else { 0.101 };
+        let muscle = if hind { 1.2 } else { 1. };
+        let shin = |u: f32, r: f32, w: f32| {
+            [
+                hock[1] + (knee[1] - hock[1]) * u,
+                hock[0] + (knee[0] - hock[0]) * u,
+                r * f,
+                w * f,
+            ]
+        };
+        [
+            [pad[1] - 0.012, pad[0], 0.033 * f, 0.031 * f],
+            [
+                pad[1] + 0.025,
+                0.46 * pad[0] + 0.54 * hock[0],
+                0.034 * f,
+                0.032 * f,
+            ],
+            [
+                hock[1] - 0.019,
+                0.1 * pad[0] + 0.9 * hock[0],
+                0.032 * f,
+                0.03 * f,
+            ],
+            shin(0.045, 0.037, 0.036),
+            shin(0.21, 0.037, 0.033),
+            shin(0.48, 0.04 * muscle, 0.035),
+            shin(0.78, 0.048 * muscle, 0.04),
+            shin(0.95, 0.061 * muscle, 0.05),
+            [
+                knee[1] + 0.033,
+                knee[0] * 0.78 + hip[0] * 0.22,
+                thigh * 0.79,
+                0.058,
+            ],
+            [
+                knee[1] + 0.079,
+                knee[0] * 0.45 + hip[0] * 0.55,
+                thigh * 0.96,
+                thigh * 0.63,
+            ],
+            [hip[1] - 0.025, hip[0], thigh, thigh * 0.71],
+            [hip[1] + 0.038, hip[0] - 0.009, thigh * 0.83, thigh * 0.62],
+            [hip[1] + 0.079, hip[0] - 0.011, thigh * 0.48, thigh * 0.40],
+            [hip[1] + 0.103, hip[0] - 0.016, thigh * 0.15, thigh * 0.14],
+        ]
+    }
+    pub(super) fn leg_coat(self, y: f32, knee: f32) -> Color {
+        match self.0 {
+            DOG => mix(rgb(0xe9bc80), rgb(0xb66d38), ease(0.123, 0.34, y)),
+            CAT => {
+                let sock = ease(0.14, 0.096, y);
+                let bars =
+                    ease(0.023, 0.005, (y - 0.245).abs()).max(ease(0.02, 0.006, (y - 0.176).abs()));
+                mix(mix(rgb(0xee9549), rgb(0xa34917), bars), rgb(0xffedd1), sock)
+            }
+            _ => {
+                let boot = ease(0.19, 0.125, y).max(ease(0.061, 0.024, (y - knee).abs()));
+                mix(rgb(0xf8ecd4), rgb(0x372824), boot)
             }
         }
     }
+}
 
+impl Animal {
     pub(super) fn tail(&mut self) {
         let breed = self.breed;
         let keys: &[[f32; 4]] = match breed.0 {
@@ -342,7 +270,7 @@ impl Animal {
         }
     }
 
-    fn collar(&mut self, neck: &[[f32; 4]]) {
+    pub(super) fn collar(&mut self, neck: &[[f32; 4]]) {
         let (t, leather) = match self.breed.0 {
             DOG => (0.552, 0x236277),
             CAT => (0.652, 0xac3023),
