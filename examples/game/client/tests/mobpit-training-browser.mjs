@@ -275,6 +275,12 @@ test(
 				.catch(async (err) => {
 					throw new Error('Duel signup ' + JSON.stringify(await info(a)), { cause: err });
 				});
+			// Hunter still shares the starting mark with Scout. A name on
+			// the waiting list must not take over Hunter's controls.
+			await b.waitForFunction(() => window.mobpit.firearms().training.fighters.length === 1);
+			const frame = (await info(b)).gpu[3];
+			await b.waitForFunction(n => window.mobpit.renderer.firearmStats()[3] > n + 2, frame);
+			assert.deepEqual(hunter.models, [], 'joining the queue should not force a spectator into character loading');
 			await b.keyboard.press('KeyL');
 			await b.locator('[data-kit="primary"]').selectOption('rifle');
 			await b.locator('[data-kit="sidearm"]').selectOption('laser');

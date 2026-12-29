@@ -124,8 +124,9 @@ share the firing mark appear once their bodies separate. Their outfits
 load in the background so movement and fire can continue. Orbit view,
 character fitting and multiplayer signup wait for that same wardrobe.
 A failed download can be retried before the client sends the signup.
-The overlap check never hides a match participant. The field and
-airfield still install characters before joining.
+The overlap check never hides a teammate or opponent. Watching someone
+sign up leaves the spectator's controls free. The field and airfield
+still install characters before joining.
 
 ## Authority and units
 

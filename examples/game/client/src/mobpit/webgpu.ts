@@ -1492,10 +1492,11 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		if (training && first) {
 			// Everyone arrives at the same firing mark. Keep another visitor's
 			// body and gun out of the camera until the two bodies separate.
-			// Match participants stay visible at any distance, even in melee.
+			// Only fighters need to see their own teammates and opponents
+			// in melee. A spectator can keep playing while the roster fills.
 			for (let i = drawn.length - 1; i >= 0; i--) {
 				const other = drawn[i];
-				if (other.kind !== 'player' || other.mine || other.tie !== undefined) continue;
+				if (other.kind !== 'player' || other.mine || other.tie === 'foe' || other.tie === 'mate') continue;
 				const overlaps = !me || Math.hypot(distance(me, other), me.z - other.z) < 2 * PIT_WORLD.playerRadius;
 				if (overlaps || !visitorsReady(now)) drawn.splice(i, 1);
 			}
