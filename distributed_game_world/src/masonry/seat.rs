@@ -461,6 +461,11 @@ impl Seat {
         self.material == Material::Glass && self.paint != LIT
     }
 
+    /// Whether it is a log in a fire.
+    pub fn burns(&self) -> bool {
+        (self.material, self.paint) == (Material::Pine, BURNING)
+    }
+
     /// Whether somebody put it down there, and nothing but its weight holds it.
     pub fn is_loose(&self) -> bool {
         match self.material {

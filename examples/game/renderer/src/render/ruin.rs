@@ -661,10 +661,11 @@ impl Ruin {
         Some(piece.seat(&self.plan).material)
     }
 
-    /// Corners of all faces of what stands, across from the first one last. Like
-    /// those of its mesh they are along x, up and along y.
+    /// Corners of all faces of what stands and does not burn, across from the first
+    /// one last. Like those of its mesh they are along x, up and along y.
     pub fn faces(&self) -> impl Iterator<Item = [V3; 4]> + '_ {
-        let sides = self.standing.iter().flat_map(|p| p.sides(&self.plan));
+        let cold = self.standing.iter().filter(|p| !p.seat(&self.plan).burns());
+        let sides = cold.flat_map(|p| p.sides(&self.plan));
         sides.map(|side| side.map(|[x, y, z]| [x, z, y]))
     }
 

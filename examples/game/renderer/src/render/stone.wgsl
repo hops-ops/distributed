@@ -23,6 +23,12 @@ fn stone_noise(q:vec3<f32>,n:f32)->f32{
         mix(stone_cell(i+at.xyy,n).x,stone_cell(i+at.yyy,n).x,h.x),h.z);
     return mix(low,high,h.y);
 }
+// How high rain stands over flat ground, in metres: it runs together where that has
+// settled, and off a slope. `up` is the vertical part of the way out of the ground.
+fn standing(p:vec2<f32>,up:f32,wet:f32)->f32{
+    let lie=.7*stone_noise(vec3(p.x,17.,p.y),18.)+.3*stone_noise(vec3(p.x,29.,p.y),50.);
+    return .30*(lie-.5)+.010-.12*(1.-clamp(wet,0.,1.))-9.*(1.-up);
+}
 // Grit from 12 cm down to 1.6 cm around zero. Each size leaves before it is
 // finer than the pixels.
 fn stone_grit(q:vec3<f32>,away:f32)->f32{

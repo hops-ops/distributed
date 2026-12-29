@@ -394,9 +394,13 @@ mod tests {
             let mut broken = 0;
             for (slab, (&start, edges)) in starts.iter().zip(wedges).enumerate() {
                 let end = starts.get(slab + 1).copied().unwrap_or(uv.len());
-                let salt = uv[start][1];
-                assert!((0. ..=1.).contains(&salt));
-                assert!(uv[start + 1..end].iter().all(|&p| p == [1., salt]));
+                let salt = uv[start][1].floor();
+                assert!((0. ..64.).contains(&salt));
+                assert!(uv[start + 1..end].iter().all(|p| p[0] == 1.));
+                for (at, uv) in positions[start..end].iter().zip(&uv[start..end]) {
+                    let rise = at[1] - field.surface(at[0], at[2]).unwrap().0;
+                    assert!((uv[1] - salt - 0.1 - 8. * rise).abs() < 1e-3);
+                }
                 assert!(edges.len() >= 3, "apex {start} is missing its crown fan");
                 let mut min = [f32::INFINITY; 2];
                 let mut max = [f32::NEG_INFINITY; 2];

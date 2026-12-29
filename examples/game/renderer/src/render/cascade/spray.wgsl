@@ -27,7 +27,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let push=q*age*(0.53+seed.y*1.07);
     let height=select(4.*age*(1.-age)*parcel_peak(seed,supply,state.w),age*(0.35+shape.z*0.38)*(0.38+0.62*supply),mist);
     let wind=climate.wind.xy*age*age*select(0.055,0.16,mist);
-    let radius=select(0.016+0.027*seed.z,0.13+age*(0.28+0.22*seed.y),mist);
+    let radius=select(0.006+0.010*seed.z,0.24+age*(0.50+0.35*seed.y),mist);
     let stretch=select(1.15+0.62*abs(2.*age-1.),0.72+0.32*seed.z,mist);
     return p+vec3(push.x+wind.x,state.y+height,push.y+wind.y)+right*uv.x*radius+up*(uv.y*2.-1.)*radius*stretch;
 }
@@ -46,13 +46,13 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let density=select(drop,vapor,mist);
     let life=smoothstep(0.,0.075,age)*(1.-smoothstep(select(0.79,0.58,mist),1.,age));
     let liquid=1.-state.x;
-    let alpha=density*life*select(0.18+0.62*supply,0.10+0.38*supply,mist)*liquid+density*life*state.w*0.12;
+    let alpha=density*life*select(0.18+0.62*supply,0.05+0.17*supply,mist)*liquid+density*life*state.w*0.12;
     if alpha<0.008{discard;}
     let day=clamp(climate.sun.w,0.,1.);
     let illumination=0.32+0.64*day*(1.-0.15*climate.air.x)+0.13*climate.moon.w;
     let glint=exp(-dot(q-vec2(-0.22,0.26),q-vec2(-0.22,0.26))*11.);
-    let water=mix(vec3(0.54,0.77,0.91),vec3(0.98,1.,1.),glint);
-    let vapor_color=vec3(0.82,0.93,0.98);
+    let water=mix(vec3(0.70,0.76,0.79),vec3(1.),glint);
+    let vapor_color=vec3(0.88,0.92,0.94);
     let tint=mix(vec3(0.70,0.84,1.),vec3(1.),day);
     return vec4(select(water,vapor_color,mist)*tint*illumination,clamp(alpha,0.,0.92));
 }
