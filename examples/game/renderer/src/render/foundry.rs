@@ -110,7 +110,7 @@ fn structure_geometry(mesh: WorldMesh, biome: u8) -> Result<Arc<BufferGeometry>,
     let tags = crate::architecture::finish_codes(&mesh, biome, &[]);
     let n = mesh.materials.len();
     let mut g = mesh_from(mesh.positions, uv, mesh.indices)?;
-    set_layer_colors(&mut g, &mesh.colors, tags)?;
+    set_stone_colors(&mut g, &mesh.colors, tags)?;
     for attribute in ["uv1", "uv2"] {
         g.set_attribute(
             attribute,

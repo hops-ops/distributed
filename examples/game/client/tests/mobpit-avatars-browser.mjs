@@ -39,7 +39,7 @@ test('WebGPU waits for Vesper before joining and retries failed model downloads 
 		await retry.waitFor();
 		assert.deepEqual(zones, []);
 		assert.equal(await page.evaluate(() => !!window.mobpit?.pit), false);
-		assert.deepEqual(downloads.sort(), ['kael.glb', 'lyra.glb', 'vesper-v2.zst']);
+		assert.deepEqual(downloads.sort(), ['kael.glb', 'lyra.glb', 'vesper-v3.zst']);
 		unavailable = false;
 		await retry.click();
 		await page.waitForFunction(() => window.mobpit?.pit.arrival.snapshot()?.status === 'playable');
@@ -47,7 +47,7 @@ test('WebGPU waits for Vesper before joining and retries failed model downloads 
 		assert.equal(new URL(page.url()).pathname, '/mobpit/webgpu/');
 		assert.ok(zones.includes('/zones/pit.0.0'));
 		assert.equal(await retry.count(), 0);
-		assert.equal(downloads.at(-1), 'vesper-v2.zst');
+		assert.equal(downloads.at(-1), 'vesper-v3.zst');
 		assert.deepEqual(errors, []);
 	} finally {
 		pending.resolve();
@@ -186,7 +186,7 @@ test('WebGPU peers agree on player models, camera visibility and replicated acti
 		}
 		await kael.page.evaluate(() => window.mobpit.remountRenderer());
 		await expectPlayers(kael.page, 1, 1);
-		assert.deepEqual(requests, ['vesper-v2.zst']);
+		assert.deepEqual(requests, ['vesper-v3.zst']);
 		for (const tab of tabs) assert.deepEqual(tab.errors, []);
 	} finally {
 		await h.stop();

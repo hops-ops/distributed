@@ -198,6 +198,9 @@ impl Environment {
             plant,
             tree,
         } = layouts()?;
+        let mut rock = (*surface).clone();
+        set_stone_colors(&mut rock, &[1.; 3], [0])?;
+        let rock = Arc::new(rock);
         let wall = crate::architecture::stones::Skin {
             positions: vec![0.; 3],
             normals: vec![0., 1., 0.],
@@ -207,7 +210,7 @@ impl Environment {
             colors: vec![1.; 4],
             indices: vec![0; 3],
         };
-        let wall = ruin::mesh(wall, &[])?;
+        let wall = ruin::facade_mesh(wall)?;
         let root = gpu.scene_mut().insert(NodeKind::Group);
         gpu.scene_mut()
             .get_mut(root)
@@ -222,13 +225,13 @@ impl Environment {
         for (material, geometry, cast, receive) in [
             (&traffic::glazing(&self.traffic), &surface, false, true),
             (&self.water.material, &sheet, false, false),
-            (&self.wood.tree, &tree, true, true),
+            (&self.wood.tree, &wall, true, true),
             (&self.fronts[0], &wall, true, true),
             (&self.cascades.curtain, &surface, false, true),
             (&self.cascades.pool, &surface, false, true),
             (&self.cascades.spray, &card, false, true),
             (&self.cascades.ice, &surface, false, true),
-            (&self.finishes.rock(), &surface, false, true),
+            (&self.finishes.rock(), &rock, false, true),
             (&self.reef.fish, &surface, false, false),
             (&self.fire.material, &plant, false, false),
             (&self.cover.material, &plant, false, true),

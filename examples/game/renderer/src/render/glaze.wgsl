@@ -1,4 +1,5 @@
-fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
+fn transform_surface(vertex:VertexOut,input:LitSurface)->LitSurface{
+    let s=stone_surface(vertex);
     var result=input;
     let id=craft(s);
     let moisture=climate.haze.w*(.46+.54*max(0.,s.local_normal.y));

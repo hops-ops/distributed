@@ -148,9 +148,9 @@ export function seedCatalog(layer: HTMLElement, list: () => string, signal: Abor
 			if (unavailable || current !== room) panel.close();
 			room = current;
 			bed = next ?? undefined;
-			offer.hidden = !bed?.remaining || unavailable;
+			offer.toggleAttribute('hidden', !bed?.remaining || unavailable);
 			if (!offer.hidden && bed) {
-				offer.disabled = !bed.within;
+				offer.toggleAttribute('disabled', !bed.within);
 				offer.textContent = (bed.within ? 'I  Choose seeds' : 'Step closer to plant') + ' · ' + bed.remaining + ' s';
 			}
 			refresh();

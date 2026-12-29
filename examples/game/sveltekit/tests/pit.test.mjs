@@ -165,6 +165,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		if (requireGpu) assert.ok(gpu, 'WebGPU adapter required');
 		const errors = [];
 		const rendererWarnings = [];
+		const rendererAssets = new Set();
 		const signIn = async (username) => {
 			// Keep the CSS layout intact and use the same SwiftShader pixel
 			// budget as the WebGPU doorway checks.
@@ -184,6 +185,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 				}
 			});
 			p.on('response', (response) => {
+				if (response.url().startsWith(`${ORIGIN}/mobpit-renderer/mobpit_renderer`)) rendererAssets.add(response.url());
 				// The framework's browser reload lifecycle polls this `distributed
 				// dev` side channel in every build; a production server answers 404
 				// ("no lifecycle"), which the client treats as such.
@@ -300,6 +302,12 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		await waitForGame(page);
 		const companion = await page.evaluate(() => !!window.mobpit.renderer);
 		if (companion) {
+			// Preloads, imports and wasm-bindgen must agree on one build.
+			const files = [...rendererAssets].map(url => new URL(url));
+			assert.deepEqual(files.map(url => basename(url.pathname)).sort(), ['mobpit_renderer.js', 'mobpit_renderer_bg.wasm']);
+			assert.match(files[0].search, /^\?v=[a-f0-9]+$/);
+			assert.equal(files[0].search, files[1].search);
+
 			await page.waitForFunction(() => window.mobpit.renderer.habitatRooms() > 0, null, ready);
 			await activate(page.getByRole('button', { name: 'World controls', exact: true }));
 			await page.locator('#habitat-controls').waitFor();
@@ -404,7 +412,7 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		// A broken WASM module must return to the signed-in route. No guest
 		// parameters should cross the navigation, including a forged zone.
 		const supportsGpu = await bob.evaluate(() => 'gpu' in navigator);
-		await bob.route('**/mobpit-renderer/mobpit_renderer.js', route => route.fulfill({
+		await bob.route('**/mobpit-renderer/mobpit_renderer.js*', route => route.fulfill({
 			contentType: 'text/javascript', body: 'throw new Error("simulated renderer failure")'
 		}));
 		await bob.goto(`${ORIGIN}/pit?name=guest&zone=pit.9.9&old=1`, { waitUntil: 'commit' });

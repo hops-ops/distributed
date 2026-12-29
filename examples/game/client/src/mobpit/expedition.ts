@@ -222,7 +222,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 		read() { return info; },
 		refresh(view: Scene, rendered: readonly RenderedEntity[], me: Player | undefined, now: number, usingPad: boolean) {
 			if (me === undefined) {
-				panel.hidden = true;
+				if (!panel.hidden) panel.hidden = true;
 				seeds.update(undefined, '', true);
 				return;
 			}
@@ -267,7 +267,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 					markedHome = undefined;
 					target = undefined;
 				}
-				if (now >= until) message.hidden = true;
+				if (now >= until && !message.hidden) message.hidden = true;
 				if (hadFire && !info.wildfire && target === 'wildfire') {
 					target = undefined;
 					turn = false;
@@ -283,7 +283,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 				const passenger = seat !== 0;
 				const capacity = ride === 'Truck' ? 3 : 15;
 				const metres = Math.hypot(me.vx ?? 0, me.vy ?? 0);
-				panel.hidden = !driving;
+				panel.toggleAttribute('hidden', !driving);
 				if (driving) {
 					if (padHints !== usingPad) {
 						padHints = usingPad;
@@ -314,7 +314,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 				} else if (ride) {
 					action = skates ? 'F  Put on inline skates' : (enclosed ? 'F  Drive ' : 'F  Ride ') + ride.toLowerCase();
 				}
-				work.hidden = !info.smithing || !info.stage || me.dead;
+				work.toggleAttribute('hidden', !info.smithing || !info.stage || me.dead);
 				if (!work.hidden) {
 					const cooling = info.stage === 2 || info.stage === 5;
 					const steel = info.stage <= 2;
@@ -324,21 +324,24 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 					work.classList.toggle('cooling', cooling);
 					gauge.style.transform = 'scaleX(' + info.heat.toFixed(3) + ')';
 				}
-				use.hidden = !action || me.dead || info.mode === 2;
+				use.toggleAttribute('hidden', !action || me.dead || info.mode === 2);
 				action = action.replace('X  Dive    F  Board skiff', 'F  Board skiff');
-				use.disabled = !action.startsWith('F ') && info.mode !== 4;
-				use.textContent = ride && usingPad ? action.replace(/^F /, 'Y ') : action;
-				if (target !== 'tree' && info.orchard && action.includes('figs')) use.textContent += ' · ' + info.orchard;
-				dive.hidden = info.depth <= PIT_WORLD.diveDepthMm / 1000 || me.dead || info.mode === 3 || info.mode === 4;
-				dive.textContent = info.mode === 2 ? 'Release X to surface' : 'X  Hold to dive';
-				depth.hidden = info.depth < 0.15 || me.dead;
+				use.toggleAttribute('disabled', !action.startsWith('F ') && info.mode !== 4);
+				if (ride && usingPad) action = action.replace(/^F /, 'Y ');
+				if (target !== 'tree' && info.orchard && action.includes('figs')) action += ' · ' + info.orchard;
+				if (use.textContent !== action) use.textContent = action;
+				dive.toggleAttribute('hidden', info.depth <= PIT_WORLD.diveDepthMm / 1000 || me.dead || info.mode === 3 || info.mode === 4);
+				const diveText = info.mode === 2 ? 'Release X to surface' : 'X  Hold to dive';
+				if (dive.textContent !== diveText) dive.textContent = diveText;
+				depth.toggleAttribute('hidden', info.depth < 0.15 || me.dead);
 				const label = ['Wading', 'Swimming', 'Diving', 'Skiff', 'Ice'][info.mode] ?? 'Water';
-				depth.textContent = label + '  ·  ' + info.depth.toFixed(2) + ' m deep';
+				const depthText = label + '  ·  ' + info.depth.toFixed(2) + ' m deep';
+				if (depth.textContent !== depthText) depth.textContent = depthText;
 				// The weather and motion controls may hide or relocate the
 				// visible funnel. Only the live front can damage the player.
 				const radius = info.dangerRadius;
 				const distance = Math.hypot(...info.vortex);
-				risk.hidden = me.dead || !(distance < radius + 24);
+				risk.toggleAttribute('hidden', me.dead || !(distance < radius + 24));
 				if (!risk.hidden) {
 					const inside = distance < radius;
 					const danger = inside ? 'Inside tornado' : 'Live tornado nearby';
@@ -356,7 +359,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 				(markedHome.origin[0] - me.rx) * PIT_WORLD.roomSize + markedHome.at[0],
 				(markedHome.origin[1] - me.ry) * PIT_WORLD.roomSize + markedHome.at[1]
 			] : target && info?.[target];
-			bearing.hidden = !point || me.dead || !risk.hidden;
+			bearing.toggleAttribute('hidden', !point || me.dead || !risk.hidden);
 			bearing.classList.toggle('fire-bearing', target === 'wildfire');
 			if (point && target) {
 				const dx = point[0] - me.x;

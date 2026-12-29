@@ -207,7 +207,7 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 			if (pet !== petKind(owner.pet)) rejected = 0;
 			pet = petKind(owner.pet);
 			coat = petCoat(owner.pet);
-			camera.hidden = firstPerson || !pet || !!drive || dead;
+			camera.toggleAttribute('hidden', firstPerson || !pet || !!drive || dead);
 			if (camera.hidden && focus) setFocus(false);
 			orders.observe(owner.pet, dead);
 			if (!list.hidden && (blocked() || dead)) menu(false);

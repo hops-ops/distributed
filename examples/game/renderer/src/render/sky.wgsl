@@ -43,6 +43,9 @@ fn halo(ray:vec3<f32>,sun:vec3<f32>)->vec3<f32>{
 }
 fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let r=normalize(s.local_position);
+    // The horizon completely covers the sky below it.
+    let grain=(sky_rand(s.clip.xy)+sky_rand(s.clip.yx+17.)-1.)/255.;
+    if r.y<=0. {return vec4(shown(linear(far_land(r)))+grain,1.);}
     let sun=climate.sun.xyz;
     let day=climate.sun.w;
     var light=air(r);
@@ -65,8 +68,6 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let bands=(arc+vec3(.012,0.,-.012))*vec3(85.,92.,84.);
     light+=climate.optics.y*day*exp(-bands*bands)*.28;
     light=ranges(r,light);
-    light=mix(linear(far_land(r)),light,smoothstep(0.,.010,r.y));
-    // Not even the finest steps of the screen may show in it.
-    let grain=(sky_rand(s.clip.xy)+sky_rand(s.clip.yx+17.)-1.)/255.;
+    if r.y<.010 {light=mix(linear(far_land(r)),light,smoothstep(0.,.010,r.y));}
     return vec4(shown(max(light,vec3(0.)))+grain,1.);
 }

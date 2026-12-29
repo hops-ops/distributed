@@ -417,7 +417,11 @@ mod tests {
                 assert!(matches!(uv[2 * i + 1], 0.0 | 1.0));
             }
         }
-        for skin in [&works.solid, &works.panes] {
+        // The facade shader gets the original level from the vertex position.
+        let solid = &works.solid;
+        let heights = solid.positions.as_chunks::<3>().0.iter().map(|p| p[1]);
+        assert!(heights.eq(solid.colors.as_chunks::<4>().0.iter().map(|c| c[1])));
+        for skin in [solid, &works.panes] {
             let vertices = skin.positions.len() / 3;
             let all = [&skin.normals, &skin.uv, &skin.uv1, &skin.uv2, &skin.colors];
             let wide = all.map(|v| v.len() as f32 / vertices.max(1) as f32);

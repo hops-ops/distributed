@@ -33,7 +33,7 @@ pub(crate) const PAGE: usize = ROOTS / 8;
 pub(crate) const BYTES: usize = PAGE * (SIDE * SIDE) as usize;
 const _: () = assert!(BYTES * 8 * 4 * 8 < 1 << 24);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Catalogue {
     slot: usize,
     column: u32,
@@ -49,6 +49,12 @@ pub(crate) struct DetailPatch {
     pub mesh: Cover,
     pub keys: Vec<u32>,
 }
+
+/// The ordered plants and requested detail fully determine the patch for
+/// this catalogue. Compare every candidate before applying the triangle
+/// budget, since a change in detail may let a previously skipped plant fit.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Selection(Vec<(usize, Detail)>);
 
 #[derive(Clone, Copy)]
 pub(crate) struct View {
@@ -192,9 +198,9 @@ impl Catalogue {
         })
     }
 
-    pub fn compose(&self, view: View, previous: &[u32]) -> DetailPatch {
+    pub fn select(&self, view: View, previous: &[u32]) -> Selection {
         let mut choices = Vec::new();
-        for s in &self.specimens {
+        for (i, s) in self.specimens.iter().enumerate() {
             if self.hidden(s.id) {
                 continue;
             }
@@ -227,15 +233,27 @@ impl Catalogue {
                 0.
             };
             let score = distance - interest - retained + off_axis;
-            choices.push((score, desired, s));
+            choices.push((score, desired, i));
         }
-        choices.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.2.id.cmp(&b.2.id)));
+        // Specimens are recorded in increasing ID order.
+        choices.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+        Selection(
+            choices
+                .into_iter()
+                .take(MAX_TRIALS)
+                .map(|(_, detail, i)| (i, detail))
+                .collect(),
+        )
+    }
+
+    pub fn compose(&self, selection: &Selection) -> DetailPatch {
         let mut patch = DetailPatch::default();
         let mut occupied = [false; ROWS];
-        for (_, desired, s) in choices.into_iter().take(MAX_TRIALS) {
+        for &(i, desired) in &selection.0 {
             if patch.keys.len() >= MAX_CROWNS || patch.mesh.triangle_count() + 24 > MAX_TRIS {
                 break;
             }
+            let s = &self.specimens[i];
             let slot = (s.id as usize >> 2) % ROWS;
             if occupied[slot] {
                 continue;
@@ -324,10 +342,24 @@ mod tests {
                 assert_eq!(bits & (1 << (bit % 32)) != 0, a == x);
                 assert_eq!(cat.hidden(id), a == x);
             }
-            assert!(cat.compose(view(x, z), &[]).keys.is_empty());
+            assert!(cat.compose(&cat.select(view(x, z), &[])).keys.is_empty());
             assert!(cat.excavate(&Default::default()).iter().all(|v| *v == 0));
             assert_eq!(cat.tags(&mesh.maps).collect::<Vec<_>>(), tags);
         }
+    }
+
+    #[test]
+    fn a_view_change_reuses_the_same_crowns_only_at_the_same_detail() {
+        let mut plants = Catalogue::default();
+        plants.record(&Root::new(Species::OstrichFern, [0.; 3], 7), 4, true);
+        let near = plants.select(view(2., 0.), &[]);
+        assert_eq!(near.0, [(0, Detail::Near)]);
+        let orbit = view(0., 2.);
+        assert!(view(2., 0.).changed(orbit));
+        assert_eq!(near, plants.select(orbit, &[]));
+        let farther = plants.select(view(0., 5.), &[]);
+        assert_eq!(farther.0, [(0, Detail::Mid)]);
+        assert_ne!(near, farther);
     }
 
     #[test]
@@ -373,12 +405,13 @@ mod tests {
                     let [a, b, c] = tri.map(|v| tags[v as usize] >> 3);
                     assert!(a == b && b == c);
                 }
-                let patch = catalogue.compose(view(0., 0.), &[]);
+                let selected = catalogue.select(view(0., 0.), &[]);
+                let patch = catalogue.compose(&selected);
                 assert!(!patch.keys.is_empty() && patch.keys.len() <= MAX_CROWNS);
                 assert!(patch.mesh.triangle_count() <= MAX_TRIS);
                 assert_eq!(
                     patch.mesh.positions,
-                    catalogue.compose(view(0., 0.), &[]).mesh.positions
+                    catalogue.compose(&selected).mesh.positions
                 );
                 let mut visible = 0;
                 for id in patch.keys {
@@ -429,7 +462,9 @@ mod tests {
             heading: Some([0.96, 0.28]),
             ..east
         }));
-        let looking = cat.compose(east, &[]);
+        let selected = cat.select(east, &[]);
+        assert_ne!(selected, cat.select(west, &[]));
+        let looking = cat.compose(&selected);
         assert!(!looking.keys.is_empty());
         for k in looking.keys {
             let point = cat
@@ -441,9 +476,12 @@ mod tests {
                 .position;
             assert!(point[0] >= 4.15);
         }
-        let patch = cat.compose(view(4.5, 4.5), &[]);
+        let patch = cat.compose(&cat.select(view(4.5, 4.5), &[]));
         assert!(!patch.keys.is_empty());
-        assert!(cat.compose(view(-40., 0.), &patch.keys).keys.is_empty());
+        assert!(cat
+            .compose(&cat.select(view(-40., 0.), &patch.keys))
+            .keys
+            .is_empty());
         assert!(grow_cover(&roots, Detail::Mid, &ctx).1.is_empty());
         let mut lost = Root::new(Species::OstrichFern, [1., 0., 0.], 721);
         lost.state.growth = 0.;
