@@ -30,21 +30,24 @@ struct Twig {
 }
 fn plant_kind(uv:vec2<f32>)->i32{return i32(floor(uv.x*.125+.5)/64.);}
 
-// The frond of a fern, a unit long: pairs of toothed leaflets on a stalk.
-fn frond(uv:vec2<f32>)->Twig{
+// The frond of a fern, a unit long: pairs of toothed leaflets on a stalk. From afar one
+// pair stands for two or four.
+const FROND=.21;
+fn frond(uv:vec2<f32>,fine:f32)->Twig{
+    let pairs=19.*exp2(-clamp(ceil(log2(max(fine*57.,1.))),0.,2.));
     let key=floor(uv.x*.125+.5);
     let s=uv.y;
-    let x=(uv.x-8.*key+.10*sin(s*2.6+key)*s)*.21;
+    let x=(uv.x-8.*key+.10*sin(s*2.6+key)*s)*FROND;
     let out=abs(x);
     let stalk=.0085-.006*s-out;
     let k=clamp((s-.10)/.90,0.,1.);
     let long=.20*pow(sin(3.1416*pow(k,.62)),.75);
-    let q=(s-out*.42)*19.+.5*step(0.,x);
+    let q=(s-out*.42)*pairs+.5*step(0.,x);
     let j=floor(q);
     let tip=out/max(long,.001);
-    let teeth=.09*abs(fract(out*62.)-.5);
+    let teeth=.09*mix(abs(fract(out*62.)-.5),.25,smoothstep(.002,.006,fine));
     let wide=.46*pow(max(1.-tip,0.),.55)-teeth;
-    let on=min(min((wide-abs(fract(q)-.5))/19.,s-.10),(.93+.12*leaf_hash(vec2(j+40.*step(0.,x),key))-tip)*long);
+    let on=min(min((wide-abs(fract(q)-.5))/pairs,s-.10),(.93+.12*leaf_hash(vec2(j+40.*step(0.,x),key))-tip)*long);
     let vein=smoothstep(0.,.10,abs(fract(q)-.5));
     return Twig(max(stalk,on),step(on,stalk)*.6,(.35+.45*leaf_hash(vec2(j,key+3.)))*(.6+.4*vein),0.);
 }
@@ -252,11 +255,7 @@ fn spray(uv:vec2<f32>,fine:f32)->Twig{
     let number=floor(uv.x*.125+.5);
     let key=number%64.;
     let kind=plant_kind(uv);
-    if kind==FERN {
-        if fine<.02 {return frond(uv);}
-        let k=clamp((uv.y-.1)/.9,0.,1.);
-        return Twig(.80*pow(sin(3.1416*pow(k,.62)),.75)-abs(uv.x-8.*number),0.,.4,0.);
-    }
+    if kind==FERN {return frond(uv,fine);}
     var habit=vec4(.125,1.4,0.,.30);
     switch kind {
         case 2: {habit=vec4(.135,1.7,.9,.27);}

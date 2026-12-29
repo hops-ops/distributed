@@ -75,11 +75,12 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let q=s.local_position;
     let away=length(s.view_position);
     // The wider side of a pixel on the spray.
-    let steps=vec2(length(dpdx(s.uv)),length(dpdy(s.uv)));
+    let kind=plant_kind(s.uv);
+    let chart=vec2(select(1.,FROND,kind==FERN),1.);
+    let steps=vec2(length(dpdx(s.uv)*chart),length(dpdy(s.uv)*chart));
     let fine=max(steps.x,steps.y);
     let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
     let deposits=deposition(s.position);
-    let kind=plant_kind(s.uv);
     bark=s.uv.y<0.;
     blade=vec3(0.);
     crown=vec3(s.local_position.xz-s.uv2,s.local_position.y-s.uv1.x).xzy;
