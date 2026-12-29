@@ -45,6 +45,33 @@ fn join(a: Vec3, b: Vec3, width: f32) -> Vec3 {
     result
 }
 
+/// Four crossings on a single face would join four quads at one edge.
+/// This can happen where the surface grazes a cell at the inside of a
+/// bent leg. Move the nearest of its four samples just through the skin,
+/// leaving the bone weights in place on both sides of that face.
+fn resolve_saddles(samples: &mut [Vec3], row: usize, plane: usize, spacing: f32) {
+    // The one-cell outer border is empty on the x and y axes.
+    for i in plane + row + 1..samples.len() {
+        if samples[i].x.abs() > spacing * 1.5 {
+            continue;
+        }
+        for (u, v) in [(1, row), (row, plane), (plane, 1)] {
+            let face = [i, i - u, i - v, i - u - v];
+            let [a, b, c, d] = face.map(|k| samples[k].x < 0.);
+            if a == d && b == c && a != b {
+                let mut nearest = i;
+                for k in face {
+                    if samples[k].x.abs() < samples[nearest].x.abs() {
+                        nearest = k;
+                    }
+                }
+                let distance = &mut samples[nearest].x;
+                *distance = -(spacing * 0.01).copysign(*distance);
+            }
+        }
+    }
+}
+
 struct Volume {
     samples: Vec<Vec3>,
     origin: Vec3,
@@ -75,8 +102,10 @@ impl Volume {
             })
             .collect();
         let mut samples = Vec::with_capacity(nx * ny * nz);
-        for k in 0..nz {
-            let z = origin.z + k as f32 * spacing;
+        // The field and weights are symmetric across the spine. Build
+        // one side, including the midline, then mirror the finished samples.
+        for k in 0..=side {
+            let z = (k as f32 - side as f32) * spacing;
             for (j, &(neck, limbs)) in vertical.iter().enumerate() {
                 let y = origin.y + j as f32 * spacing;
                 for (i, &ribs) in trunk.iter().enumerate() {
@@ -98,6 +127,11 @@ impl Volume {
                     samples.push(join(skin, leg, 0.012 + fuse * ease(0.19, 0.43, y)));
                 }
             }
+        }
+        let plane = nx * ny;
+        resolve_saddles(&mut samples, nx, plane, spacing);
+        for k in (0..side).rev() {
+            samples.extend_from_within(k * plane..(k + 1) * plane);
         }
         Self {
             samples,

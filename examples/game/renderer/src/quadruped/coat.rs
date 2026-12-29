@@ -121,7 +121,7 @@ impl Breed {
     pub(super) fn limb(self, hind: bool) -> [[f32; 4]; 14] {
         let [hip, knee, hock, pad] = self.leg(hind);
         let f = match self.0 {
-            CAT => 0.91,
+            CAT => 1.108,
             GOAT => 0.86,
             _ => 1.,
         };
