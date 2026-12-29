@@ -157,7 +157,7 @@ impl Herd {
         body: &mut Body,
         e: &Drawn,
         frame: Frame<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<crate::greeting::Contact>, String> {
         let kind = if frame.visible { e.companion() } else { 0 };
         if body.walker.as_ref().is_some_and(|w| w.kind != kind) {
             if let Some(old) = body.walker.take() {
@@ -168,7 +168,7 @@ impl Herd {
             }
         }
         if !(DOG..=GOAT).contains(&kind) {
-            return Ok(());
+            return Ok(None);
         }
         let breed = Breed(kind);
         let step = GroundPose::unpack(e.pet_status, e.pet_offset);
@@ -211,7 +211,7 @@ impl Herd {
             });
         }
         let Some(w) = body.walker.as_mut() else {
-            return Ok(());
+            return Ok(None);
         };
         let dt = frame.dt.clamp(0., 0.12);
         let offset = w.track.follow(owner, &step, e.pet_status as u8, dt);
@@ -289,7 +289,14 @@ impl Herd {
                 .properties_mut()
                 .vertex_uniforms = pose;
         }
-        Ok(())
+        Ok(
+            (game_sim::mobpit::companion::greeting(e.pet_status) != 0).then(|| {
+                let side = (-w.offset).dot(rotation * Vector3::Z).signum() as f32;
+                sample
+                    .touch(breed, side)
+                    .map(|p| w.offset + rotation * Vector3::from_array(p.map(f64::from)) * scale)
+            }),
+        )
     }
 }
 

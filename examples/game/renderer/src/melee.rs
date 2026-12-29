@@ -697,37 +697,10 @@ mod tests {
     use crate::motion_bank::Clip;
     use std::f64::consts::PI;
 
+    use crate::rig_fixture::{hand, player};
+
     fn gear(name: &str) -> Rig {
-        let bytes = std::fs::read(format!("vesper/{name}.glb")).unwrap();
-        let size = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
-        let data: serde_json::Value = serde_json::from_slice(&bytes[20..20 + size]).unwrap();
-        let nodes = data["nodes"].as_array().unwrap();
-        let offset = |name: &str| {
-            let node = nodes.iter().find(|n| n["name"] == name).unwrap();
-            V::from_array(std::array::from_fn(|i| {
-                node["translation"][i].as_f64().unwrap()
-            }))
-        };
-        let chain = |side: &str| {
-            [
-                offset("spine_1"),
-                offset("spine_2"),
-                offset("spine_3"),
-                offset(&format!("{side}_shoulder")),
-                offset(&format!("{side}_arm")),
-            ]
-        };
-        Rig {
-            chain: [chain("right"), chain("left")],
-            upper: [offset("right_elbow"), offset("left_elbow")],
-            fore: [offset("right_hand"), offset("left_hand")],
-            knuckle: offset("right_hand_middle_1"),
-            blade: offset("right_hand_index_1") - offset("right_hand_pinky_1"),
-            sword: true,
-            shield: nodes
-                .iter()
-                .any(|n| n["name"].as_str().unwrap_or("").starts_with("Shield_")),
-        }
+        player(name).0
     }
 
     fn sword(rig: &Rig, q: &[Q]) -> V {
@@ -829,22 +802,6 @@ mod tests {
 
     /// Where the hips of both hang.
     const HIPS: V = V::new(0., 0.9652, 0.);
-
-    /// The hand that strikes: where it is, and how it is turned.
-    fn hand(rig: &Rig, side: usize, body: &Frame, hips: V) -> (V, Q) {
-        let base = 6 + 4 * side;
-        let bones = [rig.upper[side], rig.fore[side]];
-        let joints = [0, 1, 2, 3, base, base + 1, base + 2];
-        let (mut at, mut turn) = (hips, Q::IDENTITY);
-        for (q, bone) in joints
-            .into_iter()
-            .zip(rig.chain[side].into_iter().chain(bones))
-        {
-            turn *= body.q[q];
-            at += turn * bone;
-        }
-        (at, turn * body.q[base + 3])
-    }
 
     #[test]
     fn both_rigs_reach_the_generated_grips() {

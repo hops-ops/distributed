@@ -339,6 +339,7 @@ pub(super) struct Tick<'a> {
     pub wind: super::Vector3,
     /// What a strike that begins now will meet, in the world.
     pub solid: Option<crate::melee::Solid>,
+    pub contact: Option<crate::greeting::Contact>,
 }
 
 impl Avatar {
@@ -504,14 +505,44 @@ impl Avatar {
             reduced,
             wind,
             solid,
+            contact,
         } = tick;
+        let on_foot =
+            !entity.airborne && !entity.dead && entity.travel & game_sim::mobpit::living::MODE == 0;
+        // Local prediction may start an attack or traversal before the
+        // room cancels its greeting. Give the action both hands at once.
+        if !on_foot
+            || entity.dash > 0
+            || entity.swing > 0
+            || entity.shot > 0
+            || entity.defense > 0
+            || self.travel.firearm.is_some()
+            || entity.drive != 0
+            || entity.pilot.is_some()
+            || entity.reach.is_some()
+        {
+            self.travel.visit = Default::default();
+        } else {
+            let stamp = if entity.vx.hypot(entity.vy) < 0.12 {
+                game_sim::mobpit::companion::greeting(entity.pet_status)
+            } else {
+                0
+            };
+            self.travel.visit.advance(
+                entity.companion(),
+                stamp,
+                contact,
+                if entity.held { 0. } else { dt },
+                reduced,
+            );
+        }
         let outfit = Outfit {
             look: entity
                 .look
                 .unwrap_or_else(|| vesper::starter(if self.index == 0 { "Kael" } else { "Lyra" })),
             kit: {
                 let gear = entity.gear.unwrap_or(vesper::EVERYDAY);
-                if self.travel.firearm.is_some() {
+                if self.travel.firearm.is_some() || self.travel.visit.hands_busy() {
                     Kit(vesper::SHIELD.set(SWORD.set(gear, 0), 0))
                 } else {
                     Kit(gear)
@@ -532,8 +563,6 @@ impl Avatar {
         self.dress(scene, outfit, entity.kind == super::ActorKind::Resident)?;
         let armed = outfit.kit.has(SWORD);
         let length = self.travel.leg_length();
-        let on_foot =
-            !entity.airborne && !entity.dead && entity.travel & game_sim::mobpit::living::MODE == 0;
         self.motion.advance(
             crate::locomotion::Sample {
                 distance: distance.into(),

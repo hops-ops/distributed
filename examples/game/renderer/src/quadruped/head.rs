@@ -89,10 +89,9 @@ impl Breed {
     }
 }
 
-impl Animal {
-    pub(super) fn head(&mut self) {
-        let breed = self.breed;
-        let skull: &[[f32; 4]] = match breed.0 {
+impl Breed {
+    pub(super) fn skull(self) -> &'static [[f32; 4]] {
+        match self.0 {
             DOG => &[
                 [0.255, 0.733, 0., 0.],
                 [0.267, 0.733, 0.029, 0.04],
@@ -135,7 +134,14 @@ impl Animal {
                 [0.648, 0.697, 0.032, 0.052],
                 [0.657, 0.697, 0., 0.],
             ],
-        };
+        }
+    }
+}
+
+impl Animal {
+    pub(super) fn head(&mut self) {
+        let breed = self.breed;
+        let skull = breed.skull();
         let orbit = breed.orbit();
         let first = self.positions.len() / 3;
         self.rows(

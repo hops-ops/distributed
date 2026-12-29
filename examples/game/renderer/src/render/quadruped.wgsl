@@ -88,7 +88,7 @@ fn brush(p:vec3<f32>, t:f32)->vec3<f32>{
     let hinge=select(select(dog_fold[0].at.xyz,cat_fold[0].at.xyz,cat),
                      vec3(-.345,.577,0.),info.x==5.);
     var q=p;
-    let swim=floor(trunk.z)/1024.;
+    let swim=max(0.,floor(trunk.z))/1024.;
     if trunk.w>0. || swim>0. {
         if cat {
             for(var i=cat_fold_last;i>=0;i--){q=fold_link(q,cat_fold[i],trunk.w,swim,t);}
@@ -256,7 +256,7 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
                 let arm=p-root;
                 let eyes=u.custom[12].w;
                 let roll=u.custom[14].w;
-                let wet=floor(trunk.z)/1024.;
+                let wet=max(0.,floor(trunk.z))/1024.;
                 let lag=side*(.29*roll-.017*u.custom[15].w);
                 let strike=select(abs(info.w),max(info.w,tail.z/.14),cat);
                 let face=select(.163,.532,cat)*strike+.109*abs(eyes);
@@ -324,16 +324,22 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             let alert=nod.z*.24+u.custom[12].w*.36;
             let twitch=(.26*pulse+.061*sin(info.z*2.71+side))*side;
             let pinned=abs(info.w)*.25+smoothstep(.16,.31,tail.z)*.21;
-            let yaw=folded*(twitch-alert+side*pinned);
+            // The nearer ear lays back before the hand passes it. A
+            // goat turns its ear behind the cheek and lifts the tip.
+            let touch=max(0.,-floor(trunk.z))/1024.;
+            let near=touch*smoothstep(-.15,.15,side*nod.z);
+            let tuck=folded*(.21*touch+.79*near);
+            let yaw=folded*(twitch-alert+side*pinned)+side*tuck*select(.12,.71,goat);
             let pitch=folded*(.17*pulse-.26*pinned+.052*side*nod.z);
             let d=q-base;
             let twist=animal_turn(d.xz,yaw);
             // The ear tips follow the roll of the skull a little late.
             let trail=folded*select(.72,1.12,goat)*u.custom[14].w;
-            let tip=animal_turn(vec2(d.y,twist.y),pitch*side+trail);
-            let water=floor(trunk.z)/1024.;
+            let tip=animal_turn(vec2(d.y,twist.y),(pitch-.21*tuck)*side+trail);
+            let water=max(0.,floor(trunk.z))/1024.;
             let back=select(select(.36,.405,cat),.143,goat);
-            q=base+vec3(animal_turn(vec2(twist.x,tip.x),water*back*folded),tip.y);
+            let fold=tuck*select(.92,.06,goat);
+            q=base+vec3(animal_turn(vec2(twist.x,tip.x),water*back*folded+fold),tip.y);
         }
         if (joint==2 || joint==22) && info.x==3. {
             q+=lip_offset(p,tail.z);

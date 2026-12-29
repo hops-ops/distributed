@@ -3,6 +3,8 @@ use super::*;
 use game_sim::mobpit::companion::{FLIGHT, GUARD};
 use std::f32::consts::PI;
 
+mod greeting;
+
 fn ground_stride(dt: f32, speed: f32, root: Root) -> Stride {
     Stride {
         dt,

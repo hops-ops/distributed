@@ -11,6 +11,7 @@ pub(super) struct Attention {
     delay: f32,
     head: Vec2,
     greeting: f32,
+    press: f32,
 }
 
 #[derive(Default)]
@@ -19,6 +20,7 @@ pub(super) struct Look {
     pub eyes: Vec2,
     pub blink: f32,
     pub greeting: f32,
+    pub press: f32,
 }
 
 impl Attention {
@@ -27,6 +29,7 @@ impl Attention {
             delay: f32::from(seed.wrapping_mul(79)) / 255.,
             head: Vec2::ZERO,
             greeting: 0.,
+            press: 0.,
         }
     }
 
@@ -42,6 +45,7 @@ impl Attention {
         if step.reduced {
             self.head = Vec2::ZERO;
             self.greeting = 0.;
+            self.press = 0.;
             return Look::default();
         }
         let dt = step.dt.clamp(0., 0.12);
@@ -60,7 +64,26 @@ impl Attention {
             rest % REST_CYCLE - later - 0.48 * self.delay
         };
         let mut interest = 0.;
-        if (0. ..1.59).contains(&time) && !striking {
+        let visit = game_sim::mobpit::companion::greeting(u32::from(step.state));
+        let press = ease(28., 24., f32::from(visit)) * ease(1., 5., f32::from(visit));
+        self.press += (press - self.press) * (1. - (-13. * dt).exp());
+        if visit > 0 {
+            // Keep the brow clear of the approaching hand. Lean into a
+            // stroke, then look up again just before the owner lets go.
+            let hand = ease(26., 21., f32::from(visit)) * ease(2., 7., f32::from(visit));
+            let (mut owner, _) = sightline(breed, step);
+            let (turn, lift) = match breed.0 {
+                CAT => (0.39, 0.36),
+                DOG => (0.36, 0.19),
+                _ => (0.21, 0.043),
+            };
+            owner.x = owner.x.signum() * (turn + 0.057 * (age * 3.8).sin() * hand);
+            owner.y = lift - 0.064 * hand + 0.038 * hand * (age * 4.73).sin();
+            interest = ease(0., 4., f32::from(visit));
+            target = target.lerp(owner, interest);
+            let close = if breed.0 == CAT { 0.88 } else { 0.37 };
+            blink = blink.max(close * hand * (0.8 + 0.19 * (age * 4.1).sin()));
+        } else if (0. ..1.59).contains(&time) && !striking {
             let (mut owner, visible) = sightline(breed, step);
             interest = visible * ease(0., 0.31, time) * ease(1.59, 1.08, time);
             if breed.0 == GOAT {
@@ -89,6 +112,7 @@ impl Attention {
             eyes,
             blink,
             greeting: self.greeting,
+            press: self.press,
         }
     }
 }

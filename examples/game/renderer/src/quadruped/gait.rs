@@ -84,7 +84,29 @@ impl Pose {
         self.landmark(breed, eye)
     }
 
+    /// Two points on the fur and the outward direction. For the goat
+    /// follow the cheek, below both the eye and the base of the horn.
+    pub fn touch(&self, breed: Breed, side: f32) -> [[f32; 3]; 3] {
+        let (front, back, angle): (f32, f32, f32) = match breed.0 {
+            CAT => (0.464, 0.382, 0.47),
+            GOAT => (0.479, 0.426, 1.99),
+            _ => (0.483, 0.405, 0.51),
+        };
+        let [cx, cy] = breed.head_bind()[1];
+        let (s, c) = angle.sin_cos();
+        let at = |x, raise| {
+            let [_, h, r, w] = super::mesh::section(breed.skull(), x);
+            let p = breed.snout(glam::vec3(x, h + c * (r + raise), side * s * (w + raise)));
+            self.skull_point(breed, p - glam::vec3(cx, cy, 0.))
+        };
+        [at(back, 0.), at(front, 0.), at(back, 0.1)]
+    }
+
     fn landmark(&self, breed: Breed, point: Vec2) -> [f32; 3] {
+        self.skull_point(breed, point.extend(0.))
+    }
+
+    fn skull_point(&self, breed: Breed, point: glam::Vec3) -> [f32; 3] {
         let [origin, skull] = breed.head_bind().map(Vec2::from);
         let [rise, rear, _, sit] = self.rows[1];
         let shift = Back::new(breed, rise, rear, sit).shift(origin, true);
@@ -117,10 +139,10 @@ impl Pose {
 
 // Pitch the skull before yaw, matching the GPU. A curious dog also
 // cocks its head toward the owner around its local forward axis.
-fn orient(point: Vec2, pitch: f32, turn: f32, tilt: f32) -> glam::Vec3 {
-    let (sin, cos) = tilt.sin_cos();
-    let forward = Vec2::from_angle(pitch).rotate(Vec2::new(point.x, point.y * cos));
-    let side = Vec2::from_angle(turn).rotate(Vec2::new(forward.x, point.y * sin));
+fn orient(point: glam::Vec3, pitch: f32, turn: f32, tilt: f32) -> glam::Vec3 {
+    let rolled = Vec2::from_angle(tilt).rotate(Vec2::new(point.y, point.z));
+    let forward = Vec2::from_angle(pitch).rotate(Vec2::new(point.x, rolled.x));
+    let side = Vec2::from_angle(turn).rotate(Vec2::new(forward.x, rolled.y));
     glam::vec3(side.x, forward.y, side.y)
 }
 
@@ -136,7 +158,7 @@ fn grazing_bend(
     floor: impl Fn(Vec2) -> Option<f32>,
 ) -> f32 {
     let [origin, skull] = Breed(GOAT).head_bind().map(Vec2::from);
-    let tip = orient(GOAT_NOSE - skull, pitch, turn, 0.);
+    let tip = orient((GOAT_NOSE - skull).extend(0.), pitch, turn, 0.);
     let axis = skull - origin + tip.truncate();
     let angle = axis.to_angle();
     let reach = axis.length();
@@ -271,12 +293,15 @@ impl Motion {
         ];
         // The tail lift never exceeds 0.29 m. Store the swim blend in
         // the integer part so both can act while stepping onto a bank.
-        rows[1] = [
-            body.front,
-            body.rear,
-            1024. * swim + self.tail_lift,
-            cycle.lower,
-        ];
+        // The ears only fold under the hand on dry land. Reserve
+        // negative whole steps here for the fold, leaving the fraction
+        // and positive steps to the tail and swimming as before.
+        let posture = if swim > 0. {
+            1024. * swim
+        } else {
+            -(1024. * look.press).round()
+        };
+        rows[1] = [body.front, body.rear, posture + self.tail_lift, cycle.lower];
         rows[2] = head;
         rows[3] = [wag, tail, jaw, self.coat.uniform(cycle.input.guarding)];
         self.solve_legs(cycle, body, feet, look.eyes, rows)
@@ -315,9 +340,13 @@ impl Motion {
             || input.swimming
             || input.descent > 0.
             || action != 0
-            || input.guarding
+            || (input.guarding && input.state == 0)
         {
             0.
+        } else if input.state != 0 {
+            // Give the staggered settling steps time to finish without
+            // sitting, grazing or shaking water onto the player's hand.
+            (self.rest + dt).min(0.55)
         } else {
             self.rest + dt
         };

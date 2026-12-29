@@ -3904,6 +3904,24 @@ impl Inner {
                 });
             }
         }
+        // Pose the ground pet first so the hand reaches the exact
+        // position of its head this frame. The raptor needs the
+        // opposite order because its feet sit on the shoulder.
+        let contact = self.herd.sync(
+            &mut self.gpu,
+            &self.pet_signals,
+            body,
+            &entity,
+            quadruped::Frame {
+                models: &mut self.pet_models,
+                rain: self.environment.as_ref().map_or(0., |env| env.air.rain),
+                rooms: &self.rooms,
+                eye: eye - position,
+                visible: near && !ghost,
+                dt: dt_ms * 0.001,
+                reduced: self.clock.reduced,
+            },
+        )?;
         if let (Some(avatar), Some(pose)) = (body.avatar.as_mut().filter(|a| a.visible), animation)
         {
             let rooms = &self.rooms;
@@ -3912,6 +3930,7 @@ impl Inner {
                 &pose,
                 avatar::Tick {
                     entity: &entity,
+                    contact,
                     distance: body.motion.distance,
                     camera_distance: if self.lod { eye.distance(position) } else { 0. },
                     wind: self.environment.as_ref().map_or(Vector3::ZERO, |env| {
@@ -3958,21 +3977,6 @@ impl Inner {
             |to| {
                 let [x, y] = [entity.x + to.x as f32, entity.y - to.z as f32];
                 home.is_some_and(|ruin| ruin.shelters([x, y, (position.y + to.y) as f32]))
-            },
-        )?;
-        self.herd.sync(
-            &mut self.gpu,
-            &self.pet_signals,
-            body,
-            &entity,
-            quadruped::Frame {
-                models: &mut self.pet_models,
-                rain: self.environment.as_ref().map_or(0., |env| env.air.rain),
-                rooms: &self.rooms,
-                eye: eye - position,
-                visible: near && !ghost,
-                dt: dt_ms * 0.001,
-                reduced: self.clock.reduced,
             },
         )?;
         if let Some(bird) = body.bird.as_ref().filter(|_| portrait) {
