@@ -119,15 +119,17 @@ impl Style {
             kind,
             colour,
             detail,
-            riding: riding && (kind == Kind::Skates || kind.enclosed()),
+            // The seats and glazing stay in the car when its driver leaves.
+            // Only the skates change geometry while being worn.
+            riding: riding && kind == Kind::Skates,
         }
     }
     pub fn build(self) -> Model {
         let mut m = Model {
             near: self.detail,
-            // Empty cabins use the opaque, reflected interior. Only a
-            // detailed cabin with occupants needs a second draw.
-            windows: (self.kind.enclosed() && self.detail && self.riding).then(Layer::default),
+            // Only nearby cabins need a second draw. Distant traffic
+            // uses the inexpensive interior projection in the shader.
+            windows: (self.kind.enclosed() && self.detail).then(Layer::default),
             ..Default::default()
         };
         let paint = Enamel(PAINTS[self.colour], 1);
@@ -138,7 +140,7 @@ impl Style {
             Kind::Skateboard => m.board(paint),
             Kind::Skates => m.skates(paint, self.riding),
         }
-        if self.riding && self.detail && self.kind.enclosed() {
+        if self.detail && self.kind.enclosed() {
             m.cabin(self.kind);
         }
         m
@@ -509,6 +511,19 @@ mod tests {
     }
 
     #[test]
+    fn leaving_a_car_keeps_its_cabin_and_glass_on_the_same_meshes() {
+        for id in [121, 122, 130] {
+            let parked = Style::new(Drive(id), true, false);
+            assert_eq!(parked, Style::new(Drive(id), true, true));
+            assert!(parked.build().windows.is_some());
+            assert!(Style::new(Drive(id), false, false)
+                .build()
+                .windows
+                .is_none());
+        }
+    }
+
+    #[test]
     fn every_vehicle_fits_its_chassis_and_reaches_the_road() {
         let mut visited = std::collections::HashSet::new();
         for id in 1..=250 {
@@ -525,7 +540,7 @@ mod tests {
                     }
                     let size = style.kind.chassis();
                     let model = style.build();
-                    let glazed = style.kind.enclosed() && detail && riding;
+                    let glazed = style.kind.enclosed() && detail;
                     assert_eq!(model.windows.is_some(), glazed);
                     let triangles = (model.body.indices.len()
                         + model.windows.as_ref().map_or(0, |w| w.indices.len()))

@@ -114,7 +114,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let wet=clamp(climate.haze.w,.0,1.);
     let bright=pow(clamp(dot(ray,climate.sun.xyz),.0,1.),63.);
     // The houses, the sky and the lamps, and the road in the shade of the car.
-    let environment=across(ray,1.)*mix(.35,1.,smoothstep(-.30,.02,ray.y))+gleam(s.position,ray,.04);
+    let environment=across(ray,select(.86,.29,finish==3))*mix(.35,1.,smoothstep(-.30,.02,ray.y))+gleam(s.position,ray,.04);
     let sun=climate.solar.rgb*bright*daylight;
     m.roughness=.73-.16*wet;
     m.metalness=.04;
@@ -136,8 +136,9 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         let seal=smoothstep(-.011,.035,h)*smoothstep(.006,.062,1.-h);
         let shade=1.-.58*smoothstep(.69,.96,h);
         let way=normalize((transpose(u.model)*vec4(s.position-u.camera.xyz,0.)).xyz);
-        let inside=cabin(panel,way,truck)*select(1.,.3,u.custom[11].x>.5);
-        m.emissive=(inside*shade+environment*sheen(facing,1.9)+sun*.37)*seal;
+        var inside=vec3(0.);
+        if u.custom[11].z<.5 { inside=cabin(panel,way,truck); }
+        m.emissive=(inside*shade+environment*sheen(facing,2.3)+sun*.37)*seal;
         // Rear demister filaments fade before they become subpixel noise.
         if !truck && panel.x<-.91 && abs(panel.z)<.566 {
             let wire=1.-smoothstep(.022,.076,abs(fract(10.*h)-.5));

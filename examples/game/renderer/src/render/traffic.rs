@@ -276,7 +276,12 @@ impl Street {
             uniforms[12] = f.travel;
             uniforms[13] = panels.tyres().map(|flat| flat * 0.067);
             uniforms[14][..2].copy_from_slice(&crate::traffic::lamps(panels));
-            uniforms[11] = [f32::from(f.cabin.mask), f32::from(f.driver), 0., 0.];
+            uniforms[11] = [
+                f32::from(f.cabin.mask),
+                f32::from(f.driver),
+                f32::from(model.windows.is_some()),
+                0.,
+            ];
             uniforms[9] = [
                 model.pose.burnout,
                 f32::from(f.loose),

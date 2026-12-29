@@ -190,12 +190,15 @@ fn livery(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // The driver's eye is behind the windscreen, looking out over the bonnet.
     let finish=i32(round(s.uv.y));
     if u.custom[2].z>.5 && (finish==3 || length(s.view_position)<.32) {discard;}
-    // Occupied cabins have their own glazing pass. Keep seals dark and
+    // Detailed cabins have their own glazing pass. Keep seals dark and
     // the laminated sun strip denser than the clear centre of the pane.
-    if finish==3 && u.custom[11].x>.5 {
+    if finish==3 && u.custom[11].z>.5 {
         let glass_height=select((s.local_position.y-.88)/.51,(s.local_position.y-1.29)/.78,u.custom[0].x>1.5);
         let opening=smoothstep(.015,.075,glass_height)*(1.-smoothstep(.79,.993,glass_height));
-        let veil=.195+.18*smoothstep(.66,.89,glass_height);
+        // A more reflective edge at grazing angles, and a smoked back pane.
+        let edge=1.-abs(dot(normalize(s.view_position),normalize(s.normal)));
+        let rear=1.-smoothstep(-.82,-.38,s.local_position.x);
+        let veil=.203+.19*edge*edge+.087*rear+.18*smoothstep(.66,.89,glass_height);
         return vec4(base.rgb,mix(1.,veil,opening));
     }
     if finish==13 {
