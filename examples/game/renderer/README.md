@@ -243,6 +243,11 @@ fold under the haunches and the resting [tail](src/quadruped/tail.rs).
 The roots stay in place as the animal gets up. A leap releases the
 pressure. Water plants still follow the current.
 
+The [contact shadows](src/render/climate.wgsl) follow the slope under
+the paws. The nearest four animals share a buffer with the ground and
+foliage. When a pet tucks its feet close together, only the strongest
+contact darkens the light beneath its body.
+
 A swimmer paddles with its tail trailing behind and shakes off water on
 the bank. The [wet coat](src/quadruped/wet.rs) darkens and clumps at the
 waterline and dries gradually. The shake and spray respect reduced motion.

@@ -268,5 +268,10 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     if carved {vein_relief=0.;}
     let tissue_color=winter*(1.+vein_relief)*mix(vec3(1.),young,select(0.,.64,blade));
     leaf_pigment=tissue_color*(1.-frost);
-    return vec4(mix(tissue_color,SNOW,select(.73,.95,carved)*frost),skin.a);
+    // The same contact darkens the leaf that folds beneath a paw.
+    var pigment=mix(tissue_color,SNOW,select(.73,.95,carved)*frost);
+    if terrestrial>0. && !mineral {
+        pigment*=paw_shade(s.position);
+    }
+    return vec4(pigment,skin.a);
 }
