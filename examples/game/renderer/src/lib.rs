@@ -99,6 +99,8 @@ mod avatar_bundle;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/avatar/keys.rs"]
 mod avatar_keys;
+#[cfg(any(target_arch = "wasm32", test))]
+mod bough;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/environment/deposits.rs"]
 mod deposits;

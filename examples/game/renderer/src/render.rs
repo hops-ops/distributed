@@ -5222,10 +5222,14 @@ impl Inner {
                         life.cracks,
                     )?;
                 }
-                if let Some(trees) = &room.tree_cover {
+                if let Some(trees) = &mut room.tree_cover {
                     let mut wind = [0_f32; 2];
+                    let breeze = env.cycle.weather.wind();
+                    let ctx = room.context;
+                    let still = self.clock.reduced;
+                    let snow = |at| if still { 0. } else { env.snow_at(&ctx, at) };
+                    trees.shed(dt, &ctx, breeze.length() as f32, snow);
                     if !self.clock.reduced {
-                        let breeze = env.cycle.weather.wind();
                         let scale = 0.038 / (1. + 0.05 * breeze.length());
                         wind = [(scale * breeze.x) as f32, (scale * breeze.y) as f32];
                     }

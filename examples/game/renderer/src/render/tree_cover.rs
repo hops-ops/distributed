@@ -4,6 +4,7 @@
 use super::*;
 use crate::{
     architecture::tree_cover::{crown_charts, TreeCoverModel},
+    bough::{Boughs, FALLS},
     habitat::CoverScars,
 };
 use distributed_game_world::{
@@ -33,6 +34,7 @@ pub(super) struct TreeCover {
     revision: Vec<u8>,
     season: Season,
     gust_phase: f32,
+    pub boughs: Boughs,
     /// The highest root of the room: the wind bends nothing below it.
     ground: f32,
 }
@@ -127,6 +129,7 @@ impl TreeCover {
             base,
             revision,
             season,
+            boughs: Boughs::default(),
             ground,
             // Advance the same wind phase over a signed lattice. The high
             // part of a distant room's position must never enter the shader.
@@ -143,6 +146,24 @@ impl TreeCover {
         self.season != season || !self.model.matches_revision(scars, &self.revision)
     }
 
+    /// Now and then a bough lets go of its snow: one of each tree in ten minutes or so while
+    /// the air is still, and more often in a wind. `snow` says how much lies at a place.
+    pub fn shed(
+        &mut self,
+        dt: f32,
+        ctx: &PitRoomContext,
+        wind: f32,
+        snow: impl FnOnce([f32; 2]) -> f32,
+    ) {
+        let eager = self.model.conifers() as f32 * (0.09 + 0.06 * wind);
+        let seed = game_sim::grid::mix(ctx.seed, 5527, ctx.x, ctx.y);
+        self.boughs.advance(dt, eager.min(6.), seed, |key| {
+            let bough = self.model.bough(&self.revision, key)?;
+            let [_, [x, _, y]] = bough.0;
+            (snow([x, y]) > 0.45).then_some(bough)
+        });
+    }
+
     /// The shadow and colour passes share the same per-room uniforms.
     /// No change of material or geometry is required on a windy frame.
     pub fn bend(&self, gpu: &mut GpuApp, wind: [f32; 2], time: f32) -> Result<(), String> {
@@ -156,6 +177,7 @@ impl TreeCover {
                 .vertex_uniforms;
             uniforms[0][0] = f32::from(self.season == Season::Winter);
             uniforms[1] = [time + self.gust_phase, wind[0], -wind[1], self.ground];
+            uniforms[2..2 + 2 * FALLS].copy_from_slice(&self.boughs.rows());
         }
         Ok(())
     }

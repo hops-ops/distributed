@@ -624,6 +624,14 @@ impl Environment {
         self.rain.set_storm(frame);
     }
 
+    /// How much snow lies in the open, 0 to 1.
+    pub fn snow_at(&self, ctx: &game_sim::mobpit::PitRoomContext, at: [f32; 2]) -> f32 {
+        let live = self.storm.filter(|storm| storm.live_temperature);
+        live.map_or(self.air.frost, |storm| {
+            game_sim::mobpit::living::fuel_weather(ctx, at, storm.elapsed).snow
+        })
+    }
+
     pub fn set_underwater(&mut self, frame: Option<UnderwaterFrame>) {
         self.submerged = frame;
     }

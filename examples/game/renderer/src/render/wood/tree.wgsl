@@ -105,6 +105,19 @@ fn uphill(v:f32,uv:vec2<f32>)->vec2<f32>{
     let det=x.x*y.y-x.y*y.x;
     return vec2(g.x*y.y-g.y*x.y,g.y*x.x-g.x*y.x)/select(det,1.e-9,abs(det)<1.e-9);
 }
+// So much snow is still on a conifer here. What slides off a bough strips the ones below it
+// as well, the less the deeper.
+fn laden(q:vec3<f32>)->f32{
+    var left=1.;
+    for(var k=2;k<FALLS && u.custom[k].w>0.;k+=2){
+        let at=beside(q,k);
+        let below=max(-at.z,0.);
+        let since=u.custom[k].w-.5*abs(at.x-.75)-.35*sqrt(below);
+        left*=1.-u.custom[k+1].w*smoothstep(0.,.15,since)*(1.-smoothstep(.8,1.3,at.y))
+            *(1.-smoothstep(.25,.45,at.z))*(1.-smoothstep(.4,3.2,below));
+    }
+    return left;
+}
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let pigment=shadow_payload(s).xyz;
     let q=s.local_position;
@@ -115,7 +128,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let steps=vec2(length(dpdx(s.uv)*chart),length(dpdy(s.uv)*chart));
     let fine=max(steps.x,steps.y);
     let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
-    let deposits=deposition(s.position);
+    var deposits=deposition(s.position);
     bark=s.uv.y<0.;
     blade=vec3(0.);
     crown=vec3(s.local_position.xz-s.uv2,s.local_position.y-s.uv1.x).xzy;
@@ -160,6 +173,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         // On a conifer it bends the boughs down under thick pads, out of which some
         // needles look at the rim. On ivy, which stands upright, none stays.
         if deposits.x>0. && !bare(kind) && kind!=CREEPER {
+            deposits.x*=laden(q);
             let lump=.62*stone_noise(q,95.)+.38*stone_noise(q,330.)+.45*(over-.6)-.10*leaf.tone;
             pad=smoothstep(.50,.54,(lump+.04)*min(1.,2.*deposits.x))*step(0.,over);
             relief=.10*smoothstep(.50,.95,lump);
