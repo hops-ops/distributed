@@ -122,6 +122,16 @@ as the player's footsteps. A shake uses one short swish per half-turn,
 so a new movement interrupts it. No steps play while the pet is swimming,
 resting, airborne or stowed.
 
+Only the owner hears a [response](../audio/src/companion/reply.rs) to a
+greeting. The [client](../../client/src/mobpit/habitat-sound.ts) follows
+the room countdown even while muted. It triggers the response once on
+crossing stamp 21 at the hand or stamps 15 and 14 for the hawk and owl
+nodding on the shoulder. A zero kind releases the voice in 24 ms without
+delaying a new cast. A bounded gain follows the background during the
+response so a quiet purr can still be heard beside a river. The five
+[responses](../audio/clips/greetings.wav) use original animal effects
+generated with OpenAI Sound, trimmed and mixed to 16 kHz mono PCM.
+
 ## Street vehicles
 
 [Road audio](../audio/src/road.rs) synthesizes the two closest occupied

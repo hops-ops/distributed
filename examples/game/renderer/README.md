@@ -247,8 +247,9 @@ land on firm ground, loose soil, snow or shallow water. The sound follows
 the same feet as the prints. A wet coat swishes in time with each turn of
 the head. The [worklet](ports/sound.md#ground-companions) combines synthesis
 with four [animal calls](audio/src/companion.rs) and fourteen short contacts
-generated using OpenAI Sound. The [trimmed clips](audio/clips/) are 24 kHz,
-16-bit mono PCM in the optional audio module.
+generated using OpenAI Sound. The [trimmed clips](audio/clips/) are 24 kHz
+mono PCM. The five softer [responses to greetings](audio/src/companion/reply.rs)
+use a separate 16 kHz bank. All clips live in the optional audio module.
 
 ### Melee combat
 

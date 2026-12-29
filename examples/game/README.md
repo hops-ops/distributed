@@ -771,8 +771,9 @@ open spot on dry ground. Wait for combat to end and your pet to catch up.
 Open **Pets** with **9** or the controller's Menu button. Choose the
 heart to pet Bramble or Miso, scratch Flint, or call Ember or Rime to
 your shoulder. On wide screens, press Left from the roster, then Enter
-or A. Other players can see the greeting. It lasts four seconds and
-gives no XP. Move, attack or use an ability to end it early.
+or A. With **Sound** on, listen for a chirp, hoot, snuffle, purr or bleat
+as your pet responds. Other players can see the greeting. It lasts four
+seconds and gives no XP. Move, attack or use an ability to end it early.
 
 In third person the camera briefly frames you together. You can still
 drag and zoom. First person, the companion portrait and reduced motion

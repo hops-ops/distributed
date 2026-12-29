@@ -262,6 +262,12 @@ pub extern "C" fn audio_companion(kind: u32, action: u32) {
     AUDIO.with(|guest| guest.borrow_mut().pet.cue(kind, action));
 }
 
+/// The local pet answers at contact. Zero releases a previous answer.
+#[unsafe(no_mangle)]
+pub extern "C" fn audio_greeting(kind: u32) {
+    AUDIO.with(|guest| guest.borrow_mut().pet.greet(kind));
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn audio_init(sample_rate: u32, seed: u32) {
     AUDIO.with(|guest| guest.borrow_mut().init(sample_rate, seed));

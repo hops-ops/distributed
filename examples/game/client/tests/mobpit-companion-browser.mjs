@@ -432,3 +432,50 @@ test('only the owner sees bond XP and both players see a confirmed charm', { tim
 		await h.stop();
 	}
 });
+
+test('a greeting answers once at contact and releases on a cast', { timeout: 90_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'Listener', 'pit.0.0', {
+			world: 'habitats', controls: '1', explore: '1'
+		});
+		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
+		// Observe the real worklet port. Keep the processor and the game clock.
+		await page.evaluate(() => {
+			window.petSounds = [];
+			const post = MessagePort.prototype.postMessage;
+			MessagePort.prototype.postMessage = function (data, ...rest) {
+				if (data?.type === 'greeting' || data?.type === 'companion') {
+					window.petSounds.push([data.type, data.kind, window.mobpit.pit.me().fields.pet_status & 255]);
+				}
+				return post.call(this, data, ...rest);
+			};
+		});
+		await page.locator('#play-tab').click();
+		await page.locator('#habitat-controls input[name=sound]').check();
+		await page.waitForFunction(() => !document.querySelector('#habitat-audio-status').textContent);
+		await page.keyboard.press('KeyB');
+		await page.keyboard.press('Digit9');
+		await page.getByRole('button', { name: /Bramble · Dog/ }).click();
+		await page.locator('.pit-companion[data-pet="3"]').waitFor();
+		await page.keyboard.press('Digit9');
+		await page.getByRole('button', { name: 'Pet Bramble' }).click();
+		await page.waitForFunction(() => window.petSounds.some(([type]) => type === 'greeting'));
+		// Let repeated snapshots through before interrupting the sound.
+		await page.waitForFunction(() => {
+			const stamp = window.mobpit.pit.me().fields.pet_status & 255;
+			return stamp > 0 && stamp <= 18;
+		});
+		await page.keyboard.press('Digit8');
+		await page.waitForFunction(() => window.petSounds.some(([, , stamp]) => stamp >> 5 === 4));
+		const heard = await page.evaluate(() => window.petSounds);
+		assert.deepEqual(heard.map(([type, kind]) => [type, kind]), [
+			['companion', 3], ['greeting', 3], ['greeting', 0], ['companion', 3]
+		]);
+		assert.ok(heard[1][2] >= 18 && heard[1][2] <= 21);
+		assert.equal(heard[2][2], heard[3][2]);
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});

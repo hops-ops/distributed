@@ -3,7 +3,10 @@
 //! Everything is mixed on the worklet thread without file or network I/O.
 use std::f32::consts::TAU;
 
+mod reply;
+
 pub struct Voice {
+    reply: reply::Reply,
     dt: f32,
     seed: u32,
     age: f32,
@@ -17,6 +20,7 @@ pub struct Voice {
 impl Voice {
     pub const fn new(rate: u32) -> Self {
         Self {
+            reply: reply::Reply::new(),
             dt: 1. / rate as f32,
             seed: 0x751cfa4b,
             age: 2.,
@@ -28,16 +32,22 @@ impl Voice {
         }
     }
 
+    pub fn greet(&mut self, kind: u32) {
+        self.reply.greet(kind);
+    }
+
     pub fn cue(&mut self, kind: u32, action: u32) {
         if !(1..=5).contains(&kind) || !(action <= 1 || action == kind + 1) {
             return;
         }
+        self.greet(0);
         self.kind = kind;
         self.action = action;
         self.age = 0.;
     }
 
     pub fn mix(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.reply.mix(self.dt, left, right);
         let special = self.action >= 2;
         let sample = match (self.kind, self.action) {
             (3, 0) => Some((BARK, 0.14, 1.)),
@@ -116,7 +126,10 @@ const BLEAT: &[u8] = include_bytes!("../clips/bleat.wav");
 // Canonical mono 24 kHz, signed 16-bit PCM. Validate the fixed WAVE header
 // in the asset test and interpolate at the actual AudioContext rate.
 pub(super) fn pcm(source: &[u8], t: f32) -> f32 {
-    let pos = 24000. * t;
+    interpolate(source, 24000. * t)
+}
+
+fn interpolate(source: &[u8], pos: f32) -> f32 {
     let start = (pos as usize) * 2;
     let Some(pair) = source.get(start..start + 4) else {
         return 0.;
