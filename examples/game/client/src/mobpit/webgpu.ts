@@ -666,7 +666,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host || airfield ? undefined : 'WASD move · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · 1–5 draw firearm, H holster, L loadout, I controls · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Q jump · V first person · C lag compensation · N wake rooms in reach · 9 choose a pet, 7 cycle, 8 ability, 0 close camera · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. D-pad left/right cycle pets, up uses the ability and down toggles the close camera. Y boards or leaves a ride. LT + Y pulls someone out. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
+		hint: host || airfield ? undefined : 'WASD move · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · 1–5 draw firearm, H holster, L loadout, I controls · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Q jump · V first person · C lag compensation · N wake rooms in reach · 9 choose a pet, 7 cycle, 8 ability, 0 close camera · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. With weapons holstered, Menu opens Pets. D-pad left/right cycle pets, up uses the ability and down toggles the close camera. Y boards or leaves a ride. LT + Y pulls someone out. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
 		client,
 		...hudOptions
 	});
@@ -986,7 +986,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		audio: field?.audio, paused: (): boolean => airfield || riding || paused() || !!living?.browsing() || companions.open(),
 		reduced: () => reduceMotion.matches
 	});
-	const sampler = new InputSampler(window, () => paused() || arms.modal || !!living?.browsing() || companions.open(), 'melee');
+	const sampler = new InputSampler(window, () => paused() || arms.modal || !!living?.browsing() || companions.open() || fieldPad.consumed, 'melee');
 	activeSampler = sampler;
 	pit.on('activity', event => living?.announce(event.message));
 	const commandFrames = new InputPacer({
@@ -1179,9 +1179,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 	const drawFrame = (frameTime: number): void => {
 		const now = softwareAdapter(activeDevice) ? performance.now() : frameTime;
 		const pad = activeGamepad();
-		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() || companions.open() ||
+		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() ||
 			document.hidden || !document.hasFocus();
-		const action = fieldPad.read(pad, blocked);
+		const action = fieldPad.read(pad, blocked, companions.open());
 		if (action === 'blast') chargeQueued = true;
 		else if (action || pad?.mapping !== 'standard' || arms.active) companions.onPad(action);
 		if (remounting) return;
@@ -1207,7 +1207,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 		const covered = character.open() && joining?.status === 'playable';
 		if (incomplete || studio || closingPreview || (covered && now - last < 100) || !pacing.canRender(activeDevice)) {
 			const owner = pit.me();
-			if (owner) companions.show(playerFields(owner), view.view() === 'first');
+			if (owner) companions.show(playerFields(owner), view.view() === 'first', pit.training());
 			return;
 		}
 		if (habitats && pixels !== pacing.pixels) {
@@ -1325,7 +1325,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain }: Awaited<Retu
 					row.locals = cabin.locals;
 				}
 				if (mine) {
-					companions.show(player, view.view() === 'first');
+					companions.show(player, view.view() === 'first', pit.training());
 					field?.companion(petKind(player.pet), player.petStatus);
 				}
 				names.set(row.k, row.tie === 'mate' ? `◆ ${player.name} · ${row.hp} HP` : `${player.name} · L${player.level}${mine ? ' (you)' : ''}`);

@@ -171,6 +171,28 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		await page.waitForFunction(() => window.mobpit.client.render().some(e =>
 			e.fields.name === 'Walker' && e.fields.pet === 4));
 		assert.equal(await page.evaluate(() => window.mobpit.pit.me().fields.pet), 0);
+		// Holding A while closing the roster must not also jump. A held B
+		// closes the menu without changing the new selection.
+		const book = pad.locator('#pit-pet-list');
+		const pressOnce = async key => { await press(); await press(key); };
+		await pressOnce(9);
+		await book.waitFor();
+		await pressOnce(13);
+		assert.equal(await pad.evaluate(() => document.activeElement.dataset.kind), '5');
+		await pressOnce(0);
+		await current(5);
+		await book.waitFor({ state: 'hidden' });
+		await press(0);
+		assert.equal(await pad.evaluate(() => {
+			const { air, held } = window.mobpit.pit.me().fields;
+			return air === 0 && !held;
+		}), true);
+		await pressOnce(9);
+		await pressOnce(1);
+		await book.waitFor({ state: 'hidden' });
+		await current(5);
+		await pressOnce(14);
+		await current(4);
 		// Draw a firearm. Right now changes weapons and Up holsters it.
 		// Neither can change the current companion or blast the floor.
 		await press();
@@ -264,6 +286,79 @@ test('pet orders and the character preview still work while the world frame is p
 		await page.evaluate(() => window.resumePortrait());
 		await page.waitForFunction(old => window.mobpit.renderer.info() !== old, frame);
 		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('only the owner sees bond XP and both players see a confirmed charm', { timeout: 120_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'Sage', 'pit.0.0',
+			{ world: 'habitats', camera: 'close', explore: '1' }, undefined, { hasTouch: true });
+		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
+		const list = page.locator('#pit-pet-list');
+		const choose = page.getByRole('button', { name: 'Choose companion' });
+		const star = list.getByRole('button', { name: /Star.*Pounce/ });
+		await choose.tap();
+		await list.getByRole('button', { name: /Miso · Cat/ }).tap();
+		await page.locator('.pit-companion[data-pet="4"]').waitFor();
+		// Approach the nearest patrol before attacking. It can wander
+		// outside Pounce range while a cold WebGPU renderer starts.
+		await page.waitForFunction(() => !!window.mobpit.pit.profile());
+		await page.keyboard.down('KeyW');
+		try {
+			await page.waitForFunction(() => {
+				const { pit, client, renderer } = window.mobpit;
+				const owner = pit.me().fields;
+				const mob = client.render().filter(e => !e.stale && e.zoneId === pit.room() &&
+					e.fields.tier && e.fields.hp).map(({ fields }) => ({
+					x: fields.x - owner.x, y: fields.y - owner.y
+				})).sort((a, b) => Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y))[0];
+				if (!mob) return false;
+				renderer.setCamera(Math.atan2(-mob.y, -mob.x), 1.13, 4.5);
+				return Math.hypot(mob.x, mob.y) < 4.6;
+			});
+		} finally {
+			await page.keyboard.up('KeyW');
+		}
+		await page.locator('.pet-power').tap();
+		await page.waitForFunction(() => (window.mobpit.pit.me().fields.pet_status >> 8 & 15) > 0);
+		await page.waitForFunction(() => window.mobpit.pit.training()?.xp[3] >= 10);
+		await page.locator('.pet-earned-toast').tap();
+		assert.equal(await list.locator('.pet-bond').textContent(), 'Bond 2');
+		assert.equal(await star.isDisabled(), true, 'no change during ability recovery');
+		const peer = await openPit(h, 'webgpu', 'Birch', 'pit.0.0', { world: 'grid', explore: '1' });
+		await page.bringToFront();
+		await page.setViewportSize({ width: 844, height: 390 });
+		await list.getByRole('button', { name: 'Silver coat' }).tap();
+		await star.tap();
+		const visibleGear = async expected => {
+			await page.waitForFunction(gear => window.mobpit.pit.me().fields.pet === gear, expected);
+			await peer.page.waitForFunction(gear => window.mobpit.client.render().some(e =>
+				e.fields.name === 'Sage' && e.fields.pet === gear), expected);
+		};
+		await visibleGear(4 | 1 << 3 | 2 << 5);
+		const skills = list.locator('.pet-skills dd');
+		assert.match(await skills.nth(1).textContent(), /^30 damage/);
+		assert.equal(await star.getAttribute('aria-pressed'), 'true');
+		assert.equal(await list.evaluate(el => {
+			const r = el.getBoundingClientRect();
+			return r.top >= 0 && r.bottom <= innerHeight && el.scrollWidth === el.clientWidth;
+		}), true);
+		assert.deepEqual(await peer.page.evaluate(() => [...window.mobpit.pit.training().xp]), [0, 0, 0, 0, 0]);
+		await page.setViewportSize({ width: 360, height: 640 });
+		const fang = list.getByRole('button', { name: /Fang.*Rake/ });
+		await fang.tap();
+		await visibleGear(4 | 1 << 3 | 1 << 5);
+		assert.match(await skills.first().textContent(), /^6 damage/);
+		assert.match(await skills.nth(1).textContent(), /^26 damage/);
+		const remove = list.getByRole('button', { name: 'Remove' });
+		await remove.focus();
+		await page.keyboard.press('Enter');
+		await visibleGear(4 | 1 << 3);
+		await list.locator('.pet-charm[data-charm="1"]:focus').waitFor();
+		assert.deepEqual([...errors, ...peer.errors], []);
 	} finally {
 		await h.stop();
 	}
