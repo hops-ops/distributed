@@ -185,7 +185,8 @@ where
         tx.commit()
             .await
             .map_err(|e| protocol_storage_error::<DB>("commit snapshot rebuild", e))?;
-        self.publish_read_model_change(crate::read_model::ReadModelChange { tables });
+        // A rebuild may write every row, so it names tables only.
+        self.publish_read_model_change(crate::read_model::ReadModelChange::new(tables));
         Ok(plan.rows.len())
     }
 }

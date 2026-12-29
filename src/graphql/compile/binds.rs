@@ -82,14 +82,15 @@ pub(super) fn operand_to_bind(
 ) -> Result<BindValue, String> {
     match op {
         Operand::Lit(lit) => for_column(lit_to_bind(lit)?, column_type),
-        Operand::Claim(c) => {
-            let raw = session
-                .get(&c.header)
-                .or_else(|| session.get(&c.header.to_ascii_lowercase()))
-                .ok_or_else(|| format!("missing claim `{}`", c.header))?;
-            parse_claim(raw, column_type)
-        }
+        Operand::Claim(c) => parse_claim(claim_text(&c.header, session)?, column_type),
     }
+}
+
+pub(super) fn claim_text<'s>(claim: &str, session: &'s Session) -> Result<&'s str, String> {
+    session
+        .get(claim)
+        .or_else(|| session.get(&claim.to_ascii_lowercase()))
+        .ok_or_else(|| format!("missing claim `{claim}`"))
 }
 
 fn lit_to_bind(lit: &LitValue) -> Result<BindValue, String> {
@@ -103,7 +104,7 @@ fn lit_to_bind(lit: &LitValue) -> Result<BindValue, String> {
     })
 }
 
-fn parse_claim(raw: &str, column_type: &ColumnType) -> Result<BindValue, String> {
+pub(crate) fn parse_claim(raw: &str, column_type: &ColumnType) -> Result<BindValue, String> {
     match column_type {
         ColumnType::Integer | ColumnType::UnsignedInteger => raw
             .parse::<i64>()

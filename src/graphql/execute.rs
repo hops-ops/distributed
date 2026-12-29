@@ -27,6 +27,7 @@ use super::compile::{BindValue, ExtractedQueryEvidence};
 #[cfg(all(feature = "gateway", any(feature = "sqlite", feature = "postgres")))]
 use super::delivery::{GatewayVersionStore, VersionError, VersionVector};
 use super::engine::{EngineInner, GraphqlPool};
+use super::live_engine::HeldRows;
 use super::protocol::{
     DistributedLiveMetadata, DistributedQuerySnapshot, ProtocolResponseAccumulator,
     RequestedLiveResume,
@@ -115,6 +116,9 @@ pub(crate) struct Executed {
     pub(crate) value: Value,
     /// Present exactly when a [`ProtocolRead`] was given.
     pub(crate) protocol: Option<ProtocolEvidence>,
+    /// The rows the result holds, when the plan routes commits by row and
+    /// they are all known.
+    pub(crate) held: Option<HeldRows>,
 }
 
 pub(crate) struct ProtocolEvidence {
@@ -236,12 +240,17 @@ where
         }
     }
     let (value, evidence) = fetch_value::<DB>(&mut tx, plan, primary).await?;
+    let held = plan.rows.as_ref().and_then(|rows| rows.hold(&evidence));
     let protocol = match protocol {
         None => None,
         Some(read) => Some(read_evidence::<DB>(inner, &mut tx, plan, read, evidence).await?),
     };
     tx.commit().await?;
-    Ok(Executed { value, protocol })
+    Ok(Executed {
+        value,
+        protocol,
+        held,
+    })
 }
 
 /// The result-producing statement, including dialect normalization and

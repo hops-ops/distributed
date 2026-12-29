@@ -292,7 +292,7 @@ pub fn build_role_schema(
                             &session,
                             &role,
                             &model,
-                            compile::RootKind::List,
+                            compile::RootKind::Live,
                             &selection,
                         )
                         .map_err(|error| compile_client_error(&error))?;

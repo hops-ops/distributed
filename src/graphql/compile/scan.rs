@@ -14,6 +14,8 @@ use crate::table::{
 };
 
 use super::super::engine::EngineInner;
+use super::super::live_engine::RowRead;
+use super::binds::claim_text;
 use super::dialect::{join_predicate_direct, join_predicate_m2m_pairs};
 use super::CompileError;
 
@@ -35,6 +37,9 @@ pub(super) struct ModelScan<'a> {
     /// relationships the privilege cannot select.
     pub(super) schema: &'a TableSchema,
     pub(super) grant: &'a SurfaceModel,
+    /// The root of a live read, which needs its rows' identities to know
+    /// which commits alter it.
+    pub(super) live: bool,
 }
 
 impl<'a> ModelScan<'a> {
@@ -59,7 +64,22 @@ impl<'a> ModelScan<'a> {
             role,
             schema: &entry.schema,
             grant,
+            live: false,
         })
+    }
+
+    /// The rows of this scan as the live engine routes commits to them.
+    pub(super) fn row_read(&self) -> Result<RowRead, CompileError> {
+        let shape = self
+            .inner
+            .change_hub
+            .shape(self.schema, self.grant.row_policy.filter());
+        let claims = shape
+            .claims()
+            .iter()
+            .map(|claim| claim_text(claim, self.session).map(str::to_string))
+            .collect::<Result<_, _>>()?;
+        Ok(RowRead::new(shape, claims))
     }
 
     /// The relationship's target as this privilege may read it, or `None`
