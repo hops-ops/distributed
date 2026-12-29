@@ -2,6 +2,29 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
+// Count actual mesh transfers on one client. The other must still play
+// with no worker, including after several switches and coat changes.
+function traceMeshes(blocked) {
+	window.petMeshes = [];
+	window.Worker = class extends Worker {
+		constructor(url, ...options) {
+			if (String(url).includes('companion-worker') && blocked) {
+				window.petMeshes.push('blocked');
+				throw new Error('Companion worker unavailable');
+			}
+			super(url, ...options);
+			if (!String(url).includes('companion-worker')) return;
+			this.postMessage = (request, ...args) => {
+				this.addEventListener('message', ({ data }) => {
+					const valid = data.value?.length && data.value.every(a => ArrayBuffer.isView(a) && a.byteLength);
+					window.petMeshes.push(valid ? request.kind : 'invalid');
+				}, { once: true });
+				super.postMessage(request, ...args);
+			};
+		}
+	};
+}
+
 // Use both scene configurations. The shadow pass is only present in Habitats.
 test('summon, swap and recall follow the owner on both WebGPU clients', { timeout: 180_000 }, async () => {
 	const h = await startBrowserPit();
@@ -24,6 +47,8 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 			() => window.mobpit.pit.arrival.snapshot()?.status === 'playable'
 		)));
 		await selection(0);
+		await page.evaluate(traceMeshes, false);
+		await peer.page.evaluate(traceMeshes, true);
 		await page.keyboard.press('Digit7');
 		await selection(1);
 		const call = page.locator('.pit-companion button').first();
@@ -210,6 +235,9 @@ test('summon, swap and recall follow the owner on both WebGPU clients', { timeou
 		await press();
 		await current(4);
 		assert.deepEqual(await pad.evaluate(() => window.petBlasts), []);
+		await page.waitForFunction(() => window.petMeshes.length >= 5);
+		assert.deepEqual(await page.evaluate(() => window.petMeshes.slice().sort()), [1, 2, 3, 4, 5]);
+		assert.deepEqual(await pad.evaluate(() => window.petMeshes), ['blocked']);
 		assert.deepEqual([...owner.errors, ...peer.errors], []);
 	} finally {
 		await h.stop();

@@ -2,14 +2,13 @@
 //! lives under the body root, independent of equipment and first-person hide.
 use super::companion_cues::{Cue, Ribbons, Signal};
 use super::*;
-use crate::raptor::{flight, talons, Plumage};
+use crate::raptor::{flight, talons};
 use distributed_game_three::three_rs_wasm::{
     material::MeshStandardMaterial, shadow::ShadowProgram,
 };
 
 pub(super) struct Flock {
     pub(super) material: Arc<Material>,
-    shapes: [Option<Arc<BufferGeometry>>; 4],
     guards: [Arc<BufferGeometry>; 2],
 }
 
@@ -23,14 +22,15 @@ pub(super) struct Bird {
     bob: f64,
 }
 
-pub(super) struct Frame {
+pub(super) struct Frame<'a> {
+    pub models: &'a mut companion_models::Models,
     pub eye: Vector3,
     pub owner: Vector3,
     pub dt: f64,
     pub reduced: bool,
 }
 
-fn step(e: &Drawn, frame: Frame, socket: Option<(Vector3, f64)>) -> flight::Frame {
+fn step(e: &Drawn, frame: Frame<'_>, socket: Option<(Vector3, f64)>) -> flight::Frame {
     let speed = f64::from(e.vx.hypot(e.vy));
     let still = speed < 0.09
         && !e.airborne
@@ -77,12 +77,6 @@ fn signal(action: u8, sample: &flight::Pose, reduced: bool) -> Option<Signal> {
     })
 }
 
-fn mesh(model: Plumage) -> Result<Arc<BufferGeometry>, String> {
-    let mut geometry = mesh_from(model.positions, model.uv, model.indices)?;
-    set_fibre_colors(&mut geometry, &model.colors)?;
-    Ok(Arc::new(geometry))
-}
-
 impl Flock {
     pub async fn new(gpu: &GpuApp, climate: Option<&GpuBuffer>) -> Result<Self, String> {
         let color = ShaderProgram::with_surface(
@@ -123,8 +117,10 @@ impl Flock {
         }
         Ok(Self {
             material: Arc::new(Material::Standard(mat)),
-            shapes: Default::default(),
-            guards: [mesh(talons::guard(false))?, mesh(talons::guard(true))?],
+            guards: [
+                companion_models::plumage(talons::guard(false))?,
+                companion_models::plumage(talons::guard(true))?,
+            ],
         })
     }
 
@@ -134,7 +130,7 @@ impl Flock {
         ribbons: &Ribbons,
         body: &mut Body,
         e: &Drawn,
-        frame: Option<Frame>,
+        frame: Option<Frame<'_>>,
         indoors: impl Fn(Vector3) -> bool,
     ) -> Result<(), String> {
         let kind = if frame.is_some() { e.companion() } else { 0 };
@@ -159,15 +155,11 @@ impl Flock {
             (Vector3::Y * 1.8, false)
         };
         let detail = e.portrait() || frame.eye.distance(at) < if was_close { 8.4 } else { 6.95 };
-        let slot = &mut self.shapes[usize::from(kind - 1) * 2 + usize::from(detail)];
-        if slot.is_none() {
-            *slot = Some(mesh(Plumage::build(kind == 2, detail))?);
-        }
-        let shape = slot.as_ref().ok_or("missing plumage")?;
+        let (shape, detail) = frame.models.select(kind, detail)?;
         let leather = &self.guards[usize::from(detail)];
         if let Some(bird) = &mut body.bird {
             if detail != bird.detail {
-                for (id, geometry) in [(bird.node, shape), (bird.guard, leather)] {
+                for (id, geometry) in [(bird.node, &shape), (bird.guard, leather)] {
                     let node = gpu.scene_mut().get_mut(id).map_err(|e| e.to_string())?;
                     if let NodeKind::Mesh(m) = &mut node.kind {
                         m.geometry = Arc::clone(geometry);
@@ -179,7 +171,7 @@ impl Flock {
             let node = gpu
                 .spawn_with_material(
                     body.root,
-                    Arc::clone(shape),
+                    shape,
                     Arc::clone(&self.material),
                     Default::default(),
                 )

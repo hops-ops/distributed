@@ -49,6 +49,7 @@ import { wardrobe, type FittingRoom } from './wardrobe.ts';
 import { itemName, read, wearing, type Catalog } from './outfit.ts';
 import { rarity, readyFrame } from './encounter.ts';
 import { companionHud } from './companion.ts';
+import { companionBuilder } from './companion-preparation.ts';
 import { FieldPad } from './field-pad.ts';
 import { petCoat, petKind } from './companion-input.ts';
 import { encounterHud } from './encounter-hud.ts';
@@ -119,6 +120,8 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 	setFramePixels(pixels: number): void;
 	spareShaders(): void;
 	prepareMore(): void;
+	setCompanionBuilder?(build: ReturnType<typeof companionBuilder>): void;
+	prepareCompanion?(kind: number): void;
 	stageTerrain?(seed: number, x: number, y: number, heights: Float32Array): boolean;
 	primePrediction?(seed: number, x: number, y: number): boolean;
 	setFollow(x: number, up: number, y: number, dtMs: number): void;
@@ -374,8 +377,14 @@ async function loadRenderer() {
 		const loader = () => avatarLoader(inputEvents.signal, () => activeView, prepare, cover.progress);
 		let library = deferAvatars ? undefined : loader();
 		const loadAvatars = (view: PitView) => (library ??= loader())(view);
-		const mount = () => glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield,
-			habitats && bindings && glue.carveGuardians ? prepareGuardians(bindings) : undefined);
+		const mount = async () => {
+			const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield,
+				habitats && bindings && glue.carveGuardians ? prepareGuardians(bindings) : undefined);
+			if (bindings && typeof Worker !== 'undefined') {
+				view.setCompanionBuilder?.(companionBuilder(bindings, inputEvents.signal));
+			}
+			return view;
+		};
 		const view = await mount();
 		return { step: glue.pitStepFields, view, glue, loadAvatars, terrain, mount };
 	} catch (error) {
@@ -1018,7 +1027,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	let priorOrbit: Float64Array | undefined;
 	const companions = companionHud(panels.xpPanel, signal,
-		(): boolean => airfield || paused() || arms.modal || !!living?.browsing(), () => client.authority?.connection.canSendInput() ?? false);
+		(): boolean => airfield || paused() || arms.modal || !!living?.browsing(),
+		() => client.authority?.connection.canSendInput() ?? false, kind => activeView?.prepareCompanion?.(kind));
 	const arena = encounterHud({
 		stack: panels.top,
 		pit,

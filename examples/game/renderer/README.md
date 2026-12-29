@@ -196,6 +196,17 @@ draws or shader compilation. To regenerate the portrait atlas after changing
 an animal, run `node renderer/companion-portraits.mjs` from this demo
 after building the renderer and installing the client browser dependencies.
 
+One [model cache](src/render/companion_models.rs) serves all owners.
+A selection starts a [worker](../client/src/mobpit/companion-worker.ts)
+while the order travels to the room. Another player's animal requests
+detail when it first comes close. The worker uses the same compiled
+WebAssembly module as the game and transfers the vertex and index arrays.
+The page runs one job at a time and releases the worker after each transfer.
+An animal can already move, land a hit or take off on its distant mesh.
+Swapping in the detailed mesh keeps its pose and action clock intact.
+Blocked workers and standalone replays build on the page. The shadow and
+colour passes bind the same buffers, with the pigment in the spare tangent.
+
 [Quadrupeds](src/quadruped.rs) share one close mesh and one distant mesh per
 species. The [skin builder](src/quadruped/volume.rs) joins the torso, neck
 and legs into one surface. On the close mesh the [groom](src/quadruped/groom.rs)

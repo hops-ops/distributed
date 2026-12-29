@@ -10,7 +10,8 @@ const paw = 'M12 10c-3 0-8 6-8 9 0 5 6 1 8 1s8 4 8-1c0-3-5-9-8-9M1 9a2 3 0 1 0 4
 const icon = (path: string) => `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="${path}"/></svg>`;
 
 /** Selection, contact and cooldowns come from the authoritative player snapshot. */
-export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: () => boolean, connected: () => boolean) {
+export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: () => boolean,
+	connected: () => boolean, prepare: (kind: number) => void) {
 	const row = document.createElement('div');
 	row.className = 'pit-companion';
 	row.innerHTML = `
@@ -97,6 +98,7 @@ export function companionHud(parent: HTMLElement, signal: AbortSignal, blocked: 
 	const choose = (kind: number) => {
 		if (blocked() || call.disabled) return;
 		menu(false);
+		if (kind) prepare(kind);
 		orders.choose(kind, performance.now());
 	};
 	const cycle = (step = 1) => {

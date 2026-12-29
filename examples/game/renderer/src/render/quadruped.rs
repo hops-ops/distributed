@@ -2,7 +2,7 @@
 //! programs. Only the pose and transform change as each owner moves.
 use super::companion_cues::{Cue, Ribbons, Signal};
 use super::*;
-use crate::quadruped::{Animal, Breed, Exposure, Motion, Stride, Track};
+use crate::quadruped::{Breed, Exposure, Motion, Stride, Track};
 use distributed_game_three::three_rs_wasm::{
     material::MeshStandardMaterial, shadow::ShadowProgram,
 };
@@ -10,7 +10,6 @@ use game_sim::mobpit::companion::{GroundPose, DOG, GOAT};
 
 pub(super) struct Herd {
     pub(super) material: Arc<Material>,
-    shapes: [Option<Arc<BufferGeometry>>; 6],
 }
 
 pub(super) struct Walker {
@@ -35,6 +34,7 @@ pub(super) type Contacts = [[[f32; 4]; 6]; 4];
 pub(super) const EMPTY: Contacts = [[[0.; 4]; 6]; 4];
 
 pub(super) struct Frame<'a> {
+    pub models: &'a mut companion_models::Models,
     pub rooms: &'a HashMap<(i32, i32), RoomChunk>,
     /// Eye relative to the owner, in render coordinates.
     pub eye: Vector3,
@@ -147,7 +147,6 @@ impl Herd {
         }
         Ok(Self {
             material: Arc::new(Material::Standard(mat)),
-            shapes: Default::default(),
         })
     }
 
@@ -184,27 +183,12 @@ impl Herd {
         let [x, y, z] = step.offset.map(f64::from);
         let distance = frame.eye.distance(Vector3::new(x, z, -y));
         let detail = (e.mine && e.pet_focus) || distance < if was_close { 9. } else { 7.6 };
-        let slot = &mut self.shapes[usize::from(kind - DOG) * 2 + usize::from(detail)];
-        if slot.is_none() {
-            let model = Animal::build(breed, detail);
-            let mut mesh = attribute_mesh(model.positions, model.uv, model.indices)?;
-            for (name, data, size) in [
-                ("normal", model.normals, 3),
-                ("uv1", model.chart, 2),
-                ("uv2", model.fibre, 2),
-            ] {
-                let buffer = BufferAttribute::new(data, size, false).map_err(|e| e.to_string())?;
-                mesh.set_attribute(name, Attribute::F32(buffer));
-            }
-            set_fibre_colors(&mut mesh, &model.colors)?;
-            *slot = Some(Arc::new(mesh));
-        }
-        let shape = slot.as_ref().ok_or("missing companion geometry")?;
+        let (shape, detail) = frame.models.select(kind, detail)?;
         if body.walker.is_none() {
             let node = gpu
                 .spawn_with_material(
                     body.root,
-                    Arc::clone(shape),
+                    Arc::clone(&shape),
                     Arc::clone(&self.material),
                     Default::default(),
                 )
@@ -298,7 +282,7 @@ impl Herd {
         node.matrix_world_needs_update = true;
         if let NodeKind::Mesh(m) = &mut node.kind {
             if w.detail != detail {
-                m.geometry = Arc::clone(shape);
+                m.geometry = shape;
                 w.detail = detail;
             }
             Arc::make_mut(&mut m.materials[0])

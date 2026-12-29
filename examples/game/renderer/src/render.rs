@@ -68,6 +68,7 @@ mod portrait;
 mod quadruped;
 use portrait::Portrait;
 mod companion_cues;
+mod companion_models;
 mod raptor;
 mod replica;
 mod shards;
@@ -2229,6 +2230,7 @@ struct Inner {
     avatar_program: avatar::Programs,
     flock: raptor::Flock,
     pet_signals: companion_cues::Ribbons,
+    pet_models: companion_models::Models,
     herd: quadruped::Herd,
     pet_camera: Option<Portrait>,
     pet_warmup: Option<Object3D>,
@@ -2409,6 +2411,7 @@ impl Inner {
             flock,
             herd,
             pet_signals,
+            pet_models: Default::default(),
             pet_camera: None,
             pet_warmup: None,
             tint: 0,
@@ -3942,6 +3945,7 @@ impl Inner {
             body,
             &entity,
             (near && !ghost).then_some(raptor::Frame {
+                models: &mut self.pet_models,
                 eye: eye - position,
                 owner: Vector3::new(
                     f64::from(entity.rx) * f64::from(ROOM_SIZE) + f64::from(entity.x),
@@ -3962,6 +3966,7 @@ impl Inner {
             body,
             &entity,
             quadruped::Frame {
+                models: &mut self.pet_models,
                 rain: self.environment.as_ref().map_or(0., |env| env.air.rain),
                 rooms: &self.rooms,
                 eye: eye - position,
