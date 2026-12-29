@@ -223,6 +223,9 @@ type Controls = { mx: number; my: number; buttons: number; shot: number };
 export class DrivePacing {
 	private previous?: Controls;
 	private phase = 0;
+	/** A repeated command is stretched over several draws. The displayed
+	 * car should follow that interpolation, even at full wheel speed. */
+	stretched = false;
 	private readonly capacity: number;
 
 	constructor(capacity: number) {
@@ -232,6 +235,7 @@ export class DrivePacing {
 	reset(): void {
 		this.previous = undefined;
 		this.phase = 0;
+		this.stretched = false;
 	}
 
 	/** Interpolation time for this step, or undefined to hold a duplicate.
@@ -244,7 +248,9 @@ export class DrivePacing {
 		// Full rate through half the queue. Reserve four changes (e.g.
 		// brake, release, turn, straighten) even if replies stop entirely.
 		const reserve = Math.min(4, Math.floor(this.capacity / 4));
-		const rate = Math.min(1, Math.max(0, (this.capacity - reserve - pending) / (this.capacity / 2 - reserve)));
+		const window = Math.max(1, this.capacity / 2 - reserve);
+		const slots = this.capacity - reserve - pending;
+		const rate = Math.min(1, Math.max(0, slots / window));
 		if (changed || rate === 1) {
 			this.phase = 0;
 		} else {
@@ -253,8 +259,13 @@ export class DrivePacing {
 			this.phase -= 1;
 		}
 		this.previous = input;
-		// An urgent change always starts immediately. Repeated steps can
-		// interpolate across the longer interval when the server falls behind.
-		return changed ? tickMs : tickMs / Math.max(1 / 6, rate);
+		this.stretched = !changed && rate < 1;
+		if (!this.stretched) return tickMs;
+		// At the tail of the queue a duplicate may cost more than six
+		// ticks. Cover the gap until the next available step, including
+		// the slot we just consumed. New input interrupts this blend.
+		const ticks = slots > window / 6 ? 1 / rate :
+			Math.ceil((1 - this.phase) * window / Math.max(1, slots - 1));
+		return tickMs * Math.max(1, ticks);
 	}
 }

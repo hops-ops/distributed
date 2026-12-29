@@ -221,7 +221,8 @@ test('a long drive with no replies leaves room to brake, release and turn withou
 		const ms = drive.interval({ ...gas, yaw: i / 10 }, pending, tick);
 		if (i < 45) assert.equal(ms, tick);
 		if (ms !== undefined) {
-			assert.ok(ms >= tick && ms <= 200.001);
+			assert.ok(ms >= tick && ms <= tick * 41);
+			assert.equal(drive.stretched, ms > tick);
 			pending++;
 		}
 	}
@@ -233,6 +234,29 @@ test('a long drive with no replies leaves room to brake, release and turn withou
 	assert.equal(drive.interval(gas, 0, tick), tick, 'promptly resumes at full rate');
 	drive.reset();
 	assert.equal(drive.interval(gas, 88, tick), tick, 'another driver starts fresh');
+});
+
+test('the final repeat slots interpolate across slow replies and a brake interrupts immediately', () => {
+	const drive = new DrivePacing(90);
+	const tick = 1000 / 30;
+	const gas = { mx: 0, my: 127, buttons: 0, shot: 0 };
+	assert.equal(drive.interval(gas, 0, tick), tick);
+	let age = 0;
+	let span = 0;
+	let pending = 82;
+	for (let i = 0; i < 160; i++) {
+		age++;
+		const ms = drive.interval(gas, pending, tick);
+		if (ms === undefined) continue;
+		if (span) assert.ok(Math.abs(age - span) <= 1, `${age} ticks until next input, ${span} interpolated`);
+		assert.ok(drive.stretched);
+		span = ms / tick;
+		age = 0;
+		pending++;
+	}
+	assert.equal(pending, 86);
+	assert.equal(drive.interval({ ...gas, buttons: 1 }, pending, tick), tick);
+	assert.equal(drive.stretched, false);
 });
 
 test('a busy authority can drain the replay queue without a burst of stale commands', () => {

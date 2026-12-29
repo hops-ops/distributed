@@ -405,6 +405,7 @@ impl Inner {
                         heading: f64::from(d.yaw()),
                     },
                     dt,
+                    e.stretched,
                 );
             e.x = (sample.point[0] - x) as f32;
             e.y = (sample.point[1] - y) as f32;

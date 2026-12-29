@@ -22,7 +22,7 @@ pub(crate) struct Suspension {
 }
 
 impl Suspension {
-    pub fn update(&mut self, actual: Sample, dt: f64) -> Sample {
+    pub fn update(&mut self, actual: Sample, dt: f64, stretched: bool) -> Sample {
         let reset = self.last.is_none()
             || dt > 0.21
             || self
@@ -39,6 +39,23 @@ impl Suspension {
             return actual;
         }
         let shown = &mut self.shown;
+        if stretched {
+            // A single 30 Hz command can take over a second to display
+            // while room replies are late. Its simulation velocity is
+            // still full speed. Integrating that velocity races past the
+            // endpoint and then pulls the camera back on every step.
+            self.age = 0.;
+            self.rate = 0.;
+            let follow = 1. - (-dt * 22.).exp();
+            for i in 0..3 {
+                let advance = (actual.point[i] - shown.point[i]) * follow;
+                shown.point[i] += advance;
+                let speed = (advance / dt.max(0.001)).clamp(-16., 16.);
+                shown.velocity[i] += (speed - shown.velocity[i]) * follow;
+            }
+            shown.heading = wrap(shown.heading + wrap(actual.heading - shown.heading) * follow);
+            return *shown;
+        }
         let moved = previous.point != actual.point || previous.heading != actual.heading;
         self.age += dt;
         if moved {
@@ -155,7 +172,7 @@ mod tests {
                     velocity: [14., 0., 0.],
                     heading: wrap(2.9 + time * 0.4),
                 };
-                let sample = filter.update(last, dt);
+                let sample = filter.update(last, dt, false);
                 if i > hz / 2 {
                     let stride = (sample.point[0] - previous) / (14. * dt);
                     worst = worst.max((stride - 1.).abs());
@@ -166,11 +183,37 @@ mod tests {
             }
             assert!(worst < 0.17, "{hz} Hz variation {worst}");
             for _ in 0..hz {
-                filter.update(last, dt);
+                filter.update(last, dt, false);
             }
             assert!((filter.shown.point[0] - last.point[0]).abs() < 0.001);
         }
     }
+    #[test]
+    fn slowed_replay_never_drives_beyond_a_command_or_rolls_back_toward_it() {
+        for speed in [-4.7_f64, 14.9] {
+            let step = speed / 30.;
+            let mut filter = Suspension::default();
+            let mut last = -2400.;
+            for i in 0..=360 {
+                let goal = -2400. + step * (f64::from(i) / 82.).min(3.);
+                let pose = filter.update(
+                    Sample {
+                        point: [800., goal, 0.],
+                        velocity: [0., speed, 0.],
+                        heading: 1.57,
+                    },
+                    1. / 60.,
+                    true,
+                );
+                assert!((pose.point[1] - last) * speed >= 0.);
+                assert!((goal - pose.point[1]) * speed >= 0.);
+                last = pose.point[1];
+            }
+            assert!((last - (-2400. + 3. * step)).abs() < 1e-5);
+            assert!(filter.shown.velocity[1].abs() < 1e-4);
+        }
+    }
+
     #[test]
     fn a_teleport_or_a_suspended_tab_resets_the_estimate() {
         let mut suspension = Suspension::default();
@@ -178,13 +221,13 @@ mod tests {
             velocity: [13., 0., 0.],
             ..Default::default()
         };
-        suspension.update(v, 0.);
+        suspension.update(v, 0., false);
         for (dt, x) in [(0.016, 124.), (2., 125.)] {
             let new = Sample {
                 point: [x, 0., 0.],
                 ..v
             };
-            assert_eq!(suspension.update(new, dt).point, new.point);
+            assert_eq!(suspension.update(new, dt, false).point, new.point);
         }
     }
 }

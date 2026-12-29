@@ -5805,6 +5805,8 @@ struct Drawn {
     #[serde(default)]
     pending_exit: u8,
     #[serde(default)]
+    stretched: bool,
+    #[serde(default)]
     dents: u32,
     #[serde(default)]
     throttle: f32,
