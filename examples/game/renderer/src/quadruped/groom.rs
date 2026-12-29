@@ -79,11 +79,17 @@ impl Breed {
                     0.038
                 };
                 let down = ease(eye.y + 0.052, eye.y - 0.078, p.y);
+                let throat = if goat {
+                    1.
+                } else {
+                    1. - 0.78 * ease(0.46, 0.363, p.x) * ease(eye.y - 0.044, eye.y - 0.103, p.y)
+                };
                 let direction = vec3(-1., 0.36 - down, side * (0.56 - 0.45 * cheek));
                 Guide {
                     direction,
                     length: (0.006 + plume * cheek)
                         * short
+                        * throat
                         * (0.92 - 0.45 * ease(eye.y + 0.049, eye.y + 0.091, p.y)),
                     lift: 0.146 + 0.161 * cheek,
                 }

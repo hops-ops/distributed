@@ -427,7 +427,12 @@ impl Motion {
             clearance + (self.tail_lift - clearance).max(0.) * (-dt * 12.).exp()
         };
         let jaw = if dog {
-            beat.dog_jaw(0.074 + 0.035 * breath + 0.21 * bark + 0.08 * running)
+            // Pant more quickly than the rib cage moves. Pause for a
+            // few quiet breaths once seated, and close up to swim.
+            let pause = lower * ease(-0.06, 0.67, (idle * 0.982).cos()) * relax;
+            let flutter = 0.021 * (idle * 9.6).sin() * relax;
+            let pant = 0.119 + 0.017 * breath + flutter + 0.067 * running;
+            beat.dog_jaw(pant * (1. - pause) * (1. - self.water) + 0.21 * bark)
         } else {
             (0.042 + 0.034 * (idle * 6.4).sin()) * graze + 0.14 * impact
         };
@@ -555,6 +560,40 @@ mod tests {
             rain: 0.,
             reduced: false,
         }
+    }
+
+    #[test]
+    fn panting_pauses_at_rest_and_stops_in_water() {
+        let mut dog = Motion::new(Breed(DOG), 71);
+        let mut closed = false;
+        let mut resumed = false;
+        let mut last = 0.;
+        let stride = || ground_stride(1. / 60., 0., Root::default());
+        for i in 0..(60 * 14) {
+            let pose = dog.sample(stride(), |_| Some(0.));
+            let angle = pose.rows[3][2];
+            if i > 0 {
+                assert!((angle - last).abs() < 0.022);
+            }
+            if pose.rows[1][3] > 0.94 {
+                closed |= angle < 0.005;
+                resumed |= closed && angle > 0.095;
+            }
+            last = angle;
+        }
+        assert!(closed && resumed);
+        for _ in 0..60 {
+            last = dog
+                .sample(
+                    Stride {
+                        swimming: true,
+                        ..stride()
+                    },
+                    |_| Some(0.),
+                )
+                .rows[3][2];
+        }
+        assert!(last < 0.005);
     }
 
     #[test]

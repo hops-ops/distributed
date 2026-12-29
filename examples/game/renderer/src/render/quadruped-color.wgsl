@@ -305,9 +305,12 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         return vec4(pigment*(1.+.52*wear),base.a);
     }
     if part==20. {
-        let taste=comb(p.xz*vec2(517.,772.))*(1.-smoothstep(.001,.003,spread));
-        fibre_height=taste*.00016;
-        return vec4(pigment*(1.+taste*.21),base.a);
+        let grain=vec2(around*78.,lengthwise*106.);
+        let taste=comb(grain)*(1.-smoothstep(.001,.003,spread));
+        let ripple=comb(grain*vec2(.23,.15));
+        fibre_height=taste*.00021+ripple*.00014;
+        pigment*=1.+.21*taste+.13*ripple;
+        return vec4(pigment,base.a);
     }
     if part==5. && distance<4. {
         // Fine pores break up the wet reflection across the nose leather.

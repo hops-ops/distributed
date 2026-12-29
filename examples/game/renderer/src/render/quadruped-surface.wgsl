@@ -40,9 +40,9 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         m.thickness=vec4(.27,.011,.64,3.2);
         m.thickness_scale=select(.72,2.,part==3)*(1.-.52*damp);
     }
-    if part==4 || part==5 || metal {
+    if part==4 || part==5 || part==20 || metal {
         let ray=(transpose(u.view)*vec4(reflect(-v,m.normal),0.)).xyz;
-        let reflectivity=select(1.,cornea,eye);
+        let reflectivity=select(select(1.,.42,part==20),cornea,eye);
         let sky=smoothstep(.04,.64,ray.y)*(.027+edge*.085)*reflectivity*(1.-.71*evening());
         m.emissive+=vec3(.57,.76,1.)*sky*select(1.,.35,part==5);
         if eye {

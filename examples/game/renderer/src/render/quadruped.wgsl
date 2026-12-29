@@ -126,11 +126,24 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
                 q=vec3(beard,q.z+drop*(.002*u.custom[15].w+.005*sin(2.8*info.z)));
             }
             if joint==20 {
-                let tip=smoothstep(.56,.679,p.x);
-                let tuck=max(smoothstep(.165,.31,tail.z),clamp(-info.w,0.,1.));
-                q.x-=tip*.068*tuck;
-                q.y+=tip*(.066*tail.z-.004+.005*sin(info.z*8.3)*min(tail.z*8.,1.));
-                q.z+=tip*(.004*sin(info.z*3.3)-.002*u.custom[15].w);
+                let tip=smoothstep(.29,.98,uv.y);
+                let close=1.-smoothstep(.025,.083,tail.z);
+                let bark=smoothstep(.217,.31,tail.z);
+                let tuck=max(max(close,bark),clamp(-info.w,0.,1.));
+                // Pull the tongue up behind the teeth before the jaws meet.
+                let rest=vec3(.51+.068*uv.y,.639+.003*tip+.012*close,p.z*.83);
+                let pant=sin(info.z*9.6-1.7*tip);
+                let wag=sin(info.z*3.3)-.71*u.custom[15].w;
+                q.y+=tip*(.028*tail.z+.0036*pant);
+                q.z+=.004*tip*wag;
+                q.x+=.004*tip*pant;
+                q=mix(q,rest,tuck);
+            }
+            if joint==6 && info.x==3. {
+                let seal=1.-smoothstep(.014,.088,tail.z);
+                let lip=smoothstep(.482,.63,p.x)*seal;
+                q.y+=.025*lip;
+                q.x-=.009*lip;
             }
             let hinge=skull+vec2(.071,-.061);
             q=vec3(hinge+animal_turn(q.xy-hinge,-tail.z),q.z);
@@ -151,6 +164,12 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             let twist=animal_turn(d.xz,yaw);
             let tip=animal_turn(vec2(d.y,twist.y),pitch*side);
             q=base+vec3(twist.x,tip);
+        }
+        if (joint==2 || joint==21 || joint==22) && info.x==3. {
+            let seal=1.-smoothstep(.027,.102,tail.z);
+            let lip=(1.-smoothstep(.651,.684,p.y))*smoothstep(.486,.58,p.x);
+            q.y-=lip*(.005+.009*seal);
+            q.z*=1.+.118*lip*seal;
         }
         let strap=joint==8 || joint==9 || joint==19;
         let scarf=smoothstep(neck.y-.046,skull.y-.031,p.y);

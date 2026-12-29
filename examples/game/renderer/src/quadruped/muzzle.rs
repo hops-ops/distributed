@@ -183,29 +183,40 @@ impl Animal {
             let ink = mix(outer, lining, ease(0.03, -0.47, c));
             ([x, y - h * c, w * s], tint(ink, 0.57 + 0.46 * t))
         });
-        // Tongue narrows near the teeth, hangs just over the front lip
-        // and is grooved down the midline. The tip responds to panting.
-        self.patch(TONGUE, [21, 20], |t, u| {
+        // The sides curl up over the canines before the tongue rolls
+        // over the lip. Round the free end in the direction of the curl.
+        self.patch(TONGUE, [24, 24], |t, u| {
             let [x, y, h, w] = spline(
                 &[
                     [0.514, 0.646, 0., 0.],
-                    [0.544, 0.645, 0.008, 0.033],
-                    [0.587, 0.645, 0.01, 0.03],
-                    [0.622, 0.644, 0.009, 0.027],
-                    [0.649, 0.638, 0.008, 0.027],
-                    [0.669, 0.628, 0.006, 0.022],
-                    [0.68, 0.622, 0., 0.],
+                    [0.544, 0.648, 0.008, 0.032],
+                    [0.582, 0.65, 0.011, 0.031],
+                    [0.616, 0.646, 0.010, 0.027],
+                    [0.637, 0.639, 0.009, 0.0278],
+                    [0.652, 0.628, 0.008, 0.029],
+                    [0.658, 0.610, 0.007, 0.027],
+                    [0.66, 0.597, 0.005, 0.022],
+                    [0.658, 0.589, 0., 0.],
                 ],
                 t,
             );
             let (s, c) = (TAU * u).sin_cos();
-            let crease = ease(0.31, 0., s.abs()) * ease(0., 1., c);
-            let red = mix(rgb(0x682f33), rgb(0xdf8084), ease(0.24, 0.84, t));
-            let ink = tint(
-                red,
-                (0.67 + 0.33 * ease(-0.7, 0.61, c)) * (1. - crease * 0.34),
-            );
-            ([x, y + h * c - 0.0024 * crease, w * s], ink)
+            let roll = ease(0.397, 0.91, t);
+            let (down, out) = (roll * 1.49).sin_cos();
+            let rim = ease(0.58, 0.92, s.abs());
+            let groove = ease(0.42, 0., s.abs()) * ease(0., 0.83, c);
+            let fold = 0.0035 * s * s * (1. - roll) - 0.0027 * groove;
+            let lift = h * c + fold * ease(0.001, 0.005, h);
+            let reach = 0.0036 * roll * s * w / 0.029;
+            let red = mix(rgb(0x662533), rgb(0xda7676), ease(0.22, 0.72, t));
+            let bright = 0.49 + 0.51 * ease(-0.69, 0.77, c);
+            let ink = tint(red, bright * (1. - groove * 0.31 - rim * 0.13));
+            let p = [
+                x + lift * down + reach * out,
+                y + lift * out - reach * down,
+                w * s - 0.006 * roll,
+            ];
+            (p, ink)
         });
         if !self.detail {
             return;
