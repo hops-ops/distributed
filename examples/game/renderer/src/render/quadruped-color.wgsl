@@ -138,12 +138,14 @@ fn grain(s:VertexOut,part:i32,p:vec3<f32>,width:f32)->f32 {
         let end=select(select(.614,.536,cat),.599,goat);
         let split=smoothstep(.014,.059,z+.39*max(0.,p.x-end));
         let fine=smoothstep(.428,.548,p.x);
-        let under=undercoat(crown*vec2(1.32,2.13),width);
-        let away=undercoat(pad*vec2(1.42,2.31),width);
-        let ruff=undercoat(side*vec2(1.07,1.26),width);
+        // Filter across the growth direction of each patch. The hair
+        // on the bridge and pads is shorter and denser than the ruff.
+        let under=undercoat(crown*vec2(1.32,2.13),1.32*width);
+        let away=undercoat(pad*vec2(1.42,2.31),1.42*width);
+        let ruff=undercoat(side*vec2(1.07,1.26),1.07*width);
         let faces=mix(under,away,split*max(down,.56));
         let spot=comb(vec2(p.y+p.x*.71,p.z)*vec2(1067.,839.));
-        return mix(ruff,faces,forward)+spot*.36*fine*(1.-smoothstep(.00082,.0022,width));
+        return mix(ruff,faces,forward)+spot*.36*fine*(1.-smoothstep(.00082,.0022,1.25*width));
     }
     let around=(s.uv.x-round(s.uv.x))*1.25;
     let scale=select(vec2(.337,.19),vec2(.32,.62),part==7);
@@ -240,12 +242,12 @@ fn eye_color(s:VertexOut,skin:vec3<f32>,width:f32)->vec3<f32>{
 
 // The philtrum and lip split lie on the moving skin, including the
 // cleft between the two cat whisker pads. Width is in model metres.
-fn lip(p:vec3<f32>,width:f32,c:vec3<f32>)->vec3<f32> {
+fn lip(p:vec3<f32>,width:f32,c:vec3<f32>)->vec4<f32> {
     let cat=u.custom[0].x==4.;
     let goat=u.custom[0].x==5.;
     let z=abs(p.z);
     let gate=select(select(.51,.515,cat),.589,goat);
-    if p.x<gate {return c;}
+    if p.x<gate {return vec4(c,0.);}
     var edge=.644 + .012*smoothstep(.047,.073,z) + .008*smoothstep(.601,.643,p.x);
     var nose=.698;
     var thickness=.0048;
@@ -262,14 +264,24 @@ fn lip(p:vec3<f32>,width:f32,c:vec3<f32>)->vec3<f32> {
         ink=vec3(.037,.014,.013);
     }
     let philtrum=max(z-.00094,max(edge-p.y,p.y-nose));
-    let hairs=.00027*sin(p.z*835.+p.y*73.)+.00024*sin(p.z*367.-p.x*179.);
+    let hairs=(.000117*sin(p.z*835.+p.y*73.)+.000136*sin(p.z*367.-p.x*179.))*
+              (1.-smoothstep(.0011,.0034,width));
     let crack=min(philtrum,abs(p.y-edge+hairs)-thickness);
     let aa=clamp(width*.58,.00038,.0027);
     let end=smoothstep(gate,gate+.031,p.x);
     let fade=1.-smoothstep(-aa,aa,crack);
     let cushion=1.-smoothstep(.0,.006,crack);
     let cheek=1.-smoothstep(.021,.058,z)*select(.21,.982,cat || goat);
-    return mix(c,ink,end*cheek*(.26*cushion+.63*fade));
+    let mouth=end*cheek;
+    // Soften the shadow around the crease and roll a low ridge along
+    // the lower lip. Both follow the skin as the jaw moves.
+    let below=edge-p.y;
+    let roll=1.-smoothstep(.0,.0062,abs(below-.0049));
+    let plane=1.-smoothstep(.003,.016,abs(below-.0008));
+    let lift=.00081*roll-.0021*cushion-.00063*fade;
+    let shadow=(.091*plane+.141*roll)*mouth;
+    let split=mix(c*(1.-shadow),ink,mouth*(.417*cushion+.505*fade));
+    return vec4(split,mouth*lift*(1.-smoothstep(.002,.009,width)));
 }
 
 // A lock narrows toward the tip. Keep the broad strands parallel as
@@ -330,7 +342,12 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let coated=has_coat(i32(part),lengthwise);
     pigment=base.rgb;
     if coated {pigment=coat_pigment(i32(part),base.rgb);}
-    if part==2. && s.uv2.y<0. {pigment=lip(p,spread,pigment);}
+    var mouth=0.;
+    if part==2. && s.uv2.y<0. {
+        let relief=lip(p,spread,pigment);
+        pigment=relief.rgb;
+        mouth=relief.a;
+    }
     // Keep the warm ear lining visible under white and black markings.
     // The tufts along its rim still inherit the coat.
     if part==3. && s.uv2.y<0. {
@@ -380,7 +397,8 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         }
         fur*=(1.-smoothstep(7.,11.,distance))*(1.+.21*damp);
     }
-    fibre_height=fur*select(.00089,.00024,s.uv2.y>=0.);
+    let nap=select(.00089,.00039,part==2.);
+    fibre_height=mouth+fur*select(nap,.00024,s.uv2.y>=0.);
     if part>=14. && part<=17. && u.custom[0].x==5. {
         let bow=.068*cos(around*6.283+.89*lengthwise);
         let wall=vec2(around+.023*lengthwise,lengthwise+bow);

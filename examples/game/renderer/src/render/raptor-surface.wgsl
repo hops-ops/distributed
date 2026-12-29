@@ -17,6 +17,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             m.normal=normalize(select(-local,local,dot(v,local)>0.));
         }
     }
+    receiver_normal=(transpose(u.view)*vec4(m.normal,0.)).xyz;
     let edge=pow(1.-clamp(dot(m.normal,v),0.,1.),3.);
     m.roughness=.76;
     m.metalness=0.;

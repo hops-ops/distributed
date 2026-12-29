@@ -25,6 +25,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let metal=part==9 || part==19 || part==24;
     let coat=has_coat(part,s.uv.y);
     let world=(transpose(u.view)*vec4(normal,0.)).xyz;
+    receiver_normal=world;
     let sheen=select(select(.80,.49,part==18),.35,metal);
     let keratin=part>=10 && part<=17 && !coat;
     m.roughness=select(select(sheen,.46,keratin),.29,part==5);
