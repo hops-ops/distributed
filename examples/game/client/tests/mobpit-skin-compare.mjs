@@ -84,12 +84,15 @@ try {
 	const { hair, beard } = Object.fromEntries(catalog.features.map(field => [field.key, field]));
 	const shaved = catalog.collection.hair.indexOf('Shaved');
 	assert.notEqual(shaved, -1);
-	const { look, gear } = cutHair({ look: choose(catalog.starters[0], beard, 1), gear: 0, physique: 0 }, hair, catalog, shaved);
+	const shave = growth => cutHair({ look: choose(catalog.starters[0], beard, growth), gear: 0, physique: 0 }, hair, catalog, shaved);
+	// Painted skin wears the game's stubble. The photograph brings its own.
+	const looks = { classic: shave(1), photographed: shave(0) };
 
 	const save = async (name, url) => writeFile(resolve(out, `${name}.png`), Buffer.from(url.split(',')[1], 'base64'));
 	for (const [label, angle, zoom, crop] of shots) {
-		const pictures = await page.evaluate(({ columns, look, gear, angle, zoom, crop }) => columns.map(name => {
+		const pictures = await page.evaluate(({ columns, looks, angle, zoom, crop }) => columns.map(name => {
 			const { view, room } = window.stages[name];
+			const { look, gear } = looks[name];
 			// Studio light, a clean body and no gear in hand.
 			for (let frame = 0; frame < 4; frame++) room.draw(look, gear, angle, zoom, 0, 16, 0, 4, 0, 0, 0, 0);
 			const [x, y, size] = crop.map(part => part * view.width);
@@ -99,7 +102,7 @@ try {
 			ctx.drawImage(view, x, y, size, size, 0, 0, 900, 900);
 			(window.tiles ??= []).push(tile);
 			return tile.toDataURL('image/png');
-		}), { columns, look, gear, angle, zoom, crop });
+		}), { columns, looks, angle, zoom, crop });
 		const file = label.toLowerCase().replace(/\W+/g, '-');
 		for (const [i, name] of columns.entries()) await save(`${file}-${name}`, pictures[i]);
 	}

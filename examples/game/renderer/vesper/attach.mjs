@@ -1,17 +1,18 @@
-// Put a photographed skin set on a model.
+// Put a photographed skin on a model.
 //
 //     node vesper/attach.mjs <model.glb> <skin set> <out.glb> [gnm-studio]
 //
-// The set holds albedo.jpg, normal.png and roughness.png for TEXCOORD_0.
+// The set holds albedo.jpg for TEXCOORD_0. Relief and roughness come from it
+// too, while shading (../src/render/avatar/surface.wgsl).
 // Given a studio checkout, its Khronos validator checks the result.
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { decode, encode } from './png.mjs';
 
-export function attach(glb, { albedo, normal, roughness }) {
+export function attach(glb, albedo) {
+	assert.equal(albedo.readUInt16BE(), 0xffd8, 'the albedo is not a JPEG');
 	const end = 20 + glb.readUInt32LE(12);
 	const doc = JSON.parse(glb.subarray(20, end));
 	const bin = Buffer.from(glb.subarray(end + 8));
@@ -21,71 +22,42 @@ export function attach(glb, { albedo, normal, roughness }) {
 	const [skin, body] = ['Skin', 'Body tone'].map((name) => doc.materials.find((m) => m.name === name));
 	assert.ok(!skin.emissiveTexture, 'this model already has a photographed skin');
 
-	const { baseColorTexture, metallicRoughnessTexture } = skin.pbrMetallicRoughness;
-	const [color, tissue, pores] = [baseColorTexture, metallicRoughnessTexture, skin.normalTexture].map(
-		(slot) => slot.index
-	);
-	const view = (texture) => doc.images[doc.textures[texture].source].bufferView;
-	const detail = doc.textures.length;
-	doc.textures.push({
-		sampler: doc.textures[pores].sampler,
-		source: doc.images.length,
-		name: 'Pores, thickness and folds'
-	});
-	doc.images.push({ mimeType: 'image/png', bufferView: views.length });
-	doc.bufferViews.push({ buffer: 0 });
-	views.push(details(decode(views[view(pores)]), decode(views[view(tissue)])));
-
-	// The set takes the place of the painted maps. Nothing else uses them.
-	doc.textures[pores].sampler = doc.textures[color].sampler;
-	for (const [texture, name, mimeType, bytes] of [
-		[color, 'Photographed color', 'image/jpeg', albedo],
-		[tissue, 'Photographed roughness', 'image/png', roughness],
-		[pores, 'Photographed relief', 'image/png', normal]
-	]) {
-		assert.equal(bytes[0], mimeType === 'image/png' ? 0x89 : 0xff, `${name} is not ${mimeType}`);
-		doc.textures[texture].name = name;
-		doc.images[doc.textures[texture].source].mimeType = mimeType;
-		views[view(texture)] = bytes;
-	}
+	// The photograph takes the place of the painted face. Nothing else uses it.
+	const { index } = skin.pbrMetallicRoughness.baseColorTexture;
+	const texture = doc.textures[index];
+	const image = doc.images[texture.source];
+	texture.name = 'Photographed color';
+	image.mimeType = 'image/jpeg';
+	views[image.bufferView] = albedo;
 	for (const material of [skin, body]) {
-		Object.assign(material.pbrMetallicRoughness, {
-			baseColorTexture: { index: color },
-			metallicRoughnessTexture: { index: tissue },
-			roughnessFactor: 1
-		});
-		material.normalTexture = { index: pores };
-		// Data for the game's shader. The emissive factor stays zero, so an
-		// ordinary viewer shows nothing.
-		material.emissiveTexture = { index: detail };
+		material.pbrMetallicRoughness.baseColorTexture = { index };
+		// A filled slot tells the game's shader that this is a photograph.
+		// The emissive factor stays zero, so an ordinary viewer shows nothing.
+		material.emissiveTexture = { index };
 	}
 
 	const primitives = doc.meshes.flatMap((mesh) => mesh.primitives);
 	const parts = (material) => primitives.filter((p) => doc.materials[p.material] === material);
-	// Vertices are edited in place, so no other mesh may share them.
-	const vertices = (primitive, key, stride) => {
-		const accessor = doc.accessors[primitive.attributes[key]];
+	// Colors are edited in place, so no other mesh may share them.
+	const colors = (primitive) => {
+		const accessor = doc.accessors[primitive.attributes.COLOR_0];
 		assert.equal(doc.accessors.filter((a) => a.bufferView === accessor.bufferView).length, 1);
-		assert.equal(primitives.filter((p) => p.attributes[key] === primitive.attributes[key]).length, 1);
-		assert.equal(doc.bufferViews[accessor.bufferView].byteStride ?? stride, stride);
+		assert.equal(primitives.filter((p) => p.attributes.COLOR_0 === primitive.attributes.COLOR_0).length, 1);
+		assert.equal(doc.bufferViews[accessor.bufferView].byteStride ?? 4, 4);
 		delete accessor.min;
 		delete accessor.max;
 		return Array.from({ length: accessor.count }, (_, i) =>
-			views[accessor.bufferView].subarray(i * stride, (i + 1) * stride)
+			views[accessor.bufferView].subarray(i * 4, (i + 1) * 4)
 		);
 	};
-	// The studio's bitangent runs down the image. In glTF green points up.
-	for (const primitive of [...parts(skin), ...parts(body)])
-		for (const tangent of vertices(primitive, 'TANGENT', 16))
-			tangent.writeFloatLE(-tangent.readFloatLE(12), 12);
 
 	// Vertex colors hold the tone, its occlusion and, on the face, painted
 	// blush and lips. A photograph has its own paint, so keep the first two.
 	// Red shows occlusion best because the paint is red as well.
-	const bare = parts(body).flatMap((p) => vertices(p, 'COLOR_0', 4));
+	const bare = parts(body).flatMap(colors);
 	const [red, green, blue] = [0, 1, 2].map((k) => bare.reduce((sum, c) => sum + c[k], 0));
 	const open = bare.reduce((most, c) => Math.max(most, c[0]), 0);
-	for (const c of parts(skin).flatMap((p) => vertices(p, 'COLOR_0', 4))) {
+	for (const c of parts(skin).flatMap(colors)) {
 		// Only lips are this red. The studio also halves their brightness.
 		const lip = c[1] / c[0] < (0.8 * green) / red ? 2 : 1;
 		// It lightens the face by 1.105 to offset the complexion map.
@@ -93,31 +65,6 @@ export function attach(glb, { albedo, normal, roughness }) {
 		c.set([shade, (shade * green) / red, (shade * blue) / red].map(Math.round));
 	}
 	return pack(doc, views);
-}
-
-// One tile holds what a photograph cannot. Red and green repeat the pore
-// normal twice across, blue is tissue thickness and alpha the facial folds.
-// The emissive slot decodes sRGB, so encode its color channels.
-function details(pore, tissue) {
-	const size = tissue.width;
-	assert.equal(size, pore.width * 2);
-	assert.deepEqual([pore.channels, tissue.channels], [4, 4]);
-	const srgb = Array.from({ length: 256 }, (_, i) => {
-		const v = i / 255;
-		return Math.round(255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055));
-	});
-	const out = Buffer.alloc(size * size * 4);
-	for (let y = 0; y < size; y++) {
-		for (let x = 0; x < size; x++) {
-			const i = (y * size + x) * 4;
-			const p = ((y % pore.width) * pore.width + (x % pore.width)) * 4;
-			out[i] = srgb[pore.data[p]];
-			out[i + 1] = srgb[255 - pore.data[p + 1]];
-			out[i + 2] = srgb[tissue.data[i]];
-			out[i + 3] = tissue.data[i + 2];
-		}
-	}
-	return encode(size, size, 4, 8, out);
 }
 
 function pack(doc, views) {
@@ -140,12 +87,8 @@ function pack(doc, views) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const [model, set, out, studio] = process.argv.slice(2);
-	const [glb, albedo, normal, roughness] = await Promise.all(
-		[model, ...['albedo.jpg', 'normal.png', 'roughness.png'].map((file) => resolve(set, file))].map(
-			(file) => readFile(file)
-		)
-	);
-	const bytes = attach(glb, { albedo, normal, roughness });
+	const [glb, albedo] = await Promise.all([model, resolve(set, 'albedo.jpg')].map((file) => readFile(file)));
+	const bytes = attach(glb, albedo);
 	if (studio) {
 		const validator = createRequire(resolve(studio, 'package.json'))('gltf-validator');
 		const { issues } = await validator.validateBytes(new Uint8Array(bytes));

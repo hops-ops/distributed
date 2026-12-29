@@ -10,9 +10,9 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, ColorSpaceConversion, ImageBitmap, ImageBitmapOptions, PremultiplyAlpha};
 
-/// Room for two models that each carry three 4096² photographs. The bundler
+/// Room for two models that each carry a 4096² photograph. The bundler
 /// (`vesper/bundle.mjs`) holds the same limit.
-const LARGEST: u64 = 256 * 1024 * 1024;
+const LARGEST: u64 = 128 * 1024 * 1024;
 
 /// Device-independent data can be kept when a renderer is replaced. No
 /// borrowed renderer crosses an await, including on a device loss.

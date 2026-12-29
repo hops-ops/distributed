@@ -15,7 +15,7 @@ for (const part of parts) {
 	assert.equal(part.readUInt32LE(8), part.length);
 }
 const pair = Buffer.concat(parts);
-assert.ok(pair.length <= 256 * 1024 * 1024, 'increase the client limit before publishing larger models');
+assert.ok(pair.length <= 128 * 1024 * 1024, 'increase the client limit before publishing larger models');
 const bundle = zstdCompressSync(pair, {
 	params: {
 		// The shared images are more than 32 MiB apart in the expanded pair.
