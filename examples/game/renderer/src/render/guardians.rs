@@ -35,6 +35,7 @@ pub(super) async fn looks(
         include_str!("ruin/rooms.wgsl"),
         include_str!("sunlight.wgsl"),
         // A statue has all of this but its own shape and patterns.
+        "const FACADE:bool=false;",
         &include_str!("ruin/stones.wgsl")
             .replace("fn deform(", "fn laid(")
             .replace("fn shade(", "fn piece("),

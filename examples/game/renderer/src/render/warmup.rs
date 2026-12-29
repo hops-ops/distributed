@@ -115,7 +115,7 @@ impl Environment {
             colors: vec![1.; 4],
             indices: vec![0; 3],
         };
-        let wall = ruin::mesh(wall, &[])?;
+        let wall = ruin::facade_mesh(wall)?;
         let root = gpu.scene_mut().insert(NodeKind::Group);
         gpu.scene_mut()
             .get_mut(root)

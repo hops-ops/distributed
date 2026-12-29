@@ -139,7 +139,20 @@ fn into_joint()->f32{
     return 1.-ditch.fill*smoothstep(-soft,soft,edge);
 }
 
-fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
+// City walls carry the face data in the tangent (facade_mesh). Undo the
+// model-view direction transform. Works::bent uses the local height as level.
+fn piece_surface(surface:VertexOut)->VertexOut {
+    var s=surface;
+    if FACADE {
+        let world=(vec4(s.tangent.xyz,0.)*u.view).xyz;
+        let data=vec4(world,0.)*u.normal;
+        s.color=vec4(s.tangent.w,s.local_position.y,data.xy);
+    }
+    return s;
+}
+
+fn shade(surface:VertexOut,base:vec4<f32>)->vec4<f32>{
+    let s=piece_surface(surface);
     // From afar the sides of a rough piece are flat, and marked below 0
     // (`Skin::slab`).
     let mark=i32(round(s.uv1.y));
@@ -303,7 +316,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     return vec4(color,hides(q.xy,s.color.a,pixel));
 }
 var<private> glows:f32;
-fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
+fn transform_surface(surface:VertexOut,input:LitSurface)->LitSurface{
+    let s=piece_surface(surface);
     var result=input;
     result.metalness=metal;
     result.normal=face*select(-1.,1.,dot(s.normal,input.normal)>=0.);
