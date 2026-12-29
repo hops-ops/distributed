@@ -164,6 +164,40 @@ pub fn fern(mesh: &mut Mesh, origin: Point, long: f32, seed: u32) {
     place(mesh, start, origin, 0., Plant::Fern);
 }
 
+/// Clumps of ferns in the moss of an old stem, from `low` up to `high`, on the side that
+/// stays damp. After the gardens on the trees of Ravine,
+/// <https://github.com/diffusionstudio/procedural-webgpu-vegitation>.
+fn polypody(
+    mesh: &mut Mesh,
+    bark: impl Fn(f32, f32, f32) -> Point,
+    [low, high]: [f32; 2],
+    rng: &mut Random,
+) {
+    let damp = rng.range(0., TAU);
+    let clumps = 3 + (rng.sample() * 3.) as usize;
+    for i in 0..clumps {
+        let up = low + (high - low) * (i as f32 + rng.sample()) / clumps as f32;
+        let a = damp + rng.range(-1.1, 1.1);
+        let light = rng.range(0.85, 1.2);
+        let size = rng.range(0.45, 0.8);
+        for k in 0..5 + (rng.sample() * 5.) as usize {
+            let aside = rng.range(-0.22, 0.22);
+            let foot = bark(up + rng.range(-0.10, 0.10), a + aside, -0.02);
+            let long = size * rng.range(0.6, 1.1);
+            let steep = rng.range(0.25, 0.95);
+            let green = [[0.042, 0.070, 0.024], [0.140, 0.195, 0.066]];
+            let green = green.map(|c| tint(c, light * rng.range(0.9, 1.1)));
+            // They spread like a hand and hang down under their own weight.
+            let turn = a + 0.55 * (k as f32 % 5. - 2.) + rng.range(-0.25, 0.25);
+            sheet(mesh, foot, level(turn), green, |t, u| {
+                let hang = long * (steep * t - 1.15 * t * t);
+                let out = long * (0.62 * t + 0.16 * t * t);
+                [out, hang - 0.05 * long * u * u, 0.20 * long * u]
+            });
+        }
+    }
+}
+
 fn place(mesh: &mut Mesh, start: usize, origin: Point, radius: f32, plant: Plant) {
     mesh.placements.push(Placement {
         vertices: start..mesh.materials.len(),
@@ -643,22 +677,34 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
         Plant::Oak | Plant::Elm => 0.25,
         _ => 0.,
     };
+    let girth = |up: f32| taper(up / tall);
+    let bark = |up: f32, a: f32, off: f32| {
+        let ring = FLARE.windows(2).find(|ring| up < ring[1][0]);
+        let flare = ring.map_or(FLARE[3][1], |ring| {
+            let k = (up - ring[0][0]) / (ring[1][0] - ring[0][0]);
+            ring[0][1] + k * (ring[1][1] - ring[0][1])
+        });
+        let out = girth(up) + flare * buttress(a) + off;
+        add(axis(up / tall), polar(a, out, 0.))
+    };
     if rng.sample() < often {
         let start = mesh.materials.len();
-        let girth = |up: f32| taper(up / tall);
-        let bark = |up: f32, a: f32, off: f32| {
-            let ring = FLARE.windows(2).find(|ring| up < ring[1][0]);
-            let flare = ring.map_or(FLARE[3][1], |ring| {
-                let k = (up - ring[0][0]) / (ring[1][0] - ring[0][0]);
-                ring[0][1] + k * (ring[1][1] - ring[0][1])
-            });
-            let out = girth(up) + flare * buttress(a) + off;
-            add(axis(up / tall), polar(a, out, 0.))
-        };
         let top = tall * habit.fork * rng.range(0.6, 1.25);
         let head = origin[1] + head + 0.3;
         ivy(mesh, bark, girth, &limbs, [top, head], &mut rng);
         place(mesh, start, origin, r, Plant::Ivy);
+    }
+    if plant == Plant::Ancient && rng.sample() < 0.7 {
+        let start = mesh.materials.len();
+        // What hangs stays out of the way of a head.
+        let low = head + 0.9;
+        polypody(
+            mesh,
+            bark,
+            [low, (tall * habit.fork).max(low + 1.)],
+            &mut rng,
+        );
+        place(mesh, start, origin, r, Plant::Fern);
     }
 }
 
@@ -720,7 +766,8 @@ mod tests {
             let faces = mesh.indices.as_chunks::<3>().0.iter();
             let own = faces.filter(|face| face[0] < first).count();
             assert!(own < 3200, "{own}");
-            assert!(mesh.indices.len() / 3 - own < 1500, "{plant:?} {seed}");
+            let worn = mesh.indices.len() / 3 - own;
+            assert!(worn < 1700, "{plant:?} {seed}: {worn}");
             let (head, wide) = if old {
                 (2.2, 6. ..10.)
             } else {
@@ -757,11 +804,12 @@ mod tests {
             let (origin, r) = ([3., 0.4, -2.], 1.1);
             let mut mesh = Mesh::default();
             tree(&mut mesh, Plant::Ancient, origin, r, seed);
-            let [stem, ivy] = &mesh.placements[..] else {
+            let stem = &mesh.placements[0];
+            let climbers = |p: &&Placement| p.plant == Some(Plant::Ivy);
+            let Some(ivy) = mesh.placements.iter().find(climbers) else {
                 continue;
             };
             grown += 1;
-            assert_eq!(ivy.plant, Some(Plant::Ivy));
             assert_eq!(
                 [stem.center, [stem.radius; 2]],
                 [ivy.center, [ivy.radius; 2]]
@@ -780,6 +828,46 @@ mod tests {
             assert!(low < 0.3 && climbs, "{seed}: {low}");
         }
         assert!((20..=40).contains(&grown), "{grown} of 60");
+    }
+
+    #[test]
+    fn ferns_root_in_old_wood_over_every_head_and_go_down_with_their_tree() {
+        let mut grown = 0;
+        for seed in 0..40 {
+            let (origin, r) = ([3., 0.4, -2.], 1.1);
+            let mut mesh = Mesh::default();
+            tree(&mut mesh, Plant::Ancient, origin, r, seed);
+            let stem = mesh.placements[0].clone();
+            let gardens = |p: &&Placement| p.plant == Some(Plant::Fern);
+            let Some(ferns) = mesh.placements.iter().find(gardens) else {
+                continue;
+            };
+            grown += 1;
+            // Fire and axe look at the root and girth of what they hit.
+            assert_eq!(
+                [ferns.center, [ferns.radius; 2]],
+                [stem.center, [stem.radius; 2]]
+            );
+            let at = |i: usize| [0, 1, 2].map(|k| mesh.positions[3 * i + k]);
+            let wood = |i: &usize| mesh.materials[*i] != Surface::Foliage;
+            let bark: Vec<_> = stem.vertices.clone().filter(wood).map(at).collect();
+            for foot in ferns
+                .vertices
+                .clone()
+                .step_by(SHEET)
+                .map(|i| at(i + COLUMNS / 2))
+            {
+                assert!(foot[1] > origin[1] + 2.25, "{seed}: {foot:?}");
+                let far = |p: &Point| (0..3).map(|k| (p[k] - foot[k]).powi(2)).sum::<f32>();
+                let gap = bark.iter().map(far).fold(f32::MAX, f32::min).sqrt();
+                assert!(gap < 1.6, "{seed}: {foot:?} {gap}");
+            }
+            // Nobody walks through a frond.
+            for i in ferns.vertices.clone() {
+                assert!(at(i)[1] > origin[1] + 2.25, "{seed}: {:?}", at(i));
+            }
+        }
+        assert!((20..=36).contains(&grown), "{grown} of 40");
     }
 
     #[test]
@@ -810,7 +898,7 @@ mod tests {
     #[test]
     fn a_fern_arches_over_its_root_and_counts_its_fronds_apart_from_the_leaves() {
         let mut mesh = Mesh::default();
-        tree(&mut mesh, Plant::Ancient, [0.; 3], 1., 3);
+        tree(&mut mesh, Plant::Birch, [0.; 3], 1., 3);
         let trunk = mesh.materials.len();
         fern(&mut mesh, [5., 1., 0.], 1.2, 9);
         let uv = spray_uv(&mesh);
