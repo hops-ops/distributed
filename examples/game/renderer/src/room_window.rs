@@ -275,6 +275,18 @@ mod tests {
     }
 
     #[test]
+    fn a_room_is_whole_when_it_is_built_and_out_of_sight_before_it_goes() {
+        let window = f64::from(RANGE) * 2. * f64::from(game_sim::arena::HALF);
+        for retire in [HABITAT_REACH, CITY_REACH].map(|reach| reach + 14.) {
+            assert_eq!(kept(retire, retire), 0.);
+            assert_eq!(kept(window, retire), 0.);
+            let seen: Vec<_> = (0..100).map(|m| kept(m.into(), retire)).collect();
+            assert!(seen.is_sorted_by(|near, far| near >= far));
+        }
+        assert_eq!(kept(HABITAT_REACH + 5., HABITAT_REACH + 14.), 1.);
+    }
+
+    #[test]
     fn the_city_skyline_survives_handoffs_without_exposing_missing_water_at_the_edge() {
         assert!(CITY_REACH < f64::from(RANGE) * 2. * f64::from(game_sim::arena::HALF));
         assert_eq!(visibility(Some((0, 0)), 0., 0.), CITY_REACH);
