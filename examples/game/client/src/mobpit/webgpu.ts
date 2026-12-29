@@ -767,17 +767,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	const field = habitats ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds(), !!host) : undefined;
 	let materialJob: AbortController | undefined;
 	function prepareMaterials(target: PitView) {
-		const choice = params.get('s6k');
-		const software = softwareAdapter(activeDevice);
-		if (software) target.spareShaders();
-		if (!habitats || choice === '0') return;
-		// The world and portrait already share the CPU on a software adapter.
-		// Keep the extra texture bake off that queue unless requested.
-		const bake = choice === '1' || !software;
+		if (softwareAdapter(activeDevice)) target.spareShaders();
+		// The ground needs no maps. Whoever wants to compare them asks for the bake.
+		if (!habitats || params.get('s6k') !== '1') return;
 		materialJob = new AbortController();
 		const signal = materialJob.signal;
 		requestAnimationFrame(() => {
-			requestAnimationFrame(() => void installSynth6k(target, signal, choice === '1', bake));
+			requestAnimationFrame(() => void installSynth6k(target, signal, true));
 		});
 	}
 	inputEvents.signal.addEventListener('abort', () => materialJob?.abort(), { once: true });

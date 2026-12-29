@@ -1,6 +1,7 @@
 //! The light in a hall: by day what comes in through its windows, its door and
 //! every hole that was struck into it, in the evening that of its lamps, and what
-//! the walls throw on from there.
+//! the walls throw on from there. Where the sun shines in, its patches on the floor and
+//! the walls light the rest of the hall.
 use super::{
     material::{FIRESIDE, LIT},
     turned, Hall, Material, Piece, Plan, V3,
@@ -41,6 +42,9 @@ const OPEN: f32 = 2.;
 
 /// How bright a lamp is a metre away, if light from all around is 1.
 const LAMP: f32 = 1.;
+
+/// How bright a face is that the sun shines on, if the sky is 1.
+const SUNLIT: f32 = 1.6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Daylight {
@@ -297,6 +301,94 @@ impl Dawn {
         (self.seen.len() == ALL).then(|| self.light())
     }
 
+    /// Where the sun shines in: each patch on the floor, a wall or a chair, which way
+    /// it looks, and how much light it gets.
+    fn patches(&self, sun: V3) -> Vec<Opening> {
+        let ways = |far: f32| sun.map(|v| v * far);
+        let long = self.size().iter().map(|v| v * v).sum::<f32>().sqrt();
+        let mut all = std::collections::BTreeMap::<_, (V3, f32)>::new();
+        for &(at, out, open) in &self.openings {
+            let facing: f32 = (0..3).map(|k| out[k] * sun[k]).sum();
+            // Its jambs and the eaves are in the way of what comes in aslant.
+            let much = open * facing.max(0.) * self.dark.follow(at, ways(1.5)).0;
+            if much < 1e-3 {
+                continue;
+            }
+            let (left, gone) = self.dark.follow(at, ways(-long));
+            if left > 0. {
+                continue;
+            }
+            let there: V3 = std::array::from_fn(|k| at[k] - sun[k] * long * gone);
+            let stops = self.dark.cells[self.dark.index(
+                self.dark
+                    .cell(std::array::from_fn(|k| there[k] - 0.01 * sun[k])),
+            )];
+            let on = |k: usize| stops[k] * sun[k].abs();
+            let k = (0..3).fold(2, |best, k| if on(k) > on(best) { k } else { best });
+            let patch = all.entry((self.closest(there), k)).or_insert(([0.; 3], 0.));
+            (0..3).for_each(|k| patch.0[k] += much * there[k]);
+            patch.1 += much;
+        }
+        let patch = |((_, k), (sum, much)): ((usize, usize), (V3, f32))| {
+            let mut out = [0.; 3];
+            out[k] = sun[k].signum();
+            // Light starts in the air before it.
+            let at = std::array::from_fn(|k| sum[k] / much + 1.5 * CELL * out[k]);
+            (at, out, much)
+        };
+        all.into_iter().map(patch).collect()
+    }
+
+    /// What patches of sun throw on to all places, like [`Daylight::light`], if the sun
+    /// is in that direction. All has to be looked at before.
+    pub fn sunshine(&self, sun: V3) -> Vec<[f32; 4]> {
+        let patches = self.patches(sun);
+        let first = self.places.iter().map(|&place| {
+            let mut light = [0.; 4];
+            for &(at, out, much) in &patches {
+                let way: V3 = std::array::from_fn(|k| at[k] - place[k]);
+                let far = way.iter().map(|v| v * v).sum::<f32>();
+                let ray = way.map(|v| v / far.sqrt().max(1e-3));
+                let facing: f32 = (0..3).map(|k| -ray[k] * out[k]).sum();
+                if facing > 0. {
+                    let part = much * facing / (4. * std::f32::consts::PI * far + 2. * much);
+                    add(
+                        &mut light,
+                        SUNLIT * part * self.dark.follow(place, way).0,
+                        ray,
+                    );
+                }
+            }
+            light
+        });
+        self.thrown(first.collect())
+    }
+
+    /// With what walls, floor and ceiling throw on, a few times.
+    fn thrown(&self, first: Vec<[f32; 4]>) -> Vec<[f32; 4]> {
+        let mut all = first.clone();
+        for _ in 0..3 {
+            let last = std::mem::replace(&mut all, first.clone());
+            for (light, seen) in all.iter_mut().zip(&self.seen) {
+                for (ray, meets) in DIRECTIONS.iter().zip(seen.meets) {
+                    if let Some(there) = meets {
+                        let on = falls(&last[there], ray.map(|v| -v));
+                        add(light, BACK * on / RAYS as f32, *ray);
+                    }
+                }
+            }
+        }
+        let smooth = self.seen.iter().map(|Seen { beside, .. }| {
+            let whole: f32 = beside.iter().map(|b| b.1).sum();
+            let mut mean = [0.; 4];
+            for &(j, much) in beside {
+                (0..4).for_each(|k| mean[k] += all[j][k] * much / whole);
+            }
+            mean
+        });
+        smooth.collect()
+    }
+
     fn look(&self, i: usize) -> Seen {
         let (dark, place) = (&self.dark, self.places[i]);
         let to = |p: V3| -> V3 { std::array::from_fn(|k| p[k] - place[k]) };
@@ -362,35 +454,12 @@ impl Dawn {
     /// Put together what was seen from everywhere.
     fn light(&self) -> Daylight {
         let ([lo, hi], size) = (self.ends, self.size());
-        // The walls, floor and ceiling throw it on, a few times.
-        let ways = &*DIRECTIONS;
-        let mut light = Vec::with_capacity(2 * ALL);
-        for of in 0..2 {
-            if of == 1 && self.lamps.is_empty() {
-                light.resize(2 * ALL, [0.; 4]);
-                break;
-            }
-            let first: Vec<_> = self.seen.iter().map(|s| s.first[of]).collect();
-            let mut all = first.clone();
-            for _ in 0..3 {
-                let last = std::mem::replace(&mut all, first.clone());
-                for (light, seen) in all.iter_mut().zip(&self.seen) {
-                    for (ray, meets) in ways.iter().zip(seen.meets) {
-                        if let Some(there) = meets {
-                            let on = falls(&last[there], ray.map(|v| -v));
-                            add(light, BACK * on / RAYS as f32, *ray);
-                        }
-                    }
-                }
-            }
-            light.extend(self.seen.iter().map(|Seen { beside, .. }| {
-                let whole: f32 = beside.iter().map(|b| b.1).sum();
-                let mut mean = [0.; 4];
-                for &(j, much) in beside {
-                    (0..4).for_each(|k| mean[k] += all[j][k] * much / whole);
-                }
-                mean
-            }));
+        let thrown = |of: usize| self.thrown(self.seen.iter().map(|s| s.first[of]).collect());
+        let mut light = thrown(0);
+        if self.lamps.is_empty() {
+            light.resize(2 * ALL, [0.; 4]);
+        } else {
+            light.extend(thrown(1));
         }
         // What gets out spreads from there as from a lit pane.
         let panes: Vec<(V3, V3, f32)> = self
@@ -655,6 +724,34 @@ mod tests {
             .iter_mut()
             .for_each(|s| s.material = Material::Glass);
         assert_eq!(walls(&of(&plan)), 0);
+    }
+
+    #[test]
+    fn a_patch_of_sun_lights_the_wall_beside_it_and_the_ceiling_above() {
+        let plan = Building::Cottage.plan(5, Frame::level([0.; 3]));
+        let end = f32::from(cottage::LONG - cottage::THICK) * super::super::CELL - 0.01;
+        let left: Vec<_> = (0..plan.seats.len())
+            .filter(|&s| plan.seats[s].frame < cottage::LATTICES)
+            .filter(|&s| plan.box_of(&plan.seats[s])[0][0] <= end)
+            .map(|s| plan.whole(s as u16))
+            .collect();
+        let mut dawn = Dawn::new(&plan, &left, &plan.halls[0]);
+        dawn.advance(ALL).expect("it was looked at from everywhere");
+        let mean = |sun: V3| {
+            let light = dawn.sunshine(sun);
+            light.iter().map(|l| l[0]).sum::<f32>() / ALL as f32
+        };
+        // The end of the cottage that looks east is gone.
+        let low = std::f32::consts::FRAC_1_SQRT_2;
+        let (east, west) = (mean([low, 0., low]), mean([-low, 0., low]));
+        assert!(east > 0.02 && east > 4. * west, "{east} {west}");
+        // It comes from the floor.
+        let light = dawn.sunshine([low, 0., low]);
+        let near = light[PLACES[0] - 2 + PLACES[0] * (PLACES[1] / 2 + PLACES[1] * 3)];
+        let [down, up] = [-1., 1.].map(|z| falls(&near, [0., 0., z]));
+        assert!(down > 2. * up, "{down} {up}");
+        // Nothing of it is left at night.
+        assert_eq!(mean([0., 0., -1.]), 0.);
     }
 
     #[test]
