@@ -908,6 +908,14 @@ frame intervals, the number of callbacks deferred by a full GPU queue and
 each change in drawing resolution. Compare runs on the same display and
 GPU, since refresh rates and available graphics capacity vary.
 
+Set `MOBPIT_CHROMIUM` to the Chrome for Testing executable for the browser
+version you want to measure. Browser versions can differ substantially on
+the same GPU. On Apple Metal with Chromium 159, returning a struct directly
+from each WGSL switch case slowed the Habitats building and foliage passes
+even when the affected material was out of view. Assign the result in each
+case and return once after the switch. Check the entrance and Coppercross
+when changing those shaders.
+
 Use `npm run perf:webgpu -- drive` to take the market car to the shore and
 reverse back. This measures the entire trip across six room transfers.
 The report includes frame intervals, the longest GPU and server delays,
