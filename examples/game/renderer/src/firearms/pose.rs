@@ -1,5 +1,6 @@
 //! The part matrices for one draw. Positions are millimetres in the
 //! common frame. A moving part and the hand operating it share a transform.
+mod grasp;
 use super::*;
 use glam::{vec3, Mat4};
 use serde::Deserialize;
@@ -158,18 +159,36 @@ impl Frame {
             _ => 40.,
         };
         let mut slide = Mat4::from_translation(-Vec3::Z * cycle * travel);
+        let bolt = if rifle {
+            pulse(0.1, 0.22, 0.8, 0.94, age).max(rack)
+        } else {
+            0.
+        };
         if rifle {
-            slide *= pivot(
-                vec3(0., 40., 0.),
-                Quat::from_rotation_z(1.17 * pulse(0.1, 0.22, 0.8, 0.94, age)),
-            );
+            slide *= pivot(vec3(0., 40., 0.), Quat::from_rotation_z(1.17 * bolt));
         }
         transforms[Part::Action as usize] *= slide;
-        transforms[Part::Trigger as usize] *=
-            pivot(vec3(0., 0., 20.), Quat::from_rotation_x(0.21 * kick));
-        if shotgun {
-            transforms[Part::Left as usize] *= slide;
-        }
+        transforms[Part::Trigger as usize] *= pivot(
+            vec3(0., kit.grip_height(), 20.),
+            Quat::from_rotation_x(0.21 * kick),
+        );
+        let lift = if rifle {
+            pulse(0.045, 0.14, 0.89, 1.02, age).max(if self.empty_reload {
+                pulse(0.66, 0.77, 0.93, 1., self.reload)
+            } else {
+                0.
+            })
+        } else {
+            0.
+        };
+        Self::trigger_hand(
+            kit,
+            &mut transforms,
+            slide,
+            kick,
+            lift,
+            reload.max(sprint).max(stow).max(armed).max(bash),
+        );
         let out = pulse(0.13, 0.35, 0.48, 0.70, self.reload);
         let movement = if pistol {
             let path = Quat::from_rotation_x(PISTOL_RAKE.to_radians()) * -Vec3::Y;
@@ -190,7 +209,7 @@ impl Frame {
         // each shell into the loading port and returns for the next one.
         let seat = smooth(0.12, 0.72, self.reload);
         let insert = if self.loading == 2 {
-            pulse(0., 0.58, 0.71, 1., self.reload)
+            seat * (1. - smooth(0.73, 1., self.reload))
         } else {
             0.
         };
@@ -203,19 +222,7 @@ impl Frame {
         } else {
             Mat4::ZERO
         };
-        let to_mag = if shotgun {
-            vec3(-31., -100., -250.) + vec3(25., 70., 54.) * insert
-        } else if pistol {
-            vec3(3., -76., -12.)
-        } else {
-            vec3(10., -93., 83. - s.support)
-        };
-        transforms[Part::Left as usize] *= Mat4::from_translation(to_mag * reach) * remove;
-        if rifle {
-            let cycle = pulse(0.1, 0.24, 0.76, 0.94, age);
-            transforms[Part::Right as usize] *=
-                Mat4::from_translation(vec3(29., 112., -77.) * cycle);
-        }
+        self.support_hand(kit, &mut transforms, movement, reach, insert);
         let eject = age
             - if shotgun {
                 0.25
@@ -264,7 +271,15 @@ impl Frame {
                 body = hand;
             }
             if !releasing || t < 0.72 {
-                transforms[Part::Left as usize] = Mat4::ZERO;
+                for part in [
+                    Part::Left,
+                    Part::LeftSleeve,
+                    Part::LeftFingers,
+                    Part::LeftTips,
+                    Part::LeftThumb,
+                ] {
+                    transforms[part as usize] = Mat4::ZERO;
+                }
             }
         }
         let uncurl = if releasing { smooth(0.11, 0.42, t) } else { 0. };
@@ -272,6 +287,8 @@ impl Frame {
         transforms[Part::Palm as usize] = hand;
         transforms[Part::Fingers as usize] =
             hand * pivot(vec3(-45., 0., 1.), Quat::from_rotation_y(-0.9 * uncurl));
+        transforms[Part::ReleaseTips as usize] = transforms[Part::Fingers as usize]
+            * pivot(vec3(-6., 0., 45.), Quat::from_rotation_y(-0.69 * uncurl));
         transforms[Part::Thumb as usize] =
             hand * pivot(vec3(-46., -12., -27.), Quat::from_rotation_y(0.66 * uncurl));
         let mut bench = [0.; 4];
@@ -308,19 +325,9 @@ impl Frame {
             let q = rotation(vec3(-77. + drift + yaw, 4., -12. + tilt));
             let centre = vec3(0., -24., length * 0.5 - rear);
             bench = [1. - width, 1., bottom, span];
-            transforms.fill(Mat4::from_rotation_translation(q, at - q * centre));
-            for part in [
-                Part::Right,
-                Part::Left,
-                Part::Insert,
-                Part::Brass,
-                Part::Flash,
-                Part::Grenade,
-                Part::Palm,
-                Part::Fingers,
-                Part::Thumb,
-            ] {
-                transforms[part as usize] = Mat4::ZERO;
+            transforms.fill(Mat4::ZERO);
+            for part in [Part::Body, Part::Action, Part::Magazine, Part::Trigger] {
+                transforms[part as usize] = Mat4::from_rotation_translation(q, at - q * centre);
             }
         }
         let (base, accent) = kit.finish();

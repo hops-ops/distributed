@@ -1,7 +1,7 @@
 // The foreground has independent depth and optics on the world's device.
 // GPU inputs use the lab's grip origin and millimetres (right, up, forward).
 struct Frame {
-    parts: array<mat4x4f, 13>,
+    parts: array<mat4x4f, 22>,
     view: vec4f,     // aspect, focal length, seconds, sights
     light: vec4f,    // dominant direction in camera space, sky strength
     signal: vec4f,   // flash, heat, magnified view opacity, focus blur

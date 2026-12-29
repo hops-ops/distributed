@@ -32,10 +32,19 @@ pub enum Part {
     Palm,
     Fingers,
     Thumb,
+    IndexMiddle,
+    IndexTip,
+    Knuckles,
+    RightThumb,
+    LeftSleeve,
+    LeftFingers,
+    LeftTips,
+    LeftThumb,
+    ReleaseTips,
 }
 
 impl Part {
-    pub const COUNT: usize = Self::Thumb as usize + 1;
+    pub const COUNT: usize = Self::ReleaseTips as usize + 1;
 }
 
 #[derive(Clone, Copy)]

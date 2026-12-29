@@ -345,6 +345,11 @@ fn shader_compiles_and_validates() {
     let source = include_str!("render/firearms.wgsl");
     let module = naga::front::wgsl::parse_str(source)
         .unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
+    let frame = module.types.iter().find_map(|(_, ty)| match &ty.inner {
+        naga::TypeInner::Struct { span, .. } if ty.name.as_deref() == Some("Frame") => Some(*span),
+        _ => None,
+    });
+    assert_eq!(frame, Some(std::mem::size_of::<pose::Uniforms>() as u32));
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::empty(),
