@@ -29,7 +29,7 @@ export class FramePacing {
 	private outstanding = 0;
 	private level = 2;
 	private start = 0;
-	private lastCompletion = 0;
+	private lastActivity = 0;
 	private slow = 0;
 	private fast = 0;
 	private samples = 0;
@@ -39,6 +39,13 @@ export class FramePacing {
 	private longest = 0;
 	private frames = 0;
 	private skipped = 0;
+
+	// A tab can pause with work in flight. A busy software renderer can
+	// also take seconds per frame, but keeps trying to get a free slot.
+	private noteActivity(now: number) {
+		if (now - this.lastActivity > 12_000) this.start = 0;
+		this.lastActivity = now;
+	}
 
 	canRender(device: Device | undefined): boolean {
 		if (device !== this.device) {
@@ -51,6 +58,7 @@ export class FramePacing {
 			this.lastBlockedFrame = -1;
 		}
 		if (!device || this.outstanding < (softwareAdapter(device) ? 1 : 2)) return true;
+		this.noteActivity(performance.now());
 		// A single shader compilation can block dozens of callbacks.
 		// Count one interruption per submitted frame for the controller.
 		if (this.lastBlockedFrame !== this.frames) {
@@ -71,6 +79,7 @@ export class FramePacing {
 	submitted(now = performance.now(), completed?: (start: number, elapsed: number) => void, visible = true) {
 		const device = this.device;
 		if (!device) return;
+		this.noteActivity(now);
 		this.outstanding++;
 		this.frames++;
 		const release = () => {
@@ -86,6 +95,7 @@ export class FramePacing {
 	}
 
 	private completed(submitted: number, now: number, visible: boolean): void {
+		this.noteActivity(now);
 		const latency = now - submitted;
 		this.longest = Math.max(this.longest, latency);
 		this.latency += (latency - this.latency) * (this.samples ? 0.15 : 1);
@@ -95,13 +105,10 @@ export class FramePacing {
 			this.start = 0;
 			return;
 		}
-		// Expire samples only after an idle gap. On a busy software GPU
-		// even twelve consecutive frames can take more than twelve seconds.
-		if (!this.start || submitted - this.lastCompletion > 12_000) {
+		if (!this.start) {
 			this.start = now;
 			this.slow = this.fast = this.samples = this.blocked = 0;
 		}
-		this.lastCompletion = now;
 		this.samples++;
 		if (latency > 36) this.slow++;
 		if (latency < 16) this.fast++;

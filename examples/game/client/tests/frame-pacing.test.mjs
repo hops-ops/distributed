@@ -118,6 +118,30 @@ test('very slow software frames accumulate across a long window, but a pause res
 	assert.equal(pacing.pixels, 640 * 360);
 });
 
+test('a pause while a frame is pending expires old samples, but a busy GPU does not', async t => {
+	let time = 200;
+	t.mock.method(performance, 'now', () => time);
+	for (const active of [false, true]) {
+		const pacing = new FramePacing();
+		const { device, jobs } = adapter(true);
+		for (let i = 0; i < 12; i++) {
+			assert.ok(pacing.canRender(device));
+			const queued = pacing.submitted();
+			if (i === 11) {
+				// In a running tab the loop keeps asking for a free GPU slot.
+				for (let second = 0; second < 13; second++) {
+					time += 1000;
+					if (active) assert.equal(pacing.canRender(device), false);
+				}
+			} else time += 80;
+			jobs.shift().done();
+			await queued;
+		}
+		assert.equal(pacing.pixels, active ? 768 * 432 : 960 * 540);
+		assert.equal(pacing.stats().inFlight, 0);
+	}
+});
+
 test('covered draws free the GPU slot without changing the visible resolution', async t => {
 	let time = 100;
 	t.mock.method(performance, 'now', () => time);
