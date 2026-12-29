@@ -451,7 +451,26 @@ fn piece_mesh(skin: Skin, extra: &[Extra], data: &str) -> Result<Arc<BufferGeome
     Ok(Arc::new(mesh))
 }
 
-pub(super) fn put(
+/// Only the solid parts of static city fronts use the tangent layout.
+/// Grid Phong materials also disable vertex colors, even on moving stones
+/// that need their joint indices and weights.
+pub(super) fn put_front(
+    gpu: &mut GpuApp,
+    parent: Object3D,
+    fronts: &Looks,
+    look: usize,
+    skin: Skin,
+) -> Result<Option<Object3D>, String> {
+    if look != SOLID {
+        return put(gpu, parent, fronts, look, skin, &[]);
+    }
+    if skin.indices.is_empty() {
+        return Ok(None);
+    }
+    mount(gpu, parent, fronts, SOLID, facade_mesh(skin)?).map(Some)
+}
+
+fn put(
     gpu: &mut GpuApp,
     parent: Object3D,
     looks: &Looks,
@@ -462,13 +481,7 @@ pub(super) fn put(
     if skin.indices.is_empty() {
         return Ok(None);
     }
-    let geometry = if looks[look].properties().vertex_colors {
-        mesh(skin, extra)?
-    } else {
-        debug_assert!(look == SOLID && extra.is_empty());
-        facade_mesh(skin)?
-    };
-    mount(gpu, parent, looks, look, geometry).map(Some)
+    mount(gpu, parent, looks, look, mesh(skin, extra)?).map(Some)
 }
 
 fn mount(

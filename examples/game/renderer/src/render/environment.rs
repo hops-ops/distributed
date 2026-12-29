@@ -1019,7 +1019,7 @@ impl Environment {
         shards::put(gpu, root, &self.shards, &structures.shards)?;
         let (lamps, rooms) = (works.lamps, works.rooms);
         let [works, panes] = [(ruin::SOLID, works.solid), (ruin::PANES, works.panes)]
-            .map(|(look, skin)| ruin::put(gpu, root, &self.fronts, look, skin, &[]));
+            .map(|(look, skin)| ruin::put_front(gpu, root, &self.fronts, look, skin));
         let works = works?
             .map(|node| clip::Surface::mounted(gpu, node))
             .transpose()?;
