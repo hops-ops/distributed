@@ -569,6 +569,56 @@ fn a_follower_steps_out_of_the_owners_feet_and_does_not_cut_through_a_turn() {
 }
 
 #[test]
+fn an_animal_at_heel_leaves_room_for_the_muzzle_at_a_wall() {
+    use distributed_game::collide::Collider;
+    let hunt = Hunt::new(1);
+    let room = hunt.room.zone();
+    let open = Colliders::new();
+    let field = Field {
+        movement: &room.movement,
+        landscape: &room.landscape,
+        solids: &open,
+    };
+    let owner = MoveState {
+        x: 4.5,
+        y: 4.5,
+        ..Default::default()
+    };
+    for kind in [DOG, CAT, GOAT] {
+        let mut pet = Trail::start(&field, owner, 0., kind);
+        let [x, y, _] = pet.pose(owner, 0).offset;
+        let wall = owner.x + x + strike_reach(kind) * 0.81;
+        let at = owner.y + y;
+        // The wall is well clear of the owner's path and the pet's
+        // shoulders. Only the muzzle would intersect it at rest.
+        let slab = Collider::aabb([wall, at - 0.14], [wall + 0.07, at + 0.14], 3.);
+        let mut solids = Colliders::new();
+        solids.push_with_base(slab, -2.);
+        let blocked = Field {
+            solids: &solids,
+            ..field
+        };
+        let initial = Trail::start(&blocked, owner, 0., kind).pose(owner, 0);
+        assert!(owner.x + initial.offset[0] + strike_reach(kind) < wall);
+        assert!((initial.offset[1] - y).abs() < 0.001);
+        let arrived =
+            Trail::arrive(&blocked, owner, 0., kind, Some(pet.pose(owner, 0))).pose(owner, 0);
+        assert_eq!(arrived.offset, initial.offset);
+        for (scene, goal) in [(&blocked, initial.offset[0]), (&field, x)] {
+            for _ in 0..50 {
+                pet.follow(scene, owner, 0., 1);
+                let pose = pet.pose(owner, 0);
+                assert!((pose.offset[1] - y).abs() < 0.001);
+                assert!(pose.yaw.abs() < 0.001);
+            }
+            let end = pet.pose(owner, 0);
+            assert!((end.offset[0] - goal).abs() < 0.017);
+            assert_eq!(end.speed, 0.);
+        }
+    }
+}
+
+#[test]
 fn a_follower_turns_before_accelerating_and_faces_forward_again_at_heel() {
     let h = Hunt::new(1);
     let room = h.room.zone();

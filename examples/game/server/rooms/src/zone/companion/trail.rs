@@ -105,6 +105,29 @@ impl Field<'_> {
         prev
     }
 
+    /// The walk sweep fits the shoulders. At heel, keep enough space
+    /// beyond them for the muzzle. A short ray at chin height sees the
+    /// end of a ramp without treating its climbable slope as a wall.
+    fn at_heel(&self, spot: Point, face: f32, size: Size, reach: f32) -> Point {
+        let z = floor_at(self.movement.ground(), spot[0], spot[1]);
+        let (sin, cos) = face.sin_cos();
+        let room = reach + 0.055;
+        let ray = Ray::new(
+            [spot[0], spot[1], z + size.height * 0.49],
+            [cos, sin, 0.],
+            room,
+        )
+        .mask(rooms::LAYER_SOLID | rooms::LAYER_RAMP | rooms::STREET_SOLIDS);
+        let Some(hit) = self.solids.raycast(&ray) else {
+            return spot;
+        };
+        if distributed_game::collide::walkable(hit.normal) {
+            return spot;
+        }
+        let back = room - hit.distance;
+        [spot[0] - cos * back, spot[1] - sin * back]
+    }
+
     fn open(&self, from: Point, to: Point, size: Size) -> bool {
         distance(self.walk(from, to, size), to) < 0.005
     }
@@ -123,21 +146,30 @@ impl Trail {
         pose: Option<GroundPose>,
     ) -> Self {
         let size = Size::of(kind);
+        let reach = strike_reach(kind);
         let home = [s.x, s.y];
         // A nearby follower shares the strip of walkable ground in the
         // doorway. Keep its gait there, but do not resume a distant charge
         // or jump a new wall to reach the old position.
         let carried = pose.and_then(|p| {
             let at = [s.x + p.offset[0], s.y + p.offset[1]];
-            (distance(home, at) <= 2.8 && field.open(home, at, size)).then_some((
-                at,
-                p.yaw,
-                p.speed.min(10.5),
-            ))
+            if distance(home, at) > 2.8 || !field.open(home, at, size) {
+                return None;
+            }
+            // Preserve a running stride through the doorway. A stopped
+            // animal may now face a wall that the old room could not see.
+            let rest = if p.speed == 0. {
+                field.at_heel(at, p.yaw, size, reach)
+            } else {
+                at
+            };
+            (rest == at || (distance(home, rest) <= 2.8 && field.open(home, rest, size)))
+                .then_some((rest, p.yaw, p.speed.min(10.5)))
         });
         let (at, heading, speed) = carried.unwrap_or_else(|| {
             let at = stations(s, face, size.heel)
                 .into_iter()
+                .map(|p| field.at_heel(p, face, size, reach))
                 .find(|&p| field.open(home, p, size))
                 .unwrap_or(home);
             (at, face, 0.)
@@ -146,7 +178,7 @@ impl Trail {
             at,
             heading,
             size,
-            reach: strike_reach(kind),
+            reach,
             speed,
             support: Default::default(),
             contact: None,
@@ -233,9 +265,18 @@ impl Trail {
         if distance(self.at, spots[1]) < distance(self.at, spots[0]) {
             spots.swap(0, 1);
         }
+        // Query only the first choice on the common clear path. The
+        // corrected spot must still pass the same two walk sweeps.
+        let mut choices = spots
+            .into_iter()
+            .map(|p| field.at_heel(p, face, self.size, self.reach))
+            .peekable();
         // At rest, refresh water and ice but avoid sweeping the whole
         // formation on every tick in a room full of stationary players.
-        if distance(self.at, spots[0]) < 0.016 {
+        if choices
+            .peek()
+            .is_some_and(|&p| distance(self.at, p) < 0.016)
+        {
             self.speed = 0.;
             self.turn(face, dt);
             self.settle(field);
@@ -247,8 +288,7 @@ impl Trail {
         // before resorting to the owner's trail around obstructions.
         let d = distance(self.at, home);
         let count = if d < 2.5 { spots.len() } else { 1 };
-        let target = if let Some(spot) = spots
-            .into_iter()
+        let target = if let Some(spot) = choices
             .take(count)
             .find(|&p| field.open(home, p, self.size) && open(p))
         {
