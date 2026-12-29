@@ -152,8 +152,15 @@ fn filmed(s:VertexOut,input:LitSurface,film:vec2<f32>,tilt:vec2<f32>)->LitSurfac
 // some of it under the crowns of an old wood. In a house the light of the room
 // takes its place. The lamps still reach it, and the sun is up to the shadow of
 // the roof or the leaves.
+@diagnostic(off,derivative_uniformity)
 fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     var result=input;
+    // The relief that is finer than a pixel faces many ways, and mirrors as if it were rougher:
+    // without this it sparkles (Tokuyoshi and Kaplanyan 2019, as in Overclock.js,
+    // https://github.com/Cookiebubba/Overclock.js, MIT).
+    let along_x=dpdx(input.normal); let along_y=dpdy(input.normal);
+    let ways=min(.12*(dot(along_x,along_x)+dot(along_y,along_y)),.115);
+    result.roughness=pow(pow(input.roughness,4.)+ways,.25);
     // Off both maps: `transform_light_color` takes care of the shadows.
     result.shadow_position=vec3(1.e6);
     let cave=underground(s.position);
