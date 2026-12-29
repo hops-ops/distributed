@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { Gunplay, SWAY } from '../src/mobpit/arms/gunplay.ts';
+import { Gunplay, pattern, SWAY } from '../src/mobpit/arms/gunplay.ts';
 import { GUN_IDS, gun } from '../src/mobpit/arms/loadouts.ts';
 import { armed, DEG } from '../src/mobpit/arms/command.ts';
-import { encodeInput } from '../src/generated/mobpit/input.ts';
+import { decodeInput, encodeInput } from '../src/generated/mobpit/input.ts';
 
 const idle = {
 	fire: false,
@@ -347,6 +347,41 @@ test('render cadence cannot move a shot between 30 Hz commands, including scope 
 		assert.ok(fast.length > 1, id);
 		for (const rate of [5, 10, 15, 30, 60]) {
 			assert.deepEqual(burst(id, parts, rate), fast, `${id} at ${rate} fps`);
+		}
+	}
+});
+
+test('pellets follow the transmitted shell centre and sequence, including after a landing and serial wrap', () => {
+	for (const [ads, change, radius, drifts] of [
+		[false, { low: true }, 3.8, false],
+		[true, { low: true }, 2.9, false],
+		[false, { speed: 1 }, 3.8, true],
+		[true, { landed: true }, 2.9, true],
+		[true, { sliding: true }, 3.8, true],
+		[false, { speed: 1, pattern: true }, 3.8, false]
+	]) {
+		const play = drawn('shotgun', 30);
+		for (let i = 0; i < 12; i++) play.step(1 / 30, { ...idle, ads });
+		play.shotId = 1023;
+		const intent = { ...idle, ads, ...change, fire: true };
+		const { shots: [shot] } = play.step(1 / 30, intent);
+		const aimed = play.ads > 0.5 && !intent.sliding;
+		const input = armed({ buttons: 0, mx: 0, my: 0, yaw: 0, pitch: 0 }, {
+			id: 'shotgun', ads: aimed, parts: 0, seed: 0, stance: 0, lean: 0, delay: 0, gear: 0, shot
+		});
+		const command = decodeInput(encodeInput(input));
+		assert.equal(shot.id, 1024);
+		assert.equal(command.shot & 1023, 1);
+		const drift = Math.hypot(shot.centre.x, shot.centre.y);
+		assert.equal(drift > 0, drifts);
+		assert.ok(drift + radius <= shot.cone + 1e-8);
+		if (!drifts) assert.equal(shot.cone, radius);
+		const expected = pattern(command.shot & 1023, 8, radius);
+		assert.equal(shot.pellets.length, 8);
+		for (const [i, pellet] of shot.pellets.entries()) {
+			// Within one quantisation step on the wire.
+			assert.ok(Math.abs(command.yaw - expected[i].x * DEG + pellet.x * DEG) < 0.0001);
+			assert.ok(Math.abs(command.pitch + expected[i].y * DEG - pellet.y * DEG) < 0.00005);
 		}
 	}
 });

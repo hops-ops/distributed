@@ -93,8 +93,8 @@ export type Shot = {
 	weapon: GunId;
 	/** Gunplay clock at the shot, which can precede the end of the frame. */
 	at: number;
-	/** The bore's movement since the last rendered view, before dispersion.
-	 * The room applies its shotgun scatter around this centre. */
+	/** Bore movement since the last rendered view, including any drift of a shell.
+	 * The room scatters the pellets around this centre. */
 	centre: { x: number; y: number };
 	/** Each projectile's offset from the aim, degrees right and up. */
 	pellets: { x: number; y: number }[];
@@ -132,6 +132,16 @@ export type Reload = {
 
 const BUFFER = 0.14;
 const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
+
+/** Only the on-wire sequence and the room's copy of the pattern wrap. */
+export const serial = (id: number) => ((id - 1) % 1023) + 1;
+
+// The room's scatter() uses the aim bit. The player can move the centre
+// of a shell, but even crouching can't squeeze the eight pellets together.
+function shellRadius(g: Gun, ads: number, sliding?: boolean) {
+	if (g.pellets === 1) return 0;
+	return ads > 0.5 && !sliding ? g.spread.ads : g.spread.hip;
+}
 
 /** Deterministic per-shot scatter. The room can repeat it from the shot id. */
 export function scatter(seed: number) {
@@ -309,12 +319,14 @@ export class Gunplay {
 	}
 
 	/** Current cone half-angle in degrees. */
-	cone(intent: Pick<Intent, 'speed' | 'airborne' | 'low' | 'sliding'>) {
+	cone(intent: Pick<Intent, 'speed' | 'airborne' | 'low' | 'sliding' | 'pattern'>) {
 		const g = this.gun;
 		if (!g) return 0;
+		const shell = shellRadius(g, this.ads, intent.sliding);
+		if (intent.pattern) return shell;
 		const s = g.spread,
 			aimed = this.ads * this.ads * (3 - 2 * this.ads);
-		const base = s.hip + (s.ads - s.hip) * aimed;
+		const base = shell ? 0 : s.hip + (s.ads - s.hip) * aimed;
 		const moving = s.move * clamp(intent.speed, 0, 1.6) * (1 - 0.72 * aimed);
 		// A landing costs accuracy for a quarter of a second: the air's spread, easing out. A slide is as wide as the air.
 		const landing = 1 - clamp((this.time - this.#landedAt) / MOVES.landing);
@@ -325,7 +337,7 @@ export class Gunplay {
 					? s.air * LANDING.spread * landing * (1 - 0.45 * aimed)
 					: 0;
 		const stance = intent.low && !intent.airborne ? s.crouch : 1;
-		return Math.max(0, (base + moving + this.bloom * (1 - 0.78 * aimed)) * stance + air);
+		return shell + Math.max(0, (base + moving + this.bloom * (1 - 0.78 * aimed)) * stance + air);
 	}
 
 	/** A new spawn or a holster no longer owns the previous camera. */
@@ -596,12 +608,10 @@ export class Gunplay {
 				this.#next = this.time + 0.2;
 				break;
 			}
-			// Only the command encoder wraps IDs, on the wire's 1..1023
-			// interval. An earlier 16-bit wrap would repeat the last 63.
 			const id = ++this.shotId;
-			// A shotgun's pellets keep their spread: that is its pattern, not its kick.
-			const cone = intent.pattern && g.pellets === 1 ? 0 : this.cone(intent);
-			const pellets = pattern(id, g.pellets, cone);
+			const cone = this.cone(intent);
+			const shell = shellRadius(g, this.ads, intent.sliding);
+			const pellets = shell ? pattern(serial(id), g.pellets, shell) : pattern(id, 1, cone);
 			this.#recover(g, advanced, at);
 			advanced = at;
 			// The camera already contains the climb and sway it has shown.
@@ -610,6 +620,13 @@ export class Gunplay {
 				x: this.#kick.side - this.#climbed.side + this.sway.x - this.#shownSway.x,
 				y: this.#kick.up - this.#climbed.up + this.sway.y - this.#shownSway.y
 			};
+			if (shell && cone > shell) {
+				// A separate seed keeps the landing or movement penalty independent
+				// of the first pellet. Only this centre travels in the command.
+				const [drift] = pattern(-id, 1, cone - shell);
+				centre.x += drift.x;
+				centre.y += drift.y;
+			}
 			for (const p of pellets) {
 				p.x += centre.x;
 				p.y += centre.y;

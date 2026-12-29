@@ -3,13 +3,13 @@
 import { BUTTON, type PitInput } from '#mobpit';
 import { LOADOUTS, type GunId } from './loadouts.ts';
 import { wireOf, type Kit } from './loadout.ts';
-import type { Shot } from './gunplay.ts';
+import { serial, type Shot } from './gunplay.ts';
 import type { Kind } from './thrown.ts';
 
 export const ORDER: readonly GunId[] = ['assault', 'rifle', 'shotgun', 'pistol', 'laser'];
 export const DEG = Math.PI / 180;
 export const wrap = (n: number) => Math.atan2(Math.sin(n), Math.cos(n));
-export const serial = (id: number) => ((id - 1) % 1023) + 1;
+export { serial };
 export const height = (stance: number) => (stance === 2 ? 0.59 : stance === 1 ? 1.14 : 1.5);
 export const grenadeWord = (kind: Kind, held: boolean, lob: boolean) => kind + (held ? 1 : lob ? 7 : 4);
 

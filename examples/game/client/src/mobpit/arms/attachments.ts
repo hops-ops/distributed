@@ -19,8 +19,8 @@
 // of the loadout it accepted; the rest (magnification, the view round the
 // lens, sights-up time and pace, recoil, spread, report and flash) are how the
 // weapon looks, sounds and handles on the client before the room's verdict.
-// Recoil and spread are the client's today for every weapon (the client
-// authors each round's direction), so a grip's steadier hands are not enforced.
+// The client aims a round or shell. The room scatters the shotgun's eight
+// pellets around that centre. A grip's steadier hands are not enforced.
 
 import ROWS from './ballistics.json' with { type: 'json' };
 import { LOADOUTS, damageAt, isGun, type Gun, type GunId, type LoadoutId } from './loadouts.ts';
