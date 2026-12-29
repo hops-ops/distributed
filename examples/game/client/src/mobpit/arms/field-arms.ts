@@ -78,6 +78,7 @@ type Options = {
 	audio?: HTMLInputElement;
 	canvas: HTMLCanvasElement;
 	effect: Effect;
+	playersReady(): boolean;
 	paused(): boolean;
 	reduced(): boolean;
 };
@@ -144,8 +145,7 @@ export function fieldArms(o: Options) {
 		air = false,
 		travel = 0,
 		sprint = false;
-	let lastSway = { x: 0, y: 0 },
-		focal = 1,
+	let focal = 1,
 		turnX = 0,
 		turnY = 0;
 	let mounted = false,
@@ -163,6 +163,7 @@ export function fieldArms(o: Options) {
 	let counts = inventory((2 << 24) | (1 << 26)),
 		kind: Kind = kit.grenade;
 	let heldPin = false;
+	let fired: { weapon: GunId; at: number } | undefined;
 	let lastIntent: Intent = {
 		ads: false,
 		fire: false,
@@ -195,9 +196,10 @@ export function fieldArms(o: Options) {
 		if (name === 'reload') perf.first('reload');
 		if (soundOn()) sound.cue(name, { level, pan, kind, enclosure: fx.enclosure });
 	};
-	const report = (weapon: GunId, heat = 0) => {
+	const report = (weapon: GunId, heat = 0, floor = 0) => {
 		const texture = weapon === 'laser' ? Math.round(heat * 15) << 10 : codeAt(kit.parts[weapon] ?? 0, 'muzzle') << 8;
-		cue('shot', gun(weapon).slot | texture);
+		// Bits 14–16 carry the landing surface for local ejected cases.
+		cue('shot', gun(weapon).slot | texture | (floor << 14));
 	};
 	const fx = feedback({
 		pit,
@@ -231,11 +233,11 @@ export function fieldArms(o: Options) {
 		slide = rest = pin = 0;
 		released = -Infinity;
 		heldPin = false;
+		fired = undefined;
 		close.cancel();
 		latched = false;
 		mounted = sprint = false;
 		turnX = turnY = 0;
-		lastSway = { x: 0, y: 0 };
 	}
 	function equip(next: GunId) {
 		if (preference && next !== kit.primary && next !== kit.sidearm) {
@@ -351,6 +353,7 @@ export function fieldArms(o: Options) {
 		ready() {
 			if (!id) return;
 			reset();
+			play.resetAim();
 			if (id !== kit.primary) play.readyNext();
 			equip(kit.primary);
 			hud.refresh();
@@ -439,7 +442,8 @@ export function fieldArms(o: Options) {
 	if (params.get('walkthrough') === '1') walk.start();
 
 	function step(base: PitInput, body: PlayerFields): PitInput {
-		const selection = practice.selection();
+		const selection = practice.selection(o.playersReady);
+		if (selection === null) return { ...base, mx: 0, my: 0, buttons: BUTTON.explore };
 		if (selection) return enlist(hud.modal || practice.hold ? { ...base, mx: 0, my: 0 } : base, kit, selection);
 		if (!id) {
 			if (!practice.pending) return base;
@@ -631,10 +635,11 @@ export function fieldArms(o: Options) {
 		for (const c of cues) if (c !== 'loaded' && c !== 'bashHit') cue(c);
 		const shot = shots[0];
 		if (shot) {
-			perf.shot(performance.now());
+			fired = { weapon: shot.weapon, at: performance.now() };
+			perf.shot(fired.at);
 			perf.first('shot');
 			if (shot.weapon === 'laser') perf.first('blast');
-			report(shot.weapon, play.heat);
+			report(shot.weapon, play.heat, lastActor ? footing(lastActor) : 0);
 			rumble.play(activeGamepad(), 'fire');
 			motion.kick(kickStrength(play.gun?.kick.pattern[0]?.[0] ?? 1));
 		}
@@ -793,27 +798,29 @@ export function fieldArms(o: Options) {
 		}
 		if (camera.view() !== 'first') camera.setView('first');
 		const opts = options();
-		const g = play.gunOf(play.weapon);
-		const ads = smooth(play.ads);
+		// A selection changes the workbench immediately. The held weapon
+		// still completes its normal put-away and draw on the input clock.
+		const preview = hud.preview;
+		const g = play.gunOf(preview ? id : play.weapon);
+		const ads = preview ? 0 : smooth(play.ads);
 		motion.mode = opts.viewMotion;
 		const shown = emphasis.step(elapsed);
 		const move = motion.step({ dt: Math.min(dt, shown), travel, speed, strafe, sprint, air, vertical, lean });
-		const kick = play.viewKick(dt);
-		const sway = play.sway;
-		if (!hud.modal)
-			camera.look(((kick.side + sway.x - lastSway.x) * DEG) / PIXEL, (-(kick.up + sway.y - lastSway.y) * DEG) / PIXEL);
-		lastSway = { x: sway.x, y: sway.y };
+		if (!hud.modal) {
+			const kick = play.viewKick(Math.min(elapsed, 0.25));
+			camera.look((kick.side * DEG) / PIXEL, (-kick.up * DEG) / PIXEL);
+		}
 		const aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
 		const hipFov = verticalFov(opts.fov + move.widen, aspect);
 		const aimed = hipFov + (zoomedFov(hipFov, g.zoom) - hipFov) * ads;
 		focal = focalRatio(aimed, hipFov);
-		const lens = opticWanted(opts.renderedOptic, g.optic, true);
+		const lens = !preview && opticWanted(opts.renderedOptic, g.optic, true);
 		const scope = lens ? lensShown(play.ads) : 0;
 		const fov = lens && g.optic ? surroundFov(hipFov, ads, g.optic) : aimed;
 		const flat = !!g.scope && !lens && ads > 0.92;
 		const focusAt = focus.step({ dt, aimed: ads, reloading: !!play.reload, scope });
 		const blur =
-			!hud.preview && focusWanted(opts, { flashes: reduceFlashes(), motion: opts.viewMotion !== 'full' })
+			!preview && focusWanted(opts, { flashes: reduceFlashes(), motion: opts.viewMotion !== 'full' })
 				? radii(focusAt, 1)
 				: { sights: 0, reload: 0 };
 		const { dp, dr } = flourishPose(play.flourish, play.weapon);
@@ -843,7 +850,10 @@ export function fieldArms(o: Options) {
 			emptyReload: !!play.reload?.empty,
 			sprint: sprintMix,
 			bash: play.bash ? play.bash.time / play.bash.length : 0,
-			shotAge: play.time - play.lastShot,
+			// Commands run at the room tick. Animate the action, ejection and
+			// muzzle plume on the finer presentation clock between ticks.
+			shotAge: fired?.weapon === play.weapon ? Math.max(0, (now - fired.at) / 1000) : 9,
+			shot: play.shotId & 4095,
 			heat: play.heat,
 			time: now / 1000,
 			scope,
@@ -861,9 +871,9 @@ export function fieldArms(o: Options) {
 			dry: !play.mag,
 			shift,
 			turn,
-			preview: hud.preview,
-			bench: hud.preview ? hud.bench : undefined,
-			inspection: hud.preview ? hud.inspection : undefined
+			preview,
+			bench: preview ? hud.bench : undefined,
+			inspection: preview ? hud.inspection : undefined
 		};
 		camera.setFirearm(JSON.stringify({ ...frame, flat }));
 		sceneActive = true;

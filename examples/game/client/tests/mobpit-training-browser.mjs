@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { AVATAR_BUNDLE } from '../src/mobpit/avatars.ts';
 import { LIVE, ROUND, OVER } from '../src/mobpit/arms/match.ts';
 import { RANGE_ZONE, YARD_ZONE } from '../src/mobpit/arms/yard-site.ts';
 
@@ -14,7 +15,12 @@ const info = (page) =>
 	});
 
 async function open(server, name, place) {
-	const tab = await openPit(server, 'webgpu', name, 'pit.0.0', { debug: '0', s6k: '0', world: 'grid', [place]: '1' });
+	const models = [];
+	const tab = await openPit(server, 'webgpu', name, 'pit.0.0', { debug: '0', s6k: '0', world: 'grid', [place]: '1' },
+		page => page.on('request', request => {
+			const path = new URL(request.url()).pathname;
+			if (path.startsWith('/mobpit-renderer/vesper/')) models.push(path.split('/').pop());
+		}));
 	const { page } = tab;
 	await page.waitForFunction(
 		(where) => {
@@ -25,7 +31,8 @@ async function open(server, name, place) {
 		{ timeout: 30000 }
 	);
 	assert.equal((await info(page)).zone, place === 'range' ? RANGE_ZONE : YARD_ZONE);
-	return tab;
+	assert.equal(await page.evaluate(() => window.mobpit.preparation()), undefined, 'sealed practice sites need no terrain worker');
+	return { ...tab, models };
 }
 
 function aim(page, x, y, z) {
@@ -68,11 +75,47 @@ async function strafeToBoard(page) {
 	await page.waitForTimeout(350);
 }
 
+async function checkRangeHud(page) {
+	const original = page.viewportSize();
+	await page.locator('.fp-training').waitFor({ state: 'visible' });
+	for (const [width, height] of [[390, 780], [704, 366], [800, 540]]) {
+		await page.setViewportSize({ width, height });
+		const clear = await page.evaluate(() => {
+			const box = (name) => document.querySelector('.fp-' + name).getBoundingClientRect();
+			const card = box('training');
+			const compass = box('compass');
+			return (
+				card.right < compass.left &&
+				card.bottom < innerHeight / 2 &&
+				box('interact').top > innerHeight * 0.6 &&
+				box('keys').top > innerHeight * 0.6 &&
+				box('vitals').right < box('ammo').left
+			);
+		});
+		assert.ok(clear, `training HUD leaves the sights clear at ${width} × ${height}`);
+	}
+	await page.setViewportSize(original);
+}
+
 test('the generated range scores live fire at 10 and 100 metres and groups wall strikes', { timeout: 160000 }, async () => {
 	const server = await startBrowserPit();
 	try {
-		const { page, errors } = await open(server, 'Scout', 'range');
+		const { page, errors, models } = await open(server, 'Scout', 'range');
+		await checkRangeHud(page);
 		await capturePointer(page);
+		// Hardware translates materials asynchronously and omits the draws
+		// until they're ready. A first impact can be gone by then. Count any
+		// late requests through the first magnified hit without timing the GPU.
+		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable' && window.mobpit.feel().complete);
+		await page.evaluate(() => {
+			const device = GPUDevice.prototype;
+			const create = device.createRenderPipelineAsync;
+			window.lateMaterials = [];
+			device.createRenderPipelineAsync = function (descriptor) {
+				if (descriptor.label === 'material pipeline') window.lateMaterials.push(descriptor.multisample?.count ?? 1);
+				return create.call(this, descriptor);
+			};
+		});
 		await page.mouse.down({ button: 'right' });
 		await page.waitForFunction(() => window.mobpit.firearms().ads > 0.98);
 		await aim(page, -3.5, -6, 3.22);
@@ -98,6 +141,7 @@ test('the generated range scores live fire at 10 and 100 metres and groups wall 
 		assert.equal(far.training.last.target, 6, JSON.stringify(far.training));
 		assert.ok(Math.abs(far.training.last.distance - 10000) < 60);
 		assert.ok(far.training.last.time > 100 && far.training.last.time < 180);
+		assert.deepEqual(await page.evaluate(() => window.lateMaterials), [], 'the main and scope views had their first hit ready');
 		await page.keyboard.up('Shift');
 		await page.mouse.up({ button: 'right' });
 		await page.keyboard.press('KeyJ');
@@ -120,14 +164,108 @@ test('the generated range scores live fire at 10 and 100 metres and groups wall 
 		await pouch(2);
 		await page.waitForFunction(() => window.mobpit.firearms().smoke === 2);
 		assert.equal((await info(page)).grenades, 1);
+		// Observe the actual batches sent to the WASM renderer. The shell
+		// must be gone on the first frame of the burst, even at high FPS.
+		await page.evaluate(() => {
+			const r = window.mobpit.renderer;
+			const draw = r.effects.bind(r);
+			r.effects = json => {
+				draw(json);
+				const kinds = JSON.parse(json).map(v => v.look?.kind);
+				if (kinds.includes('blast')) {
+					window.burstFrame = kinds;
+					r.effects = draw;
+				}
+			};
+		});
 		await page.keyboard.down('KeyB');
 		await page.locator('.fp-fuse').waitFor({ state: 'visible' });
 		await page.keyboard.up('KeyB');
 		await page.waitForFunction(() => window.mobpit.firearms().grenades === 0);
 		await pouch(0);
+		const burst = await page.waitForFunction(() => window.burstFrame);
+		const kinds = await burst.jsonValue();
+		assert.ok(kinds.includes('fragments') && !kinds.includes('canister'));
 		await page.keyboard.press('KeyJ');
 		await page.waitForFunction(() => window.mobpit.firearms().grenades === 3);
 		assert.equal((await info(page)).smoke, 0);
+		assert.deepEqual(models, [], 'the solo range uses only procedural actors');
+		await page.keyboard.press('KeyH');
+		await page.waitForFunction(() => window.mobpit.renderer.avatarStats()[0] === 1);
+		assert.deepEqual(models, [AVATAR_BUNDLE], 'orbit reveals the fitted character');
+		assert.deepEqual(errors, []);
+	} finally {
+		await server.stop();
+	}
+});
+
+test('a shared firing station stays clear until the other shooter steps aside', { timeout: 120000 }, async () => {
+	const server = await startBrowserPit();
+	try {
+		const scout = await open(server, 'Scout', 'range');
+		const hunter = await open(server, 'Hunter', 'range');
+		for (const [tab, name] of [[scout, 'Hunter'], [hunter, 'Scout']]) {
+			await tab.page.waitForFunction(other => window.mobpit.client.render().some(e =>
+				!e.stale && e.fields.name === other), name);
+			const { gpu } = await info(tab.page);
+			await tab.page.waitForFunction(frame => window.mobpit.renderer.firearmStats()[3] > frame + 2, gpu[3]);
+			assert.deepEqual(tab.models, [], 'a gun inside the camera should not load a player rig');
+		}
+		// The other outfit may take longer to arrive than this entire walk.
+		// It must not stop the player or release the held movement key.
+		const download = Promise.withResolvers();
+		await hunter.page.route('**/mobpit-renderer/vesper/*', async route => {
+			await download.promise;
+			await route.continue();
+		});
+		try {
+			await capturePointer(hunter.page);
+			await strafeToBoard(hunter.page);
+			assert.deepEqual(hunter.models, [AVATAR_BUNDLE]);
+			await hunter.page.keyboard.press('KeyH');
+			await hunter.page.locator('.pit-arrival:not(.arrived)').waitFor();
+		} finally {
+			download.resolve();
+		}
+		await hunter.page.waitForFunction(() => window.mobpit.renderer.avatarStats()[0] > 0);
+		assert.deepEqual(hunter.models, [AVATAR_BUNDLE], 'orbit shares the pending download');
+		await hunter.page.keyboard.press('Digit1');
+		await hunter.page.waitForFunction(() => (window.mobpit.firearms().arms & 15) === 4);
+		const { x, y, z } = await info(hunter.page);
+		await aim(scout.page, x, y, z + 1.2);
+		await scout.page.waitForFunction(() => {
+			const { renderer } = window.mobpit;
+			return renderer.avatarStats()[0] > 0 && renderer.firearmStats()[5] > 0;
+		});
+		assert.deepEqual(scout.models, [AVATAR_BUNDLE]);
+		assert.deepEqual([...scout.errors, ...hunter.errors], []);
+	} finally {
+		await server.stop();
+	}
+});
+
+test('a yard signup waits for visible players and survives a failed download', { timeout: 120000 }, async () => {
+	const server = await startBrowserPit();
+	try {
+		const { page, errors, models } = await open(server, 'Scout', 'yard');
+		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
+		await page.evaluate(() => window.mobpit.remountRenderer());
+		await page.waitForFunction(() => window.mobpit.renderer.firearmStats()[3] > 1);
+		assert.deepEqual(models, [], 'recovering a solo renderer still needs no rig');
+		let offline = true;
+		await page.route('**/mobpit-renderer/vesper/*', route => offline
+			? route.fulfill({ status: 503, body: 'Unavailable' })
+			: route.continue());
+		await capturePointer(page);
+		await page.keyboard.press('KeyJ');
+		const retry = page.getByRole('button', { name: 'Retry', exact: true });
+		await retry.waitFor();
+		await page.waitForFunction(() => !document.pointerLockElement);
+		assert.deepEqual((await info(page)).training.fighters, []);
+		offline = false;
+		await retry.click();
+		await page.waitForFunction(() => window.mobpit.firearms().training.fighters.length === 1);
+		assert.equal(models.filter(f => f === AVATAR_BUNDLE).length, 2);
 		assert.deepEqual(errors, []);
 	} finally {
 		await server.stop();
@@ -157,6 +295,7 @@ test(
 			await a.waitForFunction(() => window.mobpit.firearms().training.warden?.shots[1] > 0, null, { timeout: 30000 });
 			const drill = await info(a);
 			assert.ok(drill.received > 0 && drill.gpu[6] > 0);
+			assert.deepEqual(scout.models, [], 'the first-person training unit uses no character files');
 			await a.keyboard.press('KeyJ');
 			await a.waitForFunction(() => !window.mobpit.firearms().training.warden);
 			const hunter = await open(server, 'Hunter', 'yard');
@@ -168,6 +307,12 @@ test(
 				.catch(async (err) => {
 					throw new Error('Duel signup ' + JSON.stringify(await info(a)), { cause: err });
 				});
+			// Hunter still shares the starting mark with Scout. A name on
+			// the waiting list must not take over Hunter's controls.
+			await b.waitForFunction(() => window.mobpit.firearms().training.fighters.length === 1);
+			const frame = (await info(b)).gpu[3];
+			await b.waitForFunction(n => window.mobpit.renderer.firearmStats()[3] > n + 2, frame);
+			assert.deepEqual(hunter.models, [], 'joining the queue should not force a spectator into character loading');
 			await b.keyboard.press('KeyL');
 			await b.locator('[data-kit="primary"]').selectOption('rifle');
 			await b.locator('[data-kit="sidearm"]').selectOption('laser');
@@ -179,6 +324,7 @@ test(
 			await b.keyboard.press('Digit3');
 			await b.keyboard.press('KeyJ');
 			for (const p of [a, b]) await p.waitForFunction((live) => window.mobpit.firearms().training.phase === live, LIVE);
+			for (const peer of [scout, hunter]) assert.deepEqual(peer.models, [AVATAR_BUNDLE]);
 			await b.waitForFunction(() => {
 				const s = window.mobpit.firearms();
 				return s.locked && s.weapon === 'rifle' && (s.arms & 15) === 3 && s.mag === 11 && s.smoke === 2;
@@ -193,9 +339,19 @@ test(
 			assert.equal(await b.locator('[data-id="rifle"]').isEnabled(), true);
 			await b.keyboard.press('Escape');
 			await Promise.all([leaveCover(a), leaveCover(b)]);
+			// The firing line spans 30 m, beyond the usual 24 m exploration
+			// radius. Verify both bodies and guns before shooting across it.
+			const [shooter, { x, y, z }] = await Promise.all([info(a), info(b)]);
+			assert.ok(Math.hypot(shooter.x - x, shooter.y - y) > 29);
+			await Promise.all([aim(a, x, y, z + 1.26), aim(b, shooter.x, shooter.y, shooter.z + 1.26)]);
+			for (const p of [a, b]) {
+				await p.waitForFunction(() => {
+					const { renderer } = window.mobpit;
+					return renderer.avatarStats()[0] > 0 && renderer.firearmStats()[5] > 0;
+				});
+			}
 			await a.mouse.down({ button: 'right' });
 			await a.waitForFunction(() => window.mobpit.firearms().ads > 0.99);
-			const { x, y, z } = await info(b);
 			for (let i = 0; i < 10; i++) {
 				await aim(a, x, y, z + 1.26);
 				await fire(a, 210);

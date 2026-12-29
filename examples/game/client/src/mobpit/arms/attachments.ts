@@ -19,11 +19,11 @@
 // of the loadout it accepted; the rest (magnification, the view round the
 // lens, sights-up time and pace, recoil, spread, report and flash) are how the
 // weapon looks, sounds and handles on the client before the room's verdict.
-// Recoil and spread are the client's today for every weapon (the client
-// authors each round's direction), so a grip's steadier hands are not enforced.
+// The client aims a round or shell. The room scatters the shotgun's eight
+// pellets around that centre. A grip's steadier hands are not enforced.
 
 import ROWS from './ballistics.json' with { type: 'json' };
-import { LOADOUTS, damageAt, isGun, type Gun, type GunId, type LoadoutId } from './loadouts.ts';
+import { LOADOUTS, isGun, pointsAt, type Gun, type GunId, type LoadoutId } from './loadouts.ts';
 import type { Optic } from './optic.ts';
 
 export type Place = 'optic' | 'muzzle' | 'grip' | 'magazine';
@@ -198,7 +198,7 @@ export function describe(a: Attachment, id: GunId): { gives: string[]; costs: st
 			case 'penetration': return `penetration ${Math.round(f.penetration)} mm (${pct(e.penetration)})`;
 			case 'falloff': {
 				const at = Math.round((g.falloff[0] + g.falloff[1]) / 2);
-				return `damage falls off from ${r1(f.falloff[0])}–${r1(f.falloff[1])} m (was ${g.falloff[0]}–${g.falloff[1]}); at ${at} m ${Math.round(damageAt(f, at))} (was ${Math.round(damageAt(g, at))})`;
+				return `damage falls off from ${r1(f.falloff[0])}–${r1(f.falloff[1])} m (was ${g.falloff[0]}–${g.falloff[1]}) · at ${at} m ${pointsAt(f, at)} (was ${pointsAt(g, at)})`;
 			}
 			case 'level': return `report ${db(e.level)}`;
 			case 'carry': return `heard to ${Math.round(e.carry * 100)}% of the distance`;

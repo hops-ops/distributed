@@ -37,7 +37,8 @@ export type Intent = {
 	sliding?: boolean;
 	/**
 	 * Standing at Fathom Range's recoil wall, outside any match: a single round leaves along the
-	 * sights (no cone, no bloom; a shotgun keeps its pellets' spread), carrying the kick the view has not yet taken, and the kick is the weapon's own pattern without its random part, so two bursts of one
+	 * sights (no cone, no bloom; a shotgun keeps its pellets' spread). The kick follows
+	 * the weapon's own pattern without its random part, so two bursts of one
 	 * weapon held alike leave the same marks. Nothing else sets it; a match is never fired this way.
 	 */
 	pattern?: boolean;
@@ -92,6 +93,9 @@ export type Shot = {
 	weapon: GunId;
 	/** Gunplay clock at the shot, which can precede the end of the frame. */
 	at: number;
+	/** Bore movement since the last rendered view, including any drift of a shell.
+	 * The room scatters the pellets around this centre. */
+	centre: { x: number; y: number };
 	/** Each projectile's offset from the aim, degrees right and up. */
 	pellets: { x: number; y: number }[];
 	ads: number;
@@ -128,6 +132,16 @@ export type Reload = {
 
 const BUFFER = 0.14;
 const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
+
+/** Only the on-wire sequence and the room's copy of the pattern wrap. */
+export const serial = (id: number) => ((id - 1) % 1023) + 1;
+
+// The room's scatter() uses the aim bit. The player can move the centre
+// of a shell, but even crouching can't squeeze the eight pellets together.
+function shellRadius(g: Gun, ads: number, sliding?: boolean) {
+	if (g.pellets === 1) return 0;
+	return ads > 0.5 && !sliding ? g.spread.ads : g.spread.hip;
+}
 
 /** Deterministic per-shot scatter. The room can repeat it from the shot id. */
 export function scatter(seed: number) {
@@ -192,8 +206,11 @@ export class Gunplay {
 	#reloadAt = -9;
 	#meleeAt = -9;
 	#emptyAt = -9;
-	#pending = { up: 0, side: 0 };
+	// The weapon responds on input ticks. The view may be several ticks
+	// behind, or present the same tick several times at high frame rates.
+	#kick = { up: 0, side: 0 };
 	#climbed = { up: 0, side: 0 };
+	#shownSway = { x: 0, y: 0 };
 	/** When the feet last came down from a jump or a fall. */
 	#landedAt = -9;
 	#rng = scatter(1);
@@ -274,7 +291,7 @@ export class Gunplay {
 		this.burst = 0;
 		this.bloom = 0;
 		this.venting = 0;
-		this.#pending.up = this.#pending.side = 0;
+		if (id === 'fists') this.resetAim();
 		this.#next = this.time;
 		this.#fireAt = this.#reloadAt = this.#meleeAt = -9;
 		cues?.push('equip');
@@ -302,12 +319,14 @@ export class Gunplay {
 	}
 
 	/** Current cone half-angle in degrees. */
-	cone(intent: Pick<Intent, 'speed' | 'airborne' | 'low' | 'sliding'>) {
+	cone(intent: Pick<Intent, 'speed' | 'airborne' | 'low' | 'sliding' | 'pattern'>) {
 		const g = this.gun;
 		if (!g) return 0;
+		const shell = shellRadius(g, this.ads, intent.sliding);
+		if (intent.pattern) return shell;
 		const s = g.spread,
 			aimed = this.ads * this.ads * (3 - 2 * this.ads);
-		const base = s.hip + (s.ads - s.hip) * aimed;
+		const base = shell ? 0 : s.hip + (s.ads - s.hip) * aimed;
 		const moving = s.move * clamp(intent.speed, 0, 1.6) * (1 - 0.72 * aimed);
 		// A landing costs accuracy for a quarter of a second: the air's spread, easing out. A slide is as wide as the air.
 		const landing = 1 - clamp((this.time - this.#landedAt) / MOVES.landing);
@@ -318,38 +337,52 @@ export class Gunplay {
 					? s.air * LANDING.spread * landing * (1 - 0.45 * aimed)
 					: 0;
 		const stance = intent.low && !intent.airborne ? s.crouch : 1;
-		return Math.max(0, (base + moving + this.bloom * (1 - 0.78 * aimed)) * stance + air);
+		return shell + Math.max(0, (base + moving + this.bloom * (1 - 0.78 * aimed)) * stance + air);
 	}
 
-	/** View rotation to add this frame, degrees up and right. Smooths each
-	 * kick over a few frames and recentres what the player did not correct. */
+	/** A new spawn or a holster no longer owns the previous camera. */
+	resetAim() {
+		this.#climbed.up = this.#climbed.side = this.#kick.up = this.#kick.side = 0;
+		this.#shownSway.x = this.#shownSway.y = this.sway.x = this.sway.y = this.sway.amplitude = 0;
+	}
+
+	/** Recover only the interval after the hold ends, up to the shot or
+	 * the tick boundary. No render callback can shorten this interval. */
+	#recover(g: Gun, from: number, until: number) {
+		const start = this.lastShot + Math.max(0.09, g.interval * 1.35);
+		const dt = until - Math.max(from, start);
+		if (dt <= 0) return;
+		const keep = Math.exp(-dt * g.kick.recover);
+		this.#kick.up *= keep;
+		this.#kick.side *= keep;
+	}
+
+	/** Render one increment of the kick and scope sway in degrees. */
 	viewKick(dt: number) {
-		const g = this.gun;
 		const k = 1 - Math.exp(-dt * 42);
-		let up = this.#pending.up * k,
-			side = this.#pending.side * k;
-		this.#pending.up -= up;
-		this.#pending.side -= side;
+		const up = (this.#kick.up - this.#climbed.up) * k;
+		const side = (this.#kick.side - this.#climbed.side) * k;
 		this.#climbed.up += up;
 		this.#climbed.side += side;
-		if (g && this.time - this.lastShot > Math.max(0.09, g.interval * 1.35)) {
-			const r = 1 - Math.exp(-dt * g.kick.recover);
-			const du = this.#climbed.up * r,
-				ds = this.#climbed.side * r;
-			this.#climbed.up -= du;
-			this.#climbed.side -= ds;
-			up -= du;
-			side -= ds;
-		}
-		return { up, side };
+		const x = this.sway.x - this.#shownSway.x;
+		const y = this.sway.y - this.#shownSway.y;
+		this.#shownSway.x = this.sway.x;
+		this.#shownSway.y = this.sway.y;
+		return { up: up + y, side: side + x };
 	}
 
 	/** The player's own correction. Pulling against the climb spends it, so
 	 * recentring never drags a held aim below its target. */
 	steer(up: number, side: number) {
+		const spend = (value: number, pull: number) =>
+			value * pull >= 0 ? value : Math.abs(pull) >= Math.abs(value) ? 0 : value + pull;
 		const c = this.#climbed;
-		if (up * c.up < 0) c.up = Math.abs(up) >= Math.abs(c.up) ? 0 : c.up + up;
-		if (side * c.side < 0) c.side = Math.abs(side) >= Math.abs(c.side) ? 0 : c.side + side;
+		const u = spend(c.up, up);
+		const s = spend(c.side, side);
+		this.#kick.up = spend(this.#kick.up, u - c.up);
+		this.#kick.side = spend(this.#kick.side, s - c.side);
+		c.up = u;
+		c.side = s;
 	}
 
 	/** The sway the stance and pace call for, before breath and the scope's blend. */
@@ -475,6 +508,7 @@ export class Gunplay {
 		)
 			this.flourish = undefined;
 		if (!g || !isGun(this.weapon) || intent.blocked) {
+			if (g) this.#recover(g, from, this.time);
 			this.ads = Math.max(0, this.ads - dt / 0.12);
 			this.bloom = 0;
 			this.#breathe(dt, intent, undefined);
@@ -561,6 +595,7 @@ export class Gunplay {
 		const semi = this.time - this.#fireAt < BUFFER;
 		let trigger = g.automatic ? intent.fire : semi;
 		let guard = 0;
+		let advanced = from;
 		while (trigger && this.ready && !this.reload && guard++ < 4) {
 			const at = Math.max(this.#next, from);
 			if (at > this.time) break;
@@ -573,21 +608,30 @@ export class Gunplay {
 				this.#next = this.time + 0.2;
 				break;
 			}
-			// Only the command encoder wraps IDs, on the wire's 1..1023
-			// interval. An earlier 16-bit wrap would repeat the last 63.
 			const id = ++this.shotId;
-			// A shotgun's pellets keep their spread: that is its pattern, not its kick.
-			const cone = intent.pattern && g.pellets === 1 ? 0 : this.cone(intent);
-			const pellets = pattern(id, g.pellets, cone);
-			// At the wall each round also carries the kick the view has yet to take: where it leaves is the burst's own
-			// sum of steps, however the frames fell (two shots in one slow frame leave apart, as they would on a fast one).
-			if (intent.pattern) {
-				for (const p of pellets) {
-					p.x += this.#pending.side;
-					p.y += this.#pending.up;
-				}
+			const cone = this.cone(intent);
+			const shell = shellRadius(g, this.ads, intent.sliding);
+			const pellets = shell ? pattern(serial(id), g.pellets, shell) : pattern(id, 1, cone);
+			this.#recover(g, advanced, at);
+			advanced = at;
+			// The camera already contains the climb and sway it has shown.
+			// Apply only the difference, even for two shots between frames.
+			const centre = {
+				x: this.#kick.side - this.#climbed.side + this.sway.x - this.#shownSway.x,
+				y: this.#kick.up - this.#climbed.up + this.sway.y - this.#shownSway.y
+			};
+			if (shell && cone > shell) {
+				// A separate seed keeps the landing or movement penalty independent
+				// of the first pellet. Only this centre travels in the command.
+				const [drift] = pattern(-id, 1, cone - shell);
+				centre.x += drift.x;
+				centre.y += drift.y;
 			}
-			shots.push({ id, weapon: this.weapon, at, pellets, ads: this.ads, cone });
+			for (const p of pellets) {
+				p.x += centre.x;
+				p.y += centre.y;
+			}
+			shots.push({ id, weapon: this.weapon, at, centre, pellets, ads: this.ads, cone });
 			this.lastShot = at;
 			this.touched = this.time;
 			this.#next = at + g.interval;
@@ -608,8 +652,8 @@ export class Gunplay {
 			const scale = (1 + (g.kick.ads - 1) * this.ads) * (intent.low ? 0.86 : 1) * (intent.mounted ? MOUNT.kick : 1);
 			const jitter = intent.pattern ? 0 : k.jitter;
 			const wobble = () => 1 + jitter * (this.#rng() * 2 - 1);
-			this.#pending.up += step[0] * scale * wobble();
-			this.#pending.side += (step[1] * wobble() + (this.#rng() - 0.5) * jitter * step[0] * 0.4) * scale;
+			this.#kick.up += step[0] * scale * wobble();
+			this.#kick.side += (step[1] * wobble() + (this.#rng() - 0.5) * jitter * step[0] * 0.4) * scale;
 			this.burst++;
 			this.bloom = Math.min(g.spread.max, this.bloom + g.spread.bloom);
 			if (!g.automatic) {
@@ -617,6 +661,7 @@ export class Gunplay {
 				trigger = false;
 			}
 		}
+		this.#recover(g, advanced, this.time);
 		return { shots, cues };
 	}
 }

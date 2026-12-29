@@ -24,11 +24,13 @@ fn samples(room: i32) -> impl Iterator<Item = f32> + Clone {
     (0..if room == REACH { 1 } else { count }).map(move |i| i as f32 * spacing - HALF)
 }
 
+type SheetKey = (u32, i32, i32);
+
 pub(super) struct Vista {
     material: Arc<Material>,
     /// Seed and middle of the sheet, and unless all of it is level its node and
     /// the land.
-    drawn: Option<((u32, i32, i32), Option<(Object3D, Land)>)>,
+    drawn: Option<(SheetKey, Option<(Object3D, Land)>)>,
     /// From the middle of the sheet to the hero's room.
     away: [f32; 2],
 }
@@ -105,7 +107,7 @@ impl Vista {
     }
 }
 
-fn sheet((seed, x, y): (u32, i32, i32)) -> Result<Option<(BufferGeometry, Land)>, String> {
+fn sheet((seed, x, y): SheetKey) -> Result<Option<(BufferGeometry, Land)>, String> {
     let ctx = PitRoomContext { seed, x, y };
     let place = |room: i32, local: f32| room as f32 * ROOM_SIZE + local;
     let axis: Vec<f32> = (-REACH..=REACH)

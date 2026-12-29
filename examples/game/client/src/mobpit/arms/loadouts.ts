@@ -163,10 +163,17 @@ export function swapTime(from: LoadoutId, to: LoadoutId) {
 	return (isGun(from) ? gun(from).putAway : 0) + (isGun(to) ? gun(to).draw : 0);
 }
 
+type HitZone = 'head' | 'body' | 'limb';
+
 /** Damage of one round or pellet after `distance` metres. */
-export function damageAt(g: Gun, distance: number, zone: 'head' | 'body' | 'limb' = 'body') {
+export function damageAt(g: Gun, distance: number, zone: HitZone = 'body') {
 	const [near, far] = g.falloff;
 	const t = far <= near ? 0 : Math.max(0, Math.min(1, (distance - near) / (far - near)));
 	const base = g.damage[0] + (g.damage[1] - g.damage[0]) * t;
 	return base * (zone === 'head' ? g.head : zone === 'limb' ? g.limb : 1);
+}
+
+/** Ballistics::points rounds and caps a direct hit before accounting for cover. */
+export function pointsAt(g: Gun, distance: number, zone: HitZone = 'body') {
+	return Math.min(100, Math.max(1, Math.round(damageAt(g, distance, zone))));
 }

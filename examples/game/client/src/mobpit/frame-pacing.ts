@@ -19,6 +19,10 @@ export function softwareAdapter(device?: Device): boolean {
 // Initial ceiling matches the WebGPU mount. Only sustained pressure
 // lowers it. A smaller canvas always renders at native pixel density.
 const PIXELS = [1_036_800, 1_474_560, 2_304_000, 3_145_728];
+// A software rasterizer shares CPU time with prediction and the worklet.
+// Start at 960×540 and adapt between 640×360 and 1280×720. This scales
+// the scene backing buffer only. DOM sights and input stay in CSS pixels.
+const SOFTWARE_PIXELS = [230_400, 331_776, 518_400, 921_600];
 
 export class FramePacing {
 	private device?: Device;
@@ -53,9 +57,10 @@ export class FramePacing {
 		return this.outstanding > 0 && softwareAdapter(this.device);
 	}
 
-	get pixels(): number { return PIXELS[this.level]; }
+	get pixels(): number { return (softwareAdapter(this.device) ? SOFTWARE_PIXELS : PIXELS)[this.level]; }
 
-	submitted(now = performance.now(), completed?: (start: number, elapsed: number) => void): void {
+	/** Share the frame's completion fence with cold-start readiness. */
+	submitted(now = performance.now(), completed?: (start: number, elapsed: number) => void) {
 		const device = this.device;
 		if (!device) return;
 		this.outstanding++;
@@ -67,7 +72,9 @@ export class FramePacing {
 			this.completed(now, end);
 			completed?.(now, end - now);
 		};
-		void device.queue.onSubmittedWorkDone().then(release, release);
+		const queued = device.queue.onSubmittedWorkDone();
+		void queued.then(release, release);
+		return queued;
 	}
 
 	private completed(submitted: number, now: number): void {

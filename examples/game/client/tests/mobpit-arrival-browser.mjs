@@ -26,8 +26,8 @@ const pageOptions = {
 // playable frame. Allow for that on the initial approach in each test.
 const coldStartMs = 90_000;
 
-// A playable frame has been submitted, but SwiftShader may still be
-// compiling it. Finish those commands before starting a timed walk.
+// The first picture is ready. Give SwiftShader a few more frames for
+// late arrivals and material uploads before starting a timed walk.
 async function warmUp(page) {
 	if (!software) return;
 	await page.evaluate(async () => {

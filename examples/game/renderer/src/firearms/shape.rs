@@ -32,10 +32,19 @@ pub enum Part {
     Palm,
     Fingers,
     Thumb,
+    IndexMiddle,
+    IndexTip,
+    Knuckles,
+    RightThumb,
+    LeftSleeve,
+    LeftFingers,
+    LeftTips,
+    LeftThumb,
+    ReleaseTips,
 }
 
 impl Part {
-    pub const COUNT: usize = Self::Thumb as usize + 1;
+    pub const COUNT: usize = Self::ReleaseTips as usize + 1;
 }
 
 #[derive(Clone, Copy)]
@@ -62,6 +71,17 @@ pub enum Finish {
     Shell,
     Checkering,
     Stamp,
+    Objective,
+}
+
+/// The workbench and hardware view use the full cut. Software keeps the
+/// same fittings, moving parts and hands. Distant replicas omit those details.
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub enum Detail {
+    #[default]
+    Full,
+    Compact,
+    Replica,
 }
 
 #[derive(Default)]
@@ -69,7 +89,7 @@ pub struct Shape {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
     pub part: Part,
-    pub coarse: bool,
+    pub detail: Detail,
     pub seed: u32,
     random: u32,
     variation: f32,
@@ -78,11 +98,11 @@ pub struct Shape {
 pub type V = [f32; 3];
 
 impl Shape {
-    pub fn new(seed: u32, coarse: bool) -> Self {
+    pub fn new(seed: u32, detail: Detail) -> Self {
         Self {
             seed,
             random: seed,
-            coarse,
+            detail,
             ..Self::default()
         }
     }
@@ -102,11 +122,41 @@ impl Shape {
         });
     }
 
+    /// A camera-facing patch anchored beyond the actual crown. The
+    /// surface shader evaluates the flame and smoke in millimetres.
+    pub(super) fn plume(&mut self) {
+        self.part = Part::Flash;
+        let first = self.vertices.len() as u32;
+        for [x, y] in [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]] {
+            self.vertex(
+                Vec3::new(x * 196., y * 196., 0.),
+                Vec3::NEG_Z,
+                Finish::Flame,
+                0.,
+            );
+        }
+        self.indices.extend([0, 2, 1, 2, 0, 3].map(|i| first + i));
+    }
+
     /// A decimal build number on the receiver, read from either side.
+    /// Front element, seated just inside the scope's retaining ring.
+    /// The unit disk coordinates drive the optical curvature in the shader.
+    pub(super) fn objective(&mut self, y: f32, z: f32, radius: f32) {
+        let first = self.vertices.len();
+        let rim: [_; 48] = std::array::from_fn(|i| {
+            let (s, c) = (TAU * i as f32 / 48.).sin_cos();
+            Vec3::new(c * radius, y + s * radius, z)
+        });
+        self.cap(&rim, Vec3::Z, Finish::Objective, false);
+        for v in &mut self.vertices[first..] {
+            v.detail = [v.position[0] / radius, (v.position[1] - y) / radius];
+        }
+    }
+
     /// Each quad carries its own digit and local UV. The shader draws the
     /// strokes, so changing paint cannot change the topology or depth.
     pub(super) fn stamp(&mut self, half: f32, y: f32, z: f32, width: f32) {
-        if self.coarse {
+        if self.detail == Detail::Replica {
             return;
         }
         let pitch = width / 10.4;
@@ -162,7 +212,33 @@ impl Shape {
         let r = bevel.min(h.min_element() * 0.96);
         let p = Vec3::from(centre);
         let b = (r * 0.55).min(h.z * 0.45);
-        let steps = if self.coarse || r < 1. { 1 } else { 3 };
+        // A typical rail tooth is only a few pixels across. Preserve its
+        // exact extent and face normals without tessellating a subpixel lip.
+        if self.detail == Detail::Compact && (r <= 1.25 || h.min_element() <= 2.5) {
+            self.vary();
+            for (u, v, n) in [
+                (Vec3::X, Vec3::Y, Vec3::Z),
+                (Vec3::Y, Vec3::Z, Vec3::X),
+                (Vec3::Z, Vec3::X, Vec3::Y),
+            ] {
+                let (x, y) = (h * u, h * v);
+                for side in [-1., 1.] {
+                    let a = p + n * h * side;
+                    self.cap(
+                        &[a - x - y, a + x - y, a + x + y, a - x + y],
+                        n * side,
+                        m,
+                        side < 0.,
+                    );
+                }
+            }
+            return;
+        }
+        let steps = if self.detail != Detail::Full || r < 1. {
+            1
+        } else {
+            3
+        };
         let n = (steps + 1) * 4;
         let base = self.vertices.len() as u32;
         self.vary();
@@ -225,7 +301,14 @@ impl Shape {
     ) {
         let [u, v] = uv;
         let axis = u.cross(v);
-        let count = if self.coarse { 8.min(sides) } else { sides };
+        let count = match self.detail {
+            Detail::Replica => 8.min(sides),
+            Detail::Compact if !matches!(m, Finish::Lens) => {
+                let large = stations.iter().any(|r| r[3].max(r[4]) > 14.);
+                sides.min(if large { 12 } else { 8 })
+            }
+            _ => sides,
+        };
         let base = self.vertices.len() as u32;
         self.vary();
         let unit = |x: f32| x.signum() * x.abs().powf(exponent);
@@ -313,7 +396,11 @@ impl Shape {
     /// Hollow rings with an open aperture. A solid cylinder would hide
     /// everything downrange as soon as the eye reached the sight.
     pub fn ring(&mut self, m: Finish, y: f32, z: f32, inner: f32, outer: f32, depth: f32) {
-        let count: u32 = if self.coarse { 12 } else { 48 };
+        let count: u32 = match self.detail {
+            Detail::Full => 48,
+            Detail::Compact => 24,
+            Detail::Replica => 12,
+        };
         let b = 0.75_f32.min((outer - inner) * 0.35).min(depth * 0.25);
         self.vary();
         for (r1, z1, r2, z2) in [

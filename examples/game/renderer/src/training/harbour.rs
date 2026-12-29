@@ -45,11 +45,11 @@ pub(super) fn horizon(m: &mut Mesh, lane: bool) {
                 ];
             }
             if level > 0 {
-                m.join(&lower, &ring, tint(stone, value));
+                m.join_as(&lower, &ring, tint(stone, value), Surface::Rock);
             }
             lower = ring;
         }
-        m.top(&lower, tint(stone, 1.27));
+        m.top_as(&lower, tint(stone, 1.27), Surface::Rock);
     }
     let far = if lane { 108. } else { 35. };
     for (x, y, h) in [
@@ -61,6 +61,9 @@ pub(super) fn horizon(m: &mut Mesh, lane: bool) {
         stack(m, x, y, h);
     }
     crane(m, lane);
+    if !lane {
+        freight::stacks(m);
+    }
 }
 
 fn stack(m: &mut Mesh, x: f32, y: f32, h: f32) {

@@ -17,8 +17,8 @@
 //   fires nothing until it has been up for his tier's tell (at least 300 ms).
 // - The first burst of each sighting deals at most FIRST_BURST in all, whatever
 //   it strikes: a player at full health survives it.
-// - A player keeps one position while they stay within CAMP metres of where
-//   they settled; after FLANK seconds of it he flanks by a route they cannot see.
+// - After FLANK seconds without seeing or hearing a move beyond CAMP
+//   metres, he can flank the last known position on a concealed route.
 import { meetShape, partClass, shapeOf, type Part, type Stance, type Strike } from './regions.ts';
 import { damageAt, gun } from './loadouts.ts';
 import { fly, type V3 } from './flight.ts';
@@ -57,16 +57,16 @@ export type Tier = {
 	harm: number;
 	/** Seconds between bursts, before up to half a second more. */
 	rest: number;
-	/** He presses when your health is at or below this. */
+	/** He presses when he sees your health at or below this. */
 	press: number;
 	/** Seconds he holds an angle on where you were before looking for another. */
 	hold: number;
 };
-/** Lowest first. Beaten, he steps up a tier; winning, he eases off (yard.ts). Starting values for [[tasks/arms-1-review]]. */
+/** Lowest first. Practice steps up a tier on a win and eases off on a loss. */
 export const TIERS: readonly Tier[] = [
-	{ rank: 'I', react: 0.45, tell: 0.45, error: 2.5, burst: [2, 4], harm: 0.6, rest: 0.6, press: 40, hold: 6 },
-	{ rank: 'II', react: 0.3, tell: 0.38, error: 1, burst: [3, 6], harm: 0.85, rest: 0.38, press: 60, hold: 4.5 },
-	{ rank: 'III', react: 0.2, tell: 0.35, error: 0.62, burst: [4, 7], harm: 1, rest: 0.25, press: 75, hold: 3 }
+	{ rank: 'I', react: 0.45, tell: 0.45, error: 2.4, burst: [2, 4], harm: 0.6, rest: 0.6, press: 40, hold: 6 },
+	{ rank: 'II', react: 0.35, tell: 0.4, error: 2, burst: [3, 5], harm: 0.7, rest: 0.5, press: 60, hold: 4.5 },
+	{ rank: 'III', react: 0.25, tell: 0.35, error: 1.45, burst: [3, 6], harm: 0.85, rest: 0.38, press: 75, hold: 3 }
 ];
 
 /** His fixed step: 60 a second, whatever the frame rate. */
@@ -90,7 +90,7 @@ export const HEAR = 30;
 /** His eye and muzzle above the floor. */
 export const EYE = 1.5;
 const WALK = 2.1, RUN = 4.6, FIT = 42;
-const MEND_AFTER = 4.5, MEND_RATE = 22, KNOWN_AFTER = 5.5;
+const MEND_AFTER = 4.5, MEND_RATE = 22, SEARCH_AFTER = 5.5;
 const D = Math.PI / 180;
 const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
 const carbine = gun('assault');
@@ -190,7 +190,15 @@ export function missBy(round: Pick<Round, 'from' | 'dir'>, p: Player, path?: rea
 	return best;
 }
 
-export type WardenOptions = { nodes: readonly (readonly [number, number])[]; floor: number; sight: Sight; seed: number; tier: number };
+export type WardenOptions = {
+	nodes: readonly (readonly [number, number])[];
+	floor: number;
+	sight: Sight;
+	/** Geometry alone. A transient smoke screen must never change the routes we cache. */
+	traversable?: Sight;
+	seed: number;
+	tier: number;
+};
 
 export class Warden {
 	readonly nodes: readonly (readonly [number, number])[];
@@ -198,6 +206,7 @@ export class Warden {
 	readonly tier: Tier;
 	readonly seed: number;
 	readonly #sight: Sight;
+	readonly #traversable: Sight;
 	readonly #random: () => number;
 	#links: number[][] | undefined;
 	#acc = 0;
@@ -237,8 +246,11 @@ export class Warden {
 	/** The route he walks, as node indices, and the node he last stood on. */
 	path: number[] = [];
 	node = 0;
-	knownX: number | undefined;
-	knownY: number | undefined;
+	#last: Player | undefined;
+	#quiet = 0;
+	#heardReload = false;
+	get knownX() { return this.#last?.x; }
+	get knownY() { return this.#last?.y; }
 	#lost = 0;
 	#seenSince = 0;
 	#pendingFirst = false;
@@ -254,10 +266,11 @@ export class Warden {
 	#pressing = false;
 	#called: Record<Call, number> = { sighted: -99, reload: -99 };
 
-	constructor({ nodes, floor, sight, seed, tier }: WardenOptions) {
+	constructor({ nodes, floor, sight, traversable = sight, seed, tier }: WardenOptions) {
 		this.nodes = nodes;
 		this.floor = floor;
 		this.#sight = sight;
+		this.#traversable = traversable;
 		this.seed = seed >>> 0;
 		this.#random = chance(this.seed);
 		this.tier = TIERS[clamp(Math.round(tier), 0, TIERS.length - 1)];
@@ -273,20 +286,30 @@ export class Warden {
 		return { x, y, z: this.floor + EYE };
 	}
 
-	/** Walkable lines between cover points: a body's width of clear floor at the shin and at the chest. Asked once. */
+	/** Check the centre as well as both shoulders at shin and chest height. */
+	#passage(ax: number, ay: number, [bx, by]: readonly [number, number]) {
+		const nx = ay - by, ny = bx - ax, length = Math.hypot(nx, ny);
+		if (length < 0.001) return true;
+		for (const side of [0, -0.34, 0.34]) for (const h of [0.35, 1.3]) {
+			const ox = (nx / length) * side, oy = (ny / length) * side, z = this.floor + h;
+			if (!this.#traversable({ x: ax + ox, y: ay + oy, z }, { x: bx + ox, y: by + oy, z })) return false;
+		}
+		return true;
+	}
+
+	/** A static undirected graph. Each pair is checked at most once. */
 	links() {
 		if (this.#links) return this.#links;
-		const n = this.nodes, f = this.floor;
-		this.#links = n.map(([ax, ay], i) => n.flatMap(([bx, by], j) => {
-			if (i === j || Math.hypot(bx - ax, by - ay) > 15) return [];
-			const nx = -(by - ay), ny = bx - ax, l = Math.hypot(nx, ny) || 1;
-			for (const side of [-0.34, 0.34]) for (const h of [0.35, 1.3]) {
-				const ox = (nx / l) * side, oy = (ny / l) * side;
-				if (!this.#sight({ x: ax + ox, y: ay + oy, z: f + h }, { x: bx + ox, y: by + oy, z: f + h })) return [];
+		const n = this.nodes, links = n.map((): number[] => []);
+		n.forEach(([ax, ay], i) => {
+			for (let j = i + 1; j < n.length; j++) {
+				const [bx, by] = n[j];
+				if (Math.hypot(bx - ax, by - ay) > 15 || !this.#passage(ax, ay, n[j])) continue;
+				links[i].push(j);
+				links[j].push(i);
 			}
-			return [j];
-		}));
-		return this.#links;
+		});
+		return (this.#links = links);
 	}
 
 	/** The cheapest route between two nodes, taking only legs `allowed` (node `j` from node `i`); empty when there is none. */
@@ -334,7 +357,11 @@ export class Warden {
 		this.#before = { x: this.x, y: this.y };
 		this.#acc = 0;
 		this.face = Math.atan2(p.y - this.y, p.x - this.x);
-		Object.assign(this, { aim: 0, speed: 0, hp: 100, mag: carbine.magazine, reload: 0, doing: 'wait', path: [], hurtAt: -9, shouldered: false, sighting: false, clear: false, seen: 0, unseen: 9, burst: 0, first: false, camped: 0, knownX: undefined, knownY: undefined });
+		Object.assign(this, { aim: 0, speed: 0, hp: 100, mag: carbine.magazine, reload: 0, doing: 'wait', path: [], hurtAt: -9, shouldered: false, sighting: false, clear: false, seen: 0, unseen: 9, burst: 0, first: false, camped: 0 });
+		// Both marks are known at the start. A hidden player can leave theirs.
+		this.#last = { ...p, firing: false, reloading: false, health: 100 };
+		this.#quiet = 0;
+		this.#heardReload = false;
 		this.#lost = 0;
 		this.#pendingFirst = false;
 		this.#cap = undefined;
@@ -350,7 +377,7 @@ export class Warden {
 		this.#called = { sighted: -99, reload: -99 };
 	}
 
-	/** Advance by `dt` seconds of fixed steps. `live`: the round is being fought (else he stands and faces you). */
+	/** Advance by `dt` seconds of fixed steps. `live`: the round is being fought (else he stands still). */
 	step(dt: number, p: Player, live: boolean): Out {
 		const out: Out = { rounds: [], calls: [] };
 		this.#acc += dt;
@@ -401,7 +428,6 @@ export class Warden {
 			this.speed = 0;
 			this.burst = 0;
 			this.shouldered = false;
-			if (this.hp > 0) this.face = Math.atan2(p.y - this.y, p.x - this.x);
 			return;
 		}
 		// Rest mends, as it does in a match the room runs.
@@ -428,32 +454,46 @@ export class Warden {
 		const up = this.sighting && this.reload <= 0 && this.mag > 0;
 		if (up && !this.shouldered) this.shoulderedAt = this.time;
 		this.shouldered = up;
-		const distance = Math.hypot(p.x - this.x, p.y - this.y);
-		// What he believes: where the player was last seen. Out of sight for long, or heard, he knows where they are.
-		if (clear || this.unseen > KNOWN_AFTER || this.knownX === undefined || ((p.firing || p.reloading) && distance < HEAR)) {
-			// Word of them somewhere new ends a hold on where they were.
-			if (!clear && this.doing === 'hold' && Math.hypot(p.x - this.knownX!, p.y - this.knownY!) > CAMP) [this.doing, this.#think] = ['fight', 0];
-			[this.knownX, this.knownY] = [p.x, p.y];
-		}
-		// One position: the clock runs while they stay near where they settled (he hears them settle).
-		if (!this.#anchor || Math.hypot(p.x - this.#anchor.x, p.y - this.#anchor.y) > CAMP) {
-			this.#anchor = { x: p.x, y: p.y };
+		const target = this.#observe(p, clear);
+		if (!this.#anchor || Math.hypot(target.x - this.#anchor.x, target.y - this.#anchor.y) > CAMP) {
+			this.#anchor = { x: target.x, y: target.y };
 			this.camped = 0;
 			this.#flanked = false;
 		} else this.camped += TICK;
-		this.#decide(p, clear, distance, out);
+		this.#decide(target, clear, out);
 		this.#walk(clear);
 		if (clear) {
 			this.face = Math.atan2(p.y - this.y, p.x - this.x);
 			this.aim = Math.atan2(seenAt.z - eye.z, Math.hypot(seenAt.x - this.x, seenAt.y - this.y));
 		} else {
 			this.#settle = Math.min(1, this.#settle + TICK * 0.25);
-			if (!this.path.length && this.doing === 'hold') this.face = Math.atan2(this.knownY! - this.y, this.knownX! - this.x);
+			if (!this.path.length && this.doing === 'hold') this.face = Math.atan2(target.y - this.y, target.x - this.x);
 		}
 		this.#fire(p, eye, seenAt, out);
 	}
 
-	#decide(p: Player, clear: boolean, distance: number, out: Out) {
+	// Only sight reveals stance, lean and injuries. The onset of a nearby
+	// reload or a shot gives away one position, never a continuous track.
+	#observe(p: Player, clear: boolean): Player {
+		const near = Math.hypot(p.x - this.x, p.y - this.y) < HEAR;
+		const reload = p.reloading && near;
+		const heard = (reload && !this.#heardReload) || (near && p.firing);
+		this.#heardReload = reload;
+		this.#quiet = clear || heard ? 0 : this.#quiet + TICK;
+		if (clear || !this.#last) this.#last = { ...p };
+		else if (heard) {
+			if (this.doing === 'hold' && Math.hypot(p.x - this.#last.x, p.y - this.#last.y) > CAMP) {
+				this.doing = 'fight';
+				this.#think = 0;
+			}
+			this.#last.x = p.x;
+			this.#last.y = p.y;
+		}
+		this.#last.reloading = clear ? p.reloading : reload && heard;
+		return this.#last;
+	}
+
+	#decide(p: Player, clear: boolean, out: Out) {
 		const t = this.tier;
 		const fit = this.hp > FIT && this.mag > 5 && this.reload <= 0;
 		// A choice holds until he arrives, the fight turns, or he has stood there a while.
@@ -461,16 +501,20 @@ export class Warden {
 		this.#wasUnseen = clear ? 0 : this.unseen;
 		this.#fought = fit;
 		this.#think -= TICK;
-		const due = (this.#think <= 0 && !this.path.length) || turned;
+		const stale = this.#quiet >= SEARCH_AFTER && this.doing === 'hold';
+		const due = (this.#think <= 0 && !this.path.length) || turned || stale;
 		// Pressing: you reload where he can see or hear it, or you are hurt. Once a cause, until it passes.
-		const cause = (p.reloading && (clear || distance < HEAR)) || p.health <= t.press;
+		const close = clear && this.seen >= t.react && !this.path.length && Math.hypot(p.x - this.x, p.y - this.y) < 3.5;
+		const cause = p.reloading || (clear && p.health <= t.press);
 		const press = cause && !this.#pressing;
 		this.#pressing = cause;
 		if (!fit) {
 			if (due || this.doing !== 'mend') this.#mend(p, clear, out);
+		} else if (close && this.#backAway(p)) {
+			this.#think = 0.6;
 		} else if ((this.doing === 'flank' || this.doing === 'press') && this.path.length) {
 			// Committed to the route.
-		} else if (this.camped >= FLANK - 1e-9 && !this.#flanked) {
+		} else if (this.camped >= FLANK - 1e-9 && !this.#flanked && (this.doing !== 'hold' || due || clear)) {
 			this.#flanked = true;
 			this.camped = 0;
 			if (!this.#flank(p)) this.#fight(p, clear);
@@ -479,10 +523,29 @@ export class Warden {
 		} else if (due) this.#fight(p, clear);
 	}
 
-	/** Whether a cover point has a line to the player's chest (at height `chest`) where he believes they are. */
-	#open(i: number, chest: number) {
+	/** Whether a cover point has a line to the player's last known chest position. */
+	#open(i: number, chest: V) {
 		const [x, y] = this.nodes[i];
-		return this.#sight(this.#eye(x, y), { x: this.knownX!, y: this.knownY!, z: chest });
+		return this.#sight(this.#eye(x, y), chest);
+	}
+
+	/** At close quarters, give ground on a clear leg without turning
+	 * through the player. Prefer a short retreat that keeps them in sight. */
+	#backAway(p: Player) {
+		const chest = bodyPoints(p)[0];
+		let best = -1, score = -Infinity;
+		for (const i of this.links()[this.node]) {
+			const [x, y] = this.nodes[i];
+			if ((x - this.x) * (p.x - this.x) + (y - this.y) * (p.y - this.y) > 0) continue;
+			const gap = Math.hypot(x - p.x, y - p.y);
+			if (gap < 5) continue;
+			const value = (this.#open(i, chest) ? 4 : 0) - Math.abs(gap - 8);
+			if (value > score) [best, score] = [i, value];
+		}
+		if (best < 0) return false;
+		this.doing = 'fight';
+		this.path = [best];
+		return true;
 	}
 
 	/**
@@ -490,15 +553,16 @@ export class Warden {
 	 * were, for the tier's hold; when it runs out with nothing seen, look from somewhere else.
 	 */
 	#fight(p: Player, clear: boolean) {
-		const r = this.#random, kx = this.knownX!, ky = this.knownY!, restless = this.doing === 'hold' && !clear;
+		const r = this.#random, kx = p.x, ky = p.y;
+		const restless = !clear && (this.doing === 'hold' || this.#quiet >= SEARCH_AFTER);
 		this.#think = clear ? 1.6 + r() * 1.6 : 0.5;
 		let best = this.node, bestScore = -Infinity;
-		const chest = bodyPoints(p)[0].z, lines = this.nodes.map((_, i) => this.#open(i, chest));
+		const chest = bodyPoints(p)[0], lines = this.nodes.map((_, i) => this.#open(i, chest));
 		this.nodes.forEach(([x, y], i) => {
 			const d = Math.hypot(kx - x, ky - y);
-			if (d < 5) return;
+			if (d < 5 || (restless && i === this.node)) return;
 			const walk = Math.hypot(x - this.x, y - this.y);
-			const s = (lines[i] ? 8 : -2) - Math.abs(d - 15) * 0.3 - walk * (clear ? 0.3 : 0.12) + r() * 1.5 + (i === this.node && lines[i] ? (this.seen > 3 || restless ? -5 : 1.5) : 0);
+			const s = (lines[i] ? 8 : -2) - Math.abs(d - 15) * 0.3 - walk * (clear ? 0.3 : 0.12) + r() * 1.5 + (i === this.node && lines[i] ? (this.seen > 3 ? -5 : 1.5) : 0);
 			if (s > bestScore) [best, bestScore] = [i, s];
 		});
 		this.#go(best, 'fight');
@@ -511,9 +575,9 @@ export class Warden {
 
 	/** Mend and reload where the player cannot see, the nearer the better. */
 	#mend(p: Player, clear: boolean, out: Out) {
-		const r = this.#random, kx = this.knownX!, ky = this.knownY!;
+		const r = this.#random, kx = p.x, ky = p.y;
 		this.#think = 1.2;
-		const chest = bodyPoints(p)[0].z;
+		const chest = bodyPoints(p)[0];
 		let best = this.node, bestScore = -Infinity;
 		this.nodes.forEach(([x, y], i) => {
 			const d = Math.hypot(kx - x, ky - y);
@@ -531,7 +595,7 @@ export class Warden {
 
 	/** Close in on a firing point near where they are, at a run. */
 	#press(p: Player) {
-		const kx = this.knownX!, ky = this.knownY!, chest = bodyPoints(p)[0].z;
+		const kx = p.x, ky = p.y, chest = bodyPoints(p)[0];
 		let best = -1, bestScore = Infinity;
 		this.nodes.forEach(([x, y], i) => {
 			const d = Math.hypot(kx - x, ky - y);
@@ -562,7 +626,7 @@ export class Warden {
 			if (!legs.has(key)) legs.set(key, hidden((n[i][0] + n[j][0]) / 2, (n[i][1] + n[j][1]) / 2));
 			return legs.get(key)!;
 		};
-		const bearing = Math.atan2(this.y - p.y, this.x - p.x), from = this.nearest(this.x, this.y);
+		const bearing = Math.atan2(this.y - p.y, this.x - p.x), from = this.#routeStart();
 		let best: number[] | undefined, bestScore = -Infinity;
 		n.forEach(([x, y], j) => {
 			const d = Math.hypot(x - p.x, y - p.y);
@@ -581,18 +645,33 @@ export class Warden {
 			if (s > bestScore) [best, bestScore] = [path, s];
 		});
 		if (!best) return false;
-		this.path = best;
+		this.path = this.#join(from, best);
 		this.doing = 'flank';
 		this.#think = 1;
 		return true;
 	}
 
+	// When a decision interrupts a leg, both its ends are safe. The
+	// closest node on the map could be on the other side of a thin wall.
+	#routeStart() {
+		const next = this.path[0];
+		if (next === undefined) return this.node;
+		const distance = (i: number) => Math.hypot(this.x - this.nodes[i][0], this.y - this.nodes[i][1]);
+		return distance(next) < distance(this.node) ? next : this.node;
+	}
+
+	#join(from: number, path: number[]) {
+		const [x, y] = this.nodes[from];
+		if (Math.hypot(x - this.x, y - this.y) < 0.001) return path;
+		// Continuing on the same leg preserves both safe endpoints.
+		if (path.length && (path[0] === this.path[0] || path[0] === this.node)) return path;
+		return [from, ...path];
+	}
+
 	#go(to: number, doing: Doing) {
 		this.doing = doing;
-		const [x, y] = this.nodes[to];
-		if (to !== this.node || Math.hypot(x - this.x, y - this.y) > 0.6) this.path = this.route(this.nearest(this.x, this.y), to);
-		else this.path = [];
-		if (!this.path.length && to !== this.node) this.path = [to];
+		const from = this.#routeStart();
+		this.path = this.#join(from, this.route(from, to));
 	}
 
 	#walk(clear: boolean) {
@@ -604,7 +683,10 @@ export class Warden {
 		const [tx, ty] = this.nodes[next], dx = tx - this.x, dy = ty - this.y, d = Math.hypot(dx, dy);
 		// As before this module: firing or with you in sight he walks, otherwise he runs (pressing and flanking too).
 		const pace = this.burst > 0 || this.seen > 0.2 ? WALK : RUN;
-		if (d < 0.25) {
+		if (d <= pace * TICK) {
+			this.x = tx;
+			this.y = ty;
+			this.speed = d / TICK;
 			this.node = next;
 			this.path.shift();
 			if (!this.path.length && (this.doing === 'press' || this.doing === 'flank')) {
@@ -612,8 +694,8 @@ export class Warden {
 				this.#think = 0.5;
 			}
 		} else {
-			this.x += (dx / d) * Math.min(d, pace * TICK);
-			this.y += (dy / d) * Math.min(d, pace * TICK);
+			this.x += (dx / d) * pace * TICK;
+			this.y += (dy / d) * pace * TICK;
 			this.speed = pace;
 			if (!clear) this.face = Math.atan2(dy, dx);
 		}

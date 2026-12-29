@@ -28,6 +28,24 @@ test('the world and portrait recognize software devices reported by name only', 
 	assert.equal(softwareAdapter(), false);
 });
 
+test('a software frame shares one completion with startup and a new device resets its resolution', async () => {
+	const pacing = new FramePacing();
+	const cpu = adapter(true);
+	assert.ok(pacing.canRender(cpu.device));
+	assert.equal(pacing.pixels, 960 * 540);
+	let finished = false;
+	const queued = pacing.submitted();
+	void queued.then(() => { finished = true; });
+	await Promise.resolve();
+	assert.equal(finished, false);
+	assert.equal(cpu.jobs.length, 1);
+	cpu.jobs[0].done();
+	await queued;
+	assert.equal(finished, true);
+	assert.ok(pacing.canRender(adapter().device));
+	assert.equal(pacing.pixels, 2_304_000);
+});
+
 test('hardware can overlap two frames, software one, and old completions cannot release a replacement', async () => {
 	const pacing = new FramePacing();
 	const gpu = adapter();
