@@ -5,6 +5,34 @@ adaptations of the following projects. Each grant and copyright notice
 applies to the corresponding portions. The procedural geometry is generated
 locally. No example meshes, textures or wave caches from Any Water are bundled.
 
+## [TsubuNova](https://github.com/HarukiExplorer/tsubunova)
+
+MIT License
+
+Copyright (c) 2026 TsubuNova contributors
+
+The Mob Pit combat hit cards use resized, premultiplied frames from the
+TsubuNova v5.1.0 flipbook release. The original archive is not bundled.
+See `examples/game/renderer/hits/LICENSE`.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ## [GroundsJS](https://github.com/maxliebscher/GroundsJS)
 
 By Max Liebscher, Apache License 2.0. The footprints in sand, snow and wet

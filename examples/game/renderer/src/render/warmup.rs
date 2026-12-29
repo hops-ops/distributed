@@ -44,10 +44,17 @@ impl Inner {
     /// And how far a stroke and a slam reach, and the water that they throw up.
     pub(super) fn prepare_shot(&mut self) -> Result<(), String> {
         let bolt = self.particles.bolt(0, 0.);
+        let eye = clip::View::new(&self.gpu)
+            .map(|view| view.eye)
+            .unwrap_or(Vector3::ZERO);
+        self.hits.warm(&mut self.gpu, eye)?;
+        let hit = self.hits.material();
         let gpu = &mut self.gpu;
         let root = gpu.scene_mut().insert(NodeKind::Group);
         let ribbon = &self.particles.ribbon;
         prepare(gpu, root, &bolt, ribbon, [false; 2], Vector3::ZERO)?;
+        let card = Arc::new(environment::cards([[0.; 3]])?);
+        prepare(gpu, root, &hit, &card, [false; 2], Vector3::splat(1e-5))?;
         if let Some(site) = &mut self.training {
             // Practice lighting is fixed. The scope's 1px placeholder and
             // the next main frame suffice, then retire the whole group.

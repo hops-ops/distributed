@@ -14,6 +14,7 @@ pub(super) enum Kind {
     Fragments,
     Canister,
     Bolt,
+    Hit,
 }
 
 #[derive(Deserialize)]
@@ -21,7 +22,10 @@ pub(super) struct Look {
     pub kind: Kind,
     // Clouds and fragments use seconds. All other effects run from 0 to 1.
     #[serde(default)]
-    age: f32,
+    pub(super) age: f32,
+    /// Flipbook layer for `Kind::Hit`. Other looks ignore it.
+    #[serde(default)]
+    pub(super) sheet: u8,
     #[serde(default)]
     sparks: u8,
     #[serde(default)]
