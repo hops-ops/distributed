@@ -34,14 +34,25 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         q=mix(q,tuck,sweep);
     } else if joint==2 {
         q=vec3(turn_feather(p.xy+vec2(.17,0.),body.x)-vec2(.17,0.),p.z*body.y);
-    } else if joint==5 {
-        let ankle=vec2(-.03,-.096);
-        q=vec3(ankle+turn_feather(p.xy-ankle,body.z),p.z);
-    } else if joint>=8 {
+    } else if joint==5 || joint==10 || joint==11 {
+        // The leg was built in the standing frame. Close the toes
+        // first, then release the lower leg as the wings open.
+        let grip=u.custom[5];
+        let flex=u.custom[4].z;
+        let toe=grip.xy+vec2(-.012,.011);
+        let curl=select(0.,-clamp((p.x-toe.x)*67.,-1.,1.)*flex*.81,joint>=10);
+        let digits=toe+turn_feather(p.xy-toe,curl);
+        let hinge=vec2(.008,-.073);
+        let angle=body.z-grip.w;
+        let lift=turn_feather(hinge,-grip.w)+turn_feather(digits-hinge,angle);
+        let centre=grip.z*(1.-u.custom[3].z)*smoothstep(.077,.185,-p.y);
+        q=vec3(lift,p.z-centre);
+        feather_normal=vec3(turn_feather(n.xy,angle+curl),n.z);
+    } else if joint==8 || joint==9 {
         let keel=vec3(.014,.014,0.);
         let root=normalize((p-keel)*vec3(.27,1.,1.));
         feather_normal=mix(select(-n,n,dot(n,root)>0.),root,.61);
-    } else if joint>=3 {
+    } else if joint>=3 && joint<=7 {
         let neck=vec2(.214,0.);
         let face=turn_feather(p.xz-neck,body.w)+neck;
         let centre=vec2(.214,.114);

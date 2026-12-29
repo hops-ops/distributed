@@ -280,15 +280,36 @@ pub(super) struct Tick<'a> {
 }
 
 impl Avatar {
-    /// Shoulder socket in the player root, after animation and physique scaling.
-    pub(super) fn perch(&self, scene: &Scene, root: Object3D) -> Result<super::Vector3, String> {
-        Ok(dynamics::anchor(
+    /// Top of the falconer's pad in the player root, after animation and
+    /// physique scaling. Armor stands proud of the shirt and bare shoulder.
+    pub(super) fn perch(
+        &self,
+        scene: &Scene,
+        root: Object3D,
+    ) -> Result<(super::Vector3, f64), String> {
+        let (shoulder, _) = dynamics::anchor(
             scene,
             self.travel.right_arm(),
             Some(root),
             super::Vector3::ZERO,
-        )?
-        .0)
+        )?;
+        let (up, out) = self.outfit.map_or((0.083, 0.), |outfit| {
+            let kit = outfit.kit;
+            let (rise, offset) = if kit.get(vesper::SHOULDERS) >= 2 {
+                (0.137, 0.011)
+            } else if kit.get(vesper::COAT) > 1 {
+                (0.116, 0.029)
+            } else if kit.get(vesper::SHIRT) == 0 {
+                (0.074, -0.006)
+            } else {
+                (0.086, -0.005)
+            };
+            let [width, height, _] = outfit.scale();
+            (rise * height, offset * width)
+        });
+        let heading = self.heading();
+        let right = super::Vector3::new(heading.sin(), 0., heading.cos());
+        Ok((shoulder + super::Vector3::Y * up + right * out, heading))
     }
 
     pub(super) fn focus(&self, scene: &Scene) -> Result<super::Vector3, String> {

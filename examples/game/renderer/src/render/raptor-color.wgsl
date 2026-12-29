@@ -80,6 +80,28 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         if fringe>1.01 {discard;}
         down_relief=plume*.00039;
         bird_ink*=1.+plume+.075*tip;
+    } else if joint==12. {
+        let edge=max(side,abs(2.*coord.y-1.));
+        let band=1.-smoothstep(.005,.014,abs(edge-.809));
+        let stitch=smoothstep(-.6,.2,sin(102.*(coord.x+coord.y*2.)));
+        let seam=band*stitch;
+        // A pressed flight feather on the exposed leather when the
+        // bird lifts off. The incision and the shaft catch opposite edges.
+        let axis=coord.x+.27*coord.y-.14;
+        let quill=1.-smoothstep(.017,.04,abs(axis));
+        let outline=abs(axis)*3.36+pow(abs(2.*coord.y-1.)*1.59,2.);
+        let emboss=(1.-smoothstep(.85,1.01,outline));
+        let cut=cos(58.*coord.y-12.*abs(axis));
+        let stamp=emboss*(.5+.23*cut+.38*quill);
+        let crease=.073*sin(43.*coord.x)*cos(121.*coord.y);
+        let shadow=1.-.59*smoothstep(.76,.992,u.custom[3].z)*
+            (1.-smoothstep(.15,.49,abs(side-.43)))*(1.-smoothstep(.18,.71,abs(2.*coord.y-1.)));
+        bird_ink=mix(base.rgb*(1.+crease-.63*stamp),vec3(.37,.19,.078),seam)*shadow;
+        down_relief=.00074*seam+.00033*crease-.0012*stamp;
+    } else if joint==10. {
+        let scale=cos(55.*coord.y+cos(3.*coord.x));
+        bird_ink*=1.+.117*scale;
+        down_relief=.000109*scale;
     } else if joint==6. {
         let stria=sin(210.*coord.x+15.*coord.y)*cos(69.*coord.x-7.*coord.y);
         bird_ink*=1.+.18*stria*(1.-smoothstep(.006,.022,aa));

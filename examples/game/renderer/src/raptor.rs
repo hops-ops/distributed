@@ -5,6 +5,7 @@ use std::f32::consts::{PI, TAU};
 
 mod breast;
 mod head;
+pub(crate) mod talons;
 
 type Point = [f32; 3];
 const BODY: u8 = 0;
@@ -82,25 +83,6 @@ impl Plumage {
             let (z, y) = (TAU * u).sin_cos();
             let p = [x, r * y, r * z];
             (std::array::from_fn(|i| center[i] + radius[i] * p[i]), c)
-        });
-    }
-
-    // The digits follow a curved axis with a tapered cross section.
-    fn hook(&mut self, joint: u8, [a, b, c]: [Point; 3], width: f32, color: u32) {
-        let pigment = linear(color);
-        self.patch(joint, 10, 10, |t, u| {
-            let (s, v) = (TAU * u).sin_cos();
-            let h = 1. - t;
-            let mut p: Point =
-                std::array::from_fn(|i| h * h * a[i] + 2. * t * h * b[i] + t * t * c[i]);
-            let dx = h * (b[0] - a[0]) + t * (c[0] - b[0]);
-            let dy = h * (b[1] - a[1]) + t * (c[1] - b[1]);
-            let r = width * (1. - t * t).max(0.02);
-            let f = v * r / dx.hypot(dy).max(0.0001);
-            p[0] -= dy * f;
-            p[1] += dx * f;
-            p[2] += s * r * 0.78;
-            (p, pigment.map(|x| x * (1. - t * 0.76)))
         });
     }
 
@@ -232,43 +214,7 @@ impl Plumage {
                     );
                 }
             }
-            let ankle = sign * 0.058;
-            m.oval(FOOT, [-0.034, -0.098, ankle], [0.077, 0.07, 0.05], pale);
-            m.oval(
-                FOOT,
-                [-0.071, -0.156, ankle],
-                [0.018, 0.044, 0.018],
-                0xc78c42,
-            );
-            m.oval(
-                FOOT,
-                [-0.07, -0.164, ankle],
-                [0.023, 0.014, 0.023],
-                0x513126,
-            );
-            for j in -1..=1 {
-                let end = ankle + 0.028 * j as f32;
-                m.hook(
-                    FOOT,
-                    [
-                        [-0.07, -0.191, ankle],
-                        [-0.023, -0.182, end],
-                        [0.004, -0.207, end],
-                    ],
-                    0.011,
-                    0xe3ac4c,
-                );
-                m.hook(
-                    FOOT,
-                    [
-                        [-0.015, -0.197, end],
-                        [0.021, -0.197, end],
-                        [-0.003, -0.232, end],
-                    ],
-                    0.008,
-                    0x39241b,
-                );
-            }
+            talons::build(&mut m, owl, sign);
         }
         m
     }

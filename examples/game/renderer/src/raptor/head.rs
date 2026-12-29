@@ -216,7 +216,7 @@ impl Head {
         // Top ridge, cutting edge and recurved tip. The cere sits behind
         // the hard keratin of the hook, wider and lower than its apex.
         let (base, length, width) = if self.owl {
-            (0.318, 0.058, 0.016)
+            (318. / 1000., 0.058, 0.016)
         } else {
             (0.291, 0.098, 0.024)
         };

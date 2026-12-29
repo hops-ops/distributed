@@ -1,6 +1,7 @@
 //! A single indexed mesh per bird, shared by all nearby owners. The bird
 //! lives under the body root, independent of equipment and first-person hide.
 use super::*;
+use crate::raptor::{talons, Plumage};
 use distributed_game_three::three_rs_wasm::{
     material::MeshStandardMaterial, shadow::ShadowProgram,
 };
@@ -8,10 +9,12 @@ use distributed_game_three::three_rs_wasm::{
 pub(super) struct Flock {
     pub(super) material: Arc<Material>,
     shapes: [Option<Arc<BufferGeometry>>; 2],
+    guard: Arc<BufferGeometry>,
 }
 
 pub(super) struct Bird {
     node: Object3D,
+    guard: Object3D,
     kind: u8,
     heading: f64,
     phase: f64,
@@ -19,6 +22,12 @@ pub(super) struct Bird {
     offset: Vector3,
     rest: f64,
     fold: f64,
+}
+
+fn mesh(model: Plumage) -> Result<Arc<BufferGeometry>, String> {
+    let mut geometry = mesh_from(model.positions, model.uv, model.indices)?;
+    set_colors(&mut geometry, model.colors)?;
+    Ok(Arc::new(geometry))
 }
 
 impl Flock {
@@ -58,6 +67,7 @@ impl Flock {
         Ok(Self {
             material: Arc::new(Material::Standard(mat)),
             shapes: Default::default(),
+            guard: mesh(talons::guard())?,
         })
     }
 
@@ -73,6 +83,7 @@ impl Flock {
         let kind = if visible { e.companion() } else { 0 };
         if body.bird.as_ref().is_some_and(|bird| bird.kind != kind) {
             if let Some(old) = body.bird.take() {
+                gpu.dispose(old.guard).map_err(|e| e.to_string())?;
                 gpu.dispose(old.node).map_err(|e| e.to_string())?;
             }
         }
@@ -82,10 +93,7 @@ impl Flock {
         if body.bird.is_none() {
             let slot = &mut self.shapes[usize::from(kind - 1)];
             if slot.is_none() {
-                let model = crate::raptor::Plumage::build(kind == 2);
-                let mut mesh = mesh_from(model.positions, model.uv, model.indices)?;
-                set_colors(&mut mesh, model.colors)?;
-                *slot = Some(Arc::new(mesh));
+                *slot = Some(mesh(Plumage::build(kind == 2))?);
             }
             let shape = slot.as_ref().ok_or("missing plumage")?;
             let node = gpu
@@ -96,9 +104,18 @@ impl Flock {
                     Default::default(),
                 )
                 .map_err(|e| e.to_string())?;
+            let guard = gpu
+                .spawn_with_material(
+                    body.root,
+                    Arc::clone(&self.guard),
+                    Arc::clone(&self.material),
+                    Default::default(),
+                )
+                .map_err(|e| e.to_string())?;
             let phase = e.k.bytes().fold(0u8, u8::wrapping_add) as f64 * 0.11;
             body.bird = Some(Bird {
                 node,
+                guard,
                 kind,
                 heading: f64::from(e.face),
                 phase,
@@ -115,6 +132,25 @@ impl Flock {
                 .filter(|a| a.visible)
                 .map(|a| a.perch(gpu.scene_mut(), body.root))
                 .transpose()?;
+            let guard = gpu
+                .scene_mut()
+                .get_mut(bird.guard)
+                .map_err(|e| e.to_string())?;
+            guard.visible = socket.is_some();
+            if let Some((at, heading)) = socket {
+                guard.position = at;
+                guard.quaternion = Quaternion::from_rotation_y(heading);
+                guard.scale = Vector3::splat(talons::SCALE);
+                guard.cast_shadow = true;
+                guard.receive_shadow = true;
+                guard.matrix_world_needs_update = true;
+                if let NodeKind::Mesh(m) = &mut guard.kind {
+                    let mut pose = crate::pose::Uniforms::default();
+                    pose[3][2] = bird.perched() as f32;
+                    pose[4][1] = f32::from(e.portrait());
+                    apply_pose(m, &pose);
+                }
+            }
             bird.fly(gpu, e, dt.clamp(0., 0.15), socket, indoors)?;
         }
         Ok(())
@@ -145,7 +181,7 @@ impl Bird {
         gpu: &mut GpuApp,
         e: &Drawn,
         dt: f64,
-        socket: Option<Vector3>,
+        socket: Option<(Vector3, f64)>,
         indoors: impl Fn(Vector3) -> bool,
     ) -> Result<(), String> {
         let state = e.pet_status as u8;
@@ -212,7 +248,7 @@ impl Bird {
         self.heading += delta * (1. - (-(if dive { 18. } else { 5. }) * dt).exp());
         let pitch = 0.135 * (1. - cruise) + 0.047 * c
             - 0.57 * (t * std::f64::consts::TAU).sin() * f64::from(dive);
-        let pitch = pitch + (0.61 - pitch) * perched;
+        let pitch = pitch + (talons::PITCH - pitch) * perched;
         let roll = (delta * 0.36).clamp(-0.59, 0.59) * (1. - perched);
         let node = gpu
             .scene_mut()
@@ -234,12 +270,14 @@ impl Bird {
         // with the animated shoulder when the wings are fully tucked.
         // In first person nobody sees the own shoulder.
         let shoulder = right * 0.24 - forward * 0.12 + Vector3::new(0., 1.42, 0.);
-        let pad = socket.unwrap_or(shoulder) + right * 0.037 - forward * 0.05
-            + Vector3::new(0., 0.234, 0.);
+        let (point, yaw) = socket.unwrap_or((shoulder, angle));
+        let correction = yaw - self.heading;
+        let heading = self.heading + correction.sin().atan2(correction.cos()) * perched;
+        let pad = talons::perched_root(point, yaw);
         node.position += (pad - node.position) * perched
             + Vector3::new(0., 0.23 * (std::f64::consts::PI * perched).sin(), 0.);
-        node.scale = Vector3::splat(0.83);
-        node.quaternion = Quaternion::from_rotation_y(self.heading)
+        node.scale = Vector3::splat(talons::SCALE);
+        node.quaternion = Quaternion::from_rotation_y(heading)
             * Quaternion::from_rotation_z(pitch)
             * Quaternion::from_rotation_x(roll);
         node.cast_shadow = true;
@@ -260,7 +298,7 @@ impl Bird {
         pose[1] = [
             0.12 + 0.13 * c * (1. - perched),
             1. - 0.45 * cruise + 0.25 * reach - 0.69 * perched,
-            -0.93 + 1.28 * reach + 0.57 * perched,
+            (-1.25 + 2.13 * reach) * (1. - perched),
             (if owl { 0.98 } else { 0.47 }) * glance,
         ]
         .map(|v| v as f32);
@@ -286,9 +324,11 @@ impl Bird {
         pose[4] = [
             (blink * f64::from(!dive)) as f32,
             f32::from(e.portrait()),
-            0.,
+            ((1. - perched) * (1. - reach)) as f32,
             0.,
         ];
+        let [gx, gy, gz] = talons::GRIP;
+        pose[5] = [gx, gy, gz, talons::PITCH as f32];
         if let NodeKind::Mesh(m) = &mut node.kind {
             apply_pose(m, &pose);
         }

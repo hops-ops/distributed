@@ -10,7 +10,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     if (part==1 || part==2) && dot(g,g)>1.e-19 {
         m.normal=normalize(select(-g,g,dot(v,g)>0.));
     }
-    if part>=3 && part!=5 {
+    if part>=3 {
         let local=(u.view*vec4((u.normal*vec4(s.local_normal,0.)).xyz,0.)).xyz;
         if dot(local,local)>1.e-14 {
             m.normal=normalize(select(-local,local,dot(v,local)>0.));
@@ -31,8 +31,13 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     if part==4 {
         m.roughness=mix(.74,.14,eye_wet);
         m.emissive=color*(.04+.27*eye_wet)+glint*vec3(.96,1.,1.12);
-    } else if part==6 {
+    } else if part==6 || part==11 {
         m.roughness=.39;
+    } else if part==13 {
+        m.metalness=.81;
+        m.roughness=.32;
+    } else if part==12 || part==10 {
+        m.roughness=.57;
     } else {
         m.thickness_color=vec3(.135,.083,.05)*sqrt(max(color,vec3(0.)));
         m.emissive+=edge*(color*.025+vec3(.008,.005,.003));
