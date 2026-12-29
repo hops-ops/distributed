@@ -3,10 +3,29 @@ fn has_coat(j:i32,t:f32)->bool {
     if j>=14 && j<=17 {return u.custom[0].x!=5. && t<1.5;}
     return j<4 || j==6 || j==7 || j==22;
 }
+// The tabby's pale hair below the eyes would leave two white wedges
+// on a tuxedo cat. Carry one asymmetrical blaze up from the bib instead.
+fn tuxedo(s:VertexOut,bib:f32,spread:f32)->f32 {
+    let p=vec3(s.uv1,s.uv2.x);
+    let lock=s.uv2.y>=0.;
+    let height=select(p.y,p.z,lock);
+    let cheek=bib*(1.-smoothstep(.547,.587,height));
+    if lock || p.x<=.402 {return cheek;}
+    let bridge=abs(p.z-.0041*sin(p.y*67.)-.0021);
+    let pad=p.y+.329*bridge+.122*(.545-p.x);
+    let wave=.0027*sin(p.z*213.+p.x*93.)+.0021*sin(p.z*109.-p.y*149.);
+    let hair=vec2(p.z-.37*p.x+.13*p.y,p.y-.68*p.x);
+    let fine=comb(hair*vec2(562.,79.))*(1.-smoothstep(.00076,.0032,spread));
+    let edge=wave+.0067*fine;
+    let lip=1.-smoothstep(.582,.605,pad+edge);
+    let stripe=1.-smoothstep(.64,.663,p.y+2.23*bridge+edge);
+    return mix(cheek,max(lip,stripe),smoothstep(.402,.477,p.x));
+}
+
 // The mesh stores pigment in linear light. Keep its painted stripe and
 // saddle boundaries, the darker roots and the original grain of each lock.
 // A single species mesh can serve players with different coats side by side.
-fn coat_pigment(j:i32,c:vec3<f32>)->vec3<f32>{
+fn coat_pigment(j:i32,c:vec3<f32>,s:VertexOut,spread:f32)->vec3<f32>{
     let info=u.custom[0];
     let coat=i32(fract(info.y)*4.);
     if coat==0 {return c;}
@@ -29,13 +48,14 @@ fn coat_pigment(j:i32,c:vec3<f32>)->vec3<f32>{
             outc=mix(slate,frost,max(tan*smoothstep(.007,.142,y),cream));
         }
     } else if cat {
-        let white=max(cream,smoothstep(.44,.70,c.g));
+        var white=max(cream,smoothstep(.44,.70,c.g));
         if coat==1 {
             // Silver mackerel. Preserve the dark bars in the tail and flanks.
             outc=vec3(.78,.84,.93)*pow(y,.85);
         } else {
             // Tuxedo. Leave a little of the stripe in the charcoal guard hairs.
-            outc=vec3(.024,.030,.045)*(.38+y);
+            outc=vec3(.017,.018,.021)*(.398+1.032*y);
+            if j==2 {white=tuxedo(s,white,spread);}
         }
         outc=mix(outc,vec3(.95,.91,.84)*(.24+.89*y),white);
     } else {
@@ -203,7 +223,7 @@ fn eye_color(s:VertexOut,skin:vec3<f32>,width:f32,spread:f32)->vec3<f32>{
     let seam=smoothstep(-.164-aa,-.044+aa,water);
     let crease=1.-smoothstep(.028,.19,abs(h-upper-.253)*arch);
     let fold=1.-.22*crease*(1.-blink)-.27*smoothstep(-.41,-.08,water);
-    let color_lid=coat_pigment(2,skin)*max(.28,.98+.9*hair);
+    let color_lid=coat_pigment(2,skin,s,spread)*max(.28,.98+.9*hair);
     let lid=mix(color_lid*fold*dry,liner,seam);
     fibre_height=(1.-cornea)*(.00039*hair-.00064*seam);
     let point=vec2(a,b+.012*(1.-a*a));
@@ -359,7 +379,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     }
     let coated=has_coat(i32(part),lengthwise);
     pigment=base.rgb;
-    if coated {pigment=coat_pigment(i32(part),base.rgb);}
+    if coated {pigment=coat_pigment(i32(part),base.rgb,s,spread);}
     var mouth=0.;
     if part==2. && s.uv2.y<0. {
         let relief=lip(p,spread,pigment);
