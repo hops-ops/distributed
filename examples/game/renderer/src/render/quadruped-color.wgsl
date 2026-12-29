@@ -186,7 +186,7 @@ fn eye_color(s:VertexOut,skin:vec3<f32>,width:f32)->vec3<f32>{
     let ring=1.-smoothstep(.02,.103,abs(radius-.698+.071*rays));
     let glint=color*vec3(1.31,.94,.68)*ring*.23;
     let iris_ink=mix(vec3(.014,.009,.007),color+glint,limbus);
-    let pupil_size=select(.628,.194,cat)+.083*info.w;
+    let pupil_size=select(.628,.194,cat)+.083*abs(info.w);
     var pupil=length(iris/vec2(pupil_size,select(.681,.737,cat)));
     if goat {
         // A grazing goat counter-rotates the eye inside the socket.

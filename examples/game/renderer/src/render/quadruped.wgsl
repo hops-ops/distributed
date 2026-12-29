@@ -97,7 +97,8 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             }
             if joint==20 {
                 let tip=smoothstep(.56,.679,p.x);
-                q.x-=tip*.052*smoothstep(.165,.31,tail.z);
+                let tuck=max(smoothstep(.165,.31,tail.z),clamp(-info.w,0.,1.));
+                q.x-=tip*.068*tuck;
                 q.y+=tip*(.066*tail.z-.004+.005*sin(info.z*8.3)*min(tail.z*8.,1.));
                 q.z+=tip*(.004*sin(info.z*3.3)-.002*u.custom[15].w);
             }
@@ -113,7 +114,7 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             let pulse=sin(info.z*16.+side*.9)*smoothstep(.785,1.,cos(info.z*1.96+side*1.39));
             let alert=nod.z*.24+u.custom[12].w*.36;
             let twitch=(.26*pulse+.061*sin(info.z*2.71+side))*side;
-            let pinned=info.w*.25+smoothstep(.16,.31,tail.z)*.21;
+            let pinned=abs(info.w)*.25+smoothstep(.16,.31,tail.z)*.21;
             let yaw=folded*(twitch-alert+side*pinned);
             let pitch=folded*(.17*pulse-.26*pinned+.052*side*nod.z);
             let d=q-base;

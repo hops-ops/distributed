@@ -18,6 +18,7 @@ pub(super) struct Trail {
     heading: f32,
     speed: f32,
     size: Size,
+    reach: f32,
     support: MobSupport,
     contact: Option<landscape::MobContact>,
     steps: VecDeque<Point>,
@@ -121,6 +122,7 @@ impl Trail {
             at,
             heading: face,
             size,
+            reach: strike_reach(kind),
             speed: 0.,
             support: Default::default(),
             contact: None,
@@ -240,11 +242,23 @@ impl Trail {
         }
     }
 
+    fn gap(&self, m: &Mob) -> f32 {
+        distance(self.at, [m.x, m.y]) - tier_stats(m.tier).3 - self.reach
+    }
+
+    // A mob can run into us during the windup. Make space for the head
+    // or paw instead of diving through the target. The usual sweep in
+    // advance() still limits any step back against a wall.
     fn contact(&self, m: &Mob) -> Point {
         let to = [m.x, m.y];
-        let reach = tier_stats(m.tier).3 + 0.92 * self.size.height * 0.5;
-        let t = 1. - reach / distance(self.at, to).max(reach);
-        toward(self.at, to, t)
+        let d = distance(self.at, to);
+        let reach = tier_stats(m.tier).3 + self.reach;
+        if d < 0.001 {
+            let (s, c) = self.heading.sin_cos();
+            [self.at[0] - reach * c, self.at[1] - reach * s]
+        } else {
+            toward(self.at, to, 1. - reach / d)
+        }
     }
 
     /// The owner and the pet must both have a clear approach. A ray at
@@ -268,7 +282,7 @@ impl Trail {
                     .solids
                     .raycast(&Ray::new(at, dir, len).mask(LASER_MASK))
                     .is_none())
-            && field.open(self.at, self.contact(m), self.size)
+            && (self.gap(m) <= 0. || field.open(self.at, self.contact(m), self.size))
     }
 
     pub fn rush(&mut self, field: &Field<'_>, m: &Mob, before: u8, elapsed: u16) -> bool {
@@ -277,6 +291,6 @@ impl Trail {
         let t = (f32::from(elapsed) / remaining).min(1.);
         self.advance(field, toward(self.at, self.contact(m), t), dt);
         self.heading = (m.y - self.at[1]).atan2(m.x - self.at[0]);
-        distance(self.at, self.contact(m)) < 0.02
+        self.gap(m) < 0.02
     }
 }

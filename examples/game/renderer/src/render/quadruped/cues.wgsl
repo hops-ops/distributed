@@ -29,12 +29,44 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32>{
         let h=.035+.18*v*lane+.11*sin(3.14159*f)+.53*ripple;
         return vec3(cos(arc)*r,h,sin(arc)*r);
     }
-    let kick=select(.68,1.,info.x==5.);
-    let hand=select(1.,-1.,lane==1. && info.x==1.);
-    let spread=kick*(t-.5)*.69;
+    if info.x==1. {
+        let animal=u.custom[1].y;
+        let rise=u.custom[1].x;
+        let bend=sin(t*3.14159);
+        if animal==3. {
+            // Bite. Two arcs sweep inwards along the jaw. Curve the ends
+            // back so the snap reads in profile and around a bulky target.
+            let side=select(1.,-1.,lane==1.);
+            let close=1.-smoothstep(0.,.39,f);
+            let across=t-.5;
+            let nip=(.168*close+.065)*bend;
+            let tip=-.312+.41*bend+.056*f;
+            let lip=.586*rise+side*(nip+.051*v*bend);
+            if lane==2. {
+                return vec3(-.138+(.177+.06*v)*bend,.586*rise+across*(.18+.26*f),.139*bend);
+            }
+            return vec3(tip+.031*bend*v,lip,.82*across);
+        }
+        if animal==5. {
+            // Headbutt. A short broken ripple expands from the forehead.
+            let r=.204+f*.512+.063*v+.072*lane;
+            let wave=.069*(lane-1.)+.068*sin(arc*2.+lane);
+            return vec3(.11-r*.79-.051*v+wave,.364*rise+sin(arc)*r*.83,cos(arc)*r);
+        }
+        // Rake. Three cuts start at the reaching paw and follow it down.
+        let travel=smoothstep(.0,.42,f);
+        let stroke=.46+.54*travel;
+        let along=t*stroke;
+        let width=v*bend*(.026-.01*travel);
+        let cut=(.633-.456*along+.087*lane)*rise;
+        let across=.034+.336*sin(3.14159*along)+.04*travel-.062*lane;
+        return vec3(-.118+.211*along+.046*lane+width,cut-.061*travel+width,
+            across+width);
+    }
+    let spread=(t-.5)*.578;
     let bend=sin(t*3.14159);
-    let y=u.custom[1].x*.68+.15+(.5-t)*kick*.62+.093*lane-.23*f;
-    return vec3(.29*bend+.22*f-.09,y+v*kick*.085*bend,hand*spread+.074*(lane-1.));
+    let y=u.custom[1].x*.53+(.5-t)*.48+.079*lane-.16*f;
+    return vec3(.26*bend+.18*f-.016,y+v*.048*bend,spread+.068*(lane-1.));
 }
 
 fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
@@ -73,6 +105,20 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let glow=exp(-v*5.2);
         let color=mix(vec3(.8,.52,.18),vec3(1.,.98,.69),glow+.08*lane);
         return vec4(color,dust*fade*(.41*glow+.44*(1.-v))*(1.-.21*lane));
+    }
+    if info.x==1. {
+        let pet=u.custom[1].y;
+        let vanish=1.-smoothstep(.17,.71,f);
+        let core=1.-smoothstep(.18,.52,abs(v-.5));
+        if pet==5. {
+            let broken=smoothstep(-.73,.44,cos(t*37.699+lane*2.84+sin(t*25.133)));
+            let dust=mix(vec3(.64,.32,.089),vec3(1.,.935,.61),core);
+            return vec4(dust,vanish*broken*(.27+.73*core)*(1.-.21*lane));
+        }
+        let tip=1.-smoothstep(.32,.494,abs(t-.5));
+        let hue=select(vec3(1.,.226,.021),vec3(.021,.48,1.),pet==3.);
+        let light=mix(hue,vec3(1.2,1.11,1.),core*core);
+        return vec4(light,vanish*tip*(.28+.604*core));
     }
     let cut=1.-smoothstep(.36,.49,abs(t-.5));
     let core=1.-smoothstep(.025,.41,abs(v-.61));

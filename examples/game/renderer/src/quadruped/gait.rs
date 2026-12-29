@@ -169,7 +169,7 @@ impl Motion {
         let dt = input.dt.clamp(0., 0.12);
         self.age = (self.age + dt) % 4096.;
         let action = input.state >> 5;
-        let beat = self.clock.advance(input.state, dt);
+        let beat = self.clock.advance(self.breed, input.state, dt);
         let striking = beat.striking;
         let (brace, bark, impact, leap) = (beat.brace, beat.bark, beat.impact, beat.leap);
         let species = self.breed.0;
@@ -285,6 +285,7 @@ impl Motion {
                 up * (1. - water) + (0.15 + 0.071 * s) * water,
             ) * moving;
             let reach = beat.foot(hind, other, gait);
+            let rake = if i == 0 { beat.rake } else { 0. };
             let shift = if hind { 0.284 * lower } else { 0.011 * lower };
             let home = Vec2::new(toe[0], (1. - 2. * other) * self.breed.half_track());
             let settle = self.rest > if hind == (other == 0.) { 0.12 } else { 0.305 };
@@ -298,7 +299,11 @@ impl Motion {
                     stance,
                     stride,
                     dt,
-                    loose: lower > 0. || beat.extension > 0. || beat.plant > 0. || water > 0.02,
+                    loose: lower > 0.
+                        || beat.extension > 0.
+                        || beat.plant > 0.
+                        || rake > 0.
+                        || water > 0.02,
                     settle: settle && lower == 0.,
                 },
             );
@@ -314,6 +319,8 @@ impl Motion {
                 * (1. - water)
                 * (1. - beat.extension)
                 * (1. - beat.plant)
+                * (1. - rake)
+                - 0.45 * rake
                 - (if hind { 0.41 } else { 0.18 }) * leap;
             *plant = Placement {
                 at,
@@ -356,8 +363,13 @@ impl Motion {
         let blink = (eyelids(idle, cat) * f32::from(!striking)).max(0.88 * shake.squint) * relax;
         let mut neck = 0.034 * breath + 0.16 * lower - 0.58 * brace - 0.21 * impact
             + 0.13 * bark
-            + 0.17 * self.water;
-        let mut pitch = self.gaze.y - 0.49 * brace + 0.20 * impact + 0.12 * bark - 0.16 * moving;
+            + 0.17 * self.water
+            - 0.533 * beat.headbutt
+            - 0.123 * beat.bite
+            + 0.093 * beat.rake;
+        let mut pitch = self.gaze.y - 0.49 * brace + 0.20 * impact + 0.12 * bark
+            - 0.16 * moving
+            - 0.468 * beat.headbutt;
         let mut yaw = 0.49 * look + 0.047 * self.turn + 0.39 * shake.head;
         if graze > 0. {
             yaw += graze * (0.158 * (idle * 1.35).sin() - yaw);
@@ -372,14 +384,16 @@ impl Motion {
             -0.41 * running - 0.15 - 0.06 * breath
         };
         let jaw = if dog {
-            0.074 + 0.035 * breath + 0.21 * bark + 0.16 * impact + 0.08 * running
+            beat.dog_jaw(0.074 + 0.035 * breath + 0.21 * bark + 0.08 * running)
         } else {
             (0.042 + 0.034 * (idle * 6.4).sin()) * graze + 0.14 * impact
         };
         let spark = match action {
             POUNCE => leap,
             CHARGE => brace,
-            _ => bark,
+            // A negative cue pulls the tongue in on a bite. Only
+            // positive values light up special attacks.
+            _ => bark - beat.bite,
         };
         pose[0] = [
             f32::from(species),

@@ -15,7 +15,7 @@ pub(super) struct Herd {
 }
 
 pub(super) struct Walker {
-    cue: Option<cues::Cue>,
+    cues: [Option<cues::Cue>; 2],
     node: Object3D,
     kind: u8,
     detail: bool,
@@ -154,7 +154,7 @@ impl Herd {
         };
         if body.walker.as_ref().is_some_and(|w| w.kind != kind) {
             if let Some(old) = body.walker.take() {
-                if let Some(cue) = old.cue {
+                for cue in old.cues.into_iter().flatten() {
                     gpu.dispose(cue.node).map_err(|e| e.to_string())?;
                 }
                 gpu.dispose(old.node).map_err(|e| e.to_string())?;
@@ -200,7 +200,7 @@ impl Herd {
             let seed = e.k.bytes().fold(0u8, u8::wrapping_add);
             body.walker = Some(Walker {
                 node,
-                cue: None,
+                cues: [None, None],
                 kind,
                 detail,
                 gait: Motion::new(breed, seed),
@@ -255,11 +255,10 @@ impl Herd {
         }
         if !frame.reduced {
             self.ribbons.sync(gpu, body.root, w, e, &step, &sample)?;
-        } else if let Some(cue) = &w.cue {
-            gpu.scene_mut()
-                .get_mut(cue.node)
-                .map_err(|e| e.to_string())?
-                .visible = false;
+        } else {
+            for cue in w.cues.iter_mut().flatten() {
+                cue.hide(gpu)?;
+            }
         }
         let node = gpu.scene_mut().get_mut(w.node).map_err(|e| e.to_string())?;
         node.position = w.offset;

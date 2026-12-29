@@ -55,7 +55,13 @@ impl Track {
             // its delay with the velocity reported by the room. Keep the
             // displayed position behind the most recent valid sample.
             let (frequency, lead) = if rush { (31., 0.036) } else { (18., 0.069) };
-            let velocity = DVec2::from_angle(f64::from(step.yaw)) * f64::from(step.speed);
+            // During a rush the head points at the victim, even when a
+            // closing enemy makes the animal step back. The wire speed
+            // is unsigned. Recover the direction before applying lead.
+            let mut velocity = DVec2::from_angle(f64::from(step.yaw)) * f64::from(step.speed);
+            if rush && state & 31 > FLIGHT / 2 && velocity.dot(delta) < 0. {
+                velocity = -velocity;
+            }
             let error = -delta - velocity * lead;
             let impulse = (self.velocity + error * frequency) * dt;
             let decay = (-frequency * dt).exp();
@@ -142,6 +148,25 @@ mod tests {
             };
             let rendered = owner + path.follow(owner, &pose, 0, 1. / 60.);
             assert_eq!(rendered, start.extend(0.));
+        }
+    }
+
+    #[test]
+    fn a_closing_enemy_does_not_pull_the_pet_through_the_target() {
+        for fps in [30, 60, 120] {
+            let dt = 1. / f64::from(fps);
+            let mut step = walking(1.5);
+            let mut path = Track::new(DVec3::ZERO, &step);
+            for frame in 1..=fps / 2 {
+                let tick = frame * 30 / fps;
+                step.offset[0] = -0.5 - tick as f32 * 0.05;
+                let before = path.root.xy.x;
+                let state = (STRIKE << 5) | (FLIGHT - tick as u8);
+                let p = path.follow(DVec3::ZERO, &step, state, dt);
+                assert!(p.x <= before && p.x >= f64::from(step.offset[0]) - 0.00001);
+                assert!(p.x - f64::from(step.offset[0]) < 0.075);
+                assert_eq!(path.root.heading, 0.);
+            }
         }
     }
 

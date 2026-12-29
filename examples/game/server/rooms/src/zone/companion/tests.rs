@@ -363,7 +363,8 @@ fn pounce_reaches_the_actual_victim_and_veteran_cats_ambush_healthy_targets() {
         assert_eq!(h.room.zone().mobs[0].hp, hp);
         let impact = h.tick(order(5));
         let pose = GroundPose::unpack(impact.pet_status, impact.pet_offset);
-        assert!((4.0..4.2).contains(&pose.offset[0]), "{pose:?}");
+        let gap = (5. - pose.offset[0]).hypot(pose.offset[1]) - tier_stats(2).3;
+        assert!((gap - strike_reach(CAT)).abs() < 0.01, "{pose:?}");
         assert_eq!(h.room.zone().mobs[0].hp, expected);
         h.wait(FLIGHT + 5);
         let view = h.room.zone().player_view(h.player).unwrap();
@@ -371,6 +372,69 @@ fn pounce_reaches_the_actual_victim_and_veteran_cats_ambush_healthy_targets() {
         assert!(x.hypot(y) < 1.35);
         assert_eq!(h.room.zone().mobs[0].hp, expected);
     }
+}
+
+#[test]
+fn jaw_paw_and_brow_meet_the_target_surface_on_approach_and_when_crowded() {
+    let mut hunt = Hunt::new(1);
+    let pit = hunt.room.zone_mut();
+    let owner = pit.players[&hunt.player].state;
+    let solids = Colliders::new();
+    let field = Field {
+        movement: &pit.movement,
+        landscape: &pit.landscape,
+        solids: &solids,
+    };
+    let m = &mut pit.mobs[0];
+    for kind in [DOG, CAT, GOAT] {
+        for (tier, distance) in [(1, 3.), (2, 0.6), (1, 0.)] {
+            let mut pet = Trail::start(&field, owner, 0., kind);
+            let [x, y, _] = pet.pose(owner, 0).offset;
+            m.x = owner.x + x + distance;
+            m.y = owner.y + y;
+            m.tier = tier;
+            assert!(pet.rush(&field, m, CONTACT + 1, 1));
+            let [x, y, _] = pet.pose(owner, 0).offset;
+            let gap = (owner.x + x - m.x).hypot(owner.y + y - m.y) - tier_stats(tier).3;
+            assert!(
+                (gap - strike_reach(kind)).abs() < 0.001,
+                "{kind} {tier} {gap}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stepping_back_from_an_enemy_stops_at_a_wall_without_canceling_a_valid_hit() {
+    use distributed_game::collide::Collider;
+    let mut hunt = Hunt::new(1);
+    let pit = hunt.room.zone_mut();
+    let owner = pit.players[&hunt.player].state;
+    let open = Colliders::new();
+    let field = Field {
+        movement: &pit.movement,
+        landscape: &pit.landscape,
+        solids: &open,
+    };
+    let mut pet = Trail::start(&field, owner, 0., DOG);
+    let [x, y, _] = pet.pose(owner, 0).offset;
+    let wall = owner.x + x - 0.54;
+    let mut solids = Colliders::new();
+    solids.push_with_base(Collider::aabb([wall - 0.1, 0.], [wall, 9.], 3.), -2.);
+    let blocked = Field {
+        solids: &solids,
+        ..field
+    };
+    let m = &mut pit.mobs[0];
+    m.x = owner.x + x + 0.46;
+    m.y = owner.y + y;
+    assert!(pet.can_reach(&blocked, m));
+    assert!(pet.rush(&blocked, m, CONTACT + 1, 1));
+    let after = pet.pose(owner, 0).offset[0];
+    assert!(
+        after < x && owner.x + after >= wall + 0.26,
+        "{x} -> {after}"
+    );
 }
 
 #[test]

@@ -25,6 +25,18 @@ pub fn selection(order: u16) -> Option<u8> {
     }
 }
 
+/// Distance in metres from the animal's centre to the point of contact
+/// of its jaw, extended forepaw or brow. Shared by the room's approach
+/// and the impact marks in the renderer.
+pub fn strike_reach(kind: u8) -> f32 {
+    match kind {
+        DOG => 0.76,
+        CAT => 0.36,
+        GOAT => 0.83,
+        _ => 0.,
+    }
+}
+
 /// The player update mask already uses all 32 slots. Keep two words for the
 /// entire animation. The low byte of status remains the action clock, then
 /// four cooldown bits, three guard bits, a failed targeting flag, heading,
