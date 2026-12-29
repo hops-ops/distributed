@@ -2,7 +2,7 @@
 //! programs. Only the pose and transform change as each owner moves.
 mod cues;
 use super::*;
-use crate::quadruped::{Animal, Breed, Motion, Root, Stride};
+use crate::quadruped::{Animal, Breed, Motion, Stride, Track};
 use distributed_game_three::three_rs_wasm::{
     material::MeshStandardMaterial, shadow::ShadowProgram,
 };
@@ -20,7 +20,7 @@ pub(super) struct Walker {
     kind: u8,
     detail: bool,
     gait: Motion,
-    heading: f64,
+    track: Track,
     offset: Vector3,
     paws: [[f32; 4]; 4],
     face: Vector3,
@@ -136,8 +136,11 @@ impl Herd {
         }
         let breed = Breed(kind);
         let step = GroundPose::unpack(e.pet_status, e.pet_offset);
-        let [x, y, z] = step.offset.map(f64::from);
-        let goal = Vector3::new(x, z, -y);
+        let owner = glam::DVec3::new(
+            f64::from(e.rx) * f64::from(ROOM_SIZE) + f64::from(e.x),
+            f64::from(e.ry) * f64::from(ROOM_SIZE) + f64::from(e.y),
+            f64::from(e.z),
+        );
         let was_close = body.walker.as_ref().is_some_and(|w| w.detail);
         let detail = frame.distance < if was_close { 9. } else { 7.6 };
         let slot = &mut self.shapes[usize::from(kind - DOG) * 2 + usize::from(detail)];
@@ -172,8 +175,8 @@ impl Herd {
                 kind,
                 detail,
                 gait: Motion::new(breed, seed),
-                heading: f64::from(step.yaw),
-                offset: goal,
+                track: Track::new(owner, &step),
+                offset: Vector3::ZERO,
                 paws: [[0.; 4]; 4],
                 face: Vector3::ZERO,
             });
@@ -182,24 +185,11 @@ impl Herd {
             return Ok(());
         };
         let dt = frame.dt.clamp(0., 0.12);
-        let turn = f64::from(step.yaw) - w.heading;
-        let striking = e.pet_status as u8 >> 5 != 0;
-        let ease = 1. - (-dt * if striking { 33. } else { 17. }).exp();
-        let limit = dt * if striking { 15. } else { 7.5 };
-        w.heading += (turn.sin().atan2(turn.cos()) * ease).clamp(-limit, limit);
-        if w.offset.distance(goal) > 2.8 {
-            w.offset = goal;
-        } else {
-            w.offset += (goal - w.offset) * ease;
-        }
+        let offset = w.track.follow(owner, &step, e.pet_status as u8, dt);
+        w.offset = Vector3::new(offset.x, offset.z, -offset.y);
         let scale = f64::from(breed.scale());
-        let root = Root {
-            xy: glam::DVec2::new(
-                f64::from(e.rx) * f64::from(ROOM_SIZE) + f64::from(e.x) + w.offset.x,
-                f64::from(e.ry) * f64::from(ROOM_SIZE) + f64::from(e.y) - w.offset.z,
-            ),
-            heading: w.heading as f32,
-        };
+        let root = w.track.root;
+        let rotation = Quaternion::from_rotation_y(f64::from(root.heading));
         let axis = glam::Vec2::from_angle(root.heading);
         let sample = w.gait.sample(
             Stride {
@@ -228,7 +218,7 @@ impl Herd {
         if e.mine && e.pet_focus {
             pose[0][1] += 0.125;
             let [x, y, z] = sample.face(breed).map(f64::from);
-            w.face = Quaternion::from_rotation_y(w.heading) * Vector3::new(x, y, z) * scale;
+            w.face = rotation * Vector3::new(x, y, z) * scale;
         }
         if !frame.reduced {
             self.ribbons.sync(gpu, body.root, w, e, &step, pose[0][2])?;
@@ -240,7 +230,7 @@ impl Herd {
         }
         let node = gpu.scene_mut().get_mut(w.node).map_err(|e| e.to_string())?;
         node.position = w.offset;
-        node.quaternion = Quaternion::from_rotation_y(w.heading);
+        node.quaternion = rotation;
         node.scale = Vector3::splat(scale);
         node.cast_shadow = true;
         node.receive_shadow = true;
@@ -283,7 +273,7 @@ impl Walker {
                 z: owner.z + self.offset.y as f32,
                 travel: if step.swimming { SWIM } else { FOOT },
                 airborne: state >> 5 == POUNCE && state & 31 > 15,
-                face: self.heading as f32,
+                face: self.track.root.heading,
                 ..Default::default()
             },
             at + self.offset,
@@ -294,7 +284,7 @@ impl Walker {
         if distance > 15. {
             return;
         }
-        let (sin, cos) = (self.heading as f32).sin_cos();
+        let (sin, cos) = self.track.root.heading.sin_cos();
         let mut row = [
             [
                 at.x as f32,

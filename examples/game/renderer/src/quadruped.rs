@@ -9,6 +9,7 @@ mod mesh;
 mod muzzle;
 mod orbit;
 mod placement;
+mod track;
 mod volume;
 
 #[cfg(target_arch = "wasm32")]
@@ -17,7 +18,7 @@ use game_sim::mobpit::companion::{CAT, DOG, GOAT};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use mesh::Animal;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use placement::Root;
+pub(crate) use track::Track;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Breed(pub u8);
