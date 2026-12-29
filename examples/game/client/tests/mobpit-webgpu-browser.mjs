@@ -9,7 +9,7 @@ import { createMobPitClient, MobPitApi } from '../src/mobpit/client.ts';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { memoryStorage, sleep, until } from './helpers/demo-server.mjs';
 import { ADMIN_SECRET } from './helpers/mobpit.mjs';
-import { openPit, picture, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { delayRoomAdmission, openPit, picture, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const screenshotDir = process.env.MOBPIT_WEBGPU_SCREENSHOTS;
 async function screenshot(page, name) {
@@ -180,17 +180,19 @@ test('WebGPU and Babylon orbit, zoom and presentation agree across the four biom
 test('WebGPU spends one idle step on a direction tap before the next animation frame', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'webgpu', 'FirstStep', 'pit.0.0');
+		const { page, errors } = await openPit(h, 'webgpu', 'FirstStep', 'pit.0.0', {},
+			page => delayRoomAdmission(page, 'pit.0.0', 3000, { onDemand: true }));
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
 		const start = await page.evaluate(() => window.mobpit.client.predictor.lastAck);
 		await page.waitForFunction(seq => {
 			const { client } = window.mobpit;
 			return client.predictor.lastAck >= seq + 5 && !client.waitingInputs;
 		}, start);
-		const tap = await page.evaluate(() => {
+		const press = () => page.evaluate(() => {
 			const { client } = window.mobpit;
 			const p = client.predictor;
 			const before = client.predicted();
+			const pending = p.pending.length;
 			const seq = p.pending.at(-1)?.seq ?? p.lastAck;
 			const key = (type, repeat = false, target = window) =>
 				target.dispatchEvent(new KeyboardEvent(type, { code: 'KeyD', repeat, bubbles: true }));
@@ -203,13 +205,29 @@ test('WebGPU spends one idle step on a direction tap before the next animation f
 			key('keydown', true);
 			key('keyup');
 			const after = client.predicted();
-			return { typed, seq, ack: p.lastAck, sent: p.pending.filter(step => step.seq > seq),
+			return { typed, seq, pending, ack: p.lastAck, sent: p.pending.filter(step => step.seq > seq),
 				moved: after.x !== before.x || after.y !== before.y };
 		});
-		assert.equal(tap.typed, false);
-		assert.equal(tap.sent.length, 1);
-		assert.ok(tap.sent[0].seq > tap.ack && tap.moved);
-		await page.waitForFunction(seq => window.mobpit.client.predictor.lastAck > seq, tap.seq + 2);
+		for (const delayed of [false, true]) {
+			if (delayed) {
+				// Hold replies until the client has started omitting duplicate
+				// idle commands. Give it another three command ticks at 30 Hz.
+				await page.waitForFunction(() => {
+					const { client } = window.mobpit;
+					const body = client.predicted();
+					return !client.waitingInputs && !body.vx && !body.vy;
+				});
+				await page.evaluate(() => window.holdRoomUpdates());
+				await page.waitForFunction(() => window.mobpit.client.predictor.pending.length >= 12);
+				await page.waitForTimeout(100);
+			}
+			const tap = await press();
+			if (delayed) assert.ok(tap.pending >= 12, 'room replies are still held at keydown');
+			assert.equal(tap.typed, false);
+			assert.equal(tap.sent.length, 1, delayed ? 'with idle updates suppressed' : 'after joining');
+			assert.ok(tap.sent[0].seq > tap.ack && tap.moved);
+			await page.waitForFunction(seq => window.mobpit.client.predictor.lastAck > seq, tap.seq + 2);
+		}
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();

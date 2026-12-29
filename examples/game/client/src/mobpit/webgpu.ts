@@ -1206,13 +1206,15 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		chargeQueued = fireQueued = false;
 		const interval = riding ? drivePacing.interval(input, client.pendingInputCount, tickMs) : tickMs;
 		if (interval === undefined) return;
-		if (!riding && canSkipIdle(body, input, client.predictor?.pending, now - lastOrdinaryInput) &&
-			client.authority?.connection.canSendInput()) return;
 		// Save exactly one duplicate stationary command. A release, a mode
 		// change and the steps that finish motion must still reach the room.
 		if (!riding && settled(body, input)) {
+			// Keep the step available on keydown even when backpressure
+			// suppresses several identical commands in a row.
 			idleButtons = input.buttons;
-			if (!savedStep && previousIdle === idleButtons) {
+			if ((!savedStep && previousIdle === idleButtons) ||
+				(canSkipIdle(body, input, client.predictor?.pending, now - lastOrdinaryInput) &&
+					client.authority?.connection.canSendInput())) {
 				savedStep = true;
 				return;
 			}
