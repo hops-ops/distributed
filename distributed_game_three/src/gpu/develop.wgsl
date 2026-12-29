@@ -49,7 +49,11 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     let layers=smoothstep(1.,5.,planes);
     let edge=smoothstep(.034,.068,relief)*max(layers,smoothstep(1.15,2.15,away));
     let confidence=max(reliable,max(edge,smoothstep(2.5,4.,away)));
-    let open=mix(1.,sum/weight,confidence);
+    // An opaque shader can use the spare range of the float target to
+    // return light scattered inside a material. A sample with alpha at
+    // or below one retains the full obscurance and its original opacity.
+    let scatter=clamp(color.a-1.,0.,1.);
+    let open=mix(1.,sum/weight,confidence*(1.-scatter));
     // What is pale lights its own corners (Jimenez et al. 2016). In good light a
     // surface looks brighter than it is.
     let bright=.6*min(color.rgb,vec3(1.));
@@ -57,5 +61,5 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     // The sun reaches into a corner. Only the light from all around does not.
     let sunny=smoothstep(.9,2.,max(color.r,max(color.g,color.b)));
     let glow=textureSampleLevel(glowing,between,uv,0.).rgb;
-    return vec4(rolled_off(color.rgb*mix(lit,vec3(1.),.6*sunny)+glow),color.a);
+    return vec4(rolled_off(color.rgb*mix(lit,vec3(1.),.6*sunny)+glow),min(1.,color.a));
 }

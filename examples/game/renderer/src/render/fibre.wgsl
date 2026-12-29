@@ -1,3 +1,10 @@
+// The opaque material can return some indirect light to a patch of
+// fur or down. The photographic pass consumes the excess over alpha 1.
+var<private> fibre_fill:f32;
+fn scatter_fibres(fill:f32,distance:f32) {
+    fibre_fill=fill*(1.-smoothstep(3.8,7.2,distance));
+}
+
 // Continuous noise for fur, feather barbs and the leather between stitches.
 fn strand_hash(q:vec2<f32>)->f32 {
     var a=fract(q.xyx*vec3(.1031,.103,.0973));

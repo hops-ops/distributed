@@ -272,6 +272,36 @@ fn lip(p:vec3<f32>,width:f32,c:vec3<f32>)->vec3<f32> {
     return mix(c,ink,end*cheek*(.26*cushion+.63*fade));
 }
 
+// A lock narrows toward the tip. Keep the broad strands parallel as
+// the edges converge and taper only the fine streaks. Average each
+// frequency away before it shimmers or aliases to a darker stripe.
+fn lock_grain(uv:vec2<f32>,t:f32,width:f32)->f32 {
+    let phase=uv.y;
+    var value=.111*(phase-.5)-.026*(1.-t);
+    if width<1.47 {
+        let tuft=1.-smoothstep(.52,1.47,width);
+        let lock=1.-smoothstep(.21,.615,width);
+        let band=comb(vec2(uv.x*1.144+phase*17.+t*.502,t*.53+phase*28.));
+        value+=.362*band*tuft*(1.-.51*lock);
+        if lock>0. {
+            let fibre=comb(vec2(uv.x*2.888+phase*23.+t*.233,t*.419+phase*41.));
+            value+=.422*fibre*lock;
+        }
+    }
+    let pixel=width/max(.018,1.01-t);
+    if pixel<.71 {
+        let across=uv.x/(1.01-t);
+        let wisps=phase*71.+.37*t+.27*sin(t*3.4+phase*17.);
+        let stripe=comb(vec2(across*3.7+wisps,t*1.38+phase*13.));
+        value+=.233*stripe*(1.-smoothstep(.287,.71,pixel));
+        if pixel<.31 {
+            let fine=comb(vec2(across*9.37+wisps,t*.43+phase*11.));
+            value+=.24*fine*(1.-smoothstep(.11,.31,pixel));
+        }
+    }
+    return value;
+}
+
 var<private> pigment:vec3<f32>;
 var<private> fur:f32;
 var<private> damp:f32;
@@ -284,7 +314,10 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let along_pixel=fwidth(lengthwise);
     let distance=length(s.view_position);
     let p=vec3(s.uv1,s.uv2.x);
-    let spread=max(length(dpdx(p)),length(dpdy(p)));
+    let dx=dpdx(p);
+    let dy=dpdy(p);
+    let spread=max(length(dx),length(dy));
+    let ribbon=length(vec2(dx.x,dy.x));
     let dither=fract(52.9829189*fract(dot(floor(s.clip.xy),vec2(.06711056,.00583715))));
     let focus=fract(u.custom[0].y*4.)>=.5;
     let fade=select(1.,.32,focus);
@@ -328,19 +361,17 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let height=select(p.y,s.uv2.x,s.uv2.y>=0.);
         damp=fract(u.custom[3].w)*2.*(1.-.58*smoothstep(.41,.76,height));
         pigment*=1.-.42*damp;
+        // Light scatters through neighbouring hairs. Preserve the deeper
+        // shadows in a wet coat and under the short hair around the eyes.
+        let long=part==0. || part==1. || part==7.;
+        let tuft=s.uv2.y>=0.;
+        let fill=select(select(.19,.48,tuft),select(.54,.66,tuft),long);
+        scatter_fibres(fill*(1.-.37*damp),distance);
     }
     if coated && distance<11. {
         if s.uv2.y>=0. {
-            // A tapered tuft carries several finer streaks, each lit along
-            // the interpolated root normal instead of the card's flat face.
             let t=s.uv2.y;
-            let phase=s.uv1.y;
-            let across=s.uv1.x/(1.01-t);
-            let wisps=phase*71.+.37*t+.27*sin(t*3.4+phase*17.);
-            let stripe=comb(vec2(across*3.7+wisps,t*1.38+phase*13.));
-            let fine=comb(vec2(across*9.37+wisps,t*.43+phase*11.));
-            let thread=mix(.21,.34,1.-smoothstep(.61,2.94,distance));
-            fur=stripe*.283+fine*thread+.104*(phase-.5)-.056*(1.-t);
+            fur=lock_grain(s.uv1,t,ribbon);
             if part==3. {
                 pigment*=vec3(.76,.677,.62)+vec3(.174,.160,.145)*t;
             }

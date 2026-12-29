@@ -240,5 +240,11 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         bird_ink*=1.+fine+ledge+tip*.074;
     }
     if joint==0. || joint==8. || joint==9. {bib(s.local_position,footprint);}
+    // The ruff and breast scatter more light than the underlying skin.
+    // Leave the shadows between overlapping flight feathers intact.
+    let down=joint==7. || joint==8.;
+    if down || joint==0. || joint==3. || joint==9. {
+        scatter_fibres(select(.27,.46,down),length(s.view_position));
+    }
     return vec4(bird_ink,base.a);
 }
