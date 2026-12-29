@@ -16,13 +16,18 @@ fn bone(p:vec2<f32>,a:vec2<f32>,b:vec2<f32>,start:vec2<f32>,end:vec2<f32>)->vec2
 fn paw(p:vec3<f32>,joint:i32)->vec3<f32> {
     let i=(joint-10)%4;
     let a=4+2*i;
-    let r=select(12,14,i>1);
+    let breed=i32(u.custom[0].x)-3;
+    let r=breed*4+select(0,2,i>1);
     let upper=u.custom[a];
     let lower=u.custom[a+1];
-    let hip=u.custom[r];
-    let heel=u.custom[r+1];
-    let toe=p.xy+lower.zw-heel.zw;
-    if joint>=14 { return vec3(toe,p.z); }
+    let hip=leg_bind[r];
+    let heel=leg_bind[r+1];
+    let stance=u.custom[12+i];
+    let track=half_track[breed]*select(1.,-1.,i%2==1);
+    let rise=dot(p.xz-vec2(heel.z,track),stance.yz);
+    let toe=p.xy+lower.zw-heel.zw+vec2(0.,rise);
+    let shift=stance.x-track;
+    if joint>=14 { return vec3(toe,p.z+shift); }
     let thigh=bone(p.xy,hip.xy,hip.zw,upper.xy,upper.zw);
     let shin=bone(p.xy,hip.zw,heel.xy,upper.zw,lower.xy);
     let ankle=bone(p.xy,heel.xy,heel.zw,lower.xy,lower.zw);
@@ -30,7 +35,7 @@ fn paw(p:vec3<f32>,joint:i32)->vec3<f32> {
     q=mix(q,shin,smoothstep(heel.y-.025,heel.y+.026,p.y));
     q=mix(q,thigh,smoothstep(hip.w-.051,hip.w+.064,p.y));
     q=mix(q,p.xy+upper.xy-hip.xy,smoothstep(hip.y-.044,hip.y+.078,p.y));
-    return vec3(q,p.z);
+    return vec3(q,p.z+shift*(1.-smoothstep(heel.y-.04,hip.y,p.y)));
 }
 
 fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
@@ -48,14 +53,14 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     var q=p;
     if joint==0 {
         q.z*=1.+breath;
-        q.y+=rise;
+        q.y+=rise+p.z*u.custom[14].w;
         q.x+=mix(.107,-.055,spine)*trunk.w;
     } else if joint==7 {
         let t=uv.y;
         let hinge=select(vec2(-.331,.54),vec2(-.322,.448),cat);
         let amount=smoothstep(.0,.87,t);
         let bend=tail.y*(.44+.56*amount);
-        let turn=tail.x*(.42+.58*amount);
+        let turn=tail.x*(.42+.58*amount)-u.custom[15].w*.063*amount;
         let xy=hinge+animal_turn(p.xy-hinge,bend);
         let xz=vec2(hinge.x,.0)+animal_turn(vec2(xy.x-hinge.x,p.z),turn);
         q=vec3(xz.x+.107*trunk.w,max(.021,xy.y+trunk.y),xz.y);

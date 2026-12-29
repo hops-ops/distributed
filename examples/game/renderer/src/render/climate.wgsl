@@ -46,7 +46,7 @@ struct Climate {
     // two vectors per vehicle and one per person, then 32 paired tyre paths
     // with a midpoint and freshness followed by the two wheel paths.
     contacts: array<vec4<f32>,145>,
-    companions: array<vec4<f32>,16>, // four animals, four vectors each
+    companions: array<vec4<f32>,24>, // four animals, six vectors each
     // The lamps and lit windows of a town that give the eye the most light. How many, then for each where it
     // is, how much light it sends out, which way (XZ), and half of its width and height.
     lamps: array<vec4<f32>,81>,
@@ -212,7 +212,7 @@ fn hillside(ray:vec3<f32>,rise:f32)->vec3<f32> {
 // underneath each pad. The pads are in the animal's animated local frame.
 fn paw_shade(p:vec3<f32>)->f32 {
     var dark=0.;
-    for(var i=0u;i<16u;i+=4u) {
+    for(var i=0u;i<24u;i+=6u) {
         let center=climate.companions[i];
         if center.w<=0. {break;}
         let d=p-center.xyz;
@@ -220,15 +220,16 @@ fn paw_shade(p:vec3<f32>)->f32 {
         let axis=climate.companions[i+1u].xy;
         let q=vec2(dot(d.xz,axis*vec2(1.,-1.)),dot(d.xz,axis.yx))/center.w;
         let body=q*vec2(1.79,3.04);
-        var shade=.48*exp(-1.36*dot(body,body));
-        for(var j=2u;j<4u;j++) {
+        let up=d.y/center.w;
+        var shade=.48*exp(-1.36*dot(body,body))*(1.-smoothstep(.09,.36,abs(up)));
+        for(var j=2u;j<6u;j++) {
             let pad=climate.companions[i+j];
-            let dx=q.x-pad.xy;
-            let dz=q.y-vec2(.1,-.1);
-            let gap=dx*dx*78.+dz*dz*121.;
-            shade+=.68*dot(exp(-gap),pad.zw);
+            let diff=q-pad.xz;
+            let gap=dot(diff*diff,vec2(98.,162.));
+            let contact=1.-smoothstep(.04,.15,abs(up-pad.y));
+            shade+=.7*exp(-gap)*pad.w*contact;
         }
-        dark=max(dark,shade*(1.-smoothstep(.09,.36,abs(d.y)/center.w)));
+        dark=max(dark,shade);
     }
     return 1.-min(.91,dark);
 }

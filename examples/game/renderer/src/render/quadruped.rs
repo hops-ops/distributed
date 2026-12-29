@@ -2,7 +2,7 @@
 //! programs. Only the pose and transform change as each owner moves.
 mod cues;
 use super::*;
-use crate::quadruped::{Animal, Breed, Motion, Stride};
+use crate::quadruped::{Animal, Breed, Motion, Root, Stride};
 use distributed_game_three::three_rs_wasm::{
     material::MeshStandardMaterial, shadow::ShadowProgram,
 };
@@ -22,13 +22,13 @@ pub(super) struct Walker {
     gait: Motion,
     heading: f64,
     offset: Vector3,
-    paws: [[f32; 4]; 2],
+    paws: [[f32; 4]; 4],
 }
 /// Four nearest land animals. Each row contains a centre/scale, local
 /// orientation/distance, and the four planted pad positions and weights.
 /// A negative distance reserves the first row for a close camera shot.
-pub(super) type Contacts = [[[f32; 4]; 4]; 4];
-pub(super) const EMPTY: Contacts = [[[0.; 4]; 4]; 4];
+pub(super) type Contacts = [[[f32; 4]; 6]; 4];
+pub(super) const EMPTY: Contacts = [[[0.; 4]; 6]; 4];
 
 pub(super) struct Frame<'a> {
     pub rooms: &'a HashMap<(i32, i32), RoomChunk>,
@@ -39,44 +39,42 @@ pub(super) struct Frame<'a> {
 }
 
 impl Frame<'_> {
-    fn feet(&self, entity: &Drawn, heading: f64, offset: Vector3, scale: f64) -> [f32; 4] {
-        let (s, c) = heading.sin_cos();
-        std::array::from_fn(|i| {
-            let fore = if i >= 2 { -0.285 } else { 0.257 };
-            let side = if i % 2 == 0 { 0.103 } else { -0.103 };
-            let x = entity.x + (offset.x + scale * (fore * c + side * s)) as f32;
-            let y = entity.y + (-offset.z + scale * (fore * s - side * c)) as f32;
-            let [rx, ry] = [x, y].map(|v| (v / ROOM_SIZE).round() as i32);
-            let Some(room) = self.rooms.get(&(entity.rx + rx, entity.ry + ry)) else {
-                return 0.;
-            };
-            let floor = room.living.support(
-                &room.terrain,
-                x - rx as f32 * ROOM_SIZE,
-                y - ry as f32 * ROOM_SIZE,
-            );
-            let height = floor.unwrap_or(entity.z + offset.y as f32);
-            let dh = (height - entity.z - offset.y as f32) / scale as f32;
-            if dh.abs() < 0.21 {
-                dh
-            } else {
-                0.
-            }
-        })
+    /// Sample in room-local metres. A pad can cross before its owner
+    /// does, so locate the room again for each point on its sole.
+    fn ground(
+        &self,
+        entity: &Drawn,
+        offset: Vector3,
+        axis: glam::Vec2,
+        scale: f32,
+        at: glam::Vec2,
+    ) -> Option<f32> {
+        let delta = axis.rotate(glam::Vec2::new(at.x, -at.y)) * scale;
+        let x = entity.x + offset.x as f32 + delta.x;
+        let y = entity.y - offset.z as f32 + delta.y;
+        let [rx, ry] = [x, y].map(|v| (v / ROOM_SIZE).round() as i32);
+        let room = self.rooms.get(&(entity.rx + rx, entity.ry + ry))?;
+        let floor = room.living.support(
+            &room.terrain,
+            x - rx as f32 * ROOM_SIZE,
+            y - ry as f32 * ROOM_SIZE,
+        )?;
+        let dh = (floor - entity.z - offset.y as f32) / scale;
+        (dh.abs() < 0.34).then_some(dh)
     }
 }
 
 impl Herd {
     pub async fn new(gpu: &GpuApp, climate: Option<&GpuBuffer>) -> Result<Self, String> {
+        let skin = crate::quadruped::skin();
         let program = ShaderProgram::with_surface(
             gpu.renderer(),
-            concat!(
+            &[
                 include_str!("sunlight.wgsl"),
-                "\n",
-                include_str!("quadruped.wgsl"),
-                "\n",
-                include_str!("quadruped-color.wgsl")
-            ),
+                &skin,
+                include_str!("quadruped-color.wgsl"),
+            ]
+            .join("\n"),
             &[
                 super::around(climate),
                 include_str!("quadruped-surface.wgsl"),
@@ -95,10 +93,11 @@ impl Herd {
         if climate.is_some() {
             let shadow = ShadowProgram::new(
                 gpu.renderer(),
-                concat!(
-                    include_str!("quadruped.wgsl"),
-                    "\nfn shade(s:VertexOut,c:vec4<f32>)->vec4<f32>{return c;}"
-                ),
+                &[
+                    skin.as_str(),
+                    "fn shade(s:VertexOut,c:vec4<f32>)->vec4<f32>{return c;}",
+                ]
+                .join("\n"),
             )
             .await
             .map_err(|e| e.to_string())?;
@@ -166,7 +165,7 @@ impl Herd {
                 gait: Motion::new(breed, seed),
                 heading: f64::from(step.yaw),
                 offset: goal,
-                paws: [[0.; 4]; 2],
+                paws: [[0.; 4]; 4],
             });
         }
         let Some(w) = body.walker.as_mut() else {
@@ -176,44 +175,45 @@ impl Herd {
         let turn = f64::from(step.yaw) - w.heading;
         let striking = e.pet_status as u8 >> 5 != 0;
         let ease = 1. - (-dt * if striking { 33. } else { 17. }).exp();
-        w.heading += turn.sin().atan2(turn.cos()) * ease;
+        let limit = dt * if striking { 15. } else { 7.5 };
+        w.heading += (turn.sin().atan2(turn.cos()) * ease).clamp(-limit, limit);
         if w.offset.distance(goal) > 2.8 {
             w.offset = goal;
         } else {
             w.offset += (goal - w.offset) * ease;
         }
         let scale = f64::from(breed.scale());
-        let ground = if step.swimming || !detail {
-            [0.; 4]
-        } else {
-            frame.feet(e, w.heading, w.offset, scale)
+        let root = Root {
+            xy: glam::DVec2::new(
+                f64::from(e.rx) * f64::from(ROOM_SIZE) + f64::from(e.x) + w.offset.x,
+                f64::from(e.ry) * f64::from(ROOM_SIZE) + f64::from(e.y) - w.offset.z,
+            ),
+            heading: w.heading as f32,
         };
-        let mut pose = w.gait.sample(Stride {
-            dt: dt as f32,
-            speed: step.speed,
-            level: e.pet_level,
-            state: e.pet_status as u8,
-            guarding: step.guard > 0,
-            swimming: step.swimming,
-            reduced: frame.reduced,
-            ground,
-        });
-
-        // The 16 pose rows are full. A level is an integer, so the two
-        // exact fractional bits select a coat without duplicating geometry.
+        let axis = glam::Vec2::from_angle(root.heading);
+        let sample = w.gait.sample(
+            Stride {
+                dt: dt as f32,
+                speed: step.speed,
+                level: e.pet_level,
+                state: e.pet_status as u8,
+                guarding: step.guard > 0,
+                swimming: step.swimming,
+                reduced: frame.reduced,
+                root,
+            },
+            |point| {
+                if detail {
+                    frame.ground(e, w.offset, axis, breed.scale(), point)
+                } else {
+                    None
+                }
+            },
+        );
+        let mut pose = sample.rows;
+        w.paws = sample.contacts;
+        // The level's two exact fractional bits select a coat.
         pose[0][1] += 0.25 * f32::from(e.pet_coat.min(2));
-
-        // Use the same pose as the mesh, so a swinging pad or a pounce
-        // loosens its contact shadow immediately.
-        for (row, foot) in w.paws.iter_mut().enumerate() {
-            for side in 0..2 {
-                let i = row * 2 + side;
-                let limb = pose[5 + i * 2];
-                foot[side] = limb[2] + 0.014;
-                let lifted = limb[3] - pose[13 + row * 2][3] - ground[i];
-                foot[side + 2] = (1. - 7. * lifted).clamp(0., 1.);
-            }
-        }
         if !frame.reduced {
             self.ribbons.sync(gpu, body.root, w, e, &step, pose[0][2])?;
         } else if let Some(cue) = &w.cue {
@@ -289,6 +289,8 @@ impl Walker {
             [cos, sin, if focus { -1. } else { distance as f32 }, 0.],
             self.paws[0],
             self.paws[1],
+            self.paws[2],
+            self.paws[3],
         ];
         for old in contacts {
             if old[0][3] == 0. {

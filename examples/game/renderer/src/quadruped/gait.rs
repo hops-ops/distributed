@@ -2,8 +2,10 @@
 //! speed. During swing it recovers along an arc. Solve the elbow or stifle
 //! on the appropriate side of the shoulder-to-wrist line on each frame.
 use super::mesh::ease;
+use super::placement::{Foot, Plane, Root, Step};
 use super::*;
 use game_sim::mobpit::companion::{CHARGE, FLIGHT, GUARD, POUNCE, STRIKE};
+use glam::Vec2;
 use std::f32::consts::{PI, TAU};
 
 type Point = [f32; 2];
@@ -17,13 +19,31 @@ pub(crate) struct Stride {
     pub guarding: bool,
     pub swimming: bool,
     pub reduced: bool,
-    /// Ground at each planted pad, relative to the centre in model units.
-    pub ground: [f32; 4],
+    pub root: Root,
+}
+
+pub(crate) struct Pose {
+    pub rows: [[f32; 4]; 16],
+    /// Each sole's local centre, elevation and load for the ground shadow.
+    pub contacts: [[f32; 4]; 4],
+}
+
+#[derive(Default, Clone, Copy)]
+struct Placement {
+    at: Vec2,
+    plane: Plane,
+    lift: f32,
+    curl: f32,
 }
 
 pub(crate) struct Motion {
     breed: Breed,
     phase: f32,
+    previous: Option<Root>,
+    feet: [Foot; 4],
+    bank: f32,
+    turn: f32,
+    gaze: Vec2,
     age: f32,
     speed: f32,
     rest: f32,
@@ -65,7 +85,12 @@ impl Motion {
     pub fn new(breed: Breed, seed: u8) -> Self {
         Self {
             breed,
-            phase: 0.,
+            phase: 0.285,
+            previous: None,
+            feet: [Foot::default(); 4],
+            bank: 0.,
+            turn: 0.,
+            gaze: Vec2::ZERO,
             age: f32::from(seed) * 0.113,
             speed: 0.,
             rest: 0.,
@@ -76,7 +101,7 @@ impl Motion {
         }
     }
 
-    pub fn sample(&mut self, input: Stride) -> [[f32; 4]; 16] {
+    pub fn sample(&mut self, input: Stride, floor: impl Fn(Vec2) -> Option<f32>) -> Pose {
         let mut pose = [[0.; 4]; 16];
         let dt = input.dt.clamp(0., 0.12);
         self.age = (self.age + dt) % 4096.;
@@ -86,7 +111,31 @@ impl Motion {
         let cat = species == CAT;
         let dog = species == DOG;
         let goat = species == GOAT;
-        self.rest = if input.speed > 0.11 || input.swimming || action != 0 || input.guarding {
+        let travel = input.root.since(&mut self.previous, self.breed);
+        // The body travels by interpolated, camera-independent metres. The
+        // replicated speed is quantized and cannot hold a paw still in a turn.
+        let distance = if travel.reset || dt == 0. {
+            0.
+        } else {
+            travel.translation.length().max(travel.turn.abs() * 0.32)
+        };
+        let actual = if dt > 0. {
+            (distance / dt).min(14.)
+        } else {
+            0.
+        };
+        let turn = if travel.reset || dt == 0. {
+            0.
+        } else {
+            (travel.turn / dt).clamp(-6., 6.)
+        };
+        self.turn += (turn - self.turn) * (1. - (-8. * dt).exp());
+        self.rest = if input.speed > 0.11
+            || actual > 0.1
+            || input.swimming
+            || action != 0
+            || input.guarding
+        {
             0.
         } else {
             self.rest + dt
@@ -127,15 +176,23 @@ impl Motion {
         } else {
             0.
         };
-        self.speed += (input.speed / self.breed.scale() - self.speed) * (1. - (-14. * dt).exp());
-        let running = ease(1.9, 5.1, self.speed);
-        let moving = ease(0.04, 0.85, self.speed).max(self.water);
-        let length = 0.78 + 0.46 * ease(0.1, 2.2, self.speed) + 0.48 * running;
-        let rate = (self.speed / length).min(if cat { 5.2 } else { 4.6 });
-        self.phase = (self.phase + dt * (rate + (1.95 - rate) * self.water)).fract();
+        let estimated = 0.72 * actual + 0.28 * input.speed / self.breed.scale();
+        self.speed += (estimated - self.speed) * (1. - (-15. * dt).exp());
+        let running = ease(2.25, if goat { 4.6 } else { 5.6 }, self.speed);
+        let moving = ease(0.02, 0.66, self.speed).max(self.water);
+        let length =
+            if cat { 0.735 } else { 0.79 } + 0.29 * ease(0.1, 2.25, self.speed) + 0.57 * running;
+        let stride = length * moving;
+        let progress = if stride > 0.015 {
+            (distance / stride).min(dt * if cat { 6.4 } else { 5.85 })
+        } else {
+            0.
+        };
+        self.phase = (self.phase + progress * (1. - self.water) + dt * 1.95 * self.water).fract();
         let wave = self.phase * TAU;
         let breath = (idle * if cat { 3.7 } else { 2.91 }).sin() * relax;
-        let bounce = -0.023 * (2. * wave - 0.28).sin() + 0.035 * running * (wave - 0.4).sin();
+        let bounce = -(if cat { 0.011 } else { 0.018 }) * (2. * wave - 0.28).sin()
+            + (if goat { 0.047 } else { 0.033 }) * running * (wave - 0.4).sin();
         let lift = moving * bounce * (1. - self.water) + 0.85 * leap;
         let windup = if striking { ease(0.22, 0., t) } else { 0. };
         let lower = if goat { 0. } else { sit };
@@ -147,8 +204,82 @@ impl Motion {
         let mut front =
             lift + 0.006 * breath + 0.01 * lower - 0.048 * windup - 0.065 * brace - 0.054 * graze;
         let mut rear = lift - (if cat { 0.228 } else { 0.306 }) * lower - 0.021 * windup;
-        front += (input.ground[0] + input.ground[1]) * 0.39;
-        rear += (input.ground[2] + input.ground[3]) * 0.39;
+        let mut poses = [Placement::default(); 4];
+        let mut contacts = [[0.; 4]; 4];
+        let stance = (if cat { 0.625 } else { 0.60 }) - 0.263 * running;
+        for (i, plant) in poses.iter_mut().enumerate() {
+            let hind = i >= 2;
+            let other = (i % 2) as f32;
+            let toe = self.breed.leg(hind)[3];
+            // The order shifts continuously from four beats to diagonal
+            // pairs. The gallop leads with one forelimb; goats bound.
+            let walk = if hind { 0.75 } else { 0. } + other * 0.5;
+            let trot = if hind { 0.5 } else { 0. } + other * 0.5;
+            let reach = if goat { 0.07 } else { 0.155 };
+            let gallop = if hind { 0.525 } else { 0. } + other * reach;
+            let offset =
+                trot + (walk - trot) * ease(2., 0.6, self.speed) + (gallop - trot) * running;
+            let phase = (self.phase + offset).fract();
+            let clearance = if goat {
+                0.114
+            } else if cat {
+                0.077
+            } else {
+                0.091
+            };
+            let [along, up] = pad(phase, length, stance, clearance + 0.096 * running);
+            let (s, c) = (phase * TAU).sin_cos();
+            let water = self.water;
+            let advance = moving * ((1. - water) * along + 0.16 * water * c);
+            let shift = if hind {
+                0.284 * lower - 0.22 * leap
+            } else {
+                0.011 * lower + 0.21 * leap
+            };
+            let home = Vec2::new(toe[0], (1. - 2. * other) * self.breed.half_track());
+            let settle = self.rest > if hind == (other == 0.) { 0.12 } else { 0.305 };
+            let (at, height) = self.feet[i].place(
+                travel,
+                Step {
+                    home,
+                    advance: advance + shift,
+                    lift: moving * (up * (1. - water) + (0.15 + 0.071 * s) * water) + leap * 0.95,
+                    phase,
+                    stance,
+                    stride,
+                    dt,
+                    loose: lower > 0. || leap > 0. || water > 0.02,
+                    settle: settle && lower == 0.,
+                },
+            );
+            let plane = if input.swimming || leap > 0.3 {
+                Plane::default()
+            } else {
+                Plane::fit(at, &floor)
+            };
+            let swing = ((phase - stance) / (1. - stance)).clamp(0., 1.);
+            let curl = -0.54
+                * (swing * PI * 1.43).sin()
+                * ease(0., 0.065, height)
+                * (1. - water)
+                * (1. - leap);
+            *plant = Placement {
+                at,
+                lift: height,
+                plane,
+                curl,
+            };
+            contacts[i] = [at.x + 0.014, plane.height, at.y, ease(0.11, 0., height)];
+        }
+        // The spine follows the support polygon. Separate the terrain
+        // response from a leap or a high-stepping front leg.
+        let support = poses.map(|p| p.plane.height);
+        front += (support[0] + support[1]) * 0.46;
+        rear += (support[2] + support[3]) * 0.46;
+        let bank = ((support[0] - support[1] + support[2] - support[3]) * 0.82
+            + self.turn * 0.026 * moving)
+            .clamp(-0.19, 0.19);
+        self.bank += (bank - self.bank) * (1. - (-11. * dt).exp());
         let wag = if dog {
             (0.32 + 0.22 * lower + 0.17 * bark) * (idle * 8.31).sin()
         } else if cat {
@@ -156,14 +287,18 @@ impl Motion {
         } else {
             0.43 * (idle * 10.1).sin() * ease(0.17, 0.74, (idle * 1.19).cos())
         };
-        let glance = ((idle * 1.7).sin() + 0.53 * (idle * 3.07).sin()).tanh();
-        let look = (1. - moving * 0.77) * f32::from(!striking) * glance * relax;
-        let blink = (1. - ((idle % if cat { 4.18 } else { 3.53 }) - 0.16).abs() / 0.114).max(0.);
+        // A short saccade leads a head turn. Let the eyes hold each
+        // fixation, then track the next stimulus independently of breathing.
+        let target = attention(idle) * relax * (1. - 0.77 * moving) * f32::from(!striking);
+        self.gaze = self.gaze.lerp(target, 1. - (-7.8 * dt).exp());
+        let look = self.gaze.x;
+        let glance = (target - self.gaze) * 0.48 + self.gaze * 0.13;
+        let blink = eyelids(idle, cat) * relax;
         let neck = 0.034 * breath + 0.16 * lower - 0.82 * graze - 0.58 * brace - 0.21 * impact
             + 0.13 * bark
             + 0.17 * self.water;
-        let pitch = 0.092 * look - 0.46 * graze - 0.49 * brace + 0.20 * impact + 0.12 * bark
-            - 0.16 * moving;
+        let pitch =
+            self.gaze.y - 0.46 * graze - 0.49 * brace + 0.20 * impact + 0.12 * bark - 0.16 * moving;
         let tail = if cat {
             0.71 * running + 1.09 * lower
         } else {
@@ -181,48 +316,35 @@ impl Motion {
         };
         pose[0] = [f32::from(species), f32::from(input.level), idle, spark];
         pose[1] = [front, rear, breath * 0.014, lower];
-        pose[2] = [neck, pitch, 0.55 * look, blink];
+        pose[2] = [neck, pitch, 0.49 * look + 0.047 * self.turn, blink];
         pose[3] = [wag * relax, tail, jaw, f32::from(input.guarding)];
 
         for hind in [false, true] {
             let rest = self.breed.leg(hind);
             let [hip, elbow, hock, toe] = rest;
             let base = if hind { 2 } else { 0 };
-            write_leg(&mut pose[12 + base..], rest);
             for side in 0..2 {
                 let i = base + side;
-                // Four evenly spaced beats at a walk, diagonal pairs at
-                // a trot, then a paired hind-leg push for the gallop.
-                let walk = if hind { 0.72 } else { 0. } + side as f32 * 0.5;
-                let trot = if hind { 0.5 } else { 0. } + side as f32 * 0.5;
-                let gallop = if hind { 0.51 } else { 0. } + side as f32 * 0.153;
-                let offset =
-                    trot + (walk - trot) * ease(2., 0.55, self.speed) + (gallop - trot) * running;
-                let phase = (self.phase + offset).fract();
-                let [along, up] = pad(
-                    phase,
-                    length,
-                    0.59 - 0.257 * running,
-                    0.091 + 0.098 * running,
-                );
-                let (s, c) = (phase * TAU).sin_cos();
-                let advance = moving * ((1. - self.water) * along + 0.16 * self.water * c);
-                let shift = if hind {
-                    0.284 * lower - 0.22 * leap
-                } else {
-                    0.011 * lower + 0.21 * leap
-                };
-                let floor = input.ground[i];
-                let pad = [
-                    toe[0] + advance + shift,
-                    toe[1]
-                        + floor
-                        + moving * (up * (1. - self.water) + (0.15 + 0.071 * s) * self.water)
-                        + leap * 0.95,
+                let Placement {
+                    at,
+                    plane,
+                    lift,
+                    curl,
+                } = poses[i];
+                let up = (lift - leap * 0.95).max(0.);
+                let advance = at.x - toe[0] - if hind { 0.284 * lower } else { 0.011 * lower };
+                let pad = [at.x, toe[1] + plane.height + lift];
+                let align = ease(0.1, 0., lift);
+                let expression = [glance.x, glance.y, self.bank, self.turn][i];
+                pose[12 + i] = [
+                    at.y,
+                    plane.grade.x * align + curl,
+                    plane.grade.y * align,
+                    expression,
                 ];
                 let mut wrist = [
-                    pad[0] + (hock[0] - toe[0]) - 0.21 * up * moving,
-                    pad[1] + (hock[1] - toe[1]) + 0.19 * up * moving,
+                    pad[0] + (hock[0] - toe[0]) - 0.25 * up + 0.018 * curl,
+                    pad[1] + (hock[1] - toe[1]) + 0.17 * up,
                 ];
                 if hind {
                     wrist[0] -= 0.207 * lower;
@@ -232,7 +354,10 @@ impl Motion {
                 // The pelvis comes forward under the ribcage on sitting.
                 // Match the shortened spine in the vertex shader.
                 let tuck = if hind { 0.107 } else { -0.055 };
-                let mut origin = [hip[0] + 0.24 * advance + tuck * lower, hip[1] + rise];
+                let mut origin = [
+                    hip[0] + 0.29 * advance + tuck * lower,
+                    hip[1] + rise + self.bank * at.y,
+                ];
                 let a = len(hip, elbow);
                 let b = len(elbow, hock);
                 // The scapula glides over the ribs to finish a long reach.
@@ -242,8 +367,30 @@ impl Motion {
                 write_leg(&mut pose[4 + i * 2..], [origin, hinge, wrist, pad]);
             }
         }
-        pose
+        Pose {
+            rows: pose,
+            contacts,
+        }
     }
+}
+
+fn attention(age: f32) -> Vec2 {
+    // Repeatable per-animal, non-uniform pauses. No render-frame randomness.
+    let t = (age * 0.48 + 0.15 * (age * 0.98).sin()).floor();
+    Vec2::new((2.31 * t + 0.5).sin() * 0.84, 0.108 * (1.79 * t).cos())
+}
+
+fn eyelids(age: f32, cat: bool) -> f32 {
+    let t = age % 13.57;
+    let blink = |when: f32, width: f32| {
+        let elapsed = (t - when) / width;
+        ease(0., 0.31, elapsed) * ease(1., 0.42, elapsed)
+    };
+    blink(0.34, 0.215)
+        .max(blink(3.81, if cat { 0.6 } else { 0.19 }))
+        .max(blink(8.45, 0.201))
+        .max(blink(8.84, 0.158))
+        .max(blink(11.72, 0.22))
 }
 
 #[cfg(test)]
@@ -281,28 +428,91 @@ mod tests {
                 (0., false, GUARD),
             ] {
                 for frame in 0..240 {
-                    let ground = [0.011, 0.024, -0.024, -0.04];
+                    let ground = if water { 0. } else { 0.024 };
                     let state = if action == 0 {
                         0
                     } else {
                         (action << 5) | (FLIGHT - frame % FLIGHT)
                     };
-                    let pose = m.sample(Stride {
-                        dt: 1. / 30.,
-                        speed,
-                        level: 2,
-                        state,
-                        guarding: action == GUARD,
-                        swimming: water,
-                        reduced: false,
-                        ground,
-                    });
-                    assert!(pose.iter().flatten().all(|v| v.is_finite()));
-                    for (i, h) in ground.into_iter().enumerate() {
+                    let pose = m.sample(
+                        Stride {
+                            dt: 1. / 30.,
+                            speed,
+                            level: 2,
+                            state,
+                            guarding: action == GUARD,
+                            swimming: water,
+                            reduced: false,
+                            root: Root {
+                                xy: glam::DVec2::new(f64::from(frame) * f64::from(speed) / 30., 0.),
+                                heading: 0.,
+                            },
+                        },
+                        |_| Some(ground),
+                    );
+                    assert!(pose.rows.iter().flatten().all(|v| v.is_finite()));
+                    for (i, contact) in pose.contacts.iter().enumerate() {
+                        let h = contact[1];
                         let rest = m.breed.leg(i >= 2)[3][1];
-                        assert!(pose[5 + i * 2][3] + 1e-5 >= h + rest);
+                        assert!(pose.rows[5 + i * 2][3] + 1e-5 >= h + rest);
                     }
                 }
+            }
+        }
+    }
+    #[test]
+    fn planted_pads_hold_the_trail_through_turns_and_changes_of_speed() {
+        for kind in [DOG, CAT, GOAT] {
+            let breed = Breed(kind);
+            for fps in [30, 60, 120] {
+                let dt = 1. / fps as f32;
+                let mut motion = Motion::new(breed, kind);
+                let mut root = Root::default();
+                let mut last = [None; 4];
+                let mut slips = Vec::new();
+                for frame in 0..fps * 8 {
+                    let t = frame as f32 * dt;
+                    let speed = (1.06 + 0.48 * (t * 1.83).sin()) * ease(7.15, 6.55, t);
+                    root.heading = (t * 0.74).sin() * 0.38;
+                    let axis = Vec2::from_angle(root.heading);
+                    root.xy += (axis * dt * speed).as_dvec2();
+                    let pose = motion.sample(
+                        Stride {
+                            dt,
+                            speed,
+                            level: 1,
+                            state: 0,
+                            guarding: false,
+                            swimming: false,
+                            reduced: false,
+                            root,
+                        },
+                        |at| Some(0.22 * at.x + 0.13 * at.y),
+                    );
+                    for (i, contact) in pose.contacts.into_iter().enumerate() {
+                        let [x, y, z, load] = contact;
+                        let foot = Vec2::new(x - 0.014, -z);
+                        let at = (axis.rotate(foot) * breed.scale()).as_dvec2() + root.xy;
+                        if load == 1. {
+                            assert!((y - (0.22 * foot.x - 0.13 * foot.y)).abs() < 1e-5);
+                            assert!((pose.rows[12 + i][1] - 0.22).abs() < 1e-5);
+                            if let Some(prev) = last[i] {
+                                slips.push(at.distance(prev));
+                            }
+                            last[i] = Some(at);
+                        } else {
+                            last[i] = None;
+                        }
+                    }
+                }
+                slips.sort_by(f64::total_cmp);
+                assert!(slips.len() > fps as usize * 12);
+                let worst = slips[slips.len() - 1];
+                let p95 = slips[slips.len() * 95 / 100];
+                assert!(
+                    p95 < 0.0001 && worst < 0.001,
+                    "kind {kind} at {fps} fps, stance slip p95={p95:.6} worst={worst:.6}"
+                );
             }
         }
     }

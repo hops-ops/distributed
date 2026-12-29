@@ -1,0 +1,226 @@
+//! Foot contacts are fixed to the room during stance. Transport the last
+//! placement into the new body frame (including turns) before solving the
+//! joints. Only a swinging foot is allowed to reach for its next landing.
+use super::{mesh::ease, Breed};
+use glam::{DVec2, Vec2};
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Root {
+    /// Room coordinates in metres, independent of camera rebasing.
+    pub xy: DVec2,
+    pub heading: f32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Travel {
+    pub translation: Vec2,
+    pub turn: f32,
+    rotation: Vec2,
+    pub reset: bool,
+}
+
+impl Root {
+    pub(super) fn since(self, previous: &mut Option<Self>, breed: Breed) -> Travel {
+        let last = previous.replace(self);
+        let old = last.unwrap_or(self);
+        let forward = Vec2::from_angle(self.heading);
+        let delta = (self.xy - old.xy).as_vec2() / breed.scale();
+        let translation = Vec2::new(forward.dot(delta), forward.perp_dot(-delta));
+        let rotation = Vec2::from_angle(self.heading - old.heading);
+        let turn = rotation.y.atan2(rotation.x);
+        Travel {
+            translation,
+            turn,
+            rotation,
+            reset: last.is_none() || delta.length_squared() > 1. || turn.abs() > 1.4,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Plane {
+    pub height: f32,
+    pub grade: Vec2,
+}
+
+impl Plane {
+    /// Sample a centre and four points across the load-bearing part of
+    /// the sole. At a ridge lift the whole foot to the highest residual.
+    /// A wall above a toe is not a support plane.
+    pub fn fit(at: Vec2, read: &impl Fn(Vec2) -> Option<f32>) -> Self {
+        let Some(center) = read(at) else {
+            return Self::default();
+        };
+        let dx = Vec2::X * 0.054;
+        let dz = Vec2::Y * 0.034;
+        let sample = |v| {
+            read(at + v)
+                .filter(|h| (h - center).abs() < 0.105)
+                .unwrap_or(center)
+                - center
+        };
+        let (toe, heel) = (sample(dx), sample(-dx));
+        let (out, inside) = (sample(dz), sample(-dz));
+        let grade = Vec2::new((toe - heel) / (2. * dx.x), (out - inside) / (2. * dz.y))
+            .clamp_length_max(0.87);
+        let bump = (toe - grade.x * dx.x)
+            .max(heel + grade.x * dx.x)
+            .max(out - grade.y * dz.y)
+            .max(inside + grade.y * dz.y)
+            .max(0.);
+        Self {
+            height: center + bump,
+            grade,
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub(super) struct Foot {
+    at: Vec2,
+    phase: f32,
+    release: Vec2,
+    raised: f32,
+    gathering: f32,
+    toe_off: f32,
+    loose: bool,
+}
+
+pub(super) struct Step {
+    pub home: Vec2,
+    pub advance: f32,
+    pub lift: f32,
+    pub phase: f32,
+    pub stance: f32,
+    pub stride: f32,
+    pub dt: f32,
+    pub loose: bool,
+    pub settle: bool,
+}
+
+impl Foot {
+    pub fn place(&mut self, travel: Travel, step: Step) -> (Vec2, f32) {
+        let requested = step.home + Vec2::X * step.advance;
+        let planted = travel.rotation.rotate(self.at) - travel.translation;
+        let previous = self.phase;
+        self.phase = step.phase;
+        let swing = (step.phase - step.stance) / (1. - step.stance);
+        let moving = step.stride > 0.015;
+        let free = step.loose || travel.reset;
+        // Small changes in the walk/trot offset can run the phase slightly
+        // backwards. Only a real wrap counts as a fresh touchdown.
+        let landed = moving && (previous - step.phase > 0.5 || self.loose);
+        let reach = (planted - step.home).abs();
+        let stretched = reach.x > 0.315 || reach.y > 0.067;
+        if free || landed || step.settle || swing > 0. {
+            self.toe_off = 0.;
+        }
+        if free {
+            self.at = requested;
+            self.raised = step.lift;
+            self.gathering = 0.;
+            self.release = Vec2::ZERO;
+        } else if self.gathering > 0.
+            || (step.settle && planted.distance_squared(step.home) > 0.0004)
+        {
+            // A stop can cut the stride in half. Gather diagonals in
+            // succession; avoid dragging all four feet in at once.
+            if self.gathering == 0. {
+                self.release = planted - step.home;
+            }
+            self.gathering = (self.gathering + step.dt * 6.).min(1.);
+            let s = self.gathering;
+            self.at = step.home + self.release * ease(1., 0., s);
+            self.raised = 4. * s * (1. - s) * (0.48 * self.release.length()).min(0.075);
+            if s >= 1. || !step.settle {
+                self.gathering = 0.;
+                self.release = Vec2::ZERO;
+            }
+        } else if swing > 0. && moving {
+            // Carry any error from a turn or change of gait into the
+            // beginning of the swing, then lose it before touchdown.
+            if previous <= step.stance || previous > step.phase || self.loose {
+                self.release = (planted - requested).clamp_length_max(0.22);
+            }
+            self.at = requested + self.release * ease(0.90, 0., swing);
+            self.raised = step.lift.max(self.raised - step.dt * 1.65);
+        } else if landed {
+            self.at = requested;
+            self.raised = 0.;
+            self.release = Vec2::ZERO;
+        } else if stretched || self.toe_off > 0. {
+            // The outside limb reaches its limit before the inside one on
+            // a tight turn. Lift the heel early and unload that pad before
+            // allowing it to move relative to the ground.
+            self.toe_off = (self.toe_off + step.dt * 8.).min(1.);
+            self.at = planted.lerp(requested, ease(0., 1., self.toe_off) * 0.25);
+            self.raised = 0.043 * ease(0., 0.7, self.toe_off);
+        } else {
+            self.at = planted;
+            self.raised = (self.raised - step.dt * 0.95).max(0.);
+        }
+        self.loose = step.loose;
+
+        // Keep the limbs on their own side through a particularly sharp
+        // pivot. Actual translation still drives the next recovery beat.
+        if !step.loose {
+            self.at.x = self.at.x.clamp(step.home.x - 0.34, step.home.x + 0.34);
+            self.at.y = self.at.y.clamp(step.home.y - 0.078, step.home.y + 0.078);
+        }
+        (self.at, self.raised)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::quadruped::DOG;
+
+    #[test]
+    fn support_plane_covers_crests_and_ignores_wall_faces() {
+        let floor = |v: Vec2| Some(0.01 + 0.41 * v.x - 0.37 * v.y);
+        let plane = Plane::fit(Vec2::new(0.215, -0.107), &floor);
+        assert!(plane.grade.abs_diff_eq(Vec2::new(0.41, -0.37), 1e-5));
+        assert!((plane.height - 0.13774).abs() < 1e-5);
+        let crest = Plane::fit(Vec2::ZERO, &|p| Some(p.x.abs() * 0.45));
+        assert!((crest.height - 0.054 * 0.45).abs() < 1e-6);
+        let wall = Plane::fit(Vec2::ZERO, &|p| Some(if p.x > 0.04 { 0.91 } else { 0. }));
+        assert_eq!(wall.grade, Vec2::ZERO);
+        assert_eq!(wall.height, 0.);
+    }
+
+    #[test]
+    fn stance_survives_heading_wrap_and_a_room_seam() {
+        let breed = Breed(DOG);
+        let mut previous = None;
+        let mut foot = Foot::default();
+        let mut first = None;
+        for frame in 0..13 {
+            let t = frame as f32;
+            let a = (t * 0.012 - 0.05).rem_euclid(std::f32::consts::TAU);
+            let root = Root {
+                xy: DVec2::new(39999.96 + f64::from(t) * 0.009, 100020.),
+                heading: a,
+            };
+            let travel = root.since(&mut previous, breed);
+            let (at, lift) = foot.place(
+                travel,
+                Step {
+                    home: Vec2::new(0.266, 0.102),
+                    advance: 0.1,
+                    lift: 0.,
+                    phase: t * 0.03,
+                    stance: 0.58,
+                    stride: 1.,
+                    dt: 1. / 60.,
+                    loose: false,
+                    settle: false,
+                },
+            );
+            let world = root.xy
+                + (Vec2::from_angle(a).rotate(Vec2::new(at.x, -at.y)) * breed.scale()).as_dvec2();
+            assert!(first.get_or_insert(world).distance(world) < 0.00001);
+            assert_eq!(lift, 0.);
+        }
+    }
+}

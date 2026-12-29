@@ -5,12 +5,15 @@ mod feet;
 mod gait;
 mod head;
 mod mesh;
+mod placement;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) use gait::{Motion, Stride};
 use game_sim::mobpit::companion::{CAT, DOG, GOAT};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use mesh::Animal;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use placement::Root;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Breed(pub u8);
@@ -22,6 +25,14 @@ impl Breed {
             CAT => 0.61,
             GOAT => 1.11,
             _ => 1.04,
+        }
+    }
+
+    fn half_track(self) -> f32 {
+        match self.0 {
+            CAT => 0.086,
+            GOAT => 0.109,
+            _ => 0.102,
         }
     }
 
@@ -60,5 +71,48 @@ impl Breed {
                 [-0.3, 0.049],
             ],
         }
+    }
+}
+
+/// Build the immutable bind skeleton from the same measurements as the
+/// CPU solver. This leaves the last four of the 16 uniform rows for the
+/// moving soles and expressions instead of repeating the rest pose.
+pub(crate) fn skin() -> String {
+    use std::fmt::Write;
+    let mut source = String::from("const leg_bind = array<vec4<f32>,12>(");
+    for breed in [Breed(DOG), Breed(CAT), Breed(GOAT)] {
+        for hind in [false, true] {
+            for [[ax, ay], [bx, by]] in breed.leg(hind).as_chunks::<2>().0 {
+                write!(source, "vec4<f32>({ax:?},{ay:?},{bx:?},{by:?}),").unwrap();
+            }
+        }
+    }
+    let tracks = [Breed(DOG), Breed(CAT), Breed(GOAT)].map(Breed::half_track);
+    writeln!(
+        source,
+        ");\nconst half_track = vec3<f32>({:?},{:?},{:?});",
+        tracks[0], tracks[1], tracks[2]
+    )
+    .unwrap();
+    source.push_str(include_str!("render/quadruped.wgsl"));
+    source
+}
+
+#[cfg(test)]
+mod shader_tests {
+    #[test]
+    fn shadow_and_color_share_the_bind_skeleton() {
+        let source = format!(
+            "struct Pose {{custom:array<vec4<f32>,16>}}; var<private> u:Pose;\n{}",
+            super::skin()
+        );
+        let module = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
     }
 }

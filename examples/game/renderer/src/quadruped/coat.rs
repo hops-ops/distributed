@@ -171,12 +171,7 @@ impl Animal {
             let side = if i % 2 == 0 { 1. } else { -1. };
             let joint = LEG + i;
             let [hip, knee, hock, pad] = breed.leg(hind);
-            let z = side
-                * match breed.0 {
-                    CAT => 0.086,
-                    GOAT => 0.109,
-                    _ => 0.102,
-                };
+            let z = side * breed.half_track();
             let f = match breed.0 {
                 CAT => 0.91,
                 GOAT => 0.86,
