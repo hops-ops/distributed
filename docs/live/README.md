@@ -7,6 +7,8 @@ with one harness on any revision. The contract being measured is
 - [Baseline at `13703f12`](baseline-13703f12.md), before live queries become
   incremental: every live read runs its whole SQL statement again when its
   table changes.
+- [Memory per live subscriber](memory.md): what it is made of and what would
+  make it smaller.
 
 ## The scenario
 
