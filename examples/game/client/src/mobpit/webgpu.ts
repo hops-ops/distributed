@@ -64,7 +64,6 @@ import type { Particle } from './arms/feedback.ts';
 import { fieldArms } from './arms/field-arms.ts';
 import { weaponState } from './arms/command.ts';
 import { HabitatSound } from './habitat-sound.ts';
-import { installSynth6k, synth6kTelemetry } from './synth6k.ts';
 import { host, pitSession } from './host.ts';
 import { complete, translateAside } from './pipelines.ts';
 import { rendererScript, rendererWasm, type RendererBindings } from './renderer-assets.ts';
@@ -767,19 +766,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		hud.root.prepend(strip);
 	}
 	const field = habitats ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds(), !!host) : undefined;
-	let materialJob: AbortController | undefined;
-	function prepareMaterials(target: PitView) {
+	const spare = (target: PitView) => {
 		if (softwareAdapter(activeDevice)) target.spareShaders();
-		// The ground needs no maps. Whoever wants to compare them asks for the bake.
-		if (!habitats || params.get('s6k') !== '1') return;
-		materialJob = new AbortController();
-		const signal = materialJob.signal;
-		requestAnimationFrame(() => {
-			requestAnimationFrame(() => void installSynth6k(target, signal, true));
-		});
-	}
-	inputEvents.signal.addEventListener('abort', () => materialJob?.abort(), { once: true });
-	prepareMaterials(view);
+	};
+	spare(view);
 	let debug = host ? params.has('debug') : habitats || airfield ? params.get('debug') === '1' : params.get('debug') !== '0';
 	field?.debug(debug);
 	hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
@@ -1889,7 +1879,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			if (reset) arms.perf.reset();
 			return sample;
 		},
-		synth6k: () => synth6kTelemetry(),
 		preparation: () => terrain?.stats(),
 		cameraState: () => remounting ? [...remounting.camera] : Array.from(view.cameraState()),
 		setCamera: (alpha: number, beta: number, radius: number) => activeView?.setCamera(alpha, beta, radius),
@@ -1900,7 +1889,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			const camera = Array.from(view.cameraState());
 			const mode = view.view(), yaw = view.aimYaw(), pitch = view.aimPitch();
 			remounting = { camera, effects: Array.from(view.effectStats()) };
-			materialJob?.abort();
 			field?.detach();
 			await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
 			try {
@@ -1922,7 +1910,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				watchSoftwareInput();
 				if ((avatarsInstalled && !await cover.install(() => loadAvatars(view))) || stopped) return;
 				living?.invalidate();
-				prepareMaterials(view);
+				spare(view);
 			} catch (error) {
 				recover(error);
 				throw error;

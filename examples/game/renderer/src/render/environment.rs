@@ -148,7 +148,6 @@ pub(super) struct Environment {
     pub tracks: tracks::Tracks,
     pub burns: burns::Burns,
     pub finishes: finishes::Finishes,
-    pub synth6k: synth6k::Maps,
     pub field: GpuBuffer,
     verge: GpuBuffer,
     verge_rooms: [Option<VergeAddress>; ROAD_SLOTS * ROAD_SLOTS],
@@ -306,7 +305,6 @@ impl Environment {
             magma::Magma::new(gpu, &field),
         )?;
         let water = water::WaterRenderer::new(gpu, &field, &pages).await?;
-        let synth6k = synth6k::Maps::new(gpu);
         // Each compiler starts its own validation before yielding. Submit
         // independent programs together so one device round trip can resolve
         // several scopes. Keep scene mutations in their original order.
@@ -366,8 +364,6 @@ impl Environment {
             .renderer()
             .upload_texture(&tile(surface::alluvium(0x4272616e))?)
             .map_err(|e| e.to_string())?;
-        ground.properties.vertex_uniforms[0][0] = 0.;
-        ground.properties.vertex_uniforms[0][1] = synth6k::SIDE as f32;
         let ground_depth = "fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
             fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{return base;}";
         // Visible and depth passes consume the same pose attributes and
@@ -406,15 +402,13 @@ impl Environment {
                             (&gravel.view, &gravel.sampler),
                             (&finishes.pigment.view, &finishes.pigment.sampler),
                             (&finishes.relief.view, &finishes.relief.sampler),
-                            (&synth6k.atlas.view, &synth6k.atlas.sampler),
                         ],
                         &[
                             wgpu::TextureViewDimension::D2,
                             wgpu::TextureViewDimension::D2Array,
                             wgpu::TextureViewDimension::D2Array,
-                            wgpu::TextureViewDimension::D2Array,
                         ],
-                        &[wgpu::TextureSampleType::Float { filterable: true }; 4],
+                        &[wgpu::TextureSampleType::Float { filterable: true }; 3],
                     )
                     .await
                 },
@@ -563,7 +557,6 @@ impl Environment {
             wildfire,
             magma,
             finishes,
-            synth6k,
             shade,
             hearth: Hearth::default(),
             weather: 3,
@@ -1117,28 +1110,5 @@ impl Environment {
             },
             trees,
         ))
-    }
-
-    pub fn apply_synth6k(&mut self, gpu: &GpuApp, data: &[u8]) -> Result<(), String> {
-        self.synth6k.apply(gpu, data)?;
-        self.stamp_synth6k();
-        Ok(())
-    }
-
-    pub fn set_synth6k_enabled(&mut self, on: bool) {
-        self.synth6k.set_enabled(on);
-        self.stamp_synth6k();
-    }
-
-    pub fn synth6k_format(&self) -> &'static str {
-        self.synth6k.format_name()
-    }
-
-    pub fn synth6k_stats(&self) -> String {
-        synth6k::stats_json(&self.synth6k)
-    }
-
-    fn stamp_synth6k(&mut self) {
-        self.synth6k.stamp(Arc::make_mut(&mut self.ground));
     }
 }

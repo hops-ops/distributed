@@ -74,7 +74,6 @@ mod companion_models;
 mod raptor;
 mod replica;
 mod shards;
-mod synth6k;
 use crate::habitat::focus as close_plants;
 mod lantern;
 mod life;
@@ -857,56 +856,6 @@ impl PitRenderer {
         } = &mut *inner;
         let env = environment.as_mut().ok_or("habitats not active")?;
         env.finishes.apply(gpu, rooms, tag, side, data)
-    }
-
-    /// Device texture format the Synth-6K baker must emit: bc7, astc or rgba8.
-    #[wasm_bindgen(js_name = synth6kFormat)]
-    pub fn synth6k_format(&self) -> String {
-        self.inner
-            .borrow()
-            .environment
-            .as_ref()
-            .map(|env| env.synth6k_format().to_string())
-            .unwrap_or_else(|| "rgba8".into())
-    }
-
-    /// Upload packed Synth-6K maps baked for [`Self::synth6k_format`].
-    #[wasm_bindgen(js_name = setSynth6k)]
-    pub fn set_synth6k(&self, data: &[u8]) -> Result<(), String> {
-        let mut inner = self.inner.borrow_mut();
-        let Inner {
-            gpu,
-            environment,
-            rooms,
-            ..
-        } = &mut *inner;
-        let env = environment.as_mut().ok_or("habitats not active")?;
-        env.apply_synth6k(gpu, data)?;
-        Inner::refresh_synth6k_materials(gpu, env, rooms)
-    }
-
-    #[wasm_bindgen(js_name = setSynth6kEnabled)]
-    pub fn set_synth6k_enabled(&self, on: bool) -> Result<(), String> {
-        let mut inner = self.inner.borrow_mut();
-        let Inner {
-            gpu,
-            environment,
-            rooms,
-            ..
-        } = &mut *inner;
-        let env = environment.as_mut().ok_or("habitats not active")?;
-        env.set_synth6k_enabled(on);
-        Inner::refresh_synth6k_materials(gpu, env, rooms)
-    }
-
-    #[wasm_bindgen(js_name = synth6kStats)]
-    pub fn synth6k_stats(&self) -> String {
-        self.inner
-            .borrow()
-            .environment
-            .as_ref()
-            .map(|env| env.synth6k_stats())
-            .unwrap_or_else(|| "{\"format\":\"fallback\",\"enabled\":false}".into())
     }
 
     #[wasm_bindgen(js_name = surfaceStats)]
@@ -2651,37 +2600,6 @@ impl Inner {
             Some(environment) => environment.stones.clone(),
             None => [0x9c8a70, 0x9fb8b4, 0x9c8a70].map(|color| self.material(color)),
         }
-    }
-
-    fn refresh_synth6k_materials(
-        gpu: &mut GpuApp,
-        env: &environment::Environment,
-        rooms: &HashMap<(i32, i32), RoomChunk>,
-    ) -> Result<(), String> {
-        fn walk(gpu: &mut GpuApp, node: Object3D, ground: &Arc<Material>) -> Result<(), String> {
-            let children = gpu
-                .scene()
-                .get(node)
-                .map_err(|e| e.to_string())?
-                .children()
-                .to_vec();
-            {
-                let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
-                if item.name == "Terrain" {
-                    if let NodeKind::Mesh(mesh) = &mut item.kind {
-                        mesh.materials[0] = Arc::clone(ground);
-                    }
-                }
-            }
-            for child in children {
-                walk(gpu, child, ground)?;
-            }
-            Ok(())
-        }
-        for room in rooms.values() {
-            walk(gpu, room.root, &env.ground)?;
-        }
-        Ok(())
     }
 
     /// Read the watched room's collisions without evicting the authority's.
