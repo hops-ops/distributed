@@ -330,9 +330,12 @@ function visible(view: PitView, x: number, up: number, y: number, radius: number
 
 async function prepareGuardians(bindings: WorkerModule): Promise<GuardianMeshes | undefined> {
 	try {
+		// A worker can start and never answer. Bound only this job so a
+		// stalled import can fall back without cancelling the rest of mount.
+		const signal = AbortSignal.any([inputEvents.signal, AbortSignal.timeout(10_000)]);
 		return await runAssetWorker<GuardianMeshes>(
 			new Worker(new URL('./guardian-worker.ts', import.meta.url), { type: 'module' }),
-			bindings, inputEvents.signal
+			bindings, signal
 		);
 	} catch {
 		// The renderer can carve the same statues if workers are blocked.

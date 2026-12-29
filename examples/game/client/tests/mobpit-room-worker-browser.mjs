@@ -6,7 +6,7 @@ import { alignWithDoorway, openPit, startBrowserPit } from './helpers/webgpu-bro
 // Keep the framebuffer small on software GPUs.
 const viewport = { width: 640, height: 360 };
 
-test('Habitats transfers the guardian meshes and can remount with the worker blocked', { timeout: 120_000 }, async () => {
+test('Habitats transfers guardian meshes and remounts with a blocked or stalled worker', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const { page, errors } = await openPit(h, 'webgpu', 'Carver', 'pit.0.0', { world: 'habitats' }, page =>
@@ -15,8 +15,15 @@ test('Habitats transfers the guardian meshes and can remount with the worker blo
 				window.Worker = class extends Worker {
 					constructor(url, ...options) {
 						const carving = String(url).includes('guardian-worker');
-						if (carving && ++window.carving.jobs > 1) throw new Error('Worker unavailable on remount');
+						if (carving && ++window.carving.jobs === 2) throw new Error('Worker unavailable on remount');
 						super(url, ...options);
+						if (carving && window.carving.jobs === 3) {
+							this.postMessage = () => {};
+							this.terminate = () => {
+								super.terminate();
+								window.carving.terminated = true;
+							};
+						}
 						if (carving) this.addEventListener('message', ({ data }) => {
 							window.carving.variants = data.value?.filter(streams =>
 								streams.every(s => ArrayBuffer.isView(s) && s.byteLength > 0)).length;
@@ -29,6 +36,9 @@ test('Habitats transfers the guardian meshes and can remount with the worker blo
 		await page.evaluate(() => window.mobpit.remountRenderer());
 		await page.waitForFunction(() => window.mobpit.renderer?.triangles() > 0);
 		assert.equal(await page.evaluate(() => window.carving.jobs), 2);
+		await page.evaluate(() => window.mobpit.remountRenderer());
+		await page.waitForFunction(() => window.mobpit.renderer?.triangles() > 0);
+		assert.deepEqual(await page.evaluate(() => window.carving), { jobs: 3, variants: 12, terminated: true });
 		assert.deepEqual(errors, []);
 		await page.close();
 	} finally {
