@@ -333,7 +333,12 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		assert.equal(market.status, 200);
 		assert.ok((await market.text()).includes('href="/pit?city=0"'), 'the signed market has a return link');
 		if (companion && !gpu?.fallback) {
-			await activate(cityLink);
+			await activate(page.locator('.player-data summary'));
+			await page.keyboard.press('KeyM');
+			const mapTrip = page.locator('.chart-visit');
+			await mapTrip.waitFor();
+			assert.equal(await mapTrip.getAttribute('href'), '/pit?city=1');
+			await activate(mapTrip);
 			await waitForGame(page, false, 'pit.20.-60');
 			await page.waitForFunction(() => window.mobpit.renderer.streetStats()[6] > 4, null, ready);
 			await activate(page.locator('.player-data summary'));

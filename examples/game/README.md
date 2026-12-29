@@ -109,8 +109,9 @@ opens the seed collection. Choose **Field guide** in the atlas for
 
 From the signed-in game, choose **Player stats → Visit Coppercross** or open
 `/pit?city=1`. This opens the market in room `pit.20.-60` with your character.
-To travel there yourself, open the map with **M** and choose **Track** next
-to Coppercross. The compass points straight to the market, about 2.53 km
+You can also open the map with **M** and choose **Visit** next to
+Coppercross. Choose **Entrance** on the city map to return. To travel on
+foot or by road, choose **Track**. The compass points to the market, about 2.53 km
 south-southeast of the entrance on the default seed.
 Use **Player stats → Return to entrance** to get back to `pit.0.0`.
 The [standalone market](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&toward=north)

@@ -7,6 +7,22 @@ export function inCoppercross(x: number, y: number): boolean {
 	return Math.abs(x - MARKET.x) <= 2 && Math.abs(y - MARKET.y) <= 2;
 }
 
+export type CityTravel = { market: string; entrance: string };
+
+/** Keep a standalone guest's renderer, name and options through both trips.
+ * A signed-in host supplies its own authorised destinations instead. */
+export function guestCityTravel(href: string): CityTravel {
+	const url = new URL(href);
+	const p = url.searchParams;
+	for (const key of ['airfield', 'city', 'range', 'yard', 'warden', 'creator']) p.delete(key);
+	p.set('zone', 'pit.0.0');
+	const entrance = url.href;
+	p.set('world', 'habitats');
+	p.set('zone', COPPERCROSS);
+	p.set('toward', 'north');
+	return { market: url.href, entrance };
+}
+
 const bearings = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
 
 /** North-up bearing from the player, independent of the map pointer. */
