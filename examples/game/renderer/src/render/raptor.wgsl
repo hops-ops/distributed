@@ -53,6 +53,16 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         // over the secondaries, then the primaries sweep back to
         // overlap beside the tail. Keep the upper surface outwards.
         let sweep=max(u.custom[4].w,smoothstep(.18,.974,u.custom[3].z));
+        // The whole blade has a dorsal and a ventral side. Use the
+        // wing plane for pigment so a rolled edge can't show a row of
+        // dark pixels through the pale lining. Light still catches the
+        // curvature of the actual vane after deformation.
+        if joint==1 || joint>=16 {
+            let plane=turn_feather(vec2(0.,1.),wing.x+wing.y*bend);
+            let axis=turn_feather(vec2(plane.x,-wing.w*bend*plane.y),-wing.z*bend);
+            let outwards=vec3(.038,.18,side);
+            feather_normal=mix(vec3(axis.y,plane.y,axis.x*side),outwards,sweep);
+        }
         let behind=.146-p.x;
         let cover=span+.46*behind;
         let slope=.077+.079*smoothstep(.058,.35,span);
@@ -64,6 +74,13 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             let finger=f32(joint-16)/9.;
             let t=uv.y;
             let across=side*(uv.x-f32(joint))*2.5;
+            // The exposed outer fingers yield under pressure and
+            // recover as the wrist reverses. Keep the vane roots fixed.
+            let length=select(1.,.67,u.custom[3].y>.5);
+            let outer=1.-smoothstep(.25,.83,finger);
+            let pressure=.061*wing.w+.011*(wing.x-.14);
+            let bend_tip=t*t*t*outer*pressure*length;
+            q+=bend_tip*feather_normal*(1.+.23*across);
             let reach=select(.455,.385,u.custom[3].y>.5)-
                 .175*abs(finger-.29)-.071*(1.-smoothstep(.0,.22,finger));
             let end=vec3(-reach,-.049+.092*finger,.037+.034*finger);
@@ -75,7 +92,7 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         }
         q=mix(q,tuck,sweep);
     } else if joint==2 {
-        feather_normal=vec3(turn_feather(n.xy,body.x),n.z);
+        feather_normal=vec3(turn_feather(vec2(0.,1.),body.x),0.);
         q=vec3(turn_feather(p.xy+vec2(.17,0.),body.x)-vec2(.17,0.),p.z*body.y);
     } else if joint==5 || joint==10 || joint==11 {
         // The leg was built in the standing frame. Close the toes

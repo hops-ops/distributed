@@ -95,6 +95,7 @@ impl Flock {
                 "\n",
                 include_str!("fibre.wgsl"),
                 include_str!("charm-color.wgsl"),
+                include_str!("raptor-feather.wgsl"),
                 include_str!("raptor-color.wgsl")
             ),
             &[super::around(climate), include_str!("raptor-surface.wgsl")].join("\n"),

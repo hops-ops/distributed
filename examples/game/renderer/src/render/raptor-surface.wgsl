@@ -10,6 +10,12 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let wing=part==1 || part==2 || (part>=14 && part<26);
     if wing && dot(g,g)>1.e-19 {
         m.normal=normalize(select(-g,g,dot(v,g)>0.));
+        if part==1 || part>=16 {
+            // Keep upturned barb edges on the lit side of the sheet.
+            let axis=select(-flight_plane,flight_plane,dot(flight_plane,v)>0.);
+            let vane=select(-m.normal,m.normal,dot(m.normal,axis)>0.);
+            m.normal=normalize(vane+.6*axis);
+        }
     }
     if !wing && part>=3 {
         let local=(u.view*vec4((u.normal*vec4(s.local_normal,0.)).xyz,0.)).xyz;
