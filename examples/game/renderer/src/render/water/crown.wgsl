@@ -1,6 +1,6 @@
 // A sheet of water that something throws up as it falls in: it opens like a crown, grows
 // thin, tears, and what is left of it falls back. After the breaking water of wobble-fx,
-// https://github.com/wobsobby/wobble-fx (MIT, Copyright (c) 2026 dxu); here each piece of
+// https://github.com/dxu/wobble-fx (MIT, Copyright (c) 2026 dxu); here each piece of
 // it flies by a formula, so nothing is kept from one frame to the next.
 struct Crown {
     at:vec4<f32>,    // where, and for how many seconds

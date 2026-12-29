@@ -436,6 +436,33 @@ mod tests {
     }
 
     #[test]
+    fn a_beam_starts_at_the_glass_of_each_headlamp() {
+        for id in 121..=127 {
+            let style = Style::new(Drive(id), true, false);
+            let (lamps, half, _) = headlamps(style.kind);
+            let body = style.build().body;
+            let glass = |i: &usize| body.uv[2 * i + 1] == f32::from(HEAD.1);
+            let glass: Vec<P> = (0..body.uv.len() / 2)
+                .filter(glass)
+                .map(|i| [0, 1, 2].map(|k| body.positions[3 * i + k]))
+                .collect();
+            assert_eq!(lamps.is_empty(), glass.is_empty(), "{style:?}");
+            for [x, y, z] in lamps {
+                let near = |p: &&P| (p[1] - y).hypot(p[2] - z) < 0.3;
+                let own: Vec<_> = glass.iter().filter(near).collect();
+                let edge = |k: usize, pick: fn(f32, f32) -> f32| {
+                    own.iter().map(|p| p[k]).reduce(pick).expect("glass")
+                };
+                let middle = |k: usize| 0.5 * (edge(k, f32::min) + edge(k, f32::max));
+                let off = (middle(1) - y).hypot(middle(2) - z);
+                let ahead = x - edge(0, f32::max);
+                assert!(off < half, "{style:?}: {off} beside its glass");
+                assert!((-0.05..0.12).contains(&ahead), "{style:?}: {ahead} ahead");
+            }
+        }
+    }
+
+    #[test]
     fn a_bent_sheet_is_round_and_a_box_has_edges() {
         let normals = |build: fn(&mut Model)| {
             let mut m = Model::default();
