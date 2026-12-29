@@ -107,9 +107,13 @@ async function centre(page) {
 		const p = window.mobpit.pit.me().fields;
 		return [p.x, p.y];
 	});
-	// Leave the sidewalk on the crossing. Its centre stripe can be
-	// occupied by a cab yielding to us in the opposite lane.
+	// From the south entrance the taxi turns towards us and stops to
+	// yield. Cross on the east side instead of walking into its bumper.
 	if (Math.abs(x) > 4) await walk(page, x, Math.sign(y) * 1.17);
+	else if (y < -4) {
+		await walk(page, 1.7, y);
+		await walk(page, 1.7, 0);
+	}
 	await walk(page, 0, 0);
 }
 
@@ -443,16 +447,12 @@ test('a local taxi takes a passenger round the market to the next stop', { timeo
 		const { page, errors } = await enter(h, 'MarketFare');
 		await centre(page);
 		await walk(page, -7.26, 0.65);
-		// Stand on the driver's side. The cab may already be partway
-		// around its circuit by the time the city has streamed in.
+		// The first cab may be about to pull away. Catch its next arrival
+		// using the same stopped, reachable taxi prompt the player sees.
+		await page.waitForFunction(() => window.mobpit.renderer.streetRide() !== 'Taxi');
 		await page.waitForFunction(() => {
-			const { renderer, client, pit } = window.mobpit;
-			const bytes = client.render().find(e => e.kind === 4 && e.zoneId === pit.room())?.fields.parking;
-			if (bytes?.[0] !== 5 || !(renderer.streetPose()[18] & 1)) return false;
-			for (let at = 1; at < bytes.length; at += 19) {
-				if (bytes[at] === 130 && bytes[at + 14] && !(bytes[at + 17] & 127)) return true;
-			}
-			return false;
+			const { renderer } = window.mobpit;
+			return renderer.streetRide() === 'Taxi' && (renderer.streetPose()[18] & 1) !== 0;
 		}, null, { timeout: 52_000 });
 		await page.keyboard.press('KeyF');
 		await expectDriver(page, 130);

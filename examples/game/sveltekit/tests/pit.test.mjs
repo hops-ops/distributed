@@ -391,7 +391,12 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			browser = await chromium.launch({ channel: 'chromium', args: gpuArgs });
 		}
 		let bob = await signIn('bob');
+		// Walk the same room in grid view before checking Bob's position
+		// in Babylon and then in habitats. This saves a full terrain draw
+		// on SwiftShader, which can take several minutes per visit.
+		if (companion) await bob.goto(`${ORIGIN}/pit?world=grid`, { waitUntil: 'commit' });
 		await waitForGame(bob);
+		if (companion) assert.equal(await bob.evaluate(() => window.mobpit.renderer.habitatRooms()), 0);
 		// The second session receives a different verified principal.
 		const bobCookie = (await bob.context().cookies()).map((c) => `${c.name}=${c.value}`).join('; ');
 		const bobTicket = await fetch(`${ORIGIN}/api/game/ticket`, {
