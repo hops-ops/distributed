@@ -1,4 +1,4 @@
-//! The download is one Zstandard frame containing two complete GLBs.
+//! The download is one Zstandard frame encoding two complete GLBs.
 //! The GLB header already describes the size of each model. A shared
 //! frame allows the second model to reference common images in the first.
 use super::super::{PitRenderer, Rc, Texture};
@@ -106,9 +106,15 @@ async fn expand(mut bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
     if !bytes.is_empty() || decoder.can_collect() as u64 != length {
         return Err("incomplete character bundle".into());
     }
-    decoder
-        .collect()
-        .ok_or_else(|| "missing character data".into())
+    let mut pair = decoder.collect().ok_or("missing character data")?;
+    drop(decoder);
+    let mut unpack = super::bundle::Unpack::default();
+    while !unpack.step(&mut pair)? {
+        if on_page {
+            pause().await?;
+        }
+    }
+    Ok(pair)
 }
 
 async fn decode(maps: Vec<&[u8]>) -> Result<Vec<Texture>, JsValue> {

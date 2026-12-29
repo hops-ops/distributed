@@ -39,17 +39,30 @@ fn pond_slope(p:vec2<f32>,short:vec2<f32>,shortest:vec2<f32>,current:vec2<f32>,w
     let close=pond_noise(p-sway,7936).yz*(1.-smoothstep(.05,.16,pixel));
     return ruffled+runs*(.045*wide+(.03+.09*shallow)*close);
 }
-// Ripples gather the sun on the bed of a shallow brook in a net of fine bright threads.
+// Ripples that cross a brook: how many of each fill 1280 m along both axes.
+const RIPPLES=array(vec2(4754.,1274.),vec2(1616.,6032.),vec2(-5290.,5674.),vec2(7472.,5838.),vec2(-1486.,12100.),vec2(-14150.,5150.));
+// Each ripple is a lens, and where the light of several falls together there are bright
+// folds on the bed of a shallow brook. By how much an area shrinks on its way down comes
+// from how the ripples bend the water, as in Overclock.js,
+// https://github.com/Cookiebubba/Overclock.js (MIT, Copyright (c) 2026 The engine
+// contributors).
 fn brook_net(p:vec2<f32>,wade:f32,speed:f32,pixel:f32,t:f32)->f32 {
-    let seen=(1.-smoothstep(.015,.05,pixel))*smoothstep(.01,.05,wade)*(1.-smoothstep(.18,.62,wade))*(.12+.88*smoothstep(.05,.45,speed));
+    let seen=(1.-smoothstep(.015,.05,pixel))*smoothstep(.01,.05,wade)*(1.-smoothstep(.18,.62,wade))*(.45+.55*smoothstep(.05,.45,speed));
     if seen<=0. {return 0.;}
-    // The threads meet in corners, like the borders of cells. Ripples bend them and shake
-    // them, and here and there they part.
-    let sway=.035*vec2(sin(t*2.1+p.y*9.),cos(t*1.7+p.x*8.));
-    let ripple=pond_noise(p+sway,10240);
-    let gap=sea_cells((p+sway+.016*ripple.yz)*12.8);
-    let bright=smoothstep(-.35,.45,ripple.x);
-    return seen*(bright*(1.15*(1.-smoothstep(0.,.07+4.*pixel,gap))+.6*(1.-smoothstep(0.,.40,gap)))-.30);
+    // They come in groups, and none is quite straight.
+    let swell=pond_noise(p-vec2(.06,.04)*t,2560);
+    var bend=vec3(0.);
+    for(var i=0;i<6;i++) {
+        let along=RIPPLES[i]/1280.;
+        let way=normalize(along);
+        let phase=6.2831853*dot(p,along)+(4.+.7*f32(i))*(swell.x-.5)-(3.1+.6*f32(i))*t;
+        bend+=sin(phase)*vec3(way*way,way.x*way.y);
+    }
+    bend*=(.30+.75*swell.x)*smoothstep(0.,.20,wade);
+    let area=(1.-bend.x)*(1.-bend.y)-bend.z*bend.z;
+    // The sun is not a point, and neither is a pixel.
+    let blur=.16+6.*pixel;
+    return seen*.58*(min(1./sqrt(area*area+blur*blur),5.)-1.2);
 }
 // Rings of raindrops of two sizes. The dark mirror shows even the flat ones.
 fn pond_rain(p:vec2<f32>,rain:f32,pixel:f32,t:f32)->vec2<f32> {

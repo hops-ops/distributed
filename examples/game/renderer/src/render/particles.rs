@@ -19,19 +19,30 @@ pub(super) enum Kind {
 #[derive(Deserialize)]
 pub(super) struct Look {
     pub kind: Kind,
-    // Age in seconds for a server cloud, otherwise the local fraction
-    // through the effect. The muzzle and dust have different lifetimes.
+    // Clouds and fragments use seconds. All other effects run from 0 to 1.
     #[serde(default)]
     age: f32,
     #[serde(default)]
     sparks: u8,
     #[serde(default)]
-    chips: u8,
-    #[serde(default)]
-    dust: u32,
-    #[serde(default)]
     speed: [f32; 2],
+    #[serde(default, rename = "sparkLife")]
+    spark_life: [f32; 2],
     #[serde(default)]
+    chips: Chips,
+    clearance: Option<f32>,
+}
+
+// Mirror the chips in the client's impact table. Sparks and chips share
+// one batch but need independent speeds and lifetimes.
+#[derive(Default, Deserialize)]
+struct Chips {
+    count: u8,
+    colour: [f32; 4],
+    colour2: [f32; 4],
+    power: [f32; 2],
+    size: [f32; 2],
+    life: [f32; 2],
     gravity: f32,
 }
 
@@ -61,17 +72,23 @@ impl Particles {
         })
     }
 
-    pub fn material(&self, row: &EffectRow, look: &Look) -> Arc<Material> {
-        if look.kind == Kind::Bolt {
-            return self.bolt(row.color, row.radius);
-        }
+    pub(super) fn surface(&self, kind: Kind) -> MeshBasicMaterial {
         let mut m = MeshBasicMaterial::default();
         let p = &mut m.properties;
         p.vertex_program = Some(self.program.clone());
         p.side = Side::Double;
         p.fog = false;
-        p.transparent = look.kind != Kind::Canister;
+        p.transparent = kind != Kind::Canister;
         p.depth_write = !p.transparent;
+        m
+    }
+
+    pub fn material(&self, row: &EffectRow, look: &Look) -> Arc<Material> {
+        if look.kind == Kind::Bolt {
+            return self.bolt(row.color, row.radius);
+        }
+        let mut m = self.surface(look.kind);
+        let p = &mut m.properties;
         p.color = palette(row.color);
         // Salt each birth, without hashing frame time in the shader.
         let seed = row
@@ -81,20 +98,22 @@ impl Particles {
             % 997;
         let u = &mut p.vertex_uniforms;
         u[0] = [look.kind as u8 as f32, look.age, seed as f32, 0.];
-        let sparks = look.sparks.min(COUNT as u8);
-        let chips = look.chips.min(COUNT as u8 - sparks);
-        u[1] = [
-            f32::from(sparks),
-            f32::from(chips),
-            look.speed[0],
-            look.speed[1],
-        ];
-        u[2] = [
-            (look.dust >> 16) as f32 / 255.,
-            ((look.dust >> 8) & 255) as f32 / 255.,
-            (look.dust & 255) as f32 / 255.,
-            look.gravity,
-        ];
+        if look.kind == Kind::Fragments {
+            let sparks = look.sparks.min(COUNT as u8);
+            let c = &look.chips;
+            let chips = c.count.min(COUNT as u8 - sparks);
+            u[0][3] = c.gravity;
+            u[1] = [
+                f32::from(sparks),
+                f32::from(chips),
+                look.speed[0],
+                look.speed[1],
+            ];
+            u[2] = [c.power[0], c.power[1], c.size[0], c.size[1]];
+            u[3] = [look.spark_life[0], look.spark_life[1], c.life[0], c.life[1]];
+            u[4] = c.colour;
+            u[5] = c.colour2;
+        }
         Arc::new(Material::Basic(m))
     }
 
@@ -128,15 +147,27 @@ impl Look {
     ) {
         if self.kind == Kind::Cloud {
             node.scale = Vector3::splat(radius * 2.0);
+        } else if self.kind == Kind::Blast {
+            // Move the volume itself so both cameras integrate the same
+            // rising column and frustum tests use its actual extent.
+            let t = f64::from(self.age).clamp(0., 1.);
+            node.position.y = radius * t * (0.84 + 0.38 * t);
+            node.scale = Vector3::splat(radius * 2.0 * (1.22 - 0.91 * (1. - t).powi(5)));
         } else if self.kind == Kind::Canister {
             let age = f64::from(self.age);
             node.quaternion =
                 Quaternion::from_rotation_z(age * 6.) * Quaternion::from_rotation_x(age * 15.);
         }
         if let NodeKind::Mesh(mesh) = &mut node.kind {
-            Arc::make_mut(&mut mesh.materials[0])
+            let params = &mut Arc::make_mut(&mut mesh.materials[0])
                 .properties_mut()
-                .vertex_uniforms[0][1] = self.age;
+                .vertex_uniforms[0];
+            params[1] = self.age;
+            if self.kind == Kind::Blast {
+                params[3] = self
+                    .clearance
+                    .map_or(-1., |gap| gap + node.position.y as f32);
+            }
         }
     }
 }
@@ -144,7 +175,7 @@ impl Look {
 // Convert the hand prop once. Its local millimetres become metres
 // under the instance scale, with the finish id in the first UV channel.
 fn canister() -> Result<BufferGeometry, String> {
-    let mut shape = crate::firearms::Shape::new(0, true);
+    let mut shape = crate::firearms::Shape::new(0, crate::firearms::Detail::Replica);
     shape.canister(false);
     let mut xyz = Vec::with_capacity(shape.vertices.len() * 3);
     let mut uv = Vec::with_capacity(shape.vertices.len() * 2);

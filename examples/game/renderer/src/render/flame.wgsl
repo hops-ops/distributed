@@ -194,7 +194,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if fire.flow.z<.001 {discard;}
     let delta=chamber(s.uv,s.color.xyz);
     let site=s.local_position.xz-s.color.z*delta.xz;
-    let mask=sight_mask(site,max(.35,(s.color.z-.34)/(1.78*.68)),s.view_position);
+    let mask=sight_mask(site,max(.35,(s.color.z-.34)/(1.78*.68)),s);
     if mask>.999 {discard;}
     let phase=fract(s.color.x)*10.;
     let weather=u.custom[u32(clamp(round(s.uv1.x),0.,15.))];

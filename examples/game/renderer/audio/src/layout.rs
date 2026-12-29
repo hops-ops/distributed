@@ -45,3 +45,17 @@ pub const MOPED: u8 = 4;
 pub const BICYCLE: u8 = 5;
 pub const BOARD: u8 = 6;
 pub const SKATES: u8 = 7;
+
+// Negative impact materials belong to the local companion. Existing
+// receivers clamp them to silence. Low three bits identify the surface.
+pub mod paw {
+    pub const DOG: u8 = 8;
+    pub const CAT: u8 = 16;
+    pub const GOAT: u8 = 24;
+    pub const SURFACE: u8 = 7;
+    pub const FIRM: u8 = 0;
+    pub const LOOSE: u8 = 1;
+    pub const SNOW: u8 = 2;
+    pub const WADE: u8 = 3;
+    pub const SHAKE: u8 = 4;
+}

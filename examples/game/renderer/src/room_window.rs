@@ -5,13 +5,51 @@ use game_sim::{
     arena::HALF,
     mobpit::{RoomTerrain, PASSAGE, TERRAIN_CELL},
 };
-use std::collections::HashSet;
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::{Arc, Weak},
+};
 
 type Address = (i32, i32);
 type Focus = (u32, i32, i32);
 
 const RANGE: i32 = 2;
 pub(crate) const MAX_ROOMS: usize = (2 * RANGE as usize + 1).pow(2);
+
+/// Orbiting the player repeatedly crosses the same detail thresholds.
+/// Keep recent geometry alive (and thus its resident GPU buffers) within
+/// a single byte budget across walls, plants and rooms. Each room owns
+/// its weak lookups so replacing or damaging one cannot resurrect an
+/// obsolete mesh.
+pub(crate) struct MeshCache {
+    // The store only needs to retain a strong reference. Each caller
+    // keeps its own typed weak reference and controls invalidation.
+    recent: VecDeque<(usize, Arc<dyn std::any::Any>)>,
+    remaining: usize,
+    limit: usize,
+}
+
+impl MeshCache {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            recent: VecDeque::new(),
+            remaining: limit,
+            limit,
+        }
+    }
+
+    pub fn remember<T: 'static>(&mut self, data: &Arc<T>, bytes: usize) -> Weak<T> {
+        if bytes == 0 || bytes > self.limit {
+            return Weak::new();
+        }
+        while self.remaining < bytes {
+            self.remaining += self.recent.pop_front().unwrap().0;
+        }
+        self.remaining -= bytes;
+        self.recent.push_back((bytes, data.clone()));
+        Arc::downgrade(data)
+    }
+}
 
 /// Height samples can arrive before a focus change or wait here until
 /// a pending outer room is built. Keep one window at most (~774 KiB).
@@ -83,6 +121,14 @@ pub(crate) fn visibility(block: Option<Address>, x: f64, y: f64) -> f64 {
         .abs()
         .max((f64::from(j) * size + y).abs());
     (2.5 * size - far).clamp(HABITAT_REACH, CITY_REACH)
+}
+
+/// How much of itself a room still shows this far off. It is out of sight before it is
+/// dropped at `retire`, and before it leaves the window behind a hero who crosses a doorway.
+pub(crate) fn kept(distance: f64, retire: f64) -> f64 {
+    let gone = retire.min(4. * f64::from(game_sim::arena::HALF)) - 0.5;
+    let t = ((gone - distance) / 8.).clamp(0., 1.);
+    t * t * (3. - 2. * t)
 }
 
 impl RoomWindow {
@@ -158,6 +204,22 @@ impl StreamBudget {
     }
 }
 
+/// Limit CPU skinning for first-use bounding spheres across the crowd.
+/// One oversized garment must still be able to make progress on its own.
+#[derive(Default)]
+pub(crate) struct SkinBudget(usize);
+
+impl SkinBudget {
+    pub fn admit(&mut self, vertices: usize) -> bool {
+        let next = self.0 + vertices;
+        if self.0 != 0 && next > 8_000 {
+            return false;
+        }
+        self.0 = next;
+        true
+    }
+}
+
 /// Flames, blade loss and ground glow use the live field. Rebuilding all
 /// understory geometry for each metre the fire crosses stalls two frames.
 /// First damage is immediate. During sustained spread, collect changes
@@ -169,12 +231,16 @@ pub(crate) struct CoverRefresh {
 }
 
 impl CoverRefresh {
+    pub fn pending(&self) -> bool {
+        self.pending
+    }
+
     pub fn dirty(&mut self) {
         self.pending = true;
     }
 
     pub fn due(&self, quarter: u64) -> bool {
-        self.pending && self.last.is_none_or(|t| quarter < t || quarter - t >= 3)
+        self.pending() && self.last.is_none_or(|t| quarter < t || quarter - t >= 3)
     }
 
     /// Consume only on admission to the streaming budget, before preparing
@@ -190,6 +256,35 @@ impl CoverRefresh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_meshes_share_a_byte_budget_and_cannot_pin_evicted_detail() {
+        let mut cache = MeshCache::new(10);
+        let a = cache.remember(&Arc::new(1), 6);
+        let b = cache.remember(&Arc::new([2_u8; 4]), 4);
+        assert_eq!(a.upgrade().as_deref(), Some(&1));
+        assert!(cache.remember(&Arc::new(3), 11).upgrade().is_none());
+        assert!(a.upgrade().is_some());
+        let shown = b.upgrade().unwrap();
+        let c = cache.remember(&Arc::new(4), 8);
+        assert!(a.upgrade().is_none());
+        assert!(b.upgrade().is_some());
+        drop(shown);
+        assert!(b.upgrade().is_none());
+        assert!(c.upgrade().is_some());
+    }
+
+    #[test]
+    fn a_room_is_whole_when_it_is_built_and_out_of_sight_before_it_goes() {
+        let window = f64::from(RANGE) * 2. * f64::from(game_sim::arena::HALF);
+        for retire in [HABITAT_REACH, CITY_REACH].map(|reach| reach + 14.) {
+            assert_eq!(kept(retire, retire), 0.);
+            assert_eq!(kept(window, retire), 0.);
+            let seen: Vec<_> = (0..100).map(|m| kept(m.into(), retire)).collect();
+            assert!(seen.is_sorted_by(|near, far| near >= far));
+        }
+        assert_eq!(kept(HABITAT_REACH + 5., HABITAT_REACH + 14.), 1.);
+    }
 
     #[test]
     fn the_city_skyline_survives_handoffs_without_exposing_missing_water_at_the_edge() {
@@ -256,6 +351,18 @@ mod tests {
         cover.begin(21);
         cover.dirty();
         assert!(cover.due(2)); // world clock correction
+    }
+
+    #[test]
+    fn new_resident_bounds_share_a_frame_and_large_parts_still_progress() {
+        let mut budget = SkinBudget::default();
+        assert!(budget.admit(5_000));
+        assert!(!budget.admit(4_000));
+        assert!(budget.admit(3_000));
+        assert!(!budget.admit(1));
+        let mut next = SkinBudget::default();
+        assert!(next.admit(12_000));
+        assert!(!next.admit(1));
     }
 
     #[test]

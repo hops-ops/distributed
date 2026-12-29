@@ -27,5 +27,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let foam=clamp(data.y*3.5,0.,1.)*exp(-lace*1.4);
     let edge=smoothstep(0.,.12,s.uv.x)*(1.-smoothstep(.88,1.,s.uv.x))*smoothstep(0.,.12,s.uv.y)*(1.-smoothstep(.90,1.,s.uv.y));
     let color=mix(vec3(.025,.25,.22),vec3(.76,.91,.89),foam)*(.42+.58*climate.sun.w);
-    return aired(vec4(color,data.x*edge*smoothstep(s.position.y-.05,s.position.y+.04,u.camera.y)),s);
+    return thinned(vec4(color,data.x*edge*smoothstep(s.position.y-.05,s.position.y+.04,u.camera.y)),s);
 }

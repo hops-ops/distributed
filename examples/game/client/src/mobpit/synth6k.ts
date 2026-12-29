@@ -76,12 +76,10 @@ let generation = 0;
 export async function installSynth6k(
 	view: Synth6kTarget,
 	signal: AbortSignal,
-	allowSoftware = false,
-	bake = true
+	allowSoftware = false
 ): Promise<Synth6kTelemetry> {
 	if (signal.aborted) return last;
 	const current = ++generation;
-	if (!bake) return publish(fallbackTelemetry('Software adapter'));
 	const started = performance.now();
 	publish(fallbackTelemetry('baking'));
 	if (typeof navigator === 'undefined' || !navigator.gpu) {

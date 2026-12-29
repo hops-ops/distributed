@@ -7,8 +7,8 @@ use distributed_game::command_sink::FactRoute;
 use distributed_game::world::watch::Watches;
 use distributed_game::HostConfig;
 use mobpit_crawler::{
-    LootItemInput, RecordKillInput, SaveCharacterInput, SaveCompanionInput, SaveConditionInput,
-    CRAWLER_KIND, PRESENCE_KIND,
+    EquipCharmInput, LootItemInput, RecordKillInput, SaveCharacterInput, SaveCompanionInput,
+    SaveConditionInput, CRAWLER_KIND, PRESENCE_KIND,
 };
 
 use crate::zone::{MobPit, PitMessage, RoomConfig};
@@ -67,6 +67,7 @@ impl CelldZone for MobPit {
         .route(FactRoute::by_principal::<RecordKillInput>(CRAWLER_KIND))
         .route(FactRoute::by_principal::<SaveCharacterInput>(CRAWLER_KIND))
         .route(FactRoute::by_principal::<SaveCompanionInput>(CRAWLER_KIND))
+        .route(FactRoute::by_principal::<EquipCharmInput>(CRAWLER_KIND))
         .route(FactRoute::by_principal::<SaveConditionInput>(CRAWLER_KIND))
         .route(FactRoute::by_principal::<LootItemInput>(CRAWLER_KIND))
         .route(FactRoute::by_input_field::<BossDefeatedInput>(
@@ -143,6 +144,7 @@ impl CelldZone for MobPit {
                 companion: state["companion"].as_u64().unwrap_or(0) as u8,
                 companion_stamp: state["companion_stamp"].as_u64().unwrap_or(0),
                 companion_ready_ms: state["companion_ready_ms"].as_u64().unwrap_or(0),
+                bonds: serde_json::from_value(state["bonds"].clone()).unwrap_or_default(),
                 wear_version: state["wear_version"].as_u64().unwrap_or(0) as u32,
                 marks: state["marks"].as_u64().unwrap_or(0) as u32,
                 cloth: state["cloth"].as_u64().unwrap_or(0) as u32,

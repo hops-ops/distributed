@@ -29,7 +29,7 @@
 //! with a new generation.
 //!
 //! A kill emits a typed fact **without awaiting storage**: the Crawler
-//! cell command's own input, `RecordKillInput { mob, tier, name }`, keyed by
+//! cell command's own input, `RecordKillInput { mob, tier, name, companion }`, keyed by
 //! `m{mob}` and its generation and emitted for the killer (the host binds
 //! the verified principal; the cell decides the XP). The settlement arrives
 //! in [`Zone::on_fact_settled`] on a later tick and is pushed to the killer
@@ -199,7 +199,7 @@ pub struct PlayerView {
     #[correct(replace)]
     pub wear: u32,
     /// Low three bits select recall, hawk, owl, dog, cat or goat.
-    /// Upper bits select the active animal's coat only.
+    /// Bits 3–4 select the coat, 5–6 the equipped charm and 7 its master trim.
     #[correct(replace)]
     pub pet: u8,
     /// Action and ticks, cooldown and guard seconds, heading and locomotion.
@@ -653,6 +653,15 @@ pub enum PitEvent {
     /// Durable progress.
     #[game_event(id = 2)]
     Profile(Profile),
+    /// Private XP in species order. Rejected is zero except when the cell
+    /// could not confirm the named animal's equipment. Earned distinguishes
+    /// a new award from a saved roster arriving during admission.
+    #[game_event(id = 25)]
+    Training {
+        xp: Vec<u8>,
+        rejected: u8,
+        earned: bool,
+    },
     /// Broadcast the tick a mob dies (the fact is only queued).
     #[game_event(id = 3)]
     Kill {
@@ -839,6 +848,9 @@ pub struct WorldTiers {
 /// What services deliver into a room.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitMessage {
+    /// A committed or failed kill in another room, on behalf of the killer.
+    #[game_event(id = 20)]
+    KillSettled(KillUpdate),
     /// A firearm chord crossing a shared edge on behalf of its shooter.
     #[game_event(id = 19)]
     GunLeg(GunLeg),
@@ -906,6 +918,7 @@ pub enum PitMessage {
         companion: u8,
         companion_stamp: u64,
         companion_ready_ms: u64,
+        bonds: mobpit_crawler::training::Bonds,
         wear_version: u32,
         marked_ms: u64,
         marks: u32,
@@ -958,10 +971,14 @@ pub enum PitMessage {
     /// it shares with this one (sent on behalf of the shooter).
     #[game_event(id = 7)]
     LaserLeg {
+        /// Room in which the shooter fired (also after a second crossing).
+        source: String,
         /// The shooter's shot id.
         shot: u16,
         /// The shooter's name (display only).
         by: String,
+        /// Active animal at the shooter's edge. Zero when travelling alone.
+        companion: u8,
         /// Where it crosses the shared side (this room's coordinates).
         x: f32,
         /// Where it crosses.
@@ -1259,6 +1276,8 @@ pub struct MobTier {
 pub struct PitRules {
     /// Number of unacknowledged inputs that fit in a room.
     pub input_capacity: u8,
+    /// Baseline pet skills and both training paths.
+    pub companions: CompanionRules,
     /// Every tier.
     pub tiers: Vec<MobTier>,
     /// `state` names by value.
@@ -1348,6 +1367,7 @@ pub fn arena_rules() -> ArenaRules {
 pub fn pit_rules() -> PitRules {
     PitRules {
         input_capacity: INPUT_CAPACITY,
+        companions: companion::rules(),
         tiers: TIERS
             .iter()
             .map(|&tier| {
@@ -1557,6 +1577,14 @@ struct ArmedHandoff {
     hands: arms::Hands,
 }
 
+// Only the latest ticket has a pose. Keep every earlier prefix intact.
+#[derive(GameRecord)]
+struct PetHandoff {
+    actor: ArmedHandoff,
+    training: Option<training::Ticket>,
+    formation: Option<companion::Formation>,
+}
+
 /// Only the player can request quiet exploration. An accepted attack
 /// overrides it for five seconds, even across a room change.
 const ALERT_TICKS: u8 = 150;
@@ -1616,6 +1644,14 @@ struct Player {
 }
 
 impl Player {
+    fn companion_credit(&self) -> u8 {
+        if self.dead_until.is_some() || self.state.drive != 0 {
+            0
+        } else {
+            self.pet.bond.kind()
+        }
+    }
+
     /// A blow comes from `source`, seen from them. What their guard and
     /// steel let through of it.
     fn defend(&mut self, source: [f32; 2], damage: i32) -> melee::Contact {
@@ -1629,7 +1665,8 @@ impl Player {
 }
 
 struct PendingKill {
-    principal: String,
+    principal: VerifiedPrincipal,
+    reply: Option<String>,
     x: f32,
     y: f32,
     emitted: Duration,
@@ -1770,7 +1807,9 @@ enum Killer {
     Here(PlayerId),
     Next {
         principal: VerifiedPrincipal,
+        source: String,
         name: String,
+        companion: u8,
     },
     /// A stone that fell for no one's doing.
     Nobody,
@@ -1929,14 +1968,16 @@ impl MobPit {
             Some(v) => (v.held.from().to_string(), v.home_id, v.generation),
             None => (ctx.zone_id().to_string(), id, m.generation),
         };
-        let (name, killer_id) = match &killer {
+        let (name, killer_id, companion) = match &killer {
             Killer::Here(player) => {
                 let Some(p) = self.players.get(player) else {
                     return;
                 };
-                (p.name.clone(), p.id.get())
+                (p.name.clone(), p.id.get(), p.companion_credit())
             }
-            Killer::Next { name, .. } => (name.clone(), 0),
+            Killer::Next {
+                name, companion, ..
+            } => (name.clone(), 0, *companion),
             Killer::Nobody => return,
         };
         self.kills += 1;
@@ -1944,6 +1985,7 @@ impl MobPit {
         let input = RecordKillInput {
             mob: format!("{home}/m{home_id}"),
             tier,
+            companion: (companion != 0).then_some(companion),
             name: name.clone(),
         };
         let fact = if m.visit.is_some() {
@@ -1965,20 +2007,19 @@ impl MobPit {
             killer_name: name.clone(),
         });
         // Through the host's backlog: never refused for backpressure.
-        let (queued, principal) = match &killer {
-            Killer::Here(player) => (
-                ctx.queue_fact_for(*player, fact),
-                self.players
-                    .get(player)
-                    .map(|p| p.principal.clone())
-                    .unwrap_or_default(),
-            ),
-            Killer::Next { principal, .. } => (
-                ctx.queue_fact_as(principal, fact),
-                principal.as_str().to_string(),
-            ),
+        let (principal, reply) = match killer {
+            Killer::Here(player) => {
+                let Some(owner) = ctx.verified_principal(player) else {
+                    return;
+                };
+                (owner, None)
+            }
+            Killer::Next {
+                principal, source, ..
+            } => (principal, Some(source)),
             Killer::Nobody => return,
         };
+        let queued = ctx.queue_fact_as(&principal, fact);
         // Refused only when the killer left first or the room has no sink:
         // nothing durable to wait for.
         if queued.is_ok() {
@@ -1987,6 +2028,7 @@ impl MobPit {
                 key,
                 PendingKill {
                     principal,
+                    reply,
                     x,
                     y,
                     emitted,
@@ -2045,6 +2087,11 @@ impl MobPit {
     fn interest_radius(&self) -> f32 {
         if self.fleet.is_some() {
             airfield::RADIUS
+        } else if self.room.room == rooms::arms::yard::ROOM {
+            // Opposite starts are 30 m apart, outside the normal 24 m
+            // exploration ring. A duel can span the full room diagonal.
+            // Replicate the bodies and their HandsView for every sight line.
+            rooms::ROOM_SIZE * std::f32::consts::SQRT_2
         } else {
             VIEW_RADIUS
         }
@@ -2123,7 +2170,7 @@ impl MobPit {
                     continue;
                 }
                 if let Some(order) = input.companion() {
-                    p.pet.order(order);
+                    p.pet.command(ctx, *id, order);
                 }
                 if input.ready() {
                     self.encounter.ask(*id);
@@ -2349,8 +2396,8 @@ impl MobPit {
                     break;
                 }
             }
+            ctx.set_view(*id, View::new(p.state.x, p.state.y, radius));
             if self.fleet.is_some() {
-                ctx.set_view(*id, View::new(p.state.x, p.state.y, radius));
                 continue;
             }
             p.regen = p.regen.wrapping_add(1);
@@ -2394,7 +2441,6 @@ impl MobPit {
                     },
                 );
             }
-            ctx.set_view(*id, View::new(p.state.x, p.state.y, VIEW_RADIUS));
         }
         for m in &mut self.mobs {
             if m.target.is_some_and(|t| fallen.contains(&t)) {
@@ -2448,7 +2494,14 @@ impl MobPit {
             let arrived = if !held && parse_room(&target).is_some() {
                 let fractures = self.landscape.carried_fractures(to);
                 let armed = p.hands != arms::Hands::default();
-                let with_companion = p.pet.bond != companion::Bond::default();
+                let training = p.pet.training.ticket;
+                let training = (training != training::Ticket::default()).then_some(training);
+                // A portal can lead to another map. Only neighbouring rooms
+                // share a stretch of ground on both sides of the boundary.
+                let formation =
+                    rooms::crossing(p.state.x, p.state.y).and_then(|_| p.pet.formation(p.state));
+                let has_pet_state = training.is_some() || formation.is_some();
+                let with_companion = has_pet_state || p.pet.bond != companion::Bond::default();
                 if armed
                     || with_companion
                     || p.locals != 0
@@ -2471,20 +2524,28 @@ impl MobPit {
                             actor,
                             bond: p.pet.bond,
                         };
-                        if armed {
-                            let actor = seating::Handoff {
-                                riding,
-                                locals: p.locals,
-                            };
-                            ctx.handoff(
-                                player,
-                                &target,
-                                &ArmedHandoff {
-                                    actor,
-                                    hands: p.hands,
+                        if armed || has_pet_state {
+                            let actor = ArmedHandoff {
+                                actor: seating::Handoff {
+                                    riding,
+                                    locals: p.locals,
                                 },
-                            )
-                            .is_ok()
+                                hands: p.hands,
+                            };
+                            if has_pet_state {
+                                ctx.handoff(
+                                    player,
+                                    &target,
+                                    &PetHandoff {
+                                        actor,
+                                        training,
+                                        formation,
+                                    },
+                                )
+                                .is_ok()
+                            } else {
+                                ctx.handoff(player, &target, &actor).is_ok()
+                            }
                         } else if p.locals != 0 {
                             ctx.handoff(
                                 player,
@@ -2551,6 +2612,13 @@ impl MobPit {
             };
             if arrived {
                 p.leaving = true;
+                // The destination may load its profile before our queued
+                // kill settles. Send that later result to the new room.
+                for kill in self.pending.values_mut() {
+                    if kill.principal.as_str() == p.principal {
+                        kill.reply = Some(target.clone());
+                    }
+                }
                 // Mobs chasing it may follow it across, but not to another map.
                 let step = (to.0 - rx, to.1 - ry);
                 if cross::home_side(step) != 0 {
@@ -2751,10 +2819,10 @@ impl MobPit {
                     RANGED_DAMAGE,
                 );
             }
-            let by = self
+            let (by, companion) = self
                 .players
                 .get(&fire.player)
-                .map(|p| p.name.clone())
+                .map(|p| (p.name.clone(), p.companion_credit()))
                 .unwrap_or_default();
             let origin = fire.origin;
             let leg = leaves.as_ref();
@@ -2763,7 +2831,11 @@ impl MobPit {
                 // Past this room's side: the room beyond resolves the rest.
                 let (rx, ry) = self.room.room;
                 let to = room_zone((rx + leg.step.0, ry + leg.step.1));
-                ctx.send_zone_for(fire.player, &to, &leg.message(fire.shot, by, age));
+                ctx.send_zone_for(
+                    fire.player,
+                    &to,
+                    &leg.message(ctx.zone_id().to_owned(), fire.shot, by, companion, age),
+                );
             }
             // The shooter's own page has drawn it already.
             let everyone = ctx.players().map(|p| Viewer::from(p.id));
@@ -3171,14 +3243,20 @@ impl MobPit {
         );
         ctx.send(player, &PitEvent::World(self.world.clone()));
         p.wardrobe.send(ctx, player, "current");
+        p.pet.training.send(ctx, player, 0);
     }
 }
 
 mod arms;
 mod blast;
 mod companion;
+mod progress;
+mod training;
 pub use arms::duel::MatchFighter;
 pub use arms::GunLeg;
+pub use companion::{CompanionRules, CompanionSkill};
+pub use progress::KillUpdate;
+pub use training::BondRank;
 mod airfield;
 mod condition;
 mod cross;
@@ -3421,14 +3499,16 @@ impl Zone for MobPit {
         // A doorway bounce can replace an existing slot during reconnect
         // grace. Never inherit a balance from its previous stay here.
         self.credits.remove(player);
-        let (
-            (state, credits, combat, approach, fractures, melee),
-            ticket,
+        let transfer::Arrival {
+            transfer: (state, credits, combat, approach, fractures, melee),
+            outfit: ticket,
             condition,
             bond,
             locals,
             hands,
-        ) = transfer::unpack(&carried);
+            training,
+            formation,
+        } = transfer::unpack(&carried);
         self.landscape.advance(ctx);
         self.landscape.apply_carried_fractures(from_zone, fractures);
         if let Some(budget) = credits {
@@ -3482,6 +3562,7 @@ impl Zone for MobPit {
             p.approach = approach;
             if self.fleet.is_none() {
                 p.pet.bond = bond;
+                p.pet.training.arrive(ctx, player, training);
             }
             if let Some(v) = Vehicle::of(at) {
                 p.locals =
@@ -3497,6 +3578,7 @@ impl Zone for MobPit {
             }
             p.wardrobe.movement(&mut p.state);
         }
+        self.place_companion(player, ctx.colliders(), formation);
     }
 
     fn on_leave(&mut self, ctx: &mut Ctx<'_, Self>, player: PlayerId, reason: LeaveReason) {
@@ -3640,6 +3722,7 @@ impl Zone for MobPit {
             return;
         }
         match message {
+            PitMessage::KillSettled(update) => self.receive_kill(ctx, from, update),
             PitMessage::SeamView { .. } => {}
             PitMessage::FireContact(packet) => self.landscape.receive_contact(ctx, from, packet),
             PitMessage::FireDouse { x, y, tick, serial } => {
@@ -3717,6 +3800,7 @@ impl Zone for MobPit {
                 companion,
                 companion_stamp,
                 companion_ready_ms,
+                bonds,
                 wear_version,
                 marked_ms,
                 marks,
@@ -3733,6 +3817,7 @@ impl Zone for MobPit {
                     // The flight room uses island coordinates and has no
                     // combat floor. Keep the account's selection for home.
                     if self.fleet.is_none() {
+                        p.pet.training.load(ctx, id, bonds);
                         p.pet.load(
                             companion,
                             companion_stamp,
@@ -3817,6 +3902,7 @@ impl Zone for MobPit {
             | PitMessage::Ember { .. }
             | PitMessage::FireContact(_)
             | PitMessage::FireDouse { .. }
+            | PitMessage::KillSettled(_)
             | PitMessage::GunLeg(_)
             | PitMessage::LaserLeg { .. }
             | PitMessage::MobArrive { .. }
@@ -3829,6 +3915,10 @@ impl Zone for MobPit {
     }
 
     fn on_fact_settled(&mut self, ctx: &mut Ctx<'_, Self>, settlement: FactSettlement) {
+        if settlement.is::<mobpit_crawler::EquipCharmInput>() {
+            self.settle_charm(ctx, settlement);
+            return;
+        }
         if settlement.is::<mobpit_crawler::SaveCompanionInput>() {
             return;
         }
@@ -3851,75 +3941,7 @@ impl Zone for MobPit {
         {
             return;
         }
-        let pending = self.pending.remove(&settlement.key);
-        let now = ctx.now();
-        let (principal, x, y, waited_ms) = match &pending {
-            Some(p) => (
-                p.principal.clone(),
-                p.x,
-                p.y,
-                now.saturating_sub(p.emitted)
-                    .as_millis()
-                    .min(u128::from(u32::MAX)) as u32,
-            ),
-            None => (String::new(), 0.0, 0.0, 0),
-        };
-        let player = self.player_by_principal(&principal);
-        match settlement.outcome {
-            FactOutcome::Committed(receipt) => {
-                self.committed += 1;
-                let Ok(kill) = receipt.payload_as::<KillReceipt>() else {
-                    return;
-                };
-                let Some(player) = player else { return };
-                if let Some(p) = self.players.get_mut(&player) {
-                    p.level = p.level.max(kill.level);
-                    p.wardrobe.earned(ctx, player, kill.kills);
-                }
-                ctx.send(
-                    player,
-                    &PitEvent::Saved {
-                        key: settlement.key,
-                        ok: true,
-                        replayed: receipt.replayed,
-                        xp: kill.xp,
-                        total_xp: kill.total_xp,
-                        kills: kill.kills,
-                        level: kill.level,
-                        waited_ms,
-                        x,
-                        y,
-                        error: None,
-                        attempts: 0,
-                    },
-                );
-                ctx.send(
-                    player,
-                    &Self::profile_event(kill.total_xp, kill.level, kill.kills, "settled"),
-                );
-            }
-            FactOutcome::Failed { error, attempts } => {
-                if let Some(player) = player {
-                    ctx.send(
-                        player,
-                        &PitEvent::Saved {
-                            key: settlement.key,
-                            ok: false,
-                            replayed: false,
-                            xp: 0,
-                            total_xp: 0,
-                            kills: 0,
-                            level: 0,
-                            waited_ms,
-                            x,
-                            y,
-                            error: Some(format!("{error:?}")),
-                            attempts,
-                        },
-                    );
-                }
-            }
-        }
+        self.settle_kill(ctx, settlement);
     }
 
     /// The mobs' hit capsules each tick (ranged lag compensation).
@@ -4128,7 +4150,7 @@ impl Project<PlayerView> for Player {
                 physique: self.wardrobe.current.physique,
                 condition: self.condition.body(),
                 wear: self.condition.visible(self.wardrobe.kit()),
-                pet: self.pet.bond.visible(),
+                pet: self.pet.training.appearance(self.pet.bond.visible()),
                 pet_status,
                 pet_offset,
             },

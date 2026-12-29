@@ -2,14 +2,16 @@
 // far that nobody can tell how deep their bars are.
 
 fn front(c:Cut,material:i32)->Finish{
+    var result:Finish;
     switch material {
-        case 26: {return masonry(c);}
-        case 27: {return stucco(c);}
-        case 28: {return boards(c);}
-        case 29: {return copper(c);}
-        case 30: {return roof(c);}
-        default: {return window(c);}
+        case 26: {result=masonry(c);}
+        case 27: {result=stucco(c);}
+        case 28: {result=boards(c);}
+        case 29: {result=copper(c);}
+        case 30: {result=roof(c);}
+        default: {result=window(c);}
     }
+    return result;
 }
 
 // What a wall falls to in the end: lime, sand, and crumbs of brick.

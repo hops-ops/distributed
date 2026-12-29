@@ -17,20 +17,22 @@ struct Rock {
     moss:f32,
 };
 fn rock_of(tier:i32,other:bool)->Rock{
+    var result:Rock;
     switch tier*2+select(0,1,other) {
         // A scarab of soapstone under a back of mossy sandstone.
-        case 2: {return Rock(vec3(.150,.155,.135),vec3(.265,.265,.225),vec3(.42,.42,.36),.006,.25,.86,1.,.75);}
-        case 3: {return Rock(vec3(.135,.140,.100),vec3(.270,.260,.180),vec3(.40,.38,.28),.005,.25,.92,1.,1.25);}
+        case 2: {result=Rock(vec3(.150,.155,.135),vec3(.265,.265,.225),vec3(.42,.42,.36),.006,.25,.86,1.,.75);}
+        case 3: {result=Rock(vec3(.135,.140,.100),vec3(.270,.260,.180),vec3(.40,.38,.28),.005,.25,.92,1.,1.25);}
         // Grey granite, and greenstone.
-        case 4: {return Rock(vec3(.255,.250,.240),vec3(.410,.400,.380),vec3(.56,.53,.50),.0048,.30,.70,.8,.40);}
-        case 5: {return Rock(vec3(.120,.150,.115),vec3(.215,.245,.180),vec3(.29,.32,.25),.0042,.22,.80,.9,1.0);}
+        case 4: {result=Rock(vec3(.255,.250,.240),vec3(.410,.400,.380),vec3(.56,.53,.50),.0048,.30,.70,.8,.40);}
+        case 5: {result=Rock(vec3(.120,.150,.115),vec3(.215,.245,.180),vec3(.29,.32,.25),.0042,.22,.80,.9,1.0);}
         // Blue-grey basalt, and alabaster.
-        case 6: {return Rock(vec3(.064,.074,.084),vec3(.122,.138,.151),vec3(.215,.232,.245),.0036,.16,.30,.45,.10);}
-        case 7: {return Rock(vec3(.420,.370,.290),vec3(.560,.510,.420),vec3(.70,.66,.58),.008,.15,.62,.6,.15);}
+        case 6: {result=Rock(vec3(.064,.074,.084),vec3(.122,.138,.151),vec3(.215,.232,.245),.0036,.16,.30,.45,.10);}
+        case 7: {result=Rock(vec3(.420,.370,.290),vec3(.560,.510,.420),vec3(.70,.66,.58),.008,.15,.62,.6,.15);}
         // Black granite, and porphyry.
-        case 8: {return Rock(vec3(.084,.076,.071),vec3(.176,.160,.149),vec3(.330,.250,.220),.0060,.22,.34,.6,.25);}
-        default: {return Rock(vec3(.130,.052,.044),vec3(.205,.085,.068),vec3(.40,.27,.24),.0052,.24,.40,.5,.20);}
+        case 8: {result=Rock(vec3(.084,.076,.071),vec3(.176,.160,.149),vec3(.330,.250,.220),.0060,.22,.34,.6,.25);}
+        default: {result=Rock(vec3(.130,.052,.044),vec3(.205,.085,.068),vec3(.40,.27,.24),.0052,.24,.40,.5,.20);}
     }
+    return result;
 }
 // What the shape says of a place: how open it is to the sky, how much of an edge
 // it is, and how deep a recess.
@@ -43,6 +45,7 @@ fn engraved(c:Cut,lines:i32,last:f32,scale:f32)->f32{
     let wide=.0026;
     let pixel=c.pixel/scale;
     var far=1.;
+    if lines<1 || lines>6 {return 0.;}
     switch lines {
         // Two lines, and between them a row of drops.
         case 1: {
@@ -69,7 +72,7 @@ fn engraved(c:Cut,lines:i32,last:f32,scale:f32)->f32{
             // A feather has a shaft.
             if lines==6 {far=min(far,max(abs(on.x)+.0008,.016-on.y));}
         }
-        default: {return 0.;}
+        default: {}
     }
     return (1.-smoothstep(wide-.5*pixel,wide+.5*pixel+.0014,far))*fine(c,.012*scale);
 }

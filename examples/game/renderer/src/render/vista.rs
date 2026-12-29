@@ -24,11 +24,20 @@ fn samples(room: i32) -> impl Iterator<Item = f32> + Clone {
     (0..if room == REACH { 1 } else { count }).map(move |i| i as f32 * spacing - HALF)
 }
 
+type SheetKey = (u32, i32, i32);
+
+struct Sheet {
+    node: Object3D,
+    land: Land,
+    // Turning in place changes the projection but not the horizon.
+    horizon: Option<([f32; 3], Rims)>,
+}
+
 pub(super) struct Vista {
     material: Arc<Material>,
     /// Seed and middle of the sheet, and unless all of it is level its node and
     /// the land.
-    drawn: Option<((u32, i32, i32), Option<(Object3D, Land)>)>,
+    drawn: Option<(SheetKey, Option<Sheet>)>,
     /// From the middle of the sheet to the hero's room.
     away: [f32; 2],
 }
@@ -36,10 +45,11 @@ pub(super) struct Vista {
 impl Vista {
     pub async fn new(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Self, String> {
         let source = format!(
-            "const REACH={:.1};\n{}\n{}\n{}\n{}",
+            "const REACH={:.1};\n{}\n{}\n{}\n{}\n{}",
             2.5 * ROOM_SIZE,
             include_str!("climate.wgsl"),
             include_str!("stone.wgsl"),
+            include_str!("country.wgsl"),
             include_str!("vista.wgsl"),
             include_str!("vista_far.wgsl"),
         );
@@ -61,8 +71,8 @@ impl Vista {
         let middle = |v: i32| (v + STEP / 2).div_euclid(STEP) * STEP;
         let key = (ctx.seed, middle(ctx.x), middle(ctx.y));
         if self.drawn.as_ref().is_none_or(|(at, _)| *at != key) {
-            if let Some((_, Some((old, _)))) = self.drawn.take() {
-                gpu.dispose(old).map_err(|e| e.to_string())?;
+            if let Some((_, Some(old))) = self.drawn.take() {
+                gpu.dispose(old.node).map_err(|e| e.to_string())?;
             }
             let node = match sheet(key)? {
                 None => None,
@@ -81,31 +91,46 @@ impl Vista {
                     item.scale.z = -1.;
                     item.frustum_culled = false;
                     item.cast_shadow = false;
-                    Some((node, land))
+                    Some(Sheet {
+                        node,
+                        land,
+                        horizon: None,
+                    })
                 }
             };
             self.drawn = Some((key, node));
         }
-        if let Some((_, Some((node, _)))) = &self.drawn {
+        if let Some((_, Some(sheet))) = &self.drawn {
             self.away = [ctx.x - key.1, ctx.y - key.2].map(|v| v as f32 * ROOM_SIZE);
             let [x, y] = self.away.map(f64::from);
-            let item = gpu.scene_mut().get_mut(*node).map_err(|e| e.to_string())?;
+            let item = gpu
+                .scene_mut()
+                .get_mut(sheet.node)
+                .map_err(|e| e.to_string())?;
             item.position = Vector3::new(-x, 0., y);
         }
         Ok(())
     }
 
     /// How steeply the eye looks up to the land around.
-    pub fn rims(&self, eye: Vector3) -> Rims {
-        let Some((_, Some((_, land)))) = &self.drawn else {
+    pub fn rims(&mut self, eye: Vector3) -> Rims {
+        let Some((_, Some(sheet))) = &mut self.drawn else {
             return [[-2.; 4]; _];
         };
         let [x, y] = self.away;
-        land.rims([x + eye.x as f32, y - eye.z as f32], eye.y as f32)
+        let at = [x + eye.x as f32, y - eye.z as f32, eye.y as f32];
+        if let Some((last, rims)) = &sheet.horizon {
+            if *last == at {
+                return *rims;
+            }
+        }
+        let rims = sheet.land.rims([at[0], at[1]], at[2]);
+        sheet.horizon = Some((at, rims));
+        rims
     }
 }
 
-fn sheet((seed, x, y): (u32, i32, i32)) -> Result<Option<(BufferGeometry, Land)>, String> {
+fn sheet((seed, x, y): SheetKey) -> Result<Option<(BufferGeometry, Land)>, String> {
     let ctx = PitRoomContext { seed, x, y };
     let place = |room: i32, local: f32| room as f32 * ROOM_SIZE + local;
     let axis: Vec<f32> = (-REACH..=REACH)
@@ -144,10 +169,7 @@ fn sheet((seed, x, y): (u32, i32, i32)) -> Result<Option<(BufferGeometry, Land)>
     if indices.is_empty() {
         return Ok(None);
     }
-    let land = Land {
-        heights: positions.iter().skip(1).step_by(3).copied().collect(),
-        axis,
-    };
+    let land = Land::new(axis, positions.iter().skip(1).step_by(3).copied().collect());
     let mut mesh = mesh_from(positions, rock, indices)?;
     mesh.set_attribute(
         "uv1",

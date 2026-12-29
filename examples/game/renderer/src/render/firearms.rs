@@ -1,10 +1,11 @@
 //! Draw the view weapon and hands in a single indexed pass. The magnifier
 //! is a second, square render of the same world, only while looking through
 //! glass. Both passes share Mob Pit's device, scene and presentation.
-use super::{Camera, CanvasOutput, GpuApp, NodeKind, Object3D, Vector3};
+use super::{Camera, CanvasOutput, GpuApp, Light, NodeKind, Object3D, Vector3};
 use crate::firearms::{
+    bounds::Batches,
     pose::{Frame, Uniforms, FOCAL},
-    Kit, Vertex,
+    Detail, Kit, Vertex,
 };
 use distributed_game_three::three_rs_wasm::{
     render_target::{RenderTarget, RenderTargetOptions},
@@ -14,6 +15,8 @@ use distributed_game_three::wgpu::{self, util::DeviceExt};
 
 struct Mesh {
     kit: Kit,
+    detail: Detail,
+    batches: Batches,
     geometry: wgpu::Buffer,
     indices: wgpu::Buffer,
     elements: u32,
@@ -102,7 +105,13 @@ fn pipeline(
             buffers: if weapon { &buffers } else { &[] },
             compilation_options: Default::default(),
         },
-        primitive: Default::default(),
+        // The view mesh looks along +Z. Its outward normals point toward
+        // the eye on clockwise faces. The composite is a screen triangle.
+        primitive: wgpu::PrimitiveState {
+            front_face: wgpu::FrontFace::Cw,
+            cull_mode: weapon.then_some(wgpu::Face::Back),
+            ..Default::default()
+        },
         depth_stencil: depth.map(|format| wgpu::DepthStencilState {
             format,
             depth_write_enabled: true,
@@ -199,11 +208,15 @@ impl Pass {
         })
     }
 
-    fn prepare(&mut self, gpu: &GpuApp, kit: Kit) -> usize {
-        if let Some(index) = self.models.iter().position(|m| m.kit == kit) {
+    fn prepare(&mut self, gpu: &GpuApp, kit: Kit, detail: Detail) -> usize {
+        if let Some(index) = self
+            .models
+            .iter()
+            .position(|m| m.kit == kit && m.detail == detail)
+        {
             return index;
         }
-        let mesh = kit.build(false);
+        let mesh = kit.build(detail);
         let upload = |bytes, usage| {
             gpu.renderer()
                 .device
@@ -215,6 +228,8 @@ impl Pass {
         };
         let model = Mesh {
             kit,
+            detail,
+            batches: Batches::new(&mesh),
             geometry: upload(
                 bytemuck::cast_slice(&mesh.vertices),
                 wgpu::BufferUsages::VERTEX,
@@ -323,7 +338,7 @@ impl Pass {
                 );
             }
         }
-        {
+        let rect = {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("view weapon"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -351,9 +366,12 @@ impl Pass {
             pass.set_bind_group(0, &self.paint, &[]);
             pass.set_vertex_buffer(0, mesh.geometry.slice(..));
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.elements, 0, 0..1);
-        }
-        {
+            mesh.batches
+                .draw(data, self.view.width, self.view.height, |range| {
+                    pass.draw_indexed(range, 0, 0..1)
+                })
+        };
+        if let Some([x, y, width, height]) = rect {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("foreground focus"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -368,6 +386,7 @@ impl Pass {
                 ..Default::default()
             });
             pass.set_pipeline(&self.overlay);
+            pass.set_scissor_rect(x, y, width, height);
             pass.set_bind_group(0, &self.composite, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -377,6 +396,7 @@ impl Pass {
 
 #[derive(Default)]
 pub(super) struct Arms {
+    pub software: bool,
     pub frame: Frame,
     pass: Option<Pass>,
     pub frames: u32,
@@ -385,12 +405,32 @@ pub(super) struct Arms {
 }
 
 impl Arms {
+    /// The scope uses one sample where the main picture uses four. Asking for
+    /// both pipelines here keeps a first impact visible through the glass.
+    pub(super) fn prepare_lens(&self, gpu: &mut GpuApp, camera: Object3D) -> Result<(), String> {
+        if let Some(pass) = self.pass.as_ref().filter(|p| p.lens.width == 1) {
+            gpu.render_to(camera, &pass.lens)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn stow(&mut self) {
+        // Release depth, lens and mesh allocations. The adapter choice
+        // survives holstering, death, driving and temporary menus.
+        *self = Self {
+            software: self.software,
+            ..Self::default()
+        };
+    }
+
     pub fn present(
         &mut self,
         gpu: &mut GpuApp,
         camera: Object3D,
         sky: f64,
         roof: f64,
+        practice: Option<(i32, i32)>,
         output: CanvasOutput,
     ) -> Result<(), String> {
         self.flashed = false;
@@ -421,7 +461,12 @@ impl Arms {
                 None,
             );
         }
-        let index = pass.prepare(gpu, kit);
+        let detail = if self.software && !f.preview {
+            Detail::Compact
+        } else {
+            Detail::Full
+        };
+        let index = pass.prepare(gpu, kit, detail);
         pass.scope(gpu, camera, f, kit)?;
         let eye = gpu.scene().get(camera).map_err(|e| e.to_string())?;
         let sun = gpu.scene().get(gpu.sun_node()).map_err(|e| e.to_string())?;
@@ -432,7 +477,57 @@ impl Arms {
             -l.z as f32,
             (sky * (1. - 0.55 * roof)) as f32,
         ];
-        let data = f.uniforms(kit, w as f32 / h.max(1) as f32, key);
+        let mut data = f.uniforms(kit, w as f32 / h.max(1) as f32, key);
+        if !f.preview {
+            let up = eye.quaternion.inverse() * Vector3::Y;
+            data.up = [up.x as f32, up.y as f32, -up.z as f32, 0.];
+            if let Some(room) = practice {
+                // The camera looks along -Z. Both the room and the view
+                // mesh use +Z forward, on opposite sides of the camera.
+                let probes = [data.matrices[0][3], data.muzzle].map(|[x, y, z, _]| {
+                    let offset = Vector3::new(x.into(), y.into(), -f64::from(z)) / 1000.;
+                    let pos = eye.position + eye.quaternion * offset;
+                    [pos.x as f32, -pos.z as f32, pos.y as f32]
+                });
+                let [rear, front] = crate::training::light::sunlight(room, probes);
+                data.sunlight = [1.08, 0.87, 0.62, rear];
+                data.ambient = [0.57, 0.73, 0.94, front];
+            } else {
+                let fill = gpu
+                    .scene()
+                    .get(gpu.hemi_node())
+                    .map_err(|e| e.to_string())?;
+                // Follow the same moving sun, moon, weather and hemisphere
+                // as the world. Preserve some skylight under a roof.
+                let radiance = |c: Vector3, power: f64, visibility: f64| {
+                    (c * power).extend(visibility).as_vec4().to_array()
+                };
+                let visibility = 1. - 0.86 * roof;
+                if let NodeKind::Light(Light::Directional {
+                    color, intensity, ..
+                }) = &sun.kind
+                {
+                    data.sunlight = radiance(
+                        color.0,
+                        (*intensity / std::f64::consts::PI).clamp(0.2, 1.45),
+                        visibility,
+                    );
+                }
+                if let NodeKind::Light(Light::Hemisphere {
+                    sky,
+                    ground,
+                    intensity,
+                    ..
+                }) = &fill.kind
+                {
+                    let bounce = (*intensity / std::f64::consts::PI).clamp(0.4, 1.35);
+                    data.ambient = radiance(sky.0, bounce, visibility);
+                    if ground.0.length_squared() > 0. {
+                        data.ground = radiance(ground.0, 0.54 * bounce, 0.);
+                    }
+                }
+            }
+        }
         gpu.present_resized_with(|renderer, target| pass.draw(renderer, target, index, &data))
             .map_err(|e| e.to_string())?;
         self.flashed = data.signal[0] > 0.;

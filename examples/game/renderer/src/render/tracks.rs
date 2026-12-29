@@ -10,10 +10,13 @@ const LIFE: f32 = 300.;
 /// What stood there, as tread.wgsl knows them.
 #[derive(Clone, Copy)]
 enum Foot {
-    Boot,
-    Bare,
-    Hoof,
-    Paw,
+    Boot = 0,
+    Bare = 1,
+    Hoof = 2,
+    DogFore = 3,
+    CatFore = 4,
+    DogHind = 5,
+    CatHind = 6,
 }
 
 #[derive(Clone, Copy)]
@@ -41,12 +44,21 @@ pub(super) struct Tracks {
 pub(super) fn loose(room: &RoomChunk, entity: &Drawn, rain: f32) -> bool {
     room.terrain
         .surface(entity.x, entity.y)
-        .is_some_and(|(h, _)| {
-            let dry = -crate::hydrology::water_depth(h);
-            (0. ..0.3).contains(&dry)
-                || rain > 0.3
-                || game_sim::mobpit::wonders::sand(&room.context, [entity.x, entity.y], dry) > 0.15
-        })
+        .is_some_and(|(h, _)| loose_at(room, [entity.x, entity.y], h, rain))
+}
+
+fn loose_at(room: &RoomChunk, xy: [f32; 2], h: f32, rain: f32) -> bool {
+    let dry = -crate::hydrology::water_depth(h);
+    (0. ..0.3).contains(&dry)
+        || rain > 0.3
+        || game_sim::mobpit::wonders::sand(&room.context, xy, dry) > 0.15
+}
+
+fn world(room: &RoomChunk, x: f32, y: f32) -> [f64; 2] {
+    [
+        f64::from(room.context.x) * f64::from(ROOM_SIZE) + f64::from(x),
+        f64::from(room.context.y) * f64::from(ROOM_SIZE) + f64::from(y),
+    ]
 }
 
 impl Tracks {
@@ -59,22 +71,13 @@ impl Tracks {
         if entity.dead || entity.airborne || entity.travel & MODE != FOOT || !grounded {
             return;
         }
-        let (foot, length) = if entity.kind == ActorKind::Companion {
-            match entity.pet {
-                game_sim::mobpit::companion::CAT => (Foot::Paw, 0.10),
-                game_sim::mobpit::companion::DOG => (Foot::Paw, 0.16),
-                _ => (Foot::Hoof, 0.18),
-            }
-        } else if entity.kind == ActorKind::Mob {
+        let (foot, length) = if entity.kind == ActorKind::Mob {
             let length = mob_radius(entity.tier) as f32 * 0.62;
             (Foot::Bare, length.clamp(0.3, 0.9))
         } else {
             (Foot::Boot, 0.33)
         };
-        let at = [
-            f64::from(room.context.x) * f64::from(ROOM_SIZE) + f64::from(entity.x),
-            f64::from(room.context.y) * f64::from(ROOM_SIZE) + f64::from(entity.y),
-        ];
+        let at = world(room, entity.x, entity.y);
         let Some(walker) = self.walkers.get_mut(&entity.k) else {
             self.walkers
                 .insert(entity.k.clone(), Walker { at, left: false });
@@ -92,20 +95,64 @@ impl Tracks {
             return;
         }
         walker.left = !walker.left;
-        let side = if walker.left { 1. } else { -1. };
+        let left = walker.left;
+        let side = if left { 1. } else { -1. };
         let aside = f64::from(length) * 0.36 * side / gone;
-        if self.prints.len() == PRINTS {
-            self.prints.pop_front();
-        }
-        self.prints.push_back(Print {
+        self.press(Print {
             foot,
-            left: walker.left,
+            left,
             at: [at[0] - dy * aside, at[1] + dx * aside],
             // Toes turn out a little.
             heading: dy.atan2(dx) as f32 + 0.13 * side as f32,
             length,
             age: 0.,
         });
+    }
+
+    /// The gait solver supplies an actual landing for each pad. Query the
+    /// surface at that pad, which can be in a different room from the chest.
+    pub fn companion(
+        &mut self,
+        pet: &Drawn,
+        room: &RoomChunk,
+        [x, y, z]: [f32; 3],
+        leg: usize,
+        air: &distributed_game_world::weather::Atmosphere,
+    ) -> bool {
+        let Some((ground, _)) = room.terrain.surface(x, y) else {
+            return false;
+        };
+        if (z - ground).abs() > 0.12
+            || (air.frost <= 0.05 && !loose_at(room, [x, y], ground, air.wetness))
+        {
+            return false;
+        }
+        // Size of the patch sampled by foot_edge in tread.wgsl. Each
+        // footprint sits inside it with room for the raised edge.
+        use game_sim::mobpit::companion::{CAT, DOG};
+        let (foot, length) = match (pet.pet, leg >= 2) {
+            (DOG, false) => (Foot::DogFore, 0.13),
+            (CAT, false) => (Foot::CatFore, 0.08),
+            (DOG, true) => (Foot::DogHind, 0.13),
+            (CAT, true) => (Foot::CatHind, 0.08),
+            _ => (Foot::Hoof, 0.16),
+        };
+        self.press(Print {
+            at: world(room, x, y),
+            foot,
+            left: leg % 2 == 1,
+            heading: pet.face,
+            length,
+            age: 0.,
+        });
+        true
+    }
+
+    fn press(&mut self, print: Print) {
+        if self.prints.len() == PRINTS {
+            self.prints.pop_front();
+        }
+        self.prints.push_back(print);
     }
 
     pub fn advance(&mut self, dt: f32) {

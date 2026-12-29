@@ -1,8 +1,8 @@
 //! Ground that leaves the datum. Mountain ranges are ridge lines scattered
 //! over the lattice; their height is added to the room's own terrain, so the
 //! doorways of one room can lie at different heights.
-use super::{cavern::Cave, *};
-use std::rc::Rc;
+use super::{cavern::Cave, rubble::Rubble, *};
+use std::{cell::OnceCell, rc::Rc};
 
 type Cell = (i32, i32);
 
@@ -124,6 +124,8 @@ pub struct Upland {
     caves: [Option<Rc<Cave>>; 9],
     /// Whether this is no mountain but the temple's halls.
     temple: bool,
+    /// Surveyed when it is first asked for.
+    rubble: OnceCell<Rubble>,
 }
 
 /// Metres from the nearest line that walls stand on.
@@ -204,6 +206,7 @@ impl Upland {
             ridges,
             caves: Default::default(),
             temple,
+            rubble: OnceCell::new(),
         }
     }
 
@@ -312,6 +315,16 @@ impl Upland {
             return 0.;
         }
         self.outcrop(x, y)
+    }
+
+    /// How much broken rock lies at a place in the room, 0 to 1.
+    pub fn rubble(&self, x: f32, y: f32) -> f32 {
+        if self.level() || self.enclosed() {
+            return 0.;
+        }
+        // It comes down in fans.
+        let fray = 2.8 * self.noise(x, y, 15, 4);
+        self.rubble.get_or_init(|| Rubble::new(self)).at(x, y, fray)
     }
 
     /// The rock that shows at a place.

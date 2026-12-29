@@ -19,8 +19,21 @@
 mod firearms;
 mod step;
 
+#[cfg(test)]
+mod mesh_probe;
+
 #[cfg(any(target_arch = "wasm32", test))]
 mod raptor;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod companion_clock;
+#[cfg(any(target_arch = "wasm32", test))]
+mod greeting;
+#[cfg(test)]
+mod rig_fixture;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod charm;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod quadruped;
@@ -74,6 +87,9 @@ mod wall_layout;
 
 pub use step::{step_components, StepError, STEP_INPUT_LEN, STEP_STATE_LEN};
 
+#[cfg(any(target_arch = "wasm32", test))]
+#[path = "../audio/src/action.rs"]
+mod action;
 #[cfg(target_arch = "wasm32")]
 #[path = "../audio/src/layout.rs"]
 mod audio_layout;
@@ -89,6 +105,9 @@ mod deposits;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/clip/holes.rs"]
 mod holes;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/portrait.rs"]
+mod portrait;
 #[cfg(any(target_arch = "wasm32", test))]
 mod region;
 #[cfg(target_arch = "wasm32")]
@@ -137,13 +156,19 @@ mod climbers;
 #[cfg(any(target_arch = "wasm32", test))]
 mod concept;
 #[cfg(any(target_arch = "wasm32", test))]
+mod country;
+#[cfg(any(target_arch = "wasm32", test))]
 mod facade_uv;
 #[cfg(any(target_arch = "wasm32", test))]
 mod fissure;
 #[cfg(any(target_arch = "wasm32", test))]
 mod flight_camera;
 #[cfg(any(target_arch = "wasm32", test))]
+mod forest;
+#[cfg(any(target_arch = "wasm32", test))]
 mod hydrology;
+#[cfg(any(target_arch = "wasm32", test))]
+mod landmark;
 #[cfg(any(target_arch = "wasm32", test))]
 mod locomotion;
 #[cfg(any(target_arch = "wasm32", test))]

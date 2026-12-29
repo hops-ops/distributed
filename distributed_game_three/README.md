@@ -27,7 +27,14 @@ The crate is `publish = false` because that pin is a git revision.
 
 `RendererConfig::photographic` finishes a frame as a camera would. Places
 where things meet get less of the light around them, seen from the depth
-of the frame, and bright light rolls off instead of ending at white.
+of the frame. A large part of the frame that lies in the shade gets
+lighter and keeps its contrast, and bright light rolls off instead of
+ending at white.
+
+For a surface that scatters light between fibres, an opaque shader may
+return alpha `1 + s` in the floating-point target. The photographic pass
+then reduces ambient obscurance by the fraction `s` (0 to 1) and presents
+the surface as opaque. Alpha values from 0 to 1 keep their usual meaning.
 
 Mob Pit's wasm-bindgen page stays in `examples/game/renderer` and calls
 this crate for the GPU work. Room layout, `pit_step` and entity sync stay

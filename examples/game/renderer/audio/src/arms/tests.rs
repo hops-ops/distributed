@@ -55,6 +55,74 @@ fn reports_have_transients_bodies_space_and_independent_timelines() {
 }
 
 #[test]
+fn reports_keep_their_level_across_output_rates() {
+    for slot in [2, 3, 4, 5, 8] {
+        let energy = |rate| {
+            let (l, r) = run(rate, 128, slot, 0., 0., false);
+            power(&l) + power(&r)
+        };
+        let reference = energy(48000);
+        for rate in [44100, 96000, 192000] {
+            // The noise changes with the clock. A fixed-width band
+            // losing 3 dB each time the rate doubles is audible.
+            let db = 10. * (energy(rate) / reference).log10();
+            assert!(db.abs() < 1.5, "rate {rate}, gun {slot}, change {db} dB");
+        }
+    }
+}
+
+#[test]
+fn manual_actions_hit_their_stops_in_sync_with_the_view_model() {
+    use crate::action;
+    for slot in [3, 5] {
+        let stroke = action::manual(slot).unwrap();
+        let [pull, back, push, home] = stroke.travel;
+        assert!(pull < stroke.eject && stroke.eject < back && back < push);
+        for rate in [44100, 48000, 96000] {
+            let (near, _) = run(rate, 127, slot as u32, 0., 0., false);
+            let (far, _) = run(rate, 127, slot as u32, 0., 13., false);
+            let window = |s: &[f32], time: f32| {
+                let at = (time * rate as f32).round() as usize;
+                // First differences isolate the strike from the long low report.
+                let samples = &s[at..at + rate as usize / 100];
+                let edge = samples.windows(2).map(|p| p[1] - p[0]).collect::<Vec<_>>();
+                power(&edge)
+            };
+            for t in [back, home]
+                .into_iter()
+                .chain((slot == 3).then_some(action::BOLT_LIFT[3]))
+            {
+                let transient = window(&near, t);
+                assert!(
+                    transient > 1e-6 && transient > window(&near, t - 0.015) * 1.6,
+                    "slot {slot} at {t} ({rate} Hz): {transient}"
+                );
+                assert!(
+                    transient > window(&far, t) * 3.,
+                    "the action should fall away faster than the muzzle"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn only_the_landing_changes_on_different_surfaces() {
+    let base = 4u32 | (1 << 8);
+    let floor = |n: u32| run(48000, 128, base | (n << 14), 0., 0., false).1;
+    let concrete = floor(0);
+    let landing = 48000 / 2;
+    let mut takes = vec![concrete];
+    for material in 1..=4 {
+        let take = floor(material);
+        assert!(take[..landing] == takes[0][..landing]);
+        assert!(takes.iter().all(|old| take[landing..] != old[landing..]));
+        takes.push(take);
+    }
+    assert!(power(&takes[3][landing..]) < power(&takes[0][landing..]) * 0.5);
+}
+
+#[test]
 fn shots_vary_in_a_burst_and_the_lance_breaks_up_with_heat() {
     let mut mixer = Mixer::new(48000, 1234);
     let mut attack = || {
@@ -111,6 +179,57 @@ fn reports_have_direction_and_distance_and_cover_takes_the_top_off() {
             .sum::<f32>()
     };
     assert!(bright(&l) > bright(&wall) * 8.);
+}
+
+#[test]
+fn effects_level_scales_even_the_first_transient_without_muting_the_environment() {
+    for rate in [8_000, 44_100, 48_000, 96_000] {
+        let render = |level, fade| {
+            let mut bus = Mixer::new(rate, 123);
+            // Change the level in silence, then again during a loud report.
+            bus.listen(0., 0., level);
+            bus.render(&mut [0.; 128], &mut [0.; 128]);
+            bus.cue(Cue {
+                id: 1,
+                kind: 5,
+                gain: 1.,
+                pan: 0.,
+                metres: 0.,
+                enclosure: 0.4,
+                blocked: false,
+                rear: 0.,
+            });
+            let mut samples = Vec::new();
+            for block in 0..8 {
+                if fade && block == 1 {
+                    bus.listen(0., 0., 0.);
+                }
+                let mut l = [0.125; 128];
+                let mut r = [-0.125; 128];
+                bus.render(&mut l, &mut r);
+                samples.extend(l.into_iter().zip(r).map(|(l, r)| [l - 0.125, r + 0.125]));
+            }
+            samples
+        };
+        let full = render(1., false);
+        assert!(full.iter().flatten().any(|x| x.abs() > 0.5));
+        for level in [0., 0.01, 0.1, 0.5] {
+            let quiet = render(level, false);
+            for (f, q) in full.iter().flatten().zip(quiet.iter().flatten()) {
+                assert!(
+                    (f * level - q).abs() < 1e-6,
+                    "rate {rate}, level {level}, {f} -> {q}"
+                );
+            }
+        }
+        let fade = render(1., true);
+        assert_eq!(fade[..128], full[..128]);
+        assert!(fade[128..144].iter().flatten().any(|x| x.abs() > 0.001));
+        assert!(fade[128 + rate as usize / 125..]
+            .iter()
+            .flatten()
+            .all(|x| *x == 0.));
+    }
 }
 
 #[test]
@@ -173,6 +292,43 @@ fn the_range_ring_arrives_after_the_shot_and_the_hinge_follows_the_plate() {
 }
 
 #[test]
+fn warden_warnings_carry_direction_without_disappearing_in_mono() {
+    for rate in [8_000, 44_100, 48_000, 96_000, 192_000] {
+        for kind in [0, 1] {
+            for pan in [-1., -0.78, -0.56, -0.33, 0.33, 0.56, 0.78, 1.] {
+                let mut bus = Mixer::new(rate, 0xc0ffee);
+                bus.cue(Cue {
+                    id: 31,
+                    kind,
+                    gain: 1.,
+                    pan,
+                    metres: 6.,
+                    enclosure: 0.42,
+                    blocked: false,
+                    rear: 0.,
+                });
+                let mut l = vec![0.; rate as usize / 4];
+                let mut r = l.clone();
+                for (a, b) in l.chunks_mut(128).zip(r.chunks_mut(128)) {
+                    bus.render(a, b);
+                }
+                let stereo = (power(&l) + power(&r)) * 0.5;
+                let mono = l
+                    .iter()
+                    .zip(&r)
+                    .map(|(a, b)| (a + b) * 0.5)
+                    .collect::<Vec<_>>();
+                assert!(
+                    power(&mono) > 0.56 * stereo,
+                    "{rate} Hz, kind {kind}, pan {pan}"
+                );
+                assert!((power(&r) - power(&l)) * pan.signum() > 0.25 * stereo);
+            }
+        }
+    }
+}
+
+#[test]
 fn the_far_ear_is_delayed_across_quantum_boundaries() {
     for rate in [8_000, 44_100, 48_000, 96_000, 192_000] {
         let (l, r) = run(rate, 128, 4, 1., 6., false);
@@ -184,4 +340,87 @@ fn the_far_ear_is_delayed_across_quantum_boundaries() {
         let (a, b) = run(rate, 13, 4, 1., 6., false);
         assert!(a == l && b == r, "delay changed with quantum at {rate}");
     }
+}
+
+#[test]
+fn pet_steps_have_distinct_surfaces_and_follow_the_same_ears_as_the_player() {
+    use crate::layout::paw::*;
+    for rate in [8_000, 44_100, 48_000, 96_000] {
+        let mut signatures = std::collections::HashSet::new();
+        for animal in [DOG, CAT, GOAT] {
+            for surface in [FIRM, LOOSE, SNOW, WADE, SHAKE] {
+                let pan = if animal == CAT { -0.78 } else { 0.78 };
+                let step = [16_777_214., -f32::from(animal + surface), 4., 1.2, pan];
+                let take = |block, repeat| {
+                    let mut mixer = Mixer::new(rate, 17);
+                    mixer.footfalls(&step);
+                    let mut left = vec![0.; rate as usize / 4];
+                    let mut right = left.clone();
+                    for (l, r) in left.chunks_mut(block).zip(right.chunks_mut(block)) {
+                        mixer.render(l, r);
+                        if repeat {
+                            mixer.footfalls(&step);
+                        }
+                    }
+                    assert!(mixer.voices.is_empty());
+                    (left, right)
+                };
+                let (l, r) = take(128, false);
+                let (a, b) = take(361, true);
+                assert!(
+                    l == a && r == b,
+                    "repeat or quantum changed {animal} / {surface}"
+                );
+                let peak = l.iter().chain(&r).fold(0_f32, |v, x| v.max(x.abs()));
+                assert!(
+                    (0.001..0.25).contains(&peak),
+                    "{rate} {animal} / {surface} peak {peak}"
+                );
+                assert!((power(&r) - power(&l)) * pan > 0.);
+                assert!(signatures.insert(power(&l).to_bits()));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pet_cannot_replay_old_steps_or_steal_a_busy_voice() {
+    use crate::layout::{paw::DOG, SLAM};
+    let mut bus = Mixer::new(48_000, 22);
+    let step = |id, material| [id, material, 4., 1.8, -0.4];
+    let dog = -f32::from(DOG);
+    for (id, code) in [
+        (0., dog),
+        (2., SLAM as f32),
+        (4., -10.2),
+        (6., -15.),
+        (8., f32::NAN),
+    ] {
+        bus.footfalls(&step(id, code));
+    }
+    assert!(bus.voices.is_empty());
+    let one = step(2., dog);
+    let two = step(4., dog);
+    bus.footfalls(&[one, two].concat());
+    let count = bus.voices.len();
+    assert!(count > 0);
+    bus.footfalls(&[]);
+    bus.footfalls(&[two, one].concat());
+    assert_eq!(bus.voices.len(), count);
+    for _ in 0..96 {
+        bus.cue(Cue {
+            id: 14,
+            kind: 0,
+            gain: 0.1,
+            pan: 0.,
+            metres: 1.,
+            enclosure: 0.,
+            blocked: false,
+            rear: 0.,
+        });
+    }
+    assert_eq!(bus.voices.len(), VOICES);
+    let seed = bus.seed;
+    bus.footfalls(&step(6., dog));
+    assert_eq!(bus.seed, seed);
 }

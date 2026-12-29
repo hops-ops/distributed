@@ -18,7 +18,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let visibility=1.-smoothstep(19.,46.,length(s.view_position));
     let quench=u.custom[3].z+.37*u.custom[3].w;
     let steam_rate=u.custom[1].w*.78+quench*smoothstep(.4,.86,u.custom[2].z)*.21;
-    let density=(.075+steam_rate)*shape*smoothstep(.24,.88,n)*visibility;
+    let density=(.075+steam_rate)*shape*smoothstep(.24,.88,n)*visibility*present(s.position);
     if density<.002 {discard;}
     let steam=mix(vec3(.14,.13,.13),vec3(.55,.58,.61),climate.sun.w);
     return vec4(mix(steam,vec3(.85,.24,.033),(1.-smoothstep(.08,.35,v))*u.custom[1].y*.2),density);

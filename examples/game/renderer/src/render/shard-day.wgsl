@@ -25,7 +25,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let along=dot(q,g.axis);
     let pixel=max(length(fwidth(q)),1.e-4);
     let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
-    if dither<sight_mask(g.foot.xz,g.wide,s.view_position) {discard;}
+    if dither<sight_mask(g.foot.xz,g.wide,s) {discard;}
     let d=inward(normalize(s.position-u.camera.xyz));
     let on=nearest(g,q);
     // The sides grew in steps, one after the other: fine lines across them.

@@ -58,6 +58,7 @@ pub(super) async fn material(gpu: &GpuApp, field: &GpuBuffer) -> Result<Arc<Mate
         .await
         .map_err(|e| e.to_string())?;
     let mut m = MeshStandardMaterial::default();
+    m.properties.fog = false;
     m.properties.vertex_colors = true;
     m.properties.flat_shading = true;
     m.properties.side = Side::Double;
@@ -148,6 +149,8 @@ pub(super) struct Street {
     rubber: tyres::Marks,
     acoustic: acoustics::Acoustics,
     fountain: Option<Vector3>,
+    /// What its headlamps throw on the road.
+    pub beams: Vec<Lamp>,
     pub current: Drive,
     pub name: Option<&'static str>,
     pub stats: [u32; 6],
@@ -338,6 +341,7 @@ impl Inner {
         self.street.telemetry = [0.; 32];
         self.street.acoustic = Default::default();
         self.street.fountain = None;
+        self.street.beams.clear();
         let doors = |r: &RoomChunk| {
             !r.layout.city.is_empty() || r.ruin.as_ref().is_some_and(|r| !r.plan.halls.is_empty())
         };
@@ -705,6 +709,11 @@ impl Inner {
                 self.first_person,
             )?;
         }
+        self.street.beams = frames
+            .iter()
+            .filter(|f| f.cabin.mask != 0)
+            .flat_map(|f| self.headlights(f))
+            .collect();
         let stale: Vec<_> = self
             .street
             .models
@@ -850,6 +859,54 @@ impl Inner {
         f.tilt = Quaternion::from_rotation_z(pitch) * Quaternion::from_rotation_x(bank);
         let offset = ((fl + fr + rl + rr) * 0.25 + 0.018 - f.at.y).clamp(-0.075, 0.24);
         f.at.y += offset;
+    }
+
+    fn headlights(&self, f: &Frame) -> Vec<Lamp> {
+        let (places, half, power) = crate::traffic::headlamps(f.drive.kind().unwrap());
+        let turn = Quaternion::from_rotation_y(f.drive.yaw().into()) * f.tilt;
+        let lamp = |at: [f32; 3]| {
+            let at = f.at + turn * Vector3::from_array(at.map(f64::from));
+            // As far as any part of the beam gets.
+            let free = [-0.13, 0., 0.13]
+                .map(|a| self.open_road(at, turn * Vector3::new(1., 0., a)))
+                .into_iter()
+                .fold(0., f32::max);
+            let ahead = turn * Vector3::X;
+            let flat = ahead.x.hypot(ahead.z).max(1e-6);
+            Lamp {
+                at: at.as_vec3().to_array(),
+                out: [ahead.x / flat, ahead.z / flat].map(|v| v as f32),
+                half: [half, -free],
+                power,
+            }
+        };
+        places.into_iter().map(lamp).collect()
+    }
+
+    /// How many metres a headlamp shines before a wall of the town stops it. It passes a post.
+    fn open_road(&self, from: Vector3, way: Vector3) -> f32 {
+        const FAR: f64 = 34.;
+        let Some((_, rx, ry)) = self.focus else {
+            return 0.;
+        };
+        let point = |v: Vector3| [v.x as f32, -v.z as f32, v.y as f32];
+        let near = |a: i32, b: i32| (a - b).abs() <= 1;
+        self.rooms
+            .iter()
+            .filter(|(&(x, y), _)| near(x, rx) && near(y, ry))
+            .map(|(&(x, y), room)| {
+                let base = Vector3::new(f64::from(x - rx) * 40., 0., -f64::from(y - ry) * 40.);
+                let walls = room.layout.city.iter();
+                street_clearance(
+                    point(from - base),
+                    point(way * FAR),
+                    walls.filter(|w| (w.x1 - w.x0).max(w.y1 - w.y0) > 0.8),
+                    &room.city.damage,
+                )
+            })
+            .fold(1., f32::min)
+            * FAR as f32
+            + 0.3
     }
 
     pub(super) fn street_clearance(&self, target: Vector3, offset: Vector3) -> f64 {

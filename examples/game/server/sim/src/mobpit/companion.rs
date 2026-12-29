@@ -14,6 +14,24 @@ pub const POUNCE: u8 = 5;
 pub const CHARGE: u8 = 6;
 
 pub const FLIGHT: u8 = 30;
+
+/// A greeting uses the idle action's otherwise empty countdown. Four
+/// room ticks per stamp leave four seconds for approach, contact and
+/// release. An older client still sees an idle companion.
+pub const GREETING: u8 = 30;
+pub const GREETING_STEP: u8 = 4;
+/// A declined request, distinct from ending an accepted greeting.
+pub const GREETING_BLOCKED: u8 = 31;
+
+pub fn greeting(status: u32) -> u8 {
+    let clock = status as u8;
+    if clock <= GREETING {
+        clock
+    } else {
+        0
+    }
+}
+
 /// The room found no reachable victim for an explicit offensive order.
 pub const NO_TARGET: u32 = 1 << 15;
 
@@ -22,6 +40,18 @@ pub fn selection(order: u16) -> Option<u8> {
         0..=2 => Some(order as u8),
         4..=6 => Some(order as u8 - 1),
         _ => None,
+    }
+}
+
+/// Distance in metres from the animal's centre to the point of contact
+/// of its jaw, extended forepaw or brow. Shared by the room's approach
+/// and the impact marks in the renderer.
+pub fn strike_reach(kind: u8) -> f32 {
+    match kind {
+        DOG => 0.76,
+        CAT => 0.36,
+        GOAT => 0.83,
+        _ => 0.,
     }
 }
 

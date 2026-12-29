@@ -21,6 +21,20 @@ pub(super) enum Style {
     Ashlar,
 }
 
+impl Style {
+    pub fn of(b: &Building) -> Self {
+        if b.trade == Trade::Hall {
+            Self::Ashlar
+        } else if b.key & 4 == 0 {
+            Self::Brick
+        } else if b.key & 8 != 0 {
+            Self::Timbered
+        } else {
+            Self::Render
+        }
+    }
+}
+
 /// The front of a house on one side, turned to face the street.
 #[derive(Clone, Copy)]
 pub(super) struct Front {
@@ -475,11 +489,38 @@ struct Window {
 
 /// What kind of bay a wall has.
 #[derive(Clone, Copy, PartialEq)]
-enum Bay {
+pub(super) enum Bay {
     Blind,
     Shop,
     Hall,
     Window,
+}
+
+impl Bay {
+    pub fn of(b: &Building, member: u16, side: u8, door: bool) -> Self {
+        let ground = city::level(member) == 0;
+        if door {
+            Self::Blind
+        } else if ground && b.trade == Trade::Hall {
+            Self::Hall
+        } else if ground && side == 0 {
+            Self::Shop
+        } else if side % 2 == 1 && (member.is_multiple_of(3) || (ground && side == 1)) {
+            Self::Blind
+        } else {
+            Self::Window
+        }
+    }
+
+    /// How much of its width is open, and between which parts of its height.
+    pub fn hole(self) -> Option<[f32; 3]> {
+        match self {
+            Self::Blind => None,
+            Self::Shop => Some([0.81, 0.23, 0.85]),
+            Self::Hall => Some([0.61, 0.16, 0.89]),
+            Self::Window => Some([0.53, 0.245, 0.818]),
+        }
+    }
 }
 
 impl Shop<'_> {
@@ -509,17 +550,7 @@ impl Shop<'_> {
         let ground = level == 0;
         let hall = self.b.trade == Trade::Hall;
         let near = self.state.near();
-        let kind = if door {
-            Bay::Blind
-        } else if ground && hall {
-            Bay::Hall
-        } else if ground && side == 0 {
-            Bay::Shop
-        } else if side % 2 == 1 && (p.member.is_multiple_of(3) || (ground && side == 1)) {
-            Bay::Blind
-        } else {
-            Bay::Window
-        };
+        let kind = Bay::of(&self.b, p.member, side, door);
         let wall = match self.style {
             Style::Brick => of::BRICKWORK,
             // The bricks of the ground floor show under a later coat.
@@ -626,12 +657,7 @@ impl Shop<'_> {
 
     /// The opening of a bay, on the courses of its wall.
     fn opening(&self, kind: Bay, [a, b]: [f32; 2], p: CitySolid) -> Option<(Opening, Window)> {
-        let (share, sill, lintel) = match kind {
-            Bay::Blind => return None,
-            Bay::Shop => (0.81, 0.23, 0.85),
-            Bay::Hall => (0.61, 0.16, 0.89),
-            Bay::Window => (0.53, 0.245, 0.818),
-        };
+        let [share, sill, lintel] = kind.hole()?;
         let at = |t: f32| ((p.base + (p.top - p.base) * t) / COURSE).round() * COURSE;
         let (half, sill, top) = (0.5 * share * (b - a), at(sill), at(lintel));
         let ground = p.base == 0.;

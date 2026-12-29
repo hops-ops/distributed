@@ -6,6 +6,8 @@ use distributed_game_three::three_rs_wasm::{
     deformation, material::MeshStandardMaterial, shadow::ShadowProgram,
 };
 use glam::Vec3;
+use js_sys::{Array, Float32Array, Promise, Uint32Array};
+use wasm_bindgen_futures::JsFuture;
 
 /// For how long the stones of one lie there, and in what time the ground takes them
 /// (s).
@@ -33,6 +35,7 @@ pub(super) async fn looks(
         include_str!("ruin/rooms.wgsl"),
         include_str!("sunlight.wgsl"),
         // A statue has all of this but its own shape and patterns.
+        "const FACADE:bool=false;",
         &include_str!("ruin/stones.wgsl")
             .replace("fn deform(", "fn laid(")
             .replace("fn shade(", "fn piece("),
@@ -60,6 +63,7 @@ pub(super) async fn looks(
         .await
         .map_err(|e| e.to_string())?;
     let mut mat = MeshStandardMaterial::default();
+    mat.properties.fog = false;
     mat.properties.vertex_colors = true;
     mat.properties.shadow_program = Some(Arc::new(shadow));
     Ok([whole, open].map(|program| {
@@ -75,9 +79,106 @@ pub(super) struct Statue {
     stones: Vec<[Vec3; 2]>,
 }
 
+const TIERS: u8 = 4;
+const LEVELS: usize = 3;
+
+/// Run on a worker while the page creates the device and materials. Send
+/// the original vertex streams by transfer, keeping GPU objects on the page.
+#[wasm_bindgen(js_name = carveGuardians)]
+pub fn carve_guardians() -> Array {
+    let all = Array::new();
+    for tier in 1..=TIERS {
+        for lod in 0..LEVELS {
+            let guardian::Statue { skin, lumps } = guardian::build(tier, lod);
+            let streams = Array::new();
+            for data in [
+                skin.positions,
+                skin.normals,
+                skin.uv,
+                skin.uv1,
+                skin.uv2,
+                skin.colors,
+            ] {
+                streams.push(&Float32Array::from(data.as_slice()));
+            }
+            streams.push(&Uint32Array::from(skin.indices.as_slice()));
+            let ends: Vec<_> = lumps
+                .into_iter()
+                .flatten()
+                .flat_map(|p| p.to_array())
+                .collect();
+            streams.push(&Float32Array::from(ends.as_slice()));
+            all.push(&streams);
+        }
+    }
+    all
+}
+
+fn unpack(streams: JsValue) -> Option<guardian::Statue> {
+    let streams = streams.dyn_into::<Array>().ok()?;
+    let floats = |i| Some(streams.get(i).dyn_into::<Float32Array>().ok()?.to_vec());
+    let skin = crate::architecture::stones::Skin {
+        positions: floats(0)?,
+        normals: floats(1)?,
+        uv: floats(2)?,
+        uv1: floats(3)?,
+        uv2: floats(4)?,
+        colors: floats(5)?,
+        indices: streams.get(6).dyn_into::<Uint32Array>().ok()?.to_vec(),
+    };
+    let ends = floats(7)?;
+    let vertices = skin.positions.len() / 3;
+    if vertices == 0
+        || skin.positions.len() != vertices * 3
+        || skin.normals.len() != vertices * 3
+        || [&skin.uv, &skin.uv1, &skin.uv2]
+            .iter()
+            .any(|uv| uv.len() != vertices * 2)
+        || skin.colors.len() != vertices * 4
+        || skin.indices.is_empty()
+        || !skin.indices.len().is_multiple_of(3)
+        || ends.is_empty()
+        || !ends.len().is_multiple_of(6)
+    {
+        return None;
+    }
+    let lumps = ends
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .map(|v| [Vec3::from_slice(v), Vec3::from_slice(&v[3..])])
+        .collect();
+    Some(guardian::Statue { skin, lumps })
+}
+
+pub(super) async fn load(job: Option<Promise>) -> Result<Vec<Vec<Statue>>, String> {
+    // Older glue, blocked workers and failed transfers can all use the
+    // same carving code locally. Never postpone carving until a fight.
+    let ready = match job {
+        Some(job) => JsFuture::from(job)
+            .await
+            .ok()
+            .and_then(|v| v.dyn_into::<Array>().ok()),
+        None => None,
+    };
+    let mut tiers = Vec::with_capacity(TIERS.into());
+    for tier in 1..=TIERS {
+        let mut variants = Vec::with_capacity(LEVELS);
+        for lod in 0..LEVELS {
+            let i = usize::from(tier - 1) * LEVELS + lod;
+            let statue = ready
+                .as_ref()
+                .and_then(|v| unpack(v.get(i as u32)))
+                .unwrap_or_else(|| guardian::build(tier, lod));
+            variants.push(Statue::new(statue)?);
+        }
+        tiers.push(variants);
+    }
+    Ok(tiers)
+}
+
 impl Statue {
-    pub fn new(tier: u8, lod: usize) -> Result<Self, String> {
-        let guardian::Statue { skin, lumps } = guardian::build(tier, lod);
+    fn new(guardian::Statue { skin, lumps }: guardian::Statue) -> Result<Self, String> {
         // Each stone has a joint, for when it falls.
         let joint: Vec<_> = skin.uv2.chunks(2).map(|c| [c[1], 0., 0., 0.]).collect();
         let weight = vec![[1., 0., 0., 0.]; joint.len()];

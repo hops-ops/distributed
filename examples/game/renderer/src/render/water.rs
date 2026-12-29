@@ -198,8 +198,12 @@ pub(super) struct WaterRenderer {
 }
 
 impl WaterRenderer {
-    pub(super) fn spray_node(&self) -> Object3D {
-        self.spray.node
+    pub(super) fn drops(&self) -> Object3D {
+        self.spray.drops.node
+    }
+
+    pub(super) fn crowns(&self) -> Object3D {
+        self.spray.crowns.node
     }
 
     pub async fn new(gpu: &mut GpuApp, field: &GpuBuffer, sky: &GpuBuffer) -> Result<Self, String> {
@@ -213,8 +217,9 @@ impl WaterRenderer {
             GpuBuffer::zeroed(gpu.renderer(), CONTACT_BYTES as u64, BufferAccess::Read)
                 .map_err(|e| e.to_string())?;
         let shader = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
+            include_str!("country.wgsl"),
             include_str!("air.wgsl"),
             include_str!("aurora.wgsl"),
             panorama::shader(4),
@@ -456,8 +461,14 @@ impl WaterRenderer {
             self.impacts = Impacts::default();
             self.splashes.clear();
         }
-        self.spray
-            .draw(gpu, &self.splashes, self.real_time, (x, y), rooms)?;
+        self.spray.draw(
+            gpu,
+            &self.splashes,
+            &self.impacts,
+            self.real_time,
+            (x, y),
+            rooms,
+        )?;
         self.visible.clear();
         self.visible.extend(rooms.iter().filter_map(|(pos, room)| {
             room.surface
@@ -541,6 +552,35 @@ impl WaterRenderer {
             );
         }
         Ok(())
+    }
+
+    /// Once free of the coat a drop follows its own arc. Preserve the
+    /// sub-frame release time and the same phase origin as a footfall.
+    pub fn shed(
+        &mut self,
+        room: &RoomChunk,
+        pet: &Drawn,
+        local: bool,
+        mut drop: interaction::Droplet,
+    ) {
+        if self.reduced_motion {
+            return;
+        }
+        drop.position = hydrology::phase(
+            &room.context,
+            pet.x + drop.position[0],
+            pet.y + drop.position[1],
+        )
+        .map(|x| x * ROOM_SIZE);
+        drop.height += pet.z;
+        drop.born += self.real_time;
+        let priority = if local {
+            Priority::Local
+        } else {
+            Priority::Remote
+        };
+        let level = pet.z.max(room.stage([pet.x, pet.y]));
+        self.splashes.release(drop, level, priority);
     }
 
     pub fn begin_contacts(&mut self, elapsed_ms: f64) {

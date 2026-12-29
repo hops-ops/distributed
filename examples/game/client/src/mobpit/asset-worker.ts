@@ -28,6 +28,8 @@ export async function runAssetWorker<T>(worker: Worker, request: unknown, signal
 }
 
 export type WorkerModule = { gluePath: string; module: WebAssembly.Module };
+export type MeshStreams = (Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>)[];
+export type GuardianMeshes = MeshStreams[];
 
 /** Structured cloning a compiled module lets each worker use a private
  * linear memory without fetching or compiling the renderer again. */
@@ -35,6 +37,8 @@ export async function loadWorkerModule({ gluePath, module }: WorkerModule) {
 	const glue = await import(/* @vite-ignore */ gluePath);
 	glue.initSync({ module });
 	return glue as {
+		carveGuardians(): GuardianMeshes;
+		buildCompanion(kind: number): MeshStreams;
 		expandAvatarBundle(bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>>;
 		terrainSamples(seed: number, x: number, y: number): Float32Array<ArrayBuffer>;
 	};

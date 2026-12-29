@@ -12,6 +12,7 @@ const latencyMs = Number(process.env.MOBPIT_DRIVE_LATENCY_MS ?? 0);
 assert.ok(Number.isSafeInteger(latencyMs) && latencyMs >= 0 && latencyMs <= 2000, 'invalid drive latency');
 
 const routes = {
+	retina: ['pit.0.0', { world: 'habitats', season: 'summer', weather: 'clear', hour: '16.4', toward: 'east' }],
 	drive: [market, { world: 'habitats', season: 'summer', weather: 'clear', hour: '17.28', toward: 'north' }],
 	grid: ['pit.0.0', { toward: 'east' }],
 	crowd: ['pit.0.0', { toward: 'east' }],
@@ -60,7 +61,7 @@ async function prepareDrive(page) {
 	});
 }
 
-async function measure(name) {
+async function measure({ name, count: target }) {
 	const crowd = name === 'crowd';
 	const drive = name === 'drive';
 	const { renderer, pit } = window.mobpit;
@@ -71,6 +72,8 @@ async function measure(name) {
 	const sync = renderer.sync.bind(renderer);
 	const render = renderer.render.bind(renderer);
 	const frames = [];
+	const sizes = [];
+	const retina = name === 'retina';
 	let rendered = 0;
 	let syncMs = 0;
 	let renderMs = 0;
@@ -98,10 +101,18 @@ async function measure(name) {
 	if (crowd) {
 		for (let i = 0; i < 60; i++) await new Promise(raf);
 	}
+	const initial = window.mobpit.feel().pacing;
 	renderer.render = dt => {
+		if (retina) renderer.look(4, 0);
 		const start = performance.now();
 		render(dt);
 		renderMs = performance.now() - start;
+		if (retina) {
+			const last = sizes.at(-1);
+			if (last?.width !== canvas.width || last?.height !== canvas.height) {
+				sizes.push({ frame: rendered, width: canvas.width, height: canvas.height });
+			}
+		}
 		rendered++;
 	};
 	// Count only callbacks which actually submitted the game scene. This
@@ -118,10 +129,13 @@ async function measure(name) {
 			handoffs.push({ to, outcome, ms: Math.round(durationMs), welcomeMs: Math.round(welcomeMs), replayedInputs }));
 		await window.driveCourse();
 	}
-	const deadline = performance.now() + 90_000;
-	while (!drive && frames.length < 360 && performance.now() < deadline) await new Promise(raf);
+	// Allow the same time per frame on the longer Retina route. The
+	// slowest Metal configurations take over 90 seconds for 1,080 frames.
+	const deadline = performance.now() + target * 250;
+	while (!drive && frames.length < target && performance.now() < deadline) await new Promise(raf);
 	window.requestAnimationFrame = raf;
-	const timings = drive ? frames : frames.slice(0, 360);
+	const timings = drive ? frames : frames.slice(0, target);
+	const deferred = window.mobpit.feel().pacing.skipped - initial.skipped;
 	const ride = drive ? window.mobpit.feel().ride : undefined;
 
 	// Instrument WebGPU only after timing. Hooks live on this disposable page.
@@ -180,20 +194,25 @@ async function measure(name) {
 		readback.destroy();
 	}
 	return {
-		timings, ...(drive && { handoffs, ride, longestHoldMs: Math.round(ride.hold) }), calls: averages, zone: pit.room(), size: [canvas.width, canvas.height],
+		timings, deferred, ...(retina && { sizes }), ...(drive && { handoffs, ride, longestHoldMs: Math.round(ride.hold) }), calls: averages, zone: pit.room(), size: [canvas.width, canvas.height],
 		vendor: adapter?.vendor, architecture: adapter?.architecture, software: adapter?.isFallbackAdapter,
 		directTriangles, grass, indirectTriangles, oceanCompute: renderer.oceanCompute(), avatars: renderer.avatarStats()[0]
 	};
 }
 
 const selected = process.argv.slice(2);
-const names = selected.length ? selected : Object.keys(routes).filter(name => name !== 'drive');
+const names = selected.length ? selected : Object.keys(routes).filter(name => name !== 'drive' && name !== 'retina');
 for (const name of names) assert.ok(Object.hasOwn(routes, name), `Unknown route ${name}`);
 const harness = await startBrowserPit();
 try {
 	for (const name of names) {
 		const [zone, params] = routes[name];
-		const { page, errors } = await openPit(harness, 'webgpu', 'Perf', zone, params, undefined, { viewport: { width: 1440, height: 810 } });
+		const retina = name === 'retina';
+		const count = retina ? 1080 : 360;
+		const { page, errors } = await openPit(harness, 'webgpu', 'Perf', zone, params, undefined, {
+			viewport: retina ? { width: 1728, height: 1030 } : { width: 1440, height: 810 },
+			deviceScaleFactor: retina ? 2 : 1
+		});
 		await page.waitForFunction(() => {
 			const { pit, renderer } = window.mobpit;
 			return pit.arrival.snapshot()?.status === 'playable' && renderer.avatarStats()[0] > 0;
@@ -203,7 +222,7 @@ try {
 		const net = name === 'drive' && latencyMs
 			? new DevApi({ base: harness.server.httpUrl, name: () => 'Perf', storage: memoryStorage() }) : undefined;
 		if (net) await net.setNetSim({ latencyMs, jitterMs: 0, loss: 0 });
-		const { timings, ...scene } = await page.evaluate(measure, name).finally(async () => {
+		const { timings, ...scene } = await page.evaluate(measure, { name, count }).finally(async () => {
 			if (net) await net.setNetSim({ latencyMs: 0, jitterMs: 0, loss: 0 });
 		});
 		assert.deepEqual(errors, []);
@@ -221,7 +240,7 @@ try {
 				assert.ok(first.replayedInputs <= PIT_RULES.inputCapacity);
 				if (admissionDelay >= 1000) assert.ok(first.replayedInputs > 0);
 			}
-		} else assert.equal(timings.length, 360);
+		} else assert.equal(timings.length, count);
 		assert.ok(scene.calls.beginRenderPass > 0 && scene.avatars > 0);
 		if (name === 'crowd') assert.ok(scene.avatars >= 9, 'expected the local player and eight animated peers');
 		if (name === 'meadow') {
@@ -231,6 +250,7 @@ try {
 		}
 		console.log(JSON.stringify({
 			name, browser: harness.browser.version(), frames: timings.length, ...scene,
+			fps: Number((1000 * (timings.length - 1) / (timings.at(-1).at - timings[0].at)).toFixed(1)),
 			cpuMs: distribution(timings.map(f => f.cpuMs)),
 			syncMs: distribution(timings.map(f => f.syncMs)),
 			renderMs: distribution(timings.map(f => f.renderMs)),

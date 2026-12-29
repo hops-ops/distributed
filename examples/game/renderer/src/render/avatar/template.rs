@@ -15,6 +15,7 @@ pub(super) struct Template {
     animated: Vec<Object3D>,
     pub playback: playback::Bank,
     pub patterns: patterns::Patterns,
+    compact: super::compact::Layout,
 }
 
 impl Template {
@@ -59,6 +60,7 @@ impl Template {
             animated,
             playback,
             patterns: Default::default(),
+            compact: Default::default(),
         }))
     }
 
@@ -138,6 +140,16 @@ pub(super) struct Wardrobe {
 }
 
 impl Wardrobe {
+    pub fn compact_mesh(
+        &self,
+        geometry: &mut Arc<super::super::BufferGeometry>,
+    ) -> Result<(), String> {
+        if self.program.shading != super::Shading::Full {
+            *geometry = self.template.compact.shared(geometry)?;
+        }
+        Ok(())
+    }
+
     pub fn mixer(&self) -> playback::Mixer {
         self.template.playback.bind(&self.bound)
     }
@@ -157,6 +169,9 @@ impl Wardrobe {
             }
         }
         node.visible = false;
+        // Newly bound skins have no cached pose bounds. Equipping a
+        // player enables culling immediately. Residents share the work.
+        node.frustum_culled = node.skin.is_none();
         // What is in a face or flat on it does not change the outline of the shadow.
         let flat = [
             "Eyes", "Mouth", "Lash", "Brow", "Hairline", "Roots", "Flyaways",

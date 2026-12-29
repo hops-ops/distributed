@@ -20,11 +20,13 @@ to camera distance.
 ## Loading in WebGPU
 
 The build [packs both complete GLBs](bundle.mjs) in order into a single
-Zstandard frame, `vesper-v2.zst`. It verifies the decompressed bytes before
-publishing to the local build directories. Serve this file as binary data
-without applying a Zstandard HTTP content encoding. The browser downloads
-about 24.5 MB once per page. The ordinary GLBs remain available individually
-for asset tools and as a recovery path.
+Zstandard frame, `vesper-v3.zst`. For each numeric buffer view the packer
+groups the byte lanes of successive vertices and stores their differences.
+Images, JSON and padding stay verbatim. The build runs the actual Wasm
+decoder and compares both GLBs byte for byte before publishing. Serve
+the file as binary data without a Zstandard HTTP content encoding.
+The browser downloads about 19.7 MB once per page. The ordinary GLBs
+remain available individually for asset tools and as a recovery path.
 
 The [loader](../src/render/avatar/package.rs) yields between decompression
 steps, checks the GLB lengths and decodes distinct images through the
@@ -50,7 +52,7 @@ check the result with the studio's Khronos validator:
 
 ```sh
 node vesper/attach.mjs vesper/kael.glb vesper/skin/kael target/kael.glb /path/to/gnm-studio
-node vesper/bundle.mjs target/vesper-v2.zst target/kael.glb vesper/lyra.glb
+node vesper/bundle.mjs target/vesper-v3.zst target/kael.glb vesper/lyra.glb
 ```
 
 [Attaching](attach.mjs) also takes the painted blush and lips out of the

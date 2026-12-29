@@ -138,6 +138,24 @@ pub fn settlement_recipes(
     terrain: &RoomTerrain,
 ) -> Vec<Recipe> {
     let sites = object_sites(layout);
+    recipes(ctx, layout, &sites, &site_surveys(terrain, &sites))
+}
+
+/// The obstacles that are trees. That takes no survey of the ground.
+pub fn trees(ctx: &PitRoomContext, layout: &PitRoomLayout) -> Vec<usize> {
+    let recipes = recipes(ctx, layout, &object_sites(layout), &[]);
+    let trees = recipes.iter().enumerate();
+    trees
+        .filter_map(|(i, &recipe)| (recipe == Recipe::Tree).then_some(i))
+        .collect()
+}
+
+fn recipes(
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    sites: &[ObjectSite],
+    surveys: &[SiteSurvey],
+) -> Vec<Recipe> {
     if layout.pattern == super::city::CITY || layout.pattern == super::CAVERN {
         return sites
             .iter()
@@ -148,9 +166,8 @@ pub fn settlement_recipes(
             })
             .collect();
     }
-    let surveys = site_surveys(terrain, &sites);
     let seed = grid::mix(ctx.seed, 7219, ctx.x, ctx.y);
-    let mut recipes = plan_settlement(seed, region(layout.biome), &sites, &surveys);
+    let mut recipes = plan_settlement(seed, region(layout.biome), sites, surveys);
     let high = super::upland::upland(ctx.seed, (ctx.x, ctx.y)).high();
     if high || super::wonders::wood(ctx.seed, (ctx.x, ctx.y)) {
         // Nobody settled up there, but somebody keeps a fire for those who pass.
@@ -1076,6 +1093,26 @@ mod tests {
         let recipes = settlement_recipes(ctx, layout, terrain);
         let roads = RoadNetwork::for_room(layout, terrain, &recipes, &sites);
         (recipes, roads)
+    }
+
+    #[test]
+    fn a_far_room_knows_its_trees_without_a_survey() {
+        let mut found = 0;
+        for (x, y) in (-7..7).flat_map(|x| [(x, -5), (x, 0), (x, 6)]) {
+            let ctx = PitRoomContext {
+                seed: DEFAULT_SEED,
+                x,
+                y,
+            };
+            let layout = pit_room(&ctx);
+            let recipes = settlement_recipes(&ctx, &layout, &crate::mobpit::terrain(&ctx));
+            let real: Vec<_> = (0..recipes.len())
+                .filter(|&i| recipes[i] == Recipe::Tree)
+                .collect();
+            assert_eq!(trees(&ctx, &layout), real, "{x}.{y}");
+            found += real.len();
+        }
+        assert!(found > 50);
     }
 
     fn layout() -> PitRoomLayout {

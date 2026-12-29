@@ -72,7 +72,15 @@ fn crusts(p:vec2<f32>,fray:f32)->vec2<f32>{
     }
     return most;
 }
-fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
+fn stone_surface(vertex:VertexOut)->VertexOut {
+    var s=vertex;
+    let world=(vec4(s.tangent.xyz,0.)*u.view).xyz;
+    s.color=vec4((vec4(world,0.)*u.normal).xyz,s.tangent.w*1024.);
+    return s;
+}
+fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
+    let s=stone_surface(vertex);
+    let base=unpainted*s.color;
     let id=craft(s);
     let paved=pavement(s);
     let flag=paved;
@@ -161,7 +169,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     craft_normal=normalize(n*sqrt(max(.08,1.-dot(tangent,tangent)))+
         (t*tangent.x+b*tangent.y)*(strength*scale));
     let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
-    var occlusion_mask=sight_fog(s.view_position);
+    var occlusion_mask=sight_fog(s);
     let apron=fwidth(s.local_position.xz);
     if !paved {
         if climate.house[1].w<0. {
@@ -175,7 +183,24 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
                 occlusion_mask=max(occlusion_mask,max(near,cut*smoothstep(.12,.43,depth)));
             }
         } else {
-            occlusion_mask=sight_mask(s.uv2,s.uv1.y,s.view_position);
+            // The ordinary foreground fade is wider than a close orbit.
+            // Preserve the ramp below the paws. Remove obstructions
+            // only above the support and in front of the animal.
+            let pet=climate.companions[0].center;
+            if climate.companions[0].guide.z < -1.5 && pet.w>0. {
+                let v=s.view_position;
+                let axis=climate.companions[0].guide;
+                let aim=pet.xyz+vec3(0.,(.51+axis.w)*pet.w,0.);
+                let view=(u.view*vec4(aim,1.)).xyz;
+                let depth=(v.z-view.z)/pet.w;
+                let elevation=(s.position.y-pet.y)/pet.w;
+                let above=smoothstep(.12,.187,elevation);
+                let hide=above*smoothstep(.158,.276,depth);
+                let near=1.-smoothstep(.142,.224,-v.z);
+                occlusion_mask=max(occlusion_mask,max(near,hide));
+            } else {
+                occlusion_mask=sight_mask(s.uv2,s.uv1.y,s);
+            }
         }
     }
     if dither<occlusion_mask {discard;}
@@ -341,6 +366,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let up=smoothstep(.21,.94,s.local_normal.y);
     // It fills the joints of a path.
     var frost=select(deposits.x*select(up,1.,paved)*select(1.,0.,id==12),pad,natural);
+    if paved && deposits.x>0. {
+        blown=spindrift(s.position.xz,max(length(dx),length(dy)))*up*smoothstep(0.,.2,deposits.x);
+        frost=max(frost,.85*blown);
+    }
     if id==8 && frost>.0 {
         // Powder rests on the ridges of overlapping sprays. The lower folds
         // shed it, exposing the dark needles even under a heavy snowfall.

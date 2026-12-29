@@ -37,17 +37,125 @@ fn prepare(
     Ok(())
 }
 
+/// Zero-area triangles with the same attributes as each live mesh.
+struct Layouts {
+    card: Arc<BufferGeometry>,
+    surface: Arc<BufferGeometry>,
+    plant: Arc<BufferGeometry>,
+    tree: Arc<BufferGeometry>,
+}
+
+fn layouts() -> Result<Layouts, String> {
+    let mut colored = triangle()?;
+    set_colors(&mut colored, vec![1.; 3])?;
+    let card = Arc::new(colored.clone());
+    colored.set_attribute(
+        "normal",
+        Attribute::F32(
+            BufferAttribute::new(vec![0., 1., 0.], 3, false).map_err(|e| e.to_string())?,
+        ),
+    );
+    let surface = Arc::new(colored);
+    let uv = || {
+        BufferAttribute::new(vec![0.; 2], 2, false)
+            .map(Attribute::F32)
+            .map_err(|e| e.to_string())
+    };
+    let mut plant = (*surface).clone();
+    plant.set_attribute("uv1", uv()?);
+    let mut tree = plant.clone();
+    tree.set_attribute("uv2", uv()?);
+    let (plant, tree) = (Arc::new(plant), Arc::new(tree));
+    Ok(Layouts {
+        card,
+        surface,
+        plant,
+        tree,
+    })
+}
+
 impl Inner {
+    /// Start translating companion materials, shadows and ability effects once
+    /// the world is playable. Drop the probes after one frame. No species
+    /// mesh is built or uploaded until a player actually brings a pet.
+    pub(super) fn prepare_companions(&mut self) -> Result<(), String> {
+        if self.airfield.is_some() || self.pet_warmup.is_some() {
+            return Ok(());
+        }
+        let Layouts { surface, tree, .. } = layouts()?;
+        let gpu = &mut self.gpu;
+        let root = gpu.scene_mut().insert(NodeKind::Group);
+        self.pet_warmup = Some(root);
+        for (mat, mesh) in [
+            (&self.flock.material, &surface),
+            (&self.herd.material, &tree),
+        ] {
+            let mut shape = (**mesh).clone();
+            set_fibre_colors(&mut shape, &[1.; 3])?;
+            prepare(gpu, root, mat, &Arc::new(shape), [true; 2], Vector3::ONE)?;
+        }
+        prepare(
+            gpu,
+            root,
+            &self.pet_signals.material,
+            &self.pet_signals.geometry,
+            [false; 2],
+            Vector3::ZERO,
+        )
+    }
+
     /// What a shot brings into the picture: its light, and dust and powder in a
     /// room, whose frame runs the other way along z. It stays there with nothing
     /// to see, as each number of lights that shine takes a pipeline of its own.
+    /// And how far a stroke and a slam reach, and the water that they throw up.
     pub(super) fn prepare_shot(&mut self) -> Result<(), String> {
         let bolt = self.particles.bolt(0, 0.);
         let gpu = &mut self.gpu;
         let root = gpu.scene_mut().insert(NodeKind::Group);
         let ribbon = &self.particles.ribbon;
         prepare(gpu, root, &bolt, ribbon, [false; 2], Vector3::ZERO)?;
-        if let Some(env) = &mut self.environment {
+        if let Some(site) = &mut self.training {
+            // Practice lighting is fixed. The scope's 1px placeholder and
+            // the next main frame suffice, then retire the whole group.
+            site.warmup = Some(root);
+            let face = Arc::new(mesh_from(vec![0.; 3], vec![0.; 2], vec![0; 3])?);
+            for kind in [particles::Kind::Fragments, particles::Kind::Canister] {
+                let material = Arc::new(Material::Basic(self.particles.surface(kind)));
+                prepare(gpu, root, &material, &face, [false; 2], Vector3::ONE)?;
+            }
+            for alpha in [OPACITY_STEPS, OPACITY_STEPS / 2] {
+                let tracer = self.overlay_material(0, alpha);
+                prepare(
+                    &mut self.gpu,
+                    root,
+                    &tracer,
+                    &face,
+                    [false; 2],
+                    Vector3::ONE,
+                )?;
+            }
+            self.arms.prepare_lens(&mut self.gpu, self.camera)?;
+        } else if let Some(env) = &mut self.environment {
+            let mut plain = mesh_from(vec![0.; 3], vec![0.; 2], vec![0; 3])?;
+            let crown = gpu.scene().get(env.water.crowns());
+            let NodeKind::Mesh(crown) = &crown.map_err(|e| e.to_string())?.kind else {
+                unreachable!("a sheet of water is a mesh");
+            };
+            let crown = Arc::clone(&crown.materials[0]);
+            let shape = Arc::new(plain.clone());
+            for look in [&env.stroke, &crown] {
+                prepare(gpu, root, look, &shape, [false; 2], Vector3::ONE)?;
+            }
+            set_colors(&mut plain, vec![1.; 3])?;
+            let warning = &env.warning;
+            prepare(
+                gpu,
+                root,
+                warning,
+                &Arc::new(plain),
+                [false; 2],
+                Vector3::ONE,
+            )?;
             let mut card = triangle()?;
             set_colors(&mut card, vec![1.; 3])?;
             let dust = &env.dust.material;
@@ -86,26 +194,15 @@ impl Environment {
         // Match the layouts and handedness of the actual water, lit
         // foliage, rocks, fire, foam and spray geometry.
         let sheet = Arc::new(triangle()?);
-        let mut colored = triangle()?;
-        set_colors(&mut colored, vec![1.; 3])?;
-        let card = Arc::new(colored.clone());
-        colored.set_attribute(
-            "normal",
-            Attribute::F32(
-                BufferAttribute::new(vec![0., 1., 0.], 3, false).map_err(|e| e.to_string())?,
-            ),
-        );
-        let surface = Arc::new(colored);
-        let uv = || {
-            BufferAttribute::new(vec![0.; 2], 2, false)
-                .map(Attribute::F32)
-                .map_err(|e| e.to_string())
-        };
-        let mut plant = (*surface).clone();
-        plant.set_attribute("uv1", uv()?);
-        let mut tree = plant.clone();
-        tree.set_attribute("uv2", uv()?);
-        let (plant, tree) = (Arc::new(plant), Arc::new(tree));
+        let Layouts {
+            card,
+            surface,
+            plant,
+            tree,
+        } = layouts()?;
+        let mut rock = (*surface).clone();
+        set_stone_colors(&mut rock, &[1.; 3], [0])?;
+        let rock = Arc::new(rock);
         let wall = crate::architecture::stones::Skin {
             positions: vec![0.; 3],
             normals: vec![0., 1., 0.],
@@ -115,7 +212,7 @@ impl Environment {
             colors: vec![1.; 4],
             indices: vec![0; 3],
         };
-        let wall = ruin::mesh(wall, &[])?;
+        let wall = ruin::facade_mesh(wall)?;
         let root = gpu.scene_mut().insert(NodeKind::Group);
         gpu.scene_mut()
             .get_mut(root)
@@ -130,13 +227,13 @@ impl Environment {
         for (material, geometry, cast, receive) in [
             (&traffic::glazing(&self.traffic), &surface, false, true),
             (&self.water.material, &sheet, false, false),
-            (&self.wood.tree, &tree, true, true),
+            (&self.wood.tree, &wall, true, true),
             (&self.fronts[0], &wall, true, true),
             (&self.cascades.curtain, &surface, false, true),
             (&self.cascades.pool, &surface, false, true),
             (&self.cascades.spray, &card, false, true),
             (&self.cascades.ice, &surface, false, true),
-            (&self.finishes.rock(), &surface, false, true),
+            (&self.finishes.rock(), &rock, false, true),
             (&self.reef.fish, &surface, false, false),
             (&self.fire.material, &plant, false, false),
             (&self.cover.material, &plant, false, true),
@@ -153,7 +250,7 @@ impl Environment {
             .map(|&id| (id, &card))
             .chain([
                 (self.lantern.air, &card),
-                (self.water.spray_node(), &card),
+                (self.water.drops(), &card),
                 (self.trails.draws[0], &card),
             ])
             .chain(self.surf.batches().map(|id| (id, &sheet)))

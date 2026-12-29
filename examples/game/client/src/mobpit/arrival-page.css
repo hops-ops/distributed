@@ -23,6 +23,33 @@
 }
 .pit-arrival.castle { --still: url('../atlas/castle.webp'); }
 .pit-arrival.kestrel { --still: url('../atlas/kestrel.webp'); }
+.pit-arrival.practice {
+	--still: radial-gradient(ellipse at 76% 38%, #394d50, #112630 65%, #0c1721);
+	overflow: hidden;
+	isolation: isolate;
+}
+.pit-arrival.practice::before, .pit-arrival.practice::after {
+	content: '';
+	position: absolute;
+	z-index: -1;
+	width: 78vmin;
+	aspect-ratio: 1;
+	top: 38%;
+	left: 76%;
+	transform: translate(-50%, -50%);
+	border-radius: 50%;
+}
+.pit-arrival.practice::before {
+	background:
+		radial-gradient(circle closest-side, #ffbf6377 2%, transparent 2.2% 95%, #b2d8dc44 95% 95.3%, transparent 95.3%),
+		repeating-radial-gradient(circle closest-side, transparent 0 11.7%, #b2d8dc31 11.7% 12%),
+		linear-gradient(to right, transparent calc(50% - .5px), #b2d8dc55 50%, transparent calc(50% + .5px)),
+		linear-gradient(to bottom, transparent calc(50% - .5px), #b2d8dc55 50%, transparent calc(50% + .5px));
+}
+.pit-arrival.practice::after {
+	background: repeating-conic-gradient(#ffcb78a8 0 .17deg, transparent .17deg 3deg);
+	mask: radial-gradient(circle closest-side, transparent 97%, #000 97%);
+}
 .pit-arrival progress { width: min(270px, 76vw); height: 7px; margin-top: 12px; accent-color: #ffca70; }
 .pit-arrival button {
 	pointer-events: auto;

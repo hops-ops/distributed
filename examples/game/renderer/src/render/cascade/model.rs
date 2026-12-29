@@ -178,13 +178,15 @@ pub(super) fn curtain(site: FallSite) -> Geometry {
 }
 
 pub(super) fn pool(site: FallSite, terrain: &RoomTerrain) -> Geometry {
+    // Rings close enough to one another for the water to heave.
+    const RINGS: u32 = 14;
     let mut mesh = Geometry::default();
     let center = mesh.vertex(
         point(site.pool, BASE_WATER + 0.035),
         [0.5, 0.5],
         [0., 0., 0.],
     );
-    let n = 40;
+    let n = 48;
     let radius = site.width * 1.22;
     for i in 0..n {
         let a = i as f32 * TAU / n as f32;
@@ -200,23 +202,28 @@ pub(super) fn pool(site: FallSite, terrain: &RoomTerrain) -> Geometry {
             }
             reach *= 0.72;
         }
-        mesh.vertex(
-            point(offset(site.pool, ray, reach), BASE_WATER + 0.035),
-            [
-                0.5 + 0.5 * a.cos() * reach / radius,
-                0.5 + 0.5 * a.sin() * reach / radius,
-            ],
-            [0., 0., 0.],
-        );
+        for ring in 1..=RINGS {
+            let out = reach * ring as f32 / RINGS as f32;
+            let half = 0.5 * out / radius;
+            mesh.vertex(
+                point(offset(site.pool, ray, out), BASE_WATER + 0.035),
+                [0.5 + half * a.cos(), 0.5 + half * a.sin()],
+                [ring as f32 / RINGS as f32, 0., 0.],
+            );
+        }
     }
     for i in 0..n {
-        mesh.indices.extend([center, 1 + (i + 1) % n, 1 + i]);
+        let [a, b] = [i, (i + 1) % n].map(|i| 1 + i * RINGS);
+        mesh.indices.extend([center, b, a]);
+        for ring in 0..RINGS - 1 {
+            mesh.quad(a + ring, b + ring, b + ring + 1, a + ring + 1);
+        }
     }
     mesh
 }
 
 pub(super) fn spray_anchors(site: FallSite) -> Vec<[f32; 3]> {
-    (0..150)
+    (0..220)
         .map(|i| {
             let a = unit(site.seed ^ (i * 273)) * TAU;
             let r = (0.20 + 0.42 * unit(site.seed ^ (i * 56))) * site.width;
@@ -412,11 +419,23 @@ fn clip_polygon(subject: &[[f32; 2]], boundary: &[[f32; 2]]) -> Vec<[f32; 2]> {
     out
 }
 
+/// The edge of the ice moves by less than the metre to the next place, for whoever stands
+/// on it goes by its cover as it was.
+fn ragged(cover: f32, off: f32) -> f32 {
+    let moved = cover + off * cover * (1. - cover);
+    if cover < ICE_EDGE {
+        moved.min(ICE_EDGE - 0.001)
+    } else {
+        moved.max(ICE_EDGE)
+    }
+}
+
 /// Terrain terms are immutable for the life of the streamed room. A
 /// one-metre grid is allocated lazily when the seasonal pack reaches it.
 pub(super) struct IceSurvey {
     coarse: [living::IceSite; ICE_RES * ICE_RES],
-    detail: Vec<living::IceSite>,
+    /// Each with how far the edge of the ice is off there, from -1 to 1.
+    detail: Vec<(living::IceSite, f32)>,
     partition: Vec<FracturePlate>,
 }
 
@@ -454,19 +473,22 @@ impl IceSurvey {
                 self.detail.reserve(COVER_RES * COVER_RES);
                 for z in 0..COVER_RES {
                     for x in 0..COVER_RES {
-                        self.detail.push(living::IceSite::new(
-                            ctx,
-                            [x as f32 - HALF, z as f32 - HALF],
-                        ));
+                        let site = living::IceSite::new(ctx, [x as f32 - HALF, z as f32 - HALF]);
+                        // By the metre of the world, which two rooms share at their border.
+                        let metre = |room: i32, i: usize| {
+                            room.wrapping_mul(ROOM_SIZE as i32).wrapping_add(i as i32)
+                        };
+                        let key = grid::mix(ctx.seed, 0x1ced, metre(ctx.x, x), metre(ctx.y, z));
+                        self.detail.push((site, 2. * unit(key) - 1.));
                     }
                 }
             }
             self.detail
                 .iter()
                 .enumerate()
-                .map(|(i, s)| {
+                .map(|(i, (site, off))| {
                     let p = [i % COVER_RES, i / COVER_RES].map(|v| v as f32 - HALF);
-                    s.fraction(line, water(field, p))
+                    ragged(site.fraction(line, water(field, p)), *off)
                 })
                 .collect()
         } else {
@@ -610,11 +632,12 @@ impl IceSurface<'_> {
     fn height(&self, p: [f32; 2]) -> f32 {
         water(self.field, p) + 0.020 + self.thickness(p) * (1. - 917. / 1000.)
     }
+    fn wet(&self, p: [f32; 2]) -> bool {
+        let bed = self.terrain.surface(p[0], p[1]);
+        bed.is_some_and(|v| water(self.field, p) - v.0 > 0.05)
+    }
     fn floating(&self, p: [f32; 2]) -> bool {
-        self.terrain
-            .surface(p[0], p[1])
-            .is_some_and(|v| water(self.field, p) - v.0 > 0.05)
-            && self.state.at(p) > ICE_EDGE
+        self.wet(p) && self.state.at(p) > ICE_EDGE
     }
 }
 
@@ -877,7 +900,7 @@ fn brash_shard(
             ]
         })
         .collect();
-    if polygon.iter().any(|&p| !surface.floating(p)) {
+    if polygon.iter().any(|&p| !surface.wet(p)) {
         return;
     }
     let tilt = (unit(key ^ 0x718f) - 0.5) * 0.88;
@@ -972,6 +995,28 @@ fn brash(mesh: &mut Geometry, ctx: &PitRoomContext, surface: &IceSurface<'_>) {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Where a sheet ends it has broken up, and the pieces drift beside it, fewer farther out.
+fn drifting_floes(mesh: &mut Geometry, ctx: &PitRoomContext, surface: &IceSurface<'_>) {
+    let n = ROOM_SIZE as i32;
+    for (x, z) in (0..n).flat_map(|z| (0..n).map(move |x| (x, z))) {
+        let world = |room: i32, i: i32| room.wrapping_mul(n).wrapping_add(i);
+        let key = grid::mix(ctx.seed, 0xf10e, world(ctx.x, x), world(ctx.y, z));
+        let p = [(x, 0x3a71), (z, 0x90d3)].map(|(i, salt)| i as f32 + unit(key ^ salt) - HALF);
+        if surface.state.at(p) >= ICE_EDGE {
+            continue;
+        }
+        let around = (0..8).map(|k| {
+            let (sin, cos) = (k as f32 * TAU / 8.).sin_cos();
+            let far = [1.5, 5.][k % 2];
+            surface.state.at([p[0] + far * cos, p[1] + far * sin])
+        });
+        if around.sum::<f32>() / 8. > 0.03 + 0.6 * unit(key ^ 0x6b1d) {
+            let big = unit(key ^ 0x51c3);
+            brash_shard(mesh, surface, p, 0.12 + 0.62 * big * big, key);
         }
     }
 }
@@ -1129,6 +1174,7 @@ pub(super) fn ice_mesh_with_partition(
     if state.broken != 0 {
         brash(&mut mesh, ctx, &surface);
     }
+    drifting_floes(&mut mesh, ctx, &surface);
     mesh
 }
 
@@ -1498,6 +1544,17 @@ mod tests {
     }
 
     #[test]
+    fn a_ragged_edge_leaves_ice_where_one_can_stand_on_it() {
+        for cover in (0..=1000).map(|i| i as f32 / 1000.) {
+            for off in [-1., -0.4, 0., 0.7, 1.] {
+                let moved = ragged(cover, off);
+                assert!((0. ..=1.).contains(&moved));
+                assert_eq!(moved >= ICE_EDGE, cover >= ICE_EDGE, "{cover} {off}");
+            }
+        }
+    }
+
+    #[test]
     fn fractured_ice_uses_the_continuous_cold_envelope() {
         let ctx = PitRoomContext {
             seed: DEFAULT_SEED,
@@ -1531,8 +1588,19 @@ mod tests {
         let mesh = ice_mesh(&ctx, &bed, field, &state, 21.);
         valid(&mesh);
         assert!(mesh.indices.len() > 150);
-        for &[x, _, z] in mesh.positions.as_chunks::<3>().0 {
-            assert!(state.at([x, z]) >= ICE_EDGE - 0.018);
+        let (points, _) = mesh.positions.as_chunks::<3>();
+        let (uvs, _) = mesh.uv.as_chunks::<2>();
+        let (loose, sheet): (Vec<_>, Vec<_>) = points
+            .iter()
+            .zip(uvs)
+            .partition(|(_, uv)| uv[0] >= BRASH_UV);
+        for ([x, _, z], _) in sheet {
+            assert!(state.at([*x, *z]) >= ICE_EDGE - 0.018);
+        }
+        // Pieces of it drift around, but not far.
+        assert!(loose.len() > 500);
+        for ([x, _, z], _) in loose {
+            assert!((2.5..10.).contains(&distance([*x, *z], [1.3, -0.9])));
         }
         let mut remote = state.clone();
         remote.broken = 1;

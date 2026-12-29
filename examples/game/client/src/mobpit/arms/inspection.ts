@@ -11,6 +11,7 @@ export function inspection(surface: HTMLElement) {
 	const rotate = (dx: number, dy: number) => {
 		yaw = (yaw + dx) % 360;
 		tilt = Math.min(90, Math.max(-90, tilt + dy));
+		surface.toggleAttribute('data-tilted', Math.abs(tilt) > 15);
 	};
 	const pan = (dx: number, dy: number) => {
 		const clamp = (v: number, extent: number) => {
@@ -35,6 +36,7 @@ export function inspection(surface: HTMLElement) {
 		yaw = tilt = x = y = 0;
 		scale = 1;
 		delete surface.dataset.zoom;
+		surface.removeAttribute('data-tilted');
 	}
 	surface.ondblclick = reset;
 	surface.oncontextmenu = (e) => e.preventDefault();

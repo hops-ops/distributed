@@ -1,23 +1,34 @@
-// The haze has been mixed in by depth, in one colour. It is brighter toward a
-// low sun, has the colour of a mountain before one, and the air of a cave is dark.
-fn cave_air(c:vec4<f32>)->vec4<f32> {
+// A thing in the haze of the weather. That of the temple is thicker.
+fn hazed(c:vec3<f32>,s:VertexOut)->vec3<f32> {
+    let thick=smoothstep(climate.fog.x,climate.fog.y,-s.view_position.z);
+    if thick<=0. {return c;}
+    if climate.caves[0].z>1.5 {return mix(c,climate.land.rgb,thick);}
+    let ray=s.position-u.camera.xyz;
+    let end=land_end(ray);
+    return mix(c,end*(1.-.94*underground(s.position)),thick*lost(length(ray),s.position.y));
+}
+// And as much of it as its room shows of itself. Behind the rest lies the land far off.
+fn seen_by(c:vec4<f32>,s:VertexOut,there:f32)->vec4<f32> {
+    let near=hazed(c.rgb,s);
+    if there>=1. {return vec4(near,c.a);}
+    return vec4(mix(air_at(s.position,climate.fog.y),near,there),c.a);
+}
+// The last step for what stands or moves in a room.
+fn of_room(c:vec4<f32>)->vec4<f32> {
     let s=fragment_surface;
-    let fog=smoothstep(u.fog_params.y,u.fog_params.z,-s.view_position.z);
-    if fog<=0. {return c;}
-    return vec4(c.rgb+fog*(air_at(s.position,u.fog_params.z)-u.fog_color.rgb),c.a);
+    return seen_by(c,s,present(s.position));
 }
-// The same for a program without such a last step. Its material asks for no fog.
-fn aired(c:vec4<f32>,s:VertexOut)->vec4<f32> {
-    let fog=smoothstep(climate.fog.x,climate.fog.y,-s.view_position.z);
-    if fog<=0. {return c;}
-    return vec4(mix(c.rgb,air_at(s.position,climate.fog.y),fog),c.a);
-}
+fn vanished(p:vec3<f32>)->bool {return present(p)<=0.;}
+// The same for the ground, and for what lies or grows on it.
+fn aired(c:vec4<f32>,s:VertexOut)->vec4<f32> {return seen_by(c,s,ground_present(s.position));}
+// Foam on the water leaves only the water.
+fn thinned(c:vec4<f32>,s:VertexOut)->vec4<f32> {return vec4(hazed(c.rgb,s),c.a*ground_present(s.position));}
 // What a thing goes over into that is `end` metres off.
 fn air_at(p:vec3<f32>,end:f32)->vec3<f32> {
-    if climate.caves[0].z>1.5 {return u.fog_color.rgb;} // the temple has its own haze
     let ray=p-u.camera.xyz;
-    var air=behind(ray);
     let hill=hidden(ray);
+    var air=vec3(0.);
+    if hill<1. {air=behind(ray);}
     if hill>0. {
         // As far as the end of the haze, or to where the plain is nearer.
         let far=ray*min(max(1.,end/length(ray)),max(1.,u.camera.y)/max(-ray.y,.0001));

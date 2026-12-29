@@ -16,6 +16,7 @@ import type { Scene } from '@babylonjs/core/scene';
 import { OceanFrames, type NativeOcean } from './fallback-ocean.ts';
 import { HABITAT_SUN } from './fallback-water.ts';
 import { HabitatSky, type NativeSky } from './fallback-sky.ts';
+import { rendererScript, rendererWasm, type RendererBindings } from './renderer-assets.ts';
 
 interface NativeMesh {
 	positions(): Float32Array;
@@ -36,8 +37,7 @@ interface NativeSurface {
 	normal(): Uint8Array;
 	free(): void;
 }
-interface NativeHabitat {
-	default(): Promise<unknown>;
+interface NativeHabitat extends RendererBindings {
 	FallbackOcean?: NativeOcean;
 	FallbackSky?: NativeSky;
 	fallbackRoom(seed: number, x: number, y: number, near: boolean, plants?: string): NativeRoom;
@@ -242,15 +242,14 @@ export type HabitatDressing = {
  * normal on a Babylon-only build and silently leaves the grid client intact. */
 export async function loadFallbackHabitat(scene: Scene, params: URLSearchParams): Promise<FallbackHabitat | undefined> {
 	try {
-		const url = '/mobpit-renderer/mobpit_renderer.js';
-		const response = await fetch(url, { method: 'HEAD' });
+		const response = await fetch(rendererScript, { method: 'HEAD' });
 		if (!response.ok || !response.headers.get('content-type')?.includes('javascript')) return undefined;
 		// The renderer is a public Wasm-pack artifact. Vite's import rewrite
 		// cannot transform it. Use the same native module loader as WebGPU.
 		const importGlue = new Function('url', 'return import(url)') as (url: string) => Promise<NativeHabitat>;
-		const native = await importGlue(url);
+		const native = await importGlue(rendererScript);
 		if (typeof native.fallbackRoom !== 'function' || typeof native.fallbackSurface !== 'function') return undefined;
-		await native.default();
+		await native.default({ module_or_path: rendererWasm });
 		if (scene.isDisposed) return undefined;
 		return new FallbackHabitat(scene, native, params);
 	} catch {

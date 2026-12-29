@@ -116,7 +116,7 @@ impl Finishes {
         .map_err(|e| e.to_string())?;
         let mut mat = MeshStandardMaterial::default();
         let p = &mut mat.properties;
-        p.vertex_colors = true;
+        p.fog = false;
         p.side = Side::Double;
         p.vertex_program = Some(Arc::new(program));
         p.shadow_program = Some(Arc::new(

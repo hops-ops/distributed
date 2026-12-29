@@ -47,8 +47,14 @@ fn room_light(p:vec3<f32>,n:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
     // in, and least of all from under a storm.
     let dull=(1.-.25*climate.air.x)*(1.-mix(.6,.3,used)*climate.air.z);
     // Right at a door it is not that much brighter, or a picture would burn out there.
-    let day=mix(.62,1.85,used)*pow(falls(p,n,0),.65);
-    var light=1.25*day/(1.+.35*day)*dull*(1.-.6*on)*vec3(1.03,1.,.95)*outside;
+    let sky=falls(p,n,0);
+    // A patch of sun on boards throws warm light on. White walls take some of its color,
+    // and an eye gets used to most of the rest.
+    let sunny=.5*climate.solar.w*falls(p,n,1970);
+    let day=mix(.62,1.85,used)*pow(sky+sunny,.65);
+    let warm=vec3(1.13,1.,.84)*mix(vec3(1.),climate.solar.rgb,.35);
+    let tint=mix(vec3(1.,1.,.98),warm,sunny/max(sky+sunny,1.e-4));
+    var light=1.25*day/(1.+.35*day)*dull*(1.-.6*on)*tint*outside;
     if on>0. {light+=on*pow(falls(p,n,500),.8)*LAMP;}
     return light;
 }
@@ -71,20 +77,28 @@ fn streetlight(p:vec3<f32>,n:vec3<f32>)->vec3<f32> {
     for(var i=0;i<i32(climate.lamps[0].x);i++) {
         let lamp=climate.lamps[1+2*i];
         let to=lamp.xyz-p; let far=dot(to,to);
-        if far>256. || dot(n,to)< -.09*sqrt(far) {continue;}
         let side=climate.lamps[2+2*i];
+        let most=select(256.,1296.,side.w<0.);
+        if far>most || dot(n,to)< -.09*sqrt(far) {continue;}
         let ray=to/sqrt(far);
         let out=dot(-ray.xz,side.xy);
         // A flame shines all around as far as the wall lets it, a window ahead, and
         // a flat lamp has a hood over it.
-        let size=4.*side.z*side.w;
+        let size=4.*side.z*max(side.w,0.);
         var much=select(max(out,0.),smoothstep(-.12,.05,out),size<.2);
         if side.w<.1 {much=smoothstep(-.05,.45,ray.y);}
-        let edge=1.-far/256.;
-        sum+=flame_color(lamp.xyz)*lamp.w*much*edge*edge*max(.92*dot(n,ray)+.08,0.)/(far+.3+size);
+        var facing=max(.92*dot(n,ray)+.08,0.); var soft=.3+size;
+        // An eye gets used to a headlamp: what is close does not blind it. A road throws
+        // much of the light back where it came from, though it falls nearly along it.
+        if side.w<0. {
+            much=headlight(side,-ray,sqrt(far));
+            facing=3.6*smoothstep(-.09,.03,dot(n,ray)); soft=150.;
+        }
+        let edge=1.-far/most;
+        sum+=lamp_light(lamp,side)*much*edge*edge*facing/(far+soft);
     }
     // Light that has gone from wall to wall and through the wet air is everywhere.
-    let stray=vec3(.034,.024,.015)*(.6+.4*n.y)*step(1.,climate.lamps[0].x);
+    let stray=vec3(.034,.024,.015)*(.6+.4*n.y)*climate.lamps[0].y;
     return on*(sum*.31830989+stray);
 }
 // What a wet street shows of them, where the eye's ray goes off along `ray`. Each
@@ -104,10 +118,11 @@ fn gleam(p:vec3<f32>,ray:vec3<f32>,rough:f32)->vec3<f32> {
         let x=dot(miss,across); let y=length(miss-across*x);
         let blur=far*rough*vec2(.10+.6*ray.y,1.);
         let turned=select(1.,abs(side.x*across.z-side.y*across.x),any(side.xy!=vec2(0.)));
-        let half=vec2(side.z*max(turned,.1),side.w);
+        let half=vec2(side.z*max(turned,.1),select(side.w,side.z,side.w<0.));
         let wide=half*half+blur*blur;
-        let front=smoothstep(-.12,.05,dot(-ray.xz,side.xy));
-        sum+=flame_color(lamp.xyz)*lamp.w*front*exp(-(x*x/wide.x+y*y/wide.y))/(3.14159265*sqrt(wide.x*wide.y));
+        var front=smoothstep(-.12,.05,dot(-ray.xz,side.xy));
+        if side.w<0. {front*=.004+headlight(side,-ray,0.);}
+        sum+=lamp_light(lamp,side)*front*exp(-(x*x/wide.x+y*y/wide.y))/(3.14159265*sqrt(wide.x*wide.y));
     }
     return on*sum;
 }

@@ -1,12 +1,11 @@
 // The pit's unorm canvas takes display RGB. glTF PBR yields linear light, and
-// the renderer has mixed its fog into that. Here it is taken out, and mixed in
-// again as display RGB, in the colour of what is behind.
+// the renderer may have mixed its fog into that. Here it is taken out, and mixed in
+// again as display RGB.
 fn transform_output(value:vec4<f32>)->vec4<f32>{
     let p=fragment_surface.view_position;
     let fog=select(0.,smoothstep(u.fog_params.y,u.fog_params.z,-p.z),u.fog_params.x==1.);
-    var haze=vec3(0.);
-    if fog>0. {haze=air_at(fragment_surface.position,u.fog_params.z);}
-    if fog>=.99999 {return vec4(haze,value.a);}
+    if vanished(fragment_surface.position) {discard;}
+    if fog>=.99999 {return vec4(u.fog_color.rgb,value.a);}
     var linear=(value.rgb-u.fog_color.rgb*fog)/(1.-fog);
     // Positive cutaway distances belong to the local pilot.
     if u.custom[3].w>0. {
@@ -15,7 +14,12 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     }
     // A peer crossing the camera must not block the controlled player.
     if u.custom[3].w<0. {
-        let coverage=smoothstep(.19,.68,length(p));
+        // Ground portraits fade the owner from -2 (out) to -1. Peers
+        // keep the ordinary cutaway at -1. The falconer uses -0.5 so
+        // the face beside a perched bird stays solid at portrait zoom.
+        let d=length(p);
+        let coverage=select((2.+u.custom[3].w)*smoothstep(.19,.68,d),
+                            smoothstep(.13,.31,d),u.custom[3].w>-.75);
         let pattern=fract(52.9829189*fract(dot(floor(fragment_surface.clip.xy),vec2(.06711056,.00583715))));
         if coverage<=pattern {discard;}
     }
@@ -47,5 +51,5 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     if kind==5. {coverage=smoothstep(.07,.81,vesper_coverage);}
     if kind==6. && u.custom[8].w==1. {coverage=1.-.48*u.custom[7].y;}
     if kind==7. {coverage=.62;}
-    return vec4(mix(hit,haze,fog),coverage);
+    return of_room(vec4(mix(hit,u.fog_color.rgb,fog),coverage));
 }

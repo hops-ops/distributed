@@ -3,7 +3,8 @@ import { BINDINGS, type Device, glyph, padLabel } from './bindings.ts';
 import { codeAt, describe, fit, fitted, partsFor, PLACES, withCode, type Place } from './attachments.ts';
 import { ORDER } from './command.ts';
 import { type Kit, POUCH_PLACES, PRIMARIES, SIDEARMS } from './loadout.ts';
-import { gun, type GunId } from './loadouts.ts';
+import { gun, type Gun, type GunId } from './loadouts.ts';
+import { rangeCard } from './range.ts';
 import { inspection } from './inspection.ts';
 import { panelPad } from './panel-pad.ts';
 import type { Gunplay } from './gunplay.ts';
@@ -16,6 +17,18 @@ import type { Destination } from './yard-site.ts';
 import type { WardenLog } from './warden.ts';
 
 type Tab = 'bench' | 'controls' | 'travel';
+
+function ballistics(g: Gun) {
+	const stations = rangeCard(g);
+	const row = (name: string, key: 'torso' | 'head' | 'ms' | 'cm') =>
+		`<tr><th scope="row">${name}</th>${stations.map(({ hit }) => hit
+			? `<td>${hit[key]}</td>`
+			: '<td aria-label="Out of range">—</td>').join('')}</tr>`;
+	return `<table class="fp-ballistics" aria-label="Direct hits at the marked distances with level aim">
+		<thead><tr><th>${g.pellets > 1 ? 'Per pellet' : 'Direct hit'}</th>${stations.map(s => `<th scope="col">${s.metres} m</th>`).join('')}</tr></thead>
+		<tbody>${row('Torso · HP', 'torso')}${row('Head · HP', 'head')}
+		${g.speed ? row('Flight · ms', 'ms') + row('Drop · cm', 'cm') : ''}</tbody></table>`;
+}
 const sites = {
 	field: {
 		name: 'Mob Pit',
@@ -266,6 +279,7 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 				<label>Build seed <input type="number" min="0" max="4294967295" data-number value="${seed}"><button data-act="roll">Shuffle</button></label>
 				<h3>Fittings <span>${PLACES.filter((p) => codeAt(parts, p)).length} / 3</span></h3>
 				${PLACES.map((place) => socket(place, parts)).join('') || '<p>Integral optic and power cell</p>'}
+				${ballistics(g)}
 				<h3>Quick swap</h3>${kitPicker('primary', PRIMARIES)}${kitPicker('sidearm', SIDEARMS)}
 				<label>Grenade<select data-kit="grenade"><option value="0">Fragmentation</option><option value="1" ${kit.grenade ? 'selected' : ''}>Sticky</option></select></label>
 				<label>Pouch<select data-kit="smoke">${[0, 1, 2].map((n) => `<option value="${n}" ${kit.smoke === n ? 'selected' : ''}>${POUCH_PLACES - n} explosive · ${n} smoke</option>`).join('')}</select></label>
@@ -479,8 +493,8 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 		},
 		show(on: boolean, blocked: boolean) {
 			document.body.classList.toggle('fp-active', on && !blocked);
-			field.hidden = !on || blocked || panel.open;
-			launch.hidden = on || blocked;
+			field.toggleAttribute('hidden', !on || blocked || panel.open);
+			launch.toggleAttribute('hidden', on || blocked);
 		},
 		update(f: Frame) {
 			const s = settings.values,
@@ -508,16 +522,16 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 			line(heading, String(degree).padStart(3, '0') + '°');
 			line(state, f.now < expires ? message : f.status);
 			threatsAt(f);
-			marker.hidden = f.now > until;
-			scope.hidden = !f.flat;
-			fuse.hidden = !f.fuse;
+			marker.toggleAttribute('hidden', f.now > until);
+			scope.toggleAttribute('hidden', !f.flat);
+			fuse.toggleAttribute('hidden', !f.fuse);
 			if (f.fuse) {
 				line(seconds, f.fuse.toFixed(1) + 's');
 				fuse.style.setProperty('--time', pct(f.fuse / grenade(0).fuse));
 				fuse.classList.toggle('urgent', f.fuse < 1.2);
 			}
-			reticle.hidden = p.ads > 0.58 || !!p.flourish || p.raise < 0.93 || f.hp <= 0 || !!f.fuse;
-			reticle.dataset.shape = s.reticleShape;
+			reticle.toggleAttribute('hidden', p.ads > 0.58 || !!p.flourish || p.raise < 0.93 || f.hp <= 0 || !!f.fuse);
+			if (reticle.dataset.shape !== s.reticleShape) reticle.dataset.shape = s.reticleShape;
 			reticle.style.setProperty('--t', s.reticleThickness + 'px');
 			reticle.style.setProperty('--s', s.reticleSize + 'px');
 			reticle.style.setProperty('--gap', Math.min(96, Math.max(4, f.gap)) + 'px');
@@ -530,7 +544,7 @@ export function createHud(actions: Controls, signal: AbortSignal) {
 				get('.fp-keys').hidden = !showKeys;
 			}
 			line(prompt, f.locked ? '' : f.device !== 'keyboard' ? '' : f.drag ? 'Drag to look' : 'Click to capture mouse');
-			guide.hidden = !f.card;
+			guide.toggleAttribute('hidden', !f.card);
 			if (f.card && lastGuide !== f.card.text) {
 				lastGuide = f.card.text;
 				line(guide, `${f.card.index}/${f.card.total}    ${f.card.text}    ·    ${f.card.skip}`);

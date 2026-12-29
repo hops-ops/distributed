@@ -1,6 +1,10 @@
 //! One set of environmental GPU resources per device. Rooms own their meshes.
 use super::*;
-use crate::{actors, architecture, skyline::Rims};
+use crate::{
+    actors, architecture,
+    country::{self, Country},
+    skyline::Rims,
+};
 use distributed_game_three::three_rs_wasm::material::{Filter, MeshStandardMaterial, Wrapping};
 use distributed_game_three::three_rs_wasm::math::Vector2;
 use distributed_game_three::three_rs_wasm::shadow::ShadowProgram;
@@ -10,23 +14,34 @@ use distributed_game_world::masonry::daylight;
 use distributed_game_world::{combustion::Hearth, surface, weather::Atmosphere};
 use game_sim::mobpit::meadow::Clearings;
 
-const FIELD_BYTES: usize = size_of::<atmosphere::Snapshot>()
+// Keep Climate's two changing spans on either side of the indoor light map.
+// Both the table and the GPU buffer start zeroed.
+const HOUSE_OFFSET: usize = size_of::<atmosphere::Snapshot>()
     + size_of::<crate::region::Swatches>()
     + (tracks::PRINTS + burns::BURNS) * 16
-    + size_of::<Caves>()
-    + size_of::<House>()
+    + size_of::<Caves>();
+const AFTER_HOUSE: usize = HOUSE_OFFSET + size_of::<House>();
+const FIELD_BYTES: usize = AFTER_HOUSE
     + size_of::<traffic::Contacts>()
     + size_of::<quadruped::Contacts>()
     + size_of::<Lamps>()
     + size_of::<Rims>()
+    + size_of::<country::Page>()
+    + size_of::<Present>()
     + size_of::<[f32; 4]>()
     + deposits::SIZE
     + SHELTER_BYTES
-    + size_of::<[[f32; 4]; 2]>();
+    + OVERCAST_BYTES;
+// What a browser has to allow for one block of uniforms, and most allow no more.
+const _: () = assert!(FIELD_BYTES <= 65_536);
 const SHELTER_BYTES: usize = 16 + rain::Shelter::SIDE * rain::Shelter::SIDE;
+const OVERCAST_BYTES: usize = size_of::<[[f32; 4]; 2]>();
 
 mod verge;
 use verge::{verge_page, VergeAddress, ROAD_BYTES, ROAD_HEADER, ROAD_PAGE, ROAD_SLOTS};
+
+/// How much of itself each of the rooms around the hero shows, as climate.wgsl reads it.
+pub(super) type Present = [[f32; 4]; 7];
 
 /// Up to four caves around the hero, as climate.wgsl reads them.
 pub(super) type Caves = [[f32; 4]; 8];
@@ -36,14 +51,15 @@ const HOUSE: usize = 2
     + 2 * daylight::ALL
     + daylight::GLOW * daylight::GLOW / 4
     + daylight::WALLS[0] * daylight::WALLS[1]
-    + daylight::ALL / 2;
+    + daylight::ALL / 2
+    + daylight::ALL;
 
 /// How many lamps there are, and for each where it is, its light, which way it
 /// shines, and half of its size, as climate.wgsl reads them.
 pub(super) type Lamps = [[f32; 4]; 1 + 2 * LAMPS];
 const LAMPS: usize = 40;
 
-/// The lamps of a town that give an eye the most light, in the scene's axes.
+/// The lamps of a town and of vehicles that give an eye the most light, in the scene's axes.
 pub(super) fn lamps(all: impl Iterator<Item = Lamp>, eye: Vector3) -> Lamps {
     let eye = [eye.x, eye.y, eye.z].map(|v| v as f32);
     let share = |l: &Lamp| {
@@ -56,6 +72,8 @@ pub(super) fn lamps(all: impl Iterator<Item = Lamp>, eye: Vector3) -> Lamps {
     let least = all.get(LAMPS).map_or(0., |l| l.0);
     let mut rows = [[0.; 4]; _];
     rows[0][0] = all.len().min(LAMPS) as f32;
+    // Only a town lights the air all around.
+    rows[0][1] = f32::from(all.iter().any(|(_, l)| l.half[1] >= 0.));
     for (to, (share, l)) in rows[1..].as_chunks_mut::<2>().0.iter_mut().zip(all) {
         let near = (3. * (1. - least / share)).clamp(0., 1.);
         let ([x, y, z], [u, v], [wide, high]) = (l.at, l.out, l.half);
@@ -85,6 +103,7 @@ pub(super) struct Environment {
     pub(super) road_due: bool,
     pub trails: traffic::trails::Trails,
     pub warning: Arc<Material>,
+    pub stroke: Arc<Material>,
     pub water: water::WaterRenderer,
     pub cascades: cascade::CascadeRenderer,
     pub reef: reef::ReefRenderer,
@@ -93,12 +112,16 @@ pub(super) struct Environment {
     /// Strength of the aurora and of glowing plankton at the viewer.
     pub wonder: [f32; 4],
     pub caves: Caves,
-    pub house: House,
+    pub present: Present,
+    /// Where haze begins, where it is complete and how far plants are drawn (m).
+    pub haze: [f64; 3],
+    house: House,
     /// The map of its roofs, and which way its room lies.
     pub shelter: Option<((i32, i32), [f32; 2])>,
     pub contacts: traffic::Contacts,
     pub lamps: Lamps,
     pub companions: quadruped::Contacts,
+    pub footfalls: audio::Footfalls,
     pub fire: fire::Flames,
     pub wildfire: wildfire::Wildfire,
     pub magma: magma::Magma,
@@ -119,6 +142,9 @@ pub(super) struct Environment {
     /// Whether the hero is down in the temple, out of the weather.
     pub below: bool,
     pub vista: vista::Vista,
+    country: Country,
+    pub grove: grove::Grove,
+    pub landmarks: landmark::Landmarks,
     pub tracks: tracks::Tracks,
     pub burns: burns::Burns,
     pub finishes: finishes::Finishes,
@@ -164,8 +190,9 @@ async fn dome(gpu: &GpuApp, field: &GpuBuffer, pages: &GpuBuffer) -> Result<Arc<
     let mut mat = MeshBasicMaterial::default();
     let p = &mut mat.properties;
     let source = format!(
-        "{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}",
         include_str!("climate.wgsl"),
+        include_str!("country.wgsl"),
         include_str!("aurora.wgsl"),
         panorama::shader(1),
         include_str!("sky.wgsl")
@@ -249,11 +276,12 @@ fn actor_geometry(actor: actors::Actor) -> Result<Arc<BufferGeometry>, String> {
 }
 
 impl Environment {
-    pub async fn new(gpu: &mut GpuApp) -> Result<Self, String> {
+    pub async fn new(gpu: &mut GpuApp, statues: Option<js_sys::Promise>) -> Result<Self, String> {
         let field = overcast::field(gpu, FIELD_BYTES);
         let maps = surface::substrate(0x5eeda111);
         let mut ground = MeshStandardMaterial::default();
         ground.properties.vertex_colors = true;
+        ground.properties.fog = false;
         // Six tiles to a room, laid out by the ground's second coordinates.
         // The first ones name its rock.
         let paint = |data| -> Result<Arc<Texture>, String> {
@@ -320,7 +348,7 @@ impl Environment {
             .map_err(|e| e.to_string())?;
         let grass = grass::Grass::new(gpu, &field, &wildfire.scorch, &verge).await?;
         let bank = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
             distributed_game_world::grass::CANOPY,
             water::SHORE_SHADER,
@@ -331,6 +359,7 @@ impl Environment {
             include_str!("snow.wgsl"),
             include_str!("soil.wgsl"),
             include_str!("sunlight.wgsl"),
+            include_str!("country.wgsl"),
             include_str!("vista.wgsl")
         );
         let gravel = gpu
@@ -345,6 +374,7 @@ impl Environment {
         // 16 per-draw constants. No vertex buffer is recreated for a step.
         let mut armor = MeshStandardMaterial::default();
         armor.properties.vertex_colors = true;
+        armor.properties.fog = false;
         armor.properties.flat_shading = true;
         armor.properties.side = Side::Double;
         let gait = include_str!("gait.wgsl");
@@ -357,7 +387,9 @@ impl Environment {
         );
         let depth =
             format!("{gait}\nfn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{{return base;}}");
-        let (terrain, ground_shadow, program, armor_shadow, warning_program) =
+        let bindings = [&field];
+        let stroke = concat!(include_str!("climate.wgsl"), include_str!("stroke.wgsl"));
+        let (terrain, ground_shadow, program, armor_shadow, warning_program, stroke_program) =
             futures_util::try_join!(
                 async {
                     ShaderProgram::with_surface_texture_types(
@@ -404,6 +436,7 @@ impl Environment {
                 },
                 ShadowProgram::new(gpu.renderer(), &depth),
                 ShaderProgram::new(gpu.renderer(), include_str!("warning.wgsl"), &[]),
+                ShaderProgram::new(gpu.renderer(), stroke, &bindings),
             )
             .map_err(|e| e.to_string())?;
         ground.properties.vertex_program = Some(Arc::new(terrain));
@@ -417,17 +450,23 @@ impl Environment {
         warning.properties.force_single_pass = true;
         warning.properties.side = Side::Double;
         warning.properties.depth_write = false;
+        let mut stroke = warning.clone();
+        stroke.properties.vertex_colors = false;
         warning.properties.vertex_program = Some(Arc::new(warning_program));
-        let (fire, rain, lightning, tornado, underwater, looks, wood, lantern) = futures_util::try_join!(
-            fire::Flames::prepare(gpu, &field),
-            rain::Rain::prepare(gpu, &field),
-            lightning::Lightning::prepare(gpu, &field, &pages),
-            storm::Tornado::prepare(gpu, &field, &grain),
-            underwater::Underwater::prepare(gpu, &field),
-            look::Looks::prepare(gpu, &field),
-            wood::Wood::prepare(gpu, &field),
-            lantern::Lantern::prepare(gpu, &field),
-        )?;
+        stroke.properties.vertex_program = Some(Arc::new(stroke_program));
+        let (fire, rain, lightning, tornado, underwater, looks, wood, lantern, grove, landmarks) =
+            futures_util::try_join!(
+                fire::Flames::prepare(gpu, &field),
+                rain::Rain::prepare(gpu, &field),
+                lightning::Lightning::prepare(gpu, &field, &pages),
+                storm::Tornado::prepare(gpu, &field, &grain),
+                underwater::Underwater::prepare(gpu, &field),
+                look::Looks::prepare(gpu, &field),
+                wood::Wood::prepare(gpu, &field),
+                lantern::Lantern::prepare(gpu, &field),
+                grove::Grove::prepare(gpu, &field),
+                landmark::Landmarks::prepare(gpu, &field),
+            )?;
         let fire = fire(gpu)?;
         let rain = rain(gpu)?;
         let lightning = lightning(gpu)?;
@@ -456,19 +495,14 @@ impl Environment {
         light.position = Vector3::new(-53., 58., -36.);
         let shade = shade::Shade::new(gpu)?;
         Ok(Self {
-            // It takes too long to carve one while somebody plays.
-            guardians: (1..=4)
-                .map(|tier| {
-                    (0..3)
-                        .map(|lod| guardians::Statue::new(tier, lod))
-                        .collect()
-                })
-                .collect::<Result<_, _>>()?,
+            guardians: guardians::load(statues).await?,
             foundry_fx,
             tracks: tracks::Tracks::default(),
             burns: burns::Burns::default(),
             looks: looks(gpu)?,
             wood: wood(gpu)?,
+            grove: grove(gpu)?,
+            landmarks: landmarks(gpu)?,
             lantern: lantern(gpu)?,
             temple,
             grotto,
@@ -481,6 +515,7 @@ impl Environment {
             trails: traffic::trails::Trails::new(gpu, &field).await?,
             below: false,
             vista,
+            country: Country::default(),
             star,
             cascades,
             reef,
@@ -488,11 +523,14 @@ impl Environment {
             cold: 0.,
             wonder: [0.; 4],
             caves: Default::default(),
+            present: Default::default(),
+            haze: [36., 106., room_window::HABITAT_REACH],
             house: [[0.; 4]; HOUSE],
             shelter: None,
             contacts: traffic::EMPTY,
             lamps: [[0.; 4]; _],
-            companions: quadruped::EMPTY,
+            companions: Default::default(),
+            footfalls: audio::Footfalls::default(),
             view_sword: actor_geometry(actors::view_sword())?,
             cover,
             grass,
@@ -519,6 +557,7 @@ impl Environment {
             traffic,
             road_due: false,
             warning: Arc::new(Material::Basic(warning)),
+            stroke: Arc::new(Material::Basic(stroke)),
             water,
             fire,
             wildfire,
@@ -557,6 +596,19 @@ impl Environment {
         self.clouds.set_profile(settings)
     }
 
+    /// Wall damage, a change of rooms or leaving a building can change the
+    /// table. Camera motion and the time of day alone do not.
+    pub fn set_house(&mut self, gpu: &GpuApp, next: &House) -> Result<(), String> {
+        let bytes: &[u8] = bytemuck::cast_slice(next);
+        if bytes != bytemuck::cast_slice::<_, u8>(&self.house) {
+            self.field
+                .write(gpu.renderer(), HOUSE_OFFSET as u64, bytes)
+                .map_err(|e| e.to_string())?;
+            self.house.copy_from_slice(next);
+        }
+        Ok(())
+    }
+
     pub fn set_storm(
         &mut self,
         frame: Option<StormFrame>,
@@ -587,6 +639,7 @@ impl Environment {
         sky: &mut Sky,
         boss_distance: u8,
         distance: f32,
+        portrait_span: f32,
         origin: Vector3,
         listener: Vector3,
     ) -> Result<(), String> {
@@ -686,9 +739,11 @@ impl Environment {
             .map_err(|e| e.to_string())?
             .position;
         values[17][3] = eye.y as f32;
-        if let Some(Fog::Linear { near, far, .. }) = gpu.scene().fog {
-            values[18][..2].copy_from_slice(&[near as f32, far as f32]);
+        if self.below {
+            values[17][..3].copy_from_slice(&temple::HAZE);
         }
+        values[18][..3].copy_from_slice(&self.haze.map(|v| v as f32));
+        values[18][3] = portrait_span;
         // The underwater compositor and wave underside share the camera's
         // actual position against the surveyed free surface.
         values[2][3] = self
@@ -707,7 +762,7 @@ impl Environment {
             .advance(gpu, self.storm.as_ref(), origin, &self.cycle)?;
         self.underwater
             .advance(gpu, self.submerged, origin, eye, dt)?;
-        let mut bytes = [0; FIELD_BYTES];
+        let mut header = [[0.; 4]; HOUSE_OFFSET / 16];
         let region = self.finishes.region.unwrap_or_default();
         // What falls fills them in sooner than the wind.
         self.tracks
@@ -718,29 +773,45 @@ impl Environment {
             .uniforms(origin)
             .chain(std::iter::repeat([0.; 4]));
         let uniforms = values
-            .iter()
-            .chain(&region)
-            .copied()
+            .into_iter()
+            .chain(region)
             .chain(prints.take(tracks::PRINTS))
             .chain(self.burns.uniforms(origin))
-            .chain(self.caves)
-            .chain(self.house)
-            .chain([self.wood.near])
-            .chain(self.contacts)
-            .chain(self.companions.into_iter().flatten())
-            .chain(self.lamps)
-            .chain(self.vista.rims(eye))
-            .flatten();
-        for (v, dst) in uniforms.zip(bytes.as_chunks_mut::<4>().0) {
-            dst.copy_from_slice(&v.to_le_bytes());
+            .chain(self.caves);
+        for (dst, row) in header.iter_mut().zip(uniforms) {
+            *dst = row;
         }
-        let (rest, clouded) = bytes.split_at_mut(FIELD_BYTES - 32);
+        self.field
+            .write(gpu.renderer(), 0, bytemuck::cast_slice(&header))
+            .map_err(|e| e.to_string())?;
+
+        let mut tail = [0; FIELD_BYTES - AFTER_HOUSE];
+        // The compute pass fills the cloud maps just beyond this CPU span.
+        let (weather, clouded) = tail.split_at_mut(FIELD_BYTES - AFTER_HOUSE - OVERCAST_BYTES);
         let overcast = overcast::corners(eye).into_iter().chain([eye.x, eye.z]);
         for (v, dst) in overcast.zip(clouded.as_chunks_mut::<4>().0) {
             *dst = (v as f32).to_le_bytes();
         }
-        let from = rest.len() - deposits::SIZE - SHELTER_BYTES;
-        let (deposits, shelter) = rest[from..].split_at_mut(deposits::SIZE);
+        let end = weather.len() - deposits::SIZE - SHELTER_BYTES;
+        let (rows, rest) = weather.split_at_mut(end);
+        let rims = self.vista.rims(eye);
+        let land = self.country.around(self.verge_seed, (focus.x, focus.y));
+        let mut offset = 0;
+        for part in [
+            std::slice::from_ref(&self.wood.near),
+            &self.contacts,
+            bytemuck::cast_slice(&self.companions),
+            &self.lamps,
+            &rims,
+            bytemuck::cast_slice(land),
+            &self.present,
+        ] {
+            let bytes = bytemuck::cast_slice(part);
+            rows[offset..offset + bytes.len()].copy_from_slice(bytes);
+            offset += bytes.len();
+        }
+        debug_assert_eq!(offset, rows.len());
+        let (deposits, shelter) = rest.split_at_mut(deposits::SIZE);
         deposits.copy_from_slice(self.deposits.bytes());
         let over = self
             .shelter
@@ -753,7 +824,7 @@ impl Environment {
             shelter[16..].copy_from_slice(&map.heights);
         }
         self.field
-            .write(gpu.renderer(), 0, &bytes)
+            .write(gpu.renderer(), AFTER_HOUSE as u64, &tail)
             .map_err(|e| e.to_string())?;
         self.clouds
             .cast(gpu, &self.cycle, eye, origin, values[12])?;
@@ -997,7 +1068,7 @@ impl Environment {
             "uv2",
             Attribute::F32(BufferAttribute::new(centers, 2, false).map_err(|e| e.to_string())?),
         );
-        set_layer_colors(&mut stone, &structures.colors, tags)?;
+        set_stone_colors(&mut stone, &structures.colors, tags)?;
         let handle = gpu
             .spawn_with_material(
                 root,
@@ -1012,7 +1083,7 @@ impl Environment {
         shards::put(gpu, root, &self.shards, &structures.shards)?;
         let (lamps, rooms) = (works.lamps, works.rooms);
         let [works, panes] = [(ruin::SOLID, works.solid), (ruin::PANES, works.panes)]
-            .map(|(look, skin)| ruin::put(gpu, root, &self.fronts, look, skin, &[]));
+            .map(|(look, skin)| ruin::put_front(gpu, root, &self.fronts, look, skin));
         let works = works?
             .map(|node| clip::Surface::mounted(gpu, node))
             .transpose()?;

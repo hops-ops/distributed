@@ -62,7 +62,7 @@ test(
 		try {
 			// Only Habitats draws the held weapon into the sun's shadow map.
 			const open = (name, world) =>
-				openPit(server, 'webgpu', name, 'pit.0.0', { world, explore: '1', debug: '0', s6k: '0' }, listen);
+				openPit(server, 'webgpu', name, 'pit.0.0', { world, explore: '1', debug: '0' }, listen);
 			const scout = await open('Scout', 'habitats'),
 				hunter = await open('Hunter', 'grid');
 			const a = hunter.page,
@@ -127,7 +127,10 @@ test(
 			await a.locator('[data-number]').press('Tab');
 			// A workbench preview uses the fitted muzzle without spending a
 			// round, announcing a shot to peers, or changing the serial.
+			const torso = a.locator('.fp-ballistics tbody tr').first().locator('td');
+			assert.deepEqual(await torso.allTextContents(), ['27', '27', '21', '19']);
 			await a.locator('[data-fit="4"]').click();
+			assert.deepEqual(await torso.allTextContents(), ['27', '25', '19', '19']);
 			const audition = a.locator('[data-act="audition"]');
 			await audition.click();
 			const [report] = await cues(a, 'shot');
@@ -294,7 +297,7 @@ test(
 				'webgpu',
 				'Bench',
 				'pit.0.0',
-				{ yard: '1', debug: '0', s6k: '0', world: 'grid' },
+				{ yard: '1', debug: '0', world: 'grid' },
 				listen
 			);
 			await page.waitForFunction(() => window.mobpit.renderer.firearmStats()[3] > 2);
@@ -309,7 +312,10 @@ test(
 			assert.equal(await page.locator('.fp-panel[open]').getAttribute('data-tab'), 'bench');
 			await pressPad(page, 15);
 			await pressPad(page, 0);
-			assert.equal((await stats(page)).id, 'rifle');
+			const selection = await stats(page);
+			assert.equal(selection.id, 'rifle');
+			await page.waitForFunction((n) => window.mobpit.renderer.firearmStats()[3] > n, selection.gpu[3]);
+			assert.equal((await stats(page)).gpu[0], 3, 'the next workbench frame must show the selected rifle');
 			await pressPad(page, 13);
 			await pressPad(page, 13);
 			await pressPad(page, 15);

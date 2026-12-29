@@ -77,13 +77,13 @@ async fn program(
     .await
     .map_err(|e| e.to_string())?;
     let mut material = MeshBasicMaterial::default();
+    material.properties.fog = false;
     material.properties.vertex_program = Some(Arc::new(shader));
     material.properties.vertex_colors = true;
     material.properties.side = Side::Double;
     material.properties.transparent = transparent;
     material.properties.depth_write = !transparent;
     material.properties.force_single_pass = true;
-    material.properties.fog = true;
     Ok(Arc::new(Material::Basic(material)))
 }
 
@@ -108,6 +108,7 @@ async fn lit(
             .await
             .map_err(|e| e.to_string())?;
     let mut material = MeshStandardMaterial::default();
+    material.properties.fog = false;
     material.properties.vertex_program = Some(Arc::new(program));
     material.properties.vertex_colors = true;
     material.properties.side = Side::Double;
@@ -408,6 +409,13 @@ impl RoomCascade {
 
     pub fn site(&self) -> Option<[f32; 2]> {
         self.fall.as_ref().map(|fall| fall.site.pool)
+    }
+
+    /// Whether the water at a place is too wild for a plant.
+    pub fn churns(&self, at: [f32; 2]) -> bool {
+        self.fall.as_ref().is_some_and(|Fall { site, .. }| {
+            (at[0] - site.pool[0]).hypot(at[1] - site.pool[1]) < 1.6 * site.width
+        })
     }
 
     pub fn conditions(&self) -> Option<[f32; 2]> {
