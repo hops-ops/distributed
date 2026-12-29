@@ -53,9 +53,13 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let joint=round(s.uv.x);
     let coord=vec2((s.uv.x-joint)*2.5,s.uv.y);
     let side=abs(coord.x);
-    let vane=joint==1. || joint==2.;
+    let vane=joint==1. || joint==2. || joint>=16.;
+    let cover=joint==14.;
     let bias=select(4.,8.,vane);
     let barb=s.uv.y*select(16.,55.,vane)-side*bias;
+    let dx=dpdx(coord);
+    let dy=dpdy(coord);
+    let under=dy.x*dx.y<dy.y*dx.x;
     let width=fwidth(barb);
     let ridge=1.-smoothstep(.0,.047+fwidth(side),side);
     let resolved=1.-smoothstep(.15,.74,width);
@@ -105,11 +109,28 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     } else if joint==6. {
         let stria=sin(210.*coord.x+15.*coord.y)*cos(69.*coord.x-7.*coord.y);
         bird_ink*=1.+.18*stria*(1.-smoothstep(.006,.022,aa));
-    } else if joint==9. || vane {
+    } else if joint==9. || vane || cover {
         let tip=smoothstep(.65,1.,coord.y);
         let root=smoothstep(.07,.86,coord.y);
         let ledge=.12*ridge*root;
         down_relief=(fine*.00089+ledge*.00066)*root;
+        let owl=u.custom[3].y>.5;
+        // The underside of a hawk's flight feathers is much paler.
+        // Preserve the dark fingers and the narrow terminal band.
+        if vane {
+            let t=coord.y;
+            let bar=abs(fract(6.1*t-.16*side*side+.23)-.5);
+            let stripes=(1.-smoothstep(.041,.151,bar))*smoothstep(.1,.32,t);
+            let border=smoothstep(.892,.93,t)*(1.-smoothstep(.935,.983,t));
+            let pale=vec3(.694,.611,.509);
+            if joint!=2. && under && !owl {
+                let tip_color=1.-smoothstep(.021,.084,base.r);
+                let shade=mix(max(tip_color,.21),1.,smoothstep(.23,.72,u.custom[3].z));
+                bird_ink=mix(pale*(.63+.42*t-.11*side),base.rgb,shade);
+            }
+            let strength=select(select(.29,.051,joint==2.),.45,owl);
+            bird_ink*=(1.-strength*stripes)*(1.-select(.62,.23,owl)*border);
+        }
         bird_ink*=1.+fine+ledge+tip*.074;
     }
     return vec4(bird_ink,base.a);

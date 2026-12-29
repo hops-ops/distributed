@@ -12,7 +12,7 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     let body=u.custom[1];
     var q=p;
     feather_normal=n;
-    if joint==1 {
+    if joint==1 || joint>=14 {
         let side=sign(p.z);
         let span=abs(p.z);
         let wrist=vec2(.404,.083);
@@ -23,16 +23,33 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         tip=turn_feather(tip-elbow,wing.x)+elbow;
         let spread=turn_feather(vec2(tip.x-.28,p.x),-wing.z*bend);
         q=vec3(spread.y,tip.y+(p.x-.03)*wing.w*bend,(spread.x+.28)*side);
-        // Fold the wrist back along the flanks. Long primaries overlap
-        // behind the rump, and the upper arm covers their roots.
-        let sweep=smoothstep(.04,.98,u.custom[3].z);
-        let along=p.x-.1;
-        let roof=clamp(1.-abs(span-.31)*1.35,.28,1.);
-        let tuck=vec3(.195-.62*span+along*.27,
-                      .076+along*.33+(p.y-.08)*.68,
-                      side*(.035+.101*roof+(p.y-.07)*.29));
+        // Elbow back, wrist forward. The forearm coverts line up
+        // over the secondaries, then the primaries sweep back to
+        // overlap beside the tail. Keep the upper surface outwards.
+        let sweep=smoothstep(.18,.974,u.custom[3].z);
+        let behind=.146-p.x;
+        let cover=span+.46*behind;
+        let slope=.077+.079*smoothstep(.058,.35,span);
+        let shell=.017+.092*smoothstep(.061,.24,cover)+.49*(p.y-.044);
+        var tuck=vec3(-.074+.479*span-.854*behind,
+                      slope-.278*span-.178*behind,
+                      side*(shell-.039*smoothstep(.27,.46,behind)));
+        if joint>=16 {
+            let finger=f32(joint-16)/9.;
+            let t=uv.y;
+            let across=side*(uv.x-f32(joint))*2.5;
+            let reach=select(.455,.385,u.custom[3].y>.5)-
+                .175*abs(finger-.29)-.071*(1.-smoothstep(.0,.22,finger));
+            let end=vec3(-reach,-.049+.092*finger,.037+.034*finger);
+            let start=vec3(.084-.147*finger,.035-.104*finger,.107);
+            let width=.026*(.31+.69*smoothstep(0.,.46,t))*(1.-.56*smoothstep(.9,1.,t));
+            let root=mix(start,end,t-.031*across*across*smoothstep(.883,1.,t));
+            let roof=.018*sin(3.142*t)-.004*across*across;
+            tuck=vec3(root.x,root.y+width*across,(root.z+roof)*side);
+        }
         q=mix(q,tuck,sweep);
     } else if joint==2 {
+        feather_normal=vec3(turn_feather(n.xy,body.x),n.z);
         q=vec3(turn_feather(p.xy+vec2(.17,0.),body.x)-vec2(.17,0.),p.z*body.y);
     } else if joint==5 || joint==10 || joint==11 {
         // The leg was built in the standing frame. Close the toes

@@ -6,6 +6,7 @@ use std::f32::consts::{PI, TAU};
 mod breast;
 mod head;
 pub(crate) mod talons;
+mod wing;
 
 type Point = [f32; 3];
 const BODY: u8 = 0;
@@ -86,134 +87,12 @@ impl Plumage {
         });
     }
 
-    fn vane(&mut self, joint: u8, a: Point, b: Point, width: f32, color: u32, bars: bool) {
-        let ink = linear(color);
-        let dx = b[0] - a[0];
-        let dz = b[2] - a[2];
-        let norm = dx.hypot(dz).max(0.001);
-        self.patch(joint, if bars { 16 } else { 8 }, 6, |t, u| {
-            let q = 2. * u - 1.;
-            let w = width * q * (0.018 + (PI * t).sin().max(0.).powf(0.54));
-            let curl = (0.58 - q * q) * width * 0.22 * (t * PI).sin();
-            let p = [
-                a[0] + dx * t + w * dz / norm,
-                a[1] + (b[1] - a[1]) * t + curl,
-                a[2] + dz * t - w * dx / norm,
-            ];
-            let band = if bars && ((t * 16.).round() as i32 % 4 == 2) {
-                0.31
-            } else {
-                1.
-            };
-            let tone = (0.43 + 0.62 * t) * (1. - 0.48 * q.abs()) * band;
-            let edge = if t > 0.92 { 0.042 } else { 0. };
-            (p, ink.map(|x| x * tone + edge))
-        });
-    }
-
     pub fn build(owl: bool) -> Self {
         let mut m = Self::default();
-        let (mantle, hood, pale, flight, tip) = if owl {
-            (0xb6ada4, 0xc7c5bf, 0xfff7e7, 0xeae3d6, 0x625854)
-        } else {
-            (0x774631, 0x46302b, 0xffe5b3, 0xb76232, 0x342732)
-        };
-        // Breast, back, throat and a swept, barred fan.
         breast::build(&mut m, owl);
-        for i in -6..=6 {
-            let f = i as f32 / 6.;
-            m.vane(
-                TAIL,
-                [-0.171, 0.036, 0.058 * f],
-                [
-                    if owl { -0.463 } else { -0.587 } + 0.082 * f * f,
-                    0.003 - 0.045 * f * f,
-                    0.232 * f,
-                ],
-                0.056,
-                if owl { flight } else { 0xce6732 },
-                true,
-            );
-        }
+        wing::build(&mut m, owl);
         head::Head::new(owl).build(&mut m);
         for sign in [-1., 1.] {
-            // The arm has a rounded leading edge under the rows of coverts.
-            m.patch(WING, 18, 12, |t, u| {
-                let (y, x) = (u * TAU).sin_cos();
-                let chord = 0.138 * (1. - 0.31 * t);
-                let width = 0.048 * (1. - 0.71 * t);
-                let p = [
-                    0.017 - 0.036 * (t * PI).sin() + chord * x,
-                    0.077 + 0.013 * (PI * t).sin() + width * y,
-                    sign * (0.035 + 0.462 * t),
-                ];
-                (
-                    p,
-                    linear(if y < 0. { pale } else { mantle }).map(|v| v * 0.55),
-                )
-            });
-            // Eleven primaries splay from the wrist, secondaries root along
-            // the ulna. The greater and lesser coverts bridge their sockets.
-            let span = if owl { 0.841 } else { 0.94 };
-            for i in 0..=10 {
-                let f = i as f32 / 10.;
-                let x = 0.142 - 0.274 * f;
-                m.vane(
-                    WING,
-                    [x * 0.46, 0.068, sign * (0.38 + 0.073 * (1. - f))],
-                    [
-                        0.134 - 0.54 * f,
-                        0.083 - 0.091 * f + 0.019 * (i % 2) as f32,
-                        sign * (span - 0.33 * f * f - 0.092 * (1. - 4. * f).max(0.)),
-                    ],
-                    if owl { 0.083 } else { 0.062 },
-                    if i < 6 { tip } else { flight },
-                    true,
-                );
-            }
-            for i in 0..=12 {
-                let f = i as f32 / 12.;
-                let z = 0.065 + 0.395 * f;
-                m.vane(
-                    WING,
-                    [0.068, 0.073, z * sign],
-                    [
-                        -0.241 - 0.179 * f,
-                        0.021 - 0.033 * f,
-                        (z + 0.176 * f) * sign,
-                    ],
-                    0.051,
-                    flight,
-                    true,
-                );
-            }
-            for row in 0..3 {
-                for i in 0..=16 {
-                    let f = i as f32 / 16.;
-                    let z = 0.043 + 0.483 * f;
-                    let h = 0.093 + 0.029 * (PI * f).sin() + 0.009 * row as f32;
-                    let x = 0.164 - 0.044 * (PI * f).sin() - 0.036 * f;
-                    let end = x - (0.405 - 0.116 * row as f32) * (1. - 0.46 * f.powi(4));
-                    m.vane(
-                        WING,
-                        [x, h, z * sign],
-                        [end, h - 0.046, (z + 0.129 * f) * sign],
-                        0.045,
-                        if row == 0 {
-                            if i % 5 == 0 {
-                                pale
-                            } else {
-                                flight
-                            }
-                        } else if i % 4 == 0 {
-                            hood
-                        } else {
-                            mantle
-                        },
-                        false,
-                    );
-                }
-            }
             talons::build(&mut m, owl, sign);
         }
         m
@@ -223,6 +102,28 @@ impl Plumage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The shared GPU skeleton selects the side of the wing from
+    // the lateral coordinate. A triangle cannot straddle both wrists.
+    #[test]
+    fn each_wing_triangle_moves_with_just_one_wrist() {
+        for owl in [false, true] {
+            let mut m = Plumage::default();
+            wing::build(&mut m, owl);
+            let p = m.positions.as_chunks::<3>().0;
+            for tri in m.indices.as_chunks::<3>().0 {
+                let id = m.uv[(tri[0] as usize) * 2].round() as u8;
+                if id == TAIL {
+                    continue;
+                }
+                let [a, b, c] = tri.map(|i| p[i as usize][2]);
+                assert!(
+                    a * b > 0. && a * c > 0.,
+                    "crossing joint {id}: {a}, {b}, {c}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn eye_and_bill_are_in_front_of_the_head_pivot() {

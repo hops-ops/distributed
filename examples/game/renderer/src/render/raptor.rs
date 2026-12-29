@@ -297,7 +297,7 @@ impl Bird {
         let glance = (2.1 * scan).tanh() * (1. - 0.72 * cruise) * f64::from(!dive);
         pose[1] = [
             0.12 + 0.13 * c * (1. - perched),
-            1. - 0.45 * cruise + 0.25 * reach - 0.69 * perched,
+            (0.66 - 0.23 * cruise + 0.28 * reach) * (1. - perched) + 0.245 * perched,
             (-1.25 + 2.13 * reach) * (1. - perched),
             (if owl { 0.98 } else { 0.47 }) * glance,
         ]
