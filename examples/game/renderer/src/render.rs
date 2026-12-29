@@ -17,7 +17,9 @@ use distributed_game_three::three_rs_wasm::geometry::{Attribute, BufferGeometry,
 use distributed_game_three::three_rs_wasm::material::{
     Material, MeshBasicMaterial, MeshPhongMaterial, Side, Texture,
 };
-use distributed_game_three::three_rs_wasm::math::{Color, Frustum, Matrix4, Quaternion, Vector3};
+use distributed_game_three::three_rs_wasm::math::{
+    Box3, Color, Frustum, Matrix4, Quaternion, Vector3,
+};
 use distributed_game_three::three_rs_wasm::scene::{Fog, Light, Mesh, NodeKind, Object3D};
 use distributed_game_three::three_rs_wasm::shader::ShaderProgram;
 use distributed_game_three::{RendererConfig, THREE_RS_REV};
@@ -4719,6 +4721,28 @@ impl Inner {
             // Use this frame's final light direction, including the temple
             // and the night key. Leave moving debris to three-rs.
             let sun = camera.sun(&self.gpu)?;
+            // Keep the residents' rigs and gait current, even behind the
+            // camera. Skip the whole mesh hierarchy only when neither the
+            // resident nor its shadow can contribute to this picture.
+            for body in self.bodies.values() {
+                if !body
+                    .appearance
+                    .is_some_and(|a| a.kind == ActorKind::Resident)
+                {
+                    continue;
+                }
+                let root = self
+                    .gpu
+                    .scene_mut()
+                    .get_mut(body.root)
+                    .map_err(|e| e.to_string())?;
+                // Positions are at the feet. Allow room for a tumble, a
+                // passenger leaning out and clothing around the full rig.
+                let reach = Vector3::splat(3.);
+                let (min, max) = (root.position - reach, root.position + reach);
+                root.visible =
+                    camera.frustum.intersects_box(Box3 { min, max }) || sun.reaches_view(min, max);
+            }
             let plant_limit = match self.gpu.scene().fog {
                 Some(Fog::Linear { far, .. }) => far,
                 _ => f64::INFINITY,
