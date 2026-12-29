@@ -47,8 +47,14 @@ fn room_light(p:vec3<f32>,n:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
     // in, and least of all from under a storm.
     let dull=(1.-.25*climate.air.x)*(1.-mix(.6,.3,used)*climate.air.z);
     // Right at a door it is not that much brighter, or a picture would burn out there.
-    let day=mix(.62,1.85,used)*pow(falls(p,n,0),.65);
-    var light=1.25*day/(1.+.35*day)*dull*(1.-.6*on)*vec3(1.03,1.,.95)*outside;
+    let sky=falls(p,n,0);
+    // A patch of sun on boards throws warm light on. White walls take some of its color,
+    // and an eye gets used to most of the rest.
+    let sunny=.5*climate.solar.w*falls(p,n,1970);
+    let day=mix(.62,1.85,used)*pow(sky+sunny,.65);
+    let warm=vec3(1.13,1.,.84)*mix(vec3(1.),climate.solar.rgb,.35);
+    let tint=mix(vec3(1.,1.,.98),warm,sunny/max(sky+sunny,1.e-4));
+    var light=1.25*day/(1.+.35*day)*dull*(1.-.6*on)*tint*outside;
     if on>0. {light+=on*pow(falls(p,n,500),.8)*LAMP;}
     return light;
 }

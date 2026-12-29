@@ -4630,6 +4630,10 @@ impl Inner {
                             .collect::<Vec<_>>(),
                     )
                 });
+                // Where the light of the sun comes from, as `Cycle::apply` has it, in a room.
+                let sun = env.cycle.sun.sun;
+                let sun = Vector3::new(sun.x, sun.y.max(0.22), sun.z).normalize();
+                let sun = [sun.x, -sun.z, sun.y].map(|v| v as f32);
                 let house = self
                     .rooms
                     .iter_mut()
@@ -4650,7 +4654,7 @@ impl Inner {
                     env.house.copy_from_slice(&shop);
                 } else if let Some((ruin, hall, walls, room)) = house {
                     env.shelter = Some(room);
-                    let light = walls.into_iter().chain(ruin.daylight(hall));
+                    let light = walls.into_iter().chain(ruin.daylight(hall, sun));
                     env.house.iter_mut().zip(light).for_each(|(to, v)| *to = v);
                 }
                 if self

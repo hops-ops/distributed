@@ -373,6 +373,10 @@ impl Batch {
 /// The light in a hall.
 struct Light {
     now: Option<Daylight>,
+    /// What that was worked out with, for the patches of sun.
+    dawn: Option<Dawn>,
+    /// Where the sun was, and what its patches throw on.
+    sunshine: Option<(V3, Vec<[f32; 4]>)>,
     /// What is worked out to take its place.
     next: Option<Dawn>,
     /// Whether something broke since that was begun.
@@ -503,6 +507,8 @@ impl Ruin {
                 .iter()
                 .map(|_| Light {
                     now: None,
+                    dawn: None,
+                    sunshine: None,
                     next: None,
                     stale: true,
                 })
@@ -600,7 +606,8 @@ impl Ruin {
             if let Some(next) = &mut light.next {
                 if let Some(now) = next.advance(LOOKS) {
                     light.now = Some(now);
-                    light.next = None;
+                    light.dawn = light.next.take();
+                    light.sunshine = None;
                 }
             } else {
                 let next = Dawn::new(&self.plan, &self.standing, &self.plan.halls[i]);
@@ -687,13 +694,20 @@ impl Ruin {
 
     /// The light in a hall. That of the day is a part of what there is on the
     /// whole, but a cellar stays darker than a room. Then comes what falls out of it,
-    /// how open its walls are, and where others stand within it.
-    pub fn daylight(&mut self, hall: usize) -> impl Iterator<Item = [f32; 4]> + '_ {
+    /// how open its walls are, where others stand within it, and what the patches throw on
+    /// that the sun makes, which is in that direction.
+    pub fn daylight(&mut self, hall: usize, sun: V3) -> impl Iterator<Item = [f32; 4]> + '_ {
         let light = &mut self.light[hall];
         if light.now.is_none() {
             // Someone is in there already.
-            let hall = &self.plan.halls[hall];
-            light.now = Some(Daylight::of(&self.plan, &self.standing, hall));
+            let mut dawn = Dawn::new(&self.plan, &self.standing, &self.plan.halls[hall]);
+            light.now = dawn.advance(ALL);
+            light.dawn = Some(dawn);
+        }
+        // Its patches creep: two degrees are a few minutes.
+        let near = |was: &V3| (0..3).map(|k| was[k] * sun[k]).sum::<f32>() > 0.9994;
+        if !light.sunshine.as_ref().is_some_and(|(was, _)| near(was)) {
+            light.sunshine = light.dawn.as_ref().map(|d| (sun, d.sunshine(sun)));
         }
         let all = light.now.as_ref();
         let (day, evening) = all.map_or((&[][..], &[][..]), |l| l.light.split_at(ALL));
@@ -701,7 +715,9 @@ impl Ruin {
         let walls = all.map_or(&[][..], |l| l.walls.as_chunks().0);
         let apart = all.map_or(&[][..], |l| l.apart.as_chunks().0);
         let mean = day.iter().map(|l| l[0]).sum::<f32>() / ALL as f32;
-        let day = day.iter().map(move |l| l.map(|v| v / mean.max(0.008)));
+        let part = move |l: &[f32; 4]| l.map(|v| v / mean.max(0.008));
+        let sunshine = light.sunshine.iter().flat_map(|s| &s.1).map(part);
+        let day = day.iter().map(part);
         day.chain(
             evening
                 .iter()
@@ -710,6 +726,7 @@ impl Ruin {
                 .chain(apart)
                 .copied(),
         )
+        .chain(sunshine)
     }
 
     /// Where the hedges of a building like this one stand in the room.
