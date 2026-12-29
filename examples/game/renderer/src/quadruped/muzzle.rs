@@ -18,6 +18,12 @@ impl Breed {
                 p.x += pad * (0.014 * cheek - 0.004 * cleft);
                 p.z += side * pad * 0.006 * ease(0., 0.033, flank);
                 p.y -= 0.0055 * pad * cheek;
+                let chin = ease(0.452, 0.513, p.x)
+                    * ease(0.566, 0.525, p.x)
+                    * ease(0.057, 0.014, flank)
+                    * ease(0.537, 0.504, p.y);
+                p.y -= 0.014 * chin;
+                p.x += 0.004 * chin;
             }
             DOG => {
                 let pad = ease(0.48, 0.563, p.x) * ease(0.046, 0.007, (p.y - 0.669).abs());
@@ -35,6 +41,12 @@ impl Breed {
                 let nose = ease(0.578, 0.637, p.x) * ease(0.747, 0.684, p.y);
                 p.z += side * 0.009 * nose * ease(0., 0.038, flank);
                 p.y -= 0.007 * nose;
+                let chin = ease(0.514, 0.586, p.x)
+                    * ease(0.65, 0.604, p.x)
+                    * ease(0.065, 0.013, flank)
+                    * ease(0.672, 0.636, p.y);
+                p.y -= 0.012 * chin;
+                p.x += 0.003 * chin;
             }
         }
         p
@@ -261,10 +273,32 @@ impl Animal {
         }
     }
 
-    pub(super) fn muzzle(&mut self, skull: &[[f32; 4]]) {
+    // Small jaw movements travel through the same skin as the cheeks.
+    // Reuse the longitudinal UV for the jaw weight before growing the
+    // short whisker-pad hairs. Each tuft then moves with its root.
+    fn bind_chin(&mut self, first: usize) {
+        let cat = self.breed.0 == CAT;
+        let points = self.positions[first * 3..].as_chunks::<3>().0;
+        let coords = self.uv[first * 2..].as_chunks_mut::<2>().0;
+        for (&[x, y, z], uv) in points.iter().zip(coords) {
+            uv[1] = if cat {
+                // Let the central lip travel farther than the whisker pads.
+                let edge = 0.543 - 0.010 * ease(0.018, 0.045, z.abs());
+                ease(0.426, 0.501, x) * ease(edge, 0.492, y)
+            } else {
+                let drop = ((0.681 - y) / 0.060).clamp(0., 1.);
+                ease(0.496, 0.566, x) * (0.65 * drop + 0.35 * ease(0., 1., drop))
+            };
+        }
+    }
+
+    pub(super) fn muzzle(&mut self, skull: &[[f32; 4]], first: usize) {
         let breed = self.breed;
         let dog = breed.0 == DOG;
         let cat = breed.0 == CAT;
+        if !dog {
+            self.bind_chin(first);
+        }
         self.nose();
         if self.detail && (dog || cat) {
             for side in [-1., 1.] {
@@ -273,17 +307,14 @@ impl Animal {
         }
         if dog {
             self.pant();
-        } else if cat {
-            self.oval(JAW, [0.516, 0.523, 0.], [0.042, 0.029, 0.046], 0xf7e2c6);
-        } else {
-            self.oval(JAW, [0.59, 0.652, 0.], [0.055, 0.029, 0.056], 0xd7b690);
+        } else if !cat {
             // A tapered core behind the loose, longer chin hairs.
             self.sweep(
                 BEARD,
                 [21, 20],
                 &[
-                    [0.565, 0.666, 0., 0.02],
-                    [0.563, 0.637, 0., 0.033],
+                    [0.577, 0.676, 0., 0.017],
+                    [0.568, 0.637, 0., 0.033],
                     [0.555, 0.608, 0., 0.035],
                     [0.542, 0.567, 0., 0.028],
                     [0.531, 0.526, 0., 0.019],
@@ -299,6 +330,49 @@ impl Animal {
                     (tint(ink, 0.91 + tuft * 0.18), 1. + 0.13 * tuft)
                 },
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::{vec2, Vec2, Vec3};
+
+    #[test]
+    fn the_chin_opens_without_tearing_the_cheeks() {
+        for breed in [Breed(CAT), Breed(GOAT)] {
+            // Same hinge and impact angle as pose_point and the attack pose.
+            let hinge = Vec2::from(breed.head_bind()[1]) + vec2(0.071, -0.061);
+            for detail in [false, true] {
+                let mut mesh = Animal::empty(breed, detail);
+                mesh.head();
+                let uv = mesh.uv.as_chunks::<2>().0;
+                let points = mesh.positions.as_chunks::<3>().0;
+                let mut travel = 0.0_f32;
+                for &face in mesh.indices.as_chunks::<3>().0 {
+                    let ids = face.map(|i| i as usize);
+                    if uv[ids[0]][0].round() != f32::from(HEAD) {
+                        continue;
+                    }
+                    let rest = ids.map(|i| Vec3::from(points[i]));
+                    let open = ids.map(|i| {
+                        let p = Vec3::from(points[i]);
+                        let angle = Vec2::from_angle(-0.14 * uv[i][1]);
+                        let q = (hinge + angle.rotate(p.truncate() - hinge)).extend(p.z);
+                        travel = travel.max(q.distance(p));
+                        q
+                    });
+                    for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+                        assert!(
+                            open[a].distance(open[b]) <= 1.55 * rest[a].distance(rest[b]) + 1e-6
+                        );
+                    }
+                    let normal = |[a, b, c]: [Vec3; 3]| (b - a).cross(c - a);
+                    assert!(normal(open).dot(normal(rest)) >= 0.);
+                }
+                assert!(travel > 0.012);
+            }
         }
     }
 }

@@ -166,7 +166,8 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             let axis=eye_axis[i32(info.x)-3];
             q-=axis*vec3(1.,1.,sign(p.z))*(lid_travel*roll);
         }
-        if joint==1 || joint==6 || joint==20 {
+        let mandible=joint==2 && info.x!=3. && uv.y>0.;
+        if joint==1 || joint==6 || joint==20 || mandible {
             if joint==1 {
                 // Keep the long hair hanging down under a lowered muzzle.
                 let chin=vec2(.565,.646);
@@ -203,7 +204,8 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
                 q.x-=.009*lip;
             }
             let hinge=skull+vec2(.071,-.061);
-            q=vec3(hinge+animal_turn(q.xy-hinge,-tail.z),q.z);
+            let jaw=tail.z*select(1.,uv.y,mandible);
+            q=vec3(hinge+animal_turn(q.xy-hinge,-jaw),q.z);
         }
         if joint==3 {
             let side=sign(p.z);

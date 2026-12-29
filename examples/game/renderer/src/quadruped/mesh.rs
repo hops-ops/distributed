@@ -1,5 +1,6 @@
 //! UV.x packs a joint number and a local coordinate around a cross section.
-//! UV.y follows its length. The torso uses both components for joint weights.
+//! UV.y follows its length or carries the jaw weight on cat and goat heads.
+//! The torso uses both components for joint weights.
 use super::*;
 use std::f32::consts::{PI, TAU};
 
