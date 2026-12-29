@@ -143,9 +143,9 @@ export function encounterHud({ pit, stack, signal, blocked, worn, equip }: Optio
 		update(state: RunState | undefined, down: boolean): void {
 			dead = down;
 			lines = runLines(state);
-			banner.hidden = lines === undefined;
+			banner.toggleAttribute('hidden', lines === undefined);
 			if (lines === undefined) {
-				card.hidden = true;
+				if (!card.hidden) card.hidden = true;
 				asked = false;
 				return;
 			}
@@ -159,7 +159,7 @@ export function encounterHud({ pit, stack, signal, blocked, worn, equip }: Optio
 			if (title.textContent !== lines.title) title.textContent = lines.title;
 			const text = down && lines.ready ? 'Respawning…' : lines.detail;
 			if (detail.textContent !== text) detail.textContent = text;
-			again.disabled = down;
+			again.toggleAttribute('disabled', down);
 		},
 		/** True once after the player asked to start, ready up or run again. */
 		takeReady(): boolean {
