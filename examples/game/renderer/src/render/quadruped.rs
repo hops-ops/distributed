@@ -89,6 +89,7 @@ impl Herd {
         .await
         .map_err(|e| e.to_string())?;
         let mut mat = MeshStandardMaterial::default();
+        mat.properties.fog = climate.is_none();
         mat.properties.vertex_program = Some(Arc::new(program));
         mat.properties.side = Side::Double;
         mat.properties.vertex_colors = true;

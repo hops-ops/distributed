@@ -32,6 +32,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // The lamp hangs below the ceiling, and some have paler curtains.
     let lamp=mix(vec3(1.,.42,.12),vec3(1.,.62,.32),fract(s.uv1.y*37.))*s.uv1.y*(.45+.75*clamp(s.uv.y,0.,1.));
     lit+=lamp*night*glass;
-    let end=climate.land.rgb+mix(.08,.3,climate.sun.w)*sunward(ray);
+    let end=land_end(ray);
     return vec4(mix(lit,end,lost(length(ray),s.position.y)),there);
 }

@@ -133,6 +133,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if escaped>0. && bent*clear>.004 {
         past=beyond(center+basis*p*size,basis*normalize(d));
     }
+    // The fog tints what is drawn; also thin it, or a distant star is a gray disk.
+    let fog=1.-smoothstep(u.fog_params.y,u.fog_params.z,-(u.view*vec4(center,1.)).z);
     let cover=1.-clear*(1.-bent);
-    return vec4((light+clear*bent*past)/max(cover,.001),cover*present(center));
+    return vec4((light+clear*bent*past)/max(cover,.001),cover*fog*present(center));
 }

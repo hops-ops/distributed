@@ -7,7 +7,7 @@ use distributed_game_world::architecture::{
 };
 use game_sim::{
     grid,
-    mobpit::{pit_room, roads, upland::upland, wonders::wood, PitRoomContext},
+    mobpit::{drainage::dry_ground, pit_room, roads, wonders::wood, PitRoomContext},
 };
 
 /// What is painted, a row for each.
@@ -45,13 +45,13 @@ pub(crate) struct Tree {
 pub(crate) fn trees(ctx: &PitRoomContext) -> Vec<Tree> {
     let layout = pit_room(ctx);
     let room = (ctx.x, ctx.y);
-    let (wood, land) = (wood(ctx.seed, room), upland(ctx.seed, room));
+    let (wood, ground) = (wood(ctx.seed, room), dry_ground(ctx.seed, room));
     let grown = roads::trees(ctx, &layout).into_iter().filter_map(|i| {
         let (o, key) = (&layout.obstacles[i], site_key(ctx, i));
         let plant = planted(wood, layout.biome, key);
         let (tall, leaves) = plant.stature(o.r, key);
         Some(Tree {
-            root: [o.x, land.at(o.x, o.y), o.y],
+            root: [o.x, ground(o.x, o.y), o.y],
             tall,
             leaves,
             row: KINDS.iter().position(|&kind| kind == plant)?,
@@ -300,8 +300,8 @@ mod tests {
     #[test]
     fn far_trees_stand_where_a_room_grows_them() {
         let mut grown = 0;
-        // Two meadows, a forest, an old wood and a mountain.
-        for (x, y) in [(0, 0), (1, 1), (4, 1), (4, 0), (8, 0)] {
+        // Two meadows, a forest, an old wood, a mountain and two rooms with hills.
+        for (x, y) in [(0, 0), (1, 1), (4, 1), (4, 0), (8, 0), (5, -6), (13, -11)] {
             let ctx = PitRoomContext {
                 seed: DEFAULT_SEED,
                 x,
@@ -318,6 +318,7 @@ mod tests {
             assert_eq!(far.len(), real.len(), "{x}.{y}");
             for (far, real) in far.iter().zip(real) {
                 assert_eq!([far.root[0], far.root[2]], real.center);
+                assert!((far.root[1] - real.elevation).abs() < 0.05, "{x}.{y}");
                 assert_eq!(Some(KINDS[far.row]), real.plant);
                 let top = real.vertices.clone().map(|i| mesh.positions[3 * i + 1]);
                 let tall = top.fold(0., f32::max) - real.elevation;

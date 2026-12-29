@@ -187,8 +187,9 @@ async fn dome(gpu: &GpuApp, field: &GpuBuffer, pages: &GpuBuffer) -> Result<Arc<
     let mut mat = MeshBasicMaterial::default();
     let p = &mut mat.properties;
     let source = format!(
-        "{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}",
         include_str!("climate.wgsl"),
+        include_str!("country.wgsl"),
         include_str!("aurora.wgsl"),
         panorama::shader(1),
         include_str!("sky.wgsl")
@@ -277,6 +278,7 @@ impl Environment {
         let maps = surface::substrate(0x5eeda111);
         let mut ground = MeshStandardMaterial::default();
         ground.properties.vertex_colors = true;
+        ground.properties.fog = false;
         // Six tiles to a room, laid out by the ground's second coordinates.
         // The first ones name its rock.
         let paint = |data| -> Result<Arc<Texture>, String> {
@@ -343,7 +345,7 @@ impl Environment {
             .map_err(|e| e.to_string())?;
         let grass = grass::Grass::new(gpu, &field, &wildfire.scorch, &verge).await?;
         let bank = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("climate.wgsl"),
             distributed_game_world::grass::CANOPY,
             water::SHORE_SHADER,
@@ -354,6 +356,7 @@ impl Environment {
             include_str!("snow.wgsl"),
             include_str!("soil.wgsl"),
             include_str!("sunlight.wgsl"),
+            include_str!("country.wgsl"),
             include_str!("vista.wgsl")
         );
         let gravel = gpu
@@ -368,6 +371,7 @@ impl Environment {
         // 16 per-draw constants. No vertex buffer is recreated for a step.
         let mut armor = MeshStandardMaterial::default();
         armor.properties.vertex_colors = true;
+        armor.properties.fog = false;
         armor.properties.flat_shading = true;
         armor.properties.side = Side::Double;
         let gait = include_str!("gait.wgsl");

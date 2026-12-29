@@ -27,13 +27,15 @@ pub(super) struct Temple {
 
 impl Temple {
     pub async fn new(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Self, String> {
-        let material = async |source: &str, additive| {
+        let material = async |source: &str, fog, additive| {
             let source = [include_str!("climate.wgsl"), source].join("\n");
             let program = ShaderProgram::new(gpu.renderer(), &source, &[climate])
                 .await
                 .map_err(|e| e.to_string())?;
             let mut mat = MeshBasicMaterial::default();
             let p = &mut mat.properties;
+            // The halls and the glow thin out by themselves.
+            p.fog = fog;
             p.side = Side::Double;
             p.vertex_program = Some(Arc::new(program));
             if additive {
@@ -58,6 +60,7 @@ impl Temple {
                     include_str!("temple/halls.wgsl"),
                     include_str!("temple/wall.wgsl")
                 ),
+                false,
                 false
             ),
             material(
@@ -65,9 +68,10 @@ impl Temple {
                     include_str!("temple/halls.wgsl"),
                     include_str!("temple/window.wgsl")
                 ),
+                true,
                 false
             ),
-            material(include_str!("temple/glow.wgsl"), true),
+            material(include_str!("temple/glow.wgsl"), false, true),
         )?;
         Ok(Self {
             halls: foundry::geometry(halls())?,
@@ -163,7 +167,13 @@ impl Temple {
     pub fn light(gpu: &mut GpuApp) -> Result<(), String> {
         let (sun, fill) = (gpu.sun_node(), gpu.hemi_node());
         let scene = gpu.scene_mut();
-        scene.background = Color(Vector3::from(HAZE.map(f64::from)));
+        let color = Color(Vector3::from(HAZE.map(f64::from)));
+        scene.background = color;
+        scene.fog = Some(Fog::Linear {
+            color,
+            near: REACH[0],
+            far: REACH[1],
+        });
         let node = scene.get_mut(sun).map_err(|e| e.to_string())?;
         node.position = Vector3::new(0.16, 1., 0.1).normalize() * 82.;
         if let NodeKind::Light(Light::Directional {

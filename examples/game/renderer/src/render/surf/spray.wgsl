@@ -38,5 +38,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let mist=smoothstep(.62,.77,item.w)*item.y;
     let alpha=exp(-3.8*r2)*(1.-smoothstep(.5,1.,r2))*mix(.74,.105,mist);
     let tint=mix(vec3(.10,.18,.23),vec3(.88,.98,.97),climate.sun.w);
-    return aired(vec4(tint,alpha*smoothstep(w.center.y-.06,w.center.y+.04,u.camera.y)),s);
+    return thinned(vec4(tint,alpha*smoothstep(w.center.y-.06,w.center.y+.04,u.camera.y)),s);
 }

@@ -193,6 +193,9 @@ const ROOMS={ROOMS};
             self.seed = ctx.seed;
             self.known.clear();
             self.middle = None;
+            for old in self.items.drain(..) {
+                gpu.dispose(old).map_err(|e| e.to_string())?;
+            }
         }
         let missing: Vec<_> = around(here)
             .filter(|room| !self.known.contains_key(room))

@@ -1412,6 +1412,7 @@ impl Vegetation {
         .map_err(|err| err.to_string())?;
         let mut leaves = MeshStandardMaterial::default();
         leaves.properties.vertex_colors = true;
+        leaves.properties.fog = false;
         leaves.properties.side = Side::Double;
         leaves.properties.alpha_to_coverage = true;
         leaves.properties.vertex_program = Some(Arc::new(program));
@@ -1829,11 +1830,13 @@ impl RoomChunk {
                 walls.drifts.lay(gpu, group, &env.snow, ruin)?;
             }
         }
-        if distance < 20. || (budget.cold && self.landscape.is_some()) {
-            self.risen = 1.;
-        } else if self.landscape.is_some() {
-            self.risen = (self.risen + dt / 1.2).min(1.);
-        }
+        self.risen = match self.landscape {
+            _ if distance < 20. => 1.,
+            // One that is built anew comes in once more.
+            None => 0.,
+            Some(_) if budget.cold => 1.,
+            Some(_) => (self.risen + dt / 1.2).min(1.),
+        };
         self.present = self.risen * room_window::kept(distance, retire) as f32;
         Ok(())
     }
@@ -4870,8 +4873,7 @@ impl Inner {
         let offset = if self.first_person { 0. } else { self.distance };
         let near = sky.clear_m + offset;
         let far = near + sky.fade_m;
-        // The shaders of the living world mix its haze in themselves (air.wgsl).
-        self.gpu.scene_mut().fog = self.environment.is_none().then_some(Fog::Linear {
+        self.gpu.scene_mut().fog = Some(Fog::Linear {
             color: sky.color,
             near,
             far,
@@ -5959,7 +5961,8 @@ fn caves_around(ctx: &PitRoomContext) -> environment::Caves {
 }
 
 /// The end of a material's shader: things go over into what is behind them as their
-/// room goes out of sight, and bright ones stay within what a frame can hold.
+/// room goes out of sight, and bright ones stay within what a frame can hold. This mixes
+/// in the haze as well, so the material asks for no `fog`.
 const AIR: &str = concat!(
     include_str!("render/air.wgsl"),
     "fn transform_output(c:vec4<f32>)->vec4<f32>{let seen=of_room(c); return vec4(held(seen.rgb),seen.a);}"

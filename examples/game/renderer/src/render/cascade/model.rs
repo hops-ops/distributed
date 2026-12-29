@@ -419,6 +419,17 @@ fn clip_polygon(subject: &[[f32; 2]], boundary: &[[f32; 2]]) -> Vec<[f32; 2]> {
     out
 }
 
+/// The edge of the ice moves by less than the metre to the next place, for whoever stands
+/// on it goes by its cover as it was.
+fn ragged(cover: f32, off: f32) -> f32 {
+    let moved = cover + off * cover * (1. - cover);
+    if cover < ICE_EDGE {
+        moved.min(ICE_EDGE - 0.001)
+    } else {
+        moved.max(ICE_EDGE)
+    }
+}
+
 /// Terrain terms are immutable for the life of the streamed room. A
 /// one-metre grid is allocated lazily when the seasonal pack reaches it.
 pub(super) struct IceSurvey {
@@ -477,8 +488,7 @@ impl IceSurvey {
                 .enumerate()
                 .map(|(i, (site, off))| {
                     let p = [i % COVER_RES, i / COVER_RES].map(|v| v as f32 - HALF);
-                    let cover = site.fraction(line, water(field, p));
-                    cover + off * cover * (1. - cover)
+                    ragged(site.fraction(line, water(field, p)), *off)
                 })
                 .collect()
         } else {
@@ -1531,6 +1541,17 @@ mod tests {
             mesh_time,
             left.indices.len() / 3
         );
+    }
+
+    #[test]
+    fn a_ragged_edge_leaves_ice_where_one_can_stand_on_it() {
+        for cover in (0..=1000).map(|i| i as f32 / 1000.) {
+            for off in [-1., -0.4, 0., 0.7, 1.] {
+                let moved = ragged(cover, off);
+                assert!((0. ..=1.).contains(&moved));
+                assert_eq!(moved >= ICE_EDGE, cover >= ICE_EDGE, "{cover} {off}");
+            }
+        }
     }
 
     #[test]

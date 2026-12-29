@@ -1201,6 +1201,7 @@ pub(super) async fn looks(
     .map_err(|e| e.to_string())?;
     let mut mat = MeshStandardMaterial::default();
     mat.properties.vertex_colors = true;
+    mat.properties.fog = false;
     let mut powder = mat.clone();
     powder.properties.transparent = true;
     powder.properties.depth_write = false;
@@ -1237,6 +1238,7 @@ pub(super) async fn looks(
     let mut clear = MeshBasicMaterial::default();
     let p = &mut clear.properties;
     p.vertex_colors = true;
+    p.fog = false;
     p.transparent = true;
     p.blending = Some(over());
     p.depth_write = false;

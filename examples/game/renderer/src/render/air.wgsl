@@ -4,7 +4,7 @@ fn hazed(c:vec3<f32>,s:VertexOut)->vec3<f32> {
     if thick<=0. {return c;}
     if climate.caves[0].z>1.5 {return mix(c,climate.land.rgb,thick);}
     let ray=s.position-u.camera.xyz;
-    let end=climate.land.rgb+mix(.08,.3,climate.sun.w)*sunward(ray);
+    let end=land_end(ray);
     return mix(c,end*(1.-.94*underground(s.position)),thick*lost(length(ray),s.position.y));
 }
 // And as much of it as its room shows of itself. Behind the rest lies the land far off.
@@ -21,6 +21,8 @@ fn of_room(c:vec4<f32>)->vec4<f32> {
 fn vanished(p:vec3<f32>)->bool {return present(p)<=0.;}
 // The same for the ground, and for what lies or grows on it.
 fn aired(c:vec4<f32>,s:VertexOut)->vec4<f32> {return seen_by(c,s,ground_present(s.position));}
+// Foam on the water leaves only the water.
+fn thinned(c:vec4<f32>,s:VertexOut)->vec4<f32> {return vec4(hazed(c.rgb,s),c.a*ground_present(s.position));}
 // What a thing goes over into that is `end` metres off.
 fn air_at(p:vec3<f32>,end:f32)->vec3<f32> {
     let ray=p-u.camera.xyz;

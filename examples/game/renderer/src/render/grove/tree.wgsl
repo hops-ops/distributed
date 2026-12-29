@@ -54,6 +54,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // Some of the sun comes through the leaves.
     let through=.35*climate.solar.w*far_below_clouds(ray)*vec3(1.,.95,.70)*leaves*(1.-load);
     let lit=daylit(color,face,ray)+color*through;
-    let end=climate.land.rgb+mix(.08,.3,climate.sun.w)*sunward(ray);
+    let end=land_end(ray);
     return vec4(mix(lit,end,lost(length(ray),.5*s.local_normal.y)),there);
 }

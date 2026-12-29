@@ -265,7 +265,11 @@ fn sea_under_reflection(v:vec3<f32>,ray:vec3<f32>,fallback:vec3<f32>,detail:f32)
     return fallback;
 }
 fn shade(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
-    return aired(sea_surface(surface, base), surface);
+    let c=sea_surface(surface, base);
+    let there=ground_present(surface.position);
+    if there>=1. || underground(surface.position)>.5 {return aired(c,surface);}
+    let ray=surface.position-u.camera.xyz;
+    return vec4(mix(country(ray,length(ray)),hazed(c.rgb,surface),there),c.a);
 }
 fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let p=surface.uv*40.;let t=contact_grid[0].x;

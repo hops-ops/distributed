@@ -43,6 +43,8 @@ pub(super) struct Programs {
     white: Arc<Texture>,
     flat: Arc<Texture>,
     shading: Shading,
+    /// Whether the renderer has to mix in the haze.
+    fog: bool,
 }
 
 impl Programs {
@@ -121,6 +123,7 @@ impl Programs {
             m.occlusion_map.get_or_insert_with(|| self.white.clone());
         }
         let properties = material.properties_mut();
+        properties.fog = self.fog;
         properties.vertex_program = Some(self.color.clone());
         properties.shadow_program.clone_from(&self.shadow);
     }
@@ -174,6 +177,7 @@ impl Programs {
             white: plain([255; 4]).map_err(error)?,
             flat: plain([128, 128, 255, 255]).map_err(error)?,
             shading: Shading::Full,
+            fog: climate.is_none(),
         })
     }
 }

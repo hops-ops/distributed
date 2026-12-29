@@ -23,7 +23,7 @@ pub(super) struct Landmarks {
     root: Object3D,
     seed: u32,
     known: HashMap<Room, Vec<Object3D>>,
-    /// Where one came down, with the seed.
+    /// Where one came down that was seen, with the seed.
     fallen: HashSet<(u32, Room)>,
     /// What is damaged in the towns, in the same way.
     streets: HashMap<(u32, Room), Damage>,
@@ -95,7 +95,10 @@ const ALBUM=vec2<f32>({}.,{}.);
             )
         };
         let [shadow, building, block] = [
-            source(include_str!("landmark/shadow.wgsl")),
+            source(concat!(
+                include_str!("country.wgsl"),
+                include_str!("landmark/shadow.wgsl")
+            )),
             source(include_str!("landmark/building.wgsl")),
             source(include_str!("landmark/block.wgsl")),
         ];
@@ -115,6 +118,9 @@ const ALBUM=vec2<f32>({}.,{}.);
             mat
         });
         materials[2].properties.vertex_colors = true;
+        // Parts of a shadow that lie on each other cover the same share of a pixel, once.
+        materials[0].properties.transparent = false;
+        materials[0].properties.alpha_to_coverage = true;
         let climate = GpuBuffer {
             buffer: climate.buffer.clone(),
             access: climate.access,
@@ -229,10 +235,9 @@ const ALBUM=vec2<f32>({}.,{}.);
         };
         let old = self.seed != ctx.seed;
         self.seed = ctx.seed;
-        self.fallen
-            .retain(|(seed, room)| *seed == ctx.seed && !far(room));
-        self.streets
-            .retain(|(seed, room), _| *seed == ctx.seed && !far(room));
+        // One may come back to what is out of sight now.
+        self.fallen.retain(|(seed, _)| *seed == ctx.seed);
+        self.streets.retain(|(seed, _), _| *seed == ctx.seed);
         for (_, items) in self.known.extract_if(|room, _| old || far(room)) {
             for item in items {
                 gpu.dispose(item).map_err(|e| e.to_string())?;
