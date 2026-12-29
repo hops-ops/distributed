@@ -91,8 +91,9 @@ fn tread(p:vec2<f32>)->vec4<f32>{
     for(var i=0;i<64;i++){
         let print=climate.prints[i];
         let size=floor(print.w)*.01;
+        if size<=0. {break;} // Live prints are contiguous before the zero padding.
         let d=p-print.xy;
-        if size<=0. || dot(d,d)>size*size {continue;}
+        if dot(d,d)>size*size {continue;}
         let fresh=fract(print.w);
         let way=vec2(cos(print.z),sin(print.z));
         // One foot length; y runs toward the toes.

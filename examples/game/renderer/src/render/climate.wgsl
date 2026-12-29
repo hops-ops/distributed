@@ -134,7 +134,9 @@ fn far_land(ray:vec3<f32>)->vec3<f32> {
         let near=f32(1u<<k);
         let place=to+19.*near;
         let foot=-.0040*near*(.75+.5*sky_noise(place*4.));
+        if r.y<=foot-.0010 {continue;}
         let grove=smoothstep(.42,.62,sky_noise(place*7.+5.));
+        if grove<=0. {continue;}
         let crown=.55*sky_noise(place*min(400.,1200./near))+.45*sky_noise(place*min(700.,3000./near));
         let top=foot+.0028*pow(near,.75)*grove*(.35+crown);
         let trees=grove*smoothstep(foot-.0010,foot,r.y)*(1.-smoothstep(top-.0008,top+.0008,r.y));
@@ -181,9 +183,15 @@ fn slopes(ray:vec3<f32>)->vec3<f32> {
 // What a thing fades into that is far off: the plain, over the horizon the
 // mountains until the weather hides them, and then the sky.
 fn behind(ray:vec3<f32>)->vec3<f32> {
-    let up=normalize(ray).y;
-    let over=mix(slopes(ray),heaven(normalize(ray))+sunward(ray),smoothstep(.12,.24,up));
-    return mix(far_land(ray),over,smoothstep(0.,.02,up));
+    let direction=normalize(ray);
+    let up=direction.y;
+    // Only the two narrow transition bands need more than one landscape.
+    if up<=0. {return far_land(ray);}
+    if up>=.24 {return heaven(direction)+sunward(ray);}
+    let hills=slopes(ray);
+    if up<.02 {return mix(far_land(ray),hills,smoothstep(0.,.02,up));}
+    if up<=.12 {return hills;}
+    return mix(hills,heaven(direction)+sunward(ray),smoothstep(.12,.24,up));
 }
 // How much a mountain hides of the sky that way.
 fn hidden(ray:vec3<f32>)->f32 {
@@ -196,8 +204,11 @@ fn hidden(ray:vec3<f32>)->f32 {
 // goes over into the plain.
 fn distant(base:vec3<f32>,face:vec3<f32>,rise:f32,ray:vec3<f32>)->vec3<f32> {
     let away=length(ray);
+    if rise<=1. {return plain(ray,away);}
     let air=heaven(ray/away)+sunward(ray);
-    return mix(mix(daylit(base,face),air,lost(away,rise)),plain(ray,away),1.-smoothstep(1.,17.,rise));
+    let lit=mix(daylit(base,face),air,lost(away,rise));
+    if rise>=17. {return lit;}
+    return mix(lit,plain(ray,away),1.-smoothstep(1.,17.,rise));
 }
 // A mountain behind a thing, without its details: grass and woods, rock higher
 // up, and the snow of the season.
@@ -247,7 +258,7 @@ fn underground(p:vec3<f32>)->f32 {
     var deep=0.;
     for(var i=0u;i<8u;i+=2u) {
         let cave=climate.caves[i];
-        if cave.z<.5 {continue;}
+        if cave.z<.5 {break;} // caves_around packs nearest first, then zeros.
         let q=vec2(p.x-cave.x,cave.y-p.z);
         let edge=max(abs(q.x),abs(q.y));
         if edge>19.6 {continue;}
