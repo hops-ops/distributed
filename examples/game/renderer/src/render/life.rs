@@ -242,6 +242,12 @@ impl RoomLife {
         self.rebuild || self.fire_cover.due(self.last_tick)
     }
 
+    /// Fire damage can already invalidate other detail levels while the
+    /// current one waits for its next scheduled refresh.
+    pub fn cover_changed(&self) -> bool {
+        self.rebuild || self.fire_cover.pending()
+    }
+
     pub fn preparing_cover(&mut self) {
         self.rebuild = false;
         self.fire_cover.begin(self.last_tick);

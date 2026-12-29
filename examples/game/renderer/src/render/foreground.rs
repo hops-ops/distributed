@@ -3,7 +3,7 @@
 //! contains a missing plant or overlapping copies of the same crown.
 use super::*;
 use crate::drip_sites::{survey, Leaf};
-use close_plants::{Catalogue, View};
+use close_plants::{Catalogue, Selection, View};
 
 pub(super) struct Prepared {
     pub geometry: Arc<BufferGeometry>,
@@ -73,7 +73,7 @@ pub(super) fn spawn(
 pub(super) struct Foreground {
     catalogue: Catalogue,
     base_sites: Vec<Leaf>,
-    last: Option<View>,
+    last: Option<(View, Selection)>,
     keys: Vec<u32>,
     pub crowns: Option<clip::Surface>,
     triangles: usize,
@@ -138,10 +138,20 @@ impl Foreground {
         budget: &mut StreamBudget,
     ) -> Result<Option<Vec<Leaf>>, String> {
         let mut sites = None;
-        if self.last.is_none_or(|last| last.changed(view)) && !budget.busy && budget.admit(false) {
-            let patch = self.catalogue.compose(view, &self.keys);
-            self.last = Some(view);
-            if !self.keys.is_empty() || !patch.keys.is_empty() {
+        if self
+            .last
+            .as_ref()
+            .is_none_or(|(last, _)| last.changed(view))
+            && !budget.busy
+            && budget.admit(false)
+        {
+            let selection = self.catalogue.select(view, &self.keys);
+            let patch = self
+                .last
+                .as_ref()
+                .is_none_or(|(_, old)| *old != selection)
+                .then(|| self.catalogue.compose(&selection));
+            if let Some(patch) = patch.filter(|p| !self.keys.is_empty() || !p.keys.is_empty()) {
                 let mut active = self
                     .base_sites
                     .iter()
@@ -166,6 +176,7 @@ impl Foreground {
                 self.keys = patch.keys;
                 sites = Some(active);
             }
+            self.last = Some((view, selection));
         }
         for &id in &self.keys {
             close_plants::write_mask(&mut plants.substitutions, id);

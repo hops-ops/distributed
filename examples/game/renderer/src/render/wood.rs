@@ -126,7 +126,6 @@ impl Wood {
         let (program, shadow) = looks;
         let mut mat = MeshStandardMaterial::default();
         let p = &mut mat.properties;
-        p.vertex_colors = true;
         p.side = Side::Double;
         // The edge of a leaf is finer than a pixel.
         p.alpha_to_coverage = true;

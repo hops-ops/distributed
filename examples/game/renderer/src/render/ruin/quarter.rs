@@ -2,12 +2,15 @@
 //! of which only those that change are made anew, and one for all who are far
 //! away. A frame has time for one part.
 use super::*;
+use std::sync::Weak;
 
 struct Part {
     places: Vec<stones::Place>,
     area: Area,
     range: Range,
     surface: Option<clip::Surface>,
+    /// One per Range. The section owns the lookup, never the retention.
+    meshes: [Weak<BufferGeometry>; 3],
     stale: bool,
     /// What the whole quarter has of it, and whether it changed since.
     flat: Option<Skin>,
@@ -35,6 +38,7 @@ impl Quarter {
             area: pair.iter().fold(pair[0].1, |all, p| around(all, p.1)),
             range: Range::Distant,
             surface: None,
+            meshes: Default::default(),
             stale: true,
             flat: None,
             old: true,
@@ -74,6 +78,7 @@ impl Quarter {
         for part in &mut self.parts {
             if part.places.iter().any(|&place| changed(place)) {
                 (part.stale, part.old) = (true, true);
+                part.meshes = Default::default();
             }
         }
     }
@@ -95,7 +100,7 @@ impl Quarter {
         &mut self,
         gpu: &mut GpuApp,
         parent: Object3D,
-        looks: &Looks,
+        (looks, meshes): (&Looks, &mut MeshCache),
         plan: &Plan,
         add: impl Fn(&mut Skin, stones::Place, Range),
     ) -> Result<bool, String> {
@@ -107,10 +112,9 @@ impl Quarter {
             skin.blacken(plan);
             skin
         };
-        let show = |gpu: &mut GpuApp, skin: Skin| {
-            put(gpu, parent, looks, usize::from(self.clear), skin, &[])?
-                .map(|node| clip::Surface::mounted(gpu, node))
-                .transpose()
+        let show = |gpu: &mut GpuApp, geometry| {
+            let node = mount(gpu, parent, looks, usize::from(self.clear), geometry)?;
+            clip::Surface::mounted(gpu, node)
         };
         let remove = |gpu: &mut GpuApp, old: &mut Option<clip::Surface>| match old.take() {
             Some(old) => gpu.dispose(old.node).map_err(|e| e.to_string()),
@@ -120,9 +124,21 @@ impl Quarter {
         if self.range != Range::Distant {
             if let Some(i) = stones::turn(&mut self.last, parts.len(), |i| parts[i].stale) {
                 let part = &mut parts[i];
-                let skin = made(part, part.range);
+                let level = part.range as usize;
+                let geometry = if let Some(saved) = part.meshes[level].upgrade() {
+                    Some(saved)
+                } else {
+                    let skin = made(part, part.range);
+                    if skin.indices.is_empty() {
+                        None
+                    } else {
+                        let geometry = mesh(skin, &[])?;
+                        part.meshes[level] = meshes.remember(&geometry, mesh_bytes(&geometry));
+                        Some(geometry)
+                    }
+                };
                 remove(gpu, &mut part.surface)?;
-                part.surface = show(gpu, skin)?;
+                part.surface = geometry.map(|g| show(gpu, g)).transpose()?;
                 part.stale = false;
                 return Ok(true);
             }
@@ -149,7 +165,11 @@ impl Quarter {
                 .flat_map(|part| &part.flat)
                 .for_each(|flat| skin.join(flat));
             remove(gpu, &mut self.whole)?;
-            self.whole = show(gpu, skin)?;
+            self.whole = if skin.indices.is_empty() {
+                None
+            } else {
+                Some(show(gpu, mesh(skin, &[])?)?)
+            };
             self.stale = false;
         }
         for part in parts {

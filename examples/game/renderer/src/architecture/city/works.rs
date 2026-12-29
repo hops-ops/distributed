@@ -181,8 +181,7 @@ impl Works {
         (across, half): (usize, [f32; 2]),
         (tone, fresh): (f32, f32),
     ) {
-        let smooth: Vec<_> = corners.iter().map(|_| normal).collect();
-        self.bent(of, corners, &smooth, (across, half), (tone, fresh));
+        self.bent(of, corners, &[normal], (across, half), (tone, fresh));
     }
 
     pub(super) fn bent(
@@ -193,6 +192,8 @@ impl Works {
         (across, half): (usize, [f32; 2]),
         (tone, fresh): (f32, f32),
     ) {
+        // A flat face repeats one normal. A curved face has one per corner.
+        debug_assert!(normals.len() == 1 || normals.len() == corners.len());
         let normal = normals[0];
         let share = 1. / corners.len() as f32;
         let middle = corners.iter().fold([0.; 3], |m, c| add(m, c.0, share));
@@ -204,7 +205,7 @@ impl Works {
         };
         let first = skin.positions.len() as u32 / 3;
         let code = f32::from(of.0) + 32. * f32::from(of.1) + 8192. * (across + 1) as f32;
-        for (&(p, q), n) in corners.iter().zip(normals) {
+        for (&(p, q), &n) in corners.iter().zip(normals.iter().cycle()) {
             skin.positions.extend(p);
             skin.normals.extend(n);
             skin.uv.extend([q[0], q[1]]);
@@ -215,7 +216,7 @@ impl Works {
         }
         // Two corners may lie in one place, so look at all of it.
         let edge = |c: &Corner| add(c.0, corners[0].0, -1.);
-        let area = corners
+        let area = corners[1..]
             .windows(2)
             .map(|c| dot(cross(edge(&c[0]), edge(&c[1])), normal));
         let turns = area.sum::<f32>() > 0.;

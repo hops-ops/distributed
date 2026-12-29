@@ -1,7 +1,45 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { startBrowserPit } from './helpers/webgpu-browser.mjs';
 import { enter, market, walk } from './helpers/coppercross.mjs';
+
+test('a loose stone in the grid follows its joint in both directions', { timeout: 90_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		// Keep the camera and clock fixed while supplying two poses of the
+		// same stone. An invisible batch still contributes to the draw count.
+		const page = await h.browser.newPage({ viewport: { width: 600, height: 400 } });
+		await page.route(h.url + '/', route => route.fulfill({
+			contentType: 'text/html', body: '<canvas style="width:600px;height:400px"></canvas>'
+		}));
+		await page.goto(h.url);
+		const moved = await page.evaluate(async ({ defaultSeed, roomSize }) => {
+			const glue = await import('/mobpit-renderer/mobpit_renderer.js');
+			await glue.default();
+			const r = await glue.PitRenderer.mount(document.querySelector('canvas'), false);
+			const rx = 2, ry = -2;
+			r.setCamera(-Math.PI / 2, 0.65, 6);
+			r.setFocus(defaultSeed, rx, ry);
+			r.setFollow(rx * roomSize, 1, ry * roomSize, 2000);
+			for (let i = 0; i < 3; i++) r.render(0);
+			const capture = async x => {
+				// A complete first seat is just its little-endian index.
+				const loose = [{ id: 1, still: false, pieces: [0, 0], at: [x, 0, 1], turn: [0, 0, 0, 1] }];
+				r.observePieces(JSON.stringify([{ rx, ry, damage: [], loose }]));
+				r.render(0);
+				return r.readback();
+			};
+			const left = await capture(-1);
+			const right = await capture(1);
+			const back = await capture(-1);
+			return left.reduce((n, v, i) => n + Number(v === back[i] && Math.abs(v - right[i]) > 10), 0);
+		}, PIT_WORLD);
+		assert.ok(moved > 100, `expected the stone to move and return, saw ${moved} changed channels`);
+	} finally {
+		await h.stop();
+	}
+});
 
 function damage() {
 	const { client, pit } = window.mobpit;

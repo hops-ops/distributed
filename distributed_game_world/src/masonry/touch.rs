@@ -10,7 +10,64 @@ const STEP: f32 = 0.02;
 /// A plan as it was built, sorted by place.
 pub struct Touch<'a> {
     pub plan: &'a Plan,
-    near: HashMap<[i32; 3], Vec<u16>>,
+    near: Buckets,
+    pieces: Vec<PieceBounds>,
+    ends: [V3; 2],
+    bounds: [[i32; 3]; 2],
+}
+
+struct PieceBounds {
+    first: [i32; 3],
+    ends: [V3; 2],
+}
+
+/// A compact building fits a direct index. Distant islands of the same
+/// plan may be far apart, so never allocate their whole bounding volume.
+enum Buckets {
+    Grid {
+        low: [i32; 3],
+        stride: [usize; 2],
+        seats: Vec<Vec<u16>>,
+    },
+    Sparse(HashMap<[i32; 3], Vec<u16>>),
+}
+
+impl Buckets {
+    fn new([low, high]: [[i32; 3]; 2]) -> Self {
+        let [x, y, z]: [usize; 3] =
+            std::array::from_fn(|k| (low[k].abs_diff(high[k]) as usize).saturating_add(1));
+        let n = x.saturating_mul(y).saturating_mul(z);
+        // At most 1.5 MiB of bucket headers on wasm32.
+        if n <= 128 * 1024 {
+            Self::Grid {
+                low,
+                stride: [y * z, z],
+                seats: vec![Vec::new(); n],
+            }
+        } else {
+            Self::Sparse(HashMap::new())
+        }
+    }
+
+    fn index(at: [i32; 3], low: [i32; 3], stride: [usize; 2]) -> usize {
+        (at[0] - low[0]) as usize * stride[0]
+            + (at[1] - low[1]) as usize * stride[1]
+            + (at[2] - low[2]) as usize
+    }
+
+    fn insert(&mut self, at: [i32; 3], seat: u16) {
+        match self {
+            Self::Grid { low, stride, seats } => seats[Self::index(at, *low, *stride)].push(seat),
+            Self::Sparse(s) => s.entry(at).or_default().push(seat),
+        }
+    }
+
+    fn get(&self, at: [i32; 3]) -> &[u16] {
+        match self {
+            Self::Grid { low, stride, seats } => &seats[Self::index(at, *low, *stride)],
+            Self::Sparse(s) => s.get(&at).map(Vec::as_slice).unwrap_or_default(),
+        }
+    }
 }
 
 /// The first of a piece that is met.
@@ -26,45 +83,83 @@ pub struct Hold {
 
 impl<'a> Touch<'a> {
     pub fn new(plan: &'a Plan) -> Self {
-        let mut near: HashMap<_, Vec<u16>> = HashMap::new();
-        for (i, seat) in plan.seats.iter().enumerate() {
-            let [lo, hi] = plan.box_of(seat).map(|p| p.map(coarse));
+        let mut pieces = Vec::with_capacity(plan.seats.len());
+        let mut ends = [[f32::MAX; 3], [f32::MIN; 3]];
+        for seat in &plan.seats {
+            let [lo, hi] = plan.box_of(seat);
+            for k in 0..3 {
+                ends[0][k] = ends[0][k].min(lo[k]);
+                ends[1][k] = ends[1][k].max(hi[k]);
+            }
+            pieces.push(PieceBounds {
+                first: lo.map(coarse),
+                ends: [lo, hi],
+            });
+        }
+        let bounds = ends.map(|p| p.map(coarse));
+        let mut near = Buckets::new(bounds);
+        for (i, piece) in pieces.iter().enumerate() {
+            let lo = piece.first;
+            let hi = piece.ends[1].map(coarse);
             for x in lo[0]..=hi[0] {
                 for y in lo[1]..=hi[1] {
                     for z in lo[2]..=hi[2] {
-                        near.entry([x, y, z]).or_default().push(i as u16);
+                        near.insert([x, y, z], i as u16);
                     }
                 }
             }
         }
-        Self { plan, near }
+        Self {
+            plan,
+            near,
+            pieces,
+            ends,
+            bounds,
+        }
     }
 
     /// Its lowest and highest ends.
     pub fn ends(&self) -> [V3; 2] {
-        let boxes = self.plan.seats.iter().map(|s| self.plan.box_of(s));
-        boxes.fold([[f32::MAX; 3], [f32::MIN; 3]], |[a, b], [c, d]| {
-            let end =
-                |a: V3, c: V3, of: fn(f32, f32) -> f32| std::array::from_fn(|k| of(a[k], c[k]));
-            [end(a, c, f32::min), end(b, d, f32::max)]
-        })
+        self.ends
     }
 
     /// The first thing on the way from a point, no further than `far`.
     pub fn meet(&self, from: V3, way: V3, far: f32) -> Option<Hold> {
         let end: V3 = std::array::from_fn(|k| from[k] + far * way[k]);
-        let [lo, hi]: [[i32; 3]; 2] = [f32::min, f32::max]
-            .map(|of: fn(f32, f32) -> f32| std::array::from_fn(|k| coarse(of(from[k], end[k]))));
-        let mut tried = Vec::new();
+        // The buckets can also contain stones beside the ray. Reject
+        // those before transforming the ray into the stone's frame.
+        // Leave a millimetre for rounding at turned faces.
+        let low: V3 = std::array::from_fn(|k| from[k].min(end[k]) - 1e-3);
+        let high: V3 = std::array::from_fn(|k| from[k].max(end[k]) + 1e-3);
+        let lo: [i32; 3] =
+            std::array::from_fn(|k| coarse(from[k].min(end[k])).max(self.bounds[0][k]));
+        let hi: [i32; 3] =
+            std::array::from_fn(|k| coarse(from[k].max(end[k])).min(self.bounds[1][k]));
+        if (0..3).any(|k| lo[k] > hi[k]) {
+            return None;
+        }
         let mut best: Option<(f32, Hold)> = None;
         for x in lo[0]..=hi[0] {
             for y in lo[1]..=hi[1] {
                 for z in lo[2]..=hi[2] {
-                    for &seat in self.near.get(&[x, y, z]).into_iter().flatten() {
-                        if tried.contains(&seat) {
+                    for &seat in self.near.get([x, y, z]) {
+                        // A seat fills a rectangular range of buckets. Its
+                        // first overlap with the query is the componentwise
+                        // maximum of their lower corners. Test it there once,
+                        // preserving the visit order even for equal hits.
+                        let PieceBounds {
+                            first,
+                            ends: [base, top],
+                        } = self.pieces[usize::from(seat)];
+                        if x != lo[0].max(first[0])
+                            || y != lo[1].max(first[1])
+                            || z != lo[2].max(first[2])
+                        {
                             continue;
                         }
-                        tried.push(seat);
+                        if (0..3).any(|k| low[k] > top[k] || high[k] < base[k]) {
+                            continue;
+                        }
                         let far = best.map_or(far, |b| b.0);
                         best = self.enter(seat, from, way, far).or(best);
                     }
@@ -132,6 +227,40 @@ fn coarse(v: f32) -> i32 {
 mod tests {
     use super::super::{Building, Frame};
     use super::*;
+
+    #[test]
+    fn compact_and_sparse_buckets_find_the_same_first_contact_as_testing_every_stone() {
+        let (s, c) = 0.37_f32.sin_cos();
+        let frame = Frame {
+            at: [-6.4, -3.2, 1.2],
+            turn: [0., 0., s, c],
+        };
+        let mut plan = Building::Wall.plan(3, frame);
+        let empty = Plan::new(frame);
+        assert_eq!(Touch::new(&empty).meet([0.; 3], [1., 0., 0.], 40.), None);
+        for sparse in [false, true] {
+            if sparse {
+                plan.join(Building::Wall.plan(2, Frame::level([300., 300., 0.])));
+            }
+            let touch = Touch::new(&plan);
+            assert_eq!(matches!(touch.near, Buckets::Sparse(_)), sparse);
+            let mut hits = 0;
+            for k in 0..48 {
+                let x = Building::Wall.size()[0] * (k as f32 + 0.5) / 48.;
+                let from = frame.place([x, -2., 1.05]);
+                let way = turned(frame.turn, [0., 1., 0.]);
+                for far in [0.2, 4.] {
+                    let expected = (0..plan.seats.len())
+                        .filter_map(|seat| touch.enter(seat as u16, from, way, far))
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, hold)| hold);
+                    assert_eq!(touch.meet(from, way, far), expected);
+                    hits += usize::from(expected.is_some());
+                }
+            }
+            assert!(hits > 0);
+        }
+    }
 
     #[test]
     fn a_hand_finds_the_outside_of_every_wall() {

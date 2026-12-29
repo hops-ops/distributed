@@ -21,6 +21,7 @@ fn pond_skin(shape:i32,pigment:vec3<f32>,p:vec2<f32>,key:f32,fine:f32,half:f32,f
     let x=p.x; let y=p.y/LONG; let out=abs(x);
     let near=1.-smoothstep(.10,.45,fine);
     let long=leaf_noise(vec2(x*1.5+key*31.,p.y*2.+key*17.));
+    var result:PondSkin;
     switch shape {
         case STRAP: {
             // As wide as at the foot for more than half of its length.
@@ -30,7 +31,7 @@ fn pond_skin(shape:i32,pigment:vec3<f32>,p:vec2<f32>,key:f32,fine:f32,half:f32,f
             var color=pigment*(.84+.34*long)*mix(1.,.90+.16*rib,near);
             // The tip dries first, and some leaves with it.
             color=mix(color,vec3(.235,.205,.130)*(.7+.5*long),smoothstep(1.28,1.50,age+.45*step(.92,fract(key*3.))));
-            return PondSkin(vec4(color,pond_cover(wide-out,fine)),half*(.32*(1.-x*x)+.03*rib*near),.52,1.);
+            result=PondSkin(vec4(color,pond_cover(wide-out,fine)),half*(.32*(1.-x*x)+.03*rib*near),.52,1.);
         }
         case VELVET: {
             let grain=leaf_noise(vec2(x*24.,p.y*26.)+key*9.);
@@ -38,14 +39,14 @@ fn pond_skin(shape:i32,pigment:vec3<f32>,p:vec2<f32>,key:f32,fine:f32,half:f32,f
             let tone=.66+.40*long+near*(.55*grain*grain+.35*speck-.32);
             // Its hairs catch the light at the edge.
             let sheen=1.+1.1*pow(1.-facing,2.);
-            return PondSkin(vec4(pigment*tone*sheen,1.),half*.05*grain*near,1.,0.);
+            result=PondSkin(vec4(pigment*tone*sheen,1.),half*.05*grain*near,1.,0.);
         }
         case WOOL: {
             let q=vec2(x,2.*y-1.); let r=length(q); let a=atan2(q.y,q.x);
             let tuft=leaf_noise(q*2.6+key*13.);
             let hair=leaf_noise(vec2(a*14.,r*2.5+key*7.));
             let inside=.50+.45*tuft-r+.42*(hair-.5)*smoothstep(.25,.9,r);
-            return PondSkin(vec4(pigment*(.62+.35*tuft+.35*hair),pond_cover(inside,fine)),half*.30*tuft,1.,.7);
+            result=PondSkin(vec4(pigment*(.62+.35*tuft+.35*hair),pond_cover(inside,fine)),half*.30*tuft,1.,.7);
         }
         case PLUME: {
             // Branches that hang to the sides, each of them a row of small ears.
@@ -57,7 +58,7 @@ fn pond_skin(shape:i32,pigment:vec3<f32>,p:vec2<f32>,key:f32,fine:f32,half:f32,f
             let ear=.5+.5*sin(out*46.+row*2.);
             let inside=min((.44*sqrt(1.-k)*(.45+.55*ear)-abs(fract(q)-.5))/4.2,far-out);
             let stalk=min(.030-out,1.-y);
-            return PondSkin(vec4(pigment*(.62+.40*ear+.35*long),pond_cover(max(inside,stalk),fine)),half*.10*ear*near,.9,1.);
+            result=PondSkin(vec4(pigment*(.62+.40*ear+.35*long),pond_cover(max(inside,stalk),fine)),half*.10*ear*near,.9,1.);
         }
         case PAD: {
             let q=vec2(x,2.*y-1.); let r=length(q); let a=atan2(q.x,q.y);
@@ -81,7 +82,7 @@ fn pond_skin(shape:i32,pigment:vec3<f32>,p:vec2<f32>,key:f32,fine:f32,half:f32,f
             color=mix(color,color*vec3(1.0,.52,.45),smoothstep(.10,.02,rim-r)*.7);
             color*=1.-.35*smoothstep(.70,.76,speck)*step(.5,fract(key*11.))*near;
             if !front {color=vec3(.115,.045,.040)*(.7+.5*blotch);}
-            return PondSkin(vec4(color,pond_cover(inside,fine)),half*near*.030*blotch,.50,.5);
+            result=PondSkin(vec4(color,pond_cover(inside,fine)),half*near*.030*blotch,.50,.5);
         }
         case PETAL: {
             let wide=.97*pow(max(sin(3.14159*pow(clamp(.06+.94*y,0.,1.),1.12)),0.),.50);
@@ -91,7 +92,7 @@ fn pond_skin(shape:i32,pigment:vec3<f32>,p:vec2<f32>,key:f32,fine:f32,half:f32,f
             color=mix(color,color*vec3(.80,.86,.52),(1.-smoothstep(0.,.30,y))*.8);
             // Its rim is crinkled.
             let fold=sin(p.y*7.+key*9.+2.*x)*out*out;
-            return PondSkin(vec4(color,pond_cover(wide-out,fine)),half*(.05*line*near+.10*fold),.60,.55);
+            result=PondSkin(vec4(color,pond_cover(wide-out,fine)),half*(.05*line*near+.10*fold),.60,.55);
         }
         case LENTILS: {
             let q=vec2(x,2.*y-1.);
@@ -104,7 +105,7 @@ fn pond_skin(shape:i32,pigment:vec3<f32>,p:vec2<f32>,key:f32,fine:f32,half:f32,f
             let far=smoothstep(.04,.10,fine);
             let inside=mix(one,.72-length(q)+.55*(leaf_noise(q*3.+key*19.)-.5),far);
             let tone=mix(.85+.55*g,.95+.35*(leaf_noise(q*5.+key*7.)-.5),far);
-            return PondSkin(vec4(pigment*vec3(1.25,.80,1.)*tone,pond_cover(inside,fine)),half*.02*(1.-length(at)),.42,.2);
+            result=PondSkin(vec4(pigment*vec3(1.25,.80,1.)*tone,pond_cover(inside,fine)),half*.02*(1.-length(at)),.42,.2);
         }
         case MOSS: {
             let q=vec2(x,2.*y-1.);
@@ -112,12 +113,13 @@ fn pond_skin(shape:i32,pigment:vec3<f32>,p:vec2<f32>,key:f32,fine:f32,half:f32,f
             let shoot=leaf_noise(q*34.+key*11.);
             let inside=.72-length(q)+.62*(lobe-.5)+.16*(shoot-.5)*near;
             let tone=.40+.50*lobe+.75*(shoot-.5)*near;
-            return PondSkin(vec4(pigment*vec3(.46,.38,.55)*tone,pond_cover(inside,fine)),half*(.10*lobe+.03*shoot*near),.97,0.);
+            result=PondSkin(vec4(pigment*vec3(.46,.38,.55)*tone,pond_cover(inside,fine)),half*(.10*lobe+.03*shoot*near),.97,0.);
         }
         default: {
             // A stalk, with a ring here and there where a leaf left it.
             let ring=smoothstep(.030,.0,abs(fract(p.y*1.3+key)-.5));
-            return PondSkin(vec4(pigment*(.80+.35*long)*(1.-.35*ring),1.),half*.05*ring,.55,.15);
+            result=PondSkin(vec4(pigment*(.80+.35*long)*(1.-.35*ring),1.),half*.05*ring,.55,.15);
         }
     }
+    return result;
 }

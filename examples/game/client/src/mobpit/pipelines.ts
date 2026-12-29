@@ -12,8 +12,10 @@ const waiting = new Map<GPURenderPipeline, GPUDevice>();
 const ready = new WeakMap<GPURenderPipeline, GPURenderPipeline>();
 
 /** Whether what this device draws is all there. */
-export const complete = (device: GPUDevice | undefined): boolean =>
-	![...waiting.values()].some((of) => of === device);
+export function complete(device: GPUDevice | undefined): boolean {
+	for (const owner of waiting.values()) if (owner === device) return false;
+	return true;
+}
 
 export function translateAside(): void {
 	const { createRenderPipeline } = GPUDevice.prototype;

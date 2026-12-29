@@ -198,6 +198,9 @@ fn paper(c:Cut)->Finish{
     let slow=grains(q,.050);
     let hair=detail(c,q*vec3(.3,1.,1.),.0010);
     let k=vec3(fract(c.tone*5.3),fract(c.tone*17.9),fract(c.tone*41.3));
+    // A shared return keeps the material switch fast on Chromium/Metal,
+    // even for fragments that never select this finish.
+    var result:Finish;
     switch c.paint {
         case 1: {
             // A book: two boards in cloth around its pages, and its back at the front.
@@ -228,7 +231,7 @@ fn paper(c:Cut)->Finish{
             let leaves=grains(vec3(c.q.z*1.,c.own.x*.01,c.tone*9.),.00042).x;
             let pages=vec3(.660,.590,.450)*(.80+.16*mix(.5,leaves,fine(c,.0012))+.12*slow.z);
             let bound=max(board,back);
-            return Finish(mix(pages*.86,cloth,bound),mix(-.0025,.0001*weave*fine(c,.002),bound),vec3(0.),mix(.92,.72,bound),0.);
+            result=Finish(mix(pages*.86,cloth,bound),mix(-.0025,.0001*weave*fine(c,.002),bound),vec3(0.),mix(.92,.72,bound),0.);
         }
         case 2: {
             // A newspaper, folded: its name, a picture, and columns.
@@ -255,7 +258,7 @@ fn paper(c:Cut)->Finish{
                 sheet=mix(sheet,vec3(.48,.47,.44)*scene,picture);
             }
             sheet*=1.-.30*joint(c,.0012);
-            return Finish(sheet,.0014*grains(q*vec3(1.,.4,1.),.11).x*step(1.5,f32(c.face)),vec3(0.),.94,0.);
+            result=Finish(sheet,.0014*grains(q*vec3(1.,.4,1.),.11).x*step(1.5,f32(c.face)),vec3(0.),.94,0.);
         }
         case 3: {
             // A print on a mount, behind glass: hills in the haze, or a plant that
@@ -295,7 +298,7 @@ fn paper(c:Cut)->Finish{
             var sheet=mix(vec3(.700,.685,.640),art,step(0.,in_));
             sheet*=1.-.35*(1.-smoothstep(.0,.0016,abs(in_)))*fine(c,.002);
             sheet*=1.-.40*(1.-smoothstep(.0,.010,c.edge));
-            return Finish(sheet,0.,vec3(0.),.05,0.);
+            result=Finish(sheet,0.,vec3(0.),.05,0.);
         }
         case 4: {
             // A black board: what somebody wrote with chalk, and what they wiped off.
@@ -311,7 +314,7 @@ fn paper(c:Cut)->Finish{
             ink=max(ink,covers(c,at.y-.40*high,.0022)*step(abs(at.x),.62*wide));
             let dust=mix(.6,smoothstep(.25,.6,hair.x),fine(c,.0016));
             let board=vec3(.026,.030,.029)+.045*smoothstep(.35,.8,smudge.x)*(.6+.4*smudge.y);
-            return Finish(mix(board,vec3(.700,.690,.650),ink*dust),0.,vec3(0.),.88,0.);
+            result=Finish(mix(board,vec3(.700,.690,.650),ink*dust),0.,vec3(0.),.88,0.);
         }
         case 5: {
             // Yellow, or white, with a few lines by hand.
@@ -320,7 +323,7 @@ fn paper(c:Cut)->Finish{
             var ink=0.;
             for(var i=0;i<4;i++) {ink=max(ink,letters(c,at-vec2(0.,(.55-.34*f32(i))*high),.20*high,1.5*wide,f32(i)));}
             let sheet=select(vec3(.720,.710,.670),vec3(.720,.590,.160),k.x<.5)*(.95+.08*slow.x);
-            return Finish(mix(sheet,vec3(.060,.070,.160),.7*ink),0.,vec3(0.),.85,0.);
+            result=Finish(mix(sheet,vec3(.060,.070,.160),.7*ink),0.,vec3(0.),.85,0.);
         }
         case 0: {
             // Kraft paper, creased by whoever carried it.
@@ -329,7 +332,7 @@ fn paper(c:Cut)->Finish{
             let fibre=.90+.20*hair.x;
             var bag=vec3(.420,.290,.165)*fibre*(.86+.22*slow.x);
             bag*=1.-.35*(1.-smoothstep(.0,.004,c.edge));
-            return Finish(bag,.0015*slow.y,select(vec3(0.),bent,c.fresh<.1),.90,0.);
+            result=Finish(bag,.0015*slow.y,select(vec3(0.),bent,c.fresh<.1),.90,0.);
         }
         default: {
             // A carton in the colour of its tea, with a label on both wide sides.
@@ -355,9 +358,10 @@ fn paper(c:Cut)->Finish{
             }
             let rub=(1.-smoothstep(.0,.0016,c.edge+.0010*(slow.y-.5)))*fine(c,.002);
             card=mix(card,vec3(.600,.540,.440),.45*rub);
-            return Finish(card,eased(c,.0016),vec3(0.),.58,0.);
+            result=Finish(card,eased(c,.0016),vec3(0.),.58,0.);
         }
     }
+    return result;
 }
 // Dry tea, whatever it is in.
 fn tea(in_:Cut)->Cut{
@@ -373,6 +377,7 @@ fn food(c:Cut)->Finish{
     let up=dot(c.q,c.rise);
     let k=fract(c.tone*17.3);
     let flesh=c.fresh;
+    var result:Finish;
     switch c.paint {
         case 1: {
             // Red on the side that saw the sun, with fine streaks from end to end.
@@ -382,14 +387,14 @@ fn food(c:Cut)->Finish{
             var skin=mix(vec3(.480,.420,.080),vec3(.400,.030,.022),sun);
             skin=mix(skin,vec3(.560,.460,.170),.55*smoothstep(.78,.92,spot.x)*fine(c,.003));
             skin=mix(skin,vec3(.080,.055,.025),smoothstep(.010,.004,c.below));
-            return Finish(mix(skin,vec3(.760,.700,.480),flesh),.0006*slow.y,vec3(0.),mix(.22,.7,flesh),0.);
+            result=Finish(mix(skin,vec3(.760,.700,.480),flesh),.0006*slow.y,vec3(0.),mix(.22,.7,flesh),0.);
         }
         case 2,3: {
             var peel=select(vec3(.760,.590,.070),vec3(.740,.270,.022),c.paint==2);
             let pore=strewn(q,.0026);
             peel*=.88+.20*slow.x;
             peel*=1.-.25*(1.-smoothstep(.0,.0009,pore.x))*fine(c,.002);
-            return Finish(mix(peel,vec3(.780,.560,.200),flesh),-.00035*(1.-smoothstep(.0,.0010,pore.x))*fine(c,.002),vec3(0.),mix(.36,.6,flesh),0.);
+            result=Finish(mix(peel,vec3(.780,.560,.200),flesh),-.00035*(1.-smoothstep(.0,.0010,pore.x))*fine(c,.002),vec3(0.),mix(.36,.6,flesh),0.);
         }
         case 4: {
             // Dry tea: black, green, red or with flowers in it.
@@ -399,19 +404,19 @@ fn food(c:Cut)->Finish{
             if k>.60 {dark=vec3(.110,.030,.012); pale=vec3(.330,.115,.045);}
             if k>.82 {dark=vec3(.085,.070,.030); pale=vec3(.560,.430,.150);}
             let color=mix(dark,pale,leaf.y*leaf.z);
-            return Finish(color,.002*leaf.y*fine(c,.006),vec3(0.),.9,0.);
+            result=Finish(color,.002*leaf.y*fine(c,.006),vec3(0.),.9,0.);
         }
         case 5: {
             // Pasta, broken short: rods that lie all ways.
             let rod=strewn(q*vec3(1.,1.,.45),.0095);
             let color=mix(vec3(.720,.510,.190),vec3(.300,.170,.045),smoothstep(.0025,.0060,rod.x))*(.8+.3*rod.y);
-            return Finish(color,-.0030*smoothstep(.0,.0060,rod.x)*fine(c,.008),vec3(0.),.55,0.);
+            result=Finish(color,-.0030*smoothstep(.0,.0060,rod.x)*fine(c,.008),vec3(0.),.55,0.);
         }
-        case 6: {return Finish(vec3(.760,.735,.680)*(.94+.08*slow.x),.0006*spot.x,vec3(0.),.95,0.);}
+        case 6: {result=Finish(vec3(.760,.735,.680)*(.94+.08*slow.x),.0006*spot.x,vec3(0.),.95,0.);}
         case 7: {
             let bean=strewn(q,.0052);
             let color=mix(vec3(.560,.215,.070)*(.75+.5*bean.y),vec3(.160,.050,.018),smoothstep(.0012,.0034,bean.x));
-            return Finish(color,-.0018*smoothstep(.0,.0034,bean.x)*fine(c,.005),vec3(0.),.70,0.);
+            result=Finish(color,-.0018*smoothstep(.0,.0034,bean.x)*fine(c,.005),vec3(0.),.70,0.);
         }
         default: {
             // Bread. It tore open along two cuts, and has flour on its crust.
@@ -422,9 +427,10 @@ fn food(c:Cut)->Finish{
             crust=mix(crust,vec3(.690,.540,.340)*(.85+.3*spot.y),torn);
             crust=mix(crust,vec3(.780,.740,.660),.50*smoothstep(.50,.80,.6*slow.z+.4*spot.z)*smoothstep(-.02,.03,up)*(1.-torn));
             let crumb=pocks(c,q,.010,.8);
-            return Finish(mix(crust*(.86+.28*grit.x),vec3(.760,.660,.480),flesh),.0016*spot.y-.004*torn-crumb*flesh,vec3(0.),.86,0.);
+            result=Finish(mix(crust*(.86+.28*grit.x),vec3(.760,.660,.480),flesh),.0016*spot.y-.004*torn-crumb*flesh,vec3(0.),.86,0.);
         }
     }
+    return result;
 }
 // What grows in a pot: stiff blades with bands, small leaves, and tulips.
 fn leaf(c:Cut)->Finish{
