@@ -3,6 +3,9 @@
 //! client delivers several inputs together. Screen effects only replay
 //! confirmed contacts and never deal damage.
 
+mod approach;
+pub use approach::ApproachingVehicle;
+
 use super::*;
 use rooms::street::{
     crowd::{population, Person, Traffic},
@@ -13,6 +16,7 @@ use rooms::street::{
 
 pub(super) struct Street {
     people: Vec<Person>,
+    approaches: Vec<((i32, i32), ApproachingVehicle)>,
     pub(super) ruts_dirty: bool,
     pub(super) alighting: Vec<seating::Rider>,
     incidents: Vec<Incident>,
@@ -23,6 +27,7 @@ pub(super) struct Street {
 impl Street {
     pub fn new(ctx: &PitRoomContext, city: bool) -> Self {
         Self {
+            approaches: Vec::new(),
             people: if city { population(ctx) } else { Vec::new() },
             ruts_dirty: false,
             incidents: Vec::new(),
@@ -183,6 +188,7 @@ impl MobPit {
     }
     pub(super) fn resolve_traffic(&mut self, ctx: &mut Ctx<'_, Self>, passes: Vec<Pass>) {
         let now = ctx.unix_ms() as f64 * 0.001;
+        self.warn_traffic(ctx);
         self.street
             .incidents
             .retain(|e| (0.0..incident::LIFE).contains(&(now - e.time)));
@@ -316,18 +322,7 @@ impl MobPit {
                 if v.same_spot(car) {
                     boarding |= s.dash != 0;
                 } else {
-                    motors.push(v);
-                    if s.vx.hypot(s.vy) > 1.8 {
-                        // Yield before committing to a turn across a
-                        // through lane, while the other driver has room.
-                        for seconds in [0.3, 0.6, 0.9] {
-                            motors.push(Vehicle {
-                                x: v.x + s.vx * seconds,
-                                y: v.y + s.vy * seconds,
-                                ..v
-                            });
-                        }
-                    }
+                    v.approach([s.vx, s.vy], car, &mut motors);
                 }
             } else if s.z.abs() < 1.5 {
                 walkers.push(Walker {
@@ -336,6 +331,7 @@ impl MobPit {
                 });
             }
         }
+        self.street.incoming(ctx.unix_ms(), car, &mut motors);
         if self.movement.run_taxi(&walkers, &motors, boarding) {
             ctx.set_colliders(self.movement.colliders());
         }

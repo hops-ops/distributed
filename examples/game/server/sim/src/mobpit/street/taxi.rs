@@ -238,6 +238,33 @@ impl Taxi {
 }
 
 impl Vehicle {
+    /// Add a driver's occupied lane for a cab deciding whether to pull out.
+    pub fn approach(self, [vx, vy]: [f32; 2], cab: Vehicle, lanes: &mut Vec<Vehicle>) {
+        lanes.push(self);
+        let speed = vx.hypot(vy);
+        if speed <= 1.8 {
+            return;
+        }
+        // Don't start a turn if another driver would reach it before
+        // we could finish. Once in their lane, clear it instead of
+        // parking on the crossing. Always respect their actual position.
+        let occupied = lanes.len();
+        let count = ((speed * 3.6).min(52.) / 1.25).ceil() as u32;
+        for step in 1..=count {
+            let seconds = step as f32 * 1.25 / speed;
+            let ahead = Self {
+                x: self.x + vx * seconds,
+                y: self.y + vy * seconds,
+                ..self
+            };
+            if cab.overlaps(ahead) {
+                lanes.truncate(occupied);
+                break;
+            }
+            lanes.push(ahead);
+        }
+    }
+
     pub fn road_velocity(self) -> [f32; 2] {
         let speed = self.taxi.map_or(0., Taxi::speed);
         self.drive.axis().map(|v| speed * v)
@@ -430,6 +457,51 @@ mod tests {
             }
         }
         assert!(routes >= 8);
+    }
+
+    #[test]
+    fn turning_across_the_market_road_leaves_the_through_lane_clear() {
+        let mut room = block(0, 1);
+        assert!(room.start_taxi());
+        let start = cab(&room);
+        let mut route = start.taxi.unwrap();
+        let mut lanes = Vec::new();
+        // The red car drives north and returns in reverse. Vary the
+        // time of arrival across the cab's whole circuit.
+        for vy in [-4.7_f32, 14.9] {
+            let mut accidents = vec![];
+            for phase in 0..320 {
+                for _ in 0..2 {
+                    route = route.next(start, &[], &[], false);
+                }
+                let mut cab = route.pose(start);
+                let mut car = Vehicle {
+                    drive: Drive::new(121, FRAC_PI_2, 0.),
+                    taxi: None,
+                    locals: 0,
+                    x: 2.06,
+                    y: -(20. + 2.4 * vy.abs()).copysign(vy),
+                    ..start
+                };
+                while car.y * vy.signum() <= 20. {
+                    lanes.clear();
+                    car.approach([0., vy], cab, &mut lanes);
+                    let next = cab.taxi.unwrap().next(cab, &[], &lanes, false).pose(cab);
+                    if car.overlaps(cab) || car.overlaps(next) {
+                        accidents.push((phase, car.y, cab.x, cab.y));
+                        break;
+                    }
+                    cab = next;
+                    car.y += 0.1 * vy;
+                }
+            }
+            assert!(
+                accidents.is_empty(),
+                "speed {vy} collisions {} first {:?}",
+                accidents.len(),
+                accidents.first()
+            );
+        }
     }
 
     #[test]

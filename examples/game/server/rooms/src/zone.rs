@@ -839,6 +839,9 @@ pub struct WorldTiers {
 /// What services deliver into a room.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitMessage {
+    /// Advance notice for a local driver deciding whether to turn across a lane.
+    #[game_event(id = 20)]
+    Approach(ApproachingVehicle),
     /// A firearm chord crossing a shared edge on behalf of its shooter.
     #[game_event(id = 19)]
     GunLeg(GunLeg),
@@ -3213,6 +3216,7 @@ mod mob_support_tests;
 mod ruin;
 mod seating;
 mod traffic;
+pub use traffic::ApproachingVehicle;
 mod transfer;
 mod wardrobe;
 
@@ -3666,6 +3670,7 @@ impl Zone for MobPit {
         }
         match message {
             PitMessage::SeamView { .. } => {}
+            PitMessage::Approach(hint) => self.receive_approach(from, ctx.unix_ms(), hint),
             PitMessage::FireContact(packet) => self.landscape.receive_contact(ctx, from, packet),
             PitMessage::FireDouse { x, y, tick, serial } => {
                 self.landscape.advance(ctx);
@@ -3842,6 +3847,7 @@ impl Zone for MobPit {
             | PitMessage::Ember { .. }
             | PitMessage::FireContact(_)
             | PitMessage::FireDouse { .. }
+            | PitMessage::Approach(_)
             | PitMessage::GunLeg(_)
             | PitMessage::LaserLeg { .. }
             | PitMessage::MobArrive { .. }
