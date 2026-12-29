@@ -4,6 +4,7 @@ struct Stone {
     color:vec3<f32>,
     relief:f32, // metres in front of the drawn face
     tilt:vec3<f32>, // of the broken faces, in the room's frame
+    grit:vec3<f32>, // how fast the grit on them rises, each way
     rough:f32,
 }
 fn stone_cell(i:vec3<f32>,wrap:f32)->vec3<f32>{
@@ -35,6 +36,8 @@ fn standing(p:vec2<f32>,up:f32,wet:f32)->f32{
 }
 // How far off a face has pixels as large as here, if one looks straight at it.
 fn stone_away(q:vec3<f32>)->f32{return sqrt(length(cross(dpdx(q),dpdy(q))))/.0013;}
+// Skewed to all faces of a room, or the cells of the finest noise show as squares on them.
+const SKEWED=mat3x3<f32>(0.,.8,.6,-.8,.36,-.48,-.6,-.48,.64);
 // Grit from 12 cm down to 1.6 cm around zero, and its slope. Each size leaves before it is
 // finer than the pixels.
 fn stone_grit(q:vec3<f32>,away:f32)->vec4<f32>{
@@ -42,10 +45,10 @@ fn stone_grit(q:vec3<f32>,away:f32)->vec4<f32>{
     let sizes=array(vec3(320.,.42,24.),vec3(960.,.34,9.),vec3(2560.,.30,3.6));
     for(var k=0;k<3;k++){
         let size=sizes[k];
-        let share=size.y*(1.-smoothstep(size.z*vec2(1.,.7),size.z*vec2(2.2,1.7),vec2(away)));
+        let share=size.y*(1.-smoothstep(size.z*vec2(1.,.55),size.z*vec2(2.2,1.35),vec2(away)));
         if share.x<=0. {break;}
-        let grain=stone_waves(q.zxy*vec3(1.,1.3,1.)+f32(k)*1.7,size.x);
-        sum+=share.xyyy*vec4(2.*grain.x-1.,2.*grain.zwy*vec3(1.3,1.,1.));
+        let grain=stone_waves(SKEWED*q+f32(k)*1.7,size.x);
+        sum+=share.xyyy*vec4(2.*grain.x-1.,2.*grain.yzw*SKEWED);
     }
     return sum;
 }
@@ -253,7 +256,7 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
         let layer=stone_noise(vec3(q.x*.3+3.*warp,q.y*4.6+4.4*warp,q.z*.3),20.);
         stone.relief+=.07*layer*close;
     }
-    stone.tilt-=gritty*grits.yzw;
+    stone.grit=gritty*grits.yzw;
     stone.rough=clamp(select(.86,.62,kind==SLATE)-.18*grit-.16*wet-crystals.y*(1.-moss),.30,.97);
     return stone;
 }

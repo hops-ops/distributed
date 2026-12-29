@@ -241,7 +241,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let flat_=s.local_normal.y+.67*rock.tilt.y+.34*(stone_noise(s.local_position,60.)-.5);
         let least=mix(.95,.52,smoothstep(0.,.8,deposits.x));
         pad=smoothstep(0.,.15,deposits.x)*smoothstep(least-.06,least+.06,flat_);
-        rock.tilt*=1.-pad;
+        rock.tilt=(rock.tilt-rock.grit)*(1.-pad);
         film.x*=1.-pad;
         rock.relief=mix(rock.relief,.045+.03*stone_noise(s.local_position,90.),pad);
     }

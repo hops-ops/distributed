@@ -28,5 +28,5 @@ fn forged(q:vec3<f32>,up:f32,paint:vec3<f32>,pixel:f32)->Stone{
     // Scale is dull. Only where it is rubbed off the metal shows.
     bare=.45*(1.-rust)*(1.-soot);
     let relief=.0022*seen*min(1.,blow.x/.050)+.0005*pit.x*(rust+soot);
-    return Stone(color,relief,vec3(0.),mix(.95,.42+.16*pit.y,(1.-rust)*(1.-soot)));
+    return Stone(color,relief,vec3(0.),vec3(0.),mix(.95,.42+.16*pit.y,(1.-rust)*(1.-soot)));
 }

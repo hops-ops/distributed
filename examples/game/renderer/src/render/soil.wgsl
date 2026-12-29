@@ -453,7 +453,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         ground=mix(ground,rock.color,bare);
         frost*=mix(1.,smoothstep(.45,.75,s.local_normal.y),bare);
         outcrop=vec3(rock.relief,bare,rock.rough);
-        outcrop_tilt=rock.tilt;
+        outcrop_tilt=rock.tilt-rock.grit;
     }
     // Bare soil crumbles into clods and grit, and small stones stick out of it.
     let naked=(1.-turf)*(1.-dune)*(1.-pale)*(1.-bare)*(1.-shed)*(1.-road_surface.x);
