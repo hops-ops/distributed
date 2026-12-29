@@ -51,11 +51,11 @@ in neither.
 
 In the order of what they are worth here:
 
-1. **async-graphql.** Its stream for a subscription keeps room for the request
+1. **tungstenite.** The write buffer never shrinks, so a connection keeps the
+   size of its largest frame. Freeing it once written is a change there.
+2. **async-graphql.** Its stream for a subscription keeps room for the request
    preparation that finished before the first frame. That future is 1.9 KB of
    the stream's 2.5 KB; boxing it is a change there.
-2. **tungstenite.** The write buffer never shrinks, so a connection keeps the
-   size of its largest frame. Freeing it once written is a change there.
 3. **One task per live query** besides the connection's: about 0.9 KB.
 
 ## What an idle connection costs over time
