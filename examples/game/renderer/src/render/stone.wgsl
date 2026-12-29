@@ -247,7 +247,7 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
         let layer=stone_noise(vec3(q.x*.3+3.*warp,q.y*4.6+4.4*warp,q.z*.3),20.);
         stone.relief+=.07*layer*close;
     }
-    stone.rough=clamp(select(.86,.62,kind==SLATE)-.18*grit-.45*wet-crystals.y*(1.-moss),.30,.97);
+    stone.rough=clamp(select(.86,.62,kind==SLATE)-.18*grit-.16*wet-crystals.y*(1.-moss),.30,.97);
     return stone;
 }
 // Tilt a view-space normal by the relief's screen derivatives.

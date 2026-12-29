@@ -133,7 +133,7 @@ fn behind_house(p:vec3<f32>,ray:vec3<f32>)->f32 {
 fn filmed(s:VertexOut,input:LitSurface,film:vec2<f32>,tilt:vec2<f32>)->LitSurface {
     var result=input;
     result.normal=normalize(mix(input.normal,(u.view*vec4(tilt.x,1.,tilt.y,0.)).xyz,.95*film.y));
-    result.roughness=mix(mix(input.roughness,.36,film.x),.07,film.y);
+    result.roughness=mix(mix(input.roughness,min(input.roughness,.36),film.x),.07,film.y);
     let n=(transpose(u.view)*vec4(result.normal,0.)).xyz;
     let view=normalize(u.camera.xyz-s.position);
     let R=reflect(-view,n);
