@@ -204,7 +204,10 @@ Under **Travel**, the range has moving and stationary steel at 10, 25, 50
 and 100 m and a recoil board to the left. **J** replenishes ammunition and
 **Y** resets your score. At the yard, press **J** for a duel, **N** for
 teams, **U** for free-for-all or **Shift + J** for private Warden practice.
-**Y** changes the Warden's tier.
+**Y** changes the Warden's tier. The orange training robot raises its
+carbine and its visor turns red before it fires. A blue visor and a double
+chirp signal a reload. Break sight behind cover or smoke, then move quietly.
+The Warden can hear shots and reloads within 30 m.
 
 Select your primary, sidearm and grenades in **Loadout** before the first
 countdown ends. Each player match locks those weapons and fittings until

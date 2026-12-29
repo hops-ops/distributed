@@ -12,9 +12,20 @@ The construction techniques, weapon-space dimensions and grips are adapted
 from the original procedural field arms in Dungeon Crawler's FPS lab
 (`07a9bfcf`, tools/arms_*.py and tools/hardsurface.py). See the
 [MIT notice](../FPS-LAB-LICENSE.txt). The renderer generates the surfaces,
-fittings and gloved arms at runtime. The sound engine synthesizes its own
-waveforms. Building and running this feature requires no other checkout,
-private exports, models, recordings, texture sets or DCC tools.
+fittings, gloved arms, Warden and practice yards at runtime. The sound
+engine synthesizes its own waveforms. The FPS kit needs no private export,
+model download, recording, texture pack or DCC tool. Mob Pit loads its
+existing [Vesper characters](../vesper/README.md#source-and-notices) for
+human players. Keep their [motion credits](../vesper/THIRD_PARTY_LICENSES.md)
+with the demo.
+
+Four projects informed the follow-up work. The [Godot FPS weapon
+system](https://github.com/Jeh3no/Godot-simple-FPS-weapon-system/tree/a53a1ab9ee1d298319f4f50fa61c6055a036a27d)
+shows how to stage handling and recoil. [LimboAI](https://github.com/limbonaut/limboai/tree/fb3ff803e97c0f0fd49f57c9b7ffb1f949f2c048)
+illustrates arrival and retreat behaviours. [Maneki VFX](https://github.com/francosae/maneki-vfx/tree/38e2a71403ebbf30bab5836360419b0c7c5a9a32)
+layers short-lived muzzle effects. [jsfxr](https://github.com/chr15m/jsfxr/tree/b7b6aa27d62f8f356db267276bf54b451555c49d)
+uses oscillators and moving filters to shape game sounds. These were
+design references. No code, assets or packages from them are bundled.
 
 ## From the rack to the screen
 
@@ -31,6 +42,9 @@ are local to the browser. Blocked storage falls back to the current session.
   grooves, cheek pads, pump furniture and energy coils. Paint and wear use
   the seed in local coordinates. [Sockets](../src/firearms.rs) anchor
   optics, muzzle effects, foregrips and hands independently of those cuts.
+- The [grip pose](../src/firearms/pose/grasp.rs) curls individual glove
+  joints around the magazine, grip, pump and bolt. The forearm follows
+  the wrist. A cartridge leaves the ejection port at the action's stop.
 - The [foreground pass](../src/render/firearms.rs) owns its depth buffer
   and reuses the indexed build while the trigger, action, magazine, hands
   and cases move. The [shader](../src/render/firearms.wgsl) shades metal,
@@ -43,18 +57,48 @@ are local to the browser. Blocked storage falls back to the current session.
   samples a second view of the scene. The flat scope option
   saves that scene pass. Other players use a cached, lower-detail build
   with the same fittings and one of twelve compact finish codes.
+- The gun follows the world's sky and sunlight. At Fathom, two
+  [sun probes](../src/training/light.rs) test the grip and muzzle against
+  the casters that shade the yard. The flash, sparks and fading smoke
+  use the current shot's age and serial. A suppressor changes the muzzle
+  effect. Reduced flashes and reduced motion both suppress the flash.
 - [Practice geometry](../src/training.rs) and the room use shared
   dimensions. The server tracks the moving targets, rewind, hit regions,
-  player matches and score. The Warden runs locally, uses the yard's cover
-  and keeps a local scorecard. The [harbour](../src/training/harbour.rs)
+  player matches and score. The server replicates opponents and held
+  equipment across the full yard. Its opposite starts are 30 m apart,
+  beyond the usual 24 m exploration radius. The [harbour](../src/training/harbour.rs)
   is part of the same mesh as the lane. The [steel plates](../src/render/training.wgsl)
   reflect the sun, sky, ground and static obstacles using the collision
   bounds. They never expose the position of another player behind cover.
   Training does not award exploration XP.
   The presence cell remembers the last field room across practice visits.
+- The [Warden](../../client/src/mobpit/arms/warden.ts) runs locally and
+  searches the last known position when you break sight. Firing and
+  reloading within 30 m can reveal your position. Smoke blocks sight
+  while leaving walking routes open. The [mechanical target](../src/training/warden.rs)
+  takes its wrists from the same carbine pose as a human opponent.
+  WebGPU assembles its 15 rigid groups in one draw. A hidden opponent
+  leaves no projected shadow. Cover also hides the damage meter.
 - [Particles](../src/render/particles.wgsl) use pooled scene meshes. The
   same smoke and impacts are visible through the scope. Smoke blocks
   target assistance as well as covering the view.
+
+## Rendering budget
+
+[Moving groups](../src/firearms/bounds.rs) use conservative bounds.
+The foreground pass skips batches outside the view and limits the focus
+composite to the occupied rectangle. A full-screen blur can still cover
+the background during a reload. The triangle count in the diagnostics
+reports the cached mesh before clipping.
+
+Software WebGPU uses fewer radial subdivisions and bevels in the held
+model. Opening Loadout restores the full inspection mesh. At the practice
+sites software adapters also use a shared [wardrobe layout](../src/render/avatar/practice.rs)
+and a fixed-sun material. This keeps the equipped clothes, skinning,
+facial motion and dyes while avoiding a separate lighting pipeline for
+each combination of texture maps. The yard, targets and carried guns
+share a [training shader](../src/render/training.wgsl). Practice loads
+only its own room and does not schedule outdoor terrain preparation.
 
 ## Authority and units
 
@@ -80,7 +124,9 @@ The room owns ammunition, draw and reload timing, cooldowns, heat,
 grenade fuses, damage and scoring. The client authors aim, including recoil and spread,
 and the room generates the shotgun pattern. A confirmed hit drives the
 marker and feedback. Shot sounds play immediately for the shooter and
-on confirmation for other listeners.
+on confirmation for other listeners. Recoil and scope sway advance on
+the input clock. Commands include the difference between the simulated
+aim and the last camera frame, so a missed render never removes a kick.
 
 The [stride check](../../server/rooms/src/zone/arms/stride.rs) counts
 funded movement inputs. It limits how quickly a player can change
@@ -109,8 +155,12 @@ noise, oscillators, pitch sweeps and envelopes in sample time. Up to 96
 voices share a stereo room tail. Each report uses independent noise
 streams, with a short pressure front and two stages of reflections.
 The Striker slide and carbine action have distinct timings. The
-Breakwater pump and Fathom bolt each have two sliding strokes. The Lance
-splits its oscillators further apart as its heat gauge fills.
+Breakwater pump and Fathom bolt each have two sliding strokes. The
+[action timings](../audio/src/action.rs) also drive the hands and cases.
+Brass sounds different on stone, metal and soil. The Lance splits its
+oscillators further apart as its heat gauge fills. The Warden's mechanical
+footfalls and animated heels use the same stride. A double chirp tells
+you when the Warden starts reloading.
 
 [Early reflections](../audio/src/arms/returns.rs)
 use distances to walls on either side of the listener and the ceiling.
@@ -134,7 +184,8 @@ node renderer/audio/audition.mjs /tmp/mob-pit-firing-line.wav
 
 The sequence covers the pistol and reload, an automatic burst, a scoped
 rifle and distant plate, pump and shell handling, a suppressed burst, a
-near miss, a grenade, the Lance vent, footsteps and a slide.
+near miss, a grenade, the Lance vent, footsteps, a slide and the Warden
+approaching from the left.
 
 ## Checks
 
