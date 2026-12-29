@@ -182,7 +182,7 @@ fn grain(s:VertexOut,part:i32,p:vec3<f32>,width:f32)->f32 {
 // frequency away before it shimmers or aliases to a darker stripe.
 fn lock_grain(uv:vec2<f32>,t:f32,width:f32)->f32 {
     let phase=uv.y;
-    var value=.111*(phase-.5)-.026*(1.-t);
+    var value=.037*(phase-.5)-.012*(1.-t);
     if width<1.47 {
         let tuft=1.-smoothstep(.52,1.47,width);
         let lock=1.-smoothstep(.21,.615,width);
@@ -278,7 +278,10 @@ fn shade(s:VertexOut, paint:vec4<f32>)->vec4<f32>{
         // shadows in a wet coat and under the short hair around the eyes.
         let long=part==0. || part==1. || part==7.;
         let tuft=s.uv2.y>=0.;
-        let fill=select(select(.19,.48,tuft),select(.54,.66,tuft),long);
+        // The depth of the nearest tip can jump by the full length
+        // of a lock at a pixel boundary. Most of its indirect light
+        // comes from neighbouring hairs. Keep self-shadow on the skin.
+        let fill=select(select(.19,.81,tuft),select(.645,.86,tuft),long);
         var cover=0.;
         if distance<7.2 {
             cover=coat_occlusion(s,part)*(1.-smoothstep(3.8,7.2,distance));
@@ -286,7 +289,8 @@ fn shade(s:VertexOut, paint:vec4<f32>)->vec4<f32>{
         }
         // Covered areas already have a stable contact shadow. Keep
         // screen-space occlusion from darkening each crossing hair again.
-        scatter_fibres(min(.865,fill+.45*cover)*(1.-.37*damp),distance);
+        let scatter=min(.924,fill+select(.45,.126,tuft)*cover);
+        scatter_fibres(scatter*(1.-.37*damp),distance);
         if part==6. && !tuft {
             // The lining keeps its pigment and wet sheen through
             // coat changes. Blend into short fur across the rim.

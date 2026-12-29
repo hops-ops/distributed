@@ -348,7 +348,8 @@ impl Animal {
 
     fn lock(&mut self, root: Root, guide: Guide, seed: &mut Sequence) {
         let Root { p, n, ink, mut uv } = root;
-        if uv.x.round() as u8 == BODY {
+        let part = uv.x.round() as u8;
+        if part == BODY {
             uv.x = super::volume::limb_binding(p, uv.x);
         }
         let flow = guide
@@ -356,37 +357,69 @@ impl Animal {
             .reject_from_normalized(n)
             .normalize_or(n.any_orthonormal_vector());
         let cross = flow.cross(n);
-        let length = guide.length * (0.64 + 0.65 * seed.unit());
+        let loose = matches!(part, BODY | HEAD);
+        // Nearby hairs bunch into locks at the tips. Resolve the same
+        // waves in each root's tangent plane on the back, flank and bib.
+        let wave = if loose {
+            vec3(
+                (171. * p.x + 33. * p.y - 64. * p.z).sin(),
+                (186. * p.y - 109. * p.x + 17. * p.z).sin(),
+                (167. * p.z + 14. * p.x - 74. * p.y).sin(),
+            )
+        } else {
+            Vec3::ZERO
+        };
+        let length_scale = if loose {
+            0.915 + 0.046 * wave.dot(n)
+        } else {
+            1.
+        };
+        let length = guide.length * (0.64 + 0.65 * seed.unit()) * length_scale;
         let lift = guide.lift * (0.58 + 0.84 * seed.unit());
         let twist = seed.unit() - 0.5;
-        let lean = 0.084 * (p.x * 82. + p.y * 68. + p.z * 44.).sin() + 0.33 * (seed.unit() - 0.5);
+        let spread = if loose { 0.23 } else { 0.33 };
+        let lean = 0.084 * (p.x * 82. + p.y * 68. + p.z * 44.).sin()
+            + 0.124 * wave.dot(cross)
+            + spread * (seed.unit() - 0.5);
         let tip = p + length * (flow + n * lift + cross * lean);
-        let head = matches!(uv.x.round() as u8, HEAD | JAW);
-        let ear = uv.x.round() == EAR as f32;
-        let width = if ear {
-            0.078
-        } else if head {
-            0.084
-        } else {
-            0.122
+        let width = match part {
+            EAR => 0.078,
+            HEAD | JAW => 0.084,
+            _ => 0.122,
         };
-        let breadth = (length * width).clamp(0.0011, 0.0054) * (0.79 + 0.39 * seed.unit());
+        let breadth = (length * width).clamp(0.001, 0.0052) * (0.69 + 0.58 * seed.unit());
         let wing = (cross + twist * n) * (0.5 * breadth);
         let base = p - n * 0.00042;
         // Fine tufts along the inner rim are pale against the ear lining.
-        let rim = if ear {
+        let rim = if part == EAR {
             ease(0.013, 0.027, guide.length)
         } else {
             0.
         };
         let ink = ink.lerp(vec3(0.693, 0.494, 0.31), rim * 0.49);
-        let colour = ink * (0.889 + 0.235 * seed.unit());
+        // Across a stripe, the ends of these translucent hairs take on
+        // some of the colour of their neighbours. Sample the pattern in
+        // the skin plane so lifting a lock never moves the stripe.
+        let end = p + (0.84 * length) * (flow + cross * lean);
+        let tip_ink = match part {
+            BODY if uv.x < 0.4 && length > 0.006 => ink.lerp(
+                Vec3::from(self.breed.coat(end.to_array())),
+                0.81 * (1. - 2.5 * uv.x) * ease(0.006, 0.026, length),
+            ),
+            HEAD if length > 0.008 => ink.lerp(
+                Vec3::from(self.breed.mask(end.to_array())),
+                0.61 * ease(0.008, 0.022, length),
+            ),
+            _ => ink,
+        };
+        let tint = 0.964 + 0.078 * seed.unit();
         let phase = seed.unit();
         let start = (self.positions.len() / 3) as u32;
         let mut point = |q: Vec3, side: f32, t: f32| {
             self.positions.extend(q.to_array());
             self.normals.extend(n.to_array());
-            self.colors.extend((colour * (0.88 + 0.29 * t)).to_array());
+            let colour = ink.lerp(tip_ink, 0.055 + 0.945 * t) * (tint * (0.939 + 0.152 * t));
+            self.colors.extend(colour.to_array());
             // The common vertex and shadow hooks both receive UV0. A
             // negative second coordinate carries distance along the
             // lock in millimetres. The fraction retains the
@@ -406,16 +439,16 @@ impl Animal {
         // The long outer coat first lifts away from the guard hairs below
         // and then curls down. Short fur stays on a single triangle.
         let curl = match self.breed.0 {
-            CAT => 0.0327,
-            GOAT => 0.038,
-            _ => 0.047,
+            CAT => 0.0302,
+            GOAT => 0.035,
+            _ => 0.0458,
         };
         if length > curl {
             let roll = (p.x * 41. + p.z * 67. + p.y * 29.).sin();
             let loft = n * (0.166 + twist * 0.079);
             let arc = cross * (0.086 * roll + 0.042 * twist);
             let mid = base.lerp(tip, 0.5) + length * (loft + arc);
-            let fan = 0.55 * wing;
+            let fan = (0.53 + 0.167 * twist) * wing;
             point(mid - fan, -0.5, 0.5);
             point(mid + fan, 0.5, 0.5);
             self.indices
