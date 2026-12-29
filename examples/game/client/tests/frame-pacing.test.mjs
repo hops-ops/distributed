@@ -94,6 +94,30 @@ test('a single missed frame leaves the resolution alone, sustained pressure lowe
 	assert.ok(pacing.pixels >= pixels);
 });
 
+test('very slow software frames accumulate across a long window, but a pause resets it', async t => {
+	let time = 200;
+	t.mock.method(performance, 'now', () => time);
+	const pacing = new FramePacing();
+	const { device } = adapter(true);
+	device.queue.onSubmittedWorkDone = () => Promise.resolve();
+	const render = async frames => {
+		for (let i = 0; i < frames; i++) {
+			assert.ok(pacing.canRender(device));
+			const queued = pacing.submitted();
+			time += 1100;
+			await queued;
+		}
+	};
+	await render(11);
+	time += 13_000;
+	await render(11);
+	assert.equal(pacing.pixels, 960 * 540);
+	await render(1);
+	assert.equal(pacing.pixels, 768 * 432);
+	await render(12);
+	assert.equal(pacing.pixels, 640 * 360);
+});
+
 test('covered draws free the GPU slot without changing the visible resolution', async t => {
 	let time = 100;
 	t.mock.method(performance, 'now', () => time);

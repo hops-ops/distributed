@@ -29,6 +29,7 @@ export class FramePacing {
 	private outstanding = 0;
 	private level = 2;
 	private start = 0;
+	private lastCompletion = 0;
 	private slow = 0;
 	private fast = 0;
 	private samples = 0;
@@ -94,10 +95,13 @@ export class FramePacing {
 			this.start = 0;
 			return;
 		}
-		if (!this.start || now - this.start > 12_000) {
+		// Expire samples only after an idle gap. On a busy software GPU
+		// even twelve consecutive frames can take more than twelve seconds.
+		if (!this.start || submitted - this.lastCompletion > 12_000) {
 			this.start = now;
 			this.slow = this.fast = this.samples = this.blocked = 0;
 		}
+		this.lastCompletion = now;
 		this.samples++;
 		if (latency > 36) this.slow++;
 		if (latency < 16) this.fast++;
