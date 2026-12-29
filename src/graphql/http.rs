@@ -528,14 +528,15 @@ pub struct GraphqlWsAdmission {
 /// guard of a native-gateway lease until this returns: it is dropped here),
 /// closed 4401 `token expired` when the admitted credential expires, and a
 /// refused `connection_init` is closed with the refusal's code.
-pub async fn serve_graphql_ws<E, A, F>(
+pub fn serve_graphql_ws<E, A, F>(
     socket: axum::extract::ws::WebSocket,
     protocol: GraphQLProtocol,
     executor: E,
     limits: super::WebsocketLimits,
     guard: Option<Arc<GraphqlConnectionGuard>>,
     admit: A,
-) where
+) -> impl std::future::Future<Output = ()> + Send
+where
     E: Executor,
     A: FnOnce(serde_json::Value) -> F + Send + 'static,
     F: std::future::Future<Output = Result<GraphqlWsAdmission, GraphqlWsRefusal>> + Send + 'static,
@@ -546,7 +547,6 @@ pub async fn serve_graphql_ws<E, A, F>(
         }),
         ..limits
     };
-    let _guard = guard;
     let (expiry, token_expiry) = tokio::sync::oneshot::channel();
     let refusal = Arc::new(std::sync::OnceLock::new());
     let refused = Arc::clone(&refusal);
@@ -576,16 +576,20 @@ pub async fn serve_graphql_ws<E, A, F>(
             }
         })
         .serve();
+    // This future lives as long as its connection, and a future keeps every
+    // argument it was given for its whole life. So the socket is taken apart
+    // before the future begins, and the session is boxed instead of copied
+    // into each future that hands it on.
     serve_bounded(
-        serve,
+        Box::pin(serve),
         sink,
         queued,
         last_heard,
         token_expiry,
         refusal,
         limits,
+        guard,
     )
-    .await;
 }
 
 /// Drive one WebSocket until the GraphQL session ends, the connection
@@ -595,14 +599,19 @@ pub async fn serve_graphql_ws<E, A, F>(
 /// write half and can interleave WebSocket pings. A live query whose result
 /// never changes writes nothing, so without the pings a vanished client would
 /// keep its producers alive indefinitely.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what one connection owns until it ends"
+)]
 async fn serve_bounded<S>(
-    serve: impl std::future::Future<Output = ()>,
+    mut serve: impl std::future::Future<Output = ()> + Unpin,
     mut sink: S,
     mut queued: futures_channel::mpsc::Receiver<axum::extract::ws::Message>,
     last_heard: Arc<std::sync::Mutex<tokio::time::Instant>>,
     token_expiry: tokio::sync::oneshot::Receiver<Option<u64>>,
     refusal: Arc<std::sync::OnceLock<GraphqlWsRefusal>>,
     limits: super::WebsocketLimits,
+    _guard: Option<Arc<GraphqlConnectionGuard>>,
 ) where
     S: futures_util::Sink<axum::extract::ws::Message> + Unpin,
 {
@@ -627,7 +636,7 @@ async fn serve_bounded<S>(
     let ping_every = idle_timeout / 3;
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + ping_every, ping_every);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    tokio::pin!(serve, token_expiry, lifetime);
+    tokio::pin!(token_expiry, lifetime);
 
     // A send that cannot complete within the idle timeout is a dead peer too.
     let mut serving = true;
