@@ -276,8 +276,9 @@ impl Clouds {
     ) -> Result<(), String> {
         let now = aloft(sky, origin + eye);
         let seen = [self.previous, self.current].map(|page| {
-            let from = self.seen_from[page as usize];
-            Vector3::new(now.x - from.x, from.y, now.z - from.z)
+            let way = now - self.seen_from[page as usize];
+            // The air sinks too, but its clouds stay as high as they are.
+            Vector3::new(way.x, (origin + eye).y - way.y, way.z)
         });
         self.overcast.cast(gpu, sky, eye, pages, seen)
     }
