@@ -272,3 +272,51 @@ test('inputs that waited in one room do not slow the player down in the next', a
 	assert.equal(client.waitingInputs, 0);
 	client.close();
 });
+
+test('one duplicate buys exactly one synchronous prediction and restarts the tick clock', () => {
+	let waiting = 0;
+	const pacer = new InputPacer({ rate: 20, waiting: () => waiting });
+	const sent = [];
+	const idle = () => pacer.dispatch(0, () => sent.push('idle'));
+	const move = dt => pacer.dispatch(undefined, () => sent.push(dt));
+	pacer.update(0, idle);
+	pacer.update(50, idle);
+	assert.equal(pacer.tryImmediate(51, move), false);
+	pacer.update(100, idle);
+	waiting = 1;
+	assert.equal(pacer.tryImmediate(101, move), false);
+	waiting = 0;
+	assert.equal(pacer.tryImmediate(102, move), true);
+	assert.equal(pacer.tryImmediate(103, move), false);
+	assert.equal(pacer.update(151, move), 0);
+	assert.equal(pacer.update(152, move), 1);
+	assert.deepEqual(sent, ['idle', 50, 50]);
+});
+
+test('idle pressure keeps actions, releases, mode changes and periodic refreshes', () => {
+	const pacer = new InputPacer({ rate: 20, pending: () => 12 });
+	const sent = [];
+	for (let now = 0; now <= 1500; now += 50) {
+		const key = now === 200 ? undefined : now >= 350 ? 1 : 0;
+		pacer.update(now, () => pacer.dispatch(key, () => sent.push(now)));
+	}
+	assert.deepEqual(sent, [50, 200, 250, 350, 850, 1350]);
+	pacer.update(1550, () => {});
+	assert.equal(pacer.tryImmediate(1551, () => assert.fail()), false);
+	pacer.reset();
+	assert.equal(pacer.tryImmediate(1552, () => assert.fail()), false);
+});
+
+test('a rejected send cannot establish or renew the idle baseline', () => {
+	const pacer = new InputPacer({ rate: 20 });
+	let attempts = 0;
+	const idle = () => pacer.dispatch('idle', () => ++attempts === 2 ? 0 : undefined);
+	for (const now of [0, 50, 100]) pacer.update(now, idle);
+	assert.equal(attempts, 2);
+	assert.equal(pacer.tryImmediate(101, () => assert.fail()), false);
+	pacer.update(150, idle);
+	assert.equal(attempts, 2, 'sequence zero was accepted');
+	pacer.update(200, idle);
+	assert.equal(attempts, 3);
+	assert.equal(pacer.tryImmediate(201, () => assert.fail()), false);
+});

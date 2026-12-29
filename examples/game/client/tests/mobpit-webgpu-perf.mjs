@@ -1,4 +1,5 @@
 /** Opt-in live game benchmark. Use one browser tab and one authority at a time. */
+import { checkMetal, distribution, observeQueue } from '../../../../distributed_game_three/benchmarks/metal.mjs';
 import assert from 'node:assert/strict';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { memoryStorage } from './helpers/demo-server.mjs';
@@ -12,6 +13,7 @@ const latencyMs = Number(process.env.MOBPIT_DRIVE_LATENCY_MS ?? 0);
 assert.ok(Number.isSafeInteger(latencyMs) && latencyMs >= 0 && latencyMs <= 2000, 'invalid drive latency');
 
 const routes = {
+	metal: [market, { world: 'habitats', season: 'summer', weather: 'clear', hour: '17.28', toward: 'north' }],
 	retina: ['pit.0.0', { world: 'habitats', season: 'summer', weather: 'clear', hour: '16.4', toward: 'east' }],
 	drive: [market, { world: 'habitats', season: 'summer', weather: 'clear', hour: '17.28', toward: 'north' }],
 	grid: ['pit.0.0', { toward: 'east' }],
@@ -21,11 +23,6 @@ const routes = {
 	storm: ['pit.22.-16', { world: 'habitats', weather: 'storm', hour: '15.39', toward: 'north' }]
 };
 
-function distribution(samples) {
-	samples.sort((a, b) => a - b);
-	const percentile = p => Number(samples[Math.floor((samples.length - 1) * p)].toFixed(2));
-	return { p50: percentile(0.5), p95: percentile(0.95), p99: percentile(0.99) };
-}
 
 // Take the parked red car across the city limits, brake and reverse back
 // along the same lane. The road, room traffic and inputs are all live.
@@ -73,7 +70,7 @@ async function measure({ name, count: target }) {
 	const render = renderer.render.bind(renderer);
 	const frames = [];
 	const sizes = [];
-	const retina = name === 'retina';
+	const retina = name === 'retina' || name === 'metal';
 	let rendered = 0;
 	let syncMs = 0;
 	let renderMs = 0;
@@ -136,6 +133,7 @@ async function measure({ name, count: target }) {
 	window.requestAnimationFrame = raf;
 	const timings = drive ? frames : frames.slice(0, target);
 	const deferred = window.mobpit.feel().pacing.skipped - initial.skipped;
+	const queue = name === 'metal' ? await window.finishQueueMeasurement(device.queue) : undefined;
 	const ride = drive ? window.mobpit.feel().ride : undefined;
 
 	// Instrument WebGPU only after timing. Hooks live on this disposable page.
@@ -194,20 +192,20 @@ async function measure({ name, count: target }) {
 		readback.destroy();
 	}
 	return {
-		timings, deferred, ...(retina && { sizes }), ...(drive && { handoffs, ride, longestHoldMs: Math.round(ride.hold) }), calls: averages, zone: pit.room(), size: [canvas.width, canvas.height],
+		timings, queue, deferred, ...(retina && { sizes }), ...(drive && { handoffs, ride, longestHoldMs: Math.round(ride.hold) }), calls: averages, zone: pit.room(), size: [canvas.width, canvas.height],
 		vendor: adapter?.vendor, architecture: adapter?.architecture, software: adapter?.isFallbackAdapter,
 		directTriangles, grass, indirectTriangles, oceanCompute: renderer.oceanCompute(), avatars: renderer.avatarStats()[0]
 	};
 }
 
 const selected = process.argv.slice(2);
-const names = selected.length ? selected : Object.keys(routes).filter(name => name !== 'drive' && name !== 'retina');
+const names = selected.length ? selected : Object.keys(routes).filter(name => !['drive', 'retina', 'metal'].includes(name));
 for (const name of names) assert.ok(Object.hasOwn(routes, name), `Unknown route ${name}`);
 const harness = await startBrowserPit();
 try {
 	for (const name of names) {
 		const [zone, params] = routes[name];
-		const retina = name === 'retina';
+		const retina = name === 'retina' || name === 'metal';
 		const count = retina ? 1080 : 360;
 		const { page, errors } = await openPit(harness, 'webgpu', 'Perf', zone, params, undefined, {
 			viewport: retina ? { width: 1728, height: 1030 } : { width: 1440, height: 810 },
@@ -218,11 +216,12 @@ try {
 			return pit.arrival.snapshot()?.status === 'playable' && renderer.avatarStats()[0] > 0;
 		}, null, { timeout: 60_000 });
 		await page.waitForTimeout(1600);
+		if (name === 'metal') await page.evaluate(observeQueue);
 		if (name === 'drive') await prepareDrive(page);
 		const net = name === 'drive' && latencyMs
 			? new DevApi({ base: harness.server.httpUrl, name: () => 'Perf', storage: memoryStorage() }) : undefined;
 		if (net) await net.setNetSim({ latencyMs, jitterMs: 0, loss: 0 });
-		const { timings, ...scene } = await page.evaluate(measure, { name, count }).finally(async () => {
+		const { timings, queue, ...scene } = await page.evaluate(measure, { name, count }).finally(async () => {
 			if (net) await net.setNetSim({ latencyMs: 0, jitterMs: 0, loss: 0 });
 		});
 		assert.deepEqual(errors, []);
@@ -247,6 +246,10 @@ try {
 			assert.ok(scene.grass[4] > 0, 'expected lush grass');
 			assert.ok(scene.calls.drawIndexedIndirect > 0 && scene.calls.drawIndexedIndirect <= 5, 'expected at most five grass draws');
 			assert.ok(scene.indirectTriangles > 0 && scene.indirectTriangles <= scene.grass[4], 'expected grass within the candidate budget');
+		}
+		if (queue) {
+			scene.queueMs = distribution(queue);
+			checkMetal(scene, timings, process.env.METAL_P95_MS);
 		}
 		console.log(JSON.stringify({
 			name, browser: harness.browser.version(), frames: timings.length, ...scene,

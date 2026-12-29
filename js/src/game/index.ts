@@ -174,6 +174,7 @@ export {
 	type DelaySource,
 	type InputPacerOptions
 } from './pacing.js';
+export { FramePacing, softwareAdapter } from './frame-pacing.js';
 export { watchZones, type WatchState, type WatchZonesOptions, type ZoneWatch } from './watch.js';
 export {
 	GameClient,

@@ -12,8 +12,8 @@
  * `tsc` and the default Vite build do not require it, and so Vite dev does
  * not try to transform a file under `public/`.
  */
-import { DrivePacing, FramePacing, RideTimings, softwareAdapter } from './frame-pacing.ts';
-import { InputPacer, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
+import { DrivePacing, RideTimings } from './frame-pacing.ts';
+import { FramePacing, InputPacer, softwareAdapter, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
 import { flightControls } from './flight/controls.ts';
 import { flightState, instrumentState, needsDoorConfirmation, stands, unpackPilot, words, type FlightGlue } from './flight/state.ts';
@@ -54,7 +54,7 @@ import { FieldPad } from './field-pad.ts';
 import { greeting, petCoat, petKind } from './companion-input.ts';
 import { encounterHud } from './encounter-hud.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
-import { canSkipIdle, settled, waitsForRoom } from './idle-input.ts';
+import { settled, waitsForRoom } from './idle-input.ts';
 import { expedition } from './expedition.ts';
 import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
@@ -1070,7 +1070,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	pit.on('activity', event => living?.announce(event.message));
 	const commandFrames = new InputPacer({
 		tickRate: () => client.authority?.connection.welcome?.tickRate,
-		waiting: () => client.waitingInputs
+		waiting: () => client.waitingInputs,
+		pending: () => client.pendingInputCount
 	});
 	let chargeQueued = false;
 	const fieldPad = new FieldPad();
@@ -1133,16 +1134,11 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		location.replace(destination);
 	};
 
-	let lastOrdinaryInput = -Infinity;
-	let idleButtons: number | undefined;
-	let savedStep = false;
 	const exploreIdle: PitInput = {
 		mx: 0, my: 0, buttons: BUTTON.explore, yaw: 0, pitch: 0, shot: 0, delayMs: 0
 	};
 	const drivePacing = new DrivePacing(PIT_RULES.inputCapacity);
 	const sendCommandFrame = (tickMs: number): void => {
-		const previousIdle = idleButtons;
-		idleButtons = undefined;
 		const body = playerFields({ fields: client.predicted() ?? pit.me()?.fields ?? {} });
 		riding = !!body.drive;
 		if (waitsForRoom(body, pit.room(), client.pendingInputCount)) return sampler.keep();
@@ -1217,37 +1213,15 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		chargeQueued = fireQueued = false;
 		const interval = riding ? drivePacing.interval(input, client.pendingInputCount, tickMs) : tickMs;
 		if (interval === undefined) return;
-		// Save exactly one duplicate stationary command. A release, a mode
-		// change and the steps that finish motion must still reach the room.
-		if (!riding && settled(body, input)) {
-			// Keep the step available on keydown even when backpressure
-			// suppresses several identical commands in a row.
-			idleButtons = input.buttons;
-			if ((!savedStep && previousIdle === idleButtons) ||
-				(canSkipIdle(body, input, client.predictor?.pending, now - lastOrdinaryInput) &&
-					client.authority?.connection.canSendInput())) {
-				savedStep = true;
-				return;
-			}
-		}
-		const seq = client.sendInput(input, interval);
-		if (seq !== undefined) lastOrdinaryInput = now;
-		pit.noteArrivalInput(seq);
+		const key = !riding && settled(body, input) && client.authority?.connection.canSendInput() ? input.buttons : undefined;
+		const seq = commandFrames.dispatch(key, () => client.sendInput(input, interval));
+		if (seq !== undefined) pit.noteArrivalInput(seq);
 	};
 
-	// Spend that step on keydown so the next picture already has predicted
-	// motion. Start the next full interval here, keeping the same tick budget
-	// even across rapid taps. All pacer callers use the same monotonic clock.
 	sampler.onMove = () => {
-		if (!savedStep || idleButtons === undefined || arms.active || arms.pending || document.hidden ||
-			client.waitingInputs || !client.authority?.connection.canSendInput() || pit.arrival.snapshot()?.status !== 'playable') return;
-		rendererAction(() => {
-			savedStep = false;
-			idleButtons = undefined;
-			commandFrames.reset();
-			commandFrames.update(performance.now(), sendCommandFrame);
-			sendCommandFrame(commandFrames.intervalMs);
-		});
+		if (arms.active || arms.pending || document.hidden ||
+			!client.authority?.connection.canSendInput() || pit.arrival.snapshot()?.status !== 'playable') return;
+		rendererAction(() => { commandFrames.tryImmediate(performance.now(), sendCommandFrame); });
 	};
 
 	const crosshair = document.createElement('div');
