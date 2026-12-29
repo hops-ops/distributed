@@ -55,6 +55,11 @@ pub(super) fn ease(a: f32, b: f32, v: f32) -> f32 {
 }
 
 pub(super) fn spline(keys: &[[f32; 4]], t: f32) -> [f32; 4] {
+    // At a closed tip the radius must reach exactly zero. Rounding
+    // through the cubic can otherwise leave a microscopic final ring.
+    if t == 1. {
+        return keys[keys.len() - 1];
+    }
     let x = t * (keys.len() - 1) as f32;
     let i = (x as usize).min(keys.len() - 2);
     let u = x - i as f32;
@@ -152,18 +157,35 @@ impl Animal {
         } else {
             grid.map(|n| n.div_ceil(2).max(3))
         };
+        let first = (self.positions.len() / 3) as u32;
         for i in 0..=rows {
             let t = i as f32 / rows as f32;
             for j in 0..=cols {
                 let u = j as f32 / cols as f32;
                 let (p, c) = sample(t, u);
-                let k = (self.positions.len() / 3) as u32;
                 self.positions.extend(p);
                 self.colors.extend(c);
                 self.uv.extend([joint as f32 + (u - 0.5) * 0.8, t]);
-                if i > 0 && j > 0 {
-                    let a = k - cols - 2;
-                    self.indices.extend([a, a + 1, k, k, k - 1, a]);
+            }
+        }
+        self.stitch(first, rows, cols);
+    }
+
+    // A pole or the folded edge of a paw collapses one side of each
+    // boundary quad. Keep both UVs but only send its nonzero triangle.
+    fn stitch(&mut self, first: u32, rows: u32, cols: u32) {
+        let points = self.positions.as_chunks::<3>().0;
+        let same = |l: u32, r: u32| points[l as usize] == points[r as usize];
+        let stride = cols + 1;
+        for i in 0..rows {
+            for j in 0..cols {
+                let a = first + stride * i + j;
+                let b = a + stride;
+                if !(i == 0 && same(a, a + 1) || j + 1 == cols && same(a + 1, b + 1)) {
+                    self.indices.extend([a, a + 1, b + 1]);
+                }
+                if !(i + 1 == rows && same(b, b + 1) || j == 0 && same(a, b)) {
+                    self.indices.extend([b + 1, b, a]);
                 }
             }
         }
@@ -183,6 +205,7 @@ impl Animal {
         };
         self.patch(joint, [rings, 2 * rings], |t, u| {
             let (x, r) = (PI * (t - 0.5)).sin_cos();
+            let r = r.max(0.);
             let (z, y) = (TAU * u).sin_cos();
             let [x, y, z] = [x * radius[0], y * r * radius[1], z * r * radius[2]];
             let p = [center[0] + x, center[1] + y, center[2] + z];
@@ -284,6 +307,9 @@ mod tests {
                 let mut curved = 0;
                 for tri in model.indices.as_chunks::<3>().0 {
                     let [a, b, c] = tri.map(|i| i as usize);
+                    let [p, q, r] =
+                        [a, b, c].map(|i| glam::Vec3::from_slice(&model.positions[3 * i..]));
+                    assert!((q - p).cross(r - p).length_squared() > 0.);
                     if model.fibre[2 * a + 1] < 0. {
                         continue;
                     }
