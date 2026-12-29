@@ -1,7 +1,8 @@
 //! Packed Synth-6K upload layout shared by the WebGPU renderer and native tests.
 //!
 //! The browser baker writes one blob: a 24-byte header followed by terrain
-//! arrays and the masonry / cobble maps. Compressed maps are tightly packed
+//! arrays and the masonry / cobble maps, then the same maps in half, quarter and
+//! eighth size. Compressed maps are tightly packed
 //! 4×4 blocks (16 bytes each). Uncompressed maps are RGBA8.
 
 /// Terrain layers, in shader order: grass, sand, mud, moss, rock, snow.
@@ -14,6 +15,8 @@ pub const FORMAT_BC7: u32 = 1;
 pub const FORMAT_ASTC: u32 = 2;
 /// wall albedo, wall normal, floor albedo, floor normal.
 pub const HERO_MAPS: u32 = 4;
+/// Sizes of every map, each half as wide as the one before.
+pub const LEVELS: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
@@ -31,8 +34,10 @@ impl Header {
     pub fn payload_bytes(self) -> Result<usize, &'static str> {
         let map = self.map_bytes()?;
         let layers = self.terrain_layers as usize;
-        map.checked_mul(layers * 2 + HERO_MAPS as usize)
-            .ok_or("Synth-6K pack is too large")
+        let full = map
+            .checked_mul(layers * 2 + HERO_MAPS as usize)
+            .ok_or("Synth-6K pack is too large")?;
+        Ok((0..LEVELS).map(|level| full >> (2 * level)).sum())
     }
 
     pub fn total_bytes(self) -> Result<usize, &'static str> {

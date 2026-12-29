@@ -14,6 +14,7 @@ pub(super) async fn material(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Arc<Ma
         include_str!("sight.wgsl"),
         include_str!("ruin/rooms.wgsl"),
         include_str!("sunlight.wgsl"),
+        include_str!("snow.wgsl"),
         include_str!("blanket.wgsl"),
     ]
     .join("\n");
@@ -22,8 +23,7 @@ pub(super) async fn material(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Arc<Ma
         "fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
             var result=input;
             result.normal=face;
-            result.roughness=.80;
-            return without_sky(s,result,.6);
+            return without_sky(s,snowed(s,result),.6);
         }"
     );
     let program =

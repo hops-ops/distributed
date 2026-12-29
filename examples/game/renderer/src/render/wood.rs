@@ -10,11 +10,77 @@ use game_sim::{
     mobpit::{wonders::wood, PitRoomContext},
 };
 
+/// A program for what hangs in the air. It ends in light that is encoded already.
+pub(super) async fn air_program(
+    gpu: &GpuApp,
+    climate: &GpuBuffer,
+    shade: &str,
+) -> Result<ShaderProgram, String> {
+    let source = [
+        include_str!("climate.wgsl"),
+        include_str!("aurora.wgsl"),
+        include_str!("water/optics.wgsl"),
+        include_str!("wood/light.wgsl"),
+        shade,
+    ]
+    .join("\n");
+    ShaderProgram::new(gpu.renderer(), &source, &[climate])
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Cards of such a program at `anchors`, hidden at first. What it returns lies over the
+/// picture as far as its alpha says, and adds to it. It judges depth by itself if it is
+/// one card for the whole view.
+pub(super) fn veil(
+    gpu: &mut GpuApp,
+    parent: Object3D,
+    name: &str,
+    program: ShaderProgram,
+    anchors: Vec<[f32; 3]>,
+    order: i32,
+) -> Result<Object3D, String> {
+    let mut mat = MeshBasicMaterial::default();
+    let p = &mut mat.properties;
+    p.transparent = true;
+    p.vertex_colors = true;
+    let over = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    };
+    p.blending = Some(wgpu::BlendState {
+        color: over,
+        alpha: over,
+    });
+    p.depth_write = false;
+    p.depth_test = anchors.len() > 1;
+    p.force_single_pass = true;
+    p.side = Side::Double;
+    p.fog = false;
+    p.vertex_program = Some(Arc::new(program));
+    let item = gpu
+        .spawn_with_material(
+            parent,
+            Arc::new(environment::cards(anchors)?),
+            Arc::new(Material::Basic(mat)),
+            Default::default(),
+        )
+        .map_err(|e| e.to_string())?;
+    let node = gpu.scene_mut().get_mut(item).map_err(|e| e.to_string())?;
+    node.name = name.into();
+    node.frustum_culled = false;
+    node.receive_shadow = true;
+    node.render_order = order;
+    node.visible = false;
+    Ok(item)
+}
+
 pub(super) struct Wood {
     /// For the geometry of `trees::tree` under `spray_uv`.
     pub tree: Arc<Material>,
     /// The mist, and what floats in it.
-    pub(super) air: Vec<Object3D>,
+    pub(super) air: [Object3D; 2],
     /// The rooms around the hero's that are part of a wood, as `wooded` in
     /// climate.wgsl reads them: a bit each, five by five from the south-west.
     pub near: [f32; 4],
@@ -39,31 +105,25 @@ impl Wood {
             include_str!("wood/shadow.wgsl")
         );
         let inputs = [climate];
-        let air_program = async |shade: &str| {
-            let source = [
-                include_str!("climate.wgsl"),
-                include_str!("aurora.wgsl"),
-                include_str!("water/optics.wgsl"),
-                include_str!("wood/light.wgsl"),
-                shade,
-            ]
-            .join("\n");
-            ShaderProgram::new(gpu.renderer(), &source, &inputs).await
-        };
-        let (program, shadow, mist, motes) = futures_util::try_join!(
-            ShaderProgram::with_surface(
-                gpu.renderer(),
-                &source,
-                include_str!("cavern.wgsl"),
-                AIR,
-                &inputs,
-                &[],
-            ),
-            ShadowProgram::new(gpu.renderer(), cut),
-            air_program(include_str!("wood/air.wgsl")),
-            air_program(include_str!("wood/motes.wgsl")),
-        )
-        .map_err(|e| e.to_string())?;
+        let (looks, mist, motes) = futures_util::try_join!(
+            async {
+                futures_util::try_join!(
+                    ShaderProgram::with_surface(
+                        gpu.renderer(),
+                        &source,
+                        include_str!("cavern.wgsl"),
+                        AIR,
+                        &inputs,
+                        &[],
+                    ),
+                    ShadowProgram::new(gpu.renderer(), cut),
+                )
+                .map_err(|e| e.to_string())
+            },
+            air_program(gpu, climate, include_str!("wood/air.wgsl")),
+            air_program(gpu, climate, include_str!("wood/motes.wgsl")),
+        )?;
+        let (program, shadow) = looks;
         let mut mat = MeshStandardMaterial::default();
         let p = &mut mat.properties;
         p.vertex_colors = true;
@@ -75,58 +135,13 @@ impl Wood {
 
         Ok(Box::new(move |gpu| {
             let root = gpu.insert_group();
-            let mut air = Vec::new();
-            for (name, program, anchors) in [
-                ("Air of the wood", mist, vec![[0.; 3]]),
-                (
-                    "Fireflies",
-                    motes,
-                    (0..160_i32)
-                        .map(|i| [1, 2, 3].map(|k| unit(mix(17591, k, i, 0))))
-                        .collect(),
-                ),
-            ] {
-                let mut mat = MeshBasicMaterial::default();
-                let p = &mut mat.properties;
-                p.transparent = true;
-                p.vertex_colors = true;
-                let over = wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::One,
-                    // Mist covers, fireflies only add light.
-                    dst_factor: if air.is_empty() {
-                        wgpu::BlendFactor::OneMinusSrcAlpha
-                    } else {
-                        wgpu::BlendFactor::One
-                    },
-                    operation: wgpu::BlendOperation::Add,
-                };
-                p.blending = Some(wgpu::BlendState {
-                    color: over,
-                    alpha: over,
-                });
-                p.depth_write = false;
-                // The mist reads the depth of the scene by itself.
-                p.depth_test = !air.is_empty();
-                p.force_single_pass = true;
-                p.side = Side::Double;
-                p.fog = false;
-                p.vertex_program = Some(Arc::new(program));
-                let item = gpu
-                    .spawn_with_material(
-                        root,
-                        Arc::new(environment::cards(anchors)?),
-                        Arc::new(Material::Basic(mat)),
-                        Default::default(),
-                    )
-                    .map_err(|e| e.to_string())?;
-                let node = gpu.scene_mut().get_mut(item).map_err(|e| e.to_string())?;
-                node.name = name.into();
-                node.frustum_culled = false;
-                node.receive_shadow = true;
-                node.render_order = 16 + air.len() as i32;
-                node.visible = false;
-                air.push(item);
-            }
+            let swarm = (0..160_i32)
+                .map(|i| [1, 2, 3].map(|k| unit(mix(17591, k, i, 0))))
+                .collect();
+            let air = [
+                veil(gpu, root, "Air of the wood", mist, vec![[0.; 3]], 16)?,
+                veil(gpu, root, "Fireflies", motes, swarm, 17)?,
+            ];
             Ok(Self {
                 tree: Arc::new(Material::Standard(mat)),
                 air,

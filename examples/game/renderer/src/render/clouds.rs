@@ -28,6 +28,9 @@ pub(super) struct Clouds {
     profile: Option<CloudProfile>,
     page_art: [f32; 3],
     seed: u32,
+    /// Where the eye was in the moving air when each page was begun.
+    seen_from: [Vector3; 3],
+    overcast: overcast::Overcast,
 }
 
 // WebGPU adapter accepts 2D sampled textures. A one-texel wrap skirt on
@@ -50,6 +53,7 @@ impl Clouds {
     pub async fn new(
         gpu: &GpuApp,
         pages: &GpuBuffer,
+        field: &GpuBuffer,
         grain: &distributed_game_three::three_rs_wasm::renderer::GpuTexture,
     ) -> Result<Self, String> {
         let renderer = gpu.renderer();
@@ -81,6 +85,8 @@ impl Clouds {
             profile: None,
             page_art: [0.; 3],
             seed: game_sim::mobpit::DEFAULT_SEED,
+            seen_from: Default::default(),
+            overcast: overcast::Overcast::new(gpu, pages, field).await?,
         })
     }
 
@@ -120,6 +126,7 @@ impl Clouds {
         if self.clock >= SECONDS || !self.ready {
             self.clock = (self.clock - SECONDS).clamp(0., SECONDS);
             if self.stripe == 0 {
+                self.seen_from[self.target as usize] = aloft(sky, observer);
                 self.capture[0] = [
                     w.conditions.clouds as f32,
                     w.conditions.rain as f32,
@@ -257,4 +264,27 @@ impl Clouds {
                     * blend,
         ])
     }
+
+    /// Their shadows on the ground, once the climate of this frame is written.
+    pub fn cast(
+        &self,
+        gpu: &GpuApp,
+        sky: &atmosphere::SkyCycle,
+        eye: Vector3,
+        origin: Vector3,
+        pages: [f32; 4],
+    ) -> Result<(), String> {
+        let now = aloft(sky, origin + eye);
+        let seen = [self.previous, self.current].map(|page| {
+            let way = now - self.seen_from[page as usize];
+            // The air sinks too, but its clouds stay as high as they are.
+            Vector3::new(way.x, (origin + eye).y - way.y, way.z)
+        });
+        self.overcast.cast(gpu, sky, eye, pages, seen)
+    }
+}
+
+/// A place in the air that carries the clouds (`sky_model::drift`).
+fn aloft(sky: &atmosphere::SkyCycle, at: Vector3) -> Vector3 {
+    at + 1.05 * sky.weather.flow
 }

@@ -91,7 +91,6 @@ pub fn bed(
     color: Color,
     seed: u32,
 ) {
-    const SIDES: usize = 16;
     let mut rng = Random::new(seed);
     // The joints around it: which way each looks, how near it is, and how it leans.
     let count = 5 + rng.range(0., 3.) as usize;
@@ -106,6 +105,40 @@ pub fn bed(
             ]
         })
         .collect();
+    let size = [long, high, broad];
+    piece(mesh, origin, size, &joints, turn, dip, color, &mut rng);
+}
+
+/// The same, with one joint along each side: a ledge that is straight for most of its
+/// length. It reaches `long` and `broad` far there, and its corners are broken off.
+pub fn ledge(
+    mesh: &mut Mesh,
+    origin: Point,
+    [long, high, broad]: Point,
+    turn: f32,
+    color: Color,
+    seed: u32,
+) {
+    const NEAR: f32 = 0.8;
+    let mut rng = Random::new(seed);
+    let joints = [[1., 0.], [0., 1.], [-1., 0.], [0., -1.]]
+        .map(|[x, z]| [x, z, NEAR, rng.range(-0.04, 0.02)]);
+    let size = [long / NEAR, high, broad / NEAR];
+    piece(mesh, origin, size, &joints, turn, [0.; 2], color, &mut rng);
+}
+
+#[expect(clippy::too_many_arguments)]
+fn piece(
+    mesh: &mut Mesh,
+    origin: Point,
+    [long, high, broad]: Point,
+    joints: &[[f32; 4]],
+    turn: f32,
+    dip: [f32; 2],
+    color: Color,
+    rng: &mut Random,
+) {
+    const SIDES: usize = 16;
     let chips: [f32; SIDES] = std::array::from_fn(|_| rng.range(0., 1.));
     let (ts, tc) = turn.sin_cos();
     let round = 0.045_f32.min(0.25 * high);

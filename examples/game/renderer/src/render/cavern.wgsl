@@ -63,11 +63,6 @@ fn outdoors(up:f32)->vec3<f32> {
 }
 // 1 for a face in a room, which the street does not light.
 var<private> roofed=0.;
-// No two lamps burn alike, and neither do two rooms. Whole turns for the 40 m of a
-// room: a lamp keeps its colour when the scene moves on to the next one.
-fn flame_color(at:vec3<f32>)->vec3<f32> {
-    return mix(vec3(1.,.50,.19),vec3(1.,.76,.48),fract(at.x*1.7+at.y*3.3+at.z*2.3));
-}
 // What the lamps and lit windows of a town throw on a face that looks along `n`.
 fn streetlight(p:vec3<f32>,n:vec3<f32>)->vec3<f32> {
     let on=evening();
@@ -133,7 +128,7 @@ fn behind_house(p:vec3<f32>,ray:vec3<f32>)->f32 {
 fn filmed(s:VertexOut,input:LitSurface,film:vec2<f32>,tilt:vec2<f32>)->LitSurface {
     var result=input;
     result.normal=normalize(mix(input.normal,(u.view*vec4(tilt.x,1.,tilt.y,0.)).xyz,.95*film.y));
-    result.roughness=mix(mix(input.roughness,.36,film.x),.07,film.y);
+    result.roughness=mix(mix(input.roughness,min(input.roughness,.36),film.x),.07,film.y);
     let n=(transpose(u.view)*vec4(result.normal,0.)).xyz;
     let view=normalize(u.camera.xyz-s.position);
     let R=reflect(-view,n);
@@ -152,8 +147,15 @@ fn filmed(s:VertexOut,input:LitSurface,film:vec2<f32>,tilt:vec2<f32>)->LitSurfac
 // some of it under the crowns of an old wood. In a house the light of the room
 // takes its place. The lamps still reach it, and the sun is up to the shadow of
 // the roof or the leaves.
+@diagnostic(off,derivative_uniformity)
 fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     var result=input;
+    // The relief that is finer than a pixel faces many ways, and mirrors as if it were rougher:
+    // without this it sparkles (Tokuyoshi and Kaplanyan 2019, as in Overclock.js,
+    // https://github.com/Cookiebubba/Overclock.js, MIT).
+    let along_x=dpdx(input.normal); let along_y=dpdy(input.normal);
+    let ways=min(.12*(dot(along_x,along_x)+dot(along_y,along_y)),.115);
+    result.roughness=pow(pow(input.roughness,4.)+ways,.25);
     // Off both maps: `transform_light_color` takes care of the shadows.
     result.shadow_position=vec3(1.e6);
     let cave=underground(s.position);
@@ -170,7 +172,7 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
     let sky=outdoors(n.y*.5+.5);
     let color=fragment_diffuse.rgb*(1.-result.metalness)*.31830989;
     if house>0. {
-        dazzle=mix(1.,2.6,house*used_to()*climate.sun.w);
+        dazzle*=mix(1.,2.6,house*used_to()*climate.sun.w);
         result.emissive+=house*color*(room_light(s.position,n,outdoors(.6))-sky);
         return result;
     }

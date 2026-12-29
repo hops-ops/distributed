@@ -317,13 +317,14 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
             looking_out=mix(sky,viewport_read_color(warped),.69*valid*water_edge(at));
         }
         let shimmer=sea_noise(p*1.76+vec2(t*.12,-t*.09))*.19+.91;
-        let haze=mix(mix(vec3(.028,.17,.24),vec3(.10,.38,.42),.24+.71*daylight),vec3(.13,.14,.06)*(.2+.8*daylight),fresh);
+        let green=from_rock(p);
+        let haze=mix(mix(vec3(.028,.17,.24),vec3(.10,.38,.42),.24+.71*daylight),mix(vec3(.13,.14,.06),vec3(.07,.27,.24),green)*(.2+.8*daylight),fresh);
         let underside=haze*shimmer;
         let mirror_ray=reflect(-eye,-n);
         let mirrored=sea_under_reflection(surface.view_position,mirror_ray,underside,detail);
         let glint=pow(max(0.,dot(sky_ray,sun)),42.)*climate.solar.w;
         let caustic=sea_noise(p*4.3+vec2(t*.13,-t*.09));
-        let glow=mix(vec3(.015,.095,.13),vec3(.07,.07,.03),fresh)*(.30+.70*caustic)*daylight;
+        let glow=mix(vec3(.015,.095,.13),mix(vec3(.07,.07,.03),vec3(.03,.10,.09),green),fresh)*(.30+.70*caustic)*daylight;
         var underwater=mix(mirrored+glow,looking_out+climate.solar.rgb*glint*.14,transmitted);
         underwater+=sea_plankton(p,sea_stirred+hull.foam,t)*(1.-ice);
         let lit_ice=mix(underwater,vec3(.23,.42,.47)*(.32+.68*daylight),ice);
@@ -335,7 +336,7 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let path=wade/max(0.14,-refracted.y);
     let bed=water_bed(surface.view_position,refracted,path,at,gap);
     let lit=mix(.13,.92,daylight)*(1.-.26*climate.air.x);
-    let direct=clamp(climate.solar.w,0.,1.);
+    let direct=clamp(climate.solar.w,0.,1.)*below_clouds(surface.position);
     let backdrop=sea_sky(reflected,sun,moon,daylight,climate.moon.w);
     let sun_ray=refract(-sun,n,1./1.333);
     let focus=sea_caustic(p+sun_ray.xz*wade/max(0.22,-sun_ray.y),t)*(.7+.3*sea_noise(p*.8+vec2(t*.08,-t*.06)));
@@ -360,10 +361,11 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     }
     if fresh>0. {
         // The light has come down through the water before the eye looks through it.
-        let through=exp(-PEAT*(bed.w+wade));
+        let green=from_rock(p);
+        let through=exp(-mix(PEAT,MELT,green)*(bed.w+wade));
         let glint=max(.5,1.+.9*direct*(focus-.25)*smoothstep(0.,.06,wade)*detail*(.35+.65*motion)
             +1.5*direct*brook_net(p+sun_ray.xz*wade,wade,speed,pixel,t));
-        let silt=mix(SILT,vec3(.115,.078,.040),plume)*lit*lit;
+        let silt=mix(mix(SILT,GLOW,green),vec3(.115,.078,.040),plume)*lit*lit;
         let body=linear(bed.rgb)*through*glint+silt*(1.-through*(1.-plume));
         let mirrored=pond_mirror(surface.view_position,reflected,linear(backdrop));
         color=mix(color,shown(mix(body,mirrored,f)),fresh);

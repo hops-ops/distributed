@@ -98,6 +98,9 @@ fn leaf_skin(s:VertexOut,shape:i32,pigment:vec3<f32>,p:vec2<f32>,number:f32,fine
     if shape==10 {color*=vec3(.94,.84,.86);}
     if shape==12 {color*=vec3(1.12,.88,.92);}
     color=mix(color,color*vec3(1.55,1.30,1.25)+.012,leaf.vein*(.25+.35*near));
+    // Against the light the veins are dark, for they are the thickest of it (as in Ravine,
+    // https://github.com/diffusionstudio/procedural-webgpu-vegitation, MIT).
+    leaf_thin*=1.-.62*leaf.vein*(.4+.6*near);
     // Old leaves turn yellow from the rim, and then brown.
     // A leaf that is divided finely dries leaflet by leaflet, the tip first.
     let divided=shape>=8 && shape<=10;

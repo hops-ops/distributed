@@ -202,6 +202,7 @@ impl Environment {
             .iter()
             .map(|&id| (id, &card))
             .chain([
+                (self.lantern.air, &card),
                 (self.water.spray_node(), &card),
                 (self.trails.draws[0], &card),
             ])

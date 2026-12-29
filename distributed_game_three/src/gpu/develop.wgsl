@@ -1,4 +1,6 @@
 // The frame as it is shown.
+@group(1) @binding(0) var glowing:texture_2d<f32>;
+@group(1) @binding(1) var between:sampler;
 
 // Brighter light than this rolls off towards white, each colour by itself, as on
 // film: what glows orange gets yellow and then white.
@@ -54,5 +56,6 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     let lit=max(vec3(open),((open*(2.0404*bright-.3324)-4.7951*bright+.6417)*open+2.7552*bright+.6903)*open);
     // The sun reaches into a corner. Only the light from all around does not.
     let sunny=smoothstep(.9,2.,max(color.r,max(color.g,color.b)));
-    return vec4(rolled_off(color.rgb*mix(lit,vec3(1.),.6*sunny)),color.a);
+    let glow=textureSampleLevel(glowing,between,uv,0.).rgb;
+    return vec4(rolled_off(color.rgb*mix(lit,vec3(1.),.6*sunny)+glow),color.a);
 }

@@ -31,6 +31,15 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let stretch=select(1.15+0.62*abs(2.*age-1.),0.72+0.32*seed.z,mist);
     return p+vec3(push.x+wind.x,state.y+height,push.y+wind.y)+right*uv.x*radius+up*(uv.y*2.-1.)*radius*stretch;
 }
+// Drops throw the sun back in a bow: red 42.4 degrees from the point opposite of it, blue
+// inside of that at 40.7, a weaker one outside the other way round, and the air within is
+// brighter. From Overclock.js, https://github.com/Cookiebubba/Overclock.js (MIT, Copyright
+// (c) 2026 The engine contributors).
+fn bow(c:f32)->vec3<f32>{
+    let first=(vec3(.7390,.7480,.7590)+c)*vec3(105.,105.,95.);
+    let second=(vec3(.6374,.6211,.5990)+c)*60.;
+    return exp(-first*first)+.22*exp(-second*second)+.14*smoothstep(.745,.80,-c);
+}
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if faded(s) {discard;}
     let state=u.custom[0];let supply=clamp(u.custom[2].y,0.,1.);
@@ -54,5 +63,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let water=mix(vec3(0.70,0.76,0.79),vec3(1.),glint);
     let vapor_color=vec3(0.88,0.92,0.94);
     let tint=mix(vec3(0.70,0.84,1.),vec3(1.),day);
-    return vec4(select(water,vapor_color,mist)*tint*illumination,clamp(alpha,0.,0.92));
+    // Most of the sun goes on through fine drops: the mist blazes against it.
+    let toward=dot(normalize(s.position-u.camera.xyz),climate.sun.xyz);
+    let sun=climate.solar.rgb*climate.solar.w*smoothstep(0.,.08,climate.sun.y)*(1.-.85*climate.air.x);
+    let onward=.05/pow(1.52-1.44*toward,1.5);
+    let thrown=sun*select(vec3(.25*glint),onward+.9*bow(toward),mist);
+    return vec4(select(water,vapor_color,mist)*tint*illumination+thrown,clamp(alpha,0.,0.92));
 }
