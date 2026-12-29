@@ -54,16 +54,16 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let coord=vec2((s.uv.x-joint)*2.5,s.uv.y);
     let side=abs(coord.x);
     let vane=joint==1. || joint==2.;
-    let bias=select(6.,8.,vane);
-    let barb=s.uv.y*select(9.,55.,vane)-side*bias;
+    let bias=select(4.,8.,vane);
+    let barb=s.uv.y*select(16.,55.,vane)-side*bias;
     let width=fwidth(barb);
     let ridge=1.-smoothstep(.0,.047+fwidth(side),side);
     let resolved=1.-smoothstep(.15,.74,width);
     let fine=(.086*sin(6.283*barb)+.063*sin(10.17*barb))*resolved;
     // Turn the shortest vanes into soft, swept groups of barbs.
-    let across=coord.x*(1.-.33*coord.y)+.21*sin(2.8*coord.y+.46*coord.x);
+    let across=coord.x*select(1.09,1.58,joint==8.)+.109*sin(2.9*coord.y+.61*coord.x);
     let texel=fwidth(across);
-    let narrow=1.-smoothstep(.11,.36,texel);
+    let narrow=1.-smoothstep(.093,.25,texel);
     let aa=clamp(.66*length(fwidth(coord)),.009,.112);
     let coverage=smoothstep(.29,.83,length(s.view_position));
     let dither=fract(52.9829189*fract(dot(floor(s.clip.xy),vec2(.06711056,.00583715))));
@@ -71,19 +71,19 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     bird_ink=base.rgb;
     if joint==4. {
         bird_ink=raptor_eye(s,base.rgb,vec2(coord.x,2.*coord.y-1.),aa);
-    } else if joint==7. {
+    } else if joint==7. || joint==8. {
         let tip=smoothstep(.22,.94,coord.y);
-        let fuzz=across+dot(base.rgb,vec3(.63,.43,.231));
-        let tuft=.33*sin(12.4*fuzz-.29*coord.y)+.24*sin(21.8*fuzz+coord.y);
-        let plume=tuft*narrow+.24*sin(43.5*fuzz)*(1.-smoothstep(.052,.119,texel));
-        let fringe=coord.y+.17*side*side-.56*plume;
-        if fringe>1.09 {discard;}
+        let fuzz=across+dot(base.rgb,vec3(.33,.28,.18));
+        let tuft=.237*sin(12.1*fuzz-.412*coord.y)+.19*sin(20.8*fuzz+coord.y);
+        let plume=tuft*narrow+.158*sin(40.5*fuzz)*(1.-smoothstep(.033,.092,texel));
+        let fringe=coord.y+.097*side-.68*plume;
+        if fringe>1.01 {discard;}
         down_relief=plume*.00039;
         bird_ink*=1.+plume+.075*tip;
     } else if joint==6. {
         let stria=sin(210.*coord.x+15.*coord.y)*cos(69.*coord.x-7.*coord.y);
         bird_ink*=1.+.18*stria*(1.-smoothstep(.006,.022,aa));
-    } else if joint==0. || vane {
+    } else if joint==9. || vane {
         let tip=smoothstep(.65,1.,coord.y);
         let root=smoothstep(.07,.86,coord.y);
         let ledge=.12*ridge*root;

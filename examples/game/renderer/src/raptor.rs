@@ -3,6 +3,7 @@
 //! shaft, UV.y is distance down it. Both passes use the same joint pivots.
 use std::f32::consts::{PI, TAU};
 
+mod breast;
 mod head;
 
 type Point = [f32; 3];
@@ -13,6 +14,9 @@ const HEAD: u8 = 3;
 const EYE: u8 = 4;
 const FOOT: u8 = 5;
 const HORN: u8 = 6;
+const DOWN: u8 = 7;
+const HACKLE: u8 = 8;
+const CONTOUR: u8 = 9;
 
 #[derive(Default)]
 pub struct Plumage {
@@ -24,6 +28,18 @@ pub struct Plumage {
 
 fn linear(hex: u32) -> Point {
     [16, 8, 0].map(|shift| (((hex >> shift) & 255) as f32 / 255.).powf(2.2))
+}
+
+fn ease(from: f32, to: f32, v: f32) -> f32 {
+    let t = ((v - from) / (to - from)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn scatter(mut state: u32) -> impl FnMut() -> f32 {
+    move || {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        (state >> 8) as f32 / 16777216.
+    }
 }
 
 impl Plumage {
@@ -41,7 +57,14 @@ impl Plumage {
                 let (p, color) = sample(t, u);
                 let k = (self.positions.len() / 3) as u32;
                 self.positions.extend(p);
-                self.uv.extend([joint as f32 + (u - 0.5) * 0.8, t]);
+                // Keep barbs parallel down the narrowing blade. A full
+                // width UV at its point pinches all the detail into one pixel.
+                let width = if matches!(joint, DOWN | HACKLE) {
+                    1. - 0.936 * t * t
+                } else {
+                    1.
+                };
+                self.uv.extend([joint as f32 + (u - 0.5) * 0.8 * width, t]);
                 self.colors.extend(color);
                 if i > 0 && j > 0 {
                     let a = k - cols - 2;
@@ -106,76 +129,6 @@ impl Plumage {
         });
     }
 
-    // Follow a continuous keel from the tail socket to the throat. Each
-    // section describes X, the centre height, depth and half-width.
-    fn coat(&mut self, back: u32, chest: u32, dark: u32, owl: bool) {
-        const KEEL: [[f32; 4]; 10] = [
-            [-0.319, 0.026, 0.015, 0.033],
-            [-0.252, 0.028, 0.054, 0.073],
-            [-0.194, 0.021, 0.084, 0.096],
-            [-0.119, 0.014, 0.111, 0.114],
-            [-0.046, 0.009, 0.129, 0.123],
-            [0.041, 0.007, 0.139, 0.13],
-            [0.119, 0.016, 0.14, 0.124],
-            [0.172, 0.037, 0.128, 0.107],
-            [0.228, 0.051, 0.095, 0.082],
-            [0.27, 0.08, 0.035, 0.024],
-        ];
-        let surface = |t: f32, angle: f32, loft: f32| {
-            let r = t * 9.;
-            let i = (r as usize).min(8);
-            let a = KEEL[i];
-            let b = KEEL[i + 1];
-            let [x, y, h, w]: [f32; 4] =
-                std::array::from_fn(|j| a[j] + (b[j] - a[j]) * (r - i as f32));
-            [x, y + (h + loft) * angle.cos(), (w + loft) * angle.sin()]
-        };
-        self.patch(BODY, 27, 32, |t, u| {
-            let angle = TAU * u;
-            let base = if angle.cos() > 0.25 { back } else { chest };
-            (surface(t, angle, 0.), linear(base).map(|c| c * 0.52))
-        });
-        // Staggered rows of contour feathers. The dark shaft expands into
-        // a tear-shaped marking on a hawk and a transverse bar on an owl.
-        for row in 0..11 {
-            let start = 0.15 + 0.084 * row as f32;
-            for col in 0..19 {
-                let azimuth = TAU * (col as f32 + 0.5 * (row % 2) as f32) / 19.;
-                let back_soft = azimuth.cos() > 0.2;
-                let pigment = linear(if back_soft { back } else { chest });
-                let ink = linear(dark);
-                let seed = (row * 17 + col * 31) % 11;
-                self.patch(BODY, 6, 4, |t, u| {
-                    let v = 2. * u - 1.;
-                    let span = 0.166 + 0.029 * seed as f32 / 10.;
-                    let angle = azimuth + 0.213 * v;
-                    let edge = 0.25 * v * v;
-                    let pos = (start - span * t * (1. - edge)).clamp(0., 1.);
-                    let raise = 0.001 + 0.012 * t - 0.004 * v * v;
-                    let p = surface(pos, angle, raise);
-                    let mark = if owl {
-                        t > 0.57 && t < 0.81 && seed < 6
-                    } else {
-                        v.abs() < 0.38 && t > 0.36 && t < 0.91 && seed < 9
-                    };
-                    let contrast = if mark {
-                        0.86
-                    } else if back_soft {
-                        0.38
-                    } else {
-                        0.04
-                    };
-                    let gloss = (0.37 + t * 0.66 - 0.16 * v * v) * (0.75 + 0.034 * seed as f32);
-                    let color = std::array::from_fn(|k| {
-                        let rim = if t > 0.94 && back_soft { 0.054 } else { 0. };
-                        ((1. - contrast) * pigment[k] + contrast * ink[k]) * gloss + rim
-                    });
-                    (p, color)
-                });
-            }
-        }
-    }
-
     pub fn build(owl: bool) -> Self {
         let mut m = Self::default();
         let (mantle, hood, pale, flight, tip) = if owl {
@@ -184,7 +137,7 @@ impl Plumage {
             (0x774631, 0x46302b, 0xffe5b3, 0xb76232, 0x342732)
         };
         // Breast, back, throat and a swept, barred fan.
-        m.coat(mantle, pale, tip, owl);
+        breast::build(&mut m, owl);
         for i in -6..=6 {
             let f = i as f32 / 6.;
             m.vane(

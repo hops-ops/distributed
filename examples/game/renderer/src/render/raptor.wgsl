@@ -37,6 +37,10 @@ fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     } else if joint==5 {
         let ankle=vec2(-.03,-.096);
         q=vec3(ankle+turn_feather(p.xy-ankle,body.z),p.z);
+    } else if joint>=8 {
+        let keel=vec3(.014,.014,0.);
+        let root=normalize((p-keel)*vec3(.27,1.,1.));
+        feather_normal=mix(select(-n,n,dot(n,root)>0.),root,.61);
     } else if joint>=3 {
         let neck=vec2(.214,0.);
         let face=turn_feather(p.xz-neck,body.w)+neck;

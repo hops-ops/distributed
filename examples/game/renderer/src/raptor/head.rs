@@ -1,14 +1,7 @@
 //! The globe, eyelid, eyebrow and surrounding feathers use the same
 //! curved surface. Angles run out from the bill and up from the cheek.
-use super::{linear, Plumage, Point, EYE, HEAD, HORN, PI, TAU};
+use super::{ease, linear, scatter, Plumage, Point, DOWN, EYE, HEAD, HORN, PI, TAU};
 use glam::{Vec2, Vec3};
-
-const DOWN: u8 = 7;
-
-fn ease(from: f32, to: f32, v: f32) -> f32 {
-    let t = ((v - from) / (to - from)).clamp(0., 1.);
-    t * t * (3. - 2. * t)
-}
 
 fn mix(a: u32, b: u32, t: f32) -> Vec3 {
     Vec3::from(linear(a)).lerp(Vec3::from(linear(b)), t)
@@ -131,11 +124,7 @@ impl Head {
     }
 
     fn down(&self, m: &mut Plumage) {
-        let mut state = 407u32;
-        let mut random = || {
-            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-            (state >> 8) as f32 / 16777216.
-        };
+        let mut random = scatter(407);
         // Equal-area placement keeps the crown as dense as the cheeks.
         for i in 0..3360 {
             let at = Vec2::new(
