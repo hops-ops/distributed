@@ -3962,6 +3962,11 @@ impl Inner {
                         if !pet.airborne {
                             env.grass.actor(&pet, at, room);
                             walker.footprints(&pet, &self.rooms, env);
+                            if entity.mine || at.distance(eye) < 12. {
+                                for drop in walker.droplets() {
+                                    env.water.shed(room, &pet, entity.mine, drop);
+                                }
+                            }
                         }
                     }
                 }

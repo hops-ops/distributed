@@ -1,6 +1,87 @@
 //! Wetting and the short shake on returning to dry land. Swim and
 //! weather come from existing observations. This is presentation only.
-use super::mesh::ease;
+use super::{mesh::ease, Breed};
+use distributed_game_world::water::interaction::Droplet;
+
+const DURATION: f32 = 0.87;
+
+fn envelope(t: f32) -> f32 {
+    ease(0., 0.134, t) * ease(DURATION, 0.576, t)
+}
+
+fn phase(t: f32) -> f32 {
+    t * (34.3 - 6.1 * t)
+}
+
+/// Sample emission times, not frames. The head sheds water first and
+/// the travelling twist flings smaller drops off the withers and rump.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Spray {
+    from: f32,
+    until: f32,
+}
+
+impl Spray {
+    pub fn drops(self, breed: Breed, seed: u8, heading: f32) -> impl Iterator<Item = Droplet> {
+        const RATE: f32 = 206.;
+        let index = |t: f32| (t * RATE + 0.5) as u32;
+        (index(self.from)..index(self.until)).filter_map(move |i| {
+            let id = distributed_game_world::variation(u32::from(seed) << 16 | i);
+            let rand = |salt: u32| {
+                (distributed_game_world::variation(id ^ salt) >> 8) as f32 / 16_777_216.
+            };
+            let t = (i as f32 + 0.5) / RATE;
+            // Follow the direction of the angular velocity at release.
+            // Little water comes off at either end of the swing.
+            let zone = rand(0x6e31);
+            let head = zone < 0.34;
+            let lag = if head {
+                0.
+            } else {
+                1.23 + (zone - 0.34) * 1.74
+            };
+            let sweep = envelope(t) * (phase(t) - lag).cos();
+            if sweep.abs() < 0.34 + 0.26 * rand(0x7418) {
+                return None;
+            }
+            let side = if head {
+                sweep.signum()
+            } else {
+                -sweep.signum()
+            };
+            let force = (0.77 + 1.76 * rand(0xb656)) * sweep.abs();
+            let size = breed.scale();
+            let [neck, skull] = breed.head_bind();
+            let advance = if head {
+                skull[0] + 0.14 * (rand(0xa1ec) - 0.5)
+            } else {
+                0.52 - zone * 0.86
+            };
+            let high = if head { skull[1] } else { neck[1] + 0.058 };
+            let height = high + 0.087 * (rand(0x52a6) - 0.21);
+            let flank = if head {
+                0.12 + 0.064 * rand(0x8a3e)
+            } else {
+                0.134 + 0.053 * rand(0x8a3e)
+            };
+            let forward = 0.84 * (rand(0x311e) - 0.5) + 0.58 * advance;
+            let up = (rand(0x836d) - 0.24) * 1.85;
+            let radius = 0.0039 + 0.0086 * rand(0x176e).powi(2);
+            // Offset from the current pose and time. The water system
+            // transforms it once when it takes ownership of the drop.
+            let axis = glam::Vec2::from_angle(heading);
+            let horizontal = axis.rotate(glam::Vec2::new(forward, -side * force)) * size;
+            Some(Droplet {
+                position: (axis.rotate(glam::Vec2::new(advance, -side * flank)) * size).to_array(),
+                height: height * size,
+                velocity: [horizontal.x, up * size, horizontal.y],
+                radius: radius * size,
+                opacity: 0.69 + rand(0x5187) * 0.31,
+                born: t - self.until,
+            })
+        })
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Exposure {
@@ -23,6 +104,7 @@ pub(super) struct Shake {
     pub shoulders: f32,
     pub tail: f32,
     pub squint: f32,
+    pub spray: Spray,
 }
 
 impl Coat {
@@ -72,25 +154,30 @@ impl Coat {
             }
             return Shake::default();
         }
+        let mut elapsed = dt;
         if self.needs_shake && rest > 0.62 {
             self.needs_shake = false;
             if self.wet > 0.38 {
-                self.shake = 0.87;
+                // Start at the threshold even when a slow frame spans it.
+                elapsed = dt.min(rest - 0.62);
+                self.shake = DURATION;
             }
         }
         if self.shake <= 0. {
             return Shake::default();
         }
-        self.shake = (self.shake - dt).max(0.);
-        let t = 0.87 - self.shake;
-        let envelope = ease(0., 0.134, t) * ease(0.87, 0.576, t);
-        let phase = t * (34.3 - 6.1 * t);
-        self.wet -= (self.wet - target).max(0.) * envelope * dt * 0.94;
+        let from = DURATION - self.shake;
+        self.shake = (self.shake - elapsed).max(0.);
+        let t = DURATION - self.shake;
+        let envelope = envelope(t);
+        let phase = phase(t);
+        self.wet -= (self.wet - target).max(0.) * envelope * elapsed * 0.94;
         Shake {
             head: envelope * phase.sin(),
             shoulders: envelope * (phase - 1.23).sin(),
             tail: envelope * (phase - 2.38).sin(),
             squint: envelope,
+            spray: Spray { from, until: t },
         }
     }
 }
@@ -122,6 +209,13 @@ mod tests {
             for _ in 0..2 {
                 for i in 0..180 {
                     let v = coat.update(dt, false, Exposure::default(), i as f32 * dt, reduced);
+                    if reduced {
+                        assert!(v
+                            .spray
+                            .drops(Breed(super::super::DOG), 0, 0.)
+                            .next()
+                            .is_none());
+                    }
                     if v.squint > 0. && !active {
                         starts += 1;
                     }

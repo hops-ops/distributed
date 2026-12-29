@@ -32,6 +32,7 @@ pub(crate) struct Pose {
     /// Each sole's local centre, elevation and load for the ground shadow.
     pub contacts: [[f32; 4]; 4],
     pub landed: [bool; 4],
+    pub spray: wet::Spray,
     pub progress: f32,
 }
 
@@ -93,6 +94,14 @@ impl Pose {
         } else {
             0.
         };
+        // The skull rolls a little ahead of the ear tips. Keep the
+        // focus and the grazing probe on the same head as the skin.
+        let response = if breed.0 == GOAT {
+            0.49 * ease(-1.01, -0.34, bend)
+        } else {
+            0.87
+        };
+        let tilt = tilt - response * self.rows[14][3];
         let twist = 0.36 * turn.signum() * (turn.abs() - 0.43).max(0.);
         let rotated = orient(point, pitch, turn - twist, tilt);
         let local = skull - origin + rotated.truncate();
@@ -667,7 +676,7 @@ impl Motion {
             0.43 * (idle * 10.1).sin() * ease(0.17, 0.74, (idle * 1.19).cos())
         };
         let glance = look.eyes;
-        let blink = look.blink.max(0.88 * shake.squint * relax);
+        let blink = look.blink.max(0.96 * shake.squint * relax);
         let mut neck = 0.034 * breath + 0.16 * lower - 0.58 * brace - 0.21 * impact
             + 0.13 * bark
             + 0.17 * self.water
@@ -733,7 +742,9 @@ impl Motion {
             let pause = lower * ease(-0.06, 0.67, (idle * 0.982).cos()) * relax;
             let flutter = 0.021 * (idle * 9.6).sin() * relax;
             let pant = 0.119 + 0.017 * breath + flutter + 0.067 * running;
-            let target = if input.swimming {
+            // Tuck the tongue before the first turn of a shake.
+            let closing = self.coat.drying_off() && self.rest > 0.35;
+            let target = if input.swimming || closing {
                 0.
             } else {
                 pant * (1. - pause)
@@ -806,6 +817,7 @@ impl Motion {
         }
         Pose {
             rows: pose,
+            spray: shake.spray,
             contacts,
             landed: std::array::from_fn(|i| {
                 self.feet[i].touchdown(travel.reset || input.swimming, poses[i].lift)
@@ -1132,6 +1144,55 @@ mod tests {
                     blend = now;
                 }
                 assert_eq!(blend, 0.);
+            }
+        }
+    }
+
+    #[test]
+    fn shake_off_sends_the_same_drops_to_either_side_at_every_frame_rate() {
+        for kind in [DOG, CAT, GOAT] {
+            let breed = Breed(kind);
+            let mut reference = None;
+            for fps in [30, 60, 120] {
+                let dt = 1. / fps as f32;
+                let mut motion = Motion::new(breed, 41);
+                let step = || ground_stride(dt, 0., Root::default());
+                let water = Stride {
+                    swimming: true,
+                    ..step()
+                };
+                motion.sample(water, |_| None);
+                let mut drops = Vec::new();
+                let mut sides = [0; 2];
+                for i in 1..=2 * fps {
+                    let pose = motion.sample(step(), |_| Some(0.));
+                    let spray = pose.spray;
+                    let turned = spray.drops(breed, 41, PI * 0.5);
+                    for (a, b) in spray.drops(breed, 41, 0.).zip(turned) {
+                        let time = i as f32 * dt + a.born;
+                        assert!((0.62..1.49).contains(&time));
+                        assert!((-dt - 1e-5..=1e-5).contains(&a.born));
+                        assert!(a.position[1] * a.velocity[2] > 0.);
+                        assert!((a.position[0] - b.position[1]).abs() < 1e-6);
+                        assert!((a.velocity[2] + b.velocity[0]).abs() < 1e-6);
+                        assert!(a.height > 0. && a.radius > 0.);
+                        if kind == DOG {
+                            assert!(pose.rows[3][2] < 0.01);
+                        }
+                        drops.push((time, a.position, a.velocity, a.radius));
+                        sides[usize::from(a.position[1] > 0.)] += 1;
+                    }
+                    let frozen =
+                        motion.sample(ground_stride(0., 0., Root::default()), |_| Some(0.));
+                    assert_eq!(frozen.spray.drops(breed, 41, 0.).count(), 0);
+                }
+                assert!(sides.into_iter().all(|n| n >= 20));
+                let expected = reference.get_or_insert_with(|| drops.clone());
+                assert_eq!(drops.len(), expected.len());
+                for (a, b) in drops.iter().zip(expected) {
+                    assert!((a.0 - b.0).abs() < 1e-5);
+                    assert_eq!((a.1, a.2, a.3), (b.1, b.2, b.3));
+                }
             }
         }
     }

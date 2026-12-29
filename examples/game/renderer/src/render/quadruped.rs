@@ -23,6 +23,8 @@ pub(super) struct Walker {
     offset: Vector3,
     paws: [[f32; 4]; 4],
     landed: [bool; 4],
+    spray: crate::quadruped::Spray,
+    seed: u8,
     face: Vector3,
     rise: f64,
 }
@@ -217,6 +219,8 @@ impl Herd {
                 offset: Vector3::ZERO,
                 paws: [[0.; 4]; 4],
                 landed: [false; 4],
+                spray: Default::default(),
+                seed,
                 face: Vector3::ZERO,
                 rise: 0.,
             });
@@ -265,6 +269,7 @@ impl Herd {
         let mut pose = sample.rows;
         w.paws = sample.contacts;
         w.landed = sample.landed;
+        w.spray = sample.spray;
         // The first two fractional bits select a coat. A third bit
         // keeps the focused pet visible at portrait distance.
         pose[0][1] += 0.25 * f32::from(e.pet_coat.min(2)) + crate::charm::packed(e.pet_charm);
@@ -367,6 +372,13 @@ impl Walker {
             },
             at + self.offset,
         )
+    }
+
+    pub fn droplets(
+        &self,
+    ) -> impl Iterator<Item = distributed_game_world::water::interaction::Droplet> {
+        self.spray
+            .drops(Breed(self.kind), self.seed, self.track.root.heading)
     }
 
     pub fn footprints(

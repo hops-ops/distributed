@@ -25,7 +25,7 @@ pub(crate) use mesh::Animal;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use track::Track;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use wet::Exposure;
+pub(crate) use wet::{Exposure, Spray};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Breed(pub u8);

@@ -157,9 +157,15 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
     let rise=mix(trunk.y,trunk.x,spine);
     var q=p;
     if joint==0 {
-        q.z*=1.+breath;
+        // Roll the shoulders about the line of the back. A shear
+        // pulled the far flank into a ridge during a vigorous shake.
+        let center=select(select(.50,.426,cat),.564,info.x==5.);
+        let h=p.y-center;
+        let lean=u.custom[14].w*smoothstep(-.24,-.09,h)*(.47+.53*spine);
+        let c=sqrt(1.-lean*lean);
+        q.z=(p.z*c-h*lean)*(1.+breath);
         q+=vec3(back_shift(p.xy,spine),0.);
-        q.y+=rise+p.z*u.custom[14].w;
+        q.y+=rise+p.z*lean+h*(c-1.);
         q.x+=mix(.107,-.055,spine)*trunk.w;
         // Round the back between the supported pelvis and the shoulders
         // as the haunches tuck. The tabby arches further up the spine.
@@ -243,7 +249,9 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
             let pitch=folded*(.17*pulse-.26*pinned+.052*side*nod.z);
             let d=q-base;
             let twist=animal_turn(d.xz,yaw);
-            let tip=animal_turn(vec2(d.y,twist.y),pitch*side);
+            // The ear tips follow the roll of the skull a little late.
+            let trail=folded*select(.72,1.12,goat)*u.custom[14].w;
+            let tip=animal_turn(vec2(d.y,twist.y),pitch*side+trail);
             let water=floor(trunk.z)/1024.;
             let back=select(select(.36,.405,cat),.143,goat);
             q=base+vec3(animal_turn(vec2(twist.x,tip.x),water*back*folded),tip.y);
@@ -260,11 +268,11 @@ fn pose_point(p:vec3<f32>, uv:vec2<f32>)->vec3<f32> {
         if !strap {
             // The dog cocks its head on a high, sideways glance. Rotate
             // the entire skull so the ears, tongue and eyes follow it.
-            if info.x==3. && abs(nod.z)>.43 && nod.y>.055 {
-                let tilt=.17*sign(nod.z)*smoothstep(.43,.90,abs(nod.z))*smoothstep(.055,.31,nod.y);
-                let side=animal_turn(vec2(q.y-skull.y,q.z),tilt);
-                q=vec3(q.x,skull.y+side.x,side.y);
-            }
+            let bank=select(.87,.49*smoothstep(-1.01,-.34,nod.x),info.x==5.);
+            let look=.17*sign(nod.z)*smoothstep(.43,.90,abs(nod.z))*smoothstep(.055,.31,nod.y);
+            let tilt=select(0.,look,info.x==3.)-bank*u.custom[14].w;
+            let side=animal_turn(vec2(q.y-skull.y,q.z),tilt);
+            q=vec3(q.x,skull.y+side.x,side.y);
             let cheek=skull.xy+animal_turn(q.xy-skull,nod.y);
             q=vec3(cheek,q.z);
             let gaze=vec2(skull.x,0.)+animal_turn(vec2(q.x-skull.x,q.z),nod.z-twist);
