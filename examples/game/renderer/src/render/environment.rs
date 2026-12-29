@@ -1,6 +1,10 @@
 //! One set of environmental GPU resources per device. Rooms own their meshes.
 use super::*;
-use crate::{actors, architecture, skyline::Rims};
+use crate::{
+    actors, architecture,
+    country::{self, Country},
+    skyline::Rims,
+};
 use distributed_game_three::three_rs_wasm::material::{Filter, MeshStandardMaterial, Wrapping};
 use distributed_game_three::three_rs_wasm::math::Vector2;
 use distributed_game_three::three_rs_wasm::shadow::ShadowProgram;
@@ -22,6 +26,7 @@ const FIELD_BYTES: usize = AFTER_HOUSE
     + size_of::<quadruped::Contacts>()
     + size_of::<Lamps>()
     + size_of::<Rims>()
+    + size_of::<country::Page>()
     + size_of::<[f32; 4]>()
     + deposits::SIZE
     + SHELTER_BYTES
@@ -127,6 +132,9 @@ pub(super) struct Environment {
     /// Whether the hero is down in the temple, out of the weather.
     pub below: bool,
     pub vista: vista::Vista,
+    country: Country,
+    pub grove: grove::Grove,
+    pub landmarks: landmark::Landmarks,
     pub tracks: tracks::Tracks,
     pub burns: burns::Burns,
     pub finishes: finishes::Finishes,
@@ -432,16 +440,19 @@ impl Environment {
         stroke.properties.vertex_colors = false;
         warning.properties.vertex_program = Some(Arc::new(warning_program));
         stroke.properties.vertex_program = Some(Arc::new(stroke_program));
-        let (fire, rain, lightning, tornado, underwater, looks, wood, lantern) = futures_util::try_join!(
-            fire::Flames::prepare(gpu, &field),
-            rain::Rain::prepare(gpu, &field),
-            lightning::Lightning::prepare(gpu, &field, &pages),
-            storm::Tornado::prepare(gpu, &field, &grain),
-            underwater::Underwater::prepare(gpu, &field),
-            look::Looks::prepare(gpu, &field),
-            wood::Wood::prepare(gpu, &field),
-            lantern::Lantern::prepare(gpu, &field),
-        )?;
+        let (fire, rain, lightning, tornado, underwater, looks, wood, lantern, grove, landmarks) =
+            futures_util::try_join!(
+                fire::Flames::prepare(gpu, &field),
+                rain::Rain::prepare(gpu, &field),
+                lightning::Lightning::prepare(gpu, &field, &pages),
+                storm::Tornado::prepare(gpu, &field, &grain),
+                underwater::Underwater::prepare(gpu, &field),
+                look::Looks::prepare(gpu, &field),
+                wood::Wood::prepare(gpu, &field),
+                lantern::Lantern::prepare(gpu, &field),
+                grove::Grove::prepare(gpu, &field),
+                landmark::Landmarks::prepare(gpu, &field),
+            )?;
         let fire = fire(gpu)?;
         let rain = rain(gpu)?;
         let lightning = lightning(gpu)?;
@@ -476,6 +487,8 @@ impl Environment {
             burns: burns::Burns::default(),
             looks: looks(gpu)?,
             wood: wood(gpu)?,
+            grove: grove(gpu)?,
+            landmarks: landmarks(gpu)?,
             lantern: lantern(gpu)?,
             temple,
             grotto,
@@ -488,6 +501,7 @@ impl Environment {
             trails: traffic::trails::Trails::new(gpu, &field).await?,
             below: false,
             vista,
+            country: Country::default(),
             star,
             cascades,
             reef,
@@ -761,6 +775,7 @@ impl Environment {
         let end = weather.len() - deposits::SIZE - SHELTER_BYTES;
         let (rows, rest) = weather.split_at_mut(end);
         let rims = self.vista.rims(eye);
+        let land = self.country.around(self.verge_seed, (focus.x, focus.y));
         let mut offset = 0;
         for part in [
             std::slice::from_ref(&self.wood.near),
@@ -768,6 +783,7 @@ impl Environment {
             self.companions.as_flattened(),
             &self.lamps,
             &rims,
+            bytemuck::cast_slice(land),
         ] {
             let bytes = bytemuck::cast_slice(part);
             rows[offset..offset + bytes.len()].copy_from_slice(bytes);

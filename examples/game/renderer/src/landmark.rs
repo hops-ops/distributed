@@ -1,0 +1,418 @@
+//! Buildings as they are seen from afar. Each is one shape, for how high it reaches above every
+//! place, and five pictures of it: from above, and from its four sides.
+use distributed_game_world::{
+    architecture::{Color, Point},
+    masonry::{Building, Frame, Material, Plan, Seat},
+};
+use game_sim::grid;
+
+pub(crate) const KINDS: [Building; 7] = Building::ALL;
+/// From above, from the front, and on around it.
+const VIEWS: usize = 5;
+/// Pixels along a picture.
+const SIDE: usize = 128;
+pub(crate) const SHEET: [usize; 2] = [VIEWS * SIDE, KINDS.len() * SIDE];
+/// Of the places whose height is known this many are in a row, less one.
+const CELLS: usize = 64;
+
+/// The shape of a building around the middle of its lot, with the grass at 0.
+#[derive(Default)]
+pub(crate) struct Shape {
+    pub positions: Vec<f32>,
+    pub indices: Vec<u32>,
+    /// Its pictures reach so far from the middle, and so high (m).
+    pub reach: f32,
+    pub tall: f32,
+}
+
+/// Pictures of all of them, a row for each. A pixel is what a building has there: the square
+/// roots of its colour, and whether that is glass.
+pub(crate) struct Album {
+    pub pixels: Vec<u8>,
+    pub shapes: Vec<Shape>,
+    sitter: Option<Sitter>,
+}
+
+impl Default for Album {
+    fn default() -> Self {
+        Self {
+            pixels: vec![0; 4 * SHEET[0] * SHEET[1]],
+            shapes: Vec::new(),
+            sitter: None,
+        }
+    }
+}
+
+/// What the shaders in render/ruin make of a material, on average, and whether it is glass.
+fn look(seat: &Seat) -> (Color, bool) {
+    use Material::*;
+    let color = match (seat.material, seat.paint) {
+        (Sandstone, paint) if paint & 8 != 0 => [0.56, 0.47, 0.34],
+        (Sandstone, _) => [0.43, 0.38, 0.29],
+        (Granite, _) => [0.33, 0.31, 0.28],
+        (Limestone, _) => [0.48, 0.455, 0.39],
+        (Marble | Plasterboard, _) => [0.68, 0.64, 0.57],
+        (Brick, paint) if paint > 7 => [0.39, 0.23, 0.16],
+        (Brick, _) => [0.30, 0.205, 0.16],
+        (Concrete | Reinforced, _) => [0.48, 0.47, 0.44],
+        (Pine, 1) => [0.70, 0.69, 0.65],
+        (Pine, 2) => [0.31, 0.10, 0.11],
+        (Pine, 3) => [0.08, 0.13, 0.17],
+        (Pine | Oak, _) => [0.29, 0.25, 0.20],
+        (Glass, _) => [0.05, 0.065, 0.07],
+        (Slate, _) => [0.125, 0.135, 0.145],
+        (Tile, _) => [0.36, 0.20, 0.13],
+        (Shingle, _) => [0.148, 0.12, 0.092],
+        (Iron, _) => [0.10, 0.09, 0.08],
+        (Steel, _) => [0.45, 0.44, 0.40],
+        (Leaf, _) => [0.10, 0.16, 0.05],
+        _ => [0.40, 0.34, 0.27],
+    };
+    (color, seat.material == Glass)
+}
+
+/// The nearest thing at each pixel of a picture.
+#[derive(Clone, Copy)]
+struct Spot {
+    near: f32,
+    color: Color,
+    glass: bool,
+}
+
+const NOTHING: Spot = Spot {
+    near: f32::MIN,
+    color: [0.; 3],
+    glass: false,
+};
+
+/// Each voxel at the outside of a stone, as points that lie no farther apart than `apart` (m).
+fn points(seat: &Seat, on: &Frame, apart: f32, mut put: impl FnMut(Point)) {
+    let parts = seat.cell().map(|v| (v / apart).ceil().max(1.) as usize);
+    for i in seat.cells.iter() {
+        let voxel = seat.voxel(i);
+        if (0..3).all(|k| voxel[k] > 0 && voxel[k] + 1 < seat.grid[k]) {
+            continue;
+        }
+        for part in 0..parts.iter().product() {
+            let part = [
+                part % parts[0],
+                part / parts[0] % parts[1],
+                part / (parts[0] * parts[1]),
+            ];
+            put(on.place(seat.point(std::array::from_fn(|k| {
+                f32::from(voxel[k]) + (part[k] as f32 + 0.5) / parts[k] as f32
+            }))));
+        }
+    }
+}
+
+/// One that is being painted.
+struct Sitter {
+    plan: Plan,
+    /// How many of its stones are in the pictures.
+    done: usize,
+    reach: f32,
+    tall: f32,
+    views: Vec<Spot>,
+}
+
+impl Sitter {
+    fn new(what: Building) -> Self {
+        let size = what.size();
+        let corner = [-0.5 * size[0], -0.5 * size[1], -what.depth()];
+        let plan = what.plan(0x5ee, Frame::level(corner));
+        let tops = plan.seats.iter().map(|seat| plan.box_of(seat)[1][2]);
+        Self {
+            tall: tops.fold(0.1, f32::max),
+            reach: 0.5 * size[0].max(size[1]) + what.eaves(),
+            plan,
+            done: 0,
+            views: vec![NOTHING; VIEWS * SIDE * SIDE],
+        }
+    }
+
+    /// Put some more stones into the pictures. Says whether there were any.
+    fn paint(&mut self) -> bool {
+        const PACE: usize = 40_000;
+        let (reach, tall) = (self.reach, self.tall);
+        let across = |v: f32| (0.5 + 0.5 * v / reach) * SIDE as f32;
+        let apart = 1.9 * reach / SIDE as f32;
+        // A pixel is as high as the building is for its size, so a point may cover a few.
+        let half = 0.5 * apart / tall * SIDE as f32;
+        let mut count = 0;
+        while let Some(seat) = self.plan.seats.get(self.done).filter(|_| count < PACE) {
+            let (color, glass) = look(seat);
+            let tone = 0.86 + 0.28 * grid::unit(grid::hash32(self.done as u32));
+            let color = color.map(|v| v * tone);
+            let on = &self.plan.frames[usize::from(seat.frame)];
+            points(seat, on, apart, |[x, y, up]| {
+                count += 1;
+                if up < 0. {
+                    return;
+                }
+                let mut put = |view: usize, u: f32, [low, high]: [f32; 2], near: f32| {
+                    let [u, low, high] = [u, low, high].map(|v| (v.max(0.) as usize).min(SIDE - 1));
+                    for v in low..=high {
+                        let spot = &mut self.views[u + SIDE * (v + SIDE * view)];
+                        if near > spot.near {
+                            *spot = Spot { near, color, glass };
+                        }
+                    }
+                };
+                let [u, v] = [x, y].map(across);
+                put(0, u, [v; 2], up);
+                let rows = [-half, half].map(|by| up / tall * SIDE as f32 + by);
+                for (view, u, near) in [(1, u, -y), (2, v, x), (3, u, y), (4, v, -x)] {
+                    put(view, u, rows, near);
+                }
+            });
+            self.done += 1;
+        }
+        count > 0
+    }
+
+    fn shape(&self) -> Shape {
+        const WIDE: usize = SIDE / CELLS;
+        let cells: Vec<_> = (0..CELLS * CELLS)
+            .map(|cell| {
+                let [x, y] = [cell % CELLS, cell / CELLS].map(|v| WIDE * v);
+                (0..WIDE * WIDE)
+                    .map(|i| self.views[x + i % WIDE + SIDE * (y + i / WIDE)].near)
+                    .fold(0., f32::max)
+            })
+            .collect();
+        let mut shape = cut(&cells, 0.02 * self.tall + 0.05);
+        for p in shape.positions.as_chunks_mut::<3>().0 {
+            for k in [0, 2] {
+                p[k] = (2. * p[k] / CELLS as f32 - 1.) * self.reach;
+            }
+        }
+        (shape.reach, shape.tall) = (self.reach, self.tall);
+        shape
+    }
+}
+
+impl Album {
+    /// Paint a little more of them, which takes a few milliseconds. Says whether there was more.
+    pub fn paint(&mut self) -> bool {
+        let row = self.shapes.len();
+        let Some(&what) = KINDS.get(row) else {
+            return false;
+        };
+        let sitter = self.sitter.get_or_insert_with(|| Sitter::new(what));
+        if sitter.paint() {
+            return true;
+        }
+        self.shapes.push(sitter.shape());
+        for (view, spots) in sitter.views.chunks_mut(SIDE * SIDE).enumerate() {
+            shade(spots);
+            spread(spots);
+            for (i, spot) in spots.iter().enumerate() {
+                let to = 4 * (view * SIDE + i % SIDE + SHEET[0] * (row * SIDE + i / SIDE));
+                let [r, g, b] = spot.color.map(f32::sqrt);
+                for (to, v) in self.pixels[to..]
+                    .iter_mut()
+                    .zip([r, g, b, f32::from(spot.glass)])
+                {
+                    *to = (255. * v).round() as u8;
+                }
+            }
+        }
+        self.sitter = None;
+        true
+    }
+}
+
+/// Less light arrives where something close by stands out: between columns, in windows and
+/// below eaves.
+fn shade(spots: &mut [Spot]) {
+    const NEAR: usize = 3;
+    let widest = |of: &[f32], step: usize| -> Vec<f32> {
+        let most = |i: usize| {
+            let at = i / step % SIDE;
+            let line = at.saturating_sub(NEAR)..(at + NEAR + 1).min(SIDE);
+            let all = line.map(|k| of[i + k * step - at * step]);
+            all.fold(f32::MIN, f32::max)
+        };
+        (0..of.len()).map(most).collect()
+    };
+    let depths: Vec<_> = spots.iter().map(|spot| spot.near).collect();
+    let around = widest(&widest(&depths, 1), SIDE);
+    for (spot, around) in spots.iter_mut().zip(around) {
+        let deep = ((around - spot.near) / 1.2).clamp(0., 1.);
+        spot.color = spot.color.map(|v| v * (1. - 0.6 * deep));
+    }
+}
+
+/// Where a picture shows nothing it goes on as at the edge of the building, for smaller ones
+/// are made of it.
+fn spread(spots: &mut [Spot]) {
+    for _ in 0..8 {
+        let last = spots.to_vec();
+        for (i, spot) in spots.iter_mut().enumerate() {
+            if spot.near > f32::MIN {
+                continue;
+            }
+            let beside = [
+                (i % SIDE > 0).then(|| i - 1),
+                (i % SIDE + 1 < SIDE).then(|| i + 1),
+                i.checked_sub(SIDE),
+                (i + SIDE < SIDE * SIDE).then(|| i + SIDE),
+            ];
+            let beside = beside.into_iter().flatten().map(|i| last[i]);
+            if let Some(next) = beside.max_by(|a, b| a.near.total_cmp(&b.near)) {
+                *spot = next;
+            }
+        }
+    }
+}
+
+type Place = [usize; 2];
+
+fn middle(a: Place, b: Place) -> Option<Place> {
+    let sum = [a[0] + b[0], a[1] + b[1]];
+    sum.iter()
+        .all(|v| v.is_multiple_of(2))
+        .then(|| sum.map(|v| v / 2))
+}
+
+/// Few triangles that nowhere miss a height by more than `most`, after "Right-Triangulated
+/// Irregular Networks" by Evans, Kirkpatrick and Townsend. Each is halved from the middle of
+/// its longest side on.
+fn cut(cells: &[f32], most: f32) -> Shape {
+    const ROW: usize = CELLS + 1;
+    let height = |[x, y]: Place| {
+        let near = |v: usize| v.saturating_sub(1)..=v.min(CELLS - 1);
+        let cells = near(y).flat_map(|j| near(x).map(move |i| cells[i + CELLS * j]));
+        cells.fold(0., f32::max)
+    };
+    let heights: Vec<f32> = (0..ROW * ROW).map(|i| height([i % ROW, i / ROW])).collect();
+    let index = |[x, y]: Place| x + ROW * y;
+
+    let whole = [
+        [[0, 0], [CELLS, CELLS], [CELLS, 0]],
+        [[CELLS, CELLS], [0, 0], [0, CELLS]],
+    ];
+    let mut all = whole.to_vec();
+    let mut i = 0;
+    while let Some(&[a, b, c]) = all.get(i) {
+        if let Some(m) = middle(a, b) {
+            all.extend([[c, a, m], [b, c, m]]);
+        }
+        i += 1;
+    }
+    // From the smallest on. If one is halved, then so is the one on the other side of the cut.
+    let mut errors = vec![0_f32; ROW * ROW];
+    for &[a, b, c] in all.iter().rev() {
+        let Some(m) = middle(a, b) else {
+            continue;
+        };
+        let mean = 0.5 * (heights[index(a)] + heights[index(b)]);
+        let halves = [middle(c, a), middle(b, c)].into_iter().flatten();
+        let error = halves.fold((heights[index(m)] - mean).abs(), |error, half| {
+            error.max(errors[index(half)])
+        });
+        errors[index(m)] = errors[index(m)].max(error);
+    }
+
+    let mut shape = Shape::default();
+    let mut known = vec![u32::MAX; ROW * ROW];
+    let mut left = whole.to_vec();
+    while let Some(face) = left.pop() {
+        let [a, b, c] = face;
+        if let Some(m) = middle(a, b).filter(|&m| errors[index(m)] > most) {
+            left.extend([[c, a, m], [b, c, m]]);
+            continue;
+        }
+        if face.iter().all(|&p| heights[index(p)] < 0.02) {
+            continue;
+        }
+        for p in face {
+            let at = &mut known[index(p)];
+            if *at == u32::MAX {
+                *at = shape.positions.len() as u32 / 3;
+                let [x, y] = p.map(|v| v as f32);
+                shape.positions.extend([x, heights[index(p)], y]);
+            }
+            shape.indices.push(*at);
+        }
+    }
+    shape
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_roof_takes_few_triangles_and_no_crack_opens_in_it() {
+        // A gable of 40 x 20 cells, with a chimney.
+        let cells: Vec<f32> = (0..CELLS * CELLS)
+            .map(|i| {
+                let [x, y] = [i % CELLS, i / CELLS].map(|v| v as f32);
+                if (30.0..33.).contains(&x) && (25.0..28.).contains(&y) {
+                    9.
+                } else if (12.0..52.).contains(&x) && (22.0..42.).contains(&y) {
+                    7. - 0.3 * (y - 31.5).abs()
+                } else {
+                    0.
+                }
+            })
+            .collect();
+        let shape = cut(&cells, 0.2);
+        assert!(
+            shape.indices.len() < 3 * 1600,
+            "{}",
+            shape.indices.len() / 3
+        );
+        let points = shape.positions.as_chunks::<3>().0;
+        assert!(points.iter().any(|p| p[1] == 9.));
+        // Each edge has a face on both sides, but for those on the grass.
+        let mut edges = std::collections::HashMap::new();
+        for face in shape.indices.as_chunks::<3>().0 {
+            for k in 0..3 {
+                let [a, b] = [face[k], face[(k + 1) % 3]];
+                *edges.entry([a.min(b), a.max(b)]).or_insert(0) += 1;
+            }
+        }
+        for (edge, count) in edges {
+            let on_grass = edge.iter().all(|&i| points[i as usize][1] < 0.02);
+            assert!(count == 2 || on_grass, "{edge:?} {count}");
+        }
+    }
+
+    #[test]
+    fn zz_shapes() {
+        let mut album = Album::default();
+        let (mut most, mut all, mut frames) = (0_f32, 0., 0);
+        loop {
+            let t = std::time::Instant::now();
+            let more = album.paint();
+            let t = t.elapsed().as_secs_f32() * 1e3;
+            (most, all, frames) = (most.max(t), all + t, frames + 1);
+            if !more {
+                break;
+            }
+        }
+        println!("reach: {frames} frames, {all:.0} ms, longest {most:.1}");
+        for (kind, shape) in KINDS.iter().zip(&album.shapes) {
+            println!(
+                "{kind:?} reach {:.1} tall {:.1}: {} triangles",
+                shape.reach,
+                shape.tall,
+                shape.indices.len() / 3
+            );
+        }
+        if let Ok(out) = std::env::var("OUT") {
+            let [w, h] = SHEET;
+            let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+            for y in 0..h {
+                let y = y / SIDE * SIDE + SIDE - 1 - y % SIDE;
+                for x in 0..w {
+                    ppm.extend(&album.pixels[4 * (x + w * y)..][..3]);
+                }
+            }
+            std::fs::write(out, ppm).unwrap();
+        }
+    }
+}

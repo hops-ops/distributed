@@ -60,8 +60,10 @@ mod foreground;
 mod foundry;
 mod grass;
 mod grotto;
+mod grove;
 mod growth;
 mod guardians;
+mod landmark;
 mod look;
 mod particles;
 mod quadruped;
@@ -4637,6 +4639,9 @@ impl Inner {
                     env.caves = caves_around(&room.context);
                     env.wood.follow(&mut self.gpu, &room.context)?;
                     env.vista.follow(&mut self.gpu, &room.context)?;
+                    let season = env.cycle.weather.clock.season;
+                    env.grove.follow(&mut self.gpu, &room.context, season)?;
+                    env.landmarks.follow(&mut self.gpu, &room.context)?;
                     env.looks.advance(
                         &mut self.gpu,
                         &room.context,
