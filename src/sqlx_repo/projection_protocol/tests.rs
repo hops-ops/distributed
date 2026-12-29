@@ -1449,7 +1449,7 @@ mod tests {
         };
 
         let mut tx = repository.pool().begin().await.unwrap();
-        let created = apply_same_transaction_projection_in_tx(
+        let (created, _) = apply_same_transaction_projection_in_tx(
             &mut tx,
             repository.verified_registrations(),
             &direct("direct-cause-1"),
@@ -1468,7 +1468,7 @@ mod tests {
         assert!(row_exists(&repository).await);
 
         let mut tx = repository.pool().begin().await.unwrap();
-        let updated = apply_same_transaction_projection_in_tx(
+        let (updated, _) = apply_same_transaction_projection_in_tx(
             &mut tx,
             repository.verified_registrations(),
             &direct("direct-cause-2"),

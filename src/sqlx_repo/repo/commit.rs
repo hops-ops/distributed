@@ -113,10 +113,10 @@ where
     }
 
     let mut changed_tables = std::collections::BTreeSet::new();
-    let mut changed_rows = std::collections::BTreeMap::new();
+    let mut changed_rows = WrittenRows::new();
 
     if let Some(direct_projection) = &direct_projection {
-        let evidence = apply_same_transaction_projection_in_tx(
+        let (evidence, rows) = apply_same_transaction_projection_in_tx(
             &mut tx,
             repository.verified_registrations(),
             direct_projection,
@@ -128,20 +128,8 @@ where
             .as_mut()
             .expect("direct projection completion was validated before opening its transaction");
         completion.attach_direct_projection(&evidence)?;
-        for staged in &direct_projection.mutations {
-            let table = staged.mutation.table_name().to_string();
-            // Validated as one full-row upsert.
-            if let TableMutation::UpsertRow(upsert) = &staged.mutation {
-                changed_rows
-                    .entry(table.clone())
-                    .or_insert_with(Vec::new)
-                    .push(RowChange {
-                        key: upsert.key.clone(),
-                        row: Some(upsert.values.clone()),
-                    });
-            }
-            changed_tables.insert(table);
-        }
+        changed_tables.extend(rows.keys().cloned());
+        changed_rows = rows;
         changed_tables.insert(PROJECTION_CHANGE_NOTIFY_TABLE.to_string());
     }
 

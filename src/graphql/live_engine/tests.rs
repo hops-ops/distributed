@@ -232,6 +232,20 @@ fn what_the_row_does_not_decide_wakes_every_read_of_its_table() {
     assert_eq!(elsewhere, [""; 0]);
 }
 
+/// A text column stores JSON as its text: `"x"` with the quotes, and `null`.
+#[test]
+fn json_written_to_a_text_column_is_not_the_value_it_spells() {
+    for (policy, written) in [
+        (col("owner").neq("x"), JsonValue::from("x")),
+        (col("owner").is_null(false), JsonValue::Null),
+    ] {
+        let mut engine = Named::default();
+        reader(&mut engine, Some(&policy), &[]).wait(&mut engine, "reader", &[]);
+        let row = row("n", &[("owner", RowValue::Json(written))]);
+        assert_eq!(woken(&mut engine, change([row])), ["reader"], "{policy:?}");
+    }
+}
+
 #[test]
 fn an_incomplete_or_unspellable_result_is_not_routed_by_row() {
     let mut engine = Named::default();
@@ -512,7 +526,6 @@ fn routing_never_misses_a_read_the_filter_admits() {
 }
 
 #[test]
-#[ignore = "changes are let go only when no read is behind: under steady load the last 1,024 stay"]
 fn a_change_every_read_has_seen_is_let_go() {
     let mut engine = Named::default();
     let (alice, bob) = alice_and_bob(&mut engine);

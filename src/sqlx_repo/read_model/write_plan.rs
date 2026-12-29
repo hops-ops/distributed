@@ -17,11 +17,14 @@ use crate::table::{
     TableColumn, TableMutation, TableRowMutation, TableSchema, TableStoreError, TableWritePlan,
 };
 
-/// Apply every mutation of `plan`, returning each row it wrote by table.
+/// The rows a write plan left behind, by table.
+pub(crate) type WrittenRows = BTreeMap<String, Vec<RowChange>>;
+
+/// Apply every mutation of `plan`, returning each row it wrote.
 pub(crate) async fn apply_read_model_write_plan_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
     plan: TableWritePlan,
-) -> Result<BTreeMap<String, Vec<RowChange>>, TableStoreError>
+) -> Result<WrittenRows, TableStoreError>
 where
     DB: SqlxReadModelBackend,
     for<'c> &'c mut <DB as Database>::Connection: Executor<'c, Database = DB>,
@@ -31,7 +34,7 @@ where
 {
     plan.validate()?;
 
-    let mut rows = BTreeMap::<String, Vec<RowChange>>::new();
+    let mut rows = WrittenRows::new();
     for mutation in plan.mutations {
         let table = mutation.table_name().to_string();
         let change = match mutation {
