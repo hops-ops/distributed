@@ -128,7 +128,7 @@ pub(crate) async fn apply_same_transaction_projection_in_tx<DB>(
     verified: &VerifiedRegistrations,
     batch: &SameTransactionProjectionBatch,
     retention: ProjectionChangeRetention,
-) -> Result<SameTransactionProjectionEvidence, ProjectionProtocolError>
+) -> Result<(SameTransactionProjectionEvidence, WrittenRows), ProjectionProtocolError>
 where
     DB: SqlxRepoBackend,
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
@@ -256,7 +256,7 @@ where
         program_id: program_id_for_model(&batch.ownership, staged.scope.model()),
     };
 
-    apply_read_model_write_plan_in_tx(tx, write_plan).await?;
+    let rows = apply_read_model_write_plan_in_tx(tx, write_plan).await?;
     SqlxRepository::<DB>::insert_changes_in_tx(tx, std::slice::from_ref(&change)).await?;
     SqlxRepository::<DB>::upsert_records_in_tx(tx, std::slice::from_ref(&metadata)).await?;
     SqlxRepository::<DB>::insert_observations_in_tx(tx, std::slice::from_ref(&observation)).await?;
@@ -277,11 +277,12 @@ where
     )
     .await?;
 
-    Ok(SameTransactionProjectionEvidence {
+    let evidence = SameTransactionProjectionEvidence {
         records: vec![metadata],
         changes: vec![change],
         observations: vec![observation],
-    })
+    };
+    Ok((evidence, rows))
 }
 
 /// Execute the entire query-row/evidence read as one SQL statement.
