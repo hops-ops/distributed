@@ -58,8 +58,23 @@ fn deform(position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
         * (1.0 - smoothstep(0.4, 1.6, abs(world.y - center.y - 0.45)))
         * min(1.0, radius * 10.0) * flex;
     let direction = delta / max(distance, 0.08);
-    let shove = direction * push * 0.87;
-    return position + vec3(sway + shove.x, lift - 0.12 * sway - push * 0.51, 0.42 * sway + flutter + shove.y);
+    var shove = direction * push * 0.87;
+    var lower = push * 0.51;
+    let guide = climate.companions[1];
+    if guide.z<0. && flex>0. && !wet {
+        // Part soft leaves around the moving shoulders. The foliage
+        // springs back under a leap without disturbing stone or reeds.
+        let pet=climate.companions[0];
+        let heading=guide.xy*vec2(1.,-1.);
+        let p=(world-pet.xyz)/pet.w;
+        let lateral=p.xz-heading*clamp(dot(p.xz,heading),-.39,.52);
+        let side=length(lateral);
+        let envelope=(1.-smoothstep(.19,.76,side))*(1.-smoothstep(.25,.90,abs(p.y-.27)));
+        let pressure=flex*envelope*(1.-smoothstep(.03,.49,guide.w));
+        shove+=lateral/max(.14,side)*pressure*.54*pet.w;
+        lower+=pressure*.57;
+    }
+    return position + vec3(sway + shove.x, lift - 0.12 * sway - lower, 0.42 * sway + flutter + shove.y);
 }
 
 var<private> leaf_relief:f32;

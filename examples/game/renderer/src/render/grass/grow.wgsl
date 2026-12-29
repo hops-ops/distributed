@@ -193,18 +193,24 @@ fn grow(id:u32, batch:u32) -> Blade {
     let reach = bend*(stretch/max(length(bend),.001));
     let rise = (1.-.59*stretch*stretch)*(1.-.61*lay)*(1.-.29*dew.x)*(1.-.57*lodging);
     var offset3 = vec3(reach.x,rise,reach.y)*length_m;
-    // A low portrait camera can put grass right across the eyes of a
-    // small animal. Lower stems in the sightline only, with a soft verge.
-    // Leave the roots, gameplay cover and persistent track field intact.
-    if climate.companions[1].z<0. && distance<5. {
+    // Lower only the blades that stand between the camera and the local
+    // animal. Leave the roots, warnings and persistent tracks alone.
+    let guide = climate.companions[1];
+    if guide.z<0. && distance<13. {
         let animal = climate.companions[0];
         let axis = turf.eye.xz-animal.xz;
         let delta = root.xz+.55*offset3.xz-animal.xz;
         let t = saturate(dot(delta,axis)/max(.001,dot(axis,axis)));
-        let width_m = (.49+.24*animal.w)*(1.-.42*t);
-        let side = length(delta-t*axis);
-        let part = 1.-smoothstep(.46*width_m,width_m,side);
-        let low = mix(animal.y+.16*animal.w,turf.eye.y-.11,t)-root.y;
+        let width_m = (.39+.22*animal.w)*(1.-.42*t);
+        // Include the muzzle and tail base when the pet is side on.
+        let heading = guide.xy*vec2(1.,-1.);
+        let cross_ray = delta-t*axis;
+        let along = clamp(dot(cross_ray,heading),-.43*animal.w,.66*animal.w);
+        let side = length(cross_ray-heading*along*(1.-t));
+        let near = 1.-smoothstep(6.,11.,length(axis));
+        let part = near*(1.-smoothstep(.44*width_m,width_m,side));
+        let ankle = select(.185,.107,guide.z< -1.);
+        let low = mix(animal.y+ankle*animal.w,turf.eye.y-.11,t)-root.y;
         offset3.y = mix(offset3.y,clamp(low,.06*offset3.y,offset3.y),part);
     }
     let breadth = select(select(1.,.69,fine),1.34,oat);

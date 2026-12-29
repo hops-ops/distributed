@@ -3855,8 +3855,18 @@ impl Inner {
                 if let Some(room) = self.rooms.get(&(pet.rx, pet.ry)) {
                     if !pet.airborne {
                         env.water.actor(room, &pet, pet.z, at.distance(self.follow));
-                        if pet.travel == game_sim::mobpit::living::FOOT {
-                            walker.shade(&mut env.companions, at, at.distance(eye), portrait);
+                    }
+                    if pet.travel == game_sim::mobpit::living::FOOT {
+                        // Keep the sightline while the cat is in the air,
+                        // without pressing stems or leaving a trail.
+                        walker.shade(
+                            &mut env.companions,
+                            at,
+                            at.distance(eye),
+                            entity.mine,
+                            portrait,
+                        );
+                        if !pet.airborne {
                             env.grass.actor(&pet, at, room);
                             walker.footprints(&pet, &self.rooms, env);
                         }
@@ -4479,6 +4489,16 @@ impl Inner {
         if let Some(grid) = &mut self.grid {
             grid.advance(&self.gpu, dt_ms, self.sky)?;
         }
+        // Occluders compare their depth with the subject. Pet orbits
+        // scale with the animal, so the player's dial can be metres
+        // behind the subject, especially for a close portrait of a cat.
+        let subject_distance = if self.first_person {
+            0.
+        } else if let Some(pet) = self.pet_camera {
+            eye.distance(pet.target(self.distance / self.full_orbit()))
+        } else {
+            self.distance * self.boom_scale
+        };
         if let Some(env) = &mut self.environment {
             env.dust.settle(&mut self.gpu, env.time);
             if let Some(origin) = self.focus {
@@ -4606,11 +4626,7 @@ impl Inner {
                 dt_ms,
                 &mut self.sky,
                 boss_distance,
-                if self.first_person {
-                    0.
-                } else {
-                    (self.distance * self.boom_scale) as f32
-                },
+                subject_distance as f32,
                 world_origin,
                 self.follow,
             )?;

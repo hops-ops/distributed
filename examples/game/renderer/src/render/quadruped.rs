@@ -257,11 +257,11 @@ impl Herd {
         // The first two fractional bits select a coat. A third bit
         // keeps the focused pet visible at portrait distance.
         pose[0][1] += 0.25 * f32::from(e.pet_coat.min(2));
+        // Follow the jump without bobbing on ordinary strides.
+        w.rise = f64::from((pose[1][0] + pose[1][1] - 0.19).max(0.) * 0.5);
         if e.mine && e.pet_focus {
             pose[0][1] += 0.125;
             let [x, y, z] = sample.face(breed).map(f64::from);
-            // Follow the jump without bobbing on ordinary strides.
-            w.rise = f64::from((pose[1][0] + pose[1][1] - 0.19).max(0.) * 0.5);
             w.face = rotation * Vector3::new(x, y, z) * scale;
         }
         if !frame.reduced {
@@ -344,11 +344,27 @@ impl Walker {
         }
     }
 
-    pub fn shade(&self, contacts: &mut Contacts, at: Vector3, distance: f64, focus: bool) {
+    pub fn shade(
+        &self,
+        contacts: &mut Contacts,
+        at: Vector3,
+        distance: f64,
+        local: bool,
+        focus: bool,
+    ) {
         if distance > 15. {
             return;
         }
         let (sin, cos) = self.track.root.heading.sin_cos();
+        // Keep the local animal first for the grass sightline. The
+        // remaining contact shadows still go to the closest peers.
+        let rank = if focus {
+            -2.
+        } else if local {
+            -1.
+        } else {
+            distance as f32
+        };
         let mut row = [
             [
                 at.x as f32,
@@ -356,7 +372,7 @@ impl Walker {
                 at.z as f32,
                 Breed(self.kind).scale(),
             ],
-            [cos, sin, if focus { -1. } else { distance as f32 }, 0.],
+            [cos, sin, rank, self.rise as f32],
             self.paws[0],
             self.paws[1],
             self.paws[2],

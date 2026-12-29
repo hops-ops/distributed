@@ -222,7 +222,8 @@ fn paw_shade(p:vec3<f32>)->f32 {
         let q=vec2(dot(d.xz,axis*vec2(1.,-1.)),dot(d.xz,axis.yx))/center.w;
         let body=q*vec2(1.79,3.04);
         let up=d.y/center.w;
-        var shade=.48*exp(-1.36*dot(body,body))*(1.-smoothstep(.09,.36,abs(up)));
+        let lift=climate.companions[i+1u].w;
+        var shade=.48*exp(-1.36*dot(body,body))*(1.-smoothstep(.09,.36,abs(up)+lift));
         for(var j=2u;j<6u;j++) {
             let pad=climate.companions[i+j];
             let diff=q-pad.xz;
