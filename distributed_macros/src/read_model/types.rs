@@ -8,9 +8,22 @@ pub(super) fn option_string_tokens(value: Option<&str>) -> proc_macro2::TokenStr
     }
 }
 
+/// Whether a field is a JSON column: it says so, or no other column holds its
+/// type.
+pub(super) fn is_json_column(ty: &Type, jsonb: bool, text: bool) -> bool {
+    let inner = option_inner_type(ty).unwrap_or(ty);
+    jsonb
+        || (!text
+            && last_type_segment(inner).is_some_and(|last| match last.ident.to_string().as_str() {
+                "Vec" => !vec_inner_is_u8(last),
+                "HashMap" | "BTreeMap" | "Value" => true,
+                _ => false,
+            }))
+}
+
 pub(super) fn column_type_tokens(ty: &Type, jsonb: bool, text: bool) -> proc_macro2::TokenStream {
     let framework = crate::shared::framework();
-    if jsonb {
+    if is_json_column(ty, jsonb, text) {
         return quote! { #framework::table::ColumnType::Json };
     }
     if text {
@@ -30,14 +43,7 @@ pub(super) fn column_type_tokens(ty: &Type, jsonb: bool, text: bool) -> proc_mac
                 quote! { #framework::table::ColumnType::UnsignedInteger }
             }
             "f32" | "f64" => quote! { #framework::table::ColumnType::Float },
-            "Vec" => {
-                if vec_inner_is_u8(last) {
-                    quote! { #framework::table::ColumnType::Bytes }
-                } else {
-                    quote! { #framework::table::ColumnType::Json }
-                }
-            }
-            "HashMap" | "BTreeMap" | "Value" => quote! { #framework::table::ColumnType::Json },
+            "Vec" => quote! { #framework::table::ColumnType::Bytes },
             _ => {
                 let type_name = ty.to_token_stream().to_string();
                 quote! { #framework::table::ColumnType::Unsupported(#type_name.to_string()) }
@@ -53,17 +59,8 @@ pub(super) fn column_type_tokens(ty: &Type, jsonb: bool, text: bool) -> proc_mac
 /// column stores JSON, so generated clients type it exactly; `None` otherwise.
 pub(super) fn json_type_tokens(ty: &Type, jsonb: bool, text: bool) -> proc_macro2::TokenStream {
     let framework = crate::shared::framework();
-    let inner = option_inner_type(ty).unwrap_or(ty);
-    let json = jsonb
-        || (!text
-            && last_type_segment(inner).is_some_and(|last| {
-                match last.ident.to_string().as_str() {
-                    "Vec" => !vec_inner_is_u8(last),
-                    "HashMap" | "BTreeMap" | "Value" => true,
-                    _ => false,
-                }
-            }));
-    if json {
+    if is_json_column(ty, jsonb, text) {
+        let inner = option_inner_type(ty).unwrap_or(ty);
         quote! { Some(<#inner as #framework::table::JsonType>::json_shape()) }
     } else {
         quote! { None }
