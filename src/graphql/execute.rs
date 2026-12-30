@@ -627,6 +627,24 @@ mod select_each_tests {
     }
 }
 
+#[cfg(all(test, feature = "postgres"))]
+#[test]
+fn a_postgres_read_is_bounded_and_a_shared_one_is_not_compiled() {
+    let settings = |timeout, plans| {
+        let begin = <sqlx::Postgres as GraphqlBackend>::begin_read(timeout, plans);
+        let (_, settings) = begin.split_once("; ").unwrap();
+        settings.to_string()
+    };
+    assert_eq!(
+        settings(Duration::from_secs(5), 1),
+        "SET LOCAL statement_timeout = '5000ms'"
+    );
+    assert_eq!(
+        settings(Duration::MAX, 2),
+        "SET LOCAL statement_timeout = '2147483647ms'; SET LOCAL jit = off"
+    );
+}
+
 #[cfg(test)]
 mod statement_timeout_tests {
     use super::{apply_statement_timeout, ExecuteError};
