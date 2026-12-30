@@ -44,16 +44,18 @@ fn names(change: &ReadModelChange, id: &str) -> bool {
     rows.into_iter().any(|row| row.key == key(id))
 }
 
-/// A commit of the row `id`, from just before it began until it returned.
+/// A commit of the row `id`, from just before `COMMIT` until it returned. It
+/// took effect somewhere in between.
 struct Commit {
     id: String,
-    began: Instant,
+    called: Instant,
     returned: Instant,
 }
 
 /// The commits that `heard` tells nothing of, neither by name nor by an empty
 /// change that came after them. The feed gets 15 seconds, three times the
-/// longest pause between two looks.
+/// longest pause between two looks. An empty change that came while a commit
+/// was returning may have seen it, and counts.
 async fn unheard_of(
     commits: &[Commit],
     heard: &Mutex<Vec<(Instant, ReadModelChange)>>,
@@ -64,8 +66,7 @@ async fn unheard_of(
             let heard = heard.lock().unwrap();
             let is_heard = |commit: &&Commit| {
                 heard.iter().any(|(at, change)| {
-                    (*at >= commit.began && names(change, &commit.id))
-                        || (*at >= commit.returned && change.is_empty())
+                    *at >= commit.called && (names(change, &commit.id) || change.is_empty())
                 })
             };
             let missing = commits.iter().filter(|commit| !is_heard(commit));
@@ -89,17 +90,20 @@ fn another_process(child: &str, job: &str) -> std::process::Command {
 }
 
 /// Many writers in both processes, late commits, rollbacks, savepoints,
-/// several entries per transaction, pruning down to a few entries, and
-/// whatever `$trouble` adds. Every commit has to be heard of.
+/// several entries per transaction, and whatever `$trouble` adds. Every commit
+/// has to be heard of: by name and once, or, if the feed is `$pruned` down to
+/// a few entries all the while, at least by an empty change.
 macro_rules! every_commit_is_heard_of {
-    ($DB:ty, $here:expr, $there:expr, $trouble:expr) => {{
+    ($DB:ty, $here:expr, $there:expr, pruned: $pruned:expr, $trouble:expr) => {{
         let (here, there): (SqlxRepository<$DB>, SqlxRepository<$DB>) = ($here, $there);
-        let heard = listen_in_background(here.read_model_changes());
+        let mut changes = here.read_model_changes();
+        assert!(next(&mut changes).await.is_empty());
+        let heard = listen_in_background(changes);
         let trouble = tokio::spawn($trouble);
         let prune = {
             let there = there.clone();
             tokio::spawn(async move {
-                loop {
+                while $pruned {
                     tokio::time::sleep(Duration::from_millis(random(120))).await;
                     let Ok(mut tx) = there.pool().begin().await else {
                         continue;
@@ -124,7 +128,6 @@ macro_rules! every_commit_is_heard_of {
                 for n in 0..60 {
                     let id = format!("{writer}-{n}");
                     let store = if random(2) == 0 { &here } else { &there };
-                    let began = Instant::now();
                     let written = async {
                         let mut tx = store.pool().begin().await?;
                         if random(4) == 0 {
@@ -148,19 +151,20 @@ macro_rules! every_commit_is_heard_of {
                             SqlxRepository::record_change(&mut tx, second).await?;
                         }
                         tokio::time::sleep(Duration::from_millis(random(8))).await;
+                        let called = Instant::now();
                         match random(8) {
-                            0 => return tx.rollback().await.map(|()| false),
+                            0 => return tx.rollback().await.map(|()| None),
                             // The process ends before it publishes.
                             1 => tx.commit().await?,
                             _ => store.commit_and_publish(tx, recorded).await?,
                         }
-                        Ok::<_, sqlx::Error>(true)
+                        Ok::<_, sqlx::Error>(Some(called))
                     };
-                    if let Ok(true) = written.await {
+                    if let Ok(Some(called)) = written.await {
                         let returned = Instant::now();
                         commits.push(Commit {
                             id,
-                            began,
+                            called,
                             returned,
                         });
                     }
@@ -184,11 +188,16 @@ macro_rules! every_commit_is_heard_of {
         );
         assert!(commits.len() > 300, "only {} commits", commits.len());
         assert_eq!(missing, [""; 0], "of {} commits", commits.len());
-        for (_, change) in heard.iter() {
-            let rows = change.rows.values().flatten();
-            for row in rows {
-                assert!(!format!("{:?}", row.key).contains("undone"), "{row:?}");
-            }
+        let rows = heard.iter().flat_map(|(_, change)| change.rows.values());
+        let mut told = HashMap::new();
+        for row in rows.flatten() {
+            assert!(!format!("{:?}", row.key).contains("undone"), "{row:?}");
+            *told.entry(format!("{:?}", row.key)).or_insert(0) += 1;
+        }
+        if !$pruned {
+            told.retain(|_, times| *times > 1);
+            assert_eq!(told, HashMap::new(), "each is told once");
+            assert_eq!(empty, 0, "nothing was missed");
         }
     }};
 }
@@ -298,6 +307,34 @@ mod sqlite {
         });
     }
 
+    /// A client that sends its JSON as bytes stores a BLOB, whatever the type
+    /// of the column. The migration says of an entry that does not parse that
+    /// anything may have changed.
+    #[tokio::test]
+    #[ignore = "review finding: the follower never gets past an entry that is not text"]
+    async fn an_entry_that_is_not_text_means_that_anything_may_have_changed() {
+        let file = File::new();
+        let here = file.open(|options| options).await;
+        let there = file.open(|options| options).await;
+        let heard = listen_in_background(here.read_model_changes());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let mut commits = Vec::new();
+        let announce = "INSERT INTO distributed_read_model_changes (change) VALUES ($1)";
+        let entry = br#"{"tables":["notes"]}"#.as_slice();
+        let announced = sqlx::query(announce).bind(entry).execute(there.pool());
+        announced.await.unwrap();
+        for id in ["a", "b"] {
+            let called = Instant::now();
+            commit!(&there, plain(id)).await.unwrap();
+            commits.push(Commit {
+                id: id.into(),
+                called,
+                returned: Instant::now(),
+            });
+        }
+        assert_eq!(unheard_of(&commits, &heard).await, [""; 0]);
+    }
+
     /// Only a commit of a repository prunes, and only one whose entry has a
     /// position that is a multiple of 256.
     #[tokio::test]
@@ -330,7 +367,9 @@ mod sqlite {
         let file = File::new();
         let wal = |options: SqliteConnectOptions| options.journal_mode(SqliteJournalMode::Wal);
         let (here, there) = (file.open(wal).await, file.open(wal).await);
-        every_commit_is_heard_of!(sqlx::Sqlite, here, there, async {});
+        every_commit_is_heard_of!(sqlx::Sqlite, here, there, pruned: false, async {});
+        let (here, there) = (file.open(wal).await, file.open(wal).await);
+        every_commit_is_heard_of!(sqlx::Sqlite, here, there, pruned: true, async {});
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -339,7 +378,9 @@ mod sqlite {
         let journal =
             |options: SqliteConnectOptions| options.journal_mode(SqliteJournalMode::Delete);
         let (here, there) = (file.open(journal).await, file.open(journal).await);
-        every_commit_is_heard_of!(sqlx::Sqlite, here, there, async {});
+        every_commit_is_heard_of!(sqlx::Sqlite, here, there, pruned: false, async {});
+        let (here, there) = (file.open(journal).await, file.open(journal).await);
+        every_commit_is_heard_of!(sqlx::Sqlite, here, there, pruned: true, async {});
     }
 
     #[test]
@@ -399,30 +440,32 @@ mod postgres {
         let _ = ended.execute(there.pool()).await;
     }
 
+    /// The follower's connection is lost, again and again, and transactions
+    /// stay open while others overtake them.
+    async fn trouble(there: Repository) {
+        loop {
+            tokio::time::sleep(Duration::from_millis(random(700))).await;
+            end_the_follower(&there).await;
+            let there = there.clone();
+            tokio::spawn(async move {
+                let mut open = there.pool().begin().await.unwrap();
+                let xid = sqlx::query("SELECT pg_current_xact_id()");
+                xid.execute(&mut *open).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(random(300))).await;
+                open.rollback().await.unwrap();
+            });
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn every_commit_is_heard_of() {
-        let Some((_schema, here, there, _)) = schema().await else {
-            return;
-        };
-        let trouble = {
-            let there = there.clone();
-            async move {
-                loop {
-                    tokio::time::sleep(Duration::from_millis(random(700))).await;
-                    end_the_follower(&there).await;
-                    // A transaction that others overtake.
-                    let there = there.clone();
-                    tokio::spawn(async move {
-                        let mut open = there.pool().begin().await.unwrap();
-                        let xid = sqlx::query("SELECT pg_current_xact_id()");
-                        xid.execute(&mut *open).await.unwrap();
-                        tokio::time::sleep(Duration::from_millis(random(300))).await;
-                        open.rollback().await.unwrap();
-                    });
-                }
-            }
-        };
-        every_commit_is_heard_of!(sqlx::Postgres, here, there, trouble);
+        for pruned in [false, true] {
+            let Some((_schema, here, there, _)) = schema().await else {
+                return;
+            };
+            let trouble = trouble(there.clone());
+            every_commit_is_heard_of!(sqlx::Postgres, here, there, pruned: pruned, trouble);
+        }
     }
 
     #[test]
@@ -522,23 +565,32 @@ mod postgres {
             'COPY (SELECT 1) TO PROGRAM ''kill -9 %s''', pg_backend_pid()); END $$";
         let _ = sqlx::query(crash).execute(careless.pool()).await;
 
-        // Another process goes on as soon as the server is back.
+        // Other processes go on as soon as the server is back, some of them
+        // before the follower has looked again.
+        let writers = (0..8).map(|writer| {
+            let there = there.clone();
+            tokio::spawn(async move {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                loop {
+                    let id = format!("after {writer}");
+                    let called = Instant::now();
+                    if commit!(&there, plain(&id)).await.is_ok() {
+                        let returned = Instant::now();
+                        return Commit {
+                            id,
+                            called,
+                            returned,
+                        };
+                    }
+                    assert!(called < deadline, "the server is back");
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            })
+        });
         let mut commits = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while commits.len() < 20 && Instant::now() < deadline {
-            let id = format!("after {}", commits.len());
-            let began = Instant::now();
-            if commit!(&there, plain(&id)).await.is_ok() {
-                commits.push(Commit {
-                    id,
-                    began,
-                    returned: Instant::now(),
-                });
-            } else {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
+        for writer in writers.collect::<Vec<_>>() {
+            commits.push(writer.await.unwrap());
         }
-        assert_eq!(commits.len(), 20, "the server is back");
         let lost: i64 = sqlx::query_scalar(
             "SELECT 200 - COUNT(*) FROM distributed_read_model_changes WHERE change LIKE '%lost%'",
         )
@@ -573,11 +625,11 @@ mod postgres {
         let url = format!("postgres://{role}:reader@{server}");
         let here = Repository::connect(&url).await.unwrap();
         let heard = listen_in_background(here.read_model_changes());
-        let began = Instant::now();
+        let called = Instant::now();
         commit!(&there, plain("a")).await.unwrap();
         let commits = [Commit {
             id: "a".into(),
-            began,
+            called,
             returned: Instant::now(),
         }];
         let missing = unheard_of(&commits, &heard).await;
