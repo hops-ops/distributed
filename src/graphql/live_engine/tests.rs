@@ -448,6 +448,37 @@ fn a_read_whose_turn_has_not_come_still_wakes_for_its_own_change() {
     assert!(engine.next(slow).is_none());
 }
 
+/// A receiver that keeps lagging: before all have had their turn, anything
+/// may have changed again. Whoever waits longest must still get its turn.
+#[test]
+#[ignore = "review finding 1: under repeated lag the newest reads never execute"]
+fn every_read_gets_its_turn_however_often_anything_may_have_changed() {
+    const LAGS: usize = 50;
+    let mut engine = LiveEngine::default();
+    let reads = crowd(&mut engine, 2 * SWEEP);
+    let mut executions = vec![0; reads.len()];
+    let mut awake = std::collections::VecDeque::new();
+    for _ in 0..LAGS {
+        awake.extend(engine.publish(ReadModelChange::default()));
+        // A third of all reads execute, first woken first, until the next lag.
+        for _ in 0..SWEEP {
+            let number = awake.pop_front().expect("a read has yet to execute");
+            assert!(engine.next(reads[number]).unwrap().change.is_empty());
+            awake.extend(engine.skip(reads[number]));
+            executions[number] += 1;
+            engine.wait(reads[number], &Interest::tables(["notes"]), number);
+        }
+    }
+    let never = executions.iter().filter(|times| **times == 0).count();
+    let most = executions.iter().max().unwrap();
+    assert_eq!(
+        never,
+        0,
+        "of {} reads never executed in {LAGS} lags, while others did {most} times",
+        reads.len()
+    );
+}
+
 #[test]
 fn nothing_is_kept_for_reads_that_wait_or_left() {
     let mut engine = Named::default();

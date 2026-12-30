@@ -142,3 +142,95 @@ async fn a_read_that_waits_with_all_the_others_goes_first_once_a_change_singles_
     }
     assert!(committed.elapsed() <= EXECUTION * READS as u32);
 }
+
+/// More live reads than execute between two lags of the receiver. Each lag may
+/// have hidden a row of the last one, which must therefore execute some time.
+#[tokio::test(start_paused = true)]
+#[ignore = "review finding 1: under repeated lag the newest reads never execute"]
+async fn a_receiver_that_keeps_lagging_leaves_no_read_stale() {
+    const READS: usize = 3 * 4_096;
+    const EXECUTION: Duration = Duration::from_millis(10);
+    const CONCURRENCY: usize = 8;
+    // One execution of every read, without company.
+    let round = EXECUTION * (READS / CONCURRENCY) as u32;
+    let hub = ChangeHub::new();
+    let registry = LiveRegistry::<usize, Page>::new(Arc::new(Semaphore::new(CONCURRENCY)));
+    let policy = col("org").eq(claim("x-org"));
+    let mut streams = Vec::new();
+    for org in 0..READS {
+        let shape = hub.shape(LiveNotes::schema(), Some(&policy));
+        let page = Page {
+            read: RowRead::new(shape, vec![org.to_string()]),
+            executions: Arc::default(),
+            takes: EXECUTION,
+        };
+        let resume = RequestedLiveResume::Absent;
+        let mut stream = registry.subscribe(&hub, org, resume, || page, Box::new(|_| Ok(())));
+        stream.next().await.unwrap().unwrap();
+        streams.push(stream);
+    }
+
+    let lags = tokio::spawn(async move {
+        loop {
+            hub.publish(ReadModelChange::default());
+            tokio::time::sleep(round / 3).await;
+        }
+    });
+    let mut last = streams.pop().unwrap();
+    let executed = tokio::time::timeout(round * 10, last.next()).await;
+    lags.abort();
+    assert!(
+        executed.is_ok(),
+        "the last read did not execute in the time that all need ten times over"
+    );
+}
+
+/// A crowd of first reads waits when a commit writes a row that somebody has
+/// followed for long. Its frame comes within a few executions, whether or not
+/// a second subscriber of the same read waits for a first frame as well.
+#[tokio::test(start_paused = true)]
+#[ignore = "review finding 6: a second subscriber's first read holds the refresh back"]
+async fn a_refresh_does_not_wait_for_the_first_read_of_a_second_subscriber() {
+    const CROWD: usize = 200;
+    const EXECUTION: Duration = Duration::from_millis(10);
+    let mut waited = Vec::new();
+    for second in [false, true] {
+        let hub = ChangeHub::new();
+        let registry = LiveRegistry::<usize, Page>::new(Arc::new(Semaphore::new(1)));
+        let policy = col("org").eq(claim("x-org"));
+        let follow = |org: usize| {
+            let shape = hub.shape(LiveNotes::schema(), Some(&policy));
+            let page = Page {
+                read: RowRead::new(shape, vec![org.to_string()]),
+                executions: Arc::default(),
+                takes: EXECUTION,
+            };
+            let resume = RequestedLiveResume::Absent;
+            registry.subscribe(&hub, org, resume, || page, Box::new(|_| Ok(())))
+        };
+        let mut follower = follow(0);
+        follower.next().await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        let _crowd: Vec<_> = (1..=CROWD).map(follow).collect();
+        tokio::time::sleep(EXECUTION).await;
+        let joined = second.then(|| {
+            let mut joined = follow(0);
+            tokio::spawn(async move { joined.next().await })
+        });
+        tokio::time::sleep(EXECUTION).await;
+        hub.publish(written(write("n", None, 0, true, "body")));
+        let committed = Instant::now();
+        follower.next().await.unwrap().unwrap();
+        waited.push(committed.elapsed().as_millis() / EXECUTION.as_millis());
+        drop(joined);
+    }
+    let [alone, joined] = waited[..] else {
+        unreachable!("two rounds");
+    };
+    assert!(alone <= 3, "{alone} executions");
+    assert!(
+        joined <= 5,
+        "{joined} executions, and {alone} without the second subscriber"
+    );
+}

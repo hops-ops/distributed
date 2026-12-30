@@ -17,11 +17,15 @@ struct Numbered {
 /// This read always fails, and every execution it is part of.
 const BROKEN: u32 = 13;
 
+/// This read always panics, and every execution it is part of.
+const PANICS: u32 = 14;
+
 impl Numbered {
     /// Wait at the gate, then note that `reads` execute as one.
     async fn note(reads: &[&Self]) {
         reads[0].gate.acquire().await.unwrap().forget();
         lock(&reads[0].batches).push(reads.iter().map(|read| read.number).collect());
+        assert!(reads.iter().all(|read| read.number != PANICS), "panics");
     }
 
     fn answer(&self) -> (LiveFrame<()>, ()) {
@@ -191,5 +195,18 @@ async fn an_execution_that_panics_does_not_stop_the_others() {
     let next = setup.queue(Reason::Other, 2, "a");
     let (answers, _) = setup.finish(vec![first, panics, next]).await;
     let expected = [Some(0_u32), None, Some(2)];
+    assert_eq!(answers, expected.map(|answer| answer.map(Value::from)));
+}
+
+#[tokio::test]
+#[ignore = "review finding 5: a read that panics ends every read that executes with it"]
+async fn a_read_that_panics_fails_alone() {
+    let (setup, first) = Setup::new().await;
+    let mut queued = vec![first];
+    for number in [1, 2, PANICS, 4] {
+        queued.push(setup.queue(Reason::Other, number, "a"));
+    }
+    let (answers, _) = setup.finish(queued).await;
+    let expected = [Some(0_u32), Some(1), Some(2), None, Some(4)];
     assert_eq!(answers, expected.map(|answer| answer.map(Value::from)));
 }
