@@ -106,7 +106,11 @@ pub(super) enum Hit {
     Piece(Substance),
     /// By its tier.
     Guardian(u8),
-    Earth,
+    Earth {
+        ceiling: Option<f32>,
+    },
+    /// By a charge: what somebody built.
+    Wall,
     Water,
     /// By a laser.
     Burn,
@@ -174,14 +178,25 @@ impl Blow {
                 };
                 return [[r, g, b, 0.8], [u, v, w, f32::from(bits as u8)]];
             }
-            // The shader has their colours.
-            Hit::Earth => return [[1.; 4], [1., 1., 1., f32::from(Bits::Earth as u8)]],
+            Hit::Earth { .. } => {
+                return [
+                    [0.53, 0.358, 0.193, 1.],
+                    [0.38, 0.226, 0.11, f32::from(Bits::Earth as u8)],
+                ];
+            }
+            Hit::Wall => {
+                return [
+                    [0.98, 0.90, 0.78, 1.],
+                    [0.56, 0.51, 0.43, f32::from(Bits::Earth as u8)],
+                ];
+            }
+            // The shader has its colours.
             Hit::Water => return [[1.; 4], [1., 1., 1., f32::from(Bits::Spray as u8)]],
             Hit::Burn => {
                 return [
                     [0.30, 0.29, 0.28, 0.75],
                     [1., 1., 1., f32::from(Bits::Sparks as u8)],
-                ]
+                ];
             }
         };
         let ([r, g, b], thick, [u, v, w], bits) = match of {
@@ -283,6 +298,21 @@ pub(super) fn city_blows(
                 } else {
                     p.base * 0.024
                 },
+                weight: 0.,
+            });
+        });
+        b.debris(before, |p| {
+            if after.grade(p.member) <= before.grade(p.member) || !seen.insert(p.member) {
+                return;
+            }
+            let [x, y] = b.point((p.x0 + p.x1) * 0.5, (p.y0 + p.y1) * 0.5);
+            blows.push(Blow {
+                at: [x, y, p.top],
+                normal: [0., 0., 1.],
+                size: 0.78,
+                of: Hit::Piece(Substance::Limestone),
+                blade: false,
+                after: 0.,
                 weight: 0.,
             });
         });
@@ -421,7 +451,7 @@ pub(super) struct Ruin {
 type Extra<'a> = (&'a str, Vec<[f32; 4]>);
 
 pub(super) fn mesh(skin: Skin, extra: &[Extra]) -> Result<Arc<BufferGeometry>, String> {
-    piece_mesh(skin, extra, "color")
+    piece_mesh(skin, extra, false)
 }
 
 // The shadow pass requests geometry without vertex colors. Use the otherwise
@@ -432,11 +462,18 @@ pub(super) fn facade_mesh(mut skin: Skin) -> Result<Arc<BufferGeometry>, String>
         let [tone, _, up, fresh] = *color;
         *color = [up, fresh, 1., tone];
     }
-    piece_mesh(skin, &[], "tangent")
+    piece_mesh(skin, &[], true)
 }
 
-fn piece_mesh(skin: Skin, extra: &[Extra], data: &str) -> Result<Arc<BufferGeometry>, String> {
+fn piece_mesh(skin: Skin, extra: &[Extra], facade: bool) -> Result<Arc<BufferGeometry>, String> {
     let mut mesh = attribute_mesh(skin.positions, skin.uv, skin.indices)?;
+    if facade {
+        distributed_game_three::gpu::set_shadow_payload(&mut mesh, skin.colors)
+            .map_err(|e| e.to_string())?;
+    } else {
+        let colors = BufferAttribute::new(skin.colors, 4, false).map_err(|e| e.to_string())?;
+        mesh.set_attribute("color", Attribute::F32(colors));
+    }
     let extra = extra
         .iter()
         .map(|(name, data)| (*name, data.as_flattened().to_vec(), 4));
@@ -444,7 +481,6 @@ fn piece_mesh(skin: Skin, extra: &[Extra], data: &str) -> Result<Arc<BufferGeome
         ("normal", skin.normals, 3),
         ("uv1", skin.uv1, 2),
         ("uv2", skin.uv2, 2),
-        (data, skin.colors, 4),
     ]
     .into_iter()
     .chain(extra)
@@ -999,8 +1035,8 @@ const PUFFS: usize = 28;
 pub(super) struct Dust {
     pub(super) material: Arc<Material>,
     cards: Arc<BufferGeometry>,
-    /// Oldest first, with when they are gone.
-    puffs: std::collections::VecDeque<(Object3D, f32)>,
+    /// With when they are gone, and how large they are.
+    puffs: Vec<(Object3D, f32, f32)>,
     count: u32,
 }
 
@@ -1043,7 +1079,7 @@ impl Dust {
         Ok(Self {
             material: Arc::new(Material::Basic(mat)),
             cards: Arc::new(cards),
-            puffs: std::collections::VecDeque::new(),
+            puffs: Vec::new(),
             count: 0,
         })
     }
@@ -1057,13 +1093,18 @@ impl Dust {
         now: f32,
         ground: impl Fn(f32, f32) -> f32,
     ) -> Result<(), String> {
-        // A collapse is one cloud: only a few of its blows are drawn.
-        for blow in blows.iter().step_by(blows.len().div_ceil(8).max(1)) {
+        // A collapse is one cloud: only the largest of its blows are drawn,
+        // and they never take the place of a larger one.
+        let mut blows: Vec<_> = blows.iter().collect();
+        blows.sort_by(|a, b| b.size.total_cmp(&a.size));
+        for blow in blows.into_iter().take(8) {
             if self.puffs.len() >= PUFFS {
-                if let Some((old, _)) = self.puffs.pop_front() {
-                    // Its room may be gone, and it with that.
-                    let _ = gpu.scene_mut().dispose(old);
-                }
+                self.puffs.sort_by(|a, b| b.2.total_cmp(&a.2));
+                let Some((old, ..)) = self.puffs.pop_if(|p| p.2 <= blow.size) else {
+                    break;
+                };
+                // Its room may be gone, and it with that.
+                let _ = gpu.scene_mut().dispose(old);
             }
             self.count += 1;
             let [x, y, z] = blow.at;
@@ -1082,6 +1123,9 @@ impl Dust {
             };
             uniforms[1] = [nx, nz, ny, rises];
             [uniforms[2], uniforms[3]] = blow.looks();
+            if let Hit::Earth { ceiling: Some(lid) } = blow.of {
+                uniforms[4] = [lid - z, lid, 0., 0.];
+            }
             let node = gpu
                 .spawn_with_material(room, Arc::clone(&self.cards), material, Default::default())
                 .map_err(|e| e.to_string())?;
@@ -1092,13 +1136,13 @@ impl Dust {
             item.receive_shadow = true;
             item.render_order = 14;
             let gone = now + blow.after + blow.lasts();
-            self.puffs.push_back((node, gone));
+            self.puffs.push((node, gone, blow.size));
         }
         Ok(())
     }
 
     pub fn settle(&mut self, gpu: &mut GpuApp, now: f32) {
-        self.puffs.retain(|&(old, gone)| {
+        self.puffs.retain(|&(old, gone, _)| {
             if gone < now {
                 let _ = gpu.scene_mut().dispose(old);
             }
@@ -1142,6 +1186,7 @@ pub(super) async fn looks(
         include_str!("ruin/cut.wgsl"),
         include_str!("ruin/rooms.wgsl"),
         include_str!("sunlight.wgsl"),
+        distributed_game_three::gpu::SHADOW_PAYLOAD_WGSL,
         include_str!("ruin/stones.wgsl"),
     ]
     .join("\n");

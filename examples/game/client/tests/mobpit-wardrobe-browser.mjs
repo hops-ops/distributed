@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { choose, cutHair, figures, presets, sculpt, wardrobeFrame } from '../src/mobpit/outfit.ts';
-import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { compactAdapter, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 // Test the actual side silhouette in the studio. Both the numeric state
 // and the mesh can be valid while a misplaced morph has no visible effect.
@@ -30,15 +30,15 @@ async function expectIndependentProfiles(page, { starters, everyday, physique })
 					draw(shape);
 					ctx.drawImage(canvas, 0, 0, size, size);
 					const pixels = ctx.getImageData(0, 0, size, size).data;
-					// The white shirt and blue denim stand out from the teal
-					// backdrop. Take a median over ten rows to ignore seams.
+					// The white shirt and blue denim stand out from the dark grey
+					// paper. Take a median over ten rows to ignore seams.
 					const edge = (y, side) => {
 						const values = [];
 						for (let row = y; row < y + 10; row++) {
 							let x = 200 + side * 65;
 							while (x !== 200) {
 								const p = (row * size + x) * 4;
-								if (pixels[p] > 76 || pixels[p + 2] - pixels[p + 1] > 12) break;
+								if (pixels[p] > 120 || pixels[p + 2] - pixels[p + 1] > 12) break;
 								x -= side;
 							}
 							values.push(x);
@@ -78,7 +78,7 @@ async function expectSelection(page, { look, gear, physique = 0 }) {
 	}, [look, gear, physique]);
 }
 
-const software = page => page.addInitScript(() => {
+function observeFitting() {
 	const frame = window.requestAnimationFrame;
 	const held = [];
 	window.requestAnimationFrame = callback => frame(now => {
@@ -89,29 +89,33 @@ const software = page => page.addInitScript(() => {
 		window.holdFrames = false;
 		for (const callback of held.splice(0)) frame(callback);
 	};
-	const configure = GPUCanvasContext.prototype.configure;
-	GPUCanvasContext.prototype.configure = function (config) {
-		if (!config.device.adapterInfo.isFallbackAdapter) {
-			Object.defineProperty(config.device, 'adapterInfo', { value: { isFallbackAdapter: true } });
-		}
-		return configure.call(this, config);
-	};
 	// SwiftShader translates a material synchronously per pipeline. Count
 	// translations per canvas so a warm shader cache can't hide a new one.
-	const shaders = new WeakSet(), wardrobe = new WeakMap();
+	const shaders = new WeakMap(), counts = new WeakMap();
 	const gpu = GPUDevice.prototype;
 	const compile = gpu.createShaderModule, build = gpu.createRenderPipeline;
 	gpu.createShaderModule = function (descriptor) {
 		const module = compile.call(this, descriptor);
-		if (descriptor.code.includes('fn vesper_fibers(')) shaders.add(module);
+		if (descriptor.code.includes('fn vesper_fibers(')) shaders.set(module, 'fibers');
+		if (descriptor.code.includes('fn diffuse_light(s:VertexOut,n:vec3f)')) shaders.set(module, 'albedo');
 		return module;
 	};
 	gpu.createRenderPipeline = function (descriptor) {
-		if (shaders.has(descriptor.fragment?.module)) wardrobe.set(this, (wardrobe.get(this) ?? 0) + 1);
+		const shader = shaders.get(descriptor.fragment?.module);
+		if (shader) {
+			const programs = counts.get(this) ?? { fibers: 0, albedo: 0 };
+			programs[shader]++;
+			counts.set(this, programs);
+		}
 		return build.call(this, descriptor);
 	};
-	window.wardrobePipelines = canvas => wardrobe.get(canvas.getContext('webgpu').getConfiguration().device);
-});
+	window.wardrobePipelines = canvas => counts.get(canvas.getContext('webgpu').getConfiguration().device);
+}
+
+async function software(page) {
+	await compactAdapter(page);
+	await page.addInitScript(observeFitting);
+}
 
 test('the fitting room draws and saves while the world is waiting for its GPU queue', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
@@ -187,7 +191,8 @@ test('a software adapter draws the creator first and starts terrain after saving
 			{ creator: 1, world: 'habitats' }, software);
 		const panel = page.locator('dialog.vr');
 		await panel.locator('canvas[data-rendered]').waitFor();
-		assert.equal(await panel.locator('canvas').evaluate(canvas => window.wardrobePipelines(canvas)), 1);
+		assert.deepEqual(await panel.locator('canvas').evaluate(canvas => window.wardrobePipelines(canvas)),
+			{ fibers: 1, albedo: 0 });
 		await panel.locator('canvas').evaluate(canvas => {
 			const { queue } = canvas.getContext('webgpu').getConfiguration().device;
 			const done = queue.onSubmittedWorkDone.bind(queue);
@@ -214,7 +219,10 @@ test('a software adapter draws the creator first and starts terrain after saving
 		await page.evaluate(() => window.finishPortrait());
 		await page.waitForFunction(() => window.mobpit.renderer.triangles() > 0 &&
 			window.mobpit.pit.arrival.snapshot()?.status === 'playable');
-		assert.equal(await page.locator('#stage').evaluate(canvas => window.wardrobePipelines(canvas)), 1);
+		// Only the portrait needs the full fabric model. In the world all
+		// outfits share a single compact material on a software device.
+		assert.deepEqual(await page.locator('#stage').evaluate(canvas => window.wardrobePipelines(canvas)),
+			{ fibers: 0, albedo: 1 });
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();

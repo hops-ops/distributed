@@ -118,7 +118,9 @@ impl Shop<'_> {
         );
         for (u, v) in [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)] {
             let at = [x + 0.106 * k * u, y, z + 0.106 * k * v];
-            self.block(at, [0.02 * k, 0.28 * k, 0.02 * k], of::IRON);
+            self.piece(at, [0.02 * k, 0.28 * k, 0.02 * k], of::IRON, |axis, _| {
+                axis != 1
+            });
         }
     }
 
@@ -138,7 +140,7 @@ impl Shop<'_> {
         let v = z - 0.16;
         let foot = if low == 0. { 0.2 } else { low };
         let near = self.state.near();
-        let sides = if near { 10 } else { 5 };
+        let sides = if near { 8 } else { 5 };
         self.turn(
             [x, foot, v],
             &[[0., 0.041], [top - foot, 0.041]],
@@ -150,7 +152,7 @@ impl Shop<'_> {
         }
         if near {
             for h in [foot + 0.06, 0.5 * (foot + top)] {
-                self.turn([x, h, v], &[[0., 0.054], [0.07, 0.054]], sides, of::IRON);
+                self.turn([x, h, v], &[[0., 0.054], [0.07, 0.054]], 6, of::IRON);
                 self.mount([x, h + 0.015, z - 0.07], [0.15, 0.035, 0.14], of::IRON);
             }
         }

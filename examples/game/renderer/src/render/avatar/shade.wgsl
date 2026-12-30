@@ -38,6 +38,9 @@ fn vesper_fibers(uv:vec2<f32>)->f32 {
           +.83*c*(1.-smoothstep(.0028,.009,pitch));
 }
 
+// The light that comes out of a place of skin but fell nearby (scatter.rs).
+var<private> vesper_glow:vec3<f32>;
+
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let kind=u.custom[7].x;
     // The opaque path resets alpha after its discard test. Preserve the
@@ -147,5 +150,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         if EMISSIVE_MAP {color*=2.*vesper_fabric(s);}
     }
     vesper_film=vesper_exposure(s,color,kind);
-    return vec4(vesper_film.color,base.a);
+    if kind==1. || kind==3. {vesper_scatter(s.uv);}
+    return vec4(vesper_film.color*vesper_own,base.a);
 }

@@ -681,14 +681,15 @@ impl Cluster {
     }
 
     /// How much blows have left of the joints, out of 255. For [`Self::wear`].
-    pub fn worn(&self) -> impl Iterator<Item = ([u16; 2], u8)> + '_ {
-        let left = |j: &Joint| (255. * j.left / (j.area * j.bond.toughness)).round() as u8;
+    /// It is less than nothing where only the weight on it holds a joint.
+    pub fn worn(&self) -> impl Iterator<Item = ([u16; 2], i16)> + '_ {
+        let left = |j: &Joint| (255. * j.left / (j.area * j.bond.toughness)).round() as i16;
         let all = self.joints.iter().map(move |j| (self.seats(j), left(j)));
         all.filter(|&(_, left)| left < 255)
     }
 
     /// Wear joints that are like new.
-    pub fn wear(&mut self, worn: &BTreeMap<[u16; 2], u8>) {
+    pub fn wear(&mut self, worn: &BTreeMap<[u16; 2], i16>) {
         for i in 0..self.joints.len() {
             if let Some(&left) = worn.get(&self.seats(&self.joints[i])) {
                 self.joints[i].left *= f32::from(left) / 255.;

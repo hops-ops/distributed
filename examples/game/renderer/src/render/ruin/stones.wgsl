@@ -144,9 +144,8 @@ fn into_joint()->f32{
 fn piece_surface(surface:VertexOut)->VertexOut {
     var s=surface;
     if FACADE {
-        let world=(vec4(s.tangent.xyz,0.)*u.view).xyz;
-        let data=vec4(world,0.)*u.normal;
-        s.color=vec4(s.tangent.w,s.local_position.y,data.xy);
+        let data=shadow_payload(s);
+        s.color=vec4(data.w,s.local_position.y,data.xy);
     }
     return s;
 }

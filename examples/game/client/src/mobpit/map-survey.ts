@@ -6,6 +6,8 @@ export const SITE_KINDS = ['garden', 'tree', 'smithy', 'fall', 'vent'] as const;
 export type SiteKind = typeof SITE_KINDS[number];
 /** Three-bit fire state at a surveyed fuel anchor, in world metres. */
 export type Burn = { x: number; y: number; heat: number; char: number };
+/** Absolute elevations of a solid roof over one half-metre quad. */
+export type SoilRoof = { base: number; top: number };
 export type RoomSurvey = {
 	readonly x: number;
 	readonly y: number;
@@ -14,7 +16,7 @@ export type RoomSurvey = {
 	/** 8×8 load-bearing ice cells, west to east and south to north. */
 	readonly ice: string;
 	/** Post index → metres removed, negative for a sealed depression. */
-	earth?: { key: string; cuts: Map<number, number> };
+	earth?: { key: string; cuts: Map<number, number>; roofs?: Map<number, SoilRoof> };
 	burns?: Burn[];
 } & Partial<Record<SiteKind, SurveyPoint | null>>;
 export type WaterReading = { level: number; ice: boolean; live: boolean };
@@ -44,13 +46,22 @@ export function parseRoomSurveys(json: string): RoomSurvey[] | undefined {
 			!Array.isArray(levels) || levels.length !== 4 || !levels.every(finite) ||
 			typeof ice !== 'string' || !/^[01]{64}$/.test(ice)) continue;
 		const survey: RoomSurvey = { x, y, levels: [levels[0]!, levels[1]!, levels[2]!, levels[3]!], ice };
-		const { burns, earth } = entry as Record<string, unknown>;
+		const { burns, earth, roofs } = entry as Record<string, unknown>;
 		// Compute the cache key just once at survey time. Unchanged rooms
 		// keep sharing the original worker tile.
 		if (Array.isArray(earth) && earth.length > 0 && earth.length <= 8192 &&
 			earth.every(post => Array.isArray(post) && post.length === 2 && Number.isInteger(post[0]) &&
 				post[0] >= 0 && post[0] < 8192 && finite(post[1]) && Math.abs(post[1]) <= 3.21)) {
 			survey.earth = { key: JSON.stringify(earth), cuts: new Map(earth) };
+			// A skylight can change the roof without touching the floor.
+			// Malformed or absent roofs must not erase a valid bed survey.
+			if (Array.isArray(roofs) && roofs.length > 0 && roofs.length <= 8192 &&
+				roofs.every(r => Array.isArray(r) && r.length === 3 && Number.isInteger(r[0]) &&
+					r[0] >= 0 && r[0] < 8192 && finite(r[1]) && finite(r[2]) &&
+					r[1] > -100 && r[2] < 100 && r[1] < r[2])) {
+				survey.earth.roofs = new Map(roofs.map(([i, base, top]) => [i, { base, top }]));
+				survey.earth.key += JSON.stringify(roofs);
+			}
 		}
 		if (Array.isArray(burns) && burns.length <= 100) {
 			for (const cell of burns) {

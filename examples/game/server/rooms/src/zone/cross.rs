@@ -709,7 +709,12 @@ impl MobPit {
         if hit.is_none() && !self.hit_street(ctx, trace.end, 2) {
             if let Some(ruin) = self.ruin.as_mut() {
                 let last = trace.hits.len().checked_sub(2).map(|i| trace.hits[i].point);
-                ruin.shot(killer.clone(), last.unwrap_or(start), trace.end);
+                ruin.shot(
+                    killer.clone(),
+                    last.unwrap_or(start),
+                    trace.end,
+                    super::ruin::LASER,
+                );
             }
         }
         let leaves = if hit.is_none() {

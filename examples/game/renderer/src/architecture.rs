@@ -26,6 +26,7 @@ use game_sim::{
 };
 use std::f32::consts::FRAC_PI_2;
 
+pub(crate) mod bank;
 pub(crate) mod blanket;
 mod boundary;
 pub(crate) mod cavity;
@@ -42,7 +43,6 @@ pub(crate) mod spring;
 pub(crate) mod stones;
 pub(crate) mod strata;
 use roads::Dressing;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use roads::Footings;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use scree::fragments;
@@ -376,14 +376,27 @@ fn gateway_site(ctx: &PitRoomContext, edge: u8) -> Option<(Point, f32, u8, bound
     boundary::gate(ctx, edge)
 }
 
+#[cfg(test)]
 pub(crate) fn build(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
     terrain: &RoomTerrain,
 ) -> Architecture {
     let sites = game_sim::mobpit::living::Sites::new(ctx, layout, terrain);
-    let plan = settlement_plan(ctx, layout, terrain, &sites, false);
-    assemble(ctx, layout, terrain, &plan, None, None, |_, _| {}).0
+    build_with_footings(ctx, layout, terrain, &sites).0
+}
+
+/// Keep the paving supports with the static batch so Babylon can
+/// discard tiles whose footing was lost while the room was resident.
+pub(crate) fn build_with_footings(
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+    sites: &game_sim::mobpit::living::Sites,
+) -> (Architecture, Footings) {
+    let plan = settlement_plan(ctx, layout, terrain, sites, false);
+    let (mesh, dressing, _) = assemble(ctx, layout, terrain, &plan, None, None, |_, _| {});
+    (mesh, dressing.footings)
 }
 
 /// Keep both halves of an arch in the lower owner's stone, even when the

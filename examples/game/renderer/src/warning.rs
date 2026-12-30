@@ -1,6 +1,6 @@
 //! Project the slam onto standing surfaces. Reuse the same floor survey,
 //! ice threshold and vertical reach as contact on the authority.
-use game_sim::mobpit::{floor_patch, living, ring_dirs, FloorPatch, PitRoomContext};
+use game_sim::mobpit::{attack_patch, living, ring_dirs, FloorPatch, PitRoomContext};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Contact {
@@ -36,7 +36,7 @@ pub fn survey(
         y: patch.room_y,
     };
     let dirs = ring_dirs(usize::from(patch.segments));
-    floor_patch(patch)
+    attack_patch(patch, base, height * 0.5)
         .into_iter()
         .enumerate()
         .map(|(i, bed)| {
@@ -58,9 +58,36 @@ pub fn survey(
         .collect()
 }
 
+/// Across a cliff or skylight, neighbouring samples may be on different
+/// floors. Don't stretch the decal vertically between them. Keep the index
+/// count fixed even if the whole projection lies on a wall.
+pub(crate) fn clip_faces(positions: &[f32], indices: &mut [u32]) {
+    let points = positions.as_chunks::<3>().0;
+    for triangle in indices.as_chunks_mut::<3>().0 {
+        let [a, b, c] = triangle.map(|i| points[i as usize]);
+        let [x, y, z] = [0, 1, 2].map(|i| b[i] - a[i]);
+        let [u, v, w] = [0, 1, 2].map(|i| c[i] - a[i]);
+        let up = z * u - x * w;
+        // Allow a little interpolation error around the 45-degree limit.
+        if (y * w - z * v).powi(2) + (x * v - y * u).powi(2) > 1.15 * up * up {
+            triangle.fill(0);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_marker_follows_a_ramp_without_draping_down_the_adjoining_wall() {
+        let mut indices = [0, 1, 2, 1, 3, 2];
+        clip_faces(
+            &[0., 0., 0., 1., 0.5, 0., 0., 0., 1., 1., -2.8, 1.],
+            &mut indices,
+        );
+        assert_eq!(indices, [0, 1, 2, 0, 0, 0]);
+    }
 
     #[test]
     fn exposed_ground_and_ice_warn_but_swimmers_holes_and_high_ledges_do_not() {
@@ -78,6 +105,38 @@ mod tests {
                 assert!(point.z >= bed.max(-0.2));
             }
         }
+    }
+
+    #[test]
+    fn the_road_lip_stops_the_warning_but_not_a_slam_under_the_same_arch() {
+        use game_sim::mobpit::{earth, RoomMovement, DEFAULT_SEED};
+        let ctx = PitRoomContext {
+            x: 4,
+            y: 0,
+            seed: DEFAULT_SEED,
+        };
+        let mut room = RoomMovement::new(ctx);
+        let plan = room
+            .plan_bore([4.5, 4.5, 0.], [-1., 0., 0.], false, &room.colliders())
+            .unwrap();
+        room.set_cuts(plan.cuts);
+        earth::observe(ctx, room.cuts().clone());
+        let patch = FloorPatch {
+            seed: ctx.seed,
+            room_x: 4,
+            room_y: 0,
+            x: -1.8,
+            y: 4.5,
+            radius: 2.3,
+            rings: 1,
+            segments: 4,
+        };
+        let dry = |_, _| (-4., false);
+        let above = survey(&patch, 0., 1.5, 0., dry);
+        let below = survey(&patch, -2.8, 1.5, 0., dry);
+        earth::observe(ctx, Default::default());
+        assert!(above[0].reachable && below[0].reachable);
+        assert!(!above[1].reachable && below[1].reachable);
     }
 
     #[test]

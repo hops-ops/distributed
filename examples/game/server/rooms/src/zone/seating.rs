@@ -186,7 +186,8 @@ impl Cabins {
                 }
             }
             for &v in &pit.movement.parking().0 {
-                consider(v, [0.; 3], 0);
+                let [vx, vy] = v.road_velocity();
+                consider(v, [vx, vy, 0.], 0);
             }
             if let Some((v, [vx, vy, vz], air)) = vehicle {
                 v.carry(&mut p.state);
@@ -280,6 +281,166 @@ mod tests {
     use super::*;
     use distributed_game::{HostConfig, ManualClock, Role, TicketClaims, Viewer, ZoneHost};
     use std::sync::Arc;
+
+    #[test]
+    fn a_vehicle_on_the_arrival_spot_diverts_only_the_blocked_spawn() {
+        use distributed_game::collide::Collider;
+        let mut ground = Colliders::default();
+        let arrival = |id, ground: &Colliders| spawn_state(PlayerId(id), ground, (20, -60));
+        let first = arrival(4, &ground);
+        let other = arrival(5, &ground);
+        ground.push_with_base(
+            Collider::cylinder([first.x, first.y], 0.89, 1.48).on_layers(rooms::LAYER_PARKED),
+            0.,
+        );
+        assert_eq!(arrival(4, &ground), other);
+        assert_eq!(arrival(5, &ground), other);
+    }
+
+    #[test]
+    fn ride_a_taxi_to_its_next_stop_and_save_the_route_without_copying_the_car() {
+        let clock = ManualClock::new().with_unix_origin_ms(1_798_011_322_000);
+        let zone = "pit.20.-60";
+        let market = || {
+            ZoneHost::<MobPit>::new(
+                zone,
+                HostConfig::default(),
+                Arc::new(clock.clone()),
+                RoomConfig::for_zone(zone, rooms::DEFAULT_SEED).unwrap(),
+            )
+        };
+        let mut host = market();
+        let claims = TicketClaims::new("guest", zone, u64::MAX, "guest", Role::Player);
+        let joined = host.join(&claims, 0, "").unwrap();
+        let Viewer::Player(id) = joined.viewer else {
+            panic!()
+        };
+        let mut seq = 0;
+        let mut run = |host: &mut ZoneHost<MobPit>, buttons, steps| {
+            for _ in 0..steps {
+                seq += 1;
+                let input = PitInput {
+                    buttons: buttons | PitInput::EXPLORE,
+                    ..Default::default()
+                };
+                host.push_input(joined.client, seq, seq, &input.to_payload());
+                clock.advance(Duration::from_micros(33_334));
+                host.advance();
+                host.drain_outbound();
+            }
+        };
+        let taxi = |host: &ZoneHost<MobPit>| {
+            let mut cars = host
+                .zone()
+                .movement
+                .parking()
+                .0
+                .iter()
+                .filter(|v| v.taxi.is_some());
+            let car = *cars.next().unwrap();
+            assert!(cars.next().is_none());
+            car
+        };
+        let car = taxi(&host);
+        let [x, y] = car.point(0.35, -1.53);
+        host.zone_mut().place_player(id, x, y);
+        let visible = host.zone().view().unwrap().parking;
+        run(&mut host, 0, 144);
+        assert_eq!(host.zone().view().unwrap().parking, visible);
+        run(&mut host, PitInput::INTERACT, 1);
+        run(&mut host, 0, 25);
+        let rider = |host: &ZoneHost<MobPit>| host.zone().players[&id].state;
+        assert!(Seat::of(rider(&host).travel).passenger());
+        assert!(taxi(&host).same_spot(car), "cab left with its door open");
+        let mut moving = false;
+        for _ in 0..640 {
+            run(&mut host, 0, 1);
+            let v = taxi(&host);
+            let state = rider(&host);
+            assert!(aboard(state, v));
+            if !moving && state.vx.hypot(state.vy) > 1. {
+                moving = true;
+                let mut restored = market();
+                restored.restore(&host.hibernate_state().unwrap(), "");
+                assert_eq!(taxi(&restored).taxi, v.taxi);
+                assert_eq!(
+                    host.zone().movement.parking().0.len(),
+                    restored.zone().movement.parking().0.len()
+                );
+            }
+            if v.y < -18.4 && state.vx.hypot(state.vy) < 0.01 {
+                break;
+            }
+        }
+        assert!(moving && rider(&host).y < -18.4, "{:?}", taxi(&host));
+        run(&mut host, PitInput::INTERACT, 1);
+        run(&mut host, 0, 52);
+        assert_eq!(rider(&host).drive, 0);
+        assert!(taxi(&host).locals & Seat::DRIVER.mask() != 0);
+    }
+
+    #[test]
+    fn legacy_parking_gets_one_route_and_a_taken_cab_stays_taken_after_waking() {
+        let market = || {
+            ZoneHost::<MobPit>::new(
+                "pit.20.-60",
+                HostConfig::default(),
+                Arc::new(ManualClock::new()),
+                RoomConfig::for_zone("pit.20.-60", rooms::DEFAULT_SEED).unwrap(),
+            )
+        };
+        let mut host = market();
+        let cab = *host
+            .zone()
+            .movement
+            .parking()
+            .0
+            .iter()
+            .find(|v| v.taxi.is_some())
+            .unwrap();
+        assert!(host.zone_mut().movement.unseat(cab, Seat::DRIVER));
+        let parked = host
+            .zone()
+            .movement
+            .parking()
+            .0
+            .iter()
+            .find(|v| v.same_spot(cab))
+            .copied()
+            .unwrap();
+        let mut locals = 0;
+        let state = parked.board(MoveState::default(), Seat::DRIVER);
+        assert!(host.zone_mut().movement.transfer_vehicle(
+            MoveState::default(),
+            state,
+            &mut locals
+        ));
+        let bytes = host.hibernate_state().unwrap();
+        let mut restored = market();
+        restored.restore(&bytes, "");
+        assert!(restored
+            .zone()
+            .movement
+            .parking()
+            .0
+            .iter()
+            .all(|v| v.drive.id() != cab.drive.id()));
+        let mut legacy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        legacy.as_object_mut().unwrap().remove("taxi_seeded");
+        let mut upgraded = market();
+        upgraded.restore(&serde_json::to_vec(&legacy).unwrap(), "");
+        assert_eq!(
+            upgraded
+                .zone()
+                .movement
+                .parking()
+                .0
+                .iter()
+                .filter(|v| v.taxi.is_some())
+                .count(),
+            1
+        );
+    }
 
     #[test]
     fn taking_a_locals_car_keeps_the_back_seat_occupied_during_the_ride_and_after_parking() {

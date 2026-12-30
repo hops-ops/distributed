@@ -97,14 +97,22 @@ mod audio_layout;
 #[path = "render/avatar/bundle.rs"]
 mod avatar_bundle;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/avatar/ears.rs"]
+mod avatar_ears;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/avatar/keys.rs"]
 mod avatar_keys;
+#[cfg(any(target_arch = "wasm32", test))]
+mod bough;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/environment/deposits.rs"]
 mod deposits;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/clip/holes.rs"]
 mod holes;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/fitting/lens.rs"]
+mod lens;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/portrait.rs"]
 mod portrait;
@@ -116,8 +124,6 @@ mod render;
 #[path = "render/clip/shadow.rs"]
 mod shadow;
 #[cfg(any(target_arch = "wasm32", test))]
-mod synth6k_pack;
-#[cfg(any(target_arch = "wasm32", test))]
 mod textures;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/environment/verge.rs"]
@@ -127,7 +133,7 @@ mod verge;
 mod water_contact;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-use glam::DVec3 as Vector3;
+use glam::{DMat4 as Matrix4, DVec3 as Vector3};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/lightning/model.rs"]
 mod lightning_model;

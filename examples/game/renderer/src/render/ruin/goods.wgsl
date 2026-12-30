@@ -124,26 +124,41 @@ fn bright(c:Cut)->Finish{
     }
     return Finish(color,.0016*high*fine(c,.004)+.00003*brushed*lines.y*near+eased(c,.0016),vec3(0.),rub+.3*c.fresh,1.);
 }
-// The face of a clock, at ten past ten, behind its rim.
-fn dial(c:Cut)->Finish{
-    let on=c.q.xy;
+// The clock follows the shared day, including the hands on the Guild Hall.
+fn dial(surface:Cut)->Finish{
+    var c=surface;
+    let tower=c.half.x>.55 && c.face==2;
+    let scale=select(1.,.14/c.half.x,tower);
+    c.pixel*=scale;
+    let on=c.q.xy*scale;
     let far=length(on);
-    let wide=max(abs(c.half.x),.0);
     let turn=atan2(on.x,on.y)/6.2831853;
+    let solar_hour=climate.lamps[0].z;
     var ink=0.;
     let hour=abs(fract(turn*12.+.5)-.5)*far*.5236;
     let minute=abs(fract(turn*60.+.5)-.5)*far*.10472;
     ink=max(ink,covers(c,hour,.0022)*step(.108,far)*step(far,.126));
     ink=max(ink,.8*covers(c,minute,.0007)*step(.118,far)*step(far,.126));
     for(var k=0;k<2;k++){
-        let a=select(-1.0123,1.0472,k==1);
+        let a=6.2831853*fract(solar_hour*select(1./12.,1.,k==1));
         let way=vec2(sin(a),cos(a));
         let along=dot(on,way);
         ink=max(ink,covers(c,dot(on,vec2(way.y,-way.x)),select(.0032,.0022,k==1))*step(-.018,along)*step(along,select(.070,.104,k==1)));
     }
     ink=max(ink,1.-smoothstep(.0055,.0065,far));
     let rim=smoothstep(.1285,.1295,far);
-    let shade=.80+.20*smoothstep(.1285,.1165,far);
+    let shade=1.-.20*smoothstep(.1165,.1285,far);
+    if tower {
+        let enamel=vec3(.021,.068,.077);
+        let brass=vec3(.92,.56,.19);
+        let hour_mark=1.-smoothstep(.002,.002+c.pixel,abs(fract(turn*4.+.5)-.5)*far*1.5708);
+        ink=max(ink,hour_mark*step(.097,far)*step(far,.122));
+        let trim=covers(c,far-.130,.0036);
+        let paper=vec3(.9,.805,.555)*shade;
+        let color=mix(mix(mix(paper,enamel,ink),enamel,rim),brass,trim);
+        shines=vec3(1.,.62,.24)*(.08+.9*evening())*(1.-ink)*(1.-rim);
+        return Finish(color,.006*trim,vec3(0.),.32,trim*.71);
+    }
     let color=mix(mix(vec3(.760,.745,.690)*shade,vec3(.018),ink),vec3(.026,.026,.028),max(rim,step(f32(c.face),1.5)));
     return Finish(color,.006*rim,vec3(0.),.24,0.);
 }

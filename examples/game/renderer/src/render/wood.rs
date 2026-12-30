@@ -87,16 +87,31 @@ pub(super) struct Wood {
 }
 
 impl Wood {
-    pub async fn prepare(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Attach<Self>, String> {
+    pub async fn prepare(
+        gpu: &GpuApp,
+        climate: &GpuBuffer,
+        software: bool,
+    ) -> Result<Attach<Self>, String> {
+        let lighting = if software {
+            include_str!("compact/tree.wgsl")
+        } else {
+            concat!(
+                include_str!("stone.wgsl"),
+                "\n",
+                include_str!("sunlight.wgsl"),
+                "\n",
+                include_str!("leaflight.wgsl"),
+                "\n",
+                include_str!("wood/tree.wgsl")
+            )
+        };
         let source = [
             include_str!("climate.wgsl"),
-            include_str!("stone.wgsl"),
             include_str!("sight.wgsl"),
             include_str!("leaf.wgsl"),
-            include_str!("sunlight.wgsl"),
-            include_str!("leaflight.wgsl"),
             include_str!("wood/spray.wgsl"),
-            include_str!("wood/tree.wgsl"),
+            distributed_game_three::gpu::SHADOW_PAYLOAD_WGSL,
+            lighting,
         ]
         .join("\n");
         let cut = concat!(
@@ -111,8 +126,12 @@ impl Wood {
                     ShaderProgram::with_surface(
                         gpu.renderer(),
                         &source,
-                        include_str!("cavern.wgsl"),
-                        AIR,
+                        if software {
+                            distributed_game_three::three_rs_wasm::shader::DEFAULT_SURFACE
+                        } else {
+                            include_str!("cavern.wgsl")
+                        },
+                        room_air(software),
                         &inputs,
                         &[],
                     ),

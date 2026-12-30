@@ -112,7 +112,7 @@ fn vesper_look(s:VertexOut,painted:vec3<f32>,pigment:vec3<f32>)->vec3<f32> {
 
 // What the film mirrors: the surroundings, and every key light as a softbox. The
 // line of tears is round, so some of it always faces a light.
-fn vesper_mirror(view:vec3<f32>)->vec3<f32> {
+fn vesper_reflected(view:vec3<f32>)->vec3<f32> {
     let tears=vesper_eye.tears;
     let ray=reflect(-view,vesper_eye.wet);
     let fresnel=.025+.975*pow(1.-clamp(dot(vesper_eye.wet,view),0.,1.),5.);

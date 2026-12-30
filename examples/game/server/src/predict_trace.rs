@@ -17,7 +17,8 @@ use distributed_game::pure::{call_bytes, GamePure};
 use distributed_game::Wire;
 use distributed_game_world::masonry::{wire, Loose, Piece};
 use game_sim::arena;
-use game_sim::mobpit::earth::{EarthReport, TellEarthFn};
+use game_sim::mobpit::earth::camera::{TunnelOrbit, TunnelViewFn};
+use game_sim::mobpit::earth::{EarthReport, SurveyEarthFn, TellEarthFn};
 use game_sim::mobpit::{ruin::PiecesReport, PitStep, TellPiecesFn};
 use serde_json::{json, Value};
 
@@ -554,6 +555,105 @@ fn tell_earth_args() -> Vec<Vec<u8>> {
     args
 }
 
+const OLD_WOOD: game_sim::mobpit::PitRoomContext = game_sim::mobpit::PitRoomContext {
+    seed: game_sim::mobpit::DEFAULT_SEED,
+    x: 4,
+    y: 0,
+};
+
+fn ramp() -> EarthReport {
+    let road = game_sim::mobpit::RoomMovement::new(OLD_WOOD);
+    let plan = road
+        .plan_bore([4.5, 4.5, 0.], [-1., 0., 0.], false, &road.colliders())
+        .expect("Old Wood ramp");
+    EarthReport {
+        seed: OLD_WOOD.seed,
+        x: OLD_WOOD.x,
+        y: OLD_WOOD.y,
+        cuts: plan.cuts.pack(),
+    }
+}
+
+fn survey_earth_args() -> Vec<Vec<u8>> {
+    let mut args = tell_earth_args();
+    args.push(ramp().encode_context());
+    args
+}
+
+/// Start each client projection with the same published gallery. A pristine
+/// room would only exercise the camera's early return.
+fn gallery_trace<F: GamePure>(args: Vec<Vec<u8>>) -> Value {
+    let report = ramp();
+    let packed = report.encode_context();
+    call_bytes::<TellEarthFn>(&packed).unwrap();
+    let mut trace = pure_trace::<F>(args);
+    trace["earth"] = json!(hex(&packed));
+    game_sim::mobpit::earth::tell_earth(&EarthReport {
+        cuts: Vec::new(),
+        ..report
+    });
+    trace
+}
+
+fn tunnel_args() -> Vec<Vec<u8>> {
+    let mut args = Vec::new();
+    for aspect in [0.56, 1., 1.78, 2.4] {
+        for (x, z) in [(-1.5, -2.05), (-1.5, 0.75), (4.5, 0.75)] {
+            for (dx, dy) in game_sim::mobpit::ring_dirs(16) {
+                args.push(
+                    TunnelOrbit {
+                        room: OLD_WOOD,
+                        x,
+                        y: 4.5,
+                        z,
+                        dx: dx * 8.,
+                        dy: dy * 8.,
+                        dz: 6.,
+                        aspect,
+                    }
+                    .encode_context(),
+                );
+            }
+        }
+    }
+    args
+}
+
+fn marker_args() -> Vec<Vec<u8>> {
+    use game_sim::mobpit::{FloorPatch, MarkerPatch};
+    let mut args = floor_patch_args(|patch| {
+        MarkerPatch {
+            patch,
+            feet: 0.,
+            mob_height: 1.5,
+        }
+        .encode_context()
+    });
+    let patch = FloorPatch {
+        seed: OLD_WOOD.seed,
+        room_x: OLD_WOOD.x,
+        room_y: OLD_WOOD.y,
+        x: -1.5,
+        y: 4.5,
+        radius: 2.6,
+        rings: 6,
+        segments: 64,
+    };
+    for feet in [-2.8, 0.] {
+        for mob_height in [0., 0.9, 1.5, 2., 2.8] {
+            args.push(
+                MarkerPatch {
+                    patch,
+                    feet,
+                    mob_height,
+                }
+                .encode_context(),
+            );
+        }
+    }
+    args
+}
+
 /// A wall with a gap in it.
 fn broken_wall() -> PiecesReport {
     broken((1, -1), |[x, _, z]| (x - 13.2).abs() < 0.7 && z < 1.9)
@@ -819,7 +919,7 @@ fn laser_path_args() -> Vec<Vec<u8>> {
 
 /// Room terrain: every content room plus a ring of rooms with hills and
 /// holes.
-fn floor_patch_args() -> Vec<Vec<u8>> {
+fn floor_patch_args(encode: impl Fn(game_sim::mobpit::FloorPatch) -> Vec<u8>) -> Vec<Vec<u8>> {
     let mut args = Vec::new();
     for (room_x, room_y) in content_cells() {
         for &(x, y, radius) in &[
@@ -829,19 +929,16 @@ fn floor_patch_args() -> Vec<Vec<u8>> {
             (19.875, 0.0, 2.625),
             (0.0, -20.125, 2.625),
         ] {
-            args.push(
-                game_sim::mobpit::FloorPatch {
-                    seed: game_sim::mobpit::DEFAULT_SEED,
-                    room_x,
-                    room_y,
-                    x,
-                    y,
-                    radius,
-                    rings: 6,
-                    segments: 32,
-                }
-                .encode_context(),
-            );
+            args.push(encode(game_sim::mobpit::FloorPatch {
+                seed: game_sim::mobpit::DEFAULT_SEED,
+                room_x,
+                room_y,
+                x,
+                y,
+                radius,
+                rings: 6,
+                segments: 32,
+            }));
         }
     }
     args
@@ -890,7 +987,10 @@ pub fn traces() -> Value {
             pure_trace::<game_sim::mobpit::RoomTerrainFn>(terrain_args()),
             pure_trace::<TellPiecesFn>(tell_pieces_args()),
             pure_trace::<TellEarthFn>(tell_earth_args()),
-            pure_trace::<game_sim::mobpit::FloorPatchFn>(floor_patch_args()),
+            pure_trace::<SurveyEarthFn>(survey_earth_args()),
+            gallery_trace::<TunnelViewFn>(tunnel_args()),
+            pure_trace::<game_sim::mobpit::FloorPatchFn>(floor_patch_args(|patch| patch.encode_context())),
+            gallery_trace::<game_sim::mobpit::MarkerPatchFn>(marker_args()),
         ],
         "steps": step_traces(),
     })

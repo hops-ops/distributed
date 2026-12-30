@@ -12,7 +12,12 @@ fn city_box(p:vec2<f32>,wh:vec2<f32>,aa:f32)->f32 {
 }
 
 // How far out in the road a place is, from the edge of its kerb.
-fn kerbside(p:vec2<f32>)->f32 {return length(max(vec2(4.06)-abs(p),vec2(0.)))-1.;}
+// The main street runs down the centre of a block. Two adjoining
+// half-lanes make a 5.3 m service road behind the shops.
+fn kerbside(p:vec2<f32>)->f32 {
+    let corner=max(vec2(4.06)-abs(p),abs(p)-vec2(16.35));
+    return length(max(corner,vec2(0.)))-1.;
+}
 
 // A six-metre carriageway in the heritage quarter. The radius at each
 // corner matches street::KERB. Distance is measured in metres so markings,
@@ -73,6 +78,22 @@ fn street(at:vec2<f32>,apron:vec2<f32>,c:vec3<f32>,slant:vec2<f32>)->vec3<f32>{
     var wearing=mix(vec3(.184,.195,.207),vec3(.227,.214,.196),dirt)*tar;
     wearing*=1.-.14*tracks-.17*repair-.29*seam*smoothstep(7.,10.,along);
     wearing=mix(wearing,c*.49,.17);
+    // Reclaimed stone setts at the loading bays. Stagger the courses,
+    // bevel the edges and wear two tyre paths through the surface.
+    let service=smoothstep(3.22,4.41,lane)*smoothstep(16.4,17.5,along);
+    if service>0. {
+        let row=vec2(lane,along)*vec2(5.,8.);
+        let grid=vec2(row.x+.5*floor(row.y)+.044*(porous-.5),row.y);
+        let block=magma_hash(floor(grid));
+        let border=(.5-abs(fract(grid)-.5))*vec2(.2,.125);
+        let lip_d=min(border.x,border.y);
+        let wear=city_line(abs(along-18.55)-.78,.14,.23);
+        let join=city_line(lip_d,.005,aa)-.17*city_line(lip_d-.011,.006,aa);
+        let brick=mix(vec3(.215,.216,.217),vec3(.355,.281,.22),block.x);
+        let laid=brick*(1.-.43*join-.18*wear+.12*(block.y-.5));
+        let surface=mix(laid,vec3(.239,.224,.208),smoothstep(.02,.08,aa));
+        wearing=mix(wearing,surface*tar,service);
+    }
     // Brushed bands at the crossings and intermittent chalk-white lane
     // dividers. Paint abrades fastest on the wheel paths.
     let band=city_line(along-4.72,.792,aa)*city_line(lane,2.684,aa);
@@ -200,11 +221,11 @@ fn street_rubber(p:vec2<f32>,apron:vec2<f32>)->f32 {
 }
 
 fn street_contacts(p:vec2<f32>)->vec4<f32> {
-    let count=vec2<u32>(climate.contacts[0].xy);
+    let count=u32(climate.contacts[0].x);
     var dark=0.;
     var beam=vec3(0.);
     let night=1.-smoothstep(.07,.67,climate.sun.w);
-    for(var i=0u;i<count.x;i++) {
+    for(var i=0u;i<count;i++) {
         let v=climate.contacts[1u+2u*i];
         let dims=climate.contacts[2u+2u*i];
         let d=p-v.xy;
@@ -227,12 +248,6 @@ fn street_contacts(p:vec2<f32>)->vec4<f32> {
             let brake=mix(.034,.47,step(dims.w,0.));
             beam+=vec3(1.,.021,.005)*exp(-dot(tail,tail))*brake*abs(dims.w)*(.15+.85*night);
         }
-    }
-    for(var i=0u;i<count.y;i++) {
-        let person=climate.contacts[33u+i];
-        let d=p-person.xy;
-        let rr=dot(d,d);
-        if rr<1.8 { dark=max(dark,person.w*.69*exp(-.87*rr/(person.z*person.z))); }
     }
     return vec4(beam,dark);
 }

@@ -292,6 +292,7 @@ mod tests {
         let drive = crate::mobpit::street::Drive::new(121, std::f32::consts::PI, 0.);
         Traffic::new(
             Vehicle {
+                taxi: None,
                 drive,
                 x,
                 y,

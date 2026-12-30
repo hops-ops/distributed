@@ -5,6 +5,9 @@
 // outfit is a preset of the wardrobe, with slots changed after a plus
 // ("Everyday+coat=4"); body 0 is Kael and 1 Lyra; zoom runs from 0, the whole
 // figure, to 1, the face; light is one of the room's three (0, 1, 2).
+// The room refines what holds still: STILL draws are added to each shot, 80 for the
+// finished picture unless said otherwise, 0 for what a player sees while turning it.
+// A swing (action 1 to 3) is a matter of its frames, and never holds still.
 // Needs the renderer built into public/mobpit-renderer.
 import { createReadStream } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -21,6 +24,7 @@ const columns = sets.map(set => set.split('=')[0]);
 const build = at('../public/mobpit-renderer');
 const shots = JSON.parse(process.env.SHOTS);
 const size = Number(process.env.SIZE ?? 1200);
+const still = Number(process.env.STILL ?? 80);
 const files = {
 	'mobpit_renderer.js': [resolve(build, 'mobpit_renderer.js'), 'text/javascript'],
 	'mobpit_renderer_bg.wasm': [resolve(build, 'mobpit_renderer_bg.wasm'), 'application/wasm']
@@ -75,17 +79,19 @@ try {
 			gear = choose(gear, catalog.slots.find(slot => slot.key === key), Number(value));
 		}
 		const look = ((catalog.starters[body] & ~(frame.mask << frame.shift)) | (body << frame.shift)) >>> 0;
-		const pictures = await page.evaluate(({ columns, look, gear, angle, zoom, action, frames, sky, physique, size }) => columns.map(name => {
+		const pictures = await page.evaluate(({ columns, look, gear, angle, zoom, action, frames, sky, physique, size, still }) => columns.map(name => {
 			const { view, room } = window.stages[name];
+			const swing = action >= 1 && action <= 3;
 			for (let i = 0; i < 4; i++) room.draw(look, gear, angle, zoom, 0, 16, sky, 4, 0, 0, 0, physique);
 			for (let i = 0; i < (action ? frames : 0); i++) room.draw(look, gear, angle, zoom, action, 33, sky, 4, 0, 0, 0, physique);
+			for (let i = 0; i < (swing ? 0 : still); i++) room.draw(look, gear, angle, zoom, action, 33, sky, 4, 0, 0, 0, physique);
 			const tile = Object.assign(document.createElement('canvas'), { width: size, height: size });
 			const ctx = tile.getContext('2d', { alpha: false });
 			ctx.imageSmoothingQuality = 'high';
 			ctx.drawImage(view, 0, 0, view.width, view.height, 0, 0, size, size);
 			(window.tiles ??= []).push(tile);
 			return tile.toDataURL('image/png');
-		}), { columns, look, gear, angle, zoom, action, frames, sky, physique: builds[figure].physique, size });
+		}), { columns, look, gear, angle, zoom, action, frames, sky, physique: builds[figure].physique, size, still });
 		for (const [i, picture] of pictures.entries())
 			await writeFile(resolve(out, `${n}-${columns[i]}.png`), Buffer.from(picture.split(',')[1], 'base64'));
 		labels.push(`${spec} ${figure} ${['Kael', 'Lyra'][body]} ${angle}`);

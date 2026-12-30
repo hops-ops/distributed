@@ -16,7 +16,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let anchor=drop.anchor.xyz;
     let x=uv.x;
     let y=uv.y*2.-1.;
-    if kind<0.5 || kind>4.5 {
+    if kind<0.5 || (kind>4.5 && kind<5.5) {
         // The leading end is a true world-space tip. Extend the streak back
         // along its solved wind/fall direction, with a narrow tapered tail.
         let axis=drop.motion.xyz/max(length(drop.motion.xyz),0.0001);
@@ -39,7 +39,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
         return anchor+vec3(horizontal.x,rise,horizontal.y);
     }
     var radius=drop.shape.x;
-    if kind>3.5 {radius=drop.shape.y;}
+    if kind>3.5 && kind<5.5 {radius=drop.shape.y;}
     // One flake is a few millimetres, and a clump of them a centimetre or two.
     // Far away it still takes a pixel or two.
     else if kind<1.5 {let far=length(u.camera.xyz-anchor); radius=clamp(radius,.0034*far,.008+.0052*far);}
@@ -60,7 +60,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let bright=tint*(.85+.23*flash)+vec3(.06,.07,.09);
     var opacity=drop.anchor.w;
     var color=bright;
-    if kind<0.5 || kind>4.5 {
+    if kind<0.5 || (kind>4.5 && kind<5.5) {
         // Soft feathered cross-section, elongated transparent tail and a
         // slightly brighter, compact advancing tip. No hard line edges.
         let profile=1.-smoothstep(.10,1.,abs(uv.x));
@@ -108,6 +108,22 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         opacity*=(1.-smoothstep(.08,1.,radial))*.59;
         color=vec3(.89,.96,1.)*(.77+.23*daylight);
         opacity*=1.-smoothstep(14.,23.,distance);
+    } else if kind>5.5 {
+        // Snow off a bough: a lump of it, or the powder, which has no edge and glows where
+        // the sun stands behind it.
+        let turn=drop.shape.z*vec3(1.,2.3,3.1)+vec3(0.,2.1,4.4);
+        var cloud=.8*exp(-5.*dot(uv,uv));
+        for(var k=0;k<3;k++) {
+            let q=uv-.42*vec2(cos(turn[k]),sin(turn[k]));
+            cloud+=.42*exp(-(8.+3.*f32(k))*dot(q,q));
+        }
+        let lump=drop.shape.y;
+        opacity*=mix(min(cloud,1.),smoothstep(.34,.60,cloud),lump)*(1.-smoothstep(.75,1.,radial));
+        let toward=dot(normalize(s.position-u.camera.xyz),climate.sun.xyz);
+        let beam=climate.solar.rgb*climate.solar.w*smoothstep(0.,.06,climate.sun.y)*(1.-.85*climate.air.x);
+        color=mix(tint,vec3(.90,.95,1.),.5)*(.07+.93*daylight)
+            +beam*(.10+.16*uv.y*lump+.05*(1.-lump)/pow(1.52-1.44*toward,1.5));
+        opacity*=smoothstep(.2,1.6,distance);
     } else {
         // A capillary bead on a leaf/roof: dark transmitted center and a
         // sharp sky glint, respecting its true moving surface position.

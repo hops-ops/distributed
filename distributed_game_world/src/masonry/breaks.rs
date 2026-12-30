@@ -291,15 +291,112 @@ fn iron_never_cracks() {
 }
 
 #[test]
-fn a_large_stone_mostly_stays_whole() {
-    let mut split = 0;
+fn a_sword_only_chips_a_large_stone() {
     for key in 0..200 {
         let (plan, left) = once(Material::Limestone, [900, 450, 450], key);
         let whole = plan.whole(0).mass(&plan);
         let mass: f32 = left.iter().map(|p| p.mass(&plan)).sum();
-        assert!(mass > 0.97 * whole);
-        split += usize::from(left.len() > 1);
+        assert!(left.len() == 1 && mass > 0.97 * whole);
     }
-    println!("{split} of 200 split");
-    assert!((1..30).contains(&split), "{split}");
+}
+
+/// Drums of a column, each 0.4 m high, with a heavy stone on top.
+fn column(drums: i16) -> Plan {
+    let drum = |i| Seat::new([0, 0, 400 * i], [700, 700, 400], Material::Marble);
+    let load = Seat::new(
+        [-650, -650, 400 * drums],
+        [2000, 2000, 900],
+        Material::Granite,
+    );
+    plan((0..drums).map(drum).chain([load]).collect())
+}
+
+fn settled(plan: &Plan) -> Cluster {
+    let (mut all, mut load) = (plan.built(), Load::default());
+    assert!((0..100).any(|_| load.settle(plan, &mut all)));
+    all
+}
+
+#[test]
+fn what_weighs_on_a_stone_holds_it() {
+    let plan = column(4);
+    let blows = |mut all: Cluster| {
+        let blow = Blow {
+            at: [0.35, 0., 0.8],
+            work: SWORD,
+        };
+        (1..200).find(|&key| {
+            all.strike(&plan, 1, blow, key);
+            !all.shed(true).is_empty()
+        })
+    };
+    // Nothing is known of what weighs on it yet, as if that was nothing.
+    let (loose, firm) = (blows(plan.built()), blows(settled(&plan)));
+    println!("{loose:?} blows, {firm:?} below a load");
+    assert!(loose.is_some_and(|n| n < 4), "{loose:?}");
+    assert!(firm.is_none_or(|n| n > 20), "{firm:?}");
+}
+
+#[test]
+fn parts_of_a_stone_share_what_it_carried() {
+    let plan = column(4);
+    let mut all = settled(&plan);
+    // What the joints of all parts of a drum pass on to the one above it, about
+    // the middle of the column.
+    let passes = |all: &Cluster| {
+        let mut sum = [0.; 6];
+        for joint in &all.joints {
+            let [a, b] = joint
+                .of
+                .map(|p| all.pieces.get(usize::from(p)).map(|p| p.seat));
+            let sign = match (a, b) {
+                (Some(1), Some(2)) => 1.,
+                (Some(2), Some(1)) => -1.,
+                _ => continue,
+            };
+            let [x, y, z, a, b, c] = joint.force.map(|v| sign * v as f32);
+            let off = [joint.center[0] - 0.35, joint.center[1] - 0.35, 0.];
+            let turn = cross(off, [x, y, z]);
+            let all = [x, y, z, a + turn[0], b + turn[1], c + turn[2]];
+            sum.iter_mut().zip(all).for_each(|(sum, v)| *sum += v);
+        }
+        sum
+    };
+    let before = passes(&all);
+    let whole = plan.whole(1);
+    let half = |side: bool| {
+        let mut cells = Cells::default();
+        let seat = whole.seat(&plan);
+        let of = whole.cells.iter();
+        of.filter(|&i| (seat.middle(i)[0] > 0.2) == side)
+            .for_each(|i| cells.put(i));
+        Piece { cells, ..whole }
+    };
+    let place = all.pieces.iter().position(|p| p.seat == 1).unwrap();
+    all.leave(&plan, place, vec![half(false), half(true)]);
+    let after = passes(&all);
+    println!("{before:.0?} {after:.0?}");
+    assert!(before[2].abs() > 9e4);
+    assert!((0..6).all(|k| (before[k] - after[k]).abs() < 1e-3 * before[2].abs()));
+}
+
+/// Its weight holds a crack shut that goes across.
+#[test]
+fn a_cracked_drum_stays_up() {
+    let plan = column(4);
+    let mut all = settled(&plan);
+    let place = all.pieces.iter().position(|p| p.seat == 1).unwrap();
+    let whole = plan.whole(1);
+    let half = |side: bool| {
+        let (mut cells, seat) = (Cells::default(), whole.seat(&plan));
+        let of = whole.cells.iter();
+        of.filter(|&i| (seat.middle(i)[2] > 0.6) == side)
+            .for_each(|i| cells.put(i));
+        Piece { cells, ..whole }
+    };
+    all.leave(&plan, place, vec![half(false), half(true)]);
+    let mut load = Load::default();
+    let broken = (0..100).find_map(|_| load.part(&plan, &mut all));
+    assert_eq!(broken, Some(0));
+    assert!(all.shed(true).is_empty() && all.pieces.len() == 6);
 }

@@ -285,6 +285,21 @@ export default defineConfig({
 });
 ```
 
+For static wasm-bindgen output, add
+`wasmBindings: { VIEW: '/game/view.js' }` to the plugin options. At Vite
+startup the plugin hashes `static/game/view.js` and `static/game/view_bg.wasm`
+together. Use the same URLs for preloading and loading. Restart Vite after
+rebuilding either file. If both files are absent the value is null. A partial
+pair fails the build.
+
+```js
+const assets = import.meta.env.VIEW;
+if (assets) {
+  const bindings = await import(/* @vite-ignore */ assets.script);
+  await bindings.default({ module_or_path: assets.wasm });
+}
+```
+
 Give SvelteKit’s language tools the identical aliases:
 
 ```js
@@ -907,6 +922,29 @@ requestAnimationFrame(function frame(now) {
   requestAnimationFrame(frame);
 });
 ```
+
+To predict the first movement immediately, supply
+`pending: () => game.pendingInputCount` alongside `waiting`. Use the same
+command callback for the regular tick and the first keydown after sampling
+the key. Only give settled, interchangeable inputs the same idle key. Use
+`undefined` for actions, movement and any step needed to finish a cooldown.
+
+```ts
+function command(dtMs: number) {
+  const input = readStick();
+  const key = isSettled(input) ? 'idle' : undefined;
+  pacer.dispatch(key, () => game.sendInput(input, dtMs));
+}
+// In the update loop
+pacer.update(performance.now(), command);
+// In the movement handler
+pacer.tryImmediate(performance.now(), command);
+```
+
+The pacer reserves one repeated idle step. It spends that step only when the
+room has no queued inputs and starts a full interval at keydown. At
+`idleBacklog` outstanding inputs (default 12) it coalesces further repeats
+and refreshes every `idleRefreshMs` (default 500). Call `reset()` on pause.
 
 `render()` merges the authoritative zone and observed neighbours (`observe`;
 `watchZones(game, around)` keeps the zones `around(authority)` observed

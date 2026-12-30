@@ -147,6 +147,12 @@ impl Melee {
         (1..=4).contains(&self.defense)
     }
 
+    /// Whether the figure can stay as it is: in a guard that is held, or out of the
+    /// stance that a fight leaves it in for a while.
+    pub fn settled(&self) -> bool {
+        self.guarding() || self.ready == 0.
+    }
+
     pub fn evading(&self) -> bool {
         self.dash.is_some()
     }
@@ -924,6 +930,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_guard_settles_while_it_is_held_and_again_once_the_arms_are_down() {
+        let mut m = Melee::default();
+        assert!(m.settled());
+        let guard = |defense| Action {
+            on_foot: true,
+            defense,
+            ..Default::default()
+        };
+        m.advance(guard(4), 0.02);
+        assert!(m.settled());
+        for _ in 0..100 {
+            m.advance(guard(0), 0.02);
+            assert!(!m.settled());
+        }
+        for _ in 0..10 {
+            m.advance(guard(0), 0.02);
+        }
+        assert!(m.settled() && m.stance < 0.01);
     }
 
     #[test]

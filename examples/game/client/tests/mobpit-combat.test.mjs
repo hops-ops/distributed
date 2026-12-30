@@ -1,8 +1,43 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BUTTON } from '#mobpit';
+import { BUTTON, PIT_RULES } from '#mobpit';
+import { chargeButtons, chargeFireTime } from '../src/mobpit/charges.ts';
 import { InputSampler } from '../src/shared/input.ts';
-import { pitButtons } from '../src/mobpit/combat.ts';
+import { pitButtons, SwingCue } from '../src/mobpit/combat.ts';
+
+test('a confirmed swing between frames draws once at the same footing, never after a fall or handoff', () => {
+	const body = { x: -1.5, y: 4.5, z: -2.8, face: 0, swing: 0, dead: false };
+	const cue = new SwingCue();
+	const begin = () => cue.observe({ ...body, face: -Math.PI, swing: PIT_RULES.swingFrames }, 0);
+	begin();
+	cue.observe({ ...body, swing: 1 }, 167);
+	cue.observe(body, 200);
+	assert.equal(cue.missedFace(body, 420), -Math.PI);
+	assert.equal(cue.missedFace(body, 430), undefined);
+	begin();
+	assert.equal(cue.missedFace({ ...body, swing: 4 }, 67), undefined);
+	cue.observe({ ...body, swing: 1 }, 167);
+	assert.equal(cue.missedFace(body, 201), undefined);
+	for (const change of [{ z: 0 }, { x: -2 }, { dead: true }, { delay: 1200 }, { handoff: true }]) {
+		cue.reset();
+		begin();
+		cue.observe(body, 200);
+		if (change.handoff) cue.reset();
+		assert.equal(cue.missedFace({ ...body, ...change }, change.delay ?? 420), undefined);
+	}
+});
+
+test('ground charges override a held guard, preserve movement and share one fire cooldown', () => {
+	const held = BUTTON.jump | BUTTON.dash | BUTTON.bedOne | BUTTON.aim | BUTTON.noComp;
+	const base = BUTTON.jump | BUTTON.dash | BUTTON.bedTwo | BUTTON.fire;
+	for (const [charge, modifier] of [['blast', 0], ['bore', BUTTON.bedOne], ['bomb', BUTTON.noComp]]) {
+		assert.equal(chargeButtons(held, charge, false), base | modifier);
+		assert.equal(chargeButtons(held, charge, true), base | modifier | BUTTON.aim);
+		const cooldown = charge === 'bomb' ? PIT_RULES.bombCooldown : PIT_RULES.fireCooldown;
+		const next = chargeFireTime(700, charge) + PIT_RULES.fireCooldown * 1000 / 30;
+		assert.ok(Math.abs(next - (700 + cooldown * 1000 / 30)) < 1e-6);
+	}
+});
 
 const foot = { air: 0, travel: 0, dash: 0, cd: 0, dead: false };
 const keys = (target, code, type = 'keydown') => target.dispatchEvent(Object.assign(new Event(type), { code }));

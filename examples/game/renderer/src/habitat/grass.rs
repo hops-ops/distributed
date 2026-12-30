@@ -128,6 +128,14 @@ impl Survey {
         if !cuts.is_empty() {
             let data = Arc::make_mut(&mut page);
             for (i, [x, y], _) in cuts.posts() {
+                // Physics includes a two-metre apron owned by the next
+                // room. Its roots belong to that room's 81×81 page.
+                if x.abs().max(y.abs()) > HALF {
+                    continue;
+                }
+                if cuts.keeps_surface(i) {
+                    continue;
+                }
                 let [col, row] = [x, y].map(|a| ((a + HALF) / TERRAIN_CELL) as usize);
                 let at = (row * SIDE + col) * 8;
                 data[at..at + 4].copy_from_slice(&terrain.heights[i].to_le_bytes());
@@ -189,6 +197,38 @@ mod tests {
                 .collect();
             assert_eq!(pages, (0..MAX_ROOMS).collect());
             assert_eq!(slot(x - 2, y), slot(x + 3, y));
+        }
+    }
+
+    #[test]
+    fn doorway_damage_stops_at_the_page_edge_on_all_four_sides() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 0,
+            y: 0,
+        };
+        for (_, (dx, dy)) in game_sim::mobpit::DOORWAYS {
+            let mut room = game_sim::mobpit::RoomMovement::new(ctx);
+            let (x, y) = (19.8 * dx as f32, 19.8 * dy as f32);
+            let z = room.terrain().surface(x, y).unwrap().0;
+            assert!(room.excavate([x, y, z]));
+            let cuts = room.cuts();
+            assert!(cuts
+                .posts()
+                .any(|(_, [x, y], _)| x.abs().max(y.abs()) > HALF));
+            let mut page = Survey {
+                base: vec![1u8; PAGE_BYTES].into(),
+                ..Default::default()
+            };
+            page.excavate(&room.terrain(), cuts);
+            for (i, sample) in page.upload.unwrap().as_chunks::<8>().0.iter().enumerate() {
+                let [u, v] = [i % SIDE, i / SIDE].map(|n| n as f32 * TERRAIN_CELL - HALF);
+                assert_eq!(
+                    sample[4..] == [0; 4],
+                    cuts.vertex_depth(u, v) > 0.,
+                    "{dx},{dy} at {u},{v}"
+                );
+            }
         }
     }
 

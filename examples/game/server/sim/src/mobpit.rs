@@ -82,7 +82,8 @@ pub struct PitInput {
     /// A sow request uses the high seven bits for the one-based seed
     /// and bed. Both codes must be present in the same command frame.
     /// Bed one with the seed code zero is reserved for [`PitInput::guard`].
-    /// Bed two and no seed with FIRE requests an impact charge.
+    /// Bed two and no seed with FIRE requests an impact charge, and a
+    /// demolition charge with NO_COMP as well.
     /// Bed two, no seed and NO_COMP alone select a stationary wardrobe frame.
     #[buttons(
         dash,
@@ -249,10 +250,21 @@ impl PitInput {
         self.buttons & Self::JUMP != 0
     }
 
-    /// Fire with the otherwise unused second bed and no seeds launches
-    /// a ground charge. A guard, fitting or sow command cannot set it.
+    /// FIRE and the second bed bit with no seed launch a ground charge.
+    /// A guard, fitting or sow command cannot set it.
     pub fn charge(self) -> bool {
-        self.fire() && self.buttons & !(Self::SEED_ONE - 1) == Self::BED_TWO
+        self.fire() && self.buttons & !(Self::BED_ONE | (Self::SEED_ONE - 1)) == Self::BED_TWO
+    }
+
+    /// Firing with both bed bits and no seed is a directed cut. Neither
+    /// the ready nor fitting frames can include FIRE.
+    pub fn bore(self) -> bool {
+        self.charge() && self.buttons & Self::BED_ONE != 0
+    }
+
+    /// The demolition modifier is exclusive to an ordinary impact charge.
+    pub fn bomb(self) -> bool {
+        self.charge() && self.buttons & (Self::NO_COMP | Self::BED_ONE) == Self::NO_COMP
     }
 
     /// A ranged shot this frame.
@@ -403,9 +415,11 @@ pub struct RoomMovement {
     solids: SkiffClearance,
     ground: Colliders,
     damage: city::Damage,
+    debris: Vec<city::CitySolid>,
     layout: PitRoomLayout,
     original: Option<Heightfield>,
     excavation: earth::Excavation,
+    borders: earth::Borders,
     dry: earth::DryCuts,
     /// How many of the ground's colliders never change. The stones of the
     /// ruin come after them.
@@ -461,6 +475,7 @@ impl RoomMovement {
             village,
             solids: SkiffClearance::new(context, &layout, &sites),
             damage: city::Damage::default(),
+            debris: Vec::new(),
             firm: ground.len(),
             stood: (0, None),
             stands: Vec::new(),
@@ -472,6 +487,7 @@ impl RoomMovement {
             layout,
             original: None,
             excavation: earth::Excavation::default(),
+            borders: Default::default(),
             dry: earth::DryCuts::default(),
             sealed: yard::sealed(at),
             portal: if yard::practice(at) {
@@ -498,6 +514,14 @@ impl RoomMovement {
                 street::fixtures(&mut self.ground, &self.damage);
             }
             add_city(&mut self.ground, &self.layout.city, &self.damage);
+            self.debris.clear();
+            if !self.layout.city.is_empty() && !self.damage.bytes().is_empty() {
+                let c = self.context;
+                for b in city::buildings(c.seed, (c.x, c.y)) {
+                    b.debris(&self.damage, |p| self.debris.push(b.world(p)));
+                }
+                add_city(&mut self.ground, &self.debris, &self.damage);
+            }
             if let Some(plan) = &self.ruin {
                 for (solid, base) in report.standing(plan, &mut self.stands) {
                     self.ground.push_with_base(solid, base);
@@ -511,7 +535,15 @@ impl RoomMovement {
         }
         self.curb = self.ground.len();
         self.parking = street::Parking::read(&self.context, &report.parking);
+        self.install_loose();
+    }
+
+    /// The curb follows the last piece of rubble. Always replace both
+    /// inventories above it when a car, wall or earthen arch changes.
+    fn install_loose(&mut self) {
+        self.ground.truncate(self.curb.max(self.firm));
         self.parking.install(&mut self.ground);
+        self.excavation.install_roofs(&mut self.ground);
     }
 
     /// This room as far as a client has been told about it.
@@ -602,11 +634,47 @@ impl RoomMovement {
     /// Where a creature of radius `r` gets to that sets out for `to`. It never
     /// climbs, so it goes along the foot of a cliff in its way.
     pub fn tread(&self, from: [f32; 2], to: [f32; 2], r: f32) -> [f32; 2] {
-        let bed = |p| self.ground.terrain()?.height_at(p);
+        self.tread_at(from, to, r, f32::INFINITY, 1.5)
+    }
+
+    /// An actor on the road stays on the road. One approaching from
+    /// below follows the tunnel floor underneath the same point.
+    pub fn tread_at(
+        &self,
+        from: [f32; 2],
+        to: [f32; 2],
+        r: f32,
+        feet: f32,
+        height: f32,
+    ) -> [f32; 2] {
+        let bed = |p| {
+            let floor = self.ground.terrain()?.height_at(p)?;
+            if self.excavation.has_gallery() {
+                if let Some(g) = self
+                    .ground
+                    .ground_below(p, feet + STONE_STEP + TOUCH, LAYER_SOIL)
+                {
+                    if g.height > floor.0 {
+                        return Some((g.height, g.normal));
+                    }
+                }
+            }
+            Some(floor)
+        };
         let Some((z, _)) = bed(from) else {
             return to;
         };
         let free = |[x, y]: [f32; 2]| {
+            // A large creature cannot squeeze through an opening in
+            // the bank that only admits a player or a smaller pursuer.
+            if height > 1.5
+                && self.excavation.has_gallery()
+                && self
+                    .ground
+                    .stops(from, [x, y], 0.8 * r, [z + 1.5, z + height], LAYER_SOIL)
+            {
+                return false;
+            }
             // Low stones it steps over, and it ducks under high ones.
             let body = [z + 0.5, z + 1.5];
             !self
@@ -1799,7 +1867,9 @@ pub const LAYER_PARKED: u32 = 1 << 6;
 /// A standing roadside post, light, hydrant or bin.
 pub const LAYER_FIXTURE: u32 = 1 << 7;
 /// Solid scenery shared by swept melee, laser termination and walking.
-pub const STREET_SOLIDS: u32 = LAYER_PIECE | LAYER_PARKED | LAYER_FIXTURE;
+pub const STREET_SOLIDS: u32 = LAYER_PIECE | LAYER_PARKED | LAYER_FIXTURE | LAYER_SOIL;
+/// Load-bearing soil that can be walked over or passed under.
+pub const LAYER_SOIL: u32 = 1 << 9;
 /// Pieces that give way to a body, but not to a blade or a shot: wool, and
 /// what lies there that is light.
 pub const LAYER_SOFT: u32 = 1 << 8;
@@ -1809,6 +1879,18 @@ pub const LASER_MASK: u32 = !LAYER_HOLE;
 pub const LASER_ENDS: u32 = LAYER_BARRIER | STREET_SOLIDS | LAYER_SOFT;
 /// What can be stood on: everything but the laser barrier, and the stones.
 pub const GROUND_MASK: u32 = !(LAYER_BARRIER | STREET_SOLIDS | LAYER_SOFT);
+
+/// The terrain or ramp below a walkable cap is still a valid floor.
+/// Always survey from the actor's level when projecting an attack.
+pub fn floor_from(ground: &Colliders, point: [f32; 2], feet: f32) -> Option<f32> {
+    let bed = ground.ground_at(point, GROUND_MASK)?.height;
+    Some(
+        ground
+            .ground_below(point, feet + STONE_STEP, LAYER_SOIL)
+            .map_or(bed, |roof| bed.max(roof.height)),
+    )
+}
+
 /// How high the laser barrier reaches (m): above any shot's whole range.
 const BARRIER_HEIGHT: f32 = 1000.0;
 /// Height of the room walls and obstacles a laser meets (m).
@@ -2596,6 +2678,77 @@ const GROUNDS_KEPT: usize = 9;
 /// WASM copy must match the native one bit for bit).
 #[game_pure(FloorPatchFn)]
 pub fn floor_patch(patch: &FloorPatch) -> Vec<f32> {
+    floor_patch_from(patch, f32::INFINITY)
+}
+
+/// Project a combat marker on the same level as its owner. A roof
+/// overhead must neither lift a marker nor hide it from players below.
+pub fn floor_patch_from(patch: &FloorPatch, feet: f32) -> Vec<f32> {
+    sample_patch(patch, feet, None, |_, _, bed| bed)
+}
+
+/// Height through a standing player's torso used to check combat cover.
+pub const STRIKE_HEIGHT: f32 = 0.9;
+
+/// Project a strike or a slam from its owner's body. Suppress the
+/// part of a marker across rock that would also stop the real blow.
+pub fn attack_patch(patch: &FloorPatch, feet: f32, rise: f32) -> Vec<f32> {
+    sample_patch(
+        patch,
+        feet,
+        Some([patch.x, patch.y, feet + rise]),
+        |_, _, bed| bed,
+    )
+}
+
+/// A combat marker on a particular floor in the fallback client.
+#[derive(Debug, Clone, Copy, GameRecord)]
+pub struct MarkerPatch {
+    /// Polar grid shared with the native renderer.
+    pub patch: FloorPatch,
+    /// Elevation of the attacker.
+    pub feet: f32,
+    /// Attacking mob's height in metres, or zero for a player swing.
+    pub mob_height: f32,
+}
+
+/// Apply the same cover and vertical reach as a live attack. Resolve water
+/// here so the browser never draws a floating sheet inside a dry tunnel.
+#[game_pure(MarkerPatchFn)]
+pub fn marker_patch(marker: &MarkerPatch) -> Vec<f32> {
+    let &MarkerPatch {
+        patch,
+        feet,
+        mob_height,
+    } = marker;
+    let slam = mob_height > 0.;
+    let rise = if slam {
+        mob_height * 0.5
+    } else {
+        STRIKE_HEIGHT
+    };
+    let source = [patch.x, patch.y, feet + rise];
+    sample_patch(&patch, feet, Some(source), |ctx, p, bed| {
+        if slam && !living::within_slam_height(feet, mob_height, bed) {
+            return TERRAIN_HOLE;
+        }
+        let level = BASIN.level();
+        if bed >= level + 0.025 || earth::sealed(ctx, p) {
+            bed
+        } else if slam && level - bed > living::SWIM_DEPTH {
+            TERRAIN_HOLE
+        } else {
+            level + 0.025
+        }
+    })
+}
+
+fn sample_patch(
+    patch: &FloorPatch,
+    feet: f32,
+    source: Option<[f32; 3]>,
+    project: impl Fn(PitRoomContext, [f32; 2], f32) -> f32,
+) -> Vec<f32> {
     GROUNDS.with(|grounds| {
         let mut grounds = grounds.borrow_mut();
         let mut height = |x: f32, y: f32| {
@@ -2610,6 +2763,11 @@ pub fn floor_patch(patch: &FloorPatch) -> Vec<f32> {
                 return TERRAIN_HOLE;
             }
             let key = (patch.seed, rx, ry);
+            let ctx = PitRoomContext {
+                seed: patch.seed,
+                x: rx,
+                y: ry,
+            };
             let i = match grounds.iter().position(|(k, _)| *k == key) {
                 Some(i) => i,
                 None => {
@@ -2617,29 +2775,32 @@ pub fn floor_patch(patch: &FloorPatch) -> Vec<f32> {
                         grounds.remove(0);
                     }
                     let mut ground = room_ground(patch.seed, (rx, ry));
-                    earth::known(
-                        &PitRoomContext {
-                            seed: patch.seed,
-                            x: rx,
-                            y: ry,
-                        },
-                        |cuts| {
-                            if let Some(field) = ground.terrain() {
-                                let field = cuts.field(field);
-                                ground =
-                                    std::mem::take(&mut ground).with_terrain(field, LAYER_FLOOR);
-                            }
-                        },
-                    );
+                    earth::known(&ctx, |cuts| {
+                        if let Some(field) = ground.terrain().filter(|_| !cuts.is_empty()) {
+                            let field = cuts.field(field);
+                            ground = std::mem::take(&mut ground).with_terrain(field, LAYER_FLOOR);
+                            cuts.install_roofs(&mut ground);
+                        }
+                    });
                     grounds.push((key, ground));
                     grounds.len() - 1
                 }
             };
             let local = [x - dx as f32 * ROOM_SIZE, y - dy as f32 * ROOM_SIZE];
-            grounds[i]
-                .1
-                .ground_at(local, GROUND_MASK)
-                .map_or(TERRAIN_HOLE, |g| g.height)
+            let ground = &grounds[i].1;
+            let Some(bed) = floor_from(ground, local, feet) else {
+                return TERRAIN_HOLE;
+            };
+            if let Some(from) = source.filter(|_| dx == 0 && dy == 0) {
+                let mut screened = false;
+                earth::known(&ctx, |cuts| {
+                    screened = cuts.screens(ground, from, [x, y, bed + STRIKE_HEIGHT]);
+                });
+                if screened {
+                    return TERRAIN_HOLE;
+                }
+            }
+            project(ctx, local, bed)
         };
         let rings = usize::from(patch.rings.clamp(1, 16));
         let dirs = ring_dirs(usize::from(patch.segments));
@@ -3490,6 +3651,29 @@ pub fn wake_allowed(from: (i32, i32), to: (i32, i32)) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ground_charges_do_not_alias_any_other_command() {
+        for buttons in 0..=u16::MAX {
+            let frame = PitInput {
+                buttons,
+                ..Default::default()
+            };
+            let firing = frame.fire() && buttons & PitInput::BED_TWO != 0;
+            let seeded = buttons & (PitInput::BED_ONE - PitInput::SEED_ONE) != 0;
+            assert_eq!(frame.charge(), firing && !seeded, "{buttons:#x}");
+            if !frame.charge() {
+                assert!(!frame.bomb() && !frame.bore());
+                continue;
+            }
+            assert!(frame.controls().charge() && !frame.guard());
+            assert!(frame.firearm().is_none() && frame.sowing().is_none());
+            assert!(frame.fitting().is_none() && frame.companion().is_none() && !frame.ready());
+            let drill = buttons & PitInput::BED_ONE != 0;
+            assert_eq!(frame.bore(), drill);
+            assert_eq!(frame.bomb(), !drill && buttons & PitInput::NO_COMP != 0);
+        }
+    }
+
     #[test]
     fn a_fitting_frame_has_no_movement_or_combat_side_effects() {
         let change = PitInput {
