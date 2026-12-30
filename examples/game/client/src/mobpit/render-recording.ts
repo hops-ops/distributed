@@ -49,6 +49,18 @@ export type RenderFrame = {
 	commands: Call[];
 };
 
+/** Delay before this pose. Live draws clamp animation at 50 ms while
+ * sync retains the interval between player samples. Skip extended idle
+ * time without changing either input to Rust. */
+export function presentationDelay(frame?: RenderFrame) {
+	if (!frame) return 0;
+	for (let i = frame.commands.length - 1; i >= 0; i--) {
+		const [name, , elapsed] = frame.commands[i];
+		if (name === 'sync' && typeof elapsed === 'number' && elapsed >= 0) return Math.min(1000, elapsed);
+	}
+	return frame.ms;
+}
+
 export type RenderRecording = CaptureOptions & {
 	format: 'mobpit-view-1';
 	frames: RenderFrame[];

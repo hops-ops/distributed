@@ -1,6 +1,13 @@
 import type { GpuFrameSample, GpuPassProfiler } from '@hops-ops/distributed/game';
 
 export const tierNames = ['low', 'medium', 'high', 'ultra'] as const;
+/** The controller's screen tier can be zero for a shot without tiered film. */
+export function filmName(film: ArrayLike<number>) {
+	if (!film[7]) return 'off';
+	if (film[14]) return 'basic';
+	return film[17] ? 'legacy' : tierNames[film[3]];
+}
+
 export const stages = ['final', 'depth', 'normals', 'indirect', 'reflection', 'air', 'probes',
 	'obscurance', 'bloom', 'exposure', 'radiance'] as const;
 const temporalModes = ['off', 'native', 'upscale'] as const;
@@ -95,13 +102,15 @@ export class QualitySamples {
 	private blocked = false;
 	private phase: 'fresh' | 'visible' | 'suspended' = 'fresh';
 	private lastId = 0;
-	private ready?: [number, number, number, boolean];
+	// Two hardware frames can finish between animation callbacks. Preserve
+	// each observation, including which submission waited for a queue slot.
+	private ready: [number, number, number, boolean][] = [];
 
 	reset() {
 		if (this.phase === 'visible') this.phase = 'suspended';
 		this.pending.clear();
 		this.blocked = false;
-		this.ready = undefined;
+		this.ready.length = 0;
 		this.lastId = 0;
 	}
 
@@ -115,28 +124,36 @@ export class QualitySamples {
 	complete(at: number, elapsed: number) {
 		const sample = this.pending.get(at);
 		this.pending.delete(at);
-		if (sample && (!this.ready || this.ready[0] < at)) this.ready = [at, sample[0], elapsed, sample[1]];
+		if (sample) this.ready.push([at, sample[0], elapsed, sample[1]]);
 	}
 
 	/** The last complete pass sample can trail the queue fence by a frame.
 	 * Never count the same measurement twice when readback slots are busy. */
 	apply(view: QualityView, profiler?: GpuPassProfiler) {
-		if (!this.ready || !view.observeQuality) return;
-		const [at, cpu, queue, deferred] = this.ready;
-		this.ready = undefined;
+		if (!this.ready.length) return;
+		if (!view.observeQuality) {
+			this.ready.length = 0;
+			return;
+		}
+		if (this.ready.length > 1) this.ready.sort((a, b) => a[0] - b[0]);
 		const frame = profiler?.snapshot().frames.at(-1);
 		if (this.phase === 'suspended') {
 			// Clear the Rust pressure window once on resumption. A short
 			// wardrobe visit can be shorter than its idle timeout. Never
 			// invoke a detached renderer from a visibilitychange listener.
-			view.observeQuality(at, new Float32Array());
+			view.observeQuality(this.ready[0][0], new Float32Array());
 			this.lastId = frame?.id ?? 0;
 		}
 		this.phase = 'visible';
 		const costs = frame && frame.id > this.lastId ? costsForBudget(frame) : [];
 		if (frame) this.lastId = frame.id;
-		if (view.observeQuality(at, new Float32Array([cpu, queue, Number(deferred), ...costs]))) {
-			return view.filmStats?.().slice(0, 4);
+		let changed = false;
+		for (let i = 0; i < this.ready.length; i++) {
+			const [at, cpu, queue, deferred] = this.ready[i];
+			const timing = i === this.ready.length - 1 ? costs : [];
+			if (view.observeQuality(at, new Float32Array([cpu, queue, Number(deferred), ...timing]))) changed = true;
 		}
+		this.ready.length = 0;
+		if (changed) return view.filmStats?.().slice(0, 4);
 	}
 }

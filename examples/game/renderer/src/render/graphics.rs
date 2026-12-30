@@ -69,6 +69,12 @@ impl Graphics {
         self.eye = None;
     }
 
+    /// Explicit lighting edits can arrive while simulation time is paused.
+    /// Reuse geometry access and visibility paths on the next presentation.
+    pub fn relight(&mut self) {
+        self.refresh_at = 0.;
+    }
+
     pub fn room_changed(&mut self, x: i32, y: i32) {
         if self.eye.is_none() {
             return;
@@ -208,7 +214,7 @@ impl Graphics {
         let extent = Vector3::new(9., 3., 9.);
         let center = origin + subject + (eye - subject).clamp(-extent, extent);
         // Refresh dynamic irradiance at most ten times per simulation second.
-        // Cuts, handoffs and edits always refresh before the next presentation.
+        // Cuts, handoffs and explicit edits can also refresh on a paused frame.
         if self.origin == origin
             && env.time < self.refresh_at
             && env.time >= self.refresh_at - 0.11
@@ -394,11 +400,12 @@ impl PitRenderer {
     /// Geometry, lights, shadows and film, logical and physical transient
     /// targets, transient bytes, stages, active lights reaching probes, lit
     /// probes, rebuilt cells, uploads, inspection index, effect mask and
-    /// optional-pipeline fallback flag, blocked probe paths and new segment tests.
+    /// optional-pipeline fallback flag, blocked probe paths, new segment tests
+    /// and whether the shot uses the original photographic finish.
     #[wasm_bindgen(js_name = filmStats)]
     pub fn film_stats(&self) -> Vec<u32> {
         let inner = self.inner.borrow();
-        let mut stats = vec![0; 17];
+        let mut stats = vec![0; 18];
         stats[14] = u32::from(inner.graphics.fallback.is_some());
         for (dst, level) in stats
             .iter_mut()
@@ -415,6 +422,7 @@ impl PitRenderer {
                 .min(u64::from(u32::MAX)) as u32;
             stats[7] = shot.plan.steps().len() as u32;
             stats[12] = shot.film.inspect as u32;
+            stats[17] = u32::from(shot.film.tier.is_none());
             stats[13] = u32::from(shot.has(Pass::Indirect))
                 | u32::from(shot.has(Pass::Reflection)) << 1
                 | u32::from(shot.has(Pass::Air)) << 2;

@@ -3,8 +3,8 @@ import { FramePacing, mountWithGpuTiming, profileGpuPasses, type GpuPassProfiler
 import { avatarLoader, type AvatarBindings } from './avatars.ts';
 import { rendererScript, rendererWasm, type RendererBindings } from './renderer-assets.ts';
 import { passCosts, saveFile, type InstrumentedView } from './render-inspector.ts';
-import { comparisonWindow, maxRecordingBytes, playFrame, recordingFromJson, viewSoil, type RenderRecording, type SoilBinding } from './render-recording.ts';
-import { applyStyle, renderStyle, stages, tierNames } from './render-quality.ts';
+import { comparisonWindow, maxRecordingBytes, playFrame, presentationDelay, recordingFromJson, viewSoil, type RenderRecording, type SoilBinding } from './render-recording.ts';
+import { applyStyle, filmName, renderStyle, stages, tierNames } from './render-quality.ts';
 import { scenes, referenceRecording } from './replay-scenes.ts';
 
 interface View extends InstrumentedView {
@@ -16,6 +16,7 @@ interface View extends InstrumentedView {
 	restoreCamera(sample: Float64Array): void;
 	setRecordedDisplay?(width: number, height: number, density: number): void;
 	readback(): Promise<Uint8Array>;
+	spareShaders?(): void;
 	free(): void;
 }
 interface Bindings extends RendererBindings, AvatarBindings, SoilBinding {
@@ -156,7 +157,7 @@ function showCounters(costs: ReturnType<typeof passCosts>) {
 		row('History resets', temporal[6]);
 	}
 	if (film[7]) {
-		row('Screen effects', film[14] ? 'Basic' : tierNames[film[3]]);
+		row('Screen effects', filmName(film));
 		row('Scratch images', portion(film[5], film[4]));
 		if (film[11]) row('Lit probes', film[9]);
 		if (film[15]) row('Blocked probe paths', film[15]);
@@ -255,7 +256,7 @@ function drawFrame() {
 	// original row in case a new clip starts before completion.
 	const row = benchmark ? draws.at(-1) : undefined;
 	const queued = pacing?.submitted(undefined, row ? (_, elapsed) => { row.queue = elapsed; } : undefined);
-	elapsed += frame.ms;
+	elapsed += presentationDelay(recording.frames[index + 1]);
 	position.dataset.frame = String(++index);
 	seek.valueAsNumber = index;
 	if (index === 1) seek.disabled = busy || benchmark;
@@ -264,9 +265,13 @@ function drawFrame() {
 	if (!playing || index % 15 === 0) report();
 	if (!playing) {
 		const current = device;
-		void (queued ?? current?.queue.onSubmittedWorkDone())?.then(() => {
-			if (device === current) report();
-		}, () => {});
+		const refresh = () => {
+			if (device !== current || playing) return;
+			// A queue fence can finish before the last profiler map.
+			if (profiler?.snapshot().inFlight) requestAnimationFrame(refresh);
+			else report();
+		};
+		void (queued ?? current?.queue.onSubmittedWorkDone())?.then(refresh, () => {});
 	}
 }
 
@@ -404,6 +409,11 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 			install ??= avatarLoader(signal, () => view, module.prepareAvatars);
 			if (recording.avatars === 0 && (!await install(view) || signal.aborted)) return;
 		}
+		// Hardware captures and built-in clips omit the software-specific
+		// shader switch. Match the live view before the first pose sync.
+		if (softwareAdapter(device) && !recording.frames[0].commands.some(([key]) => key === 'spareShaders')) {
+			view.spareShaders?.();
+		}
 		show();
 		busy = false;
 		stopAt = Math.min(benchmark && params.has('paired') ? warmup : hold, recording.frames.length);
@@ -532,6 +542,7 @@ Object.assign(window, { replay: {
 		const frames = profile?.frames ?? [];
 		return {
 			...profile,
+			software: softwareAdapter(device),
 			startup,
 			work: passCosts(benchmark ? frames.filter(f => f.id > warmup) : frames),
 			...counters()

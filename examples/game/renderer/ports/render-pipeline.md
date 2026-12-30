@@ -187,7 +187,9 @@ Omit `MOBPIT_RENDER_END` to run to the last frame. The selected prefix
 must have at least 16 frames. The player reconstructs state from the
 beginning, scoring up to 180 frames in whole blocks of 15 at the end.
 For shorter recordings it reserves about a quarter for setup when possible.
-Recorded sessions keep their own timing and resizes. The report marks the
+The player waits for the next recorded pose interval, skipping idle time
+beyond one second per gap. The original pose intervals, resizes and
+animation deltas (capped at 50 ms by the game) still reach Rust. The report marks the
 midpoint and last frame without assuming when the camera moved. It includes
 the input checksum and rendered images. Keep those images private if they
 show sensitive play. Only the local player needs the source recording.
@@ -224,7 +226,10 @@ Paths under the workspace target directory stay out of version control.
   timestamps are supported.
 - `MOBPIT_RENDERER` supplies a candidate outside the public folder.
   The film and motion fixtures can also use this override.
-  `MOBPIT_BASE_QUERY` can set the baseline's options separately.
+  `MOBPIT_BASE_QUERY` can set the baseline's options separately. If you set
+  `profile=off`, use it for both. The runner snapshots both Wasm files and
+  their JavaScript bindings at launch and records their checksums. Paired
+  builds must agree on timestamp support, device and output dimensions.
   `MOBPIT_BASE_LABEL` and `MOBPIT_RENDER_LABEL` name the builds in the report.
   `MOBPIT_RENDER_ROUNDS=3` repeats the pairs and changes starting order.
   An input checksum prevents pooling clips with different presentation
@@ -250,7 +255,9 @@ Paths under the workspace target directory stay out of version control.
   The live game never waits for timestamp slots. Only this offline
   benchmark waits to avoid losing the costliest frames.
 - Check the [SDK measurement definitions](../../../../js/README.md#profiling-webgpu-frames)
-  before interpreting memory, uploads or triangles. Direct and indirect
+  before interpreting memory, uploads or triangles. The peak can include
+  the staging buffer for a mid-run screenshot (3.52 MiB at 1280×720).
+  Direct and indirect
   counts are separate. The latter use the GPU's actual argument buffers
   after instance culling. The combined total is unavailable when any
   indirect arguments could not be read. Compare multiple runs on an idle
@@ -270,7 +277,7 @@ Both views expose the following Rust counters.
 
 | Array | Entries in order |
 |---|---|
-| `film` | Geometry, light, shadow and screen tiers (0–3), logical scratch images, physical slots, scratch bytes, stages, probe sources, illuminated probes, rebuilt cells, uploads, inspection index, effect bits (bounce 1, reflections 2, scattering 4), optional shader fallback, blocked emitter-to-probe paths, newly tested paths |
+| `film` | Geometry, light, shadow and screen tiers (0–3), logical scratch images, physical slots, scratch bytes, stages, probe sources, illuminated probes, rebuilt cells, uploads, inspection index, effect bits (bounce 1, reflections 2, scattering 4), optional shader fallback, blocked emitter-to-probe paths, newly tested paths, original finish flag |
 | `temporal` | Mode, scene width and height, output width and height, samples, resets, moving instances, matched poses, deformed instances, invalidated regions, GPU motion commands, mirrored geometry bytes, instances using a custom displacement shader |
 | `visibility` | [Meshlets, page uploads, compacted patches and trees, queued rooms](../../../../distributed_game_three/visibility.md) |
 | `lights` | [Source count, selection, occupied clusters, overflow and storage](../../../../distributed_game_three/lighting.md) |

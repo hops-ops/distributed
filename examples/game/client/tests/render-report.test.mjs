@@ -28,3 +28,18 @@ test('repeated comparisons need exactly one candidate for the same recorded view
 	assert.throws(() => comparisons([a, { ...b, inputs: 'different' }]), /Different/);
 	assert.throws(() => comparisons([a, b, ...[a, b].map(r => ({ ...r, round: 2, inputs: 'changed' }))]), /Different/);
 });
+
+test('comparisons keep timing conditions and each renderer binary fixed', () => {
+	for (const change of [{ paired: false }, { width: 1 }, { graphics: { timestamps: true } },
+		{ graphics: { timestamps: false } }, { architecture: 'other' }]) {
+		assert.throws(() => comparisons([a, { ...b, ...change }]), /Incompatible/);
+	}
+	const first = { ...a, binary: { sha256: 'old', bindingsSha256: 'one' } };
+	const second = { ...b, binary: { sha256: 'new', bindingsSha256: 'two' } };
+	const again = { ...second, round: 2 };
+	for (const key of ['sha256', 'bindingsSha256']) {
+		const binary = { ...first.binary, [key]: 'swapped' };
+		assert.throws(() => comparisons([first, second, { ...first, round: 2, binary }, again]), /changed/);
+	}
+	assert.equal(comparisons([first, second, { ...first, round: 2 }, again])[0].rounds.length, 2);
+});

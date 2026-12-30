@@ -1,6 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { QualitySamples, initialTier, liveRenderStyle, renderStyle } from '../src/mobpit/render-quality.ts';
+import { QualitySamples, filmName, initialTier, liveRenderStyle, renderStyle } from '../src/mobpit/render-quality.ts';
+
+test('screen effects distinguish the original finish, fallback and cheapest fixed tier', () => {
+	const film = new Uint32Array(18);
+	assert.equal(filmName(film), 'off');
+	film[7] = 5;
+	assert.equal(filmName(film), 'low');
+	film[17] = 1;
+	assert.equal(filmName(film), 'legacy');
+	film[14] = 1;
+	assert.equal(filmName(film), 'basic');
+});
 
 test('a stale game URL keeps valid choices without breaking live startup', () => {
 	const query = new URLSearchParams('temporal=upscale&quality=custom&inspect=old&indirect=0');
@@ -61,4 +72,28 @@ test('budget samples follow submitted frames, ignore detached queues and count a
 	samples.complete(220, 8);
 	samples.apply(view, profiler);
 	assert.deepEqual(observed.slice(2), [[200], [200, 4, 6, 0], [220, 5, 8, 0]]);
+});
+
+test('both hardware queue completions count even when one callback follows a missed refresh', () => {
+	const samples = new QualitySamples();
+	const rows = [];
+	const view = { observeQuality: (at, sample) => { rows.push([at, ...sample]); return at === 20; },
+		filmStats: () => new Uint32Array([2, 2, 2, 1]) };
+	const profiler = { snapshot: () => ({ frames: [{ id: 9, passMs: 12, passes: [] }] }) };
+	samples.defer();
+	samples.submit(20, 5);
+	samples.submit(28, 6);
+	samples.complete(20, 21);
+	samples.complete(28, 13);
+	assert.deepEqual(Array.from(samples.apply(view, profiler) ?? []), [2, 2, 2, 1]);
+	assert.deepEqual(rows, [[20, 5, 21, 1], [28, 6, 13, 0, 12, 0, 0, 0]]);
+	samples.apply(view, profiler);
+	// Discard a completed pair if the view is hidden before the next draw.
+	samples.submit(44, 5);
+	samples.submit(52, 5);
+	samples.complete(44, 21);
+	samples.complete(52, 13);
+	samples.reset();
+	samples.apply(view);
+	assert.equal(rows.length, 2);
 });

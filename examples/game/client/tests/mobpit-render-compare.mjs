@@ -35,18 +35,29 @@ const range = take ? comparisonWindow(recordingFromJson(await readFile(take, 'ut
 const names = take ? ['capture'] : selected.length ? [...new Set(selected)] : Object.keys(scenes);
 if (!take) for (const name of names) assert.ok(Object.hasOwn(scenes, name), name);
 if (output) await mkdir(output, { recursive: true });
+const beforeQuery = new URLSearchParams(process.env.MOBPIT_BASE_QUERY ?? process.env.MOBPIT_RENDER_QUERY);
+const afterQuery = new URLSearchParams(process.env.MOBPIT_RENDER_QUERY);
+if (baseline) assert.equal(beforeQuery.get('profile') === 'off', afterQuery.get('profile') === 'off',
+	'Both builds must use the same profiling mode');
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+// Hold both halves of the build for every page, including the default
+// candidate. Another build can replace the public files during a long run.
+const binaries = new Map();
+for (const build of builds) {
+	const directory = build === 'before' ? baseline : candidate ?? 'public/mobpit-renderer';
+	const [js, wasm] = await Promise.all([
+		readFile(resolve(directory, 'mobpit_renderer.js'), 'utf8'),
+		readFile(resolve(directory, 'mobpit_renderer_bg.wasm'))
+	]);
+	const label = build === 'before' ? process.env.MOBPIT_BASE_LABEL : process.env.MOBPIT_RENDER_LABEL;
+	const info = { label, bytes: wasm.length, sha256: digest(wasm), bindingsSha256: digest(js) };
+	binaries.set(build, { info, js, wasm });
+}
 process.env.GAME_CODEGEN = 'external';
 const vite = await createServer({ server: { host: '127.0.0.1', port: 0, strictPort: false, watch: null }, logLevel: 'warn',
 	optimizeDeps: { entries: ['mobpit/replay/index.html'] } });
 let browser;
 const reports = [];
-const binaries = new Map();
-for (const build of builds) {
-	const directory = build === 'before' ? baseline : candidate ?? 'public/mobpit-renderer';
-	const bytes = await readFile(resolve(directory, 'mobpit_renderer_bg.wasm'));
-	const label = build === 'before' ? process.env.MOBPIT_BASE_LABEL : process.env.MOBPIT_RENDER_LABEL;
-	binaries.set(build, { label, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
-}
 
 function movingFrame(name) {
 	if (take) return range.middle;
@@ -74,12 +85,10 @@ async function prepare(name, build, round) {
 	page.on('requestfailed', request => console.warn(request.url().slice(0, 140), request.failure()?.errorText));
 	page.on('crash', () => console.error(name, build, 'page crashed'));
 	page.on('console', msg => { if (msg.type() === 'error' || msg.text().startsWith('[replay]')) console.error(msg.text().slice(0, 900)); });
-	const renderer = build === 'before' ? baseline : candidate;
-	if (renderer) {
-		// The reference clips have no pending pointer input. Older
-		// builds expose the same lens angles in orbit coordinates.
-		const js = await readFile(resolve(renderer, 'mobpit_renderer.js'), 'utf8');
-		const compat = `
+	// The reference clips have no pending pointer input. Older
+	// builds expose the same lens angles in orbit coordinates.
+	const { js, wasm } = binaries.get(build);
+	const compat = `
 	if (!PitRenderer.prototype.restoreCamera) {
 		PitRenderer.prototype.restoreCamera = function ([yaw, pitch, distance, , , , lookYaw, lookPitch]) {
 			if (this.view() === 'first') {
@@ -89,11 +98,15 @@ async function prepare(name, build, round) {
 			this.setCamera(yaw - Math.PI / 2, Math.PI / 2 - pitch, distance);
 		};
 	}`;
-		await page.route('**/mobpit_renderer.js', route =>
-			route.fulfill({ body: take ? js : js + compat, contentType: 'application/javascript' }));
-		await page.route('**/mobpit_renderer_bg.wasm', route =>
-			route.fulfill({ path: resolve(renderer, 'mobpit_renderer_bg.wasm'), contentType: 'application/wasm' }));
-	}
+	let loadedJs = false, loadedWasm = false;
+	await page.route(url => url.pathname.endsWith('/mobpit_renderer.js'), route => {
+		loadedJs = true;
+		return route.fulfill({ body: take ? js : js + compat, contentType: 'application/javascript' });
+	});
+	await page.route(url => url.pathname.endsWith('/mobpit_renderer_bg.wasm'), route => {
+		loadedWasm = true;
+		return route.fulfill({ body: wasm, contentType: 'application/wasm' });
+	});
 	await page.addInitScript(() => {
 		const startTime = performance.now();
 		const report = () => {
@@ -105,8 +118,7 @@ async function prepare(name, build, round) {
 		};
 		setInterval(report, 30_000);
 	});
-	const query = new URLSearchParams(build === 'before'
-		? process.env.MOBPIT_BASE_QUERY ?? process.env.MOBPIT_RENDER_QUERY : process.env.MOBPIT_RENDER_QUERY);
+	const query = new URLSearchParams(build === 'before' ? beforeQuery : afterQuery);
 	for (const key of ['capture', 'paired', 'scene', 'end', 'paused']) query.delete(key);
 	if (take) {
 		query.set('capture', '1');
@@ -122,6 +134,9 @@ async function prepare(name, build, round) {
 	}
 	const view = { page, errors, name, build, round, query };
 	await waitForFrame(view, paired ? range.warmup : range.end);
+	assert.ok(loadedJs && loadedWasm, 'Both pinned renderer files must be loaded');
+	view.timestamps = await page.evaluate(() => window.replay.graphics().timestamps);
+	assert.equal(view.timestamps === undefined, query.get('profile') === 'off', 'Requested profiler unavailable');
 	// A large take may be private. Only bring back a digest of the
 	// normalized, actually played inputs. Never include its local name.
 	view.inputs = await page.evaluate(async () => {
@@ -203,8 +218,11 @@ async function collect({ page, name, build, round, query, inputs }) {
 			blockMs: blocks(gpuMs),
 			cpuMs: describe(cpuSamples), cpuSamples, cpuBlocks: blocks(cpuSamples),
 			queueMs: describe(queueSamples), queueSamples, queueBlocks: blocks(queueSamples),
-			passMs: document.getElementById('time').textContent,
-			passes: [...document.querySelectorAll('#passes div')].map(row => [row.firstChild.textContent, row.lastChild.textContent])
+			// The paused panel can precede the final async timestamp map.
+			// Read the completed profile for both the trace and its summary.
+			passMs: graphics.work.ms === undefined ? 'Unavailable' : graphics.work.ms.toFixed(2) + ' ms',
+			passes: graphics.work.passes.slice(0, 9).map(p => [p.name,
+				p.ms === undefined ? (p.draws + p.dispatches) + ' calls' : p.ms.toFixed(2) + ' ms'])
 		};
 	}, { block: paired ? block : 0, warmup: range.warmup, local: !!take });
 	assert.ok(stats.frames === range.end && stats.width > 0 && stats.height > 0);
@@ -216,8 +234,8 @@ async function collect({ page, name, build, round, query, inputs }) {
 		assert.equal(stats.timed, range.scored,
 			name + ' ' + build + ' missing scored GPU samples (' + stats.graphics.dropped + ' dropped total)');
 	}
-	if (process.env.MOBPIT_WEBGPU_SWIFTSHADER !== '1') assert.ok(!stats.isFallbackAdapter, 'hardware WebGPU required');
-	const report = { name, build, round, paired, inputs, chromium: browser.version(), binary: binaries.get(build), moving: paired ? movingFrame(name) : undefined, settings: Object.fromEntries(query), ...stats };
+	if (process.env.MOBPIT_WEBGPU_SWIFTSHADER !== '1') assert.ok(!stats.graphics.software, 'hardware WebGPU required');
+	const report = { name, build, round, paired, inputs, chromium: browser.version(), binary: binaries.get(build).info, moving: paired ? movingFrame(name) : undefined, settings: Object.fromEntries(query), ...stats };
 	assert.ok(!stats.graphics.film[14], 'Optional shader rejected');
 	console.log(JSON.stringify({ ...report, sample: undefined, gpuMs: undefined, cpuSamples: undefined, queueSamples: undefined, graphics: undefined,
 		peakBytes: stats.graphics.resources?.peakBytes, dropped: stats.graphics.dropped }));
@@ -259,6 +277,7 @@ try {
 			}
 			if (!paired) continue;
 			assert.equal(pair[0].inputs, pair[1].inputs, 'The two renderers must receive identical frame inputs');
+			assert.equal(pair[0].timestamps, pair[1].timestamps, 'Timestamp support must match across builds');
 			await checkLens(pair, range.warmup);
 			// Both shots have already rendered every setup frame. Alternate
 			// AB and BA blocks, with no idle time in the measured intervals.

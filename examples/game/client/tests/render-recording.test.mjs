@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { comparisonWindow, captureView, recordingFromJson, playFrame, viewSoil } from '../src/mobpit/render-recording.ts';
+import { comparisonWindow, captureView, presentationDelay, recordingFromJson, playFrame, viewSoil } from '../src/mobpit/render-recording.ts';
 import { referenceRecording, scenes } from '../src/mobpit/replay-scenes.ts';
+
+test('presentation delays use the next pose interval independently of its animation step', () => {
+	const take = [16, 125, 12, 5000].map(elapsed => ({
+		ms: Math.min(50, elapsed), commands: [['sync', '[]', elapsed], ['effects', '[]']]
+	}));
+	assert.deepEqual(take.map((_, i) => presentationDelay(take[i + 1])), [125, 12, 1000, 0]);
+	assert.deepEqual(take.map(frame => frame.ms), [16, 50, 12, 50]);
+	assert.equal(presentationDelay({ ms: 23, commands: [] }), 23);
+});
 
 test('a local comparison keeps the full prefix and scores equal blocks ending at the chosen frame', () => {
 	assert.deepEqual(comparisonWindow(240), { warmup: 60, scored: 180, middle: 150, end: 240 });

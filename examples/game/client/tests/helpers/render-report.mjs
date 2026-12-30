@@ -35,7 +35,20 @@ export function comparisons(reports) {
 		if (before.inputs !== after.inputs || (rounds.length && rounds[0][0].inputs !== before.inputs)) {
 			throw new Error('Different frame inputs across comparisons of ' + name);
 		}
-		rounds.push([before, after]);
+		const pair = [before, after];
+		for (const r of pair) {
+			const reference = rounds[0]?.[0] ?? before;
+			if (reference.graphics?.timestamps !== r.graphics?.timestamps ||
+				['paired', 'vendor', 'architecture', 'isFallbackAdapter', 'chromium', 'width', 'height', 'warmup', 'frames']
+					.some(key => reference[key] !== r[key])) {
+				throw new Error('Incompatible measurement conditions for ' + name);
+			}
+		}
+		if (rounds.length && pair.some((r, i) => ['sha256', 'bindingsSha256']
+			.some(key => r.binary?.[key] !== rounds[0][i].binary?.[key]))) {
+			throw new Error('Renderer changed across rounds for ' + name);
+		}
+		rounds.push(pair);
 		scenes.set(name, rounds);
 	}
 	return Array.from(scenes, ([name, rounds]) => ({

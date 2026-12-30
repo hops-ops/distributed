@@ -1,5 +1,5 @@
 import { profileGpuPasses, type GpuFrameSample } from '@hops-ops/distributed/game';
-import { tierNames, type QualityView } from './render-quality.ts';
+import { filmName, tierNames, type QualityView } from './render-quality.ts';
 import { captureView, type CaptureOptions } from './render-recording.ts';
 
 export type InstrumentedView = QualityView & {
@@ -108,7 +108,7 @@ export function inspectRenderer(view: InstrumentedView, canvas: HTMLCanvasElemen
 			}
 			if (film?.length) {
 				if (film[14]) text.push('Light transport unavailable · using basic film');
-				text.push('Geometry · lights · shadows · film\n' + Array.from(film.slice(0, 4), v => tierNames[v]).join(' · '));
+				text.push('Geometry · lights · shadows · film\n' + [...Array.from(film.slice(0, 3), v => tierNames[v]), filmName(film)].join(' · '));
 				if (film[7]) text.push(film[7] + ' stages · ' + film[5] + '/' + film[4] + ' scratch targets · ' +
 					(film[6] / 1048576).toFixed(1) + ' MiB');
 				if (film[15] || film[16]) text.push(film[15] + ' blocked probe paths · ' + film[16] + ' traced');

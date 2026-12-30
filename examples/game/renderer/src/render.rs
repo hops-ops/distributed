@@ -578,7 +578,10 @@ impl PitRenderer {
     pub fn set_weather(&self, phase: u8) {
         let mut inner = self.inner.borrow_mut();
         if let Some(env) = &mut inner.environment {
-            env.weather = phase;
+            if env.weather != phase {
+                env.weather = phase;
+                inner.graphics.relight();
+            }
         } else if let Some(grid) = &mut inner.grid {
             grid.weather = phase;
         }
@@ -628,8 +631,13 @@ impl PitRenderer {
     #[wasm_bindgen(js_name = setDaylight)]
     pub fn set_daylight(&self, hour: f64, season: f32, scale: f64, flashes: bool) {
         if hour.is_finite() && season.is_finite() && scale.is_finite() {
-            if let Some(env) = &mut self.inner.borrow_mut().environment {
+            let mut inner = self.inner.borrow_mut();
+            if let Some(env) = &mut inner.environment {
+                let old = (env.cycle.weather.clock.hour, env.cycle.season);
                 env.cycle.configure(hour, season, scale, flashes);
+                if old != (env.cycle.weather.clock.hour, env.cycle.season) {
+                    inner.graphics.relight();
+                }
             }
         }
     }
@@ -766,6 +774,7 @@ impl PitRenderer {
             return false;
         };
         env.fire.set(preset, palette, lit);
+        inner.graphics.relight();
         true
     }
 

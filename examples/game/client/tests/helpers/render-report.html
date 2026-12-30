@@ -352,7 +352,8 @@ function select(index) {
 	const tiers = ['Low', 'Medium', 'High', 'Ultra'];
 	const film = b.graphics.film;
 	const mode = ['MSAA', 'Native TAA', 'Upscaled TAA'][b.graphics.temporal[0]];
-	const details = [mode, film[7] ? tiers[film[3]] + ' film' : '', film[7] ? film[7] + ' stages' : '',
+	const finish = film[14] ? 'Basic' : film[17] ? 'Legacy' : tiers[film[3]];
+	const details = [mode, film[7] ? finish + ' film' : '', film[7] ? film[7] + ' stages' : '',
 		b.graphics.lights[1] ? b.graphics.lights[1] + ' active lights' : ''];
 	el('configuration').textContent = details.filter(Boolean).join(' · ');
 	el('note').textContent = (b.paired ? 'Alternating 15-frame blocks' : 'Sequential runs') +

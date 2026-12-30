@@ -324,7 +324,8 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 				r.render(dt);
 				await device.queue.onSubmittedWorkDone();
 				const film = r.filmStats(), temporal = r.temporalStats();
-				return { resets: temporal[6], edits: temporal[10], probes: film[11], rebuilt: film[10], mask: film[13] };
+				return { resets: temporal[6], edits: temporal[10], probes: film[11], rebuilt: film[10],
+					sources: film[8], lit: film[9], mask: film[13] };
 			};
 			for (let i = 0; i < 32; i++) await draw(50);
 			// Debugging can schedule an omitted stage. It must not make a
@@ -334,7 +335,13 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 			const data = (await r.readback()).subarray(8);
 			const dry = !data.some((v, i) => i % 4 !== 3 && v > 0);
 			r.inspectFilm(0, 7);
-			await draw(0);
+			const night = await draw(0);
+			// The author can scrub solar time with animation paused. Keep
+			// the cached masonry survey and update just the light field.
+			r.setDaylight(13, .25, 0, false);
+			const noon = await draw(0);
+			r.setDaylight(20.5, .25, 0, false);
+			const back = await draw(0);
 			const frames = [await draw(0)];
 			const remove = (rx, member) => {
 				const city = Array((member >> 2) + 1).fill(0);
@@ -351,7 +358,7 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 			const door = remove(20, 2016 + 2 * 2);
 			door.city[128] = 3 << 2;
 			r.observePieces(JSON.stringify([door]));
-			return { dry, inspection, frames, door: await draw(0) };
+			return { dry, inspection, night, noon, back, frames, door: await draw(0) };
 		} finally {
 			r.free();
 			device.destroy();
@@ -361,6 +368,11 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 	assert.equal(result.inspection.mask, 2);
 	assert.ok(result.dry, 'reflection inspection must respect the actual weather');
 	const [before, hall, east, settled] = result.frames;
+	const { night, noon, back } = result;
+	assert.ok(night.sources > noon.sources && night.lit > noon.lit, 'noon removes lamp bounce on paused views');
+	assert.deepEqual([back.sources, back.lit], [night.sources, night.lit]);
+	assert.deepEqual([noon.probes, back.probes, before.probes].map(n => n - night.probes), [1, 2, 2]);
+	assert.equal(noon.rebuilt + back.rebuilt, 0, 'relighting reuses the shelter survey');
 	assert.equal(before.mask & 2, 0);
 	assert.deepEqual(result.frames.map(f => f.edits), [0, 1, 1, 0], 'invalidate each wall on its own mesh swap');
 	assert.deepEqual(result.frames.map(f => f.probes - before.probes), [0, 1, 2, 2]);
