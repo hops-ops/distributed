@@ -1,0 +1,427 @@
+/**
+ * One service, one browser profile and the pages open in it, for the tests of
+ * offline use. Every text a row carries names its user, table, row, life and
+ * revision, so a value found on a disk or a screen says where it came from.
+ */
+import { DISTRIBUTED_PROTOCOL_VERSION, GraphqlHttpError } from '../../dist/index.js';
+import { OfflineStore } from '../../dist/offline/store.js';
+import { createDistributedReplica } from '../../dist/replica/index.js';
+import { FakeProfile } from './fake-browser.mjs';
+import { NoVariables } from './replica-todos.mjs';
+
+export const DATABASE = 'distributed-offline:';
+export const HOUR = 60 * 60 * 1000;
+export const LIFETIME = HOUR;
+/** Longer than the delay of a save. */
+export const SAVED = 600;
+export const OPTED_IN = Object.freeze(['notes', 'todos']);
+
+const scalar = (field, nullable = false) => ({
+	kind: 'scalar',
+	responseKey: field,
+	field,
+	codec: 'String',
+	nullable
+});
+
+const normalized = (model, members) => ({
+	typename: model,
+	storage: { kind: 'normalized', model, identityFields: ['id'] },
+	members
+});
+
+const relation = (field, cardinality, nullable, table, model, fields) => ({
+	kind: 'branch',
+	semantic: 'relationship',
+	responseKey: field,
+	field,
+	cardinality,
+	nullable,
+	dependencies: [table, 'todos'].sort(),
+	relationship: {
+		field,
+		targetModel: model,
+		kind: cardinality === 'many' ? 'has_many' : 'has_one',
+		keyMapping: { kind: 'direct', local: ['id'], remote: ['todo'] },
+		maintenance: 'revalidate',
+		dependencies: [table, 'todos'].sort()
+	},
+	selection: normalized(model, fields.map((name) => scalar(name)))
+});
+
+const list = (field, table, selection, args) => ({
+	responseKey: field,
+	field,
+	cardinality: 'many',
+	nullable: false,
+	dependencies: [table],
+	...(args === undefined ? {} : { arguments: args }),
+	selection
+});
+
+const ROOTS = {
+	/** Shares its list with `states`, `notes` and `private`. */
+	all: () => list('todos', 'todos', normalized('Todo', [scalar('id'), scalar('title')])),
+	/** The same list with one more column. */
+	states: () =>
+		list('todos', 'todos', normalized('Todo', [scalar('id'), scalar('title'), scalar('done')])),
+	open: () =>
+		list('todos', 'todos', normalized('Todo', [scalar('id'), scalar('title'), scalar('done')]), {
+			where: { kind: 'literal', value: { done: 'no' } }
+		}),
+	/** A nested list and a nested row that may be absent. */
+	notes: () =>
+		list(
+			'todos',
+			'todos',
+			normalized('Todo', [
+				scalar('id'),
+				scalar('title'),
+				relation('notes', 'many', false, 'notes', 'Note', ['id', 'text']),
+				relation('pinned', 'one', true, 'notes', 'Note', ['id', 'text'])
+			])
+		),
+	/** Rows without an identity. */
+	count: () => ({
+		responseKey: 'todo_count',
+		field: 'todo_count',
+		cardinality: 'one',
+		nullable: false,
+		dependencies: ['todos'],
+		selection: { typename: 'TodoCount', storage: { kind: 'embedded' }, members: [scalar('count')] }
+	}),
+	/** An opted-in list with rows of another table inside. */
+	private: () =>
+		list(
+			'todos',
+			'todos',
+			normalized('Todo', [
+				scalar('id'),
+				scalar('title'),
+				relation('secrets', 'many', false, 'secrets', 'Secret', ['id', 'text'])
+			])
+		),
+	secrets: () => list('secrets', 'secrets', normalized('Secret', [scalar('id'), scalar('text')]))
+};
+
+/** Queries that read only {@link OPTED_IN} tables, and those that do not. */
+export const STORED = Object.freeze(['all', 'states', 'open', 'notes', 'count']);
+export const NOT_STORED = Object.freeze(['private', 'secrets']);
+
+const artifacts = new Map();
+export function artifact(query, schema) {
+	const key = `${query}/${schema}`;
+	if (!artifacts.has(key)) {
+		artifacts.set(key, {
+			id: `query:${query}`,
+			document: `query ${query} { … }`,
+			protocol: {
+				version: 1,
+				schemaHash: schema,
+				surface: { kind: 'role', name: 'user' },
+				operation: `query:${query}`,
+				trustedPresets: []
+			},
+			variableCodec: NoVariables,
+			live: { id: `live:${query}`, document: `subscription ${query} { … }` },
+			roots: [ROOTS[query]()]
+		});
+	}
+	return artifacts.get(key);
+}
+
+/** The service: the rows of every user, and what each query answers. */
+export class Service {
+	schema = 'schema-1';
+	role = 'member';
+	#users = new Map();
+
+	rows(user) {
+		if (!this.#users.has(user)) {
+			this.#users.set(user, { version: 1, todos: new Map(), notes: new Map(), secrets: new Map() });
+			for (const id of ['1', '2']) {
+				this.write(user, 'todos', id);
+				this.write(user, 'notes', `${id}n`, { todo: id });
+				this.write(user, 'secrets', `${id}s`, { todo: id });
+			}
+		}
+		return this.#users.get(user);
+	}
+
+	/** Create a row, edit it, or create it again after it was deleted. */
+	write(user, table, id, change = {}) {
+		const rows = this.rows(user);
+		const row = rows[table].get(id);
+		rows.version += 1;
+		rows[table].set(id, {
+			done: 'no',
+			...row,
+			...change,
+			id,
+			live: true,
+			incarnation: row === undefined ? 1 : row.live ? row.incarnation : row.incarnation + 1,
+			revision: row?.live ? row.revision + 1 : 1
+		});
+	}
+
+	delete(user, table, id) {
+		const rows = this.rows(user);
+		const row = rows[table].get(id);
+		if (!row?.live) return;
+		rows.version += 1;
+		rows[table].set(id, { ...row, live: false, revision: row.revision + 1 });
+	}
+
+	scope(user) {
+		return {
+			protocolVersion: DISTRIBUTED_PROTOCOL_VERSION,
+			schemaHash: this.schema,
+			authorizationGeneration: `rights:${this.role}`,
+			cacheScope: `cache:${user}:${this.role}:${this.schema}`
+		};
+	}
+
+	text(user, table, row) {
+		return `${user}/${table}/${row.id}@${row.incarnation}.${row.revision}`;
+	}
+
+	/** The data of a query and, for each row in it, its evidence. */
+	resolve(user, query) {
+		const rows = this.rows(user);
+		const records = [];
+		const live = (table, matches = () => true) =>
+			[...rows[table].values()].filter((row) => row.live && matches(row));
+		const expose = (table, model, row, path, fields) => {
+			records.push({
+				path,
+				model,
+				scopeToken: `record:${user}:${table}:${row.id}`,
+				incarnation: String(row.incarnation),
+				revision: String(row.revision),
+				tombstone: false
+			});
+			return Object.fromEntries(
+				fields.map((field) => [
+					field,
+					field === 'id' || field === 'done' ? row[field] : this.text(user, table, row)
+				])
+			);
+		};
+		const nested = (table, model, todo, path) =>
+			live(table, (row) => row.todo === todo.id).map((row, at) =>
+				expose(table, model, row, [...path, String(at)], ['id', 'text'])
+			);
+		const todos = (matches, fields, inside = () => ({})) =>
+			live('todos', matches).map((row, at) => ({
+				...expose('todos', 'Todo', row, ['todos', String(at)], fields),
+				...inside(row, ['todos', String(at)])
+			}));
+		const all = () => true;
+		const data = {
+			all: () => ({ todos: todos(all, ['id', 'title']) }),
+			states: () => ({ todos: todos(all, ['id', 'title', 'done']) }),
+			open: () => ({ todos: todos((row) => row.done === 'no', ['id', 'title', 'done']) }),
+			notes: () => ({
+				todos: todos(all, ['id', 'title'], (todo, path) => ({
+					notes: nested('notes', 'Note', todo, [...path, 'notes']),
+					pinned: (([note]) =>
+						note === undefined
+							? null
+							: expose('notes', 'Note', note, [...path, 'pinned'], ['id', 'text']))(
+						live('notes', (row) => row.todo === todo.id && row.pinned)
+					)
+				}))
+			}),
+			count: () => ({ todo_count: { count: `${user}/count/${live('todos').length}` } }),
+			private: () => ({
+				todos: todos(all, ['id', 'title'], (todo, path) => ({
+					secrets: nested('secrets', 'Secret', todo, [...path, 'secrets'])
+				}))
+			}),
+			secrets: () => ({
+				secrets: live('secrets').map((row, at) =>
+					expose('secrets', 'Secret', row, ['secrets', String(at)], ['id', 'text'])
+				)
+			})
+		}[query]();
+		return { data, records };
+	}
+
+	answer(user, query) {
+		const { data, records } = this.resolve(user, query);
+		const position = String(this.rows(user).version);
+		const projection = `projector:${query === 'open' || query === 'count' ? query : 'lists'}`;
+		return {
+			data,
+			extensions: {
+				distributed: {
+					...this.scope(user),
+					operation: `query:${query}`,
+					snapshot: {
+						scopeToken: `snapshot:${user}:${query}`,
+						recordsComplete: query !== 'count',
+						indexesComparable: true,
+						records,
+						indexes: [
+							{
+								projection,
+								scopeToken: `index:${user}:${projection}`,
+								position,
+								resume: { projection, position, token: `resume:${position}` }
+							}
+						],
+						observations: []
+					}
+				}
+			}
+		};
+	}
+}
+
+export class World {
+	profile = new FakeProfile();
+	service = new Service();
+	online = true;
+	/** The user of the browser's session cookie, shared by every tab. */
+	session = 'ada';
+	pages = new Set();
+	/** What the server said to every query of every page, in order. */
+	answers = [];
+
+	open(options) {
+		const page = new Page(this, options);
+		this.pages.add(page);
+		return page;
+	}
+
+	settle() {
+		return this.profile.settle();
+	}
+
+	advance(ms) {
+		return this.profile.advance(ms);
+	}
+
+	get copy() {
+		return this.profile.raw(DATABASE, 'copy')[0];
+	}
+
+	get stored() {
+		return this.profile.raw(DATABASE, 'queries');
+	}
+}
+
+/** One tab showing the application. */
+export class Page {
+	states = [];
+	requests = [];
+	#world;
+	#watches = new Map();
+
+	constructor(world, options = {}) {
+		this.#world = world;
+		const { profile, service } = world;
+		this.tab = profile.tab(options.missing);
+		this.schema = service.schema;
+		this.user = 'user' in options ? options.user : world.session;
+		this.models = options.models ?? OPTED_IN;
+		const { tab } = this;
+		this.replica = createDistributedReplica({
+			scheduler: {
+				now: () => profile.clock.now(),
+				setTimeout: tab.setTimeout,
+				clearTimeout: tab.clearTimeout
+			},
+			random: () => 0,
+			transport: {
+				fetch: (request) => this.#fetch(request),
+				subscribe: (request, observer) => {
+					this.requests.push(request);
+					this.live = observer;
+					return () => (this.live = undefined);
+				}
+			},
+			...options.replica
+		});
+		if (options.offline === false) return;
+		this.offline = new OfflineStore(
+			this.replica,
+			{ user: this.user, models: this.models, lifetimeMs: options.lifetimeMs ?? LIFETIME },
+			tab
+		);
+		this.offline.subscribe((state) => this.states.push(state));
+	}
+
+	#fetch(request) {
+		this.requests.push(request);
+		const { profile, service, answers } = this.#world;
+		const query = request.artifact.id.slice('query:'.length);
+		const said = (outcome, scope, data) =>
+			answers.push({ page: this, query, outcome, scope, data, at: profile.clock.now() });
+		return profile.work(async () => {
+			await new Promise((resolve) => setImmediate(resolve));
+			if (!this.#world.online) throw new TypeError('fetch failed');
+			const user = this.#world.session;
+			if (user === null) {
+				said('refused');
+				throw new GraphqlHttpError(401);
+			}
+			if (service.schema !== this.schema) throw new GraphqlHttpError(400);
+			const answer = service.answer(user, query);
+			said('answered', service.scope(user), answer.data);
+			return answer;
+		});
+	}
+
+	get state() {
+		return this.offline.get();
+	}
+
+	/** Show a query (once more, if it is shown already). */
+	render(query, options = { live: false }) {
+		const watch = this.replica.watch(artifact(query, this.schema), {}, options);
+		if (this.#watches.has(query)) this.#watches.get(query).destroy();
+		this.#watches.set(query, watch);
+		return watch;
+	}
+
+	shown(query) {
+		return this.#watches.get(query)?.get();
+	}
+
+	get queries() {
+		return [...this.#watches.keys()];
+	}
+
+	/** Ask the server again, as a user does who reloads a list. */
+	refresh(query) {
+		return this.#watches.get(query).refresh().catch(() => undefined);
+	}
+
+	/** Show a command's prediction for a todo until the returned undo runs. */
+	predict(id, title) {
+		const layer = `command:${id}:${title}`;
+		this.replica.createOptimisticLayer(layer, (writer) =>
+			writer.writeRecord({ id: 'Todo', identityFields: ['id'] }, id, { fields: { title } })
+		);
+		return () => this.replica.rejectOptimisticLayer(layer);
+	}
+
+	leave(query) {
+		this.#watches.get(query)?.destroy();
+		this.#watches.delete(query);
+	}
+
+	/** Close the tab the way a browser does: the page hears it, then is gone. */
+	async close() {
+		this.tab.dispatch('pagehide');
+		await this.#world.settle();
+		this.kill();
+	}
+
+	/** The tab is gone at once. */
+	kill() {
+		this.tab.kill();
+		this.#world.pages.delete(this);
+	}
+}
