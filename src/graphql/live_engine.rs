@@ -334,8 +334,8 @@ impl Shape {
 }
 
 /// Split a filter into alternatives, so that each `column = claim` and each
-/// link in it can be looked up. Leaving a conjunct out of an alternative only widens it, so
-/// whatever is not split stays whole in `rest`.
+/// link in it can be looked up. Leaving a conjunct out of an alternative only
+/// widens it, so whatever is not split stays whole in `rest`.
 fn alternatives(schema: &TableSchema, links: &[Link], filter: &FilterExpr) -> Vec<Alternative> {
     let split = match filter {
         FilterExpr::Or(any) => any
