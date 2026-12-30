@@ -72,10 +72,29 @@ are spelled alike), and written values that JSON cannot hold exactly (an
 infinite float, a JSON `null`) are left to the database, so the read executes
 and sends nothing.
 
-Reads whose `where` differs only in the values compared share one form, and a
-commit is held against each form that is read. Past 512 forms on one table a
-new read is routed by its row policy and links alone, so it may execute for a
-row its `where` leaves out.
+Clients do not decide what a commit costs. A changed row is looked up by what
+the schema and the row policies say: the claims a policy compares, the columns
+of a relationship, and one column that a client may compare with `=` or `in`. A
+table so has at most one lookup for each column (and one for none), for each
+way through a role's policy and each relationship that leads to it, however
+many reads wait and whatever their `where` is. The rest of a `where` is
+evaluated by the reads that were found, each for itself.
+
+Nor does one read decide what the others wait for. What routing adds to a read
+has a budget, and what does not fit is routed by table, which only wakes the
+read more often:
+
+| a live read | at most | past it |
+| --- | --- | --- |
+| rows it holds, shown, counted, joined or found | 4,096 | each change to the tables of the scans that did not fit wakes it |
+| rows its statement returns beside the result | 4,096 a scan, 16,384 in all | the same; the database stops there and returns none of that scan's |
+| rows looked at to find what a relationship condition looks for | 1,024 a condition | the same |
+| scans it has beside the result | 64 | the same |
+| rows and keys it waits for | 8,192 | each change to the table wakes it |
+
+When the database refuses the statement with what routing adds, or does not
+finish it in time, the read executes the query alone and wakes for each change
+to its tables.
 
 These reads execute for each change to a table, not to a row:
 
@@ -88,10 +107,11 @@ These reads execute for each change to a table, not to a row:
   `user_id`. Without it the read executes for each change to the two tables.
 - A root list with an `offset`, for its own table: a row before the page moves
   it. Its nested relationships are still routed by row.
-- A read whose result needs more than 1024 rows of one set (found or counted)
-  or 4096 in all, or holds a key that is neither text nor an integer.
-- A read whose live mode is not `snapshot`, or with the causal protocol on, one
-  without a normalized client identity.
+- A scan past the budget above, for its own table. The read's other scans are
+  still routed by row, and this one is again when its rows fit.
+- A table whose primary key is neither text nor an integer.
+- A read whose live mode is `resumable`: its frames carry the positions of its
+  projections, which each commit to them moves.
 - Any read, when the change does not say which rows it wrote: a Postgres
   notification from another process, a projection rebuild, or changes missed by
   a receiver that lagged.
