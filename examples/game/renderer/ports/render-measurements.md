@@ -5,19 +5,20 @@ The comparison runs from the game's presentation boundary. Both builds
 receive the same local predictions, remote poses, game edits, weather,
 camera, frame deltas and content. The renderer can make different choices
 about visibility, light selection and shading. All measurements here are
-local observations on one Apple GPU using Chromium WebGPU (`apple / metal-3`).
+local observations on one Apple GPU using headless Chromium
+149.0.7827.55 with WebGPU (`apple / metal-3`).
 Concurrent work on the host affected scheduling, especially the tails.
 
 ## Matched builds
 
-The baseline is the renderer from `6515891cb` on main. Build both with
+The baseline is the renderer from `9a6d0024b` on main. Build both with
 `wasm-pack` 0.15.0 in release mode with Binaryen enabled. A clean copy
 of the baseline can be prepared separately without switching branches.
 
 ```sh
 base="$PWD/target/review/base"
 mkdir -p "$base"
-git archive 6515891cb | tar -x -C "$base"
+git archive 9a6d0024b | tar -x -C "$base"
 (cd "$base/examples/game/renderer" && wasm-pack build --release --target web \
   --out-dir "$base/pkg" --out-name mobpit_renderer)
 ```
@@ -26,7 +27,8 @@ After building the current game, run the following from the same shell.
 
 ```sh
 cd examples/game/client
-export MOBPIT_BASE_RENDERER="$base/pkg"
+export MOBPIT_BASE_RENDERER="$base/pkg" MOBPIT_BASE_LABEL='Main · 9a6d0024b'
+export MOBPIT_RENDER_LABEL='High · 4× MSAA' MOBPIT_RENDER_ROUNDS=3
 MOBPIT_RENDER_QUERY='quality=high&temporal=off' \
   MOBPIT_RENDER_REPORT="$base/timed" npm run perf:replay
 MOBPIT_RENDER_QUERY='quality=high&temporal=off&profile=off' \
@@ -88,6 +90,25 @@ GPU time for this step fell from 29.58 to 4.58 **microseconds**. The
 moving comparison also showed a lower median in all 16 paired rounds.
 [Visibility tests](../../client/tests/mobpit-visibility-browser.mjs)
 compare against a view with culling disabled to catch missing silhouettes.
+
+### Old Wood
+
+Keeping complete tree crowns together in the index buffer lets each
+view select one span and each shadow map retain its own casters. In a
+close view the previous clip lost a crown. Against the unrestricted
+image, 4,888 pixels differed by more than eight levels in at least one
+colour channel. With the new bounds, four pixels did. Across 24 views
+at 1280×720 the worst case was 16 pixels out of 921,600.
+
+Four High replay pairs measured 720 frames per build. Direct triangle
+submissions averaged 1,965,069 before and 1,816,416 after. Indirect
+counts stayed the same. Median shadow time fell from 3.10 to 2.41 ms
+with 45 of 48 blocks faster. Total pass time went from 9.38 to 8.68 ms
+with 39 blocks faster and the same 5.0 ms CPU median. Scene time alone
+rose from 4.98 to 5.25 ms. The same change
+reduced the meadow shadow time from 0.82 to 0.73 ms, but total pass
+medians moved from 6.91 to 7.02 ms. Repeating the original meadow build
+against itself produced a 10.7% gap in mean pass times on this machine.
 
 ### Bloom
 

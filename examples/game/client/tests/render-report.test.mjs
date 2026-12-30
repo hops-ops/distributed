@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { comparisons } from './helpers/render-report.mjs';
+
+const sample = (build, round, cpuSamples, cpuBlocks) => ({
+	name: 'forest', inputs: 'same camera', build, round, cpuSamples, cpuBlocks
+});
+const a = sample('before', 1, [2, 2, 8, 8], [2, 8]);
+const b = sample('after', 1, [1, 1, 5, 5], [1, 5]);
+
+test('the scene table pools unsorted timings and pairs blocks within each round', () => {
+	const c = sample('before', 2, [4, 4, 7, 7], [4, 7]);
+	const d = sample('after', 2, [6, 6, 7, 7], [6, 7]);
+	const [scene] = comparisons([a, b, d, c]);
+	assert.deepEqual(scene.rounds, [[a, b], [c, d]]);
+	assert.deepEqual(scene.cpuSamples, {
+		median: [4, 5], p95: [8, 7], blocks: 4, wins: 2, change: -0.5
+	});
+	assert.equal(scene.gpuMs, undefined);
+	const [sequential] = comparisons([a, { ...b, cpuBlocks: undefined }]);
+	assert.deepEqual(sequential.cpuSamples, { median: [2, 1], p95: [8, 5] });
+});
+
+test('repeated comparisons need exactly one candidate for the same recorded view', () => {
+	assert.throws(() => comparisons([a]), /Missing/);
+	assert.throws(() => comparisons([a, b, a]), /Duplicate/);
+	assert.throws(() => comparisons([a, b, b]), /Duplicate/);
+	assert.throws(() => comparisons([a, { ...b, inputs: 'different' }]), /Different/);
+	assert.throws(() => comparisons([a, b, ...[a, b].map(r => ({ ...r, round: 2, inputs: 'changed' }))]), /Different/);
+});

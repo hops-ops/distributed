@@ -28,7 +28,9 @@ img { display: block; width: 100% }
 #compare { font-size: 12px; padding: 4px 9px }
 #compare[aria-pressed="true"] { color: #291e0b; background: var(--b); border-color: var(--b) }
 #delta { margin: 9px 0 0; font-variant-numeric: tabular-nums }
-#delta:empty { display: none }
+#delta:empty, #builds:empty { display: none }
+#builds { margin-top: 12px; overflow-wrap: anywhere }
+#builds output + output { margin-left: 24px }
 #before { position: absolute; inset: 0; clip-path: inset(0 calc(100% - var(--split)) 0 0) }
 figure.difference #before { mix-blend-mode: difference; clip-path: none }
 figure.difference #pictures { filter: brightness(4) }
@@ -80,12 +82,14 @@ a { text-decoration: underline; text-underline-offset: .22em }
 	<h1>Mob Pit · Renderer comparison</h1>
 	<output id="device"></output>
 </header>
+<div id="builds"></div>
 <nav aria-label="Scene"></nav>
 <main>
 	<section aria-label="Frame comparison">
 		<div class="row">
 			<h2 id="title"></h2>
 			<div class="row">
+				<select id="round" aria-label="Comparison round" hidden></select>
 				<button type="button" id="compare" aria-pressed="false" title="Show absolute colour differences at four times brightness">Difference ×4</button>
 				<select id="frame" aria-label="Comparison frame"></select>
 			</div>
@@ -126,10 +130,10 @@ a { text-decoration: underline; text-underline-offset: .22em }
 		<div id="overview">
 			<h3 id="across"></h3>
 			<table aria-label="Median time per comparison">
-				<thead><tr><th>Scene</th><th class="a">Before</th><th class="b">After</th><th>Paired Δ</th><th>Wins</th></tr></thead>
+				<thead><tr><th>Scene</th><th class="a">Before</th><th class="b">After</th><th>Paired Δ</th><th>Wins</th><th>p95 before / after</th></tr></thead>
 				<tbody id="summary"></tbody>
 			</table>
-			<p>Before and after show medians over each clip. Paired Δ is the median change across matching blocks of 15 frames. Negative values mean less time. Wins count blocks in which the candidate was faster.</p>
+			<p>Before and after show medians across all rounds of each clip. The chart and pictures show the selected round. Paired Δ is the median change across matching blocks of 15 frames. Negative values mean less time. Wins count blocks in which the candidate was faster.</p>
 		</div>
 	</section>
 	<aside>
@@ -158,10 +162,12 @@ a { text-decoration: underline; text-underline-offset: .22em }
 	<span>GPU intervals overlap. Pass contributions are estimates. Queue delays include browser scheduling. Peak memory covers tracked buffers and textures.</span>
 </footer>
 <script>
-const pairs = /* results */;
+const scenes = /* results */;
+const pairs = scenes.flatMap(scene => scene.rounds);
 const el = id => document.getElementById(id);
 const nav = document.querySelector('nav');
 const frame = el('frame');
+const round = el('round');
 const split = el('split');
 const compare = el('compare');
 compare.onclick = () => {
@@ -173,9 +179,9 @@ let pair;
 let zoom = false;
 const selector = el('metric');
 const tracks = [
-	{ title: 'GPU passes', samples: 'gpuMs', stats: 'gpuPassMs', blocks: 'blockMs' },
-	{ title: 'CPU submission', samples: 'cpuSamples', stats: 'cpuMs', blocks: 'cpuBlocks' },
-	{ title: 'Queue delay', samples: 'queueSamples', stats: 'queueMs', blocks: 'queueBlocks' }
+	{ title: 'GPU passes', samples: 'gpuMs', stats: 'gpuPassMs' },
+	{ title: 'CPU submission', samples: 'cpuSamples', stats: 'cpuMs' },
+	{ title: 'Queue delay', samples: 'queueSamples', stats: 'queueMs' }
 ].filter(({ samples }) => pairs.every(pair => pair.every(r =>
 	r[samples]?.length === 180 && r[samples].every(Number.isFinite))));
 for (const track of tracks) selector.add(new Option(track.title, track.samples));
@@ -244,15 +250,29 @@ function row(id, ...cells) {
 	return tr;
 }
 function select(index) {
-	pair = pairs[index];
+	const rounds = scenes[index].rounds;
+	const selected = Math.min(Math.max(round.selectedIndex, 0), rounds.length - 1);
+	round.replaceChildren(...rounds.map(([r]) => new Option('Round ' + r.round, r.round)));
+	round.hidden = rounds.length === 1;
+	round.selectedIndex = selected;
+	round.onchange = () => select(index);
+	pair = rounds[selected];
 	const [a, b] = pair;
+	el('builds').replaceChildren();
+	for (const r of pair) {
+		if (!r.binary?.label) continue;
+		const item = document.createElement('output');
+		item.className = r === a ? 'a' : 'b';
+		item.textContent = (r === a ? 'Before · ' : 'After · ') + r.binary.label;
+		el('builds').append(item);
+	}
 	Array.from(nav.children).forEach((button, i) => {
 		const active = String(i === index);
 		button.setAttribute('aria-current', active);
 		el('summary').rows[i].querySelector('button').setAttribute('aria-current', active);
 	});
 	el('title').textContent = b.label ?? b.name;
-	el('device').textContent = [b.vendor, b.architecture, b.isFallbackAdapter ? 'Software' : 'WebGPU'].filter(Boolean).join(' · ');
+	el('device').textContent = [b.vendor, b.architecture, b.isFallbackAdapter ? 'Software' : 'WebGPU', b.chromium ? 'Chromium ' + b.chromium : ''].filter(Boolean).join(' · ');
 	el('source').href = a.file + '.json';
 	el('result').href = b.file + '.json';
 	const held = frame.value === '240';
@@ -334,20 +354,16 @@ function select(index) {
 		' · 60 warmup frames · ' + b.cpuSamples.length + ' scored frames per build' +
 		(b.timed ? '' : b.measured ? ' · GPU times unavailable' : ' · GPU profiling off');
 }
-function change(before, after) {
-	const a = before[track.blocks], b = after[track.blocks];
-	if (!a?.length || a.length !== b?.length || !a.every(Number.isFinite) || !b.every(Number.isFinite)) return ['—', '—'];
-	const deltas = a.map((ms, i) => b[i] - ms).sort((a, b) => a - b);
-	const median = (deltas[Math.floor((deltas.length - 1) / 2)] + deltas[Math.floor(deltas.length / 2)]) / 2;
-	return [(median > 0 ? '+' : '') + ms(median), deltas.filter(d => d < 0).length + ' / ' + deltas.length];
-}
 function overview() {
 	el('overview').hidden = !track || (pairs.length < 2 && !pairs[0][0].paired);
 	if (!track) return;
 	el('across').textContent = 'Across scenes · ' + track.title + ' in ms';
-	for (const [i, [a, b]] of pairs.entries()) {
+	for (const [i, scene] of scenes.entries()) {
 		const cells = el('summary').rows[i].cells;
-		const values = [ms(a[track.stats][0]), ms(b[track.stats][0]), ...change(a, b)];
+		const result = scene[track.samples];
+		const { change, wins, blocks } = result;
+		const values = [...result.median.map(ms), blocks ? (change > 0 ? '+' : '') + ms(change) : '—',
+			blocks ? wins + ' / ' + blocks : '—', result.p95.map(ms).join(' / ')];
 		values.forEach((value, j) => { cells[j + 1].textContent = value; });
 	}
 }
@@ -356,9 +372,9 @@ selector.onchange = () => {
 	plot();
 	overview();
 };
-for (const [i, [, b]] of pairs.entries()) {
+for (const [i, { name }] of scenes.entries()) {
 	const button = document.createElement('button');
-	button.textContent = b.name[0].toUpperCase() + b.name.slice(1) + (b.round > 1 ? ' · ' + b.round : '');
+	button.textContent = name[0].toUpperCase() + name.slice(1);
 	button.onclick = () => select(i);
 	nav.append(button);
 	const jump = button.cloneNode(true);
@@ -367,7 +383,7 @@ for (const [i, [, b]] of pairs.entries()) {
 		button.focus({ preventScroll: true });
 		button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 	};
-	const tr = row('summary', '', '', '', '', '');
+	const tr = row('summary', '', '', '', '', '', '');
 	tr.cells[0].append(jump);
 }
 overview();

@@ -37,7 +37,8 @@ const binaries = new Map();
 for (const build of builds) {
 	const directory = build === 'before' ? baseline : candidate ?? 'public/mobpit-renderer';
 	const bytes = await readFile(resolve(directory, 'mobpit_renderer_bg.wasm'));
-	binaries.set(build, { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+	const label = build === 'before' ? process.env.MOBPIT_BASE_LABEL : process.env.MOBPIT_RENDER_LABEL;
+	binaries.set(build, { label, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
 }
 
 function movingFrame(name) {
@@ -139,7 +140,7 @@ async function differences(page, name, round) {
 	return result;
 }
 
-async function collect({ page, name, build, round, query }) {
+async function collect({ page, name, build, round, query, inputs }) {
 	const stats = await page.evaluate(async block => {
 		const status = document.getElementById('status');
 		if (!status.hidden) throw new Error(status.textContent);
@@ -193,7 +194,7 @@ async function collect({ page, name, build, round, query }) {
 			name + ' ' + build + ' missing scored GPU samples (' + stats.graphics.dropped + ' dropped total)');
 	}
 	if (process.env.MOBPIT_WEBGPU_SWIFTSHADER !== '1') assert.ok(!stats.isFallbackAdapter, 'hardware WebGPU required');
-	const report = { name, build, round, paired, binary: binaries.get(build), moving: paired ? movingFrame(name) : undefined, settings: Object.fromEntries(query), ...stats };
+	const report = { name, build, round, paired, inputs, chromium: browser.version(), binary: binaries.get(build), moving: paired ? movingFrame(name) : undefined, settings: Object.fromEntries(query), ...stats };
 	assert.ok(!stats.graphics.film[14], 'Optional shader rejected');
 	console.log(JSON.stringify({ ...report, sample: undefined, gpuMs: undefined, cpuSamples: undefined, queueSamples: undefined, graphics: undefined,
 		peakBytes: stats.graphics.resources?.peakBytes, dropped: stats.graphics.dropped }));
@@ -237,6 +238,8 @@ try {
 			const [first, second] = await Promise.all(pair.map(({ page }) =>
 				page.evaluate(() => window.replay.reference())));
 			assert.ok(first === second, 'The two renderers must receive identical frame inputs');
+			const inputs = createHash('sha256').update(first).digest('hex');
+			for (const view of pair) view.inputs = inputs;
 			await checkLens(pair, 60);
 			// Both shots have already rendered 60 setup frames. Alternate
 			// AB and BA blocks, with no idle time in the measured intervals.

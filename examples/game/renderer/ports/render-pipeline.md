@@ -177,8 +177,11 @@ whether a change helped.
 Choose GPU passes or CPU submission, then drag across the timing chart
 or use the arrow keys to read the matched samples. **Zoom to p95**
 clips the plot to the slower 95th percentile and reports the number of
-points above it. The underlying samples stay unchanged. The scene table
-shows the median change of paired block medians before rounding. The report works from disk.
+points above it. The underlying samples stay unchanged. The scene table pools the original frame samples for median and p95
+across all rounds. Paired changes use the median of the matching block
+differences before rounding. Select a round above the image to see just
+that pair's pictures, counters, startup times and trace. The report works
+from disk.
 Paths under the workspace target directory stay out of version control.
 
 - Omit scene names to run all nine. Each clip uses 240 submitted frames
@@ -194,8 +197,10 @@ Paths under the workspace target directory stay out of version control.
 - `MOBPIT_RENDERER` supplies a candidate outside the public folder.
   The film and motion fixtures can also use this override.
   `MOBPIT_BASE_QUERY` can set the baseline's options separately.
+  `MOBPIT_BASE_LABEL` and `MOBPIT_RENDER_LABEL` name the builds in the report.
   `MOBPIT_RENDER_ROUNDS=3` repeats the pairs and changes starting order.
-  `MOBPIT_RENDER_INTERLEAVE=0` runs whole clips in sequence.
+  An input checksum prevents pooling clips with different presentation
+  commands. `MOBPIT_RENDER_INTERLEAVE=0` runs whole clips in sequence.
 - Use `MOBPIT_RENDER_QUERY='quality=high&profile=off'` for a separate
   pass without WebGPU instrumentation. Both views use the live queue
   gate at the recorded resolution. The chart offers CPU submission and
@@ -203,8 +208,8 @@ Paths under the workspace target directory stay out of version control.
   It includes browser scheduling and earlier work. Frame intervals are
   also limited by the display and the 60 Hz playback clock.
 - The JSON includes p50, p95 and p99 in order, frame timings, block
-  medians, the last GPU pass sample, a Wasm checksum and the resource
-  counters. **Wins** counts the 15-frame groups where the
+  medians, the last GPU pass sample, the Chromium version, a Wasm checksum
+  and the resource counters. **Wins** counts the 15-frame groups where the
   candidate had a lower median for the selected measurement. Ties count for neither build.
 - Startup timings begin at renderer mount, after module loading and static
   input preparation. First submission includes the wardrobe where present.
