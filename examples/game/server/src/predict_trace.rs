@@ -558,6 +558,45 @@ fn tell_earth_args() -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// Follow the changing shoreline of the pond at the south wall of the
+/// origin room, including one truncated update and a return to natural water.
+fn tell_pools_args() -> Vec<Vec<u8>> {
+    use game_sim::mobpit::{
+        drainage::BASIN, earth::Runoff, PitRoomContext, RoomMovement, DEFAULT_SEED,
+    };
+    let ctx = PitRoomContext {
+        seed: DEFAULT_SEED,
+        x: 0,
+        y: 0,
+    };
+    let mut room = RoomMovement::new(ctx);
+    let [x, y] = [11.5, -18.];
+    let z = room.terrain().surface(x, y).unwrap().0;
+    assert!(room.excavate([x, y, z]));
+    let mut water = Runoff::default();
+    let level = |_| BASIN.level();
+    water.recut(&mut room, level);
+    let report = |pools| {
+        PoolReport {
+            seed: ctx.seed,
+            x: ctx.x,
+            y: ctx.y,
+            pools,
+        }
+        .encode_context()
+    };
+    let mut args = Vec::new();
+    for _ in 0..64 {
+        args.push(report(water.packet().to_vec()));
+        water.advance(&mut room, level);
+    }
+    let mut partial = water.packet().to_vec();
+    partial.pop();
+    args.push(report(partial));
+    args.push(report(Vec::new()));
+    args
+}
+
 const OLD_WOOD: game_sim::mobpit::PitRoomContext = game_sim::mobpit::PitRoomContext {
     seed: game_sim::mobpit::DEFAULT_SEED,
     x: 4,
@@ -992,8 +1031,7 @@ pub fn traces() -> Value {
             pure_trace::<game_sim::mobpit::RoomTerrainFn>(terrain_args()),
             pure_trace::<TellPiecesFn>(tell_pieces_args()),
             pure_trace::<TellEarthFn>(tell_earth_args()),
-            pure_trace::<TellPoolsFn>([vec![], vec![120, 15, 1, 180, 226], vec![255]].into_iter()
-                .map(|pools| PoolReport {seed: OLD_WOOD.seed, x: OLD_WOOD.x, y: OLD_WOOD.y, pools}.encode_context()).collect()),
+            pure_trace::<TellPoolsFn>(tell_pools_args()),
             pure_trace::<SurveyEarthFn>(survey_earth_args()),
             gallery_trace::<TunnelViewFn>(tunnel_args()),
             pure_trace::<game_sim::mobpit::FloorPatchFn>(floor_patch_args(|patch| patch.encode_context())),
