@@ -99,6 +99,7 @@ impl Finishes {
             distributed_game_three::gpu::SHADOW_PAYLOAD_WGSL,
             include_str!("city.wgsl"),
             include_str!("finish_codes.wgsl"),
+            include_str!("cut_light.wgsl"),
             detail,
         ]
         .join("\n");

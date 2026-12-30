@@ -362,6 +362,7 @@ impl Environment {
             include_str!("fire_ground.wgsl"),
             include_str!("grass/verge.wgsl"),
             include_str!("soil_detail.wgsl"),
+            include_str!("cut_light.wgsl"),
             if software {
                 include_str!("compact/soil.wgsl")
             } else {
@@ -423,7 +424,7 @@ impl Environment {
                         return ShaderProgram::with_surface_texture_types(
                             gpu.renderer(),
                             &bank,
-                            distributed_game_three::three_rs_wasm::shader::DEFAULT_SURFACE,
+                            "fn transform_surface(s:VertexOut,m:LitSurface)->LitSurface{return cut_light(s,m,-s.uv2.x);}",
                             room_air(software),
                             &buffers,
                             &[(&synth6k.atlas.view, &synth6k.atlas.sampler)],

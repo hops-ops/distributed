@@ -43,5 +43,5 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
     if wet>0. {result=filmed(s,result,vec2(.6*wet*(1.-snow),pool.x),pool.yz);}
     result=snowed(s,result);
     result.roughness=veiled(result.roughness);
-    return without_sky(s,result,.24);
+    return cut_light(s,without_sky(s,result,.24),-s.uv2.x);
 }

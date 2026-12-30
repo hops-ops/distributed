@@ -174,7 +174,7 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
     }
     // Natural rock is not dressed. It keeps a trace of the region's hue.
     var rock:Stone;
-    let fresh=id==4 && !paved && s.uv1.x<0.;
+    let fresh=fresh_rock(s,id,paved);
     let natural=id==4 && !paved && !fresh;
     var pad=0.; // of snow on it
     var skin=0.; // of water that runs down it, in metres

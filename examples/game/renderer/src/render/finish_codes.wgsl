@@ -40,6 +40,7 @@ fn growth(q:vec2<f32>)->vec3<f32>{
 }
 fn finish_code(s:VertexOut)->i32{return i32(round(s.color.a))-1;}
 fn pavement(s:VertexOut)->bool{return (finish_code(s)&PAVEMENT)!=0;}
+fn fresh_rock(s:VertexOut,id:i32,paved:bool)->bool{return id==4 && !paved && s.uv1.x<0.;}
 fn raw_craft(s:VertexOut)->i32{
     let code=finish_code(s);
     if (code&CITY)!=0 && (code&PAVEMENT)==0 {

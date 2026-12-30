@@ -6,7 +6,7 @@ fn shade(vertex:VertexOut,unpainted:vec4f)->vec4f {
     let code=finish_code(s);
     let city=(code&CITY)!=0;
     let paved=pavement(s);
-    let fresh=id==4 && !paved && s.uv1.x<0.;
+    let fresh=fresh_rock(s,id,paved);
     let p=s.local_position;
     let path=vec2f(.13,-.29)*p.y+p.xz;
     let salt=floor(s.uv2.y)/64.;
@@ -60,5 +60,6 @@ fn transform_surface(vertex:VertexOut,input:LitSurface)->LitSurface {
     lit.emissive=road_light.rgb;
     if id==10 {lit.emissive+=s.color.rgb*(1.-climate.sun.w)*.63;}
     if id==12 {lit.emissive+=molten.hot.rgb*molten.hot.w;}
+    if fresh_rock(s,id,pavement(s)) {return cut_light(s,lit,1.);}
     return lit;
 }
