@@ -28,10 +28,11 @@ pub mod input;
 pub mod layers;
 pub mod lighting;
 pub mod material;
-pub mod math;
+pub use render::math;
 pub mod mesh;
 pub mod scene;
 pub mod temporal;
+pub use render::visibility;
 
 #[cfg(target_arch = "wasm32")]
 pub mod gpu;

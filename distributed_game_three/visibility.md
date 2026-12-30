@@ -1,6 +1,6 @@
 # Visibility and geometry streaming
 
-Render visibility is local to a view. A client can stream a hill beyond the rooms it subscribes to, and it can keep simulating a nearby actor behind that hill. The [host module](src/visibility.rs) works without a GPU. The [WebGPU module](src/gpu/visibility.rs) accepts the same bounds.
+Render visibility is local to a view. A client can stream a hill beyond the rooms it subscribes to, and it can keep simulating a nearby actor behind that hill. The [host module](../distributed_game_render/src/visibility.rs) works without a GPU. The [WebGPU module](src/gpu/visibility.rs) accepts the same bounds.
 
 ## Spatial queries
 
