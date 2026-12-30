@@ -4,7 +4,7 @@
 # ///
 """Project footage of capture shoots onto the GNM skin atlas.
 
-    uv run vesper/bake.py <out> <shoot>=<footage> [<shoot>=<footage> ...] [--size N]
+    uv run vesper/bake.py <out> <shoot>=<footage> [<shoot>=<footage> ...] [--size N] [--bare P] [--grey]
     uv run vesper/bake.py --check <shoot>
 
 <shoot> is a directory written by capture.mjs. <footage> holds one image
@@ -146,13 +146,13 @@ def bake(takes, size: int):
     return atlas, seen, report
 
 
-def neutral(atlas, seen):
+def neutral(atlas, seen, bare=BARE):
     """The atlas with the actor's bare skin tone divided out, and that tone as RGB.
 
     The game shades with this one map. It reads relief and roughness off it
     while drawing, since flat-lit footage measures neither.
     """
-    tone = np.percentile(atlas[seen], BARE, axis=0)
+    tone = np.percentile(atlas[seen], bare, axis=0)
     return np.clip(atlas * (NEUTRAL / tone), 0, 255).astype(np.uint8), [round(float(c), 1) for c in tone[::-1]]
 
 
@@ -190,7 +190,12 @@ if __name__ == "__main__":
 
     atlas, seen, report = bake([take(a) for a in arguments if "=" in a], size)
     assert report["frames"], "No footage matches a frame of these shoots"
-    albedo, report["tone_rgb"] = neutral(atlas, seen)
+    # Cloth fades paler and creases darker about its dye: pass --bare 50.
+    bare = float(arguments[arguments.index("--bare") + 1]) if "--bare" in arguments else BARE
+    albedo, report["tone_rgb"] = neutral(atlas, seen, bare)
+    # A garment's dye is the game's. Only the lightness of its footage is kept.
+    if "--grey" in arguments:
+        albedo = cv2.cvtColor(cv2.cvtColor(albedo, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
     out.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(out / "albedo.jpg"), albedo, [cv2.IMWRITE_JPEG_QUALITY, 92])
     (out / "bake.json").write_text(json.dumps(report, indent="\t") + "\n")
