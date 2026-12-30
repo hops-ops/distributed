@@ -5,9 +5,28 @@ const EDGE: usize = 8;
 const SIDE: usize = EDGE + 1;
 const POSTS: usize = SIDE * SIDE;
 
+// The difference of the two linear interpolants at a single point.
+// Keep small integer numerators to avoid residuals on planar patches.
 struct Delta {
-    points: [usize; 3],
-    weights: [f32; 3],
+    points: [usize; 4],
+    weights: [f32; 4],
+    denominator: f32,
+}
+
+fn area(a: usize, b: usize, c: usize) -> i32 {
+    let [x, y, z] = [a, b, c].map(|v| [(v % SIDE) as i32, (v / SIDE) as i32]);
+    (y[1] - x[1]) * (z[0] - x[0]) - (y[0] - x[0]) * (z[1] - x[1])
+}
+
+fn interior_edges(indices: &[usize]) -> impl Iterator<Item = [usize; 2]> + '_ {
+    // Interior edges have both windings, retain only one. Any surviving
+    // outer edges cannot have a proper intersection with another edge.
+    indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
+        .filter(|[a, b]| a < b)
 }
 
 /// A terrain meshlet covers 8×8 height cells. Detailed geometry has 81
@@ -90,15 +109,13 @@ impl GridMeshlet {
                 continue;
             }
             let delta = coarse.as_chunks::<3>().0.iter().find_map(|&points| {
-                let area = |a: usize, b: usize, c: usize| {
-                    let [x, y, z] = [a, b, c].map(|v| [(v % SIDE) as i32, (v / SIDE) as i32]);
-                    (y[1] - x[1]) * (z[0] - x[0]) - (y[0] - x[0]) * (z[1] - x[1])
-                };
                 let [a, b, c] = points;
-                let numerators = [area(i, b, c), area(a, i, c), area(a, b, i)];
-                numerators.iter().all(|&v| v >= 0).then(|| Delta {
-                    points,
-                    weights: numerators.map(|v| v as f32 / area(a, b, c) as f32),
+                let [u, v, w] = [area(i, b, c), area(a, i, c), area(a, b, i)];
+                let total = area(a, b, c);
+                (u >= 0 && v >= 0 && w >= 0).then(|| Delta {
+                    points: [a, b, c, i],
+                    weights: [u, v, w, -total].map(|n| n as f32),
+                    denominator: total as f32,
                 })
             });
             if let Some(delta) = delta {
@@ -109,6 +126,23 @@ impl GridMeshlet {
             count += 1;
         }
         debug_assert_eq!(deltas.len(), POSTS - coarse_vertices);
+        // The residual is linear within each triangle of the overlay of
+        // the two meshes. Its extrema can occur at a grid sample OR an
+        // edge crossing. Sampling the omitted posts alone misses creases.
+        for [a, b] in interior_edges(&coarse) {
+            for [c, d] in interior_edges(&fine) {
+                let (u, v) = (area(c, d, b), area(c, d, a));
+                let (w, t) = (area(a, b, d), area(a, b, c));
+                if u * v < 0 && w * t < 0 {
+                    debug_assert_eq!(u.abs() + v.abs(), w.abs() + t.abs());
+                    deltas.push(Delta {
+                        points: [a, b, c, d],
+                        weights: [u.abs(), v.abs(), -w.abs(), -t.abs()].map(|n| n as f32),
+                        denominator: (u.abs() + v.abs()) as f32,
+                    });
+                }
+            }
+        }
         Self {
             order,
             coarse_vertices,
@@ -137,15 +171,17 @@ impl GridMeshlet {
         &self.fine
     }
 
-    /// Largest absolute elevation residual at any omitted sample. Assumes
-    /// uniformly spaced samples on each axis, spacing may differ by axis.
+    /// Largest absolute elevation residual anywhere on the two triangulated
+    /// surfaces. Assumes uniformly spaced samples on each axis, spacing may
+    /// differ by axis.
     #[must_use]
     pub fn error(&self, source: &[f32; POSTS]) -> f32 {
         let mut worst = 0_f32;
-        for (d, &i) in self.deltas.iter().zip(self.vertices().1) {
-            let [a, b, c] = d.points.map(|v| source[v]);
-            let [u, v, w] = d.weights;
-            worst = worst.max((u * a + v * b + w * c - source[i]).abs());
+        for d in &self.deltas {
+            let [a, b, c, e] = d.points.map(|v| source[v]);
+            let [u, v, w, t] = d.weights;
+            let residual = u * a + v * b + w * c + t * e;
+            worst = worst.max(residual.abs() / d.denominator);
         }
         worst
     }
@@ -190,6 +226,21 @@ mod tests {
         let outer = edges(meshlet.fine());
         assert_eq!(outer.len(), 4 * EDGE);
         assert_eq!(outer, edges(meshlet.coarse()));
+    }
+
+    #[test]
+    fn a_crease_across_a_fine_triangle_can_hide_between_grid_samples() {
+        let meshlet = GridMeshlet::new();
+        let mut peaks = [0.; POSTS];
+        peaks[2 * SIDE + 2] = 4.;
+        // Bake a coarse elevation field at every fine sample. The coarse
+        // and fine triangles disagree only between the posts.
+        for d in meshlet.deltas.iter().take(meshlet.vertices().1.len()) {
+            let [a, b, c, i] = d.points;
+            let [u, v, w, _] = d.weights;
+            peaks[i] = (u * peaks[a] + v * peaks[b] + w * peaks[c]) / d.denominator;
+        }
+        assert!(meshlet.error(&peaks) > 0.);
     }
 
     #[test]
