@@ -209,14 +209,19 @@ mod postgres {
         }
         assert_eq!(watch.shows(ANN), ["kept", "lost"]);
 
-        // Neither the row nor its entry exists on the server that is back.
-        let lost = sqlx::AssertSqlSafe(format!(
+        // Neither the row nor its entry exists on the server that is back, from
+        // before anyone connects to it.
+        let gone = sqlx::AssertSqlSafe(format!(
             "DELETE FROM {TABLE} WHERE note_id = 'lost'; \
-             DELETE FROM distributed_read_model_changes WHERE change LIKE '%lost%'; \
-             SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
-             WHERE application_name = current_schema() AND query LIKE '%pg_visible_in_snapshot%'"
+             DELETE FROM distributed_read_model_changes WHERE change LIKE '%lost%'"
         ));
-        let lost = async { drop(sqlx::raw_sql(lost).execute(there.pool()).await.unwrap()) };
+        sqlx::raw_sql(gone).execute(there.pool()).await.unwrap();
+        let lost = async {
+            let end = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+                 WHERE application_name = current_schema() \
+                 AND query LIKE '%pg_visible_in_snapshot%'";
+            sqlx::query(end).execute(there.pool()).await.unwrap();
+        };
         assert_eq!(watch.told_of(lost).await, [ANN, EVE]);
         assert_eq!(watch.shows(ANN), ["kept"]);
     }
