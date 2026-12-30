@@ -22,6 +22,7 @@ use distributed_game_three::three_rs_wasm::math::{
 };
 use distributed_game_three::three_rs_wasm::scene::{Fog, Light, Mesh, NodeKind, Object3D};
 use distributed_game_three::three_rs_wasm::shader::ShaderProgram;
+use distributed_game_three::visibility::Forecast;
 use distributed_game_three::{RendererConfig, TemporalMode, THREE_RS_REV};
 use distributed_game_world::botany::{self, Detail, Root, Season};
 use distributed_game_world::masonry::Material as Substance;
@@ -109,7 +110,7 @@ mod wood;
 use crate::habitat;
 use crate::locomotion::within_a_turn;
 use crate::room_window::{
-    self, MeshCache, RoomWindow, StreamBudget, TerrainCache, CITY_REACH, HABITAT_REACH,
+    self, Demand, MeshCache, RoomWindow, StreamBudget, TerrainCache, CITY_REACH, HABITAT_REACH,
 };
 use crate::step::step_components;
 use crate::terrain_mesh::visible_terrain;
@@ -1291,7 +1292,34 @@ impl PitRenderer {
             .is_none_or(ruin::Ruin::built)
     }
 
-    /// Triangle budget in the camera frustum, before GPU grass rejection.
+    /// Low, medium, high (default) or ultra visual detail. Collision and
+    /// subscription radii never depend on the client's rendering budget.
+    #[wasm_bindgen(js_name = setGeometryBudget)]
+    pub fn set_geometry_budget(&self, tier: u8) {
+        self.inner.borrow_mut().geometry_tier = tier.min(3);
+    }
+
+    /// Tier, terrain meshlets (all/visible/fine), detail pages (resident,
+    /// writes, bytes, budget), patches and trees (candidates/drawn), trees
+    /// behind ridges, GPU sample frame (0 = unavailable), rooms waiting
+    /// and cumulative room builds.
+    #[wasm_bindgen(js_name = visibilityStats)]
+    pub fn visibility_stats(&self) -> Vec<u32> {
+        let inner = self.inner.borrow();
+        let mut stats = vec![0; 16];
+        stats[0] = u32::from(inner.geometry_tier);
+        if let Some(env) = &inner.environment {
+            stats[1..8].copy_from_slice(&env.vista.stats);
+        }
+        if let Some(field) = &inner.airfield {
+            stats[8..14].copy_from_slice(&field.visibility_stats());
+        }
+        stats[14] = inner.pending_rooms.len() as u32;
+        stats[15] = inner.room_builds;
+        stats
+    }
+
+    /// Triangle budget in the camera frustum, before GPU instance rejection.
     pub fn triangles(&self) -> usize {
         let inner = self.inner.borrow();
         let Some(view) = &inner.presented else {
@@ -1319,6 +1347,7 @@ impl PitRenderer {
                     .instance_count
                     .or(geometry.instance_count)
                     .or_else(|| inner.environment.as_ref()?.grass.candidates(geometry))
+                    .or_else(|| inner.airfield.as_ref()?.candidates(geometry))
                     .unwrap_or(1);
                 let mut count = geometry.draw_count();
                 if let Some(range) = node.draw_range {
@@ -1392,9 +1421,11 @@ impl PitRenderer {
     pub fn info(&self) -> String {
         let inner = self.inner.borrow();
         format!(
-            "three-rs-wasm {THREE_RS_REV} · wgpu 26 {} (vendor depthSlice patch not applied) · frame {}",
+            "three-rs-wasm {THREE_RS_REV} · wgpu 26 {} (vendor depthSlice patch not applied) · frame {}{}",
             inner.gpu.device_info(),
-            inner.frames
+            inner.frames,
+            inner.airfield.as_ref().and_then(flight::World::fallback)
+                .map_or_else(String::new, |reason| format!(" · direct draws ({reason})"))
         )
     }
 
@@ -2005,14 +2036,15 @@ impl RoomChunk {
         &mut self,
         gpu: &mut GpuApp,
         env: &mut Environment,
-        player: Vector3,
+        demand: Demand,
         dt: f32,
         budget: &mut StreamBudget,
     ) -> Result<(), String> {
         self.living.authored = env.style.is_some();
-        let distance = (player.x.abs() - f64::from(HALF))
-            .max(0.)
-            .hypot((player.z.abs() - f64::from(HALF)).max(0.));
+        let distance = demand.now;
+        // Speculation can use spare streaming budget up to the existing
+        // retirement limit. It does not move the fog or the fade boundary.
+        let requested = distance.min(demand.ahead);
         let city = !self.layout.city.is_empty();
         let reach = if city { CITY_REACH } else { HABITAT_REACH };
         let retire = reach + 14.;
@@ -2054,7 +2086,7 @@ impl RoomChunk {
         // from the room's stonework while the tile is still behind fog.
         // Some(empty) marks a surveyed dry tile so it never needs a retry.
         if self.surface.is_none()
-            && distance <= HABITAT_REACH + 5.
+            && requested <= HABITAT_REACH + 5.
             && budget.admit(distance <= HABITAT_REACH)
         {
             let bed = self.dry.water_bed(&self.terrain);
@@ -2066,7 +2098,7 @@ impl RoomChunk {
             ));
         }
         if self.landscape.is_none()
-            && distance <= reach + 5.
+            && requested <= reach + 5.
             && budget.admit(distance <= HABITAT_REACH)
         {
             let group = gpu.insert_group();
@@ -2567,7 +2599,7 @@ struct Inner {
     clock: life::Clock,
     street: traffic::Street,
     vessels: Vec<surf::VesselFrame>,
-    audio_velocity: [f32; 2],
+    player_velocity: [f32; 2],
     diving: f64,
     /// Extra orbit pitch that keeps the camera out of the ground.
     boom_raise: f64,
@@ -2609,6 +2641,8 @@ struct Inner {
     mob_round: [[Arc<BufferGeometry>; 3]; 2],
     lod: bool,
     lod_counts: [usize; 3],
+    geometry_tier: u8,
+    room_builds: u32,
     shake: Vector3,
     /// In how many seconds a blow of the hero lands on something solid, and how
     /// hard it feels.
@@ -2631,6 +2665,7 @@ struct Inner {
     // preview separate from pit_step's authority cache.
     ahead: Option<(PitRoomContext, game_sim::mobpit::RoomMovement)>,
     pending_rooms: Vec<(i32, i32)>,
+    room_demand: Vec<Demand>,
     terrain_cache: TerrainCache,
     room_meshes: MeshCache,
     bodies: HashMap<String, Body>,
@@ -2834,6 +2869,8 @@ impl Inner {
             mob_round,
             lod: true,
             lod_counts: [0; 3],
+            geometry_tier: 2,
+            room_builds: 0,
             shake: Vector3::ZERO,
             knock: None,
             tremor: [0.; 2],
@@ -2846,7 +2883,7 @@ impl Inner {
             materials: HashMap::new(),
             clock: life::Clock::default(),
             vessels: Vec::new(),
-            audio_velocity: [0.; 2],
+            player_velocity: [0.; 2],
             diving: 0.,
             boom_raise: 0.,
             roofed: 0.,
@@ -2859,6 +2896,7 @@ impl Inner {
             ahead: None,
             rooms: HashMap::new(),
             pending_rooms: Vec::new(),
+            room_demand: Vec::with_capacity(room_window::MAX_ROOMS),
             terrain_cache: TerrainCache::default(),
             room_meshes: MeshCache::new(48 * 1024 * 1024),
             bodies: HashMap::new(),
@@ -3591,6 +3629,7 @@ impl Inner {
             }
             ruin = Some(wall);
         }
+        self.room_builds = self.room_builds.saturating_add(1);
         Ok(RoomChunk {
             floor: floor_node,
             basin,
@@ -3675,7 +3714,7 @@ impl Inner {
             env.companions = Default::default();
             env.footfalls.begin((elapsed_ms * 0.001) as f32);
         }
-        self.audio_velocity = [0.; 2];
+        self.player_velocity = [0.; 2];
         if let Some((left, _)) = &mut self.knock {
             *left -= elapsed_ms * 0.001;
         }
@@ -3705,7 +3744,7 @@ impl Inner {
                 self.clock.feet = [entity.x, entity.y, entity.z];
                 self.clock.airborne = entity.airborne;
                 self.clock.contact = entity.ambient;
-                self.audio_velocity = [entity.vx, entity.vy];
+                self.player_velocity = [entity.vx, entity.vy];
                 entity.k.clear();
                 entity.k.push_str("controlled");
             }
@@ -5093,6 +5132,18 @@ impl Inner {
             return self.draw_airfield(dt_ms);
         }
         let target = self.place_camera(dt_ms)?;
+        let forecast = Forecast::new(
+            [self.follow.x, -self.follow.z],
+            self.player_velocity.map(f64::from),
+            0.75,
+            f64::from(HALF),
+        );
+        if let Some((_, x, y)) = self.focus {
+            self.pending_rooms.sort_unstable_by(|&a, &b| {
+                let demand = |at| Demand::new(forecast, (x, y), at);
+                demand(b).priority(&demand(a))
+            });
+        }
         // Sample the player first. Limit the new outer row to one terrain
         // mesh and its GPU uploads per frame, even at a diagonal crossing.
         if let (Some((seed, x, y)), Some((rx, ry))) = (self.focus, self.pending_rooms.pop()) {
@@ -5166,7 +5217,7 @@ impl Inner {
                 room.fallen = fallen;
             }
         }
-        self.update_lods((dt_ms * 0.001).clamp(0., 0.1) as f32, &camera)?;
+        self.update_lods((dt_ms * 0.001).clamp(0., 0.1) as f32, &camera, forecast)?;
         if let Some(grid) = &mut self.grid {
             grid.advance(&self.gpu, dt_ms, self.sky, &self.rooms)?;
         }
@@ -5224,7 +5275,12 @@ impl Inner {
                     ];
                     env.caves = caves_around(&room.context);
                     env.wood.follow(&mut self.gpu, &room.context)?;
-                    env.vista.follow(&mut self.gpu, &room.context)?;
+                    env.vista.follow(
+                        &mut self.gpu,
+                        &room.context,
+                        &camera,
+                        self.lod.then_some(self.geometry_tier),
+                    )?;
                     let season = env.cycle.weather.clock.season;
                     env.grove.follow(&mut self.gpu, &room.context, season)?;
                     env.landmarks.follow(&mut self.gpu, &room.context)?;
@@ -5595,7 +5651,12 @@ impl Inner {
         self.frames = self.gpu.frames();
     }
 
-    fn update_lods(&mut self, dt: f32, camera: &clip::View) -> Result<(), String> {
+    fn update_lods(
+        &mut self,
+        dt: f32,
+        camera: &clip::View,
+        forecast: Forecast,
+    ) -> Result<(), String> {
         let eye = camera.eye;
         self.lod_counts = [0; 3];
         let swimmer = if matches!(
@@ -5615,16 +5676,26 @@ impl Inner {
         };
         if let Some(env) = &mut self.environment {
             env.present = Default::default();
-            for room in self.rooms.values_mut() {
+            let focus = self.focus.map_or((0, 0), |(_, x, y)| (x, y));
+            self.room_demand.clear();
+            self.room_demand.extend(
+                self.rooms
+                    .keys()
+                    .map(|&room| Demand::new(forecast, focus, room)),
+            );
+            self.room_demand.sort_unstable_by(Demand::priority);
+            for &demand in &self.room_demand {
+                let Some(room) = self.rooms.get_mut(&demand.room) else {
+                    continue;
+                };
                 let root = self
                     .gpu
-                    .scene_mut()
+                    .scene()
                     .get(room.root)
                     .map_err(|err| err.to_string())?
                     .position;
                 room.living.tick(&room.context, &self.clock);
-                let player = self.follow - root;
-                room.update_landscape(&mut self.gpu, env, player, dt, &mut budget)?;
+                room.update_landscape(&mut self.gpu, env, demand, dt, &mut budget)?;
                 let away = self.focus.map_or([-1; 2], |(_, x, y)| {
                     [room.context.x - x + 2, room.context.y - y + 2]
                 });
@@ -5761,7 +5832,7 @@ impl Inner {
                 &mut self.gpu,
                 camera,
                 &mut self.rooms,
-                self.lod,
+                self.lod.then_some(self.geometry_tier),
                 &mut self.lod_counts,
             )?;
         }

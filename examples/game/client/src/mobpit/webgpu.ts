@@ -1725,6 +1725,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			greetingOrbit = Array.from(view.cameraState());
 		}
 		if (me) me.pet_view = greetingOrbit ?? undefined;
+		if (me) terrain?.forecast(me, ROOM_SIZE);
 		// The exponential follow uses the same elapsed time as the player.
 		// Capping it like a physics step leaves the camera behind after a hitch.
 		if (me !== undefined) view.setFollow(me.rx * ROOM_SIZE + me.x,

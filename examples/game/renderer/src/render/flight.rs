@@ -15,6 +15,7 @@ mod chart;
 mod machines;
 mod sea;
 mod shutter;
+mod visibility;
 
 use machines::{Aircraft, Sample};
 
@@ -160,6 +161,7 @@ pub(super) struct World {
     frame: GpuBuffer,
     forest: GpuBuffer,
     chart: chart::Chart,
+    visibility: Result<visibility::Visibility, String>,
     sea: sea::Channel,
     shade: sea::TreeShade,
     trees: Object3D,
@@ -248,7 +250,9 @@ impl World {
                     &chart.posts,
                     &sea.waves,
                     &shade.atlas,
-                    &chart.patches,
+                    visibility
+                        .as_ref()
+                        .map_or(&chart.patches, |v| v.ground.visible()),
                 ],
             )
             .await?;
@@ -292,8 +296,12 @@ impl World {
             &ground,
             Pass::default(),
         )?;
-        let mut tile = geometry(scenery::patch())?;
-        tile.instance_count = Some(scenery::PATCHES as u32);
+        let mut tile = geometry(patch)?;
+        if let Ok(v) = &visibility {
+            tile.gpu_indirect = Some(v.ground.command().clone());
+        } else {
+            tile.instance_count = Some(scenery::PATCHES as u32);
+        }
         let land = spawn(
             gpu,
             root,
@@ -316,8 +324,12 @@ impl World {
                 ..Pass::default()
             },
         )?;
-        let mut cluster = geometry(scenery::fir())?;
-        cluster.instance_count = Some(scenery::TREE_LIMIT as u32);
+        let mut cluster = geometry(fir)?;
+        if let Ok(v) = &visibility {
+            cluster.gpu_indirect = Some(v.forest.command().clone());
+        } else {
+            cluster.instance_count = Some(TREES as u32);
+        }
         let trees = spawn(
             gpu,
             root,
@@ -407,6 +419,7 @@ impl World {
             frame,
             forest,
             chart,
+            visibility,
             sea,
             shade,
             trees,
@@ -453,6 +466,18 @@ impl World {
         if trees.len() + 2 * structures.len() > scenery::TREE_LIMIT {
             return Err("airfield scenery exceeds instance capacity".into());
         }
+        self.chart.bake(gpu, &survey)?;
+        if let Ok(visibility) = &mut self.visibility {
+            visibility.bake(gpu, &survey)?;
+        } else {
+            for (id, count) in [
+                (self.land, survey.patches.len()),
+                (self.trees, survey.trees.len()),
+            ] {
+                gpu.scene_mut().get_mut(id).map_err(error)?.instance_count = Some(count as u32);
+            }
+        }
+        let trees = survey.trees;
         if !trees.is_empty() {
             self.forest
                 .write(gpu.renderer(), 0, bytemuck::cast_slice(&trees))
@@ -471,6 +496,23 @@ impl World {
         self.seed = seed;
         self.ready = true;
         Ok(())
+    }
+
+    pub(super) fn candidates(&self, geometry: &BufferGeometry) -> Option<u32> {
+        let visibility = self.visibility.as_ref().ok()?;
+        let command = geometry.gpu_indirect.as_ref()?;
+        [&visibility.ground, &visibility.forest]
+            .into_iter()
+            .find(|batch| batch.command() == command)
+            .map(|batch| batch.candidates())
+    }
+
+    pub(super) fn visibility_stats(&self) -> [u32; 6] {
+        self.visibility.as_ref().map_or([0; 6], |v| v.stats())
+    }
+
+    pub(super) fn fallback(&self) -> Option<&str> {
+        self.visibility.as_ref().err().map(String::as_str)
     }
 
     /// Return a nearby pilot door's heading on the first frame back

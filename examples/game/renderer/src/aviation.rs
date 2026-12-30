@@ -521,6 +521,29 @@ var<private> vertex_instance_index:u32;
         let mut data = scenery::survey(DEFAULT_SEED);
         assert_eq!(data.posts.len(), scenery::CHART_SAMPLES);
         assert!((1..scenery::PATCHES).contains(&data.patches.len()));
+        for (&patch, bounds) in data.patches.iter().zip(data.patch_bounds()) {
+            let (x, y) = ((patch & 65535) as usize, (patch >> 16) as usize);
+            for row in y..=y + 8 {
+                for col in x..=x + 8 {
+                    let position = [
+                        easting(col as i32 - WEST),
+                        data.posts[row * scenery::WIDTH + col],
+                        -axis(row as i32 - COAST),
+                    ];
+                    for (k, v) in position.into_iter().enumerate() {
+                        assert!((bounds.min[k]..=bounds.max[k]).contains(&f64::from(v)));
+                    }
+                }
+            }
+        }
+        for (tree, bounds) in data.trees.iter().zip(data.tree_bounds()) {
+            let [x, y, z, h] = tree.map(f64::from);
+            for (k, p) in [(0, x), (2, z)] {
+                let spread = (0.247 * 1.654 + 0.056) * h;
+                assert!(p - spread > bounds.min[k] && p + spread < bounds.max[k]);
+            }
+            assert!(y - 0.022 * h > bounds.min[1] && y + h < bounds.max[1]);
+        }
         let mut pages = std::collections::HashSet::new();
         for &[x, _, z, _] in &data.trees {
             for dx in [-5, 26] {

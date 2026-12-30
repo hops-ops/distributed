@@ -1,0 +1,281 @@
+/** Keep the camera and clock fixed while switching between indirect,
+ * exhaustive and streamed geometry. No gateway or zone is needed to draw
+ * across a room boundary. The live handoff suite tests those separately. */
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { chromium } from 'playwright';
+import { AIRFIELD_ZONE, PIT_WORLD } from '../src/generated/mobpit/constants.ts';
+import { webGpuArgs } from './helpers/webgpu-launch.mjs';
+
+async function canvas(t) {
+	const browser = await chromium.launch({
+		channel: 'chromium', headless: true, executablePath: process.env.MOBPIT_CHROMIUM,
+		args: webGpuArgs(process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')
+	});
+	t.after(() => browser.close());
+	const page = await browser.newPage({ viewport: { width: 864, height: 486 } });
+	const origin = 'http://127.0.0.1:28071/';
+	const errors = [];
+	page.on('pageerror', error => errors.push(error.message));
+	page.on('console', message => {
+		if (message.type() === 'error') errors.push(message.text());
+	});
+	t.after(() => assert.deepEqual(errors, []));
+	await page.route(origin + '**', route => {
+		const name = new URL(route.request().url()).pathname.slice(1);
+		if (!name) return route.fulfill({
+			contentType: 'text/html',
+			body: '<body style="margin:0"><canvas style="width:100%;height:100%"></canvas></body>'
+		});
+		const file = new URL('../public/mobpit-renderer/' + name, import.meta.url);
+		return route.fulfill({ path: fileURLToPath(file) });
+	});
+	await page.goto(origin);
+	return page;
+}
+
+test('a one-pixel opening in an odd-sized depth map keeps the matching instance', async t => {
+	const page = await canvas(t);
+	const source = name => readFile(new URL('../../../../distributed_game_three/src/gpu/visibility/' + name + '.wgsl', import.meta.url), 'utf8');
+	const result = await page.evaluate(async ([depthSource, selection]) => {
+		const adapter = await navigator.gpu.requestAdapter();
+		const device = await adapter.requestDevice();
+		device.pushErrorScope('validation');
+		const module = device.createShaderModule({ code: depthSource });
+		const compute = (entryPoint, shader = module) =>
+			device.createComputePipelineAsync({ layout: 'auto', compute: { entryPoint, module: shader } });
+		const [first, reduce, select] = await Promise.all([
+			compute('first'), compute('reduce'), compute('main', device.createShaderModule({ code: selection }))
+		]);
+		const size = [97, 59];
+		const depth = device.createTexture({
+			size, format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
+		});
+		const paint = device.createRenderPipeline({
+			layout: 'auto',
+			vertex: { module: device.createShaderModule({ code: `
+				@vertex fn vertex(@builtin(vertex_index) i:u32) -> @builtin(position) vec4<f32> {
+					return vec4(array<vec2<f32>,3>(vec2(-1.,-1.),vec2(-1.,3.),vec2(3.,-1.))[i],1.,1.);
+				}` }) },
+			depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' }
+		});
+		const [width, height] = size.map(n => n >> 1);
+		const levels = Math.floor(Math.log2(width)) + 1;
+		const pyramid = device.createTexture({
+			size: [width, height], format: 'r32float', mipLevelCount: levels,
+			usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC
+		});
+		// In front, behind, outside, behind a solid region, crossing the near
+		// plane and behind the last pixel in both directions.
+		const box = (x,y,z,r) => [x-r, y-r, z-r, 0, x+r, y+r, z+r, 0];
+		const boxes = [
+			box(0,0,.1,.05), box(0,0,.8,.012), box(1.8,0,.2,.08),
+			box(-.8,.8,.7,.03), box(0,0,.01,.03), box(.99,-.99,.8,.01)
+		];
+		const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC;
+		const allocate = (size, usage = storage) => device.createBuffer({ size, usage: usage | GPUBufferUsage.COPY_DST });
+		const frame = allocate(96, GPUBufferUsage.UNIFORM);
+		const params = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1, 0,0,0,0, ...size,0,1]);
+		new Uint32Array(params.buffer).set([boxes.length, 1, 1], 16);
+		device.queue.writeBuffer(frame, 0, params);
+		const regions = allocate(boxes.length * 32);
+		device.queue.writeBuffer(regions, 0, new Float32Array(boxes.flat()));
+		const ids = allocate(boxes.length * 4);
+		device.queue.writeBuffer(ids, 0, new Uint32Array(boxes.map((_, i) => i + 1)));
+		const visible = allocate(boxes.length * 4);
+		const command = allocate(32, storage | GPUBufferUsage.INDIRECT);
+		const output = allocate(128, GPUBufferUsage.MAP_READ);
+		const bindings = device.createBindGroup({
+			layout: select.getBindGroupLayout(0),
+			entries: [...[frame, regions, ids, visible, command].map((buffer, binding) => ({ binding, resource: { buffer } })),
+				{ binding: 5, resource: pyramid.createView() }]
+		});
+		const results = [];
+		for (const hole of [undefined, [48, 29], [96, 58]]) {
+			device.queue.writeBuffer(command, 0, new Uint32Array([36, 0, 0, 0, 0, 0, boxes.length, 0]));
+			const encoder = device.createCommandEncoder();
+			const draw = encoder.beginRenderPass({
+				colorAttachments: [], depthStencilAttachment: {
+					view: depth.createView(), depthLoadOp: 'clear', depthClearValue: .25, depthStoreOp: 'store'
+				}
+			});
+			if (hole) {
+				draw.setScissorRect(...hole, 1, 1);
+				draw.setPipeline(paint);
+				draw.draw(3);
+			}
+			draw.end();
+			const pass = encoder.beginComputePass();
+			let previous = depth.createView();
+			for (let i = 0; i < levels; i++) {
+				const dest = pyramid.createView({ baseMipLevel: i, mipLevelCount: 1 });
+				const step = i ? reduce : first;
+				pass.setPipeline(step);
+				pass.setBindGroup(0, device.createBindGroup({
+					layout: step.getBindGroupLayout(0),
+					entries: [{ binding: Number(i > 0), resource: previous }, { binding: 2, resource: dest }]
+				}));
+				pass.dispatchWorkgroups(Math.ceil(Math.max(1, width >> i) / 8), Math.ceil(Math.max(1, height >> i) / 8));
+				previous = dest;
+			}
+			pass.end();
+			const cull = encoder.beginComputePass();
+			cull.setPipeline(select);
+			cull.setBindGroup(0, bindings);
+			cull.dispatchWorkgroups(1);
+			cull.end();
+			encoder.copyBufferToBuffer(command, 0, output, 0, 32);
+			encoder.copyBufferToBuffer(visible, 0, output, 32, boxes.length * 4);
+			encoder.copyTextureToBuffer({ texture: pyramid, mipLevel: levels - 1 }, { buffer: output, offset: 100 }, [1, 1]);
+			device.queue.submit([encoder.finish()]);
+			await output.mapAsync(GPUMapMode.READ);
+			const data = output.getMappedRange();
+			const words = new Uint32Array(data);
+			results.push({
+				root: new Float32Array(data)[25], hidden: words[5], ids: Array.from(words.slice(8, 8 + words[1])).sort()
+			});
+			output.unmap();
+		}
+		const error = await device.popErrorScope();
+		if (error) throw new Error(error.message);
+		device.destroy();
+		return results;
+	}, await Promise.all([source('depth'), source('select')]));
+	assert.deepEqual(result, [
+		{ root: .25, hidden: 3, ids: [1, 5] },
+		{ root: 1, hidden: 2, ids: [1, 2, 5] },
+		{ root: 1, hidden: 2, ids: [1, 5, 6] }
+	]);
+});
+
+test('Kestrel ridge occlusion preserves the exhaustive draw with the camera held still',
+	{ timeout: 180_000 }, async t => {
+	const page = await canvas(t);
+	const { culled, full, changed, info } = await page.evaluate(async ({ zone, world }) => {
+		const glue = await import('/mobpit_renderer.js');
+		await glue.default();
+		const view = await glue.PitRenderer.mount(document.querySelector('canvas'), false, 0, true);
+		const [x, y] = zone.split('.').slice(1).map(Number);
+		view.setFocus(world.defaultSeed, x, y);
+		view.setFollow(x * world.roomSize, 1.6, y * world.roomSize - 10, 2000);
+		view.setCamera(-Math.PI / 2, 1.38, 9);
+		view.setGeometryBudget(2);
+		const draw = async enabled => {
+			view.setLod(enabled);
+			const frame = view.visibilityStats()[13];
+			view.render(0);
+			let pixels = await view.readback();
+			for (let i = 0; i < 3 && view.visibilityStats()[13] === frame; i++) {
+				for (let k = 0; k < 15; k++) view.render(0);
+				pixels = await view.readback();
+			}
+			return { stats: Array.from(view.visibilityStats().slice(8, 14)), pixels };
+		};
+		const a = await draw(true);
+		const b = await draw(false);
+		let diff = 0;
+		for (let i = 0; i < a.pixels.length; i++) if (Math.abs(a.pixels[i] - b.pixels[i]) > 8) diff++;
+		return { culled: a.stats, full: b.stats, changed: diff / a.pixels.length, info: view.info() };
+	}, { zone: AIRFIELD_ZONE, world: PIT_WORLD });
+	const [patches, land, trees, forest, hidden, sample] = culled;
+	t.diagnostic(JSON.stringify({ culled, full, changed }));
+	assert.ok(sample > 0, info);
+	assert.ok(land > 0 && land < patches);
+	assert.ok(forest > 0 && forest < trees);
+	assert.ok(hidden > 0 && forest + hidden < trees);
+	assert.deepEqual(full.slice(0, 5), [patches, patches, trees, trees, 0]);
+	assert.ok(full[5] > sample);
+	// Atomic compaction changes the order of depth ties.
+	assert.ok(changed < .001, 'missing visible geometry');
+});
+
+test('the hillside streams detail within budget, draws a resident base and survives a handoff',
+	{ timeout: 180_000 }, async t => {
+	const page = await canvas(t);
+	const { low, full, high, crossing } = await page.evaluate(async world => {
+		const glue = await import('/mobpit_renderer.js');
+		await glue.default();
+		const view = await glue.PitRenderer.mount(document.querySelector('canvas'), true);
+		const focus = x => {
+			view.setFocus(world.defaultSeed, x, -7);
+			view.setFollow(x * world.roomSize, 6, -7 * world.roomSize, 2000);
+		};
+		const draw = count => Array.from({ length: count }, () => {
+			view.render(0);
+			return Array.from(view.visibilityStats());
+		});
+		focus(2);
+		view.setCamera(-Math.PI / 2, 1.38, 9);
+		view.setGeometryBudget(0);
+		const low = draw(3);
+		view.setLod(false);
+		const full = draw(Math.ceil(low[0][1] / 128) + 1);
+		view.setLod(true);
+		view.setGeometryBudget(2);
+		const high = draw(2);
+		focus(3);
+		const crossing = draw(5);
+		await view.readback();
+		return { low, full, high, crossing };
+	}, PIT_WORLD);
+	t.diagnostic(JSON.stringify({ low: low[0], full: full.at(-1), high: high[0], crossing: crossing.at(-1) }));
+	for (const [tier, total, visible, fine, resident, uploads, bytes, budget] of [...low, ...full, ...high, ...crossing]) {
+		assert.ok(visible > 0 && visible <= total);
+		assert.ok(fine <= visible && fine <= resident);
+		assert.ok(uploads <= resident && bytes <= budget);
+		assert.equal(uploads === 0, bytes === 0);
+		assert.ok(tier === 0 || tier === 2);
+	}
+	assert.ok(low[0][2] < low[0][1]);
+	assert.ok(low[0][3] < low[0][2]);
+	assert.ok(low[0][4] <= 16);
+	const total = full.at(-1)[1];
+	assert.deepEqual(full.at(-1).slice(2, 6), [total, total, total, 0]);
+	assert.ok(high[0][7] > low[0][7]);
+	assert.ok(high[0][3] > 0 && high[0][3] < total);
+	assert.deepEqual(crossing.map(frame => frame[14]), [4, 3, 2, 1, 0]);
+	assert.equal(crossing.at(-1)[15] - high.at(-1)[15], 5);
+});
+
+test('replacing a terrain surface drops its strip bounds, and restoring the soil restores the view',
+	{ timeout: 120_000 }, async t => {
+	const page = await canvas(t);
+	const result = await page.evaluate(async ({ defaultSeed: seed, roomSize }) => {
+		const glue = await import('/mobpit_renderer.js');
+		await glue.default();
+		const view = await glue.PitRenderer.mount(document.querySelector('canvas'), false);
+		const x = 2, y = -2;
+		view.setFocus(seed, x, y);
+		view.setCamera(-Math.PI / 2, .69, 8);
+		view.setFollow(x * roomSize + 5, 1, y * roomSize, 2000);
+		// An absolute five-row excavation report over the dry lane.
+		const cuts = [];
+		const side = Math.sqrt(glue.terrainSamples(seed, x, y).length);
+		const center = Math.floor(side * side / 2) + 10;
+		for (let row = -2; row <= 2; row++) {
+			const start = center + row * side - 2;
+			cuts.push(start & 255, start >> 8, 5, 3, 6, 9, 6, 3);
+		}
+		const edit = new Uint8Array(cuts);
+		const capture = async report => {
+			if (!view.observeEarth(seed, x, y, report)) throw new Error('lost the local room');
+			view.render(0);
+			return view.readback();
+		};
+		const wrongSeed = view.observeEarth(seed + 1, x, y, edit);
+		for (let i = 0; i < 3; i++) view.render(0);
+		const initial = await capture(new Uint8Array());
+		const cut = await capture(edit);
+		const repeated = await capture(edit);
+		const back = await capture(new Uint8Array());
+		let changed = 0;
+		for (let i = 0; i < initial.length; i++) {
+			if (initial[i] === back[i] && cut[i] === repeated[i] && Math.abs(cut[i] - initial[i]) > 10) changed++;
+		}
+		return { wrongSeed, changed };
+	}, PIT_WORLD);
+	assert.equal(result.wrongSeed, false);
+	assert.ok(result.changed > 100, 'no repeatable terrain change, channels=' + result.changed);
+});
