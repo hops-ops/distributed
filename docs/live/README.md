@@ -42,8 +42,8 @@ in a temporary file. Settings are environment variables:
 
 A repetition stops committing when the next commit would not fit in its share
 of the time limit. A cell **stops the backend's run** when a subscriber fails
-(a refused or lost connection, a GraphQL error, a changed row that never
-arrives or arrives at someone else) or when its repetitions together made
+(a refused or lost connection, a GraphQL error, a changed row that has not
+arrived after 30 seconds or arrives at someone else) or when its repetitions together made
 fewer than half of their commits in time; the report then says why. Seeding rows happens
 between cells and is outside the limit. On Postgres it takes minutes.
 

@@ -507,7 +507,7 @@ where
                 .cursor
                 .clone();
 
-            apply_read_model_write_plan_in_tx(&mut tx, write_plan).await?;
+            let rows = apply_read_model_write_plan_in_tx(&mut tx, write_plan).await?;
             Self::insert_changes_in_tx(&mut tx, &changes).await?;
             Self::upsert_records_in_tx(&mut tx, &records).await?;
             Self::insert_observations_in_tx(&mut tx, &observations).await?;
@@ -541,12 +541,13 @@ where
             if self.projection_notify_enabled() {
                 DB::push_change_notify(&mut *tx, &changed_tables).await?;
             }
-            tx.commit().await.map_err(|error| {
+            let change = crate::read_model::ReadModelChange {
+                tables: changed_tables,
+                rows,
+            };
+            self.commit_and_publish(tx, change).await.map_err(|error| {
                 protocol_storage_error::<DB>("commit projection transaction", error)
             })?;
-            self.publish_read_model_change(crate::read_model::ReadModelChange {
-                tables: changed_tables,
-            });
             Ok(ProjectionCommitResult {
                 outcome: ProjectionCommitOutcome::Applied,
                 change: Some(final_change),
@@ -666,12 +667,10 @@ where
                 change: change.cursor,
                 input_message: batch.input_message,
             };
-            tx.commit().await.map_err(|error| {
+            let change = crate::read_model::ReadModelChange::new(changed_tables);
+            self.commit_and_publish(tx, change).await.map_err(|error| {
                 protocol_storage_error::<DB>("commit projection failure", error)
             })?;
-            self.publish_read_model_change(crate::read_model::ReadModelChange {
-                tables: changed_tables,
-            });
             Ok(failure)
         }
     }

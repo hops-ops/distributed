@@ -113,9 +113,10 @@ where
     }
 
     let mut changed_tables = std::collections::BTreeSet::new();
+    let mut changed_rows = WrittenRows::new();
 
     if let Some(direct_projection) = &direct_projection {
-        let evidence = apply_same_transaction_projection_in_tx(
+        let (evidence, rows) = apply_same_transaction_projection_in_tx(
             &mut tx,
             repository.verified_registrations(),
             direct_projection,
@@ -127,9 +128,8 @@ where
             .as_mut()
             .expect("direct projection completion was validated before opening its transaction");
         completion.attach_direct_projection(&evidence)?;
-        for mutation in &direct_projection.mutations {
-            changed_tables.insert(mutation.mutation.table_name().to_string());
-        }
+        changed_tables.extend(rows.keys().cloned());
+        changed_rows = rows;
         changed_tables.insert(PROJECTION_CHANGE_NOTIFY_TABLE.to_string());
     }
 
@@ -157,15 +157,15 @@ where
         complete_command_in_tx(&mut tx, completion).await?;
     }
 
-    tx.commit()
+    let change = crate::read_model::ReadModelChange {
+        tables: changed_tables,
+        rows: changed_rows,
+    };
+    repository
+        .commit_and_publish(tx, change)
         .await
         .map_err(|err| repository_storage_error::<DB>("commit transaction", err))?;
 
-    if !changed_tables.is_empty() {
-        repository.publish_read_model_change(crate::read_model::ReadModelChange {
-            tables: changed_tables,
-        });
-    }
     for stream in batch.streams {
         stream.entity.mark_committed();
     }

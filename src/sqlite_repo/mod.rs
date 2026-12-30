@@ -64,11 +64,19 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Sqlite {
     const OUTBOX_SELECT: &'static str = crate::repository::sqlite_select::OUTBOX_SELECT;
     const TABLE_DIALECT: TableSqlDialect = TableSqlDialect::Sqlite;
 
-    fn default_pool_size(database_url: &str) -> u32 {
+    /// An in-memory database ends with its only connection, so the pool never
+    /// closes that one: not for its age, and not because a caller went away
+    /// during the ping of an acquire.
+    fn pool_options(database_url: &str) -> sqlx::pool::PoolOptions<Self> {
+        let options = sqlx::sqlite::SqlitePoolOptions::new();
         if database_url.contains(":memory:") {
-            1
+            options
+                .max_connections(1)
+                .idle_timeout(None)
+                .max_lifetime(None)
+                .test_before_acquire(false)
         } else {
-            5
+            options.max_connections(5)
         }
     }
 
@@ -264,4 +272,72 @@ fn repository_storage_error(operation: &str, err: sqlx::Error) -> RepositoryErro
 
 fn read_model_storage_error(operation: &str, err: sqlx::Error) -> TableStoreError {
     sqlx_repo::read_model_storage_error(SQLITE_BACKEND, operation, err)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::{poll_fn, Future};
+    use std::task::Poll;
+
+    use super::SqliteRepository;
+    use crate::read_model::ReadModelChange;
+    use crate::{SnapshotStore, StreamIdentity};
+
+    /// Poll `future` up to `polls` times, then drop it. Whether it completed.
+    async fn dropped_after<F: Future>(polls: usize, future: F) -> bool {
+        let mut future = std::pin::pin!(future);
+        for _ in 0..polls {
+            if poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx).is_ready())).await {
+                return true;
+            }
+            tokio::task::yield_now().await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn an_in_memory_database_outlives_a_read_dropped_at_any_await() {
+        let repository = SqliteRepository::connect_and_migrate("sqlite::memory:")
+            .await
+            .unwrap();
+        let note = StreamIdentity::new("note", "1").unwrap();
+        for polls in 1.. {
+            while repository.pool().num_idle() == 0 {
+                tokio::task::yield_now().await;
+            }
+            let completed = dropped_after(polls, repository.get_snapshot(&note)).await;
+            if let Err(error) = repository.get_snapshot(&note).await {
+                panic!("after a read dropped at poll {polls}: {error}");
+            }
+            if completed {
+                return;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn closing_the_pool_waits_for_a_commit_whose_caller_went_away() {
+        let file = std::env::temp_dir().join(format!("commit-{}.db", uuid::Uuid::now_v7()));
+        let url = format!("sqlite://{}?mode=rwc", file.display());
+        let repository = SqliteRepository::connect(&url).await.unwrap();
+        let mut changes = repository.read_model_changes();
+        let mut tx = repository.pool().begin().await.unwrap();
+        sqlx::query("CREATE TABLE notes (id TEXT)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+
+        let commit = repository.commit_and_publish(tx, ReadModelChange::new(["notes"]));
+        assert!(!dropped_after(1, commit).await);
+        repository.pool().close().await;
+
+        assert_eq!(changes.try_recv().unwrap(), ReadModelChange::new(["notes"]));
+        let reopened = SqliteRepository::connect(&url).await.unwrap();
+        sqlx::query("SELECT id FROM notes")
+            .fetch_all(reopened.pool())
+            .await
+            .unwrap();
+        reopened.pool().close().await;
+        std::fs::remove_file(file).unwrap();
+    }
 }

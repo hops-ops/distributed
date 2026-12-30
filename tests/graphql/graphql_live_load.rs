@@ -62,6 +62,10 @@ const DIALS_AT_ONCE: usize = 100;
 /// A commit is over when nothing was read or delivered for this long: well
 /// past the engine's 100 ms debounce.
 const QUIET_MS: f64 = 1_000.0;
+/// The changed row is lost when its subscriber has neither it nor an error by
+/// now: past the engine's statement timeout, which ends a read that stalls.
+/// Until then it is late, which `screenMs` shows.
+const LOST_MS: f64 = 30_000.0;
 const POLL: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ReadModel)]
@@ -219,7 +223,8 @@ async fn project<St: SqlStores>(
     let ((), committed_at) = tokio::join!(
         async { service.run(RunOptions::until_idle()).await.unwrap() },
         async {
-            changes.recv().await.unwrap();
+            let change = changes.recv().await.unwrap();
+            assert!(change.rows.contains_key(TABLE), "{change:?}");
             now_ms()
         }
     );
@@ -578,13 +583,14 @@ impl Load {
         Ok(())
     }
 
-    /// Change one row of `user` and wait until the server and the clients
-    /// are quiet again.
+    /// Change one row of `user` and wait until it has the row, if it is
+    /// `subscribed`, and the server and the clients are quiet again.
     async fn sample(
         &mut self,
         server: &Server,
         frames: &mut Frames,
         user: usize,
+        subscribed: bool,
     ) -> Result<Sample, String> {
         let before = server.counts().await?;
         let title = format!("commit-{}-", self.position + 1);
@@ -627,11 +633,19 @@ impl Load {
             }
             let after = server.counts().await?;
             sample.settled_ms = (after.last_read_at as f64 - committed_at).max(0.0);
-            if now_ms() - committed_at > sample.settled_ms.max(sample.delivered_ms) + QUIET_MS {
-                sample.receivers = receivers.len();
-                sample.result_executions = after.result_executions - before.result_executions;
-                sample.model_reads = after.model_reads - before.model_reads;
-                sample.statements = after.statements - before.statements;
+            sample.receivers = receivers.len();
+            sample.result_executions = after.result_executions - before.result_executions;
+            sample.model_reads = after.model_reads - before.model_reads;
+            sample.statements = after.statements - before.statements;
+            let waited = now_ms() - committed_at;
+            if subscribed && sample.screen_ms.is_none() {
+                if waited > LOST_MS {
+                    let sample = serde_json::to_string(&sample).unwrap();
+                    return Err(format!(
+                        "subscriber {user} never got its changed row: {sample}"
+                    ));
+                }
+            } else if waited > sample.settled_ms.max(sample.delivered_ms) + QUIET_MS {
                 return Ok(sample);
             }
         }
@@ -664,7 +678,7 @@ impl Load {
     ) -> Result<Value, String> {
         let end = Instant::now() + self.share;
         // With nobody connected: what the commit itself costs.
-        let alone = self.sample(server, &mut frames, 0).await?;
+        let alone = self.sample(server, &mut frames, 0, false).await?;
         let rss_idle = server.rss().await;
 
         let started = now_ms();
@@ -682,11 +696,8 @@ impl Load {
             let nth = turn * self.commits + commit;
             let user = (nth as f64 * 0.618_033_988_749_895).fract() * subscribers as f64;
             let began = Instant::now();
-            let sample = self.sample(server, &mut frames, user as usize).await?;
-            if sample.screen_ms.is_none() {
-                return Err(format!("subscriber {user} never got its changed row"));
-            }
-            samples.push(sample);
+            let sample = self.sample(server, &mut frames, user as usize, true);
+            samples.push(sample.await?);
             // The next one takes about as long.
             if Instant::now() + began.elapsed() > end {
                 break;

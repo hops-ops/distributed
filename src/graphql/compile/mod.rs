@@ -32,5 +32,8 @@ pub use projection::{
     compile_query, selection_from_field, QueryPlan, RootKind, SelectionNode, SqlPlan,
 };
 
+pub(crate) use binds::parse_claim;
+#[cfg(test)]
+pub(crate) use evidence::QueryRecordEvidence;
 pub(crate) use evidence::{ExtractedQueryEvidence, QueryResponsePathSegment};
 pub(crate) use projection::cell_row_matches;

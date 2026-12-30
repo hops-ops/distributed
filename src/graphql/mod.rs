@@ -52,6 +52,8 @@ pub mod http;
 #[cfg(feature = "graphql")]
 pub(crate) mod identity;
 #[cfg(feature = "graphql")]
+mod live_engine;
+#[cfg(feature = "graphql")]
 pub mod protocol;
 #[cfg(feature = "graphql")]
 pub(crate) mod query_protocol;

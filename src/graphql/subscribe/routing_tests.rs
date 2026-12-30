@@ -1,0 +1,523 @@
+//! Live reads over a database: which of them a commit makes execute, and
+//! that what they then show is what the query shows.
+
+use std::collections::BTreeSet;
+use std::future::Future;
+
+use futures_util::{FutureExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value as Json};
+
+use super::*;
+use crate::graphql::{claim, col, read, GraphqlEngine, GraphqlPool, IdentityConfig};
+use crate::graphql::{FilterExpr, ModelPermissions};
+use crate::microsvc::{Session, ROLE_KEY, USER_ID_KEY};
+use crate::read_model::{ReadModel, RelationalReadModel, RowChange};
+use crate::repository::ReadModelWritePlanStore;
+use crate::sqlx_repo::statement_count_tests::{statements, COUNTING};
+use crate::table::{
+    DeleteTableRowMutation, ExpectedVersion, PatchMode, PatchTableRowMutation, RowKey, RowPatch,
+    RowValue, RowValues, RowWriteMode, TableMutation, TableRowMutation, TableSchemaRegistry,
+    TableWritePlan,
+};
+
+#[derive(Clone, Serialize, Deserialize, ReadModel)]
+#[readmodel(table = "live_notes", primary_key = ["note_id"])]
+struct LiveNotes {
+    #[readmodel(id)]
+    note_id: String,
+    #[index]
+    owner_id: Option<String>,
+    org: i64,
+    shared: bool,
+    body: String,
+}
+
+const TABLE: &str = "live_notes";
+
+mod pace;
+mod race;
+mod wide;
+
+fn registry() -> TableSchemaRegistry {
+    let mut registry = TableSchemaRegistry::new();
+    registry
+        .register_schema(LiveNotes::schema().clone())
+        .unwrap();
+    registry
+}
+
+fn key(id: &str) -> RowKey {
+    RowKey::new([("note_id", RowValue::String(id.into()))])
+}
+
+fn write(id: &str, owner: Option<&str>, org: i64, shared: bool, body: &str) -> TableMutation {
+    let mut values = RowValues::new();
+    values.insert("note_id", RowValue::String(id.into()));
+    values.insert(
+        "owner_id",
+        owner.map_or(RowValue::Null, |owner| RowValue::String(owner.into())),
+    );
+    values.insert("org", RowValue::I64(org));
+    values.insert("shared", RowValue::Bool(shared));
+    values.insert("body", RowValue::String(body.into()));
+    TableMutation::UpsertRow(TableRowMutation {
+        schema: LiveNotes::schema(),
+        key: key(id),
+        values,
+        expected_version: ExpectedVersion::Any,
+        mode: RowWriteMode::Upsert,
+    })
+}
+
+fn owned(id: &str, owner: &str, body: &str) -> TableMutation {
+    write(id, Some(owner), 0, false, body)
+}
+
+fn patch(id: &str, column: &str, value: RowValue) -> TableMutation {
+    TableMutation::PatchRow(PatchTableRowMutation {
+        schema: LiveNotes::schema(),
+        key: key(id),
+        patch: RowPatch::new().set(column, value),
+        expected_version: ExpectedVersion::Any,
+        mode: PatchMode::UpdateExisting,
+    })
+}
+
+fn delete(id: &str) -> TableMutation {
+    TableMutation::DeleteRow(DeleteTableRowMutation {
+        schema: LiveNotes::schema(),
+        key: key(id),
+        expected_version: ExpectedVersion::Any,
+    })
+}
+
+fn engine(
+    pool: impl Into<GraphqlPool>,
+    changes: broadcast::Receiver<ReadModelChange>,
+) -> GraphqlEngine {
+    let owner = || col("owner_id").eq(claim("x-user-id"));
+    let policies: [(&'static str, FilterExpr); 3] = [
+        ("owner", owner()),
+        (
+            "member",
+            owner().or(col("shared").eq(true).and(col("org").eq(claim("x-org")))),
+        ),
+        ("junior", col("org").lt(claim("x-org"))),
+    ];
+    let permissions = policies.into_iter().fold(
+        ModelPermissions::new().grant("admin", read().all_columns()),
+        |permissions, (role, policy)| permissions.grant(role, read().all_columns().rows(policy)),
+    );
+    GraphqlEngine::builder(pool.into())
+        .identity(IdentityConfig::dev_headers())
+        .roles(&["owner", "member", "junior", "admin"])
+        .model::<LiveNotes>(permissions)
+        .change_stream(changes)
+        .build()
+        .unwrap()
+}
+
+fn session(role: &str, user: &str, org: i64) -> Session {
+    let mut session = Session::new();
+    session.set(ROLE_KEY, role);
+    session.set(USER_ID_KEY, user);
+    session.set("x-org", org.to_string());
+    session
+}
+
+/// One live subscription and the last result it was sent.
+struct Reader {
+    session: Session,
+    selection: &'static str,
+    stream: BoxStream<'static, async_graphql::Response>,
+    shows: Json,
+}
+
+fn data(response: async_graphql::Response) -> Json {
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    response.data.into_json().unwrap()
+}
+
+impl Reader {
+    async fn open(engine: &GraphqlEngine, session: Session, selection: &'static str) -> Self {
+        let mut stream = engine
+            .execute_stream(&session, format!("subscription {selection}").into())
+            .boxed();
+        let shows = data(stream.next().await.unwrap());
+        Self {
+            session,
+            selection,
+            stream,
+            shows,
+        }
+    }
+
+    /// Take the frame that is ready, if there is one.
+    fn frame(&mut self) -> bool {
+        // Thousands of readers are polled in turn by one task.
+        let next = tokio::task::unconstrained(self.stream.next()).now_or_never();
+        let Some(response) = next else {
+            return false;
+        };
+        let shows = data(response.expect("the subscription goes on"));
+        assert_ne!(shows, self.shows, "a frame shows something new");
+        self.shows = shows;
+        true
+    }
+
+    async fn query(&self, engine: &GraphqlEngine) -> Json {
+        let query = format!("query {}", self.selection);
+        data(engine.execute(&self.session, query.into()).await)
+    }
+}
+
+/// Run `publish`, then wait until every live read has dealt with the
+/// `changes` changes it published.
+async fn settle<T>(engine: &GraphqlEngine, changes: u64, publish: impl Future<Output = T>) -> T {
+    let settled = || lock(&engine.change_hub().engine).settled();
+    let before = settled().expect("every read waits");
+    let output = publish.await;
+    while settled() != Some(before + changes) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    output
+}
+
+/// The readers `mutations` sends a frame, and the times it reads the table.
+async fn commit<DB>(
+    pool: &sqlx::Pool<DB>,
+    store: &impl ReadModelWritePlanStore,
+    engine: &GraphqlEngine,
+    readers: &mut [Reader],
+    mutations: Vec<TableMutation>,
+) -> (Vec<usize>, usize)
+where
+    DB: sqlx::Database,
+    for<'c> &'c sqlx::Pool<DB>: sqlx::Executor<'c, Database = DB>,
+{
+    let plan = TableWritePlan::new(mutations);
+    let (committed, ran) = statements(pool, settle(engine, 1, store.commit_write_plan(plan))).await;
+    committed.unwrap();
+    (frames(readers), reads(&ran))
+}
+
+fn frames(readers: &mut [Reader]) -> Vec<usize> {
+    let ready = readers.iter_mut().enumerate();
+    ready
+        .filter_map(|(index, reader)| reader.frame().then_some(index))
+        .collect()
+}
+
+fn reads(statements: &[String]) -> usize {
+    let from = format!("FROM \"{TABLE}\"");
+    let read = |sql: &&String| sql.starts_with("SELECT") && sql.contains(&from);
+    statements.iter().filter(read).count()
+}
+
+/// Every kind of write publishes the whole row it stored, also when it named
+/// only some of the columns.
+async fn a_commit_publishes_the_rows_it_stored(
+    store: &impl ReadModelWritePlanStore,
+    mut changes: broadcast::Receiver<ReadModelChange>,
+) {
+    let mut published = async |mutation| {
+        let plan = TableWritePlan::new(vec![mutation]);
+        store.commit_write_plan(plan).await.unwrap();
+        let mut change = changes.recv().await.unwrap();
+        assert_eq!(change.tables, BTreeSet::from([TABLE.to_string()]));
+        let rows = change.rows.remove(TABLE).unwrap();
+        let [row] = <[RowChange; 1]>::try_from(rows).unwrap();
+        assert_eq!(row.key, key("n"));
+        row.row
+    };
+    let stored = |owner, org, body| {
+        let TableMutation::UpsertRow(row) = write("n", owner, org, true, body) else {
+            unreachable!("`write` upserts");
+        };
+        Some(row.values)
+    };
+
+    let inserted = published(write("n", Some("ann"), 1, true, "first")).await;
+    assert_eq!(inserted, stored(Some("ann"), 1, "first"));
+    let replaced = published(write("n", None, 2, true, "second")).await;
+    assert_eq!(replaced, stored(None, 2, "second"));
+    let patched = published(patch("n", "body", RowValue::String("third".into()))).await;
+    assert_eq!(patched, stored(None, 2, "third"));
+    let TableMutation::UpsertRow(mut versioned) = write("n", Some("ben"), 2, true, "third") else {
+        unreachable!("`write` upserts");
+    };
+    versioned.expected_version = ExpectedVersion::Exact(3);
+    let updated = published(TableMutation::UpsertRow(versioned)).await;
+    assert_eq!(updated, stored(Some("ben"), 2, "third"));
+    assert_eq!(published(delete("n")).await, None);
+    let missing = TableMutation::PatchRow(PatchTableRowMutation {
+        schema: LiveNotes::schema(),
+        key: key("n"),
+        patch: RowPatch::new()
+            .set("org", RowValue::I64(4))
+            .set("shared", RowValue::Bool(true))
+            .set("body", RowValue::String("fourth".into())),
+        expected_version: ExpectedVersion::Any,
+        mode: PatchMode::InsertMissing,
+    });
+    assert_eq!(published(missing).await, stored(None, 4, "fourth"));
+}
+
+const NOTES: &str = "{ live_notes { note_id body } }";
+
+/// `count` users each watch their own note.
+async fn a_commit_costs_what_it_affects<DB>(
+    pool: &sqlx::Pool<DB>,
+    store: &impl ReadModelWritePlanStore,
+    engine: GraphqlEngine,
+    count: usize,
+) where
+    DB: sqlx::Database,
+    for<'c> &'c sqlx::Pool<DB>: sqlx::Executor<'c, Database = DB>,
+{
+    let user = |index: usize| format!("user-{index}");
+    let note = |index: usize| format!("note-{index}");
+    for start in (0..count).step_by(500) {
+        let rows = start..count.min(start + 500);
+        let plan = rows.map(|index| owned(&note(index), &user(index), "first"));
+        let plan = TableWritePlan::new(plan.collect());
+        store.commit_write_plan(plan).await.unwrap();
+    }
+    let mut readers = Vec::with_capacity(count);
+    for index in 0..count {
+        let session = session("owner", &user(index), 0);
+        readers.push(Reader::open(&engine, session, NOTES).await);
+    }
+    assert_eq!(engine.live_producer_count(), count);
+    let mut commit = async |mutations| commit(pool, store, &engine, &mut readers, mutations).await;
+
+    let (seven, nine) = (note(7), note(9));
+    let edited = commit(vec![owned(&seven, &user(7), "second")]).await;
+    assert_eq!(edited, (vec![7], 1), "its owner's read alone");
+    let patched = commit(vec![patch(
+        &seven,
+        "body",
+        RowValue::String("third".into()),
+    )])
+    .await;
+    assert_eq!(patched, (vec![7], 1), "a patch names one column");
+    let added = commit(vec![owned("new", &user(9), "first")]).await;
+    assert_eq!(added, (vec![9], 1));
+    let stranger = commit(vec![owned("strange", "stranger", "first")]).await;
+    assert_eq!(stranger, (vec![], 0), "nobody may see it");
+    let given = commit(vec![owned(&seven, &user(9), "third")]).await;
+    assert_eq!(given, (vec![7, 9], 2), "one loses the row, one gains it");
+    let deleted = commit(vec![delete(&seven), delete(&nine)]).await;
+    assert_eq!(deleted, (vec![9], 1), "seven no longer held any row");
+    let unseen = commit(vec![delete("strange")]).await;
+    assert_eq!(unseen, (vec![], 0));
+
+    // A burst on one row executes its read once per interval, not per commit.
+    let started = Instant::now();
+    let ((), ran) = statements(
+        pool,
+        settle(&engine, 50, async {
+            for edit in 1..=50 {
+                let plan = vec![owned("new", &user(9), &format!("edit {edit}"))];
+                let plan = TableWritePlan::new(plan);
+                store.commit_write_plan(plan).await.unwrap();
+            }
+        }),
+    )
+    .await;
+    let intervals = started.elapsed().as_millis() / ROUTED_INTERVAL.as_millis();
+    assert!((1..=intervals + 2).contains(&(reads(&ran) as u128)));
+    assert_eq!(frames(&mut readers), [9]);
+    assert_eq!(
+        readers[9].shows,
+        json!({ TABLE: [{ "note_id": "new", "body": "edit 50" }] })
+    );
+
+    // What every commit cost before it was routed: all reads execute. None
+    // of them finds anything that was not already sent.
+    let ((), ran) = statements(
+        pool,
+        settle(&engine, 1, async {
+            engine.change_hub().publish(ReadModelChange::new([TABLE]));
+        }),
+    )
+    .await;
+    assert_eq!(reads(&ran), count);
+    assert_eq!(frames(&mut readers), [0; 0]);
+    assert_eq!(readers[7].shows, json!({ TABLE: [] }));
+
+    drop(readers);
+    while engine.live_producer_count() > 0 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// Deterministic pseudo-random commits, and the rows they leave.
+struct Dice {
+    state: u64,
+    rows: BTreeSet<String>,
+}
+
+impl Dice {
+    fn below(&mut self, sides: u64) -> u64 {
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 7;
+        self.state ^= self.state << 17;
+        self.state % sides
+    }
+
+    fn mutation(&mut self) -> TableMutation {
+        let id = format!("n{}", self.below(12));
+        let owner = [None, Some("ann"), Some("ben"), Some("cat")][self.below(4) as usize];
+        let org = self.below(4) as i64;
+        let body = format!("body {}", self.below(5));
+        match self.below(6) {
+            0 => {
+                self.rows.remove(&id);
+                delete(&id)
+            }
+            1 if self.rows.contains(&id) => patch(&id, "org", RowValue::I64(org)),
+            2 if self.rows.contains(&id) => patch(&id, "body", RowValue::String(body)),
+            3 if self.rows.contains(&id) => {
+                let owner = owner.map_or(RowValue::Null, |owner| RowValue::String(owner.into()));
+                patch(&id, "owner_id", owner)
+            }
+            _ => {
+                let shared = self.below(2) == 0;
+                let mutation = write(&id, owner, org, shared, &body);
+                self.rows.insert(id);
+                mutation
+            }
+        }
+    }
+}
+
+/// After each burst of random commits, every reader under every policy shows
+/// exactly what its query returns.
+async fn live_reads_show_what_the_query_shows(
+    store: &impl ReadModelWritePlanStore,
+    engine: GraphqlEngine,
+) {
+    let selections = [
+        NOTES,
+        "{ live_notes(limit: 2, order_by: [{ body: desc }]) { body org } }",
+        r#"{ live_notes(where: { body: { _neq: "body 1" } }) { note_id owner_id shared } }"#,
+        "{ live_notes(limit: 2, offset: 1) { note_id body } }",
+    ];
+    let mut readers = Vec::new();
+    for role in ["owner", "member", "junior", "admin"] {
+        for (user, org) in [("ann", 1), ("ben", 2), ("nobody", 3)] {
+            for selection in selections {
+                readers.push(Reader::open(&engine, session(role, user, org), selection).await);
+            }
+        }
+    }
+    let mut dice = Dice {
+        state: 0x9e37_79b9_7f4a_7c15,
+        rows: BTreeSet::new(),
+    };
+    let mut sent = 0;
+    for _ in 0..60 {
+        let burst = 1 + dice.below(3);
+        let plans = (0..burst)
+            .map(|_| TableWritePlan::new((0..=dice.below(2)).map(|_| dice.mutation()).collect()))
+            .collect::<Vec<_>>();
+        let written = format!("{plans:#?}");
+        settle(&engine, burst, async {
+            for plan in plans {
+                store.commit_write_plan(plan).await.unwrap();
+            }
+        })
+        .await;
+        for reader in &mut readers {
+            while reader.frame() {
+                sent += 1;
+            }
+            assert_eq!(
+                reader.shows,
+                reader.query(&engine).await,
+                "{:?} {} after {written}",
+                reader.session,
+                reader.selection
+            );
+        }
+    }
+    assert!(sent > 500, "only {sent} frames were sent");
+}
+
+#[cfg(feature = "sqlite")]
+mod sqlite {
+    use super::*;
+    use crate::sqlx_repo::statement_count_tests::counted_sqlite_pool;
+
+    #[tokio::test]
+    async fn a_commit_executes_only_the_reads_it_affects() {
+        let counting = COUNTING.lock().await;
+        let pool = counted_sqlite_pool(&counting).await;
+        let store = crate::SqliteRepository::new(pool.clone());
+        store
+            .bootstrap_table_schema_for_dev(&registry())
+            .await
+            .unwrap();
+        let engine = engine(pool.clone(), store.read_model_changes());
+        a_commit_costs_what_it_affects(&pool, &store, engine, 5_000).await;
+    }
+
+    #[tokio::test]
+    async fn live_reads_agree_with_their_queries() {
+        let store = crate::SqliteRepository::connect_and_migrate("sqlite::memory:")
+            .await
+            .unwrap();
+        store
+            .bootstrap_table_schema_for_dev(&registry())
+            .await
+            .unwrap();
+        a_commit_publishes_the_rows_it_stored(&store, store.read_model_changes()).await;
+        let engine = engine(store.pool().clone(), store.read_model_changes());
+        live_reads_show_what_the_query_shows(&store, engine).await;
+    }
+}
+
+#[cfg(feature = "postgres")]
+mod postgres {
+    use super::*;
+    use crate::sqlx_repo::statement_count_tests::counted_postgres_pool;
+
+    const DATABASE: &str = "DISTRIBUTED_TEST_POSTGRES_URL";
+
+    #[tokio::test]
+    async fn a_commit_executes_only_the_reads_it_affects() {
+        let counting = COUNTING.lock().await;
+        let Some((_schema, pool)) =
+            counted_postgres_pool(&counting, DATABASE, "live_routing_cost").await
+        else {
+            return;
+        };
+        let store = crate::PostgresRepository::new(pool.clone());
+        store
+            .bootstrap_table_schema_for_dev(&registry())
+            .await
+            .unwrap();
+        let engine = engine(pool.clone(), store.read_model_changes());
+        a_commit_costs_what_it_affects(&pool, &store, engine, 500).await;
+    }
+
+    #[tokio::test]
+    async fn live_reads_agree_with_their_queries() {
+        let counting = COUNTING.lock().await;
+        let Some((_schema, pool)) =
+            counted_postgres_pool(&counting, DATABASE, "live_routing_frames").await
+        else {
+            return;
+        };
+        let store = crate::PostgresRepository::new(pool.clone());
+        store
+            .bootstrap_table_schema_for_dev(&registry())
+            .await
+            .unwrap();
+        a_commit_publishes_the_rows_it_stored(&store, store.read_model_changes()).await;
+        let engine = engine(pool.clone(), store.read_model_changes());
+        live_reads_show_what_the_query_shows(&store, engine).await;
+    }
+}

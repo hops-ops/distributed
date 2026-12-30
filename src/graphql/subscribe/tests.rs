@@ -55,6 +55,8 @@ impl LiveRead for Counted {
         store.executions.fetch_add(1, Ordering::SeqCst);
         let now = store.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         store.max_in_flight.fetch_max(now, Ordering::SeqCst);
+        // An execution sees what was committed when it started.
+        let data = store.data.load(Ordering::SeqCst);
         if let Some(gate) = &self.gate {
             gate.acquire().await.unwrap().forget();
         }
@@ -62,7 +64,6 @@ impl LiveRead for Counted {
         if store.fail.load(Ordering::SeqCst) {
             return Err(async_graphql::Error::new("boom"));
         }
-        let data = store.data.load(Ordering::SeqCst);
         Ok(LiveFrame {
             value: Value::from(data),
             hash: data,
@@ -166,6 +167,18 @@ async fn subscribers_to_one_read_share_one_execution_per_change() {
     }
 }
 
+/// The producer runs on another thread and may publish its first frame before
+/// `subscribe` returns. That is a race no fake can hold open, so open many.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_subscriber_gets_a_frame_published_before_it_listens() {
+    for open in 0..20_000 {
+        let (hub, registry, store) = (ChangeHub::new(), registry(1), Store::default());
+        let mut stream = follow(&registry, &hub, "q", &store);
+        let first = tokio::time::timeout(Duration::from_secs(20), next_value(&mut stream));
+        assert_eq!(first.await, Ok(0), "read {open} never opened");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn different_keys_never_share() {
     let (hub, registry, store) = (ChangeHub::new(), registry(8), Store::default());
@@ -213,6 +226,36 @@ async fn live_executions_never_exceed_the_engine_bound() {
         assert_eq!(reader.await.unwrap(), 0);
     }
     assert_eq!(store.max_in_flight.load(Ordering::SeqCst), 2);
+}
+
+/// A database that stalls makes frames late and loses none: what is committed
+/// while an execution runs is not in its snapshot, so another one follows.
+#[tokio::test(start_paused = true)]
+async fn commits_during_a_stalled_execution_are_delivered_after_it() {
+    let (hub, registry, store) = (ChangeHub::new(), registry(1), Store::default());
+    let gate = Arc::new(Semaphore::new(1));
+    let read = Counted {
+        store: store.clone(),
+        gate: Some(Arc::clone(&gate)),
+        resumable: false,
+    };
+    let mut stream = follow_read(&registry, &hub, "q", read);
+    assert_eq!(next_value(&mut stream).await, 0);
+    for data in 1..=3 {
+        store.set(data);
+        touch(&hub);
+        settle().await;
+        assert_eq!(store.executions(), 2, "the one that read 1 still runs");
+    }
+    assert!(stream.next().now_or_never().is_none());
+
+    gate.add_permits(2);
+    for data in [1, 3] {
+        let late = tokio::time::timeout(Duration::from_secs(60), next_value(&mut stream));
+        assert_eq!(late.await, Ok(data));
+    }
+    settle().await;
+    assert_eq!(store.executions(), 3);
 }
 
 #[tokio::test(start_paused = true)]

@@ -9,6 +9,7 @@ use crate::table::{ColumnType, TableSchema};
 
 use super::super::engine::EngineInner;
 use super::super::filter::{CmpOp, FilterExpr, LitValue, Operand, Truth};
+use super::super::live_engine::RowRead;
 use super::super::naming::is_valid_graphql_name;
 use super::binds::{operand_to_bind, value_to_bind, BindValue};
 use super::dialect::{placeholder, SqlDialect};
@@ -32,6 +33,9 @@ pub struct SqlPlan {
     /// Compiler-owned shape for recovering every causal row identity. The
     /// hidden SQL aliases it describes are stripped before GraphQL sees data.
     pub(crate) evidence: QueryEvidencePlan,
+    /// How commits are routed to this read row by row. `None` when only the
+    /// database can tell which commits alter it.
+    pub(crate) rows: Option<RowRead>,
 }
 
 impl SqlPlan {
@@ -129,7 +133,7 @@ fn compile_cell_by_key(
     let scan = ModelScan::open(inner, session, role, model_name)?;
     let schema = scan.schema;
     match kind {
-        RootKind::List => {
+        RootKind::List | RootKind::Live => {
             return unsupported(
                 "cell-by-key store does not support list queries (would fan out to N cells); declare a SQL index read model",
             );
@@ -352,15 +356,20 @@ pub fn compile_root(
     kind: RootKind,
     selection: &SelectionNode,
 ) -> Result<SqlPlan, CompileError> {
-    let scan = ModelScan::open(inner, session, role, model_name)?;
+    let live = matches!(kind, RootKind::Live);
+    let scan = ModelScan {
+        live,
+        ..ModelScan::open(inner, session, role, model_name)?
+    };
     let mut binds = Vec::new();
     let mut bytes_paths = Vec::new();
     let mut tables = vec![scan.schema.table_name.clone()];
+    let mut identified = false;
     let alias = "t0";
     let root = ScanLink::default();
 
     let (sql, evidence_root, rows) = match kind {
-        RootKind::List => {
+        RootKind::List | RootKind::Live => {
             let (page, evidence, rows) = compile_page(
                 scan,
                 selection,
@@ -373,6 +382,7 @@ pub fn compile_root(
                 "",
                 0,
             )?;
+            identified = evidence.record.is_some();
             (
                 page,
                 QueryEvidenceNode::List(Box::new(QueryEvidenceNode::Object(evidence))),
@@ -450,12 +460,17 @@ pub fn compile_root(
     let evidence = QueryEvidencePlan::new(selection.response_key.clone(), evidence_root)
         .map_err(CompileError::Internal)?;
 
+    // Past the first row, a row nobody holds can shift the page by leaving it;
+    // over several tables, a row can matter without being in the result.
+    let routable = live && identified && tables.len() == 1 && page_offset(&selection.args) == 0;
+
     Ok(SqlPlan {
         sql: sql.into(),
         binds,
         bytes_hex_paths: bytes_paths,
         tables_touched: tables,
         evidence,
+        rows: routable.then(|| scan.row_read()).transpose()?,
     })
 }
 
@@ -484,6 +499,8 @@ impl Rows {
 #[derive(Clone, Copy)]
 pub enum RootKind {
     List,
+    /// A list its live producer re-executes.
+    Live,
     ByPk,
     Aggregate,
 }
@@ -496,6 +513,10 @@ pub(super) fn validate_response_key(key: &str) -> Result<(), CompileError> {
             "invalid GraphQL response key `{key}`"
         )))
     }
+}
+
+fn page_offset(args: &BTreeMap<String, Value>) -> u64 {
+    args.get("offset").and_then(value_as_u64).unwrap_or(0)
 }
 
 /// One page of a scan as a JSON array: `fields` projected from the rows the
@@ -529,9 +550,7 @@ pub(super) fn compile_page(
     let limit = scan.limit(args.get("limit"));
     binds.push(BindValue::I64(i64::try_from(limit).unwrap_or(i64::MAX)));
     let limit_ph = placeholder(dialect, binds.len());
-    binds.push(BindValue::I64(
-        args.get("offset").and_then(value_as_u64).unwrap_or(0) as i64,
-    ));
+    binds.push(BindValue::I64(page_offset(args) as i64));
     let offset = placeholder(dialect, binds.len());
     let row = match ops.json_cast_fn {
         None => "r".to_string(),
@@ -787,13 +806,18 @@ pub(super) fn compile_record_evidence_projection(
     bytes_paths: &mut Vec<String>,
     path_prefix: &str,
 ) -> Result<RecordEvidenceProjection, CompileError> {
-    // Evidence is read only by the causal protocol: without it, the hidden
-    // identity columns would be selected only to be stripped again.
-    // Embedded client models deliberately have no stable normalized identity.
-    // Do not manufacture per-record evidence that the client cannot address;
-    // table/projector dependencies still flow through `tables_touched` and
-    // produce conservative index evidence.
-    if scan.inner.protocol.is_none() || !scan.has_client_normalized_identity() {
+    let identified = if scan.inner.protocol.is_some() {
+        // Embedded client models deliberately have no stable normalized
+        // identity. Do not manufacture per-record evidence that the client
+        // cannot address; table/projector dependencies still flow through
+        // `tables_touched` and produce conservative index evidence.
+        scan.has_client_normalized_identity()
+    } else {
+        // Without the causal protocol only a live root reads the hidden
+        // identity columns; elsewhere they would be selected to be stripped.
+        scan.live && !scan.schema.primary_key.columns.is_empty()
+    };
+    if !identified {
         return Ok((Vec::new(), None));
     }
     record_identity_projection(

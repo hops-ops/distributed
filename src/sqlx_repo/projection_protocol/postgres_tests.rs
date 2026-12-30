@@ -38,9 +38,8 @@ mod postgres_tests {
         ) else {
             return;
         };
-        let pool = <sqlx::Postgres as crate::sqlx_repo::repo::SqlxRepoBackend>::pool_options(
-            sqlx::postgres::PgPoolOptions::new().max_connections(1),
-        )
+        let pool = <sqlx::Postgres as crate::sqlx_repo::repo::SqlxRepoBackend>::pool_options(&url)
+        .max_connections(1)
         .connect(&url)
         .await
         .unwrap();

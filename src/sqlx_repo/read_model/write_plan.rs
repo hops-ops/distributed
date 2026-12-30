@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use sqlx::{Database, Encode, Executor, IntoArguments, QueryBuilder, Row, Transaction, Type};
 
 use super::{
@@ -5,27 +7,24 @@ use super::{
     row_concurrency_conflict, row_values_from_key_and_patch, row_write_values,
     validate_row_expected_version, validate_values_match_key, version_column, SqlxReadModelBackend,
 };
+use crate::read_model::RowChange;
 use crate::sqlx_repo::{
     read_model_i64_from_u64, read_model_storage_error, read_model_u64_from_i64,
 };
 use crate::table::{
-    key_fingerprint, validate_key, validate_row_values, DeleteTableRowMutation, ExpectedVersion,
-    PatchMode, PatchTableRowMutation, RowKey, RowValue, RowValues, RowWriteMode, TableColumn,
-    TableMutation, TableRowMutation, TableSchema, TableStoreError, TableWritePlan,
+    key_fingerprint, validate_key, validate_row_values, ColumnType, DeleteTableRowMutation,
+    ExpectedVersion, PatchMode, PatchTableRowMutation, RowKey, RowValue, RowValues, RowWriteMode,
+    TableColumn, TableMutation, TableRowMutation, TableSchema, TableStoreError, TableWritePlan,
 };
 
-pub(crate) async fn commit_read_model_tx<DB: SqlxReadModelBackend>(
-    tx: Transaction<'_, DB>,
-) -> Result<(), TableStoreError> {
-    tx.commit()
-        .await
-        .map_err(|err| read_model_storage_error(DB::BACKEND, "commit transaction", err))
-}
+/// The rows a write plan left behind, by table.
+pub(crate) type WrittenRows = BTreeMap<String, Vec<RowChange>>;
 
+/// Apply every mutation of `plan`, returning each row it wrote.
 pub(crate) async fn apply_read_model_write_plan_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
     plan: TableWritePlan,
-) -> Result<(), TableStoreError>
+) -> Result<WrittenRows, TableStoreError>
 where
     DB: SqlxReadModelBackend,
     for<'c> &'c mut <DB as Database>::Connection: Executor<'c, Database = DB>,
@@ -35,27 +34,35 @@ where
 {
     plan.validate()?;
 
+    let mut rows = WrittenRows::new();
     for mutation in plan.mutations {
-        match mutation {
-            TableMutation::UpsertRow(mutation) => {
-                upsert_relational_row_in_tx(tx, mutation).await?;
-            }
-            TableMutation::PatchRow(mutation) => {
-                patch_relational_row_in_tx(tx, mutation).await?;
-            }
+        let table = mutation.table_name().to_string();
+        let change = match mutation {
+            TableMutation::UpsertRow(mutation) => RowChange {
+                key: mutation.key.clone(),
+                row: Some(upsert_relational_row_in_tx(tx, mutation).await?),
+            },
+            TableMutation::PatchRow(mutation) => RowChange {
+                key: mutation.key.clone(),
+                row: Some(patch_relational_row_in_tx(tx, mutation).await?),
+            },
             TableMutation::DeleteRow(mutation) => {
+                let key = mutation.key.clone();
                 delete_relational_row_in_tx(tx, mutation).await?;
+                RowChange { key, row: None }
             }
-        }
+        };
+        rows.entry(table).or_default().push(change);
     }
 
-    Ok(())
+    Ok(rows)
 }
 
+/// Write a full row; returns the row as stored.
 pub(crate) async fn upsert_relational_row_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
     mutation: TableRowMutation,
-) -> Result<(), TableStoreError>
+) -> Result<RowValues, TableStoreError>
 where
     DB: SqlxReadModelBackend,
     for<'c> &'c mut <DB as Database>::Connection: Executor<'c, Database = DB>,
@@ -73,8 +80,7 @@ where
     if matches!(mutation.mode, RowWriteMode::Upsert)
         && matches!(mutation.expected_version, ExpectedVersion::Any)
     {
-        return upsert_relational_row_on_conflict_in_tx(tx, mutation.schema, &mutation.values)
-            .await;
+        return upsert_relational_row_on_conflict_in_tx(tx, mutation.schema, mutation.values).await;
     }
 
     let current_version = row_version_in_tx(tx, mutation.schema, &mutation.key).await?;
@@ -95,7 +101,7 @@ where
 
     match current_version {
         Some(expected_version) => {
-            let rows_affected = update_relational_row_values_in_tx(
+            let updated = update_relational_row_values_in_tx(
                 tx,
                 mutation.schema,
                 &mutation.key,
@@ -103,36 +109,31 @@ where
                 Some(expected_version),
             )
             .await?;
-            if rows_affected == 0 {
-                let actual = row_version_in_tx(tx, mutation.schema, &mutation.key)
-                    .await?
-                    .unwrap_or(expected_version);
-                return Err(row_concurrency_conflict(
-                    mutation.schema,
-                    &mutation.key,
-                    expected_version,
-                    actual,
-                ));
+            if let Some(row) = updated {
+                return Ok(row);
             }
+            let actual = row_version_in_tx(tx, mutation.schema, &mutation.key)
+                .await?
+                .unwrap_or(expected_version);
+            Err(row_concurrency_conflict(
+                mutation.schema,
+                &mutation.key,
+                expected_version,
+                actual,
+            ))
         }
         None => {
-            insert_relational_row_in_tx(
-                tx,
-                mutation.schema,
-                &mutation.values,
-                initial_row_version(),
-            )
-            .await?;
+            insert_relational_row_in_tx(tx, mutation.schema, mutation.values, initial_row_version())
+                .await
         }
     }
-
-    Ok(())
 }
 
+/// Write a row's patched columns; returns the whole row as stored.
 pub(crate) async fn patch_relational_row_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
     mutation: PatchTableRowMutation,
-) -> Result<(), TableStoreError>
+) -> Result<RowValues, TableStoreError>
 where
     DB: SqlxReadModelBackend,
     for<'c> &'c mut <DB as Database>::Connection: Executor<'c, Database = DB>,
@@ -160,7 +161,7 @@ where
             });
         }
         let values = row_values_from_key_and_patch(mutation.schema, &mutation.key, mutation.patch)?;
-        return insert_relational_row_in_tx(tx, mutation.schema, &values, initial_row_version())
+        return insert_relational_row_in_tx(tx, mutation.schema, values, initial_row_version())
             .await;
     }
 
@@ -170,7 +171,7 @@ where
     };
     let patch_values =
         patch_values_preserving_key(mutation.schema, &mutation.key, &mutation.patch)?;
-    let rows_affected = update_relational_columns_in_tx(
+    let updated = update_relational_columns_in_tx(
         tx,
         mutation.schema,
         &mutation.key,
@@ -178,35 +179,32 @@ where
         expected_version,
     )
     .await?;
-    if rows_affected == 0 {
-        if let Some(expected_version) = expected_version {
-            return match row_version_in_tx(tx, mutation.schema, &mutation.key).await? {
-                Some(actual) => Err(row_concurrency_conflict(
-                    mutation.schema,
-                    &mutation.key,
-                    expected_version,
-                    actual,
-                )),
-                None => Err(TableStoreError::NotFound {
-                    collection: mutation.schema.table_name.clone(),
-                    id: key_fingerprint(&mutation.key),
-                }),
-            };
-        }
-        if matches!(mutation.mode, PatchMode::InsertMissing) {
-            let values =
-                row_values_from_key_and_patch(mutation.schema, &mutation.key, mutation.patch)?;
-            insert_relational_row_in_tx(tx, mutation.schema, &values, initial_row_version())
-                .await?;
-        } else {
-            return Err(TableStoreError::NotFound {
+    if let Some(row) = updated {
+        return Ok(row);
+    }
+    if let Some(expected_version) = expected_version {
+        return match row_version_in_tx(tx, mutation.schema, &mutation.key).await? {
+            Some(actual) => Err(row_concurrency_conflict(
+                mutation.schema,
+                &mutation.key,
+                expected_version,
+                actual,
+            )),
+            None => Err(TableStoreError::NotFound {
                 collection: mutation.schema.table_name.clone(),
                 id: key_fingerprint(&mutation.key),
-            });
-        }
+            }),
+        };
     }
-
-    Ok(())
+    if matches!(mutation.mode, PatchMode::InsertMissing) {
+        let values = row_values_from_key_and_patch(mutation.schema, &mutation.key, mutation.patch)?;
+        insert_relational_row_in_tx(tx, mutation.schema, values, initial_row_version()).await
+    } else {
+        Err(TableStoreError::NotFound {
+            collection: mutation.schema.table_name.clone(),
+            id: key_fingerprint(&mutation.key),
+        })
+    }
 }
 
 pub(crate) async fn delete_relational_row_in_tx<DB>(
@@ -306,12 +304,60 @@ where
     .transpose()
 }
 
+/// Run a one-row write that sets `written`, and return the whole row it left:
+/// the columns the write did not set come back in the same statement. `None`
+/// when the write matched no row.
+async fn write_row_in_tx<DB>(
+    tx: &mut Transaction<'_, DB>,
+    mut write: QueryBuilder<DB>,
+    schema: &TableSchema,
+    mut written: RowValues,
+    operation: &'static str,
+) -> Result<Option<RowValues>, TableStoreError>
+where
+    DB: SqlxReadModelBackend,
+    for<'c> &'c mut <DB as Database>::Connection: Executor<'c, Database = DB>,
+    <DB as Database>::Arguments: IntoArguments<DB>,
+{
+    let unwritten = schema
+        .columns
+        .iter()
+        .filter(|column| {
+            !column.skipped
+                && !matches!(column.column_type, ColumnType::Unsupported(_))
+                && !written.contains_key(&column.column_name)
+        })
+        .collect::<Vec<_>>();
+    write.push(" RETURNING ");
+    write.push(quote_identifier(version_column(schema)?));
+    for column in &unwritten {
+        write.push(", ");
+        DB::push_select_column(&mut write, column);
+    }
+    let Some(row) = write
+        .build()
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|err| read_model_storage_error(DB::BACKEND, operation, err))?
+    else {
+        return Ok(None);
+    };
+    for column in unwritten {
+        // A stored value that does not decode stays out of the row (unknown to
+        // its readers); it is not this write's to fail on.
+        if let Ok(value) = DB::row_value(&row, column) {
+            written.insert(column.column_name.clone(), value);
+        }
+    }
+    Ok(Some(written))
+}
+
 pub(crate) async fn insert_relational_row_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
     schema: &TableSchema,
-    values: &RowValues,
+    values: RowValues,
     version: u64,
-) -> Result<(), TableStoreError>
+) -> Result<RowValues, TableStoreError>
 where
     DB: SqlxReadModelBackend,
     for<'c> &'c mut <DB as Database>::Connection: Executor<'c, Database = DB>,
@@ -320,7 +366,7 @@ where
     for<'r> &'r str: sqlx::ColumnIndex<<DB as Database>::Row>,
 {
     let version_column = version_column(schema)?;
-    let write_values = row_write_values(schema, values)?;
+    let write_values = row_write_values(schema, &values)?;
     let has_write_values = !write_values.is_empty();
     let mut builder = QueryBuilder::<DB>::new("INSERT INTO ");
     builder.push(quote_identifier(&schema.table_name));
@@ -353,13 +399,9 @@ where
     )?);
     builder.push(")");
 
-    builder
-        .build()
-        .execute(&mut **tx)
-        .await
-        .map_err(|err| read_model_storage_error(DB::BACKEND, "insert relational row", err))?;
-
-    Ok(())
+    // Only a database trigger can discard the insert: then no column is known.
+    let row = write_row_in_tx(tx, builder, schema, values, "insert relational row").await?;
+    Ok(row.unwrap_or_default())
 }
 
 /// Upsert one row in a single statement: `INSERT ... ON CONFLICT (pk) DO UPDATE
@@ -372,8 +414,8 @@ where
 pub(crate) async fn upsert_relational_row_on_conflict_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
     schema: &TableSchema,
-    values: &RowValues,
-) -> Result<(), TableStoreError>
+    values: RowValues,
+) -> Result<RowValues, TableStoreError>
 where
     DB: SqlxReadModelBackend,
     for<'c> &'c mut <DB as Database>::Connection: Executor<'c, Database = DB>,
@@ -382,7 +424,7 @@ where
     for<'r> &'r str: sqlx::ColumnIndex<<DB as Database>::Row>,
 {
     let version_column = version_column(schema)?;
-    let write_values = row_write_values(schema, values)?;
+    let write_values = row_write_values(schema, &values)?;
     let mut builder = QueryBuilder::<DB>::new("INSERT INTO ");
     builder.push(quote_identifier(&schema.table_name));
     builder.push(" (");
@@ -428,13 +470,8 @@ where
     builder.push(quote_identifier(version_column));
     builder.push(" + 1");
 
-    builder
-        .build()
-        .execute(&mut **tx)
-        .await
-        .map_err(|err| read_model_storage_error(DB::BACKEND, "upsert relational row", err))?;
-
-    Ok(())
+    let row = write_row_in_tx(tx, builder, schema, values, "upsert relational row").await?;
+    Ok(row.unwrap_or_default())
 }
 
 pub(crate) async fn update_relational_row_values_in_tx<DB>(
@@ -443,7 +480,7 @@ pub(crate) async fn update_relational_row_values_in_tx<DB>(
     key: &RowKey,
     values: &RowValues,
     expected_version: Option<u64>,
-) -> Result<u64, TableStoreError>
+) -> Result<Option<RowValues>, TableStoreError>
 where
     DB: SqlxReadModelBackend,
     for<'c> &'c mut <DB as Database>::Connection: Executor<'c, Database = DB>,
@@ -457,15 +494,16 @@ where
 }
 
 /// `UPDATE <table> SET <columns>, <version> = <version> + 1 WHERE <pk> [AND
-/// <version> = <expected>]`, returning the affected-row count. The version bump
-/// happens in-database; an increment past `i64::MAX` fails as a storage error.
+/// <version> = <expected>]`, returning the row as updated, or `None` when no
+/// row matched. The version bump happens in-database; an increment past
+/// `i64::MAX` fails as a storage error.
 pub(crate) async fn update_relational_columns_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
     schema: &TableSchema,
     key: &RowKey,
     write_values: Vec<(&TableColumn, RowValue)>,
     expected_version: Option<u64>,
-) -> Result<u64, TableStoreError>
+) -> Result<Option<RowValues>, TableStoreError>
 where
     DB: SqlxReadModelBackend,
     for<'c> &'c mut <DB as Database>::Connection: Executor<'c, Database = DB>,
@@ -477,7 +515,12 @@ where
     let mut builder = QueryBuilder::<DB>::new("UPDATE ");
     builder.push(quote_identifier(&schema.table_name));
     builder.push(" SET ");
+    let mut written = RowValues::new();
+    for (column, value) in key.iter() {
+        written.insert(column, value.clone());
+    }
     for (column, value) in write_values {
+        written.insert(&column.column_name, value.clone());
         builder.push(quote_identifier(&column.column_name));
         builder.push(" = ");
         DB::push_row_value_bind(&mut builder, value, column)?;
@@ -500,12 +543,7 @@ where
         )?);
     }
 
-    let result = builder
-        .build()
-        .execute(&mut **tx)
-        .await
-        .map_err(|err| read_model_storage_error(DB::BACKEND, "update relational row", err))?;
-    Ok(DB::rows_affected(&result))
+    write_row_in_tx(tx, builder, schema, written, "update relational row").await
 }
 
 pub(crate) async fn delete_relational_row_where_version_in_tx<DB>(

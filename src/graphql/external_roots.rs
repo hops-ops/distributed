@@ -15,6 +15,7 @@ use async_graphql::dynamic::{
 use async_graphql::Value;
 
 use super::engine::{EngineInner, ExecutionAuthority};
+use super::live_engine::Interest;
 use super::protocol::{
     DistributedLiveMetadata, DistributedLiveMode, DistributedQuerySnapshot,
     ProtocolResponseAccumulator, RequestedLiveResume,
@@ -341,6 +342,10 @@ impl LiveRead for ExternalRead {
                 change_keys: result.change_keys,
             },
         })
+    }
+
+    fn interest(&self, last: &LiveFrame<ExternalMeta>) -> Interest {
+        Interest::tables(&last.meta.change_keys)
     }
 
     /// A change to one of the last read's keys; an empty set means "all".
