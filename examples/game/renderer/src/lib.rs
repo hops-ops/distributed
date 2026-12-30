@@ -105,6 +105,9 @@ mod bough;
 #[path = "render/environment/deposits.rs"]
 mod deposits;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/fauna/model.rs"]
+mod fauna_model;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/clip/holes.rs"]
 mod holes;
 #[cfg(all(test, not(target_arch = "wasm32")))]

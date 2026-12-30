@@ -85,6 +85,9 @@ notices](../../../distributed_game_world/THIRD_PARTY_NOTICES.md).
 Keep the [Vesper credits](vesper/THIRD_PARTY_LICENSES.md), including
 the attribution for adapted 100STYLE motion, with the characters.
 Keep the [FPS lab notice](FPS-LAB-LICENSE.txt) with the renderer too.
+The animals are [animaJS](fauna/README.md), MIT. The build puts its
+licence, third-party credits and motion references in `fauna/`. Keep them
+with the animals.
 
 Start the game services and client from `examples/game`.
 
@@ -138,6 +141,15 @@ While the page creates the WebGPU device and materials, a short-lived
 module to carve all guardian variants. It transfers the resulting arrays
 to the page for upload. The same carving code runs locally if the worker
 is unavailable, including after device loss.
+
+### Wildlife
+
+Habitat rooms have animals: deer, boar, foxes, farm animals, songbirds,
+owls, lizards and more, 232 species from [animaJS](fauna/README.md). The
+client chooses a few for each room from its biome, hour, season and
+weather, and runs animaJS's own simulation and motion. The renderer draws
+each animal as one skinned mesh with the scene's lighting, fog and
+shadows. `?wildlife=0` turns them off.
 
 ### Vesper players
 
