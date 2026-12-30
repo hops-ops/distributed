@@ -86,6 +86,7 @@ struct CameraMotion {
     previous_from_clip: [f32; 16],
     local_from_clip: [f32; 16],
     sample_info: [f32; 4],
+    previous_uv_offset: [f32; 4],
     edits: [[[f32; 4]; 2]; MAX_EDITS],
 }
 
@@ -120,51 +121,87 @@ impl Sample {
     }
 }
 
+struct Pending {
+    view: View,
+    stats: TemporalStats,
+    clip: Matrix4,
+    offset: [f32; 2],
+}
+
+// The resolve searches a depth neighbourhood for velocity. On finely
+// detailed ground behind an actor that search alone can accept the actor's
+// colour. Keep two bytes per scene pixel to identify newly exposed surfaces.
+struct Coverage {
+    mask: RenderTarget,
+    bindings: wgpu::BindGroup,
+}
+
+const MASK: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+
+fn motion_formats() -> [Option<wgpu::ColorTargetState>; 2] {
+    [Some(photo::FORMAT.into()), Some(MASK.into())]
+}
+
 pub(super) struct Temporal {
     mode: TemporalMode,
     history: History,
     origin: Vector3,
     edits: Vec<(Vector3, Vector3)>,
     previous_clip: Matrix4,
-    pending: Option<(View, TemporalStats, Matrix4)>,
+    previous_offset: [f32; 2],
+    pending: Option<Pending>,
     aa: TemporalAA,
     input: RenderTarget,
     motion: wgpu::RenderPipeline,
     objects: objects::Objects,
     camera: wgpu::Buffer,
-    bindings: wgpu::BindGroup,
+    coverage: [Coverage; 2],
     inspect: Effect,
     nearest: wgpu::Sampler,
     debug: bool,
     still: Option<Effect>,
 }
 
-fn bindings(
+fn coverage(
     renderer: &Renderer,
     pipeline: &wgpu::RenderPipeline,
     camera: &wgpu::Buffer,
     input: &RenderTarget,
-) -> Result<wgpu::BindGroup, GpuError> {
+    sampler: &wgpu::Sampler,
+) -> Result<[Coverage; 2], GpuError> {
     let depth = input
         .depth_view
         .as_ref()
         .ok_or_else(|| GpuError("Missing temporal depth".into()))?;
-    Ok(renderer
-        .device
-        .create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Temporal scene depth and camera"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: camera.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(depth),
-                },
-            ],
-        }))
+    let make = || {
+        let mask = photo::flat(renderer, [input.width, input.height], MASK)?;
+        let bindings = renderer
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Temporal scene depth and camera"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: camera.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(depth),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&mask.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                ],
+            });
+        Ok::<_, GpuError>(Coverage { mask, bindings })
+    };
+    Ok([make()?, make()?])
 }
 
 impl Temporal {
@@ -233,6 +270,22 @@ impl Temporal {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -257,7 +310,7 @@ impl Temporal {
                 module: &shader,
                 entry_point: Some("camera_motion"),
                 compilation_options: Default::default(),
-                targets: &[Some(photo::FORMAT.into())],
+                targets: &motion_formats(),
             }),
             primitive: Default::default(),
             depth_stencil: None,
@@ -268,8 +321,8 @@ impl Temporal {
         if let Some(e) = device.pop_error_scope().await {
             return Err(GpuError(e.to_string()));
         }
-        let bindings = bindings(renderer, &motion, &camera, &input)?;
         let nearest = device.create_sampler(&Default::default());
+        let coverage = coverage(renderer, &motion, &camera, &input, &nearest)?;
         let inspect = Effect::with_textures(
             renderer,
             shown,
@@ -299,6 +352,7 @@ impl Temporal {
             mode,
             history,
             previous_clip: Matrix4::IDENTITY,
+            previous_offset: [0.; 2],
             origin: Vector3::ZERO,
             edits: Vec::new(),
             pending: None,
@@ -307,7 +361,7 @@ impl Temporal {
             motion,
             objects: objects::Objects::new(device, &view_layout).await?,
             camera,
-            bindings,
+            coverage,
             inspect,
             nearest,
             debug: false,
@@ -421,7 +475,13 @@ impl Temporal {
                         .clone(),
                 )
                 .map_err(error)?;
-            self.bindings = bindings(renderer, &self.motion, &self.camera, &self.input)?;
+            self.coverage = coverage(
+                renderer,
+                &self.motion,
+                &self.camera,
+                &self.input,
+                &self.nearest,
+            )?;
             self.inspect
                 .set_textures(renderer, &[(&self.input.views[1], &self.nearest)])
                 .map_err(error)?;
@@ -445,6 +505,7 @@ impl Temporal {
                 f32::from(!restart),
                 self.edits.len() as f32,
             ],
+            previous_uv_offset: [self.previous_offset[0], self.previous_offset[1], 0., 0.],
             edits: Default::default(),
         };
         for (region, &(center, half)) in params.edits.iter_mut().zip(&self.edits) {
@@ -473,21 +534,25 @@ impl Temporal {
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Temporal motion"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.input.views[1],
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                color_attachments: &[&self.input.views[1], &self.coverage[1].mask.view].map(
+                    |view| {
+                        Some(wgpu::RenderPassColorAttachment {
+                            view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })
                     },
-                })],
+                ),
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
             pass.set_pipeline(&self.motion);
-            pass.set_bind_group(0, &self.bindings, &[]);
+            pass.set_bind_group(0, &self.coverage[0].bindings, &[]);
             pass.draw(0..3, 0..1);
             self.objects.draw(&mut pass);
         }
@@ -507,15 +572,22 @@ impl Temporal {
                 false,
             )
             .map_err(error)?;
-        self.pending = Some((view, stats, sample.projection * world.inverse()));
+        self.pending = Some(Pending {
+            view,
+            stats,
+            clip: sample.projection * world.inverse(),
+            offset: sample.depth_uv_offset(),
+        });
         Ok(self.aa.output())
     }
 
     pub fn presented(&mut self) {
-        if let Some((view, stats, clip)) = self.pending.take() {
-            self.history.presented(view, stats);
+        if let Some(frame) = self.pending.take() {
+            self.history.presented(frame.view, frame.stats);
             self.objects.presented();
-            self.previous_clip = clip;
+            self.coverage.swap(0, 1);
+            self.previous_clip = frame.clip;
+            self.previous_offset = frame.offset;
             self.edits.clear();
         }
     }

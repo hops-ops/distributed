@@ -79,11 +79,12 @@ fn endpoint(v: Vertex, pose: ObjectPose, old: bool) -> vec4<f32> {
     return Endpoints(raster, here, there);
 }
 
-@fragment fn object_motion(v: Endpoints) -> @location(0) vec4<f32> {
+@fragment fn object_motion(v: Endpoints) -> MotionOutput {
     let scene_z = textureLoad(scene_depth, vec2<i32>(v.raster.xy), 0);
     // Matrix products were combined in f64 before upload, while the colour
     // pass multiplies model, view and projection separately in f32.
     if abs(scene_z - v.raster.z) > 0.0000006 { discard; }
-    if v.previous.w <= 0. { return REJECT; }
-    return vec4(v.current.xy / v.current.w - v.previous.xy / v.previous.w, 1., 1.);
+    if v.previous.w <= 0. { return MotionOutput(REJECT, 1.); }
+    let velocity = v.current.xy / v.current.w - v.previous.xy / v.previous.w;
+    return MotionOutput(vec4(velocity, 1., 1.), 1.);
 }

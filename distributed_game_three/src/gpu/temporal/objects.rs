@@ -2,7 +2,7 @@
 //! palette buffers so the GPU never needs to send us a transformed vertex.
 
 use super::{
-    error, from_three, geometry, photo, GpuApp, GpuError, GpuNode, Matrix4, Renderer, Scene,
+    error, from_three, geometry, GpuApp, GpuError, GpuNode, Matrix4, Renderer, Scene,
     TemporalStats, Vector3,
 };
 use crate::temporal::history::teleported;
@@ -237,7 +237,7 @@ async fn pipeline(
             module: &shader,
             entry_point: Some("object_motion"),
             compilation_options: Default::default(),
-            targets: &[Some(photo::FORMAT.into())],
+            targets: &super::motion_formats(),
         }),
         primitive: Default::default(),
         depth_stencil: None,
