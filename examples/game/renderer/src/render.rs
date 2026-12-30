@@ -5441,6 +5441,7 @@ impl Inner {
                 distance * pitch.sin(),
                 horizontal * yaw.cos(),
             );
+            let mut aim = target;
             if self.diving > 0.1 {
                 if let Some((_, rx, ry)) = self.focus {
                     let pose = dive_camera::boom(
@@ -5464,15 +5465,27 @@ impl Inner {
             } else {
                 self.dive_boom = None;
                 offset = self.clear_boom(target, offset, dt_ms);
+                if let Some(room) = self.focus.and_then(|(_, x, y)| self.rooms.get(&(x, y))) {
+                    if let Some(view) = crate::gallery_camera::fit(
+                        &room.terrain,
+                        &room.cuts,
+                        [target.x, target.y, target.z],
+                        [offset.x, offset.y, offset.z],
+                        aspect,
+                    ) {
+                        offset = Vector3::from_array(view.boom);
+                        aim += Vector3::from_array(view.shift);
+                    }
+                }
             }
             self.gpu
                 .scene_mut()
                 .get_mut(self.camera)
                 .map_err(|err| err.to_string())?
-                .position = target + offset;
+                .position = aim + offset;
             self.gpu
                 .scene_mut()
-                .look_at(self.camera, target)
+                .look_at(self.camera, aim)
                 .map_err(|err| err.to_string())?;
         }
         let camera = self
@@ -5606,18 +5619,7 @@ impl Inner {
             scale < self.boom_scale || self.street.current.id() != 0,
         )
         .min(street);
-        let boom = offset * self.boom_scale;
-        if let Some(room) = self.focus.and_then(|(_, x, y)| self.rooms.get(&(x, y))) {
-            if let Some([x, y, z]) = crate::gallery_camera::fit(
-                &room.terrain,
-                &room.cuts,
-                [target.x, target.y, target.z],
-                [boom.x, boom.y, boom.z],
-            ) {
-                return Vector3::new(x, y, z);
-            }
-        }
-        boom
+        offset * self.boom_scale
     }
 
     fn forward(&self) -> (f64, f64) {
