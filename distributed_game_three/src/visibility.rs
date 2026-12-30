@@ -73,6 +73,28 @@ impl Bounds {
     }
 }
 
+/// Choose the coarsest level within a pixel error budget. Level zero is
+/// the original surface. Supply projected errors relative to that surface
+/// for levels 1..=N in increasing order. Retain the previous choice between
+/// 85% and 100% of the threshold to avoid oscillation while moving.
+///
+/// When no valid budget or error is available, use the original surface.
+#[must_use]
+pub fn screen_lod(previous: usize, errors: &[f64], threshold: f64) -> usize {
+    if !threshold.is_finite() || threshold <= 0. || errors.iter().any(|&e| !e.is_finite() || e < 0.)
+    {
+        return 0;
+    }
+    let mut level = previous.min(errors.len());
+    while level > 0 && errors[level - 1] > threshold {
+        level -= 1;
+    }
+    while level < errors.len() && errors[level] < 0.85 * threshold {
+        level += 1;
+    }
+    level
+}
+
 // A compact binary tree over consecutive leaf ranges. Both children of each
 // branch are adjacent. A short tail of leaves fits in one linear scan.
 const LINEAR: usize = 6;
@@ -232,6 +254,24 @@ mod tests {
     fn point(x: f64, y: f64) -> Bounds {
         let at = [x, y, 0.];
         Bounds { min: at, max: at }
+    }
+
+    #[test]
+    fn screen_error_holds_near_a_threshold_and_handles_a_change_of_scale() {
+        let mut level = 0;
+        for (pair, expected) in [
+            ([1.8, 12.], 0),
+            ([1.5, 10.], 1),
+            ([1.98, 13.], 1),
+            ([0.2, 1.6], 2),
+            ([0.25, 1.99], 2),
+            ([3., 24.], 0),
+        ] {
+            level = screen_lod(level, &pair, 2.);
+            assert_eq!(level, expected);
+        }
+        assert_eq!(screen_lod(1, &[f64::NAN], 2.), 0);
+        assert_eq!(screen_lod(2, &[], 2.), 0);
     }
 
     #[test]

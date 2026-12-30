@@ -1,0 +1,73 @@
+# Visibility and geometry streaming
+
+Render visibility is local to a view. A client can stream a hill beyond the rooms it subscribes to, and it can keep simulating a nearby actor behind that hill. The [host module](src/visibility.rs) works without a GPU. The [WebGPU module](src/gpu/visibility.rs) accepts the same bounds.
+
+## Spatial queries
+
+Build a `Hierarchy` from ordered `Bounds` once per version of a static mesh. Include all vertex displacement, for example the largest bend under wind. Keep nearby leaves next to each other. The tree retains their input indices, so `visit` can address geometry records directly. The visibility predicate must reject a parent only when it can reject every child.
+
+- Use `span` for one draw of ordered strips. It returns the smallest contiguous range containing all visible leaves. Some interior strips can be outside the view.
+- Use `intersects` to stop at the first candidate. Query the shadow volume separately so a caster outside the camera can still cast into it.
+- Use `visit` when a batch accepts a compact list. For perspective LOD, compute the focal length in pixels from half the render height times the vertical projection scale. Pass this, the eye and the unit forward vector to `Bounds::projected_error`. All positions must use the same origin. The nearest depth makes boxes intersecting the camera plane request the finest available level.
+
+For ordered meshes, pass the projected errors of successively coarser levels to `screen_lod`. The previous level is retained between 85% and 100% of the budget. Grid obstacles use their scaled radii and the chord error of each round cross-section. The terrain streamer uses height residuals.
+
+Mob Pit builds these trees for room surfaces in [clip.rs](../examples/game/renderer/src/render/clip.rs). When an excavation replaces the floor and shoreline, [the replacement path](../examples/game/renderer/src/render/excavation.rs) removes the old surfaces and rebuilds the bounds from the edited meshes. Cached beds retain the original elevations for subsequent absolute excavation reports.
+
+## Terrain pages
+
+`GridMeshlet` covers 8×8 cells. A single layout provides two triangle lists and a split vertex order. The first 37 posts include every border sample and draw 40 triangles. A page of 44 more posts brings the tile to 128 triangles. Compute shared normals before packing. Use the same source samples and shader deformation on both sides of every edge.
+
+`GridMeshlet::error` measures the maximum height difference between the two triangulations, including crossings between edges. Each axis must be uniformly sampled within a tile. Align any change of sample spacing to a tile boundary. Use the projected error to prioritize requests and a lower threshold to retain detail already present.
+
+Each `PageTable` tracks one version of a dense set of pages. Submit a slice of `PageRequest` values to `prepare`. The uploader receives a resident slot and a source page index. Only successful uploads publish mappings. The table protects the highest priority pages before recycling slots. Lower `set_memory_limit` to retire slots from the end of the pool. Invalidate all affected tiles, including neighbours sharing an edited border, or replace the table when changing the content version. Draw the base for any missing slot.
+
+The [mountain renderer](../examples/game/renderer/src/render/vista.rs) has one base draw and one detailed draw. It uploads the base once when changing the seed or recentering the sheet every four rooms. A separate 40-byte post layout gives a detail page size of 1,760 bytes. The pixel targets also control Grid obstacle detail. Upload budgets apply to terrain detail pages only. Base, draw list and other scene uploads are separate. GPU buffers reserve the maximum capacity once.
+
+| `setGeometryBudget` | Target error | Resident pages | Detail pages per frame |
+|---|---:|---:|---:|
+| 0 low | 4 px | 128 | 16 |
+| 1 medium | 2.4 px | 256 | 32 |
+| 2 high, default | 1.25 px | 512 | 64 |
+| 3 ultra | 0.6 px | Full sheet | 128 |
+
+`setLod(false)` requests every tile at full detail, still admitting at most 128 pages per frame. Wait until fine and total counts match before comparing a reference image.
+
+## Opaque instance draws
+
+Build an `InstanceSelector` with the source storage buffer, record stride in 32-bit words, index count per instance, and optionally a `DepthPyramid`. Set bounds in source order on every change to those records. The bounds count determines the live prefix. The vertex shader reads `visible()` by instance index. Use `command()` as the geometry's indexed indirect buffer with no separate instance count.
+
+Call `encode` once per queue submission before using the draw. It clears counters on the queue, then compacts visible records and writes the indirect instance count. Pass `None` to copy the original records in order. An invalid view also takes this path. Use direct draws if the device cannot create the optional pipeline. Atomic compaction has no ordering guarantee, so keep sorted transparency separate.
+
+Use conventional WebGPU clip depth, 0 near and 1 far. Render opaque occluders into a single-sampled depth attachment cleared to 1. Build the pyramid in the same camera pose and before testing instances. Recreate it when changing the source view. Each mip keeps the farthest depth, including any uncovered pixels in odd final rows and columns. The selector projects all eight corners, expands silhouettes and skips occlusion for boxes crossing the near plane. Set the pixel margin to cover projection jitter, and use zero minimum diameter for full silhouette detail.
+
+[Kestrel Sound](../examples/game/renderer/src/render/flight/visibility.rs) first compacts dry terrain patches by frustum, then draws those same grid triangles into a 512×288 depth attachment. The pyramid rejects trees behind the ridges. Its coarse resolution and conservative padding deliberately keep uncertain trees. The original forest remains available to the shadow atlas. Disabling LOD bypasses the occluder pass and draws the full input.
+
+## Crossing a room boundary
+
+`Forecast` extrapolates bounded motion in the ground plane. In Mob Pit, both the worker and scene use 0.75 seconds capped at half a room. The worker continually reorders the unbuilt strips outside the resident window. The scene ranks the next outer row and uses spare build capacity for shoreline and landscape in the travel direction. Urgent nearby geometry takes priority, existing fade and retirement limits still apply, and the authoritative interest set stays unchanged.
+
+## Observing the renderer
+
+Read `window.mobpit.renderer.visibilityStats()` for the current geometry tier and counts. The counters for a scene that is absent remain zero.
+
+| Word | Meaning |
+|---|---|
+| 0 | Geometry tier |
+| 1–3 | Terrain meshlets in sheet, visible, detailed |
+| 4–7 | Resident detail pages, uploaded pages, uploaded bytes and byte budget for this frame |
+| 8–9 | Candidate and drawn flight terrain patches |
+| 10–12 | Candidate trees, drawn trees and trees rejected by occlusion |
+| 13 | GPU sample frame, zero until available |
+| 14–15 | Pending room builds and cumulative rooms built |
+
+Words 8–13 arrive together by asynchronous readback about every 15 frames. Slow readback leaves the last completed sample available. No selection decision waits for it.
+
+After building the game client and renderer, run the headless checks from the repository root.
+
+```sh
+cargo test -p distributed_game_three
+cargo test --manifest-path examples/game/renderer/Cargo.toml --lib
+cd examples/game/client
+node --test tests/mobpit-terrain-preparation.test.mjs tests/mobpit-visibility-browser.mjs
+```
