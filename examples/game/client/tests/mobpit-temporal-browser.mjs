@@ -1,5 +1,6 @@
 /** Exercise actual motion textures, presented poses and the display-sized resolve. */
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { evaluateRenderer } from './helpers/renderer-fixture.mjs';
@@ -154,4 +155,85 @@ test('temporal resolution follows presented poses through corrections, cuts and 
 	}
 	assert.deepEqual(result.resized.slice(1, 5), [180, 120, 240, 160]);
 	assert.deepEqual(result.pixels.size, [240, 160]);
+});
+
+test('removing a wall rejects only the exposed opening, including a newly visible avatar', async () => {
+	const shader = name => readFile(new URL('../../../../distributed_game_three/src/gpu/' + name, import.meta.url), 'utf8');
+	const result = await evaluateRenderer(9, 3, async shaders => {
+		const adapter = await navigator.gpu.requestAdapter();
+		const device = await adapter.requestDevice();
+		device.pushErrorScope('validation');
+		// A stationary surface 24 m away, first as scenery then as a tracked
+		// mesh. Use both production fragment shaders with the same depth.
+		const module = device.createShaderModule({ code: shaders.join('\n') + `
+			fn deform(p: vec3f, n: vec3f, uv: vec2f) -> vec3f { return p; }
+			@vertex fn actor(@builtin(vertex_index) i: u32) -> Endpoints {
+				let xy = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+				let p = vec4f(xy * 2. - 1., 1. - .05 / 24., 1.);
+				return Endpoints(p, p, p);
+			}` });
+		const size = [9, 3];
+		const texture = (format, usage) => device.createTexture({
+			format, size, usage: GPUTextureUsage.RENDER_ATTACHMENT | usage
+		});
+		const depth = texture('depth32float', GPUTextureUsage.TEXTURE_BINDING);
+		const coverage = texture('r8unorm', GPUTextureUsage.TEXTURE_BINDING);
+		const velocity = texture('rgba16float', GPUTextureUsage.COPY_SRC);
+		const mask = texture('r8unorm', GPUTextureUsage.COPY_SRC);
+		const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+		// Perspective with a 5 cm near plane. At 20 m, pixel centres lie
+		// 2 m apart. Three rays on the middle row cross the removed wall.
+		const params = new Float32Array(56 + 8 * 8);
+		params.set([...identity, 0,0,0,0, ...identity,
+			.45,0,0,0, 0,.15,0,0, 0,0,0,-20, 0,0,-1,20, 0,0,1,5,
+			-2.25,-.9,-20.2,0, 2.25,.9,-19.8,0, // removed wall
+			-10,-1,-30.2,0, -8,1,-29.8,0, // occluded by the visible surface
+			-10,-10,1,0, 10,10,2,0, // behind the eye
+			-7,.2,-20.2,0, -5,.8,-19.8,0, // above a parallel centre ray
+			7,2,-24.2,0, 7.5,3,-23.8,0]); // restored surface, upper right
+		const camera = device.createBuffer({ size: params.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+		device.queue.writeBuffer(camera, 0, params);
+		const resources = [{ buffer: camera }, depth.createView(), coverage.createView(), device.createSampler()];
+		const bytesPerRow = 256, plane = bytesPerRow * size[1];
+		const output = device.createBuffer({ size: plane * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+		const encoder = device.createCommandEncoder();
+		encoder.beginRenderPass({ colorAttachments: [], depthStencilAttachment: {
+			view: depth.createView(), depthClearValue: 1 - .05 / 24, depthLoadOp: 'clear', depthStoreOp: 'store'
+		} }).end();
+		for (const [i, vertex, fragment] of [[0, 'screen', 'camera_motion'], [1, 'actor', 'object_motion']]) {
+			const pipeline = await device.createRenderPipelineAsync({
+				layout: 'auto', vertex: { module, entryPoint: vertex },
+				fragment: { module, entryPoint: fragment, targets: [{ format: velocity.format }, { format: mask.format }] }
+			});
+			const group = device.createBindGroup({
+				layout: pipeline.getBindGroupLayout(0),
+				entries: resources.slice(0, i ? 2 : 4).map((resource, binding) => ({ binding, resource }))
+			});
+			const pass = encoder.beginRenderPass({ colorAttachments: [velocity, mask].map(tex => ({
+				view: tex.createView(), clearValue: [0,0,0,0], loadOp: 'clear', storeOp: 'store'
+			})) });
+			pass.setPipeline(pipeline);
+			pass.setBindGroup(0, group);
+			pass.draw(3);
+			pass.end();
+			encoder.copyTextureToBuffer({ texture: velocity }, { buffer: output, offset: i * 2 * plane, bytesPerRow }, size);
+			encoder.copyTextureToBuffer({ texture: mask }, { buffer: output, offset: (i * 2 + 1) * plane, bytesPerRow }, size);
+		}
+		device.queue.submit([encoder.finish()]);
+		const error = await device.popErrorScope();
+		if (error) throw new Error(error.message);
+		await output.mapAsync(GPUMapMode.READ);
+		const data = new DataView(output.getMappedRange());
+		const fields = [0, 1].map(i => Array.from({ length: size[1] }, (_, y) =>
+			Array.from({ length: size[0] }, (_, x) => {
+				const row = i * 2 * plane + y * bytesPerRow;
+				if (data.getUint8(row + plane + x) !== i * 255) throw new Error('wrong actor coverage');
+				return data.getUint16(row + x * 8 + 4, true) === 0 ? '#' : '.';
+			}).join('')));
+		output.unmap();
+		device.destroy();
+		return fields;
+	}, await Promise.all([shader('temporal.wgsl'), shader('temporal/objects.wgsl')]));
+	const opening = ['.......#.', '...###...', '.........'];
+	assert.deepEqual(result, [opening, opening]);
 });

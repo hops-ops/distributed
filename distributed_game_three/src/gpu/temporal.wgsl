@@ -31,20 +31,42 @@ const REJECT = vec4(4., 4., 0., 0.);
     return vec4(xy * 2. - 1., 0., 1.);
 }
 
+// A removed wall can expose a surface well beyond the edited box. Clip the
+// visible segment to each box, stopping at the first opaque surface so an
+// edit behind it cannot disturb that surface's history. Both endpoints use
+// the same unjittered NDC ray and the current floating origin.
+fn crosses_edit(clip: vec4f) -> bool {
+    let near = motion.local_from_clip * vec4f(clip.xy, 0., 1.);
+    let hit = motion.local_from_clip * clip;
+    let start = near.xyz / near.w;
+    let ray = hit.xyz / max(hit.w, 1e-8) - start;
+    // An axis parallel to a slab must already lie inside it. Give it the
+    // entire interval [0, 1] and avoid dividing by zero on centre rays.
+    let parallel = abs(ray) < vec3f(1e-8);
+    let inverse = 1. / select(ray, vec3f(1.), parallel);
+    for (var i = 0u; i < u32(motion.sample_info.w); i++) {
+        let low = motion.edits[i].low.xyz;
+        let high = motion.edits[i].high.xyz;
+        if any(parallel & ((start < low) | (start > high))) { continue; }
+        let a = (low - start) * inverse;
+        let b = (high - start) * inverse;
+        let lo = select(min(a, b), vec3f(0.), parallel);
+        let hi = select(max(a, b), vec3f(1.), parallel);
+        let enter = max(0., max(lo.x, max(lo.y, lo.z)));
+        let leave = min(1., min(hi.x, min(hi.y, hi.z)));
+        if enter <= leave { return true; }
+    }
+    return false;
+}
+
 @fragment fn camera_motion(@builtin(position) position: vec4<f32>) -> MotionOutput {
     if motion.sample_info.z == 0. { return MotionOutput(REJECT, 0.); }
     let uv = position.xy / vec2<f32>(textureDimensions(scene_depth));
     let ndc = (uv - .5) * vec2(2., -2.) - motion.sample_info.xy;
     let depth = textureLoad(scene_depth, vec2<i32>(position.xy), 0);
     let clip = vec4(ndc, depth, 1.);
-    if motion.sample_info.w > 0. {
-        let p = motion.local_from_clip * clip;
-        let local = p.xyz / p.w;
-        for (var i = 0u; i < u32(motion.sample_info.w); i++) {
-            if all(local >= motion.edits[i].low.xyz) && all(local <= motion.edits[i].high.xyz) {
-                return MotionOutput(REJECT, 0.);
-            }
-        }
+    if motion.sample_info.w > 0. && crosses_edit(clip) {
+        return MotionOutput(REJECT, 0.);
     }
     let old = motion.previous_from_clip * clip;
     if old.w <= 0. { return MotionOutput(REJECT, 0.); }
