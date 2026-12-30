@@ -909,9 +909,13 @@ pub(super) fn column_json_expr(
         (ColumnType::Timestamp, SqlDialect::Postgres) => format!("{q}::text"),
         (ColumnType::Bytes, SqlDialect::Postgres) => format!("encode({q}, 'base64')"),
         (ColumnType::Bytes, SqlDialect::Sqlite) => format!("hex({q})"),
-        // SQLite stores JSON as text; `json()` gives the value its JSON subtype
-        // so the enclosing object embeds it as JSON, not as a string.
+        // SQLite stores JSON as text and a boolean as 0 or 1; `json()` gives
+        // the value its JSON subtype, so the enclosing object embeds it as
+        // JSON, not as a string.
         (ColumnType::Json, SqlDialect::Sqlite) => format!("json({q})"),
+        (ColumnType::Boolean, SqlDialect::Sqlite) => {
+            format!("json(CASE WHEN {q} THEN 'true' WHEN NOT {q} THEN 'false' END)")
+        }
         _ => q,
     }
 }

@@ -431,12 +431,9 @@ async fn published_as_stored(
             let shown = &found[*column];
             let same = match (column_type, row.get(column)) {
                 (_, None) => false,
-                // SQLite shows a NULL blob as "" and a boolean as 0 or 1.
+                // SQLite shows a NULL blob as "".
                 (ColumnType::Bytes, Some(RowValue::Null)) => shown.is_null() || shown == "",
                 (_, Some(RowValue::Null)) => shown.is_null(),
-                (ColumnType::Boolean, Some(RowValue::Bool(flag))) => {
-                    *shown == json!(flag) || *shown == json!(u8::from(*flag))
-                }
                 // The spelling of its time may be the writer's or the database's.
                 (ColumnType::Timestamp, Some(RowValue::String(text))) => shown
                     .as_str()

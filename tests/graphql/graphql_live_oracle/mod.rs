@@ -455,8 +455,6 @@ async fn answer(db: Db, shown: ColumnType, rows: Json, document: &str) -> Result
 }
 
 #[tokio::test]
-#[ignore = "known defect: SQLite stores a Boolean as 0 or 1, and the engine shows \
-            that number in a field the schema calls Boolean"]
 async fn booleans_are_booleans() {
     let rows = json!([["r0", true]]);
     let shown = answer(

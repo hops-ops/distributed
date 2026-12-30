@@ -422,9 +422,8 @@ fn compare(left: &RowValue, right: &RowValue) -> Option<Ordering> {
 /// Whether `shown` is how the surface renders the stored value.
 fn renders_as(kind: &ColumnType, stored: &RowValue, shown: &Json) -> bool {
     match (kind, stored) {
-        // Two known SQLite defects hide nothing, so they are not this check's
-        // to fail: a NULL `Bytea` is shown as "", and a `Boolean` as 0 or 1
-        // (`null_bytes_are_null`, `booleans_are_booleans`).
+        // A known SQLite defect hides nothing, so it is not this check's to
+        // fail: a NULL `Bytea` is shown as "" (`null_bytes_are_null`).
         (ColumnType::Bytes, RowValue::Null) => shown.is_null() || shown == "",
         (_, RowValue::Null) => shown.is_null(),
         // SQLite returns the text that was written, Postgres its own spelling
@@ -432,9 +431,6 @@ fn renders_as(kind: &ColumnType, stored: &RowValue, shown: &Json) -> bool {
         (ColumnType::Timestamp, RowValue::String(text)) => shown
             .as_str()
             .is_some_and(|shown| shown.replace(' ', "T").get(..19) == text.get(..19)),
-        (_, RowValue::Bool(flag)) => {
-            shown.as_bool() == Some(*flag) || shown.as_i64() == Some(i64::from(*flag))
-        }
         (_, RowValue::F64(number)) => shown.as_f64() == Some(*number),
         (_, RowValue::Bytes(bytes)) => BLOBS
             .iter()
