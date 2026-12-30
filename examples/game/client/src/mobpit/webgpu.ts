@@ -886,12 +886,16 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	const showCombat = combatIndicator(panels.xpPanel);
 	stopBoards = panels.boards.stop;
 	const trauma = new Trauma({ x: 0.2, y: 0.14, roll: 0.05 });
-	const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
-	if (!field) {
-		const applyMotion = () => activeView?.setReducedMotion(reduceMotion.matches);
-		applyMotion();
-		reduceMotion.addEventListener('change', applyMotion, { signal: inputEvents.signal });
-	}
+	// Chromium can consume the pending change when a render frame
+	// polls .matches ahead of the media event. Share one snapshot
+	// between gameplay and the GPU until the next preference change.
+	const motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
+	let reduced = motionQuery.matches;
+	if (!field) activeView?.setReducedMotion(reduced);
+	motionQuery.addEventListener('change', event => {
+		reduced = event.matches;
+		if (!field) activeView?.setReducedMotion(reduced);
+	}, { signal: inputEvents.signal });
 	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; normal?: Vec3; opacity?: number; look?: Particle }>();
 	let effectSeq = 0;
 	const worldPoint = (zone: string, point: Vec3): Vec3 => {
@@ -958,14 +962,14 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		const room = parseRoom(zone);
 		if (!room || remounting || stopped) return;
 		if (habitats) view.blast(room[0], room[1], x, y, z);
-		else if (!reduceMotion.matches) effect([worldPoint(zone, [x, y, z])], 0xffad43, 1.1, 480, undefined, [0, 0, 1]);
+		else if (!reduced) effect([worldPoint(zone, [x, y, z])], 0xffad43, 1.1, 480, undefined, [0, 0, 1]);
 		const here = parseRoom(pit.room() ?? '');
 		if (!here) return;
 		const me = playerFields({ fields: client.predicted() ?? {} });
 		const dx = (room[0] - here[0]) * ROOM_SIZE + x - me.x;
 		const dy = (room[1] - here[1]) * ROOM_SIZE + y - me.y;
 		const distance = Math.hypot(dx, dy, z - me.z);
-		if (!reduceMotion.matches) trauma.add(0.56 * Math.max(0, 1 - distance / 17));
+		if (!reduced) trauma.add(0.56 * Math.max(0, 1 - distance / 17));
 		field?.blast(distance, (dx * view.forwardY() - dy * view.forwardX()) / Math.max(1, distance));
 	});
 	pit.on('shot', (v, zone) => {
@@ -1014,7 +1018,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		preview: async canvas => {
 			if (signal.aborted || remounting) throw new Error('Renderer is unavailable');
 			if (!avatarsInstalled && !await installPlayers()) throw new Error('Characters are unavailable');
-			return view.fittingRoom(canvas, reduceMotion.matches);
+			return view.fittingRoom(canvas, reduced);
 		},
 		blocked: () => !!remounting || !!waitingForAvatars || !!host?.paused() || (airfield && !!(Number((client.predicted() ?? pit.me()?.fields)?.motor) & 15)),
 		// Named demo links go straight to play. Account creation and the
@@ -1081,7 +1085,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		travel: !airfield && (!host || !!host.training), view: () => view, effect, playersReady,
 		sound: field?.sound ?? new HabitatSound(signal),
 		audio: field?.audio, paused: (): boolean => airfield || riding || paused() || !!living?.browsing() || companions.open(),
-		reduced: () => reduceMotion.matches
+		reduced: () => reduced
 	});
 	const sampler = new InputSampler(window, () => paused() || arms.modal || !!living?.browsing() || companions.open() || fieldPad.consumed, 'melee');
 	activeSampler = sampler;
@@ -1472,7 +1476,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				// The ring belongs to the network demo, not on the grass of a world.
 				displayed.interest = habitats ? 0 : hello?.viewRadius ?? 0;
 				me = displayed;
-				if (me.defense === 4 && previous && previous.row.defense !== 4 && !reduceMotion.matches) trauma.add(0.24);
+				if (me.defense === 4 && previous && previous.row.defense !== 4 && !reduced) trauma.add(0.24);
 			}
 			// Footsteps, grenade anchors and assist need the replicated bodies
 			// even when a player turns the camera away.
@@ -1608,7 +1612,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		// do, wait for a new greeting before moving the view again.
 		if (!me || !greeting(me.pet_status ?? 0)) {
 			greetingOrbit = undefined;
-		} else if (first || me.pet_focus || reduceMotion.matches) {
+		} else if (first || me.pet_focus || reduced) {
 			greetingOrbit = null;
 		} else if (greetingOrbit === undefined) {
 			greetingOrbit = Array.from(view.cameraState());
@@ -1620,7 +1624,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			me.z + (airfield && first ? 1.62 : 1.2), me.ry * ROOM_SIZE + me.y, elapsedMs);
 		trauma.add(view.struck());
 		const shake = trauma.update(dt);
-		if (reduceMotion.matches) view.shake(0, 0, 0);
+		if (reduced) view.shake(0, 0, 0);
 		else view.shake(shake.x, shake.y, shake.roll);
 		const loopTime = performance.now() - loopStart;
 		const renderStart = performance.now();
@@ -1641,7 +1645,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		arena.update(stats, me?.dead ?? false);
 		// The arena in the world: its rune, the announced wave's portals and
 		// what its waves left on the floor.
-		const glow = reduceMotion.matches ? 0.8 : 0.6 + 0.3 * Math.sin(now / 150);
+		const glow = reduced ? 0.8 : 0.6 + 0.3 * Math.sin(now / 150);
 		const up: Vec3 = [0, 0, 1];
 		if (here !== undefined && at !== undefined && stats?.run && roomLayout !== undefined && lastRoom === here && pit.pures.loaded()) {
 			const phase = RUN_PHASES[stats.run];
@@ -1934,7 +1938,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				view.setView(mode);
 				if (mode === 'first') view.look((view.aimYaw() - yaw) / LOOK_PX.first, -pitch / LOOK_PX.first);
 				view.setLod(lodOn);
-				if (!field) view.setReducedMotion(reduceMotion.matches);
+				if (!field) view.setReducedMotion(reduced);
 				observeRenderer();
 				pacing = new FramePacing();
 				pixels = 0;
