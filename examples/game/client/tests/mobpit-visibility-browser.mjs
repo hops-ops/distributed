@@ -408,6 +408,55 @@ test('an excavation and a refill reach a watched road before its mesh can change
 	assert.deepEqual(result.restored, result.floor);
 });
 
+test('the first handoff replay keeps watched masonry until the focused update arrives',
+	{ timeout: 120_000 }, async t => {
+	const page = await canvas(t);
+	const result = await page.evaluate(async seed => {
+		const glue = await import('/mobpit_renderer.js');
+		await glue.default();
+		const view = await glue.PitRenderer.mount(document.querySelector('canvas'), false);
+		try {
+			const x = 20, y = -60;
+			const update = city => view.observePieces(JSON.stringify([{ rx: x, ry: y, damage: [], city, loose: [] }]));
+			// Car 121 drives north into the Guild Hall's south bay. Use
+			// the same contact as street/tests.rs for both replays.
+			const car = new Float64Array([8.5, 2.75, 0, 14, 0, 0, 0, 0, 0, 0, 0, 0, 5, (1 << 20) | 121, 0]);
+			const step = () => [...glue.pitStepFields(car, new Float64Array(7), seed, x, y)];
+			const breach = Array(129).fill(0);
+			breach[128] = 3 << 2;
+			view.setFocus(seed, x - 1, y);
+			const intact = step();
+			view.primePrediction(seed, x - 1, y);
+			const watch = update(breach);
+			const wrongSeed = view.primePrediction(seed + 1, x, y);
+			const primed = view.primePrediction(seed, x, y);
+			const early = step();
+			view.setFocus(seed, x, y);
+			const published = JSON.parse(update(breach));
+			const focused = step();
+			update([]);
+			const repaired = step();
+			// A stale observer must not replace a focused repair, even
+			// when priming again after leaving the prediction slot.
+			view.setFocus(seed, x - 1, y);
+			view.primePrediction(seed, x - 1, y);
+			update(breach);
+			view.primePrediction(seed, x, y);
+			return { intact, watch, wrongSeed, primed, early, published, focused, repaired, again: step() };
+		} finally {
+			view.free();
+		}
+	}, PIT_WORLD.defaultSeed);
+	assert.equal(result.watch, undefined);
+	assert.equal(result.wrongSeed, false);
+	assert.equal(result.primed, true);
+	assert.equal(result.published.city[128], 3 << 2, 'focus must still publish to targeting');
+	assert.ok(result.intact[3] < 0 && result.focused[3] > 12, 'car must hit the wall only while intact');
+	assert.deepEqual(result.early, result.focused);
+	assert.deepEqual(result.repaired, result.intact);
+	assert.deepEqual(result.again, result.repaired);
+});
+
 test('replacing a terrain surface drops its strip bounds, and restoring the soil restores the view',
 	{ timeout: 120_000 }, async t => {
 	const page = await canvas(t);

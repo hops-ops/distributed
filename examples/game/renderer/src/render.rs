@@ -487,18 +487,27 @@ impl PitRenderer {
     #[wasm_bindgen(js_name = primePrediction)]
     pub fn prime_prediction(&self, seed: u32, x: i32, y: i32) -> bool {
         let inner = self.inner.borrow();
-        let resident = inner
-            .focus
-            .filter(|&(world, _, _)| world == seed)
-            .and_then(|_| inner.rooms.get(&(x, y)))
+        let context = PitRoomContext { seed, x, y };
+        if let Some(room) = inner.rooms.get(&(x, y)).filter(|r| r.context == context) {
+            // The ticket can arrive before observePieces publishes this
+            // destination as the focus. Keep that later notification intact.
+            let watched = inner
+                .news
+                .get(&(x, y))
+                .map(|news| news.report(seed, room.ruin.as_ref().map(|r| &r.plan)));
             // RoomMovement applies the latest excavation report itself.
             // Seeding it from an altered surface would dig each hole twice.
-            .map(|room| room.original.as_ref().unwrap_or(&room.terrain));
-        resident
-            .or_else(|| inner.terrain_cache.get((seed, x, y)))
-            .is_some_and(|floor| {
-                game_sim::mobpit::prime_prediction(PitRoomContext { seed, x, y }, &floor.heights)
-            })
+            let floor = room.original.as_ref().unwrap_or(&room.terrain);
+            return game_sim::mobpit::prime_prediction_with_pieces(
+                context,
+                &floor.heights,
+                watched.as_ref(),
+            );
+        }
+        inner
+            .terrain_cache
+            .get((seed, x, y))
+            .is_some_and(|floor| game_sim::mobpit::prime_prediction(context, &floor.heights))
     }
 
     /// # Errors

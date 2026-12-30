@@ -65,6 +65,15 @@ Only cells wholly above the sea contribute depth. If the near plane might inters
 
 `Forecast` extrapolates bounded motion in the ground plane. In Mob Pit, both the worker and scene use 0.75 seconds capped at half a room. The worker continually reorders the unbuilt strips outside the resident window. The scene ranks the next outer row and uses spare build capacity for shoreline and landscape in the travel direction. Urgent nearby geometry takes priority, existing fade and retirement limits still apply, and the authoritative interest set stays unchanged.
 
+Prediction can replay the first inputs in a new room before a draw
+changes focus. The client primes movement from the original floor so
+the latest observed cuts apply once. For a resident destination, the
+last complete report of parking, rubble and damaged walls can also
+seed the first step. A focused report for the same room and seed takes
+priority. Priming leaves the live collision state and the next focused
+notification to targeting intact. Dropping a visual detail page has no
+effect on these colliders.
+
 ## Observing the renderer
 
 Read `window.mobpit.renderer.visibilityStats()` for the current geometry tier and counts. The counters for a scene that is absent remain zero.
