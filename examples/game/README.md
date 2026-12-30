@@ -85,12 +85,20 @@ code. Both pages use the same room client and weather palette. The [firearms wor
 `examples/game/run.sh mobpit`. Open **Airfield** on the [world atlas](http://localhost:5173/)
 or [go directly to Kestrel Sound](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.428.-106).
 Walk to a pilot door and hold **F** or controller **Y** to climb in.
-Start with **R** or **X**. For the K-61 helicopter raise collective with
-**Space** or **RT**. For the NX 42 plane first accelerate along the runway
-with **W** or left stick up. At 34 kt ease the nose up with **Space** or
-**RT**. **V** or **R3** switches between chase and cockpit.
-Switch to first person before you board to see the pilot reach for the
-latch, step up and pull the door closed.
+Switch to first person before you board to see the pilot work the latch
+and climb in. Use **V** or **View** to switch cameras. Hold **C** or
+**R3** to look back.
+
+**W / S** or **RT / LT** controls throttle in the plane and lift in the
+helicopter. Applying power starts a cold engine. **A / D** or **LB / RB**
+controls yaw. Steer the stick with the **arrows**, **number pad**, left
+mouse drag or **left stick**. Pull back to raise the nose.
+
+Take the NX 42 down the runway. Pull back at **34 kt** and ease off
+after liftoff. Above **74 kt** with power on, hold full back for a loop,
+full sideways for a roll, or both for a barrel roll. Let go upside down
+to stay inverted. The K-61 can roll or flip during a fast climb. Keep
+collective up and allow room to recover.
 
 For a short dusk flight, press **L** or **D-pad left** and follow the lights
 from runway 09 to East Channel in the NX 42. For rain and a lighthouse

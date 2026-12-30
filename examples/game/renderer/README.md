@@ -304,7 +304,7 @@ Choose **Airfield** in the atlas or enter `pit.428.-106` in the WebGPU client.
 The signed SvelteKit route is `/pit?airfield=1`. The flight scene requires
 WebGPU. Sound starts on a key or pointer gesture. Use the speaker icon to mute
 or enable it when playing with a gamepad. Controllers with dual rumble give
-brief feedback when you grab a door, step up, start, lift off, stall or land.
+brief feedback when you grab a door, step up, start, lift off, pull hard, stall or land.
 The system's reduced motion preference also disables these pulses.
 
 You arrive on foot between two pairs of aircraft. The **K-61** is on the
@@ -323,21 +323,25 @@ An occupied seat stays with its pilot until they land and get out.
 | Jump on foot | Space | A |
 | Board at the step, or shut down and climb out at rest | Hold F | Hold Y |
 | Start or restart engine | R | X |
+| Increase / reduce throttle or collective | W / S | RT / LT |
+| Yaw or steer on the runway | A / D | LB / RB |
+| Pull back / push forward | ↓ / ↑ or Num 5 / 8 | Left stick back / forward |
+| Roll or bank left / right | ← / → or Num 4 / 6 | Left stick left / right |
+| Wheel brake | Space or B | B |
 | Cut fuel in flight | K | D-pad down |
-| Helicopter cyclic | W A S D | Left stick |
-| Helicopter climb / descend | Space / Shift | RT / LT |
-| Plane power up / down | W / S | Left stick up / down |
-| Plane steer on ground, bank in air | A / D | Left stick left / right |
-| Plane elevator up / down | Space / Shift | RT / LT |
-| Pedals left / right | Q / E | LB / RB |
-| Wheel brake | B | B |
-| Chase / cockpit, third / first person on foot | V | R3 |
-| Orbit / look around | Drag, or click for mouse look in first person | Right stick |
+| Chase / cockpit, third / first person on foot | V | View |
+| Look back while seated | Hold C | Hold R3 |
+| Look around while seated | Right drag | Right stick |
+| Orbit on foot | Drag | Right stick |
 | Cycle navigation target | M | D-pad up |
 | Engage or disconnect cruise in flight | J | D-pad right |
 | Enter the market on foot at Coppercross arrivals | F | Y |
 | Toggle dusk lighting | L or moon icon | D-pad left |
 | Hide / show flight display | H | |
+
+Advancing power with **W** or **RT** also starts a cold aircraft once
+seated. After a fuel cut, restart explicitly. On a number pad, **2** also
+pulls back. In both aircraft the stick commands pitch and roll.
 
 **Dusk.** Try the East Channel crossing with the flight display hidden.
 Look for white edge lights, the green threshold and red lights at the far
@@ -370,9 +374,9 @@ to hear drops on the canopy. Reduced motion keeps the blades parked and
 hides the streaks outside.
 
 **First plane trip.** Start the engine, apply full throttle and keep
-straight on runway 09. Rotate at 34 kt, climb to about 65 m above the
-field and release the elevator to trim out. Throttle holds its last
-setting. East Channel lies straight ahead on a plateau 24 m above the
+straight on runway 09. Pull back to rotate at 34 kt and release the
+elevator after the initial climb. Use partial back stick or taps to
+climb to 65 m above the field. Throttle holds its last setting. East Channel lies straight ahead on a plateau 24 m above the
 starting runway. Use the distance and alignment cues to reduce power
 and ease the nose down. Look for a green threshold and four approach
 lights on the left. Two red and two white mark the descent path for
@@ -391,6 +395,37 @@ rolling. The wind readout gives the direction the air comes **from**.
 Airspeed measures movement through that air. A crosswind can push you
 to one side even with the heading held steady. The map and hover cue
 track movement over the ground.
+
+**Fast passes and aerobatics.** Fly the controls throughout each maneuver.
+Use a little stick to turn normally. On a keyboard, tap the arrows for
+small corrections. A left drag on the canvas gives you finer control.
+The ring marks full travel and releasing the mouse centres the stick.
+
+In the NX 42, leave the brakes off and keep at least 45% power. Full stick
+travel commands a rotation at **74 kt** once you have more than **5.5 m**
+of ground clearance. Build extra height over open water for practice.
+Hold **W** or **RT** at full power for a fast pass. Releasing it keeps the
+throttle setting and lets the propeller settle back to cruise.
+
+| NX 42 maneuver | How to fly it |
+|---|---|
+| Loop | Hold **↓**, **Num 5** or full back stick through the climb, over the top and down. Ease off as the nose comes level. Allow about five seconds. |
+| Aileron roll | Hold **←** or **→**, **Num 4** or **6**, or full sideways stick. Centre as the wings come level after about two seconds. |
+| Inverted flight | Release halfway through a roll, or level out at the top of a loop. Roll another half turn to return upright. Pulling back while inverted takes you toward the ground. |
+| Barrel roll | Pull back and roll together. Keep both inputs in through the turn, then ease off as you return upright. |
+| Half loop and roll | Release at the top of a half loop, then roll upright to fly the opposite heading. Reverse the order for a descending turn with plenty of room below. |
+
+In the K-61, build at least **35 kt** of forward airspeed and climb above
+**46 m** with the rotor at speed. Practise higher, around 100 m. Keep
+**W** or **RT** held and move from forward cyclic to hard left or right
+for a roll, or pull all the way back for a flip. Keep the input through
+the rotation, then centre or push forward to resume translation. The
+rotor loses lift upside down. Complete the rotation promptly.
+
+The chase camera opens up with speed. The cockpit moves with the aircraft
+even when inverted. Use the motion blur icon beside the moon to toggle
+the shutter separately. Reduced motion turns off blur, condensation
+trails, speed zoom and camera vibration.
 
 **Crossing to Coppercross.** Select Breakwater for an 8.4 km hop or
 Coppercross for the full 16.4 km flight. Fly west along the channel,
@@ -428,7 +463,7 @@ and street vehicles. The aircraft stays with the airfield.
 
 **Power loss and hard landings.** Practise with height to spare. Cut fuel
 with **K** or **D-pad down**. The K-61 turbine spins down independently
-of the rotor. Hold **Shift** or **LT** to keep air flowing up through the
+of the rotor. Hold **S** or **LT** to keep air flowing up through the
 blades, then raise collective in the last few metres to cushion the landing.
 The flare spends stored rotor energy. Pulling early leaves less for touchdown.
 The NX 42 trims into a glide with its propeller windmilling. A steep turn or
@@ -458,6 +493,11 @@ After a crash, rescue brings you back to the apron on foot.
   To fit the 32-field player update mask alongside companions, the room
   sends the engine word in `motor` and the last three as little-endian
   bytes in `instruments`. An empty byte string means all three are zero.
+  During [aerobatics](../server/sim/src/mobpit/airfield/dynamics/aerobatics.rs)
+  the door timer byte carries both signed stick deflections.
+  [Body-axis rotations](../server/sim/src/mobpit/airfield/attitude.rs)
+  cross the vertical and the roll seam. The [camera](src/aviation/attitude.rs)
+  interpolates orientations and carries the chase frame around a loop.
   The client predicts flight and the interaction meter. A room snapshot
   confirms ownership changes and shutdown. Parked positions survive room
   sleep. A reconnect within grace keeps the existing seat.
@@ -487,9 +527,13 @@ After a crash, rescue brings you back to the apron on foot.
   traces the sun and sky visibility and computes normals once per field.
   The ground, grass, trees and aircraft share that shading. A compact
   uniform block supplies the moving aircraft transforms and instruments.
+  The [shutter](src/render/flight/shutter.wgsl) uses scene depth and the
+  last camera projection to blur moving scenery while keeping the cockpit,
+  aircraft and interface clear. [Tip vortices](src/render/flight/wash.wgsl)
+  use the last 16 wing positions and disperse in the local wind.
   The [Wasm worklet](audio/src/flight.rs)
   synthesizes engine, airflow, rain and mechanical sounds from those same
-  aircraft.
+  aircraft. Pressure, sideslip and clearance change the wind during a pass.
 - The [browser scenario](../client/tests/mobpit-flight-browser.mjs) drives
   a keyboard and an emulated standard controller through real room inputs.
   Run `node --test tests/mobpit-flight-browser.mjs` from the client
