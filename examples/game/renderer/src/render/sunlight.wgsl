@@ -59,7 +59,8 @@ fn open_around(map:i32,p:Spot,wide:f32,taps:f32)->f32{
 // How much of a light is seen from a place through one of the maps. `lamp` is half of how
 // wide the light is, as SUN. The fitting room has two such lamps on large pictures: fewer
 // taps for each do, when 64 frames are one picture or the figure moves. The search takes
-// more: where it misses a thin lock of hair before a forehead, there is a bright dot.
+// more: where it misses a thin lock of hair before a forehead, there is a bright dot. Not
+// so inside the hair, which has the most pixels to search for.
 fn seen(map:i32,at:vec3<f32>,n:vec3<f32>,lamp:f32)->f32{
     var p=spot(map,at,n);
     if p.lit>=0. {return p.lit;}
@@ -67,7 +68,7 @@ fn seen(map:i32,at:vec3<f32>,n:vec3<f32>,lamp:f32)->f32{
     let texel=1./(size*p.scale);
     // How far away is what stands in its way?
     let reach=max(max(.08,.5*lamp)*select(1.,.4,under_hair),2.*texel);
-    let search=select(select(12.,16.,STAGE),3.,hairy);
+    let search=select(select(12.,select(16.,8.,under_hair),STAGE),3.,hairy);
     var gap=0.;
     var hits=0.;
     for(var k=0.;k<search;k+=1.){
