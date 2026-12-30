@@ -96,7 +96,7 @@ impl Rig {
             let t = ride.progress;
             focus = craft.at + ride.rotation * V::new(-0.34, 1.38, 0.);
             let zoom = (v.distance / base.distance.max(1.)).clamp(0.64, 3.);
-            let amount = ramp(0.57, 1., t);
+            let amount = ramp(0.634, 1., t);
             let engine = craft.rpm();
             let speed = craft.velocity();
             let accel = ramp(3., 59., speed);
@@ -129,12 +129,25 @@ impl Rig {
                 V::ZERO
             };
             self.acceleration = self.acceleration.lerp(acceleration, 1. - (-dt * 4.5).exp());
-            let board_at = craft.at + ride.rotation * V::new(0.18, 1.146, 0.79);
+            let over_step = ramp(0.255, 0.61, t);
+            let sill = if rotor { 0.184 } else { -0.145 };
+            let board_at = craft.at
+                + ride.rotation
+                    * V::new(
+                        sill + 0.217 * over_step,
+                        1.133 + 0.091 * over_step,
+                        1.102 - 0.376 * over_step,
+                    );
             // Stay aft of the helicopter door, and ahead of the plane's
             // starboard wing strut so the step, rail and pilot stay in view.
-            let offset = if rotor { -2.55 } else { 0.41 };
-            let board_eye = craft.at + ride.rotation * V::new(offset, 1.92, 4.48);
-            let board_pitch = if rotor { 0.17 } else { 0.105 };
+            let offset = if rotor {
+                -2.19 - 0.226 * over_step
+            } else {
+                0.638 - 1.183 * over_step
+            };
+            let board_eye =
+                craft.at + ride.rotation * V::new(offset, 1.68, if rotor { 4.16 } else { 4.071 });
+            let board_pitch = if rotor { 0.146 } else { 0.106 };
             if v.first {
                 cockpit = t > 0.54;
                 let (head, gaze, down) = ride.path().view();

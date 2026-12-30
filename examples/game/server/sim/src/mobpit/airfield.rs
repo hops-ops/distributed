@@ -25,9 +25,12 @@ pub const LIMIT: f32 = 3170.;
 pub const TURN_BACK: f32 = LIMIT - 340.;
 pub const CEILING: f32 = 560.;
 pub const HOLD: u8 = 12;
-pub const BOARD: u8 = 63;
+pub const BOARD: u8 = 78;
 pub const RESCUE: u8 = 100;
 pub const FULL: u8 = 240;
+/// Longitudinal station of the tricycle gear. Leave the rear doorpost and
+/// step unobstructed for the pilot passing between the wheel and door.
+pub const MAIN_AXLE: f32 = -1.12;
 pub const LIFTOFF: f32 = 17.;
 pub const STALL: f32 = 13.5;
 pub const COUNT: usize = 4;
@@ -83,8 +86,8 @@ impl Kind {
                 [-4.1, -0.94, 0.28],
                 [-4.1, 1.67, 0.25],
                 [-4.1, -1.67, 0.25],
-                [-0.53, 1.14, 0.24],
-                [-0.53, -1.14, 0.24],
+                [MAIN_AXLE, 1.14, 0.24],
+                [MAIN_AXLE, -1.14, 0.24],
             ],
         }
     }
@@ -393,7 +396,7 @@ pub fn nearby(s: PitState, stands: &[Stand]) -> Option<Stand> {
     }
     stands.iter().copied().find(|v| {
         let [x, y] = v.step();
-        (s.x - x) * (s.x - x) + (s.y - y) * (s.y - y) < 1.16 * 1.16 && (s.z - v.z).abs() < 0.72
+        (s.x - x) * (s.x - x) + (s.y - y) * (s.y - y) < 1. && (s.z - v.z).abs() < 0.72
     })
 }
 

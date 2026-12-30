@@ -177,7 +177,7 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) 
         hub,
         V::Y,
         &[
-            [-0.84, 0.45],
+            [-0.626, 0.424],
             [-0.53, 0.365],
             [-0.472, 0.245],
             [-0.43, 0.09],

@@ -10,8 +10,9 @@ export function impulse(from: Instruments, to: Instruments): Pulse | undefined {
 	if (to.phase === 6 && from.phase !== 6) return [295, .79, .41];
 	if (from.slot !== to.slot) return to.phase === 1 ? [52, .07, .24] : undefined;
 	if (to.phase === 1) {
-		if (from.ticks < 25 && to.ticks >= 25) return [65, .17, .06];
-		if (from.ticks < 58 && to.ticks >= 58) return [51, .13, .32];
+		// First boot on the tread and latch shut on the 78-tick climb.
+		if (from.ticks < 32 && to.ticks >= 32) return [65, .17, .06];
+		if (from.ticks < 72 && to.ticks >= 72) return [51, .13, .32];
 	}
 	if (to.phase !== 3) return;
 	if (to.cut && !from.cut) return to.damage ? [230, .55, .44] : [90, .12, .28];

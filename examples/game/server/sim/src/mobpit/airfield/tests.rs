@@ -106,7 +106,8 @@ fn a_blocked_step_prevents_shutdown_or_reverses_the_climb_down() {
         t.advance(90, hold);
         assert_eq!(t.p.phase, Phase::Cold);
         t.advance(1, IDLE);
-        t.advance(90, hold);
+        // The cold engine spends one tick in Stopping.
+        t.advance(usize::from(HOLD + 1 + BOARD), hold);
         assert_eq!(t.p.phase, Phase::Walk);
         assert!((t.s.x - clear[0]).abs() < 0.02 && (t.s.y - clear[1]).abs() < 0.02);
     }

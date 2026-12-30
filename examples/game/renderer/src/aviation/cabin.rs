@@ -3,6 +3,20 @@
 //! directly from the pilot packet, without a canvas or per-frame textures.
 use super::*;
 
+/// Starboard pilot's pedals. The passenger set is mirrored about the keel.
+pub(super) fn pedal(kind: Kind, side: f64) -> V {
+    let floor = if kind == Kind::Helicopter {
+        0.62
+    } else {
+        0.702
+    };
+    v(
+        panel(kind).x + 0.11,
+        floor + 0.16,
+        seat(kind).z - side * 0.10,
+    )
+}
+
 fn panel(kind: Kind) -> V {
     match kind {
         Kind::Helicopter => v(1.195, 1.218, 0.),
@@ -12,13 +26,26 @@ fn panel(kind: Kind) -> V {
 
 /// Centre of the rotary switch. The pilot grips the raised selector.
 pub(super) fn starter(kind: Kind) -> V {
-    panel(kind) + v(-0.095, -0.218, -0.068)
+    panel(kind) + v(-0.142, -0.198, 0.079)
 }
 
 fn switch(kind: Kind, frame: &mut Airframe, dash: &mut Surface) {
     let grip = starter(kind);
     let face = grip + V::X * 0.071;
-    dash.cylinder(face + V::X * 0.024, face, 0.051, 32, SEAL);
+    dash.lathe(
+        face,
+        -V::X,
+        &[
+            [-0.071, 0.068],
+            [-0.042, 0.067],
+            [-0.023, 0.055],
+            [-0.006, 0.054],
+            [0., 0.051],
+        ],
+        32,
+        TRIM,
+    );
+    dash.cylinder(face + V::X * 0.006, face, 0.051, 32, SEAL);
     dash.cylinder(face, face - V::X * 0.004, 0.037, 32, ALLOY);
     for (angle, paint) in [(0_f64, PAINT), (0.79, GREEN), (1.28, CAUTION)] {
         let (s, c) = angle.sin_cos();
@@ -236,24 +263,28 @@ pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
         );
     }
     for side in [-1., 1.] {
-        let window = if heli { 0.91 } else { 0.61 };
+        // The second handhold is inboard of the door cut, on the
+        // fixed part of the roof. Short mounts meet the curved liner.
         let rail = v(
             seat.x,
-            if heli { 2.15 } else { 2.015 },
-            side * window * 0.83,
+            if heli { 2.248 } else { 2.076 },
+            side * if heli { 0.362 } else { 0.251 },
         );
+        let mount = V::Y * 0.086 - V::Z * side * 0.041;
         m.line(
             &[
-                rail - v(0.22, 0., 0.),
-                rail - v(0.17, 0.048, 0.),
-                rail + v(0.13, -0.048, 0.),
-                rail + v(0.17, 0., 0.),
+                rail - V::X * 0.17 + mount,
+                rail - V::X * 0.152,
+                rail + V::X * 0.152,
+                rail + V::X * 0.17 + mount,
             ],
-            0.016,
-            RUBBER,
+            0.013,
+            DARK,
         );
-        for dz in [-0.10, 0.10] {
-            let p = v(dash.x + 0.11, floor + 0.16, side * seat.z + dz);
+        m.cylinder(rail - V::X * 0.115, rail + V::X * 0.115, 0.016, 12, RUBBER);
+        for foot in [-1., 1.] {
+            let mut p = pedal(kind, foot);
+            p.z *= side;
             m.oriented(
                 p,
                 [v(0.027, 0., 0.), v(0.064, 0.143, 0.), v(0., 0., 0.123)],

@@ -350,7 +350,9 @@ impl Aircraft {
                 continue;
             }
             let q = match part {
-                Part::Door | Part::DoorGlass => Q::from_rotation_y(1.22 * ride.door()),
+                Part::Door | Part::DoorGlass => {
+                    Q::from_rotation_y(aviation::boarding::SWING * ride.door())
+                }
                 Part::Rotor | Part::RotorHead if rotor => Q::from_rotation_y(self.angle),
                 Part::Rotor => Q::from_rotation_x(self.angle),
                 Part::TailRotor => Q::from_rotation_z(self.angle * 5.),

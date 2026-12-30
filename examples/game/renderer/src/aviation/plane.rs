@@ -140,8 +140,8 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) 
             );
         }
         // Streamlined wing struts and the smaller jury brace.
-        let shoe = v(-0.816, 0.839, side * 0.534);
-        let joint = v(-0.241, 2.218, side * 3.067);
+        let shoe = v(-1.28, 0.956, side * 0.461);
+        let joint = v(-0.583, 2.271, side * 3.067);
         let rod = joint - shoe;
         m.oriented(
             (shoe + joint) * 0.5,
@@ -202,7 +202,7 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) 
                 GRILLE,
             );
         }
-        let front = v(-0.48, 0.78, side * 0.36);
+        let front = v(-0.879, 0.831, side * 0.32);
         let main = pivot(kind, Part::MainGear) + V::Z * side * gear::TRACK;
         legs.oriented(
             (front + main) * 0.5,
@@ -213,7 +213,7 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) 
             ],
             KEEL,
         );
-        legs.pipe(v(-0.04, 0.904, 0.51 * side), main, 0.046, ALLOY);
+        legs.pipe(v(-0.345, 0.844, 0.491 * side), main, 0.046, ALLOY);
         wheel(&mut main_gear, main, 0.322);
     }
     // Oleo nose strut, torque links and fork.

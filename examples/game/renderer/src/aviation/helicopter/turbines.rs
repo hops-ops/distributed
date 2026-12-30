@@ -126,8 +126,10 @@ fn inlet(m: &mut Surface, p: V) {
         m.pipe(p + v(-0.005, -half, z), p + v(-0.005, half, z), 0.004, DARK);
     }
     for (xyz, n) in m.points[begin..]
-        .chunks_exact_mut(3)
-        .zip(m.normals[begin..].chunks_exact_mut(3))
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .zip(m.normals[begin..].as_chunks_mut::<3>().0)
     {
         xyz[1] = p.y as f32 + (xyz[1] - p.y as f32) * 0.843;
         let normal = v(n[0] as f64, n[1] as f64 / 0.843, n[2] as f64).normalize();

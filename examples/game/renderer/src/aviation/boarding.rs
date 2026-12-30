@@ -3,6 +3,31 @@
 //! animation plays in reverse on departure, including the step to ground.
 use super::{hinge, ramp, seat, v, Kind, V};
 
+mod reach;
+#[cfg(target_arch = "wasm32")]
+pub use reach::{Arm, Posture};
+
+pub const SWING: f64 = 1.22;
+
+/// All of these are grip centres, in closed-door space. The door hardware,
+/// hands and camera are built from the same anchors on either airframe.
+pub(super) fn outside(kind: Kind) -> V {
+    match kind {
+        Kind::Helicopter => v(0.135, 1.145, 1.108),
+        Kind::Plane => v(-0.265, 1.147, 0.763),
+    }
+}
+pub(super) fn inside(kind: Kind) -> V {
+    hinge(kind) + v(-0.241, -0.086, -0.186)
+}
+
+pub(super) fn overhead(kind: Kind) -> V {
+    match kind {
+        Kind::Helicopter => v(-0.117, 1.832, 0.973),
+        Kind::Plane => v(-0.496, 1.725, 0.674),
+    }
+}
+
 /// The selector springs back to RUN once the starter has caught. Use
 /// replicated shaft speed so observers see the same sequence, including a
 /// cancelled start. Both engines pass through this range before idle.
@@ -43,8 +68,8 @@ fn arch(t: f64) -> f64 {
 
 pub fn jamb(kind: Kind) -> V {
     match kind {
-        Kind::Helicopter => v(-0.175, 1.684, 1.108),
-        Kind::Plane => v(-0.566, 1.627, 0.719),
+        Kind::Helicopter => v(-0.175, 1.663, 1.126),
+        Kind::Plane => v(-0.552, 1.561, 0.773),
     }
 }
 
@@ -62,9 +87,9 @@ impl Climb {
     }
     fn waiting(self) -> V {
         if self.heli() {
-            v(-0.305, 0., 1.665)
+            v(-0.281, 0., 1.53)
         } else {
-            v(-0.434, 0., 1.61)
+            v(-0.487, 0., 1.237)
         }
     }
     fn step(self, side: f64) -> V {
@@ -116,18 +141,22 @@ impl Climb {
         let t = self.t;
         let seat = seat(self.kind);
         let approach = self.from.lerp(self.waiting(), ramp(0., 0.167, t));
-        let dip = 0.038 * arch(ramp(0., 0.19, t)) + 0.095 * arch(ramp(0.225, 0.447, t));
-        let wait = approach + V::Y * (standing - dip);
+        let dip = 0.064 * arch(ramp(0., 0.19, t))
+            + 0.042 * arch(ramp(0.10, 0.245, t))
+            + 0.099 * arch(ramp(0.225, 0.447, t));
+        // Load the foot that stays planted before lifting the other boot.
+        let sway = 0.046 * arch(ramp(0.205, 0.354, t)) - 0.058 * arch(ramp(0.355, 0.54, t));
+        let wait = approach + v(sway, standing - dip, 0.);
         let forward = if self.heli() {
-            v(0.207, standing - 0.091, 1.568)
+            v(0.182, standing - 0.078, 1.51)
         } else {
-            v(0.019, standing - 0.084, 1.391)
+            v(-0.176, standing - 0.066, 1.279)
         };
-        let reach = wait.lerp(forward, ramp(0.274, 0.422, t));
+        let reach = wait.lerp(forward + V::X * sway, ramp(0.274, 0.422, t));
         let step = if self.heli() {
-            v(0.387, 1.094, 1.23)
+            v(0.368, 1.094, 1.245)
         } else {
-            v(0.178, 1.137, 0.935)
+            v(0.09, 1.137, 0.94)
         };
         let lift = reach.lerp(step, ramp(0.397, 0.548, t));
         let sill = seat + v(0.047, 0.06, if self.heli() { 0.305 } else { 0.221 });
@@ -141,18 +170,26 @@ impl Climb {
     pub fn sole(self, side: f64) -> (V, f64) {
         let lead = side > 0.;
         let t = self.t;
+        let first = ramp(0., 0.076, t);
+        let second = ramp(0.071, 0.148, t);
+        let third = ramp(0.144, 0.221, t);
         let stride = if lead {
-            ramp(0., 0.12, t)
+            0.61 * first + 0.39 * third
         } else {
-            ramp(0.096, 0.23, t)
+            second
         };
-        let offset = v(-side * 0.118, 0., 0.);
-        let wait = self.from.lerp(self.waiting(), stride) + offset + V::Y * (0.112 * arch(stride));
+        let lift = if lead {
+            arch(first) + arch(third)
+        } else {
+            arch(second)
+        };
+        let offset = v(-side * 0.112, 0.094 * lift, 0.025 * lift);
+        let wait = self.from.lerp(self.waiting(), stride) + offset;
         let walk = ramp(0.244, 0.373, t);
         let plant = if self.heli() {
-            v(0.371, 0., 1.607)
+            v(0.314, 0., 1.543)
         } else {
-            v(0.224, 0., 1.422)
+            v(0.144, 0., 1.287)
         };
         let trail = if lead {
             wait
@@ -170,11 +207,10 @@ impl Climb {
         } else {
             ramp(0.628, 0.827, t)
         };
-        let height = if self.heli() { 0.679 } else { 0.756 };
-        let pedal = seat(self.kind).with_y(height) + v(0.582, 0., -side * 0.108);
+        let pedal = super::cabin::pedal(self.kind, side) - v(0.153, 0.103, 0.);
         let mut sole = high.lerp(pedal, enter);
         sole.y += arch(enter) * if self.heli() { 0.202 } else { 0.164 };
-        let angle = 0.21 * arch(rise) + 0.142 * arch(enter) - 0.212 * enter;
+        let angle = 0.21 * arch(rise) + 0.174 * arch(enter) - 0.36 * enter;
         (sole, angle)
     }
 
@@ -182,52 +218,44 @@ impl Climb {
     /// to its moving leaf. Work in the same hinge space as the geometry.
     pub fn hand(self, side: f64, panel: V) -> V {
         let t = self.t;
-        let seat = seat(self.kind);
         if side > 0. {
-            let rail = if self.heli() {
-                v(seat.x - 0.063, 2.129, 0.755)
-            } else {
-                v(seat.x - 0.063, 1.991, 0.506)
-            };
-            return jamb(self.kind)
-                .lerp(rail, ramp(0.422, 0.574, t))
-                .lerp(panel, ramp(0.584, 0.794, t));
+            let rise = ramp(0.377, 0.509, t);
+            let hold = jamb(self.kind).lerp(overhead(self.kind), rise);
+            let let_go = ramp(0.517, 0.711, t);
+            // Pass on the door side of the seat bolster and headrest.
+            let clear = seat(self.kind) + v(0.187, 0.366, 0.072);
+            let arc = v(0.098, 0., 0.087) * arch(let_go);
+            return (hold.lerp(clear, let_go) + arc).lerp(panel, ramp(0.655, 0.815, t));
         }
-        let outer = if self.heli() {
-            v(0.135, 1.151, 1.093)
-        } else {
-            v(-0.265, 1.174, 0.76)
-        };
+        let outer = outside(self.kind);
         let pin = hinge(self.kind);
-        let inside = pin
-            + if self.heli() {
-                v(-0.39, -0.132, -0.024)
-            } else {
-                v(-0.39, -0.129, -0.043)
-            };
-        // Let go of the exterior handle as the trailing edge passes.
-        // Guide the hand around the seal before taking the inner pull.
-        // Interpolating directly between handles would cut through the leaf.
-        let edge = outer - V::X * 0.235;
-        let around = ramp(0.204, 0.337, t);
-        let loose = edge
+        let (s, c) = (SWING * self.door()).sin_cos();
+        let swing = |p: V| {
+            let q = p - pin;
+            pin + v(c * q.x + s * q.z, q.y, c * q.z - s * q.x)
+        };
+        // Release the latch, then guide the seal past the right shoulder.
+        // The door coasts the last part of the way to its open detent.
+        let around = ramp(0.204, 0.322, t);
+        let loose = outer
             + v(
-                -0.056 - 0.081 * arch(around),
-                0.045 * arch(around),
-                0.057 - 0.262 * around,
+                -0.297 - 0.067 * arch(around),
+                0.044 * arch(around),
+                0.038 - 0.228 * around,
             );
-        let attached = outer
-            .lerp(loose, ramp(0.168, 0.243, t))
-            .lerp(inside, ramp(0.322, 0.548, t))
-            - pin;
-        let (s, c) = (1.22 * self.door()).sin_cos();
-        let target = pin
-            + v(
-                c * attached.x + s * attached.z,
-                attached.y,
-                c * attached.z - s * attached.x,
-            );
-        target.lerp(panel, ramp(0.851, 0.997, t))
+        let catch = swing(outer.lerp(loose, ramp(0.172, 0.242, t)));
+        let palm = if self.heli() {
+            v(0.676, 1.31, 1.487)
+        } else {
+            v(0.323, 1.329, 1.203)
+        };
+        let pull = swing(inside(self.kind));
+        let close = ramp(0.874, 0.998, t);
+        catch
+            .lerp(palm, ramp(0.287, 0.394, t))
+            .lerp(pull, ramp(0.385, 0.523, t))
+            .lerp(panel, close)
+            + v(-0.065, 0.067, 0.) * arch(close)
     }
 }
 
@@ -275,7 +303,7 @@ mod tests {
                 assert!(hand.distance(previous) < 0.16);
                 if (25..=29).contains(&i) {
                     // Undo the door swing. The knuckles clear the rear seal.
-                    let (s, c) = (1.22 * path.door()).sin_cos();
+                    let (s, c) = (SWING * path.door()).sin_cos();
                     let delta = hand - pin;
                     assert!(pin.x + c * delta.x - s * delta.z < rear - 0.05);
                 }
@@ -316,6 +344,31 @@ mod tests {
             assert_eq!(crossings, 1);
             assert!(prev.0.distance(super::super::eye(kind)) < 1e-8);
             assert!(prev.1.abs() < 1e-8 && (prev.2 + 0.203).abs() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn the_pilot_and_boot_clear_the_plane_main_wheel() {
+        use super::super::gear::{MAIN, TRACK};
+        let kind = Kind::Plane;
+        let [x, z] = kind.door();
+        let mut path = Climb {
+            kind,
+            t: 0.,
+            from: v(x.into(), 0., z.into()),
+        };
+        for i in 0..=100 {
+            path.t = f64::from(i) / 100.;
+            let centre = path.hips(0.93);
+            let clearance = (centre.x - MAIN[0]).hypot(centre.z - TRACK);
+            assert!(clearance > 0.62, "hit the main axle at {i}%");
+            for s in [1., -1.] {
+                let (foot, _) = path.sole(s);
+                assert!(
+                    foot.x > MAIN[0] + MAIN[1] + 0.075,
+                    "boot crossed the tyre at {i}%"
+                );
+            }
         }
     }
 

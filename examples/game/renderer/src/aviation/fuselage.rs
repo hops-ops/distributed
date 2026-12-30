@@ -237,12 +237,30 @@ pub(super) fn skin(kind: Kind, frame: &mut Airframe, hull: &mut Surface, glass: 
         }
         // Fixed grab handle on the rear jamb. The leading hand stays on
         // this rail while the other hand pulls the leaf past the pilot.
-        let rail = boarding::jamb(kind);
-        let rail = v(rail.x, rail.y, rail.z * side);
+        let mirror = |p: V| v(p.x, p.y, p.z * side);
+        let rail = mirror(boarding::jamb(kind));
         let lug = V::Z * -side * 0.138;
-        let top = rail + V::Y * 0.157;
+        let top = rail + V::Y * 0.115;
         let bottom = rail - V::Y * 0.157;
-        hull.line(&[bottom + lug, bottom, top, top + lug], 0.014, ALLOY);
+        let upper = mirror(boarding::overhead(kind));
+        hull.line(
+            &[bottom + lug, bottom, top, upper, upper - V::X * 0.083],
+            0.014,
+            ALLOY,
+        );
+        hull.cylinder(
+            upper + V::Z * side * 0.057,
+            upper - V::Z * side * 0.044,
+            0.017,
+            12,
+            RUBBER,
+        );
+        hull.pipe(
+            upper - V::Z * side * 0.044,
+            at(back - 0.072, side * 0.781),
+            0.013,
+            ALLOY,
+        );
         hull.cylinder(bottom + V::Y * 0.041, top - V::Y * 0.041, 0.018, 12, SEAL);
         for end in [top, bottom] {
             hull.oval(end, V::splat(0.018), 10, ALLOY);
@@ -251,8 +269,35 @@ pub(super) fn skin(kind: Kind, frame: &mut Airframe, hull: &mut Surface, glass: 
         outline(target, back, front, side * 0.40, side * 2.45, 0.013, SEAL);
         outline(target, back, front, side * 0.63, side * 1.53, 0.038, SEAL);
         outline(target, back, front, side * 0.63, side * 1.53, 0.026, INK);
-        let grip = at(back + 0.235, side * 1.815) + V::Z * (side * 0.043);
-        target.block(grip, v(0.21, 0.045, 0.047), DARK);
+        // Recessed escutcheon, keyed barrel and an over-centre pull.
+        let grip = mirror(boarding::outside(kind));
+        let outward = V::Z * side;
+        let bezel = at(back + 0.235, side * 1.815);
+        target.oval(bezel, v(0.155, 0.06, 0.022), 24, SEAL);
+        target.oval(bezel + outward * 0.003, v(0.143, 0.049, 0.023), 24, DARK);
+        let lock = bezel - V::X * 0.117 + outward * 0.017;
+        target.cylinder(lock, lock + outward * 0.008, 0.016, 16, ALLOY);
+        target.block(lock + outward * 0.009, v(0.003, 0.016, 0.003), SEAL);
+        target.lathe(
+            grip,
+            V::X,
+            &[
+                [-0.103, 0.007],
+                [-0.098, 0.015],
+                [-0.071, 0.018],
+                [0.071, 0.018],
+                [0.098, 0.016],
+                [0.104, 0.007],
+            ],
+            18,
+            ALLOY,
+        );
+        for end in [-1., 1.] {
+            let b = grip + V::X * end * 0.093;
+            let a = bezel + v(end * 0.079, 0., side * 0.015);
+            target.cylinder(a, b, 0.015, 12, DARK);
+            target.oval(b, V::splat(0.016), 12, ALLOY);
+        }
         let inside = |x, a, depth| at(x, a * side) - normal(x, a * side) * depth;
         // Stitched arm rest with an inset door pull and release tab.
         let mut arm = Vec::with_capacity(10);
@@ -264,7 +309,7 @@ pub(super) fn skin(kind: Kind, frame: &mut Airframe, hull: &mut Surface, glass: 
         }
         target.line(&arm, 0.056, LEATHER);
         target.line(&welt, 0.0047, DARK);
-        let release = inside(front - 0.39, 1.732, 0.041);
+        let release = inside(front - 0.496, 1.732, 0.041);
         target.block(release, v(0.217, 0.074, 0.033), SEAL);
         let bar = release - V::Z * side * 0.029;
         target.cylinder(bar - V::X * 0.06, bar + V::X * 0.079, 0.011, 12, ALLOY);
@@ -278,12 +323,22 @@ pub(super) fn skin(kind: Kind, frame: &mut Airframe, hull: &mut Surface, glass: 
                 ALLOY,
             );
         }
-        target.pipe(
-            grip - V::X * 0.089 + V::Z * (side * 0.03),
-            grip + V::X * 0.089 + V::Z * (side * 0.03),
-            0.018,
-            ALLOY,
-        );
+        let pull = mirror(boarding::inside(kind));
+        target.cylinder(pull - V::Y * 0.087, pull + V::Y * 0.087, 0.018, 12, LEATHER);
+        for sign in [-1., 1.] {
+            let corner = pull + V::Y * 0.087 * sign;
+            let base = inside(pull.x, 1.723 - 0.082 * sign, 0.035);
+            target.oval(base, v(0.048, 0.042, 0.021), 12, DARK);
+            target.cylinder(corner, base, 0.015, 12, DARK);
+            target.oval(corner, V::splat(0.018), 12, DARK);
+            target.cylinder(
+                corner - V::Y * 0.02 * sign,
+                corner - V::Y * 0.014 * sign,
+                0.019,
+                12,
+                ALLOY,
+            );
+        }
         for h in [1.1, 2.02] {
             let pin = at(front, side * h) + V::Z * (side * 0.024);
             target.cylinder(pin - V::Y * 0.059, pin + V::Y * 0.059, 0.024, 10, DARK);

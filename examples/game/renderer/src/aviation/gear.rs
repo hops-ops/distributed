@@ -3,7 +3,7 @@
 //! network filter. All distances in metres, all angles in radians.
 use super::ramp;
 
-pub const MAIN: [f64; 2] = [-0.53, 0.328];
+pub const MAIN: [f64; 2] = [game_sim::mobpit::airfield::MAIN_AXLE as f64, 0.328];
 pub const NOSE: [f64; 2] = [1.72, 0.259];
 pub const TRACK: f64 = 1.139;
 pub const MOUNT: f64 = 0.832;

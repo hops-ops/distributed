@@ -12,9 +12,9 @@ test('controller contact pulses fire once per step and respond to touchdown spee
 	const sink = climb => ({ ...skids, air: true, climb });
 	assert.equal(impulse(standing, standing), undefined);
 	assert.ok(impulse(standing, crossing(1)));
-	assert.ok(impulse(crossing(22), crossing(28)));
-	assert.equal(impulse(crossing(28), crossing(28)), undefined);
-	assert.ok(impulse(crossing(56), crossing(60)));
+	assert.ok(impulse(crossing(31), crossing(34)));
+	assert.equal(impulse(crossing(34), crossing(34)), undefined);
+	assert.ok(impulse(crossing(70), crossing(73)));
 	assert.ok(impulse(sink(-4), skids)[1] > impulse(sink(-1), skids)[1]);
 	assert.equal(impulse(skids, skids), undefined);
 	assert.equal(impulse(sink(-2), sink(-2)), undefined);

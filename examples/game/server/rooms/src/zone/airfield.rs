@@ -327,7 +327,7 @@ mod tests {
             .instruments
             .is_empty());
         assert!(host.zone().fleet.as_ref().unwrap().0[1].occupied);
-        run(&mut host, 56, PitInput::INTERACT, 0, 0);
+        run(&mut host, i32::from(sim::BOARD), PitInput::INTERACT, 0, 0);
         let pilot = &host.zone().players[&ids[0]];
         assert_eq!(pilot.pilot.phase, Phase::Cold);
         let view = pilot.view().unwrap();
@@ -342,7 +342,13 @@ mod tests {
             stop.x > 30. && stop.grounded() && sim::speed(stop) < 0.1,
             "{stop:?}"
         );
-        run(&mut host, 120, PitInput::INTERACT, 0, 0);
+        run(
+            &mut host,
+            i32::from(sim::BOARD) + 64,
+            PitInput::INTERACT,
+            0,
+            0,
+        );
         let parked = host.zone().fleet.as_ref().unwrap().0[1];
         assert!(!parked.occupied);
         assert_eq!(parked.x, stop.x);

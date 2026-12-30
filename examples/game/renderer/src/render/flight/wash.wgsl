@@ -34,7 +34,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
             (right*p.x+up*p.y)*radius;
     }
     if plane {
-        let pos=turn2(vec2(-.53-age*(3.+8.*r),side*(1.+age*a)),state.site.w);
+        let pos=turn2(vec2(-1.12-age*(3.+8.*r),side*(1.+age*a)),state.site.w);
         delta=vec3(pos.x,.04+age*age*1.5,-pos.y);
         size*=.63;
         // One short puff per contact patch. Its centre stays near the
@@ -44,7 +44,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
             if elapsed>.78 || state.rotor.z!=3. {return state.site.xyz;}
             let life=max(0.,elapsed-.146*r);
             let width=.13+life*1.29;
-            let trail=turn2(vec2(-.53-life*state.air.x+(a-.5)*width*2.,
+            let trail=turn2(vec2(-1.12-life*state.air.x+(a-.5)*width*2.,
                 side*1.139+sin(theta)*width*.46),state.site.w);
             delta=vec3(trail.x,.03+life*(.84+.58*r),-trail.y);
             size=width*smoothstep(.0,.05,life);
