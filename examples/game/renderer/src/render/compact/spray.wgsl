@@ -29,16 +29,18 @@ fn spray(uv:vec2f,_fine:f32)->Twig {
         let pinna=min(min(edge,.026*(1.-.7*r/max(.001,reach))-h),uv.y-.1);
         return Twig(max(stem,pinna),0.,.35+.46*shoot,shoot);
     }
-    // The leaf lattice is fixed in the spray chart. Screen-space derivatives
-    // control edge coverage in the caller rather than changing its pattern.
-    let cell=select(.15,.112,conifer);
-    let tile=vec2f(x,uv.y-r*slope)/cell+vec2f(key*1.7,0.);
-    let seed=leaf_hash(floor(tile));
+    // Stagger the leaf pairs along each shoot. Use only chart coordinates
+    // so the cutout stays fixed as the camera moves and in the shadow map.
+    let cell=select(.123,.096,conifer)*(.86+.25*fract(key*.613));
+    let along=x/cell;
+    let across=(uv.y-r*slope)/cell+along*(.26-.74*fract(key*.419)+.19*x);
+    let tile=vec2f(along+fract(floor(across)*.618+key*.735)-.29*across,across);
+    let seed=leaf_hash(floor(tile)+vec2f(key,0.));
     let shift=vec2f(fract(seed*31.),fract(seed*13.))-.5;
-    let p=fract(tile)-.5-.21*shift;
-    let q=vec2f(p.x+p.y*(seed-.5),p.y*select(.71,.48,conifer));
-    let tip=(.48-.12*seed-length(q))*cell;
+    let p=fract(tile)-.5-.38*shift;
+    let q=vec2f(p.x+p.y*(seed-.5)*1.6,p.y*select(.74,.49,conifer));
+    let tip=(.52-.17*seed-length(q)-.27*abs(q.y))*cell;
     let fill=min(min(tip,edge),(.34+.25*seed)*spacing-h);
-    let blade=select(fill,-cell,seed<.18);
+    let blade=select(fill,-cell,seed<.09);
     return Twig(max(wood,blade),step(blade,wood),.17+.62*seed+.18*shoot,seed);
 }
