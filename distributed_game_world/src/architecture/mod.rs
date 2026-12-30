@@ -18,9 +18,8 @@ pub use shard::{outcrop, Shard};
 pub use structures::{gateway, portal_ring, BuildingStyle, RoofForm};
 
 impl Recipe {
-    /// Emit a single asset in local coordinates. Hearths are returned as
-    /// sockets in the mesh; flames and lighting belong to the renderer. What
-    /// is built of pieces is a [`Village`](crate::masonry::Village).
+    /// Emit a single asset in local coordinates. What is built of pieces is a
+    /// [`Village`](crate::masonry::Village).
     pub fn emit(self, mesh: &mut Mesh, origin: Point, radius: f32, region: Region, seed: u32) {
         if !radius.is_finite() || radius <= 0.0 || !origin.iter().all(|v| v.is_finite()) {
             return;
@@ -37,7 +36,6 @@ impl Recipe {
                 ));
             }
             Self::Crystal => objects::crystal(mesh, origin, radius, &palette, seed),
-            Self::Altar => objects::altar(mesh, origin, radius, &palette),
             _ => return,
         }
         mesh.placements.push(Placement {
@@ -148,13 +146,6 @@ impl Palette {
     }
 }
 
-/// Base of a luminous volume and its usable aperture, in metres.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FireBowl {
-    pub origin: Point,
-    pub radius: f32,
-}
-
 /// A complete asset can be faded or highlighted inside a batched mesh.
 /// Vertex indices refer to triples, not individual components.
 #[derive(Clone, Debug, PartialEq)]
@@ -201,7 +192,6 @@ pub struct Mesh {
     /// One role for each position triple. All vertices of a face share a role.
     pub materials: Vec<Surface>,
     pub indices: Vec<u32>,
-    pub hearths: Vec<FireBowl>,
     /// Crystals, which are not among the faces above.
     pub shards: Vec<Shard>,
     pub placements: Vec<Placement>,
@@ -449,12 +439,7 @@ mod tests {
 
     #[test]
     fn every_recipe_is_seeded_finite_and_has_a_bounded_foundation() {
-        let recipes = [
-            Recipe::Boulder,
-            Recipe::Tree,
-            Recipe::Crystal,
-            Recipe::Altar,
-        ];
+        let recipes = [Recipe::Boulder, Recipe::Tree, Recipe::Crystal];
         for region in [
             Region::Highlands,
             Region::Steppe,
@@ -474,8 +459,6 @@ mod tests {
                 assert_eq!(mesh.colors, repeated.colors);
                 assert_eq!(mesh.materials, repeated.materials);
                 assert_eq!(mesh.indices, repeated.indices);
-                assert_eq!(mesh.hearths, repeated.hearths);
-                assert_eq!(mesh.hearths.len(), usize::from(recipe == Recipe::Altar));
                 for &[x, y, z] in mesh.positions.as_chunks::<3>().0 {
                     if y < 0.5 {
                         assert!(x.hypot(z) <= 1.47, "{recipe:?}: {x}, {y}, {z}");
@@ -532,7 +515,6 @@ mod tests {
             (Recipe::Boulder, &[Rock][..]),
             (Recipe::Tree, &[Timber, Foliage]),
             (Recipe::Crystal, &[Rock]),
-            (Recipe::Altar, &[Masonry, Timber, Metal]),
         ] {
             let mut mesh = Mesh::default();
             recipe.emit(&mut mesh, [0., 0., 0.], 1.4, Region::Forest, 81);

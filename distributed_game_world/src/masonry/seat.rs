@@ -2,7 +2,7 @@
 //! that it is made of.
 use super::{
     goods,
-    material::{LATHED, LIT, SHADE},
+    material::{COALS, LATHED, LIT, SHADE},
     Breaks, Material, Relief, BARK, BURNING, CELL, MOST, V3, VESSEL,
 };
 
@@ -464,6 +464,11 @@ impl Seat {
     /// Whether it is a log in a fire.
     pub fn burns(&self) -> bool {
         (self.material, self.paint) == (Material::Pine, BURNING)
+    }
+
+    /// Whether snow melts on it.
+    pub fn is_warm(&self) -> bool {
+        self.burns() || (self.material, self.paint) == (Material::Iron, VESSEL | COALS)
     }
 
     /// Whether somebody put it down there, and nothing but its weight holds it.

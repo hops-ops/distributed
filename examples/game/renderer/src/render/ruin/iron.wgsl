@@ -5,20 +5,42 @@ fn iron(c:Cut)->Finish{
     if c.paint==64 {return railing(c);}
     if c.paint==65 {return bronze(c);}
     if c.paint==66 {return gilt(c);}
-    if c.paint>0 {return tin(c);}
+    if c.face==4 {return coals(c);}
+    let old=c.paint==72;
+    if c.paint>0 && !old {return tin(c);}
     let blow=strewn(q,.017);
     let slow=grains(q,.060);
     let pit=mix(vec3(.5),grains(q,.0030),fine(c,.004));
     let out=1.-c.inside;
-    let rust=smoothstep(.42,.80,.62*slow.x+.24*pit.x+.10*slow.y+.10*out-.12*c.inside);
+    let rust=smoothstep(.42,.80,.62*slow.x+.24*pit.x+.10*slow.y+.10*out-.12*c.inside+select(0.,.16,old));
     var color=mix(vec3(.034,.034,.037),vec3(.066,.065,.068),blow.y)*(.8+.4*pit.y);
-    color=mix(color,mix(vec3(.070,.032,.017),vec3(.200,.085,.034),pit.x*.5+slow.z*.5),rust);
+    let bloom=mix(vec3(.070,.032,.017),vec3(.200,.085,.034),pit.x*.5+slow.z*.5);
+    // Soot and heat keep that of a fire bowl dark.
+    color=mix(color,bloom*select(vec3(1.),vec3(.42,.50,.62),old),rust);
     // Edges are rubbed bright.
     let rub=(1.-smoothstep(.0005,.0030,c.edge+.002*(slow.y-.5)))*(1.-rust)*fine(c,.004);
     color=mix(color,vec3(.200,.200,.205),.6*rub);
     color=mix(color,vec3(.330,.330,.335),.8*c.fresh);
     let relief=(.0009*blow.x/.017)*fine(c,.012)+.0004*rust*pit.z*fine(c,.004)+eased(c,.0022);
     return Finish(color,relief,vec3(0.),mix(.44+.12*pit.y,.93,rust),.35*(1.-rust));
+}
+// What a fire left in its bowl: lumps of charcoal, some of them grey with ash, over
+// others that still glow.
+fn coals(c:Cut)->Finish{
+    let q=c.own;
+    let slow=grains(q,.21);
+    let mid=grains(q,.024);
+    let grit=detail(c,q,.0036);
+    let lump=cracked(ASLANT*(q+.026*(mid-.5))/.046);
+    let gap=max(.046*lump.x+.0040*(grit.x-.5),0.);
+    let heat=smoothstep(.34,.66,.8*slow.x+.2*mid.y);
+    let deep=1.-smoothstep(.0010,.0080,gap);
+    let ash=smoothstep(.42,.72,.30*slow.y+.35*lump.y+.35*grit.y)*(1.-deep)*(1.-.6*heat);
+    let color=mix(vec3(.013,.011,.010)*(.5+grit.z),vec3(.270,.258,.245)*(.55+.7*grit.z),.8*ash);
+    let own=smoothstep(.55,.95,lump.w)*(.45+.6*grit.y);
+    let warm=exp(-gap/mix(.0160,.0055,fine(c,.010)))*(.65+.6*mid.z)+.62*own+.12;
+    shines=smoulders(heat*min(warm,1.05))*(1.-.6*ash);
+    return Finish(color*(1.-.7*deep),.013*smoothstep(0.,.016,gap)*fine(c,.016)+.0010*grit.z,vec3(0.),.96,0.);
 }
 // Bronze that is green with age, and brown where it is not.
 fn bronze(c:Cut)->Finish{

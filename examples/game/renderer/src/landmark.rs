@@ -44,7 +44,7 @@ impl Default for Album {
 }
 
 /// What the shaders in render/ruin make of a material, on average, and whether it is glass.
-fn look(seat: &Seat) -> (Color, bool) {
+pub(crate) fn look(seat: &Seat) -> (Color, bool) {
     use Material::*;
     let color = match (seat.material, seat.paint) {
         (Sandstone, paint) if paint & 8 != 0 => [0.58, 0.47, 0.35],

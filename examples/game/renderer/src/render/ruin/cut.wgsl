@@ -30,3 +30,22 @@ fn strewn(q:vec3<f32>,size:f32)->vec4<f32>{
     }
     return near*vec4(size,1.,1.,1.);
 }
+// What embers shine: a dull red, orange, and yellow where it is 1.
+fn smoulders(heat:f32)->vec3<f32>{
+    let t=clamp(heat,0.,1.2);
+    return vec3(3.4,1.25*t*t,.26*t*t*t*t)*t*t*t;
+}
+// What cracked into lumps of about 1, in an upright lattice: how far the closest
+// crack is, and three numbers of the lump.
+fn cracked(p:vec3<f32>)->vec4<f32>{
+    let base=floor(p-.5);
+    var one=vec4(9.); var two=vec4(9.); var own=vec3(0.);
+    for(var k=0;k<8;k++){
+        let i=base+vec3(f32(k&1),f32((k>>1)&1),f32(k>>2));
+        let r=roll(i);
+        let to=p-i-.25-.5*r;
+        let far=dot(to,to);
+        if far<one.w {two=one; one=vec4(to,far); own=r;} else if far<two.w {two=vec4(to,far);}
+    }
+    return vec4(.5*(two.w-one.w)/max(length(two.xyz-one.xyz),.01),own);
+}

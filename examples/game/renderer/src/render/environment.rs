@@ -994,14 +994,7 @@ impl Environment {
         root: Object3D,
         room: &RoomChunk,
         plan: &architecture::SettlementPlan,
-    ) -> Result<
-        (
-            fire::Hearths,
-            excavation::Masonry,
-            Option<super::tree_cover::TreeCover>,
-        ),
-        String,
-    > {
+    ) -> Result<(excavation::Masonry, Option<super::tree_cover::TreeCover>), String> {
         let ctx = &room.context;
         let address = VergeAddress {
             x: ctx.x,
@@ -1062,30 +1055,12 @@ impl Environment {
             Arc::clone(&self.wood.tree),
             &mut self.rain,
         )?;
-        let mut radiance: Vec<f32> = structures
-            .positions
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|p| {
-                let heat = structures
-                    .hearths
-                    .iter()
-                    .map(|bowl| {
-                        let q = bowl.origin;
-                        let d =
-                            (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2);
-                        (1. - d / (bowl.radius + 0.15).powi(2)).max(0.).powi(3)
-                    })
-                    .fold(0_f32, f32::max);
-                [heat, 0.]
-            })
-            .collect();
-        let mut centers = vec![0.; radiance.len()];
+        let mut reach = vec![0.; structures.positions.len() / 3 * 2];
+        let mut centers = reach.clone();
         for placement in &structures.placements {
             for i in placement.vertices.clone() {
                 centers[i * 2..i * 2 + 2].copy_from_slice(&placement.center);
-                radiance[i * 2 + 1] = placement.radius;
+                reach[i * 2 + 1] = placement.radius;
             }
         }
         // The roofs of a city are only painted white.
@@ -1124,12 +1099,12 @@ impl Environment {
                 }
             }
         }
-        architecture::windows::project_windows(&structures, &mut uv, &mut radiance);
+        architecture::windows::project_windows(&structures, &mut uv, &mut reach);
         let footings = dressing.project(&mut centers);
         let mut stone = mesh_from(structures.positions, uv, structures.indices)?;
         stone.set_attribute(
             "uv1",
-            Attribute::F32(BufferAttribute::new(radiance, 2, false).map_err(|e| e.to_string())?),
+            Attribute::F32(BufferAttribute::new(reach, 2, false).map_err(|e| e.to_string())?),
         );
         stone.set_attribute(
             "uv2",
@@ -1156,7 +1131,6 @@ impl Environment {
             .transpose()?;
         let panes = panes?;
         Ok((
-            fire::Hearths::kindled(gpu, root, ctx, structures.hearths, &self.fire.material)?,
             excavation::Masonry {
                 surface: clip::Surface::mounted(gpu, handle)?,
                 works,

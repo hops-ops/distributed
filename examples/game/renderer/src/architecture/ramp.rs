@@ -188,7 +188,8 @@ impl Deck {
             let size = if along { [long, short] } else { [short, long] };
             let size = [size[0].min(room), size[1].min(0.5 * self.width)];
             along = !along;
-            if size[0] > 0.1 {
+            // Its broken corners need 0.05 on each side, and its upper edge 0.014.
+            if size[0] > 0.13 {
                 let far: [f32; 2] = std::array::from_fn(|k| {
                     let inward = if at[k] > 0. { -1. } else { 1. };
                     at[k] + inward * size[k]

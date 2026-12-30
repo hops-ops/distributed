@@ -6,6 +6,7 @@ use super::{
 use crate::settlement::{Recipe, Region};
 use std::f32::consts::PI;
 
+mod brazier;
 mod cabin;
 mod framed;
 mod granary;
@@ -45,6 +46,7 @@ impl Village {
             Recipe::Sunspire => (1., 2.9),
             Recipe::Guildhall => (0.72, 6.),
             Recipe::Column => (1., 3.),
+            Recipe::Altar => (1., 1.9),
             _ => return None,
         };
         let long = (2. * radius / share.hypot(1.)).min(most);
@@ -64,8 +66,19 @@ impl Village {
         self.recipe == Recipe::RuinedArch
     }
 
-    pub fn is_pillar(self) -> bool {
-        self.recipe == Recipe::Column
+    /// Whether it is a bowl on a pedestal, in which a fire burns.
+    pub fn is_fire(self) -> bool {
+        self.recipe == Recipe::Altar
+    }
+
+    /// Which kinds come after it in the plan of a room. Rooms remember what broke by the
+    /// number of its seat, so that those which were built of pieces later get later ones.
+    pub fn rank(self) -> u8 {
+        match self.recipe {
+            Recipe::Altar => 2,
+            Recipe::Column => 1,
+            _ => 0,
+        }
     }
 
     pub fn eaves(self) -> f32 {
@@ -79,6 +92,7 @@ impl Village {
     pub fn depth(self) -> f32 {
         match self.recipe {
             Recipe::Column => f32::from(pillar::GROUND) * 1e-3,
+            Recipe::Altar => f32::from(brazier::GROUND) * 1e-3,
             _ => Self::DEPTH,
         }
     }
@@ -99,6 +113,7 @@ impl Village {
             Recipe::Sunspire => obelisk::obelisk(&mut yard, self),
             Recipe::Guildhall => hall::hall(&mut yard, self),
             Recipe::Column => pillar::pillar(&mut yard, self),
+            Recipe::Altar => brazier::brazier(&mut yard, self),
             _ => house::house(&mut yard, self),
         }
         if self.region == Region::Steppe {
@@ -115,7 +130,7 @@ impl Village {
         use Recipe::*;
         use Region::*;
         const ALL: &[Region] = &[Highlands, Steppe, Forest, Meadow];
-        let plots: [(_, _, &[f32]); 10] = [
+        let plots: [(_, _, &[f32]); 11] = [
             (House, ALL, &[2.25, 2.85, 3.5]),
             (Pagoda, &[Forest, Meadow], &[1.06, 1.5, 1.8, 3.5]),
             (Market, ALL, &[1., 1.27, 1.5, 1.8]),
@@ -126,6 +141,7 @@ impl Village {
             (Sunspire, &[Steppe], &[1.13, 1.5, 2., 3.5]),
             (Guildhall, ALL, &[3.5]),
             (Column, ALL, &[0.8, 1., 1.1, 1.5, 2.]),
+            (Altar, ALL, &[0.6, 0.8, 1., 1.5]),
         ];
         plots.into_iter().flat_map(|(recipe, regions, radii)| {
             regions.iter().flat_map(move |&region| {
@@ -142,6 +158,15 @@ fn stone(region: Region) -> Material {
     match region {
         Region::Highlands | Region::Forest => Material::Granite,
         Region::Steppe | Region::Meadow => Material::Sandstone,
+    }
+}
+
+/// What pillars and pedestals are cut from.
+fn dressed(region: Region) -> Material {
+    match region {
+        Region::Highlands => Material::Granite,
+        Region::Steppe => Material::Sandstone,
+        Region::Forest | Region::Meadow => Material::Limestone,
     }
 }
 
