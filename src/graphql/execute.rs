@@ -116,8 +116,7 @@ pub(crate) struct Executed {
     pub(crate) value: Value,
     /// Present exactly when a [`ProtocolRead`] was given.
     pub(crate) protocol: Option<ProtocolEvidence>,
-    /// The rows the result holds, when the plan routes commits by row and
-    /// they are all known.
+    /// The rows the result holds, when the plan routes commits by row.
     pub(crate) held: Option<HeldRows>,
 }
 
@@ -243,8 +242,7 @@ where
     let held = plan
         .routed
         .as_ref()
-        .zip(evidence.scanned.as_ref())
-        .and_then(|(routed, scanned)| routed.rows.hold(scanned));
+        .map(|routed| routed.rows.hold(&evidence.scanned));
     let protocol = match protocol {
         None => None,
         Some(read) => Some(read_evidence::<DB>(inner, &mut tx, plan, read, evidence).await?),

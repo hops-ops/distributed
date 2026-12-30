@@ -28,7 +28,7 @@ use crate::graphql::compile::{
 };
 use crate::graphql::execute::execute_plan;
 use crate::graphql::filter::{claim, col, rel, CmpOp, LitValue, Operand};
-use crate::graphql::live_engine::{all_rows, HeldRows};
+use crate::graphql::live_engine::HeldRows;
 use crate::read_model::RelationalReadModelIncludes;
 use crate::table::{
     ColumnType, PrimaryKey, RelationshipDef, RelationshipKind, TableColumn, TableIndex, TableKind,
@@ -871,72 +871,6 @@ fn build(
         .unwrap_or_else(|error| panic!("{error:?}\n{log}"))
 }
 
-/// Append what ordinary queries return to the file `REVIEW_DUMP` names, to be
-/// compared with what another build of the compiler returns: the list, an
-/// aggregate and a row by its key.
-async fn dump(
-    inner: &EngineInner,
-    session: &Session,
-    seed: u64,
-    schema: &TableSchema,
-    list: SelectionNode,
-) {
-    use std::io::Write;
-    let Ok(path) = std::env::var("REVIEW_DUMP") else {
-        return;
-    };
-    let role = session.get(ROLE_KEY).unwrap();
-    let count = node("n".into(), "count", Vec::new());
-    let nodes = SelectionNode {
-        args: BTreeMap::new(),
-        response_key: "nodes".into(),
-        field_name: "nodes".into(),
-        ..list.clone()
-    };
-    let aggregate = SelectionNode {
-        children: vec![node("a".into(), "aggregate", vec![count]), nodes],
-        ..list.clone()
-    };
-    let mut kinds = vec![
-        (RootKind::List, list.clone()),
-        (RootKind::Aggregate, aggregate),
-    ];
-    if schema.primary_key.columns == ["id"] {
-        for id in [
-            json!("r0"),
-            json!("r1"),
-            json!(0),
-            json!(1),
-            json!(TIMES[0]),
-        ] {
-            let mut row = list.clone();
-            row.args.retain(|name, _| name == "where");
-            row.args.insert("id".into(), Value::from_json(id).unwrap());
-            kinds.push((RootKind::ByPk, row));
-        }
-    }
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path);
-    let mut file = file.unwrap();
-    for (kind, selection) in kinds {
-        let about = format!("{seed}\t{role}\t{}", describe(&selection));
-        let shows = match compile_query(inner, session, role, &schema.model_name, kind, &selection)
-        {
-            Ok(QueryPlan::Sql(plan)) => {
-                match execute_plan(inner, &inner.pool, true, &plan, None).await {
-                    Ok(executed) => executed.value.into_json().unwrap().to_string(),
-                    Err(error) => format!("execution failed: {error}"),
-                }
-            }
-            Ok(_) => unreachable!(),
-            Err(error) => format!("refused: {error}"),
-        };
-        writeln!(file, "{about}\t{shows}").unwrap();
-    }
-}
-
 async fn check_seed<S>(
     seed: u64,
     store: S,
@@ -1004,17 +938,6 @@ where
     }
     while published.try_recv().is_ok() {}
 
-    // As many forms as are told apart, read by somebody else.
-    let mut others = Vec::new();
-    if std::env::var("REVIEW_FULL").is_ok() || seed % 16 == 0 {
-        for table in &tables {
-            for level in 0..512_i64 {
-                let form = [all_rows(), col(&table.columns[0].column_name).neq(level)];
-                others.push(engine.change_hub().shape(table, form, Vec::new()));
-            }
-        }
-    }
-
     let mut lives = Vec::new();
     for _ in 0..10 {
         let role = *rng.pick(&ROLES);
@@ -1054,7 +977,6 @@ where
         };
         let (fresh, _) = run(inner, live.query(), &live.about).await;
         assert_eq!(live.shows, fresh, "routed and plain\n{}\n{log}", live.about);
-        dump(inner, &session, seed, tables[table], selection).await;
         seen.reads += 1;
         seen.routed += usize::from(live.plan.routed.is_some());
         seen.held += usize::from(live.held.is_some());

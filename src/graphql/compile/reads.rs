@@ -2,78 +2,80 @@
 //!
 //! Every statement collects its tables. A live one is also compiled in a form
 //! that shows which rows it read, so that commits are routed to it row by row
-//! (`crate::graphql::live_engine`): each object carries its row's key and the
-//! columns other scans link to, and the rows that decide the result without
-//! being in it come along in hidden sets:
+//! (`crate::graphql::live_engine`). Each object carries its row's key and the
+//! columns other scans link to. The rows that decide the result without being
+//! in it come beside it, a list for each scan that has them: the join table's
+//! rows of a many-to-many relationship, the rows of a count, and the rows a
+//! relationship condition looks for, whichever row they are related to. A row
+//! then meets the condition exactly when it links to one of them.
 //!
-//! - under a row, the join table's rows of each many-to-many relationship and
-//!   the rows of each count;
-//! - beside the result, the rows each relationship condition looks for,
-//!   whichever row they are related to. A row then meets the condition exactly
-//!   when it links to one of them.
+//! # What the lists may cost
+//!
+//! A client writes the query, so what routing adds to it has a budget. A list
+//! ends at its `LIMIT`, and a scan with more rows is not known: any change to
+//! its table wakes the read. The database is asked for [`MAX_HIDDEN_ROWS`]
+//! rows at most, whatever the query. To find them it reads rows that the query
+//! reads as well, or, for a condition, [`MAX_SOUGHT_ROWS`] by an index.
+
+use std::sync::Arc;
 
 use crate::graphql::engine::EngineInner;
 use crate::graphql::filter::{CmpOp, FilterExpr};
 use crate::graphql::live_engine::{
-    all_rows, argument, column_type, identifies, parameterize, relationships, Link, RowRead, Scan,
-    Source,
+    column_type, identifies, relationships, Condition, Link, RowRead, Scan, Source,
 };
 use crate::microsvc::Session;
-use crate::table::TableSchema;
+use crate::table::{ColumnType, TableSchema};
 
 use super::binds::{claim_text, BindValue};
-use super::evidence::{ScannedSetPlan, MAX_SET_ROWS, QUERY_EVIDENCE_HIDDEN_PREFIX};
+use super::evidence::{
+    QueryEvidenceKeyPlan, ScannedRowPlan, ScannedSetPlan, MAX_SCANNED_ROWS,
+    QUERY_EVIDENCE_HIDDEN_PREFIX,
+};
 use super::filter::compile_filter_expr;
 use super::projection::key_expr;
 use super::scan::{hops, Hop};
 use super::CompileError;
+
+/// Lists one statement returns beside its result at most.
+const MAX_SETS: usize = 64;
+/// Rows all of them may have together.
+const MAX_HIDDEN_ROWS: usize = 4 * MAX_SCANNED_ROWS;
+/// Rows looked at to find what one condition looks for. The query looks for it
+/// from the other side, and may read none of them.
+const MAX_SOUGHT_ROWS: usize = 1_024;
 
 pub(super) struct Reads<'a> {
     inner: &'a EngineInner,
     session: &'a Session,
     /// Every table the statement reads.
     pub(super) tables: Vec<String>,
-    /// Only for the routed form of a live statement.
-    routing: Option<Routing<'a>>,
-}
-
-#[derive(Default)]
-struct Routing<'a> {
-    read: RowRead,
+    /// Whether the statement shows which rows it read.
+    routed: bool,
     /// Every scan, by its number.
     opened: Vec<Opened<'a>>,
-    /// The sets beside the result.
-    sought: Vec<Sought<'a>>,
+    /// The scans whose rows can be told apart, and what ties them.
+    read: RowRead,
     /// Which link decides a relationship condition of a model.
-    decided: Vec<(&'a str, FilterExpr, Option<Linked>)>,
+    decided: Vec<(&'a str, FilterExpr, Option<Link>)>,
 }
 
 struct Opened<'a> {
     schema: &'a TableSchema,
-    /// What the statement shows of each row: the primary key if it identifies
-    /// the row, then the columns other scans link to.
+    /// What a routed statement shows of each row: the primary key if it
+    /// identifies the row, then the columns other scans link to.
     columns: Vec<String>,
-    /// The sets under each row: a scan, its alias, and its `FROM … WHERE …`.
-    under: Vec<(usize, String, String)>,
+    /// Where the result shows the rows. `None`: in a list beside it.
+    place: Option<Place>,
 }
 
-/// The rows of `target` that meet `predicate`, or the join table's rows that
-/// lead to them.
-struct Sought<'a> {
-    scan: usize,
-    alias: String,
-    from: String,
-    target: &'a TableSchema,
-    target_alias: String,
-    predicate: FilterExpr,
-}
-
-/// The rows of a scan are tied to those another scan holds: `columns` equal
-/// what `source` selects of them.
-#[derive(Clone)]
-pub(super) struct Linked {
-    source: usize,
-    columns: Vec<String>,
+struct Place {
+    /// Response keys from the result to the object of a row, dot-separated.
+    path: String,
+    /// Whether a list of such objects is there.
+    many: bool,
+    /// The members of the object that hold [`Opened::columns`].
+    hidden_keys: Vec<String>,
 }
 
 impl<'a> Reads<'a> {
@@ -82,119 +84,138 @@ impl<'a> Reads<'a> {
             inner,
             session,
             tables: Vec::new(),
-            routing: routed.then(Routing::default),
+            routed,
+            opened: Vec::new(),
+            read: RowRead::default(),
+            decided: Vec::new(),
         }
     }
 
-    pub(super) fn routed(&self) -> bool {
-        self.routing.is_some()
+    /// Start a scan whose rows are the objects at `path` in the result: one
+    /// of them, or a list.
+    pub(super) fn open(&mut self, schema: &'a TableSchema, path: &str, many: bool) -> usize {
+        let place = Place {
+            path: path.to_string(),
+            many,
+            hidden_keys: Vec::new(),
+        };
+        self.open_at(schema, Some(place))
     }
 
-    /// Start a scan of `schema`. Its number means nothing unless the
-    /// statement is routed.
-    pub(super) fn open(&mut self, schema: &'a TableSchema) -> usize {
-        let Some(routing) = &mut self.routing else {
-            return 0;
-        };
-        let columns = if has_identity(schema) {
-            schema.primary_key.columns.clone()
-        } else {
-            Vec::new()
-        };
-        routing.opened.push(Opened {
+    fn open_at(&mut self, schema: &'a TableSchema, place: Option<Place>) -> usize {
+        let shows_key = self.routed && has_identity(schema);
+        let columns = shows_key.then(|| schema.primary_key.columns.clone());
+        self.opened.push(Opened {
             schema,
-            columns,
-            under: Vec::new(),
+            columns: columns.unwrap_or_default(),
+            place,
         });
-        routing.opened.len() - 1
+        self.opened.len() - 1
     }
 
     /// The columns each row of `scan` must show.
     pub(super) fn columns(&self, scan: usize) -> &[String] {
-        self.routing
-            .as_ref()
-            .map_or(&[], |routing| &routing.opened[scan].columns)
+        &self.opened[scan].columns
+    }
+
+    /// The objects of `scan` show these columns; returns where they show the
+    /// ones it [must](Self::columns).
+    pub(super) fn show(
+        &mut self,
+        scan: usize,
+        keys: &[QueryEvidenceKeyPlan],
+    ) -> Option<ScannedRowPlan> {
+        let opened = &mut self.opened[scan];
+        let shown = |column: &String| keys.iter().find(|key| key.column == *column);
+        let hidden_keys: Vec<_> = opened
+            .columns
+            .iter()
+            .filter_map(shown)
+            .map(|key| key.hidden_key.clone())
+            .collect();
+        opened.place.as_mut()?.hidden_keys = hidden_keys.clone();
+        (!hidden_keys.is_empty()).then_some(ScannedRowPlan { scan, hidden_keys })
     }
 
     /// Any change to `table` may alter the result.
     pub(super) fn any_row_of(&mut self, table: &str) {
-        if let Some(routing) = &mut self.routing {
-            routing.read.tables.insert(table.to_string());
-        }
+        self.read.tables.insert(table.to_string());
     }
 
-    /// `scan` has the rows that meet a row policy and a client's filter and
-    /// are `linked`, from the first one on. A link or relationship that cannot
-    /// be told from the rows is left out, which only widens the scan.
-    ///
-    /// Only the client's values become arguments: a policy has the same ones
-    /// for every read, so a written row is held against them just once.
+    /// `scan` has the rows that meet `condition` and are tied to one by
+    /// `within`, from the first one on. A link or relationship that cannot be
+    /// told from the rows is left out, which only widens the scan.
     pub(super) fn route(
         &mut self,
         scan: usize,
-        [policy, client]: &[FilterExpr; 2],
-        linked: Option<&Linked>,
+        condition: Condition,
+        within: Option<Link>,
     ) -> Result<(), CompileError> {
-        let Some(routing) = &self.routing else {
+        if !self.routed {
             return Ok(());
-        };
-        let schema = routing.opened[scan].schema;
-        let (open_client, arguments) = parameterize(client);
-        let mut links = Vec::new();
-        let mut sources = Vec::new();
-        let mut link = |relationship, linked: &Linked| {
-            sources.push(linked.source);
-            links.push(Link {
-                relationship,
-                columns: linked.columns.clone(),
-            });
-        };
-        if let Some(linked) = linked {
-            link(None, linked);
         }
-        for (of_client, given, open) in [(false, policy, policy), (true, client, &open_client)] {
-            for (relationship, open) in relationships(given).into_iter().zip(relationships(open)) {
-                if let Some(linked) = self.seek(schema, relationship, of_client)? {
-                    link(Some(open.clone()), &linked);
-                }
-            }
-        }
+        let schema = self.opened[scan].schema;
+        let related = self.related(schema, &condition)?;
         if !has_identity(schema) {
             self.any_row_of(&schema.table_name);
             return Ok(());
         }
-        let condition = [policy.clone(), open_client];
-        let shape = self.inner.change_hub.shape(schema, condition, links);
-        let claims = shape
-            .claims()
-            .iter()
-            .map(|claim| match argument(claim) {
-                Some(place) => Ok(arguments[place].clone()),
-                None => claim_text(claim, self.session).map(str::to_string),
-            })
-            .collect::<Result<_, _>>()?;
-        if let Some(routing) = &mut self.routing {
-            routing.read.scans.push(Scan {
-                id: scan,
-                shape,
-                claims,
-                links: sources,
-            });
-        }
+        let mut claims = Vec::new();
+        let mut claim = |name: &str| claims.push(name.to_string());
+        condition.policy.visit_claims(&mut claim);
+        condition.client.visit_claims(&mut claim);
+        claims.sort_unstable();
+        claims.dedup();
+        let bring = |claim: String| {
+            let value = claim_text(&claim, self.session)?.to_string();
+            Ok((claim, value))
+        };
+        let claims = claims
+            .into_iter()
+            .map(bring)
+            .collect::<Result<_, CompileError>>()?;
+        self.read.scans.push(Scan {
+            id: scan,
+            schema: Arc::clone(&self.inner.catalog[&schema.model_name].schema),
+            condition,
+            claims,
+            within,
+            related,
+            found_by: Vec::new(),
+        });
         Ok(())
     }
 
+    /// The links that decide the relationships of a condition on `schema`.
+    fn related(
+        &mut self,
+        schema: &'a TableSchema,
+        condition: &Condition,
+    ) -> Result<Vec<(FilterExpr, Link)>, CompileError> {
+        let mut related = Vec::new();
+        for (filter, of_client) in [(&condition.policy, false), (&condition.client, true)] {
+            for relationship in relationships(filter) {
+                let link = self.seek(schema, relationship, of_client)?;
+                related.extend(link.map(|link| (relationship.clone(), link)));
+            }
+        }
+        Ok(related)
+    }
+
     /// Tie rows of `schema` to those of `scan`: `ours` equal `theirs`. `None`
-    /// when a written row does not tell whether they do.
+    /// when a written row does not tell whether they do, or when the rows of
+    /// `scan` are not known.
     fn link(
         &mut self,
         scan: usize,
         theirs: &[&String],
         schema: &TableSchema,
         ours: &[&String],
-    ) -> Option<Linked> {
-        let routing = self.routing.as_mut()?;
-        let opened = &mut routing.opened[scan];
+    ) -> Option<Link> {
+        let opened = &mut self.opened[scan];
+        if !self.routed || opened.place.is_none() && !has_identity(opened.schema) {
+            return None;
+        }
         let types = theirs
             .iter()
             .zip(ours)
@@ -217,9 +238,9 @@ impl<'a> Reads<'a> {
             })
             .collect();
         let source = Source { scan, values };
-        let sources = &mut routing.read.sources;
+        let sources = &mut self.read.sources;
         let known = sources.iter().position(|known| *known == source);
-        Some(Linked {
+        Some(Link {
             source: known.unwrap_or_else(|| {
                 sources.push(source);
                 sources.len() - 1
@@ -228,15 +249,13 @@ impl<'a> Reads<'a> {
         })
     }
 
-    /// Follow a relationship down from the row of `scan` at `alias`; returns
-    /// what ties the target's rows to it.
+    /// Follow a relationship down from the rows of `scan`; returns what ties
+    /// the target's rows to them.
     pub(super) fn descend(
         &mut self,
         scan: usize,
         hops: &[Hop<'a>],
-        alias: &str,
-        join_alias: &str,
-    ) -> Result<Option<Linked>, CompileError> {
+    ) -> Result<Option<Link>, CompileError> {
         let Some((target, joins)) = hops.split_last() else {
             return Ok(None);
         };
@@ -244,118 +263,133 @@ impl<'a> Reads<'a> {
         for join in joins {
             // The join table's rows, whether or not they lead to a target the
             // read may see.
-            let linked = self.link(from, &join.from(), join.schema, &join.to());
-            let joined = self.open(join.schema);
-            self.route(joined, &[all_rows(), all_rows()], linked.as_ref())?;
-            if let Some(routing) = &mut self.routing {
-                let (table, on) = (&join.schema.table_name, join.on(alias, join_alias));
-                let rows = format!("FROM \"{table}\" {join_alias} WHERE {on}");
-                routing.opened[scan]
-                    .under
-                    .push((joined, join_alias.to_string(), rows));
-            }
+            let link = self.link(from, &join.from(), join.schema, &join.to());
+            let Some(joined) = self.hold(join.schema, Condition::default(), link)? else {
+                return Ok(None);
+            };
             from = joined;
         }
         Ok(self.link(from, &target.from(), target.schema, &target.to()))
     }
 
+    /// Hold the rows of `schema` that meet `condition` and are tied to rows of
+    /// the result by `within`; returns their scan. `None` when the table is
+    /// watched as a whole instead.
+    ///
+    /// What several fields count or join at one place is one scan, of the rows
+    /// that any of them does.
+    pub(super) fn hold(
+        &mut self,
+        schema: &'a TableSchema,
+        mut condition: Condition,
+        within: Option<Link>,
+    ) -> Result<Option<usize>, CompileError> {
+        if !self.routed {
+            return Ok(None);
+        }
+        let known = self.read.scans.iter().position(|known| {
+            self.opened[known.id].place.is_none()
+                && within.is_some()
+                && known.within == within
+                && known.schema.model_name == schema.model_name
+                && known.condition.policy == condition.policy
+        });
+        let scan = if let Some(known) = known {
+            let known = self.read.scans.remove(known);
+            condition.client = either(known.condition.client, condition.client);
+            known.id
+        } else if within.is_some() && self.has_room(1) {
+            self.open_at(schema, None)
+        } else {
+            self.related(schema, &condition)?;
+            self.any_row_of(&schema.table_name);
+            return Ok(None);
+        };
+        self.route(scan, condition, within)?;
+        Ok(Some(scan))
+    }
+
+    /// Whether `more` lists fit beside the result.
+    fn has_room(&self, more: usize) -> bool {
+        let beside = self.opened.iter().filter(|scan| scan.place.is_none());
+        beside.count() + more <= MAX_SETS
+    }
+
     /// Hold every row a relationship condition on `schema` looks for; returns
-    /// what ties the rows that meet the condition to them. `None` when finding
-    /// them could take reading a whole table: each table the condition reads
-    /// is then watched as a whole.
+    /// what ties the rows that meet the condition to them. `None` when they
+    /// are not found by an index: each table the condition reads is then
+    /// watched as a whole.
     fn seek(
         &mut self,
         schema: &'a TableSchema,
         relationship: &FilterExpr,
         of_client: bool,
-    ) -> Result<Option<Linked>, CompileError> {
+    ) -> Result<Option<Link>, CompileError> {
         let FilterExpr::Rel { field, predicate } = relationship else {
             return Ok(None);
         };
-        let Some(routing) = &self.routing else {
-            return Ok(None);
-        };
-        let known = routing
+        let known = self
             .decided
             .iter()
             .find(|(model, known, _)| *model == schema.model_name && known == relationship);
-        if let Some((_, _, linked)) = known {
-            return Ok(linked.clone());
+        if let Some((_, _, link)) = known {
+            return Ok(link.clone());
         }
         let hops = self.hops(schema, field)?;
         let Some((target, joins)) = hops.split_last() else {
             return Ok(None);
         };
-        let found_by_index = is_looked_up(target.schema, predicate)
+        let found_by_index = looked_up(target.schema, predicate).is_some()
             && joins.iter().zip(&hops[1..]).all(|(join, next)| {
                 next.from()
                     .iter()
                     .any(|column| leads_an_index(join.schema, column))
             });
-        let linked = if found_by_index {
+        let link = if found_by_index && self.has_room(hops.len()) {
             let predicate = predicate.as_ref().clone();
             let condition = match of_client {
-                true => [all_rows(), predicate],
-                false => [predicate, all_rows()],
+                true => Condition {
+                    client: predicate,
+                    ..Condition::default()
+                },
+                false => Condition {
+                    policy: predicate,
+                    ..Condition::default()
+                },
             };
             self.hold_sought(schema, &hops, condition)?
         } else {
             self.watch_whole(schema, relationship)?;
             None
         };
-        if let Some(routing) = &mut self.routing {
-            let decided = (
-                schema.model_name.as_str(),
-                relationship.clone(),
-                linked.clone(),
-            );
-            routing.decided.push(decided);
-        }
-        Ok(linked)
+        let model = schema.model_name.as_str();
+        self.decided
+            .push((model, relationship.clone(), link.clone()));
+        Ok(link)
     }
 
     fn hold_sought(
         &mut self,
         schema: &'a TableSchema,
         hops: &[Hop<'a>],
-        sought: [FilterExpr; 2],
-    ) -> Result<Option<Linked>, CompileError> {
-        let mut linked = None;
-        let mut from = String::new();
-        let mut target: Option<(&'a TableSchema, String)> = None;
+        sought: Condition,
+    ) -> Result<Option<Link>, CompileError> {
         // From the target back to `schema`: each step is tied to the last.
+        let mut sought = Some(sought);
+        let mut within = None;
         for (index, hop) in hops.iter().enumerate().rev() {
-            let scan = self.open(hop.schema);
-            let alias = format!("s{scan}");
-            let table = &hop.schema.table_name;
-            match &target {
-                None => {
-                    from = format!("FROM \"{table}\" {alias}");
-                    target = Some((hop.schema, alias.clone()));
-                    self.route(scan, &sought, None)?;
-                }
-                Some((_, target_alias)) => {
-                    let on = hops[index + 1].on(&alias, target_alias);
-                    from = format!("{from} JOIN \"{table}\" {alias} ON {on}");
-                    self.route(scan, &[all_rows(), all_rows()], linked.as_ref())?;
-                }
+            if sought.is_none() && within.is_none() {
+                self.any_row_of(&hop.schema.table_name);
+                continue;
             }
+            let scan = self.open_at(hop.schema, None);
+            self.route(scan, sought.take().unwrap_or_default(), within)?;
             let before = index
                 .checked_sub(1)
                 .map_or(schema, |before| hops[before].schema);
-            linked = self.link(scan, &hop.to(), before, &hop.from());
-            if let (Some(routing), Some((target, target_alias))) = (&mut self.routing, &target) {
-                routing.sought.push(Sought {
-                    scan,
-                    alias,
-                    from: from.clone(),
-                    target,
-                    target_alias: target_alias.clone(),
-                    predicate: FilterExpr::And(sought.to_vec()),
-                });
-            }
+            within = self.link(scan, &hop.to(), before, &hop.from());
         }
-        Ok(linked)
+        Ok(within)
     }
 
     /// Any change to a table that `relationship` reads may alter the result.
@@ -388,115 +422,240 @@ impl<'a> Reads<'a> {
         hops(self.inner, schema, relationship)
     }
 
-    /// The rows at `alias` as a hidden set of `scan`: one row more than may
-    /// be held shows that there are more.
-    fn set(&self, scan: usize, alias: &str, rows: &str) -> (ScannedSetPlan, String) {
-        let dialect = self.inner.dialect;
-        let ops = dialect.ops();
-        let schema = self
-            .routing
-            .as_ref()
-            .map(|routing| routing.opened[scan].schema);
-        let columns = self
-            .columns(scan)
-            .iter()
-            .filter_map(|name| {
-                schema?
-                    .columns
-                    .iter()
-                    .find(|column| column.column_name == *name)
-            })
-            .map(|column| key_expr(dialect, alias, column))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let row = match ops.json_cast_fn {
-            None => "r".to_string(),
-            Some(cast) => format!("{cast}(r)"),
-        };
-        let set = format!(
-            "(SELECT coalesce({}({row}), {}) FROM (SELECT {}({columns}) AS r {rows} LIMIT {}) held)",
-            ops.json_agg,
-            ops.empty_array,
-            ops.build_array,
-            MAX_SET_ROWS + 1
-        );
-        let plan = ScannedSetPlan {
-            scan,
-            hidden_key: format!("{QUERY_EVIDENCE_HIDDEN_PREFIX}set_{scan}"),
-        };
-        (plan, ops.nested_json(set))
-    }
-
-    /// The rows of `scan` that no object shows, as a set where `rows` is its
-    /// `FROM … WHERE …`.
-    pub(super) fn hidden_set(
-        &self,
-        scan: usize,
-        alias: &str,
-        rows: &str,
-    ) -> Option<(ScannedSetPlan, String)> {
-        self.routed().then(|| self.set(scan, alias, rows))
-    }
-
-    /// The sets each row of `scan` carries.
-    pub(super) fn under(&mut self, scan: usize) -> Vec<(ScannedSetPlan, String)> {
-        let Some(routing) = &mut self.routing else {
-            return Vec::new();
-        };
-        let under = std::mem::take(&mut routing.opened[scan].under);
-        under
-            .iter()
-            .map(|(scan, alias, rows)| self.set(*scan, alias, rows))
-            .collect()
-    }
-
-    /// Compile the sets beside the result. Their binds follow all others.
+    /// Compile the lists beside the result, which the statement has as
+    /// `q.result`. Their binds follow all others.
     pub(super) fn beside(
         &mut self,
         binds: &mut Vec<BindValue>,
     ) -> Result<Vec<(ScannedSetPlan, String)>, CompileError> {
-        let Some(routing) = &mut self.routing else {
-            return Ok(Vec::new());
+        let scans = std::mem::take(&mut self.read.scans);
+        let beside = || {
+            let is_beside = |scan: &&Scan| self.opened[scan.id].place.is_none();
+            scans.iter().filter(is_beside)
         };
-        let sought = std::mem::take(&mut routing.sought);
-        let mut sets = Vec::with_capacity(sought.len());
-        for sought in sought {
-            let predicate = compile_filter_expr(
-                self.inner,
-                self.session,
-                sought.target,
-                &sought.predicate,
-                &sought.target_alias,
-                binds,
-                &mut self.tables,
-                0,
-            )?;
-            let rows = format!("{} WHERE ({predicate})", sought.from);
-            sets.push(self.set(sought.scan, &sought.alias, &rows));
+        let limit = MAX_SCANNED_ROWS.min(MAX_HIDDEN_ROWS / beside().count().max(1));
+        let beside: Vec<_> = beside().collect();
+        let mut sets = Vec::with_capacity(beside.len());
+        for scan in &beside {
+            // From the scan to the one all of them hang on.
+            let mut chain = vec![*scan];
+            while let Some(next) = chain.last().and_then(|scan| {
+                let from = self.read.sources[scan.within.as_ref()?.source].scan;
+                beside.iter().find(|scan| scan.id == from)
+            }) {
+                chain.push(next);
+            }
+            let plan = ScannedSetPlan {
+                scan: scan.id,
+                hidden_key: format!("{QUERY_EVIDENCE_HIDDEN_PREFIX}set_{}", scan.id),
+            };
+            sets.push((plan, self.set(&chain, limit, binds)?));
         }
+        self.read.scans = scans;
         Ok(sets)
+    }
+
+    /// The rows of the first scan of `chain` as a JSON list, or NULL when the
+    /// database had to look at more than `limit` to know them. Each scan hangs
+    /// on the next one, and the last on rows of the result or on none.
+    fn set(
+        &mut self,
+        chain: &[&Scan],
+        limit: usize,
+        binds: &mut Vec<BindValue>,
+    ) -> Result<String, CompileError> {
+        let ops = self.inner.dialect.ops();
+        let (Some(scan), Some(last)) = (chain.first(), chain.last()) else {
+            return Err(CompileError::internal("a list of no scan"));
+        };
+        let mut tables = std::mem::take(&mut self.tables);
+        let mut compile = |scan: &Scan, filter: &FilterExpr| {
+            let (inner, session, schema) = (self.inner, self.session, &scan.schema);
+            compile_filter_expr(
+                inner,
+                session,
+                schema,
+                filter,
+                &alias(scan),
+                binds,
+                &mut tables,
+                0,
+            )
+        };
+        let whole = |scan: &Scan| FilterExpr::from(scan.condition.clone());
+
+        // Binds go by their place in the text: `met` is before `rows`.
+        let mut met = Vec::new();
+        let mut rows = Vec::new();
+        let mut limit = limit;
+        if last.within.is_some() {
+            rows.push(compile(last, &whole(last))?);
+        } else {
+            limit = limit.min(MAX_SOUGHT_ROWS);
+            // Rows are found by an index alone, and what else the condition
+            // asks is checked on the ones found. A `WHERE` that has it all
+            // reads on past every row that fails it.
+            let condition = whole(last);
+            let found = looked_up(&last.schema, &condition)
+                .ok_or_else(|| CompileError::internal("a sought set without an index"))?;
+            let of_found = conjuncts(&found);
+            if !conjuncts(&condition).iter().all(|of| of_found.contains(of)) {
+                met.push(compile(last, &condition)?);
+            }
+            rows.push(compile(last, &found)?);
+        }
+        let mut from = format!("\"{}\" {}", last.schema.table_name, alias(last));
+        for pair in chain.windows(2).rev() {
+            let [scan, on] = pair else { continue };
+            let equal = self.tied(scan, on);
+            let on = equal
+                .iter()
+                .map(|(ours, theirs)| format!("{ours} = {theirs}"))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            let join = if last.within.is_some() {
+                rows.push(compile(scan, &whole(scan))?);
+                "JOIN"
+            } else {
+                // A row that leads to none was looked at, too.
+                met.extend(equal.iter().map(|(ours, _)| format!("{ours} IS NOT NULL")));
+                "LEFT JOIN"
+            };
+            let (table, alias) = (&scan.schema.table_name, alias(scan));
+            from = format!("{from} {join} \"{table}\" {alias} ON {on}");
+        }
+        self.tables = tables;
+        if let Some(link) = &last.within {
+            let ours = link.columns.iter();
+            let ours: Vec<_> = ours.map(|c| format!("{}.\"{c}\"", alias(last))).collect();
+            let shown = self.shown(&self.read.sources[link.source])?;
+            rows.push(format!("({}) IN ({shown})", ours.join(", ")));
+        }
+
+        let columns: Vec<_> = self.opened[scan.id]
+            .columns
+            .iter()
+            .filter_map(|name| scan.schema.columns.iter().find(|c| c.column_name == *name))
+            .map(|column| key_expr(self.inner.dialect, &alias(scan), column))
+            .collect();
+        let row = match ops.json_cast_fn {
+            None => "r".to_string(),
+            Some(cast) => format!("{cast}(r)"),
+        };
+        let (flag, only) = if met.is_empty() {
+            (String::new(), "")
+        } else {
+            let met = met.join(" AND ");
+            (format!(", ({met}) AS met"), " FILTER (WHERE met)")
+        };
+        let set = format!(
+            "(SELECT CASE WHEN count(*) <= {limit} THEN coalesce({}({row}){only}, {}) END FROM (SELECT {}({}) AS r{flag} FROM {from} WHERE {} LIMIT {}) held)",
+            ops.json_agg,
+            ops.empty_array,
+            ops.build_array,
+            columns.join(", "),
+            rows.join(" AND "),
+            limit + 1
+        );
+        Ok(ops.nested_json(set))
+    }
+
+    /// The columns that tie a row of `scan` to one of `on`, pair by pair.
+    fn tied(&self, scan: &Scan, on: &Scan) -> Vec<(String, String)> {
+        let column = |scan: &Scan, column: &String| format!("{}.\"{column}\"", alias(scan));
+        let Some(link) = &scan.within else {
+            return Vec::new();
+        };
+        let theirs = self.read.sources[link.source].values.iter();
+        let theirs = theirs.map(|(place, _)| &self.opened[on.id].columns[*place]);
+        link.columns
+            .iter()
+            .zip(theirs)
+            .map(|(ours, theirs)| (column(scan, ours), column(on, theirs)))
+            .collect()
+    }
+
+    /// A subquery for what `source` selects of the rows the result shows.
+    fn shown(&self, source: &Source) -> Result<String, CompileError> {
+        let ops = self.inner.dialect.ops();
+        let places = || {
+            self.opened
+                .iter()
+                .filter_map(|opened| opened.place.as_ref())
+        };
+        let place = self.opened[source.scan].place.as_ref();
+        let place = place.ok_or_else(|| CompileError::internal("a hidden row is not shown"))?;
+        // Down from the result, through each list on the way.
+        let mut lists: Vec<_> = places()
+            .filter(|outer| outer.many && below(&outer.path, &place.path).is_some())
+            .map(|outer| outer.path.as_str())
+            .collect();
+        lists.sort_unstable_by_key(|path| path.len());
+        let (mut json, mut at) = ("q.result".to_string(), "");
+        let mut from = "q".to_string();
+        for (depth, list) in lists.into_iter().enumerate() {
+            let elements = ops.elements(&json, below(at, list).unwrap_or_default());
+            json = format!("e{depth}.value");
+            at = list;
+            from = format!("{from}, {elements} e{depth}");
+            from.push_str(ops.element_column);
+        }
+        let row = below(at, &place.path).unwrap_or_default();
+        let values = source.values.iter().map(|(column, column_type)| {
+            let key = &place.hidden_keys[*column];
+            let path = match row {
+                "" => key.clone(),
+                row => format!("{row}.{key}"),
+            };
+            let text = ops.text_at(&json, &path);
+            match column_type {
+                ColumnType::Integer | ColumnType::UnsignedInteger => {
+                    format!("CAST({text} AS {})", ops.integer)
+                }
+                _ => text,
+            }
+        });
+        let values: Vec<_> = values.collect();
+        Ok(format!("SELECT {} FROM {from}", values.join(", ")))
     }
 
     /// How commits are routed to the read. `None` when that is by table.
     pub(super) fn finish(self) -> Option<RowRead> {
-        let RowRead {
-            mut scans,
-            sources,
-            mut tables,
-        } = self.routing?.read;
+        let mut read = self.read;
         for table in self.tables {
-            if !scans.iter().any(|scan| scan.shape.table() == table) {
-                tables.insert(table);
+            if !read
+                .scans
+                .iter()
+                .any(|scan| scan.schema.table_name == table)
+            {
+                read.tables.insert(table);
             }
         }
         // Any change to these wakes the read: nothing is left to tell apart.
-        scans.retain(|scan| !tables.contains(scan.shape.table()));
-        (!scans.is_empty()).then_some(RowRead {
-            scans,
-            sources,
-            tables,
-        })
+        let whole = &read.tables;
+        read.scans
+            .retain(|scan| !whole.contains(&scan.schema.table_name));
+        if read.scans.is_empty() {
+            return None;
+        }
+        self.inner.change_hub.watch(&mut read);
+        Some(read)
     }
+}
+
+/// A scan's alias in the lists beside the result.
+fn alias(scan: &Scan) -> String {
+    format!("s{}", scan.id)
+}
+
+/// The response keys that lead from the object at `outer` to the one at
+/// `inner`, if that is on the way.
+fn below<'p>(outer: &str, inner: &'p str) -> Option<&'p str> {
+    let rest = inner.strip_prefix(outer)?;
+    if outer.is_empty() || rest.is_empty() {
+        return Some(rest);
+    }
+    rest.strip_prefix('.')
 }
 
 /// Whether the primary key tells a written row from every other.
@@ -508,27 +667,68 @@ fn has_identity(schema: &TableSchema) -> bool {
             .all(|column| column_type(schema, column).is_some_and(identifies))
 }
 
-fn leads_an_index(schema: &TableSchema, column: &str) -> bool {
-    let leads = |columns: &[String]| columns.first().is_some_and(|first| first == column);
-    leads(&schema.primary_key.columns) || schema.indexes.iter().any(|index| leads(&index.columns))
+/// The columns of each index of a table, first its primary key.
+fn indexes(schema: &TableSchema) -> impl Iterator<Item = &[String]> {
+    let declared = schema.indexes.iter().map(|index| index.columns.as_slice());
+    std::iter::once(schema.primary_key.columns.as_slice()).chain(declared)
 }
 
-/// Whether the rows that meet `filter` are found by an index: every way to
-/// meet it gives an indexed column its value.
-fn is_looked_up(schema: &TableSchema, filter: &FilterExpr) -> bool {
-    match filter {
-        FilterExpr::And(all) => all.iter().any(|filter| is_looked_up(schema, filter)),
-        FilterExpr::Or(any) => any.iter().all(|filter| is_looked_up(schema, filter)),
-        FilterExpr::Cmp {
-            column,
-            op: CmpOp::Eq,
-            ..
-        }
-        | FilterExpr::In {
-            column,
-            negated: false,
-            ..
-        } => leads_an_index(schema, column),
-        _ => false,
+fn leads_an_index(schema: &TableSchema, column: &str) -> bool {
+    indexes(schema).any(|index| index.first().is_some_and(|first| first == column))
+}
+
+/// A condition that a row meets if it meets one of two.
+fn either(one: FilterExpr, other: FilterExpr) -> FilterExpr {
+    let mut any = match one {
+        FilterExpr::Or(any) => any,
+        one => vec![one],
+    };
+    if !any.contains(&other) {
+        any.push(other);
     }
+    FilterExpr::Or(any)
+}
+
+/// What a filter is the conjunction of.
+fn conjuncts(filter: &FilterExpr) -> Vec<&FilterExpr> {
+    match filter {
+        FilterExpr::And(all) => all.iter().flat_map(conjuncts).collect(),
+        filter => vec![filter],
+    }
+}
+
+/// The part of `filter` that one index decides, so that the database reads the
+/// rows that meet it and no other. `None` when it would have to read on.
+fn looked_up(schema: &TableSchema, filter: &FilterExpr) -> Option<FilterExpr> {
+    let gives = |filter: &FilterExpr, name: &String| match filter {
+        FilterExpr::Cmp { column, op, .. } => *op == CmpOp::Eq && column == name,
+        FilterExpr::In {
+            column, negated, ..
+        } => !negated && column == name,
+        _ => false,
+    };
+    let all = conjuncts(filter);
+    let decided = indexes(schema).map(|index| {
+        let given = |name| all.iter().find(|filter| gives(filter, name));
+        index.iter().map_while(given).collect::<Vec<_>>()
+    });
+    let most = decided.fold(Vec::new(), |most, decided| {
+        if decided.len() > most.len() {
+            decided
+        } else {
+            most
+        }
+    });
+    if !most.is_empty() {
+        return Some(FilterExpr::And(
+            most.into_iter().copied().cloned().collect(),
+        ));
+    }
+    all.iter().find_map(|filter| match filter {
+        FilterExpr::Or(any) => {
+            let any = any.iter().map(|filter| looked_up(schema, filter));
+            any.collect::<Option<_>>().map(FilterExpr::Or)
+        }
+        _ => None,
+    })
 }

@@ -1,8 +1,5 @@
-//! Independent review of row routing: its declared limits, and what one
-//! client's read may cost everybody else.
-//!
-//! The ignored tests are findings: each fails on this branch. Run them with
-//! `cargo test … --lib -- routing_tests::forms::review --ignored --nocapture`.
+//! What a live read may cost the hub, the database and everybody else, and
+//! that a read past each of those limits misses nothing.
 #![cfg(feature = "sqlite")]
 
 use super::super::review::{run, Live};
@@ -10,8 +7,8 @@ use super::*;
 use crate::graphql::compile::{
     compile_query, BindValue, QueryPlan, RootKind, SelectionNode, SqlPlan,
 };
-use crate::graphql::live_engine::all_rows;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 async fn database() -> (crate::SqliteRepository, GraphqlEngine) {
     let store = crate::SqliteRepository::connect_and_migrate("sqlite::memory:")
@@ -137,23 +134,41 @@ fn busy_posts(posts: usize, comments: usize) -> Vec<TableMutation> {
         .collect()
 }
 
-/// The result of `plan` as the database returns it.
-async fn text_of(store: &crate::SqliteRepository, plan: &SqlPlan) -> String {
+/// The result of `plan` as the database returns it, and how many steps its
+/// virtual machine took to find it.
+async fn answer(store: &crate::SqliteRepository, plan: &SqlPlan) -> (String, u64) {
     let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(plan.sql.to_string()));
     for bind in &plan.binds {
         query = match bind {
             BindValue::I64(value) => query.bind(*value),
+            BindValue::Text(value) => query.bind(value.clone()),
             other => panic!("{other:?}"),
         };
     }
-    query.fetch_one(store.pool()).await.unwrap()
+    let mut connection = store.pool().acquire().await.unwrap();
+    let steps = Arc::new(AtomicU64::new(0));
+    let count = Arc::clone(&steps);
+    let mut handle = connection.lock_handle().await.unwrap();
+    handle.set_progress_handler(1, move || {
+        count.fetch_add(1, Ordering::Relaxed);
+        true
+    });
+    drop(handle);
+    let text = query.fetch_one(&mut *connection).await.unwrap();
+    let mut handle = connection.lock_handle().await.unwrap();
+    handle.remove_progress_handler();
+    (text, steps.load(Ordering::Relaxed))
 }
 
-/// A page of 100 posts that shows three counts of each asks the database for
-/// 1,025 keys per count and post before the 4,096 rows a read may hold are
-/// counted. `max_rows` (200,000) does not see them either.
+/// The tables any change to which wakes the read. None: it is routed by row.
+fn whole(live: &Live) -> BTreeSet<&str> {
+    let held = live.held.as_ref().expect("the read is routed");
+    held.tables.iter().map(String::as_str).collect()
+}
+
+/// What a page of 100 posts counts is more than a read may hold. The database
+/// stops counting it there, and no more is returned than the query returns.
 #[tokio::test]
-#[ignore = "review finding: hidden sets are bounded only after they are read"]
 async fn a_live_count_asks_for_no_more_rows_than_it_may_hold() {
     let (store, engine) = database().await;
     save(&store, busy_posts(100, 1_100)).await;
@@ -161,26 +176,24 @@ async fn a_live_count_asks_for_no_more_rows_than_it_may_hold() {
     let root = node("posts", "posts", json!({}), counts.collect());
     let admin = session("admin", "ann", 0);
     let read = open_read(&engine, &admin, root).await;
-    assert!(read.held.is_none(), "it holds too many rows");
-    let routed = text_of(&store, &read.plan).await;
-    let query = text_of(&store, read.query()).await;
+    assert_eq!(whole(&read), ["comments"].into(), "the posts are held");
+    let (routed, steps) = answer(&store, &read.plan).await;
+    let (query, of_query) = answer(&store, read.query()).await;
     let keys = routed.matches("[\"p").count();
     println!(
-        "the query returns {} bytes, its routed form {} bytes with {keys} hidden rows",
+        "the query returns {} bytes in {of_query} steps, its routed form {} bytes with {keys} \
+         hidden rows in {steps} steps",
         query.len(),
         routed.len()
     );
-    assert!(
-        keys <= 2 * 4_096,
-        "{keys} hidden rows for a read that may hold 4096"
-    );
+    assert_eq!(keys, 0, "hidden rows that are too many to hold");
+    assert!(steps < of_query * 2, "{steps} steps instead of {of_query}");
 }
 
-/// One subscription asks for a topic per alternative of its filter, row it
-/// holds and field: `(64 × 1,000) × fields`. Each is kept three times, and
-/// indexed under the lock every commit and every other read takes.
+/// A list of 64 values, 1,000 rows held and 20 fields do not multiply to what
+/// one subscription has indexed under the lock that every commit and every
+/// other read takes.
 #[tokio::test]
-#[ignore = "review finding: one subscription may ask for millions of topics"]
 async fn a_read_waits_on_a_bounded_number_of_topics() {
     let (store, engine) = database().await;
     save(&store, busy_posts(1_000, 0)).await;
@@ -208,14 +221,13 @@ async fn a_read_waits_on_a_bounded_number_of_topics() {
     let started = std::time::Instant::now();
     assert!(read.changes.next(&interest).now_or_never().is_none());
     println!("indexed under the hub's lock in {:?}", started.elapsed());
-    assert!(topics < 100_000, "{topics} topics for one subscription");
+    assert!(topics < 8_192, "{topics} topics for one subscription");
+    assert!(whole(&read).is_empty(), "it is routed by row");
 }
 
 /// 512 forms of a client's `where` on one table, with 64 alternatives each,
-/// are held against every row anybody writes to it, on the writer's thread
-/// or the forwarder's, under the hub's lock.
+/// add nothing to what a row that somebody writes to it is held against.
 #[tokio::test]
-#[ignore = "review finding: a client decides what every commit costs"]
 async fn a_client_does_not_decide_what_a_commit_costs() {
     let (store, engine) = database().await;
     save(&store, busy_posts(1, 0)).await;
@@ -236,10 +248,16 @@ async fn a_client_does_not_decide_what_a_commit_costs() {
         .collect();
     let mut change = ReadModelChange::new(["comments"]);
     change.rows.insert("comments".into(), rows);
-    let time = |engine: &GraphqlEngine| {
-        let started = std::time::Instant::now();
-        engine.change_hub().publish(change.clone());
-        started.elapsed()
+    // The lookups each written row goes through, and the time that takes.
+    let cost = |engine: &GraphqlEngine| {
+        let publish = |_| {
+            let started = std::time::Instant::now();
+            engine.change_hub().publish(change.clone());
+            started.elapsed()
+        };
+        let fastest = (0..5).map(publish).min().unwrap();
+        let lookups = lock(&engine.change_hub().engine).lookups("comments");
+        (lookups, fastest)
     };
     let admin = session("admin", "ann", 0);
     let plain = node(
@@ -249,7 +267,7 @@ async fn a_client_does_not_decide_what_a_commit_costs() {
         vec![count("n", "comments", json!({}))],
     );
     let _one = subscribe(&engine, &admin, &plain).await;
-    let alone = time(&engine);
+    let (alone, took) = cost(&engine);
 
     // Four subscriptions of 128 counts: each count a form of its own.
     let mut reads = Vec::new();
@@ -275,49 +293,44 @@ async fn a_client_does_not_decide_what_a_commit_costs() {
         reads.push(subscribe(&engine, &admin, &root).await);
     }
     settle(&engine, 0, async {}).await;
-    let crowded = time(&engine);
-    println!("200 rows of nobody's: {alone:?} with one read, {crowded:?} with five");
-    assert!(
-        crowded < alone * 50,
-        "four subscriptions make a commit cost {crowded:?} instead of {alone:?}"
+    let (crowded, takes) = cost(&engine);
+    println!(
+        "200 rows of nobody's: {alone} lookups in {took:?} with one read, \
+         {crowded} in {takes:?} with five"
     );
+    assert_eq!((alone, crowded), (1, 1));
 }
 
-/// A relationship condition counts as looked up when one equality of it names
-/// an index. All rows that equality finds are then read, whatever else the
-/// condition asks: here every post of one owner, to learn that none has the
-/// title, for ten comments whose posts the query looks up by key.
+/// One equality of a relationship condition names an index and finds every post
+/// of one owner; another decides that none of them has the title. Only so many
+/// are looked at, whether the owner has 5,000 or 50,000.
 #[tokio::test]
-#[ignore = "review finding: the routed form reads rows the query never looks at"]
 async fn a_live_read_costs_about_what_its_query_costs() {
     let (store, engine) = database().await;
-    save(&store, busy_posts(50_000, 0)).await;
     let comments = (0..10).map(|n| comment(&format!("c{n}"), &format!("p000{n}"), "u", false, "x"));
     save(&store, comments.collect()).await;
     let post = json!({ "owner_id": { "_eq": "u" }, "title": { "_eq": "rare" } });
     let args = json!({ "where": { "post": post } });
     let root = node("comments", "comments", args, vec![leaf("body")]);
-    let read = open_read(&engine, &session("admin", "ann", 0), root).await;
-    assert!(read.held.is_some(), "it holds no row at all");
-    let time = async |plan: &SqlPlan| {
-        let mut fastest = Duration::MAX;
-        for _ in 0..5 {
-            let started = std::time::Instant::now();
-            run(&engine.inner, plan, "").await;
-            fastest = fastest.min(started.elapsed());
-        }
-        fastest
-    };
-    let (query, routed) = (time(read.query()).await, time(&read.plan).await);
-    println!("the query takes {query:?}, its routed form {routed:?}");
-    assert!(routed < query * 5, "{routed:?} instead of {query:?}");
+    let mut costs = Vec::new();
+    for posts in [5_000, 50_000] {
+        save(&store, busy_posts(posts, 0)).await;
+        let read = open_read(&engine, &session("admin", "ann", 0), root.clone()).await;
+        assert_eq!(whole(&read), ["posts"].into(), "the comments are held");
+        let (_, query) = answer(&store, read.query()).await;
+        let (_, routed) = answer(&store, &read.plan).await;
+        println!("{posts} posts: the query takes {query} steps, its routed form {routed}");
+        costs.push(routed);
+    }
+    assert_eq!(costs[0], costs[1], "what routing adds grows with the table");
+    // For each of the 1,025 posts looked at.
+    assert!(costs[0] < 30 * 1_025, "{} steps", costs[0]);
 }
 
-/// The routed form writes each relationship condition of a `where` at least
-/// twice, with its values. A read whose own statement is within the
-/// database's limit on parameters can so be refused, and never falls back.
+/// The routed form of a statement has more parameters than the query, and here
+/// more than the database allows. The read then executes the query, and wakes
+/// for any change to its tables.
 #[tokio::test]
-#[ignore = "review finding: the routed form may exceed limits the query keeps"]
 async fn a_read_the_database_can_answer_stays_live() {
     let (store, engine) = database().await;
     save(
@@ -339,15 +352,22 @@ async fn a_read_the_database_can_answer_stays_live() {
         .execute(&admin, format!("query {selection}").into())
         .await;
     assert_eq!(data(query), json!({ "comments": [{ "body": "x" }] }));
-    let mut live = engine
-        .execute_stream(&admin, format!("subscription {selection}").into())
-        .boxed();
-    let first = live.next().await.unwrap();
-    assert!(first.errors.is_empty(), "{:?}", first.errors);
+    let selection: &'static str = Box::leak(selection.into_boxed_str());
+    let mut live = Reader::open(&engine, admin, selection).await;
+    assert_eq!(live.shows, json!({ "comments": [{ "body": "x" }] }));
+    for commit in [
+        comment("c", "p", "u", false, "y"),
+        post("p", "none", "first"),
+    ] {
+        settle(&engine, 1, save(&store, vec![commit])).await;
+        while live.frame() {}
+        assert_eq!(live.shows, live.query(&engine).await);
+    }
+    assert_eq!(live.shows, json!({ "comments": [] }));
 }
 
 /// Exactly at a limit the read is still routed by row; one past it every
-/// change to its tables wakes it. Neither misses a commit.
+/// change to the table it cannot hold wakes it. Neither misses a commit.
 #[tokio::test]
 async fn a_read_at_its_limits_misses_nothing() {
     let (store, engine) = database().await;
@@ -362,7 +382,7 @@ async fn a_read_at_its_limits_misses_nothing() {
     let shows = |live: &Live, post: usize| live.shows[post]["n"]["aggregate"]["count"].clone();
 
     let mut live = open_read(&engine, &admin, read()).await;
-    assert!(live.held.is_some(), "4,096 rows in all are held");
+    assert!(whole(&live).is_empty(), "4,096 rows in all are held");
     let check = async |live: &mut Live, mutation: TableMutation| {
         let interest = live.interest();
         assert!(live.changes.next(&interest).now_or_never().is_none());
@@ -376,7 +396,11 @@ async fn a_read_at_its_limits_misses_nothing() {
     };
     check(&mut live, comment("p0001-one", "p0001", "u", false, "x")).await;
     assert_eq!(shows(&live, 1), json!(1_024));
-    assert!(live.held.is_none(), "4,097 rows in all are not held");
+    assert_eq!(
+        whole(&live),
+        ["comments"].into(),
+        "4,097 rows in all are not"
+    );
     check(&mut live, comment("p0002-one", "p0002", "u", false, "x")).await;
     assert_eq!(shows(&live, 2), json!(1_024));
     check(
@@ -395,7 +419,7 @@ async fn a_read_at_its_limits_misses_nothing() {
         delete(comment("p0002-one", "p0002", "u", false, "x")),
     )
     .await;
-    assert!(live.held.is_some(), "4,093 rows are");
+    assert!(whole(&live).is_empty(), "4,095 rows are");
     check(
         &mut live,
         delete(comment("p0003-1022", "p0003", "u", false, "x")),
@@ -407,30 +431,32 @@ async fn a_read_at_its_limits_misses_nothing() {
         "the last row counted is held"
     );
 
-    // 1,024 rows in one set, then 1,025.
-    let of_first = |live: &Live| shows(live, 0);
+    // One post with more comments than the database is asked for.
     let one = || {
         let one = vec![count("n", "comments", json!({}))];
         node("posts", "posts", json!({ "limit": 1 }), one)
     };
+    let more = (0..4_097 - 1_022).map(|n| comment(&format!("x{n}"), "p0000", "u", false, "x"));
+    save(&store, more.collect()).await;
     let mut live = open_read(&engine, &admin, one()).await;
-    for (id, count) in [("x1", 1_023), ("x2", 1_024)] {
-        check(&mut live, comment(id, "p0000", "u", false, "x")).await;
-        assert_eq!(of_first(&live), json!(count));
-        assert!(live.held.is_some(), "{count} rows in one set are held");
+    assert_eq!(shows(&live, 0), json!(4_097));
+    for (gone, count) in [(0, 4_096), (1, 4_095), (2, 4_094)] {
+        let is_whole = if count < 4_095 {
+            vec![]
+        } else {
+            vec!["comments"]
+        };
+        assert_eq!(whole(&live), BTreeSet::from_iter(is_whole), "{count}");
+        let gone = delete(comment(&format!("x{gone}"), "p0000", "u", false, "x"));
+        check(&mut live, gone).await;
+        assert_eq!(shows(&live, 0), json!(count));
     }
-    check(&mut live, comment("x3", "p0000", "u", false, "x")).await;
-    assert_eq!(of_first(&live), json!(1_025));
-    assert!(live.held.is_none(), "1,025 are not");
-    check(&mut live, delete(comment("x3", "p0000", "u", false, "x"))).await;
-    assert_eq!(of_first(&live), json!(1_024));
-    assert!(live.held.is_some());
 }
 
-/// One client uses up every form a table tells apart; what another then opens
-/// is routed by its policy alone, and misses nothing.
+/// Conditions of a policy, of the client, on related rows and negated, under
+/// every role: what each reader is shown is what it would be told if it asked.
 #[tokio::test]
-async fn a_read_past_the_last_form_misses_nothing() {
+async fn every_reader_is_shown_each_commit() {
     let (store, engine) = database().await;
     let rows = |body: &str| {
         vec![
@@ -442,15 +468,6 @@ async fn a_read_past_the_last_form_misses_nothing() {
         ]
     };
     save(&store, rows("x")).await;
-    let hub = engine.change_hub();
-    let mut taken = Vec::new();
-    for schema in [Post::schema(), Comment::schema(), Member::schema()] {
-        let key = &schema.primary_key.columns[0];
-        for n in 0..512_i64 {
-            let form = [all_rows(), col(key).neq(n)];
-            taken.push(hub.shape(schema, form, Vec::new()));
-        }
-    }
     let selections = [
         "{ posts(where: {title: {_eq: \"second\"}}) { title comments(where: {body: {_eq: \"y\"}}) { body } } }",
         "{ comments(where: {post: {owner_id: {_eq: \"ann\"}}}) { body post { title } } }",
@@ -492,11 +509,12 @@ async fn a_read_past_the_last_form_misses_nothing() {
     }
 }
 
-/// Conditions on related rows that a read must not mix up or lose: two of one
-/// form with different values, the join row of a many-to-many condition, and a
-/// condition nested in one no index answers, on a table the read also selects.
+/// What ties rows to a read that it must not mix up or lose: two conditions of
+/// one form with different values, the join row of a many-to-many condition, a
+/// condition nested in another, whether an index answers it or not, and keys of
+/// two columns.
 #[tokio::test]
-async fn each_relationship_condition_is_watched() {
+async fn each_link_and_condition_is_watched() {
     let first = || {
         vec![
             post("p1", "ann", "first"),
@@ -506,6 +524,9 @@ async fn each_relationship_condition_is_watched() {
             tag("t1", "one"),
             tagged("p1", "t1"),
             tagged("later", "t1"),
+            member("m1", "p1", "ann"),
+            vote("v1", "p1", "t1", "ann"),
+            vote("v2", "p1", "t2", "ann"),
         ]
     };
     let either = "{ comments(where: {_or: [{post: {owner_id: {_eq: \"cat\"}}}, \
@@ -514,6 +535,11 @@ async fn each_relationship_condition_is_watched() {
     let nested = "{ comments(where: {post: {title: {_eq: \"first\"}, \
                   members: {user_id: {_eq: \"zed\"}}}}) \
                   { body post { members { member_id } } } }";
+    let nested_by_index = "{ comments(where: {post: {post_id: {_eq: \"p1\"}, \
+                           members: {user_id: {_eq: \"zed\"}}}}) { body } }";
+    let votes = "{ post_tags { tag_id votes { user_id } } }";
+    let counted = "{ post_tags { tag_id votes_aggregate { aggregate { count } } } }";
+    let voted = "{ post_tags(where: {votes: {user_id: {_eq: \"zed\"}}}) { tag_id } }";
     let cases = [
         (either, vec![post("p1", "cat", "first")]),
         (either, vec![post("p2", "dan", "first")]),
@@ -522,6 +548,14 @@ async fn each_relationship_condition_is_watched() {
         (with_tag, vec![post("later", "ann", "first")]),
         (with_tag, vec![delete(tag("t1", "one"))]),
         (nested, vec![member("m", "p1", "zed")]),
+        (nested_by_index, vec![member("m", "p1", "zed")]),
+        (votes, vec![vote("v3", "p1", "t1", "ben")]),
+        (votes, vec![vote("v2", "p1", "t1", "ann")]),
+        (votes, vec![delete(vote("v1", "", "", ""))]),
+        (counted, vec![vote("v3", "p1", "t1", "ben")]),
+        (counted, vec![vote("v2", "p1", "t1", "ann")]),
+        (counted, vec![delete(vote("v1", "", "", ""))]),
+        (voted, vec![vote("v1", "p1", "t1", "zed")]),
     ];
     for (selection, commit) in cases {
         let (store, engine) = database().await;

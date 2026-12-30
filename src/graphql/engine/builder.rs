@@ -219,7 +219,7 @@ impl GraphqlEngineBuilder {
             }
         }
         match self.catalog.get(&schema.model_name) {
-            Some(entry) if entry.schema != schema => {
+            Some(entry) if *entry.schema != schema => {
                 return Err(GraphqlBuildError::Invalid(format!(
                     "conflicting schemas for model `{}`",
                     schema.model_name
@@ -238,6 +238,7 @@ impl GraphqlEngineBuilder {
         }
         self.by_table
             .insert(schema.table_name.clone(), schema.model_name.clone());
+        let schema = Arc::new(schema);
         self.catalog
             .insert(schema.model_name.clone(), CatalogEntry { schema, exposed });
         Ok(())
@@ -711,7 +712,7 @@ impl GraphqlEngineBuilder {
         let model_schemas = self
             .catalog
             .iter()
-            .map(|(model, entry)| (model.clone(), entry.schema.clone()))
+            .map(|(model, entry)| (model.clone(), (*entry.schema).clone()))
             .collect::<BTreeMap<_, _>>();
         self.typed_commands
             .bind_direct_projection_targets(&self.projectors, &model_schemas)?;
@@ -852,7 +853,7 @@ impl GraphqlEngineBuilder {
         let tables: Vec<TableSchema> = self
             .catalog
             .values()
-            .map(|entry| entry.schema.clone())
+            .map(|entry| (*entry.schema).clone())
             .collect();
         let surface_options = SurfaceOptions {
             dialect: match dialect {

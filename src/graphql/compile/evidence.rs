@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value as JsonValue;
 
@@ -13,17 +13,15 @@ const MAX_QUERY_EVIDENCE_RECORDS: usize = 4_096;
 /// The member of a statement's result that holds the query's own result, when
 /// the statement also returns sets of its own.
 pub(super) const QUERY_RESULT_KEY: &str = "result";
-/// Rows one hidden set may have; one with more is not all known.
-pub(super) const MAX_SET_ROWS: usize = 1_024;
-/// Rows all scans of one result may have together.
-const MAX_SCANNED_ROWS: usize = 4_096;
+/// Rows a live read holds, of all scans together.
+pub(super) const MAX_SCANNED_ROWS: usize = 4_096;
 
 #[derive(Clone, Debug)]
 pub(crate) struct QueryEvidencePlan {
     root_response_key: String,
     root: QueryEvidenceNode,
-    /// Sets that belong to no row of the result. If there are any, the result
-    /// itself is under [`QUERY_RESULT_KEY`].
+    /// Sets beside the result. If there are any, the result itself is under
+    /// [`QUERY_RESULT_KEY`].
     sets: Vec<ScannedSetPlan>,
 }
 
@@ -36,7 +34,7 @@ pub(super) struct ScannedRowPlan {
 }
 
 /// Rows a scan holds that the result does not show, as a list of
-/// [`ScannedRow::values`].
+/// [`ScannedRow::values`]: `null` when there are more than were asked for.
 #[derive(Clone, Debug)]
 pub(super) struct ScannedSetPlan {
     pub(super) scan: usize,
@@ -51,6 +49,14 @@ pub(crate) struct ScannedRow {
     pub(crate) values: Vec<JsonValue>,
 }
 
+/// What a live statement tells of the rows it scanned.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Scanned {
+    pub(crate) rows: Vec<ScannedRow>,
+    /// The scans that hold more rows than are told.
+    pub(crate) untold: BTreeSet<usize>,
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum QueryEvidenceNode {
     Object(QueryEvidenceObjectPlan),
@@ -62,7 +68,6 @@ pub(super) struct QueryEvidenceObjectPlan {
     pub(super) record: Option<QueryEvidenceRecordPlan>,
     /// Whose row the object is, in a statement that is routed by row.
     pub(super) scanned: Option<ScannedRowPlan>,
-    pub(super) sets: Vec<ScannedSetPlan>,
     pub(super) fields: Vec<QueryEvidenceFieldPlan>,
 }
 
@@ -110,9 +115,7 @@ pub(crate) struct ExtractedQueryEvidence {
     /// retain. Hidden fields were still removed, but callers must use their
     /// conservative causal fallback instead of partial evidence.
     pub(crate) complete: bool,
-    /// The rows every scan of the statement holds, or `None` when they are
-    /// more than are counted.
-    pub(crate) scanned: Option<Vec<ScannedRow>>,
+    pub(crate) scanned: Scanned,
 }
 
 #[derive(Default)]
@@ -126,8 +129,7 @@ struct QueryEvidenceExtraction {
     records: Vec<QueryRecordEvidence>,
     records_seen: usize,
     overflowed: bool,
-    scanned: Vec<ScannedRow>,
-    scanned_too_many: bool,
+    scanned: Scanned,
     first_error: Option<String>,
 }
 
@@ -155,17 +157,19 @@ impl QueryEvidencePlan {
         let mut path = vec![QueryResponsePathSegment::Field(
             self.root_response_key.clone(),
         )];
+        let mut beside = serde_json::Map::new();
         if !self.sets.is_empty() {
-            let result = match value {
-                JsonValue::Object(map) => {
-                    extraction.take_sets(&self.sets, map, &path);
-                    map.remove(QUERY_RESULT_KEY)
-                }
-                _ => None,
-            };
+            if let JsonValue::Object(map) = value {
+                beside = std::mem::take(map);
+            }
+            let result = beside.remove(QUERY_RESULT_KEY);
             *value = result.ok_or("query result is missing beside its sets")?;
         }
+        // What the read shows comes first: it is what must be known best.
         self.root.visit_and_strip(value, &mut path, &mut extraction);
+        for set in &self.sets {
+            extraction.take_set(set, beside.remove(&set.hidden_key));
+        }
 
         if let Some(error) = extraction.first_error {
             return Err(error);
@@ -176,7 +180,7 @@ impl QueryEvidencePlan {
         Ok(ExtractedQueryEvidence {
             records: extraction.records,
             complete: !extraction.overflowed,
-            scanned: (!extraction.scanned_too_many).then_some(extraction.scanned),
+            scanned: extraction.scanned,
         })
     }
 }
@@ -213,8 +217,8 @@ impl QueryEvidenceNode {
                             "query causal-evidence plan exceeds {MAX_QUERY_EVIDENCE_KEY_FIELDS} key fields"
                         ));
                     }
-                    let mut hidden_keys = std::collections::BTreeSet::new();
-                    let mut columns = std::collections::BTreeSet::new();
+                    let mut hidden_keys = BTreeSet::new();
+                    let mut columns = BTreeSet::new();
                     for key in &record.key_fields {
                         if !key.hidden_key.starts_with(QUERY_EVIDENCE_HIDDEN_PREFIX)
                             || is_valid_graphql_name(&key.hidden_key)
@@ -230,7 +234,7 @@ impl QueryEvidenceNode {
                     }
                 }
 
-                let mut response_keys = std::collections::BTreeSet::new();
+                let mut response_keys = BTreeSet::new();
                 for field in &object.fields {
                     validate_response_key(&field.storage_key).map_err(|e| e.to_string())?;
                     validate_response_key(&field.response_key).map_err(|e| e.to_string())?;
@@ -305,7 +309,6 @@ impl QueryEvidenceObjectPlan {
         path: &mut Vec<QueryResponsePathSegment>,
         extraction: &mut QueryEvidenceExtraction,
     ) {
-        extraction.take_sets(&self.sets, map, path);
         if let Some(plan) = &self.scanned {
             let values = plan.hidden_keys.iter().map(|key| map.get(key).cloned());
             match values.collect::<Option<Vec<_>>>() {
@@ -387,36 +390,27 @@ impl QueryEvidenceObjectPlan {
 
 impl QueryEvidenceExtraction {
     fn scan(&mut self, scan: usize, values: Vec<JsonValue>) {
-        if self.scanned.len() == MAX_SCANNED_ROWS {
-            self.scanned_too_many = true;
+        if self.scanned.rows.len() == MAX_SCANNED_ROWS {
+            self.scanned.untold.insert(scan);
         } else {
-            self.scanned.push(ScannedRow { scan, values });
+            self.scanned.rows.push(ScannedRow { scan, values });
         }
     }
 
-    fn take_sets(
-        &mut self,
-        sets: &[ScannedSetPlan],
-        map: &mut serde_json::Map<String, JsonValue>,
-        path: &[QueryResponsePathSegment],
-    ) {
-        for set in sets {
-            let Some(JsonValue::Array(rows)) = map.remove(&set.hidden_key) else {
-                self.record_error(format!(
-                    "query result is missing a scanned set at {}",
-                    format_response_path(path)
-                ));
-                continue;
-            };
-            if rows.len() > MAX_SET_ROWS {
-                self.scanned_too_many = true;
+    fn take_set(&mut self, set: &ScannedSetPlan, rows: Option<JsonValue>) {
+        match rows {
+            Some(JsonValue::Null) => {
+                self.scanned.untold.insert(set.scan);
             }
-            for row in rows {
-                match row {
-                    JsonValue::Array(values) => self.scan(set.scan, values),
-                    _ => self.record_error("a scanned set holds something else than rows".into()),
+            Some(JsonValue::Array(rows)) => {
+                for row in rows {
+                    match row {
+                        JsonValue::Array(values) => self.scan(set.scan, values),
+                        _ => self.record_error("a set holds something else than rows".into()),
+                    }
                 }
             }
+            _ => self.record_error("query result is missing a set beside it".into()),
         }
     }
 
@@ -482,7 +476,6 @@ mod query_evidence_tests {
                     .collect(),
             }),
             scanned: None,
-            sets: Vec::new(),
             fields,
         })
     }
@@ -717,85 +710,87 @@ mod query_evidence_tests {
             .all(|value| value.as_object().unwrap().is_empty()));
     }
 
-    /// A page of one scan whose rows carry a link and a set of another scan,
-    /// beside a set of a third.
+    /// A page of one scan whose rows carry a link, beside the sets of two
+    /// others.
     fn scanned_plan() -> QueryEvidencePlan {
-        let set = |scan, key: &str| ScannedSetPlan {
-            scan,
-            hidden_key: format!("{QUERY_EVIDENCE_HIDDEN_PREFIX}{key}"),
-        };
         let row = QueryEvidenceObjectPlan {
             record: None,
             scanned: Some(ScannedRowPlan {
                 scan: 0,
                 hidden_keys: vec![hidden(0), hidden(1)],
             }),
-            sets: vec![set(1, "under")],
             fields: Vec::new(),
+        };
+        let set = |scan| ScannedSetPlan {
+            scan,
+            hidden_key: set_key(scan),
         };
         QueryEvidencePlan::new(
             "items".into(),
             list_node(QueryEvidenceNode::Object(row)),
-            vec![set(2, "beside")],
+            vec![set(1), set(2)],
         )
         .unwrap()
     }
 
-    fn scanned_result(under: usize, beside: usize) -> JsonValue {
+    fn set_key(scan: usize) -> String {
+        format!("{QUERY_EVIDENCE_HIDDEN_PREFIX}set_{scan}")
+    }
+
+    /// A result of as many rows, with sets of as many. `None` is a set of more
+    /// than were asked for.
+    fn scanned_result(shown: usize, sets: [Option<usize>; 2]) -> JsonValue {
+        let rows = (0..shown).map(|_| {
+            object([
+                (hidden(0), serde_json::json!("a")),
+                (hidden(1), JsonValue::Null),
+                ("label".into(), serde_json::json!("one")),
+            ])
+        });
         let set = |rows: usize| (0..rows).map(|row| serde_json::json!([row])).collect();
         object([
-            (
-                format!("{QUERY_EVIDENCE_HIDDEN_PREFIX}beside"),
-                JsonValue::Array(set(beside)),
-            ),
-            (
-                QUERY_RESULT_KEY.to_string(),
-                JsonValue::Array(vec![object([
-                    (hidden(0), serde_json::json!("a")),
-                    (hidden(1), JsonValue::Null),
-                    (
-                        format!("{QUERY_EVIDENCE_HIDDEN_PREFIX}under"),
-                        JsonValue::Array(set(under)),
-                    ),
-                    ("label".into(), serde_json::json!("one")),
-                ])]),
-            ),
+            (set_key(1), sets[0].map_or(JsonValue::Null, set)),
+            (set_key(2), sets[1].map_or(JsonValue::Null, set)),
+            (QUERY_RESULT_KEY.to_string(), rows.collect()),
         ])
     }
 
     #[test]
     fn scanned_rows_are_told_apart_by_scan_and_removed() {
-        let mut value = scanned_result(1, 2);
+        let mut value = scanned_result(1, [Some(1), Some(2)]);
         let extracted = scanned_plan().extract_and_strip(&mut value).unwrap();
         assert_eq!(value, serde_json::json!([{ "label": "one" }]));
         let row = |scan, values: JsonValue| ScannedRow {
             scan,
             values: values.as_array().unwrap().clone(),
         };
-        let mut scanned = extracted.scanned.unwrap();
-        scanned.sort_by_key(|row| row.scan);
-        assert_eq!(
-            scanned,
-            [
-                row(0, serde_json::json!(["a", null])),
-                row(1, serde_json::json!([0])),
-                row(2, serde_json::json!([0])),
-                row(2, serde_json::json!([1])),
-            ]
-        );
+        let rows = vec![
+            row(0, serde_json::json!(["a", null])),
+            row(1, serde_json::json!([0])),
+            row(2, serde_json::json!([0])),
+            row(2, serde_json::json!([1])),
+        ];
+        let untold = BTreeSet::new();
+        assert_eq!(extracted.scanned, Scanned { rows, untold });
     }
 
     #[test]
-    fn a_set_that_goes_on_is_not_counted_as_known() {
-        for (under, beside, known) in [
-            (MAX_SET_ROWS, 0, true),
-            (MAX_SET_ROWS + 1, 0, false),
-            (0, MAX_SET_ROWS + 1, false),
+    fn a_scan_of_more_rows_than_are_held_is_untold_and_no_other_is() {
+        const MOST: usize = MAX_SCANNED_ROWS;
+        for (shown, sets, untold) in [
+            (1, [Some(MOST - 1), Some(0)], &[][..]),
+            (1, [Some(MOST), Some(0)], &[1]),
+            (1, [Some(MOST - 1), Some(1)], &[2]),
+            (1, [None, Some(MOST - 1)], &[1]),
+            (MOST, [Some(0), Some(0)], &[]),
+            (MOST + 1, [Some(0), Some(1)], &[0, 2]),
         ] {
-            let mut value = scanned_result(under, beside);
+            let mut value = scanned_result(shown, sets);
             let extracted = scanned_plan().extract_and_strip(&mut value).unwrap();
-            assert_eq!(extracted.scanned.is_some(), known, "{under} {beside}");
-            assert_eq!(value, serde_json::json!([{ "label": "one" }]));
+            let scanned = extracted.scanned;
+            assert!(scanned.rows.len() <= MOST);
+            assert!(scanned.untold.iter().eq(untold), "{shown} {sets:?}");
+            assert_eq!(value[0], serde_json::json!({ "label": "one" }));
         }
     }
 

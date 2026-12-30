@@ -1,6 +1,8 @@
 //! Reads of several scans: notes with their comments and tags, which a user
 //! may read by owning the note or by being a member of it.
 
+use std::sync::LazyLock;
+
 use super::*;
 
 fn table(name: &str, columns: &[&str]) -> TableSchema {
@@ -84,76 +86,53 @@ const MEMBERS: usize = 2;
 const TAGGED: usize = 3;
 const TAGS: usize = 4;
 
+/// The tables of the scans, one of each for all reads.
+static TABLES: LazyLock<[Arc<TableSchema>; 5]> =
+    LazyLock::new(|| [notes(), comments(), members(), tagged(), tags()].map(Arc::new));
+
 /// The read of `{ notes { comments tags } }` by `user`.
 fn note_read<W>(engine: &mut LiveEngine<W>, user: &str) -> RowRead {
-    let claims = [("x-user-id", user)];
-    let link = |relationship, column: &str| Link {
-        relationship,
+    let link = |column: &str, source| Link {
         columns: vec![column.to_string()],
+        source,
     };
     // The places of these in `sources` below.
     let (note, membership, tag) = (0, 1, 2);
-    let members_link = (link(Some(by_membership()), "id"), membership);
-    let scans = vec![
-        scan(
-            engine,
-            NOTES,
-            &notes(),
-            &may_read(),
-            vec![members_link],
-            &claims,
-        ),
-        scan(
-            engine,
-            COMMENTS,
-            &comments(),
-            &is_shown(),
-            vec![(link(None, "note"), note)],
-            &claims,
-        ),
-        scan(
-            engine,
-            MEMBERS,
-            &members(),
-            &col("user").eq(claim("x-user-id")),
-            Vec::new(),
-            &claims,
-        ),
-        scan(
-            engine,
-            TAGGED,
-            &tagged(),
-            &all_rows(),
-            vec![(link(None, "note"), note)],
-            &claims,
-        ),
-        scan(
-            engine,
-            TAGS,
-            &tags(),
-            &col("state").eq("public"),
-            vec![(link(None, "id"), tag)],
-            &claims,
-        ),
-    ];
+    let scan = |id: usize, policy, within| Scan {
+        within,
+        ..scan(id, Arc::clone(&TABLES[id]), policy, &[("x-user-id", user)])
+    };
     let source = |scan, place| Source {
         scan,
         values: vec![(place, ColumnType::Text)],
     };
-    RowRead {
-        scans,
+    let read = RowRead {
+        scans: vec![
+            Scan {
+                related: vec![(by_membership(), link("id", membership))],
+                ..scan(NOTES, may_read(), None)
+            },
+            scan(COMMENTS, is_shown(), Some(link("note", note))),
+            scan(MEMBERS, col("user").eq(claim("x-user-id")), None),
+            scan(TAGGED, all_rows(), Some(link("note", note))),
+            scan(TAGS, col("state").eq("public"), Some(link("id", tag))),
+        ],
         sources: vec![source(NOTES, 0), source(MEMBERS, 1), source(TAGGED, 1)],
         tables: BTreeSet::new(),
-    }
+    };
+    watched(engine, read)
 }
 
 /// Rows of a result: a scan and the values it shows of each row.
-fn rows(scans: &[(usize, &[&str])]) -> Vec<ScannedRow> {
+fn rows(scans: &[(usize, &[&str])]) -> Scanned {
     let row = |(scan, values): &(usize, &[&str])| ScannedRow {
         scan: *scan,
         values: values.iter().map(|value| JsonValue::from(*value)).collect(),
     };
-    scans.iter().map(row).collect()
+    Scanned {
+        rows: scans.iter().map(row).collect(),
+        ..Scanned::default()
+    }
 }
 
 /// Ann owns note `a` with comment `c` and tag `t`; Bob is a member of note `b`.
@@ -172,7 +151,7 @@ fn ann_and_bob() -> Named {
         ("bob", rows(&[(NOTES, &["b"]), (MEMBERS, &["m", "b"])])),
     ] {
         let read = note_read(&mut engine, user);
-        let held = read.hold(&holds).unwrap();
+        let held = read.hold(&holds);
         let id = engine.open();
         engine.wait(id, &read.interest(&held), user);
     }
@@ -238,7 +217,7 @@ fn a_row_admitted_by_a_relationship_wakes_who_holds_the_related_row() {
 }
 
 #[test]
-fn a_row_that_does_not_tell_its_link_wakes_every_read_of_its_shape() {
+fn a_row_that_does_not_tell_its_link_wakes_every_read_of_its_lookup() {
     let (table, mut comment) = written(&comments(), &["n", "other", "cat", "public"]);
     comment
         .row
@@ -255,7 +234,7 @@ fn a_table_that_no_scan_describes_wakes_its_reads_as_a_whole() {
     let mut engine = Named::default();
     let mut read = note_read(&mut engine, "ann");
     read.tables.insert("tags".into());
-    let held = read.hold(&[]).unwrap();
+    let held = read.hold(&Scanned::default());
     let interest = read.interest(&held);
     for (rows, wakes, singled_out) in [
         (gone(&tags(), "u"), &["ann"][..], false),
@@ -277,107 +256,142 @@ fn a_table_that_no_scan_describes_wakes_its_reads_as_a_whole() {
 }
 
 #[test]
-fn a_null_link_ties_nothing_and_an_unspellable_one_is_not_routed() {
+fn a_null_link_ties_nothing_and_an_unspellable_one_may_tie_anything() {
     let mut engine = Named::default();
     let read = note_read(&mut engine, "ann");
     let member = |note: JsonValue| {
-        read.hold(&[ScannedRow {
-            scan: MEMBERS,
-            values: vec!["m".into(), note],
-        }])
+        read.hold(&Scanned {
+            rows: vec![ScannedRow {
+                scan: MEMBERS,
+                values: vec!["m".into(), note],
+            }],
+            ..Scanned::default()
+        })
     };
-    let held = member(JsonValue::Null).unwrap();
-    assert!(held.keys.iter().all(Vec::is_empty));
-    assert!(member(JsonValue::from(7)).is_none());
+    let note = commit([("notes".into(), owned("n", "cat"))]);
+    assert!(!read.touched_by(&member(JsonValue::Null), &note));
+    assert!(read.touched_by(&member(JsonValue::from(7)), &note));
+}
+
+/// What a read does not know of one scan leaves the others routed by row.
+#[test]
+fn a_scan_that_is_not_all_told_widens_its_own_table_and_those_tied_to_it() {
+    let written = [
+        ("notes", vec![("notes".into(), owned("n", "cat"))]),
+        (
+            "comments",
+            vec![written(&comments(), &["n", "x", "cat", "public"])],
+        ),
+        ("members", vec![written(&members(), &["n", "x", "cat"])]),
+        ("tagged", vec![written(&tagged(), &["n", "x", "t"])]),
+        ("tags", vec![written(&tags(), &["n", "public"])]),
+    ];
+    for (untold, widened) in [
+        (NOTES, &["notes", "comments", "tagged"][..]),
+        (COMMENTS, &["comments"]),
+        (MEMBERS, &["members", "notes"]),
+        (TAGGED, &["tagged", "tags"]),
+        (TAGS, &["tags"]),
+    ] {
+        let mut engine = Named::default();
+        let read = note_read(&mut engine, "ann");
+        let held = read.hold(&Scanned {
+            untold: BTreeSet::from([untold]),
+            ..rows(&[(NOTES, &["a"])])
+        });
+        let id = engine.open();
+        for (table, written) in &written {
+            while engine.next(id).is_some() {}
+            engine.wait(id, &read.interest(&held), "ann");
+            let change = commit(written.clone());
+            let widens = widened.contains(table);
+            assert_eq!(read.touched_by(&held, &change), widens, "{untold} {table}");
+            let wakes = woken(&mut engine, change) == ["ann"];
+            assert_eq!(wakes, widens, "{untold} {table}");
+        }
+    }
+}
+
+/// What a read waits for is bounded, however many rows it holds: past that it
+/// waits for any change to the table.
+#[test]
+fn a_read_that_holds_many_rows_waits_on_a_bounded_number_of_topics() {
+    let mut engine = Named::default();
+    let read = note_read(&mut engine, "ann");
+    let id = engine.open();
+    for notes in [100, 2_000, 2_100, 4_000] {
+        let ids: Vec<_> = (0..notes).map(|n| format!("n{n}")).collect();
+        let holds: Vec<_> = ids.iter().map(|id| [id.as_str()]).collect();
+        let holds: Vec<_> = holds.iter().map(|id| (NOTES, &id[..])).collect();
+        let held = read.hold(&rows(&holds));
+        let interest = read.interest(&held);
+        assert!(interest.topics.len() <= MAX_TOPICS + 20, "{notes}");
+        for (note, table) in [("n0", comments()), (&ids[notes - 1], tagged())] {
+            while engine.next(id).is_some() {}
+            engine.wait(id, &interest, "ann");
+            let cells = ["n", note, "ann", "public"];
+            let row = written(&table, &cells[..table.columns.len()]);
+            assert_eq!(woken(&mut engine, commit([row])), ["ann"], "{notes}");
+        }
+    }
+}
+
+/// A link of two columns ties a row by both, and by no one of them.
+#[test]
+fn a_link_of_two_columns_compares_both() {
+    let mut engine = Named::default();
+    let mut read = note_read(&mut engine, "ann");
+    // Comments hang on their note and its author.
+    read.sources[0].values.push((1, ColumnType::Text));
+    let within = read.scans[COMMENTS].within.as_mut().unwrap();
+    within.columns.push("author".into());
+    let read = watched(&mut engine, read);
+    let held = read.hold(&rows(&[(NOTES, &["a", "cat"]), (NOTES, &["b", "dan"])]));
+    let id = engine.open();
+    for (note, author, tied) in [
+        ("a", "cat", true),
+        ("b", "dan", true),
+        ("a", "dan", false),
+        ("b", "-", false),
+    ] {
+        while engine.next(id).is_some() {}
+        engine.wait(id, &read.interest(&held), "ann");
+        let change = commit([written(&comments(), &["n", note, author, "public"])]);
+        assert_eq!(read.touched_by(&held, &change), tied, "{note} {author}");
+        let wakes = woken(&mut engine, change) == ["ann"];
+        assert_eq!(wakes, tied, "{note} {author}");
+    }
 }
 
 /// `where: { state: { _eq: $state }, id: { _neq: "x" } }` under no policy.
 #[test]
-fn reads_that_differ_in_their_arguments_share_a_shape_and_are_looked_up() {
+fn a_value_the_client_asks_for_is_looked_up() {
     let mut engine = Named::default();
-    let mut reads = Vec::new();
-    for state in ["open", "done"] {
-        let filter = col("state").eq(state).and(col("id").neq("x"));
-        let (filter, arguments) = parameterize(&filter);
-        assert_eq!(arguments, [state, "x"]);
-        let claims = [("?0", state), ("?1", "x")];
-        let scan = scan(&mut engine, 0, &tags(), &filter, Vec::new(), &claims);
-        let read = one_scan(scan);
-        let interest = read.interest(&read.hold(&page(&["held"])).unwrap());
+    let reads = ["open", "done"].map(|state| {
+        let mut scan = scan(0, tags(), all_rows(), &[]);
+        scan.condition.client = col("state").eq(state).and(col("id").neq("x"));
+        let read = one_scan(&mut engine, scan);
+        let held = read.hold(&page(&["held"]));
+        let interest = read.interest(&held);
         let id = engine.open();
         engine.wait(id, &interest, state);
-        let change = |id: &str| commit([written(&tags(), &[id, state])]);
-        for (id, singled_out) in [("n", false), ("held", false)] {
-            let offer = Offer {
-                topics: engine.offers(&change(id)),
-                change: change(id),
-            };
-            // Whoever asks for the same state wakes with it.
-            assert_eq!(offer.singles_out(&interest), singled_out);
-        }
-        reads.push(read);
-    }
-    let [open, done] = [0, 1].map(|read: usize| &reads[read].scans[0].shape);
-    assert!(Arc::ptr_eq(open, done));
+        (read, held, interest)
+    });
+    let (open, held, interest) = &reads[0];
     let mut wakes = |id: &str, state: &str| {
         let change = commit([written(&tags(), &[id, state])]);
         let topics = engine.offers(&change);
-        let held = reads[0].hold(&page(&["held"])).unwrap();
-        let accepts = reads[0].touched_by(&held, &change);
-        (engine.interested(&topics).len(), accepts)
+        let accepts = open.touched_by(held, &change);
+        let wakes = engine.interested(&topics).len();
+        let singled_out = Offer { topics, change }.singles_out(interest);
+        (wakes, accepts, singled_out)
     };
-    assert_eq!(wakes("n", "open"), (1, true));
-    assert_eq!(wakes("n", "other"), (0, false));
-    assert_eq!(wakes("held", "other"), (2, true), "both hold it");
-    // What an argument that is not looked up decides, only the read knows.
-    assert_eq!(wakes("x", "open"), (1, false));
-}
-
-#[test]
-fn arguments_are_spelled_as_the_claims_they_stand_for() {
-    let filter = col("org")
-        .eq(7)
-        .and(col("public").eq(true))
-        .and(col("due").is_in([Operand::from("now"), Operand::Lit(LitValue::Null)]))
-        .and(rel("author", col("owner").eq("ann")).not());
-    let (open, arguments) = parameterize(&filter);
-    assert_eq!(arguments, ["7", "true", "now", "ann"]);
-    let mut claims = Vec::new();
-    open.visit_claims(|claim| claims.push(argument(claim)));
-    assert_eq!(claims, [Some(0), Some(1), Some(2), Some(3)]);
-    assert_eq!(argument("x-user-id"), None);
-}
-
-/// A client that asks in ever new forms widens its own reads, no one else's.
-#[test]
-fn clients_choose_a_bounded_number_of_shapes() {
-    let mut engine = Named::default();
-    let link = |relationship: FilterExpr| Link {
-        relationship: Some(relationship),
-        columns: vec!["id".into()],
-    };
-    let asked = rel("tags", col("state").eq("public"));
-    let mut shape = |form: usize| {
-        let filters = (0..form).map(|_| col("owner").neq("x"));
-        let client = FilterExpr::And(filters.chain([asked.clone()]).collect());
-        let links = vec![link(by_membership()), link(asked.clone())];
-        engine.shape(&notes(), [may_read(), client], links)
-    };
-    let kept: Vec<_> = (0..MAX_SHAPES).map(&mut shape).collect();
-    assert!(Arc::ptr_eq(&shape(3), &kept[3]));
-    let past = [shape(MAX_SHAPES), shape(MAX_SHAPES + 1)];
-    assert!(Arc::ptr_eq(&past[0], &past[1]));
-    assert_eq!(past[0].links, [link(by_membership())]);
-    assert_eq!(
-        past[0].condition,
-        FilterExpr::And(vec![may_read(), all_rows()])
-    );
-    drop(kept);
-    let again = shape(MAX_SHAPES);
-    assert!(!Arc::ptr_eq(&again, &past[0]), "there is room again");
-    drop((past, again));
-    engine.publish(change([deleted("n")]));
-    assert!(engine.shapes["notes"].is_empty());
+    // Whoever asks for the same state wakes with it.
+    assert_eq!(wakes("n", "open"), (1, true, false));
+    assert_eq!(wakes("n", "other"), (0, false, true));
+    assert_eq!(wakes("held", "other"), (2, true, true), "both hold it");
+    // What the client asks beside it, only the read knows.
+    assert_eq!(wakes("x", "open"), (1, false, false));
 }
 
 /// The tables themselves, and what the statement of [`note_read`] returns.
@@ -412,15 +426,15 @@ impl Database {
 
     /// What `user` sees, two notes and two comments of each at most, and the
     /// rows that are scanned for it.
-    fn execute(&self, user: &str) -> (Vec<RowValues>, Vec<ScannedRow>) {
+    fn execute(&self, user: &str) -> (Vec<RowValues>, Scanned) {
         let mut shows = Vec::new();
-        let mut scanned = Vec::new();
+        let mut scanned = Scanned::default();
         let mut hold = |scan, row: &RowValues, columns: &[&str]| {
             let value = |column: &&str| match cell_of(row, column) {
                 "-" => JsonValue::Null,
                 value => JsonValue::from(value),
             };
-            scanned.push(ScannedRow {
+            scanned.rows.push(ScannedRow {
                 scan,
                 values: columns.iter().map(value).collect(),
             });
@@ -514,7 +528,7 @@ fn routing_never_misses_a_read_whose_result_changes() {
             .map(|user| {
                 let read = note_read(&mut engine, user);
                 let (shows, scanned) = database.execute(user);
-                let held = read.hold(&scanned).unwrap();
+                let held = read.hold(&scanned);
                 (engine.open(), read, held, shows)
             })
             .collect();
@@ -540,7 +554,7 @@ fn routing_never_misses_a_read_whose_result_changes() {
                 }
                 if wakes && accepts {
                     // It executes; a read that sleeps keeps what it held.
-                    *held = read.hold(&scanned).unwrap();
+                    *held = read.hold(&scanned);
                     *shows = now;
                 }
                 engine.skip(*id);
@@ -574,7 +588,7 @@ fn a_commit_costs_the_same_however_many_reads_wait() {
                 (TAGS, &[&tag]),
             ]));
             let id = engine.open();
-            engine.wait(id, &read.interest(&held.unwrap()), index);
+            engine.wait(id, &read.interest(&held), index);
         }
         let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
         let mut costs = |label: &'static str, write: &dyn Fn(usize) -> (String, RowChange)| {

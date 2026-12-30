@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::graphql::compile::ScannedRow;
 use crate::graphql::{claim, col, rel};
 use crate::table::{PrimaryKey, RowKey, TableColumn, TableKind};
 
@@ -81,12 +82,15 @@ fn change(rows: impl IntoIterator<Item = RowChange>) -> ReadModelChange {
 }
 
 /// A page of notes holding `ids`.
-fn page(ids: &[&str]) -> Vec<ScannedRow> {
+fn page(ids: &[&str]) -> Scanned {
     let row = |id: &&str| ScannedRow {
         scan: 0,
         values: vec![JsonValue::from(*id)],
     };
-    ids.iter().map(row).collect()
+    Scanned {
+        rows: ids.iter().map(row).collect(),
+        ..Scanned::default()
+    }
 }
 
 type Named = LiveEngine<&'static str>;
@@ -99,57 +103,65 @@ struct Reader {
 
 fn reader(engine: &mut Named, policy: Option<&FilterExpr>, claims: &[(&str, &str)]) -> Reader {
     let policy = policy.cloned().unwrap_or_else(all_rows);
-    let scan = scan(engine, 0, &notes(), &policy, Vec::new(), claims);
+    let scan = scan(0, notes(), policy, claims);
     Reader {
         id: engine.open(),
-        read: one_scan(scan),
+        read: one_scan(engine, scan),
     }
 }
 
 /// Scan `id` of a read that brings `claims`: the rows of `schema` that meet
-/// `condition`, each link of it with its place in [`RowRead::sources`].
-fn scan<W>(
-    engine: &mut LiveEngine<W>,
+/// `policy`.
+fn scan(
     id: usize,
-    schema: &TableSchema,
-    condition: &FilterExpr,
-    links: Vec<(Link, usize)>,
+    schema: impl Into<Arc<TableSchema>>,
+    policy: FilterExpr,
     claims: &[(&str, &str)],
 ) -> Scan {
-    let (links, sources) = links.into_iter().unzip();
-    let shape = engine.shape(schema, [condition.clone(), all_rows()], links);
-    // A shape lasts as long as a read of it, and most tests keep only what
-    // the read waits for.
-    std::mem::forget(Arc::clone(&shape));
-    let value = |name: &String| {
-        let (_, value) = claims.iter().find(|(claim, _)| claim == name).unwrap();
-        value.to_string()
-    };
+    let claim = |(name, value): &(&str, &str)| (name.to_string(), value.to_string());
     Scan {
         id,
-        claims: shape.claims().iter().map(value).collect(),
-        shape,
-        links: sources,
+        schema: schema.into(),
+        condition: Condition {
+            policy,
+            ..Condition::default()
+        },
+        claims: claims.iter().map(claim).collect(),
+        within: None,
+        related: Vec::new(),
+        found_by: Vec::new(),
     }
 }
 
-fn one_scan(scan: Scan) -> RowRead {
-    RowRead {
+/// `read`, watched by `engine` for good: a lookup lasts as long as a read of
+/// it, and most tests keep only what the read waits for.
+fn watched<W>(engine: &mut LiveEngine<W>, mut read: RowRead) -> RowRead {
+    let ways = read.scans.iter().map(Scan::ways).collect();
+    engine.watch(&mut read, ways);
+    for found in read.scans.iter().flat_map(|scan| &scan.found_by) {
+        std::mem::forget(Arc::clone(&found.lookup));
+    }
+    read
+}
+
+fn one_scan<W>(engine: &mut LiveEngine<W>, scan: Scan) -> RowRead {
+    let read = RowRead {
         scans: vec![scan],
         ..RowRead::default()
-    }
+    };
+    watched(engine, read)
 }
 
 impl Reader {
     fn wait(&self, engine: &mut Named, name: &'static str, ids: &[&str]) {
         assert!(engine.next(self.id).is_none(), "`{name}` is behind");
-        let held = self.read.hold(&page(ids)).unwrap();
+        let held = self.read.hold(&page(ids));
         engine.wait(self.id, &self.read.interest(&held), name);
     }
 
     /// The changes this read has yet to see that can alter it.
     fn missed(&self, engine: &mut Named, ids: &[&str]) -> usize {
-        let held = self.read.hold(&page(ids)).unwrap();
+        let held = self.read.hold(&page(ids));
         std::iter::from_fn(|| engine.next(self.id))
             .filter(|offer| self.read.touched_by(&held, &offer.change))
             .count()
@@ -216,7 +228,7 @@ fn a_null_column_equals_no_claim() {
     let mut engine = Named::default();
     let (alice, _) = alice_and_bob(&mut engine);
     let orphan = change([row("n", &[("owner", RowValue::Null)])]);
-    let held = alice.read.hold(&page(&["a1"])).unwrap();
+    let held = alice.read.hold(&page(&["a1"]));
     assert!(!alice.read.touched_by(&held, &orphan));
     assert_eq!(woken(&mut engine, orphan), [""; 0]);
 }
@@ -243,7 +255,7 @@ fn what_the_row_does_not_decide_wakes_every_read_of_its_table() {
     for undecidable in undecidable {
         let mut engine = Named::default();
         let (alice, _) = alice_and_bob(&mut engine);
-        let held = alice.read.hold(&page(&["a1"])).unwrap();
+        let held = alice.read.hold(&page(&["a1"]));
         assert!(alice.read.touched_by(&held, &undecidable));
         assert_eq!(woken(&mut engine, undecidable), ["alice", "bob"]);
     }
@@ -270,11 +282,11 @@ fn json_written_to_a_text_column_is_not_the_value_it_spells() {
 
 /// Under "public or mine" a private row concerns a few reads, a public one all.
 #[test]
-fn a_change_singles_reads_out_unless_it_wakes_the_whole_shape() {
+fn a_change_singles_reads_out_unless_it_wakes_every_read_of_a_policy() {
     let mut engine = Named::default();
     let policy = col("public").eq(true).or(by_owner());
     let alice = reader(&mut engine, Some(&policy), &[("x-user-id", "alice")]);
-    let held = alice.read.hold(&page(&["a1"])).unwrap();
+    let held = alice.read.hold(&page(&["a1"]));
     let interest = alice.read.interest(&held);
     let public = row("p", &[("public", RowValue::Bool(true))]);
     for (change, singled_out) in [
@@ -292,12 +304,29 @@ fn a_change_singles_reads_out_unless_it_wakes_the_whole_shape() {
 }
 
 #[test]
-fn an_unspellable_result_is_not_routed_by_row() {
+fn a_read_that_cannot_tell_its_rows_wakes_for_any_change_to_their_table() {
     let mut engine = Named::default();
     let (alice, _) = alice_and_bob(&mut engine);
-    for values in [vec![JsonValue::from(1)], vec![]] {
-        let foreign = [ScannedRow { scan: 0, values }];
-        assert!(alice.read.hold(&foreign).is_none());
+    let unspellable = |values| Scanned {
+        rows: vec![ScannedRow { scan: 0, values }],
+        ..Scanned::default()
+    };
+    let untold = Scanned {
+        untold: BTreeSet::from([0]),
+        ..page(&["a1"])
+    };
+    for result in [
+        unspellable(vec![JsonValue::from(1)]),
+        unspellable(vec![]),
+        untold,
+    ] {
+        let held = alice.read.hold(&result);
+        assert_eq!(held.tables, BTreeSet::from(["notes".to_string()]));
+        while engine.next(alice.id).is_some() {}
+        engine.wait(alice.id, &alice.read.interest(&held), "alice");
+        let elsewhere = change([owned("z", "carol")]);
+        assert!(alice.read.touched_by(&held, &elsewhere));
+        assert_eq!(woken(&mut engine, elsewhere), ["alice"]);
     }
 }
 
@@ -424,17 +453,115 @@ fn nothing_is_kept_for_reads_that_wait_or_left() {
 }
 
 #[test]
-fn readers_of_one_policy_share_one_shape() {
+fn readers_of_one_policy_share_its_lookups() {
     let mut engine = Named::default();
     let (alice, bob) = alice_and_bob(&mut engine);
-    let shape = |reader: &Reader| Arc::clone(&reader.read.scans[0].shape);
-    assert!(Arc::ptr_eq(&shape(&alice), &shape(&bob)));
-    let other = reader(
-        &mut engine,
-        Some(&col("org").eq(claim("x-org"))),
-        &[("x-org", "1")],
-    );
-    assert!(!Arc::ptr_eq(&shape(&alice), &shape(&other)));
+    let lookup = |reader: &Reader| Arc::clone(&reader.read.scans[0].found_by[0].lookup);
+    assert!(Arc::ptr_eq(&lookup(&alice), &lookup(&bob)));
+    let by_org = col("org").eq(claim("x-org"));
+    let other = reader(&mut engine, Some(&by_org), &[("x-org", "1")]);
+    assert!(!Arc::ptr_eq(&lookup(&alice), &lookup(&other)));
+}
+
+/// Two policies of one form are two, and so are their reads.
+#[test]
+fn policies_that_differ_in_a_value_are_told_apart() {
+    let mut engine = Named::default();
+    for (name, public) in [("public", true), ("private", false)] {
+        let policy = by_owner().and(col("public").eq(public));
+        let read = reader(&mut engine, Some(&policy), &[("x-user-id", "ann")]);
+        read.wait(&mut engine, name, &[]);
+    }
+    for (name, public) in [("public", true), ("private", false)] {
+        let cells = [("owner", text("ann")), ("public", RowValue::Bool(public))];
+        assert_eq!(woken(&mut engine, change([row("n", &cells)])), [name]);
+    }
+}
+
+/// A read of the notes under `policy` that the client asks `client` of.
+fn asks(engine: &mut Named, policy: FilterExpr, client: FilterExpr) -> Reader {
+    let mut scan = scan(0, notes(), policy, &[("x-user-id", "ann")]);
+    scan.condition.client = client;
+    Reader {
+        id: engine.open(),
+        read: one_scan(engine, scan),
+    }
+}
+
+/// Past the ways that are looked up, a condition is met by any of the rest.
+#[test]
+fn a_list_of_any_length_wakes_for_each_of_its_values() {
+    let levels = |levels: i64| {
+        let levels: Vec<_> = (0..levels)
+            .map(|level| Operand::Lit(LitValue::I64(level)))
+            .collect();
+        col("level").is_in(levels)
+    };
+    for length in [MAX_WAYS as i64, MAX_WAYS as i64 + 1] {
+        let mut engine = Named::default();
+        for client in [
+            levels(length),
+            levels(length).and(levels(length)),
+            FilterExpr::Or((0..length).map(|level| col("level").eq(level)).collect()),
+        ] {
+            let read = asks(&mut engine, all_rows(), client);
+            for level in [0, length - 1] {
+                while engine.next(read.id).is_some() {}
+                read.wait(&mut engine, "read", &[]);
+                let last = change([row("n", &[("level", RowValue::I64(level))])]);
+                assert_eq!(woken(&mut engine, last), ["read"], "{level} of {length}");
+            }
+            engine.close(read.id);
+        }
+    }
+}
+
+/// Clients that ask in ever new forms, as many as they like, do not add to
+/// what a written row is held against.
+#[test]
+fn clients_do_not_decide_how_many_lookups_a_table_has() {
+    let mut engine = Named::default();
+    let mut reads = Vec::new();
+    for form in 0..2_000_i64 {
+        // `form` in base three decides what is asked of each column.
+        let columns = ["owner", "org", "public", "level", "due", "id"];
+        let asked = columns.iter().enumerate().map(|(place, column)| {
+            let column = col(*column);
+            match form / 3_i64.pow(place as u32) % 3 {
+                0 => column.eq(form),
+                1 => column.neq(form),
+                _ => column.is_in([Operand::from("x"), Operand::from("y")]),
+            }
+        });
+        let asked = FilterExpr::And(asked.collect());
+        reads.push(asks(
+            &mut engine,
+            by_owner().or(col("public").eq(true)),
+            asked,
+        ));
+    }
+    let lookups = engine.lookups("notes");
+    let columns = notes().columns.len();
+    assert!(lookups <= 2 * (columns + 1), "{lookups} lookups");
+    for read in reads {
+        engine.close(read.id);
+    }
+}
+
+#[test]
+fn a_lookup_goes_with_the_last_read_of_it() {
+    let mut engine = Named::default();
+    let mut read = RowRead {
+        scans: vec![scan(0, notes(), by_owner(), &[("x-user-id", "ann")])],
+        ..RowRead::default()
+    };
+    let ways = read.scans.iter().map(Scan::ways).collect();
+    engine.watch(&mut read, ways);
+    engine.publish(change([deleted("n")]));
+    assert_eq!(engine.lookups("notes"), 1);
+    drop(read);
+    engine.publish(change([deleted("n")]));
+    assert_eq!(engine.lookups("notes"), 0);
 }
 
 /// Deterministic pseudo-random choices.
@@ -521,9 +648,10 @@ fn routing_never_misses_a_read_the_filter_admits() {
             .map(|index| {
                 let (user, org) = (format!("u{}", index % 4 + 1), format!("{}", index % 3 + 1));
                 let claims = [("x-user-id", user.as_str()), ("x-org", org.as_str())];
-                let read = one_scan(scan(&mut engine, 0, &notes(), &policy, Vec::new(), &claims));
+                let scan = scan(0, notes(), policy.clone(), &claims);
+                let read = one_scan(&mut engine, scan);
                 let id = format!("n{}", dice.below(6));
-                let held = read.hold(&page(&[&id])).unwrap();
+                let held = read.hold(&page(&[&id]));
                 let open = engine.open();
                 engine.wait(open, &read.interest(&held), index);
                 (read, held, id)

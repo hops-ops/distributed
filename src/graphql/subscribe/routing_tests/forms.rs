@@ -69,6 +69,20 @@ struct PostTag {
     post_id: String,
     #[index]
     tag_id: String,
+    #[readmodel(has_many = "Vote", foreign_key = "post_id,tag_id")]
+    votes: Vec<Vote>,
+}
+
+/// Hangs on a key of two columns.
+#[derive(Clone, Serialize, Deserialize, ReadModel)]
+#[table("votes")]
+struct Vote {
+    #[id("vote_id")]
+    vote_id: String,
+    post_id: String,
+    tag_id: String,
+    #[index]
+    user_id: String,
 }
 
 fn registry() -> TableSchemaRegistry {
@@ -79,6 +93,7 @@ fn registry() -> TableSchemaRegistry {
         Member::schema(),
         Tag::schema(),
         PostTag::schema(),
+        Vote::schema(),
     ] {
         registry.register_schema(schema.clone()).unwrap();
     }
@@ -120,6 +135,7 @@ fn engine(
         .model::<Member>(open(&["owner", "author", "member", "admin"]))
         .model::<Tag>(open(&["owner", "author", "member", "admin"]))
         .model::<PostTag>(open(&["owner", "author", "member", "admin"]))
+        .model::<Vote>(open(&["owner", "author", "member", "admin"]))
         // What is measured is never whether a loaded machine keeps up.
         .statement_timeout(Duration::from_secs(120))
         .change_stream(changes)
@@ -191,6 +207,16 @@ fn tag(id: &str, label: &str) -> TableMutation {
 fn tagged(post: &str, tag: &str) -> TableMutation {
     let cells = vec![("post_id", text(post)), ("tag_id", text(tag))];
     put(PostTag::schema(), 2, cells)
+}
+
+fn vote(id: &str, post: &str, tag: &str, user: &str) -> TableMutation {
+    let cells = vec![
+        ("vote_id", text(id)),
+        ("post_id", text(post)),
+        ("tag_id", text(tag)),
+        ("user_id", text(user)),
+    ];
+    put(Vote::schema(), 1, cells)
 }
 
 fn delete(mutation: TableMutation) -> TableMutation {
@@ -441,10 +467,10 @@ fn forms() -> Vec<Form> {
                     vec![4],
                     1,
                 ),
-                // 1024 rows of one set are held at most.
+                // 4096 rows are held at most.
                 (
                     "more rows than are held",
-                    (0..1_025)
+                    (0..4_097)
                         .map(|n| comment(&format!("many-{n}"), "p3", stranger, false, "new"))
                         .collect(),
                     vec![3],

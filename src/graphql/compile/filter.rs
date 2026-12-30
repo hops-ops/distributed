@@ -1,7 +1,7 @@
 use async_graphql::Value;
 
 use crate::graphql::filter::{CmpOp, FilterExpr, Operand};
-use crate::graphql::live_engine::all_rows;
+use crate::graphql::live_engine::{all_rows, Condition};
 use crate::microsvc::Session;
 use crate::table::{ColumnType, TableColumn, TableSchema};
 
@@ -14,14 +14,15 @@ use super::CompileError;
 
 impl<'a> ModelScan<'a> {
     /// `FROM "table" alias [JOIN …] WHERE [link AND] (row policy AND where)`:
-    /// the rows of the scan `reads` knows as `scan`.
+    /// the rows of the scan `reads` knows as `scan`, or that the result only
+    /// counts.
     ///
     /// Every `SELECT` over a model is built from this, so the row policy is
     /// applied on every access path. Binds are pushed here: call it where the
     /// clause appears in the statement text.
     pub(super) fn visible_rows(
         &self,
-        scan: usize,
+        scan: Option<usize>,
         alias: &str,
         link: &ScanLink,
         client_where: Option<&Value>,
@@ -30,13 +31,16 @@ impl<'a> ModelScan<'a> {
         depth: usize,
     ) -> Result<String, CompileError> {
         let condition = self.condition(client_where, depth)?;
-        reads.route(scan, &condition, link.linked.as_ref())?;
-        let condition = FilterExpr::And(condition.into());
+        let linked = link.linked.clone();
+        match scan {
+            Some(scan) => reads.route(scan, condition.clone(), linked)?,
+            None => drop(reads.hold(self.schema, condition.clone(), linked)?),
+        }
         let visible = compile_filter_expr(
             self.inner,
             self.session,
             self.schema,
-            &condition,
+            &condition.into(),
             alias,
             binds,
             &mut reads.tables,
@@ -59,16 +63,19 @@ impl<'a> ModelScan<'a> {
         &self,
         client_where: Option<&Value>,
         depth: usize,
-    ) -> Result<[FilterExpr; 2], CompileError> {
+    ) -> Result<Condition, CompileError> {
         if depth > self.inner.max_depth {
             return Err(CompileError::TooDeep);
         }
-        let policy = self.grant.row_policy.filter().cloned();
         let client = match client_where {
             Some(client_where) => client_filter(self, client_where, depth)?,
             None => None,
         };
-        Ok([policy, client].map(|filter| filter.unwrap_or_else(all_rows)))
+        let policy = self.grant.row_policy.filter().cloned();
+        Ok(Condition {
+            policy: policy.unwrap_or_else(all_rows),
+            client: client.unwrap_or_else(all_rows),
+        })
     }
 }
 
@@ -314,9 +321,7 @@ fn client_filter(
                     };
                     filters.push(FilterExpr::Rel {
                         field: name.to_string(),
-                        predicate: Box::new(FilterExpr::And(
-                            target.condition(Some(value), depth + 1)?.into(),
-                        )),
+                        predicate: Box::new(target.condition(Some(value), depth + 1)?.into()),
                     });
                 } else if inner.strict_where {
                     return Err(CompileError::InvalidFilter(format!(

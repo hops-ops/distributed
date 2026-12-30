@@ -15,7 +15,7 @@ use super::binds::{operand_to_bind, value_to_bind, BindValue};
 use super::dialect::{placeholder, SqlDialect};
 use super::evidence::{
     ExtractedQueryEvidence, QueryEvidenceFieldPlan, QueryEvidenceKeyPlan, QueryEvidenceNode,
-    QueryEvidenceObjectPlan, QueryEvidencePlan, QueryEvidenceRecordPlan, ScannedRowPlan,
+    QueryEvidenceObjectPlan, QueryEvidencePlan, QueryEvidenceRecordPlan,
     QUERY_EVIDENCE_HIDDEN_PREFIX, QUERY_RESULT_KEY,
 };
 use super::filter::comparand;
@@ -426,7 +426,7 @@ fn compile_statement(
         RootKind::ByPk => {
             // Binds are positional: the projection's (nested LIMIT/OFFSET)
             // come first in the statement text, then the key, then the WHERE.
-            let row = reads.open(scan.schema);
+            let row = reads.open(scan.schema, "", false);
             let (projection, evidence, nested) = compile_object_projection(
                 scan,
                 row,
@@ -459,7 +459,7 @@ fn compile_statement(
                 ..ScanLink::default()
             };
             let rows = scan.visible_rows(
-                row,
+                Some(row),
                 alias,
                 &one_row,
                 selection.args.get("where"),
@@ -501,10 +501,14 @@ fn compile_statement(
         for path in &mut bytes_paths {
             *path = format!("{QUERY_RESULT_KEY}.{path}");
         }
-        let result = inner.dialect.ops().nested_json(format!("({sql})"));
+        let result = "(SELECT result FROM q)".to_string();
+        let result = inner.dialect.ops().nested_json(result);
         let mut members = vec![(QUERY_RESULT_KEY.to_string(), result)];
         members.extend(sets.iter().map(|set| set.hidden_key.clone()).zip(beside));
-        format!("SELECT {}", chunked_json_object(inner.dialect, &members))
+        format!(
+            "WITH q AS MATERIALIZED (SELECT ({sql}) AS result) SELECT {}",
+            chunked_json_object(inner.dialect, &members)
+        )
     };
     let evidence = QueryEvidencePlan::new(selection.response_key.clone(), evidence_root, sets)
         .map_err(CompileError::Internal)?;
@@ -581,7 +585,7 @@ pub(super) fn compile_page<'a>(
     let dialect = scan.inner.dialect;
     let ops = dialect.ops();
     let order_sql = scan.order_by(args.get("order_by"), alias)?;
-    let page = reads.open(scan.schema);
+    let page = reads.open(scan.schema, path_prefix, true);
     let (projection, evidence, nested) = compile_object_projection(
         scan,
         page,
@@ -593,7 +597,8 @@ pub(super) fn compile_page<'a>(
         path_prefix,
         depth,
     )?;
-    let rows = scan.visible_rows(page, alias, link, args.get("where"), binds, reads, depth)?;
+    let client_where = args.get("where");
+    let rows = scan.visible_rows(Some(page), alias, link, client_where, binds, reads, depth)?;
     if page_offset(args) > 0 {
         // A row before the page shifts it by leaving, and is not held.
         reads.any_row_of(&scan.schema.table_name);
@@ -638,7 +643,6 @@ pub(super) fn compile_aggregate<'a>(
     let dialect = scan.inner.dialect;
     let mut pairs = Vec::new();
     let mut evidence_fields = Vec::new();
-    let mut sets = Vec::new();
     let mut rows = Rows::default();
     for member in &selection.children {
         match member.field_name.as_str() {
@@ -646,16 +650,13 @@ pub(super) fn compile_aggregate<'a>(
             "aggregate" => {
                 validate_response_key(&member.response_key)?;
                 let mut metrics = Vec::new();
-                let mut counted = None;
                 for metric in &member.children {
                     match metric.field_name.as_str() {
                         "__typename" => {}
                         "count" => {
                             validate_response_key(&metric.response_key)?;
-                            let set = reads.open(scan.schema);
-                            let first = binds.len();
                             let rows = scan.visible_rows(
-                                set,
+                                None,
                                 alias,
                                 link,
                                 selection.args.get("where"),
@@ -667,7 +668,6 @@ pub(super) fn compile_aggregate<'a>(
                                 metric.response_key.clone(),
                                 format!("(SELECT count(*) {rows})"),
                             ));
-                            counted = Some((set, rows, first..binds.len()));
                         }
                         _ => {
                             return Err(CompileError::BadRequest(
@@ -680,17 +680,6 @@ pub(super) fn compile_aggregate<'a>(
                     member.response_key.clone(),
                     chunked_json_object(dialect, &metrics),
                 ));
-                // Every count is of the same rows.
-                if let Some((set, rows, own)) = counted {
-                    if let Some((plan, set)) = reads.hidden_set(set, alias, &rows) {
-                        if matches!(dialect, SqlDialect::Sqlite) {
-                            // Its placeholders are bound by place, not by number.
-                            binds.extend_from_within(own);
-                        }
-                        pairs.push((plan.hidden_key.clone(), set));
-                        sets.push(plan);
-                    }
-                }
             }
             "nodes" => {
                 validate_response_key(&member.response_key)?;
@@ -736,7 +725,6 @@ pub(super) fn compile_aggregate<'a>(
         QueryEvidenceNode::Object(QueryEvidenceObjectPlan {
             record: None,
             scanned: None,
-            sets,
             fields: evidence_fields,
         }),
         rows,
@@ -868,13 +856,12 @@ pub(super) fn compile_object_projection<'a>(
     // table/projector dependencies still flow through `tables_touched` and
     // produce conservative index evidence.
     let causal = inner.protocol.is_some() && scan.has_client_normalized_identity();
-    let scanned = reads.columns(row);
     let mut columns = Vec::new();
     if causal {
         columns.extend(schema.primary_key.columns.iter().map(String::as_str));
     }
     let recorded = columns.len();
-    for column in scanned {
+    for column in reads.columns(row) {
         if !columns.contains(&column.as_str()) {
             columns.push(column);
         }
@@ -888,23 +875,11 @@ pub(super) fn compile_object_projection<'a>(
         path_prefix,
     )
     .map_err(CompileError::Internal)?;
-    let scanned = (!scanned.is_empty()).then(|| ScannedRowPlan {
-        scan: row,
-        hidden_keys: scanned
-            .iter()
-            .filter_map(|column| keys.iter().find(|key| key.column == *column))
-            .map(|key| key.hidden_key.clone())
-            .collect(),
-    });
     let record = causal.then(|| QueryEvidenceRecordPlan {
         model: schema.model_name.clone(),
         key_fields: keys[..recorded].to_vec(),
     });
-    let mut sets = Vec::new();
-    for (set, sql) in reads.under(row) {
-        pairs.push((set.hidden_key.clone(), sql));
-        sets.push(set);
-    }
+    let scanned = reads.show(row, &keys);
     hidden.append(&mut pairs);
 
     Ok((
@@ -912,7 +887,6 @@ pub(super) fn compile_object_projection<'a>(
         QueryEvidenceObjectPlan {
             record,
             scanned,
-            sets,
             fields: evidence_fields,
         },
         nested,

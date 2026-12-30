@@ -47,14 +47,12 @@ use tokio::sync::{broadcast, oneshot, RwLock, Semaphore};
 use tokio::time::Instant;
 
 use crate::read_model::ReadModelChange;
-use crate::table::TableSchema;
 
 use super::compile::{BindValue, QueryPlan, SqlPlan};
 use super::engine::EngineInner;
 use super::execute::{execute_plan, ProtocolEvidence, ProtocolRead};
 use super::external_roots::{ExternalKey, ExternalRead};
-use super::filter::FilterExpr;
-use super::live_engine::{HeldRows, Interest, Link, LiveEngine, Offer, ReadId, Shape};
+use super::live_engine::{HeldRows, Interest, LiveEngine, Offer, ReadId, RowRead, Scan};
 use super::protocol::{ProtocolResponseAccumulator, RequestedLiveResume, TokenScope};
 use super::schema::client_error;
 use super::surface::Surface;
@@ -118,13 +116,11 @@ impl ChangeHub {
         });
     }
 
-    pub(crate) fn shape(
-        &self,
-        schema: &TableSchema,
-        condition: [FilterExpr; 2],
-        links: Vec<Link>,
-    ) -> Arc<Shape> {
-        lock(&self.engine).shape(schema, condition, links)
+    /// Look rows up for the scans of `read` until it is dropped.
+    pub(crate) fn watch(&self, read: &mut RowRead) {
+        // A client's filter is taken apart before anyone waits for the lock.
+        let ways = read.scans.iter().map(Scan::ways).collect();
+        lock(&self.engine).watch(read, ways);
     }
 
     fn changes(&self) -> Changes {
@@ -591,9 +587,10 @@ pub(crate) struct PlanKey {
 pub(crate) struct PlanRead {
     inner: Arc<EngineInner>,
     plan: Arc<SqlPlan>,
-    /// A result showed that its rows do not decide which commits alter it.
-    /// From then on the read executes the query alone, without what routing
-    /// adds to it, and every change to its tables wakes it.
+    /// The rows of a result do not decide which commits alter it, or the
+    /// database answers only the query without what routing adds to it. From
+    /// then on the read executes that query, and every change to its tables
+    /// wakes it.
     by_table: AtomicBool,
     /// The role surface and what its tokens are bound to, under the causal
     /// protocol.
@@ -610,22 +607,27 @@ impl LiveRead for PlanRead {
         &self,
         resume: RequestedLiveResume,
     ) -> LiveResult<(LiveFrame<Self::Meta>, Self::Held)> {
-        let read = self
-            .protocol
-            .as_ref()
-            .zip(self.inner.protocol.as_ref())
-            .map(|((role_surface, scope), runtime)| ProtocolRead {
+        let execute = |plan| {
+            let protocol = self.protocol.as_ref().zip(self.inner.protocol.as_ref());
+            let read = protocol.map(|((role_surface, scope), runtime)| ProtocolRead {
                 role_surface: Arc::clone(role_surface),
                 accumulator: ProtocolResponseAccumulator::issuer(scope, runtime.codec.clone()),
-                live_resume: Some(resume),
+                live_resume: Some(resume.clone()),
             });
-        let plan = match &self.plan.routed {
-            Some(routed) if self.by_table.load(Ordering::Relaxed) => &routed.query,
-            _ => &self.plan,
+            execute_plan(&self.inner, &self.inner.pool, true, plan, read)
         };
-        let executed = execute_plan(&self.inner, &self.inner.pool, true, plan, read)
-            .await
-            .map_err(|error| error.client_error())?;
+        let query = match &self.plan.routed {
+            Some(routed) => &routed.query,
+            None => &self.plan,
+        };
+        let by_table = self.by_table.load(Ordering::Relaxed);
+        let mut executed = execute(if by_table { query } else { &self.plan }).await;
+        if executed.is_err() && self.plan.routed.is_some() && !by_table {
+            // The rows are asked for on top of the query. If the database
+            // answers the query without them, so does the read.
+            executed = execute(query).await;
+        }
+        let executed = executed.map_err(|error| error.client_error())?;
         // A resumable frame also carries its projections' positions, which
         // every commit to them moves.
         let resumable = |evidence: &ProtocolEvidence| {

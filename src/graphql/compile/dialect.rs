@@ -17,6 +17,10 @@ pub struct DialectOps {
     pub build_array: &'static str,
     /// SQLite wraps list roots with `json(...)`; Postgres leaves this empty.
     pub json_cast_fn: Option<&'static str>,
+    /// Names the column of [`elements`](Self::elements) `value`.
+    pub(super) element_column: &'static str,
+    /// The type integer columns compare as.
+    pub(super) integer: &'static str,
 }
 
 impl SqlDialect {
@@ -28,6 +32,8 @@ impl SqlDialect {
                 build_object: "jsonb_build_object",
                 build_array: "jsonb_build_array",
                 json_cast_fn: None,
+                element_column: "(value)",
+                integer: "BIGINT",
             },
             SqlDialect::Sqlite => DialectOps {
                 json_agg: "json_group_array",
@@ -36,6 +42,8 @@ impl SqlDialect {
                 build_array: "json_array",
                 // Ensures json_object TEXT is treated as JSON, not a JSON string.
                 json_cast_fn: Some("json"),
+                element_column: "",
+                integer: "INTEGER",
             },
         }
     }
@@ -55,6 +63,36 @@ impl DialectOps {
             Some(cast) => format!("{cast}({subquery})"),
         }
     }
+
+    /// The elements of the list at `path` in a `json` value, as rows. A path
+    /// is member names, dot-separated; there are none at one that leads
+    /// nowhere.
+    pub(super) fn elements(&self, json: &str, path: &str) -> String {
+        match self.json_cast_fn {
+            None => format!("jsonb_array_elements({json} #> '{}')", array_path(path)),
+            Some(_) => format!("json_each({json}, '{}')", member_path(path)),
+        }
+    }
+
+    /// The scalar at `path` in a `json` value, as text.
+    pub(super) fn text_at(&self, json: &str, path: &str) -> String {
+        match self.json_cast_fn {
+            None => format!("({json} #>> '{}')", array_path(path)),
+            Some(_) => format!("json_extract({json}, '{}')", member_path(path)),
+        }
+    }
+}
+
+/// A path as Postgres spells it: `{a,b}`.
+fn array_path(path: &str) -> String {
+    format!("{{{}}}", path.replace('.', ","))
+}
+
+/// A path as SQLite spells it: `$."a"."b"`.
+fn member_path(path: &str) -> String {
+    let members = path.split('.').filter(|member| !member.is_empty());
+    let members: String = members.map(|member| format!(".\"{member}\"")).collect();
+    format!("${members}")
 }
 
 /// `column` matched against a text `pattern`, with one meaning on both

@@ -33,5 +33,7 @@ pub use projection::{
 };
 
 pub(crate) use binds::parse_claim;
-pub(crate) use evidence::{ExtractedQueryEvidence, QueryResponsePathSegment, ScannedRow};
+#[cfg(test)]
+pub(crate) use evidence::ScannedRow;
+pub(crate) use evidence::{ExtractedQueryEvidence, QueryResponsePathSegment, Scanned};
 pub(crate) use projection::cell_row_matches;

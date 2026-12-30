@@ -74,7 +74,7 @@ pub(super) fn compile_relationship_subquery<'a>(
         reads,
     )?;
     if matches!(rel.kind, RelationshipKind::BelongsTo) {
-        let row = reads.open(target.schema);
+        let row = reads.open(target.schema, path_prefix, false);
         let (projection, evidence, nested) = compile_object_projection(
             target,
             row,
@@ -87,7 +87,7 @@ pub(super) fn compile_relationship_subquery<'a>(
             depth,
         )?;
         let rows = target.visible_rows(
-            row,
+            Some(row),
             &alias,
             &link,
             selection.args.get("where"),

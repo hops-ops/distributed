@@ -7,6 +7,7 @@
 
 use async_graphql::Value;
 
+use crate::graphql::live_engine::Link;
 use crate::graphql::surface::{model_has_client_normalized_identity, SurfaceModel};
 use crate::microsvc::Session;
 use crate::table::{
@@ -14,7 +15,7 @@ use crate::table::{
 };
 
 use super::super::engine::EngineInner;
-use super::reads::{Linked, Reads};
+use super::reads::Reads;
 use super::CompileError;
 
 /// Ties a scan to what encloses it: an optional `JOIN` (many-to-many through
@@ -25,7 +26,7 @@ pub(super) struct ScanLink {
     pub(super) join: String,
     pub(super) on: String,
     /// How a live read is told that a row meets `on`.
-    pub(super) linked: Option<Linked>,
+    pub(super) linked: Option<Link>,
 }
 
 /// One step along a relationship: the rows of `schema` that go with a row of
@@ -119,7 +120,7 @@ impl<'a> ModelScan<'a> {
         })?;
         let hops = hops(self.inner, self.schema, rel)?;
         let link = relationship_link(&hops, alias, target_alias, join_alias, &mut reads.tables);
-        let linked = reads.descend(scan, &hops, alias, join_alias)?;
+        let linked = reads.descend(scan, &hops)?;
         Ok((target, ScanLink { linked, ..link }))
     }
 
@@ -169,7 +170,7 @@ pub(super) fn hops<'a>(
     rel: &RelationshipDef,
 ) -> Result<Vec<Hop<'a>>, CompileError> {
     let internal = |error: crate::table::TableStoreError| CompileError::internal(error.to_string());
-    let schema = |model: &str| inner.catalog.get(model).map(|entry| &entry.schema);
+    let schema = |model: &str| inner.catalog.get(model).map(|entry| &*entry.schema);
     let target = schema(&rel.target_model)
         .ok_or_else(|| format!("rel target `{}` not in catalog", rel.target_model))?;
     let hops = if matches!(rel.kind, RelationshipKind::ManyToMany) {

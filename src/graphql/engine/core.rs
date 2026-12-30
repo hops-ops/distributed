@@ -211,7 +211,7 @@ impl From<&str> for GraphqlBuildError {
 
 #[derive(Clone)]
 pub(crate) struct CatalogEntry {
-    pub schema: TableSchema,
+    pub schema: Arc<TableSchema>,
     pub exposed: bool,
 }
 
