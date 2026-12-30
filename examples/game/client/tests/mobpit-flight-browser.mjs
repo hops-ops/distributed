@@ -79,6 +79,13 @@ test('an unoccupied aircraft only accepts a pilot beside its door and returns to
 		const peer = await openPit(h, 'webgpu', 'Sol', AIRFIELD_ZONE, {}, undefined, screen);
 		await Promise.all([page, peer.page].map(onDeck));
 		assert.ok(await page.locator('.fp-launch').isHidden(), 'airfield controls own the overlay');
+		// Local lighting stays with this pilot and can be changed on foot.
+		await stick(page, 0, 0, 14);
+		await page.locator('.ks-dusk[aria-pressed=true]').waitFor();
+		await stick(page);
+		assert.equal(await peer.page.locator('.ks-dusk').getAttribute('aria-pressed'), 'false');
+		await page.keyboard.press('l');
+		await page.locator('.ks-dusk[aria-pressed=false]').waitFor();
 		await stick(page, 0, 0, 3);
 		await page.waitForTimeout(900);
 		await phase(page, 0);

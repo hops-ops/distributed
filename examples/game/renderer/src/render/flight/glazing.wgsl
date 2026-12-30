@@ -74,7 +74,7 @@ fn glazing(dry:vec4<f32>,s:VertexOut,st:AirframeState,heli:bool,aa:f32)->vec4<f3
     let sum=large+.665*fine*(1.-smoothstep(.001,.004,aa));
     let coverage=film*(1.-smoothstep(.0023,.012,aa));
     let opacity=min(.876,sum.y*.842)*coverage;
-    let tint=vec3(.84,.928,1.131)*sum.x/max(.01,sum.y);
+    let tint=vec3(.84,.928,1.131)*mix(flight.light.yzw,vec3(1.),.309)*sum.x/max(.01,sum.y);
     let alpha=opacity+dry.a*(1.-opacity);
     let color=dry.rgb*dry.a*(1.-opacity)+tint*opacity;
     return vec4(color/max(.001,alpha),alpha);

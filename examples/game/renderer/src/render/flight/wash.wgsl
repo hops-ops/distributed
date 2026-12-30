@@ -77,5 +77,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let slip=(1.-smoothstep(.117,.77,state.rotor.w))*smoothstep(10.,26.,state.air.x);
     let amount=(1.-smoothstep(.04,.94,r))*(.32+grain)*select(state.rotor.y,slip*1.45,tyre);
     let vapor=select(mist,vec3(.853,.864,.87),tyre);
-    return vec4(select(vapor,plume,wreck),amount*select(.039,.325,wreck));
+    return vec4(select(vapor*flight.light.yzw,plume,wreck),amount*select(.039,.325,wreck));
 }

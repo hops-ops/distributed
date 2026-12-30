@@ -110,6 +110,7 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 	setSky(color: number, tint: number, clearM: number, fadeM: number, light: number, flash: number, dtMs: number): void;
 	setTint(tint: number): void;
 	setWeather(phase: number): void;
+	setFlightDusk(dusk: boolean): void;
 	setLod(on: boolean): void;
 	shake(x: number, y: number, roll: number): void;
 	struck(): number;
@@ -1347,8 +1348,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		}
 		const live = pit.world()?.weather ?? 0;
 		const weather = field?.weather(live, view, living?.read()) ?? live;
-		view.setWeather(weather);
-		if (!habitats) {
+		if (flight) view.setFlightDusk(flight.dusk);
+		else view.setWeather(weather);
+		if (!habitats && !flight) {
 			const sky = roomSkyAt(weather === 7 ? 1 : weather >= 4 ? 2 : weather, roomLayout?.bossDistance ?? 6);
 			const hex = Number.parseInt(sky.clear.slice(1), 16);
 			const color = [16, 8, 0].reduce((value, shift) => value | (Math.round(((hex >> shift) & 255) * (1 - 0.25 * sky.near)) << shift), 0);

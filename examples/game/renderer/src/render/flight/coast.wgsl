@@ -225,7 +225,7 @@ fn coastMirror(xz:vec2<f32>,ray:vec3<f32>)->vec3<f32>{
     }
     let edge=smoothstep(-.019,.034,skyline-ray.y)*smoothstep(.003,.047,skyline);
     let hills=mix(vec3(.077,.146,.158),vec3(.321,.407,.453),1.-smoothstep(.045,.38,skyline));
-    return mix(sky,hills,edge);
+    return mix(sky,hills*flight.light.yzw,edge);
 }
 
 fn ocean(s:VertexOut,grain:f32,foot:f32)->vec3<f32>{
@@ -254,19 +254,20 @@ fn ocean(s:VertexOut,grain:f32,foot:f32)->vec3<f32>{
     let n=normalize(vec3(slope.x,1.,slope.y));
     let mirror=reflect(-toEye,n);
     let glare=max(0.,dot(SUN,mirror));
-    let light=GOLD*(.25*pow(glare,63.)+2.04*pow(glare,735.));
+    let key=mix(GOLD,vec3(.443,.594,.806),flight.light.x);
+    let light=key*(.25*pow(glare,63.)+2.04*pow(glare,735.));
     let reef=exp(-.178*depth)*(.811+chop*.32);
     let scattering=(.79+.35*chop)*(.96+.044*wave);
     let sea=mix(vec3(.026,.178,.248),vec3(.149,.594,.528),reef)*scattering;
     let fresnel=.055+.63*pow(1.-clamp(dot(n,toEye),0.,1.),4.4);
     let reflection=coastMirror(p,mirror);
-    let rgb=mix(sea,reflection,fresnel)+light;
+    let rgb=mix(sea*flight.light.yzw,reflection,fresnel+.058*flight.light.x)+light;
     let wash=sin(2.7*depth-1.84*t+4.1*chop);
     let froth=.39*wave+.61*chop+.19*wash;
     foam+=(1.-smoothstep(.003,3.61,depth))*smoothstep(.32,.61,froth);
     foam+=smoothstep(.78,.96,wave)*smoothstep(.65,.86,chop)*.64;
     let salt=clamp(foam*1.3,0.,1.);
-    return mix(rgb,vec3(.841,.906,.855),salt*.90)+(grain-.5)*.014;
+    return mix(rgb,vec3(.841,.906,.855)*flight.light.yzw,salt*.90)+(grain-.5)*.014;
 }
 
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
@@ -368,13 +369,13 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let ambient=vec3(.446,.558,.677)*(.63+.37*n.y)*occlusion;
     let direct=vec3(1.16,.952,.696)*bank*visible*diffuse;
     let glint=pow(max(0.,dot(reflect(-viewDirection,n),SUN)),23.)*.091;
-    var rgb=color*(ambient+direct)+glint*visible;
+    var rgb=(color*(ambient+direct)+glint*visible)*flight.light.yzw;
     if hard && r<144. {
         let mirror=reflect(-viewDirection,n);
         let fres=pow(max(0.,1.-viewDirection.y),4.);
         let spec=pow(max(0.,dot(mirror,SUN)),155.);
         let sheen=.034+.218*moisture;
-        let rain=mirroredSky(s.position,mirror)*(.64+.36*visible)+GOLD*spec*visible*.911;
+        let rain=mirroredSky(s.position,mirror)*(.64+.36*visible)+GOLD*spec*visible*.911*flight.light.yzw;
         rgb=mix(rgb,rain,sheen*(.117+.883*fres));
         for(var i=0u;i<4u;i++){
             let plane=flight.craft[i];
@@ -383,7 +384,18 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             rgb*=1.-.43*exp(-fall-.87*abs(plane.site.y-s.position.y));
         }
     }
-    rgb+=lamps.y*(.47+.72*color)*GOLD;
+    if flight.light.x>0. && hard {
+        let spill=apronFlood(s.position,n,viewDirection);
+        rgb+=spill*(color+.036)*flight.light.x;
+        if market {
+            let streets=vec2(repeatLine(district.x/40.),repeatLine(district.y/40.))*40.;
+            let crossing=streets-vec2(3.87);
+            let pool=exp(-.038*dot(crossing,crossing));
+            rgb+=vec3(.384,.221,.079)*flight.light.x*pool;
+        }
+    }
+    rgb+=lamps.y*(.47+.72*color)*GOLD*(1.+1.62*flight.light.x);
+    rgb+=lamps.z*vec3(1.,.722,.416)*(color+.21)*flight.light.x;
     rgb+=(spark(s.clip.xy)-.5)*.011;
     return vec4(veil(rgb,s.position),1.);
 }

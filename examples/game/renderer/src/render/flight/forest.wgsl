@@ -81,5 +81,5 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let trunk=vec3(.138,.109,.073)*(.64+.42*frost);
     let rgb=select(leaf,trunk,bark && (gap<.41 || limit<.06));
     let sky=ridgeLight(s.position);
-    return vec4(veil(rgb*(.372*sky.y+.61*sky.x*cloudShadow(tree.xyz)),s.position),1.);
+    return vec4(veil(rgb*flight.light.yzw*(.372*sky.y+.61*sky.x*cloudShadow(tree.xyz)),s.position),1.);
 }

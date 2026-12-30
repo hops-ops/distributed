@@ -72,5 +72,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let light=sunlit(p,vec3(0.,1.,0.))*cloudShadow(p)*sky.x*lamps.x;
     let transmission=pow(clamp(dot(normalize(p-u.camera.xyz),SUN),0.,1.),5.);
     let rim=vec3(.416,.313,.071)*h*h*transmission*light;
-    return vec4(veil(leaf*(vec3(.41,.483,.626)*sky.y+light*vec3(.667,.552,.327))+rim+lamps.y*GOLD*leaf,p),1.);
+    return vec4(veil((leaf*(vec3(.41,.483,.626)*sky.y+light*vec3(.667,.552,.327))+rim)*flight.light.yzw
+        +(lamps.y+lamps.z*flight.light.x)*GOLD*leaf,p),1.);
 }

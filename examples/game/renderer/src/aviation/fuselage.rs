@@ -156,6 +156,15 @@ pub(super) fn skin(kind: Kind, frame: &mut Airframe, hull: &mut Surface, glass: 
         let axis = at(x + 0.001, t) - at(x - 0.001, t);
         side.cross(axis).normalize_or(V::Y)
     };
+    // The fixed roof rail carries a battery-backed courtesy lamp.
+    // Its aperture remains above the moving door even at full travel.
+    let lens = at((back + front) * 0.5, 0.36) - V::Y * 0.045;
+    hull.block(lens, v(0.264, 0.082, 0.091), SEAL);
+    hull.block(
+        lens - V::Y * 0.043,
+        v(0.216, 0.017, 0.077),
+        Paint(0xffd49b, 0.),
+    );
     let mut door = Surface::default();
     let mut panel = Surface::default();
     let shell = if heli { BODY } else { ENAMEL };

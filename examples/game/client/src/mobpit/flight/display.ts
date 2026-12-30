@@ -106,6 +106,11 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			<div><small>Mob Pit &nbsp; / &nbsp; Airfield</small><strong>Kestrel Sound</strong></div>
 		</header>
 		<nav>
+			<button class="ks-dusk" type="button" aria-label="Dusk lighting" aria-pressed="false" aria-keyshortcuts="L" title="Fly at dusk (L)">
+				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" width="19" height="19" aria-hidden="true">
+					<path d="M20.5 14.3A9 9 0 0 1 9.7 3.5a8.9 8.9 0 1 0 10.8 10.8Z"/><path d="M16 3v6m-3-3h6"/>
+				</svg>
+			</button>
 			<button class="ks-volume" type="button" aria-label="Sound" aria-pressed="false" title="Sound">
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" width="19" height="19" aria-hidden="true">
 					<path d="M2 9h4l6-5v16l-6-5H2z"/><path class="ks-waves" d="M15 8q4 4 0 8m3-11q7 7 0 14"/><path class="ks-silent" d="m16 9 6 6m-6 0 6-6"/>
@@ -215,6 +220,15 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 	let selected = false;
 	let lastSlot = 0;
 	let hasFlown = false;
+	const lighting = el('.ks-dusk');
+	let dusk = false;
+	let padDusk = false;
+	const toggleDusk = () => {
+		dusk = !dusk;
+		lighting.setAttribute('aria-pressed', String(dusk));
+		lighting.title = dusk ? 'Fly in daylight (L)' : 'Fly at dusk (L)';
+	};
+	lighting.addEventListener('click', () => { toggleDusk(); lighting.blur(); }, { signal });
 	let padNext = false;
 	let padUse = false;
 	let atGate = false;
@@ -237,10 +251,12 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 	window.addEventListener('keydown', (event) => {
 		if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || root.hidden) return;
 		if (event.code === 'KeyH') toggle();
+		if (event.code === 'KeyL') toggleDusk();
 		if (event.code === 'KeyM') cycle();
 		if (event.code === 'KeyF') enterMarket();
 	}, { signal });
 	return {
+		get dusk() { return dusk; },
 		destination() { return waypoints[next]; },
 		visible(visible: boolean) {
 			if (root.hidden === visible) {
@@ -270,6 +286,9 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			const up = padPressed(12);
 			if (up && !padNext) cycle();
 			padNext = up;
+			const left = padPressed(14);
+			if (left && !padDusk && !root.hidden) toggleDusk();
+			padDusk = left;
 			const gate = market ? arrivals(s) : undefined;
 			atGate = !!gate?.enter;
 			const use = padPressed(3);

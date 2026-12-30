@@ -22,7 +22,8 @@ body.ks-field .webgpu-hud { z-index: 24; }
 .ks.ks-clean nav { display: flex; opacity: 0; }
 .ks.ks-clean nav:is(:hover,:focus-within) { opacity: 1; }
 .ks.ks-clean nav > :not(.ks-guide), .ks .ks-volume[aria-pressed=true] .ks-silent, .ks .ks-volume[aria-pressed=false] .ks-waves { display: none; }
-.ks-volume svg { filter: drop-shadow(0 1px 3px #0912199a); }
+.ks nav .ks-dusk[aria-pressed=true] { color: var(--sun); }
+.ks-dusk svg, .ks-volume svg { filter: drop-shadow(0 1px 3px #0912199a); }
 .ks header, .ks nav, .ks-controls, .ks-prompt, .ks-nav, .ks-data, .ks-engine, .ks-marker { display: flex; align-items: center; }
 .ks header, .ks nav, .ks-controls, .ks-prompt, .ks-nav, .ks-instruments, .ks-compass, .ks-marker { position: absolute; }
 .ks header, .ks nav { top: var(--gap); gap: 14px; }
@@ -90,6 +91,7 @@ body.ks-field .webgpu-hud { z-index: 24; }
 }
 @media (max-width: 700px) {
 	.ks-emblem, .ks nav .ks-guide, .ks-flying header { display: none; }
+	.ks nav { gap: 8px; }
 	.ks-compass { width: 60vw; }
 	.ks-controls { bottom: 12px; left: var(--gap); }
 	.ks-flying .ks-controls { max-width: none; }

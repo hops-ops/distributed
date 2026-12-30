@@ -148,7 +148,7 @@ async fn sheet(gpu: &GpuApp) -> Result<GpuBuffer, String> {
 }
 
 // Six vec4s per tail number, consecutive to permit one upload.
-const HEADER: usize = 12 + 4 * airfield::Wind::SHOWERS.len();
+const HEADER: usize = 16 + 4 * airfield::Wind::SHOWERS.len();
 const AIRFRAME: usize = 24;
 const WORDS: usize = HEADER + AIRFRAME * COUNT;
 
@@ -172,14 +172,20 @@ pub(super) struct World {
     walker: V,
     walking: bool,
     time: f64,
+    pub(super) dusk: bool,
+    evening: f64,
     rig: camera::Rig,
     seed: u32,
 }
 
 impl World {
     pub async fn new(gpu: &mut GpuApp) -> Result<Self, String> {
-        let frame = GpuBuffer::zeroed(gpu.renderer(), (WORDS * 4) as u64, BufferAccess::Uniform)
-            .map_err(error)?;
+        let frame = GpuBuffer::zeroed(
+            gpu.renderer(),
+            (WORDS * 4 + scenery::FLOOD_PAIRS * 16) as u64,
+            BufferAccess::Uniform,
+        )
+        .map_err(error)?;
         let forest = GpuBuffer::zeroed(
             gpu.renderer(),
             (scenery::TREE_LIMIT * 16) as u64,
@@ -213,14 +219,17 @@ impl World {
         blades.write(gpu.renderer(), 0, bytes).map_err(error)?;
         let coating = [&frame, &chart.posts, &skin, &blades];
         let grove = [&frame, &chart.posts, &forest];
-        let (shade, sky_program, trees_program, grass_program, mut paint) = futures_util::try_join!(
+        let (shade, sky_program, trees_program, grass_program, mut paint, optics, mut terminal) = futures_util::try_join!(
             sea::TreeShade::new(gpu, &chart.posts, &forest),
             clouds.material(gpu, include_str!("flight/sky.wgsl"), &frame_only),
             clouds.material(gpu, aviation::TREE_MATERIAL, &grove),
             clouds.material(gpu, aviation::GRASS_MATERIAL, &land),
             clouds.material(gpu, aviation::AIRCRAFT_MATERIAL, &coating),
+            clouds.material(gpu, aviation::GLASS_MATERIAL, &coating),
+            clouds.material(gpu, aviation::TERMINAL_MATERIAL, &land),
         )?;
         paint.depth = Some(Arc::new(shadow));
+        terminal.depth = paint.depth.clone();
         let ground = clouds
             .material(
                 gpu,
@@ -310,7 +319,20 @@ impl World {
                 ..Pass::default()
             },
         )?;
-        let (apron, lights) = scenery::airport();
+        let scenery::Airport {
+            terminal: apron,
+            lenses: lights,
+            floods,
+        } = scenery::airport();
+        // Static tail of the frame. Subsequent writes update only the
+        // clock, weather, route and moving parts, leaving the fixtures alone.
+        frame
+            .write(
+                gpu.renderer(),
+                (WORDS * 4) as u64,
+                bytemuck::cast_slice(&floods),
+            )
+            .map_err(error)?;
         spawn(
             gpu,
             root,
@@ -329,7 +351,7 @@ impl World {
                 gpu,
                 root,
                 Arc::clone(&apron),
-                &paint,
+                &terminal,
                 Pass {
                     shadow: true,
                     ..Pass::default()
@@ -352,7 +374,7 @@ impl World {
                 .into_iter()
                 .filter(|s| kind(s.slot) == variant)
             {
-                fleet.push(Aircraft::new(gpu, home, &batches, &paint, &wake)?);
+                fleet.push(Aircraft::new(gpu, home, &batches, &paint, &optics, &wake)?);
             }
         }
         fleet.sort_by_key(|v| v.slot);
@@ -392,6 +414,8 @@ impl World {
             walker: V::ZERO,
             walking: false,
             time: 0.,
+            dusk: false,
+            evening: 0.,
             rig: Default::default(),
             seed: 0,
         })
@@ -561,13 +585,37 @@ impl World {
         let (focus, eye, cockpit) =
             self.rig
                 .apply(gpu, self.seed, view, &self.fleet, self.own, dt)?;
+        // Keep the lunar key aligned with the sun. The ridgeline and
+        // paged canopy projections then remain valid at both times of day.
+        let target = f64::from(self.dusk);
+        self.evening = if view.reduced {
+            target
+        } else {
+            self.evening + (target - self.evening).clamp(-dt, dt)
+        };
+        let dusk = ramp(0., 1., self.evening);
+        let fill = gpu.hemi_node();
+        if let NodeKind::Light(Light::Hemisphere { sky, intensity, .. }) =
+            &mut gpu.scene_mut().get_mut(fill).map_err(error)?.kind
+        {
+            *sky = Color(V::splat(1.).lerp(V::new(0.52, 0.61, 1.), dusk));
+            *intensity = 0.65 - 0.42 * dusk;
+        }
         let sun = gpu.sun_node();
         let light = gpu.scene_mut().get_mut(sun).map_err(error)?;
         // Keep a fixed grid in the plane of the shadow map to avoid crawl.
         let center = (focus * 12.).round() / 12.;
         light.position = center + V::new(-56., 38., 39.);
-        if let NodeKind::Light(Light::Directional { target, .. }) = &mut light.kind {
+        if let NodeKind::Light(Light::Directional {
+            target,
+            color,
+            intensity,
+            ..
+        }) = &mut light.kind
+        {
             *target = center;
+            *color = Color(V::new(1., 0.905, 0.79).lerp(V::new(0.56, 0.73, 1.), dusk));
+            *intensity = std::f64::consts::PI * (0.84 - 0.62 * dusk);
         }
         gpu.scene_mut().get_mut(self.sky).map_err(error)?.position = eye;
         let ground = islands::terrain(self.seed, eye.x as f32, -eye.z as f32);
@@ -583,7 +631,11 @@ impl World {
         words[10] = range.start as f32;
         let rain = airfield::Wind::rain(eye.x as f32, -eye.z as f32);
         words[11] = rain;
-        words[12..HEADER].copy_from_slice(airfield::Wind::SHOWERS.as_flattened());
+        // Light multipliers live in display space like the aviation
+        // swatches. Preserve their exact values at noon.
+        let fill = V::splat(1.).lerp(V::new(0.222, 0.317, 0.487), dusk);
+        words[12..16].copy_from_slice(&[dusk as f32, fill.x as f32, fill.y as f32, fill.z as f32]);
+        words[16..HEADER].copy_from_slice(airfield::Wind::SHOWERS.as_flattened());
         gpu.scene_mut().get_mut(self.rain).map_err(error)?.visible =
             self.ready && rain > 0.001 && !view.reduced;
         words[..4].copy_from_slice(&[

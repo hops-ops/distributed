@@ -28,6 +28,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let fade=smoothstep(near,near+.8,dist)*(1.-smoothstep(6.,13.,dist));
     let light=max(0.,dot(SUN,d)/max(.01,dist));
     let streak=exp(-2.2*s.uv1.y*s.uv1.y-3.*s.uv1.x*s.uv1.x);
-    let energy=.163+.069*light;
+    let energy=(.163+.069*light)*(1.-.5*flight.light.x);
     return vec4(vec3(.714,.857,.963)+GOLD*.12*light,energy*streak*fade*flight.track.w);
 }

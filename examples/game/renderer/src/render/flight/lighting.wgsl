@@ -41,17 +41,56 @@ fn landingPool(local:vec3<f32>,heli:bool)->f32{
     return beam*(.192+2.3/(9.+.32*dot(v,v)))*(1.-smoothstep(9.,31.,v.x));
 }
 
-fn airfieldLights(p:vec3<f32>)->vec2<f32>{
+// A long lens in the upper jamb. The beam points down the step and
+// back into the cabin. The switch follows the door, even before start.
+fn stepLight(local:vec3<f32>,heli:bool,open:f32)->f32{
+    let lamp=select(vec3(.175,2.096,.347),vec3(.57,2.268,.437),heli);
+    let delta=local-lamp;
+    let q=delta.xz*vec2(1.,.752)+delta.y*vec2(-.07,.319);
+    let fall=dot(q,q)/(.123+.264*delta.y*delta.y);
+    let shade=smoothstep(-.05,.186,-delta.y);
+    return smoothstep(.012,.344,open)*shade*exp(-1.49*fall)/(1.+.47*delta.y*delta.y);
+}
+
+fn airfieldLights(p:vec3<f32>)->vec3<f32>{
     var sun=1.;
     var spill=0.;
+    var step=0.;
     for(var i=0u;i<4u;i++){
         let st=flight.craft[i];
         let d=p-st.site.xyz;
-        if st.engine.z<.16 || dot(d,d)>1156. {continue;}
+        if dot(d,d)>1156. || (st.engine.z<.16 && st.air.w<.01) {continue;}
         let heli=(i%2u)==0u;
         let local=aircraftFrame(d,st);
+        if st.air.w>.01 {step+=stepLight(local,heli,st.air.w);}
         if heli {sun*=rotorShade(local,aircraftFrame(SUN,st),st);}
-        spill+=landingPool(local,heli)*smoothstep(.16,.53,st.engine.z);
+        let powered=smoothstep(.16,mix(.53,.238,flight.light.x),st.engine.z);
+        spill+=landingPool(local,heli)*powered;
     }
-    return vec2(sun,spill);
+    return vec3(sun,spill,step);
+}
+
+// Hangar floodlights. Exact centres shared with the housings, no
+// additional shadow passes. Nearly all the coast is outside their reach.
+fn apronFlood(p:vec3<f32>,n:vec3<f32>,view:vec3<f32>)->vec3<f32>{
+    if p.y>42. {return vec3(0.);}
+    var energy=0.;
+    let spec=reflect(-view,n);
+    for(var i=0u;i<9u;i++){
+        let pair=flight.pairs[i];
+        let v=pair.xyz-p;
+        if dot(v,v)>1900. || v.y< -.37 {continue;}
+        let halfSpan=vec3(max(0.,pair.w),0.,max(0.,-pair.w));
+        for(var j=0u;j<2u;j++){
+            let delta=v+select(-halfSpan,halfSpan,j==1u);
+            let sq=max(.01,dot(delta,delta));
+            let dir=delta*inverseSqrt(sq);
+            let spread=smoothstep(.056,.49,dir.y);
+            let diffuse=max(dot(dir,n),0.);
+            let glint=pow(max(dot(dir,spec),0.),35.);
+            let gain=spread*(1.-smoothstep(303.,993.,sq));
+            energy+=gain*(.187+diffuse+glint*2.85)*31./(11.+sq);
+        }
+    }
+    return min(vec3(1.61),vec3(1.,.703,.387)*energy);
 }

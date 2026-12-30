@@ -78,6 +78,7 @@ impl Aircraft {
         home: Stand,
         geometry_set: &[(Part, Arc<BufferGeometry>)],
         program: &Program,
+        optics: &Program,
         wake: &Program,
     ) -> Result<Self, String> {
         let root = gpu.insert_group();
@@ -92,7 +93,7 @@ impl Aircraft {
                 gpu,
                 root,
                 Arc::clone(g),
-                program,
+                if glass { optics } else { program },
                 Pass {
                     slot,
                     glass,

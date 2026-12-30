@@ -474,6 +474,15 @@ impl PitRenderer {
         }
     }
 
+    /// Local visibility choice. The two wind fields, showers and flight
+    /// physics are identical for all pilots, including observers on foot.
+    #[wasm_bindgen(js_name = setFlightDusk)]
+    pub fn set_flight_dusk(&self, dusk: bool) {
+        if let Some(field) = &mut self.inner.borrow_mut().airfield {
+            field.dusk = dusk;
+        }
+    }
+
     /// Choose a local cloud formation. Rainfall and winds stay authoritative.
     #[wasm_bindgen(js_name = setClouds)]
     pub fn set_clouds(&self, formation: u8) {

@@ -335,7 +335,16 @@ An occupied seat stays with its pilot until they land and get out.
 | Cycle navigation target | M | D-pad up |
 | Engage or disconnect cruise in flight | J | D-pad right |
 | Enter the market on foot at Coppercross arrivals | F | Y |
+| Toggle dusk lighting | L or moon icon | D-pad left |
 | Hide / show flight display | H | |
+
+**Dusk.** Try the East Channel crossing with the flight display hidden.
+Look for white edge lights, the green threshold and red lights at the far
+end of the strip. Green rings mark the helipads. At Cape Light a rotating
+beacon identifies the headland. The step light follows the door and the
+instrument backlights come on when seated. Lighting is local to your view.
+Other pilots can fly in daylight with the same weather, traffic and runway
+positions.
 
 **First helicopter trip.** Wait for rotor speed, raise collective and
 clear the roofline. Releasing the triggers holds altitude once the climb
@@ -455,7 +464,12 @@ impact or ditching brings the pilot back to the apron on foot after rescue.
   supplies the shower footprints to the map, atmosphere and aircraft.
   The GPU projects the rain over the actual sight line. The moving blades
   and the [cleared arcs](src/render/flight/glazing.wgsl) follow the same
-  curved glass as the procedural shell.
+  curved glass as the procedural shell. The airframe, transparent parts
+  and [airport](src/render/flight/terminal.wgsl) use separate programs
+  to keep the instrument code out of the glazing and buildings. At dusk
+  the moon shares the daytime shadow direction. The ground and aircraft
+  use the same nine pairs of [floodlights](src/render/flight/lighting.wgsl)
+  as the hangars and arrivals canopy.
   One indexed 8 × 8 tile repeats over the land. The vertex shader reads
   each instance's grid coordinates, height and slope. A [compute pass](src/render/flight/horizon.wgsl)
   traces the sun and sky visibility and computes normals once per field.

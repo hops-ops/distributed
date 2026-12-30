@@ -220,6 +220,25 @@ pub const LAND_MATERIAL: &str = concat!(
     include_str!("render/flight/coast.wgsl")
 );
 
+pub const TERMINAL_MATERIAL: &str = concat!(
+    include_str!("render/flight/grid.wgsl"),
+    include_str!("render/flight/chart.wgsl"),
+    include_str!("render/flight/lighting.wgsl"),
+    include_str!("render/flight/metal.wgsl"),
+    include_str!("render/flight/terminal.wgsl")
+);
+
+pub const GLASS_MATERIAL: &str = concat!(
+    include_str!("render/flight/grid.wgsl"),
+    include_str!("render/flight/chart.wgsl"),
+    include_str!("render/flight/lighting.wgsl"),
+    include_str!("render/flight/metal.wgsl"),
+    include_str!("render/flight/finish.wgsl"),
+    include_str!("render/flight/glazing.wgsl"),
+    include_str!("render/flight/motion.wgsl"),
+    include_str!("render/flight/optics.wgsl")
+);
+
 pub const AIRCRAFT_MATERIAL: &str = concat!(
     include_str!("render/flight/grid.wgsl"),
     include_str!("render/flight/chart.wgsl"),
@@ -227,6 +246,8 @@ pub const AIRCRAFT_MATERIAL: &str = concat!(
     include_str!("render/flight/lighting.wgsl"),
     include_str!("render/flight/finish.wgsl"),
     include_str!("render/flight/glazing.wgsl"),
+    include_str!("render/flight/motion.wgsl"),
+    include_str!("render/flight/metal.wgsl"),
     include_str!("render/flight/paint.wgsl")
 );
 
@@ -277,6 +298,8 @@ var<private> vertex_instance_index:u32;
             ),
             &canopy,
             &material(AIRCRAFT_MATERIAL, 4),
+            &material(TERMINAL_MATERIAL, 2),
+            &material(GLASS_MATERIAL, 4),
             &material(GRASS_MATERIAL, 2),
             &material(LAND_MATERIAL, 5),
             &material(TREE_MATERIAL, 3),
@@ -396,14 +419,31 @@ var<private> vertex_instance_index:u32;
         assert_eq!(tile.indices.len(), 8 * 8 * 6);
         validate(&scenery::water());
         validate(&scenery::tuft());
-        let (airport, approach) = scenery::airport();
-        validate(&airport);
+        let airport = scenery::airport();
+        validate(&airport.terminal);
+        let approach = airport.lenses;
+        for [_, y, _, span] in airport.floods {
+            assert!(y > 3. && span.abs() > 4.);
+        }
         let city = scenery::coppercross(game_sim::mobpit::DEFAULT_SEED);
         validate(&city);
         assert!(city.uv.as_chunks::<2>().0.iter().any(|uv| uv[0] == 29.));
         validate(&approach);
         // Four slope lights and nine inset threshold lights on each end.
-        assert_eq!(approach.indices.len(), 10 * (4 + 9) * 6);
+        let count = |tag: f32| {
+            approach
+                .uv
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .filter(|v| v[0] == tag)
+                .count()
+                / 4
+        };
+        assert_eq!(count(4.), 10 * 9);
+        assert_eq!(count(0.) + count(1.) + count(2.) + count(3.), 10 * 4);
+        assert_eq!(count(41.), 5 * 12, "all five pads have a perimeter");
+        assert_eq!(count(44.), 2 * scenery::FLOOD_PAIRS);
         validate(&scenery::fir());
     }
 

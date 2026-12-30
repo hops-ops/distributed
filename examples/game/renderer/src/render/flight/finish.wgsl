@@ -68,6 +68,7 @@ fn apronReflection(at:vec3<f32>,ray:vec3<f32>,background:vec3<f32>)->vec3<f32>{
             let mullion=smoothstep(.0,.074,repeatLine(panel*.45));
             let wall=mix(sky,vec3(.084,.143,.165),mullion*stripe(upper-.697,.098,.022));
             tint=mix(wall,vec3(.787,.282,.092),stripe(upper-.904,.043,.019))*.76;
+            tint=tint*flight.light.yzw+vec3(.617,.387,.149)*mullion*stripe(upper-.697,.098,.022)*flight.light.x;
         }
     }
     return mix(tint,background,smoothstep(48.,104.,best));

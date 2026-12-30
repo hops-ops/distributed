@@ -238,8 +238,17 @@ pub fn fir() -> Surface {
     m
 }
 
-pub fn airport() -> (Surface, Surface) {
+pub const FLOOD_PAIRS: usize = 9;
+pub struct Airport {
+    pub terminal: Surface,
+    pub lenses: Surface,
+    pub floods: [[f32; 4]; FLOOD_PAIRS],
+}
+
+pub fn airport() -> Airport {
     let mut m = Surface::default();
+    let mut guidance = lights::approaches(&mut m);
+    let mut floods = Vec::with_capacity(FLOOD_PAIRS);
     let siding = Paint(0xb8bdb4, 30.);
     let roof = Paint(0x34424b, 30.);
     let curb = Paint(0x98968e, 31.);
@@ -264,7 +273,7 @@ pub fn airport() -> (Surface, Surface) {
             -h.center[1] as f64,
         );
         if matches!(i, 2 | 9) {
-            tower(&mut m, base);
+            tower(&mut m, &mut guidance, base);
             continue;
         }
         let south = !(2..5).contains(&i);
@@ -281,6 +290,13 @@ pub fn airport() -> (Surface, Surface) {
         let height = f64::from(h.height);
         let eave = height * 0.794;
         let p = |a: f64, b: f64, c: f64| base + x * a + y * b + z * c;
+        floods.push(flood_pair(
+            &mut m,
+            &mut guidance,
+            p(0., eave - 0.33, d + 0.45),
+            x * (0.701 * w),
+            z,
+        ));
         m.oriented(
             p(0., eave * 0.5, 0.),
             [x * w * 2., y * eave, z * d * 2.],
@@ -521,60 +537,93 @@ pub fn airport() -> (Surface, Surface) {
         }
     }
     apron::furnish(&mut m);
-    // Recessed white edge lights, blue apron lamps and the threshold bar.
+    // Apron and taxiway lights live in the same transparent draw as
+    // the angular approach lenses. Their bulbs are part of the solid mesh.
     for side in [-1., 1.] {
-        for (rect, deck) in [
-            (west::BREAKWATER, west::BREAKWATER_DECK),
-            (west::COPPERCROSS, west::DECK),
-        ] {
-            let [l, b, r, t] = rect.map(f64::from);
-            for i in 0..=((r - l) / 18.) as usize {
-                let z = if side > 0. { -b + 0.28 } else { -t - 0.28 };
-                lamp(&mut m, v(l + 18. * i as f64, f64::from(deck), z), WHITE);
-            }
-        }
-        for i in 0..=30 {
-            lamp(&mut m, v(2070. + i as f64 * 18., 24., 10.28 * side), WHITE);
-        }
-        for i in 0..=24 {
-            let a = v(i as f64 * 18., 0., 8.27 * side);
-            lamp(&mut m, a, WHITE);
-            if i < 20 {
-                lamp(
-                    &mut m,
-                    v(603. + 9.28 * side, 18., -336. - 18. * i as f64),
-                    WHITE,
-                );
-            }
-        }
+        let blue = Paint(0x2587ea, 14.);
         for i in 0..=6 {
+            let x = -42. + i as f64 * 10.;
+            let z = if side > 0. { 22.3 } else { -16.3 };
+            lamp(&mut m, &mut guidance, v(x, 0., z), blue);
+        }
+        for i in 0..=3 {
+            let z = -1636. - i as f64 * 9.4;
             lamp(
                 &mut m,
-                v(
-                    -42. + i as f64 * 10.,
-                    0.,
-                    side * if side > 0. { 22.3 } else { 16.3 },
-                ),
-                Paint(0x2587ea, 14.),
+                &mut guidance,
+                v(-16320. + side * 10.25, west::DECK.into(), z),
+                blue,
             );
         }
     }
+    for slot in [0, 2] {
+        let stand = game_sim::mobpit::airfield::HOME[slot];
+        pad_lights(&mut m, &mut guidance, [stand.x, stand.y, stand.z]);
+    }
+    pad_lights(&mut m, &mut guidance, west::PAD);
+    // Two lights on the lip of the projecting Coppercross canopy.
+    let [x, y] = west::TERMINAL.center.map(f64::from);
+    floods.push(flood_pair(
+        &mut m,
+        &mut guidance,
+        v(x, f64::from(west::DECK) + 3.47, -y + 12.49),
+        V::X * 5.4,
+        V::Z,
+    ));
     let [x, y] = west::BEACON.center.map(f64::from);
     mast(
         &mut m,
+        &mut guidance,
         v(x, west::BREAKWATER_DECK.into(), -y),
         west::BEACON.height.into(),
     );
-    let guidance = lights::approaches(&mut m);
-    headlands::build(&mut m);
+    headlands::build(&mut m, &mut guidance);
     // Wind cone and fabric ribs. Its free end waves in the vertex shader.
     for sock in SOCKS {
-        wind_cone(&mut m, sock);
+        wind_cone(&mut m, &mut guidance, sock);
     }
-    (m, guidance)
+    Airport {
+        terminal: m,
+        lenses: guidance,
+        floods: floods
+            .try_into()
+            .expect("pair for each hangar and arrivals"),
+    }
 }
 
-fn wind_cone(m: &mut Surface, [x, y, z]: [f32; 3]) {
+/// One centre and signed half span per pair. Negative spans run north
+/// to south. The spot lights use these same positions on all surfaces.
+fn flood_pair(m: &mut Surface, lenses: &mut Surface, at: V, span: V, out: V) -> [f32; 4] {
+    let right = span.normalize();
+    for sign in [-1., 1.] {
+        let fixture = at + span * sign;
+        m.oriented(
+            fixture - out * 0.21,
+            [right * 0.11, V::Y * 0.091, out * 0.39],
+            DARK,
+        );
+        m.oriented(fixture, [right * 0.78, V::Y * 0.132, out * 0.31], INK);
+        let bulb = fixture - V::Y * 0.073 + out * 0.051;
+        m.oriented(bulb, [right * 0.69, V::Y * 0.033, out * 0.229], WHITE);
+        lights::halo(lenses, bulb - V::Y * 0.02, Paint(0xffda91, 16.));
+    }
+    [
+        at.x as f32,
+        at.y as f32,
+        at.z as f32,
+        (span.x.abs() - span.z.abs()) as f32,
+    ]
+}
+
+fn pad_lights(m: &mut Surface, lenses: &mut Surface, [x, y, z]: [f32; 3]) {
+    let deck = v(x.into(), z.into(), -f64::from(y));
+    for k in 0..12 {
+        let (s, c) = (TAU * k as f64 / 12.).sin_cos();
+        lamp(m, lenses, deck + v(c, 0., s) * 6.79, GREEN);
+    }
+}
+
+fn wind_cone(m: &mut Surface, lenses: &mut Surface, [x, y, z]: [f32; 3]) {
     let foot = v(x.into(), z.into(), -f64::from(y));
     m.cylinder(foot, foot + V::Y * 7.1, 0.075, 12, ALLOY);
     let wind = game_sim::mobpit::airfield::Wind::at(x, y, z + 6.5);
@@ -602,15 +651,31 @@ fn wind_cone(m: &mut Surface, [x, y, z]: [f32; 3]) {
     {
         uv[1] = st[0];
     }
+    lights::halo(lenses, foot + V::Y * 7.21, BEACON);
     m.oval(foot + V::Y * 7.21, V::splat(0.106), 10, BEACON);
 }
 
-fn lamp(m: &mut Surface, a: V, paint: Paint) {
+pub(super) fn lamp(m: &mut Surface, lenses: &mut Surface, a: V, paint: Paint) {
+    // The light that falls onto the tarmac remains horizontal, even
+    // when the billboard of the bulb turns to face the eye.
+    let ground = a + V::Y * 0.024;
+    let x = V::X * 1.23;
+    let z = V::Z * 1.23;
+    lenses.panel(
+        [
+            ground - x - z,
+            ground - x + z,
+            ground + x + z,
+            ground + x - z,
+        ],
+        Paint(paint.0, 46.),
+    );
+    lights::halo(lenses, a + V::Y * 0.168, paint);
     m.cylinder(a, a + V::Y * 0.142, 0.083, 8, DARK);
     m.oval(a + V::Y * 0.168, v(0.083, 0.064, 0.083), 8, paint);
 }
 
-fn tower(m: &mut Surface, base: V) {
+fn tower(m: &mut Surface, lenses: &mut Surface, base: V) {
     let y = V::Y;
     let panel = Paint(0xdddacc, 30.);
     m.block(base + y * 5.1, v(5.4, 10.2, 5.4), panel);
@@ -665,10 +730,11 @@ fn tower(m: &mut Surface, base: V) {
         );
     }
     m.oval(base + y * 15.8, V::splat(1.08), 24, PAINT);
-    mast(m, base + v(1.92, 14.88, -1.4), 4.);
+    mast(m, lenses, base + v(1.92, 14.88, -1.4), 4.);
 }
 
-fn mast(m: &mut Surface, at: V, height: f64) {
+fn mast(m: &mut Surface, lenses: &mut Surface, at: V, height: f64) {
+    lights::halo(lenses, at + V::Y * height, BEACON);
     for k in 0..8 {
         let a = k as f64 * height / 8.;
         let b = a + height / 8.;

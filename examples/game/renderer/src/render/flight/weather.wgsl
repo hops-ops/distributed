@@ -12,8 +12,10 @@ struct FlightFrame {
     clock: vec4<f32>,     // seconds, reduce motion, player tail number, pilot eye
     waypoint: vec4<f32>,  // east, north, elevation, half strip (+E or -N)
     track: vec4<f32>,     // ground velocity east, north, first visible tree, rain at eye
+    light: vec4<f32>,     // local dusk blend and sky illuminance
     showers: array<vec4<f32>,2>, // east, north, east radius, north radius
     craft: array<AirframeState,4>,
+    pairs: array<vec4<f32>,9>, // static apron lights after the dynamic region
 }
 @group(1) @binding(0) var<uniform> flight:FlightFrame;
 const SUN=vec3(-.716949,.486502,.499304);
@@ -61,13 +63,26 @@ fn sunlit(at:vec3<f32>,normal:vec3<f32>)->f32 {
 fn horizonColor(mu:f32)->vec3<f32>{
     return mix(vec3(.714,.824,.883),vec3(1.031,.824,.599),pow(mu,2.9));
 }
+// The last light is down the western channel. Above the horizon
+// the glow decays to a pink belt and then to the blue earth shadow.
+fn lastLight(d:vec3<f32>)->vec3<f32>{
+    let west=clamp(dot(d,vec3(-.992,0.,-.126)),0.,1.);
+    let h=max(0.,d.y);
+    let air=mix(vec3(.021,.038,.104),vec3(.126,.257,.472),exp(-h*3.21));
+    let mist=vec3(.178,.122,.093)+vec3(.616,.172,.014)*west*west*west;
+    let ember=vec3(.217,.093,.039)*exp(-98.*(h-.079)*(h-.079));
+    return air+ember*(.56+.53*west)+mist*exp(-h*11.);
+}
 fn twilight(ray:vec3<f32>)->vec3<f32>{
     let h=clamp(ray.y,0.,1.);
     let mu=clamp(dot(SUN,ray),0.,1.);
     let blue=mix(vec3(.079,.239,.447),vec3(.284,.589,.785),pow(1.-h,2.1));
     let air=mix(blue,horizonColor(mu),exp(-h*5.53));
     let glow=.191*pow(mu,5.1)+.32*pow(mu,37.);
-    return air+GOLD*glow;
+    let clear=air+GOLD*glow;
+    if flight.light.x==0. {return clear;}
+    let lunar=vec3(.295,.4,.535)*(.202*pow(mu,9.)+.354*pow(mu,160.));
+    return mix(clear,lastLight(ray)+lunar,flight.light.x);
 }
 fn rainAt(xy:vec2<f32>)->f32{
     var rain=0.;
@@ -109,7 +124,7 @@ fn rainDepth(ray:vec3<f32>,metres:f32)->f32{
 }
 
 fn rainLight(mu:f32)->vec3<f32>{
-    return mix(vec3(.276,.366,.443),vec3(.628,.658,.632),mu*mu*mu);
+    return mix(vec3(.276,.366,.443),vec3(.628,.658,.632),mu*mu*mu)*flight.light.yzw;
 }
 fn veil(rgb:vec3<f32>,p:vec3<f32>)->vec3<f32>{
     let d=p-u.camera.xyz;
@@ -126,7 +141,12 @@ fn veil(rgb:vec3<f32>,p:vec3<f32>)->vec3<f32>{
     let haze=mix(blue,horizonColor(mu),.4*mist);
     let air=mix(rgb,haze,near);
     let glow=vec3(1.,.77,.49)*(.18*pow(mu,12.)+.087*pow(mu,54.))*(1.-exp(-r*.018));
-    let clear=mix(air,horizonColor(mu),far*.88)+glow;
+    var clear=mix(air,horizonColor(mu),far*.88)+glow;
+    if flight.light.x>0. {
+        let horizon=lastLight(ray);
+        let twilightFog=mix(vec3(.083,.136,.241),horizon,.19+.81*far);
+        clear=mix(clear,mix(rgb,twilightFog,near+(1.-near)*far),flight.light.x);
+    }
     let wet=rainDepth(ray,r);
     return mix(clear,rainLight(mu),1.-exp(-wet*.00182));
 }

@@ -1,7 +1,7 @@
 //! Short-field approach guides. All housings are part of the airport
 //! mesh. The lenses are one transparent batch on all ten approaches.
 use super::*;
-use game_sim::mobpit::airfield::islands::{west,EAST, EAST_HEIGHT, NORTH, NORTH_HEIGHT, STRIP};
+use game_sim::mobpit::airfield::islands::{west, EAST, EAST_HEIGHT, NORTH, NORTH_HEIGHT, STRIP};
 
 /// The card's corner passes in the normal attribute and the lens colour
 /// in the same material as its solid housing. The vertex shader expands
@@ -15,12 +15,26 @@ pub(super) fn halo(glass: &mut Surface, center: V, lens: Paint) {
 
 pub(super) fn approaches(m: &mut Surface) -> Surface {
     let mut lights = Surface::default();
-    for (bounds, height) in [(STRIP, 0.), (EAST, EAST_HEIGHT), (NORTH, NORTH_HEIGHT),(west::COPPERCROSS,west::DECK),(west::BREAKWATER,west::BREAKWATER_DECK)] {
+    for (bounds, height) in [
+        (STRIP, 0.),
+        (EAST, EAST_HEIGHT),
+        (NORTH, NORTH_HEIGHT),
+        (west::COPPERCROSS, west::DECK),
+        (west::BREAKWATER, west::BREAKWATER_DECK),
+    ] {
         let [l, b, r, t] = bounds.map(f64::from);
         let center = v((l + r) * 0.5, height.into(), -(b + t) * 0.5);
         let long = (r - l).max(t - b) * 0.5;
         let width = (r - l).min(t - b) * 0.5;
         let axis = if r - l > t - b { V::X } else { -V::Z };
+        let count = (long * 2. / 18.).round() as i32;
+        for side in [-1., 1.] {
+            let start = center - axis * long + V::Y.cross(axis) * side * (width + 0.28);
+            for i in 0..=count {
+                let station = start + axis * (2. * long * f64::from(i) / f64::from(count));
+                scenery::lamp(m, &mut lights, station, WHITE);
+            }
+        }
         for dir in [axis, -axis] {
             let threshold = center - dir * long;
             let left = V::Y.cross(dir);
