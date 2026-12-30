@@ -106,6 +106,9 @@ mod deposits;
 #[path = "render/clip/holes.rs"]
 mod holes;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/fitting/lens.rs"]
+mod lens;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/portrait.rs"]
 mod portrait;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -127,7 +130,7 @@ mod verge;
 mod water_contact;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-use glam::DVec3 as Vector3;
+use glam::{DMat4 as Matrix4, DVec3 as Vector3};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/lightning/model.rs"]
 mod lightning_model;

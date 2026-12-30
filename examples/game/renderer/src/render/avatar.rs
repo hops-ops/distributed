@@ -129,11 +129,13 @@ impl Programs {
         properties.shadow_program.clone_from(&self.shadow);
     }
 
-    /// Without a `climate` nobody knows of rooms, caves and street lamps.
+    /// `around` is what the shader knows of the place the figure stands in, and reads
+    /// from `buffers`: [`super::around`], or the fitting room.
     pub async fn new(
         gpu: &super::GpuApp,
         shadows: bool,
-        climate: Option<&super::GpuBuffer>,
+        around: &str,
+        buffers: &[&super::GpuBuffer],
     ) -> Result<Self, String> {
         let color = ShaderProgram::with_surface(
             gpu.renderer(),
@@ -148,9 +150,9 @@ impl Programs {
                 "\n",
                 include_str!("avatar/condition.wgsl")
             ),
-            &[super::around(climate), include_str!("avatar/surface.wgsl")].join("\n"),
+            &[around, include_str!("avatar/surface.wgsl")].join("\n"),
             include_str!("avatar/output.wgsl"),
-            climate.as_slice(),
+            buffers,
             &[],
         )
         .await
@@ -178,7 +180,7 @@ impl Programs {
             white: plain([255; 4]).map_err(error)?,
             flat: plain([128, 128, 255, 255]).map_err(error)?,
             shading: Shading::Full,
-            fog: climate.is_none(),
+            fog: buffers.is_empty(),
         })
     }
 }
@@ -425,6 +427,21 @@ impl Avatar {
 
     pub(super) fn focus(&self, scene: &Scene) -> Result<super::Vector3, String> {
         self.dynamics.focus(scene)
+    }
+
+    pub(super) fn eyes(&self, scene: &Scene) -> Result<[super::Vector3; 2], String> {
+        self.dynamics.eyes(scene)
+    }
+
+    pub(super) fn settled(&self) -> bool {
+        self.travel.melee.settled()
+    }
+
+    /// Whether the lids are in a blink.
+    pub(super) fn blinks(&self, scene: &Scene) -> bool {
+        let face = |id: &Object3D| scene.get(*id).ok().map(|mesh| &mesh.morph_weights);
+        let mut faces = self.wardrobe.shown.iter().filter_map(face);
+        faces.any(|weights| weights.len() == 14 && weights[1] > 0.02)
     }
 
     fn dress(&mut self, scene: &mut Scene, outfit: Outfit) -> Result<(), String> {

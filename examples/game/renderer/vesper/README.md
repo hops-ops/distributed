@@ -145,10 +145,9 @@ threads 1.2 to 1.7 mm apart: seen in a portrait, gone from across a room. Extra
 UVs track the rest surface while the rig moves.
 
 A character shades itself. In the pit the sun's two shadow maps do it; in the
-fitting room the key light has a map of its own, two and a half metres across,
-whose 2.4 mm texels make the soft edge of a softbox. Under the edge of a
-shadow skin turns warm, as red light travels furthest through flesh; cloth and
-hair stay grey there.
+[fitting room](#the-fitting-rooms-light-and-camera) every lamp has a map of its
+own. Under the edge of a shadow skin turns warm, as red light travels furthest
+through flesh; cloth and hair stay grey there.
 
 [Hair](fibre.mjs) combines opaque volume, masked ribbons and individual
 geometric fibers. Both WebGPU views use alpha-to-coverage on the fine
@@ -203,6 +202,42 @@ condition of pieces still equipped. A replacement appears clean until the
 room confirms it. **Clean**, **Rain**, **Battle wear** and **Ash** show
 temporary samples. Closing the dialog resets the menus. These samples
 cannot change saved wear, health, rewards or the room's weather.
+
+### The fitting room's light and camera
+
+The creator is a photo studio, and the numbers are those of one. Each of its
+three lights ([`SETUPS`](../src/render/fitting.rs)) is a key lamp and a rim lamp
+with a place and a size in metres, and what the room gives back from above and
+below. **Studio** is a softbox of 90 × 120 cm at 2.3 m, a strip of 30 × 120 cm
+behind the shoulder and grey paper; **Sunset** the low sun through a square metre
+of silk; **Moonlight** a cold lamp behind 160 cm of cloth and a warm bulb.
+
+- **Shadows** are as soft as the lamp is wide: sharp where a collar meets the
+  neck, wide where an arm hangs away from the body. `seen` in
+  [`sunlight.wgsl`](../src/render/sunlight.wgsl) takes the width of the light,
+  which the sun of the pit passes as it was.
+- **The fill** has shade too. Four more shadow maps look at the figure from all
+  around, and [`stage.wgsl`](../src/render/stage.wgsl) counts how many of them a
+  place sees. That keeps the light of the room off the throat, the inside of a
+  collar and the body under an arm, and leaves the key alone.
+- **The lens** goes from 45 mm for a figure to 85 mm for a face, from farther
+  away, so that the framing stays.
+- **The picture** is added up as light and then
+  [developed](../src/render/develop.wgsl): a film curve, corners that get a
+  little less light, fine grain.
+- **A still** begins 1.8 s after the last input, or after the arms are down from a
+  fight. The figure comes to rest, and 64
+  frames, each through another point of the pixel, the lens and the lamps, are
+  added up ([`still.rs`](../src/render/fitting/still.rs)). That gives a depth of
+  field at f/2, focused on the closer eye, shadows of the real lamps and edges
+  without steps. After that the room only shows the picture until something
+  changes. With reduced motion it begins after 0.3 s.
+
+A shader that mirrors the key can ask `softbox(place, ray)`, both in world space.
+Times the colour of the key it is what a mirror shows that way: a rectangle with a
+hot middle. It is 0 in the pit, and `STAGE` is false there, so that the pit
+compiles none of this. A software renderer gets the key's shadow and the
+film curve, without the other maps, the still and the grain.
 
 | Settled kills | New items | Effect while equipped |
 | ---: | --- | --- |

@@ -652,7 +652,9 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			if (!fitting || pendingPreview || (lastDraw && !complete(previewDevice))) return;
 			const elapsed = lastDraw ? now - lastDraw : 0;
 			lastDraw = now;
-			zoom = motion.matches ? target : zoom + (target - zoom) * (1 - Math.exp(-0.016 * elapsed));
+			// Arrive: the room refines a picture only once nothing in it changes.
+			zoom = motion.matches || Math.abs(target - zoom) < 0.001
+				? target : zoom + (target - zoom) * (1 - Math.exp(-0.016 * elapsed));
 			try {
 				const me = pit.me();
 				const live = me && playerFields(me);

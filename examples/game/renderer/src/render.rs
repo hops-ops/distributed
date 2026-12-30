@@ -2401,7 +2401,12 @@ impl Inner {
         };
         let climate = environment.as_ref().map(|e| &e.field);
         let (avatar_program, flock, herd, pet_signals) = futures_util::try_join!(
-            avatar::Programs::new(&gpu, habitats || airfield, climate),
+            avatar::Programs::new(
+                &gpu,
+                habitats || airfield,
+                around(climate),
+                climate.as_slice()
+            ),
             raptor::Flock::new(&gpu, climate),
             quadruped::Herd::new(&gpu, climate),
             companion_cues::Ribbons::new(&gpu),

@@ -3,9 +3,9 @@
 
 // Half of how wide the sun is, for each metre to what stands in its way.
 const SUN:f32=.0047;
-// How much of it is seen from a place through one of the maps. `n` is the way out
-// of the surface there.
-fn seen(map:i32,at:vec3<f32>,n:vec3<f32>)->f32{
+// How much of a light is seen from a place through one of the maps. `n` is the way out
+// of the surface there, and `lamp` half of how wide the light is, as SUN.
+fn seen(map:i32,at:vec3<f32>,n:vec3<f32>,lamp:f32)->f32{
     let m=u.shadow_matrices[map];
     let q=(m*vec4(at,1.)).xyz;
     if any(abs(q.xy)>vec2(1.)) || q.z>1. {return 1.;}
@@ -25,9 +25,9 @@ fn seen(map:i32,at:vec3<f32>,n:vec3<f32>)->f32{
     // that is gathered: compare with where it is.
     let slope=vec2(dot(n,right),-dot(n,up))/(wide*max(facing,.12));
     let here=q.z-deep*texel*(.5+abs(slope.x)+abs(slope.y));
-    let turn=6.2831853*fract(52.9829189*fract(dot(noise_coordinate(),vec2(.06711056,.00583715))));
+    let turn=6.2831853*fract(52.9829189*fract(dot(noise_coordinate(),vec2(.06711056,.00583715)))+grain_turn());
     // How far away is what stands in its way?
-    let reach=max(.08,2.*texel);
+    let reach=max(max(.08,.5*lamp),2.*texel);
     var way=vec2(cos(turn),sin(turn));
     var gap=0.;
     var hits=0.;
@@ -41,7 +41,7 @@ fn seen(map:i32,at:vec3<f32>,n:vec3<f32>)->f32{
     if hits==0. {return 1.;}
     // Narrower than the search, or a pixel here and there finds nothing of an edge
     // that is there, or nothing but it.
-    let soft=clamp(SUN*gap/(hits*deep),1.4*texel,.75*reach);
+    let soft=clamp(lamp*gap/(hits*deep),1.4*texel,.75*reach);
     if hits==12. && soft<.5*reach {return 0.;}
     // A wide edge shows its grain.
     let taps=select(16.,24.,soft>1.5*texel);
@@ -59,8 +59,8 @@ fn sunlit(at:vec3<f32>,n:vec3<f32>)->f32{
     // The airfield has only the first.
     let far=select(smoothstep(.85,.97,max(q.x,q.y)),1.,textureNumLayers(shadow_atlas)<2u);
     var lit=0.;
-    if far<1. {lit+=(1.-far)*seen(1,at,n);}
-    if far>0. {lit+=far*seen(0,at,n);}
+    if far<1. {lit+=(1.-far)*seen(1,at,n,SUN);}
+    if far>0. {lit+=far*seen(0,at,n,SUN);}
     return lit;
 }
 // The way to the sun, or to the moon.
@@ -106,6 +106,11 @@ fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
     if light_type(i)!=0. {return color;}
     if u.shadow_params[i].x==0. {return dazzle*color;}
     let far_side=translucent && dot(out,sun_ray())<0.;
-    let lit=sunlit(s.position,select(out,-out,far_side));
+    let side=select(out,-out,far_side);
+    var lit=0.;
+    if STAGE {
+        // Every lamp of the fitting room has a map of its own, and says how wide it is.
+        lit=seen(i32(u.shadow_params[i].x)-1,s.position,side,u.shadow_filters[i].x);
+    } else {lit=sunlit(s.position,side);}
     return dazzle*below_clouds(s.position)*select(vec3(lit),pow(vec3(lit),vec3(.6,.88,1.)),flesh)*color;
 }

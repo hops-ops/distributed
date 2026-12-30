@@ -30,15 +30,15 @@ async function expectIndependentProfiles(page, { starters, everyday, physique })
 					draw(shape);
 					ctx.drawImage(canvas, 0, 0, size, size);
 					const pixels = ctx.getImageData(0, 0, size, size).data;
-					// The white shirt and blue denim stand out from the teal
-					// backdrop. Take a median over ten rows to ignore seams.
+					// The white shirt and blue denim stand out from the dark grey
+					// paper. Take a median over ten rows to ignore seams.
 					const edge = (y, side) => {
 						const values = [];
 						for (let row = y; row < y + 10; row++) {
 							let x = 200 + side * 65;
 							while (x !== 200) {
 								const p = (row * size + x) * 4;
-								if (pixels[p] > 76 || pixels[p + 2] - pixels[p + 1] > 12) break;
+								if (pixels[p] > 120 || pixels[p + 2] - pixels[p + 1] > 12) break;
 								x -= side;
 							}
 							values.push(x);

@@ -55,3 +55,26 @@ The licenses were read from each model's Hugging Face record and from PyPI
 on 2026-12-29. None of these components is distributed with the game: only
 the baked skin is. It is part of our Vesper work under the
 [MIT license](VESPER-LICENSE.txt).
+
+## The camera of the fitting room
+
+The tone curve, the sharpening and the grain in
+[`develop.wgsl`](../src/render/develop.wgsl) and the sampling of the lens and of
+the sky in [`fitting/lens.rs`](../src/render/fitting/lens.rs) are adapted from
+[threepipe](https://github.com/repalash/threepipe): the `PortraitCameraPlugin` and
+the `AreaLightShadowPlugin` of its `webgi-plugins`, read at commit
+`eae9c8c425a2626529f2b5829dbdf78af584cfdf`. Its notice:
+
+> Copyright 2023 Palash Bansal <palash@shaders.app>
+
+It is licensed under the Apache License, Version 2.0, of which
+[`GNM-LICENSE.txt`](GNM-LICENSE.txt) holds a copy. We changed it: GLSL and
+TypeScript became WGSL and Rust, the curve works on an average of frames, the
+corners get less light, and one sequence of points serves the pixel, the lens,
+the lamps and the sky. No model, texture or other data of threepipe is used.
+
+The colour of the light in a fold of skin (`stage.wgsl`) is the fit published by
+Jorge Jimenez, Xian-Chun Wu, Angelo Pesce and Adrian Jarabo in *Practical
+Real-Time Strategies for Accurate Indirect Occlusion* (2016). The noise of the
+grain is `pcg3d` from Mark Jarzynski and Marc Olano, *Hash Functions for GPU
+Rendering* (JCGT 2020), as threepipe has it.
