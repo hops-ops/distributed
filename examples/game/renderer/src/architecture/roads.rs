@@ -4,6 +4,7 @@ use game_sim::mobpit::roads::{tile_center, TILE, TILES};
 
 mod paving;
 pub(crate) use game_sim::mobpit::roads::RoadNetwork;
+pub(super) use paving::{flags, Outline};
 pub(crate) use paving::{Dressing, Footings};
 
 pub(super) fn pave(

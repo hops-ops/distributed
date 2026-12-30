@@ -3,7 +3,6 @@
 //! callers own collision footprints and choose where each recipe is placed.
 use std::f32::consts::TAU;
 
-mod deck;
 pub mod foundry;
 pub mod geology;
 mod objects;
@@ -14,7 +13,6 @@ pub mod trees;
 pub use crate::settlement::{
     plan, plan_settlement, ObjectKind, ObjectSite, Recipe, Region, SiteSurvey,
 };
-pub use deck::PavedDeck;
 pub use rock::rock_cut;
 pub use shard::{outcrop, Shard};
 pub use structures::{gateway, portal_ring, BuildingStyle, RoofForm};
@@ -546,34 +544,6 @@ mod tests {
                 mesh.materials.iter().all(|role| expected.contains(role)),
                 "{recipe:?}"
             );
-        }
-    }
-
-    #[test]
-    fn deck_roles_cover_the_walkable_stone_and_ornamental_bands() {
-        let deck = PavedDeck {
-            origin: [0., 0.],
-            length: 2.,
-            width: 1.25,
-            direction: 0,
-            bottom: -2.5,
-            low: 0.,
-            high: 0.,
-        };
-        let emit = || {
-            let mut mesh = Mesh::default();
-            deck.pave(
-                &mut mesh,
-                Palette::for_region(Region::Meadow).stone,
-                &mut Random::new(7),
-            );
-            mesh
-        };
-        let mesh = emit();
-        validate(&mesh);
-        assert_eq!(mesh.materials, emit().materials);
-        for surface in [Surface::Masonry, Surface::Metal, Surface::Roof] {
-            assert!(mesh.materials.contains(&surface));
         }
     }
 
