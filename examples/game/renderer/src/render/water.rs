@@ -231,6 +231,7 @@ impl WaterRenderer {
                 &panorama::shader(4),
                 include_str!("water/sky.wgsl"),
                 include_str!("water/optics.wgsl"),
+                include_str!("water/net.wgsl"),
                 include_str!("water/fresh.wgsl"),
                 include_str!("water/surface.wgsl"),
             ]

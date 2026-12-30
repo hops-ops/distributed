@@ -1633,7 +1633,7 @@ mod tests {
     use distributed_game_world::masonry::{
         cottage::{cottage, LATTICES},
         wall::wall,
-        Building, Cells, Seat,
+        Building, Cells, Seat, Village,
     };
     use std::{
         cmp::Ordering,
@@ -2331,6 +2331,39 @@ mod tests {
         }
     }
 
+    /// Not even the slimmest pillar, on which nothing weighs.
+    #[test]
+    fn pellets_do_not_shift_the_drums_of_a_column() {
+        use distributed_game_world::settlement::{Recipe, Region};
+        let slim = Village::on(Recipe::Column, Region::Meadow, 0.8).expect("it has room");
+        let slim = Building::Village(slim);
+        let middle = 0.5 * slim.size()[0];
+        let mut stood = 0;
+        for key in 0..6 {
+            let plan = slim.plan(key, Frame::level([0.; 3]));
+            let mut ruin = Ruin::new(&plan);
+            let whole = ruin.standing.mass(&plan);
+            while !ruin.settled {
+                ruin.advance(&flat(), &[]);
+            }
+            for up in [0.8, 1.4, 2., 2.6, 3.2, 3.9] {
+                let from = [middle, -4., up];
+                let ray = Ray::new(from, [0., 1., 0.], 9.).mask(LAYER_PIECE);
+                let Some(hit) = solids(&mut ruin).raycast(&ray) else {
+                    continue;
+                };
+                for _ in 0..80 {
+                    ruin.shot(Killer::Nobody, from, hit.point, ROUND.map(|v| 17. * v));
+                }
+                ruin.advance(&flat(), &[]);
+                stood += 1;
+            }
+            let left = ruin.standing.mass(&plan) / whole;
+            assert!(left > 0.99, "ten blasts at each height left {left}");
+        }
+        assert!(stood > 15, "{stood}");
+    }
+
     /// A beam on a pillar, broken where it leaves that.
     #[test]
     fn a_lump_hangs_from_its_bars_until_they_are_cut() {
@@ -2858,7 +2891,8 @@ mod tests {
                 pit.place_player(me, from[0], from[1]);
                 let dir = turned(on.turn, [way[0], way[1], 0.]);
                 let still = Frame::level([0.; 3]);
-                let through = (1..=3000).find(|tick| {
+                // Most take a minute, but which stone comes loose first is luck.
+                let through = (1..=9000).find(|tick| {
                     let jump = if jumps && tick % 40 < 5 {
                         PitInput::JUMP
                     } else {

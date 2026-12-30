@@ -73,6 +73,38 @@ mod tests {
         pit_room, roads::settlement_recipes, PitRoomContext, RoomMovement, DEFAULT_SEED,
     };
 
+    /// A hole in a house that a room saved before it had pillars stays where it was.
+    #[test]
+    fn pillars_do_not_change_the_numbers_of_older_stones() {
+        let mut both = 0;
+        for i in 0..225 {
+            let ctx = PitRoomContext {
+                seed: DEFAULT_SEED,
+                x: i % 15 - 7,
+                y: i / 15 - 7,
+            };
+            let room = RoomMovement::new(ctx);
+            let ground = |x, y| Some(room.terrain().surface(x, y)?.0);
+            let (sites, all) = (&room.sites, &room.village);
+            let older: Vec<_> = (all.iter().copied())
+                .map(|site| {
+                    site.filter(|s| !matches!(s.what, Building::Village(v) if v.is_pillar()))
+                })
+                .collect();
+            let plan = |village| super::super::ruin::plan(&ctx, sites, village, ground);
+            let (Some(all), Some(older)) = (plan(all), plan(&older)) else {
+                continue;
+            };
+            both += usize::from(all.seats.len() > older.seats.len());
+            let same = all.seats.iter().zip(&older.seats);
+            assert!(same.clone().count() == older.seats.len());
+            for (a, b) in same {
+                assert_eq!((a.at, a.size), (b.at, b.size), "{ctx:?}");
+            }
+        }
+        assert!(both > 5, "{both}");
+    }
+
     /// Every door opens on dry ground, and the ground below is level enough for
     /// the foundations.
     #[test]

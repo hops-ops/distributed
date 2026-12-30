@@ -69,24 +69,25 @@ fn furrowed(q:vec3<f32>,pigment:vec3<f32>,near:f32)->Bark{
     let color=mean*mix(vec3(.26,.22,.19),vec3(1.36),top*(.62+.42*grain))*(.88+.24*ridge.y);
     return Bark(mix(mean,color,near),(.020*crest-.005*crack*crest+.004*grain)*near);
 }
-// Thin scales over one another, `fine` of them to a metre: the finer, the shallower
-// the joints.
-fn scaly(q:vec3<f32>,pigment:vec3<f32>,near:f32,fine:vec3<f32>)->Bark{
-    if near<=0. {return Bark(pigment*.85,0.);}
-    let grain=stone_noise(q,2600.);
-    let layer=stone_noise(q*vec3(1.,.7,1.)+7.,900.);
-    let bend=1.3*stone_noise(q,420.)-.65;
-    let rag=stone_noise(q*vec3(1.,.6,1.)+11.,1300.)-.5;
-    let plate=plates(q*fine+vec3(bend+.35*rag,.5*bend+.6*rag,.35*rag-bend));
-    // Joints are wide in some places and closed in others, and rusty inside.
-    let open=stone_noise(q*vec3(1.,.4,1.)+3.,170.);
-    let flat_=smoothstep(.0,.02+.40*open*open,plate.x+.16*(grain-.40));
-    let flake=smoothstep(.44,.50,layer)+smoothstep(.62,.66,layer);
-    // Where scales came off lately, the bark is still orange.
-    let fresh=smoothstep(.74,.90,plate.y+.5*(layer-.5));
-    let color=pigment*mix(vec3(.50,.40,.34)*(.4+.02*fine.x),mix(vec3(1.),vec3(1.06,.95,.86),fresh),flat_)
-        *(.56+.20*flake+.30*grain)*(.80+.45*plate.y);
-    return Bark(mix(pigment*.85,color,near),((.006+.005*plate.y)*flat_+.002*flake+.003*grain)*near);
+// The old bark of a pine: long plates with deep cracks between them. Each is made of thin
+// layers that have come off to a different depth, like the pieces of a puzzle.
+fn plated(q:vec3<f32>,pigment:vec3<f32>,near:f32)->Bark{
+    if near<=0. {return Bark(pigment*.62,0.);}
+    let grain=stone_noise(q*vec3(1.,.7,1.),4200.);
+    let bend=vec3(stone_noise(q,330.),stone_noise(q+3.,330.),stone_noise(q+7.,330.))-.5;
+    let rag=stone_noise(q+11.,1500.)-.5;
+    let plate=plates(q*vec3(12.,5.,12.)+1.1*bend+.22*rag);
+    let crack=smoothstep(.02,.17,plate.x+.10*(grain-.5));
+    // The layers step down to the cracks.
+    let depth=3.2*min(plate.x,.8)+2.6*stone_noise(q*vec3(1.,.7,1.)+plate.y*9.,520.)+.9*rag+.25*(grain-.5);
+    let layer=floor(depth);
+    let on=depth-layer;
+    let lip=1.-smoothstep(.0,.16,on);
+    let own=fract(sin(layer*12.9898+plate.y*78.233)*43758.547);
+    // Where a layer came off lately, the bark is still rusty.
+    let tone=mix(vec3(.92,.98,1.02),vec3(1.16,1.00,.86),smoothstep(.45,.95,own));
+    let color=pigment*mix(vec3(.24,.19,.16),tone*(.62+.60*grain)*(1.-.52*lip)*(.86+.22*on),crack);
+    return Bark(mix(pigment*.62,color,near),(.016*crack+.0016*min(depth,5.)*crack+.002*grain)*near);
 }
 // The old bark of a spruce comes off in thin round scales that lie over one another and
 // curl at the rim: grey above, and redder the deeper they lie.
@@ -104,7 +105,9 @@ fn flaky(q:vec3<f32>,pigment:vec3<f32>,near:f32)->Bark{
     for(var k=0;k<8;k++){
         let one=corner+vec3(f32(k&1),f32((k>>1u)&1),f32(k>>2u));
         let r=stone_cell(one,4096.);
-        scales[k]=vec2(.70+.30*r.x+rag*(.6+.8*r.z)-length(p-one-.5-.6*(r-.5)),r.y);
+        // None reaches further than the cells that are looked at.
+        let away=abs(p-one-.5);
+        scales[k]=vec2(min(.70+.30*r.x+rag*(.6+.8*r.z)-length(p-one-.5-.6*(r-.5)),1.-max(away.x,max(away.y,away.z))),r.y);
         if scales[k].x>0. && r.y>top.y {top=scales[k];}
     }
     var gap=1.;
@@ -179,7 +182,15 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         var skin:Bark;
         switch kind {
             case 3: {skin=papery(q,height,pigment,near);}
-            case 6: {skin=scaly(q,mix(pigment,pigment*vec3(1.50,1.27,.95),smoothstep(2.5,5.5,height)),near,vec3(12.,4.5,12.));}
+            case 6: {
+                // High up it is thin, orange, and peels like paper.
+                let young=smoothstep(.42,.58,(height-1.5)*.18+.7*(stone_noise(q,90.)-.5)+.2*(stone_noise(q,900.)-.5));
+                if young<1. {skin=plated(q,pigment,near);}
+                if young>0. {
+                    let thin=flaky(q*vec3(.62,.40,.62),pigment*vec3(1.42,1.12,.82),near);
+                    skin=Bark(mix(skin.color,thin.color,young),mix(skin.relief,thin.relief,young));
+                }
+            }
             case 7: {skin=flaky(q,pigment,near);}
             default: {skin=furrowed(q,pigment,near);}
         }

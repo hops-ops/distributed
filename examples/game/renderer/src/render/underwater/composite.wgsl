@@ -58,17 +58,17 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let reached=distance_to_hit<exit && distance_to_hit<40. && hit.y<column.surface.x-.02;
     let depth_below=max(0.,column.surface.x-hit.y);
     let projected=water_world(hit.xz-sunray.xz*depth_below/max(.15,-sunray.y));
-    let caustic=water_focus(projected-column.flow.xy*t*.18,t);
     // Different facets receive the refracted sunlight. Derivatives recover
     // a normal from the actual retained depth (terrain, masonry and actors).
     let dx=dpdx(hit);let dy=dpdy(hit);
     let normal=cross(dx,dy);
     let facing=abs(dot(normal/max(.00001,length(normal)),-sunray));
+    let net=light_net(projected,depth_below,.0012*distance_to_hit,t);
     if reached && climate.sun.y>.025 {
         let depth_gain=exp(-depth_below*(.145+.32*(1.-clarity)));
-        let focus=smoothstep(.10,.83,caustic)*depth_gain*facing*daylight*clarity*(.17+.83*beam);
+        let focus=net*depth_gain*facing*daylight*clarity*(.17+.83*beam);
         let tint=mix(vec3(.50,.91,1.),vec3(.95,.85,.48),water_fresh());
-        color+=(incident+vec3(.046))*tint*focus*1.72*transmission;
+        color+=(incident+vec3(.046))*tint*focus*4.2*transmission;
     }
     // Integrate shafts through the same clipped view segment, projecting
     // suspended scattering to the current wave-focusing pattern above it.
@@ -81,7 +81,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             let point=u.camera.xyz+ray*d;
             let h=max(0.,column.surface.x-point.y);
             let at=water_world(point.xz-sunray.xz*h/max(.18,-sunray.y));
-            let focus=water_focus(at-column.flow.xy*t*.12,t*.72);
+            let focus=min(light_net(at,h,.06,t),1.);
             let broad=pow(.5+.5*sin(dot(at*.024543693,vec2(33.,19.))+t*.43+.62*sin(dot(at*.024543693,vec2(-17.,43.))-t*.35)),4.);
             let beam=pow(focus,1.8)*.43+broad*.57;
             let layer=exp(-h*(.24+.27*(1.-column.surface.z))-d*.19);

@@ -42,8 +42,8 @@ impl Finish {
     }
 }
 
-fn at(ground: &RoomTerrain, [x, z]: [f32; 2], relief: f32) -> Point {
-    [x, height(ground, x, z) + relief, z]
+fn at(ground: Bed, [x, z]: [f32; 2], relief: f32) -> Point {
+    [x, ground(x, z) + relief, z]
 }
 
 fn grid_point(col: usize, row: usize) -> [f32; 2] {
@@ -88,6 +88,9 @@ impl Patch {
 }
 
 type Xz = [f32; 2];
+
+/// How high the ground is under a stone.
+type Bed<'a> = &'a dyn Fn(f32, f32) -> f32;
 
 enum Support {
     Slab(Patch, Finish),
@@ -298,15 +301,15 @@ fn along(a: Xz, b: Xz, t: f32) -> Xz {
 }
 
 #[derive(Default)]
-struct Outline {
-    ring: Vec<Xz>,
+pub(in crate::architecture) struct Outline {
+    pub ring: Vec<Xz>,
     scratch: Vec<Xz>,
 }
 
 impl Outline {
     /// Retain points on the inward side of a line. Work in local metres
     /// relative to the site, even in rooms with negative coordinates.
-    fn clip(&mut self, normal: Xz, offset: f32) {
+    pub fn clip(&mut self, normal: Xz, offset: f32) {
         let Some(&mut_a) = self.ring.last() else {
             return;
         };
@@ -330,7 +333,7 @@ impl Outline {
         std::mem::swap(&mut self.ring, &mut self.scratch);
     }
 
-    fn compact(&mut self) {
+    pub fn compact(&mut self) {
         // A chord always remains within the convex cell. Remove near-zero
         // slivers produced by the intersection of nearly coincident planes.
         self.scratch.clear();
@@ -540,6 +543,7 @@ pub(super) fn emit_tiles(
     }
     let mut shape = Outline::default();
     let mut half = Outline::default();
+    let bed = |x: f32, z: f32| height(ground, x, z);
     for &site in &sites {
         let first = mesh.indices.len();
         let mut rng = Random::new(site.key ^ 0x2bb5_f00d);
@@ -562,7 +566,7 @@ pub(super) fn emit_tiles(
                 shape.compact();
                 emit_stone(
                     mesh,
-                    ground,
+                    &bed,
                     site,
                     &half.ring,
                     palette,
@@ -573,7 +577,7 @@ pub(super) fn emit_tiles(
         }
         emit_stone(
             mesh,
-            ground,
+            &bed,
             site,
             &shape.ring,
             palette,
@@ -588,12 +592,62 @@ pub(super) fn emit_tiles(
     dressing
 }
 
+/// The same stones between two corners of a slope that something else holds up.
+pub(in crate::architecture) fn flags(
+    mesh: &mut Architecture,
+    [lo, hi]: [Xz; 2],
+    slope: Bed,
+    palette: &Palette,
+    seed: u32,
+    dressing: &mut Dressing,
+) {
+    const PITCH: f32 = 0.74;
+    let count = [0, 1].map(|k| ((hi[k] - lo[k]) / PITCH).round().max(1.) as usize);
+    let size = |k: usize| (hi[k] - lo[k]) / count[k] as f32;
+    let mut rng = Random::new(seed);
+    let points: Vec<Xz> = (0..count[0] * count[1])
+        .map(|i| {
+            let cell = [i % count[0], i / count[0]];
+            std::array::from_fn(|k| {
+                lo[k] + size(k) * (cell[k] as f32 + 0.5 + rng.range(-0.36, 0.36))
+            })
+        })
+        .collect();
+    for (i, &point) in points.iter().enumerate() {
+        let [a, b] = [diff(lo, point), diff(hi, point)];
+        let mut shape = Outline::default();
+        shape.ring.extend([a, [b[0], a[1]], b, [a[0], b[1]]]);
+        for &other in points.iter().filter(|&&p| p != point) {
+            let d = diff(other, point);
+            shape.clip(d, dot(d, d) * 0.5);
+        }
+        shape.compact();
+        let site = Site {
+            key: grid::hash32(seed ^ i as u32),
+            point,
+            patch: Patch {
+                col: 0,
+                row: 0,
+                cols: 1,
+                rows: 1,
+            },
+            finish: Finish {
+                class: 2,
+                inlay: false,
+            },
+            folded: false,
+        };
+        let rng = &mut Random::new(site.key);
+        emit_stone(mesh, slope, site, &shape.ring, palette, rng, dressing);
+    }
+}
+
 type Rim = (Point, Point, Color);
 
 /// The bed is piecewise planar. The largest gap under a straight edge is
 /// at an intersection with a terrain grid line or the cell's diagonal.
 /// Insert a shared bend in the bevel and the crown only where needed.
-fn seat_edge(ground: &RoomTerrain, a: Rim, b: Rim, depth: u8, out: &mut Vec<Rim>) {
+fn seat_edge(ground: Bed, a: Rim, b: Rim, depth: u8, out: &mut Vec<Rim>) {
     let [x, h, z] = a.0;
     let [u, k, v] = b.0;
     let mut worst = 0.009;
@@ -620,7 +674,7 @@ fn seat_edge(ground: &RoomTerrain, a: Rim, b: Rim, depth: u8, out: &mut Vec<Rim>
     }
     if let Some((t, f)) = split {
         let p = along([a.1[0], a.1[2]], [b.1[0], b.1[2]], t);
-        let rise = |p: Rim| p.1[1] - height(ground, p.1[0], p.1[2]);
+        let rise = |p: Rim| p.1[1] - ground(p.1[0], p.1[2]);
         let bend = (
             f,
             at(ground, p, rise(a) * (1. - t) + rise(b) * t),
@@ -635,7 +689,7 @@ fn seat_edge(ground: &RoomTerrain, a: Rim, b: Rim, depth: u8, out: &mut Vec<Rim>
 
 fn emit_stone(
     mesh: &mut Architecture,
-    ground: &RoomTerrain,
+    ground: Bed,
     site: Site,
     shape: &[Xz],
     palette: &Palette,
@@ -776,7 +830,7 @@ fn emit_stone(
     dressing.rises.extend(
         mesh.positions.as_chunks::<3>().0[start..]
             .iter()
-            .map(|&[x, y, z]| y - height(ground, x, z)),
+            .map(|&[x, y, z]| y - ground(x, z)),
     );
     dressing
         .caps

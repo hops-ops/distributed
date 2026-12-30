@@ -1386,13 +1386,14 @@ impl Vegetation {
         // Keep plant silhouettes, swaying and the uprooted-plant mask
         // identical. Software adapters can skip per-leaf transmission.
         let shader = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("render/climate.wgsl"),
             water::SHORE_SHADER.replace("@binding(1)", "@binding(2)"),
             include_str!("render/stone.wgsl"),
             include_str!("render/leaf.wgsl"),
             include_str!("render/pond_plants.wgsl"),
             include_str!("render/seaweed.wgsl"),
+            include_str!("render/shell.wgsl"),
             if software {
                 ""
             } else {
@@ -1646,6 +1647,12 @@ impl RoomChunk {
                 &self.living.sites,
                 authored,
             );
+            if let Some(ruin) = &mut self.ruin {
+                ruin.give_way(plan.preview.map(|i| {
+                    let o = &self.layout.obstacles[i];
+                    [-o.r, o.r].map(|r| [o.x + r, o.y + r])
+                }));
+            }
             self.settlement = Some(plan);
         }
         if let Some(plan) = &mut self.settlement {

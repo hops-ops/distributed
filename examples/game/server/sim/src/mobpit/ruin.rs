@@ -296,7 +296,8 @@ fn relief([from, to]: [[f32; 2]; 2], ground: impl Fn(f32, f32) -> Option<f32>) -
 }
 
 /// The pieces of all that stands in a room, as they were laid: of what it has a
-/// lot for, and then of its [`village`](super::village::sites).
+/// lot for, then of its [`village`](super::village::sites), and of its pillars. Those
+/// come last, for they are newer, and rooms remember what broke by the number of its seat.
 pub fn plan(
     ctx: &PitRoomContext,
     sites: &Sites,
@@ -304,9 +305,15 @@ pub fn plan(
     ground: impl Fn(f32, f32) -> Option<f32>,
 ) -> Option<Plan> {
     let key = grid::mix(ctx.seed, RUIN + 1, ctx.x, ctx.y);
-    let small = (1..)
-        .zip(village)
-        .map(|(i, site)| (grid::hash32(key ^ i), site));
+    let is_pillar = |site: &Option<Site>| match site.map(|site| site.what) {
+        Some(Building::Village(village)) => village.is_pillar(),
+        _ => false,
+    };
+    let small = [false, true].into_iter().flat_map(|last| {
+        let some = (1..).zip(village);
+        let some = some.filter(move |(_, site)| is_pillar(site) == last);
+        some.map(|(i, site)| (grid::hash32(key ^ i), site))
+    });
     let mut plans = [(key, &sites.ruin)]
         .into_iter()
         .chain(small)
