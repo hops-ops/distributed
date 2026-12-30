@@ -106,8 +106,11 @@ A fabric set in `vesper/fabric/<model>/<garment>/` puts a photograph on the
 shell of one garment, named as its meshes are: `coat_4` is the denim jacket
 and `coat_4_Shell_Textile` its shell: every piece cut from the garment's own
 cloth. Buttons and buckles stay as they are. The set is again one
-`albedo.jpg` with the dye divided out: linear 0.5 leaves the dye alone,
-darker is a crease or a seam, paler is wear. The dye stays in the vertex
+`albedo.jpg` with the dye divided out: linear 0.5 leaves the dye alone and
+paler is wear. It holds nothing finer than a few millimetres, which is as
+much as the footage resolves. The [cloth shader](../src/render/avatar/cloth.wgsl)
+adds what is finer when the camera is near: slubs, thread, and the white
+cotton on rubbed edges and roped seams. The dye stays in the vertex
 colours and the weave in its tile, so every colour of the garment wears the
 same photograph. In the garment's own dye (the first choice in the creator,
 `SHELL_BASE` in [`wardrobe.rs`](../src/wardrobe.rs)) the photograph's hues
@@ -131,17 +134,20 @@ frame, the garment first:
 ```sh
 node vesper/capture.mjs jacket kael deps shoots
 uv run vesper/paint.py shoots/kael/jacket footage/jacket vesper/fabric/kael/coat_4/jacket.txt --until 7 --relief 12
-uv run vesper/bake.py vesper/fabric/kael/coat_4 shoots/kael/jacket=footage/jacket --size 2048 --bare 50 --even
+uv run vesper/bake.py vesper/fabric/kael/coat_4 shoots/kael/jacket=footage/jacket --size 1024 --wear
 ```
 
-`--bare 50` takes the median as the dye, since cloth fades paler and creases
-darker about it. Skin keeps the default, where nothing is brighter than bare
-skin. `--relief 12` raises seams and folds in the depth pass. They stand a
-few millimetres proud and eight bits of depth lose them, so without it the
-model sews its own jacket over the mesh's. `--even` takes the light and the
-exposure out of every view before they are merged, so a side lamp does not
-stay in the cloth and neighbouring views meet without an edge. `--grey` keeps
-the lightness alone, for a garment with no dye of its own.
+`--relief 12` raises seams and folds in the depth pass. They stand a few
+millimetres proud and eight bits of depth lose them, so without it the model
+sews its own jacket over the mesh's.
+
+`--wear` is for denim. A fold darkens blue cloth and leaves it blue, while
+rubbing lets white cotton through. So the bake reads how blue each pixel is
+and ignores how bright it is, and the footage's folds and lamps, which would
+look like stains on a moving arm, stay out. Pixels in deep shade count for
+little, and cloth that no view saw well stays plain. For any other cloth,
+`--bare 50` takes the median as the dye, and `--grey` keeps the lightness
+alone, for a garment with no dye of its own.
 
 Look at every view beside its normal pass before baking. The painter may sew
 a seam where it expects one and not where the mesh has it, and the shader's

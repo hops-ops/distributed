@@ -4,7 +4,8 @@
 # ///
 """Project footage of capture shoots onto the GNM skin atlas.
 
-    uv run vesper/bake.py <out> <shoot>=<footage> [<shoot>=<footage> ...] [--size N] [--bare P] [--even] [--grey]
+    uv run vesper/bake.py <out> <shoot>=<footage> [<shoot>=<footage> ...] [--size N] [--bare P] [--grey]
+    uv run vesper/bake.py <out> <shoot>=<footage> [<shoot>=<footage> ...] [--size N] --wear
     uv run vesper/bake.py --check <shoot>
 
 <shoot> is a directory written by capture.mjs. <footage> holds one image
@@ -35,6 +36,10 @@ NEUTRAL = 188
 # is brighter, so bare skin is this percentile of the atlas, not its median.
 # The median of a shaved head is stubble, and dividing by it clips the face.
 BARE = 75
+# The blur of a bake with --wear, as a share of the atlas: 2.5 mm of jacket.
+BLUR = 512
+# Good pixels a texel needs before footage outweighs plain dye.
+UNSEEN = 0.01
 
 
 def passes(shoot: Path, name: str):
@@ -82,26 +87,29 @@ def fill(color, known):
     return known[..., None] * color + (1 - known[..., None]) * coarse
 
 
-def even(image, cloth):
-    """A view of cloth without its light and exposure: every hand's width of it averages the same grey.
+def wear(image, cloth):
+    """How worn the denim is, as colour about its dye, and how far to trust each pixel.
 
-    A lamp to one side leaves half a jacket darker, and the game lights it
-    again. Two views of one sleeve also differ in exposure and hue, which
-    shows wherever they meet. Wear and creases are smaller than a hand. The
-    mesh casts its own shadows, so the deepest, under a collar, are raised.
+    A fold turns blue cloth darker or lighter and leaves it as blue. Rubbing
+    lets white cotton through, which makes it less blue. So wear is read from
+    the balance of blue and red alone, and the light in the footage from none.
     """
-    tone = np.log(np.maximum((image / 255) ** 2.2, 1e-3)).astype(np.float32)
-    known = cloth.astype(np.float32)
-    broad = lambda a: cv2.GaussianBlur(a, (0, 0), len(image) / 16)
-    ratio = np.exp(tone - broad(tone * known[..., None]) / np.maximum(broad(known), 1e-4)[..., None])
-    grey = ratio.mean(axis=2, keepdims=True)
-    # The shader sews the thread. Orange in the footage would leave green
-    # specks in a blue dye, so no hue goes far from the cloth's own.
-    hue = np.clip(ratio / grey, 0.85, 1.2)
-    return np.clip((0.2 * np.maximum(grey, 0.32) * hue) ** (1 / 2.2) * 255, 0, 255)
+    light = np.maximum(image / 255.0, 0.06) ** 2.2
+    blue = np.log(light[..., 0] / light[..., 2])
+    pale = np.where(cloth, np.median(blue[cloth]) - blue, 0)
+    # The shader sews the thread, which is narrower than this median. A worn
+    # seam is wider.
+    pale = cv2.medianBlur(np.clip(pale * 80 + 128, 0, 255).astype(np.uint8), 7)
+    # Little is bluer than unworn cloth, except the depths of a fold.
+    pale = np.clip((pale.astype(np.float32) - 128) / 80, -0.12, 0.35)
+    # White mixed into indigo lifts red most, as red is what indigo takes away.
+    color = np.exp(pale[..., None] * np.array([0.6, 1.1, 1.9]))
+    # Shade has too little red left to measure.
+    grey = light.mean(axis=2)
+    return NEUTRAL * color ** (1 / 2.2), np.minimum(grey / np.median(grey[cloth]), 1) ** 2
 
 
-def bake(takes, size: int, evened=False):
+def bake(takes, size: int, worn=False):
     """takes: (shoot, footage) pairs. footage(name, u, v) returns BGR or None."""
     color = np.zeros((size, size, 3), np.float64)
     weight = np.zeros((size, size), np.float64)
@@ -124,8 +132,8 @@ def bake(takes, size: int, evened=False):
             if image.shape[2] == 4:
                 use &= image[..., 3] == 255
                 image = image[..., :3]
-            if evened:
-                image = even(image, use)
+            if worn:
+                image, trust = wear(image, use)
             # A view counts for more where it faces the skin squarely, where
             # one pixel covers few texels, and away from the frame's edge.
             uy, ux = np.gradient(u * size)
@@ -133,12 +141,12 @@ def bake(takes, size: int, evened=False):
             spread = np.maximum(np.abs(ux * vy - uy * vx), 0.05)
             rows, cols = np.mgrid[:h, :w]
             edge = np.clip(np.minimum(np.minimum(rows, h - 1 - rows), np.minimum(cols, w - 1 - cols)) / 96, 0.02, 1)
-            if evened:
-                # Folds hide from one view after another. Cloth has no pores
-                # to blur, so a view fades out before it loses sight of it.
+            if worn:
+                # Cloth has no pores to blur, so views blend, and each fades out
+                # before it loses sight of the cloth at a fold or an outline.
                 inside = cv2.distanceTransform(use.astype(np.uint8), cv2.DIST_L2, 5)
-                square = np.clip((facing - FACING) / (1 - FACING), 0, 1) * np.minimum(inside / 24, 1)
-                share = np.maximum(square**2 * edge / spread, 1e-6)[use]
+                square = (facing - FACING) / (1 - FACING) * np.minimum(inside / 24, 1)
+                share = (np.maximum(square, 0) ** 2 * edge * trust)[use]
             else:
                 # The fourth power lets the best view of a texel win almost alone:
                 # averaging views that differ by a pixel would blur pores and hair.
@@ -161,16 +169,18 @@ def bake(takes, size: int, evened=False):
                     **outline_error(empty, part),
                 }
             )
-    # Views compete with each other. Any texel a view saw outranks its neighbours.
     seen = weight > 0
-    mean = (color / np.where(seen, weight, 1)[..., None]).astype(np.float32)
-    known = seen.astype(np.float32)
-    if evened:
-        # Where a good view skips a texel, its neighbours know better than
-        # another view that only grazed it.
-        near = cv2.dilate(weight, np.ones((5, 5), np.uint8))
-        known *= np.minimum(20 * weight / np.maximum(near, 1e-12), 1).astype(np.float32)
-    atlas = np.clip(fill(mean, known), 0, 255)
+    if worn:
+        # One pixel of footage covers several texels. Average over as much, so
+        # that no pixel shows as a block. The shader weaves what is finer.
+        blur = lambda a: cv2.GaussianBlur(a, (0, 0), size / BLUR)
+        color, weight = blur(color), blur(weight)[..., None]
+        # Cloth that no view saw well is plain dyed cloth.
+        atlas = (color + UNSEEN * NEUTRAL) / (weight + UNSEEN)
+    else:
+        # Views compete with each other. Any texel a view saw outranks its neighbours.
+        mean = (color / np.where(seen, weight, 1)[..., None]).astype(np.float32)
+        atlas = np.clip(fill(mean, seen.astype(np.float32)), 0, 255)
     report = {
         "size": size,
         "frames": frames,
@@ -222,12 +232,16 @@ if __name__ == "__main__":
 
         return shoot, footage
 
-    # --even is for cloth. It leaves the dye out as well.
-    atlas, seen, report = bake([take(a) for a in arguments if "=" in a], size, "--even" in arguments)
+    # --wear is for denim. Its atlas is about the dye already.
+    worn = "--wear" in arguments
+    atlas, seen, report = bake([take(a) for a in arguments if "=" in a], size, worn)
     assert report["frames"], "No footage matches a frame of these shoots"
     # Cloth fades paler and creases darker about its dye: pass --bare 50.
     bare = float(arguments[arguments.index("--bare") + 1]) if "--bare" in arguments else BARE
-    albedo, report["tone_rgb"] = neutral(atlas, seen, bare)
+    if worn:
+        albedo = np.clip(atlas, 0, 255).astype(np.uint8)
+    else:
+        albedo, report["tone_rgb"] = neutral(atlas, seen, bare)
     # A garment's dye is the game's. Only the lightness of its footage is kept.
     if "--grey" in arguments:
         albedo = cv2.cvtColor(cv2.cvtColor(albedo, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)

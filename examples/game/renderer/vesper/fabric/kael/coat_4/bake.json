@@ -1,5 +1,5 @@
 {
-	"size": 2048,
+	"size": 1024,
 	"frames": [
 		{
 			"shoot": "jacket",
@@ -58,11 +58,6 @@
 			"spill": 0.1011
 		}
 	],
-	"texels_seen": 2059646,
-	"atlas_share_seen": 0.4911,
-	"tone_rgb": [
-		128.9,
-		128.6,
-		129.0
-	]
+	"texels_seen": 649810,
+	"atlas_share_seen": 0.6197
 }
