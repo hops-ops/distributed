@@ -75,8 +75,17 @@ fn response(c: vec3f) -> f32 {
     // surroundings, without weakening the faster moving-edge constraint.
     let travel = length(shift * size);
     let speed = clamp(travel / 128., 0., 1.);
-    let calm = select(0., smoothstep(.62, .99, confidence) *
-                      (1. - smoothstep(.025, .32, travel)), valid);
+    let supported = select(0., smoothstep(.62, .99, confidence), valid);
+    let moving = smoothstep(.025, .32, travel);
+    let calm = supported * (1. - moving);
+
+    // Jitter puts each source sample off the output ray. Reconstruct it
+    // with positive weights before mixing with history. During motion,
+    // filtering the history over and over softens thin features. Trust
+    // the present a little more while reprojection is well supported.
+    let current = supported * moving;
+    let sharpness = select(mix(5., 15., calm),
+                           mix(mix(2.29, 3.6, calm), 4.75, current), UPSCALE);
     var first = vec4f(0.);
     var second = vec4f(0.);
     var sample_color = vec4f(0.);
@@ -87,17 +96,13 @@ fn response(c: vec3f) -> f32 {
             let c = max(textureLoad(color, clamp(tap, vec2i(0), last), 0), vec4f(0.));
             first += c;
             second += c * c;
-            if UPSCALE {
-                let d = pos - (vec2f(tap) + .5 + jitter);
-                let w = exp(-dot(d, d) * mix(2.29, 3.6, calm));
-                sample_color += w * c;
-                total += w;
-            } else if x == 0 && y == 0 {
-                sample_color = c;
-            }
+            let d = pos - (vec2f(tap) + .5 + jitter);
+            let w = exp(-dot(d, d) * sharpness);
+            sample_color += w * c;
+            total += w;
         }
     }
-    if UPSCALE { sample_color /= max(total, .00001); }
+    sample_color /= max(total, .00001);
     if !valid { return sample_color; }
 
     let mean = first / 9.;
@@ -105,7 +110,7 @@ fn response(c: vec3f) -> f32 {
     let width = mix(.5, 1., (1. - speed) * (1. - speed)) * (1. + .5 * calm);
     let old = textureSampleLevel(history, linear_sampler, old_uv, 0.);
     var retained = bound_history(old, mean, sigma * width);
-    var amount = .025 + speed;
+    var amount = .025 + speed + .20 * current;
     if UPSCALE {
         // Preserve subpixel structure when the two depth samples agree.
         let average = luminance(mean.rgb);
@@ -116,7 +121,7 @@ fn response(c: vec3f) -> f32 {
     } else {
         let phase = fract(shift * size);
         let footprint = max(phase, 1. - phase);
-        amount = .05 + speed + (1. - footprint.x * footprint.y) / 3.;
+        amount = .05 + speed + (1. - footprint.x * footprint.y) / 2.;
     }
     // Newly exposed ground contains few samples. Rebuild it faster than
     // a settled surface until the previous-coverage mask has decayed.

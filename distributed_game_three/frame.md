@@ -248,9 +248,18 @@ and DOM stay at output resolution.
 
 The [colour reconstruction shader](src/gpu/temporal/resolve.wgsl) adapts
 the MIT-licensed Three.js r187 and three-rs-wasm e66d38c temporal filters.
-It clips reprojected colour against a 3×3 neighbourhood. A settled
-surface retains more fine detail. Newly exposed regions give more weight
-to the current sample. Two full-size RGBA16F targets exchange roles only
+It clips reprojected colour against a 3×3 neighbourhood. The same nine
+samples reconstruct the current colour at the output ray, accounting for
+jitter in both temporal modes. The filter uses only positive weights.
+As supported motion grows from 0.025 to 0.32 input pixels per frame,
+the upscaler narrows the current filter and increases the contribution
+of the present frame by up to 20 percentage points before luminance
+weighting. This limits the blur from repeatedly resampling history.
+Native sampling also considers the subpixel offset within the previous
+pixel grid. Reveals and corrections keep their independent coverage
+and rejection rules. See [sampling in motion](../examples/game/renderer/ports/render-measurements.md#sampling-in-motion).
+
+Two full-size RGBA16F targets exchange roles only
 after presentation. At 1280×720 this retains 14.06 MiB for the two images
 and avoids a 7.03 MiB colour copy per frame. The renderer still copies
 scene depth. The motion vectors, depth copy and resolve share one command
