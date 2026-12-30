@@ -183,7 +183,12 @@ test('WebGPU spends one idle step on a direction tap before the next animation f
 		const { page, errors } = await openPit(h, 'webgpu', 'FirstStep', 'pit.0.0', {},
 			page => delayRoomAdmission(page, 'pit.0.0', 3000, { onDemand: true }));
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable');
-		const start = await page.evaluate(() => window.mobpit.client.predictor.lastAck);
+		// Steps sent before the place was playable may still be unanswered. Only
+		// those after them can leave one to spend at once.
+		const start = await page.evaluate(() => {
+			const { pending, lastAck } = window.mobpit.client.predictor;
+			return pending.at(-1)?.seq ?? lastAck;
+		});
 		await page.waitForFunction(seq => {
 			const { client } = window.mobpit;
 			return client.predictor.lastAck >= seq + 5 && !client.waitingInputs;
