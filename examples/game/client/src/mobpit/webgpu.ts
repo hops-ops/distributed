@@ -746,7 +746,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host || airfield ? undefined : 'WASD move · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · 1–5 draw firearm, H holster, L loadout, I controls · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Q jump · V first person · C lag compensation · N wake rooms in reach · 9 choose a pet, 7 cycle, 8 ability, 0 close camera · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. With weapons holstered, Menu opens Pets. D-pad left/right cycle pets, up uses the ability and down toggles the close camera. Y boards or leaves a ride. LT + Y pulls someone out. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
+		hint: host || airfield ? undefined : 'WASD move · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · 1–5 draw firearm, H holster, L loadout, I controls · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead, Shift + Z with a demolition charge · Q jump · V first person · C lag compensation · N wake rooms in reach · 9 choose a pet, 7 cycle, 8 ability, 0 close camera · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. With weapons holstered, Menu opens Pets. D-pad left/right cycle pets, up uses the ability and down toggles the close camera. Y boards or leaves a ride. LT + Y pulls someone out. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
 		client,
 		...hudOptions
 	});
@@ -940,10 +940,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			if (v.hit !== undefined) trauma.add(0.3);
 		});
 	}
-	pit.on('blast', ({ x, y, z }, zone) => {
+	pit.on('blast', ({ x, y, z, size }, zone) => {
 		const room = parseRoom(zone);
 		if (!room || remounting || stopped) return;
-		if (habitats) view.blast(room[0], room[1], x, y, z);
+		if (habitats) view.blast(room[0], room[1], x, y, z, size);
 		else if (!reduceMotion.matches) effect([worldPoint(zone, [x, y, z])], 0xffad43, 1.1, 480, undefined, [0, 0, 1]);
 		const here = parseRoom(pit.room() ?? '');
 		if (!here) return;
@@ -951,8 +951,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		const dx = (room[0] - here[0]) * ROOM_SIZE + x - me.x;
 		const dy = (room[1] - here[1]) * ROOM_SIZE + y - me.y;
 		const distance = Math.hypot(dx, dy, z - me.z);
-		if (!reduceMotion.matches) trauma.add(0.56 * Math.max(0, 1 - distance / 17));
-		field?.blast(distance, (dx * view.forwardY() - dy * view.forwardX()) / Math.max(1, distance));
+		if (!reduceMotion.matches) trauma.add(0.56 * size * Math.max(0, 1 - distance / (17 * size)));
+		field?.blast(distance / size, (dx * view.forwardY() - dy * view.forwardX()) / Math.max(1, distance));
 	});
 	pit.on('shot', (v, zone) => {
 		const from = pit.shots.get(v.shot)?.origin;
@@ -1065,6 +1065,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		pending: () => client.pendingInputCount
 	});
 	let chargeQueued = false;
+	/** Whether that is a demolition charge. */
+	let bomb = false;
 	const fieldPad = new FieldPad();
 	window.addEventListener('blur', () => fieldPad.reset(), { signal });
 	let fireQueued = false;
@@ -1077,7 +1079,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				(event.target instanceof HTMLElement && event.target.isContentEditable)) return;
 			if (event.code === 'KeyR') fireQueued = true;
 			if (event.code === 'KeyZ' && !event.defaultPrevented && !(event.target instanceof HTMLSelectElement)
-				&& !living?.browsing() && !document.querySelector('.pit-rooms.chart-open')) chargeQueued = true;
+				&& !living?.browsing() && !document.querySelector('.pit-rooms.chart-open')) {
+				chargeQueued = true;
+				bomb = event.shiftKey;
+			}
 		},
 		{ signal }
 	);
@@ -1189,9 +1194,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		if (chargeQueued && ready) {
 			// Guard and dodge also set AIM, but only the first-person
 			// crosshair should override the five-metre orbit target.
-			input = { ...input, buttons: (input.buttons & ~(BUTTON.bedOne | BUTTON.aim)) |
-				BUTTON.bedTwo | BUTTON.fire | (view.view() === 'first' ? BUTTON.aim : 0) };
-			lastFireAt = now;
+			input = { ...input, buttons: (input.buttons & ~(BUTTON.bedOne | BUTTON.aim | BUTTON.noComp)) |
+				BUTTON.bedTwo | BUTTON.fire | (bomb ? BUTTON.noComp : 0) | (view.view() === 'first' ? BUTTON.aim : 0) };
+			lastFireAt = now + (bomb ? ((PIT_RULES.bombCooldown - PIT_RULES.fireCooldown) * 1000) / 30 : 0);
 		} else if (fireQueued && ready) {
 			// AIM also determines eye vs hip origin for simultaneous shots.
 			const shot = pit.aimShot(input.yaw, input.pitch, compensated, (input.buttons & BUTTON.aim) !== 0);
@@ -1201,7 +1206,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				marker(shot.record);
 			}
 		}
-		chargeQueued = fireQueued = false;
+		chargeQueued = fireQueued = bomb = false;
 		const interval = riding ? drivePacing.interval(input, client.pendingInputCount, tickMs) : tickMs;
 		if (interval === undefined) return;
 		const key = !riding && settled(body, input) && client.authority?.connection.canSendInput() ? input.buttons : undefined;

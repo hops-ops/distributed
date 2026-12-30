@@ -36,7 +36,9 @@ pub const LOOSE_TURN: FieldType = FieldType::quant_centered(1.01, 13);
 /// A plain blow and a laser shot, as work that breaks (J) and as push
 /// on what it breaks out (N s).
 const SWING: [f32; 2] = [38., 300.];
-const LASER: [f32; 2] = [60., 420.];
+pub(super) const LASER: [f32; 2] = [60., 420.];
+/// The same for each hit point that a round would cost.
+pub(super) const ROUND: [f32; 2] = [0.4, 1.];
 /// The same for a charge, one metre away: its work is on a square metre.
 const CHARGE: [f32; 2] = [90., 500.];
 /// How far a charge throws what lies loose (m).
@@ -1119,27 +1121,28 @@ impl Ruin {
     }
 
     /// A laser shot ends at a point of the room.
-    pub fn shot(&mut self, by: Killer, from: V3, to: V3) {
+    pub fn shot(&mut self, by: Killer, from: V3, to: V3, force: [f32; 2]) {
         let way: V3 = std::array::from_fn(|k| to[k] - from[k]);
         let far = way.iter().map(|v| v * v).sum::<f32>().sqrt();
         if far > 1e-3 {
             self.by = by;
-            self.hit(to, way.map(|v| v / far), LASER);
+            self.hit(to, way.map(|v| v / far), force);
         }
     }
 
-    /// A charge goes off at a point of the room.
-    pub(super) fn blast(&mut self, by: Killer, at: V3) {
+    /// A charge goes off at a point of the room, with so many times the `power` of
+    /// the smallest one.
+    pub(super) fn blast(&mut self, by: Killer, at: V3, power: f32) {
         self.by = by;
         let key = (self.roll() * 1e9) as u32;
-        let [work, push] = CHARGE;
+        let [work, push] = CHARGE.map(|v| v * power);
         // Away from it, and up.
         let thrown = move |p: V3| -> V3 {
             let off = [p[0] - at[0], p[1] - at[1], (p[2] - at[2]).max(0.) + 0.3];
             let far = off.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.3);
             off.map(|v| push * v / far.powi(3))
         };
-        let [lo, hi] = grown([at; 2], THROWS);
+        let [lo, hi] = grown([at; 2], THROWS * power.cbrt());
         let near = |r: &Rubble| (0..3).all(|k| (lo[k]..hi[k]).contains(&r.at[k]));
         let lying = self.loose.iter().filter(|(_, r)| near(r));
         for id in lying.map(|(&id, _)| id).collect::<Vec<_>>() {
@@ -1689,7 +1692,7 @@ mod tests {
             all.filter(|p| **p == ruin.plan.whole(p.seat)).count()
         };
         let (near, far) = (whole(&ruin, 0. ..0.5), whole(&ruin, 2.5..9.));
-        ruin.blast(Killer::Nobody, [1.5, -0.6, 0.1]);
+        ruin.blast(Killer::Nobody, [1.5, -0.6, 0.1], 1.);
         ruin.shed();
         // Nobody stood on the side that it went off on.
         assert!(ruin.loose.len() > 10 && ruin.loose.values().all(|r| r.speed[1] > -1.));
@@ -1699,7 +1702,7 @@ mod tests {
         assert!(whole(&ruin, 2.5..9.) > far * 9 / 10, "{far}");
         // Another one throws what lies there.
         let before: Vec<_> = ruin.loose.values().map(|r| r.at).collect();
-        ruin.blast(Killer::Nobody, [1.5, 0.2, 0.1]);
+        ruin.blast(Killer::Nobody, [1.5, 0.2, 0.1], 1.);
         assert!(ruin.loose.values().filter(|r| r.moving > 0).count() > 5);
         settle(&mut ruin);
         assert!(
@@ -1721,6 +1724,7 @@ mod tests {
                 Killer::Here(PlayerId(i as u32 % 2)),
                 [x, -2., 1.],
                 [x, -0.28, 1.],
+                LASER,
             );
         }
         assert!(ruin.loose.is_empty() && ruin.damage.concat().is_empty());
@@ -1755,7 +1759,7 @@ mod tests {
         };
         let shop = ruin.standing.clone();
         let look = least(&mut || assert_eq!(shop.piece_at(&plan, [9.; 3], 0.3), None));
-        let miss = least(&mut || ruin.shot(Killer::Nobody, [18., 18., 1.], [17., 17., 0.1]));
+        let miss = least(&mut || ruin.shot(Killer::Nobody, [18., 18., 1.], [17., 17., 0.1], LASER));
         assert!(miss < 5 * look, "a miss: {miss:?}, a look: {look:?}");
         assert!(ruin.blows.is_empty());
 
@@ -1807,6 +1811,7 @@ mod tests {
             swings += 1;
             assert!(swings < 40);
             strike(&mut ruin, [2., -0.28, 1.], [0., 1., 0.], SWING);
+            settle(&mut ruin);
         }
         let ticks = settle(&mut ruin);
         println!(
@@ -1974,7 +1979,7 @@ mod tests {
         let mut ruin = ruin();
         // Leaves some 25 lumps with worn joints. How many exactly depends on
         // how the machine rounds sines.
-        ruin.blast(Killer::Nobody, [2.5, -0.6, 0.1]);
+        ruin.blast(Killer::Nobody, [2.5, -0.6, 0.1], 1.);
         settle(&mut ruin);
         let worn = |r: &Ruin| r.save().worn.into_iter().rev().collect::<BTreeMap<_, _>>();
         let before = worn(&ruin);
@@ -2160,7 +2165,11 @@ mod tests {
         let mut ruin = Ruin::new(&plan);
         let plaster = |p: &Piece| p.seat(&plan).breaks() == Breaks::Flakes;
         let sheet = plan.built().pieces.into_iter().find(plaster);
-        ruin.blast(Killer::Nobody, sheet.expect("it is lined").center(&plan));
+        ruin.blast(
+            Killer::Nobody,
+            sheet.expect("it is lined").center(&plan),
+            1.,
+        );
         ruin.shed();
         let loose = ruin.loose.values().flat_map(|r| &r.cluster.pieces);
         let wide = loose.filter(|p| plaster(p)).map(|p| {
@@ -2211,9 +2220,10 @@ mod tests {
         assert!(plates > 40 && hang * 10 < plates, "{hang} of {plates}");
     }
 
-    /// A room that just woke knows nothing of its balance yet.
+    /// A room that just woke knows nothing of its balance yet, nor what weighs on
+    /// a stone.
     #[test]
-    fn a_blow_costs_a_building_as_much_right_after_it_woke() {
+    fn a_blow_right_after_it_woke_costs_a_building_little_more() {
         let plan = Building::Cottage.plan(5, Frame::level([0.; 3]));
         let parted = |calm: usize| {
             let mut ruin = Ruin::new(&plan);
@@ -2226,8 +2236,8 @@ mod tests {
             whole - ruin.standing.joints.len()
         };
         let [woken, calm] = [0, 100].map(parted);
-        assert!((5..25).contains(&calm), "{calm}");
-        assert!(woken.abs_diff(calm) < 5, "{woken} {calm}");
+        assert!((1..10).contains(&calm), "{calm}");
+        assert!((calm..25).contains(&woken), "{woken} {calm}");
     }
 
     #[test]
@@ -2268,6 +2278,55 @@ mod tests {
             println!("{what:?}: {left} of {all} stand after {ticks} ticks, {most} moved at once");
             assert!(left < all * 9 / 10, "it came down");
             assert!(ruin.loose.len() <= MOST_LYING);
+        }
+    }
+
+    /// Nobody takes down a temple with a shotgun. That takes large bombs.
+    #[test]
+    fn stone_stands_up_to_all_that_a_hand_holds() {
+        for (what, from, to) in [
+            // A column of its flank, the wall beside a gate, and a large wall.
+            (Building::Temple, [2.6, -7., 1.6], [2.9, 0., 2.4]),
+            (Building::Castle, [15., -4., 1.6], [13.2, 2., 1.6]),
+            (Building::Castle, [6., -4., 1.6], [6., 2., 1.6]),
+        ] {
+            let plan = what.plan(5, Frame::level([0.; 3]));
+            let mut ruin = Ruin::new(&plan);
+            let whole = ruin.standing.mass(&plan);
+            while !ruin.settled {
+                ruin.advance(&flat(), &[]);
+            }
+            let mut left = |blows: usize, hit: &mut dyn FnMut(&mut Ruin, V3)| {
+                for _ in 0..blows {
+                    let aim = std::array::from_fn(|k| to[k] - from[k] + 0.3 * (ruin.roll() - 0.5));
+                    let ray = Ray::new(from, aim, 40.).mask(LAYER_PIECE);
+                    let at = solids(&mut ruin).raycast(&ray).expect("it stands").point;
+                    hit(&mut ruin, at);
+                    for _ in 0..450 {
+                        ruin.advance(&flat(), &[]);
+                        if !ruin.restless() {
+                            break;
+                        }
+                    }
+                }
+                ruin.standing.mass(&plan) / whole
+            };
+            let pellets = left(6, &mut |ruin, at| {
+                for i in 0..8 {
+                    let at = [at[0] + 0.04 * (i as f32 - 3.5), at[1], at[2]];
+                    ruin.shot(Killer::Nobody, from, at, ROUND.map(|v| 17. * v));
+                }
+            });
+            let laser = left(12, &mut |ruin, at| {
+                ruin.shot(Killer::Nobody, from, at, LASER);
+            });
+            let charge = left(1, &mut |ruin, at| ruin.blast(Killer::Nobody, at, 1.));
+            let bombs = left(3, &mut |ruin, at| ruin.blast(Killer::Nobody, at, 40.));
+            println!("{what:?}: {pellets:.4}, {laser:.4}, {charge:.4}, {bombs:.4}");
+            assert!(pellets > 0.9999, "pellets left {pellets} of the {what:?}");
+            assert!(laser > 0.999, "a laser left {laser} of the {what:?}");
+            assert!(charge > 0.98, "a charge left {charge} of the {what:?}");
+            assert!(bombs < 0.93, "bombs left {bombs} of the {what:?}");
         }
     }
 
@@ -2314,7 +2373,7 @@ mod tests {
         let mut shots = 0;
         while !ruin.bound.is_empty() {
             let at = ruin.bound[0].tie.at;
-            ruin.shot(Killer::Nobody, [at[0], -4., at[2]], at);
+            ruin.shot(Killer::Nobody, [at[0], -4., at[2]], at, LASER);
             shots += 1;
             assert!(shots < 20);
         }

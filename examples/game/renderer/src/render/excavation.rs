@@ -79,7 +79,15 @@ impl PitRenderer {
     /// Transient effects are sent separately from the persistent edit so
     /// crossing a room boundary never replays an explosion.
     #[wasm_bindgen(js_name = blast)]
-    pub fn blast(&self, rx: i32, ry: i32, x: f32, y: f32, z: f32) -> Result<(), String> {
+    pub fn blast(
+        &self,
+        rx: i32,
+        ry: i32,
+        x: f32,
+        y: f32,
+        z: f32,
+        times: f32,
+    ) -> Result<(), String> {
         let inner = &mut *self.inner.borrow_mut();
         let Some(room) = inner.rooms.get(&(rx, ry)) else {
             return Ok(());
@@ -93,11 +101,11 @@ impl PitRenderer {
         let level = room.stage([x, y]);
         let submerged = level - z > 0.035;
         let (height, size, of) = if submerged {
-            let strength = (4.2 - (level - z) * 0.7).clamp(1., 4.);
+            let strength = (4.2 * times - (level - z) * 0.7).clamp(1., 4. * times);
             env.water.impact(&room.context, x, y, z, level, strength);
             (level, strength * 0.48, ruin::Hit::Water)
         } else {
-            (z, 2.18, ruin::Hit::Earth)
+            (z, 2.18 * times, ruin::Hit::Earth)
         };
         let mut blows = vec![ruin::Blow {
             at: [x, y, height + 0.1],
@@ -116,9 +124,11 @@ impl PitRenderer {
             x.to_bits() as i32,
             y.to_bits() as i32,
         );
-        for i in 0..6u32 {
+        let jets = (6. * times) as u32;
+        for i in 0..jets {
             let roll = |n: u32| game_sim::grid::unit(game_sim::grid::hash32(key ^ (3 * i + n)));
-            let (s, c) = ((i as f32 + roll(0) * 0.48) * std::f32::consts::TAU / 6.).sin_cos();
+            let (s, c) =
+                ((i as f32 + roll(0) * 0.48) * std::f32::consts::TAU / jets as f32).sin_cos();
             let radius = size * (0.28 + 0.36 * roll(1));
             let height = if submerged {
                 height

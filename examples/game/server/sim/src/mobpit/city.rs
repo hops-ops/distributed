@@ -184,11 +184,13 @@ impl Damage {
 
     /// Find the solid actually hit. The server supplies the terminal point
     /// of a ray or a swept strike, never a member number from the client.
+    /// The least force is that of a bullet.
     pub fn strike(&mut self, buildings: &[Building], at: [f32; 3], force: u8) -> bool {
         let [x, y, z] = at;
         if !buildings.is_empty() {
             for (i, (_, a, b, r, h)) in super::street::FITTINGS.into_iter().enumerate() {
-                if z <= h + 0.03
+                if force > 0
+                    && z <= h + 0.03
                     && (x - a).hypot(y - b) <= r + 0.04
                     && self.topple(buildings, i, [a - x, b - y])
                 {
@@ -208,7 +210,7 @@ impl Damage {
             {
                 let door = b.door_id(y > 0.);
                 if self.stands(door) && self.stands(b.lintel(y > 0.)) {
-                    self.mark(door, (self.grade(door) + force.min(3)).min(3));
+                    self.mark(door, (self.grade(door) + force.clamp(1, 3)).min(3));
                     return true;
                 }
             }
@@ -229,14 +231,16 @@ impl Damage {
             b.debris(self, &mut consider);
             let Some(id) = hit else { continue };
             if id >= rubble::PILES {
-                self.mark(id, self.grade(id).saturating_add(force).min(3));
+                self.mark(id, self.grade(id).saturating_add(force.max(1)).min(3));
                 return true;
             }
             let level = level(id);
             let slot = (id % MEMBERS as u16) as u8;
             // Thick joists take three direct blows even from a laser.
             let hit = if slot == DECK { force.min(1) } else { force };
-            let grade = self.grade(id).saturating_add(hit).min(3);
+            // Bullets only crack what bears weight.
+            let most = if slot <= LOFT && force == 0 { 2 } else { 3 };
+            let grade = self.grade(id).saturating_add(hit.max(1)).min(most);
             self.mark(id, grade);
             if grade < 3 {
                 return true;
@@ -267,6 +271,29 @@ impl Damage {
             return true;
         }
         false
+    }
+}
+
+impl Damage {
+    /// Something large goes off. Everything so close to it takes a direct hit.
+    pub fn blast(&mut self, buildings: &[Building], at: [f32; 3], radius: f32) -> bool {
+        let mut near = Vec::new();
+        for b in buildings {
+            b.parts(|_, p| {
+                let p = b.world(p);
+                let on = [
+                    at[0].clamp(p.x0, p.x1),
+                    at[1].clamp(p.y0, p.y1),
+                    at[2].clamp(p.base, p.top),
+                ];
+                let far = (0..3).map(|k| (on[k] - at[k]).powi(2)).sum::<f32>();
+                if far < radius * radius && self.stands(p.member) {
+                    near.push(on);
+                }
+            });
+        }
+        near.into_iter()
+            .fold(false, |hit, on| self.strike(buildings, on, 3) | hit)
     }
 }
 
@@ -1317,6 +1344,11 @@ mod tests {
                 let (first, id) = targets[0];
                 assert!(damage.strike(&lots, first, 1));
                 assert_eq!(damage.grade(id), 1);
+                // No bullet goes through masonry, however many there are.
+                for _ in 0..5 {
+                    assert!(damage.strike(&lots, first, 0));
+                    assert_eq!(damage.grade(id), 2);
+                }
                 assert!(damage.strike(&lots, first, 2));
                 assert!(!damage.stands(id) && b.standing(&damage, 0));
                 assert!(!damage.strike(&lots, first, 2));
