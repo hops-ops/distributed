@@ -115,7 +115,8 @@ colours and the weave in its tile, so every colour of the garment wears the
 same photograph. In the garment's own dye (the first choice in the creator,
 `SHELL_BASE` in [`wardrobe.rs`](../src/wardrobe.rs)) the photograph's hues
 count too: indigo fades toward grey, not toward white. Another dye takes only
-its light and dark, since the blue in it was the indigo's.
+its light and dark, since the blue in it was the indigo's, and the paler the
+dye the less of that, since it has less to lose.
 
 Garments have no atlas. The photograph lies on a chart worked out from the
 rest position each vertex already carries: the trunk unrolls about the spine
