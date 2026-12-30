@@ -489,12 +489,17 @@ fn shock_opens_only_nearby_ice_even_when_the_bed_does_not_move() {
         land.mob_support(ground, p, 1.5, &mut None).travel,
         living::ICE
     );
-    let affected = |z| land.blast_plates([p[0], p[1], z], ground, &room);
-    assert_eq!(affected(4.), 0);
-    let bits = affected(bottom);
+    let affected = |z, radius| land.blast_plates([p[0], p[1], z], radius, ground, &room);
+    let radius = rooms::earth::RADIUS;
+    assert_eq!(affected(4., radius), 0);
+    let bits = affected(bottom, radius);
     let i = living::ice_cell(p);
     assert_ne!(bits & (1 << i), 0);
-    assert_eq!(bits & (1 << living::ice_cell([-0.5, 4.5])), 0);
+    let across = 1 << living::ice_cell([-0.5, 4.5]);
+    assert_eq!(bits & across, 0);
+    let wide = affected(bottom, radius + 2.4);
+    assert_eq!(wide & bits, bits);
+    assert_ne!(wide & across, 0);
     land.open_plate(i, START + CRACK_SECONDS);
     assert_eq!(
         land.mob_support(ground, p, 1.5, &mut None).travel,

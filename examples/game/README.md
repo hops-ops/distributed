@@ -98,6 +98,9 @@ and collision. A flooded doorway connects the two lowered approaches.
 Press **M** or tap the minimap to see the waterways in either view.
 Point for a depth reading. Tap an opening or use **Passage** to inspect
 the route and its banks for five metres either side of the room boundary.
+Brown cuts mark exposed earth. Gold stripes mark ground you can walk
+under. Tap either to see the east–west and north–south sections, including
+headroom and roof thickness. A pinned section updates as players dig.
 The [water guide](renderer/README.md#water-crossings-and-surface-interaction) covers
 the shared geometry, handoff and headless checks.
 
@@ -107,6 +110,16 @@ opens the seed collection. Choose **Field guide** in the atlas for
 [interactive routes](http://localhost:5173/guide/) or see the
 [world guide](renderer/README.md#habitats) for controls and verification.
 
+From the signed-in game, choose **Player stats → Visit Coppercross** or open
+`/pit?city=1`. This opens the market in room `pit.20.-60` with your character.
+You can also open the map with **M** and choose **Visit** next to
+Coppercross. Choose **Entrance** on the city map to return. To travel on
+foot or by road, choose **Track**. The compass points to the market, about 2.53 km
+south-southeast of the entrance on the default seed.
+Use **Player stats → Return to entrance** to get back to `pit.0.0`.
+The [standalone market](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&toward=north)
+uses the local demo's guest login.
+
 In [Coppercross](renderer/README.md#walking-coppercross), the world keeps
 running while you explore furnished shops and climb the guild hall's six
 upper floors. The minimap switches to a floor plan as you enter. The
@@ -114,7 +127,10 @@ buildings share their damage across players and room restores. Outside,
 residents walk to the crossings in Vesper street clothes. Open **M** and
 point at a parked ride. Press **F** beside a door to drive or join a
 stopped car, then press **F** again at a stop to step out. **Shift + F**
-pulls an occupant out. Vehicles can cross the sidewalk and continue
+pulls an occupant out. A yellow cab stops west of the market crossroads
+and in the service lane behind the cottage. Stand by a door and press
+**F** when it stops to ride to the next stop. The driver yields to
+pedestrians and waits for closing doors. Vehicles can cross the sidewalk and continue
 into the countryside. The [driving guide](renderer/README.md#driving-and-skating) covers all seven
 rides and where to find them.
 
@@ -130,7 +146,13 @@ inside the renderer. Proximity wake and the bow path still use the generated
 pure module. The WebGPU renderer draws the biome grid, props, players, mobs,
 combat effects and health bars with the same camera and UI behavior. If
 initialization, rendering or the device fails, Mob Pit releases the WebGPU
-client and opens the Babylon page in the same room. See
+client and opens the Babylon page in the same room. That page rebuilds
+craters, gallery roofs and clipped water from the current room snapshot.
+During play, the switch carries the camera orbit or first-person aim
+in the URL fragment. Click the canvas to resume mouse look in first person.
+You can keep digging, switch between first and third person underground
+and see changes from other players. Babylon uses a fixed water level
+and leaves moving water and seasonal ice to WebGPU. See
 [the renderer guide](renderer/README.md) for build details and upstream caveats.
 `npm run check` and the default `vite build` do not require the wasm
 artifact. For a production build with both WebGPU entries, also run
@@ -362,6 +384,34 @@ faster, brittle, glowing) out to **every live room**:
   (`Zone::is_gate`) reloads it (`Kick(RELOAD)` → `reloadContent` → back
   with the new version and the same body). A fresh join on old content is
   told to reload. `hard` reloads stale clients at once instead.
+
+## Measuring WebGPU gameplay
+
+Open `/pit?perf=1` in the signed-in game or add `&perf=1` to a standalone
+WebGPU URL. The small readout also appears at the top of the **O** debug
+panel when the floating meter is off. The browser keeps a local five-second
+window of gameplay and clears it when the tab is hidden. In the console,
+`window.mobpit.performance()` returns a snapshot without enabling the meter.
+
+- FPS and frame intervals measure submitted frames. A stall is a gap of at
+  least 50 ms. Deferred callbacks are render attempts skipped while the GPU
+  queue was full. The browser can also miss a refresh without a callback.
+- CPU spans the start of the game callback through submission. Queue time
+  spans submission through the existing WebGPU completion callback, which
+  includes browser scheduling. Times show the 95th percentile.
+- RTT and jitter sample the room clock. Pending inputs include commands in
+  transit. Queued inputs estimate the backlog beyond transit time. The
+  correction count includes all reconciliations with changes. Distance is
+  the largest horizontal correction in metres.
+
+Habitats normally use wide and close-up sun shadows. Under sustained GPU
+pressure the renderer keeps just the wide pass at the lowest pixel budget.
+Close-up shadows return after the budget recovers to its starting level.
+Software adapters start with the wide pass. To compare the same view, add
+`shadows=full` or `shadows=wide` to the query string. From `examples/game/client`
+run `npm run perf:metal` on a Mac after building the renderer. Set
+`MOBPIT_SHADOWS=full` or `MOBPIT_SHADOWS=wide` for fixed shadow settings.
+The benchmark records draw and triangle counts after the timing run.
 
 ## Hops local (Kubernetes)
 
@@ -719,7 +769,9 @@ one celld chose.
 
 Controls: WASD / stick move (predicted by `pit_step`, the Rust step as
 WASM), **Space** attack (120° cone, 2.2 m), **R** / click / RT fire the
-laser, **Z** / L3 (click the left stick) fire an impact charge in WebGPU,
+laser, **Z** / L3 (click the left stick) fire an impact charge,
+**Shift + Z** fire a demolition charge, **Shift + X** / LT + L3 dig
+a tunnel with weapons holstered,
 **E** dash, **Q** jump, **V** first-person view, **O** debug
 overlay, **P** prediction, **G** server ghost (see the network panel
 under [Run](#run)).
@@ -885,6 +937,16 @@ trench. In first person (**V**), aim at the ground with the crosshair
 within 22 m. The first solid surface stops the charge. Cover shields mobs,
 loose stones can lose their support and the laser shares the cooldown.
 
+**Demolition charges.** Press **Shift + Z** for one that is 40 times as
+strong, every five seconds. It cuts a wider, deeper bowl and breaks ice
+and tunnel roofs out to about 5.3 m. In first person (**V**) it goes off
+where you look, up to 22 metres away, so you can stand back. Stone and concrete need
+it: a sword, a laser or bullets only chip them, and an impact charge blows
+out a crater. What weighs on a stone holds it in place: a drum of a temple
+that carries ten tonnes stays where a loose one is gone after two blows.
+Three charges at one column bring down half of the temple
+([`pit.-3.2`](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-3.2)).
+
 To open a river channel, enter [Wildflower Meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-7&toward=west&hour=14.5&weather=clear&season=summer&grass=lush)
 in a fresh room. Fire once beside the blue tower. Stay in place and turn
 about 60° right. Fire into the strip of land between the crater and the
@@ -892,6 +954,31 @@ river. Both cuts fill from the river. Wade in and the player starts
 swimming where the pool gets deep. In cold rooms a blast breaks nearby
 ice. Water rushing into a newly opened channel stays open for 44 seconds
 before it can freeze. A dry crater stays free of ice.
+
+**Tunnels.** In a fresh [Old Wood](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.0&toward=west&season=summer&hour=15&weather=fair&grass=lush)
+room, turn about 10° right to face due west across the cobbled road.
+The river is close on the left. With weapons holstered, press **Shift + X**
+(LT + L3) in third person. Walk about six metres down the ramp, stop
+under the road and switch to first person with **V**.
+
+- To walk out on dry ground, aim up about 30° and press **Shift + X** again.
+- For a longer tunnel, aim level instead. Walk to the far wall and look
+  back at the entrance. Each charge cuts up to 7.5 m.
+- Aim an ordinary **Z** at the ceiling to open a skylight. To flood the
+  passage, face west at the far wall and tunnel uphill into the river.
+  Breaching the floor seal can also let water in and bring down the roof.
+
+To check before you dig further, press **M** and tap the striped part
+of the map. The two profiles show the same floor and ceiling that stop
+a moving player. Leave a pin there to see a skylight open from above.
+
+The [tunnel simulation](server/sim/src/mobpit/earth/gallery.rs) keeps one
+floor and at most one roof per half-metre column, down to 3.2 m below the
+original surface. Roofs need support from a nearby bank. A player can walk
+over a passage while another walks beneath it. Tunnels stop short of the
+two-metre strip shared by adjoining rooms. Open craters and water channels
+can cross that strip in either direction. Foundations and corners stay
+intact.
 
 The room [excavates the voxels](server/sim/src/mobpit/earth.rs) and sends
 the settled depths to players and observers. Their movement, laser sights

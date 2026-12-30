@@ -20,6 +20,7 @@ export function travelUrl(href: string, place: Destination) {
 	if (place !== 'field') p.set(place, '1');
 	// A pinned entry zone becomes stale after walking through a doorway.
 	p.delete('zone');
+	p.delete('city');
 	p.set('fps', '1');
 	return url;
 }

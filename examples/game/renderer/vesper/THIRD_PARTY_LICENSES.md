@@ -32,6 +32,48 @@ The source tree stores the record in vesper/motion/sources.json.
 The body's GNM and mesh processing notices are supplied separately in
 GNM-LICENSE.txt and MESHOPT-LICENSE.txt.
 
+## Skin shading
+
+The light inside skin ([`scatter.rs`](../src/render/avatar/scatter.rs) and the
+shaders beside it) follows the method of
+[SkinPlugin of threepipe](https://github.com/repalash/threepipe/pull/468),
+copyright 2026 repalash,
+[Apache License 2.0](https://github.com/repalash/threepipe/blob/eae9c8c425a2626529f2b5829dbdf78af584cfdf/plugins/human/LICENSE):
+light drawn into the atlas, three blurs of the same widths, the shares they
+are given, and two highlights. We wrote it anew for WebGPU. Threepipe
+measures its blurs on a map of rest positions, ours on the skin as it is posed.
+
+The pores in [`surface.wgsl`](../src/render/avatar/surface.wgsl) are adapted
+from its `faceSkin.frag.glsl`, which has them from two others. We changed both
+to give the slope of the relief instead of its height:
+
+- `vesper_hash4` is [Hash without Sine](https://www.shadertoy.com/view/4djSRW),
+  copyright (c) 2014 David Hoskins, MIT License
+- `vesper_cells` and `vesper_pits` are from
+  [nobody](https://github.com/EddizEge/nobody), copyright (c) 2026 Ediz Ege
+  Mercan, MIT License, and so is the share of each color that an ear lets
+  through, by its thickness
+
+Both are under these terms:
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
 ## Generated skin
 
 The photographed skin of Kael in `vesper/skin/kael` shows no real person. An
@@ -55,3 +97,26 @@ The licenses were read from each model's Hugging Face record and from PyPI
 on 2026-12-29. None of these components is distributed with the game: only
 the baked skin is. It is part of our Vesper work under the
 [MIT license](VESPER-LICENSE.txt).
+
+## The camera of the fitting room
+
+The tone curve, the sharpening and the grain in
+[`develop.wgsl`](../src/render/develop.wgsl) and the sampling of the lens and of
+the sky in [`fitting/lens.rs`](../src/render/fitting/lens.rs) are adapted from
+[threepipe](https://github.com/repalash/threepipe): the `PortraitCameraPlugin` and
+the `AreaLightShadowPlugin` of its `webgi-plugins`, read at commit
+`eae9c8c425a2626529f2b5829dbdf78af584cfdf`. Its notice:
+
+> Copyright 2023 Palash Bansal <palash@shaders.app>
+
+It is licensed under the Apache License, Version 2.0, of which
+[`GNM-LICENSE.txt`](GNM-LICENSE.txt) holds a copy. We changed it: GLSL and
+TypeScript became WGSL and Rust, the curve works on an average of frames, the
+corners get less light, and one sequence of points serves the pixel, the lens,
+the lamps and the sky. No model, texture or other data of threepipe is used.
+
+The colour of the light in a fold of skin (`stage.wgsl`) is the fit published by
+Jorge Jimenez, Xian-Chun Wu, Angelo Pesce and Adrian Jarabo in *Practical
+Real-Time Strategies for Accurate Indirect Occlusion* (2016). The noise of the
+grain is `pcg3d` from Mark Jarzynski and Marc Olano, *Hash Functions for GPU
+Rendering* (JCGT 2020), as threepipe has it.

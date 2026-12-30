@@ -1,6 +1,6 @@
 //! A block as it is seen from afar: its walls, with a window drawn on each bay, and its roofs.
 use super::facade::{Bay, Style};
-use super::street::{slated, Slopes};
+use super::street::Slopes;
 use super::*;
 
 /// The corners of its faces, in the metres of its room with the height in the middle.
@@ -32,8 +32,8 @@ const TILES: Color = [0.36, 0.20, 0.13];
 const TIMBER: Color = [0.13, 0.10, 0.075];
 const PATINA: Color = [0.16, 0.33, 0.28];
 
-fn wall(b: &Building, ground: bool) -> Color {
-    let coat = COATS[usize::from(coat(b))];
+fn wall(b: &Building, ground: bool, district: District) -> Color {
+    let coat = COATS[usize::from(district.limewash(b.key))];
     match Style::of(b) {
         Style::Ashlar => STONES,
         Style::Timbered if !ground => coat.map(|v| 0.8 * v + 0.016),
@@ -49,8 +49,8 @@ fn wall(b: &Building, ground: bool) -> Color {
     }
 }
 
-fn painted(b: &Building) -> Color {
-    match paint(b) {
+fn painted(color: u8) -> Color {
+    match color {
         2 => [0.31, 0.10, 0.11],
         3 => [0.082, 0.128, 0.168],
         11 => [0.035, 0.085, 0.060],
@@ -109,7 +109,7 @@ impl Far {
         }
     }
 
-    fn walls(&mut self, b: &Building, damage: &Damage) {
+    fn walls(&mut self, b: &Building, damage: &Damage, district: District) {
         b.parts(|part, p| {
             let Part::Wall { side, door } = part else {
                 return;
@@ -138,7 +138,7 @@ impl Far {
             };
             let corners = [[a, p.base], [a, p.top], [c, p.top], [c, p.base]];
             let corners = corners.map(|[u, up]| [u, up, -out]);
-            let bay = match Bay::of(b, p.member, side, door).hole() {
+            let bay = match Bay::of(b, p.member, side, door, ends).hole() {
                 None => ([[0.; 2]; 4], [0.; 2]),
                 Some([share, sill, lintel]) => {
                     let [low, top] = [0., 1.].map(|v| (v - sill) / (lintel - sill));
@@ -148,17 +148,17 @@ impl Far {
                     ([[-u, low], [-u, top], [u, top], [u, low]], [1., lit])
                 }
             };
-            self.face(&turned, corners, wall(b, level == 0), bay);
+            self.face(&turned, corners, wall(b, level == 0, district), bay);
         });
     }
 
     /// What goes around the house before the joists of each floor, and the eaves.
-    fn courses(&mut self, b: &Building, damage: &Damage) {
+    fn courses(&mut self, b: &Building, damage: &Damage, district: District) {
         for level in (0..=b.floors).filter(|&level| b.covered(damage, level)) {
             let (color, out) = match Style::of(b) {
-                _ if level == b.floors => (painted(b), 0.17),
+                _ if level == b.floors => (painted(district.paint(b.key)), 0.17),
                 Style::Timbered => (TIMBER, 0.05),
-                Style::Brick if level > 0 => (wall(b, false), 0.05),
+                Style::Brick if level > 0 => (wall(b, false, district), 0.05),
                 _ => (STONES, 0.05),
             };
             let top = b.floor(level + 1);
@@ -168,7 +168,7 @@ impl Far {
         }
     }
 
-    fn roof(&mut self, b: &Building) {
+    fn roof(&mut self, b: &Building, district: District) {
         let (w, d, h) = (b.width, b.depth, b.roof());
         if b.trade == Trade::Hall {
             self.around(
@@ -206,13 +206,13 @@ impl Far {
             gable,
             foot,
             cap,
-        } = Slopes::of(b);
-        let cover = if slated(b) { SLATES } else { TILES };
+        } = Slopes::of(b, district);
+        let cover = if district.slate(b.key) { SLATES } else { TILES };
         for i in 0..4 {
             let j = (i + 1) % 4;
             let steep = gable && i % 2 == 0;
             let color = if steep {
-                COATS[usize::from(coat(b))]
+                COATS[usize::from(district.limewash(b.key))]
             } else {
                 cover
             };
@@ -228,21 +228,53 @@ impl Far {
 /// A block of a town, if there is one in this room.
 pub(crate) fn block(seed: u32, room: (i32, i32), damage: &Damage) -> Option<Far> {
     let buildings = city::buildings(seed, room);
+    if buildings.is_empty() {
+        return None;
+    }
+    let district = District::at(seed, room);
     let mut far = Far::default();
     for b in &buildings {
-        far.walls(b, damage);
-        far.courses(b, damage);
+        far.walls(b, damage, district);
+        far.courses(b, damage, district);
         if b.covered(damage, b.floors) {
-            far.roof(b);
+            far.roof(b, district);
         }
     }
-    (!buildings.is_empty()).then_some(far)
+    Some(far)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use game_sim::mobpit::DEFAULT_SEED;
+
+    #[test]
+    fn the_distant_roofs_meet_the_street_ridges_in_the_same_material() {
+        for room in [(20, -60), (20, -59), (20, -61), (19, -60), (21, -60)] {
+            let district = District::at(DEFAULT_SEED, room);
+            let far = block(DEFAULT_SEED, room, &Damage::default()).unwrap();
+            let points = far.positions.as_chunks::<3>().0;
+            let colors = far.colors.as_chunks::<3>().0;
+            for b in city::buildings(DEFAULT_SEED, room) {
+                if b.trade == Trade::Hall {
+                    continue;
+                }
+                let cover = if district.slate(b.key) { SLATES } else { TILES };
+                for [x, up, z] in Slopes::of(&b, district).cap {
+                    let [x, z] = b.point(x, z);
+                    assert!(
+                        points
+                            .iter()
+                            .zip(colors)
+                            .any(|(&p, &c)| p == [x, up, z] && c == cover),
+                        "{room:?} lot {} at {:?}",
+                        b.lot,
+                        [x, up, z]
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_far_block_is_small_and_stands_as_high_as_the_real_one() {

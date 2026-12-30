@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { STRIKE_RINGS, STRIKE_SAMPLES, STRIKE_SEGMENTS, STRIKE_VERTICES, STRIKE_INDEX_COUNT, strikeSurface } from '../src/mobpit/strike-surface.ts';
+import {
+	SLAM_RINGS, SLAM_SEGMENTS, SLAM_VERTICES, SLAM_INDEX_COUNT, slamSurface,
+	STRIKE_RINGS, STRIKE_SAMPLES, STRIKE_SEGMENTS, STRIKE_VERTICES, STRIKE_INDEX_COUNT, strikeSurface
+} from '../src/mobpit/strike-surface.ts';
 
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-5, `${a} should be ${b}`);
 const patch = (height) => new Array(1 + STRIKE_RINGS * STRIKE_SAMPLES).fill(height);
@@ -47,4 +50,31 @@ test('triangles collapse at missing samples, leaving dry terrain and water intac
 		assert.ok(!triangle.includes(missing) || triangle.every((i) => i === missing));
 	}
 	assert.ok(indices.some((i, offset) => offset % 3 === 2 && i !== indices[offset - 2]));
+});
+
+test('a growing slam ring follows the tunnel bed without bridging walls or blocked directions', () => {
+	const positions = new Float32Array(SLAM_VERTICES * 3);
+	const indices = new Array(SLAM_INDEX_COUNT);
+	const floor = Array(SLAM_VERTICES).fill(-2.8);
+	const last = 1 + SLAM_SEGMENTS * (SLAM_RINGS - 1);
+	for (const scale of [0.05, 0.5, 1]) {
+		slamSurface(positions, indices, floor, 3, scale);
+		assert.equal(indices.length, SLAM_INDEX_COUNT);
+		assert.ok(indices.every((a, i) => i % 3 || a !== indices[i + 1]));
+		near(positions[last * 3], 3 * scale);
+		near(positions[last * 3 + 1], -2.75);
+	}
+	for (const [scale, sample, value] of [[1, last, 0], [1, last, -1000], [0.55, 1 + 3 * SLAM_SEGMENTS, -1000]]) {
+		const patch = floor.slice();
+		patch[sample] = value;
+		slamSurface(positions, indices, patch, 3, scale);
+		assert.ok(positions.every(v => Math.abs(v) <= 3));
+		let visible = 0;
+		for (let i = 0; i < indices.length; i += 3) {
+			if (indices[i] === indices[i + 1]) continue;
+			assert.ok(!indices.slice(i, i + 3).includes(last));
+			visible++;
+		}
+		assert.ok(visible > 0 && visible < SLAM_INDEX_COUNT / 3);
+	}
 });

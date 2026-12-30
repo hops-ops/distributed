@@ -1,4 +1,5 @@
 /** Opt-in live game benchmark. Use one browser tab and one authority at a time. */
+import { checkMetal, distribution, observeQueue } from '../../../../distributed_game_three/benchmarks/metal.mjs';
 import assert from 'node:assert/strict';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { memoryStorage } from './helpers/demo-server.mjs';
@@ -12,6 +13,7 @@ const latencyMs = Number(process.env.MOBPIT_DRIVE_LATENCY_MS ?? 0);
 assert.ok(Number.isSafeInteger(latencyMs) && latencyMs >= 0 && latencyMs <= 2000, 'invalid drive latency');
 
 const routes = {
+	metal: [market, { world: 'habitats', season: 'summer', weather: 'clear', hour: '17.28', toward: 'north' }],
 	retina: ['pit.0.0', { world: 'habitats', season: 'summer', weather: 'clear', hour: '16.4', toward: 'east' }],
 	drive: [market, { world: 'habitats', season: 'summer', weather: 'clear', hour: '17.28', toward: 'north' }],
 	grid: ['pit.0.0', { toward: 'east' }],
@@ -21,11 +23,6 @@ const routes = {
 	storm: ['pit.22.-16', { world: 'habitats', weather: 'storm', hour: '15.39', toward: 'north' }]
 };
 
-function distribution(samples) {
-	samples.sort((a, b) => a - b);
-	const percentile = p => Number(samples[Math.floor((samples.length - 1) * p)].toFixed(2));
-	return { p50: percentile(0.5), p95: percentile(0.95), p99: percentile(0.99) };
-}
 
 // Take the parked red car across the city limits, brake and reverse back
 // along the same lane. The road, room traffic and inputs are all live.
@@ -73,7 +70,7 @@ async function measure({ name, count: target }) {
 	const render = renderer.render.bind(renderer);
 	const frames = [];
 	const sizes = [];
-	const retina = name === 'retina';
+	const retina = name === 'retina' || name === 'metal';
 	let rendered = 0;
 	let syncMs = 0;
 	let renderMs = 0;
@@ -135,11 +132,14 @@ async function measure({ name, count: target }) {
 	while (!drive && frames.length < target && performance.now() < deadline) await new Promise(raf);
 	window.requestAnimationFrame = raf;
 	const timings = drive ? frames : frames.slice(0, target);
+	const gameplay = window.mobpit.performance();
 	const deferred = window.mobpit.feel().pacing.skipped - initial.skipped;
+	const queue = name === 'metal' ? await window.finishQueueMeasurement(device.queue) : undefined;
 	const ride = drive ? window.mobpit.feel().ride : undefined;
 
 	// Instrument WebGPU only after timing. Hooks live on this disposable page.
-	const calls = {};
+	const calls = { shadowPasses: 0, shadowDraws: 0, shadowTriangles: 0 };
+	const shadows = new WeakSet();
 	const indirect = [];
 	let triangles = 0;
 	renderer.render = dt => {
@@ -157,13 +157,26 @@ async function measure({ name, count: target }) {
 			const original = type.prototype[method];
 			type.prototype[method] = function (...args) {
 				calls[method] = (calls[method] ?? 0) + 1;
+				if (method === 'beginRenderPass' && args[0].label === 'shadow depth') {
+					const pass = original.apply(this, args);
+					shadows.add(pass);
+					calls.shadowPasses++;
+					return pass;
+				}
 				if (method === 'writeBuffer') {
 					const [, , data, offset = 0, size] = args;
 					const unit = data.BYTES_PER_ELEMENT ?? 1;
 					const bytes = size == null ? data.byteLength - offset * unit : size * unit;
 					calls.bufferBytes = (calls.bufferBytes ?? 0) + bytes;
 				}
-				if (method === 'drawIndexed' || method === 'draw') triangles += args[0] * (args[1] ?? 1) / 3;
+				if (method === 'drawIndexed' || method === 'draw') {
+					const count = args[0] * (args[1] ?? 1) / 3;
+					triangles += count;
+					if (shadows.has(this)) {
+						calls.shadowDraws++;
+						calls.shadowTriangles += count;
+					}
+				}
 				if (method === 'drawIndexedIndirect') indirect.push(args);
 				return original.apply(this, args);
 			};
@@ -193,21 +206,42 @@ async function measure({ name, count: target }) {
 		readback.unmap();
 		readback.destroy();
 	}
+	// Keep the camera fixed after timing. Verify both directions on the same
+	// device, where three-rs retains the second layer in its atlas.
+	const shadowProbe = [];
+	if (name === 'metal') {
+		const modes = [true, false, true];
+		renderer.render = dt => {
+			if (!modes.length) return render(dt);
+			renderer.setDetailShadows(modes.shift());
+			const { shadowPasses, shadowDraws, shadowTriangles } = calls;
+			render(dt);
+			shadowProbe.push({
+				passes: calls.shadowPasses - shadowPasses,
+				draws: calls.shadowDraws - shadowDraws,
+				triangles: Math.round(calls.shadowTriangles - shadowTriangles)
+			});
+		};
+		while (modes.length && performance.now() < deadline) await new Promise(raf);
+	}
 	return {
-		timings, deferred, ...(retina && { sizes }), ...(drive && { handoffs, ride, longestHoldMs: Math.round(ride.hold) }), calls: averages, zone: pit.room(), size: [canvas.width, canvas.height],
+		timings, queue, deferred, gameplay, ...(shadowProbe.length && { shadowProbe }), ...(retina && { sizes }), ...(drive && { handoffs, ride, longestHoldMs: Math.round(ride.hold) }), calls: averages, zone: pit.room(), size: [canvas.width, canvas.height],
 		vendor: adapter?.vendor, architecture: adapter?.architecture, software: adapter?.isFallbackAdapter,
 		directTriangles, grass, indirectTriangles, oceanCompute: renderer.oceanCompute(), avatars: renderer.avatarStats()[0]
 	};
 }
 
+const shadows = process.env.MOBPIT_SHADOWS;
+if (shadows) assert.ok(['wide', 'full'].includes(shadows), 'expected wide or full shadows');
 const selected = process.argv.slice(2);
-const names = selected.length ? selected : Object.keys(routes).filter(name => name !== 'drive' && name !== 'retina');
+const names = selected.length ? selected : Object.keys(routes).filter(name => !['drive', 'retina', 'metal'].includes(name));
 for (const name of names) assert.ok(Object.hasOwn(routes, name), `Unknown route ${name}`);
 const harness = await startBrowserPit();
 try {
 	for (const name of names) {
 		const [zone, params] = routes[name];
-		const retina = name === 'retina';
+		if (shadows) params.shadows = shadows;
+		const retina = name === 'retina' || name === 'metal';
 		const count = retina ? 1080 : 360;
 		const { page, errors } = await openPit(harness, 'webgpu', 'Perf', zone, params, undefined, {
 			viewport: retina ? { width: 1728, height: 1030 } : { width: 1440, height: 810 },
@@ -218,11 +252,12 @@ try {
 			return pit.arrival.snapshot()?.status === 'playable' && renderer.avatarStats()[0] > 0;
 		}, null, { timeout: 60_000 });
 		await page.waitForTimeout(1600);
+		if (name === 'metal') await page.evaluate(observeQueue);
 		if (name === 'drive') await prepareDrive(page);
 		const net = name === 'drive' && latencyMs
 			? new DevApi({ base: harness.server.httpUrl, name: () => 'Perf', storage: memoryStorage() }) : undefined;
 		if (net) await net.setNetSim({ latencyMs, jitterMs: 0, loss: 0 });
-		const { timings, ...scene } = await page.evaluate(measure, { name, count }).finally(async () => {
+		const { timings, queue, ...scene } = await page.evaluate(measure, { name, count }).finally(async () => {
 			if (net) await net.setNetSim({ latencyMs: 0, jitterMs: 0, loss: 0 });
 		});
 		assert.deepEqual(errors, []);
@@ -239,6 +274,14 @@ try {
 				const { PIT_RULES } = await import('../src/generated/mobpit/constants.ts');
 				assert.ok(first.replayedInputs <= PIT_RULES.inputCapacity);
 				if (admissionDelay >= 1000) assert.ok(first.replayedInputs > 0);
+				// A car frozen in place can still complete every handoff.
+				// Distinguish a long hold with live draws from a browser
+				// that wasn't submitting frames while the room was late.
+				assert.ok(scene.ride.draw < 1000, `no frames submitted for ${scene.ride.draw} ms`);
+				if (admissionDelay <= 12_000) {
+					assert.ok(scene.longestHoldMs < 1000,
+						`moving car held for ${scene.longestHoldMs} ms, longest draw gap ${scene.ride.draw} ms`);
+				}
 			}
 		} else assert.equal(timings.length, count);
 		assert.ok(scene.calls.beginRenderPass > 0 && scene.avatars > 0);
@@ -247,6 +290,17 @@ try {
 			assert.ok(scene.grass[4] > 0, 'expected lush grass');
 			assert.ok(scene.calls.drawIndexedIndirect > 0 && scene.calls.drawIndexedIndirect <= 5, 'expected at most five grass draws');
 			assert.ok(scene.indirectTriangles > 0 && scene.indirectTriangles <= scene.grass[4], 'expected grass within the candidate budget');
+		}
+		if (queue) {
+			scene.queueMs = distribution(queue);
+			assert.deepEqual(scene.shadowProbe.map(f => f.passes), [2, 1, 2]);
+			assert.ok(scene.gameplay.frames > 1 && scene.gameplay.queueP95Ms > 0, 'missing gameplay timing samples');
+			assert.ok(scene.calls.shadowPasses >= 1 && scene.calls.shadowDraws > 0, 'missing sun shadow pass');
+			if (shadows) {
+				assert.equal(scene.gameplay.shadows, shadows);
+				assert.equal(scene.calls.shadowPasses, shadows === 'full' ? 2 : 1);
+			}
+			checkMetal(scene, timings, process.env.METAL_P95_MS);
 		}
 		console.log(JSON.stringify({
 			name, browser: harness.browser.version(), frames: timings.length, ...scene,

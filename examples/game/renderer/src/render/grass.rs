@@ -149,6 +149,7 @@ pub(super) struct Grass {
     warnings: Vec<Warning>,
     footprint: Imprint,
     quality: u8,
+    software: bool,
     form: u8,
     length: f32,
     wind: f32,
@@ -162,6 +163,7 @@ impl Grass {
         climate: &GpuBuffer,
         scorch: &GpuBuffer,
         verge: &GpuBuffer,
+        software: bool,
     ) -> Result<Self, String> {
         let buffer = |size, access| {
             GpuBuffer::zeroed(gpu.renderer(), size as u64, access).map_err(|e| e.to_string())
@@ -189,13 +191,18 @@ impl Grass {
         ]
         .join("\n");
         let (ear, variants, spike_triangles) = flowers(gpu)?;
-        let draw = [
-            common.as_str(),
-            include_str!("sunlight.wgsl"),
-            include_str!("air.wgsl"),
-            include_str!("grass/draw.wgsl"),
-        ]
-        .join("\n");
+        let lighting = if software {
+            include_str!("compact/grass.wgsl")
+        } else {
+            concat!(
+                include_str!("sunlight.wgsl"),
+                "\n",
+                include_str!("air.wgsl"),
+                "\n",
+                include_str!("grass/shade.wgsl")
+            )
+        };
+        let draw = [common.as_str(), include_str!("grass/draw.wgsl"), lighting].join("\n");
         let inputs = [
             climate, &frame, scorch, &meadow, &blocks, &tracks, &stems, verge, &commands,
         ];
@@ -268,6 +275,7 @@ impl Grass {
             warnings: Vec::new(),
             footprint: Imprint::default(),
             quality: 2,
+            software,
             form: 0,
             length: 1.,
             wind: 1.,
@@ -570,7 +578,14 @@ impl Grass {
                 .write(gpu.renderer(), 0, &self.bytes)
                 .map_err(|e| e.to_string())?;
         }
-        let curve = CURVES[usize::from(self.quality - 1)];
+        let mut curve = CURVES[usize::from(self.quality - 1)];
+        if self.software {
+            // Bound vertex and compute work, even on a low-resolution
+            // canvas. The same density curve drives both CPU and GPU.
+            curve.near *= 0.085;
+            curve.half *= 0.52;
+            curve.reach *= 0.44;
+        }
         let [x, z] = self.footprint.corner();
         let values = [
             eye.as_vec3()

@@ -3,15 +3,21 @@
 //! client delivers several inputs together. Screen effects only replay
 //! confirmed contacts and never deal damage.
 
+mod approach;
+pub use approach::ApproachingVehicle;
+
 use super::*;
 use rooms::street::{
     crowd::{population, Person, Traffic},
     incident::{self, Incident},
+    taxi::Walker,
     Impact, Kind, Obstacle,
 };
 
 pub(super) struct Street {
     people: Vec<Person>,
+    approaches: Vec<((i32, i32), ApproachingVehicle)>,
+    pub(super) ruts_dirty: bool,
     pub(super) alighting: Vec<seating::Rider>,
     incidents: Vec<Incident>,
     /// A continuous shove is a single hit until the bodies separate.
@@ -21,7 +27,9 @@ pub(super) struct Street {
 impl Street {
     pub fn new(ctx: &PitRoomContext, city: bool) -> Self {
         Self {
+            approaches: Vec::new(),
             people: if city { population(ctx) } else { Vec::new() },
+            ruts_dirty: false,
             incidents: Vec::new(),
             alighting: Vec::new(),
             touching: Vec::new(),
@@ -180,12 +188,26 @@ impl MobPit {
     }
     pub(super) fn resolve_traffic(&mut self, ctx: &mut Ctx<'_, Self>, passes: Vec<Pass>) {
         let now = ctx.unix_ms() as f64 * 0.001;
+        self.warn_traffic(ctx);
         self.street
             .incidents
             .retain(|e| (0.0..incident::LIFE).contains(&(now - e.time)));
         self.street
             .touching
             .retain(|(_, t)| t.saturating_add(26) > self.tick);
+        let cab = self
+            .tick
+            .is_multiple_of(3)
+            .then(|| {
+                self.movement
+                    .parking()
+                    .0
+                    .iter()
+                    .find(|v| v.taxi.is_some())
+                    .copied()
+            })
+            .flatten();
+        let mut walkers = Vec::new();
         if !self.street.people.is_empty() {
             let mut traffic: Vec<_> = self
                 .movement
@@ -193,7 +215,10 @@ impl MobPit {
                 .0
                 .iter()
                 .filter(|v| v.z.abs() < 1.4)
-                .map(|v| Traffic::new(*v, 0., 0.))
+                .map(|&v| {
+                    let [vx, vy] = v.road_velocity();
+                    Traffic::new(v, vx, vy)
+                })
                 .collect();
             traffic.extend(
                 self.players
@@ -207,6 +232,12 @@ impl MobPit {
                 let fall = self.street.incidents.iter().find(|e| e.resident(i));
                 let resting = fall.is_some_and(|e| now - e.time < incident::REST);
                 let w = self.street.people[i].step(now, &traffic, resting);
+                if cab.is_some() {
+                    walkers.push(Walker {
+                        at: [w.x, w.y],
+                        velocity: [w.vx, w.vy],
+                    });
+                }
                 if fall.is_some() {
                     continue;
                 }
@@ -244,7 +275,9 @@ impl MobPit {
                 self.absorb(pass, 0.075);
             }
         }
+        let mut pressed = false;
         for pass in passes {
+            pressed |= self.movement.press_wheels(pass.start, pass.end);
             if let Some(hit) = pass.hit.filter(|h| h.speed >= 0.75) {
                 self.crash(ctx, pass, hit, now);
             }
@@ -253,6 +286,54 @@ impl MobPit {
             }
             self.strike_doors(pass, now);
             self.strike_bodies(ctx, pass, now);
+        }
+        // Coalesce 30 Hz wheel contacts, flushing the final centimetres
+        // immediately on braking, leaving or crossing a room boundary.
+        self.street.ruts_dirty |= pressed;
+        if self.street.ruts_dirty && (!pressed || self.tick.is_multiple_of(6)) {
+            self.earth = self.movement.cuts().pack();
+            self.street.ruts_dirty = false;
+        }
+        if let Some(car) = cab {
+            self.taxi_step(ctx, car, walkers);
+        }
+    }
+
+    fn taxi_step(&mut self, ctx: &mut Ctx<'_, Self>, car: Vehicle, mut walkers: Vec<Walker>) {
+        // Players can park in a previously clear lane. Brake for them
+        // before the physical sweep has to stop the vehicle.
+        let mut motors: Vec<_> = self
+            .movement
+            .parking()
+            .0
+            .iter()
+            .copied()
+            .filter(|v| v.taxi.is_none())
+            .collect();
+        let mut boarding = false;
+        for s in self
+            .players
+            .values()
+            .filter(|p| !p.leaving && p.dead_until.is_none())
+            .map(|p| p.state)
+            .chain(self.street.alighting.iter().map(|p| p.state))
+        {
+            if let Some(v) = Vehicle::under(s) {
+                if v.same_spot(car) {
+                    boarding |= s.dash != 0;
+                } else {
+                    v.approach([s.vx, s.vy], car, &mut motors);
+                }
+            } else if s.z.abs() < 1.5 {
+                walkers.push(Walker {
+                    at: [s.x, s.y],
+                    velocity: [s.vx, s.vy],
+                });
+            }
+        }
+        self.street.incoming(ctx.unix_ms(), car, &mut motors);
+        if self.movement.run_taxi(&walkers, &motors, boarding) {
+            ctx.set_colliders(self.movement.colliders());
         }
     }
 
@@ -443,6 +524,39 @@ impl MobPit {
 mod tests {
     use super::*;
     use distributed_game::collide::Collider;
+
+    #[test]
+    fn sleeping_before_the_next_earth_update_keeps_the_last_impression() {
+        use distributed_game::{HostConfig, ManualClock, ZoneHost};
+        let make = || {
+            ZoneHost::<MobPit>::new(
+                "pit.20.-57",
+                HostConfig::default(),
+                std::sync::Arc::new(ManualClock::new()),
+                RoomConfig::for_zone("pit.20.-57", rooms::DEFAULT_SEED).unwrap(),
+            )
+        };
+        let mut host = make();
+        let pit = host.zone_mut();
+        let start = MoveState {
+            x: 3.,
+            y: -14.,
+            z: floor_at(pit.movement.ground(), 3., -14.),
+            drive: rooms::street::Drive::new(121, 0., 0.).0,
+            travel: rooms::street::WHEELS,
+            ..Default::default()
+        };
+        pit.street.ruts_dirty = pit
+            .movement
+            .press_wheels(start, MoveState { x: 3.3, ..start });
+        assert!(pit.street.ruts_dirty && pit.earth.is_empty());
+        let expected = pit.movement.cuts().clone();
+        let bytes = host.hibernate_state().unwrap();
+        let mut restored = make();
+        restored.restore(&bytes, "");
+        assert_eq!(restored.zone().movement.cuts(), &expected);
+        assert_eq!(restored.zone().earth, expected.pack());
+    }
 
     #[test]
     fn a_contact_has_one_impulse_and_cannot_knock_someone_through_a_wall() {

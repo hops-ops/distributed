@@ -992,6 +992,10 @@ struct ChartTile {
     /// mark sealed vertices that cannot carry water or ice.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     earth: Vec<(usize, f32)>,
+    /// One interval of solid rock per supported quad. Use the same
+    /// absolute elevations as the visible mesh and the movement boxes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    roofs: Vec<(usize, f32, f32)>,
     /// Sparse local anchors with three-bit heat and damage as seen in play.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     burns: Vec<([f32; 2], u8, u8)>,
@@ -1030,6 +1034,12 @@ impl Clock {
                     .cuts
                     .posts()
                     .map(|(i, _, depth)| (i, if room.dry.sealed(i) { -depth } else { depth }))
+                    .collect(),
+                roofs: room
+                    .cuts
+                    .roofs(&room.terrain.heights)
+                    .into_iter()
+                    .map(|roof| (roof.post, roof.base, roof.top))
                     .collect(),
                 burns: wildfire::survey(room)
                     .map(|(_, site, scar)| {

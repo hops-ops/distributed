@@ -75,32 +75,38 @@ test('Babylon draws the shared waterline and preserves a flooded W-key authority
 		}, source), 'the app and linked renderer share one Babylon engine');
 		assert.ok(await page.evaluate(([a,b]) => !window.mobpit.scene.getMeshByName(`${a}-door-v1`) && !window.mobpit.scene.getMeshByName(`${b}-door-v-1`), [source,target]), 'a flooded gate carries no floating cyan marker');
 		await capture(page, 'fallback-source');
-		await page.evaluate(() => {
+		const edge = PIT_WORLD.half - PIT_WORLD.passage;
+		await page.evaluate(edge => {
 			const g = window.mobpit;
 			window.fallbackPassage = [];
 			window.trackFallbackPassage = true;
 			const sample = () => {
 				const p = g.pit.me()?.fields;
-				if (p && Math.abs(p.x) > 18) {
+				const room = g.pit.room();
+				const last = window.fallbackPassage.at(-1);
+				// Prediction can reach the end of the overlap before the
+				// handoff. Keep the first frame in the receiving room even if
+				// its next step already put it just beyond the two-metre strip.
+				if (p && room && (Math.abs(p.x) > edge || (last && last.room !== room))) {
 					// Copy the shader inputs. Babylon reuses the same array every frame.
 					const { ints, vectors4Arrays } = g.scene.getMaterialByName('pit-water').serialize();
 					const ripples = Array.from({ length: ints.contactCount }, (_, i) => {
 						const [x, y, age, strength] = vectors4Arrays.contacts.slice(i * 4, i * 4 + 4);
 						return { x, y, age, strength };
 					});
-					window.fallbackPassage.push({ room: g.pit.room(), x: p.x, y: p.y, z: p.z, air: p.air, ripples });
+					window.fallbackPassage.push({ room, x: p.x, y: p.y, z: p.z, air: p.air, ripples });
 				}
 				if (window.trackFallbackPassage) requestAnimationFrame(sample);
 			};
 			requestAnimationFrame(sample);
-		});
+		}, edge);
 		await page.keyboard.down('KeyW');
 		try {
-			await page.waitForFunction((zone) => {
+			await page.waitForFunction(({ target, edge }) => {
 				const g = window.mobpit;
-				return g.pit.room() === zone && g.client.predictor?.active &&
-					g.pit.me()?.fields.x > -18 && g.pit.arrival.snapshot()?.status === 'playable';
-			}, target, { timeout: 25_000 });
+				return g.pit.room() === target && g.client.predictor?.active &&
+					g.pit.me()?.fields.x > -edge && g.pit.arrival.snapshot()?.status === 'playable';
+			}, { target, edge }, { timeout: 25_000 });
 		} finally {
 			await page.keyboard.up('KeyW');
 		}
@@ -110,7 +116,7 @@ test('Babylon draws the shared waterline and preserves a flooded W-key authority
 		});
 		const last = passage.findLast((p) => p.room === source);
 		const first = passage.find((p) => p.room === target);
-		assert.ok(last && first, `both sides of the doorway must be observed: ${JSON.stringify(passage)}`);
+		assert.ok(last && first, `both sides of the doorway must be observed: ${JSON.stringify({ frames: passage.length, last, first })}`);
 		assert.ok(Math.abs(last.x - first.x - PIT_WORLD.roomSize) < 1.0, 'continuous horizontal pose');
 		assert.ok(Math.abs(last.z - first.z) < 0.16, `continuous submerged bed pose: ${JSON.stringify({last,first})}`);
 		assert.ok(passage.every((p) => p.z < PIT_WORLD.waterLevel && p.air === 0), 'player remains grounded and submerged');
@@ -185,7 +191,7 @@ test('Babylon requests native habitat geometry only for the optional habitat vie
 			const y = box.y + box.height * (0.5 + player.y / (2 * PIT_WORLD.roomSize));
 			await page.mouse.move(x, y);
 			await page.waitForFunction(room => document.querySelector('.chart-heading small').textContent === room,
-				side < 0 ? 'Room -1, -2' : 'Room 0, -2');
+				side < 0 ? 'Room -1, -2 · base chart' : 'Room 0, -2 · base chart');
 			assert.match(await page.locator('.chart-key b').textContent(), /^Here · [1-7][0-9] cm$/);
 		}
 		// A pin should stay on the cut after the cursor leaves the map. Inspect
@@ -200,7 +206,7 @@ test('Babylon requests native habitat geometry only for the optional habitat vie
 		assert.match(await profile.innerText(), /Flooded passage/);
 		assert.match(await profile.innerText(), /56–71 cm deep/);
 		assert.equal(await profile.locator('svg').count(), 2);
-		assert.equal(await page.locator('.chart-heading small').textContent(), '-1, -2 ↔ 0, -2');
+		assert.equal(await page.locator('.chart-heading small').textContent(), '-1, -2 ↔ 0, -2 · base chart');
 		const panel = await page.locator('.pit-rooms.chart-open').boundingBox();
 		assert.ok(panel.x >= 0 && panel.x + panel.width <= 800 && panel.y >= 0 && panel.y + panel.height <= 450);
 		// Force just the on-screen notice while retaining the live world and
@@ -217,6 +223,14 @@ test('Babylon requests native habitat geometry only for the optional habitat vie
 		const notice = await event.boundingBox();
 		assert.ok(notice.width > 0 && notice.x + notice.width <= panel.x && notice.height < 40);
 		await capture(page, 'fallback-passage');
+		await page.setViewportSize({ width: 800, height: 400 });
+		const [chart, sections, cityRow] = await Promise.all(
+			[map, profile, page.locator('.chart-destination')].map(item => item.boundingBox())
+		);
+		assert.ok(chart.x + chart.width <= sections.x && chart.y < sections.y + sections.height &&
+			sections.y < chart.y + chart.height, 'passage diagrams sit beside the map in landscape');
+		assert.ok(cityRow.width > chart.width, 'the city controls span both columns');
+		await page.setViewportSize({ width: 800, height: 450 });
 		await page.getByRole('button', { name: 'Clear pin' }).click();
 		await page.waitForFunction(() => document.querySelector('.chart-key b').textContent.startsWith('You'));
 		await page.keyboard.press('Escape');

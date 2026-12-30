@@ -119,8 +119,12 @@
 /* Keep the full WebGPU shortcuts clear of the health and XP bars,
    including the longer jump label when the player can fly. */
 .habitat-play .habitat-guide.with-charges {
-	--key-gap: clamp(2px, 1vw - 9.5px, 6px);
+	--key-gap: clamp(2px, 1vw - 10.7px, 6px);
 	gap: var(--key-gap);
+}
+.habitat-guide .dig-hint { display: contents; }
+@media (max-width: 1219px) {
+	.habitat-guide .dig-hint { display: none; }
 }
 .habitat-guide.with-charges kbd {
 	margin-left: var(--key-gap);

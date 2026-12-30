@@ -39,12 +39,16 @@ fn vesper_skin(uv:vec2<f32>)->vec3<f32> {
 // The imported standard material has already evaluated its normal, color
 // and roughness maps. Normals and view vectors below are in view space.
 fn vesper_relief(s:VertexOut,n:vec3<f32>,height:f32)->vec3<f32> {
+    return vesper_tilt(s,n,vec2(dpdx(height),dpdy(height)));
+}
+// The same for a height that rises so many metres to the next pixel, right and down.
+fn vesper_tilt(s:VertexOut,n:vec3<f32>,rise:vec2<f32>)->vec3<f32> {
     let dx=dpdx(s.view_position);
     let dy=dpdy(s.view_position);
     let a=cross(dy,n);
     let b=cross(n,dx);
     let det=dot(dx,a);
-    let gradient=dpdx(height)*a+dpdy(height)*b;
+    let gradient=rise.x*a+rise.y*b;
     return normalize(n-gradient*sign(det)/max(1.e-11,abs(det)));
 }
 
@@ -73,6 +77,94 @@ fn vesper_key(i:u32)->bool {
     return light_type(i)==0. && any(u.light_color[i].rgb>vec3(0.));
 }
 
+// Pores, in millimetres of the skin at rest: they neither stretch with an atlas nor swim
+// when the body moves. `vesper_hash4` is Dave Hoskins' hash43 (MIT). The cells and the pits
+// are those of "nobody" by Ediz Ege Mercan (MIT), as in faceSkin.frag.glsl of threepipe,
+// but give the slope instead of the height: see vesper/THIRD_PARTY_LICENSES.md.
+fn vesper_hash4(q:vec3<f32>)->vec4<f32> {
+    var p=fract(q.xyzx*vec4(.1031,.1030,.0973,.1099));
+    p+=dot(p,p.wzxy+33.33);
+    return fract((p.xxyz+p.yzzw)*p.zywx);
+}
+// Cells in space that the skin cuts through, raised between narrow grooves. The slope is
+// the way up from the grooves, between the nearest middle and the next.
+fn vesper_cells(p:vec3<f32>)->vec3<f32> {
+    let at=floor(p);
+    var first=vec4(0.,0.,0.,9.);
+    var second=first;
+    var tall=0.;
+    for(var k=0;k<27;k++) {
+        let o=vec3(f32(k%3),f32(k/3%3),f32(k/9))-1.;
+        let h=vesper_hash4(at+o+512.);
+        let way=o+.08+.84*h.xyz-fract(p);
+        let far=dot(way,way);
+        if far<first.w {second=first; first=vec4(way,far); tall=.35+.65*h.w;}
+        else if far<second.w {second=vec4(way,far);}
+    }
+    let a=sqrt(first.w);
+    let b=sqrt(second.w);
+    return tall*4.*exp(-4.*(b-a))*(first.xyz/max(a,1.e-4)-second.xyz/b);
+}
+// Points in space, so many millimetres apart. The closer one is, the deeper its pit.
+fn vesper_pits(place:vec3<f32>,apart:f32)->vec3<f32> {
+    let at=floor(place/apart);
+    var deepest=0.;
+    var slope=vec3(0.);
+    for(var k=0;k<27;k++) {
+        let o=vec3(f32(k%3),f32(k/3%3),f32(k/9))-1.;
+        let h=vesper_hash4(at+o+512.);
+        let way=(o+h.xyz-fract(place/apart))*apart;
+        let far=length(way);
+        let wide=.1+.16*h.w;
+        let t=clamp((far-.1)/wide,0.,1.);
+        let deep=1.-t*t*(3.-2.*t);
+        if deep>deepest {deepest=deep; slope=-6.*t*(1.-t)/wide*way/max(far,1.e-4);}
+    }
+    return slope;
+}
+// `much` is 1 on the smooth skin of a face. Both patterns fade before they are finer than
+// two pixels, on a cheek that turns away as well as far from the eye.
+fn vesper_pores(s:VertexOut,n:vec3<f32>,place:vec3<f32>,much:f32)->vec3<f32> {
+    let right=dpdx(place);
+    let down=dpdy(place);
+    let pixel=max(length(right),length(down));
+    let net=much*(1.-smoothstep(.3,.6,pixel));
+    let pit=much*(1.-smoothstep(.1,.3,pixel));
+    var slope=vec3(0.);
+    if net>0. {slope=.08*net*vesper_cells(place/.95);}
+    if pit>0. {slope+=.075*pit*vesper_pits(place,1.15);}
+    return vesper_tilt(s,n,.001*vec2(dot(slope,right),dot(slope,down)));
+}
+
+// The oil on skin mirrors twice: sharply off the pores, and broadly off the skin as a
+// whole. The light loop has the sharp highlight alone. Give half of it to the broad one.
+fn vesper_mirror(n:vec3<f32>,l:vec3<f32>,view:vec3<f32>,h:vec3<f32>,rough:f32)->f32 {
+    let nl=clamp(dot(n,l),0.,1.);
+    return nl*ggx(rough*rough,nl,clamp(dot(n,view),0.,1.),clamp(dot(n,h),0.,1.));
+}
+// `through` is the share of the light on the other side of an ear that comes out here.
+fn vesper_lamps(s:VertexOut,m:LitSurface,normal:vec3<f32>,view:vec3<f32>,through:vec3<f32>)->vec3<f32> {
+    // The light loop roughens a curve that a pixel does not resolve. So do both of these.
+    let bend=max(abs(dpdx(normal)),abs(dpdy(normal)));
+    let sharp=min(max(m.roughness,.045)+max(bend.x,max(bend.y,bend.z)),1.);
+    let broad=normalize(mix(m.normal,normal,.7));
+    // The head is in the way of a lamp on its other side.
+    let side=normalize(u.model[0].xyz)*sign(s.uv1.x-.5);
+    var shine=vec3(0.);
+    for(var i=0u;i<light_count();i++) {
+        if vesper_key(i) {
+            let l=(u.view*vec4(u.light_position[i].xyz,0.)).xyz;
+            let sum=l+view;
+            let h=sum*inverseSqrt(max(dot(sum,sum),1.e-12));
+            let fresnel=.04+.96*pow(1.-clamp(dot(view,h),0.,1.),5.);
+            let oil=.5*fresnel*(vesper_mirror(broad,l,view,h,min(sharp+.2,1.))-vesper_mirror(m.normal,l,view,h,sharp));
+            let behind=.31831*max(-dot(normal,l),0.)*smoothstep(-.1,.3,dot(side,u.light_position[i].xyz));
+            shine+=transform_light_color(s,i,u.light_color[i].rgb)*(oil+behind*through);
+        }
+    }
+    return shine;
+}
+
 fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var m=base;
     m.shadow_position=vec3(1.e6);
@@ -81,18 +173,24 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let normal=normalize(s.normal);
     let view=normalize(-s.view_position);
     let photo=EMISSIVE_MAP && (kind==1. || kind==3.);
+    // The material sampled a tile of pores. Up close the skin has its own below.
+    if kind==1. || kind==3. {m.normal=normalize(mix(m.normal,normal,near));}
     if photo {
-        // The material sampled the pore tile. The bitangent runs along +v.
+        // The bitangent runs along +v.
         let skin=vesper_skin(s.uv);
         m.normal=normalize(m.normal-normalize(s.tangent.xyz)*skin.x-normalize(s.bitangent)*skin.y);
         m.roughness=skin.z;
     }
     let fres=1.-clamp(dot(m.normal,view),0.,1.);
-    let color=fragment_diffuse.rgb;
+    let color=vesper_film.color;
+    var through=vec3(0.);
     if kind==1. || kind==3. {
-        flesh=true;
+        let scattered=vesper_own.r<1.;
+        flesh=!scattered;
         var thin=.115;
         var lips=0.;
+        var place=vec3(s.uv1,s.uv2.x)*1000.;
+        var pores=.6;
         if kind==1. {
             // The chart travels with the facial expressions. Red contains
             // a thickness mask, blue the signed detail of folds and lips.
@@ -102,19 +200,33 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             let tear=vesper_gauss(xy,vec2(31.,1597.55+4.9*vesper_sq((xy.x-31.)/16.)),vec2(14.,.76));
             thin=.095+dermis.r*.71;
             let grain=vesper_noise(s.uv1*vec2(179.,245.))-.5;
-            m.normal=vesper_relief(s,m.normal,((dermis.b-.5)*.0011+.000043*grain)*near);
+            m.normal=vesper_relief(s,m.normal,(dermis.b-.5)*.0011*near);
+            place=vec3((s.uv1.x-.5)*180.,xy.y,s.color.a*1000.);
+            // Above 2, alpha is not the depth but how thin an ear is (template.rs), and too
+            // steep for pores. Red goes three times as far through one as green and blue:
+            // the fit is from "nobody" too.
+            let mm=7.*(3.-s.color.a);
+            through=vec3(.22,.085,.06)*exp(-vec3(.32,.95,1.05)*max(mm,1.5))*(1.-smoothstep(5.,7.,mm));
+            translucent=through.r>0.;
+            let large=.4*vesper_gauss(xy,vec2(40.,1577.),vec2(30.,24.))
+                     +.6*vesper_gauss(xy,vec2(0.,1568.),vec2(19.,16.));
+            pores=(1.-lips)*smoothstep(13.,24.,distance(xy,vec2(31.,1600.)))*(.75+large);
             m.roughness=mix(m.roughness,.20,tear*.88);
             if !photo {m.roughness=clamp(m.roughness+.073*grain*near,.235,.72);}
         } else if !photo {
             m.roughness=.55;
         }
+        if near>0. {m.normal=vesper_pores(s,m.normal,place,pores*near);}
         // Thin tissue transmits warmer wavelengths. Use the light loop's
         // depth-tested backlighting for this single-scattering approximation.
         m.thickness_color=vec3(.23,.048,.023)*sqrt(color)*thin;
         m.thickness=vec4(.36,.015,.75,3.2);
         m.thickness_scale=1.35;
         let fuzz=fres*fres*fres*(1.-lips);
-        m.light_map=vec3(.114,.046,.029)+vec3(.29,.215,.175)*fuzz;
+        let down=vec3(.29,.215,.175)*fuzz;
+        m.light_map=down;
+        if scattered {m.emissive+=color*vesper_glow;}
+        else {m.light_map+=vec3(.114,.046,.029);}
     } else if kind==2. {
         // Convex wet cornea with a broad environment reflection and a
         // smaller live key reflection. Preserve lid occlusion at the rim.
@@ -195,6 +307,13 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     if kind==1. || kind==3. || (kind>=8. && kind<=14.) {
         m.normal=vesper_relief(s,m.normal,vesper_film.height*near);
     }
+    if kind==1. || kind==3. {
+        // Relief that a pixel does not resolve is rough. In the pit `without_sky` sees to it.
+        let right=dpdx(m.normal);
+        let down=dpdy(m.normal);
+        let ways=min(.12*(dot(right,right)+dot(down,down)),.115);
+        if vesper_own.r<1. {m.roughness=pow(pow(m.roughness,4.)+ways,.25);}
+    }
     if kind>=1. && kind<=14. {
         m.roughness=clamp(m.roughness+vesper_film.rough,.136,.98);
         m.metalness*=1.-vesper_film.occlusion;
@@ -214,5 +333,9 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             m.emissive+=incident*reflectance*(1.-.71*m.roughness)*max(leather,max(coat,m.metalness));
         }
     }
-    return without_sky(s,m,.48);
+    m=without_sky(s,m,.48);
+    // Gone before `near` switches off, 8 m away.
+    let close=near*smoothstep(-8.,-5.,s.view_position.z);
+    if (kind==1. || kind==3.) && near>0. {m.emissive+=close*vesper_lamps(s,m,normal,view,through);}
+    return m;
 }

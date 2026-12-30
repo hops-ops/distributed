@@ -40,6 +40,14 @@ closes. A timer keeps movement and save commands flowing when the browser
 delays animation callbacks. The timer and the renderer use the same input
 pacer, so a tick is sent only once.
 
+The renderer checks the canvas device each time it mounts. On a software
+adapter, [simpler materials](src/render/compact) use the same edited bed,
+shoreline, tree silhouettes and buried-plant mask as the hardware path.
+Grass has a shorter drawing distance and fewer blades. One 1024-pixel sun
+map covers the area around the player. The second close shadow map and
+the more expensive light scattering and reflections stay on hardware.
+The simulation and the network messages are identical on both paths.
+
 At a doorway, the first prediction can reuse terrain already in the renderer
 or supplied by its worker. The cache key includes the seed and both room
 coordinates. Prediction applies the latest known wall damage separately and
@@ -76,8 +84,6 @@ Both browser hosts include the license and the [world shader
 notices](../../../distributed_game_world/THIRD_PARTY_NOTICES.md).
 Keep the [Vesper credits](vesper/THIRD_PARTY_LICENSES.md), including
 the attribution for adapted 100STYLE motion, with the characters.
-The optional Synth-6K surfaces have a separate [MIT license](../client/public/synth6k/LICENSE)
-and [CC0 source list](../client/public/synth6k/PROVENANCE.md).
 Keep the [FPS lab notice](FPS-LAB-LICENSE.txt) with the renderer too.
 
 Start the game services and client from `examples/game`.
@@ -522,13 +528,23 @@ To make another entrance, face the stonework beside the front door, fire
 with **R** and strike it up close with **Space**. A broken section opens
 for everyone. Stairs, stock and furnishings can break too. Bring down
 enough load-bearing wall or destroy the floor joists and the unsupported
-storeys collapse. Rubble from these buildings is visual. The mason's cottage
-southwest of the crossroads uses individual stones and beams with physics.
+storeys collapse. Two piles of broken masonry settle on the last surviving
+floor, leaving the central aisle clear. You can climb the broken courses,
+take cover behind them or clear them with a weapon or vehicle. Smaller
+chips are decorative. The mason's cottage southwest of the crossroads
+uses individual stones and beams with physics.
 
 The default seed places 153 multistorey buildings and the cottage across
 25 streamed rooms. The generator surveys a five-by-five site every 80
 rooms, avoiding the starting region, mountains and open sea. The street
 continues across each open room edge. Perimeter gates lead into the country.
+
+The two illuminated clocks on the Guild Hall follow local game time. Look
+for the brass lamps inside, the standards hanging from the gallery and
+the guards below the upper windows. Each fitting belongs to the wall,
+counter or railing that holds it. Slate roofs and rooftop tanks mark the
+north side. Gables and timber guards are common in the west. The eastern
+and southern streets have painted shutters, balcony rails and planters.
 
 The server, browser predictor and renderer share the seeded Rust plan.
 Each room stores two damage bits per member, up to 512 bytes for a ruined
@@ -545,16 +561,24 @@ The atlas thumbnail comes from the running demo.
 ### Driving and skating
 
 Open **M** at the market. Point or tap to identify a building or a parked
-ride. Amber marks cars and trucks. Mint marks the lighter rides. The map
-shows the live inventory in rooms you can see. On the default seed there
-are 123 rides across the district. All seven kinds start at the market.
+ride. Amber marks cars and trucks, yellow marks a taxi in service, and
+mint marks lighter rides. The map shows live vehicles in the rooms you can
+see. The default seed starts with 123 parked rides and 16 taxi routes.
+All seven kinds of ride are available at the market.
 
 | From the market crossroads | Where to look |
 |---|---|
 | North | Red car on the right beside the guild hall, inline skates on the left |
 | East | Bicycle and moped on the south curb, occupied green car on the north curb |
 | South | Motorcycle on the west side, skateboard on the east side |
-| West | Delivery truck along the north curb |
+| West | Delivery truck on the north curb, yellow cab stop on the south side |
+
+Wait just west of the crossing and tap **F** beside a stopped cab for a
+ride. The driver waits for passengers to settle, yields to walkers and
+vehicles, and stops again in the service lane behind the cottage. Press
+**F** there to get out. Each autonomous route stays in one block. A cab
+taken over by a player can travel anywhere and stays where it is parked.
+The room saves route progress and does not replace a cab that left.
 
 Stand beside a ride and press **F**. Your character steps to the door or
 saddle before the controls engage. **W** accelerates, pedals or pushes.
@@ -592,7 +616,9 @@ and **B / Circle** pulls the handbrake.
 For a first drive, take the red car north past the guild hall. Try a
 low-speed turn at the next crossing, or keep going into the countryside.
 You can drive across pavements, yards and room boundaries. Rocks, steep
-slopes, deep water and walls still matter. The bike and motorcycle lean,
+slopes, deep water and walls still matter. Each car wheel follows the ground independently. A hard corner impact
+can flatten a tyre or put out one headlamp. The seats and steering wheel
+stay visible through the glass after you get out. The bike and motorcycle lean,
 the skateboard carves and the inline skates alternate strides. Enable
 sound under **B → Play & sound** to hear the engine change gear, tyres
 on different surfaces, bicycle freewheels, skate wheels, door latches
@@ -602,11 +628,13 @@ The Rust simulation and WebAssembly predictor share steering, powered
 and braked tyre forces, limited lateral grip, drag and the effect of slopes.
 Braking hard can lock the wheels. The handbrake locks the rear axle while
 the fronts keep turning. On dirt, adding power can spin the driven wheels.
-Pairs of ruts and skid marks follow the tyres across room boundaries and
-fade within 24 seconds. The ruts use shaded relief and leave the collision
-surface unchanged. A blast can break through the asphalt and leave a
-physical crater. The wheels then run on loose soil. Parked vehicles settle
-with the bed, and intact foundations keep their support.
+Skid marks fade within 24 seconds. Dirt keeps the latest 32 pairs of
+grooves per room. The server joins straight sections, saves them when the
+room sleeps and sends them to later visitors. Spin digs deeper. Wheels
+sink into the tracks and meet more rolling resistance. Walking, drainage
+and the terrain mesh use the coarser half-metre soil grid. A blast can
+erase tracks, break through the asphalt and leave a physical crater.
+Parked vehicles settle with the bed. Intact foundations keep their support.
 
 A glancing blow can scrape one panel. A harder crash buckles neighbouring
 panels, pulls the steering off line and can cost engine power. Impacts can
@@ -648,8 +676,10 @@ always decides where the car ends up.
 Each room accepts 90 outstanding inputs. When more than 45 commands
 await a reply, the client gradually sends fewer repeated pedal and
 steering samples. It continues to sample the controls at 30 Hz and keeps
-four spaces for changes such as braking and releasing the pedal. If the
-transfer queue fills, it drops repeated controls first.
+four spaces for changes such as braking and releasing the pedal. The last
+few repeats stretch over several frames. A steering or pedal change
+interrupts that interpolation. A slow room can still slow the drive,
+and the car has to wait if the full replay budget runs out.
 
 Press **O** to inspect the GPU queue and the most recent ride. The
 maxima measure time between animation callbacks, time between submitted
@@ -667,26 +697,74 @@ The first strips away paving and grass and exposes the soil. Cut through a
 bank or reach the water table at −2 m and the connected hollow floods.
 You can walk down into a dry cut and swim out of a deep one.
 
+**Shift + Z** fires a demolition charge at the same target. Its horizontal
+reach is about 5.3 m compared with 2.85 m for a regular charge. The room
+cuts one bowl, then settles the banks and checks which roofs still have
+support. Ice over bedrock can break even when the bed stays put.
+
+In [Old Wood](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.0&toward=west&season=summer&hour=15&weather=fair&grass=lush),
+holster your weapon and press **Shift + X**. Walk down the ramp, switch
+to first person with **V** and aim straight ahead. A second **Shift + X**
+extends the passage under the road. Look up and press **Z** to blow out
+a skylight, or aim uphill at the far wall and press **Shift + X** to
+cut a way out. Breaking into the river can flood the passage.
+
 [Loose earth](../server/sim/src/mobpit/earth.rs) has up to 32 layers of
-50 × 50 × 10 cm voxels. Unsupported soil settles after every impact, so
-the result is a single walkable surface without tunnels or overhangs.
-Bedrock, crags, caverns, temple floors, foundations and the two-metre
-overlap at each room edge stay solid. The room replicates runs of missing
-layers. The renderer rebuilds the bed, clips paving and vegetation, and
+50 × 50 × 10 cm voxels. Each column can retain one supported roof above
+the floor. The [simulation](../server/sim/src/mobpit/earth/gallery.rs)
+checks for overlapping rock leading back to a bank after every cut.
+Flooding or cutting away the supports can bring the roof down. The
+[mesh](src/terrain_mesh.rs), collision boxes and [third-person camera](../server/sim/src/mobpit/earth/camera.rs)
+use the same remaining spans. The room sends runs of missing layers
+with one extra byte per roofed post.
+
+Open cuts and water connections cross room boundaries. Both sides
+share the [same soil samples](../server/sim/src/mobpit/earth/border.rs)
+for two metres either side of an opening. A new report can deepen the
+floor or connect it to water. Late reports cannot refill a cut with
+soil. Tunnels stop at this strip. Bedrock, corners, crags, caverns,
+temple floors and fixed foundations stay solid.
+
+On receipt, the movement and aim caches use the authoritative soil.
+Movement also checks the replica on the first replay of a new tick
+because reconciliation runs before delta listeners. The delayed view
+of a remote player cannot put an older roof back into either cache.
+On its next frame the renderer rebuilds the bed, clips paving and vegetation, and
 surveys the new shoreline. Dust, clods and spray play only on live hits.
 Floating ice is clipped to the same shoreline. A charge can break the
 ice above it even at bedrock. In freezing weather the newly flooded
 part of a cut uses the same 44-second thaw as a broken ice plate.
 The plant shader checks a 2 KiB visibility mask for the room so each
 uprooted plant disappears as a whole. An intact room keeps the same
-placement and wind phase. The chart samples the edited triangles and
-marks sealed depressions as dry.
+placement and wind phase. The chart samples the edited triangles, marks
+sealed depressions as dry and hatches walkable roofs. Tap a cut or roof
+to see both profiles through the selected voxel. The pin stays live even
+if another player changes only the ceiling.
+
+After a device loss the Babylon client reads the room's current cuts
+before replaying pending movement. Its [ground mesh](../client/src/mobpit/fallback-earth.ts)
+uses the same floor, roof intervals and drainage survey. Intact roofs
+keep their original topsoil and roads. When paving or vegetation loses
+support, Babylon removes those triangles from the draw list and keeps
+the original vertices on the GPU. A dry cut away from the shoreline
+also reuses the water mesh. The camera fits inside the passage for
+each draw and releases the original orbit on exit. Swings and slam
+warnings use the attacker's floor and stop at cover. Both clients send
+quiet inputs until the first playable frame on arrival or reconnect.
+The habitat setting **Explore quietly until I attack** survives a renderer
+switch. Walking through a doorway keeps live controls. Babylon uses the
+fixed basin level without seasonal ice or moving water.
 
 With the demo built, run
 `cd client && node --test tests/mobpit-earth-browser.mjs` from the game
-directory to check two WebGPU players, a late join and a doorway round
-trip. The original cuts must return with the player and the neighbouring
-room must stay intact.
+directory to check two WebGPU players, a late join, roof collapse and a
+doorway round trip. A cut inside a room stays there. A cut through a
+doorway must have the same depths and water on both sides. Set
+`MOBPIT_WEBGPU_SWIFTSHADER=1` for the software WebGPU run.
+Run `cd client && node --test tests/mobpit-fallback-earth-browser.mjs`
+to destroy a real WebGPU device after digging and continue the tunnel
+in Babylon. The other cases check paving and plant removal, open a
+crater across two doorway markers, break a roof and flood the exposed bed.
 
 The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
 their own, with one WGSL file for each and no game around them.
@@ -704,6 +782,8 @@ their own, with one WGSL file for each and no game around them.
 | Shift | Hold to guard or press just before impact to parry |
 | R | Fire a laser |
 | Z or L3 (left stick click) | Fire an impact charge five metres ahead, or at the crosshair in first person |
+| Shift + Z | Set off a demolition charge at the same target as Z. It needs five seconds to recharge |
+| Shift + X or LT + L3 | With weapons holstered, dig a tunnel from your feet. Aim uphill to cut an exit |
 | V / H / O | First person or orbit, hide the interface, diagnostics |
 | I | Browse seeds, choose a variety or replant a harvested bed |
 | L | Point to the next landmark, including surveyed diving pools and nearby wildfires |
@@ -746,18 +826,7 @@ Look for separate blades around the player's legs. In the browser console,
 `window.mobpit.renderer.grassStats()[4]` reports the candidate triangle budget.
 The GPU drops stems outside the view or excluded by the terrain, density
 and weather before drawing. The game never waits for those counts.
-The ground is drawn without textures from files. Add `&s6k=1` to the
-meadow URL to compare it with scanned maps, which the page then bakes.
-`window.mobpit.synth6k()` reports their upload. Once `uploaded` is true,
-compare the surfaces using **B → Land → Synth-6K PBR maps**. The switch keeps your choice if WebGPU restarts.
-`format` reports the renderer’s atlas format. `bakerCompression` lists
-the compression formats available to the device that baked the maps.
-On a cache hit the worker skips baking, so only the upload format applies.
-The baker keeps one atlas in IndexedDB
-(up to 16 MiB plus metadata), keyed by preset contents, format and bake
-revision. When `cached` is true, the worker skipped GPU baking. The demo can
-still generate the maps with storage disabled. The plain grid route omits
-both layers.
+The ground is drawn without textures from files.
 
 Compare the rise in [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=clear&hour=16.4&season=summer&camera=close&grass=lush)
 with the margins of the water. Exposed leaves bleach from the tips. Cured
@@ -1010,8 +1079,11 @@ to within one centimetre while predicted speed is at least 2 m/s.
 Use `MOBPIT_DRIVE_LATENCY_MS=150 npm run perf:webgpu -- drive` to delay
 room traffic throughout the drive. To test a slow first crossing, run
 `MOBPIT_DRIVE_DELAY_MS=11000 npm run perf:webgpu -- drive`. Only the first
-driver admission is delayed. The benchmark still requires the same car
-to make all six crossings and checks the replay against room capacity.
+driver admission is delayed. The benchmark requires the same car to make
+all six crossings and checks the replay against room capacity. With an
+injected delay, a second without a draw fails the run. For injected delays
+of up to 12 seconds, a second in place at a reported speed of at least
+2 m/s also fails.
 
 The `crowd` scene adds eight synthetic Vesper players around the local player
 on the client. It exercises the renderer with a single authority connection.

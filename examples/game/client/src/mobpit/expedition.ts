@@ -168,7 +168,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 			f = tap = true;
 			pull = e.shiftKey;
 		}
-		if (e.code === 'KeyX') x = true;
+		if (e.code === 'KeyX' && !e.shiftKey) x = true;
 		if (e.code === 'KeyL') next();
 		if (e.code === 'KeyI' && !document.querySelector('.pit-rooms.chart-open')) seeds.open();
 	}, { signal });
@@ -274,7 +274,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 					if (message.hidden && !me.dead) announce('No nearby fire in sight');
 				}
 				const ride = view.streetRide();
-				const enclosed = ride === 'Car' || ride === 'Truck';
+				const enclosed = ride === 'Car' || ride === 'Truck' || ride === 'Taxi';
 				const skates = ride === 'Inline skates';
 				const driving = !!me.drive && !!ride && !me.dead;
 				const seats = enclosed ? view.streetPose()[18] : 0;
@@ -309,7 +309,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 					else action = enclosed ? 'F  Get out' : skates ? 'F  Remove skates' : 'F  Get off';
 				} else if (seats) {
 					const chord = usingPad ? 'LT + Y' : 'Shift + F';
-					const choice = !(seats & 1) ? 'F  Drive' : seats === capacity ? 'Full' : 'F  Ride along';
+					const choice = !(seats & 1) ? 'F  Drive' : seats === capacity ? 'Full' : ride === 'Taxi' ? 'F  Take taxi' : 'F  Ride along';
 					action = choice + ' · ' + chord + '  Pull out';
 				} else if (ride) {
 					action = skates ? 'F  Put on inline skates' : (enclosed ? 'F  Drive ' : 'F  Ride ') + ride.toLowerCase();

@@ -27,6 +27,14 @@ pub fn code(rock: Rock) -> [f32; 2] {
     }
 }
 
+/// What a stone is of that water carried here: half of them came from other country.
+#[cfg(target_arch = "wasm32")]
+pub fn carried(local: Rock, roll: f32) -> Rock {
+    use Rock::*;
+    let kinds = [Granite, Sandstone, Slate, Basalt];
+    *kinds.get((8. * roll) as usize).unwrap_or(&local)
+}
+
 /// How far to sink the ground so that it does not show between columns.
 #[cfg(target_arch = "wasm32")]
 pub fn sunk(upland: &Upland, x: f32, y: f32) -> f32 {

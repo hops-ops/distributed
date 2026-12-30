@@ -6,6 +6,17 @@ const FERN=8;
 const CREEPER=9;
 
 // The wind takes a tree from the ground of its room up.
+// The boughs that let go of their snow (bough.rs), two rows each: where one begins and since
+// when it is bare, then its end and how bare it is still. Here is how far out along one of
+// them a place is, how far beside it in halves of its width, and how far above.
+fn beside(p:vec3<f32>,k:i32)->vec3<f32>{
+    let foot=u.custom[k].xyz;
+    let way=u.custom[k+1].xyz-foot;
+    let along=clamp(dot(p-foot,way)/dot(way,way),0.,1.);
+    let off=p-foot-along*way;
+    return vec3(along,length(off.xz)/(.05+.42*length(way)),off.y);
+}
+const FALLS=14;
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let breeze=u.custom[1];
     let phase=breeze.x+dot(p.xz,vec2(.31,-.19));
@@ -15,6 +26,13 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     if uv.y>0. {
         let flutter=sin(phase*4.+p.x*2.7+p.z*1.8+p.y*2.4)*uv.y*.045*(.3+length(breeze.yz));
         shift+=vec3(-breeze.z*.3,1.,breeze.y*.3)*flutter;
+        // A bough springs up when its load is gone, and swings for a while.
+        for(var k=2;k<FALLS && u.custom[k].w>0.;k+=2){
+            let at=beside(p,k);
+            let own=(1.-smoothstep(.8,1.4,at.y))*(1.-smoothstep(.2,.45,abs(at.z)));
+            let t=u.custom[k].w;
+            shift.y+=own*at.x*at.x*(.09*u.custom[k+1].w*smoothstep(0.,.35,t)+.15*exp(-1.5*t)*sin(11.*t));
+        }
     }
     return p+shift;
 }
@@ -202,6 +220,19 @@ struct Fleck {
     // Where on it, along its midrib and across.
     at:vec2<f32>,
 }
+// The leaf of a fig: how far inside of its five round lobes a place is that is so far along
+// the midrib from its foot and beside it, for a leaf 1 long, and how far from a vein.
+fn palm(at:vec2<f32>)->vec2<f32>{
+    let q=vec2(at.x,abs(at.y));
+    var way=vec3(1.,0.,1.);
+    if q.y>.45*q.x {way=vec3(.66,.75,.88);}
+    if q.x<.30*q.y {way=vec3(-.13,.99,.60);}
+    let along=dot(q,way.xy);
+    let off=abs(q.x*way.y-q.y*way.x);
+    let lobe=.165*(1.-length(vec2((along/way.z-.60)/.40,off/.165)));
+    let twig=abs(fract((along-.7*off)*7.)-.5)*.14;
+    return vec2(max(lobe,.29-length(q-vec2(.20,0.))),min(off,twig+.004));
+}
 // Each is as wide as `size` to both ends, pointed if it is slim, and turned any way
 // by its share of `loose`.
 fn fleck(p:vec2<f32>,size:f32,slim:f32,lobes:f32,loose:f32)->Fleck{
@@ -218,7 +249,8 @@ fn fleck(p:vec2<f32>,size:f32,slim:f32,lobes:f32,loose:f32)->Fleck{
         let q=vec2(dot(d,way),d.x*way.y-d.y*way.x);
         let long=size*(.8+.4*place.x);
         let bend=.5*long*(slim-1./slim);
-        let inside=bend+long/slim-length(vec2(q.x,bend+abs(q.y)*(1.+lobes*(1.-abs(sin(q.x*9.))))));
+        var inside=bend+long/slim-length(vec2(q.x,bend+abs(q.y)*(1.+lobes*(1.-abs(sin(q.x*9.))))));
+        if lobes>=1. {inside=palm((q+vec2(size,0.))/(2.*size)).x*2.*size;}
         if select(inside>top.inside,key>top.key || top.inside<=0.,inside>0.) {top=Fleck(inside,key,middle,q);}
     }
     return top;
@@ -244,8 +276,11 @@ fn strewn(uv:vec2<f32>,fine:f32,habit:vec4<f32>,conifer:bool)->Twig{
     let blade=select(-1.,leaf.inside*cell,whole>0. && along<3.2);
     // It is folded along its midrib, and veins leave that to both sides.
     let off=abs(leaf.at.y);
-    let vein=min(off,abs(fract((leaf.at.x-.8*off)*6.)-.5)*.16);
-    let fold=(.94+.12*step(0.,leaf.at.y))*(1.-.24*smoothstep(.022,.006,vein)*smoothstep(.12,.04,fine/cell));
+    var vein=min(off,abs(fract((leaf.at.x-.8*off)*6.)-.5)*.16+.006);
+    if habit.z>=1. {vein=palm((leaf.at+vec2(.68,0.))/1.36).y;}
+    // The skin sinks a little toward them, and they are pale.
+    let close=smoothstep(.12,.04,fine/cell);
+    let fold=(.94+.12*step(0.,leaf.at.y))*(1.+close*(.24*smoothstep(.014,.004,vein)-.10*smoothstep(.05,.012,vein)));
     let tone=clamp(.55*leaf.key+.25*tuft.key+.5*whole,0.,1.)*fold;
     // Near the eye wood shows between the leaves, but does not stick out of them.
     if conifer || fine>.03 || blade>0. || whole<-.12 {return Twig(blade,0.,tone,leaf.key);}

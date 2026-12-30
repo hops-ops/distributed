@@ -198,6 +198,10 @@ export class TerrainMap {
 	}
 	/** Absolute bed elevation. Keep unknown tiles distinct from open pits. */
 	heightAt(seed: number, wx: number, wy: number): number | null | undefined {
+		const sample = this.sampleAt(seed, wx, wy);
+		return sample == null ? sample : sample.height;
+	}
+	sampleAt(seed: number, wx: number, wy: number) {
 		const [x, y] = owner(wx, wy);
 		if (!surveyableRoom(x, y)) return undefined;
 		const job = { seed, x, y };
@@ -216,8 +220,7 @@ export class TerrainMap {
 			return undefined;
 		}
 		const survey = seed === this.seed ? this.live.get(roomKey(x, y)) : undefined;
-		const sample = surveyPoint(tile.bed, wx - x * SIZE, wy - y * SIZE, survey?.earth);
-		return sample?.height ?? null;
+		return surveyPoint(tile.bed, wx - x * SIZE, wy - y * SIZE, survey?.earth) ?? null;
 	}
 	private pump(): void {
 		if (this.disposed || this.pending) return;
