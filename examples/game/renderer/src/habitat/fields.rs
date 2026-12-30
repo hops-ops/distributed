@@ -14,6 +14,8 @@ use game_sim::{
 
 const STEP: f32 = 0.5;
 const SIDE: usize = 80;
+/// Plants of corn for each one of the survey.
+const DRILLED: u32 = 5;
 const DRY: f32 = -BASIN.bank + MAX_RISE + 0.06;
 
 /// The source's twelve bed plans and seven seeded arable profiles become
@@ -34,6 +36,11 @@ pub(crate) fn profile(preset: Option<&str>) -> Option<&'static BiomeInfo> {
                 | "fallow"
         ))
     .then_some(p)
+}
+
+fn corn(root: &Root) -> bool {
+    use botany::Recipe::{Barley, Oats, Wheat};
+    matches!(root.species.info().recipe, Barley | Oats | Wheat)
 }
 
 #[derive(Clone, Debug)]
@@ -329,6 +336,28 @@ impl FieldPlan {
                 seedlings.push(root);
             }
             roots.extend(seedlings);
+            // Corn is drilled so close that it covers the ground.
+            let drilled: Vec<_> = roots.iter().filter(|r| corn(r)).copied().collect();
+            for (root, k) in drilled
+                .iter()
+                .flat_map(|r| (1..DRILLED).map(move |k| (r, k)))
+            {
+                let seed = grid::hash32(root.seed ^ 0x6d1 ^ k);
+                let off = |salt| grid::unit(seed ^ salt) - 0.5;
+                let [along, _, across] = root.position;
+                let at = [along + 0.62 * off(3), across + 0.56 * off(5)];
+                if parcel.margin(at[0], at[1]) < 0.16 {
+                    continue;
+                }
+                roots.push(Root {
+                    seed,
+                    variant: (seed % u32::from(root.species.info().variants)) as u8,
+                    position: [at[0], 0., at[1]],
+                    height: root.height * (1. + 0.24 * off(7)),
+                    yaw: std::f32::consts::TAU * off(9),
+                    ..*root
+                });
+            }
             for mut root in roots {
                 let [along, _, across] = root.position;
                 root.position = parcel.surface(terrain, along, across);
@@ -493,7 +522,7 @@ impl Parcel {
         cover: &mut Catalogue,
     ) {
         let allotment = match detail {
-            Detail::Near | Detail::Macro => 48_000,
+            Detail::Near | Detail::Macro => 96_000,
             Detail::Mid => 7_000,
             _ => 3_000,
         };
@@ -514,10 +543,9 @@ impl Parcel {
             let mut root = *original;
             root.state.season = season;
             let scar = scars.at([root.position[0], root.position[2]]);
-            if season == Season::Winter && !root.species.info().present(season)
-                || scar.char >= 6. / 7.
-            {
-                root.species = if original.species.info().has(botany::SpeciesInfo::CEREAL) {
+            let harvested = corn(original) || !root.species.info().present(season);
+            if season == Season::Winter && harvested || scar.char >= 6. / 7. {
+                root.species = if corn(original) {
                     Species::Stubble
                 } else {
                     Species::DryStems
@@ -533,6 +561,14 @@ impl Parcel {
                     continue;
                 }
             } else {
+                if corn(original) {
+                    // It ripens in summer.
+                    (root.state.growth, root.state.maturity) = match season {
+                        Season::Spring => (0.62, 0.12),
+                        Season::Peak => (1., 0.5),
+                        _ => (1., 0.85),
+                    };
+                }
                 apply_damage(&mut root, (1. - scar.char * 1.35).max(0.), scar);
             }
             // A plant that takes far more than its share is drawn more simply.
@@ -751,7 +787,7 @@ mod tests {
                         .all(|(p, r, _)| (p[0] - px).hypot(p[1] - pz) >= r));
                 }
                 assert!(
-                    (10..=144).contains(&parcel.roots.len()),
+                    (10..=144 * DRILLED as usize).contains(&parcel.roots.len()),
                     "roots {}",
                     parcel.roots.len()
                 );
@@ -799,7 +835,7 @@ mod tests {
                     .chain(&mesh.colors)
                     .all(|v| v.is_finite()));
                 assert!(mesh.indices.iter().all(|i| (*i as usize) < mesh.maps.len()));
-                assert!(mesh.triangle_count() < 3 * 48_360);
+                assert!(mesh.triangle_count() < 3 * 96_360);
                 if !plan.parcels.is_empty() {
                     assert!(mesh.organs.contains(&Organ::Stem));
                 }

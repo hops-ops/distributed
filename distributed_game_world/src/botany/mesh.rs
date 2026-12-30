@@ -600,7 +600,7 @@ impl Painter<'_> {
                 | Recipe::FeatherAlga => PlantTexture::Fern,
                 _ => PlantTexture::Leaf,
             },
-            Organ::Stem | Organ::Awn => PlantTexture::Stem,
+            Organ::Stem | Organ::Awn | Organ::Husk => PlantTexture::Stem,
             Organ::Fruit | Organ::Root | Organ::Tuber | Organ::Cob | Organ::Kernel => {
                 PlantTexture::Fruit
             }
@@ -1300,7 +1300,9 @@ impl Painter<'_> {
             Recipe::Cattail => self.cattail(),
             Recipe::Reed if self.root.species == Species::Reeds => self.reeds(),
             Recipe::Reed => self.sedge(self.root.species == Species::Rush),
-            Recipe::Straw | Recipe::Wheat | Recipe::Barley | Recipe::Oats | Recipe::Millet => {
+            Recipe::Wheat | Recipe::Barley => self.sheaf(),
+            Recipe::Straw if self.root.species == Species::Stubble => self.stubble(),
+            Recipe::Straw | Recipe::Oats | Recipe::Millet => {
                 self.tuft(0.032, 0.46, 0.44);
                 let n = self.count([1, 1, 2, 2, 4]);
                 for j in 0..n {
@@ -2265,7 +2267,12 @@ fn generate(mesh: &mut Mesh, root: &Root, detail: Detail) {
         }
     };
     let green = foliage(info.green);
-    let gold = foliage(info.gold);
+    // Ripe corn is straw, no leaf.
+    let gold = if matches!(info.recipe, Recipe::Wheat | Recipe::Barley | Recipe::Oats) {
+        mix(pigment(info.gold), [0.63, 0.55, 0.35], 0.85)
+    } else {
+        foliage(info.gold)
+    };
     let wet = 1. - 0.18 * root.state.wetness.clamp(0., 1.);
     let char = root.state.char.clamp(0., 1.);
     let soot = pigment(0x2c2520);

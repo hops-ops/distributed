@@ -847,25 +847,167 @@ impl Painter<'_> {
         }
     }
 
+    /// What the sickle left of one plant of corn.
+    pub(super) fn stubble(&mut self) {
+        let metre = self.root.height.recip();
+        let bold = self.count([4, 3, 2, 1, 1]) as f32;
+        for j in 0..self.count([2, 3, 4, 7, 10]) {
+            let key = 31 * j as u32;
+            let a = j as f32 * 2.399;
+            let foot = radial([0.; 3], a, 0.045 * metre * self.rnd(key + 7), -0.02 * metre);
+            let lean = 0.25 * self.rnd(key + 11).powi(3);
+            let end = radial(foot, a, lean, 0.62 + 0.38 * self.rnd(key + 38));
+            let color = shade(self.leaf, 0.8 + 0.4 * self.rnd(key + 17));
+            self.stem(foot, end, 0.0032 * bold * metre, color, Organ::Stem);
+        }
+    }
+
+    /// The stalks that came up from one grain, each with a few narrow leaves and an ear.
+    pub(super) fn sheaf(&mut self) {
+        let metre = self.root.height.recip();
+        let dry = ramp(0.4, 0.9, self.root.state.maturity);
+        // From afar a few stand for all.
+        let bold = self.count([5, 4, 2, 1, 1]) as f32;
+        for j in 0..self.count([1, 2, 3, 4, 8]) {
+            let key = 31 * j as u32;
+            let a = j as f32 * 2.399 + 0.9 * self.rnd(key + 5);
+            let foot = radial([0.; 3], a, 0.035 * metre * self.rnd(key + 7), -0.02 * metre);
+            let lean = 0.05 + 0.10 * self.rnd(key + 11);
+            let top = radial([0.; 3], a, lean, 0.80 + 0.14 * self.rnd(key + 38));
+            let bow = radial([0.; 3], a, -0.25 * lean, 0.);
+            self.stem_curve(foot, top, bow, 0.0030 * bold * metre, self.leaf);
+            let leaves = self.count([1, 1, 2, 2, 4]);
+            for i in 0..leaves {
+                let key = key + 401 * (i as u32 + 1);
+                let t = (i as f32 + 0.4 + 0.5 * self.rnd(key)) / (leaves as f32 + 0.6);
+                let node = self.stem_anchor(foot, top, bow, t);
+                let az = a + std::f32::consts::PI * i as f32 + 1.1 * (self.rnd(key + 3) - 0.5);
+                let long = metre * (0.17 + 0.12 * self.rnd(key + 9));
+                let hang = 0.35 + (0.5 + 0.7 * self.rnd(key + 13)) * dry;
+                let color = shade(self.leaf, 0.80 + 0.35 * self.rnd(key + 17));
+                let wide = mul(ray(az + TAU * 0.25), 0.0065 * bold * metre);
+                let mut last = [self.point(node, shade(color, 0.8), Organ::Leaf, [0.5, 0.]); 2];
+                for (s, w) in [(0.3, 1.), (0.68, 0.75), (1., 0.05)] {
+                    let up = 0.85 * s - (0.5 + hang) * s * s;
+                    let at = radial(node, az, long * 0.72 * s, long * up);
+                    let light = shade(color, 0.92 + 0.22 * s);
+                    let next = [(-w, 0.), (w, 1.)].map(|(w, u)| {
+                        self.point(add(at, mul(wide, w)), light, Organ::Leaf, [u, s])
+                    });
+                    self.mesh.quad(last[0], next[0], next[1], last[1]);
+                    last = next;
+                }
+            }
+            self.cereal_head(top, a, self.root.species.info().recipe, self.tip);
+        }
+    }
+
     pub(super) fn cereal_head(&mut self, p: Vec3, a: f32, recipe: Recipe, color: Rgb) {
+        use Species::*;
+        if self.root.state.fruit < 0.02 {
+            return;
+        }
+        if recipe == Recipe::Millet {
+            self.millet_head(p, a, color);
+            return;
+        }
+        // Metres: half as wide, as long, its bristles, and how far it nods.
+        let (width, length, awn, nod) = match self.root.species {
+            Rye => (0.0058, 0.125, 0.045, 0.55),
+            Einkorn => (0.0052, 0.080, 0.070, 0.10),
+            Emmer => (0.0070, 0.095, 0.120, 0.30),
+            Spelt => (0.0060, 0.140, 0.025, 0.40),
+            Triticale => (0.0070, 0.125, 0.060, 0.30),
+            Barley => (0.0085, 0.095, 0.130, 0.70),
+            _ => (0.0075, 0.105, 0.030, 0.25),
+        };
+        let [width, length, awn] = [width, length, awn].map(|v| v / self.root.height);
+        let nod = nod * (0.6 + 0.8 * self.rnd(a.to_bits() ^ 0x51)) * self.root.state.maturity;
+        let up = |t: f32| {
+            radial(
+                p,
+                a,
+                length * (0.12 * t + nod * t * t),
+                length * (t - 0.45 * nod * t * t),
+            )
+        };
+        if self.detail < Detail::Mid {
+            // The bristles blur into one another.
+            let far = self.count([3, 2, 1, 1, 1]) as f32;
+            self.stem(p, up(1.), 1.2 * width * far, color, Organ::Head);
+            if awn > 0. {
+                let tip = add(up(1.), mul(sub(up(1.), up(0.8)), awn / length * 3.));
+                self.stem(
+                    up(0.7),
+                    tip,
+                    0.7 * width * far,
+                    shade(color, 1.12),
+                    Organ::Awn,
+                );
+            }
+            return;
+        }
+        // Husks sit in two rows, two at each step, and cover the feet of the next.
+        let steps = self.count([4, 5, 6, 9, 20]);
+        let long = 2.7 * length / steps as f32;
+        for k in 0..steps {
+            let t = k as f32 / steps as f32;
+            let foot = up(t);
+            let along = normalize(sub(up(t + 0.05), foot));
+            let turn = a + TAU * (0.25 + 0.5 * (k % 2) as f32);
+            let (out, across) = (ray(turn), ray(turn + TAU * 0.25));
+            // Narrow at the foot and at the end.
+            let wide = width * (0.62 + 1.5 * t * (1. - t)).min(1.);
+            for side in [-1., 1.] {
+                let key = 2 * k as u32 + u32::from(side > 0.);
+                let tone = shade(color, 0.86 + 0.30 * self.rnd(key + 27));
+                let place = |up: f32, over: f32, off: f32| {
+                    let sideways = add(mul(across, side * over * wide), mul(out, off * wide));
+                    add(add(foot, mul(along, up * long)), sideways)
+                };
+                let at = [
+                    place(0., 0.10, 0.),
+                    place(0.42, -0.10, 0.75),
+                    place(0.46, 0.58, 0.95),
+                    place(0.40, 1.08, 0.05),
+                    place(1., 0.52, 0.80),
+                ];
+                let [low, near, ridge, rim, tip] = [
+                    (at[0], 0.52, [0.5, 0.]),
+                    (at[1], 0.74, [0., 0.5]),
+                    (at[2], 1.16, [0.5, 0.5]),
+                    (at[3], 0.80, [1., 0.5]),
+                    (at[4], 1.10, [0.5, 1.]),
+                ]
+                .map(|(at, light, uv)| self.point(at, shade(tone, light), Organ::Husk, uv));
+                for [a, b] in [[near, ridge], [ridge, rim]] {
+                    self.mesh.tri(low, a, b);
+                    self.mesh.tri(a, tip, b);
+                }
+                if awn > 0. {
+                    let way = add(along, add(mul(out, 0.16), mul(across, 0.12 * side)));
+                    let end = add(at[4], mul(way, awn * (0.75 + 0.35 * self.rnd(key + 91))));
+                    let half = mul(across, 0.05 * width);
+                    let [l, r, end] = [
+                        (sub(at[4], half), 0.95, [0., 0.]),
+                        (add(at[4], half), 0.95, [1., 0.]),
+                        (end, 1.25, [0.5, 1.]),
+                    ]
+                    .map(|(at, light, uv)| self.point(at, shade(tone, light), Organ::Awn, uv));
+                    self.mesh.tri(l, end, r);
+                }
+            }
+        }
+    }
+
+    fn millet_head(&mut self, p: Vec3, a: f32, color: Rgb) {
         use Species::*;
         let species = self.root.species;
         let (width, length, awn) = match species {
-            Rye => (0.022, 0.24, 0.10),
-            Einkorn => (0.024, 0.19, 0.14),
-            Emmer => (0.030, 0.23, 0.16),
-            Spelt => (0.026, 0.23, 0.085),
-            Triticale => (0.039, 0.23, 0.10),
-            Barley => (0.037, 0.21, 0.21),
             FoxtailMillet => (0.045, 0.24, 0.033),
             Sorghum => (0.067, 0.18, 0.),
-            Millet => (0.046, 0.17, 0.),
-            _ => (0.036, 0.21, 0.062),
+            _ => (0.046, 0.17, 0.),
         };
-        let full = self.root.state.fruit.clamp(0., 1.);
-        if full < 0.02 {
-            return;
-        }
         if self.detail < Detail::Near {
             self.sphere(
                 add(p, [0., length * 0.42, 0.]),
@@ -873,19 +1015,6 @@ impl Painter<'_> {
                 color,
                 Organ::Head,
             );
-            if awn > 0. {
-                for k in 0..self.count([1, 2, 3, 5, 8]) {
-                    let t = (k as f32 + 0.5) / self.count([1, 2, 3, 5, 8]) as f32;
-                    let v = radial(p, a + k as f32 * 2.399, width * 0.72, t * length);
-                    self.stem(
-                        v,
-                        radial(v, a + k as f32 * 2.399, awn * 0.42, awn),
-                        0.0026,
-                        color,
-                        Organ::Awn,
-                    );
-                }
-            }
             return;
         }
         let n = self.count([3, 4, 5, 7, 12]);
@@ -899,11 +1028,7 @@ impl Painter<'_> {
         for k in 0..n {
             let t = (k as f32 + 0.5) / n as f32;
             let spread = width * (1.05 - 0.44 * t);
-            let az = if recipe == Recipe::Millet {
-                a + k as f32 * 2.399
-            } else {
-                a + if k % 2 == 0 { 0. } else { TAU * 0.5 }
-            };
+            let az = a + k as f32 * 2.399;
             let at = radial(p, az, spread, t * length);
             self.sphere(
                 at,
@@ -912,13 +1037,8 @@ impl Painter<'_> {
                 Organ::Kernel,
             );
             if awn > 0. {
-                self.stem(
-                    at,
-                    radial(at, az, awn * (0.31 + 0.15 * t), awn * (1. - 0.25 * t)),
-                    0.0022,
-                    color,
-                    Organ::Awn,
-                );
+                let end = radial(at, az, awn * (0.31 + 0.15 * t), awn * (1. - 0.25 * t));
+                self.stem(at, end, 0.0022, color, Organ::Awn);
             }
             if species == Sorghum {
                 let q = radial(at, az + 0.8, spread * 0.47, length * 0.05);
