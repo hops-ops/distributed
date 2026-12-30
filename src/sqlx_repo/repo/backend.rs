@@ -102,16 +102,8 @@ pub trait SqlxRepoBackend: SqlxReadModelBackend {
     /// Dialect for table/read-model schema artifact generation.
     const TABLE_DIALECT: TableSqlDialect;
 
-    /// Pool size when connecting from a database URL.
-    fn default_pool_size(database_url: &str) -> u32 {
-        let _ = database_url;
-        5
-    }
-
-    /// Backend-specific settings for a pool opened from a database URL.
-    fn pool_options(options: sqlx::pool::PoolOptions<Self>) -> sqlx::pool::PoolOptions<Self> {
-        options
-    }
+    /// The settings of a pool opened from a database URL.
+    fn pool_options(database_url: &str) -> sqlx::pool::PoolOptions<Self>;
 
     /// Whether a `sqlx::Error` is this backend's unique-violation error.
     fn is_unique_violation(err: &sqlx::Error) -> bool;

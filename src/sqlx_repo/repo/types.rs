@@ -122,7 +122,9 @@ where
 
     /// Commit `tx` and publish the `change` it made. Both run in a task of
     /// their own: a caller that goes away while the database commits leaves
-    /// neither undone, and live reads hear of every row it wrote.
+    /// neither undone, and live reads hear of every row it wrote. The task
+    /// holds the transaction's connection, so closing the pool waits for it; a
+    /// runtime that shuts down drops it like any other task.
     pub(crate) async fn commit_and_publish(
         &self,
         tx: Transaction<'static, DB>,
@@ -153,12 +155,10 @@ where
 
     /// Open a pool without applying migrations.
     pub async fn connect(database_url: &str) -> Result<Self, RepositoryError> {
-        let pool = DB::pool_options(
-            PoolOptions::<DB>::new().max_connections(DB::default_pool_size(database_url)),
-        )
-        .connect(database_url)
-        .await
-        .map_err(|err| repository_storage_error::<DB>("connect", err))?;
+        let pool = DB::pool_options(database_url)
+            .connect(database_url)
+            .await
+            .map_err(|err| repository_storage_error::<DB>("connect", err))?;
         Ok(Self::new(pool))
     }
 
