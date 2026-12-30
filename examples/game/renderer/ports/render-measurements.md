@@ -1,0 +1,128 @@
+# Measuring the rendering pipeline
+
+Use the [replay guide](render-pipeline.md) to repeat these measurements.
+The comparison runs from the game's presentation boundary. Both builds
+receive the same local predictions, remote poses, game edits, weather,
+camera, frame deltas and content. The renderer can make different choices
+about visibility, light selection and shading. All measurements here are
+local observations on one Apple GPU using Chromium WebGPU (`apple / metal-3`).
+Concurrent work on the host affected scheduling, especially the tails.
+
+## Matched builds
+
+The baseline is the renderer from `6515891cb` on main. Build both with
+`wasm-pack` 0.15.0 in release mode with Binaryen enabled. A clean copy
+of the baseline can be prepared separately without switching branches.
+
+```sh
+base="$PWD/target/review/base"
+mkdir -p "$base"
+git archive 6515891cb | tar -x -C "$base"
+(cd "$base/examples/game/renderer" && wasm-pack build --release --target web \
+  --out-dir "$base/pkg" --out-name mobpit_renderer)
+```
+
+After building the current game, run the following from the same shell.
+
+```sh
+cd examples/game/client
+export MOBPIT_BASE_RENDERER="$base/pkg"
+MOBPIT_RENDER_QUERY='quality=high&temporal=off' \
+  MOBPIT_RENDER_REPORT="$base/timed" npm run perf:replay
+MOBPIT_RENDER_QUERY='quality=high&temporal=off&profile=off' \
+  MOBPIT_RENDER_REPORT="$base/paced" npm run perf:replay
+```
+
+Each pair uses independent devices, a 1280×720 output, 4× MSAA and a fixed
+60 Hz simulation step. The earlier build uses its original rendering
+settings. The candidate uses fixed High to keep adaptation from changing
+the experiment. Each device plays 60 setup frames, 150 moving frames
+and 30 held frames. Only the final 180 count. Order alternates every
+15 frames. The test verifies matching inputs and lens settings, drains
+work between blocks, and saves full-resolution images during the action
+and at the end.
+
+The first run measures the **union of GPU pass intervals**. Overlapping
+passes count once. It omits gaps, most copies and presentation. The second
+run disables instrumentation and uses the live queue gate. CPU time spans
+the calls into the renderer. Queue time includes earlier work, completion
+callbacks and browser scheduling. A 60 Hz clock, driver caches and other
+apps affect both runs. None of these measurements gives a maximum FPS.
+
+## Isolating a change
+
+These experiments helped choose implementations during development.
+Each compares **one change** on an intermediate build. They use release
+Wasm without the final Binaryen pass unless specified. Their timings
+cannot be added to predict a frame time.
+
+### Light selection in rain
+
+A 24-lens GPU assignment sweep found all 6,120 expected light contacts.
+In 12 rainy Coppercross views with the budget lifted, up to 2,683 sources
+were active. The largest surface and air lists held 241 and 400 entries.
+Neither exceeded 512. Displayed samples differed from exhaustive lighting
+by at most one channel level, or three with overflow forced.
+
+Long lists spend time fetching sources far from a fragment. We tried using
+spare space at the end of a list for four shorter lists by depth. A 720p
+shader comparison with 512 lamps alternated order across 120 market poses.
+Pass time improved in 79 pairs, with a median paired reduction of 0.75 ms
+(6.8%). The 90th percentile went from 31.7 to 59.3 ms. Unchanged shadow
+passes also spiked, so the result supports a median gain only.
+[Overflow and packing rules](../../../../distributed_game_three/lighting.md)
+retain the original broad list for dense cells.
+
+### Kestrel Sound
+
+At a fixed 864×486 view, 776 of 2,624 terrain patches and 5,186 of 33,703
+trees survived selection. Depth rejected 1,214 of the tree candidates.
+Total submitted triangles, including the extra depth pass, fell from
+740,308 to 260,888. In Habitats, a separate view selected 22 of 348
+terrain meshlets, eight at full detail.
+
+The tree test only needs four depth levels. Building these together
+replaced nine dispatches with one at 512×288. All 48,960 cells matched
+the earlier reduction. Across 768 isolated samples per variant, median
+GPU time for this step fell from 29.58 to 4.58 **microseconds**. The
+moving comparison also showed a lower median in all 16 paired rounds.
+[Visibility tests](../../client/tests/mobpit-visibility-browser.mjs)
+compare against a view with culling disabled to catch missing silhouettes.
+
+### Bloom
+
+Replaying the same frozen HDR scene and final development pass isolates
+the highlight filter. Both variants draw 12 passes. Medium and High use
+one encoder and smaller separable filters. The table measures the union
+of those passes. Texture sizes count only the RGBA16F bloom pyramid.
+
+| Output | Original bytes | Compact bytes | Original median | Compact median | Faster pairs |
+|---|---:|---:|---:|---:|---:|
+| 1280×720 | 6,753,280 | 3,701,312 | 0.118 ms | 0.089 ms | 127 / 144 |
+| 1920×1080 | 15,193,920 | 8,315,792 | 0.131 ms | 0.089 ms | 116 / 120 |
+
+The 1080p median in four-frame bursts went from 0.131 to 0.111 ms.
+Displayed differences on these market samples reached 3 levels out of
+255. At an incomplete filter footprint in the bottom-right corner of
+1282×722, a synthetic 2×2 emitter gained 4.49% peak red. Ultra and legacy
+use the original filter footprint.
+
+### Lighting through walls
+
+A separate Wasm microbenchmark in Node replayed 909 solid members and
+306 nearby window sources from Coppercross with simplified power and sky
+access. The field tested 4,333 segments and blocked 171. A fixed refresh
+took a median 0.070 ms with only sky access and 0.225 ms with cached
+obstruction tests. Scrolling cost 0.263 ms. Forcing a rebuild cost
+1.806 ms. The [probe field](../../../../distributed_game_three/frame.md#lighting-across-a-handoff)
+reuses tests while scrolling and invalidates them on geometry changes.
+
+### Character motion
+
+Retaining compact vertex indices and morph data cut mirrored motion
+geometry for a dressed Vesper rig from 6,300,192 to 4,466,280 bytes.
+Two rigs went from 11,005,316 to 8,108,560 bytes. On the frozen morph
+sequence all 34 native comparisons matched exactly. Of 17 upscaled
+comparisons, one differed at eight pixels by one level out of 255.
+This measures the motion geometry allocation only. Colour, depth, velocity
+and the two history images have separate costs.

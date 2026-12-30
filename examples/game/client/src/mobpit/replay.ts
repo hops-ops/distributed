@@ -38,7 +38,8 @@ const restart = el<HTMLButtonElement>('restart');
 const step = el<HTMLButtonElement>('step');
 const toggle = el<HTMLButtonElement>('play');
 const save = el<HTMLButtonElement>('save');
-const progress = document.querySelector('progress')!;
+const seek = el<HTMLInputElement>('seek');
+const position = el('position');
 const params = new URLSearchParams(location.search);
 // Auto follows a live recording's choices, including an explicitly fixed tier.
 if (params.get('quality') === 'auto') params.delete('quality');
@@ -89,6 +90,7 @@ function controls() {
 	const end = !recording || index >= recording.frames.length;
 	toggle.textContent = playing ? 'Pause' : 'Play';
 	step.disabled = busy || playing || end || !view;
+	seek.disabled = busy || !view || !index || benchmark;
 	toggle.disabled = busy || end || !view;
 	restart.disabled = busy || !recording;
 	scene.disabled = file.disabled = busy;
@@ -252,8 +254,10 @@ function drawFrame() {
 	const row = benchmark ? draws.at(-1) : undefined;
 	const queued = pacing?.submitted(undefined, row ? (_, elapsed) => { row.queue = elapsed; } : undefined);
 	elapsed += frame.ms;
-	progress.value = ++index;
-	el('position').textContent = index + ' / ' + recording.frames.length;
+	position.dataset.frame = String(++index);
+	seek.valueAsNumber = index;
+	if (index === 1) seek.disabled = busy || benchmark;
+	position.textContent = index + ' / ' + recording.frames.length;
 	if (index === recording.frames.length || index === stopAt) pause();
 	if (!playing || index % 15 === 0) report();
 	if (!playing) {
@@ -269,8 +273,14 @@ function tick(now: number) {
 	try {
 		// Never skip a state transition. A slow machine can inspect the
 		// same frame numbers, even when it plays a take below real time.
-		if (now - started >= elapsed && (!pacing || pacing.canRender(device)) &&
-			(!benchmark || !profiler || profiler.canCapture())) present();
+		// Catch up to a selected frame without replaying long idle times.
+		// Keep the normal queue limit and yield to the UI between batches.
+		const seeking = !benchmark && stopAt > 0;
+		for (let i = 0; i < (seeking ? 2 : 1) && playing && !busy; i++) {
+			if ((!seeking && now - started < elapsed) || (pacing && !pacing.canRender(device)) ||
+				(benchmark && profiler && !profiler.canCapture())) break;
+			present();
+		}
 		if (playing && !busy) raf = requestAnimationFrame(tick);
 	} catch (error) { fail(error); }
 }
@@ -307,8 +317,9 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 	busy = true;
 	release();
 	index = elapsed = draws.length = 0;
-	progress.value = 0;
-	el('position').textContent = '0 / 0';
+	position.dataset.frame = '0';
+	position.textContent = '0 / 0';
+	seek.valueAsNumber = 1;
 	controls();
 	show('Preparing scene…');
 	try {
@@ -329,8 +340,7 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 		}
 		soil = viewSoil(module, recording);
 		resize(recording.size);
-		progress.max = recording.frames.length;
-		progress.value = 0;
+		seek.max = String(recording.frames.length);
 		const style = renderStyle(params, recording.style);
 		const film = recording.habitats && style.quality !== 'legacy';
 		inspect.querySelector('optgroup')!.disabled = !film;
@@ -387,12 +397,43 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 	} catch (error) { if (!signal.aborted) fail(error); }
 }
 
-toggle.onclick = () => playing ? pause() : play();
+// A reference view can be linked at a particular pose. Never encode
+// details of an imported file in a URL.
+function linkFrame(frame = 0) {
+	if (benchmark) return;
+	if (scene.value && frame) params.set('frame', String(frame));
+	else params.delete('frame');
+	updateUrl();
+}
+toggle.onclick = () => {
+	linkFrame(playing ? index : 0);
+	if (playing) pause();
+	else play();
+};
 step.onclick = () => {
 	stopAt = index + 1;
+	linkFrame(stopAt);
 	play();
 };
-restart.onclick = () => void load(recording);
+seek.oninput = () => {
+	pause();
+	position.textContent = seek.value + ' / ' + recording.frames.length;
+};
+seek.onchange = () => {
+	const to = seek.valueAsNumber;
+	linkFrame(to);
+	// Draw every intervening pose. Earlier camera, clothing and room
+	// changes also affect motion history, depth and exposure.
+	if (to < index) void load(recording, to);
+	else if (to > index) {
+		stopAt = to;
+		play();
+	}
+};
+restart.onclick = () => {
+	linkFrame();
+	void load(recording);
+};
 function updateUrl() {
 	const url = new URL(location.href);
 	url.search = params.toString();
@@ -401,7 +442,7 @@ function updateUrl() {
 
 scene.onchange = () => {
 	params.set('scene', scene.value);
-	updateUrl();
+	linkFrame();
 	void load();
 };
 quality.onchange = temporal.onchange = inspect.onchange = event => {
@@ -422,7 +463,10 @@ quality.onchange = temporal.onchange = inspect.onchange = event => {
 };
 file.onchange = () => {
 	const take = file.files?.[0];
-	if (take) void load(take);
+	if (take) {
+		linkFrame();
+		void load(take);
+	}
 	file.value = '';
 };
 save.onclick = async () => {
@@ -481,4 +525,5 @@ Object.assign(window, { replay: {
 } });
 const name = params.get('scene');
 if (name && Object.hasOwn(scenes, name)) scene.value = name;
-void load();
+const frame = Number(params.get('frame'));
+void load(undefined, !benchmark && Number.isSafeInteger(frame) && frame > 0 ? frame : undefined);

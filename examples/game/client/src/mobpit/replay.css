@@ -29,13 +29,14 @@ button, .button, select {
 	position: relative; font: inherit; font-size: 13px; font-weight: 600; padding: 8px 13px;
 	border: 1px solid #4d5955; background: #222a28; border-radius: 4px; color: inherit; cursor: pointer;
 }
-input { position: absolute; width: 100%; height: 100%; top: 0; left: 0; opacity: 0; cursor: pointer; }
+#file { position: absolute; width: 100%; height: 100%; top: 0; left: 0; opacity: 0; cursor: pointer; }
 button:hover:enabled, .button:hover, select:hover { background: #36413c; }
 button:disabled { opacity: .45; cursor: auto; }
 :focus-visible, .button:focus-within { outline: 2px solid #a0ffed; outline-offset: 3px; }
 #play { min-width: 6em; color: #191711; background: var(--accent); border-color: var(--accent); }
 #play:hover:enabled { background: #ffd49f; }
-progress { flex: 1; width: 50px; margin: 0 10px; height: 5px; accent-color: var(--accent); }
+#seek { flex: 1; min-width: 50px; width: 50px; margin: 0 10px; height: 32px; cursor: pointer; accent-color: var(--accent); }
+#seek:disabled { cursor: auto; }
 output, dd, footer span, h2, #passes { font: 12px/1.5 ui-monospace, "SFMono-Regular", Consolas, monospace; }
 output { text-align: right; }
 aside { display: flex; flex-direction: column; align-items: stretch; }
@@ -63,7 +64,7 @@ em, code { font-style: normal; color: var(--paper); }
 	#transport { flex-wrap: wrap; }
 	button, .button { padding: 7px 9px; }
 	#play { min-width: 4em; }
-	progress { margin: 0; }
+	#seek { margin: 0; }
 	#passes, #counters { min-height: auto; }
 	footer span { display: block; margin-bottom: 10px; }
 }
@@ -80,6 +81,6 @@ em, code { font-style: normal; color: var(--paper); }
 	#settings label:last-child { grid-column: 1 / -1; }
 	#settings { grid-template-columns: 1fr 1fr; }
 	#settings select { padding: 6px; }
-	progress { flex-basis: 100%; order: 1; }
+	#seek { flex-basis: 100%; order: 1; }
 	output { margin-left: auto; }
 }

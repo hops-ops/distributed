@@ -35,6 +35,9 @@ The [small 3Rs example](../../../../distributed_game_three/frame.md#run-the-smal
 uses the same scheduler and temporal resolver with only two floor tiles,
 a ramp and a moving sphere. Start there to integrate another title.
 
+See the [rendering measurements](render-measurements.md) for paired runs,
+image comparisons, trade-offs and the recipes to repeat the tests.
+
 ## Look at the renderer
 
 Build the static client inputs from the repository root. If this worktree
@@ -53,7 +56,11 @@ loads the local renderer, materials and wardrobe, with no account, game
 server or gateway. Select a reference scene, pause, advance one frame or
 save the rendered PNG. Changing sampling, quality or inspection output
 while paused replays from the beginning and stops on the same frame.
-A direct link can specify `scene` and `paused`.
+Drag the timeline or use the arrow keys to choose a frame. Going back
+replays the earlier poses, lighting and edits to rebuild history. A paused
+reference scene can be linked directly, for example
+[the breach at frame 105](http://localhost:5173/mobpit/replay/?scene=combat&frame=105).
+Use `paused` to load the first frame. Imported data stays out of the URL.
 
 | Scene | What to look for |
 |---|---|

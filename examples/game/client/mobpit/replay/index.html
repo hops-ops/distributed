@@ -59,8 +59,9 @@
 				<button type="button" id="restart" title="Play from the beginning" disabled>Restart</button>
 				<button type="button" id="play" disabled>Play</button>
 				<button type="button" id="step" title="Advance one frame" disabled>Step</button>
-				<progress value="0" max="1" aria-label="Frame"></progress>
-				<output id="position">0 / 0</output>
+				<input type="range" id="seek" min="1" max="1" value="1" aria-label="Seek to frame"
+					title="Choose a frame. Going back rebuilds the view from the beginning." disabled>
+				<output id="position" for="seek" aria-live="off" data-frame="0">0 / 0</output>
 			</div>
 		</section>
 		<aside>

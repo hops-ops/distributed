@@ -110,9 +110,9 @@ async function prepare(name, build, round) {
 
 async function waitForFrame({ page, errors }, end) {
 	await page.waitForFunction(end => {
-		const progress = document.querySelector('progress');
+		const position = document.getElementById('position');
 		const status = document.getElementById('status');
-		return progress?.value === end || (status && !status.hidden && !status.textContent.startsWith('Preparing'));
+		return Number(position?.dataset.frame) === end || (status && !status.hidden && !status.textContent.startsWith('Preparing'));
 	}, end, { timeout: 420_000 });
 	assert.deepEqual(errors, []);
 	const failure = await page.locator('#status').evaluate(el => el.hidden ? '' : el.textContent);

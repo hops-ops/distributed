@@ -39,7 +39,7 @@ async function ready(page, position) {
 		const status = document.getElementById('status');
 		return (status.hidden && !document.getElementById('restart').disabled &&
 			document.getElementById('play').textContent === 'Play' &&
-			document.querySelector('progress').value === position) ||
+			Number(document.getElementById('position').dataset.frame) === position) ||
 			(!status.hidden && !status.textContent.startsWith('Preparing'));
 	}, position);
 	const status = page.locator('#status');
@@ -127,6 +127,8 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		// Exercise back navigation after the first configure but before
 		// mount resolves. The abandoned device must retire before playback.
 		await player.addInitScript(() => {
+			// Let the subsequent deep-link reload open normally.
+			if (new URLSearchParams(location.search).has('frame')) return;
 			const original = GPUCanvasContext.prototype.configure;
 			GPUCanvasContext.prototype.configure = function (descriptor) {
 				original.call(this, descriptor);
@@ -143,11 +145,20 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		await player.goto(h.url + '/mobpit/replay/?scene=doorway&paused');
 		await ready(player, 1);
 		await player.waitForFunction(() => window.firstDeviceLoss === 'destroyed');
+		const timeline = player.getByRole('slider', { name: 'Seek to frame' });
+		await timeline.press('ArrowRight');
+		await ready(player, 2);
+		assert.equal(new URL(player.url()).searchParams.get('frame'), '2');
+		await player.reload();
+		await ready(player, 2);
+		await timeline.press('Home');
+		await ready(player, 1);
 		await player.locator('#file').setInputFiles({ name: 'play.view.json', mimeType: 'application/json', buffer: data });
 		await ready(player, 1);
 		assert.equal(await player.locator('#scene').inputValue(), '');
 		await player.locator('#step').click();
 		await ready(player, 2);
+		assert.equal(new URL(player.url()).searchParams.has('frame'), false);
 		// Browser history can retain the document while releasing its GPU.
 		await player.evaluate(() => {
 			for (const type of ['pagehide', 'pageshow']) {
@@ -165,7 +176,7 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		await player.getByRole('button', { name: 'Counters' }).click();
 		await player.locator('#counters').getByText('Geometry', { exact: true }).waitFor();
 		assert.ok(await player.locator('#passes').isHidden());
-		assert.equal(await player.locator('progress').evaluate(p => p.value), take.frames.length);
+		assert.equal(await player.locator('#position').evaluate(p => Number(p.dataset.frame)), take.frames.length);
 		if (output) await player.screenshot({ path: join(output, 'replay-counters.png') });
 		await player.getByRole('button', { name: 'GPU passes' }).click();
 		await player.locator('#passes').waitFor();
