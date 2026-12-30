@@ -83,6 +83,7 @@ function inspectPackageContract(packageJson) {
 		'./game',
 		'./game/preparation',
 		'./game/vite',
+		'./offline',
 		'./package.json',
 		'./query',
 		'./query/sveltekit',
@@ -180,6 +181,7 @@ import {
   createReplicaDiagnostics,
   type ReplicaDiagnosticsSnapshot
 } from '@hops-ops/distributed/diagnostics';
+import { openOffline, type OfflineState } from '@hops-ops/distributed/offline';
 import {
   distributedGames,
   type DistributedGamesViteOptions
@@ -277,6 +279,10 @@ const replica = createDistributedReplica({ transport, diagnostics });
 const ordinary = createQueryClient({ scope: 'public', transport: createQueryTransport({ url: '/graphql' }) });
 ordinary.watch(operation, { limit: 10 }).subscribe(value => value.data?.todos.map(todo => todo.title));
 const snapshot: ReplicaSnapshot<TodosData> = replica.read(operation, { limit: 10 });
+const offline = openOffline(replica, { user: 'user-1', models: ['todos'], lifetimeMs: 60_000 });
+offline.subscribe((state: OfflineState) => state.unconfirmed);
+// @ts-expect-error How long private rows may stay on a computer has no default.
+openOffline(replica, { user: 'user-1', models: ['todos'] });
 const sparse: ReplicaSparse<TodosData> = {};
 if (snapshot.complete) snapshot.data.todos.map((todo) => todo.title);
 
@@ -302,6 +308,8 @@ import * as lazySurface from '@hops-ops/distributed/replica/lazy';
 assert.deepEqual(Object.keys(lazySurface), ['createLazyReplicaCommandRuntime']);
 import * as replicaSurface from '@hops-ops/distributed/replica';
 import * as diagnosticsSurface from '@hops-ops/distributed/diagnostics';
+import * as offlineSurface from '@hops-ops/distributed/offline';
+assert.deepEqual(Object.keys(offlineSurface), ['openOffline']);
 import {
   requestGraphql
 } from '@hops-ops/distributed';
