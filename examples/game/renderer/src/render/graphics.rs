@@ -388,6 +388,7 @@ impl PitRenderer {
             cpu_ms,
             queue_ms,
             deferred: deferred > 0.,
+            active_lights: inner.environment.as_ref().map(|env| env.local.active()),
             passes,
         };
         if inner.graphics.control.observe(at, sample).is_none() {

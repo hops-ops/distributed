@@ -235,8 +235,22 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 			r.setFrameBudgets(2, 2, 2, 2);
 			r.render(0);
 			await device.queue.onSubmittedWorkDone();
+			const resumed = [...r.filmStats()];
+			// At noon the town no longer submits window lights. Even on
+			// a device without timestamp queries, reduce a budget that
+			// actually affects this view and retain the cap for night.
+			r.setDaylight(13, .25, 0, false);
+			r.setFrameBudgets(2, 2, 2, 0);
+			r.render(0);
+			await device.queue.onSubmittedWorkDone();
+			const lights = r.localLightStats()[1];
+			const slowQueue = new Float32Array([4, 40, 0]);
+			for (let i = 0; i <= 75; i++, at += 20) r.observeQuality(at, slowQueue);
+			r.render(0);
+			await device.queue.onSubmittedWorkDone();
+			const noon = [...r.filmStats().slice(0, 4)];
 			return { startup, views, back, bypass, levels, first, inspection, small, restored, errors, retiredAtRaw,
-				lowShadows, moreTargets, freedStill, resets, transitions, resized, adaptive, resumed: [...r.filmStats()] };
+				lowShadows, moreTargets, freedStill, resets, transitions, resized, adaptive, resumed, lights, noon };
 		} finally {
 			GPUCommandEncoder.prototype.beginRenderPass = open;
 			GPUDevice.prototype.createTexture = createTexture;
@@ -267,6 +281,8 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 	]);
 	assert.deepEqual(result.resumed.slice(0, 4), [2, 2, 2, 2]);
 	assert.equal(result.resumed[13], 7);
+	assert.ok(result.lights <= 64, 'daytime sources fit the smallest list');
+	assert.deepEqual(result.noon, [2, 2, 1, 0]);
 	assert.equal(result.moreTargets, 0, 'repeat inspection reuses the display texture');
 	assert.ok(result.freedStill, 'normal resolve retires the unjittered display texture');
 	assert.equal(result.resets[0] + 1, result.resets[1]);

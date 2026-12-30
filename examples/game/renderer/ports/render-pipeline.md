@@ -97,9 +97,11 @@ A fixed tier still respects the backing pixel ceiling. The live
 [frame pacer](../../../../js/src/game/frame-pacing.ts) handles queue depth
 and resolution. The optional Rust controller consumes its completions
 and CPU times, plus timestamp results when profiling. It responds to
-sustained pressure and takes longer to raise detail again. Browser queue
-delay includes scheduling. The game can still reduce work on devices
-without a timestamp clock.
+sustained pressure and takes longer to raise detail again. It skips light
+limits large enough to hold every light seen during that window. For
+example, crossing a field with five torches will leave the light budget
+available for a nearby town. Browser queue delay includes scheduling.
+The game can still reduce work on devices without a timestamp clock.
 
 Mob Pit keeps its existing colour palette. Some materials such as
 [grass](../src/render/grass/shade.wgsl) apply a display curve before the

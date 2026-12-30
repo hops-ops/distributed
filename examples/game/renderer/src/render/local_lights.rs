@@ -159,6 +159,11 @@ impl Lights {
         Ok(self.frame.has_air())
     }
 
+    /// The quality controller only needs the upload count, not a cluster census.
+    pub fn active(&self) -> usize {
+        self.frame.len()
+    }
+
     pub fn stats(&self) -> [u32; 12] {
         let s = self.frame.stats();
         [

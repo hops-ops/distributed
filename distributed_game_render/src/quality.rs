@@ -55,6 +55,18 @@ impl Tier {
     pub const fn lights(self) -> usize {
         [64, 192, 512, 4096][self as usize]
     }
+
+    // Only spend a pressure window on a cap that can actually reduce the
+    // submitted list. A view with 90 sources looks identical at 192 or 512.
+    fn lower_light_budget(mut self, peak: usize) -> Option<Self> {
+        while self > Self::Low {
+            self = self.down();
+            if self.lights() < peak {
+                return Some(self);
+            }
+        }
+        None
+    }
 }
 
 /// A per-view budget. Adjusting these fields never changes simulation
@@ -103,6 +115,9 @@ pub struct FrameCost {
     pub queue_ms: f32,
     /// Was a submission deferred by the queue since the previous sample?
     pub deferred: bool,
+    /// Number of local lights selected for this view, after culling and
+    /// budgeting. Leave unset if the backend has no count.
+    pub active_lights: Option<usize>,
     /// Optional timestamp query measurements for this view.
     pub passes: Option<PassCost>,
 }
@@ -127,6 +142,7 @@ struct Window {
     cpu_bound: u32,
     gpu_bound: u32,
     fast: u32,
+    peak_lights: usize,
     costs: [f32; 3],
 }
 
@@ -205,6 +221,9 @@ impl Controller {
         self.last = Some(now);
         let w = &mut self.window;
         w.samples += 1;
+        w.peak_lights = w
+            .peak_lights
+            .max(sample.active_lights.unwrap_or(usize::MAX));
         if sample.cpu_ms > 14. {
             w.cpu_bound += 1;
         }
@@ -239,15 +258,23 @@ impl Controller {
             if w.cpu_bound > w.gpu_bound && q.geometry > Tier::Low {
                 q.geometry = q.geometry.down();
             } else if w.gpu_bound * 3 > w.samples {
-                let levels = [q.shadows, q.lighting, q.screen];
+                let lighting = q
+                    .lighting
+                    .lower_light_budget(w.peak_lights)
+                    .unwrap_or(q.lighting);
+                let budgets = [
+                    q.shadows > Tier::Low,
+                    lighting < q.lighting,
+                    q.screen > Tier::Low,
+                ];
                 // In the absence of query support, drop optional screen
                 // effects first. Never lower the same exhausted limit again.
                 let choice = (0..3)
-                    .filter(|&i| levels[i] > Tier::Low)
+                    .filter(|&i| budgets[i])
                     .max_by(|&a, &b| w.costs[a].total_cmp(&w.costs[b]));
                 match choice {
                     Some(0) => q.shadows = q.shadows.down(),
-                    Some(1) => q.lighting = q.lighting.down(),
+                    Some(1) => q.lighting = lighting,
                     Some(_) => q.screen = q.screen.down(),
                     None => q.geometry = q.geometry.down(),
                 }
@@ -308,6 +335,49 @@ mod tests {
         assert_eq!(feed(&mut c, 151..450, FrameCost::default()), 0);
         assert_eq!(feed(&mut c, 450..1051, FrameCost::default()), 2);
         assert_eq!(c.quality(), Quality::new(Tier::High));
+    }
+
+    #[test]
+    fn skip_light_limits_that_admit_the_entire_visible_set() {
+        for (count, expected) in [
+            (None, [2, 1, 2, 0]),
+            (Some(512), [2, 1, 2, 0]),
+            (Some(193), [2, 1, 2, 0]),
+            (Some(192), [2, 0, 2, 0]),
+            (Some(65), [2, 0, 2, 0]),
+            (Some(64), [2, 2, 1, 0]),
+            (Some(0), [2, 2, 1, 0]),
+        ] {
+            let mut c = Controller::new(Tier::High);
+            c.restore([2, 2, 2, 0]);
+            let busy = FrameCost {
+                active_lights: count,
+                queue_ms: 40.,
+                ..Default::default()
+            };
+            assert_eq!(feed(&mut c, 0..76, busy), 1);
+            assert_eq!(c.quality().levels(), expected, "selected lights {count:?}");
+        }
+    }
+
+    #[test]
+    fn lighting_peak_belongs_only_to_the_current_window() {
+        let mut c = Controller::new(Tier::High);
+        c.restore([2, 2, 2, 0]);
+        let field = FrameCost {
+            active_lights: Some(5),
+            queue_ms: 40.,
+            ..Default::default()
+        };
+        let city = FrameCost {
+            active_lights: Some(512),
+            ..field
+        };
+        assert_eq!(feed(&mut c, 0..50, city), 0);
+        assert_eq!(feed(&mut c, 50..76, field), 1);
+        assert_eq!(c.quality().levels(), [2, 1, 2, 0]);
+        assert_eq!(feed(&mut c, 76..151, field), 1);
+        assert_eq!(c.quality().levels(), [2, 1, 1, 0]);
     }
 
     #[test]

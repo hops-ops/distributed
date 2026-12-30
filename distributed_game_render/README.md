@@ -77,8 +77,12 @@ assert_eq!(view.quality().geometry, Tier::Medium);
 assert_eq!(view.quality().lighting, Tier::High);
 ```
 
-The controller takes at least 24 samples, sheds one level under persistent
-pressure after 1.5 seconds and recovers one after six seconds of spare time.
+The controller takes at least 24 samples, reduces one budget under persistent
+pressure after 1.5 seconds and recovers one level after six seconds of spare
+time. Supply `active_lights` from the current `cluster::Frame::len()` to skip
+light limits that would admit every source observed during the window.
+For example, a view with 90 lights can reduce its list by going directly
+from High to Low. A view with 64 lights can only benefit from other cuts.
 Use `with_limits` for different ceilings, `suspend` during loading and
 `restore` to reproduce the four recorded budgets in another view. Keep
 queue depth and canvas resolution under the browser pacer's control.
