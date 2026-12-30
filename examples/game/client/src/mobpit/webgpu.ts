@@ -16,6 +16,9 @@ import { GameplayTelemetry, performanceText } from './telemetry.ts';
 import { DrivePacing, RideTimings } from './frame-pacing.ts';
 import { FramePacing, InputPacer, softwareAdapter, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
+import { guestCityTravel } from './coppercross.ts';
+import { guestAirfield } from './flight/navigation.ts';
+import { flightPointer } from './flight/pointer.ts';
 import { flightControls } from './flight/controls.ts';
 import { flightState, instrumentState, needsDoorConfirmation, stands, unpackPilot, words, type FlightGlue } from './flight/state.ts';
 import { arrivalPage } from './arrival-page.ts';
@@ -112,6 +115,7 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 	setSky(color: number, tint: number, clearM: number, fadeM: number, light: number, flash: number, dtMs: number): void;
 	setTint(tint: number): void;
 	setWeather(phase: number): void;
+	setFlightView(dusk: boolean, rear: boolean, blur: boolean): void;
 	setLod(on: boolean): void;
 	shake(x: number, y: number, roll: number): void;
 	struck(): number;
@@ -802,7 +806,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	if (!host && !training && !airfield && !habitats) {
 		const strip = document.createElement('a');
 		strip.className = 'ks-link';
-		strip.href = `/mobpit/webgpu/?world=habitats&zone=${AIRFIELD_ZONE}`;
+		strip.href = guestAirfield(params);
 		strip.textContent = 'Fly at Kestrel Sound ↗';
 		hud.root.prepend(strip);
 	}
@@ -828,14 +832,14 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				if (!on && document.pointerLockElement === canvas) document.exitPointerLock();
 			}),
 		'v',
-		PAD.r3
+		airfield ? PAD.view : PAD.r3
 	);
 	let compensated = true;
-	hud.toggle('Lag compensation (ranged)', true, (on) => (compensated = on), 'c', PAD.view);
+	if (!airfield) hud.toggle('Lag compensation (ranged)', true, (on) => (compensated = on), 'c', PAD.view);
 	let ghostOn = !habitats && !airfield;
 	hud.toggle('Server ghost', ghostOn, (on) => (ghostOn = on), 'g');
 	let cullOn = true;
-	hud.toggle('Skip off-screen entities', true, (on) => (cullOn = on), 'k');
+	hud.toggle('Skip off-screen entities', true, (on) => (cullOn = on), airfield ? undefined : 'k');
 	let lodOn = true;
 	hud.toggle(
 		'Level of detail (props and mobs)',
@@ -844,7 +848,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			lodOn = on;
 			rendererAction(() => view.setLod(on));
 		},
-		habitats ? undefined : 'l'
+		habitats || airfield ? undefined : 'l'
 	);
 	hud.toggle(
 		'Wake rooms in reach (doorway neighbours you walk up to)',
@@ -915,12 +919,16 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	const showCombat = combatIndicator(panels.xpPanel);
 	stopBoards = panels.boards.stop;
 	const trauma = new Trauma({ x: 0.2, y: 0.14, roll: 0.05 });
-	const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
-	if (!field) {
-		const applyMotion = () => activeView?.setReducedMotion(reduceMotion.matches);
-		applyMotion();
-		reduceMotion.addEventListener('change', applyMotion, { signal: inputEvents.signal });
-	}
+	// Chromium can consume the pending change when a render frame
+	// polls .matches ahead of the media event. Share one snapshot
+	// between gameplay and the GPU until the next preference change.
+	const motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
+	const reduceMotion = { matches: motionQuery.matches };
+	if (!field) activeView?.setReducedMotion(reduceMotion.matches);
+	motionQuery.addEventListener('change', event => {
+		reduceMotion.matches = event.matches;
+		if (!field) activeView?.setReducedMotion(reduceMotion.matches);
+	}, { signal: inputEvents.signal });
 	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; normal?: Vec3; opacity?: number; look?: Particle }>();
 	let effectSeq = 0;
 	const worldPoint = (zone: string, point: Vec3): Vec3 => {
@@ -1051,8 +1059,21 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		start: params.get('creator') === '1' ? 'open' : airfield || training || (!host && params.has('name')) ? 'play' : 'create'
 	});
 	const paused = () => !!remounting || !!waitingForAvatars || !!host?.paused() || character.open();
-	const controls = airfield ? flightControls(signal, paused) : undefined;
-	const flight = airfield ? flightDisplay(canvas, signal, !!host) : undefined;
+	const seated = (motor: number) => {
+		const phase = (motor >> 4) & 15;
+		return !paused() && (phase === 2 || phase === 3);
+	};
+	const mouse = airfield ? flightPointer(canvas, signal,
+		() => seated(Number((client.predicted() ?? pit.me()?.fields)?.motor)), (dx, dy) => rendererAction(() => view.look(dx, dy))) : undefined;
+	const controls = airfield ? flightControls(signal, paused, (site, engage) => {
+		const state = client.predicted() ?? pit.me()?.fields;
+		const hello = pit.hello();
+		if (!state || !hello) return new Float64Array();
+		packMotion(motion, state);
+		return glue.flightCruise(flightState(motion, state), hello.seed, new Float64Array(site), engage);
+	}, mouse?.stick) : undefined;
+	const flight = airfield ? flightDisplay(canvas, signal, !!host,
+		(host ? host.city : guestCityTravel(location.href))?.market) : undefined;
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	let priorOrbit: Float64Array | undefined;
@@ -1166,7 +1187,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		'mousemove',
 		(event) =>
 			rendererAction(() => {
-				if (arms.active || view.view() !== 'first' || document.pointerLockElement !== canvas) return;
+				if (arms.active || mouse?.dragging() || view.view() !== 'first' || document.pointerLockElement !== canvas) return;
 				view.look(event.movementX, event.movementY);
 			}),
 		{ signal }
@@ -1215,9 +1236,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			pit.noteArrivalInput(client.sendInput(fitting ?? exploreIdle));
 			return;
 		}
-		if (controls) {
+		if (controls && flight) {
+			if (!seated(body.motor)) mouse?.release();
 			chargeQueued = fireQueued = false;
-			pit.noteArrivalInput(client.sendInput(controls.command(sample, move, body.motor)));
+			pit.noteArrivalInput(client.sendInput(controls.command(sample, move, body.motor, flight.destination())));
 			return;
 		}
 		// Fittings, arena readiness and companion orders each own one input frame.
@@ -1362,7 +1384,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			if (owner) companions.show(playerFields(owner), view.view() === 'first', pit.training());
 			return;
 		}
-		if ((habitats || (training && software)) && pixels !== pacing.pixels) {
+		if ((habitats || airfield || (training && software)) && pixels !== pacing.pixels) {
 			pixels = pacing.pixels;
 			view.setFramePixels(pixels);
 			if (habitats) {
@@ -1405,8 +1427,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		}
 		const live = pit.world()?.weather ?? 0;
 		const weather = field?.weather(live, view, living?.read()) ?? live;
-		view.setWeather(weather);
-		if (!habitats) {
+		const rear = !!controls?.rear() && seated(Number((client.predicted() ?? pit.me()?.fields)?.motor));
+		if (flight) view.setFlightView(flight.dusk, rear, flight.blur);
+		else view.setWeather(weather);
+		if (!habitats && !flight) {
 			const sky = roomSkyAt(weather === 7 ? 1 : weather >= 4 ? 2 : weather, roomLayout?.bossDistance ?? 6);
 			const hex = Number.parseInt(sky.clear.slice(1), 16);
 			const color = [16, 8, 0].reduce((value, shift) => value | (Math.round(((hex >> shift) & 255) * (1 - 0.25 * sky.near)) << shift), 0);
@@ -1805,7 +1829,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			if (state && at && me) {
 				packMotion(motion, state);
 				const info = glue.flightInstruments(flightState(motion, state), reports, seed);
-				flight.update(instrumentState(state, info), controls.pad(), first, view.forwardX(), view.forwardY(),
+				flight.update(instrumentState(state, info), controls.pad(), controls.cruise(), first && !rear, view.forwardX(), view.forwardY(),
 					(x, y, up) => view.project(at[0] * ROOM_SIZE + x, up, at[1] * ROOM_SIZE + y));
 			}
 			hud.root.hidden = !debug;

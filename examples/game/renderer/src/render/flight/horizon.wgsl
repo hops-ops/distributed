@@ -11,19 +11,19 @@ fn groundAt(i:u32)->f32{return samples[i];}
 fn slopeAt(cell:vec2<u32>)->u32{
     let i=vec2<i32>(cell);
     let a=vec2<u32>(max(i-1,vec2(0)));
-    let b=min(cell+1u,vec2(760u));
-    let step=axisMetres(vec2<f32>(b)-380.)-axisMetres(vec2<f32>(a)-380.);
-    let row=cell.y*761u;
+    let b=min(cell+1u,GRID_SIZE-1u);
+    let step=axisMetres(vec2<f32>(b)-ORIGIN)-axisMetres(vec2<f32>(a)-ORIGIN);
+    let row=cell.y*COLS;
     let dx=groundAt(row+b.x)-groundAt(row+a.x);
-    let dy=groundAt(b.y*761u+cell.x)-groundAt(a.y*761u+cell.x);
+    let dy=groundAt(b.y*COLS+cell.x)-groundAt(a.y*COLS+cell.x);
     return pack2x16float(vec2(-dx,dy)/step);
 }
 @compute @workgroup_size(8,8)
 fn main(@builtin(global_invocation_id) pos:vec3<u32>){
-    if any(pos.xy>=vec2(761u)){return;}
-    let i=pos.x+pos.y*761u;
+    if any(pos.xy>=GRID_SIZE){return;}
+    let i=pos.x+pos.y*COLS;
     let ground=groundAt(i);
-    let xy=axisMetres(vec2<f32>(pos.xy)-380.);
+    let xy=axisMetres(vec2<f32>(pos.xy)-ORIGIN);
     var line=ground-24.;
     var sky=1.;
     if ground> -43. {

@@ -10,14 +10,23 @@ export function impulse(from: Instruments, to: Instruments): Pulse | undefined {
 	if (to.phase === 6 && from.phase !== 6) return [295, .79, .41];
 	if (from.slot !== to.slot) return to.phase === 1 ? [52, .07, .24] : undefined;
 	if (to.phase === 1) {
-		if (from.ticks < 25 && to.ticks >= 25) return [65, .17, .06];
-		if (from.ticks < 58 && to.ticks >= 58) return [51, .13, .32];
+		// First boot on the tread and latch shut on the 78-tick climb.
+		if (from.ticks < 32 && to.ticks >= 32) return [65, .17, .06];
+		if (from.ticks < 72 && to.ticks >= 72) return [51, .13, .32];
 	}
 	if (to.phase !== 3) return;
+	if (to.cut && !from.cut) return to.damage ? [230, .55, .44] : [90, .12, .28];
 	if (from.phase === 2) return [152, .16, .32];
 	if (from.air && !to.air) return [126, .19 + .52 * Math.min(1, Math.max(0, -from.climb / 5)), .23];
 	if (!from.air && to.air) return [60, .09, .18];
-	if (!(to.slot % 2) && to.air && to.speed < 14.8 && from.speed >= 14.8) return [179, .16, .47];
+	if (!(to.slot % 2) && to.air && to.stall > .14 && from.stall <= .14) return [179, .16, .47];
+	if (!to.rotating || !to.air) return;
+	// A brief load on entering the turn and a second, heavier one
+	// pulling through the bottom of a loop. No buzz at inverted trim.
+	if (!from.rotating) return [112, .11, .26];
+	if (from.climb < 0 && to.climb >= 0 && to.pitch > .06 && Math.abs(to.bank) < .56 && to.airspeed > 38) {
+		return [190, .35, .19];
+	}
 }
 
 export function flightFeedback() {

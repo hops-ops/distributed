@@ -68,9 +68,9 @@ pub(super) fn fraction(
     }
     let x = origin.x as f32;
     let y = -origin.z as f32;
-    for b in islands::HANGARS.iter().chain(&islands::STRUCTURES) {
+    let mut test = |b: &islands::Building| {
         if b.distance(x, y) > length as f32 + 1. {
-            continue;
+            return;
         }
         let h = f64::from(b.height);
         let [a, c] = b.center;
@@ -82,6 +82,17 @@ pub(super) fn fraction(
             center,
             V::new(f64::from(b.half[0]), h * 0.5 + 1., f64::from(b.half[1])),
         ));
+    };
+    islands::HANGARS
+        .iter()
+        .chain(&islands::STRUCTURES)
+        .for_each(&mut test);
+    if islands::west::near_market(x, y, length as f32 + 1.) {
+        islands::west::district(seed, |lots| {
+            for lot in lots {
+                test(&lot.shell);
+            }
+        });
     }
     if origin.y.min(eye.y) < 220. {
         let n = (length / 1.75).ceil();

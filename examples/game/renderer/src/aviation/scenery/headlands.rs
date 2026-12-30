@@ -2,23 +2,19 @@
 //! All major geometry occupies the same footprints as the room's structures.
 use super::*;
 
-pub(super) fn build(m: &mut Surface) {
-    for [x, y, z] in [RIDGE, LIGHTHOUSE] {
-        let deck = v(x.into(), z.into(), -f64::from(y));
-        for k in 0..12 {
-            let (s, c) = (TAU * k as f64 / 12.).sin_cos();
-            lamp(m, deck + v(c, 0., s) * 6.79, GREEN);
-        }
+pub(super) fn build(m: &mut Surface, lenses: &mut Surface) {
+    for site in [RIDGE, LIGHTHOUSE] {
+        pad_lights(m, lenses, site);
     }
-    relay(m);
-    cape(m);
+    relay(m, lenses);
+    cape(m, lenses);
 }
 
-fn relay(m: &mut Surface) {
+fn relay(m: &mut Surface, lenses: &mut Surface) {
     let [x, y, z] = RIDGE;
     let hill = v(x.into(), z.into(), -f64::from(y));
     let tower = hill + v(10., 0., -8.);
-    mast(m, tower, 26.);
+    mast(m, lenses, tower, 26.);
     m.block(tower + V::Y * 0.099, v(1.37, 0.226, 1.37), DARK);
     // Shallow spun dishes and feed horns on the lattice.
     for (height, angle) in [(11.7, 1.22_f64), (19.1, -1.11), (23.2, 0.49)] {
@@ -118,7 +114,7 @@ fn relay(m: &mut Surface) {
     block(m, v(-1.592, 0.784, 1.835), v(1.43, 0.488, 0.042), GRILLE);
 }
 
-fn cape(m: &mut Surface) {
+fn cape(m: &mut Surface, lenses: &mut Surface) {
     let pad = v(
         LIGHTHOUSE[0] as f64,
         LIGHTHOUSE[2] as f64,
@@ -207,6 +203,8 @@ fn cape(m: &mut Surface) {
         24,
         STRIPE,
     );
+    lights::halo(lenses, base + y * 24.14, BEACON);
+    lights::halo(lenses, base + y * 20.23, Paint(0xffedab, 17.));
     m.oval(base + y * 24.14, V::splat(0.16), 12, BEACON);
     let home = pad + v(8., 0., -12.);
     m.block(home + y * 1.6, v(10., 3.21, 7.2), Paint(0xe8dbc0, 31.));
