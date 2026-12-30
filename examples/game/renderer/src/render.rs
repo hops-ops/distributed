@@ -3066,7 +3066,7 @@ impl Inner {
             );
             self.follow += offset;
             if self.snap_follow {
-                self.street.beams.clear();
+                self.street.headlights.clear();
                 self.sync_effects("[]")?;
             } else {
                 self.rebase_lights(offset)?;
@@ -5478,8 +5478,15 @@ impl Inner {
                 exposure,
                 &env.wildfire,
             )?;
-            let lamps = local_lights::lamps(&self.rooms, self.focus)
-                .chain(self.street.beams.iter().copied());
+            // A damage packet can follow actor sync, and a second block
+            // may still be waiting for its mesh. Resolve both lighting
+            // paths against the geometry selected by update_lods.
+            let beams = if env.local.evening > 0. {
+                self.street.beams(&self.rooms, self.focus)
+            } else {
+                &[]
+            };
+            let lamps = local_lights::lamps(&self.rooms, self.focus).chain(beams.iter().copied());
             // Bolts remain visible for aiming with reduced motion. Avoid
             // flashing the whole street when they appear.
             let combat = self.effects.values().filter_map(|effect| effect.lamp);
@@ -5500,7 +5507,7 @@ impl Inner {
                     eye: camera.eye,
                     subject: self.follow,
                     origin: world_origin,
-                    beams: &self.street.beams,
+                    beams,
                 },
             );
             env.magma.advance(

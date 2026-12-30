@@ -109,7 +109,7 @@ impl Graphics {
 
     // A second room can remain on its previous mesh for this submission.
     // Use the same damage for sky access, bounce paths and visible masonry.
-    fn visible_damage(room: &RoomChunk) -> &city::Damage {
+    pub(super) fn visible_damage(room: &RoomChunk) -> &city::Damage {
         room.structure
             .as_ref()
             .map_or(&room.city.damage, |m| &m.damage)

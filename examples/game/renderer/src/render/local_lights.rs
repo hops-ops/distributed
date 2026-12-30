@@ -27,6 +27,9 @@ pub(super) fn profile(binding: u32, material: &str) -> String {
 /// The town keeps the same shade of each lantern after changing the origin
 /// by a multiple of 40 metres. The lenses of a vehicle have a fixed colour.
 pub(super) fn street(lamp: Lamp) -> LocalLight {
+    if lamp.half[1].is_sign_negative() {
+        return crate::traffic::headlights::spot(lamp, TOWN);
+    }
     let Lamp {
         at: [x, y, z],
         out: [u, v],
@@ -34,41 +37,31 @@ pub(super) fn street(lamp: Lamp) -> LocalLight {
         power,
     } = lamp;
     let direction = [u, 0., v];
-    let (shape, color, range, air_range) = if half[1].is_sign_negative() {
-        let shape = Shape::Spot {
-            direction,
-            inner: 0.98,
-            outer: 0.75,
-        };
-        (shape, [1., 0.89, 0.70], 36., (-half[1] + 0.6).min(36.))
+    let (shape, range) = if u * u + v * v > 0.5 && half[1] >= 0.1 {
+        // A window's inverse square intensity reaches 1/64 at this
+        // distance. Keep the nearer highlights on the opposite pavement
+        // and the full eight metres of participating air.
+        let reach = (8. * power.max(0.).sqrt()).clamp(10., 16.);
+        (
+            Shape::Rectangle {
+                normal: direction,
+                half,
+            },
+            reach,
+        )
     } else {
-        let (shape, range) = if u * u + v * v > 0.5 && half[1] >= 0.1 {
-            // A window's inverse square intensity reaches 1/64 at this
-            // distance. Keep the nearer highlights on the opposite pavement
-            // and the full eight metres of participating air.
-            let reach = (8. * power.max(0.).sqrt()).clamp(10., 16.);
-            (
-                Shape::Rectangle {
-                    normal: direction,
-                    half,
-                },
-                reach,
-            )
-        } else {
-            (Shape::Point, 16.)
-        };
-        // A modulo on centimetres avoids a tiny rounding change jumping
-        // from one end of the colour ramp to the other on a handoff.
-        let [a, b, c] = [x, y, z].map(|v| (v * 100.).round() as i32);
-        let tint = (17 * a + 33 * b + 23 * c).rem_euclid(1000) as f32 * 0.001;
-        let color = [1., 0.50 + tint * 0.26, 0.19 + tint * 0.29];
-        (shape, color, range, 8.)
+        (Shape::Point, 16.)
     };
+    // A modulo on centimetres avoids a tiny rounding change jumping
+    // from one end of the colour ramp to the other on a handoff.
+    let [a, b, c] = [x, y, z].map(|v| (v * 100.).round() as i32);
+    let tint = (17 * a + 33 * b + 23 * c).rem_euclid(1000) as f32 * 0.001;
+    let color = [1., 0.50 + tint * 0.26, 0.19 + tint * 0.29];
     LocalLight {
         position: [x, y, z],
         power: color.map(|c| c * power),
         range,
-        air_range,
+        air_range: 8.,
         layers: TOWN,
         shape,
         custom: half,
@@ -218,8 +211,8 @@ impl Inner {
                 light.position = (glam::Vec3::from_array(light.position) + delta).to_array();
             }
         }
-        for beam in &mut self.street.beams {
-            beam.at = (glam::Vec3::from_array(beam.at) + delta).to_array();
+        for lamp in &mut self.street.headlights {
+            lamp.at += offset;
         }
         Ok(())
     }
