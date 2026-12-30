@@ -82,6 +82,35 @@ fn projection_keeps_every_contributor_across_planes_jitter_and_camera_roll() {
 }
 
 #[test]
+fn visibility_matches_full_intervals_at_lens_and_eye_boundaries() {
+    // A sphere can miss a shifted lens's outer plane yet overlap an
+    // interior tile plane. Only testing the outer edges would drop it.
+    let mut shifted = CAMERA;
+    shifted[0] = 0.0001;
+    shifted[8] = -1.;
+    shifted[9] = 1.5;
+    assert!(Projection::new(shifted).visible([1., 0., 0.25], 1.));
+
+    for view in [CAMERA, shifted, [0.; 16]] {
+        let projection = Projection::new(view);
+        for w in [-1.001_f32, -1., -0.25, 0., 0.25, 1., 8., 250.] {
+            for radius in [0.001, 1., 20.] {
+                for step in -32..=32 {
+                    let x = (w.abs() + radius) * step as f32 / 16.;
+                    for center in [[x, 0., w], [0., x, w], [x, -x, w]] {
+                        assert_eq!(
+                            projection.visible(center, radius),
+                            projection.bounds(center, radius).is_some(),
+                            "center={center:?}, radius={radius}, view={view:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn overflow_falls_back_per_cell_in_stable_source_order() {
     let mut frame = Frame::default();
     let lights: Vec<_> = (0..CELL_CAPACITY + 1)
@@ -170,6 +199,29 @@ fn budget_considers_lateral_distance_and_fades_only_the_cutoff() {
     assert!(relative > 0. && relative < 0.1);
     frame.prepare(CAMERA, [0.; 3], [dim; 20], 2, Mode::Clustered);
     assert!(frame.lights.iter().all(|v| v.light.power == dim.power));
+}
+
+#[test]
+fn repeated_budget_trims_keep_earliest_ties_and_fade_from_the_strongest_reject() {
+    let mut frame = Frame::with_budget_fade();
+    let scores = [8., 4., 5., 4., 5., 3., 2., 7., 5., 4., 7., 7., 6.];
+    let lamps = scores.iter().enumerate().map(|(i, score)| LocalLight {
+        custom: [i as f32, 0.],
+        power: [25. * score; 3], // 9 + distance² = 25
+        ..at([0., 0., -4.])
+    });
+    for (budget, powers) in [
+        (3, &[200., 0., 0.][..]),           // cutoff 7, first two ties survive
+        (4, &[200., 87.5, 87.5, 87.5][..]), // cutoff 6, half gain at 7
+    ] {
+        frame.prepare(CAMERA, [0.; 3], lamps.clone(), budget, Mode::Clustered);
+        assert_eq!(frame.rejected as usize, scores.len() - budget);
+        assert_eq!(frame.len(), budget);
+        for (i, visible) in frame.lights.iter().enumerate() {
+            assert_eq!(visible.light.custom[0], [0., 7., 10., 11.][i]);
+            assert_eq!(visible.light.power, [powers[i]; 3]);
+        }
+    }
 }
 
 #[test]

@@ -10,6 +10,7 @@
 
 mod projection;
 use projection::{Box3, Projection};
+use std::cmp::Ordering;
 
 /// GPU storage and CPU staging are bounded even with a very large source scene.
 pub const MAX_LIGHTS: usize = 4096;
@@ -136,11 +137,21 @@ struct Visible {
     surface: Box3,
     air: Box3,
     score: f32,
-    order: u32,
 }
 
 impl Visible {
-    fn pack(self, data: &mut Vec<u8>) {
+    fn project(&mut self, view: &Projection) {
+        let center = view.center(self.light.position);
+        self.surface = view.bounds(center, self.light.range).unwrap_or(Box3::EMPTY);
+        debug_assert_ne!(self.surface, Box3::EMPTY);
+        if self.light.air_range > 0. {
+            self.air = view
+                .bounds(center, self.light.air_range)
+                .unwrap_or(Box3::EMPTY);
+        }
+    }
+
+    fn pack(&self, data: &mut Vec<u8>) {
         let lamp = self.light;
         let (axis, shape, size) = match lamp.shape {
             Shape::Point => ([0.; 3], 0_u32, [0.; 2]),
@@ -151,26 +162,27 @@ impl Visible {
             } => (direction, 1, [inner, outer]),
             Shape::Rectangle { normal, half } => (normal, 2, half),
         };
-        for v in lamp
-            .position
-            .into_iter()
-            .chain([lamp.range])
-            .chain(lamp.power)
-        {
-            data.extend_from_slice(&v.to_le_bytes());
-        }
-        data.extend_from_slice(&lamp.layers.to_le_bytes());
-        for v in axis {
-            data.extend_from_slice(&v.to_le_bytes());
-        }
-        data.extend_from_slice(&shape.to_le_bytes());
-        for v in size.into_iter().chain(lamp.custom) {
-            data.extend_from_slice(&v.to_le_bytes());
-        }
-        data.extend_from_slice(&self.surface.words());
-        let [x, y, _, _, u, v, _, _] = self.air.words();
-        data.extend_from_slice(&[x, y, u, v]);
-        data.extend_from_slice(&lamp.air_range.to_le_bytes());
+        // Append all five WGSL vectors at once, including integer fields.
+        let [x, y, z] = lamp.position.map(f32::to_le_bytes);
+        let [r, g, b] = lamp.power.map(f32::to_le_bytes);
+        let [dx, dy, dz] = axis.map(f32::to_le_bytes);
+        let [shape0, shape1] = size.map(f32::to_le_bytes);
+        let [u, v] = lamp.custom.map(f32::to_le_bytes);
+        let [x0, y0, z0, _, x1, y1, z1, _] = self.surface.words();
+        let [left, bottom, _, _, right, top, _, _] = self.air.words();
+        let words = [
+            [x, y, z, lamp.range.to_le_bytes()],
+            [r, g, b, lamp.layers.to_le_bytes()],
+            [dx, dy, dz, shape.to_le_bytes()],
+            [shape0, shape1, u, v],
+            [
+                [x0, y0, z0, 0],
+                [x1, y1, z1, 0],
+                [left, bottom, right, top],
+                lamp.air_range.to_le_bytes(),
+            ],
+        ];
+        data.extend_from_slice(words.as_flattened().as_flattened());
     }
 }
 
@@ -222,6 +234,7 @@ pub struct Stats {
 pub struct Frame {
     view: Projection,
     lights: Vec<Visible>,
+    scores: Vec<f32>,
     sources: u32,
     rejected: u32,
     mode: Mode,
@@ -267,57 +280,53 @@ impl Frame {
         let mut cutoff = 0_f32;
         for light in sources {
             self.sources = self.sources.saturating_add(1);
-            if !light.valid() {
+            let center = self.view.center(light.position);
+            if !self.view.visible(center, light.range) || !light.valid() {
                 continue;
             }
-            let center = self.view.center(light.position);
-            let Some(surface) = self.view.bounds(center, light.range) else {
-                continue;
-            };
-            let air = if light.air_range == 0. {
-                Box3::EMPTY
-            } else {
-                self.view
-                    .bounds(center, light.air_range)
-                    .unwrap_or(Box3::EMPTY)
-            };
             let distance2: f32 = light
                 .position
                 .into_iter()
                 .zip(eye)
                 .map(|(p, e)| (p - e).powi(2))
                 .sum();
+            let score = light.power.into_iter().fold(0., f32::max) / (9. + distance2);
+            // After a trim, at least `budget` earlier sources beat or tie
+            // this cutoff. Later ties can never replace an earlier source.
+            if self.rejected > 0 && score <= cutoff {
+                self.rejected += 1;
+                continue;
+            }
             self.lights.push(Visible {
                 light,
-                surface,
-                air,
-                score: light.power.into_iter().fold(0., f32::max) / (9. + distance2),
-                order: self.sources,
+                surface: Box3::EMPTY,
+                air: Box3::EMPTY,
+                score,
             });
             if self.lights.len() == 2 * budget {
                 cutoff = cutoff.max(self.trim(budget));
             }
         }
         cutoff = cutoff.max(self.trim(budget));
-        if self.rejected > 0 {
-            if self.fade_budget {
-                self.soften(cutoff);
-            }
-            self.lights.sort_unstable_by_key(|lamp| lamp.order);
+        if self.rejected > 0 && self.fade_budget {
+            self.soften(cutoff);
         }
         self.data.clear();
-        for v in view_projection {
-            self.data.extend_from_slice(&v.to_le_bytes());
-        }
-        for word in [
+        self.data
+            .reserve(HEADER_BYTES + LIGHT_BYTES * self.lights.len());
+        self.data
+            .extend_from_slice(view_projection.map(f32::to_le_bytes).as_flattened());
+        let header = [
             self.lights.len() as u32,
             CELL_WORDS as u32,
             self.capacity() as u32,
             u32::from(self.direct()),
-        ] {
-            self.data.extend_from_slice(&word.to_le_bytes());
-        }
-        for light in &self.lights {
+        ];
+        self.data
+            .extend_from_slice(header.map(u32::to_le_bytes).as_flattened());
+        // Only survivors need actual tile intervals for surfaces and air.
+        for light in &mut self.lights {
+            light.project(&self.view);
             light.pack(&mut self.data);
         }
         debug_assert_eq!(
@@ -332,12 +341,28 @@ impl Frame {
             return 0.;
         }
         self.rejected += (self.lights.len() - budget) as u32;
-        let (_, pivot, _) = self.lights.select_nth_unstable_by(budget, |a, b| {
-            b.score.total_cmp(&a.score).then(a.order.cmp(&b.order))
-        });
-        let cutoff = pivot.score;
-        self.lights.truncate(budget);
-        cutoff
+        // Partition just the scores, then keep the first qualifying ties.
+        // This preserves input order without sorting or moving whole lamps
+        // during selection.
+        self.scores.clear();
+        self.scores.extend(self.lights.iter().map(|v| v.score));
+        let (kept, cutoff, _) = self
+            .scores
+            .select_nth_unstable_by(budget, |a, b| b.total_cmp(a));
+        let mut tied = kept
+            .iter()
+            .filter(|s| s.to_bits() == cutoff.to_bits())
+            .count();
+        self.lights
+            .retain(|lamp| match lamp.score.total_cmp(cutoff) {
+                Ordering::Greater => true,
+                Ordering::Equal if tied > 0 => {
+                    tied -= 1;
+                    true
+                }
+                _ => false,
+            });
+        *cutoff
     }
 
     fn soften(&mut self, cutoff: f32) {

@@ -59,10 +59,14 @@ fn planes<const N: usize>(axis: [f32; 3], w: [f32; 3]) -> [Edge; N] {
     })
 }
 
-fn interval(edges: &[Edge], x: f32, w: f32, radius: f32) -> Option<(u8, u8)> {
+fn padding(x: f32, w: f32) -> f32 {
     // Include a shared boundary in both bins. The CPU and WGSL dot products
     // may be rounded differently, especially at rebased room boundaries.
-    let pad = 1.0e-5 * (1. + w.abs() + x.abs());
+    1.0e-5 * (1. + w.abs() + x.abs())
+}
+
+fn interval(edges: &[Edge], x: f32, w: f32, radius: f32) -> Option<(u8, u8)> {
+    let pad = padding(x, w);
     let lo = edges[1..]
         .iter()
         .position(|e| x - e.ndc * w <= radius * e.norm + pad)?;
@@ -82,6 +86,7 @@ pub(super) struct Projection {
     x: [Edge; GRID[0] + 1],
     y: [Edge; GRID[1] + 1],
     w: f32,
+    norm_bound: [f32; 2],
 }
 
 impl Projection {
@@ -92,6 +97,10 @@ impl Projection {
             x: planes(row(0), row(3)),
             y: planes(row(1), row(3)),
             w: length(row(3)),
+            // Since |ndc| <= 1, each component of axis - ndc * w is
+            // bounded in magnitude by |axis| + |w| for every tile edge.
+            norm_bound: [0, 1]
+                .map(|i| length(std::array::from_fn(|k| row(i)[k].abs() + row(3)[k].abs()))),
         }
     }
 
@@ -108,8 +117,40 @@ impl Projection {
         [tile(x, GRID[0]), tile(y, GRID[1]), slice(w)]
     }
 
+    fn depth_radius(&self, w: f32, radius: f32) -> f32 {
+        radius * self.w + 1.0e-5 * (w.abs() + 1.)
+    }
+
+    // Same decision as bounds().is_some(), usually without scanning tiles.
+    pub(super) fn visible(&self, [x, y, w]: [f32; 3], radius: f32) -> bool {
+        if w + self.depth_radius(w, radius) <= 0. {
+            return false;
+        }
+        let in_axis = |v: f32, edges: &[Edge], bound: f32| {
+            if v.abs() <= w && w.is_finite() {
+                return true;
+            }
+            // Outside the largest possible reach of *any* edge.
+            let pad = padding(v, w);
+            if v.abs() - w.abs() > radius * bound + pad {
+                return false;
+            }
+            // Both outer planes pass. At the first passing right edge,
+            // the preceding edge must pass as a left edge, so a tile exists.
+            if v - w <= radius * edges[edges.len() - 1].norm + pad
+                && v + w >= -radius * edges[0].norm - pad
+            {
+                return true;
+            }
+            // A shifted lens or an eye-crossing sphere can still hit an
+            // interior edge. Keep the full interval test for these cases.
+            interval(edges, v, w, radius).is_some()
+        };
+        in_axis(x, &self.x, self.norm_bound[0]) && in_axis(y, &self.y, self.norm_bound[1])
+    }
+
     pub(super) fn bounds(&self, [x, y, w]: [f32; 3], radius: f32) -> Option<Box3> {
-        let depth = radius * self.w + 1.0e-5 * (w.abs() + 1.);
+        let depth = self.depth_radius(w, radius);
         if w + depth <= 0. {
             return None;
         }
