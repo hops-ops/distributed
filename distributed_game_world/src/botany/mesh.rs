@@ -422,7 +422,12 @@ pub fn figs(root: &Root, twigs: &[Vec3], detail: Detail) -> Mesh {
     let mut painter = Painter {
         mesh: &mut mesh,
         root: &tree,
-        detail,
+        // They are few, and looked at from close by.
+        detail: if detail == Detail::Near {
+            Detail::Macro
+        } else {
+            detail
+        },
         h: tree.height,
         stretch: 1.,
         leaf: lift(info.green),

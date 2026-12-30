@@ -461,28 +461,41 @@ impl Painter<'_> {
 
     /// A fig on its short stalk.
     pub(super) fn fig(&mut self, from: Vec3, side: f32, key: u32, bark: Rgb) {
-        let pos = radial(
-            from,
-            side,
-            0.028 + 0.015 * self.rnd(key + 0x54),
-            -0.043 - 0.026 * self.rnd(key + 0x59),
-        );
-        self.stem(from, pos, 0.0028, bark, Organ::Stem);
+        let metre = self.root.height.recip();
         let state = self.root.state;
         let ripe = if state.cultivated && state.fruit >= 1. {
             1.
         } else {
             ramp(0.4, 0.8, state.maturity)
         };
-        let color = mix(self.leaf, self.accent, ripe);
-        let size = 0.84 + 0.24 * self.rnd(key + 0x15);
-        const FIG: &[(f32, f32)] = &[(-1., 0.), (-0.72, 0.74), (-0.1, 1.), (0.6, 0.48), (1., 0.)];
+        let size = metre * (0.6 + 0.4 * ripe) * (0.88 + 0.24 * self.rnd(key + 0x15));
+        let [wide, long] = [0.026 * size, 0.036 * size];
+        let stalk = 0.014 * metre;
+        let pos = radial(from, side, 0.8 * wide, -(stalk + long));
+        let neck = add(pos, [0., 0.94 * long, 0.]);
+        self.stem(from, neck, 0.0032 * metre, bark, Organ::Stem);
+        let color = mix(self.leaf, [0.115, 0.046, 0.088], ripe);
+        const FIG: &[(f32, f32)] = &[
+            (-1., 0.),
+            (-0.94, 0.38),
+            (-0.72, 0.80),
+            (-0.32, 1.),
+            (0.08, 0.90),
+            (0.45, 0.55),
+            (0.78, 0.26),
+            (1., 0.),
+        ];
+        const PLAIN: &[(f32, f32)] = &[(-1., 0.), (-0.75, 0.76), (-0.2, 1.), (0.6, 0.42), (1., 0.)];
         self.hull(
             pos,
-            [0.0095 * size, 0.014 * size, 0.0095 * size],
-            FIG,
+            [wide, long, wide],
+            if self.detail == Detail::Macro {
+                FIG
+            } else {
+                PLAIN
+            },
             0,
-            shade(color, 1.07 + 0.17 * self.rnd(key + 0x49)),
+            shade(color, 0.85 + 0.35 * self.rnd(key + 0x49)),
             Organ::Fruit,
         );
     }
