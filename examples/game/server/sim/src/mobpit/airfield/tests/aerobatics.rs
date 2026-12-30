@@ -28,6 +28,34 @@ fn powered_cyclic_can_flip_or_roll_from_a_fast_run_then_settle_into_hover() {
 }
 
 #[test]
+fn pushing_forward_on_rollout_resumes_translation_without_a_neutral_tick() {
+    for (command, ticks) in [
+        (PitInput { my: -127, ..UP }, 112),
+        (PitInput { mx: 127, ..UP }, 86),
+        (PitInput { mx: -127, ..UP }, 86),
+    ] {
+        let mut t = running_helicopter();
+        t.advance(ticks, command);
+        t.advance(183, PitInput { my: 127, ..UP });
+        assert!(t.p.surfaces.is_none(), "{:?}", t.p);
+        assert!(t.p.pitch < -0.35 && t.p.bank.abs() < 0.04);
+        assert!(t.s.vz > 6. && indicated(&t) > 19.);
+    }
+}
+
+#[test]
+fn full_manual_power_extends_the_fast_run_but_release_returns_to_cruise() {
+    let mut t = cruise(2, 95., 53.);
+    t.advance(310, GO);
+    let fast = indicated(&t);
+    assert!((65. ..74.).contains(&fast), "{fast}");
+    t.advance(280, IDLE);
+    let level = indicated(&t);
+    assert!((53. ..60.).contains(&level), "{level}");
+    assert_eq!(t.s.vz, 0.);
+}
+
+#[test]
 fn an_inverted_rotor_cannot_support_the_aircraft_and_recovery_costs_height() {
     let mut t = running_helicopter();
     let roll = PitInput { mx: -127, ..UP };

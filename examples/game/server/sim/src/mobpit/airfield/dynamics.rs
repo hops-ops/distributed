@@ -187,7 +187,16 @@ fn wing(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], brake: bool, height: f
     let thrust = if p.systems.cut {
         0.
     } else {
-        9.4 * throttle * prop
+        // High-speed propeller pitch at the forward stop. Hold full
+        // power for a fast pass, ease off for the governor's cruise
+        // setting. No extra thrust during a takeoff or ground roll.
+        let high = if taxi {
+            0.
+        } else {
+            ((indicated - 38.) / 16.).clamp(0., 1.)
+        };
+        let held = (2. * thrust - 1.).clamp(0., 1.);
+        (9.4 + 4.1 * held * high) * throttle * prop
     };
     if free {
         return aerobatics::fly(s, p, stick, thrust, wind);

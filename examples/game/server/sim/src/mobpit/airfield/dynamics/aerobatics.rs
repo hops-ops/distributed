@@ -113,7 +113,11 @@ pub(super) fn rotor(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], wind: Wind
     s.vx += (lift * x - drag * vx) * DT;
     s.vy += (lift * y - drag * vy) * DT;
     s.vz += (lift * z - 9.81 - vz * vz.abs() * 0.012) * DT;
-    if p.surfaces == Some([0, 0]) && p.pitch.abs() < 0.26 && p.bank.abs() < 0.29 {
+    // Pushing out of a roll should return the helicopter to forward
+    // flight even when the stick crosses centre between command ticks.
+    let forward = cyclic > 0.44 && lateral.abs() < 0.72 && p.pitch.abs() < 0.53;
+    let neutral = p.surfaces == Some([0, 0]) && p.pitch.abs() < 0.26;
+    if (neutral || forward) && p.bank.abs() < 0.34 {
         p.surfaces = None;
     }
 }
