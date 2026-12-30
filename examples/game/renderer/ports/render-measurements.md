@@ -51,6 +51,85 @@ the calls into the renderer. Queue time includes earlier work, completion
 callbacks and browser scheduling. A 60 Hz clock, driver caches and other
 apps affect both runs. None of these measurements gives a maximum FPS.
 
+The measured module grew from 13,369,401 to 13,730,789 bytes (+2.7%).
+With `gzip -9n` the same files took 5,602,114 and 5,742,215 bytes (+2.5%).
+These sizes cover Wasm alone. The JavaScript glue, materials and wardrobe
+are separate downloads. The two hosts produced identical renderer files.
+The Wasm SHA-256 digests start with `ca50ecb26d70` for the baseline and
+`74b9ad3ad205` for the candidate. The JSON includes the full hashes.
+
+## Replaying a live frame
+
+The [round-trip test](../../client/tests/mobpit-replay-browser.mjs)
+recorded 281 presentations in the live meadow on the optimized release.
+It included 25 prepared terrain grids, the companion mask before and after
+the detailed dog mesh arrived, and a resize from 1024×640 to 919×561.
+The 1,404,612-byte recording was loaded in a new browser context at
+double the original device pixel ratio. The test stepped through two frames, released and restored its GPU
+resources, then finished playback.
+
+Both retained frames were 919×561. Across the 515,559 pixels, the mean
+absolute RGB difference was 0.0069 on a 0–255 scale. The 95th percentile
+of channel errors was zero. Thirteen pixels had a channel error above
+eight. The largest error was 34. These counts compare the final
+render targets, excluding browser scaling, the HUD and compression.
+They describe a single capture. The command stream can be repeated
+exactly, while asynchronous detail selection and device precision can
+still affect individual pixels.
+
+Replaying this capture in **fixed High** with two sampling modes took
+101 warm-up frames and 12 paired blocks of 15 timed frames per mode.
+Both modes returned all 180 timestamp samples. Both presented at
+919×561 after the resize.
+
+| Mode | Final scene | GPU p50 | GPU p95 | CPU p50 | Mean draws | Peak allocations |
+|---|---|---:|---:|---:|---:|---:|
+| 4× MSAA | 919×561 | 6.11 ms | 14.47 ms | 5.00 ms | 193 | 326.3 MiB |
+| Temporal upscale | 690×421 | 5.92 ms | 12.98 ms | 5.00 ms | 213 | 295.8 MiB |
+
+Upscaling had a lower GPU median in 11 of 12 blocks. The median
+paired change was −0.88 ms. The extra draws include motion vectors.
+CPU time includes profiling here. This short run compares sampling
+modes within one build. Fine blades and distant leaves looked softer
+in the upscaled capture.
+
+## Sampling in motion
+
+[The sampling test](../../client/tests/mobpit-temporal-quality.mjs)
+freezes the meadow and records 32 frames after eight lead-in frames.
+All three modes used High, a 600×400 output and the same grass budget
+of 1,903,844 triangles. The upscaler shaded a 450×300 scene. During the
+pan the camera turned by 0.00045 radians per frame.
+
+| Sampling | Still change | Still contrast | Contrast after averaging | Pan change | Pan contrast |
+|---|---:|---:|---:|---:|---:|
+| 4× MSAA | 0.056 | 18.644 | 18.602 | 8.666 | 18.764 |
+| Native temporal AA | 1.367 | 15.096 | 14.726 | 3.135 | 10.793 |
+| Temporal upscale | 0.677 | 11.020 | 10.765 | 1.251 | 6.554 |
+
+Change is the mean absolute luma difference between consecutive images.
+Contrast uses the absolute differences between adjacent pixels on both
+axes. Averaging the still images before measuring contrast suppresses
+detail from changing noise. All values are on a 0–255 scale. A softer
+image also changes less during a pan. MSAA remains the default for its
+detail and stability with a fixed camera.
+
+A second test held the camera fixed and moved the player sideways by
+75 cm. It repeated the correction with a different **previous** garment
+colour. The corrected pose and outfit were identical in both runs.
+The table shows mean absolute RGB differences on newly exposed ground,
+using only pixels where the earlier colours differed by at least 15
+levels per channel on average.
+
+| Sampling | Pixels with a strong colour change | Before | Frame 1 | Frame 4 | Frame 8 |
+|---|---:|---:|---:|---:|---:|
+| Native temporal AA | 3,981 | 74.004 | 0.281 | 0.153 | 0.112 |
+| Temporal upscale | 3,975 | 73.630 | 0.668 | 0.407 | 0.352 |
+
+The result isolates the effect of old clothing colour. It does not
+measure every kind of ghosting. Both tests serialize the GPU to read
+pixels, so they cannot establish throughput.
+
 ## Isolating a change
 
 These experiments helped choose implementations during development.
@@ -131,6 +210,15 @@ trees survived selection. Depth rejected 1,214 of the tree candidates.
 Total submitted triangles, including the extra depth pass, fell from
 740,308 to 260,888. In Habitats, a separate view selected 22 of 348
 terrain meshlets, eight at full detail.
+
+On the final release the [device regression](../../client/tests/mobpit-visibility-browser.mjs)
+repeated the 864×486 view with the updated tree bounds. It drew 776
+patches and 5,073 trees, with 1,327 trees hidden by the depth test.
+The fraction of readback bytes that changed by more than eight levels
+against the exhaustive draw was 0.00316% in the held view and 0.00036%
+after a sharp turn. In a separate crossing, the terrain selected 35 of
+348 meshlets with 16 at full detail and retained its 112,640-byte
+per-frame upload ceiling.
 
 The tree test only needs four depth levels. Building these together
 replaced nine dispatches with one at 512×288. All 48,960 cells matched
