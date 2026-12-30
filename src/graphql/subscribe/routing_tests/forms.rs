@@ -120,6 +120,8 @@ fn engine(
         .model::<Member>(open(&["owner", "author", "member", "admin"]))
         .model::<Tag>(open(&["owner", "author", "member", "admin"]))
         .model::<PostTag>(open(&["owner", "author", "member", "admin"]))
+        // What is measured is never whether a loaded machine keeps up.
+        .statement_timeout(Duration::from_secs(120))
         .change_stream(changes)
         .build()
         .unwrap()
