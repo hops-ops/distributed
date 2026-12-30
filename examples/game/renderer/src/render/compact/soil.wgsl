@@ -43,7 +43,7 @@ fn shade(s:VertexOut,base:vec4f)->vec4f {
         color=mix(color,vec3f(.82,.87,.91),frost*smoothstep(.01,.23,height));
     }
     if cut>0. {
-        let band=cut+.047*sin(dot(p,vec2f(.8,1.34)))+.09*cloud+.035*grain;
+        let band=cut+cut_fold(fract(s.uv1/32.))+.09*cloud+.035*grain;
         let seam=smoothstep(.83,.98,sin(24.*band+cloud));
         let clay=mix(vec3f(.09,.043,.018),vec3f(.222,.121,.067),smoothstep(.12,.25,band));
         let rock=mix(vec3f(.123,.101,.079),vec3f(.251,.217,.173),.5+cloud*.67);

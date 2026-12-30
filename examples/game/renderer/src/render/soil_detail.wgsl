@@ -3,6 +3,14 @@
 @group(1) @binding(2) var<storage,read> burn_data:array<u32>;
 @group(1) @binding(3) var<storage,read> verge_data:array<u32>;
 
+// One unit in uv1 is a 40 m room. An integer number of turns in 32
+// rooms keeps a vein continuous across both 31 -> 32 and -1 -> 0.
+const CUT_TURN=6.28318530718;
+fn cut_fold(turns:vec2f)->f32 {
+    return .064*sin(CUT_TURN*fract(dot(turns,vec2f(273.,165.))))+
+           .026*sin(CUT_TURN*fract(dot(turns,vec2f(136.,733.))));
+}
+
 // The compressed centre reflects a little more light than the two soft
 // shoulders. Parallel grooves and diagonal tread blocks run along the
 // wheel path, continuously over the local terrain and tile origin.
