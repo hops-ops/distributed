@@ -979,6 +979,33 @@ fn events(out: &[Outbound]) -> Vec<PitEvent> {
         .collect()
 }
 
+/// The first picture of a room can take longer than thin ice bears somebody who stands still.
+#[test]
+fn thin_ice_waits_for_who_comes_in_and_cracks_below_who_lingers() {
+    let clock = ManualClock::new();
+    let mut room = host("pit.-9.-16", &clock);
+    let (client, player) = join(&mut room, "ana");
+    room.zone_mut().place_player(player, 4.5, 4.5);
+    let mut seq = 0;
+    let mut cracks = |room: &mut ZoneHost<MobPit>, my: i8, ticks: u32| {
+        let input = distributed_game::GameInput::to_payload(&PitInput {
+            my,
+            buttons: PitInput::EXPLORE,
+            ..PitInput::default()
+        });
+        (0..ticks).any(|_| {
+            seq += 1;
+            room.push_input(client, seq, seq, &input);
+            events(&tick(room, &clock))
+                .iter()
+                .any(|e| matches!(e, PitEvent::Activity { message } if message == "Ice fractured"))
+        })
+    };
+    assert!(!cracks(&mut room, 0, 20 * 30), "it is still loading");
+    assert!(!cracks(&mut room, -127, 12), "a few steps");
+    assert!(cracks(&mut room, 0, 10 * 30), "it lingers");
+}
+
 #[test]
 fn a_boss_falls_to_a_party_its_hood_hears_and_it_stays_down() {
     use distributed_game::ZoneInbound;

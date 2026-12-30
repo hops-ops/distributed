@@ -64,7 +64,6 @@ import type { Particle } from './arms/feedback.ts';
 import { fieldArms } from './arms/field-arms.ts';
 import { weaponState } from './arms/command.ts';
 import { HabitatSound } from './habitat-sound.ts';
-import { installSynth6k, synth6kTelemetry } from './synth6k.ts';
 import { host, pitSession } from './host.ts';
 import { complete, translateAside } from './pipelines.ts';
 import { rendererScript, rendererWasm, type RendererBindings } from './renderer-assets.ts';
@@ -765,7 +764,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host || airfield ? undefined : 'WASD move · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · 1–5 draw firearm, H holster, L loadout, I controls · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Shift + Z dig a tunnel · Q jump · V first person · C lag compensation · N wake rooms in reach · 9 choose a pet, 7 cycle, 8 ability, 0 close camera · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, LT + L3 to tunnel, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. With weapons holstered, Menu opens Pets. D-pad left/right cycle pets, up uses the ability and down toggles the close camera. Y boards or leaves a ride. LT + Y pulls someone out. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
+		hint: host || airfield ? undefined : 'WASD move · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · 1–5 draw firearm, H holster, L loadout, I controls · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Shift + Z demolish · Shift + X dig a tunnel · Q jump · V first person · C lag compensation · N wake rooms in reach · 9 choose a pet, 7 cycle, 8 ability, 0 close camera · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, LT + L3 to tunnel, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. With weapons holstered, Menu opens Pets. D-pad left/right cycle pets, up uses the ability and down toggles the close camera. Y boards or leaves a ride. LT + Y pulls someone out. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
 		client,
 		...hudOptions
 	});
@@ -785,19 +784,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		hud.root.prepend(strip);
 	}
 	const field = habitats ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds(), !!host) : undefined;
-	let materialJob: AbortController | undefined;
-	function prepareMaterials(target: PitView) {
+	const spare = (target: PitView) => {
 		if (softwareAdapter(activeDevice)) target.spareShaders();
-		// The ground needs no maps. Whoever wants to compare them asks for the bake.
-		if (!habitats || params.get('s6k') !== '1') return;
-		materialJob = new AbortController();
-		const signal = materialJob.signal;
-		requestAnimationFrame(() => {
-			requestAnimationFrame(() => void installSynth6k(target, signal, true));
-		});
-	}
-	inputEvents.signal.addEventListener('abort', () => materialJob?.abort(), { once: true });
-	prepareMaterials(view);
+	};
+	spare(view);
 	let debug = host ? params.has('debug') : habitats || airfield ? params.get('debug') === '1' : params.get('debug') !== '0';
 	field?.debug(debug);
 	hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
@@ -968,10 +958,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			if (v.hit !== undefined) trauma.add(0.3);
 		});
 	}
-	pit.on('blast', ({ x, y, z }, zone) => {
+	pit.on('blast', ({ x, y, z, size }, zone) => {
 		const room = parseRoom(zone);
 		if (!room || remounting || stopped) return;
-		if (habitats) ground.blast(view, room[0], room[1], x, y, z);
+		if (habitats) ground.blast(view, room[0], room[1], x, y, z, size);
 		else if (!reduceMotion.matches) effect([worldPoint(zone, [x, y, z])], 0xffad43, 1.1, 480, undefined, [0, 0, 1]);
 		const here = parseRoom(pit.room() ?? '');
 		if (!here) return;
@@ -979,8 +969,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		const dx = (room[0] - here[0]) * ROOM_SIZE + x - me.x;
 		const dy = (room[1] - here[1]) * ROOM_SIZE + y - me.y;
 		const distance = Math.hypot(dx, dy, z - me.z);
-		if (!reduceMotion.matches) trauma.add(0.56 * Math.max(0, 1 - distance / 17));
-		field?.blast(distance, (dx * view.forwardY() - dy * view.forwardX()) / Math.max(1, distance));
+		if (!reduceMotion.matches) trauma.add(0.56 * size * Math.max(0, 1 - distance / (17 * size)));
+		field?.blast(distance / size, (dx * view.forwardY() - dy * view.forwardX()) / Math.max(1, distance));
 	});
 	pit.on('shot', (v, zone) => {
 		const from = pit.shots.get(v.shot)?.origin;
@@ -1091,7 +1081,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		waiting: () => client.waitingInputs,
 		pending: () => client.pendingInputCount
 	});
-	let chargeQueued: false | 'blast' | 'bore' = false;
+	let chargeQueued: false | 'blast' | 'bomb' | 'bore' = false;
+	const chargeBlocked = () => arms.modal || living?.browsing() || field?.controlsOpen() || document.querySelector('.pit-rooms.chart-open');
 	const fieldPad = new FieldPad();
 	window.addEventListener('blur', () => fieldPad.reset(), { signal });
 	// Sample with both the display and the software input clock. A slow
@@ -1114,8 +1105,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
 				(event.target instanceof HTMLElement && event.target.isContentEditable)) return;
 			if (event.code === 'KeyR') fireQueued = true;
-			if (event.code === 'KeyZ' && !event.defaultPrevented && !(event.target instanceof HTMLSelectElement)
-				&& !living?.browsing() && !document.querySelector('.pit-rooms.chart-open')) chargeQueued = event.shiftKey ? 'bore' : 'blast';
+			const charge = event.code === 'KeyZ' || (event.code === 'KeyX' && event.shiftKey);
+			if (charge && !event.defaultPrevented && !(event.target instanceof HTMLSelectElement) && !chargeBlocked()) {
+				chargeQueued = event.code === 'KeyX' ? 'bore' : event.shiftKey ? 'bomb' : 'blast';
+			}
 		},
 		{ signal }
 	);
@@ -1223,14 +1216,14 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		}
 		if (body.drive || sample.interact || travel?.interact || paused() || travel?.sowing || living?.browsing() || companions.open()) chargeQueued = fireQueued = false;
 		const ready = now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30;
-		if (chargeQueued && (travel?.interact || document.querySelector('.pit-rooms.chart-open'))) chargeQueued = false;
+		if (chargeQueued && chargeBlocked()) chargeQueued = false;
 		if (chargeQueued && ready) {
 			// Guard and dodge also set AIM, but only the first-person
 			// crosshair should override the five-metre orbit target.
 			input = { ...input, buttons: (input.buttons & ~(BUTTON.bedOne | BUTTON.aim | BUTTON.noComp)) |
 				BUTTON.bedTwo | BUTTON.fire | (view.view() === 'first' ? BUTTON.aim : 0) |
-				(chargeQueued === 'bore' ? BUTTON.noComp : 0) };
-			lastFireAt = now;
+				(chargeQueued === 'bore' ? BUTTON.bedOne : chargeQueued === 'bomb' ? BUTTON.noComp : 0) };
+			lastFireAt = now + (chargeQueued === 'bomb' ? ((PIT_RULES.bombCooldown - PIT_RULES.fireCooldown) * 1000) / 30 : 0);
 		} else if (fireQueued && ready) {
 			// AIM also determines eye vs hip origin for simultaneous shots.
 			const shot = pit.aimShot(input.yaw, input.pitch, compensated, (input.buttons & BUTTON.aim) !== 0);
@@ -1916,7 +1909,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			if (reset) arms.perf.reset();
 			return sample;
 		},
-		synth6k: () => synth6kTelemetry(),
 		preparation: () => terrain?.stats(),
 		cameraState: () => remounting ? [...remounting.camera] : Array.from(view.cameraState()),
 		setCamera: (alpha: number, beta: number, radius: number) => activeView?.setCamera(alpha, beta, radius),
@@ -1927,7 +1919,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			const camera = Array.from(view.cameraState());
 			const mode = view.view(), yaw = view.aimYaw(), pitch = view.aimPitch();
 			remounting = { camera, effects: Array.from(view.effectStats()) };
-			materialJob?.abort();
 			field?.detach();
 			await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
 			try {
@@ -1949,7 +1940,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				watchSoftwareInput();
 				if ((avatarsInstalled && !await cover.install(() => loadAvatars(view))) || stopped) return;
 				living?.invalidate();
-				prepareMaterials(view);
+				spare(view);
 			} catch (error) {
 				recover(error);
 				throw error;

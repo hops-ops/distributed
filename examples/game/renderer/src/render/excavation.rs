@@ -78,7 +78,15 @@ impl PitRenderer {
     /// Transient effects are sent separately from the persistent edit so
     /// crossing a room boundary never replays an explosion.
     #[wasm_bindgen(js_name = blast)]
-    pub fn blast(&self, rx: i32, ry: i32, x: f32, y: f32, z: f32) -> Result<(), String> {
+    pub fn blast(
+        &self,
+        rx: i32,
+        ry: i32,
+        x: f32,
+        y: f32,
+        z: f32,
+        times: f32,
+    ) -> Result<(), String> {
         let inner = &mut *self.inner.borrow_mut();
         let Some(room) = inner.rooms.get(&(rx, ry)) else {
             return Ok(());
@@ -97,12 +105,20 @@ impl PitRenderer {
         let level = room.stage([x, y]);
         let submerged = ceiling.is_none() && level - z > 0.035;
         let (height, size, of) = if submerged {
-            let strength = (4.2 - (level - z) * 0.7).clamp(1., 4.);
+            let strength = (4.2 * times - (level - z) * 0.7).clamp(1., 4. * times);
             env.water.impact(&room.context, x, y, z, level, strength);
             (level, strength * 0.48, ruin::Hit::Water)
         } else {
+            // By now the bed may already have dropped. Compare the hit to
+            // the original ground so a fresh crater still throws up soil.
+            let grade = room.original.as_ref().unwrap_or(&room.terrain);
+            let of = if ceiling.is_none() && z > sample_height(grade, x, y) + 0.2 {
+                ruin::Hit::Wall
+            } else {
+                ruin::Hit::Earth { ceiling }
+            };
             let size = if ceiling.is_some() { 1.48 } else { 2.18 };
-            (z, size, ruin::Hit::Earth { ceiling })
+            (z, size * times.sqrt(), of)
         };
         let below = |h: f32| ceiling.map_or(h, |lid| h.min(lid - 0.12));
         let mut blows = vec![ruin::Blow {

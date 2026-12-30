@@ -3,7 +3,6 @@ import { HabitatSound } from './habitat-sound.ts';
 import { conceptControls } from './concept-controls.ts';
 import { regionControls, type RegionRenderer } from './region-controls.ts';
 import { finishes } from './finishes.ts';
-import { bindSynth6kControls } from './synth6k.ts';
 import { outlook, type Station } from './outlook.ts';
 import { cloudControls, type CloudRenderer } from './cloud-controls.ts';
 import type { ExpeditionInfo } from './expedition.ts';
@@ -47,10 +46,6 @@ export interface HabitatRenderer extends Station, RegionRenderer, CloudRenderer 
 	fireCatalog(): string;
 	setFire(id: string, palette: string, lit: boolean): boolean;
 	setFinish(tag: string, side: number, packed: Uint8Array): void;
-	synth6kFormat(): string;
-	setSynth6k(data: Uint8Array): void;
-	setSynth6kEnabled(on: boolean): void;
-	synth6kStats(): string;
 	soundFrame(): Float32Array;
 }
 
@@ -120,8 +115,6 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 			</details>
 			<label>Masonry<select name="finish"><option value="auto">Regional stone</option></select></label>
 			<span class="habitat-note" role="status" id="habitat-finish-status"></span>
-			<label class="habitat-flash"><input type="checkbox" name="synth6k" checked> Synth-6K PBR maps</label>
-			<span class="habitat-note" role="status" id="habitat-synth6k-status">Synth-6K waiting for WebGPU bake</span>
 			<details class="habitat-concept concept">
 				<summary>Build from a reference image</summary>
 				<div class="concept-panel">
@@ -175,7 +168,8 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 				<dt>D-pad</dt><dd>With firearms holstered, left and right cycle pets, up uses the ability, down toggles the close camera</dd>
 				<dt>Space</dt><dd>Hold for a three-strike fist or sword combo</dd>
 				<dt>Z</dt><dd>Blast the ground five metres ahead or use the first-person crosshair (V). On a controller, click the left stick (L3).</dd>
-				<dt>Shift + Z</dt><dd>Dig a tunnel with weapons holstered (LT + L3). Start on dry ground. Aim uphill in first person to dig an exit.</dd>
+				<dt>Shift + Z</dt><dd>Set off a demolition charge there. It takes a few to bring down a temple or a castle. In first person (V) it goes off where you look, up to 22 metres away.</dd>
+				<dt>Shift + X</dt><dd>Dig a tunnel with weapons holstered (LT + L3). Start on dry ground. Aim uphill in first person to dig an exit.</dd>
 				<dt>Q</dt><dd>Jump or hold to fly with Skyweave boxers</dd>
 				<dt>Shift</dt><dd>Face your attacker and hold to block. Press just before impact to parry.</dd>
 				<dt>E</dt><dd>Dodge in the direction you move or break thin ice</dd>
@@ -347,12 +341,6 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 	}, { signal });
 	document.body.append(panel);
 	let renderer: HabitatRenderer | undefined;
-	if (params.get('s6k') !== '1') {
-		panel.querySelector<HTMLInputElement>('[name=synth6k]')!.closest('label')!.remove();
-		panel.querySelector('#habitat-synth6k-status')!.remove();
-	} else {
-		bindSynth6kControls(panel, () => renderer, signal);
-	}
 	const cloudShape = cloudControls(panel.querySelector<HTMLDetailsElement>('.habitat-clouds')!, formation, params, signal, remember);
 	formation.addEventListener('change', () => cloudShape.update(renderer), { signal });
 	const region = regionControls(panel.querySelector<HTMLElement>('.region-panel')!, signal);
@@ -519,6 +507,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		flight: heading.flight,
 		companion: (kind: number, flight: number) => sound.companion(kind, flight),
 		exploring: () => explore.checked,
+		controlsOpen: () => !panel.hidden,
 		weather(live: number, view: HabitatRenderer, info?: ExpeditionInfo) {
 			if (renderer !== view) {
 				if (!populated) {

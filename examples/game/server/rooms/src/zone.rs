@@ -534,7 +534,13 @@ pub enum PitEvent {
     },
     /// Live impact only. Joining observers get the settled ground in PitView.
     #[game_event(id = 16)]
-    Blast { x: f32, y: f32, z: f32 },
+    Blast {
+        x: f32,
+        y: f32,
+        z: f32,
+        /// How many times as large as that of an impact charge.
+        size: f32,
+    },
     /// Start or end of a smoke cloud. Send its current age to late arrivals.
     #[game_event(id = 19)]
     Smoke {
@@ -1143,6 +1149,8 @@ pub const BOUNCES: usize = LASER_BOUNCES;
 pub const RANGED_DAMAGE: i32 = 12;
 /// Ticks between shots.
 pub const FIRE_COOLDOWN: u8 = 12;
+/// The same after a demolition charge.
+pub const BOMB_COOLDOWN: u8 = 150;
 /// Shot animation frames.
 const SHOT_FRAMES: u8 = 6;
 /// Eye height above the feet (m): where first-person shots leave from.
@@ -1301,6 +1309,8 @@ pub struct PitRules {
     pub bounces: u8,
     /// Ticks between shots.
     pub fire_cooldown: u8,
+    /// Ticks after a demolition charge.
+    pub bomb_cooldown: u8,
     /// Eye height above the feet (m): first-person shots.
     pub eye_height: f32,
     /// Hip height (m): level third-person shots.
@@ -1402,6 +1412,7 @@ pub fn pit_rules() -> PitRules {
         range: RANGE,
         bounces: BOUNCES as u8,
         fire_cooldown: FIRE_COOLDOWN,
+        bomb_cooldown: BOMB_COOLDOWN,
         eye_height: EYE_HEIGHT,
         hip_height: HIP_HEIGHT,
         max_rewind_ms: MAX_REWIND_MS as u32,
@@ -1547,7 +1558,7 @@ impl PlayerCombat {
             swing_cd: self.swing_cd.min(SWING_COOLDOWN),
             swing_anim: self.swing_anim.min(SWING_FRAMES),
             level: self.level.max(1),
-            fire_cd: self.fire_cd.min(FIRE_COOLDOWN),
+            fire_cd: self.fire_cd.min(BOMB_COOLDOWN),
             shot_anim: self.shot_anim.min(SHOT_FRAMES),
             ..self
         }
@@ -1666,6 +1677,9 @@ struct Player {
     fire_cd: u8,
     shot_anim: u8,
     approach: Approach,
+    /// Whether it has moved since it came in. Before that it may still wait for the
+    /// first picture, and the ice below it waits too.
+    moved: bool,
     /// Handed to a neighbouring room: no more steps here.
     leaving: bool,
     /// Told it must reload at the entrance (it runs older content).
@@ -2359,7 +2373,9 @@ impl MobPit {
                     p.state,
                     p.swing_anim == 0 && p.shot_anim == 0,
                 );
-                let feedback = if self.landscape.tread(p.state, input) {
+                p.moved |= (input.mx, input.my) != (0, 0)
+                    || input.buttons & (PitInput::DASH | PitInput::JUMP) != 0;
+                let feedback = if p.moved && self.landscape.tread(p.state, input) {
                     self.landscape.publish_fracture(ctx, [p.state.x, p.state.y]);
                     Some("Ice fractured")
                 } else if let Some((plot, seed)) = input.sowing() {
@@ -2396,7 +2412,11 @@ impl MobPit {
                     .command(ctx, (*id, p), input, client_tick, &self.practice);
                 // A rejected firearm input must never become a free bow shot.
                 if !held && input.firearm().is_none() && input.fire() && p.fire_cd == 0 {
-                    p.fire_cd = FIRE_COOLDOWN;
+                    p.fire_cd = if input.bomb() {
+                        BOMB_COOLDOWN
+                    } else {
+                        FIRE_COOLDOWN
+                    };
                     p.approach.provoke();
                     p.shot_anim = SHOT_FRAMES;
                     if input.charge() {
@@ -2879,7 +2899,7 @@ impl MobPit {
                     // It ends where it meets a stone, straight or by a bounce.
                     let last = path.len().checked_sub(2).map(|i| &path[i]);
                     let from = last.map_or(fire.origin, |p| [p.x, p.y, p.z]);
-                    ruin.shot(Killer::Here(fire.player), from, at);
+                    ruin.shot(Killer::Here(fire.player), from, at, ruin::LASER);
                 }
             }
             if let Some(id) = mob {
@@ -3292,6 +3312,7 @@ impl MobPit {
                 fire_cd: combat.fire_cd,
                 shot_anim: combat.shot_anim,
                 approach: Approach::default(),
+                moved: false,
                 leaving: false,
                 told_stale: false,
                 waiting_for_driver: None,
@@ -4419,8 +4440,10 @@ impl MobPit {
     }
 
     fn hit_city(&mut self, at: [f32; 3], force: u8) -> bool {
+        let before = self.city_damage.clone();
         let hit = self.city_damage.strike(&self.buildings, at, force);
-        self.city_changed |= hit;
+        // What is cracked already may take a hit and stay as it is.
+        self.city_changed |= self.city_damage != before;
         hit
     }
 

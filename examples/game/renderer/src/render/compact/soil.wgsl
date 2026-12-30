@@ -1,8 +1,5 @@
 // Retain the gameplay fields on a CPU rasterizer. Two filtered samples
 // of the existing soil texture replace the per-pixel rock and turf scans.
-@group(1) @binding(4) var s6k_atlas:texture_2d_array<f32>;
-@group(1) @binding(5) var s6k_atlas_smp:sampler;
-
 fn deform(p:vec3f,n:vec3f,uv:vec2f)->vec3f {
     let holds=smoothstep(.55,.85,n.y)*smoothstep(.05,.30,p.y-climate.ground.w);
     return p+vec3f(0.,.064*holds*smoothstep(.1,.8,climate.ground.x),0.);
@@ -23,7 +20,6 @@ fn shade(s:VertexOut,base:vec4f)->vec4f {
     let cloud=clamp((broad-.83)*3.,-.62,.62);
     let height=s.position.y-climate.ground.w-water_stage(s.uv1).x;
     let damp=select(max(1.-smoothstep(.0,.25,height),climate.haze.w),climate.haze.w,s.uv2.y < -.5);
-    let across=dpdx(p); let down=dpdy(p);
     let footprint=max(length(dpdx(s.position.xz)),length(dpdy(s.position.xz)));
     var color=s.color.rgb;
     if cut<.10 {
@@ -32,13 +28,6 @@ fn shade(s:VertexOut,base:vec4f)->vec4f {
         let straw=dot(color,vec3f(.25,.66,.09))*vec3f(1.6,1.08,.42);
         let pasture=mix(color*vec3f(.71,.72,.64),straw,dry);
         color=mix(color,pasture,grass);
-        // Preserve the optional ground bake. Sample only the albedo from
-        // the same atlas and UVs. The software pass uses mesh normals.
-        if u.custom[0].x!=0. {
-            let layer=select(select(2,3,moss_hint(s,cloud)),1,s.color.a<.65);
-            let albedo=textureSampleGrad(s6k_atlas,s6k_atlas_smp,p*.18,layer,across*.18,down*.18);
-            color=mix(color,s6k_srgb(albedo.rgb),.72);
-        }
         let canopy=smoothstep(.07,.76,s.uv2.y);
         color*=.85-.29*canopy;
         let point=verge_point(s.position.xz*vec2f(1.,-1.));

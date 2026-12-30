@@ -179,6 +179,13 @@ impl Excavation {
                 .is_some()
     }
 
+    /// Layers lost at the four corners of the exposed surface. Snow
+    /// banked against a wall can stay on a supported road over a tunnel.
+    pub fn around(&self, x: f32, y: f32) -> [u8; 4] {
+        self.corners(x, y)
+            .map_or([0; 4], |cell| cell.map(|i| self.surface_layers(i)))
+    }
+
     /// Always subtract from the same unmodified samples. This keeps a full
     /// resync bit-identical to a long series of edits, also on Wasm.
     pub fn surface(&self, original: &RoomTerrain) -> RoomTerrain {

@@ -84,8 +84,6 @@ Both browser hosts include the license and the [world shader
 notices](../../../distributed_game_world/THIRD_PARTY_NOTICES.md).
 Keep the [Vesper credits](vesper/THIRD_PARTY_LICENSES.md), including
 the attribution for adapted 100STYLE motion, with the characters.
-The optional Synth-6K surfaces have a separate [MIT license](../client/public/synth6k/LICENSE)
-and [CC0 source list](../client/public/synth6k/PROVENANCE.md).
 Keep the [FPS lab notice](FPS-LAB-LICENSE.txt) with the renderer too.
 
 Start the game services and client from `examples/game`.
@@ -700,10 +698,10 @@ bank or reach the water table at −2 m and the connected hollow floods.
 You can walk down into a dry cut and swim out of a deep one.
 
 In [Old Wood](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.0&toward=west&season=summer&hour=15&weather=fair&grass=lush),
-holster your weapon and press **Shift + Z**. Walk down the ramp, switch
-to first person with **V** and aim straight ahead. A second **Shift + Z**
+holster your weapon and press **Shift + X**. Walk down the ramp, switch
+to first person with **V** and aim straight ahead. A second **Shift + X**
 extends the passage under the road. Look up and press **Z** to blow out
-a skylight, or aim uphill at the far wall and press **Shift + Z** to
+a skylight, or aim uphill at the far wall and press **Shift + X** to
 cut a way out. Breaking into the river can flood the passage.
 
 [Loose earth](../server/sim/src/mobpit/earth.rs) has up to 32 layers of
@@ -761,7 +759,8 @@ their own, with one WGSL file for each and no game around them.
 | Shift | Hold to guard or press just before impact to parry |
 | R | Fire a laser |
 | Z or L3 (left stick click) | Fire an impact charge five metres ahead, or at the crosshair in first person |
-| Shift + Z or LT + L3 | With weapons holstered, dig a tunnel from your feet. Aim uphill to cut an exit |
+| Shift + Z | Set off a demolition charge at the same target as Z. It needs five seconds to recharge |
+| Shift + X or LT + L3 | With weapons holstered, dig a tunnel from your feet. Aim uphill to cut an exit |
 | V / H / O | First person or orbit, hide the interface, diagnostics |
 | I | Browse seeds, choose a variety or replant a harvested bed |
 | L | Point to the next landmark, including surveyed diving pools and nearby wildfires |
@@ -804,18 +803,7 @@ Look for separate blades around the player's legs. In the browser console,
 `window.mobpit.renderer.grassStats()[4]` reports the candidate triangle budget.
 The GPU drops stems outside the view or excluded by the terrain, density
 and weather before drawing. The game never waits for those counts.
-The ground is drawn without textures from files. Add `&s6k=1` to the
-meadow URL to compare it with scanned maps, which the page then bakes.
-`window.mobpit.synth6k()` reports their upload. Once `uploaded` is true,
-compare the surfaces using **B → Land → Synth-6K PBR maps**. The switch keeps your choice if WebGPU restarts.
-`format` reports the renderer’s atlas format. `bakerCompression` lists
-the compression formats available to the device that baked the maps.
-On a cache hit the worker skips baking, so only the upload format applies.
-The baker keeps one atlas in IndexedDB
-(up to 16 MiB plus metadata), keyed by preset contents, format and bake
-revision. When `cached` is true, the worker skipped GPU baking. The demo can
-still generate the maps with storage disabled. The plain grid route omits
-both layers.
+The ground is drawn without textures from files.
 
 Compare the rise in [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=clear&hour=16.4&season=summer&camera=close&grass=lush)
 with the margins of the water. Exposed leaves bleach from the tips. Cured

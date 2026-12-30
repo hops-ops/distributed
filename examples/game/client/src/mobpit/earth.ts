@@ -4,7 +4,8 @@ import { parseRoom } from './client.ts';
 
 export interface EarthView {
 	observeEarth(seed: number, x: number, y: number, cuts: Uint8Array): boolean;
-	blast(rx: number, ry: number, x: number, y: number, z: number): void;
+	/** `size` is a multiple of that of an impact charge. */
+	blast(rx: number, ry: number, x: number, y: number, z: number, size: number): void;
 }
 
 type Reading = { id: number; tick: number; report: EarthReport; aimed: boolean };

@@ -20,16 +20,17 @@ async function join(h, name, late = false) {
 	const { page } = tab;
 	await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable'
 		&& window.mobpit.client.authority?.connection.canSendInput() && window.mobpit.renderer.grassStats()[4] > 0);
-	await page.evaluate(chargeMask => {
+	await page.evaluate(({ chargeMask, dive }) => {
 		const { renderer, client, pit } = window.mobpit;
 		const { seed, roomX, roomY } = pit.hello();
 		// Count the actual outbound commands too. A server cooldown could
 		// hide an extra input from a held key or a chart shortcut.
-		const shots = [], sent = { frames: 0, charges: 0 };
+		const shots = [], sent = { frames: 0, charges: 0, dives: 0 };
 		const send = client.sendInput.bind(client);
 		client.sendInput = (input, dt) => {
 			sent.frames++;
 			if ((input.buttons & chargeMask) === chargeMask) sent.charges++;
+			if (input.buttons & dive) sent.dives++;
 			return send(input, dt);
 		};
 		pit.on('blast', b => shots.push(b));
@@ -42,7 +43,7 @@ async function join(h, name, late = false) {
 			shots, sent,
 			survey: () => {
 				const data = cuts(), tile = chart();
-				if (data && tile) return { cuts: Array.from(data), posts: tile.earth ?? [], shots };
+				if (data && tile) return { cuts: Array.from(data), posts: tile.earth ?? [], roofs: tile.roofs ?? [], shots };
 			},
 			chartDepth: () => {
 				const { minX, minY, cell, nx } = pit.pures.terrain({ seed, x: roomX, y: roomY });
@@ -54,7 +55,7 @@ async function join(h, name, late = false) {
 		};
 		// Face west from the first spawn, across five metres of forest road.
 		renderer.setCamera(0, 0.83, 8);
-	}, BUTTON.fire | BUTTON.bedTwo);
+	}, { chargeMask: BUTTON.fire | BUTTON.bedTwo, dive: BUTTON.dive });
 	return tab;
 }
 
@@ -90,14 +91,26 @@ test('orbit and first-person charges cut the same road for both players', { time
 		// Weather, chart, pet and editor shortcuts must never fire the weapon.
 		await page.keyboard.press('KeyT');
 		await page.keyboard.press('Control+KeyZ');
+		await page.keyboard.press('KeyY');
+		await page.keyboard.press('Control+Shift+KeyX');
+		await page.keyboard.down('KeyX');
+		await page.waitForFunction(() => window.earth.sent.dives > 0);
+		await page.keyboard.up('KeyX');
+		await page.keyboard.press('KeyB');
+		await page.locator('#habitat-controls').waitFor();
+		await page.keyboard.press('Shift+KeyX');
+		await page.keyboard.press('KeyB');
+		await page.locator('#habitat-controls').waitFor({ state: 'hidden' });
 		await page.keyboard.press('KeyM');
 		await page.waitForSelector('.pit-rooms.chart-open');
 		await page.keyboard.press('KeyZ');
+		await page.keyboard.press('Shift+KeyX');
 		await page.keyboard.press('KeyM');
 		await page.waitForSelector('.pit-rooms.chart-open', { state: 'detached' });
 		await page.keyboard.press('Digit9');
 		await page.locator('#pit-pet-list').waitFor();
 		await page.keyboard.press('KeyZ');
+		await page.keyboard.press('Shift+KeyZ');
 		await page.keyboard.press('Escape');
 		await page.locator('#pit-pet-list').waitFor({ state: 'hidden' });
 		await holdButton(page, 12); // D-pad Up is free for companion orders.
@@ -117,6 +130,7 @@ test('orbit and first-person charges cut the same road for both players', { time
 			shots: window.earth.shots, ground: window.earth.ground(), report: window.earth.report()
 		}));
 		assert.equal(shots.length, 1);
+		assert.equal(shots[0].size, 1);
 		// Collision updates on receipt of the replica. The map samples the
 		// displayed mesh, which can still be on the previous frame.
 		await page.waitForFunction(() => window.earth.chartDepth() > 0);
@@ -209,7 +223,7 @@ test('a blast stays in its own room through a real handoff and return', { timeou
 	}
 });
 
-test('a cut through the doorway has the same floor and water on arrival', { timeout }, async () => {
+test('a demolition crater through the doorway has the same floor and water on arrival', { timeout }, async () => {
 	const h = await startBrowserPit();
 	try {
 		const { page, errors } = await join(h, 'ThroughCut');
@@ -224,10 +238,13 @@ test('a cut through the doorway has the same floor and water on arrival', { time
 		}
 		await page.waitForFunction(() => Math.abs(window.mobpit.pit.me().fields.vx) < 0.05);
 		await page.evaluate(() => window.mobpit.renderer.setCamera(Math.PI, 0.84, 8));
-		await page.keyboard.press('KeyZ');
+		await page.keyboard.press('Shift+KeyZ');
 		await page.waitForFunction(() => window.earth.survey()?.posts.length > 0);
 		const source = await page.evaluate(() => window.earth.survey());
 		assert.equal(source.shots.length, 1);
+		assert.ok(Math.abs(source.shots[0].size - Math.cbrt(40)) < 0.001);
+		assert.deepEqual(source.roofs, []);
+		assert.ok(source.posts.some(([k]) => Math.abs(k % 89 * 0.5 - 22 - source.shots[0].x) > 3.5));
 		// Of the 89 columns the last nine are shared. Each chart entry
 		// carries the signed depth (negative for a dry low vertex).
 		const east = source.posts.filter(([i]) => i % 89 >= 80).map(([i, d]) => [i - 80, d]);
@@ -261,8 +278,10 @@ test('two players share a walkable roof and a tunnel until a charge breaks the r
 	try {
 		const first = await join(h, 'Miner');
 		const { page } = first;
-		await page.keyboard.press('Shift+KeyZ');
+		await page.keyboard.press('Shift+KeyX');
 		await page.waitForFunction(() => window.earth.shots.length && window.earth.report().length);
+		assert.equal(await page.evaluate(() => window.earth.shots[0].size), 1);
+		assert.equal(await page.evaluate(() => window.earth.sent.dives), 0);
 		const entrance = await page.evaluate(() => window.earth.report());
 		const late = await join(h, 'Hiker', true);
 		const same = async tab => tab.waitForFunction(expected => {

@@ -736,7 +736,7 @@ one celld chose.
 Controls: WASD / stick move (predicted by `pit_step`, the Rust step as
 WASM), **Space** attack (120° cone, 2.2 m), **R** / click / RT fire the
 laser, **Z** / L3 (click the left stick) fire an impact charge in WebGPU,
-**Shift + Z** / LT + L3 dig a tunnel with weapons holstered,
+**Shift + X** / LT + L3 dig a tunnel with weapons holstered,
 **E** dash, **Q** jump, **V** first-person view, **O** debug
 overlay, **P** prediction, **G** server ghost (see the network panel
 under [Run](#run)).
@@ -902,6 +902,15 @@ trench. In first person (**V**), aim at the ground with the crosshair
 within 22 m. The first solid surface stops the charge. Cover shields mobs,
 loose stones can lose their support and the laser shares the cooldown.
 
+**Demolition charges.** Press **Shift + Z** for one that is 40 times as
+strong, every five seconds. In first person (**V**) it goes off where you
+look, up to 22 metres away, so you can stand back. Stone and concrete need
+it: a sword, a laser or bullets only chip them, and an impact charge blows
+out a crater. What weighs on a stone holds it in place: a drum of a temple
+that carries ten tonnes stays where a loose one is gone after two blows.
+Three charges at one column bring down half of the temple
+([`pit.-3.2`](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-3.2)).
+
 To open a river channel, enter [Wildflower Meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-7&toward=west&hour=14.5&weather=clear&season=summer&grass=lush)
 in a fresh room. Fire once beside the blue tower. Stay in place and turn
 about 60° right. Fire into the strip of land between the crater and the
@@ -912,11 +921,11 @@ before it can freeze. A dry crater stays free of ice.
 
 **Tunnels.** In a fresh [Old Wood](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.0&toward=west&season=summer&hour=15&weather=fair&grass=lush)
 room, turn about 10° right to face due west across the cobbled road.
-The river is close on the left. With weapons holstered, press **Shift + Z**
+The river is close on the left. With weapons holstered, press **Shift + X**
 (LT + L3) in third person. Walk about six metres down the ramp, stop
 under the road and switch to first person with **V**.
 
-- To walk out on dry ground, aim up about 30° and press **Shift + Z** again.
+- To walk out on dry ground, aim up about 30° and press **Shift + X** again.
 - For a longer tunnel, aim level instead. Walk to the far wall and look
   back at the entrance. Each charge cuts up to 7.5 m.
 - Aim an ordinary **Z** at the ceiling to open a skylight. To flood the

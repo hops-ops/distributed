@@ -82,7 +82,8 @@ pub struct PitInput {
     /// A sow request uses the high seven bits for the one-based seed
     /// and bed. Both codes must be present in the same command frame.
     /// Bed one with the seed code zero is reserved for [`PitInput::guard`].
-    /// Bed two and no seed with FIRE requests an impact charge.
+    /// Bed two and no seed with FIRE requests an impact charge, and a
+    /// demolition charge with NO_COMP as well.
     /// Bed two, no seed and NO_COMP alone select a stationary wardrobe frame.
     #[buttons(
         dash,
@@ -249,16 +250,21 @@ impl PitInput {
         self.buttons & Self::JUMP != 0
     }
 
-    /// Fire with the otherwise unused second bed and no seeds launches
-    /// a ground charge. A guard, fitting or sow command cannot set it.
+    /// FIRE and the second bed bit with no seed launch a ground charge.
+    /// A guard, fitting or sow command cannot set it.
     pub fn charge(self) -> bool {
-        self.fire() && self.buttons & !(Self::SEED_ONE - 1) == Self::BED_TWO
+        self.fire() && self.buttons & !(Self::BED_ONE | (Self::SEED_ONE - 1)) == Self::BED_TWO
     }
 
-    /// A directional excavation. Charges never request laser rewind, so
-    /// that bit selects the drill without changing the input size.
+    /// Firing with both bed bits and no seed is a directed cut. Neither
+    /// the ready nor fitting frames can include FIRE.
     pub fn bore(self) -> bool {
-        self.charge() && self.buttons & Self::NO_COMP != 0
+        self.charge() && self.buttons & Self::BED_ONE != 0
+    }
+
+    /// The demolition modifier is exclusive to an ordinary impact charge.
+    pub fn bomb(self) -> bool {
+        self.charge() && self.buttons & (Self::NO_COMP | Self::BED_ONE) == Self::NO_COMP
     }
 
     /// A ranged shot this frame.
@@ -3603,6 +3609,29 @@ pub fn wake_allowed(from: (i32, i32), to: (i32, i32)) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ground_charges_do_not_alias_any_other_command() {
+        for buttons in 0..=u16::MAX {
+            let frame = PitInput {
+                buttons,
+                ..Default::default()
+            };
+            let firing = frame.fire() && buttons & PitInput::BED_TWO != 0;
+            let seeded = buttons & (PitInput::BED_ONE - PitInput::SEED_ONE) != 0;
+            assert_eq!(frame.charge(), firing && !seeded, "{buttons:#x}");
+            if !frame.charge() {
+                assert!(!frame.bomb() && !frame.bore());
+                continue;
+            }
+            assert!(frame.controls().charge() && !frame.guard());
+            assert!(frame.firearm().is_none() && frame.sowing().is_none());
+            assert!(frame.fitting().is_none() && frame.companion().is_none() && !frame.ready());
+            let drill = buttons & PitInput::BED_ONE != 0;
+            assert_eq!(frame.bore(), drill);
+            assert_eq!(frame.bomb(), !drill && buttons & PitInput::NO_COMP != 0);
+        }
+    }
+
     #[test]
     fn a_fitting_frame_has_no_movement_or_combat_side_effects() {
         let change = PitInput {

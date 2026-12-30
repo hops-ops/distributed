@@ -319,7 +319,7 @@ mod tests {
         pit.place_player(player, 4.5, 4.5);
         pit.place_mob(1, 10., 10.);
         fight.tick(PitInput {
-            buttons: PitInput::FIRE | PitInput::BED_TWO | PitInput::NO_COMP,
+            buttons: PitInput::FIRE | PitInput::BED_TWO | PitInput::BED_ONE,
             yaw: std::f32::consts::PI,
             ..Default::default()
         });

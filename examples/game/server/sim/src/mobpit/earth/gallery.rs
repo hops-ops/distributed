@@ -178,12 +178,19 @@ impl Excavation {
 
     /// A tunnel can leave the roadbed intact across the join to a bank.
     pub(super) fn intact_top(&self, i: usize) -> bool {
-        self.empty[i] == 0
-            || self
-                .gallery
-                .0
-                .get(&(i as u16))
-                .is_some_and(|cap| cap.solid() && cap.top == 0)
+        self.surface_layers(i) == 0
+    }
+
+    pub(super) fn surface_layers(&self, i: usize) -> u8 {
+        let bed = self.empty[i];
+        if bed == 0 {
+            return 0;
+        }
+        self.gallery
+            .0
+            .get(&(i as u16))
+            .filter(|cap| cap.solid())
+            .map_or(bed, |cap| cap.top)
     }
 
     /// Roots at a post also depend on the four surrounding quads.

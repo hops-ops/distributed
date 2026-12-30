@@ -19,7 +19,7 @@ test('a blast sees the recut roof once, even if its event arrives before the mes
 	};
 	const draw = (target = view) => ground.draw(target, 3, zone.zoneId, [zone.row], () => zone);
 	draw();
-	const hit = [4, 0, -2, 4.5, -0.5];
+	const hit = [4, 0, -2, 4.5, -0.5, Math.cbrt(40)];
 	ground.blast(view, ...hit);
 	zone.replica.serverTick++;
 	zone.row.fields.earth = Uint8Array.of(1, 3);

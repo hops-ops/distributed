@@ -39,13 +39,3 @@ fn ground_ruts(p:vec2<f32>,aa:f32)->vec4<f32> {
     }
     return cuts*(1.-smoothstep(.058,.22,aa));
 }
-
-// The colour runs evenly from vertex to vertex. Without the spots its limit is a straight line.
-fn moss_hint(s:VertexOut,spots:f32)->bool{
-    return s.color.g>s.color.r*(1.05+.12*spots) && s.local_normal.y>.55;
-}
-fn s6k_srgb(c:vec3<f32>)->vec3<f32>{
-    let lo=c/12.92;
-    let hi=pow((c+vec3(.055))/1.055,vec3(2.4));
-    return select(hi,lo,c<=vec3(.04045));
-}
