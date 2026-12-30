@@ -165,7 +165,9 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
         if shape>BODY && shape!=IVY {
             let half=length(vx*dy.y-vy*dx.y)/max(abs(area),1.e-9);
             let facing=abs(dot(normalize(s.normal),normalize(s.view_position)));
-            let pond=pond_skin(shape,base.rgb,p,leaf_hash(vec2(at.x,round(s.uv.x*37.))),fine,half,facing,fragment_front);
+            let key=leaf_hash(vec2(at.x,round(s.uv.x*37.)));
+            var pond:PondSkin;
+            if shape>=KELP {pond=sea_skin(shape,base.rgb,p,key,fine,half);} else {pond=pond_skin(shape,base.rgb,p,key,fine,half,facing,fragment_front);}
             skin=pond.color; leaf_relief=pond.relief; leaf_rough=pond.rough; leaf_thin=pond.thin;
         } else {
             skin=leaf_skin(s,shape,base.rgb,p,at.x,fine,size);

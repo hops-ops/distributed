@@ -9,6 +9,7 @@ use std::f32::consts::{PI, TAU};
 mod marine;
 mod organs;
 mod pond;
+mod seaweed;
 pub use marine::reef_crust;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +92,14 @@ pub enum LeafShape {
     Ivy = 22,
     /// A cushion of moss or lichen.
     Moss = 23,
+    /// A blade of kelp with a float at its foot.
+    Kelp = 24,
+    /// Half a disk with bands: peacock's tail.
+    Fan = 25,
+    /// Feather alga.
+    Quill = 26,
+    /// Cactus alga: branches of flat joints.
+    Joints = 27,
 }
 
 /// Double-sided triangle geometry, with world-local metre positions. The
@@ -445,7 +454,7 @@ pub fn figs(root: &Root, twigs: &[Vec3], detail: Detail) -> Mesh {
     mesh
 }
 
-/// Cold-water kelp is a long leathery blade field on flexible stipes. The
+/// Cold-water kelp is a field of long leathery blades on flexible stipes. The
 /// holdfast sits at the supplied submerged terrain point and every frond
 /// stays within the sampled water column. The seeded stand is independent
 /// of the 180 terrestrial and marine catalog specimens.
@@ -457,7 +466,7 @@ pub fn kelp_mesh(position: Vec3, height: f32, water_depth: f32, seed: u32, detai
     let mut root = Root::new(Species::SeaFeather, position, seed);
     root.height = height.min(water_depth * 0.85);
     root.water_depth = water_depth;
-    let color = pigment(0x6a7941).map(f32::sqrt);
+    let color = pigment(0x49391a).map(f32::sqrt);
     let mut painter = Painter {
         mesh: &mut mesh,
         root: &root,
@@ -465,7 +474,7 @@ pub fn kelp_mesh(position: Vec3, height: f32, water_depth: f32, seed: u32, detai
         h: root.height,
         stretch: 1.,
         leaf: color,
-        tip: pigment(0xa4a64e).map(f32::sqrt),
+        tip: pigment(0x75602a).map(f32::sqrt),
         accent: color,
         phase: position[0] * 0.72 + position[2] * 0.61,
         flexibility: 0.20,
@@ -930,29 +939,6 @@ impl Painter<'_> {
             self.mesh.tri(sl, tip, sr);
         } else {
             self.mesh.tri(l, tip, r);
-        }
-    }
-    fn ribbon(&mut self, a: Vec3, angle: f32, length: f32, lean: f32, width: f32, color: Rgb) {
-        let segments = self.count([1, 2, 2, 4, 6]);
-        let mut previous = None;
-        for j in 0..=segments {
-            let t = j as f32 / segments as f32;
-            let center = radial(
-                a,
-                angle,
-                length * lean * t.powf(1.6),
-                length * (1.2 * t - 0.2 * t * t),
-            );
-            let w =
-                width * (0.27 + 0.73 * (std::f32::consts::PI * t).sin()) * (1. - 0.85 * t.powi(3));
-            let side = mul(ray(angle + TAU * 0.25 + 0.37 * t), w);
-            let col = shade(color, 0.48 + 0.73 * t);
-            let l = self.point(add(center, side), shade(col, 0.82), Organ::Leaf, [0., t]);
-            let r = self.point(sub(center, side), col, Organ::Leaf, [1., t]);
-            if let Some((pl, pr)) = previous {
-                self.mesh.quad(pl, pr, r, l);
-            }
-            previous = Some((l, r));
         }
     }
     fn sphere(&mut self, center: Vec3, radii: Vec3, color: Rgb, organ: Organ) {
@@ -1878,98 +1864,11 @@ impl Painter<'_> {
                     }
                 }
             }
-            Recipe::Ribbon => {
-                let n = self.count([4, 7, 9, 13, 18]);
-                for j in 0..n {
-                    let a = j as f32 * 2.399 + (self.rnd(j as u32 + 0x37) - 0.5) * 0.45;
-                    let root = radial(
-                        [0., -0.012, 0.],
-                        a,
-                        0.03 + 0.08 * self.rnd(j as u32 + 0x48),
-                        0.,
-                    );
-                    self.ribbon(
-                        root,
-                        a,
-                        0.52 + 0.45 * self.rnd(j as u32 + 18),
-                        0.42 + 0.42 * self.rnd(j as u32 + 1),
-                        0.028,
-                        self.leaf,
-                    );
-                }
-            }
-            Recipe::FeatherAlga => {
-                let n = self.count([2, 3, 4, 5, 7]);
-                for j in 0..n {
-                    let a = j as f32 * 2.399;
-                    let h = 0.68 + 0.29 * self.rnd(j as u32 + 12);
-                    let end = radial([0., 0., 0.], a, 0.43, h);
-                    self.stem([0., 0., 0.], end, 0.022, self.leaf, Organ::Tissue);
-                    for k in 0..self.count([2, 3, 4, 6, 9]) {
-                        let t = (k as f32 + 1.) / 10.;
-                        for side in [-1., 1.] {
-                            self.leaf(
-                                mul(end, t),
-                                a + side * 1.12,
-                                0.19 * (1. - t * 0.6),
-                                0.19,
-                                0.045,
-                                self.tip,
-                            );
-                        }
-                    }
-                }
-            }
-            Recipe::ScrollAlga | Recipe::ReefRose => {
-                let n = self.count([3, 4, 5, 7, 9]);
-                for j in 0..n {
-                    let a = j as f32 * 2.399;
-                    let center = radial(
-                        [0., 0., 0.],
-                        a,
-                        if recipe == Recipe::ReefRose {
-                            0.31
-                        } else {
-                            0.27
-                        },
-                        0.10 + 0.22 * self.rnd(j as u32 + 64),
-                    );
-                    self.coral_limb(
-                        [0., 0., 0.],
-                        center,
-                        [0.041, 0.017],
-                        shade(self.leaf, 0.79),
-                        false,
-                    );
-                    let size = 0.44 + 0.13 * self.rnd(j as u32 + 81);
-                    self.algal_fan(center, a, size, recipe == Recipe::ReefRose, self.leaf);
-                    if self.detail >= Detail::Mid {
-                        self.algal_fan(
-                            add(center, [0., 0.025, 0.]),
-                            a + 0.23,
-                            size * 0.73,
-                            recipe == Recipe::ReefRose,
-                            self.tip,
-                        );
-                    }
-                }
-            }
-            Recipe::CactusAlga => {
-                let n = self.count([2, 3, 4, 5, 7]);
-                for j in 0..n {
-                    let a = j as f32 * 2.399;
-                    for k in 0..self.count([2, 2, 3, 4, 5]) {
-                        let t = (k as f32 + 1.) * 0.22;
-                        let p = radial([0., 0., 0.], a, t * 0.33, t);
-                        self.sphere(
-                            p,
-                            [0.14 * (1. - t * 0.35), 0.15, 0.07],
-                            mix(self.leaf, self.tip, t * 0.52),
-                            Organ::Tissue,
-                        );
-                    }
-                }
-            }
+            Recipe::Ribbon => self.sea_grass(),
+            Recipe::FeatherAlga => self.quills(),
+            Recipe::ScrollAlga => self.sea_fans(false),
+            Recipe::ReefRose => self.sea_fans(true),
+            Recipe::CactusAlga => self.joints(),
             Recipe::TableCoral => {
                 // Two unequal, overlapping tables on a low branching
                 // buttress. Even the distant silhouette has both plates.

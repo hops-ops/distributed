@@ -462,7 +462,7 @@ mod tests {
         for (uv, &map) in mesh.texcoords.as_chunks::<2>().0.iter().zip(&mesh.maps) {
             // A strip is moved by twice the number and the shape of its leaf.
             let [number, shape] = uv.map(|v| (v / 2. + 0.25).floor());
-            assert!(number < 32. && shape <= LeafShape::Moss as u8 as f32);
+            assert!(number < 32. && shape <= LeafShape::Joints as u8 as f32);
             assert!(number == 0. || shape > 0.);
             assert!(shape == 0. || map == PlantTexture::Leaf);
             assert!([uv[0] - 2. * number, uv[1] - 2. * shape]
@@ -625,11 +625,12 @@ mod tests {
         let ribbon = get_plant_data(&root, Detail::Near);
         valid(&ribbon);
         let uv = ribbon.texcoords.as_chunks::<2>().0;
-        assert!(ribbon.maps.iter().all(|&m| m == PlantTexture::Fern));
-        for j in 0..=4 {
-            let t = j as f32 / 4.;
-            assert_eq!(uv[j * 2], [0., t]);
-            assert_eq!(uv[j * 2 + 1], [1., t]);
+        assert!(ribbon.maps.iter().all(|&m| m == PlantTexture::Leaf));
+        let shape = 2. * LeafShape::Strap as u8 as f32;
+        for j in 0..=6 {
+            let t = j as f32 / 6.;
+            assert_eq!(uv[j * 2], [0., shape + t]);
+            assert_eq!(uv[j * 2 + 1], [1., shape + t]);
         }
         assert!(ribbon.wind.as_chunks::<2>().0.iter().any(|w| w[1] < 0.));
 

@@ -394,7 +394,7 @@ pub(super) fn schools(
 /// Marine flora forms layered islands across the actual shelf, leaving
 /// porous sand tongues between colonies. A per-island budget preserves the
 /// same spatial coverage on fully submerged rooms and narrow channels.
-pub(super) const REEF_TRIANGLES: usize = 39_000;
+pub(super) const REEF_TRIANGLES: usize = 120_000;
 pub(super) const REEF_FAR_TRIANGLES: usize = 10_000;
 
 #[derive(Clone, Copy)]
@@ -522,8 +522,10 @@ fn specimen(
             ScrollAlga,
             AntlerAlga,
             CoralWeed,
+            TurtleGrass,
             SeaCactus,
             SeaFeather,
+            TurtleGrass,
             RedOgo,
         ]
     };
@@ -553,15 +555,14 @@ fn specimen(
         SeaFan => 0.98,
         TableCoral => 0.76,
         BrainCoral => 0.54,
-        CushionSponge | SeaAnemone | ReefRose => 0.43,
+        CushionSponge | SeaAnemone => 0.43,
         SeaStar | SeaCucumber => 0.13,
-        TurtleGrass => 0.60,
-        SeaFeather => 0.78,
-        ScrollAlga | SeaCactus => 0.52,
-        AntlerAlga => 0.54,
-        BlueFork => 0.53,
-        RedOgo => 0.58,
-        CoralWeed => 0.46,
+        TurtleGrass => 0.42,
+        SeaFeather | SeaCactus => 0.24,
+        ScrollAlga | ReefRose => 0.15,
+        AntlerAlga | BlueFork => 0.30,
+        RedOgo => 0.42,
+        CoralWeed => 0.22,
         _ => 0.65,
     };
     root.height = (size * scale * if index == 0 { 1.16 } else { 0.90 })
@@ -886,9 +887,9 @@ fn append_patch(
             continue;
         }
         let wanted = if near {
-            if patch.hero && i == 0 && remaining >= 440 {
+            if remaining >= 1000 {
                 Detail::Near
-            } else if i < 2 && remaining >= 175 {
+            } else if remaining >= 300 {
                 Detail::Mid
             } else if remaining >= 58 {
                 Detail::Far
