@@ -160,7 +160,7 @@ impl CrestSupport {
             let x = x.clamp(0., 1.);
             x * x * (3. - 2. * x)
         };
-        let end = 1. - smooth((along.abs() - 0.68) / 0.32);
+        let end = 1. - smooth((along.abs() - 0.25) / 0.75);
         let bend = (along * 3.7 + self.seed * std::f32::consts::TAU).sin() * 0.14
             + along * self.lean / self.width;
         let cross = (d[0] * self.direction[0] + d[1] * self.direction[1]) / self.width - bend;
@@ -388,7 +388,11 @@ impl Surf {
                 shader,
             )
         };
-        let crest = wave_sheet(include_str!("surf/crest.wgsl"));
+        let crest = [
+            include_str!("water/optics.wgsl"),
+            &wave_sheet(include_str!("surf/crest.wgsl")),
+        ]
+        .join("\n");
         let spray = wave_sheet(include_str!("surf/spray.wgsl"));
         let wake = [
             super::water::SHORE_SHADER,

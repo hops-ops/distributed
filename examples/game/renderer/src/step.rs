@@ -356,6 +356,7 @@ mod tests {
             if blocked {
                 north.restore_parking(
                     &Parking(vec![Vehicle {
+                        taxi: None,
                         drive: Drive::new(171, FRAC_PI_2, 0.),
                         locals: 0,
                         dents: 0,

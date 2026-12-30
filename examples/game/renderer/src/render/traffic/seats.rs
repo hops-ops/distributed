@@ -11,6 +11,7 @@ pub(super) struct Cabin {
     pub mine: bool,
     pub mask: u8,
     pub locals: u8,
+    pub taxi: Option<game_sim::mobpit::street::taxi::Taxi>,
 }
 
 impl Cabin {
@@ -105,6 +106,7 @@ impl Seating {
                     ry: e.ry,
                     life: 1.5,
                     car: Vehicle {
+                        taxi: None,
                         x: e.x,
                         y: e.y,
                         z: e.z,
@@ -200,6 +202,7 @@ impl Seating {
             .filter(|f| f.cabin.mask != 0 && f.vx.hypot(f.vy) <= game_sim::mobpit::street::STOP)
             .find_map(|f| {
                 let v = Vehicle {
+                    taxi: f.cabin.taxi,
                     x: f.at.x as f32,
                     y: -f.at.z as f32,
                     z: f.at.y as f32,
@@ -211,7 +214,11 @@ impl Seating {
             })?;
         self.nearby = cabin.mask;
         self.in_use = cabin.driver();
-        v.drive.kind().map(Kind::name)
+        Some(if v.taxi.is_some() {
+            "Taxi"
+        } else {
+            v.drive.kind()?.name()
+        })
     }
 }
 
@@ -330,9 +337,11 @@ impl Frame {
             key,
             cabin: Cabin {
                 locals: v.locals,
+                taxi: v.taxi,
                 ..Default::default()
             },
             tilt: Quaternion::IDENTITY,
+            travel: [0.; 4],
             throttle: 0.,
             hand: false,
             dents: v.dents,

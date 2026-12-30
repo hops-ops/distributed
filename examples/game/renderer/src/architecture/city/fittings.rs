@@ -21,7 +21,12 @@ impl Shop<'_> {
             let t = (i as f32 / count as f32 - 0.5) * length;
             let [u, v] = if along_x { [x + t, z] } else { [x, z + t] };
             let w = if i == 0 || i == count { 0.105 } else { 0.041 };
-            self.block([u, p.base, v], [w, p.top - p.base, w], of::WOOD);
+            self.piece(
+                [u, p.base, v],
+                [w, p.top - p.base, w],
+                of::WOOD,
+                |axis, _| axis != 1,
+            );
             if i == 0 || i == count {
                 self.block([u, p.top, v], [0.15, 0.052, 0.15], of::BOARD);
                 self.block([u, p.top + 0.052, v], [0.09, 0.057, 0.09], of::BRASS);
@@ -29,6 +34,44 @@ impl Shop<'_> {
         }
         if !along_x {
             self.landing_number(p);
+        } else if self.b.trade == Trade::Hall {
+            self.guild_colours(p);
+        }
+    }
+
+    /// Gold thread over the blue cloth on the gallery rail. The two
+    /// standards repeat the compass rose over the entrance below.
+    fn guild_colours(&mut self, p: CitySolid) {
+        let z = p.y0 - 0.114;
+        let y = p.top - 0.52;
+        for x in [-2.16, 2.16] {
+            self.block([x, p.top - 1.15, z], [0.78, 1.16, 0.03], of::cloth(3));
+            self.block([x, p.top - 0.04, z - 0.02], [0.91, 0.042, 0.048], of::BRASS);
+            for s in [-1., 1.] {
+                self.strip(
+                    [[x + 0.34 * s, p.top - 1.12], [x + 0.34 * s, p.top - 0.06]],
+                    0.017,
+                    [z - 0.024, z - 0.015],
+                    of::BRASS,
+                );
+                self.strip(
+                    [[x + 0.33 * s, p.top - 1.06], [x, p.top - 1.06]],
+                    0.032,
+                    [z - 0.025, z - 0.017],
+                    of::BRASS,
+                );
+            }
+            for k in 0..8 {
+                let a = std::f32::consts::FRAC_PI_4 * k as f32;
+                let r = if k % 2 == 0 { 0.285 } else { 0.188 };
+                self.strip(
+                    [[x, y], [x + a.sin() * r, y + a.cos() * r]],
+                    if k % 2 == 0 { 0.044 } else { 0.022 },
+                    [z - 0.038, z - 0.022],
+                    of::BRASS,
+                );
+            }
+            self.mount([x, y - 0.06, z - 0.046], [0.12, 0.12, 0.026], of::BRASS);
         }
     }
 
@@ -93,7 +136,9 @@ impl Shop<'_> {
         for i in 0..=f.steps {
             let [z, y] = f.tread(i);
             let w = if i == 0 || i == f.steps { 0.099 } else { 0.046 };
-            self.block([x, y, z + sign * 0.039], [w, 1., w], of::WOOD);
+            self.piece([x, y, z + sign * 0.039], [w, 1., w], of::WOOD, |axis, _| {
+                axis != 1
+            });
         }
     }
 
@@ -286,6 +331,9 @@ impl Shop<'_> {
                 );
             }
         }
+        if self.b.trade == Trade::Hall || (self.b.trade == Trade::Books && l == 0) {
+            self.reading_lamp([x, p.top, p.y1 - 0.284]);
+        }
         if self.b.trade == Trade::Inn {
             for i in [-1., 0., 1.] {
                 let jug = [[0., 0.091], [0.19, 0.1], [0.26, 0.042], [0.34, 0.037]];
@@ -303,6 +351,38 @@ impl Shop<'_> {
                 );
             }
             self.cloth([x, p.top, z + 0.33], [0.31, 0.011, 0.47], STONE);
+        }
+    }
+
+    /// Brass reading lamp on the counter. The stem, shade and pool of
+    /// light all go with the same destructible piece of furniture.
+    fn reading_lamp(&mut self, [x, y, z]: Point) {
+        self.turn(
+            [x, y, z],
+            &[[0., 0.115], [0.032, 0.093], [0.044, 0.014], [0.37, 0.014]],
+            8,
+            of::BRASS,
+        );
+        self.beam([x, y + 0.36, z], [x - 0.133, y + 0.36, z], 0.022, of::BRASS);
+        let at = [x - 0.136, y + 0.304, z];
+        self.block(at, [0.152, 0.055, 0.332], of::LAMP);
+        for (dy, w, d) in [
+            (0.35, 0.208, 0.381),
+            (0.399, 0.154, 0.375),
+            (0.434, 0.079, 0.351),
+        ] {
+            self.block([at[0], y + dy, z], [w, 0.051, d], of::COPPER);
+        }
+        for end in [-0.19, 0.19] {
+            self.block([at[0], y + 0.335, z + end], [0.195, 0.079, 0.02], of::BRASS);
+        }
+        if self.works.is_lit(y) {
+            self.works.rooms.push(Lamp {
+                at: self.point(at),
+                out: [0.; 2],
+                half: [0.144, 0.042],
+                power: 0.94,
+            });
         }
     }
 

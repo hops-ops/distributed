@@ -1173,6 +1173,20 @@ impl Rain {
                 [hit.age / 0.33, hit.size, 1., 0.],
             );
         }
+        for (&k, room) in rooms {
+            let falls = room.tree_cover.iter().flat_map(|trees| &trees.boughs.falls);
+            for puff in falls.flat_map(|fall| fall.puffs([wind.x, wind.y].map(|v| v as f32))) {
+                let turn = f64::from(puff.key) * std::f64::consts::TAU;
+                record(
+                    &mut self.bytes,
+                    scene(absolute(point(puff.at), k), origin),
+                    f64::from(puff.alpha),
+                    Vector3::ZERO,
+                    6.,
+                    [f64::from(puff.radius), f64::from(puff.lump), turn, 0.],
+                );
+            }
+        }
         let count = (self.bytes.len() / RECORD_BYTES) as u32;
         if count > 0 {
             self.buffer

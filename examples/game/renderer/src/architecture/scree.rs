@@ -6,6 +6,7 @@ use game_sim::mobpit::{
     drainage::survey,
     upland::{Rock, Upland},
 };
+use glam::Vec3;
 
 pub(super) fn scatter(
     mesh: &mut Architecture,
@@ -78,12 +79,52 @@ pub(super) fn scatter(
             center,
             half,
             worn,
-            if size > 0.22 { 6 } else { 4 },
+            match upland.level() {
+                true => (2. + 15. * size).max(4.) as usize,
+                false if size > 0.22 => 6,
+                false => 4,
+            },
             color,
             id,
         );
-        footings.stone(start..mesh.indices.len(), [x, y]);
+        footings.point(start..mesh.indices.len(), [x, y]);
     }
+}
+
+/// A lens of rock split across a bed. Place the long edge along the
+/// contour and bury the whole back rim in the supporting triangle's
+/// plane. A small flat fracture catches light even on a vertical bank.
+fn outcrop(
+    mesh: &mut Architecture,
+    at: Point,
+    [sx, sy]: [f32; 2],
+    color: Color,
+    roll: impl Fn(u32) -> f32,
+) {
+    let p = Vec3::from(at);
+    let n = Vec3::new(-sx, 1., -sy).normalize();
+    let strike = Vec3::new(sy, 0., -sx).normalize();
+    let dip = strike.cross(n);
+    let half = 0.12 + 0.20 * roll(4);
+    let rise = half * (0.27 + 0.39 * roll(5));
+    let depth = half * (0.19 + 0.26 * roll(6));
+    let tilt = 0.34 * (roll(8) - 0.5);
+    let edge = std::array::from_fn::<_, 6, _>(|k| {
+        let salt = 9 + 2 * k as u32;
+        let angle = (k as f32 + 0.21 * roll(salt)) * std::f32::consts::TAU / 6.;
+        let (b, a) = angle.sin_cos();
+        let r = 0.85 + 0.15 * roll(salt + 1);
+        strike * (a * r * half) + dip * ((b + tilt * a) * r * rise)
+    });
+    let back = edge.map(|v| (p + v - n * depth).to_array());
+    let crown = 0.57 + 0.21 * roll(21);
+    let offset = 0.18 * (roll(22) - 0.5) * half;
+    let face = edge.map(|v| {
+        (p + v * crown + strike * offset + n * depth * (0.86 + 0.21 * v.dot(strike) / half))
+            .to_array()
+    });
+    mesh.join_as(&back, &face, tint(color, 0.72), Surface::Rock);
+    mesh.top_as(&face, color, Surface::Rock);
 }
 
 /// Fresh fracture faces catch the sun along a torn bank. Seat each
@@ -100,26 +141,48 @@ pub(crate) fn fragments(
     let palette = Palette::for_region(region(biome));
     footings.shards(&mut mesh, terrain, &palette, key);
     for (i, [x, y], depth) in cuts.posts() {
-        let id = grid::hash32(key ^ (i as u32).wrapping_mul(0x85eb_ca6b));
-        let roll = |salt| grid::unit(grid::hash32(id ^ salt));
-        if roll(1) > if depth < 0.65 { 0.38 } else { 0.14 } {
+        // Only one owner dresses the posts on a shared edge.
+        if !(-HALF..HALF).contains(&x) || !(-HALF..HALF).contains(&y) {
             continue;
         }
-        let [x, y] = [x + (roll(2) - 0.5) * 0.42, y + (roll(3) - 0.5) * 0.42];
-        let Some((ground, _)) = terrain.surface(x, y) else {
+        let id = grid::hash32(key ^ (i as u32).wrapping_mul(0x85eb_ca6b));
+        let roll = |salt| grid::unit(grid::hash32(id ^ salt));
+        let [x, y] = [x + (roll(2) - 0.5) * 0.46, y + (roll(3) - 0.5) * 0.46];
+        let Some((ground, [sx, sy])) = terrain.surface(x, y) else {
             continue;
         };
-        let size = 0.045 + 0.135 * roll(4).powi(3);
+        // The exposed ends of stone beds are long along the bank and
+        // still buried at the back. Only loose chips reach the floor.
+        let seam = sx.hypot(sy) > 1.35;
+        let chance = if seam {
+            0.67
+        } else if depth < 0.65 {
+            0.38
+        } else {
+            0.21
+        };
+        if roll(1) > chance {
+            continue;
+        }
+        let mut color = blend([0.29, 0.174, 0.098], palette.rock, roll(7));
+        if cuts.roof_at(&terrain.heights, [x, y]).is_some() {
+            color = tint(color, 0.54);
+        }
+        if seam {
+            outcrop(&mut mesh, [x, ground, y], [sx, sy], color, roll);
+            continue;
+        }
+        let size = 0.05 + 0.12 * roll(4).powi(3);
         let half = [
             size,
             size * (0.39 + 0.44 * roll(5)),
             size * (0.54 + 0.4 * roll(6)),
         ];
-        let color = blend([0.34, 0.216, 0.123], palette.rock, roll(7));
         // Fresh chips are angular. A broken five-sided rim and two
         // fracture points give ten hard faces without fitting the weathered
         // stone planes again for every chip from every earlier blast.
-        let (sin, cos) = (roll(8) * std::f32::consts::TAU).sin_cos();
+        let angle = roll(8) * std::f32::consts::TAU;
+        let (sin, cos) = angle.sin_cos();
         let at = |a: f32, b: f32, h: f32| {
             let (dx, dz) = (a * half[0], b * half[2]);
             [
@@ -147,4 +210,35 @@ pub(crate) fn fragments(
         }
     }
     mesh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steep_banks_hold_a_flat_fracture_with_its_back_buried() {
+        for (seed, slope @ [sx, sy]) in [[1.4, 0.], [-4., 2.], [0., -6.4], [3., 3.]]
+            .into_iter()
+            .enumerate()
+        {
+            let mut mesh = Architecture::default();
+            let p = Vec3::new(0.75, -1.6, -3.);
+            let normal = Vec3::new(-sx, 1., -sy).normalize();
+            outcrop(&mut mesh, p.to_array(), slope, [0.2; 3], |salt| {
+                grid::unit(grid::hash32(seed as u32 ^ salt))
+            });
+            let signed = |q| normal.dot(Vec3::from_array(q) - p);
+            let points = mesh.positions.as_chunks::<3>().0;
+            let (sides, face) = points.split_at(6 * 4);
+            for &[a, b, c, d] in sides.as_chunks::<4>().0 {
+                assert!(signed(a) < -0.01 && signed(d) < -0.01);
+                assert!(signed(b) > 0.01 && signed(c) > 0.01);
+            }
+            let [a, b, c] = [face[0], face[1], face[2]].map(Vec3::from_array);
+            let n = (b - a).cross(c - a).normalize();
+            assert!(n.dot(normal) > 0.94);
+            assert!(face.iter().all(|&q| n.dot(Vec3::from(q) - a).abs() < 1e-5));
+        }
+    }
 }

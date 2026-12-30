@@ -1154,3 +1154,32 @@ fn buffer_from_mesh(mesh: &MeshData) -> Result<BufferGeometry, GpuError> {
         .map_err(|err| GpuError(err.to_string()))?;
     Ok(geometry)
 }
+
+/// WGSL companion to [`set_shadow_payload`]. Include in a custom surface
+/// program and call `shadow_payload(s)` to recover the local four floats.
+pub const SHADOW_PAYLOAD_WGSL: &str = r#"
+fn shadow_payload(s:VertexOut)->vec4<f32> {
+    let world=(vec4(s.tangent.xyz,0.)*u.view).xyz;
+    return vec4((vec4(world,0.)*u.normal).xyz,s.tangent.w);
+}
+"#;
+
+/// Store four custom floats per position in the **unused** tangent slot.
+/// Share the same geometry handle with the depth pass and leave vertex colors
+/// disabled in the surface material. This keeps both passes on one three-rs
+/// geometry cache entry. Replaces any previous tangent data. Use only for
+/// rigid transforms and custom shaders that don't need authored tangents.
+/// With derivative normal mapping, keep the fourth component within ±0.5.
+pub fn set_shadow_payload(mesh: &mut BufferGeometry, data: Vec<f32>) -> Result<(), GpuError> {
+    let positions = mesh
+        .get_attribute("position")
+        .ok_or_else(|| GpuError("shadow payload needs positions".into()))?;
+    if data.len() != positions.count() * 4 {
+        return Err(GpuError(
+            "expected four shadow payload floats per position".into(),
+        ));
+    }
+    let attr = BufferAttribute::new(data, 4, false).map_err(|e| GpuError(e.to_string()))?;
+    mesh.set_attribute("tangent", Attribute::F32(attr));
+    Ok(())
+}

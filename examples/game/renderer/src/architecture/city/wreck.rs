@@ -203,6 +203,57 @@ impl Shop<'_> {
             .block(middle, size.map(|v| 0.5 * v), axes, of, 0.5, |_, _| true);
     }
 
+    /// Larger pieces share the simulation's footing and bearing height.
+    /// A broken cross-section, loose voussoirs and split joists disguise
+    /// the stair-shaped collider without hiding the edge of each step.
+    pub(super) fn broken_course(&mut self, p: CitySolid) {
+        let seed = grid::hash32(self.b.key ^ u32::from(p.member) ^ p.top.to_bits());
+        let mut draw = dice(seed);
+        let (w, d, h) = (p.x1 - p.x0, p.y1 - p.y0, p.top - p.base);
+        let [cx, cz] = [(p.x0 + p.x1) * 0.5, (p.y0 + p.y1) * 0.5];
+        let stone = self.b.trade == Trade::Hall || self.style == Style::Ashlar;
+        let (bed, slab) = if stone {
+            (of::ASHLAR, of::STONE)
+        } else {
+            (of::BRICKWORK, of::BRICK)
+        };
+        self.block([cx, p.base, cz], [w - 0.08, h - 0.028, d - 0.08], bed);
+        if !self.state.near() {
+            return;
+        }
+        for i in 0..12 {
+            let u = (i % 3) as f32 / 3. + 0.17;
+            let (x, z) = match i / 3 {
+                0 => (p.x0 + u * w, p.y0),
+                1 => (p.x0 + u * w, p.y1),
+                2 => (p.x0, p.y0 + u * d),
+                _ => (p.x1, p.y0 + u * d),
+            };
+            let n = if i < 6 { 0. } else { 0.25 * TAU };
+            let size = (if i < 6 { w } else { d }) * (0.16 + 0.15 * draw());
+            self.shard(
+                [x, p.base + 0.02 * draw(), z],
+                [size, 0.11 + 0.08 * draw(), 0.14 + 0.10 * draw()],
+                [n + 0.6 * (draw() - 0.5), 0.08 * draw()],
+                if i % 3 == 0 { of::CORE } else { slab },
+            );
+        }
+        // Lay the snapped plank across the exposed tread, flush on top.
+        let z = if cz < 0. { p.y1 - 0.16 } else { p.y0 + 0.16 };
+        self.beam(
+            [p.x0 + 0.055, p.top - 0.036, z],
+            [cx + 0.22 * w, p.top - 0.034, z + 0.06],
+            0.072,
+            of::OAK,
+        );
+        self.shard(
+            [cx + 0.29 * w, p.top - 0.078, z],
+            [0.25 * w, 0.066, 0.22],
+            [0.07, 0.018],
+            slab,
+        );
+    }
+
     /// The lowest courses of the walls outlast the storey that came down, some of them.
     pub(super) fn stumps(&mut self, floor: f32) {
         let of = if self.b.trade == Trade::Hall {
@@ -251,7 +302,7 @@ impl Shop<'_> {
         let deep = if collapse { self.b.depth } else { 1.1 };
         let mut draw = dice(key);
         // Dust and crumbs of mortar lie under the pieces.
-        let high = if collapse && y == 0. { 0.45 } else { 0.2 };
+        let high = if collapse { 0.105 } else { 0.2 };
         if y == 0. {
             self.heap([x, z], [0.55 * span, deep], high, key);
         }

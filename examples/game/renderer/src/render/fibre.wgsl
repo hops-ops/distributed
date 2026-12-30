@@ -2,8 +2,7 @@
 // pigment in the unused tangent so both passes can bind the same
 // buffers, as for stone. Undo the model and view transforms here.
 fn fibre_base(s:VertexOut,paint:vec4<f32>)->vec4<f32>{
-    let world=(vec4(s.tangent.xyz,0.)*u.view).xyz;
-    let dye=(vec4(world,0.)*u.normal).xyz;
+    let dye=shadow_payload(s).xyz;
     return paint*vec4(dye,1.);
 }
 

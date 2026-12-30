@@ -18,6 +18,7 @@ import {
 } from '#mobpit';
 import { drawFloor, drawStreet, floorAt, parkedRides, rideNear, type ParkedRide } from './map-city.ts';
 import { cityStanding, sameBytes } from './pieces.ts';
+import { guestCityTravel } from './coppercross.ts';
 import { host } from './host.ts';
 import { surveyableRoom } from './map-topography.ts';
 import { mapView } from './map-view.ts';
@@ -156,7 +157,7 @@ export function createMobPitPanels(options: {
 		return rideNear(parking.get(zone), lx, ly, radius)?.name
 			?? floorAt(lots, damage.get(zone), lx, ly, 0)?.lot.name
 			?? (Math.min(Math.abs(lx), Math.abs(ly)) < 3.06 ? 'Street' : 'Pavement');
-	});
+	}, host ? host.city : guestCityTravel(window.location.href));
 	const roomsField = (k: string) => roomsPanel.querySelector(`[data-k="${k}"]`) as HTMLElement;
 	const toasts = div('pit-toasts', topStack);
 	const rooms = new Map<string, RoomStatus>();

@@ -1,4 +1,5 @@
-import { softwareAdapter } from './frame-pacing.ts';
+/// <reference types="@webgpu/types" />
+import { softwareAdapter } from '@hops-ops/distributed/game';
 
 /**
  * Shaders translated side by side. The renderer asks for a pipeline in the frame
