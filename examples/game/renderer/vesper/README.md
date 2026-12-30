@@ -25,8 +25,8 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 21.9 MB once per page, 1.3 MB of it Kael's
-photographed skin and 0.8 MB his photographed denim. The ordinary GLBs
+The browser downloads about 21.6 MB once per page, 1.3 MB of it Kael's
+photographed skin and 35 kB his photographed denim. The ordinary GLBs
 remain available individually for asset tools and as a recovery path.
 
 The [loader](../src/render/avatar/package.rs) yields between decompression
