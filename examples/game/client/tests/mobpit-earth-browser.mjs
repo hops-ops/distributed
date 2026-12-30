@@ -10,8 +10,11 @@ const software = process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1';
 const pageOptions = { viewport: { width: 640, height: 360 }, deviceScaleFactor: software ? 0.25 : 1 };
 const timeout = software ? 240_000 : 150_000;
 
-async function join(h, name) {
-	const tab = await openPit(h, 'webgpu', name, road,
+async function join(h, name, late = false) {
+	// On SwiftShader a running world can starve a second context's shader
+	// validation. Keep both players rendering on independent software GPUs.
+	const player = late && software ? await h.newBrowser() : h;
+	const tab = await openPit(player, 'webgpu', name, road,
 		{ world: 'habitats', season: 'summer', weather: 'fair', hour: '15', grass: 'lush' },
 		p => p.setDefaultTimeout(software ? 90_000 : 60_000), pageOptions);
 	const { page } = tab;
@@ -44,7 +47,7 @@ async function join(h, name) {
 			chartDepth: () => {
 				const { minX, minY, cell, nx } = pit.pures.terrain({ seed, x: roomX, y: roomY });
 				const index = ((4.5 - minY) / cell) * nx + (-0.5 - minX) / cell;
-				return Math.abs(chart().earth.find(([k]) => k === index)[1]);
+				return Math.abs(chart()?.earth?.find(([k]) => k === index)?.[1] ?? 0);
 			},
 			ground: () => pit.pures.floorPatch({ seed, roomX, roomY, x: -0.5, y: 4.5, radius: 0, rings: 1, segments: 4 })[0],
 			report: () => Array.from(cuts() ?? [])
@@ -114,12 +117,15 @@ test('orbit and first-person charges cut the same road for both players', { time
 			shots: window.earth.shots, ground: window.earth.ground(), report: window.earth.report()
 		}));
 		assert.equal(shots.length, 1);
+		// Collision updates on receipt of the replica. The map samples the
+		// displayed mesh, which can still be on the previous frame.
+		await page.waitForFunction(() => window.earth.chartDepth() > 0);
 		const lost = await page.evaluate(() => window.earth.chartDepth());
 		assert.ok(Math.abs(before - ground - lost) < 1e-4);
 		assert.ok(Math.hypot(shots[0].x + 0.5, shots[0].y - 4.5) < 0.12);
 		assert.ok(report.length > 0 && report.length < 256);
-		const late = await join(h, 'Survey');
-		await late.page.waitForFunction(z => window.earth.ground() === z, ground);
+		const late = await join(h, 'Survey', true);
+		await late.page.waitForFunction(z => window.earth.ground() === z && window.earth.chartDepth() > 0, ground);
 		assert.deepEqual(await late.page.evaluate(() => window.earth.report()), report);
 		assert.deepEqual(await late.page.evaluate(() => window.earth.shots), []);
 		assert.equal(await late.page.evaluate(() => window.earth.chartDepth()), lost);
@@ -258,7 +264,7 @@ test('two players share a walkable roof and a tunnel until a charge breaks the r
 		await page.keyboard.press('Shift+KeyZ');
 		await page.waitForFunction(() => window.earth.shots.length && window.earth.report().length);
 		const entrance = await page.evaluate(() => window.earth.report());
-		const late = await join(h, 'Hiker');
+		const late = await join(h, 'Hiker', true);
 		const same = async tab => tab.waitForFunction(expected => {
 			const actual = window.earth.report();
 			return actual.length === expected.length && actual.every((v, i) => v === expected[i]);

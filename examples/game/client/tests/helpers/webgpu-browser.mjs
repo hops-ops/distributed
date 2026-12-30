@@ -14,11 +14,11 @@ const CLIENT = fileURLToPath(new URL('../../', import.meta.url));
 export async function startBrowserPit() {
 	const server = await startPit('mobpit');
 	let vite;
-	let browser;
+	const browsers = [];
 	let cacheDir;
 	async function stop() {
 		try {
-			await browser?.close();
+			await Promise.all(browsers.map(browser => browser.close()));
 		} finally {
 			try {
 				// Closing Vite awaits its dependency optimizer and pending requests.
@@ -58,22 +58,23 @@ export async function startBrowserPit() {
 			}
 		}
 		await vite.listen();
-		browser = await chromium.launch({
-			channel: 'chromium',
-			executablePath: process.env.MOBPIT_CHROMIUM,
-			headless: true,
-			args: webGpuArgs(process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')
-		});
-		browser.on('context', context => context.on('console', message => {
-			if (message.text().includes('Mob Pit WebGPU renderer failed')) console.warn(message.text());
-		}));
 		const url = `http://127.0.0.1:${port}`;
-		return {
-			server,
-			browser,
-			url,
-			stop
-		};
+		// An independent player can have its own GPU process while sharing
+		// the server and its celld store with the other players.
+		async function newBrowser() {
+			const browser = await chromium.launch({
+				channel: 'chromium',
+				executablePath: process.env.MOBPIT_CHROMIUM,
+				headless: true,
+				args: webGpuArgs(process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')
+			});
+			browsers.push(browser);
+			browser.on('context', context => context.on('console', message => {
+				if (message.text().includes('Mob Pit WebGPU renderer failed')) console.warn(message.text());
+			}));
+			return { server, browser, url };
+		}
+		return { ...await newBrowser(), newBrowser, stop };
 	} catch (error) {
 		try {
 			await stop();
