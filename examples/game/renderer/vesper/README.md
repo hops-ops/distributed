@@ -263,7 +263,9 @@ around the hairline, get sparser over a centimetre, but for the forehead of a
 fade, and lie the way of the nearest locks. The locks become the dark inside. This
 takes at most 120,000 triangles a haircut and 12 MB of memory, and nothing of the
 download: a guide says how long the hair on it gets, and how tightly it curls. The
-pit and the software renderer never grow it. Contrast between hairs fades where
+pit and the software renderer never grow it. Their programs do not hold the code for it
+either (`STAGE` in [`surface.wgsl`](../src/render/avatar/surface.wgsl)): its mere size
+took a millisecond of a frame with 24 players. Contrast between hairs fades where
 they are thinner than a pixel.
 
 While the figure moves, only a part of the ribbons is drawn, and each is wider. They are

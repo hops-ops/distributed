@@ -91,7 +91,7 @@ var<private> vesper_glow:vec3<f32>;
 
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let kind=u.custom[7].x;
-    let grown=kind==5. && u.custom[7].y>=2.;
+    let grown=STAGE && kind==5. && u.custom[7].y>=2.;
     let single=s.uv.x<0. && !grown;
     // The opaque path resets alpha after its discard test. Preserve the
     // filtered mask for multisample coverage in the output hook.
@@ -210,7 +210,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             if grown {vesper_facing=smoothstep(-.45,0.,dot(normalize(s.tangent.xyz),normalize(-s.view_position)));}
             color*=mix(.4,1.,vesper_facing);
             if grown {color*=.72;}
-            if kind==4. && u.custom[7].y==2. {
+            if STAGE && kind==4. && u.custom[7].y==2. {
                 if cut!=12. {
                     vesper_facing=.15;
                     // One that faces the lamp is a stripe between darker hairs.
