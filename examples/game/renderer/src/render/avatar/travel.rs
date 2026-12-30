@@ -349,7 +349,7 @@ impl Travel {
         let t = ride.progress;
         let path = ride.path();
         let body = Posture::new(path, ride.pilot, ride.ignition);
-        let turning = ramp(0., 0.17, t);
+        let turning = ramp(0., 0.131, t);
         let local = Q::from_rotation_y(path.yaw());
         let waist = self.rest.y * self.stature[1];
         let at = path.hips(waist);
@@ -394,7 +394,7 @@ impl Travel {
             let reach = if s < 0. {
                 ramp(0., 0.131, t)
             } else {
-                ramp(0.04, 0.263, t)
+                ramp(0.041, 0.146, t)
             };
             blend(side.shoulder, collar, reach)?;
             blend(side.arm, upper, reach)?;

@@ -121,9 +121,13 @@ impl Climb {
         let duck = self.duck();
         let yaw = self.yaw();
         let shoulder = 0.09 + 0.214 * duck;
+        // Look over the right shoulder of the reach while the left arm
+        // rises along the jamb. Clear the forearm before leaning inside.
+        let lean = ramp(0.034, 0.168, t) * (1. - ramp(0.281, 0.443, t));
+        let lean = lean * if self.heli() { 0.216 } else { 0.118 };
         let head = self.hips(0.94)
             + v(
-                shoulder * yaw.cos(),
+                shoulder * yaw.cos() + lean,
                 0.68 - 0.092 * duck,
                 -shoulder * yaw.sin(),
             );
@@ -131,8 +135,10 @@ impl Climb {
         let latch = ramp(0., 0.146, t) * (1. - ramp(0.185, 0.36, t));
         let step = ramp(0.20, 0.39, t) * (1. - ramp(0.47, 0.73, t));
         let pull = ramp(0.608, 0.794, t) * (1. - ramp(0.835, 1., t));
-        let look =
-            yaw - if self.heli() { 0.447 } else { 0.189 } * latch - 0.305 * step - 0.666 * pull;
+        let look = yaw + lean * 1.13
+            - if self.heli() { 0.447 } else { 0.189 } * latch
+            - 0.305 * step
+            - 0.666 * pull;
         let pitch = -0.203 - 0.355 * latch - 0.406 * step - 0.286 * pull;
         (head.lerp(super::eye(self.kind), settle), look, pitch)
     }
@@ -214,13 +220,33 @@ impl Climb {
         (sole, angle)
     }
 
+    /// Independent right and left finger closure. The latch is already
+    /// held while the other hand is on its way up to the grab rail.
+    pub fn fingers(self, ignition: Ignition) -> [f64; 2] {
+        let t = self.t;
+        let latch = ramp(0.119, 0.16, t) * (1. - ramp(0.181, 0.257, t));
+        let pull = ramp(0.438, 0.522, t) * (1. - ramp(0.871, 0.939, t));
+        let rail = ramp(0.202, 0.261, t) * (1. - ramp(0.517, 0.617, t));
+        let release = arch(ignition.reach);
+        [
+            latch + pull + ramp(0.943, 0.998, t),
+            rail + ramp(0.683, 0.806, t) * (1. - 0.78 * release),
+        ]
+    }
+
     /// A fixed handhold just aft of the door, and two latches attached
     /// to its moving leaf. Work in the same hinge space as the geometry.
     pub fn hand(self, side: f64, panel: V) -> V {
         let t = self.t;
         if side > 0. {
             let rise = ramp(0.377, 0.509, t);
-            let hold = jamb(self.kind).lerp(overhead(self.kind), rise);
+            // Lift on the outside of the rear window, then reach in.
+            // Blending a hanging arm directly to the rail sends the
+            // fingertips through the cabin halfway up the swing.
+            let lift = ramp(0.103, 0.256, t);
+            let start = self.waiting() + v(-0.226, 0.947, -0.119);
+            let approach = start.lerp(jamb(self.kind), lift) + v(-0.059, 0.101, 0.114) * arch(lift);
+            let hold = approach.lerp(overhead(self.kind), rise);
             let let_go = ramp(0.517, 0.711, t);
             // Pass on the door side of the seat bolster and headrest.
             let clear = seat(self.kind) + v(0.187, 0.366, 0.072);
@@ -285,6 +311,33 @@ mod tests {
         assert_eq!(ignition(Phase::Stopping, 0).angle, 0.);
         assert_eq!(cold.lerp(idle, 0.5).reach, 0.5);
     }
+    #[test]
+    fn the_left_hand_stays_outside_the_rear_window_until_it_grips_the_rail() {
+        for kind in [Kind::Helicopter, Kind::Plane] {
+            let mut path = Climb {
+                kind,
+                t: 0.,
+                from: V::ZERO,
+            };
+            for tick in 0..=26 {
+                path.t = tick as f64 * 0.01;
+                let hand = path.hand(1., V::ZERO);
+                let widest =
+                    super::super::fuselage::skin_point(kind, hand.x, std::f64::consts::FRAC_PI_2);
+                assert!(hand.z > widest.z + 0.054, "{kind:?} at {tick}%");
+            }
+            for (t, grip) in [
+                (0.17, [1., 0.]),
+                (0.265, [0., 1.]),
+                (0.64, [1., 0.]),
+                (1., [1., 1.]),
+            ] {
+                path.t = t;
+                assert_eq!(path.fingers(Ignition::default()), grip);
+            }
+        }
+    }
+
     #[test]
     fn the_pilot_turns_into_the_seat_after_reaching_around_the_door() {
         for (kind, rear) in [(Kind::Helicopter, -0.10), (Kind::Plane, -0.50)] {
@@ -384,12 +437,15 @@ mod tests {
             assert_eq!(path.hips(0.94), path.from + V::Y * 0.94);
             assert!(path.yaw() > 1.5);
             let panel = seat(kind) + v(0.3, 0.4, 0.);
-            assert!(path.hand(1., panel).distance(jamb(kind)) < 1e-5);
+            assert!(path.hand(1., panel).y < jamb(kind).y - 0.5);
             for tick in 0..=100 {
                 path.t = tick as f64 * 0.01;
                 let (left, _) = path.sole(1.);
                 let (right, _) = path.sole(-1.);
                 assert!(left.y >= 0. && right.y >= 0.);
+                if (26..=37).contains(&tick) {
+                    assert!(path.hand(1., panel).distance(jamb(kind)) < 1e-5);
+                }
                 if (42..=52).contains(&tick) {
                     assert!(left.distance(path.step(1.)) < 0.001);
                 }

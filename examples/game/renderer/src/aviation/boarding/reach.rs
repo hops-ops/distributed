@@ -183,6 +183,60 @@ mod tests {
         rig_fixture,
     };
     #[test]
+    fn the_grab_rail_arm_clears_the_first_person_camera() {
+        for name in ["kael", "lyra"] {
+            let (rig, rest, _) = rig_fixture::player(name);
+            let mirror = v(-1., 1., 1.);
+            let arm = Arm {
+                rig: &rig,
+                side: 1.,
+                knuckle: rig.knuckle * mirror,
+                edge: rig.blade * mirror,
+            };
+            for kind in [Kind::Helicopter, Kind::Plane] {
+                let [x, z] = kind.door();
+                let mut path = Climb {
+                    kind,
+                    t: 0.,
+                    from: v(x.into(), 0., z.into()),
+                };
+                for scale in [V::ONE, v(0.885, 0.934, 0.903), v(1.154, 1.088, 1.13)] {
+                    for tick in 15..=51 {
+                        path.t = tick as f64 / 100.;
+                        let at = path.hips(rest.y * scale.y);
+                        let body = Posture::new(path, Pilot::default(), Ignition::default());
+                        let mut pose = Frame {
+                            hips: V::ZERO,
+                            q: [Q::IDENTITY; NAMES.len()],
+                        };
+                        pose.q[1..=3].fill(body.spine);
+                        pose.q[10..14].copy_from_slice(&body.solve(&arm, at, scale));
+                        let (p, q) = rig_fixture::hand(&rig, 1, &pose, V::ZERO);
+                        let local = |point: V| {
+                            let r = point * scale;
+                            at + Q::from_rotation_y(path.yaw()) * v(r.z, r.y, -r.x)
+                        };
+                        let wrist = local(p);
+                        let elbow = local(p - q * pose.q[13].inverse() * rig.fore[1]);
+                        let (eye, _, _) = path.view();
+                        let v = elbow - wrist;
+                        let closest =
+                            wrist + v * ((eye - wrist).dot(v) / v.length_squared()).clamp(0., 1.);
+                        let distance = closest
+                            .distance(eye)
+                            .min(local(p + q * arm.station()).distance(eye));
+                        // Allow room for the open fingers and camera near plane.
+                        assert!(
+                            distance > 0.17,
+                            "{name} {kind:?} {scale:?} at {tick}% came within {distance:.3} m"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn both_pilots_grasp_the_latch_jamb_pull_and_controls() {
         for name in ["kael", "lyra"] {
             let (rig, rest, _) = rig_fixture::player(name);

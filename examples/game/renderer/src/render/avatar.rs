@@ -689,9 +689,7 @@ impl Avatar {
             &self.wardrobe.template.playback,
             scene,
             armed || self.travel.firearm.is_some(),
-            entity
-                .pilot
-                .map(|s| super::flight::ramp(0.09, 0.26, s.progress)),
+            entity.pilot.map(|ride| ride.path().fingers(ride.ignition)),
         )?;
         self.twist.decode(scene)?;
         self.travel.animate(
