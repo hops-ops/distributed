@@ -24,7 +24,7 @@ const HEM = 0.923,
 // is raised as far as the seam allowance under it. A free edge turns around
 // and shows its inside. A side under another panel runs on beneath it.
 const FAR = 0.03;
-// Texture tiles in a metre. A tile of twill has 64 threads, 0.4 mm apart.
+// Texture tiles in a metre.
 const TILES = 37.5;
 const finish = {
 	lap: [[0, -0.0012], [0.0004, 0.0013], [0.0019, 0.0021], [0.0093, 0.002], [0.0128, 0.0003]],
@@ -41,7 +41,8 @@ const single = 0.0053,
 const coordinate = {
 	lap: (d) => min(FAR, max(0, d)),
 	edge: (d) => min(FAR, max(0, d) + single),
-	free: (d) => min(FAR, max(0, d) + single),
+	// Its turn dips toward 0, where cloth is rubbed.
+	free: (d) => min(FAR, (d < 0 ? 3 * d : d) + single),
 	under: (d) => 2 * FAR - min(FAR, max(0, d)),
 	none: () => FAR
 };
@@ -168,7 +169,8 @@ export function trucker(k) {
 				const relief = a.lift < 0 || b.lift < 0 ? min(a.lift, b.lift) : max(a.lift * lap, b.lift);
 				mesh.position.push(p.addScaledVector(n, lift + relief));
 				mesh.pull.push(pull(u, v, p));
-				mesh.uv.push(TILES * (a.d - wide[j].at(-1).d / 2), TILES * b.d);
+				// A mirrored panel is cut from the same cloth, not from its reflection.
+				mesh.uv.push((flip ? -1 : 1) * TILES * (a.d - wide[j].at(-1).d / 2), TILES * b.d);
 				const near = [
 					sewn && lap < 0.5 ? 2 * FAR - min(FAR, max(0, a.to)) : coordinate[right](a.to),
 					coordinate[left](a.from),
@@ -407,12 +409,13 @@ export function trucker(k) {
 			14,
 			{ right: 'lap', bottom: 'lap', top: 'under', flip }
 		);
-		// The placket: a band of two layers from the waistband to the collar.
+		// The placket: a band of two layers from the waistband to the collar,
+		// higher than the hem of the yoke that ends beneath it.
 		panel(
 			sewnOn(cut(flatLine(edge(BAND), placket(BAND), BAND), collarSeam(edge(THROAT), throat), line(edge, BAND, neckline(edge(THROAT))), line(placket, BAND, neckline(throat)))),
 			3,
 			40,
-			{ left: 'free', right: 'edge', bottom: 'under', top: 'under', lift: 0.0018, flip }
+			{ left: 'free', right: 'edge', bottom: 'under', top: 'under', lift: 0.0027, flip }
 		);
 		// The pocket bag shows as a pointed line of stitches below its flap.
 		panel(
@@ -550,7 +553,7 @@ export function trucker(k) {
 				.addScaledVector(arrive, w3 - w2);
 		};
 		const flip = side > 0;
-		panel((u, v) => sleeve(start + tau * u, cuffed * v), 36, 74, { left: 'under', right: 'lap', bottom: 'under', top: 'under', flip, pull: (u, v, p) => mix(held(p), 1, smooth(v * 2.6)) });
+		panel((u, v) => sleeve(start + tau * u, cuffed * v), 36, 74, { left: 'under', right: 'lap', bottom: 'under', top: 'under', flip, pull: (u, v, p) => mix(held(p), 1, smooth(v * 5)) });
 		// The cuff closes over itself behind the wrist, below a short placket.
 		const lapped = 0.42;
 		panel(
@@ -637,14 +640,8 @@ export function trucker(k) {
 		part.name = name;
 		ctx.bind(part);
 	};
-	// Light hardly reaches the armpits, where a lowered arm folds the seam.
-	const pits = sides.map((side) => on(side * flank, PIT));
-	const dye = new T.Color(neutral).r;
-	const shaded = mesh.position.flatMap((p) => {
-		const c = dye * (1 - 0.65 * bell(min(...pits.map((pit) => pit.distanceTo(p))) / 0.045));
-		return [c, c, c];
-	});
-	sew('coat_4_Shell_Textile', finished('coat_5_Shell_Textile'), mesh, shaded, {
+	const dyed = mesh.position.flatMap(() => new T.Color(neutral).toArray());
+	sew('coat_4_Shell_Textile', finished('coat_5_Shell_Textile'), mesh, dyed, {
 		uv: float(mesh.uv, 2),
 		seam: float(mesh.seam, 1)
 	});

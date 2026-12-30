@@ -163,11 +163,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         // was photographed in, so another one takes only its light and dark,
         // and a pale one little of that: it is near white cotton already.
         if EMISSIVE_MAP {
-            let cloth=vesper_fabric(s);
-            let worn=mix(2.*vesper_luma(cloth),1.,min(1.4*vesper_luma(color),1.));
-            color*=select(vec3(worn),2.*cloth,pigment.w==8.);
+            // The photograph fades less than worn denim does, so deepen it.
+            let cloth=pow(2.*vesper_fabric(s),vec3(1.6));
+            let worn=mix(vesper_luma(cloth),1.,min(1.4*vesper_luma(color),1.));
+            color*=select(vec3(worn),cloth,pigment.w==8.);
         }
-        color=mix(color,max(color,vec3(.4,.42,.44)),vesper_weave.cotton);
+        // Rubbed cloth is white thread by thread: the ribs run on through it.
+        let thread=base.g/max(s.color.g,.01);
+        color=mix(color,max(color,vec3(.66,.69,.72)*thread),vesper_weave.cotton);
         // Thread is sewn in after the dye.
         color=mix(color,vesper_weave.thread.rgb,vesper_weave.thread.a);
     }

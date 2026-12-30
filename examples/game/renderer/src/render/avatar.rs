@@ -755,6 +755,7 @@ impl Avatar {
         } else if let Some(reach) = entity.reach {
             self.travel.pull(scene, reach)?;
         }
+        let sleeves = self.travel.sleeves(scene)?;
         self.twist.apply(scene)?;
         self.trail
             .lift(scene, if reduced { 0. } else { flying }, self.lean, clock)?;
@@ -852,6 +853,9 @@ impl Avatar {
                     ((entity.wear >> (4 * piece as u32)) & 15) as f32
                 };
                 dynamics::uniforms(&shape, u, time);
+                if u[8][3] == 32. {
+                    u[10..12].copy_from_slice(&sleeves);
+                }
             }
         }
         Ok(())
