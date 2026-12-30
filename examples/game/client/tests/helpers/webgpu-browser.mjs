@@ -182,10 +182,13 @@ export async function openPit(harness, renderer, name, zone, params = {}, before
 	const path = renderer === 'webgpu' ? '/mobpit/webgpu/' : '/mobpit/';
 	const query = new URLSearchParams({ name, zone, ...params });
 	await beforeNavigation?.(page);
-	await page.goto(`${harness.url}${path}?${query}`);
+	await page.goto(`${harness.url}${path}?${query}`, { waitUntil: 'commit' });
+	// The first page has a new Vite serve all of its modules, and then the game begins. On a
+	// busy machine the modules alone have taken more than half a minute.
 	await page.waitForFunction(
 		() =>
-			(window.mobpit?.pit?.hello() && window.mobpit?.pit?.me()?.predicted) || document.querySelector('#webgpu-status')?.hidden === false
+			(window.mobpit?.pit?.hello() && window.mobpit?.pit?.me()?.predicted) || document.querySelector('#webgpu-status')?.hidden === false,
+		null, { timeout: 60_000 }
 	);
 	const failure = await page.evaluate(() => {
 		const status = document.querySelector('#webgpu-status');
