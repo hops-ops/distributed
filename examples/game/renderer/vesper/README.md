@@ -173,16 +173,21 @@ zero. The shader works out how much of each pixel the hair in the middle covers,
 so it gets faint instead of flickering, and it is gone where a pixel is wider
 than 2 mm. Locks fray by their height above the skin.
 
-In the creator the ribbons on the locks are only guides. The renderer
-[grows a full head of hair](../src/hair.rs) along them the first time it shows a
-haircut: for most cuts 4,000 to 10,000 ribbons, one to seven millimetres wide
-with three to fifteen hairs each, which turn to face the camera. Short hairs root
-in the skin around the hairline, get sparser over a centimetre and lie the way of
-the nearest locks. The locks become the dark inside. This takes at most 120,000
-triangles a haircut and 12 MB of memory, and nothing of the download: a guide
-says how long the hair on it gets, and how tightly it curls. The pit and the
-software renderer never grow it. Contrast between hairs fades where they are
-thinner than a pixel.
+In the creator the ribbons on the locks are only guides. The renderer [grows a
+full head of hair](../src/hair.rs) along them the first time it shows a haircut:
+for most cuts 4,000 to 10,000 ribbons, one to seven millimetres wide with three to
+fifteen hairs each, which turn to face the camera. Short hairs root in the skin
+around the hairline, get sparser over a centimetre, but for the forehead of a
+fade, and lie the way of the nearest locks. The locks become the dark inside. This
+takes at most 120,000 triangles a haircut and 12 MB of memory, and nothing of the
+download: a guide says how long the hair on it gets, and how tightly it curls. The
+pit and the software renderer never grow it. Contrast between hairs fades where
+they are thinner than a pixel.
+
+All lamps of the fitting room shine on this hair, and one behind the head lights up
+its edge. It casts no shadow itself: the whole locks do, 6,000 to 28,000 triangles in
+each of the six maps, and so each hair looks for the lamps from the outside of its
+lock.
 
 Both WebGPU views use alpha-to-coverage on all hair with 4× multisampling, and
 write depth, so nothing has to be sorted. Light
@@ -273,10 +278,11 @@ of silk; **Moonlight** a cold lamp behind 160 cm of cloth and a warm bulb.
   the room only shows the picture until something changes. With reduced motion it
   begins after 0.3 s.
 - **While it moves** the figure gets what the device keeps up with. The creator has
-  the pit's own [frame pacing](../../client/src/mobpit/frame-pacing.ts): when
+  the pit's own [frame pacing](../../../../js/src/game/frame-pacing.ts): when
   frames take longer than 36 ms, or the queue is full, a moving frame has fewer
   pixels, 1 million at the least, and at the least it goes without the four maps of
-  the fill as well. A still always has all of both.
+  the fill as well, and with the hair of the pit. A still always has all of them. A
+  haircut that nobody has seen yet grows then, once.
 
 A shader that mirrors the key can ask `softbox(place, ray)`, both in world space.
 Times the colour of the key it is what a mirror shows that way: a rectangle with a

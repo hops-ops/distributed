@@ -8,15 +8,6 @@
 //! width from everywhere.
 use glam::{Vec2, Vec3};
 
-/// Triangles for one haircut. The ponytail goes with the crown of the braid.
-pub fn budget(name: &str) -> usize {
-    match name {
-        "Flyaways_1" => 75_000,
-        "Flyaways_4" => 45_000,
-        _ => 120_000,
-    }
-}
-
 /// Where the first hairs are, in millimetres from the hairline.
 const REACH: f32 = -6.;
 /// Short hairs on a square metre of skin.
@@ -28,6 +19,8 @@ const HAIRS: f32 = 6.;
 /// Joints for a metre of straight hair, and the angle that takes one more.
 const JOINTS: f32 = 35.;
 const BEND: f32 = 0.22;
+/// Joints for a turn of a curl.
+const TURN: f32 = 10.;
 
 /// The attributes of a mesh that matter here. Everything is in metres.
 pub struct Ribbons<'a> {
@@ -156,7 +149,7 @@ impl Lock {
                 let turn = (b.at - a.at).angle_between(c.at - b.at);
                 let turn = if turn.is_finite() { turn } else { 0. };
                 let coil = if lock.curl.x > 0. {
-                    8. / lock.curl.y
+                    TURN / lock.curl.y
                 } else {
                     JOINTS
                 };
@@ -295,12 +288,18 @@ impl Hair {
         let wander = 0.0016 * mix(0.4, 1., loose);
         let stray = Vec3::new(dice.around(), dice.around(), dice.around()) * 0.012 * loose.powi(4);
         let [from, to] = [start, start + length].map(|arc| lock.at(arc.clamp(0., total)).joints);
-        let n = ((to - from).ceil() as usize).max(3);
+        // A curl goes on past the ends of its lock, and needs its joints there too.
+        let n = if curly {
+            length * TURN / lock.curl.y
+        } else {
+            to - from
+        };
+        let n = (n.ceil() as usize).max(3);
         let mut joints = Vec::with_capacity(n + 1);
         for i in 0..=n {
             let t = i as f32 / n as f32;
             // Closer together where the lock bends. Past its ends there is no lock.
-            let arc = if start < 0. || start + length > total {
+            let arc = if curly || start < 0. || start + length > total {
                 start + length * t
             } else {
                 lock.arc(mix(from, to, t))
@@ -421,15 +420,18 @@ impl Hair {
                 let inside = blend(&|i| scalp.inside[i]);
                 let near = blend(&|i| corners[i].1);
                 let above = blend(&|i| corners[i].2);
+                let root = point(&|i| scalp.position[i].into());
                 // Thin at the hairline, not on shaved skin, and rarely where
-                // nobody will see it.
+                // nobody will see it. A fade is for the sides: over the forehead
+                // the hair begins at the hairline.
+                let shaved = mix(0.014, 0.05, smooth(0.03, 0.07, root.z));
+                let under = inside > 16. && near < 0.004;
                 if dice.roll() > smooth(-3., 9., inside + 5. * dice.around())
-                    || dice.roll() < smooth(0.004, 0.014, near)
-                    || (inside > 16. && dice.roll() < if above > 0.006 { 0.95 } else { 0.6 })
+                    || dice.roll() < smooth(0.004, shaved, near)
+                    || (under && dice.roll() < if above > 0.006 { 0.95 } else { 0.6 })
                 {
                     continue;
                 }
-                let root = point(&|i| scalp.position[i].into());
                 let out = point(&|i| scalp.normal[i].into()).normalize_or_zero();
                 let mut way = point(&|i| corners[i].0);
                 way = (way - out * way.dot(out)).normalize_or_zero();

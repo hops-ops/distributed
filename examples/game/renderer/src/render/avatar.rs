@@ -46,8 +46,6 @@ pub(super) struct Programs {
     white: Arc<Texture>,
     flat: Arc<Texture>,
     shading: Shading,
-    /// Whether every hair is drawn, which only the creator can pay for.
-    portrait: bool,
     /// Whether the renderer has to mix in the haze.
     fog: bool,
 }
@@ -57,11 +55,6 @@ impl Programs {
     /// pass on software WebGPU, with a single set of texture bindings.
     pub(super) fn standard(&mut self) {
         self.shading = Shading::Standard;
-    }
-
-    /// For a camera that looks at a single head.
-    pub(super) fn portrait(&mut self) {
-        self.portrait = true;
     }
 
     /// On software adapters use albedo and room light for gameplay.
@@ -202,7 +195,6 @@ impl Programs {
             white: plain([255; 4]).map_err(error)?,
             flat: plain([128, 128, 255, 255]).map_err(error)?,
             shading: Shading::Full,
-            portrait: false,
             fog: buffers.is_empty(),
         })
     }
@@ -476,6 +468,14 @@ impl Avatar {
         faces.any(|weights| weights.len() == 14 && weights[1] > 0.02)
     }
 
+    /// Draw every hair, which only the creator can pay for, or the ribbons of the pit.
+    pub(super) fn portrait(&mut self, every: bool) {
+        if self.wardrobe.portrait != every {
+            self.wardrobe.portrait = every;
+            self.outfit = None;
+        }
+    }
+
     fn dress(&mut self, scene: &mut Scene, outfit: Outfit) -> Result<(), String> {
         if self.outfit == Some(outfit) {
             return Ok(());
@@ -504,18 +504,18 @@ impl Avatar {
                     self.index,
                     outfit.physique,
                 )?;
-                self.wardrobe.compact_mesh(&mut mesh.geometry)?;
                 let kind = outfit.fabric(&node.name);
-                if self.wardrobe.portrait() && kind == 5. {
-                    self.wardrobe.grow(&node.name, mesh)?;
+                if kind == 5. {
+                    self.wardrobe.comb(&node.name, mesh)?;
                 }
+                self.wardrobe.compact_mesh(&mut mesh.geometry)?;
                 let properties = Arc::make_mut(&mut mesh.materials[0]).properties_mut();
                 if matches!(node.name.as_str(), "Face" | "Toes") || node.name.starts_with("Body_") {
                     properties.color = skin;
                 }
                 properties.vertex_uniforms[6] = outfit.pigment(&node.name);
                 properties.vertex_uniforms[7][0] = kind;
-                let portrait = self.wardrobe.portrait()
+                let portrait = self.wardrobe.portrait
                     && ((4. ..=5.).contains(&kind) || node.name.starts_with("Hairline"));
                 properties.vertex_uniforms[7][1] = if portrait {
                     2.

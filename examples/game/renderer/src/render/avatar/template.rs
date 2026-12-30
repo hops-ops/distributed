@@ -3,7 +3,7 @@
 use super::super::{Attribute, BufferAttribute, BufferGeometry, Matrix4, Mesh, Vector3};
 use super::ears::{thickness, THICK};
 use super::{error, patterns, playback, Arc, NodeKind, Object3D, Outfit, Programs, Scene};
-use crate::hair::{budget, Hair, Ribbons, Scalp};
+use crate::hair::{Hair, Ribbons, Scalp};
 use distributed_game_three::three_rs_wasm::{gltf::GltfInstance, scene::Node};
 use std::{
     cell::RefCell,
@@ -74,11 +74,11 @@ impl Template {
         }))
     }
 
-    fn geometry(&self, name: &str) -> Result<&BufferGeometry, String> {
+    fn mesh(&self, name: &str) -> Result<&Mesh, String> {
         for &id in &self.meshes {
             let node = self.scene.get(id).map_err(error)?;
-            if let (true, Some(geometry)) = (node.name == name, node.geometry()) {
-                return Ok(geometry);
+            if let (true, NodeKind::Mesh(mesh)) = (node.name == name, &node.kind) {
+                return Ok(mesh);
             }
         }
         Err(format!("no {name} in the model"))
@@ -111,6 +111,7 @@ impl Template {
             program: program.clone(),
             shadows,
             shown: Vec::new(),
+            portrait: false,
         };
         for &source in &self.animated {
             wardrobe.part(scene, source)?;
@@ -130,6 +131,15 @@ fn floats<const N: usize>(from: &BufferGeometry, name: &str) -> Result<Vec<[f32;
         }
     }
     Ok(values)
+}
+
+/// Triangles for one haircut. The ponytail goes with the crown of the braid.
+fn budget(name: &str) -> usize {
+    match name {
+        "Flyaways_1" => 75_000,
+        "Flyaways_4" => 45_000,
+        _ => 120_000,
+    }
 }
 
 fn grown(
@@ -260,6 +270,7 @@ pub(super) struct Wardrobe {
     program: Programs,
     shadows: bool,
     pub shown: Vec<Object3D>,
+    pub portrait: bool,
 }
 
 impl Wardrobe {
@@ -270,25 +281,27 @@ impl Wardrobe {
         Ok(())
     }
 
-    pub fn portrait(&self) -> bool {
-        self.program.portrait
-    }
-
-    /// Put every hair in the place of the ribbons on the locks (src/hair.rs).
-    pub fn grow(&self, name: &str, mesh: &mut Mesh) -> Result<(), String> {
-        let mut last = self.template.hair.borrow_mut();
-        if last[0].0 != name {
-            last.swap(0, 1);
-        }
-        if last[0].0 != name {
-            let ribbons = self.template.geometry(name)?;
-            let hair = grown(ribbons, self.template.geometry("Face")?, budget(name))?;
-            last[0] = (name.into(), Arc::new(hair));
-        }
-        mesh.geometry = last[0].1.clone();
-        // The shader draws these hairs, and not a picture of a lock.
-        let properties = Arc::make_mut(&mut mesh.materials[0]).properties_mut();
-        properties.map = Some(self.program.white.clone());
+    /// The ribbons on the locks, or in a portrait every hair (src/hair.rs). The shader
+    /// draws these hairs, and needs no picture of a lock.
+    pub fn comb(&self, name: &str, mesh: &mut Mesh) -> Result<(), String> {
+        let ribbons = self.template.mesh(name)?;
+        let map;
+        (mesh.geometry, map) = if self.portrait {
+            let mut last = self.template.hair.borrow_mut();
+            if last[0].0 != name {
+                last.swap(0, 1);
+            }
+            if last[0].0 != name {
+                let face = &self.template.mesh("Face")?.geometry;
+                let hair = grown(&ribbons.geometry, face, budget(name))?;
+                last[0] = (name.into(), Arc::new(hair));
+            }
+            (last[0].1.clone(), Some(self.program.white.clone()))
+        } else {
+            let map = &ribbons.materials[0].properties().map;
+            (ribbons.geometry.clone(), map.clone())
+        };
+        Arc::make_mut(&mut mesh.materials[0]).properties_mut().map = map;
         Ok(())
     }
 

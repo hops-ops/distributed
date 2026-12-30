@@ -29,12 +29,9 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     if kind>=4. && kind<=6. {
         // Compress the grazing lobe before a narrow fiber becomes a
         // flashing white pixel against a much darker background.
-        let limit=.15+vesper_luma(fragment_diffuse.rgb)*1.9;
+        let limit=select(.15,.35,STAGE)+vesper_luma(fragment_diffuse.rgb)*1.9;
         linear=linear/(1.+max(0.,vesper_luma(linear)-limit)/limit);
     }
-    // Under the hair of a portrait it is dark. Any darker flickers in the gaps.
-    let cut=u.custom[8].w;
-    if kind==4. && u.custom[7].y==2. && cut!=12. {linear*=.6;}
     // Compress overbright reflections with a continuous shoulder. Scaling
     // all channels together keeps cheek and lip colors in direct noon sun.
     // The fitting room adds up light instead, and develops the picture as a
@@ -56,8 +53,9 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     let hit=mix(immersed,vec3(.99,.82,.57),.75*u.custom[3].x);
     var coverage=value.a;
     if kind==5. || kind==6. {
-        // Four samples know only quarters. Spread some of what is between them.
-        let grain=fract(52.9829189*fract(dot(floor(fragment_surface.clip.xy),vec2(.06711056,.00583715))));
+        // Four samples know only quarters. Spread some of what is between them, in every
+        // frame of a still picture to other pixels.
+        let grain=fract(52.9829189*fract(dot(floor(fragment_surface.clip.xy),vec2(.06711056,.00583715)))+grain_turn());
         coverage=floor(vesper_coverage*4.+.2+.6*grain)*.25;
     }
     if kind==4. {coverage=vesper_coverage;}

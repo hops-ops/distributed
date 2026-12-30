@@ -201,6 +201,10 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let grown=kind==5. && near==2.;
     let normal=normalize(select(s.normal,s.tangent.xyz,grown));
     if grown {m.normal=normal;}
+    // The whole locks cast the shadows, and these hairs lie inside. Look for the lamps
+    // from the outside of a lock.
+    var outside=s;
+    if near==2. {outside.position+=.004*receiver_normal;}
     let view=normalize(-s.view_position);
     let photo=EMISSIVE_MAP && (kind==1. || kind==3.);
     // The material sampled a tile of pores. Up close the skin has its own below.
@@ -318,9 +322,15 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
                 if vesper_key(i) {
                     let l=(u.view*vec4(u.light_position[i].xyz,0.)).xyz;
                     var light=u.light_color[i].rgb;
-                    if near>0. {light=transform_light_color(s,i,light);}
+                    if near>0. {light=transform_light_color(outside,i,light);}
                     let facing=dot(m.normal,l);
                     sheen+=light*vesper_strand(strand,view,l,color,wide,smoothstep(-.2,.7,facing),thin);
+                    // From a lamp behind the head, light goes from hair to hair, and out at the
+                    // edge in all directions: the scattering of Karis 2016, for that alone.
+                    if near==2. {
+                        let behind=smoothstep(-.1,.7,-dot(view,l));
+                        sheen+=light*1.1*behind*fres*fres*fres*smoothstep(-.1,.8,facing)*sqrt(color);
+                    }
                 }
             }
             // Short hair lies in the shade of the hair beside it. The sky at a
@@ -381,7 +391,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             m.emissive+=incident*reflectance*(1.-.71*m.roughness)*max(leather,max(coat,m.metalness));
         }
     }
-    m=without_sky(s,m,.48);
+    m=without_sky(outside,m,.48);
     // Gone before `near` switches off, 8 m away.
     let close=near*smoothstep(-8.,-5.,s.view_position.z);
     if (kind==1. || kind==3.) && near>0. {m.emissive+=close*vesper_lamps(s,m,normal,view,through);}

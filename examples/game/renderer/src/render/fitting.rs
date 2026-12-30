@@ -106,7 +106,8 @@ const ALONE: f64 = 1200.;
 const REST: f64 = 600.;
 
 /// With a smaller budget of pixels than that, the figure moves without the depth of its fill
-/// light: four of the six shadow maps, and most of what a pixel costs.
+/// light: four of the six shadow maps, and most of what a pixel costs. It also has the hair
+/// of the pit then. Every hair of a new haircut grows when the figure comes to rest.
 const PLAIN: u32 = 1_100_000;
 
 /// Focal lengths in millimetres, on film 24 mm high: for a whole figure, and for a face.
@@ -228,8 +229,6 @@ impl PitRenderer {
             .map_err(js)?;
         if software {
             programs.standard();
-        } else {
-            programs.portrait();
         }
         let paper = ShaderProgram::with_surface(
             gpu.renderer(),
@@ -503,6 +502,9 @@ impl FittingRoom {
             },
             dt,
         );
+        let moving = pace > 0.;
+        let plain = moving && self.budget < PLAIN;
+        self.actors[index].portrait(!self.software && !plain);
         self.actors[index]
             .update(
                 scene,
@@ -570,7 +572,6 @@ impl FittingRoom {
                 (0.20 - 0.16 * zoom + 0.14 * footwear) * away,
                 distance * away + offset.z.max(0.),
             );
-        let moving = pace > 0.;
         let Some(frame) = self.still.next(&self.gpu, !moving).map_err(js)? else {
             self.still.show(&mut self.gpu, self.software).map_err(js)?;
             return Ok(moving);
@@ -610,14 +611,7 @@ impl FittingRoom {
         }
         scene.look_at(camera, target).map_err(js)?;
         let face = Vector3::new(0., center.y, 0.);
-        self.light(
-            sky,
-            frame,
-            moving && self.budget < PLAIN,
-            face,
-            target,
-            (1.5 * half).min(1.25),
-        )?;
+        self.light(sky, frame, plain, face, target, (1.5 * half).min(1.25))?;
         if let Some(scatter) = &self.scatter {
             let skin = self.actors[index].skin(self.gpu.scene());
             scatter.draw(&mut self.gpu, &skin).map_err(js)?;
