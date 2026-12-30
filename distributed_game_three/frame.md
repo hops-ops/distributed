@@ -10,9 +10,10 @@ the game's materials and the canvas.
 
 Set `RendererConfig::photographic` at mount. The ordinary photographic
 pipeline works on its own. Use `set_film` with a Low tier to skip
-bloom, contact shadows and extra shader compilation on a compact device. Call `enable_transport` once to compile the
-additional light transport shaders. A device that rejects one can still
-present using the original photographic path. Report the error in the
+bloom and contact shadows. On a compact device you can defer the call to
+`enable_transport` until a higher tier or stage inspection needs the
+additional shaders. A device that rejects one can still present using
+the basic photographic path. Report the error in the
 application and stop requesting optional effects for that device.
 
 ```rust,ignore
@@ -70,6 +71,39 @@ individual stage independently. The optics use the current perspective
 projection, including lens zoom and off-centre projection. They approximate
 a single bounce. A screen-space ray cannot see the back of an occluder or
 detail outside the frame.
+
+### Memory per camera
+
+The following figures come from `Film::compile` and
+`Shot::scratch_bytes` for a 1280×720 photograph. Reflections run when
+wet at High and Ultra. **Upscale** uses a 960×540 scene. The pool covers
+transient normals, depth ranges, transport, contact and meter images.
+Separate allocations include the scene, MSAA, sun shadows, motion,
+temporal history, bloom pyramid and final image.
+
+| Tier | Spatial stages | Slots / logical images | Spatial or native TAA | Upscale |
+|---|---:|---:|---:|---:|
+| Low | 5 | 2 / 3 | 0.06 MiB | 0.06 MiB |
+| Medium | 11 | 7 / 8 | 18.51 MiB | 10.44 MiB |
+| High, dry | 11 | 7 / 8 | 19.20 MiB | 10.82 MiB |
+| High, wet | 14 | 10 / 11 | 20.21 MiB | 11.39 MiB |
+| Ultra, wet | 14 | 10 / 11 | 23.14 MiB | 13.04 MiB |
+
+For example, estimate the pool before changing tiers on a second camera.
+
+```rust
+use distributed_game_three::{film::Film, render::quality::Tier};
+
+let shot = Film { tier: Some(Tier::High), ..Default::default() }.compile(true);
+let bytes = shot.scratch_bytes([960, 540], [1280, 720]);
+assert_eq!(bytes, 11_946_528);
+```
+
+Native TAA and upscaling each add a temporal stage to these tiers.
+They require their own history per view. A stage inspection excludes
+temporal resolve. Motion inspection uses the velocity target instead.
+The profiler's tracked allocations provide a broader per-device
+estimate, including the buffers and textures of other systems.
 
 ## Lighting across a handoff
 
@@ -137,6 +171,16 @@ and DOM stay at output resolution.
   the resolution, resets, pose matches, geometry and submission counts.
   For a screenshot, use `read_presented` on the retained image. A readback
   is asynchronous and should stay outside normal frame submission.
+
+The [colour reconstruction shader](src/gpu/temporal/resolve.wgsl) adapts
+the MIT-licensed Three.js r187 and three-rs-wasm e66d38c temporal filters.
+It clips reprojected colour against a 3×3 neighbourhood. A settled
+surface retains more fine detail. Newly exposed regions give more weight
+to the current sample. Two full-size RGBA16F targets exchange roles only
+after presentation. At 1280×720 this retains 14.06 MiB for the two images
+and avoids a 7.03 MiB colour copy per frame. The renderer still copies
+scene depth. The motion vectors, depth copy and resolve share one command
+encoder.
 
 The pinned three-rs custom material interface has one colour output.
 Velocity is a separate pass, which adds work and retains geometry for

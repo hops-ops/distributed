@@ -131,7 +131,11 @@ npm run perf:replay
 
 With a baseline and output directory, open `index.html` in that directory.
 Drag the divider to compare pixels, switch between motion and the last
-frame, and inspect each run's JSON or PNG. The report works from disk.
+frame, and inspect each run's JSON or PNG. Drag across the timing chart
+or use the arrow keys to read the matched GPU samples. **Zoom to p95**
+clips the plot to the slower 95th percentile and reports the number of
+points above it. The underlying samples stay unchanged. The scene table
+shows the median change of paired block medians. The report works from disk.
 Paths under the workspace target directory stay out of version control.
 
 - Omit scene names to run all nine. Each clip uses 240 submitted frames

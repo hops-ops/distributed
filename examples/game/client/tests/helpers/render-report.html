@@ -32,7 +32,19 @@ figure:focus-within { outline: 2px solid var(--a); outline-offset: 3px }
 	text-align: center; border: 1px solid white; border-radius: 50%; background: #131615dd; font: bold 18px/34px sans-serif }
 .label { position: absolute; top: 12px; padding: 3px 10px; background: #121615de; border-radius: 3px }
 .a { color: var(--a); left: 12px } .b { color: var(--b); right: 12px }
-#timings { margin-top: 22px }
+#timings, #overview { margin-top: 22px }
+#trace { position: relative }
+#trace:focus-within { outline: 2px solid var(--a); outline-offset: 3px }
+#cursor { stroke: #fff; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke }
+#scale { padding: 3px 8px; font-size: 12px }
+#overview th, #overview td { font-size: 12px; padding: 4px 0 }
+#overview table { margin-bottom: 8px }
+#overview p { margin-top: 6px }
+#overview button { font: inherit; border: none; color: var(--dim); background: none; padding: 3px 5px; text-align: left }
+#overview button:hover { text-decoration: underline }
+#overview button[aria-current=true] { color: var(--b); font-weight: 600 }
+#overview tr:has([aria-current=true]) { background: #292d26 }
+#overview th:nth-child(n+2) { padding-left: 8px }
 svg { width: 100%; height: 92px; display: block; margin: 6px 0;
 	background: repeating-linear-gradient(to bottom, var(--edge) 0 1px, transparent 1px 25%) }
 polyline { fill: none; stroke-width: 1.8; vector-effect: non-scaling-stroke }
@@ -51,6 +63,9 @@ a { text-decoration: underline; text-underline-offset: .22em }
 	main { grid-template-columns: 1fr; gap: 24px }
 	nav { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 16px; white-space: nowrap }
 	button, select { min-height: 36px }
+	#overview td, #overview th { font-size: 11px }
+	#overview { overflow-x: auto }
+	section { min-width: 0 }
 }
 </style>
 <header>
@@ -77,12 +92,30 @@ a { text-decoration: underline; text-underline-offset: .22em }
 			<a class="b" id="candidate">After PNG</a>
 		</div>
 		<div id="timings">
-			<div class="row"><h3>Time in GPU passes</h3><output id="peak"></output></div>
-			<svg viewBox="0 0 1000 100" preserveAspectRatio="none" role="img" aria-label="GPU time per frame over the matched replay">
-				<polyline id="a" stroke="var(--a)"></polyline>
-				<polyline id="b" stroke="var(--b)"></polyline>
-			</svg>
-			<div class="row"><output>61 · Camera moves</output><output>240 · Camera holds</output></div>
+			<div class="row">
+				<h3>Time in GPU passes</h3>
+				<div class="row"><output id="peak"></output><button id="scale" type="button">Zoom to p95</button></div>
+			</div>
+			<div id="trace">
+				<svg viewBox="0 0 1000 100" preserveAspectRatio="none" role="img" aria-label="GPU time per frame over the matched replay">
+					<polyline id="a" stroke="var(--a)"></polyline>
+					<polyline id="b" stroke="var(--b)"></polyline>
+					<line id="cursor" y1="0" y2="100"></line>
+				</svg>
+				<input id="sample" type="range" min="61" max="240" value="135" aria-label="Timing sample">
+			</div>
+			<div class="row">
+				<output id="sampleId"></output>
+				<div class="row"><output class="a" id="timeA"></output><output class="b" id="timeB"></output></div>
+			</div>
+		</div>
+		<div id="overview">
+			<h3>Across scenes · GPU time in ms</h3>
+			<table aria-label="Median GPU time per comparison">
+				<thead><tr><th>Scene</th><th class="a">Before</th><th class="b">After</th><th>Paired Δ</th><th>Wins</th></tr></thead>
+				<tbody id="summary"></tbody>
+			</table>
+			<p>Before and after show medians over each clip. Paired Δ is the median change across matching blocks of 15 frames. Negative values mean less GPU time. Wins count blocks in which the candidate was faster.</p>
 		</div>
 	</section>
 	<aside>
@@ -115,12 +148,49 @@ const nav = document.querySelector('nav');
 const frame = el('frame');
 const split = el('split');
 let pair;
+let zoom = false;
+const sample = el('sample');
+function showSample() {
+	const n = Number(sample.value);
+	const x = 1000 * (n - 61) / 179;
+	el('cursor').setAttribute('x1', x);
+	el('cursor').setAttribute('x2', x);
+	el('sampleId').textContent = 'Frame ' + n + (n > 210 ? ' · Hold' : ' · Motion');
+	el('timeA').textContent = 'Before ' + ms(pair[0].gpuMs[n - 61]) + ' ms';
+	el('timeB').textContent = 'After ' + ms(pair[1].gpuMs[n - 61]) + ' ms';
+	sample.setAttribute('aria-valuetext', [el('sampleId'), el('timeA'), el('timeB')].map(v => v.textContent).join(', '));
+}
+function ms(value) {
+	return Number.isFinite(value) ? value.toFixed(2) : '—';
+}
+sample.oninput = showSample;
+function plot() {
+	const all = pair.flatMap(r => r.gpuMs ?? []).filter(Number.isFinite);
+	const peak = Math.ceil(Math.max(...all));
+	el('timings').hidden = !(peak > 0);
+	if (!(peak > 0)) return;
+	const p95 = Math.max(1, ...pair.map(r => Math.ceil(r.gpuPassMs[1])));
+	const top = zoom ? p95 : peak;
+	el('scale').textContent = zoom ? 'Full range' : 'Zoom to p95';
+	el('scale').hidden = p95 >= peak;
+	const clipped = all.filter(t => t > top).length;
+	el('peak').textContent = '0 to ' + top + ' ms' + (clipped ? ' · ' + clipped + ' above' : '');
+	for (const [i, id] of ['a', 'b'].entries()) {
+		const values = pair[i].gpuMs;
+		el(id).setAttribute('points', values.map((v, j) =>
+			[1000 * j / (values.length - 1), 100 - 100 * v / top].join(',')).join(' '));
+	}
+	showSample();
+}
+el('scale').onclick = () => { zoom = !zoom; plot(); };
 function showFrame() {
 	const moving = frame.value !== '240';
 	const suffix = moving ? '-moving.png' : '.png';
 	el('before').src = el('original').href = pair[0].file + suffix;
 	el('after').src = el('candidate').href = pair[1].file + suffix;
 	el('resolution').textContent = pair[1].width + ' × ' + pair[1].height + ' · Frame ' + frame.value;
+	sample.value = frame.value;
+	if (!el('timings').hidden) showSample();
 }
 split.oninput = () => {
 	document.querySelector('figure').style.setProperty('--split', split.value + '%');
@@ -131,11 +201,16 @@ frame.onchange = showFrame;
 function row(id, ...cells) {
 	const tr = el(id).insertRow();
 	for (const value of cells) tr.insertCell().textContent = value;
+	return tr;
 }
 function select(index) {
 	pair = pairs[index];
 	const [a, b] = pair;
-	Array.from(nav.children).forEach((button, i) => button.setAttribute('aria-current', String(i === index)));
+	Array.from(nav.children).forEach((button, i) => {
+		const active = String(i === index);
+		button.setAttribute('aria-current', active);
+		el('summary').rows[i].querySelector('button').setAttribute('aria-current', active);
+	});
 	el('title').textContent = b.label ?? b.name;
 	el('device').textContent = [b.vendor, b.architecture, b.isFallbackAdapter ? 'Software' : 'WebGPU'].filter(Boolean).join(' · ');
 	el('source').href = a.file + '.json';
@@ -191,16 +266,7 @@ function select(index) {
 	for (const pass of b.graphics.work?.passes.slice(0, 6) ?? []) {
 		row('passes', pass.name, pass.ms == null ? '—' : pass.ms.toFixed(2) + ' ms');
 	}
-	const peak = Math.ceil(Math.max(...pair.flatMap(r => r.gpuMs ?? [])));
-	el('timings').hidden = !(peak > 0);
-	if (peak > 0) {
-		el('peak').textContent = '0 to ' + peak + ' ms';
-		for (const [i, id] of ['a', 'b'].entries()) {
-			const values = pair[i].gpuMs;
-			el(id).setAttribute('points', values.map((v, j) =>
-				[1000 * j / (values.length - 1), 100 - 100 * v / peak].join(',')).join(' '));
-		}
-	}
+	plot();
 	const tiers = ['Low', 'Medium', 'High', 'Ultra'];
 	const film = b.graphics.film;
 	const mode = ['MSAA', 'Native TAA', 'Upscaled TAA'][b.graphics.temporal[0]];
@@ -210,11 +276,28 @@ function select(index) {
 	el('note').textContent = (b.paired ? 'Alternating 15-frame blocks' : 'Sequential runs') +
 		' · 60 warmup frames · ' + b.measured + ' measured frames per build';
 }
-for (const [i, [, b]] of pairs.entries()) {
+function change(before, after) {
+	const blocks = before.blockMs;
+	if (!blocks?.length || blocks.length !== after.blockMs?.length ||
+		!blocks.every(Number.isFinite) || !after.blockMs.every(Number.isFinite)) return ['—', '—'];
+	const deltas = blocks.map((a, i) => after.blockMs[i] - a).sort((a, b) => a - b);
+	const median = (deltas[Math.floor((deltas.length - 1) / 2)] + deltas[Math.floor(deltas.length / 2)]) / 2;
+	return [(median > 0 ? '+' : '') + ms(median), deltas.filter(d => d < 0).length + ' / ' + deltas.length];
+}
+el('overview').hidden = pairs.length < 2 || !pairs.some(([a, b]) => a.timed && b.timed);
+for (const [i, [a, b]] of pairs.entries()) {
 	const button = document.createElement('button');
 	button.textContent = b.name[0].toUpperCase() + b.name.slice(1) + (b.round > 1 ? ' · ' + b.round : '');
 	button.onclick = () => select(i);
 	nav.append(button);
+	const jump = button.cloneNode(true);
+	jump.onclick = () => {
+		select(i);
+		button.focus({ preventScroll: true });
+		button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+	};
+	const tr = row('summary', '', ms(a.gpuPassMs[0]), ms(b.gpuPassMs[0]), ...change(a, b));
+	tr.cells[0].append(jump);
 }
 select(0);
 </script>
