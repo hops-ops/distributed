@@ -89,10 +89,15 @@ function fail(error: unknown) {
 }
 
 function report() {
-	const costs = passCosts(profiler?.snapshot().frames ?? []);
+	const profile = profiler?.snapshot();
+	const costs = passCosts(profile?.frames ?? []);
 	el('draws').textContent = costs.draws.toLocaleString();
 	el('tris').textContent = costs.directTriangles.toLocaleString();
 	el('time').textContent = costs.ms === undefined ? 'Unavailable' : costs.ms.toFixed(2) + ' ms';
+	const resources = profile?.resources;
+	el('memory').textContent = !resources ? '—' :
+		((resources.bufferBytes + resources.textureBytes) / 1048576).toFixed(1) + ' MiB';
+	el('writes').textContent = !resources ? '—' : (costs.bytesPerFrame / 1024).toFixed(0) + ' KiB';
 	el('resolution').textContent = canvas.width + ' × ' + canvas.height;
 	const nodes = costs.passes.slice(0, 9).map(p => {
 		const row = document.createElement('div');

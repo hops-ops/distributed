@@ -1,3 +1,5 @@
+import { trackResources, type GpuResourceStats } from './gpu-resources.js';
+
 /**
  * Opt-in per-pass timings on the actual WebGPU queue. Wrap a synchronous
  * draw (including its submissions). Nothing waits for a fence or mapped
@@ -21,6 +23,10 @@ export interface GpuFrameSample {
 	passes: GpuPassSample[];
 	/** Union of measured pass intervals. Parallel work is counted once. */
 	passMs?: number;
+	/** Bytes written on the queue during this synchronous draw. */
+	uploadedBytes?: number;
+	/** Synchronous pipeline and shader creation time on the CPU. */
+	compileCallMs?: number;
 }
 
 export interface GpuPassProfiler {
@@ -32,6 +38,7 @@ export interface GpuPassProfiler {
 		timestamps: boolean;
 		dropped: number;
 		inFlight: number;
+		resources?: GpuResourceStats;
 		frames: GpuFrameSample[];
 	};
 	dispose(): void;
@@ -48,12 +55,17 @@ export async function mountWithGpuTiming<T>(mount: () => Promise<T>): Promise<T>
 	if (!mounts) {
 		const original = proto.requestDevice;
 		function request(this: GPUAdapter, descriptor?: GPUDeviceDescriptor) {
-			if (descriptor?.label !== 'three-rs-wasm' || !this.features.has('timestamp-query')) {
-				return original.call(this, descriptor);
+			if (descriptor?.label !== 'three-rs-wasm') return original.call(this, descriptor);
+			if (this.features.has('timestamp-query')) {
+				const features = new Set(descriptor.requiredFeatures);
+				features.add('timestamp-query');
+				descriptor = { ...descriptor, requiredFeatures: [...features] };
 			}
-			const features = new Set(descriptor.requiredFeatures);
-			features.add('timestamp-query');
-			return original.call(this, { ...descriptor, requiredFeatures: [...features] });
+			const pending = original.call(this, descriptor);
+			return pending.then(device => {
+				trackResources(device);
+				return device;
+			});
 		}
 		if (!Reflect.set(proto, 'requestDevice', request)) return mount();
 		restore = () => {
@@ -173,6 +185,7 @@ export function profileGpuPasses(canvas: HTMLCanvasElement): GpuPassProfiler | u
 	if (!device || !Object.isExtensible(device)) return;
 	const timestamps = device.features.has('timestamp-query');
 	const slots = timestamps ? Array.from({ length: 3 }, () => makeSlot(device)) : [];
+	const resources = trackResources(device);
 	const history: GpuFrameSample[] = [];
 	let dropped = 0, serial = 0, disposed = false, active = false;
 	let stage = '';
@@ -244,6 +257,8 @@ export function profileGpuPasses(canvas: HTMLCanvasElement): GpuPassProfiler | u
 				};
 				return encoder;
 			};
+			const bytes = resources?.stats.uploadedBytes ?? 0;
+			const creation = resources?.stats.compileCallMs ?? 0;
 			active = true;
 			let result;
 			try {
@@ -255,7 +270,11 @@ export function profileGpuPasses(canvas: HTMLCanvasElement): GpuPassProfiler | u
 			}
 			if (!complete) dropped++;
 			else if (passes.length && !disposed) {
-				const frame = { id: ++serial, passes };
+				const frame: GpuFrameSample = { id: ++serial, passes };
+				if (resources) {
+					frame.uploadedBytes = resources.stats.uploadedBytes - bytes;
+					frame.compileCallMs = resources.stats.compileCallMs - creation;
+				}
 				if (slot) {
 					slot.busy = true;
 					void timings(device, slot, frame).then(() => record(frame), () => { dropped++; })
@@ -265,12 +284,13 @@ export function profileGpuPasses(canvas: HTMLCanvasElement): GpuPassProfiler | u
 			return result;
 		},
 		snapshot() {
-			return { timestamps, dropped, inFlight: slots.filter(s => s.busy).length, frames: history.slice() };
+			return { timestamps, dropped, resources: resources && { ...resources.stats }, inFlight: slots.filter(s => s.busy).length, frames: history.slice() };
 		},
 		dispose() {
 			if (disposed) return;
 			disposed = true;
 			history.length = 0;
+			resources?.dispose();
 			for (const { queries, resolve, read } of slots) {
 				queries.destroy();
 				resolve.destroy();

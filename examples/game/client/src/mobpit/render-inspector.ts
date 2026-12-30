@@ -15,9 +15,12 @@ export type InstrumentedView = QualityView & {
 
 export function passCosts(frames: GpuFrameSample[]) {
 	const passes = new Map<string, { sum: number; draws: number; dispatches: number }>();
+	let writes = 0, compile = 0;
 	let ms = 0, draws = 0, indirect = 0, directTriangles = 0;
 	for (const frame of frames) {
 		ms += frame.passMs ?? 0;
+		writes += frame.uploadedBytes ?? 0;
+		compile += frame.compileCallMs ?? 0;
 		for (const pass of frame.passes) {
 			const name = pass.name.replace(' / fullscreen effect', '');
 			const row = passes.get(name) ?? { sum: 0, draws: 0, dispatches: 0 };
@@ -33,6 +36,7 @@ export function passCosts(frames: GpuFrameSample[]) {
 	const n = frames.length || 1;
 	const measured = frames.length > 0 && frames.every(f => f.passMs !== undefined);
 	return {
+		bytesPerFrame: writes / n, creationMsPerFrame: compile / n,
 		measured, samples: frames.length, ms: measured ? ms / n : undefined,
 		draws: Math.round(draws / n), indirect: Math.round(indirect / n), directTriangles: Math.round(directTriangles / n),
 		passes: [...passes].map(([name, p]) => ({
@@ -81,13 +85,20 @@ export function inspectRenderer(view: InstrumentedView, canvas: HTMLCanvasElemen
 	}
 	function refresh() {
 		if (!panel.open) return;
-		const { costs: c, capture, textures, lights, visibility, dropped, temporal, film } = stats();
+		const { costs: c, capture, textures, lights, visibility, dropped, temporal, film, resources } = stats();
 		const text = [];
 		if (gpu) {
 			text.push((c.ms === undefined ? 'GPU time unavailable' : c.ms.toFixed(2) + ' ms in passes') +
 				' · ' + c.samples + ' samples · ' + dropped + ' dropped');
 			text.push(c.draws + ' draws · ' + c.indirect + ' indirect · ' + textures + ' textures');
 			text.push(c.directTriangles.toLocaleString() + ' direct triangles');
+			if (resources) {
+				const { bufferBytes, textureBytes, peakBytes, pipelines, slowCalls, longestCallMs } = resources;
+				text.push('Est. ' + ((bufferBytes + textureBytes) / 1048576).toFixed(1) + ' MiB tracked · ' +
+					(peakBytes / 1048576).toFixed(1) + ' peak');
+				text.push((c.bytesPerFrame / 1024).toFixed(0) + ' KiB written/frame · ' + pipelines + ' pipelines');
+				text.push(slowCalls + ' creation calls >2 ms · ' + longestCallMs.toFixed(1) + ' ms max');
+			}
 			if (film?.length) {
 				text.push('Geometry · lights · shadows · film\n' + Array.from(film.slice(0, 4), v => tierNames[v]).join(' · '));
 				if (film[7]) text.push(film[7] + ' stages · ' + film[5] + '/' + film[4] + ' scratch targets · ' +

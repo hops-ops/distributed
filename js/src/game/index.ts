@@ -198,3 +198,4 @@ export {
 export {
 	mountWithGpuTiming, profileGpuPasses, type GpuPassProfiler, type GpuFrameSample, type GpuPassSample
 } from './gpu-profile.js';
+export type { GpuResourceStats } from './gpu-resources.js';

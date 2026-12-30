@@ -40,9 +40,11 @@
 				<dt>Target</dt><dd id="resolution">—</dd>
 				<dt>Draw calls</dt><dd id="draws">—</dd>
 				<dt>Direct triangles</dt><dd id="tris">—</dd>
-				<dt>Pass time</dt><dd id="time">—</dd>
+				<dt title="GPU time covered by one or more pass queries">Pass time</dt><dd id="time">—</dd>
+				<dt title="Buffers and textures with tracked WebGPU handles">Memory estimate</dt><dd id="memory">—</dd>
+				<dt>Writes per frame</dt><dd id="writes">—</dd>
 			</dl>
-			<h2>GPU passes</h2>
+			<h2 title="When passes overlap, shared time is credited to the first to finish">GPU passes</h2>
 			<div id="passes"></div>
 			<button id="save" type="button" disabled>Save frame as PNG</button>
 		</aside>

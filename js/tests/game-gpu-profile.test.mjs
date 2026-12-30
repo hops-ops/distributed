@@ -5,7 +5,7 @@ import { mountWithGpuTiming, profileGpuPasses } from '../dist/game/index.js';
 test('concurrent mounts negotiate timestamps only for supported three-rs devices and restore the adapter', async t => {
 	class Adapter {
 		features = new Set(['timestamp-query']);
-		requestDevice(options) { return options; }
+		async requestDevice(options) { return options; }
 	}
 	Object.defineProperty(globalThis, 'GPUAdapter', { value: Adapter, configurable: true });
 	t.after(() => Reflect.deleteProperty(globalThis, 'GPUAdapter'));
@@ -19,9 +19,9 @@ test('concurrent mounts negotiate timestamps only for supported three-rs devices
 	});
 	try {
 		await assert.rejects(mountWithGpuTiming(async () => {
-			assert.equal(device.requestDevice({ label: 'other' }).requiredFeatures, undefined);
+			assert.equal((await device.requestDevice({ label: 'other' })).requiredFeatures, undefined);
 			device.features.clear();
-			assert.equal(device.requestDevice(options), options);
+			assert.equal(await device.requestDevice(options), options);
 			device.features.add('timestamp-query');
 			throw new Error('unavailable');
 		}), /unavailable/);
@@ -149,4 +149,52 @@ test('overlapping Metal pass windows count once, retain raw timings and exclude 
 		assert.deepEqual(sample.passes.map(p => p.ms), [ticks[1] - ticks[0], ticks[3] - ticks[2]]);
 		profiler.dispose();
 	}
+});
+
+test('device resources include mip chains, multisampling, typed writes and deferred pipelines', async () => {
+	let written;
+	const queue = { writeTexture(_destination, _data, _layout, size) { written = [...size]; }, writeBuffer() {} };
+	const device = {
+		features: new Set(), queue,
+		createTexture: desc => ({ ...desc, destroy() {} }),
+		createBuffer: desc => ({ ...desc, destroy() {} }),
+		createRenderPipelineAsync: async () => ({}),
+		createShaderModule: () => ({})
+	};
+	const initial = { ...device };
+	const profiler = profileGpuPasses({ getContext: () => ({ getConfiguration: () => ({ device }) }) });
+	const buffer = device.createBuffer({ size: 256 });
+	const texture = device.createTexture({
+		format: 'rgba16float', width: 16, height: 8, depthOrArrayLayers: 4, dimension: '2d',
+		mipLevelCount: 3, sampleCount: 1
+	});
+	const depth = device.createTexture({
+		format: 'depth32float', width: 16, height: 8, depthOrArrayLayers: 1, dimension: '2d',
+		mipLevelCount: 1, sampleCount: 4
+	});
+	device.createShaderModule({});
+	const pipeline = device.createRenderPipelineAsync({});
+	queue.writeBuffer(buffer, 0, new Float32Array(12), 2, 5);
+	queue.writeTexture({ texture }, new Uint8Array(128), {}, [4, 4].values());
+	const { resources } = profiler.snapshot();
+	assert.equal(resources.pendingPipelines, 1);
+	assert.equal(resources.shaderModules, 1);
+	assert.equal(resources.pipelines, 1);
+	assert.equal(resources.textureBytes, (128 + 32 + 8) * 4 * 8 + 128 * 4 * 4);
+	assert.equal(resources.bufferBytes, 256);
+	assert.equal(resources.uploadedBytes, 148);
+	assert.deepEqual(written, [4, 4]);
+	await pipeline;
+	buffer.destroy();
+	buffer.destroy();
+	depth.destroy();
+	texture.destroy();
+	const current = profiler.snapshot().resources;
+	assert.equal(current.pendingPipelines, 0);
+	assert.equal(current.peakBytes, resources.textureBytes + 256);
+	assert.equal(current.textureBytes, 0);
+	assert.equal(current.bufferBytes, 0);
+	profiler.dispose();
+	assert.equal(device.createTexture, initial.createTexture);
+	assert.equal(device.createBuffer, initial.createBuffer);
 });
