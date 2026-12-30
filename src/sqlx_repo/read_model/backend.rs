@@ -17,9 +17,30 @@ pub trait SqlxReadModelBackend: Database {
     /// Human-readable storage label for the signed-64-bit version column.
     const INTEGER_STORAGE: &'static str;
 
-    /// Bind one `RowValue` into the builder (dialect-specific encoding), then push
-    /// any required type cast (Postgres `::jsonb`/`::timestamptz`; SQLite none).
+    /// Bind `value` as the type `column` stores.
+    ///
+    /// The type a statement binds must depend on its text alone. sqlx prepares
+    /// a text once per connection, with the parameter types of the first call,
+    /// and sends a later call's bytes to that statement whatever their type:
+    /// Postgres read the `F64` 1.5 as the integer 4609434218613702656 where an
+    /// `I64` had come first. After [`ColumnType::conform`] the column alone
+    /// decides the variant, and so the bound type, as it does for `NULL`.
+    ///
+    /// [`ColumnType::conform`]: crate::table::ColumnType::conform
     fn push_row_value_bind(
+        builder: &mut QueryBuilder<Self>,
+        mut value: RowValue,
+        column: &TableColumn,
+    ) -> Result<(), TableStoreError> {
+        column.column_type.conform(&mut value).map_err(|reason| {
+            TableStoreError::Metadata(format!("column `{}` {reason}", column.column_name))
+        })?;
+        Self::push_stored_value_bind(builder, value, column)
+    }
+
+    /// Bind the variant `column` stores (dialect-specific encoding), then push
+    /// any required type cast (Postgres `::jsonb`/`::timestamptz`; SQLite none).
+    fn push_stored_value_bind(
         builder: &mut QueryBuilder<Self>,
         value: RowValue,
         column: &TableColumn,

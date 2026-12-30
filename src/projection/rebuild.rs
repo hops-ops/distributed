@@ -405,7 +405,7 @@ impl SnapshotProjectionRebuild {
             for (index, record) in lowered.records {
                 // Protocol inventory CAS, not a domain version column, fences
                 // maintenance: every snapshot row is written unfenced.
-                let mutation = match lowered.resolved.mutations()[index].kind() {
+                let mut mutation = match lowered.resolved.mutations()[index].kind() {
                     MutationKind::Delete => record.delete(),
                     MutationKind::Patch | MutationKind::UpsertPatch => {
                         return Err(invalid("snapshot rebuild cannot apply patches"))
@@ -416,7 +416,7 @@ impl SnapshotProjectionRebuild {
                     | MutationKind::InsertRelated
                     | MutationKind::UpsertRelated => record.upsert(),
                 };
-                mutation.validate()?;
+                mutation.conform()?;
                 let (schema, key) = match &mutation {
                     TableMutation::UpsertRow(row) => (row.schema, &row.key),
                     TableMutation::DeleteRow(row) => (row.schema, &row.key),

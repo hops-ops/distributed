@@ -401,6 +401,9 @@ macro_rules! repository_conformance_tests {
             standalone_relational_write_plan_persists_row(b) =>
                 $crate::repository::read_models::standalone_relational_write_plan_persists_row(b.repository());
             #[tokio::test]
+            an_unsigned_row_loads_and_syncs(b) =>
+                $crate::repository::read_models::an_unsigned_row_loads_and_syncs(b.repository());
+            #[tokio::test]
             write_plan_lowers_relational_read_model_into_registered_table(b) =>
                 $crate::repository::storage::write_plan_lowers_relational_read_model_into_registered_table(b.repository());
             #[tokio::test]

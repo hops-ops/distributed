@@ -10,13 +10,13 @@ use super::{
 use crate::read_model::{ReadModelLoadGraph, ReadModelLoadRequest, Versioned};
 use crate::sqlx_repo::read_model_storage_error;
 use crate::table::{
-    validate_key, RowValue, RowValues, TableSchema, TableSchemaRegistry, TableStoreError,
+    conform_key, RowValue, RowValues, TableSchema, TableSchemaRegistry, TableStoreError,
 };
 
 pub(crate) async fn load_read_model_graph<DB>(
     pool: &sqlx::Pool<DB>,
     schemas: &RwLock<TableSchemaRegistry>,
-    request: ReadModelLoadRequest,
+    mut request: ReadModelLoadRequest,
 ) -> Result<ReadModelLoadGraph, TableStoreError>
 where
     DB: SqlxReadModelBackend,
@@ -25,6 +25,7 @@ where
     for<'q> i64: Encode<'q, DB> + Type<DB> + sqlx::Decode<'q, DB>,
     for<'r> &'r str: sqlx::ColumnIndex<<DB as Database>::Row>,
 {
+    conform_key(&request.schema, &mut request.key)?;
     let schema = &request.schema;
     let include_specs = if request.includes.is_empty() {
         Vec::new()
@@ -36,7 +37,6 @@ where
             "many-to-many relationship `{name}` includes are not supported by the ORM include loader (join metadata may declare source and target keys; the GraphQL engine traverses m2m independently)"
         ))?
     };
-    validate_key(schema, &request.key)?;
     let mut builder = relational_row_select::<DB>(schema)?;
     push_key_predicates(&mut builder, schema, &request.key)?;
     let Some(row) = builder

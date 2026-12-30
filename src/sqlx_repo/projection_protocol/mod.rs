@@ -46,9 +46,7 @@ use crate::sqlx_repo::read_model::{
     validate_values_match_key, version_column, WrittenRows,
 };
 use crate::sqlx_repo::repo::{repository_storage_error, SqlxRepoBackend, SqlxRepository};
-use crate::table::{
-    validate_row_values, RowValues, TableMutation, TableStoreError, TableWritePlan,
-};
+use crate::table::{conform_row_values, RowValues, TableMutation, TableStoreError, TableWritePlan};
 
 mod helpers;
 mod identity;

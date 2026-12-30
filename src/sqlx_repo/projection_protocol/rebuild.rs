@@ -92,8 +92,8 @@ where
         let context = &plan.context;
         let topology = context.compiled.topology();
         let partition = context.partition()?;
-        let write_plan = plan.write_plan();
-        write_plan.validate()?;
+        let mut write_plan = plan.write_plan();
+        write_plan.conform()?;
         let mut tx = self
             .pool()
             .begin_with(DB::BEGIN_READ_THEN_WRITE)

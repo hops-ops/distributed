@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 use serde::Serialize;
 
 use super::{
-    ColumnType, RelationshipDef, RelationshipKind, RowKey, RowValue, RowValues, TableSchema,
+    RelationshipDef, RelationshipKind, RowKey, RowValue, RowValues, TableColumn, TableSchema,
     TableStoreError,
 };
 
@@ -154,12 +154,13 @@ impl TableMutation {
         }
     }
 
-    /// Validate the row, key and version fence against the schema.
-    pub(crate) fn validate(&self) -> Result<(), TableStoreError> {
+    /// Validate the row, key and version fence against the schema, and make
+    /// every value the variant its column stores ([`ColumnType::conform`]).
+    pub(crate) fn conform(&mut self) -> Result<(), TableStoreError> {
         match self {
-            TableMutation::UpsertRow(mutation) => validate_row_mutation(mutation),
-            TableMutation::PatchRow(mutation) => validate_patch_mutation(mutation),
-            TableMutation::DeleteRow(mutation) => validate_delete_mutation(mutation),
+            TableMutation::UpsertRow(mutation) => conform_row_mutation(mutation),
+            TableMutation::PatchRow(mutation) => conform_patch_mutation(mutation),
+            TableMutation::DeleteRow(mutation) => conform_delete_mutation(mutation),
         }
     }
 }
@@ -243,18 +244,18 @@ pub(crate) fn sort_writes<T>(writes: Vec<T>, position: impl Fn(&T) -> WritePosit
     positioned.into_iter().map(|(_, write)| write).collect()
 }
 
-pub(crate) fn validate_row_mutation(mutation: &TableRowMutation) -> Result<(), TableStoreError> {
+pub(crate) fn conform_row_mutation(mutation: &mut TableRowMutation) -> Result<(), TableStoreError> {
     mutation.schema.validate()?;
-    validate_key(mutation.schema, &mutation.key)?;
+    conform_key(mutation.schema, &mut mutation.key)?;
     validate_expected_version(&mutation.expected_version, mutation.schema)?;
-    validate_row_values(mutation.schema, &mutation.values, true)
+    conform_row_values(mutation.schema, &mut mutation.values, true)
 }
 
-pub(crate) fn validate_patch_mutation(
-    mutation: &PatchTableRowMutation,
+pub(crate) fn conform_patch_mutation(
+    mutation: &mut PatchTableRowMutation,
 ) -> Result<(), TableStoreError> {
     mutation.schema.validate()?;
-    validate_key(mutation.schema, &mutation.key)?;
+    conform_key(mutation.schema, &mut mutation.key)?;
     validate_expected_version(&mutation.expected_version, mutation.schema)?;
     if mutation.patch.is_empty() {
         return Err(TableStoreError::Metadata(format!(
@@ -262,14 +263,14 @@ pub(crate) fn validate_patch_mutation(
             mutation.schema.model_name
         )));
     }
-    validate_row_values(mutation.schema, &mutation.patch.values, false)
+    conform_row_values(mutation.schema, &mut mutation.patch.values, false)
 }
 
-pub(crate) fn validate_delete_mutation(
-    mutation: &DeleteTableRowMutation,
+pub(crate) fn conform_delete_mutation(
+    mutation: &mut DeleteTableRowMutation,
 ) -> Result<(), TableStoreError> {
     mutation.schema.validate()?;
-    validate_key(mutation.schema, &mutation.key)?;
+    conform_key(mutation.schema, &mut mutation.key)?;
     validate_expected_version(&mutation.expected_version, mutation.schema)
 }
 
@@ -286,7 +287,34 @@ pub(crate) fn validate_expected_version(
     Ok(())
 }
 
-pub(crate) fn validate_key(schema: &TableSchema, key: &RowKey) -> Result<(), TableStoreError> {
+/// The column a row or key sets, its value made the variant the column stores.
+pub(crate) fn conform_value<'schema>(
+    schema: &'schema TableSchema,
+    column_name: &str,
+    value: &mut RowValue,
+) -> Result<&'schema TableColumn, TableStoreError> {
+    let column = schema
+        .columns
+        .iter()
+        .find(|column| column.column_name == column_name)
+        .ok_or_else(|| {
+            TableStoreError::Metadata(format!(
+                "model `{}` references missing column `{column_name}`",
+                schema.model_name
+            ))
+        })?;
+    column.column_type.conform(value).map_err(|reason| {
+        TableStoreError::Metadata(format!(
+            "model `{}` column `{column_name}` {reason}",
+            schema.model_name
+        ))
+    })?;
+    Ok(column)
+}
+
+/// Validate a primary key and make its values the variants its columns store,
+/// so one row has one key however it was spelled.
+pub(crate) fn conform_key(schema: &TableSchema, key: &mut RowKey) -> Result<(), TableStoreError> {
     if key.is_empty() {
         return Err(TableStoreError::Metadata(format!(
             "model `{}` row key cannot be empty",
@@ -312,35 +340,28 @@ pub(crate) fn validate_key(schema: &TableSchema, key: &RowKey) -> Result<(), Tab
         }
     }
 
-    for (column, _) in key.iter() {
+    for (column, value) in &mut key.values {
         if !schema.primary_key.columns.iter().any(|key| key == column) {
             return Err(TableStoreError::Metadata(format!(
                 "model `{}` row key includes non-primary-key column `{}`",
                 schema.model_name, column
             )));
         }
+        conform_value(schema, column, value)?;
     }
 
     Ok(())
 }
 
-pub(crate) fn validate_row_values(
+/// Validate a row's or a patch's values and make each the variant its column
+/// stores.
+pub(crate) fn conform_row_values(
     schema: &TableSchema,
-    values: &RowValues,
+    values: &mut RowValues,
     full_row: bool,
 ) -> Result<(), TableStoreError> {
-    for (column_name, value) in values.iter() {
-        let column = schema
-            .columns
-            .iter()
-            .find(|column| column.column_name == column_name)
-            .ok_or_else(|| {
-                TableStoreError::Metadata(format!(
-                    "model `{}` write references missing column `{}`",
-                    schema.model_name, column_name
-                ))
-            })?;
-
+    for (column_name, value) in values.iter_mut() {
+        let column = conform_value(schema, column_name, value)?;
         if matches!(value, RowValue::Null) {
             if column.primary_key {
                 return Err(TableStoreError::Metadata(format!(
@@ -354,12 +375,6 @@ pub(crate) fn validate_row_values(
                     schema.model_name, column.column_name
                 )));
             }
-        } else if column.column_type == ColumnType::Json && !matches!(value, RowValue::Json(_)) {
-            // Text would be stored as the document it spells, if any.
-            return Err(TableStoreError::Metadata(format!(
-                "model `{}` column `{}` is JSON: its value must be a RowValue::Json",
-                schema.model_name, column.column_name
-            )));
         }
     }
 
@@ -410,7 +425,7 @@ pub(crate) fn key_from_row(
         })?;
         key.insert(column.clone(), value);
     }
-    validate_key(schema, &key)?;
+    conform_key(schema, &mut key)?;
     Ok(key)
 }
 
@@ -514,7 +529,7 @@ fn value_fingerprint(value: &RowValue) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::table::{ForeignKey, PrimaryKey, TableColumn, TableKind};
+    use crate::table::{ColumnType, ForeignKey, PrimaryKey, TableKind};
 
     #[test]
     fn key_fingerprint_distinguishes_delimiter_collisions() {
@@ -539,28 +554,47 @@ mod tests {
     }
 
     #[test]
-    fn a_json_column_takes_only_json_and_null() {
+    fn a_row_and_its_key_hold_what_their_columns_store() {
         let schema = TableSchema {
             model_name: "Document".into(),
             table_name: "documents".into(),
-            columns: vec![TableColumn {
-                nullable: true,
-                ..TableColumn::new("value", "value", ColumnType::Json)
-            }],
+            columns: vec![
+                TableColumn {
+                    primary_key: true,
+                    ..TableColumn::new("id", "id", ColumnType::UnsignedInteger)
+                },
+                TableColumn::new("score", "score", ColumnType::Float),
+                TableColumn::new("body", "body", ColumnType::Json),
+            ],
             primary_key: PrimaryKey::new(["id"]),
             version_column: None,
             indexes: Vec::new(),
             relationships: Vec::new(),
             kind: TableKind::ReadModel,
         };
-        let validate = |patch: RowPatch| validate_row_values(&schema, &patch.values, false);
-        let patch = |value| validate(RowPatch::new().set("value", value));
 
-        patch(RowValue::Json(serde_json::json!("1"))).unwrap();
-        patch(RowValue::Null).unwrap();
-        validate(RowPatch::new().set_serde("value", &[1]).unwrap()).unwrap();
-        let error = validate(RowPatch::new().set_serde("value", "1").unwrap()).unwrap_err();
-        assert!(error.to_string().contains("`value` is JSON"), "{error}");
+        let mut key = RowKey::new([("id", RowValue::I64(7))]);
+        conform_key(&schema, &mut key).unwrap();
+        assert_eq!(key, RowKey::new([("id", RowValue::U64(7))]));
+        assert!(conform_key(&schema, &mut RowKey::new([("id", RowValue::I64(-7))])).is_err());
+
+        let mut patch = RowPatch::new()
+            .set_serde("score", &2)
+            .and_then(|patch| patch.set_serde("body", &[1]))
+            .unwrap();
+        conform_row_values(&schema, &mut patch.values, false).unwrap();
+        assert_eq!(patch.get("score"), Some(&RowValue::F64(2.0)));
+        assert_eq!(
+            patch.get("body"),
+            Some(&RowValue::Json(serde_json::json!([1])))
+        );
+
+        // Text would be stored as the document it spells, if any.
+        let mut patch = RowPatch::new().set_serde("body", "1").unwrap();
+        let error = conform_row_values(&schema, &mut patch.values, false).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("model `Document` column `body` is Json"));
     }
 
     fn colliding_has_many_schemas() -> (TableSchema, TableSchema, RelationshipDef) {

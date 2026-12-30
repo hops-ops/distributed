@@ -12,9 +12,9 @@ use crate::sqlx_repo::{
     read_model_i64_from_u64, read_model_storage_error, read_model_u64_from_i64,
 };
 use crate::table::{
-    key_fingerprint, validate_key, validate_row_values, ColumnType, DeleteTableRowMutation,
-    ExpectedVersion, PatchMode, PatchTableRowMutation, RowKey, RowValue, RowValues, RowWriteMode,
-    TableColumn, TableMutation, TableRowMutation, TableSchema, TableStoreError, TableWritePlan,
+    key_fingerprint, ColumnType, DeleteTableRowMutation, ExpectedVersion, PatchMode,
+    PatchTableRowMutation, RowKey, RowValue, RowValues, RowWriteMode, TableColumn, TableMutation,
+    TableRowMutation, TableSchema, TableStoreError, TableWritePlan,
 };
 
 /// The rows a write plan left behind, by table.
@@ -23,7 +23,7 @@ pub(crate) type WrittenRows = BTreeMap<String, Vec<RowChange>>;
 /// Apply every mutation of `plan`, returning each row it wrote.
 pub(crate) async fn apply_read_model_write_plan_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
-    plan: TableWritePlan,
+    mut plan: TableWritePlan,
 ) -> Result<WrittenRows, TableStoreError>
 where
     DB: SqlxReadModelBackend,
@@ -32,7 +32,7 @@ where
     for<'q> i64: Encode<'q, DB> + Type<DB> + sqlx::Decode<'q, DB>,
     for<'r> &'r str: sqlx::ColumnIndex<<DB as Database>::Row>,
 {
-    plan.validate()?;
+    plan.conform()?;
 
     let mut rows = WrittenRows::new();
     for mutation in plan.mutations {
@@ -59,7 +59,7 @@ where
 }
 
 /// Write a full row; returns the row as stored.
-pub(crate) async fn upsert_relational_row_in_tx<DB>(
+async fn upsert_relational_row_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
     mutation: TableRowMutation,
 ) -> Result<RowValues, TableStoreError>
@@ -70,8 +70,6 @@ where
     for<'q> i64: Encode<'q, DB> + Type<DB> + sqlx::Decode<'q, DB>,
     for<'r> &'r str: sqlx::ColumnIndex<<DB as Database>::Row>,
 {
-    validate_key(mutation.schema, &mutation.key)?;
-    validate_row_values(mutation.schema, &mutation.values, true)?;
     validate_values_match_key(mutation.schema, &mutation.key, &mutation.values)?;
 
     // The common case — upsert without an optimistic-version check — is a single
@@ -130,7 +128,7 @@ where
 }
 
 /// Write a row's patched columns; returns the whole row as stored.
-pub(crate) async fn patch_relational_row_in_tx<DB>(
+async fn patch_relational_row_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
     mutation: PatchTableRowMutation,
 ) -> Result<RowValues, TableStoreError>
@@ -141,8 +139,6 @@ where
     for<'q> i64: Encode<'q, DB> + Type<DB> + sqlx::Decode<'q, DB>,
     for<'r> &'r str: sqlx::ColumnIndex<<DB as Database>::Row>,
 {
-    validate_key(mutation.schema, &mutation.key)?;
-
     // `NotExists` is the only shape that has to observe the row before writing;
     // `Any`/`Exact` run the UPDATE directly and only re-read on a miss to tell
     // "not found" apart from a version conflict.
@@ -207,7 +203,7 @@ where
     }
 }
 
-pub(crate) async fn delete_relational_row_in_tx<DB>(
+async fn delete_relational_row_in_tx<DB>(
     tx: &mut Transaction<'_, DB>,
     mutation: DeleteTableRowMutation,
 ) -> Result<(), TableStoreError>
@@ -218,8 +214,6 @@ where
     for<'q> i64: Encode<'q, DB> + Type<DB> + sqlx::Decode<'q, DB>,
     for<'r> &'r str: sqlx::ColumnIndex<<DB as Database>::Row>,
 {
-    validate_key(mutation.schema, &mutation.key)?;
-
     match mutation.expected_version {
         // The row must not exist: nothing to delete, but surface a conflict if it does.
         ExpectedVersion::NotExists => {

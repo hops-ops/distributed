@@ -13,6 +13,8 @@
 //!    being mirrored (and risking silent drift) in `postgres_repo`/`sqlite_repo`.
 
 mod backend;
+#[cfg(test)]
+mod column_value_tests;
 mod load;
 mod query;
 mod scan;
