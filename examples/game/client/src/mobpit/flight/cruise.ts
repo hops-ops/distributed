@@ -9,7 +9,7 @@ export function canEngage(s: Instruments, route: Course) {
 	const rotor = s.slot % 2 === 1;
 	const dx = route.site.x - s.x;
 	const leg = rotor ? Math.hypot(dx, route.site.y - s.y) : Math.abs(dx);
-	return s.phase === 3 && s.air && !s.cut && !s.damage && !s.boundary && s.stall < .25 &&
+	return s.phase === 3 && s.air && !s.cut && !s.damage && !s.boundary && !s.rotating && s.stall < .25 &&
 		s.height >= 22 && leg >= 2200 &&
 		(rotor || (!!route.site.half && !route.site.north && s.speed >= 18));
 }

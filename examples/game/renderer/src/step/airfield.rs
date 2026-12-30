@@ -131,7 +131,7 @@ pub(crate) fn instruments(
         0.,
         f64::from(wind.east),
         f64::from(wind.north),
-        f64::from(wind.indicated(airfield::kind(pilot.slot), s.vx, s.vy, pilot.yaw)),
+        f64::from(wind.airspeed(pilot, [s.vx, s.vy, s.vz])),
     ];
     let mut nearest = f32::INFINITY;
     for stand in stands {

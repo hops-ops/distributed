@@ -69,9 +69,10 @@ export function instrumentState(f: EntityFields, info: Float64Array) {
 	const vx = Number(f.vx ?? 0), vy = Number(f.vy ?? 0);
 	const yaw = signed(course) / 10000;
 	return {
-		slot: motor & 15, phase, ticks: (motor >>> 8) & 255,
+		rotating: phase === 3 && ((motor >>> 8) & 255) >= 16,
+		slot: motor & 15, phase, ticks: phase === 3 && f.air ? 0 : (motor >>> 8) & 255,
 		rpm: ((motor >>> 16) & 255) / 240, power: (motor >>> 24) / 240,
-		pitch: signed(attitude) / 16384, bank: (attitude >> 16) / 16384,
+		pitch: signed(attitude) / 16384, bank: (attitude >> 16) / 10000,
 		x: Number(f.x ?? 0), y: Number(f.y ?? 0), z, yaw,
 		heading: ((Math.round(90 - yaw * 180 / Math.PI) % 360) + 360) % 360,
 		vx, vy, speed: Math.hypot(vx, vy),

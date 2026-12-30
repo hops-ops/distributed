@@ -1,6 +1,8 @@
 //! The Kestrel Sound airfield is one Mob Pit authority. At cruise speed
 //! a normal doorway would need to move ownership twice a second. Here the
 //! apron, the western passage, the mountains and their airspace share one clock.
+mod attitude;
+use attitude::Axes;
 mod contact;
 mod cruise;
 pub use cruise::cruise;
@@ -242,6 +244,9 @@ pub struct Pilot {
     /// Positive is starboard wing down.
     pub bank: f32,
     pub turn: f32,
+    /// Actual aileron and elevator deflections in sevenths of full travel.
+    /// Present during free rotation. Landing restores the door timer.
+    pub surfaces: Option<[i8; 2]>,
     /// Actual foot position at the start of the boarding animation.
     pub approach: [f32; 2],
     pub systems: Systems,
@@ -258,17 +263,32 @@ fn unpack(v: u32, scale: f32) -> [f32; 2] {
 }
 
 impl Pilot {
+    // A running pilot cannot operate the door in flight. Slots 0..=12
+    // count the held interaction on the ground. The other 225 combinations
+    // carry both control surfaces, including their return through neutral.
+    fn controls_byte(self) -> u8 {
+        if self.phase == Phase::Running {
+            if let Some([roll, pull]) = self.surfaces {
+                let encode = |v: i8| (v.clamp(-7, 7) + 7) as u8;
+                return 16 + encode(roll) * 15 + encode(pull);
+            }
+        }
+        self.ticks
+    }
+
     /// Four delta-coded words in the player view. No flight fields enter
     /// doorway tickets, and a walker ordinarily sends four unchanged zeros.
     pub fn words(self) -> [u32; 4] {
         [
             u32::from_le_bytes([
                 self.slot | (self.phase as u8) << 4,
-                self.ticks,
+                self.controls_byte(),
                 self.rpm,
                 self.power,
             ]),
-            pair(self.pitch, self.bank, 16384.),
+            // Pitch stays within a quadrant. Bank, like heading, must
+            // cover the entire circle without saturating the signed half.
+            signed(self.pitch, 16384.) | (signed(self.bank, 10000.) << 16),
             pair(self.yaw, self.turn, 10000.),
             match self.phase {
                 Phase::Boarding | Phase::Exiting => pair(self.approach[0], self.approach[1], 4096.),
@@ -291,7 +311,12 @@ impl Pilot {
         if usize::from(slot) > COUNT || (slot == 0) != (phase == Phase::Walk) {
             return Self::default();
         }
-        let [pitch, bank] = unpack(tilt, 16384.);
+        let pitch = f32::from(tilt as i16) / 16384.;
+        let bank = f32::from((tilt >> 16) as i16) / 10000.;
+        let surfaces = (phase == Phase::Running && (16..=240).contains(&ticks)).then(|| {
+            let axes = ticks - 16;
+            [(axes / 15) as i8 - 7, (axes % 15) as i8 - 7]
+        });
         let [yaw, turn] = unpack(course, 10000.);
         let (approach, systems) = match phase {
             Phase::Boarding | Phase::Exiting => (unpack(entry, 4096.), Systems::default()),
@@ -300,7 +325,8 @@ impl Pilot {
         Self {
             slot,
             phase,
-            ticks,
+            ticks: if surfaces.is_some() { 0 } else { ticks },
+            surfaces,
             rpm,
             power,
             pitch,

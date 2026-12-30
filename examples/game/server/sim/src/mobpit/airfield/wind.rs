@@ -60,6 +60,17 @@ impl Wind {
         }
     }
 
+    /// The pitot turns with the fuselage. A vertical climb can carry
+    /// full airspeed even at zero ground speed.
+    pub fn airspeed(self, p: super::Pilot, [vx, vy, vz]: [f32; 3]) -> f32 {
+        let kind = super::kind(p.slot);
+        if kind == Kind::Helicopter {
+            return self.indicated(kind, vx, vy, p.yaw);
+        }
+        let [x, y, z] = super::Axes::new(&p).forward;
+        ((vx - self.east) * x + (vy - self.north) * y + (vz - self.up) * z).max(0.)
+    }
+
     pub fn sample(s: PitState) -> Self {
         Self::at(s.x, s.y, s.z)
     }

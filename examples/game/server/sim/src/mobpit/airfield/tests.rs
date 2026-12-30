@@ -1,6 +1,8 @@
 use super::*;
 use crate::mobpit::DEFAULT_SEED as SEED;
 
+mod aerobatics;
+
 fn keys(buttons: u16) -> PitInput {
     PitInput {
         buttons,
@@ -526,10 +528,18 @@ fn encoded_flight_commands_match_prediction_including_neutral_trim() {
     for slot in [1, 2] {
         let mut local = Test::board(slot);
         let mut room = Test::board(slot);
-        for tick in 0..612 {
+        for tick in 0..812 {
             let input = match (slot, tick) {
                 (1, 0..=181) => UP,
                 (2, 0..=239) => PitInput { pitch: 1., ..GO },
+                (2, 380..=522) => UP,
+                (2, 555..=587) => PitInput { mx: -127, ..GO },
+                (2, 684..=754) => PitInput {
+                    mx: 86,
+                    pitch: 0.737,
+                    yaw: 0.114,
+                    ..GO
+                },
                 (_, 300..=312) => PitInput {
                     pitch: -0.6713,
                     yaw: 0.3145,

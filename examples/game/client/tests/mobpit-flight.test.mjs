@@ -71,7 +71,7 @@ test('flight words follow the complete vehicle state and share a byte order with
 
 test('the altimeter uses the local surface and decodes signed attitudes and unsigned engine bytes', () => {
 	const info = instrumentState({
-		...unpackPilot(new Float64Array([0xf0c00032, 0xf0000800, 0xffff, 0])), vx: 3, vy: 4, z: 106
+		...unpackPilot(new Float64Array([0xf0c00032, 0xf63c0800, 0xffff, 0])), vx: 3, vy: 4, z: 106
 	}, new Float64Array([0,24,0,0,0,0]));
 	assert.equal(info.slot, 2);
 	assert.equal(info.phase, 3);

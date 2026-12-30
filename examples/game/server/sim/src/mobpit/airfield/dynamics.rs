@@ -3,6 +3,8 @@
 //! the vehicle will actually leave the surface.
 use super::*;
 
+mod aerobatics;
+
 fn approach(a: f32, b: f32, rate: f32) -> f32 {
     a + (b - a).clamp(-rate * DT, rate * DT)
 }
@@ -141,12 +143,19 @@ fn wing(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], brake: bool, height: f
         58 + (throttle * 182.) as u8
     };
     p.systems.drive = spool(p.systems.drive, target, 4, 5);
-    let windmill = ((airspeed - 4.) * 1.8).min(108.) as u8;
+    let hard = brake || thrust < -0.4;
+    let landing = hard || throttle < 0.45 || p.systems.cut;
+    let free = aerobatics::flying(s, p, stick, landing, height, wind);
+    let indicated = if free {
+        wind.airspeed(*p, [s.vx, s.vy, s.vz])
+    } else {
+        airspeed
+    };
+    let windmill = ((indicated - 4.) * 1.8).min(108.) as u8;
     p.rpm = spool(p.rpm, p.systems.drive.max(windmill), 4, 4);
     // Use wheel speed on the ground. Once clear of the runway the
     // air mass carries the aircraft. Reproject before each course change.
     let mut v = if taxi { speed(*s) } else { airspeed };
-    let hard = brake || thrust < -0.4;
     let rolling = if taxi {
         if hard {
             8.8
@@ -161,19 +170,21 @@ fn wing(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], brake: bool, height: f
     let prop = ratio(p.systems.drive);
     // Induced drag rises with load in a turn. Climbing consumes kinetic
     // energy, and lowering the nose recovers airspeed even at idle.
-    let landing = hard || throttle < 0.45 || p.systems.cut;
     let thrust = if p.systems.cut {
         0.
     } else {
         9.4 * throttle * prop
     };
+    if free {
+        return aerobatics::fly(s, p, stick, thrust, wind);
+    }
     let drag = 0.0027 * airspeed * airspeed
         + 1.6 * p.bank * p.bank
         + 0.44
         + 1.9 * ratio(p.systems.damage)
         + 0.016 * f32::from(p.systems.stall);
     let climb = if taxi { 0. } else { 9.81 * s.vz / v.max(12.) };
-    v = (v + (thrust - drag - climb - rolling) * DT).clamp(0., 74.);
+    v = (v + (thrust - drag - climb - rolling) * DT).clamp(0., 86.);
     let pressure = (airspeed * airspeed / (LIFTOFF * LIFTOFF)).min(1.);
     // In a steep turn the wing must carry more than one g. A rapid
     // pull can also separate the flow well above the level stall speed.
@@ -229,7 +240,7 @@ fn wing(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], brake: bool, height: f
     let turn = if taxi {
         (pedal - aileron).clamp(-1., 1.) * (v / 4.).min(1.) / (1. + v * 0.055)
     } else {
-        pedal * 0.20 - 13.5 * bank_sin / (bank_cos * v.max(16.))
+        pedal * 0.40 - 13.5 * bank_sin / (bank_cos * v.max(16.))
     };
     heading(p, turn);
     if !taxi || (airspeed >= LIFTOFF && p.pitch > 0.045) {
@@ -319,7 +330,7 @@ pub(super) fn fly(seed: u32, stands: &[Stand], s: &mut PitState, p: &mut Pilot, 
             stick = [right, 0., -right, 0.12];
         }
     }
-    if s.z > CEILING - 32. {
+    if s.z > CEILING - 32. && p.surfaces.is_none() {
         stick[3] = stick[3].min(((CEILING - s.z) * 0.03).clamp(-1., 1.));
     }
     let wind = Wind::sample(*s);

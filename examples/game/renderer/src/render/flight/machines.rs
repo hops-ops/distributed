@@ -319,11 +319,13 @@ impl Aircraft {
         let deck = frame.deck;
         let speed = frame.velocity();
         let wind = airfield::Wind::at(frame.at.x as f32, -frame.at.z as f32, frame.at.y as f32);
-        let airspeed = wind.indicated(
-            ride.kind(),
-            frame.velocity.x as f32,
-            -frame.velocity.z as f32,
-            p.yaw,
+        let airspeed = wind.airspeed(
+            p,
+            [
+                frame.velocity.x as f32,
+                -frame.velocity.z as f32,
+                frame.velocity.y as f32,
+            ],
         );
         let drive = rpm * if rotor { 36.8 } else { 231. };
         self.angle = (self.angle + dt * drive) % TAU;

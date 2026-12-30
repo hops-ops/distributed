@@ -6,6 +6,7 @@ mod shape;
 
 fn wreck(s: &mut PitState, p: &mut Pilot) {
     p.phase = Phase::Wreck;
+    p.surfaces = None;
     p.ticks = 0;
     p.power = 0;
     p.systems.cut = true;
@@ -49,8 +50,8 @@ pub(super) fn settle(seed: u32, stands: &[Stand], s: &mut PitState, p: &mut Pilo
         p.bank += (0.23 * p.bank.signum() - p.bank) * 0.16;
     } else {
         s.air = 1;
-        p.bank += 0.017;
-        p.pitch -= 0.013;
+        p.bank = wrap(p.bank + 0.017);
+        p.pitch = (p.pitch - 0.013).max(-FRAC_PI_2);
     }
 }
 
@@ -96,7 +97,9 @@ pub(super) fn contact(
         // At the centre, the skids or wheels reach a roof before the
         // belly does. Keep the higher fuselage probe for rolling terrain.
         let base = if f == 0. && r == 0. { s.z } else { z };
-        let collision = islands::solid(seed, x, y, base, 0.8)
+        let strike = p.surfaces.is_some() && terrain.max(islands::SEA) > z + 0.04;
+        let collision = strike
+            || islands::solid(seed, x, y, base, 0.8)
             || stands.iter().any(|v| v.slot != p.slot && v.blocks(x, y, z))
             || terrain > z + 0.28;
         if !collision && in_chart(x, y) {
@@ -105,11 +108,12 @@ pub(super) fn contact(
         let v = speed(*s);
         // A wingtip can deflect past a tree. Keep the primary probes
         // active, so a following hit on the fuselage still ends the flight.
-        if !rotorcraft && r != 0. && !s.grounded() && v > 7. && v < 51. && terrain < s.z {
+        if !rotorcraft && !strike && r != 0. && !s.grounded() && v > 7. && v < 51. && terrain < s.z
+        {
             if p.systems.impact == 0 {
                 damage(p, 0.36 + v * 0.009);
                 p.turn += r.signum() * 0.48;
-                p.bank -= r.signum() * 0.14;
+                p.bank = wrap(p.bank - r.signum() * 0.14);
                 s.vx *= 0.76;
                 s.vy *= 0.76;
             }
@@ -120,7 +124,7 @@ pub(super) fn contact(
         // hull strike arrests its forward speed. Repeatedly cancelling
         // gravity here would leave a stalled plane or dead turbine stuck.
         let can_pull_away = s.grounded() || (rotorcraft && !p.systems.cut);
-        if !can_pull_away || v > 12. || s.vz < -6. {
+        if strike || !can_pull_away || v > 12. || s.vz < -6. {
             wreck(s, p);
         } else {
             if v > 5. || s.vz < -3.8 {
@@ -161,7 +165,7 @@ pub(super) fn contact(
             || s.vz < -9.5
             || p.bank.abs() > 0.55
             || (rotorcraft && speed > 14.)
-            || (!rotorcraft && p.pitch < -0.36)
+            || (!rotorcraft && !(-0.36..=0.55).contains(&p.pitch))
         {
             wreck(s, p);
             return;
@@ -177,6 +181,7 @@ pub(super) fn contact(
         }
         s.vz = 0.;
         s.air = 0;
+        p.surfaces = None;
         p.bank *= 0.67;
         if rotorcraft {
             p.pitch *= 0.67;

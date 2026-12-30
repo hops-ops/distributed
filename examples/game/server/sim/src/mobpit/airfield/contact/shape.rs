@@ -5,27 +5,20 @@ use super::*;
 
 pub(super) struct Frame {
     origin: [f32; 3],
-    forward: [f32; 3],
-    right: [f32; 3],
-    up: [f32; 3],
+    axes: Axes,
 }
 
 impl Frame {
     pub fn new(s: &PitState, p: &Pilot) -> Self {
-        let (sy, cy) = direction(p.yaw);
-        let (sp, cp) = direction(p.pitch);
-        let (sb, cb) = direction(p.bank);
         Self {
             origin: [s.x, s.y, s.z],
-            forward: [cy * cp, sy * cp, sp],
-            right: [sy * cb + cy * sp * sb, -cy * cb + sy * sp * sb, -cp * sb],
-            up: [sy * sb - cy * sp * cb, -cy * sb - sy * sp * cb, cp * cb],
+            axes: Axes::new(p),
         }
     }
 
     pub fn point(&self, f: f32, r: f32, h: f32) -> [f32; 3] {
         std::array::from_fn(|i| {
-            self.origin[i] + self.forward[i] * f + self.right[i] * r + self.up[i] * h
+            self.origin[i] + self.axes.forward[i] * f + self.axes.right[i] * r + self.axes.up[i] * h
         })
     }
 
@@ -38,7 +31,7 @@ impl Frame {
     ) -> bool {
         let [mast, height, radius] = HUB;
         let [x, y, z] = self.point(mast, 0., height);
-        let [nx, ny, nz] = self.up;
+        let [nx, ny, nz] = self.axes.up;
         let low = z - radius * (nx * nx + ny * ny).sqrt() - 0.07;
         let plane = |dx: f32, dy: f32| -(nx * dx + ny * dy) / nz.max(0.1);
         if islands::obstacles(seed, [x, y, low], radius, |dx, dy, top, width| {

@@ -22,6 +22,7 @@ pub fn cruise(seed: u32, s: PitState, p: Pilot, site: [f32; 4]) -> Option<PitInp
         || p.systems.cut
         || p.systems.damage > 0
         || p.systems.stall > 32
+        || p.surfaces.is_some()
         || returning(s, p)
         || remaining <= release
         || !rotor && strip <= 0.
@@ -51,15 +52,20 @@ pub fn cruise(seed: u32, s: PitState, p: Pilot, site: [f32; 4]) -> Option<PitInp
         let front = ((920. - remaining) / 280.).clamp(0., 1.);
         let mut side = (wind.east * sin - wind.north * cos) * (1. - front);
         if front > 0. {
-            for step in 1..=8 {
-                let fraction = (step as f32 - 0.5) / 8.;
-                let distance = (remaining + 180.) * fraction;
+            let descent = ((s.z - elevation) * 2.18 - 30.).clamp(48., 290.);
+            for step in 1..=12 {
+                let fraction = (step as f32 - 0.5) / 12.;
+                let distance = (remaining + 120.) * fraction;
                 let sample = Wind::at(
                     s.x + cos * distance,
                     s.y + sin * distance,
-                    s.z - fraction * (s.z - elevation),
+                    // A pilot holds altitude until the descent cue.
+                    // Sampling a continuous glide here underestimates
+                    // crosswind over the high part of the approach.
+                    s.z - ((distance - remaining + descent) / (descent + 120.)).max(0.)
+                        * (s.z - elevation),
                 );
-                side += (sample.east * sin - sample.north * cos) * front * 0.125;
+                side += (sample.east * sin - sample.north * cos) * front / 12.;
             }
         }
         side / air.max(16.)
@@ -88,6 +94,13 @@ pub fn cruise(seed: u32, s: PitState, p: Pilot, site: [f32; 4]) -> Option<PitInp
         let trim = 9.81 * (direction(p.bank).1.recip() - 1.) / 62.;
         let vertical = climb.clamp(-10., (air - 18.).clamp(0., 13.));
         input.pitch = ((vertical / air.max(16.) + trim) / 0.47).clamp(-0.66, 0.66);
+        // Even during a climbing turn stay inside the assisted part
+        // of the stick gate. Only the pilot flies aerobatics.
+        let radius = (f32::from(input.mx) / 127.).hypot(input.pitch);
+        if radius > 0.90 {
+            input.mx = axis(f32::from(input.mx) / 127. * 0.90 / radius);
+            input.pitch *= 0.90 / radius;
+        }
         let power = 0.66 + 0.34 * ((remaining - 780.) / 680.).clamp(0., 1.);
         input.my = axis((power - f32::from(p.power) / f32::from(FULL)) * 12.);
     }
