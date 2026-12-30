@@ -443,6 +443,27 @@ pub fn pine_on(
     Some([x, y, z, height])
 }
 
+/// A wreck can come to rest on a building, but not on a treetop or
+/// antenna. The roof belongs to the obstacle, not the walkable terrain.
+pub fn wreck_surface(seed: u32, x: f32, y: f32) -> f32 {
+    let mut top = terrain(seed, x, y).max(SEA);
+    for b in HANGARS.iter().chain(&STRUCTURES) {
+        if b.half[0].min(b.half[1]) >= 1. && b.distance(x, y) < 0. {
+            top = top.max(terrain(seed, b.center[0], b.center[1]) + b.height);
+        }
+    }
+    if west::near_market(x, y, 0.) {
+        west::district(seed, |lots| {
+            for lot in lots {
+                if lot.shell.distance(x, y) < 0. {
+                    top = top.max(west::DECK + lot.shell.height);
+                }
+            }
+        });
+    }
+    top
+}
+
 pub fn solid(seed: u32, x: f32, y: f32, z: f32, r: f32) -> bool {
     obstacles(seed, [x, y, z], r, |_, _, _, _| true)
 }

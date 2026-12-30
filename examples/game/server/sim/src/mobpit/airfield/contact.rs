@@ -36,7 +36,7 @@ pub(super) fn settle(seed: u32, stands: &[Stand], s: &mut PitState, p: &mut Pilo
         s.x = x;
         s.y = y;
     }
-    let bed = islands::terrain(seed, s.x, s.y).max(islands::SEA);
+    let bed = islands::wreck_surface(seed, s.x, s.y);
     s.vz -= 9.81 * DT;
     s.z += s.vz * DT;
     if s.z < bed {
@@ -93,7 +93,10 @@ pub(super) fn contact(
     for &[f, r, h] in probes {
         let [x, y, z] = frame.point(f, r, h);
         let terrain = terrain_at(x, y);
-        let collision = islands::solid(seed, x, y, z, 0.8)
+        // At the centre, the skids or wheels reach a roof before the
+        // belly does. Keep the higher fuselage probe for rolling terrain.
+        let base = if f == 0. && r == 0. { s.z } else { z };
+        let collision = islands::solid(seed, x, y, base, 0.8)
             || stands.iter().any(|v| v.slot != p.slot && v.blocks(x, y, z))
             || terrain > z + 0.28;
         if !collision && in_chart(x, y) {
@@ -113,7 +116,11 @@ pub(super) fn contact(
             continue;
         }
         *s = previous;
-        if v > 12. || s.vz < -6. {
+        // Only a powered helicopter can lift clear after an airborne
+        // hull strike arrests its forward speed. Repeatedly cancelling
+        // gravity here would leave a stalled plane or dead turbine stuck.
+        let can_pull_away = s.grounded() || (rotorcraft && !p.systems.cut);
+        if !can_pull_away || v > 12. || s.vz < -6. {
             wreck(s, p);
         } else {
             if v > 5. || s.vz < -3.8 {
@@ -122,7 +129,12 @@ pub(super) fn contact(
             s.vx = 0.;
             s.vy = 0.;
             s.vz = 0.;
-            p.power = 0;
+            // A running helicopter needs collective to support its
+            // weight and pull away. Cutting it on each contact traps
+            // the skids against the obstacle before lift can build.
+            if !rotorcraft {
+                p.power = 0;
+            }
         }
         return;
     }

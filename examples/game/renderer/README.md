@@ -434,7 +434,9 @@ to a stop, then exit at the door or wait for the restart prompt. If the
 step is blocked, wait for the engine to cool before restarting to move
 clear. A severe runway impact folds the nose strut and leaves dust where
 the plane hit. A ditching sends up spray and a wave as the hull settles.
-In both cases rescue brings you back to the apron on foot.
+If you brush a hangar roof in a powered hover, raise collective to lift
+clear. An engine-out impact there leaves the helicopter on the roof.
+After a crash, rescue brings you back to the apron on foot.
 
 ### Room and renderer
 

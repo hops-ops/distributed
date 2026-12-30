@@ -681,8 +681,52 @@ fn high_angle_of_attack_can_stall_a_fast_wing_and_recover() {
 }
 
 #[test]
+fn a_forced_descent_onto_a_hangar_cannot_strand_a_pilot_above_the_field() {
+    let hangar = islands::HANGARS[0];
+    // Loss of power in a hover and a stalled wing just above the roof.
+    for (slot, height, speed, sink, input) in [
+        (1, 4., 0., 0., keys(PitInput::JUMP)),
+        (2, 0.05, 1., -2., IDLE),
+    ] {
+        let mut t = cruise(slot, hangar.height + height, speed);
+        [t.s.x, t.s.y] = hangar.center;
+        t.s.vz = sink;
+        t.advance(1, input);
+        for _ in 0..60 {
+            t.advance(1, IDLE);
+            assert!(t.s.z + 0.001 >= hangar.height);
+        }
+        assert_eq!(t.p.phase, Phase::Wreck);
+        assert!(t.s.grounded() && (t.s.z - hangar.height).abs() < 0.001);
+        t.advance(180, IDLE);
+        assert_eq!(t.p.phase, Phase::Walk, "{:?} {:?}", t.s, t.p);
+        assert_eq!(t.s, spawn(u32::from(slot)));
+    }
+}
+
+#[test]
+fn a_powered_helicopter_can_lift_clear_after_a_gentle_roof_contact() {
+    let hangar = islands::HANGARS[0];
+    let mut t = cruise(1, hangar.height + 0.025, 0.);
+    [t.s.x, t.s.y] = hangar.center;
+    t.s.vz = -1.1;
+    t.advance(1, DOWN);
+    assert_eq!(t.s.vz, 0.);
+    assert!(t.s.z >= hangar.height && !t.s.grounded());
+    t.advance(42, UP);
+    assert_eq!(t.p.phase, Phase::Running);
+    assert!(
+        t.s.z > hangar.height + 5. && !t.p.systems.cut,
+        "{:?} {:?}",
+        t.s,
+        t.p
+    );
+}
+
+#[test]
 fn gusting_past_a_windsock_checks_the_whole_disk_at_its_banked_height() {
-    let [pole_x, pole_y, _] = islands::SOCKS[0];
+    let [pole_x, pole_y, ground] = islands::SOCKS[0];
+    assert_eq!(islands::wreck_surface(SEED, pole_x, pole_y), ground);
     let mut fast = cruise(1, 2., 20.);
     fast.s.x = pole_x - 5.5;
     fast.s.y = pole_y;
@@ -904,6 +948,7 @@ fn market_blocks_match_the_city_and_leave_the_arrival_walk_clear() {
             .unwrap();
         [lot.shell.center[0], lot.shell.center[1], lot.shell.height]
     });
+    assert_eq!(islands::wreck_surface(SEED, x, y), DECK + h);
     assert!(islands::solid(SEED, x, y, DECK + h - 0.01, 0.1));
     assert!(!islands::solid(SEED, x, y, DECK + h + 0.01, 0.1));
     for i in 0..94 {

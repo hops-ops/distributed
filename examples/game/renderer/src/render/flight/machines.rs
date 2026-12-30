@@ -218,12 +218,16 @@ impl Aircraft {
                 };
             }
         }
-        new.deck = islands::terrain(seed, new.at.x as f32, -new.at.z as f32).max(islands::SEA);
-        self.filtered = new;
-        if new.pilot.phase != Phase::Wreck {
+        let (x, y) = (new.at.x as f32, -new.at.z as f32);
+        let wreck = new.pilot.phase == Phase::Wreck;
+        new.deck = if wreck {
+            islands::wreck_surface(seed, x, y)
+        } else {
             self.impact = None;
-        }
-        if new.pilot.phase == Phase::Wreck {
+            islands::terrain(seed, x, y).max(islands::SEA)
+        };
+        self.filtered = new;
+        if wreck {
             self.impact_pose(&mut new, ms);
         } else if kind(new.pilot.slot) == Kind::Plane
             && new.pilot.phase == Phase::Running
