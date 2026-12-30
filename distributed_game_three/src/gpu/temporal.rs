@@ -160,6 +160,7 @@ pub(super) struct Temporal {
     nearest: wgpu::Sampler,
     debug: bool,
     still: Option<Effect>,
+    still_target: Option<RenderTarget>,
 }
 
 fn coverage(
@@ -366,6 +367,7 @@ impl Temporal {
             nearest,
             debug: false,
             still,
+            still_target: None,
         })
     }
 
@@ -376,26 +378,28 @@ impl Temporal {
     /// A fresh readback draws an unjittered still without consuming a
     /// sample, rewriting the last-presented poses, or touching TAA history.
     pub fn still(
-        &self,
+        &mut self,
         renderer: &Renderer,
         scene: &RenderTarget,
         output: [u32; 2],
-    ) -> Result<Option<RenderTarget>, GpuError> {
+    ) -> Result<Option<&RenderTarget>, GpuError> {
         let Some(still) = &self.still else {
             return Ok(None);
         };
-        let target = RenderTarget::with_options(
-            &renderer.device,
-            output[0],
-            output[1],
-            RenderTargetOptions {
-                format: photo::FORMAT,
-                depth_buffer: false,
-                ..Default::default()
-            },
-        )
-        .map_err(error)?;
-        still.apply(renderer, scene, None, &target).map_err(error)?;
+        // An upscaled inspection can run for an entire recording. Keep
+        // one display-size image until the next temporal resolve.
+        if self
+            .still_target
+            .as_ref()
+            .is_none_or(|t| [t.width, t.height] != output)
+        {
+            let next = photo::flat(renderer, output, photo::FORMAT)?;
+            if let Some(old) = self.still_target.replace(next) {
+                old.dispose();
+            }
+        }
+        let target = self.still_target.as_ref().expect("still target prepared");
+        still.apply(renderer, scene, None, target).map_err(error)?;
         Ok(Some(target))
     }
 
@@ -437,6 +441,9 @@ impl Temporal {
         depth: &RenderTarget,
         output: [u32; 2],
     ) -> Result<(&RenderTarget, &RenderTarget), GpuError> {
+        if let Some(still) = self.still_target.take() {
+            still.dispose();
+        }
         let (Camera::Perspective(camera), local_world) =
             source.0.camera(source.1).map_err(error)?
         else {

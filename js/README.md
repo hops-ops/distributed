@@ -1113,8 +1113,10 @@ The device needs extensible WebGPU objects. Use one profiler per device.
 
 Read `gpu.snapshot()` at display or reporting cadence. Samples arrive
 asynchronously in submission order. Three readback slots bound outstanding
-measurements. A busy profiler, conflicting timestamp owner or more than
-256 passes can drop a sample. The default history is 120 frames. A live
+measurements. A busy profiler, invalid clock, conflicting timestamp owner or
+more than 256 passes can drop a sample. For applications that defer
+shader compilation, pass `capture(draw, completeFrame)` to drop frames
+where `completeFrame()` returns false after submission. The default history is 120 frames. A live
 game should keep drawing. Only a controlled replay should use
 `gpu.canCapture()` to delay a submission for a measurement.
 

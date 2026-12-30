@@ -63,7 +63,7 @@ function setup(timestamps, ticks = [100n, 200100n, 200100n, 500100n]) {
 		queue: { submit() {} }
 	};
 	const profiler = profileGpuPasses({ getContext: () => ({ getConfiguration: () => ({ device }) }) });
-	function frame() {
+	function frame(complete) {
 		return profiler.capture(() => {
 			const encoder = device.createCommandEncoder();
 			profiler.stage('city');
@@ -73,7 +73,7 @@ function setup(timestamps, ticks = [100n, 200100n, 200100n, 500100n]) {
 			pass.drawIndirect();
 			encoder.beginComputePass().dispatchWorkgroups(3, 4, 1);
 			return 'presented';
-		});
+		}, complete);
 	}
 	return { frame, profiler, maps, buffers, device };
 }
@@ -89,11 +89,12 @@ test('counter-only profile has bounded history, restores the device on errors an
 		const encoder = device.createCommandEncoder();
 		for (let i = 0; i < 257; i++) encoder.beginComputePass();
 	});
+	assert.equal(frame(() => false), 'presented');
 	const { frames, timestamps, dropped } = profiler.snapshot();
 	assert.equal(frames.length, 120);
 	assert.equal(frames[0].id, 6);
 	assert.equal(timestamps, false);
-	assert.equal(dropped, 2);
+	assert.equal(dropped, 3);
 	assert.equal(frames[0].passMs, undefined);
 	assert.deepEqual(frames[0].passes, [
 		{ name: 'city / scene', draws: 3, indirect: 1, directTriangles: 9, dispatches: 0 },
@@ -156,6 +157,14 @@ test('overlapping Metal pass windows count once, retain raw timings and exclude 
 		assert.deepEqual(sample.passes.map(p => p.ms), [ticks[1] - ticks[0], ticks[3] - ticks[2]]);
 		profiler.dispose();
 	}
+	const invalid = setup(true, [2n, 1n, 3n, 4n]);
+	invalid.frame();
+	invalid.maps[0].resolve();
+	await new Promise(setImmediate);
+	assert.deepEqual(invalid.profiler.snapshot().frames, []);
+	assert.equal(invalid.profiler.snapshot().dropped, 1);
+	assert.equal(invalid.profiler.canCapture(), true);
+	invalid.profiler.dispose();
 });
 
 test('device resources include mip chains, multisampling, typed writes and deferred pipelines', async () => {
@@ -165,6 +174,10 @@ test('device resources include mip chains, multisampling, typed writes and defer
 		features: new Set(), queue,
 		createTexture: desc => ({ ...desc, destroy() {} }),
 		createBuffer: desc => ({ ...desc, destroy() {} }),
+		createRenderPipeline(descriptor) {
+			void this.createRenderPipelineAsync(descriptor);
+			return {};
+		},
 		createRenderPipelineAsync: async () => ({}),
 		createShaderModule: () => ({})
 	};
@@ -180,13 +193,14 @@ test('device resources include mip chains, multisampling, typed writes and defer
 		mipLevelCount: 1, sampleCount: 4
 	});
 	device.createShaderModule({});
+	device.createRenderPipeline({});
 	const pipeline = device.createRenderPipelineAsync({});
 	queue.writeBuffer(buffer, 0, new Float32Array(12), 2, 5);
 	queue.writeTexture({ texture }, new Uint8Array(128), {}, [4, 4].values());
 	const { resources } = profiler.snapshot();
-	assert.equal(resources.pendingPipelines, 1);
+	assert.equal(resources.pendingPipelines, 2);
 	assert.equal(resources.shaderModules, 1);
-	assert.equal(resources.pipelines, 1);
+	assert.equal(resources.pipelines, 2);
 	assert.equal(resources.textureBytes, (128 + 32 + 8) * 4 * 8 + 128 * 4 * 4);
 	assert.equal(resources.bufferBytes, 256);
 	assert.equal(resources.uploadedBytes, 148);

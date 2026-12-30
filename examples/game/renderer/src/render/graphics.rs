@@ -240,15 +240,23 @@ impl Inner {
         self.geometry_tier = q.geometry as u8;
         if let Some(env) = &mut self.environment {
             env.local.budget = q.lighting.lights();
-            env.shade
-                .set_enabled(&mut self.gpu, q.shadows >= Tier::High)?;
+        }
+        self.apply_shadows(q.shadows >= Tier::High)
+    }
+
+    pub(super) fn apply_shadows(&mut self, detail: bool) -> Result<(), String> {
+        if let Some(env) = &self.environment {
+            env.shade.set_enabled(&mut self.gpu, detail)?;
+            // The sun and the close pass address whole atlas layers. A
+            // forced detail pass at Low must also grow the wide viewport.
+            let small = !detail && self.graphics.control.quality().shadows == Tier::Low;
             let sun = self.gpu.sun_node();
             let light = self
                 .gpu
                 .scene_mut()
                 .get_mut(sun)
                 .map_err(|e| e.to_string())?;
-            light.shadow.map_size = Some(if q.shadows == Tier::Low { 1024 } else { 2048 });
+            light.shadow.map_size = Some(if small { 1024 } else { shade::TEXELS });
         }
         Ok(())
     }

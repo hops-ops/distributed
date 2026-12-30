@@ -23,9 +23,9 @@ pub const DEPTH_STEP: f32 = 8.;
 
 const TILES: usize = GRID[0] * GRID[1];
 const CELLS: usize = TILES * (GRID[2] + 1);
-// A word of count followed by two 16-bit light indices per word.
+// One count word, then two 12-bit indices with four culling bits each.
 const CELL_WORDS: usize = 1 + CELL_CAPACITY.div_ceil(2);
-const _: () = assert!(MAX_LIGHTS <= u16::MAX as usize);
+const _: () = assert!(MAX_LIGHTS <= 1 << 12);
 /// Bytes for the view-projection matrix and the light count, stride, cap and direct flag.
 pub const HEADER_BYTES: usize = 80;
 /// Bytes per selected light including its projected tile and slice bounds.

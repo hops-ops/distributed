@@ -1032,20 +1032,7 @@ impl PitRenderer {
     /// the extra close-up pass when the browser cannot sustain both.
     #[wasm_bindgen(js_name = setDetailShadows)]
     pub fn set_detail_shadows(&self, enabled: bool) -> Result<(), JsValue> {
-        let inner = &mut *self.inner.borrow_mut();
-        if let Some(env) = &mut inner.environment {
-            if let Some(shade) = &env.shade {
-                shade
-                    .set_enabled(&mut inner.gpu, enabled)
-                    .map_err(|e| JsValue::from_str(&e))?;
-            } else if enabled {
-                // Compact habitats start with just the wide map. An explicit
-                // shadows=full can opt in, then reuse this light on every toggle.
-                env.shade =
-                    Some(shade::Shade::new(&mut inner.gpu).map_err(|e| JsValue::from_str(&e))?);
-            }
-        }
-        Ok(())
+        self.with(|inner| inner.apply_shadows(enabled))
     }
 
     /// On software WebGPU, spare optional shader translations and use
@@ -2754,12 +2741,13 @@ impl Inner {
         };
         let detector = software;
         let mut software = false;
+        // Bound initial targets on high-density displays, including Grid.
         // Run the SDK detector after configuration but before the first
         // offscreen pass. This also handles a change of device on recovery.
         let mut gpu = GpuApp::mount_adaptive(
             canvas,
             config,
-            (habitats || airfield).then_some(2_304_000),
+            Some(2_304_000),
             || {
                 software = detector
                     .and_then(|f| f.call0(&JsValue::UNDEFINED).ok())
@@ -2770,6 +2758,9 @@ impl Inner {
         )
         .await
         .map_err(|err| err.to_string())?;
+        if !habitats && !airfield && !software {
+            gpu.set_pixel_limit(None);
+        }
         let (particles, fog_program) =
             futures_util::try_join!(particles::Particles::new(&gpu), async {
                 gpu.compile_output_shader(RADIAL_FOG)

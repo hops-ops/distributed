@@ -84,9 +84,17 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		assert.ok(result.film[7] > 0 && result.visibility[1] > 0);
 		if (output) {
 			await page.locator('.render-inspector summary').click();
+			await page.locator('.pit-arrival').waitFor({ state: 'detached' });
 			await page.screenshot({ path: join(output, 'live-meadow.png') });
 			await page.locator('.render-inspector summary').click();
 		}
+		// Change the aspect ratio and wait for a submitted frame. The
+		// replay should use that size even in a differently sized tab.
+		await page.setViewportSize({ width: 920, height: 560 });
+		await page.waitForFunction(() => {
+			const frames = window.mobpit.recording().frames;
+			return frames.some(frame => frame.size?.[0] === 920 && frame.size?.[1] === 560);
+		});
 		await page.locator('.render-inspector button').evaluate(button => {
 			button.addEventListener('click', () => {
 				window.liveFrame = window.mobpit.renderer.readback();
@@ -94,6 +102,7 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		});
 		const data = await download(page, 'Export view');
 		const original = await picture(page);
+		if (software) assert.equal(result.film[3], 0);
 		const take = recordingFromJson(data.toString());
 		assert.ok(take.frames.length >= result.capture.frames && take.avatars !== undefined);
 		const names = new Set(take.frames.flatMap(frame => frame.commands.map(command => command[0])));
@@ -119,6 +128,14 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		assert.equal(await player.locator('#scene').inputValue(), '');
 		await player.locator('#step').click();
 		await ready(player, 2);
+		// Browser history can retain the document while releasing its GPU.
+		await player.evaluate(() => {
+			for (const type of ['pagehide', 'pageshow']) {
+				window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
+			}
+		});
+		await ready(player, 2);
+		assert.equal(await player.locator('#scene').inputValue(), '');
 		await player.locator('#play').click();
 		await ready(player, take.frames.length);
 		const png = await download(player, 'Save frame as PNG');

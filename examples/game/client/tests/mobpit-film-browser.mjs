@@ -19,6 +19,28 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 		const { device } = canvas.getContext('webgpu').getConfiguration();
 		const errors = [];
 		device.addEventListener('uncapturederror', event => errors.push(event.error.message));
+		const open = GPUCommandEncoder.prototype.beginRenderPass;
+		const shadowWidths = [];
+		GPUCommandEncoder.prototype.beginRenderPass = function (descriptor) {
+			const pass = open.call(this, descriptor);
+			if (descriptor.label === 'shadow depth') {
+				const viewport = pass.setViewport;
+				pass.setViewport = function (...args) {
+					shadowWidths.push(args[2]);
+					return viewport.apply(this, args);
+				};
+			}
+			return pass;
+		};
+		let displayTargets = 0;
+		const createTexture = GPUDevice.prototype.createTexture;
+		GPUDevice.prototype.createTexture = function (descriptor) {
+			const texture = createTexture.call(this, descriptor);
+			if (texture.format === 'rgba16float' && texture.width === 512 && texture.height === 288) {
+				displayTargets++;
+			}
+			return texture;
+		};
 		const dispose = GPUTexture.prototype.destroy;
 		const retired = [];
 		GPUTexture.prototype.destroy = function () {
@@ -69,21 +91,43 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 			retired.length = 0;
 			for (let i = 1; i < count; i++) views.push(await read(i));
 			const retiredAtRaw = retired.slice();
+			const targetsAtRaw = displayTargets;
+			r.render(0);
+			await device.queue.onSubmittedWorkDone();
+			const moreTargets = displayTargets - targetsAtRaw;
+			retired.length = 0;
 			const back = await read(0);
+			const freedStill = retired.some(([w, h]) => w === 512 && h === 288);
 			const bypass = await read(0, 0);
-			const levels = [];
+			// These lights can use an identical scratch slot. History
+			// depends on what it holds, not just its texture identity.
+			const indirect = await read(0, 1), air = await read(0, 4), sameAir = await read(0, 4);
+			const resets = [indirect, air, sameAir].map(v => v.temporal[6]);
+			const levels = [], lowShadows = [];
 			for (const tier of [0, 1, 3, 2]) {
 				r.setQuality(tier);
 				r.setLightBudget(32);
 				levels.push(await read(0));
+				if (tier === 0) {
+					for (const enabled of [true, false]) {
+						r.setDetailShadows(enabled);
+						shadowWidths.length = 0;
+						r.render(0);
+						await device.queue.onSubmittedWorkDone();
+						lowShadows.push(shadowWidths.slice());
+					}
+				}
 			}
 			const first = await read(0);
 			r.setFramePixels(320 * 180);
 			const small = await read(0);
 			r.setFramePixels(512 * 288);
 			const restored = await read(0);
-			return { views, back, bypass, levels, first, small, restored, errors, retiredAtRaw };
+			return { views, back, bypass, levels, first, small, restored, errors, retiredAtRaw,
+				lowShadows, moreTargets, freedStill, resets };
 		} finally {
+			GPUCommandEncoder.prototype.beginRenderPass = open;
+			GPUDevice.prototype.createTexture = createTexture;
 			GPUTexture.prototype.destroy = dispose;
 			r.free();
 			device.destroy();
@@ -98,6 +142,11 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 		}
 	}
 	assert.deepEqual(errors, []);
+	assert.equal(result.moreTargets, 0, 'repeat inspection reuses the display texture');
+	assert.ok(result.freedStill, 'normal resolve retires the unjittered display texture');
+	assert.equal(result.resets[0] + 1, result.resets[1]);
+	assert.equal(result.resets[1], result.resets[2]);
+	assert.deepEqual(result.lowShadows, [[2048, 2048], [1024]], 'each map must fill its atlas layer');
 	const initial = views[0];
 	assert.deepEqual(initial.temporal.slice(0, 5), [2, 384, 216, 512, 288]);
 	assert.equal(initial.film[13], 7);

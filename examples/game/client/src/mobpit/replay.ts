@@ -1,5 +1,5 @@
 /// <reference types="@webgpu/types" />
-import { mountWithGpuTiming, profileGpuPasses, type GpuPassProfiler } from '@hops-ops/distributed/game';
+import { FramePacing, mountWithGpuTiming, profileGpuPasses, type GpuPassProfiler } from '@hops-ops/distributed/game';
 import { avatarLoader, type AvatarBindings } from './avatars.ts';
 import { rendererScript, rendererWasm, type RendererBindings } from './renderer-assets.ts';
 import { passCosts, saveFile, type InstrumentedView } from './render-inspector.ts';
@@ -36,8 +36,10 @@ const save = el<HTMLButtonElement>('save');
 const progress = document.querySelector('progress')!;
 const params = new URLSearchParams(location.search);
 const benchmark = params.get('benchmark') === '1';
+const draws: { at: number; cpu: number }[] = [];
 let view: View | undefined;
 let device: GPUDevice | undefined;
+let pacing: FramePacing | undefined;
 let profiler: GpuPassProfiler | undefined;
 let recording: RenderRecording;
 let index = 0;
@@ -61,6 +63,14 @@ function fit() {
 }
 new ResizeObserver(fit).observe(el('monitor'));
 
+function resize([width, height, scale]: number[]) {
+	const density = Math.min(scale, 4096 / Math.max(width, height),
+		Math.sqrt(8_294_400 / (width * height))) / devicePixelRatio;
+	canvas.style.width = Math.max(1, Math.round(width * density)) + 'px';
+	canvas.style.height = Math.max(1, Math.round(height * density)) + 'px';
+	fit();
+}
+
 function controls() {
 	const end = !recording || index >= recording.frames.length;
 	toggle.textContent = playing ? 'Pause' : 'Play';
@@ -81,6 +91,7 @@ function release() {
 	pause();
 	profiler?.dispose();
 	profiler = undefined;
+	pacing = undefined;
 	// Free drops the RAII guards for canvas listeners as well.
 	try { view?.free(); } catch { /* the device may already be lost */ }
 	view = undefined;
@@ -88,7 +99,6 @@ function release() {
 	device?.destroy();
 	device = undefined;
 }
-window.addEventListener('pagehide', release);
 
 function fail(error: unknown) {
 	release();
@@ -141,9 +151,17 @@ function present() {
 
 function drawFrame() {
 	const frame = recording.frames[index];
-	const draw = () => playFrame(view!, frame, pinQuality);
+	if (frame.size) resize(frame.size);
+	const draw = () => {
+		const at = benchmark ? performance.now() : 0;
+		playFrame(view!, frame, pinQuality);
+		// Time the presentation boundary only. Inspector refresh, UI,
+		// pauses between blocks and timestamp resolve stay outside.
+		if (benchmark) draws.push({ at, cpu: performance.now() - at });
+	};
 	if (profiler) profiler.capture(draw);
 	else draw();
+	const queued = pacing?.submitted();
 	elapsed += frame.ms;
 	progress.value = ++index;
 	el('position').textContent = index + ' / ' + recording.frames.length;
@@ -151,7 +169,7 @@ function drawFrame() {
 	if (!playing || index % 15 === 0) report();
 	if (!playing) {
 		const current = device;
-		void current?.queue.onSubmittedWorkDone().then(() => {
+		void (queued ?? current?.queue.onSubmittedWorkDone())?.then(() => {
 			if (device === current) report();
 		}, () => {});
 	}
@@ -162,7 +180,8 @@ function tick(now: number) {
 	try {
 		// Never skip a state transition. A slow machine can inspect the
 		// same frame numbers, even when it plays a take below real time.
-		if (now - started >= elapsed && (!benchmark || !profiler || profiler.canCapture())) present();
+		if (now - started >= elapsed && (!pacing || pacing.canRender(device)) &&
+			(!benchmark || !profiler || profiler.canCapture())) present();
 		if (playing && !busy) raf = requestAnimationFrame(tick);
 	} catch (error) { fail(error); }
 }
@@ -179,32 +198,43 @@ const glue = (async () => {
 	await module.default({ module_or_path: rendererWasm });
 	return module;
 })();
-const lifetime = new AbortController();
-window.addEventListener('pagehide', () => lifetime.abort(), { once: true });
+let lifetime = new AbortController();
 let install: ReturnType<typeof avatarLoader> | undefined;
+window.addEventListener('pagehide', () => {
+	lifetime.abort();
+	install = undefined;
+	release();
+});
+window.addEventListener('pageshow', event => {
+	if (!event.persisted) return;
+	// Back navigation can restore JS after the GPU and wardrobe were
+	// released. Recreate the recorded state locally and hold that frame.
+	lifetime = new AbortController();
+	void load(recording, Math.max(1, index));
+});
 
 async function load(input?: RenderRecording | File, hold = params.has('paused') ? 1 : 0) {
+	const { signal } = lifetime;
 	busy = true;
 	release();
-	index = elapsed = 0;
+	index = elapsed = draws.length = 0;
 	progress.value = 0;
 	el('position').textContent = '0 / 0';
 	controls();
 	show('Preparing scene…');
 	try {
 		const module = await glue;
+		if (signal.aborted) return;
 		if (input instanceof File) {
 			if (input.size > maxRecordingBytes) throw new Error('Recording exceeds 64 MiB');
-			recording = recordingFromJson(await input.text());
+			const take = await input.text();
+			if (signal.aborted) return;
+			recording = recordingFromJson(take);
 			scene.value = '';
 		} else {
 			recording = input ?? referenceRecording(scene.value as keyof typeof scenes, module.terrainSamples);
 		}
-		const [w, h, scale] = recording.size;
-		const density = Math.min(scale, 4096 / Math.max(w, h), Math.sqrt(8_294_400 / (w * h))) / devicePixelRatio;
-		canvas.style.width = Math.max(1, Math.round(w * density)) + 'px';
-		canvas.style.height = Math.max(1, Math.round(h * density)) + 'px';
-		fit();
+		resize(recording.size);
 		progress.max = recording.frames.length;
 		progress.value = 0;
 		const style = renderStyle(params, recording.style);
@@ -219,9 +249,10 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 		const open = () => module.PitRenderer.mount(canvas, recording.habitats, recording.practice, recording.airfield,
 			undefined, style.temporal, initialTier(style));
 		const profile = params.get('profile') !== 'off';
-		view = await (profile ? mountWithGpuTiming(open) : open());
+		const mounted = await (profile ? mountWithGpuTiming(open) : open());
+		if (signal.aborted) return mounted.free();
+		view = mounted;
 		applyStyle(view, style);
-		if (lifetime.signal.aborted) return release();
 		device = canvas.getContext('webgpu')?.getConfiguration()?.device;
 		if (!device) throw new Error('This viewer needs WebGPU');
 		device.addEventListener('uncapturederror', event => {
@@ -233,8 +264,15 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 			profiler = profileGpuPasses(canvas, benchmark ? recording.frames.length : undefined);
 			if (profiler) view.setPassListener?.(profiler.stage);
 		}
+		// Timestamp slots bound the offline benchmark. For ordinary
+		// playback or devices without queries use the live queue gate,
+		// leaving all sizing decisions to the recorded frame.
+		if (!benchmark || !profiler?.snapshot().timestamps) {
+			pacing = new FramePacing();
+			pacing.canRender(device);
+		}
 		if (recording.avatars !== undefined) {
-			install ??= avatarLoader(lifetime.signal, () => view, module.prepareAvatars);
+			install ??= avatarLoader(signal, () => view, module.prepareAvatars);
 			if (recording.avatars === 0 && !await install(view)) return;
 		}
 		show();
@@ -242,11 +280,14 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 		stopAt = Math.min(benchmark && params.has('paired') ? 60 : hold, recording.frames.length);
 		if (stopAt === 1) { present(); controls(); }
 		else play();
-	} catch (error) { fail(error); }
+	} catch (error) { if (!signal.aborted) fail(error); }
 }
 
 toggle.onclick = () => playing ? pause() : play();
-step.onclick = () => { try { present(); } catch (error) { fail(error); } };
+step.onclick = () => {
+	stopAt = index + 1;
+	play();
+};
 restart.onclick = () => void load(recording);
 function updateUrl() {
 	const url = new URL(location.href);
@@ -305,6 +346,7 @@ save.onclick = async () => {
 };
 Object.assign(window, { replay: {
 	reference: benchmark ? () => JSON.stringify(recording) : undefined,
+	draws: benchmark ? () => draws : undefined,
 	// Interleave the same sequence of presented inputs across independent
 	// devices. Hold the next block until the previous timestamps have mapped.
 	playTo: benchmark ? (end: number) => {

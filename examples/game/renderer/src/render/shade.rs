@@ -7,7 +7,7 @@ use super::*;
 /// Half of what the map covers, and how far before the eye its middle is.
 const EXTENT: f64 = 10.;
 const AHEAD: f64 = 7.;
-const TEXELS: u32 = 2048;
+pub(super) const TEXELS: u32 = 2048;
 
 /// A light without light: only its shadow counts.
 pub(super) struct Shade(Object3D);

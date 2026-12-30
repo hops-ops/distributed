@@ -118,10 +118,18 @@ function track(device: GPUDevice) {
 		const texture = createTexture.call(device, desc);
 		return retain(texture, 'textureBytes', allocation(texture));
 	});
-	function compile<T>(call: () => T): T {
+	// A framework can fulfill createRenderPipeline with a placeholder
+	// and an async pipeline created on the same device. Count the outer
+	// request once and retain the inner promise's completion latency.
+	let creating = false;
+	function compile<T>(kind: 'pipelines' | 'shaderModules', call: () => T): T {
+		if (creating) return call();
+		creating = true;
+		stats[kind]++;
 		const start = performance.now();
 		try { return call(); }
 		finally {
+			creating = false;
 			const ms = performance.now() - start;
 			stats.compileCallMs += ms;
 			stats.longestCallMs = Math.max(stats.longestCallMs, ms);
@@ -138,26 +146,16 @@ function track(device: GPUDevice) {
 		void promise.then(complete, complete);
 		return promise;
 	}
-	patch(device, 'createShaderModule', desc => {
-		stats.shaderModules++;
-		return compile(() => createShaderModule.call(device, desc));
-	});
-	patch(device, 'createRenderPipeline', desc => {
-		stats.pipelines++;
-		return compile(() => createRenderPipeline.call(device, desc));
-	});
-	patch(device, 'createComputePipeline', desc => {
-		stats.pipelines++;
-		return compile(() => createComputePipeline.call(device, desc));
-	});
-	patch(device, 'createRenderPipelineAsync', desc => {
-		stats.pipelines++;
-		return pipeline(compile(() => createRenderPipelineAsync.call(device, desc)));
-	});
-	patch(device, 'createComputePipelineAsync', desc => {
-		stats.pipelines++;
-		return pipeline(compile(() => createComputePipelineAsync.call(device, desc)));
-	});
+	patch(device, 'createShaderModule', desc =>
+		compile('shaderModules', () => createShaderModule.call(device, desc)));
+	patch(device, 'createRenderPipeline', desc =>
+		compile('pipelines', () => createRenderPipeline.call(device, desc)));
+	patch(device, 'createComputePipeline', desc =>
+		compile('pipelines', () => createComputePipeline.call(device, desc)));
+	patch(device, 'createRenderPipelineAsync', desc =>
+		pipeline(compile('pipelines', () => createRenderPipelineAsync.call(device, desc))));
+	patch(device, 'createComputePipelineAsync', desc =>
+		pipeline(compile('pipelines', () => createComputePipelineAsync.call(device, desc))));
 	const { writeBuffer, writeTexture, copyExternalImageToTexture } = queue;
 	patch(queue, 'writeBuffer', (...args) => {
 		const [, , data, offset = 0, size] = args;

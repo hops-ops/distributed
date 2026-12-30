@@ -829,7 +829,6 @@ impl GpuApp {
             }
             _ => &self.target,
         };
-        let still;
         let (frame, coverage) = match (&mut self.temporal, sample) {
             (Some(pass), Some(sample)) => {
                 self.labels.mark("Temporal");
@@ -844,8 +843,8 @@ impl GpuApp {
                 (resolved, Some(mask))
             }
             (Some(pass), None) => {
-                still = pass.still(&self.renderer, radiance, output)?;
-                (still.as_ref().unwrap_or(radiance), None)
+                let still = pass.still(&self.renderer, radiance, output)?;
+                (still.unwrap_or(radiance), None)
             }
             (None, _) => (radiance, None),
         };

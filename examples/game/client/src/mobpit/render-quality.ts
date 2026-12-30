@@ -56,9 +56,9 @@ export function liveRenderStyle(query: URLSearchParams): RenderStyle {
 	return renderStyle(controls);
 }
 
-export function initialTier(style: RenderStyle) {
+export function initialTier(style: RenderStyle, software = false) {
 	if (style.quality === 'legacy') return undefined;
-	return style.quality === 'auto' ? 2 : tierNames.indexOf(style.quality);
+	return style.quality === 'auto' ? (software ? 0 : 2) : tierNames.indexOf(style.quality);
 }
 
 export type QualityView = {

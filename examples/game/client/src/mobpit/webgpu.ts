@@ -840,7 +840,11 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	}
 	const field = habitats ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds(), !!host) : undefined;
 	const spare = (target: PitView) => {
-		if (softwareAdapter(activeDevice)) target.spareShaders();
+		if (!softwareAdapter(activeDevice)) return;
+		target.spareShaders();
+		// A software frame can last longer than a whole adaptation
+		// window. Use the low budget before the first visible frame.
+		if (style.quality === 'auto') target.setQuality?.(initialTier(style, true)!);
 	};
 	spare(view);
 	let debug = host ? params.has('debug') : habitats || airfield ? params.get('debug') === '1' : params.get('debug') !== '0';
@@ -1347,7 +1351,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	let last = performance.now();
 	const rideTimings = new RideTimings();
 	const adaptive = style.quality === 'auto' ? new QualitySamples() : undefined;
-	let shadowTier = initialTier(style) ?? 2;
+	let shadowTier = initialTier(style, softwareAdapter(activeDevice)) ?? 2;
 	const completed = (at: number, elapsed: number) => {
 		rideTimings.completed(at, elapsed);
 		telemetry.completed(at, elapsed);
@@ -1429,7 +1433,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			if (owner) companions.show(playerFields(owner), view.view() === 'first', pit.training());
 			return;
 		}
-		if ((habitats || airfield || (training && software)) && pixels !== pacing.pixels) {
+		if ((habitats || airfield || software) && pixels !== pacing.pixels) {
 			pixels = pacing.pixels;
 			view.setFramePixels(pixels);
 			if (habitats) {
@@ -1873,7 +1877,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		}
 		if (playing) telemetry.submit(submitted, submitted - started, client.pendingInputCount,
 			client.waitingInputs, client.authority?.connection.clock);
-		if (playing && activeDevice) adaptive?.submit(submitted, submitted - started);
+		if (adaptive && playing && activeDevice && complete(activeDevice)) {
+			adaptive.submit(submitted, submitted - started);
+		}
 		const queued = pacing.submitted(submitted, completed, !loading && !covered);
 		if ((debug || floating) && playing && submitted >= nextReport) {
 			nextReport = submitted + 1000;
@@ -2051,7 +2057,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	const frame = (now: number): void => {
 		rendererAction(() => {
 			const profiler = inspector?.gpu;
-			if (profiler) profiler.capture(() => drawFrame(now));
+			if (profiler) profiler.capture(() => drawFrame(now), () => complete(activeDevice));
 			else drawFrame(now);
 		});
 		if (stopped) return;
@@ -2109,7 +2115,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				observeRenderer();
 				telemetry.reset();
 				adaptive?.reset();
-				shadowTier = initialTier(style) ?? 2;
+				shadowTier = initialTier(style, softwareAdapter(activeDevice)) ?? 2;
 				detailShadows = shadowTier >= 2;
 				pacing = new FramePacing();
 				pixels = 0;

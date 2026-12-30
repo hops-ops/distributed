@@ -53,7 +53,7 @@ rendering options on the offline viewer.
 
 | Parameter | Behaviour |
 |---|---|
-| `quality=auto` | Live default. Starts at High, then adjusts geometry, local lights, shadows and screen effects independently. A replay follows the captured budget decisions. Reference clips hold High. |
+| `quality=auto` | Live default. Starts at High on hardware or Low on software. Adjusts geometry, local lights, shadows and screen effects independently. A replay follows the captured budget decisions. Reference clips hold High. |
 | `quality=low` | Up to 64 local lights. Wide 1024 shadow map, exposure and tone mapping. Skips bloom, contacts and secondary light transport. |
 | `quality=medium` | Up to 192 lights. Wide 2048 shadow map, contacts, bloom, diffuse bounce and air sampled at one quarter of each scene dimension. |
 | `quality=high` | Up to 512 lights. Adds detailed shadows and wet reflections. Lighting samples at one third of each dimension. |
@@ -96,18 +96,19 @@ exposes motion and stage settings independently of gameplay controls.
 
 The [recording format](../../client/src/mobpit/render-recording.ts) stores
 a bounded sequence of renderer calls, content versions, camera and lens
-state, predicted poses, room edits and wardrobe readiness. The viewer
+state at pose and draw time, display size changes, predicted poses, room
+edits and wardrobe readiness. The viewer
 accepts only known method signatures. A device remount starts a new take.
 The limits are 3,600 frames and 64 MiB. Export does not contact a server.
 Treat files as private game data. They can contain actor identifiers,
 appearance, positions and authored materials. No login credentials or
 network tickets are needed for playback.
 
-Use a matching content and renderer build. The file contains inputs,
-not rendered video. Streaming completion, display density, hardware and
-shader precision can affect pixels. A live device resize, a change to
-generated terrain or a different wardrobe can change the image. The
-reference clips remove those sources of variation where possible.
+Use a matching content and renderer build. The viewer replays the
+captured inputs, including display size changes. Streaming completion,
+hardware, shader precision, changes to generated terrain and a different
+wardrobe can still change the image. The reference clips control those
+sources of variation where possible.
 
 ## Compare builds
 
@@ -146,7 +147,8 @@ Paths under the workspace target directory stay out of version control.
   `MOBPIT_RENDER_INTERLEAVE=0` runs whole clips in sequence.
 - The JSON includes p50, p95 and p99 in order, frame timings, block
   medians, the last GPU pass sample and the resource counters.
-  CPU duration includes the instrumented animation callback. GPU pass
+  CPU duration covers the instrumented renderer calls for each frame,
+  excluding viewer UI and query resolution. GPU pass
   duration is the union of measured pass intervals. It excludes gaps,
   presentation and most copies. Per-pass shares estimate overlap.
   The live game never waits for timestamp slots. Only this offline
@@ -174,6 +176,9 @@ after building the local server and client. The browser checks run headlessly.
 
 ```sh
 examples/game/run.sh test-streaming
+export CELLD_BIN="$(scripts/celld.sh check)"
+export CELLD_ESBUILD="$PWD/examples/game/client/node_modules/.bin/esbuild"
+export GAME_DEMOS_BIN="$PWD/examples/game/server/target/debug/game-demos"
 cd examples/game/client
 MOBPIT_WEBGPU_REQUIRED=1 MOBPIT_WEBGPU_SWIFTSHADER=0 npm run test:render
 npm run perf:temporal

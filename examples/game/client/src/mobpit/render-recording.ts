@@ -18,6 +18,7 @@ const calls = {
 	observeEarth: 'nnnu', observeLife: 's', observePieces: 's',
 	burn: 'nnnnnnnn', blast: 'nnnnnn', shake: 'nnn',
 	setRange: 'nn', setFirearm: 's', sync: 'sn', effects: 's',
+	spareShaders: '', prepareMore: '',
 	setFrameBudgets: 'nnnn', setQuality: 'n', setGeometryBudget: 'n', setLightBudget: 'n', setLightMode: 'n', setDetailShadows: 'b'
 } as const;
 
@@ -35,6 +36,10 @@ export type CaptureOptions = {
 export type RenderFrame = {
 	ms: number;
 	camera: number[];
+	/** First-person animation and pet focus can use an earlier camera. */
+	syncCameras?: number[][];
+	/** CSS width, height and display scale on a change since the last draw. */
+	size?: number[];
 	version: string;
 	commands: Call[];
 };
@@ -72,6 +77,15 @@ function finite(arg: unknown): arg is number {
 	return typeof arg === 'number' && Number.isFinite(arg);
 }
 
+function validCamera(sample: number[]) {
+	return Array.isArray(sample) && sample.length === 8 && sample.every(finite) &&
+		sample[2] >= 0 && sample[2] <= 60;
+}
+
+function validSize(sample: number[]) {
+	return Array.isArray(sample) && sample.length === 3 && sample.every(v => finite(v) && v > 0 && v <= 16384);
+}
+
 function valid(type: string, arg: unknown) {
 	switch (type) {
 		case 'n': return finite(arg);
@@ -102,28 +116,36 @@ export function recordingFromJson(text: string): RenderRecording {
 		input.frames.length > maxFrames || typeof input.habitats !== 'boolean' || typeof input.airfield !== 'boolean' ||
 		![0, 1, 2].includes(input.practice) || +input.habitats + +input.airfield + +(input.practice > 0) > 1 ||
 		(input.style !== undefined && !validStyle(input.style)) ||
-		!Array.isArray(input.size) || input.size.length !== 3 || !input.size.every(v => finite(v) && v > 0 && v <= 16384) ||
+		!validSize(input.size) ||
 		(input.avatars !== undefined && (!Number.isInteger(input.avatars) || input.avatars < 0 || input.avatars >= input.frames.length))) {
 		throw new Error('Expected a Mob Pit view recording');
 	}
 	for (const frame of input.frames) {
 		if (!finite(frame?.ms) || frame.ms < 0 || frame.ms > 1000 || typeof frame.version !== 'string' ||
-			!Array.isArray(frame.camera) || frame.camera.length !== 8 || !frame.camera.every(finite) ||
-			frame.camera[2] < 0 || frame.camera[2] > 60 ||
+			!validCamera(frame.camera) || (frame.size !== undefined && !validSize(frame.size)) ||
 			!Array.isArray(frame.commands) || frame.commands.length > maxCommands) throw new Error('Invalid frame');
-		for (const command of frame.commands) schema(command);
+		let poses = 0;
+		for (const command of frame.commands) {
+			schema(command);
+			if (command[0] === 'sync') poses++;
+		}
+		if (frame.syncCameras !== undefined && (!Array.isArray(frame.syncCameras) ||
+			frame.syncCameras.length !== poses || !frame.syncCameras.every(validCamera))) {
+			throw new Error('Invalid pose cameras');
+		}
 	}
 	return input;
 }
 
 export function captureView(view: CameraSource, options: CaptureOptions, canvas: HTMLCanvasElement) {
-	const recording: RenderRecording = {
-		...options, format: 'mobpit-view-1', frames: [],
-		size: [canvas.clientWidth || 1, canvas.clientHeight || 1, window.devicePixelRatio || 1]
-	};
+	const dimensions = () => [canvas.clientWidth || 1, canvas.clientHeight || 1, window.devicePixelRatio || 1];
+	let size = dimensions();
+	const recording: RenderRecording = { ...options, format: 'mobpit-view-1', frames: [], size };
 	const encoder = new TextEncoder();
-	let bytes = 256;
+	// Reserve the optional wardrobe frame and delimiters up front.
+	let bytes = encoder.encode(JSON.stringify(recording)).length + 24;
 	let pending: Call[] = [];
+	let syncCameras: number[][] = [];
 	let version = '';
 	let reason: string | undefined;
 	const undo: (() => void)[] = [];
@@ -132,6 +154,7 @@ export function captureView(view: CameraSource, options: CaptureOptions, canvas:
 		reason = message;
 		for (const restore of undo) restore();
 		pending = [];
+		syncCameras = [];
 	}
 	// Install only on this Wasm object. The player's next renderer after
 	// device recovery will start an independent recording.
@@ -140,6 +163,7 @@ export function captureView(view: CameraSource, options: CaptureOptions, canvas:
 		if (typeof invoke !== 'function') continue;
 		const saved = Object.getOwnPropertyDescriptor(view, name);
 		const wrapper = (...args: unknown[]) => {
+			const before = name === 'sync' ? Array.from(view.captureCamera()) : undefined;
 			const result = invoke.apply(view, args);
 			if (pending.length >= maxCommands) stop('Command limit reached');
 			else if (!reason) {
@@ -147,6 +171,7 @@ export function captureView(view: CameraSource, options: CaptureOptions, canvas:
 					const command: Call = [name, ...args.map(encode)];
 					schema(command);
 					pending.push(command);
+					if (before) syncCameras.push(before);
 				} catch {
 					stop('Unsupported arguments for ' + name);
 				}
@@ -171,8 +196,16 @@ export function captureView(view: CameraSource, options: CaptureOptions, canvas:
 		/** Include inertial orbit left by the native pointer listeners. */
 		submit(ms: number) {
 			if (reason) return;
-			const frame = { ms, version, camera: Array.from(view.captureCamera()), commands: pending };
+			const frame: RenderFrame = { ms, version, camera: Array.from(view.captureCamera()), commands: pending };
+			const next = dimensions();
+			if (next.some((v, i) => v !== size[i])) {
+				frame.size = next;
+				size = next;
+			}
+			// Most frames use the same controls for pose sync and draw.
+			if (syncCameras.some(pose => pose.some((v, i) => v !== frame.camera[i]))) frame.syncCameras = syncCameras;
 			pending = [];
+			syncCameras = [];
 			const cost = encoder.encode(JSON.stringify(frame)).length + 1;
 			if (bytes + cost > maxRecordingBytes) return stop('Size limit reached');
 			recording.frames.push(frame);
@@ -190,6 +223,8 @@ export function captureView(view: CameraSource, options: CaptureOptions, canvas:
 }
 
 export function playFrame(view: { restoreCamera(values: Float64Array): void; render(ms: number): void }, frame: RenderFrame, pinQuality = false) {
+	let pose = 0;
+	const camera = new Float64Array(frame.camera);
 	for (const command of frame.commands) {
 		const signature = schema(command);
 		// An explicit tier is an experiment. Keep the trajectory, world
@@ -202,8 +237,11 @@ export function playFrame(view: { restoreCamera(values: Float64Array): void; ren
 		});
 		const method = Reflect.get(view, command[0]);
 		if (typeof method !== 'function') throw new Error('Renderer build lacks ' + command[0]);
+		if (command[0] === 'sync') {
+			view.restoreCamera(frame.syncCameras ? new Float64Array(frame.syncCameras[pose++]) : camera);
+		}
 		method.apply(view, args);
 	}
-	view.restoreCamera(new Float64Array(frame.camera));
+	view.restoreCamera(camera);
 	view.render(frame.ms);
 }

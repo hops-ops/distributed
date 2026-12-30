@@ -88,7 +88,15 @@ support sphere. A candidate list can contain false positives.
 The default grid has 20 × 12 screen tiles and 15 depth slices. The final
 slice covers everything beyond 112 m. Assignment runs on the GPU after
 conservative projection on the CPU. Up to eight lights use direct
-evaluation. Two indices fit in each 32-bit word.
+evaluation. Each 32-bit word packs two entries, each with a 12-bit
+source index and four bits that let a fragment skip the light record
+early. Surface lists mask out quarters of the depth slice using a
+conservative sphere test against the tile cone. Air lists bound the
+first possible contribution along the ray. Use `dg_index` to get an
+unpacked index, or follow the `dg_entry` and `dg_source` loop in
+[the shared surface shader](src/cluster/lighting.wgsl) for the fast path.
+The last subdivision of the far slice stays open to infinity.
+
 A cell exceeding 512 candidates evaluates all selected lights
 in original order. No storage grows in response to an overflowing cell.
 

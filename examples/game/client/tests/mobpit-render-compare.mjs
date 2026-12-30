@@ -78,7 +78,6 @@ async function prepare(name, build, round) {
 			route.fulfill({ path: resolve(renderer, 'mobpit_renderer_bg.wasm'), contentType: 'application/wasm' }));
 	}
 	await page.addInitScript(() => {
-		window.draws = [];
 		const startTime = performance.now();
 		const report = () => {
 			const seconds = Math.round((performance.now() - startTime) / 1000);
@@ -88,16 +87,6 @@ async function prepare(name, build, round) {
 			console.info('[replay]', location.search, seconds + ' s', status?.hidden ? frame?.textContent : status?.textContent);
 		};
 		setInterval(report, 30_000);
-		const native = requestAnimationFrame.bind(window);
-		window.requestAnimationFrame = fn => native(t => {
-			const progress = document.querySelector('progress');
-			const last = progress?.value;
-			const start = performance.now();
-			fn(t);
-			if (progress && progress.value > last) {
-				window.draws.push({ at: t, cpu: performance.now() - start });
-			}
-		});
 	});
 	const query = new URLSearchParams(build === 'before'
 		? process.env.MOBPIT_BASE_QUERY ?? process.env.MOBPIT_RENDER_QUERY : process.env.MOBPIT_RENDER_QUERY);
@@ -136,7 +125,8 @@ async function collect({ page, name, build, round, query }) {
 		const { vendor, architecture, isFallbackAdapter } = device.adapterInfo;
 		const { frames, ...graphics } = window.replay.graphics();
 		const scored = (frames ?? []).filter(f => f.id > 60);
-		const rows = window.draws.slice(60);
+		const draws = window.replay.draws();
+		const rows = draws.slice(60);
 		const sorted = a => a.sort((a,b) => a - b);
 		const describe = a => {
 			sorted(a);
@@ -145,8 +135,9 @@ async function collect({ page, name, build, round, query }) {
 		return {
 			label: document.getElementById('scene').selectedOptions[0].textContent,
 			vendor, architecture, isFallbackAdapter, width: canvas.width, height: canvas.height,
-			frames: window.draws.length, graphics,
+			frames: draws.length, graphics,
 			measured: scored.length,
+			timed: scored.filter(f => Number.isFinite(f.passMs)).length,
 			gpuPassMs: describe(scored.flatMap(f => f.passMs ?? [])),
 			gpuMovingMs: describe(scored.filter(f => f.id <= 210).flatMap(f => f.passMs ?? [])),
 			gpuHoldMs: describe(scored.filter(f => f.id > 210).flatMap(f => f.passMs ?? [])),
@@ -157,6 +148,7 @@ async function collect({ page, name, build, round, query }) {
 			blockMs: block ? Array.from({ length: scored.length / block }, (_, i) =>
 				describe(scored.slice(i * block, (i + 1) * block).flatMap(f => f.passMs ?? []))[0]) : undefined,
 			cpuMs: describe(rows.map(r => r.cpu)),
+			cpuSamples: rows.map(r => r.cpu),
 			passMs: document.getElementById('time').textContent,
 			passes: [...document.querySelectorAll('#passes div')].map(row => [row.firstChild.textContent, row.lastChild.textContent])
 		};
@@ -165,13 +157,13 @@ async function collect({ page, name, build, round, query }) {
 	if (stats.graphics.timestamps) {
 		// Setup can exceed 256 passes during streaming. Require every
 		// scored frame, including the expensive ones, in both builds.
-		assert.equal(stats.measured, 180,
+		assert.equal(stats.timed, 180,
 			name + ' ' + build + ' missing scored GPU samples (' + stats.graphics.dropped + ' dropped total)');
 	}
 	if (process.env.MOBPIT_WEBGPU_SWIFTSHADER !== '1') assert.ok(!stats.isFallbackAdapter, 'hardware WebGPU required');
 	const report = { name, build, round, paired, moving: paired ? movingFrame(name) : undefined, settings: Object.fromEntries(query), ...stats };
 	assert.ok(!stats.graphics.film[14], 'Optional shader rejected');
-	console.log(JSON.stringify({ ...report, sample: undefined, gpuMs: undefined, graphics: undefined,
+	console.log(JSON.stringify({ ...report, sample: undefined, gpuMs: undefined, cpuSamples: undefined, graphics: undefined,
 		peakBytes: stats.graphics.resources?.peakBytes, dropped: stats.graphics.dropped }));
 	if (output) {
 		const prefix = resolve(output, filename(report));

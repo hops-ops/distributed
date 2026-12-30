@@ -42,10 +42,17 @@ impl GpuApp {
     /// scratch pool. An unchanged setting performs no allocation.
     pub fn set_film(&mut self, film: Film) {
         if self.transport.is_some() && self.shot.film != film {
-            if self.shot.film.inspect != film.inspect {
+            // Different illumination can land in the same pooled image
+            // (e.g. exchanging air for indirect). Do not accumulate its
+            // old contents. Flags pruned by the tier need no reset.
+            let next = film.compile(self.temporal.is_some());
+            if self.shot.film.inspect != film.inspect
+                || self.shot.plan.steps() != next.plan.steps()
+                || (next.has(Pass::Surface) && self.shot.film.reduction() != film.reduction())
+            {
                 self.reset_temporal();
             }
-            self.shot = film.compile(self.temporal.is_some());
+            self.shot = next;
         }
     }
 

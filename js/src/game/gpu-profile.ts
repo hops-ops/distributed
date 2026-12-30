@@ -31,8 +31,9 @@ export interface GpuFrameSample {
 }
 
 export interface GpuPassProfiler {
-	/** Only passes submitted synchronously during this call are measured. */
-	capture<T>(draw: () => T): T;
+	/** Only synchronous work is measured. Supply an optional check after
+	 * drawing to skip incomplete frames during shader warmup. */
+	capture<T>(draw: () => T, completeFrame?: () => boolean): T;
 	/** Group passes that have generic names, e.g. a chain of fullscreen effects. */
 	stage(name: string): void;
 	/** True when a measurement can start. Only offline players should
@@ -110,7 +111,7 @@ function measure(frame: GpuFrameSample, ticks: BigUint64Array) {
 	const spans = frame.passes.map((pass, i) => ({
 		pass, start: ticks[i * 2], end: ticks[i * 2 + 1], covered: 0n
 	}));
-	if (spans.some(s => s.end < s.start)) return;
+	if (spans.some(s => s.end < s.start)) throw new Error('Invalid GPU timestamp order');
 	const starts = spans.slice().sort((a, b) => Number(a.start - b.start));
 	const active: typeof spans = [];
 	let total = 0n;
@@ -208,7 +209,7 @@ export function profileGpuPasses(canvas: HTMLCanvasElement, historySize = HISTOR
 	return {
 		stage(name) { stage = name; },
 		canCapture() { return !disposed && !active && (!timestamps || slots.some(s => !s.busy)); },
-		capture(draw) {
+		capture(draw, completeFrame) {
 			if (active || disposed) return draw();
 			const slot = slots.find(s => !s.busy);
 			if (timestamps && !slot) {
@@ -278,7 +279,7 @@ export function profileGpuPasses(canvas: HTMLCanvasElement, historySize = HISTOR
 				else Reflect.deleteProperty(device, 'createCommandEncoder');
 			}
 			const id = ++serial;
-			if (!complete) dropped++;
+			if (!complete || (passes.length && completeFrame && !completeFrame())) dropped++;
 			else if (passes.length && !disposed) {
 				const frame: GpuFrameSample = { id, passes };
 				if (resources) {
