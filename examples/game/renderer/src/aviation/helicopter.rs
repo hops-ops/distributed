@@ -2,6 +2,8 @@
 //! pitch links and blade cuffs turn about a single offset mast.
 use super::*;
 
+mod turbines;
+
 pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) {
     let kind = Kind::Helicopter;
     let hub = pivot(kind, Part::Rotor);
@@ -97,43 +99,8 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) 
     );
     m.cylinder(tail - V::Z * 0.36, tail + V::Z * 0.03, 0.103, 20, DARK);
 
-    // Turbine cowls, intakes with louvers, recessed hot exhausts.
-    m.oval(v(-0.73, 2.24, 0.), v(1.62, 0.424, 0.72), 30, BODY);
+    turbines::build(m);
     for side in [-1., 1.] {
-        let pod = v(-0.95, 2.255, side * 0.441);
-        m.oval(pod, v(1.217, 0.432, 0.364), 32, INK);
-        let mouth = pod + v(0.555, 0.115, 0.251 * side);
-        m.oval(mouth, v(0.486, 0.202, 0.084), 24, GRILLE);
-        for i in -6..=6 {
-            let f = i as f64 / 7.;
-            let h = 0.18 * (1. - f * f).sqrt();
-            let q = mouth + v(0.462 * f, 0., 0.083 * (1. - f * f).sqrt() * side);
-            m.pipe(q - v(-0.025, h, 0.), q + v(-0.025, h, 0.), 0.009, DARK);
-        }
-        let outlet = pod + v(-1.01, 0.09, side * 0.009);
-        let axis = v(-1., 0.18, 0.16 * side).normalize();
-        m.lathe(
-            outlet,
-            axis,
-            &[
-                [0., 0.209],
-                [0.34, 0.208],
-                [0.42, 0.186],
-                [0.426, 0.152],
-                [0.32, 0.14],
-            ],
-            24,
-            DARK,
-        );
-        m.disc(outlet + axis * 0.341, axis, 0.155, 24, SEAL);
-        m.cylinder(
-            outlet + axis * 0.277,
-            outlet + axis * 0.300,
-            0.219,
-            24,
-            ALLOY,
-        );
-
         // Cross-tubes terminate at the long skid shoes. A separate tread
         // gives the entering pilot a step up to the raised cabin floor.
         let z = side * 1.046;

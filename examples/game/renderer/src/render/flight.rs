@@ -130,7 +130,24 @@ fn spawn(
     Ok(id)
 }
 
-// Four vec4s per tail number, consecutive to permit one upload.
+/// Generate a shared paint normal and wear map on the adapter. The
+/// material holds the storage binding after this one dispatch.
+async fn sheet(gpu: &GpuApp) -> Result<GpuBuffer, String> {
+    use distributed_game_three::three_rs_wasm::compute::ComputeKernel;
+    let renderer = gpu.renderer();
+    let pixels =
+        GpuBuffer::zeroed(renderer, 1024 * 1024 * 4, BufferAccess::ReadWrite).map_err(error)?;
+    let kernel = ComputeKernel::new(renderer, include_str!("flight/sheet.wgsl"), &[&pixels])
+        .await
+        .map_err(error)?;
+    kernel.dispatch(renderer, [128, 128, 1]).map_err(error)?;
+    Ok(GpuBuffer {
+        buffer: pixels.buffer,
+        access: BufferAccess::Read,
+    })
+}
+
+// Six vec4s per tail number, consecutive to permit one upload.
 const HEADER: usize = 12;
 const AIRFRAME: usize = 24;
 const WORDS: usize = HEADER + AIRFRAME * COUNT;
@@ -170,10 +187,11 @@ impl World {
         let frame_only = [&frame];
         let depth = "fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
             fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{return base;}";
-        let (chart, sea, clouds, wake, lenses, shadow) = futures_util::try_join!(
+        let (chart, sea, clouds, skin, wake, lenses, shadow) = futures_util::try_join!(
             chart::Chart::new(gpu),
             sea::Channel::new(gpu),
             atmosphere::Clouds::new(gpu),
+            sheet(gpu),
             shader(gpu, include_str!("flight/wash.wgsl"), &frame_only),
             shader(gpu, include_str!("flight/guides.wgsl"), &frame_only),
             async {
@@ -183,6 +201,7 @@ impl World {
             },
         )?;
         let land = [&frame, &chart.posts];
+        let coating = [&frame, &chart.posts, &skin];
         let grove = [&frame, &chart.posts, &forest];
         let (shade, sky_program, trees_program, grass_program, mut paint) = futures_util::try_join!(
             sea::TreeShade::new(gpu, &chart.posts, &forest),
@@ -213,9 +232,10 @@ impl World {
                     include_str!("flight/chart.wgsl"),
                     include_str!("flight/instruments.wgsl"),
                     include_str!("flight/lighting.wgsl"),
+                    include_str!("flight/finish.wgsl"),
                     include_str!("flight/paint.wgsl")
                 ),
-                &land
+                &coating
             ),
         )?;
         paint.depth = Some(Arc::new(shadow));

@@ -200,6 +200,35 @@ mod tests {
     use super::*;
     use game_sim::mobpit::DEFAULT_SEED;
 
+    #[test]
+    fn flight_compute_kernels_compile() {
+        let canopy = concat!(
+            include_str!("render/flight/grid.wgsl"),
+            include_str!("render/flight/chart.wgsl"),
+            include_str!("render/flight/canopy.wgsl")
+        )
+        .replace("@group(1)", "@group(0)");
+        for source in [
+            include_str!("render/flight/sheet.wgsl"),
+            include_str!("render/flight/vapor.wgsl"),
+            include_str!("render/flight/scatter.wgsl"),
+            concat!(
+                include_str!("render/flight/grid.wgsl"),
+                include_str!("render/flight/horizon.wgsl")
+            ),
+            &canopy,
+        ] {
+            let module = naga::front::wgsl::parse_str(source)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        }
+    }
+
     fn validate(m: &Surface) {
         assert!(m.points.iter().all(|v| v.is_finite()));
         assert!(m.normals.iter().all(|v| v.is_finite()));

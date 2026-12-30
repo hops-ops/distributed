@@ -44,7 +44,7 @@ const WING: &[Station] = &[
 
 /// Cubic Hermite interpolation with derivatives in metres. Unequal station
 /// spacing preserves curvature across the sloped windscreen and the cowl.
-fn section(rows: &[Station], x: f64) -> Station {
+pub(super) fn section(rows: &[Station], x: f64) -> Station {
     let i = rows.partition_point(|s| s[0] < x).clamp(1, rows.len() - 1);
     let [a, b, c, d] = [
         rows[i.saturating_sub(2)],
@@ -71,6 +71,33 @@ fn ring([x, lo, hi, r]: Station, t: f64, square: f64) -> V {
         (lo + hi) * 0.5 + (hi - lo) * 0.5 * c * (1. + square * s * s),
         r * s * shoulder,
     )
+}
+
+/// A closed, rounded cross section swept along X. End stations can be
+/// left open for the throat and lip of a duct.
+pub(super) fn fairing(m: &mut Surface, rows: &[Station], z: f64, square: f64, paint: Paint) {
+    const STEPS: usize = 32;
+    let at = |x, t| ring(section(rows, x), t, square) + V::Z * z;
+    let mut prev: Option<[u32; STEPS]> = None;
+    for (i, pair) in rows.windows(2).enumerate() {
+        let count = ((pair[1][0] - pair[0][0]) * 9.).ceil().max(2.) as usize;
+        for j in usize::from(i > 0)..=count {
+            let x = pair[0][0] + (pair[1][0] - pair[0][0]) * j as f64 / count as f64;
+            let ids: [u32; STEPS] = std::array::from_fn(|k| {
+                let t = k as f64 * TAU / STEPS as f64;
+                let radial = at(x, t + 0.001) - at(x, t - 0.001);
+                let along = at(x + 0.001, t) - at(x - 0.001, t);
+                m.point(at(x, t), radial.cross(along), paint, [x as f32, t as f32])
+            });
+            if let Some(row) = prev {
+                for k in 0..STEPS {
+                    let next = (k + 1) % STEPS;
+                    m.join([row[k], row[next], ids[next], ids[k]], false);
+                }
+            }
+            prev = Some(ids);
+        }
+    }
 }
 
 pub(super) fn skin(kind: Kind, frame: &mut Airframe, hull: &mut Surface, glass: &mut Surface) {
@@ -173,7 +200,7 @@ pub(super) fn skin(kind: Kind, frame: &mut Airframe, hull: &mut Surface, glass: 
                     dest.join(ids, side < 0.);
                     // The inner card follows the same loft and opens with
                     // the outer skin. Return the window ledge to its seal.
-                    if !clear && x >= rear && x < front && (1..=5).contains(&band) {
+                    if !clear && x >= rear && x < front && band <= 5 {
                         let liner = |x, t| at(x, t) - normal(x, t) * 0.032;
                         let ids =
                             [(row[0], a), (row[0], b), (row[1], b), (row[1], a)].map(|(x, t)| {
