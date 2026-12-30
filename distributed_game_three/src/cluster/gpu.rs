@@ -87,12 +87,12 @@ impl LightGrid {
     }
 
     fn upload(&self, renderer: &Renderer, frame: &Frame) -> Result<(), Error> {
-        if frame.data.is_empty() {
+        if frame.packed().is_empty() {
             return Err(Error::Invalid(
                 "call Frame::prepare before uploading the light grid",
             ));
         }
-        self.input.write(renderer, 0, &frame.data)
+        self.input.write(renderer, 0, frame.packed())
     }
 
     /// Upload only active records and submit assignment if necessary.

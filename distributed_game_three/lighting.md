@@ -1,6 +1,6 @@
 # Local lights and shared surfaces
 
-Each camera has a [`cluster::Frame`](src/cluster.rs) and a
+Each camera has a [`cluster::Frame`](../distributed_game_render/src/cluster.rs) and a
 [`LightGrid`](src/cluster/gpu.rs). Keep both between frames. Every material
 using the grid reads the same storage binding. A camera can render opaque
 and transparent surfaces in the same pass. Each fragment looks up its own
