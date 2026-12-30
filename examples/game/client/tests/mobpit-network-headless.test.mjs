@@ -21,6 +21,47 @@ import { startPit } from './helpers/mobpit.mjs';
 /** The predicted `player` fields (the Rust `MoveState`). */
 const stateFromFields = (f) => ({ x: f.x, y: f.y, vx: f.vx, vy: f.vy, dash: f.dash, cd: f.cd, z: f.z, vz: f.vz });
 
+test('pending movement and aim use the excavated floor even without a renderer', { timeout: 120_000 }, async () => {
+	const server = await startPit();
+	const api = new DevApi({ base: server.httpUrl, name: () => 'Miner', storage: memoryStorage() });
+	const pit = createMobPitClient({ api, roomsBase: server.roomsUrl, wake: false });
+	const { client } = pit;
+	try {
+		await api.setNetSim({ latencyMs: 80, jitterMs: 0, loss: 0 });
+		await client.connect('pit.4.0');
+		const { seed, roomX, roomY, entity } = await pit.ready;
+		await until(() => pit.me()?.predicted, 5_000, 'own avatar');
+		await until(() => client.authority.connection.clock.samples.at(-1)?.rtt >= 140, 20_000, 'delayed acknowledgements');
+		const send = (mx, buttons = 0, pitch = 0) =>
+			client.sendInput({ mx, my: 0, buttons: BUTTON.explore | buttons, yaw: Math.PI, pitch, shot: 0, delayMs: 0 });
+		const charge = BUTTON.fire | BUTTON.bedTwo;
+		const predicted = () => stateFromFields(client.predictor.predicted());
+		const surface = () => pit.pures.floorPatch({ seed, roomX, roomY, x: predicted().x, y: predicted().y, radius: 0, rings: 1, segments: 4 })[0];
+		let shots = 0;
+		pit.on('blast', () => shots++);
+		send(0, charge | BUTTON.bedOne);
+		await until(() => shots === 1, 8_000, 'ramp');
+		// Walk west from the Old Wood spawn into the passage. Read the
+		// prediction *before* a final acknowledgement can mask a stale bed.
+		for (let i = 0; i < 60 && predicted().x > -1.5; i++) {
+			send(-127);
+			await sleep(1000 / 30);
+		}
+		send(0);
+		const underground = predicted();
+		assert.ok(client.predictor.pending.length > 1, 'multiple moves still await acknowledgements');
+		assert.ok(underground.z < -2.5, JSON.stringify(underground));
+		assert.ok(Math.abs(surface()) < 0.01, 'the road still spans the tunnel');
+		await until(() => client.predictor.pending.length === 0, 8_000, 'all movement replayed');
+		assert.deepEqual(stateFromFields(client.authority.replica.get(entity).fields), underground);
+		send(0, charge | BUTTON.aim, 1.2);
+		await until(() => shots === 2 && surface() < -2.5, 8_000, 'an idle observer can aim through the new skylight');
+	} finally {
+		pit.close();
+		await server.stop();
+	}
+});
+
 test('Mob Pit network panel: exact prediction, NetSim on celld rooms, interest ring', { timeout: 600_000 }, async () => {
 	const server = await startPit('mobpit');
 	const clients = [];

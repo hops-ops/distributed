@@ -206,7 +206,12 @@ impl WaterRenderer {
         self.spray.crowns.node
     }
 
-    pub async fn new(gpu: &mut GpuApp, field: &GpuBuffer, sky: &GpuBuffer) -> Result<Self, String> {
+    pub async fn new(
+        gpu: &mut GpuApp,
+        field: &GpuBuffer,
+        sky: &GpuBuffer,
+        software: bool,
+    ) -> Result<Self, String> {
         let shore = ShoreAtlas::new();
         let shore_buffer = GpuBuffer::new(gpu.renderer(), &shore.bytes, BufferAccess::Read)
             .map_err(|e| e.to_string())?;
@@ -216,22 +221,31 @@ impl WaterRenderer {
         let impact_buffer =
             GpuBuffer::zeroed(gpu.renderer(), CONTACT_BYTES as u64, BufferAccess::Read)
                 .map_err(|e| e.to_string())?;
-        let shader = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        let lighting = if software {
+            include_str!("compact/water.wgsl").to_owned()
+        } else {
+            [
+                include_str!("country.wgsl"),
+                include_str!("air.wgsl"),
+                include_str!("aurora.wgsl"),
+                &panorama::shader(4),
+                include_str!("water/sky.wgsl"),
+                include_str!("water/optics.wgsl"),
+                include_str!("water/net.wgsl"),
+                include_str!("water/fresh.wgsl"),
+                include_str!("water/surface.wgsl"),
+            ]
+            .join("\n")
+        };
+        let shader = [
             include_str!("climate.wgsl"),
-            include_str!("country.wgsl"),
-            include_str!("air.wgsl"),
-            include_str!("aurora.wgsl"),
-            panorama::shader(4),
-            include_str!("water/sky.wgsl"),
             SHORE_SHADER,
-            include_str!("water/optics.wgsl"),
             include_str!("water/spectrum.wgsl"),
             include_str!("water/hull.wgsl"),
-            include_str!("water/net.wgsl"),
-            include_str!("water/fresh.wgsl"),
-            include_str!("water/surface.wgsl")
-        );
+            include_str!("water/displace.wgsl"),
+            &lighting,
+        ]
+        .join("\n");
         let seed = game_sim::mobpit::DEFAULT_SEED;
         let ocean = Ocean::new(seed);
         // FFT support is optional. A validation failure retains CPU waves.

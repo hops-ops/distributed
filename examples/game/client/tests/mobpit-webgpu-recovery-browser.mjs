@@ -16,7 +16,7 @@ function navigations(page) {
 	return paths;
 }
 
-async function webglReady(page, harness, expectedZone, principal) {
+async function webglReady(page, harness, expectedZone, principal, aim) {
 	await page.waitForURL((url) => url.origin === harness.url && url.pathname === '/mobpit/', { timeout: 30_000 });
 	await page.waitForFunction(
 		(zone) => {
@@ -41,6 +41,14 @@ async function webglReady(page, harness, expectedZone, principal) {
 
 	// Rendering continues, and the fallback responds to camera and firing input.
 	const before = await page.evaluate(() => ({ frame: window.mobpit.scene.getFrameId(), camera: window.mobpit.scene.activeCamera.name }));
+	if (aim) {
+		assert.equal(before.camera, 'eye');
+		const actual = await page.evaluate(() => {
+			const { x, y } = window.mobpit.scene.activeCamera.rotation;
+			return [Math.PI / 2 - y, -x];
+		});
+		assert.ok(aim.every((value, i) => Math.abs(value - actual[i]) < 1e-5), JSON.stringify({ aim, actual }));
+	}
 	await page.keyboard.press('KeyV');
 	await page.waitForFunction((before) => {
 		const { scene } = window.mobpit;
@@ -109,10 +117,14 @@ test('Mob Pit recovers to WebGL after startup or runtime WebGPU failure', { time
 				const paths = navigations(page);
 				await websocketCleanup(page);
 				// A scene update outside the old sync/render try/catch fails.
-				await page.evaluate(() => {
-					window.mobpit.renderer.setFocus = () => { throw new Error('Scene update failed'); };
+				const aim = await page.evaluate(() => {
+					const { renderer } = window.mobpit;
+					renderer.setView('first');
+					renderer.look(175, -88);
+					renderer.setFocus = () => { throw new Error('Scene update failed'); };
+					return [renderer.aimYaw(), renderer.aimPitch()];
 				});
-				await webglReady(page, h, zone, principal);
+				await webglReady(page, h, zone, principal, aim);
 				await assertClosedOnce(page);
 				assert.deepEqual(paths, ['/mobpit/']);
 				assert.deepEqual(errors, []);

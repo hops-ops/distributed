@@ -217,3 +217,32 @@ test('reattaching the same device ignores fences from its previous use', async (
 	await current;
 	assert.equal(pacing.stats().inFlight, 0);
 });
+
+test('optional effects stay reduced through the first recovery step, and reset on device changes', async t => {
+	let time = 100;
+	t.mock.method(performance, 'now', () => time);
+	const pacing = new FramePacing();
+	const { device } = adapter();
+	device.queue.onSubmittedWorkDone = () => Promise.resolve();
+	async function until(pixels, latency) {
+		for (let i = 0; i < 1000 && pacing.pixels !== pixels; i++) {
+			assert.ok(pacing.canRender(device));
+			const queued = pacing.submitted();
+			time += latency;
+			await queued;
+		}
+		assert.equal(pacing.pixels, pixels);
+	}
+	await until(1_474_560, 51);
+	assert.equal(pacing.constrained, false);
+	await until(1_036_800, 51);
+	assert.equal(pacing.constrained, true);
+	await until(1_474_560, 10);
+	assert.equal(pacing.constrained, true);
+	await until(2_304_000, 10);
+	assert.equal(pacing.constrained, false);
+	await until(1_036_800, 51);
+	assert.equal(pacing.constrained, true);
+	pacing.canRender(adapter().device);
+	assert.equal(pacing.constrained, false);
+});

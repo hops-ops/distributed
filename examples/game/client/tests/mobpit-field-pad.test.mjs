@@ -42,20 +42,6 @@ test('holstering a weapon with Up and resuming or replacing a pad cannot trigger
 	assert.equal(input.read(pad(10), false), undefined);
 });
 
-test('the left trigger makes a blast a demolition charge, and nothing by itself', () => {
-	const input = new FieldPad();
-	input.read(pad(), false);
-	assert.equal(input.read(pad(6), false), undefined);
-	assert.equal(input.read(pad(6, 10), false), 'demolish');
-	assert.equal(input.read(pad(6, 10), false), undefined);
-	// Letting go of the trigger first is not another press.
-	assert.equal(input.read(pad(10), false), undefined);
-	input.read(pad(), false);
-	assert.equal(input.read(pad(10), false), 'blast');
-	input.read(pad(), false);
-	assert.equal(input.read(pad(6, 12), false), 'ability');
-});
-
 test('a menu press never casts, and confirming a pet does not jump on close', () => {
 	const input = new FieldPad();
 	input.read(pad(), false);

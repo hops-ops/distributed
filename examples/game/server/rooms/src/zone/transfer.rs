@@ -144,6 +144,7 @@ pub(super) struct Arrival {
     pub hands: super::arms::Hands,
     pub training: super::training::Ticket,
     pub formation: Option<super::companion::Formation>,
+    pub soil: Option<crate::seams::PassageSoil>,
 }
 
 pub(super) fn unpack(carried: &[u8]) -> Arrival {
@@ -151,7 +152,13 @@ pub(super) fn unpack(carried: &[u8]) -> Arrival {
     // cannot silently lose its final fields to an earlier decoder.
     let mut training = super::training::Ticket::default();
     let mut formation = None;
-    let riding = from_bytes::<super::PetHandoff>(carried)
+    let mut soil = None;
+    let riding = from_bytes::<super::PassageHandoff>(carried)
+        .map(|row| {
+            soil = Some(row.soil);
+            row.actor
+        })
+        .or_else(|_| from_bytes::<super::PetHandoff>(carried))
         .map(|row| {
             training = row.training.unwrap_or_default();
             formation = row.formation;
@@ -182,6 +189,7 @@ pub(super) fn unpack(carried: &[u8]) -> Arrival {
             hands,
             training,
             formation,
+            soil,
         };
     }
     let (transfer, outfit, condition) = unpack_legacy(carried);
@@ -194,6 +202,7 @@ pub(super) fn unpack(carried: &[u8]) -> Arrival {
         hands: Default::default(),
         training,
         formation,
+        soil,
     }
 }
 

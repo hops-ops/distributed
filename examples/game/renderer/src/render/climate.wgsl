@@ -327,6 +327,22 @@ fn rest_load(at:vec2<f32>,ground:vec4<f32>)->f32 {
     return max(load,brush_weight(0u,at,ground.xy,vec2(.012,.083)));
 }
 
+// The same XZ can have a person on a bridge and another beneath it.
+// Fade with distance to their feet, including the lift during a jump.
+fn foot_contact(p:vec3<f32>)->f32 {
+    var dark=0.;
+    for(var i=0u;i<u32(climate.contacts[0].y);i++) {
+        let person=climate.contacts[33u+i];
+        let d=p.xz-person.xy;
+        let rr=dot(d,d);
+        if rr<1.8 {
+            let weight=max(0.,1.-2.*abs(p.y-person.w));
+            dark=max(dark,weight*.69*exp(-.87*rr/(person.z*person.z)));
+        }
+    }
+    return dark;
+}
+
 // The broad shadow under the ribcage softens with lift. Pads, haunches
 // and brush block some of the remaining light. Take the strongest of
 // those contacts so that close feet still leave visible ground between.

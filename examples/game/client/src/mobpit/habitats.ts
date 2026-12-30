@@ -1,4 +1,5 @@
 import { habitatHeading, habitatShortcut, nextSolarHour, timeText } from './habitat-heading.ts';
+import { seasons, weatherModes, weatherPhases as phases } from './sky-settings.ts';
 import { HabitatSound } from './habitat-sound.ts';
 import { conceptControls } from './concept-controls.ts';
 import { regionControls, type RegionRenderer } from './region-controls.ts';
@@ -7,10 +8,7 @@ import { outlook, type Station } from './outlook.ts';
 import { cloudControls, type CloudRenderer } from './cloud-controls.ts';
 import type { ExpeditionInfo } from './expedition.ts';
 
-// The first four phases belong to the borough protocol. All overrides are local.
-const phases = ['storm', 'rain', 'clearing', 'clear', 'snow', 'fog', 'cloudy', 'drizzle', 'fair'];
-const modes = ['live', 'clear', 'rain', 'storm', 'snow', 'clearing', 'fog', 'cloudy', 'drizzle', 'fair', 'front'];
-const seasons = ['spring', 'summer', 'autumn', 'winter', 'live'];
+const modes = [...weatherModes, 'front'];
 const clouds = ['auto', 'anvil', 'lenticular', 'cloudStreets', 'spiral'];
 const spectra = ['weather', 'harbor', 'windsea', 'squall'];
 const label = (id: string) => id.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
@@ -168,7 +166,8 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 				<dt>D-pad</dt><dd>With firearms holstered, left and right cycle pets, up uses the ability, down toggles the close camera</dd>
 				<dt>Space</dt><dd>Hold for a three-strike fist or sword combo</dd>
 				<dt>Z</dt><dd>Blast the ground five metres ahead or use the first-person crosshair (V). On a controller, click the left stick (L3).</dd>
-				<dt>Shift + Z</dt><dd>Set off a demolition charge there. It takes a few to bring down a temple or a castle. In first person (V) it goes off where you look, up to 22 metres away. On a controller, hold the left trigger and click the left stick (LT + L3).</dd>
+				<dt>Shift + Z</dt><dd>Set off a demolition charge there. It takes a few to bring down a temple or a castle. In first person (V) it goes off where you look, up to 22 metres away.</dd>
+				<dt>Shift + X</dt><dd>Dig a tunnel with weapons holstered (LT + L3). Start on dry ground. Aim uphill in first person to dig an exit.</dd>
 				<dt>Q</dt><dd>Jump or hold to fly with Skyweave boxers</dd>
 				<dt>Shift</dt><dd>Face your attacker and hold to block. Press just before impact to parry.</dd>
 				<dt>E</dt><dd>Dodge in the direction you move or break thin ice</dd>
@@ -506,6 +505,7 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		flight: heading.flight,
 		companion: (kind: number, flight: number) => sound.companion(kind, flight),
 		exploring: () => explore.checked,
+		controlsOpen: () => !panel.hidden,
 		weather(live: number, view: HabitatRenderer, info?: ExpeditionInfo) {
 			if (renderer !== view) {
 				if (!populated) {

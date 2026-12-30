@@ -89,7 +89,17 @@ mod tests {
         let near = |p: [f32; 2]| distance(p, [x, y]) < 1.3;
         assert!(mesh.indices.iter().map(point).any(near));
         assert!(room.excavate([x, y, ground.surface(x, y).unwrap().0]));
+        let lost = footings.lost_ranges(room.cuts()).unwrap();
+        let mut retained = mesh.indices.clone();
+        for &[a, b] in lost.as_chunks::<2>().0.iter().rev() {
+            retained.drain(a as usize..b as usize);
+        }
+        assert!(footings
+            .lost_ranges(&Default::default())
+            .unwrap()
+            .is_empty());
         let after = footings.recut(&mesh.indices, room.cuts()).unwrap();
+        assert_eq!(retained, after);
         let bed = room.terrain();
         let rubble = scree::fragments(&ctx, layout.biome, &bed, room.cuts(), &footings);
         assert!(rubble.materials.contains(&Surface::Rock));

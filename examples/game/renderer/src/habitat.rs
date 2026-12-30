@@ -34,6 +34,35 @@ use game_sim::mobpit::{
     upland::{upland, Rock},
 };
 
+/// Keep one support point per visible root for Babylon. The plant
+/// generator appends a contiguous group of vertices and triangles for
+/// each root, including every branch and any split UV vertices.
+pub(crate) fn rooted_cover(
+    roots: &[Root],
+    detail: botany::Detail,
+) -> (Cover, crate::architecture::Footings) {
+    let mut bounds = Vec::new();
+    let mut vertices = 0;
+    let mesh = Cover::grow_detail_with_wind(roots, detail, |root, wind| {
+        vertices += wind.len() / 2;
+        let [x, _, y] = root.position;
+        bounds.push((vertices as u32, [x, y]));
+    });
+    let mut supports = crate::architecture::Footings::default();
+    let mut end = 0;
+    for (limit, at) in bounds {
+        let start = end;
+        while mesh.indices.get(end).is_some_and(|&i| i < limit) {
+            end += 3;
+        }
+        if end > start {
+            supports.point(start..end, at);
+        }
+    }
+    debug_assert_eq!(end, mesh.indices.len());
+    (mesh, supports)
+}
+
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn ground_colors(
     ctx: &PitRoomContext,
@@ -763,6 +792,48 @@ pub(crate) fn apply_damage(root: &mut Root, regrowth: f32, scar: Scar) {
 mod tests {
     use super::*;
     use game_sim::mobpit::{pit_room, terrain, DEFAULT_SEED};
+
+    #[test]
+    fn removing_unsupported_runs_matches_regrowing_every_surviving_plant() {
+        use botany::Detail;
+        use game_sim::mobpit::RoomMovement;
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 4,
+            y: 0,
+        };
+        let mut room = RoomMovement::new(ctx);
+        let mut stand = plants(&ctx, &pit_room(&ctx), &room.terrain());
+        // Include a whole tree at the impact site, even on the far LOD.
+        stand.push(Root::new(Species::Fig, [-0.5, 0., 4.5], 17));
+        assert!(room.excavate_radius([-0.5, 4.5, 0.], 5.2));
+        let kept: Vec<_> = stand
+            .iter()
+            .filter(|p| !room.cuts().disturbed(p.position[0], p.position[2]))
+            .cloned()
+            .collect();
+        for detail in [Detail::Mid, Detail::Far] {
+            let (original, mut supports) = rooted_cover(&stand, detail);
+            let lost = supports.lost_ranges(room.cuts()).unwrap();
+            assert!(supports.lost_ranges(room.cuts()).is_none());
+            assert_eq!(
+                supports.lost_ranges(&Default::default()).unwrap(),
+                Vec::<u32>::new()
+            );
+            let mut retained = original.indices.clone();
+            for &[a, b] in lost.as_chunks::<2>().0.iter().rev() {
+                retained.drain(a as usize..b as usize);
+            }
+            let rebuilt = Cover::grow_detail(&kept, detail);
+            assert!(retained.len() < original.indices.len());
+            assert_eq!(retained.len(), rebuilt.indices.len());
+            for (&i, &j) in retained.iter().zip(&rebuilt.indices) {
+                let (i, j) = (i as usize * 3, j as usize * 3);
+                assert_eq!(original.positions[i..i + 3], rebuilt.positions[j..j + 3]);
+                assert_eq!(original.colors[i..i + 3], rebuilt.colors[j..j + 3]);
+            }
+        }
+    }
 
     #[test]
     fn a_meadow_dies_back_in_winter_and_a_bed_does_not() {

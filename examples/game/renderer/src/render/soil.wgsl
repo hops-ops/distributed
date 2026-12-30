@@ -1,7 +1,3 @@
-// The cut bed, bank and shore history share a water datum. All texture
-// frequencies wrap on the 32-room phase lattice, including negative rooms.
-@group(1) @binding(2) var<storage,read> burn_data:array<u32>;
-@group(1) @binding(3) var<storage,read> verge_data:array<u32>;
 @group(1) @binding(4) var gravel_map:texture_2d<f32>;
 @group(1) @binding(5) var gravel_sampler:sampler;
 @group(1) @binding(6) var land_colors:texture_2d_array<f32>;
@@ -18,54 +14,10 @@ var<private> tyre_slope:vec3<f32>;
 // How much of it is under water that rain left, and how the ripples there lean.
 var<private> pool:vec3<f32>;
 
-// The compressed centre reflects a little more light than the two soft
-// shoulders. Parallel grooves and diagonal tread blocks run along the
-// wheel path, continuously over the local terrain and tile origin.
-fn wheel_cut(p:vec2<f32>,line:vec4<f32>,radius:f32,aa:f32)->vec4<f32> {
-    let axis=line.zw-line.xy;
-    let unit=axis*inverseSqrt(max(.0001,dot(axis,axis)));
-    let n=vec2(-unit.y,unit.x);
-    let d=p-line.xy;
-    let along=dot(d,unit);
-    let delta=d-clamp(along,0.,length(axis))*unit;
-    let r=length(delta)/radius;
-    let a=clamp(aa/radius,.02,.72);
-    let f=dot(delta,n)/radius;
-    let tread=smoothstep(.2,.76,sin((along-.038*abs(f))*65.))*(1.-smoothstep(.014,.047,aa));
-    let ribs=1.-smoothstep(.03,.13+a,abs(r-.46));
-    let bed=1.-smoothstep(.72-a,1.12+a,r);
-    let lip=1.-smoothstep(.07,.31+a,abs(r-1.16));
-    let depth=bed*(.93-.22*tread+.14*ribs);
-    let slope=-n*sign(f)*(.59*lip+.20*ribs*sign(r-.46))+.074*tread*bed*unit;
-    return vec4(slope,depth,lip);
-}
-fn ground_ruts(p:vec2<f32>,aa:f32)->vec4<f32> {
-    var cuts=vec4(0.);
-    let count=u32(climate.contacts[0].z);
-    for(var i=0u;i<count;i++) {
-        let j=49u+3u*i;
-        let m=climate.contacts[j];
-        let delta=p-m.xy;
-        if m.w>=0. || dot(delta,delta)>5.76 { continue; }
-        for(var k=1u;k<=2u;k++) {
-            let layer=wheel_cut(p,climate.contacts[j+k],-m.w,aa)*m.z;
-            if layer.z+.28*layer.w>cuts.z+.28*cuts.w {cuts=layer;}
-        }
-    }
-    return cuts*(1.-smoothstep(.058,.22,aa));
-}
 // Relief of bare rock, how much of the ground it is, and its roughness.
 var<private> outcrop:vec3<f32>;
 var<private> outcrop_tilt:vec3<f32>;
 var<private> cobble:vec4<f32>;
-
-// Snow lies on the ground as deep as a slab of a path is high: most of them go under.
-fn deform(p:vec3<f32>, n:vec3<f32>, uv:vec2<f32>)->vec3<f32>{
-    let at=(u.model*vec4(p,1.)).xyz;
-    let holds=smoothstep(.55,.85,n.y)*smoothstep(.05,.30,at.y-climate.ground.w);
-    if climate.ground.x<=0. || holds<=0. {return p;}
-    return p+vec3(0.,.064*holds*smoothstep(.1,.8,deposition(at).x),0.);
-}
 
 fn river_mix(s:VertexOut)->vec4<f32>{
     let p=s.uv1*40.;
@@ -295,6 +247,7 @@ fn sward(p:vec2<f32>)->f32{
     }
     return top;
 }
+var<private> cut_relief:vec4<f32>;
 fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let p=s.uv1*40.;
     let pixel=max(length(dpdx(p)),length(dpdy(p)));
@@ -639,27 +592,76 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     // Draw fractured turf, a humus seam, iron-rich subsoil and coarse till
     // in section. Keep the bands on the old surface, even on hillsides.
     let cut=max(0.,-s.uv2.x);
+    // Use the actual triangle plane. Smoothed normals at a cliff rim
+    // otherwise stretch a horizontal cobble across the whole bank.
+    let plane=cross(dpdx(s.position),dpdy(s.position));
+    let axis=abs(plane)*inverseSqrt(max(dot(plane,plane),1.e-16));
+    let metre=max(length(dpdx(s.position)),length(dpdy(s.position)));
     if cut>0. {
-        let chips=clamp((fine-.81)*5.+.36*mottling,0.,1.);
-        let section=cut+.063*mottling+.11*(grain-.84);
+        let wall=max(axis.x,axis.z)>axis.y;
+        let along_z=axis.x>axis.z;
+        // Fold before projecting so both ends have identical precision.
+        // The wall shear moves by whole tiles in 32 rooms. Each texture
+        // repeats a whole number of times per tile.
+        let turns=fract(s.uv1/32.);
+        let rooms=turns*32.;
+        let down=select(rooms.x,rooms.y,along_z);
+        let across=select(rooms.y,rooms.x,along_z);
+        let bank_uv=vec2(down,s.position.y/40.)+vec2(3.,12.)*(across/32.);
+        let tile=fract(select(rooms,bank_uv,wall));
+        let mip=max(0.,log2(metre*220.));
+        let grains=textureSampleLevel(color_map,color_sampler,tile*28.,mip).r;
+        let grit=textureSampleLevel(color_map,color_sampler,tile.yx*76.,mip+1.2).r;
+        let vein=textureSampleLevel(color_map,color_sampler,tile*vec2(8.,21.),max(0.,mip-1.)).r;
+        let clouds=clamp(4.6*(vein-.84)+.19*sin(CUT_TURN*dot(tile,vec2(24.,8.))),-1.,1.);
+        let chips=clamp((grit-.81)*5.+.36*clouds,0.,1.);
+        let section=cut+.075*clouds+.12*(grains-.84)+.055*sin(CUT_TURN*dot(tile,vec2(4.,6.)));
         let margin=smoothstep(.0,.082,cut+.036*(chips-.48));
-        let dark=vec3(.094,.045,.021)*(.72+.43*grain);
-        let clay=mix(vec3(.218,.097,.043),vec3(.424,.225,.103),.46+.36*mottling);
-        let gravel=mix(vec3(.182,.127,.091),quartz,.11+.33*chips);
+        let dark=vec3(.094,.045,.021)*(.72+.43*grains);
+        let clay=mix(vec3(.163,.072,.038),vec3(.37,.203,.106),.48+.42*clouds);
+        let flint=mix(vec3(.073,.056,.043),vec3(.46,.41,.32),smoothstep(.77,.92,grit));
+        let gravel=mix(vec3(.197,.159,.123),flint,.12+.15*chips);
+        // Vertical steps inside the roof expose the same rock as the
+        // underside. A step on the road or at the portal still gets sky.
+        let cover=clamp(-s.uv2.y-1.,0.,1.);
+        let overhang=cover*(1.-smoothstep(.02,.22,s.local_normal.y));
         var face=mix(dark,clay,smoothstep(.095,.235,section));
         face=mix(face,gravel,smoothstep(.64,1.21,section));
-        let vein=sin(36.*section+2.4*streak+4.*soil);
-        face*=.91+.115*vein+.12*mottling;
-        let fragments=cobbles(p+vec2(.033,-.06)*mottling,240.,.79,vec4(0.));
-        let rock=smoothstep(.075,.305,fragments.z+.115*mottling);
-        let fleck=smoothstep(.13,.53,stones.z)*detail;
-        face=mix(face,quartz,fleck*(.34+.38*chips));
+        // Beds run through the whole cut. A three-dimensional fracture
+        // crosses its corners, even where the grain projection changes.
+        let bed=cut+cut_fold(turns)+.011*clouds+.008*grains;
+        let phase=fract(bed*4.7+.18*sin(13.*bed));
+        let seam=1.-smoothstep(.005,.054+metre*2.,min(phase,1.-phase));
+        let mass=max(overhang,smoothstep(.53,1.34,section)*mix(1.,.58,axis.y));
+        let local=fract(rooms)*40.;
+        let q=vec3(local.x,-bed*2.72,local.y)+.051*vec3(clouds,grains,clouds);
+        let split=q+.031*sin((q.zxy*115.+q.yzx*45.)*(CUT_TURN/40.));
+        let block=stone_blocks(split,79.);
+        let joint=1.-smoothstep(.003,.032+metre,block.x);
+        let intact=mass*(1.-smoothstep(.024,.096,metre));
+        let slate=mix(vec3(.134,.108,.091),vec3(.331,.291,.232),block.y);
+        let iron=mix(vec3(.87,.97,1.1),vec3(1.14,.99,.86),block.z);
+        face=mix(face,slate*iron,.66*mass);
+        face*=.99+.097*sin(24.*bed+clouds)+.12*clouds;
+        let fracture=joint*(.21+.26*chips);
+        face*=1.-max(.36*seam,fracture)*intact;
+        face*=1.+.09*intact*smoothstep(.023,.055,block.x)*(1.-smoothstep(.055,.17,block.x));
+        let fragments=cobbles(tile*40.+vec2(.033,-.06)*clouds,221.,.77,vec4(0.));
+        let rock=smoothstep(.075,.305,fragments.z+.12*clouds)*(1.-.77*mass);
+        face=mix(face,flint,.16*chips*detail);
         face=mix(face,mix(vec3(.084,.055,.039),vec3(.41,.34,.22),fragments.w),rock*.88);
-        cobble=mix(cobble,vec4(fragments.xy*.51,rock,fragments.w),margin);
-        let cavity=mix(1.,.72,smoothstep(.16,1.62,cut));
+        cobble=mix(cobble,vec4(0.,0.,rock,fragments.w),margin);
+        let relief_map=textureSampleLevel(normal_map,normal_sampler,tile*28.,mip).xy*2.-1.;
+        let chips_n=relief_map*.27+fragments.xy*rock*.39+(block.zw-.5)*.34*intact;
+        let side_n=select(vec3(chips_n,0.),vec3(0.,chips_n.y, -chips_n.x),along_z);
+        cut_relief=vec4(select(vec3(chips_n.x,0.,-chips_n.y),side_n,wall),margin);
+        face=mix(face,face*vec3(.65,.83,.97),overhang);
+        let cavity=mix(1.,.81,smoothstep(.16,1.62,cut))*mix(1.,.57,cover);
         // A sealed crater can be damp from rain without being a riverbed.
         let damp=mix(wet,rain_soaked,smoothstep(.0,.36,-s.uv2.y));
-        shaded=mix(shaded,face*relief*cavity*(1.-.33*damp),margin);
+        let grain_light=clamp(1.+detail*(mix(grains,grit,.37)-.85)*1.7,.68,1.24);
+        let contact=1.-foot_contact(s.position)*smoothstep(.26,.76,axis.y);
+        shaded=mix(shaded,face*grain_light*cavity*contact*(1.-.33*damp),margin);
         soil_weather=mix(soil_weather,vec2(0.,damp),margin);
         road_surface*=1.-margin;
         cinders*=1.-margin;

@@ -383,8 +383,7 @@ impl RoomMovement {
     }
 
     pub(super) fn refresh_vehicles(&mut self) {
-        self.ground.truncate(self.curb);
-        self.parking.install(&mut self.ground);
+        self.install_loose();
     }
 }
 

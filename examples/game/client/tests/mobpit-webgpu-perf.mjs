@@ -132,12 +132,14 @@ async function measure({ name, count: target }) {
 	while (!drive && frames.length < target && performance.now() < deadline) await new Promise(raf);
 	window.requestAnimationFrame = raf;
 	const timings = drive ? frames : frames.slice(0, target);
+	const gameplay = window.mobpit.performance();
 	const deferred = window.mobpit.feel().pacing.skipped - initial.skipped;
 	const queue = name === 'metal' ? await window.finishQueueMeasurement(device.queue) : undefined;
 	const ride = drive ? window.mobpit.feel().ride : undefined;
 
 	// Instrument WebGPU only after timing. Hooks live on this disposable page.
-	const calls = {};
+	const calls = { shadowPasses: 0, shadowDraws: 0, shadowTriangles: 0 };
+	const shadows = new WeakSet();
 	const indirect = [];
 	let triangles = 0;
 	renderer.render = dt => {
@@ -155,13 +157,26 @@ async function measure({ name, count: target }) {
 			const original = type.prototype[method];
 			type.prototype[method] = function (...args) {
 				calls[method] = (calls[method] ?? 0) + 1;
+				if (method === 'beginRenderPass' && args[0].label === 'shadow depth') {
+					const pass = original.apply(this, args);
+					shadows.add(pass);
+					calls.shadowPasses++;
+					return pass;
+				}
 				if (method === 'writeBuffer') {
 					const [, , data, offset = 0, size] = args;
 					const unit = data.BYTES_PER_ELEMENT ?? 1;
 					const bytes = size == null ? data.byteLength - offset * unit : size * unit;
 					calls.bufferBytes = (calls.bufferBytes ?? 0) + bytes;
 				}
-				if (method === 'drawIndexed' || method === 'draw') triangles += args[0] * (args[1] ?? 1) / 3;
+				if (method === 'drawIndexed' || method === 'draw') {
+					const count = args[0] * (args[1] ?? 1) / 3;
+					triangles += count;
+					if (shadows.has(this)) {
+						calls.shadowDraws++;
+						calls.shadowTriangles += count;
+					}
+				}
 				if (method === 'drawIndexedIndirect') indirect.push(args);
 				return original.apply(this, args);
 			};
@@ -191,13 +206,33 @@ async function measure({ name, count: target }) {
 		readback.unmap();
 		readback.destroy();
 	}
+	// Keep the camera fixed after timing. Verify both directions on the same
+	// device, where three-rs retains the second layer in its atlas.
+	const shadowProbe = [];
+	if (name === 'metal') {
+		const modes = [true, false, true];
+		renderer.render = dt => {
+			if (!modes.length) return render(dt);
+			renderer.setDetailShadows(modes.shift());
+			const { shadowPasses, shadowDraws, shadowTriangles } = calls;
+			render(dt);
+			shadowProbe.push({
+				passes: calls.shadowPasses - shadowPasses,
+				draws: calls.shadowDraws - shadowDraws,
+				triangles: Math.round(calls.shadowTriangles - shadowTriangles)
+			});
+		};
+		while (modes.length && performance.now() < deadline) await new Promise(raf);
+	}
 	return {
-		timings, queue, deferred, ...(retina && { sizes }), ...(drive && { handoffs, ride, longestHoldMs: Math.round(ride.hold) }), calls: averages, zone: pit.room(), size: [canvas.width, canvas.height],
+		timings, queue, deferred, gameplay, ...(shadowProbe.length && { shadowProbe }), ...(retina && { sizes }), ...(drive && { handoffs, ride, longestHoldMs: Math.round(ride.hold) }), calls: averages, zone: pit.room(), size: [canvas.width, canvas.height],
 		vendor: adapter?.vendor, architecture: adapter?.architecture, software: adapter?.isFallbackAdapter,
 		directTriangles, grass, indirectTriangles, oceanCompute: renderer.oceanCompute(), avatars: renderer.avatarStats()[0]
 	};
 }
 
+const shadows = process.env.MOBPIT_SHADOWS;
+if (shadows) assert.ok(['wide', 'full'].includes(shadows), 'expected wide or full shadows');
 const selected = process.argv.slice(2);
 const names = selected.length ? selected : Object.keys(routes).filter(name => !['drive', 'retina', 'metal'].includes(name));
 for (const name of names) assert.ok(Object.hasOwn(routes, name), `Unknown route ${name}`);
@@ -205,6 +240,7 @@ const harness = await startBrowserPit();
 try {
 	for (const name of names) {
 		const [zone, params] = routes[name];
+		if (shadows) params.shadows = shadows;
 		const retina = name === 'retina' || name === 'metal';
 		const count = retina ? 1080 : 360;
 		const { page, errors } = await openPit(harness, 'webgpu', 'Perf', zone, params, undefined, {
@@ -257,6 +293,13 @@ try {
 		}
 		if (queue) {
 			scene.queueMs = distribution(queue);
+			assert.deepEqual(scene.shadowProbe.map(f => f.passes), [2, 1, 2]);
+			assert.ok(scene.gameplay.frames > 1 && scene.gameplay.queueP95Ms > 0, 'missing gameplay timing samples');
+			assert.ok(scene.calls.shadowPasses >= 1 && scene.calls.shadowDraws > 0, 'missing sun shadow pass');
+			if (shadows) {
+				assert.equal(scene.gameplay.shadows, shadows);
+				assert.equal(scene.calls.shadowPasses, shadows === 'full' ? 2 : 1);
+			}
 			checkMetal(scene, timings, process.env.METAL_P95_MS);
 		}
 		console.log(JSON.stringify({
