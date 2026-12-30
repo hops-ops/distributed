@@ -1,5 +1,6 @@
 //! A private WebGPU stage. Reuse the validated Vesper models and the game's
 //! animation path. The live camera, world, player state and peers are untouched.
+use super::avatar::scatter::Scatter;
 use super::{
     avatar, mesh_from, Arc, Color, Drawn, GpuApp, HtmlCanvasElement, JsValue, Light, Material,
     Mesh, MeshBasicMaterial, NodeKind, Object3D, PitRenderer, Quaternion, RendererConfig, Side,
@@ -23,6 +24,8 @@ pub struct FittingRoom {
     turntable: Object3D,
     rim: Object3D,
     cyclorama: Object3D,
+    /// Not on software WebGPU.
+    scatter: Option<Scatter>,
     lighting: u8,
     actors: [avatar::Avatar; 2],
     clocks: [pose::Motion; 2],
@@ -75,10 +78,6 @@ impl PitRenderer {
         key.shadow.bias = -0.0002;
         key.shadow.normal_bias = 0.002;
         key.shadow.far = 14.;
-        let mut programs = avatar::Programs::new(&gpu, true, None).await.map_err(js)?;
-        if self.inner.borrow().arms.software {
-            programs.standard();
-        }
         let stage = gpu
             .compile_output_shader(include_str!("fitting.wgsl"))
             .await
@@ -90,6 +89,20 @@ impl PitRenderer {
             target: Vector3::Y,
         }));
         scene.get_mut(rim).map_err(js)?.position = Vector3::new(2.7, 3., -3.);
+        // Skin: after the lights, before the programs that read it.
+        let software = self.inner.borrow().arms.software;
+        let scatter = if software {
+            None
+        } else {
+            Some(Scatter::new(&mut gpu).await.map_err(js)?)
+        };
+        let mut programs = avatar::Programs::new(&gpu, true, None, scatter.as_ref())
+            .await
+            .map_err(js)?;
+        if software {
+            programs.standard();
+        }
+        let scene = gpu.scene_mut();
         let geometry = mesh_from(
             vec![
                 -10., -0.021, 6., 10., -0.021, 6., 10., -0.021, -2., -10., -0.021, -2., -10.,
@@ -118,6 +131,7 @@ impl PitRenderer {
             turntable,
             rim,
             cyclorama,
+            scatter,
             lighting: 0,
             actors,
             clocks: std::array::from_fn(|_| pose::Motion::new("fitting", 100.)),
@@ -381,6 +395,10 @@ impl FittingRoom {
         scene
             .look_at(camera, Vector3::new(offset.x, focus + offset.y, 0.))
             .map_err(js)?;
+        if let Some(scatter) = &self.scatter {
+            let skin = self.actors[index].skin(self.gpu.scene());
+            scatter.draw(&mut self.gpu, &skin).map_err(js)?;
+        }
         self.gpu
             .present_resized(super::CanvasOutput::Direct)
             .map_err(js)

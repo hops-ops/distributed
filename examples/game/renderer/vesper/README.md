@@ -146,9 +146,25 @@ UVs track the rest surface while the rig moves.
 
 A character shades itself. In the pit the sun's two shadow maps do it; in the
 fitting room the key light has a map of its own, two and a half metres across,
-whose 2.4 mm texels make the soft edge of a softbox. Under the edge of a
-shadow skin turns warm, as red light travels furthest through flesh; cloth and
-hair stay grey there.
+whose 2.4 mm texels make the soft edge of a softbox.
+
+Light that enters skin comes out a little way off, the red farthest. In the
+fitting room [a pass of its own](../src/render/avatar/scatter.rs) draws the
+light on the face and body into their atlas, 1024² texels, and blurs it there
+by 0.5, 1.4 and 4 mm. The skin reads each color from its own mix of the three
+instead of the light that falls on it. So shadows get a soft red edge, and relief
+shows in the highlights more than in the light. The pit has no such pass:
+there the shader only warms the edge of a shadow on skin. Cloth and hair stay
+grey. A light that joins the fitting room after `Scatter::new` has to be on
+layer 1 as well, or it does not reach the skin. The pass adds 0.6 ms of GPU time
+to a frame of 1400² pixels on an Apple M5 Max, and 29 MB of textures. Software
+WebGPU goes without.
+
+Close skin has two highlights, one off the pores and a broad one off the skin
+as a whole. The pores are cells in space, in millimetres of the body at rest,
+so no atlas stretches them. They fade before a pixel is too large for them.
+The loader measures how thick the ears are, and a light behind one shines
+through, red.
 
 [Hair](fibre.mjs) combines opaque volume, masked ribbons and individual
 geometric fibers. Both WebGPU views use alpha-to-coverage on the fine

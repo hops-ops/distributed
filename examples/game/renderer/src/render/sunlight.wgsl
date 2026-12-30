@@ -96,6 +96,8 @@ fn lamplit(lamp:vec3<f32>,at:vec3<f32>,n:vec3<f32>)->f32{
     let through=1.-abs(indoors(at+.1*n)-indoors(lamp));
     return through*smoothstep(-.05,.15,dot(n,to)/sqrt(near))*near/(near+.25);
 }
+// Skin asks for its second highlight before the light loop does: look for the sun once.
+var<private> sun_seen:f32=-1.;
 fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
     if all(color<=vec3(0.)) {return color;}
     var out=receiver_normal;
@@ -106,6 +108,7 @@ fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
     if light_type(i)!=0. {return color;}
     if u.shadow_params[i].x==0. {return dazzle*color;}
     let far_side=translucent && dot(out,sun_ray())<0.;
-    let lit=sunlit(s.position,select(out,-out,far_side));
+    if sun_seen<0. {sun_seen=sunlit(s.position,select(out,-out,far_side));}
+    let lit=sun_seen;
     return dazzle*below_clouds(s.position)*select(vec3(lit),pow(vec3(lit),vec3(.6,.88,1.)),flesh)*color;
 }

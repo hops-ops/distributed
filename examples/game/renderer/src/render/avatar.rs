@@ -20,10 +20,12 @@ use std::{
 mod bundle;
 mod compact;
 mod dynamics;
+mod ears;
 mod keys;
 mod package;
 mod patterns;
 mod playback;
+pub(super) mod scatter;
 mod template;
 mod trail;
 mod travel;
@@ -129,11 +131,13 @@ impl Programs {
         properties.shadow_program.clone_from(&self.shadow);
     }
 
-    /// Without a `climate` nobody knows of rooms, caves and street lamps.
+    /// Without a `climate` nobody knows of rooms, caves and street lamps. Without a
+    /// `scatter` a warm edge of the shadows stands in for the light inside skin.
     pub async fn new(
         gpu: &super::GpuApp,
         shadows: bool,
         climate: Option<&super::GpuBuffer>,
+        scatter: Option<&scatter::Scatter>,
     ) -> Result<Self, String> {
         let color = ShaderProgram::with_surface(
             gpu.renderer(),
@@ -148,10 +152,18 @@ impl Programs {
                 "\n",
                 include_str!("avatar/condition.wgsl")
             ),
-            &[super::around(climate), include_str!("avatar/surface.wgsl")].join("\n"),
+            &[
+                super::around(climate),
+                match scatter {
+                    Some(_) => include_str!("avatar/scattered.wgsl"),
+                    None => "fn vesper_scatter(uv:vec2<f32>) {}",
+                },
+                include_str!("avatar/surface.wgsl"),
+            ]
+            .join("\n"),
             include_str!("avatar/output.wgsl"),
             climate.as_slice(),
-            &[],
+            scatter.map(|s| (&s.light, &s.sampler)).as_slice(),
         )
         .await
         .map_err(error)?;
@@ -421,6 +433,15 @@ impl Avatar {
         let span = f64::from(span);
         self.hair_span = Some(span);
         Ok(span)
+    }
+
+    /// The skin that lies on the atlas. The toes of open shoes do not.
+    pub(super) fn skin(&self, scene: &Scene) -> Vec<Object3D> {
+        let on_atlas = |name: &str| name == "Face" || name.starts_with("Body_");
+        let shown = self.wardrobe.shown.iter().copied();
+        shown
+            .filter(|&id| scene.get(id).is_ok_and(|part| on_atlas(&part.name)))
+            .collect()
     }
 
     pub(super) fn focus(&self, scene: &Scene) -> Result<super::Vector3, String> {

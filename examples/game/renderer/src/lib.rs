@@ -97,6 +97,9 @@ mod audio_layout;
 #[path = "render/avatar/bundle.rs"]
 mod avatar_bundle;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render/avatar/ears.rs"]
+mod avatar_ears;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/avatar/keys.rs"]
 mod avatar_keys;
 #[cfg(all(test, not(target_arch = "wasm32")))]
