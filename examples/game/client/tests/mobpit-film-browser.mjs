@@ -410,6 +410,8 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 			const swung = await draw(0);
 			// Scrub an occupied car into and out of a paused view. Direct
 			// headlamps and their diffuse spill must disappear together.
+			const body = async name => new Uint8Array(await (await fetch('/vesper/' + name + '.glb')).arrayBuffer());
+			r.setAvatars(await body('kael'), await body('lyra'));
 			const car = { k: 'remote', kind: 'player', rx: 20, ry: -60,
 				x: 10, y: 0, z: 0, hp: 100, drive: 121, travel: 5 };
 			const parked = await draw(0);
