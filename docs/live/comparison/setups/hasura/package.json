@@ -1,0 +1,9 @@
+{
+  "name": "live-comparison-hasura",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "graphql": "16.16.0",
+    "graphql-ws": "6.5.0"
+  }
+}

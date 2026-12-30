@@ -1,0 +1,65 @@
+# Convex's self-hosted compose file (self-hosted/docker/docker-compose.yml at
+# 33f49647 of github.com/convex/convex-backend), with the version pinned,
+# Postgres instead of SQLite, and the dashboard left out.
+name: live-comparison-convex
+
+services:
+  backend:
+    image: ghcr.io/convex/convex-backend:7f7680a6a81a74fca2a277d773a11dc7614ccd8e
+    stop_grace_period: 10s
+    stop_signal: SIGINT
+    ports:
+      - "127.0.0.1:3210:3210"
+    ulimits:
+      nofile: 1048576
+    volumes:
+      - data:/convex/data
+    environment:
+      CONVEX_CLOUD_ORIGIN: http://127.0.0.1:3210
+      CONVEX_SITE_ORIGIN: http://127.0.0.1:3211
+      # No database name: the backend adds convex_self_hosted.
+      POSTGRES_URL: postgresql://postgres:postgres@postgres:5432
+      DO_NOT_REQUIRE_SSL: "1"
+      DISABLE_BEACON: "true"
+      DISABLE_METRICS_ENDPOINT: "false"
+      DOCUMENT_RETENTION_DELAY: "172800"
+      RUST_LOG: info
+      # The compose file's defaults. "Tuned" runs raise them, see README.md.
+      APPLICATION_MAX_CONCURRENT_QUERIES: ${MAX_CONCURRENT_QUERIES:-16}
+      APPLICATION_MAX_CONCURRENT_MUTATIONS: ${MAX_CONCURRENT_MUTATIONS:-16}
+      # The defaults in crates/common/src/knobs.rs.
+      SUBSCRIPTIONS_WORKER_QUEUE_SIZE: ${SUBSCRIPTIONS_WORKER_QUEUE_SIZE:-10000}
+      SUBSCRIPTION_INVALIDATION_DELAY_THRESHOLD: ${INVALIDATION_DELAY_THRESHOLD:-200}
+      SUBSCRIPTION_INVALIDATION_DELAY_MULTIPLIER: ${INVALIDATION_DELAY_MULTIPLIER:-5}
+    healthcheck:
+      test: curl -f http://localhost:3210/version
+      interval: 5s
+      start_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17.12-bookworm
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: convex_self_hosted
+    ports:
+      - "127.0.0.1:5431:5432"
+    command:
+      - postgres
+      - -c
+      - max_connections=300
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track=all
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: pg_isready -U postgres
+      interval: 5s
+
+volumes:
+  data:
+  postgres:

@@ -1,0 +1,6 @@
+.keys/
+.env
+.env.local
+_generated/
+node_modules/
+package-lock.json
