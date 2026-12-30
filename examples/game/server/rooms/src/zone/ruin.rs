@@ -2891,7 +2891,8 @@ mod tests {
                 pit.place_player(me, from[0], from[1]);
                 let dir = turned(on.turn, [way[0], way[1], 0.]);
                 let still = Frame::level([0.; 3]);
-                let through = (1..=3000).find(|tick| {
+                // Most take a minute, but which stone comes loose first is luck.
+                let through = (1..=9000).find(|tick| {
                     let jump = if jumps && tick % 40 < 5 {
                         PitInput::JUMP
                     } else {

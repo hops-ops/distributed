@@ -31,9 +31,10 @@ const SHOVE: f32 = 0.06;
 /// A stone rings, and does not crack, below so many times the work that opens a
 /// crack through all of it.
 const RINGS: f32 = 2.;
-/// The same for a joint, as a part of the work that would part it now. Pellets do not
-/// shift a drum of half a ton, however many hit it.
-const STIRS: f32 = 0.125;
+/// The same for a joint and all of a blow that goes into the joints there, as a part of
+/// the work that would part it now. Pellets do not shift a drum of half a ton, however
+/// many hit it.
+const STIRS: f32 = 0.25;
 /// About how wide a plate of old plaster is (m), and the work that takes it off
 /// its laths (J/m²).
 const PLATE: f32 = 0.24;
@@ -101,14 +102,14 @@ impl Joint {
         close * (-(apart(left, [0.; 3]) / FELT).powi(2)).exp()
     }
 
-    /// Take a blow, and tell whether it parts. What weighs on it holds it as well:
-    /// blow by blow that has to be shoved aside against its friction.
-    fn gives(&mut self, work: f32) -> bool {
+    /// Take its share of a blow, and tell whether it parts. What weighs on it holds it as
+    /// well: blow by blow that has to be shoved aside against its friction.
+    fn gives(&mut self, work: f32, blow: f32) -> bool {
         let [x, y, z, ..] = self.force.map(|v| v as f32);
         let weight = (-super::dot([x, y, z], self.axes[0])).max(0.);
         let way = SHOVE * self.reach[1].min(self.reach[2]);
         let holds = self.left + way * self.bond.friction * weight;
-        if work < STIRS * holds {
+        if blow < STIRS * holds {
             return false;
         }
         self.left -= work;
@@ -165,9 +166,10 @@ impl Cluster {
         let feels: Vec<f32> = self.joints.iter().map(|j| j.feels(blow.at)).collect();
         let all = feels.iter().sum::<f32>() + FIRM;
         let takes = 1. - (1. - takes) * (1. - FIRM / all);
+        let blow = blow.work * (1. - takes);
         for i in (0..self.joints.len()).rev() {
-            let work = blow.work * (1. - takes) * feels[i] / (all - FIRM).max(1e-9);
-            if self.joints[i].gives(work) {
+            let work = blow * feels[i] / (all - FIRM).max(1e-9);
+            if self.joints[i].gives(work, blow) {
                 self.part(i);
             }
         }
@@ -181,7 +183,8 @@ impl Cluster {
         let does = |far: f32| blow.work / far.max(CLOSEST).powi(2);
         for i in (0..self.joints.len()).rev() {
             let joint = &mut self.joints[i];
-            if joint.gives(does(apart(joint.center, blow.at)) * joint.area) {
+            let work = does(apart(joint.center, blow.at)) * joint.area;
+            if joint.gives(work, work) {
                 self.part(i);
             }
         }
