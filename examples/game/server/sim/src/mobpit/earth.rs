@@ -4,6 +4,9 @@
 //! encoded by one byte (number of empty cells, counting down from the top).
 use super::*;
 use std::collections::VecDeque;
+mod border;
+pub(super) use border::Borders;
+pub use border::{merge_strip, valid_strip};
 
 /// Vertical size of a soil voxel in metres.
 pub const LAYER: f32 = 0.1;
@@ -29,6 +32,8 @@ pub struct EarthReport {
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Excavation {
     empty: Vec<u8>,
+    // Shared cuts connected to water beyond this room's survey.
+    inlets: Vec<u16>,
     pub ruts: street::ruts::Ruts,
 }
 
@@ -50,7 +55,7 @@ impl Excavation {
             }
             out.extend((start as u16).to_le_bytes());
             out.push((i - start) as u8);
-            out.extend(&self.empty[start..i]);
+            out.extend((start..i).map(|j| self.encoded(j)));
         }
         out
     }
@@ -64,6 +69,7 @@ impl Excavation {
             });
         }
         let mut empty = vec![0; POSTS];
+        let mut inlets = Vec::new();
         let mut end = 0;
         while !bytes.is_empty() {
             let [lo, hi, n, rest @ ..] = bytes else {
@@ -75,21 +81,32 @@ impl Excavation {
             }
             end = start + usize::from(*n);
             let (values, tail) = rest.split_at_checked(usize::from(*n))?;
-            for (k, &depth) in (start..end).zip(values) {
-                if !(1..=LAYERS).contains(&depth) || k >= POSTS || apron(k) {
+            for (k, &sample) in (start..end).zip(values) {
+                let depth = sample & !border::WET;
+                if !(1..=LAYERS).contains(&depth) || k >= POSTS || border::corner(k) {
                     return None;
                 }
+                if sample & border::WET != 0 {
+                    if !apron(k) {
+                        return None;
+                    }
+                    inlets.push(k as u16);
+                }
+                empty[k] = depth;
             }
-            empty.get_mut(start..end)?.copy_from_slice(values);
             bytes = tail;
         }
-        Some(Self { empty, ruts })
+        Some(Self {
+            empty,
+            inlets,
+            ruts,
+        })
     }
 
     /// Geometry and drainage depend only on excavated voxels. Shallow
     /// wheel impressions live below the resolution of the heightfield.
     pub fn same_floor(&self, other: &Self) -> bool {
-        self.empty == other.empty
+        self.empty == other.empty && self.inlets == other.inlets
     }
 
     /// True if the seeded terrain is intact, even with wheel impressions.
@@ -161,30 +178,13 @@ impl Excavation {
         &mut self,
         field: &Heightfield,
         ctx: PitRoomContext,
-        layout: &PitRoomLayout,
-        sites: &living::Sites,
-        buildings: &[city::Building],
+        mut supported: impl FnMut(usize) -> bool,
         at: [f32; 3],
     ) -> bool {
         let [x, y, z] = at;
-        if !at.into_iter().all(f32::is_finite)
-            || layout.pattern == CAVERN
-            || field.size() != (SIDE, SIDE)
-        {
+        if !at.into_iter().all(f32::is_finite) || field.size() != (SIDE, SIDE) {
             return false;
         }
-        let ridge = upland::upland(ctx.seed, (ctx.x, ctx.y));
-        // The floor under a shop remains load bearing while individual
-        // walls and doors fracture. Road fill and sidewalks can give way.
-        let supported = |a: f32, b: f32| {
-            fixed(layout, sites, a, b)
-                || (!ridge.level() && ridge.crag(a, b) > 0.2)
-                || buildings.iter().any(|building| {
-                    let [u, v] = building.local(a, b);
-                    u.abs() <= building.width + TERRAIN_CELL
-                        && v.abs() <= building.depth + TERRAIN_CELL
-                })
-        };
         let base = field.samples();
         let mut next = self.empty.clone();
         next.resize(POSTS, 0);
@@ -199,7 +199,7 @@ impl Excavation {
             let h = base[i];
             let [a, b] = point(i);
             let d2 = (a - x).powi(2) + (b - y).powi(2);
-            if d2 > RADIUS * RADIUS || h == HOLE || apron(i) || supported(a, b) {
+            if d2 > RADIUS * RADIUS || h == HOLE || supported(i) {
                 continue;
             }
             // Adjacent columns share deposits of harder and softer soil.
@@ -238,7 +238,6 @@ impl Excavation {
             for j in neighbours(i) {
                 let [a, b] = point(j);
                 if (a - x).powi(2) + (b - y).powi(2) > (RADIUS * 2.).powi(2)
-                    || apron(j)
                     || base[j] == HOLE
                     || (base[i] - base[j]).abs() > RISE
                 {
@@ -248,7 +247,7 @@ impl Excavation {
                 let depth = required
                     .min(LAYERS)
                     .min(((base[j] - drainage::REEF_FLOOR) / LAYER) as u8);
-                if depth > next[j] && !supported(a, b) {
+                if depth > next[j] && !supported(j) {
                     next[j] = depth;
                     queue.push_back(j);
                     changed.push_back(j);
@@ -265,7 +264,11 @@ impl Excavation {
             }
             if depth < next[i] {
                 next[i] = depth;
-                changed.extend(neighbours(i).into_iter().filter(|&j| next[j] > 0));
+                changed.extend(
+                    neighbours(i)
+                        .into_iter()
+                        .filter(|&j| next[j] > 0 && !border::outside(j)),
+                );
             }
         }
         if next == self.empty || next.iter().all(|&d| d == 0) {
@@ -332,10 +335,15 @@ impl DryCuts {
         // and deep springs seed a flood along the terrain triangle edges.
         let mut dry = vec![false; POSTS];
         let mut flood = VecDeque::new();
-        let edges = |i| {
-            // Edited vertices never touch the boundary of the apron.
-            let [s, w, e, n] = neighbours(i);
-            [s, w, e, n, s - 1, n + 1]
+        let edges = |i: usize| {
+            // The opposite authority can excavate our outermost row.
+            [(0, -1), (-1, 0), (1, 0), (0, 1), (-1, -1), (1, 1)]
+                .into_iter()
+                .filter_map(move |(dx, dy)| {
+                    let u = (i % SIDE).checked_add_signed(dx)?;
+                    let v = (i / SIDE).checked_add_signed(dy)?;
+                    (u < SIDE && v < SIDE).then_some(u + v * SIDE)
+                })
         };
         let below = |i: usize| {
             original[i] >= drainage::REEF_FLOOR && original[i] - cuts.depth(i) < Self::HIGH
@@ -346,7 +354,8 @@ impl DryCuts {
             }
             let source = original[i] < Self::HIGH
                 || original[i] - cuts.depth(i) <= Self::AQUIFER
-                || edges(i).into_iter().any(|j| cuts.empty[j] == 0 && below(j));
+                || cuts.inlets.binary_search(&(i as u16)).is_ok()
+                || edges(i).any(|j| cuts.empty[j] == 0 && below(j));
             if source {
                 flood.push_back(i);
             } else {
@@ -411,19 +420,21 @@ impl RoomMovement {
     /// Resolve a blast against the resident floor. The caller owns hit
     /// testing and publishes the resulting settled state.
     pub fn excavate(&mut self, at: [f32; 3]) -> bool {
-        if portal::temple((self.context.x, self.context.y)) {
+        if !border::mutable(self.context) || self.layout.pattern == CAVERN {
             return false;
         }
         let Some(field) = self.original.as_ref().or_else(|| self.ground.terrain()) else {
             return false;
         };
         let ctx = self.context;
-        let buildings = city::buildings(ctx.seed, (ctx.x, ctx.y));
         // A blast can erase the very tracks supporting a parked vehicle.
         let prior_ruts = self.excavation.ruts.clone();
-        let changed = self
-            .excavation
-            .carve(field, ctx, &self.layout, &self.sites, &buildings, at);
+        let changed = self.excavation.carve(
+            field,
+            ctx,
+            border::pins(ctx, &self.layout, &self.sites, &mut self.borders),
+            at,
+        );
         if changed {
             self.set_floor(&prior_ruts);
         }
@@ -452,6 +463,8 @@ impl RoomMovement {
             .original
             .get_or_insert_with(|| self.ground.terrain().expect("room floor").clone());
         self.dry = DryCuts::survey(&self.excavation, original.samples());
+        self.excavation
+            .remember_inlets(&self.dry, original.samples());
         let bed = self.excavation.field(original);
         let mut moved = false;
         // Only drop wheels that were resting on the old bed. A vehicle
@@ -576,7 +589,7 @@ mod tests {
                         continue;
                     }
                     let [a, b] = point(i);
-                    assert!(!apron(i) && !fixed(&room.layout, &room.sites, a, b));
+                    assert!(!border::corner(i) && !fixed(&room.layout, &room.sites, a, b));
                     assert!(h >= drainage::REEF_FLOOR - 1e-5);
                     for j in neighbours(i) {
                         if now.heights[j] != TERRAIN_HOLE {

@@ -953,6 +953,7 @@ impl Landscape {
         self.wet_history
             .retain(|wet| wet.until.saturating_add(EMBER_MEMORY) > self.second);
         self.pending_seams.retain(|input| match input.disturbance {
+            Disturbance::Earth { .. } => true,
             Disturbance::Ice { fracture } => fracture.until > self.second,
             Disturbance::Fire { ember } => ember.sent.saturating_add(EMBER_MEMORY) > self.second,
         });
@@ -1018,6 +1019,7 @@ impl Landscape {
         #[cfg(all(feature = "celld", target_arch = "wasm32"))]
         {
             let disturbance = match msg {
+                PitMessage::Passage(soil) => Disturbance::Earth { soil },
                 PitMessage::IceFracture { x, y, cell, until } => Disturbance::Ice {
                     fracture: Fracture {
                         plate: Plate { x, y, cell },

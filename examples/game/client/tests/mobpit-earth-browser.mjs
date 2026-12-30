@@ -198,3 +198,50 @@ test('a blast stays in its own room through a real handoff and return', { timeou
 		await h.stop();
 	}
 });
+
+test('a cut through the doorway has the same floor and water on arrival', { timeout }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await join(h, 'ThroughCut');
+		const faceNorth = () => page.evaluate(() => window.mobpit.renderer.setCamera(-Math.PI / 2, 0.84, 8));
+		await faceNorth();
+		await alignWithDoorway(page, software ? 90_000 : 15_000);
+		await page.keyboard.down('KeyD');
+		try {
+			await page.waitForFunction(() => window.mobpit.pit.me().fields.x > 13.5);
+		} finally {
+			await page.keyboard.up('KeyD');
+		}
+		await page.waitForFunction(() => Math.abs(window.mobpit.pit.me().fields.vx) < 0.05);
+		await page.evaluate(() => window.mobpit.renderer.setCamera(Math.PI, 0.84, 8));
+		await page.keyboard.press('KeyZ');
+		await page.waitForFunction(() => window.earth.survey()?.posts.length > 0);
+		const source = await page.evaluate(() => window.earth.survey());
+		assert.equal(source.shots.length, 1);
+		// Of the 89 columns the last nine are shared. Each chart entry
+		// carries the signed depth (negative for a dry low vertex).
+		const east = source.posts.filter(([i]) => i % 89 >= 80).map(([i, d]) => [i - 80, d]);
+		assert.ok(east.some(([i, d]) => i % 89 === 4 && Math.abs(d) >= 0.2), JSON.stringify(source.shots));
+		await faceNorth();
+		await page.keyboard.down('KeyD');
+		try {
+			await page.waitForFunction(() => {
+				const { pit } = window.mobpit;
+				return pit.room() === 'pit.5.0' || pit.me()?.fields.x > 21.5;
+			});
+		} finally {
+			await page.keyboard.up('KeyD');
+		}
+		await page.waitForFunction(() => {
+			const { pit, client } = window.mobpit;
+			return pit.room() === 'pit.5.0' && pit.arrival.snapshot()?.status === 'playable'
+				&& client.predictor.active && window.earth.survey()?.posts.length > 0;
+		});
+		const arrived = await page.evaluate(() => window.earth.survey());
+		assert.deepEqual(arrived.posts, east);
+		assert.deepEqual(arrived.shots, source.shots);
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});

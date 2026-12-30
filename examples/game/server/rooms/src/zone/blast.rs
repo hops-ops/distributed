@@ -1,6 +1,7 @@
 //! Impact charges share the ranged cooldown. Only a direction travels
 //! upstream. The room resolves the first obstruction and the affected soil.
 use super::*;
+use crate::seams::PassageSoil;
 
 pub(super) struct Charge {
     player: PlayerId,
@@ -44,6 +45,75 @@ impl Charge {
 }
 
 impl MobPit {
+    pub(super) fn passage_to(&self, step: (i32, i32)) -> Option<PassageSoil> {
+        let (x, y) = self.room.room;
+        Some(PassageSoil {
+            x,
+            y,
+            seed: self.room.seed,
+            depths: self.movement.cuts().passage(step)?,
+        })
+    }
+
+    // An inbound connection can flood other parts of the shared bed,
+    // possibly even another side. Forward only newly learned samples.
+    fn publish_passages(
+        &mut self,
+        ctx: &mut Ctx<'_, Self>,
+        prior: &rooms::earth::Excavation,
+        received: &[PassageSoil],
+    ) {
+        for (_, step) in rooms::DOORWAYS {
+            let Some(soil) = self.passage_to(step) else {
+                continue;
+            };
+            let to = (soil.x + step.0, soil.y + step.1);
+            if received
+                .iter()
+                .any(|s| (s.x, s.y) == to && s.depths == soil.depths)
+                || prior.passage(step).is_some_and(|old| old == soil.depths)
+            {
+                continue;
+            }
+            self.landscape
+                .send_seam(ctx, room_zone(to), PitMessage::Passage(soil));
+        }
+    }
+
+    pub(super) fn receive_passage(
+        &mut self,
+        ctx: &mut Ctx<'_, Self>,
+        from: &str,
+        soil: PassageSoil,
+    ) {
+        if parse_room(from) == Some((soil.x, soil.y)) {
+            self.merge_passages(ctx, vec![soil]);
+        }
+    }
+
+    pub(super) fn merge_passages(&mut self, ctx: &mut Ctx<'_, Self>, updates: Vec<PassageSoil>) {
+        if updates.is_empty() {
+            return;
+        }
+        let prior = self.movement.cuts().clone();
+        let mut changed = false;
+        for soil in &updates {
+            if soil.seed != self.room.seed {
+                continue;
+            }
+            if let Some(step) = soil.step(self.room.room) {
+                changed |= self.movement.join_passage(step, &soil.depths);
+            }
+        }
+        if changed {
+            // A state transfer is not a second explosion. Damage, effects
+            // and timed ice fractures belong to the original detonation.
+            self.earth = self.movement.cuts().pack();
+            self.refresh_ground(ctx);
+            self.publish_passages(ctx, &prior, &updates);
+        }
+    }
+
     pub(super) fn refresh_ground(&mut self, ctx: &mut Ctx<'_, Self>) {
         ctx.set_colliders(self.movement.colliders());
         self.landscape.dry = self.movement.dry_cuts().clone();
@@ -110,6 +180,7 @@ impl MobPit {
         // Even an intact foundation or the body of a parked car can
         // absorb a direct hit without allowing a terrain cut.
         self.hit_street(ctx, at, 3);
+        let prior = self.movement.cuts().clone();
         if !self.movement.excavate(at) {
             // Ice can give way over bedrock. Only support changes in that case.
             if self.landscape.shatter(ctx, at, &self.movement) {
@@ -125,6 +196,7 @@ impl MobPit {
         }
         self.earth = self.movement.cuts().pack();
         self.refresh_ground(ctx);
+        self.publish_passages(ctx, &prior, &[]);
     }
 }
 

@@ -848,6 +848,9 @@ pub struct WorldTiers {
 /// What services deliver into a room.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitMessage {
+    /// The current ground and water connections along a shared side.
+    #[game_event(id = 22)]
+    Passage(crate::seams::PassageSoil),
     /// A committed or failed kill in another room, on behalf of the killer.
     #[game_event(id = 20)]
     KillSettled(KillUpdate),
@@ -878,6 +881,7 @@ pub enum PitMessage {
     SeamView {
         fractures: Vec<crate::seams::Fracture>,
         embers: Vec<crate::seams::Ember>,
+        soil: Vec<crate::seams::PassageSoil>,
     },
     /// A load-bearing plate in the shared doorway apron broke. Its
     /// absolute expiry applies at the owner and every overlapping room.
@@ -1586,6 +1590,12 @@ struct PetHandoff {
     actor: ArmedHandoff,
     training: Option<training::Ticket>,
     formation: Option<companion::Formation>,
+}
+
+#[derive(GameRecord)]
+struct PassageHandoff {
+    actor: PetHandoff,
+    soil: crate::seams::PassageSoil,
 }
 
 /// Only the player can request quiet exploration. An accepted attack
@@ -2491,6 +2501,7 @@ impl MobPit {
             // A client on older content (a live update happened) only
             // passes into the entrance, which reloads it.
             let held = ctx.is_stale(player) && target != GATE_ROOM;
+            let soil = self.passage_to((to.0 - rx, to.1 - ry));
             let p = self.players.get_mut(&player).expect("player");
             // Carried through the doorway: the player's state in the
             // neighbour's frame (a jump carries on).
@@ -2521,8 +2532,8 @@ impl MobPit {
                 // share a stretch of ground on both sides of the boundary.
                 let formation =
                     rooms::crossing(p.state.x, p.state.y).and_then(|_| p.pet.formation(p.state));
-                let has_pet_state = training.is_some() || formation.is_some();
-                let with_companion = has_pet_state || p.pet.bond != companion::Bond::default();
+                let extended = training.is_some() || formation.is_some() || soil.is_some();
+                let with_companion = extended || p.pet.bond != companion::Bond::default();
                 if armed
                     || with_companion
                     || p.locals != 0
@@ -2545,7 +2556,7 @@ impl MobPit {
                             actor,
                             bond: p.pet.bond,
                         };
-                        if armed || has_pet_state {
+                        if armed || extended {
                             let actor = ArmedHandoff {
                                 actor: seating::Handoff {
                                     riding,
@@ -2553,17 +2564,18 @@ impl MobPit {
                                 },
                                 hands: p.hands,
                             };
-                            if has_pet_state {
-                                ctx.handoff(
-                                    player,
-                                    &target,
-                                    &PetHandoff {
-                                        actor,
-                                        training,
-                                        formation,
-                                    },
-                                )
-                                .is_ok()
+                            if extended {
+                                let actor = PetHandoff {
+                                    actor,
+                                    training,
+                                    formation,
+                                };
+                                if let Some(soil) = soil {
+                                    ctx.handoff(player, &target, &PassageHandoff { actor, soil })
+                                        .is_ok()
+                                } else {
+                                    ctx.handoff(player, &target, &actor).is_ok()
+                                }
                             } else {
                                 ctx.handoff(player, &target, &actor).is_ok()
                             }
@@ -3533,8 +3545,14 @@ impl Zone for MobPit {
             hands,
             training,
             formation,
+            soil,
         } = transfer::unpack(&carried);
         self.landscape.advance(ctx);
+        // The handoff can overtake both the live and durable notices.
+        // Install the floor before validating the incoming foot height.
+        if let Some(soil) = soil {
+            self.receive_passage(ctx, from_zone, soil);
+        }
         self.landscape.apply_carried_fractures(from_zone, fractures);
         if let Some(budget) = credits {
             self.credits.resume(ctx, player, budget);
@@ -3749,6 +3767,7 @@ impl Zone for MobPit {
         match message {
             PitMessage::KillSettled(update) => self.receive_kill(ctx, from, update),
             PitMessage::SeamView { .. } => {}
+            PitMessage::Passage(soil) => self.receive_passage(ctx, &from.zone, soil),
             PitMessage::Approach(hint) => self.receive_approach(from, ctx.unix_ms(), hint),
             PitMessage::FireContact(packet) => self.landscape.receive_contact(ctx, from, packet),
             PitMessage::FireDouse { x, y, tick, serial } => {
@@ -3773,9 +3792,14 @@ impl Zone for MobPit {
     fn on_message(&mut self, ctx: &mut Ctx<'_, Self>, message: PitMessage) {
         // One tier pushed: the room's world with that tier replaced.
         let message = match message {
-            PitMessage::SeamView { fractures, embers } => {
+            PitMessage::SeamView {
+                fractures,
+                embers,
+                soil,
+            } => {
                 self.landscape.advance(ctx);
                 self.landscape.apply_seams(fractures, embers);
+                self.merge_passages(ctx, soil);
                 self.refresh_mob_supports();
                 return;
             }
@@ -3924,6 +3948,7 @@ impl Zone for MobPit {
             // Only from the rooms next door (`on_zone_message`), never a
             // service.
             PitMessage::SeamView { .. }
+            | PitMessage::Passage(_)
             | PitMessage::IceFracture { .. }
             | PitMessage::Ember { .. }
             | PitMessage::FireContact(_)

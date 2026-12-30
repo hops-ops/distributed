@@ -407,6 +407,7 @@ pub struct RoomMovement {
     layout: PitRoomLayout,
     original: Option<Heightfield>,
     excavation: earth::Excavation,
+    borders: earth::Borders,
     dry: earth::DryCuts,
     /// How many of the ground's colliders never change. The stones of the
     /// ruin come after them.
@@ -474,6 +475,7 @@ impl RoomMovement {
             layout,
             original: None,
             excavation: earth::Excavation::default(),
+            borders: Default::default(),
             dry: earth::DryCuts::default(),
             sealed: yard::sealed(at),
             portal: if yard::practice(at) {
