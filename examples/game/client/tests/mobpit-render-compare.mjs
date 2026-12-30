@@ -14,12 +14,14 @@ import { scenes } from '../src/mobpit/replay-scenes.ts';
 
 const output = process.env.MOBPIT_RENDER_REPORT;
 const baseline = process.env.MOBPIT_BASE_RENDERER;
+const candidate = process.env.MOBPIT_RENDERER;
+const builds = baseline ? ['before', 'after'] : ['after'];
 const selected = process.argv.slice(2);
 const names = selected.length ? selected : Object.keys(scenes);
 for (const name of names) assert.ok(Object.hasOwn(scenes, name), name);
 if (output) await mkdir(output, { recursive: true });
 process.env.GAME_CODEGEN = 'external';
-const vite = await createServer({ server: { host: '127.0.0.1', port: 0, strictPort: false }, logLevel: 'warn',
+const vite = await createServer({ server: { host: '127.0.0.1', port: 0, strictPort: false, watch: null }, logLevel: 'warn',
 	optimizeDeps: { entries: ['mobpit/replay/index.html'] } });
 let browser;
 try {
@@ -29,29 +31,47 @@ try {
 		args: webGpuArgs(process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')
 	});
 	for (const name of names) {
-		for (const build of baseline ? ['before', 'after'] : ['after']) {
+		for (const build of builds) {
 			const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 			page.setDefaultTimeout(120_000);
 			const errors = [];
-			page.on('pageerror', error => errors.push(error.message));
-			page.on('console', msg => { if (msg.type() === 'error') console.error(msg.text().slice(0, 900)); });
-			if (build === 'before') {
+			page.on('pageerror', error => {
+				errors.push(error.message);
+				console.error(name, build, error.message);
+			});
+			page.on('requestfailed', request => console.warn(request.url().slice(0, 140), request.failure()?.errorText));
+			page.on('crash', () => console.error(name, build, 'page crashed'));
+			page.on('console', msg => { if (msg.type() === 'error' || msg.text().startsWith('[replay]')) console.error(msg.text().slice(0, 900)); });
+			const renderer = build === 'before' ? baseline : candidate;
+			if (renderer) {
 				// The reference clips have no pending pointer input. Older
 				// builds expose the same lens angles in orbit coordinates.
-				const js = await readFile(resolve(baseline, 'mobpit_renderer.js'), 'utf8');
+				const js = await readFile(resolve(renderer, 'mobpit_renderer.js'), 'utf8');
 				const compat = `
 if (!PitRenderer.prototype.restoreCamera) {
-	PitRenderer.prototype.restoreCamera = function ([yaw, pitch, distance]) {
+	PitRenderer.prototype.restoreCamera = function ([yaw, pitch, distance, , , , lookYaw, lookPitch]) {
+		if (this.view() === 'first') {
+			this.look((this.aimYaw() - lookYaw) / 0.0025, (this.aimPitch() - lookPitch) / 0.0025);
+			return;
+		}
 		this.setCamera(yaw - Math.PI / 2, Math.PI / 2 - pitch, distance);
 	};
 }`;
 				await page.route('**/mobpit_renderer.js', route =>
 					route.fulfill({ body: js + compat, contentType: 'application/javascript' }));
 				await page.route('**/mobpit_renderer_bg.wasm', route =>
-					route.fulfill({ path: resolve(baseline, 'mobpit_renderer_bg.wasm'), contentType: 'application/wasm' }));
+					route.fulfill({ path: resolve(renderer, 'mobpit_renderer_bg.wasm'), contentType: 'application/wasm' }));
 			}
 			await page.addInitScript(() => {
 				window.draws = [];
+				const startTime = performance.now();
+				const report = () => {
+					const seconds = Math.round((performance.now() - startTime) / 1000);
+					const status = document.getElementById('status');
+					const frame = document.getElementById('position');
+					console.info('[replay]', location.search, seconds + ' s', status?.hidden ? frame?.textContent : status?.textContent);
+				};
+				setInterval(report, 30_000);
 				const native = requestAnimationFrame.bind(window);
 				window.requestAnimationFrame = fn => native(t => {
 					const progress = document.querySelector('progress');
@@ -66,13 +86,14 @@ if (!PitRenderer.prototype.restoreCamera) {
 			const query = new URLSearchParams(process.env.MOBPIT_RENDER_QUERY);
 			query.set('scene', name);
 			const url = new URL('mobpit/replay/?' + query, vite.resolvedUrls.local[0]);
-			await page.goto(url.href);
+			await page.goto(url.href, { waitUntil: 'domcontentloaded' });
 			await page.waitForFunction(() => {
 				const progress = document.querySelector('progress');
 				const status = document.getElementById('status');
 				return progress.value === progress.max || (!status.hidden && !status.textContent.startsWith('Preparing'));
-			}, undefined, { timeout: 180_000 });
+			}, undefined, { timeout: 420_000 });
 			assert.deepEqual(errors, []);
+			await page.waitForFunction(() => !window.replay?.graphics().inFlight, undefined, { timeout: 60_000 });
 			const stats = await page.evaluate(async () => {
 				const status = document.getElementById('status');
 				if (!status.hidden) throw new Error(status.textContent);
@@ -101,7 +122,7 @@ if (!PitRenderer.prototype.restoreCamera) {
 			});
 			assert.ok(stats.frames >= 239 && stats.width > 0 && stats.height > 0);
 			if (process.env.MOBPIT_WEBGPU_SWIFTSHADER !== '1') assert.ok(!stats.isFallbackAdapter, 'hardware WebGPU required');
-			const report = { name, build, ...stats };
+			const report = { name, build, settings: Object.fromEntries(query), ...stats };
 			console.log(JSON.stringify({ ...report, sample: undefined }));
 			if (output) {
 				const prefix = resolve(output, name + '-' + build);
