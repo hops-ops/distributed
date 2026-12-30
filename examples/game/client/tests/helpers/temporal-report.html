@@ -46,6 +46,8 @@ tr.active { background: #202d2a } tr.active th { color: var(--a) }
 <table><thead></thead><tbody></tbody></table>
 <p>Each crop magnifies the same 150 × 100 output pixels. Static and pan show the last frame of a 32-frame cycle.
 Pan advances by 0.00045 radians per frame. Lower luma change can also mean a softer picture. Compare local contrast and the contrast of the averaged static image.</p>
+<p id="reference" hidden>Reference error is the mean absolute luma difference from a matching 1200 × 800
+MSAA image reduced to 600 × 400 by averaging each group of four pixels. Smaller values are closer.</p>
 <p>The correction shifts the player 75 cm across a fixed view. Ground error measures newly exposed pixels against a settled reference.
 Dye residue measures how much changing only the previous outfit changes those pixels.
 The temporal modes each have their own motion mask. MSAA has none. A dash indicates an unavailable sample. All values use a 0–255 scale.
@@ -62,6 +64,7 @@ const reports = /* results */;
 const $ = selector => document.querySelector(selector);
 const labels = { off: 'MSAA 4×', native: 'Native TAA', upscale: 'Upscale' };
 const first = reports[0];
+$('#reference').hidden = !first.reference;
 $('#device').textContent = [first.vendor, first.architecture, 'Output ' + first.output.join(' × '), 'High · Meadow'].filter(Boolean).join(' · ');
 let x, y;
 function crop(px, py) {
@@ -117,6 +120,7 @@ function select(id) {
 	for (const [key, name] of [['fixed','Static'], ['pan','Pan']]) {
 		metric(name + ' · Luma change', r => r[key].meanAbsChange, key === id);
 		metric(name + ' · Local contrast', r => r[key].contrast, key === id);
+		if (first.reference) metric(name + ' · Reference error', r => r[key].meanAbsError, key === id);
 		if (key === 'fixed') metric('Averaged contrast', r => r.fixed.settledContrast, key === id);
 	}
 	const sample = d => d?.frames.find(f => f.index === Number(id))?.meanAbsError;

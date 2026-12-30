@@ -1,6 +1,7 @@
 /**
  * Run `node tests/mobpit-temporal-quality.mjs [off native upscale]` after
- * building the renderer. Each output line is JSON. Pixel reads deliberately
+ * building the renderer. Add --reference to compare to a 2× linear-size
+ * spatial render reduced with a box filter. Each output line is JSON. Pixel reads deliberately
  * serialize the GPU, so use the separate perf replay to measure throughput.
  * Set MOBPIT_RENDER_REPORT to save a self-contained temporal.html inspection.
  */
@@ -14,15 +15,24 @@ import { evaluateRenderer } from './helpers/renderer-fixture.mjs';
 const directory = process.env.MOBPIT_RENDER_REPORT;
 const reports = [];
 const modes = ['off', 'native', 'upscale'];
-const selected = process.argv.slice(2);
+const args = process.argv.slice(2);
+const reference = args.includes('--reference');
+const selected = args.filter(arg => arg !== '--reference');
 for (const mode of selected.length ? selected : modes) {
 	assert.ok(modes.includes(mode), mode);
 	const { snapshots, ...result } = await evaluateRenderer(600, 400, measure, {
-		mode, meadow: scenes.meadow, ...PIT_WORLD, capture: !!directory
+		mode, meadow: scenes.meadow, ...PIT_WORLD, capture: !!directory, reference
 	});
 	assert.ok(result.triangles > 0, 'the meadow must contain grass');
 	assert.deepEqual(result.output, [600, 400]);
 	assert.deepEqual(result.scene, mode === 'upscale' ? [450, 300] : result.output);
+	if (reference) {
+		assert.deepEqual(result.reference, [1200, 800]);
+		for (const view of [result.fixed, result.pan]) {
+			assert.ok(view.meanAbsError >= 0 && view.meanAbsError <= 255);
+			assert.ok(view.rmsError >= view.meanAbsError && view.rmsError <= 255);
+		}
+	}
 	if (mode !== 'off') {
 		assert.ok(result.displacement.pixels > 0, 'the hero must expose visible ground');
 		assert.ok(result.displacement.oldTint.pixels > 0, 'the old outfit must change color');
@@ -38,11 +48,23 @@ if (directory) {
 	await writeFile(join(directory, 'temporal.html'), template.replace('/* results */', () => data));
 }
 
-async function measure({ mode, meadow, defaultSeed, roomSize, capture }) {
+async function measure(options) {
+	const { mode, meadow, defaultSeed, roomSize, capture, reference, referenceOnly } = options;
+	// Run both cameras on the same adapter, one device at a time. Keep the
+	// reference pixels inside the browser and release them between modes.
+	const target = reference ? await measure({
+		...options, mode: 'off', reference: false, referenceOnly: true, capture: false
+	}) : undefined;
 	const { default: init, PitRenderer } = await import('/mobpit_renderer.js');
 	await init();
-	const canvas = document.querySelector('canvas');
-	const r = await PitRenderer.mount(canvas, true, 0, false, undefined, mode, 2);
+	const output = document.querySelector('canvas');
+	const canvas = referenceOnly ? output.cloneNode(false) : output;
+	if (referenceOnly) {
+		canvas.style.width = 2 * output.clientWidth + 'px';
+		canvas.style.height = 2 * output.clientHeight + 'px';
+		output.after(canvas);
+	}
+	const r = await PitRenderer.mount(canvas, true, 0, false, undefined, undefined, mode, 'high');
 	const device = canvas.getContext('webgpu').getConfiguration().device;
 	const { vendor, architecture } = device.adapterInfo;
 	const { width, height } = canvas;
@@ -81,9 +103,33 @@ async function measure({ mode, meadow, defaultSeed, roomSize, capture }) {
 		}
 	};
 
+	// Use exactly the same luma weights in both series, with one rounding
+	// after combining the four spatial samples. Keep the eight lead-in
+	// renders so the camera damping and pose history follow the same path.
+	async function referenceFrames(step) {
+		const frames = [];
+		for (let i = 0; i < 40; i++) {
+			camera(i * step);
+			r.render(0);
+			const rgba = await read();
+			if (i < 8) continue;
+			const luma = j => 54 * rgba[j] + 183 * rgba[j + 1] + 19 * rgba[j + 2];
+			const frame = new Uint8Array(width * height / 4);
+			for (let y = 0, p = 0; y < height; y += 2) {
+				for (let x = 0; x < width; x += 2) {
+					const j = 4 * (x + y * width), k = j + 4 * width;
+					frame[p++] = (luma(j) + luma(j + 4) + luma(k) + luma(k + 4)) >> 10;
+				}
+			}
+			frames.push(frame);
+		}
+		return frames;
+	}
+
 	// Score a whole 32-sample Halton cycle. Report both luma variation
 	// and detail so simple blurring cannot look like a free improvement.
-	async function motion(step) {
+	async function motion(step, frames) {
+		let error = 0, squared = 0;
 		let previous, before;
 		const sum = new Uint16Array(width * height);
 		let change = 0, acceleration = 0, contrast = 0, count = 0;
@@ -99,6 +145,11 @@ async function measure({ mode, meadow, defaultSeed, roomSize, capture }) {
 					if (i < 8) continue;
 					sum[p] += value;
 					if (x === 2 || y === 2) continue;
+					if (frames) {
+						const delta = value - frames[i - 8][p];
+						error += Math.abs(delta);
+						squared += delta * delta;
+					}
 					change += Math.abs(value - previous[p]);
 					acceleration += Math.abs(value - 2 * previous[p] + before[p]);
 					contrast += Math.abs(value - frame[p - 1]) + Math.abs(value - frame[p - width]);
@@ -110,6 +161,10 @@ async function measure({ mode, meadow, defaultSeed, roomSize, capture }) {
 			previous = frame;
 		}
 		const result = { meanAbsChange: change / count, meanAbsSecond: acceleration / count, contrast: contrast / (2 * count) };
+		if (frames) {
+			result.meanAbsError = error / count;
+			result.rmsError = Math.sqrt(squared / count);
+		}
 		if (!step) {
 			// Average first so a changing noise pattern cannot score as
 			// stable detail. Both sums contain the same 32 samples.
@@ -235,9 +290,26 @@ async function measure({ mode, meadow, defaultSeed, roomSize, capture }) {
 	for (let i = 0; i < 5; i++) { sync(); r.render(0); }
 	camera();
 	await hold(41);
+	const triangles = r.grassStats()[4];
+	const step = .00045;
+	if (referenceOnly) {
+		const samples = {
+			width, height, vendor, architecture, triangles,
+			fixed: await referenceFrames(0), pan: await referenceFrames(step)
+		};
+		r.dispose();
+		r.free();
+		canvas.remove();
+		return samples;
+	}
+	if (target && (target.width !== 2 * width || target.height !== 2 * height ||
+		target.vendor !== vendor || target.architecture !== architecture || target.triangles !== triangles)) {
+		throw Error('Reference camera requires twice the dimensions, the same adapter and the same grass budget');
+	}
 	const result = {
 		vendor, architecture, output: [width, height], scene: Array.from(r.temporalStats()).slice(1, 3),
-		triangles: r.grassStats()[4], fixed: await motion(0), pan: await motion(0.00045),
+		triangles, reference: target && [target.width, target.height],
+		fixed: await motion(0, target?.fixed), pan: await motion(step, target?.pan),
 		displacement: mode === 'off' && !capture ? null : await displacement(), snapshots
 	};
 	r.dispose();

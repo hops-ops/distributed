@@ -343,7 +343,7 @@ export MOBPIT_WEBGPU_REQUIRED=1 MOBPIT_WEBGPU_SWIFTSHADER=0
 examples/game/run.sh test-streaming
 examples/game/run.sh test-render
 cd examples/game/client
-MOBPIT_RENDER_REPORT=/tmp/mobpit-sampling npm run perf:temporal
+MOBPIT_RENDER_REPORT=/tmp/mobpit-sampling npm run perf:temporal -- --reference
 npm run perf:metal
 ```
 
@@ -351,7 +351,12 @@ Open `/tmp/mobpit-sampling/temporal.html` for synchronized MSAA, native and
 upscaled captures. Pick a point in any photograph or use the arrow keys to
 compare the same patch of grass or garment across modes. Follow the 75 cm
 position correction frame by frame. The numbers measure detail, change and
-residual colour under a controlled view. GPU readback serializes these tests,
+residual colour under a controlled view. The optional `--reference` also
+renders the same camera with 4× MSAA at twice the width and height.
+It compares each still and pan frame to that image reduced to the test
+size with a box filter. A closer match can help distinguish fine detail
+from extra noise or excessive sharpening. Scene sampling and lighting may
+also change at a higher resolution. GPU readback serializes these tests,
 so use the matched replay for timing.
 
 Setting `MOBPIT_RENDER_REPORT` to an absolute path on `examples/game/run.sh test-render` also saves the
