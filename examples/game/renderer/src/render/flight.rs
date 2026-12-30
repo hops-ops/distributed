@@ -165,13 +165,60 @@ impl World {
             .map_err(error)?;
         let forest = GpuBuffer::zeroed(gpu.renderer(), (TREES * 16) as u64, BufferAccess::Read)
             .map_err(error)?;
-        let chart = chart::Chart::new(gpu).await?;
-        let sea = sea::Channel::new(gpu).await?;
-        let shade = sea::TreeShade::new(gpu, &chart.posts, &forest).await?;
-        let clouds = atmosphere::Clouds::new(gpu).await?;
-        let sky_program = clouds
-            .material(gpu, include_str!("flight/sky.wgsl"), &[&frame])
-            .await?;
+        // Submit independent programs in the same turn. Only the two
+        // dependent passes need to wait for the chart and weather buffers.
+        let frame_only = [&frame];
+        let depth = "fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
+            fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{return base;}";
+        let (chart, sea, clouds, wake, lenses, shadow) = futures_util::try_join!(
+            chart::Chart::new(gpu),
+            sea::Channel::new(gpu),
+            atmosphere::Clouds::new(gpu),
+            shader(gpu, include_str!("flight/wash.wgsl"), &frame_only),
+            shader(gpu, include_str!("flight/guides.wgsl"), &frame_only),
+            async {
+                ShadowProgram::new(gpu.renderer(), depth)
+                    .await
+                    .map_err(error)
+            },
+        )?;
+        let land = [&frame, &chart.posts];
+        let grove = [&frame, &chart.posts, &forest];
+        let (shade, sky_program, trees_program, grass_program, mut paint) = futures_util::try_join!(
+            sea::TreeShade::new(gpu, &chart.posts, &forest),
+            clouds.material(gpu, include_str!("flight/sky.wgsl"), &frame_only),
+            clouds.material(
+                gpu,
+                concat!(
+                    include_str!("flight/grid.wgsl"),
+                    include_str!("flight/chart.wgsl"),
+                    include_str!("flight/forest.wgsl")
+                ),
+                &grove
+            ),
+            clouds.material(
+                gpu,
+                concat!(
+                    include_str!("flight/grid.wgsl"),
+                    include_str!("flight/chart.wgsl"),
+                    include_str!("flight/lighting.wgsl"),
+                    include_str!("flight/grass.wgsl")
+                ),
+                &land
+            ),
+            clouds.material(
+                gpu,
+                concat!(
+                    include_str!("flight/grid.wgsl"),
+                    include_str!("flight/chart.wgsl"),
+                    include_str!("flight/instruments.wgsl"),
+                    include_str!("flight/lighting.wgsl"),
+                    include_str!("flight/paint.wgsl")
+                ),
+                &land
+            ),
+        )?;
+        paint.depth = Some(Arc::new(shadow));
         let ground = clouds
             .material(
                 gpu,
@@ -191,51 +238,6 @@ impl World {
                 ],
             )
             .await?;
-        let trees_program = clouds
-            .material(
-                gpu,
-                concat!(
-                    include_str!("flight/grid.wgsl"),
-                    include_str!("flight/chart.wgsl"),
-                    include_str!("flight/forest.wgsl")
-                ),
-                &[&frame, &chart.posts, &forest],
-            )
-            .await?;
-        let grass_program = clouds
-            .material(
-                gpu,
-                concat!(
-                    include_str!("flight/grid.wgsl"),
-                    include_str!("flight/chart.wgsl"),
-                    include_str!("flight/lighting.wgsl"),
-                    include_str!("flight/grass.wgsl")
-                ),
-                &[&frame, &chart.posts],
-            )
-            .await?;
-        let mut paint = clouds
-            .material(
-                gpu,
-                concat!(
-                    include_str!("flight/grid.wgsl"),
-                    include_str!("flight/chart.wgsl"),
-                    include_str!("flight/instruments.wgsl"),
-                    include_str!("flight/lighting.wgsl"),
-                    include_str!("flight/paint.wgsl")
-                ),
-                &[&frame, &chart.posts],
-            )
-            .await?;
-        // Rigid part transforms are already in the scene hierarchy.
-        let depth = "fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
-            fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{return base;}";
-        paint.depth = Some(Arc::new(
-            ShadowProgram::new(gpu.renderer(), depth)
-                .await
-                .map_err(error)?,
-        ));
-        let wake = shader(gpu, include_str!("flight/wash.wgsl"), &[&frame]).await?;
         let root = gpu.insert_group();
         let sky = spawn(
             gpu,
@@ -299,7 +301,6 @@ impl World {
             .map_err(error)?
             .instance_count = Some(0);
         let (apron, lights) = scenery::airport();
-        let lenses = shader(gpu, include_str!("flight/guides.wgsl"), &[&frame]).await?;
         spawn(
             gpu,
             root,
@@ -388,13 +389,8 @@ impl World {
             return Err("airfield forest exceeds instance capacity".into());
         }
         if !trees.is_empty() {
-            let bytes: Vec<u8> = trees
-                .iter()
-                .flatten()
-                .flat_map(|v| v.to_le_bytes())
-                .collect();
             self.forest
-                .write(gpu.renderer(), 0, &bytes)
+                .write(gpu.renderer(), 0, bytemuck::cast_slice(&trees))
                 .map_err(error)?;
         }
         self.shade.bake(gpu, trees.len() as u32)?;
@@ -573,9 +569,8 @@ impl World {
         {
             v.animate(gpu, eye, dt, info)?;
         }
-        let bytes = words.map(f32::to_le_bytes);
         self.frame
-            .write(gpu.renderer(), 0, bytes.as_flattened())
+            .write(gpu.renderer(), 0, bytemuck::cast_slice(&words))
             .map_err(error)?;
         Ok(())
     }

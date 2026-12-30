@@ -27,6 +27,14 @@ fn cell(x: f32) -> (f32, f32) {
     };
     ((x / stride).floor() * stride, stride)
 }
+/// Index of an existing grid post inside the 6 m and 18 m terrain bands.
+pub fn post_index(x: f32) -> usize {
+    let d = x.abs();
+    let near = GRID * NEAR as f32;
+    let i = d.min(near) / GRID + (d - near).max(0.) / CHANNEL;
+    (COAST + i.copysign(x) as i32) as usize
+}
+
 pub const STRIP: [f32; 4] = [0., -8., 432., 8.];
 pub const APRON: [f32; 4] = [-44., -22., 26., 16.];
 pub const RIDGE: [f32; 3] = [-594., 546., 162.];
@@ -265,10 +273,15 @@ pub fn post(seed: u32, x: f32, y: f32) -> f32 {
 /// Barycentric interpolation against the actual triangles, including the
 /// diagonal. Both wheels and skids touch the same surface seen by the pilot.
 pub fn terrain(seed: u32, x: f32, y: f32) -> f32 {
+    interpolate(x, y, |a, b| post(seed, a, b))
+}
+
+/// Sample the same triangles from an existing chart or the procedural posts.
+pub fn interpolate(x: f32, y: f32, sample: impl Fn(f32, f32) -> f32) -> f32 {
     let (a, width) = cell(x);
     let (b, height) = cell(y);
     let (u, v) = ((x - a) / width, (y - b) / height);
-    let h = |dx, dy| post(seed, a + width * dx, b + height * dy);
+    let h = |dx, dy| sample(a + width * dx, b + height * dy);
     if u + v <= 1. {
         h(0., 0.) * (1. - u - v) + h(1., 0.) * u + h(0., 1.) * v
     } else {
@@ -290,6 +303,16 @@ pub fn paved(x: f32, y: f32) -> bool {
 pub const GROVE: f32 = 8.;
 pub const GROVE_RADIUS: i32 = 350;
 pub fn pine(seed: u32, i: i32, j: i32) -> Option<[f32; 4]> {
+    pine_on(seed, i, j, |x, y| terrain(seed, x, y))
+}
+
+/// Use a precomputed height chart when scattering the entire forest.
+pub fn pine_on(
+    seed: u32,
+    i: i32,
+    j: i32,
+    height: impl FnOnce(f32, f32) -> f32,
+) -> Option<[f32; 4]> {
     if i.abs().max(j.abs()) >= GROVE_RADIUS {
         return None;
     }
@@ -306,7 +329,7 @@ pub fn pine(seed: u32, i: i32, j: i32) -> Option<[f32; 4]> {
     {
         return None;
     }
-    let z = terrain(seed, x, y);
+    let z = height(x, y);
     if !(0.5..140.).contains(&z) {
         return None;
     }

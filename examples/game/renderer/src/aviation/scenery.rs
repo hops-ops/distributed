@@ -32,6 +32,10 @@ pub fn survey(seed: u32) -> Survey {
     }
     let mut patches = Vec::with_capacity(PATCHES);
     let mut trees = Vec::new();
+    // Each candidate sees the exact three vertices already computed
+    // above. Skip repeated generation of those coastline samples.
+    let read = |x, y| posts[post_index(y) * SIDE + post_index(x)];
+    let height = |x, y| interpolate(x, y, read);
     // Within the grove both the 6 m and 18 m charts have patch
     // boundaries on whole 8 m planting cells. Each cell belongs to
     // exactly one patch. No scatter work on the open sea.
@@ -53,7 +57,7 @@ pub fn survey(seed: u32) -> Survey {
             patches.push(x as u32 | (y as u32) << 16);
             for j in edge(y)..edge(y + TILE) {
                 for i in edge(x)..edge(x + TILE) {
-                    if let Some([a, b, h, r]) = pine(seed, i, j) {
+                    if let Some([a, b, h, r]) = pine_on(seed, i, j, height) {
                         trees.push([a, h, -b, r]);
                     }
                 }

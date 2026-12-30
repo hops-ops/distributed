@@ -36,13 +36,13 @@ impl Chart {
     }
     pub fn bake(&self, gpu: &GpuApp, field: &scenery::Survey) -> Result<(), String> {
         debug_assert_eq!(field.posts.len(), scenery::CHART_SAMPLES);
-        let bytes: Vec<u8> = field.posts.iter().flat_map(|h| h.to_le_bytes()).collect();
+        // WebAssembly and WGSL both use little-endian words. Upload
+        // directly from the survey, without copying the entire chart.
         self.source
-            .write(gpu.renderer(), 0, &bytes)
+            .write(gpu.renderer(), 0, bytemuck::cast_slice(&field.posts))
             .map_err(error)?;
-        let indices: Vec<u8> = field.patches.iter().flat_map(|p| p.to_le_bytes()).collect();
         self.patches
-            .write(gpu.renderer(), 0, &indices)
+            .write(gpu.renderer(), 0, bytemuck::cast_slice(&field.patches))
             .map_err(error)?;
         let width = (scenery::CHART_SAMPLES.isqrt() as u32).div_ceil(8);
         self.kernel
