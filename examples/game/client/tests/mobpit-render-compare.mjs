@@ -31,6 +31,7 @@ try {
 	for (const name of names) {
 		for (const build of baseline ? ['before', 'after'] : ['after']) {
 			const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+			page.setDefaultTimeout(120_000);
 			const errors = [];
 			page.on('pageerror', error => errors.push(error.message));
 			page.on('console', msg => { if (msg.type() === 'error') console.error(msg.text().slice(0, 900)); });
@@ -79,6 +80,7 @@ if (!PitRenderer.prototype.restoreCamera) {
 				const device = canvas.getContext('webgpu').getConfiguration().device;
 				await device.queue.onSubmittedWorkDone();
 				const { vendor, architecture, isFallbackAdapter } = device.adapterInfo;
+				const { frames, ...graphics } = window.replay.graphics();
 				const rows = window.draws.slice(60);
 				const sorted = a => a.sort((a,b) => a - b);
 				const describe = a => {
@@ -87,7 +89,10 @@ if (!PitRenderer.prototype.restoreCamera) {
 				};
 				return {
 					vendor, architecture, isFallbackAdapter, width: canvas.width, height: canvas.height,
-					frames: window.draws.length,
+					frames: window.draws.length, graphics,
+					measured: frames?.length,
+					gpuPassMs: describe((frames ?? []).flatMap(f => f.passMs ?? [])),
+					sample: frames?.at(-1)?.passes.map(p => [p.name, p.ms, p.coveredMs]),
 					intervalMs: describe(rows.slice(1).map((r,i) => r.at - rows[i].at)),
 					cpuMs: describe(rows.map(r => r.cpu)),
 					passMs: document.getElementById('time').textContent,
@@ -97,11 +102,11 @@ if (!PitRenderer.prototype.restoreCamera) {
 			assert.ok(stats.frames >= 239 && stats.width > 0 && stats.height > 0);
 			if (process.env.MOBPIT_WEBGPU_SWIFTSHADER !== '1') assert.ok(!stats.isFallbackAdapter, 'hardware WebGPU required');
 			const report = { name, build, ...stats };
-			console.log(JSON.stringify(report));
+			console.log(JSON.stringify({ ...report, sample: undefined }));
 			if (output) {
 				const prefix = resolve(output, name + '-' + build);
 				await writeFile(prefix + '.json', JSON.stringify(report, null, 2));
-				await page.screenshot({ path: prefix + '-viewer.png' });
+				if (process.env.MOBPIT_RENDER_VIEWER === '1') await page.screenshot({ path: prefix + '-viewer.png' });
 				const download = page.waitForEvent('download');
 				await page.locator('#save').click();
 				await (await download).saveAs(prefix + '.png');

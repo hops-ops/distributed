@@ -17,10 +17,10 @@ export function referenceRecording(name: keyof typeof scenes,
 	const [rx, ry, hour, weather, distance] = scenes[name];
 	const seed = 0x0b1d5eed;
 	const terrain = terrainSamples(seed, rx, ry);
-	const z = terrain[Math.floor(terrain.length / 2)];
+	const [x, y, z] = name === 'meadow' ? [-14.5, 9.6, 1.36] : [0, 0, terrain[Math.floor(terrain.length / 2)]];
 	const portrait = name === 'portrait';
 	const frames: RenderFrame[] = [];
-	const player = JSON.stringify([{ k: 'subject', kind: 'player', x: 0, y: 0, rx, ry, z, mine: true,
+	const player = JSON.stringify([{ k: 'subject', kind: 'player', x, y, rx, ry, z, mine: true,
 		hp: 100, avatar: 0, face: portrait ? 1.65 : 0 }]);
 	for (let i = 0; i < 240; i++) {
 		const t = Math.max(0, Math.min(1, (i - 60) / 150));
@@ -29,7 +29,7 @@ export function referenceRecording(name: keyof typeof scenes,
 			['setFocus', seed, rx, ry], ['worldMode', 0, false, false], ['setDaylight', hour, 0.25, 0, false],
 			['setWeather', weather], ['setGrass', 3, 1, name === 'forest' ? 2 : 1, true, 0]
 		];
-		commands.push(['setFollow', rx * 40, z + (portrait ? 1.55 : 1.2), ry * 40, ms], ['sync', player, ms]);
+		commands.push(['setFollow', rx * 40 + x, z + (portrait ? 1.55 : 1.2), ry * 40 + y, ms], ['sync', player, ms]);
 		frames.push({
 			ms, version: 'reference', commands,
 			camera: [(portrait ? -0.45 : 2.85) + (portrait ? 0.7 : 2.25) * t, portrait ? 0.16 : 0.32,

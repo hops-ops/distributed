@@ -7,6 +7,8 @@ export interface GpuPassSample {
 	name: string;
 	/** End minus beginning in ms. Zero can mean a rounded browser clock. */
 	ms?: number;
+	/** Share of the union attributed to the earliest finishing active pass. */
+	coveredMs?: number;
 	draws: number;
 	indirect: number;
 	/** Assumes triangle lists. Does not count indirect commands. */
@@ -17,7 +19,7 @@ export interface GpuPassSample {
 export interface GpuFrameSample {
 	id: number;
 	passes: GpuPassSample[];
-	/** Sum of measured pass durations, excluding copies and queue latency. */
+	/** Union of measured pass intervals. Parallel work is counted once. */
 	passMs?: number;
 }
 
@@ -84,6 +86,45 @@ function makeSlot(device: GPUDevice) {
 
 type Slot = ReturnType<typeof makeSlot>;
 
+// A tile renderer can begin most of the frame's vertex stages before the
+// first fragment stage finishes. Summing those windows can overstate cost
+// by an order of magnitude. Keep the raw spans, then count each covered
+// interval once. Attribution to the first pass to finish is an estimate.
+function measure(frame: GpuFrameSample, ticks: BigUint64Array) {
+	const spans = frame.passes.map((pass, i) => ({
+		pass, start: ticks[i * 2], end: ticks[i * 2 + 1], covered: 0n
+	}));
+	if (spans.some(s => s.end < s.start)) return;
+	const starts = spans.slice().sort((a, b) => Number(a.start - b.start));
+	const active: typeof spans = [];
+	let total = 0n;
+	let at = starts[0].start;
+	let i = 0;
+	while (i < starts.length || active.length) {
+		while (i < starts.length && starts[i].start <= at) {
+			const span = starts[i++];
+			let k = active.length;
+			while (k && active[k - 1].end < span.end) k--;
+			active.splice(k, 0, span);
+		}
+		const next = active.at(-1);
+		if (!next) {
+			at = starts[i].start;
+			continue;
+		}
+		const until = i < starts.length && starts[i].start < next.end ? starts[i].start : next.end;
+		next.covered += until - at;
+		total += until - at;
+		at = until;
+		if (at === next.end) active.pop();
+	}
+	for (const { pass, start, end, covered } of spans) {
+		pass.ms = Number(end - start) / 1e6;
+		pass.coveredMs = Number(covered) / 1e6;
+	}
+	frame.passMs = Number(total) / 1e6;
+}
+
 async function timings(device: GPUDevice, slot: Slot, frame: GpuFrameSample) {
 	const count = frame.passes.length;
 	const encoder = device.createCommandEncoder({ label: 'frame profiler' });
@@ -93,14 +134,7 @@ async function timings(device: GPUDevice, slot: Slot, frame: GpuFrameSample) {
 	await slot.read.mapAsync(GPUMapMode.READ, 0, count * 16);
 	try {
 		const ticks = new BigUint64Array(slot.read.getMappedRange(0, count * 16));
-		let total = 0;
-		for (let i = 0; i < count; i++) {
-			const start = ticks[i * 2], end = ticks[i * 2 + 1];
-			if (end < start) return;
-			frame.passes[i].ms = Number(end - start) / 1e6;
-			total += frame.passes[i].ms!;
-		}
-		frame.passMs = total;
+		measure(frame, ticks);
 	} finally {
 		slot.read.unmap();
 	}

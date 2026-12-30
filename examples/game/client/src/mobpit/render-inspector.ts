@@ -7,6 +7,7 @@ export type InstrumentedView = {
 	render(ms: number): void;
 	surfaceStats(): Float64Array;
 	lodCounts(): Uint32Array;
+	temporalStats?(): Uint32Array;
 	visibilityStats?(): Uint32Array;
 	localLightStats?(): Uint32Array;
 };
@@ -19,7 +20,7 @@ export function passCosts(frames: GpuFrameSample[]) {
 		for (const pass of frame.passes) {
 			const name = pass.name.replace(' / fullscreen effect', '');
 			const row = passes.get(name) ?? { sum: 0, draws: 0, dispatches: 0 };
-			row.sum += pass.ms ?? 0;
+			row.sum += pass.coveredMs ?? pass.ms ?? 0;
 			row.draws += pass.draws;
 			row.dispatches += pass.dispatches;
 			passes.set(name, row);

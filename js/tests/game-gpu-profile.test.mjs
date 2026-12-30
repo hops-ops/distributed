@@ -33,7 +33,7 @@ test('concurrent mounts negotiate timestamps only for supported three-rs devices
 	assert.equal(device.requestDevice, original);
 });
 
-function setup(timestamps) {
+function setup(timestamps, ticks = [100n, 200100n, 200100n, 500100n]) {
 	const maps = [];
 	const buffers = [];
 	const device = {
@@ -47,7 +47,7 @@ function setup(timestamps) {
 					maps.push({ resolve, reject });
 					return promise;
 				},
-				getMappedRange() { return new BigUint64Array([100n, 200100n, 200100n, 500100n]).buffer; }
+				getMappedRange() { return new BigUint64Array(ticks).buffer; }
 			};
 			buffers.push(buffer);
 			return buffer;
@@ -125,4 +125,28 @@ test('busy slots drop measurements without delaying gameplay or reordering frame
 	await new Promise(setImmediate);
 	assert.deepEqual(profiler.snapshot().frames, []);
 	assert.ok(buffers.every(b => b.gone));
+});
+
+test('overlapping Metal pass windows count once, retain raw timings and exclude gaps', async t => {
+	Object.assign(globalThis, { GPUBufferUsage: {}, GPUMapMode: {} });
+	t.after(() => {
+		Reflect.deleteProperty(globalThis, 'GPUBufferUsage');
+		Reflect.deleteProperty(globalThis, 'GPUMapMode');
+	});
+	for (const [ticks, union, shares] of [
+		[[0, 10, 1, 11], 11, [10, 1]],
+		[[0, 10, 4, 7], 10, [7, 3]],
+		[[6, 8, 0, 2], 4, [2, 2]],
+		[[0, 0, 2, 2], 0, [0, 0]]
+	]) {
+		const { frame, maps, profiler } = setup(true, ticks.map(t => BigInt(t) * 1000000n));
+		frame();
+		maps[0].resolve();
+		await new Promise(setImmediate);
+		const [sample] = profiler.snapshot().frames;
+		assert.equal(sample.passMs, union);
+		assert.deepEqual(sample.passes.map(p => p.coveredMs), shares);
+		assert.deepEqual(sample.passes.map(p => p.ms), [ticks[1] - ticks[0], ticks[3] - ticks[2]]);
+		profiler.dispose();
+	}
 });

@@ -15,7 +15,8 @@ interface View extends InstrumentedView {
 interface Bindings extends RendererBindings, AvatarBindings {
 	terrainSamples(seed: number, rx: number, ry: number): Float32Array;
 	PitRenderer: {
-		mount(canvas: HTMLCanvasElement, habitats: boolean, practice: number, airfield: boolean): Promise<View>;
+		mount(canvas: HTMLCanvasElement, habitats: boolean, practice: number, airfield: boolean,
+			guardians?: undefined, temporal?: string): Promise<View>;
 	};
 }
 
@@ -103,7 +104,26 @@ function report() {
 	el('passes').replaceChildren(...nodes);
 }
 
+// A wardrobe may have arrived after several placeholder frames in a live take.
+// Pause the replay clock for preparation and install on that exact frame.
 function present() {
+	if (index > 0 && recording.avatars === index && install) {
+		busy = true;
+		controls();
+		void install(view!).then(installed => {
+			if (!installed) return;
+			busy = false;
+			started = performance.now() - elapsed;
+			drawFrame();
+			controls();
+			if (playing) raf = requestAnimationFrame(tick);
+		}).catch(fail);
+		return;
+	}
+	drawFrame();
+}
+
+function drawFrame() {
 	const frame = recording.frames[index];
 	const draw = () => playFrame(view!, frame);
 	if (profiler) profiler.capture(draw);
@@ -127,7 +147,7 @@ function tick(now: number) {
 		// Never skip a state transition. A slow machine can inspect the
 		// same frame numbers, even when it plays a take below real time.
 		if (now - started >= elapsed) present();
-		if (playing) raf = requestAnimationFrame(tick);
+		if (playing && !busy) raf = requestAnimationFrame(tick);
 	} catch (error) { fail(error); }
 }
 function play() {
@@ -169,7 +189,8 @@ async function load(input?: RenderRecording | File) {
 		fit();
 		progress.max = recording.frames.length;
 		progress.value = 0;
-		const open = () => module.PitRenderer.mount(canvas, recording.habitats, recording.practice, recording.airfield);
+		const open = () => module.PitRenderer.mount(canvas, recording.habitats, recording.practice, recording.airfield,
+			undefined, params.get('temporal') ?? undefined);
 		const profile = params.get('profile') !== 'off';
 		view = await (profile ? mountWithGpuTiming(open) : open());
 		if (lifetime.signal.aborted) return release();
@@ -186,7 +207,7 @@ async function load(input?: RenderRecording | File) {
 		}
 		if (recording.avatars !== undefined) {
 			install ??= avatarLoader(lifetime.signal, () => view, module.prepareAvatars);
-			if (!await install(view)) return;
+			if (recording.avatars === 0 && !await install(view)) return;
 		}
 		show();
 		busy = false;
@@ -220,6 +241,15 @@ save.onclick = async () => {
 		output.toBlob(blob => { if (blob) saveFile(blob, 'frame-' + frame + '.png'); });
 	} catch (error) { show(String(error)); }
 };
+Object.assign(window, { replay: {
+	graphics: () => ({
+		...profiler?.snapshot(),
+		surface: Array.from(view?.surfaceStats() ?? []),
+		temporal: Array.from(view?.temporalStats?.() ?? []),
+		lights: Array.from(view?.localLightStats?.() ?? []),
+		visibility: Array.from(view?.visibilityStats?.() ?? [])
+	})
+} });
 const name = params.get('scene');
 if (name && Object.hasOwn(scenes, name)) scene.value = name;
 void load();
