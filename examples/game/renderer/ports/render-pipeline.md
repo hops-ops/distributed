@@ -78,6 +78,13 @@ keeps the wing and wiper velocities visible in the debug image.
 | [flight](http://localhost:5173/mobpit/replay/?scene=flight) | Kestrel Sound ridges, moving viewpoint and forest visibility |
 
 To use a live game, run `examples/game/run.sh mobpit` from the root.
+In Habitats, press **B** or click the compass to open **World controls**.
+Choose **Graphics quality** above the tabs to apply Auto, Low, Medium,
+High or Ultra without leaving the room. Other WebGPU modes put the same
+selector in the overlay (**O**). Auto adjusts to the available frame time.
+The browser remembers a manual choice for future visits. A valid quality
+in a shared URL takes precedence for that visit. Replay settings are separate.
+
 [Inspect the meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-7&grass=lush&camera=close&profile=gpu&record=1)
 or add the following query parameters to a WebGPU view. Use the same
 rendering options on the offline viewer.

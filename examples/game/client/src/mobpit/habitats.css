@@ -272,6 +272,20 @@ body:not(.habitat-play) #habitat-controls { display: none; }
 #habitat-controls select:disabled { opacity: .65; }
 
 #habitat-controls:not([hidden]) { display: flex; flex-direction: column; }
+.webgpu-hud .pit-graphics, #habitat-controls .pit-graphics {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	flex: none;
+	margin: 0 0 12px;
+}
+.webgpu-hud .pit-graphics { margin: 8px 0; pointer-events: auto; }
+#habitat-controls .pit-graphics select, .webgpu-hud .pit-graphics select {
+	width: 46%;
+	margin: 0;
+	min-height: 32px;
+}
 #habitat-controls [role=tablist] {
 	display: flex;
 	background: #06192199;

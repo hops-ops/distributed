@@ -15,7 +15,7 @@
 import { GameplayTelemetry, performanceText } from './telemetry.ts';
 import { DrivePacing, RideTimings } from './frame-pacing.ts';
 import { mountWithGpuTiming } from '@hops-ops/distributed/game';
-import { applyStyle, initialTier, liveRenderStyle, QualitySamples } from './render-quality.ts';
+import { applyStyle, initialTier, liveRenderStyle, qualityLevels, QualitySamples } from './render-quality.ts';
 import { inspectRenderer, type InstrumentedView } from './render-inspector.ts';
 import { viewSoil } from './render-recording.ts';
 import './render-inspector.css';
@@ -189,7 +189,11 @@ type RendererGlue = AvatarBindings & FlightGlue & RendererBindings & {
 
 const params = new URLSearchParams(location.search);
 const profileGpu = params.get('profile') === 'gpu';
-const style = liveRenderStyle(params);
+const QUALITY_KEY = 'mobpit.graphics.quality';
+function savedQuality() {
+	try { return localStorage.getItem(QUALITY_KEY); } catch { return null; }
+}
+let style = liveRenderStyle(params, savedQuality());
 const capture = params.get('record') === '1';
 let inspector: ReturnType<typeof inspectRenderer> | undefined;
 const forcedZone = host?.zone ?? trainingZone(params) ?? params.get('zone') ?? undefined;
@@ -1358,7 +1362,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 
 	let last = performance.now();
 	const rideTimings = new RideTimings();
-	const adaptive = style.quality === 'auto' ? new QualitySamples() : undefined;
+	let adaptive = style.quality === 'auto' ? new QualitySamples() : undefined;
 	let shadowTier = initialTier(style, softwareAdapter(activeDevice)) ?? 2;
 	const completed = (at: number, elapsed: number) => {
 		rideTimings.completed(at, elapsed);
@@ -1372,6 +1376,52 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 	}, { signal });
 	const shadowMode = params.get('shadows');
 	let detailShadows = shadowTier >= 2;
+	const graphics = document.createElement('label');
+	graphics.className = 'pit-graphics';
+	graphics.textContent = 'Graphics quality';
+	const quality = document.createElement('select');
+	quality.name = 'quality';
+	if (style.quality === 'legacy') {
+		const legacy = new Option('Legacy', 'legacy');
+		legacy.disabled = true;
+		quality.add(legacy);
+	}
+	for (const level of qualityLevels) quality.add(new Option(level[0].toUpperCase() + level.slice(1), level));
+	quality.value = style.quality;
+	// Keep the world editor from reapplying daylight and weather or pinning
+	// them in the URL when only a rendering preference changed.
+	quality.oninput = event => event.stopPropagation();
+	quality.onchange = event => {
+		event.stopPropagation();
+		const level = qualityLevels.find(value => value === quality.value);
+		if (!level || remounting || stopped || !view.setQuality) {
+			quality.value = style.quality;
+			return;
+		}
+		const url = new URL(location.href);
+		url.searchParams.set('quality', level);
+		if (style.quality === 'legacy') {
+			// This diagnostic mount has no photographic resources.
+			location.replace(url);
+			return;
+		}
+		// Keep the capture's initial style immutable. setQuality records the
+		// transition at the next submitted frame, just like automatic changes.
+		const next = { ...style, quality: level };
+		const tier = initialTier(next, softwareAdapter(activeDevice))!;
+		view.setQuality(tier);
+		style = next;
+		adaptive = level === 'auto' ? new QualitySamples() : undefined;
+		shadowTier = tier;
+		detailShadows = tier >= 2;
+		params.set('quality', level);
+		history.replaceState(history.state, '', url);
+		try { localStorage.setItem(QUALITY_KEY, level); } catch { /* Session only. */ }
+		quality.blur();
+	};
+	graphics.append(quality);
+	if (field) field.addSetting(graphics);
+	else hud.root.append(graphics);
 	let nextReport = 0;
 	const floating = params.get('perf') === '1';
 	const meter = document.createElement('div');

@@ -20,6 +20,14 @@ test('a stale game URL keeps valid choices without breaking live startup', () =>
 	assert.throws(() => renderStyle(query));
 });
 
+test('live graphics prefer a valid URL over the device choice and leave replay defaults alone', () => {
+	for (const [query, saved, expected] of [
+		['', 'medium', 'medium'], ['quality=bad', 'low', 'low'], ['quality=auto', 'high', 'auto'],
+		['quality=ultra', 'medium', 'ultra'], ['', 'obsolete', 'auto'], ['', 'legacy', 'auto']
+	]) assert.equal(liveRenderStyle(new URLSearchParams(query), saved).quality, expected);
+	assert.equal(renderStyle(new URLSearchParams()).quality, 'auto');
+});
+
 test('style is portable across live, replay and device restore', () => {
 	const style = renderStyle(new URLSearchParams('temporal=upscale&quality=medium&reflections=0&inspect=normals'));
 	assert.equal(style.effects, 5);

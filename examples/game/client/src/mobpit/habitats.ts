@@ -509,6 +509,9 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 		companion: (kind: number, flight: number) => sound.companion(kind, flight),
 		exploring: () => explore.checked,
 		controlsOpen: () => !panel.hidden,
+		addSetting(control: HTMLElement) {
+			panel.querySelector('.habitat-headline')!.after(control);
+		},
 		weather(live: number, view: HabitatRenderer, info?: ExpeditionInfo) {
 			if (renderer !== view) {
 				if (!populated) {

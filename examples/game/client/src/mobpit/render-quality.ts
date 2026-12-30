@@ -1,6 +1,7 @@
 import type { GpuFrameSample, GpuPassProfiler } from '@hops-ops/distributed/game';
 
 export const tierNames = ['low', 'medium', 'high', 'ultra'] as const;
+export const qualityLevels = ['auto', ...tierNames] as const;
 /** The controller's screen tier can be zero for a shot without tiered film. */
 export function filmName(film: ArrayLike<number>) {
 	if (!film[7]) return 'off';
@@ -51,7 +52,7 @@ export function renderStyle(query: URLSearchParams, base?: RenderStyle): RenderS
 /** A shared game URL can have unrelated or stale query values. Keep the
  * live game available. The offline player and benchmark are strict so a
  * misspelled experiment cannot silently use the wrong settings. */
-export function liveRenderStyle(query: URLSearchParams): RenderStyle {
+export function liveRenderStyle(query: URLSearchParams, saved?: string | null): RenderStyle {
 	const controls = new URLSearchParams(query);
 	for (const [key, allowed] of [
 		['quality', ['legacy', 'auto', ...tierNames]],
@@ -59,6 +60,11 @@ export function liveRenderStyle(query: URLSearchParams): RenderStyle {
 	] as const) {
 		const value = controls.get(key);
 		if (value !== null && !allowed.some(option => option === value)) controls.delete(key);
+	}
+	// A link can temporarily override the device preference. Developer-only
+	// modes and replay overrides never become the default for live play.
+	if (!controls.has('quality') && saved && qualityLevels.some(level => level === saved)) {
+		controls.set('quality', saved);
 	}
 	return renderStyle(controls);
 }
