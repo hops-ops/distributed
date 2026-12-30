@@ -31,6 +31,9 @@ const SHOVE: f32 = 0.06;
 /// A stone rings, and does not crack, below so many times the work that opens a
 /// crack through all of it.
 const RINGS: f32 = 2.;
+/// The same for a joint, as a part of the work that would part it now. Pellets do not
+/// shift a drum of half a ton, however many hit it.
+const STIRS: f32 = 0.125;
 /// About how wide a plate of old plaster is (m), and the work that takes it off
 /// its laths (J/m²).
 const PLATE: f32 = 0.24;
@@ -104,8 +107,12 @@ impl Joint {
         let [x, y, z, ..] = self.force.map(|v| v as f32);
         let weight = (-super::dot([x, y, z], self.axes[0])).max(0.);
         let way = SHOVE * self.reach[1].min(self.reach[2]);
+        let holds = self.left + way * self.bond.friction * weight;
+        if work < STIRS * holds {
+            return false;
+        }
         self.left -= work;
-        self.left <= -way * self.bond.friction * weight
+        work >= holds
     }
 }
 
