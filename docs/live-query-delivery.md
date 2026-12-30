@@ -130,10 +130,11 @@ change by hand, names tables only. On these grounds:
   oldest transaction still writing began. So a value that was changed or
   deleted in a read model stays readable here until 65,536 later entries have
   come, however long that takes.
-- Every process that commits to read models or follows the table deletes the
-  oldest entries, not in the commit but after it, 1,024 at a time. A role
-  without `DELETE` on the table logs a warning and leaves it to the others. A
-  table that only plain SQL writes and nobody follows is not pruned.
+- A process that commits to read models deletes the oldest entries after every
+  256th, not in the commit but after it, and a process that follows the table
+  does every 10 seconds; 1,024 at a time. A role without `DELETE` on the table
+  logs a warning and leaves it to the others. A table that only plain SQL
+  writes and nobody follows is not pruned.
 
 Plain SQL and migrations that change a read model write no entry by
 themselves. Announce them in the same transaction, by table:

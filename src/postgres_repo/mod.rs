@@ -222,7 +222,7 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
     /// That one is below `xmin`, so every transaction up to it has ended: none
     /// can still commit an entry older than one deleted here, and every later
     /// look finds the proof it needs. One process prunes at a time.
-    async fn prune(pool: &PgPool, through: i64, at_once: i64) -> Result<u64, sqlx::Error> {
+    async fn prune(pool: &PgPool, retained: i64, at_once: i64) -> Result<u64, sqlx::Error> {
         let prune = sqlx::query(
             "DELETE FROM distributed_read_model_changes WHERE position IN ( \
                SELECT position FROM distributed_read_model_changes \
@@ -230,11 +230,13 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
                  SELECT CASE WHEN pg_try_advisory_xact_lock( \
                    'distributed_read_model_changes'::regclass::bigint) THEN xid END \
                  FROM distributed_read_model_changes \
-                 WHERE position <= $1 AND xid < pg_snapshot_xmin(pg_current_snapshot()) \
+                 WHERE position <= ( \
+                   SELECT MAX(position) - $1 FROM distributed_read_model_changes) \
+                 AND xid < pg_snapshot_xmin(pg_current_snapshot()) \
                  ORDER BY position DESC LIMIT 1) \
                ORDER BY xid LIMIT $2)",
         );
-        let pruned = prune.bind(through).bind(at_once).execute(pool).await?;
+        let pruned = prune.bind(retained).bind(at_once).execute(pool).await?;
         Ok(pruned.rows_affected())
     }
 

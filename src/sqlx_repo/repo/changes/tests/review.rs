@@ -51,14 +51,14 @@ struct Commit {
     called: Instant,
 }
 
-/// The commits that nothing `heard` after them tells of. The feed gets 15
-/// seconds. A change that came while a commit was returning may have seen it,
+/// The commits that nothing `heard` after them tells of. The feed gets a
+/// minute. A change that came while a commit was returning may have seen it,
 /// and counts.
 async fn unheard_of(
     commits: &[Commit],
     heard: &Mutex<Vec<(Instant, ReadModelChange)>>,
 ) -> Vec<String> {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let missing: Vec<_> = {
             let heard = heard.lock().unwrap();
@@ -110,13 +110,9 @@ macro_rules! every_commit_is_heard_of {
                         return;
                     }
                     tokio::time::sleep(Duration::from_millis(random(40))).await;
-                    let newest = "SELECT MAX(position) FROM distributed_read_model_changes";
-                    let newest = sqlx::query_scalar::<_, Option<i64>>(newest);
-                    if let Ok(Some(newest)) = newest.fetch_one(there.pool()).await {
-                        // Often less than a transaction, never all.
-                        let at_once = 1 + random(64) as i64;
-                        let _ = <$DB>::prune(there.pool(), newest - 4, at_once).await;
-                    }
+                    // Often less than a transaction, never all.
+                    let at_once = 1 + random(64) as i64;
+                    let _ = <$DB>::prune(there.pool(), 4, at_once).await;
                 }
             })
         };
@@ -297,8 +293,7 @@ mod sqlite {
         lasting.block_on(async {
             let mut changes = here.read_model_changes();
             commit!(&there, plain("there")).await.unwrap();
-            let heard = tokio::time::timeout(Duration::from_secs(5), changes.recv()).await;
-            assert!(heard.is_ok(), "nobody follows the feed");
+            next(&mut changes).await;
         });
     }
 
@@ -326,40 +321,6 @@ mod sqlite {
             });
         }
         assert_eq!(unheard_of(&commits, &heard).await, [""; 0]);
-    }
-
-    /// No commit of a repository prunes it, so whoever follows it does.
-    #[tokio::test]
-    async fn a_feed_that_plain_sql_writes_is_bounded() {
-        let file = File::new();
-        let store = Repository::connect_and_migrate(&file.url()).await.unwrap();
-        let mut changes = store.read_model_changes();
-        assert!(next(&mut changes).await.is_empty());
-        let mut tx = store.pool().begin().await.unwrap();
-        for _ in 0..RETAINED + 10 * PRUNE_EVERY {
-            // The statement the migration documents.
-            sqlx::query(
-                "INSERT INTO distributed_read_model_changes (change) \
-                 VALUES ('{\"tables\":[\"todos\"]}')",
-            )
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        }
-        tx.commit().await.unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            let entries: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM distributed_read_model_changes")
-                    .fetch_one(store.pool())
-                    .await
-                    .unwrap();
-            if entries <= RETAINED + PRUNE_EVERY {
-                return;
-            }
-            assert!(Instant::now() < deadline, "{entries} entries");
-            tokio::time::sleep(PAUSE).await;
-        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

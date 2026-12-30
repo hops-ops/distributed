@@ -55,9 +55,15 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 /// is told that anything may have changed.
 const RETAINED: i64 = 1 << 16;
 
-/// Whoever commits or reads an entry whose position is a multiple of this
-/// deletes those that are too many, some at a time.
+/// A commit whose position is a multiple of this deletes, once it is done, the
+/// entries that are too many.
 const PRUNE_EVERY: i64 = 1 << 8;
+
+/// The time between two deletions by a follower. Not every writer is a
+/// repository, and not every deletion succeeds.
+const PRUNE_PAUSE: Duration = Duration::from_secs(10);
+
+/// The most entries that one statement deletes.
 const PRUNED_AT_ONCE: i64 = 1 << 10;
 
 /// A change whose entry is written, in a transaction yet to commit.
@@ -280,7 +286,9 @@ impl<DB: SqlxRepoBackend> SqlxRepository<DB> {
                 return Err(error);
             }
             changes.committed(recorded);
-            prune_after(&pool, [position]);
+            if position % PRUNE_EVERY == 0 {
+                tokio::spawn(async move { prune(&pool).await });
+            }
             Ok(())
         };
         tokio::spawn(committed.in_current_span())
@@ -332,8 +340,9 @@ impl<DB: sqlx::Database> SqlxRepository<DB> {
     }
 }
 
-/// Publish what is committed to the feed until nobody listens or the pool is
-/// closed. The feed counts as followed for as long as `_running` exists.
+/// Publish what is committed to the feed, and keep it short, until nobody
+/// listens or the pool is closed. The feed counts as followed for as long as
+/// `_running` exists.
 async fn follow<DB: SqlxRepoBackend>(_running: Arc<()>, changes: Arc<ChangeFeed>, pool: Pool<DB>) {
     let following = async {
         let mut pause = PAUSE;
@@ -349,7 +358,6 @@ async fn follow<DB: SqlxRepoBackend>(_running: Arc<()>, changes: Arc<ChangeFeed>
                         longer(pause)
                     };
                     last = Some((follower, entries.cursor.clone()));
-                    prune_after(&pool, entries.changes.iter().map(|(position, _)| *position));
                     changes.followed(entries);
                 }
                 Err(error) => {
@@ -366,8 +374,15 @@ async fn follow<DB: SqlxRepoBackend>(_running: Arc<()>, changes: Arc<ChangeFeed>
             tokio::time::sleep(pause).await;
         }
     };
+    let pruning = async {
+        loop {
+            prune(&pool).await;
+            tokio::time::sleep(PRUNE_PAUSE).await;
+        }
+    };
     tokio::select! {
         () = following => {}
+        () = pruning => {}
         () = changes.unheard() => {}
         () = pool.close_event() => {}
     }
@@ -390,26 +405,20 @@ async fn look_again<DB: SqlxRepoBackend>(
     Ok((follower, entries))
 }
 
-/// Delete the entries that those at `positions` made too many, if it is time.
-/// Not in the transaction of a commit, which would wait for it, and fail with
-/// it where the isolation level says so.
-fn prune_after<DB: SqlxRepoBackend>(pool: &Pool<DB>, positions: impl IntoIterator<Item = i64>) {
-    let due = positions.into_iter().filter(|p| p % PRUNE_EVERY == 0);
-    let Some(newest) = due.max() else { return };
-    let pool = pool.clone();
-    tokio::spawn(async move {
-        loop {
-            match DB::prune(&pool, newest - RETAINED, PRUNED_AT_ONCE).await {
-                Ok(pruned) if pruned == PRUNED_AT_ONCE as u64 => {}
-                Ok(_) => return,
-                Err(error) => {
-                    tracing::warn!(%error, "deleting old read-model changes failed");
-                    return;
-                }
+/// Delete the entries that are too many. Not in the transaction of a commit,
+/// which would wait for it, and fail with it where the isolation level says
+/// so. What a busy database or an open transaction keeps here goes next time.
+async fn prune<DB: SqlxRepoBackend>(pool: &Pool<DB>) {
+    loop {
+        match DB::prune(pool, RETAINED, PRUNED_AT_ONCE).await {
+            Ok(pruned) if pruned == PRUNED_AT_ONCE as u64 => tokio::time::sleep(PAUSE).await,
+            Ok(_) => return,
+            Err(error) => {
+                tracing::warn!(%error, "deleting old read-model changes failed");
+                return;
             }
-            tokio::time::sleep(PAUSE).await;
         }
-    });
+    }
 }
 
 #[cfg(test)]

@@ -134,6 +134,25 @@ macro_rules! on_both_backends {
                 .unwrap()
         }
 
+        const BATCH: i64 = 1 << 10;
+
+        /// Entries as plain SQL writes them. A transaction for each would take
+        /// minutes.
+        async fn fill(store: &Repository, batches: i64) {
+            for _ in 0..batches {
+                sqlx::query(
+                    "INSERT INTO distributed_read_model_changes (change) \
+                     WITH RECURSIVE n(n) AS \
+                       (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < $1) \
+                     SELECT '{\"tables\":[\"notes\"]}' FROM n",
+                )
+                .bind(BATCH)
+                .execute(store.pool())
+                .await
+                .unwrap();
+            }
+        }
+
         #[tokio::test]
         async fn a_commit_there_is_published_here_with_its_rows() {
             let Some((_database, here, there)) = $database().await else {
@@ -329,26 +348,10 @@ macro_rules! on_both_backends {
             let (complete, start, news) = read(None).await;
             assert_eq!((complete, news), (false, 0), "only the cursor is placed");
 
-            // Each entry in a transaction of its own would take minutes.
-            const BATCH: i64 = 1 << 10;
-            let fill = async |batches: i64| {
-                for _ in 0..batches {
-                    sqlx::query(
-                        "INSERT INTO distributed_read_model_changes (change) \
-                         WITH RECURSIVE n(n) AS \
-                           (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < $1) \
-                         SELECT '{\"tables\":[\"notes\"]}' FROM n",
-                    )
-                    .bind(BATCH)
-                    .execute(here.pool())
-                    .await
-                    .unwrap();
-                }
-            };
-            fill(1).await;
+            fill(&here, 1).await;
             let (complete, early, news) = read(Some(&start)).await;
             assert_eq!((complete, news), (true, BATCH as usize));
-            fill(RETAINED / BATCH).await;
+            fill(&here, RETAINED / BATCH).await;
             let (complete, mut late, news) = read(Some(&early)).await;
             assert_eq!((complete, news), (true, RETAINED as usize));
             // A transaction of another test, on the same Postgres server, may
@@ -358,7 +361,7 @@ macro_rules! on_both_backends {
                 (_, late, _) = read(Some(&late)).await;
             }
 
-            fill(3).await;
+            fill(&here, 3).await;
             let mut since = 3 * BATCH;
             // And it may delay the deletion.
             while since < 4 * BATCH || entries(&here).await > RETAINED + PRUNE_EVERY + BATCH {
@@ -369,6 +372,25 @@ macro_rules! on_both_backends {
             assert_eq!((complete, news), (false, 0), "it missed the first entries");
             let (complete, _, news) = read(Some(&late)).await;
             assert_eq!((complete, news), (true, since as usize));
+        }
+
+        /// No commit of a repository prunes this one, so whoever follows it
+        /// does: what was there before, which no look has read, and what comes.
+        #[tokio::test]
+        async fn a_feed_that_plain_sql_writes_is_bounded() {
+            let Some((_database, here, there)) = $database().await else {
+                return;
+            };
+            let bounded = async || {
+                while entries(&here).await > RETAINED + BATCH {
+                    tokio::time::sleep(PAUSE).await;
+                }
+            };
+            fill(&there, RETAINED / BATCH + 3).await;
+            let _changes = listen(&here).await;
+            bounded().await;
+            fill(&there, 3).await;
+            bounded().await;
         }
 
         #[tokio::test]

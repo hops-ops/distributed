@@ -127,12 +127,12 @@ pub trait SqlxRepoBackend: SqlxReadModelBackend {
         cursor: Option<&str>,
     ) -> impl Future<Output = Result<Entries, sqlx::Error>> + Send;
 
-    /// Delete the oldest entries up to position `through`, `at_once` at most,
-    /// but none that a follower needs to tell whether it missed any. Returns
-    /// how many were deleted.
+    /// Delete the oldest entries, `at_once` at most, but none of the last
+    /// `retained` positions, and none that a follower needs to tell whether it
+    /// missed any. Returns how many were deleted.
     fn prune(
         pool: &Pool<Self>,
-        through: i64,
+        retained: i64,
         at_once: i64,
     ) -> impl Future<Output = Result<u64, sqlx::Error>> + Send;
 

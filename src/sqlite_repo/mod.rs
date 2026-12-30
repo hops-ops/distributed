@@ -125,13 +125,15 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Sqlite {
         Entries::read(rows.bind(cursor).fetch_all(&mut *connection).await?)
     }
 
-    async fn prune(pool: &SqlitePool, through: i64, at_once: i64) -> Result<u64, sqlx::Error> {
+    async fn prune(pool: &SqlitePool, retained: i64, at_once: i64) -> Result<u64, sqlx::Error> {
         let prune = sqlx::query(
             "DELETE FROM distributed_read_model_changes WHERE position IN ( \
                SELECT position FROM distributed_read_model_changes \
-               WHERE position <= $1 ORDER BY position LIMIT $2)",
+               WHERE position <= ( \
+                 SELECT MAX(position) - $1 FROM distributed_read_model_changes) \
+               ORDER BY position LIMIT $2)",
         );
-        let pruned = prune.bind(through).bind(at_once).execute(pool).await?;
+        let pruned = prune.bind(retained).bind(at_once).execute(pool).await?;
         Ok(pruned.rows_affected())
     }
 
