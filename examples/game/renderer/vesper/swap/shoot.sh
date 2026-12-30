@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Take the pictures of the part swap: both people from four sides, in the Portrait light.
 #
-#   vesper/swap/shoot.sh <out>
+#   vesper/swap/shoot.sh <out> [outfit]
+#
+# The outfit is Everyday unless said otherwise; "Everyday+cut=6" gives both short hair that
+# leaves face, ears and neck free (../../client/tests/vesper-portrait.mjs).
 #
 # ours/<n>.png   the creator's still, untouched
 # again/<n>.png  the same person turned one and a half degrees further, for the seam control
@@ -15,13 +18,14 @@
 # Needs the renderer in client/public/mobpit-renderer and the models of renderer/build.sh.
 set -euo pipefail
 out=$(mkdir -p "$1" && cd "$1" && pwd)
+outfit=${2:-Everyday}
 cd "$(dirname "$0")/../.."
 models="$PWD/target/kael.glb,$PWD/target/lyra.glb"
 cd ../client
 shots() {
-	node -e 'const [more] = process.argv.slice(1).map(Number);
+	node -e 'const [more, outfit] = [Number(process.argv[1]), process.argv[2]];
 		console.log(JSON.stringify([0, 1].flatMap(body => [0, 30, 60, 90].map(turn =>
-			["Everyday", "Default", -(turn + more) * Math.PI / 180, 1, body, 0, 4, 3]))));' "$1"
+			[outfit, "Default", -(turn + more) * Math.PI / 180, 1, body, 0, 4, 3]))));' "$1" "$outfit"
 }
 take() {
 	SHOTS=$(shots "$2") STILL=$3 PATCH=$4 SIZE=1536 VIEW=1536 FRESH=1 node tests/vesper-portrait.mjs "$out/$1" "x=$models"

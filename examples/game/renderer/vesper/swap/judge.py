@@ -4,11 +4,11 @@
 # ///
 """Lay the pictures of mix.py out for judges who know nothing, and read their answers.
 
-    uv run vesper/swap/judge.py lay <mixed> <out>
+    uv run vesper/swap/judge.py lay <mixed> <out> [--each 3]
     uv run vesper/swap/judge.py score <out> [--set held]
 
-lay makes thirty sheets of each set in <mixed>. A sheet has every base picture once, each
-in another condition, so no judge sees two versions of one, and every picture is on three
+lay makes the sheets of each set in <mixed>. A sheet has every base picture once, each in
+another condition, so no judge sees two versions of one, and every picture is on --each
 sheets. All of them get the same size, grain and compression. It writes
 
     <out>/judge/<sheet>/1.jpg to 8.jpg   all that a judge may see
@@ -17,10 +17,10 @@ sheets. All of them get the same size, grain and compression. It writes
 
 Save what each judge replies, as it is, as <out>/answers/<sheet>.json.
 
-score compares each condition with our untouched render of the same base picture, after
-taking from every score what its judge says on average. p is the share of 20,000 random
-exchanges of the two, within one base picture, that differ as much. The reasons are counted
-by the part of the body that they name.
+score compares each condition with the untouched picture of the same base, after taking
+from every score what its judge says on average. ± is half of the 95% interval, p the share
+of 20,000 random exchanges of the two, within one base picture, that differ as much. The
+reasons are counted by the part of the body that they name.
 """
 
 import argparse
@@ -31,9 +31,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-BASES, CONDITIONS, EACH = 8, 10, 3
+BASES = 8
 SIZE = 1024
-NAMES = ["", "render", "ears", "hair and forehead", "eyes", "nose, cheeks, mouth", "neck", "clothing", "whole face", "seam only", "photograph"]
+UNTOUCHED = "untouched"
 WORDS = {
     "eyes": r"\b(eyes?|iris(es)?|pupils?|gaze|catchlights?|lash(es)?|eyelids?|lids?|sclera)\b",
     "brows": r"\b(eye)?brows?\b",
@@ -64,28 +64,30 @@ def lay(args):
     questions.mkdir(parents=True)
     key = {}
     sets = sorted(p.name for p in args.mixed.iterdir() if p.is_dir())
-    sheets = CONDITIONS * EACH
-    names = iter(random.permutation(sheets * len(sets)) + 1)
-    for kind in sets:
-        # Each base picture goes through one order of the conditions, three times, from a start
+    conditions = {kind: sorted({p.stem.split("-", 1)[1] for p in (args.mixed / kind).glob("*.png")}) for kind in sets}
+    names = iter(random.permutation(args.each * sum(map(len, conditions.values()))) + 1)
+    for kind, among in conditions.items():
+        count = len(among)
+        assert count >= BASES, "a judge would see a condition twice"
+        # Each base picture goes through one order of the conditions, --each times, from a start
         # of its own: no sheet has a condition twice, so all judges see about the same mix.
-        turns = np.zeros((BASES, sheets), int)
-        for block in range(EACH):
-            order, start = random.permutation(CONDITIONS), random.permutation(CONDITIONS)[:BASES]
-            for i in range(CONDITIONS):
-                turns[:, block * CONDITIONS + i] = order[(start + i) % CONDITIONS]
-        for sheet in range(sheets):
+        turns = np.zeros((BASES, args.each * count), int)
+        for block in range(args.each):
+            order, start = random.permutation(count), random.permutation(count)[:BASES]
+            for i in range(count):
+                turns[:, block * count + i] = order[(start + i) % count]
+        for sheet in range(args.each * count):
             name = f"{next(names):02}"
             folder = args.out / "judge" / name
             folder.mkdir(parents=True)
             (questions / f"{name}.txt").write_text(question.format(folder=folder.resolve(), count=BASES))
             for place, base in enumerate(random.permutation(BASES), 1):
-                condition = int(turns[base, sheet]) + 1
+                condition = among[turns[base, sheet]]
                 image = finished(args.mixed / kind / f"{base}-{condition}.png", random)
                 cv2.imwrite(str(folder / f"{place}.jpg"), image, [cv2.IMWRITE_JPEG_QUALITY, 92])
                 key[f"{name}/{place}.jpg"] = {"set": kind, "base": int(base), "condition": condition}
     (args.out / "key.json").write_text(json.dumps(key, indent="\t") + "\n")
-    print(f"{len(key)} pictures on {sheets * len(sets)} sheets")
+    print(f"{len(key)} pictures on {len(key) // BASES} sheets")
 
 
 def answers(folder, key):
@@ -120,24 +122,28 @@ def score(args):
     print(f"{args.set}: {len(rows)} scores of {len(set(judges))} judges, who differ by {np.std([drawn[judges == j].mean() for j in set(judges)]):.0f} points")
     random = np.random.default_rng(1)
 
-    print(f"{'condition':22}{'drawn':>7}{'less render':>13}{'p':>8}")
-    for number in range(1, CONDITIONS + 1):
-        line = f"{number:2} {NAMES[number]:19}{drawn[condition == number].mean():7.0f}"
-        if number > 1:
-            real, chance = 0, np.zeros(20000)
+    # The untouched picture first, and from there how much a condition changes it.
+    mean = {name: even[condition == name].mean() for name in sorted(set(condition))}
+    names = sorted(mean, key=lambda name: (name != UNTOUCHED, abs(mean[name] - mean[UNTOUCHED])))
+    print(f"{'condition':12}{'drawn':>7}{'change':>8}{'±':>6}{'p':>8}")
+    for name in names:
+        line = f"{name:12}{drawn[condition == name].mean():7.0f}"
+        if name != UNTOUCHED:
+            real, error, chance = 0, 0, np.zeros(20000)
             for b in range(BASES):
-                part, whole = (even[(base == b) & (condition == c)] for c in (number, 1))
+                part, whole = (even[(base == b) & (condition == c)] for c in (name, UNTOUCHED))
                 real += (part.mean() - whole.mean()) / BASES
+                error += (part.var(ddof=1) / len(part) + whole.var(ddof=1) / len(whole)) / BASES**2
                 mixed = random.permuted(np.tile(np.r_[part, whole], (len(chance), 1)), axis=1)
                 chance += (mixed[:, : len(part)].mean(1) - mixed[:, len(part) :].mean(1)) / BASES
             hits = (np.abs(chance) >= abs(real) - 1e-9).sum()
-            line += f"{real:+13.0f}{(hits + 1) / (len(chance) + 1):8.3f}"
+            line += f"{real:+8.0f}{1.96 * error**0.5:6.0f}{(hits + 1) / (len(chance) + 1):8.3f}"
         print(line)
     print("\nHow often a reason names a part, of the pictures in a condition, %")
-    print(f"{'':10}" + "".join(f"{number:6}" for number in range(1, CONDITIONS + 1)))
+    print(f"{'':10}" + "".join(f"{name[:9]:>10}" for name in names))
     for part, words in WORDS.items():
         named = np.array([bool(re.search(words, row[3], re.I)) for row in rows])
-        print(f"{part:10}" + "".join(f"{100 * named[condition == number].mean():6.0f}" for number in range(1, CONDITIONS + 1)))
+        print(f"{part:10}" + "".join(f"{100 * named[condition == name].mean():10.0f}" for name in names))
 
 
 if __name__ == "__main__":
@@ -146,6 +152,7 @@ if __name__ == "__main__":
     command = commands.add_parser("lay")
     command.add_argument("mixed", type=Path)
     command.add_argument("out", type=Path)
+    command.add_argument("--each", type=int, default=3)
     command = commands.add_parser("score")
     command.add_argument("out", type=Path)
     command.add_argument("--set", default="held")

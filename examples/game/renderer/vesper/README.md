@@ -487,32 +487,41 @@ Swimming, diving and rowing retain their own movement rules.
 ### Which part gives it away
 
 A look at a render says that it is one, not why. [`swap`](swap) asks people who know
-nothing, one part at a time: our render, and the same with the hair, the eyes or
-another part of a photograph in it. The part whose photograph helps most is the
-part to work on next.
+nothing, one part at a time, and in both directions: our render with the hair, the
+eyes or another part of a photograph in it, and the photograph with a part of ours.
 
 ```sh
-bash vesper/swap/shoot.sh <shots>                       # Kael and Lyra, four sides each, in Portrait
-uv run vesper/swap/photograph.py <shots> held           # a photograph over each: two to three minutes, 31 GB
-uv run vesper/swap/mix.py <shots> held                  # ten conditions of each
-uv run vesper/swap/judge.py lay <shots>/mixed <out>     # thirty sheets of eight pictures
-uv run vesper/swap/judge.py score <out>                 # reads <out>/answers/<sheet>.json
+bash vesper/swap/shoot.sh <shots> "Everyday+cut=6"                  # Kael and Lyra, four sides each, in Portrait
+uv run vesper/swap/photograph.py <shots> held --hair short          # a photograph over each: two to three minutes, 31 GB
+uv run vesper/swap/mix.py <shots> held --into photograph            # eight conditions of each
+uv run vesper/swap/judge.py lay <shots>/mixed <out> --each 6        # 48 sheets of eight pictures
+uv run vesper/swap/judge.py score <out> --set into-held             # reads <out>/answers/<sheet>.json
 ```
 
+- **The direction.** While anything in a picture gives it away by itself, no other part
+  can change the score. Our own render stayed at 94 to 98 of 100 with photographed
+  eyes, nose, mouth, ears or neck, because its hair was still ours: only the hair (−14)
+  and the clothes (−5) moved it clearly. So parts of a face are ranked in the
+  photograph, where hair and shirt are photographed too.
 - **The photographs** are painted by the model of the [skin](#photographed-skin),
   over the depth and the broad light of our own picture, so that person, pose and
   light are the same. `held` follows the shape of the mesh to the end and shows what
   is wrong with its surface. `free` follows it for one step and has a shape of its own.
-  Run one painter at a time.
-- **The conditions** are in [`mix.py`](swap/mix.py). The ninth has a part of a second
-  render of ours, turned by 1.5°, in it: if judges find that one worse than the first,
-  they see the seam and the others say nothing.
+  Long hair and earrings hide what is to be judged and throw shadows on it: the short
+  cut leaves face, ears and neck free. Run one painter at a time.
+- **The conditions** are in [`mix.py`](swap/mix.py). `seam` has a part of the same
+  picture in it, taken again or turned by 1.5°: if judges find that one worse than the
+  untouched one, they see the seam and the others say nothing. A part keeps the size and
+  turn of the whole face and is only moved. Ears differ too much for that: mark their
+  top and lobe by eye, in `<shots>/held/ears.json`.
 - **A judge** gets a folder of eight pictures, no two of the same person from the same
-  side, and the text in `<out>/questions`. Give it nothing else: `key.json` and this
-  page say what is compared. All pictures have the same size, grain and compression.
-- **The score** is the probability in percent that a picture is drawn. `less render` is
-  how much a part changes that, against the untouched render of the same side, and `p`
-  how often chance alone does as much. Below it is how often the reasons name a part.
+  side or in the same condition, and the text in `<out>/questions`. Give it nothing
+  else: `key.json` and this page say what is compared. All pictures have the same size,
+  grain and compression.
+- **The score** is the probability in percent that a picture is drawn. `change` is what
+  a part adds to that of the untouched picture of the same side, `±` half of its 95%
+  interval, and `p` how often chance alone does as much. Below it is how often the
+  reasons name a part.
 
 ## Data and layering
 
