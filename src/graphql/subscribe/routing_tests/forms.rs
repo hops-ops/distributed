@@ -7,6 +7,8 @@ use super::*;
 use crate::graphql::rel;
 use crate::table::TableSchema;
 
+mod review;
+
 #[derive(Clone, Serialize, Deserialize, ReadModel)]
 #[table("posts")]
 struct Post {
