@@ -5,11 +5,32 @@ fn vesper_ridge(x:f32,width:f32)->f32 {
     return exp(-a*a);
 }
 
+// Photographed legs unroll about the line from hip to knee to ankle and open at the
+// inseam, and photographed hair is found by its direction from the middle of the head.
+// Keep both in step with vesper/footage/layers.py.
+fn vesper_leg(p:vec3<f32>)->vec2<f32> {
+    let shin=clamp((p.y-.084)/.416,0.,1.);
+    let thigh=clamp((p.y-.5)/.439,0.,1.);
+    let axis=mix(mix(vec2(.185,-.054),vec2(.145,-.01),shin),vec2(.103,.024),thigh);
+    let turn=atan2(p.z-axis.y,abs(p.x)-axis.x)/6.2831853+.5;
+    return vec2(select(0.,.5,p.x<0.)+.5*turn,clamp((p.y-.06)/1.02,0.,1.));
+}
+// The lightness of a strand, that of the hair around it, and whether a camera saw it.
+fn vesper_crown(s:VertexOut)->vec3<f32> {
+    let p=vec3(s.uv1,s.uv2.x)-vec3(0.,1.72,.03);
+    let uv=vec2(atan2(p.x,p.z)/6.2831853+.5,acos(clamp(p.y/max(length(p),1.e-4),-1.,1.))/2.3561945);
+    // About .34 mm to a texel at the width of a head.
+    let level=log2(max(max(length(dpdx(p)),length(dpdy(p)))*2900.*f32(textureDimensions(emissive_map).x)/2048.,1.));
+    let hair=textureSampleLevel(emissive_map,emissive_sampler,uv,level);
+    return vec3(hair.r,textureSampleLevel(emissive_map,emissive_sampler,uv,max(level,5.)).r,hair.b);
+}
+
 // A photographed fabric (vesper/attach.mjs) is found from the rest position:
 // the trunk unrolls about the spine and opens at the front, each sleeve about
 // the line from shoulder to elbow to wrist and opens under the arm. Keep this
 // in step with fabric in vesper/capture.mjs. The angle jumps where a chart
 // opens, so the mip level comes from the rest position, which does not.
+var<private> vesper_chart:vec2<f32>;
 fn vesper_fabric(s:VertexOut)->vec3<f32> {
     let p=vec3(s.uv1,s.uv2.x);
     let q=vec3(abs(p.x),p.y,p.z);
@@ -28,6 +49,9 @@ fn vesper_fabric(s:VertexOut)->vec3<f32> {
         let turn=atan2(dot(radius,cross(axis,outward)),dot(radius,outward))/6.2831853+.5;
         uv=vec2(select(0.,.5,p.x<0.)+.5*turn,.55+.45*clamp((along+.14)/.72,0.,1.));
     }
+    // Jeans are twill and nothing else of theirs has a style.
+    if u.custom[7].x==9. && u.custom[8].w==0. {uv=vesper_leg(p);}
+    vesper_chart=uv;
     // The atlas holds about 1.6 texels a millimetre.
     let span=max(length(dpdx(p)),length(dpdy(p)))*1600.*f32(textureDimensions(emissive_map).x)/2048.;
     return textureSampleLevel(emissive_map,emissive_sampler,uv,log2(max(span,1.))).rgb;
@@ -36,6 +60,8 @@ fn vesper_fabric(s:VertexOut)->vec3<f32> {
 struct VesperWeave {
     albedo:vec3<f32>, height:f32, rough:f32,
 }
+// How steep the photographed folds are along the chart (vesper/footage/layers.py).
+var<private> vesper_folds:vec2<f32>;
 var<private> vesper_weave:VesperWeave;
 fn vesper_cloth(s:VertexOut,kind:f32)->VesperWeave {
     var cloth=VesperWeave(vec3(1.),0.,0.);
@@ -70,6 +96,8 @@ fn vesper_cloth(s:VertexOut,kind:f32)->VesperWeave {
         let fold=rib*(.63*pinch+.42*soft)+waist*(.51*curl+.45*soft+.49*bunch)
             +.29*arm*sin(192.*(y-lateral)+2.*cos(38.*z)+step_w)
             +.16*side*soft;
+        // A photograph has folds, seams and shade of its own. Across the pit nobody sees them.
+        if EMISSIVE_MAP && close>0. {return cloth;}
         let edge=s.uv2.y;
         let seam=lateral-(.183+.35*(y-1.37)+.13*z);
         let armhole=vesper_ridge(seam,.0026)*smoothstep(1.291,1.35,y);
@@ -97,6 +125,7 @@ fn vesper_cloth(s:VertexOut,kind:f32)->VesperWeave {
         let gold=(vesper_ridge(seam-.0054,.001)+vesper_ridge(seam-.0104,.0011))
             *outer*smoothstep(-.82,-.27,sin(1460.*y))*close;
         let fold=(.72*ankle+.86*knee+.33*thigh)*stress+.62*thigh*whisker;
+        if EMISSIVE_MAP {return cloth;}
         cloth.height=.00134*fold+.00084*gold-.00075*welt;
         cloth.albedo*=vec3(.94,.96,1.02)*(1.+.13*fold+.106*fleck+.18*faded-.25*welt)
             +vec3(2.15,1.33,.58)*gold;

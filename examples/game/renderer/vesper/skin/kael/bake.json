@@ -1,285 +1,127 @@
 {
-	"size": 4096,
-	"frames": [
-		{
-			"shoot": "head",
-			"name": "Rest_0_000",
-			"pixels": 427284,
-			"bare": 0.0172,
-			"spill": 0.1711
-		},
-		{
-			"shoot": "head",
-			"name": "Rest_0_002",
-			"pixels": 317811,
-			"bare": 0.0201,
-			"spill": 0.0682
-		},
-		{
-			"shoot": "head",
-			"name": "Rest_0_004",
-			"pixels": 244038,
-			"bare": 0.0085,
-			"spill": 0.069
-		},
-		{
-			"shoot": "head",
-			"name": "Rest_0_006",
-			"pixels": 244931,
-			"bare": 0.0073,
-			"spill": 0.0441
-		},
-		{
-			"shoot": "head",
-			"name": "Rest_0_008",
-			"pixels": 231457,
-			"bare": 0.0078,
-			"spill": 0.0554
-		},
-		{
-			"shoot": "head",
-			"name": "Rest_0_010",
-			"pixels": 164121,
-			"bare": 0.0079,
-			"spill": 0.0365
-		},
-		{
-			"shoot": "head",
-			"name": "Rest_0_012",
-			"pixels": 238366,
-			"bare": 0.011,
-			"spill": 0.0657
-		},
-		{
-			"shoot": "head",
-			"name": "Rest_0_014",
-			"pixels": 319007,
-			"bare": 0.0189,
-			"spill": 0.0845
-		},
-		{
-			"shoot": "head",
-			"name": "Rest_65_000",
-			"pixels": 148860,
-			"bare": 0.032,
-			"spill": 0.0332
-		},
-		{
-			"shoot": "head",
-			"name": "Rest_65_004",
-			"pixels": 32822,
-			"bare": 0.0863,
-			"spill": 0.0042
-		},
-		{
-			"shoot": "head",
-			"name": "Rest_65_008",
-			"pixels": 130877,
-			"bare": 0.0335,
-			"spill": 0.0286
-		},
-		{
-			"shoot": "head",
-			"name": "Rest_65_012",
-			"pixels": 34450,
-			"bare": 0.086,
-			"spill": 0.0068
-		},
-		{
-			"shoot": "head",
-			"name": "Rest_-25_000",
-			"pixels": 14400,
-			"bare": 0.0063,
-			"spill": 0.0471
-		},
-		{
-			"shoot": "head",
-			"name": "Rest_-25_002",
-			"pixels": 13503,
-			"bare": 0.0059,
-			"spill": 0.0252
-		},
-		{
-			"shoot": "head",
-			"name": "Rest_-25_014",
-			"pixels": 14136,
-			"bare": 0.0051,
-			"spill": 0.0281
-		},
-		{
-			"shoot": "turntable",
-			"name": "Rest_0_000",
-			"pixels": 247184,
-			"bare": 0.0292,
-			"spill": 0.0636
-		},
-		{
-			"shoot": "turntable",
-			"name": "Rest_0_003",
-			"pixels": 126704,
-			"bare": 0.058,
-			"spill": 0.0598
-		},
-		{
-			"shoot": "turntable",
-			"name": "Rest_0_009",
-			"pixels": 224552,
-			"bare": 0.0214,
-			"spill": 0.0678
-		},
-		{
-			"shoot": "turntable",
-			"name": "Rest_0_012",
-			"pixels": 122127,
-			"bare": 0.0283,
-			"spill": 0.0604
-		},
-		{
-			"shoot": "turntable",
-			"name": "Rest_0_015",
-			"pixels": 168814,
-			"bare": 0.0966,
-			"spill": 0.0816
-		},
-		{
-			"shoot": "turntable",
-			"name": "Rest_0_021",
-			"pixels": 126695,
-			"bare": 0.0264,
-			"spill": 0.0855
-		},
-		{
-			"shoot": "torso",
-			"name": "Rest_0_000",
-			"pixels": 475334,
-			"bare": 0.0826,
-			"spill": 0.0305
-		},
-		{
-			"shoot": "torso",
-			"name": "Rest_0_002",
-			"pixels": 213054,
-			"bare": 0.0551,
-			"spill": 0.0845
-		},
-		{
-			"shoot": "torso",
-			"name": "Rest_0_006",
-			"pixels": 360536,
-			"bare": 0.0141,
-			"spill": 0.0784
-		},
-		{
-			"shoot": "torso",
-			"name": "Rest_0_008",
-			"pixels": 279011,
-			"bare": 0.0815,
-			"spill": 0.0404
-		},
-		{
-			"shoot": "torso",
-			"name": "Rest_0_010",
-			"pixels": 346861,
-			"bare": 0.0564,
-			"spill": 0.0556
-		},
-		{
-			"shoot": "torso",
-			"name": "Rest_0_014",
-			"pixels": 215878,
-			"bare": 0.0298,
-			"spill": 0.0868
-		},
-		{
-			"shoot": "legs",
-			"name": "Rest_0_000",
-			"pixels": 106334,
-			"bare": 0.04,
-			"spill": 0.0706
-		},
-		{
-			"shoot": "legs",
-			"name": "Rest_0_002",
-			"pixels": 147182,
-			"bare": 0.0063,
-			"spill": 0.1343
-		},
-		{
-			"shoot": "legs",
-			"name": "Rest_0_004",
-			"pixels": 82159,
-			"bare": 0.013,
-			"spill": 0.0805
-		},
-		{
-			"shoot": "legs",
-			"name": "Rest_0_006",
-			"pixels": 119135,
-			"bare": 0.0162,
-			"spill": 0.0782
-		},
-		{
-			"shoot": "legs",
-			"name": "Rest_0_008",
-			"pixels": 67372,
-			"bare": 0.095,
-			"spill": 0.0546
-		},
-		{
-			"shoot": "legs",
-			"name": "Rest_0_010",
-			"pixels": 121471,
-			"bare": 0.0057,
-			"spill": 0.1122
-		},
-		{
-			"shoot": "legs",
-			"name": "Rest_0_012",
-			"pixels": 81995,
-			"bare": 0.0087,
-			"spill": 0.1267
-		},
-		{
-			"shoot": "legs",
-			"name": "Rest_0_014",
-			"pixels": 143369,
-			"bare": 0.0144,
-			"spill": 0.1017
-		},
-		{
-			"shoot": "left-arm",
-			"name": "Rest_0_000",
-			"pixels": 24784,
-			"bare": 0.0924,
-			"spill": 0.0633
-		},
-		{
-			"shoot": "left-arm",
-			"name": "Rest_0_001",
-			"pixels": 17962,
-			"bare": 0.1086,
-			"spill": 0.0624
-		},
-		{
-			"shoot": "right-arm",
-			"name": "Rest_0_000",
-			"pixels": 21725,
-			"bare": 0.0107,
-			"spill": 0.0754
-		},
-		{
-			"shoot": "right-arm",
-			"name": "Rest_0_001",
-			"pixels": 20111,
-			"bare": 0.0167,
-			"spill": 0.0606
-		}
-	],
-	"texels_seen": 8773808,
-	"atlas_share_seen": 0.523,
-	"tone_rgb": [
-		155.8,
-		126.0,
-		105.6
-	]
+	"skin": {
+		"spread_of_tone_with_shared_light": 0.664,
+		"spread_of_tone_without": 0.548,
+		"shared_light_from_above_over_below": 2.658,
+		"exposure_of_views": [
+			1.056,
+			0.965,
+			0.806,
+			0.984,
+			1.032,
+			0.97,
+			0.921,
+			0.929,
+			0.912,
+			0.879,
+			1.032,
+			1.014,
+			1.031,
+			0.97,
+			0.935,
+			1.026,
+			1.145,
+			0.858,
+			0.842,
+			1.265,
+			1.209,
+			1.274,
+			1.039,
+			1.449,
+			0.998,
+			0.982,
+			1.139,
+			0.964,
+			1.065,
+			1.096,
+			0.691,
+			0.849,
+			0.938,
+			0.967,
+			1.08,
+			1.144,
+			1.018,
+			0.931,
+			0.945
+		],
+		"size": 4096,
+		"seen": 0.4799,
+		"views": [
+			"head",
+			"left-arm",
+			"legs",
+			"right-arm",
+			"torso",
+			"turntable"
+		]
+	},
+	"beard": {
+		"spread_of_tone_with_shared_light": 0.714,
+		"spread_of_tone_without": 0.649,
+		"shared_light_from_above_over_below": 1.219,
+		"exposure_of_views": [
+			1.004,
+			1.157,
+			1.697,
+			1.23,
+			1.099,
+			0.954,
+			1.104,
+			1.155,
+			0.954,
+			0.991,
+			0.746,
+			0.982,
+			1.099,
+			0.77,
+			1.393,
+			0.717,
+			1.062,
+			0.853,
+			0.916,
+			0.88,
+			1.225,
+			0.92,
+			0.753,
+			0.979,
+			0.825,
+			1.003,
+			1.051
+		],
+		"size": 2048,
+		"seen": 0.151,
+		"views": [
+			"actor-head/Rest_0_000",
+			"actor-head/Rest_0_001",
+			"actor-head/Rest_0_002",
+			"actor-head/Rest_0_004",
+			"actor-head/Rest_0_006",
+			"actor-head/Rest_0_008",
+			"actor-head/Rest_0_010",
+			"actor-head/Rest_0_011",
+			"actor-head/Rest_0_012",
+			"actor-head/Rest_0_014",
+			"actor-head/Rest_35_000",
+			"actor-head/Rest_35_004",
+			"actor-head/Rest_35_012",
+			"actor-high/Rest_35_000",
+			"actor-high/Rest_35_001",
+			"actor-high/Rest_35_002",
+			"actor-high/Rest_35_003",
+			"actor-high/Rest_35_004",
+			"actor-high/Rest_35_005",
+			"actor-high/Rest_35_006",
+			"actor-high/Rest_35_007",
+			"actor/Rest_0_000",
+			"actor/Rest_0_002",
+			"actor/Rest_0_003",
+			"actor/Rest_0_004",
+			"actor/Rest_0_006",
+			"actor/Rest_0_008",
+			"actor/Rest_0_009",
+			"actor/Rest_0_010",
+			"actor/Rest_0_012",
+			"actor/Rest_0_014"
+		]
+	}
 }

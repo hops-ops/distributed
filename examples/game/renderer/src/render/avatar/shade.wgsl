@@ -38,6 +38,11 @@ fn vesper_fibers(uv:vec2<f32>)->f32 {
           +.83*c*(1.-smoothstep(.0028,.009,pitch));
 }
 
+// How much of the skin the hair that grows on it hides. A photographed face has it as a
+// layer (vesper/footage): red are brows and stubble, green is the beard, blue how light a
+// hair is. The head has the first half of the atlas across and the second half down.
+var<private> vesper_growth:f32;
+
 // The light that comes out of a place of skin but fell nearby (scatter.rs).
 var<private> vesper_glow:vec3<f32>;
 
@@ -61,6 +66,13 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let dye=srgb_input(pigment.rgb);
         let follicle=mix(.88,.993,strand)*mix(.84,1.,grain);
         let mm=vec2(abs(uv.x-90.),uv.y+1470.);
+        if photo {
+            let grown=textureSample(emissive_map,emissive_sampler,vec2(2.*s.uv.x,2.*s.uv.y-1.)).rgb;
+            // Dark hair was photographed. Light hair shows as little where it is thin.
+            let pale=dot(dye,vec3(.2126,.7152,.0722));
+            vesper_growth=pow(max(grown.r,grown.g*f32(pigment.w==6.)),1.+2.*pale);
+            color=mix(color,2.6*grown.b*dye,vesper_growth);
+        }
         if pigment.w==6. && !photo {
             // A directional shadow just underneath the short 3D bristles.
             // The moustache sweeps outward. Jaw hairs point down the chin.
@@ -147,6 +159,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             let depth=1.-.29*(1.-smoothstep(.0,.18,s.uv.y));
             let value=mix(shade,.62+shade*.36,.35);
             color=tint*value*depth*exp(vesper_strands*1.06);
+            // A photographed haircut has its own strands, too fine to see across the pit. Its
+            // linear .5 is the dye.
+            if EMISSIVE_MAP && u.custom[7].y>0. {
+                let hair=vesper_crown(s);
+                let strand=clamp(log(max(hair.x,.02)/max(hair.y,.02)),-1.2,1.2);
+                vesper_strands=mix(vesper_strands,strand,hair.z);
+                color=mix(color,tint*2.*hair.x,hair.z);
+            }
         } else if kind==7. || pigment.w==5. {
             let edge=smoothstep(.12,.78,s.color.r);
             color=mix(tint*clamp(shade,.25,.78),srgb_input(u.custom[8].rgb)*.67,edge);
@@ -160,7 +180,13 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         color*=vesper_weave.albedo;
         // Only a photographed fabric fills a cloth's emissive slot. Its
         // linear .5 is the dye, as with skin.
-        if EMISSIVE_MAP {color*=2.*vesper_fabric(s);}
+        if EMISSIVE_MAP && (kind!=8. || u.custom[7].y>0.) {
+            let cloth=vesper_fabric(s);
+            // Shirts and jeans have their folds in green and blue.
+            let folded=kind==8. || (kind==9. && u.custom[8].w==0.);
+            color*=2.*select(cloth,cloth.rrr,folded);
+            vesper_folds=select(vec2(0.),2.*cloth.gb-1.,folded);
+        }
     }
     vesper_film=vesper_exposure(s,color,kind);
     if kind==1. || kind==3. {vesper_scatter(s.uv);}

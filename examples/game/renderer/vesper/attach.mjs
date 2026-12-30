@@ -2,9 +2,9 @@
 //
 //     node vesper/attach.mjs <model.glb> <out.glb> [skin=<set>] [<garment>=<set> ...] [gnm-studio]
 //
-// A set holds albedo.jpg. A skin's lies on TEXCOORD_0. A fabric's lies on the
-// garment's rest chart (fabric in capture.mjs) and goes on the garment's
-// shell, such as coat_4_Shell_Textile for coat_4. Relief and roughness of skin come
+// A set holds albedo.jpg. A skin's lies on TEXCOORD_0, and has the hair that grows on
+// the head in growth.jpg. A fabric's and a haircut's lie on a chart of where the
+// part is at rest (../src/render/avatar/cloth.wgsl). Relief and roughness of skin come
 // from the photograph too, while shading (../src/render/avatar/surface.wgsl).
 // Given a studio checkout, its Khronos validator checks the result.
 import assert from 'node:assert/strict';
@@ -24,31 +24,44 @@ function read(glb, albedo) {
 	return { doc, views };
 }
 
+// What wears each set. A jacket's trim keeps its own look, so a set of any other name
+// goes on the shell of that garment. Jeans are the same above every shoe.
+const wearers = {
+	tee: ['Crew neck T-shirt'],
+	jeans: ['Jeans \u00b7 indigo', 'Ankle_jeans', 'Tucked_jeans'],
+	Windswept: ['Windswept']
+};
+
 // The dye stays in the vertex colors and the weave in the base texture, so
-// every color of the garment wears the same photograph. Trim keeps its own. As with skin, a
+// every color of the garment wears the same photograph. As with skin, a
 // filled emissive slot is the sign and an ordinary viewer shows nothing.
-export function dress(glb, garment, albedo) {
+export function dress(glb, set, albedo) {
 	const { doc, views } = read(glb, albedo);
-	const shell = doc.nodes.filter((node) => node.name === garment + '_Shell_Textile');
-	const primitives = shell.flatMap((node) => doc.meshes[node.mesh].primitives);
-	assert.ok(primitives.length, garment + ' has no shell');
-	const materials = new Set(primitives.map((p) => p.material));
-	const others = doc.meshes.flatMap((mesh) => mesh.primitives).filter((p) => !primitives.includes(p));
-	assert.ok(!others.some((p) => materials.has(p.material)), garment + ' shares a material with another garment');
+	const names = wearers[set] ?? [set + '_Shell_Textile'];
+	const worn = names.flatMap((name) => doc.nodes.filter((node) => node.name === name));
+	assert.equal(worn.length, names.length, set + ' has nothing to wear it');
 	doc.bufferViews.push({ buffer: 0 });
 	doc.images.push({ bufferView: views.push(albedo) - 1, mimeType: 'image/jpeg' });
-	// The weave's sampler repeats, which closes the trunk's chart.
-	const [first] = materials;
-	const { sampler } = doc.textures[doc.materials[first].pbrMetallicRoughness.baseColorTexture.index];
-	const index = doc.textures.push({ name: 'Photographed fabric', sampler, source: doc.images.length - 1 }) - 1;
-	for (const material of materials) {
-		assert.ok(!doc.materials[material].emissiveTexture, garment + ' already has a photographed fabric');
-		doc.materials[material].emissiveTexture = { index };
+	const own = new Map();
+	for (const primitive of worn.flatMap((node) => doc.meshes[node.mesh].primitives)) {
+		// Other shirts and haircuts share the material, and were not photographed.
+		if (!own.has(primitive.material)) {
+			const material = structuredClone(doc.materials[primitive.material]);
+			assert.ok(!material.emissiveTexture, set + ' already has a photograph');
+			// The sampler of the weave repeats, which closes the chart of a trunk or a head.
+			const { sampler } = doc.textures[material.pbrMetallicRoughness.baseColorTexture.index];
+			const index = doc.textures.push({ name: 'Photographed ' + set, sampler, source: doc.images.length - 1 }) - 1;
+			material.name += ' photographed';
+			material.emissiveTexture = { index };
+			own.set(primitive.material, doc.materials.push(material) - 1);
+		}
+		primitive.material = own.get(primitive.material);
 	}
 	return pack(doc, views);
 }
 
-export function attach(glb, albedo) {
+// growth says where hair grows on the head (vesper/footage).
+export function attach(glb, albedo, growth) {
 	const { doc, views } = read(glb, albedo);
 	const [skin, body] = ['Skin', 'Body tone'].map((name) => doc.materials.find((m) => m.name === name));
 	assert.ok(!skin.emissiveTexture, 'this model already has a photographed skin');
@@ -66,6 +79,10 @@ export function attach(glb, albedo) {
 		// The emissive factor stays zero, so an ordinary viewer shows nothing.
 		material.emissiveTexture = { index };
 	}
+	doc.bufferViews.push({ buffer: 0 });
+	doc.images.push({ bufferView: views.push(growth) - 1, mimeType: 'image/jpeg' });
+	const hair = doc.textures.push({ name: 'Growth', sampler: texture.sampler, source: doc.images.length - 1 }) - 1;
+	skin.emissiveTexture = { index: hair };
 
 	const primitives = doc.meshes.flatMap((mesh) => mesh.primitives);
 	const parts = (material) => primitives.filter((p) => doc.materials[p.material] === material);
@@ -95,6 +112,9 @@ export function attach(glb, albedo) {
 		const shade = Math.min(open, (c[0] * lip) / 1.105);
 		c.set([shade, (shade * green) / red, (shade * blue) / red].map(Math.round));
 	}
+	// Bristles stand in a photographed beard now, and no longer have to make it alone.
+	for (const c of parts(doc.materials.find((m) => m.name === 'Beard_strands')).flatMap(colors))
+		for (const k of [0, 1, 2]) c[k] = Math.min(255, c[k] * 3.5);
 	return pack(doc, views);
 }
 
@@ -122,7 +142,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	let bytes = await readFile(model);
 	for (const [part, set] of rest.filter((argument) => argument.includes('=')).map((argument) => argument.split('='))) {
 		const albedo = await readFile(resolve(set, 'albedo.jpg'));
-		bytes = part === 'skin' ? attach(bytes, albedo) : dress(bytes, part, albedo);
+		if (part === 'skin') bytes = attach(bytes, albedo, await readFile(resolve(set, 'growth.jpg')));
+		else bytes = dress(bytes, part, albedo);
 	}
 	if (studio) {
 		const validator = createRequire(resolve(studio, 'package.json'))('gltf-validator');

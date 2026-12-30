@@ -179,7 +179,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         // The bitangent runs along +v.
         let skin=vesper_skin(s.uv);
         m.normal=normalize(m.normal-normalize(s.tangent.xyz)*skin.x-normalize(s.bitangent)*skin.y);
-        m.roughness=skin.z;
+        m.roughness=mix(skin.z,.62,vesper_growth);
     }
     let fres=1.-clamp(dot(m.normal,view),0.,1.);
     let color=vesper_film.color;
@@ -213,6 +213,9 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             pores=(1.-lips)*smoothstep(13.,24.,distance(xy,vec2(31.,1600.)))*(.75+large);
             m.roughness=mix(m.roughness,.20,tear*.88);
             if !photo {m.roughness=clamp(m.roughness+.073*grain*near,.235,.72);}
+            // Hair stands on the skin, and there are no pores in it.
+            if photo && near>0. {m.normal=vesper_relief(s,m.normal,.0005*vesper_growth*near);}
+            pores*=1.-vesper_growth;
         } else if !photo {
             m.roughness=.55;
         }
@@ -295,6 +298,13 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             m.normal=normalize(mix(m.normal,plane,.64));
         }
         m.normal=vesper_relief(s,m.normal,vesper_weave.height*near);
+        if EMISSIVE_MAP && near>0. {
+            let right=dpdx(vesper_chart);
+            let down=dpdy(vesper_chart);
+            // The chart jumps where it opens.
+            let whole=f32(max(length(right),length(down))<.1);
+            m.normal=vesper_tilt(s,m.normal,near*whole*vec2(dot(vesper_folds,right),dot(vesper_folds,down)));
+        }
         m.roughness=clamp(m.roughness+vesper_weave.rough,.185,.94);
         if kind<=11. || kind==14. {
             let nap=fres*fres*(.26+.14*near);

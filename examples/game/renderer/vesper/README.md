@@ -25,8 +25,8 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 21.9 MB once per page, 1.3 MB of it Kael's
-photographed skin and 0.8 MB his photographed denim. The ordinary GLBs
+The browser downloads about 23.5 MB once per page, 1.5 MB of it Kael's
+photographed skin and beard and 2.6 MB his photographed hair, shirt and denim. The ordinary GLBs
 remain available individually for asset tools and as a recovery path.
 
 The [loader](../src/render/avatar/package.rs) yields between decompression
@@ -38,10 +38,10 @@ player gets independent pose, animation and material state.
 ## Photographed skin
 
 A skin set in `vesper/skin/<model>/` replaces the painted skin of that model
-in the bundle. The checked-in GLBs stay as they are. The set is one file,
-`albedo.jpg`, on the atlas in `TEXCOORD_0`: sRGB color with no skin tone of
-its own. Bare skin is sRGB 188, linear 0.5. The shader doubles it and
-multiplies by the tone.
+in the bundle. The checked-in GLBs stay as they are. `albedo.jpg` lies on the
+atlas in `TEXCOORD_0`: sRGB color with no skin tone of its own. Bare skin is
+sRGB 188, linear 0.5. The shader doubles it and multiplies by the tone.
+`growth.jpg` is the [hair that grows on the head](#photographed-layers).
 
 The [shader](../src/render/avatar/surface.wgsl) reads relief and roughness off
 the same photograph. Fine dark detail becomes pits and hair, redder skin
@@ -52,7 +52,7 @@ download and GPU memory.
 check the result with the studio's Khronos validator:
 
 ```sh
-node vesper/attach.mjs vesper/kael.glb target/kael.glb skin=vesper/skin/kael coat_4=vesper/fabric/kael/coat_4 /path/to/gnm-studio
+node vesper/attach.mjs vesper/kael.glb target/kael.glb skin=vesper/skin/kael tee=vesper/fabric/kael/tee /path/to/gnm-studio # and the other sets
 node vesper/bundle.mjs target/vesper-v3.zst target/kael.glb vesper/lyra.glb
 ```
 
@@ -131,6 +131,64 @@ uv run vesper/bake.py vesper/fabric/kael/coat_4 shoots/kael/jacket=footage/jacke
 darker about it. Skin keeps the default, where nothing is brighter than bare
 skin. `--grey` keeps the lightness alone: the hue of the footage would tint
 whatever dye the game puts on.
+
+## Photographed layers
+
+A player chooses haircut, beard, hair colour, complexion and dyes one by one, so
+footage of a whole dressed person is taken apart into layers, and none of them
+holds a colour that a player picks:
+
+| Layer | File | Serves |
+| --- | --- | --- |
+| Skin | `skin/kael/albedo.jpg` | every complexion |
+| Beard, brows, stubble, shaved scalp | `skin/kael/growth.jpg` | every hair colour, beard on or off |
+| Haircut | `fabric/kael/Windswept` | every hair colour of that cut |
+| T-shirt, jeans | `fabric/kael/tee`, `fabric/kael/jeans` | every dye of that garment |
+
+Another haircut or garment needs a shoot of its own and until then looks as it did.
+
+- **Growth** lies on the head's quarter of the skin atlas. Red is how much of the
+  skin brows, stubble and scalp hair hide, green the same for the beard, and blue
+  how light each hair is. The [shader](../src/render/avatar/shade.wgsl) dyes it.
+- **A haircut** is found by its direction from the middle of the head at rest, so
+  anything that grows there can ask for its colour, whatever its mesh. Red is
+  the lightness of a strand and blue whether a camera saw it. Elsewhere the drawn
+  strands stay.
+- **Shirts and jeans** have their colour in red and how steep their folds are in
+  green and blue. The folds take the light of the game close up.
+
+Haircut, shirt and folds are drawn within eight to ten metres only. Growth and the
+colour of jeans show at any distance.
+
+A photographed skin takes the lightness of the drawn complexion and the redness
+of real skin. The swatches in the menu are up to 3.1 times as red as they are
+green, and no skin on a colour chart is more than about 2.
+
+A dressed person is filmed in shoots that show everything they wear:
+
+```sh
+node vesper/capture.mjs actor kael deps shoots       # and actor-high, actor-head, everyday-top, everyday-legs
+uv run vesper/footage/shoot.py shoots/kael footage actor-head/Rest_0_000 actor-head/Rest_0_002 ...
+uv run vesper/footage/layers.py jeans vesper/fabric/kael/jeans shoots/kael footage everyday-legs/Rest_0_000 ...
+uv run vesper/footage/layers.py skin bakes shoots/kael <footage of the bare shoots> --size 4096
+uv run vesper/footage/layers.py beard bakes shoots/kael footage actor-head/Rest_0_000 ...
+uv run vesper/footage/grow.py vesper/skin/kael bakes
+```
+
+- [`shoot.py`](footage/shoot.py) is `paint.py` for what has no atlas. A view starts
+  from what earlier views saw of the same places, found by depth.
+- [`fuse.py`](footage/fuse.py) takes the light out first. The views disagree about
+  places they share, and the light of each, nine numbers a colour, is what
+  explains most of it. Then it blends tone widely over all views and
+  takes detail from the best one alone, so a seam shows in neither.
+- [`grow.py`](footage/grow.py) parts a head into skin and hair. A pixel's colour lies
+  between the two, and how far along is how much hair there is.
+
+The `views` in each `bake.json` are those it was baked from, and
+[`kael.json`](footage/kael.json) records how they were painted. A garment takes
+eight views and a haircut with its beard about thirty. Mind the edges: the
+painter's hems and hairline are not quite the mesh's, and shirt that lands on the
+jeans has to be told by its colour.
 
 ## Materials and secondary motion
 

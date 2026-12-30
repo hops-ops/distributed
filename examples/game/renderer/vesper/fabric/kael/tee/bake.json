@@ -1,0 +1,37 @@
+{
+	"spread_of_tone_with_shared_light": 0.371,
+	"spread_of_tone_without": 0.236,
+	"shared_light_from_above_over_below": 1.291,
+	"exposure_of_views": [
+		1.276,
+		1.22,
+		1.011,
+		1.184,
+		0.989,
+		0.691,
+		0.902,
+		0.884,
+		1.157,
+		0.853
+	],
+	"size": 2048,
+	"seen": 0.3926,
+	"views": [
+		"everyday-top/Rest_0_000",
+		"everyday-top/Rest_0_001",
+		"everyday-top/Rest_0_002",
+		"everyday-top/Rest_0_003",
+		"everyday-top/Rest_0_004",
+		"everyday-top/Rest_0_005",
+		"everyday-top/Rest_0_006",
+		"everyday-top/Rest_0_007",
+		"everyday-legs/Rest_0_000",
+		"everyday-legs/Rest_0_001",
+		"everyday-legs/Rest_0_002",
+		"everyday-legs/Rest_0_003",
+		"everyday-legs/Rest_0_004",
+		"everyday-legs/Rest_0_005",
+		"everyday-legs/Rest_0_006",
+		"everyday-legs/Rest_0_007"
+	]
+}
