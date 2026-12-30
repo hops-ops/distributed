@@ -185,7 +185,7 @@ test('Babylon requests native habitat geometry only for the optional habitat vie
 			const y = box.y + box.height * (0.5 + player.y / (2 * PIT_WORLD.roomSize));
 			await page.mouse.move(x, y);
 			await page.waitForFunction(room => document.querySelector('.chart-heading small').textContent === room,
-				side < 0 ? 'Room -1, -2' : 'Room 0, -2');
+				side < 0 ? 'Room -1, -2 · base chart' : 'Room 0, -2 · base chart');
 			assert.match(await page.locator('.chart-key b').textContent(), /^Here · [1-7][0-9] cm$/);
 		}
 		// A pin should stay on the cut after the cursor leaves the map. Inspect
@@ -200,7 +200,7 @@ test('Babylon requests native habitat geometry only for the optional habitat vie
 		assert.match(await profile.innerText(), /Flooded passage/);
 		assert.match(await profile.innerText(), /56–71 cm deep/);
 		assert.equal(await profile.locator('svg').count(), 2);
-		assert.equal(await page.locator('.chart-heading small').textContent(), '-1, -2 ↔ 0, -2');
+		assert.equal(await page.locator('.chart-heading small').textContent(), '-1, -2 ↔ 0, -2 · base chart');
 		const panel = await page.locator('.pit-rooms.chart-open').boundingBox();
 		assert.ok(panel.x >= 0 && panel.x + panel.width <= 800 && panel.y >= 0 && panel.y + panel.height <= 450);
 		// Force just the on-screen notice while retaining the live world and

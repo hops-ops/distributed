@@ -1,5 +1,8 @@
 import { ShaderMaterial } from '@babylonjs/core/Materials/shaderMaterial.js';
+import { Vector3 } from '@babylonjs/core/Maths/math.vector.js';
 import type { Scene } from '@babylonjs/core/scene.js';
+
+const CONTACTS = 4;
 
 /** One material for the freshly exposed banks and the underside of the
  * road. The intact turf retains its own textures and lighting. Room-local
@@ -7,15 +10,40 @@ import type { Scene } from '@babylonjs/core/scene.js';
 export function exposedRock(scene: Scene) {
 	const rock = new ShaderMaterial('exposed-rock', scene, { vertexSource, fragmentSource }, {
 		attributes: ['position', 'normal', 'color'],
-		uniforms: ['worldView', 'worldViewProjection', 'horizon', 'fogNear', 'fogFar', 'daylight']
+		uniforms: ['world', 'worldView', 'worldViewProjection', 'horizon', 'fogNear', 'fogFar', 'daylight', 'feet']
 	});
+	const feet = new Array<number>(CONTACTS * 4).fill(0);
+	const distance = new Float32Array(CONTACTS);
+	const focus = new Vector3();
 	scene.onBeforeRenderObservable.add(() => {
+		rock.setArray4('feet', feet);
 		rock.setFloat('daylight', Math.min(1, scene.lights[0]?.intensity ?? 0.7));
 		rock.setColor3('horizon', scene.fogColor);
 		rock.setFloat('fogNear', scene.fogStart);
 		rock.setFloat('fogFar', scene.fogEnd);
 	});
-	return rock;
+	// Keep the nearest visible bodies in scene space. A footprint may span
+	// two rooms and must follow the drawn position through a handoff.
+	return {
+		material: rock,
+		begin(target: Vector3) {
+			focus.copyFrom(target);
+			distance.fill(12 * 12);
+			feet.fill(0);
+		},
+		stand(at: Vector3, halfHeight: number, radius: number) {
+			const d = Vector3.DistanceSquared(focus, at);
+			let far = 0;
+			for (let i = 1; i < CONTACTS; i++) if (distance[i]! > distance[far]!) far = i;
+			if (d >= distance[far]!) return;
+			distance[far] = d;
+			const i = far * 4;
+			feet[i] = at.x;
+			feet[i + 1] = at.y - halfHeight;
+			feet[i + 2] = at.z;
+			feet[i + 3] = 1 / (radius * 1.85) ** 2;
+		}
+	};
 }
 
 const vertexSource = /* glsl */ `
@@ -23,14 +51,17 @@ precision highp float;
 attribute vec3 position;
 attribute vec3 normal;
 attribute vec4 color;
+uniform mat4 world;
 uniform mat4 worldView;
 uniform mat4 worldViewProjection;
 varying vec3 stone;
+varying vec3 scenePoint;
 varying vec3 up;
 varying vec3 sampleData;
 varying float distanceToEye;
 void main() {
 	stone = position;
+	scenePoint = (world * vec4(position, 1.)).xyz;
 	up = normal;
 	sampleData = color.rgb;
 	distanceToEye = length((worldView * vec4(position, 1.)).xyz);
@@ -40,10 +71,12 @@ void main() {
 const fragmentSource = /* glsl */ `
 precision highp float;
 varying vec3 stone;
+varying vec3 scenePoint;
 varying vec3 up;
 varying vec3 sampleData;
 varying float distanceToEye;
 uniform vec3 horizon;
+uniform vec4 feet[${CONTACTS}];
 uniform float daylight, fogNear, fogFar;
 
 float hash(vec2 cell) {
@@ -88,6 +121,16 @@ void main() {
 	float bounce = .58 + .14*n.y + .11*daylight;
 	color *= mix(sky,bounce,cover);
 	color *= 1. - .21*sampleData.z;
+	// Contact darkening follows the rock itself. Fade across a slope or
+	// jump and reject the underside of a ceiling and the floor above it.
+	float shade = 0.;
+	for (int i=0; i<${CONTACTS}; i++) {
+		if (feet[i].w <= 0.) continue;
+		vec3 d = scenePoint-feet[i].xyz;
+		float a = max(0.,1. - dot(d.xz,d.xz)*feet[i].w - 2.25*d.y*d.y);
+		shade = max(shade,a*a);
+	}
+	color *= 1. - .65*shade*smoothstep(.12,.78,n.y);
 	float fog = smoothstep(fogNear,max(fogNear+.01,fogFar),distanceToEye);
 	gl_FragColor = vec4(mix(color,horizon,fog),1.);
 }`;

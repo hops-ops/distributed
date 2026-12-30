@@ -1,4 +1,5 @@
 import { habitatHeading, habitatShortcut, nextSolarHour, timeText } from './habitat-heading.ts';
+import { seasons, weatherModes, weatherPhases as phases } from './sky-settings.ts';
 import { HabitatSound } from './habitat-sound.ts';
 import { conceptControls } from './concept-controls.ts';
 import { regionControls, type RegionRenderer } from './region-controls.ts';
@@ -7,10 +8,7 @@ import { outlook, type Station } from './outlook.ts';
 import { cloudControls, type CloudRenderer } from './cloud-controls.ts';
 import type { ExpeditionInfo } from './expedition.ts';
 
-// The first four phases belong to the borough protocol. All overrides are local.
-const phases = ['storm', 'rain', 'clearing', 'clear', 'snow', 'fog', 'cloudy', 'drizzle', 'fair'];
-const modes = ['live', 'clear', 'rain', 'storm', 'snow', 'clearing', 'fog', 'cloudy', 'drizzle', 'fair', 'front'];
-const seasons = ['spring', 'summer', 'autumn', 'winter', 'live'];
+const modes = [...weatherModes, 'front'];
 const clouds = ['auto', 'anvil', 'lenticular', 'cloudStreets', 'spiral'];
 const spectra = ['weather', 'harbor', 'windsea', 'squall'];
 const label = (id: string) => id.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());

@@ -1,4 +1,5 @@
-import { PIT_WORLD, WEATHER, type Hole, type RoomTerrain } from '#mobpit';
+import { PIT_WORLD, type Hole, type RoomTerrain } from '#mobpit';
+import { weatherPhases } from './sky-settings.ts';
 
 /** An optional one-time camera heading from the actual spawn to a gate.
  * Coordinates are local to the spawn room, even at distant world addresses. */
@@ -16,7 +17,12 @@ export const SKY: Record<string, { clear: string; clearM: number; fadeM: number;
 	storm: { clear: '#1c2230', clearM: 12, fadeM: 34, light: 0.7 },
 	rain: { clear: '#2e3a4a', clearM: 16, fadeM: 40, light: 0.8 },
 	clearing: { clear: '#56708c', clearM: 24, fadeM: 50, light: 0.95 },
-	clear: { clear: '#8fc3f0', clearM: 36, fadeM: 70, light: 1.1 }
+	clear: { clear: '#8fc3f0', clearM: 36, fadeM: 70, light: 1.1 },
+	snow: { clear: '#bec9d5', clearM: 14, fadeM: 42, light: 0.92 },
+	fog: { clear: '#acb8c2', clearM: 5, fadeM: 24, light: 0.85 },
+	cloudy: { clear: '#889cae', clearM: 24, fadeM: 52, light: 0.9 },
+	drizzle: { clear: '#748596', clearM: 20, fadeM: 46, light: 0.86 },
+	fair: { clear: '#98bad5', clearM: 32, fadeM: 64, light: 1.04 }
 };
 
 /** Light tint per biome (highlands, steppe, forest, meadow). */
@@ -24,7 +30,7 @@ export const BIOME_LIGHT = ['#d6dcea', '#ffe1b3', '#b9dfb4', '#eaf6cf'];
 
 /** Fog and darkness of the current room, from its borough and boss proximity. */
 export function roomSkyAt(weather: number, bossDistance: number) {
-	const sky = SKY[WEATHER[weather] ?? 'storm'] ?? SKY.storm!;
+	const sky = SKY[weatherPhases[weather] ?? 'storm'] ?? SKY.storm!;
 	const near = Math.max(0, 1 - bossDistance / 6);
 	const close = 1 - 0.5 * near;
 	return { clear: sky.clear, clearM: sky.clearM * close, fadeM: sky.fadeM * close, light: sky.light * (1 - 0.2 * near), near };

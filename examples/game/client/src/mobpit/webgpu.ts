@@ -72,6 +72,7 @@ import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
 import { createMobPitPanels, div } from './panels.ts';
 import { arrivalBearing, BIOME_LIGHT, roomSkyAt } from './presentation.ts';
+import { carrySky } from './sky-settings.ts';
 import { activeGamepad, cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
 import {
 	createMobPitClient,
@@ -280,8 +281,10 @@ function recover(error: unknown): void {
 	if (host && params.get('world') === 'grid') fallback.searchParams.set('world', 'grid');
 	// The field controls update the address bar as the player changes
 	// their preference. Only carry the two public choices to the new page.
-	const explore = new URL(location.href).searchParams.get('explore');
+	const current = new URL(location.href).searchParams;
+	const explore = current.get('explore');
 	if (explore === '0' || explore === '1') fallback.searchParams.set('explore', explore);
+	if (habitats) carrySky(current, fallback.searchParams, document.querySelector<HTMLInputElement>('#habitat-hour')?.valueAsNumber);
 	if (!host) {
 		for (const key of ['name', 'player']) {
 			const value = params.get(key);

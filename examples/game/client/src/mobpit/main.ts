@@ -99,6 +99,7 @@ import { blastDebris } from './fallback-burst.ts';
 import type { EarthView } from './earth.ts';
 import type { FallbackHabitat, HabitatDressing } from './fallback-habitats.ts';
 import { habitatHeading, habitatShortcut, nextSolarHour } from './habitat-heading.ts';
+import { weatherModes, weatherPhases } from './sky-settings.ts';
 import { arrivalBearing, BIOME_LIGHT, roomSkyAt, roomWallPieces, trenchShafts, SKY } from './presentation.ts';
 import {
 	createMobPitClient,
@@ -134,8 +135,6 @@ let initialYaw = host ? undefined : arrivalBearing(params.get('toward'));
 let habitats: FallbackHabitat | undefined;
 let heading: ReturnType<typeof habitatHeading> | undefined;
 const planting = params.get('plants') ?? undefined;
-const weatherPhases = ['storm', 'rain', 'clearing', 'clear'];
-const weatherModes = ['live', 'clear', 'rain', 'storm', 'clearing'];
 /** `?zone=` forces a room; otherwise you start where you last were (`/dev/mobpit/start`). */
 const forcedZone = host?.zone ?? params.get('zone') ?? undefined;
 const storedName = (() => {
@@ -170,6 +169,12 @@ const { client } = pit;
 const canvas = document.getElementById('stage') as HTMLCanvasElement;
 const stage = createStage(canvas, { half: HALF, background: '#120f14', lookStick: rightStick });
 const { scene } = stage;
+// Establish the habitat orbit before accepting camera input. Optional
+// scenery can arrive after the player has already turned or zoomed.
+if (wantsHabitat) {
+	stage.camera.beta = 1.12;
+	stage.camera.radius = 13.6;
+}
 
 // ---- weather and darkness (Boss Ripple's sky, now the borough's) ----
 // The borough's weather lifts as its bosses fall (storm → rain → clearing →
@@ -610,7 +615,7 @@ function createChunk(room: Room): Chunk {
 	if (layout !== undefined && biome !== undefined) {
 		const terrain = prepared?.terrain ?? pit.pures.terrain(at);
 		terrains.set(key, terrain);
-		ground = new FallbackGround(key, room, node, terrain, templates.floors[biome]?.material ?? null, rock, water);
+		ground = new FallbackGround(key, room, node, terrain, templates.floors[biome]?.material ?? null, rock.material, water);
 		if (layout.holes.length) {
 			const { positions, indices, colors } = trenchShafts(terrain, layout.holes);
 			const data = new VertexData();
@@ -878,6 +883,14 @@ type MobVisual = {
 } & HpBar &
 	Culled;
 type Visual = PlayerVisual | MobVisual;
+
+function groundContact(visual: Visual): void {
+	if (!earthRevision || !visual.body.isEnabled()) return;
+	if (visual.kind === 'mob') {
+		const height = PIT_RULES.mobHeights[visual.tier] ?? 0.9;
+		rock.stand(visual.body.position, height / 2, TIERS[visual.tier]?.radius ?? 0.5);
+	} else rock.stand(visual.body.position, 0.9, PLAYER_RADIUS);
+}
 const visuals = new Map<string, Visual>();
 
 /** The fitted camera can end up just behind another body. Make that
@@ -1490,6 +1503,7 @@ stage.onFrame((now, dtMs) => {
 	const here = pit.room();
 	const hereRoom = here === undefined ? undefined : parseRoom(here);
 	if (hereRoom !== undefined) moveOrigin(hereRoom);
+	rock.begin(stage.camera.target);
 	const hello = pit.hello();
 	const authority = client.authority;
 	// One copy of a mob crossing between two watched rooms.
@@ -1568,6 +1582,7 @@ stage.onFrame((now, dtMs) => {
 			const mob = mobFields(entity);
 			// Hit stop: held where it was (the bar still drains).
 			if (now < visual.stopUntil) {
+				if (visible) groundContact(visual);
 				showHp(visual, visual.hpBack.position, mob.hp / 100, dtMs);
 				continue;
 			}
@@ -1611,6 +1626,7 @@ stage.onFrame((now, dtMs) => {
 				initialYaw = undefined;
 			}
 			if (now < visual.stopUntil) {
+				if (visible) groundContact(visual);
 				showHp(visual, visual.hpBack.position, dead ? 0 : player.hp / PLAYER_HP, dtMs);
 				if (mine) me = { at: visual.body.position, hp: player.hp, dead };
 				continue;
@@ -1649,6 +1665,7 @@ stage.onFrame((now, dtMs) => {
 			visual.nose.setEnabled(visible && !dead && !hidden);
 			if (mine) me = { at: visual.body.position, hp: player.hp, dead };
 		}
+		if (visible) groundContact(visual);
 	}
 	water.observePlayer(walkerSample, now, reducedMotion.matches);
 	attributeHits();
@@ -1867,8 +1884,6 @@ if (wantsHabitat) {
 		// substrate replace it as their detailed room enters the view.
 		for (const floor of templates.floors) if (floor.material) (floor.material as StandardMaterial).diffuseTexture = null;
 		scene.ambientColor = new Color3(0.38, 0.32, 0.25);
-		stage.camera.beta = 1.12;
-		stage.camera.radius = 13.6;
 		// The live replica is untouched; rebuild the old debug visuals with
 		// native actor mesh templates on the next draw.
 		for (const [key, visual] of visuals) {

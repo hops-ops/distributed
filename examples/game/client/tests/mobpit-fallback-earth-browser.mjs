@@ -84,6 +84,9 @@ test('a WebGPU tunnel survives device loss, camera fitting, melee and a first-pe
 		await page.waitForURL(url => url.pathname === '/mobpit/');
 		await watchGround(page);
 		assert.equal(new URL(page.url()).searchParams.get('explore'), '1');
+		await page.waitForFunction(() => document.querySelector('.habitat-time')?.textContent === '15:00' &&
+			document.querySelector('.habitat-weather')?.textContent === 'fair · Local');
+		assert.equal(new URL(page.url()).searchParams.get('season'), 'summer');
 		assert.equal(await page.evaluate(() => window.mobpit.api.last.principal), guest);
 		await page.waitForFunction(() => window.survey().roof && window.survey().bank);
 		const road = await page.evaluate(() => window.survey());
@@ -134,6 +137,9 @@ test('a WebGPU tunnel survives device loss, camera fitting, melee and a first-pe
 		assert.deepEqual(extended.meshes, original.meshes, 'extending a tunnel keeps the original scenery on the GPU');
 		assert.equal(await page.evaluate(() => window.mobpit.scene.meshes.filter(m =>
 			m.name === 'pit.4.0-habitat-fragments').length), 1);
+		await page.keyboard.press('KeyM');
+		await page.locator('.pit-rooms.chart-open .chart-key b', { hasText: 'You · Tunnel' }).waitFor();
+		assert.equal(await page.locator('.chart-heading small').textContent(), 'Room 4, 0 · live');
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
@@ -142,12 +148,21 @@ test('a WebGPU tunnel survives device loss, camera fitting, melee and a first-pe
 
 test('successive blasts remove unsupported paving and plants from resident Babylon meshes', { timeout }, async () => {
 	const h = await startBrowserPit();
+	const sceneryReady = Promise.withResolvers();
 	try {
 		const { page, errors } = await openPit(h, 'babylon', 'OldWood', zone,
 			{ world: 'habitats', season: 'summer', hour: '15', weather: 'fair', grass: 'lush' },
-			p => p.addInitScript(recordCommands), pageOptions);
+			async p => {
+				await p.addInitScript(recordCommands);
+				await p.route('**/mobpit-renderer/mobpit_renderer.js*', async route => {
+					await sceneryReady.promise;
+					await route.continue();
+				});
+			}, pageOptions);
 		await watchGround(page);
+		sceneryReady.resolve();
 		await page.waitForFunction(() => window.mobpit.scene.getMeshByName('pit.4.0-habitat-plants'));
+		assert.deepEqual(await page.evaluate(() => window.mobpit.cameraState()), [0, 0.91, 10.5]);
 		await checkArrival(page, true);
 		const before = await scenery(page);
 		await page.keyboard.press('KeyZ');
@@ -165,6 +180,7 @@ test('successive blasts remove unsupported paving and plants from resident Babyl
 		}
 		assert.deepEqual(errors, []);
 	} finally {
+		sceneryReady.resolve();
 		await h.stop();
 	}
 });

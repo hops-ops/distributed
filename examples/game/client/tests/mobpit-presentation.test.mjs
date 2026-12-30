@@ -1,8 +1,30 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { createMobpitPures, PIT_WORLD } from '../src/generated/mobpit/index.ts';
-import { arrivalBearing, roomWallPieces, trenchShafts, visibleTerrain } from '../src/mobpit/presentation.ts';
+import { createMobpitPures, PIT_WORLD, WEATHER } from '../src/generated/mobpit/index.ts';
+import { arrivalBearing, roomSkyAt, roomWallPieces, SKY, trenchShafts, visibleTerrain } from '../src/mobpit/presentation.ts';
+import { carrySky, weatherModes, weatherPhases } from '../src/mobpit/sky-settings.ts';
+
+test('the recovery sky follows the displayed sun, keeps public presets and ignores unknown parameters', () => {
+	const transfer = (values, hour) => {
+		const target = new URLSearchParams();
+		carrySky(new URLSearchParams(values), target, hour);
+		return Object.fromEntries(target);
+	};
+	assert.deepEqual(weatherPhases.slice(0, WEATHER.length), WEATHER);
+	assert.deepEqual([...weatherPhases].sort(), weatherModes.filter(m => m !== 'live').sort());
+	for (const [i, weather] of weatherPhases.entries()) {
+		const options = { season: 'winter', weather, hour: '15', flashes: '0' };
+		assert.deepEqual(transfer({ ...options, ticket: 'private' }, 7), options);
+		assert.deepEqual(roomSkyAt(i, 6), { ...SKY[weather], near: 0 });
+	}
+	assert.deepEqual(transfer({ hour: '10', rate: '360', weather: 'front' }, 18.25),
+		{ hour: '18.25', rate: '360', weather: 'storm' });
+	assert.deepEqual(transfer({ hour: '0' }), { hour: '0' });
+	for (const value of ['', 'constructor', 'NaN', 'Infinity', '-1', '24', '420']) {
+		assert.deepEqual(transfer({ weather: value, hour: value, season: value, rate: value }), {});
+	}
+});
 
 test('a shared preview bearing points from an off-axis spawn to the chosen opening', () => {
 	const h = PIT_WORLD.half;
