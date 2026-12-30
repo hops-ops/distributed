@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { relink, withheld } from '../../renderer/fauna/bundle.mjs';
-import { readGlb, splitGlb, writeGlb } from '../../renderer/fauna/split.mjs';
+import { coarsen, readGlb, splitGlb, writeGlb } from '../../renderer/fauna/split.mjs';
 import { bones, cast, climate, dice, mesh, palette, roomSeed, site, terrain, wildlife } from '../src/mobpit/wildlife.ts';
 
 const attribute = (array, itemSize) => ({ array, itemSize });
@@ -139,6 +139,13 @@ test('terrain is sampled once and read between the samples', () => {
 	// A hole has no floor. Its rim keeps the height beside it.
 	const holed = terrain(4, (x, y) => [Math.hypot(x, y) < 0.6 ? NaN : 3, NaN]);
 	assert.deepEqual([holed.solid(0, 0), holed.solid(0.4, 0), holed.solid(1, 0), holed.floor(0, 0)], [false, false, true, 3]);
+	// Somebody digs. A row sampled again follows the room.
+	let dug = false;
+	const worked = terrain(4, (x, y) => [dug && Math.hypot(x, y) < 0.6 ? NaN : 3, NaN]);
+	dug = true;
+	assert.ok(worked.solid(0, 0));
+	for (let j = 0; j < worked.rows; j++) worked.row(j);
+	assert.deepEqual([worked.rows, worked.solid(0, 0), worked.solid(1, 0)], [9, false, true]);
 });
 
 const glb = (scenes) => {
@@ -168,6 +175,28 @@ test('a pack splits into one file per species and keeps its licence', () => {
 	}
 	assert.throws(() => splitGlb(glb(['../escape'])), /key/i);
 	assert.throws(() => splitGlb(new Uint8Array(40)), /glTF/);
+});
+
+test('positions and normals are rounded to a grid and everything else is kept', () => {
+	const floats = new Float32Array([0.1, -2.00001, 3.3, 1, 0, 0, 0.7071, 0.7071, 0, 0.5, 0.25, 0.125]);
+	const accessor = (byteOffset) => ({ bufferView: 0, byteOffset, componentType: 5126, count: 2, type: 'VEC3' });
+	const source = writeGlb({
+		asset: { version: '2.0' },
+		meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 0, COLOR_0: 1 } }] }],
+		accessors: [{ ...accessor(0), min: [0.1, -2.00001, 0], max: [1, 0, 3.3] }, accessor(24)],
+		bufferViews: [{ buffer: 0, byteLength: 48 }],
+		buffers: [{ byteLength: 48 }]
+	}, new Uint8Array(floats.buffer));
+	const kept = source.slice();
+	const { gltf, bin } = readGlb(coarsen(source));
+	assert.deepEqual(source, kept, 'the source is not changed');
+	const out = new Float32Array(bin.buffer, bin.byteOffset, 12);
+	// A position shared with a normal is rounded once, to the finer grid.
+	assert.deepEqual(Array.from(out.subarray(0, 6)), [410 / 4096, -2, 13517 / 4096, 1, 0, 0]);
+	assert.deepEqual(Array.from(out.subarray(6)), [floats[6], floats[7], 0, 0.5, 0.25, 0.125], 'colours are untouched');
+	assert.deepEqual([gltf.accessors[0].min, gltf.accessors[0].max], [[410 / 4096, -2, 0], [1, 0, 13517 / 4096]]);
+	assert.equal(gltf.accessors[1].min, undefined);
+	assert.throws(() => coarsen(writeGlb({ ...gltf, accessors: [{ ...gltf.accessors[0], componentType: 5123 }] }, bin)), /POSITION/);
 });
 
 test('only the three.js imports are rewritten and unsupported packs stay behind', () => {
@@ -258,4 +287,57 @@ test('a woodland room fills with posed animals that react to a player', { skip: 
 	life.frame(view, { ...room, x: 5 }, noon, 1 / 60, far, [far]);
 	assert.ok(cleared > clears);
 	assert.equal(life.animals().length, 0);
+});
+
+// A renderer with a flat dry floor that keeps nothing.
+const plain = () => {
+	let spawned = 0;
+	return { faunaModel() {}, faunaSpawn: () => ++spawned, faunaPose: (id, level, palette) => palette.length > 0, faunaClear() {}, faunaGround: () => new Float32Array([0, NaN]) };
+};
+const file = async (url) => {
+	const bytes = await readFile(new URL(url));
+	return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+};
+/** Frames without time until the room has its animals. */
+async function arrive(life, view, room, conditions, observers) {
+	for (const deadline = Date.now() + 60_000; !life.animals().length && Date.now() < deadline;) {
+		life.frame(view, room, conditions, 0, undefined, observers);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+	return life.animals();
+}
+
+test('a herd makes room for a player without moving the other herds', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async () => {
+	const room = { seed: 11, x: 4, y: -9, size: 40, biome: 2, city: false, obstacles: [] };
+	const noon = { hour: 13, year: 0.3, weather: 'fair' };
+	const alone = await arrive(wildlife(fauna.href, file), plain(), room, noon, []);
+	assert.ok(new Set(alone.map((a) => a.key)).size >= 3);
+	const again = await arrive(wildlife(fauna.href, file), plain(), room, noon, []);
+	assert.deepEqual(again, alone, 'the same room starts the same');
+	// Somebody stands where the first herd would start.
+	const first = alone[0];
+	const crowded = await arrive(wildlife(fauna.href, file), plain(), room, noon, [{ id: 'p', x: first.x, y: first.y }]);
+	// A herd spreads 3.5 m from its centre, and a centre keeps 7 m from a player.
+	const near = new Set(alone.filter((a) => Math.hypot(a.x - first.x, a.y - first.y) < 11).map((a) => a.key));
+	const others = (animals) => animals.filter((a) => !near.has(a.key));
+	assert.ok(new Set(others(alone).map((a) => a.key)).size >= 2);
+	assert.deepEqual(others(crowded), others(alone));
+	const moved = crowded.find((a) => a.key === first.key);
+	assert.ok(Math.hypot(moved.x - first.x, moved.y - first.y) > 2, `${first.key} started ${Math.hypot(moved.x - first.x, moved.y - first.y)} m away`);
+});
+
+test('a model that failed to download is asked for again on the next visit', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async (t) => {
+	t.mock.method(console, 'warn', () => {});
+	const room = { seed: 11, x: 4, y: -9, size: 40, biome: 2, city: false, obstacles: [] };
+	const noon = { hour: 13, year: 0.3, weather: 'fair' };
+	const view = plain();
+	const wanted = (await arrive(wildlife(fauna.href, file), view, room, noon, []))[0].key;
+	let failures = 0;
+	const life = wildlife(fauna.href, (url) => (url.endsWith(`/${wanted}-far.glbz`) && !failures++ ? Promise.reject(new Error('offline')) : file(url)));
+	const keys = async () => new Set((await arrive(life, view, room, noon, [])).map((a) => a.key));
+	assert.ok(!(await keys()).has(wanted));
+	life.frame(view, undefined, noon, 0, undefined, []);
+	assert.equal(life.animals().length, 0);
+	assert.ok((await keys()).has(wanted));
+	assert.equal(failures, 2);
 });

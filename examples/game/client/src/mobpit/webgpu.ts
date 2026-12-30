@@ -1707,15 +1707,15 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		if (flight && me) me.destination = flight.destination();
 		view.sync(JSON.stringify(drawn), elapsedMs);
 		if (fauna) {
-			// Animals notice the players and mobs of their own room.
+			// Animals notice the players and mobs of their own room, also behind the camera.
 			const local = (row: Drawn) => ({ id: row.k, x: (row.rx - at![0]) * ROOM_SIZE + row.x, y: (row.ry - at![1]) * ROOM_SIZE + row.y });
 			const room = at && roomLayout && lastRoom === here
 				? { seed, x: at[0], y: at[1], size: ROOM_SIZE, biome: roomLayout.biome, city: roomLayout.city.length > 0, obstacles: roomLayout.obstacles }
 				: undefined;
 			fauna.frame(
-				view, room, { hour: view.solarHour(), year: living?.read()?.year ?? 0.25, weather: weatherPhases[weather] ?? '' }, dt,
+				view, room, { hour: view.solarHour(), year: field?.season() ?? living?.read()?.year ?? 0.25, weather: weatherPhases[weather] ?? '' }, dt,
 				room && me ? local(me) : undefined,
-				room ? drawn.filter((row) => (row.kind === 'player' || row.kind === 'mob') && row.rx === at![0] && row.ry === at![1]).map(local) : []
+				room ? audible.filter((row) => (row.kind === 'player' || row.kind === 'mob') && row.rx === at![0] && row.ry === at![1]).map(local) : []
 			);
 		}
 		const slow = airfield ? 0 : arms.frame(now, dt, me, audible, elapsedMs / 1000);

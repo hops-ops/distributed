@@ -111,3 +111,41 @@ export function splitGlb(bytes) {
 		return [key, writeGlb(out, data)];
 	});
 }
+
+/** Steps per unit: a quarter of a millimetre, and half a degree. */
+const GRID = { POSITION: 4096, NORMAL: 128 };
+
+/** A copy of a GLB with positions and normals rounded to a binary grid. They
+ * stay 32-bit floats, so it is the same glTF, but a float with few
+ * significant bits ends in zero bytes and the file compresses to half. */
+export function coarsen(bytes) {
+	const { gltf, bin } = readGlb(bytes.slice());
+	const view = new DataView(bin.buffer, bin.byteOffset, bin.byteLength);
+	const done = new Set();
+	for (const mesh of gltf.meshes ?? []) {
+		for (const primitive of mesh.primitives) {
+			for (const [name, steps] of Object.entries(GRID)) {
+				const index = primitive.attributes[name];
+				if (index === undefined || done.has(index)) continue;
+				done.add(index);
+				const accessor = gltf.accessors[index];
+				const slice = gltf.bufferViews[accessor.bufferView];
+				if (accessor.componentType !== 5126 || accessor.type !== 'VEC3' || accessor.sparse || !slice) throw new Error(`${name} is not a plain float vector`);
+				const start = (slice.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
+				const [min, max] = [[Infinity, Infinity, Infinity], [-Infinity, -Infinity, -Infinity]];
+				for (let i = 0; i < accessor.count; i++) {
+					for (let axis = 0; axis < 3; axis++) {
+						const at = start + i * (slice.byteStride ?? 12) + axis * 4;
+						const value = Math.round(view.getFloat32(at, true) * steps) / steps;
+						view.setFloat32(at, value, true);
+						min[axis] = Math.min(min[axis], value);
+						max[axis] = Math.max(max[axis], value);
+					}
+				}
+				// glTF requires the bounds of positions to be exact.
+				if (accessor.min) Object.assign(accessor, { min, max });
+			}
+		}
+	}
+	return writeGlb(gltf, bin);
+}

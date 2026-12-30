@@ -14,8 +14,9 @@ import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
-import { splitGlb } from './split.mjs';
+import { coarsen, splitGlb } from './split.mjs';
 
 export const ANIMAJS = {
 	url: 'https://github.com/maxliebscher/animaJS.git',
@@ -27,7 +28,8 @@ export const THREE = {
 	integrity: 'sha512-5aojFCXKwnjBRZvUnt3WFfEcvUJgkN5LlijRFN95hMy8WVkG4I0QNcJE+OuWvuJ0bOdStrbfXn0pkd6/QyiAlg=='
 };
 // Bump when `prepare` or `withheld` changes what is written.
-const LAYOUT = 1;
+const LAYOUT = 2;
+const INDEX = 'index.json';
 
 /** Packs the client cannot draw yet. Insects need the leg and wing writers of
  * animaJS's drawing layer. The others use skins synthesised at load. */
@@ -46,7 +48,7 @@ async function once(name, build) {
 	await mkdir(draft, { recursive: true });
 	await build(draft);
 	await writeFile(join(draft, '.complete'), '');
-	await rm(dir, { recursive: true, force: true });
+	// A finished folder is never replaced: another build may be reading it.
 	try {
 		await rename(draft, dir);
 	} catch (error) {
@@ -85,7 +87,7 @@ export function relink(source, core, addons) {
 /** The finished `fauna/` folder, built once per source pair. */
 const prepare = async () => {
 	const [anima, engine] = await Promise.all([animajs(), three()]);
-	return once(`fauna-${LAYOUT}-${ANIMAJS.commit.slice(0, 12)}`, async (out) => {
+	return once(`fauna-${LAYOUT}-${ANIMAJS.commit.slice(0, 12)}-three-${THREE.version}`, async (out) => {
 		await Promise.all(['anima', 'three/loaders', 'three/utils', 'glb'].map((dir) => mkdir(join(out, dir), { recursive: true })));
 		for (const name of await readdir(join(anima, 'src'))) {
 			if (!name.endsWith('.js')) continue;
@@ -102,9 +104,10 @@ const prepare = async () => {
 			if (!file.endsWith('.glb') || withheld(file)) continue;
 			const far = file.endsWith('-far.glb');
 			for (const [key, glb] of splitGlb(await readFile(join(anima, 'assets', file)))) {
-				const name = far ? `${key}-far.glb` : `${key}.glb`;
-				await writeFile(join(out, 'glb', name), glb);
-				(species[key] ??= {})[far ? 'far' : 'near'] = glb.length;
+				// Not `.gz`: a server would take that for a copy of another file.
+				const packed = gzipSync(coarsen(glb), { level: 9 });
+				await writeFile(join(out, 'glb', far ? `${key}-far.glbz` : `${key}.glbz`), packed);
+				(species[key] ??= {})[far ? 'far' : 'near'] = packed.length;
 			}
 		}
 		const incomplete = Object.entries(species).filter(([, sizes]) => !sizes.near || !sizes.far).map(([key]) => key);
@@ -115,7 +118,7 @@ const prepare = async () => {
 			['docs/MOTION.md', 'ANIMAJS-MOTION.md']
 		]) await copyFile(join(anima, from), join(out, to));
 		await copyFile(join(engine, 'LICENSE'), join(out, 'THREE-LICENSE.txt'));
-		await writeFile(join(out, 'index.json'), JSON.stringify({ source: ANIMAJS.url, commit: ANIMAJS.commit, species }));
+		await writeFile(join(out, INDEX), JSON.stringify({ source: ANIMAJS.url, commit: ANIMAJS.commit, three: THREE.version, layout: LAYOUT, species }));
 	});
 };
 
@@ -129,13 +132,16 @@ async function files(root, dir = '') {
 	return found;
 }
 
-/** Mirror `from` into `to`. Unchanged files stay, and where the file system
- * can share blocks a copy takes no space. */
+/** Mirror `from` into `to`. The index names the sources, so files of the
+ * same bundle stay. It is copied last: an interrupted copy starts again.
+ * Where the file system can share blocks a copy takes no space. */
 async function mirror(from, to) {
-	const wanted = await files(from);
+	const index = (dir) => readFile(join(dir, INDEX), 'utf8').catch(() => null);
+	const same = (await index(from)) === (await index(to));
+	const wanted = (await files(from)).sort((a, b) => (a === INDEX) - (b === INDEX));
 	for (const path of wanted) {
 		const [source, target] = [await stat(join(from, path)), await stat(join(to, path)).catch(() => null)];
-		if (target && target.size === source.size && target.mtimeMs >= source.mtimeMs) continue;
+		if (same && target?.size === source.size) continue;
 		await mkdir(dirname(join(to, path)), { recursive: true });
 		await copyFile(join(from, path), join(to, path), constants.COPYFILE_FICLONE);
 	}

@@ -489,6 +489,8 @@ export function habitatHud(params: URLSearchParams, signal: AbortSignal, markHom
 	return {
 		blast(distance: number, pan: number) { sound.blast(distance, pan); },
 		sound,
+		/** The previewed season as a fraction of a year from spring, if one is chosen. */
+		season: (): number | undefined => (season.value === 'live' ? undefined : season.selectedIndex / 4),
 		/** The play panel and the field controls share one worklet and volume. */
 		audio,
 		detach() {

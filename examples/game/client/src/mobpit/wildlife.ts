@@ -233,15 +233,15 @@ const WADE = 0.25;
 /** Metres animals keep from the walls. */
 const EDGE = 1.5;
 
-/** Floor and water heights of a room, sampled once every half metre. */
+/** Floor and water heights of a room on a half-metre grid. */
 export function terrain(size: number, sample: (x: number, y: number) => ArrayLike<number>) {
 	const half = size / 2;
 	const side = size * 2 + 1;
 	const floor = new Float32Array(side * side);
 	const level = new Float32Array(side * side);
 	const solid = new Uint8Array(side * side);
-	let wet = 0;
-	for (let j = 0; j < side; j++) {
+	/** Sample one row again. Players dig, and water rises and freezes. */
+	function row(j: number): void {
 		for (let i = 0; i < side; i++) {
 			const at = j * side + i;
 			const [ground, water] = sample(i / 2 - half, j / 2 - half) as [number, number];
@@ -249,9 +249,10 @@ export function terrain(size: number, sample: (x: number, y: number) => ArrayLik
 			// A hole takes the height beside it, so its rim stays level.
 			floor[at] = solid[at] ? ground : i ? floor[at - 1]! : j ? floor[at - side]! : 0;
 			level[at] = Number.isFinite(water) ? Math.max(water, floor[at]!) : floor[at]!;
-			if (level[at]! - floor[at]! > WADE) wet++;
 		}
 	}
+	for (let j = 0; j < side; j++) row(j);
+	const wet = level.reduce((count, water, at) => count + (water - floor[at]! > WADE ? 1 : 0), 0);
 	const node = (value: number): number => Math.min(Math.max(Math.round((value + half) * 2), 0), side - 1);
 	const blend = (grid: Float32Array, x: number, y: number): number => {
 		const u = Math.min(Math.max((x + half) * 2, 0), side - 1);
@@ -262,7 +263,9 @@ export function terrain(size: number, sample: (x: number, y: number) => ArrayLik
 		return (grid[at]! * (1 - a) + grid[at + 1]! * a) * (1 - b) + (grid[at + side]! * (1 - a) + grid[at + side + 1]! * a) * b;
 	};
 	return {
-		/** Share of the room under deep water. */
+		rows: side,
+		row,
+		/** Share of the room under deep water when it was first sampled. */
 		wet: wet / floor.length,
 		/** Whether there is a floor here at all. */
 		solid: (x: number, y: number): boolean => solid[node(y) * side + node(x)] === 1,
@@ -312,6 +315,9 @@ const download: Read = async (url) => {
 	if (!response.ok) throw new Error(`${url} returned HTTP ${response.status}`);
 	return response.arrayBuffer();
 };
+/** Models ship gzipped. */
+const unzip = (bytes: ArrayBuffer): Promise<ArrayBuffer> =>
+	new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
 
 async function runtime(root: string, read: Read): Promise<Runtime> {
 	const load = (path: string) => import(/* @vite-ignore */ root + path);
@@ -339,12 +345,14 @@ async function runtime(root: string, read: Read): Promise<Runtime> {
 const NEAR_SPANS = 8;
 const NEAR_ANIMALS = 6;
 const LIMIT = 24;
+/** Milliseconds before a failed near model is asked for again. */
+const RETRY = 10_000;
 
 /** Where to look for a finished floor, in room sizes from the centre. */
 const PROBES = [[0, 0], [0.25, 0.25], [-0.25, 0.25], [0.25, -0.25], [-0.25, -0.25]] as const;
 
 type Animal = { actor: Actor; id: number; level: Model; sample: ReturnType<Runtime['sampler']>; shown: number; up: number };
-type Stage = { key: string; world: World; animals: Animal[]; climate: string; ground: unknown; water: unknown };
+type Stage = { key: string; world: World; animals: Animal[]; climate: string; land: ReturnType<typeof terrain>; ground: unknown; water: unknown };
 
 /** Wildlife for the focus room. `frame` is called once per rendered frame. */
 export function wildlife(root: string, read: Read = download) {
@@ -361,6 +369,7 @@ export function wildlife(root: string, read: Read = download) {
 	const registered = new WeakMap<FaunaView, Set<string>>();
 	let stage: Stage | undefined;
 	let entering: string | undefined;
+	let visit = 0;
 	let mounted: FaunaView | undefined;
 	let tick = 0;
 	const palettes = new Map<number, Float32Array>();
@@ -368,26 +377,32 @@ export function wildlife(root: string, read: Read = download) {
 	const empty = new Float32Array(0);
 	let axes: Axes | undefined;
 
-	/** The far level of a species, about 60 kB. */
+	/** The far level of a species, about 24 kB. */
 	function model(run: Runtime, key: string): Promise<Model> {
 		let found = loading.get(key);
 		if (!found) {
-			found = read(`${base}glb/${key}-far.glb`).then(run.parse).then((coarse) => {
+			found = read(`${base}glb/${key}-far.glbz`).then(unzip).then(run.parse).then((coarse) => {
 				const level = run.library(coarse).get(key)!;
 				models.set(key, level);
-				refining.set(key, () => read(`${base}glb/${key}.glb`).then(run.parse).then((fine) => void models.set(key, run.library(fine, coarse).get(key)!)));
+				refining.set(key, () => read(`${base}glb/${key}.glbz`).then(unzip).then(run.parse).then((fine) => void models.set(key, run.library(fine, coarse).get(key)!)));
 				return level;
 			});
 			loading.set(key, found);
+			// A failed download is tried again on the next visit.
+			found.catch(() => loading.delete(key));
 		}
 		return found;
 	}
 
-	/** Fetch the near level of a species, about 1 MB, once somebody is close. */
+	/** Fetch the near level of a species, about 450 kB, once somebody is close. */
 	function refine(key: string): void {
 		const load = refining.get(key);
+		if (!load) return;
 		refining.delete(key);
-		void load?.().catch((error) => console.warn(`No near model for ${key}.`, error));
+		void load().catch((error) => {
+			console.warn(`No near model for ${key}.`, error);
+			setTimeout(() => refining.set(key, load), RETRY);
+		});
 	}
 
 	function register(view: FaunaView, level: Model, index: number): void {
@@ -399,7 +414,7 @@ export function wildlife(root: string, read: Read = download) {
 		view.faunaModel(level.key, index, m.bones, m.positions, m.normals, m.colors, m.indices, m.joints, m.weights, m.surface);
 	}
 
-	async function enter(run: Runtime, view: FaunaView, room: Room, conditions: Conditions, key: string, players: readonly Observer[]): Promise<void> {
+	async function enter(run: Runtime, view: FaunaView, room: Room, conditions: Conditions, key: string, players: readonly Observer[], current: () => boolean): Promise<void> {
 		const half = room.size / 2;
 		const land = terrain(room.size, (x, y) => view.faunaGround(x, y));
 		const random = dice(roomSeed(room.seed, room.x, room.y));
@@ -410,8 +425,8 @@ export function wildlife(root: string, read: Read = download) {
 		const levels = new Map<string, Model>();
 		await Promise.all(chosen.flatMap((c) => [c.key, ...(c.young ? [c.young] : [])]).map((name) =>
 			model(run, name).then((level) => levels.set(name, level), (error) => console.warn(`No model for ${name}.`, error))));
-		// The player may have walked on while the models came in.
-		if (entering !== key) return;
+		// The player may have walked on, or back in, while the models came in.
+		if (!current()) return;
 
 		const swims = (name = ''): boolean => !!run.profiles[name]?.water;
 		// An animal wades to half the length of its legs. Only swimmers go deeper.
@@ -422,16 +437,15 @@ export function wildlife(root: string, read: Read = download) {
 			// Nothing enters a tree.
 			!room.obstacles.some((o) => Math.hypot(o.x - x, o.y + z) < o.r + 0.4);
 		const animals: { id: string; key: string; x: number; z: number; heading: number; leader?: string }[] = [];
-		for (const { key: name, count, young: child } of chosen) {
+		for (const [herd, { key: name, count, young: child }] of chosen.entries()) {
 			if (!levels.has(name)) continue;
-			// A herd starts together, away from where the players stand.
-			let centre: [number, number] | undefined;
-			for (let attempt = 0; attempt < 40 && !centre; attempt++) {
-				const [x, z] = [(random() - 0.5) * (room.size - 8), (random() - 0.5) * (room.size - 8)];
+			// Each herd has its own dice, so one herd's place never moves another's.
+			const random = dice(roomSeed(room.seed, room.x, room.y) ^ Math.imul(herd + 1, 0x9e3779b1));
+			const spots = Array.from({ length: 40 }, () => [(random() - 0.5) * (room.size - 8), (random() - 0.5) * (room.size - 8)] as const)
 				// Waterfowl start afloat where the room has water.
-				const afloat = !swims(name) || !land.wet || land.depth(x, -z) > WADE;
-				if (afloat && walkable(x, z, { key: name }) && players.every((p) => Math.hypot(p.x - x, -p.y - z) > 7)) centre = [x, z];
-			}
+				.filter(([x, z]) => (!swims(name) || !land.wet || land.depth(x, -z) > WADE) && walkable(x, z, { key: name }));
+			// A herd starts together, away from where the players stand if it can.
+			const centre = spots.find(([x, z]) => players.every((p) => Math.hypot(p.x - x, -p.y - z) > 7)) ?? spots[0];
 			if (!centre) continue;
 			const mother = `${name}/0`;
 			for (const member of [...Array<string>(count).fill(name), ...(child && levels.has(child) ? [child] : [])]) {
@@ -454,7 +468,7 @@ export function wildlife(root: string, read: Read = download) {
 		const water = run.surface({ height: (x, z) => land.water(x, -z) });
 		view.faunaClear();
 		stage = {
-			key, world, ground, water, climate: JSON.stringify({ ...climate(conditions), hour: Math.floor(here.hour) }),
+			key, world, land, ground, water, climate: JSON.stringify({ ...climate(conditions), hour: Math.floor(here.hour) }),
 			animals: world.actors.map((actor) => {
 				const level = levels.get(actor.key)!;
 				return { actor, level, id: view.faunaSpawn(actor.key), sample: run.sampler({ world, actor, model: level, ground, water }), shown: -1, up: 0 };
@@ -480,7 +494,8 @@ export function wildlife(root: string, read: Read = download) {
 				// The renderer may still be building the room.
 				if (room && key && PROBES.some(([x, y]) => Number.isFinite(view.faunaGround(x * room.size, y * room.size)[0]))) {
 					entering = key;
-					void enter(run, view, room, conditions, key, observers).catch((error) => console.warn('Wildlife could not enter the room.', error));
+					const mine = ++visit;
+					void enter(run, view, room, conditions, key, observers, () => mine === visit && entering === key && view === mounted).catch((error) => console.warn('Wildlife could not enter the room.', error));
 				}
 			}
 			if (!stage || stage.key !== key) return;
@@ -496,6 +511,7 @@ export function wildlife(root: string, read: Read = download) {
 				players: observers.map((o) => ({ id: o.id, x: o.x, z: -o.y, radius: 0.4, noise: 0.8 }))
 			});
 			tick++;
+			stage.land.row(tick % stage.land.rows);
 			axes ??= run.frame();
 			const distance = (animal: Animal): number => (eye ? Math.hypot(animal.actor.x - eye.x, animal.actor.z + eye.y) : 0);
 			const near = new Set(stage.animals.filter((animal) => distance(animal) < NEAR_SPANS * animal.level.span).sort((a, b) => distance(a) - distance(b)).slice(0, NEAR_ANIMALS));
