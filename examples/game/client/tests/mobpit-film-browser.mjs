@@ -91,8 +91,10 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 		device.addEventListener('uncapturederror', event => errors.push(event.error.message));
 		const open = GPUCommandEncoder.prototype.beginRenderPass;
 		const shadowWidths = [];
+		let fullscreen = 0;
 		GPUCommandEncoder.prototype.beginRenderPass = function (descriptor) {
 			const pass = open.call(this, descriptor);
+			if (descriptor.label === 'fullscreen effect') fullscreen++;
 			if (descriptor.label === 'shadow depth') {
 				const viewport = pass.setViewport;
 				pass.setViewport = function (...args) {
@@ -126,12 +128,19 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 			r.setDaylight(20.5, .25, 0, false);
 			r.setWeather(1);
 			r.setLightBudget(32);
+			// A replay can open on an inspection before its first temporal sample.
+			r.inspectFilm(2, 7);
+			r.render(0);
+			await device.queue.onSubmittedWorkDone();
+			const startup = { temporal: [...r.temporalStats()], bytes: r.filmStats()[6] };
+			r.inspectFilm(0, 7);
 			for (let i = 0; i < 32; i++) {
 				r.render(1000 / 60);
 				await device.queue.onSubmittedWorkDone();
 			}
 			const read = async (stage, mask = 7) => {
 				r.inspectFilm(stage, mask);
+				fullscreen = 0;
 				r.render(0);
 				await device.queue.onSubmittedWorkDone();
 				const data = await r.readback();
@@ -154,7 +163,7 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 					ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
 					png = image.toDataURL().split(',')[1];
 				}
-				return { stage, width, height, mean: sum / (width * height), range: max - min, png,
+				return { stage, width, height, mean: sum / (width * height), range: max - min, png, fullscreen,
 					temporal: [...r.temporalStats()], film: [...r.filmStats()] };
 			};
 			const views = [await read(0)];
@@ -190,6 +199,11 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 			}
 			const first = await read(0);
 			r.setFramePixels(320 * 180);
+			// Switching to normals retires the last HDR source. A pending
+			// motion preview must never bind that previous frame's texture.
+			r.setMotionDebug(true);
+			const inspection = await read(2);
+			r.setMotionDebug(false);
 			const small = await read(0);
 			r.setFramePixels(512 * 288);
 			const restored = await read(0);
@@ -214,7 +228,7 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 			r.setFrameBudgets(2, 2, 2, 2);
 			r.render(0);
 			await device.queue.onSubmittedWorkDone();
-			return { views, back, bypass, levels, first, small, restored, errors, retiredAtRaw,
+			return { startup, views, back, bypass, levels, first, inspection, small, restored, errors, retiredAtRaw,
 				lowShadows, moreTargets, freedStill, resets, adaptive, resumed: [...r.filmStats()] };
 		} finally {
 			GPUCommandEncoder.prototype.beginRenderPass = open;
@@ -233,6 +247,14 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 		}
 	}
 	assert.deepEqual(errors, []);
+	// Normals and reconstruction each need one scene-sized RGBA16F texture.
+	assert.deepEqual(result.startup.temporal.slice(0, 6), [2, 384, 216, 512, 288, 0]);
+	assert.equal(result.startup.bytes, 384 * 216 * 16);
+	assert.deepEqual(result.inspection.temporal.slice(0, 5), [2, 240, 135, 320, 180]);
+	assert.equal(result.inspection.film[6], 240 * 135 * 16);
+	assert.equal(result.inspection.temporal[5], first.temporal[5]);
+	assert.ok(views[2].fullscreen > 0);
+	assert.equal(result.inspection.fullscreen, views[2].fullscreen, 'no motion overlay on normals');
 	assert.deepEqual(result.adaptive, [
 		[1, 1, 2, 2, 2, 7], [1, 1, 2, 2, 1, 5], [1, 1, 2, 1, 1, 5], [1, 1, 1, 1, 1, 5]
 	]);

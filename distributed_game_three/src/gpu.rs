@@ -769,10 +769,13 @@ impl GpuApp {
     fn draw(&mut self, present: bool) -> Result<(), GpuError> {
         let size = [self.target.width, self.target.height];
         let output = [self.configuration.width, self.configuration.height];
+        // An inspection can retire the previous sample's HDR input. Only
+        // preview motion when the current draw also produces its vectors.
+        let sample_temporal = present && self.shot.film.inspect == crate::film::Inspection::Final;
         let sample = self
             .temporal
             .as_ref()
-            .filter(|_| present && self.shot.film.inspect == crate::film::Inspection::Final)
+            .filter(|_| sample_temporal)
             .map(|pass| pass.jitter(&mut self.scene, self.camera_node, size))
             .transpose()?;
         self.labels.mark("World");
@@ -867,7 +870,7 @@ impl GpuApp {
             self.renderer
                 .blit(frame, &display.view, display.texture.format());
         }
-        if let Some(pass) = self.temporal.as_ref().filter(|_| present) {
+        if let Some(pass) = self.temporal.as_ref().filter(|_| sample_temporal) {
             pass.preview(&self.renderer, self.drawn())?;
         }
         Ok(())

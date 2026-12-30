@@ -32,14 +32,17 @@ impl GpuApp {
     /// retained-frame reads never advance the temporal sequence.
     #[must_use]
     pub fn temporal_stats(&self) -> TemporalStats {
-        self.temporal.as_ref().map_or(
-            TemporalStats {
-                scene: [self.target.width, self.target.height],
-                output: [self.configuration.width, self.configuration.height],
-                ..Default::default()
-            },
-            |pass| pass.history.stats,
-        )
+        // Inspections can resize the scene without advancing history. Keep
+        // the last sample's dimensions in History for its resize check.
+        let history = self
+            .temporal
+            .as_ref()
+            .map_or_else(TemporalStats::default, |pass| pass.history.stats);
+        TemporalStats {
+            scene: [self.target.width, self.target.height],
+            output: [self.configuration.width, self.configuration.height],
+            ..history
+        }
     }
 
     /// Preview motion vectors on the canvas while keeping the temporal
