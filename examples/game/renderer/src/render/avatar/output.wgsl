@@ -51,12 +51,7 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     let immersed=mix(color,vec3(.11,.45,.45),.21*wet);
     let hit=mix(immersed,vec3(.99,.82,.57),.75*u.custom[3].x);
     var coverage=value.a;
-    if kind==5. || kind==6. {
-        // Four samples know only quarters. Spread some of what is between them, in every
-        // frame of a still picture to other pixels.
-        let grain=fract(52.9829189*fract(dot(floor(fragment_surface.clip.xy),vec2(.06711056,.00583715)))+grain_turn());
-        coverage=floor(vesper_coverage*4.+.2+.6*grain)*.25;
-    }
+    if kind==5. || kind==6. {coverage=vesper_quarters(vesper_coverage);}
     if kind==4. {coverage=vesper_coverage;}
     if kind==7. {coverage=.62;}
     return of_room(vec4(mix(hit,u.fog_color.rgb,fog),coverage));

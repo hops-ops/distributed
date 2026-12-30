@@ -76,7 +76,7 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface{
             let place=spot(map,s.position,out);
             if place.lit>=0. {open+=much*place.lit; continue;}
             // Four of them, and each so wide that nobody sees an edge.
-            open+=much*open_around(map,place,.5*u.shadow_filters[i].x,4.);
+            open+=much*open_around(map,place,.5*u.shadow_filters[i].x,select(4.,1.,hairy));
         }
     }
     let v=open/around;

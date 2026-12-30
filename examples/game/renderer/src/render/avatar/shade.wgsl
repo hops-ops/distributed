@@ -74,19 +74,26 @@ fn vesper_ribbon_hairs(s:VertexOut)->vec2<f32> {
     return vec2(min(sum.x,1.),tone/(1.+3.*count*count*reach*reach));
 }
 
+// Four samples know only quarters. Spread some of what is between them, in every
+// frame of a still picture to other pixels.
+fn vesper_quarters(part:f32)->f32 {
+    let grain=fract(52.9829189*fract(dot(floor(fragment_surface.clip.xy),vec2(.06711056,.00583715)))+grain_turn());
+    return floor(part*4.+.2+.6*grain)*.25;
+}
+
 // The light that comes out of a place of skin but fell nearby (scatter.rs).
 var<private> vesper_glow:vec3<f32>;
 
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let kind=u.custom[7].x;
-    let grown=kind==5. && u.custom[7].y==2.;
+    let grown=kind==5. && u.custom[7].y>=2.;
     let single=s.uv.x<0. && !grown;
     // The opaque path resets alpha after its discard test. Preserve the
     // filtered mask for multisample coverage in the output hook.
     vesper_coverage=base.a;
     // The locks are cut at the same place as in any other viewer, but smoothly.
     if kind==4. {vesper_coverage=clamp((base.a-.38)/max(fwidth(base.a),.02)+.5,0.,1.);}
-    if kind==5. || kind==6. {
+    if (kind==5. && !grown) || kind==6. {
         // Ribbons are a fraction of a pixel wide where a pixel is a millimetre
         // or more. The solid hair and the painted brows are enough there.
         let pixel=min(length(dpdx(s.view_position)),length(dpdy(s.view_position)));
@@ -100,7 +107,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var hairs=vec2(0.);
     if grown {
         hairs=vesper_ribbon_hairs(s);
-        vesper_coverage=hairs.x;
+        vesper_coverage=vesper_quarters(hairs.x);
+        // Much of a ribbon is between its hairs or past their ends, and needs no light.
+        if vesper_coverage==0. {discard;}
         receiver_normal=(vec4(s.tangent.xyz,0.)*u.view).xyz;
     }
     let pigment=u.custom[6];
@@ -177,18 +186,17 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let tint=srgb_input(pigment.rgb);
         color=tint*shade*select(1.,.73,pigment.w==5.);
         if kind==4. || kind==5. {
-            vesper_strands=vesper_fibers(s.uv)*u.custom[7].y;
+            if grown {vesper_strands=1.8*hairs.y;} else {vesper_strands=vesper_fibers(s.uv)*u.custom[7].y;}
             // Tight curls scatter in multiple directions. The locs have a
             // helically banded grain around each guide instead of long streaks.
             let cut=u.custom[8].w;
-            if cut==7. || cut==9. || cut==12. {
+            if !grown && (cut==7. || cut==9. || cut==12.) {
                 let close=u.custom[7].y;
                 let arc=vec2(s.uv.x,s.uv.y*2.);
                 let coil=vesper_noise(arc*vec2(39.,80.))-.5;
                 let crimp=sin(205.*s.uv.y+18.*s.uv.x+3.*coil);
                 vesper_strands=.34*vesper_strands+close*(.73*coil+.14*crimp);
             }
-            if grown {vesper_strands=1.8*hairs.y;}
             let depth=1.-.29*(1.-smoothstep(.0,.18,s.uv.y));
             let value=mix(shade,.62+shade*.36,.35);
             color=tint*value*depth*exp(vesper_strands*1.06);
@@ -198,7 +206,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             color*=mix(.4,1.,vesper_facing);
             if grown {color*=.72;}
             if kind==4. && u.custom[7].y==2. {
-                if cut!=12. {vesper_facing=.15;}
+                if cut!=12. {
+                    vesper_facing=.15;
+                    // One that faces the lamp is a stripe between darker hairs.
+                    color=min(color,tint*.75);
+                }
                 // Not at the ends, where the hair spreads.
                 vesper_coverage*=smoothstep(.06,.16,s.uv.y+.06*vesper_strands);
                 if cut!=12. {vesper_coverage*=1.-smoothstep(.75,.92,s.uv.y+.1*vesper_strands);}

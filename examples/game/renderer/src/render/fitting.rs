@@ -108,10 +108,14 @@ const ALONE: f64 = 1200.;
 const REST: f64 = 600.;
 
 /// With a smaller budget of pixels than that, the figure moves without the depth of its fill
-/// light: four of the six shadow maps, and most of what a pixel costs. It also has the hair
-/// of the pit then, until it comes to rest: frames without all that are fast, and say nothing
-/// about a frame with it. Every hair of a new haircut grows at that rest.
+/// light: four of the six shadow maps, and most of what a pixel costs. It also has half of
+/// the hair then. Both until it comes to rest: frames without all that are fast, and say
+/// nothing about a frame with it.
 const PLAIN: u32 = 1_100_000;
+
+/// While the figure moves it has all of its hairs only where a pixel is so many metres wide.
+/// With wider pixels it has fewer: they would only flicker. A still picture has them all.
+const HAIR: f64 = 0.00022;
 
 /// Focal lengths in millimetres, on film 24 mm high: for a whole figure, and for a face.
 /// A face from close by has a large nose and no ears.
@@ -255,9 +259,13 @@ impl PitRenderer {
         )));
         let turntable = scene.insert(NodeKind::Group);
         let mut actor = |i| {
-            models
+            let mut actor = models
                 .spawn(scene, turntable, i, true, &programs)
-                .map_err(js)
+                .map_err(js)?;
+            if !software {
+                actor.portrait();
+            }
+            Ok::<_, JsValue>(actor)
         };
         let actors = [actor(0)?, actor(1)?];
         Ok(FittingRoom {
@@ -515,7 +523,6 @@ impl FittingRoom {
         );
         let moving = pace > 0.;
         self.plain = moving && (self.plain || self.budget < PLAIN);
-        self.actors[index].portrait(!self.software && !self.plain);
         self.actors[index]
             .update(
                 scene,
@@ -577,6 +584,14 @@ impl FittingRoom {
         let focal = WHOLE + (FACE - WHOLE) * zoom;
         let away = focal / WHOLE;
         let half = distance * (12. / WHOLE);
+        if !self.software {
+            let budget = if moving { self.budget } else { u32::MAX };
+            let pixel = 2. * half / f64::from(lens::corner(pixels, budget)[1]);
+            let some = if self.plain { 0.5 * HAIR } else { HAIR } / pixel;
+            // The rest of them grow while the figure comes to rest.
+            let hairs = some.clamp(0.2, 1.).powf(pace);
+            self.actors[index].thin(scene, hairs).map_err(js)?;
+        }
         let from = target
             + Vector3::new(
                 0.,

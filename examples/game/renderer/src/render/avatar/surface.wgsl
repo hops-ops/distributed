@@ -198,13 +198,14 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let kind=u.custom[7].x;
     let near=u.custom[7].y;
     // A ribbon of hair has its direction in the normal (src/hair.rs).
-    let grown=kind==5. && near==2.;
+    let grown=kind==5. && near>=2.;
+    hairy=grown;
     let normal=normalize(select(s.normal,s.tangent.xyz,grown));
     if grown {m.normal=normal;}
     // The whole locks cast the shadows, and these hairs lie inside. Look for the lamps
     // from the outside of a lock.
     var outside=s;
-    if near==2. {outside.position+=.004*receiver_normal;}
+    if near>=2. {outside.position+=.004*receiver_normal;}
     let view=normalize(-s.view_position);
     let photo=EMISSIVE_MAP && (kind==1. || kind==3.);
     // The material sampled a tile of pores. Up close the skin has its own below.
@@ -218,6 +219,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let fres=1.-clamp(dot(m.normal,view),0.,1.);
     let color=vesper_film.color;
     var through=vec3(0.);
+    var sky=vec3(0.);
+    var lit=vec3(0.);
     if kind==1. || kind==3. {
         let scattered=vesper_own.r<1.;
         flesh=!scattered;
@@ -307,15 +310,29 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             let thin=.35*fres*fres;
             var sheen=vec3(0.);
             for(var i=0u;i<light_count();i++) {
+                let l=(u.view*vec4(u.light_position[i].xyz,0.)).xyz;
+                if light_type(i)==3. {
+                    sky=mix(u.light_params[i].xyz,u.light_color[i].rgb,.5*dot(m.normal,l)+.5);
+                }
                 if vesper_key(i) {
-                    let l=(u.view*vec4(u.light_position[i].xyz,0.)).xyz;
                     var light=u.light_color[i].rgb;
                     if near>0. {light=transform_light_color(outside,i,light);}
                     let facing=dot(m.normal,l);
+                    // The engine only draws these hairs (template.rs). Here is what it adds
+                    // for the rest of the hair, without looking for each lamp again.
+                    if grown {
+                        let half=normalize(l+view);
+                        let edge=.04+.96*exp2((-5.55473*dot(view,half)-6.98316)*dot(view,half));
+                        let nl=clamp(facing,0.,1.);
+                        let nv=clamp(dot(m.normal,view),0.,1.);
+                        lit+=light*nl*(color+.5*edge/max(nl+nv,1.e-6))/3.14159265;
+                        let back=pow(clamp(dot(view,-normalize(l+.2*m.normal)),0.,1.),3.);
+                        lit+=light*.7*(back+.01)*vec3(.047,.032,.015)*sqrt(color);
+                    }
                     sheen+=light*vesper_strand(strand,view,l,color,wide,smoothstep(-.2,.7,facing),thin);
                     // From a lamp behind the head, light goes from hair to hair, and out at the
                     // edge in all directions: the scattering of Karis 2016, for that alone.
-                    if near==2. {
+                    if near>=2. {
                         let behind=smoothstep(-.1,.7,-dot(view,l));
                         sheen+=light*1.1*behind*fres*fres*fres*smoothstep(-.1,.8,facing)*sqrt(color);
                     }
@@ -380,6 +397,12 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         }
     }
     m=without_sky(outside,m,.48);
+    if near>=2. {
+        // Of the light from all around, some goes from hair to hair: the darkest is not black.
+        let around=(sky+m.light_map)/3.14159265;
+        m.emissive+=.25*sqrt(color)*around;
+        if grown {m.backdrop=vec4(m.emissive+lit+color*around,1.);}
+    }
     // Gone before `near` switches off, 8 m away.
     let close=near*smoothstep(-8.,-5.,s.view_position.z);
     if (kind==1. || kind==3.) && near>0. {m.emissive+=close*vesper_lamps(s,m,normal,view,through);}

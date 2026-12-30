@@ -4,6 +4,7 @@ use super::{Arc, Color, NodeKind, Object3D, Quaternion, ShaderProgram};
 use crate::raptor::talons::Perch;
 use crate::wardrobe::Outfit;
 use distributed_game_three::three_rs_wasm::{
+    geometry::DrawRange,
     gltf::{import_animated, AnimatedGltf},
     material::{Material, MeshBasicMaterial, MeshStandardMaterial, Texture},
     scene::Scene,
@@ -481,12 +482,31 @@ impl Avatar {
         faces.any(|weights| weights.len() == 14 && weights[1] > 0.02)
     }
 
-    /// Draw every hair, which only the creator can pay for, or the ribbons of the pit.
-    pub(super) fn portrait(&mut self, every: bool) {
-        if self.wardrobe.portrait != every {
-            self.wardrobe.portrait = every;
-            self.outfit = None;
+    /// Have every hair, which only the creator can pay for, and not the ribbons of the pit.
+    pub(super) fn portrait(&mut self) {
+        self.wardrobe.portrait = true;
+    }
+
+    /// Draw a part of the hairs of a portrait, up to 1. Any part is an even one (hair.rs).
+    /// The fewer they are, the wider: at this power neither the tone nor the outline of the
+    /// hair changes much.
+    pub(super) fn thin(&self, scene: &mut Scene, hairs: f64) -> Result<(), String> {
+        for &id in &self.wardrobe.shown {
+            let node = scene.get_mut(id).map_err(error)?;
+            let NodeKind::Mesh(mesh) = &mut node.kind else {
+                continue;
+            };
+            if node.name.starts_with("Flyaways_") {
+                let triangles = mesh.geometry.draw_count() as f64 / 3.;
+                node.draw_range = Some(DrawRange {
+                    start: 0,
+                    count: Some((triangles * hairs) as usize * 3),
+                });
+                let properties = Arc::make_mut(&mut mesh.materials[0]).properties_mut();
+                properties.vertex_uniforms[7][1] = 1. + hairs.powf(-0.6) as f32;
+            }
         }
+        Ok(())
     }
 
     fn dress(&mut self, scene: &mut Scene, outfit: Outfit) -> Result<(), String> {
@@ -518,7 +538,7 @@ impl Avatar {
                     outfit.physique,
                 )?;
                 let kind = outfit.fabric(&node.name);
-                if kind == 5. {
+                if kind == 5. && self.wardrobe.portrait {
                     self.wardrobe.comb(&node.name, mesh)?;
                 }
                 self.wardrobe.compact_mesh(&mut mesh.geometry)?;

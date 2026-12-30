@@ -4,7 +4,11 @@ use super::super::{Attribute, BufferAttribute, BufferGeometry, Matrix4, Mesh, Ve
 use super::ears::{thickness, THICK};
 use super::{error, patterns, playback, Arc, NodeKind, Object3D, Outfit, Programs, Scene};
 use crate::hair::{Hair, Ribbons, Scalp};
-use distributed_game_three::three_rs_wasm::{gltf::GltfInstance, scene::Node};
+use distributed_game_three::three_rs_wasm::{
+    gltf::GltfInstance,
+    material::{Material, MeshBasicMaterial},
+    scene::Node,
+};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -281,27 +285,24 @@ impl Wardrobe {
         Ok(())
     }
 
-    /// The ribbons on the locks, or in a portrait every hair (src/hair.rs). The shader
-    /// draws these hairs, and needs no picture of a lock.
+    /// Every hair (src/hair.rs) for the ribbons on the locks. The shader draws these hairs,
+    /// and needs no picture of a lock. They are most of the pixels of a portrait, each many
+    /// times over: surface.wgsl has a short way to light them, and the engine adds nothing.
     pub fn comb(&self, name: &str, mesh: &mut Mesh) -> Result<(), String> {
-        let ribbons = self.template.mesh(name)?;
-        let map;
-        (mesh.geometry, map) = if self.portrait {
-            let mut last = self.template.hair.borrow_mut();
-            if last[0].0 != name {
-                last.swap(0, 1);
-            }
-            if last[0].0 != name {
-                let face = &self.template.mesh("Face")?.geometry;
-                let hair = grown(&ribbons.geometry, face, budget(name))?;
-                last[0] = (name.into(), Arc::new(hair));
-            }
-            (last[0].1.clone(), Some(self.program.white.clone()))
-        } else {
-            let map = &ribbons.materials[0].properties().map;
-            (ribbons.geometry.clone(), map.clone())
-        };
-        Arc::make_mut(&mut mesh.materials[0]).properties_mut().map = map;
+        let mut last = self.template.hair.borrow_mut();
+        if last[0].0 != name {
+            last.swap(0, 1);
+        }
+        if last[0].0 != name {
+            let ribbons = &self.template.mesh(name)?.geometry;
+            let face = &self.template.mesh("Face")?.geometry;
+            let hair = grown(ribbons, face, budget(name))?;
+            last[0] = (name.into(), Arc::new(hair));
+        }
+        mesh.geometry = last[0].1.clone();
+        let mut properties = mesh.materials[0].properties().clone();
+        properties.map = Some(self.program.white.clone());
+        mesh.materials[0] = Arc::new(Material::Basic(MeshBasicMaterial { properties }));
         Ok(())
     }
 

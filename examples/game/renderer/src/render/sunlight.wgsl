@@ -64,7 +64,7 @@ fn seen(map:i32,at:vec3<f32>,n:vec3<f32>,lamp:f32)->f32{
     let texel=1./(size*p.scale);
     // How far away is what stands in its way?
     let reach=max(max(.08,.5*lamp),2.*texel);
-    let search=select(12.,8.,STAGE);
+    let search=select(select(12.,8.,STAGE),3.,hairy);
     var gap=0.;
     var hits=0.;
     for(var k=0.;k<search;k+=1.){
@@ -80,7 +80,7 @@ fn seen(map:i32,at:vec3<f32>,n:vec3<f32>,lamp:f32)->f32{
     let soft=clamp(lamp*gap/(hits*p.deep),1.4*texel,.75*reach);
     if hits==search && soft<.5*reach {return 0.;}
     // A wide edge shows its grain.
-    return open_around(map,p,soft,select(select(16.,24.,soft>1.5*texel),8.,STAGE));
+    return open_around(map,p,soft,select(select(select(16.,24.,soft>1.5*texel),8.,STAGE),2.,hairy));
 }
 fn sunlit(at:vec3<f32>,n:vec3<f32>)->f32{
     if !RECEIVE_SHADOW {return 1.;}
@@ -116,6 +116,8 @@ var<private> translucent:bool=false;
 // Flesh carries red light a little way under the edge of a shadow, and less of
 // the green: the edge is warm, where on cloth or stone it is grey.
 var<private> flesh:bool=false;
+// Hair has a grain of its own, and nobody sees that of its shadows: few taps do.
+var<private> hairy:bool=false;
 // How much of the light of a lamp on a place of skin comes out right there. The rest comes
 // out nearby, and in the creator `vesper_scatter` adds it (avatar/scattered.wgsl).
 var<private> vesper_own:vec3<f32>=vec3(1.);

@@ -230,7 +230,23 @@ impl Hair {
         let mut dice = Dice(4099);
         hair.scalp(&locks, scalp, &mut dice);
         hair.volume(&locks, budget, &mut dice);
+        hair.spread();
         hair
+    }
+
+    /// Put the ribbons in an order in which any number of them, from the first on, is
+    /// an even part of the whole: so many of every lock, and of the short hair.
+    fn spread(&mut self) {
+        let quads = self.index.as_chunks::<6>().0;
+        let mut ribbons: Vec<_> = quads.chunk_by(|a, b| b[0] == a[1]).zip(0_u32..).collect();
+        // Steps of the golden section never crowd (Knuth, The Art of Computer
+        // Programming 3, 6.4).
+        ribbons.sort_unstable_by_key(|&(_, i)| i.wrapping_mul(2_654_435_769));
+        self.index = ribbons
+            .iter()
+            .flat_map(|(ribbon, _)| ribbon.as_flattened())
+            .copied()
+            .collect();
     }
 
     /// Fill and cover the locks. A lock should not be seen as such: hair also
@@ -526,6 +542,31 @@ mod tests {
                 assert!(values.iter().all(|x| x.is_finite()));
             }
         }
+    }
+
+    #[test]
+    fn a_part_of_the_hair_is_an_even_part() {
+        let hair = grow(5, [0., 1.], 20_000);
+        // How many triangles are on each lock.
+        let on = |index: &[u32]| {
+            index.as_chunks::<3>().0.iter().fold([0.; 5], |mut on, t| {
+                let x = hair.position[3 * t[0] as usize];
+                on[((x + 0.005) / 0.01).clamp(0., 4.) as usize] += 1.;
+                on
+            })
+        };
+        let all = on(&hair.index);
+        for part in [0.08, 0.3, 0.7] {
+            let some = on(&hair.index[..(hair.index.len() as f32 * part) as usize]);
+            for (some, all) in some.iter().zip(all) {
+                assert!((some / all / part - 1.).abs() < 0.25, "{some} of {all}");
+            }
+        }
+        // And nothing else has changed.
+        let mut corners = hair.index.clone();
+        corners.sort_unstable();
+        corners.dedup();
+        assert_eq!(corners.len(), hair.position.len() / 3);
     }
 
     #[test]

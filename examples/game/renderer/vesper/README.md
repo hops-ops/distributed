@@ -203,10 +203,17 @@ download: a guide says how long the hair on it gets, and how tightly it curls. T
 pit and the software renderer never grow it. Contrast between hairs fades where
 they are thinner than a pixel.
 
+While the figure moves, only a part of the ribbons is drawn, and each is wider. They are
+in such an order that the first of them, however many, are spread evenly over the head.
+There are the fewer the wider a pixel is: about half for a face 1,200 pixels high, and a
+fifth for a whole figure. The rest come while the figure settles, and a still has all.
+
 All lamps of the fitting room shine on this hair, and one behind the head lights up
 its edge. It casts no shadow itself: the whole locks do, 6,000 to 28,000 triangles in
 each of the six maps, and so each hair looks for the lamps from the outside of its
-lock.
+lock. A hair takes few samples of each map, for its own grain hides theirs, and
+[`surface.wgsl`](../src/render/avatar/surface.wgsl) alone lights it: without the
+engine's light for any material, a frame of a face costs about half.
 
 Both WebGPU views use alpha-to-coverage on all hair with 4× multisampling, and
 write depth, so nothing has to be sorted. Light
@@ -304,8 +311,8 @@ after you move one.
   the pit's own [frame pacing](../../../../js/src/game/frame-pacing.ts): when
   frames take longer than 36 ms, or the queue is full, a moving frame has fewer
   pixels, 1 million at the least. From there until it rests it goes without the four
-  maps of the fill as well, and with the hair of the pit. A still always has all of
-  them. A haircut that nobody has seen yet grows then, once.
+  maps of the fill as well, and with half as many hairs. A still always has all of
+  them.
 
 A shader that mirrors the lamps can ask `softbox(lamp, place, ray, rough)`: 0 is the
 key, 1 the rim and 2 a reflector of 110 × 70 cm across from the key, below the face,
