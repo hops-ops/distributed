@@ -8,6 +8,32 @@ function room(zoneId, cuts) {
 	return { row, zoneId, replica, role: 'authority' };
 }
 
+test('a blast sees the recut roof once, even if its event arrives before the mesh', () => {
+	const ground = earthUpdates(() => true, () => true);
+	const zone = room('pit.4.0', Uint8Array.of(1, 2));
+	const seen = [];
+	let roof;
+	const view = {
+		observeEarth(_seed, _x, _y, cuts) { roof = cuts; return true; },
+		blast(...hit) { seen.push({ roof, hit }); }
+	};
+	const draw = (target = view) => ground.draw(target, 3, zone.zoneId, [zone.row], () => zone);
+	draw();
+	const hit = [4, 0, -2, 4.5, -0.5];
+	ground.blast(view, ...hit);
+	zone.replica.serverTick++;
+	zone.row.fields.earth = Uint8Array.of(1, 3);
+	draw();
+	draw();
+	assert.deepEqual(seen, [{ roof: zone.row.fields.earth, hit }]);
+
+	// A remounted device gets the new mesh without replaying old dust.
+	ground.blast(view, ...hit);
+	draw({ ...view });
+	draw();
+	assert.equal(seen.length, 1);
+});
+
 test('a soil report reaches movement and aim before the mesh, including a roof-only change during replay', () => {
 	const moves = [], aims = [], meshes = [];
 	let resident = false, loaded = false;

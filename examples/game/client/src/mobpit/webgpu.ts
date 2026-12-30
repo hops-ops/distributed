@@ -971,7 +971,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	pit.on('blast', ({ x, y, z }, zone) => {
 		const room = parseRoom(zone);
 		if (!room || remounting || stopped) return;
-		if (habitats) view.blast(room[0], room[1], x, y, z);
+		if (habitats) ground.blast(view, room[0], room[1], x, y, z);
 		else if (!reduceMotion.matches) effect([worldPoint(zone, [x, y, z])], 0xffad43, 1.1, 480, undefined, [0, 0, 1]);
 		const here = parseRoom(pit.room() ?? '');
 		if (!here) return;

@@ -89,17 +89,24 @@ impl PitRenderer {
         if inner.clock.reduced {
             return Ok(());
         }
+        let ceiling = room
+            .cuts
+            .roof_at(&room.terrain.heights, [x, y])
+            .filter(|r| z < r.top - 0.04)
+            .map(|r| r.base);
         let level = room.stage([x, y]);
-        let submerged = level - z > 0.035;
+        let submerged = ceiling.is_none() && level - z > 0.035;
         let (height, size, of) = if submerged {
             let strength = (4.2 - (level - z) * 0.7).clamp(1., 4.);
             env.water.impact(&room.context, x, y, z, level, strength);
             (level, strength * 0.48, ruin::Hit::Water)
         } else {
-            (z, 2.18, ruin::Hit::Earth)
+            let size = if ceiling.is_some() { 1.48 } else { 2.18 };
+            (z, size, ruin::Hit::Earth { ceiling })
         };
+        let below = |h: f32| ceiling.map_or(h, |lid| h.min(lid - 0.12));
         let mut blows = vec![ruin::Blow {
-            at: [x, y, height + 0.1],
+            at: [x, y, below(height + 0.1)],
             size,
             normal: [0., 0., 1.],
             of,
@@ -126,7 +133,7 @@ impl PitRenderer {
                     .clamp(z - 0.18, z + 0.55)
             };
             blows.push(ruin::Blow {
-                at: [x + c * radius, y + s * radius, height],
+                at: [x + c * radius, y + s * radius, below(height)],
                 size: size * (0.44 + 0.25 * roll(2)),
                 normal: [c * 0.8, s * 0.8, 0.6],
                 of,

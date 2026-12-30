@@ -22,9 +22,18 @@ export function earthUpdates(
 ) {
 	const readings = new WeakMap<EntityReplica, Reading>();
 	const sent = new Map<string, Uint8Array>();
+	const blasts: { view: EarthView; hit: Parameters<EarthView['blast']> }[] = [];
 	let previous: EarthView | undefined;
 	let world: number | undefined;
 	let focus: string | undefined;
+
+	// An effect can arrive before the new mesh. Its debris must see
+	// the remaining ceiling, including a skylight made by this charge.
+	function blast(view: EarthView, ...hit: Parameters<EarthView['blast']>) {
+		// Four charges fill the renderer's pool of 28 puffs.
+		if (blasts.length === 4) blasts.shift();
+		blasts.push({ view, hit });
+	}
 
 	// A room can replay many unacknowledged inputs against one delta.
 	// Read the pit entity once per tick and share its bytes across replays.
@@ -75,7 +84,9 @@ export function earthUpdates(
 			if (view.observeEarth(seed, report.x, report.y, report.cuts)) sent.set(row.zoneId, report.cuts);
 		}
 		for (const id of sent.keys()) if (!visible.has(id)) sent.delete(id);
+		for (const effect of blasts) if (view === effect.view) view.blast(...effect.hit);
+		blasts.length = 0;
 	}
 
-	return { sync, draw };
+	return { sync, draw, blast };
 }
