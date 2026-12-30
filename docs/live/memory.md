@@ -1,0 +1,77 @@
+# Memory per live subscriber
+
+What the server keeps for one subscriber that is connected, has its first
+frame and waits. The scenario is the one of the [load test](README.md): one
+connection, one live query, five rows of about 100 bytes under a row policy.
+
+Resident memory of the server for each subscriber, by the load test on macOS:
+
+| Database | Subscribers | Before, bytes | Now, bytes |
+|---|---:|---:|---:|
+| SQLite | 5,000 | 176,521 | 26,234 |
+| SQLite | 20,000 | 173,687 | 23,322 |
+| Postgres | 5,000 | 173,847 | 23,511 |
+| Postgres | 20,000 | 172,969 | 22,636 |
+
+`tests/graphql/live_memory.rs` holds the figure: it counts the live heap of an
+idle subscriber over real sockets and fails when it grows past its bound.
+
+## What it is made of
+
+Heap blocks by the code that allocated them, 1,000 subscribers, release build,
+macOS. Except for the read buffer they are `malloc_history`'s sizes, which are
+rounded up: the second column adds 6 % more than the heap really holds.
+
+| Owner | Before, bytes | Now, bytes | One for each |
+|---|---:|---:|---|
+| WebSocket read buffer | 131,072 | 512 | connection |
+| async-graphql: two boxed streams, parsed document, request data | 8,300 | 7,900 | live query |
+| Protocol state: response envelope, token scope, frame queue | 9,000 | 1,900 | live query |
+| Last frame: rows as values, and their evidence | 6,300 | 0 | row held |
+| Connection and producer tasks, WebSocket session | 6,700 | 4,000 | connection, distinct read |
+| WebSocket write buffer | 2,600 | 2,600 | connection, as large as its largest frame |
+| Registry entry, frame channel, live engine index | 2,800 | 1,600 | distinct read, row held |
+| Session: the 12 headers of the upgrade request | 2,600 | 1,500 | connection |
+| Compiled plan | 1,700 | 1,200 | distinct read |
+| Socket and its I/O registration | 1,200 | 1,200 | connection |
+| Timers and channels | 400 | 400 | connection |
+
+Measured as the test does, with short rows: one more row held costs 80 bytes
+(553 before), one more live query on the same connection 12 KB (23 KB before).
+
+Resident memory is a little more than the heap: the allocator adds 3 to 4 %,
+thread stacks are 1 MB for the whole process, and what SQLite and the pools
+allocate once is spread over the subscribers. The kernel's socket buffers are
+in neither.
+
+## What keeps it small
+
+- **A read buffer the size of what clients send.** tungstenite allocates
+  128 KiB for each connection unless told otherwise. A longer message still
+  arrives: its buffer grows to its length.
+- **No frame is kept once every subscriber took it.** The producer keeps which
+  rows it showed, not the rows.
+- **A future holds nothing twice.** An `async fn` keeps the arguments it was
+  given beside the locals it moves them to, for as long as it runs.
+- **What an operation rarely has is boxed, and its session is shared** by the
+  connection and all its operations.
+
+## What would make it smaller
+
+In the order of what they are worth here:
+
+1. **tungstenite.** The write buffer never shrinks, so a connection keeps the
+   size of its largest frame. Freeing it once written is a change there.
+2. **async-graphql.** Its stream for a subscription keeps room for the request
+   preparation that finished before the first frame. That future is 1.9 KB of
+   the stream's 2.5 KB; boxing it is a change there.
+3. **One task per live query** besides the connection's: about 0.9 KB.
+
+## What an idle connection costs over time
+
+Two tasks (the connection and the producer of its read) and two timers: the
+ping and the connection's maximum lifetime. A credential that expires adds a
+third. Nothing polls. The server pings every `idle_timeout / 3`, 20 seconds by
+default, so a million connections are 50,000 pings written and 50,000 pongs
+read each second. A longer `WebsocketLimits::idle_timeout` lowers that, and
+notices a vanished client later.

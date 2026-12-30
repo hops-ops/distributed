@@ -78,16 +78,29 @@ struct LiveResumeTokenMaterial<'a> {
     position: String,
 }
 
+/// What every token an accumulator issues is bound to besides its own
+/// material: the cache scope (itself a MAC over every authorization input of
+/// the request) and the schema hash. Two accumulators with the same scope and
+/// codec issue identical query and live tokens.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct TokenScope {
+    cache_scope: OpaqueProtocolToken,
+    schema_hash: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct ProtocolResponseAccumulator {
     inner: Arc<ProtocolResponseState>,
 }
 
+/// A live subscription holds one of these for as long as it is open, so what
+/// it does not use is boxed and what it has delivered is freed.
 #[derive(Debug)]
 struct ProtocolResponseState {
     envelope: Mutex<DistributedEnvelopeV1>,
-    projection_request:
-        Mutex<Option<crate::graphql::projection_delta::runtime::ProtocolProjectionRequestSeed>>,
+    projection_request: Mutex<
+        Option<Box<crate::graphql::projection_delta::runtime::ProtocolProjectionRequestSeed>>,
+    >,
     query_snapshot_scope: Mutex<Option<OpaqueProtocolToken>>,
     requested_live_resume: Mutex<RequestedLiveResume>,
     /// `None` is one-shot HTTP execution. `Some` is a stream FIFO containing
@@ -96,7 +109,7 @@ struct ProtocolResponseState {
     dispatch_claimed: Mutex<bool>,
     codec: ProtocolTokenCodec,
     #[cfg(feature = "gateway")]
-    gateway: Mutex<Option<crate::graphql::delivery::GatewayCapture>>,
+    gateway: Mutex<Option<Box<crate::graphql::delivery::GatewayCapture>>>,
 }
 
 impl ProtocolResponseAccumulator {
@@ -116,25 +129,25 @@ impl ProtocolResponseAccumulator {
         }
     }
 
-    /// What every token this accumulator issues is bound to besides its own
-    /// material: the cache scope (itself a MAC over every authorization input
-    /// of the request) and the schema hash. Two accumulators with the same
-    /// scope and codec issue identical query and live tokens.
-    pub(crate) fn token_scope(&self) -> Result<(String, String), ProtocolAccumulatorError> {
-        self.with_envelope(|envelope| {
-            (
-                envelope.cache_scope.as_str().to_owned(),
-                envelope.schema_hash.clone(),
-            )
+    pub(crate) fn token_scope(&self) -> Result<TokenScope, ProtocolAccumulatorError> {
+        self.with_envelope(|envelope| TokenScope {
+            cache_scope: envelope.cache_scope.clone(),
+            schema_hash: envelope.schema_hash.clone(),
         })
     }
 
-    /// A fresh accumulator that issues exactly this one's tokens and shares
-    /// none of its response state: what a shared live execution evidences
-    /// with, so no subscriber's accumulator is touched by another's frame.
-    pub(crate) fn issuer(&self) -> Result<Self, ProtocolAccumulatorError> {
-        let envelope = self.with_envelope(Clone::clone)?;
-        Ok(Self::new(envelope, self.inner.codec.clone()))
+    /// A fresh accumulator that issues the tokens of `scope` and has no
+    /// response of its own: what a shared live execution evidences with, so no
+    /// subscriber's accumulator is touched by another's frame.
+    pub(crate) fn issuer(scope: &TokenScope, codec: ProtocolTokenCodec) -> Self {
+        let TokenScope {
+            cache_scope,
+            schema_hash,
+        } = scope.clone();
+        Self::new(
+            DistributedEnvelopeV1::new(schema_hash, "", cache_scope, None),
+            codec,
+        )
     }
 
     pub(crate) fn bind_projection_request(
@@ -149,7 +162,7 @@ impl ProtocolResponseAccumulator {
         if existing.is_some() {
             return Err(ProtocolAccumulatorError::IncomparableProjectionRequest);
         }
-        *existing = Some(request);
+        *existing = Some(Box::new(request));
         Ok(())
     }
 
@@ -913,8 +926,8 @@ impl ProtocolResponseAccumulator {
             .lock()
             .map_err(|_| ProtocolAccumulatorError::Poisoned)?;
         match &envelope.command {
-            None => envelope.command = Some(command),
-            Some(existing) if existing == &command => {}
+            None => envelope.command = Some(Box::new(command)),
+            Some(existing) if **existing == command => {}
             Some(_) => return Err(ProtocolAccumulatorError::MultipleCommands),
         }
         Ok(())
@@ -986,7 +999,7 @@ impl ProtocolResponseAccumulator {
             .inner
             .gateway
             .lock()
-            .map_err(|_| ProtocolAccumulatorError::Poisoned)? = Some(capture);
+            .map_err(|_| ProtocolAccumulatorError::Poisoned)? = Some(Box::new(capture));
         Ok(())
     }
     #[cfg(feature = "gateway")]
@@ -1030,7 +1043,11 @@ impl ProtocolResponseAccumulator {
                 .lock()
                 .map_err(|_| ProtocolAccumulatorError::Poisoned)?;
             match frames.as_mut() {
-                Some(frames) => frames.pop_front().unwrap_or_else(|| envelope.clone()),
+                Some(frames) => {
+                    let frame = frames.pop_front();
+                    frames.shrink_to_fit();
+                    frame.unwrap_or_else(|| envelope.clone())
+                }
                 None => envelope.clone(),
             }
         };

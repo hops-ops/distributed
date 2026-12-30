@@ -165,6 +165,12 @@ tonic = { version = "0.14", default-features = false, features = ["router", "tra
 rsa = "0.9"
 rand = "0.8"
 
+# A target of its own beside `graphql`: it counts a whole process's heap.
+[[test]]
+name = "live_memory"
+path = "tests/graphql/live_memory.rs"
+required-features = ["graphql", "sqlite"]
+
 # Whole houses take a quarter of an hour to test without it.
 [profile.dev.package]
 distributed_game_world = { opt-level = 3 }

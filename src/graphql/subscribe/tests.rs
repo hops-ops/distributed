@@ -8,9 +8,13 @@ use futures_util::{FutureExt, StreamExt};
 use super::*;
 use crate::graphql::protocol::{DistributedLiveCursor, ProtocolTokenCodec, ProtocolTokenPurpose};
 
+/// Carried by every frame, so its count is the number of frames in memory.
+type Payload = Arc<()>;
+
 /// The data a read sees, and what its executions did.
 #[derive(Clone, Default)]
 struct Store {
+    payload: Arc<Payload>,
     data: Arc<AtomicU64>,
     fail: Arc<AtomicBool>,
     executions: Arc<AtomicUsize>,
@@ -21,6 +25,10 @@ struct Store {
 impl Store {
     fn executions(&self) -> usize {
         self.executions.load(Ordering::SeqCst)
+    }
+
+    fn frames_held(&self) -> usize {
+        Payload::strong_count(&self.payload) - 1
     }
 
     fn set(&self, data: u64) {
@@ -48,9 +56,10 @@ fn cursor(data: u64) -> RequestedLiveResume {
 }
 
 impl LiveRead for Counted {
-    type Meta = u64;
+    type Meta = Payload;
+    type Held = ();
 
-    async fn execute(&self, _resume: RequestedLiveResume) -> LiveResult<u64> {
+    async fn execute(&self, _resume: RequestedLiveResume) -> LiveResult<(LiveFrame<Payload>, ())> {
         let store = &self.store;
         store.executions.fetch_add(1, Ordering::SeqCst);
         let now = store.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
@@ -64,7 +73,7 @@ impl LiveRead for Counted {
         if store.fail.load(Ordering::SeqCst) {
             return Err(async_graphql::Error::new("boom"));
         }
-        Ok(LiveFrame {
+        let frame = LiveFrame {
             value: Value::from(data),
             hash: data,
             next: if self.resumable {
@@ -72,11 +81,12 @@ impl LiveRead for Counted {
             } else {
                 RequestedLiveResume::Absent
             },
-            meta: data,
-        })
+            meta: Payload::clone(&store.payload),
+        };
+        Ok((frame, ()))
     }
 
-    fn touched_by(&self, _last: &LiveFrame<u64>, change: &ReadModelChange) -> bool {
+    fn touched_by(&self, _held: &(), change: &ReadModelChange) -> bool {
         change.tables.is_empty() || change.tables.contains("t")
     }
 }
@@ -305,6 +315,36 @@ async fn a_slow_subscriber_skips_to_the_latest_frame_without_stalling_others() {
     assert_eq!(next_value(&mut slow).await, 3);
     assert_eq!(store.executions(), 5);
     assert!(slow.next().now_or_never().is_none());
+}
+
+/// An idle subscriber pays for its frame for as long as it stays connected,
+/// so nothing may keep one that everybody has taken.
+#[tokio::test(start_paused = true)]
+async fn a_frame_is_dropped_once_every_subscriber_took_it() {
+    let (hub, registry, store) = (ChangeHub::new(), registry(8), Store::default());
+    let mut first = follow(&registry, &hub, "q", &store);
+    assert_eq!(next_value(&mut first).await, 0);
+    settle().await;
+    assert_eq!(store.frames_held(), 0, "the only subscriber took it");
+
+    let mut second = follow(&registry, &hub, "q", &store);
+    assert_eq!(next_value(&mut second).await, 0);
+    store.set(1);
+    touch(&hub);
+    assert_eq!(next_value(&mut first).await, 1);
+    settle().await;
+    assert_eq!(store.frames_held(), 1, "the second has not taken it yet");
+    assert_eq!(next_value(&mut second).await, 1);
+    settle().await;
+    assert_eq!(store.frames_held(), 0);
+
+    // One that leaves without taking its frame does not keep it either.
+    store.set(2);
+    touch(&hub);
+    assert_eq!(next_value(&mut first).await, 2);
+    drop(second);
+    settle().await;
+    assert_eq!(store.frames_held(), 0);
 }
 
 #[tokio::test(start_paused = true)]

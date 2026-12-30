@@ -22,24 +22,25 @@ fn nothing() -> ExtractedQueryEvidence {
 
 impl LiveRead for Page {
     type Meta = ();
+    type Held = HeldRows;
 
-    async fn execute(&self, _: RequestedLiveResume) -> LiveResult<()> {
+    async fn execute(&self, _: RequestedLiveResume) -> LiveResult<(LiveFrame<()>, HeldRows)> {
         let execution = self.executions.fetch_add(1, Ordering::SeqCst) as u64;
-        Ok(LiveFrame {
+        let frame = LiveFrame {
             value: Value::from(execution),
             hash: execution,
             next: RequestedLiveResume::Absent,
             meta: (),
-        })
+        };
+        Ok((frame, self.read.hold(&nothing()).unwrap()))
     }
 
-    fn touched_by(&self, _: &LiveFrame<()>, change: &ReadModelChange) -> bool {
-        let held = self.read.hold(&nothing()).unwrap();
-        self.read.touched_by(&held, change)
+    fn touched_by(&self, held: &HeldRows, change: &ReadModelChange) -> bool {
+        self.read.touched_by(held, change)
     }
 
-    fn interest(&self, _: &LiveFrame<()>) -> Interest {
-        self.read.interest(&self.read.hold(&nothing()).unwrap())
+    fn interest(&self, held: &HeldRows) -> Interest {
+        self.read.interest(held)
     }
 }
 

@@ -7,6 +7,7 @@
 //! needs.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Key used by [`Session::user_id`].
 ///
@@ -86,7 +87,9 @@ pub(crate) const HOST_CLAIM_PREFIX: &str = "x-distributed-";
 /// it; treat the request body as never trustworthy for identity.
 #[derive(Debug, Clone, Default)]
 pub struct Session {
-    variables: HashMap<String, String>,
+    /// Shared by clones until one changes: every operation of a connection
+    /// carries its session for as long as it runs.
+    variables: Arc<HashMap<String, String>>,
 }
 
 impl Session {
@@ -97,7 +100,9 @@ impl Session {
 
     /// Create a session from a map of variables.
     pub fn from_map(variables: HashMap<String, String>) -> Self {
-        Self { variables }
+        Self {
+            variables: Arc::new(variables),
+        }
     }
 
     /// Get the user ID under the convenience key [`USER_ID_KEY`].
@@ -149,12 +154,12 @@ impl Session {
 
     /// Set a session variable.
     pub fn set(&mut self, key: impl Into<String>, value: impl Into<String>) {
-        self.variables.insert(key.into(), value.into());
+        Arc::make_mut(&mut self.variables).insert(key.into(), value.into());
     }
 
     /// Remove a variable, returning its value.
     pub fn remove(&mut self, key: &str) -> Option<String> {
-        self.variables.remove(key)
+        Arc::make_mut(&mut self.variables).remove(key)
     }
 
     /// Whether `key` is set.

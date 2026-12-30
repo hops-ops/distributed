@@ -11,7 +11,9 @@ use crate::gateway::{
     },
     BindingKind, DeliveryCapabilities, Forwarding, GraphqlCapabilities, GraphqlExecutor,
 };
-use crate::graphql::http::{graphql_router_composed, GraphqlOperationFilter};
+use crate::graphql::http::{
+    graphql_router_composed, GraphqlOperationFilter, WEBSOCKET_READ_BUFFER_BYTES,
+};
 use crate::graphql::GraphqlEngine;
 use axum::{
     extract::{
@@ -28,6 +30,11 @@ use tokio_tungstenite::{
     WebSocketStream,
 };
 use tower::ServiceExt;
+
+/// The read buffer of a WebSocket to an origin, as
+/// [`WEBSOCKET_READ_BUFFER_BYTES`] is a client's. Results arrive on it, so one
+/// read takes more.
+pub(super) const UPSTREAM_READ_BUFFER_BYTES: usize = 4 << 10;
 
 /// Complete embedded executor, with explicit capabilities and extension
 /// registration. The executor owns the composed schema and authorization.
@@ -571,6 +578,7 @@ async fn remote_websocket(
     let mut response = upgrade
         .protocols([protocol.name()])
         .max_message_size(max_message)
+        .read_buffer_size(WEBSOCKET_READ_BUFFER_BYTES)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
             let _ = tokio::time::timeout(lifetime, async move {
@@ -582,7 +590,8 @@ async fn remote_websocket(
                     Role::Client,
                     Some(
                         tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
-                            .max_message_size(Some(max_message)),
+                            .max_message_size(Some(max_message))
+                            .read_buffer_size(UPSTREAM_READ_BUFFER_BYTES),
                     ),
                 )
                 .await;

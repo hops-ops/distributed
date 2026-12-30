@@ -173,7 +173,8 @@ async fn connect(
         Role::Client,
         Some(
             tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
-                .max_message_size(Some(inner.options.limits.request_body_bytes)),
+                .max_message_size(Some(inner.options.limits.request_body_bytes))
+                .read_buffer_size(super::graphql::UPSTREAM_READ_BUFFER_BYTES),
         ),
     )
     .await;
@@ -705,6 +706,7 @@ pub(super) async fn upgrade_embedded(
     upgrade
         .protocols([protocol.name()])
         .max_message_size(execution.inner.options.limits.request_body_bytes)
+        .read_buffer_size(crate::graphql::http::WEBSOCKET_READ_BUFFER_BYTES)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
             let _ = tokio::time::timeout(
