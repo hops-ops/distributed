@@ -850,9 +850,89 @@ Before acceptance the signal cancels dispatch. After finite acceptance it
 rejects only that caller's `receipt.projected` wait; the optimistic layer and
 internal causal tracking remain active, and `receipt.status()` stays available.
 
-## Diagnostics
+## Offline use
 
-The replica is memory-only: nothing is written to browser storage.
+The replica is memory-only: nothing is written to browser storage. An
+application can opt in to keep a copy, so that a page that was open before can
+be opened again without a network and shows what its user last saw. In the
+layout that provides the client:
+
+```svelte
+<script lang="ts">
+  import { openOffline, type OfflineState } from '@hops-ops/distributed/offline';
+
+  const client = provideDistributed({ /* as before */ });
+  const user = $derived(data.session?.user.id ?? null);
+  let offline = $state.raw<OfflineState>();
+
+  $effect(() => {
+    const copy = openOffline(client.replica, {
+      user,                                  // whose copy; null deletes it
+      models: ['todos'],                     // the tables that may be stored
+      lifetimeMs: 7 * 24 * 60 * 60 * 1000    // how long after the last answer
+    });
+    const stop = copy.subscribe((state) => (offline = state));
+    return () => {
+      stop();
+      copy.destroy();
+    };
+  });
+</script>
+
+{#if offline?.unconfirmed}
+  <p role="status">You are seeing a copy from your last visit.</p>
+{/if}
+```
+
+There is no default for any of the three. What they mean:
+
+- **Models.** A query is stored only if every table it reads, at any depth, is
+  listed (by its name in `#[table("…")]`). One nested relation to another table
+  keeps the whole query off the disk. A filter or a row policy that looks at
+  another table does not count as reading it: only the rows the query shows are
+  stored, with the variables it was called with.
+- **User.** The copy opens only for the user it was stored for; for another one
+  it is deleted. Use a stable, unique id from the same source as the
+  credential. `null` means signed out, not "not known yet": call `openOffline`
+  once you know. `copy.signOut()` deletes the copy at once, in every tab, and
+  rejects if it could not.
+- **Lifetime.** Each query is shown until `lifetimeMs` after the server last
+  answered it, and then deleted. Reading it offline does not extend this.
+
+While `unconfirmed` is true no server has confirmed the copy. A query shown
+from it is `complete` and `stale`, and its `status` is `error` once the request
+failed, so show data by `complete`, not by `status`. A query that was never
+loaded, or is not stored, is not `complete`; do not show its list as empty.
+Commands are refused, as they are before any first answer. The first
+answer under the same scope confirms the copy. Under another scope, or when
+the server refuses the credential (401, 403), the copy is deleted and `offline`
+is off. A changed schema deletes it too (`schema-changed`), and a new copy
+begins.
+
+Only confirmed rows are stored, never a command's prediction. One tab saves for
+all of them. Where the browser cannot store (no IndexedDB, Web Locks or
+BroadcastChannel, a private window, a full disk), `offline.status` is `off`,
+`reason` and `error` say why, and the application goes on without a copy. Web
+Locks need HTTPS or `localhost`.
+
+What the application has to bring:
+
+- a service worker that serves the page itself without a network. Let it cache
+  the scripts and a shell without user data. A server-rendered page holds rows,
+  which in a service worker's cache are outside all of these rules;
+- the user's id without a network, for example remembered at sign-in and
+  forgotten at sign-out;
+- a `getAuth` that resolves without a network. One that rejects closes the
+  authorization, and with it the copy on the screen.
+
+**The copy is not encrypted.** Everyone who can use the browser profile or read
+its files can read it, and so can every script of the same origin, which can
+change it as well: the change is shown, as `unconfirmed`, until the server
+answers. The copy of a user who never comes back stays on the disk until a page
+of the application opens there again. Do not list tables that must never be
+found on a shared computer.
+
+## Diagnostics
 
 Diagnostics are opt-in:
 
@@ -1124,8 +1204,9 @@ advance index clocks/vectors, observations, live resume, or optimistic
 confirmation. Independently valid record clocks remain usable.
 
 OIDC credentials authorize transport requests; decoded client claims never
-create cache authority. GraphQL remains the API and command proxy layer, while
-the service's SQL read models remain authoritative.
+create cache authority, and neither does a stored [offline copy](#offline-use).
+GraphQL remains the API and command proxy layer, while the service's SQL read
+models remain authoritative.
 
 Normative architecture and API decisions live in the Distributed GitKB,
 including `specs/query-layer/v1/cache-engine`. They are intentionally not
@@ -1140,6 +1221,8 @@ duplicated as decision documents in this package.
 - `@hops-ops/distributed/replica/lazy` — `createLazyReplicaCommandRuntime`
   only, so a client that loads commands on demand (the generated lazy
   `commands.ts`) keeps eager command exports out of its first import graph.
+- `@hops-ops/distributed/offline` — `openOffline`, the opt-in stored copy for
+  [offline use](#offline-use).
 - `@hops-ops/distributed/diagnostics` — redacted support snapshots and artifact
   inspection.
 - `@hops-ops/distributed/sveltekit` — Svelte stores, island SSR composition,
