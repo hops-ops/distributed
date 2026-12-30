@@ -40,7 +40,7 @@ test('Coppercross windows, wet streets and fog agree with exhaustive lighting', 
 				const rx = 20, ry = -60, x = rx * roomSize, y = ry * roomSize;
 				r.setReducedMotion(true);
 				r.setDaylight(22.1, 0.36, 0, false);
-				r.setWeather(2);
+				r.setWeather(1); // Rain
 				r.setFocus(defaultSeed, rx, ry);
 				r.setFollow(x, 2, y, 4000);
 				r.setCamera(-Math.PI / 2, 1.42, 6.5);
