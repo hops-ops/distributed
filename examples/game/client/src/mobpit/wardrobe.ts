@@ -1,6 +1,6 @@
 import { playerFields, type WardrobeEvent } from '#mobpit';
 import type { MobPitClient } from './client.ts';
-import { FramePacing } from './frame-pacing.ts';
+import { FramePacing } from '@hops-ops/distributed/game';
 import { complete } from './pipelines.ts';
 import {
 	choose, cutHair, features, figures, finds, fittingFrames, haircut, itemIndex, itemName, measure, presets, read,

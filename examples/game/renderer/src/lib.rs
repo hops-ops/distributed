@@ -102,6 +102,8 @@ mod avatar_ears;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/avatar/keys.rs"]
 mod avatar_keys;
+#[cfg(any(target_arch = "wasm32", test))]
+mod bough;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/environment/deposits.rs"]
 mod deposits;
@@ -121,8 +123,6 @@ mod render;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/clip/shadow.rs"]
 mod shadow;
-#[cfg(any(target_arch = "wasm32", test))]
-mod synth6k_pack;
 #[cfg(any(target_arch = "wasm32", test))]
 mod textures;
 #[cfg(all(test, not(target_arch = "wasm32")))]

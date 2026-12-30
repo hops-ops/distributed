@@ -17,8 +17,9 @@
     "test:water": "node scripts/check-water-passages.mjs",
     "test:arrival": "node --test tests/mobpit-arrival-browser.mjs",
     "test:streaming": "npm run test:arrival",
-    "test:fallback": "node --test --test-concurrency=1 tests/mobpit-room-worker-browser.mjs tests/mobpit-webgpu-recovery-browser.mjs",
+    "test:fallback": "node --test --test-concurrency=1 tests/mobpit-room-worker-browser.mjs tests/mobpit-webgpu-recovery-browser.mjs tests/mobpit-fallback-earth-browser.mjs",
     "test:webgpu": "node --test --test-concurrency=1 tests/mobpit-*-browser.mjs",
+    "perf:metal": "MOBPIT_WEBGPU_REQUIRED=1 MOBPIT_WEBGPU_SWIFTSHADER=0 node tests/mobpit-webgpu-perf.mjs metal",
     "perf:webgpu": "node tests/mobpit-webgpu-perf.mjs",
     "test:webgpu-channel": "node --test tests/mobpit-webgpu-channel.mjs",
     "test:webgpu-parity": "node --test --test-concurrency=1 tests/mobpit-webgpu-parity.mjs tests/three-scene-browser.mjs"

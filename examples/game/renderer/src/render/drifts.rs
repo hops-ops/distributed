@@ -1,8 +1,12 @@
 //! The snow on the walls and buildings of a room, laid when it first snows and again
 //! where something broke.
 use super::*;
-use crate::architecture::blanket::{Blanket, Top};
+use crate::architecture::{
+    bank,
+    blanket::{Blanket, Field, Top},
+};
 use distributed_game_three::three_rs_wasm::material::MeshStandardMaterial;
+use game_sim::mobpit::earth::Excavation;
 
 /// How much of the ground has to lie under snow for a blanket to show (blanket.wgsl).
 const LEAST: f32 = 0.35;
@@ -40,8 +44,12 @@ pub(super) async fn material(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Arc<Ma
 pub(super) struct Drifts {
     /// What of its walls and gates it may lie on.
     walls: Vec<Top>,
-    /// With what of the building gone it was laid.
-    laid: Option<Vec<u8>>,
+    /// Where walls, gates and stems come out of the ground.
+    feet: Vec<u32>,
+    /// With what of the building and the ground gone it was laid.
+    laid: Option<(Vec<u8>, Excavation)>,
+    /// Where it lies against something.
+    banks: Vec<[f32; 2]>,
     node: Option<Object3D>,
 }
 
@@ -50,19 +58,22 @@ fn gone(ruin: Option<&ruin::Ruin>) -> &[u8] {
 }
 
 impl Drifts {
-    pub fn on(walls: Vec<Top>) -> Self {
+    pub fn on(walls: Vec<Top>, feet: Vec<u32>) -> Self {
         Self {
             walls,
+            feet,
             laid: None,
+            banks: Vec::new(),
             node: None,
         }
     }
 
     /// Show it under so much snow. Returns whether it has to be laid first.
     pub fn show(
-        &self,
+        &mut self,
         gpu: &mut GpuApp,
         ruin: Option<&ruin::Ruin>,
+        cuts: &Excavation,
         cover: f32,
     ) -> Result<bool, String> {
         let lies = cover > LEAST;
@@ -70,7 +81,15 @@ impl Drifts {
             let node = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
             node.visible = lies;
         }
-        Ok(lies && self.laid.as_deref() != Some(gone(ruin)))
+        let Some((stones, ground)) = &mut self.laid else {
+            return Ok(lies);
+        };
+        // Holes away from the banks change nothing.
+        let dug = |&[x, y]: &[f32; 2]| ground.around(x, y) != cuts.around(x, y);
+        if ground != cuts && !self.banks.iter().any(dug) {
+            *ground = cuts.clone();
+        }
+        Ok(lies && (stones != gone(ruin) || ground != cuts))
     }
 
     pub fn lay(
@@ -79,15 +98,33 @@ impl Drifts {
         parent: Object3D,
         material: &Arc<Material>,
         ruin: Option<&ruin::Ruin>,
+        (ctx, terrain, cuts): (&PitRoomContext, &RoomTerrain, &Excavation),
     ) -> Result<(), String> {
-        self.laid = Some(gone(ruin).to_vec());
+        self.laid = Some((gone(ruin).to_vec(), cuts.clone()));
         if let Some(old) = self.node.take() {
             gpu.dispose(old).map_err(|e| e.to_string())?;
         }
         let mut tops = self.walls.clone();
-        let sides = ruin.into_iter().flat_map(ruin::Ruin::faces);
-        tops.extend(sides.flat_map(Top::of_side));
-        let blanket = Blanket::over(&tops);
+        let mut feet = self.feet.clone();
+        if let Some(ruin) = ruin {
+            tops.extend(ruin.faces().flat_map(Top::of_side));
+            let halves = ruin.faces().flat_map(|[a, b, c, d]| [[a, b, c], [b, c, d]]);
+            feet.extend(bank::feet(halves, |x, y| sample_height(terrain, x, y)));
+        }
+        let field = Field::new(&tops);
+        let mut blanket = Blanket::over(&field);
+        let bank = bank::against(&feet, &field, ctx, |[x, y]| {
+            let (bed, _) = terrain.surface(x, y)?;
+            // A tunnel may leave the road and its snow intact.
+            let high = cuts
+                .roof_at(&terrain.heights, [x, y])
+                .map_or(bed, |r| r.top);
+            let dry = (-crate::hydrology::water_depth(high) / 0.15).clamp(0., 1.);
+            Some((high, if cuts.disturbed(x, y) { 0. } else { dry }))
+        });
+        let corners = bank.positions.as_chunks::<3>().0;
+        self.banks = corners.iter().map(|&[x, _, y]| [x, y]).collect();
+        blanket.append(bank);
         if blanket.indices.is_empty() {
             return Ok(());
         }

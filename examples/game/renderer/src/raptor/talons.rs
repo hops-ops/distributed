@@ -92,7 +92,7 @@ fn shank(m: &mut Plumage, owl: bool, side: f32, ankle: Vec3) {
         let (s, c) = (TAU * u).sin_cos();
         let r = 0.011 + 0.0048 * (2. * t - 1.).powi(2);
         let p = knee.lerp(ankle, t) + Vec3::new(c * r, (t - 0.5) * (-0.005), s * r);
-        let ring = if (t * 14.).round() as u32 % 2 == 0 {
+        let ring = if ((t * 14.).round() as u32).is_multiple_of(2) {
             0.74
         } else {
             1.

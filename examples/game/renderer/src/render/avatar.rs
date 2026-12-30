@@ -57,7 +57,7 @@ impl Programs {
         self.shading = Shading::Standard;
     }
 
-    /// In the grid and practice sites, use just albedo and room light.
+    /// On software adapters use albedo and room light for gameplay.
     pub(super) fn compact(&mut self, gpu: &super::GpuApp, training: bool) {
         self.shading = Shading::Albedo;
         let source = [

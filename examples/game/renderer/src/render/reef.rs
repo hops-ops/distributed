@@ -67,8 +67,11 @@ impl ReefRenderer {
         let mut out = Vec::new();
         for school in schools {
             let model = model::fish_mesh(school);
-            let mut geometry = mesh_from(model.positions, model.uv, model.indices)?;
-            set_colors(&mut geometry, model.colors)?;
+            let mut geometry = attribute_mesh(model.positions, model.uv, model.indices)?;
+            let normals = BufferAttribute::new(model.normals, 3, false);
+            let normals = Attribute::F32(normals.map_err(|e| e.to_string())?);
+            geometry.set_attribute("normal", normals);
+            set_colors(&mut geometry, model.chart)?;
             // fish.wgsl clamps the formation even after fleeing a swimmer
             // or boat. Enclose its full orbit, not just the resting mesh at
             // the origin. Pitch, roll and heading preserve body length.
@@ -89,7 +92,7 @@ impl ReefRenderer {
                 .vertex_uniforms;
             params[0] = [0., school.radius, phase, school.count as f32];
             params[1] = motion;
-            params[4][0] = school.below;
+            params[4] = [school.below, school.fish.spread(), 0., 0.];
             let id = gpu
                 .spawn_with_material(root, Arc::new(geometry), material, Default::default())
                 .map_err(|e| e.to_string())?;

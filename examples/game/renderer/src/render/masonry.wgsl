@@ -1,61 +1,3 @@
-// One draw covers the entire room. The four regional stones and seven
-// surface types use independent mip chains, even where different inlays meet.
-@group(1) @binding(2) var<storage,read> growth_cells:array<vec2<f32>>;
-@group(1) @binding(3) var pigment_layers:texture_2d_array<f32>;
-@group(1) @binding(4) var pigment_sampler:sampler;
-@group(1) @binding(5) var relief_layers:texture_2d_array<f32>;
-@group(1) @binding(6) var relief_sampler:sampler;
-@group(1) @binding(7) var mineral_face:texture_2d<f32>;
-@group(1) @binding(8) var mineral_sampler:sampler;
-var<private> craft_detail:vec4<f32>;
-var<private> craft_normal:vec3<f32>;
-var<private> window_pixel:f32;
-// How wet paving is, and how much water stands on it.
-var<private> film:vec2<f32>;
-var<private> film_tilt:vec2<f32>;
-
-const PAVEMENT:i32=32;
-const GROWTH:i32=64;
-var<private> growth_light:vec3<f32>;
-
-// Height and slope of the living pattern, `q` in metres. The tile spans 2.5 m,
-// so it runs on across the walls between 40 m rooms.
-fn growth(q:vec2<f32>)->vec3<f32>{
-    let p=q*102.4;
-    let i=vec2<i32>(floor(p));
-    let f=fract(p)-.5;
-    let wx=vec3(.5*(.5-f.x)*(.5-f.x),.75-f.x*f.x,.5*(.5+f.x)*(.5+f.x));
-    let wy=vec3(.5*(.5-f.y)*(.5-f.y),.75-f.y*f.y,.5*(.5+f.y)*(.5+f.y));
-    let dx=vec3(f.x-.5,-2.*f.x,f.x+.5);
-    let dy=vec3(f.y-.5,-2.*f.y,f.y+.5);
-    var sum=vec3(0.);
-    for(var y=0;y<3;y++){
-        for(var x=0;x<3;x++){
-            let c=(i+vec2(x,y)-1)&vec2(255);
-            let v=growth_cells[c.x+c.y*256].y;
-            sum+=v*vec3(wx[x]*wy[y],dx[x]*wy[y],wx[x]*dy[y]);
-        }
-    }
-    return vec3(sum.x,sum.yz*102.4);
-}
-fn finish_code(s:VertexOut)->i32{return i32(round(s.color.a))-1;}
-fn pavement(s:VertexOut)->bool{return (finish_code(s)&PAVEMENT)!=0;}
-fn raw_craft(s:VertexOut)->i32{
-    let code=finish_code(s);
-    if (code&CITY)!=0 && (code&PAVEMENT)==0 {
-        return select(5,9,(code&31)>=24);
-    }
-    return code&~(PAVEMENT|GROWTH|CITY);
-}
-fn craft(s:VertexOut)->i32{
-    let id=raw_craft(s);
-    return select(id,id-13,id>=13);
-}
-fn use_finish(s:VertexOut,id:i32)->bool{
-    return id<4 && u.custom[0].x>.5 && (u.custom[0].z<.5 || raw_craft(s)>=13);
-}
-
-fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
 // Round crusts of lichen on old paving, a few centimetres wide: how much of a place
 // they cover, and which kind it is.
 fn crusts(p:vec2<f32>,fray:f32)->vec2<f32>{
@@ -71,12 +13,6 @@ fn crusts(p:vec2<f32>,fray:f32)->vec2<f32>{
         if inside>most.x {most=vec2(inside,own.y);}
     }
     return most;
-}
-fn stone_surface(vertex:VertexOut)->VertexOut {
-    var s=vertex;
-    let world=(vec4(s.tangent.xyz,0.)*u.view).xyz;
-    s.color=vec4((vec4(world,0.)*u.normal).xyz,s.tangent.w*1024.);
-    return s;
 }
 fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
     let s=stone_surface(vertex);
@@ -168,43 +104,9 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
     let strength=select(select(.64,1.2,id==4 || id>=11),select(.34,.83,flag),paved);
     craft_normal=normalize(n*sqrt(max(.08,1.-dot(tangent,tangent)))+
         (t*tangent.x+b*tangent.y)*(strength*scale));
-    let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
-    var occlusion_mask=sight_fog(s);
     let apron=fwidth(s.local_position.xz);
-    if !paved {
-        if climate.house[1].w<0. {
-            // Only remove what's between the camera and the player. Feet,
-            // rugs and lower flights must remain opaque on every storey.
-            let v=s.view_position;
-            let depth=climate.edge.z+v.z;
-            if climate.edge.z>.25 && s.position.y>climate.house[1].z+.13 {
-                let cut=1.-smoothstep(1.27,1.57,length(v.xy*vec2(1.17,1.)));
-                let near=1.-smoothstep(.27,.49,-v.z);
-                occlusion_mask=max(occlusion_mask,max(near,cut*smoothstep(.12,.43,depth)));
-            }
-        } else {
-            // The ordinary foreground fade is wider than a close orbit.
-            // Preserve the ramp below the paws. Remove obstructions
-            // only above the support and in front of the animal.
-            let pet=climate.companions[0].center;
-            if climate.companions[0].guide.z < -1.5 && pet.w>0. {
-                let v=s.view_position;
-                let axis=climate.companions[0].guide;
-                let aim=pet.xyz+vec3(0.,(.51+axis.w)*pet.w,0.);
-                let view=(u.view*vec4(aim,1.)).xyz;
-                let depth=(v.z-view.z)/pet.w;
-                let elevation=(s.position.y-pet.y)/pet.w;
-                let above=smoothstep(.12,.187,elevation);
-                let hide=above*smoothstep(.158,.276,depth);
-                let near=1.-smoothstep(.142,.224,-v.z);
-                occlusion_mask=max(occlusion_mask,max(near,hide));
-            } else {
-                occlusion_mask=sight_mask(s.uv2,s.uv1.y,s);
-            }
-        }
-    }
-    if dither<occlusion_mask {discard;}
-    var deposits=deposition(s.position);
+    if masonry_hidden(s,paved) {discard;}
+    let deposits=masonry_deposition(s);
     let weight=select(select(.58,.31,id==5 || id==8),.39,id==7 || id==10);
     let patina=mix(vec3(.84),albedo.rgb*2.23,weight);
     let wear=mix(.82,1.16,albedo.a)*mix(.58,1.,craft_detail.a);
@@ -238,14 +140,24 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
     }
     // Natural rock is not dressed. It keeps a trace of the region's hue.
     var rock:Stone;
-    let natural=id==4 && !paved;
+    let fresh=fresh_rock(s,id,paved);
+    let natural=id==4 && !paved && !fresh;
     var pad=0.; // of snow on it
     var skin=0.; // of water that runs down it, in metres
-    if natural {
+    if fresh {
+        let dusting=stone_noise(s.local_position,480.);
+        masonry=s.color.rgb*(.73+.41*dusting);
+        craft_detail.b=.86;
+        craft_normal=n;
+    } else if natural {
         // Falling water keeps it wet (architecture/spring.rs).
         let splash=(s.uv.x-step(.5,s.uv.x))/.45;
         let wet=max(deposits.y,smoothstep(.40,.60,splash+.7*(stone_noise(s.local_position,90.)-.5))*step(.01,splash));
-        rock=bedrock(s.local_position,s.uv,s.local_normal,rock_away,wet);
+        if s.uv.y-step(.5,s.uv.y)>.2 {
+            rock=rolled_stone(s.local_position,s.uv,s.local_normal,rock_away,wet,s.uv2);
+        } else {
+            rock=bedrock(s.local_position,s.uv,s.local_normal,rock_away,wet);
+        }
         let hue=s.color.rgb/max(dot(s.color.rgb,vec3(.2126,.7152,.0722)),.03);
         masonry=rock.color*mix(vec3(1.),hue,.45);
         craft_detail.b=rock.rough;
@@ -352,8 +264,7 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
             }
             // Rugs and shelves are in rooms. Those are dark until one is there, and
             // it never snows in them.
-            if code<=24 {
-                deposits=vec2(0.);
+            if interior_stock(finish_code(s)) {
                 let left=1.-indoors(s.position);
                 growth_light+=left*evening()*masonry*LAMP*.12;
                 masonry*=1.-.7*left;
@@ -402,5 +313,8 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
     let burnt=burn(s.position,s.position);
     growth_light+=vec3(2.2,.29,.019)*burnt.y;
     masonry=scorched(mix(masonry*(1.-rain),snow_at(s,frost),frost),burnt.x);
+    if paved || fresh {
+        road_light.w=max(road_light.w,foot_contact(s.position)*up);
+    }
     return vec4(masonry*(1.-road_light.w)*paw_shade(s.position),1.);
 }

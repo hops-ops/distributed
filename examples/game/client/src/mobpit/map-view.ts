@@ -1,5 +1,6 @@
 import { PIT_WORLD, type MobpitPures, type CityLot, type Platform } from '#mobpit';
-import { drawPassage, nearestPassage, passageProfile, type Passage } from './map-passage.ts';
+import { MARKET, inCoppercross, marketBearing, type CityTravel } from './coppercross.ts';
+import { cutProfileAt, drawPassage, nearestPassage, passageProfile, type Passage } from './map-passage.ts';
 import { surveyableRoom } from './map-topography.ts';
 import { parseRoomSurveys, type Landmark, type SiteKind } from './map-survey.ts';
 import { TerrainMap } from './map-tiles.ts';
@@ -19,7 +20,8 @@ const sites: Record<SiteKind, { mark: string; label: string; color: string }> = 
 /** The same north-up map follows the player in both sizes. Looking ahead
  * never activates a room or asks the server for another subscription. */
 export function mapView(panel: HTMLElement, pures: MobpitPures,
-	street: (lots: readonly CityLot[], x: number, y: number, lx: number, ly: number, radius: number) => string) {
+	street: (lots: readonly CityLot[], x: number, y: number, lx: number, ly: number, radius: number) => string,
+	travel?: CityTravel) {
 	const tiles = new TerrainMap(pures);
 	const canvas = panel.querySelector('canvas')!;
 	const header = document.createElement('div');
@@ -45,11 +47,30 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 	flame.innerHTML = '<i class="chart-flame"></i>Fire';
 	const scar = document.createElement('span');
 	scar.innerHTML = '<i class="chart-ash"></i>Burn scar';
+	const cuts = document.createElement('span'), tunnels = document.createElement('span');
+	cuts.innerHTML = '<i class="chart-cut"></i>Cut';
+	tunnels.innerHTML = '<i class="chart-tunnel"></i>Tunnel';
+	cuts.hidden = tunnels.hidden = true;
 	const streetHint = document.createElement('span');
 	streetHint.className = 'street-hint';
 	streetHint.textContent = 'Point or tap to identify a building or parked ride';
-	features.append(flame, scar, streetHint);
-	panel.prepend(header);
+	features.append(cuts, tunnels, flame, scar, streetHint);
+	const market = document.createElement('button');
+	market.className = 'chart-market';
+	market.type = 'button';
+	market.title = 'Mark the market in room ' + MARKET.x + ', ' + MARKET.y + ' on the compass';
+	market.innerHTML = '<i aria-hidden="true">↑</i>Coppercross <span></span><b>Track</b>';
+	const arrow = market.querySelector('i')!, bearing = market.querySelector('span')!;
+	const tracking = market.querySelector('b')!;
+	const destination = document.createElement('div');
+	destination.className = 'chart-destination';
+	destination.hidden = true;
+	destination.append(market);
+	const visit = document.createElement('a');
+	visit.className = 'chart-visit';
+	visit.setAttribute('data-sveltekit-reload', '');
+	if (travel) destination.append(visit);
+	panel.prepend(header, destination);
 	panel.append(key, features, profile);
 	const location = header.querySelector('small')!;
 	const heading = header.querySelector('strong')!;
@@ -57,10 +78,17 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 	const [out, into, close] = header.querySelectorAll('button');
 	const events = new AbortController();
 	const { signal } = events;
+	let guiding = false;
+	market.setAttribute('aria-pressed', 'false');
+	market.addEventListener('click', () => {
+		guiding = !guiding;
+		market.setAttribute('aria-pressed', String(guiding));
+		tracking.textContent = guiding ? 'Clear' : 'Track';
+	}, { signal });
 	let expanded = false;
 	let span = ROOM * 3;
 	let pointer: { u: number; v: number } | undefined;
-	let pinned: { x: number; y: number; axis?: Passage['axis'] } | undefined;
+	let pinned: { x: number; y: number; axis?: Passage['axis']; excavation?: boolean } | undefined;
 	let selectionSeed: number | undefined;
 	let retry = 0;
 	let provider: (() => string) | undefined;
@@ -73,7 +101,10 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 		provider = next;
 		surveySeed = undefined;
 		surveyAt = -Infinity;
-		if (!next) tiles.setSurvey([]);
+		if (!next) {
+			tiles.setSurvey([]);
+			cuts.hidden = tunnels.hidden = true;
+		}
 	}
 	function refreshSurvey(seed: number, now = performance.now()) {
 		if (!provider || surveySeed === seed && now - surveyAt < 1000) return;
@@ -81,7 +112,11 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 		surveyAt = now;
 		try {
 			const result = parseRoomSurveys(provider());
-			if (result) tiles.setSurvey(result);
+			if (result) {
+				tiles.setSurvey(result);
+				cuts.hidden = !result.some(room => room.earth);
+				tunnels.hidden = !result.some(room => room.earth?.roofs);
+			}
 		} catch { /* Renderer may still be loading. Retry on the next survey. */ }
 	}
 	function nearSite(x: number, y: number, range: number): Landmark | undefined {
@@ -182,7 +217,7 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 		panel.classList.toggle('chart-open', on);
 		canvas.width = canvas.height = on ? 640 : 256;
 		canvas.setAttribute('aria-expanded', String(on));
-		canvas.title = on ? 'Tap a passage for its bed profile or tap elsewhere to pin depth · scroll to zoom' : 'Open map (M) · scroll to zoom';
+		canvas.title = on ? 'Tap a passage or excavation for a cross-section, or tap elsewhere to pin depth · scroll to zoom' : 'Open map (M) · scroll to zoom';
 		canvas.setAttribute('aria-label', 'North-up topographic map of water, land and players. ' + canvas.title);
 	}
 	function relative(e: MouseEvent) {
@@ -206,7 +241,9 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 			const gate = nearestPassage(hit.x, hit.y);
 			const snap = Math.min(PIT_WORLD.doorHalf, Math.max(1.2, span * 0.018));
 			const near = gate && Math.hypot(hit.x - gate.x, hit.y - gate.y) <= snap;
+			const bed = selectionSeed === undefined ? undefined : tiles.sampleAt(selectionSeed, hit.x, hit.y);
 			if (pinned && Math.hypot(hit.x - pinned.x, hit.y - pinned.y) < span * 0.024) select();
+			else if (!near && (bed?.roof || bed?.cut)) select(cutProfileAt(hit.x, hit.y));
 			else select(nearSite(hit.x, hit.y, SITE_RADIUS / 320 * span) ?? (near ? gate : hit));
 		}
 	});
@@ -247,10 +284,64 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 		events.abort();
 	}, { signal });
 
+	function guide(ctx: CanvasRenderingContext2D, seed: number, cx: number, cy: number, width: number) {
+		if (!expanded && (!guiding || canvas.dataset.floor)) return;
+		const rx = Math.round(cx / ROOM), ry = Math.round(cy / ROOM);
+		const available = seed === PIT_WORLD.defaultSeed && surveyableRoom(rx, ry);
+		if (expanded && destination.hidden === available) destination.hidden = !available;
+		if (!available) return;
+		const { angle, metres, label } = marketBearing(cx, cy, ROOM);
+		if (expanded) {
+			if (travel) {
+				const inside = inCoppercross(rx, ry);
+				const href = inside ? travel.entrance : travel.market;
+				if (visit.getAttribute('href') !== href) {
+					visit.href = href;
+					visit.textContent = inside ? 'Entrance' : 'Visit';
+					visit.setAttribute('aria-label', inside ? 'Return to entrance' : 'Visit Coppercross');
+				}
+			}
+			if (bearing.textContent !== label) bearing.textContent = label;
+			const rotation = 'rotate(' + Math.round(angle * 180 / Math.PI) + 'deg)';
+			if (arrow.style.transform !== rotation) arrow.style.transform = rotation;
+		}
+		if (!guiding || metres < 6) return;
+		// The minimap clips to a circle. Stay inside the north tick and
+		// scale bar. Switch to a ring when the actual junction is visible.
+		const limit = width / 2 - 38;
+		const radius = width * metres / span;
+		ctx.save();
+		ctx.translate(width / 2, width / 2);
+		ctx.rotate(angle);
+		ctx.translate(0, -Math.min(limit, radius));
+		ctx.beginPath();
+		if (radius > limit) {
+			ctx.moveTo(0, -9);
+			ctx.lineTo(7, 6);
+			ctx.lineTo(0, 3);
+			ctx.lineTo(-7, 6);
+			ctx.closePath();
+			ctx.fillStyle = '#ffe598';
+			ctx.fill();
+			ctx.strokeStyle = '#102526';
+			ctx.lineWidth = 2;
+		} else {
+			ctx.arc(0, 0, 7, 0, Math.PI * 2);
+			ctx.strokeStyle = '#102526';
+			ctx.lineWidth = 5;
+			ctx.stroke();
+			ctx.strokeStyle = '#ffe598';
+			ctx.lineWidth = 2.5;
+		}
+		ctx.stroke();
+		ctx.restore();
+	}
+
 	function read(ctx: CanvasRenderingContext2D, seed: number, cx: number, cy: number, width: number,
 		layout: (seed: number, x: number, y: number) => { platforms: readonly Platform[]; lots: readonly CityLot[] } | undefined) {
 		centre.x = cx;
 		centre.y = cy;
+		guide(ctx, seed, cx, cy, width);
 		if (!expanded) return;
 		if (selectionSeed !== undefined && selectionSeed !== seed) select();
 		selectionSeed = seed;
@@ -270,22 +361,24 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 		}
 		const water = tiles.waterAt(seed, x, y);
 		const site = point && nearSite(x, y, SITE_RADIUS / width * span);
-		const room = (pinned?.axis
+		const room = (pinned?.axis && !pinned.excavation
 			? `${rx - Number(pinned.axis === 'x')}, ${ry - Number(pinned.axis === 'y')} ↔ ${rx}, ${ry}`
 			: `Room ${rx}, ${ry}`) + (provider ? water.live ? " · live" : " · base chart" : "") + (site ? " · " + sites[site.kind].label : "");
 		const burn = point && tiles.liveBurns.find(b => Math.hypot(b.x - x, b.y - y) < Math.max(1.8, 4 * span / width));
 		const place = room + (burn ? burn.heat >= 2 ? ' · Fire' : ' · Burn scar' : '');
 		if (location.textContent !== place) location.textContent = location.title = place;
-		const height = tiles.heightAt(seed, x, y);
+		const sample = tiles.sampleAt(seed, x, y);
+		const height = sample == null ? sample : sample.height;
 		const depth = height == null ? height : water.level - height;
 		if (profileVersion !== tiles.surveyVersion) {
 			profileVersion = tiles.surveyVersion;
 			if (pinned?.axis) retry = 0;
 		}
 		if (pinned?.axis && retry !== Infinity && performance.now() >= retry) {
-			const gate = { x, y, axis: pinned.axis };
-			const result = passageProfile(gate, (wx, wy) => tiles.heightAt(seed, wx, wy), (wx, wy) => tiles.waterAt(seed, wx, wy));
-			if (result) drawPassage(profile, gate, result);
+			const gate = { x, y, axis: pinned.axis, excavation: !!pinned.excavation };
+			const result = passageProfile(gate, (wx, wy) => tiles.heightAt(seed, wx, wy),
+				(wx, wy) => tiles.waterAt(seed, wx, wy), (wx, wy) => tiles.sampleAt(seed, wx, wy)?.roof);
+			if (result) drawPassage(profile, gate, result, sample?.cut);
 			else if (!tiles.surveying) profile.textContent = 'Survey unavailable';
 			retry = result || !tiles.surveying ? Infinity : performance.now() + 100;
 		}
@@ -294,6 +387,8 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 			p => lx >= p.x0 && lx <= p.x1 && ly >= p.y0 && ly <= p.y1);
 		let value: string;
 		if (!surveyableRoom(rx, ry)) value = 'World edge';
+		else if (sample?.roof) value = sample.roof.base > sample.height ? 'Tunnel' : 'Bank';
+		else if (sample?.cut && depth != null && depth <= 0) value = Math.max(0.1, sample.cut).toFixed(1) + ' m cut';
 		else if (urban) value = street(local.lots, rx, ry, lx, ly, Math.max(2.2, 6 * span / width));
 		else if (platform) value = 'Platform';
 		else if (depth === undefined) value = tiles.surveying ? 'Surveying…' : 'Unavailable';

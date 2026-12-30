@@ -227,6 +227,85 @@ fn a_room_greets_with_its_coordinates_and_hands_off_through_doorways() {
 }
 
 #[test]
+fn a_cut_crosses_with_the_player_even_if_the_neighbour_was_asleep() {
+    use distributed_game::{GameInput, Project};
+    use game_sim::mobpit::earth::Excavation;
+    use mobpit_rooms::{PitMessage, PitView};
+
+    let clock = ManualClock::new().with_unix_origin_ms(1_798_011_322_000);
+    let issued = Issued::default();
+    let mut west = host_issuing("pit.0.0", &clock, issued.clone());
+    let (client, player) = join(&mut west, "digger");
+    west.zone_mut().place_player(player, 14.7, 0.);
+    let charge = PitInput {
+        buttons: PitInput::FIRE | PitInput::BED_TWO,
+        ..Default::default()
+    };
+    west.push_input(client, 1, 1, &charge.to_payload());
+    tick(&mut west, &clock);
+    let read = |room: &ZoneHost<MobPit>| {
+        let view = Project::<PitView>::view(room.zone()).unwrap();
+        Excavation::unpack(&view.earth).unwrap()
+    };
+    let west_bed = read(&west);
+    let expected = west_bed.passage((1, 0)).expect("shared cut");
+    assert!(west_bed.vertex_depth(20., 0.) >= 0.6);
+    let notice = west
+        .take_zone_messages()
+        .into_iter()
+        .find(|p| {
+            p.to == "pit.1.0"
+                && matches!(
+                    PitMessage::decode_event(p.type_id, &p.payload),
+                    Ok(Some(PitMessage::Passage(_)))
+                )
+        })
+        .expect("live neighbour notification");
+    let mut live = host("pit.1.0", &clock);
+    live.deliver_zone(notice.clone()).unwrap();
+    assert_eq!(read(&live).passage((-1, 0)).as_ref(), Some(&expected));
+
+    let east = encode_bot_input([1., 0.]);
+    for seq in 2..110 {
+        west.push_input(client, seq, seq, &east);
+        tick(&mut west, &clock);
+        if issued.lock().unwrap().is_some() {
+            break;
+        }
+    }
+    let request = issued
+        .lock()
+        .unwrap()
+        .take()
+        .expect("walk through the crater");
+    let mut cold = host("pit.1.0", &clock);
+    assert!(read(&cold).is_empty());
+    let transfer = Transfer {
+        claims: TicketClaims::new("digger", "pit.1.0", u64::MAX, "t2", Role::Player),
+        source_zone: "pit.0.0".into(),
+        issuer: "test".into(),
+        generation: 0,
+        carried: request.carried,
+        departed_at_ms: request.departed_at_ms,
+    };
+    let Viewer::Player(arrived) = cold.join_transfer(&transfer, 0, "").unwrap().viewer else {
+        panic!("player")
+    };
+    let (state, _) = cold.zone().player_state(arrived).unwrap();
+    assert!(
+        state.x < -18. && state.z < -0.1,
+        "must not respawn or rise: {state:?}"
+    );
+    assert_eq!(read(&cold), read(&live));
+    cold.deliver_zone(notice).unwrap();
+    assert_eq!(read(&cold), read(&live));
+    let saved = cold.hibernate_state().unwrap();
+    let mut restored = host("pit.1.0", &clock);
+    restored.restore(&saved, "");
+    assert_eq!(read(&restored), read(&live));
+}
+
+#[test]
 fn tickets_from_previous_workers_still_carry_motion() {
     #[derive(distributed_game::GameRecord)]
     struct PreviousDoorway {
@@ -898,6 +977,33 @@ fn events(out: &[Outbound]) -> Vec<PitEvent> {
             _ => None,
         })
         .collect()
+}
+
+/// The first picture of a room can take longer than thin ice bears somebody who stands still.
+#[test]
+fn thin_ice_waits_for_who_comes_in_and_cracks_below_who_lingers() {
+    let clock = ManualClock::new();
+    let mut room = host("pit.-9.-16", &clock);
+    let (client, player) = join(&mut room, "ana");
+    room.zone_mut().place_player(player, 4.5, 4.5);
+    let mut seq = 0;
+    let mut cracks = |room: &mut ZoneHost<MobPit>, my: i8, ticks: u32| {
+        let input = distributed_game::GameInput::to_payload(&PitInput {
+            my,
+            buttons: PitInput::EXPLORE,
+            ..PitInput::default()
+        });
+        (0..ticks).any(|_| {
+            seq += 1;
+            room.push_input(client, seq, seq, &input);
+            events(&tick(room, &clock))
+                .iter()
+                .any(|e| matches!(e, PitEvent::Activity { message } if message == "Ice fractured"))
+        })
+    };
+    assert!(!cracks(&mut room, 0, 20 * 30), "it is still loading");
+    assert!(!cracks(&mut room, -127, 12), "a few steps");
+    assert!(cracks(&mut room, 0, 10 * 30), "it lingers");
 }
 
 #[test]

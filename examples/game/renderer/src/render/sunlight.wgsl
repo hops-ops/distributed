@@ -84,9 +84,12 @@ fn seen(map:i32,at:vec3<f32>,n:vec3<f32>,lamp:f32)->f32{
 }
 fn sunlit(at:vec3<f32>,n:vec3<f32>)->f32{
     if !RECEIVE_SHADOW {return 1.;}
-    let q=abs((u.shadow_matrices[1]*vec4(at,1.)).xy);
-    // The airfield has only the first.
-    let far=select(smoothstep(.85,.97,max(q.x,q.y)),1.,textureNumLayers(shadow_atlas)<2u);
+    // three-rs reuses the two-layer atlas even with one active shadow.
+    // Inactive matrices are zeroed each frame. Orthographic maps have w=1.
+    let close=u.shadow_matrices[1];
+    if close[3].w==0. {return seen(0,at,n,SUN);}
+    let q=abs((close*vec4(at,1.)).xy);
+    let far=smoothstep(.85,.97,max(q.x,q.y));
     var lit=0.;
     if far<1. {lit+=(1.-far)*seen(1,at,n,SUN);}
     if far>0. {lit+=far*seen(0,at,n,SUN);}

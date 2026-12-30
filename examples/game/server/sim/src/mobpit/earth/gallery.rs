@@ -1,0 +1,1166 @@
+//! A directional blast compacts the floor as it cuts. Stone left above
+//! the cut spans a short gap if it has a load path into a solid bank.
+//! All measurements are in the original post's tenth-metre layers.
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+const LINED: u8 = 0x80;
+// A gallery never crosses a room edge, so the inlet flag is available.
+const ROOF: u8 = border::WET;
+const CLEARANCE: u8 = 18;
+// Reserve extra space for the head and shoulders on descending ground.
+// Old saves can still have the minimum clearance above.
+const HEADROOM: u8 = 21;
+const REACH: f32 = 7.5;
+const RUN: f32 = 5.7;
+// A steeper grade can become unwalkable after rounding both axes to
+// tenth-metre layers on the half-metre grid.
+const MAX_GRADE: f32 = 0.72;
+const WIDTH: f32 = 1.65;
+const SPAN: u8 = 5;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Cap {
+    top: u8,
+    bottom: u8,
+}
+
+impl Cap {
+    fn solid(self) -> bool {
+        self.bottom > self.top
+    }
+
+    fn interval(self, h: f32) -> (f32, f32) {
+        (
+            h - f32::from(self.bottom) * LAYER,
+            h - f32::from(self.top) * LAYER,
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Gallery(BTreeMap<u16, Cap>);
+
+impl Gallery {
+    pub(super) fn has_roofs(&self) -> bool {
+        self.0.values().any(|c| c.solid())
+    }
+
+    pub(super) fn lined(&self, i: usize) -> bool {
+        self.0.contains_key(&(i as u16))
+    }
+
+    // Most disturbed posts still cost one byte. A roof has at least 18
+    // empty layers below, leaving at most 14 above. The two ends of that
+    // remaining span therefore fit in the nibbles of one additional byte.
+    pub(super) fn pack(&self, bytes: &mut Vec<u8>, i: usize, sample: u8) {
+        match self.0.get(&(i as u16)) {
+            None => bytes.push(sample),
+            Some(cap) if !cap.solid() => bytes.push(sample | LINED),
+            Some(cap) => bytes.extend([sample | LINED | ROOF, cap.top << 4 | cap.bottom]),
+        }
+    }
+
+    pub(super) fn read(&mut self, bytes: &mut &[u8], i: usize) -> Option<u8> {
+        let sample = bytes.split_off_first().copied()?;
+        if sample & LINED == 0 {
+            return Some(sample);
+        }
+        if i >= POSTS || apron(i) {
+            return None;
+        }
+        let depth = sample & !(LINED | ROOF);
+        let mut cap = Cap::default();
+        if sample & ROOF != 0 {
+            let span = bytes.split_off_first().copied()?;
+            cap = Cap {
+                top: span >> 4,
+                bottom: span & 15,
+            };
+            if cap.bottom < cap.top + 2 || depth < cap.bottom + CLEARANCE {
+                return None;
+            }
+        }
+        self.0.insert(i as u16, cap);
+        Some(depth)
+    }
+
+    // An ordinary explosion can punch a skylight without changing the
+    // floor, or break the floor seal and let a spring into the passage.
+    pub(super) fn blast(
+        &mut self,
+        base: &[f32],
+        empty: &[u8],
+        [x, y, z]: [f32; 3],
+        radius: f32,
+        depth: f32,
+    ) -> bool {
+        let mut changed = false;
+        self.0.retain(|&k, cap| {
+            let i = k as usize;
+            let [u, v] = point(i);
+            let span = 1. - ((u - x).powi(2) + (v - y).powi(2)) / radius.powi(2);
+            if span <= 0. {
+                return true;
+            }
+            let reach = span.sqrt() * depth;
+            let (bottom, top) = cap.interval(base[i]);
+            if cap.solid() && z + reach > bottom && z - reach < top {
+                *cap = Cap::default();
+                changed = true;
+            }
+            let floor = base[i] - f32::from(empty[i]) * LAYER;
+            if (floor - z).abs() < reach {
+                changed = true;
+                return false;
+            }
+            true
+        });
+        changed
+    }
+
+    // Flooded cuts vent to the sky. Of the remaining caps, only spans
+    // that can transfer load through overlapping rock to a bank survive.
+    pub(super) fn settle(&mut self, base: &[f32], empty: &[u8], dry: &DryCuts) {
+        if self.0.is_empty() {
+            return;
+        }
+        let floor = |i: usize| base[i] - f32::from(empty[i]) * LAYER;
+        let mut stable = BTreeSet::new();
+        let mut queue = VecDeque::new();
+        for (&k, cap) in &mut self.0 {
+            if !cap.solid() {
+                continue;
+            }
+            let i = k as usize;
+            if floor(i) < DryCuts::HIGH && !dry.sealed(i) {
+                *cap = Cap::default();
+                continue;
+            }
+            let (bottom, _) = cap.interval(base[i]);
+            if neighbours(i).into_iter().any(|j| floor(j) > bottom + 0.04) {
+                stable.insert(k);
+                queue.push_back((i, 1));
+            }
+        }
+        while let Some((i, distance)) = queue.pop_front() {
+            if distance >= SPAN {
+                continue;
+            }
+            let (a, b) = self.0[&(i as u16)].interval(base[i]);
+            for j in neighbours(i) {
+                let k = j as u16;
+                let Some(cap) = self.0.get(&k) else { continue };
+                let (c, d) = cap.interval(base[j]);
+                if b.min(d) > a.max(c) + 0.04 && stable.insert(k) {
+                    queue.push_back((j, distance + 1));
+                }
+            }
+        }
+        for (k, cap) in &mut self.0 {
+            if cap.solid() && !stable.contains(k) {
+                *cap = Cap::default();
+            }
+        }
+    }
+}
+
+/// A piece of retained earth extending one cell from its lower XY corner.
+/// The renderer and the collider builder use exactly the same intervals.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Roof {
+    /// Lower left post in the full terrain survey, including the room overlap.
+    pub post: usize,
+    pub corner: [f32; 2],
+    pub top: f32,
+    pub base: f32,
+    /// Soil missing from the exposed upper face.
+    pub depth: f32,
+}
+
+impl Excavation {
+    pub fn has_gallery(&self) -> bool {
+        !self.gallery.0.is_empty()
+    }
+
+    /// A tunnel can leave the roadbed intact across the join to a bank.
+    pub(super) fn intact_top(&self, i: usize) -> bool {
+        self.surface_layers(i) == 0
+    }
+
+    pub(super) fn surface_layers(&self, i: usize) -> u8 {
+        let bed = self.empty[i];
+        if bed == 0 {
+            return 0;
+        }
+        self.gallery
+            .0
+            .get(&(i as u16))
+            .filter(|cap| cap.solid())
+            .map_or(bed, |cap| cap.top)
+    }
+
+    /// Roots at a post also depend on the four surrounding quads.
+    pub fn keeps_surface(&self, i: usize) -> bool {
+        if !self.has_gallery() || i >= POSTS || apron(i) {
+            return false;
+        }
+        [i - SIDE, i, i + SIDE]
+            .into_iter()
+            .all(|k| (k - 1..=k + 1).all(|j| self.intact_top(j)))
+    }
+
+    /// Fit slabs to the terrain quads, reaching all the way to the
+    /// undisturbed shoulders. No overlap or half-cell gap at the wall.
+    pub fn roofs(&self, bed: &[f32]) -> Vec<Roof> {
+        if self.gallery.0.is_empty() || bed.len() != POSTS {
+            return Vec::new();
+        }
+        let mut cells = BTreeSet::new();
+        for (&key, cap) in &self.gallery.0 {
+            if cap.solid() {
+                let i = key as usize;
+                cells.extend([i, i - 1, i - SIDE, i - SIDE - 1]);
+            }
+        }
+        cells
+            .into_iter()
+            .filter_map(|i| self.roof(i, bed))
+            .collect()
+    }
+
+    /// Infrequent point queries such as a camera sweep avoid rebuilding
+    /// the roof mesh. Use the same quad as the heightfield underneath.
+    pub fn roof_at(&self, bed: &[f32], [x, y]: [f32; 2]) -> Option<Roof> {
+        if self.gallery.0.is_empty() || bed.len() != POSTS {
+            return None;
+        }
+        let [u, v] = [x, y].map(|p| ((p + arena::HALF + PASSAGE) / TERRAIN_CELL).floor() as usize);
+        if u >= SIDE - 1 || v >= SIDE - 1 {
+            return None;
+        }
+        self.roof(u + v * SIDE, bed)
+    }
+
+    fn roof(&self, i: usize, bed: &[f32]) -> Option<Roof> {
+        let mut base = f32::NEG_INFINITY;
+        let mut top = 0.;
+        let mut bank = f32::INFINITY;
+        let mut depth = 0.;
+        for j in [i, i + 1, i + SIDE, i + SIDE + 1] {
+            if let Some(cap) = self.gallery.0.get(&(j as u16)).filter(|c| c.solid()) {
+                let (lo, hi) = cap.interval(bed[j] + self.depth(j));
+                base = base.max(lo);
+                top += hi;
+                depth += f32::from(cap.top) * LAYER;
+            } else {
+                bank = bank.min(bed[j]);
+                top += bed[j];
+                depth += self.depth(j);
+            }
+        }
+        top *= 0.25;
+        (base.is_finite() && top.min(bank) > base + 0.04).then(|| Roof {
+            post: i,
+            corner: point(i),
+            top,
+            base,
+            depth: depth * 0.25,
+        })
+    }
+
+    pub(in crate::mobpit) fn install_roofs(&self, ground: &mut Colliders) {
+        if self.gallery.0.is_empty() {
+            return;
+        }
+        let Some(bed) = ground.terrain() else { return };
+        for Roof {
+            corner, top, base, ..
+        } in self.roofs(bed.samples())
+        {
+            let end = corner.map(|v| v + TERRAIN_CELL);
+            ground.push_with_base(Collider::aabb(corner, end, top).on_layers(LAYER_SOIL), base);
+        }
+    }
+}
+
+/// Resolved on the host before damage so the original cover still counts.
+pub struct Bore {
+    pub at: [f32; 3],
+    pub cuts: Excavation,
+}
+
+fn nearest([x, y]: [f32; 2]) -> Option<usize> {
+    let [u, v] = [x, y].map(|a| ((a + arena::HALF + PASSAGE) / TERRAIN_CELL).round() as usize);
+    (u < SIDE && v < SIDE).then(|| u + v * SIDE)
+}
+
+// A cut can only remove material. Where it crosses a lower floor, the
+// new route has to meet that floor, including on the inside of a bend.
+fn drive_profile(
+    bed: &Heightfield,
+    cuts: &Excavation,
+    [x, y, z]: [f32; 3],
+    [dx, dy]: [f32; 2],
+    mut grade: f32,
+    aimed: bool,
+) -> impl Fn(f32) -> f32 {
+    // Include the posts supporting both sides of the walking capsule,
+    // not just the triangle under its centre.
+    let margin = arena::PLAYER_RADIUS + TERRAIN_CELL * std::f32::consts::FRAC_1_SQRT_2;
+    let mut anchors = cuts
+        .posts()
+        .filter_map(|(i, [u, v], _)| {
+            let along = (u - x) * dx + (v - y) * dy;
+            let across = ((v - y) * dx - (u - x) * dy).abs();
+            ((0.0..REACH - TERRAIN_CELL).contains(&along) && across <= margin)
+                .then(|| (along, bed.samples()[i]))
+        })
+        .collect::<Vec<_>>();
+    // At full upward aim, try to reach daylight on a rising bank.
+    // Account for the run already taken up by the previous drive.
+    if grade >= 0.49 {
+        let rim = bed
+            .height_at([x + dx * REACH, y + dy * REACH])
+            .map_or(z, |g| g.0);
+        for &(q, level) in &anchors {
+            grade = grade.max(((rim - level) / (REACH - q)).min(MAX_GRADE));
+        }
+    }
+    let start = if grade > 0. {
+        anchors
+            .iter()
+            .fold(z, |h, &(q, level)| h.min(level.max(z) - q * grade))
+    } else {
+        z
+    };
+    // Blend shallow dips on the way back up. A separate storey under
+    // an intact roof must not pull a surface charge into the ground.
+    anchors.retain(|&(_, level)| level < z - LAYER * 0.5 && level > z - TALL);
+    move |q| {
+        let target = start + grade * q.clamp(0., if aimed { REACH } else { RUN });
+        let target = if grade > 0. { target.max(z) } else { target };
+        anchors.iter().fold(target, |h, &(d, level)| {
+            h.min(level + MAX_GRADE * (q - d).abs())
+        })
+    }
+}
+
+fn depth_limit(h: f32) -> u8 {
+    LAYERS.min(((h - drainage::REEF_FLOOR) / LAYER) as u8)
+}
+
+impl Excavation {
+    // A switchback may cut across the entrance ramp. Work outwards
+    // from that junction only along the existing lined floor, leaving
+    // the banks, surface and untouched passages alone.
+    fn blend_junction(
+        &mut self,
+        previous: &Gallery,
+        base: &[f32],
+        mut queue: VecDeque<usize>,
+        pinned: impl Fn(usize) -> bool,
+    ) {
+        while let Some(i) = queue.pop_front() {
+            let limit = base[i] - self.depth(i) + MAX_GRADE * TERRAIN_CELL;
+            for j in neighbours(i) {
+                if !previous.lined(j) || base[j] - self.depth(j) <= limit + 0.001 || pinned(j) {
+                    continue;
+                }
+                let depth = (((base[j] - limit) / LAYER).ceil() as u8).min(depth_limit(base[j]));
+                if self.empty[j] < depth {
+                    self.empty[j] = depth;
+                    queue.push_back(j);
+                }
+            }
+        }
+    }
+}
+
+impl RoomMovement {
+    /// Orbit digs an entrance ramp, then levels off. In first person the
+    /// crosshair also controls grade, for side drives and uphill exits.
+    pub fn plan_bore(
+        &self,
+        foot: [f32; 3],
+        dir: [f32; 3],
+        aimed: bool,
+        solids: &Colliders,
+    ) -> Option<Bore> {
+        if !border::mutable(self.context)
+            || self.layout.pattern == CAVERN
+            || !foot.into_iter().chain(dir).all(f32::is_finite)
+        {
+            return None;
+        }
+        let [x, y, z] = foot;
+        let length = dir[0].hypot(dir[1]);
+        let bed = self.ground.terrain()?;
+        let field = self.original.as_ref().unwrap_or(bed);
+        let base = field.samples();
+        if length < 0.02 || field.size() != (SIDE, SIDE) || apron(nearest([x, y])?) {
+            return None;
+        }
+        let at = self
+            .ground
+            .ground_below([x, y], z + STONE_STEP, LAYER_FLOOR | LAYER_SOIL)?;
+        if (at.height - z).abs() > 0.12 || (z < DryCuts::HIGH && !self.dry.contains([x, y])) {
+            return None;
+        }
+        let (dx, dy) = (dir[0] / length, dir[1] / length);
+        let depth = field.height_at([x, y])?.0 - z;
+        let grade = if aimed {
+            (dir[2] / length).clamp(-0.5, 0.5)
+        } else {
+            -((0.5 * RUN - depth) / RUN).clamp(0., 0.5)
+        };
+        let floor = drive_profile(bed, &self.excavation, foot, [dx, dy], grade, aimed);
+        let supported = border::protections(self.context, &self.layout, &self.sites);
+        let pinned = |i: usize| apron(i) || base[i] == HOLE || supported(i);
+        // Don't punch through a foundation to excavate the far side.
+        let mut reach = REACH;
+        for step in 1..=(REACH * 4.) as usize {
+            let q = step as f32 * 0.25;
+            let p = [x + dx * q, y + dy * q];
+            if nearest(p).is_none_or(pinned)
+                || solids.overlaps(
+                    p,
+                    0.2,
+                    [floor(q) + 0.1, floor(q) + TALL],
+                    LASER_MASK & !(LAYER_FLOOR | LAYER_SOIL | LAYER_SOFT),
+                )
+            {
+                reach = q - 0.25;
+                break;
+            }
+        }
+        if reach < 1. {
+            return None;
+        }
+        let mut cuts = self.excavation.clone();
+        cuts.empty.resize(POSTS, 0);
+        let mut junction = VecDeque::new();
+        let mut impact = None;
+        let mut best = f32::INFINITY;
+        let bounds = |a: f32, d: f32| {
+            let start = (a + arena::HALF + PASSAGE) / TERRAIN_CELL;
+            let end = start + reach * d / TERRAIN_CELL;
+            let width = (WIDTH + 0.25) / TERRAIN_CELL;
+            (start.min(end) - width).floor() as usize
+                ..=((start.max(end) + width).ceil() as usize).min(SIDE - 1)
+        };
+        for i in bounds(y, dy).flat_map(|row| bounds(x, dx).map(move |col| row * SIDE + col)) {
+            let [u, v] = point(i);
+            let q = (u - x) * dx + (v - y) * dy;
+            let w = ((v - y) * dx - (u - x) * dy).abs();
+            if !(0.1..=reach).contains(&q) || w > WIDTH + 0.25 || pinned(i) {
+                continue;
+            }
+            // Harder seams break in facets along the drive, while the
+            // middle stays broad and even enough for a walking capsule.
+            let ctx = self.context;
+            let local = [u, v].map(|a| (a + arena::HALF) * (grid::CELL / ROOM_SIZE));
+            let grain = |salt| grid::noise(ctx.seed, salt, (ctx.x, ctx.y), local.into(), 1) - 0.5;
+            let width = WIDTH + 0.5 * grain(25116);
+            let edge = (w / width).powi(2);
+            if w > width || q > reach - 0.72 * (edge - 0.18).max(0.) {
+                continue;
+            }
+            let h = base[i];
+            let old = cuts.empty[i];
+            let before = h - f32::from(old) * LAYER;
+            let target = floor(q) + (0.18 + 0.17 * grain(25117)) * (w - 0.62).max(0.).powi(2);
+            // The taper below limits how much floor a crossing can remove.
+            // Transferring that rise to the ceiling would shear both
+            // supports off an otherwise level extension of a tunnel.
+            let crown = target + (2.22 - 0.49 * edge + 0.36 * grain(25118)).max(1.82);
+            let key = i as u16;
+            let prior = cuts.gallery.0.get(&key).copied();
+            // At a junction, taper the sides of the cut after the centre
+            // cell so a sharp turn leaves a way back up the old ramp.
+            let target = if prior.is_some() {
+                target + 0.78 * (w - TERRAIN_CELL * 0.5).max(0.)
+            } else {
+                target
+            };
+            let next = (((h - target) / LAYER).round() as u8)
+                .min(depth_limit(h))
+                .max(old);
+            // Never line an existing spring or seal off a flooded passage.
+            let wet = before < DryCuts::HIGH && !self.dry.sealed(i);
+            let top = prior.filter(|c| c.solid()).map_or(old, |c| c.top);
+            let bottom = (((h - crown) / LAYER).floor() as u8).min(next.saturating_sub(HEADROOM));
+            let mut cap = if bottom >= top + 2 {
+                Cap { top, bottom }
+            } else {
+                Cap::default()
+            };
+            if let Some(stone) = prior.filter(|c| c.solid()) {
+                // An intersecting drive can only raise the underside.
+                if cap.bottom > stone.bottom {
+                    cap = stone;
+                }
+            }
+            if next == old && prior.is_none_or(|c| c == cap) {
+                continue;
+            }
+            if prior.is_some() && next > old {
+                junction.push_back(i);
+            }
+            cuts.empty[i] = next;
+            if !wet {
+                cuts.gallery.0.insert(key, cap);
+            }
+            let score = w * w + (q - 4.8).powi(2);
+            if score < best {
+                best = score;
+                impact = Some([
+                    u,
+                    v,
+                    prior
+                        .filter(|c| c.solid())
+                        .map_or(before, |c| c.interval(h).0),
+                ]);
+            }
+        }
+        let mut at = impact?;
+        cuts.blend_junction(&self.excavation.gallery, base, junction, pinned);
+        // Underground, dust and damage belong at the face being opened.
+        // A mob on top of the roof is still behind pre-blast cover.
+        if depth > 0.4 {
+            let ray = Ray::new([x, y, z + 1.05], [dx, dy, grade], reach * grade.hypot(1.))
+                .mask(LAYER_FLOOR | LAYER_SOIL);
+            if let Some(hit) = solids.raycast(&ray) {
+                at = hit.point;
+            }
+        }
+        cuts.ruts.clear_under(
+            [x + dx * reach * 0.5, y + dy * reach * 0.5],
+            reach * 0.5 + WIDTH,
+        );
+        Some(Bore { at, cuts })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROAD: PitRoomContext = PitRoomContext {
+        x: 4,
+        y: 0,
+        seed: DEFAULT_SEED,
+    };
+
+    #[test]
+    fn the_largest_mountain_roof_round_trips_through_the_prediction_buffer() {
+        use distributed_game::protocol::wire::{Reader, Writer};
+        use distributed_game::Wire;
+
+        // Exercise even a dense save, before unsupported spans settle.
+        let mut bed = terrain(&ROAD);
+        bed.heights.fill(41.5);
+        let mut cuts = Excavation::default();
+        cuts.empty.resize(POSTS, 0);
+        for i in (0..POSTS).filter(|&i| !apron(i)) {
+            cuts.empty[i] = LAYERS;
+            cuts.gallery.0.insert(i as u16, Cap { top: 0, bottom: 5 });
+        }
+        let survey = Known {
+            ctx: ROAD,
+            cuts: Excavation::unpack(&cuts.pack()).unwrap(),
+            original: bed.into(),
+            ..Default::default()
+        }
+        .survey();
+        assert_eq!(survey.roofs.len(), (border::LENGTH + 1).pow(2));
+        assert!(survey.roofs.iter().all(|r| r.base == 41. && r.top == 41.5));
+        let mut writer = Writer::new();
+        survey.encode(&mut writer);
+        assert!(writer.len() <= distributed_game::prediction::SCRATCH_BYTES);
+        let bytes = writer.into_bytes();
+        assert_eq!(
+            EarthSurvey::decode(&mut Reader::new(&bytes)).unwrap(),
+            survey
+        );
+    }
+
+    fn drill(room: &mut RoomMovement, [x, y]: [f32; 2], dir: [f32; 3], aimed: bool) {
+        let z = ground(room.ground(), x, y).0;
+        let bore = room
+            .plan_bore([x, y, z], dir, aimed, &room.colliders())
+            .unwrap_or_else(|| panic!("cut {x} {y} at {z}"));
+        room.set_cuts(bore.cuts);
+    }
+
+    #[test]
+    fn fallback_warnings_stay_on_the_attackers_side_of_the_road() {
+        let mut room = RoomMovement::new(ROAD);
+        drill(&mut room, [4.5, 4.5], [-1., 0., 0.], false);
+        observe(ROAD, room.cuts().clone());
+        let patch = FloorPatch {
+            seed: ROAD.seed,
+            room_x: ROAD.x,
+            room_y: ROAD.y,
+            x: -1.5,
+            y: 4.5,
+            radius: 0.25,
+            rings: 1,
+            segments: 8,
+        };
+        let floor = room.terrain().surface(patch.x, patch.y).unwrap().0;
+        assert!(floor < BASIN.level() - 1.);
+        for mob_height in [0., 0.9, 2.8] {
+            for feet in [floor, 0.] {
+                let projected = marker_patch(&MarkerPatch {
+                    patch,
+                    feet,
+                    mob_height,
+                });
+                assert_eq!(projected.len(), 9);
+                assert!(
+                    projected.iter().all(|h| (h - feet).abs() < 0.01),
+                    "{projected:?}"
+                );
+            }
+        }
+        observe(ROAD, Excavation::default());
+        assert_eq!(floor_patch(&patch)[0], 0.);
+    }
+
+    // Keep obstacles out of the fixture so only rock can catch the capsule.
+    fn hillside(height: impl Fn(f32, f32) -> f32) -> RoomMovement {
+        let field = Heightfield::new([-22.; 2], TERRAIN_CELL, SIDE, SIDE, height).triangulated();
+        let mut room = RoomMovement::on_ground(ROAD, field.clone());
+        room.sites = Default::default();
+        room.layout.obstacles.clear();
+        room.layout.ramps.clear();
+        room.layout.platforms.clear();
+        room.layout.portals.clear();
+        room.round.clear();
+        room.ground = room_bed(field, (ROAD.x, ROAD.y), &[], &[]);
+        room.firm = room.ground.len();
+        room
+    }
+
+    fn walk(room: &RoomMovement, s: &mut PitState, dx: f32, dy: f32, distance: f32) {
+        let walk = PitInput {
+            mx: (dx * 127.).round() as i8,
+            my: (dy * 127.).round() as i8,
+            ..Default::default()
+        };
+        let start = *s;
+        let progress = |p: &PitState| (p.x - start.x) * dx + (p.y - start.y) * dy;
+        let bed = room.ground().terrain().unwrap().samples();
+        for _ in 0..100 {
+            *s = room.step(*s, walk);
+            if let Some(cap) = room.cuts().roof_at(bed, [s.x, s.y]) {
+                assert!(s.z + TALL <= cap.base + 0.01, "head in roof: {s:?} {cap:?}");
+            }
+            if progress(s) >= distance {
+                break;
+            }
+        }
+        assert!(
+            progress(s) >= distance,
+            "blocked going {dx},{dy} from {start:?} at {s:?}"
+        );
+        for _ in 0..10 {
+            *s = room.step(*s, PitInput::default());
+        }
+    }
+
+    #[test]
+    fn dig_around_a_bend_and_walk_out_both_ends_on_uneven_ground() {
+        use std::f32::consts::TAU;
+        // Include switchbacks that cut into the entrance and uphill
+        // stretches that hit the limit of the excavatable soil.
+        for grade in [-0.12, 0., 0.18, 0.21] {
+            for heading in [0., 2., 19., 21., 32., 45.] {
+                let angle = (heading + 0.16) * TAU / 64.;
+                let (v, u) = angle.sin_cos();
+                for bend in [-6., -4., 0., 2., 6.] {
+                    let (dy, dx) = (angle + bend * TAU / 16.).sin_cos();
+                    let mut room = hillside(|x, y| {
+                        4. + grade * (u * x + v * y)
+                            + 0.07 * (0.82 * x + 0.47 * y).sin()
+                            + 0.12 * (0.92 * y - 0.51 * x).cos()
+                    });
+                    let (x, y) = (0.44 - 6. * u, 0.11 - 6. * v);
+                    let mut s = PitState {
+                        x,
+                        y,
+                        z: ground(room.ground(), x, y).0,
+                        ..Default::default()
+                    };
+                    let mut path = Vec::new();
+                    for (hx, hy, aimed, pitch, distance) in [
+                        (u, v, false, 0., 6.05),
+                        (dx, dy, true, 0., 6.05),
+                        (dx, dy, true, 0.5, 7.8),
+                    ] {
+                        path.push((s, hx, hy));
+                        let plan = room
+                            .plan_bore([s.x, s.y, s.z], [hx, hy, pitch], aimed, &room.colliders())
+                            .expect("drill from the last stopping point");
+                        room.set_cuts(plan.cuts);
+                        walk(&room, &mut s, hx, hy, distance);
+                    }
+                    let surface = |s: PitState| {
+                        let level = room
+                            .original
+                            .as_ref()
+                            .unwrap()
+                            .height_at([s.x, s.y])
+                            .unwrap()
+                            .0;
+                        assert!(
+                            s.grounded() && (s.z - level).abs() < 0.1,
+                            "still underground: {s:?}"
+                        );
+                    };
+                    surface(s);
+                    for (i, (start, hx, hy)) in path.into_iter().enumerate().rev() {
+                        let distance = (s.x - start.x) * hx + (s.y - start.y) * hy;
+                        // Coast to the turning point. At the entrance walk
+                        // a little beyond the lip onto undisturbed soil.
+                        let stop = if i == 0 {
+                            distance + 0.24
+                        } else {
+                            distance - 0.265
+                        };
+                        walk(&room, &mut s, -hx, -hy, stop);
+                    }
+                    surface(s);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ramps_can_be_walked_both_ways_across_the_voxel_grid() {
+        for grade in [0., 0.09, -0.09] {
+            for turn in 0..32 {
+                let (dy, dx) = (turn as f32 * std::f32::consts::TAU / 32.).sin_cos();
+                let mut room = hillside(|x, y| 1. + grade * (dx * x + dy * y));
+                let (x, y) = (0.17, -0.32);
+                let z = ground(room.ground(), x, y).0;
+                drill(&mut room, [x, y], [dx, dy, 0.], false);
+                let mut s = PitState {
+                    x,
+                    y,
+                    z,
+                    ..Default::default()
+                };
+                let distance = |s: PitState| (s.x - x) * dx + (s.y - y) * dy;
+                for (sign, end) in [(1., 6.15), (-1., 0.05)] {
+                    let input = PitInput {
+                        mx: (127. * sign * dx).round() as i8,
+                        my: (127. * sign * dy).round() as i8,
+                        ..Default::default()
+                    };
+                    for _ in 0..80 {
+                        s = room.step(s, input);
+                        if sign * (distance(s) - end) >= 0. {
+                            break;
+                        }
+                    }
+                    assert!(
+                        sign * (distance(s) - end) >= 0.,
+                        "blocked on grade {grade}, heading {turn}, direction {sign}: {s:?}"
+                    );
+                    if sign > 0. {
+                        assert!(s.z < z - 2.45, "missed the ramp: {s:?}");
+                    } else {
+                        assert!(s.z > z - 0.2, "still underground: {s:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_wide_cut_loses_its_middle_then_collapses_when_the_banks_are_destroyed() {
+        let mut gallery = Gallery::default();
+        let mut empty = vec![0; POSTS];
+        let base = vec![0.; POSTS];
+        let middle = POSTS / 2;
+        for row in 38..=50 {
+            for col in 38..=50 {
+                let i = row * SIDE + col;
+                empty[i] = 30;
+                gallery.0.insert(i as u16, Cap { top: 0, bottom: 6 });
+            }
+        }
+        let roof = |g: &Gallery, i: usize| g.0[&(i as u16)].solid();
+        let dry = DryCuts(Some(vec![true; POSTS].into()));
+        gallery.settle(&base, &empty, &dry);
+        assert!(!roof(&gallery, middle));
+        assert!(roof(&gallery, middle + 2));
+        empty.fill(30);
+        gallery.settle(&base, &empty, &dry);
+        assert!(!gallery.has_roofs());
+        assert!(gallery.lined(middle));
+    }
+
+    #[test]
+    fn a_player_can_follow_the_ramp_jump_under_the_arch_and_walk_back_on_top() {
+        let mut room = RoomMovement::new(ROAD);
+        let mut state = PitState {
+            x: 4.5,
+            y: 4.5,
+            z: ground(room.ground(), 4.5, 4.5).0,
+            ..Default::default()
+        };
+        drill(&mut room, [4.5, 4.5], [-1., 0., 0.], false);
+        assert!(room.cuts().pack().len() < 256);
+        assert!(room.dry.contains([-1., 4.5]));
+        for _ in 0..75 {
+            state = room.step(
+                state,
+                PitInput {
+                    mx: -127,
+                    ..Default::default()
+                },
+            );
+            if state.x < -1.7 {
+                break;
+            }
+        }
+        assert!(state.x < -1.7 && state.z < -2.5, "{state:?}");
+        for _ in 0..25 {
+            state = room.step(state, PitInput::default());
+        }
+        assert!(
+            state.grounded() && state.travel & living::MODE == living::FOOT,
+            "{state:?}"
+        );
+        let floor = state.z;
+        let pos = [state.x, state.y];
+        let roof = room.ground().ground_at(pos, LAYER_SOIL).unwrap();
+        let cast = |z, dir| {
+            room.ground()
+                .raycast(&Ray::new([pos[0], pos[1], z], [0., 0., dir], 8.).mask(LASER_MASK))
+                .unwrap()
+        };
+        let underside = cast(floor + 0.5, 1.);
+        assert!(underside.normal[2] < -0.9 && underside.point[2] > floor + TALL);
+        assert!((cast(4., -1.).point[2] - roof.height).abs() < 0.001);
+        let mut apex = floor;
+        for tick in 0..45 {
+            state = room.step(
+                state,
+                PitInput {
+                    buttons: if tick == 0 { PitInput::JUMP } else { 0 },
+                    ..Default::default()
+                },
+            );
+            apex = apex.max(state.z);
+            assert!(
+                state.z + TALL <= underside.point[2] + 0.002,
+                "{tick} {state:?}"
+            );
+        }
+        assert!(apex > floor + 0.1 && state.grounded());
+        for _ in 0..100 {
+            state = room.step(
+                state,
+                PitInput {
+                    mx: 127,
+                    ..Default::default()
+                },
+            );
+            if state.x >= 4.5 {
+                break;
+            }
+        }
+        assert!(state.x >= 4.5 && state.z >= -0.12, "{state:?}");
+        let mut across = PitState {
+            x: -2.,
+            y: 1.5,
+            z: ground(room.ground(), -2., 1.5).0,
+            ..Default::default()
+        };
+        for _ in 0..70 {
+            across = room.step(
+                across,
+                PitInput {
+                    my: 127,
+                    ..Default::default()
+                },
+            );
+            assert!(across.z > -0.2, "{across:?}");
+            if across.y > 7. {
+                break;
+            }
+        }
+        assert!(across.y > 7., "{across:?}");
+    }
+
+    #[test]
+    fn demolition_reaches_the_diagonals_and_opens_a_roof_with_the_same_front() {
+        let impact = [0.; 3];
+        let wide = RADIUS + 2.4;
+        let mut room = hillside(|_, _| 0.);
+        assert!(!room.excavate_radius(impact, f32::NAN));
+        assert!(room.excavate_radius(impact, wide));
+        assert!(room.cuts().vertex_depth(0., 0.) > 1.6);
+        for x in [-3.5, 3.5] {
+            for y in [-3., 3.] {
+                let depth = room.cuts().vertex_depth(x, y);
+                assert!(depth > 0.3, "unbroken ridge at {x}, {y}: {depth}");
+            }
+        }
+
+        // A span 4.2 m diagonally from the detonation stays up under
+        // an ordinary charge. Only the wider blast can break through.
+        let mut bank = hillside(|_, _| 0.);
+        drill(&mut bank, [3., 3.], [-1., 0., 0.], false);
+        let roof = |m: &RoomMovement| m.ground().ground_at([-3., 3.], LAYER_SOIL);
+        assert!(roof(&bank).is_some());
+        assert!(bank.excavate(impact));
+        assert!(roof(&bank).is_some());
+        assert!(bank.excavate_radius(impact, wide));
+        assert!(roof(&bank).is_none());
+    }
+
+    #[test]
+    fn the_same_drive_has_two_levels_after_restore_and_a_blast_can_open_a_skylight() {
+        let mut room = RoomMovement::new(ROAD);
+        drill(&mut room, [4.5, 4.5], [-1., 0., 0.], false);
+        drill(&mut room, [-2., 4.5], [-1., 0., 0.], false);
+        let packed = room.cuts().pack();
+        let saved = Excavation::unpack(&packed).unwrap();
+        assert_eq!(saved, *room.cuts());
+        let mut again = RoomMovement::new(ROAD);
+        again.set_cuts(saved);
+        again.tell(&ruin::PiecesReport::default());
+        again.restore_parking(&[]);
+        assert_eq!(room.ground(), again.ground());
+        let from = [-4., 4.5];
+        let floor = ground(again.ground(), from[0], from[1]).0;
+        let roof = again.ground().ground_at(from, LAYER_SOIL).unwrap();
+        assert!(floor < -2.5 && roof.height > -0.01);
+        let patch = FloorPatch {
+            seed: ROAD.seed,
+            room_x: ROAD.x,
+            room_y: ROAD.y,
+            x: from[0],
+            y: from[1],
+            radius: 1.,
+            rings: 1,
+            segments: 8,
+        };
+        observe(ROAD, again.cuts().clone());
+        assert_eq!(floor_patch_from(&patch, floor)[0], floor);
+        assert_eq!(floor_patch_from(&patch, roof.height)[0], roof.height);
+        assert_eq!(floor_patch(&patch)[0], roof.height);
+        assert!(!again.cuts().disturbed(from[0], from[1]));
+        assert_eq!(again.cuts().around(from[0], from[1]), [0; 4]);
+        assert!(again.excavate([from[0], from[1], roof.height]));
+        observe(ROAD, again.cuts().clone());
+        assert_eq!(floor_patch(&patch)[0], floor);
+        observe(ROAD, Excavation::default());
+        assert!(again.cuts().disturbed(from[0], from[1]));
+        assert!(again
+            .cuts()
+            .around(from[0], from[1])
+            .into_iter()
+            .all(|n| n > 20));
+        assert!(again.ground().ground_at(from, LAYER_SOIL).is_none());
+        assert_eq!(ground(again.ground(), from[0], from[1]).0, floor);
+        assert!(again.dry.contains(from));
+        assert!(again.ground().ground_at([-8., 4.5], LAYER_SOIL).is_some());
+        assert!(again.excavate([from[0], from[1], floor]));
+        assert!(!again.dry.contains(from));
+        assert!(again.cuts().roofs(&again.terrain().heights).is_empty());
+        again.set_cuts(Excavation::default());
+        assert_eq!(again.ground(), RoomMovement::new(ROAD).ground());
+    }
+
+    #[test]
+    fn extend_under_the_road_then_turn_uphill_and_walk_out_in_daylight() {
+        let mut room = RoomMovement::new(ROAD);
+        drill(&mut room, [4.5, 4.5], [-1., 0., 0.], false);
+        drill(&mut room, [-2., 4.5], [-1., 0., 0.5], true);
+        let mut state = PitState {
+            x: 4.5,
+            y: 4.5,
+            ..Default::default()
+        };
+        let mut covered = 0;
+        for tick in 0..200 {
+            state = room.step(
+                state,
+                PitInput {
+                    mx: -127,
+                    ..Default::default()
+                },
+            );
+            let pos = [state.x, state.y];
+            if let Some(roof) = room
+                .cuts()
+                .roof_at(room.ground().terrain().unwrap().samples(), pos)
+            {
+                covered += 1;
+                assert!(state.z + TALL < roof.base, "{tick} {state:?}");
+            }
+            if state.x < -9.7 {
+                break;
+            }
+        }
+        assert!(
+            covered > 10 && state.x < -9.7 && state.z > -0.18,
+            "covered {covered} {state:?}"
+        );
+    }
+
+    #[test]
+    fn a_walker_on_top_stays_supported_when_the_tunnel_is_extended() {
+        // The drive overlaps the old arch at the shoulders. A second
+        // player stays on top both there and over the centre line.
+        for stop in [-1.37, -1.55, -1.86, -2.13] {
+            let mut room = RoomMovement::new(ROAD);
+            drill(&mut room, [4.5, 4.5], [-1., 0., 0.], false);
+            let mut walkers = [3.65, 4.54, 5.35].map(|y| PitState {
+                x: -2.04,
+                y,
+                ..Default::default()
+            });
+            for extending in [false, true] {
+                if extending {
+                    drill(&mut room, [stop, 4.5], [-1., 0., 0.], true);
+                }
+                for walker in &mut walkers {
+                    for _ in 0..30 {
+                        *walker = room.step(*walker, PitInput::default());
+                        assert!(walker.z.abs() < 0.01, "stop {stop}: {walker:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_mobs_short_enough_for_the_arch_can_follow_a_player_underground() {
+        let mut room = RoomMovement::new(ROAD);
+        drill(&mut room, [4.5, 4.5], [-1., 0., 0.], false);
+        for (height, fits) in [(1.5, true), (2.8, false)] {
+            let mut x = 3.;
+            for _ in 0..45 {
+                let feet = ground(room.ground(), x, 4.5).0;
+                x = room.tread_at([x, 4.5], [x - 0.1, 4.5], 0.5, feet, height)[0];
+            }
+            assert_eq!(x < -1., fits, "height {height} reached {x}");
+        }
+    }
+
+    #[test]
+    fn the_road_supports_a_parked_car_until_the_roof_is_broken() {
+        let mut room = RoomMovement::new(ROAD);
+        let car = street::Vehicle {
+            x: -2.,
+            y: 4.5,
+            z: 0.,
+            drive: street::Drive::new(1, 0., 0.),
+            taxi: None,
+            locals: 0,
+            dents: 0,
+        };
+        room.parking.0.push(car);
+        room.install_loose();
+        drill(&mut room, [4.5, 4.5], [-1., 0., 0.], false);
+        let at = [-2., 4.5];
+        assert!(room.ground().ground_at(at, LAYER_SOIL).is_some());
+        assert_eq!(room.parking().0[0].z, 0.);
+        assert!(!room.ground().overlaps(at, 0.2, [-2.8, -1.0], LAYER_PARKED));
+        assert!(room.excavate([-2., 4.5, 0.]));
+        assert!(room.parking().0[0].z < -2.5);
+        assert!(room.ground().overlaps(at, 0.2, [-2.8, -1.0], LAYER_PARKED));
+    }
+
+    #[test]
+    fn a_river_breach_reaches_the_entire_passage_and_leaves_a_swimmable_exit() {
+        let mut room = RoomMovement::new(ROAD);
+        drill(&mut room, [4.5, 4.5], [-1., 0., 0.], false);
+        drill(&mut room, [-2., 4.5], [-1., 0., 0.], false);
+        assert!(room.dry.contains([-2., 4.5]));
+        drill(&mut room, [-8.5, 4.5], [-1., 0., 0.5], true);
+        assert!(room.cuts().roofs(&room.terrain().heights).is_empty());
+        assert!(!room.dry.contains([-2., 4.5]));
+        let mut state = PitState {
+            x: -2.,
+            y: 4.5,
+            z: ground(room.ground(), -2., 4.5).0,
+            ambient: living::WaterContact {
+                level: -0.23,
+                velocity: [0., 0.],
+                solid: false,
+            }
+            .encode(),
+            ..Default::default()
+        };
+        let mut swam = false;
+        for _ in 0..210 {
+            state = room.step(
+                state,
+                PitInput {
+                    mx: -127,
+                    ..Default::default()
+                },
+            );
+            swam |= state.travel & living::MODE == living::SWIM;
+            if state.x < -14. {
+                break;
+            }
+        }
+        assert!(swam && state.x < -14., "{state:?}");
+    }
+
+    #[test]
+    fn reserved_flags_cannot_put_a_roof_below_the_bed_or_in_a_passage() {
+        let i = nearest([0., 0.]).unwrap() as u16;
+        let j = nearest([19., 0.]).unwrap() as u16;
+        let [lo, hi] = i.to_le_bytes();
+        let [a, b] = j.to_le_bytes();
+        let arch = LINED | ROOF;
+        for bytes in [
+            vec![lo, hi, 1, arch | 28],
+            vec![lo, hi, 1, arch | 28, 0x32],
+            vec![lo, hi, 1, arch | 28, 0x01],
+            vec![lo, hi, 1, arch | 28, 0x0b],
+            vec![lo, hi, 1, arch | 28, 0xff],
+            vec![a, b, 1, LINED | 21],
+            vec![a, b, 1, arch | 28, 0x05],
+        ] {
+            assert!(Excavation::unpack(&bytes).is_none(), "{bytes:?}");
+        }
+        let old = vec![lo, hi, 3, 5, 1, 32];
+        assert_eq!(Excavation::unpack(&old).unwrap().pack(), old);
+    }
+
+    #[test]
+    fn a_bore_cannot_cross_a_pillar_or_a_protected_room() {
+        let ctx = PitRoomContext {
+            x: 0,
+            y: -6,
+            ..ROAD
+        };
+        let room = RoomMovement::new(ctx);
+        let z = ground(room.ground(), -5., 0.).0;
+        let bore = room
+            .plan_bore([-5., 0., z], [1., 0., 0.], false, &room.colliders())
+            .unwrap();
+        assert!(bore.cuts.posts().all(|(_, [x, _], _)| x < -1.5));
+        for p in [[-5., 0., z + 1.], [f32::NAN, 0., z], [22., 0., z]] {
+            assert!(room
+                .plan_bore(p, [1., 0., 0.], false, &room.colliders())
+                .is_none());
+        }
+        let (x, y) = yard::ROOM;
+        let room = RoomMovement::new(PitRoomContext { x, y, ..ROAD });
+        assert!(room
+            .plan_bore([4., 0., 0.], [1., 0., 0.], false, &room.colliders())
+            .is_none());
+    }
+}
