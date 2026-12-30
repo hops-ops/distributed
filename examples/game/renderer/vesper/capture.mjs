@@ -17,6 +17,21 @@ import { encode } from './png.mjs';
 const dir = fileURLToPath(new URL('.', import.meta.url));
 const cache = resolve(dir, '../target/capture');
 
+// Kael dressed as the actor shoots film him: skin, eyes, mouth, hair, beard,
+// denim, trim, buttons, vest and jeans.
+const dressed = [
+	/^(Face|Body_(0|16))$/,
+	/^Eyes$/,
+	/^Mouth$/,
+	/^Windswept$/,
+	/^Beard$/,
+	/^coat_4_Shell_Textile$/,
+	/^coat_4_Textile$/,
+	/^coat_4_Bronze$/,
+	/^Liner_Top_Textile$/,
+	/^Jeans/
+];
+
 // Angles are degrees. Azimuth 0 faces the character and turns to its left.
 // A subject is the part of the body the camera frames. Each view keeps one
 // depth range for the whole shoot, so a video model sees stable brightness.
@@ -49,7 +64,16 @@ export const shoots = {
 		fov: 30,
 		elevation: [0],
 		wear: [/^coat_4_Shell_Textile$/, /^(Face|Body_(0|16))$/, /^Eyes$/, /^Mouth$/, /^coat_4_/, /^Liner_Top_Textile$/, /^Jeans/]
-	}
+	},
+	// The same outfit with hair and beard, for a Gaussian avatar: every surface
+	// in frame is painted, so the parts only label what a pixel shows.
+	actor: { subject: 'body', span: [0.5, 1], wide: 0.62, size: [1536, 1536], frames: 16, fov: 30, elevation: [0], wear: dressed },
+	// The same from above, where the game's own camera sits.
+	'actor-high': { subject: 'body', span: [0.5, 1], wide: 0.62, size: [1536, 1536], frames: 8, fov: 30, elevation: [35], wear: dressed },
+	// One instant of an attack, seen by the cameras of the actor shoot.
+	'actor-strike': { subject: 'body', span: [0.5, 1], wide: 0.62, size: [1536, 1536], frames: 8, fov: 30, elevation: [0], wear: dressed, clip: 'Slash', time: 0.7 },
+	// The head closer up. reach is half the depth range where wide would clip the shoulders.
+	'actor-head': { subject: 'body', span: [0.86, 1], wide: 0.13, reach: 0.3, size: [1536, 1536], frames: 16, fov: 20, elevation: [0, 35], wear: dressed }
 };
 
 // Where a point of a garment lies on its fabric atlas, from its rest position
@@ -78,9 +102,10 @@ export const fabric = `
 // frame so the model sees a whole person. Their coordinates mean nothing.
 const parts = [/^(Face|Body_\d+)$/, /^Eyes$/, /^Mouth$/, /^Toes$/, /^Boxers$/];
 
-// Keep the rig and the capture subject. One scene, no clips: the shoot
-// poses the facial controls itself and the body rests in its bind A-pose.
-function subject(glb, parts) {
+// Keep the rig and the capture subject. One scene and no clip but the one a
+// shoot names: without it the shoot poses the facial controls itself and the
+// body rests in its bind A-pose.
+function subject(glb, parts, clip) {
 	const part = (name) => parts.findIndex((p) => p.test(name)) + 1;
 	const length = glb.readUInt32LE(12);
 	const doc = JSON.parse(glb.subarray(20, 20 + length));
@@ -89,7 +114,7 @@ function subject(glb, parts) {
 	assert.ok(meshes.some((i) => doc.nodes[i].name === 'Face'));
 	doc.scenes = [{ name: 'Capture', nodes: [...roots, ...meshes] }];
 	doc.scene = 0;
-	doc.animations = [];
+	doc.animations = doc.animations.filter((a) => a.name === clip);
 	let json = Buffer.from(JSON.stringify(doc));
 	json = Buffer.concat([json, Buffer.alloc((4 - (json.length % 4)) % 4, 0x20)]);
 	const rest = glb.subarray(20 + length);
@@ -110,7 +135,7 @@ async function film({ shoot, parts, fabric }) {
 	const renderer = new T.WebGLRenderer({ antialias: false, alpha: true });
 	renderer.setSize(width, height, false);
 	renderer.setClearColor(0, 0);
-	const { scene } = await new GLTFLoader().loadAsync('/subject.glb');
+	const { scene, animations } = await new GLTFLoader().loadAsync('/subject.glb');
 	scene.updateMatrixWorld(true);
 
 	// Channel meanings by pass. 0: depth, 1: view normal, 2: atlas coordinate.
@@ -176,8 +201,10 @@ async function film({ shoot, parts, fabric }) {
 		// generated picture is at its worst. They face nothing there, so no
 		// footage of them reaches the atlas and a body shoot paints them.
 		const claim = shoot.subject === 'head' && o.name !== 'Face' ? 0 : 1;
-		// Only parts with a rest chart have it. Give the others one to read.
-		for (const name of ['uv1', 'uv2']) if (!o.geometry.attributes[name]) o.geometry.setAttribute(name, o.geometry.attributes.uv);
+		// Only parts with a rest chart have it, and strands have no
+		// coordinates at all. Give the others something to read.
+		const blank = o.geometry.attributes.uv ?? new T.BufferAttribute(new Float32Array(o.geometry.attributes.position.count * 2), 2);
+		for (const name of ['uv1', 'uv2']) if (!o.geometry.attributes[name]) o.geometry.setAttribute(name, blank);
 		o.onBeforeRender = () => {
 			material.uniforms.id.value = id;
 			material.uniforms.claim.value = claim;
@@ -223,11 +250,19 @@ async function film({ shoot, parts, fabric }) {
 	const margin = shoot.subject === 'head' ? 1.12 : 1.06;
 	const distance = wide + margin * Math.max(high / slope, wide / (slope * camera.aspect));
 	// Depth spans the orbit cylinder: white at its near side, black behind.
-	const reach = shoot.subject === 'head' ? 2 * wide : wide;
+	const reach = shoot.reach ?? (shoot.subject === 'head' ? 2 * wide : wide);
 	material.uniforms.range.value.set(distance - reach, distance + reach);
 	camera.near = Math.max(0.05, distance - 1.5);
 	camera.far = distance + 1.5;
 	camera.updateProjectionMatrix();
+
+	// Framed at rest, so a held instant of a clip has the camera of the rest shoot.
+	if (shoot.clip) {
+		const mixer = new T.AnimationMixer(scene);
+		mixer.clipAction(animations[0]).play();
+		mixer.setTime(shoot.time);
+		scene.updateMatrixWorld(true);
+	}
 
 	const face = meshes.find((o) => o.name === 'Face');
 	const controls = Object.keys(face.morphTargetDictionary).slice(0, 12);
@@ -239,7 +274,7 @@ async function film({ shoot, parts, fabric }) {
 		for (const elevation of shoot.elevation)
 			for (let i = 0; i < shoot.frames; i++) {
 				for (const o of meshes)
-					if (o.morphTargetDictionary)
+					if (o.morphTargetDictionary && !shoot.clip)
 						for (const [name, slot] of Object.entries(o.morphTargetDictionary))
 							o.morphTargetInfluences[slot] = Number(name === pose);
 				const sweep = shoot.sweep ?? 360;
@@ -305,7 +340,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
 	const out = join(resolve(base), model, label);
 	await mkdir(out, { recursive: true });
 	const worn = shoot.wear ?? parts;
-	const glb = subject(await readFile(resolve(dir, model + '.glb')), worn);
+	const glb = subject(await readFile(resolve(dir, model + '.glb')), worn, shoot.clip);
 	const [width, height] = shoot.size;
 
 	// Software rendering keeps the passes independent of the graphics card.
