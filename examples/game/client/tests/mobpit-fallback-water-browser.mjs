@@ -75,32 +75,38 @@ test('Babylon draws the shared waterline and preserves a flooded W-key authority
 		}, source), 'the app and linked renderer share one Babylon engine');
 		assert.ok(await page.evaluate(([a,b]) => !window.mobpit.scene.getMeshByName(`${a}-door-v1`) && !window.mobpit.scene.getMeshByName(`${b}-door-v-1`), [source,target]), 'a flooded gate carries no floating cyan marker');
 		await capture(page, 'fallback-source');
-		await page.evaluate(() => {
+		const edge = PIT_WORLD.half - PIT_WORLD.passage;
+		await page.evaluate(edge => {
 			const g = window.mobpit;
 			window.fallbackPassage = [];
 			window.trackFallbackPassage = true;
 			const sample = () => {
 				const p = g.pit.me()?.fields;
-				if (p && Math.abs(p.x) > 18) {
+				const room = g.pit.room();
+				const last = window.fallbackPassage.at(-1);
+				// Prediction can reach the end of the overlap before the
+				// handoff. Keep the first frame in the receiving room even if
+				// its next step already put it just beyond the two-metre strip.
+				if (p && room && (Math.abs(p.x) > edge || (last && last.room !== room))) {
 					// Copy the shader inputs. Babylon reuses the same array every frame.
 					const { ints, vectors4Arrays } = g.scene.getMaterialByName('pit-water').serialize();
 					const ripples = Array.from({ length: ints.contactCount }, (_, i) => {
 						const [x, y, age, strength] = vectors4Arrays.contacts.slice(i * 4, i * 4 + 4);
 						return { x, y, age, strength };
 					});
-					window.fallbackPassage.push({ room: g.pit.room(), x: p.x, y: p.y, z: p.z, air: p.air, ripples });
+					window.fallbackPassage.push({ room, x: p.x, y: p.y, z: p.z, air: p.air, ripples });
 				}
 				if (window.trackFallbackPassage) requestAnimationFrame(sample);
 			};
 			requestAnimationFrame(sample);
-		});
+		}, edge);
 		await page.keyboard.down('KeyW');
 		try {
-			await page.waitForFunction((zone) => {
+			await page.waitForFunction(({ target, edge }) => {
 				const g = window.mobpit;
-				return g.pit.room() === zone && g.client.predictor?.active &&
-					g.pit.me()?.fields.x > -18 && g.pit.arrival.snapshot()?.status === 'playable';
-			}, target, { timeout: 25_000 });
+				return g.pit.room() === target && g.client.predictor?.active &&
+					g.pit.me()?.fields.x > -edge && g.pit.arrival.snapshot()?.status === 'playable';
+			}, { target, edge }, { timeout: 25_000 });
 		} finally {
 			await page.keyboard.up('KeyW');
 		}
@@ -110,7 +116,7 @@ test('Babylon draws the shared waterline and preserves a flooded W-key authority
 		});
 		const last = passage.findLast((p) => p.room === source);
 		const first = passage.find((p) => p.room === target);
-		assert.ok(last && first, `both sides of the doorway must be observed: ${JSON.stringify(passage)}`);
+		assert.ok(last && first, `both sides of the doorway must be observed: ${JSON.stringify({ frames: passage.length, last, first })}`);
 		assert.ok(Math.abs(last.x - first.x - PIT_WORLD.roomSize) < 1.0, 'continuous horizontal pose');
 		assert.ok(Math.abs(last.z - first.z) < 0.16, `continuous submerged bed pose: ${JSON.stringify({last,first})}`);
 		assert.ok(passage.every((p) => p.z < PIT_WORLD.waterLevel && p.air === 0), 'player remains grounded and submerged');
