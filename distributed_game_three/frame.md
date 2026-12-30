@@ -123,6 +123,25 @@ temporal resolve. Motion inspection uses the velocity target instead.
 The profiler's tracked allocations provide a broader per-device
 estimate, including the buffers and textures of other systems.
 
+### Bloom
+
+[Five highlight bands](src/gpu/glow.rs) follow the threshold, Gaussian
+radii and weights of three-rs-wasm e66d38c and Three.js r187. The render
+passes share one command encoder. Compositing overwrites the initial
+bright image after all ten horizontal and vertical filters have read
+their inputs. The pyramid owns eleven RGBA16F textures, released when
+the stage is pruned. Matching profiles and extents reuse the same images.
+
+- Low omits the pyramid unless inspecting bloom.
+- Medium and High keep the initial half-size bright pass. Each filter
+  reduces its own axis after filtering, with a separate reconstruction
+  of the narrowest band. This takes 3,701,312 bytes at 1280×720.
+- Ultra and the original photographic settings retain the full reference
+  filters, using 6,753,280 bytes at 1280×720. Both paths use the output
+  dimensions after temporal resolution.
+
+### Display scaling
+
 Applications can pin a virtual display with
 `set_display_override(Some(([width, height], density)))`. Pass the original
 CSS size and pixel ratio directly when replaying frames on another screen.
