@@ -36,12 +36,13 @@ fn smoulders(heat:f32)->vec3<f32>{
     return vec3(3.4,1.25*t*t,.26*t*t*t*t)*t*t*t;
 }
 // What cracked into lumps of about 1, in an upright lattice: how far the closest
-// crack is, and three numbers of the lump.
+// crack is, and three numbers of the lump. The second closest point can lie on
+// either side of the cube that p is in.
 fn cracked(p:vec3<f32>)->vec4<f32>{
-    let base=floor(p-.5);
+    let base=floor(p)-1.;
     var one=vec4(9.); var two=vec4(9.); var own=vec3(0.);
-    for(var k=0;k<8;k++){
-        let i=base+vec3(f32(k&1),f32((k>>1)&1),f32(k>>2));
+    for(var k=0;k<27;k++){
+        let i=base+vec3(f32(k%3),f32((k/3)%3),f32(k/9));
         let r=roll(i);
         let to=p-i-.25-.5*r;
         let far=dot(to,to);
