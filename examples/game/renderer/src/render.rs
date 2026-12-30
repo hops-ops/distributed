@@ -28,6 +28,7 @@ use distributed_game_world::masonry::Material as Substance;
 use distributed_game_world::water::coast::Coast;
 use game_sim::arena::{HALF, PLAYER_RADIUS};
 use game_sim::mobpit::arms::{range, yard};
+use game_sim::mobpit::boundary;
 use game_sim::mobpit::{
     city, pit_room, terrain, FloorPatch, PitRoomContext, PitRoomLayout, Ramp, RoomTerrain,
     DOOR_HALF, ROOM_SIZE, WALL_HEIGHT,
@@ -3012,17 +3013,38 @@ impl Inner {
             }
         }
 
+        let fenced = boundary::fenced(&ctx, layout.open);
         let open = layout.open;
-        let wall_color = scale_hex(biome, 0.55);
+        // As what is built of pieces: `Inner::stones`.
+        let wall_color = 0x9c8a70;
         if !training && self.environment.is_none() {
-            let walls = match self.grid_walls.entry(open) {
+            // Walls of stones are drawn with what else is built of pieces.
+            let bare = open | fenced;
+            let walls = match self.grid_walls.entry(bare) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert(Arc::new(grid_walls(&self.box_geom, open)?))
+                    e.insert(Arc::new(grid_walls(&self.box_geom, bare)?))
                 }
             };
             let geometry = Arc::clone(walls);
             self.spawn(root, geometry, wall_color, Pose::default())?;
+            for ends in boundary::jambs(&ctx, fenced) {
+                let [lo, hi] = ends.map(|p| p.map(|v| f64::from(v.clamp(-HALF, HALF))));
+                let height = f64::from(WALL_HEIGHT);
+                self.block(
+                    root,
+                    wall_color,
+                    Pose {
+                        position: Vector3::new(
+                            (lo[0] + hi[0]) / 2.,
+                            height / 2.,
+                            (lo[1] + hi[1]) / 2.,
+                        ),
+                        scale: Vector3::new(hi[0] - lo[0], height, hi[1] - lo[1]),
+                        ..Pose::default()
+                    },
+                )?;
+            }
         }
         let sealed = yard::sealed((x, y));
         if !training && sealed != 0 {
@@ -3209,23 +3231,30 @@ impl Inner {
             }
         }
         let living = life::RoomLife::new(&ctx, &layout, &ground);
-        let built = |village: &[_]| {
-            game_sim::mobpit::ruin::plan(&ctx, &living.sites, village, |x, y| {
-                Some(ground.surface(x, y)?.0)
-            })
-        };
-        let plan = built(&village);
+        let level = |x, y| Some(ground.surface(x, y)?.0);
+        let mut plan = game_sim::mobpit::ruin::plan(&ctx, &living.sites, &village, level);
+        let walls = boundary::join(&ctx, fenced, boundary::half, &mut plan);
         let mut ruin = None;
         if let Some(plan) = plan {
-            let what = living.sites.ruin.map(|site| site.what);
-            // Its seats come first, and nothing overgrows the village beside it.
-            let both = what.is_some() && village.iter().any(Option::is_some);
-            let alone = both.then(|| built(&[])).flatten();
-            let overgrowth = what.map(|what| {
-                let ground = |x, y| ground.surface(x, y).map_or(0., |s| s.0);
-                let key = game_sim::grid::mix(ctx.seed, 77, x, y);
-                overgrowth::Overgrowth::new(what, alone.as_ref().unwrap_or(&plan), key, ground)
-            });
+            let mut overgrowth = overgrowth::Overgrowth::default();
+            let ground = |x, y| level(x, y).unwrap_or(0.);
+            let key = game_sim::grid::mix(ctx.seed, 77, x, y);
+            // The seats of the building come first.
+            let site = living.sites.ruin;
+            let alone = site.and_then(|s| s.plan(game_sim::mobpit::ruin::key(&ctx), level));
+            let habit = site.and_then(|s| overgrowth::habit(s.what));
+            if let (Some(habit), Some(alone)) = (habit, alone) {
+                overgrowth.grow(habit, &alone, 0, key, ground);
+            }
+            for (side, seats) in walls.iter().enumerate() {
+                let key = game_sim::grid::hash32(key ^ (side as u32 + 1));
+                if let (false, Some(habit)) =
+                    (seats.is_empty(), overgrowth::on_wall(layout.biome, key))
+                {
+                    let wall = plan.only(seats.clone());
+                    overgrowth.grow(habit, &wall, seats.start, key, ground);
+                }
+            }
             let mut wall = ruin::Ruin::new(plan, overgrowth);
             let stones = self.stones();
             if let Some(news) = self.news.get(&(x, y)) {

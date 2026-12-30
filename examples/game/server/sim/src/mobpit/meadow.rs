@@ -263,6 +263,7 @@ pub struct Clearings<'a> {
     paving: &'a RoadNetwork,
     footprints: Vec<Footprint>,
     building: Vec<Footprint>,
+    walls: Vec<Footprint>,
     /// What is mown.
     pub lawn: Option<[[f32; 2]; 2]>,
 }
@@ -298,12 +299,12 @@ impl<'a> Clearings<'a> {
             min: [p.x0, p.y0],
             max: [p.x1, p.y1],
         }));
-        footprints.extend(wall_pieces(layout.open).into_iter().map(|wall| {
+        let walls = wall_pieces(layout.open).into_iter().map(|wall| {
             Footprint::rect(
                 [wall.x as f32, wall.y as f32],
                 [wall.width as f32 * 0.5, wall.depth as f32 * 0.5],
             )
-        }));
+        });
 
         if let Some(garden) = sites.garden {
             // The working pad includes its borders and cultivated samples.
@@ -342,6 +343,7 @@ impl<'a> Clearings<'a> {
             paving,
             footprints,
             building: building.collect(),
+            walls: walls.collect(),
             lawn: sites.ruin.and_then(lawn),
         }
     }
@@ -349,7 +351,7 @@ impl<'a> Clearings<'a> {
     /// Whether something other than a building takes up the square of paving
     /// around a place. The ground beside it is worn.
     pub fn taken(&self, p: [f32; 2]) -> bool {
-        let mut all = self.footprints.iter();
+        let mut all = self.footprints.iter().chain(&self.walls);
         all.any(|footprint| footprint.distance(p) < 0.5 * TILE)
     }
 
@@ -366,7 +368,8 @@ impl<'a> Clearings<'a> {
     }
 
     pub fn cover(&self, p: [f32; 2], field_contains: impl Fn(f32) -> bool) -> f32 {
-        if self.paving.covers(p) {
+        // Nobody treads or grazes at the foot of the walls around a room.
+        if self.paving.covers(p) || self.walls.iter().any(|w| w.distance(p) <= 0.) {
             return 0.;
         }
         let mut distance = REACH;

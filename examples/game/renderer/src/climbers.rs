@@ -128,7 +128,9 @@ fn colonies(ctx: &PitRoomContext, layout: &PitRoomLayout, terrain: &RoomTerrain)
         return out;
     }
     let seed = grid::mix(ctx.seed, 0x29d4, ctx.x, ctx.y);
-    for piece in wall_pieces(layout.open) {
+    // On stones that come apart it grows with these.
+    let fenced = game_sim::mobpit::boundary::fenced(ctx, layout.open);
+    for piece in wall_pieces(layout.open | fenced) {
         if crate::architecture::natural_wall(ctx, &piece) {
             continue;
         }
@@ -346,8 +348,8 @@ mod tests {
     fn creepers_keep_their_wood_when_they_lose_their_leaves() {
         let ctx = PitRoomContext {
             seed: DEFAULT_SEED,
-            x: 0,
-            y: 0,
+            x: 8,
+            y: 1,
         };
         let (layout, ground) = (pit_room(&ctx), terrain(&ctx));
         let wood = |cover: &Cover| {
@@ -408,20 +410,18 @@ mod tests {
         let mut climbed = false;
         for (x, y) in [
             (0, 0),
-            (-1, 0),
-            (0, 1),
-            (1, 0),
-            (-1, 2),
-            (-2, 2),
-            (0, -2),
-            (-2, 0),
-            (-2, 1),
-            (2, 0),
-            (3, 0),
-            (0, -3),
-            (-3, 0),
-            (0, -5),
-            (2, 3),
+            (0, -12),
+            (7, 1),
+            (8, -6),
+            (8, 1),
+            (9, 5),
+            (10, -6),
+            (10, -5),
+            (10, 1),
+            (13, 1),
+            (-6, -7),
+            (-4, -9),
+            (6, -1),
         ] {
             let ctx = PitRoomContext {
                 seed: DEFAULT_SEED,
@@ -485,8 +485,8 @@ mod tests {
     fn creepers_start_at_the_surveyed_bank_and_omit_openings() {
         let ctx = PitRoomContext {
             seed: DEFAULT_SEED,
-            x: 0,
-            y: 0,
+            x: 8,
+            y: 1,
         };
         let mut layout = pit_room(&ctx);
         let mut ground = terrain(&ctx);

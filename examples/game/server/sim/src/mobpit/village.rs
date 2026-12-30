@@ -77,7 +77,7 @@ mod tests {
     /// overturn, stays where it was.
     #[test]
     fn newer_kinds_do_not_change_the_numbers_of_older_stones() {
-        let mut both = [0; 2];
+        let mut both = [0; 3];
         for i in 0..225 {
             let ctx = PitRoomContext {
                 seed: DEFAULT_SEED,
@@ -92,7 +92,7 @@ mod tests {
             for (rank, both) in (1..).zip(&mut both) {
                 let old = |s: &Site| matches!(s.what, Building::Village(v) if v.rank() < rank);
                 let older: Vec<_> = all.iter().map(|site| site.filter(old)).collect();
-                let (Some(all), Some(older)) = (plan(all), plan(&older)) else {
+                let (Some(all), Some(older)) = (room.ruin(), plan(&older)) else {
                     continue;
                 };
                 *both += usize::from(all.seats.len() > older.seats.len());
