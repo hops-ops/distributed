@@ -6,7 +6,7 @@ use distributed_game_three::{
     film::{Atmosphere, Film, Inspection, Pass},
     render::{
         probes::{Access, Emitter, Field},
-        quality::{Controller, FrameCost, PassCost, Tier},
+        quality::{Controller, FrameCost, PassCost, Quality, Tier},
     },
 };
 
@@ -24,13 +24,25 @@ pub(super) struct Graphics {
     effects: u8,
     inspect: Inspection,
     uploads: u32,
+    pub fallback: Option<String>,
+}
+
+fn limits(tier: Tier, habitats: bool, transport: bool) -> Controller {
+    let light = if habitats { tier } else { Tier::Low };
+    Controller::with_limits(Quality {
+        geometry: tier,
+        lighting: light,
+        shadows: light,
+        screen: if transport { tier } else { Tier::Low },
+    })
 }
 
 impl Graphics {
     pub fn new(quality: Option<u8>, habitats: bool) -> Self {
         let ceiling = quality.map_or(Tier::High, Tier::from_index);
         Self {
-            control: Controller::new(ceiling),
+            control: limits(ceiling, habitats, habitats && quality.is_some()),
+            fallback: None,
             probes: (habitats && quality.is_some()).then(Field::default),
             refresh_at: 0.,
             origin: Vector3::ZERO,
@@ -39,6 +51,14 @@ impl Graphics {
             inspect: Inspection::Final,
             uploads: 0,
         }
+    }
+
+    /// Retain geometry, shadows, local lighting and photographic output
+    /// when a device cannot build one of the optional effect pipelines.
+    pub fn disable_transport(&mut self, reason: String) {
+        self.probes = None;
+        self.fallback = Some(reason);
+        self.control = limits(self.control.quality().geometry, true, false);
     }
 
     /// World changes discard the cache. A neighbouring room reuses samples.
@@ -144,7 +164,7 @@ impl Graphics {
             reflections: self.effects & GLOSS != 0 && above && wet > 0.025,
         };
         gpu.set_film(film);
-        if gpu.shot().is_none_or(|shot| !shot.has(Pass::Combine)) {
+        if gpu.shot().is_none_or(|shot| !shot.has(Pass::Surface)) {
             return;
         }
         gpu.set_atmosphere(Atmosphere {
@@ -154,6 +174,9 @@ impl Graphics {
             wetness: wet,
             reach: 52.,
         });
+        if !gpu.shot().is_some_and(|shot| shot.needs_probes()) {
+            return;
+        }
         let center = origin + eye;
         // Refresh dynamic irradiance at most ten times per simulation second.
         // Cuts, handoffs and edits always refresh before the next presentation.
@@ -166,13 +189,25 @@ impl Graphics {
         {
             return;
         }
-        let town = env
-            .local
-            .evening
+        let dusk = env.local.evening;
+        let town = (dusk > 0.)
             .then(|| local_lights::lamps(rooms, focus).chain(beams.iter().copied()))
             .into_iter()
             .flatten()
-            .map(local_lights::street);
+            .map(local_lights::street)
+            .map(|mut lamp| {
+                // Match the smooth dusk ramp in climate.wgsl. Headlights
+                // stop at the first obstacle and use a much wider core
+                // than windows (local_lights.wgsl). Avoid flooding probes
+                // near a bumper with the high far-field beam power.
+                let mut gain = dusk;
+                if matches!(lamp.shape, Shape::Spot { .. }) {
+                    lamp.range = lamp.range.min(lamp.air_range);
+                    gain *= 3.6 * (1. + 3. * 3.) / (150. + 3. * 3.);
+                }
+                lamp.power = lamp.power.map(|c| c * gain);
+                lamp
+            });
         let sources = town
             .chain(env.fire.sources.iter().copied())
             .map(|light| Self::emitter(origin, light));
@@ -247,7 +282,11 @@ impl PitRenderer {
     #[wasm_bindgen(js_name = setQuality)]
     pub fn set_quality(&self, tier: u8) -> Result<(), JsValue> {
         let mut inner = self.inner.borrow_mut();
-        inner.graphics.control = Controller::new(Tier::from_index(tier));
+        inner.graphics.control = limits(
+            Tier::from_index(tier),
+            inner.environment.is_some(),
+            inner.graphics.probes.is_some(),
+        );
         inner.apply_quality().map_err(|e| JsValue::from_str(&e))
     }
 
@@ -302,11 +341,13 @@ impl PitRenderer {
 
     /// Geometry, lights, shadows and film, logical and physical transient
     /// targets, transient bytes, stages, active lights reaching probes, lit
-    /// probes, rebuilt cells, uploads, inspection index and effect mask.
+    /// probes, rebuilt cells, uploads, inspection index, effect mask and
+    /// optional-pipeline fallback flag.
     #[wasm_bindgen(js_name = filmStats)]
     pub fn film_stats(&self) -> Vec<u32> {
         let inner = self.inner.borrow();
-        let mut stats = vec![0; 14];
+        let mut stats = vec![0; 15];
+        stats[14] = u32::from(inner.graphics.fallback.is_some());
         for (dst, level) in stats
             .iter_mut()
             .zip(inner.graphics.control.quality().levels())

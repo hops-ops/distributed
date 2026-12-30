@@ -323,11 +323,9 @@ impl PitRenderer {
                     )),
                     ..Default::default()
                 };
-                inner
-                    .gpu
-                    .enable_transport(film)
-                    .await
-                    .map_err(|e| JsValue::from_str(&e.to_string()))?;
+                if let Err(err) = inner.gpu.enable_transport(film).await {
+                    inner.graphics.disable_transport(err.to_string());
+                }
             }
             inner.apply_quality().map_err(|e| JsValue::from_str(&e))?;
         }
@@ -1440,11 +1438,13 @@ impl PitRenderer {
     pub fn info(&self) -> String {
         let inner = self.inner.borrow();
         format!(
-            "three-rs-wasm {THREE_RS_REV} · wgpu 26 {} (vendor depthSlice patch not applied) · frame {}{}",
+            "three-rs-wasm {THREE_RS_REV} · wgpu 26 {} (vendor depthSlice patch not applied) · frame {}{}{}",
             inner.gpu.device_info(),
             inner.frames,
             inner.airfield.as_ref().and_then(flight::World::fallback)
-                .map_or_else(String::new, |reason| format!(" · direct draws ({reason})"))
+                .map_or_else(String::new, |reason| format!(" · direct draws ({reason})")),
+            inner.graphics.fallback.as_ref()
+                .map_or_else(String::new, |reason| format!(" · basic film ({reason})"))
         )
     }
 

@@ -83,7 +83,6 @@ pub(super) struct Transport {
     reflection: Effect,
     air: Effect,
     combine: Effect,
-    lit: RenderTarget,
     probes: RenderTarget,
     first: [f32; 4],
     atmosphere: Atmosphere,
@@ -187,7 +186,6 @@ impl Transport {
             combine: Effect::with_textures(renderer, FORMAT, shaders::COMBINE, &[none; 4])
                 .await
                 .map_err(gpu_error)?,
-            lit: flat(renderer, [1; 2], FORMAT)?,
             probes,
             atmosphere: Atmosphere::default(),
             first: [0.; 4],
@@ -237,7 +235,7 @@ impl Transport {
         ];
         // The unjittered path produces contacts later. Keep that texture
         // out of this pass's bindings until a pre-resolve sample needs it.
-        let needed = |name| name != Image::Open || view.early_contacts;
+        let needed = |name| name != Image::Open || (view.early_contacts && shot.has(Pass::Surface));
         let bindings = names.map(|name| shot.plan.slot(name).filter(|_| needed(name)));
         if self.revision != pool.revision() || self.bindings != bindings {
             let [tiles, spans, bounce, gloss, air, contacts] = names.map(|name| {
@@ -274,14 +272,9 @@ impl Transport {
         } = view;
         let camera = scene.get(*camera).map_err(gpu_error)?;
         let matrix = camera.matrix_world.as_mat4();
-        let high = (lens.fov.to_radians() * 0.5).tan();
-        rows[0] = [high * lens.aspect, high, lens.near, lens.far].map(|v| v as f32);
-        rows[1] = [
-            target.width as f32,
-            target.height as f32,
-            jitter[0],
-            jitter[1],
-        ];
+        let (frustum, offset) = super::photo::projection(lens, *jitter)?;
+        rows[0] = frustum;
+        rows[1] = [target.width as f32, target.height as f32, offset[0], offset[1]];
         rows[2] = matrix
             .w_axis
             .truncate()
@@ -360,7 +353,7 @@ impl Transport {
         Ok(rows)
     }
 
-    pub fn compose(&mut self, view: View<'_>) -> Result<&RenderTarget, GpuError> {
+    pub fn compose(&mut self, view: View<'_>) -> Result<(), GpuError> {
         let renderer = view.renderer;
         let sun = view.scene.get(view.sun).map_err(gpu_error)?;
         let shadow = if view.shot.has(Pass::Air) && sun.cast_shadow && !sun.shadow.reversed_depth {
@@ -374,6 +367,11 @@ impl Transport {
             None
         };
         self.bind(&view, shadow)?;
+        // Retire superseded atlas and depth bindings even when the shot
+        // no longer requires transport (a low tier, or raw inspection).
+        if !view.shot.has(Pass::Surface) {
+            return Ok(());
+        }
         let params = self.parameters(&view)?;
         let View {
             shot,
@@ -382,11 +380,6 @@ impl Transport {
             labels,
             ..
         } = view;
-        if [self.lit.width, self.lit.height] != [target.width, target.height] {
-            self.lit
-                .set_size(&renderer.device, target.width, target.height)
-                .map_err(gpu_error)?;
-        }
         let image = |name| pool.get(shot, name);
         for step in shot.plan.steps() {
             let (label, pass) = match step.pass {
@@ -413,14 +406,10 @@ impl Transport {
             labels.mark(label);
             pass.parameters = params;
             let guide = (step.pass != Pass::Surface).then(|| image(Image::Surface));
-            let output = if step.pass == Pass::Combine {
-                &self.lit
-            } else {
-                image(step.writes[0].0)
-            };
+            let output = image(step.writes[0].0);
             pass.apply(renderer, target, guide, output)
                 .map_err(gpu_error)?;
         }
-        Ok(&self.lit)
+        Ok(())
     }
 }

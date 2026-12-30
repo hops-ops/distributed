@@ -163,12 +163,13 @@ impl Film {
             }
             transport.insert(1, Open);
         }
-        let storage = if illuminate {
-            Owned
-        } else {
-            Temporary(Scratch::Geometry)
-        };
-        graph.add(Pass::Combine, &transport, &[(Illuminated, storage)]);
+        // Reconstruction reads Surface while writing the full-size HDR
+        // result. Let the pool retire both when transport is disabled.
+        graph.add(
+            Pass::Combine,
+            &transport,
+            &[(Illuminated, Temporary(Scratch::Geometry))],
+        );
         let mut source = if illuminate || early_contacts {
             Illuminated
         } else {
@@ -321,6 +322,11 @@ impl Shot {
         self.plan.steps().iter().any(|s| s.pass == pass)
     }
 
+    /// Any transport pass that samples the world-space light field.
+    pub fn needs_probes(&self) -> bool {
+        self.has(Pass::Indirect) || self.has(Pass::Reflection) || self.has(Pass::Air)
+    }
+
     /// Include ambient obscurance in the HDR image accumulated by the view.
     pub fn early_contacts(&self) -> bool {
         self.has(Pass::Temporal) && self.has(Pass::Obscurance)
@@ -424,8 +430,8 @@ mod tests {
                 assert_eq!(resolve.reads[0], Illuminated);
                 assert_eq!(steps.last().unwrap().reads[0], Resolved);
                 if shot.has(Pass::Surface) {
-                    // Reuse the existing transport pass and its target.
-                    assert!(shot.plan.slot(Illuminated).is_none());
+                    assert!(shot.plan.slot(Illuminated).is_some());
+                    assert_ne!(shot.plan.slot(Illuminated), shot.plan.slot(Image::Surface));
                 } else {
                     let combine = steps.iter().find(|s| s.pass == Pass::Combine).unwrap();
                     assert_eq!(combine.reads, [Raw, Open]);
@@ -456,8 +462,18 @@ mod tests {
         );
         assert_eq!(
             shot.scratch_bytes([641, 481], [1920, 1080]),
-            641 * 481 * 8 + 161 * 121 * 12 + 41 * 31 * 4
+            641 * 481 * 16 + 161 * 121 * 12 + 41 * 31 * 4
         );
+        assert!(shot.needs_probes());
+        for inspect in [Inspection::Normals, Inspection::Depth] {
+            let shot = Film {
+                inspect,
+                ..Film::default()
+            }
+            .compile(true);
+            assert!(shot.has(Pass::Surface));
+            assert!(!shot.needs_probes());
+        }
         let raw = Film {
             inspect: Inspection::Radiance,
             ..Film::default()

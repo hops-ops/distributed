@@ -121,7 +121,7 @@ struct Window {
 #[derive(Clone, Debug)]
 pub struct Controller {
     current: Quality,
-    ceiling: Tier,
+    ceiling: Quality,
     last: Option<f64>,
     window: Window,
 }
@@ -129,8 +129,14 @@ pub struct Controller {
 impl Controller {
     /// Choose the maximum tier a device or player permits.
     pub fn new(ceiling: Tier) -> Self {
+        Self::with_limits(Quality::new(ceiling))
+    }
+
+    /// Cap each part of a view separately. Set an unsupported budget to
+    /// [`Tier::Low`] to skip it during both shedding and recovery.
+    pub fn with_limits(ceiling: Quality) -> Self {
         Self {
-            current: Quality::new(ceiling),
+            current: ceiling,
             ceiling,
             last: None,
             window: Window::default(),
@@ -146,7 +152,7 @@ impl Controller {
     /// measurement starts a new window rather than mixing two settings.
     pub fn restore(&mut self, levels: [u8; 4]) {
         let [geometry, lighting, shadows, screen] =
-            levels.map(|v| Tier::from_index(v).min(self.ceiling));
+            std::array::from_fn(|i| Tier::from_index(levels[i].min(self.ceiling.levels()[i])));
         self.current = Quality {
             geometry,
             lighting,
@@ -240,9 +246,11 @@ impl Controller {
                 &mut q.screen,
             ]
             .into_iter()
-            .min_by_key(|v| **v);
-            if let Some(t) = level {
-                *t = t.up().min(self.ceiling);
+            .zip(self.ceiling.levels())
+            .filter(|(v, cap)| (**v as u8) < *cap)
+            .min_by_key(|(v, _)| **v);
+            if let Some((t, _)) = level {
+                *t = t.up();
             }
         }
         self.window = Window {
@@ -286,6 +294,24 @@ mod tests {
         assert_eq!(feed(&mut c, 151..450, FrameCost::default()), 0);
         assert_eq!(feed(&mut c, 450..1051, FrameCost::default()), 2);
         assert_eq!(c.quality(), Quality::new(Tier::High));
+    }
+
+    #[test]
+    fn geometry_only_scene_never_adjusts_unused_passes() {
+        let mut c = Controller::with_limits(Quality {
+            geometry: Tier::High,
+            ..Quality::new(Tier::Low)
+        });
+        let slow = FrameCost {
+            queue_ms: 40.,
+            ..Default::default()
+        };
+        assert_eq!(feed(&mut c, 0..76, slow), 1);
+        assert_eq!(c.quality().levels(), [1, 0, 0, 0]);
+        assert_eq!(feed(&mut c, 76..376, FrameCost::default()), 1);
+        assert_eq!(c.quality().levels(), [2, 0, 0, 0]);
+        c.restore([3, 3, 3, 3]);
+        assert_eq!(c.quality().levels(), [2, 0, 0, 0]);
     }
 
     #[test]

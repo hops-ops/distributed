@@ -882,7 +882,9 @@ impl Environment {
         self.clouds
             .cast(gpu, &self.cycle, eye, origin, values[12])?;
         // As `evening` in climate.wgsl.
-        self.local.evening = values[5][3] * (1. - 0.65 * values[8][2]) < 0.6;
+        let sun = values[5][3] * (1. - 0.65 * values[8][2]);
+        let dim = ((0.6 - sun) / 0.4).clamp(0., 1.);
+        self.local.evening = dim * dim * (3. - 2. * dim);
         self.cover
             .advance(gpu, dt_ms, wind, &self.air, self.cycle.season)?;
         let sky = gpu

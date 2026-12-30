@@ -11,7 +11,8 @@ fn occlusion_away(p:vec2<i32>)->f32 {
     let last=vec2<i32>(textureDimensions(frame_depth))-1;
     let d=textureLoad(frame_depth,clamp(p,vec2(0),last),0);
     let near=params[0].z; let far=params[0].w;
-    return near*far/(far-d*(far-near));
+    // Keep sky pixels finite even when the lens has no far plane.
+    return min(65000.,near*far/max(near,far*(1.-d)+near*d));
 }
 // A place in front of the camera: right, up, and away from it.
 fn occlusion_place(p:vec2<i32>)->vec3<f32> {

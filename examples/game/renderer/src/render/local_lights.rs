@@ -118,7 +118,7 @@ pub(super) struct Lights {
     pub mode: Mode,
     pub budget: usize,
     pub town: bool,
-    pub evening: bool,
+    pub evening: f32,
 }
 
 impl Lights {
@@ -131,7 +131,7 @@ impl Lights {
             mode: Mode::Clustered,
             budget: 0,
             town: false,
-            evening: false,
+            evening: 0.,
         })
     }
 
@@ -148,8 +148,7 @@ impl Lights {
         lamps: impl Iterator<Item = Lamp>,
         dynamic: impl Iterator<Item = LocalLight>,
     ) -> Result<bool, String> {
-        let town = self
-            .evening
+        let town = (self.evening > 0.)
             .then_some(lamps)
             .into_iter()
             .flatten()

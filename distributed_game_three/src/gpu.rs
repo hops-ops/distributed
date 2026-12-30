@@ -803,43 +803,35 @@ impl GpuApp {
             None
         };
         if let (Some(photo), Some(view)) = (&mut self.photo, &exposure) {
-            photo.prepare(view, output)?;
+            photo.stages.prepare(&mut photo.pool, view, output)?;
         }
-        let radiance = match (&mut self.transport, &self.photo, &camera.kind) {
-            (Some(pass), Some(photo), NodeKind::Camera(Camera::Perspective(lens)))
-                if self.shot.has(crate::film::Pass::Surface) =>
-            {
-                pass.compose(optics::View {
-                    renderer: &self.renderer,
-                    scene: &self.scene,
-                    lens,
-                    jitter: depth_jitter,
-                    early_contacts,
-                    camera: self.camera_node,
-                    sun: self.sun,
-                    target: &self.target,
-                    pool: &photo.pool,
-                    shot: &self.shot,
-                    labels: &self.labels,
-                })?
+        if let (Some(pass), Some(photo), NodeKind::Camera(Camera::Perspective(lens))) =
+            (&mut self.transport, &self.photo, &camera.kind)
+        {
+            pass.compose(optics::View {
+                renderer: &self.renderer,
+                scene: &self.scene,
+                lens,
+                jitter: depth_jitter,
+                early_contacts,
+                camera: self.camera_node,
+                sun: self.sun,
+                target: &self.target,
+                pool: &photo.pool,
+                shot: &self.shot,
+                labels: &self.labels,
+            })?;
+        }
+        let photo = self.photo.as_mut().map(|p| (&p.pool, &mut p.stages));
+        let radiance = match photo {
+            Some((pool, _)) if self.shot.has(crate::film::Pass::Surface) || early_contacts => {
+                pool.get(&self.shot, crate::film::Image::Illuminated)
             }
             _ => &self.target,
         };
         let still;
         let (frame, coverage) = match (&mut self.temporal, sample) {
             (Some(pass), Some(sample)) => {
-                let radiance = match &self.photo {
-                    Some(photo)
-                        if self
-                            .shot
-                            .plan
-                            .slot(crate::film::Image::Illuminated)
-                            .is_some() =>
-                    {
-                        photo.pool.get(&self.shot, crate::film::Image::Illuminated)
-                    }
-                    _ => radiance,
-                };
                 self.labels.mark("Temporal");
                 let (resolved, mask) = pass.resolve(
                     &self.renderer,
@@ -857,8 +849,8 @@ impl GpuApp {
             }
             (None, _) => (radiance, None),
         };
-        if let (Some(photo), Some(view)) = (&mut self.photo, &exposure) {
-            photo.take(view, frame, coverage)?;
+        if let (Some((pool, stages)), Some(view)) = (photo, &exposure) {
+            stages.take(pool, view, frame, coverage)?;
         } else if let Some(display) = &mut self.temporal_display {
             display
                 .set_size(&self.renderer.device, output[0], output[1])
@@ -875,7 +867,7 @@ impl GpuApp {
     fn drawn(&self) -> &RenderTarget {
         self.photo
             .as_ref()
-            .map(|p| &p.done)
+            .map(|p| &p.stages.done)
             .or(self.temporal_display.as_ref())
             .unwrap_or(&self.target)
     }

@@ -59,7 +59,12 @@ impl Pool {
     ) -> Result<(), GpuError> {
         let descriptors = shot.plan.slots();
         if descriptors.len() < self.slots.len() {
-            self.slots.truncate(descriptors.len());
+            // Each three-rs Effect can cache two groups with their input
+            // textures. Dispose the storage after the last submission even
+            // when an inactive stage is still holding its old group.
+            for old in self.slots.drain(descriptors.len()..) {
+                old.dispose();
+            }
             self.revision += 1;
         }
         for (index, &kind) in descriptors.iter().enumerate() {
@@ -69,13 +74,11 @@ impl Pool {
             };
             let [w, h] = kind.size(shot.film, scene, display);
             if let Some(slot) = self.slots.get_mut(index) {
-                if slot.texture.format() != format {
-                    *slot = flat(renderer, [w, h], format)?;
-                } else if [slot.width, slot.height] != [w, h] {
-                    slot.set_size(&renderer.device, w, h).map_err(gpu_error)?;
-                } else {
+                if slot.texture.format() == format && [slot.width, slot.height] == [w, h] {
                     continue;
                 }
+                let next = flat(renderer, [w, h], format)?;
+                std::mem::replace(slot, next).dispose();
             } else {
                 self.slots.push(flat(renderer, [w, h], format)?);
             }
@@ -96,12 +99,17 @@ impl Pool {
 }
 
 pub(super) struct Photo {
+    pub pool: Pool,
+    pub stages: Stages,
+}
+
+// Keep effect state independent of the textures read during development.
+pub(super) struct Stages {
     occlusion: Effect,
     shade: Option<Effect>,
     depth: wgpu::Texture,
     meter: Effect,
     region: Effect,
-    pub pool: Pool,
     bloom: Bloom,
     glow: Option<wgpu::Texture>,
     between: wgpu::Sampler,
@@ -157,37 +165,46 @@ impl Photo {
         )
         .await;
         Ok(Self {
-            occlusion: occlusion.map_err(gpu_error)?,
-            shade: if temporal {
-                Some(
-                    Effect::new(renderer, FORMAT, shaders::SHADE)
-                        .await
-                        .map_err(gpu_error)?,
-                )
-            } else {
-                None
-            },
-            depth: scene
-                .depth_texture()
-                .ok_or_else(|| GpuError("a frame without depth".into()))?
-                .clone(),
-            meter: Effect::new(renderer, format, include_str!("meter.wgsl"))
-                .await
-                .map_err(gpu_error)?,
-            region: Effect::new(renderer, format, include_str!("region.wgsl"))
-                .await
-                .map_err(gpu_error)?,
             pool,
-            bloom,
-            glow: None,
-            between,
-            revision: 0,
-            develop: develop.map_err(gpu_error)?,
-            done: flat(renderer, [scene.width, scene.height], shown)?,
+            stages: Stages {
+                occlusion: occlusion.map_err(gpu_error)?,
+                shade: if temporal {
+                    Some(
+                        Effect::new(renderer, FORMAT, shaders::SHADE)
+                            .await
+                            .map_err(gpu_error)?,
+                    )
+                } else {
+                    None
+                },
+                depth: scene
+                    .depth_texture()
+                    .ok_or_else(|| GpuError("a frame without depth".into()))?
+                    .clone(),
+                meter: Effect::new(renderer, format, include_str!("meter.wgsl"))
+                    .await
+                    .map_err(gpu_error)?,
+                region: Effect::new(renderer, format, include_str!("region.wgsl"))
+                    .await
+                    .map_err(gpu_error)?,
+                bloom,
+                glow: None,
+                between,
+                revision: 0,
+                develop: develop.map_err(gpu_error)?,
+                done: flat(renderer, [scene.width, scene.height], shown)?,
+            },
         })
     }
+}
 
-    pub fn prepare(&mut self, view: &Exposure<'_>, display: [u32; 2]) -> Result<(), GpuError> {
+impl Stages {
+    pub fn prepare(
+        &mut self,
+        pool: &mut Pool,
+        view: &Exposure<'_>,
+        display: [u32; 2],
+    ) -> Result<(), GpuError> {
         let Exposure {
             renderer,
             shot,
@@ -195,8 +212,7 @@ impl Photo {
             labels,
             ..
         } = *view;
-        self.pool
-            .prepare(renderer, shot, [scene.width, scene.height], display)?;
+        pool.prepare(renderer, shot, [scene.width, scene.height], display)?;
         if let (Some(depth), Some(depth_view)) = (scene.depth_texture(), scene.depth_view.as_ref())
         {
             if *depth != self.depth {
@@ -207,11 +223,11 @@ impl Photo {
             }
         }
         if view.early_contacts {
-            let open = self.pool.get(shot, Image::Open);
+            let open = pool.get(shot, Image::Open);
             obscure(&mut self.occlusion, view, open)?;
             // Transport includes contacts in its own reconstruction. A shot
             // without transport borrows one surface from the transient pool.
-            if shot.plan.slot(Image::Illuminated).is_some() {
+            if !shot.has(Pass::Surface) {
                 labels.mark("Reconstruct");
                 self.shade
                     .as_ref()
@@ -220,7 +236,7 @@ impl Photo {
                         renderer,
                         scene,
                         Some(open),
-                        self.pool.get(shot, Image::Illuminated),
+                        pool.get(shot, Image::Illuminated),
                     )
                     .map_err(gpu_error)?;
             }
@@ -230,6 +246,7 @@ impl Photo {
 
     pub fn take(
         &mut self,
+        pool: &Pool,
         view: &Exposure<'_>,
         frame: &RenderTarget,
         coverage: Option<&RenderTarget>,
@@ -245,7 +262,7 @@ impl Photo {
                 .set_size(&renderer.device, frame.width, frame.height)
                 .map_err(gpu_error)?;
         }
-        let image = |name| self.pool.get(shot, name);
+        let image = |name| pool.get(shot, name);
         let mut glow = None;
         for step in shot.plan.steps() {
             match step.pass {
@@ -279,11 +296,11 @@ impl Photo {
                 }
                 Pass::Develop => {
                     labels.mark("Develop");
-                    if self.revision != self.pool.revision() || self.glow != glow {
+                    if self.revision != pool.revision() || self.glow != glow {
                         let highlight = glow.as_ref().map(|t| t.create_view(&Default::default()));
                         let textures = [
                             (
-                                highlight.as_ref().unwrap_or(&self.pool.empty.view),
+                                highlight.as_ref().unwrap_or(&pool.empty.view),
                                 &self.between,
                             ),
                             (&image(Image::Region).view, &self.between),
@@ -291,7 +308,7 @@ impl Photo {
                         self.develop
                             .set_textures(renderer, &textures)
                             .map_err(gpu_error)?;
-                        self.revision = self.pool.revision();
+                        self.revision = pool.revision();
                         self.glow = glow.take();
                     }
                     self.develop.parameters[0] = [
@@ -324,6 +341,29 @@ impl Photo {
     }
 }
 
+/// Recover the actual frustum from the unjittered camera matrix. A
+/// shifted lens or tiled view changes the UV centre independently of zoom.
+/// Geometry uses a right-handed projection while textures start at the top.
+pub(super) fn projection(
+    camera: &PerspectiveCamera,
+    jitter: [f32; 2],
+) -> Result<([f32; 4], [f32; 2]), GpuError> {
+    let m = camera.projection_matrix().map_err(gpu_error)?;
+    let scale = [
+        m.x_axis.x.recip(),
+        m.y_axis.y.recip(),
+        camera.near,
+        // Infinite-far perspective. Depth reconstruction is bounded by the
+        // largest value the half-float transport and contact buffers store.
+        camera.far.min(1.0e12),
+    ];
+    let offset = [
+        jitter[0] - 0.5 * m.z_axis.x as f32,
+        jitter[1] + 0.5 * m.z_axis.y as f32,
+    ];
+    Ok((scale.map(|v| v as f32), offset))
+}
+
 /// Reconstruct contacts on the same depth grid as the world. A fresh
 /// unjittered still and the diagnostics keep their original late shading.
 fn obscure(pass: &mut Effect, view: &Exposure<'_>, open: &RenderTarget) -> Result<(), GpuError> {
@@ -337,13 +377,13 @@ fn obscure(pass: &mut Effect, view: &Exposure<'_>, open: &RenderTarget) -> Resul
         ..
     } = *view;
     labels.mark("Obscurance");
-    let high = (camera.fov.to_radians() * 0.5).tan();
+    let (frustum, offset) = projection(camera, depth_jitter)?;
     let haze = match fog {
         Some(Fog::Linear { near, far, .. }) => [near + 0.3 * (far - near), *far],
         _ => [40., 60.],
     };
-    pass.parameters[0] = [high * camera.aspect, high, camera.near, camera.far].map(|v| v as f32);
+    pass.parameters[0] = frustum;
     pass.parameters[1] = [haze[0] as f32, haze[1] as f32, STRENGTH, 0.];
-    pass.parameters[2] = [depth_jitter[0], depth_jitter[1], 0., 0.];
+    pass.parameters[2] = [offset[0], offset[1], 0., 0.];
     pass.apply(renderer, scene, None, open).map_err(gpu_error)
 }
