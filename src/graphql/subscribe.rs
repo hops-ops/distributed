@@ -622,9 +622,10 @@ impl LiveRead for PlanRead {
         };
         let by_table = self.by_table.load(Ordering::Relaxed);
         let mut executed = execute(if by_table { query } else { &self.plan }).await;
-        if executed.is_err() && self.plan.routed.is_some() && !by_table {
+        if let (Err(error), Some(_), false) = (&executed, &self.plan.routed, by_table) {
             // The rows are asked for on top of the query. If the database
             // answers the query without them, so does the read.
+            tracing::warn!(%error, "live read failed with what routes it by row; executing its query alone");
             executed = execute(query).await;
         }
         let executed = executed.map_err(|error| error.client_error())?;

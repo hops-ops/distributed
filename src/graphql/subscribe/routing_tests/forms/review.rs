@@ -7,13 +7,16 @@ use super::*;
 use crate::graphql::compile::{
     compile_query, BindValue, QueryPlan, RootKind, SelectionNode, SqlPlan,
 };
+use crate::sqlx_repo::statement_count_tests::counted_sqlite_pool;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 async fn database() -> (crate::SqliteRepository, GraphqlEngine) {
-    let store = crate::SqliteRepository::connect_and_migrate("sqlite::memory:")
-        .await
-        .unwrap();
+    let store = crate::SqliteRepository::connect_and_migrate("sqlite::memory:").await;
+    open_on(store.unwrap()).await
+}
+
+async fn open_on(store: crate::SqliteRepository) -> (crate::SqliteRepository, GraphqlEngine) {
     store
         .bootstrap_table_schema_for_dev(&registry())
         .await
@@ -511,8 +514,8 @@ async fn every_reader_is_shown_each_commit() {
 
 /// What ties rows to a read that it must not mix up or lose: two conditions of
 /// one form with different values, the join row of a many-to-many condition, a
-/// condition nested in another, whether an index answers it or not, and keys of
-/// two columns.
+/// condition nested in another, whether an index answers it or not, keys of two
+/// columns, and two counts of one relationship, each with its own filter.
 #[tokio::test]
 async fn each_link_and_condition_is_watched() {
     let first = || {
@@ -529,6 +532,13 @@ async fn each_link_and_condition_is_watched() {
             vote("v2", "p1", "t2", "ann"),
         ]
     };
+    let of_votes = || {
+        vec![
+            vote("v3", "p1", "t1", "ben"),
+            vote("v2", "p1", "t1", "ann"),
+            delete(vote("v1", "", "", "")),
+        ]
+    };
     let either = "{ comments(where: {_or: [{post: {owner_id: {_eq: \"cat\"}}}, \
                   {post: {owner_id: {_eq: \"dan\"}}}]}) { body } }";
     let with_tag = "{ posts(where: {tags: {tag_id: {_eq: \"t1\"}}}) { title } }";
@@ -539,34 +549,76 @@ async fn each_link_and_condition_is_watched() {
                            members: {user_id: {_eq: \"zed\"}}}}) { body } }";
     let votes = "{ post_tags { tag_id votes { user_id } } }";
     let counted = "{ post_tags { tag_id votes_aggregate { aggregate { count } } } }";
+    let two_counts = "{ posts { a: comments_aggregate(where: {author_id: {_eq: \"ann\"}}) \
+                      { aggregate { count } } \
+                      b: comments_aggregate(where: {author_id: {_eq: \"u\"}}) \
+                      { aggregate { count } } } }";
     let voted = "{ post_tags(where: {votes: {user_id: {_eq: \"zed\"}}}) { tag_id } }";
+    // A row of nobody's that is written like those that alter the read. The
+    // read must not execute for it: one whose statement fails would, and would
+    // then show the right rows whatever its links are.
     let cases = [
-        (either, vec![post("p1", "cat", "first")]),
-        (either, vec![post("p2", "dan", "first")]),
-        (with_tag, vec![delete(tagged("p1", "t1"))]),
-        (with_tag, vec![tagged("p2", "t1")]),
-        (with_tag, vec![post("later", "ann", "first")]),
-        (with_tag, vec![delete(tag("t1", "one"))]),
-        (nested, vec![member("m", "p1", "zed")]),
-        (nested_by_index, vec![member("m", "p1", "zed")]),
-        (votes, vec![vote("v3", "p1", "t1", "ben")]),
-        (votes, vec![vote("v2", "p1", "t1", "ann")]),
-        (votes, vec![delete(vote("v1", "", "", ""))]),
-        (counted, vec![vote("v3", "p1", "t1", "ben")]),
-        (counted, vec![vote("v2", "p1", "t1", "ann")]),
-        (counted, vec![delete(vote("v1", "", "", ""))]),
-        (voted, vec![vote("v1", "p1", "t1", "zed")]),
+        (
+            either,
+            Some(post("p9", "eve", "first")),
+            vec![post("p1", "cat", "first"), post("p2", "dan", "first")],
+        ),
+        (
+            with_tag,
+            Some(tagged("p9", "t9")),
+            vec![
+                delete(tagged("p1", "t1")),
+                tagged("p2", "t1"),
+                post("later", "ann", "first"),
+                delete(tag("t1", "one")),
+            ],
+        ),
+        // No index finds a post by its title: any member counts.
+        (nested, None, vec![member("m", "p1", "zed")]),
+        (
+            nested_by_index,
+            Some(member("m9", "p9", "eve")),
+            vec![member("m", "p1", "zed")],
+        ),
+        (votes, Some(vote("v9", "p1", "t9", "ben")), of_votes()),
+        (counted, Some(vote("v9", "p1", "t9", "ben")), of_votes()),
+        (
+            two_counts,
+            Some(comment("c9", "p9", "u", false, "x")),
+            vec![
+                comment("c3", "p1", "ann", false, "x"),
+                comment("c3", "p1", "u", false, "x"),
+                delete(comment("c1", "", "", false, "")),
+            ],
+        ),
+        (
+            voted,
+            Some(vote("v9", "p1", "t9", "ben")),
+            vec![vote("v1", "p1", "t1", "zed")],
+        ),
     ];
-    for (selection, commit) in cases {
-        let (store, engine) = database().await;
-        save(&store, first()).await;
-        let mut reader = Reader::open(&engine, session("admin", "ann", 0), selection).await;
-        let before = reader.shows.clone();
-        let written = format!("{commit:?}");
-        settle(&engine, 1, save(&store, commit)).await;
-        while reader.frame() {}
-        let now = reader.query(&engine).await;
-        assert_ne!(before, now, "{selection} after {written}");
-        assert_eq!(reader.shows, now, "{selection} after {written}");
+    let counting = COUNTING.lock().await;
+    let executions = |ran: &[String]| ran.iter().filter(|sql| sql.contains("json_")).count();
+    for (selection, nobodys, commits) in cases {
+        for commit in commits {
+            let pool = counted_sqlite_pool(&counting).await;
+            let (store, engine) = open_on(crate::SqliteRepository::new(pool.clone())).await;
+            save(&store, first()).await;
+            let mut reader = Reader::open(&engine, session("admin", "ann", 0), selection).await;
+            if let Some(row) = nobodys.clone() {
+                let saved = settle(&engine, 1, save(&store, vec![row]));
+                let ((), ran) = statements(&pool, saved).await;
+                assert_eq!(executions(&ran), 0, "{selection} is not routed by row");
+            }
+            let before = reader.shows.clone();
+            let written = format!("{commit:?}");
+            let saved = settle(&engine, 1, save(&store, vec![commit]));
+            let ((), ran) = statements(&pool, saved).await;
+            assert_eq!(executions(&ran), 1, "{selection} after {written}");
+            while reader.frame() {}
+            let now = reader.query(&engine).await;
+            assert_ne!(before, now, "{selection} after {written}");
+            assert_eq!(reader.shows, now, "{selection} after {written}");
+        }
     }
 }
