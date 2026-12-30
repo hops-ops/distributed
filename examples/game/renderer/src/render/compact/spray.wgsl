@@ -1,7 +1,7 @@
 // A single analytic tuft and leaf per sample for the software renderer.
 // Keep the same spray coordinates in the colour and shadow passes. The
 // central stem, side shoots and leaflets meet along the same angled lines.
-fn spray(uv:vec2f,fine:f32)->Twig {
+fn spray(uv:vec2f,_fine:f32)->Twig {
     let number=floor(uv.x*.125+.5);
     let kind=plant_kind(uv);
     let key=number%64.;
@@ -20,7 +20,7 @@ fn spray(uv:vec2f,fine:f32)->Twig {
     let edge=reach*(.72+.28*shoot)-r;
     let h=abs(fract(row)-.5)*spacing;
     let stem=select(.032,.007,fern)*(1.-t)-r;
-    let branch=min(min(.012*(1.-t)+min(.009,.14*fine)-h,edge),uv.y-r*slope);
+    let branch=min(min(.012*(1.-t)+.004-h,edge),uv.y-r*slope);
     let wood=max(stem,branch);
     if bare(kind) {
         return Twig(select(wood,-1.,leaf_hash(vec2f(key,3.))<.4),1.,.5,0.);
@@ -29,7 +29,9 @@ fn spray(uv:vec2f,fine:f32)->Twig {
         let pinna=min(min(edge,.026*(1.-.7*r/max(.001,reach))-h),uv.y-.1);
         return Twig(max(stem,pinna),0.,.35+.46*shoot,shoot);
     }
-    let cell=clamp(max(select(.15,.112,conifer),fine*1.5),.1,.36);
+    // The leaf lattice is fixed in the spray chart. Screen-space derivatives
+    // control edge coverage in the caller rather than changing its pattern.
+    let cell=select(.15,.112,conifer);
     let tile=vec2f(x,uv.y-r*slope)/cell+vec2f(key*1.7,0.);
     let seed=leaf_hash(floor(tile));
     let shift=vec2f(fract(seed*31.),fract(seed*13.))-.5;
