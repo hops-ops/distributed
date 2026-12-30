@@ -29,7 +29,9 @@ fn spot(map:i32,at:vec3<f32>,n:vec3<f32>)->Spot{
     p.deep=length(down);
     let facing=-dot(n,down)/p.deep;
     p.lit=0.;
-    if facing<=0. {return p;}
+    // A lamp near by is wide, and some of it still shines a little past the edge. Its light
+    // would end there at a line, which a white shirt shows.
+    if facing<=select(0.,-.25,STAGE) {return p;}
     p.lit=-1.;
     let wide=length(right);
     p.scale=.5*wide;
@@ -56,15 +58,16 @@ fn open_around(map:i32,p:Spot,wide:f32,taps:f32)->f32{
 }
 // How much of a light is seen from a place through one of the maps. `lamp` is half of how
 // wide the light is, as SUN. The fitting room has two such lamps on large pictures: fewer
-// taps for each do, when 64 frames are one picture or the figure moves.
+// taps for each do, when 64 frames are one picture or the figure moves. The search takes
+// more: where it misses a thin lock of hair before a forehead, there is a bright dot.
 fn seen(map:i32,at:vec3<f32>,n:vec3<f32>,lamp:f32)->f32{
     var p=spot(map,at,n);
     if p.lit>=0. {return p.lit;}
     let size=f32(textureDimensions(shadow_atlas).x);
     let texel=1./(size*p.scale);
     // How far away is what stands in its way?
-    let reach=max(max(.08,.5*lamp),2.*texel);
-    let search=select(select(12.,8.,STAGE),3.,hairy);
+    let reach=max(max(.08,.5*lamp)*select(1.,.4,under_hair),2.*texel);
+    let search=select(select(12.,16.,STAGE),3.,hairy);
     var gap=0.;
     var hits=0.;
     for(var k=0.;k<search;k+=1.){
@@ -75,6 +78,9 @@ fn seen(map:i32,at:vec3<f32>,n:vec3<f32>,lamp:f32)->f32{
         if stands<there {gap+=there-stands; hits+=1.;}
     }
     if hits==0. {return 1.;}
+    // Each place there is in the light or not, and that shows as dots between the hairs.
+    // What part of the search is open has no edge. The square keeps the gaps as dark.
+    if under_hair {let open=1.-hits/search; return open*open;}
     // Narrower than the search, or a pixel here and there finds nothing of an edge
     // that is there, or nothing but it.
     let soft=clamp(lamp*gap/(hits*p.deep),1.4*texel,.75*reach);
@@ -118,6 +124,8 @@ var<private> translucent:bool=false;
 var<private> flesh:bool=false;
 // Hair has a grain of its own, and nobody sees that of its shadows: few taps do.
 var<private> hairy:bool=false;
+// The locks under those hairs, of which only gaps are seen.
+var<private> under_hair:bool=false;
 // How much of the light of a lamp on a place of skin comes out right there. The rest comes
 // out nearby, and in the creator `vesper_scatter` adds it (avatar/scattered.wgsl).
 var<private> vesper_own:vec3<f32>=vec3(1.);

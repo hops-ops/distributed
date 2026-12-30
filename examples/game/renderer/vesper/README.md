@@ -270,6 +270,10 @@ While the figure moves, only a part of the ribbons is drawn, and each is wider. 
 in such an order that the first of them, however many, are spread evenly over the head.
 There are the fewer the wider a pixel is: about half for a face 1,200 pixels high, and a
 fifth for a whole figure. The rest come while the figure settles, and a still has all.
+A light hair over a dark gap would flicker then, most of all in the highlight of long
+straight hair. So a hair spreads over two pixels, and the highlight is half as wide again
+and as much fainter, until the rest are back. The dark locks inside take the part of a
+lamp that is open to them, not one place of it, which left dots between the hairs.
 
 All lamps of the fitting room shine on this hair, and one behind the head lights up
 its edge. It casts no shadow itself: the whole locks do, 6,000 to 28,000 triangles in

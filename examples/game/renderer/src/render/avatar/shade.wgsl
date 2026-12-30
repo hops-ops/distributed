@@ -52,6 +52,11 @@ fn vesper_hair(across:f32)->f32 {
     return clamp((min(high,.36)-max(low,-.36))/max(high-low,1.e-4),0.,1.);
 }
 
+// 1 while the hairs are so thin on the screen that not half of them are drawn, and 0 with
+// all of them, as in a still picture (`Avatar::thin`). A light hair over a dark gap flickers
+// then: take in twice as much of the ribbon, and spread the highlight (surface.wgsl).
+fn vesper_fine()->f32 {return clamp(2.*u.custom[7].y-4.,0.,1.);}
+
 // The hairs of one ribbon (src/hair.rs): how much of the pixel they cover, and
 // how bright they are. No two lie the same way or end at the same place. Hairs
 // thinner than a pixel share it, and would flicker with all their contrast.
@@ -60,7 +65,7 @@ fn vesper_ribbon_hairs(s:VertexOut)->vec2<f32> {
     let t=s.uv1.y;
     let count=round(s.color.b*8.);
     let seed=round(s.color.g*4096.);
-    let reach=max(.5*fwidth(x),1.e-4);
+    let reach=max(.5*(1.+vesper_fine())*fwidth(x),1.e-4);
     var sum=vec2(0.);
     for(var i=0.;i<count;i+=1.) {
         let a=vesper_hash(vec2(seed,i));

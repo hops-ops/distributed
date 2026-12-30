@@ -200,6 +200,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     // A ribbon of hair has its direction in the normal (src/hair.rs).
     let grown=kind==5. && near>=2.;
     hairy=grown;
+    under_hair=kind==4. && near>=2.;
     let normal=normalize(select(s.normal,s.tangent.xyz,grown));
     if grown {m.normal=normal;}
     // The whole locks cast the shadows, and these hairs lie inside. Look for the lamps
@@ -305,7 +306,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             let single=s.uv.x<0.;
             let cut=u.custom[8].w;
             let curly=kind<=5. && (cut==7. || cut==9. || cut==12.);
-            let wide=select(select(.17,.13,grown),.3,curly)-.03*vesper_strands-.05*vesper_film.moisture;
+            let wide=select(select(.17,.13+.065*vesper_fine(),grown),.3,curly)-.03*vesper_strands-.05*vesper_film.moisture;
             // Light comes through at the edge of the head, not through all of it.
             let thin=.35*fres*fres;
             var sheen=vec3(0.);
