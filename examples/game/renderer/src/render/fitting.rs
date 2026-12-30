@@ -105,6 +105,10 @@ const SETUPS: [Setup; 3] = [
 const ALONE: f64 = 1200.;
 const REST: f64 = 600.;
 
+/// With a smaller budget of pixels than that, the figure moves without the depth of its fill
+/// light: four of the six shadow maps, and most of what a pixel costs.
+const PLAIN: u32 = 1_100_000;
+
 /// Focal lengths in millimetres, on film 24 mm high: for a whole figure, and for a face.
 /// A face from close by has a large nose and no ears.
 const WHOLE: f64 = 44.785;
@@ -126,6 +130,8 @@ pub struct FittingRoom {
     software: bool,
     asked: Option<Asked>,
     alone: f64,
+    /// How many pixels a frame may have while the figure moves.
+    budget: u32,
     actors: [avatar::Avatar; 2],
     clocks: [pose::Motion; 2],
     reduced: bool,
@@ -260,6 +266,7 @@ impl PitRenderer {
             software,
             asked: None,
             alone: 0.,
+            budget: u32::MAX,
             actors,
             clocks: std::array::from_fn(|_| pose::Motion::new("fitting", 100.)),
             reduced,
@@ -278,6 +285,7 @@ impl FittingRoom {
         &mut self,
         preset: u8,
         frame: u32,
+        plain: bool,
         face: Vector3,
         target: Vector3,
         extent: f64,
@@ -315,6 +323,9 @@ impl FittingRoom {
         let wide = if first { 0.45 } else { 0.12 };
         for (&id, way) in self.sky.iter().zip(lens::dome::<4>(turn)) {
             hang(id, 4. * way, wide, 0, 0.)?;
+        }
+        for &id in &self.sky {
+            scene.get_mut(id).map_err(js)?.cast_shadow = !plain;
         }
         let (sky, ground, intensity) = setup.fill;
         scene.get_mut(hemi).map_err(js)?.kind = NodeKind::Light(Light::Hemisphere {
@@ -369,8 +380,16 @@ fn preview(demo: u8, condition: u32, wear: u32, equipped: Kit, selected: Kit) ->
 
 #[wasm_bindgen]
 impl FittingRoom {
+    /// What the device can keep up with while the figure moves (frame-pacing.ts). A picture
+    /// of a figure at rest always has all of its pixels and all of its light.
+    #[wasm_bindgen(js_name = setMovingPixels)]
+    pub fn set_moving_pixels(&mut self, pixels: u32) {
+        self.budget = pixels.max(1);
+    }
+
     /// The same slots and actions as a live player. Previewing a locked item
     /// never causes a network command, and grants no movement or damage.
+    /// True while the figure moves.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -386,7 +405,7 @@ impl FittingRoom {
         wear: u32,
         equipped: u32,
         physique: u32,
-    ) -> Result<(), JsValue> {
+    ) -> Result<bool, JsValue> {
         if !vesper::allowed(look, gear, u16::MAX) || !angle.is_finite() || !zoom.is_finite() {
             return Err(js("Invalid fitting"));
         }
@@ -549,8 +568,10 @@ impl FittingRoom {
                 (0.20 - 0.16 * zoom + 0.14 * footwear) * away,
                 distance * away + offset.z.max(0.),
             );
-        let Some(frame) = self.still.next(&self.gpu, pace == 0.).map_err(js)? else {
-            return self.still.show(&mut self.gpu, self.software).map_err(js);
+        let moving = pace > 0.;
+        let Some(frame) = self.still.next(&self.gpu, !moving).map_err(js)? else {
+            self.still.show(&mut self.gpu, self.software).map_err(js)?;
+            return Ok(moving);
         };
         // The eye that is closer to the camera is in focus, and of someone who turned away
         // the back of the head. Of a whole figure, the front of it.
@@ -587,12 +608,21 @@ impl FittingRoom {
         }
         scene.look_at(camera, target).map_err(js)?;
         let face = Vector3::new(0., center.y, 0.);
-        self.light(sky, frame, face, target, (1.5 * half).min(1.25))?;
+        self.light(
+            sky,
+            frame,
+            moving && self.budget < PLAIN,
+            face,
+            target,
+            (1.5 * half).min(1.25),
+        )?;
         if let Some(scatter) = &self.scatter {
             let skin = self.actors[index].skin(self.gpu.scene());
             scatter.draw(&mut self.gpu, &skin).map_err(js)?;
         }
-        self.still.take(&mut self.gpu).map_err(js)?;
-        self.still.show(&mut self.gpu, self.software).map_err(js)
+        let budget = if moving { self.budget } else { u32::MAX };
+        self.still.take(&mut self.gpu, budget).map_err(js)?;
+        self.still.show(&mut self.gpu, self.software).map_err(js)?;
+        Ok(moving)
     }
 }

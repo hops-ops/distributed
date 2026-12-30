@@ -54,10 +54,11 @@ impl Still {
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         };
-        // One glint of a hair must not outshine the 63 frames without it.
+        // The frame may be only in a corner of its target (`take`). One glint of a hair must
+        // not outshine the 63 frames without it.
         let add = "fn effect(uv:vec2<f32>)->vec4<f32>{
-            let p=vec2<i32>(uv*vec2<f32>(textureDimensions(input_texture)));
-            return vec4(min(textureLoad(input_texture,p,0).rgb,vec3(8.)),1.);
+            let at=min(uv*params[0].xy,params[0].zw);
+            return vec4(min(textureSampleLevel(input_texture,input_sampler,at,0.).rgb,vec3(8.)),1.);
         }";
         let blend = wgpu::BlendState {
             color: more,
@@ -101,7 +102,16 @@ impl Still {
         Ok((self.taken < FRAMES).then_some(self.taken))
     }
 
-    pub fn take(&mut self, gpu: &mut GpuApp) -> Result<(), String> {
+    /// Draw a frame of no more than so many pixels, and add it to the picture.
+    pub fn take(&mut self, gpu: &mut GpuApp, pixels: u32) -> Result<(), String> {
+        let [wide, high] = super::lens::corner(self.size, pixels);
+        self.frame.viewport = [0, 0, wide, high];
+        let place = |edge: f32| {
+            let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+            [(wide as f32 - edge) / w, (high as f32 - edge) / h]
+        };
+        let ([x, y], [right, down]) = (place(0.), place(0.5));
+        self.add.parameters[0] = [x, y, right, down];
         gpu.render_to(gpu.camera_node(), &self.frame)
             .map_err(error)?;
         self.add

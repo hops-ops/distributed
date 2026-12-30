@@ -41,6 +41,13 @@ pub(super) fn dome<const N: usize>([a, b]: [f64; 2]) -> [Vector3; N] {
     })
 }
 
+/// The part of a target that a frame of so many pixels takes.
+pub(super) fn corner(size: (u32, u32), pixels: u32) -> [u32; 2] {
+    let all = f64::from(size.0) * f64::from(size.1);
+    let share = (f64::from(pixels) / all).sqrt().min(1.);
+    [size.0, size.1].map(|n| (f64::from(n) * share).ceil() as u32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,5 +85,14 @@ mod tests {
             assert!(on_disc(p)[0].hypot(on_disc(p)[1]) <= 1.);
             assert!(dome::<4>(p).iter().all(|d| (d.length() - 1.).abs() < 1e-9));
         }
+    }
+
+    #[test]
+    fn a_frame_keeps_to_its_pixels_and_to_the_shape_of_the_picture() {
+        assert_eq!(corner((900, 1200), u32::MAX), [900, 1200]);
+        assert_eq!(corner((900, 1200), 900 * 1200), [900, 1200]);
+        assert_eq!(corner((900, 1200), 900 * 300), [450, 600]);
+        assert_eq!(corner((1, 1), 1), [1, 1]);
+        assert_eq!(corner((4000, 1), 1), [64, 1]);
     }
 }
