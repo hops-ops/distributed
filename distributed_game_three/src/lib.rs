@@ -16,6 +16,9 @@
 #![warn(missing_docs)]
 #![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
 
+/// Device-independent frame planning and quality budgets.
+pub use distributed_game_render as render;
+
 pub mod camera;
 pub mod config;
 pub mod coords;

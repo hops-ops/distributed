@@ -251,10 +251,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_game_render"
+version = "0.1.0"
+
+[[package]]
 name = "distributed_game_three"
 version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
+ "distributed_game_render",
  "js-sys",
  "three-rs-wasm",
  "wasm-bindgen",

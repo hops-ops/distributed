@@ -1,0 +1,291 @@
+//! Independent budgets for geometry, shadows, local lights and screen-space work.
+//! The browser's frame pacer still owns resolution and queue depth. Backends
+//! can supply actual pass costs or just a queue completion and CPU time.
+
+/// From the cheapest supported path to the highest detail.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum Tier {
+    /// Prioritize frame time. No screen-space rays.
+    Low,
+    /// Reduced-resolution effects.
+    Medium,
+    /// Hardware default.
+    #[default]
+    High,
+    /// Longer rays and the full visible light budget.
+    Ultra,
+}
+
+impl Tier {
+    /// Decode a compact game or platform preference, saturating at Ultra.
+    pub const fn from_index(index: u8) -> Self {
+        match index {
+            0 => Self::Low,
+            1 => Self::Medium,
+            2 => Self::High,
+            _ => Self::Ultra,
+        }
+    }
+
+    /// Change one level in response to sustained pressure.
+    fn down(self) -> Self {
+        Self::from_index((self as u8).saturating_sub(1))
+    }
+
+    fn up(self) -> Self {
+        Self::from_index(self as u8 + 1)
+    }
+
+    /// Number of influential local lights admitted before binning.
+    pub const fn lights(self) -> usize {
+        [64, 192, 512, 4096][self as usize]
+    }
+}
+
+/// A per-view budget. Adjusting these fields never changes simulation
+/// interest, camera clipping, replicated effects or authoritative data.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Quality {
+    /// Meshlet detail and streaming work.
+    pub geometry: Tier,
+    /// Visible light budget.
+    pub lighting: Tier,
+    /// Close shadow maps.
+    pub shadows: Tier,
+    /// Reflection, indirect and volumetric effects.
+    pub screen: Tier,
+}
+
+impl Quality {
+    /// Pin every feature to the same initial level.
+    pub const fn new(tier: Tier) -> Self {
+        Self {
+            geometry: tier,
+            lighting: tier,
+            shadows: tier,
+            screen: tier,
+        }
+    }
+
+    /// Four small integers suitable for a Wasm boundary.
+    pub const fn levels(self) -> [u8; 4] {
+        [
+            self.geometry as u8,
+            self.lighting as u8,
+            self.shadows as u8,
+            self.screen as u8,
+        ]
+    }
+}
+
+/// One fully visible submitted frame. Queue completion includes browser
+/// scheduling and is never presented to the user as a GPU measurement.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameCost {
+    /// CPU work in the callback until submission.
+    pub cpu_ms: f32,
+    /// Time to the pacer's existing completion notification.
+    pub queue_ms: f32,
+    /// Was a submission deferred by the queue since the previous sample?
+    pub deferred: bool,
+    /// Optional timestamp query measurements for this view.
+    pub passes: Option<PassCost>,
+}
+
+/// Work measured on the GPU in milliseconds.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PassCost {
+    /// All timed passes.
+    pub total_ms: f32,
+    /// Shadow depth and filtering.
+    pub shadows_ms: f32,
+    /// Lighting selection.
+    pub lights_ms: f32,
+    /// Screen-space illumination, reflection, atmosphere and finishing.
+    pub screen_ms: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Window {
+    first: f64,
+    samples: u32,
+    cpu_bound: u32,
+    gpu_bound: u32,
+    fast: u32,
+    costs: [f32; 3],
+}
+
+/// Hysteresis prevents quality changes at a single expensive doorway or
+/// during shader compilation. Apply at most one change per sample window.
+#[derive(Clone, Debug)]
+pub struct Controller {
+    current: Quality,
+    ceiling: Tier,
+    last: Option<f64>,
+    window: Window,
+}
+
+impl Controller {
+    /// Choose the maximum tier a device or player permits.
+    pub fn new(ceiling: Tier) -> Self {
+        Self {
+            current: Quality::new(ceiling),
+            ceiling,
+            last: None,
+            window: Window::default(),
+        }
+    }
+
+    /// Effective settings to use on the next draw.
+    pub fn quality(&self) -> Quality {
+        self.current
+    }
+
+    /// Ignore loading screens and background tabs. Keep the current tier.
+    pub fn suspend(&mut self) {
+        self.last = None;
+        self.window = Window::default();
+    }
+
+    /// Record one completion with its monotonic time in milliseconds.
+    /// Returns settings only if the backend has work to do.
+    pub fn observe(&mut self, now: f64, sample: FrameCost) -> Option<Quality> {
+        if !now.is_finite()
+            || !sample.cpu_ms.is_finite()
+            || !sample.queue_ms.is_finite()
+            || sample.cpu_ms < 0.
+            || sample.queue_ms < 0.
+        {
+            return None;
+        }
+        if self
+            .last
+            .is_none_or(|last| now < last || now - last > 1000.)
+        {
+            self.window = Window {
+                first: now,
+                ..Window::default()
+            };
+        }
+        self.last = Some(now);
+        let w = &mut self.window;
+        w.samples += 1;
+        if sample.cpu_ms > 14. {
+            w.cpu_bound += 1;
+        }
+        let mut gpu_bound = sample.queue_ms > 32. || sample.deferred;
+        let mut fast = sample.cpu_ms < 8. && sample.queue_ms < 15. && !sample.deferred;
+        if let Some(p) = sample.passes {
+            gpu_bound |= p.total_ms > 16.;
+            fast &= p.total_ms < 11.;
+            for (sum, ms) in w
+                .costs
+                .iter_mut()
+                .zip([p.shadows_ms, p.lights_ms, p.screen_ms])
+            {
+                if ms.is_finite() {
+                    *sum += ms.clamp(0., 100.);
+                }
+            }
+        }
+        w.gpu_bound += u32::from(gpu_bound);
+        w.fast += u32::from(fast);
+
+        let pressured = w.cpu_bound.max(w.gpu_bound) * 3 > w.samples;
+        let duration = if pressured { 1500. } else { 6000. };
+        if w.samples < 24 || now - w.first < duration {
+            return None;
+        }
+        let before = self.current;
+        let q = &mut self.current;
+        if pressured {
+            // CPU-bound preparation can be addressed without losing the
+            // screen-space lighting that makes a small room readable.
+            if w.cpu_bound > w.gpu_bound && q.geometry > Tier::Low {
+                q.geometry = q.geometry.down();
+            } else if w.gpu_bound * 3 > w.samples {
+                let levels = [q.shadows, q.lighting, q.screen];
+                // In the absence of query support, drop optional screen
+                // effects first. Never lower the same exhausted limit again.
+                let choice = (0..3)
+                    .filter(|&i| levels[i] > Tier::Low)
+                    .max_by(|&a, &b| w.costs[a].total_cmp(&w.costs[b]));
+                match choice {
+                    Some(0) => q.shadows = q.shadows.down(),
+                    Some(1) => q.lighting = q.lighting.down(),
+                    Some(_) => q.screen = q.screen.down(),
+                    None => q.geometry = q.geometry.down(),
+                }
+            }
+        } else if w.fast * 10 > w.samples * 9 {
+            let level = [
+                &mut q.geometry,
+                &mut q.lighting,
+                &mut q.shadows,
+                &mut q.screen,
+            ]
+            .into_iter()
+            .min_by_key(|v| **v);
+            if let Some(t) = level {
+                *t = t.up().min(self.ceiling);
+            }
+        }
+        self.window = Window {
+            first: now,
+            ..Window::default()
+        };
+        (self.current != before).then_some(self.current)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feed(control: &mut Controller, frames: std::ops::Range<usize>, sample: FrameCost) -> usize {
+        frames
+            .filter(|i| control.observe((*i * 20) as f64, sample).is_some())
+            .count()
+    }
+
+    #[test]
+    fn pressure_is_targeted_and_recovery_takes_longer() {
+        let cpu = FrameCost {
+            cpu_ms: 18.,
+            ..Default::default()
+        };
+        let gpu = FrameCost {
+            passes: Some(PassCost {
+                total_ms: 19.,
+                shadows_ms: 9.,
+                screen_ms: 2.,
+                lights_ms: 0.5,
+            }),
+            ..Default::default()
+        };
+        let mut c = Controller::new(Tier::High);
+        assert_eq!(feed(&mut c, 0..76, cpu), 1);
+        assert_eq!(c.quality().levels(), [1, 2, 2, 2]);
+        assert_eq!(feed(&mut c, 76..151, gpu), 1);
+        assert_eq!(c.quality().levels(), [1, 2, 1, 2]);
+        assert_eq!(feed(&mut c, 151..450, FrameCost::default()), 0);
+        assert_eq!(feed(&mut c, 450..1051, FrameCost::default()), 2);
+        assert_eq!(c.quality(), Quality::new(Tier::High));
+    }
+
+    #[test]
+    fn queue_only_and_hidden_frames_never_lead_to_rapid_oscillation() {
+        let mut c = Controller::new(Tier::Medium);
+        let slow = FrameCost {
+            queue_ms: 45.,
+            ..Default::default()
+        };
+        assert_eq!(feed(&mut c, 0..20, slow), 0);
+        c.suspend();
+        assert_eq!(feed(&mut c, 20..80, slow), 0);
+        assert_eq!(feed(&mut c, 200..276, slow), 1);
+        assert_eq!(c.quality().levels(), [1, 1, 1, 0]);
+        assert_eq!(feed(&mut c, 276..301, slow), 0);
+    }
+}

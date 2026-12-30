@@ -103,6 +103,7 @@ RULES = [
             "distributed_game/",
             "distributed_game_macros/",
             "distributed_game_three/",
+            "distributed_game_render/",
             "distributed_game_world/",
             "distributed_game_toolkit/",
             "distributed_leaderboard/",

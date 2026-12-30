@@ -12,6 +12,7 @@ publish = false
 path = "src/lib.rs"
 
 [dependencies]
+distributed_game_render = { path = "../distributed_game_render" }
 # Pure math, camera, scene graph, mesh and config compile on the host so
 # games can unit-test them without a GPU. The three-rs-wasm backend is
 # wasm32-only: that crate is edition 2024 / rustc 1.94+, matching

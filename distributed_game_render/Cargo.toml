@@ -1,0 +1,8 @@
+[package]
+name = "distributed_game_render"
+description = "Device-independent frame planning, lighting and quality policy for distributed games."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
