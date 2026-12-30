@@ -4,6 +4,7 @@
 use futures_util::future::join_all;
 
 use super::*;
+use crate::graphql::subscribe::tests::cursor;
 
 type Batches = Arc<Mutex<Vec<Vec<u32>>>>;
 
@@ -14,51 +15,44 @@ struct Numbered {
     gate: Arc<Semaphore>,
 }
 
-/// This read always fails, and every execution it is part of.
+/// These always fail, panic or take long, and so does every execution they
+/// are part of.
 const BROKEN: u32 = 13;
-
-impl Numbered {
-    /// Wait at the gate, then note that `reads` execute as one.
-    async fn note(reads: &[&Self]) {
-        reads[0].gate.acquire().await.unwrap().forget();
-        lock(&reads[0].batches).push(reads.iter().map(|read| read.number).collect());
-    }
-
-    fn answer(&self) -> (LiveFrame<()>, ()) {
-        let frame = LiveFrame {
-            value: Value::from(self.number),
-            hash: self.number.into(),
-            next: RequestedLiveResume::Absent,
-            meta: (),
-        };
-        (frame, ())
-    }
-}
+const PANICS: u32 = 14;
+const TAKES_LONG: u32 = 15;
 
 impl LiveRead for Numbered {
     type Meta = ();
     type Held = ();
 
-    async fn execute(&self, _: RequestedLiveResume) -> LiveResult<(LiveFrame<()>, ())> {
-        Self::note(&[self]).await;
-        assert_ne!(self.statement, "panics");
-        if self.number == BROKEN {
+    /// Each answers its number and, as where to go on from, where it began.
+    async fn execute(
+        reads: &[(&Self, RequestedLiveResume)],
+    ) -> LiveResult<Vec<(LiveFrame<()>, ())>> {
+        let numbers: Vec<_> = reads.iter().map(|(read, _)| read.number).collect();
+        reads[0].0.gate.acquire().await.unwrap().forget();
+        lock(&reads[0].0.batches).push(numbers.clone());
+        assert!(!numbers.contains(&PANICS), "read {PANICS} panics");
+        if numbers.contains(&BROKEN) {
             return Err(client_error("INTERNAL", "broken"));
         }
-        Ok(self.answer())
+        if numbers.contains(&TAKES_LONG) {
+            tokio::time::sleep(SLOW * 2).await;
+        }
+        let answer = |(read, resume): &(&Self, RequestedLiveResume)| {
+            let frame = LiveFrame {
+                value: Value::from(read.number),
+                hash: read.number.into(),
+                next: resume.clone(),
+                meta: (),
+            };
+            (frame, ())
+        };
+        Ok(reads.iter().map(answer).collect())
     }
 
     fn statement(&self) -> (&str, usize) {
         (self.statement, 8)
-    }
-
-    async fn execute_together(
-        reads: &[(&Self, RequestedLiveResume)],
-    ) -> Option<Vec<(LiveFrame<()>, ())>> {
-        let reads: Vec<_> = reads.iter().map(|(read, _)| *read).collect();
-        Self::note(&reads).await;
-        let broken = reads.iter().any(|read| read.number == BROKEN);
-        (!broken).then(|| reads.iter().map(|read| read.answer()).collect())
     }
 
     fn touched_by(&self, (): &(), _: &ReadModelChange) -> bool {
@@ -88,28 +82,41 @@ impl Setup {
     }
 
     fn queue(&self, reason: Reason, number: u32, statement: &'static str) -> Queued<Numbered> {
-        let shared = Arc::new(Shared {
+        self.again(reason, &self.read(number, statement))
+    }
+
+    fn read(&self, number: u32, statement: &'static str) -> Arc<Shared<Numbered>> {
+        Arc::new(Shared {
             read: Numbered {
                 number,
                 statement,
                 batches: Arc::clone(&self.batches),
                 gate: Arc::clone(&self.gate),
             },
-            order: RwLock::new(()),
+            alone: AtomicBool::new(false),
             queue: Arc::clone(&self.queue),
-        });
-        let resume = RequestedLiveResume::Absent;
-        self.queue.execute(reason, &shared, resume, None)
+        })
+    }
+
+    /// Queue `read`, which goes on from its own number.
+    fn again(&self, reason: Reason, read: &Arc<Shared<Numbered>>) -> Queued<Numbered> {
+        let resume = cursor(read.read.number.into());
+        self.queue.execute(reason, read, resume, None)
     }
 
     /// Let everything execute: what each read answered, and the batches after
     /// the one that held the worker.
     async fn finish(self, queued: Vec<Queued<Numbered>>) -> (Vec<Option<Value>>, Vec<Vec<u32>>) {
         self.gate.add_permits(1_000);
-        let answers = join_all(queued.into_iter().map(Queued::finish)).await;
-        let answers = answers
-            .into_iter()
-            .map(|execution| Some(execution.ok()?.result.ok()?.0.value));
+        let answers = join_all(queued.into_iter().map(|queued| queued.finish(None))).await;
+        let answers = answers.into_iter().map(|execution| {
+            let (frame, ()) = execution.result.ok()?;
+            let Value::Number(number) = &frame.value else {
+                unreachable!("a read answers its number");
+            };
+            assert_eq!(frame.next, cursor(number.as_u64().unwrap()));
+            Some(frame.value)
+        });
         while lock(&self.queue.waiting).workers > 0 {
             tokio::task::yield_now().await;
         }
@@ -170,26 +177,87 @@ async fn a_read_that_nobody_waits_for_does_not_execute() {
 }
 
 #[tokio::test]
-async fn a_read_that_fails_fails_alone() {
-    let (setup, first) = Setup::new().await;
-    let mut queued = vec![first];
-    for number in [1, 2, BROKEN, 4] {
-        queued.push(setup.queue(Reason::Other, number, "a"));
+async fn a_read_that_fails_or_panics_does_so_alone() {
+    for culprit in [BROKEN, PANICS] {
+        let (setup, first) = Setup::new().await;
+        let mut queued = vec![first];
+        for number in [1, 2, culprit, 4] {
+            queued.push(setup.queue(Reason::Other, number, "a"));
+        }
+        queued.push(setup.queue(Reason::Other, 5, "b"));
+        let (answers, mut batches) = setup.finish(queued).await;
+        let expected = [Some(0_u32), Some(1), Some(2), None, Some(4), Some(5)];
+        assert_eq!(answers, expected.map(|answer| answer.map(Value::from)));
+        assert_eq!(batches.remove(0), [1, 2, culprit, 4]);
+        // Back in their places, so in order; "b" need not wait for them.
+        batches.retain(|batch| *batch != [5]);
+        assert_eq!(batches, [[1], [2], [culprit], [4]]);
     }
-    let (answers, batches) = setup.finish(queued).await;
-    let expected = [Some(0_u32), Some(1), Some(2), None, Some(4)];
-    assert_eq!(answers, expected.map(|answer| answer.map(Value::from)));
-    let each = [vec![1], vec![2], vec![BROKEN], vec![4]];
-    assert_eq!(batches[0], [1, 2, BROKEN, 4]);
-    assert_eq!(batches[1..], each);
 }
 
-#[tokio::test]
-async fn an_execution_that_panics_does_not_stop_the_others() {
+/// Six reads of one statement, one of which takes long. The others wait for
+/// it once.
+#[tokio::test(start_paused = true)]
+async fn a_read_that_was_slow_executes_alone_from_then_on() {
     let (setup, first) = Setup::new().await;
-    let panics = setup.queue(Reason::Other, 1, "panics");
-    let next = setup.queue(Reason::Other, 2, "a");
-    let (answers, _) = setup.finish(vec![first, panics, next]).await;
-    let expected = [Some(0_u32), None, Some(2)];
-    assert_eq!(answers, expected.map(|answer| answer.map(Value::from)));
+    let numbers = [1, 2, TAKES_LONG, 4, 5, 6];
+    let reads = numbers.map(|number| setup.read(number, "a"));
+    let gate = Arc::clone(&setup.gate);
+    gate.add_permits(1_000);
+    let _ = first.finish(None).await;
+    for _ in 0..3 {
+        let queued = reads.iter().map(|read| setup.again(Reason::Refresh, read));
+        join_all(queued.map(|queued| queued.finish(None))).await;
+    }
+    let batches = lock(&setup.batches).split_off(1);
+    // Which of the first four it was shows when each executed alone.
+    assert_eq!(batches[..2], [vec![1, 2, TAKES_LONG, 4], vec![5, 6]]);
+    let alone = [1, 2, TAKES_LONG, 4].map(|number| vec![number]);
+    assert_eq!(batches[2..6], alone);
+    assert_eq!(batches[6], [5, 6]);
+    assert_eq!(batches[7..], [vec![1, 2, 4, 5], vec![TAKES_LONG], vec![6]]);
+}
+
+/// Read 0 hangs and everybody leaves it, one after the other.
+#[tokio::test]
+async fn an_execution_ends_when_nobody_waits_for_it() {
+    let (setup, first) = Setup::new().await;
+    let next = setup.queue(Reason::Other, 1, "a");
+    let company = setup.queue(Reason::Other, 2, "a");
+    // Each batch needs a permit of the gate, and there is one.
+    drop(first);
+    while !lock(&setup.queue.waiting).jobs.is_empty() {
+        tokio::task::yield_now().await;
+    }
+    drop(next);
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    setup.gate.add_permits(1);
+    let execution = company.finish(None).await;
+    assert!(execution.result.is_ok(), "somebody still waited for it");
+    assert_eq!(*lock(&setup.batches), [[1, 2]]);
+}
+
+/// One runtime holds every worker and goes away. A read that waits on another
+/// one is not forgotten.
+#[test]
+fn a_read_outlives_the_runtime_of_the_worker() {
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+    };
+    let (gone, stays) = (runtime(), runtime());
+    let (setup, first) = gone.block_on(Setup::new());
+    let waits = stays.block_on(async { setup.queue(Reason::Other, 1, "a") });
+    assert_eq!(
+        lock(&setup.queue.waiting).workers,
+        1,
+        "on the first runtime"
+    );
+    drop(gone);
+    setup.gate.add_permits(1_000);
+    let executions = stays.block_on(join_all([first, waits].map(|read| read.finish(None))));
+    assert!(executions.iter().all(|execution| execution.result.is_ok()));
 }

@@ -11,20 +11,18 @@
 //!    change that can alter its last result (`super::live_engine`). It then
 //!    executes once and publishes the frame to every subscriber.
 //! 3. Each subscriber keeps its own hash gate and protocol envelope. A frame
-//!    whose replay starts where the subscriber's last frame ended is taken as
-//!    is; otherwise (the subscriber joined between frames, or skipped one
-//!    while it was slow) the subscriber executes once from its own cursors.
+//!    whose replay starts where the subscriber's last frame ended, and whose
+//!    execution began after the subscriber's own last one, is taken as is;
+//!    otherwise (the subscriber joined between frames, or skipped one while it
+//!    was slow) the subscriber executes once from its own cursors.
 //!
-//! Publishing never waits on a subscriber: the entry holds only the latest
-//! frame, so a slow subscriber skips frames instead of stalling the others.
-//! Once every subscriber has taken it the entry holds no frame at all: an idle
-//! read keeps which changes alter its result, not the result.
-//! The producer's executions are exclusive on the entry and a subscriber's own
-//! are shared, so a published frame is always newer than any own execution a
-//! subscriber delivered before it. At most `live_concurrency` live executions
-//! (first reads, refreshes and catch-ups) run at once per engine, those of
-//! reads that a change singled out first, and reads of one statement together
-//! ([`queue`]).
+//! Neither executing nor publishing waits on a subscriber: the entry holds
+//! only the latest frame, so a slow subscriber skips frames instead of
+//! stalling the others. Once every subscriber has taken it the entry holds no
+//! frame at all: an idle read keeps which changes alter its result, not the
+//! result. At most `live_concurrency` live executions (first reads, refreshes
+//! and catch-ups) run at once per engine, those of reads that a change singled
+//! out first, and reads of one statement together ([`queue`]).
 //!
 //! A failed execution is terminal (`docs/live-query-delivery.md`): a failed
 //! shared execution ends every subscriber of the entry with that one error,
@@ -37,6 +35,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::hash::Hash;
 use std::pin::Pin;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -44,7 +43,7 @@ use std::time::Duration;
 use async_graphql::Value;
 use futures_util::stream::BoxStream;
 use futures_util::Stream;
-use tokio::sync::{broadcast, oneshot, RwLock, Semaphore};
+use tokio::sync::{broadcast, oneshot, Semaphore};
 use tokio::time::Instant;
 
 use crate::read_model::ReadModelChange;
@@ -52,7 +51,7 @@ use crate::table::TableSchema;
 
 use super::compile::{BindValue, QueryPlan, SqlPlan};
 use super::engine::EngineInner;
-use super::execute::{execute_plan, execute_plans, Executed, ProtocolEvidence, ProtocolRead};
+use super::execute::{execute_plans, Executed, ProtocolEvidence, ProtocolRead};
 use super::external_roots::{ExternalKey, ExternalRead};
 use super::filter::FilterExpr;
 use super::live_engine::{HeldRows, Interest, LiveEngine, Offer, ReadId, Shape};
@@ -61,7 +60,7 @@ use super::schema::client_error;
 use super::surface::Surface;
 
 mod queue;
-use queue::{Queue, Reason};
+use queue::{Queue, Reason, Span};
 
 /// Live executions (first reads, refreshes, catch-ups) one engine runs at
 /// once unless [`GraphqlEngineBuilder::live_concurrency`] says otherwise.
@@ -84,11 +83,14 @@ const MOST_TOGETHER: usize = 32;
 const MOST_BINDS_TOGETHER: usize = 16_384;
 const MOST_SQL_TOGETHER: usize = 256 << 10;
 
+/// Wakes a producer that waits for a change.
+type Wake = oneshot::Sender<()>;
+
 /// Fan-out hub for read-model change notifications: it wakes the live reads a
 /// change can alter and no others.
 #[derive(Clone, Debug, Default)]
 pub struct ChangeHub {
-    engine: Arc<Mutex<LiveEngine<oneshot::Sender<()>>>>,
+    engine: Arc<Mutex<LiveEngine<Wake>>>,
 }
 
 impl ChangeHub {
@@ -137,7 +139,7 @@ impl ChangeHub {
     }
 }
 
-fn wake(waiting: Vec<oneshot::Sender<()>>) {
+fn wake(waiting: Vec<Wake>) {
     for wake in waiting {
         // A producer that stopped meanwhile needs no waking.
         let _ = wake.send(());
@@ -151,7 +153,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// The hub's changes as one producer sees them, from when it was opened. It
 /// does not keep the hub alive.
 struct Changes {
-    engine: Weak<Mutex<LiveEngine<oneshot::Sender<()>>>>,
+    engine: Weak<Mutex<LiveEngine<Wake>>>,
     read: ReadId,
 }
 
@@ -160,7 +162,7 @@ impl Changes {
     /// what `interest` asks for. `None` once the hub is gone.
     async fn next(&self, interest: &Interest) -> Option<Arc<Offer>> {
         loop {
-            match self.poll(interest)? {
+            match self.poll(interest, LiveEngine::wait)? {
                 Ok(offer) => return Some(offer),
                 Err(woken) => woken.await.ok()?,
             }
@@ -168,15 +170,23 @@ impl Changes {
     }
 
     /// The next change the read has not seen, or else what wakes when there
-    /// may be one. `None` once the hub is gone.
-    fn poll(&self, interest: &Interest) -> Option<Result<Arc<Offer>, oneshot::Receiver<()>>> {
+    /// may be one, and until then it waits as `wait` says. `None` once the
+    /// hub is gone.
+    fn poll(
+        &self,
+        interest: &Interest,
+        wait: impl FnOnce(&mut LiveEngine<Wake>, ReadId, &Interest, Wake) -> Vec<Wake>,
+    ) -> Option<Result<Arc<Offer>, oneshot::Receiver<()>>> {
         let engine = self.engine.upgrade()?;
         let mut engine = lock(&engine);
-        Some(engine.next(self.read).ok_or_else(|| {
-            let (wake, woken) = oneshot::channel();
-            engine.wait(self.read, interest, wake);
-            woken
-        }))
+        if let Some(offer) = engine.next(self.read) {
+            return Some(Ok(offer));
+        }
+        let (handle, woken) = oneshot::channel();
+        let others = wait(&mut engine, self.read, interest, handle);
+        drop(engine);
+        wake(others);
+        Some(Err(woken))
     }
 
     /// An execution that starts now sees every change published so far.
@@ -238,25 +248,17 @@ pub(crate) trait LiveRead: Send + Sync + 'static {
     /// it while it waits.
     type Held: Send + Sync + 'static;
 
-    /// Execute once, replaying from `resume`.
+    /// Execute `reads`, which have one [`statement`](Self::statement), at
+    /// once, each replaying from the resume with it: an answer for each, in
+    /// order, or one failure for all.
     fn execute(
-        &self,
-        resume: RequestedLiveResume,
-    ) -> impl Future<Output = LiveResult<Answer<Self>>> + Send;
+        reads: &[(&Self, RequestedLiveResume)],
+    ) -> impl Future<Output = LiveResult<Vec<Answer<Self>>>> + Send;
 
     /// What the read has in common with those it can execute together with,
-    /// and how many they may be.
+    /// and how many they may be. Without such a thing it executes alone.
     fn statement(&self) -> (&str, usize) {
         ("", 1)
-    }
-
-    /// Execute all `reads`, which have one [`statement`](Self::statement), at
-    /// once: a result for each, in order. `None` when that fails: which of
-    /// them it is shows when each executes alone.
-    fn execute_together(
-        _reads: &[(&Self, RequestedLiveResume)],
-    ) -> impl Future<Output = Option<Vec<Answer<Self>>>> + Send {
-        std::future::ready(None)
     }
 
     /// Whether `change` can alter the read whose last frame held `held`.
@@ -307,18 +309,18 @@ struct Entry<R: LiveRead> {
 }
 
 struct Published<M> {
-    /// Where this execution replayed from.
+    /// Where and when this execution ran.
     resumed: RequestedLiveResume,
+    span: Span,
     result: LiveResult<LiveFrame<M>>,
 }
 
 /// What a producer and its subscribers share.
 struct Shared<R: LiveRead> {
     read: R,
-    /// The producer's executions take it exclusively, a subscriber's own
-    /// executions shared, so a frame published after a subscriber's own
-    /// execution was read from a newer snapshot.
-    order: RwLock<()>,
+    /// Whether the read's last execution failed or was slow, so that the next
+    /// is its own.
+    alone: AtomicBool,
     queue: Arc<Queue<R>>,
 }
 
@@ -356,7 +358,7 @@ where
                 let key = Arc::new(key);
                 let shared = Arc::new(Shared {
                     read: read(),
-                    order: RwLock::new(()),
+                    alone: AtomicBool::new(false),
                     queue: Arc::clone(&self.queue),
                 });
                 entries.insert(
@@ -383,6 +385,7 @@ where
             frames,
             resume,
             own_first: joined,
+            own: Span::default(),
             last_hash: None,
             record,
             done: false,
@@ -443,14 +446,7 @@ where
                         return;
                     };
                     match offer {
-                        // An empty change may have altered anything. The engine
-                        // counts on it that the read executes.
-                        Some(offer)
-                            if offer.change.is_empty()
-                                || shared.read.touched_by(held, &offer.change) =>
-                        {
-                            break offer
-                        }
+                        Some(offer) if shared.read.touched_by(held, &offer.change) => break offer,
                         Some(_) => continue,
                         None => return self.retire(None),
                     }
@@ -469,39 +465,26 @@ where
                     return;
                 }
             }
-            // Lock, then queue: whoever is executing holds its lock already,
-            // so the two cannot deadlock.
-            let Some(_order) = self.while_watched(shared.order.write()).await else {
-                return;
-            };
             let queued = shared
                 .queue
                 .execute(reason, &shared, resume.clone(), Some(&changes));
             // Boxed so that a waiting producer does not carry the space its
             // execution needs.
-            let execution = Box::pin(async {
-                match interest.as_ref().zip(last.as_ref()) {
-                    Some((interest, held)) => {
-                        queued.unless_singled_out(&changes, interest, held).await
-                    }
-                    None => queued.finish().await,
-                }
-            });
+            let execution = Box::pin(queued.finish(interest.as_ref().zip(last.as_ref())));
             let Some(execution) = self.while_watched(execution).await else {
                 return;
             };
-            let execution = match execution {
-                Ok(execution) => execution,
-                Err(error) => return self.retire(Some(error)),
-            };
             started = execution.started;
             let (frame, held) = match execution.result {
-                Ok(result) => result,
+                Ok(answer) => answer,
                 Err(error) => return self.retire(Some(error)),
             };
             let resumed = std::mem::replace(&mut resume, frame.next.clone());
-            // Published while the order lock is held.
-            self.publish(resumed, Ok(frame));
+            self.publish(Published {
+                resumed,
+                span: execution.span,
+                result: Ok(frame),
+            });
             last = Some(held);
         }
     }
@@ -524,9 +507,9 @@ where
         }
     }
 
-    fn publish(&self, resumed: RequestedLiveResume, result: LiveResult<LiveFrame<R::Meta>>) {
+    fn publish(&self, published: Published<R::Meta>) {
         // Fails only when nobody is left to see it.
-        let _ = self.frames.send(Arc::new(Published { resumed, result }));
+        let _ = self.frames.send(Arc::new(published));
     }
 
     /// Stop for good, publishing a `failure` to every subscriber first.
@@ -534,7 +517,11 @@ where
     fn retire(self, failure: Option<async_graphql::Error>) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(error) = failure {
-            self.publish(RequestedLiveResume::Absent, Err(error));
+            self.publish(Published {
+                resumed: RequestedLiveResume::Absent,
+                span: Span::default(),
+                result: Err(error),
+            });
         }
         self.remove(&mut entries);
         // Dropping the sender ends every subscriber that has nothing left.
@@ -558,6 +545,8 @@ struct Subscriber<R: LiveRead> {
     resume: RequestedLiveResume,
     /// Joined an existing entry: the first frame is its own execution.
     own_first: bool,
+    /// When its last own execution ran.
+    own: Span,
     last_hash: Option<u64>,
     record: Record<R::Meta>,
     done: bool,
@@ -582,12 +571,16 @@ impl<R: LiveRead> Subscriber<R> {
                     // The producer is gone with nothing new: the stream ends.
                     Err(broadcast::error::RecvError::Closed) => return None,
                 };
-                if published.result.is_ok() && published.resumed != self.resume {
-                    // Joined between frames or skipped one: catch up exactly.
+                let newer = self.own.before(published.span);
+                if published.result.is_err() || newer && published.resumed == self.resume {
+                    &published.result
+                } else if published.span.before(self.own) {
+                    continue;
+                } else {
+                    // Joined between frames or skipped one, or there is no
+                    // telling which of two executions is newer: catch up.
                     own = self.execute_own(Reason::Refresh).await;
                     &own
-                } else {
-                    &published.result
                 }
             };
             let frame = match result {
@@ -611,19 +604,16 @@ impl<R: LiveRead> Subscriber<R> {
         }
     }
 
-    /// Execute from this subscriber's own cursors, ordered against the
-    /// producer: every frame it publishes afterwards is newer.
+    /// Execute from this subscriber's own cursors.
     async fn execute_own(&mut self, reason: Reason) -> LiveResult<LiveFrame<R::Meta>> {
-        let shared = Arc::clone(&self.shared);
-        let _order = shared.order.read().await;
-        // This execution outruns every frame published so far, and none is
-        // published until it is over.
-        self.frames = self.frames.resubscribe();
+        let shared = &self.shared;
         let queued = shared
             .queue
-            .execute(reason, &shared, self.resume.clone(), None);
+            .execute(reason, shared, self.resume.clone(), None);
         // Boxed for the same reason as the producer's.
-        let (frame, _held) = Box::pin(queued.finish()).await?.result?;
+        let execution = Box::pin(queued.finish(None)).await;
+        self.own = execution.span;
+        let (frame, _held) = execution.result?;
         Ok(frame)
     }
 }
@@ -660,30 +650,25 @@ impl LiveRead for PlanRead {
     /// commits alter it.
     type Held = Option<HeldRows>;
 
-    async fn execute(&self, resume: RequestedLiveResume) -> LiveResult<Answer<Self>> {
-        let read = self.protocol_read(resume);
-        execute_plan(&self.inner, &self.inner.pool, true, &self.plan, read)
-            .await
-            .map(frame)
-            .map_err(|error| error.client_error())
-    }
-
-    fn statement(&self) -> (&str, usize) {
-        let binds = MOST_BINDS_TOGETHER / self.plan.binds.len().max(1);
-        let sql = MOST_SQL_TOGETHER / self.plan.sql.len().max(1);
-        (&self.plan.sql, MOST_TOGETHER.min(binds).min(sql))
-    }
-
-    async fn execute_together(reads: &[(&Self, RequestedLiveResume)]) -> Option<Vec<Answer<Self>>> {
+    async fn execute(reads: &[(&Self, RequestedLiveResume)]) -> LiveResult<Vec<Answer<Self>>> {
         // Every read of a registry is its engine's.
-        let inner = &reads.first()?.0.inner;
+        let Some((PlanRead { inner, .. }, _)) = reads.first() else {
+            return Ok(Vec::new());
+        };
         let plans: Vec<&SqlPlan> = reads.iter().map(|(read, _)| &*read.plan).collect();
         let protocol = reads
             .iter()
             .map(|(read, resume)| read.protocol_read(resume.clone()))
             .collect();
-        let executed = execute_plans(inner, &inner.pool, true, &plans, protocol).await;
-        Some(executed.ok()?.into_iter().map(frame).collect())
+        execute_plans(inner, &inner.pool, true, &plans, protocol)
+            .await
+            .map(|executed| executed.into_iter().map(frame).collect())
+            .map_err(|error| error.client_error())
+    }
+
+    fn statement(&self) -> (&str, usize) {
+        let SqlPlan { sql, binds, .. } = &*self.plan;
+        (sql, most_together(sql.len(), binds.len()))
     }
 
     fn interest(&self, held: &Self::Held) -> Interest {
@@ -699,6 +684,13 @@ impl LiveRead for PlanRead {
             _ => names_a_table(change, &self.plan.tables_touched),
         }
     }
+}
+
+/// How many plans of `sql` bytes and `binds` binds each one statement holds.
+fn most_together(sql: usize, binds: usize) -> usize {
+    MOST_TOGETHER
+        .min(MOST_SQL_TOGETHER / sql.max(1))
+        .min(MOST_BINDS_TOGETHER / binds.max(1))
 }
 
 impl PlanRead {

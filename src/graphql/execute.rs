@@ -33,7 +33,7 @@ use super::protocol::{
     RequestedLiveResume,
 };
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
-use super::query_protocol::{finish_protocol_queries, ProtocolQuery};
+use super::query_protocol::finish_protocol_queries;
 use super::surface::Surface;
 use crate::projection_protocol::ProjectionProtocolError;
 
@@ -142,8 +142,8 @@ pub(crate) async fn execute_plan(
 }
 
 /// Run `plans`, which have the same SQL and each its own binds, in one read
-/// snapshot on `pool`, within `statement_timeout` for each. One result for
-/// each, in order, or one failure for all.
+/// snapshot on `pool`, within one `statement_timeout`. One result for each, in
+/// order, or one failure for all.
 ///
 /// `primary` asks PostgreSQL to prove the connection is not a standby
 /// (`gateway` builds only). `protocol`, one for each plan, adds the evidence
@@ -155,7 +155,7 @@ pub(crate) async fn execute_plans(
     plans: &[&SqlPlan],
     protocol: Option<Vec<ProtocolRead>>,
 ) -> Result<Vec<Executed>, ExecuteError> {
-    let timeout = inner.statement_timeout * plans.len() as u32;
+    let timeout = inner.statement_timeout;
     let run = async move {
         match pool {
             #[cfg(feature = "sqlite")]
@@ -195,9 +195,9 @@ where
 /// What differs between the SQL backends when executing a plan.
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub(crate) trait GraphqlBackend: crate::sqlx_repo::repo::SqlxRepoBackend {
-    /// The one statement that opens a read snapshot whose statements are
-    /// bounded by `timeout`.
-    fn begin_read(timeout: Duration) -> String;
+    /// What opens a read snapshot for `plans` plans in one statement, bounded
+    /// by `timeout`.
+    fn begin_read(timeout: Duration, plans: usize) -> String;
 
     /// Run the statement of `plans`, which have the same SQL, and decode the
     /// JSON column of each (`null` for no row). With `primary`, fail on a
@@ -249,7 +249,7 @@ where
             })?;
     }
     let mut tx = pool
-        .begin_with(sqlx::AssertSqlSafe(DB::begin_read(timeout)))
+        .begin_with(sqlx::AssertSqlSafe(DB::begin_read(timeout, plans.len())))
         .await?;
     #[cfg(feature = "gateway")]
     if let Some(store) = &inner.gateway_versions {
@@ -364,20 +364,10 @@ where
     for<'q> &'q [u8]: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
-    let answers = plans
-        .iter()
-        .zip(&reads)
-        .zip(extracted)
-        .map(|((plan, read), evidence)| ProtocolQuery {
-            role_surface: &read.role_surface,
-            accumulator: &read.accumulator,
-            plan,
-            evidence,
-            live_resume: read.live_resume.clone(),
-        })
-        .collect();
+    let queries = plans.iter().zip(&reads).zip(extracted);
+    let queries = queries.map(|((plan, read), extracted)| (*plan, read, extracted));
     let evidence =
-        finish_protocol_queries::<DB>(connection, &inner.query_protocol, answers).await?;
+        finish_protocol_queries::<DB>(connection, &inner.query_protocol, queries.collect()).await?;
     #[cfg(feature = "gateway")]
     for (plan, read) in plans.iter().zip(&reads) {
         if !read.accumulator.gateway_enabled() {
@@ -394,10 +384,7 @@ where
             }
         }
     }
-    Ok(evidence
-        .into_iter()
-        .map(|(snapshot, live)| ProtocolEvidence { snapshot, live })
-        .collect())
+    Ok(evidence)
 }
 
 /// Apply [`BindValue`]s to a sqlx query builder.
@@ -426,7 +413,7 @@ macro_rules! apply_binds {
 
 #[cfg(feature = "sqlite")]
 impl GraphqlBackend for sqlx::Sqlite {
-    fn begin_read(_timeout: Duration) -> String {
+    fn begin_read(_timeout: Duration, _plans: usize) -> String {
         // SQLite has no statement timeout; `apply_statement_timeout` bounds
         // the whole execution instead.
         <Self as crate::sqlx_repo::repo::SqlxRepoBackend>::BEGIN_READ_SNAPSHOT.to_owned()
@@ -477,11 +464,20 @@ impl GraphqlBackend for sqlx::Sqlite {
 
 #[cfg(feature = "postgres")]
 impl GraphqlBackend for sqlx::Postgres {
-    fn begin_read(timeout: Duration) -> String {
-        let timeout_ms = i64::try_from(timeout.as_millis()).unwrap_or(i64::MAX);
-        // One simple-query message: both statements cost one round trip.
+    fn begin_read(timeout: Duration, plans: usize) -> String {
+        // The setting is an `integer`.
+        let timeout_ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+        // PostgreSQL compiles a statement above a cost, and the cost of this
+        // one is the sum of its plans. Compiling pays off for a plan that is
+        // expensive itself, not for many cheap ones.
+        let jit = if plans > 1 {
+            "; SET LOCAL jit = off"
+        } else {
+            ""
+        };
+        // One simple-query message: the statements cost one round trip.
         format!(
-            "{}; SET LOCAL statement_timeout = '{timeout_ms}ms'",
+            "{}; SET LOCAL statement_timeout = '{timeout_ms}ms'{jit}",
             <Self as crate::sqlx_repo::repo::SqlxRepoBackend>::BEGIN_READ_SNAPSHOT
         )
     }

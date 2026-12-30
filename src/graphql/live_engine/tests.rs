@@ -1,7 +1,8 @@
 //! The engine alone: no runtime, no database. Reads are opened with a result
 //! already in hand and woken by name.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Debug;
 
 use super::*;
 use crate::graphql::compile::QueryRecordEvidence;
@@ -102,7 +103,11 @@ struct Reader {
     read: RowRead,
 }
 
-fn reader(engine: &mut Named, policy: Option<&FilterExpr>, claims: &[(&str, &str)]) -> Reader {
+fn reader<W>(
+    engine: &mut LiveEngine<W>,
+    policy: Option<&FilterExpr>,
+    claims: &[(&str, &str)],
+) -> Reader {
     let shape = engine.shape(&notes(), policy);
     let claims = shape
         .claims()
@@ -119,10 +124,15 @@ fn reader(engine: &mut Named, policy: Option<&FilterExpr>, claims: &[(&str, &str
 }
 
 impl Reader {
-    fn wait(&self, engine: &mut Named, name: &'static str, ids: &[&str]) {
-        assert!(engine.next(self.id).is_none(), "`{name}` is behind");
+    fn wait<W: Debug>(&self, engine: &mut LiveEngine<W>, name: W, ids: &[&str]) -> Vec<W> {
+        assert!(engine.next(self.id).is_none(), "{name:?} is behind");
         let held = self.read.hold(&page(ids)).unwrap();
-        engine.wait(self.id, &self.read.interest(&held), name);
+        engine.wait(self.id, &self.read.interest(&held), name)
+    }
+
+    fn watch<W>(&self, engine: &mut LiveEngine<W>, name: W) -> Vec<W> {
+        let held = self.read.hold(&page(&[])).unwrap();
+        engine.watch(self.id, &self.read.interest(&held), name)
     }
 
     /// The changes this read has yet to see that can alter it.
@@ -395,57 +405,98 @@ fn a_read_that_falls_too_far_behind_is_told_anything_changed() {
     assert!(engine.next(alice.id).is_none());
 }
 
-/// As many reads as take their turn at once and `more`, which wait for any
-/// change of `notes`, and whose turn comes in the order of their numbers.
-fn crowd(engine: &mut LiveEngine<usize>, more: usize) -> Vec<ReadId> {
-    let wait = |number| {
-        let read = engine.open();
-        engine.wait(read, &Interest::tables(["notes"]), number);
-        read
+/// As many readers as are awake at a time and `more`, each of whom sees the
+/// notes of the user with its number, and has none.
+fn crowd(engine: &mut LiveEngine<usize>, more: usize) -> Vec<Reader> {
+    let policy = by_owner();
+    let open = |number: usize| {
+        let reader = reader(engine, Some(&policy), &[("x-user-id", &number.to_string())]);
+        assert_eq!(reader.wait(engine, number, &[]), [0; 0]);
+        reader
     };
-    (0..SWEEP + more).map(wait).collect()
+    (0..AWAKE + more).map(open).collect()
 }
 
 #[test]
-fn reads_take_turns_when_anything_may_have_changed() {
-    let mut engine = LiveEngine::default();
-    let reads = crowd(&mut engine, 3);
-    let woken = engine.publish(ReadModelChange::default());
-    assert_eq!(woken, (0..SWEEP).collect::<Vec<_>>());
-    // Whoever executes or leaves makes room for the next.
-    assert_eq!(engine.skip(reads[0]), [SWEEP]);
-    assert_eq!(engine.close(reads[1]), [SWEEP + 1]);
-    assert_eq!(engine.settled(), None, "one has yet to learn of it");
-    assert_eq!(engine.close(reads[SWEEP + 2]), [0; 0]);
-    assert_eq!(engine.skip(reads[2]), [0; 0], "nobody is left");
-    for read in &reads[3..SWEEP + 2] {
-        assert!(engine.next(*read).unwrap().change.is_empty());
+fn a_crowd_takes_turns() {
+    // Lag, and a rebuild, which does not say which rows it wrote.
+    for change in [ReadModelChange::default(), ReadModelChange::new(["notes"])] {
+        let mut engine = LiveEngine::default();
+        let readers = crowd(&mut engine, 4);
+        let woken = engine.publish(change.clone());
+        assert_eq!(woken, (0..AWAKE).collect::<Vec<_>>());
+        // Whoever executes, leaves or has no use for it makes room for one.
+        assert_eq!(engine.skip(readers[0].id), [AWAKE]);
+        assert_eq!(engine.close(readers[1].id), [AWAKE + 1]);
+        assert_eq!(engine.next(readers[2].id).unwrap().change, change);
+        assert_eq!(readers[2].wait(&mut engine, 2, &[]), [AWAKE + 2]);
+        // One that is about to execute still has its turn.
+        engine.next(readers[3].id);
+        assert_eq!(readers[3].watch(&mut engine, 3), [0; 0]);
+        assert_eq!(engine.settled(), None, "one has yet to learn of it");
+        assert_eq!(engine.close(readers[AWAKE + 3].id), [0; 0]);
+        assert_eq!(engine.skip(readers[3].id), [0; 0], "nobody is left");
+        for reader in &readers[4..AWAKE + 3] {
+            assert_eq!(engine.next(reader.id).unwrap().change, change);
+        }
     }
+}
+
+/// Anything may have changed again before everybody had their turn. A quarter
+/// of them execute in between, so in every fourth round each does.
+#[test]
+fn whoever_has_waited_longest_is_next() {
+    const ROUNDS: usize = 12;
+    let mut engine = LiveEngine::default();
+    let readers = crowd(&mut engine, AWAKE);
+    let mut executions = vec![0; readers.len()];
+    let mut awake = VecDeque::new();
+    for _ in 0..ROUNDS {
+        awake.extend(engine.publish(ReadModelChange::default()));
+        for _ in 0..readers.len() / 4 {
+            let number = awake.pop_front().unwrap();
+            awake.extend(engine.skip(readers[number].id));
+            executions[number] += 1;
+            assert_eq!(readers[number].wait(&mut engine, number, &[]), [0; 0]);
+        }
+    }
+    assert!(executions.iter().all(|times| *times == ROUNDS / 4));
 }
 
 #[test]
 fn a_read_whose_turn_has_not_come_still_wakes_for_its_own_change() {
     let mut engine = LiveEngine::default();
-    let reads = crowd(&mut engine, 3);
-    let [executes, waits, slow] = [SWEEP, SWEEP + 1, SWEEP + 2].map(|number| reads[number]);
+    let readers = crowd(&mut engine, 3);
+    let [executes, waits, slow] = [AWAKE, AWAKE + 1, AWAKE + 2];
     engine.publish(ReadModelChange::default());
-    assert_eq!(
-        engine.publish(change([owned("a1", "alice")])),
-        [SWEEP, SWEEP + 1, SWEEP + 2]
-    );
+    let own = [executes, waits, slow].map(|number| owned("n", &number.to_string()));
+    let mut woken = engine.publish(change(own));
+    woken.sort_unstable();
+    assert_eq!(woken, [executes, waits, slow]);
     // Its result is from after both changes.
-    assert_eq!(engine.skip(executes), [0; 0]);
+    assert_eq!(engine.skip(readers[executes].id), [0; 0]);
     // The change turns out to be none of its business. Its turn still comes.
-    assert!(!engine.next(waits).unwrap().change.is_empty());
-    assert!(engine.next(waits).is_none());
-    engine.wait(waits, &Interest::tables(["notes"]), SWEEP + 1);
-    assert_eq!(engine.skip(reads[0]), [SWEEP + 1]);
-    assert!(engine.next(waits).unwrap().change.is_empty());
+    assert!(!engine.next(readers[waits].id).unwrap().change.is_empty());
+    assert_eq!(readers[waits].wait(&mut engine, waits, &[]), [0; 0]);
+    assert_eq!(engine.skip(readers[0].id), [waits]);
+    assert!(engine.next(readers[waits].id).unwrap().change.is_empty());
     // This one is awake and has not looked yet: it learns of both.
-    assert_eq!(engine.skip(reads[1]), [0; 0]);
-    assert!(engine.next(slow).unwrap().change.is_empty());
-    assert!(!engine.next(slow).unwrap().change.is_empty());
-    assert!(engine.next(slow).is_none());
+    assert_eq!(engine.skip(readers[1].id), [0; 0]);
+    assert!(engine.next(readers[slow].id).unwrap().change.is_empty());
+    assert!(!engine.next(readers[slow].id).unwrap().change.is_empty());
+    assert!(engine.next(readers[slow].id).is_none());
+}
+
+/// A crowd wakes while a read has yet to look at a change of its own, which
+/// must not be passed over.
+#[test]
+fn a_read_that_does_not_wait_sees_every_change() {
+    let mut engine = Named::default();
+    let (alice, _) = alice_and_bob(&mut engine);
+    engine.publish(change([owned("a2", "alice")]));
+    engine.publish(ReadModelChange::new(["notes"]));
+    engine.publish(change([owned("a3", "alice")]));
+    assert_eq!(alice.missed(&mut engine, &["a1"]), 3);
 }
 
 #[test]

@@ -25,16 +25,21 @@ impl LiveRead for Page {
     type Meta = ();
     type Held = HeldRows;
 
-    async fn execute(&self, _: RequestedLiveResume) -> LiveResult<(LiveFrame<()>, HeldRows)> {
-        let execution = self.executions.fetch_add(1, Ordering::SeqCst) as u64;
-        tokio::time::sleep(self.takes).await;
+    async fn execute(
+        reads: &[(&Self, RequestedLiveResume)],
+    ) -> LiveResult<Vec<(LiveFrame<()>, HeldRows)>> {
+        let [(page, _)] = reads else {
+            unreachable!("it has no statement in common with others");
+        };
+        let execution = page.executions.fetch_add(1, Ordering::SeqCst) as u64;
+        tokio::time::sleep(page.takes).await;
         let frame = LiveFrame {
             value: Value::from(execution),
             hash: execution,
             next: RequestedLiveResume::Absent,
             meta: (),
         };
-        Ok((frame, self.read.hold(&nothing()).unwrap()))
+        Ok(vec![(frame, page.read.hold(&nothing()).unwrap())])
     }
 
     fn touched_by(&self, held: &HeldRows, change: &ReadModelChange) -> bool {
@@ -46,36 +51,63 @@ impl LiveRead for Page {
     }
 }
 
+/// Pages under one policy, each with an `x-org` of its own.
+struct Pages {
+    hub: ChangeHub,
+    registry: LiveRegistry<usize, Page>,
+    policy: Option<FilterExpr>,
+    executions: Arc<AtomicUsize>,
+    takes: Duration,
+}
+
+impl Pages {
+    fn new(policy: Option<FilterExpr>, concurrency: usize, takes: Duration) -> Self {
+        Self {
+            hub: ChangeHub::new(),
+            registry: LiveRegistry::new(Arc::new(Semaphore::new(concurrency))),
+            policy,
+            executions: Arc::default(),
+            takes,
+        }
+    }
+
+    fn follow(&self, org: usize) -> LiveQueryStream {
+        let shape = self.hub.shape(LiveNotes::schema(), self.policy.as_ref());
+        let claims = shape.claims().iter().map(|_| org.to_string()).collect();
+        let page = Page {
+            read: RowRead::new(shape, claims),
+            executions: Arc::clone(&self.executions),
+            takes: self.takes,
+        };
+        let resume = RequestedLiveResume::Absent;
+        self.registry
+            .subscribe(&self.hub, org, resume, || page, Box::new(|_| Ok(())))
+    }
+
+    /// Follow the pages of `orgs`, each of which has its first frame.
+    async fn open(&self, orgs: std::ops::Range<usize>) -> Vec<LiveQueryStream> {
+        let mut streams: Vec<_> = orgs.map(|org| self.follow(org)).collect();
+        for stream in &mut streams {
+            stream.next().await.unwrap().unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        streams
+    }
+}
+
 /// How often 50 reads of `live_notes`, each under `policy` with an `x-org` of
 /// its own, execute while a `change` is published every 10ms for a second.
 async fn executions(policy: Option<FilterExpr>, change: ReadModelChange) -> usize {
     const READS: usize = 50;
-    let hub = ChangeHub::new();
-    let registry = LiveRegistry::<usize, Page>::new(Arc::new(Semaphore::new(8)));
-    let executions = Arc::new(AtomicUsize::new(0));
-    let mut streams = Vec::new();
-    for org in 1..=READS {
-        let shape = hub.shape(LiveNotes::schema(), policy.as_ref());
-        let claims = shape.claims().iter().map(|_| org.to_string()).collect();
-        let page = Page {
-            read: RowRead::new(shape, claims),
-            executions: Arc::clone(&executions),
-            takes: Duration::ZERO,
-        };
-        let resume = RequestedLiveResume::Absent;
-        let mut stream = registry.subscribe(&hub, org, resume, || page, Box::new(|_| Ok(())));
-        stream.next().await.unwrap().unwrap();
-        streams.push(stream);
-    }
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let opened = executions.swap(0, Ordering::SeqCst);
-    assert_eq!(opened, READS);
+    let pages = Pages::new(policy, 8, Duration::ZERO);
+    let _streams = pages.open(1..READS + 1).await;
+    assert_eq!(pages.executions.swap(0, Ordering::SeqCst), READS);
     for _ in 0..100 {
-        hub.publish(change.clone());
+        pages.hub.publish(change.clone());
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
-    executions.load(Ordering::SeqCst)
+    pages.executions.load(Ordering::SeqCst)
 }
 
 fn written(mutation: TableMutation) -> ReadModelChange {
@@ -103,34 +135,30 @@ async fn a_change_that_wakes_every_read_of_a_table_is_debounced() {
     assert_eq!([no_policy, threshold], [debounced; 2]);
 }
 
+const EXECUTION: Duration = Duration::from_millis(10);
+
+/// Pages that each hold the notes of one `org`, one execution at a time.
+fn pages_by_org() -> Pages {
+    Pages::new(Some(col("org").eq(claim("x-org"))), 1, EXECUTION)
+}
+
+/// A commit that only the read of `org` can see.
+fn note_of(org: usize) -> ReadModelChange {
+    written(write("n", None, org as i64, true, "body"))
+}
+
 /// Every read of the table waits to execute again, one at a time, when a
 /// commit writes a row that one of them holds.
 #[tokio::test(start_paused = true)]
 async fn a_read_that_waits_with_all_the_others_goes_first_once_a_change_singles_it_out() {
     const READS: usize = 200;
-    const EXECUTION: Duration = Duration::from_millis(10);
-    let hub = ChangeHub::new();
-    let registry = LiveRegistry::<usize, Page>::new(Arc::new(Semaphore::new(1)));
-    let policy = col("org").eq(claim("x-org"));
-    let mut streams = Vec::new();
-    for org in 0..READS {
-        let shape = hub.shape(LiveNotes::schema(), Some(&policy));
-        let page = Page {
-            read: RowRead::new(shape, vec![org.to_string()]),
-            executions: Arc::default(),
-            takes: EXECUTION,
-        };
-        let resume = RequestedLiveResume::Absent;
-        let mut stream = registry.subscribe(&hub, org, resume, || page, Box::new(|_| Ok(())));
-        stream.next().await.unwrap().unwrap();
-        streams.push(stream);
-    }
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    let pages = pages_by_org();
+    let mut streams = pages.open(0..READS).await;
 
-    hub.publish(ReadModelChange::default());
+    pages.hub.publish(ReadModelChange::default());
     tokio::time::sleep(DEBOUNCE + EXECUTION * 10).await;
     let last = READS - 1;
-    hub.publish(written(write("n", None, last as i64, true, "body")));
+    pages.hub.publish(note_of(last));
     let committed = Instant::now();
     streams[last].next().await.unwrap().unwrap();
     // The execution in its way, its own, and perhaps the others' turn.
@@ -138,7 +166,44 @@ async fn a_read_that_waits_with_all_the_others_goes_first_once_a_change_singles_
 
     // The others are not forgotten, and none executes twice.
     for stream in &mut streams[..last] {
-        assert_eq!(stream.next().await.unwrap().unwrap(), Value::from(1));
+        stream.next().await.unwrap().unwrap();
     }
     assert!(committed.elapsed() <= EXECUTION * READS as u32);
+    assert_eq!(pages.executions.load(Ordering::SeqCst), 2 * READS);
+}
+
+/// A crowd waits for first frames, and among them somebody who opens a read
+/// that another has followed for long. That one's own row changes.
+#[tokio::test(start_paused = true)]
+async fn a_refresh_does_not_wait_for_somebody_who_joins_its_read() {
+    let pages = pages_by_org();
+    let mut follows = pages.open(0..1).await;
+
+    let _crowd: Vec<_> = (1..=200).map(|org| pages.follow(org)).collect();
+    let mut joins = pages.follow(0);
+    let joins = tokio::spawn(async move { joins.next().await });
+    tokio::time::sleep(EXECUTION).await;
+    pages.hub.publish(note_of(0));
+    let committed = Instant::now();
+    follows[0].next().await.unwrap().unwrap();
+    // The execution in its way, its own, and perhaps the others' turn.
+    assert!(committed.elapsed() <= EXECUTION * 3);
+    assert!(!joins.is_finished(), "who joins waits with the crowd");
+}
+
+/// Anything may have changed for more reads than are awake at a time. One
+/// that waits to execute keeps its turn, or all would queue at once.
+#[tokio::test(start_paused = true)]
+async fn a_crowd_does_not_queue_all_at_once() {
+    const READS: usize = 6_000;
+    let pages = pages_by_org();
+    let _streams = pages.open(0..READS).await;
+
+    pages.hub.publish(ReadModelChange::default());
+    let mut most = 0;
+    while pages.executions.load(Ordering::SeqCst) < 2 * READS {
+        tokio::time::sleep(EXECUTION).await;
+        most = most.max(pages.registry.queue.len());
+    }
+    assert!((4_000..=4_096).contains(&most), "{most} at once");
 }
