@@ -107,7 +107,8 @@ const REST: f64 = 600.;
 
 /// With a smaller budget of pixels than that, the figure moves without the depth of its fill
 /// light: four of the six shadow maps, and most of what a pixel costs. It also has the hair
-/// of the pit then. Every hair of a new haircut grows when the figure comes to rest.
+/// of the pit then, until it comes to rest: frames without all that are fast, and say nothing
+/// about a frame with it. Every hair of a new haircut grows at that rest.
 const PLAIN: u32 = 1_100_000;
 
 /// Focal lengths in millimetres, on film 24 mm high: for a whole figure, and for a face.
@@ -133,6 +134,7 @@ pub struct FittingRoom {
     alone: f64,
     /// How many pixels a frame may have while the figure moves.
     budget: u32,
+    plain: bool,
     actors: [avatar::Avatar; 2],
     clocks: [pose::Motion; 2],
     reduced: bool,
@@ -268,6 +270,7 @@ impl PitRenderer {
             asked: None,
             alone: 0.,
             budget: u32::MAX,
+            plain: false,
             actors,
             clocks: std::array::from_fn(|_| pose::Motion::new("fitting", 100.)),
             reduced,
@@ -503,8 +506,8 @@ impl FittingRoom {
             dt,
         );
         let moving = pace > 0.;
-        let plain = moving && self.budget < PLAIN;
-        self.actors[index].portrait(!self.software && !plain);
+        self.plain = moving && (self.plain || self.budget < PLAIN);
+        self.actors[index].portrait(!self.software && !self.plain);
         self.actors[index]
             .update(
                 scene,
@@ -611,7 +614,7 @@ impl FittingRoom {
         }
         scene.look_at(camera, target).map_err(js)?;
         let face = Vector3::new(0., center.y, 0.);
-        self.light(sky, frame, plain, face, target, (1.5 * half).min(1.25))?;
+        self.light(sky, frame, self.plain, face, target, (1.5 * half).min(1.25))?;
         if let Some(scatter) = &self.scatter {
             let skin = self.actors[index].skin(self.gpu.scene());
             scatter.draw(&mut self.gpu, &skin).map_err(js)?;

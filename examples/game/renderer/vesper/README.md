@@ -280,9 +280,9 @@ of silk; **Moonlight** a cold lamp behind 160 cm of cloth and a warm bulb.
 - **While it moves** the figure gets what the device keeps up with. The creator has
   the pit's own [frame pacing](../../../../js/src/game/frame-pacing.ts): when
   frames take longer than 36 ms, or the queue is full, a moving frame has fewer
-  pixels, 1 million at the least, and at the least it goes without the four maps of
-  the fill as well, and with the hair of the pit. A still always has all of them. A
-  haircut that nobody has seen yet grows then, once.
+  pixels, 1 million at the least. From there until it rests it goes without the four
+  maps of the fill as well, and with the hair of the pit. A still always has all of
+  them. A haircut that nobody has seen yet grows then, once.
 
 A shader that mirrors the key can ask `softbox(place, ray)`, both in world space.
 Times the colour of the key it is what a mirror shows that way: a rectangle with a
