@@ -3,20 +3,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BUTTON } from '../src/generated/mobpit/index.ts';
-import { alignWithDoorway, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { alignWithDoorway, compactAdapter, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const road = 'pit.4.0';
 const software = process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1';
 const pageOptions = { viewport: { width: 640, height: 360 }, deviceScaleFactor: software ? 0.25 : 1 };
 const timeout = software ? 240_000 : 150_000;
 
-async function join(h, name, late = false) {
+async function join(h, name, { late, compact } = {}) {
 	// On SwiftShader a running world can starve a second context's shader
 	// validation. Keep both players rendering on independent software GPUs.
 	const player = late && software ? await h.newBrowser() : h;
 	const tab = await openPit(player, 'webgpu', name, road,
 		{ world: 'habitats', season: 'summer', weather: 'fair', hour: '15', grass: 'lush' },
-		p => p.setDefaultTimeout(software ? 90_000 : 60_000), pageOptions);
+		async p => {
+			p.setDefaultTimeout(software ? 90_000 : 60_000);
+			if (compact) await compactAdapter(p);
+		}, pageOptions);
 	const { page } = tab;
 	await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable'
 		&& window.mobpit.client.authority?.connection.canSendInput() && window.mobpit.renderer.grassStats()[4] > 0);
@@ -149,7 +152,7 @@ test('orbit and first-person charges cut the same road for both players', { time
 		assert.ok(Math.abs(before - ground - lost) < 1e-4);
 		assert.ok(Math.hypot(shots[0].x + 0.5, shots[0].y - 4.5) < 0.12);
 		assert.ok(report.length > 0 && report.length < 256);
-		const late = await join(h, 'Survey', true);
+		const late = await join(h, 'Survey', { late: true });
 		await late.page.waitForFunction(z => window.earth.ground() === z && window.earth.chartDepth() > 0, ground);
 		assert.deepEqual(await late.page.evaluate(() => window.earth.report()), report);
 		assert.deepEqual(await late.page.evaluate(() => window.earth.shots), []);
@@ -286,6 +289,45 @@ test('a demolition crater through the doorway has the same floor and water on ar
 	}
 });
 
+test('a compact tunnel can add and drop close-up shadows without losing the wide map', { timeout }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await join(h, 'Shade', { compact: true });
+		await page.keyboard.press('Shift+KeyX');
+		await page.waitForFunction(() => window.earth.survey()?.roofs.length);
+		const result = await page.evaluate(async () => {
+			const { renderer } = window.mobpit;
+			const { device } = document.querySelector('#stage').getContext('webgpu').getConfiguration();
+			// Count actual depth passes on the same terrain. The atlas can
+			// retain two layers after a switch back to one active light.
+			const proto = GPUCommandEncoder.prototype;
+			const begin = proto.beginRenderPass;
+			let passes = 0;
+			proto.beginRenderPass = function (descriptor) {
+				if (descriptor.label === 'shadow depth') passes++;
+				return begin.call(this, descriptor);
+			};
+			device.pushErrorScope('validation');
+			try {
+				const counts = [undefined, true, false, true, false].map(enabled => {
+					if (enabled !== undefined) renderer.setDetailShadows(enabled);
+					passes = 0;
+					renderer.render(0);
+					return passes;
+				});
+				return { counts, error: (await device.popErrorScope())?.message };
+			} finally {
+				proto.beginRenderPass = begin;
+			}
+		});
+		assert.equal(result.error, undefined);
+		assert.deepEqual(result.counts, [1, 2, 1, 2, 1]);
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
 test('two players share a walkable roof and a tunnel until a charge breaks the roof', { timeout: timeout * 2 }, async () => {
 	const h = await startBrowserPit();
 	try {
@@ -296,7 +338,7 @@ test('two players share a walkable roof and a tunnel until a charge breaks the r
 		assert.equal(await page.evaluate(() => window.earth.shots[0].size), 1);
 		assert.equal(await page.evaluate(() => window.earth.sent.dives), 0);
 		const entrance = await page.evaluate(() => window.earth.report());
-		const late = await join(h, 'Hiker', true);
+		const late = await join(h, 'Hiker', { late: true });
 		const same = async tab => tab.waitForFunction(expected => {
 			const actual = window.earth.report();
 			return actual.length === expected.length && actual.every((v, i) => v === expected[i]);

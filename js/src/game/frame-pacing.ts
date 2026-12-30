@@ -29,6 +29,7 @@ export class FramePacing {
 	private generation = 0;
 	private outstanding = 0;
 	private level = 2;
+	private atLimit = false;
 	private start = 0;
 	private lastActivity = 0;
 	private slow = 0;
@@ -54,6 +55,7 @@ export class FramePacing {
 			this.device = device;
 			this.outstanding = 0;
 			this.level = 2;
+			this.atLimit = false;
 			this.start = 0;
 			this.slow = this.fast = this.samples = this.blocked = 0;
 			this.latency = this.longest = this.frames = this.skipped = 0;
@@ -74,6 +76,10 @@ export class FramePacing {
 	get softwareBusy(): boolean {
 		return this.outstanding > 0 && softwareAdapter(this.device);
 	}
+
+	/** Shed optional GPU work at the lowest budget. Wait for recovery to
+	 * the initial budget before restoring it to avoid toggling every step. */
+	get constrained(): boolean { return this.atLimit; }
 
 	get pixels(): number { return (softwareAdapter(this.device) ? SOFTWARE_PIXELS : PIXELS)[this.level]; }
 
@@ -126,6 +132,8 @@ export class FramePacing {
 		} else if (this.fast > 0.92 * this.samples && this.blocked < 0.03 * this.samples) {
 			this.level = Math.min(PIXELS.length - 1, this.level + 1);
 		}
+		if (this.level === 0) this.atLimit = true;
+		else if (this.level >= 2) this.atLimit = false;
 		this.start = now;
 		this.slow = this.fast = this.samples = this.blocked = 0;
 	}

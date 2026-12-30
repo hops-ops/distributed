@@ -916,6 +916,26 @@ impl PitRenderer {
             .set_pixel_limit(Some(pixels.max(1)));
     }
 
+    /// The wide sun map always remains available in habitats. Drop only
+    /// the extra close-up pass when the browser cannot sustain both.
+    #[wasm_bindgen(js_name = setDetailShadows)]
+    pub fn set_detail_shadows(&self, enabled: bool) -> Result<(), JsValue> {
+        let inner = &mut *self.inner.borrow_mut();
+        if let Some(env) = &mut inner.environment {
+            if let Some(shade) = &env.shade {
+                shade
+                    .set_enabled(&mut inner.gpu, enabled)
+                    .map_err(|e| JsValue::from_str(&e))?;
+            } else if enabled {
+                // Compact habitats start with just the wide map. An explicit
+                // shadows=full can opt in, then reuse this light on every toggle.
+                env.shade =
+                    Some(shade::Shade::new(&mut inner.gpu).map_err(|e| JsValue::from_str(&e))?);
+            }
+        }
+        Ok(())
+    }
+
     /// On software WebGPU, spare optional shader translations and use
     /// fewer triangles for small details in the player's hands.
     #[wasm_bindgen(js_name = spareShaders)]

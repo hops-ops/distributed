@@ -385,6 +385,34 @@ faster, brittle, glowing) out to **every live room**:
   with the new version and the same body). A fresh join on old content is
   told to reload. `hard` reloads stale clients at once instead.
 
+## Measuring WebGPU gameplay
+
+Open `/pit?perf=1` in the signed-in game or add `&perf=1` to a standalone
+WebGPU URL. The small readout also appears at the top of the **O** debug
+panel when the floating meter is off. The browser keeps a local five-second
+window of gameplay and clears it when the tab is hidden. In the console,
+`window.mobpit.performance()` returns a snapshot without enabling the meter.
+
+- FPS and frame intervals measure submitted frames. A stall is a gap of at
+  least 50 ms. Deferred callbacks are render attempts skipped while the GPU
+  queue was full. The browser can also miss a refresh without a callback.
+- CPU spans the start of the game callback through submission. Queue time
+  spans submission through the existing WebGPU completion callback, which
+  includes browser scheduling. Times show the 95th percentile.
+- RTT and jitter sample the room clock. Pending inputs include commands in
+  transit. Queued inputs estimate the backlog beyond transit time. The
+  correction count includes all reconciliations with changes. Distance is
+  the largest horizontal correction in metres.
+
+Habitats normally use wide and close-up sun shadows. Under sustained GPU
+pressure the renderer keeps just the wide pass at the lowest pixel budget.
+Close-up shadows return after the budget recovers to its starting level.
+Software adapters start with the wide pass. To compare the same view, add
+`shadows=full` or `shadows=wide` to the query string. From `examples/game/client`
+run `npm run perf:metal` on a Mac after building the renderer. Set
+`MOBPIT_SHADOWS=full` or `MOBPIT_SHADOWS=wide` for fixed shadow settings.
+The benchmark records draw and triangle counts after the timing run.
+
 ## Hops local (Kubernetes)
 
 Mob Pit also runs in the machine's Hops cluster (OrbStack k3s, context
