@@ -104,43 +104,9 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
     let strength=select(select(.64,1.2,id==4 || id>=11),select(.34,.83,flag),paved);
     craft_normal=normalize(n*sqrt(max(.08,1.-dot(tangent,tangent)))+
         (t*tangent.x+b*tangent.y)*(strength*scale));
-    let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
-    var occlusion_mask=sight_fog(s);
     let apron=fwidth(s.local_position.xz);
-    if !paved {
-        if climate.house[1].w<0. {
-            // Only remove what's between the camera and the player. Feet,
-            // rugs and lower flights must remain opaque on every storey.
-            let v=s.view_position;
-            let depth=climate.edge.z+v.z;
-            if climate.edge.z>.25 && s.position.y>climate.house[1].z+.13 {
-                let cut=1.-smoothstep(1.27,1.57,length(v.xy*vec2(1.17,1.)));
-                let near=1.-smoothstep(.27,.49,-v.z);
-                occlusion_mask=max(occlusion_mask,max(near,cut*smoothstep(.12,.43,depth)));
-            }
-        } else {
-            // The ordinary foreground fade is wider than a close orbit.
-            // Preserve the ramp below the paws. Remove obstructions
-            // only above the support and in front of the animal.
-            let pet=climate.companions[0].center;
-            if climate.companions[0].guide.z < -1.5 && pet.w>0. {
-                let v=s.view_position;
-                let axis=climate.companions[0].guide;
-                let aim=pet.xyz+vec3(0.,(.51+axis.w)*pet.w,0.);
-                let view=(u.view*vec4(aim,1.)).xyz;
-                let depth=(v.z-view.z)/pet.w;
-                let elevation=(s.position.y-pet.y)/pet.w;
-                let above=smoothstep(.12,.187,elevation);
-                let hide=above*smoothstep(.158,.276,depth);
-                let near=1.-smoothstep(.142,.224,-v.z);
-                occlusion_mask=max(occlusion_mask,max(near,hide));
-            } else {
-                occlusion_mask=sight_mask(s.uv2,s.uv1.y,s);
-            }
-        }
-    }
-    if dither<occlusion_mask {discard;}
-    var deposits=deposition(s.position);
+    if masonry_hidden(s,paved) {discard;}
+    let deposits=masonry_deposition(s);
     let weight=select(select(.58,.31,id==5 || id==8),.39,id==7 || id==10);
     let patina=mix(vec3(.84),albedo.rgb*2.23,weight);
     let wear=mix(.82,1.16,albedo.a)*mix(.58,1.,craft_detail.a);
@@ -294,8 +260,7 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
             }
             // Rugs and shelves are in rooms. Those are dark until one is there, and
             // it never snows in them.
-            if code<=24 {
-                deposits=vec2(0.);
+            if interior_stock(finish_code(s)) {
                 let left=1.-indoors(s.position);
                 growth_light+=left*evening()*masonry*LAMP*.12;
                 masonry*=1.-.7*left;

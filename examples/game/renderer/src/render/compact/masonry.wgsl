@@ -16,8 +16,8 @@ fn shade(vertex:VertexOut,unpainted:vec4f)->vec4f {
     let layer_base=select(0,11,climate.region_stone.w>.5 && id<11);
     let surface=textureSample(pigment_layers,pigment_sampler,uv,layer+layer_base);
     let grain=textureSample(mineral_face,mineral_sampler,path*1.31+salt).zw;
-    let dither=fract(52.982*fract(dot(s.clip.xy,vec2f(.06711,.005838))));
-    if !paved && dither<sight_mask(s.uv2,s.uv1.y,s) {discard;}
+    if masonry_hidden(s,paved) {discard;}
+    let deposits=masonry_deposition(s);
     var color=s.color.rgb*(.78+.60*surface.rgb);
     if use_finish(s,id) {color=unpainted.rgb*(.79+.45*s.color.rgb);}
     if fresh {color=s.color.rgb*(.76+.35*surface.r);}
@@ -45,8 +45,9 @@ fn shade(vertex:VertexOut,unpainted:vec4f)->vec4f {
     }
     let up=smoothstep(.2,.92,s.local_normal.y);
     if paved || fresh {road_light.w=max(road_light.w,foot_contact(s.position)*up);}
-    let rain=climate.haze.w*(.08+.18*up);
-    color=mix(color*(1.-rain),vec3f(.84,.89,.93),up*climate.ground.x);
+    film.x=deposits.y;
+    let rain=film.x*(.08+.18*up);
+    color=mix(color*(1.-rain),vec3f(.84,.89,.93),up*deposits.x);
     return vec4f(color*(1.-road_light.w),1.);
 }
 
@@ -56,7 +57,7 @@ fn transform_surface(vertex:VertexOut,input:LitSurface)->LitSurface {
     var lit=input;
     lit.normal=normalize(s.normal);
     lit.metalness=select(.02,.71,id==7 || id==10);
-    lit.roughness=.82-.42*lit.metalness-.21*climate.haze.w;
+    lit.roughness=.82-.42*lit.metalness-.21*film.x;
     lit.emissive=road_light.rgb;
     if id==10 {lit.emissive+=s.color.rgb*(1.-climate.sun.w)*.63;}
     if id==12 {lit.emissive+=molten.hot.rgb*molten.hot.w;}
