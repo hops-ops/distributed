@@ -65,7 +65,11 @@ export function bindings(s: Instruments, pad: boolean, atGate = false): string[]
 	const heli = !!(s.slot % 2);
 	const keys = (keyboard: string, gamepad: string, action: string) => [pad ? gamepad : keyboard, action];
 	const view = keys('V', 'R3', s.slot ? 'Camera' : 'View');
-	if (!s.slot) return [keys('Drag', 'R', 'Look'), keys('F', 'Y', atGate ? 'Enter market' : 'Hold to board'), view];
+	if (!s.slot) {
+		const action = atGate ? keys('F', 'Y', 'Enter market')
+			: s.door > 0 ? keys('F', 'Y', 'Hold to board') : keys('Space', 'A', 'Jump');
+		return [keys('Drag', 'R', 'Look'), action, view];
+	}
 	if (!active) return [];
 	const list = [
 		keys(heli ? 'WASD' : 'W / S', 'L' + (heli ? '' : ' ↕'), heli ? 'Cyclic' : 'Throttle'),

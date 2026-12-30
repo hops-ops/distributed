@@ -98,9 +98,12 @@ test('an unoccupied aircraft only accepts a pilot beside its door and returns to
 		await page.waitForTimeout(900);
 		await phase(page, 0);
 		assert.equal(await page.evaluate(() => window.mobpit.client.predicted().y), -10);
+		const actions = page.locator('.ks-controls');
+		assert.doesNotMatch(await actions.innerText(), /Hold to board/);
 		await walkTo(page, 'x', -8.77, true);
 		await walkTo(page, 'y', -1.74, true);
 		await page.locator('.ks-prompt').getByText(/Hold to board.*K-61/).waitFor();
+		assert.match(await actions.innerText(), /Y\s*Hold to board/);
 		// A seat transfer changes coordinate frames. The aircraft stays
 		// parked while the body crosses the door, even on the first frame.
 		await page.evaluate(() => {
@@ -159,6 +162,7 @@ test('an unoccupied aircraft only accepts a pilot beside its door and returns to
 		await hold(second, 'f', () => claimed(second, 1));
 		await phase(second, 0x21);
 		await page.getByText('Pilot seat occupied').waitFor();
+		assert.doesNotMatch(await actions.innerText(), /Hold to board/);
 		await stick(page, 0, 0, 3);
 		await page.waitForTimeout(700);
 		await phase(page, 0);

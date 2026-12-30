@@ -320,6 +320,7 @@ An occupied seat stays with its pilot until they land and get out.
 | Action | Keyboard and mouse | Standard gamepad |
 |---|---|---|
 | Walk to an aircraft | W A S D | Left stick |
+| Jump on foot | Space | A |
 | Board at the step, or shut down and climb out at rest | Hold F | Hold Y |
 | Start or restart engine | R | X |
 | Cut fuel in flight | K | D-pad down |

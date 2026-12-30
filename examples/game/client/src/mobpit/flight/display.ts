@@ -251,7 +251,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			put(hint, text);
 			progress.style.transform = `scaleX(${s.phase === 0 || s.phase === 2 || s.phase === 3 ? Math.min(1, s.ticks / 12) : 0})`;
 			prompt.classList.toggle('ks-alert', s.phase === 6 || s.cut || s.boundary || text.startsWith('Door blocked') || text.startsWith('Stall') || text === 'Flare' || text === 'Arrest descent');
-			const keyset = [s.slot, s.phase, s.air, s.speed < .42, s.door < 0, s.cut, !!s.damage, pad, available, engaged, atGate, apronTarget].join('-');
+			const keyset = [s.slot, s.phase, s.air, s.speed < .42, Math.sign(s.door), s.cut, !!s.damage, pad, available, engaged, atGate, apronTarget].join('-');
 			if (listing !== keyset) {
 				listing = keyset;
 				const list = bindings(s, pad, atGate);
