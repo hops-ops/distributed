@@ -515,7 +515,7 @@ pub(crate) struct SettlementPlan {
     pub(crate) roads: RoadNetwork,
     pub(crate) authored: bool,
     /// The solid site on which a facade is tried out.
-    preview: Option<usize>,
+    pub(crate) preview: Option<usize>,
 }
 
 impl SettlementPlan {
@@ -1384,15 +1384,14 @@ mod tests {
                 key,
             );
             let find = |mesh: &Architecture| {
-                mesh.placements
-                    .iter()
-                    .find(|p| p.center == [o.x, o.y])
-                    .unwrap()
-                    .vertices
-                    .clone()
+                let there =
+                    |p: &&distributed_game_world::architecture::Placement| p.center == [o.x, o.y];
+                Some(mesh.placements.iter().find(there)?.vertices.clone())
             };
-            let old = find(&base);
-            let new = find(&authored);
+            // The pillar there is built of pieces.
+            assert_eq!(plan.recipes[i], Recipe::Column);
+            assert!(plan.village[i].is_some() && find(&base).is_none());
+            let new = find(&authored).unwrap();
             assert_eq!(
                 &authored.positions[new.start * 3..new.end * 3],
                 &expected.positions
@@ -1403,15 +1402,10 @@ mod tests {
             );
             assert_eq!(&authored.materials[new.clone()], &expected.materials);
             assert!(authored_tags[new.clone()].contains(&(AUTHORED_MASONRY + layout.biome)));
-            let peak = |mesh: &Architecture, r: std::ops::Range<usize>| {
-                mesh.positions[r.start * 3..r.end * 3]
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|p| p[1])
-                    .fold(0., f32::max)
-            };
-            assert!(peak(&authored, new) > peak(&base, old) + 1.5);
+            let points = authored.positions[new.start * 3..new.end * 3]
+                .as_chunks::<3>()
+                .0;
+            assert!(points.iter().any(|p| p[1] > origin[1] + 3.9));
         }
         assert_eq!(trees.positions, authored_trees.positions);
         // Even while the reference changes building and street meshes,

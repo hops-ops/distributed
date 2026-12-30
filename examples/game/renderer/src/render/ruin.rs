@@ -427,6 +427,8 @@ pub(super) struct Ruin {
     light: Vec<Light>,
     pub damage: Vec<u8>,
     standing: Vec<Piece>,
+    /// Where a house is tried out, and nothing else shows.
+    lot: Option<Area>,
     quarters: Vec<Quarter>,
     litter: Lies,
     overgrowth: Option<overgrowth::Overgrowth>,
@@ -578,6 +580,7 @@ impl Ruin {
             ground,
             quarters: Quarter::all(&plan),
             standing,
+            lot: None,
             beside: plan.neighbours(),
             dry: vec![1.; plan.halls.len()],
             light: plan
@@ -606,16 +609,21 @@ impl Ruin {
     }
 
     /// How much of what was built in an area still stands, from 0 to 1.
-    pub fn left(&self, [lo, hi]: Area) -> f32 {
-        let there = |seat: &Seat| {
-            let ends = self.plan.box_of(seat);
-            (0..2).all(|k| (lo[k]..hi[k]).contains(&(0.5 * (ends[0][k] + ends[1][k]))))
-        };
+    pub fn left(&self, area: Area) -> f32 {
+        let there = |seat: &Seat| within(&self.plan, seat, &area);
         let seats = self.plan.seats.iter().filter(|seat| there(seat));
         let built: usize = seats.map(|seat| seat.cells.count()).sum();
         let standing = self.standing.iter().filter(|p| there(p.seat(&self.plan)));
         let standing: usize = standing.map(|piece| piece.cells.count()).sum();
         standing as f32 / built.max(1) as f32
+    }
+
+    /// Show nothing in this area, or everything again.
+    pub fn give_way(&mut self, lot: Option<Area>) {
+        if self.lot != lot {
+            self.lot = lot;
+            self.quarters.iter_mut().for_each(|q| q.spoil(|_| true));
+        }
     }
 
     /// Whether all that stands was drawn at least once.
@@ -653,7 +661,12 @@ impl Ruin {
         if let (Some(overgrowth), Some((plants, season))) = (&mut self.overgrowth, plants) {
             overgrowth.mend(gpu, parent, plants, season, &self.standing, eye)?;
         }
-        let (plan, standing) = (&self.plan, &self.standing);
+        let plan = &self.plan;
+        let shown: Option<Vec<_>> = self.lot.as_ref().map(|lot| {
+            let away = |p: &&Piece| !within(plan, p.seat(plan), lot);
+            self.standing.iter().filter(away).copied().collect()
+        });
+        let standing = shown.as_ref().unwrap_or(&self.standing);
         let add = |skin: &mut Skin, place, range| {
             skin.add_part(plan, &self.beside, standing, place, range);
         };
@@ -1000,6 +1013,12 @@ impl Ruin {
         }
         Ok(blows)
     }
+}
+
+/// Whether the middle of a seat is over an area.
+fn within(plan: &Plan, seat: &Seat, area: &Area) -> bool {
+    let [a, b] = plan.box_of(seat);
+    holds(area, [0, 1].map(|k| 0.5 * (a[k] + b[k])), 0.)
 }
 
 /// Whether a point lies in a rectangle, or no further than a `radius` beside it.

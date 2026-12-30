@@ -13,6 +13,7 @@ mod hall;
 mod house;
 mod joinery;
 mod obelisk;
+mod pillar;
 mod pyramid;
 mod roof;
 mod rubble;
@@ -43,6 +44,7 @@ impl Village {
             Recipe::Colonnade => (0.55, 3.4),
             Recipe::Sunspire => (1., 2.9),
             Recipe::Guildhall => (0.72, 6.),
+            Recipe::Column => (1., 3.),
             _ => return None,
         };
         let long = (2. * radius / share.hypot(1.)).min(most);
@@ -62,13 +64,24 @@ impl Village {
         self.recipe == Recipe::RuinedArch
     }
 
+    pub fn is_pillar(self) -> bool {
+        self.recipe == Recipe::Column
+    }
+
     pub fn eaves(self) -> f32 {
         0.45
     }
 
-    /// How far its foundations go down, and so the most that the ground may rise
-    /// below it (m).
-    pub const DEPTH: f32 = (FLOOR * MM) as f32 * 1e-3 - 0.03;
+    /// How far the foundations of most go down, and so the most that the ground may
+    /// rise below them (m).
+    pub const DEPTH: f32 = GRASS as f32 * 1e-3;
+
+    pub fn depth(self) -> f32 {
+        match self.recipe {
+            Recipe::Column => f32::from(pillar::GROUND) * 1e-3,
+            _ => Self::DEPTH,
+        }
+    }
 
     pub fn plan(self, key: u32, on: Frame) -> Plan {
         let mut yard = Yard {
@@ -85,6 +98,7 @@ impl Village {
             Recipe::Colonnade => ruin::columns(&mut yard, self),
             Recipe::Sunspire => obelisk::obelisk(&mut yard, self),
             Recipe::Guildhall => hall::hall(&mut yard, self),
+            Recipe::Column => pillar::pillar(&mut yard, self),
             _ => house::house(&mut yard, self),
         }
         if self.region == Region::Steppe {
@@ -101,7 +115,7 @@ impl Village {
         use Recipe::*;
         use Region::*;
         const ALL: &[Region] = &[Highlands, Steppe, Forest, Meadow];
-        let plots: [(_, _, &[f32]); 9] = [
+        let plots: [(_, _, &[f32]); 10] = [
             (House, ALL, &[2.25, 2.85, 3.5]),
             (Pagoda, &[Forest, Meadow], &[1.06, 1.5, 1.8, 3.5]),
             (Market, ALL, &[1., 1.27, 1.5, 1.8]),
@@ -111,6 +125,7 @@ impl Village {
             (Colonnade, &[Steppe, Forest, Meadow], &[1.48, 1.78]),
             (Sunspire, &[Steppe], &[1.13, 1.5, 2., 3.5]),
             (Guildhall, ALL, &[3.5]),
+            (Column, ALL, &[0.8, 1., 1.1, 1.5, 2.]),
         ];
         plots.into_iter().flat_map(|(recipe, regions, radii)| {
             regions.iter().flat_map(move |&region| {

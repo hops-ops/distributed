@@ -1595,6 +1595,12 @@ impl RoomChunk {
                 &self.living.sites,
                 authored,
             );
+            if let Some(ruin) = &mut self.ruin {
+                ruin.give_way(plan.preview.map(|i| {
+                    let o = &self.layout.obstacles[i];
+                    [-o.r, o.r].map(|r| [o.x + r, o.y + r])
+                }));
+            }
             self.settlement = Some(plan);
         }
         if let Some(plan) = &mut self.settlement {
