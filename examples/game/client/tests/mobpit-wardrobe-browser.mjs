@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { choose, cutHair, figures, presets, sculpt, wardrobeFrame } from '../src/mobpit/outfit.ts';
-import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { compactAdapter, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 // Test the actual side silhouette in the studio. Both the numeric state
 // and the mesh can be valid while a misplaced morph has no visible effect.
@@ -78,7 +78,7 @@ async function expectSelection(page, { look, gear, physique = 0 }) {
 	}, [look, gear, physique]);
 }
 
-const software = page => page.addInitScript(() => {
+function observeFitting() {
 	const frame = window.requestAnimationFrame;
 	const held = [];
 	window.requestAnimationFrame = callback => frame(now => {
@@ -88,13 +88,6 @@ const software = page => page.addInitScript(() => {
 	window.resumeFrames = () => {
 		window.holdFrames = false;
 		for (const callback of held.splice(0)) frame(callback);
-	};
-	const configure = GPUCanvasContext.prototype.configure;
-	GPUCanvasContext.prototype.configure = function (config) {
-		if (!config.device.adapterInfo.isFallbackAdapter) {
-			Object.defineProperty(config.device, 'adapterInfo', { value: { isFallbackAdapter: true } });
-		}
-		return configure.call(this, config);
 	};
 	// SwiftShader translates a material synchronously per pipeline. Count
 	// translations per canvas so a warm shader cache can't hide a new one.
@@ -117,7 +110,12 @@ const software = page => page.addInitScript(() => {
 		return build.call(this, descriptor);
 	};
 	window.wardrobePipelines = canvas => counts.get(canvas.getContext('webgpu').getConfiguration().device);
-});
+}
+
+async function software(page) {
+	await compactAdapter(page);
+	await page.addInitScript(observeFitting);
+}
 
 test('the fitting room draws and saves while the world is waiting for its GPU queue', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();

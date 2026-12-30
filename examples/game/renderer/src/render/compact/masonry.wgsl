@@ -12,6 +12,7 @@ fn shade(vertex:VertexOut,unpainted:vec4f)->vec4f {
     let salt=floor(s.uv2.y)/64.;
     let uv=select(s.uv,path*.48+vec2f(salt,-salt*.7),paved || id==4);
     let pixel=fwidth(p.xz);
+    let weave_pixel=clamp(max(length(dpdx(s.uv)),length(dpdy(s.uv))),.004,.10);
     let layer=select(id,4,id>=11 || (paved && id!=6));
     let layer_base=select(0,11,climate.region_stone.w>.5 && id<11);
     let surface=textureSample(pigment_layers,pigment_sampler,uv,layer+layer_base);
@@ -21,6 +22,9 @@ fn shade(vertex:VertexOut,unpainted:vec4f)->vec4f {
     var color=s.color.rgb*(.78+.60*surface.rgb);
     if use_finish(s,id) {color=unpainted.rgb*(.79+.45*s.color.rgb);}
     if fresh {color=s.color.rgb*(.76+.35*surface.r);}
+    if city && !paved && (code&31)>=24 {
+        color=city_weave(s.uv,code&31,color,weave_pixel);
+    }
     if paved {
         if city {
             let look=s.position-u.camera.xyz;

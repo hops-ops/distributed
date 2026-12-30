@@ -3,6 +3,15 @@
 @group(1) @binding(2) var<storage,read> burn_data:array<u32>;
 @group(1) @binding(3) var<storage,read> verge_data:array<u32>;
 
+// Deep snow can cover the paving outside. Sample the same shelter field
+// in both passes so the raised soil never comes through an indoor floor.
+fn deform(p:vec3f,n:vec3f,uv:vec2f)->vec3f {
+    let at=(u.model*vec4f(p,1.)).xyz;
+    let holds=smoothstep(.55,.85,n.y)*smoothstep(.05,.30,at.y-climate.ground.w);
+    if climate.ground.x<=0. || holds<=0. {return p;}
+    return p+vec3f(0.,.064*holds*smoothstep(.1,.8,deposition(at).x),0.);
+}
+
 // One unit in uv1 is a 40 m room. An integer number of turns in 32
 // rooms keeps a vein continuous across both 31 -> 32 and -1 -> 0.
 const CUT_TURN=6.28318530718;

@@ -1,10 +1,5 @@
 // Retain the gameplay fields on a CPU rasterizer. Two filtered samples
 // of the existing soil texture replace the per-pixel rock and turf scans.
-fn deform(p:vec3f,n:vec3f,uv:vec2f)->vec3f {
-    let holds=smoothstep(.55,.85,n.y)*smoothstep(.05,.30,p.y-climate.ground.w);
-    return p+vec3f(0.,.064*holds*smoothstep(.1,.8,climate.ground.x),0.);
-}
-
 fn shade(s:VertexOut,base:vec4f)->vec4f {
     let p=s.uv1*40.;
     let cut=max(0.,-s.uv2.x);
@@ -19,7 +14,8 @@ fn shade(s:VertexOut,base:vec4f)->vec4f {
     let grain=clamp((detail-.83)*2.5,-.45,.42);
     let cloud=clamp((broad-.83)*3.,-.62,.62);
     let height=s.position.y-climate.ground.w-water_stage(s.uv1).x;
-    let damp=select(max(1.-smoothstep(.0,.25,height),climate.haze.w),climate.haze.w,s.uv2.y < -.5);
+    let settled=deposition(s.position);
+    let damp=select(max(1.-smoothstep(.0,.25,height),settled.y),settled.y,s.uv2.y < -.5);
     let footprint=max(length(dpdx(s.position.xz)),length(dpdy(s.position.xz)));
     var color=s.color.rgb;
     if cut<.10 {
@@ -39,7 +35,7 @@ fn shade(s:VertexOut,base:vec4f)->vec4f {
             color=mix(color,vec3f(.03,.021,.017),smoothstep(.05,.8,mark.x));
             color+=vec3f(.82,.071,.007)*mark.y;
         }
-        let frost=smoothstep(.01,.84,climate.ground.x+.12*cloud)*smoothstep(.27,.84,up);
+        let frost=smoothstep(.10,.84,settled.x+.12*cloud)*smoothstep(.27,.84,up);
         color=mix(color,vec3f(.82,.87,.91),frost*smoothstep(.01,.23,height));
     }
     if cut>0. {

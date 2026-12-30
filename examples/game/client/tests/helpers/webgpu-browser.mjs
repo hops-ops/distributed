@@ -11,6 +11,17 @@ import { webGpuArgs } from './webgpu-launch.mjs';
 
 const CLIENT = fileURLToPath(new URL('../../', import.meta.url));
 
+/** Exercise the software material path on the same WebGPU device as the rest of the suite. */
+export const compactAdapter = page => page.addInitScript(() => {
+	const configure = GPUCanvasContext.prototype.configure;
+	GPUCanvasContext.prototype.configure = function (config) {
+		if (!config.device.adapterInfo.isFallbackAdapter) {
+			Object.defineProperty(config.device, 'adapterInfo', { value: { isFallbackAdapter: true } });
+		}
+		return configure.call(this, config);
+	};
+});
+
 export async function startBrowserPit() {
 	const server = await startPit('mobpit');
 	let vite;
