@@ -58,6 +58,12 @@ test('a soil report reaches movement and aim before the mesh, including a roof-o
 		ground.draw(target, 21, here, rows, () => zone);
 	draw(view, zoneId, [{ ...row, stale: true }, { ...row, kind: 2 }]);
 	assert.deepEqual(moves, []);
+	// The first reconciliation can precede the SDK's Create callback.
+	let scans = 0;
+	replica.entities = () => { scans++; return [row]; };
+	for (let i = 0; i < 8; i++) ground.sync(zone, 21);
+	assert.equal(scans, 1);
+	assert.deepEqual(moves, [report]);
 	ground.sync(zone, 21, row.id);
 	draw();
 	assert.deepEqual(moves, [report]);

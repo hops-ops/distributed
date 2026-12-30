@@ -1,6 +1,6 @@
 import { isPit, pitFields, type EarthReport } from '#mobpit';
 import type { EntityReplica, GameZoneView, RenderedEntity } from '@hops-ops/distributed/game';
-import { parseRoom } from './client.ts';
+import { parseRoom } from './room-layout.ts';
 
 export interface EarthView {
 	observeEarth(seed: number, x: number, y: number, cuts: Uint8Array): boolean;
@@ -19,7 +19,7 @@ function same(a: Uint8Array | undefined, b: Uint8Array) {
  * Only the mesh follows the display clock. */
 export function earthUpdates(
 	move: (report: EarthReport) => boolean,
-	aim: (report: EarthReport) => boolean
+	aim: (report: EarthReport) => boolean = () => true
 ) {
 	const readings = new WeakMap<EntityReplica, Reading>();
 	const sent = new Map<string, Uint8Array>();
@@ -42,7 +42,9 @@ export function earthUpdates(
 		if (!zone || zone.role === 'retired') return;
 		const { replica, zoneId } = zone;
 		const last = readings.get(replica);
-		const id = created ?? last?.id;
+		// The SDK can replay a held input on the first snapshot before
+		// notifying us of Create. Resolve the id once on that path.
+		const id = created ?? last?.id ?? replica.entities().find(isPit)?.id;
 		if (id === undefined) return;
 		if (last && created === undefined && last.tick === replica.serverTick && last.report.seed === seed && last.aimed)
 			return last.report;

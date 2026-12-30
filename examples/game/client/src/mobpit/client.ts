@@ -50,7 +50,8 @@
  * fact is only *queued*) → `saved` (to the killer, when the durable cell
  * commit settled) → `profile`.
  */
-import { cacheRoomLayouts } from './room-layout.ts';
+import { earthUpdates } from './earth.ts';
+import { cacheRoomLayouts, parseRoom } from './room-layout.ts';
 import { destination } from './arms/yard-site.ts';
 import {
 	PlayableArrival,
@@ -70,14 +71,9 @@ import type { DevApi } from '../shared/dev-api.ts';
 import { latest } from '../shared/latest.ts';
 import { mobFloor, rayCapsule } from './ranged-capsule.ts';
 export { rayCapsule } from './ranged-capsule.ts';
+export { parseRoom } from './room-layout.ts';
 
 export const DEFAULT_ZONE = 'pit.0.0';
-
-/** `pit.<x>.<y>` → `[x, y]` (undefined for anything else). */
-export function parseRoom(zone: string): [number, number] | undefined {
-	const m = /^pit\.(-?\d+)\.(-?\d+)$/.exec(zone);
-	return m === null ? undefined : [Number(m[1]), Number(m[2])];
-}
 
 /** Room edge length (m): room `(x, y)` is centred at world `(x, y) × ROOM_SIZE`. */
 export const ROOM_SIZE = pit.PIT_WORLD.roomSize;
@@ -449,6 +445,20 @@ export type MobPitClientOptions = Readonly<{
 export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 	const reloads: { zone: string; version: string }[] = [];
 	let typedRef: pit.MobpitClient | undefined;
+	const wasm = pit.createMobpitPures();
+	const pures = { ...wasm, pitRoom: cacheRoomLayouts(wasm.pitRoom) };
+	// In Babylon and headless clients the generated step and the pure
+	// functions share one Wasm instance. WebGPU supplies its own step.
+	const prediction = options.predict === undefined ? pit.createMobpitPrediction() : undefined;
+	const ground = prediction && earthUpdates(report => pures.loaded() && pures.tellEarth(report));
+	const predict: pit.MobpitPrediction['predict'] = (state, input, dtMs) => {
+		if (!prediction || state.dead === true) return {};
+		// Reconciliation runs before delta listeners. Read the replacement
+		// floor before replaying even the first pending input.
+		const at = prediction.context();
+		if (at) ground?.sync(typedRef?.client.authority, at.seed);
+		return prediction.predict(state, input, dtMs);
+	};
 	const typed = pit.createMobpitClient({
 		contentVersion: options.contentVersion ?? '',
 		// A room required a reload (the entrance, for a stale client; or a
@@ -483,7 +493,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 			},
 			handoffPose: 'interpolated',
 			...(options.corrections === undefined ? {} : { corrections: options.corrections }),
-			...(options.predict === undefined ? {} : { predict: options.predict })
+			predict: options.predict ?? predict
 		}
 	});
 	typedRef = typed;
@@ -530,15 +540,19 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 	);
 	// The scratch-buffer step's context is the room (its seeded obstacles are
 	// generated inside the step): follow the authority and the world seed.
-	// A custom `predict` has no generated module (`typed.prediction` is
-	// undefined); that caller reads the room itself on each step.
+	// A custom `predict` reads the room itself on each step.
 	const setRoomContext = (zone = typed.client.authority?.zoneId ?? '') => {
 		const room = parseRoom(zone);
 		if (room === undefined) return;
-		typed.prediction?.setContext({ seed: hello.get()?.seed ?? pit.PIT_WORLD.defaultSeed, x: room[0], y: room[1] });
+		prediction?.setContext({ seed: hello.get()?.seed ?? pit.PIT_WORLD.defaultSeed, x: room[0], y: room[1] });
 	};
 	typed.client.on('authority', zone => setRoomContext(zone));
 	typed.on('hello', () => setRoomContext());
+	if (ground) typed.client.on('delta', (zone, delta) => {
+		// A stationary player still needs accurate sight lines and aim.
+		const at = prediction.context();
+		if (at) ground.sync(typed.client.zone(zone), at.seed, delta.creates.find(pit.isPit)?.id);
+	});
 	// A new Welcome resets the replica; only the new authority's own Hello
 	// and live entity can satisfy the avatar gate. A carried predicted pose,
 	// observer replica, or previous session can still be drawn in the meantime.
@@ -606,7 +620,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		arrival.setReady(attempt.id, 'authority', confirmed);
 		arrival.setReady(attempt.id, 'player', playerRendered && player !== undefined && pit.isPlayer(player) && !pit.playerFields(player).dead);
 		arrival.setReady(attempt.id, 'scene', sceneReady && confirmedHello !== undefined);
-		arrival.setReady(attempt.id, 'controls', confirmed && sampledInput && connection.canSendInput() && (typed.prediction?.loaded() ?? true));
+		arrival.setReady(attempt.id, 'controls', confirmed && sampledInput && connection.canSendInput() && (prediction?.loaded() ?? true));
 		arrival.rendered(attempt.id);
 	};
 	// A doorway greeting can precede both its ticket and its cell read.
@@ -631,8 +645,6 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		if (zoneId === typed.client.authority?.zoneId && kill.killer === hello.get()?.entity) unsaved.set(kill.key, kill);
 	});
 	typed.on('saved', (saved) => unsaved.delete(saved.key));
-	const wasm = pit.createMobpitPures();
-	const pures = { ...wasm, pitRoom: cacheRoomLayouts(wasm.pitRoom) };
 
 	// ---- ranged: predicted hits, verdicts ----
 	const shots = new Map<number, ShotRecord>();
@@ -797,6 +809,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 	(reachTimer as { unref?: () => void }).unref?.();
 	return {
 		...typed,
+		prediction,
 		arrival,
 		connectForArrival: async (zone) => {
 			const authority = typed.client.authority;
@@ -815,7 +828,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 			if (sequence !== undefined && confirmedConnection !== undefined && typed.client.authority?.connection === confirmedConnection) {
 				sampledInput = true;
 				const attempt = arrival.snapshot();
-				if (attempt !== undefined) arrival.setReady(attempt.id, 'controls', confirmedConnection.canSendInput() && (typed.prediction?.loaded() ?? true));
+				if (attempt !== undefined) arrival.setReady(attempt.id, 'controls', confirmedConnection.canSendInput() && (prediction?.loaded() ?? true));
 			}
 		},
 		reportArrivalFrame,
@@ -837,7 +850,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		},
 		unsaved,
 		pures,
-		ready: Promise.all([hello.ready, typed.prediction?.ready, pures.ready]).then(([h]) => h),
+		ready: Promise.all([hello.ready, prediction?.ready, pures.ready]).then(([h]) => h),
 		neighbours: () => watcher?.states() ?? new Map(),
 		near: () => near,
 		wakeRooms: () => wake,
