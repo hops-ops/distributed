@@ -25,7 +25,7 @@ assert.ok(Number.isSafeInteger(rounds) && rounds >= 1 && rounds <= 30);
 const paired = !!baseline && process.env.MOBPIT_RENDER_INTERLEAVE !== '0';
 const block = 15;
 const selected = process.argv.slice(2);
-const names = selected.length ? selected : Object.keys(scenes);
+const names = selected.length ? [...new Set(selected)] : Object.keys(scenes);
 for (const name of names) assert.ok(Object.hasOwn(scenes, name), name);
 if (output) await mkdir(output, { recursive: true });
 process.env.GAME_CODEGEN = 'external';
@@ -153,32 +153,39 @@ async function collect({ page, name, build, round, query }) {
 		const rows = draws.slice(60);
 		const sorted = a => a.sort((a,b) => a - b);
 		const percentile = (a, p) => a[Math.ceil(a.length * p) - 1];
-		const describe = a => {
-			sorted(a);
+		const blocks = a => block && a.length === rows.length && a.every(Number.isFinite) ?
+			Array.from({ length: rows.length / block }, (_, i) =>
+				percentile(sorted(a.slice(i * block, (i + 1) * block)), 0.5)) : undefined;
+		const describe = values => {
+			const a = sorted(values.filter(Number.isFinite));
 			return [0.5, 0.95, 0.99].map(p => Number(percentile(a, p)?.toFixed(2)));
 		};
+		const gpuMs = scored.map(f => f.passMs);
+		const cpuSamples = rows.map(r => r.cpu);
+		const queueSamples = rows.flatMap(r => r.queue ?? []);
 		return {
 			label: document.getElementById('scene').selectedOptions[0].textContent,
 			vendor, architecture, isFallbackAdapter, width: canvas.width, height: canvas.height,
 			frames: draws.length, graphics,
 			measured: scored.length,
 			timed: scored.filter(f => Number.isFinite(f.passMs)).length,
-			gpuPassMs: describe(scored.flatMap(f => f.passMs ?? [])),
+			gpuPassMs: describe(gpuMs),
 			gpuMovingMs: describe(scored.filter(f => f.id <= 210).flatMap(f => f.passMs ?? [])),
 			gpuHoldMs: describe(scored.filter(f => f.id > 210).flatMap(f => f.passMs ?? [])),
-			gpuMs: scored.map(f => f.passMs),
+			gpuMs,
 			sample: frames?.at(-1)?.passes.map(p => [p.name, p.ms, p.coveredMs]),
 			intervalMs: describe(rows.slice(1).flatMap((r, i) =>
 				block && (i + 1) % block === 0 ? [] : [r.at - rows[i].at])),
-			blockMs: block ? Array.from({ length: scored.length / block }, (_, i) =>
-				percentile(sorted(scored.slice(i * block, (i + 1) * block).flatMap(f => f.passMs ?? [])), 0.5)) : undefined,
-			cpuMs: describe(rows.map(r => r.cpu)),
-			cpuSamples: rows.map(r => r.cpu),
+			blockMs: blocks(gpuMs),
+			cpuMs: describe(cpuSamples), cpuSamples, cpuBlocks: blocks(cpuSamples),
+			queueMs: describe(queueSamples), queueSamples, queueBlocks: blocks(queueSamples),
 			passMs: document.getElementById('time').textContent,
 			passes: [...document.querySelectorAll('#passes div')].map(row => [row.firstChild.textContent, row.lastChild.textContent])
 		};
 	}, paired ? block : 0);
 	assert.ok(stats.frames === 240 && stats.width > 0 && stats.height > 0);
+	assert.equal(stats.cpuSamples.length, 180);
+	if (!stats.graphics.timestamps) assert.equal(stats.queueSamples.length, 180, 'missing pacer completions');
 	if (stats.graphics.timestamps) {
 		// Setup can exceed 256 passes during streaming. Require every
 		// scored frame, including the expensive ones, in both builds.
@@ -188,11 +195,12 @@ async function collect({ page, name, build, round, query }) {
 	if (process.env.MOBPIT_WEBGPU_SWIFTSHADER !== '1') assert.ok(!stats.isFallbackAdapter, 'hardware WebGPU required');
 	const report = { name, build, round, paired, binary: binaries.get(build), moving: paired ? movingFrame(name) : undefined, settings: Object.fromEntries(query), ...stats };
 	assert.ok(!stats.graphics.film[14], 'Optional shader rejected');
-	console.log(JSON.stringify({ ...report, sample: undefined, gpuMs: undefined, cpuSamples: undefined, graphics: undefined,
+	console.log(JSON.stringify({ ...report, sample: undefined, gpuMs: undefined, cpuSamples: undefined, queueSamples: undefined, graphics: undefined,
 		peakBytes: stats.graphics.resources?.peakBytes, dropped: stats.graphics.dropped }));
 	if (output) {
-		const prefix = resolve(output, filename(report));
-		if (process.env.MOBPIT_RENDER_VIEWER === '1') await page.screenshot({ path: prefix + '-viewer.png' });
+		if (process.env.MOBPIT_RENDER_VIEWER === '1') {
+			await page.screenshot({ path: resolve(output, filename(report) + '-viewer.png') });
+		}
 		await exportFrame({ page, name, build, round });
 		reports.push({ ...report, file: filename(report) });
 		const pair = reports.filter(r => r.name === name && r.round === round);

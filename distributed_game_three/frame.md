@@ -247,4 +247,3 @@ sharpening at reveals. Test the effect on the actual camera motion.
 See [visibility and streaming](visibility.md) and
 [Mob Pit's controls and measurements](../examples/game/renderer/ports/render-pipeline.md)
 for working examples.
-

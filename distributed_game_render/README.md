@@ -98,4 +98,3 @@ queue depth and canvas resolution under the browser pacer's control.
   LOD, terrain meshlets, a page table with a byte budget and a bounded
   movement forecast. Feed it geometry already available to the client.
   Simulation ownership, collisions and subscriptions are independent.
-

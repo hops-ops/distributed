@@ -146,8 +146,8 @@ The pixel count uses the largest change among the three channels at each
 pixel. Large differences can be intentional. Check the pictures to judge
 whether a change helped.
 
-Drag across the timing chart
-or use the arrow keys to read the matched GPU samples. **Zoom to p95**
+Choose GPU passes or CPU submission, then drag across the timing chart
+or use the arrow keys to read the matched samples. **Zoom to p95**
 clips the plot to the slower 95th percentile and reports the number of
 points above it. The underlying samples stay unchanged. The scene table
 shows the median change of paired block medians before rounding. The report works from disk.
@@ -168,10 +168,16 @@ Paths under the workspace target directory stay out of version control.
   `MOBPIT_BASE_QUERY` can set the baseline's options separately.
   `MOBPIT_RENDER_ROUNDS=3` repeats the pairs and changes starting order.
   `MOBPIT_RENDER_INTERLEAVE=0` runs whole clips in sequence.
+- Use `MOBPIT_RENDER_QUERY='quality=high&profile=off'` for a separate
+  pass without WebGPU instrumentation. Both views use the live queue
+  gate at the recorded resolution. The chart offers CPU submission and
+  queue delay. The latter reuses each draw's existing completion callback.
+  It includes browser scheduling and earlier work. Frame intervals are
+  also limited by the display and the 60 Hz playback clock.
 - The JSON includes p50, p95 and p99 in order, frame timings, block
   medians, the last GPU pass sample, a Wasm checksum and the resource
-  counters. **Faster blocks** counts the 15-frame groups in which each
-  build had the lower median GPU time. Ties count for neither build.
+  counters. **Wins** counts the 15-frame groups where the
+  candidate had a lower median for the selected measurement. Ties count for neither build.
 - Startup timings begin at renderer mount, after module loading and static
   input preparation. First submission includes the wardrobe where present.
   Shader call time covers synchronous creation calls over the entire clip.
@@ -224,4 +230,3 @@ npm run perf:metal
 
 For a new game start with the [Rust core](../../../../distributed_game_render/)
 and the [three-rs integration guide](../../../../distributed_game_three/frame.md).
-

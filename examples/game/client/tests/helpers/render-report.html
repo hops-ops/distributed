@@ -107,7 +107,7 @@ a { text-decoration: underline; text-underline-offset: .22em }
 		<p id="delta"></p>
 		<div id="timings">
 			<div class="row">
-				<h3>Time in GPU passes</h3>
+				<select id="metric" aria-label="Timing metric"></select>
 				<div class="row"><output id="peak"></output><button id="scale" type="button">Zoom to p95</button></div>
 			</div>
 			<div id="trace">
@@ -124,12 +124,12 @@ a { text-decoration: underline; text-underline-offset: .22em }
 			</div>
 		</div>
 		<div id="overview">
-			<h3>Across scenes · GPU time in ms</h3>
-			<table aria-label="Median GPU time per comparison">
+			<h3 id="across"></h3>
+			<table aria-label="Median time per comparison">
 				<thead><tr><th>Scene</th><th class="a">Before</th><th class="b">After</th><th>Paired Δ</th><th>Wins</th></tr></thead>
 				<tbody id="summary"></tbody>
 			</table>
-			<p>Before and after show medians over each clip. Paired Δ is the median change across matching blocks of 15 frames. Negative values mean less GPU time. Wins count blocks in which the candidate was faster.</p>
+			<p>Before and after show medians over each clip. Paired Δ is the median change across matching blocks of 15 frames. Negative values mean less time. Wins count blocks in which the candidate was faster.</p>
 		</div>
 	</section>
 	<aside>
@@ -155,7 +155,7 @@ a { text-decoration: underline; text-underline-offset: .22em }
 </main>
 <footer>
 	<span id="note"></span>
-	<span>GPU intervals overlap. Pass contributions are estimates. Faster blocks compare median GPU times. Peak memory covers tracked buffers and textures.</span>
+	<span>GPU intervals overlap. Pass contributions are estimates. Queue delays include browser scheduling. Peak memory covers tracked buffers and textures.</span>
 </footer>
 <script>
 const pairs = /* results */;
@@ -171,6 +171,15 @@ compare.onclick = () => {
 };
 let pair;
 let zoom = false;
+const selector = el('metric');
+const tracks = [
+	{ title: 'GPU passes', samples: 'gpuMs', stats: 'gpuPassMs', blocks: 'blockMs' },
+	{ title: 'CPU submission', samples: 'cpuSamples', stats: 'cpuMs', blocks: 'cpuBlocks' },
+	{ title: 'Queue delay', samples: 'queueSamples', stats: 'queueMs', blocks: 'queueBlocks' }
+].filter(({ samples }) => pairs.every(pair => pair.every(r =>
+	r[samples]?.length === 180 && r[samples].every(Number.isFinite))));
+for (const track of tracks) selector.add(new Option(track.title, track.samples));
+let track = tracks[0];
 const sample = el('sample');
 function showSample() {
 	const n = Number(sample.value);
@@ -178,8 +187,8 @@ function showSample() {
 	el('cursor').setAttribute('x1', x);
 	el('cursor').setAttribute('x2', x);
 	el('sampleId').textContent = 'Frame ' + n + (n > 210 ? ' · Hold' : ' · Motion');
-	el('timeA').textContent = 'Before ' + ms(pair[0].gpuMs[n - 61]) + ' ms';
-	el('timeB').textContent = 'After ' + ms(pair[1].gpuMs[n - 61]) + ' ms';
+	el('timeA').textContent = 'Before ' + ms(pair[0][track.samples][n - 61]) + ' ms';
+	el('timeB').textContent = 'After ' + ms(pair[1][track.samples][n - 61]) + ' ms';
 	sample.setAttribute('aria-valuetext', [el('sampleId'), el('timeA'), el('timeB')].map(v => v.textContent).join(', '));
 }
 function ms(value) {
@@ -187,19 +196,18 @@ function ms(value) {
 }
 sample.oninput = showSample;
 function plot() {
-	const all = pair.every(r => r.gpuMs?.length === 180 && r.gpuMs.every(Number.isFinite))
-		? pair.flatMap(r => r.gpuMs) : [];
+	const all = track ? pair.flatMap(r => r[track.samples]) : [];
 	const peak = Math.ceil(Math.max(...all));
 	el('timings').hidden = !(peak > 0);
 	if (!(peak > 0)) return;
-	const p95 = Math.max(1, ...pair.map(r => Math.ceil(r.gpuPassMs[1])));
+	const p95 = Math.max(1, ...pair.map(r => Math.ceil(r[track.stats][1])));
 	const top = zoom ? p95 : peak;
 	el('scale').textContent = zoom ? 'Full range' : 'Zoom to p95';
 	el('scale').hidden = p95 >= peak;
 	const clipped = all.filter(t => t > top).length;
 	el('peak').textContent = '0 to ' + top + ' ms' + (clipped ? ' · ' + clipped + ' above' : '');
 	for (const [i, id] of ['a', 'b'].entries()) {
-		const values = pair[i].gpuMs;
+		const values = pair[i][track.samples];
 		el(id).setAttribute('points', values.map((v, j) =>
 			[1000 * j / (values.length - 1), 100 - 100 * v / top].join(',')).join(' '));
 	}
@@ -222,7 +230,7 @@ function showFrame() {
 	}
 	el('resolution').textContent = pair[1].width + ' × ' + pair[1].height + ' · Frame ' + frame.value;
 	sample.value = frame.value;
-	if (!el('timings').hidden) showSample();
+	if (track && !el('timings').hidden) showSample();
 }
 split.oninput = () => {
 	document.querySelector('figure').style.setProperty('--split', split.value + '%');
@@ -260,27 +268,31 @@ function select(index) {
 			maximumFractionDigits: digits, minimumFractionDigits: digits
 		}) : '—';
 	}));
-	metric('GPU p50 · ms', r => r.gpuPassMs[0]);
-	metric('GPU p95 · ms', r => r.gpuPassMs[1]);
-	metric('Moving p50 · ms', r => r.gpuMovingMs[0]);
-	metric('Still p50 · ms', r => r.gpuHoldMs[0]);
-	if (pair.every(r => r.blockMs?.length && r.blockMs.every(Number.isFinite))) {
-		metric('Faster blocks / ' + b.blockMs.length, r => {
-			const other = r === b ? a : b;
-			return r.blockMs.filter((ms, i) => ms < other.blockMs[i]).length;
-		}, 0);
+	if (pair.some(r => r.timed)) {
+		metric('GPU p50 · ms', r => r.gpuPassMs[0]);
+		metric('GPU p95 · ms', r => r.gpuPassMs[1]);
+		metric('Moving p50 · ms', r => r.gpuMovingMs[0]);
+		metric('Still p50 · ms', r => r.gpuHoldMs[0]);
 	}
 	metric('CPU p50 · ms', r => r.cpuMs[0]);
 	metric('CPU p95 · ms', r => r.cpuMs[1]);
-	metric('Draws / frame', (_, w) => w?.draws, 0);
-	metric('Indirect draws', (_, w) => w?.indirect, 0);
-	if (pair.some(r => r.graphics.work?.indirect)) {
-		metric('Direct triangles', (_, w) => w?.directTriangles, 0);
-		metric('Indirect triangles', (_, w) => w?.indirectTriangles, 0);
+	if (pair.some(r => r.queueSamples?.length)) {
+		metric('Queue p50 · ms', r => r.queueMs[0]);
+		metric('Queue p95 · ms', r => r.queueMs[1]);
+		metric('Interval p50 · ms', r => r.intervalMs[0]);
+		metric('Interval p95 · ms', r => r.intervalMs[1]);
 	}
-	metric('Triangles / frame', (_, w) => w?.triangles ?? (w?.directTriangles + (w?.indirect ? w.indirectTriangles : 0)), 0);
-	metric('Writes · KiB/frame', (_, w) => w?.bytesPerFrame / 1024, 0);
-	metric('Peak · MiB', r => r.graphics.resources?.peakBytes / 1048576, 1);
+	if (pair.some(r => r.graphics.work?.samples)) {
+		metric('Draws / frame', (_, w) => w?.draws, 0);
+		metric('Indirect draws', (_, w) => w?.indirect, 0);
+		if (pair.some(r => r.graphics.work?.indirect)) {
+			metric('Direct triangles', (_, w) => w?.directTriangles, 0);
+			metric('Indirect triangles', (_, w) => w?.indirectTriangles, 0);
+		}
+		metric('Triangles / frame', (_, w) => w?.triangles, 0);
+		metric('Writes · KiB/frame', (_, w) => w?.bytesPerFrame / 1024, 0);
+		metric('Peak · MiB', r => r.graphics.resources?.peakBytes / 1048576, 1);
+	}
 	if (pair.every(r => r.binary)) {
 		metric('Wasm · MiB', r => r.binary.bytes / 1048576, 2);
 		row('metrics', 'SHA-256 prefix', ...pair.map(r => r.binary.sha256.slice(0, 8)));
@@ -319,18 +331,32 @@ function select(index) {
 		b.graphics.lights[1] ? b.graphics.lights[1] + ' active lights' : ''];
 	el('configuration').textContent = details.filter(Boolean).join(' · ');
 	el('note').textContent = (b.paired ? 'Alternating 15-frame blocks' : 'Sequential runs') +
-		' · 60 warmup frames · ' + b.measured + ' measured frames per build';
+		' · 60 warmup frames · ' + b.cpuSamples.length + ' scored frames per build' +
+		(b.timed ? '' : b.measured ? ' · GPU times unavailable' : ' · GPU profiling off');
 }
 function change(before, after) {
-	const blocks = before.blockMs;
-	if (!blocks?.length || blocks.length !== after.blockMs?.length ||
-		!blocks.every(Number.isFinite) || !after.blockMs.every(Number.isFinite)) return ['—', '—'];
-	const deltas = blocks.map((a, i) => after.blockMs[i] - a).sort((a, b) => a - b);
+	const a = before[track.blocks], b = after[track.blocks];
+	if (!a?.length || a.length !== b?.length || !a.every(Number.isFinite) || !b.every(Number.isFinite)) return ['—', '—'];
+	const deltas = a.map((ms, i) => b[i] - ms).sort((a, b) => a - b);
 	const median = (deltas[Math.floor((deltas.length - 1) / 2)] + deltas[Math.floor(deltas.length / 2)]) / 2;
 	return [(median > 0 ? '+' : '') + ms(median), deltas.filter(d => d < 0).length + ' / ' + deltas.length];
 }
-el('overview').hidden = pairs.length < 2 || !pairs.some(([a, b]) => a.timed && b.timed);
-for (const [i, [a, b]] of pairs.entries()) {
+function overview() {
+	el('overview').hidden = !track || (pairs.length < 2 && !pairs[0][0].paired);
+	if (!track) return;
+	el('across').textContent = 'Across scenes · ' + track.title + ' in ms';
+	for (const [i, [a, b]] of pairs.entries()) {
+		const cells = el('summary').rows[i].cells;
+		const values = [ms(a[track.stats][0]), ms(b[track.stats][0]), ...change(a, b)];
+		values.forEach((value, j) => { cells[j + 1].textContent = value; });
+	}
+}
+selector.onchange = () => {
+	track = tracks[selector.selectedIndex];
+	plot();
+	overview();
+};
+for (const [i, [, b]] of pairs.entries()) {
 	const button = document.createElement('button');
 	button.textContent = b.name[0].toUpperCase() + b.name.slice(1) + (b.round > 1 ? ' · ' + b.round : '');
 	button.onclick = () => select(i);
@@ -341,9 +367,10 @@ for (const [i, [a, b]] of pairs.entries()) {
 		button.focus({ preventScroll: true });
 		button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 	};
-	const tr = row('summary', '', ms(a.gpuPassMs[0]), ms(b.gpuPassMs[0]), ...change(a, b));
+	const tr = row('summary', '', '', '', '', '');
 	tr.cells[0].append(jump);
 }
+overview();
 select(0);
 </script>
 </html>

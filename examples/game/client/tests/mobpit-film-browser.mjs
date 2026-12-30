@@ -282,6 +282,8 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 	assert.equal(initial.film[13], 7);
 	assert.ok(initial.film[4] > initial.film[5] && initial.film[6] > 0);
 	assert.ok(initial.film[8] > 0 && initial.film[9] > 0 && initial.film[11] > 0);
+	assert.ok(initial.film[15] > 0, 'intact city members intercept diffuse probe lighting');
+	console.log('probe paths', { blocked: initial.film[15], newTests: initial.film[16] });
 	for (const v of views) {
 		assert.deepEqual([v.width, v.height], [512, 288]);
 		assert.equal(v.film[12], v.stage);

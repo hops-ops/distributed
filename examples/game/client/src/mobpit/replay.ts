@@ -43,7 +43,7 @@ const params = new URLSearchParams(location.search);
 // Auto follows a live recording's choices, including an explicitly fixed tier.
 if (params.get('quality') === 'auto') params.delete('quality');
 const benchmark = params.get('benchmark') === '1';
-const draws: { at: number; cpu: number }[] = [];
+const draws: { at: number; cpu: number; queue?: number }[] = [];
 let mountStart = 0;
 let startup: { mountMs: number; firstSubmitMs?: number } | undefined;
 let view: View | undefined;
@@ -247,7 +247,10 @@ function drawFrame() {
 	};
 	if (profiler) profiler.capture(draw);
 	else draw();
-	const queued = pacing?.submitted();
+	// Unprofiled runs use the live pacer's existing fence. Keep the
+	// original row in case a new clip starts before completion.
+	const row = benchmark ? draws.at(-1) : undefined;
+	const queued = pacing?.submitted(undefined, row ? (_, elapsed) => { row.queue = elapsed; } : undefined);
 	elapsed += frame.ms;
 	progress.value = ++index;
 	el('position').textContent = index + ' / ' + recording.frames.length;
