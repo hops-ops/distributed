@@ -134,7 +134,7 @@ impl Graphics {
         let snow = env.air.snow;
         let wet = env.air.wetness.max(rain * 0.65);
         let sun = env.cycle.sun;
-        let haze = env.cycle.air().haze;
+        let haze = env.horizon;
         let zenith = haze * Vector3::new(0.38, 0.61, 0.98) * (0.66 + 0.34 * sun.daylight);
         let film = Film {
             tier: Some(self.control.quality().screen),

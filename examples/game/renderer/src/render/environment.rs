@@ -88,6 +88,7 @@ pub(super) struct Environment {
     pub present: Present,
     /// Where haze begins, where it is complete and how far plants are drawn (m).
     pub haze: [f64; 3],
+    pub horizon: Vector3,
     house: House,
     /// The map of its roofs, and which way its room lies.
     pub shelter: Option<((i32, i32), [f32; 2])>,
@@ -548,6 +549,7 @@ impl Environment {
             caves: Default::default(),
             present: Default::default(),
             haze: [36., 106., room_window::HABITAT_REACH],
+            horizon: Vector3::ZERO,
             house: [[0.; 4]; HOUSE],
             shelter: None,
             contacts: traffic::EMPTY,
@@ -764,14 +766,16 @@ impl Environment {
         values[1] = [self.air.snow, a, b, c];
         values[2] = [d, e, distance, 0.];
         let wetness = f64::from(self.air.wetness);
-        values[3] = self.cycle.air().haze.extend(wetness).as_vec4().to_array();
+        let air = self.cycle.air();
+        self.horizon = air.haze;
+        values[3] = self.horizon.extend(wetness).as_vec4().to_array();
         values[4] = [
             self.air.frost,
             self.wave_phase,
             wave_speed,
             game_sim::mobpit::drainage::BASIN.level(),
         ];
-        self.cycle.write(&mut values);
+        self.cycle.write(&mut values, &air);
         values[14] = self.wonder;
         let eye = gpu
             .scene()

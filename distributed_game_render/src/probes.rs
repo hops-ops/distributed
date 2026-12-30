@@ -50,9 +50,22 @@ struct Sample {
     access: Access,
 }
 
+// Keep only two batches of candidates while walking a potentially unbounded
+// source iterator. Use the same tie breaks for partial selection and summation.
+type Candidate = (f32, [f32; 3], Emitter);
+
+fn priority((a, _, u): &Candidate, (b, _, v): &Candidate) -> std::cmp::Ordering {
+    b.total_cmp(a)
+        .then_with(|| u.point.partial_cmp(&v.point).unwrap())
+        .then_with(|| u.power.partial_cmp(&v.power).unwrap())
+        .then_with(|| u.normal.partial_cmp(&v.normal).unwrap())
+        .then_with(|| u.radius.total_cmp(&v.radius))
+}
+
 /// Fixed-capacity cache and its packed GPU representation.
 pub struct Field {
     cells: Vec<Option<Sample>>,
+    candidates: Vec<Candidate>,
     base: [i64; 3],
     rgb: Vec<[f32; 3]>,
     texture: Vec<[u8; 4]>,
@@ -63,6 +76,7 @@ impl Default for Field {
     fn default() -> Self {
         Self {
             cells: vec![None; COUNT],
+            candidates: Vec::new(),
             base: [0; 3],
             rgb: vec![[0.; 3]; COUNT],
             texture: vec![[0; 4]; COUNT],
@@ -175,7 +189,8 @@ impl Field {
         }
 
         let first = location(self.base);
-        let mut local = Vec::new();
+        let local = &mut self.candidates;
+        local.clear();
         for light in lights {
             let delta = difference(light.point, first);
             if !light.radius.is_finite()
@@ -202,15 +217,14 @@ impl Field {
             }
             let weight = power / (4. + length_squared(difference(light.point, center)));
             local.push((weight, delta, light));
+            if local.len() == 2 * MAX_LIGHTS {
+                local.select_nth_unstable_by(MAX_LIGHTS, priority);
+                local.truncate(MAX_LIGHTS);
+            }
         }
-        local.sort_unstable_by(|(a, _, u), (b, _, v)| {
-            b.total_cmp(a)
-                .then_with(|| u.point.partial_cmp(&v.point).unwrap())
-                .then_with(|| u.power.partial_cmp(&v.power).unwrap())
-                .then_with(|| u.normal.partial_cmp(&v.normal).unwrap())
-                .then_with(|| u.radius.total_cmp(&v.radius))
-        });
-        for (_, delta, source) in local.into_iter().take(MAX_LIGHTS) {
+        local.sort_unstable_by(priority);
+        for i in 0..local.len().min(MAX_LIGHTS) {
+            let (_, delta, source) = self.candidates[i];
             self.inject(delta, source);
         }
         for (texel, energy) in self.texture.iter_mut().zip(&self.rgb) {
@@ -336,12 +350,15 @@ mod tests {
     #[test]
     fn offscreen_injection_is_bounded_and_order_independent() {
         let mut field = Field::default();
-        let lights = (0..300).map(|i| Emitter {
-            point: [-4., i as f64 / 100., 0.],
+        let lights = (0..4096).map(|i| Emitter {
+            point: [-4., i as f64 / 1000., 0.],
             ..LIGHT
         });
         field.refresh([0.; 3], |_| Access::Sky(1.), lights.clone());
         let before = field.pixels().to_owned();
+        assert!(field.candidates.capacity() <= 2 * MAX_LIGHTS);
+        field.refresh([0.; 3], |_| panic!(), lights.clone().take(MAX_LIGHTS));
+        assert_eq!(field.pixels(), before);
         assert_eq!(field.stats().sources, MAX_LIGHTS as u32);
         field.refresh([0.; 3], |_| panic!(), lights.rev());
         assert_eq!(field.pixels(), before);

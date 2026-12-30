@@ -1852,6 +1852,9 @@ struct RoomChunk {
     /// What is left of the guardians that fell here.
     fallen: Vec<guardians::Rubble>,
     city: crate::architecture::city::State,
+    // Probe surveys and the camera check roofs at different heights on the
+    // same block. Profiles are immutable. Deck damage is queried separately.
+    buildings: Vec<city::Building>,
     city_grid: Option<Object3D>,
     props: Option<traffic::props::Props>,
     parking: game_sim::mobpit::street::Parking,
@@ -1927,11 +1930,7 @@ impl RoomChunk {
     /// The walls of the building that a place is in, how high it is under what is
     /// left of its decks, and the floor and the ceiling of the storey there.
     fn shelter(&self, at: Vector3) -> Option<excavation::Walls> {
-        if self.layout.city.is_empty() {
-            return None;
-        }
-        let ctx = &self.context;
-        for b in city::buildings(ctx.seed, (ctx.x, ctx.y)) {
+        for b in &self.buildings {
             let [x, y] = b.local(at.x as f32, -at.z as f32);
             if x.abs() >= b.width || y.abs() >= b.depth {
                 continue;
@@ -3689,6 +3688,11 @@ impl Inner {
             ),
             incidents: Vec::new(),
             props: None,
+            buildings: if layout.city.is_empty() {
+                Vec::new()
+            } else {
+                city::buildings(ctx.seed, (ctx.x, ctx.y))
+            },
             residents: if layout.city.is_empty() {
                 Vec::new()
             } else {
