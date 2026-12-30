@@ -19,6 +19,7 @@ mod lights;
 pub mod mesh;
 mod plane;
 pub mod scenery;
+pub mod vortex;
 pub mod wiper;
 
 pub(crate) fn ramp(a: f64, b: f64, t: f64) -> f64 {

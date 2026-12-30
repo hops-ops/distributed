@@ -105,11 +105,56 @@ fn collisionColor(s:VertexOut,st:AirframeState)->vec4<f32>{
     return vec4(smoke+ember,edge*.209*(1.-smoothstep(3.45,8.,height)));
 }
 
+// A continuous pair of condensation filaments. Sample each station
+// in world space so the wake keeps twisting behind a rolling plane.
+// The live point bridges the gap to the last fixed-time measurement.
+fn trailTime(root:u32,j:u32)->f32{
+    return max(0.,f32(j)-1.+flight.wake[root].span.w)*.04;
+}
+fn tipAt(st:AirframeState,root:u32,j:u32,side:f32)->vec3<f32>{
+    let k=flight.wake[root+j];
+    let age=trailTime(root,j);
+    let t=age*1.78;
+    let wind=vec3(st.flow.x,-.59,st.flow.y);
+    let theta=(flight.clock.x-age)*18.61+side*1.44;
+    let drift=age*wind+t*t*.135*vec3(sin(theta),cos(theta),sin(theta*.56));
+    return k.centre.xyz+side*k.span.xyz*(1.-.044*t*t)+drift;
+}
+fn vortex(st:AirframeState,root:u32,id:u32,p:vec2<f32>)->vec3<f32>{
+    if st.stick.w<.5 {return st.site.xyz;}
+    let side=select(-1.,1.,id>=15u);
+    let j=(id%15u)+select(0u,1u,p.y>0.);
+    let at=tipAt(st,root,j,side);
+    let before=tipAt(st,root,max(j,1u)-1u,side);
+    let after=tipAt(st,root,min(j+1u,15u),side);
+    let across=cross(after-before,u.camera.xyz-at);
+    let right=across*inverseSqrt(max(1e-9,dot(across,across)));
+    let level=flight.wake[root+j].centre.w;
+    let radius=(.043+.49*trailTime(root,j))*(.45+.55*level);
+    return at+right*p.x*radius;
+}
+fn condensation(s:VertexOut,root:u32,id:u32)->vec4<f32>{
+    let j=id%15u;
+    let t=.5+.5*s.uv1.y;
+    let life=mix(trailTime(root,j),trailTime(root,j+1u),t);
+    let pressure=mix(flight.wake[root+j].centre.w,flight.wake[root+j+1u].centre.w,t);
+    let fringe=smoothstep(.0,.043,life)*(1.-smoothstep(.08,.56,life));
+    let swirl=value2(vec2((flight.clock.x-life)*18.,s.uv1.x+.3*f32(id/15u)));
+    let d=abs(s.uv1.x+(swirl-.5)*life);
+    let veil=1.-smoothstep(.07,.96,d);
+    let core=1.-smoothstep(.01,.34,d);
+    let haze=pressure*fringe*(.214*veil+.29*core)*(.59+.67*swirl);
+    return vec4(vec3(.846,.924,.973)*flight.light.yzw,haze);
+}
+
 // One instanced batch per nearby vehicle. Particle age, advection and
 // orientation come entirely from the frame, including paused effects.
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let slot=u32(u.custom[0].x)-1u;
     let state=flight.craft[slot];
+    if vertex_instance_index>=256u {
+        return vortex(state,(slot/2u)*16u,vertex_instance_index-256u,p.xy);
+    }
     let id=f32(vertex_instance_index);
     let seed=vec2(id,f32(slot)+.61);
     let r=spark(seed);
@@ -125,6 +170,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     if wreck && state.impact.w>=0. {
         return collision(state,!plane,id,p.xy,right,up,a,r);
     }
+    if state.rotor.y<=.002 && state.systems.y==0. {return state.site.xyz;}
     var delta=vec3(cos(theta),0.,sin(theta))*(1.15+age*(6.+5.*r));
     var size=.19+age*1.83;
     delta.y=.12+age*age*(.83+r);
@@ -169,7 +215,11 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
         (right*p.x+up*p.y)*size*sin(age*3.1415926);
 }
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
-    let state=flight.craft[u32(u.custom[0].x)-1u];
+    let slot=u32(u.custom[0].x)-1u;
+    if s.instance_index>=256u {
+        return condensation(s,(slot/2u)*16u,s.instance_index-256u);
+    }
+    let state=flight.craft[slot];
     if state.rotor.z==6. && state.impact.w>=0. {return collisionColor(s,state);}
     let wash=state.air.z<=-3.98;
     let mist=mix(vec3(.745,.676,.554),vec3(.854,.905,.926),f32(wash));

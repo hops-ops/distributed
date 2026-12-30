@@ -1,5 +1,5 @@
 use super::*;
-use aviation::{attitude, boarding::Ignition, gear};
+use aviation::{attitude, boarding::Ignition, gear, vortex};
 use game_sim::mobpit::airfield::{Stand, FULL};
 
 #[derive(Clone, Copy)]
@@ -73,6 +73,7 @@ pub(super) struct Aircraft {
     root: Object3D,
     nodes: Vec<(Part, Object3D)>,
     spray: Object3D,
+    wake: vortex::Trail,
     // Keep the contact response out of the network smoothing loop.
     filtered: Sample,
     pub pose: Sample,
@@ -123,7 +124,12 @@ impl Aircraft {
             aviation::mesh::PAINT,
         );
         let mut particles = geometry(dust)?;
-        particles.instance_count = Some(256);
+        // One extra ribbon of joined quads per tip on the fixed wing.
+        particles.instance_count = Some(if kind(home.slot) == Kind::Plane {
+            256 + 2 * (vortex::STATIONS as u32 - 1)
+        } else {
+            256
+        });
         let spray_root = gpu.insert_group();
         let spray = spawn(
             gpu,
@@ -158,6 +164,7 @@ impl Aircraft {
             root,
             nodes,
             spray,
+            wake: vortex::Trail::default(),
             filtered: pose,
             pose,
             gear: gear::Gear::default(),
@@ -319,6 +326,8 @@ impl Aircraft {
         eye: V,
         dt: f64,
         info: &mut [f32],
+        trails: &mut [f32],
+        reduced: bool,
     ) -> Result<(), String> {
         let frame = self.pose;
         let ride = frame.ride();
@@ -406,20 +415,48 @@ impl Aircraft {
             airspeed,
             f32::from(p.systems.cut),
         ]);
-        info[24..].copy_from_slice(&impact);
+        info[24..28].copy_from_slice(&impact);
         let dist = frame.at.distance(eye);
+        let [bank, pitch] = frame.controls.to_array();
+        // Trim and stick pressure load the spar. Attitude is a poor
+        // proxy for load over the top of a loop or in a knife edge.
+        let lift = ramp(0., 1.4, contact) * ramp(7., 22., f64::from(airspeed));
+        let bend = lift * (0.073 * (ride.rotation * V::Y).y + 0.34 * pitch)
+            - 0.028
+            - 0.16 * f64::from(info[17]);
+        let vapor = if rotor
+            || reduced
+            || !self.present()
+            || !frame.in_air
+            || p.phase != Phase::Running
+            || dist > 230.
+        {
+            self.wake.clear();
+            false
+        } else {
+            let humidity = airfield::Wind::rain(frame.at.x as f32, -frame.at.z as f32);
+            let loading = frame.load() + 0.33 * bank.abs();
+            let density = ramp(0.32, 0.93, loading)
+                * ramp(29., 49., f64::from(airspeed))
+                * (0.8 + 0.2 * f64::from(humidity));
+            let aft = frame.at + ride.rotation * V::new(-0.48, 2.372 + bend, 0.);
+            let span = ride.rotation * (V::Z * 5.43);
+            self.wake.update(dt, aft, span, density);
+            let start = (usize::from(self.slot) / 2 - 1) * vortex::WORDS;
+            self.wake.write(&mut trails[start..start + vortex::WORDS])
+        };
+        info[28..].copy_from_slice(&[bank as f32, pitch as f32, bend as f32, f32::from(vapor)]);
         let root = gpu.scene_mut().get_mut(self.root).map_err(error)?;
         root.visible = self.present() && dist < 1750.;
         root.position = frame.at;
         root.quaternion = ride.rotation;
         let visible = root.visible;
         gpu.scene_mut().get_mut(self.spray).map_err(error)?.visible =
-            visible && (strength > 0.002 || p.systems.damage > 0) && dist < 230.;
+            visible && (vapor || strength > 0.002 || p.systems.damage > 0) && dist < 230.;
         if !visible {
             return Ok(());
         }
         let blur = drive > 16.;
-        let [bank, pitch] = frame.controls.to_array();
         for &(part, id) in &self.nodes {
             let node = gpu.scene_mut().get_mut(id).map_err(error)?;
             node.visible = match part {

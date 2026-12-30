@@ -8,6 +8,11 @@ struct AirframeState {
     systems: vec4<f32>,   // engine speed, damage, contact impulse, stall
     flow: vec4<f32>,      // wind east, south, indicated airspeed, fuel shutoff
     impact: vec4<f32>,    // first contact in scene coordinates, seconds since (-1 until contact)
+    stick: vec4<f32>,     // roll, pitch, spar displacement, active tip vortices
+}
+struct WakeKnot {
+    centre: vec4<f32>,    // trailing edge midpoint, pressure
+    span: vec4<f32>,      // half-span vector, sample phase at the live knot
 }
 struct FlightFrame {
     clock: vec4<f32>,     // seconds, reduce motion, player tail number, pilot eye
@@ -16,6 +21,7 @@ struct FlightFrame {
     light: vec4<f32>,     // local dusk blend and sky illuminance
     showers: array<vec4<f32>,2>, // east, north, east radius, north radius
     craft: array<AirframeState,4>,
+    wake: array<WakeKnot,32>, // 16 stations per fixed wing
     pairs: array<vec4<f32>,9>, // static apron lights after the dynamic region
 }
 @group(1) @binding(0) var<uniform> flight:FlightFrame;

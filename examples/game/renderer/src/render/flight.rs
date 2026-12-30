@@ -149,10 +149,12 @@ async fn sheet(gpu: &GpuApp) -> Result<GpuBuffer, String> {
     })
 }
 
-// Seven vec4s per tail number, consecutive to permit one upload.
+// Eight vec4s per tail number, then one short pose history for each
+// plane. Keep everything dynamic consecutive for a single upload.
 const HEADER: usize = 16 + 4 * airfield::Wind::SHOWERS.len();
-const AIRFRAME: usize = 28;
-const WORDS: usize = HEADER + AIRFRAME * COUNT;
+const AIRFRAME: usize = 32;
+const HISTORY: usize = HEADER + AIRFRAME * COUNT;
+const WORDS: usize = HISTORY + aviation::vortex::WORDS * (COUNT / 2);
 
 pub(super) struct World {
     frame: GpuBuffer,
@@ -705,12 +707,13 @@ impl World {
             words[8] = pose.velocity.x as f32;
             words[9] = -pose.velocity.z as f32;
         }
+        let (states, trails) = words.split_at_mut(HISTORY);
         for (v, info) in self
             .fleet
             .iter_mut()
-            .zip(words[HEADER..].as_chunks_mut::<AIRFRAME>().0)
+            .zip(states[HEADER..].as_chunks_mut::<AIRFRAME>().0)
         {
-            v.animate(gpu, eye, dt, info)?;
+            v.animate(gpu, eye, dt, info, trails, view.reduced)?;
         }
         self.frame
             .write(gpu.renderer(), 0, bytemuck::cast_slice(&words))

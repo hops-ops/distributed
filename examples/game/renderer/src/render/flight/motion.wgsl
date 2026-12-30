@@ -22,10 +22,8 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
         // aileron share the same deflection as the loaded spar.
         let st=flight.craft[tail-1u];
         let span=clamp((abs(p.z)-2.1)/3.4,0.,1.);
-        let load=smoothstep(.0,1.4,st.site.y-st.air.z)*smoothstep(7.,22.,st.flow.z);
         let vibration=sin(flight.clock.x*31.+p.z)*st.systems.w*(1.-flight.clock.y);
-        let bend=.075*load*(1.+abs(st.engine.y))+.064*vibration-.16*st.systems.y;
-        let flex=p+vec3(0.,span*span*(bend-.028),0.);
+        let flex=p+vec3(0.,span*span*(st.stick.z+.064*vibration),0.);
         if uv.x>=40. {return lensCard(flex,n,uv.x,st);}
         return flex;
     }
@@ -35,7 +33,7 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     if uv.x==16. && p.y>2.86 && (u32(u.custom[0].x)%2u)==1u {
         let fan=flight.craft[u32(u.custom[0].x)-1u];
         let span=p.xz+vec2(.18,0.);
-        let flap=.011*dot(span,vec2(-fan.engine.x,fan.engine.y));
+        let flap=.011*dot(span,vec2(-fan.stick.y,fan.stick.x));
         return p+vec3(0.,rotorCone(fan)*length(span)/5.19+flap,0.);
     }
     return p;
