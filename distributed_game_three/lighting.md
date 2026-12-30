@@ -97,8 +97,15 @@ unpacked index, or follow the `dg_entry` and `dg_source` loop in
 [the shared surface shader](src/cluster/lighting.wgsl) for the fast path.
 The last subdivision of the far slice stays open to infinity.
 
-A cell exceeding 512 candidates evaluates all selected lights
-in original order. No storage grows in response to an overflowing cell.
+For a view with at least 96 active lights, a cell with up to 190
+candidates can fit four shorter lists in the unused end of its allocation.
+Each contains up to 80 entries. Use `dg_surface_list(p, dg_depth_bit(p))`
+for the quarter containing the surface. In fog use
+`dg_air_list(uv, dg_air_limit(end))` for the visible ray length in 8 m
+steps. Keep the per-entry depth and support tests. A long ray or a
+short list that overflows uses the broad list. A broad list exceeding
+512 candidates evaluates all selected lights in original order.
+No storage grows in response to an overflowing cell.
 
 A separate scene budget limits the visible source set. Zero permits
 the maximum 4,096 lights. The budget prioritises bright sources close to

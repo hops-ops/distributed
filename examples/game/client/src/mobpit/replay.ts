@@ -4,7 +4,7 @@ import { avatarLoader, type AvatarBindings } from './avatars.ts';
 import { rendererScript, rendererWasm, type RendererBindings } from './renderer-assets.ts';
 import { passCosts, saveFile, type InstrumentedView } from './render-inspector.ts';
 import { maxRecordingBytes, playFrame, recordingFromJson, type RenderRecording } from './render-recording.ts';
-import { applyStyle, initialTier, renderStyle, stages } from './render-quality.ts';
+import { applyStyle, renderStyle, stages, tierNames } from './render-quality.ts';
 import { scenes, referenceRecording } from './replay-scenes.ts';
 
 interface View extends InstrumentedView {
@@ -113,6 +113,68 @@ function fail(error: unknown) {
 	controls();
 }
 
+function counters() {
+	return {
+		surface: Array.from(view?.surfaceStats() ?? []),
+		film: Array.from(view?.filmStats?.() ?? []),
+		temporal: Array.from(view?.temporalStats?.() ?? []),
+		lights: Array.from(view?.localLightStats?.() ?? []),
+		visibility: Array.from(view?.visibilityStats?.() ?? [])
+	};
+}
+
+// Asking Rust for exact cluster occupancy scans the submitted bounds.
+// Pay for that only when this panel is visible, or on an explicit snapshot.
+function showCounters() {
+	const { surface, film, temporal, lights, visibility } = counters();
+	const nodes: HTMLElement[] = [];
+	function row(label: string, value: string | number) {
+		const name = document.createElement('dt');
+		const stat = document.createElement('dd');
+		name.textContent = label;
+		stat.textContent = value.toLocaleString();
+		nodes.push(name, stat);
+	}
+	const portion = (n: number, of: number) => n.toLocaleString() + ' / ' + of.toLocaleString();
+	if (temporal[1]) row('Scene', temporal[1] + ' × ' + temporal[2]);
+	if (temporal[0]) {
+		row('Matched poses', portion(temporal[8], temporal[7]));
+		row('History resets', temporal[6]);
+	}
+	if (film[7]) {
+		row('Screen effects', film[14] ? 'Basic' : tierNames[film[3]]);
+		row('Scratch images', portion(film[5], film[4]));
+		if (film[11]) row('Lit probes', film[9]);
+	}
+	if (lights[0]) {
+		row('Active lights', portion(lights[1], lights[0]));
+		row('Busiest cluster', lights[4]);
+		row('Overflow lists', lights[5] + lights[8]);
+	}
+	if (visibility.length) {
+		row('Geometry', tierNames[visibility[0]]);
+		if (visibility[1]) row('Visible meshlets', portion(visibility[2], visibility[1]));
+		if (visibility[4]) row('Resident pages', visibility[4]);
+		if (visibility[10]) {
+			row('Visible trees', portion(visibility[11], visibility[10]));
+			row('Occluded trees', visibility[12]);
+		}
+		if (visibility[14]) row('Rooms pending', visibility[14]);
+	}
+	if (surface[0]) row('Textures', surface[0]);
+	el('counters').replaceChildren(...nodes);
+}
+
+const metrics = document.querySelectorAll<HTMLButtonElement>('#metrics button');
+for (const button of metrics) button.onclick = () => {
+	for (const option of metrics) {
+		const selected = option === button;
+		option.setAttribute('aria-pressed', String(selected));
+		el(option.getAttribute('aria-controls')!).hidden = !selected;
+	}
+	report();
+};
+
 function report() {
 	const profile = profiler?.snapshot();
 	const frames = profile?.frames ?? [];
@@ -125,6 +187,7 @@ function report() {
 		((resources.bufferBytes + resources.textureBytes) / 1048576).toFixed(1) + ' MiB';
 	el('writes').textContent = !resources ? '—' : (costs.bytesPerFrame / 1024).toFixed(0) + ' KiB';
 	el('resolution').textContent = canvas.width + ' × ' + canvas.height;
+	if (!el('counters').hidden) return showCounters();
 	const nodes = costs.passes.slice(0, 9).map(p => {
 		const row = document.createElement('div');
 		const value = document.createElement('span');
@@ -383,11 +446,7 @@ Object.assign(window, { replay: {
 			...profile,
 			startup,
 			work: passCosts(benchmark ? frames.filter(f => f.id > 60) : frames),
-			surface: Array.from(view?.surfaceStats() ?? []),
-			film: Array.from(view?.filmStats?.() ?? []),
-			temporal: Array.from(view?.temporalStats?.() ?? []),
-			lights: Array.from(view?.localLightStats?.() ?? []),
-			visibility: Array.from(view?.visibilityStats?.() ?? [])
+			...counters()
 		};
 	}
 } });

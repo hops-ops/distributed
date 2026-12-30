@@ -43,7 +43,14 @@ h2, footer span { color: var(--accent); margin: 0 0 12px; font-size: 11px; text-
 dl { display: grid; grid-template-columns: 1fr auto; row-gap: 8px; align-items: center; margin: 20px 0; padding-bottom: 20px; border-bottom: 1px solid var(--edge); }
 dt, footer { color: var(--ash); }
 dd { text-align: right; margin: 0; }
-#passes { flex: 1; min-height: 240px; font-size: 11px; }
+#metrics { display: flex; gap: 14px; margin: -7px 0 10px; }
+#metrics button { padding: 6px 0; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--ash); }
+#metrics button:hover, #metrics button[aria-pressed="true"] { color: var(--accent); border-bottom-color: currentColor; }
+#counters[hidden] { display: none; }
+#counters { align-content: start; row-gap: 6px; column-gap: 4px; margin: 0; border: 0; padding-bottom: 0; font-size: 13px; }
+#counters dd { color: #9fead3; }
+#passes, #counters { flex: 1; min-height: 240px; }
+#passes { font-size: 11px; }
 #passes div { padding: 5px 6px; margin-bottom: 4px; background: linear-gradient(to right, #2a4b40 var(--width), #202a26 var(--width)); display: flex; justify-content: space-between; gap: 6px; }
 #passes span { color: #9fead3; white-space: nowrap; }
 #save { margin-top: 18px; }
@@ -57,7 +64,7 @@ em, code { font-style: normal; color: var(--paper); }
 	button, .button { padding: 7px 9px; }
 	#play { min-width: 4em; }
 	progress { margin: 0; }
-	#passes { min-height: auto; }
+	#passes, #counters { min-height: auto; }
 	footer span { display: block; margin-bottom: 10px; }
 }
 @media (max-width: 1150px) {

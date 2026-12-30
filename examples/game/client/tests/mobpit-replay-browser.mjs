@@ -138,6 +138,13 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		assert.equal(await player.locator('#scene').inputValue(), '');
 		await player.locator('#play').click();
 		await ready(player, take.frames.length);
+		await player.getByRole('button', { name: 'Counters' }).click();
+		await player.locator('#counters').getByText('Geometry', { exact: true }).waitFor();
+		assert.ok(await player.locator('#passes').isHidden());
+		assert.equal(await player.locator('progress').evaluate(p => p.value), take.frames.length);
+		if (output) await player.screenshot({ path: join(output, 'replay-counters.png') });
+		await player.getByRole('button', { name: 'GPU passes' }).click();
+		await player.locator('#passes').waitFor();
 		const png = await download(player, 'Save frame as PNG');
 		assert.equal(png.subarray(1, 4).toString(), 'PNG');
 		const replay = await picture(player, png);

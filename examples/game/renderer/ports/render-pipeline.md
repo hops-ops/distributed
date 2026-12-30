@@ -167,6 +167,12 @@ Paths under the workspace target directory stay out of version control.
 
 ## Inspect and verify
 
+In **View recordings**, switch between **GPU passes** and **Counters**
+while playing or paused. Counters show the selected tiers, motion history,
+transient image usage, active lights and visible geometry for the
+current scene. Opening the panel computes cluster occupancy on the CPU.
+Keep it closed while measuring submission time.
+
 In a profiled live game call `window.mobpit.graphics()` and
 `window.mobpit.recording()`. The viewer exposes `window.replay.graphics()`.
 Both views expose the following Rust counters.

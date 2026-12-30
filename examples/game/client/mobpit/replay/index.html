@@ -85,8 +85,12 @@
 				<dt title="Buffers and textures with tracked WebGPU handles">Memory estimate</dt><dd id="memory">—</dd>
 				<dt>Writes per frame</dt><dd id="writes">—</dd>
 			</dl>
-			<h2 title="When passes overlap, shared time is credited to the first to finish">GPU passes</h2>
+			<div id="metrics" role="group" aria-label="Frame diagnostics">
+				<button type="button" aria-controls="passes" aria-pressed="true" title="When passes overlap, shared time is credited to the first to finish">GPU passes</button>
+				<button type="button" aria-controls="counters" aria-pressed="false">Counters</button>
+			</div>
 			<div id="passes"></div>
+			<dl id="counters" hidden></dl>
 			<button id="save" type="button" disabled>Save frame as PNG</button>
 		</aside>
 	</main>

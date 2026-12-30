@@ -117,7 +117,9 @@ and DOM stay at output resolution.
   For vertex animation call `register_motion_shader` with the material
   programs and their WGSL `deform(position, normal, uv)` implementation.
   The motion pass evaluates it for each pose with the corresponding
-  sixteen rows of `u.custom`.
+  sixteen rows of `u.custom`. When a compact material keeps the same
+  deformation, call `reuse_motion_shader(&original, &compact)` before
+  swapping it in. A different deformation needs its own registration.
 - Call `invalidate_temporal_region` for a changed world region and
   `reset_temporal` on a discontinuous cut. The renderer also detects
   jumps, projection changes, target changes and failed frames. Keep state
