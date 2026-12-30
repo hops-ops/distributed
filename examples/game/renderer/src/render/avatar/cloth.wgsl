@@ -211,7 +211,7 @@ fn vesper_cloth(s:VertexOut,kind:f32)->VesperWeave {
             -.083*arm-.066*side*waist;
     } else if kind==9. && u.custom[8].w==32. {
         // Indigo fades in soft clouds. The photograph has its own.
-        if !EMISSIVE_MAP {
+        if !vesper_photographed() {
             let cloud=vesper_noise(pattern*vec2(31.,22.))-.5;
             cloth.albedo*=1.+.45*cloud+.4*broad;
         }
@@ -230,7 +230,7 @@ fn vesper_cloth(s:VertexOut,kind:f32)->VesperWeave {
         let stress=sin(163.*y+44.*lateral+3.*sin(9.*y+z*24.)+step_w*1.94);
         let whisker=sin(196.*y+72.*lateral+1.5*sin(31.*x+36.*y));
         // A photograph shows where they are worn.
-        let faded=select(vesper_ridge(y-.704,.23)*smoothstep(.04,.127,z)+.46*knee,0.,EMISSIVE_MAP);
+        let faded=select(vesper_ridge(y-.704,.23)*smoothstep(.04,.127,z)+.46*knee,0.,vesper_photographed());
         let outer=smoothstep(.135,.224,lateral);
         let seam=z-.009+.012*sin(13.*y+sign(x));
         let welt=vesper_ridge(seam,.0038)*outer;

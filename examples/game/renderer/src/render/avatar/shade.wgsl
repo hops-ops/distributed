@@ -91,6 +91,10 @@ fn vesper_quarters(part:f32)->f32 {
 // hair is. The head has the first half of the atlas across and the second half down.
 var<private> vesper_growth:f32;
 
+// A photograph of a part is in its emissive slot. A single pixel there only saves a
+// software adapter a second program (`Programs::dress`).
+fn vesper_photographed()->bool {return EMISSIVE_MAP && textureDimensions(emissive_map).x>1u;}
+
 // The light that comes out of a place of skin but fell nearby (scatter.rs).
 var<private> vesper_glow:vec3<f32>;
 
@@ -126,7 +130,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var color=base.rgb;
     // Only a photographed skin fills the emissive slot (vesper/attach.mjs).
     // Its linear .5 is the chosen tone. It replaces the paint skipped below.
-    let photo=EMISSIVE_MAP && (kind==1. || kind==3.);
+    let photo=(kind==1. || kind==3.) && vesper_photographed();
     if photo {color*=2.;}
     if kind==1. {
         let uv=s.uv1*vec2(180.,240.);
@@ -253,7 +257,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         // linear .5 is the dye, as with skin. Its hues belong to the dye it
         // was photographed in, so another one takes only its light and dark,
         // and a pale one little of that: it is near white cotton already.
-        if EMISSIVE_MAP {
+        if vesper_photographed() {
             // The photograph fades less than worn denim does, so deepen it.
             let cloth=pow(2.*vesper_fabric(s),vec3(1.6));
             let worn=mix(vesper_luma(cloth),1.,min(1.4*vesper_luma(color),1.));

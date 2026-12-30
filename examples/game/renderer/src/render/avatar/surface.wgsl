@@ -217,13 +217,16 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var outside=s;
     if portrait {outside.position+=.004*receiver_normal;}
     let view=normalize(-s.view_position);
-    let photo=EMISSIVE_MAP && (kind==1. || kind==3.);
+    let photo=(kind==1. || kind==3.) && vesper_photographed();
     // The material sampled a tile of pores. Up close the skin has its own below.
     if kind==1. || kind==3. {m.normal=normalize(mix(m.normal,normal,near));}
     if photo {
-        // The bitangent runs along +v.
+        // The bitangent runs along +v. The meshes of a software adapter have neither
+        // (compact.rs), and no relief.
         let skin=vesper_skin(s.uv);
-        m.normal=normalize(m.normal-normalize(s.tangent.xyz)*skin.x-normalize(s.bitangent)*skin.y);
+        if abs(s.tangent.w)>.5 {
+            m.normal=normalize(m.normal-normalize(s.tangent.xyz)*skin.x-normalize(s.bitangent)*skin.y);
+        }
         m.roughness=mix(skin.z,.62,vesper_growth);
     }
     let fres=1.-clamp(dot(m.normal,view),0.,1.);
