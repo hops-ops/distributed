@@ -2355,9 +2355,13 @@ impl Inner {
             orbit_distance: 20.0,
             ..RendererConfig::default()
         };
-        let mut gpu = GpuApp::mount_with_pixel_limit(canvas, config, habitats.then_some(2_304_000))
-            .await
-            .map_err(|err| err.to_string())?;
+        let mut gpu = GpuApp::mount_with_pixel_limit(
+            canvas,
+            config,
+            (habitats || airfield).then_some(2_304_000),
+        )
+        .await
+        .map_err(|err| err.to_string())?;
         let (particles, fog_program) =
             futures_util::try_join!(particles::Particles::new(&gpu), async {
                 gpu.compile_output_shader(RADIAL_FOG)

@@ -76,8 +76,9 @@ impl TreeShade {
             populated: false,
         })
     }
-    /// One workgroup per tree, only when the island seed changes.
-    pub fn bake(&mut self, gpu: &GpuApp, count: u32) -> Result<(), String> {
+    /// One workgroup per tree or roof, only when the island seed changes.
+    pub fn bake(&mut self, gpu: &GpuApp, trees: u32, structures: u32) -> Result<(), String> {
+        let count = trees + structures;
         let renderer = gpu.renderer();
         if self.populated {
             // Clear the table and atlas on the adapter between seeds.
@@ -89,11 +90,15 @@ impl TreeShade {
         if count == 0 {
             return Ok(());
         }
-        // The first dispatch reserves shadow pages for tree crowns.
+        // The first dispatch reserves pages for crowns and rooftops.
         // The second sees the finished table and stamps into those pages.
         for pass in 0..2 {
             self.count
-                .write(renderer, 0, bytemuck::cast_slice(&[count, pass]))
+                .write(
+                    renderer,
+                    0,
+                    bytemuck::cast_slice(&[trees, pass, structures]),
+                )
                 .map_err(error)?;
             self.kernel
                 .dispatch(renderer, [256, count.div_ceil(256), 1])

@@ -411,15 +411,24 @@ impl World {
         land.instance_count = Some(survey.patches.len() as u32);
         land.visible = !survey.patches.is_empty();
         let trees = survey.trees;
-        if trees.len() > scenery::TREE_LIMIT {
-            return Err("airfield forest exceeds instance capacity".into());
+        let structures = scenery::structures(seed);
+        if trees.len() + 2 * structures.len() > scenery::TREE_LIMIT {
+            return Err("airfield scenery exceeds instance capacity".into());
         }
         if !trees.is_empty() {
             self.forest
                 .write(gpu.renderer(), 0, bytemuck::cast_slice(&trees))
                 .map_err(error)?;
         }
-        self.shade.bake(gpu, trees.len() as u32)?;
+        self.forest
+            .write(
+                gpu.renderer(),
+                (trees.len() * 16) as u64,
+                bytemuck::cast_slice(&structures),
+            )
+            .map_err(error)?;
+        self.shade
+            .bake(gpu, trees.len() as u32, structures.len() as u32)?;
         self.groves = survey.groves;
         self.seed = seed;
         self.ready = true;

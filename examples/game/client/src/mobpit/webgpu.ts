@@ -1308,7 +1308,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			if (owner) companions.show(playerFields(owner), view.view() === 'first', pit.training());
 			return;
 		}
-		if ((habitats || (training && software)) && pixels !== pacing.pixels) {
+		if ((habitats || airfield || (training && software)) && pixels !== pacing.pixels) {
 			pixels = pacing.pixels;
 			view.setFramePixels(pixels);
 		}

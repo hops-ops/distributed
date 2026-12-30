@@ -177,7 +177,7 @@ fn canopy(p:vec2<u32>)->f32{
     let bits=(shadeMap[base+(i>>2u)]>>((i&3u)*8u))&255u;
     return f32(countOneBits(bits))*.125;
 }
-fn treeCover(p:vec2<f32>)->f32{
+fn groundCover(p:vec2<f32>)->f32{
     let a=p/GROVE_PIXEL-.5;
     if any(abs(a)>vec2<f32>(GROVE_ORIGIN)-2.){return 0.;}
     let i=vec2<u32>(vec2<i32>(floor(a))+GROVE_ORIGIN);
@@ -282,10 +282,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     }
     let viewDirection=normalize(u.camera.xyz-s.position);
     var n=normalize(s.local_normal);
-    let leaf=treeCover(s.position.xz);
+    let shade=groundCover(s.position.xz);
     let reliefLight=ridgeLight(s.position);
     let lamps=airfieldLights(s.position);
-    let visible=sunlit(s.position,n)*(1.-.941*leaf)*reliefLight.x*lamps.x;
+    // The near map sees the same buildings at higher resolution.
+    let visible=min(sunlit(s.position,n),1.-.941*shade)*reliefLight.x*lamps.x;
     let port=rectangle(p-vec2(-16320.,1690.),vec2(94.,22.))<0. ||
         rectangle(p-vec2(-16320.,1650.),vec2(10.,21.))<0.;
     let area=rectangle(p-vec2(-9.,-3.),vec2(35.,19.))<0. || port;
@@ -363,7 +364,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     }
     let diffuse=max(0.,dot(n,SUN));
     let bank=cloudShadow(s.position);
-    let occlusion=reliefLight.y*(1.-.216*leaf);
+    let occlusion=reliefLight.y*(1.-.216*shade);
     let ambient=vec3(.446,.558,.677)*(.63+.37*n.y)*occlusion;
     let direct=vec3(1.16,.952,.696)*bank*visible*diffuse;
     let glint=pow(max(0.,dot(reflect(-viewDirection,n),SUN)),23.)*.091;

@@ -28,6 +28,35 @@ pub struct Survey {
     pub groves: Groves,
 }
 
+/// Two vectors per occluder, stored after the last visible tree. Keep the
+/// tree instance range unchanged. The shadow bake consumes both arrays.
+pub fn structures(seed: u32) -> Vec<[[f32; 4]; 2]> {
+    let mut shapes = Vec::new();
+    let mut push = |b: &Building, deck: f32, round: bool| {
+        let [x, y] = b.center;
+        shapes.push([
+            [x, deck, -y, b.height],
+            [b.half[0], b.half[1], f32::from(round), 0.],
+        ]);
+    };
+    for b in HANGARS.iter().chain(&STRUCTURES) {
+        // Leave small airfield signs and service equipment to the
+        // near shadow map. They are smaller than a texel at altitude.
+        if b.half[0].min(b.half[1]) < 1.5 || b.height < 3. {
+            continue;
+        }
+        let [x, y] = b.center;
+        let tower = b.half[0] == b.half[1] && b.height > 12.;
+        push(b, terrain(seed, x, y), tower);
+    }
+    west::district(seed, |lots| {
+        for lot in lots {
+            push(&lot.shell, west::DECK, false);
+        }
+    });
+    shapes
+}
+
 /// A prefix sum per longitude column. Keep the trees resident and
 /// submit one contiguous section of their instance table on each frame.
 #[derive(Default)]

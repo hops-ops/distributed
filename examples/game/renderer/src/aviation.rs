@@ -424,6 +424,27 @@ var<private> vertex_instance_index:u32;
                 }
             }
         }
+        let roofs = scenery::structures(DEFAULT_SEED);
+        assert!(roofs.len() > HANGARS.len() + STRUCTURES.len());
+        assert!(data.trees.len() + roofs.len() * 2 <= scenery::TREE_LIMIT);
+        // The compute pass can reserve a page for each corner because
+        // no projected footprint spans an entire 176 m page.
+        for [[x, _, z, h], [w, d, _, _]] in roofs {
+            let a = [
+                ((x - w - 3.) / 1.375).floor() as i32,
+                ((z - d - 3. - 39. * h / 38.) / 1.375).floor() as i32,
+            ];
+            let b = [
+                ((x + w + 3. + 56. * h / 38.) / 1.375).ceil() as i32,
+                ((z + d + 3.) / 1.375).ceil() as i32,
+            ];
+            assert!(b[0] - a[0] < 128 && b[1] - a[1] < 128);
+            for i in [a[0], b[0]] {
+                for j in [a[1], b[1]] {
+                    pages.insert((i >> 7, j >> 7));
+                }
+            }
+        }
         assert!(pages.len() <= scenery::SHADOW_PAGES);
         assert!((1200..scenery::TREE_LIMIT).contains(&data.trees.len()));
         for x in [0., -4350., -8334., -12700., -16320.] {
