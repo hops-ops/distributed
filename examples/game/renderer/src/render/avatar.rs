@@ -751,18 +751,15 @@ impl Avatar {
         } = tick;
         let on_foot =
             !entity.airborne && !entity.dead && entity.travel & game_sim::mobpit::living::MODE == 0;
+        let stepping = on_foot
+            && entity.dash == 0
+            && entity.drive == 0
+            && entity.pilot.is_none()
+            && entity.reach.is_none()
+            && self.travel.firearm.is_none();
         // Local prediction may start an attack or traversal before the
         // room cancels its greeting. Give the action both hands at once.
-        if !on_foot
-            || entity.dash > 0
-            || entity.swing > 0
-            || entity.shot > 0
-            || entity.defense > 0
-            || self.travel.firearm.is_some()
-            || entity.drive != 0
-            || entity.pilot.is_some()
-            || entity.reach.is_some()
-        {
+        if !stepping || entity.swing > 0 || entity.shot > 0 || entity.defense > 0 {
             self.travel.visit = Default::default();
         } else {
             let before = self.travel.visit.hands_busy();
@@ -848,6 +845,21 @@ impl Avatar {
             self.flight += (f64::from(flying) - self.flight) * (1. - (-dt * 11.).exp());
             let speed = f64::from(entity.vx.hypot(entity.vy));
             self.lean += ((speed / 4.5).min(1.) - self.lean) * (1. - (-dt * 6.).exp());
+            if stepping
+                && entity.tumble == 0.
+                && !self.travel.melee.evading()
+                && !self.travel.visit.hands_busy()
+            {
+                self.travel.support.advance(
+                    trail::origin(entity),
+                    self.motion.heading,
+                    super::Vector3::new(entity.vx.into(), 0., -f64::from(entity.vy)),
+                    dt,
+                    reduced,
+                );
+            } else {
+                self.travel.support = Default::default();
+            }
             self.travel.melee.advance(
                 crate::melee::Action {
                     combo: entity.combo,
@@ -982,11 +994,18 @@ impl Avatar {
             .punch_time(self.motion.attack_time.unwrap_or(0.));
         combo.weight = if armed { 0. } else { attack };
         let flying = flight.weight;
+        // A pilot grips each control independently. On foot both free hands
+        // curl loosely as the elbows drive into a run.
+        let curl = 0.54 * self.motion.run() * walk * (1. - self.travel.melee.brace());
+        let hold = entity
+            .pilot
+            .map(|ride| ride.path().fingers(ride.ignition))
+            .or_else(|| (curl > 0.001 && self.travel.free_hands()).then_some([curl; 2]));
         self.mixer.update(
             &self.wardrobe.template.playback,
             scene,
             armed || self.travel.firearm.is_some(),
-            entity.pilot.map(|ride| ride.path().fingers(ride.ignition)),
+            hold,
         )?;
         self.twist.decode(scene)?;
         self.travel.bearing = self.face.head;

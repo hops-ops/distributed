@@ -975,14 +975,29 @@ share 18 clips built from 16 recordings. [Animation credits](THIRD_PARTY_LICENSE
 cover the adapted data. The embedded clips provide the fitted stance,
 grip, punches, flight and natural facial animation.
 
+The [Booca football reference](THIRD_PARTY_LICENSES.md#movement-reference)
+shows how runners load the outside leg before changing direction. Its
+hip tracks also carry the player across the pitch. In Mob Pit the
+simulation already moves the player, so the renderer takes the timing
+of those weight shifts from changes in velocity.
+
 - [The motion sampler](../src/motion_bank.rs) blends captured forward,
   backward and lateral steps at matching foot contacts. Third-person
   movement turns toward predicted velocity. Remote players can face a
   different direction from their velocity. Diagonals blend adjacent gaits.
 - [Locomotion](../src/locomotion.rs) advances phase by ground distance.
-  At 5 m/s the run mixes the neutral capture with a longer jog. Near
-  contact the renderer adjusts each ankle against local terrain and
-  platform support. It releases this correction during leg recovery.
+  At 5 m/s the run mixes the neutral capture with a longer jog. Free
+  hands follow the forearms as the opposite knee rises. Side steps use
+  a quicker cadence and a wider stance so the trailing foot can gather.
+  Backward steps land on the ball of the foot.
+- [Foot support](../src/locomotion/support.rs) compares short and long
+  averages of the player's velocity. The difference lowers the hips
+  and tips the torso through a start, cut or stop. Reduced motion skips
+  the lean. During contact, the renderer holds the sole near its world
+  position and samples terrain or platform height there. On a tight turn,
+  the free knee swings clear. If the other leg would have to stretch,
+  the step shortens along the ground. The hold releases as the boot
+  lifts and resets on a jump or position correction.
 - [Action layers](../src/performance.rs) keep the sword swing independent
   of the legs. Damage, firing, landing and dash are visual responses to
   existing gameplay signals. The simulation owns hit timing and travel.

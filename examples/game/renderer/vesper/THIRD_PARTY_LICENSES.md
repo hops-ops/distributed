@@ -190,3 +190,14 @@ Jorge Jimenez, Xian-Chun Wu, Angelo Pesce and Adrian Jarabo in *Practical
 Real-Time Strategies for Accurate Indirect Occlusion* (2016). The noise of the
 grain is `pcg3d` from Mark Jarzynski and Marc Olano, *Hash Functions for GPU
 Rendering* (JCGT 2020), as threepipe has it.
+
+## Movement reference
+
+[Booca All Sports](https://booca.org) by Booca, Inc. ·
+[Football export](https://github.com/marcohildebrandmh-ops/booca-all-sports/tree/4ec5f4f528a3f688fd6c84f0b18520c9e5e98cc6/export) ·
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) ·
+[Source credits](https://github.com/marcohildebrandmh-ops/booca-all-sports/blob/4ec5f4f528a3f688fd6c84f0b18520c9e5e98cc6/THIRD_PARTY.md)
+
+We studied starts, stops, cuts and lateral movement in the football
+export to guide Vesper's weight shifts and arm swing. Mob Pit computes
+these poses from player movement. It includes no Booca clips or code.

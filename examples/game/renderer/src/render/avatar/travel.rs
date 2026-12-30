@@ -1,7 +1,7 @@
 //! Travel overlays for Vesper's +Z-forward, Y-up skeleton. Every joint
 //! touched here has a channel in Idle, Walk and Slash. The animation mixer
 //! supplies a fresh local transform before each pass.
-use crate::locomotion::{bend, Gait, Leg, Motion};
+use crate::locomotion::{bend, Leg, Motion, Support};
 use crate::melee::Solid;
 use crate::motion_bank::{Frame, NAMES};
 use crate::performance::Performance;
@@ -50,6 +50,7 @@ pub(super) struct Travel {
     stature: [f64; 3],
     arm_clearance: f64,
     pub melee: crate::melee::Melee,
+    pub support: Support,
     pub firearm: Option<crate::firearms::carry::Carry>,
     rig: crate::melee::Rig,
     pub(super) visit: crate::greeting::Visit,
@@ -137,6 +138,7 @@ impl Travel {
             stature: [1.; 3],
             arm_clearance: 0.,
             melee: Default::default(),
+            support: Default::default(),
             firearm: None,
             visit: Default::default(),
             sidewalk: Default::default(),
@@ -251,8 +253,12 @@ impl Travel {
         Ok(rows)
     }
 
+    pub(super) fn free_hands(&self) -> bool {
+        self.support.active() && !self.rig.sword && !self.rig.shield
+    }
+
     pub(super) fn animate(
-        &self,
+        &mut self,
         scene: &mut Scene,
         motion: &Motion,
         performance: &Performance,
@@ -264,14 +270,15 @@ impl Travel {
         let (attack, _) = motion.slash();
         let moving = motion.moving;
         let scale = self.rest.y / 0.9652;
-        self.carry(scene, &gait, moving, attack)?;
+        let hips = scene.get(self.hips).map_err(super::error)?.position;
         let mut body = Frame {
-            hips: (scene.get(self.hips).map_err(super::error)?.position - self.rest) / scale,
+            hips: (hips.lerp(gait.pelvis(self.rest), moving) - self.rest) / scale,
             q: [Quaternion::IDENTITY; NAMES.len()],
         };
         for (q, id) in body.q.iter_mut().zip(self.controls) {
             *q = scene.get(id).map_err(super::error)?.quaternion;
         }
+        gait.carry(&mut body, moving * (1. - attack), self.free_hands());
         let authored = body;
         performance.compose(
             &mut body,
@@ -280,6 +287,11 @@ impl Travel {
             f64::from(pose[0][0] + pose[2][2]),
             attack,
             motion.attack_time.unwrap_or(0.),
+        );
+        // The action and guard take over the trunk before the grip solve.
+        let load = self.support.balance(
+            &mut body,
+            (1. - attack.max(self.melee.brace())) * performance.ground_weight(),
         );
         let footwork = self.rig.apply(&self.melee, motion, &mut body);
         // The authored fist and flight controls already include their
@@ -312,7 +324,8 @@ impl Travel {
         }
         let mut hips = self.rest + body.hips * scale;
         hips += self.rig.meet(&self.melee, &mut body, hips);
-        let mut planted = moving.max(footwork.weight()) * performance.ground_weight();
+        let mut planted = self.support.weight(moving.max(footwork.weight()).max(load))
+            * performance.ground_weight();
         let mut crawl = 0.;
         let mut crouch = 0.;
         if let Some(carry) = self.firearm {
@@ -328,12 +341,23 @@ impl Travel {
         }
         if planted > 0.001 {
             let (sin, cos) = motion.heading.sin_cos();
-            let contacts = self.sides.each_ref().map(|side| {
-                let (ankle, pitch, weight) = side.bind.target(&gait, self.rest);
-                let bind = &side.bind;
-                let flat = (self.rest + bind.socket + bind.thigh + bind.shin).y;
+            let steps = self.support.steps(
+                self.sides.each_ref().map(|side| &side.bind),
+                &gait,
+                self.rest,
+                Vector3::from_array(self.stature),
+                moving,
+            );
+            let contacts = [0, 1].map(|i| {
+                let side = &self.sides[i];
+                let step = &steps[i];
+                let flat = side.bind.rest_ankle(self.rest).y;
+                let mut ankle = side.bind.ankle(step, flat);
+                if self.support.active() {
+                    ankle = side.bind.limit_reach(ankle, hips, body.q[0]);
+                }
                 let (mut ankle, pitch, weight) =
-                    footwork.target(side.sign, self.rest, flat, ankle, pitch, weight);
+                    footwork.target(side.sign, self.rest, flat, ankle, step.pitch, step.weight);
                 ankle.z -= 0.79 * crawl + 0.1 * crouch * side.sign;
                 ankle.x += (0.11 * crawl + 0.055 * crouch) * side.sign;
                 let pitch = pitch + crawl * 1.1;
@@ -394,53 +418,6 @@ impl Travel {
             Vector3::new(width.powf(-0.66), height.powf(-0.55), depth.powf(-0.66));
         if performance.falling() < 0.5 {
             self.apply(scene, pose)?;
-        }
-        Ok(())
-    }
-
-    fn carry(
-        &self,
-        scene: &mut Scene,
-        gait: &Gait,
-        moving: f64,
-        attack: f64,
-    ) -> Result<(), String> {
-        if moving < 0.001 {
-            return Ok(());
-        }
-        // The arms keep the GLB's grip and counter-swing. Keep the legs
-        // travelling even when the slash takes over the upper body.
-        let hips = scene.get_mut(self.hips).map_err(super::error)?;
-        hips.position = hips.position.lerp(gait.pelvis(self.rest), moving);
-        hips.matrix_world_needs_update = true;
-        let weight = moving * (1. - attack);
-        let mut pitch = |id, angle| -> Result<(), String> {
-            let node = scene.get_mut(id).map_err(super::error)?;
-            node.quaternion = Quaternion::from_rotation_x(angle * weight) * node.quaternion;
-            node.matrix_world_needs_update = true;
-            Ok(())
-        };
-        pitch(self.spine[0], gait.lean)?;
-        pitch(self.neck, -0.78 * gait.lean)?;
-        for side in &self.sides {
-            // Apply the pump in shoulder space, keeping the sword steady
-            // as the forearm flexes. The GLB's bind arms point diagonally.
-            let swing = -side.sign * (std::f64::consts::TAU * gait.phase - 0.21).cos();
-            let pump = weight * gait.run;
-            let arm = (0.20 + 0.18 * swing) * pump - gait.lean * weight;
-            let fore = (-0.61 + 0.05 * swing) * pump - gait.lean * weight;
-            let wrist = (-0.09 - 0.17 * swing) * pump - gait.lean * weight;
-            let mut parent = Quaternion::IDENTITY;
-            let mut previous = 0.;
-            for (id, angle) in [(side.arm, arm), (side.elbow, fore), (side.hand, wrist)] {
-                let joint = scene.get_mut(id).map_err(super::error)?;
-                let original = parent * joint.quaternion;
-                joint.quaternion =
-                    parent.inverse() * Quaternion::from_rotation_x(angle - previous) * original;
-                joint.matrix_world_needs_update = true;
-                parent = original;
-                previous = angle;
-            }
         }
         Ok(())
     }
