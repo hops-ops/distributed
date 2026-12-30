@@ -12,7 +12,7 @@ import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { webGpuArgs } from './helpers/webgpu-launch.mjs';
 import { compareFrames } from './helpers/render-pixels.mjs';
-import { writeComparison } from './helpers/render-report.mjs';
+import { comparisons, renderQuery, writeComparison } from './helpers/render-report.mjs';
 import { comparisonBlock as block, comparisonWindow, maxRecordingBytes, recordingFromJson } from '../src/mobpit/render-recording.ts';
 import { scenes } from '../src/mobpit/replay-scenes.ts';
 
@@ -39,8 +39,8 @@ const range = take ? comparisonWindow(recordingFromJson(await readFile(take, 'ut
 const names = take ? ['capture'] : selected.length ? [...new Set(selected)] : Object.keys(scenes);
 if (!take) for (const name of names) assert.ok(Object.hasOwn(scenes, name), name);
 if (output || sequence) await mkdir(output || sequence, { recursive: true });
-const beforeQuery = new URLSearchParams(process.env.MOBPIT_BASE_QUERY ?? process.env.MOBPIT_RENDER_QUERY);
-const afterQuery = new URLSearchParams(process.env.MOBPIT_RENDER_QUERY);
+const beforeQuery = renderQuery(process.env.MOBPIT_BASE_QUERY ?? process.env.MOBPIT_RENDER_QUERY);
+const afterQuery = renderQuery(process.env.MOBPIT_RENDER_QUERY);
 if (sequence) for (const query of [beforeQuery, afterQuery]) query.set('profile', 'off');
 if (baseline) assert.equal(beforeQuery.get('profile') === 'off', afterQuery.get('profile') === 'off',
 	'Both builds must use the same profiling mode');
@@ -85,7 +85,8 @@ async function exportSequence(views) {
 	const name = views[0].name;
 	const info = {
 		start: range.warmup + 1, end: range.end, inputs: views[0].inputs,
-		builds: views.map(({ build }) => ({ build, ...binaries.get(build).info }))
+		chromium: browser.version(),
+		builds: views.map(({ build, query }) => ({ build, settings: Object.fromEntries(query), ...binaries.get(build).info }))
 	};
 	for (let end = info.start; end <= info.end; end++) {
 		for (const view of views) {
@@ -271,12 +272,12 @@ async function collect({ page, name, build, round, query, inputs }) {
 	assert.ok(!stats.graphics.film[14], 'Optional shader rejected');
 	console.log(JSON.stringify({ ...report, sample: undefined, gpuMs: undefined, cpuSamples: undefined, queueSamples: undefined, graphics: undefined,
 		peakBytes: stats.graphics.resources?.peakBytes, dropped: stats.graphics.dropped }));
+	if (output || baseline) reports.push({ ...report, file: filename(report) });
 	if (output) {
 		if (process.env.MOBPIT_RENDER_VIEWER === '1') {
 			await page.screenshot({ path: resolve(output, filename(report) + '-viewer.png') });
 		}
 		await exportFrame({ page, name, build, round });
-		reports.push({ ...report, file: filename(report) });
 		const pair = reports.filter(r => r.name === name && r.round === round);
 		if (pair.length === 2) {
 			const after = pair.find(r => r.build === 'after');
@@ -336,7 +337,12 @@ try {
 				assert.equal(a[key], b[key], key + ' must match across builds');
 			}
 		}
-		if (output && baseline) await writeComparison(output, reports);
+		// Sequential and terminal-only comparisons must pass the same
+		// checks as the pairs embedded in an offline report.
+		if (baseline && !sequence) {
+			if (output) await writeComparison(output, reports);
+			else comparisons(reports);
+		}
 	}
 } finally {
 	await browser?.close();

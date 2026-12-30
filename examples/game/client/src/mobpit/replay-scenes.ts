@@ -53,7 +53,8 @@ export function referenceRecording(name: keyof typeof scenes,
 		name === 'combat' ? [8.75, 1.9, 0] : [0, 0, center];
 	const frames: RenderFrame[] = [];
 	for (let i = 0; i < 240; i++) {
-		// Settle for 60 frames. Hold for 30 frames after the move.
+		// Warm up for 60 frames. The final target arrives at frame 211.
+		// Camera smoothing can continue while that target stays fixed.
 		const t = clamp((i - 60) / 150);
 		const commands: RenderFrame['commands'] = [];
 		if (i === 0) {

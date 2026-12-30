@@ -38,8 +38,9 @@ MOBPIT_RENDER_QUERY='quality=high&temporal=off&profile=off' \
 Each pair uses independent devices, a 1280×720 output, 4× MSAA and a fixed
 60 Hz simulation step. The earlier build uses its original rendering
 settings. The candidate uses fixed High to keep adaptation from changing
-the experiment. Each device plays 60 setup frames, 150 moving frames
-and 30 held frames. Only the final 180 count. Order alternates every
+the experiment. Each device plays 60 setup frames, a 150-frame sweep and 30 frames
+with the camera target fixed. The camera can keep settling. Only the
+final 180 count. Order alternates every
 15 frames. The test verifies matching inputs and lens settings, drains
 work between blocks, and saves full-resolution images during the action
 and at the end.

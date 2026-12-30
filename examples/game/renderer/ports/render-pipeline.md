@@ -178,7 +178,8 @@ npm run perf:replay
 To inspect motion, pass `MOBPIT_RENDER_SEQUENCE` instead of
 `MOBPIT_RENDER_REPORT`. This exports every frame in the measurement window
 as a PNG, with no HUD, scaling or compression loss. It also writes a JSON
-file with the frame range, input digest and module hashes. Both renderers
+file with the frame range, input digest, Chromium version, renderer
+settings and module hashes. Both renderers
 receive every pose, including the setup frames, and their cameras are
 checked at each exported frame. Omit the baseline to capture one build.
 The readbacks deliberately pause playback, so this mode turns off the
@@ -253,8 +254,10 @@ If you share a report directory, the part of the URL starting with
 target directory stay out of version control.
 
 - Omit scene names to run all nine. Each clip uses 240 submitted frames
-  at 1280×720 with a fixed 60 Hz simulation delta. Frames 1–60 settle the
-  scene. The next 150 cover motion and the last 30 hold the camera.
+  at 1280×720 with a fixed 60 Hz simulation delta. Frames 1–60 warm up the
+  scene. **Sweep** covers frames 61–210. **Settle** covers frames 211–240.
+  Frame 211 sets the final camera target. The camera can continue moving
+  towards it, especially during the flight. Animation and weather continue.
 - The default comparison verifies matching serialized inputs, checks the
   accepted lens controls at each block boundary and alternates
   two independent devices in 15-frame blocks, reversing order each time.
@@ -262,6 +265,9 @@ target directory stay out of version control.
   read after both devices finish a block. Interval statistics omit block
   boundaries. The benchmark requires all 180 scored GPU samples when
   timestamps are supported.
+- Supply each query option once. The runner rejects duplicate keys so the
+  JSON settings agree with what the viewer read. Terminal and file reports
+  check paired inputs, build identities and measurement conditions.
 - `MOBPIT_RENDERER` supplies a candidate outside the public folder.
   Film, motion, local light and visibility fixtures also use this
   override. Character models still come from the public folder.

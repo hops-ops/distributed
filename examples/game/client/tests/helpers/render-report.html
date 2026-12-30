@@ -193,7 +193,7 @@ function showSample() {
 	const x = 1000 * i / (Number(sample.max) - Number(sample.min));
 	el('cursor').setAttribute('x1', x);
 	el('cursor').setAttribute('x2', x);
-	el('sampleId').textContent = 'Frame ' + n + (pair[1].name === 'capture' ? '' : n > 210 ? ' · Hold' : ' · Motion');
+	el('sampleId').textContent = 'Frame ' + n + (pair[1].name === 'capture' ? '' : n > 210 ? ' · Settle' : ' · Sweep');
 	el('timeA').textContent = 'Before ' + ms(pair[0][track.samples][i]) + ' ms';
 	el('timeB').textContent = 'After ' + ms(pair[1][track.samples][i]) + ' ms';
 	sample.setAttribute('aria-valuetext', [el('sampleId'), el('timeA'), el('timeB')].map(v => v.textContent).join(', '));
@@ -312,8 +312,8 @@ function select(index, state) {
 		metric('GPU p50 · ms', r => r.gpuPassMs[0]);
 		metric('GPU p95 · ms', r => r.gpuPassMs[1]);
 		if (b.name !== 'capture') {
-			metric('Moving p50 · ms', r => r.gpuMovingMs[0]);
-			metric('Still p50 · ms', r => r.gpuHoldMs[0]);
+			metric('Sweep p50 · ms', r => r.gpuMovingMs[0]);
+			metric('Settle p50 · ms', r => r.gpuHoldMs[0]);
 		}
 	}
 	metric('CPU p50 · ms', r => r.cpuMs[0]);

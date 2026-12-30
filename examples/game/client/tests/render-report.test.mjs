@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { comparisons } from './helpers/render-report.mjs';
+import { comparisons, renderQuery } from './helpers/render-report.mjs';
+
+test('benchmark settings match the values read by the viewer', () => {
+	const query = renderQuery('?quality=medium&temporal=upscale&profile=off');
+	assert.deepEqual(Object.fromEntries(query), { quality: 'medium', temporal: 'upscale', profile: 'off' });
+	assert.equal(renderQuery().size, 0);
+	for (const text of ['quality=medium&quality=high', '%74emporal=native&temporal=off', 'profile&profile=off']) {
+		assert.throws(() => renderQuery(text), /Duplicate renderer option/);
+	}
+});
 
 const sample = (build, round, cpuSamples, cpuBlocks) => ({
 	name: 'forest', inputs: 'same camera', build, round, cpuSamples, cpuBlocks

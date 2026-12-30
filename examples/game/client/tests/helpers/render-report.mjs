@@ -2,6 +2,18 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
+// The viewer reads the first value of a query key. JSON would keep the
+// last one, silently assigning measurements to a different preset.
+export function renderQuery(value) {
+	const query = new URLSearchParams(value);
+	const keys = new Set();
+	for (const key of query.keys()) {
+		if (keys.has(key)) throw new Error('Duplicate renderer option ' + key);
+		keys.add(key);
+	}
+	return query;
+}
+
 function compare(rounds, series, blocks) {
 	const values = i => rounds.flatMap(pair => pair[i][series] ?? []).sort((a, b) => a - b);
 	const before = values(0), after = values(1);
