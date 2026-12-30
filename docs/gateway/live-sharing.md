@@ -57,6 +57,7 @@ What a consumer is told when its shared read ends:
 |---|---|---|
 | disconnects, is reset, goes silent, closes or sends an error frame | `error` `LIVE_RESET_REQUIRED` | subscribe again |
 | completes | `complete` | stop: the read is over |
+| cannot be reached when the consumer subscribes | `error` `LIVE_RESET_REQUIRED` | subscribe again |
 | refuses the operation | the origin's answer, then `complete` | show the refusal |
 
 Dropping a consumer releases only its lease. Last leave aborts the actual upstream

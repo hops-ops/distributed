@@ -430,6 +430,27 @@ pub async fn a_failed_origin_execution_resets_every_subscriber(db: Db) {
     assert_told(&shared, fail, reset).await;
 }
 
+/// The origin's process is gone: subscribing again keeps saying so, in words
+/// that keep a subscriber trying.
+pub async fn an_origin_that_is_gone_resets_every_subscriber(db: Db) {
+    let mut shared = Shared::new(db, true).await;
+    let mut clients = [
+        Client::connect(&shared.gateway.origin).await,
+        Client::connect(&shared.gateway.origin).await,
+    ];
+    for client in &mut clients {
+        client.subscribe("first").await;
+        client.assert_shows("first", "causal row").await;
+    }
+    shared.link = None;
+    for client in &mut clients {
+        assert_eq!(client.message().await, reset("first"));
+        client.subscribe("again").await;
+        assert_eq!(client.message().await, reset("again"));
+    }
+    reaches("nothing serves nobody", || shared.live(), (0, 0, 0)).await;
+}
+
 /// A client that vanished without closing its connection.
 pub async fn a_vanished_client_releases_its_shared_read(db: Db) {
     let shared = Shared::new(db, true).await;

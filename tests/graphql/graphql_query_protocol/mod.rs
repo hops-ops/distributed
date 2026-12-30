@@ -3373,6 +3373,7 @@ on_each_dialect! {
         an_upstream_error_frame_resets_every_subscriber,
         an_upstream_that_completes_completes_every_subscriber,
         a_failed_origin_execution_resets_every_subscriber,
+        an_origin_that_is_gone_resets_every_subscriber,
         a_vanished_client_releases_its_shared_read,
     };
     projected_query_emits_exact_record_and_index_revisions_without_key_leaks,

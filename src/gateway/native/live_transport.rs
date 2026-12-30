@@ -653,12 +653,11 @@ async fn operation(
             )
             .await
             .unwrap_or_else(|_| Bytes::new());
-            output
-                .answer(
-                    &id,
-                    serde_json::from_slice(&bytes).unwrap_or_else(|_| origin_unavailable()),
-                )
-                .await;
+            match serde_json::from_slice(&bytes) {
+                Ok(answer) => output.answer(&id, answer).await,
+                // Not the origin's answer: it is gone, perhaps for a moment.
+                Err(_) => output.fail(&id, LiveEnd::ResetRequired).await,
+            }
         }
     }
 }
