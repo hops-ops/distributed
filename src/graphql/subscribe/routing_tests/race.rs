@@ -58,14 +58,19 @@ fn random_write(random: &mut Random) -> TableMutation {
 
 /// Three writers commit at once while readers come and go; when it is quiet,
 /// every reader still there shows what its query returns.
-async fn readers_come_and_go_while_writers_commit<S>(store: S, engine: GraphqlEngine, seed: u64)
-where
+async fn readers_come_and_go_while_writers_commit<S>(
+    store: S,
+    pool: impl Into<GraphqlPool>,
+    changes: broadcast::Receiver<ReadModelChange>,
+    seed: u64,
+) where
     S: ReadModelWritePlanStore + Clone + Send + Sync + 'static,
 {
     const WRITERS: u64 = 3;
     const COMMITS: u64 = 80;
     const READERS: u64 = 24;
-    let engine = Arc::new(engine);
+    let published = changes.resubscribe();
+    let engine = Arc::new(wide_engine(pool, changes, policies()));
     let writers: Vec<_> = (0..WRITERS)
         .map(|writer| {
             let store = store.clone();
@@ -134,8 +139,11 @@ where
     for reader in readers {
         open.push(reader.await.unwrap());
     }
+    // Every commit is published before it returns, but not each as a change of
+    // its own: those that the follower finds together are one.
+    let changes = published.len() as u64;
     let quiet = async {
-        while lock(&engine.change_hub().engine).settled() != Some(WRITERS * COMMITS) {
+        while lock(&engine.change_hub().engine).settled() != Some(changes) {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };
@@ -227,8 +235,8 @@ mod sqlite {
             let file = File::new();
             let store = store(&file).await;
             let changes = from_here(store.read_model_changes()).await;
-            let engine = wide_engine(store.pool().clone(), changes, policies());
-            readers_come_and_go_while_writers_commit(store.clone(), engine, seed).await;
+            let pool = store.pool().clone();
+            readers_come_and_go_while_writers_commit(store.clone(), pool, changes, seed).await;
             store.pool().close().await;
         }
     }
@@ -292,8 +300,8 @@ mod postgres {
                 return;
             };
             let changes = from_here(store.read_model_changes()).await;
-            let engine = wide_engine(store.pool().clone(), changes, policies());
-            readers_come_and_go_while_writers_commit(store.clone(), engine, seed).await;
+            let pool = store.pool().clone();
+            readers_come_and_go_while_writers_commit(store.clone(), pool, changes, seed).await;
             store.pool().close().await;
         }
     }

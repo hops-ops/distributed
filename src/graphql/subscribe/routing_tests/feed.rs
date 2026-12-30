@@ -112,25 +112,37 @@ macro_rules! on_both_backends {
             let Some((_database, _here, there, mut watch)) = stores().await else {
                 return;
             };
-            let lost = async {
-                // While this one runs, the follower has not read past it, and
-                // the only entry left is newer.
-                let mut older = there.pool().begin().await.unwrap();
-                sqlx::query($begin).execute(&mut *older).await.unwrap();
-                let mut tx = there.pool().begin().await.unwrap();
-                let plan = TableWritePlan::new(vec![owned("n", "ben", "first")]);
-                let rows = apply_read_model_write_plan_in_tx(&mut tx, plan).await;
-                rows.unwrap();
-                sqlx::query("DELETE FROM distributed_read_model_changes")
-                    .execute(&mut *tx)
-                    .await
-                    .unwrap();
-                let next = ReadModelChange::new(["another_table"]);
-                <$Repository>::record_change(&mut tx, next).await.unwrap();
-                tx.commit().await.unwrap();
-                older.rollback().await.unwrap();
+            // While this one runs, the follower has not read past it, and
+            // the only entry left is newer.
+            let mut older = there.pool().begin().await.unwrap();
+            sqlx::query($begin).execute(&mut *older).await.unwrap();
+            let mut tx = there.pool().begin().await.unwrap();
+            let plan = TableWritePlan::new(vec![owned("n", "ben", "first")]);
+            let rows = apply_read_model_write_plan_in_tx(&mut tx, plan).await;
+            rows.unwrap();
+            sqlx::query("DELETE FROM distributed_read_model_changes")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let next = ReadModelChange::new(["another_table"]);
+            <$Repository>::record_change(&mut tx, next).await.unwrap();
+            tx.commit().await.unwrap();
+            older.rollback().await.unwrap();
+
+            // That anything may have changed is said again at each look, until
+            // no transaction on the server is older than the entry left. Only
+            // the first time is news to a reader.
+            let told = async {
+                let mut told = Vec::new();
+                while told.len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    told.extend(frames(&mut watch.readers));
+                }
+                told.sort();
+                told
             };
-            assert_eq!(watch.told_of(lost).await, [BEN, EVE]);
+            let told = tokio::time::timeout(Duration::from_secs(60), told).await;
+            assert_eq!(told.expect("the gap is repaired"), [BEN, EVE]);
             assert_eq!(watch.shows(BEN), ["first"]);
         }
 
