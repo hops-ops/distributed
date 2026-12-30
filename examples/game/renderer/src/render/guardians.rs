@@ -274,6 +274,9 @@ impl Rubble {
         let node = gpu
             .spawn_with_material(root, shape, look, Default::default())
             .map_err(|e| e.to_string())?;
+        // After death the stones belong to the room, outside the living
+        // guardian's tracked subtree. Follow their own joint palette.
+        gpu.track_motion(node);
         let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
         item.name = "Rubble".into();
         item.position = last.at;

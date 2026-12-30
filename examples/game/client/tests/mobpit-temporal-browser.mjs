@@ -344,6 +344,56 @@ test('the Guild Hall tracks the moving door leaves and rejects their exposed int
 	assert.ok(moving.green > 10 && moving.red > 10 && broken.red > 10, detail);
 });
 
+test('a fallen guardian keeps joint motion after its living actor is removed',
+	{ timeout: 180_000 }, async () => {
+	const result = await evaluateRenderer(384, 216, async ({ defaultSeed: seed, roomSize }) => {
+		const { default: init, PitRenderer } = await import('/mobpit_renderer.js');
+		await init();
+		const canvas = document.querySelector('canvas');
+		const r = await PitRenderer.mount(canvas, true, 0, false, undefined, undefined, 'native', 'low');
+		const { device } = canvas.getContext('webgpu').getConfiguration();
+		try {
+			const mob = { k: 'guardian', kind: 'mob', tier: 3, rx: 2, ry: -7, x: -14.5, y: 9.6, z: 1.36 };
+			r.setFocus(seed, mob.rx, mob.ry);
+			r.setFollow(mob.rx * roomSize + mob.x, mob.z + 1, mob.ry * roomSize + mob.y, 3000);
+			r.setCamera(2.85 - Math.PI / 2, Math.PI / 2 - .32, 5);
+			r.worldMode(0, false, false);
+			r.setDaylight(13, .25, 0, false);
+			r.setWeather(3);
+			r.setMotionDebug(true);
+			const draw = async ms => {
+				r.render(ms);
+				await device.queue.onSubmittedWorkDone();
+				const stats = r.temporalStats();
+				const pixels = (await r.readback()).subarray(8);
+				let green = 0;
+				for (let i = 0; i < pixels.length; i += 4) {
+					if (pixels[i + 1] > Math.max(pixels[i], pixels[i + 2]) + 20) green++;
+				}
+				return { poses: stats[7], matches: stats[8], deformed: stats[9], custom: stats[13], green };
+			};
+			r.sync(JSON.stringify([{ ...mob, hp: 100 }]), 16);
+			r.render(0);
+			r.sync(JSON.stringify([{ ...mob, hp: 0, dead: true }]), 16);
+			const broken = await draw(0);
+			// Drop the network actor entirely. Only the room's independent
+			// stone joints move, while both camera and mesh root stay put.
+			r.sync('[]', 0);
+			const falling = await draw(50);
+			const frozen = await draw(0);
+			return { broken, falling, frozen };
+		} finally {
+			r.dispose(); r.free();
+			device.destroy();
+		}
+	}, PIT_WORLD);
+	const { broken, falling, frozen } = result;
+	const detail = JSON.stringify(result);
+	assert.ok(broken.poses > broken.matches, detail);
+	assert.ok(falling.matches > 0 && falling.deformed > 0 && falling.custom > 0, detail);
+	assert.ok(falling.green > frozen.green + 10, detail);
+});
+
 test('boarding a skiff adds separate poses for the hull and both oars until dismount',
 	{ timeout: 180_000 }, async () => {
 	const rows = await evaluateRenderer(384, 216, async ({ defaultSeed: seed, roomSize }) => {
