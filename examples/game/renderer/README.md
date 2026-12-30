@@ -309,8 +309,10 @@ The system's reduced motion preference also disables these pulses.
 
 You arrive on foot between two pairs of aircraft. The **K-61** is on the
 left pad and the **NX 42** is at the threshold to your right. More aircraft
-are parked west of the pads. Walk to the marked step beside the right-hand
-door and stand still. Hold the indicated button until the door opens. Your
+are parked west of the pads, including the blue and gold plane marked
+**NX 43**. Markers show the closest free door of each type on the apron.
+Look for the gold arrow if one is behind you. Walk to the marked step beside
+the right-hand door and stand still. Hold the indicated button until it opens. Your
 character pulls it open, climbs onto the skid or step and settles into the
 seat. Switch to first person on foot before boarding to see the step and
 inside pull from the pilot's point of view. Start the engine to turn the

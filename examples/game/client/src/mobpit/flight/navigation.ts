@@ -46,6 +46,23 @@ export function arrivals(s: Instruments, selected?: ApronTarget) {
 	return { distance, bearing: Math.atan2(dy, dx), enter, target };
 }
 
+/** Show the nearest free step of each kind on this apron. A plane
+ * taken to another strip can leave its spare behind the arrival camera.
+ * Keep the closest door as a way home even outside the local fleet. */
+export function apronDoors(s: Instruments) {
+	const targets: { slot: number; x: number; y: number; z: number; distance: number }[] = [];
+	for (let i = 0; i < s.anchors.length; i += 5) {
+		const slot = s.anchors[i], x = s.anchors[i+1], y = s.anchors[i+2];
+		if (s.anchors[i+4]) continue;
+		const distance = Math.hypot(x - s.x, y - s.y);
+		if (distance > 155 && slot !== s.closest) continue;
+		const kind = slot % 2;
+		if (!targets[kind] || targets[kind].distance > distance)
+			targets[kind] = { slot, x, y, z: s.anchors[i+3], distance };
+	}
+	return targets.filter(Boolean).sort((a, b) => a.distance - b.distance);
+}
+
 export function nextDestination(index: number, slot: number) {
 	do {
 		index = (index + 1) % stations.length;

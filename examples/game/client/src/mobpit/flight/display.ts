@@ -1,8 +1,8 @@
 import { HabitatSound } from '../habitat-sound.ts';
 import type { Instruments } from './state.ts';
 import { padPressed } from '../../shared/input.ts';
-import { arrivals, course, hoverCue, nextDestination, waypoints, type ApronTarget } from './navigation.ts';
-import { attitudeCue, bindings, guidance, maneuverTips, typeName } from './prompts.ts';
+import { apronDoors, arrivals, course, hoverCue, nextDestination, waypoints, type ApronTarget } from './navigation.ts';
+import { aircraftLabel, attitudeCue, bindings, guidance, maneuverTips } from './prompts.ts';
 import { canEngage, type Cruise } from './cruise.ts';
 import { flightFeedback } from './feedback.ts';
 import './flight.css';
@@ -296,7 +296,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			nav.classList.toggle('ks-cruise', engaged);
 			hover.hidden = true;
 			if (flying) {
-				put(name, `${typeName(s.slot)}   /   ${machine(s.slot)}`);
+				put(name, `${aircraftLabel(s.slot)}   /   ${machine(s.slot)}`);
 				const from = wrap(Math.round(270 - Math.atan2(s.windNorth, s.windEast) * 180 / Math.PI));
 				put(wind, `Wind ${digits(from)}°  ${Math.round(Math.hypot(s.windEast, s.windNorth) * 1.94384)} kt`);
 				put(speed, String(Math.round(s.airspeed * 1.94384)));
@@ -344,31 +344,32 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 					navIcon.style.transform = `rotate(${bearing}rad)`;
 				}
 			}
-			const visible = new Set<number>();
+			let visible = 0;
 			if (!mounted && !s.door) {
-				for (let i = 0; i < s.anchors.length; i += 5) {
-					const slot = s.anchors[i], x = s.anchors[i+1], y = s.anchors[i+2], z = s.anchors[i+3];
-					const d = Math.hypot(x - s.x, y - s.y);
-					if (d > 19 && slot !== s.closest || s.anchors[i+4]) continue;
+				for (const { slot, x, y, z, distance } of apronDoors(s)) {
 					const pt = project(x, y, z + .28);
 					const marker = markers[slot - 1];
-					if (!marker || pt.length !== 2 || pt[0] < 65 || pt[0] > canvas.clientWidth - 65) continue;
-					visible.add(slot);
-					marker.e.style.transform = `translate3d(${pt[0]}px,${pt[1]}px,0) translate(-50%,0)`;
-					put(marker.label, typeName(slot) + '  ·  ' + Math.max(1, Math.round(d)) + ' m');
-				}
-				if (!visible.size && s.closest) {
-					nav.hidden = false;
-					put(navTitle, `${typeName(s.closest)}   ·   ${Math.round(s.distance)} m`);
-					navIcon.style.transform = `rotate(${Math.atan2(fy, fx) - s.bearing}rad)`;
+					const label = aircraftLabel(slot) + '  ·  ' + Math.max(1, Math.round(distance)) + ' m';
+					if (marker && pt.length === 2 && pt[0] >= 65 && pt[0] <= canvas.clientWidth - 65 &&
+						pt[1] >= 70 && pt[1] <= canvas.clientHeight - 100) {
+						visible |= 1 << slot;
+						marker.e.style.transform = `translate3d(${pt[0]}px,${pt[1]}px,0) translate(-50%,0)`;
+						put(marker.label, label);
+					} else if (nav.hidden && (slot === s.closest || s.distance > 4)) {
+						nav.hidden = false;
+						navIcon.hidden = false;
+						put(navTitle, label);
+						const bearing = Math.atan2(y - s.y, x - s.x);
+						navIcon.style.transform = `rotate(${Math.atan2(fy, fx) - bearing}rad)`;
+					}
 				}
 			}
 			if (toMarket) {
-				nav.hidden = false;
+				nav.hidden = navIcon.hidden = false;
 				put(navTitle, gate.enter ? 'Coppercross   /   Arrivals' : `Coppercross market   ·   ${Math.round(gate.distance)} m`);
 				navIcon.style.transform = `rotate(${Math.atan2(fy, fx) - gate.bearing}rad)`;
 			}
-			markers.forEach(({ e }, i) => {e.hidden = !visible.has(i + 1);});
+			markers.forEach(({ e }, i) => {e.hidden = !(visible & (1 << (i + 1)));});
 		}
 	};
 }

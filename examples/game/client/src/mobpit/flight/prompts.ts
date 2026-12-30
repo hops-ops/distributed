@@ -1,7 +1,8 @@
 import type { Instruments } from './state.ts';
 import { approachHint, type Course } from './navigation.ts';
 
-export const typeName = (slot: number) => slot % 2 ? 'K-61' : 'NX 42';
+// Match the livery painted on the fuselage, including the west apron spare.
+export const aircraftLabel = (slot: number) => slot % 2 ? 'K-61' : slot === 4 ? 'NX 43' : 'NX 42';
 
 /** One short lesson per airframe on the first safe, powered run.
  * Keep the advice clear of navigation, approaches and emergencies. */
@@ -52,7 +53,7 @@ export function guidance(s: Instruments, pad: boolean, route: Course | undefined
 	const heli = s.slot % 2 === 1;
 	if (!s.slot) {
 		if (s.door < 0) return ['', 'Pilot seat occupied'];
-		if (s.door) return [use, `Hold to board   ·   ${typeName(s.door)}`];
+		if (s.door) return [use, `Hold to board   ·   ${aircraftLabel(s.door)}`];
 		if (!s.closest) return ['', 'All aircraft in use'];
 		return [pad ? 'L' : 'WASD', 'Walk to a pilot door'];
 	}

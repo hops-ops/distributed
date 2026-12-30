@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { arrivals, guestAirfield, course, approachHint, coastSeconds, nextDestination, hoverCue, stations, waypoints } from '../src/mobpit/flight/navigation.ts';
+import { apronDoors, arrivals, guestAirfield, course, approachHint, coastSeconds, nextDestination, hoverCue, stations, waypoints } from '../src/mobpit/flight/navigation.ts';
 import { needsDoorConfirmation, stands, instrumentState, unpackPilot, words } from '../src/mobpit/flight/state.ts';
 import { KIND } from '#mobpit';
 import { flightAxes } from '../src/mobpit/flight/controls.ts';
@@ -135,6 +135,24 @@ test('the altimeter uses the local surface and decodes signed attitudes and unsi
 	assert.equal(info.yaw, -.0001);
 	assert.equal(info.speed, 5);
 	assert.equal(info.height, 82);
+});
+
+test('a parked plane away from the threshold leaves a bearing to the spare', () => {
+	const x = .5, y = -10;
+	const heli = [1, -8, -1.5, 0, 0];
+	const plane = [2, 8.7, -1.5, 0, 0];
+	const spare = [4, -20.6, -15.46, 0, 0];
+	const north = [2, 604, 603, 18, 0];
+	const slots = (closest, ...reports) => apronDoors({
+		x, y, closest, anchors: new Float64Array(reports.flat())
+	}).map(v => v.slot);
+	assert.deepEqual(slots(2, spare, heli, plane), [2, 1]);
+	assert.deepEqual(slots(1, north, heli, spare), [1, 4]);
+	assert.deepEqual(slots(1, heli, north), [1]);
+	assert.deepEqual(slots(1, [2, 8.7, -1.5, 0, 1], spare, heli), [1, 4]);
+	assert.deepEqual(slots(2, north), [2]);
+	assert.deepEqual(slots(0, [2, 8.7, -1.5, 0, 1]), []);
+	assert.match(guidance({ slot: 0, door: 4 }, true)[1], /NX 43/);
 });
 
 test('the plane cycles only strips and the helicopter can navigate to all pads', () => {
