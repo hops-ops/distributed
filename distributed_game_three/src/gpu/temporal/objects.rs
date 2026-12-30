@@ -87,6 +87,7 @@ struct Draw {
     mesh: MeshKey,
     program: MaterialKey,
     range: Range<u32>,
+    instances: Range<u32>,
 }
 
 struct Stream<T> {
@@ -111,9 +112,11 @@ impl<T: bytemuck::Pod> Stream<T> {
         }
     }
 
-    fn submit(&mut self, renderer: &Renderer) -> Result<(), GpuError> {
+    /// True if a larger GPU buffer invalidated our cached bind groups.
+    fn submit(&mut self, renderer: &Renderer) -> Result<bool, GpuError> {
         let bytes = bytemuck::cast_slice(&self.rows);
-        if bytes.len() > self.buffer.size() as usize {
+        let grew = bytes.len() > self.buffer.size() as usize;
+        if grew {
             let size = (bytes.len() as u64).next_power_of_two();
             if size > u64::from(renderer.device.limits().max_storage_buffer_binding_size) {
                 return Err(GpuError("Too many temporal pose rows".into()));
@@ -123,13 +126,14 @@ impl<T: bytemuck::Pod> Stream<T> {
         if !bytes.is_empty() {
             renderer.queue.write_buffer(&self.buffer, 0, bytes);
         }
-        Ok(())
+        Ok(grew)
     }
 }
 
 struct Frame {
     poses: HashMap<Key, Submitted>,
     palette: Stream<[f32; 4]>,
+    bindings: Option<wgpu::BindGroup>,
 }
 
 impl Frame {
@@ -137,6 +141,7 @@ impl Frame {
         Self {
             poses: HashMap::new(),
             palette: Stream::new(device),
+            bindings: None,
         }
     }
 
@@ -176,6 +181,7 @@ pub(super) struct Objects {
     poses: Stream<Pair>,
     draws: Vec<Draw>,
     mesh_layout: wgpu::BindGroupLayout,
+    no_morphs: wgpu::BindGroup,
     pose_layout: wgpu::BindGroupLayout,
     layout: wgpu::PipelineLayout,
     rigid: wgpu::RenderPipeline,
@@ -272,6 +278,7 @@ impl Objects {
             current: Frame::new(device),
             poses: Stream::new(device),
             draws: Vec::new(),
+            no_morphs: geometry::morph_group(device, &mesh_layout, &[[0.; 4]]),
             mesh_layout,
             pose_layout,
             layout,
@@ -304,9 +311,25 @@ impl Objects {
         self.draws.clear();
         self.poses.rows.clear();
         self.geometry.retain(|_, geo| geo.source.strong_count() > 0);
-        self.roots.retain(|&root| scene.get(root).is_ok());
         self.stack.clear();
-        self.stack.extend(self.roots.iter().copied());
+        // A tracked mesh may live in a room currently hidden by streaming.
+        self.roots.retain(|&root| {
+            let Ok(node) = scene.get(root) else {
+                return false;
+            };
+            let mut parent = node.parent();
+            while let Some(id) = parent {
+                let Ok(node) = scene.get(id) else {
+                    return false;
+                };
+                if !node.visible {
+                    return true;
+                }
+                parent = node.parent();
+            }
+            self.stack.push(root);
+            true
+        });
         while let Some(id) = self.stack.pop() {
             let node = scene.get(id).map_err(error)?;
             if !node.visible {
@@ -334,6 +357,11 @@ impl Objects {
             };
             let program = program.map_or(std::ptr::null(), Arc::as_ptr);
             let moving = self.programs.contains_key(&program);
+            // Instance attributes supplied only by a custom shader have no
+            // scene transform to match. Keep their depth-derived velocity.
+            if node.instances.is_empty() && mesh.geometry.instance_count.is_some() {
+                continue;
+            }
             let count = node
                 .instance_count
                 .map_or(node.instances.len().max(1), |n| n as usize);
@@ -389,6 +417,7 @@ impl Objects {
                         && prev.program == program
                         && !teleported(from_three(position), from_three(prev.position))
                 });
+                let instance = self.poses.rows.len() as u32;
                 self.poses.rows.push(Pair {
                     now,
                     old: old.map_or(now, |prev| prev.pose),
@@ -403,23 +432,39 @@ impl Objects {
                         pose: now,
                     },
                 );
-                self.draws.push(Draw {
-                    mesh: key,
-                    program,
-                    range: range.clone(),
-                });
+                // Each pose occupies one storage row. Submit adjacent uses
+                // of the same immutable mesh with a single instanced draw.
+                if let Some(last) = self.draws.last_mut().filter(|last| {
+                    last.mesh == key && last.program == program && last.range == range
+                }) {
+                    last.instances.end += 1;
+                } else {
+                    self.draws.push(Draw {
+                        mesh: key,
+                        program,
+                        range: range.clone(),
+                        instances: instance..instance + 1,
+                    });
+                }
                 stats.matches += u32::from(old.is_some());
                 stats.deformed += u32::from(moving || data[1] > 0 || morphs > 0);
             }
         }
-        stats.draws = self.draws.len() as u32;
-        self.poses.submit(renderer)?;
-        self.current.palette.submit(renderer)
-    }
-
-    pub fn draw(&self, renderer: &Renderer, pass: &mut wgpu::RenderPass<'_>) {
+        stats.draws = self.poses.rows.len() as u32;
+        stats.commands = self.draws.len() as u32;
+        stats.geometry_bytes = self.geometry.values().map(|mesh| mesh.bytes).sum();
         if self.draws.is_empty() {
-            return;
+            return Ok(());
+        }
+        let poses_grew = self.poses.submit(renderer)?;
+        let palette_grew = self.current.palette.submit(renderer)?;
+        if poses_grew || palette_grew {
+            self.current.bindings = None;
+            self.previous.bindings = None;
+        }
+        // Alternating current and previous palettes need only two groups.
+        if self.current.bindings.is_some() {
+            return Ok(());
         }
         let buffers = [
             &self.poses.buffer,
@@ -436,14 +481,35 @@ impl Objects {
                     resource: buffers[i].as_entire_binding(),
                 }),
             });
-        pass.set_bind_group(1, &group, &[]);
-        for (i, draw) in self.draws.iter().enumerate() {
+        self.current.bindings = Some(group);
+        Ok(())
+    }
+
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Some(group) = &self.current.bindings else {
+            return;
+        };
+        let mut active = None;
+        let mut morphs = None;
+        for draw in &self.draws {
             let pipeline = self
                 .programs
                 .get(&draw.program)
                 .map_or(&self.rigid, |(_, p)| p);
-            pass.set_pipeline(pipeline);
-            self.geometry[&draw.mesh].draw(pass, draw.range.clone(), i as u32);
+            if active != Some(pipeline) {
+                pass.set_pipeline(pipeline);
+                if active.is_none() {
+                    pass.set_bind_group(1, group, &[]);
+                }
+                active = Some(pipeline);
+            }
+            let mesh = &self.geometry[&draw.mesh];
+            let deltas = mesh.deltas.as_ref().unwrap_or(&self.no_morphs);
+            if morphs != Some(deltas) {
+                pass.set_bind_group(2, deltas, &[]);
+                morphs = Some(deltas);
+            }
+            mesh.draw(pass, draw.range.clone(), draw.instances.clone());
         }
     }
 

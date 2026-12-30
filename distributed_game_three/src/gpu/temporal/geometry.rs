@@ -35,7 +35,29 @@ pub(super) struct Geometry {
     vertices: wgpu::Buffer,
     indices: Option<wgpu::Buffer>,
     pub morphs: u32,
-    deltas: wgpu::BindGroup,
+    pub deltas: Option<wgpu::BindGroup>,
+    pub bytes: u64,
+}
+
+/// Bind one shared zero row for all meshes without morph targets.
+pub(super) fn morph_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    deltas: &[[f32; 4]],
+) -> wgpu::BindGroup {
+    let storage = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Motion morph deltas"),
+        contents: bytemuck::cast_slice(deltas),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Motion geometry"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: storage.as_entire_binding(),
+        }],
+    })
 }
 
 impl Geometry {
@@ -91,9 +113,9 @@ impl Geometry {
                 deltas.push(delta.as_vec3().extend(0.).to_array());
             }
         }
-        if deltas.is_empty() {
-            deltas.push([0.; 4]);
-        }
+        let bytes = (size_of_val(&vertices[..])
+            + size_of_val(&deltas[..])
+            + geometry.get_index().map_or(0, size_of_val)) as u64;
         let upload = |label, contents, usage| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
@@ -101,11 +123,6 @@ impl Geometry {
                 usage,
             })
         };
-        let storage = upload(
-            "Motion morph deltas",
-            bytemuck::cast_slice(&deltas),
-            wgpu::BufferUsages::STORAGE,
-        );
         Ok(Self {
             source: Arc::downgrade(geometry),
             vertices: upload(
@@ -121,25 +138,18 @@ impl Geometry {
                 )
             }),
             morphs: morphs.len() as u32,
-            deltas: device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Motion geometry"),
-                layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: storage.as_entire_binding(),
-                }],
-            }),
+            deltas: (!deltas.is_empty()).then(|| morph_group(device, layout, &deltas)),
+            bytes,
         })
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>, draw: u32) {
-        pass.set_bind_group(2, &self.deltas, &[]);
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>, instances: Range<u32>) {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         if let Some(indices) = &self.indices {
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(range, 0, draw..draw + 1);
+            pass.draw_indexed(range, 0, instances);
         } else {
-            pass.draw(range, draw..draw + 1);
+            pass.draw(range, instances);
         }
     }
 }

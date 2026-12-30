@@ -45,14 +45,18 @@ pub struct TemporalStats {
     pub samples: u32,
     /// Discontinuities, excluding the initial frame.
     pub resets: u32,
-    /// Moving mesh draws added to the camera velocity field.
+    /// Mesh instances added to the camera velocity field.
     pub draws: u32,
-    /// Mesh draws matched to a pose from the previous presentation.
+    /// Mesh instances matched to a pose from the previous presentation.
     pub matches: u32,
-    /// Draws with skinning, morph targets or a registered vertex shader.
+    /// Instances with skinning, morph targets or a registered vertex shader.
     pub deformed: u32,
     /// Regions for which a world edit rejected history on the last frame.
     pub invalidations: u32,
+    /// GPU draws for moving geometry after combining adjacent instances.
+    pub commands: u32,
+    /// Resident GPU vertex, index and morph data mirrored for movement.
+    pub geometry_bytes: u64,
 }
 
 #[cfg(any(target_arch = "wasm32", test))]

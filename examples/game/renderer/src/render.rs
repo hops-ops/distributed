@@ -395,7 +395,8 @@ impl PitRenderer {
     }
 
     /// Mode (0 off, 1 native, 2 upscale), scene and output sizes, samples,
-    /// resets, moving draws, matched poses, deformed draws and edit regions.
+    /// resets, moving instances, matched poses, deformed instances, edit
+    /// regions, motion draw calls and mirrored geometry bytes.
     #[wasm_bindgen(js_name = temporalStats)]
     pub fn temporal_stats(&self) -> Vec<u32> {
         let stats = self.inner.borrow().gpu.temporal_stats();
@@ -416,6 +417,8 @@ impl PitRenderer {
             stats.matches,
             stats.deformed,
             stats.invalidations,
+            stats.commands,
+            stats.geometry_bytes.min(u64::from(u32::MAX)) as u32,
         ]
     }
 

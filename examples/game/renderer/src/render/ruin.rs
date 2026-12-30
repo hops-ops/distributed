@@ -393,6 +393,8 @@ impl Batch {
             let extra = [("skinIndex", joint), ("skinWeight", weight)];
             *node = put(gpu, parent, looks, clear, skin, &extra)?;
             if let Some(node) = *node {
+                // One changing joint palette drives the whole loose batch.
+                gpu.track_motion(node);
                 let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
                 item.skin = Some(deformation::Skin {
                     joints: self.joints.clone(),

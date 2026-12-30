@@ -475,7 +475,7 @@ impl Temporal {
             pass.set_pipeline(&self.motion);
             pass.set_bind_group(0, &self.bindings, &[]);
             pass.draw(0..3, 0..1);
-            self.objects.draw(renderer, &mut pass);
+            self.objects.draw(&mut pass);
         }
         renderer.queue.submit([encoder.finish()]);
         if self.mode == TemporalMode::Upscale {
