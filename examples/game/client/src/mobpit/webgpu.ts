@@ -157,6 +157,7 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 type RendererGlue = AvatarBindings & FlightGlue & RendererBindings & {
 	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
 	pitStepFrame?(frame: Float64Array, seed: number, x: number, y: number): void;
+	pitStepEarth?(seed: number, x: number, y: number, cuts: Uint8Array): boolean;
 	carveGuardians?(): GuardianMeshes;
 	PitRenderer: {
 		mount(canvas: HTMLCanvasElement, habitats: boolean, practice?: number, airfield?: boolean,
@@ -669,6 +670,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	}
 	let reports: Float64Array = new Float64Array();
 	let predictionClient: MobPitClient | undefined;
+	const ground = earthUpdates(
+		({ seed, x, y, cuts }) => glue.pitStepEarth?.(seed, x, y, cuts) ?? true,
+		report => !!predictionClient?.pures.loaded() && predictionClient.pures.tellEarth(report)
+	);
 	let predictedRoom: { zone: string; seed: number; x: number; y: number } | undefined;
 	const stepFrame = new Float64Array(22);
 	const motion = stepFrame.subarray(0, 15);
@@ -704,6 +709,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				}
 				predictedRoom = { zone, seed: hello.seed, x, y };
 			}
+			// The SDK reconciles pending input before notifying delta
+			// listeners. See the new bed on the first replay as well.
+			ground.sync(predictionClient.client.authority, hello.seed);
 			const { x, y } = predictedRoom;
 			// Until the ticket arrives the watched street can already
 			// supply the new room's parking, damaged walls and craters.
@@ -744,6 +752,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	predictionClient = pit;
 	activePit = pit;
 	const client = pit.client;
+	const zoneFor = (id: string) => client.zone(id);
+	if (!airfield) client.on('delta', (id, delta) => {
+		const hello = pit.hello();
+		if (!hello || stopped) return;
+		const zone = zoneFor(id);
+		rendererAction(() => ground.sync(zone, hello.seed, delta.creates.find(isPit)?.id));
+	});
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
@@ -1021,7 +1036,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	const controls = airfield ? flightControls(signal, paused) : undefined;
 	const flight = airfield ? flightDisplay(canvas, signal, !!host) : undefined;
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
-	const ground = earthUpdates(report => pit.pures.loaded() && pit.pures.tellEarth(report));
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	let priorOrbit: Float64Array | undefined;
 	let greetingOrbit: number[] | null | undefined;
@@ -1077,6 +1091,17 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	let chargeQueued: false | 'blast' | 'bore' = false;
 	const fieldPad = new FieldPad();
 	window.addEventListener('blur', () => fieldPad.reset(), { signal });
+	// Sample with both the display and the software input clock. A slow
+	// presentation can otherwise hide a whole press or the neutral state
+	// between two presses. Both clocks share the same edge detector.
+	const readFieldPad = () => {
+		const pad = activeGamepad();
+		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() ||
+			document.hidden || !document.hasFocus();
+		const action = fieldPad.read(pad, blocked, companions.open());
+		if (action === 'blast') chargeQueued = pad && pad.buttons[6]?.value >= 0.5 ? 'bore' : 'blast';
+		else if (action || pad?.mapping !== 'standard' || arms.active) companions.onPad(action);
+	};
 	let fireQueued = false;
 	let lastFireAt = 0;
 	window.addEventListener(
@@ -1239,7 +1264,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	const watchSoftwareInput = () => {
 		clearInterval(softwareInputTimer);
 		if (!softwareAdapter(activeDevice)) return;
-		const pumpInput = () => commandFrames.update(performance.now(), sendCommandFrame);
+		const pumpInput = () => {
+			readFieldPad();
+			commandFrames.update(performance.now(), sendCommandFrame);
+		};
 		softwareInputTimer = window.setInterval(() => {
 			if (!remounting && !document.hidden) rendererAction(pumpInput);
 		}, commandFrames.intervalMs);
@@ -1263,12 +1291,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	let previewActive = false;
 	const drawFrame = (frameTime: number): void => {
 		const now = softwareAdapter(activeDevice) ? performance.now() : frameTime;
-		const pad = activeGamepad();
-		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() ||
-			document.hidden || !document.hasFocus();
-		const action = fieldPad.read(pad, blocked, companions.open());
-		if (action === 'blast') chargeQueued = pad && pad.buttons[6]?.value >= 0.5 ? 'bore' : 'blast';
-		else if (action || pad?.mapping !== 'standard' || arms.active) companions.onPad(action);
+		readFieldPad();
 		if (remounting) return;
 		if (!document.hidden) rideTimings.begin(performance.now(), client.predictor?.lastAck);
 		// The fitting room has its own canvas and GPU queue. A cold terrain
@@ -1351,7 +1374,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		view.setTint(pit.content().pack.tint);
 		const loopStart = performance.now();
 		const rendered = withoutHomeCopies(client.render());
-		ground(view, seed, here, rendered);
+		ground.draw(view, seed, here, rendered, zoneFor);
 		const authority = client.authority;
 		if (airfield) reports = stands(rendered, hello && `${here}:${hello.entity}`);
 		drawn.length = 0;

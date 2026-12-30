@@ -167,6 +167,18 @@ pub fn pit_step_frame(frame: &mut [f64], seed: u32, x: i32, y: i32) -> Result<()
     crate::step::step_frame(frame, seed, x, y).map_err(|err| JsValue::from_str(&err.to_string()))
 }
 
+/// Apply an authoritative soil change before replaying movement, even while
+/// the renderer is waiting for its device or the next room's first mesh.
+#[wasm_bindgen(js_name = pitStepEarth)]
+pub fn pit_step_earth(seed: u32, x: i32, y: i32, bytes: &[u8]) -> bool {
+    use game_sim::mobpit::earth::{observe, Excavation};
+    let Some(cuts) = Excavation::unpack(bytes) else {
+        return false;
+    };
+    observe(PitRoomContext { seed, x, y }, cuts);
+    true
+}
+
 /// Predict a fixed command against the last known physical airframes.
 ///
 /// # Errors

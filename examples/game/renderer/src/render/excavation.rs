@@ -1,7 +1,7 @@
 //! Recut the bed, shoreline, and the surfaces seated on them. Room
 //! identity, actors, broken walls, and the weather stay intact.
 use super::*;
-use game_sim::mobpit::earth::{observe, DryCuts, Excavation};
+use game_sim::mobpit::earth::{DryCuts, Excavation};
 
 #[wasm_bindgen]
 impl PitRenderer {
@@ -33,7 +33,6 @@ impl PitRenderer {
                 body.strike = Default::default();
             }
         }
-        observe(room.context, room.cuts.clone());
         Ok(true)
     }
 

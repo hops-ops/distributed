@@ -691,26 +691,51 @@ The first strips away paving and grass and exposes the soil. Cut through a
 bank or reach the water table at −2 m and the connected hollow floods.
 You can walk down into a dry cut and swim out of a deep one.
 
+In [Old Wood](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.0&toward=west&season=summer&hour=15&weather=fair&grass=lush),
+holster your weapon and press **Shift + Z**. Walk down the ramp, switch
+to first person with **V** and aim straight ahead. A second **Shift + Z**
+extends the passage under the road. Look up and press **Z** to blow out
+a skylight, or aim uphill at the far wall and press **Shift + Z** to
+cut a way out. Breaking into the river can flood the passage.
+
 [Loose earth](../server/sim/src/mobpit/earth.rs) has up to 32 layers of
-50 × 50 × 10 cm voxels. Unsupported soil settles after every impact, so
-the result is a single walkable surface without tunnels or overhangs.
-Bedrock, crags, caverns, temple floors, foundations and the two-metre
-overlap at each room edge stay solid. The room replicates runs of missing
-layers. The renderer rebuilds the bed, clips paving and vegetation, and
+50 × 50 × 10 cm voxels. Each column can retain one supported roof above
+the floor. The [simulation](../server/sim/src/mobpit/earth/gallery.rs)
+checks for overlapping rock leading back to a bank after every cut.
+Flooding or cutting away the supports can bring the roof down. The
+[mesh](src/terrain_mesh.rs), collision boxes and [third-person camera](src/gallery_camera.rs)
+use the same remaining spans. The room sends runs of missing layers
+with one extra byte per roofed post.
+
+Open cuts and water connections cross room boundaries. Both sides
+share the [same soil samples](../server/sim/src/mobpit/earth/border.rs)
+for two metres either side of an opening. A new report can deepen the
+floor or connect it to water. Late reports cannot refill a cut with
+soil. Tunnels stop at this strip. Bedrock, corners, crags, caverns,
+temple floors and fixed foundations stay solid.
+
+On receipt, the movement and aim caches use the authoritative soil.
+Movement also checks the replica on the first replay of a new tick
+because reconciliation runs before delta listeners. The delayed view
+of a remote player cannot put an older roof back into either cache.
+On its next frame the renderer rebuilds the bed, clips paving and vegetation, and
 surveys the new shoreline. Dust, clods and spray play only on live hits.
 Floating ice is clipped to the same shoreline. A charge can break the
 ice above it even at bedrock. In freezing weather the newly flooded
 part of a cut uses the same 44-second thaw as a broken ice plate.
 The plant shader checks a 2 KiB visibility mask for the room so each
 uprooted plant disappears as a whole. An intact room keeps the same
-placement and wind phase. The chart samples the edited triangles and
-marks sealed depressions as dry.
+placement and wind phase. The chart samples the edited triangles, marks
+sealed depressions as dry and hatches walkable roofs. Tap a cut or roof
+to see both profiles through the selected voxel. The pin stays live even
+if another player changes only the ceiling.
 
 With the demo built, run
 `cd client && node --test tests/mobpit-earth-browser.mjs` from the game
-directory to check two WebGPU players, a late join and a doorway round
-trip. The original cuts must return with the player and the neighbouring
-room must stay intact.
+directory to check two WebGPU players, a late join, roof collapse and a
+doorway round trip. A cut inside a room stays there. A cut through a
+doorway must have the same depths and water on both sides. Set
+`MOBPIT_WEBGPU_SWIFTSHADER=1` for the software WebGPU run.
 
 The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
 their own, with one WGSL file for each and no game around them.
@@ -728,6 +753,7 @@ their own, with one WGSL file for each and no game around them.
 | Shift | Hold to guard or press just before impact to parry |
 | R | Fire a laser |
 | Z or L3 (left stick click) | Fire an impact charge five metres ahead, or at the crosshair in first person |
+| Shift + Z or LT + L3 | With weapons holstered, dig a tunnel from your feet. Aim uphill to cut an exit |
 | V / H / O | First person or orbit, hide the interface, diagnostics |
 | I | Browse seeds, choose a variety or replant a harvested bed |
 | L | Point to the next landmark, including surveyed diving pools and nearby wildfires |

@@ -56,13 +56,17 @@ async function join(h, name) {
 }
 
 async function holdButton(page, ...buttons) {
-	await page.evaluate(async indices => {
+	const start = await page.evaluate(() => {
 		const pad = { id: 'test', index: 0, mapping: 'standard', connected: true,
 			axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) };
 		Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true });
-		// A button already held when a controller connects is ignored.
-		// Let the field sample neutral before pressing and holding the stick.
-		await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+		return window.earth.sent.frames;
+	});
+	// A button held on connect is ignored. Wait for a neutral input tick.
+	// On a software compositor the game may be between display frames.
+	await page.waitForFunction(n => window.earth.sent.frames > n, start, { polling: 20 });
+	await page.evaluate(indices => {
+		const [pad] = navigator.getGamepads();
 		for (const index of indices) pad.buttons[index] = { pressed: true, value: 1 };
 	}, buttons);
 }
@@ -301,6 +305,29 @@ test('two players share a walkable roof and a tunnel until a charge breaks the r
 		const impact = await page.evaluate(() => window.earth.shots[1]);
 		assert.ok(impact.z < -0.9, JSON.stringify(impact));
 		await checkCharges(page, 2);
+		// A second player can inspect the tunnel without entering it.
+		// Keep the cross-section pinned while the first blows out the roof.
+		const observer = late.page;
+		await observer.bringToFront();
+		await observer.keyboard.press('KeyM');
+		const chart = observer.locator('.pit-rooms.chart-open');
+		const closer = chart.getByRole('button', { name: 'Zoom in' });
+		await closer.click();
+		await closer.click();
+		const canvas = chart.locator('canvas');
+		const position = await canvas.evaluate(el => {
+			const { x, y } = window.mobpit.pit.me().fields;
+			// The closest scale spans 60 m. Inspect the same roof as the
+			// two prediction probes above, 1.5 m west of the room centre.
+			return { x: el.clientWidth * (0.5 + (-1.5 - x) / 60), y: el.clientHeight * (0.5 - (4.5 - y) / 60) };
+		});
+		await canvas.hover({ position });
+		await chart.locator('.chart-key b', { hasText: 'Tunnel' }).waitFor();
+		await canvas.click({ position });
+		const section = chart.locator('.chart-summary');
+		await section.filter({ hasText: 'Tunnel' }).waitFor();
+		assert.match(await section.innerText(), /m clear .*m roof/);
+		await page.bringToFront();
 		const tunnel = await page.evaluate(() => window.earth.report());
 		await page.evaluate(() => window.mobpit.renderer.look(0, -1.2 / 0.0025));
 		await page.keyboard.press('KeyZ');
@@ -308,6 +335,8 @@ test('two players share a walkable roof and a tunnel until a charge breaks the r
 		await same(late.page);
 		assert.deepEqual(await levels(page), [floor, floor]);
 		assert.deepEqual(await levels(late.page), [floor, floor]);
+		await observer.bringToFront();
+		await section.filter({ hasText: 'Open cut' }).waitFor();
 		assert.equal(await late.page.evaluate(() => window.earth.shots.length), 2);
 		assert.deepEqual([...first.errors, ...late.errors], []);
 	} finally {
