@@ -218,53 +218,11 @@ function ellipticFlush(x, y, cheeks, nose, duct) {
 	return 9 * cheeks + 9 * nose + 36 * duct + 3 * bell((x - 60) / 19) * bell((y - 1600) / 28);
 }
 
-// The corneal reflections are evaluated at render time. Only the iris,
-// pupil and sclera are baked here.
-function eyeMap() {
-	const n = 512,
-		data = new Uint8ClampedArray(n * n * 4);
-	const rand = random(7098),
-		noise = lattice(rand);
-	for (let j = 0, index = 0; j < n; j++)
-		for (let i = 0; i < n; i++) {
-			const x = (i + 0.5 - n / 2) / (n * 0.203),
-				y = (j + 0.5 - n / 2) / (n * 0.203);
-			const r = Math.hypot(x, y),
-				a = Math.atan2(y, x);
-			const spokes = 3 * noise(a * 52, 1.2 * r) + noise(a * 112, r * 6) + 0.75 * noise(a * 201, 2 * r);
-			const web = noise(a * 15, 12 * r + spokes * 0.18);
-			const crypt = bell((r - 0.61 - 0.04 * spokes - 0.05 * web) / 0.105);
-			const ring = bell((r - 0.94 - 0.009 * spokes) / 0.074);
-			const value = 0.92 + 0.133 * spokes + 0.18 * web + 0.12 * (rand() - 0.5) - 0.57 * ring - 0.25 * y;
-			const pupil = smooth((r - 0.315 - 0.005 * spokes) / 0.043),
-				margin = smooth((r - 0.967) / 0.064);
-			const vein =
-				bell(Math.sin(y * 12 + noise(y * 8, x * 6) * 1.5 + a * 0.61) * 7) *
-				smooth((Math.abs(x) - 1.14) / 0.82);
-			const edge = smooth((Math.abs(x) - 1.15) / 1.12);
-			const shade =
-				1 -
-				0.26 * edge -
-				0.57 * smooth((y + 0.18 * x * x) / 0.89) -
-				0.27 * smooth((-y + 0.15 * x * x - 0.35) / 0.62);
-			for (let k = 0; k < 3; k++) {
-				const iris = ([105, 135, 90][k] + crypt * [32, 12, -15][k]) * value;
-				const sclera = [222, 214, 202][k] - [4, 24, 22][k] * edge - [0, 28, 26][k] * vein;
-				data[index++] = shade * ((1 - margin) * (9 + pupil * (iris - 9)) + margin * sclera);
-			}
-			data[index++] = 255;
-		}
-	return texture('Iris fibers and limbus', n, n, data, { srgb: true, jpeg: true });
-}
-
 export function complexion(ctx, name) {
 	const face = ctx.group.getObjectByName('Face').material;
-	const eye = ctx.group.getObjectByName('Eyes').material;
 	const maps = portrait(name === 'Kael');
 	Object.assign(face, maps, { metalnessMap: maps.roughnessMap, roughness: 0.695 });
 	face.normalScale.setScalar(0.43);
-	eye.map = eyeMap();
-	eye.roughness = 0.18;
 	for (const obj of ctx.group.children) {
 		if (!obj.name.startsWith('Body_') || !obj.geometry.attributes.uv) continue;
 		obj.material.normalMap = maps.normalMap;

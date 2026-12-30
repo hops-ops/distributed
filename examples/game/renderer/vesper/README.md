@@ -135,14 +135,27 @@ whatever dye the game puts on.
 ## Materials and secondary motion
 
 The baker authors all added surface detail deterministically. [Complexion](complexion.mjs)
-generates a 2048² face color map, 1024² tissue, oil and fold data, a tiled
-pore normal and a 512² iris map. The [WebGPU material](../src/render/avatar/surface.wgsl)
-uses the game lights for corneal reflections, adjusts pupil size to the sky
-and approximates light through thin skin. Skin tone affects diffuse color
+generates a 2048² face color map, 1024² tissue, oil and fold data and a tiled
+pore normal. The [WebGPU material](../src/render/avatar/surface.wgsl)
+approximates light through thin skin. Skin tone affects diffuse color
 separately from surface reflections.
 [Textiles](textiles.mjs) give jersey, twill and wool distinct weaves, with
 threads 1.2 to 1.7 mm apart: seen in a portrait, gone from across a room. Extra
 UVs track the rest surface while the rig moves.
+
+[Eyes](eyes.mjs) puts back the cornea that the studio leaves off and paints one
+512² map for both eyes: fibres, crypts and collarette of the iris, the white and
+its veins, with the nose at u = 0. `TANGENT` carries the frame of the eye, and
+`TEXCOORD_1` the millimetres to the upper and the lower lid, measured on the
+finished face. The [eye shader](../src/render/avatar/eye.wgsl) bends the view at
+the cornea and finds it again on the iris 2.6 mm behind, opens the pupil in the
+dark, shades the ball under lids and lashes, lays a line of tears on the lower
+lid and mirrors the surroundings and each key light as a softbox. Its lengths
+are those of `eyes.mjs`: change both together. `LIDS` in
+[avatar.rs](../src/render/avatar.rs) holds how far each expression moves the
+lids, so their shade follows a blink: measure it again if the face changes.
+Beyond ten metres only the map, the shade of the lids and the mirrored light
+remain.
 
 A character shades itself. In the pit the sun's two shadow maps do it; in the
 fitting room the key light has a map of its own, two and a half metres across,

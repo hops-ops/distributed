@@ -7,6 +7,7 @@ import { clamp } from '/complexion.mjs';
 import { createAvatar, baseLayer, everyday, ranger, starters } from '/src/character.js';
 import { shape, nearestIndex } from '/src/model.js';
 import { complexion } from '/complexion.mjs';
+import { eyes } from '/eyes.mjs';
 import { hairOcclusion } from '/occlusion.mjs';
 import { hairMaterials, hairDensity, loosen, trimBeard, styles } from '/fibre.mjs';
 import { fitRest } from '/proportions.mjs';
@@ -460,6 +461,7 @@ export function assemble(data, name) {
 	regions(ctx, ctx.group.getObjectByName('Body'));
 	sculpt(ctx);
 	complexion(ctx, name);
+	eyes(ctx);
 	styles(ctx, name);
 	haircuts(ctx, name);
 	hairOcclusion(ctx, name);

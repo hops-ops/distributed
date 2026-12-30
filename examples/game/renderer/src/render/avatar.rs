@@ -144,6 +144,8 @@ impl Programs {
                 "\n",
                 include_str!("avatar/shade.wgsl"),
                 "\n",
+                include_str!("avatar/eye.wgsl"),
+                "\n",
                 include_str!("avatar/cloth.wgsl"),
                 "\n",
                 include_str!("avatar/condition.wgsl")
@@ -238,6 +240,17 @@ impl Models {
         })
     }
 }
+
+/// How far Vesper's expressions move the edge of the upper and of the lower lid
+/// above the middle of the eye. Millimetres up, by morph target.
+const LIDS: [(usize, f32, f32); 6] = [
+    (1, -9.6, 0.),  // Blink
+    (2, -0.5, 0.9), // Frown
+    (4, 1.7, 0.),   // Surprise
+    (5, -0.9, 3.),  // Squint
+    (12, 0.5, 0.5), // Jaw contour
+    (13, 0.2, 1.),  // Nose length
+];
 
 const CLIPS: [&str; 5] = ["Idle", "Walk", "Slash", "Combo", "Flight"];
 
@@ -765,6 +778,10 @@ impl Avatar {
         // is in the centre. Draw nearby players' skins as a unit through
         // hand contact and release. Residents keep their own culling budget.
         let reaching = outfit.close && self.travel.visit.hands_busy();
+        // The shade of the lids stays with them while the eyes look up and the
+        // face, which comes before them, blinks. The ball measures 14.6 mm.
+        let gaze = scene.get(self.travel.eye).map_err(error)?.quaternion * super::Vector3::Z;
+        let mut lids = [0., 0., 14.6 * gaze.y as f32, 0.];
         for &id in &self.wardrobe.shown {
             let mesh = scene.get_mut(id).map_err(error)?;
             if entity.kind != super::ActorKind::Resident {
@@ -794,6 +811,12 @@ impl Avatar {
                     let weight = &mut mesh.morph_weights[index];
                     *weight += (1. - *weight) * value;
                 }
+                if mesh.name == "Face" {
+                    for (index, upper, lower) in LIDS {
+                        lids[0] += mesh.morph_weights[index] as f32 * upper;
+                        lids[1] += mesh.morph_weights[index] as f32 * lower;
+                    }
+                }
             }
             if let NodeKind::Mesh(m) = &mut mesh.kind {
                 super::apply_pose(m, pose);
@@ -811,6 +834,9 @@ impl Avatar {
                 } else {
                     ((entity.wear >> (4 * piece as u32)) & 15) as f32
                 };
+                if u[7][0] == 2. {
+                    u[10] = lids;
+                }
                 dynamics::uniforms(&shape, u, time);
             }
         }

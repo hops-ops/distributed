@@ -17,6 +17,7 @@ const bakers = new Map(
 	[
 		'wardrobe',
 		'complexion',
+		'eyes',
 		'fibre',
 		'textiles',
 		'occlusion',
@@ -292,6 +293,7 @@ try {
 		const face = part('Face');
 		assert.ok('TEXCOORD_2' in face.attributes);
 		assert.equal(doc.materials[face.material].occlusionTexture.strength, 0);
+		for (const key of ['TANGENT', 'TEXCOORD_1']) assert.ok(key in part('Eyes').attributes);
 		assert.equal(part('Beard').targets.length, face.targets.length);
 		for (const style of collection.hair.keys()) {
 			if (style === 3) continue;

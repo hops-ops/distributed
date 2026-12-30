@@ -460,7 +460,7 @@ mod tests {
                 r#"
             struct VertexOut {
                 local_normal: vec3f, position: vec3f, local_position:vec3f, uv:vec2f,
-                normal:vec3f, view_position:vec3f, clip:vec4f, uv2:vec2f,
+                normal:vec3f, view_position:vec3f, clip:vec4f, uv1:vec2f, uv2:vec2f,
             }
             struct Uniforms {
                 camera:vec4f, model:mat4x4f, view:mat4x4f, custom:array<vec4f,16>,
