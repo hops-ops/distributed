@@ -9,13 +9,17 @@ import { chromium } from 'playwright';
 import { AIRFIELD_ZONE, PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { webGpuArgs } from './helpers/webgpu-launch.mjs';
 
+// Separate contexts isolate the devices and prototype overrides.
+let browser;
+test.after(() => browser?.close());
+
 async function canvas(t) {
-	const browser = await chromium.launch({
+	browser ??= await chromium.launch({
 		channel: 'chromium', headless: true, executablePath: process.env.MOBPIT_CHROMIUM,
 		args: webGpuArgs(process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')
 	});
-	t.after(() => browser.close());
 	const page = await browser.newPage({ viewport: { width: 864, height: 486 } });
+	t.after(() => page.context().close());
 	const origin = 'http://127.0.0.1:28071/';
 	const errors = [];
 	page.on('pageerror', error => errors.push(error.message));
@@ -204,6 +208,40 @@ test('Kestrel ridge occlusion preserves the exhaustive draw with the camera held
 	// Atomic compaction changes the order of depth ties.
 	assert.ok(changed < .001, 'missing visible geometry');
 	assert.ok(turned < .001, 'stale selection on a camera turn');
+});
+
+test('rejecting only the optional Kestrel depth pipeline falls back to direct draws',
+	{ timeout: 180_000 }, async t => {
+	const page = await canvas(t);
+	const result = await page.evaluate(async ({ zone, world }) => {
+		const glue = await import('/mobpit_renderer.js');
+		await glue.default();
+		// A validation error exercises the renderer's device error scope.
+		// Keep the real adapter, shader compilation and scene intact.
+		const create = GPUDevice.prototype.createRenderPipeline;
+		GPUDevice.prototype.createRenderPipeline = function (description) {
+			if (description.label === 'Island occluders') {
+				description = { ...description, multisample: { count: 3 } };
+			}
+			return create.call(this, description);
+		};
+		let view;
+		try {
+			view = await glue.PitRenderer.mount(document.querySelector('canvas'), false, 0, true);
+		} finally {
+			GPUDevice.prototype.createRenderPipeline = create;
+		}
+		const [x, y] = zone.split('.').slice(1).map(Number);
+		view.setFocus(world.defaultSeed, x, y);
+		view.setFollow(x * world.roomSize, 1.6, y * world.roomSize - 10, 2000);
+		view.setCamera(-Math.PI / 2, 1.38, 9);
+		view.render(0);
+		const image = await view.readback();
+		return { info: view.info(), sample: view.visibilityStats()[13], triangles: view.triangles(), range: new Set(image).size };
+	}, { zone: AIRFIELD_ZONE, world: PIT_WORLD });
+	assert.match(result.info, /direct draws .*Island occluders/);
+	assert.equal(result.sample, 0);
+	assert.ok(result.triangles > 1_000_000 && result.range > 128);
 });
 
 test('the hillside streams detail within budget, draws a resident base and survives a handoff',
