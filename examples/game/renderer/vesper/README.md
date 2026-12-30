@@ -159,8 +159,9 @@ the shade of the lids remain.
 An eye shows every lamp once. In the fitting room the film of tears mirrors the
 [lamps](#the-fitting-rooms-light-and-camera) themselves, so a glint moves with the
 lamp, the head and the gaze, and a lamp that hangs high goes behind the upper lid.
-What lies behind the film has no highlight of its own there. In the pit the sun's is
-that of the renderer.
+A reflector below the face adds a faint, wide glint low in the iris, which is what is
+left when the head turns away from the key. What lies behind the film has no
+highlight of its own. In the pit the sun's is that of the renderer.
 
 A character shades itself. In the pit the sun's two shadow maps do it; in the
 [fitting room](#the-fitting-rooms-light-and-camera) every lamp has a map of its
@@ -243,9 +244,13 @@ cannot change saved wear, health, rewards or the room's weather.
 The creator is a photo studio, and the numbers are those of one. Each of its
 three lights ([`SETUPS`](../src/render/fitting.rs)) is a key lamp and a rim lamp
 with a place and a size in metres, and what the room gives back from above and
-below. **Studio** is a softbox of 90 × 120 cm at 2.3 m, a strip of 30 × 120 cm
-behind the shoulder and grey paper; **Sunset** the low sun through a square metre
-of silk; **Moonlight** a cold lamp behind 160 cm of cloth and a warm bulb.
+below. The places are from the face, so that everyone has the same light, tall or
+small. **Studio** is a softbox of 90 × 120 cm at 2.1 m, 25° above the eyes and 42°
+aside, a strip of 30 × 120 cm behind the shoulder and grey paper; **Sunset** the
+low sun through a square metre of silk; **Moonlight** a cold lamp behind 160 cm of
+cloth and a warm bulb. A key much higher than that is behind the upper lid for an
+eye, which then has no glint, and leaves the sockets dark: look at Kael's eyes
+after you move one.
 
 - **Shadows** are as soft as the lamp is wide: sharp where a collar meets the
   neck, wide where an arm hangs away from the body. `seen` in
@@ -275,11 +280,13 @@ of silk; **Moonlight** a cold lamp behind 160 cm of cloth and a warm bulb.
   the fill as well. A still always has all of both.
 
 A shader that mirrors the lamps can ask `softbox(lamp, place, ray, rough)`: 0 is the
-key and 1 the rim, place and ray are in world space. Times the colour of the lamp it
-is what a mirror shows that way: a rectangle with a hot middle, and the wider and
-fainter the rougher the mirror. It is 0 in the pit, and `STAGE` is false there, so
-that the pit compiles none of this. A software renderer gets the key's shadow and the
-film curve, without the other maps, the still and the grain.
+key, 1 the rim and 2 a reflector of 110 × 70 cm across from the key, below the face,
+which only mirrors see and which stands for the fill. Place and ray are in world
+space. Times the colour of the lamp it is what a mirror shows that way: a rectangle
+with a hot middle, and the wider and fainter the rougher the mirror. It is 0 in the
+pit, and `STAGE` is false there, so that the pit compiles none of this. A software
+renderer gets the key's shadow and the film curve, without the other maps, the still
+and the grain.
 
 | Settled kills | New items | Effect while equipped |
 | ---: | --- | --- |

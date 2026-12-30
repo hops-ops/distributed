@@ -123,6 +123,9 @@ fn vesper_reflected(s:VertexOut,view:vec3<f32>)->vec3<f32> {
         let way=(vec4(ray,0.)*u.view).xyz;
         var lamp=0u;
         for(var i=0u;i<light_count();i++) {
+            if light_type(i)==3. {
+                light+=.5*(u.light_color[i].rgb+u.light_params[i].xyz)*softbox(2u,s.position,way,vesper_eye.rough);
+            }
             if !vesper_key(i) {continue;}
             light+=transform_light_color(s,i,u.light_color[i].rgb)*softbox(lamp,s.position,way,vesper_eye.rough);
             lamp+=1u;

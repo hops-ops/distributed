@@ -229,7 +229,13 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         else {m.light_map+=vec3(.114,.046,.029);}
     } else if kind==2. {
         m.normal=vesper_eye.wet;
-        if near>0. {m.emissive+=vesper_reflected(s,view);}
+        if near>0. {
+            // The lids shade the ball already (`vesper_lids`), and are too close to it for a
+            // map. Look for the lamps from in front of them.
+            var before=s;
+            before.position+=.005*(vec4(normal,0.)*u.view).xyz;
+            m.emissive+=vesper_reflected(before,view);
+        }
         if STAGE {
             // The film has mirrored the lamps. What lies behind it is dull.
             m.normal=vesper_eye.normal;

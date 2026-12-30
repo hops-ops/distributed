@@ -9,8 +9,9 @@ struct Softbox {
     along:vec4<f32>,
 }
 struct Stage {
-    // In the order of the lights: the key, and the rim behind the figure.
-    lamps:array<Softbox,2>,
+    // In the order of the lights: the key, and the rim behind the figure. Then the reflector
+    // that stands for the fill in a mirror.
+    lamps:array<Softbox,3>,
     // Turns the grain of the soft edges, another way in each frame of a still picture.
     turn:vec4<f32>,
 }
