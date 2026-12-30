@@ -8,6 +8,10 @@
 //! The server is this same test in a process of its own ([`SERVER`] is set),
 //! so its memory is measured without the clients'. The harness uses only the
 //! public API and the wire protocol, so one copy of it measures any revision.
+//!
+//! One machine has fewer sockets than one node should have subscribers. Past
+//! them, `LIVE_LOAD_IN_PROCESS` opens the subscriptions inside the server
+//! ([`in_process`]) and everything else stays the same.
 
 use std::collections::HashSet;
 use std::net::Ipv4Addr;
@@ -22,13 +26,14 @@ use distributed::bus::{Bus, InMemoryBus, RunOptions};
 use distributed::domain_event::{DomainEvent, DomainEventOccurrence, ExternalEventSource};
 use distributed::graphql::delivery::GatewayVersionStore;
 use distributed::graphql::{
-    claim, col, read, GraphqlEngine, IdentityConfig, ModelPermissions, SurfaceProjector,
+    claim, col, read, GraphqlEngine, GraphqlPool, IdentityConfig, ModelPermissions,
+    SurfaceProjector,
 };
 use distributed::microsvc::{
     CausalProjectorContext, HandlerError, PostgresStores, Routes, Service, SqlStores, SqliteStores,
 };
 use distributed::outbox::OutboxMessage;
-use distributed::read_model::{ReadModel, RelationalReadModel};
+use distributed::read_model::{ReadModel, ReadModelChange, RelationalReadModel};
 use distributed::table::ReadModelCatalog;
 use futures_util::{stream, SinkExt, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
@@ -36,7 +41,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::process::{Child, ChildStdout, Command};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::{timeout, Instant};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -46,6 +51,8 @@ use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_tungstenite::WebSocketStream;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
+mod in_process;
+
 const NAME: &str = "live-load";
 const TABLE: &str = "live_load_rows";
 const FACT: &str = "live_load.rows_changed";
@@ -54,11 +61,18 @@ const TITLE_BYTES: usize = 100;
 /// The server's database URL. Set, this process is the server.
 const SERVER: &str = "LIVE_LOAD_SERVER";
 const SERVER_PORTS: &str = "LIVE_LOAD_SERVER_PORTS";
-/// There are about 16,000 ephemeral ports on macOS, so past this many clients
-/// the server listens on one more port and the clients use theirs again.
-const CLIENTS_PER_PORT: usize = 10_000;
-/// Below macOS's listen backlog of 128, past which a dial is dropped.
+/// There are about 16,000 ephemeral ports on macOS for the whole machine, so
+/// past this many clients the server listens on one more port and the clients
+/// use theirs again.
+const CLIENTS_PER_PORT: usize = 2_000;
+/// Below macOS's listen backlog of 128, past which a dial is dropped. A dial
+/// is in the backlog until the server answers its upgrade.
 const DIALS_AT_ONCE: usize = 100;
+/// Subscribers waiting for their first frame at once.
+const OPENING_AT_ONCE: usize = 1_000;
+/// Files the machine's other programs may still open while the test runs.
+const SPARE_FILES: usize = 30_000;
+const USERS_SEEDED_AT_ONCE: usize = 1_000;
 /// A commit is over when nothing was read or delivered for this long: well
 /// past the engine's 100 ms debounce.
 const QUIET_MS: f64 = 1_000.0;
@@ -163,6 +177,7 @@ struct Counts {
     model_reads: u64,
     statements: u64,
     last_read_at: u64,
+    live_subscribers: usize,
 }
 
 fn projector() -> SurfaceProjector {
@@ -231,6 +246,17 @@ async fn project<St: SqlStores>(
     committed_at
 }
 
+/// How many users have rows.
+async fn users(pool: &GraphqlPool) -> usize {
+    let rows = sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {TABLE}"));
+    let rows: i64 = match pool {
+        GraphqlPool::Sqlite(pool) => sqlx::query_scalar(rows).fetch_one(pool).await,
+        GraphqlPool::Postgres(pool) => sqlx::query_scalar(rows).fetch_one(pool).await,
+    }
+    .unwrap();
+    rows as usize / ROWS_PER_USER
+}
+
 async fn serve<St: SqlStores>(url: &str) {
     let statements = Arc::new(Statements::default());
     tracing::subscriber::set_global_default(
@@ -269,8 +295,15 @@ async fn serve<St: SqlStores>(url: &str) {
         .build()
         .unwrap();
 
+    let engine = Arc::new(engine);
+    let pool = stores.graphql_pool().pool().clone();
     let bus = InMemoryBus::new();
-    let app = distributed::graphql::http::graphql_router_composed(Arc::new(engine), None, None)
+    let counted = Arc::clone(&engine);
+    let lagging = engine.change_hub().clone();
+    let app = in_process::router(Arc::clone(&engine))
+        .merge(distributed::graphql::http::graphql_router_composed(
+            engine, None, None,
+        ))
         .merge(
             Router::new()
                 .route(
@@ -290,8 +323,18 @@ async fn serve<St: SqlStores>(url: &str) {
                             model_reads: statements.model_reads.load(Ordering::Relaxed),
                             statements: statements.all.load(Ordering::Relaxed),
                             last_read_at: statements.last_read_at.load(Ordering::Relaxed),
+                            live_subscribers: counted.live_subscriber_count(),
                         })
                     }),
+                )
+                .route(
+                    "/users",
+                    get(move || async move { Json(users(&pool).await) }),
+                )
+                .route(
+                    // What the engine is told when it missed changes.
+                    "/lag",
+                    post(move || async move { Json(lagging.publish(ReadModelChange::default())) }),
                 ),
         );
     let mut servers = JoinSet::new();
@@ -323,15 +366,30 @@ fn spawn(command: &mut Command) -> (Child, Output) {
     (child, output)
 }
 
+/// Prints a [`Usage`] of process `$0` for every line it reads.
+const USAGE: &str = r#"while read -r _; do
+    kernel=$(zprint 2>/dev/null | awk '$2 ~ /^[0-9]+$/ && $7 ~ /^[0-9]+$/ { b += $2 * $7 } END { print b + 0 }')
+    echo "$(ps -o rss=,time= -p $0) $kernel"
+done"#;
+
+/// What the server uses, and the kernel's zones (sockets, their buffers and
+/// everything else it allocates; 0 where `zprint` does not exist).
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Usage {
+    resident_bytes: u64,
+    cpu_seconds: f64,
+    kernel_zone_bytes: u64,
+}
+
 /// The running server, killed when dropped.
 struct Server {
-    _process: Child,
+    process: Child,
     /// Held open: libtest exits when it cannot write its progress.
     _stdout: Output,
-    /// Prints the server's resident kilobytes for every line it reads. It is
-    /// started before the clients connect: macOS spawns nothing with a pipe
-    /// past file descriptor 10,240.
-    memory: (Child, Output),
+    /// Runs [`USAGE`]. It is started before the clients connect: macOS spawns
+    /// nothing with a pipe past file descriptor 10,240.
+    usage: (Child, Output),
     ports: Vec<u16>,
     http: reqwest::Client,
 }
@@ -354,40 +412,44 @@ impl Server {
                 break serde_json::from_str(ports).unwrap();
             }
         };
-        let pid = process.id().unwrap();
-        let script = format!("while read -r _; do ps -o rss= -p {pid}; done");
+        let pid = process.id().unwrap().to_string();
         Self {
-            _process: process,
+            process,
             _stdout: lines,
-            memory: spawn(Command::new("sh").args(["-c", &script])),
+            usage: spawn(Command::new("sh").args(["-c", USAGE, &pid])),
             ports,
             http: reqwest::Client::new(),
         }
     }
 
+    /// Wait until it is gone: its sockets count against the machine's limit.
+    async fn stop(mut self) {
+        self.process.kill().await.unwrap();
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}/{path}", self.ports[0])
+    }
+
+    async fn call<T: serde::de::DeserializeOwned>(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<T, String> {
+        let answer = async { request.send().await?.error_for_status()?.json().await };
+        answer.await.map_err(|error| format!("server: {error}"))
+    }
+
     async fn project(&self, position: u64, fact: &RowsChanged) -> Result<f64, String> {
-        let url = format!("http://127.0.0.1:{}/project/{position}", self.ports[0]);
-        let response = self.http.post(url).json(fact).send().await;
-        response
-            .map_err(|error| format!("projection commit: {error}"))?
-            .json()
-            .await
-            .map_err(|error| format!("projection commit: {error}"))
+        let url = self.url(&format!("project/{position}"));
+        self.call(self.http.post(url).json(fact)).await
     }
 
     async fn counts(&self) -> Result<Counts, String> {
-        let url = format!("http://127.0.0.1:{}/counts", self.ports[0]);
-        let response = self.http.get(url).send().await;
-        response
-            .map_err(|error| format!("server counts: {error}"))?
-            .json()
-            .await
-            .map_err(|error| format!("server counts: {error}"))
+        self.call(self.http.get(self.url("counts"))).await
     }
 
-    /// Resident memory of the server process, in bytes.
-    async fn rss(&mut self) -> u64 {
-        let (shell, output) = &mut self.memory;
+    async fn usage(&mut self) -> Usage {
+        let (shell, output) = &mut self.usage;
         shell
             .stdin
             .as_mut()
@@ -395,18 +457,56 @@ impl Server {
             .write_all(b"\n")
             .await
             .unwrap();
-        let kilobytes = output.next_line().await.unwrap().unwrap();
-        kilobytes.trim().parse::<u64>().unwrap() * 1_024
+        let line = output.next_line().await.unwrap().unwrap();
+        let [kilobytes, time, kernel] = line.split_whitespace().collect::<Vec<_>>()[..] else {
+            panic!("the server is gone: {line}");
+        };
+        Usage {
+            resident_bytes: kilobytes.parse::<u64>().unwrap() * 1_024,
+            // [hours:]minutes:seconds
+            cpu_seconds: time.split(':').fold(0.0, |total, part| {
+                total * 60.0 + part.parse::<f64>().unwrap()
+            }),
+            kernel_zone_bytes: kernel.parse().unwrap(),
+        }
+    }
+
+    /// What became of the server when a subscriber failed.
+    async fn state(&mut self) -> String {
+        match self.process.try_wait().unwrap() {
+            Some(status) => format!("the server ended with {status}"),
+            None => match self.counts().await {
+                Ok(counts) => format!(
+                    "the server runs with {} subscribers",
+                    counts.live_subscribers
+                ),
+                Err(error) => error,
+            },
+        }
     }
 }
 
 // --- The clients -----------------------------------------------------------
 
+fn subscription() -> String {
+    format!("subscription {{ {TABLE} {{ id title }} }}")
+}
+
+fn check_first_frame(user: usize, message: &str) -> Result<(), String> {
+    let first: Value = serde_json::from_str(message).map_err(|error| error.to_string())?;
+    let rows = first["payload"]["data"][TABLE].as_array();
+    if rows.map(Vec::len) != Some(ROWS_PER_USER) {
+        return Err(format!("subscriber {user}: first frame: {first}"));
+    }
+    Ok(())
+}
+
 /// One `next` message as its subscriber received it.
+#[derive(Serialize, Deserialize)]
 struct Frame {
     user: usize,
     at: f64,
-    text: Utf8Bytes,
+    text: String,
 }
 
 type Frames = mpsc::UnboundedReceiver<Result<Frame, String>>;
@@ -417,20 +517,20 @@ struct Clients {
     server_ports: Vec<u16>,
     /// The local port of each client of the first server port.
     local_ports: Vec<AtomicU16>,
+    dials: Semaphore,
     frames: mpsc::UnboundedSender<Result<Frame, String>>,
     following: Mutex<JoinSet<()>>,
 }
 
 impl Clients {
-    fn new(server: &Server) -> (Self, Frames) {
-        let (frames, received) = mpsc::unbounded_channel();
-        let clients = Self {
+    fn new(server: &Server, frames: mpsc::UnboundedSender<Result<Frame, String>>) -> Self {
+        Self {
             server_ports: server.ports.clone(),
             local_ports: (0..CLIENTS_PER_PORT).map(|_| AtomicU16::new(0)).collect(),
+            dials: Semaphore::new(DIALS_AT_ONCE),
             frames,
             following: Mutex::default(),
-        };
-        (clients, received)
+        }
     }
 
     async fn close(self) {
@@ -458,6 +558,7 @@ impl Clients {
     /// Returns the milliseconds to `connection_ack` and to the first frame.
     async fn subscribe(&self, user: usize) -> Result<(f64, f64), String> {
         let failed = |error: String| format!("subscriber {user}: {error}");
+        let dialing = self.dials.acquire().await.unwrap();
         let started = now_ms();
         let stream = self.dial(user).await;
         let stream = stream.map_err(|error| failed(format!("dial: {error}")))?;
@@ -474,21 +575,18 @@ impl Clients {
             tokio_tungstenite::client_async_with_config(request, stream, Some(config))
                 .await
                 .map_err(|error| failed(format!("upgrade: {error}")))?;
+        drop(dialing);
 
         let init = json!({"type": "connection_init",
             "payload": {"x-user-id": user_id(user), "x-roles": "user"}});
         let ack = ask(&mut socket, init).await.map_err(failed)?;
-        if ack["type"] != "connection_ack" {
+        if !ack.contains("connection_ack") {
             return Err(failed(format!("connection_init: {ack}")));
         }
         let connected_at = now_ms();
-        let query = format!("subscription {{ {TABLE} {{ id title }} }}");
-        let subscribe = json!({"type": "subscribe", "id": "1", "payload": {"query": query}});
-        let first = ask(&mut socket, subscribe).await.map_err(failed)?;
-        let rows = first["payload"]["data"][TABLE].as_array();
-        if rows.map(Vec::len) != Some(ROWS_PER_USER) {
-            return Err(failed(format!("first frame: {first}")));
-        }
+        let subscribe =
+            json!({"type": "subscribe", "id": "1", "payload": {"query": subscription()}});
+        check_first_frame(user, &ask(&mut socket, subscribe).await.map_err(failed)?)?;
         let subscribed_at = now_ms();
 
         let frames = self.frames.clone();
@@ -497,7 +595,11 @@ impl Clients {
                 let text = next_text(&mut socket).await;
                 let at = now_ms();
                 let ended = text.is_err();
-                let frame = text.map(|text| Frame { user, at, text });
+                let frame = text.map(|text| Frame {
+                    user,
+                    at,
+                    text: text.to_string(),
+                });
                 let sent =
                     frames.send(frame.map_err(|error| format!("subscriber {user}: {error}")));
                 if ended || sent.is_err() {
@@ -509,11 +611,10 @@ impl Clients {
     }
 }
 
-async fn ask(socket: &mut Socket, message: Value) -> Result<Value, String> {
+async fn ask(socket: &mut Socket, message: Value) -> Result<Utf8Bytes, String> {
     let sent = socket.send(Message::text(message.to_string())).await;
     sent.map_err(|error| error.to_string())?;
-    let answer = next_text(socket).await?;
-    serde_json::from_str(&answer).map_err(|error| error.to_string())
+    next_text(socket).await
 }
 
 async fn next_text(socket: &mut Socket) -> Result<Utf8Bytes, String> {
@@ -552,12 +653,16 @@ struct Load {
     database: String,
     /// Commits per repetition, fewer when they do not fit in `share`.
     commits: usize,
+    /// Commits made while every live read runs again.
+    lag_commits: usize,
+    /// How long the server is watched with nothing to do.
+    idle: Duration,
     /// One repetition's part of the cell's time limit.
     share: Duration,
-    /// The fact stream's next position and how many users have rows: both
-    /// are kept in the database from one cell to the next.
+    in_process: bool,
+    /// The fact stream's last position: the clock, so that it grows from one
+    /// run to the next on one database.
     position: u64,
-    seeded: usize,
 }
 
 impl Load {
@@ -566,12 +671,13 @@ impl Load {
         server.project(self.position, fact).await
     }
 
-    /// Give every user up to `subscribers` its rows.
+    /// Give every user up to `subscribers` its rows, unless it has them.
     async fn seed(&mut self, subscribers: usize) -> Result<(), String> {
         let server = Server::start(&self.database, 0).await;
-        while self.seeded < subscribers {
-            let users = self.seeded..subscribers.min(self.seeded + 100);
-            self.seeded = users.end;
+        let mut seeded: usize = server.call(server.http.get(server.url("users"))).await?;
+        while seeded < subscribers {
+            let users = seeded..subscribers.min(seeded + USERS_SEEDED_AT_ONCE);
+            seeded = users.end;
             let rows = users
                 .flat_map(|user| (0..ROWS_PER_USER).map(move |index| row(user, index, "seed-")));
             let fact = RowsChanged {
@@ -580,7 +686,18 @@ impl Load {
             };
             self.commit(&server, &fact).await?;
         }
+        server.stop().await;
         Ok(())
+    }
+
+    /// Change one row of `user`. Returns when, and what the row says now.
+    async fn change(&mut self, server: &Server, user: usize) -> Result<(f64, String), String> {
+        let title = format!("commit-{}-", self.position + 1);
+        let fact = RowsChanged {
+            replace: true,
+            rows: vec![row(user, 0, &title)],
+        };
+        Ok((self.commit(server, &fact).await?, title))
     }
 
     /// Change one row of `user` and wait until it has the row, if it is
@@ -593,12 +710,7 @@ impl Load {
         subscribed: bool,
     ) -> Result<Sample, String> {
         let before = server.counts().await?;
-        let title = format!("commit-{}-", self.position + 1);
-        let fact = RowsChanged {
-            replace: true,
-            rows: vec![row(user, 0, &title)],
-        };
-        let committed_at = self.commit(server, &fact).await?;
+        let (committed_at, title) = self.change(server, user).await?;
         let mut sample = Sample {
             screen_ms: None,
             delivered_ms: 0.0,
@@ -613,11 +725,7 @@ impl Load {
         let mut receivers = HashSet::new();
         loop {
             if let Ok(frame) = timeout(POLL, frames.recv()).await {
-                let frame = frame.expect("the repetition holds a sender")?;
-                let message: Value = serde_json::from_str(&frame.text).unwrap();
-                if message["type"] != "next" || !message["payload"]["errors"].is_null() {
-                    return Err(format!("subscriber {}: {message}", frame.user));
-                }
+                let frame = check_frame(frame)?;
                 let after = frame.at - committed_at;
                 sample.delivered_ms = sample.delivered_ms.max(after);
                 sample.frames += 1;
@@ -651,18 +759,71 @@ impl Load {
         }
     }
 
+    /// Tell the engine that it missed changes, so that every live read runs
+    /// again, and change rows meanwhile. Returns how long each changed row
+    /// took to its subscriber, and what the lag cost.
+    async fn lag(
+        &mut self,
+        server: &Server,
+        frames: &mut Frames,
+        users: impl Iterator<Item = usize>,
+    ) -> Result<Value, String> {
+        let before = server.counts().await?;
+        let started = now_ms();
+        let () = server.call(server.http.post(server.url("lag"))).await?;
+        let mut screen_ms = Vec::new();
+        for user in users.take(self.lag_commits) {
+            let (committed_at, title) = self.change(server, user).await?;
+            let arrived_at = loop {
+                let frame = check_frame(frames.recv().await)?;
+                if frame.text.contains(&title) {
+                    break frame.at;
+                }
+            };
+            screen_ms.push(arrived_at - committed_at);
+        }
+        loop {
+            let after = server.counts().await?;
+            if now_ms() > after.last_read_at as f64 + QUIET_MS {
+                return Ok(json!({
+                    "screenMs": screen_ms,
+                    "settledMs": after.last_read_at as f64 - started,
+                    "resultExecutions": after.result_executions - before.result_executions,
+                }));
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
     /// Measure a new server with `subscribers`.
     async fn repetition(&mut self, subscribers: usize, turn: usize) -> Result<Value, String> {
         let load_average = load_average();
+        if !self.in_process {
+            check_spare_files(subscribers)?;
+        }
         let mut server = Server::start(&self.database, subscribers).await;
-        let (clients, frames) = Clients::new(&server);
+        let (sender, mut frames) = mpsc::unbounded_channel();
+        let clients = Clients::new(&server, sender);
         // It ends in time by itself unless something hangs.
         let limit = self.share * 2;
-        let measured = self.connect_and_commit(&mut server, &clients, frames, subscribers, turn);
-        let measured = timeout(limit, measured).await;
+        let measured =
+            self.connect_and_commit(&mut server, &clients, &mut frames, subscribers, turn);
+        let mut measured = timeout(limit, measured)
+            .await
+            .unwrap_or_else(|_| Err(format!("still running after {limit:?}")));
+        if let Err(reason) = &mut measured {
+            // Whether it was one subscriber or all of them, and the server.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let mut failed = 0;
+            while let Ok(frame) = frames.try_recv() {
+                failed += usize::from(frame.is_err());
+            }
+            let state = server.state().await;
+            reason.push_str(&format!("; {failed} more failed, {state}"));
+        }
         clients.close().await;
-        let mut measured =
-            measured.unwrap_or_else(|_| Err(format!("still running after {limit:?}")))?;
+        server.stop().await;
+        let mut measured = measured?;
         measured["loadAverage"] = json!(load_average);
         Ok(measured)
     }
@@ -672,48 +833,92 @@ impl Load {
         &mut self,
         server: &mut Server,
         clients: &Clients,
-        mut frames: Frames,
+        frames: &mut Frames,
         subscribers: usize,
         turn: usize,
     ) -> Result<Value, String> {
         let end = Instant::now() + self.share;
         // With nobody connected: what the commit itself costs.
-        let alone = self.sample(server, &mut frames, 0, false).await?;
-        let rss_idle = server.rss().await;
+        let alone = self.sample(server, frames, 0, false).await?;
+        let empty = server.usage().await;
 
         let started = now_ms();
-        let opened: Vec<(f64, f64)> = stream::iter(0..subscribers)
-            .map(|user| clients.subscribe(user))
-            .buffer_unordered(DIALS_AT_ONCE)
-            .try_collect()
-            .await?;
+        let (connect, first_frame) = if self.in_process {
+            let sender = clients.frames.clone();
+            let first_frame = in_process::subscribe(server, subscribers, sender).await?;
+            (Vec::new(), first_frame)
+        } else {
+            let opened: Vec<(f64, f64)> = stream::iter(0..subscribers)
+                .map(|user| clients.subscribe(user))
+                .buffer_unordered(OPENING_AT_ONCE)
+                .try_collect()
+                .await?;
+            opened.into_iter().unzip()
+        };
         let all_subscribed_ms = now_ms() - started;
-        let rss_subscribed = server.rss().await;
+        let subscribed = server.usage().await;
+        tokio::time::sleep(self.idle).await;
+        let idle = server.usage().await;
 
         let mut samples = Vec::new();
+        // Spread evenly over the users.
+        let nth = |nth: usize| {
+            ((nth as f64 * 0.618_033_988_749_895).fract() * subscribers as f64) as usize
+        };
         for commit in 0..self.commits {
-            // Spread evenly over the users.
-            let nth = turn * self.commits + commit;
-            let user = (nth as f64 * 0.618_033_988_749_895).fract() * subscribers as f64;
             let began = Instant::now();
-            let sample = self.sample(server, &mut frames, user as usize, true);
-            samples.push(sample.await?);
+            let user = nth(turn * self.commits + commit);
+            samples.push(self.sample(server, frames, user, true).await?);
             // The next one takes about as long.
             if Instant::now() + began.elapsed() > end {
                 break;
             }
         }
-        let (connect, first_frame): (Vec<_>, Vec<_>) = opened.into_iter().unzip();
+        let lag = match self.lag_commits {
+            0 => Value::Null,
+            _ => self.lag(server, frames, (1..).map(nth)).await?,
+        };
         Ok(json!({
             "connectMs": percentiles(connect),
             "firstFrameMs": percentiles(first_frame),
             "allSubscribedMs": all_subscribed_ms,
-            "rssIdleBytes": rss_idle,
-            "rssSubscribedBytes": rss_subscribed,
-            "rssAfterCommitsBytes": server.rss().await,
+            "usageEmpty": empty,
+            "usageSubscribed": subscribed,
+            "usageIdle": idle,
+            "usageAfterCommits": server.usage().await,
+            "idleCpuPercent": (idle.cpu_seconds - subscribed.cpu_seconds)
+                / self.idle.as_secs_f64() * 100.0,
             "commitWithNoSubscriber": alone,
             "commits": samples,
+            "lag": lag,
         }))
+    }
+}
+
+/// A frame of data, or why there is none.
+fn check_frame(frame: Option<Result<Frame, String>>) -> Result<Frame, String> {
+    let frame = frame.expect("the repetition holds a sender")?;
+    let message: Value = serde_json::from_str(&frame.text).unwrap();
+    if message["type"] != "next" || !message["payload"]["errors"].is_null() {
+        return Err(format!("subscriber {}: {message}", frame.user));
+    }
+    Ok(frame)
+}
+
+/// Both ends of every connection are files of this machine. macOS has a fixed
+/// number for all its programs, which break when there are none left.
+fn check_spare_files(subscribers: usize) -> Result<(), String> {
+    let limits = std::process::Command::new("sysctl")
+        .args(["-n", "kern.maxfiles", "kern.num_files"])
+        .output();
+    let limits = String::from_utf8(limits.map(|output| output.stdout).unwrap_or_default()).unwrap();
+    let limits: Vec<usize> = limits.lines().filter_map(|n| n.parse().ok()).collect();
+    match limits[..] {
+        [most, open] if open + 2 * subscribers + SPARE_FILES > most => Err(format!(
+            "{subscribers} connections need {} files; {open} of {most} are open",
+            2 * subscribers
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -740,12 +945,24 @@ fn summary(subscribers: usize, repetitions: &[Value]) -> Value {
         percentiles(commits.map(|c| c[field].as_f64().unwrap()).collect())
     };
     let each = |value: &dyn Fn(&Value) -> f64| percentiles(repetitions.iter().map(value).collect());
+    let grown = |field: &'static str| {
+        each(&move |r| {
+            let bytes = |when: &str| r[when][field].as_f64().unwrap();
+            (bytes("usageSubscribed") - bytes("usageEmpty")) / subscribers as f64
+        })
+    };
+    let lagged = repetitions.iter().flat_map(|repetition| {
+        repetition["lag"]["screenMs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+    });
     let mut summary = json!({
         "allSubscribedMs": each(&|r| r["allSubscribedMs"].as_f64().unwrap()),
-        "serverBytesPerSubscriber": each(&|r| {
-            let bytes = |field: &str| r[field].as_f64().unwrap();
-            (bytes("rssSubscribedBytes") - bytes("rssIdleBytes")) / subscribers as f64
-        }),
+        "serverBytesPerSubscriber": grown("residentBytes"),
+        "kernelBytesPerSubscriber": grown("kernelZoneBytes"),
+        "idleCpuPercent": each(&|r| r["idleCpuPercent"].as_f64().unwrap()),
+        "lagScreenMs": percentiles(lagged.map(|ms| ms.as_f64().unwrap()).collect()),
     });
     for field in [
         "screenMs",
@@ -777,6 +994,9 @@ async fn measure() {
     let repetitions = number("LIVE_LOAD_REPETITIONS", "5");
     let commits = number("LIVE_LOAD_COMMITS", "20");
     let cell_seconds = number("LIVE_LOAD_CELL_SECONDS", "600");
+    let lag_commits = number("LIVE_LOAD_LAG_COMMITS", "0");
+    let idle_seconds = number("LIVE_LOAD_IDLE_SECONDS", "20");
+    let in_process = number("LIVE_LOAD_IN_PROCESS", "0") == 1;
     let share = Duration::from_secs(cell_seconds as u64) / repetitions as u32;
     let subscribers = setting("LIVE_LOAD_SUBSCRIBERS", "1000,2000,5000,10000,20000,50000");
     let path = setting("LIVE_LOAD_REPORT", "target/live-load-report.json");
@@ -791,11 +1011,15 @@ async fn measure() {
         "rowsPerUser": ROWS_PER_USER,
         "titleBytes": TITLE_BYTES,
         "quietMs": QUIET_MS,
+        "lagCommits": lag_commits,
+        "idleSeconds": idle_seconds,
+        "subscribers": if in_process { "in process" } else { "sockets" },
         "dialsAtOnce": DIALS_AT_ONCE,
+        "openingAtOnce": OPENING_AT_ONCE,
     });
     let mut cells = Vec::new();
     for database in setting("LIVE_LOAD_DATABASES", "sqlite").split(',') {
-        // Either is removed when dropped.
+        // Either is removed when dropped, unlike a database that is named.
         let file = common::sqlite::TempDb::new(NAME);
         let schema;
         let (backend, url) = if database == "sqlite" {
@@ -804,6 +1028,10 @@ async fn measure() {
                 "sqlite",
                 format!("sqlite:{}", options.get_filename().display()),
             )
+        } else if database.starts_with("sqlite:") {
+            ("sqlite", database.to_string())
+        } else if database.contains("search_path") {
+            ("postgres", database.to_string())
         } else {
             schema = common::postgres::PostgresTestSchema::create(database, NAME)
                 .await
@@ -816,9 +1044,11 @@ async fn measure() {
         let mut load = Load {
             database: url,
             commits,
+            lag_commits,
+            idle: Duration::from_secs(idle_seconds as u64),
             share,
-            position: 0,
-            seeded: 0,
+            in_process,
+            position: now_ms() as u64,
         };
         for subscribers in subscribers.split(',').map(|n| n.trim().parse().unwrap()) {
             load.seed(subscribers).await.unwrap();
