@@ -78,7 +78,7 @@ pub struct View {
 impl Pages {
     pub fn pack(grid: &GridMeshlet, side: usize, posts: &mut [Post]) -> (Self, Vec<Post>) {
         debug_assert_eq!(side * side, posts.len());
-        debug_assert_eq!((side - 1) % EDGE, 0);
+        debug_assert!((side - 1).is_multiple_of(EDGE));
         normals(side, posts);
         let (prefix, extra) = grid.vertices();
         let (mut bounds, mut errors) = (Vec::new(), Vec::new());

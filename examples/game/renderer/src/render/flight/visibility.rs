@@ -10,6 +10,14 @@ use distributed_game_three::{
 };
 use std::cell::Cell;
 
+#[derive(Clone, Copy, PartialEq)]
+struct Selection {
+    clip: [f32; 16],
+    size: [u32; 2],
+    minimum: f32,
+    enabled: bool,
+}
+
 pub(super) struct Visibility {
     pub ground: InstanceSelector,
     pub forest: InstanceSelector,
@@ -19,6 +27,7 @@ pub(super) struct Visibility {
     bindings: wgpu::BindGroup,
     target: wgpu::TextureView,
     depth: DepthPyramid,
+    last: Option<Selection>,
     sample: Sample,
 }
 
@@ -113,6 +122,7 @@ impl Visibility {
             bindings,
             target,
             depth,
+            last: None,
             sample: Sample::new(device),
         })
     }
@@ -124,6 +134,7 @@ impl Visibility {
         self.forest
             .set_bounds(gpu.renderer(), survey.tree_bounds())
             .map_err(error)?;
+        self.last = None;
         self.sample = Sample::new(&gpu.renderer().device);
         Ok(())
     }
@@ -133,7 +144,7 @@ impl Visibility {
     }
 
     pub fn draw(
-        &self,
+        &mut self,
         gpu: &GpuApp,
         projection: Matrix4,
         tier: u8,
@@ -141,16 +152,54 @@ impl Visibility {
     ) -> Result<(), String> {
         let renderer = gpu.renderer();
         let size = gpu.size();
-        let view = CullView {
+        let selection = Selection {
             clip: projection.to_cols_array().map(|v| v as f32),
             size: [size.0, size.1],
+            minimum: [0.8, 0.4, 0., 0.][tier as usize],
+            enabled: lod,
+        };
+        // Terrain is immutable until bake(), and tree bounds include the
+        // entire wind envelope. Reuse compacted records only for an exact
+        // camera match. Never test a new view against an earlier depth map.
+        let changed = self.last != Some(selection);
+        let frame = gpu.frames().wrapping_add(1);
+        let sample = self.sample.request(frame);
+        if !changed && !sample {
+            return Ok(());
+        }
+        let mut encoder = renderer.device.create_command_encoder(&Default::default());
+        if changed {
+            self.select(gpu, &mut encoder, selection)?;
+        }
+        if sample {
+            for (offset, batch) in [(0, &self.ground), (32, &self.forest)] {
+                encoder.copy_buffer_to_buffer(batch.command(), 0, &self.sample.buffer, offset, 32);
+            }
+        }
+        renderer.queue.submit([encoder.finish()]);
+        self.last = Some(selection);
+        if sample {
+            self.sample.read(frame);
+        }
+        Ok(())
+    }
+
+    fn select(
+        &self,
+        gpu: &GpuApp,
+        encoder: &mut wgpu::CommandEncoder,
+        selection: Selection,
+    ) -> Result<(), String> {
+        let renderer = gpu.renderer();
+        let lod = selection.enabled;
+        let view = CullView {
+            clip: selection.clip,
+            size: selection.size,
             margin: 2.,
             minimum: 0.,
             bias: 0.0000003,
         };
-        let mut encoder = renderer.device.create_command_encoder(&Default::default());
-        self.ground
-            .encode(renderer, &mut encoder, lod.then_some(view));
+        self.ground.encode(renderer, encoder, lod.then_some(view));
         if lod {
             self.camera
                 .write(renderer, 0, bytemuck::cast_slice(&view.clip))
@@ -175,25 +224,13 @@ impl Visibility {
                 pass.set_index_buffer(self.index.buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed_indirect(self.ground.command(), 0);
             }
-            self.depth.encode(&mut encoder);
+            self.depth.encode(encoder);
         }
         let trees = CullView {
-            minimum: [0.8, 0.4, 0., 0.][tier as usize],
+            minimum: selection.minimum,
             ..view
         };
-        self.forest
-            .encode(renderer, &mut encoder, lod.then_some(trees));
-        let frame = gpu.frames().wrapping_add(1);
-        let sample = self.sample.request(frame);
-        if sample {
-            for (offset, batch) in [(0, &self.ground), (32, &self.forest)] {
-                encoder.copy_buffer_to_buffer(batch.command(), 0, &self.sample.buffer, offset, 32);
-            }
-        }
-        renderer.queue.submit([encoder.finish()]);
-        if sample {
-            self.sample.read(frame);
-        }
+        self.forest.encode(renderer, encoder, lod.then_some(trees));
         Ok(())
     }
 }

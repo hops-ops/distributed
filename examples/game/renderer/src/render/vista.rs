@@ -23,7 +23,8 @@ const CELLS: usize = (2 * (CLOSE * FINE + (REACH - CLOSE) * COARSE)) as usize;
 const CAPACITY: usize = (CELLS / GridMeshlet::EDGE).pow(2);
 const RIM: f32 = 2.5 * ROOM_SIZE;
 const _: () = assert!(
-    CELLS % GridMeshlet::EDGE == 0 && ((REACH - CLOSE) * COARSE) as usize % GridMeshlet::EDGE == 0
+    CELLS.is_multiple_of(GridMeshlet::EDGE)
+        && (((REACH - CLOSE) * COARSE) as usize).is_multiple_of(GridMeshlet::EDGE)
 );
 
 /// Where the sheet is sampled along a room, from its corner on.

@@ -41,7 +41,7 @@ Call `encode` once per queue submission before using the draw. It clears counter
 
 Use conventional WebGPU clip depth, 0 near and 1 far. Render opaque occluders into a single-sampled depth attachment cleared to 1. Build the pyramid in the same camera pose and before testing instances. Recreate it when changing the source view. Each mip keeps the farthest depth, including any uncovered pixels in odd final rows and columns. The selector projects all eight corners, expands silhouettes and skips occlusion for boxes crossing the near plane. Set the pixel margin to cover projection jitter, and use zero minimum diameter for full silhouette detail.
 
-[Kestrel Sound](../examples/game/renderer/src/render/flight/visibility.rs) first compacts dry terrain patches by frustum, then draws those same grid triangles into a 512×288 depth attachment. The pyramid rejects trees behind the ridges. Its coarse resolution and conservative padding deliberately keep uncertain trees. The original forest remains available to the shadow atlas. Disabling LOD bypasses the occluder pass and draws the full input.
+[Kestrel Sound](../examples/game/renderer/src/render/flight/visibility.rs) first compacts dry terrain patches by frustum, then draws those same grid triangles into a 512×288 depth attachment. The pyramid rejects trees behind the ridges. Its coarse resolution and conservative padding deliberately keep uncertain trees. The compacted records are reused only while the camera matrix, target dimensions, thresholds and survey stay identical. The original forest remains available to the shadow atlas. Disabling LOD bypasses the occluder pass and draws the full input.
 
 ## Crossing a room boundary
 

@@ -153,7 +153,7 @@ test('a one-pixel opening in an odd-sized depth map keeps the matching instance'
 test('Kestrel ridge occlusion preserves the exhaustive draw with the camera held still',
 	{ timeout: 180_000 }, async t => {
 	const page = await canvas(t);
-	const { culled, full, changed, info } = await page.evaluate(async ({ zone, world }) => {
+	const { culled, full, changed, turned, info } = await page.evaluate(async ({ zone, world }) => {
 		const glue = await import('/mobpit_renderer.js');
 		await glue.default();
 		const view = await glue.PitRenderer.mount(document.querySelector('canvas'), false, 0, true);
@@ -173,14 +173,28 @@ test('Kestrel ridge occlusion preserves the exhaustive draw with the camera held
 			}
 			return { stats: Array.from(view.visibilityStats().slice(8, 14)), pixels };
 		};
+		const difference = (a, b) => {
+			let diff = 0;
+			for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 8) diff++;
+			return diff / a.length;
+		};
 		const a = await draw(true);
+		// Hold the image for a second frame, then make a large camera
+		// turn. The first frame after it must already have the new list.
+		view.render(0);
+		view.setCamera(.13, 1.38, 9);
+		view.render(0);
+		const selected = await view.readback();
+		view.setLod(false);
+		view.render(0);
+		const exhaustive = await view.readback();
+		view.setCamera(-Math.PI / 2, 1.38, 9);
 		const b = await draw(false);
-		let diff = 0;
-		for (let i = 0; i < a.pixels.length; i++) if (Math.abs(a.pixels[i] - b.pixels[i]) > 8) diff++;
-		return { culled: a.stats, full: b.stats, changed: diff / a.pixels.length, info: view.info() };
+		return { culled: a.stats, full: b.stats, changed: difference(a.pixels, b.pixels),
+			turned: difference(selected, exhaustive), info: view.info() };
 	}, { zone: AIRFIELD_ZONE, world: PIT_WORLD });
 	const [patches, land, trees, forest, hidden, sample] = culled;
-	t.diagnostic(JSON.stringify({ culled, full, changed }));
+	t.diagnostic(JSON.stringify({ culled, full, changed, turned }));
 	assert.ok(sample > 0, info);
 	assert.ok(land > 0 && land < patches);
 	assert.ok(forest > 0 && forest < trees);
@@ -189,6 +203,7 @@ test('Kestrel ridge occlusion preserves the exhaustive draw with the camera held
 	assert.ok(full[5] > sample);
 	// Atomic compaction changes the order of depth ties.
 	assert.ok(changed < .001, 'missing visible geometry');
+	assert.ok(turned < .001, 'stale selection on a camera turn');
 });
 
 test('the hillside streams detail within budget, draws a resident base and survives a handoff',
@@ -274,8 +289,19 @@ test('replacing a terrain surface drops its strip bounds, and restoring the soil
 		for (let i = 0; i < initial.length; i++) {
 			if (initial[i] === back[i] && cut[i] === repeated[i] && Math.abs(cut[i] - initial[i]) > 10) changed++;
 		}
-		return { wrongSeed, changed };
+		const levels = quality => {
+			view.setLod(quality !== null);
+			if (quality !== null) view.setGeometryBudget(quality);
+			view.render(0);
+			return Array.from(view.lodCounts());
+		};
+		return { wrongSeed, changed, low: levels(0), ultra: levels(3), full: levels(null) };
 	}, PIT_WORLD);
+	t.diagnostic(JSON.stringify(result));
 	assert.equal(result.wrongSeed, false);
+	const count = levels => levels.reduce((a, b) => a + b, 0);
+	assert.deepEqual(result.full, [count(result.low), 0, 0]);
+	assert.equal(count(result.ultra), count(result.low));
+	assert.ok(result.ultra[0] > result.low[0]);
 	assert.ok(result.changed > 100, 'no repeatable terrain change, channels=' + result.changed);
 });
