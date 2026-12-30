@@ -356,6 +356,7 @@ so use the matched replay for timing.
 
 Setting `MOBPIT_RENDER_REPORT` to an absolute path on `examples/game/run.sh test-render` also saves the
 synthetic meadow session as `meadow.view.json` alongside its screenshots.
+On hardware, the test collects at least 240 frames for the full comparison window.
 
 For a new game start with the [Rust core](../../../../distributed_game_render/)
 and the [three-rs integration guide](../../../../distributed_game_three/frame.md).

@@ -67,8 +67,10 @@ export function inspectRenderer(view: InstrumentedView, canvas: HTMLCanvasElemen
 	const panel = document.createElement('details');
 	panel.className = 'render-inspector';
 	panel.open = true;
-	panel.innerHTML = `<summary>Render inspector</summary><output></output>
+	panel.innerHTML = `<summary>Render inspector<small hidden></small></summary><output aria-live="off"></output>
 		<div></div><footer><button type="button">Export view</button></footer>`;
+	const status = panel.querySelector('small')!;
+	status.hidden = !recording;
 	const save = panel.querySelector('button')!;
 	save.hidden = !recording;
 	save.disabled = true;
@@ -90,6 +92,10 @@ export function inspectRenderer(view: InstrumentedView, canvas: HTMLCanvasElemen
 		};
 	}
 	function refresh() {
+		if (recording) {
+			const label = recording.stats().reason ? 'STOPPED' : '● REC';
+			if (status.textContent !== label) status.textContent = label;
+		}
 		if (!panel.open) return;
 		const { costs: c, capture, textures, lights, visibility, dropped, temporal, film, resources } = stats();
 		const text = [];
@@ -134,11 +140,16 @@ export function inspectRenderer(view: InstrumentedView, canvas: HTMLCanvasElemen
 		}
 		report.textContent = text.join('\n');
 	}
+	panel.ontoggle = () => {
+		panel.scrollTop = 0;
+		refresh();
+	};
 	const timer = window.setInterval(refresh, 750);
 	return {
 		gpu, recording, stats,
 		dispose() {
 			clearInterval(timer);
+			panel.ontoggle = null;
 			panel.remove();
 			recording?.stop();
 			gpu?.dispose();

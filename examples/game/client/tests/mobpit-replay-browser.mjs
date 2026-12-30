@@ -127,6 +127,18 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		assert.match(result.info, /three-rs-wasm.*WebGPU/i);
 		assert.ok(result.draws > 0 && result.bytes > 0 && result.grass[4] > 0);
 		assert.ok(result.film[7] > 0 && result.visibility[1] > 0);
+		const inspector = await page.evaluate(() => {
+			const panel = document.querySelector('details.render-inspector');
+			const box = panel.getBoundingClientRect();
+			const save = panel.querySelector('button').getBoundingClientRect();
+			const hits = ['.pit-rooms canvas', '.pit-xp', '.vr-launch', '.fp-launch'].filter(selector => {
+				const b = document.querySelector(selector)?.getBoundingClientRect();
+				return b?.width && b.height && b.right > box.left && box.right > b.left &&
+					b.bottom > box.top && box.bottom > b.top;
+			});
+			return { hits, visible: panel.open && save.width > 0 && save.top >= box.top && save.bottom <= box.bottom };
+		});
+		assert.deepEqual(inspector, { hits: [], visible: true }, 'HUD controls and Export view stay accessible');
 		if (output) {
 			await page.locator('.render-inspector summary').click();
 			await page.locator('.pit-arrival').waitFor({ state: 'detached' });
@@ -147,7 +159,14 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 			const frames = window.mobpit.recording().frames;
 			return frames.some(frame => frame.size?.[0] === 919 && frame.size?.[1] === 561);
 		});
-		if (!software) await page.waitForFunction(() => window.mobpit.recording().frames.length > 40);
+		if (!software) {
+			// Give exported hardware takes a complete 180-frame score window
+			// after warm-up, even on a machine with a slow screen refresh.
+			await page.waitForFunction(min => {
+				const capture = window.mobpit.graphics().capture;
+				return capture.frames >= min || !!capture.reason;
+			}, output ? 240 : 41);
+		}
 		await page.locator('.render-inspector button').evaluate(button => {
 			button.addEventListener('click', () => {
 				window.liveFrame = window.mobpit.renderer.readback();
