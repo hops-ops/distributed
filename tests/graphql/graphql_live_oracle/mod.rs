@@ -50,7 +50,7 @@ use serde_json::{json, Value as Json};
 use tokio_stream::StreamMap;
 
 use causal::{Projector, Row};
-use generate::Rng;
+pub use generate::Rng;
 use live::{Answer, Live, View};
 use model::{Grant, State, Viewer};
 
