@@ -9,6 +9,9 @@
 // The room refines what holds still: STILL draws are added to each shot, 80 for the
 // finished picture unless said otherwise, 0 for what a player sees while turning it.
 // A swing (action 1 to 3) is a matter of its frames, and never holds still.
+// PATCH='[[text, other text], ...]' replaces text in the shaders, to see what a number does
+// without a build, or to have them draw something else (renderer/vesper/swap). FRESH=1 opens
+// a new room for each shot: the figure is in the same pose in all of them.
 // Needs the renderer built into public/mobpit-renderer.
 import { createReadStream } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -26,6 +29,9 @@ const build = process.env.BUILD ?? at('../public/mobpit-renderer');
 const shots = JSON.parse(process.env.SHOTS);
 const size = Number(process.env.SIZE ?? 1200);
 const still = Number(process.env.STILL ?? 80);
+const wide = Number(process.env.VIEW ?? 2048);
+const patch = JSON.parse(process.env.PATCH ?? '[]');
+const fresh = !!process.env.FRESH;
 const files = {
 	'mobpit_renderer.js': [resolve(build, 'mobpit_renderer.js'), 'text/javascript'],
 	'mobpit_renderer_bg.wasm': [resolve(build, 'mobpit_renderer_bg.wasm'), 'application/wasm']
@@ -52,8 +58,20 @@ try {
 	page.on('console', message => {
 		if (message.type() === 'error' || /validation error|uncaptured|device lost/i.test(message.text())) errors.push(message.text());
 	});
+	await page.addInitScript(patch => {
+		window.found = patch.map(() => false);
+		const make = GPUDevice.prototype.createShaderModule;
+		GPUDevice.prototype.createShaderModule = function (made) {
+			let { code } = made;
+			for (const [i, [from, to]] of patch.entries()) {
+				window.found[i] ||= code.includes(from);
+				code = code.replaceAll(from, to);
+			}
+			return make.call(this, { ...made, code });
+		};
+	}, patch);
 	await page.goto(`http://127.0.0.1:${server.address().port}/`);
-	const catalog = await page.evaluate(async columns => {
+	const catalog = await page.evaluate(async ({ columns, wide }) => {
 		const { default: init, PitRenderer } = await import('/mobpit_renderer.js');
 		await init();
 		const canvas = size => Object.assign(document.createElement('canvas'), { width: size, height: size });
@@ -62,13 +80,20 @@ try {
 		window.stages = {};
 		for (const name of columns) {
 			base.setAvatars(await glb(name + '-kael'), await glb(name + '-lyra'));
-			const view = canvas(2048);
-			view.style.cssText = 'position:fixed;left:0;top:0;width:2048px;height:2048px';
-			document.body.append(view);
-			window.stages[name] = { view, room: await base.fittingRoom(view, true) };
+			window.stages[name] = {
+				async open() {
+					this.room?.free();
+					this.view?.remove();
+					const view = canvas(wide);
+					view.style.cssText = `position:fixed;left:0;top:0;width:${wide}px;height:${wide}px`;
+					document.body.append(view);
+					Object.assign(this, { view, room: await base.fittingRoom(view, true) });
+				}
+			};
+			await window.stages[name].open();
 		}
 		return JSON.parse(base.wardrobeCatalog());
-	}, columns);
+	}, { columns, wide });
 	const gears = presets(catalog), builds = figures(catalog);
 	const feature = key => catalog.features.find(field => field.key === key);
 	const frame = feature('frame');
@@ -87,6 +112,9 @@ try {
 				gear = choose(gear, catalog.hairBank, value >> 3);
 			} else look = choose(look, feature(key), value);
 		}
+		if (fresh && n) await page.evaluate(async () => {
+			for (const stage of Object.values(window.stages)) await stage.open();
+		});
 		const pictures = await page.evaluate(({ columns, look, gear, angle, zoom, action, frames, sky, physique, size, still }) => columns.map(name => {
 			const { view, room } = window.stages[name];
 			const swing = action >= 1 && action <= 3;
@@ -113,6 +141,8 @@ try {
 	}, { columns, labels, size });
 	await writeFile(resolve(out, 'sheet.jpg'), Buffer.from(sheet.split(',')[1], 'base64'));
 	if (errors.length) console.log(errors.slice(0, 5));
+	const found = await page.evaluate(() => window.found);
+	for (const [i, [from]] of patch.entries()) if (!found[i]) console.log('No shader has', from);
 	console.log(resolve(out, 'sheet.jpg'));
 } finally {
 	await browser.close();

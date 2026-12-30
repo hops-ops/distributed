@@ -465,6 +465,36 @@ Flight shares the normal horizontal collision sweep and room handoff.
 Its 3.35 m ceiling uses the room height datum to fit the replicated Z range.
 Swimming, diving and rowing retain their own movement rules.
 
+### Which part gives it away
+
+A look at a render says that it is one, not why. [`swap`](swap) asks people who know
+nothing, one part at a time: our render, and the same with the hair, the eyes or
+another part of a photograph in it. The part whose photograph helps most is the
+part to work on next.
+
+```sh
+bash vesper/swap/shoot.sh <shots>                       # Kael and Lyra, four sides each, in Portrait
+uv run vesper/swap/photograph.py <shots> held           # a photograph over each: two to three minutes, 31 GB
+uv run vesper/swap/mix.py <shots> held                  # ten conditions of each
+uv run vesper/swap/judge.py lay <shots>/mixed <out>     # thirty sheets of eight pictures
+uv run vesper/swap/judge.py score <out>                 # reads <out>/answers/<sheet>.json
+```
+
+- **The photographs** are painted by the model of the [skin](#photographed-skin),
+  over the depth and the broad light of our own picture, so that person, pose and
+  light are the same. `held` follows the shape of the mesh to the end and shows what
+  is wrong with its surface. `free` follows it for one step and has a shape of its own.
+  Run one painter at a time.
+- **The conditions** are in [`mix.py`](swap/mix.py). The ninth has a part of a second
+  render of ours, turned by 1.5°, in it: if judges find that one worse than the first,
+  they see the seam and the others say nothing.
+- **A judge** gets a folder of eight pictures, no two of the same person from the same
+  side, and the text in `<out>/questions`. Give it nothing else: `key.json` and this
+  page say what is compared. All pictures have the same size, grain and compression.
+- **The score** is the probability in percent that a picture is drawn. `less render` is
+  how much a part changes that, against the untouched render of the same side, and `p`
+  how often chance alone does as much. Below it is how often the reasons name a part.
+
 ## Data and layering
 
 - The [portable catalog](../../server/vesper/src/lib.rs) exports a v2

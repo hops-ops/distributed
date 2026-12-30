@@ -114,6 +114,17 @@ on 2026-12-29. None of these components is distributed with the game: only
 the baked pictures are. They are part of our Vesper work under the
 [MIT license](VESPER-LICENSE.txt).
 
+The photographs of the part swap ([`swap`](swap)) are painted with the same components.
+They stay on the machine that makes them.
+
+## The question for judges
+
+What a judge is asked in [`swap/question.txt`](swap/question.txt), and that the reasons
+matter more than the score, follow `scripts/blind.py` of
+[PhotoSkin](https://github.com/EddizEge/photoskin), copyright (c) 2026 Ediz Ege Mercan,
+MIT License: the terms are those under "Skin shading". The parts, the compositor, the
+layout and the statistics are ours.
+
 ## Eyes
 
 `vesper/eyes.mjs` and `src/render/avatar/eye.wgsl` adapt methods and parts of the
