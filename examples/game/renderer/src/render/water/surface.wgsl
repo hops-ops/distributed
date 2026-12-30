@@ -152,15 +152,6 @@ fn sea_fresnel(cosine:f32)->f32 {
     let rs=(c-1.333*t)/(c+1.333*t);let rp=(1.333*c-t)/(1.333*c+t);
     return 0.5*(rs*rs+rp*rp);
 }
-fn sea_caustic(p:vec2<f32>,t:f32)->f32 {
-    // The two travelling wave trains refract into narrow converging folds.
-    let q=p*SEA_TAU/40.;
-    let warp=0.32*vec2(sin(dot(q,vec2(3.,5.))+0.62*t),sin(dot(q,vec2(4.,-2.))-0.75*t));
-    let a=sin(dot(q+warp,vec2(21.,13.))+0.85*t);
-    let b=sin(dot(q+warp,vec2(-11.,26.))-0.67*t);
-    let c=sin(dot(q+warp,vec2(11.,-17.))+0.37*t);
-    return pow(1.0-smoothstep(0.015,0.31,min(abs(a+0.64*b+0.28*c),abs(b+0.55*c-0.23*a))),1.8);
-}
 // Plankton answers a disturbance with cold light: a soft cloud with bright
 // grains in it that wink out one by one.
 fn sea_plankton(p:vec2<f32>,stir:f32,t:f32)->vec3<f32> {
@@ -376,7 +367,7 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let direct=clamp(climate.solar.w,0.,1.)*below_clouds(surface.position);
     let backdrop=sea_sky(reflected,sun,moon,daylight,climate.moon.w);
     let sun_ray=refract(-sun,n,1./1.333);
-    let focus=sea_caustic(p+sun_ray.xz*wade/max(0.22,-sun_ray.y),t)*(.7+.3*sea_noise(p*.8+vec2(t*.08,-t*.06)));
+    let focus=light_net(p+sun_ray.xz*wade/max(0.22,-sun_ray.y),wade,pixel,t);
     // From where the eye sees the bed back up along the light to the surface.
     let entry=p+refracted.xz*path+sun_ray.xz*wade/min(-.22,sun_ray.y);
     let rings=1.+direct*(contact_light(entry,wade,pixel)-1.);
