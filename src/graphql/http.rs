@@ -1,6 +1,8 @@
 //! Axum GraphQL router (POST /graphql, optional GraphiQL + websocket upgrade).
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_graphql::http::{GraphiQLSource, ALL_WEBSOCKET_PROTOCOLS};
 use async_graphql::parser::types::OperationType;
@@ -552,13 +554,8 @@ where
     let refused = Arc::clone(&refusal);
     let (sink, stream) = futures_util::StreamExt::split(socket);
     let (outbound, queued) = futures_channel::mpsc::channel(16);
-    let last_heard = Arc::new(std::sync::Mutex::new(tokio::time::Instant::now()));
-    let heard = Arc::clone(&last_heard);
-    let stream = futures_util::StreamExt::inspect(stream, move |_| {
-        *heard
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = tokio::time::Instant::now();
-    });
+    let heartbeat = Heartbeat::new(limits.idle_timeout);
+    let stream = heartbeat.listen(stream);
     let serve = GraphQLWebSocket::new_with_pair(outbound, stream, executor, protocol)
         .on_connection_init(move |payload| async move {
             match admit(payload).await {
@@ -584,12 +581,55 @@ where
         Box::pin(serve),
         sink,
         queued,
-        last_heard,
+        heartbeat,
         token_expiry,
         refusal,
         limits,
         guard,
     )
+}
+
+/// Asks a WebSocket's peer, by pinging it, whether it is still there.
+///
+/// The peer is gone once it has left [`Self::PINGS`] pings in a row
+/// unanswered, each given its share of the idle timeout. Pings are counted,
+/// and not the time since the peer was heard: a process that was starved or
+/// suspended for longer than the idle timeout asked nothing meanwhile, and its
+/// peers have not failed to answer.
+pub(crate) struct Heartbeat {
+    ticks: tokio::time::Interval,
+    unanswered: Arc<AtomicU32>,
+}
+
+impl Heartbeat {
+    const PINGS: u32 = 3;
+
+    pub(crate) fn new(idle_timeout: Duration) -> Self {
+        let every = idle_timeout / Self::PINGS;
+        let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        Self {
+            ticks,
+            unanswered: Arc::default(),
+        }
+    }
+
+    /// The peer's messages, each of which, a pong too, answers every ping.
+    pub(crate) fn listen<S: futures_util::Stream>(
+        &self,
+        messages: S,
+    ) -> impl futures_util::Stream<Item = S::Item> {
+        let unanswered = Arc::clone(&self.unanswered);
+        futures_util::StreamExt::inspect(messages, move |_| {
+            unanswered.store(0, Ordering::Relaxed);
+        })
+    }
+
+    /// Wait until the peer is to be pinged; `false` when it is gone instead.
+    pub(crate) async fn due(&mut self) -> bool {
+        self.ticks.tick().await;
+        self.unanswered.fetch_add(1, Ordering::Relaxed) < Self::PINGS
+    }
 }
 
 /// Drive one WebSocket until the GraphQL session ends, the connection
@@ -607,7 +647,7 @@ async fn serve_bounded<S>(
     mut serve: impl std::future::Future<Output = ()> + Unpin,
     mut sink: S,
     mut queued: futures_channel::mpsc::Receiver<axum::extract::ws::Message>,
-    last_heard: Arc<std::sync::Mutex<tokio::time::Instant>>,
+    mut heartbeat: Heartbeat,
     token_expiry: tokio::sync::oneshot::Receiver<Option<u64>>,
     refusal: Arc<std::sync::OnceLock<GraphqlWsRefusal>>,
     limits: super::WebsocketLimits,
@@ -617,7 +657,6 @@ async fn serve_bounded<S>(
 {
     use axum::extract::ws::{CloseFrame, Message};
     use futures_util::{SinkExt, StreamExt};
-    use std::time::Duration;
 
     let token_expiry = async {
         match token_expiry.await {
@@ -633,9 +672,6 @@ async fn serve_bounded<S>(
     };
     let idle_timeout = limits.idle_timeout;
     let lifetime = tokio::time::sleep(limits.max_lifetime);
-    let ping_every = idle_timeout / 3;
-    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + ping_every, ping_every);
-    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tokio::pin!(token_expiry, lifetime);
 
     // A send that cannot complete within the idle timeout is a dead peer too.
@@ -655,9 +691,8 @@ async fn serve_bounded<S>(
                 Some(message) => message,
                 None => break None,
             },
-            _ = ping.tick() => {
-                let heard = *last_heard.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                if heard.elapsed() >= idle_timeout {
+            alive = heartbeat.due() => {
+                if !alive {
                     break None;
                 }
                 Message::Ping(Default::default())
@@ -780,6 +815,51 @@ fn dev_session_from_connection_init(mut session: Session, payload: &serde_json::
     }
 
     session
+}
+
+#[cfg(test)]
+mod heartbeat_tests {
+    use super::*;
+    use futures_util::StreamExt;
+
+    const IDLE: Duration = Duration::from_secs(60);
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_answers_no_ping_is_gone_after_the_idle_timeout() {
+        let started = tokio::time::Instant::now();
+        let mut heartbeat = Heartbeat::new(IDLE);
+        while heartbeat.due().await {}
+        assert!(started.elapsed() >= IDLE);
+        assert!(started.elapsed() <= IDLE + IDLE / Heartbeat::PINGS);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn any_message_answers_every_ping() {
+        let mut heartbeat = Heartbeat::new(IDLE);
+        let mut messages = heartbeat.listen(futures_util::stream::repeat(()));
+        for _ in 0..10 {
+            assert!(heartbeat.due().await && heartbeat.due().await);
+            messages.next().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_process_that_was_stopped_blames_no_peer_for_it() {
+        let mut heartbeat = Heartbeat::new(IDLE);
+        assert!(heartbeat.due().await);
+        tokio::time::advance(IDLE * 100).await;
+        assert!(
+            heartbeat.due().await,
+            "one ping came due, not three hundred"
+        );
+        let asked = tokio::time::Instant::now();
+        assert!(heartbeat.due().await);
+        assert_eq!(
+            asked.elapsed(),
+            IDLE / Heartbeat::PINGS,
+            "with its full share of time"
+        );
+    }
 }
 
 #[cfg(test)]

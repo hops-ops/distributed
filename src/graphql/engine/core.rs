@@ -335,8 +335,8 @@ pub struct WebsocketLimits {
     /// A connection is closed after this long, or when the bearer token it
     /// authenticated with expires, whichever comes first.
     pub max_lifetime: Duration,
-    /// A connection that sends nothing (not even a pong to the server's
-    /// pings) for this long is closed.
+    /// The server pings a connection three times in this long, and closes one
+    /// that leaves three pings in a row unanswered.
     pub idle_timeout: Duration,
     /// Subscriptions one connection may hold open at once.
     pub max_live_queries: usize,

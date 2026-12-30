@@ -72,6 +72,10 @@ pub struct ProxyLimits {
     pub read_timeout: Duration,
     /// Maximum upgraded-connection lifetime, also capped by identity expiry.
     pub upgrade_lifetime: Duration,
+    /// The gateway pings the clients and the origin of shared live reads three
+    /// times in this long, and gives up one that leaves three pings in a row
+    /// unanswered.
+    pub idle_timeout: Duration,
 }
 impl Default for ProxyLimits {
     fn default() -> Self {
@@ -81,6 +85,7 @@ impl Default for ProxyLimits {
             response_header_timeout: Duration::from_secs(30),
             read_timeout: Duration::from_secs(60),
             upgrade_lifetime: Duration::from_secs(3600),
+            idle_timeout: Duration::from_secs(60),
         }
     }
 }
@@ -167,6 +172,7 @@ impl NativeGateway {
             || limits.response_header_timeout.is_zero()
             || limits.read_timeout.is_zero()
             || limits.upgrade_lifetime.is_zero()
+            || limits.idle_timeout.is_zero()
         {
             return Err(GatewayError("invalid native proxy limits"));
         }

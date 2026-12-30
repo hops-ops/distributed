@@ -110,6 +110,22 @@ pub(super) async fn forward(
     .await
 }
 
+/// The origin's response, or the status that tells the client there is none.
+/// Why is only in the log, without the URL: its query is the client's.
+pub(super) async fn send(
+    inner: &NativeInner,
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, StatusCode> {
+    let limit = inner.options.limits.response_header_timeout;
+    match tokio::time::timeout(limit, request.send()).await {
+        Ok(sent) => sent.map_err(|error| {
+            tracing::warn!(error = ?error.without_url(), "upstream request failed");
+            StatusCode::BAD_GATEWAY
+        }),
+        Err(_) => Err(StatusCode::GATEWAY_TIMEOUT),
+    }
+}
+
 pub(super) async fn forward_with_permit(
     inner: &NativeInner,
     origin: &str,
@@ -173,18 +189,15 @@ pub(super) async fn forward_with_permit(
         }
         Ok(chunk)
     });
-    let pending = inner
+    let request = inner
         .client
         .request(parts.method, url)
         .headers(parts.headers)
-        .body(reqwest::Body::wrap_stream(body))
-        .send();
-    let upstream =
-        match tokio::time::timeout(inner.options.limits.response_header_timeout, pending).await {
-            Ok(Ok(upstream)) => upstream,
-            Err(_) => return response(StatusCode::GATEWAY_TIMEOUT),
-            _ => return response(StatusCode::BAD_GATEWAY),
-        };
+        .body(reqwest::Body::wrap_stream(body));
+    let upstream = match send(inner, request).await {
+        Ok(upstream) => upstream,
+        Err(status) => return response(status),
+    };
     let status = upstream.status();
     let mut headers = upstream.headers().clone();
     strip_hop_headers(&mut headers);
