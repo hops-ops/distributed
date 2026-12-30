@@ -12,7 +12,10 @@ import type {
 	ReplicaTrustedPresetDescriptor
 } from '../commands/types.js';
 import type { ReplicaDiagnosticsSink } from '../diagnostics/types.js';
-import type { ReplicaIndexSemanticChange } from '../index-maintenance/types.js';
+import type {
+	ReplicaIndexMaintenanceRegistry,
+	ReplicaIndexSemanticChange
+} from '../index-maintenance/types.js';
 import type {
 	DistributedReplica,
 	ReplicaAuthoritativeScope,
@@ -28,6 +31,7 @@ import {
 	replicaCommandAuthority,
 	replicaCommandAwaitsFetch,
 	replicaCommandFreshness,
+	replicaCommandIndexMaintenance,
 	replicaCommandDirectProjection,
 	replicaCommandLayerHeld,
 	replicaCommandProjectionDelta,
@@ -72,6 +76,9 @@ export type ReplicaCommandAuthorityHost = DistributedReplica & {
 	readonly [replicaCommandAuthority]?: (
 		contract: ReplicaCommandSurfaceContract
 	) => ReplicaCommandAuthorityRegistration;
+	readonly [replicaCommandIndexMaintenance]?: (
+		create: () => ReplicaIndexMaintenanceRegistry
+	) => void;
 	readonly [replicaResultObservation]?: (
 		observer: (envelope: ReplicaResultEnvelope<unknown>) => void
 	) => ReplicaResultObservationRegistration;

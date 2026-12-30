@@ -5,14 +5,21 @@ import test from 'node:test';
 import { build } from 'esbuild';
 
 // Bundle the compiler's exact fixture, not a hand-written approximation of it.
-test('generated lazy factory keeps command definitions and runtime outside the initial browser closure', async () => {
+test('a page with lazy commands loads their definitions, runtime and list rules after its first closure', async () => {
 	const root = fileURLToPath(new URL('../', import.meta.url));
 	const fixture = path.resolve(
 		root,
 		'../distributed_cli/tests/fixtures/generated-lazy-commands.ts'
 	);
 	const result = await build({
-		entryPoints: [fixture],
+		// What the generated SvelteKit client imports with `provideDistributedLazy`.
+		stdin: {
+			contents: [fixture, path.join(root, 'dist/sveltekit/index.js')]
+				.map((file) => `export * from ${JSON.stringify(file)};`)
+				.join('\n'),
+			resolveDir: root,
+			sourcefile: 'page.js'
+		},
 		bundle: true,
 		splitting: true,
 		format: 'esm',
@@ -46,7 +53,7 @@ test('generated lazy factory keeps command definitions and runtime outside the i
 	});
 	const outputs = result.metafile.outputs;
 	const initial = Object.keys(outputs).find(
-		(file) => outputs[file].entryPoint === path.relative(process.cwd(), fixture)
+		(file) => outputs[file].entryPoint === 'page.js'
 	);
 	assert.ok(initial);
 	const seen = new Set();
@@ -59,7 +66,16 @@ test('generated lazy factory keeps command definitions and runtime outside the i
 		}
 	}
 	visit(initial);
-	const deferredInputs = ['generated-commands.ts', 'command-runtime/create.js'];
+	const deferredInputs = [
+		'generated-commands.ts',
+		'command-runtime/create.js',
+		'index-maintenance/registry.js',
+		'index-maintenance/engine.js',
+		'query-plan/filter.js',
+		'query-plan/order.js',
+		'query-plan/pagination.js',
+		'query-plan/resolve.js'
+	];
 	for (const suffix of deferredInputs) {
 		assert.ok(
 			Object.values(outputs).some((output) =>

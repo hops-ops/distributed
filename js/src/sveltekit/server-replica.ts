@@ -1,9 +1,6 @@
-import {
-	createDistributedReplica,
-	createReplicaGraphqlTransport,
-	type ReplicaDehydratedState,
-	type ReplicaWatch
-} from '../replica/index.js';
+import { createDistributedReplica } from '../replica/distributed-replica/index.js';
+import { createReplicaGraphqlTransport } from '../replica/graphql-transport.js';
+import type { ReplicaDehydratedState, ReplicaWatch } from '../replica/index.js';
 import { GraphqlHttpError, type FetchLike } from '../request.js';
 import { buildAuthHeaders } from '../auth-headers.js';
 import { createAuthRenewal } from '../identity.js';

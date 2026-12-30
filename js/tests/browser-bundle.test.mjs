@@ -49,8 +49,13 @@ test('ordinary queries and loaders are independent of the replica and WebSocket 
 
 test('the SvelteKit browser bundle stays within its budget', async () => {
 	const { outputFiles } = await bundle('src/sveltekit/index.ts');
-	// Unminified. ~696 KB after the React adapter, offline persistence and the
-	// GraphQL printer were cut (2026-11-25; ~722 KB before).
+	// Without `splitting`, a dynamic import is inlined: this one file is all the
+	// entry can reach, and what a page loads later counts only if the entry
+	// imports it. The command runtime and the list rules are not in it
+	// (lazy-command-bundle.test.mjs).
+	assert.equal(outputFiles.length, 1);
+	// Unminified. ~650 KB after the list rules moved to the command runtime
+	// (2026-12-30; ~724 KB before).
 	assert.ok(
 		outputFiles[0].contents.byteLength < 725_000,
 		`SvelteKit browser bundle is ${outputFiles[0].contents.byteLength} bytes`
