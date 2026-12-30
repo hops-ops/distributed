@@ -94,6 +94,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 	let enabled = false;
 	let gesture = true;
 	try { gesture = localStorage.getItem('mobpit-flight-mute') !== 'yes'; } catch { /* session preference */ }
+	if (gesture) sound.prepare();
 	const listen = (on: boolean) => {
 		enabled = on;
 		volume.setAttribute('aria-pressed', String(on));

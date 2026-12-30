@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIRFIELD_ZONE, KIND } from '../src/generated/mobpit/index.ts';
+import { audioProbe } from './helpers/audio-probe.mjs';
 import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const screen = { viewport: { width: 1000, height: 640 } };
@@ -33,6 +34,7 @@ const pilot = (page, n) => page.waitForFunction(slot => {
 }, n);
 
 async function installPad(page) {
+	await page.addInitScript(audioProbe, 2048);
 	await page.addInitScript(() => {
 		const buttons = Array.from({ length: 17 }, () => ({ value: 0, pressed: false }));
 		const pad = { connected: true, mapping: 'standard', buttons, axes: [0, 0, 0, 0], index: 0, id: 'flight check' };
@@ -84,7 +86,13 @@ test('an unoccupied aircraft only accepts a pilot beside its door and returns to
 		await page.locator('.ks-dusk[aria-pressed=true]').waitFor();
 		await stick(page);
 		assert.equal(await peer.page.locator('.ks-dusk').getAttribute('aria-pressed'), 'false');
+		// A gamepad alone has not unlocked sound. A browser that opens
+		// the device during load must not start the worklet or play it.
+		assert.ok(await page.evaluate(() => window.habitatAudio.every(p =>
+			!p.analyser && p.context.state === 'suspended')));
 		await page.keyboard.press('l');
+		await page.waitForFunction(() => window.habitatAudioRms() > 0);
+		assert.equal(await page.evaluate(() => window.habitatAudio.length), 1);
 		await page.locator('.ks-dusk[aria-pressed=false]').waitFor();
 		await stick(page, 0, 0, 3);
 		await page.waitForTimeout(900);
