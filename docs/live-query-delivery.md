@@ -93,8 +93,8 @@ read more often:
 | rows and keys it waits for | 8,192 | each change to the table wakes it |
 
 When the database refuses the statement with what routing adds, or does not
-finish it in time, the read executes the query alone and wakes for each change
-to its tables.
+finish it in time, the read executes the query alone and wakes for the next
+change to its tables. It then tries the whole statement again.
 
 These reads execute for each change to a table, not to a row:
 

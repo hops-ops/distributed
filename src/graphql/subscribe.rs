@@ -587,10 +587,8 @@ pub(crate) struct PlanKey {
 pub(crate) struct PlanRead {
     inner: Arc<EngineInner>,
     plan: Arc<SqlPlan>,
-    /// The rows of a result do not decide which commits alter it, or the
-    /// database answers only the query without what routing adds to it. From
-    /// then on the read executes that query, and every change to its tables
-    /// wakes it.
+    /// The rows of the last result do not decide which commits alter it: every
+    /// change to its tables wakes the read, and it executes its query alone.
     by_table: AtomicBool,
     /// The role surface and what its tokens are bound to, under the causal
     /// protocol.
@@ -622,8 +620,10 @@ impl LiveRead for PlanRead {
         let mut executed = execute(statement).await;
         if let (Err(error), false) = (&executed, std::ptr::eq(statement, query)) {
             // The rows are asked for on top of the query. If the database
-            // answers the query without them, so does the read.
-            tracing::warn!(%error, "live read failed with what routes it by row; executing its query alone");
+            // answers the query without them, so does the read, and any change
+            // to its tables wakes it. It then asks for them again: it may only
+            // have been out of time, or of connections.
+            tracing::debug!(%error, "live read failed with the rows it is routed by; executing its query alone");
             executed = execute(query).await;
         }
         let executed = executed.map_err(|error| error.client_error())?;
@@ -633,12 +633,9 @@ impl LiveRead for PlanRead {
             let live = evidence.live.as_ref();
             live.is_some_and(|live| live.mode == super::protocol::DistributedLiveMode::Resumable)
         };
-        let held = executed
-            .held
-            .filter(|_| !executed.protocol.as_ref().is_some_and(resumable));
-        if held.is_none() {
-            self.by_table.store(true, Ordering::Relaxed);
-        }
+        let by_table = executed.protocol.as_ref().is_some_and(resumable);
+        self.by_table.store(by_table, Ordering::Relaxed);
+        let held = executed.held.filter(|_| !by_table);
         let Some(evidence) = executed.protocol else {
             let frame = LiveFrame {
                 hash: response_hash(&executed.value),

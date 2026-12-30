@@ -369,6 +369,45 @@ async fn a_read_the_database_can_answer_stays_live() {
     assert_eq!(live.shows, json!({ "comments": [] }));
 }
 
+/// A statement may fail for want of time or of a connection. The read then
+/// executes the query alone, and wakes for any change to its tables until it
+/// has executed again: a busy moment must not make every later one busier.
+#[tokio::test]
+async fn a_read_that_failed_once_is_routed_by_row_again() {
+    let counting = COUNTING.lock().await;
+    let pool = counted_sqlite_pool(&counting).await;
+    let (store, engine) = open_on(crate::SqliteRepository::new(pool.clone())).await;
+    save(&store, busy_posts(2, 2)).await;
+    let selection = "{ posts { comments_aggregate { aggregate { count } } } }";
+    let _reader = Reader::open(&engine, session("admin", "ann", 0), selection).await;
+
+    let fails = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let failing = Arc::clone(&fails);
+    let mut connection = pool.acquire().await.unwrap();
+    let mut handle = connection.lock_handle().await.unwrap();
+    handle.set_progress_handler(1, move || !failing.swap(false, Ordering::Relaxed));
+    drop(handle);
+    drop(connection);
+
+    let executions = |ran: &[String]| ran.iter().filter(|sql| sql.contains("json_")).count();
+    let publish = async {
+        fails.store(true, Ordering::Relaxed);
+        let change = ReadModelChange::new(["comments".to_string()]);
+        engine.change_hub().publish(change);
+    };
+    let ((), ran) = statements(&pool, settle(&engine, 1, publish)).await;
+    assert!(
+        !fails.load(Ordering::Relaxed),
+        "a statement was interrupted"
+    );
+    assert_eq!(executions(&ran), 1, "the query is executed alone: {ran:?}");
+    for (id, expected) in [("n1", 1), ("n2", 0)] {
+        let nobodys = save(&store, vec![comment(id, "p9", "u", false, "x")]);
+        let ((), ran) = statements(&pool, settle(&engine, 1, nobodys)).await;
+        assert_eq!(executions(&ran), expected, "{id}");
+    }
+}
+
 /// Exactly at a limit the read is still routed by row; one past it every
 /// change to the table it cannot hold wakes it. Neither misses a commit.
 #[tokio::test]
