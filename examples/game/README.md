@@ -736,7 +736,8 @@ one celld chose.
 Controls: WASD / stick move (predicted by `pit_step`, the Rust step as
 WASM), **Space** attack (120° cone, 2.2 m), **R** / click / RT fire the
 laser, **Z** / L3 (click the left stick) fire an impact charge in WebGPU,
-**Shift + X** / LT + L3 dig a tunnel with weapons holstered,
+**Shift + Z** fire a demolition charge, **Shift + X** / LT + L3 dig
+a tunnel with weapons holstered,
 **E** dash, **Q** jump, **V** first-person view, **O** debug
 overlay, **P** prediction, **G** server ghost (see the network panel
 under [Run](#run)).
@@ -903,8 +904,9 @@ within 22 m. The first solid surface stops the charge. Cover shields mobs,
 loose stones can lose their support and the laser shares the cooldown.
 
 **Demolition charges.** Press **Shift + Z** for one that is 40 times as
-strong, every five seconds. In first person (**V**) it goes off where you
-look, up to 22 metres away, so you can stand back. Stone and concrete need
+strong, every five seconds. It cuts a wider, deeper bowl and breaks ice
+and tunnel roofs out to about 5.3 m. In first person (**V**) it goes off
+where you look, up to 22 metres away, so you can stand back. Stone and concrete need
 it: a sword, a laser or bullets only chip them, and an impact charge blows
 out a crater. What weighs on a stone holds it in place: a drum of a temple
 that carries ten tonnes stays where a loose one is gone after two blows.

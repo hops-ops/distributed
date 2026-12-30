@@ -215,43 +215,47 @@ impl Excavation {
         ctx: PitRoomContext,
         mut supported: impl FnMut(usize) -> bool,
         at: [f32; 3],
+        radius: f32,
     ) -> bool {
         let [x, y, z] = at;
         if !at.into_iter().all(f32::is_finite) || field.size() != (SIDE, SIDE) {
             return false;
         }
         let base = field.samples();
-        let opened = self.gallery.blast(base, &self.empty, at);
+        // A demolition charge spreads further across the bed than into
+        // it. One pressure front reaches both the floor and the roof.
+        let reach = DEPTH * (radius / RADIUS).sqrt();
+        let opened = self.gallery.blast(base, &self.empty, at, radius, reach);
         let mut next = self.empty.clone();
         next.resize(POSTS, 0);
         let mut queue = VecDeque::new();
-        // A blast touches at most a 13 × 13 window, even in a mined room.
+        // Only visit posts inside the bounding square of the impact.
         let [cx, cy] = [x, y].map(|p| (p + arena::HALF + PASSAGE) / TERRAIN_CELL);
         let window = |c: f32| {
-            let extent = RADIUS / TERRAIN_CELL;
+            let extent = radius / TERRAIN_CELL;
             (c - extent).ceil() as usize..=((c + extent) as usize).min(SIDE - 1)
         };
         for i in window(cy).flat_map(|row| window(cx).map(move |col| row * SIDE + col)) {
             let h = base[i];
             let [a, b] = point(i);
             let d2 = (a - x).powi(2) + (b - y).powi(2);
-            if d2 > RADIUS * RADIUS || h == HOLE || supported(i) {
+            if d2 > radius * radius || h == HOLE || supported(i) {
                 continue;
             }
             // Adjacent columns share deposits of harder and softer soil.
             // They form torn lobes along the rim, with fine grain per voxel.
             let at = |p: f32| (p + arena::HALF) * (grid::CELL / ROOM_SIZE);
             let hardness = grid::noise(ctx.seed, 25115, (ctx.x, ctx.y), (at(a), at(b)), 1);
-            let horizontal = d2 / (RADIUS * RADIUS) * (0.88 + 0.36 * hardness);
+            let horizontal = d2 / (radius * radius) * (0.88 + 0.36 * hardness);
             // A slightly irregular fracture front through the full volume.
             // Compact remaining soil under gravity before relaxing the banks.
             let mut removed = 0u32;
             for layer in next[i]..LAYERS {
                 let top = h - f32::from(layer) * LAYER;
-                if top - LAYER < drainage::REEF_FLOOR || top < z - DEPTH {
+                if top - LAYER < drainage::REEF_FLOOR || top < z - reach {
                     break;
                 }
-                let vertical = (top - LAYER * 0.5 - z) / DEPTH;
+                let vertical = (top - LAYER * 0.5 - z) / reach;
                 let grit = grid::unit(grid::hash32((i as u32) * 32 + u32::from(layer)));
                 if horizontal + vertical * vertical < 0.84 + 0.23 * grit {
                     removed |= 1 << layer;
@@ -273,7 +277,7 @@ impl Excavation {
             let low = base[i] - f32::from(next[i]) * LAYER;
             for j in neighbours(i) {
                 let [a, b] = point(j);
-                if (a - x).powi(2) + (b - y).powi(2) > (RADIUS * 2.).powi(2)
+                if (a - x).powi(2) + (b - y).powi(2) > (radius + RADIUS).powi(2)
                     || base[j] == HOLE
                     || (base[i] - base[j]).abs() > RISE
                 {
@@ -310,7 +314,7 @@ impl Excavation {
         if !opened && (next == self.empty || next.iter().all(|&d| d == 0)) {
             return false;
         }
-        self.ruts.clear_under([x, y], RADIUS);
+        self.ruts.clear_under([x, y], radius);
         self.empty = next;
         true
     }
@@ -456,7 +460,16 @@ impl RoomMovement {
     /// Resolve a blast against the resident floor. The caller owns hit
     /// testing and publishes the resulting settled state.
     pub fn excavate(&mut self, at: [f32; 3]) -> bool {
-        if !border::mutable(self.context) || self.layout.pattern == CAVERN {
+        self.excavate_radius(at, RADIUS)
+    }
+
+    /// Settle a wider demolition crater in one pass before recomputing
+    /// water and support. Radius is in metres, resolved by the room.
+    pub fn excavate_radius(&mut self, at: [f32; 3], radius: f32) -> bool {
+        if !(RADIUS..=2. * RADIUS).contains(&radius)
+            || !border::mutable(self.context)
+            || self.layout.pattern == CAVERN
+        {
             return false;
         }
         let Some(field) = self.original.as_ref().or_else(|| self.ground.terrain()) else {
@@ -471,6 +484,7 @@ impl RoomMovement {
             ctx,
             border::pins(ctx, &self.layout, &self.sites, &mut self.borders),
             at,
+            radius,
         );
         if changed {
             self.set_floor(&prior_ruts, had_roofs);
@@ -620,19 +634,20 @@ mod tests {
             let mut room = RoomMovement::new(ctx);
             let seed = room.terrain();
             let mut prior = seed.clone();
-            for (x, y) in [
-                (0., 0.),
-                (1., 0.),
-                (1., 0.),
-                (2., 0.),
-                (0., 17.5),
-                (-18., -12.),
-                (9., 9.),
+            let wide = RADIUS + 2.4;
+            for (x, y, radius) in [
+                (0., 0., RADIUS),
+                (1., 0., RADIUS),
+                (1., 0., wide),
+                (2., 0., RADIUS),
+                (0., 17.5, wide),
+                (-18., -12., wide),
+                (9., 9., RADIUS),
             ] {
                 let Some((z, _)) = prior.surface(x, y) else {
                     continue;
                 };
-                room.excavate([x, y, z]);
+                room.excavate_radius([x, y, z], radius);
                 let packed = room.cuts().pack();
                 let cuts = Excavation::unpack(&packed).unwrap();
                 let now = room.terrain();

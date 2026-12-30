@@ -2,6 +2,7 @@
 //! longer. Only a direction travels upstream. The room resolves the first obstruction and the affected soil.
 use super::*;
 use crate::seams::PassageSoil;
+use rooms::earth::RADIUS;
 
 /// How much more is in a demolition charge. It reaches as many times further as
 /// the cube root of that.
@@ -177,7 +178,7 @@ impl MobPit {
                 mob.support.z + mob_height(mob.tier) * 0.5 - z,
             ];
             let distance = delta.iter().map(|d| d * d).sum::<f32>().sqrt();
-            let pressure = size * (1. - distance / (size * (rooms::earth::RADIUS + 0.7)));
+            let pressure = size * (1. - distance / (size * (RADIUS + 0.7)));
             if pressure <= 0. {
                 continue;
             }
@@ -198,7 +199,7 @@ impl MobPit {
         if let Some(bore) = bore {
             let prior = self.movement.cuts().clone();
             self.movement.set_cuts(bore.cuts);
-            self.finish_excavation(ctx, at, by, &prior);
+            self.finish_excavation(ctx, at, RADIUS, by, &prior);
         } else {
             if size > 1. {
                 self.city_changed |= self.city_damage.blast(&self.buildings, at, size);
@@ -226,34 +227,28 @@ impl MobPit {
         // absorb a direct hit without allowing a terrain cut.
         self.hit_street(ctx, at, 3);
         let prior = self.movement.cuts().clone();
-        let mut dug = self.movement.excavate(at);
-        if wider > 0. {
-            for [x, y] in [[1., 0.], [0., 1.], [-1., 0.], [0., -1.]] {
-                let on =
-                    |v: f32, way: f32| (v + wider * way).clamp(-movement::HALF, movement::HALF);
-                dug |= self.movement.excavate([on(at[0], x), on(at[1], y), at[2]]);
-            }
-        }
-        if !dug {
+        let radius = RADIUS + wider;
+        if !self.movement.excavate_radius(at, radius) {
             // Ice can give way over bedrock. Only support changes in that case.
-            if self.landscape.shatter(ctx, at, &self.movement) {
+            if self.landscape.shatter(ctx, at, radius, &self.movement) {
                 self.refresh_mob_supports();
             }
             return;
         }
-        self.finish_excavation(ctx, at, by, &prior);
+        self.finish_excavation(ctx, at, radius, by, &prior);
     }
 
     fn finish_excavation(
         &mut self,
         ctx: &mut Ctx<'_, Self>,
         at: [f32; 3],
+        radius: f32,
         by: Killer,
         prior: &rooms::earth::Excavation,
     ) {
         // Both ice and rubble need the old floor until they have compared
         // it to the new one. The collider swap refreshes all supports.
-        self.landscape.shatter(ctx, at, &self.movement);
+        self.landscape.shatter(ctx, at, radius, &self.movement);
         if let Some(ruin) = &mut self.ruin {
             ruin.undermine(ctx.colliders(), self.movement.ground(), by);
         }

@@ -697,6 +697,11 @@ The first strips away paving and grass and exposes the soil. Cut through a
 bank or reach the water table at −2 m and the connected hollow floods.
 You can walk down into a dry cut and swim out of a deep one.
 
+**Shift + Z** fires a demolition charge at the same target. Its horizontal
+reach is about 5.3 m compared with 2.85 m for a regular charge. The room
+cuts one bowl, then settles the banks and checks which roofs still have
+support. Ice over bedrock can break even when the bed stays put.
+
 In [Old Wood](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.0&toward=west&season=summer&hour=15&weather=fair&grass=lush),
 holster your weapon and press **Shift + X**. Walk down the ramp, switch
 to first person with **V** and aim straight ahead. A second **Shift + X**

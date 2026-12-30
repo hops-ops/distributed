@@ -87,16 +87,23 @@ impl Gallery {
 
     // An ordinary explosion can punch a skylight without changing the
     // floor, or break the floor seal and let a spring into the passage.
-    pub(super) fn blast(&mut self, base: &[f32], empty: &[u8], [x, y, z]: [f32; 3]) -> bool {
+    pub(super) fn blast(
+        &mut self,
+        base: &[f32],
+        empty: &[u8],
+        [x, y, z]: [f32; 3],
+        radius: f32,
+        depth: f32,
+    ) -> bool {
         let mut changed = false;
         self.0.retain(|&k, cap| {
             let i = k as usize;
             let [u, v] = point(i);
-            let span = 1. - ((u - x).powi(2) + (v - y).powi(2)) / RADIUS.powi(2);
+            let span = 1. - ((u - x).powi(2) + (v - y).powi(2)) / radius.powi(2);
             if span <= 0. {
                 return true;
             }
-            let reach = span.sqrt() * DEPTH;
+            let reach = span.sqrt() * depth;
             let (bottom, top) = cap.interval(base[i]);
             if cap.solid() && z + reach > bottom && z - reach < top {
                 *cap = Cap::default();
@@ -823,6 +830,33 @@ mod tests {
     }
 
     #[test]
+    fn demolition_reaches_the_diagonals_and_opens_a_roof_with_the_same_front() {
+        let impact = [0.; 3];
+        let wide = RADIUS + 2.4;
+        let mut room = hillside(|_, _| 0.);
+        assert!(!room.excavate_radius(impact, f32::NAN));
+        assert!(room.excavate_radius(impact, wide));
+        assert!(room.cuts().vertex_depth(0., 0.) > 1.6);
+        for x in [-3.5, 3.5] {
+            for y in [-3., 3.] {
+                let depth = room.cuts().vertex_depth(x, y);
+                assert!(depth > 0.3, "unbroken ridge at {x}, {y}: {depth}");
+            }
+        }
+
+        // A span 4.2 m diagonally from the detonation stays up under
+        // an ordinary charge. Only the wider blast can break through.
+        let mut bank = hillside(|_, _| 0.);
+        drill(&mut bank, [3., 3.], [-1., 0., 0.], false);
+        let roof = |m: &RoomMovement| m.ground().ground_at([-3., 3.], LAYER_SOIL);
+        assert!(roof(&bank).is_some());
+        assert!(bank.excavate(impact));
+        assert!(roof(&bank).is_some());
+        assert!(bank.excavate_radius(impact, wide));
+        assert!(roof(&bank).is_none());
+    }
+
+    #[test]
     fn the_same_drive_has_two_levels_after_restore_and_a_blast_can_open_a_skylight() {
         let mut room = RoomMovement::new(ROAD);
         drill(&mut room, [4.5, 4.5], [-1., 0., 0.], false);
@@ -854,11 +888,17 @@ mod tests {
         assert_eq!(floor_patch_from(&patch, roof.height)[0], roof.height);
         assert_eq!(floor_patch(&patch)[0], roof.height);
         assert!(!again.cuts().disturbed(from[0], from[1]));
+        assert_eq!(again.cuts().around(from[0], from[1]), [0; 4]);
         assert!(again.excavate([from[0], from[1], roof.height]));
         observe(ROAD, again.cuts().clone());
         assert_eq!(floor_patch(&patch)[0], floor);
         observe(ROAD, Excavation::default());
         assert!(again.cuts().disturbed(from[0], from[1]));
+        assert!(again
+            .cuts()
+            .around(from[0], from[1])
+            .into_iter()
+            .all(|n| n > 20));
         assert!(again.ground().ground_at(from, LAYER_SOIL).is_none());
         assert_eq!(ground(again.ground(), from[0], from[1]).0, floor);
         assert!(again.dry.contains(from));
