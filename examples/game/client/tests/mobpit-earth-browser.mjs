@@ -34,7 +34,9 @@ async function join(h, name, late = false) {
 			return send(input, dt);
 		};
 		pit.on('blast', b => shots.push(b));
-		const cuts = () => client.render().find(row => !row.stale && row.kind === 4 && row.zoneId === pit.room())?.fields.earth;
+		// The ground, map and prediction caches take their bytes from the
+		// latest replica. Other players render on an older timeline.
+		const cuts = () => client.authority?.replica.entities().find(row => row.kind === 4)?.fields.earth;
 		const chart = () => {
 			const { roomX, roomY } = pit.hello();
 			return JSON.parse(renderer.chartSurvey()).find(t => t.x === roomX && t.y === roomY);
@@ -79,6 +81,15 @@ async function checkCharges(page, expected) {
 	const current = await page.evaluate(() => window.earth.sent.frames);
 	await page.waitForFunction(start => window.earth.sent.frames >= start + 16, current);
 	assert.equal(await page.evaluate(() => window.earth.sent.charges), expected);
+}
+
+async function checkDelayedSnapshot(page, expected) {
+	await page.waitForFunction(bytes => {
+		const { client, pit } = window.mobpit;
+		const row = client.render().find(r => !r.stale && r.kind === 4 && r.zoneId === pit.room());
+		const cuts = row?.fields.earth;
+		return cuts?.length === bytes.length && cuts.every((v, i) => v === bytes[i]);
+	}, expected);
 }
 
 test('orbit and first-person charges cut the same road for both players', { timeout: 2 * timeout }, async () => {
@@ -179,6 +190,7 @@ test('a blast stays in its own room through a real handoff and return', { timeou
 		const saved = await page.evaluate(() => window.earth.survey());
 		assert.ok(saved.cuts.length > 0);
 		assert.equal(saved.shots.length, 1);
+		await checkDelayedSnapshot(page, saved.cuts);
 		// Sample the movement Wasm, which has its own terrain cache. A room
 		// report can be identical even if the predictor applied it twice.
 		const predictedFloor = () => page.evaluate(async () => {
@@ -214,7 +226,8 @@ test('a blast stays in its own room through a real handoff and return', { timeou
 					&& client.predictor.active && !!window.earth.survey();
 			}, target);
 			const actual = await page.evaluate(() => window.earth.survey());
-			assert.deepEqual(actual, target === road ? saved : { cuts: [], posts: [], shots: saved.shots });
+			assert.deepEqual(actual, target === road ? saved : { cuts: [], posts: [], roofs: [], shots: saved.shots });
+			await checkDelayedSnapshot(page, actual.cuts);
 		}
 		assert.equal(await predictedFloor(), floor, 'the returning predictor applies the crater once');
 		assert.deepEqual(errors, []);
