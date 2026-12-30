@@ -1,5 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 function compare(rounds, series, blocks) {
 	const values = i => rounds.flatMap(pair => pair[i][series] ?? []).sort((a, b) => a - b);
@@ -24,7 +25,8 @@ function compare(rounds, series, blocks) {
 // the image, timing trace and JSON always describe one particular run.
 export function comparisons(reports) {
 	const scenes = new Map();
-	for (const before of reports.filter(r => r.build === 'before')) {
+	const baselines = reports.filter(r => r.build === 'before');
+	for (const before of baselines) {
 		const { name, round } = before;
 		const candidates = reports.filter(r => r.build === 'after' && r.name === name && r.round === round);
 		if (!candidates.length) throw new Error('Missing comparison for ' + name);
@@ -48,9 +50,15 @@ export function comparisons(reports) {
 			.some(key => r.binary?.[key] !== rounds[0][i].binary?.[key]))) {
 			throw new Error('Renderer changed across rounds for ' + name);
 		}
+		// A valid pair can compare different sampling modes on the same
+		// binary. Pool only repeats of those exact settings on each side.
+		if (rounds.length && pair.some((r, i) => !isDeepStrictEqual(r.settings, rounds[0][i].settings))) {
+			throw new Error('Renderer settings changed across rounds for ' + name);
+		}
 		rounds.push(pair);
 		scenes.set(name, rounds);
 	}
+	if (reports.length !== 2 * baselines.length) throw new Error('Missing baseline for an unmatched comparison');
 	return Array.from(scenes, ([name, rounds]) => ({
 		name, rounds,
 		gpuMs: compare(rounds, 'gpuMs', 'blockMs'),

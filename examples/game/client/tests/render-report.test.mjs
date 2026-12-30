@@ -23,10 +23,23 @@ test('the scene table pools unsorted timings and pairs blocks within each round'
 
 test('repeated comparisons need exactly one candidate for the same recorded view', () => {
 	assert.throws(() => comparisons([a]), /Missing/);
+	assert.throws(() => comparisons([a, b, { ...b, round: 2 }]), /Missing baseline/);
 	assert.throws(() => comparisons([a, b, a]), /Duplicate/);
 	assert.throws(() => comparisons([a, b, b]), /Duplicate/);
 	assert.throws(() => comparisons([a, { ...b, inputs: 'different' }]), /Different/);
 	assert.throws(() => comparisons([a, b, ...[a, b].map(r => ({ ...r, round: 2, inputs: 'changed' }))]), /Different/);
+});
+
+test('different modes can share a binary but each side must keep its mode across rounds', () => {
+	const aa = { ...a, settings: { quality: 'high', temporal: 'off' } };
+	const bb = { ...b, settings: { quality: 'high', temporal: 'upscale' } };
+	const second = [{ ...aa, round: 2 }, { ...bb, round: 2, settings: { temporal: 'upscale', quality: 'high' } }];
+	assert.equal(comparisons([aa, bb, ...second])[0].rounds.length, 2);
+	for (const arm of [0, 1]) {
+		const changed = structuredClone(second);
+		changed[arm].settings.quality = 'medium';
+		assert.throws(() => comparisons([aa, bb, ...changed]), /settings changed/);
+	}
 });
 
 test('comparisons keep timing conditions and each renderer binary fixed', () => {
