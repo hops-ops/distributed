@@ -353,10 +353,12 @@ impl DryCuts {
         let mut bed = terrain.clone();
         for (i, h) in bed.heights.iter_mut().enumerate() {
             if cut[i] != NATURAL {
-                if self.shelf.as_ref().is_some_and(|s| s[i] != NATURAL) {
-                    *h = metres(cut[i]);
-                } else if self.pools.get(i) == NATURAL {
+                // An isolated intermediate deck can sit below sea level.
+                // Until a pool reaches it, clip the entire column away.
+                if self.pools.get(i) == NATURAL {
                     *h = 0.;
+                } else if self.shelf.as_ref().is_some_and(|s| s[i] != NATURAL) {
+                    *h = metres(cut[i]);
                 }
             }
         }
@@ -981,6 +983,9 @@ mod tests {
             heights: original.clone(),
         };
         terrain.heights[C] -= cuts.depth(C);
+        let sealed = DryCuts::survey(&cuts, &original);
+        assert!(sealed.sealed(C));
+        assert_eq!(sealed.water_bed(&terrain).heights[C], 0.);
         assert_eq!(mm(dry.water_bed(&terrain).heights[C]), -1280);
         let shelves = dry.shelf_layers(&terrain.heights);
         assert_eq!(&shelves[2 * C..2 * C + 2], &[25, 50]);

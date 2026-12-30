@@ -25,6 +25,7 @@ test('a pond clips against the slab over the tunnel and falls to the floor only 
 	const pool = new Map([[12, -0.48]]);
 	cut.shelves = new Uint8Array(2 * cut.layers.length);
 	cut.shelves.set([25, 40], 2 * 12);
+	assert.equal(excavation(original, cut).shore.heights[12], 0, 'an isolated low slab cannot draw the tide');
 	const intact = excavation(original, cut, pool);
 	assert.equal(intact.bed.heights[12], -5);
 	assert.equal(intact.shore.heights[12], -1);

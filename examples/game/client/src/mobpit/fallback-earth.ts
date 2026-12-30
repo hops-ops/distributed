@@ -35,11 +35,12 @@ export function excavation(original: RoomTerrain, survey: EarthSurvey, pools: Po
 	const shore = !shelves.length && !layers.some(d => d < 0) ? bed : {
 		...bed,
 		heights: heights.map((h, i) => {
+			if (layers[i]! < 0 && !pools.has(i)) return 0;
 			// A pond can sit on the roof of a dry gallery. Keep the
 			// clipping surface on that roof while the floor stays below.
 			const top = shelves[2 * i + 1];
 			if (top) return Math.fround(h + Math.fround(layer * top));
-			return layers[i]! < 0 && !pools.has(i) ? 0 : h;
+			return h;
 		})
 	};
 	return { bed, shore, tiles, layer };
