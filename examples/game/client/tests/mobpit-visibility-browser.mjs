@@ -40,10 +40,17 @@ async function canvas(t) {
 	return page;
 }
 
-test('a one-pixel opening in an odd-sized depth map keeps the matching instance', async t => {
+test('a one-pixel opening in an odd-sized depth map keeps the matching instance',
+	t => depthOpening(t, [97, 59], false));
+test('four fused mips match the source footprint and feed the remaining odd reductions',
+	t => depthOpening(t, [96, 64], true));
+test('a bounded pyramid keeps a large box when four corners miss its interior',
+	t => depthOpening(t, [96, 64], true, true));
+
+async function depthOpening(t, size, fused, bounded = false) {
 	const page = await canvas(t);
 	const source = name => readFile(new URL('../../../../distributed_game_three/src/gpu/visibility/' + name + '.wgsl', import.meta.url), 'utf8');
-	const result = await page.evaluate(async ([depthSource, selection]) => {
+	const result = await page.evaluate(async ({ shaders: [depthSource, selection], size, fused, bounded }) => {
 		const adapter = await navigator.gpu.requestAdapter();
 		const device = await adapter.requestDevice();
 		device.pushErrorScope('validation');
@@ -51,9 +58,8 @@ test('a one-pixel opening in an odd-sized depth map keeps the matching instance'
 		const compute = (entryPoint, shader = module) =>
 			device.createComputePipelineAsync({ layout: 'auto', compute: { entryPoint, module: shader } });
 		const [first, reduce, select] = await Promise.all([
-			compute('first'), compute('reduce'), compute('main', device.createShaderModule({ code: selection }))
+			compute(fused ? 'first_four' : 'first'), compute('reduce'), compute('main', device.createShaderModule({ code: selection }))
 		]);
-		const size = [97, 59];
 		const depth = device.createTexture({
 			size, format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
 		});
@@ -66,7 +72,7 @@ test('a one-pixel opening in an odd-sized depth map keeps the matching instance'
 			depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' }
 		});
 		const [width, height] = size.map(n => n >> 1);
-		const levels = Math.floor(Math.log2(width)) + 1;
+		const levels = bounded ? 4 : Math.floor(Math.log2(width)) + 1;
 		const pyramid = device.createTexture({
 			size: [width, height], format: 'r32float', mipLevelCount: levels,
 			usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC
@@ -78,6 +84,7 @@ test('a one-pixel opening in an odd-sized depth map keeps the matching instance'
 			box(0,0,.1,.05), box(0,0,.8,.012), box(1.8,0,.2,.08),
 			box(-.8,.8,.7,.03), box(0,0,.01,.03), box(.99,-.99,.8,.01)
 		];
+		if (bounded) boxes.push(box(0,0,.66,.33));
 		const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC;
 		const allocate = (size, usage = storage) => device.createBuffer({ size, usage: usage | GPUBufferUsage.COPY_DST });
 		const frame = allocate(96, GPUBufferUsage.UNIFORM);
@@ -90,14 +97,16 @@ test('a one-pixel opening in an odd-sized depth map keeps the matching instance'
 		device.queue.writeBuffer(ids, 0, new Uint32Array(boxes.map((_, i) => i + 1)));
 		const visible = allocate(boxes.length * 4);
 		const command = allocate(32, storage | GPUBufferUsage.INDIRECT);
-		const output = allocate(128, GPUBufferUsage.MAP_READ);
+		// Row zero holds counters and instance IDs. The four tile levels
+		// each fit in a 256-byte row and sum to less than twice the base height.
+		const output = allocate(256 * (1 + height * 2), GPUBufferUsage.MAP_READ);
 		const bindings = device.createBindGroup({
 			layout: select.getBindGroupLayout(0),
 			entries: [...[frame, regions, ids, visible, command].map((buffer, binding) => ({ binding, resource: { buffer } })),
 				{ binding: 5, resource: pyramid.createView() }]
 		});
 		const results = [];
-		for (const hole of [undefined, [48, 29], [96, 58]]) {
+		for (const hole of [undefined, [width, height], size.map(n => n - 1)]) {
 			device.queue.writeBuffer(command, 0, new Uint32Array([36, 0, 0, 0, 0, 0, boxes.length, 0]));
 			const encoder = device.createCommandEncoder();
 			const draw = encoder.beginRenderPass({
@@ -113,16 +122,20 @@ test('a one-pixel opening in an odd-sized depth map keeps the matching instance'
 			draw.end();
 			const pass = encoder.beginComputePass();
 			let previous = depth.createView();
-			for (let i = 0; i < levels; i++) {
-				const dest = pyramid.createView({ baseMipLevel: i, mipLevelCount: 1 });
+			for (let i = 0; i < levels;) {
+				const span = i === 0 && fused ? 4 : 1;
+				const outputs = Array.from({ length: span }, (_, j) =>
+					pyramid.createView({ baseMipLevel: i + j, mipLevelCount: 1 }));
 				const step = i ? reduce : first;
 				pass.setPipeline(step);
 				pass.setBindGroup(0, device.createBindGroup({
 					layout: step.getBindGroupLayout(0),
-					entries: [{ binding: Number(i > 0), resource: previous }, { binding: 2, resource: dest }]
+					entries: [{ binding: Number(i > 0), resource: previous },
+						...outputs.map((resource, j) => ({ binding: j + 2, resource }))]
 				}));
 				pass.dispatchWorkgroups(Math.ceil(Math.max(1, width >> i) / 8), Math.ceil(Math.max(1, height >> i) / 8));
-				previous = dest;
+				previous = outputs.at(-1);
+				i += span;
 			}
 			pass.end();
 			const cull = encoder.beginComputePass();
@@ -132,13 +145,33 @@ test('a one-pixel opening in an odd-sized depth map keeps the matching instance'
 			cull.end();
 			encoder.copyBufferToBuffer(command, 0, output, 0, 32);
 			encoder.copyBufferToBuffer(visible, 0, output, 32, boxes.length * 4);
-			encoder.copyTextureToBuffer({ texture: pyramid, mipLevel: levels - 1 }, { buffer: output, offset: 100 }, [1, 1]);
+			if (!bounded) encoder.copyTextureToBuffer({ texture: pyramid, mipLevel: levels - 1 }, { buffer: output, offset: 100 }, [1, 1]);
+			if (fused) {
+				let row = 1;
+				for (let i = 0; i < 4; i++) {
+					encoder.copyTextureToBuffer({ texture: pyramid, mipLevel: i },
+						{ buffer: output, offset: row * 256, bytesPerRow: 256 }, [width >> i, height >> i]);
+					row += height >> i;
+				}
+			}
 			device.queue.submit([encoder.finish()]);
 			await output.mapAsync(GPUMapMode.READ);
 			const data = output.getMappedRange();
 			const words = new Uint32Array(data);
+			const pixels = new Float32Array(data);
+			if (fused) {
+				let row = 1;
+				for (let i = 0; i < 4; i++) {
+					for (let y = 0; y < (height >> i); y++, row++) {
+						for (let x = 0; x < (width >> i); x++) {
+							const open = hole && x === (hole[0] >> (i + 1)) && y === (hole[1] >> (i + 1));
+							if (pixels[row * 64 + x] !== (open ? 1 : .25)) throw new Error(`Wrong depth at mip ${i}, ${x},${y}`);
+						}
+					}
+				}
+			}
 			results.push({
-				root: new Float32Array(data)[25], hidden: words[5], ids: Array.from(words.slice(8, 8 + words[1])).sort()
+				root: pixels[25], hidden: words[5], ids: Array.from(words.slice(8, 8 + words[1])).sort()
 			});
 			output.unmap();
 		}
@@ -146,18 +179,23 @@ test('a one-pixel opening in an odd-sized depth map keeps the matching instance'
 		if (error) throw new Error(error.message);
 		device.destroy();
 		return results;
-	}, await Promise.all([source('depth'), source('select')]));
+	}, { size, fused, bounded, shaders: await Promise.all([source('depth'), source('select')]) });
+	if (bounded) {
+		// There is no single root, and the wide instance is never rejected.
+		assert.deepEqual(result.map(r => r.ids), [[1, 5, 7], [1, 2, 5, 7], [1, 5, 6, 7]]);
+		return;
+	}
 	assert.deepEqual(result, [
 		{ root: .25, hidden: 3, ids: [1, 5] },
 		{ root: 1, hidden: 2, ids: [1, 2, 5] },
 		{ root: 1, hidden: 2, ids: [1, 5, 6] }
 	]);
-});
+}
 
 test('Kestrel ridge occlusion preserves the exhaustive draw with the camera held still',
 	{ timeout: 180_000 }, async t => {
 	const page = await canvas(t);
-	const { culled, full, changed, turned, info } = await page.evaluate(async ({ zone, world }) => {
+	const { culled, full, changed, turned, dispatches, info } = await page.evaluate(async ({ zone, world }) => {
 		const glue = await import('/mobpit_renderer.js');
 		await glue.default();
 		const view = await glue.PitRenderer.mount(document.querySelector('canvas'), false, 0, true);
@@ -185,9 +223,20 @@ test('Kestrel ridge occlusion preserves the exhaustive draw with the camera held
 		const a = await draw(true);
 		// Hold the image for a second frame, then make a large camera
 		// turn. The first frame after it must already have the new list.
-		view.render(0);
-		view.setCamera(.13, 1.38, 9);
-		view.render(0);
+		const dispatches = [];
+		const compute = GPUComputePassEncoder.prototype;
+		const dispatch = compute.dispatchWorkgroups;
+		compute.dispatchWorkgroups = function (...args) {
+			if (this.label === 'Farthest depth') dispatches.push(args.slice(0, 2));
+			return dispatch.apply(this, args);
+		};
+		try {
+			view.render(0);
+			view.setCamera(.13, 1.38, 9);
+			view.render(0);
+		} finally {
+			compute.dispatchWorkgroups = dispatch;
+		}
 		const selected = await view.readback();
 		view.setLod(false);
 		view.render(0);
@@ -195,11 +244,12 @@ test('Kestrel ridge occlusion preserves the exhaustive draw with the camera held
 		view.setCamera(-Math.PI / 2, 1.38, 9);
 		const b = await draw(false);
 		return { culled: a.stats, full: b.stats, changed: difference(a.pixels, b.pixels),
-			turned: difference(selected, exhaustive), info: view.info() };
+			turned: difference(selected, exhaustive), dispatches, info: view.info() };
 	}, { zone: AIRFIELD_ZONE, world: PIT_WORLD });
 	const [patches, land, trees, forest, hidden, sample] = culled;
 	t.diagnostic(JSON.stringify({ culled, full, changed, turned }));
 	assert.ok(sample > 0, info);
+	assert.deepEqual(dispatches, [[32, 18]], 'only the turn needs a single 16×16 tile dispatch');
 	assert.ok(land > 0 && land < patches);
 	assert.ok(forest > 0 && forest < trees);
 	assert.ok(hidden > 0 && forest + hidden < trees);

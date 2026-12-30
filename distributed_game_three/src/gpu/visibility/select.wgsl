@@ -39,6 +39,8 @@ fn hidden(lo: vec2<f32>, hi: vec2<f32>, nearest: f32) -> bool {
     let cells = textureDimensions(depths, level);
     let first = min(cells - 1u, vec2<u32>(a * vec2<f32>(cells)));
     let last = min(cells - 1u, vec2<u32>(b * vec2<f32>(cells)));
+    // A truncated pyramid can leave a large rectangle spanning unsampled
+    // interior cells. Four corners alone cannot prove that box is hidden.
     if any(last > first + 1u) { return false; }
     let row0 = max(textureLoad(depths, first, level).x,
                    textureLoad(depths, vec2(last.x,first.y), level).x);

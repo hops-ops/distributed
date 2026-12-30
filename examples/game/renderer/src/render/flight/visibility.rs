@@ -65,7 +65,9 @@ impl Visibility {
                 view_formats: &[],
             })
             .create_view(&Default::default());
-        let depth = DepthPyramid::new(device, &target, extent)
+        // Four levels cover distant trees with one dispatch. Very close
+        // crowns spanning more than two cells per axis stay visible.
+        let depth = DepthPyramid::with_max_levels(device, &target, extent, 4)
             .await
             .map_err(error)?;
         let forest = InstanceSelector::new(renderer, forest, 4, fir.len() as u32, Some(&depth))

@@ -28,7 +28,7 @@ fn pipeline(device: &Device, module: &ShaderModule, entry: &str) -> ComputePipel
     })
 }
 
-struct Level {
+struct Reduction {
     bindings: BindGroup,
     groups: [u32; 2],
 }
@@ -38,8 +38,8 @@ struct Level {
 /// Neighbour cells overlap at odd reductions so uncovered pixels survive.
 pub struct DepthPyramid {
     first: ComputePipeline,
-    reduce: ComputePipeline,
-    levels: Vec<Level>,
+    reduce: Option<ComputePipeline>,
+    steps: Vec<Reduction>,
     view: TextureView,
 }
 
@@ -55,21 +55,48 @@ impl DepthPyramid {
         depth: &TextureView,
         extent: [u32; 2],
     ) -> Result<Self, GpuError> {
-        if extent
-            .iter()
-            .any(|&n| n == 0 || n > device.limits().max_texture_dimension_2d)
+        Self::with_max_levels(device, depth, extent, u32::MAX).await
+    }
+
+    /// Build at most `max_levels` mips for a batch of small instances.
+    /// If the last mip cannot cover an entire projected box in four
+    /// samples, [`InstanceSelector`] keeps that instance visible.
+    ///
+    /// # Errors
+    ///
+    /// Rejects zero levels and the same invalid inputs as [`Self::new`].
+    pub async fn with_max_levels(
+        device: &Device,
+        depth: &TextureView,
+        extent: [u32; 2],
+        max_levels: u32,
+    ) -> Result<Self, GpuError> {
+        let limits = device.limits();
+        if max_levels == 0
+            || extent
+                .iter()
+                .any(|&n| n == 0 || n > limits.max_texture_dimension_2d)
         {
             return Err(GpuError("Invalid depth pyramid size".into()));
         }
+        let [width, height] = extent.map(|n| (n / 2).max(1));
+        let count = (width.max(height).ilog2() + 1).min(max_levels);
+        // Only complete 16×16 source tiles reduce independently. A view
+        // can start at any mip, so use the general kernel whenever its
+        // actual dimensions cannot be proven from the parent texture.
+        let attachment = depth.texture();
+        let fused = count >= 4
+            && limits.max_storage_textures_per_shader_stage >= 4
+            && attachment.mip_level_count() == 1
+            && extent == [attachment.width(), attachment.height()]
+            && extent.iter().all(|n| n.is_multiple_of(16));
         device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Farthest depth"),
             source: ShaderSource::Wgsl(include_str!("visibility/depth.wgsl").into()),
         });
-        let first = pipeline(device, &module, "first");
-        let reduce = pipeline(device, &module, "reduce");
-        let [width, height] = extent.map(|n| (n / 2).max(1));
-        let count = width.max(height).ilog2() + 1;
+        let first = pipeline(device, &module, if fused { "first_four" } else { "first" });
+        let mut reduce = None;
         let texture = device.create_texture(&TextureDescriptor {
             label: Some("Farthest depth"),
             size: wgpu::Extent3d {
@@ -85,31 +112,41 @@ impl DepthPyramid {
             view_formats: &[],
         });
         let mut source = depth.clone();
-        let mut levels = Vec::with_capacity(count as usize);
-        for mip in 0..count {
-            let output = texture.create_view(&TextureViewDescriptor {
-                base_mip_level: mip,
-                mip_level_count: Some(1),
-                ..Default::default()
-            });
-            let stage = if mip == 0 { &first } else { &reduce };
+        let mut steps = Vec::new();
+        let mut mip = 0;
+        while mip < count {
+            let stage = if mip == 0 {
+                &first
+            } else {
+                reduce.get_or_insert_with(|| pipeline(device, &module, "reduce"))
+            };
+            let span = if mip == 0 && fused { 4 } else { 1 };
+            let outputs: Vec<_> = (mip..mip + span)
+                .map(|level| {
+                    texture.create_view(&TextureViewDescriptor {
+                        base_mip_level: level,
+                        mip_level_count: Some(1),
+                        ..Default::default()
+                    })
+                })
+                .collect();
+            let mut entries = vec![BindGroupEntry {
+                binding: u32::from(mip != 0),
+                resource: BindingResource::TextureView(&source),
+            }];
+            entries.extend(outputs.iter().enumerate().map(|(i, view)| BindGroupEntry {
+                binding: 2 + i as u32,
+                resource: BindingResource::TextureView(view),
+            }));
             let bindings = device.create_bind_group(&BindGroupDescriptor {
                 label: Some("Reduce depth"),
                 layout: &stage.get_bind_group_layout(0),
-                entries: &[
-                    BindGroupEntry {
-                        binding: u32::from(mip != 0),
-                        resource: BindingResource::TextureView(&source),
-                    },
-                    BindGroupEntry {
-                        binding: 2,
-                        resource: BindingResource::TextureView(&output),
-                    },
-                ],
+                entries: &entries,
             });
             let groups = [width, height].map(|n| (n >> mip).max(1).div_ceil(8));
-            levels.push(Level { bindings, groups });
-            source = output;
+            steps.push(Reduction { bindings, groups });
+            source = outputs[span as usize - 1].clone();
+            mip += span;
         }
         if let Some(err) = device.pop_error_scope().await {
             return Err(GpuError(format!("Depth pyramid: {err}")));
@@ -117,7 +154,7 @@ impl DepthPyramid {
         Ok(Self {
             first,
             reduce,
-            levels,
+            steps,
             view: texture.create_view(&Default::default()),
         })
     }
@@ -128,21 +165,13 @@ impl DepthPyramid {
             label: Some("Farthest depth"),
             timestamp_writes: None,
         });
-        for (
-            mip,
-            Level {
-                bindings,
-                groups: [x, y],
-            },
-        ) in self.levels.iter().enumerate()
-        {
-            if mip == 0 {
-                pass.set_pipeline(&self.first);
-            } else if mip == 1 {
-                pass.set_pipeline(&self.reduce);
+        pass.set_pipeline(&self.first);
+        for (i, step) in self.steps.iter().enumerate() {
+            if let (1, Some(reduce)) = (i, &self.reduce) {
+                pass.set_pipeline(reduce);
             }
-            pass.set_bind_group(0, bindings, &[]);
-            pass.dispatch_workgroups(*x, *y, 1);
+            pass.set_bind_group(0, &step.bindings, &[]);
+            pass.dispatch_workgroups(step.groups[0], step.groups[1], 1);
         }
     }
 
