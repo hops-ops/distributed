@@ -56,9 +56,8 @@ without relationships in its selection, filter or policy, its rows are keyed
 by text or integers (with the causal protocol on, by a normalized client
 identity), and its live mode is `snapshot`. Every other read executes for each
 change to one of its tables, as does a routed read when the change does not
-say which rows it wrote: a Postgres notification from another process, a
-projection rebuild, or changes missed by a receiver that lagged. A client's
-`where` does not narrow the routing.
+say which rows it wrote: a projection rebuild, or changes missed by a receiver
+that lagged. A client's `where` does not narrow the routing.
 
 A read woken for its own rows executes at once, then at most every 25ms while
 changes keep coming. A change that no claim value singles reads out for wakes
@@ -66,11 +65,42 @@ every read under the policy, and is debounced for 100ms first: the role has no
 row policy, the policy admits the row to everyone or compares claims other
 than with `=`, or the change does not say which rows it wrote.
 
-A repository publishes a commit in the same task that makes it, so a caller
-that goes away meanwhile hides nothing from live reads. Two kinds of write do
-stay hidden until a later change wakes the read: one by another process or by
-plain SQL that nothing forwards to the engine's change stream, and a commit
-whose acknowledgement was lost with its connection.
+### How a commit reaches the engine
+
+Every transaction of a repository that changes read models writes one entry to
+the table `distributed_read_model_changes`: the rows it wrote, as JSON. The
+entry commits with them, so the database says what changed, and nothing that
+happens to the process afterwards can lose it.
+
+The process that commits publishes the change to its own live reads at once.
+Every process that listens (`read_model_changes()`) also follows the table and
+publishes what it has not published itself: commits of other processes, and
+its own whose acknowledgement was lost with the connection. A change is
+published once, by whichever comes first; what one look at the table finds is
+published as one change.
+
+- **Postgres.** An insert into the table notifies the followers, which then
+  read it. A look finds every entry that has become visible since the last
+  one, whatever its position, so a transaction that commits late is neither
+  waited for nor passed over. If notifications do not arrive (a transaction
+  pooler does not pass them on), it looks every 5 seconds. Following takes one
+  connection per process, beside the pool.
+- **SQLite.** Processes that share a file look every 100ms. An in-memory
+  database belongs to one repository and is not followed.
+
+The last 65,536 entries are kept, and on Postgres also those since the oldest
+transaction still writing began. A follower that needs an entry already
+deleted, and one that has just started, publishes an empty change instead:
+anything may have changed, so every live read executes. An entry leaves out
+values longer than 1,024 bytes; a policy that compares such a column is left
+to the database.
+
+Plain SQL and migrations that change a read model write no entry by
+themselves. Announce them in the same transaction, by table:
+
+```sql
+INSERT INTO distributed_read_model_changes (change) VALUES ('{"tables":["todos"]}');
+```
 
 ## Failed live executions
 
