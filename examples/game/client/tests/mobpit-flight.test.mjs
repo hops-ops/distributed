@@ -26,6 +26,21 @@ test('a seated pilot has independent pitch, roll and throttle on either aircraft
 	assert.deepEqual(flightAxes(2, new Set(), pad, { x: -.4, y: .2 }), { mx: -51, my: 64, pitch: .2, power: .5 });
 });
 
+test('the cold seat offers power and a takeoff pull can be released before a loop', () => {
+	for (const pad of [false, true]) {
+		const control = pad ? 'RT' : 'W';
+		for (const slot of [1, 2]) {
+			const s = { slot, phase: 2, speed: 0, door: 0 };
+			assert.equal(guidance(s, pad)[0], control);
+			assert.equal(guidance({ ...s, door: -slot }, pad)[0], pad ? 'X' : 'R');
+		}
+		const climbing = { slot: 2, phase: 3, air: true, airspeed: 24, pitch: .29, rpm: 1, power: 1, climb: 6, height: 12 };
+		assert.match(guidance(climbing, pad)[1], /level off/);
+		for (const change of [{ slot: 1 }, { rotating: true }, { pitch: 0 }, { airspeed: 39 }])
+			assert.doesNotMatch(guidance({ ...climbing, ...change }, pad)[1], /level off/);
+	}
+});
+
 test('the airborne timer carries stick travel through a loop without arming the door meter', () => {
 	const instruments = new Uint8Array(12);
 	const data = new DataView(instruments.buffer);

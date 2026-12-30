@@ -60,7 +60,7 @@ export function guidance(s: Instruments, pad: boolean, route: Course | undefined
 	if (s.phase === 1) return ['', 'Boarding'];
 	const blocked = !s.air && s.speed < .42 && s.door < 0;
 	if (s.phase === 2 && blocked) return [pad ? 'X' : 'R', 'Door blocked   ·   Start to reposition'];
-	if (s.phase === 2) return [pad ? 'X' : 'R', heli ? 'Start turbine' : 'Start engine'];
+	if (s.phase === 2) return [lift, heli ? 'Hold to start and lift off' : 'Hold to start and accelerate'];
 	if (s.phase === 4) return ['', 'Shutting down'];
 	if (s.phase === 5) return ['', 'Climbing out'];
 	if (s.phase === 6) return ['', 'Impact   ·   Returning to the field'];
@@ -101,6 +101,10 @@ export function guidance(s: Instruments, pad: boolean, route: Course | undefined
 		if (s.height < (heli ? 3.5 : 8) && s.climb < -5.1) return [heli ? lift : pull, heli ? 'Arrest descent' : 'Flare'];
 		const approach = route && approachHint(s, route, pad);
 		if (approach) return approach;
+		// With digital pitch, the same full pull used for rotation can
+		// lead straight into a loop. Show how to level before entry speed.
+		if (!heli && s.climb > 3 && s.pitch > .15 && s.height < 32 && s.power > .55 && s.airspeed < 38)
+			return ['', pad ? 'Center stick to level off' : 'Release pitch to level off'];
 		if (!heli && s.height < 28 && s.climb < -0.6 && s.speed < 43) {
 			return [pad ? 'LT + L ↑' : 'S + ↑', 'Reduce power to land'];
 		}
