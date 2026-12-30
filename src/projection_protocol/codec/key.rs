@@ -254,14 +254,6 @@ pub(super) fn row_value_from_graphql_json(
             }
             _ => typed_value_from_json(schema, column, value)?,
         },
-        // SQLite's JSON1 extension exposes BOOLEAN-affinity columns as the
-        // lossless integer values 0/1. Accept exactly those private evidence
-        // representations in addition to native JSON booleans.
-        ColumnType::Boolean => match value.as_i64() {
-            Some(0) => TypedKeyValue::Boolean(false),
-            Some(1) => TypedKeyValue::Boolean(true),
-            _ => typed_value_from_json(schema, column, value)?,
-        },
         _ => typed_value_from_json(schema, column, value)?,
     };
 

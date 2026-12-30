@@ -15,7 +15,7 @@ use distributed::microsvc::{
     CausalProjectorContext, HandlerError, Routes, Service, Session, ROLE_KEY,
 };
 use distributed::projection_protocol::ProjectionChangeRetention;
-use distributed::read_model::{ReadModel, RelationalReadModel};
+use distributed::read_model::{ReadModel, ReadModelChange, RelationalReadModel};
 use futures_util::{stream::BoxStream, SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1229,6 +1229,46 @@ pub async fn resumed_suffix_coalesces_delete_recreate_and_repeated_upserts(db: D
     );
 }
 
+/// What a frame replays tells how its subscriber got there. Reading again
+/// from there is no news; the next commit is, and replays only itself.
+pub async fn a_replay_is_told_once(db: Db) {
+    let ProtocolFixture {
+        repository,
+        bus,
+        engine,
+    } = protocol_fixture_with_retention(db, 10).await;
+    let title = "causal row";
+    project_item_with_id(&repository, &bus, 2, "other", "another row").await;
+    let first_row =
+        "subscription { causal_query_views(order_by: [{ title: desc }], limit: 1) { title } }";
+    let mut stream = engine.execute_stream(&user_session(), Request::new(first_row));
+    let initial = next_wire_frame(&mut stream).await;
+    let cursors = assert_live_frame(&initial, "causal_query_views", title, "2", false);
+    drop(stream);
+    delete_item_with_id(&repository, &bus, 3, "other").await;
+
+    let mut stream =
+        engine.execute_stream(&user_session(), request_with_resume(first_row, cursors));
+    let replayed = |frame: &Value| {
+        let snapshot = &distributed_envelope(frame)["snapshot"];
+        let count = |evidence: &str| snapshot[evidence].as_array().map(Vec::len);
+        (count("records"), count("observations"))
+    };
+    let resumed = next_wire_frame(&mut stream).await;
+    assert_live_frame(&resumed, "causal_query_views", title, "3", false);
+    // The row shown, and the tombstone of the one deleted.
+    assert_eq!(replayed(&resumed), (Some(2), Some(1)), "{resumed}");
+
+    repository.publish_read_model_change(ReadModelChange::new(["causal_query_views"]));
+    let extra = tokio::time::timeout(Duration::from_millis(350), stream.next()).await;
+    assert!(extra.is_err(), "nothing was committed, and got {extra:?}");
+
+    project_item_with_id(&repository, &bus, 4, "third", "a third row").await;
+    let moved = next_wire_frame(&mut stream).await;
+    assert_live_frame(&moved, "causal_query_views", title, "4", false);
+    assert_eq!(replayed(&moved), (Some(2), Some(1)), "{moved}");
+}
+
 pub async fn multi_root_causal_query_fails_before_merging_independent_snapshots(db: Db) {
     // `_db` holds the Postgres test schema the engine reads from.
     let ProtocolFixture {
@@ -1638,32 +1678,12 @@ async fn exercise_query_transport(db: Db, mode: QueryGatewayMode) {
         fixture.repository.publish_read_model_change(
             distributed::read_model::ReadModelChange::new(["causal_query_views"]),
         );
-        let redundant = tokio::time::timeout(Duration::from_millis(350), socket.next()).await;
-        if position == 1 {
-            assert!(
-                redundant.is_err(),
-                "identical data and metadata must be suppressed"
-            );
-        } else {
-            // The origin emits a proof-only frame as its causation suffix moves
-            // to the new head. Preserve it even though domain data is identical.
-            let redundant = redundant.unwrap().unwrap().unwrap();
-            let proof: Value = serde_json::from_str(redundant.to_text().unwrap()).unwrap();
-            assert_eq!(proof["id"], "live-proof");
-            assert_eq!(proof["payload"]["data"], frame["payload"]["data"]);
-            assert_eq!(
-                distributed_envelope(&proof["payload"])["snapshot"]["observations"],
-                json!([])
-            );
-            fixture.repository.publish_read_model_change(
-                distributed::read_model::ReadModelChange::new(["causal_query_views"]),
-            );
-            assert!(
-                tokio::time::timeout(Duration::from_millis(350), socket.next())
-                    .await
-                    .is_err()
-            );
-        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(350), socket.next())
+                .await
+                .is_err(),
+            "nothing was committed since position {position}"
+        );
     }
     for (i, frame) in frames.iter().enumerate() {
         assert_eq!(
@@ -3315,6 +3335,7 @@ on_each_dialect! { ;
     live_subscription_emits_pathless_fence_when_a_record_leaves_the_result,
     unrestricted_live_subscription_follows_commits_outside_its_page,
     resumed_suffix_coalesces_delete_recreate_and_repeated_upserts,
+    a_replay_is_told_once,
     multi_root_causal_query_fails_before_merging_independent_snapshots,
     row_filtered_surface_never_exposes_partition_wide_live_activity,
     http_and_graphql_ws_serialize_the_same_query_revision_envelope,
