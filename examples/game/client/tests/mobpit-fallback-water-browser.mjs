@@ -10,6 +10,7 @@ import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const source = 'pit.-1.-2';
 const target = 'pit.0.-2';
+const edge = PIT_WORLD.half - PIT_WORLD.passage;
 
 // The isolated CI server is the default. An existing development instance
 // can exercise exactly the same scenario without restarting its services.
@@ -50,6 +51,40 @@ async function capture(page, name) {
 	await page.screenshot({ path: join(directory, `${name}.png`) });
 }
 
+async function wadePast(page, x, timeout) {
+	await page.keyboard.down('KeyW');
+	let step;
+	try {
+		step = await page.waitForFunction(({ target, x }) => {
+			const g = window.mobpit;
+			const p = g.pit.me()?.fields;
+			if (g.pit.room() === target && p?.x > x) {
+				const { contactCount } = g.scene.getMaterialByName('pit-water').serialize().ints;
+				return { x: p.x, y: p.y, z: p.z, air: p.air, contactCount };
+			}
+		}, { target, x }, { timeout });
+	} finally {
+		await page.keyboard.up('KeyW');
+	}
+	const pose = await step.jsonValue();
+	assert.ok(pose.z < PIT_WORLD.waterLevel && pose.air === 0, `wading on the bed: ${JSON.stringify(pose)}`);
+	assert.ok(pose.contactCount > 0 && pose.contactCount <= 12, `player wake: ${JSON.stringify(pose)}`);
+}
+
+async function crossFloodedDoorway(page) {
+	// Prediction keeps walking during admission. Stop a metre beyond the
+	// overlap so a delayed Welcome cannot walk the player up the dry bank.
+	const deadline = performance.now() + 25_000;
+	await wadePast(page, -edge + 1, 25_000);
+	// Require a playable receiving authority and a pose still clear of
+	// the overlap after replay, within the original crossing deadline.
+	await page.waitForFunction(({ target, edge }) => {
+		const g = window.mobpit;
+		return g.pit.room() === target && g.client.predictor?.active &&
+			g.pit.me()?.fields.x > -edge && g.pit.arrival.snapshot()?.status === 'playable';
+	}, { target, edge }, { timeout: Math.max(1, deadline - performance.now()) });
+}
+
 test('Babylon draws the shared waterline and preserves a flooded W-key authority transition', { timeout: 90_000 }, async () => {
 	const h = await harness();
 	try {
@@ -75,7 +110,6 @@ test('Babylon draws the shared waterline and preserves a flooded W-key authority
 		}, source), 'the app and linked renderer share one Babylon engine');
 		assert.ok(await page.evaluate(([a,b]) => !window.mobpit.scene.getMeshByName(`${a}-door-v1`) && !window.mobpit.scene.getMeshByName(`${b}-door-v-1`), [source,target]), 'a flooded gate carries no floating cyan marker');
 		await capture(page, 'fallback-source');
-		const edge = PIT_WORLD.half - PIT_WORLD.passage;
 		await page.evaluate(edge => {
 			const g = window.mobpit;
 			window.fallbackPassage = [];
@@ -100,16 +134,7 @@ test('Babylon draws the shared waterline and preserves a flooded W-key authority
 			};
 			requestAnimationFrame(sample);
 		}, edge);
-		await page.keyboard.down('KeyW');
-		try {
-			await page.waitForFunction(({ target, edge }) => {
-				const g = window.mobpit;
-				return g.pit.room() === target && g.client.predictor?.active &&
-					g.pit.me()?.fields.x > -edge && g.pit.arrival.snapshot()?.status === 'playable';
-			}, { target, edge }, { timeout: 25_000 });
-		} finally {
-			await page.keyboard.up('KeyW');
-		}
+		await crossFloodedDoorway(page);
 		const passage = await page.evaluate(() => {
 			window.trackFallbackPassage = false;
 			return window.fallbackPassage;
@@ -137,13 +162,18 @@ test('Babylon draws the shared waterline and preserves a flooded W-key authority
 		try {
 			const strike = await page.waitForFunction(() => {
 				const g = window.mobpit;
-				const arc = g.scene.meshes.find(m => m.name.endsWith('-arc') && m.isEnabled());
-				if (!arc || !g.pit.me()?.fields.swing) return;
-				return { base: arc.position.y + arc.getVerticesData('position')[1],
+				const me = g.pit.me();
+				if (!me?.fields.swing) return;
+				const arc = g.scene.getMeshByName(`${me.key}-arc`);
+				if (!arc?.isEnabled()) return;
+				const { x, y, z, air } = me.fields;
+				return { x, y, z, air, base: arc.position.y + arc.getVerticesData('position')[1],
 					bothSides: !arc.material.backFaceCulling, count: arc.getIndices().length };
 			}, null, { timeout: 6000 });
-			const { base, bothSides, count } = await strike.jsonValue();
-			assert.ok(bothSides && count > 100 && Math.abs(base - PIT_WORLD.waterLevel - 0.075) < 1e-4);
+			const sample = await strike.jsonValue();
+			assert.ok(sample.z < PIT_WORLD.waterLevel && sample.air === 0, `strike on submerged bed: ${JSON.stringify(sample)}`);
+			assert.ok(sample.bothSides && sample.count > 100);
+			assert.ok(Math.abs(sample.base - PIT_WORLD.waterLevel - 0.075) < 1e-4, `strike at waterline: ${JSON.stringify(sample)}`);
 			await capture(page, 'fallback-water-strike');
 		} finally {
 			await page.keyboard.up('Space');
@@ -326,16 +356,7 @@ test('Babylon requests native habitat geometry only for the optional habitat vie
 
 		// Cross the cut with the native water active, retaining both texture
 		// objects and the same animation clock through the authority handoff.
-		await habitat.keyboard.down('KeyW');
-		try {
-			await habitat.waitForFunction(zone => {
-				const g = window.mobpit;
-				return g.pit.room() === zone && g.client.predictor?.active &&
-					g.pit.me()?.fields.x > -18 && g.pit.arrival.snapshot()?.status === 'playable';
-			}, target, { timeout: 25_000 });
-		} finally {
-			await habitat.keyboard.up('KeyW');
-		}
+		await crossFloodedDoorway(habitat);
 		const arrived = await habitat.evaluate(() => window.mobpit.pit.me().fields);
 		await habitat.waitForFunction(() => document.querySelector('.habitat-heading small')?.textContent === '0, -2 · WebGL 2');
 		assert.ok(arrived.z < PIT_WORLD.waterLevel && arrived.air === 0, 'native habitat arrival stays on the submerged bed');
@@ -350,7 +371,9 @@ test('Babylon requests native habitat geometry only for the optional habitat vie
 		const arrivalWaves = await habitat.evaluate(() => window.mobpit.habitatStats().waveFrames);
 		assert.ok(arrivalWaves > waves, 'wave animation continues across the handoff');
 		await habitat.waitForFunction(before => window.mobpit.habitatStats().waveFrames > before, arrivalWaves);
-		assert.ok(await habitat.evaluate(() => window.mobpit.scene.getMaterialByName('pit-water').serialize().ints.contactCount > 0), 'the native surface also carries the player wake');
+		// Wake contacts fade after 3.2 seconds at rest. Check another step
+		// with the receiving authority active before switching off motion.
+		await wadePast(habitat, arrived.x + 1, 6000);
 
 		await habitat.emulateMedia({ reducedMotion: 'reduce' });
 		await habitat.waitForFunction(() => window.mobpit.scene.getMaterialByName('pit-water').serialize().ints.contactCount === 0);
