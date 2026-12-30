@@ -83,10 +83,17 @@ impl Setup {
     async fn new() -> (Self, Queued<Numbered>) {
         let setup = Self::with_workers(1);
         let first = setup.queue(Reason::Other, 0, "first");
-        while !lock(&setup.queue.waiting).jobs.is_empty() {
+        setup.taken().await;
+        (setup, first)
+    }
+
+    /// Until a worker has taken everything that waits.
+    async fn taken(&self) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while self.queue.len() > 0 {
+            assert!(std::time::Instant::now() < deadline, "no worker is free");
             tokio::task::yield_now().await;
         }
-        (setup, first)
     }
 
     fn queue(&self, reason: Reason, number: u32, statement: &'static str) -> Queued<Numbered> {
@@ -232,42 +239,39 @@ async fn an_execution_ends_when_nobody_waits_for_it() {
     let (setup, first) = Setup::new().await;
     let next = setup.queue(Reason::Other, 1, "a");
     let company = setup.queue(Reason::Other, 2, "a");
-    // Each batch needs a permit of the gate, and there is one.
     drop(first);
-    while !lock(&setup.queue.waiting).jobs.is_empty() {
-        tokio::task::yield_now().await;
-    }
+    setup.taken().await;
     drop(next);
     for _ in 0..10 {
         tokio::task::yield_now().await;
     }
+    // Each batch needs a permit of the gate, and there is one.
     setup.gate.add_permits(1);
     let execution = company.finish(None).await;
     assert!(execution.result.is_ok(), "somebody still waited for it");
     assert_eq!(*lock(&setup.batches), [[1, 2]]);
 }
 
-/// One runtime holds every worker and goes away. A read that waits on another
-/// one is not forgotten.
+/// One runtime holds the only worker and goes away, and whoever waited for
+/// what it executed too. A read that waits on another runtime is not forgotten.
 #[test]
 fn a_read_outlives_the_runtime_of_the_worker() {
     let runtime = || {
-        tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap()
+        let mut builder = tokio::runtime::Builder::new_current_thread();
+        builder.enable_time().build().unwrap()
     };
     let (gone, stays) = (runtime(), runtime());
     let (setup, first) = gone.block_on(Setup::new());
     let waits = stays.block_on(async { setup.queue(Reason::Other, 1, "a") });
-    assert_eq!(
-        lock(&setup.queue.waiting).workers,
-        1,
-        "on the first runtime"
-    );
+    assert_eq!(lock(&setup.queue.waiting).workers, 1, "on the first one");
+    drop(first);
     drop(gone);
     setup.gate.add_permits(1_000);
-    let executions = stays.block_on(join_all([first, waits].map(|read| read.finish(None))));
-    assert!(executions.iter().all(|execution| execution.result.is_ok()));
+    let execution = stays.block_on(async {
+        let limit = Duration::from_secs(10);
+        tokio::time::timeout(limit, waits.finish(None)).await
+    });
+    assert!(execution.is_ok_and(|execution| execution.result.is_ok()));
 }
 
 /// One of two workers never ends. The other ends whenever nothing waits, and

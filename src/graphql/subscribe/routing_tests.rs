@@ -12,8 +12,9 @@ use super::*;
 use crate::graphql::{
     claim, col, read, GraphqlEngine, GraphqlEngineBuilder, GraphqlPool, IdentityConfig,
 };
-use crate::graphql::{FilterExpr, ModelPermissions};
+use crate::graphql::{FilterExpr, ModelPermissions, SurfaceProjector};
 use crate::microsvc::{Session, ROLE_KEY, USER_ID_KEY};
+use crate::projection_protocol::{ProjectionModelOwnership, ProjectionProtocolStore};
 use crate::read_model::{ReadModel, RelationalReadModel, RowChange};
 use crate::repository::ReadModelWritePlanStore;
 use crate::sqlx_repo::statement_count_tests::{statements, COUNTING};
@@ -379,6 +380,55 @@ async fn first_reads(engine: &GraphqlEngine) -> Vec<async_graphql::Response> {
     futures_util::future::join_all(reads).await
 }
 
+/// Many readers hold one and the same causal row. Each executes once: did the
+/// statement they share fail, each would again, and still show the row.
+async fn readers_of_one_row_execute_once<DB>(
+    pool: &sqlx::Pool<DB>,
+    store: &impl ProjectionProtocolStore,
+    builder: GraphqlEngineBuilder,
+) where
+    DB: sqlx::Database,
+    for<'c> &'c sqlx::Pool<DB>: sqlx::Executor<'c, Database = DB>,
+{
+    let projector = SurfaceProjector::new("notes")
+        .facts(["note.written"])
+        .models(["LiveNotes"]);
+    let engine = builder
+        .service_id("live-notes")
+        .protocol_token_key([7; 32])
+        .client_projectors([projector])
+        .live_concurrency(1)
+        .build()
+        .unwrap();
+    let topology = engine.inner.query_protocol.topology_for_model("LiveNotes");
+    let ownership = ProjectionModelOwnership::new("LiveNotes", TABLE).unwrap();
+    store
+        .register_projection_models(topology.unwrap(), &[ownership])
+        .await
+        .unwrap();
+    // The store lets nobody but the projector write the table.
+    const INSERT: &str = "INSERT INTO live_notes (note_id, org, shared, body) \
+         VALUES ('n', 1, TRUE, 'for all')";
+    sqlx::Executor::execute(pool, INSERT).await.unwrap();
+
+    const READERS: usize = 32;
+    let first_frames = async {
+        let reads = (0..READERS).map(|user| {
+            let session = session("member", &format!("user-{user}"), 1);
+            let document = format!("subscription {NOTES}");
+            let mut stream = engine.execute_stream(&session, document.into());
+            async move { data(stream.next().await.unwrap()) }
+        });
+        futures_util::future::join_all(reads).await
+    };
+    let (frames, ran) = statements(pool, first_frames).await;
+    let note = json!({ TABLE: [{ "note_id": "n", "body": "for all" }] });
+    assert_eq!(frames, vec![note; READERS]);
+    assert_eq!(reads(&ran), READERS);
+    let selects = ran.iter().filter(|sql| reads(&[sql.to_string()]) > 0);
+    assert!(selects.count() < READERS / 2, "they execute together");
+}
+
 /// Deterministic pseudo-random commits, and the rows they leave.
 struct Dice {
     state: u64,
@@ -505,6 +555,19 @@ mod sqlite {
     }
 
     #[tokio::test]
+    async fn causal_reads_of_one_row_execute_together() {
+        let counting = COUNTING.lock().await;
+        let pool = counted_sqlite_pool(&counting).await;
+        let store = crate::SqliteRepository::new(pool.clone());
+        store
+            .bootstrap_table_schema_for_dev(&registry())
+            .await
+            .unwrap();
+        let builder = builder(pool.clone(), store.read_model_changes());
+        readers_of_one_row_execute_once(&pool, &store, builder).await;
+    }
+
+    #[tokio::test]
     async fn reads_that_share_a_statement_share_its_timeout() {
         const TIMEOUT: Duration = Duration::from_secs(1);
         let store = crate::SqliteRepository::connect_and_migrate("sqlite::memory:")
@@ -597,6 +660,23 @@ mod postgres {
         a_commit_publishes_the_rows_it_stored(&store, store.read_model_changes()).await;
         let engine = engine(pool.clone(), store.read_model_changes());
         live_reads_show_what_the_query_shows(&store, engine).await;
+    }
+
+    #[tokio::test]
+    async fn causal_reads_of_one_row_execute_together() {
+        let counting = COUNTING.lock().await;
+        let Some((_schema, pool)) =
+            counted_postgres_pool(&counting, DATABASE, "live_causal_together").await
+        else {
+            return;
+        };
+        let store = crate::PostgresRepository::new(pool.clone());
+        store
+            .bootstrap_table_schema_for_dev(&registry())
+            .await
+            .unwrap();
+        let builder = builder(pool.clone(), store.read_model_changes());
+        readers_of_one_row_execute_once(&pool, &store, builder).await;
     }
 
     #[tokio::test]

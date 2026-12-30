@@ -5,7 +5,7 @@
 //! while resumable index scopes are limited to Unit/Constant projectors whose
 //! partition exists even for an empty query result.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
@@ -552,13 +552,26 @@ where
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
     let mut prepared = Vec::with_capacity(queries.len());
+    // The records of every result, each once: two results may hold one, and a
+    // batch that names a record twice is refused.
+    let mut requests = Vec::new();
+    let mut positions = HashMap::new();
     for (plan, read, extracted) in queries {
         let evidence = prepare_query_evidence(runtime, &read.role_surface, plan, extracted)?;
-        prepared.push((read, evidence));
+        let records = evidence.records.iter().map(|record| {
+            let identity = (
+                record.request.topology.digest(),
+                record.request.model().to_string(),
+                record.request.canonical_key_hash,
+            );
+            *positions.entry(identity).or_insert_with(|| {
+                requests.push(record.request.clone());
+                requests.len() - 1
+            })
+        });
+        let records: Vec<usize> = records.collect();
+        prepared.push((read, evidence, records));
     }
-    // The records of every result, one after the other.
-    let records = prepared.iter().flat_map(|(_, evidence)| &evidence.records);
-    let requests: Vec<_> = records.map(|record| record.request.clone()).collect();
     // Store evidence batches are deliberately capped at 128 to bound one SQL
     // statement. A query snapshot may carry up to 4,096 records, so read it in
     // bounded chunks inside this same database snapshot and preserve positional
@@ -571,10 +584,9 @@ where
         record_metadata.extend(batch.records);
     }
 
-    let mut record_metadata = record_metadata.into_iter();
     let mut finished = Vec::with_capacity(prepared.len());
-    for (read, evidence) in prepared {
-        let own = record_metadata.by_ref().take(evidence.records.len());
+    for (read, evidence, records) in prepared {
+        let own = records.into_iter().map(|at| record_metadata[at].clone());
         finished
             .push(finish_protocol_query::<DB>(connection, read, evidence, own.collect()).await?);
     }
