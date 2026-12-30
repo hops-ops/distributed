@@ -9,12 +9,13 @@
 //! so its memory is measured without the clients'. The harness uses only the
 //! public API and the wire protocol, so one copy of it measures any revision.
 //!
-//! One machine has fewer sockets than one node should have subscribers. Past
-//! them, `LIVE_LOAD_IN_PROCESS` opens the subscriptions inside the server
-//! ([`in_process`]) and everything else stays the same.
+//! One machine has fewer sockets than one node should have subscribers, and
+//! macOS's loopback fails before they run out. `LIVE_LOAD_OVER` picks how the
+//! subscribers reach the server ([`Over`]); everything else stays the same.
 
 use std::collections::HashSet;
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,8 +39,8 @@ use distributed::table::ReadModelCatalog;
 use futures_util::{stream, SinkExt, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines};
+use tokio::net::{TcpListener, TcpSocket, TcpStream, UnixListener, UnixStream};
 use tokio::process::{Child, ChildStdout, Command};
 use tokio::sync::{mpsc, Semaphore};
 use tokio::task::JoinSet;
@@ -61,6 +62,8 @@ const TITLE_BYTES: usize = 100;
 /// The server's database URL. Set, this process is the server.
 const SERVER: &str = "LIVE_LOAD_SERVER";
 const SERVER_PORTS: &str = "LIVE_LOAD_SERVER_PORTS";
+/// Path of the Unix-domain socket the server listens on besides its ports.
+const SERVER_SOCKET: &str = "LIVE_LOAD_SERVER_SOCKET";
 /// There are about 16,000 ephemeral ports on macOS for the whole machine, so
 /// past this many clients the server listens on one more port and the clients
 /// use theirs again.
@@ -81,6 +84,18 @@ const QUIET_MS: f64 = 1_000.0;
 /// Until then it is late, which `screenMs` shows.
 const LOST_MS: f64 = 30_000.0;
 const POLL: Duration = Duration::from_millis(100);
+
+/// How the subscribers reach the server.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Over {
+    /// WebSockets over TCP on the loopback interface.
+    Tcp,
+    /// The same WebSockets over Unix-domain sockets: everything but TCP.
+    Unix,
+    /// No sockets: the server opens the subscriptions itself.
+    InProcess,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ReadModel)]
 #[readmodel(table = "live_load_rows", primary_key = ["id"])]
@@ -348,6 +363,8 @@ async fn serve<St: SqlStores>(url: &str) {
         let app = app.clone();
         servers.spawn(async move { axum::serve(listener, app).await.unwrap() });
     }
+    let listener = UnixListener::bind(std::env::var(SERVER_SOCKET).unwrap()).unwrap();
+    servers.spawn(async move { axum::serve(listener, app).await.unwrap() });
     println!("{SERVER} {}", json!(ports));
     // Standard input ends with the process that measures.
     tokio::io::copy(&mut tokio::io::stdin(), &mut tokio::io::sink())
@@ -397,18 +414,22 @@ struct Server {
     /// nothing with a pipe past file descriptor 10,240.
     usage: (Child, Output),
     ports: Vec<u16>,
+    socket: PathBuf,
     http: reqwest::Client,
 }
 
 impl Server {
     async fn start(database: &str, subscribers: usize) -> Self {
         let ports = subscribers.div_ceil(CLIENTS_PER_PORT).max(1);
+        let socket = std::env::temp_dir().join(format!("{NAME}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&socket);
         let (process, mut lines) = spawn(
             Command::new(std::env::current_exe().unwrap())
                 .args(["graphql_live_load::fan_out", "--exact", "--ignored"])
                 .arg("--nocapture")
                 .env(SERVER, database)
-                .env(SERVER_PORTS, ports.to_string()),
+                .env(SERVER_PORTS, ports.to_string())
+                .env(SERVER_SOCKET, &socket),
         );
         let ports = loop {
             let line = lines.next_line().await.unwrap();
@@ -424,6 +445,7 @@ impl Server {
             _stdout: lines,
             usage: spawn(Command::new("sh").args(["-c", USAGE, &pid])),
             ports,
+            socket,
             http: reqwest::Client::new(),
         }
     }
@@ -431,6 +453,7 @@ impl Server {
     /// Wait until it is gone: its sockets count against the machine's limit.
     async fn stop(mut self) {
         self.process.kill().await.unwrap();
+        let _ = std::fs::remove_file(self.socket);
     }
 
     fn url(&self, path: &str) -> String {
@@ -516,10 +539,15 @@ struct Frame {
 }
 
 type Frames = mpsc::UnboundedReceiver<Result<Frame, String>>;
-type Socket = WebSocketStream<TcpStream>;
+type Socket = WebSocketStream<Box<dyn Connection>>;
+
+trait Connection: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<C: AsyncRead + AsyncWrite + Send + Unpin> Connection for C {}
 
 /// One repetition's subscribers.
 struct Clients {
+    over: Over,
+    server_socket: PathBuf,
     server_ports: Vec<u16>,
     /// The local port of each client of the first server port.
     local_ports: Vec<AtomicU16>,
@@ -529,8 +557,14 @@ struct Clients {
 }
 
 impl Clients {
-    fn new(server: &Server, frames: mpsc::UnboundedSender<Result<Frame, String>>) -> Self {
+    fn new(
+        over: Over,
+        server: &Server,
+        frames: mpsc::UnboundedSender<Result<Frame, String>>,
+    ) -> Self {
         Self {
+            over,
+            server_socket: server.socket.clone(),
             server_ports: server.ports.clone(),
             local_ports: (0..CLIENTS_PER_PORT).map(|_| AtomicU16::new(0)).collect(),
             dials: Semaphore::new(DIALS_AT_ONCE),
@@ -543,9 +577,16 @@ impl Clients {
         self.following.into_inner().unwrap().shutdown().await;
     }
 
+    async fn dial(&self, user: usize) -> Result<Box<dyn Connection>, std::io::Error> {
+        Ok(match self.over {
+            Over::Unix => Box::new(UnixStream::connect(&self.server_socket).await?),
+            _ => Box::new(self.dial_tcp(user).await?),
+        })
+    }
+
     /// Connect `user` from the local port of the user [`CLIENTS_PER_PORT`]
     /// before it, which macOS allows but never picks by itself.
-    async fn dial(&self, user: usize) -> Result<TcpStream, std::io::Error> {
+    async fn dial_tcp(&self, user: usize) -> Result<TcpStream, std::io::Error> {
         let local_port = &self.local_ports[user % CLIENTS_PER_PORT];
         let socket = TcpSocket::new_v4()?;
         socket.set_reuseport(true)?;
@@ -665,7 +706,7 @@ struct Load {
     idle: Duration,
     /// One repetition's part of the cell's time limit.
     share: Duration,
-    in_process: bool,
+    over: Over,
     /// The fact stream's last position: the clock, so that it grows from one
     /// run to the next on one database.
     position: u64,
@@ -806,12 +847,12 @@ impl Load {
     /// Measure a new server with `subscribers`.
     async fn repetition(&mut self, subscribers: usize, turn: usize) -> Result<Value, String> {
         let load_average = load_average();
-        if !self.in_process {
+        if self.over != Over::InProcess {
             check_spare_files(subscribers)?;
         }
         let mut server = Server::start(&self.database, subscribers).await;
         let (sender, mut frames) = mpsc::unbounded_channel();
-        let clients = Clients::new(&server, sender);
+        let clients = Clients::new(self.over, &server, sender);
         // It ends in time by itself unless something hangs.
         let limit = self.share * 2;
         let measured =
@@ -851,7 +892,7 @@ impl Load {
         let empty = server.usage().await;
 
         let started = now_ms();
-        let (connect, first_frame) = if self.in_process {
+        let (connect, first_frame) = if self.over == Over::InProcess {
             let sender = clients.frames.clone();
             let first_frame = in_process::subscribe(server, subscribers, sender).await?;
             (Vec::new(), first_frame)
@@ -1007,7 +1048,7 @@ async fn measure() {
     let cell_seconds = number("LIVE_LOAD_CELL_SECONDS", "600");
     let lag_commits = number("LIVE_LOAD_LAG_COMMITS", "0");
     let idle_seconds = number("LIVE_LOAD_IDLE_SECONDS", "20");
-    let in_process = number("LIVE_LOAD_IN_PROCESS", "0") == 1;
+    let over: Over = serde_json::from_value(json!(setting("LIVE_LOAD_OVER", "tcp"))).unwrap();
     let share = Duration::from_secs(cell_seconds as u64) / repetitions.max(1) as u32;
     let subscribers = setting("LIVE_LOAD_SUBSCRIBERS", "1000,2000,5000,10000,20000,50000");
     let path = setting("LIVE_LOAD_REPORT", "target/live-load-report.json");
@@ -1024,7 +1065,7 @@ async fn measure() {
         "quietMs": QUIET_MS,
         "lagCommits": lag_commits,
         "idleSeconds": idle_seconds,
-        "subscribers": if in_process { "in process" } else { "sockets" },
+        "over": over,
         "dialsAtOnce": DIALS_AT_ONCE,
         "openingAtOnce": OPENING_AT_ONCE,
     });
@@ -1058,7 +1099,7 @@ async fn measure() {
             lag_commits,
             idle: Duration::from_secs(idle_seconds as u64),
             share,
-            in_process,
+            over,
             position: now_ms() as u64,
         };
         for subscribers in subscribers.split(',').map(|n| n.trim().parse().unwrap()) {

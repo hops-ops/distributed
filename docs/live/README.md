@@ -18,12 +18,7 @@ with one harness on any revision. The contract being measured is
 
 A table of rows, five per user, with the row policy "a user sees the rows it
 owns". Every subscriber is a WebSocket client (`graphql-transport-ws`) signed
-in as its own user and subscribed to its own rows. (Past the sockets one
-machine has, `LIVE_LOAD_IN_PROCESS` opens the subscriptions inside the server
-instead: the same engine API the WebSocket handler calls, one task for each
-subscriber, frames encoded as they would be sent. No socket, no WebSocket and
-no TCP is measured then, and every such number must be labelled in-process.)
-One projection commit then
+in as its own user and subscribed to its own rows. One projection commit then
 changes one row of one user, and the next commit waits until the server and
 the clients are quiet. So exactly one subscriber has something new to show,
 and everything else a commit causes is overhead.
@@ -31,6 +26,21 @@ and everything else a commit causes is overhead.
 The server is a process of its own: the stores and pool sizes the framework
 connects with by default, the causal protocol on, the row changed by a causal
 projector. Identity is `DevHeaders`, so verifying tokens is not measured.
+
+### How subscribers reach the server
+
+One machine cannot hold as many TCP connections to itself as one node should
+hold subscribers, so `LIVE_LOAD_OVER` picks one of three ways. Every number
+must say which.
+
+- `tcp`: WebSockets over TCP on the loopback interface. macOS's loopback
+  stops delivering to some connections from about 60,000 of them on.
+- `unix`: the same WebSockets, client and server code over Unix-domain
+  sockets. Everything but TCP is measured, up to the machine's open files.
+- `in-process`: the server opens the subscriptions itself, through the same
+  engine API the WebSocket handler calls, with one task for each subscriber
+  and frames encoded as they would be sent. No socket and no WebSocket is
+  measured.
 
 ## Run it
 
@@ -48,7 +58,7 @@ in a temporary file. Settings are environment variables:
 | `LIVE_LOAD_SUBSCRIBERS` | `1000,2000,5000,10000,20000,50000` | One cell for each count, in order |
 | `LIVE_LOAD_REPETITIONS` | `5` | Repetitions per cell, each with a new server process |
 | `LIVE_LOAD_COMMITS` | `20` | Commits per repetition |
-| `LIVE_LOAD_IN_PROCESS` | | Set: subscribe inside the server, without sockets |
+| `LIVE_LOAD_OVER` | `tcp` | `tcp`, `unix` or `in-process`: see [above](#how-subscribers-reach-the-server) |
 | `LIVE_LOAD_IDLE_SECONDS` | `20` | How long the CPU of the idle server is measured, with every subscriber connected and no commit |
 | `LIVE_LOAD_LAG_COMMITS` | `0` | Commits made while every live read runs again, which is what an engine that missed changes does |
 | `LIVE_LOAD_CELL_SECONDS` | `600` | Time limit of a cell, shared equally by its repetitions |
