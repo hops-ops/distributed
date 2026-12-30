@@ -351,6 +351,14 @@ active with the overlay hidden. **M** or **D-pad up** changes the destination
 on both displays. Planes cycle through the five runways. Helicopters can
 also select the pads at Relay Peak, Cape Light and Coppercross.
 
+For a short trip through weather, board the K-61, select **Cape Light**
+and fly southwest. On the moving map green and amber patches show the
+extent and intensity of showers. The shower across this channel and a
+broader one west of Breakwater bring crosswind gusts and downdrafts. The
+K-61 wipers start as you enter rain under power. Switch to the cockpit
+to hear drops on the canopy. Reduced motion keeps the blades parked and
+hides the streaks outside.
+
 **First plane trip.** Start the engine, apply full throttle and keep
 straight on runway 09. Rotate at 34 kt, climb to about 65 m above the
 field and release the elevator to trim out. Throttle holds its last
@@ -381,14 +389,14 @@ is a diversion between the two coasts. After passing it, look for the
 valley running inland from the far shore. Runway 27 is 720 m long.
 Helicopter pilots can aim for the marked pad west of the taxiway.
 
-For the long east–west legs, climb at least 22 m above the ground,
+For longer trips, climb at least 22 m above the ground,
 release the controls and tap **J** or **D-pad right**. Cruise uses normal
 stick, pedal and power inputs to bank onto course, correct for wind,
 climb and descend. You can look around or switch cameras. Move a flight
 control, change destination or tap the switch again to disconnect.
-It also releases on an engine failure or stall. You need at least
-2.2 km of east–west separation to engage, and the plane needs 18 m/s
-of ground speed. Watch the terrain throughout the flight.
+It also releases on an engine failure or stall. The helicopter needs a leg
+of at least 2.2 km. The plane needs 2.2 km of east–west separation, an
+east–west runway and at least 18 m/s of ground speed. Watch the terrain throughout the flight.
 
 Take over on final. The NX 42 hands back control about 510 m before the
 threshold. Follow the centreline, reduce power on the approach cue and
@@ -443,14 +451,19 @@ impact or ditching brings the pilot back to the apron on foot after rescue.
 - [WebGPU](src/render/flight.rs) handles the cockpit gauges and moving map,
   livery, runway markings, atmosphere, ground materials, forest instances,
   canopy shadows, runway lights, headlamp spill, rotor exposure and shadow,
-  tyre smoke, downwash and FFT sea.
+  tyre smoke, downwash and FFT sea. The [air mass](../server/sim/src/mobpit/airfield/wind.rs)
+  supplies the shower footprints to the map, atmosphere and aircraft.
+  The GPU projects the rain over the actual sight line. The moving blades
+  and the [cleared arcs](src/render/flight/glazing.wgsl) follow the same
+  curved glass as the procedural shell.
   One indexed 8 × 8 tile repeats over the land. The vertex shader reads
   each instance's grid coordinates, height and slope. A [compute pass](src/render/flight/horizon.wgsl)
   traces the sun and sky visibility and computes normals once per field.
   The ground, grass, trees and aircraft share that shading. A compact
   uniform block supplies the moving aircraft transforms and instruments.
   The [Wasm worklet](audio/src/flight.rs)
-  synthesizes engine, airflow and mechanical sounds from those same aircraft.
+  synthesizes engine, airflow, rain and mechanical sounds from those same
+  aircraft.
 - The [browser scenario](../client/tests/mobpit-flight-browser.mjs) drives
   a keyboard and an emulated standard controller through real room inputs.
   Run `node --test tests/mobpit-flight-browser.mjs` from the client

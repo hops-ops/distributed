@@ -252,6 +252,11 @@ fn navigation(v:vec2<f32>,st:AirframeState,own:bool)->vec3<f32>{
     let land=mix(vec3(.126,.316,.241),vec3(.603,.46,.28),smoothstep(30.,200.,h));
     let contour=stripe(repeatLine(h/50.),.055,.11)*smoothstep(23.,85.,h);
     var rgb=mix(water,land-contour*.076,smoothstep(-6.,-2.,h))+.037*grid;
+    // Precipitation on the terrain display uses the same cells as the
+    // flight model. Draw the course and runway marks above the returns.
+    let cell=rainAt(north);
+    let wx=mix(vec3(.082,.697,.406),vec3(.993,.561,.079),smoothstep(.52,.94,cell));
+    rgb=mix(rgb,wx,.46*smoothstep(.061,.23,cell));
     let pen=max(.48,scale*.009);
     let width=max(10.,scale*.018);
     let home=stripe(north.x-216.,216.,pen)*stripe(north.y,width,pen);

@@ -18,6 +18,7 @@ mod lights;
 pub mod mesh;
 mod plane;
 pub mod scenery;
+pub mod wiper;
 
 pub(crate) fn ramp(a: f64, b: f64, t: f64) -> f64 {
     let u = ((t - a) / (b - a)).clamp(0., 1.);
@@ -222,6 +223,7 @@ pub const AIRCRAFT_MATERIAL: &str = concat!(
     include_str!("render/flight/instruments.wgsl"),
     include_str!("render/flight/lighting.wgsl"),
     include_str!("render/flight/finish.wgsl"),
+    include_str!("render/flight/glazing.wgsl"),
     include_str!("render/flight/paint.wgsl")
 );
 
@@ -271,13 +273,14 @@ var<private> vertex_instance_index:u32;
                 include_str!("render/flight/horizon.wgsl")
             ),
             &canopy,
-            &material(AIRCRAFT_MATERIAL, 3),
+            &material(AIRCRAFT_MATERIAL, 4),
             &material(GRASS_MATERIAL, 2),
             &material(LAND_MATERIAL, 5),
             &material(TREE_MATERIAL, 3),
             &material(include_str!("render/flight/sky.wgsl"), 1),
             &material(include_str!("render/flight/guides.wgsl"), 1),
             &material(include_str!("render/flight/wash.wgsl"), 1),
+            &material(include_str!("render/flight/rain.wgsl"), 1),
         ] {
             let module = naga::front::wgsl::parse_str(source)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));

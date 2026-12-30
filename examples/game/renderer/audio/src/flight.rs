@@ -223,12 +223,42 @@ impl Motor {
     }
 }
 
+/// Broad spray outside, with individual impacts on the canopy inside.
+/// A fresh hit excites a short, damped resonance local to that pane.
+#[derive(Default)]
+struct Pane {
+    hiss: f32,
+    pulse: f32,
+    phase: f32,
+    pitch: f32,
+}
+
+impl Pane {
+    fn sample(&mut self, dt: f32, noise: f32, rain: f32, cabin: f32, flow: f32) -> f32 {
+        let spray = approach(&mut self.hiss, noise, (dt * 12500.).min(1.));
+        let rate = rain * (36. + 109. * flow);
+        if noise > 1. - 2. * dt * rate {
+            self.pulse = 0.034 + 0.062 * self.phase;
+            self.pitch = 1270. + 1750. * self.hiss.abs();
+            self.phase = 0.;
+        }
+        self.phase = (self.phase + dt * self.pitch).fract();
+        self.pulse *= 1. - dt * 445.;
+        let drop = self.pulse * ((TAU * self.phase).sin() + 0.66 * noise);
+        let outside = rain * (0.042 + 0.039 * flow) * (noise * 0.54 + spray * 0.83);
+        outside * (1. - cabin * 0.689) + drop * (0.135 + cabin)
+    }
+}
+
 pub(super) struct Mixer {
     dt: f32,
     motor: [Motor; 4],
     random: u32,
     cabin: f32,
     target: f32,
+    rain: f32,
+    wet: f32,
+    panes: [Pane; 2],
     wind: f32,
     airflow: f32,
     stereo: [[f32; 3]; 2],
@@ -246,6 +276,9 @@ impl Mixer {
             random: 0x3d6b8a1,
             cabin: 0.,
             target: 0.,
+            rain: 0.,
+            wet: 0.,
+            panes: Default::default(),
             wind: 0.,
             airflow: 0.,
             stereo: Default::default(),
@@ -259,6 +292,7 @@ impl Mixer {
         self.target = bounded(frame[0], 0., 1.);
         self.airflow = bounded(frame[1], 0., 1.);
         self.stride = bounded(frame[2], 0., 8.);
+        self.rain = bounded(frame[layout::CABIN_RAIN], 0., 1.);
         for (i, motor) in self.motor.iter_mut().enumerate() {
             let a = layout::ENGINE_START + layout::ENGINE_WIDTH * i;
             motor.update(&frame[a..a + layout::ENGINE_WIDTH]);
@@ -283,14 +317,21 @@ impl Mixer {
             self.foot *= 1. - dt * 25.;
             let cabin = approach(&mut self.cabin, self.target, dt * 11.);
             let air = approach(&mut self.wind, self.airflow, dt * 5.);
+            let wet = approach(&mut self.wet, self.rain, dt * 14.);
             for (side, buf) in [l, r].into_iter().enumerate() {
                 let [pass, low, rush] = &mut self.stereo[side];
-                let wind = approach(rush, noise(&mut self.random), dt * 2060.);
+                let rand = noise(&mut self.random);
+                let rain = if wet > 0.0001 {
+                    self.panes[side].sample(dt, rand, wet, cabin, air)
+                } else {
+                    0.
+                };
+                let wind = approach(rush, rand, dt * 2060.);
                 let deep = approach(low, wind, dt * 313.);
                 let outside =
                     mix[side] + footstep + (0.051 + air * 0.395) * (wind * 0.55 + deep * 1.76);
                 let inside = approach(pass, outside, (dt * 4291.).min(1.));
-                let out = outside * (1. - 0.89 * cabin) + inside * 0.54 * cabin;
+                let out = outside * (1. - 0.89 * cabin) + inside * 0.54 * cabin + rain;
                 *buf = out / (1. + 0.71 * out.abs());
             }
         }
@@ -300,6 +341,39 @@ impl Mixer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rain_on_both_panes_rises_and_fades_without_disturbing_the_motor_clock() {
+        for rate in [8000, 48000, 96000] {
+            let mut wet = Mixer::new(rate);
+            let mut clear = Mixer::new(rate);
+            let mut frame = [0.; FRAME_LEN];
+            frame[0] = 1.;
+            frame[1] = 0.74;
+            for level in [0., 1., 0.] {
+                frame[layout::CABIN_RAIN] = level;
+                wet.update(&frame);
+                frame[layout::CABIN_RAIN] = 0.;
+                clear.update(&frame);
+                let mut a = vec![0.; rate as usize];
+                let mut b = a.clone();
+                let mut l = a.clone();
+                let mut r = a.clone();
+                clear.render(&mut a, &mut b);
+                wet.render(&mut l, &mut r);
+                let start = a.len() * 3 / 4;
+                for (dry, wet) in [(&a, &l), (&b, &r)] {
+                    assert!(wet.iter().all(|v| v.is_finite() && v.abs() < 1.));
+                    let peak = dry[start..]
+                        .iter()
+                        .zip(&wet[start..])
+                        .map(|(x, y)| (x - y).abs())
+                        .fold(0_f32, f32::max);
+                    assert_eq!(peak > 0.01, level > 0.);
+                }
+            }
+        }
+    }
+
     #[test]
     fn feet_and_tires_trigger_once_per_contact_even_with_repeated_snapshots() {
         let mut engine = Motor::default();

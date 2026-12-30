@@ -39,6 +39,9 @@ fn glow(s:VertexOut,tint:vec3<f32>,st:AirframeState,tail:u32)->vec4<f32>{
 
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let tail=u32(u.custom[0].x);
+    if tail>0u && tail%2u==1u && uv.y>0. {
+        return bladeMotion(p,uv.y,flight.craft[tail-1u]);
+    }
     if tail>0u && tail%2u==0u && abs(p.z)>2.1 && p.y>2.02 {
         // Cantilever beyond the lift strut. The lamp, tip fairing and
         // aileron share the same deflection as the loaded spar.
@@ -214,7 +217,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let dust=(film.w-.5)*.109*(1.-smoothstep(.002,.008,aa));
         let highlight=pow(glint,243.)*.78*shadow+haze+max(0.,dust);
         let alpha=select(.41+optical*.566,.022+.116*fresnel,inside);
-        return vec4(veil(outer+GOLD*highlight,p),alpha);
+        let dry=vec4(veil(outer+GOLD*highlight,p),alpha);
+        return glazing(dry,s,st,heli,aa);
     }
     if tag==33 {
         let frame=1.-smoothstep(.73,.99,max(abs(s.uv1.y),abs(s.uv1.x)));
@@ -398,6 +402,13 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         rgb*=surface.pigment*(1.-grime-oil);
         gloss=(.048+.067*surface.polish)*(1.-grime);
         smoothness=67.+169.*surface.polish;
+        if flight.track.w>0. {
+            let exposed=smoothstep(-.29,.76,n.y+s.local_normal.x*.5);
+            let wet=exposed*rainAt(st.site.xz*vec2(1.,-1.));
+            gloss+=.121*wet;
+            rgb*=1.-.18*wet;
+            smoothness+=91.*wet;
+        }
     }
     let ground=mix(vec3(.425,.408,.391),vec3(.62,.714,.804),n.y*.5+.5);
     let skylight=ground*(.835+.165*shadow);

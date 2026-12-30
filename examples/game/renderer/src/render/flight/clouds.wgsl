@@ -16,7 +16,7 @@ fn cloudLayer(p:vec2<f32>,layer:u32)->vec4<f32>{
 }
 fn cloudShadow(p:vec3<f32>)->f32{
     let projection=p.xz+SUN.xz*((790.-p.y)/SUN.y);
-    return .698+.302*cloudLayer(projection,0u).z;
+    return (.698+.302*cloudLayer(projection,0u).z)*(1.-.793*rainAt(p.xz*vec2(1.,-1.)));
 }
 fn mirroredSky(p:vec3<f32>,ray:vec3<f32>)->vec3<f32>{
     let air=twilight(ray);

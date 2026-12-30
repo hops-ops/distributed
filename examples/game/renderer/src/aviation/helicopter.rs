@@ -156,15 +156,7 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) 
         let color = if side > 0. { GREEN } else { RED };
         m.oval(lens, v(0.082, 0.055, 0.074), 12, color);
         lights::halo(glass, lens, color);
-        m.line(
-            &[
-                v(2.17, 1.003, side * 0.555),
-                v(2.32, 1.33, side * 0.514),
-                v(2.12, 1.664, side * 0.441),
-            ],
-            0.012,
-            SEAL,
-        );
+        wiper::build(m, side);
     }
     // Compact gimballed landing lamp under the chin.
     m.oval(v(1.914, 0.507, 0.), v(0.254, 0.182, 0.192), 16, INK);

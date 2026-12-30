@@ -551,6 +551,32 @@ fn cruise(slot: u8, z: f32, speed: f32) -> Test {
 }
 
 #[test]
+fn showers_cover_the_water_and_clear_each_approach() {
+    for [x, y, w, h] in Wind::SHOWERS {
+        assert_eq!(Wind::rain(x, y), 1.);
+        assert_eq!(Wind::rain(x + w, y), 0.);
+        assert_eq!(Wind::rain(x, y - h), 0.);
+        assert!(Wind::rain(x + 0.5 * w, y) > 0.76);
+        assert!(Wind::rain(x, y - 0.98 * h) < 0.01);
+        for i in 0..40 {
+            let wind = Wind::at(x, y, 12. * i as f32);
+            assert!(wind.up.abs() < 2.9 && wind.east.abs() < 7.3 && wind.north.abs() < 6.);
+        }
+    }
+    for [x, y, _] in [islands::LIGHTHOUSE, islands::RIDGE, [0.; 3]] {
+        assert_eq!(Wind::rain(x, y), 0.);
+    }
+    for [a, b, c, d] in [
+        islands::EAST,
+        islands::NORTH,
+        islands::west::BREAKWATER,
+        islands::west::COPPERCROSS,
+    ] {
+        assert_eq!(Wind::rain(a, b) + Wind::rain(c, d), 0.);
+    }
+}
+
+#[test]
 fn one_air_mass_changes_runway_roll_cross_track_drift_and_indicated_speed() {
     let wind = Wind::at(0., 0., 0.);
     let head = wind.indicated(Kind::Plane, 16., 0., 0.);

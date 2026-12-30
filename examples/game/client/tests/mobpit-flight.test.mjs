@@ -158,6 +158,9 @@ test('cruise needs a long airborne leg and always yields to the pilot', () => {
 	assert.equal(canEngage({ ...plane, x: -15100 }, route), false);
 	assert.equal(canEngage({ ...plane, cut: true }, route), false);
 	assert.equal(canEngage(plane, {site: stations[7]}), false);
+	const rotor = { ...plane, slot: 1, x: -8, speed: 0 };
+	assert.equal(canEngage(rotor, { site: stations[4] }), true);
+	assert.equal(canEngage(rotor, { site: stations[2] }), false);
 	const idle = { buttons: 0, mx: 0, my: 0, yaw: 0, pitch: 0, shot: 0, delayMs: 0 };
 	const director = cruiseSwitch();
 	const trim = () => new Float64Array([-7, 0, 0, .16]);

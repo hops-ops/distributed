@@ -11,7 +11,8 @@ struct AirframeState {
 struct FlightFrame {
     clock: vec4<f32>,     // seconds, reduce motion, player tail number, pilot eye
     waypoint: vec4<f32>,  // east, north, elevation, half strip (+E or -N)
-    track: vec4<f32>,     // ground velocity east, north, first visible tree, reserved
+    track: vec4<f32>,     // ground velocity east, north, first visible tree, rain at eye
+    showers: array<vec4<f32>,2>, // east, north, east radius, north radius
     craft: array<AirframeState,4>,
 }
 @group(1) @binding(0) var<uniform> flight:FlightFrame;
@@ -68,6 +69,48 @@ fn twilight(ray:vec3<f32>)->vec3<f32>{
     let glow=.191*pow(mu,5.1)+.32*pow(mu,37.);
     return air+GOLD*glow;
 }
+fn rainAt(xy:vec2<f32>)->f32{
+    var rain=0.;
+    for(var i=0u;i<2u;i++){
+        let cell=flight.showers[i];
+        let delta=(xy-cell.xy)/cell.zw;
+        rain=max(rain,1.-smoothstep(0.,1.,dot(delta,delta)));
+    }
+    return rain;
+}
+
+// Intersect the line of sight with a falling column. Project in the
+// ellipse's unit frame and clip the chord to the ground and cloud base.
+// A ridge in front stays sharp while the coast behind disappears.
+fn rainDepth(ray:vec3<f32>,metres:f32)->f32{
+    if metres<42. {return flight.track.w*metres;}
+    let origin=u.camera.xz*vec2(1.,-1.);
+    let top=select(u.camera.y,782.-u.camera.y,ray.y>0.);
+    let distance=min(metres,max(0.,top)/max(.0001,abs(ray.y)));
+    var depth=0.;
+    for(var i=0u;i<2u;i++){
+        let cell=flight.showers[i];
+        let delta=(origin-cell.xy)/cell.zw;
+        let axis=ray.xz*vec2(1.,-1.)/cell.zw;
+        let norm=max(dot(axis,axis),1.e-14);
+        let centre=-dot(axis,delta)/norm;
+        let offset=delta+axis*centre;
+        let disc=1.-dot(offset,offset);
+        if disc>0. {
+            let halfChord=sqrt(disc/norm);
+            let start=max(0.,centre-halfChord);
+            let end=min(distance,centre+halfChord);
+            let mid=delta+axis*((start+end)*.5);
+            let thickness=1.-smoothstep(0.,1.,dot(mid,mid));
+            depth+=max(0.,end-start)*thickness*(1.-.37*clamp((end-start)/halfChord,0.,1.));
+        }
+    }
+    return depth;
+}
+
+fn rainLight(mu:f32)->vec3<f32>{
+    return mix(vec3(.276,.366,.443),vec3(.628,.658,.632),mu*mu*mu);
+}
 fn veil(rgb:vec3<f32>,p:vec3<f32>)->vec3<f32>{
     let d=p-u.camera.xyz;
     let r=length(d);
@@ -83,7 +126,9 @@ fn veil(rgb:vec3<f32>,p:vec3<f32>)->vec3<f32>{
     let haze=mix(blue,horizonColor(mu),.4*mist);
     let air=mix(rgb,haze,near);
     let glow=vec3(1.,.77,.49)*(.18*pow(mu,12.)+.087*pow(mu,54.))*(1.-exp(-r*.018));
-    return mix(air,horizonColor(mu),far*.88)+glow;
+    let clear=mix(air,horizonColor(mu),far*.88)+glow;
+    let wet=rainDepth(ray,r);
+    return mix(clear,rainLight(mu),1.-exp(-wet*.00182));
 }
 fn stripe(v:f32,width:f32,aa:f32)->f32 {
     return 1.-smoothstep(width-aa,width+aa,abs(v));

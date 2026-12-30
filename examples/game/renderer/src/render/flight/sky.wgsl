@@ -51,5 +51,20 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let disc=stripe(angle,.011,.0015);
     let corona=.0036/(.0052+angle*angle)+.234*exp(-angle*6.);
     rgb+=GOLD*(corona+disc)*(.222+.778*see);
+    // A ragged underside and wind-sheared virga mark the two showers
+    // from outside, including from the ground at Kestrel.
+    let basePoint=u.camera.xz+d.xz*((779.-u.camera.y)/max(h,.104));
+    let cover=rainAt(basePoint*vec2(1.,-1.))*smoothstep(.123,.28,d.y);
+    let column=rainDepth(d,7600.);
+    if cover>0. || column>0. {
+        let shaft=vec2(dot(d.xz,vec2(.74,-.61)),d.y-.19*d.x)*vec2(102.,7.);
+        let veilNoise=billow(shaft+vec2(.17,.91)*clockTime());
+        let grey=rainLight(mu);
+        let deck=grey*(.464+.41*hair+.226*see);
+        rgb=mix(rgb,deck,1.-pow(1.-cover,3.));
+        let scattering=1.-exp(-column*(.00109+.00134*veilNoise));
+        let shafts=grey*(.89+.155*veilNoise+.06*hair);
+        rgb=mix(rgb,shafts,scattering);
+    }
     return vec4(rgb+grain*.01,1.);
 }

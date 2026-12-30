@@ -293,7 +293,9 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			if (!text && s.air) {
 				if (cruise === 'released') text = 'Manual control   ·   Approach ahead';
 				if (cruise === 'busy') text = 'Release flight controls to engage cruise';
-				if (cruise === 'unavailable') text = 'Cruise needs 22 m clearance and a long east–west leg';
+				if (cruise === 'unavailable') text = s.slot % 2
+					? 'Cruise needs 22 m clearance and a 2.2 km leg'
+					: 'Cruise needs 22 m clearance and a long east–west leg';
 			}
 			prompt.hidden = !text;
 			button.hidden = !key;

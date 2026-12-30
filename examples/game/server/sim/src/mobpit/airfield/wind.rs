@@ -15,17 +15,37 @@ fn wave(a: f32) -> f32 {
 }
 
 impl Wind {
+    /// Offshore showers in easting, northing and two radii, in metres.
+    /// These footprints also feed the WebGPU rain curtain and moving map.
+    pub const SHOWERS: [[f32; 4]; 2] =
+        [[-1446., -817., 610., 513.], [-11420., 1320., 1920., 1670.]];
+
+    pub fn rain(x: f32, y: f32) -> f32 {
+        let mut heavy = 0_f32;
+        for [east, north, w, h] in Self::SHOWERS {
+            let dx = (x - east) / w;
+            let dy = (y - north) / h;
+            let t = (1. - dx * dx - dy * dy).clamp(0., 1.);
+            heavy = heavy.max(t * t * (3. - 2. * t));
+        }
+        heavy
+    }
+
     /// Metres per second in the same east, north, up frame as the room.
     pub fn at(x: f32, y: f32, z: f32) -> Self {
         let shear = (z.max(0.) / 160.).min(1.);
+        let rain = Self::rain(x, y);
         let gust = wave(x * 0.024 + y * 0.018 + z * 0.012);
         let ridge = wave(y * 0.009 - z * 0.004);
         let ripple = wave(x * 0.083 - y * 0.029 + z * 0.051);
         Self {
-            east: (-1.85 + 0.64 * gust - 0.48 * ridge) * (1. + 0.85 * shear),
+            east: (-1.85 + 0.64 * gust - 0.48 * ridge) * (1. + 0.85 * shear + rain * 0.51),
             north: (1.05 * wave(x * 0.019 + y * 0.007) + 1.44 * wave(y * 0.007) + 0.39 * ripple)
-                * (0.88 + 0.52 * shear),
-            up: (0.46 * gust * ridge + 0.18 * ripple) * (0.23 + 0.77 * shear),
+                * (0.88 + 0.52 * shear + rain * 0.59),
+            // The downdraft pulses through the core but loses its
+            // vertical component as it spreads out above the water.
+            up: (0.46 * gust * ridge + 0.18 * ripple) * (0.23 + 0.77 * shear)
+                + rain * shear * (gust * 0.88 + ripple * 0.37 - 0.78),
         }
     }
 

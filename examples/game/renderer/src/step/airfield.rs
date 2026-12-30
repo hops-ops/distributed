@@ -78,9 +78,13 @@ pub(crate) fn cruise(
     let site = site.map(finite);
     let plane = airfield::kind(pilot.slot) == airfield::Kind::Plane;
     let clearance = s.z - islands::terrain(seed, s.x, s.y).max(islands::SEA);
-    if engage
-        && ((site[0] - s.x).abs() < 2200. || clearance < 22. || plane && airfield::speed(s) < 18.)
-    {
+    let dx = site[0] - s.x;
+    let leg = if plane {
+        dx.abs()
+    } else {
+        dx.hypot(site[1] - s.y)
+    };
+    if engage && (leg < 2200. || clearance < 22. || plane && airfield::speed(s) < 18.) {
         return Ok(Vec::new());
     }
     Ok(
@@ -175,6 +179,11 @@ mod tests {
         assert_eq!(cruise(&state, seed, &dest, true).unwrap().len(), 4);
         state[0] = -14000.;
         assert!(!cruise(&state, seed, &dest, false).unwrap().is_empty());
+        state[0] = -8.;
+        pilot.slot = 1;
+        state[STEP_STATE_LEN..].copy_from_slice(&pilot.words().map(f64::from));
+        let cape = [-2178., -1278., 63., 0.];
+        assert_eq!(cruise(&state, seed, &cape, true).unwrap().len(), 4);
         pilot.systems.cut = true;
         state[STEP_STATE_LEN..].copy_from_slice(&pilot.words().map(f64::from));
         assert!(cruise(&state, seed, &dest, false).unwrap().is_empty());

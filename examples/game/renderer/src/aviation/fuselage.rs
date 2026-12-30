@@ -71,7 +71,7 @@ fn ring([x, lo, hi, r]: Station, t: f64, square: f64) -> V {
     )
 }
 
-fn skin_point(kind: Kind, x: f64, t: f64) -> V {
+pub(super) fn skin_point(kind: Kind, x: f64, t: f64) -> V {
     let (rows, square) = match kind {
         Kind::Helicopter => (ROTOR, 0.21 * (1. - (x - 1.24).max(0.) / 1.3)),
         Kind::Plane => (WING, 0.39 * (1. - (x - 0.85).max(0.) / 2.1)),
