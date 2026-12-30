@@ -97,11 +97,11 @@ def wear(image, cloth):
     light = np.maximum(image / 255.0, 0.06) ** 2.2
     blue = np.log(light[..., 0] / light[..., 2])
     pale = np.where(cloth, np.median(blue[cloth]) - blue, 0)
-    # The shader sews the thread, which is narrower than this median. A worn
-    # seam is wider.
-    pale = cv2.medianBlur(np.clip(pale * 80 + 128, 0, 255).astype(np.uint8), 7)
-    # Little is bluer than unworn cloth, except the depths of a fold.
-    pale = np.clip((pale.astype(np.float32) - 128) / 80, -0.12, 0.35)
+    # The shader sews the seams and rubs them. This median is wider than they
+    # are, 50 mm of cloth, and leaves the fade that runs on across them.
+    pale = cv2.medianBlur(np.clip(pale * 80 + 128, 0, 255).astype(np.uint8), 45)
+    # Rubbing never leaves cloth bluer than its dye. What looks so is shade.
+    pale = np.clip((pale.astype(np.float32) - 128) / 80, 0, 0.35)
     # White mixed into indigo lifts red most, as red is what indigo takes away.
     color = np.exp(pale[..., None] * np.array([0.6, 1.1, 1.9]))
     # Shade has too little red left to measure.
