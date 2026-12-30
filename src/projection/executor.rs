@@ -149,7 +149,6 @@ impl PreparedProjectionExecution {
             } else {
                 stage_for_snapshot(mutation, snapshot)?
             };
-            physical.validate()?;
             next.stage_execution_mutation(physical, expectation, transition, source)?;
         }
         *workspace = next;
@@ -227,11 +226,11 @@ pub(crate) fn prepare_portable_projection(
 #[cfg(test)]
 pub(crate) fn prepare_graph_projection(
     workspace: &ProjectionWorkspace,
-    plan: TableWritePlan,
+    mut plan: TableWritePlan,
     cached: HashMap<ProjectionRecordScope, ProjectionScopedRowSnapshot>,
 ) -> Result<PreparedProjectionExecution, ProjectionProtocolError> {
     validate_execution_bounds(plan.mutations.len(), 0)?;
-    plan.validate()?;
+    plan.conform()?;
     let mut scopes = HashSet::new();
     let mut mutations = Vec::with_capacity(plan.mutations.len());
     for mutation in plan.mutations {
@@ -615,7 +614,7 @@ fn resolved_row_key(
         };
         row.insert(column.column_name.clone(), value);
     }
-    crate::table::validate_key(schema, &row)?;
+    crate::table::conform_key(schema, &mut row)?;
     Ok(row)
 }
 

@@ -287,7 +287,7 @@ pub(super) fn typed_value_from_row(
         model: schema.model_name.clone(),
         column: column.column_name.clone(),
         expected,
-        actual: row_value_shape(value),
+        actual: value.shape(),
     };
     match (&column.column_type, value) {
         (ColumnType::Text, RowValue::String(value)) => Ok(TypedKeyValue::Text(value.clone())),
@@ -459,19 +459,6 @@ fn json_shape(value: &serde_json::Value) -> &'static str {
         serde_json::Value::String(_) => "string",
         serde_json::Value::Array(_) => "array",
         serde_json::Value::Object(_) => "object",
-    }
-}
-
-fn row_value_shape(value: &RowValue) -> &'static str {
-    match value {
-        RowValue::Null => "null",
-        RowValue::Bool(_) => "boolean",
-        RowValue::I64(_) => "signed integer",
-        RowValue::U64(_) => "unsigned integer",
-        RowValue::F64(_) => "float",
-        RowValue::String(_) => "string",
-        RowValue::Bytes(_) => "bytes",
-        RowValue::Json(_) => "json",
     }
 }
 

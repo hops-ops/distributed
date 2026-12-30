@@ -360,6 +360,28 @@ that can be null is an `Option`; a `serde_json::Value` that is null is refused
 in a column that is not nullable. A hand-written row or patch sets the column
 with `RowValue::Json`; another row value is refused.
 
+#### Row Values
+
+A column's type decides what it stores, not the `RowValue` a hand-written row,
+patch, key or scan filter gives. Every store keeps one variant per column type,
+converts another one only when the value cannot change, and refuses the rest
+before any SQL runs:
+
+| Column | Stores | Also takes |
+|---|---|---|
+| text, timestamp | `String` | |
+| boolean | `Bool` | |
+| signed integer | `I64` | `U64` up to `i64::MAX` |
+| unsigned integer | `U64` up to `i64::MAX` | `I64` from 0 |
+| float | `F64` | an integer an `f64` holds exactly: 2^60, not 2^53 + 1 |
+| bytes | `Bytes` | |
+| JSON | `Json` | |
+
+`RowPatch::set_serde` and `RowValues::insert_serde` give the variant of the
+value's own shape, not of the column. A number, a string, a list for a JSON
+column fit; a `Vec<u8>` is a list, so set a bytes column with
+`RowValue::Bytes`.
+
 A generated client's contract (and its schema hash) does not depend on the
 database. Its JSON-column filters are the dialect-neutral operators (`_eq`,
 `_in`, `_is_null`, …); Postgres's `jsonb` operators (`_contains`,

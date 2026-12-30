@@ -11,8 +11,8 @@ use super::{
     RelationalReadModelIncludes, Versioned,
 };
 use crate::table::{
-    key_fingerprint, key_from_row, validate_delete_mutation, validate_key, validate_patch_mutation,
-    validate_row_mutation,
+    conform_delete_mutation, conform_key, conform_patch_mutation, conform_row_mutation,
+    key_fingerprint, key_from_row,
 };
 use crate::table::{
     DeleteTableRowMutation, ExpectedVersion, PatchMode, PatchTableRowMutation, RelationshipDef,
@@ -73,8 +73,8 @@ impl<'a, S> ReadModelWorkspace<'a, S> {
         M: RelationalReadModel + RelationalReadModelIncludes,
     {
         let schema = validated_schema::<M>()?;
-        let key = model.primary_key()?;
-        validate_key(schema, &key)?;
+        let mut key = model.primary_key()?;
+        conform_key(schema, &mut key)?;
         let identity = RowIdentity {
             table_name: schema.table_name.clone(),
             key: key_fingerprint(&key),
@@ -385,14 +385,14 @@ impl<'a, S> ReadModelWorkspace<'a, S> {
         }
         let next_version = next_tracked_version(schema, &key, expected_version)?;
 
-        let mutation = PatchTableRowMutation {
+        let mut mutation = PatchTableRowMutation {
             schema,
             key,
             patch,
             expected_version: ExpectedVersion::Exact(expected_version),
             mode: PatchMode::UpdateExisting,
         };
-        validate_patch_mutation(&mutation)?;
+        conform_patch_mutation(&mut mutation)?;
         self.writes.push(TableMutation::PatchRow(mutation));
         Ok(Some(next_version))
     }
@@ -403,14 +403,14 @@ impl<'a, S> ReadModelWorkspace<'a, S> {
         key: RowKey,
         values: RowValues,
     ) -> Result<(), TableStoreError> {
-        let mutation = TableRowMutation {
+        let mut mutation = TableRowMutation {
             schema,
             key,
             values,
             expected_version: ExpectedVersion::Any,
             mode: RowWriteMode::Upsert,
         };
-        validate_row_mutation(&mutation)?;
+        conform_row_mutation(&mut mutation)?;
         self.writes.push(TableMutation::UpsertRow(mutation));
         Ok(())
     }
@@ -421,12 +421,12 @@ impl<'a, S> ReadModelWorkspace<'a, S> {
         key: RowKey,
         expected_version: u64,
     ) -> Result<(), TableStoreError> {
-        let mutation = DeleteTableRowMutation {
+        let mut mutation = DeleteTableRowMutation {
             schema,
             key,
             expected_version: ExpectedVersion::Exact(expected_version),
         };
-        validate_delete_mutation(&mutation)?;
+        conform_delete_mutation(&mut mutation)?;
         self.writes.push(TableMutation::DeleteRow(mutation));
         Ok(())
     }

@@ -312,7 +312,7 @@ impl<K: CommandOutcome> PreparedCommand<K> {
             .map_err(|error| CommandCommitProofError::DirectProjection(error.to_string()))?
             .ok_or(CommandCommitProofError::MissingProjectionProof)?;
         let proof =
-            ProjectionCommitProof::for_materialized(model_type_id, schema, &key, &projected_row)
+            ProjectionCommitProof::for_materialized(model_type_id, schema, key, projected_row)
                 .map_err(|error| CommandCommitProofError::DirectProjection(error.to_string()))?;
         let serialized_payload = serde_json::to_value(&payload).map_err(|error| {
             CommandCommitProofError::DirectProjection(format!(

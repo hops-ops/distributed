@@ -20,8 +20,8 @@ use super::{
 use crate::projection::ProjectionProgramId;
 use crate::read_model::RelationalReadModel;
 use crate::table::{
-    DeleteTableRowMutation, ExpectedVersion, PatchMode, PatchTableRowMutation, RowKey, RowPatch,
-    RowWriteMode, TableMutation, TableRowMutation, TableSchema,
+    conform_key, DeleteTableRowMutation, ExpectedVersion, PatchMode, PatchTableRowMutation, RowKey,
+    RowPatch, RowWriteMode, TableMutation, TableRowMutation, TableSchema,
 };
 
 /// Typed, commit-less workspace passed to a causal projector handler.
@@ -90,8 +90,8 @@ impl ProjectionWorkspace {
     {
         let schema = M::schema();
         schema.validate()?;
-        let key = model.primary_key()?;
-        let scope = self.scope(schema, &key)?;
+        let mut key = model.primary_key()?;
+        let scope = self.scope(schema, &mut key)?;
         let mutation = TableMutation::UpsertRow(TableRowMutation {
             schema,
             key,
@@ -120,8 +120,8 @@ impl ProjectionWorkspace {
     {
         let schema = M::schema();
         schema.validate()?;
-        let key = model.primary_key()?;
-        let scope = self.scope(schema, &key)?;
+        let mut key = model.primary_key()?;
+        let scope = self.scope(schema, &mut key)?;
         let mutation = TableMutation::UpsertRow(TableRowMutation {
             schema,
             key,
@@ -143,7 +143,7 @@ impl ProjectionWorkspace {
     /// Stage a sparse update fenced by an exact protocol revision.
     pub fn patch<M>(
         &mut self,
-        key: RowKey,
+        mut key: RowKey,
         patch: RowPatch,
         expected: &RecordRevision,
     ) -> Result<&mut Self, ProjectionProtocolError>
@@ -152,7 +152,7 @@ impl ProjectionWorkspace {
     {
         let schema = M::schema();
         schema.validate()?;
-        let scope = self.scope(schema, &key)?;
+        let scope = self.scope(schema, &mut key)?;
         let mutation = TableMutation::PatchRow(PatchTableRowMutation {
             schema,
             key,
@@ -172,7 +172,7 @@ impl ProjectionWorkspace {
     /// Stage a durable tombstone and physical row deletion.
     pub fn delete<M>(
         &mut self,
-        key: RowKey,
+        mut key: RowKey,
         expected: &RecordRevision,
     ) -> Result<&mut Self, ProjectionProtocolError>
     where
@@ -180,7 +180,7 @@ impl ProjectionWorkspace {
     {
         let schema = M::schema();
         schema.validate()?;
-        let scope = self.scope(schema, &key)?;
+        let scope = self.scope(schema, &mut key)?;
         let mutation = TableMutation::DeleteRow(DeleteTableRowMutation {
             schema,
             key,
@@ -208,8 +208,8 @@ impl ProjectionWorkspace {
     {
         let schema = M::schema();
         schema.validate()?;
-        let key = model.primary_key()?;
-        let scope = self.scope(schema, &key)?;
+        let mut key = model.primary_key()?;
+        let scope = self.scope(schema, &mut key)?;
         let mutation = TableMutation::UpsertRow(TableRowMutation {
             schema,
             key,
@@ -333,7 +333,7 @@ impl ProjectionWorkspace {
         schema: &'static TableSchema,
         key: &RowKey,
     ) -> Result<&mut Self, ProjectionProtocolError> {
-        let scope = self.scope(schema, key)?;
+        let scope = self.scope(schema, &mut key.clone())?;
         self.observations.push(ProjectionObservationRequest {
             kind: ProjectionObservationKind::Dependency,
             target: ProjectionObservationTarget::Dependency(scope),
@@ -380,9 +380,10 @@ impl ProjectionWorkspace {
     fn scope(
         &mut self,
         schema: &'static TableSchema,
-        key: &RowKey,
+        key: &mut RowKey,
     ) -> Result<ProjectionRecordScope, ProjectionProtocolError> {
         self.register_ownership(schema)?;
+        conform_key(schema, key)?;
         self.codec
             .encode_row_scope(
                 self.codec.topology().name(),
@@ -446,8 +447,9 @@ impl ProjectionWorkspace {
     fn push_staged(
         &mut self,
         schema: &'static TableSchema,
-        mutation: ProjectionRecordMutation,
+        mut mutation: ProjectionRecordMutation,
     ) -> Result<&mut Self, ProjectionProtocolError> {
+        mutation.mutation.conform()?;
         let scope = mutation.scope.clone();
         if !self.staged_scopes.insert(scope.clone()) {
             return Err(ProjectionProtocolError::InvalidBatch(format!(
@@ -606,6 +608,22 @@ mod tests {
             batch.observations[0].target,
             ProjectionObservationTarget::StagedRecord(_)
         ));
+    }
+
+    #[test]
+    fn a_key_names_one_record_however_it_is_spelled() {
+        let [unsigned, signed] = [RowValue::U64(7), RowValue::I64(7)].map(|id| {
+            let mut workspace = workspace();
+            let key = RowKey::new([("todo_id", id)]);
+            let request = workspace
+                .query_snapshot_request::<TodoView>(key.clone())
+                .unwrap();
+            let revision = RecordRevision::new(request.scope, 1, 1).unwrap();
+            let patch = RowPatch::new().set("title", RowValue::String("changed".into()));
+            workspace.patch::<TodoView>(key, patch, &revision).unwrap();
+            workspace.into_batch().unwrap().mutations
+        });
+        assert_eq!(unsigned, signed);
     }
 
     #[test]

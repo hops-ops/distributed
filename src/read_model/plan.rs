@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 
 use crate::repository::ReadModelWritePlanStore;
 use crate::table::{
-    column_name_for, has_many_join_columns, key_fingerprint, key_from_row, sort_writes,
-    validate_expected_version, validate_key, validate_row_values, DeleteTableRowMutation,
-    ExpectedVersion, PatchMode, PatchTableRowMutation, RelationshipDef, RelationshipKind, RowKey,
-    RowPatch, RowValues, RowWriteMode, TableMutation, TableRowMutation, TableSchema,
-    TableStoreError, TableWritePlan,
+    column_name_for, conform_key, conform_row_values, has_many_join_columns, key_fingerprint,
+    key_from_row, sort_writes, validate_expected_version, DeleteTableRowMutation, ExpectedVersion,
+    PatchMode, PatchTableRowMutation, RelationshipDef, RelationshipKind, RowKey, RowPatch,
+    RowValues, RowWriteMode, TableMutation, TableRowMutation, TableSchema, TableStoreError,
+    TableWritePlan,
 };
 
 use super::{ReadModelLoadRequest, RelationalReadModel, Versioned};
@@ -78,7 +78,7 @@ impl ReadModelWritePlanBuilder {
 
     pub fn load_with<M, I, S>(
         &self,
-        key: RowKey,
+        mut key: RowKey,
         includes: I,
     ) -> Result<ReadModelLoadRequest, TableStoreError>
     where
@@ -87,7 +87,7 @@ impl ReadModelWritePlanBuilder {
         S: Into<String>,
     {
         let schema = validated_schema::<M>()?;
-        validate_key(schema, &key)?;
+        conform_key(schema, &mut key)?;
         let includes: Vec<String> = includes.into_iter().map(Into::into).collect();
         for include in &includes {
             if !schema
@@ -121,14 +121,14 @@ impl ReadModelWritePlanBuilder {
 
     pub fn expect_version<M>(
         &mut self,
-        key: RowKey,
+        mut key: RowKey,
         expected_version: u64,
     ) -> Result<&mut Self, TableStoreError>
     where
         M: RelationalReadModel,
     {
         let schema = validated_schema::<M>()?;
-        validate_key(schema, &key)?;
+        conform_key(schema, &mut key)?;
         validate_expected_version(&ExpectedVersion::Exact(expected_version), schema)?;
         self.expected_versions.insert(
             RowIdentity {
@@ -202,12 +202,12 @@ impl ReadModelWritePlanBuilder {
         self.stage_patch::<M>(key, patch, PatchMode::InsertMissing)
     }
 
-    pub fn delete<M>(&mut self, key: RowKey) -> Result<&mut Self, TableStoreError>
+    pub fn delete<M>(&mut self, mut key: RowKey) -> Result<&mut Self, TableStoreError>
     where
         M: RelationalReadModel,
     {
         let schema = validated_schema::<M>()?;
-        validate_key(schema, &key)?;
+        conform_key(schema, &mut key)?;
         let expected_version = self.expected_for(schema, &key);
         let mutation = DeleteTableRowMutation {
             schema,
@@ -232,8 +232,8 @@ impl ReadModelWritePlanBuilder {
         .into_iter()
         .map(|staged| staged.mutation)
         .collect::<Vec<_>>();
-        let plan = TableWritePlan::new(mutations);
-        plan.validate()?;
+        let mut plan = TableWritePlan::new(mutations);
+        plan.conform()?;
         Ok(plan)
     }
 
@@ -254,9 +254,9 @@ impl ReadModelWritePlanBuilder {
         M: RelationalReadModel,
     {
         let schema = validated_schema::<M>()?;
-        let key = model.primary_key()?;
+        let mut key = model.primary_key()?;
         let values = model.to_row()?;
-        validate_key(schema, &key)?;
+        conform_key(schema, &mut key)?;
         let expected_version = expected_version.unwrap_or_else(|| self.expected_for(schema, &key));
         let mutation = TableRowMutation {
             schema,
@@ -336,7 +336,7 @@ impl ReadModelWritePlanBuilder {
 
     fn stage_patch<M>(
         &mut self,
-        key: RowKey,
+        mut key: RowKey,
         patch: RowPatch,
         mode: PatchMode,
     ) -> Result<&mut Self, TableStoreError>
@@ -344,7 +344,7 @@ impl ReadModelWritePlanBuilder {
         M: RelationalReadModel,
     {
         let schema = validated_schema::<M>()?;
-        validate_key(schema, &key)?;
+        conform_key(schema, &mut key)?;
         let expected_version = self.expected_for(schema, &key);
         let mutation = PatchTableRowMutation {
             schema,
@@ -520,7 +520,7 @@ pub(crate) fn row_values_from_key_and_patch(
         values.insert(column.to_string(), value.clone());
     }
     apply_patch_values_preserving_key(schema, key, &mut values, patch_values)?;
-    validate_row_values(schema, &values, true)?;
+    conform_row_values(schema, &mut values, true)?;
     Ok(values)
 }
 
