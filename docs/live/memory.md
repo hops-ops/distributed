@@ -4,6 +4,15 @@ What the server keeps for one subscriber that is connected, has its first
 frame and waits. The scenario is the one of the [load test](README.md): one
 connection, one live query, five rows of about 100 bytes under a row policy.
 
+Resident memory of the server for each subscriber, by the load test on macOS:
+
+| Database | Subscribers | Before, bytes | Now, bytes |
+|---|---:|---:|---:|
+| SQLite | 5,000 | 176,521 | 26,234 |
+| SQLite | 20,000 | 173,687 | 23,322 |
+| Postgres | 5,000 | 173,847 | 23,511 |
+| Postgres | 20,000 | 172,969 | 22,636 |
+
 `tests/graphql/live_memory.rs` holds the figure: it counts the live heap of an
 idle subscriber over real sockets and fails when it grows past its bound.
 
