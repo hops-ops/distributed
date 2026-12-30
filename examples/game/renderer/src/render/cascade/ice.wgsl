@@ -28,13 +28,15 @@ fn ice_field(p:vec2<f32>,period:vec2<f32>)->f32{
         h.y
     );
 }
+// How far a loose piece has gone from its place, bobbing. The second of `uv` is how far along it.
+fn adrift(uv:vec2<f32>)->vec3<f32>{
+    let phase=fract(uv.x)*6.283185;
+    let t=climate.field.x*2.3+phase;
+    let bob=.012*sin(t)+.007*sin(t*.71+phase);
+    return vec3(.021*sin(t*.55),bob+uv.y*.05*sin(t*.88),.021*cos(t*.67));
+}
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
-    if uv.x>=1024. {
-        let phase=fract(uv.x)*6.283185;
-        let t=climate.field.x*2.3+phase;
-        let bob=.012*sin(t)+.007*sin(t*.71+phase);
-        return p+vec3(.021*sin(t*.55),bob+uv.y*.05*sin(t*.88),.021*cos(t*.67));
-    }
+    if uv.x>=1024. {return p+adrift(uv);}
     return p;
 }
 // What the eye sees of cracks between `p` and `p+way`, where the look comes out of the ice below,
@@ -130,7 +132,7 @@ fn sheet(s:VertexOut,fine:f32)->vec3<f32>{
 // A piece that has broken off. It froze downwards in layers, clear ones and ones full of air, and its
 // crystals stand upright. Snow is left on some of it.
 fn floe(s:VertexOut,pixel:f32)->vec3<f32>{
-    let q=s.local_position;
+    let q=s.local_position-adrift(s.uv);
     let own=fract(s.uv.x);
     let lump=bumps(q,vec3(1.),190.,pixel);
     let grain=bumps(SKEWED*q,vec3(1.),900.,pixel);
