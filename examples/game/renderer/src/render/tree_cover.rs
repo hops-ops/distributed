@@ -86,11 +86,14 @@ impl TreeCover {
         gpu: &mut GpuApp,
         group: Object3D,
         ctx: &PitRoomContext,
-        source: Architecture,
+        mut source: Architecture,
         (scars, season): (&CoverScars, Season),
-        material: Arc<Material>,
+        wood: &wood::Wood,
         rain: &mut rain::Rain,
     ) -> Result<Option<Self>, String> {
+        if wood.compact {
+            crate::architecture::tree_cover::simplify_crowns(&mut source);
+        }
         let model = TreeCoverModel::new(source);
         if model.empty() {
             return Ok(None);
@@ -116,7 +119,7 @@ impl TreeCover {
             .spawn_with_material(
                 group,
                 Arc::clone(&draw_geometry),
-                material,
+                Arc::clone(&wood.tree),
                 Default::default(),
             )
             .map_err(|e| e.to_string())?;

@@ -50,6 +50,49 @@ pub(crate) struct TreeCoverModel {
     uprooted: Vec<bool>,
 }
 
+/// A software adapter draws each spray twice, once from the sun. Join
+/// the two tips to the foot along the central fold. Preserve the original
+/// vertex order for seasonal colour, snow, UVs and deterministic shedding.
+/// Ferns grow at eye level and need the extra rows to keep their arch.
+pub(crate) fn simplify_crowns(mesh: &mut Mesh) {
+    let mut sheet = vec![None; mesh.materials.len()];
+    for tree in &mesh.placements {
+        if tree.plant == Some(Plant::Fern) {
+            continue;
+        }
+        let leaves = tree
+            .vertices
+            .clone()
+            .filter(|&i| mesh.materials[i] == Surface::Foliage);
+        let mut start = 0;
+        for (k, i) in leaves.enumerate() {
+            if k % SHEET == 0 {
+                start = i;
+            }
+            sheet[i] = Some(start as u32);
+        }
+    }
+    let mut light = Vec::with_capacity(mesh.indices.len());
+    let mut last = None;
+    for face in mesh.indices.as_chunks::<3>().0 {
+        let Some(start) = sheet[face[0] as usize] else {
+            light.extend_from_slice(face);
+            continue;
+        };
+        // Each sheet is a contiguous run of faces in trees::sheet.
+        if last == Some(start) {
+            continue;
+        }
+        last = Some(start);
+        for j in 0..COLUMNS - 1 {
+            let a = start + j as u32;
+            let b = a + (SHEET - COLUMNS) as u32;
+            light.extend([a, a + 1, b + 1, a, b + 1, b]);
+        }
+    }
+    mesh.indices = light;
+}
+
 impl TreeCoverModel {
     pub(crate) fn new(source: Mesh) -> Self {
         let mut ranks = vec![0.; source.materials.len()];
@@ -242,6 +285,52 @@ mod tests {
         Random, Region,
     };
     use game_sim::mobpit::{pit_room, terrain, PitRoomContext, DEFAULT_SEED};
+
+    #[test]
+    fn compact_crowns_keep_each_spray_and_every_timber_and_fern_face() {
+        let mut trees = Mesh::default();
+        tree(&mut trees, Plant::Oak, [-10., 2., 1.], 0.8, 36);
+        fern(&mut trees, [3., 1., 1.], 0.9, 32);
+        tree(&mut trees, Plant::Spruce, [8., 3., -4.], 0.8, 37);
+        let fern = trees.placements[1].vertices.clone();
+        let unchanged = |m: &Mesh| {
+            m.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .copied()
+                .filter(|f| {
+                    let i = f[0] as usize;
+                    m.materials[i] != Surface::Foliage || fern.contains(&i)
+                })
+                .collect::<Vec<_>>()
+        };
+        let fixed = unchanged(&trees);
+        let full = trees.indices.len();
+        let charts = distributed_game_world::architecture::trees::spray_uv(&trees);
+        simplify_crowns(&mut trees);
+        assert_eq!(fixed, unchanged(&trees));
+        let faces = trees.indices.len() / 3;
+        let sprays = (full / 3 - fixed.len()) / 12;
+        assert!(sprays > 100);
+        assert_eq!(faces - fixed.len(), sprays * 4);
+        assert_eq!(
+            charts,
+            distributed_game_world::architecture::trees::spray_uv(&trees)
+        );
+        let model = TreeCoverModel::new(trees);
+        let fresh = model.mesh(&[0; 3], Season::Summer);
+        let burnt = model.mesh(&[7, u8::MAX, 7], Season::Summer);
+        assert!(burnt.indices.len() < fresh.indices.len());
+        assert!(burnt.indices.iter().all(|&i| !fern.contains(&(i as usize))));
+        for face in fresh.indices.as_chunks::<3>().0 {
+            let key = |i: u32| (charts[2 * i as usize] / 8.).round();
+            if fresh.materials[face[0] as usize] == Surface::Foliage {
+                assert_eq!(key(face[0]), key(face[1]));
+                assert_eq!(key(face[0]), key(face[2]));
+            }
+        }
+    }
 
     #[test]
     fn blasting_a_fern_keeps_the_nearby_tree_and_all_its_sprays() {

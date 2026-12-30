@@ -1052,7 +1052,7 @@ impl Environment {
             ctx,
             trees,
             (scars, self.cycle.plant_season()),
-            Arc::clone(&self.wood.tree),
+            &self.wood,
             &mut self.rain,
         )?;
         let mut reach = vec![0.; structures.positions.len() / 3 * 2];
