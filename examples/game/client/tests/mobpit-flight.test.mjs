@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { apronDoors, arrivals, guestAirfield, course, approachHint, coastSeconds, nextDestination, hoverCue, stations, waypoints } from '../src/mobpit/flight/navigation.ts';
 import { needsDoorConfirmation, stands, instrumentState, unpackPilot, words } from '../src/mobpit/flight/state.ts';
-import { KIND } from '#mobpit';
-import { flightAxes } from '../src/mobpit/flight/controls.ts';
+import { BUTTON, KIND } from '#mobpit';
+import { flightAxes, flightControls } from '../src/mobpit/flight/controls.ts';
 import { canEngage, cruiseSwitch } from '../src/mobpit/flight/cruise.ts';
 import { attitudeCue, bindings, guidance, maneuverTips } from '../src/mobpit/flight/prompts.ts';
 import { impulse } from '../src/mobpit/flight/feedback.ts';
@@ -24,6 +24,33 @@ test('a seated pilot has independent pitch, roll and throttle on either aircraft
 	pad.axes = [.04, .06];
 	assert.deepEqual(flightAxes(2, new Set(), pad), { mx: 0, my: 64, pitch: 0, power: .5 });
 	assert.deepEqual(flightAxes(2, new Set(), pad, { x: -.4, y: .2 }), { mx: -51, my: 64, pitch: .2, power: .5 });
+});
+
+test('a trigger, bumper, rear view and diagonal stick can be held together without affecting the walk to the door', t => {
+	const controller = new AbortController();
+	const buttons = Array.from({ length: 17 }, () => ({ pressed: false, value: 0 }));
+	const pad = { connected: true, mapping: 'standard', buttons, axes: [.6, .8, 0, 0] };
+	Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [pad] });
+	globalThis.window = new EventTarget();
+	t.after(() => { controller.abort(); delete globalThis.window; delete navigator.getGamepads; });
+	const controls = flightControls(controller.signal, () => false, assert.fail);
+	const sample = motor => controls.command({ kept: new Set() }, { x: 1, y: 0 }, motor, []);
+	for (const i of [5, 7, 11]) buttons[i] = { pressed: true, value: 1 };
+	const walk = sample(0);
+	assert.deepEqual([walk.mx, walk.my, walk.pitch, walk.yaw, walk.buttons], [127, 0, 0, 0, 0]);
+	for (const [slot, y, pull] of [[1, -102, 1], [2, 127, .8]]) {
+		assert.equal(sample(0x20 | slot).buttons, BUTTON.attack);
+		const s = sample(0x30 | slot);
+		assert.ok(controls.rear());
+		assert.deepEqual([s.mx, s.my, s.pitch, s.yaw, s.buttons], [76, y, pull, -1, 0]);
+	}
+	buttons[4] = buttons[5];
+	buttons[5] = { pressed: false, value: 0 };
+	assert.equal(sample(0x32).yaw, 1);
+	window.dispatchEvent(new Event('blur'));
+	assert.ok(!controls.rear());
+	const paused = sample(0x32);
+	assert.deepEqual([paused.mx, paused.my, paused.pitch, paused.yaw, paused.buttons], [0, 0, 0, 0, 0]);
 });
 
 test('the cold seat offers power and a takeoff pull can be released before a loop', () => {
