@@ -58,6 +58,20 @@ dd { text-align: right; margin: 0; }
 footer { border-top: 1px solid var(--edge); padding: 18px 0; font-size: 12px; }
 footer span { display: inline-block; margin-right: 32px; margin-bottom: 0; }
 em, code { font-style: normal; color: var(--paper); }
+/* Keep controls and composition fixed as new GPU pass names arrive. */
+@media (min-width: 901px) {
+	body { height: 100dvh; min-height: 620px; }
+	header, footer { flex: none; }
+	main { min-height: 0; grid-template-rows: minmax(0, 1fr); }
+	#monitor { min-height: 0; }
+	#passes, #counters { min-height: 0; overflow-y: auto; }
+}
+@media (min-width: 901px) and (max-height: 825px) {
+	header, footer { padding: 12px 0; }
+	main { padding: 16px 0; }
+	dl { row-gap: 5px; margin: 14px 0; padding-bottom: 14px; }
+	#passes div { padding-block: 4px; }
+}
 @media (max-width: 900px) {
 	main { grid-template-columns: minmax(0, 1fr); gap: 24px; }
 	#monitor { min-height: min(55vw, 55dvh); }

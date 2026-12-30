@@ -19,6 +19,8 @@ const server = process.env.GAME_DEMOS_SERVER ?? 'http://127.0.0.1:2567';
 
 export default defineConfig({
 	define: { 'import.meta.env.MOBPIT_WEBGPU': JSON.stringify(webgpu) },
+	// The offline viewer also works in a checkout without generated game bindings.
+	...(process.env.GAME_DEMOS_REPLAY === '1' ? { optimizeDeps: { entries: ['mobpit/replay/index.html'] } } : {}),
 	// Generates src/generated/<surface>/ (typed client + WASM) from the Rust
 	// surfaces on dev start, Rust changes and build.
 	// GAME_CODEGEN=external: something else generates them (the local hops

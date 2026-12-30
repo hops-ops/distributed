@@ -117,7 +117,7 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		await page.close();
 
 		// A new browser context has no page state, cookies or local credentials.
-		const player = await h.browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 });
+		const player = await h.browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 2 });
 		player.setDefaultTimeout(210_000);
 		player.on('pageerror', error => errors.push(error.message));
 		player.on('request', request => {
@@ -172,17 +172,25 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		assert.equal(await player.locator('#scene').inputValue(), '');
 		await player.locator('#play').click();
 		await ready(player, take.frames.length);
+		await player.waitForFunction(() => !window.replay.graphics().inFlight);
 		const geometry = await player.evaluate(() => window.replay.graphics().work);
+		const monitor = await player.locator('#monitor').boundingBox();
+		for (const control of ['#transport', '#save']) {
+			const box = await player.locator(control).boundingBox();
+			assert.ok(box.y >= 0 && box.y + box.height <= 720, control + ' fits alongside the full pass list');
+		}
 		console.log('average triangles', { direct: geometry.directTriangles, indirect: geometry.indirectTriangles });
 		assert.ok(geometry.directTriangles > 0 && geometry.indirectTriangles > 0);
 		assert.ok(Math.abs(geometry.triangles - geometry.directTriangles - geometry.indirectTriangles) <= 1);
 		await player.getByRole('button', { name: 'Counters' }).click();
 		await player.locator('#counters').getByText('Geometry', { exact: true }).waitFor();
 		assert.ok(await player.locator('#passes').isHidden());
+		assert.deepEqual(await player.locator('#monitor').boundingBox(), monitor);
 		assert.equal(await player.locator('#position').evaluate(p => Number(p.dataset.frame)), take.frames.length);
 		if (output) await player.screenshot({ path: join(output, 'replay-counters.png') });
 		await player.getByRole('button', { name: 'GPU passes' }).click();
 		await player.locator('#passes').waitFor();
+		assert.equal(await player.locator('#passes > div').count(), geometry.passes.length);
 		const png = await download(player, 'Save frame as PNG');
 		assert.equal(png.subarray(1, 4).toString(), 'PNG');
 		const delta = await compareFrames(player, original, png);

@@ -40,15 +40,12 @@ image comparisons, trade-offs and the recipes to repeat the tests.
 
 ## Look at the renderer
 
-Build the static client inputs from the repository root. If this worktree
-already has fresh bindings and renderer assets, only the last two commands
-are needed to run the local viewer.
+From the repository root, start a local viewer. The first run builds
+the SDK and WebGPU renderer. Later runs reuse the renderer. Add
+`--build` to refresh the Rust and shader build after changes.
 
 ```sh
-examples/game/run.sh build
-examples/game/renderer/build.sh
-cd examples/game/client
-GAME_CODEGEN=external npm run dev
+examples/game/run.sh replay
 ```
 
 Open [View recordings](http://localhost:5173/mobpit/replay/). The viewer
@@ -271,7 +268,8 @@ Paths under the workspace target directory stay out of version control.
 ## Inspect and verify
 
 In **View recordings**, switch between **GPU passes** and **Counters**
-while playing or paused. Counters show the selected tiers, motion history,
+while playing or paused. Scroll through the full pass list to find smaller
+contributions. Counters show the selected tiers, motion history,
 transient image usage, active lights and visible geometry for the
 current scene. Opening the panel computes cluster occupancy on the CPU.
 Keep it closed while measuring submission time.
@@ -287,16 +285,18 @@ Both views expose the following Rust counters.
 | `visibility` | [Meshlets, page uploads, compacted patches and trees, queued rooms](../../../../distributed_game_three/visibility.md) |
 | `lights` | [Source count, selection, occupied clusters, overflow and storage](../../../../distributed_game_three/lighting.md) |
 
-Run the full live doorway test from the root and use the WebGPU suites
-after building the local server and client. The browser checks run headlessly.
+The headless suites build the game and start their own temporary rooms.
+In addition to [Rust and Node](../../README.md#run), these tests need
+`worker-build` 0.8.7 and the pinned celld from `scripts/celld.sh install`.
+After the viewer or game has installed client dependencies, install Chromium
+with `(cd examples/game/client && npx playwright install chromium)`.
+Run the checks on a WebGPU machine.
 
 ```sh
+export MOBPIT_WEBGPU_REQUIRED=1 MOBPIT_WEBGPU_SWIFTSHADER=0
 examples/game/run.sh test-streaming
-export CELLD_BIN="$(scripts/celld.sh check)"
-export CELLD_ESBUILD="$PWD/examples/game/client/node_modules/.bin/esbuild"
-export GAME_DEMOS_BIN="$PWD/examples/game/server/target/debug/game-demos"
+examples/game/run.sh test-render
 cd examples/game/client
-MOBPIT_WEBGPU_REQUIRED=1 MOBPIT_WEBGPU_SWIFTSHADER=0 npm run test:render
 MOBPIT_RENDER_REPORT=/tmp/mobpit-sampling npm run perf:temporal
 npm run perf:metal
 ```
@@ -308,7 +308,7 @@ position correction frame by frame. The numbers measure detail, change and
 residual colour under a controlled view. GPU readback serializes these tests,
 so use the matched replay for timing.
 
-Setting `MOBPIT_RENDER_REPORT` on `npm run test:render` also saves the
+Setting `MOBPIT_RENDER_REPORT` to an absolute path on `examples/game/run.sh test-render` also saves the
 synthetic meadow session as `meadow.view.json` alongside its screenshots.
 
 For a new game start with the [Rust core](../../../../distributed_game_render/)

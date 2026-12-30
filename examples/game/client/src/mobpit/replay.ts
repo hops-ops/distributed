@@ -206,7 +206,7 @@ function report() {
 	el('writes').textContent = !resources ? '—' : (costs.bytesPerFrame / 1024).toFixed(0) + ' KiB';
 	el('resolution').textContent = canvas.width + ' × ' + canvas.height;
 	if (!el('counters').hidden) return showCounters(costs);
-	const nodes = costs.passes.slice(0, 9).map(p => {
+	const nodes = costs.passes.map(p => {
 		const row = document.createElement('div');
 		const value = document.createElement('span');
 		value.textContent = p.ms === undefined ? (p.draws + p.dispatches).toFixed(0) + ' calls' : p.ms.toFixed(2) + ' ms';

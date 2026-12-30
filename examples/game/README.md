@@ -80,9 +80,12 @@ and built separately for the browser). The [Babylon adapter](../../distributed_g
 and the [Three adapter](../../distributed_game_three/) provide the rendering
 code. Both pages use the same room client and weather palette. The [firearms workbench](#first-person-firearms) uses WebGPU.
 
-**Rendering and replay.** [Compare the same camera move](renderer/ports/render-pipeline.md)
-with different renderer builds, profile a live game, or open
+**Rendering and replay.** Run `examples/game/run.sh replay` and open
 [the replay viewer](http://localhost:5173/mobpit/replay/) without a room connection.
+Use `replay --build` to refresh the renderer after changes. The
+[rendering guide](renderer/ports/render-pipeline.md) covers comparing builds,
+profiling live frames and checking lighting, motion and room handoffs with
+`examples/game/run.sh test-render`.
 
 **Flying at Kestrel Sound** requires WebGPU. Build the renderer with
 `(cd examples/game/renderer && ./build.sh)`, then run

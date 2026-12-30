@@ -29,6 +29,11 @@
 #   ./run.sh build          build what Mob Pit on Hops local loads from this
 #                           checkout (JS SDK, WebAssembly, cells worker);
 #                           the Environment's setup runs it (.gitops/local)
+#   ./run.sh replay         local WebGPU viewer without a server or cells
+#                           builds the renderer on first use, then reuses it
+#                           (./run.sh replay --build refreshes it)
+#   ./run.sh test-render    build and check lighting, motion, visibility and
+#                           a live recording through the headless viewer
 #   ./run.sh test-streaming  build local SDK and run the headless Mob Pit
 #                            three-rs-wasm WebGPU doorway and arrival tests
 #   ./run.sh smoke          every demo's smoke tests (Rust bots + headless JS,
@@ -593,7 +598,24 @@ case "${1:-}" in
 		ensure_generated
 		ensure_cells
 		;;
-	test-streaming)
+	replay)
+		ensure_sdk
+		ensure_client
+		# Replays load only the renderer and SDK. No game bindings,
+		# worker-build, gateway, Redis or local credentials are needed.
+		assets="$CLIENT/public/mobpit-renderer"
+		if [[ "${2:-}" == --build || ! -s "$assets/vesper/vesper-v3.zst" ||
+			! -s "$assets/materials/manifest.json" || ! -s "$assets/garden.png" ||
+			! -s "$assets/mobpit_renderer.js" || ! -s "$assets/mobpit_renderer_bg.wasm" ]]; then
+			"$HERE/renderer/build.sh"
+		else
+			log "using the existing WebGPU build (run.sh replay --build to refresh)"
+		fi
+		cd "$CLIENT"
+		log "open  http://localhost:${GAME_DEMOS_CLIENT_PORT:-5173}/mobpit/replay/"
+		GAME_DEMOS_REPLAY=1 GAME_CODEGEN=external exec ./node_modules/.bin/vite
+		;;
+	test-streaming | test-render)
 		# Use the same checkout as the game client. Each browser test starts
 		# its own celld and gateway with temporary data and an in-memory board.
 		unset REDIS_URL
@@ -603,7 +625,7 @@ case "${1:-}" in
 		ensure_cells
 		ensure_server
 		ensure_generated
-		(cd "$CLIENT" && npm run build:renderer && GAME_DEMOS_BIN="$BIN" npm run test:streaming)
+		(cd "$CLIENT" && npm run build:renderer && GAME_DEMOS_BIN="$BIN" npm run "test:${1#test-}")
 		;;
 	smoke) smoke ;;
 	gen) gen "${2:-}" ;;
