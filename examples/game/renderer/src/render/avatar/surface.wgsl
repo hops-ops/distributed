@@ -262,33 +262,21 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         if scattered {m.emissive+=color*vesper_glow;}
         else {m.light_map+=vec3(.114,.046,.029);}
     } else if kind==2. {
-        // Convex wet cornea with a broad environment reflection and a
-        // smaller live key reflection. Preserve lid occlusion at the rim.
-        let radial=(s.uv-vec2(.5))/.203;
-        let r=length(radial);
-        let iris=1.-smoothstep(.7,1.18,r);
-        let n=normalize(mix(normal,m.normal,.35));
-        let lid=1.-.74*smoothstep(.54,1.,radial.y+.16*radial.x*radial.x);
-        m.roughness=mix(.24,.155,iris);
-        m.light_map=vec3(.04,.045,.06)*iris;
-        let ray=reflect(-view,n);
-        let world=(transpose(u.view)*vec4(ray,0.)).xyz;
-        let sky=smoothstep(.14,.38,world.y)*(.033+.22*fres*fres);
-        var shine=vec3(0.);
-        for(var i=0u;i<light_count();i++) {
-            if vesper_key(i) {
-                let dir=u.light_position[i].xyz;
-                let d=max(dot(dir,world),0.);
-                shine+=u.light_color[i].xyz*(.61*pow(d,86.)+.025*pow(d,9.));
-                // A small softbox reflected in the additional convexity
-                // over the iris. Its location follows the key in view space.
-                let axis=(u.view*vec4(dir,0.)).xyz;
-                let glint=vesper_gauss(radial,axis.xy*.61,vec2(.132,.105));
-                shine+=u.light_color[i].rgb*glint*smoothstep(.05,.78,axis.z);
-            }
+        m.normal=vesper_eye.wet;
+        if near>0. {
+            // The lids shade the ball already (`vesper_lids`), and are too close to it for a
+            // map. Look for the lamps from in front of them.
+            var before=s;
+            before.position+=.005*(vec4(normal,0.)*u.view).xyz;
+            m.emissive+=vesper_reflected(before,view);
         }
-        let energy=clamp(length(u.ambient.rgb)+length(u.light_color[0].rgb)*.38,.05,1.);
-        m.emissive+=lid*(vec3(.83,.91,1.)*energy*sky+shine);
+        if STAGE {
+            // The film has mirrored the lamps. What lies behind it is dull.
+            m.normal=vesper_eye.normal;
+            m.roughness=.98;
+            // Anything but metal reflects 4% here. A hole reflects nothing, like black metal.
+            m.metalness=vesper_eye.hole;
+        }
     } else if kind>=4. && kind<=7. {
         // All of the shine is in vesper_strand. The engine knows no hair, and
         // its highlight on the flat side of a ribbon is a sliver of sky.

@@ -135,14 +135,33 @@ whatever dye the game puts on.
 ## Materials and secondary motion
 
 The baker authors all added surface detail deterministically. [Complexion](complexion.mjs)
-generates a 2048² face color map, 1024² tissue, oil and fold data, a tiled
-pore normal and a 512² iris map. The [WebGPU material](../src/render/avatar/surface.wgsl)
-uses the game lights for corneal reflections, adjusts pupil size to the sky
-and approximates light through thin skin. Skin tone affects diffuse color
+generates a 2048² face color map, 1024² tissue, oil and fold data and a tiled
+pore normal. The [WebGPU material](../src/render/avatar/surface.wgsl)
+approximates light through thin skin. Skin tone affects diffuse color
 separately from surface reflections.
 [Textiles](textiles.mjs) give jersey, twill and wool distinct weaves, with
 threads 1.2 to 1.7 mm apart: seen in a portrait, gone from across a room. Extra
 UVs track the rest surface while the rig moves.
+
+[Eyes](eyes.mjs) puts back the cornea that the studio leaves off and paints one
+512² map for both eyes: fibres, crypts and collarette of the iris, the white and
+its veins, with the nose at u = 0. `TANGENT` carries the frame of the eye, and
+`TEXCOORD_1` the millimetres to the upper and the lower lid, measured on the
+finished face. The [eye shader](../src/render/avatar/eye.wgsl) bends the view at
+the cornea and finds it again on the iris 2.6 mm behind, opens the pupil in the
+dark, shades the ball under the lids and lays a line of tears on the lower one.
+Its lengths are those of `eyes.mjs`: change both together. `LIDS` in
+[avatar.rs](../src/render/avatar.rs) holds how far each expression moves the
+lids, so their shade follows a blink, and stays with them when the eyes look
+around: measure it again if the face changes. Beyond ten metres only the map and
+the shade of the lids remain.
+
+An eye shows every lamp once. In the fitting room the film of tears mirrors the
+[lamps](#the-fitting-rooms-light-and-camera) themselves, so a glint moves with the
+lamp, the head and the gaze, and a lamp that hangs high goes behind the upper lid.
+A reflector below the face adds a faint, wide glint low in the iris, which is what is
+left when the head turns away from the key. What lies behind the film has no
+highlight of its own. In the pit the sun's is that of the renderer.
 
 A character shades itself. In the pit the sun's two shadow maps do it; in the
 [fitting room](#the-fitting-rooms-light-and-camera) every lamp has a map of its
@@ -252,9 +271,13 @@ cannot change saved wear, health, rewards or the room's weather.
 The creator is a photo studio, and the numbers are those of one. Each of its
 three lights ([`SETUPS`](../src/render/fitting.rs)) is a key lamp and a rim lamp
 with a place and a size in metres, and what the room gives back from above and
-below. **Studio** is a softbox of 90 × 120 cm at 2.3 m, a strip of 30 × 120 cm
-behind the shoulder and grey paper; **Sunset** the low sun through a square metre
-of silk; **Moonlight** a cold lamp behind 160 cm of cloth and a warm bulb.
+below. The places are from the face, so that everyone has the same light, tall or
+small. **Studio** is a softbox of 90 × 120 cm at 2.1 m, 25° above the eyes and 42°
+aside, a strip of 30 × 120 cm behind the shoulder and grey paper; **Sunset** the
+low sun through a square metre of silk; **Moonlight** a cold lamp behind 160 cm of
+cloth and a warm bulb. A key much higher than that is behind the upper lid for an
+eye, which then has no glint, and leaves the sockets dark: look at Kael's eyes
+after you move one.
 
 - **Shadows** are as soft as the lamp is wide: sharp where a collar meets the
   neck, wide where an arm hangs away from the body. `seen` in
@@ -284,11 +307,14 @@ of silk; **Moonlight** a cold lamp behind 160 cm of cloth and a warm bulb.
   maps of the fill as well, and with the hair of the pit. A still always has all of
   them. A haircut that nobody has seen yet grows then, once.
 
-A shader that mirrors the key can ask `softbox(place, ray)`, both in world space.
-Times the colour of the key it is what a mirror shows that way: a rectangle with a
-hot middle. It is 0 in the pit, and `STAGE` is false there, so that the pit
-compiles none of this. A software renderer gets the key's shadow and the
-film curve, without the other maps, the still and the grain.
+A shader that mirrors the lamps can ask `softbox(lamp, place, ray, rough)`: 0 is the
+key, 1 the rim and 2 a reflector of 110 × 70 cm across from the key, below the face,
+which only mirrors see and which stands for the fill. Place and ray are in world
+space. Times the colour of the lamp it is what a mirror shows that way: a rectangle
+with a hot middle, and the wider and fainter the rougher the mirror. It is 0 in the
+pit, and `STAGE` is false there, so that the pit compiles none of this. A software
+renderer gets the key's shadow and the film curve, without the other maps, the still
+and the grain.
 
 | Settled kills | New items | Effect while equipped |
 | ---: | --- | --- |

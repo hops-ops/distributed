@@ -108,6 +108,21 @@ on 2026-12-29. None of these components is distributed with the game: only
 the baked skin is. It is part of our Vesper work under the
 [MIT license](VESPER-LICENSE.txt).
 
+## Eyes
+
+`vesper/eyes.mjs` and `src/render/avatar/eye.wgsl` adapt methods and parts of the
+code of [threepipe](https://github.com/repalash/threepipe/pull/468)'s human
+plugin, copyright 2026 repalash,
+[Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0): how fibres of
+an iris flow around its pits, how veins grow and part, where lids touch the ball,
+their shade and the line of tears. We wrote them again for WGSL and one flat map,
+with other sizes, colors and amounts. No data, picture or model was taken.
+
+Its notice says that the shape of the eye, the way the iris is found through
+the cornea and the maps of the iris and the white come from
+["nobody"](https://github.com/EddizEge/nobody), copyright (c) 2026 Ediz Ege
+Mercan, MIT License: the terms are those under "Skin shading".
+
 ## The camera of the fitting room
 
 The tone curve, the sharpening and the grain in

@@ -1,12 +1,17 @@
 // What a lit shader knows of the fitting room, in place of the rooms, caves and street
 // lamps of the pit (climate.wgsl, homeless.wgsl).
 const STAGE:bool=true;
-struct Stage {
-    // Where the middle of the softbox hangs, and the square of how far the face is from it.
-    lamp:vec4<f32>,
+struct Softbox {
+    // Where its middle hangs, and the square of how far the face is from it.
+    middle:vec4<f32>,
     // Half of its width and half of its height, in metres.
     across:vec4<f32>,
     along:vec4<f32>,
+}
+struct Stage {
+    // In the order of the lights: the key, and the rim behind the figure. Then the reflector
+    // that stands for the fill in a mirror.
+    lamps:array<Softbox,3>,
     // Turns the grain of the soft edges, another way in each frame of a still picture.
     turn:vec4<f32>,
 }
@@ -20,24 +25,30 @@ fn vanished(p:vec3<f32>)->bool{return false;}
 // by the square of the distance, and by how far aside of its front a place lies. The rim
 // lamp hangs about as high and shares it.
 fn below_clouds(p:vec3<f32>)->f32{
-    let way=p-stage.lamp.xyz;
+    let key=stage.lamps[0];
+    let way=p-key.middle.xyz;
     let near=dot(way,way);
-    let front=normalize(cross(stage.across.xyz,stage.along.xyz));
-    return min(stage.lamp.w/near*max(dot(front,way),0.)*inverseSqrt(near),3.);
+    let front=normalize(cross(key.across.xyz,key.along.xyz));
+    return min(key.middle.w/near*max(dot(front,way),0.)*inverseSqrt(near),3.);
 }
-// The softbox along a ray from a place: a hot middle over the bulb, and nothing beside it.
-// Times the colour of the key light it is what a mirror shows there; a wet eye mirrors a
-// fortieth of that, and more towards its rim. In the pit it is nothing.
-fn softbox(at:vec3<f32>,ray:vec3<f32>)->f32{
-    let front=cross(stage.across.xyz,stage.along.xyz);
+// A lamp along a ray from a place: a hot middle over the bulb, and nothing beside it.
+// Times the colour of its light it is what a mirror shows there. A mirror that is not quite
+// smooth blurs it, by `rough` metres for each metre to the lamp, across and up. In the pit
+// it is nothing.
+fn softbox(lamp:u32,at:vec3<f32>,ray:vec3<f32>,rough:vec2<f32>)->f32{
+    let box=stage.lamps[lamp];
+    let front=cross(box.across.xyz,box.along.xyz);
     let facing=dot(front,ray);
     if facing>=0. {return 0.;}
-    let hit=at+ray*(dot(front,stage.lamp.xyz-at)/facing)-stage.lamp.xyz;
-    let p=vec2(dot(hit,stage.across.xyz)/dot(stage.across.xyz,stage.across.xyz),
-        dot(hit,stage.along.xyz)/dot(stage.along.xyz,stage.along.xyz));
-    let inside=1.-smoothstep(vec2(.94),vec2(1.),abs(p));
-    let area=4.*length(front);
-    return inside.x*inside.y*(.83+.56*exp(-2.5*dot(p,p)))*stage.lamp.w/area;
+    let far=dot(front,box.middle.xyz-at)/facing;
+    let hit=at+ray*far-box.middle.xyz;
+    let size=vec2(length(box.across.xyz),length(box.along.xyz));
+    let p=vec2(dot(hit,box.across.xyz),dot(hit,box.along.xyz))/(size*size);
+    let edge=rough*far/size;
+    // The wider the blur, the fainter.
+    let inside=(1.-smoothstep(1.-edge,1.+edge,abs(p)))/max(edge,vec2(1.));
+    let area=4.*size.x*size.y;
+    return inside.x*inside.y*(.83+.56*exp(-2.5*dot(p,p)))*box.middle.w/area;
 }
 // The sky and the floor light from everywhere, and a chin, a collar or an arm keeps some of
 // that off. Black lamps around the figure (fitting.rs) have only their shadows: how many of

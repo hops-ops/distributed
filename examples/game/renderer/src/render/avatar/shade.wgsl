@@ -169,20 +169,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             color*=vec3(1.+.07*mottling+.076*grain*u.custom[7].y)-vec3(.02,.17,.11)*joint;
         }
     } else if kind==2. {
-        let radial=(s.uv-vec2(.5))/.203;
-        let r=length(radial);
-        let iris=smoothstep(.31,.39,r)*(1.-smoothstep(.87,1.02,r));
-        // Use the incoming sky as a common exposure for both pupils,
-        // independent of eye orientation and specular highlights.
-        var light=vesper_luma(u.ambient.rgb);
-        for(var i=0u;i<light_count();i++) {
-            if light_type(i)==3. {light+=vesper_luma(u.light_color[i].rgb);}
-        }
-        let pupil=mix(.545,.34,smoothstep(.15,1.24,light));
-        let open=smoothstep(pupil-.042,pupil+.042,r);
-        let upper=smoothstep(-.56,.62,radial.y+.13*radial.x*radial.x);
-        let tint=mix(vec3(.79),pow(pigment.rgb,vec3(2.1))*.54,iris);
-        color*=tint*(1.-.24*upper)*mix(.042,1.,open);
+        color=vesper_look(s,color,pigment.rgb);
     } else if pigment.w==2. || pigment.w==5. {
         let value=vesper_luma(color);
         let scale=select(49.,22.,kind==7. || kind==6.);

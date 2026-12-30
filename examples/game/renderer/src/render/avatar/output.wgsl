@@ -35,10 +35,9 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     // Compress overbright reflections with a continuous shoulder. Scaling
     // all channels together keeps cheek and lip colors in direct noon sun.
     // The fitting room adds up light instead, and develops the picture as a
-    // whole (develop.wgsl). But for the eyes: their highlights are larger than
-    // the lamp they mirror, and as light of a lamp they would glow.
+    // whole (develop.wgsl).
     let peak=max(linear.r,max(linear.g,linear.b));
-    if (!STAGE || kind==2.) && peak>.64 {
+    if !STAGE && peak>.64 {
         linear*=(1.-.36/(1.+(peak-.64)/.36))/peak;
     }
     let base=srgb_output(max(linear,vec3(0.)));

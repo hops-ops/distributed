@@ -37,6 +37,8 @@ pub(super) struct Travel {
     pub(super) spine: [Object3D; 3],
     pub(super) neck: Object3D,
     pub(super) head: Object3D,
+    /// Both look the same way.
+    pub(super) eye: Object3D,
     sides: [Side; 2],
     stature: [f64; 3],
     arm_clearance: f64,
@@ -120,6 +122,7 @@ impl Travel {
             spine,
             neck: find("neck")?,
             head: find("head")?,
+            eye: find("left_eye")?,
             sides,
             stature: [1.; 3],
             arm_clearance: 0.,
