@@ -655,8 +655,12 @@ mod postgres {
         assert!(next(&mut changes).await.is_empty());
         tokio::time::sleep(Duration::from_secs(16)).await;
         let mut again = 0;
-        while changes.try_recv().is_ok() {
-            again += 1;
+        loop {
+            match changes.try_recv() {
+                Ok(_) => again += 1,
+                Err(broadcast::error::TryRecvError::Lagged(missed)) => again += missed,
+                Err(_) => break,
+            }
         }
         assert_eq!(again, 0, "times that anything may have changed");
     }
