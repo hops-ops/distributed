@@ -42,17 +42,7 @@ fn deflect(previous: i8, demand: f32) -> i8 {
     previous + (target - previous).clamp(-2, 2)
 }
 
-pub(super) fn fly(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], thrust: f32, wind: Wind) {
-    let [aileron, _, pedal, elevator] = stick;
-    let inbound = returning(*s, *p);
-    let velocity = [s.vx - wind.east, s.vy - wind.north, s.vz - wind.up];
-    let speed = length(velocity);
-    let air = wind.airspeed(*p, [s.vx, s.vy, s.vz]);
-    let pressure = (air / LIFTOFF).clamp(0., 1.);
-    let separated = ((STALL + 2. - air) / 5.).clamp(0., 1.);
-    p.systems.stall = spool(p.systems.stall, (127. * separated) as u8, 17, 6);
-    let stall = f32::from(p.systems.stall) / 127.;
-    let authority = (0.28 + pressure * 0.72) * (1. - 0.42 * stall);
+fn controls(p: &mut Pilot, [aileron, elevator]: [f32; 2], inbound: bool) -> [f32; 3] {
     let [r, e] = p.surfaces.unwrap_or_default();
     let surfaces = if inbound {
         [0, 0]
@@ -62,9 +52,7 @@ pub(super) fn fly(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], thrust: f32,
     let [roll, pull] = surfaces.map(|v| f32::from(v) / 7.);
     p.surfaces = Some(surfaces);
 
-    let mut axes = Axes::new(p);
-    let (sin, cos) = direction(p.bank);
-    let inverted = cos < 0. && !inbound;
+    let inverted = p.bank.abs() > FRAC_PI_2 && !inbound;
     // Trim about the nearer horizon. Releasing the stick at the top
     // holds inverted flight. The elevator and rudder remain body-relative.
     let bank_error = if inverted {
@@ -77,6 +65,73 @@ pub(super) fn fly(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], thrust: f32,
     } else {
         0.
     };
+    [roll, pull, trim_roll]
+}
+
+/// Full aft or lateral cyclic under power, after a fast run. Forward
+/// cyclic alone always commands translation, even at maximum speed.
+pub(super) fn rotor_entry(p: &Pilot, stick: [f32; 4], forward: f32, height: f32) -> bool {
+    let [lateral, cyclic, _, collective] = stick;
+    p.surfaces.is_some()
+        || (height > 46.
+            && forward >= 18.
+            && p.rpm >= 212
+            && !p.systems.cut
+            && collective > 0.72
+            && cyclic < 0.44
+            && (lateral * lateral + cyclic * cyclic > STICK * STICK))
+}
+
+pub(super) fn rotor(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], wind: Wind) {
+    let [lateral, cyclic, pedal, _] = stick;
+    let rpm = ratio(p.rpm);
+    let inbound = returning(*s, *p);
+    let [roll, pull, trim_roll] = controls(p, [lateral, -cyclic], inbound);
+    let pitch = if pull == 0. {
+        (-p.pitch * 2.25).clamp(-1.2, 1.2) * direction(p.bank).1
+    } else {
+        pull * 1.66
+    };
+    p.turn += ((if inbound { 0. } else { pedal * 1.14 }) - p.turn) * 0.22;
+    let mut axes = Axes::new(p);
+    axes.rotate(
+        (roll * 2.18 + trim_roll) * rpm * DT,
+        pitch * rpm * DT,
+        p.turn * rpm * DT,
+    );
+    axes.store(p);
+
+    // The rotor pushes along the disc normal. Translation continues
+    // through the flip, but the helicopter cannot hover upside down.
+    let [x, y, z] = axes.up;
+    let vx = s.vx - wind.east;
+    let vy = s.vy - wind.north;
+    let vz = s.vz - wind.up;
+    let drag = 0.09 + 0.004 * (vx * vx + vy * vy).sqrt();
+    let flow = (-(vx * x + vy * y + vz * z)).clamp(0., 22.);
+    let lift = (21. * ratio(p.power) + flow * 0.28) * rpm * rpm;
+    s.vx += (lift * x - drag * vx) * DT;
+    s.vy += (lift * y - drag * vy) * DT;
+    s.vz += (lift * z - 9.81 - vz * vz.abs() * 0.012) * DT;
+    if p.surfaces == Some([0, 0]) && p.pitch.abs() < 0.26 && p.bank.abs() < 0.29 {
+        p.surfaces = None;
+    }
+}
+
+pub(super) fn fly(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], thrust: f32, wind: Wind) {
+    let [aileron, _, pedal, elevator] = stick;
+    let inbound = returning(*s, *p);
+    let velocity = [s.vx - wind.east, s.vy - wind.north, s.vz - wind.up];
+    let speed = length(velocity);
+    let air = wind.airspeed(*p, [s.vx, s.vy, s.vz]);
+    let pressure = (air / LIFTOFF).clamp(0., 1.);
+    let separated = ((STALL + 2. - air) / 5.).clamp(0., 1.);
+    p.systems.stall = spool(p.systems.stall, (127. * separated) as u8, 17, 6);
+    let stall = f32::from(p.systems.stall) / 127.;
+    let authority = (0.28 + pressure * 0.72) * (1. - 0.42 * stall);
+    let [roll, pull, trim_roll] = controls(p, [aileron, elevator], inbound);
+    let mut axes = Axes::new(p);
+    let (sin, cos) = direction(p.bank);
     let trim_pitch = if pull == 0. || stall > 0. {
         let glide = if p.systems.cut { 0.115 } else { 0. };
         (-(p.pitch + glide + 0.66 * stall) * 1.85).clamp(-1., 1.) * cos
@@ -121,13 +176,13 @@ pub(super) fn fly(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], thrust: f32,
     s.vx = path[0] * scale + wind.east;
     s.vy = path[1] * scale + wind.north;
     s.vz = path[2] * scale + wind.up;
-    if p.pitch.abs() < 0.002 && s.vz.abs() < 0.55 && surfaces == [0, 0] && stall == 0. {
+    if p.pitch.abs() < 0.002 && s.vz.abs() < 0.55 && p.surfaces == Some([0, 0]) && stall == 0. {
         s.vz = 0.;
     }
     // Return conventional trim only after the aircraft is upright,
     // settled and no longer demanding a rotation. Never at the midpoint
     // of a held loop or roll.
-    if surfaces == [0, 0]
+    if p.surfaces == Some([0, 0])
         && p.bank.abs() < 0.32
         && p.pitch.abs() < 0.19
         && s.vz.abs() < speed.max(10.) * 0.26

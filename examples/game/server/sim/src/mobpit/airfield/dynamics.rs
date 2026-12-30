@@ -26,14 +26,16 @@ fn ratio(speed: u8) -> f32 {
 
 fn rotor(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], height: f32, wind: Wind) {
     let [lateral, cyclic, pedal, collective] = stick;
+    let (sin, cos) = direction(p.yaw);
+    let forward = s.vx * cos + s.vy * sin;
+    let air_forward = forward - wind.east * cos - wind.north * sin;
+    let free = !s.grounded() && aerobatics::rotor_entry(p, stick, air_forward, height);
     let engine = &mut p.systems;
     engine.drive = if engine.cut {
         engine.drive.saturating_sub(8)
     } else {
         engine.drive.saturating_add(6).min(FULL)
     };
-    let (sin, cos) = direction(p.yaw);
-    let forward = s.vx * cos + s.vy * sin;
     let side = s.vx * sin - s.vy * cos;
     let flying = !s.grounded() || (collective > 0.05 && p.rpm > 211 && !engine.cut);
     let cyclic = if flying { cyclic } else { 0. };
@@ -45,8 +47,10 @@ fn rotor(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], height: f32, wind: Wi
     let pitch = -cyclic * 0.39 + (1. - cyclic.abs()) * (forward * 0.12).clamp(-0.33, 0.33);
     let bank = lateral * 0.42 - (1. - lateral.abs()) * (side * 0.14).clamp(-0.35, 0.35);
     let authority = ratio(p.rpm);
-    p.pitch += (clearance * pitch - p.pitch) * 0.105 * authority;
-    p.bank += (clearance * bank - p.bank) * 0.13 * authority;
+    if !free {
+        p.pitch += (clearance * pitch - p.pitch) * 0.105 * authority;
+        p.bank += (clearance * bank - p.bank) * 0.13 * authority;
+    }
 
     // A freewheel clutch lets the disc overrun the turbine. Descending
     // airflow sustains RPM at low collective. A flare spends that energy.
@@ -70,6 +74,13 @@ fn rotor(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], height: f32, wind: Wi
         }
     } else {
         lift / (20. * disk.max(0.5))
+    };
+    // Unload the blades as the disc goes over. The normal governor
+    // would otherwise demand maximum thrust toward the ground.
+    let requested = if free {
+        requested.min(1.) * (0.11 + 0.89 * ((disk + 0.64) * 1.4).clamp(0., 1.))
+    } else {
+        requested
     };
     let previous = p.power;
     p.power = spool(
@@ -96,6 +107,9 @@ fn rotor(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], height: f32, wind: Wi
     let rpm = ratio(p.rpm);
     // Tail rotor compensation lags sudden collective changes.
     let torque = (ratio(previous) - blade) * ratio(engine.drive);
+    if free {
+        return aerobatics::rotor(s, p, stick, wind);
+    }
     heading(
         p,
         if flying {
@@ -330,7 +344,7 @@ pub(super) fn fly(seed: u32, stands: &[Stand], s: &mut PitState, p: &mut Pilot, 
             stick = [right, 0., -right, 0.12];
         }
     }
-    if s.z > CEILING - 32. && p.surfaces.is_none() {
+    if s.z > CEILING - 32. && (rotorcraft || p.surfaces.is_none()) {
         stick[3] = stick[3].min(((CEILING - s.z) * 0.03).clamp(-1., 1.));
     }
     let wind = Wind::sample(*s);

@@ -244,7 +244,7 @@ pub struct Pilot {
     /// Positive is starboard wing down.
     pub bank: f32,
     pub turn: f32,
-    /// Actual aileron and elevator deflections in sevenths of full travel.
+    /// Actual lateral and longitudinal stick deflections in sevenths of full travel.
     /// Present during free rotation. Landing restores the door timer.
     pub surfaces: Option<[i8; 2]>,
     /// Actual foot position at the start of the boarding animation.

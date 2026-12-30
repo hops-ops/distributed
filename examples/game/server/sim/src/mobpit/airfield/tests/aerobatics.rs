@@ -1,5 +1,55 @@
 use super::*;
 
+fn running_helicopter() -> Test {
+    let mut t = Test::board(1);
+    t.advance(234, UP);
+    t.advance(160, PitInput { my: 127, ..UP });
+    assert!(t.s.z > 90. && speed(t.s) > 20. && t.p.surfaces.is_none());
+    t
+}
+
+#[test]
+fn powered_cyclic_can_flip_or_roll_from_a_fast_run_then_settle_into_hover() {
+    for (command, ticks) in [
+        (PitInput { my: -127, ..UP }, 121),
+        (PitInput { mx: 127, ..UP }, 88),
+        (PitInput { mx: -127, ..UP }, 88),
+    ] {
+        let mut t = running_helicopter();
+        t.advance(ticks / 2, command);
+        assert!(Axes::new(&t.p).up[2] < -0.90);
+        t.advance(ticks - ticks / 2, command);
+        t.advance(155, IDLE);
+        assert!(t.p.surfaces.is_none());
+        assert_eq!(t.p.phase, Phase::Running);
+        assert_eq!(t.s.vz, 0.);
+        assert!(speed(t.s) < 0.2 && t.s.z > 70.);
+    }
+}
+
+#[test]
+fn an_inverted_rotor_cannot_support_the_aircraft_and_recovery_costs_height() {
+    let mut t = running_helicopter();
+    let roll = PitInput { mx: -127, ..UP };
+    t.advance(44, roll);
+    let top = t.s.z;
+    t.advance(47, UP);
+    assert!(t.s.z < top - 10. && t.s.vz < -12. && t.p.bank.abs() > 3.1);
+    t.advance(44, roll);
+    t.advance(105, UP);
+    assert!(t.s.z < top - 28. && t.s.vz > 6.);
+    assert!(t.p.surfaces.is_none() && t.p.bank.abs() < 0.03);
+    for (height, forward, input) in [
+        (18., 24., roll),
+        (90., 0., roll),
+        (90., 24., PitInput { mx: -127, ..IDLE }),
+    ] {
+        let mut t = cruise(1, height, forward);
+        t.advance(20, input);
+        assert!(t.p.surfaces.is_none());
+    }
+}
+
 fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }

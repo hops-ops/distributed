@@ -33,7 +33,7 @@ impl Frame {
         let [x, y, z] = self.point(mast, 0., height);
         let [nx, ny, nz] = self.axes.up;
         let low = z - radius * (nx * nx + ny * ny).sqrt() - 0.07;
-        let plane = |dx: f32, dy: f32| -(nx * dx + ny * dy) / nz.max(0.1);
+        let plane = |dx: f32, dy: f32| -(nx * dx + ny * dy) / nz.abs().max(0.04).copysign(nz);
         if islands::obstacles(seed, [x, y, low], radius, |dx, dy, top, width| {
             let dz = plane(dx, dy);
             z + dz - 0.07 < top && dx * dx + dy * dy + dz * dz < (radius + width) * (radius + width)
