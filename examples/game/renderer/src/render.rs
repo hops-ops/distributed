@@ -74,7 +74,6 @@ mod companion_models;
 mod raptor;
 mod replica;
 mod shards;
-mod synth6k;
 use crate::habitat::focus as close_plants;
 mod lantern;
 mod life;
@@ -859,56 +858,6 @@ impl PitRenderer {
         env.finishes.apply(gpu, rooms, tag, side, data)
     }
 
-    /// Device texture format the Synth-6K baker must emit: bc7, astc or rgba8.
-    #[wasm_bindgen(js_name = synth6kFormat)]
-    pub fn synth6k_format(&self) -> String {
-        self.inner
-            .borrow()
-            .environment
-            .as_ref()
-            .map(|env| env.synth6k_format().to_string())
-            .unwrap_or_else(|| "rgba8".into())
-    }
-
-    /// Upload packed Synth-6K maps baked for [`Self::synth6k_format`].
-    #[wasm_bindgen(js_name = setSynth6k)]
-    pub fn set_synth6k(&self, data: &[u8]) -> Result<(), String> {
-        let mut inner = self.inner.borrow_mut();
-        let Inner {
-            gpu,
-            environment,
-            rooms,
-            ..
-        } = &mut *inner;
-        let env = environment.as_mut().ok_or("habitats not active")?;
-        env.apply_synth6k(gpu, data)?;
-        Inner::refresh_synth6k_materials(gpu, env, rooms)
-    }
-
-    #[wasm_bindgen(js_name = setSynth6kEnabled)]
-    pub fn set_synth6k_enabled(&self, on: bool) -> Result<(), String> {
-        let mut inner = self.inner.borrow_mut();
-        let Inner {
-            gpu,
-            environment,
-            rooms,
-            ..
-        } = &mut *inner;
-        let env = environment.as_mut().ok_or("habitats not active")?;
-        env.set_synth6k_enabled(on);
-        Inner::refresh_synth6k_materials(gpu, env, rooms)
-    }
-
-    #[wasm_bindgen(js_name = synth6kStats)]
-    pub fn synth6k_stats(&self) -> String {
-        self.inner
-            .borrow()
-            .environment
-            .as_ref()
-            .map(|env| env.synth6k_stats())
-            .unwrap_or_else(|| "{\"format\":\"fallback\",\"enabled\":false}".into())
-    }
-
     #[wasm_bindgen(js_name = surfaceStats)]
     pub fn surface_stats(&self) -> Vec<f64> {
         let inner = self.inner.borrow();
@@ -951,6 +900,19 @@ impl PitRenderer {
             .borrow_mut()
             .gpu
             .set_pixel_limit(Some(pixels.max(1)));
+    }
+
+    /// The wide sun map always remains available in habitats. Drop only
+    /// the extra close-up pass when the browser cannot sustain both.
+    #[wasm_bindgen(js_name = setDetailShadows)]
+    pub fn set_detail_shadows(&self, enabled: bool) -> Result<(), JsValue> {
+        let inner = &mut *self.inner.borrow_mut();
+        if let Some(env) = &inner.environment {
+            env.shade
+                .set_enabled(&mut inner.gpu, enabled)
+                .map_err(|e| JsValue::from_str(&e))?;
+        }
+        Ok(())
     }
 
     /// On software WebGPU, spare optional shader translations and use
@@ -1396,12 +1358,13 @@ impl Vegetation {
             )
             .map_err(|err| err.to_string())?;
         let shader = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("render/climate.wgsl"),
             water::SHORE_SHADER.replace("@binding(1)", "@binding(2)"),
             include_str!("render/stone.wgsl"),
             include_str!("render/leaf.wgsl"),
             include_str!("render/pond_plants.wgsl"),
+            include_str!("render/seaweed.wgsl"),
             include_str!("render/sunlight.wgsl"),
             include_str!("render/leaflight.wgsl"),
             include_str!("cover.wgsl")
@@ -1545,6 +1508,7 @@ struct RoomChunk {
     cover_cut: bool,
     beds: seabed::Beds,
     fields: habitat::FieldPlan,
+    tilth: Option<Object3D>,
     grass: habitat::grass::Survey,
     foreground: foreground::Foreground,
     drip_sites: Vec<crate::drip_sites::Leaf>,
@@ -1566,11 +1530,12 @@ struct RoomChunk {
 fn grid_buildings(
     gpu: &mut GpuApp,
     root: Object3D,
+    ctx: &PitRoomContext,
     layout: &PitRoomLayout,
     damage: &city::Damage,
     material: &Arc<Material>,
 ) -> Result<Option<Object3D>, String> {
-    let mesh = crate::architecture::city::boxes(&layout.city, damage);
+    let mesh = crate::architecture::city::boxes(ctx, &layout.city, damage);
     if mesh.positions.is_empty() {
         return Ok(None);
     }
@@ -1833,9 +1798,12 @@ impl RoomChunk {
         }
         if let (Some(group), Some(walls)) = (self.landscape, &mut self.structure) {
             let ruin = self.ruin.as_ref();
-            if !city && walls.drifts.show(gpu, ruin, env.air.frost)? && budget.admit(distance < 7.)
+            if !city
+                && walls.drifts.show(gpu, ruin, &self.cuts, env.air.frost)?
+                && budget.admit(distance < 7.)
             {
-                walls.drifts.lay(gpu, group, &env.snow, ruin)?;
+                let ground = (&self.context, &self.terrain, &self.cuts);
+                walls.drifts.lay(gpu, group, &env.snow, ruin, ground)?;
             }
         }
         self.risen = match self.landscape {
@@ -1846,6 +1814,58 @@ impl RoomChunk {
             Some(_) => (self.risen + dt / 1.2).min(1.),
         };
         self.present = self.risen * room_window::kept(distance, retire) as f32;
+        Ok(())
+    }
+
+    /// Lay the dug earth of the fields on the ground, in its material.
+    fn till(&mut self, gpu: &mut GpuApp) -> Result<(), String> {
+        if let Some(old) = self.tilth.take() {
+            gpu.dispose(old).map_err(|e| e.to_string())?;
+        }
+        let bed = self.original.as_ref().unwrap_or(&self.terrain);
+        let tilth = self.fields.tilth(bed, |[x, y]| self.cuts.disturbed(x, y));
+        let (Some(coast), Some(floor)) = (&self.coast, self.floor) else {
+            return Ok(());
+        };
+        if tilth.indices.is_empty() {
+            return Ok(());
+        }
+        let around = habitat::coastal_samples(&self.context, &self.layout, &tilth.positions, coast);
+        let mut colors = Vec::with_capacity(tilth.pigments.len() * 4);
+        let mut straw = Vec::with_capacity(tilth.pigments.len() * 2);
+        for ([r, g, b, own], (ground, stand, dune)) in tilth.pigments.into_iter().zip(around) {
+            colors.extend(std::array::from_fn::<_, 3, _>(|i| {
+                ground[i] + ([r, g, b][i] - ground[i]) * own
+            }));
+            colors.push(1. - dune * (1. - own));
+            straw.extend(stand.map(|v| v * (1. - own)));
+        }
+        let uv = vec![0.; straw.len()];
+        let mut mesh = attribute_mesh(tilth.positions, uv, tilth.indices)?;
+        for (name, values, size) in [
+            ("normal", tilth.normals, 3),
+            ("color", colors, 4),
+            ("uv2", straw, 2),
+        ] {
+            mesh.set_attribute(
+                name,
+                Attribute::F32(
+                    BufferAttribute::new(values, size, false).map_err(|e| e.to_string())?,
+                ),
+            );
+        }
+        water::set_ground_phase(&mut mesh, &self.context)?;
+        let ground = match &gpu.scene().get(floor).map_err(|e| e.to_string())?.kind {
+            NodeKind::Mesh(mesh) => Arc::clone(&mesh.materials[0]),
+            _ => return Err("expected the ground of a room".into()),
+        };
+        let handle = gpu
+            .spawn_with_material(self.root, Arc::new(mesh), ground, Default::default())
+            .map_err(|e| e.to_string())?;
+        let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
+        node.name = "Tilth".into();
+        node.receive_shadow = true;
+        self.tilth = Some(handle);
         Ok(())
     }
 
@@ -2011,6 +2031,7 @@ impl RoomChunk {
                 });
                 self.planting = vegetation.preset;
                 self.placement_authored = Some(self.living.authored);
+                self.till(gpu)?;
             }
             if let Some(wall) = &self.ruin {
                 // No stone that falls beside a tree fells it.
@@ -2649,37 +2670,6 @@ impl Inner {
         }
     }
 
-    fn refresh_synth6k_materials(
-        gpu: &mut GpuApp,
-        env: &environment::Environment,
-        rooms: &HashMap<(i32, i32), RoomChunk>,
-    ) -> Result<(), String> {
-        fn walk(gpu: &mut GpuApp, node: Object3D, ground: &Arc<Material>) -> Result<(), String> {
-            let children = gpu
-                .scene()
-                .get(node)
-                .map_err(|e| e.to_string())?
-                .children()
-                .to_vec();
-            {
-                let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
-                if item.name == "Terrain" {
-                    if let NodeKind::Mesh(mesh) = &mut item.kind {
-                        mesh.materials[0] = Arc::clone(ground);
-                    }
-                }
-            }
-            for child in children {
-                walk(gpu, child, ground)?;
-            }
-            Ok(())
-        }
-        for room in rooms.values() {
-            walk(gpu, room.root, &env.ground)?;
-        }
-        Ok(())
-    }
-
     /// Read the watched room's collisions without evicting the authority's.
     fn road_ahead(&mut self, target: PitRoomContext) -> Option<&game_sim::mobpit::RoomMovement> {
         let key = (target.x, target.y);
@@ -2754,6 +2744,7 @@ impl Inner {
                         room.city_grid = grid_buildings(
                             &mut self.gpu,
                             room.root,
+                            &room.context,
                             &room.layout,
                             &room.city.damage,
                             &self.rock,
@@ -3105,7 +3096,8 @@ impl Inner {
         }
         let mut city_grid = None;
         if self.environment.is_none() {
-            city_grid = grid_buildings(&mut self.gpu, root, &layout, &city.damage, &self.rock)?;
+            city_grid =
+                grid_buildings(&mut self.gpu, root, &ctx, &layout, &city.damage, &self.rock)?;
             for platform in &layout.platforms {
                 let width = (platform.x1 - platform.x0) as f64;
                 let depth = (platform.y1 - platform.y0) as f64;
@@ -3215,6 +3207,7 @@ impl Inner {
             cover_cut: false,
             beds: seabed::Beds::default(),
             fields: habitat::FieldPlan::default(),
+            tilth: None,
             grass: habitat::grass::Survey::default(),
             foreground: foreground::Foreground::default(),
             drip_sites: Vec::new(),
@@ -5219,10 +5212,14 @@ impl Inner {
                         life.cracks,
                     )?;
                 }
-                if let Some(trees) = &room.tree_cover {
+                if let Some(trees) = &mut room.tree_cover {
                     let mut wind = [0_f32; 2];
+                    let breeze = env.cycle.weather.wind();
+                    let ctx = room.context;
+                    let still = self.clock.reduced;
+                    let snow = |at| if still { 0. } else { env.snow_at(&ctx, at) };
+                    trees.shed(dt, &ctx, breeze.length() as f32, snow);
                     if !self.clock.reduced {
-                        let breeze = env.cycle.weather.wind();
                         let scale = 0.038 / (1. + 0.05 * breeze.length());
                         wind = [(scale * breeze.x) as f32, (scale * breeze.y) as f32];
                     }
@@ -5999,6 +5996,8 @@ struct Drawn {
     #[serde(default)]
     pending_exit: u8,
     #[serde(default)]
+    stretched: bool,
+    #[serde(default)]
     dents: u32,
     #[serde(default)]
     throttle: f32,
@@ -6503,7 +6502,7 @@ fn set_stone_colors(
     layers: impl IntoIterator<Item = u8>,
 ) -> Result<(), String> {
     let codes = layers.into_iter().map(|tag| (f32::from(tag) + 1.) / 1024.);
-    set_packed_colors(mesh, "tangent", colors, codes)
+    set_packed_colors(mesh, true, colors, codes)
 }
 
 // Companions have no tangent-space normal map. Keep their pigment
@@ -6511,7 +6510,7 @@ fn set_stone_colors(
 fn set_fibre_colors(mesh: &mut BufferGeometry, colors: &[f32]) -> Result<(), String> {
     set_packed_colors(
         mesh,
-        "tangent",
+        true,
         colors,
         std::iter::repeat_n(0., colors.len() / 3),
     )
@@ -6526,12 +6525,12 @@ fn set_layer_colors(
     layers: impl IntoIterator<Item = impl Into<u32>>,
 ) -> Result<(), String> {
     let codes = layers.into_iter().map(|tag| tag.into() as f32 + 1.);
-    set_packed_colors(mesh, "color", colors, codes)
+    set_packed_colors(mesh, false, colors, codes)
 }
 
 fn set_packed_colors(
     mesh: &mut BufferGeometry,
-    attribute: &str,
+    shadow_payload: bool,
     colors: &[f32],
     mut codes: impl Iterator<Item = f32>,
 ) -> Result<(), String> {
@@ -6544,8 +6543,12 @@ fn set_packed_colors(
     if codes.next().is_some() || !colors.len().is_multiple_of(3) {
         return Err("Inconsistent material attributes".into());
     }
+    if shadow_payload {
+        return distributed_game_three::gpu::set_shadow_payload(mesh, packed)
+            .map_err(|e| e.to_string());
+    }
     mesh.set_attribute(
-        attribute,
+        "color",
         Attribute::F32(BufferAttribute::new(packed, 4, false).map_err(|e| e.to_string())?),
     );
     Ok(())

@@ -148,7 +148,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             return vec4((vec3(.45,.74,.78)+glint)*(sky+.64*sun)*.73,.76);
         }
         if puff_flies(EARTH) {
-            let clod=mix(vec3(.105,.049,.018),vec3(.38,.226,.11),s.color.g);
+            let clod=bits*mix(.22,1.,s.color.g);
             let face=select(.66,1.27,c.y>.12-.38*c.x);
             return vec4(clod*(sky+.85*sun)*face*(.84+.34*c.y),1.);
         }
@@ -157,7 +157,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let thick=u.custom[2].w;
     if thick<=0. {discard;}
     let seed=s.color.gb*31.;
-    let wisp=puff_noise(c*1.7+seed)*.65+puff_noise(c*4.1+seed.yx+.3*age)*.35;
+    // The larger, the more there is to see in it.
+    let fine=.4*smoothstep(1.2,3.,u.custom[0].y);
+    let wisp=mix(puff_noise(c*1.7+seed)*.65+puff_noise(c*4.1+seed.yx+.3*age)*.35,
+        puff_noise(c*7.3+seed-.4*age)*.6+puff_noise(c*15.1+seed.yx)*.4,fine);
     let body=max(1.-dot(c,c),0.);
     let near=smoothstep(.25,1.1,length(s.view_position));
     let alpha=min(near*smoothstep(0.,.05,age)*pow(1.-age/puff_lasts(),1.7)*.50*thick*smoothstep(.08,.32,u.custom[0].y)*body*smoothstep(.22,.80,wisp*(.45+.8*body)),.95);
@@ -169,7 +172,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if puff_flies(EARTH) {
         let heat=exp(-7.3*age);
         let flash=heat*near*body*body*wisp*clamp(u.custom[0].y-.68,0.,1.);
-        let dust=mix(vec3(.137,.078,.037),vec3(.53,.358,.193),wisp);
+        let dust=u.custom[2].rgb*mix(.22,1.,wisp);
         let light=mix(vec3(1.45,.34,.046),vec3(2.7,1.32,.48),heat*wisp);
         let opacity=alpha*1.26;
         return vec4(dust*(sky+.44*sun)*opacity+light*flash,opacity);

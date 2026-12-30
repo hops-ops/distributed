@@ -107,6 +107,16 @@ opens the seed collection. Choose **Field guide** in the atlas for
 [interactive routes](http://localhost:5173/guide/) or see the
 [world guide](renderer/README.md#habitats) for controls and verification.
 
+From the signed-in game, choose **Player stats → Visit Coppercross** or open
+`/pit?city=1`. This opens the market in room `pit.20.-60` with your character.
+You can also open the map with **M** and choose **Visit** next to
+Coppercross. Choose **Entrance** on the city map to return. To travel on
+foot or by road, choose **Track**. The compass points to the market, about 2.53 km
+south-southeast of the entrance on the default seed.
+Use **Player stats → Return to entrance** to get back to `pit.0.0`.
+The [standalone market](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.20.-60&toward=north)
+uses the local demo's guest login.
+
 In [Coppercross](renderer/README.md#walking-coppercross), the world keeps
 running while you explore furnished shops and climb the guild hall's six
 upper floors. The minimap switches to a floor plan as you enter. The
@@ -114,7 +124,10 @@ buildings share their damage across players and room restores. Outside,
 residents walk to the crossings in Vesper street clothes. Open **M** and
 point at a parked ride. Press **F** beside a door to drive or join a
 stopped car, then press **F** again at a stop to step out. **Shift + F**
-pulls an occupant out. Vehicles can cross the sidewalk and continue
+pulls an occupant out. A yellow cab stops west of the market crossroads
+and in the service lane behind the cottage. Stand by a door and press
+**F** when it stops to ride to the next stop. The driver yields to
+pedestrians and waits for closing doors. Vehicles can cross the sidewalk and continue
 into the countryside. The [driving guide](renderer/README.md#driving-and-skating) covers all seven
 rides and where to find them.
 
@@ -362,6 +375,34 @@ faster, brittle, glowing) out to **every live room**:
   (`Zone::is_gate`) reloads it (`Kick(RELOAD)` → `reloadContent` → back
   with the new version and the same body). A fresh join on old content is
   told to reload. `hard` reloads stale clients at once instead.
+
+## Measuring WebGPU gameplay
+
+Open `/pit?perf=1` in the signed-in game or add `&perf=1` to a standalone
+WebGPU URL. The small readout also appears at the top of the **O** debug
+panel when the floating meter is off. The browser keeps a local five-second
+window of gameplay and clears it when the tab is hidden. In the console,
+`window.mobpit.performance()` returns a snapshot without enabling the meter.
+
+- FPS and frame intervals measure submitted frames. A stall is a gap of at
+  least 50 ms. Deferred callbacks are render attempts skipped while the GPU
+  queue was full. The browser can also miss a refresh without a callback.
+- CPU spans the start of the game callback through submission. Queue time
+  spans submission through the existing WebGPU completion callback, which
+  includes browser scheduling. Times show the 95th percentile.
+- RTT and jitter sample the room clock. Pending inputs include commands in
+  transit. Queued inputs estimate the backlog beyond transit time. The
+  correction count includes all reconciliations with changes. Distance is
+  the largest horizontal correction in metres.
+
+Habitats normally use wide and close-up sun shadows. Under sustained GPU
+pressure the renderer keeps just the wide pass at the lowest pixel budget.
+Close-up shadows return after the budget recovers to its starting level.
+Software adapters start with the wide pass. To compare the same view, add
+`shadows=full` or `shadows=wide` to the query string. From `examples/game/client`
+run `npm run perf:metal` on a Mac after building the renderer. Set
+`MOBPIT_SHADOWS=full` or `MOBPIT_SHADOWS=wide` for fixed shadow settings.
+The benchmark records draw and triangle counts after the timing run.
 
 ## Hops local (Kubernetes)
 
@@ -884,6 +925,15 @@ and fire again to reach groundwater. Turn the camera to join cuts into a
 trench. In first person (**V**), aim at the ground with the crosshair
 within 22 m. The first solid surface stops the charge. Cover shields mobs,
 loose stones can lose their support and the laser shares the cooldown.
+
+**Demolition charges.** Press **Shift + Z** for one that is 40 times as
+strong, every five seconds. In first person (**V**) it goes off where you
+look, up to 22 metres away, so you can stand back. Stone and concrete need
+it: a sword, a laser or bullets only chip them, and an impact charge blows
+out a crater. What weighs on a stone holds it in place: a drum of a temple
+that carries ten tonnes stays where a loose one is gone after two blows.
+Three charges at one column bring down half of the temple
+([`pit.-3.2`](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-3.2)).
 
 To open a river channel, enter [Wildflower Meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-7&toward=west&hour=14.5&weather=clear&season=summer&grass=lush)
 in a fresh room. Fire once beside the blue tower. Stay in place and turn

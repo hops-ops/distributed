@@ -12,7 +12,7 @@ use distributed_game_three::wgpu;
 use distributed_game_world::architecture::Surface;
 use distributed_game_world::masonry::daylight;
 use distributed_game_world::{combustion::Hearth, surface, weather::Atmosphere};
-use game_sim::mobpit::meadow::Clearings;
+use game_sim::{grid, mobpit::meadow::Clearings};
 
 // Keep Climate's two changing spans on either side of the indoor light map.
 // Both the table and the GPU buffer start zeroed.
@@ -148,7 +148,6 @@ pub(super) struct Environment {
     pub tracks: tracks::Tracks,
     pub burns: burns::Burns,
     pub finishes: finishes::Finishes,
-    pub synth6k: synth6k::Maps,
     pub field: GpuBuffer,
     verge: GpuBuffer,
     verge_rooms: [Option<VergeAddress>; ROAD_SLOTS * ROAD_SLOTS],
@@ -306,7 +305,6 @@ impl Environment {
             magma::Magma::new(gpu, &field),
         )?;
         let water = water::WaterRenderer::new(gpu, &field, &pages).await?;
-        let synth6k = synth6k::Maps::new(gpu);
         // Each compiler starts its own validation before yielding. Submit
         // independent programs together so one device round trip can resolve
         // several scopes. Keep scene mutations in their original order.
@@ -366,8 +364,6 @@ impl Environment {
             .renderer()
             .upload_texture(&tile(surface::alluvium(0x4272616e))?)
             .map_err(|e| e.to_string())?;
-        ground.properties.vertex_uniforms[0][0] = 0.;
-        ground.properties.vertex_uniforms[0][1] = synth6k::SIDE as f32;
         let ground_depth = "fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
             fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{return base;}";
         // Visible and depth passes consume the same pose attributes and
@@ -406,15 +402,13 @@ impl Environment {
                             (&gravel.view, &gravel.sampler),
                             (&finishes.pigment.view, &finishes.pigment.sampler),
                             (&finishes.relief.view, &finishes.relief.sampler),
-                            (&synth6k.atlas.view, &synth6k.atlas.sampler),
                         ],
                         &[
                             wgpu::TextureViewDimension::D2,
                             wgpu::TextureViewDimension::D2Array,
                             wgpu::TextureViewDimension::D2Array,
-                            wgpu::TextureViewDimension::D2Array,
                         ],
-                        &[wgpu::TextureSampleType::Float { filterable: true }; 4],
+                        &[wgpu::TextureSampleType::Float { filterable: true }; 3],
                     )
                     .await
                 },
@@ -563,7 +557,6 @@ impl Environment {
             wildfire,
             magma,
             finishes,
-            synth6k,
             shade,
             hearth: Hearth::default(),
             weather: 3,
@@ -622,6 +615,14 @@ impl Environment {
         }
         self.storm = frame;
         self.rain.set_storm(frame);
+    }
+
+    /// How much snow lies in the open, 0 to 1.
+    pub fn snow_at(&self, ctx: &game_sim::mobpit::PitRoomContext, at: [f32; 2]) -> f32 {
+        let live = self.storm.filter(|storm| storm.live_temperature);
+        live.map_or(self.air.frost, |storm| {
+            game_sim::mobpit::living::fuel_weather(ctx, at, storm.elapsed).snow
+        })
     }
 
     pub fn set_underwater(&mut self, frame: Option<UnderwaterFrame>) {
@@ -795,6 +796,7 @@ impl Environment {
         let end = weather.len() - deposits::SIZE - SHELTER_BYTES;
         let (rows, rest) = weather.split_at_mut(end);
         let rims = self.vista.rims(eye);
+        self.lamps[0][2] = self.cycle.weather.clock.hour as f32;
         let land = self.country.around(self.verge_seed, (focus.x, focus.y));
         let mut offset = 0;
         for part in [
@@ -1003,6 +1005,9 @@ impl Environment {
             super::tree_cover::orchard(&mut trees, &root);
         }
         self.rain.register(ctx, layout, &structures, &works.solid);
+        let stems: Vec<_> = (trees.placements.iter())
+            .flat_map(|tree| architecture::bank::of_stem(tree.center, tree.radius))
+            .collect();
         let trees = super::tree_cover::TreeCover::new(
             gpu,
             root,
@@ -1039,12 +1044,14 @@ impl Environment {
             }
         }
         // The roofs of a city are only painted white.
-        let walls = if layout.city.is_empty() {
-            architecture::blanket::of_mesh(&structures, |x, y| sample_height(terrain, x, y))
+        let ground = |x, y| sample_height(terrain, x, y);
+        let drifts = if layout.city.is_empty() {
+            let mut feet = architecture::bank::of_mesh(&structures, ground);
+            feet.extend(stems);
+            drifts::Drifts::on(architecture::blanket::of_mesh(&structures, ground), feet)
         } else {
-            Vec::new()
+            drifts::Drifts::on(Vec::new(), Vec::new())
         };
-        let drifts = drifts::Drifts::on(walls);
         let mut uv = architecture::facade_uv(&structures);
         architecture::city::charts(&structures, &tags, &mut uv);
         let upland = game_sim::mobpit::upland::upland(ctx.seed, (ctx.x, ctx.y));
@@ -1055,6 +1062,21 @@ impl Environment {
                 *uv = strata::code(strata::rock(&upland, layout.biome, at[0], at[2]));
                 let wet = |site| architecture::spring::splashed(site, at);
                 uv[0] += 0.45 * plan.fall.map_or(0., wet);
+            }
+        }
+        if upland.level() {
+            // Water has rolled these smooth. The layers of each lean their own way.
+            let uvs = uv.as_chunks_mut::<2>().0;
+            for (run, [x, y]) in dressing.footings.stones() {
+                let key = grid::hash32(x.to_bits() ^ y.to_bits().rotate_left(13));
+                let rock = strata::rock(&upland, layout.biome, x, y);
+                let [a, b] = strata::code(strata::carried(rock, grid::unit(key)));
+                for &i in &structures.indices[run] {
+                    let i = i as usize;
+                    uvs[i] = [a + uvs[i][0] % 0.5, b + 0.45];
+                    centers[2 * i..2 * i + 2]
+                        .copy_from_slice(&[1, 2].map(|k| grid::unit(grid::hash32(key ^ k))));
+                }
             }
         }
         architecture::windows::project_windows(&structures, &mut uv, &mut radiance);
@@ -1103,28 +1125,5 @@ impl Environment {
             },
             trees,
         ))
-    }
-
-    pub fn apply_synth6k(&mut self, gpu: &GpuApp, data: &[u8]) -> Result<(), String> {
-        self.synth6k.apply(gpu, data)?;
-        self.stamp_synth6k();
-        Ok(())
-    }
-
-    pub fn set_synth6k_enabled(&mut self, on: bool) {
-        self.synth6k.set_enabled(on);
-        self.stamp_synth6k();
-    }
-
-    pub fn synth6k_format(&self) -> &'static str {
-        self.synth6k.format_name()
-    }
-
-    pub fn synth6k_stats(&self) -> String {
-        synth6k::stats_json(&self.synth6k)
-    }
-
-    fn stamp_synth6k(&mut self) {
-        self.synth6k.stamp(Arc::make_mut(&mut self.ground));
     }
 }

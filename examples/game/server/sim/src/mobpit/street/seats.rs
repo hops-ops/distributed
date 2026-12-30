@@ -66,7 +66,8 @@ impl Kind {
 
 impl Vehicle {
     pub fn reachable(self, feet: PitState) -> bool {
-        feet.drive == 0
+        self.taxi.is_none_or(|t| t.speed() == 0.)
+            && feet.drive == 0
             && feet.travel & living::FLYING == 0
             && feet.travel & living::MODE != living::BOAT
             && (feet.grounded()

@@ -374,6 +374,64 @@ fn independent_pedals_meter_power_and_brake_force_while_turning() {
 }
 
 #[test]
+fn brakes_and_steering_need_ground_contact_to_redirect_momentum() {
+    let room = RoomMovement::new(CENTRE);
+    for id in 121..=127 {
+        let airborne = PitState {
+            x: 0.,
+            y: 0.,
+            z: 2.5,
+            vz: -1.5,
+            air: 1,
+            vx: 4.,
+            vy: -3.,
+            drive: Drive::new(id, 0., 0.).0,
+            travel: WHEELS,
+            ..Default::default()
+        };
+        for input in [controls(127, 127, 0), controls(-127, 0, PitInput::ATTACK)] {
+            let (next, hit) = room.road_step(airborne, input).unwrap();
+            assert!(hit.is_none() && !next.grounded());
+            assert_eq!((next.vx, next.vy), (airborne.vx, airborne.vy));
+            assert!(next.vz < airborne.vz);
+            assert_ne!(Drive(next.drive).steer(), 0.);
+        }
+    }
+}
+
+#[test]
+fn a_crushed_wheel_adds_drag_and_pulls_towards_the_struck_corner() {
+    let room = RoomMovement::new(CENTRE);
+    let coast = |dents| {
+        let mut state = PitState {
+            drive: Drive::new(121, 0., 0.).0,
+            vx: 8.,
+            dents,
+            travel: WHEELS,
+            ..Default::default()
+        };
+        for _ in 0..10 {
+            state = room.road_step(state, PitInput::default()).unwrap().0;
+        }
+        state
+    };
+    let straight = coast(0);
+    let left = coast(15 << 4);
+    let right = coast(15 << 28);
+    assert_eq!(Panels(left.dents).tyres(), [1., 0., 0., 0.]);
+    assert_eq!(Panels(right.dents).tyres(), [0., 1., 0., 0.]);
+    assert!(left.vx < straight.vx - 0.28 && right.vx < straight.vx - 0.28);
+    assert!(left.vy > 0. && right.vy < 0.);
+    assert_eq!(
+        coast(3 << 4),
+        PitState {
+            dents: 3 << 4,
+            ..straight
+        }
+    );
+}
+
+#[test]
 fn hard_braking_skids_under_all_seven_vehicles_and_releases_with_grip() {
     let mut room = RoomMovement::new(CENTRE);
     room.restore_parking(&[FORMAT]);
@@ -419,6 +477,7 @@ fn a_driver_meeting_an_occupied_lane_on_entry_can_back_out_but_not_drive_through
         ..CENTRE
     });
     let obstacle = Vehicle {
+        taxi: None,
         drive: Drive::new(171, FRAC_PI_2, 0.),
         locals: 0,
         dents: 0,

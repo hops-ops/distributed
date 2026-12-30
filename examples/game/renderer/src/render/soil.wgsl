@@ -8,11 +8,6 @@
 @group(1) @binding(7) var land_color_sampler:sampler;
 @group(1) @binding(8) var land_shapes:texture_2d_array<f32>;
 @group(1) @binding(9) var land_shape_sampler:sampler;
-@group(1) @binding(10) var s6k_atlas:texture_2d_array<f32>;
-@group(1) @binding(11) var s6k_atlas_smp:sampler;
-var<private> s6k_tilt:vec3<f32>;
-var<private> s6k_rough:f32;
-var<private> s6k_on:f32;
 var<private> road_surface:vec2<f32>;
 var<private> regional_soil:vec4<f32>;
 var<private> cinders:vec2<f32>;
@@ -612,7 +607,6 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     }
     // Bare soil crumbles into clods and grit, and small stones stick out of it.
     let naked=(1.-strewn)*(1.-turf)*(1.-dune)*(1.-pale)*(1.-bare)*(1.-shed)*(1.-road_surface.x);
-    let floor_tile=cobble.z>.2;
     if naked>.01 {
         let shown=naked*(1.-min(cobble.z,1.)*step(.5,bed));
         let q=vec3(p.x,13.,p.y);
@@ -639,32 +633,6 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     // Nothing glistens under water.
     soil_weather=vec2(frost,max(wet,.92*soaked)*mix(1.,smoothstep(-.05,.0,height),fresh));
     var shaded=mix(ground,snow_at(s,frost),frost);
-    s6k_on=u.custom[0].x;
-    s6k_tilt=vec3(0.);
-    s6k_rough=.78;
-    let across=dpdx(p); let along=dpdy(p);
-    if s6k_on!=0. {
-        // Choose the layers and UVs before sampling so a floor and the
-        // ground never fetch one another's maps.
-        var layer=2;
-        if dune>.35 || pale>.35 { layer=1; }
-        else if moss_hint(s,mottling) { layer=3; }
-        let per_metre=.18*select(1.,1.35,floor_tile); let uv=p*per_metre;
-        let alb=textureSampleGrad(s6k_atlas,s6k_atlas_smp,uv,select(layer,14,floor_tile),across*per_metre,along*per_metre);
-        let nrm=textureSampleGrad(s6k_atlas,s6k_atlas_smp,uv,select(layer+6,15,floor_tile),across*per_metre,along*per_metre);
-        let luma=vec3(.2126,.7152,.0722);
-        let tint=shaded/max(dot(shaded,luma),.08);
-        var mapped=s6k_srgb(alb.rgb)*mix(vec3(1.),tint,.28)*mix(.72,1.08,nrm.b);
-        // No scan shows earth that is trodden, and turf, snow and loose soil are drawn above.
-        let trodden=smoothstep(.10,.55,verge);
-        // Nor any the bed of a pond, nor a wood. Seen from above, as they are laid, they
-        // would run down a cliff in streaks.
-        s6k_on=(1.-shed)*(1.-bare)*(1.-strewn)*(1.-frost)*(1.-naked)*(1.-turf)*(1.-fresh*(1.-smoothstep(.04,.26,height+.06*mottling)));
-        shaded=mix(shaded,mapped,.82*s6k_on*(1.-trodden));
-        s6k_tilt=vec3(nrm.xy*2.-1.,0.);
-        s6k_rough=clamp(alb.a,.28,.96);
-        shaded*=mix(1.,nrm.b,.55*s6k_on);
-    }
     let lain=litter.lies*(1.-bare);
     if lain>0. {cobble=mix(cobble,vec4(litter.tilt*.55,.8,.5),lain);}
     // The second UV stores negative cut depth in place of living straw.
@@ -692,8 +660,6 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         // A sealed crater can be damp from rain without being a riverbed.
         let damp=mix(wet,rain_soaked,smoothstep(.0,.36,-s.uv2.y));
         shaded=mix(shaded,face*relief*cavity*(1.-.33*damp),margin);
-        s6k_tilt*=1.-margin;
-        s6k_rough=mix(s6k_rough,.91-.31*damp,margin);
         soil_weather=mix(soil_weather,vec2(0.,damp),margin);
         road_surface*=1.-margin;
         cinders*=1.-margin;
@@ -731,13 +697,4 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
     let burnt=burn(s.position,s.position);
     cinders=max(cinders,burnt);
     return vec4(scorched(shaded,burnt.x)*paw_shade(s.position),1.);
-}
-// The colour runs evenly from vertex to vertex. Without the spots its limit is a straight line.
-fn moss_hint(s:VertexOut,spots:f32)->bool{
-    return s.color.g>s.color.r*(1.05+.12*spots) && s.local_normal.y>.55;
-}
-fn s6k_srgb(c:vec3<f32>)->vec3<f32>{
-    let lo=c/12.92;
-    let hi=pow((c+vec3(.055))/1.055,vec3(2.4));
-    return select(hi,lo,c<=vec3(.04045));
 }

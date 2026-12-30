@@ -82,7 +82,8 @@ pub struct PitInput {
     /// A sow request uses the high seven bits for the one-based seed
     /// and bed. Both codes must be present in the same command frame.
     /// Bed one with the seed code zero is reserved for [`PitInput::guard`].
-    /// Bed two and no seed with FIRE requests an impact charge.
+    /// Bed two and no seed with FIRE requests an impact charge, and a
+    /// demolition charge with NO_COMP as well.
     /// Bed two, no seed and NO_COMP alone select a stationary wardrobe frame.
     #[buttons(
         dash,
@@ -255,6 +256,11 @@ impl PitInput {
         self.fire() && self.buttons & !(Self::SEED_ONE - 1) == Self::BED_TWO
     }
 
+    /// Whether that is a demolition charge, for walls of stone.
+    pub fn bomb(self) -> bool {
+        self.charge() && self.buttons & Self::NO_COMP != 0
+    }
+
     /// A ranged shot this frame.
     pub fn fire(self) -> bool {
         self.buttons & Self::FIRE != 0
@@ -403,6 +409,7 @@ pub struct RoomMovement {
     solids: SkiffClearance,
     ground: Colliders,
     damage: city::Damage,
+    debris: Vec<city::CitySolid>,
     layout: PitRoomLayout,
     original: Option<Heightfield>,
     excavation: earth::Excavation,
@@ -461,6 +468,7 @@ impl RoomMovement {
             village,
             solids: SkiffClearance::new(context, &layout, &sites),
             damage: city::Damage::default(),
+            debris: Vec::new(),
             firm: ground.len(),
             stood: (0, None),
             stands: Vec::new(),
@@ -498,6 +506,14 @@ impl RoomMovement {
                 street::fixtures(&mut self.ground, &self.damage);
             }
             add_city(&mut self.ground, &self.layout.city, &self.damage);
+            self.debris.clear();
+            if !self.layout.city.is_empty() && !self.damage.bytes().is_empty() {
+                let c = self.context;
+                for b in city::buildings(c.seed, (c.x, c.y)) {
+                    b.debris(&self.damage, |p| self.debris.push(b.world(p)));
+                }
+                add_city(&mut self.ground, &self.debris, &self.damage);
+            }
             if let Some(plan) = &self.ruin {
                 for (solid, base) in report.standing(plan, &mut self.stands) {
                     self.ground.push_with_base(solid, base);
@@ -2624,7 +2640,7 @@ pub fn floor_patch(patch: &FloorPatch) -> Vec<f32> {
                             y: ry,
                         },
                         |cuts| {
-                            if let Some(field) = ground.terrain() {
+                            if let Some(field) = ground.terrain().filter(|_| !cuts.is_empty()) {
                                 let field = cuts.field(field);
                                 ground =
                                     std::mem::take(&mut ground).with_terrain(field, LAYER_FLOOR);

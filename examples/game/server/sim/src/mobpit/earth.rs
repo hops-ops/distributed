@@ -29,6 +29,7 @@ pub struct EarthReport {
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Excavation {
     empty: Vec<u8>,
+    pub ruts: street::ruts::Ruts,
 }
 
 impl Excavation {
@@ -36,6 +37,7 @@ impl Excavation {
     /// and one depth per post. Never replay a growing history of shots.
     pub fn pack(&self) -> Vec<u8> {
         let mut out = Vec::new();
+        self.ruts.pack(&mut out);
         let mut i = 0;
         while i < self.empty.len() {
             if self.empty[i] == 0 {
@@ -54,8 +56,12 @@ impl Excavation {
     }
 
     pub fn unpack(mut bytes: &[u8]) -> Option<Self> {
+        let ruts = street::ruts::Ruts::read(&mut bytes)?;
         if bytes.is_empty() {
-            return Some(Self::default());
+            return Some(Self {
+                ruts,
+                ..Self::default()
+            });
         }
         let mut empty = vec![0; POSTS];
         let mut end = 0;
@@ -77,9 +83,16 @@ impl Excavation {
             empty.get_mut(start..end)?.copy_from_slice(values);
             bytes = tail;
         }
-        Some(Self { empty })
+        Some(Self { empty, ruts })
     }
 
+    /// Geometry and drainage depend only on excavated voxels. Shallow
+    /// wheel impressions live below the resolution of the heightfield.
+    pub fn same_floor(&self, other: &Self) -> bool {
+        self.empty == other.empty
+    }
+
+    /// True if the seeded terrain is intact, even with wheel impressions.
     pub fn is_empty(&self) -> bool {
         self.empty.is_empty()
     }
@@ -108,17 +121,20 @@ impl Excavation {
     }
 
     pub fn disturbed(&self, x: f32, y: f32) -> bool {
+        self.around(x, y).iter().any(|&layers| layers > 0)
+    }
+
+    /// How many layers are gone at each corner of the cell around a point.
+    pub fn around(&self, x: f32, y: f32) -> [u8; 4] {
         if self.empty.is_empty() {
-            return false;
+            return [0; 4];
         }
         let [i, j] = [x, y].map(|v| ((v + arena::HALF + PASSAGE) / TERRAIN_CELL).floor() as isize);
         if i < 0 || j < 0 || i >= SIDE as isize - 1 || j >= SIDE as isize - 1 {
-            return false;
+            return [0; 4];
         }
         let k = i as usize + j as usize * SIDE;
-        [k, k + 1, k + SIDE, k + SIDE + 1]
-            .iter()
-            .any(|&i| self.empty[i] > 0)
+        [k, k + 1, k + SIDE, k + SIDE + 1].map(|i| self.empty[i])
     }
 
     /// Always subtract from the same unmodified samples. This keeps a full
@@ -258,6 +274,7 @@ impl Excavation {
         if next == self.empty || next.iter().all(|&d| d == 0) {
             return false;
         }
+        self.ruts.clear_under([x, y], RADIUS);
         self.empty = next;
         true
     }
@@ -405,11 +422,13 @@ impl RoomMovement {
         };
         let ctx = self.context;
         let buildings = city::buildings(ctx.seed, (ctx.x, ctx.y));
+        // A blast can erase the very tracks supporting a parked vehicle.
+        let prior_ruts = self.excavation.ruts.clone();
         let changed = self
             .excavation
             .carve(field, ctx, &self.layout, &self.sites, &buildings, at);
         if changed {
-            self.set_floor();
+            self.set_floor(&prior_ruts);
         }
         changed
     }
@@ -423,13 +442,15 @@ impl RoomMovement {
     }
 
     pub fn set_cuts(&mut self, cuts: Excavation) {
-        if cuts != self.excavation {
-            self.excavation = cuts;
-            self.set_floor();
+        if cuts.same_floor(&self.excavation) {
+            self.excavation.ruts = cuts.ruts;
+        } else {
+            let prior = std::mem::replace(&mut self.excavation, cuts);
+            self.set_floor(&prior.ruts);
         }
     }
 
-    fn set_floor(&mut self) {
+    fn set_floor(&mut self, prior_ruts: &street::ruts::Ruts) {
         let original = self
             .original
             .get_or_insert_with(|| self.ground.terrain().expect("room floor").clone());
@@ -442,8 +463,12 @@ impl RoomMovement {
             for v in &mut self.parking.0 {
                 let at = [v.x, v.y];
                 if let (Some((was, _)), Some((now, _))) = (prior.height_at(at), bed.height_at(at)) {
-                    if (v.z - was).abs() < 0.025 && (now - was).abs() > 0.001 {
-                        v.z = now;
+                    let old_support = was - prior_ruts.support(*v);
+                    let new_support = now - self.excavation.ruts.support(*v);
+                    let on_bed = (v.z - was).abs() < 0.025 || (v.z - old_support).abs() < 0.025;
+                    if on_bed && (new_support - old_support).abs() > 0.001 {
+                        v.end_service();
+                        v.z = new_support;
                         moved = true;
                     }
                 }
@@ -493,10 +518,18 @@ pub fn observe(ctx: PitRoomContext, cuts: Excavation) {
             }
         });
     }
-    GROUNDS.with_borrow_mut(|rooms| rooms.retain(|(key, _)| *key != (ctx.seed, ctx.x, ctx.y)));
     KNOWN.with_borrow_mut(|rooms| {
+        let changed = rooms
+            .iter()
+            .find(|(room, _)| room == &ctx)
+            .is_none_or(|(_, before)| !cuts.same_floor(before));
+        if changed {
+            GROUNDS.with_borrow_mut(|grounds| {
+                grounds.retain(|(key, _)| *key != (ctx.seed, ctx.x, ctx.y))
+            });
+        }
         rooms.retain(|(room, _)| room != &ctx);
-        if !cuts.empty.is_empty() {
+        if !cuts.is_empty() || !cuts.ruts.is_empty() {
             // Keep the entire streamed five-by-five room window.
             if rooms.len() >= 25 {
                 rooms.remove(0);
@@ -639,6 +672,7 @@ mod tests {
         let mut base = vec![0.; POSTS];
         let mut cuts = Excavation {
             empty: vec![0; POSTS],
+            ..Default::default()
         };
         let center = POSTS / 2;
         // A second, unrelated pit must stay dry when the first fills.

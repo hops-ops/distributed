@@ -1,6 +1,7 @@
 /** The 3D pages run standalone or inside a signed-in application. Only the
  * standalone pages use guest tickets or poll the dev gateway. */
 import type { GameTicketSource } from '@hops-ops/distributed/game';
+import type { CityTravel } from './coppercross.ts';
 import { DevApi } from '../shared/dev-api.ts';
 import { DEFAULT_ZONE, MobPitApi, type MobPitClient } from './client.ts';
 
@@ -9,6 +10,7 @@ export interface PitHost {
 	zone: string;
 	/** This host admits the two named practice destinations. */
 	training?: boolean;
+	city?: CityTravel;
 	ticket: GameTicketSource;
 	contentVersion: string;
 	roomOrigin: string;

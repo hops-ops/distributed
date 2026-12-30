@@ -4,11 +4,13 @@ use super::{
     mix, pigment, ramp, shade, unit, Detail, Harvest, Recipe, Rgb, Root, Season, Species,
     SpeciesInfo, Strand, Vec3,
 };
+use crate::architecture::geology;
 use std::f32::consts::{PI, TAU};
 
 mod marine;
 mod organs;
 mod pond;
+mod seaweed;
 pub use marine::reef_crust;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +93,18 @@ pub enum LeafShape {
     Ivy = 22,
     /// A cushion of moss or lichen.
     Moss = 23,
+    /// A blade of kelp with a float at its foot.
+    Kelp = 24,
+    /// Half a disk with bands: peacock's tail.
+    Fan = 25,
+    /// Feather alga.
+    Quill = 26,
+    /// Cactus alga: branches of flat joints.
+    Joints = 27,
+    /// No leaf, but a stone that water has rolled.
+    Stone = 28,
+    /// Driftwood, around it and along it.
+    Drift = 29,
 }
 
 /// Double-sided triangle geometry, with world-local metre positions. The
@@ -149,6 +163,89 @@ impl Mesh {
             uv[1] += 2. * shape as u8 as f32;
         }
         self.maps[first..].fill(PlantTexture::Leaf);
+    }
+    /// A stone that water has rolled, `half` of it each way from the middle. It lies on
+    /// ground that rises by `slope`. `rock` is one of four kinds, in the order of their code.
+    pub(crate) fn cobble(
+        &mut self,
+        middle: Vec3,
+        half: Vec3,
+        slope: [f32; 2],
+        fine: usize,
+        rock: u32,
+        seed: u32,
+    ) {
+        let mut solid = crate::architecture::Mesh::default();
+        let worn = 0.55 + 0.45 * unit(seed ^ 0x51);
+        geology::stone(&mut solid, [0.; 3], half, worn, fine, [0.5; 3], seed);
+        let first = self.maps.len();
+        let lean = [0x52, 0x53].map(|salt| unit(seed ^ salt));
+        for &[x, y, z] in solid.positions.as_chunks::<3>().0 {
+            let at = add(middle, [x, y + slope[0] * x + slope[1] * z, z]);
+            let skin = (PlantTexture::Leaf, lean);
+            self.point(at, [0.5; 3], 0., 0., Organ::Tissue, skin);
+        }
+        self.leaf(first, LeafShape::Stone, (rock % 4 + 4 * (seed % 8)) as f32);
+        self.indices
+            .extend(solid.indices.iter().map(|i| i + first as u32));
+    }
+    /// A branch that the sea has worn: a bent trunk, and what is left of its limbs. `place`
+    /// tells where a point is, from -0.5 to 0.5 along it, up from the bed, and across.
+    pub(crate) fn driftwood(&mut self, detail: Detail, seed: u32, place: impl Fn(Vec3) -> Vec3) {
+        let sides = detail.pick([3, 4, 5, 7, 9]);
+        let rings = detail.pick([3, 4, 6, 9, 13]);
+        for (i, ([from, by, to], radii)) in [
+            (
+                [[-0.5, 0.01, -0.05], [0.02, 0.10, 0.08], [0.5, 0.05, 0.]],
+                [0.074, 0.030],
+            ),
+            (
+                [[-0.15, 0.05, 0.02], [0.05, 0.07, 0.17], [0.19, 0.11, 0.37]],
+                [0.050, 0.014],
+            ),
+            (
+                [[0.13, 0.06, 0.02], [0.22, 0.09, -0.02], [0.27, 0.19, -0.10]],
+                [0.032, 0.012],
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let first = self.maps.len();
+            let turn = TAU * unit(seed ^ i as u32);
+            for row in 0..=rings {
+                let t = row as f32 / rings as f32;
+                let at: Vec3 = std::array::from_fn(|k| {
+                    let u = 1. - t;
+                    u * u * from[k] + 2. * u * t * by[k] + t * t * to[k]
+                });
+                let way = normalize(std::array::from_fn(|k| {
+                    (1. - t) * (by[k] - from[k]) + t * (to[k] - by[k])
+                }));
+                let beside = normalize(cross(way, [0., 1., 0.]));
+                let up = cross(beside, way);
+                // It is broken off and rounded at its ends.
+                let round = (1. - (2. * t - 1.).abs().powi(9)).max(0.02);
+                let r = (radii[0] + (radii[1] - radii[0]) * t.sqrt())
+                    * round
+                    * (1. + 0.16 * (11. * t + turn).sin());
+                for side in 0..=sides {
+                    // The chart closes below.
+                    let u = side as f32 / sides as f32;
+                    let angle = TAU * (u % 1.);
+                    let r = r * (1. + 0.13 * (3. * angle + 4. * t + turn).sin());
+                    let (s, c) = angle.sin_cos();
+                    let p = std::array::from_fn(|k| at[k] - r * (s * beside[k] + c * up[k]));
+                    let skin = (PlantTexture::Leaf, [u, t]);
+                    let end = self.point(place(p), [0.5; 3], 0., 0., Organ::Tissue, skin);
+                    if side == sides {
+                        self.seams.push([end - sides as u32, end]);
+                    }
+                }
+            }
+            let number = (seed % 8 * 3 + i as u32) as f32;
+            self.strip(first, [rings, sides], LeafShape::Drift, number);
+        }
     }
     // Keep boundary positions, pigment and wind attributes identical even
     // if the texture chart needs separate vertices at the same point.
@@ -422,7 +519,12 @@ pub fn figs(root: &Root, twigs: &[Vec3], detail: Detail) -> Mesh {
     let mut painter = Painter {
         mesh: &mut mesh,
         root: &tree,
-        detail,
+        // They are few, and looked at from close by.
+        detail: if detail == Detail::Near {
+            Detail::Macro
+        } else {
+            detail
+        },
         h: tree.height,
         stretch: 1.,
         leaf: lift(info.green),
@@ -440,7 +542,7 @@ pub fn figs(root: &Root, twigs: &[Vec3], detail: Detail) -> Mesh {
     mesh
 }
 
-/// Cold-water kelp is a long leathery blade field on flexible stipes. The
+/// Cold-water kelp is a field of long leathery blades on flexible stipes. The
 /// holdfast sits at the supplied submerged terrain point and every frond
 /// stays within the sampled water column. The seeded stand is independent
 /// of the 180 terrestrial and marine catalog specimens.
@@ -452,7 +554,7 @@ pub fn kelp_mesh(position: Vec3, height: f32, water_depth: f32, seed: u32, detai
     let mut root = Root::new(Species::SeaFeather, position, seed);
     root.height = height.min(water_depth * 0.85);
     root.water_depth = water_depth;
-    let color = pigment(0x6a7941).map(f32::sqrt);
+    let color = pigment(0x49391a).map(f32::sqrt);
     let mut painter = Painter {
         mesh: &mut mesh,
         root: &root,
@@ -460,7 +562,7 @@ pub fn kelp_mesh(position: Vec3, height: f32, water_depth: f32, seed: u32, detai
         h: root.height,
         stretch: 1.,
         leaf: color,
-        tip: pigment(0xa4a64e).map(f32::sqrt),
+        tip: pigment(0x75602a).map(f32::sqrt),
         accent: color,
         phase: position[0] * 0.72 + position[2] * 0.61,
         flexibility: 0.20,
@@ -600,7 +702,7 @@ impl Painter<'_> {
                 | Recipe::FeatherAlga => PlantTexture::Fern,
                 _ => PlantTexture::Leaf,
             },
-            Organ::Stem | Organ::Awn => PlantTexture::Stem,
+            Organ::Stem | Organ::Awn | Organ::Husk => PlantTexture::Stem,
             Organ::Fruit | Organ::Root | Organ::Tuber | Organ::Cob | Organ::Kernel => {
                 PlantTexture::Fruit
             }
@@ -925,29 +1027,6 @@ impl Painter<'_> {
             self.mesh.tri(sl, tip, sr);
         } else {
             self.mesh.tri(l, tip, r);
-        }
-    }
-    fn ribbon(&mut self, a: Vec3, angle: f32, length: f32, lean: f32, width: f32, color: Rgb) {
-        let segments = self.count([1, 2, 2, 4, 6]);
-        let mut previous = None;
-        for j in 0..=segments {
-            let t = j as f32 / segments as f32;
-            let center = radial(
-                a,
-                angle,
-                length * lean * t.powf(1.6),
-                length * (1.2 * t - 0.2 * t * t),
-            );
-            let w =
-                width * (0.27 + 0.73 * (std::f32::consts::PI * t).sin()) * (1. - 0.85 * t.powi(3));
-            let side = mul(ray(angle + TAU * 0.25 + 0.37 * t), w);
-            let col = shade(color, 0.48 + 0.73 * t);
-            let l = self.point(add(center, side), shade(col, 0.82), Organ::Leaf, [0., t]);
-            let r = self.point(sub(center, side), col, Organ::Leaf, [1., t]);
-            if let Some((pl, pr)) = previous {
-                self.mesh.quad(pl, pr, r, l);
-            }
-            previous = Some((l, r));
         }
     }
     fn sphere(&mut self, center: Vec3, radii: Vec3, color: Rgb, organ: Organ) {
@@ -1300,7 +1379,9 @@ impl Painter<'_> {
             Recipe::Cattail => self.cattail(),
             Recipe::Reed if self.root.species == Species::Reeds => self.reeds(),
             Recipe::Reed => self.sedge(self.root.species == Species::Rush),
-            Recipe::Straw | Recipe::Wheat | Recipe::Barley | Recipe::Oats | Recipe::Millet => {
+            Recipe::Wheat | Recipe::Barley => self.sheaf(),
+            Recipe::Straw if self.root.species == Species::Stubble => self.stubble(),
+            Recipe::Straw | Recipe::Oats | Recipe::Millet => {
                 self.tuft(0.032, 0.46, 0.44);
                 let n = self.count([1, 1, 2, 2, 4]);
                 for j in 0..n {
@@ -1871,98 +1952,11 @@ impl Painter<'_> {
                     }
                 }
             }
-            Recipe::Ribbon => {
-                let n = self.count([4, 7, 9, 13, 18]);
-                for j in 0..n {
-                    let a = j as f32 * 2.399 + (self.rnd(j as u32 + 0x37) - 0.5) * 0.45;
-                    let root = radial(
-                        [0., -0.012, 0.],
-                        a,
-                        0.03 + 0.08 * self.rnd(j as u32 + 0x48),
-                        0.,
-                    );
-                    self.ribbon(
-                        root,
-                        a,
-                        0.52 + 0.45 * self.rnd(j as u32 + 18),
-                        0.42 + 0.42 * self.rnd(j as u32 + 1),
-                        0.028,
-                        self.leaf,
-                    );
-                }
-            }
-            Recipe::FeatherAlga => {
-                let n = self.count([2, 3, 4, 5, 7]);
-                for j in 0..n {
-                    let a = j as f32 * 2.399;
-                    let h = 0.68 + 0.29 * self.rnd(j as u32 + 12);
-                    let end = radial([0., 0., 0.], a, 0.43, h);
-                    self.stem([0., 0., 0.], end, 0.022, self.leaf, Organ::Tissue);
-                    for k in 0..self.count([2, 3, 4, 6, 9]) {
-                        let t = (k as f32 + 1.) / 10.;
-                        for side in [-1., 1.] {
-                            self.leaf(
-                                mul(end, t),
-                                a + side * 1.12,
-                                0.19 * (1. - t * 0.6),
-                                0.19,
-                                0.045,
-                                self.tip,
-                            );
-                        }
-                    }
-                }
-            }
-            Recipe::ScrollAlga | Recipe::ReefRose => {
-                let n = self.count([3, 4, 5, 7, 9]);
-                for j in 0..n {
-                    let a = j as f32 * 2.399;
-                    let center = radial(
-                        [0., 0., 0.],
-                        a,
-                        if recipe == Recipe::ReefRose {
-                            0.31
-                        } else {
-                            0.27
-                        },
-                        0.10 + 0.22 * self.rnd(j as u32 + 64),
-                    );
-                    self.coral_limb(
-                        [0., 0., 0.],
-                        center,
-                        [0.041, 0.017],
-                        shade(self.leaf, 0.79),
-                        false,
-                    );
-                    let size = 0.44 + 0.13 * self.rnd(j as u32 + 81);
-                    self.algal_fan(center, a, size, recipe == Recipe::ReefRose, self.leaf);
-                    if self.detail >= Detail::Mid {
-                        self.algal_fan(
-                            add(center, [0., 0.025, 0.]),
-                            a + 0.23,
-                            size * 0.73,
-                            recipe == Recipe::ReefRose,
-                            self.tip,
-                        );
-                    }
-                }
-            }
-            Recipe::CactusAlga => {
-                let n = self.count([2, 3, 4, 5, 7]);
-                for j in 0..n {
-                    let a = j as f32 * 2.399;
-                    for k in 0..self.count([2, 2, 3, 4, 5]) {
-                        let t = (k as f32 + 1.) * 0.22;
-                        let p = radial([0., 0., 0.], a, t * 0.33, t);
-                        self.sphere(
-                            p,
-                            [0.14 * (1. - t * 0.35), 0.15, 0.07],
-                            mix(self.leaf, self.tip, t * 0.52),
-                            Organ::Tissue,
-                        );
-                    }
-                }
-            }
+            Recipe::Ribbon => self.sea_grass(),
+            Recipe::FeatherAlga => self.quills(),
+            Recipe::ScrollAlga => self.sea_fans(false),
+            Recipe::ReefRose => self.sea_fans(true),
+            Recipe::CactusAlga => self.joints(),
             Recipe::TableCoral => {
                 // Two unequal, overlapping tables on a low branching
                 // buttress. Even the distant silhouette has both plates.
@@ -2088,95 +2082,31 @@ impl Painter<'_> {
     }
 }
 fn pebble_mesh(mesh: &mut Mesh, root: &Root, radius: f32, detail: Detail) {
-    let sides = detail.pick([5, 6, 7, 8, 9]);
-    let color = mix(
-        pigment(0x626a61),
-        pigment(0xa9af96),
-        unit(root.seed ^ 0x883),
+    let roll = |salt| unit(root.seed ^ salt);
+    let half = [
+        radius,
+        radius * (0.36 + 0.12 * roll(0x414)),
+        radius * (0.62 + 0.3 * roll(0x51f)),
+    ];
+    let fine = detail.pick([3, 4, 5, 6, 9]);
+    mesh.cobble(
+        root.position,
+        half,
+        root.slope,
+        fine,
+        root.seed >> 9,
+        root.seed,
     );
-    let point = |mesh: &mut Mesh, x: f32, y: f32, z: f32, c: Rgb| {
-        mesh.point(
-            add(
-                root.position,
-                [x, y + root.slope[0] * x + root.slope[1] * z, z],
-            ),
-            c,
-            0.,
-            0.,
-            Organ::Tissue,
-            (
-                PlantTexture::Surface,
-                [0.5 + 0.5 * x / radius, 0.5 + 0.5 * z / radius],
-            ),
-        )
-    };
-    let tip = point(
-        mesh,
-        -radius * 0.19,
-        radius * 0.42,
-        radius * 0.12,
-        shade(color, 1.16),
-    );
-    let first = mesh.positions.len() as u32 / 3;
-    for i in 0..sides {
-        let a = root.yaw + TAU * i as f32 / sides as f32;
-        let r = radius * (0.76 + 0.24 * unit(root.seed ^ i as u32));
-        point(
-            mesh,
-            r * a.cos(),
-            -0.018,
-            r * a.sin() * 0.74,
-            shade(color, 0.74),
-        );
-        point(
-            mesh,
-            r * a.cos() * 0.74,
-            radius * (0.19 + 0.10 * unit(root.seed ^ i as u32 ^ 0x414)),
-            r * a.sin() * 0.57,
-            shade(color, 0.91 + 0.17 * a.cos()),
-        );
-    }
-    for i in 0..sides as u32 {
-        let a = first + 2 * i;
-        let b = first + 2 * ((i + 1) % sides as u32);
-        mesh.quad(a, b, b + 1, a + 1);
-        mesh.tri(tip, a + 1, b + 1);
-    }
 }
-fn driftwood_mesh(mesh: &mut Mesh, root: &Root, detail: Detail) {
-    let bark = mix(
-        pigment(0x6b503a),
-        pigment(0xa79b79),
-        unit(root.seed ^ 0xa433),
-    );
-    let pale = pigment(0xc7b391);
-    let mut painter = Painter {
-        mesh,
-        root,
-        detail,
-        h: root.height,
-        stretch: 1.,
-        leaf: bark,
-        tip: pale,
-        accent: pale,
-        phase: 0.,
-        flexibility: 0.,
-    };
-    // Half-buried tapered pieces, bleached cracks and a broken side fork.
-    for (a, b, width, color) in [
-        ([-0.48, 0.025, -0.05], [-0.12, 0.06, 0.02], 0.09, bark),
-        ([-0.12, 0.06, 0.02], [0.22, 0.07, -0.008], 0.067, bark),
-        ([0.22, 0.07, -0.008], [0.48, 0.09, 0.04], 0.046, pale),
-        ([-0.12, 0.06, 0.02], [0.08, 0.14, 0.27], 0.055, bark),
-        ([0.08, 0.14, 0.27], [0.19, 0.15, 0.37], 0.031, pale),
-    ] {
-        painter.stem(a, b, width, color, Organ::Tissue);
-    }
-}
-
 fn generate(mesh: &mut Mesh, root: &Root, detail: Detail) {
     if root.strand == Some(Strand::Driftwood) {
-        driftwood_mesh(mesh, root, detail);
+        let (sin, cos) = root.yaw.sin_cos();
+        mesh.driftwood(detail, root.seed, |p| {
+            let [a, y, b] = mul(p, root.height);
+            let [x, z] = [a * cos - b * sin, a * sin + b * cos];
+            let rise = root.slope[0] * x + root.slope[1] * z;
+            add(root.position, [x, y + rise, z])
+        });
         return;
     }
     if let Some(radius) = root.pebble {
@@ -2265,7 +2195,12 @@ fn generate(mesh: &mut Mesh, root: &Root, detail: Detail) {
         }
     };
     let green = foliage(info.green);
-    let gold = foliage(info.gold);
+    // Ripe corn is straw, no leaf.
+    let gold = if matches!(info.recipe, Recipe::Wheat | Recipe::Barley | Recipe::Oats) {
+        mix(pigment(info.gold), [0.63, 0.55, 0.35], 0.85)
+    } else {
+        foliage(info.gold)
+    };
     let wet = 1. - 0.18 * root.state.wetness.clamp(0., 1.);
     let char = root.state.char.clamp(0., 1.);
     let soot = pigment(0x2c2520);

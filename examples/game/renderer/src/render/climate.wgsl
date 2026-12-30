@@ -56,8 +56,8 @@ struct Climate {
     contacts: array<vec4<f32>,145>,
     companions: array<Footing,4>,
     // The lamps and lit windows of a town that give the eye the most light. How many, then for each where it
-    // is, how much light it sends out, which way (XZ), and half of its width and height. Beside how many
-    // stands whether a town is among them (see `headlight`).
+    // is, how much light it sends out, which way (XZ), and half of its width and height.
+    // The count shares its row with the town flag (y) and the local solar hour (z).
     lamps: array<vec4<f32>,81>,
     // How steeply the eye looks up to the land behind what fades, 64 ways around
     // from +X toward -Z (Land::rims).

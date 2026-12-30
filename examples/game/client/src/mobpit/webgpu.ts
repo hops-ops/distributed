@@ -12,8 +12,9 @@
  * `tsc` and the default Vite build do not require it, and so Vite dev does
  * not try to transform a file under `public/`.
  */
-import { DrivePacing, FramePacing, RideTimings, softwareAdapter } from './frame-pacing.ts';
-import { InputPacer, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
+import { GameplayTelemetry, performanceText } from './telemetry.ts';
+import { DrivePacing, RideTimings } from './frame-pacing.ts';
+import { FramePacing, InputPacer, softwareAdapter, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
 import { flightControls } from './flight/controls.ts';
 import { flightState, instrumentState, needsDoorConfirmation, stands, unpackPilot, words, type FlightGlue } from './flight/state.ts';
@@ -54,7 +55,7 @@ import { FieldPad } from './field-pad.ts';
 import { greeting, petCoat, petKind } from './companion-input.ts';
 import { encounterHud } from './encounter-hud.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
-import { canSkipIdle, settled, waitsForRoom } from './idle-input.ts';
+import { settled, waitsForRoom } from './idle-input.ts';
 import { expedition } from './expedition.ts';
 import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
@@ -64,7 +65,6 @@ import type { Particle } from './arms/feedback.ts';
 import { fieldArms } from './arms/field-arms.ts';
 import { weaponState } from './arms/command.ts';
 import { HabitatSound } from './habitat-sound.ts';
-import { installSynth6k, synth6kTelemetry } from './synth6k.ts';
 import { host, pitSession } from './host.ts';
 import { complete, translateAside } from './pipelines.ts';
 import { rendererScript, rendererWasm, type RendererBindings } from './renderer-assets.ts';
@@ -118,6 +118,7 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 	effects(json: string): void;
 	setFocus(seed: number, x: number, y: number): void;
 	setFramePixels(pixels: number): void;
+	setDetailShadows(enabled: boolean): void;
 	spareShaders(): void;
 	prepareMore(): void;
 	setCompanionBuilder?(build: ReturnType<typeof companionBuilder>): void;
@@ -501,6 +502,7 @@ type Drawn = {
 	travel?: number;
 	drive?: number;
 	pending_exit?: number;
+	stretched?: boolean;
 	approach?: number;
 	dents?: number;
 	throttle?: number;
@@ -747,7 +749,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host || airfield ? undefined : 'WASD move · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · 1–5 draw firearm, H holster, L loadout, I controls · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Q jump · V first person · C lag compensation · N wake rooms in reach · 9 choose a pet, 7 cycle, 8 ability, 0 close camera · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. With weapons holstered, Menu opens Pets. D-pad left/right cycle pets, up uses the ability and down toggles the close camera. Y boards or leaves a ride. LT + Y pulls someone out. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
+		hint: host || airfield ? undefined : 'WASD move · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · 1–5 draw firearm, H holster, L loadout, I controls · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead, Shift + Z with a demolition charge · Q jump · V first person · C lag compensation · N wake rooms in reach · 9 choose a pet, 7 cycle, 8 ability, 0 close camera · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. With weapons holstered, Menu opens Pets. D-pad left/right cycle pets, up uses the ability and down toggles the close camera. Y boards or leaves a ride. LT + Y pulls someone out. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
 		client,
 		...hudOptions
 	});
@@ -767,19 +769,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		hud.root.prepend(strip);
 	}
 	const field = habitats ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds(), !!host) : undefined;
-	let materialJob: AbortController | undefined;
-	function prepareMaterials(target: PitView) {
+	const spare = (target: PitView) => {
 		if (softwareAdapter(activeDevice)) target.spareShaders();
-		// The ground needs no maps. Whoever wants to compare them asks for the bake.
-		if (!habitats || params.get('s6k') !== '1') return;
-		materialJob = new AbortController();
-		const signal = materialJob.signal;
-		requestAnimationFrame(() => {
-			requestAnimationFrame(() => void installSynth6k(target, signal, true));
-		});
-	}
-	inputEvents.signal.addEventListener('abort', () => materialJob?.abort(), { once: true });
-	prepareMaterials(view);
+	};
+	spare(view);
 	let debug = host ? params.has('debug') : habitats || airfield ? params.get('debug') === '1' : params.get('debug') !== '0';
 	field?.debug(debug);
 	hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
@@ -828,11 +821,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		},
 		'n'
 	);
+	const telemetry = new GameplayTelemetry();
 	let corrections = 0;
 	let lastCorrection = 0;
 	client.on('correction', (c) => {
 		corrections += 1;
 		lastCorrection = Math.hypot(c.errors.x ?? 0, c.errors.y ?? 0);
+		telemetry.corrected(lastCorrection);
 	});
 
 	const labels = div('labels', canvas.parentElement!);
@@ -950,10 +945,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			if (v.hit !== undefined) trauma.add(0.3);
 		});
 	}
-	pit.on('blast', ({ x, y, z }, zone) => {
+	pit.on('blast', ({ x, y, z, size }, zone) => {
 		const room = parseRoom(zone);
 		if (!room || remounting || stopped) return;
-		if (habitats) view.blast(room[0], room[1], x, y, z);
+		if (habitats) view.blast(room[0], room[1], x, y, z, size);
 		else if (!reduceMotion.matches) effect([worldPoint(zone, [x, y, z])], 0xffad43, 1.1, 480, undefined, [0, 0, 1]);
 		const here = parseRoom(pit.room() ?? '');
 		if (!here) return;
@@ -961,8 +956,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		const dx = (room[0] - here[0]) * ROOM_SIZE + x - me.x;
 		const dy = (room[1] - here[1]) * ROOM_SIZE + y - me.y;
 		const distance = Math.hypot(dx, dy, z - me.z);
-		if (!reduceMotion.matches) trauma.add(0.56 * Math.max(0, 1 - distance / 17));
-		field?.blast(distance, (dx * view.forwardY() - dy * view.forwardX()) / Math.max(1, distance));
+		if (!reduceMotion.matches) trauma.add(0.56 * size * Math.max(0, 1 - distance / (17 * size)));
+		field?.blast(distance / size, (dx * view.forwardY() - dy * view.forwardX()) / Math.max(1, distance));
 	});
 	pit.on('shot', (v, zone) => {
 		const from = pit.shots.get(v.shot)?.origin;
@@ -1071,9 +1066,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	pit.on('activity', event => living?.announce(event.message));
 	const commandFrames = new InputPacer({
 		tickRate: () => client.authority?.connection.welcome?.tickRate,
-		waiting: () => client.waitingInputs
+		waiting: () => client.waitingInputs,
+		pending: () => client.pendingInputCount
 	});
 	let chargeQueued = false;
+	/** Whether that is a demolition charge. */
+	let bomb = false;
 	const fieldPad = new FieldPad();
 	window.addEventListener('blur', () => fieldPad.reset(), { signal });
 	let fireQueued = false;
@@ -1086,7 +1084,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				(event.target instanceof HTMLElement && event.target.isContentEditable)) return;
 			if (event.code === 'KeyR') fireQueued = true;
 			if (event.code === 'KeyZ' && !event.defaultPrevented && !(event.target instanceof HTMLSelectElement)
-				&& !living?.browsing() && !document.querySelector('.pit-rooms.chart-open')) chargeQueued = true;
+				&& !living?.browsing() && !document.querySelector('.pit-rooms.chart-open')) {
+				chargeQueued = true;
+				bomb = event.shiftKey;
+			}
 		},
 		{ signal }
 	);
@@ -1134,16 +1135,11 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		location.replace(destination);
 	};
 
-	let lastOrdinaryInput = -Infinity;
-	let idleButtons: number | undefined;
-	let savedStep = false;
 	const exploreIdle: PitInput = {
 		mx: 0, my: 0, buttons: BUTTON.explore, yaw: 0, pitch: 0, shot: 0, delayMs: 0
 	};
 	const drivePacing = new DrivePacing(PIT_RULES.inputCapacity);
 	const sendCommandFrame = (tickMs: number): void => {
-		const previousIdle = idleButtons;
-		idleButtons = undefined;
 		const body = playerFields({ fields: client.predicted() ?? pit.me()?.fields ?? {} });
 		riding = !!body.drive;
 		if (waitsForRoom(body, pit.room(), client.pendingInputCount)) return sampler.keep();
@@ -1203,9 +1199,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		if (chargeQueued && ready) {
 			// Guard and dodge also set AIM, but only the first-person
 			// crosshair should override the five-metre orbit target.
-			input = { ...input, buttons: (input.buttons & ~(BUTTON.bedOne | BUTTON.aim)) |
-				BUTTON.bedTwo | BUTTON.fire | (view.view() === 'first' ? BUTTON.aim : 0) };
-			lastFireAt = now;
+			input = { ...input, buttons: (input.buttons & ~(BUTTON.bedOne | BUTTON.aim | BUTTON.noComp)) |
+				BUTTON.bedTwo | BUTTON.fire | (bomb ? BUTTON.noComp : 0) | (view.view() === 'first' ? BUTTON.aim : 0) };
+			lastFireAt = now + (bomb ? ((PIT_RULES.bombCooldown - PIT_RULES.fireCooldown) * 1000) / 30 : 0);
 		} else if (fireQueued && ready) {
 			// AIM also determines eye vs hip origin for simultaneous shots.
 			const shot = pit.aimShot(input.yaw, input.pitch, compensated, (input.buttons & BUTTON.aim) !== 0);
@@ -1215,40 +1211,18 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				marker(shot.record);
 			}
 		}
-		chargeQueued = fireQueued = false;
+		chargeQueued = fireQueued = bomb = false;
 		const interval = riding ? drivePacing.interval(input, client.pendingInputCount, tickMs) : tickMs;
 		if (interval === undefined) return;
-		// Save exactly one duplicate stationary command. A release, a mode
-		// change and the steps that finish motion must still reach the room.
-		if (!riding && settled(body, input)) {
-			// Keep the step available on keydown even when backpressure
-			// suppresses several identical commands in a row.
-			idleButtons = input.buttons;
-			if ((!savedStep && previousIdle === idleButtons) ||
-				(canSkipIdle(body, input, client.predictor?.pending, now - lastOrdinaryInput) &&
-					client.authority?.connection.canSendInput())) {
-				savedStep = true;
-				return;
-			}
-		}
-		const seq = client.sendInput(input, interval);
-		if (seq !== undefined) lastOrdinaryInput = now;
-		pit.noteArrivalInput(seq);
+		const key = !riding && settled(body, input) && client.authority?.connection.canSendInput() ? input.buttons : undefined;
+		const seq = commandFrames.dispatch(key, () => client.sendInput(input, interval));
+		if (seq !== undefined) pit.noteArrivalInput(seq);
 	};
 
-	// Spend that step on keydown so the next picture already has predicted
-	// motion. Start the next full interval here, keeping the same tick budget
-	// even across rapid taps. All pacer callers use the same monotonic clock.
 	sampler.onMove = () => {
-		if (!savedStep || idleButtons === undefined || arms.active || arms.pending || document.hidden ||
-			client.waitingInputs || !client.authority?.connection.canSendInput() || pit.arrival.snapshot()?.status !== 'playable') return;
-		rendererAction(() => {
-			savedStep = false;
-			idleButtons = undefined;
-			commandFrames.reset();
-			commandFrames.update(performance.now(), sendCommandFrame);
-			sendCommandFrame(commandFrames.intervalMs);
-		});
+		if (arms.active || arms.pending || document.hidden ||
+			!client.authority?.connection.canSendInput() || pit.arrival.snapshot()?.status !== 'playable') return;
+		rendererAction(() => { commandFrames.tryImmediate(performance.now(), sendCommandFrame); });
 	};
 
 	const crosshair = document.createElement('div');
@@ -1274,7 +1248,28 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 
 	let last = performance.now();
 	const rideTimings = new RideTimings();
-	document.addEventListener('visibilitychange', () => rideTimings.pause(), { signal });
+	const completed = (at: number, elapsed: number) => {
+		rideTimings.completed(at, elapsed);
+		telemetry.completed(at, elapsed);
+	};
+	document.addEventListener('visibilitychange', () => {
+		rideTimings.pause();
+		telemetry.reset();
+	}, { signal });
+	const shadowMode = params.get('shadows');
+	let detailShadows = true;
+	let nextReport = 0;
+	const floating = params.get('perf') === '1';
+	const meter = document.createElement('div');
+	meter.className = floating ? 'pit-perf pit-perf-floating' : 'pit-perf';
+	if (floating) document.body.append(meter);
+	else hud.root.prepend(meter);
+	signal.addEventListener('abort', () => meter.remove(), { once: true });
+	const report = () => ({
+		...telemetry.snapshot(performance.now()),
+		shadows: habitats ? (detailShadows ? 'full' : 'wide') : undefined,
+		width: canvas.width, height: canvas.height
+	});
 	let pacing = new FramePacing();
 	let pixels = 0;
 	let prepared: PitView | undefined;
@@ -1287,15 +1282,19 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	let firstPlayer: number | undefined;
 	let previewActive = false;
 	const drawFrame = (frameTime: number): void => {
-		const now = softwareAdapter(activeDevice) ? performance.now() : frameTime;
+		const started = performance.now();
+		const now = softwareAdapter(activeDevice) ? started : frameTime;
 		const pad = activeGamepad();
 		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() ||
 			document.hidden || !document.hasFocus();
 		const action = fieldPad.read(pad, blocked, companions.open());
-		if (action === 'blast') chargeQueued = true;
+		if (action === 'blast') {
+			chargeQueued = true;
+			bomb = false;
+		}
 		else if (action || pad?.mapping !== 'standard' || arms.active) companions.onPad(action);
 		if (remounting) return;
-		if (!document.hidden) rideTimings.begin(performance.now(), client.predictor?.lastAck);
+		if (!document.hidden) rideTimings.begin(started, client.predictor?.lastAck);
 		// The fitting room has its own canvas and GPU queue. A cold terrain
 		// frame on a software adapter can block the first preview for a minute.
 		character.draw(now);
@@ -1320,8 +1319,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		// Draw immediately when ready. Controls above still run every tick.
 		const loading = joining?.kind === 'initial' && joining.status === 'pending';
 		const compiling = loading && joining.readyAt.player !== undefined && !complete(activeDevice);
-		if (waitingForAvatars || incomplete || studio || closingPreview || (covered && now - last < 100) ||
-			(compiling && now - last < 64) || !pacing.canRender(activeDevice)) {
+		const playing = !document.hidden && !loading && !covered && !studio && !closingPreview;
+		if (!playing) telemetry.reset();
+		const hold = waitingForAvatars || incomplete || studio || closingPreview || (covered && now - last < 100) ||
+			(compiling && now - last < 64);
+		if (hold || !pacing.canRender(activeDevice)) {
+			if (playing && !hold) telemetry.defer();
 			const owner = pit.me();
 			if (owner) companions.show(playerFields(owner), view.view() === 'first', pit.training());
 			return;
@@ -1329,6 +1332,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		if ((habitats || (training && software)) && pixels !== pacing.pixels) {
 			pixels = pacing.pixels;
 			view.setFramePixels(pixels);
+			if (habitats) {
+				detailShadows = shadowMode === 'full' || (shadowMode !== 'wide' && !software && !pacing.constrained);
+				view.setDetailShadows(detailShadows);
+			}
 		}
 		arms.perf.begin(performance.now());
 		const elapsedMs = Math.max(0, now - last);
@@ -1440,6 +1447,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 					row.pulling = cabin.pulling;
 					row.locals = cabin.locals;
 				}
+				if (mine && predicting && player.drive && drivePacing.stretched) row.stretched = true;
 				if (mine) {
 					companions.show(player, view.view() === 'first', pit.training());
 					field?.companion(petKind(player.pet), player.petStatus);
@@ -1723,7 +1731,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				me.rx * ROOM_SIZE + me.x, me.ry * ROOM_SIZE + me.y, me.vx ?? 0, me.vy ?? 0
 			);
 		}
-		const queued = pacing.submitted(submitted, rideTimings.completed, !loading && !covered);
+		if (playing) telemetry.submit(submitted, submitted - started, client.pendingInputCount,
+			client.waitingInputs, client.authority?.connection.clock);
+		const queued = pacing.submitted(submitted, completed, !loading && !covered);
+		if ((debug || floating) && playing && submitted >= nextReport) {
+			nextReport = submitted + 1000;
+			meter.textContent = performanceText(report());
+		}
 		if (arrival?.status === 'pending') {
 			const picture = {
 				attempt: arrival.id,
@@ -1823,7 +1837,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 
 		// The debug readout follows the HUD's sample cadence. Keep input,
 		// map, combat feedback and first-playable reporting at frame rate.
-		if (now - lastStats < 250) return;
+		if ((habitats && !debug) || now - lastStats < 250) return;
 		lastStats = now;
 		hud.row('You', host ? host.name : api.last === undefined ? '—' : `${api.last.name} · ${api.last.principal}`);
 		hud.row('Facts pending (zone)', String(stats?.pending ?? 0));
@@ -1914,7 +1928,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			if (reset) arms.perf.reset();
 			return sample;
 		},
-		synth6k: () => synth6kTelemetry(),
 		preparation: () => terrain?.stats(),
 		cameraState: () => remounting ? [...remounting.camera] : Array.from(view.cameraState()),
 		setCamera: (alpha: number, beta: number, radius: number) => activeView?.setCamera(alpha, beta, radius),
@@ -1925,7 +1938,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			const camera = Array.from(view.cameraState());
 			const mode = view.view(), yaw = view.aimYaw(), pitch = view.aimPitch();
 			remounting = { camera, effects: Array.from(view.effectStats()) };
-			materialJob?.abort();
 			field?.detach();
 			await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
 			try {
@@ -1942,12 +1954,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				view.setLod(lodOn);
 				if (!field) view.setReducedMotion(reduceMotion.matches);
 				observeRenderer();
+				telemetry.reset();
 				pacing = new FramePacing();
 				pixels = 0;
 				watchSoftwareInput();
 				if ((avatarsInstalled && !await cover.install(() => loadAvatars(view))) || stopped) return;
 				living?.invalidate();
-				prepareMaterials(view);
+				spare(view);
 			} catch (error) {
 				recover(error);
 				throw error;
@@ -1956,6 +1969,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			}
 			return view.info();
 		},
+		performance: report,
 		feel: () => ({
 			complete: complete(activeDevice),
 			pacing: pacing.stats(),

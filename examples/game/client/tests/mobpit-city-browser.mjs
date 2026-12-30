@@ -88,6 +88,13 @@ test('Coppercross shares a new entrance, upstairs route and collapse with a late
 		await floor('Floor I');
 		await page.keyboard.press('KeyM');
 		await page.locator('.pit-rooms.chart-open').waitFor();
+		const entrance = page.getByRole('link', { name: 'Return to entrance' });
+		const exit = new URL(await entrance.getAttribute('href'));
+		assert.equal(exit.searchParams.get('zone'), 'pit.0.0');
+		assert.equal(exit.searchParams.get('name'), new URL(page.url()).searchParams.get('name'));
+		const way = page.getByRole('button', { name: /Coppercross.*Track/ });
+		await way.click();
+		assert.equal(await page.locator('.chart-market').getAttribute('aria-pressed'), 'true');
 		assert.equal(await map.getAttribute('data-floor'), null);
 		await page.keyboard.press('Escape');
 		await floor('Floor I');
@@ -120,36 +127,13 @@ test('Coppercross shares a new entrance, upstairs route and collapse with a late
 		const collapse = await page.evaluate(damage);
 		assert.notDeepEqual(collapse, opening);
 		assert.deepEqual(await visitor.page.evaluate(damage), collapse);
+		// The first three courses settled below the missing deck. Walk
+		// up over them without jumping, then come down into the aisle.
+		await visitor.page.keyboard.press('KeyV');
+		await walk(visitor.page, 8.65, 11.85);
+		await walk(visitor.page, 8.65, 14.36, 0.78);
+		await walk(visitor.page, 8.65, 11.78);
 		assert.deepEqual([...errors, ...visitor.errors], []);
-	} finally {
-		await h.stop();
-	}
-});
-
-test('the market material switch follows the GPU upload and survives a renderer replacement', { timeout: 90_000 }, async () => {
-	const h = await startBrowserPit();
-	try {
-		const { page, errors } = await enter(h, 'Stonework', market, undefined, { s6k: '1' });
-		const toggle = page.locator('input[name=synth6k]');
-		const uploaded = enabled => page.waitForFunction(enabled => {
-			const { renderer, synth6k } = window.mobpit;
-			const texture = JSON.parse(renderer.synth6kStats());
-			const shown = synth6k();
-			return texture.uploaded && shown.uploaded && texture.format === shown.format &&
-				texture.vram === shown.decodedVram && texture.enabled === enabled && shown.enabled === enabled;
-		}, enabled);
-		await uploaded(true);
-		await page.keyboard.press('KeyB');
-		await page.locator('#land-tab').click();
-		assert.ok(await toggle.isChecked());
-		await toggle.uncheck();
-		await uploaded(false);
-		await page.evaluate(() => window.mobpit.remountRenderer());
-		await uploaded(false);
-		assert.equal(await toggle.isChecked(), false);
-		await toggle.check();
-		await uploaded(true);
-		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
 	}

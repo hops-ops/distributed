@@ -153,7 +153,12 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		const gpuArgs = ['--mute-audio', ...webGpuArgs(process.platform === 'linux' || process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')];
 		browser = await chromium.launch({ channel: 'chromium', args: gpuArgs });
 		const probe = await browser.newPage();
-		await probe.goto(ORIGIN);
+		// Preserve only the two named trips through sign-in, including behind OIDC.
+		for (const [city, query] of [['1', '?city=1'], ['0', '?city=0'], ['other', '']]) {
+			await probe.goto(`${ORIGIN}/pit?city=${city}&zone=pit.9.9&name=guest`);
+			await probe.waitForURL(`${ORIGIN}/${query}`);
+			assert.equal(await probe.locator('input[name=redirectTo]').first().inputValue(), '/pit' + query);
+		}
 		const gpu = await probe.evaluate(async () => {
 			const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
 			if (!adapter) return null;
@@ -323,6 +328,26 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 		await activate(page.locator('.player-data summary'));
 		await page.getByTestId('xp').waitFor();
 		assert.ok(Number.isFinite(Number(await page.getByTestId('xp').textContent())));
+		const cityLink = page.getByRole('link', { name: 'Visit Coppercross' });
+		assert.equal(await cityLink.getAttribute('href'), '/pit?city=1');
+		// Exercise the signed route even on the slow software adapter.
+		const market = await fetch(`${ORIGIN}/pit?city=1&zone=pit.9.9`, { headers: { cookie }, redirect: 'manual' });
+		assert.equal(market.status, 200);
+		assert.ok((await market.text()).includes('href="/pit?city=0"'), 'the signed market has a return link');
+		if (companion && !gpu?.fallback) {
+			await activate(page.locator('.player-data summary'));
+			await page.keyboard.press('KeyM');
+			const mapTrip = page.locator('.chart-visit');
+			await mapTrip.waitFor();
+			assert.equal(await mapTrip.getAttribute('href'), '/pit?city=1');
+			await activate(mapTrip);
+			await waitForGame(page, false, 'pit.20.-60');
+			await page.waitForFunction(() => window.mobpit.renderer.streetStats()[6] > 4, null, ready);
+			await activate(page.locator('.player-data summary'));
+			await activate(page.getByRole('link', { name: 'Return to entrance' }));
+			await waitForGame(page);
+			await activate(page.locator('.player-data summary'));
+		}
 		if (companion) {
 			// Enter the airfield in the same account, on foot, and leave
 			// through its HUD. The signed character must travel both ways.
@@ -368,7 +393,12 @@ test('authenticated WebGPU room and live read models for two players', { timeout
 			browser = await chromium.launch({ channel: 'chromium', args: gpuArgs });
 		}
 		let bob = await signIn('bob');
+		// Walk the same room in grid view before checking Bob's position
+		// in Babylon and then in habitats. This saves a full terrain draw
+		// on SwiftShader, which can take several minutes per visit.
+		if (companion) await bob.goto(`${ORIGIN}/pit?world=grid`, { waitUntil: 'commit' });
 		await waitForGame(bob);
+		if (companion) assert.equal(await bob.evaluate(() => window.mobpit.renderer.habitatRooms()), 0);
 		// The second session receives a different verified principal.
 		const bobCookie = (await bob.context().cookies()).map((c) => `${c.name}=${c.value}`).join('; ');
 		const bobTicket = await fetch(`${ORIGIN}/api/game/ticket`, {

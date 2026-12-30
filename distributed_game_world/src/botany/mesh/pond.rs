@@ -49,7 +49,7 @@ impl Painter<'_> {
         self.round(&rings, LeafShape::Cane, color, Organ::Stem);
     }
     /// A long leaf that turns a little on its way up, and hangs over by `droop`.
-    fn strap(
+    pub(super) fn strap(
         &mut self,
         foot: Vec3,
         angle: f32,

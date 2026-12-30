@@ -4,8 +4,30 @@ import test from 'node:test';
 import { createMobpitPures, PIT_WORLD } from '../src/generated/mobpit/index.ts';
 import { atlasName, chartRoom, rasterTopography, surveyPoint, surveyableRoom, MAP_TILE_SIZE } from '../src/mobpit/map-topography.ts';
 import { floorAt, parkedRides, rideNear } from '../src/mobpit/map-city.ts';
+import { guestCityTravel, marketBearing } from '../src/mobpit/coppercross.ts';
 import { TerrainMap } from '../src/mobpit/map-tiles.ts';
 import { nearestPassage, passageProfile } from '../src/mobpit/map-passage.ts';
+
+test('the guest map can leave a practice site without losing the named character or camera options', () => {
+	const { market, entrance } = guestCityTravel('https://game.test/mobpit/webgpu/?name=Road%20Trip&range=1&zone=pit.8.12&camera=close&creator=1');
+	for (const [url, zone] of [[market, 'pit.20.-60'], [entrance, 'pit.0.0']]) {
+		const { pathname, searchParams: p } = new URL(url);
+		assert.equal(pathname, '/mobpit/webgpu/');
+		assert.equal(p.get('zone'), zone);
+		assert.equal(p.get('name'), 'Road Trip');
+		assert.equal(p.get('camera'), 'close');
+		assert.ok(!p.has('range') && !p.has('creator'));
+	}
+	assert.equal(new URL(market).searchParams.get('world'), 'habitats');
+});
+
+test('the Coppercross compass guides from spawn and points back after an overshoot', () => {
+	const here = (x, y) => marketBearing(x, y, PIT_WORLD.roomSize);
+	assert.equal(here(0, 0).label, 'SSE · 2.53 km');
+	assert.equal(here(800, -2400).label, 'Market');
+	assert.equal(here(810, -2400).label, 'W · 10 m');
+	assert.equal(here(800, -2425).angle, 0);
+});
 
 const water = (pixels, col, row) => {
 	const k = (row * MAP_TILE_SIZE + col) * 4;
@@ -53,6 +75,11 @@ test('street markers follow live parking, including signed positions and a car m
 	assert.equal(rideNear(spots, 0, 0, 2), undefined);
 	assert.equal(rideNear(undefined, 0, 0, 2), undefined);
 	for (const bad of [[], [1], [2], [1, 121, 0]]) assert.deepEqual(parkedRides(new Uint8Array(bad)), []);
+	const taxi = [130, 44, 227, 4, 252, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 225, 2, 128, 0];
+	const block = parkedRides(new Uint8Array([5, ...taxi, 121, ...Array(18).fill(0)]));
+	assert.deepEqual(block.map(v => v.name), ['Taxi', 'Car']);
+	assert.equal(rideNear(block, -7.38, -1.02, 0.01).name, 'Taxi');
+	assert.deepEqual(parkedRides(new Uint8Array([5, ...taxi.slice(1)])), []);
 	const occupied = parkedRides(new Uint8Array([4, 128, 12, 8, 26, 34, 0, 16, 0, 0, 0, 0, 0, 0, 9]));
 	assert.deepEqual(occupied, [spots[0]]);
 	const parked = parkedRides(new Uint8Array([1, 121, 12, 8, 64, 193, 0, 16]));

@@ -21,13 +21,13 @@ pub fn reef_crust(
     let tone = |value| pigment(value).map(|v| v * 0.53 + v.sqrt() * 0.47);
     let (mineral, living) = if warm {
         (
-            0x514f46,
-            [0x795d53, 0x686c55, 0x716077, 0x73604f][(seed % 4) as usize],
+            0x5a5344,
+            [0x9a6a62, 0x7a6f4c, 0x8c6470, 0x80694c][(seed % 4) as usize],
         )
     } else {
         (
-            0x424c44,
-            [0x506849, 0x59695c, 0x6a6255, 0x605c70][(seed % 4) as usize],
+            0x4e4a3e,
+            [0x6a6a45, 0x7a5c58, 0x74654c, 0x8a6468][(seed % 4) as usize],
         )
     };
     let base = tone(mineral);
@@ -650,10 +650,13 @@ mod tests {
             let leaf_rows = uv
                 .iter()
                 .zip(&kelp.organs)
-                .filter(|(uv, org)| **org == Organ::Leaf && uv[1] > 0.1 && uv[1] < 0.9)
+                .filter(|(uv, org)| {
+                    let along = uv[1] - 2. * LeafShape::Kelp as u8 as f32;
+                    **org == Organ::Leaf && along > 0.1 && along < 0.9
+                })
                 .count();
             assert!(leaf_rows >= 18);
-            assert!(kelp.triangle_count() <= detail.pick([64, 120, 245, 600, 1400]));
+            assert!(kelp.triangle_count() <= detail.pick([64, 120, 330, 1500, 6000]));
             assert!(kelp
                 .positions
                 .as_chunks::<3>()

@@ -506,9 +506,11 @@ impl MobPit {
                     _ => false,
                 };
                 if !beam || r.bounces == 0 || absorbs {
-                    self.hit_street(ctx, end, 1);
+                    self.hit_street(ctx, end, 0);
                     if let Some(ruin) = self.ruin.as_mut() {
-                        ruin.shot(v.killer.clone(), from, end);
+                        let points = f32::from(v.gun.points(r.distance, Part::Body));
+                        let force = ruin::ROUND.map(|v| v * points * r.pierce.share());
+                        ruin.shot(v.killer.clone(), from, end, force);
                     }
                     hits.push(event);
                     return false;
