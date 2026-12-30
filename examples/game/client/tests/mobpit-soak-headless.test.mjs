@@ -35,7 +35,7 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { createMobPitClient, MobPitApi, ROOM_SIZE, roomZone } from '../src/mobpit/client.ts';
+import { createMobPitClient, MobPitApi, ROOM_SIZE, roomUrl, roomZone } from '../src/mobpit/client.ts';
 import { DevApi } from '../src/shared/dev-api.ts';
 import { memoryStorage, sleep, until } from './helpers/demo-server.mjs';
 import { storeObjects } from './helpers/celld.mjs';
@@ -113,9 +113,9 @@ async function sustainedCrossings(pit) {
 }
 
 // A server can meet its tick budget while clients wait for delivery. Record
-// silence on the first player socket, including the edges of the play window.
-// This measures the client's view, including pauses of its own event loop.
-function watchDelivery(socket, start) {
+// silence across all player attempts, including the edges of the play window.
+// Never reset the clock on reconnect. Neighbour traffic cannot fill a gap.
+function watchDelivery(player, start) {
 	let previous = start;
 	let longest = 0;
 	let offset = 0;
@@ -131,11 +131,12 @@ function watchDelivery(socket, start) {
 		sample(performance.now());
 		messages++;
 	}
-	socket.addEventListener('message', onMessage);
+	const initial = player.attempts;
+	player.onMessage = onMessage;
 	return end => {
-		socket.removeEventListener('message', onMessage);
+		player.onMessage = undefined;
 		sample(end);
-		return { messages, longest, offset, open: socket.readyState === WebSocket.OPEN };
+		return { messages, longest, offset, open: player.socket?.readyState === WebSocket.OPEN, reconnects: player.attempts - initial };
 	};
 }
 
@@ -173,19 +174,23 @@ test('rooms keep their pace on a long-lived celld state', { skip: !SOAK && 'set 
 		const t0 = Date.now();
 		for (let attempts = 1; ; attempts += 1) {
 			// Use one client clock. The worker can record a Welcome long before
-			// the connection delivers it. Only measure the first (player) socket,
-			// leaving the subsequent neighbour watches out of the result.
+			// the connection delivers it. The SDK can retry before prediction.
 			const started = performance.now();
 			const elapsed = () => Math.round(performance.now() - started);
 			const timing = { zone, attempt: attempts };
-			let playerSocket;
+			const player = { attempts: 0 };
+			const target = new URL(roomUrl(zone, server.roomsUrl)).href;
 			function socket(url) {
 				const ws = new WebSocket(url);
-				if (!playerSocket) {
-					playerSocket = ws;
-					timing.createdMs = elapsed();
-					ws.addEventListener('open', () => { timing.openMs = elapsed(); }, { once: true });
-					ws.addEventListener('message', () => { timing.firstMessageMs = elapsed(); }, { once: true });
+				if (ws.url === target) {
+					player.socket = ws;
+					timing.sockets = ++player.attempts;
+					timing.createdMs ??= elapsed();
+					ws.addEventListener('open', () => { timing.openMs ??= elapsed(); }, { once: true });
+					ws.addEventListener('message', () => {
+						timing.firstMessageMs ??= elapsed();
+						if (player.socket === ws) player.onMessage?.();
+					});
 				}
 				return ws;
 			}
@@ -193,7 +198,7 @@ test('rooms keep their pace on a long-lived celld state', { skip: !SOAK && 'set 
 				const pit = await enter(zone, name, wake, socket);
 				timing.predictedMs = elapsed();
 				console.log('admission', JSON.stringify(timing));
-				return { pit, ms: Date.now() - t0, attempts, playerSocket };
+				return { pit, ms: Date.now() - t0, attempts, player };
 			} catch (error) {
 				console.log('failed admission', JSON.stringify({ ...timing, failedMs: elapsed() }));
 				if (Date.now() - t0 > MAX_JOIN_MS) throw error;
@@ -254,7 +259,7 @@ test('rooms keep their pace on a long-lived celld state', { skip: !SOAK && 'set 
 		const before = await Promise.all(playZones.map(info));
 		const storedBefore = FLEET > 0 ? undefined : storeObjects(server.celld.project);
 		const start = performance.now();
-		const delivery = joined.map(j => watchDelivery(j.playerSocket, start));
+		const delivery = joined.map(j => watchDelivery(j.player, start));
 		const t0 = Date.now();
 		await Promise.all(players.map((pit, k) => wander(pit, t0 + PLAY_S * 1000, k)));
 		const end = performance.now();
@@ -278,8 +283,8 @@ test('rooms keep their pace on a long-lived celld state', { skip: !SOAK && 'set 
 			// A timer can stay fixed for a whole synchronous worker turn.
 			const work = r.workP99 > 0 ? r.workP99.toFixed(1) + ' ms' : 'below clock resolution';
 			console.log(`${r.zone}: dropped ${r.dropped} (${(r.share * 100).toFixed(2)} %) · late p99 ${r.lateP99.toFixed(1)} ms · tick work p99 ${work}`);
-			const { messages, longest, offset, open } = r.delivery;
-			console.log(`${r.zone}: ${messages} player socket messages · longest silence ${longest.toFixed(1)} ms at +${(offset / 1000).toFixed(2)} s · socket ${open ? 'open' : 'closed'}`);
+			const { messages, longest, offset, open, reconnects } = r.delivery;
+			console.log(`${r.zone}: ${messages} player socket messages · longest silence ${longest.toFixed(1)} ms at +${(offset / 1000).toFixed(2)} s · socket ${open ? 'open' : 'closed'} · ${reconnects} reconnects`);
 		}
 		// Keep this outside the steady-room measurement. Disable proximity
 		// wake so doors lead to real cold admissions after the restart.
@@ -287,6 +292,7 @@ test('rooms keep their pace on a long-lived celld state', { skip: !SOAK && 'set 
 		const traveller = await joinRetrying(ROUTE[0], 'Traveller', false);
 		await sustainedCrossings(traveller.pit);
 		for (const r of rows) {
+			assert.ok(r.delivery.messages > 0 && r.delivery.open, `${r.zone} lost its player`);
 			assert.ok(r.same, `${r.zone} restarted while measured`);
 			assert.ok(r.share <= MAX_DROPPED, `${r.zone} dropped ${r.dropped} ticks in ${seconds.toFixed(0)} s`);
 			assert.ok(r.lateP99 <= MAX_LATE_P99_MS, `${r.zone} late p99 ${r.lateP99} ms`);
