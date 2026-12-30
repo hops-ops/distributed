@@ -75,6 +75,7 @@ export class LiveCoordinator {
 		artifact: ReplicaOperationArtifact<unknown, GraphqlVariables>,
 		key: string
 	) => Readonly<Record<string, unknown>> | undefined;
+	readonly #failed: (error: unknown) => void;
 	readonly #watches = new Map<string, Set<Watch>>();
 	readonly #queryStates = new Map<string, QueryState>();
 	readonly #inFlight = new Map<string, Promise<void>>();
@@ -99,6 +100,8 @@ export class LiveCoordinator {
 			artifact: ReplicaOperationArtifact<unknown, GraphqlVariables>,
 			key: string
 		) => Readonly<Record<string, unknown>> | undefined;
+		/** Hears why a request or stream of the current generation ended. */
+		failed: (error: unknown) => void;
 	}) {
 		this.#transport = options.transport;
 		this.#scheduler = options.scheduler;
@@ -109,6 +112,7 @@ export class LiveCoordinator {
 		this.#diagnostics = options.diagnostics;
 		this.#write = options.write;
 		this.#freshness = options.freshness;
+		this.#failed = options.failed;
 	}
 
 	addWatch(watch: Watch): void {
@@ -400,6 +404,7 @@ export class LiveCoordinator {
 			.catch((error: unknown) => {
 				if (this.#inFlight.get(watch.key) !== flight) return;
 				if (controller.signal.aborted) return;
+				this.#failed(error);
 				// The reopen owns recovery: it refreshes again once it is back.
 				if (state.live === 'reconnecting') return;
 				state.errors = stableErrors(state.errors, [graphqlError(error)]);
@@ -535,6 +540,7 @@ export class LiveCoordinator {
 					},
 					error: (error) => {
 						if (!entry.active || this.#lives.get(watch.key) !== entry) return;
+						this.#failed(error);
 						if (liveErrorIsRetryable(error)) {
 							// Lost, not failed: keep the data, reopen, and say so once
 							// through the replica's live connection.

@@ -108,7 +108,8 @@ export function reachableConfirmedState(
 			)
 		});
 		const index = indexes.get(key);
-		if (index === undefined) return;
+		// Revision 0 was placed by the offline store: no server evidence to carry.
+		if (index === undefined || index.revision === '0') return;
 		indexKeys.add(key);
 		for (const recordKey of index.records) {
 			visitObject(selection.selection, recordKey, variables);

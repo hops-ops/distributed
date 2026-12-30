@@ -536,12 +536,17 @@ export function revisionToken(value: Revision): bigint {
 	return BigInt(value);
 }
 
+/** Compare an incoming record tuple (left) with the held one (right). */
 export function compareRecordTuple(
 	leftIncarnation: bigint,
 	leftRevision: bigint,
 	rightIncarnation: bigint,
 	rightRevision: bigint
 ): -1 | 0 | 1 {
+	// Revision 0 is no server's (rows start at 1): the offline store placed the
+	// row, and the server's first word about it is newer, also when the row's
+	// life there is an earlier one (a restored database).
+	if (rightRevision === 0n && leftRevision !== 0n) return 1;
 	if (leftIncarnation < rightIncarnation) return -1;
 	if (leftIncarnation > rightIncarnation) return 1;
 	if (leftRevision < rightRevision) return -1;

@@ -56,6 +56,11 @@ import {
 	type ReplicaNormalizationProtocol,
 	type ReplicaProtocolRecordResolution
 } from '../normalize.js';
+import {
+	replicaOffline,
+	type ReplicaOfflineHost,
+	type ReplicaOfflineObserver
+} from '../offline-hook.js';
 import { createReplicaRevalidationMatcher } from '../revalidation.js';
 import { formatReplicaIndexStaleReason } from '../index-maintenance/stale-reason.js';
 import type {
@@ -177,6 +182,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	readonly #resultObservers = new Set<
 		(envelope: ReplicaResultEnvelope<unknown>) => void
 	>();
+	#offline: ReplicaOfflineObserver | undefined;
 	/** The list rules, once something that can start a layer brought them. */
 	#indexMaintenance: ReplicaIndexMaintenanceRegistry | undefined;
 	readonly #indexPlanRegistrations = new Map<
@@ -249,7 +255,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 					requestRevision,
 					responseProjectionGeneration
 				),
-			freshness: (artifact, key) => this.#freshness(artifact, key)
+			freshness: (artifact, key) => this.#freshness(artifact, key),
+			failed: (error) => this.#offline?.failed(error)
 		});
 		this.#engine.setDerivedIndexReconciler(this.#derivedIndexReconciler);
 		this.#diagnostics.sync();
@@ -380,6 +387,11 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			}
 		});
 	}
+
+	[replicaOffline]: ReplicaOfflineHost[typeof replicaOffline] = (observer) => {
+		this.#offline = observer;
+		return { engine: this.#engine, rendered: this.#renderedOperations };
+	};
 
 	[replicaCommandDirectProjection](
 		commandId: string,
@@ -760,6 +772,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	 * retained operations outlive it; their index plans are registered again.
 	 */
 	#purge(): void {
+		this.#offline?.purged();
 		this.#closeAuthorizationGeneration();
 		this.#live.clearStates();
 		this.#operations.clear();
@@ -807,6 +820,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		if (distributed === undefined) {
 			protocolInvalid('extensions.distributed');
 		}
+		this.#offline?.answered(key, distributed);
 		const accepted = this.#writeProtocolResult(
 			key,
 			artifact,
@@ -1452,15 +1466,14 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		variables: TVariables
 	): void {
 		this.#registerIndexPlan(key, artifact, variables);
-		this.#renderedOperations.set(
-			key,
-			Object.freeze({
-				artifact: artifact as ReplicaOperationArtifact<unknown, GraphqlVariables>,
-				variables
-			})
-		);
+		const rendered: RenderedOperation = Object.freeze({
+			artifact: artifact as ReplicaOperationArtifact<unknown, GraphqlVariables>,
+			variables
+		});
+		this.#renderedOperations.set(key, rendered);
 		this.#renderCounts.set(key, (this.#renderCounts.get(key) ?? 0) + 1);
 		this.#retired.delete(key);
+		this.#offline?.rendered(key, rendered);
 	}
 
 	#registerIndexPlan<TData, TVariables extends GraphqlVariables>(
@@ -1498,6 +1511,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		this.#renderCounts.delete(key);
 		const rendered = this.#renderedOperations.get(key);
 		this.#renderedOperations.delete(key);
+		this.#offline?.released(key);
 		this.#disposeIndexPlan(key);
 		if (rendered !== undefined) this.#retireOperation(key, rendered);
 	}

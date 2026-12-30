@@ -1072,7 +1072,7 @@ export class PurposeBuiltCacheEngine implements CacheEngine {
 
 		// A new record or a new incarnation starts empty; otherwise the write
 		// lands on a copy, taken only once a field or link actually changes.
-		const fresh = record === undefined || incarnation > record.incarnation;
+		const fresh = record === undefined || incarnation !== record.incarnation;
 		let changed = fresh;
 		let nextRevision = fresh ? revision : record.revision;
 		let nextFields: Map<string, StoredField<CacheValue>> | undefined = fresh

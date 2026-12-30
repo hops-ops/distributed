@@ -77,6 +77,8 @@ export type DistributedHydration = Readonly<{
  *
  * Do not persist this beside replica state. State never authorizes its own
  * scope; the client compares its embedded scope to this server-owned value.
+ * The offline copy (`src/offline/`) is shown before a server has answered, but
+ * it gives the replica no scope either.
  */
 export type DistributedHydrationAuthority = Readonly<{
 	version: 1;
