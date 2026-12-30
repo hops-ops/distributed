@@ -325,7 +325,8 @@ function regions(ctx, mesh) {
 		// motion, nor can its cap clear a deltoid that rises with the
 		// collarbone. A long sleeve ends in a cuff above the wrist. A cap
 		// sleeve ends above the biceps.
-		limb[i] = x > 0.18 || (x > 0.158 && y > 1.26);
+		// The rest pose holds the arms out and down, clear of the hips.
+		limb[i] = (x > 0.18 && y > 1.33 - x) || (x > 0.158 && y > 1.26);
 		if (limb[i]) return (x < 0.465 ? SLEEVES : 0) | (x < 0.22 ? CAPS : 0);
 		let mask = 0;
 		if (y < 0.953 && y > 0.124) mask |= JEANS;
@@ -335,7 +336,7 @@ function regions(ctx, mesh) {
 		if (x < 0.158 && y > 1.024 && y < 1.292) mask |= TEE;
 		// A coat's yoke lies on the shoulder from the collar outward, and
 		// its side seam closes the armpit.
-		if (x > 0.158 || (x > 0.11 && y > 1.3)) mask |= SLEEVES;
+		if ((x > 0.158 && y > 1.024) || (x > 0.11 && y > 1.3)) mask |= SLEEVES;
 		return mask;
 	});
 	// The seam between the trunk and an arm goes with the arm.
@@ -344,6 +345,8 @@ function regions(ctx, mesh) {
 		const arm = corners.filter((id) => limb[id]).reduce((mask, id) => mask & masks[id], -1);
 		if (arm !== -1) for (const id of corners) if (!limb[id]) masks[id] |= arm;
 	}
+	if (masks.some((mask) => mask & (SLEEVES | CAPS) && mask & (SHORTS | JEANS | SHOES | BOOTS)))
+		throw Error(mesh.name + ' has a leg under a sleeve');
 	const groups = new Map();
 	for (let i = 0; i < g.index.count; i += 3) {
 		const [a, b, c] = g.index.array.subarray(i, i + 3);
