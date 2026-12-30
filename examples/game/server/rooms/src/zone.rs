@@ -1778,7 +1778,7 @@ struct Snapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pools: Vec<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    water_edges: Vec<[u64; 3]>,
+    water_edges: Vec<[u64; 4]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     city_damage: Vec<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

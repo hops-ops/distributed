@@ -1096,6 +1096,10 @@ impl Landscape {
         }
     }
 
+    pub(super) fn survey_time(&self) -> u64 {
+        self.last_ms
+    }
+
     pub(super) fn regional_level(&self, point: [f32; 2]) -> f32 {
         let (owner, local) = living::water_owner(&self.context, point);
         if (owner.x, owner.y) == (self.context.x, self.context.y) {
@@ -1105,12 +1109,13 @@ impl Landscape {
         }
     }
 
-    fn support_water(&self, point: [f32; 2]) -> (PitRoomContext, [f32; 2], f32) {
+    fn support_water(&self, point: [f32; 2], feet: f32) -> (PitRoomContext, [f32; 2], f32) {
         let (owner, local) = living::water_owner(&self.context, point);
         (
             owner,
             local,
-            self.dry.level(point, self.regional_level(point)),
+            self.dry
+                .level_at_feet(point, feet, self.regional_level(point)),
         )
     }
 
@@ -1141,7 +1146,7 @@ impl Landscape {
             });
         }
         let contact = contact.as_mut().expect("surveyed point");
-        let (owner, local, level) = self.support_water(point);
+        let (owner, local, level) = self.support_water(point, contact.bed);
         let solid = level - contact.bed > 0.035 && !self.fractured(point) && {
             let ice = contact
                 .ice
@@ -1160,7 +1165,7 @@ impl Landscape {
             return true;
         }
         let point = [state.x, state.y];
-        let (owner, local, level) = self.support_water(point);
+        let (owner, local, level) = self.support_water(point, bed);
         let depth = level - bed;
         if depth <= 0.035 || bed < game_sim::mobpit::earth::BEDROCK - 0.01 {
             return false;
@@ -1183,6 +1188,9 @@ impl Landscape {
     /// Start publishing support in the bank shallows, well before the
     /// player can start swimming, mount a skiff or step onto ice.
     pub(super) fn ambient(&self, state: MoveState) -> u32 {
+        if self.dry.below_pool([state.x, state.y], state.z) {
+            return 0;
+        }
         if (state.z >= -0.08 || self.dry.contains([state.x, state.y]))
             && state.travel & living::MODE == living::FOOT
         {

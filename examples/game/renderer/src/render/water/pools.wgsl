@@ -36,6 +36,10 @@ fn pool_height(uv:vec2<f32>,time:f32,regional:f32)->vec2<f32>{
         start=pool_tile(key-vec2(0,1));
         pos=vec2(cell.x,80u);
     }
+    if start==0u && all(cell==vec2u(0u)) {
+        start=pool_tile(key-vec2(1,1));
+        pos=vec2u(80u);
+    }
     if start==0u {return vec2(regional,0.);}
     let sample=pool_data[start+1u+pos.y*81u+pos.x];
     if (sample>>16u)==0u {return vec2(regional,0.);}

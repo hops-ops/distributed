@@ -230,44 +230,54 @@ impl Excavation {
     fn spans<'a>(&'a self, i: usize, bed: &'a [f32]) -> impl Iterator<Item = Roof> + 'a {
         let quad = [i, i + 1, i + SIDE, i + SIDE + 1];
         let mut stone = quad.map(|j| self.gallery.rock(j));
-        std::iter::from_fn(move || loop {
-            let mut base = f32::NEG_INFINITY;
-            let mut bank = f32::INFINITY;
-            let mut top = 0.;
-            let mut depth = 0.;
-            let mut floors = [f32::NEG_INFINITY; 4];
-            for (k, &j) in quad.iter().enumerate() {
-                if let Some(cap) = stone[k].caps().next() {
-                    let (lo, hi) = cap.interval(bed[j] + self.depth(j));
-                    floors[k] = lo;
-                    bank = bank.min(hi);
-                    base = base.max(lo);
-                    top += hi;
-                    depth += f32::from(cap.top) * LAYER;
-                } else {
-                    bank = bank.min(bed[j]);
-                    top += bed[j];
-                    depth += self.depth(j);
+        let mut exposed = true;
+        std::iter::from_fn(move || {
+            loop {
+                let mut base = f32::NEG_INFINITY;
+                let mut bank = f32::INFINITY;
+                let mut top = 0.;
+                let mut depth = 0.;
+                let mut floors = [f32::NEG_INFINITY; 4];
+                for (k, &j) in quad.iter().enumerate() {
+                    if let Some(cap) = stone[k].caps().next() {
+                        let (lo, hi) = cap.interval(bed[j] + self.depth(j));
+                        floors[k] = lo;
+                        bank = bank.min(hi);
+                        base = base.max(lo);
+                        top += hi;
+                        depth += f32::from(cap.top) * LAYER;
+                    } else {
+                        bank = bank.min(bed[j]);
+                        top += bed[j];
+                        depth += self.depth(j);
+                    }
                 }
-            }
-            if !base.is_finite() {
-                return None;
-            }
-            for (k, lo) in floors.into_iter().enumerate() {
-                if lo == base {
-                    let cap = stone[k].caps().next().unwrap();
-                    stone[k].slabs &= !cap.mask();
+                if !base.is_finite() {
+                    return None;
                 }
-            }
-            top *= 0.25;
-            if top.min(bank) > base + 0.04 {
-                return Some(Roof {
-                    post: i,
-                    corner: point(i),
-                    top,
-                    base,
-                    depth: depth * 0.25,
-                });
+                for (k, lo) in floors.into_iter().enumerate() {
+                    if lo == base {
+                        let cap = stone[k].caps().next().unwrap();
+                        stone[k].slabs &= !cap.mask();
+                    }
+                }
+                top *= 0.25;
+                if top.min(bank) > base + 0.04 {
+                    // Keep the averaged exposed surface on slopes. A lower
+                    // span must stay within the common solid interval, even
+                    // if the adjoining bank has rock extending far above it.
+                    if !exposed {
+                        top = top.min(bank);
+                    }
+                    exposed = false;
+                    return Some(Roof {
+                        post: i,
+                        corner: point(i),
+                        top,
+                        base,
+                        depth: depth * 0.25,
+                    });
+                }
             }
         })
     }
@@ -405,7 +415,9 @@ impl RoomMovement {
         let at = self
             .ground
             .ground_below([x, y], z + STONE_STEP, LAYER_FLOOR | LAYER_SOIL)?;
-        if (at.height - z).abs() > 0.12 || (z < DryCuts::HIGH && !self.dry.contains([x, y])) {
+        if (at.height - z).abs() > 0.12
+            || (z < DryCuts::HIGH && !self.dry.contains([x, y]) && !self.dry.below_pool([x, y], z))
+        {
             return None;
         }
         let (dx, dy) = (dir[0] / length, dir[1] / length);
@@ -701,6 +713,24 @@ mod tests {
             }
         }
         assert!(low <= -8., "bottomed out at {low}");
+    }
+
+    #[test]
+    fn a_thick_bank_cannot_raise_a_lower_deck_into_the_passage_above() {
+        let mut cuts = Excavation::default();
+        cuts.empty.resize(POSTS, 63);
+        let i = SIDE * (SIDE / 2) + SIDE / 2;
+        cuts.gallery
+            .set(i, Column::bore(2, 22).join(Column::bore(24, 63)).rock);
+        for j in [i + 1, i + SIDE, i + SIDE + 1] {
+            cuts.gallery.set(j, Column::bore(40, 63).rock);
+        }
+        let bed = vec![-63. * LAYER; POSTS];
+        let spans = cuts.spans(i, &bed).collect::<Vec<_>>();
+        assert_eq!(spans.len(), 2, "{spans:?}");
+        assert!((spans[0].top - 0.).abs() < 0.001);
+        assert!((spans[1].top + 2.2).abs() < 0.001, "{spans:?}");
+        assert!(spans[0].base - spans[1].top > TALL);
     }
 
     #[test]

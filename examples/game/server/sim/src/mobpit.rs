@@ -735,8 +735,8 @@ impl RoomMovement {
 
     fn off_road(&self, state: PitState, input: PitInput) -> PitState {
         let contact = living::WaterContact::decode(state.ambient);
-        let water_at = |p| living::WaterContact {
-            level: self.dry.level(p, contact.level),
+        let water_at = |p, feet| living::WaterContact {
+            level: self.dry.level_at_feet(p, feet, contact.level),
             ..contact
         };
         let floor_at = |p: [f32; 2], z| {
@@ -747,7 +747,7 @@ impl RoomMovement {
             }
         };
         let bed = floor_at([state.x, state.y], state.z);
-        let controls = water_at([state.x, state.y]).controls(state, input, bed);
+        let controls = water_at([state.x, state.y], state.z).controls(state, input, bed);
         let circles = if state.travel & living::MODE == living::BOAT {
             self.solids.at([state.x, state.y])
         } else {
@@ -767,7 +767,7 @@ impl RoomMovement {
         }
         let next = step_among(state, controls, circles, &self.ground, self.open);
         let floor = floor_at([next.x, next.y], next.z);
-        let water = water_at([next.x, next.y]);
+        let water = water_at([next.x, next.y], next.z);
         // Water can rise into a covered drive. Submerge before the
         // leading shoulder meets a low arch, then surface in open water.
         if self.excavation.has_gallery()

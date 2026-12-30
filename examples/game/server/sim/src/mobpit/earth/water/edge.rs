@@ -4,7 +4,7 @@
 //! A lane carries cumulative volume each way. One small payment can be
 //! outstanding, so sleeping, duplicated and late peers cannot mint water.
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap};
 
 const OFFSET: usize = (PASSAGE / TERRAIN_CELL) as usize;
 const WIDTH: usize = SIDE - 2 * OFFSET - 1;
@@ -47,6 +47,9 @@ pub struct Share {
     pub head: i16,
     pub sent: u64,
     pub accepted: u64,
+    /// Regional stage sample time when this finite basin first opened.
+    /// Zero means the basin is replenished or the original time is unknown.
+    pub opened_ms: u64,
 }
 
 #[derive(Default)]
@@ -55,6 +58,7 @@ struct Lane {
     bank: i16,
     sent: u64,
     accepted: u64,
+    opened_ms: u64,
     waiting: bool,
     // A fresh peer reading grants at most one outward flow step.
     peer: Option<i16>,
@@ -71,8 +75,10 @@ impl Exchange {
         !self.0.is_empty()
     }
 
-    pub(super) fn seeds(&self) -> impl Iterator<Item = usize> + '_ {
-        self.0.keys().map(|&id| posts(id).0)
+    pub(super) fn seeds(&self) -> impl Iterator<Item = (usize, u64)> + '_ {
+        self.0
+            .iter()
+            .map(|(&id, gate)| (posts(id).0, gate.opened_ms))
     }
 
     pub(super) fn bind(
@@ -82,14 +88,16 @@ impl Exchange {
         original: &[f32],
         saved: &Pools,
         source: impl Fn(usize) -> bool,
+        activation: impl Fn(usize) -> u64,
     ) {
         self.0.retain(|&id, g| {
             let (own, peer) = posts(id);
             g.cell = slot[own];
             g.cell != usize::MAX
                 && original[peer] >= drainage::REEF_FLOOR
-                && original[peer] - cuts.depth(peer) < DryCuts::HIGH
+                && flow_bed(cuts, original, peer) < DryCuts::HIGH
                 && (cuts.depth(peer) != 0. || !source(peer))
+                && connected(cuts, original, own, peer)
         });
         for id in 0..4 * WIDTH {
             let (i, j) = posts(id);
@@ -97,11 +105,23 @@ impl Exchange {
             if cell == usize::MAX || original[j] < drainage::REEF_FLOOR {
                 continue;
             }
-            let bed = original[j] - cuts.depth(j);
-            if bed >= DryCuts::HIGH || (cuts.depth(j) == 0. && source(j)) {
+            let bed = flow_bed(cuts, original, j);
+            if bed >= DryCuts::HIGH
+                || (cuts.depth(j) == 0. && source(j))
+                || !connected(cuts, original, i, j)
+            {
                 continue;
             }
-            let gate = self.0.entry(id).or_default();
+            let opened_ms = activation(i);
+            let gate = self.0.entry(id).or_insert_with(|| Lane {
+                opened_ms,
+                ..Default::default()
+            });
+            // A recut keeps the activation date of an existing finite
+            // connection, unless a flowing source now replenishes it.
+            if opened_ms == 0 {
+                gate.opened_ms = 0;
+            }
             gate.cell = cell;
             gate.bank = mm(bed);
             if saved.get(j) != NATURAL {
@@ -144,25 +164,27 @@ impl Exchange {
 }
 
 impl Runoff {
-    /// Persist both counters alongside the water. A restored lane waits
-    /// for a fresh acknowledgement before it sends more.
-    pub fn counters(&self) -> Vec<[u64; 3]> {
+    /// Persist both counters and the original activation time alongside
+    /// the water. A restored lane waits for a fresh acknowledgement before
+    /// it sends more.
+    pub fn counters(&self) -> Vec<[u64; 4]> {
         self.exchange
             .0
             .iter()
-            .map(|(&i, g)| [i as u64, g.sent, g.accepted])
+            .map(|(&i, g)| [i as u64, g.sent, g.accepted, g.opened_ms])
             .collect()
     }
 
-    pub(super) fn load_counters(&mut self, saved: &[[u64; 3]]) {
+    pub(super) fn load_counters(&mut self, saved: &[[u64; 4]]) {
         self.exchange.0.clear();
-        for &[id, sent, accepted] in saved {
+        for &[id, sent, accepted, opened_ms] in saved {
             if id < (WIDTH * 4) as u64 {
                 self.exchange.0.insert(
                     id as usize,
                     Lane {
                         sent,
                         accepted,
+                        opened_ms,
                         waiting: sent != 0,
                         ..Default::default()
                     },
@@ -185,6 +207,7 @@ impl Runoff {
                 head: self.cells[g.cell].level(),
                 sent: g.sent,
                 accepted: g.accepted,
+                opened_ms: g.opened_ms,
             };
             let retry = if g.waiting { 900 } else { 4000 };
             if g.last
@@ -237,24 +260,34 @@ impl Runoff {
         let mut opened = false;
         for share in shares {
             let id = side * WIDTH + usize::from(share.lane);
-            if !self.exchange.0.contains_key(&id) {
+            if let Entry::Vacant(entry) = self.exchange.0.entry(id) {
                 let (i, j) = posts(id);
                 // The soil notification can be in flight. Wait for the
                 // channel to actually exist before accepting a transfer.
-                if [i, j].iter().all(|&k| {
-                    bed[k] >= drainage::REEF_FLOOR
-                        && bed[k] - cuts.depth(k) < DryCuts::HIGH
-                        && (cuts.depth(k) > 0. || !through_flow(ctx, k))
-                }) {
-                    self.exchange.0.insert(id, Lane::default());
+                if connected(cuts, bed, i, j)
+                    && [i, j].iter().all(|&k| {
+                        bed[k] >= drainage::REEF_FLOOR
+                            && flow_bed(cuts, bed, k) < DryCuts::HIGH
+                            && (cuts.depth(k) > 0. || !through_flow(ctx, k))
+                    })
+                {
+                    entry.insert(Lane {
+                        opened_ms: share.opened_ms.min(sent),
+                        ..Default::default()
+                    });
                     opened = true;
                 }
             }
         }
         if opened {
-            self.rebuild(cuts, bed, &Pools::default(), level, |i| {
-                through_flow(ctx, i)
-            });
+            self.rebuild(
+                cuts,
+                bed,
+                &Pools::default(),
+                level,
+                |i| through_flow(ctx, i),
+                (ctx, sent),
+            );
         }
         let mut changed = opened;
         for s in shares {
@@ -289,5 +322,46 @@ impl Runoff {
             self.publish(&mut room.dry);
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_existing_lane_retains_its_first_activation_through_recut_and_sleep() {
+        let (own, peer) = posts(0);
+        let mut original = vec![0.; POSTS];
+        original[own] = -1.;
+        original[peer] = -1.;
+        let cuts = Excavation::default();
+        let saved = Pools::default();
+        let mut slot = vec![usize::MAX; POSTS];
+        slot[own] = 0;
+
+        let mut runoff = Runoff::default();
+        runoff
+            .exchange
+            .bind(&slot, &cuts, &original, &saved, |_| false, |_| 1000);
+        runoff
+            .exchange
+            .bind(&slot, &cuts, &original, &saved, |_| false, |_| 2000);
+        assert_eq!(runoff.counters(), vec![[0, 0, 0, 1000]]);
+
+        let mut resumed = Runoff::default();
+        resumed.load_counters(&runoff.counters());
+        resumed
+            .exchange
+            .bind(&slot, &cuts, &original, &saved, |_| false, |_| 3000);
+        assert_eq!(
+            resumed.exchange.seeds().collect::<Vec<_>>(),
+            vec![(own, 1000)]
+        );
+
+        resumed
+            .exchange
+            .bind(&slot, &cuts, &original, &saved, |_| false, |_| 0);
+        assert_eq!(resumed.counters(), vec![[0, 0, 0, 0]]);
     }
 }

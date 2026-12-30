@@ -127,8 +127,11 @@ impl MobPit {
     }
 
     pub(super) fn recut_water(&mut self) {
-        self.runoff
-            .recut(&mut self.movement, |p| self.landscape.regional_level(p));
+        self.runoff.recut_at(
+            &mut self.movement,
+            |p| self.landscape.regional_level(p),
+            self.landscape.survey_time(),
+        );
     }
 
     pub(super) fn refresh_ground(&mut self, ctx: &mut Ctx<'_, Self>) {

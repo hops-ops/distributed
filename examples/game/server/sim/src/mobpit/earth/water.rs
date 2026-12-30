@@ -136,6 +136,9 @@ pub struct DryCuts {
     // Newly exposed bed elevations let a wet front meet the actual
     // sloping face. A wet corner must not fill an entire dry triangle.
     cut: Option<Arc<[i16]>>,
+    // Undersides of slabs supporting surface water. A swimmer above
+    // one and a traveller below it occupy different spaces.
+    shelf: Option<Arc<[i16]>>,
     pools: Pools,
 }
 
@@ -149,13 +152,19 @@ impl DryCuts {
             return Self::default();
         }
         let mut cut = vec![NATURAL; POSTS];
+        let mut shelf = None;
         for (i, _, depth) in cuts.posts() {
             if original[i] >= drainage::REEF_FLOOR && original[i] - depth < Self::HIGH {
-                cut[i] = mm(original[i] - depth);
+                let space = flow_space(cuts, original, i);
+                cut[i] = mm(space.bed);
+                if let Some(bottom) = space.support {
+                    shelf.get_or_insert_with(|| vec![NATURAL; POSTS])[i] = mm(bottom);
+                }
             }
         }
         Self {
             cut: cut.iter().any(|&b| b != NATURAL).then(|| cut.into()),
+            shelf: shelf.map(Into::into),
             pools: Pools::default(),
         }
     }
@@ -233,6 +242,28 @@ impl DryCuts {
         self.local_level(p).is_some_and(|h| h < BEDROCK)
     }
 
+    /// The free surface can be above an intact tunnel roof. Sample the
+    /// same half-metre post as the excavation when choosing a floor.
+    pub fn below_pool(&self, p: [f32; 2], feet: f32) -> bool {
+        let Some(shelf) = &self.shelf else {
+            return false;
+        };
+        let [x, y] = p.map(|q| ((q + arena::HALF + PASSAGE) / TERRAIN_CELL).round() as isize);
+        if x < 0 || y < 0 || x >= SIDE as isize || y >= SIDE as isize {
+            return false;
+        }
+        let bottom = shelf[y as usize * SIDE + x as usize];
+        bottom != NATURAL && feet < metres(bottom)
+    }
+
+    pub fn level_at_feet(&self, p: [f32; 2], feet: f32, stage: f32) -> f32 {
+        if self.below_pool(p, feet) {
+            BEDROCK - 1.
+        } else {
+            self.level(p, stage)
+        }
+    }
+
     pub fn level(&self, p: [f32; 2], stage: f32) -> f32 {
         self.local_level(p).unwrap_or(stage)
     }
@@ -245,8 +276,12 @@ impl DryCuts {
         };
         let mut bed = terrain.clone();
         for (i, h) in bed.heights.iter_mut().enumerate() {
-            if cut[i] != NATURAL && self.pools.get(i) == NATURAL {
-                *h = 0.;
+            if cut[i] != NATURAL {
+                if self.shelf.as_ref().is_some_and(|s| s[i] != NATURAL) {
+                    *h = metres(cut[i]);
+                } else if self.pools.get(i) == NATURAL {
+                    *h = 0.;
+                }
             }
         }
         std::borrow::Cow::Owned(bed)
@@ -268,6 +303,47 @@ pub(super) fn through_flow(ctx: PitRoomContext, i: usize) -> bool {
     let (owner, [x, y]) = living::water_owner(&ctx, point(i));
     let sample = drainage::survey(owner.seed, (owner.x, owner.y), x, y);
     sample.flow >= 0.25 || sample.sea >= 0.18
+}
+
+/// Each simulated surface rests on the first wettable floor, which
+/// may be the roof of a lower drive. High dry bridges can still carry
+/// a stream underneath. Two posts must share a vertical opening.
+struct FlowSpace {
+    bed: f32,
+    ceiling: f32,
+    support: Option<f32>,
+}
+
+fn flow_space(cuts: &Excavation, original: &[f32], i: usize) -> FlowSpace {
+    let mut ceiling = f32::INFINITY;
+    if cuts.depth(i) > 0. {
+        for cap in cuts.gallery.rock(i).caps() {
+            let (bottom, top) = cap.interval(original[i]);
+            if top < DryCuts::HIGH {
+                return FlowSpace {
+                    bed: top,
+                    ceiling,
+                    support: Some(bottom),
+                };
+            }
+            ceiling = bottom;
+        }
+    }
+    FlowSpace {
+        bed: original[i] - cuts.depth(i),
+        ceiling,
+        support: None,
+    }
+}
+
+fn flow_bed(cuts: &Excavation, original: &[f32], i: usize) -> f32 {
+    flow_space(cuts, original, i).bed
+}
+
+fn connected(cuts: &Excavation, original: &[f32], i: usize, j: usize) -> bool {
+    let a = flow_space(cuts, original, i);
+    let b = flow_space(cuts, original, j);
+    a.bed.max(b.bed) < a.ceiling.min(b.ceiling) - 0.001
 }
 
 #[derive(Debug)]
@@ -333,6 +409,12 @@ impl Runoff {
     /// present just before it. Only fresh natural pond cells start with
     /// the old depth, even when a second charge lands during drawdown.
     pub fn recut(&mut self, room: &mut RoomMovement, level: impl Fn([f32; 2]) -> f32) {
+        self.recut_at(room, level, 0);
+    }
+
+    /// Keep the time of the local water survey for a sleeping continuation
+    /// of this pond. Synthetic surveys without a world clock use recut.
+    pub fn recut_at(&mut self, room: &mut RoomMovement, level: impl Fn([f32; 2]) -> f32, ms: u64) {
         let Some(original) = &room.original else {
             return;
         };
@@ -343,6 +425,7 @@ impl Runoff {
             &Pools::default(),
             level,
             |i| through_flow(ctx, i),
+            (ctx, ms),
         );
         self.publish(&mut room.dry);
     }
@@ -354,6 +437,7 @@ impl Runoff {
         saved: &Pools,
         level: impl Fn([f32; 2]) -> f32,
         river: impl Fn(usize) -> bool,
+        (ctx, now): (PitRoomContext, u64),
     ) {
         if cuts.is_empty() && !self.exchange.active() {
             *self = Self::default();
@@ -368,6 +452,7 @@ impl Runoff {
         let mut visited = vec![false; POSTS];
         let mut queue = VecDeque::new();
         let mut slot = vec![usize::MAX; POSTS];
+        let mut opened = vec![0; POSTS];
         let mut source = vec![None; POSTS];
         let mut is_source = |i: usize| {
             original[i] < DryCuts::HIGH
@@ -379,17 +464,22 @@ impl Runoff {
         let seeds = self
             .exchange
             .seeds()
-            .map(|i| (i, true))
-            .chain(cuts.posts().map(|(i, _, _)| (i, false)));
-        for (seed, invited) in seeds {
+            .map(|(i, ms)| (i, true, ms))
+            .chain(cuts.posts().map(|(i, _, _)| (i, false, now)));
+        for (seed, invited, ms) in seeds {
             if !edge::owned(seed)
                 || visited[seed]
-                || original[seed] - cuts.depth(seed) >= DryCuts::HIGH
+                || flow_bed(cuts, original, seed) >= DryCuts::HIGH
             {
                 continue;
             }
             let start = self.cells.len();
             let mut active = invited;
+            let mut tidal = false;
+            // Resample the original field once for the whole invited patch.
+            // Existing cells and restored depths always take precedence.
+            let historical =
+                (ms != 0 && ms < now).then(|| living::water_field(&ctx, ms as f64 * 0.001));
             visited[seed] = true;
             queue.push_back(seed);
             while let Some(i) = queue.pop_front() {
@@ -397,17 +487,26 @@ impl Runoff {
                     continue;
                 }
                 let before = mm(original[i]);
-                let bed = mm(original[i] - cuts.depth(i));
+                let space = flow_space(cuts, original, i);
+                let bed = mm(space.bed);
                 let depth = match saved.get(i) {
-                    NATURAL => prior[i].unwrap_or_else(|| (mm(level(point(i))) - before).max(0)),
+                    NATURAL => prior[i].unwrap_or_else(|| {
+                        let p = point(i);
+                        let initial = historical
+                            .as_ref()
+                            .map_or_else(|| level(p), |f| f.at(living::uv(p)));
+                        (mm(initial) - before).max(0)
+                    }),
                     DRY => 0,
                     h => (h - bed).max(0),
                 };
-                let spring = bed < mm(WATER_TABLE) && !cuts.gallery.lined(i);
+                let spring =
+                    bed < mm(WATER_TABLE) && space.support.is_none() && !cuts.gallery.lined(i);
                 let mut sill = if is_source(i) { before } else { NATURAL };
                 for j in edges(i) {
                     if original[j] < drainage::REEF_FLOOR
-                        || original[j] - cuts.depth(j) >= DryCuts::HIGH
+                        || flow_bed(cuts, original, j) >= DryCuts::HIGH
+                        || !connected(cuts, original, i, j)
                     {
                         continue;
                     }
@@ -425,7 +524,7 @@ impl Runoff {
                     || depth > 0
                     || saved.get(i) != NATURAL
                     || edge::at_boundary(i) && cuts.depth(i) > 0.;
-                self.tidal |= sill != NATURAL;
+                tidal |= sill != NATURAL;
                 slot[i] = self.cells.len();
                 self.cells.push(Cell {
                     post: i,
@@ -435,6 +534,12 @@ impl Runoff {
                     sill,
                 });
             }
+            self.tidal |= tidal;
+            if active && !tidal {
+                for c in &self.cells[start..] {
+                    opened[c.post] = ms;
+                }
+            }
             if !active {
                 for cell in self.cells.drain(start..) {
                     slot[cell.post] = usize::MAX;
@@ -442,11 +547,13 @@ impl Runoff {
             }
         }
         for (id, c) in self.cells.iter().enumerate() {
-            for j in edges(c.post).filter(|&j| slot[j] < id) {
+            for j in edges(c.post).filter(|&j| slot[j] < id && connected(cuts, original, c.post, j))
+            {
                 self.links.push((id, slot[j]));
             }
         }
-        self.exchange.bind(&slot, cuts, original, saved, river);
+        self.exchange
+            .bind(&slot, cuts, original, saved, river, |i| opened[i]);
         self.moving = !self.cells.is_empty();
     }
 
@@ -456,7 +563,7 @@ impl Runoff {
         &mut self,
         room: &mut RoomMovement,
         bytes: &[u8],
-        counters: &[[u64; 3]],
+        counters: &[[u64; 4]],
         level: impl Fn([f32; 2]) -> f32,
     ) {
         self.load_counters(counters);
@@ -467,9 +574,14 @@ impl Runoff {
         let ctx = room.context;
         // Restore before discarding inactive basins. At low tide the same
         // natural pond could be entirely dry if initialised from scratch.
-        self.rebuild(&room.excavation, original.samples(), &pools, level, |i| {
-            through_flow(ctx, i)
-        });
+        self.rebuild(
+            &room.excavation,
+            original.samples(),
+            &pools,
+            level,
+            |i| through_flow(ctx, i),
+            (ctx, 0),
+        );
         self.publish(&mut room.dry);
     }
 
@@ -556,6 +668,14 @@ mod tests {
     use super::*;
 
     const C: usize = POSTS / 2;
+    const SYNTHETIC: (PitRoomContext, u64) = (
+        PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 0,
+            y: 0,
+        },
+        0,
+    );
     fn flat() -> Excavation {
         Excavation {
             empty: vec![0; POSTS],
@@ -624,7 +744,64 @@ mod tests {
     }
 
     #[test]
-    fn a_split_pond_counts_each_post_once_through_loss_reordering_and_sleep() {
+    fn a_pond_stays_on_its_roof_until_the_slab_breaks() {
+        let mut original = vec![0.; POSTS];
+        original[C] = -1.28;
+        let mut cuts = flat();
+        // A low passage continues underneath an undisturbed pond.
+        for (i, cap, depth) in [(C, 25, 50), (C + 1, 32, 62)] {
+            cuts.empty[i] = depth;
+            cuts.gallery.set(i, Column::bore(cap, depth).rock);
+        }
+        let mut water = Runoff::default();
+        water.rebuild(
+            &cuts,
+            &original,
+            &Pools::default(),
+            stage,
+            |_| false,
+            SYNTHETIC,
+        );
+        let mut dry = DryCuts::survey(&cuts, &original);
+        water.publish(&mut dry);
+        assert_eq!(amount(&water), 800);
+        assert_eq!(water.cells.len(), 1);
+        assert!(!water.advance_cells(stage));
+        assert_eq!(mm(dry.level_at_feet(point(C), -1.28, -0.9)), -480);
+        let floor = original[C] - cuts.depth(C);
+        assert!(dry.level_at_feet(point(C), floor, -0.9) < BEDROCK);
+        assert!(!connected(&cuts, &original, C, C + 1));
+        let mut terrain = RoomTerrain {
+            min_x: -22.,
+            min_y: -22.,
+            cell: TERRAIN_CELL,
+            nx: SIDE as u16,
+            ny: SIDE as u16,
+            heights: original.clone(),
+        };
+        terrain.heights[C] -= cuts.depth(C);
+        assert_eq!(mm(dry.water_bed(&terrain).heights[C]), -1280);
+
+        let packet = Pools::unpack(water.packet()).unwrap();
+        let mut resumed = Runoff::default();
+        resumed.rebuild(&cuts, &original, &packet, |_| -0.9, |_| false, SYNTHETIC);
+        assert_eq!(amount(&resumed), 800);
+        cuts.gallery.set(C, Rock::default());
+        resumed.rebuild(
+            &cuts,
+            &original,
+            &Pools::default(),
+            |_| -0.9,
+            |_| false,
+            SYNTHETIC,
+        );
+        assert!(connected(&cuts, &original, C, C + 1));
+        assert!(resumed.advance_cells(stage));
+        assert!(resumed.cells.iter().any(|c| c.post == C + 1 && c.depth > 0));
+        assert_eq!(amount(&resumed), 800);
+    }
+
+    fn split_pond() -> (RoomMovement, RoomMovement, usize, usize) {
         let mut west = RoomMovement::new(PitRoomContext {
             x: 3,
             y: 0,
@@ -653,6 +830,32 @@ mod tests {
         east.excavation = flat();
         east.excavation.empty[i] = 9;
         east.excavation.empty[i + 1..=i + 4].fill(16);
+        (west, east, i, j)
+    }
+
+    #[test]
+    fn a_sleeping_continuation_of_a_pond_uses_the_original_water_survey() {
+        let (mut west, mut east, _, j) = split_pond();
+        let (mut a, mut b) = (Runoff::default(), Runoff::default());
+        let opened = 1_798_012_618_000;
+        let east_level = living::water_field(&east.context, opened as f64 * 0.001);
+        let west_level = living::water_field(&west.context, opened as f64 * 0.001);
+        b.recut_at(&mut east, |p| east_level.at(living::uv(p)), opened);
+        let sent = opened + 600_000;
+        let offers = b.offers(sent).pop().unwrap().1;
+        assert_eq!(offers[0].opened_ms, opened);
+        assert!(a.receive(&mut west, (1, 0), sent, &offers, |_| -1.28));
+        let initial: i32 = (j - 3..=j)
+            .map(|k| i32::from(mm(west_level.at(living::uv(point(k)))) + 1280))
+            .sum();
+        assert!(initial > 0);
+        assert_eq!(amount(&a), initial);
+        assert_eq!(a.counters()[0][3], opened);
+    }
+
+    #[test]
+    fn a_split_pond_counts_each_post_once_through_loss_reordering_and_sleep() {
+        let (mut west, mut east, i, j) = split_pond();
         let (mut a, mut b) = (Runoff::default(), Runoff::default());
         b.recut(&mut east, stage);
         assert!(!b.tidal);
@@ -684,8 +887,8 @@ mod tests {
             if k == 35 {
                 assert!(!b.receive(&mut east, (-1, 0), 2, lost.as_ref().unwrap(), stage));
             }
-            let [_, aw, ae] = a.counters()[0];
-            let [_, be, bw] = b.counters()[0];
+            let [_, aw, ae, _] = a.counters()[0];
+            let [_, be, bw, _] = b.counters()[0];
             let transit = (aw - bw) + (be - ae);
             assert_eq!(i64::from(amount(&a) + amount(&b)) + transit as i64, 4000);
         }
@@ -704,18 +907,39 @@ mod tests {
         original[C..C + 5].fill(-1.28);
         let mut w = Runoff::default();
         cuts.empty[C] = 4;
-        w.rebuild(&cuts, &original, &Pools::default(), stage, |_| false);
+        w.rebuild(
+            &cuts,
+            &original,
+            &Pools::default(),
+            stage,
+            |_| false,
+            SYNTHETIC,
+        );
         // Five quarter-square-metre columns of 80 cm, one cubic metre.
         assert_eq!(amount(&w), 4000);
         for k in 0..180 {
             if k == 4 {
                 cuts.empty[C + 5..C + 10].fill(12);
-                w.rebuild(&cuts, &original, &Pools::default(), stage, |_| false);
+                w.rebuild(
+                    &cuts,
+                    &original,
+                    &Pools::default(),
+                    stage,
+                    |_| false,
+                    SYNTHETIC,
+                );
             }
             if k == 11 {
                 cuts.empty[C + 7] = 16;
                 // The regional tide rises while the pond is settling.
-                w.rebuild(&cuts, &original, &Pools::default(), |_| -0.25, |_| false);
+                w.rebuild(
+                    &cuts,
+                    &original,
+                    &Pools::default(),
+                    |_| -0.25,
+                    |_| false,
+                    SYNTHETIC,
+                );
             }
             w.advance_cells(|_| -0.25);
             assert_eq!(amount(&w), 4000);
@@ -734,7 +958,14 @@ mod tests {
         let mut original = vec![0.; POSTS];
         original[C - 1] = -1.;
         let mut w = Runoff::default();
-        w.rebuild(&cuts, &original, &Pools::default(), stage, |i| i == C - 1);
+        w.rebuild(
+            &cuts,
+            &original,
+            &Pools::default(),
+            stage,
+            |i| i == C - 1,
+            SYNTHETIC,
+        );
         assert_eq!(amount(&w), 0);
         let mut dry = DryCuts::survey(&cuts, &original);
         for n in 0..500 {
@@ -759,7 +990,14 @@ mod tests {
         let mut original = vec![0.; POSTS];
         original[C - 1] = -0.36;
         let mut w = Runoff::default();
-        w.rebuild(&cuts, &original, &Pools::default(), stage, |i| i == C - 1);
+        w.rebuild(
+            &cuts,
+            &original,
+            &Pools::default(),
+            stage,
+            |i| i == C - 1,
+            SYNTHETIC,
+        );
         for _ in 0..30 {
             w.advance_cells(stage);
         }
@@ -782,7 +1020,14 @@ mod tests {
         cuts.gallery.set(C + 10, Column::bore(65, 91).rock);
         let original = vec![0.; POSTS];
         let mut w = Runoff::default();
-        w.rebuild(&cuts, &original, &Pools::default(), stage, |_| false);
+        w.rebuild(
+            &cuts,
+            &original,
+            &Pools::default(),
+            stage,
+            |_| false,
+            SYNTHETIC,
+        );
         assert_eq!(amount(&w), 0);
         for _ in 0..10 {
             w.advance_cells(stage);
