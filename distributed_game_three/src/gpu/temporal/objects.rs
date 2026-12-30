@@ -30,6 +30,37 @@ impl GpuApp {
         }
     }
 
+    /// Schedule one moving part of an otherwise static mesh for the next
+    /// presentation. Use disjoint triangle index ranges. Repeated requests
+    /// before presentation coalesce. Omit the call once the part is at rest.
+    ///
+    /// A stationary part has no previous motion coverage. On the first change,
+    /// reject what it used to cover, using its previous absolute Y-up bounds.
+    /// Later frames use the actual previous pose and silhouette.
+    pub fn track_motion_part(
+        &mut self,
+        mesh: GpuNode,
+        range: Range<u32>,
+        center: crate::Vec3,
+        half: crate::Vec3,
+    ) {
+        let Some(pass) = &mut self.temporal else {
+            return;
+        };
+        if range.is_empty() || pass.objects.roots.contains(&mesh) {
+            return;
+        }
+        let parts = pass.objects.parts.entry(mesh).or_default();
+        if parts.pending.contains(&range) {
+            return;
+        }
+        let first = !parts.previous.contains(&range);
+        parts.pending.push(range);
+        if first {
+            self.invalidate_temporal_region(center, half);
+        }
+    }
+
     /// Reuse a material's displacement in the motion pass. Supply the WGSL
     /// `deform(position, normal, uv)` used for shadow depth, including its
     /// helpers. It may access the sixteen per-material `u.custom` rows.
@@ -197,8 +228,15 @@ impl Frame {
     }
 }
 
+#[derive(Default)]
+struct Parts {
+    previous: Vec<Range<u32>>,
+    pending: Vec<Range<u32>>,
+}
+
 pub(super) struct Objects {
     roots: HashSet<GpuNode>,
+    parts: HashMap<GpuNode, Parts>,
     stack: Vec<GpuNode>,
     geometry: HashMap<MeshKey, geometry::Geometry>,
     programs: HashMap<MaterialKey, (Weak<ShaderProgram>, wgpu::RenderPipeline)>,
@@ -297,6 +335,7 @@ impl Objects {
         .await?;
         Ok(Self {
             roots: HashSet::new(),
+            parts: HashMap::new(),
             stack: Vec::new(),
             geometry: HashMap::new(),
             programs: HashMap::new(),
@@ -339,7 +378,7 @@ impl Objects {
         self.geometry.retain(|_, geo| geo.source.strong_count() > 0);
         self.stack.clear();
         // A tracked mesh may live in a room currently hidden by streaming.
-        self.roots.retain(|&root| {
+        let mut queue = |root| {
             let Ok(node) = scene.get(root) else {
                 return false;
             };
@@ -355,7 +394,10 @@ impl Objects {
             }
             self.stack.push(root);
             true
-        });
+        };
+        self.roots.retain(|&root| queue(root));
+        self.parts
+            .retain(|&node, parts| !parts.pending.is_empty() && queue(node));
         while let Some(id) = self.stack.pop() {
             let node = scene.get(id).map_err(error)?;
             if !node.visible {
@@ -459,17 +501,30 @@ impl Objects {
                 );
                 // Each pose occupies one storage row. Submit adjacent uses
                 // of the same immutable mesh with a single instanced draw.
-                if let Some(last) = self.draws.last_mut().filter(|last| {
-                    last.mesh == key && last.program == program && last.range == range
-                }) {
-                    last.instances.end += 1;
-                } else {
-                    self.draws.push(Draw {
-                        mesh: key,
-                        program,
-                        range: range.clone(),
-                        instances: instance..instance + 1,
-                    });
+                let ranges = self
+                    .parts
+                    .get(&id)
+                    .map_or(std::slice::from_ref(&range), |p| p.pending.as_slice());
+                for part in ranges {
+                    let range = part.start.max(range.start)..part.end.min(range.end);
+                    if range.is_empty() {
+                        continue;
+                    }
+                    if let Some(last) = self.draws.last_mut().filter(|last| {
+                        last.mesh == key
+                            && last.program == program
+                            && last.range == range
+                            && last.instances.end == instance
+                    }) {
+                        last.instances.end += 1;
+                    } else {
+                        self.draws.push(Draw {
+                            mesh: key,
+                            program,
+                            range,
+                            instances: instance..instance + 1,
+                        });
+                    }
                 }
                 stats.matches += u32::from(old.is_some());
                 stats.custom += u32::from(moving);
@@ -541,5 +596,9 @@ impl Objects {
 
     pub fn presented(&mut self) {
         std::mem::swap(&mut self.previous, &mut self.current);
+        for parts in self.parts.values_mut() {
+            std::mem::swap(&mut parts.previous, &mut parts.pending);
+            parts.pending.clear();
+        }
     }
 }

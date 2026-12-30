@@ -237,3 +237,109 @@ test('removing a wall rejects only the exposed opening, including a newly visibl
 	const opening = ['.......#.', '...###...', '.........'];
 	assert.deepEqual(result, [opening, opening]);
 });
+
+test('the Guild Hall tracks the moving door leaves and rejects their exposed interior',
+	{ timeout: 240_000 }, async () => {
+	const result = await evaluateRenderer(384, 216, async ({ defaultSeed: seed, roomSize }) => {
+		const { default: init, PitRenderer } = await import('/mobpit_renderer.js');
+		await init();
+		const canvas = document.querySelector('canvas');
+		const r = await PitRenderer.mount(canvas, true, 0, false, undefined, undefined, 'native', 'low');
+		const { device } = canvas.getContext('webgpu').getConfiguration();
+		const encoder = GPUCommandEncoder.prototype;
+		const begin = encoder.beginRenderPass;
+		let spans = [];
+		// Door leaves follow the eight street fixtures in a single mesh.
+		// Ensure the motion draw skips their static neighbours on both sides.
+		encoder.beginRenderPass = function (desc) {
+			const pass = begin.call(this, desc);
+			if (desc.label !== 'Temporal motion') return pass;
+			let length;
+			const { setIndexBuffer, drawIndexed } = pass;
+			pass.setIndexBuffer = function (...args) {
+				length = args[0].size / (args[1] === 'uint16' ? 2 : 4);
+				return setIndexBuffer.apply(this, args);
+			};
+			pass.drawIndexed = function (...args) {
+				const [count, , first] = args;
+				if (first > 0 && first + count < length) spans.push([first, count, length]);
+				return drawIndexed.apply(this, args);
+			};
+			return pass;
+		};
+		try {
+			const model = async name => new Uint8Array(await (await fetch('/vesper/' + name + '.glb')).arrayBuffer());
+			r.setAvatars(await model('kael'), await model('lyra'));
+			const x = 20 * roomSize + 11, y = -60 * roomSize;
+			r.setFocus(seed, 20, -60);
+			r.setFollow(x, 1.2, y + 3.5, 3000);
+			r.setCamera(-Math.PI / 2, 1.42, 4.5);
+			r.setMotionDebug(true);
+			r.setReducedMotion(true);
+			r.worldMode(0, false, false);
+			r.setDaylight(13, .25, 0, false);
+			r.setWeather(3);
+			for (let i = 0; i < 24; i++) {
+				r.render(50);
+				await device.queue.onSubmittedWorkDone();
+			}
+			const visitor = JSON.stringify([{ k: 'guest', kind: 'mob', rx: 20, ry: -60, x: 10.3, y: 4.23, hp: 100 }]);
+			const draw = async (body, ...steps) => {
+				spans = [];
+				for (const dt of steps) r.sync(body, dt);
+				r.render(0);
+				await device.queue.onSubmittedWorkDone();
+				const stats = r.temporalStats();
+				const pixels = (await r.readback()).subarray(8);
+				// The upper panels are above the visitor. Count object motion
+				// (green) and disoccluded background (red) at the door itself.
+				const [cx, cy] = r.project(x, 1.8, y + 5.1).map(Math.round);
+				let green = 0, red = 0;
+				for (let j = cy - 12; j <= cy + 12; j++) {
+					for (let i = cx - 40; i <= cx + 40; i++) {
+						const at = 4 * (j * 384 + i);
+						const a = pixels[at], b = pixels[at + 1], c = pixels[at + 2];
+						if (b > a + 25 && b > c + 25) green++;
+						if (a > b + 25 && a > c + 25) red++;
+					}
+				}
+				const street = r.streetPose();
+				return { spans, green, red, edits: stats[10], resets: stats[6], fallen: street[11], open: street[12] };
+			};
+			const idle = await draw('[]', 0);
+			// Two syncs can precede one presentation. They share one initial
+			// rejection and one velocity draw for this channel.
+			const start = await draw(visitor, 12, 12);
+			const moving = await draw(visitor, 45);
+			const still = await draw(visitor, 0);
+			const city = Array(506).fill(0);
+			city[505] = 3; // member 2020, the front door of lot two
+			r.observePieces(JSON.stringify([{ rx: 20, ry: -60, city, loose: [], damage: [] }]));
+			const broken = await draw(visitor, 0);
+			city[497] = 1; // topple the stop sign in fixture slot two
+			r.observePieces(JSON.stringify([{ rx: 20, ry: -60, city, loose: [], damage: [] }]));
+			const sign = await draw(visitor, 16);
+			return { idle, start, moving, still, broken, sign };
+		} finally {
+			encoder.beginRenderPass = begin;
+			r.dispose(); r.free();
+			device.destroy();
+		}
+	}, PIT_WORLD);
+	const { idle, start, moving, still, broken, sign } = result;
+	const detail = JSON.stringify(result);
+	assert.equal(idle.open, 0, detail);
+	assert.ok(start.open > 0 && moving.open > 0 && broken.open === 0, detail);
+	assert.equal(start.edits, 1, detail);
+	assert.equal(moving.edits, 0, detail);
+	assert.equal(broken.edits, 1, detail);
+	assert.equal(broken.resets, idle.resets, detail);
+	const added = frame => frame.spans.filter(s => !idle.spans.some(old => old.join() === s.join()));
+	assert.equal(added(start).length, 1, detail);
+	assert.deepEqual(added(moving), added(start), detail);
+	assert.deepEqual(added(still), [], detail);
+	assert.equal(sign.fallen, 1, detail);
+	assert.equal(added(sign).length, 1, detail);
+	assert.ok(added(sign)[0][0] < added(start)[0][0], detail);
+	assert.ok(moving.green > 10 && moving.red > 10 && broken.red > 10, detail);
+});
