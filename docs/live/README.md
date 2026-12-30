@@ -11,6 +11,8 @@ with one harness on any revision. The contract being measured is
   SQL of the reads its rows can alter, and no others.
 - [Memory per live subscriber](memory.md): what it is made of and what would
   make it smaller.
+- [Application check at `91320f3fa`](e2e-check.md): the JS client and the
+  `e2e-ui` application, unmodified, on the incremental live queries.
 
 ## The scenario
 
