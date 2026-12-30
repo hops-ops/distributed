@@ -524,6 +524,23 @@ impl RoomMovement {
         &self.dry
     }
 
+    /// Update a client's watched street from the last received survey.
+    /// A destination mesh can be available before its first packet. Once
+    /// observed, even an empty survey supersedes that mesh until it catches up.
+    pub fn sync_observed_cuts(&mut self, displayed: &Excavation) {
+        let next = KNOWN.with_borrow(|rooms| {
+            let latest = rooms
+                .iter()
+                .rev()
+                .find(|r| r.ctx == self.context)
+                .map_or(displayed, |r| &r.cuts);
+            (self.cuts() != latest).then(|| latest.clone())
+        });
+        if let Some(next) = next {
+            self.set_cuts(next);
+        }
+    }
+
     pub fn set_cuts(&mut self, cuts: Excavation) {
         if cuts.same_floor(&self.excavation) {
             self.excavation.ruts = cuts.ruts;

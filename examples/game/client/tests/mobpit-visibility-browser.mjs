@@ -363,6 +363,51 @@ test('the hillside streams detail within budget, draws a resident base and survi
 	assert.equal(crossing.at(-1)[15] - high.at(-1)[15], 5);
 });
 
+test('an excavation and a refill reach a watched road before its mesh can change',
+	{ timeout: 120_000 }, async t => {
+	const page = await canvas(t);
+	const result = await page.evaluate(async ({ defaultSeed: seed, roomSize }) => {
+		const glue = await import('/mobpit_renderer.js');
+		await glue.default();
+		const view = await glue.PitRenderer.mount(document.querySelector('canvas'), false);
+		try {
+			const x = 2, y = -2;
+			// Retain the northern mesh while the original room owns the car.
+			view.setFocus(seed, x, y);
+			view.setFocus(seed, x, y - 1);
+			const side = Math.sqrt(glue.terrainSamples(seed, x, y).length);
+			const rows = [];
+			for (let row = 3; row < 27; row++) {
+				const start = row * side + Math.floor(side / 2) - 5;
+				rows.push(start & 255, start >> 8, 16, ...Array(16).fill(18));
+			}
+			const cuts = new Uint8Array(rows), fill = new Uint8Array();
+			const upload = bytes => view.observeEarth(seed, x, y, bytes);
+			const survey = bytes => glue.pitStepEarth(seed, x, y, bytes);
+			const gas = new Float64Array([0, 127, 0, 0, 0, 0, 0]);
+			const predict = () => {
+				// Northbound car 121, with the signed north preview still
+				// relative to the old origin. Replay the same four inputs.
+				const drive = (1 << 20) | 121;
+				let car = new Float64Array([2.06, roomSize / 2 + 1.1, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 5, drive, 0]);
+				for (let i = 0; i < 4; i++) car = view.streetStep(car.subarray(0, 15), gas, seed, x, y - 1, 2);
+				return [...car];
+			};
+			const floor = upload(fill) && predict();
+			const early = survey(cuts) && predict(), drawn = upload(cuts) && predict();
+			const refill = survey(fill) && predict(), restored = upload(fill) && predict();
+			return { floor, early, drawn, refill, restored };
+		} finally {
+			view.free();
+		}
+	}, PIT_WORLD);
+	assert.ok(Object.values(result).every(car => car[15] === 2));
+	assert.notDeepEqual(result.drawn, result.floor, 'the test car must cross the affected soil');
+	assert.deepEqual(result.early, result.drawn);
+	assert.deepEqual(result.refill, result.floor);
+	assert.deepEqual(result.restored, result.floor);
+});
+
 test('replacing a terrain surface drops its strip bounds, and restoring the soil restores the view',
 	{ timeout: 120_000 }, async t => {
 	const page = await canvas(t);

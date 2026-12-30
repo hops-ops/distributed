@@ -778,6 +778,15 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 			const previous = num(state.roadPreview);
 			const edge = motion[13] && Math.max(Math.abs(motion[0]!), Math.abs(motion[1]!)) > ROOM_SIZE / 2;
 			if ((previous || edge) && !remounting && view.streetStep) {
+				// Restore this client's watched survey too. Reconciliation can
+				// precede delta delivery, and views may share the Wasm cache.
+				// Only Rust decides whether the vehicle actually crosses.
+				const dx = previous ? (Math.abs(previous) === 1 ? previous : 0)
+					: Math.abs(motion[0]!) > ROOM_SIZE / 2 ? Math.sign(motion[0]!) : 0;
+				const dy = previous ? (Math.abs(previous) === 2 ? Math.sign(previous) : 0)
+					: Math.abs(motion[1]!) > ROOM_SIZE / 2 ? Math.sign(motion[1]!) : 0;
+				if (dx) ground.sync(predictionClient.client.zone(roomZone(x + dx, y)), hello.seed);
+				if (dy) ground.sync(predictionClient.client.zone(roomZone(x, y + dy)), hello.seed);
 				const next = view.streetStep(motion, packedInput, hello.seed, x, y, previous);
 				return { ...unpackStep(next), roadPreview: next[15] ?? 0 };
 			}
