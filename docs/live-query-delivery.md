@@ -72,6 +72,11 @@ are spelled alike), and written values that JSON cannot hold exactly (an
 infinite float, a JSON `null`) are left to the database, so the read executes
 and sends nothing.
 
+Reads whose `where` differs only in the values compared share one form, and a
+commit is held against each form that is read. Past 512 forms on one table a
+new read is routed by its row policy and links alone, so it may execute for a
+row its `where` leaves out.
+
 These reads execute for each change to a table, not to a row:
 
 - A relationship condition without an index to find its rows by. The engine
