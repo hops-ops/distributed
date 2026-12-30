@@ -126,10 +126,27 @@ impl Footings {
                 if rng.sample() > 0.58 {
                     continue;
                 }
-                let [x, y] = tile_center(tile).map(|v| v + rng.range(-0.11, 0.11));
+                let mut p = tile_center(tile).map(|v| v + rng.range(-0.11, 0.11));
+                // A broken paver cannot stick to a mine wall. Slide to
+                // the foot of the bank before fitting its plane.
+                for _ in 0..3 {
+                    let Some((_, [sx, sy])) = ground.surface(p[0], p[1]) else {
+                        break;
+                    };
+                    let slope = sx.hypot(sy);
+                    if slope <= 0.91 {
+                        break;
+                    }
+                    p[0] -= 0.32 * sx / slope;
+                    p[1] -= 0.32 * sy / slope;
+                }
+                let [x, y] = p;
                 let Some((bed, [sx, sy])) = ground.surface(x, y) else {
                     continue;
                 };
+                if sx.hypot(sy) > 0.91 {
+                    continue;
+                }
                 let r = rng.range(0.115, 0.24);
                 let w = r * rng.range(0.42, 0.91);
                 let (s, c) = rng.range(0., std::f32::consts::TAU).sin_cos();

@@ -8,6 +8,7 @@ pub(super) struct Charge {
     from: [f32; 3],
     dir: [f32; 3],
     first_person: bool,
+    bore: bool,
 }
 
 impl Charge {
@@ -21,6 +22,7 @@ impl Charge {
             }
             .aim_dir(),
             first_person: input.aims(),
+            bore: input.bore(),
         }
     }
 
@@ -32,10 +34,12 @@ impl Charge {
             // Orbit controls have no crosshair. Target the actual floor
             // five metres ahead, even when the last hit lowered it.
             let [dx, dy] = [self.dir[0] * 5., self.dir[1] * 5.];
+            let ahead = [x + dx, y + dy];
             let aim = solids
-                .terrain()?
-                .height_at([x + dx, y + dy])
-                .map_or(z - EYE_HEIGHT, |p| p.0);
+                .ground_below(ahead, z - EYE_HEIGHT + 0.4, rooms::LAYER_SOIL)
+                .map(|p| p.height)
+                .or_else(|| solids.terrain()?.height_at(ahead).map(|p| p.0))
+                .unwrap_or(z - EYE_HEIGHT);
             [dx, dy, aim - z - 0.01]
         };
         let hit = solids.raycast(&Ray::new(self.from, dir, 22.).mask(LASER_MASK))?;
@@ -125,11 +129,29 @@ impl MobPit {
     }
 
     pub(super) fn detonate(&mut self, ctx: &mut Ctx<'_, Self>, charge: Charge) {
-        let Some(at @ [x, y, z]) = charge.impact(ctx.colliders()) else {
+        let mut bore = None;
+        let impact = if charge.bore {
+            let [x, y, z] = charge.from;
+            bore = self.movement.plan_bore(
+                [x, y, z - EYE_HEIGHT],
+                charge.dir,
+                charge.first_person,
+                ctx.colliders(),
+            );
+            bore.as_ref().map(|b| b.at)
+        } else {
+            charge.impact(ctx.colliders())
+        };
+        let Some(at @ [x, y, z]) = impact else {
             ctx.send(
                 charge.player,
                 &PitEvent::Activity {
-                    message: "Aim at ground in this room".into(),
+                    message: if charge.bore {
+                        "Stand on dry soil and aim into a bank"
+                    } else {
+                        "Aim at ground in this room"
+                    }
+                    .into(),
                 },
             );
             return;
@@ -166,7 +188,13 @@ impl MobPit {
         if let Some(ruin) = &mut self.ruin {
             ruin.blast(by.clone(), at);
         }
-        self.excavate_ground(ctx, at, by);
+        if let Some(bore) = bore {
+            let prior = self.movement.cuts().clone();
+            self.movement.set_cuts(bore.cuts);
+            self.finish_excavation(ctx, at, by, &prior);
+        } else {
+            self.excavate_ground(ctx, at, by);
+        }
     }
 
     /// Apply the ground impulse of a room-resolved explosion. Call after
@@ -188,6 +216,16 @@ impl MobPit {
             }
             return;
         }
+        self.finish_excavation(ctx, at, by, &prior);
+    }
+
+    fn finish_excavation(
+        &mut self,
+        ctx: &mut Ctx<'_, Self>,
+        at: [f32; 3],
+        by: Killer,
+        prior: &rooms::earth::Excavation,
+    ) {
         // Both ice and rubble need the old floor until they have compared
         // it to the new one. The collider swap refreshes all supports.
         self.landscape.shatter(ctx, at, &self.movement);
@@ -196,7 +234,7 @@ impl MobPit {
         }
         self.earth = self.movement.cuts().pack();
         self.refresh_ground(ctx);
-        self.publish_passages(ctx, &prior, &[]);
+        self.publish_passages(ctx, prior, &[]);
     }
 }
 
@@ -216,6 +254,7 @@ mod tests {
             from: [-5., 0., EYE_HEIGHT],
             dir: [1., 0., -0.18],
             first_person: true,
+            bore: false,
         };
         let [x, _, z] = charge.impact(&solids).unwrap();
         assert!((x + radius).abs() < 0.001 && z > 0.5, "{x} {z}");
@@ -266,6 +305,53 @@ mod tests {
                 "{zone} action {action}"
             );
         }
+    }
+
+    #[test]
+    fn directed_charge_keeps_the_roof_through_sleep_and_a_regular_charge_breaks_it() {
+        let clock = ManualClock::new().with_unix_origin_ms(1_798_011_322_000);
+        let zone = "pit.4.0";
+        let config = RoomConfig::for_zone(zone, rooms::DEFAULT_SEED).unwrap();
+        let host = || {
+            ZoneHost::<MobPit>::new(zone, HostConfig::default(), Arc::new(clock.clone()), config)
+        };
+        let mut room = host();
+        let claims = TicketClaims::new("miner", zone, u64::MAX, "bore", Role::Player);
+        let client = room.join(&claims, 0, "").unwrap().client;
+        let player = *room.zone().players.keys().next().unwrap();
+        room.zone_mut().place_player(player, 4.5, 4.5);
+        let launch = |room: &mut ZoneHost<MobPit>, seq, mode| {
+            let cmd = PitInput {
+                buttons: PitInput::FIRE | PitInput::BED_TWO | mode,
+                yaw: std::f32::consts::PI,
+                ..Default::default()
+            };
+            assert!(cmd.controls().charge() && cmd.firearm().is_none());
+            room.push_input(client, seq, seq, &cmd.to_payload());
+            clock.advance(Duration::from_micros(33_334));
+            room.advance();
+            room.drain_outbound();
+        };
+        launch(&mut room, 1, PitInput::NO_COMP);
+        let pos = [-1., 4.5];
+        let roof = |room: &ZoneHost<MobPit>| {
+            room.zone()
+                .movement
+                .ground()
+                .ground_at(pos, rooms::LAYER_SOIL)
+        };
+        assert!(roof(&room).is_some());
+        let mut restored = host();
+        restored.restore(&room.hibernate_state().unwrap(), "");
+        assert_eq!(restored.zone().earth, room.zone().earth);
+        assert_eq!(roof(&restored), roof(&room));
+        for _ in 0..FIRE_COOLDOWN {
+            clock.advance(Duration::from_micros(33_334));
+            room.advance();
+        }
+        launch(&mut room, 2, 0);
+        assert!(roof(&room).is_none());
+        assert_ne!(room.zone().earth, restored.zone().earth);
     }
 
     #[test]

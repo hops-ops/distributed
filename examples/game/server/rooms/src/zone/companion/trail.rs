@@ -76,18 +76,18 @@ impl Field<'_> {
     /// Sweep in increments smaller than the smallest paw capsule. The room
     /// bed includes stairs and ramps, whereas the ray world adds walls,
     /// parked cars, loose stones, pillars and the sides of doorways.
-    fn walk(&self, from: Point, to: Point, size: Size) -> Point {
+    fn walk(&self, from: Point, to: Point, size: Size, feet: f32) -> Point {
         let ground = self.movement.ground();
         let mut prev = from;
-        let mut z = floor_at(ground, from[0], from[1]);
+        let mut z = floor_from(ground, from, feet);
         let pieces = (distance(from, to) / 0.15).ceil() as u32;
         for i in 1..=pieces {
             let next = toward(from, to, i as f32 / pieces as f32);
-            let Some(floor) = ground.ground_at(next, GROUND_MASK) else {
+            let Some(floor) = ground.ground_below(next, z + 0.34, GROUND_MASK | rooms::LAYER_SOIL)
+            else {
                 break;
             };
-            if floor.height - z > 0.34
-                || z - floor.height > 0.78
+            if z - floor.height > 0.78
                 || self.solids.stops(
                     prev,
                     next,
@@ -95,7 +95,7 @@ impl Field<'_> {
                     [z + size.height * 0.24, z + size.height],
                     rooms::LAYER_SOLID | rooms::STREET_SOLIDS,
                 )
-                || self.movement.tread(prev, next, size.radius) != next
+                || self.movement.tread_at(prev, next, size.radius, z) != next
             {
                 break;
             }
@@ -108,8 +108,8 @@ impl Field<'_> {
     /// The walk sweep fits the shoulders. At heel, keep enough space
     /// beyond them for the muzzle. A short ray at chin height sees the
     /// end of a ramp without treating its climbable slope as a wall.
-    fn at_heel(&self, spot: Point, face: f32, size: Size, reach: f32) -> Point {
-        let z = floor_at(self.movement.ground(), spot[0], spot[1]);
+    fn at_heel(&self, spot: Point, face: f32, size: Size, reach: f32, feet: f32) -> Point {
+        let z = floor_from(self.movement.ground(), spot, feet);
         let (sin, cos) = face.sin_cos();
         let room = reach + 0.055;
         let ray = Ray::new(
@@ -128,8 +128,8 @@ impl Field<'_> {
         [spot[0] - cos * back, spot[1] - sin * back]
     }
 
-    fn open(&self, from: Point, to: Point, size: Size) -> bool {
-        distance(self.walk(from, to, size), to) < 0.005
+    fn open(&self, from: Point, to: Point, size: Size, feet: f32) -> bool {
+        distance(self.walk(from, to, size, feet), to) < 0.005
     }
 }
 
@@ -153,24 +153,24 @@ impl Trail {
         // or jump a new wall to reach the old position.
         let carried = pose.and_then(|p| {
             let at = [s.x + p.offset[0], s.y + p.offset[1]];
-            if distance(home, at) > 2.8 || !field.open(home, at, size) {
+            if distance(home, at) > 2.8 || !field.open(home, at, size, s.z) {
                 return None;
             }
             // Preserve a running stride through the doorway. A stopped
             // animal may now face a wall that the old room could not see.
             let rest = if p.speed == 0. {
-                field.at_heel(at, p.yaw, size, reach)
+                field.at_heel(at, p.yaw, size, reach, s.z)
             } else {
                 at
             };
-            (rest == at || (distance(home, rest) <= 2.8 && field.open(home, rest, size)))
+            (rest == at || (distance(home, rest) <= 2.8 && field.open(home, rest, size, s.z)))
                 .then_some((rest, p.yaw, p.speed.min(10.5)))
         });
         let (at, heading, speed) = carried.unwrap_or_else(|| {
             let at = stations(s, face, size.heel)
                 .into_iter()
-                .map(|p| field.at_heel(p, face, size, reach))
-                .find(|&p| field.open(home, p, size))
+                .map(|p| field.at_heel(p, face, size, reach, s.z))
+                .find(|&p| field.open(home, p, size, s.z))
                 .unwrap_or(home);
             (at, face, 0.)
         });
@@ -180,7 +180,10 @@ impl Trail {
             size,
             reach,
             speed,
-            support: Default::default(),
+            support: MobSupport {
+                z: s.z,
+                ..Default::default()
+            },
             contact: None,
             steps: VecDeque::from([home]),
         };
@@ -195,9 +198,10 @@ impl Trail {
     }
 
     fn settle(&mut self, field: &Field<'_>) {
-        self.support = field.landscape.mob_support(
+        self.support = field.landscape.mob_support_from(
             field.movement.ground(),
             self.at,
+            self.support.z,
             self.size.height,
             &mut self.contact,
         );
@@ -235,7 +239,7 @@ impl Trail {
     }
 
     fn advance(&mut self, field: &Field<'_>, to: Point, dt: f32) {
-        let next = field.walk(self.at, to, self.size);
+        let next = field.walk(self.at, to, self.size, self.support.z);
         self.speed = distance(self.at, next) / dt;
         self.at = next;
         self.settle(field);
@@ -286,10 +290,10 @@ impl Trail {
         let d = distance(self.at, spot);
         if d > 0.82
             || (self.support.z - s.z).abs() > 0.13
-            || (floor_at(field.movement.ground(), spot[0], spot[1]) - s.z).abs() > 0.1
-            || field.at_heel(spot, yaw, self.size, self.reach) != spot
-            || !field.open(home, spot, self.size)
-            || !field.open(self.at, spot, self.size)
+            || (floor_from(field.movement.ground(), spot, s.z) - s.z).abs() > 0.1
+            || field.at_heel(spot, yaw, self.size, self.reach, s.z) != spot
+            || !field.open(home, spot, self.size, s.z)
+            || !field.open(self.at, spot, self.size, self.support.z)
         {
             return false;
         }
@@ -308,7 +312,7 @@ impl Trail {
     pub fn follow(&mut self, field: &Field<'_>, s: MoveState, face: f32, elapsed: u16) {
         let home = [s.x, s.y];
         let dt = f32::from(elapsed.min(9)) * movement::DT;
-        let open = |point| field.open(self.at, point, self.size);
+        let open = |point| field.open(self.at, point, self.size, self.support.z);
         // An about-face swaps the two sides. Stay on the nearer side
         // instead of passing through the owner's legs on every turn.
         let mut spots = stations(s, face, self.size.heel);
@@ -319,7 +323,7 @@ impl Trail {
         // corrected spot must still pass the same two walk sweeps.
         let mut choices = spots
             .into_iter()
-            .map(|p| field.at_heel(p, face, self.size, self.reach))
+            .map(|p| field.at_heel(p, face, self.size, self.reach, s.z))
             .peekable();
         // At rest, refresh water and ice but avoid sweeping the whole
         // formation on every tick in a room full of stationary players.
@@ -340,7 +344,7 @@ impl Trail {
         let count = if d < 2.5 { spots.len() } else { 1 };
         let target = if let Some(spot) = choices
             .take(count)
-            .find(|&p| field.open(home, p, self.size) && open(p))
+            .find(|&p| field.open(home, p, self.size, s.z) && open(p))
         {
             spot
         } else if open(home) {
@@ -421,7 +425,8 @@ impl Trail {
                     .solids
                     .raycast(&Ray::new(at, dir, len).mask(LASER_MASK))
                     .is_none())
-            && (self.gap(m) <= 0. || field.open(self.at, self.contact(m), self.size))
+            && (self.gap(m) <= 0.
+                || field.open(self.at, self.contact(m), self.size, self.support.z))
     }
 
     pub fn rush(&mut self, field: &Field<'_>, m: &Mob, before: u8, elapsed: u16) -> bool {

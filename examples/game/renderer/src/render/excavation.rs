@@ -263,11 +263,17 @@ impl RoomChunk {
         let len = uv.len();
         let mut debris = mesh_from(fragments.positions, uv, fragments.indices)?;
         for attr in ["uv1", "uv2"] {
+            // Negative uv1.x marks newly exposed chips. An old cliff's
+            // lichen and moss do not belong on fresh fracture faces.
+            let mut values = vec![0.; len];
+            if attr == "uv1" {
+                for x in values.iter_mut().step_by(2) {
+                    *x = -1.;
+                }
+            }
             debris.set_attribute(
                 attr,
-                Attribute::F32(
-                    BufferAttribute::new(vec![0.; len], 2, false).map_err(|e| e.to_string())?,
-                ),
+                Attribute::F32(BufferAttribute::new(values, 2, false).map_err(|e| e.to_string())?),
             );
         }
         set_stone_colors(&mut debris, &fragments.colors, tags)?;

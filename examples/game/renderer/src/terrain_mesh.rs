@@ -80,10 +80,151 @@ pub(crate) fn visible_terrain(terrain: &RoomTerrain) -> TerrainMesh {
     mesh
 }
 
+/// Metadata parallel to new vertices in the floor batch. On the upper
+/// surface reuse the local soil pigment and the original texture code.
+pub(crate) struct RoofVertex {
+    pub source: usize,
+    pub depth: f32,
+}
+
+/// Diffuse light reaching the lower surface through a broken roof.
+/// Splat a small radial kernel at the occupied quads once per edit.
+pub(crate) fn roof_cover(roofs: &[game_sim::mobpit::earth::Roof]) -> Vec<f32> {
+    use game_sim::mobpit::TERRAIN_CELL as C;
+    if roofs.is_empty() {
+        return Vec::new();
+    }
+    let side = (2. * HALF / C) as usize + 1;
+    let mut cover = vec![0.; side * side];
+    for r in roofs {
+        let [i, j] = r.corner.map(|v| ((v + HALF) / C).round() as usize);
+        for y in j.saturating_sub(3)..=(j + 4).min(side - 1) {
+            for x in i.saturating_sub(3)..=(i + 4).min(side - 1) {
+                let d2 = (x as f32 - i as f32 - 0.5).powi(2) + (y as f32 - j as f32 - 0.5).powi(2);
+                cover[x + y * side] += (-0.32 * d2).exp() * (0.32 / std::f32::consts::PI);
+            }
+        }
+    }
+    cover
+}
+
+impl TerrainMesh {
+    /// Expose only the outside of a single supported interval per cell.
+    /// Adjacent cells can differ at either end, including a step on the
+    /// ceiling alone. Never submit the two hidden faces between them.
+    pub(crate) fn append_roofs(
+        &mut self,
+        roofs: &[game_sim::mobpit::earth::Roof],
+    ) -> Vec<RoofVertex> {
+        use game_sim::mobpit::TERRAIN_CELL as C;
+        use std::collections::BTreeMap;
+        let index = |[x, y]: [f32; 2]| [x, y].map(|v| ((v + HALF) / C).round() as i32);
+        let lookup: BTreeMap<_, _> = roofs.iter().map(|r| (index(r.corner), r)).collect();
+        let width = (HALF * 2. / C) as usize + 1;
+        let mut extra = Vec::new();
+        for (&[u, v], r) in &lookup {
+            let [x, z] = r.corner;
+            let (l, h) = (r.base, r.top);
+            let mut face = |normal: [f32; 3], corners: [[f32; 3]; 4]| {
+                let first = (self.positions.len() / 3) as u32;
+                for p @ [a, height, b] in corners {
+                    let [i, j] = index([a, b]);
+                    let source = i as usize + j as usize * width;
+                    let depth = if normal[1] > 0. {
+                        r.depth
+                    } else {
+                        (r.depth + h - height).max(0.1)
+                    };
+                    extra.push(RoofVertex { source, depth });
+                    self.positions.extend(p);
+                    self.normals.extend(normal);
+                    self.uvs.extend_from_within(2 * source..2 * source + 2);
+                }
+                self.indices.extend([0, 1, 2, 0, 2, 3].map(|n| first + n));
+            };
+            face(
+                [0., 1., 0.],
+                [[x, h, z], [x, h, z + C], [x + C, h, z + C], [x + C, h, z]],
+            );
+            face(
+                [0., -1., 0.],
+                [[x, l, z], [x + C, l, z], [x + C, l, z + C], [x, l, z + C]],
+            );
+            for (du, dv) in [(1, 0), (0, -1), (-1, 0), (0, 1)] {
+                let (nx, nz) = (du as f32, dv as f32);
+                let a = x + 0.5 * C * (1. + nx - nz);
+                let b = z + 0.5 * C * (1. + nz + nx);
+                let (c, d) = (a + nz * C, b - nx * C);
+                let mut edge = |low: f32, high: f32| {
+                    if high > low + 0.0001 {
+                        face(
+                            [nx, 0., nz],
+                            [[a, low, b], [c, low, d], [c, high, d], [a, high, b]],
+                        );
+                    }
+                };
+                if let Some(other) = lookup.get(&[u + du, v + dv]) {
+                    edge(l, h.min(other.base));
+                    edge(l.max(other.top), h);
+                } else {
+                    edge(l, h);
+                }
+            }
+        }
+        extra
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use game_sim::mobpit::{meadow::vertex_normal, terrain, PitRoomContext, ROOM_SIZE};
+
+    #[test]
+    fn adjoining_roof_cells_only_emit_the_step_and_all_faces_point_out() {
+        use game_sim::mobpit::earth::Roof;
+        let mut mesh = visible_terrain(&terrain(&PitRoomContext {
+            seed: 9,
+            x: 4,
+            y: 0,
+        }));
+        let (start, offset) = (mesh.indices.len(), mesh.positions.len() / 3);
+        let a = Roof {
+            corner: [0., 0.],
+            top: 0.,
+            base: -0.6,
+            depth: 0.,
+        };
+        let b = Roof {
+            corner: [0.5, 0.],
+            base: -0.4,
+            ..a
+        };
+        let extra = mesh.append_roofs(&[a, b]);
+        let shade = roof_cover(&[a, b]);
+        assert!(shade[40 * 81 + 41] > shade[40 * 81 + 38] && shade[40 * 81 + 34] == 0.);
+        assert_eq!(extra.len(), 11 * 4);
+        assert!(extra.iter().all(|v| v.source < offset));
+        assert!(extra.iter().any(|v| v.depth == 0.));
+        assert!(extra.iter().any(|v| v.depth == 0.6));
+        assert_eq!(mesh.positions.len(), mesh.normals.len());
+        assert_eq!(mesh.uvs.len(), (offset + extra.len()) * 2);
+        let pos = mesh.positions.as_chunks::<3>().0;
+        let normals = mesh.normals.as_chunks::<3>().0;
+        let mut inside = 0;
+        for tri in mesh.indices[start..].as_chunks::<3>().0 {
+            let [a, b, c] = tri.map(|i| pos[i as usize]);
+            let n = normals[tri[0] as usize];
+            let s = |p: [f32; 3]| [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+            let ([x, y, z], [u, v, w]) = (s(b), s(c));
+            assert!(n[0] * (y * w - z * v) + n[1] * (z * u - x * w) + n[2] * (x * v - y * u) > 0.);
+            if [a, b, c].into_iter().all(|p| p[0] == 0.5) {
+                assert!([a, b, c].into_iter().all(|p| (-0.6..=-0.4).contains(&p[1])));
+                inside += 1;
+            }
+        }
+        assert_eq!(inside, 2);
+    }
 
     #[test]
     fn normals_follow_faces_and_omit_trench_cells() {

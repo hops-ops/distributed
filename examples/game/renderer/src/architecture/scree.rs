@@ -100,26 +100,51 @@ pub(crate) fn fragments(
     let palette = Palette::for_region(region(biome));
     footings.shards(&mut mesh, terrain, &palette, key);
     for (i, [x, y], depth) in cuts.posts() {
-        let id = grid::hash32(key ^ (i as u32).wrapping_mul(0x85eb_ca6b));
-        let roll = |salt| grid::unit(grid::hash32(id ^ salt));
-        if roll(1) > if depth < 0.65 { 0.38 } else { 0.14 } {
+        if x.abs().max(y.abs()) > game_sim::arena::HALF {
             continue;
         }
-        let [x, y] = [x + (roll(2) - 0.5) * 0.42, y + (roll(3) - 0.5) * 0.42];
-        let Some((ground, _)) = terrain.surface(x, y) else {
+        let id = grid::hash32(key ^ (i as u32).wrapping_mul(0x85eb_ca6b));
+        let roll = |salt| grid::unit(grid::hash32(id ^ salt));
+        let [x, y] = [x + (roll(2) - 0.5) * 0.46, y + (roll(3) - 0.5) * 0.46];
+        let Some((ground, [sx, sy])) = terrain.surface(x, y) else {
             continue;
         };
-        let size = 0.045 + 0.135 * roll(4).powi(3);
+        // The exposed ends of stone beds are long along the bank and
+        // still buried at the back. Only loose chips reach the floor.
+        let seam = sx.hypot(sy) > 1.35;
+        let chance = if seam {
+            0.67
+        } else if depth < 0.65 {
+            0.38
+        } else {
+            0.21
+        };
+        if roll(1) > chance {
+            continue;
+        }
+        let size = if seam {
+            0.13 + 0.21 * roll(4)
+        } else {
+            0.05 + 0.12 * roll(4).powi(3)
+        };
         let half = [
             size,
             size * (0.39 + 0.44 * roll(5)),
             size * (0.54 + 0.4 * roll(6)),
         ];
-        let color = blend([0.34, 0.216, 0.123], palette.rock, roll(7));
+        let mut color = blend([0.29, 0.174, 0.098], palette.rock, roll(7));
+        if cuts.roof_at(&terrain.heights, [x, y]).is_some() {
+            color = tint(color, 0.54);
+        }
         // Fresh chips are angular. A broken five-sided rim and two
         // fracture points give ten hard faces without fitting the weathered
         // stone planes again for every chip from every earlier blast.
-        let (sin, cos) = (roll(8) * std::f32::consts::TAU).sin_cos();
+        let angle = if seam {
+            (-sx).atan2(sy) + 0.4 * (roll(8) - 0.5)
+        } else {
+            roll(8) * std::f32::consts::TAU
+        };
+        let (sin, cos) = angle.sin_cos();
         let at = |a: f32, b: f32, h: f32| {
             let (dx, dz) = (a * half[0], b * half[2]);
             [

@@ -238,10 +238,16 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
     }
     // Natural rock is not dressed. It keeps a trace of the region's hue.
     var rock:Stone;
-    let natural=id==4 && !paved;
+    let fresh=id==4 && !paved && s.uv1.x<0.;
+    let natural=id==4 && !paved && !fresh;
     var pad=0.; // of snow on it
     var skin=0.; // of water that runs down it, in metres
-    if natural {
+    if fresh {
+        let dusting=stone_noise(s.local_position,480.);
+        masonry=s.color.rgb*(.73+.41*dusting);
+        craft_detail.b=.86;
+        craft_normal=n;
+    } else if natural {
         // Falling water keeps it wet (architecture/spring.rs).
         let splash=(s.uv.x-step(.5,s.uv.x))/.45;
         let wet=max(deposits.y,smoothstep(.40,.60,splash+.7*(stone_noise(s.local_position,90.)-.5))*step(.01,splash));
@@ -402,5 +408,8 @@ fn shade(vertex:VertexOut,unpainted:vec4<f32>)->vec4<f32>{
     let burnt=burn(s.position,s.position);
     growth_light+=vec3(2.2,.29,.019)*burnt.y;
     masonry=scorched(mix(masonry*(1.-rain),snow_at(s,frost),frost),burnt.x);
+    if paved || fresh {
+        road_light.w=max(road_light.w,foot_contact(s.position)*up);
+    }
     return vec4(masonry*(1.-road_light.w)*paw_shade(s.position),1.);
 }

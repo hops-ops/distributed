@@ -1,12 +1,13 @@
 //! Loose earth under the seeded terrain. Each half-metre post has 32 soil
-//! voxels above bedrock. A charge can intersect a post partway down. The
-//! unsupported cap falls into the void, so a settled post can always be
-//! encoded by one byte (number of empty cells, counting down from the top).
+//! voxels above bedrock. Loose earth settles after a blast. A directed
+//! cut through a bank can leave a second, supported interval overhead.
 use super::*;
 use std::collections::VecDeque;
 mod border;
+mod gallery;
 pub(super) use border::Borders;
 pub use border::{merge_strip, valid_strip};
+pub use gallery::{Bore, Roof};
 
 /// Vertical size of a soil voxel in metres.
 pub const LAYER: f32 = 0.1;
@@ -32,6 +33,7 @@ pub struct EarthReport {
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Excavation {
     empty: Vec<u8>,
+    gallery: gallery::Gallery,
     // Shared cuts connected to water beyond this room's survey.
     inlets: Vec<u16>,
     pub ruts: street::ruts::Ruts,
@@ -55,7 +57,9 @@ impl Excavation {
             }
             out.extend((start as u16).to_le_bytes());
             out.push((i - start) as u8);
-            out.extend((start..i).map(|j| self.encoded(j)));
+            for j in start..i {
+                self.gallery.pack(&mut out, j, self.encoded(j));
+            }
         }
         out
     }
@@ -69,6 +73,7 @@ impl Excavation {
             });
         }
         let mut empty = vec![0; POSTS];
+        let mut gallery = gallery::Gallery::default();
         let mut inlets = Vec::new();
         let mut end = 0;
         while !bytes.is_empty() {
@@ -80,10 +85,12 @@ impl Excavation {
                 return None;
             }
             end = start + usize::from(*n);
-            let (values, tail) = rest.split_at_checked(usize::from(*n))?;
-            for (k, &sample) in (start..end).zip(values) {
+            bytes = rest;
+            for (offset, value) in empty.get_mut(start..end)?.iter_mut().enumerate() {
+                let k = start + offset;
+                let sample = gallery.read(&mut bytes, k)?;
                 let depth = sample & !border::WET;
-                if !(1..=LAYERS).contains(&depth) || k >= POSTS || border::corner(k) {
+                if !(1..=LAYERS).contains(&depth) || border::corner(k) {
                     return None;
                 }
                 if sample & border::WET != 0 {
@@ -92,12 +99,12 @@ impl Excavation {
                     }
                     inlets.push(k as u16);
                 }
-                empty[k] = depth;
+                *value = depth;
             }
-            bytes = tail;
         }
         Some(Self {
             empty,
+            gallery,
             inlets,
             ruts,
         })
@@ -106,7 +113,7 @@ impl Excavation {
     /// Geometry and drainage depend only on excavated voxels. Shallow
     /// wheel impressions live below the resolution of the heightfield.
     pub fn same_floor(&self, other: &Self) -> bool {
-        self.empty == other.empty && self.inlets == other.inlets
+        self.empty == other.empty && self.inlets == other.inlets && self.gallery == other.gallery
     }
 
     /// True if the seeded terrain is intact, even with wheel impressions.
@@ -148,7 +155,7 @@ impl Excavation {
         let k = i as usize + j as usize * SIDE;
         [k, k + 1, k + SIDE, k + SIDE + 1]
             .iter()
-            .any(|&i| self.empty[i] > 0)
+            .any(|&i| !self.intact_top(i))
     }
 
     /// Always subtract from the same unmodified samples. This keeps a full
@@ -186,6 +193,7 @@ impl Excavation {
             return false;
         }
         let base = field.samples();
+        let opened = self.gallery.blast(base, &self.empty, at);
         let mut next = self.empty.clone();
         next.resize(POSTS, 0);
         let mut queue = VecDeque::new();
@@ -226,7 +234,7 @@ impl Excavation {
                 queue.push_back(i);
             }
         }
-        if queue.is_empty() {
+        if queue.is_empty() && !opened {
             return false;
         }
         // Slump the lip outwards after deep or overlapping explosions, then
@@ -271,7 +279,7 @@ impl Excavation {
                 );
             }
         }
-        if next == self.empty || next.iter().all(|&d| d == 0) {
+        if !opened && (next == self.empty || next.iter().all(|&d| d == 0)) {
             return false;
         }
         self.ruts.clear_under([x, y], RADIUS);
@@ -353,7 +361,7 @@ impl DryCuts {
                 continue;
             }
             let source = original[i] < Self::HIGH
-                || original[i] - cuts.depth(i) <= Self::AQUIFER
+                || (original[i] - cuts.depth(i) <= Self::AQUIFER && !cuts.gallery.lined(i))
                 || cuts.inlets.binary_search(&(i as u16)).is_ok()
                 || edges(i).any(|j| cuts.empty[j] == 0 && below(j));
             if source {
@@ -429,6 +437,7 @@ impl RoomMovement {
         let ctx = self.context;
         // A blast can erase the very tracks supporting a parked vehicle.
         let prior_ruts = self.excavation.ruts.clone();
+        let had_roofs = self.excavation.gallery.has_roofs();
         let changed = self.excavation.carve(
             field,
             ctx,
@@ -436,7 +445,7 @@ impl RoomMovement {
             at,
         );
         if changed {
-            self.set_floor(&prior_ruts);
+            self.set_floor(&prior_ruts, had_roofs);
         }
         changed
     }
@@ -454,15 +463,18 @@ impl RoomMovement {
             self.excavation.ruts = cuts.ruts;
         } else {
             let prior = std::mem::replace(&mut self.excavation, cuts);
-            self.set_floor(&prior.ruts);
+            self.set_floor(&prior.ruts, prior.gallery.has_roofs());
         }
     }
 
-    fn set_floor(&mut self, prior_ruts: &street::ruts::Ruts) {
+    fn set_floor(&mut self, prior_ruts: &street::ruts::Ruts, had_roofs: bool) {
         let original = self
             .original
             .get_or_insert_with(|| self.ground.terrain().expect("room floor").clone());
         self.dry = DryCuts::survey(&self.excavation, original.samples());
+        self.excavation
+            .gallery
+            .settle(original.samples(), &self.excavation.empty, &self.dry);
         self.excavation
             .remember_inlets(&self.dry, original.samples());
         let bed = self.excavation.field(original);
@@ -473,6 +485,15 @@ impl RoomMovement {
             for v in &mut self.parking.0 {
                 let at = [v.x, v.y];
                 if let (Some((was, _)), Some((now, _))) = (prior.height_at(at), bed.height_at(at)) {
+                    let was = self
+                        .ground
+                        .ground_below(at, v.z + STONE_STEP, LAYER_SOIL)
+                        .map_or(was, |roof| roof.height.max(was));
+                    let now = self
+                        .excavation
+                        .roof_at(bed.samples(), at)
+                        .filter(|roof| roof.top <= v.z + STONE_STEP)
+                        .map_or(now, |roof| roof.top.max(now));
                     let old_support = was - prior_ruts.support(*v);
                     let new_support = now - self.excavation.ruts.support(*v);
                     let on_bed = (v.z - was).abs() < 0.025 || (v.z - old_support).abs() < 0.025;
@@ -485,9 +506,8 @@ impl RoomMovement {
             }
         }
         self.ground = std::mem::take(&mut self.ground).with_terrain(bed, LAYER_FLOOR);
-        if moved {
-            self.ground.truncate(self.curb);
-            self.parking.install(&mut self.ground);
+        if moved || had_roofs || self.excavation.gallery.has_roofs() {
+            self.install_loose();
         }
     }
 }

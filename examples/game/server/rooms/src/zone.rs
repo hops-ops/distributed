@@ -1315,8 +1315,12 @@ pub struct PitRules {
 /// over a hole (the fall is the player's step's business).
 fn floor_at(ground: &Colliders, x: f32, y: f32) -> f32 {
     ground
-        .ground_at([x, y], GROUND_MASK)
+        .ground_at([x, y], GROUND_MASK | rooms::LAYER_SOIL)
         .map_or(0.0, |g| g.height)
+}
+
+fn floor_from(ground: &Colliders, point: [f32; 2], feet: f32) -> f32 {
+    rooms::floor_from(ground, point, feet).unwrap_or(0.)
 }
 
 /// What a page needs to draw an arena (generated `ARENA`).
@@ -1441,9 +1445,10 @@ struct Mob {
 
 impl Mob {
     fn refresh_support(&mut self, landscape: &landscape::Landscape, ground: &Colliders) {
-        self.support = landscape.mob_support(
+        self.support = landscape.mob_support_from(
             ground,
             [self.x, self.y],
+            self.support.z,
             mob_height(self.tier),
             &mut self.contact,
         );
@@ -3129,7 +3134,9 @@ impl MobPit {
                     continue;
                 }
                 let radius = tier_stats(mob.tier).3;
-                [mob.x, mob.y] = self.movement.tread(from, [mob.x, mob.y], radius);
+                [mob.x, mob.y] =
+                    self.movement
+                        .tread_at(from, [mob.x, mob.y], radius, mob.support.z);
                 mob.settle_horizontal(ctx.colliders(), radius);
             }
         }

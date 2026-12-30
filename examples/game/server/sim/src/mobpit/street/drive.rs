@@ -2,7 +2,8 @@
 //! A pavement edge is a material transition. Walls, posts, other traffic and
 //! the actual terrain decide what a vehicle can touch or drive over.
 use super::super::{
-    drainage::REEF_FLOOR, DOOR_HALF, GRAVITY, GROUND_MASK, LAYER_FIXTURE, STEP_UP, WALL_HEIGHT,
+    drainage::REEF_FLOOR, DOOR_HALF, GRAVITY, GROUND_MASK, LAYER_FIXTURE, LAYER_SOIL, STEP_UP,
+    WALL_HEIGHT,
 };
 use super::*;
 
@@ -121,7 +122,7 @@ impl RoomMovement {
             .map_or(REEF_FLOOR, |g| g.height);
         let deck = self
             .ground
-            .ground_below([x, y], z + STEP_UP, LAYER_PIECE)
+            .ground_below([x, y], z + STEP_UP, LAYER_PIECE | LAYER_SOIL)
             .map_or(floor, |g| g.height.max(floor));
         if water.solid {
             deck.max(self.dry.level([x, y], water.level))
@@ -269,7 +270,7 @@ impl RoomMovement {
                     [x, y],
                     0.38,
                     [z + 0.10, z + 1.78],
-                    LAYER_PIECE | LAYER_FIXTURE,
+                    LAYER_PIECE | LAYER_FIXTURE | LAYER_SOIL,
                 )
                 || self
                     .solids
@@ -490,6 +491,16 @@ impl RoomMovement {
                     }
                     return Some(hit);
                 }
+            }
+            if self.excavation.has_gallery()
+                && (self.ground.stops([a, b], p, s.width, span, LAYER_SOIL)
+                    || (from == v && self.ground.overlaps(p, s.width, span, LAYER_SOIL)))
+            {
+                return Some(Contact {
+                    obstacle: Obstacle::Solid,
+                    normal: unit([a - x, b - y]),
+                    at: [x, y, v.z + 0.57],
+                });
             }
             if self.ground.stops([a, b], p, s.width, span, LAYER_PIECE)
                 || (from == v && self.ground.overlaps(p, s.width, span, LAYER_PIECE))

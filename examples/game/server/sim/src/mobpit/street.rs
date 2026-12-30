@@ -558,8 +558,7 @@ impl RoomMovement {
 
     pub fn restore_parking(&mut self, bytes: &[u8]) {
         self.parking = Parking::read(&self.context, bytes);
-        self.ground.truncate(self.curb);
-        self.parking.install(&mut self.ground);
+        self.install_loose();
     }
 
     /// Only change seats. Neither the footprint nor the colliders move.
@@ -592,8 +591,7 @@ impl RoomMovement {
         if let Some(v) = Vehicle::of(after) {
             *locals = self.parking.take(v);
         }
-        self.ground.truncate(self.curb);
-        self.parking.install(&mut self.ground);
+        self.install_loose();
         true
     }
 }

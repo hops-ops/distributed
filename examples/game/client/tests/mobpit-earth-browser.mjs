@@ -55,16 +55,16 @@ async function join(h, name) {
 	return tab;
 }
 
-async function holdButton(page, button) {
-	await page.evaluate(async index => {
+async function holdButton(page, ...buttons) {
+	await page.evaluate(async indices => {
 		const pad = { id: 'test', index: 0, mapping: 'standard', connected: true,
 			axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) };
 		Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true });
 		// A button already held when a controller connects is ignored.
 		// Let the field sample neutral before pressing and holding the stick.
 		await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
-		pad.buttons[index] = { pressed: true, value: 1 };
-	}, button);
+		for (const index of indices) pad.buttons[index] = { pressed: true, value: 1 };
+	}, buttons);
 }
 
 async function checkCharges(page, expected) {
@@ -241,6 +241,75 @@ test('a cut through the doorway has the same floor and water on arrival', { time
 		assert.deepEqual(arrived.posts, east);
 		assert.deepEqual(arrived.shots, source.shots);
 		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('two players share a walkable roof and a tunnel until a charge breaks the roof', { timeout: timeout * 2 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const first = await join(h, 'Miner');
+		const { page } = first;
+		await page.keyboard.press('Shift+KeyZ');
+		await page.waitForFunction(() => window.earth.shots.length && window.earth.report().length);
+		const entrance = await page.evaluate(() => window.earth.report());
+		const late = await join(h, 'Hiker');
+		const same = async tab => tab.waitForFunction(expected => {
+			const actual = window.earth.report();
+			return actual.length === expected.length && actual.every((v, i) => v === expected[i]);
+		}, await page.evaluate(() => window.earth.report()));
+		await same(late.page);
+		assert.deepEqual(await late.page.evaluate(() => window.earth.shots), []);
+		// Drop a body from the road and another inside the gallery in each
+		// renderer. This checks the real cached prediction scene, including
+		// the colliders that can change after a late piece or parking update.
+		const levels = tab => tab.evaluate(async () => {
+			const { pitStepFields } = await import('/mobpit-renderer/mobpit_renderer.js');
+			const { seed, roomX, roomY } = window.mobpit.pit.hello();
+			return [0, -2.1].map(z => {
+				let body = new Float64Array(15);
+				body[0] = -1.5;
+				body[1] = 4.5;
+				body[6] = z;
+				const idle = new Float64Array(7);
+				for (let i = 0; i < 30; i++) body = pitStepFields(body, idle, seed, roomX, roomY);
+				return body[6];
+			});
+		});
+		const [top, floor] = await levels(late.page);
+		assert.ok(Math.abs(top) < 0.01 && floor < -2.55, JSON.stringify({ top, floor }));
+		assert.deepEqual(await levels(page), [top, floor]);
+		await page.bringToFront();
+		await page.keyboard.down('KeyW');
+		try {
+			await page.waitForFunction(() => window.mobpit.pit.me().fields.x < -1.2);
+		} finally {
+			await page.keyboard.up('KeyW');
+		}
+		await page.waitForFunction(() => {
+			const { vx, z } = window.mobpit.pit.me().fields;
+			return z < -2.5 && Math.abs(vx) < 0.05;
+		});
+		await page.keyboard.press('KeyV');
+		await page.waitForFunction(() => window.mobpit.renderer.view() === 'first');
+		// The controller chord extends the passage from the player's feet.
+		await holdButton(page, 6, 10);
+		await page.waitForFunction(n => window.earth.shots.length === 2 && window.earth.report().length > n, entrance.length);
+		await page.evaluate(() => { delete navigator.getGamepads; });
+		await same(late.page);
+		const impact = await page.evaluate(() => window.earth.shots[1]);
+		assert.ok(impact.z < -0.9, JSON.stringify(impact));
+		await checkCharges(page, 2);
+		const tunnel = await page.evaluate(() => window.earth.report());
+		await page.evaluate(() => window.mobpit.renderer.look(0, -1.2 / 0.0025));
+		await page.keyboard.press('KeyZ');
+		await page.waitForFunction(data => window.earth.shots.length === 3 && window.earth.report().some((v, i) => v !== data[i]), tunnel);
+		await same(late.page);
+		assert.deepEqual(await levels(page), [floor, floor]);
+		assert.deepEqual(await levels(late.page), [floor, floor]);
+		assert.equal(await late.page.evaluate(() => window.earth.shots.length), 2);
+		assert.deepEqual([...first.errors, ...late.errors], []);
 	} finally {
 		await h.stop();
 	}

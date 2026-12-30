@@ -255,6 +255,12 @@ impl PitInput {
         self.fire() && self.buttons & !(Self::SEED_ONE - 1) == Self::BED_TWO
     }
 
+    /// A directional excavation. Charges never request laser rewind, so
+    /// that bit selects the drill without changing the input size.
+    pub fn bore(self) -> bool {
+        self.charge() && self.buttons & Self::NO_COMP != 0
+    }
+
     /// A ranged shot this frame.
     pub fn fire(self) -> bool {
         self.buttons & Self::FIRE != 0
@@ -523,7 +529,15 @@ impl RoomMovement {
         }
         self.curb = self.ground.len();
         self.parking = street::Parking::read(&self.context, &report.parking);
+        self.install_loose();
+    }
+
+    /// The curb follows the last piece of rubble. Always replace both
+    /// inventories above it when a car, wall or earthen arch changes.
+    fn install_loose(&mut self) {
+        self.ground.truncate(self.curb.max(self.firm));
         self.parking.install(&mut self.ground);
+        self.excavation.install_roofs(&mut self.ground);
     }
 
     /// This room as far as a client has been told about it.
@@ -614,7 +628,26 @@ impl RoomMovement {
     /// Where a creature of radius `r` gets to that sets out for `to`. It never
     /// climbs, so it goes along the foot of a cliff in its way.
     pub fn tread(&self, from: [f32; 2], to: [f32; 2], r: f32) -> [f32; 2] {
-        let bed = |p| self.ground.terrain()?.height_at(p);
+        self.tread_at(from, to, r, f32::INFINITY)
+    }
+
+    /// An actor on the road stays on the road. One approaching from
+    /// below follows the tunnel floor underneath the same point.
+    pub fn tread_at(&self, from: [f32; 2], to: [f32; 2], r: f32, feet: f32) -> [f32; 2] {
+        let bed = |p| {
+            let floor = self.ground.terrain()?.height_at(p)?;
+            if self.excavation.has_gallery() {
+                if let Some(g) = self
+                    .ground
+                    .ground_below(p, feet + STONE_STEP + TOUCH, LAYER_SOIL)
+                {
+                    if g.height > floor.0 {
+                        return Some((g.height, g.normal));
+                    }
+                }
+            }
+            Some(floor)
+        };
         let Some((z, _)) = bed(from) else {
             return to;
         };
@@ -1811,7 +1844,9 @@ pub const LAYER_PARKED: u32 = 1 << 6;
 /// A standing roadside post, light, hydrant or bin.
 pub const LAYER_FIXTURE: u32 = 1 << 7;
 /// Solid scenery shared by swept melee, laser termination and walking.
-pub const STREET_SOLIDS: u32 = LAYER_PIECE | LAYER_PARKED | LAYER_FIXTURE;
+pub const STREET_SOLIDS: u32 = LAYER_PIECE | LAYER_PARKED | LAYER_FIXTURE | LAYER_SOIL;
+/// Load-bearing soil that can be walked over or passed under.
+pub const LAYER_SOIL: u32 = 1 << 9;
 /// Pieces that give way to a body, but not to a blade or a shot: wool, and
 /// what lies there that is light.
 pub const LAYER_SOFT: u32 = 1 << 8;
@@ -1821,6 +1856,18 @@ pub const LASER_MASK: u32 = !LAYER_HOLE;
 pub const LASER_ENDS: u32 = LAYER_BARRIER | STREET_SOLIDS | LAYER_SOFT;
 /// What can be stood on: everything but the laser barrier, and the stones.
 pub const GROUND_MASK: u32 = !(LAYER_BARRIER | STREET_SOLIDS | LAYER_SOFT);
+
+/// The terrain or ramp below a walkable cap is still a valid floor.
+/// Always survey from the actor's level when projecting an attack.
+pub fn floor_from(ground: &Colliders, point: [f32; 2], feet: f32) -> Option<f32> {
+    let bed = ground.ground_at(point, GROUND_MASK)?.height;
+    Some(
+        ground
+            .ground_below(point, feet + STONE_STEP, LAYER_SOIL)
+            .map_or(bed, |roof| bed.max(roof.height)),
+    )
+}
+
 /// How high the laser barrier reaches (m): above any shot's whole range.
 const BARRIER_HEIGHT: f32 = 1000.0;
 /// Height of the room walls and obstacles a laser meets (m).
@@ -2608,6 +2655,12 @@ const GROUNDS_KEPT: usize = 9;
 /// WASM copy must match the native one bit for bit).
 #[game_pure(FloorPatchFn)]
 pub fn floor_patch(patch: &FloorPatch) -> Vec<f32> {
+    floor_patch_from(patch, f32::INFINITY)
+}
+
+/// Project a combat marker on the same level as its owner. A roof
+/// overhead must neither lift a marker nor hide it from players below.
+pub fn floor_patch_from(patch: &FloorPatch, feet: f32) -> Vec<f32> {
     GROUNDS.with(|grounds| {
         let mut grounds = grounds.borrow_mut();
         let mut height = |x: f32, y: f32| {
@@ -2640,6 +2693,7 @@ pub fn floor_patch(patch: &FloorPatch) -> Vec<f32> {
                                 let field = cuts.field(field);
                                 ground =
                                     std::mem::take(&mut ground).with_terrain(field, LAYER_FLOOR);
+                                cuts.install_roofs(&mut ground);
                             }
                         },
                     );
@@ -2648,10 +2702,7 @@ pub fn floor_patch(patch: &FloorPatch) -> Vec<f32> {
                 }
             };
             let local = [x - dx as f32 * ROOM_SIZE, y - dy as f32 * ROOM_SIZE];
-            grounds[i]
-                .1
-                .ground_at(local, GROUND_MASK)
-                .map_or(TERRAIN_HOLE, |g| g.height)
+            floor_from(&grounds[i].1, local, feet).unwrap_or(TERRAIN_HOLE)
         };
         let rings = usize::from(patch.rings.clamp(1, 16));
         let dirs = ring_dirs(usize::from(patch.segments));

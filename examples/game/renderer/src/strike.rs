@@ -2,7 +2,7 @@
 //! are measured from +x in the gameplay plane. GPU local +z points south.
 use game_sim::{
     arena::PLAYER_RADIUS,
-    mobpit::{floor_patch, living, FloorPatch, PitRoomContext},
+    mobpit::{floor_patch_from, living, FloorPatch, PitRoomContext},
 };
 use std::f64::consts::{FRAC_PI_3, TAU};
 
@@ -24,6 +24,7 @@ pub(crate) fn uvs() -> Vec<f32> {
 #[derive(Default)]
 pub(crate) struct Strike {
     patch: FloorPatch,
+    feet: f32,
     heights: Vec<f32>,
     angle: Option<f32>,
 }
@@ -38,13 +39,13 @@ impl Strike {
     pub fn update(
         &mut self,
         room: &PitRoomContext,
-        x: f32,
-        y: f32,
+        [x, y, feet]: [f32; 3],
         face: f32,
         mut level: impl FnMut(PitRoomContext, [f32; 2]) -> f32,
     ) -> Option<(Vec<f32>, Vec<u32>)> {
         if self.heights.is_empty()
             || self.patch.seed != room.seed
+            || (feet - self.feet).abs() > 1.
             || (self.patch.room_x, self.patch.room_y) != (room.x, room.y)
             || (x - self.patch.x).hypot(y - self.patch.y) >= 0.04
         {
@@ -58,7 +59,8 @@ impl Strike {
                 rings: RINGS as u8,
                 segments: SAMPLES as u8,
             };
-            self.heights = floor_patch(&self.patch);
+            self.feet = feet;
+            self.heights = floor_patch_from(&self.patch, feet);
         } else if self.angle == Some(face) {
             return None;
         }
@@ -117,6 +119,7 @@ impl Strike {
                 add(index(r, k), index(r + 1, k), index(r + 1, k + 1));
             }
         }
+        crate::warning::clip_faces(&positions, &mut triangles);
         (positions, triangles)
     }
 }
@@ -136,7 +139,7 @@ mod tests {
         let mut marker = Strike::default();
         let water = |_, _| BASIN.level();
         let half = ROOM_SIZE / 2.;
-        let (west, indices) = marker.update(&room, half, 0., 0., water).unwrap();
+        let (west, indices) = marker.update(&room, [half, 0., 0.], 0., water).unwrap();
         assert_eq!(marker.origin(), [half, 0.]);
         assert_eq!(uvs().len() / 2, west.len() / 3);
         let tip = POINTS - 1 - SEGMENTS / 2;
@@ -144,11 +147,16 @@ mod tests {
         assert!(west[tip * 3 + 2].abs() < 1e-5);
         assert_eq!(west[tip * 3 + 1], BASIN.level() + 0.075);
         assert!(indices.contains(&(tip as u32)));
-        assert!(marker.update(&room, half - 0.01, 0., 0., water).is_none());
+        assert!(marker
+            .update(&room, [half - 0.01, 0., 0.], 0., water)
+            .is_none());
         room.x = 0;
-        assert_eq!(marker.update(&room, -half, 0., 0., water).unwrap().0, west);
+        assert_eq!(
+            marker.update(&room, [-half, 0., 0.], 0., water).unwrap().0,
+            west
+        );
         let (north, _) = marker
-            .update(&room, -half, 0., std::f32::consts::FRAC_PI_2, water)
+            .update(&room, [-half, 0., 0.], std::f32::consts::FRAC_PI_2, water)
             .unwrap();
         assert!((north[tip * 3 + 2] + 2.2 + PLAYER_RADIUS).abs() < 1e-5);
         assert!(north[tip * 3 + 1] > west[tip * 3 + 1]);

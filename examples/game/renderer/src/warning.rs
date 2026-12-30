@@ -1,6 +1,6 @@
 //! Project the slam onto standing surfaces. Reuse the same floor survey,
 //! ice threshold and vertical reach as contact on the authority.
-use game_sim::mobpit::{floor_patch, living, ring_dirs, FloorPatch, PitRoomContext};
+use game_sim::mobpit::{floor_patch_from, living, ring_dirs, FloorPatch, PitRoomContext};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Contact {
@@ -36,7 +36,7 @@ pub fn survey(
         y: patch.room_y,
     };
     let dirs = ring_dirs(usize::from(patch.segments));
-    floor_patch(patch)
+    floor_patch_from(patch, base)
         .into_iter()
         .enumerate()
         .map(|(i, bed)| {
@@ -58,9 +58,36 @@ pub fn survey(
         .collect()
 }
 
+/// Across a cliff or skylight, neighbouring samples may be on different
+/// floors. Don't stretch the decal vertically between them. Keep the index
+/// count fixed even if the whole projection lies on a wall.
+pub(crate) fn clip_faces(positions: &[f32], indices: &mut [u32]) {
+    let points = positions.as_chunks::<3>().0;
+    for triangle in indices.chunks_exact_mut(3) {
+        let [a, b, c] = [triangle[0], triangle[1], triangle[2]].map(|i| points[i as usize]);
+        let [x, y, z] = [0, 1, 2].map(|i| b[i] - a[i]);
+        let [u, v, w] = [0, 1, 2].map(|i| c[i] - a[i]);
+        let up = z * u - x * w;
+        // Allow a little interpolation error around the 45-degree limit.
+        if (y * w - z * v).powi(2) + (x * v - y * u).powi(2) > 1.15 * up * up {
+            triangle.fill(0);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_marker_follows_a_ramp_without_draping_down_the_adjoining_wall() {
+        let mut indices = [0, 1, 2, 1, 3, 2];
+        clip_faces(
+            &[0., 0., 0., 1., 0.5, 0., 0., 0., 1., 1., -2.8, 1.],
+            &mut indices,
+        );
+        assert_eq!(indices, [0, 1, 2, 0, 0, 0]);
+    }
 
     #[test]
     fn exposed_ground_and_ice_warn_but_swimmers_holes_and_high_ledges_do_not() {

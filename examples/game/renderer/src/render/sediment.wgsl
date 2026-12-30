@@ -37,6 +37,8 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
     result.emissive+=vec3(2.2,.29,.019)*cinders.y;
     let furrow=(u.view*vec4(tyre_slope.x,0.,tyre_slope.y,0.)).xyz;
     result.normal=normalize(result.normal+furrow);
+    let chip=(u.view*vec4(cut_relief.xyz,0.)).xyz;
+    result.normal=normalize(mix(result.normal,input.normal+chip,cut_relief.w));
     result.roughness=mix(result.roughness,.62-.33*wet,tyre_slope.z);
     if wet>0. {result=filmed(s,result,vec2(.6*wet*(1.-snow),pool.x),pool.yz);}
     result=snowed(s,result);

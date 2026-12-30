@@ -733,6 +733,7 @@ one celld chose.
 Controls: WASD / stick move (predicted by `pit_step`, the Rust step as
 WASM), **Space** attack (120° cone, 2.2 m), **R** / click / RT fire the
 laser, **Z** / L3 (click the left stick) fire an impact charge in WebGPU,
+**Shift + Z** / LT + L3 dig a tunnel with weapons holstered,
 **E** dash, **Q** jump, **V** first-person view, **O** debug
 overlay, **P** prediction, **G** server ghost (see the network panel
 under [Run](#run)).
@@ -905,6 +906,23 @@ river. Both cuts fill from the river. Wade in and the player starts
 swimming where the pool gets deep. In cold rooms a blast breaks nearby
 ice. Water rushing into a newly opened channel stays open for 44 seconds
 before it can freeze. A dry crater stays free of ice.
+
+**Tunnels.** Start on dry ground in [Old Wood](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.0&toward=west&season=summer&hour=15&weather=fair&grass=lush).
+With weapons holstered, press **Shift + Z** (LT + L3) in third person.
+Walk forward down the ramp until the road is over your head. Fire another
+tunnelling charge to extend the passage. In first person (**V**), aim
+level at the wall to dig straight ahead or tilt up to cut an exit ramp.
+Each shot reaches up to 7.5 m. An ordinary **Z** aimed at the ceiling
+opens a skylight. A blast through the compacted floor or a breach into a
+river can flood the tunnel and collapse the roof.
+
+The [tunnel simulation](server/sim/src/mobpit/earth/gallery.rs) keeps one
+floor and at most one roof per half-metre column, down to 3.2 m below the
+original surface. Roofs need support from a nearby bank. A player can walk
+over a passage while another walks beneath it. Tunnels stop short of the
+two-metre strip shared by adjoining rooms. Open craters and water channels
+can cross that strip in either direction. Foundations and corners stay
+intact.
 
 The room [excavates the voxels](server/sim/src/mobpit/earth.rs) and sends
 the settled depths to players and observers. Their movement, laser sights

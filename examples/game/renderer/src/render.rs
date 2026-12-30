@@ -4139,14 +4139,16 @@ impl Inner {
                     x: entity.rx,
                     y: entity.ry,
                 };
-                if let Some((positions, indices)) =
-                    body.strike
-                        .update(&context, entity.x, entity.y, entity.face, |owner, p| {
-                            self.rooms
-                                .get(&(owner.x, owner.y))
-                                .map_or(game_sim::mobpit::drainage::BASIN.level(), |r| r.stage(p))
-                        })
-                {
+                if let Some((positions, indices)) = body.strike.update(
+                    &context,
+                    [entity.x, entity.y, entity.z],
+                    entity.face,
+                    |owner, p| {
+                        self.rooms
+                            .get(&(owner.x, owner.y))
+                            .map_or(game_sim::mobpit::drainage::BASIN.level(), |r| r.stage(p))
+                    },
+                ) {
                     if let NodeKind::Mesh(mesh) = &mut node.kind {
                         let uvs = crate::strike::uvs();
                         mesh.geometry = Arc::new(mesh_from(positions, uvs, indices)?);
@@ -5592,7 +5594,18 @@ impl Inner {
             scale < self.boom_scale || self.street.current.id() != 0,
         )
         .min(street);
-        offset * self.boom_scale
+        let boom = offset * self.boom_scale;
+        if let Some(room) = self.focus.and_then(|(_, x, y)| self.rooms.get(&(x, y))) {
+            if let Some([x, y, z]) = crate::gallery_camera::fit(
+                &room.terrain,
+                &room.cuts,
+                [target.x, target.y, target.z],
+                [boom.x, boom.y, boom.z],
+            ) {
+                return Vector3::new(x, y, z);
+            }
+        }
+        boom
     }
 
     fn forward(&self) -> (f64, f64) {
@@ -6467,6 +6480,7 @@ impl SlamArea {
             }
         }
         let radius = self.patch.radius.max(0.001);
+        crate::warning::clip_faces(&vertices, &mut indices);
         let uvs = vertices
             .as_chunks::<3>()
             .0
@@ -6610,12 +6624,14 @@ fn mesh_from_terrain(
             vec![0, 2, 1],
         );
     }
-    let surface = habitat.map(|(ctx, layout, coast)| {
+    let roofs = cuts.roofs(&terrain.heights);
+    let mut surface = habitat.map(|(ctx, layout, coast)| {
+        let cover = crate::terrain_mesh::roof_cover(&roofs);
         let samples = habitat::coastal_samples(ctx, layout, &mesh.positions, coast);
         let vertices = mesh.positions.as_chunks::<3>().0;
         let mut colors = Vec::with_capacity(4 * vertices.len());
         let mut turf = Vec::with_capacity(2 * vertices.len());
-        for (&[x, _, y], (rgb, stand, dune)) in vertices.iter().zip(samples) {
+        for (i, (&[x, _, y], (rgb, stand, dune))) in vertices.iter().zip(samples).enumerate() {
             // Opaque floor. The fourth colour channel carries salinity over
             // one, or loose sand under it.
             colors.extend(rgb);
@@ -6625,14 +6641,22 @@ fn mesh_from_terrain(
             // carries the thickness lost, interpolated on the collision faces.
             let depth = cuts.vertex_depth(x, y);
             turf.extend(if depth > 0. {
-                [-depth, if dry.contains([x, y]) { -1. } else { 0. }]
+                let shade = cover.get(i).copied().unwrap_or_default();
+                [
+                    -depth,
+                    if dry.contains([x, y]) || shade > 0. {
+                        -1. - shade
+                    } else {
+                        0.
+                    },
+                ]
             } else {
                 stand
             });
         }
         (colors, turf)
     });
-    let grid_colors = habitat.is_none().then(|| {
+    let mut grid_colors: Option<Vec<f32>> = habitat.is_none().then(|| {
         mesh.positions
             .as_chunks::<3>()
             .0
@@ -6643,6 +6667,17 @@ fn mesh_from_terrain(
             })
             .collect()
     });
+    for vertex in mesh.append_roofs(&roofs) {
+        if let Some((colors, turf)) = &mut surface {
+            let start = 4 * vertex.source;
+            colors.extend_from_within(start..start + 4);
+            turf.extend([-vertex.depth, -1.]);
+        }
+        if let Some(colors) = &mut grid_colors {
+            let t = (vertex.depth * 2.).min(1.);
+            colors.extend([1. - 0.18 * t, 1. - 0.56 * t, 1. - 0.72 * t]);
+        }
+    }
     let mut geometry = if habitat.is_some() {
         attribute_mesh(mesh.positions, mesh.uvs, mesh.indices)?
     } else {
