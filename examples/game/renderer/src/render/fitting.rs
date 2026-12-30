@@ -211,7 +211,7 @@ impl PitRenderer {
             node.shadow.map_size = Some(1024);
             node.shadow.far = 14.;
         }
-        let stage = GpuBuffer::zeroed(gpu.renderer(), 64, BufferAccess::Uniform).map_err(js)?;
+        let stage = GpuBuffer::zeroed(gpu.renderer(), 112, BufferAccess::Uniform).map_err(js)?;
         let around = include_str!("stage.wgsl");
         // Skin: after the lights, before the programs that read it.
         let scatter = if software {
@@ -333,14 +333,14 @@ impl FittingRoom {
             ground: Color::from_hex(ground),
             intensity,
         });
-        let [across, along] = setup.key.halves(face);
-        let row = |v: Vector3, w: f64| v.extend(w).as_vec4().to_array();
-        let rows = [
-            row(setup.key.at, (setup.key.at - face).length_squared()),
-            row(across, 0.),
-            row(along, 0.),
-            [point[0] as f32, 0., 0., 0.],
-        ];
+        let mut rows = [[point[0] as f32, 0., 0., 0.]; 7];
+        for (rows, lamp) in rows.chunks_exact_mut(3).zip([&setup.key, &setup.rim]) {
+            let [across, along] = lamp.halves(face);
+            let away = (lamp.at - face).length_squared();
+            for (row, v) in rows.iter_mut().zip([lamp.at, across, along]) {
+                *row = v.extend(away).as_vec4().to_array();
+            }
+        }
         self.stage
             .write(self.gpu.renderer(), 0, bytemuck::cast_slice(&rows))
             .map_err(js)

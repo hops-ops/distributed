@@ -228,12 +228,15 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         if scattered {m.emissive+=color*vesper_glow;}
         else {m.light_map+=vec3(.114,.046,.029);}
     } else if kind==2. {
-        // The film mirrors by itself. What lies behind it is dull.
-        m.normal=vesper_eye.normal;
-        m.roughness=.98;
-        // Anything but metal reflects 4% here. A hole reflects nothing, like black metal.
-        m.metalness=vesper_eye.hole;
-        m.emissive+=vesper_reflected(view);
+        m.normal=vesper_eye.wet;
+        if near>0. {m.emissive+=vesper_reflected(s,view);}
+        if STAGE {
+            // The film has mirrored the lamps. What lies behind it is dull.
+            m.normal=vesper_eye.normal;
+            m.roughness=.98;
+            // Anything but metal reflects 4% here. A hole reflects nothing, like black metal.
+            m.metalness=vesper_eye.hole;
+        }
     } else if kind>=4. && kind<=7. {
         // Suppress white glints at the hairline. The satin lobe belongs
         // to the fibers exposed to light, not the shadowed roots.

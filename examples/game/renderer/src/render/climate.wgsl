@@ -94,7 +94,7 @@ fn shade_at(p:vec2<f32>,k:u32)->f32 {
 // Only the fitting room has lamps of a stated size (stage.wgsl).
 const STAGE:bool=false;
 fn grain_turn()->f32{return 0.;}
-fn softbox(at:vec3<f32>,ray:vec3<f32>)->f32{return 0.;}
+fn softbox(lamp:u32,at:vec3<f32>,ray:vec3<f32>,rough:vec2<f32>)->f32{return 0.;}
 // How much of the sun the clouds leave to a place.
 fn below_clouds(at:vec3<f32>)->f32 {
     let p=(at.xz-climate.overcast.xy)/5.;

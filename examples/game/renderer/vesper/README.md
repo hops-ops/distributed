@@ -149,13 +149,18 @@ its veins, with the nose at u = 0. `TANGENT` carries the frame of the eye, and
 `TEXCOORD_1` the millimetres to the upper and the lower lid, measured on the
 finished face. The [eye shader](../src/render/avatar/eye.wgsl) bends the view at
 the cornea and finds it again on the iris 2.6 mm behind, opens the pupil in the
-dark, shades the ball under lids and lashes, lays a line of tears on the lower
-lid and mirrors the surroundings and each key light as a softbox. Its lengths
-are those of `eyes.mjs`: change both together. `LIDS` in
+dark, shades the ball under the lids and lays a line of tears on the lower one.
+Its lengths are those of `eyes.mjs`: change both together. `LIDS` in
 [avatar.rs](../src/render/avatar.rs) holds how far each expression moves the
-lids, so their shade follows a blink: measure it again if the face changes.
-Beyond ten metres only the map, the shade of the lids and the mirrored light
-remain.
+lids, so their shade follows a blink, and stays with them when the eyes look
+around: measure it again if the face changes. Beyond ten metres only the map and
+the shade of the lids remain.
+
+An eye shows every lamp once. In the fitting room the film of tears mirrors the
+[lamps](#the-fitting-rooms-light-and-camera) themselves, so a glint moves with the
+lamp, the head and the gaze, and a lamp that hangs high goes behind the upper lid.
+What lies behind the film has no highlight of its own there. In the pit the sun's is
+that of the renderer.
 
 A character shades itself. In the pit the sun's two shadow maps do it; in the
 [fitting room](#the-fitting-rooms-light-and-camera) every lamp has a map of its
@@ -264,15 +269,16 @@ of silk; **Moonlight** a cold lamp behind 160 cm of cloth and a warm bulb.
   the room only shows the picture until something changes. With reduced motion it
   begins after 0.3 s.
 - **While it moves** the figure gets what the device keeps up with. The creator has
-  the pit's own [frame pacing](../../client/src/mobpit/frame-pacing.ts): when
+  the pit's own [frame pacing](../../../../js/src/game/frame-pacing.ts): when
   frames take longer than 36 ms, or the queue is full, a moving frame has fewer
   pixels, 1 million at the least, and at the least it goes without the four maps of
   the fill as well. A still always has all of both.
 
-A shader that mirrors the key can ask `softbox(place, ray)`, both in world space.
-Times the colour of the key it is what a mirror shows that way: a rectangle with a
-hot middle. It is 0 in the pit, and `STAGE` is false there, so that the pit
-compiles none of this. A software renderer gets the key's shadow and the
+A shader that mirrors the lamps can ask `softbox(lamp, place, ray, rough)`: 0 is the
+key and 1 the rim, place and ray are in world space. Times the colour of the lamp it
+is what a mirror shows that way: a rectangle with a hot middle, and the wider and
+fainter the rougher the mirror. It is 0 in the pit, and `STAGE` is false there, so
+that the pit compiles none of this. A software renderer gets the key's shadow and the
 film curve, without the other maps, the still and the grain.
 
 | Settled kills | New items | Effect while equipped |

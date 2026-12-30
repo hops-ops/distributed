@@ -105,9 +105,8 @@ code of [threepipe](https://github.com/repalash/threepipe/pull/468)'s human
 plugin, copyright 2026 repalash,
 [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0): how fibres of
 an iris flow around its pits, how veins grow and part, where lids touch the ball,
-their shade, the stripes of the lashes and the line of tears. We wrote them again
-for WGSL and one flat map, with other sizes, colors and amounts. No data,
-picture or model was taken.
+their shade and the line of tears. We wrote them again for WGSL and one flat map,
+with other sizes, colors and amounts. No data, picture or model was taken.
 
 Its notice says that the shape of the eye, the way the iris is found through
 the cornea and the maps of the iris and the white come from

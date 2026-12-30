@@ -8,4 +8,4 @@ fn vanished(p:vec3<f32>)->bool{return false;}
 // Only the fitting room has lamps of a stated size (stage.wgsl).
 const STAGE:bool=false;
 fn grain_turn()->f32{return 0.;}
-fn softbox(at:vec3<f32>,ray:vec3<f32>)->f32{return 0.;}
+fn softbox(lamp:u32,at:vec3<f32>,ray:vec3<f32>,rough:vec2<f32>)->f32{return 0.;}

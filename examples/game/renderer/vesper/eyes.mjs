@@ -244,8 +244,11 @@ export function eyePixels(n = 512) {
 			const age = 0.55 + 0.35 * noise(x * 0.8 + 32, y * 0.8 + 32) + 0.8 * Math.exp(-sq((x + 9.4) / 1.4) - sq((y + 0.6) / 0.9));
 			const corner = step(7.5, 13, Math.abs(x)) * (x < 0 ? 1 : 0.6),
 				red = 0.32 * vessels[k] + 0.2 * corner + 0.05 * noise(x * 0.5 + 9, y * 0.5 + 9);
+			const fibre = [0, 1, 2].map((c) => limbus * fibres(turn, (r - PUPIL) / (IRIS - PUPIL), c));
+			// A dark pigment leaves little of the difference between fibres and pits.
+			const deep = 0.18 + 3.6 * (0.21 * fibre[0] + 0.72 * fibre[1] + 0.07 * fibre[2]);
 			for (let c = 0; c < 3; c++) {
-				const inside = mix(0.0025, limbus * fibres(turn, (r - PUPIL) / (IRIS - PUPIL), c), pupil);
+				const inside = mix(0.0025, deep * fibre[c], pupil);
 				const outside =
 					[0.62, 0.59, 0.55][c] *
 					Math.exp(-[0.3, 1.5, 1.35][c] * red - [0.02, 0.05, 0.16][c] * age) *
@@ -263,7 +266,7 @@ export function eyePixels(n = 512) {
 function lids(face, middle, outward) {
 	const { position } = face.attributes,
 		index = face.index.array,
-		half = 14;
+		half = 17;
 	const triangles = [];
 	for (let t = 0; t < index.length; t += 3) {
 		const corners = [0, 1, 2].map((k) => {
@@ -298,14 +301,17 @@ function lids(face, middle, outward) {
 			if (gap[0] < gap[1]) open[i] = [Math.max(low, gap[0]), Math.min(high, gap[1])];
 		});
 	}
-	const first = open.findIndex(Boolean),
-		last = open.length - 1;
+	// Less than 2 mm is a fold of the corner.
+	const wide = (gap) => gap && gap[1] - gap[0] > 2,
+		first = open.findIndex(wide),
+		last = open.findLastIndex(wide);
 	if (!open[half]) throw Error('An eye is shut');
-	// Beside the corners the lids are closed.
+	// Beside the corners their arcs run on, below zero: an eye that looks aside turns
+	// these places into the opening.
 	const line = Array.from({ length: 2 * half + 1 }, (_, i) => {
 		const [low, high] = open[Math.max(first, Math.min(last, i))],
-			past = 0.6 * Math.max(first - i, i - last, 0);
-		return [Math.min(low + past, (low + high) / 2), Math.max(high - past, (low + high) / 2)];
+			past = 0.7 * Math.max(first - i, i - last, 0);
+		return [low + past, high - past];
 	});
 	return (x) => {
 		const at = Math.max(1, Math.min(2 * half - 2, outward * x + half)),

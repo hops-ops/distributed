@@ -816,10 +816,10 @@ impl Avatar {
         // is in the centre. Draw nearby players' skins as a unit through
         // hand contact and release. Residents keep their own culling budget.
         let reaching = outfit.close && self.travel.visit.hands_busy();
-        // The shade of the lids stays with them while the eyes look up and the
+        // The shade of the lids stays with them while the eyes look around and the
         // face, which comes before them, blinks. The ball measures 14.6 mm.
         let gaze = scene.get(self.travel.eye).map_err(error)?.quaternion * super::Vector3::Z;
-        let mut lids = [0., 0., 14.6 * gaze.y as f32, 0.];
+        let mut lids = [0., 0., 14.6 * gaze.y as f32, 14.6 * gaze.x as f32];
         for &id in &self.wardrobe.shown {
             let mesh = scene.get_mut(id).map_err(error)?;
             if entity.kind != super::ActorKind::Resident {
