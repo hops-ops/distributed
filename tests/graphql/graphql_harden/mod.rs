@@ -82,6 +82,7 @@ on_each_dialect! {
     json_columns::{
         json_columns_are_json_on_every_read_path,
         json_column_in_a_wide_row_is_json,
+        a_json_column_holds_the_value_the_model_gave,
     }
     residual::{
         a8_nested_has_many_without_child_grant_is_unknown_field,

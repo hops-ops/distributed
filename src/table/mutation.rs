@@ -6,7 +6,8 @@ use std::cmp::Ordering;
 use serde::Serialize;
 
 use super::{
-    RelationshipDef, RelationshipKind, RowKey, RowValue, RowValues, TableSchema, TableStoreError,
+    ColumnType, RelationshipDef, RelationshipKind, RowKey, RowValue, RowValues, TableSchema,
+    TableStoreError,
 };
 
 /// Expected optimistic version carried by a staged table write.
@@ -353,6 +354,12 @@ pub(crate) fn validate_row_values(
                     schema.model_name, column.column_name
                 )));
             }
+        } else if column.column_type == ColumnType::Json && !matches!(value, RowValue::Json(_)) {
+            // Text would be stored as the document it spells, if any.
+            return Err(TableStoreError::Metadata(format!(
+                "model `{}` column `{}` is JSON: its value must be a RowValue::Json",
+                schema.model_name, column.column_name
+            )));
         }
     }
 
@@ -507,9 +514,7 @@ fn value_fingerprint(value: &RowValue) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::table::{
-        ColumnType, ForeignKey, PrimaryKey, RelationshipKind, TableColumn, TableKind,
-    };
+    use crate::table::{ForeignKey, PrimaryKey, TableColumn, TableKind};
 
     #[test]
     fn key_fingerprint_distinguishes_delimiter_collisions() {
@@ -531,6 +536,31 @@ mod tests {
         let string = RowKey::new([("id", RowValue::String("1".into()))]);
 
         assert_ne!(key_fingerprint(&integer), key_fingerprint(&string));
+    }
+
+    #[test]
+    fn a_json_column_takes_only_json_and_null() {
+        let schema = TableSchema {
+            model_name: "Document".into(),
+            table_name: "documents".into(),
+            columns: vec![TableColumn {
+                nullable: true,
+                ..TableColumn::new("value", "value", ColumnType::Json)
+            }],
+            primary_key: PrimaryKey::new(["id"]),
+            version_column: None,
+            indexes: Vec::new(),
+            relationships: Vec::new(),
+            kind: TableKind::ReadModel,
+        };
+        let validate = |patch: RowPatch| validate_row_values(&schema, &patch.values, false);
+        let patch = |value| validate(RowPatch::new().set("value", value));
+
+        patch(RowValue::Json(serde_json::json!("1"))).unwrap();
+        patch(RowValue::Null).unwrap();
+        validate(RowPatch::new().set_serde("value", &[1]).unwrap()).unwrap();
+        let error = validate(RowPatch::new().set_serde("value", "1").unwrap()).unwrap_err();
+        assert!(error.to_string().contains("`value` is JSON"), "{error}");
     }
 
     fn colliding_has_many_schemas() -> (TableSchema, TableSchema, RelationshipDef) {

@@ -407,10 +407,25 @@ mod float_text {
 }
 
 impl RowValue {
+    /// The row value `value` has by its own shape. A JSON column takes any
+    /// value as [`RowValue::Json`], also one that would be a scalar here.
     pub fn from_serde<T: Serialize + ?Sized>(value: &T) -> Result<Self, TableStoreError> {
         let value =
             serde_json::to_value(value).map_err(|err| TableStoreError::Serde(err.to_string()))?;
         Ok(Self::from_json_value(value))
+    }
+
+    /// Serialize a JSON column's value: a scalar is a whole document, as a list
+    /// or an object is. Null is SQL NULL, so a column that is not nullable
+    /// refuses it. This is public only for derive output.
+    #[doc(hidden)]
+    pub fn from_json_serde<T: Serialize + ?Sized>(value: &T) -> Result<Self, TableStoreError> {
+        match serde_json::to_value(value)
+            .map_err(|error| TableStoreError::Serde(error.to_string()))?
+        {
+            serde_json::Value::Null => Ok(Self::Null),
+            value => Ok(Self::Json(value)),
+        }
     }
 
     /// Serialize a `#[readmodel(text)]` value without allowing structured JSON
