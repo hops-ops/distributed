@@ -12,6 +12,7 @@
  * `tsc` and the default Vite build do not require it, and so Vite dev does
  * not try to transform a file under `public/`.
  */
+import { GameplayTelemetry, performanceText } from './telemetry.ts';
 import { DrivePacing, RideTimings } from './frame-pacing.ts';
 import { FramePacing, InputPacer, softwareAdapter, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
@@ -117,6 +118,7 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 	effects(json: string): void;
 	setFocus(seed: number, x: number, y: number): void;
 	setFramePixels(pixels: number): void;
+	setDetailShadows(enabled: boolean): void;
 	spareShaders(): void;
 	prepareMore(): void;
 	setCompanionBuilder?(build: ReturnType<typeof companionBuilder>): void;
@@ -818,11 +820,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		},
 		'n'
 	);
+	const telemetry = new GameplayTelemetry();
 	let corrections = 0;
 	let lastCorrection = 0;
 	client.on('correction', (c) => {
 		corrections += 1;
 		lastCorrection = Math.hypot(c.errors.x ?? 0, c.errors.y ?? 0);
+		telemetry.corrected(lastCorrection);
 	});
 
 	const labels = div('labels', canvas.parentElement!);
@@ -1243,7 +1247,28 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 
 	let last = performance.now();
 	const rideTimings = new RideTimings();
-	document.addEventListener('visibilitychange', () => rideTimings.pause(), { signal });
+	const completed = (at: number, elapsed: number) => {
+		rideTimings.completed(at, elapsed);
+		telemetry.completed(at, elapsed);
+	};
+	document.addEventListener('visibilitychange', () => {
+		rideTimings.pause();
+		telemetry.reset();
+	}, { signal });
+	const shadowMode = params.get('shadows');
+	let detailShadows = true;
+	let nextReport = 0;
+	const floating = params.get('perf') === '1';
+	const meter = document.createElement('div');
+	meter.className = floating ? 'pit-perf pit-perf-floating' : 'pit-perf';
+	if (floating) document.body.append(meter);
+	else hud.root.prepend(meter);
+	signal.addEventListener('abort', () => meter.remove(), { once: true });
+	const report = () => ({
+		...telemetry.snapshot(performance.now()),
+		shadows: habitats ? (detailShadows ? 'full' : 'wide') : undefined,
+		width: canvas.width, height: canvas.height
+	});
 	let pacing = new FramePacing();
 	let pixels = 0;
 	let prepared: PitView | undefined;
@@ -1256,7 +1281,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	let firstPlayer: number | undefined;
 	let previewActive = false;
 	const drawFrame = (frameTime: number): void => {
-		const now = softwareAdapter(activeDevice) ? performance.now() : frameTime;
+		const started = performance.now();
+		const now = softwareAdapter(activeDevice) ? started : frameTime;
 		const pad = activeGamepad();
 		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() ||
 			document.hidden || !document.hasFocus();
@@ -1267,7 +1293,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		}
 		else if (action || pad?.mapping !== 'standard' || arms.active) companions.onPad(action);
 		if (remounting) return;
-		if (!document.hidden) rideTimings.begin(performance.now(), client.predictor?.lastAck);
+		if (!document.hidden) rideTimings.begin(started, client.predictor?.lastAck);
 		// The fitting room has its own canvas and GPU queue. A cold terrain
 		// frame on a software adapter can block the first preview for a minute.
 		character.draw(now);
@@ -1292,8 +1318,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		// Draw immediately when ready. Controls above still run every tick.
 		const loading = joining?.kind === 'initial' && joining.status === 'pending';
 		const compiling = loading && joining.readyAt.player !== undefined && !complete(activeDevice);
-		if (waitingForAvatars || incomplete || studio || closingPreview || (covered && now - last < 100) ||
-			(compiling && now - last < 64) || !pacing.canRender(activeDevice)) {
+		const playing = !document.hidden && !loading && !covered && !studio && !closingPreview;
+		if (!playing) telemetry.reset();
+		const hold = waitingForAvatars || incomplete || studio || closingPreview || (covered && now - last < 100) ||
+			(compiling && now - last < 64);
+		if (hold || !pacing.canRender(activeDevice)) {
+			if (playing && !hold) telemetry.defer();
 			const owner = pit.me();
 			if (owner) companions.show(playerFields(owner), view.view() === 'first', pit.training());
 			return;
@@ -1301,6 +1331,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		if ((habitats || (training && software)) && pixels !== pacing.pixels) {
 			pixels = pacing.pixels;
 			view.setFramePixels(pixels);
+			if (habitats) {
+				detailShadows = shadowMode === 'full' || (shadowMode !== 'wide' && !software && !pacing.constrained);
+				view.setDetailShadows(detailShadows);
+			}
 		}
 		arms.perf.begin(performance.now());
 		const elapsedMs = Math.max(0, now - last);
@@ -1696,7 +1730,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				me.rx * ROOM_SIZE + me.x, me.ry * ROOM_SIZE + me.y, me.vx ?? 0, me.vy ?? 0
 			);
 		}
-		const queued = pacing.submitted(submitted, rideTimings.completed, !loading && !covered);
+		if (playing) telemetry.submit(submitted, submitted - started, client.pendingInputCount,
+			client.waitingInputs, client.authority?.connection.clock);
+		const queued = pacing.submitted(submitted, completed, !loading && !covered);
+		if ((debug || floating) && playing && submitted >= nextReport) {
+			nextReport = submitted + 1000;
+			meter.textContent = performanceText(report());
+		}
 		if (arrival?.status === 'pending') {
 			const picture = {
 				attempt: arrival.id,
@@ -1796,7 +1836,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 
 		// The debug readout follows the HUD's sample cadence. Keep input,
 		// map, combat feedback and first-playable reporting at frame rate.
-		if (now - lastStats < 250) return;
+		if ((habitats && !debug) || now - lastStats < 250) return;
 		lastStats = now;
 		hud.row('You', host ? host.name : api.last === undefined ? '—' : `${api.last.name} · ${api.last.principal}`);
 		hud.row('Facts pending (zone)', String(stats?.pending ?? 0));
@@ -1913,6 +1953,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				view.setLod(lodOn);
 				if (!field) view.setReducedMotion(reduceMotion.matches);
 				observeRenderer();
+				telemetry.reset();
 				pacing = new FramePacing();
 				pixels = 0;
 				watchSoftwareInput();
@@ -1927,6 +1968,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			}
 			return view.info();
 		},
+		performance: report,
 		feel: () => ({
 			complete: complete(activeDevice),
 			pacing: pacing.stats(),

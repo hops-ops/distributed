@@ -173,7 +173,7 @@ test('initial arrival and real handoff have distinct first playable frames', { t
 	try {
 		const source = 'pit.23.-6';
 		const target = 'pit.24.-6';
-		const { page, errors } = await openPit(h, 'webgpu', 'ArrivalBrowser', source, {}, page => page.addInitScript(recordCommands), pageOptions);
+		const { page, errors } = await openPit(h, 'webgpu', 'ArrivalBrowser', source, { perf: '1' }, page => page.addInitScript(recordCommands), pageOptions);
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable', null, { timeout: 30_000 });
 		await assertWebGpu(page);
 		const snapshot = () => page.evaluate(() => window.mobpit.pit.arrival.snapshot());
@@ -247,6 +247,11 @@ test('initial arrival and real handoff have distinct first playable frames', { t
 		} finally {
 			await page.keyboard.up('KeyD');
 		}
+		await page.waitForFunction(() => {
+			const meter = document.querySelector('.pit-perf-floating');
+			return meter?.getBoundingClientRect().width && /GPU queue [0-9]/.test(meter.textContent)
+				&& /RTT [0-9]/.test(meter.textContent) && window.mobpit.performance().fps > 0;
+		});
 		await assertWebGpu(page);
 		assert.deepEqual(errors, []);
 		console.log('playable arrivals', JSON.stringify({ initial, handoff: await snapshot() }));
