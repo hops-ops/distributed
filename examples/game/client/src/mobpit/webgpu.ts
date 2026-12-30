@@ -15,7 +15,7 @@
 import { GameplayTelemetry, performanceText } from './telemetry.ts';
 import { DrivePacing, RideTimings } from './frame-pacing.ts';
 import { mountWithGpuTiming } from '@hops-ops/distributed/game';
-import { applyStyle, initialTier, QualitySamples, renderStyle } from './render-quality.ts';
+import { applyStyle, initialTier, liveRenderStyle, QualitySamples } from './render-quality.ts';
 import { inspectRenderer, type InstrumentedView } from './render-inspector.ts';
 import './render-inspector.css';
 import { FramePacing, InputPacer, softwareAdapter, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
@@ -187,7 +187,7 @@ type RendererGlue = AvatarBindings & FlightGlue & RendererBindings & {
 
 const params = new URLSearchParams(location.search);
 const profileGpu = params.get('profile') === 'gpu';
-const style = renderStyle(params);
+const style = liveRenderStyle(params);
 const capture = params.get('record') === '1';
 let inspector: ReturnType<typeof inspectRenderer> | undefined;
 const forcedZone = host?.zone ?? trainingZone(params) ?? params.get('zone') ?? undefined;

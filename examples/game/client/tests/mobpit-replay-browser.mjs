@@ -18,6 +18,30 @@ async function download(page, label) {
 	return Buffer.concat(chunks);
 }
 
+// Compare the retained colour target at the instant of export, with no HUD,
+// at a scale that tolerates individual leaves or asynchronous LOD changes.
+async function picture(page, png) {
+	return page.evaluate(async encoded => {
+		let frame;
+		if (encoded) {
+			const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+			frame = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+		} else {
+			const bytes = await window.liveFrame;
+			const header = new DataView(bytes.buffer, bytes.byteOffset);
+			const width = header.getUint32(0, true), height = header.getUint32(4, true);
+			frame = await createImageBitmap(new ImageData(new Uint8ClampedArray(bytes.subarray(8)), width, height));
+		}
+		const ctx = new OffscreenCanvas(32, 20).getContext('2d');
+		ctx.imageSmoothingQuality = 'high';
+		ctx.drawImage(frame, 0, 0, 32, 20);
+		const rgb = Array.from(ctx.getImageData(0, 0, 32, 20).data).filter((_, i) => i % 4 !== 3);
+		const size = [frame.width, frame.height];
+		frame.close();
+		return { size, rgb };
+	}, png?.toString('base64'));
+}
+
 async function ready(page, position) {
 	await page.waitForFunction(position => {
 		const status = document.getElementById('status');
@@ -63,7 +87,13 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 			await page.screenshot({ path: join(output, 'live-meadow.png') });
 			await page.locator('.render-inspector summary').click();
 		}
+		await page.locator('.render-inspector button').evaluate(button => {
+			button.addEventListener('click', () => {
+				window.liveFrame = window.mobpit.renderer.readback();
+			}, { capture: true, once: true });
+		});
 		const data = await download(page, 'Export view');
+		const original = await picture(page);
 		const take = recordingFromJson(data.toString());
 		assert.ok(take.frames.length >= result.capture.frames && take.avatars !== undefined);
 		const names = new Set(take.frames.flatMap(frame => frame.commands.map(command => command[0])));
@@ -93,11 +123,13 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		await ready(player, take.frames.length);
 		const png = await download(player, 'Save frame as PNG');
 		assert.equal(png.subarray(1, 4).toString(), 'PNG');
-		const size = await player.evaluate(() => {
-			const canvas = document.querySelector('canvas');
-			return [canvas.width, canvas.height];
-		});
-		assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], size);
+		const replay = await picture(player, png);
+		assert.deepEqual(replay.size, original.size);
+		const error = original.rgb.map((v, i) => Math.abs(v - replay.rgb[i])).sort((a, b) => a - b);
+		const mean = error.reduce((sum, e) => sum + e, 0) / error.length;
+		const p95 = error[Math.floor(error.length * 0.95)];
+		console.log('live vs replay · 32×20 RGB', { frames: take.frames.length, mean, p95 });
+		assert.ok(mean < 5 && p95 < 20, 'retained frame should reproduce the live scene');
 		if (output) await player.screenshot({ path: join(output, 'replay-meadow.png') });
 
 		// A paused inspection starts with clean history and holds the same frame.

@@ -144,6 +144,9 @@ test('an unsupported optional shader leaves a usable photographic WebGPU scene',
 			view.setFocus(seed, 2, -7);
 			view.setFollow(65.5, 2.56, -270.4, 2000);
 			view.render(16);
+			// First use can include cold pipeline work. Test the fallback
+			// pixels after submission, independently of the map watchdog.
+			await canvas.getContext('webgpu').getConfiguration().device.queue.onSubmittedWorkDone();
 			const pixels = await view.readback();
 			return { rejected, info: view.info(), stats: [...view.filmStats()], drawn: pixels.length };
 		} finally {

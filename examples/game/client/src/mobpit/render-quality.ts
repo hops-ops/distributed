@@ -41,6 +41,21 @@ export function renderStyle(query: URLSearchParams, base?: RenderStyle): RenderS
 	return result;
 }
 
+/** A shared game URL can have unrelated or stale query values. Keep the
+ * live game available. The offline player and benchmark are strict so a
+ * misspelled experiment cannot silently use the wrong settings. */
+export function liveRenderStyle(query: URLSearchParams): RenderStyle {
+	const controls = new URLSearchParams(query);
+	for (const [key, allowed] of [
+		['quality', ['legacy', 'auto', ...tierNames]],
+		['temporal', temporalModes], ['inspect', ['motion', ...stages]]
+	] as const) {
+		const value = controls.get(key);
+		if (value !== null && !allowed.some(option => option === value)) controls.delete(key);
+	}
+	return renderStyle(controls);
+}
+
 export function initialTier(style: RenderStyle) {
 	if (style.quality === 'legacy') return undefined;
 	return style.quality === 'auto' ? 2 : tierNames.indexOf(style.quality);

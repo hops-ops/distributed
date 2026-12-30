@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { QualitySamples, initialTier, renderStyle } from '../src/mobpit/render-quality.ts';
+import { QualitySamples, initialTier, liveRenderStyle, renderStyle } from '../src/mobpit/render-quality.ts';
+
+test('a stale game URL keeps valid choices without breaking live startup', () => {
+	const query = new URLSearchParams('temporal=upscale&quality=custom&inspect=old&indirect=0');
+	assert.deepEqual(liveRenderStyle(query),
+		renderStyle(new URLSearchParams('temporal=upscale&indirect=0')));
+	assert.throws(() => renderStyle(query));
+});
 
 test('style is portable across live, replay and device restore', () => {
 	const style = renderStyle(new URLSearchParams('temporal=upscale&quality=medium&reflections=0&inspect=normals'));

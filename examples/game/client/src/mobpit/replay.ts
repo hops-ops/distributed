@@ -239,7 +239,7 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 		}
 		show();
 		busy = false;
-		stopAt = Math.min(hold, recording.frames.length);
+		stopAt = Math.min(benchmark && params.has('paired') ? 60 : hold, recording.frames.length);
 		if (stopAt === 1) { present(); controls(); }
 		else play();
 	} catch (error) { fail(error); }
@@ -285,7 +285,12 @@ save.onclick = async () => {
 	pause();
 	try {
 		const frame = index;
-		const data = await view!.readback();
+		// Only a manual export waits. Cold initialization can take longer
+		// than the short watchdog on the actual copy and map operation.
+		const source = view!;
+		await device?.queue.onSubmittedWorkDone();
+		if (source !== view) return;
+		const data = await source.readback();
 		const header = new DataView(data.buffer, data.byteOffset, 8);
 		const output = document.createElement('canvas');
 		output.width = header.getUint32(0, true);
@@ -299,14 +304,29 @@ save.onclick = async () => {
 	finally { busy = false; controls(); }
 };
 Object.assign(window, { replay: {
-	graphics: () => ({
-		...profiler?.snapshot(),
-		surface: Array.from(view?.surfaceStats() ?? []),
-		film: Array.from(view?.filmStats?.() ?? []),
-		temporal: Array.from(view?.temporalStats?.() ?? []),
-		lights: Array.from(view?.localLightStats?.() ?? []),
-		visibility: Array.from(view?.visibilityStats?.() ?? [])
-	})
+	reference: benchmark ? () => JSON.stringify(recording) : undefined,
+	// Interleave the same sequence of presented inputs across independent
+	// devices. Hold the next block until the previous timestamps have mapped.
+	playTo: benchmark ? (end: number) => {
+		if (playing || busy || !view || !Number.isSafeInteger(end) || end <= index || end > recording.frames.length) {
+			throw new Error('Invalid comparison interval');
+		}
+		stopAt = end;
+		play();
+	} : undefined,
+	graphics: () => {
+		const profile = profiler?.snapshot();
+		const frames = profile?.frames ?? [];
+		return {
+			...profile,
+			work: passCosts(benchmark ? frames.filter(f => f.id > 60) : frames),
+			surface: Array.from(view?.surfaceStats() ?? []),
+			film: Array.from(view?.filmStats?.() ?? []),
+			temporal: Array.from(view?.temporalStats?.() ?? []),
+			lights: Array.from(view?.localLightStats?.() ?? []),
+			visibility: Array.from(view?.visibilityStats?.() ?? [])
+		};
+	}
 } });
 const name = params.get('scene');
 if (name && Object.hasOwn(scenes, name)) scene.value = name;

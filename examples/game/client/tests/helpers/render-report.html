@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mob Pit · Renderer comparison</title>
+<style>
+* { box-sizing: border-box }
+:root { color-scheme: dark; --edge: #3b4541; --dim: #a7b4ae; --a: #93d9dd; --b: #ffbe71 }
+body { margin: auto; max-width: 1820px; padding: 0 3vw 36px; background: #151a19; color: #f3f1e8;
+	font: 14px/1.5 "Avenir Next", "Segoe UI", sans-serif; font-variant-numeric: tabular-nums }
+header, .row, footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap }
+header { border-bottom: 1px solid var(--edge); padding: 18px 0 }
+h1, h2 { margin: 0; font-weight: 600; letter-spacing: -.03em }
+h1 { font-size: 20px } h2 { font-size: clamp(18px, 2vw, 27px) }
+h3, output, th, .label { font: 12px/1.6 ui-monospace, monospace }
+h3 { color: var(--dim); text-transform: uppercase; font-size: 11px; letter-spacing: .14em; margin: 0 }
+output, p, footer { color: var(--dim) }
+nav { display: flex; gap: 6px; flex-wrap: wrap; padding: 16px 0 24px }
+button, select { font: inherit; font-size: 13px; color: inherit; background: #222b28; border: 1px solid #46534e;
+	padding: 6px 12px; border-radius: 4px; cursor: pointer }
+button:hover, select:hover { background: #34413c }
+button[aria-current="true"] { color: #291e0b; background: var(--b); border-color: var(--b); font-weight: 600 }
+:focus-visible { outline: 2px solid var(--a); outline-offset: 3px }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 328px; gap: 2.5vw }
+figure { margin: 12px 0; position: relative; isolation: isolate; --split: 50%; background: black; overflow: hidden }
+img { display: block; width: 100% }
+#before { position: absolute; inset: 0; clip-path: inset(0 calc(100% - var(--split)) 0 0) }
+input { position: absolute; width: 100%; height: 100%; inset: 0; margin: 0; opacity: 0; cursor: ew-resize }
+figure:focus-within { outline: 2px solid var(--a); outline-offset: 3px }
+#line { position: absolute; top: 0; left: var(--split); height: 100%; width: 2px; background: white; pointer-events: none }
+#line::after { content: '‹  ›'; white-space: pre; position: absolute; top: calc(50% - 18px); left: -17px; width: 34px;
+	text-align: center; border: 1px solid white; border-radius: 50%; background: #131615dd; font: bold 18px/34px sans-serif }
+.label { position: absolute; top: 12px; padding: 3px 10px; background: #121615de; border-radius: 3px }
+.a { color: var(--a); left: 12px } .b { color: var(--b); right: 12px }
+#timings { margin-top: 22px }
+svg { width: 100%; height: 92px; display: block; margin: 6px 0;
+	background: repeating-linear-gradient(to bottom, var(--edge) 0 1px, transparent 1px 25%) }
+polyline { fill: none; stroke-width: 1.8; vector-effect: non-scaling-stroke }
+aside { min-width: 0 }
+table { width: 100%; border-collapse: collapse; margin-bottom: 24px }
+th, td { padding: 6px 0; text-align: right; border-bottom: 1px solid var(--edge) }
+th:first-child, td:first-child { text-align: left }
+td:first-child { color: var(--dim) }
+p { font-size: 13px }
+footer { margin-top: 30px; border-top: 1px solid var(--edge); padding-top: 12px; font-size: 13px }
+a { text-decoration: underline; text-underline-offset: .22em }
+@media (max-width: 940px) {
+	main { grid-template-columns: 1fr; gap: 24px }
+	nav { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 16px; white-space: nowrap }
+	button, select { min-height: 36px }
+}
+</style>
+<header>
+	<h1>Mob Pit · Renderer comparison</h1>
+	<output id="device"></output>
+</header>
+<nav aria-label="Scene"></nav>
+<main>
+	<section aria-label="Frame comparison">
+		<div class="row">
+			<h2 id="title"></h2>
+			<select id="frame" aria-label="Comparison frame"></select>
+		</div>
+		<figure>
+			<img id="after" alt="Candidate rendering">
+			<img id="before" alt="Baseline rendering">
+			<span class="label a">Before</span><span class="label b">After</span>
+			<div id="line"></div>
+			<input id="split" type="range" min="0" max="100" value="50" aria-label="Percentage of baseline visible">
+		</figure>
+		<div class="row">
+			<a class="a" id="original">Before PNG</a>
+			<output id="resolution"></output>
+			<a class="b" id="candidate">After PNG</a>
+		</div>
+		<div id="timings">
+			<div class="row"><h3>Time in GPU passes</h3><output id="peak"></output></div>
+			<svg viewBox="0 0 1000 100" preserveAspectRatio="none" role="img" aria-label="GPU time per frame over the matched replay">
+				<polyline id="a" stroke="var(--a)"></polyline>
+				<polyline id="b" stroke="var(--b)"></polyline>
+			</svg>
+			<div class="row"><output>61 · Camera moves</output><output>240 · Camera holds</output></div>
+		</div>
+	</section>
+	<aside>
+		<table>
+			<thead><tr><th>Measured work</th><th class="a">Before</th><th class="b">After</th></tr></thead>
+			<tbody id="metrics"></tbody>
+		</table>
+		<h3>After · Mean pass contributions</h3>
+		<table><tbody id="passes"></tbody></table>
+		<p id="configuration"></p>
+		<div class="row"><a class="a" id="source">Before data</a><a class="b" id="result">After data</a></div>
+	</aside>
+</main>
+<footer>
+	<span id="note"></span>
+	<span>GPU intervals overlap. Individual contributions are estimates. Peak memory covers tracked buffers and textures.</span>
+</footer>
+<script>
+const pairs = /* results */;
+const el = id => document.getElementById(id);
+const nav = document.querySelector('nav');
+const frame = el('frame');
+const split = el('split');
+let pair;
+function showFrame() {
+	const moving = frame.value !== '240';
+	const suffix = moving ? '-moving.png' : '.png';
+	el('before').src = el('original').href = pair[0].file + suffix;
+	el('after').src = el('candidate').href = pair[1].file + suffix;
+	el('resolution').textContent = pair[1].width + ' × ' + pair[1].height + ' · Frame ' + frame.value;
+}
+split.oninput = () => {
+	document.querySelector('figure').style.setProperty('--split', split.value + '%');
+	document.querySelector('.label.a').hidden = +split.value < 15;
+	document.querySelector('.label.b').hidden = +split.value > 85;
+};
+frame.onchange = showFrame;
+function row(id, ...cells) {
+	const tr = el(id).insertRow();
+	for (const value of cells) tr.insertCell().textContent = value;
+}
+function select(index) {
+	pair = pairs[index];
+	const [a, b] = pair;
+	Array.from(nav.children).forEach((button, i) => button.setAttribute('aria-current', String(i === index)));
+	el('title').textContent = b.label ?? b.name;
+	el('device').textContent = [b.vendor, b.architecture, b.isFallbackAdapter ? 'Software' : 'WebGPU'].filter(Boolean).join(' · ');
+	el('source').href = a.file + '.json';
+	el('result').href = b.file + '.json';
+	const held = frame.value === '240';
+	frame.replaceChildren();
+	if (b.moving) frame.add(new Option('In motion', b.moving));
+	frame.add(new Option('Last frame', 240));
+	if (held) frame.value = 240;
+	showFrame();
+	el('metrics').replaceChildren();
+	const metric = (title, pick, digits = 2) => row('metrics', title, ...pair.map(r => {
+		const value = pick(r, r.graphics.work);
+		return Number.isFinite(value) ? value.toLocaleString('en-US', {
+			maximumFractionDigits: digits, minimumFractionDigits: digits
+		}) : '—';
+	}));
+	metric('GPU p50 · ms', r => r.gpuPassMs[0]);
+	metric('GPU p95 · ms', r => r.gpuPassMs[1]);
+	metric('Moving p50 · ms', r => r.gpuMovingMs[0]);
+	metric('Still p50 · ms', r => r.gpuHoldMs[0]);
+	metric('CPU p50 · ms', r => r.cpuMs[0]);
+	metric('CPU p95 · ms', r => r.cpuMs[1]);
+	metric('Draws / frame', (_, w) => w?.draws, 0);
+	metric('Indirect draws', (_, w) => w?.indirect, 0);
+	metric('Direct triangles', (_, w) => w?.directTriangles, 0);
+	metric('Writes · KiB/frame', (_, w) => w?.bytesPerFrame / 1024, 0);
+	metric('Peak · MiB', r => r.graphics.resources?.peakBytes / 1048576, 1);
+	el('passes').replaceChildren();
+	for (const pass of b.graphics.work?.passes.slice(0, 6) ?? []) {
+		row('passes', pass.name, pass.ms == null ? '—' : pass.ms.toFixed(2) + ' ms');
+	}
+	const peak = Math.ceil(Math.max(...pair.flatMap(r => r.gpuMs ?? [])));
+	el('timings').hidden = !(peak > 0);
+	if (peak > 0) {
+		el('peak').textContent = '0 to ' + peak + ' ms';
+		for (const [i, id] of ['a', 'b'].entries()) {
+			const values = pair[i].gpuMs;
+			el(id).setAttribute('points', values.map((v, j) =>
+				[1000 * j / (values.length - 1), 100 - 100 * v / peak].join(',')).join(' '));
+		}
+	}
+	const tiers = ['Low', 'Medium', 'High', 'Ultra'];
+	const film = b.graphics.film;
+	const mode = ['MSAA', 'Native TAA', 'Upscaled TAA'][b.graphics.temporal[0]];
+	const details = [mode, film[7] ? tiers[film[3]] + ' film' : '', film[7] ? film[7] + ' stages' : '',
+		b.graphics.lights[1] ? b.graphics.lights[1] + ' active lights' : ''];
+	el('configuration').textContent = details.filter(Boolean).join(' · ');
+	el('note').textContent = (b.paired ? 'Alternating 15-frame blocks' : 'Sequential runs') +
+		' · 60 warmup frames · ' + b.measured + ' measured frames per build';
+}
+for (const [i, [, b]] of pairs.entries()) {
+	const button = document.createElement('button');
+	button.textContent = b.name[0].toUpperCase() + b.name.slice(1) + (b.round > 1 ? ' · ' + b.round : '');
+	button.onclick = () => select(i);
+	nav.append(button);
+}
+select(0);
+</script>
+</html>

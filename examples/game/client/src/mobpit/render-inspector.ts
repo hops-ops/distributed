@@ -66,6 +66,7 @@ export function inspectRenderer(view: InstrumentedView, canvas: HTMLCanvasElemen
 		<div></div><footer><button type="button">Export view</button></footer>`;
 	const save = panel.querySelector('button')!;
 	save.hidden = !recording;
+	save.disabled = true;
 	save.onclick = () => {
 		if (recording) saveFile(new Blob([JSON.stringify(recording.snapshot())], { type: 'application/json' }), 'mobpit.view.json');
 	};
