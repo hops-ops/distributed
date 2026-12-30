@@ -641,6 +641,13 @@ impl<'a> Reads<'a> {
             return None;
         }
         self.inner.change_hub.watch(&mut read);
+        // There is one for each subscriber who waits: no room to grow.
+        read.scans.shrink_to_fit();
+        read.sources.shrink_to_fit();
+        for scan in &mut read.scans {
+            scan.claims.shrink_to_fit();
+            scan.found_by.shrink_to_fit();
+        }
         Some(read)
     }
 }
