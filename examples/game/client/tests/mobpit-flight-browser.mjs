@@ -141,6 +141,17 @@ test('an unoccupied aircraft only accepts a pilot beside its door and returns to
 		await phase(page, 0x31);
 		await stick(page, 0, 0, 11);
 		await page.waitForFunction(() => window.mobpit.renderer.view() === 'first');
+		await stick(page);
+		// The map is in the lower half of the physical panel. In small
+		// windows the on-screen readouts must stay above it in both orientations.
+		const gauges = page.locator('.ks-cockpit .ks-instruments');
+		for (const viewport of [{ width: 736, height: 414 }, { width: 390, height: 844 }]) {
+			await page.setViewportSize(viewport);
+			await gauges.waitFor();
+			const box = await gauges.boundingBox();
+			assert.ok(box && box.y + box.height < viewport.height / 2, 'keep the moving map clear');
+		}
+		await page.setViewportSize(screen.viewport);
 		await stick(page, 0, 0, 6);
 		await page.waitForFunction(() => window.mobpit.client.predicted().air === 0);
 		await page.locator('.ks-prompt').filter({ hasText: /Y\s*Hold to shut down and exit/ }).waitFor();

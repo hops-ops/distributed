@@ -119,20 +119,40 @@ body.ks-field .webgpu-hud { z-index: 24; }
 @media (max-width: 385px) {
 	.ks header { display: none; }
 }
+/* The lower part of the cockpit view contains the moving map and
+   analog gauges. Leave those clear when the window is small. */
+@media (max-width: 700px), (max-height: 530px) {
+	.ks-cockpit .ks-instruments { background: #09161e87; box-shadow: 0 0 0 7px #09161e87; }
+}
+@media (max-width: 700px) and (min-height: 531px) {
+	.ks-cockpit .ks-instruments { top: calc(var(--gap) + 96px); bottom: auto; width: 260px; }
+	.ks-cockpit .ks-hover:not([hidden]) ~ .ks-instruments { top: calc(var(--gap) + 176px); }
+}
 @media (max-height: 530px) {
 	.ks-flying .ks-controls, .ks-flying header { display: none; }
 	.ks-flying .ks-prompt { bottom: var(--gap); top: auto; }
+	.ks-flying .ks-instruments { bottom: var(--gap); top: auto; }
+	.ks-cockpit .ks-instruments { top: var(--gap); bottom: auto; width: 182px; }
+	.ks-cockpit .ks-data { padding: 4px 0; }
+	.ks-cockpit .ks-data b { font-size: 16px; }
+	.ks-cockpit .ks-name, .ks-cockpit .ks-engine { display: none; }
 }
 @media (max-height: 530px) and (max-width: 980px) {
 	.ks-flying .ks-prompt {
 		left: auto; right: var(--gap); transform: none;
 		max-width: calc(100% - 2 * var(--gap) - 284px);
 	}
-	.ks .ks-instruments { bottom: var(--gap); top: auto; }
+	.ks-cockpit .ks-prompt { max-width: max(236px, 44vw); font-size: 13px; padding: 9px 12px; }
+}
+@media (max-height: 530px) and (min-width: 521px) {
+	.ks-cockpit .ks-compass { max-width: calc(100vw - 420px); }
 }
 @media (max-height: 530px) and (max-width: 520px) {
-	.ks-flying .ks-prompt { max-width: calc(100% - 2 * var(--gap)); }
-	.ks .ks-instruments { bottom: 92px; }
+	.ks-flying:not(.ks-cockpit) .ks-prompt { max-width: calc(100% - 2 * var(--gap)); }
+	.ks-flying:not(.ks-cockpit) .ks-instruments { bottom: 92px; }
+	.ks-cockpit .ks-instruments { width: 64px; }
+	.ks-cockpit .ks-data { display: block; }
+	.ks-cockpit .ks-data small, .ks-cockpit .ks-data > :last-child { display: none; }
 }
 .ks-localizer {
 	position: absolute; left: 50%; transform: translateX(-50%); top: calc(var(--gap) + 78px);
