@@ -187,12 +187,39 @@ mod postgres {
 
     async fn schema() -> Option<(impl Sized, PostgresRepository, PostgresRepository)> {
         let (schema, url) = postgres_test_schema(DATABASE, "live feed", "live_feed").await?;
-        let here = PostgresRepository::connect_and_migrate(&url).await;
+        // Its connections can be told from those of other tests.
+        let here = format!("{url}&application_name={}", schema.schema_name());
+        let here = PostgresRepository::connect_and_migrate(&here).await;
         let there = PostgresRepository::connect(&url).await;
         Some((schema, here.unwrap(), there.unwrap()))
     }
 
     on_both_backends!(PostgresRepository, schema, "SELECT pg_current_xact_id()");
+
+    /// The server crashes after a commit that it had not written to disk, or a
+    /// standby takes over that never got it. Live reads show it already.
+    #[tokio::test]
+    async fn what_the_server_lost_leaves_the_live_reads() {
+        let Some((_database, here, there, mut watch)) = stores().await else {
+            return;
+        };
+        for id in ["kept", "lost"] {
+            let added = commit(&here, owned(id, "ann", id));
+            assert_eq!(watch.told_of(added).await, [ANN, EVE]);
+        }
+        assert_eq!(watch.shows(ANN), ["kept", "lost"]);
+
+        // Neither the row nor its entry exists on the server that is back.
+        let lost = sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {TABLE} WHERE note_id = 'lost'; \
+             DELETE FROM distributed_read_model_changes WHERE change LIKE '%lost%'; \
+             SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+             WHERE application_name = current_schema() AND query LIKE '%pg_visible_in_snapshot%'"
+        ));
+        let lost = async { drop(sqlx::raw_sql(lost).execute(there.pool()).await.unwrap()) };
+        assert_eq!(watch.told_of(lost).await, [ANN, EVE]);
+        assert_eq!(watch.shows(ANN), ["kept"]);
+    }
 
     /// The rows come with the change, so it wakes the reads it affects and no
     /// other, as a commit of this process does.

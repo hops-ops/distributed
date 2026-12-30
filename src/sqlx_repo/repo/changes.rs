@@ -137,14 +137,8 @@ impl ChangeFeed {
     }
 
     /// Publish what one look at the feed found, as one change.
-    fn followed(
-        &self,
-        Entries {
-            complete,
-            mut changes,
-            ..
-        }: Entries,
-    ) {
+    fn followed(&self, entries: Entries) {
+        let (complete, mut changes) = (entries.complete, entries.changes);
         // What does not parse may say anything.
         let parse = |change: &[u8]| serde_json::from_slice(change).unwrap_or_default();
         {
