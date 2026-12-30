@@ -24,7 +24,15 @@ button[aria-current="true"] { color: #291e0b; background: var(--b); border-color
 main { display: grid; grid-template-columns: minmax(0, 1fr) 328px; gap: 2.5vw }
 figure { margin: 12px 0; position: relative; isolation: isolate; --split: 50%; background: black; overflow: hidden }
 img { display: block; width: 100% }
+#pictures { position: relative; isolation: isolate }
+#compare { font-size: 12px; padding: 4px 9px }
+#compare[aria-pressed="true"] { color: #291e0b; background: var(--b); border-color: var(--b) }
+#delta { margin: 9px 0 0; font-variant-numeric: tabular-nums }
+#delta:empty { display: none }
 #before { position: absolute; inset: 0; clip-path: inset(0 calc(100% - var(--split)) 0 0) }
+figure.difference #before { mix-blend-mode: difference; clip-path: none }
+figure.difference #pictures { filter: brightness(4) }
+figure.difference #line, figure.difference .label { display: none }
 input { position: absolute; width: 100%; height: 100%; inset: 0; margin: 0; opacity: 0; cursor: ew-resize }
 figure:focus-within { outline: 2px solid var(--a); outline-offset: 3px }
 #line { position: absolute; top: 0; left: var(--split); height: 100%; width: 2px; background: white; pointer-events: none }
@@ -77,11 +85,16 @@ a { text-decoration: underline; text-underline-offset: .22em }
 	<section aria-label="Frame comparison">
 		<div class="row">
 			<h2 id="title"></h2>
-			<select id="frame" aria-label="Comparison frame"></select>
+			<div class="row">
+				<button type="button" id="compare" aria-pressed="false" title="Show absolute colour differences at four times brightness">Difference ×4</button>
+				<select id="frame" aria-label="Comparison frame"></select>
+			</div>
 		</div>
 		<figure>
-			<img id="after" alt="Candidate rendering">
-			<img id="before" alt="Baseline rendering">
+			<div id="pictures">
+				<img id="after" alt="Candidate rendering">
+				<img id="before" alt="Baseline rendering">
+			</div>
 			<span class="label a">Before</span><span class="label b">After</span>
 			<div id="line"></div>
 			<input id="split" type="range" min="0" max="100" value="50" aria-label="Percentage of baseline visible">
@@ -91,6 +104,7 @@ a { text-decoration: underline; text-underline-offset: .22em }
 			<output id="resolution"></output>
 			<a class="b" id="candidate">After PNG</a>
 		</div>
+		<p id="delta"></p>
 		<div id="timings">
 			<div class="row">
 				<h3>Time in GPU passes</h3>
@@ -131,8 +145,10 @@ a { text-decoration: underline; text-underline-offset: .22em }
 			</table>
 			<p>Times start at renderer mount. The first submission includes preparing the wardrobe and waiting for a frame. Driver caches may be warm.</p>
 		</details>
-		<h3>After · Mean pass contributions</h3>
-		<table><tbody id="passes"></tbody></table>
+		<table>
+			<thead><tr><th>Mean GPU share · ms</th><th class="a">Before</th><th class="b">After</th></tr></thead>
+			<tbody id="passes"></tbody>
+		</table>
 		<p id="configuration"></p>
 		<div class="row"><a class="a" id="source">Before data</a><a class="b" id="result">After data</a></div>
 	</aside>
@@ -147,6 +163,12 @@ const el = id => document.getElementById(id);
 const nav = document.querySelector('nav');
 const frame = el('frame');
 const split = el('split');
+const compare = el('compare');
+compare.onclick = () => {
+	const active = document.querySelector('figure').classList.toggle('difference');
+	compare.setAttribute('aria-pressed', String(active));
+	split.hidden = active;
+};
 let pair;
 let zoom = false;
 const sample = el('sample');
@@ -165,7 +187,8 @@ function ms(value) {
 }
 sample.oninput = showSample;
 function plot() {
-	const all = pair.flatMap(r => r.gpuMs ?? []).filter(Number.isFinite);
+	const all = pair.every(r => r.gpuMs?.length === 180 && r.gpuMs.every(Number.isFinite))
+		? pair.flatMap(r => r.gpuMs) : [];
 	const peak = Math.ceil(Math.max(...all));
 	el('timings').hidden = !(peak > 0);
 	if (!(peak > 0)) return;
@@ -188,6 +211,15 @@ function showFrame() {
 	const suffix = moving ? '-moving.png' : '.png';
 	el('before').src = el('original').href = pair[0].file + suffix;
 	el('after').src = el('candidate').href = pair[1].file + suffix;
+	const stats = pair[1].difference?.[moving ? 'movement' : 'hold'];
+	const delta = el('delta');
+	delta.textContent = '';
+	if (stats) {
+		const { width, height, rgb } = stats;
+		const percent = (100 * rgb.over8 / (width * height)).toFixed(2);
+		delta.textContent = 'Absolute RGB change out of 255 · mean ' + rgb.mean.toFixed(2) + ' · p95 ' + rgb.p95 +
+			' · peak ' + rgb.peak + ' · ' + percent + '% of pixels changed by more than 8 in any channel.';
+	}
 	el('resolution').textContent = pair[1].width + ' × ' + pair[1].height + ' · Frame ' + frame.value;
 	sample.value = frame.value;
 	if (!el('timings').hidden) showSample();
@@ -242,10 +274,11 @@ function select(index) {
 	metric('CPU p95 · ms', r => r.cpuMs[1]);
 	metric('Draws / frame', (_, w) => w?.draws, 0);
 	metric('Indirect draws', (_, w) => w?.indirect, 0);
-	metric('Direct triangles', (_, w) => w?.directTriangles, 0);
 	if (pair.some(r => r.graphics.work?.indirect)) {
+		metric('Direct triangles', (_, w) => w?.directTriangles, 0);
 		metric('Indirect triangles', (_, w) => w?.indirectTriangles, 0);
 	}
+	metric('Triangles / frame', (_, w) => w?.triangles ?? (w?.directTriangles + (w?.indirect ? w.indirectTriangles : 0)), 0);
 	metric('Writes · KiB/frame', (_, w) => w?.bytesPerFrame / 1024, 0);
 	metric('Peak · MiB', r => r.graphics.resources?.peakBytes / 1048576, 1);
 	if (pair.every(r => r.binary)) {
@@ -263,8 +296,20 @@ function select(index) {
 	start('Longest call · ms', g => g.resources?.longestCallMs);
 	row('startup', 'Calls over 2 ms', ...pair.map(r => r.graphics.resources?.slowCalls ?? '—'));
 	el('passes').replaceChildren();
-	for (const pass of b.graphics.work?.passes.slice(0, 6) ?? []) {
-		row('passes', pass.name, pass.ms == null ? '—' : pass.ms.toFixed(2) + ' ms');
+	const passes = new Map();
+	for (const [i, r] of pair.entries()) {
+		for (const pass of r.graphics.work?.passes ?? []) {
+			if (!Number.isFinite(pass.ms)) continue;
+			const name = pass.name.replace(/^World \/ /, '');
+			const costs = passes.get(name) ?? [null, null];
+			costs[i] = (costs[i] ?? 0) + pass.ms;
+			passes.set(name, costs);
+		}
+	}
+	el('passes').closest('table').hidden = !passes.size;
+	const byCost = ([, a], [, b]) => Math.max(...b) - Math.max(...a);
+	for (const [name, costs] of [...passes].sort(byCost).slice(0, 8)) {
+		row('passes', name, ...costs.map(ms));
 	}
 	plot();
 	const tiers = ['Low', 'Medium', 'High', 'Ultra'];

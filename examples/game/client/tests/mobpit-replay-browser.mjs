@@ -1,8 +1,9 @@
 /** Round trip a real predicted game view through the offline player. */
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
+import { compareFrames } from './helpers/render-pixels.mjs';
 import { recordingFromJson } from '../src/mobpit/render-recording.ts';
 import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
@@ -18,28 +19,19 @@ async function download(page, label) {
 	return Buffer.concat(chunks);
 }
 
-// Compare the retained colour target at the instant of export, with no HUD,
-// at a scale that tolerates individual leaves or asynchronous LOD changes.
-async function picture(page, png) {
-	return page.evaluate(async encoded => {
-		let frame;
-		if (encoded) {
-			const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
-			frame = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
-		} else {
-			const bytes = await window.liveFrame;
-			const header = new DataView(bytes.buffer, bytes.byteOffset);
-			const width = header.getUint32(0, true), height = header.getUint32(4, true);
-			frame = await createImageBitmap(new ImageData(new Uint8ClampedArray(bytes.subarray(8)), width, height));
-		}
-		const ctx = new OffscreenCanvas(32, 20).getContext('2d');
-		ctx.imageSmoothingQuality = 'high';
-		ctx.drawImage(frame, 0, 0, 32, 20);
-		const rgb = Array.from(ctx.getImageData(0, 0, 32, 20).data).filter((_, i) => i % 4 !== 3);
-		const size = [frame.width, frame.height];
-		frame.close();
-		return { size, rgb };
-	}, png?.toString('base64'));
+// No HUD. Preserve the full retained target at the instant of export.
+async function picture(page) {
+	const png = await page.evaluate(async () => {
+		const bytes = await window.liveFrame;
+		const header = new DataView(bytes.buffer, bytes.byteOffset);
+		const canvas = document.createElement('canvas');
+		canvas.width = header.getUint32(0, true);
+		canvas.height = header.getUint32(4, true);
+		const image = new ImageData(new Uint8ClampedArray(bytes.subarray(8)), canvas.width, canvas.height);
+		canvas.getContext('2d').putImageData(image, 0, 0);
+		return canvas.toDataURL().split(',')[1];
+	});
+	return Buffer.from(png, 'base64');
 }
 
 async function ready(page, position) {
@@ -158,6 +150,7 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		const geometry = await player.evaluate(() => window.replay.graphics().work);
 		console.log('average triangles', { direct: geometry.directTriangles, indirect: geometry.indirectTriangles });
 		assert.ok(geometry.directTriangles > 0 && geometry.indirectTriangles > 0);
+		assert.ok(Math.abs(geometry.triangles - geometry.directTriangles - geometry.indirectTriangles) <= 1);
 		await player.getByRole('button', { name: 'Counters' }).click();
 		await player.locator('#counters').getByText('Geometry', { exact: true }).waitFor();
 		assert.ok(await player.locator('#passes').isHidden());
@@ -167,13 +160,16 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		await player.locator('#passes').waitFor();
 		const png = await download(player, 'Save frame as PNG');
 		assert.equal(png.subarray(1, 4).toString(), 'PNG');
-		const replay = await picture(player, png);
-		assert.deepEqual(replay.size, original.size);
-		const error = original.rgb.map((v, i) => Math.abs(v - replay.rgb[i])).sort((a, b) => a - b);
-		const mean = error.reduce((sum, e) => sum + e, 0) / error.length;
-		const p95 = error[Math.floor(error.length * 0.95)];
-		console.log('live vs replay · 32×20 RGB', { frames: take.frames.length, mean, p95 });
-		assert.ok(mean < 5 && p95 < 20, 'retained frame should reproduce the live scene');
+		const delta = await compareFrames(player, original, png);
+		console.log('live vs replay', { frames: take.frames.length, ...delta });
+		if (output) {
+			await writeFile(join(output, 'exported-frame.png'), original);
+			await writeFile(join(output, 'replayed-frame.png'), png);
+		}
+		// Allow individual leaves and asynchronous LOD changes while
+		// guarding both full-size detail and the overall composition.
+		assert.ok(delta.rgb.mean < 8 && delta.rgb.p95 < 30, 'full-size retained frame');
+		assert.ok(delta.thumbnail.mean < 5 && delta.thumbnail.p95 < 20, 'coarse scene colours');
 		if (output) await player.screenshot({ path: join(output, 'replay-meadow.png') });
 
 		// A paused inspection starts with clean history and holds the same frame.

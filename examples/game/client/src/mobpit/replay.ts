@@ -191,8 +191,8 @@ function report() {
 	const profile = profiler?.snapshot();
 	const frames = profile?.frames ?? [];
 	const costs = passCosts(benchmark ? frames.filter(f => f.id > 60) : frames);
-	el('draws').textContent = costs.draws.toLocaleString();
-	el('tris').textContent = costs.directTriangles.toLocaleString();
+	el('draws').textContent = costs.samples ? costs.draws.toLocaleString() : '—';
+	el('tris').textContent = costs.triangles?.toLocaleString() ?? (costs.samples ? 'Unavailable' : '—');
 	el('time').textContent = costs.ms === undefined ? 'Unavailable' : costs.ms.toFixed(2) + ' ms';
 	const resources = profile?.resources;
 	el('memory').textContent = !resources ? '—' :

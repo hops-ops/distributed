@@ -11,6 +11,7 @@ import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { webGpuArgs } from './helpers/webgpu-launch.mjs';
+import { compareFrames } from './helpers/render-pixels.mjs';
 import { writeComparison } from './helpers/render-report.mjs';
 import { scenes } from '../src/mobpit/replay-scenes.ts';
 
@@ -128,6 +129,16 @@ async function checkLens(pair, frame) {
 		pair[0].name + ' lens differs at frame ' + frame + ' (' + a + ' vs ' + b + ')');
 }
 
+async function differences(page, name, round) {
+	const result = {};
+	for (const key of paired ? ['movement', 'hold'] : ['hold']) {
+		const suffix = key === 'movement' ? '-moving.png' : '.png';
+		const file = build => resolve(output, filename({ name, build, round }) + suffix);
+		result[key] = await compareFrames(page, await readFile(file('before')), await readFile(file('after')));
+	}
+	return result;
+}
+
 async function collect({ page, name, build, round, query }) {
 	const stats = await page.evaluate(async block => {
 		const status = document.getElementById('status');
@@ -141,9 +152,10 @@ async function collect({ page, name, build, round, query }) {
 		const draws = window.replay.draws();
 		const rows = draws.slice(60);
 		const sorted = a => a.sort((a,b) => a - b);
+		const percentile = (a, p) => a[Math.ceil(a.length * p) - 1];
 		const describe = a => {
 			sorted(a);
-			return [0.5, 0.95, 0.99].map(p => Number(a[Math.ceil(a.length * p) - 1]?.toFixed(2)));
+			return [0.5, 0.95, 0.99].map(p => Number(percentile(a, p)?.toFixed(2)));
 		};
 		return {
 			label: document.getElementById('scene').selectedOptions[0].textContent,
@@ -159,7 +171,7 @@ async function collect({ page, name, build, round, query }) {
 			intervalMs: describe(rows.slice(1).flatMap((r, i) =>
 				block && (i + 1) % block === 0 ? [] : [r.at - rows[i].at])),
 			blockMs: block ? Array.from({ length: scored.length / block }, (_, i) =>
-				describe(scored.slice(i * block, (i + 1) * block).flatMap(f => f.passMs ?? []))[0]) : undefined,
+				percentile(sorted(scored.slice(i * block, (i + 1) * block).flatMap(f => f.passMs ?? [])), 0.5)) : undefined,
 			cpuMs: describe(rows.map(r => r.cpu)),
 			cpuSamples: rows.map(r => r.cpu),
 			passMs: document.getElementById('time').textContent,
@@ -180,10 +192,18 @@ async function collect({ page, name, build, round, query }) {
 		peakBytes: stats.graphics.resources?.peakBytes, dropped: stats.graphics.dropped }));
 	if (output) {
 		const prefix = resolve(output, filename(report));
-		await writeFile(prefix + '.json', JSON.stringify(report, null, 2));
 		if (process.env.MOBPIT_RENDER_VIEWER === '1') await page.screenshot({ path: prefix + '-viewer.png' });
 		await exportFrame({ page, name, build, round });
 		reports.push({ ...report, file: filename(report) });
+		const pair = reports.filter(r => r.name === name && r.round === round);
+		if (pair.length === 2) {
+			const after = pair.find(r => r.build === 'after');
+			after.difference = await differences(page, name, round);
+			console.log('absolute RGB difference', name, round, after.difference);
+		}
+		for (const { file, ...data } of pair) {
+			await writeFile(resolve(output, file + '.json'), JSON.stringify(data, null, 2));
+		}
 	}
 	await page.close();
 	return report;

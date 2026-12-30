@@ -137,11 +137,19 @@ npm run perf:replay
 
 With a baseline and output directory, open `index.html` in that directory.
 Drag the divider to compare pixels, switch between motion and the last
-frame, and inspect each run's JSON or PNG. Drag across the timing chart
+frame, and inspect each run's JSON or PNG. **Difference ×4** amplifies
+changes between the two displayed frames. The statistics below the image
+compare every pixel of the retained PNGs at their original size. Mean,
+95th percentile and peak use absolute sRGB channel changes out of 255.
+The pixel count uses the largest change among the three channels at each
+pixel. Large differences can be intentional. Check the pictures to judge
+whether a change helped.
+
+Drag across the timing chart
 or use the arrow keys to read the matched GPU samples. **Zoom to p95**
 clips the plot to the slower 95th percentile and reports the number of
 points above it. The underlying samples stay unchanged. The scene table
-shows the median change of paired block medians. The report works from disk.
+shows the median change of paired block medians before rounding. The report works from disk.
 Paths under the workspace target directory stay out of version control.
 
 - Omit scene names to run all nine. Each clip uses 240 submitted frames
@@ -176,8 +184,9 @@ Paths under the workspace target directory stay out of version control.
 - Check the [SDK measurement definitions](../../../../js/README.md#profiling-webgpu-frames)
   before interpreting memory, uploads or triangles. Direct and indirect
   counts are separate. The latter use the GPU's actual argument buffers
-  after instance culling. Compare multiple runs on an idle adapter before drawing
-  conclusions about frame rate.
+  after instance culling. The combined total is unavailable when any
+  indirect arguments could not be read. Compare multiple runs on an idle
+  adapter before drawing conclusions about frame rate.
 
 ## Inspect and verify
 

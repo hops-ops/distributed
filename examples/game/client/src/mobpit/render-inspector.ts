@@ -43,6 +43,7 @@ export function passCosts(frames: GpuFrameSample[]) {
 		measured, samples: frames.length, ms: measured ? ms / n : undefined,
 		draws: Math.round(draws / n), indirect: Math.round(indirect / n), directTriangles: Math.round(directTriangles / n),
 		indirectTriangles: complete ? Math.round(indirectTriangles / n) : undefined,
+		triangles: complete && frames.length ? Math.round((directTriangles + indirectTriangles) / n) : undefined,
 		passes: [...passes].map(([name, p]) => ({
 			name, ms: measured ? p.sum / n : undefined, draws: p.draws / n, dispatches: p.dispatches / n
 		})).sort((a, b) => (b.ms ?? b.draws) - (a.ms ?? a.draws))
@@ -95,9 +96,9 @@ export function inspectRenderer(view: InstrumentedView, canvas: HTMLCanvasElemen
 		if (gpu) {
 			text.push((c.ms === undefined ? 'GPU time unavailable' : c.ms.toFixed(2) + ' ms in passes') +
 				' · ' + c.samples + ' samples · ' + dropped + ' dropped');
-			text.push(c.draws + ' draws · ' + c.indirect + ' indirect · ' + textures + ' textures');
+			text.push(c.draws + ' draws/frame · ' + c.indirect + ' indirect · ' + textures + ' textures');
 			text.push(c.directTriangles.toLocaleString() + ' direct triangles' +
-				(c.indirect && c.indirectTriangles !== undefined ? ' · ' + c.indirectTriangles.toLocaleString() + ' indirect' : ''));
+				(c.indirect ? ' · ' + (c.indirectTriangles?.toLocaleString() ?? 'Unknown') + ' indirect' : ''));
 			if (resources) {
 				const { bufferBytes, textureBytes, peakBytes, pipelines, slowCalls, longestCallMs } = resources;
 				text.push('Est. ' + ((bufferBytes + textureBytes) / 1048576).toFixed(1) + ' MiB tracked · ' +
