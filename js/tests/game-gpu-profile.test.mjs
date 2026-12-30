@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mountWithGpuTiming, profileGpuPasses } from '../dist/game/index.js';
+
+test('concurrent mounts negotiate timestamps only for supported three-rs devices and restore the adapter', async t => {
+	class Adapter {
+		features = new Set(['timestamp-query']);
+		requestDevice(options) { return options; }
+	}
+	Object.defineProperty(globalThis, 'GPUAdapter', { value: Adapter, configurable: true });
+	t.after(() => Reflect.deleteProperty(globalThis, 'GPUAdapter'));
+	const device = new Adapter();
+	const original = device.requestDevice;
+	const options = { label: 'three-rs-wasm', requiredFeatures: ['float32-filterable'] };
+	const { promise, resolve } = Promise.withResolvers();
+	const mount = mountWithGpuTiming(async () => {
+		await promise;
+		return device.requestDevice(options);
+	});
+	try {
+		await assert.rejects(mountWithGpuTiming(async () => {
+			assert.equal(device.requestDevice({ label: 'other' }).requiredFeatures, undefined);
+			device.features.clear();
+			assert.equal(device.requestDevice(options), options);
+			device.features.add('timestamp-query');
+			throw new Error('unavailable');
+		}), /unavailable/);
+	} finally {
+		resolve();
+	}
+	assert.deepEqual((await mount).requiredFeatures, ['float32-filterable', 'timestamp-query']);
+	assert.deepEqual(options.requiredFeatures, ['float32-filterable']);
+	assert.equal(device.requestDevice, original);
+});
+
+function setup(timestamps) {
+	const maps = [];
+	const buffers = [];
+	const device = {
+		features: new Set(timestamps ? ['timestamp-query'] : []),
+		createBuffer() {
+			const buffer = {
+				destroy() { this.gone = true; },
+				unmap() {},
+				mapAsync() {
+					const { promise, resolve, reject } = Promise.withResolvers();
+					maps.push({ resolve, reject });
+					return promise;
+				},
+				getMappedRange() { return new BigUint64Array([100n, 200100n, 200100n, 500100n]).buffer; }
+			};
+			buffers.push(buffer);
+			return buffer;
+		},
+		createQuerySet: () => ({ destroy() {} }),
+		createCommandEncoder() {
+			return {
+				beginRenderPass() { return { draw() {}, drawIndexed() {}, drawIndirect() {} }; },
+				beginComputePass() { return { dispatchWorkgroups() {} }; },
+				resolveQuerySet() {}, copyBufferToBuffer() {}, finish() {}
+			};
+		},
+		queue: { submit() {} }
+	};
+	const profiler = profileGpuPasses({ getContext: () => ({ getConfiguration: () => ({ device }) }) });
+	function frame() {
+		return profiler.capture(() => {
+			const encoder = device.createCommandEncoder();
+			profiler.stage('city');
+			const pass = encoder.beginRenderPass({ label: 'scene' });
+			pass.draw(3);
+			pass.drawIndexed(12, 2);
+			pass.drawIndirect();
+			encoder.beginComputePass().dispatchWorkgroups(3, 4, 1);
+			return 'presented';
+		});
+	}
+	return { frame, profiler, maps, buffers, device };
+}
+
+test('counter-only profile has bounded history, restores the device on errors and rejects partial samples', () => {
+	const { frame, device, profiler } = setup(false);
+	const original = device.createCommandEncoder;
+	assert.throws(() => profiler.capture(() => { throw new Error('test'); }), /test/);
+	assert.equal(device.createCommandEncoder, original);
+	for (let i = 0; i < 125; i++) assert.equal(frame(), 'presented');
+	profiler.capture(() => device.createCommandEncoder().beginComputePass({ timestampWrites: {} }));
+	profiler.capture(() => {
+		const encoder = device.createCommandEncoder();
+		for (let i = 0; i < 257; i++) encoder.beginComputePass();
+	});
+	const { frames, timestamps, dropped } = profiler.snapshot();
+	assert.equal(frames.length, 120);
+	assert.equal(frames[0].id, 6);
+	assert.equal(timestamps, false);
+	assert.equal(dropped, 2);
+	assert.equal(frames[0].passMs, undefined);
+	assert.deepEqual(frames[0].passes, [
+		{ name: 'city / scene', draws: 3, indirect: 1, directTriangles: 9, dispatches: 0 },
+		{ name: 'city / compute', draws: 0, indirect: 0, directTriangles: 0, dispatches: 1 }
+	]);
+});
+
+test('busy slots drop measurements without delaying gameplay or reordering frames', async t => {
+	Object.assign(globalThis, { GPUBufferUsage: {}, GPUMapMode: {} });
+	t.after(() => {
+		Reflect.deleteProperty(globalThis, 'GPUBufferUsage');
+		Reflect.deleteProperty(globalThis, 'GPUMapMode');
+	});
+	const { frame, profiler, maps, buffers } = setup(true);
+	for (let i = 0; i < 4; i++) assert.equal(frame(), 'presented');
+	assert.equal(maps.length, 3);
+	assert.equal(profiler.snapshot().inFlight, 3);
+	maps[2].resolve();
+	maps[0].resolve();
+	maps[1].reject(new Error('device lost'));
+	await new Promise(setImmediate);
+	const { frames, dropped, inFlight } = profiler.snapshot();
+	assert.deepEqual(frames.map(f => [f.id, f.passMs]), [[1, 0.5], [3, 0.5]]);
+	assert.equal(dropped, 2);
+	assert.equal(inFlight, 0);
+	frame();
+	profiler.dispose();
+	maps[3].resolve();
+	await new Promise(setImmediate);
+	assert.deepEqual(profiler.snapshot().frames, []);
+	assert.ok(buffers.every(b => b.gone));
+});

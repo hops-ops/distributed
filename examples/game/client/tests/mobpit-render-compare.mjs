@@ -1,0 +1,115 @@
+/**
+ * Run deterministic views without a gateway. Pass a directory containing a
+ * second build via MOBPIT_BASE_RENDERER to compare both in the same browser.
+ * Optional files include rendered pixels from the retained frame, unaffected
+ * by UI panels, CSS scaling or the canvas compositor.
+ */
+import assert from 'node:assert/strict';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+import { webGpuArgs } from './helpers/webgpu-launch.mjs';
+import { scenes } from '../src/mobpit/replay-scenes.ts';
+
+const output = process.env.MOBPIT_RENDER_REPORT;
+const baseline = process.env.MOBPIT_BASE_RENDERER;
+const selected = process.argv.slice(2);
+const names = selected.length ? selected : Object.keys(scenes);
+for (const name of names) assert.ok(Object.hasOwn(scenes, name), name);
+if (output) await mkdir(output, { recursive: true });
+process.env.GAME_CODEGEN = 'external';
+const vite = await createServer({ server: { host: '127.0.0.1', port: 0, strictPort: false }, logLevel: 'warn',
+	optimizeDeps: { entries: ['mobpit/replay/index.html'] } });
+let browser;
+try {
+	await vite.listen();
+	browser = await chromium.launch({
+		channel: 'chromium', headless: true, executablePath: process.env.MOBPIT_CHROMIUM,
+		args: webGpuArgs(process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')
+	});
+	for (const name of names) {
+		for (const build of baseline ? ['before', 'after'] : ['after']) {
+			const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+			const errors = [];
+			page.on('pageerror', error => errors.push(error.message));
+			page.on('console', msg => { if (msg.type() === 'error') console.error(msg.text().slice(0, 900)); });
+			if (build === 'before') {
+				// The reference clips have no pending pointer input. Older
+				// builds expose the same lens angles in orbit coordinates.
+				const js = await readFile(resolve(baseline, 'mobpit_renderer.js'), 'utf8');
+				const compat = `
+if (!PitRenderer.prototype.restoreCamera) {
+	PitRenderer.prototype.restoreCamera = function ([yaw, pitch, distance]) {
+		this.setCamera(yaw - Math.PI / 2, Math.PI / 2 - pitch, distance);
+	};
+}`;
+				await page.route('**/mobpit_renderer.js', route =>
+					route.fulfill({ body: js + compat, contentType: 'application/javascript' }));
+				await page.route('**/mobpit_renderer_bg.wasm', route =>
+					route.fulfill({ path: resolve(baseline, 'mobpit_renderer_bg.wasm'), contentType: 'application/wasm' }));
+			}
+			await page.addInitScript(() => {
+				window.draws = [];
+				const native = requestAnimationFrame.bind(window);
+				window.requestAnimationFrame = fn => native(t => {
+					const progress = document.querySelector('progress');
+					const last = progress?.value;
+					const start = performance.now();
+					fn(t);
+					if (progress && progress.value > last) {
+						window.draws.push({ at: t, cpu: performance.now() - start });
+					}
+				});
+			});
+			const query = new URLSearchParams(process.env.MOBPIT_RENDER_QUERY);
+			query.set('scene', name);
+			const url = new URL('mobpit/replay/?' + query, vite.resolvedUrls.local[0]);
+			await page.goto(url.href);
+			await page.waitForFunction(() => {
+				const progress = document.querySelector('progress');
+				const status = document.getElementById('status');
+				return progress.value === progress.max || (!status.hidden && !status.textContent.startsWith('Preparing'));
+			}, undefined, { timeout: 180_000 });
+			assert.deepEqual(errors, []);
+			const stats = await page.evaluate(async () => {
+				const status = document.getElementById('status');
+				if (!status.hidden) throw new Error(status.textContent);
+				const canvas = document.querySelector('canvas');
+				const device = canvas.getContext('webgpu').getConfiguration().device;
+				await device.queue.onSubmittedWorkDone();
+				const { vendor, architecture, isFallbackAdapter } = device.adapterInfo;
+				const rows = window.draws.slice(60);
+				const sorted = a => a.sort((a,b) => a - b);
+				const describe = a => {
+					sorted(a);
+					return [0.5, 0.95, 0.99].map(p => Number(a[Math.ceil(a.length * p) - 1]?.toFixed(2)));
+				};
+				return {
+					vendor, architecture, isFallbackAdapter, width: canvas.width, height: canvas.height,
+					frames: window.draws.length,
+					intervalMs: describe(rows.slice(1).map((r,i) => r.at - rows[i].at)),
+					cpuMs: describe(rows.map(r => r.cpu)),
+					passMs: document.getElementById('time').textContent,
+					passes: [...document.querySelectorAll('#passes div')].map(row => [row.firstChild.textContent, row.lastChild.textContent])
+				};
+			});
+			assert.ok(stats.frames >= 239 && stats.width > 0 && stats.height > 0);
+			if (process.env.MOBPIT_WEBGPU_SWIFTSHADER !== '1') assert.ok(!stats.isFallbackAdapter, 'hardware WebGPU required');
+			const report = { name, build, ...stats };
+			console.log(JSON.stringify(report));
+			if (output) {
+				const prefix = resolve(output, name + '-' + build);
+				await writeFile(prefix + '.json', JSON.stringify(report, null, 2));
+				await page.screenshot({ path: prefix + '-viewer.png' });
+				const download = page.waitForEvent('download');
+				await page.locator('#save').click();
+				await (await download).saveAs(prefix + '.png');
+			}
+			await page.close();
+		}
+	}
+} finally {
+	await browser?.close();
+	await vite.close();
+}

@@ -1282,6 +1282,53 @@ impl PitRenderer {
             .sum()
     }
 
+    /// Capture the lens controls before drawing. Pointer listeners write
+    /// directly to the orbit accumulator, outside the presentation ABI.
+    #[wasm_bindgen(js_name = captureCamera)]
+    pub fn capture_camera(&self) -> Vec<f64> {
+        let inner = self.inner.borrow();
+        let pending = inner.orbit_pending;
+        vec![
+            inner.orbit_yaw,
+            inner.orbit_pitch,
+            inner.distance,
+            pending.x,
+            pending.y,
+            pending.z,
+            inner.look_yaw,
+            inner.look_pitch,
+        ]
+    }
+
+    /// Restore one recorded camera sample on the offline renderer.
+    ///
+    /// # Errors
+    ///
+    /// Reject malformed control packets before changing any state.
+    #[wasm_bindgen(js_name = restoreCamera)]
+    pub fn restore_camera(&self, values: &[f64]) -> Result<(), JsValue> {
+        let &[yaw, pitch, distance, x, y, z, look_yaw, look_pitch] = values else {
+            return Err("Expected eight camera controls".into());
+        };
+        if !values.iter().all(|v| v.is_finite()) || !(0.0..=60.0).contains(&distance) {
+            return Err("Invalid camera controls".into());
+        }
+        let mut inner = self.inner.borrow_mut();
+        inner.orbit_yaw = yaw;
+        inner.orbit_pitch = pitch;
+        inner.distance = distance;
+        inner.orbit_pending = Vector3::new(x, y, z);
+        inner.look_yaw = look_yaw;
+        inner.look_pitch = look_pitch;
+        Ok(())
+    }
+
+    /// Name otherwise identical fullscreen passes in GPU captures.
+    #[wasm_bindgen(js_name = setPassListener)]
+    pub fn set_pass_listener(&self, callback: Option<js_sys::Function>) {
+        self.inner.borrow_mut().gpu.set_pass_listener(callback);
+    }
+
     /// Orbit alpha/beta/radius in Babylon's coordinate convention.
     #[wasm_bindgen(js_name = cameraState)]
     pub fn camera_state(&self) -> Vec<f64> {

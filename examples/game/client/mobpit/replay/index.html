@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<title>View recordings · Mob Pit</title>
+	<link rel="stylesheet" href="/src/mobpit/replay.css">
+</head>
+<body>
+	<header>
+		<h1><svg aria-hidden="true" width="29" height="25" viewBox="0 0 29 25" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 9V1h8m11 0h8v8M1 16v8h8m11 0h8v-8"/><circle cx="14.5" cy="12.5" r="6"/></svg> View recordings</h1>
+		<label for="file" class="button">Open recording<input type="file" id="file" accept="application/json,.json"></label>
+	</header>
+	<main>
+		<section aria-label="Playback">
+			<div id="monitor">
+				<canvas id="stage"></canvas>
+				<p id="status" role="status">Preparing WebGPU…</p>
+			</div>
+			<div id="transport">
+				<button type="button" id="restart" title="Play from the beginning" disabled>Restart</button>
+				<button type="button" id="play" disabled>Play</button>
+				<button type="button" id="step" title="Advance one frame" disabled>Step</button>
+				<progress value="0" max="1" aria-label="Frame"></progress>
+				<output id="position">0 / 0</output>
+			</div>
+		</section>
+		<aside>
+			<h2>Scene</h2>
+			<select id="scene" aria-label="Reference scene">
+				<option value="market">Coppercross · rain</option>
+				<option value="meadow">Wildflower Meadow</option>
+				<option value="forest">Cinder Grove · wind</option>
+				<option value="caverns">Crystal caverns</option>
+				<option value="portrait">Vesper · portrait</option>
+				<option value="sea">Coastal weather</option>
+			</select>
+			<dl>
+				<dt>Target</dt><dd id="resolution">—</dd>
+				<dt>Draw calls</dt><dd id="draws">—</dd>
+				<dt>Direct triangles</dt><dd id="tris">—</dd>
+				<dt>Pass time</dt><dd id="time">—</dd>
+			</dl>
+			<h2>GPU passes</h2>
+			<div id="passes"></div>
+			<button id="save" type="button" disabled>Save frame as PNG</button>
+		</aside>
+	</main>
+	<footer><span>Mob Pit &nbsp; / &nbsp; WebGPU</span>Record a session by adding <code>record=1</code> to the game URL, then choose <em>Export view</em>. Files stay on this device.</footer>
+	<script type="module" src="/src/mobpit/replay.ts"></script>
+</body>
+</html>

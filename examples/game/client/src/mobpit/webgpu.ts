@@ -14,6 +14,9 @@
  */
 import { GameplayTelemetry, performanceText } from './telemetry.ts';
 import { DrivePacing, RideTimings } from './frame-pacing.ts';
+import { mountWithGpuTiming } from '@hops-ops/distributed/game';
+import { inspectRenderer, type InstrumentedView } from './render-inspector.ts';
+import './render-inspector.css';
 import { FramePacing, InputPacer, softwareAdapter, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
 import { guestCityTravel } from './coppercross.ts';
@@ -99,7 +102,10 @@ const STICK_YAW = 2.6;
 const STICK_PITCH = 1.6;
 const CLICK_SLOP_PX = 5;
 
-type PitView = HabitatRenderer & PiecesView & EarthView & FaunaView & {
+type PitView = HabitatRenderer & PiecesView & EarthView & FaunaView & InstrumentedView & {
+	setGeometryBudget?(tier: number): void;
+	setLightBudget?(count: number): void;
+	setLightMode?(mode: number): void;
 	streetStep?(state: Float64Array, input: Float64Array, seed: number, x: number, y: number, previous: number): Float64Array;
 	setRange(tick: number, fallen: number): void;
 	setFirearm(json: string): void;
@@ -177,6 +183,9 @@ type RendererGlue = AvatarBindings & FlightGlue & RendererBindings & {
 };
 
 const params = new URLSearchParams(location.search);
+const profileGpu = params.get('profile') === 'gpu';
+const capture = params.get('record') === '1';
+let inspector: ReturnType<typeof inspectRenderer> | undefined;
 const forcedZone = host?.zone ?? trainingZone(params) ?? params.get('zone') ?? undefined;
 const airfield = forcedZone === AIRFIELD_ZONE;
 const practiceIndex = { field: 0, yard: 1, range: 2 }[destination(forcedZone)];
@@ -237,6 +246,8 @@ let animationFrame = 0;
 let stopped = false;
 
 function releaseRenderer(): void {
+	inspector?.dispose();
+	inspector = undefined;
 	// A lost device or a partially initialized renderer may reject disposal.
 	try {
 		activeView?.free();
@@ -407,13 +418,18 @@ async function loadRenderer() {
 		const prepare = params.get('skin') === 'classic' ? undefined : avatarPreparation(glue, gluePath, inputEvents.signal);
 		const loader = () => avatarLoader(inputEvents.signal, () => activeView, prepare, cover.progress);
 		let library = deferAvatars ? undefined : loader();
-		const loadAvatars = (view: PitView) => (library ??= loader())(view);
+		const loadAvatars = async (view: PitView) => {
+			const installed = await (library ??= loader())(view);
+			if (installed) inspector?.recording?.wardrobe();
+			return installed;
+		};
 		const mount = async () => {
-			// Read the device the renderer actually acquired. This also runs
-			// on remount, which may pick a different adapter after device loss.
-			const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield,
+			const open = () => glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield,
 				habitats && bindings && glue.carveGuardians ? prepareGuardians(bindings) : undefined,
 				() => softwareAdapter(canvas.getContext('webgpu')?.getConfiguration?.()?.device));
+			const view = await (profileGpu ? mountWithGpuTiming(open) : open());
+			if (profileGpu || capture) inspector = inspectRenderer(view, canvas,
+				{ habitats, practice: practiceIndex, airfield }, profileGpu, capture);
 			if (bindings && typeof Worker !== 'undefined') {
 				view.setCompanionBuilder?.(companionBuilder(bindings, inputEvents.signal));
 			}
@@ -1816,6 +1832,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			);
 		}
 		const arrival = pit.arrival.snapshot();
+		if (inspector?.recording) {
+			inspector.recording.content(pit.content().version);
+			inspector.recording.submit(dt * 1000);
+		}
 		view.render(dt * 1000);
 		const submitted = performance.now();
 		arms.perf.armed = arms.active;
@@ -2004,7 +2024,11 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	let inputTimer = 0;
 	signal.addEventListener('abort', () => clearTimeout(inputTimer), { once: true });
 	const frame = (now: number): void => {
-		rendererAction(() => drawFrame(now));
+		rendererAction(() => {
+			const profiler = inspector?.gpu;
+			if (profiler) profiler.capture(() => drawFrame(now));
+			else drawFrame(now);
+		});
 		if (stopped) return;
 		const studio = character.usingAdapter() && softwareAdapter(activeDevice);
 		if (!remounting && !document.hidden && (pacing.softwareBusy || studio)) {
@@ -2023,6 +2047,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		rooms: panels.rooms,
 		boards: panels.boards,
 		get renderer() { return activeView; },
+		graphics: () => inspector?.stats(),
+		recording: () => inspector?.recording?.snapshot(),
 		firearms: arms.diagnostics,
 		firearmTiming(reset = false) {
 			const sample = arms.perf.snapshot();

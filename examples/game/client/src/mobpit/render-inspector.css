@@ -1,0 +1,31 @@
+.render-inspector {
+	position: fixed;
+	right: 14px;
+	top: 54px;
+	z-index: 160;
+	max-width: calc(100vw - 28px);
+	max-height: calc(100dvh - 72px);
+	overflow: auto;
+	box-sizing: border-box;
+	padding: 12px 14px;
+	background: rgb(13 27 28 / 94%);
+	color: #e1ebe6;
+	border: 1px solid #597067;
+	border-radius: 5px;
+	box-shadow: 0 8px 40px #060e0d55;
+	font: 11px/1.55 ui-monospace, monospace;
+	font-variant-numeric: tabular-nums;
+}
+.render-inspector[open] { width: 344px; }
+.render-inspector summary { cursor: pointer; color: #ffd195; font-weight: 650; }
+.render-inspector output { display: block; white-space: pre-line; margin: 8px 0; }
+.render-inspector div div {
+	padding: 4px;
+	margin-top: 2px;
+	background: linear-gradient(to right, #26443d var(--portion), #192c2c var(--portion));
+}
+.render-inspector span { float: right; color: #8ae8c3; }
+.render-inspector button {
+	color: #161c1c; background: #ffd195; border: 0; margin-top: 10px;
+	border-radius: 3px; cursor: pointer; padding: 6px 14px; font: inherit;
+}

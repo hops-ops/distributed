@@ -32,6 +32,18 @@ use crate::THREE_RS_REV;
 
 mod photo;
 
+/// Stage tags for GPU timers. With no listener the render loop stays in Wasm.
+#[derive(Default)]
+struct PassLabels(Option<js_sys::Function>);
+
+impl PassLabels {
+    fn mark(&self, name: &str) {
+        if let Some(report) = &self.0 {
+            let _ = report.call1(&JsValue::UNDEFINED, &JsValue::from_str(name));
+        }
+    }
+}
+
 /// GPU / scene failure as a string the page can show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuError(pub String);
@@ -119,6 +131,7 @@ pub struct GpuApp {
     target: RenderTarget,
     photo: Option<photo::Photo>,
     lighting_pass: Option<Box<dyn PhotoPass>>,
+    labels: PassLabels,
     retained_frame: bool,
     scene: Scene,
     camera_node: Object3D,
@@ -277,6 +290,7 @@ impl GpuApp {
             target,
             photo,
             lighting_pass: None,
+            labels: PassLabels::default(),
             scene,
             camera_node,
             box_geom,
@@ -313,6 +327,12 @@ impl GpuApp {
     pub fn set_follow(&mut self, follow: Vec3) {
         self.follow = follow;
         self.camera.set_follow(follow);
+    }
+
+    /// Label groups of GPU passes for an optional asynchronous profiler.
+    /// Called synchronously during a draw. The callback must not re-enter the scene.
+    pub fn set_pass_listener(&mut self, report: Option<js_sys::Function>) {
+        self.labels = PassLabels(report);
     }
 
     /// Frames presented so far.
@@ -702,6 +722,7 @@ impl GpuApp {
     }
 
     fn draw(&mut self) -> Result<(), GpuError> {
+        self.labels.mark("World");
         self.renderer
             .render(&mut self.scene, self.camera_node, &self.target)
             .map_err(|err| GpuError(err.to_string()))?;
@@ -720,6 +741,7 @@ impl GpuApp {
                 &self.renderer,
                 camera,
                 self.scene.fog.as_ref(),
+                &self.labels,
                 &self.target,
             )?;
         }
@@ -777,6 +799,7 @@ impl GpuApp {
         self.target.options.store_multisampled_depth_buffer = true;
         result?;
         if !direct {
+            self.labels.mark("Foreground");
             pass(&self.renderer, self.drawn());
             // Both targets use the same format (or its sRGB view). The scene
             // already produced display values, so no output shader is needed.

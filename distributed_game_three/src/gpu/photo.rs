@@ -187,9 +187,11 @@ impl Photo {
         renderer: &Renderer,
         camera: &PerspectiveCamera,
         fog: Option<&Fog>,
+        labels: &super::PassLabels,
         frame: &RenderTarget,
     ) -> Result<(), GpuError> {
         let resized = (self.done.width, self.done.height) != (frame.width, frame.height);
+        labels.mark("Bloom");
         if let Some(exposure) = &mut self.exposure {
             exposure.measure(renderer, frame, resized, &mut self.develop)?;
         }
@@ -214,9 +216,11 @@ impl Photo {
         self.occlusion.parameters[0] =
             [high * camera.aspect, high, camera.near, camera.far].map(|v| v as f32);
         self.occlusion.parameters[1] = [haze[0] as f32, haze[1] as f32, STRENGTH, 0.];
+        labels.mark("Obscurance");
         self.occlusion
             .apply(renderer, frame, None, &self.open)
             .map_err(gpu_error)?;
+        labels.mark("Develop");
         self.develop
             .apply(renderer, frame, Some(&self.open), &self.done)
             .map_err(gpu_error)

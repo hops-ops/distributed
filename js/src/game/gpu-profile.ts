@@ -1,0 +1,247 @@
+/**
+ * Opt-in per-pass timings on the actual WebGPU queue. Wrap a synchronous
+ * draw (including its submissions). Nothing waits for a fence or mapped
+ * buffer. Unsupported hardware still reports pass labels and draw counts.
+ */
+export interface GpuPassSample {
+	name: string;
+	/** End minus beginning in ms. Zero can mean a rounded browser clock. */
+	ms?: number;
+	draws: number;
+	indirect: number;
+	/** Assumes triangle lists. Does not count indirect commands. */
+	directTriangles: number;
+	dispatches: number;
+}
+
+export interface GpuFrameSample {
+	id: number;
+	passes: GpuPassSample[];
+	/** Sum of measured pass durations, excluding copies and queue latency. */
+	passMs?: number;
+}
+
+export interface GpuPassProfiler {
+	/** Only passes submitted synchronously during this call are measured. */
+	capture<T>(draw: () => T): T;
+	/** Group passes that have generic names, e.g. a chain of fullscreen effects. */
+	stage(name: string): void;
+	snapshot(): {
+		timestamps: boolean;
+		dropped: number;
+		inFlight: number;
+		frames: GpuFrameSample[];
+	};
+	dispose(): void;
+}
+
+// The pinned three-rs renderer requests its own device. Request the extra
+// feature only while mounting it and only when offered by that adapter.
+// Concurrent mounts share a single guard and restore the previous method.
+let mounts = 0;
+let restore: (() => void) | undefined;
+export async function mountWithGpuTiming<T>(mount: () => Promise<T>): Promise<T> {
+	if (typeof GPUAdapter === 'undefined') return mount();
+	const proto = GPUAdapter.prototype;
+	if (!mounts) {
+		const original = proto.requestDevice;
+		function request(this: GPUAdapter, descriptor?: GPUDeviceDescriptor) {
+			if (descriptor?.label !== 'three-rs-wasm' || !this.features.has('timestamp-query')) {
+				return original.call(this, descriptor);
+			}
+			const features = new Set(descriptor.requiredFeatures);
+			features.add('timestamp-query');
+			return original.call(this, { ...descriptor, requiredFeatures: [...features] });
+		}
+		if (!Reflect.set(proto, 'requestDevice', request)) return mount();
+		restore = () => {
+			if (proto.requestDevice === request) proto.requestDevice = original;
+		};
+	}
+	mounts++;
+	try {
+		return await mount();
+	} finally {
+		if (--mounts === 0) {
+			restore?.();
+			restore = undefined;
+		}
+	}
+}
+
+const MAX_PASSES = 256;
+const HISTORY = 120;
+const BYTES = MAX_PASSES * 16;
+
+function makeSlot(device: GPUDevice) {
+	const queries = device.createQuerySet({ type: 'timestamp', count: MAX_PASSES * 2 });
+	const resolve = device.createBuffer({
+		size: BYTES, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC
+	});
+	const read = device.createBuffer({ size: BYTES, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+	return { queries, resolve, read, busy: false };
+}
+
+type Slot = ReturnType<typeof makeSlot>;
+
+async function timings(device: GPUDevice, slot: Slot, frame: GpuFrameSample) {
+	const count = frame.passes.length;
+	const encoder = device.createCommandEncoder({ label: 'frame profiler' });
+	encoder.resolveQuerySet(slot.queries, 0, count * 2, slot.resolve, 0);
+	encoder.copyBufferToBuffer(slot.resolve, 0, slot.read, 0, count * 16);
+	device.queue.submit([encoder.finish()]);
+	await slot.read.mapAsync(GPUMapMode.READ, 0, count * 16);
+	try {
+		const ticks = new BigUint64Array(slot.read.getMappedRange(0, count * 16));
+		let total = 0;
+		for (let i = 0; i < count; i++) {
+			const start = ticks[i * 2], end = ticks[i * 2 + 1];
+			if (end < start) return;
+			frame.passes[i].ms = Number(end - start) / 1e6;
+			total += frame.passes[i].ms!;
+		}
+		frame.passMs = total;
+	} finally {
+		slot.read.unmap();
+	}
+}
+
+function observeRender(pass: GPURenderPassEncoder, sample: GpuPassSample) {
+	const { draw, drawIndexed, drawIndirect, drawIndexedIndirect } = pass;
+	pass.draw = function (...args) {
+		sample.draws++;
+		sample.directTriangles += Math.floor(args[0] / 3) * (args[1] ?? 1);
+		draw.apply(this, args);
+	};
+	pass.drawIndexed = function (...args) {
+		sample.draws++;
+		sample.directTriangles += Math.floor(args[0] / 3) * (args[1] ?? 1);
+		drawIndexed.apply(this, args);
+	};
+	pass.drawIndirect = function (...args) {
+		sample.draws++;
+		sample.indirect++;
+		drawIndirect.apply(this, args);
+	};
+	pass.drawIndexedIndirect = function (...args) {
+		sample.draws++;
+		sample.indirect++;
+		drawIndexedIndirect.apply(this, args);
+	};
+}
+
+/** Attach after canvas configuration. Keep a separate profiler per device.
+ * Passes with an existing timestamp owner or more than 256 passes make the
+ * whole sample incomplete, so it cannot masquerade as an unusually fast frame.
+ */
+export function profileGpuPasses(canvas: HTMLCanvasElement): GpuPassProfiler | undefined {
+	const device = canvas.getContext('webgpu')?.getConfiguration()?.device;
+	if (!device || !Object.isExtensible(device)) return;
+	const timestamps = device.features.has('timestamp-query');
+	const slots = timestamps ? Array.from({ length: 3 }, () => makeSlot(device)) : [];
+	const history: GpuFrameSample[] = [];
+	let dropped = 0, serial = 0, disposed = false, active = false;
+	let stage = '';
+
+	function record(frame: GpuFrameSample) {
+		if (disposed) return;
+		// The three maps can settle out of order.
+		let at = history.length;
+		while (at && history[at - 1].id > frame.id) at--;
+		history.splice(at, 0, frame);
+		if (history.length > HISTORY) history.shift();
+	}
+
+	return {
+		stage(name) { stage = name; },
+		capture(draw) {
+			if (active || disposed) return draw();
+			const slot = slots.find(s => !s.busy);
+			if (timestamps && !slot) {
+				dropped++;
+				return draw();
+			}
+			const passes: GpuPassSample[] = [];
+			let complete = true;
+			stage = '';
+			function begin(descriptor: GPUComputePassDescriptor | GPURenderPassDescriptor, fallback: string) {
+				const i = passes.length * 2;
+				if (descriptor.timestampWrites || passes.length >= MAX_PASSES) {
+					complete = false;
+					return;
+				}
+				const label = descriptor.label || fallback;
+				const name = stage && stage !== label ? stage + ' / ' + label : label;
+				const sample = { name, draws: 0, indirect: 0, directTriangles: 0, dispatches: 0 };
+				passes.push(sample);
+				const timestampWrites = slot && {
+					querySet: slot.queries, beginningOfPassWriteIndex: i, endOfPassWriteIndex: i + 1
+				};
+				return { sample, timestampWrites };
+			}
+			// Wrap only this device and its new encoders. Never instrument a
+			// second canvas (e.g. the fitting room) on a different device.
+			const previous = Object.getOwnPropertyDescriptor(device, 'createCommandEncoder');
+			const create = device.createCommandEncoder;
+			device.createCommandEncoder = function (desc) {
+				const encoder = create.call(this, desc);
+				const { beginRenderPass, beginComputePass } = encoder;
+				encoder.beginRenderPass = function (descriptor) {
+					const item = begin(descriptor, 'render');
+					if (!item) return beginRenderPass.call(this, descriptor);
+					const pass = beginRenderPass.call(this, { ...descriptor, timestampWrites: item.timestampWrites });
+					observeRender(pass, item.sample);
+					return pass;
+				};
+				encoder.beginComputePass = function (descriptor = {}) {
+					const item = begin(descriptor, 'compute');
+					if (!item) return beginComputePass.call(this, descriptor);
+					const pass = beginComputePass.call(this, { ...descriptor, timestampWrites: item.timestampWrites });
+					const { dispatchWorkgroups, dispatchWorkgroupsIndirect } = pass;
+					pass.dispatchWorkgroups = function (...args) {
+						item.sample.dispatches++;
+						dispatchWorkgroups.apply(this, args);
+					};
+					pass.dispatchWorkgroupsIndirect = function (...args) {
+						item.sample.dispatches++;
+						dispatchWorkgroupsIndirect.apply(this, args);
+					};
+					return pass;
+				};
+				return encoder;
+			};
+			active = true;
+			let result;
+			try {
+				result = draw();
+			} finally {
+				active = false;
+				if (previous) Object.defineProperty(device, 'createCommandEncoder', previous);
+				else Reflect.deleteProperty(device, 'createCommandEncoder');
+			}
+			if (!complete) dropped++;
+			else if (passes.length && !disposed) {
+				const frame = { id: ++serial, passes };
+				if (slot) {
+					slot.busy = true;
+					void timings(device, slot, frame).then(() => record(frame), () => { dropped++; })
+						.finally(() => { slot.busy = false; });
+				} else record(frame);
+			}
+			return result;
+		},
+		snapshot() {
+			return { timestamps, dropped, inFlight: slots.filter(s => s.busy).length, frames: history.slice() };
+		},
+		dispose() {
+			if (disposed) return;
+			disposed = true;
+			history.length = 0;
+			for (const { queries, resolve, read } of slots) {
+				queries.destroy();
+				resolve.destroy();
+				read.destroy();
+			}
+		}
+	};
+}
