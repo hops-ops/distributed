@@ -474,6 +474,8 @@ impl Avatar {
                     n if n.starts_with("Trousers") || n.starts_with("legs_") => {
                         outfit.kit.get(vesper::LEGS) as f32
                     }
+                    // Sewn denim: uv2.y is the distance to a seam.
+                    "coat_4_Shell_Textile" => 32.,
                     n if n.starts_with("coat_") => outfit.kit.get(vesper::COAT) as f32,
                     n if n.contains("_Glow_") => 30.,
                     n if n.contains("_Lens_") => 31.,

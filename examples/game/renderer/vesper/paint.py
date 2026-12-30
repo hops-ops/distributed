@@ -70,6 +70,20 @@ def side(turn, elevation):
     return facing
 
 
+def raised(depth, relief):
+    """The 16-bit depth pass as the 8-bit grey the ControlNet reads, with its relief raised.
+
+    A body's depth in 256 steps leaves about 5 mm to a step, so a seam or a
+    fold vanishes and the model invents its own elsewhere. Raising whatever
+    stands out from the surface around it keeps them where the mesh has them.
+    """
+    grey = depth.astype(np.float32) / 256
+    inside = (depth > 0).astype(np.float32)
+    around = lambda a: cv2.GaussianBlur(a, (0, 0), depth.shape[1] / 170)
+    proud = grey - around(grey) / np.maximum(around(inside), 1e-3)
+    return np.clip(grey + inside * np.clip(relief * proud, -22, 22), 0, 255).astype(np.uint8)
+
+
 def latent(model, image, width, height):
     """Encode an RGB uint8 image the way the pipeline encodes a control."""
     array = ImageUtil.to_array(PIL.Image.fromarray(image))
@@ -167,6 +181,7 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=11)
     parser.add_argument("--steps", type=int, default=8)
     parser.add_argument("--strength", type=float, default=0.8)
+    parser.add_argument("--relief", type=float, default=0, help="raise seams and folds in the depth pass, 12 for cloth")
     parser.add_argument("--until", type=int, default=8, help="steps that follow the depth pass")
     parser.add_argument("--lead", type=int, default=4, help="steps that follow the broad colours painted so far")
     parser.add_argument("--scale", type=float, default=1, help="generate smaller than the shoot")
@@ -206,7 +221,7 @@ if __name__ == "__main__":
         frame = frames[name]
         u, v, part, facing = passes(args.shoot, name)
         depth = cv2.imread(str(args.shoot / f"{name}.depth.png"), cv2.IMREAD_UNCHANGED)
-        depth = cv2.merge([(depth >> 8).astype(np.uint8)] * 3)
+        depth = cv2.merge([raised(depth, args.relief)] * 3)
         # What the mesh already shows from here, and how well it was seen.
         x, y = (u * ATLAS - 0.5).astype(np.float32), (v * ATLAS - 0.5).astype(np.float32)
         skin = part == SKIN
@@ -289,6 +304,7 @@ if __name__ == "__main__":
             "seed": args.seed,
             "steps": args.steps,
             "strength": args.strength,
+            "relief": args.relief,
             "until": args.until,
             "lead": args.lead,
             "template": template,

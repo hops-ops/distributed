@@ -156,8 +156,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         vesper_weave=vesper_cloth(s,kind);
         color*=vesper_weave.albedo;
         // Only a photographed fabric fills a cloth's emissive slot. Its
-        // linear .5 is the dye, as with skin.
-        if EMISSIVE_MAP {color*=2.*vesper_fabric(s);}
+        // linear .5 is the dye, as with skin. Its hues belong to the dye it
+        // was photographed in, so another one takes only its light and dark.
+        if EMISSIVE_MAP {
+            let cloth=vesper_fabric(s);
+            color*=2.*select(vec3(vesper_luma(cloth)),cloth,pigment.w==8.);
+        }
+        // Thread is sewn in after the dye.
+        color=mix(color,vesper_weave.thread.rgb,vesper_weave.thread.a);
     }
     vesper_film=vesper_exposure(s,color,kind);
     return vec4(vesper_film.color,base.a);

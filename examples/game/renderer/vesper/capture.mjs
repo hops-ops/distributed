@@ -39,15 +39,16 @@ export const shoots = {
 	'right-arm': { subject: 'body', span: [0.44, 0.84], wide: 0.36, aside: -0.46, size: [1536, 1536], frames: 2, fov: 30, elevation: [0] },
 	// A garment as worn, for its fabric. wear lists the meshes in frame and
 	// the first entry is the garment's shell: its pixels carry fabric
-	// coordinates. Collar, pockets and stitching are trim and keep their own.
+	// coordinates. Buttons are trim and keep their own.
 	jacket: {
 		subject: 'body',
 		span: [0.5, 1],
 		wide: 0.62,
 		size: [1536, 1536],
-		frames: 16,
+		frames: 8,
 		fov: 30,
-		elevation: [0],
+		// The raised ring sees the shoulders and the yoke, level views graze them.
+		elevation: [0, 40],
 		wear: [/^coat_4_Shell_Textile$/, /^(Face|Body_(0|16))$/, /^Eyes$/, /^Mouth$/, /^coat_4_/, /^Liner_Top_Textile$/, /^Jeans/]
 	}
 };

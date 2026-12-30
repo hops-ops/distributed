@@ -22,6 +22,13 @@ const SHELL_COLORS: [u32; 8] = [
     0x292930, 0x44618a, 0x9b3332, 0x2c5952, 0xb7814e, 0x594271, 0xded8c7, 0x693827,
 ];
 
+/// The dye each coat comes in, worn until the player picks another. Denim is
+/// indigo.
+const SHELL_BASE: [u32; 8] = {
+    let mut dyes = [SHELL_COLORS[0]; 8];
+    dyes[4] = 0x49637a;
+    dyes
+};
 const LEG_BASE: [u32; 7] = [
     ACCENT[0], ACCENT[0], ACCENT[0], 0x29282e, 0x68644b, 0x545762, ACCENT[0],
 ];
@@ -40,7 +47,7 @@ pub fn catalog() -> String {
     let collection: serde_json::Value =
         serde_json::from_str(include_str!("../vesper/collection.json")).expect("Vesper catalog");
     serde_json::json!({
-        "version":2, "heightCm":heights,"legBases":LEG_BASE, "features": FEATURES, "slots": SLOTS, "everyday": EVERYDAY,
+        "version":2, "heightCm":heights,"legBases":LEG_BASE, "shellBases":SHELL_BASE, "features": FEATURES, "slots": SLOTS, "everyday": EVERYDAY,
         "hairBank": HAIR_BANK, "physique":PHYSIQUE, "collection": collection,
         "starters":[starter("Kael"), starter("Lyra")],
         "colors": { "skin": SKINS, "hairColor": HAIR_COLORS, "eyes": IRIS, "dye": COTTON, "trim": ACCENT, "shell": SHELL_COLORS }
@@ -74,6 +81,7 @@ pub fn surface(name: &str) -> f32 {
         _ if name.ends_with("_Knit") => 8.,
         "Tucked_jeans" | "Ankle_jeans" => 9.,
         _ if name.starts_with("Jeans") => 9.,
+        "coat_4_Shell_Textile" => 9.,
         "Scarf_Textile" => 10.,
         "Scarf_Drape" => 14.,
         "Tunic_Textile" | "Sports_top" | "Boxers" | "Training_shorts" => 11.,
@@ -246,6 +254,10 @@ impl Outfit {
             _ if (4.0..=7.0).contains(&surface(name)) => {
                 (color(HAIR_COLOR, HAIR_COLORS), 0xffffff, 2.)
             }
+            // In its own dye a photographed shell also keeps its own hues.
+            _ if name.contains("_Shell_") && self.kit.get(SHELL) == 0 => {
+                (SHELL_BASE[self.kit.get(COAT) as usize], 0x888888, 8.)
+            }
             _ if name.contains("_Shell_") => {
                 (SHELL_COLORS[self.kit.get(SHELL) as usize], 0x888888, 0.)
             }
@@ -403,6 +415,25 @@ mod tests {
             }
             assert_eq!(seen.len(), parts(&doc).count(), "{name} unreachable mesh");
         }
+    }
+
+    #[test]
+    fn denim_comes_in_indigo_and_takes_any_other_dye() {
+        let wearing = |coat, shell| {
+            let outfit = Outfit {
+                look: starter("Kael"),
+                kit: Kit(SHELL.set(COAT.set(EVERYDAY, coat), shell)),
+                physique: 0,
+                stowed: false,
+                close: true,
+            };
+            outfit.pigment(&format!("coat_{coat}_Shell_Textile"))
+        };
+        let [r, _, b, own] = wearing(4, 0);
+        assert!(b > r && own == 8.);
+        assert_eq!(wearing(4, 1), wearing(5, 1));
+        assert_eq!(wearing(4, 1)[3], 0.);
+        assert_ne!(wearing(5, 0), wearing(4, 0));
     }
 
     #[test]

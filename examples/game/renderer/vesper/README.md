@@ -104,12 +104,15 @@ views) sit beside the set. The footage itself is not checked in. See the
 
 A fabric set in `vesper/fabric/<model>/<garment>/` puts a photograph on the
 shell of one garment, named as its meshes are: `coat_4` is the denim jacket
-and `coat_4_Shell_Textile` its shell. Collar, pockets and stitching are trim
-and stay as they are. The set is
-again one `albedo.jpg` with no colour of its own: linear 0.5 leaves the dye
-alone, darker is a crease or a seam, paler is wear. The dye stays in the
-vertex colours and the weave in its tile, so every colour of the garment
-wears the same photograph.
+and `coat_4_Shell_Textile` its shell: every piece cut from the garment's own
+cloth. Buttons and buckles stay as they are. The set is again one
+`albedo.jpg` with the dye divided out: linear 0.5 leaves the dye alone,
+darker is a crease or a seam, paler is wear. The dye stays in the vertex
+colours and the weave in its tile, so every colour of the garment wears the
+same photograph. In the garment's own dye (the first choice in the creator,
+`SHELL_BASE` in [`wardrobe.rs`](../src/wardrobe.rs)) the photograph's hues
+count too: indigo fades toward grey, not toward white. Another dye takes only
+its light and dark, since the blue in it was the indigo's.
 
 Garments have no atlas. The photograph lies on a chart worked out from the
 rest position each vertex already carries: the trunk unrolls about the spine
@@ -123,14 +126,41 @@ frame, the garment first:
 
 ```sh
 node vesper/capture.mjs jacket kael deps shoots
-uv run vesper/paint.py shoots/kael/jacket footage/jacket vesper/fabric/kael/coat_4/jacket.txt --until 5 --every 2
-uv run vesper/bake.py vesper/fabric/kael/coat_4 shoots/kael/jacket=footage/jacket --size 2048 --bare 50 --grey
+uv run vesper/paint.py shoots/kael/jacket footage/jacket vesper/fabric/kael/coat_4/jacket.txt --until 7 --relief 12
+uv run vesper/bake.py vesper/fabric/kael/coat_4 shoots/kael/jacket=footage/jacket --size 2048 --bare 50
 ```
 
 `--bare 50` takes the median as the dye, since cloth fades paler and creases
 darker about it. Skin keeps the default, where nothing is brighter than bare
-skin. `--grey` keeps the lightness alone: the hue of the footage would tint
-whatever dye the game puts on.
+skin. `--relief 12` raises seams and folds in the depth pass. They stand a
+few millimetres proud and eight bits of depth lose them, so without it the
+model sews its own jacket over the mesh's. `--grey` keeps the lightness alone,
+for a garment with no dye of its own.
+
+## A garment cut from a pattern
+
+[The trucker jacket](trucker.mjs) is cut as a tailor cuts one, unlike the
+wrapped shells in [streetwear](streetwear.mjs). It starts from slices of the
+body (`figure` in [patterns](patterns.mjs)): cloth lies on the chest and the
+shoulder blades and spans the hollows between them and the waistband. Large
+folds are part of that surface. Each piece is a panel between seam curves
+drawn on it, so whatever is sewn on follows the folds:
+
+- A side of a panel is a `lap`, raised by the seam allowance under it, a
+  `free` edge that turns around and shows its inside, or goes `under` the
+  neighbour's lap. That gives cloth its thickness without a second shell.
+- The panels carry the distance to the nearest seam, exported in the second
+  half of TEXCOORD_2. [The cloth shader](../src/render/avatar/cloth.wgsl)
+  draws topstitching, puckers and worn edges from it, in the creator and up
+  close only. Thread is added after the dye, so it stays copper on every
+  colour.
+- Skin weights are averaged from the body within a few centimetres. The
+  collar stays with the shoulders when the head turns, and the bottom of the
+  armhole with the ribs when an arm moves.
+
+One mesh in one cloth holds all of it, thinned to 21,000 triangles. Both
+models get theirs from the same code: seams are placed by the wearer's own
+shoulders, neck and hips.
 
 ## Materials and secondary motion
 
@@ -247,8 +277,9 @@ Swimming, diving and rowing retain their own movement rules.
 - [The baker](wardrobe.mjs) cuts garments on both rest bodies and splits
   the body and tunic lining at triangle boundaries. Opaque layers hide
   covered triangles. The sport top and boxers provide base coverage.
-  [Streetwear](streetwear.mjs) includes fitted linings, short and long
-  sleeves, a sleeveless vest, jackets and a pullover. An open jacket can
+  [Streetwear](streetwear.mjs) and [the denim jacket](trucker.mjs) include
+  fitted linings, short and long sleeves, a sleeveless vest, jackets and a
+  pullover. An open jacket can
   show the top color. Remove it to see the full garment and print.
   A sleeve takes its section from the arm inside it: the convex outline
   of each slice of the arm, plus the garment's own clearance. Under a

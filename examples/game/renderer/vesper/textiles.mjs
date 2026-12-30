@@ -160,8 +160,8 @@ export function textiles(ctx, name) {
 		const name = mesh.name;
 		const athletic = /^(Training_shorts|Boxers|Sports_top)$/.test(name);
 		const tee = name === 'Crew neck T-shirt' || name.endsWith('_Knit');
-		const denim = /^(Jeans|Tucked_jeans|Ankle_jeans)/.test(name);
-		const woven = /_Textile$/.test(name);
+		const denim = /^(Jeans|Tucked_jeans|Ankle_jeans|coat_4_Shell)/.test(name);
+		const woven = !denim && /_Textile$/.test(name);
 		const added =
 			/^(?:shirt|legs|feet|coat|neck|waist|arms|shoulders|shield|sword|glasses)_/.test(name) ||
 			name.startsWith('Trousers') ||
@@ -182,7 +182,7 @@ export function textiles(ctx, name) {
 		)
 			continue;
 		const g = mesh.geometry,
-			{ position, normal } = g.attributes;
+			{ position, normal, seam } = g.attributes;
 		const edge = tee ? shapeShirt(g, width, height) : [];
 		const uv = [],
 			chart = [],
@@ -195,7 +195,8 @@ export function textiles(ctx, name) {
 			// A canonical rest chart travels through all skinning and
 			// wardrobe changes. It also keeps wear off the opposite side.
 			chart.push(x, y);
-			let border = 0.06;
+			// A cut garment knows how far each point is from a seam.
+			let border = seam ? seam.getX(i) : 0.06;
 			for (const q of edge) border = Math.min(border, p.distanceTo(q));
 			depth.push(z, border);
 			uv.push(x + 0.35 * z, y);
@@ -203,6 +204,7 @@ export function textiles(ctx, name) {
 		}
 		g.setAttribute('uv1', new T.Float32BufferAttribute(chart, 2));
 		g.setAttribute('uv2', new T.Float32BufferAttribute(depth, 2));
+		g.deleteAttribute('seam');
 		if (!g.attributes.uv || tee || woven) {
 			g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
 			g.deleteAttribute('tangent');
