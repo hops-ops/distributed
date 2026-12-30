@@ -161,8 +161,9 @@ Paths under the workspace target directory stay out of version control.
   The live game never waits for timestamp slots. Only this offline
   benchmark waits to avoid losing the costliest frames.
 - Check the [SDK measurement definitions](../../../../js/README.md#profiling-webgpu-frames)
-  before interpreting memory, uploads or triangles. Indirect draw counts
-  are separate. Compare multiple runs on an idle adapter before drawing
+  before interpreting memory, uploads or triangles. Direct and indirect
+  counts are separate. The latter use the GPU's actual argument buffers
+  after instance culling. Compare multiple runs on an idle adapter before drawing
   conclusions about frame rate.
 
 ## Inspect and verify

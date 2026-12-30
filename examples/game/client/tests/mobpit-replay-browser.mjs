@@ -138,6 +138,9 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		assert.equal(await player.locator('#scene').inputValue(), '');
 		await player.locator('#play').click();
 		await ready(player, take.frames.length);
+		const geometry = await player.evaluate(() => window.replay.graphics().work);
+		console.log('average triangles', { direct: geometry.directTriangles, indirect: geometry.indirectTriangles });
+		assert.ok(geometry.directTriangles > 0 && geometry.indirectTriangles > 0);
 		await player.getByRole('button', { name: 'Counters' }).click();
 		await player.locator('#counters').getByText('Geometry', { exact: true }).waitFor();
 		assert.ok(await player.locator('#passes').isHidden());

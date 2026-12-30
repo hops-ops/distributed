@@ -15,6 +15,8 @@ export interface GpuPassSample {
 	indirect: number;
 	/** Assumes triangle lists. Does not count indirect commands. */
 	directTriangles: number;
+	/** GPU-determined triangle lists. Present only when every indirect draw in this pass was readable. */
+	indirectTriangles?: number;
 	dispatches: number;
 }
 
@@ -90,15 +92,33 @@ export async function mountWithGpuTiming<T>(mount: () => Promise<T>): Promise<T>
 
 const MAX_PASSES = 256;
 const HISTORY = 120;
-const BYTES = MAX_PASSES * 16;
+const TIMING_BYTES = MAX_PASSES * 16;
+const MAX_INDIRECT = 64;
+const DRAW_BYTES = 8;
 
-function makeSlot(device: GPUDevice) {
-	const queries = device.createQuerySet({ type: 'timestamp', count: MAX_PASSES * 2 });
-	const resolve = device.createBuffer({
-		size: BYTES, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC
-	});
-	const read = device.createBuffer({ size: BYTES, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-	return { queries, resolve, read, busy: false };
+function makeSlot(device: GPUDevice, timestamps: boolean) {
+	const clock = timestamps ? {
+		queries: device.createQuerySet({ type: 'timestamp', count: MAX_PASSES * 2 }),
+		resolve: device.createBuffer({
+			size: TIMING_BYTES, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC
+		})
+	} : undefined;
+	const offset = clock ? TIMING_BYTES : 0;
+	let buffer: GPUBuffer | undefined;
+	return {
+		clock, offset, busy: false,
+		// A counter-only profile without readable draws requires no buffers.
+		get read() {
+			return buffer ??= device.createBuffer({
+				size: offset + DRAW_BYTES * MAX_INDIRECT, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
+			});
+		},
+		dispose() {
+			clock?.queries.destroy();
+			clock?.resolve.destroy();
+			buffer?.destroy();
+		}
+	};
 }
 
 type Slot = ReturnType<typeof makeSlot>;
@@ -142,22 +162,40 @@ function measure(frame: GpuFrameSample, ticks: BigUint64Array) {
 	frame.passMs = Number(total) / 1e6;
 }
 
-async function timings(device: GPUDevice, slot: Slot, frame: GpuFrameSample) {
+async function readback(device: GPUDevice, slot: Slot, frame: GpuFrameSample, draws: GpuPassSample[]) {
 	const count = frame.passes.length;
-	const encoder = device.createCommandEncoder({ label: 'frame profiler' });
-	encoder.resolveQuerySet(slot.queries, 0, count * 2, slot.resolve, 0);
-	encoder.copyBufferToBuffer(slot.resolve, 0, slot.read, 0, count * 16);
-	device.queue.submit([encoder.finish()]);
-	await slot.read.mapAsync(GPUMapMode.READ, 0, count * 16);
+	const { clock, read, offset } = slot;
+	if (clock) {
+		const encoder = device.createCommandEncoder({ label: 'frame profiler' });
+		encoder.resolveQuerySet(clock.queries, 0, count * 2, clock.resolve, 0);
+		encoder.copyBufferToBuffer(clock.resolve, 0, read, 0, count * 16);
+		device.queue.submit([encoder.finish()]);
+	}
+	const length = draws.length ? offset + DRAW_BYTES * draws.length : count * 16;
+	await read.mapAsync(GPUMapMode.READ, 0, length);
 	try {
-		const ticks = new BigUint64Array(slot.read.getMappedRange(0, count * 16));
-		measure(frame, ticks);
+		const data = read.getMappedRange(0, length);
+		if (clock) measure(frame, new BigUint64Array(data, 0, count * 2));
+		if (draws.length) {
+			const args = new Uint32Array(data, offset, draws.length * 2);
+			const totals = new Map<GpuPassSample, { commands: number; triangles: number }>();
+			for (const [i, sample] of draws.entries()) {
+				const sum = totals.get(sample) ?? { commands: 0, triangles: 0 };
+				sum.commands++;
+				sum.triangles += Math.floor(args[i * 2] / 3) * args[i * 2 + 1];
+				totals.set(sample, sum);
+			}
+			for (const [sample, sum] of totals) {
+				if (sample.indirect === sum.commands) sample.indirectTriangles = sum.triangles;
+			}
+		}
 	} finally {
-		slot.read.unmap();
+		read.unmap();
 	}
 }
 
-function observeRender(pass: GPURenderPassEncoder, sample: GpuPassSample) {
+function observeRender(encoder: GPUCommandEncoder, pass: GPURenderPassEncoder, sample: GpuPassSample,
+	slot: Slot, draws: GpuPassSample[]) {
 	const { draw, drawIndexed, drawIndirect, drawIndexedIndirect } = pass;
 	pass.draw = function (...args) {
 		sample.draws++;
@@ -169,15 +207,36 @@ function observeRender(pass: GPURenderPassEncoder, sample: GpuPassSample) {
 		sample.directTriangles += Math.floor(args[0] / 3) * (args[1] ?? 1);
 		drawIndexed.apply(this, args);
 	};
-	pass.drawIndirect = function (...args) {
+	// The first two words of both indirect commands are vertex/index count
+	// and instance count. Copy at pass end, before another pass can reuse
+	// the argument buffer. The slot maps once alongside the timestamps.
+	let pending: [GPUBuffer, number][] | undefined;
+	function indirect(buffer: GPUBuffer, offset: number) {
 		sample.draws++;
 		sample.indirect++;
+		if (!buffer || !(buffer.usage & GPUBufferUsage.COPY_SRC) ||
+			draws.length + (pending?.length ?? 0) >= MAX_INDIRECT) return;
+		if (!pending) {
+			const copies = pending = [] as [GPUBuffer, number][];
+			const end = pass.end;
+			pass.end = function () {
+				end.call(this);
+				for (const [src, at] of copies) {
+					if (draws.length === MAX_INDIRECT) break;
+					encoder.copyBufferToBuffer(src, at, slot.read, slot.offset + DRAW_BYTES * draws.length, DRAW_BYTES);
+					draws.push(sample);
+				}
+			};
+		}
+		pending.push([buffer, offset]);
+	}
+	pass.drawIndirect = function (...args) {
 		drawIndirect.apply(this, args);
+		indirect(...args);
 	};
 	pass.drawIndexedIndirect = function (...args) {
-		sample.draws++;
-		sample.indirect++;
 		drawIndexedIndirect.apply(this, args);
+		indirect(...args);
 	};
 }
 
@@ -190,7 +249,7 @@ export function profileGpuPasses(canvas: HTMLCanvasElement, historySize = HISTOR
 	const device = canvas.getContext('webgpu')?.getConfiguration()?.device;
 	if (!device || !Object.isExtensible(device)) return;
 	const timestamps = device.features.has('timestamp-query');
-	const slots = timestamps ? Array.from({ length: 3 }, () => makeSlot(device)) : [];
+	const slots = Array.from({ length: 3 }, () => makeSlot(device, timestamps));
 	const resources = trackResources(device);
 	const limit = Number.isFinite(historySize) ? Math.min(600, Math.max(1, Math.floor(historySize))) : HISTORY;
 	const history: GpuFrameSample[] = [];
@@ -208,17 +267,18 @@ export function profileGpuPasses(canvas: HTMLCanvasElement, historySize = HISTOR
 
 	return {
 		stage(name) { stage = name; },
-		canCapture() { return !disposed && !active && (!timestamps || slots.some(s => !s.busy)); },
+		canCapture() { return !disposed && !active && slots.some(s => !s.busy); },
 		capture(draw, completeFrame) {
 			if (active || disposed) return draw();
 			const slot = slots.find(s => !s.busy);
-			if (timestamps && !slot) {
+			if (!slot) {
 				dropped++;
 				const result = draw();
 				serial++;
 				return result;
 			}
 			const passes: GpuPassSample[] = [];
+			const draws: GpuPassSample[] = [];
 			let complete = true;
 			stage = '';
 			function begin(descriptor: GPUComputePassDescriptor | GPURenderPassDescriptor, fallback: string) {
@@ -231,8 +291,8 @@ export function profileGpuPasses(canvas: HTMLCanvasElement, historySize = HISTOR
 				const name = stage && stage !== label ? stage + ' / ' + label : label;
 				const sample = { name, draws: 0, indirect: 0, directTriangles: 0, dispatches: 0 };
 				passes.push(sample);
-				const timestampWrites = slot && {
-					querySet: slot.queries, beginningOfPassWriteIndex: i, endOfPassWriteIndex: i + 1
+				const timestampWrites = slot?.clock && {
+					querySet: slot.clock.queries, beginningOfPassWriteIndex: i, endOfPassWriteIndex: i + 1
 				};
 				return { sample, timestampWrites };
 			}
@@ -247,7 +307,7 @@ export function profileGpuPasses(canvas: HTMLCanvasElement, historySize = HISTOR
 					const item = begin(descriptor, 'render');
 					if (!item) return beginRenderPass.call(this, descriptor);
 					const pass = beginRenderPass.call(this, { ...descriptor, timestampWrites: item.timestampWrites });
-					observeRender(pass, item.sample);
+					observeRender(encoder, pass, item.sample, slot, draws);
 					return pass;
 				};
 				encoder.beginComputePass = function (descriptor = {}) {
@@ -286,9 +346,9 @@ export function profileGpuPasses(canvas: HTMLCanvasElement, historySize = HISTOR
 					frame.uploadedBytes = resources.stats.uploadedBytes - bytes;
 					frame.compileCallMs = resources.stats.compileCallMs - creation;
 				}
-				if (slot) {
+				if (slot.clock || draws.length) {
 					slot.busy = true;
-					void timings(device, slot, frame).then(() => record(frame), () => { dropped++; })
+					void readback(device, slot, frame, draws).then(() => record(frame), () => { dropped++; })
 						.finally(() => { slot.busy = false; });
 				} else record(frame);
 			}
@@ -302,11 +362,7 @@ export function profileGpuPasses(canvas: HTMLCanvasElement, historySize = HISTOR
 			disposed = true;
 			history.length = 0;
 			resources?.dispose();
-			for (const { queries, resolve, read } of slots) {
-				queries.destroy();
-				resolve.destroy();
-				read.destroy();
-			}
+			for (const slot of slots) slot.dispose();
 		}
 	};
 }

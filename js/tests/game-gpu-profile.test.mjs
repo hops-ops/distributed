@@ -33,13 +33,14 @@ test('concurrent mounts negotiate timestamps only for supported three-rs devices
 	assert.equal(device.requestDevice, original);
 });
 
-function setup(timestamps, ticks = [100n, 200100n, 200100n, 500100n]) {
+function setup(timestamps, ticks = [100n, 200100n, 200100n, 500100n], copy) {
 	const maps = [];
 	const buffers = [];
 	const device = {
 		features: new Set(timestamps ? ['timestamp-query'] : []),
-		createBuffer() {
+		createBuffer({ size }) {
 			const buffer = {
+				data: new ArrayBuffer(size),
 				destroy() { this.gone = true; },
 				unmap() {},
 				mapAsync() {
@@ -47,7 +48,7 @@ function setup(timestamps, ticks = [100n, 200100n, 200100n, 500100n]) {
 					maps.push({ resolve, reject });
 					return promise;
 				},
-				getMappedRange() { return new BigUint64Array(ticks).buffer; }
+				getMappedRange() { return copy ? this.data : new BigUint64Array(ticks).buffer; }
 			};
 			buffers.push(buffer);
 			return buffer;
@@ -55,9 +56,10 @@ function setup(timestamps, ticks = [100n, 200100n, 200100n, 500100n]) {
 		createQuerySet: () => ({ destroy() {} }),
 		createCommandEncoder() {
 			return {
-				beginRenderPass() { return { draw() {}, drawIndexed() {}, drawIndirect() {} }; },
+				beginRenderPass() { return { draw() {}, drawIndexed() {}, drawIndirect() {}, drawIndexedIndirect() {}, end() {} }; },
 				beginComputePass() { return { dispatchWorkgroups() {} }; },
-				resolveQuerySet() {}, copyBufferToBuffer() {}, finish() {}
+				resolveQuerySet(_queries, _first, count, into) { new BigUint64Array(into.data).set(ticks.slice(0, count)); },
+				copyBufferToBuffer(...args) { copy?.(...args); }, finish() {}
 			};
 		},
 		queue: { submit() {} }
@@ -133,6 +135,50 @@ test('busy slots drop measurements without delaying gameplay or reordering frame
 	await new Promise(setImmediate);
 	assert.deepEqual(profiler.snapshot().frames, []);
 	assert.ok(buffers.every(b => b.gone));
+});
+
+test('indirect draws use the arguments at pass end, with and without GPU clocks', async t => {
+	Object.assign(globalThis, { GPUBufferUsage: { COPY_SRC: 4 }, GPUMapMode: {} });
+	t.after(() => {
+		Reflect.deleteProperty(globalThis, 'GPUBufferUsage');
+		Reflect.deleteProperty(globalThis, 'GPUMapMode');
+	});
+	for (const timed of [false, true]) {
+		function copy(source, offset, destination, start, length) {
+			new Uint8Array(destination.data, start, length).set(new Uint8Array(source.data, offset, length));
+		}
+		const { profiler, device, maps } = setup(timed, [0n, 1n, 2n, 4n, 5n, 6n, 7n, 9n], copy);
+		profiler.capture(() => {
+			const encoder = device.createCommandEncoder();
+			const source = new Uint32Array([0, 0, 10, 5, 0, 0, 0, 18, 4, 0, 0]);
+			const readable = { usage: 4, data: source.buffer };
+			const a = encoder.beginRenderPass({});
+			a.drawIndexedIndirect(readable, 8);
+			a.drawIndirect(readable, 28);
+			a.end();
+			// A later compute pass reuses the same range.
+			source[3] = 0;
+			const b = encoder.beginRenderPass({});
+			b.drawIndexedIndirect(readable, 8);
+			b.end();
+			const c = encoder.beginRenderPass({});
+			c.drawIndirect(readable, 28);
+			c.drawIndirect({ usage: 0 }, 0);
+			c.end();
+			const d = encoder.beginRenderPass({});
+			for (let i = 0; i < 65; i++) d.drawIndirect(readable, 28);
+			d.end();
+		});
+		assert.equal(maps.length, 1);
+		maps[0].resolve();
+		await new Promise(setImmediate);
+		const { frames: [frame], dropped } = profiler.snapshot();
+		assert.equal(dropped, 0);
+		assert.equal(frame.passMs, timed ? 6 / 1e6 : undefined);
+		assert.deepEqual(frame.passes.map(p => p.indirect), [2, 1, 2, 65]);
+		assert.deepEqual(frame.passes.map(p => p.indirectTriangles), [39, 0, undefined, undefined]);
+		profiler.dispose();
+	}
 });
 
 test('overlapping Metal pass windows count once, retain raw timings and exclude gaps', async t => {

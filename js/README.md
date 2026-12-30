@@ -1123,9 +1123,14 @@ game should keep drawing. Only a controlled replay should use
 - `passMs` is the union of GPU pass intervals. Raw `passes[].ms` may
   overlap. `coveredMs` assigns each overlap to the active pass finishing
   first and gives an estimate of each pass's share.
-- `directTriangles` assumes triangle lists and excludes indirect draws.
-  `indirect` counts those commands. Use the game's visibility counters
-  for compacted instance counts.
+- `directTriangles` and `indirectTriangles` assume triangle lists.
+  `indirect` counts indirect draw commands. At the end of a render pass,
+  the profiler copies the first eight bytes of each readable command
+  into the same asynchronous readback slot. It reads up to 64 commands
+  per frame. If any buffer in a pass lacks `COPY_SRC` or the limit is
+  exceeded, the indirect triangle count for that pass stays undefined.
+  These are submitted triangles across passes, including depth draws.
+  They do not measure rasterized pixels. Copies can affect GPU scheduling.
 - `resources` estimates tracked buffer and texture allocations. Destroyed
   resources leave the estimate immediately, other handles on garbage
   collection. Driver padding, caches and physical residency are unknown.

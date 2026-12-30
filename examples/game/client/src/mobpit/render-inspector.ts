@@ -17,6 +17,7 @@ export function passCosts(frames: GpuFrameSample[]) {
 	const passes = new Map<string, { sum: number; draws: number; dispatches: number }>();
 	let writes = 0, compile = 0;
 	let ms = 0, draws = 0, indirect = 0, directTriangles = 0;
+	let indirectTriangles = 0, complete = true;
 	for (const frame of frames) {
 		ms += frame.passMs ?? 0;
 		writes += frame.uploadedBytes ?? 0;
@@ -31,6 +32,8 @@ export function passCosts(frames: GpuFrameSample[]) {
 			draws += pass.draws;
 			indirect += pass.indirect;
 			directTriangles += pass.directTriangles;
+			if (pass.indirect && pass.indirectTriangles === undefined) complete = false;
+			indirectTriangles += pass.indirectTriangles ?? 0;
 		}
 	}
 	const n = frames.length || 1;
@@ -39,6 +42,7 @@ export function passCosts(frames: GpuFrameSample[]) {
 		bytesPerFrame: writes / n, creationMsPerFrame: compile / n,
 		measured, samples: frames.length, ms: measured ? ms / n : undefined,
 		draws: Math.round(draws / n), indirect: Math.round(indirect / n), directTriangles: Math.round(directTriangles / n),
+		indirectTriangles: complete ? Math.round(indirectTriangles / n) : undefined,
 		passes: [...passes].map(([name, p]) => ({
 			name, ms: measured ? p.sum / n : undefined, draws: p.draws / n, dispatches: p.dispatches / n
 		})).sort((a, b) => (b.ms ?? b.draws) - (a.ms ?? a.draws))
@@ -92,7 +96,8 @@ export function inspectRenderer(view: InstrumentedView, canvas: HTMLCanvasElemen
 			text.push((c.ms === undefined ? 'GPU time unavailable' : c.ms.toFixed(2) + ' ms in passes') +
 				' · ' + c.samples + ' samples · ' + dropped + ' dropped');
 			text.push(c.draws + ' draws · ' + c.indirect + ' indirect · ' + textures + ' textures');
-			text.push(c.directTriangles.toLocaleString() + ' direct triangles');
+			text.push(c.directTriangles.toLocaleString() + ' direct triangles' +
+				(c.indirect && c.indirectTriangles !== undefined ? ' · ' + c.indirectTriangles.toLocaleString() + ' indirect' : ''));
 			if (resources) {
 				const { bufferBytes, textureBytes, peakBytes, pipelines, slowCalls, longestCallMs } = resources;
 				text.push('Est. ' + ((bufferBytes + textureBytes) / 1048576).toFixed(1) + ' MiB tracked · ' +

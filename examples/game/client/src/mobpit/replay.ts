@@ -125,7 +125,7 @@ function counters() {
 
 // Asking Rust for exact cluster occupancy scans the submitted bounds.
 // Pay for that only when this panel is visible, or on an explicit snapshot.
-function showCounters() {
+function showCounters(costs: ReturnType<typeof passCosts>) {
 	const { surface, film, temporal, lights, visibility } = counters();
 	const nodes: HTMLElement[] = [];
 	function row(label: string, value: string | number) {
@@ -161,6 +161,8 @@ function showCounters() {
 		}
 		if (visibility[14]) row('Rooms pending', visibility[14]);
 	}
+	if (costs.directTriangles) row('Direct triangles', costs.directTriangles);
+	if (costs.indirect) row('Indirect triangles', costs.indirectTriangles ?? 'Unavailable');
 	if (surface[0]) row('Textures', surface[0]);
 	el('counters').replaceChildren(...nodes);
 }
@@ -187,7 +189,7 @@ function report() {
 		((resources.bufferBytes + resources.textureBytes) / 1048576).toFixed(1) + ' MiB';
 	el('writes').textContent = !resources ? '—' : (costs.bytesPerFrame / 1024).toFixed(0) + ' KiB';
 	el('resolution').textContent = canvas.width + ' × ' + canvas.height;
-	if (!el('counters').hidden) return showCounters();
+	if (!el('counters').hidden) return showCounters(costs);
 	const nodes = costs.passes.slice(0, 9).map(p => {
 		const row = document.createElement('div');
 		const value = document.createElement('span');

@@ -168,6 +168,9 @@ function select(index) {
 	metric('Draws / frame', (_, w) => w?.draws, 0);
 	metric('Indirect draws', (_, w) => w?.indirect, 0);
 	metric('Direct triangles', (_, w) => w?.directTriangles, 0);
+	if (pair.some(r => r.graphics.work?.indirect)) {
+		metric('Indirect triangles', (_, w) => w?.indirectTriangles, 0);
+	}
 	metric('Writes · KiB/frame', (_, w) => w?.bytesPerFrame / 1024, 0);
 	metric('Peak · MiB', r => r.graphics.resources?.peakBytes / 1048576, 1);
 	if (pair.every(r => r.binary)) {
