@@ -383,6 +383,7 @@ fn patient_gateway() -> distributed::gateway::native::NativeOptions {
     let mut options = distributed::gateway::native::NativeOptions::new("http://public.invalid");
     options.limits.response_header_timeout = HUNG;
     options.limits.read_timeout = HUNG;
+    options.limits.idle_timeout = HUNG;
     options
 }
 
@@ -3366,11 +3367,13 @@ on_each_dialect! {
         a_quiet_subscriber_gets_the_next_change_remote,
         a_stalled_process_keeps_its_quiet_upstream,
         an_origin_that_gives_the_gateway_up_resets_every_subscriber,
+        an_upstream_gone_silent_resets_every_subscriber,
         an_upstream_socket_reset_resets_every_subscriber,
         an_origin_close_frame_resets_every_subscriber,
         an_upstream_error_frame_resets_every_subscriber,
         an_upstream_that_completes_completes_every_subscriber,
         a_failed_origin_execution_resets_every_subscriber,
+        a_vanished_client_releases_its_shared_read,
     };
     projected_query_emits_exact_record_and_index_revisions_without_key_leaks,
     count_only_aggregate_emits_no_unselected_node_record_evidence,

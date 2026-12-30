@@ -8,6 +8,7 @@ use crate::gateway::{
     graphql::ws::{self, ClientFrame, Operations, ServerFrame, WsProtocol},
     BindingKind, Forwarding, GraphqlCapabilities, GraphqlExecutor,
 };
+use crate::graphql::http::Heartbeat;
 use axum::{
     body::Bytes,
     extract::ws::{Message, WebSocket},
@@ -101,7 +102,10 @@ impl Execution {
                             .send(Upstream::Text(subscribe.to_string().into()))
                             .await
                             .map_err(|_| "upstream subscribe failed")?;
-                        Ok(origin_stream(socket))
+                        Ok(origin_stream(
+                            socket,
+                            execution.inner.options.limits.idle_timeout,
+                        ))
                     }
                 }
             }
@@ -208,40 +212,54 @@ async fn connect(
     .map_err(|_| "upstream admission timed out")??;
     Ok(socket)
 }
-fn origin_stream(socket: OriginSocket) -> LiveSource {
-    futures_util::stream::unfold(socket, |mut socket| async move {
+fn origin_stream(socket: OriginSocket, idle_timeout: Duration) -> LiveSource {
+    let heartbeat = Heartbeat::new(idle_timeout);
+    let (sink, stream) = socket.split();
+    let origin = (sink, heartbeat.listen(stream), heartbeat);
+    futures_util::stream::unfold(origin, |mut origin| async move {
+        let (sink, stream, heartbeat) = &mut origin;
         loop {
-            match socket.next().await {
+            let message = tokio::select! {
+                message = stream.next() => message,
+                alive = heartbeat.due() => {
+                    if !alive {
+                        return Some((Err("upstream is silent".into()), origin));
+                    }
+                    let _ = sink.send(Upstream::Ping(Bytes::new())).await;
+                    continue;
+                }
+            };
+            match message {
                 Some(Ok(Upstream::Text(text))) => {
                     let Ok(value) = serde_json::from_str(&text) else {
-                        return Some((Err("invalid upstream frame".into()), socket));
+                        return Some((Err("invalid upstream frame".into()), origin));
                     };
                     match ws::decode_server(value) {
                         ServerFrame::Next { id, payload } if id == UPSTREAM => {
-                            return Some((Ok(payload), socket))
+                            return Some((Ok(payload), origin))
                         }
                         ServerFrame::Complete { id } if id == UPSTREAM => return None,
                         ServerFrame::Error { .. } => {
-                            return Some((Err("upstream operation failed".into()), socket))
+                            return Some((Err("upstream operation failed".into()), origin))
                         }
                         ServerFrame::Ping(payload) => {
                             let pong = ws::pong(payload).to_string();
-                            let _ = socket.send(Upstream::Text(pong.into())).await;
+                            let _ = sink.send(Upstream::Text(pong.into())).await;
                         }
                         _ => {}
                     }
                 }
                 Some(Ok(Upstream::Ping(data))) => {
-                    let _ = socket.send(Upstream::Pong(data)).await;
+                    let _ = sink.send(Upstream::Pong(data)).await;
                 }
                 Some(Ok(Upstream::Pong(_))) => {}
                 Some(Ok(Upstream::Close(_))) | None => {
                     return Some((
                         Err("upstream disconnected before operation completion".into()),
-                        socket,
+                        origin,
                     ));
                 }
-                _ => return Some((Err("upstream stream failed".into()), socket)),
+                _ => return Some((Err("upstream stream failed".into()), origin)),
             }
         }
     })
@@ -406,7 +424,9 @@ async fn client_loop(
     proxy::strip_hop_headers(&mut parts.headers);
     let parts = Arc::new(parts);
     let write_timeout = execution.inner.options.limits.read_timeout;
-    let (mut sink, mut stream) = client.split();
+    let mut heartbeat = Heartbeat::new(execution.inner.options.limits.idle_timeout);
+    let (mut sink, stream) = client.split();
+    let mut stream = heartbeat.listen(stream);
     let (out, mut output) = mpsc::channel::<serde_json::Value>(32);
     let (close, mut closed) = watch::channel(false);
     let mut operations = Operations::<Operation>::default();
@@ -476,6 +496,12 @@ async fn client_loop(
                     Message::Binary(_) => break,
                 };
                 if !matches!(tokio::time::timeout(write_timeout, sink.send(reply)).await, Ok(Ok(()))) {
+                    break;
+                }
+            }
+            alive = heartbeat.due() => {
+                let ping = sink.send(Message::Ping(Bytes::new()));
+                if !alive || !matches!(tokio::time::timeout(write_timeout, ping).await, Ok(Ok(()))) {
                     break;
                 }
             }

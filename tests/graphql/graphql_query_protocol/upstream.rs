@@ -26,6 +26,8 @@ const IDLE: Duration = Duration::from_millis(300);
 enum Cut {
     /// Nothing sent to the far end arrives any more.
     Deaf,
+    /// Nothing arrives at either end any more, and neither is told.
+    Silent,
     /// A TCP reset.
     Reset,
     /// The far end sends this WebSocket frame: its opcode and payload.
@@ -84,6 +86,7 @@ impl Link {
                 Ok(cut) = cuts.recv() => if websocket {
                     match cut {
                         Cut::Deaf => deaf = true,
+                        Cut::Silent => std::future::pending().await,
                         Cut::Reset => return near.set_zero_linger().unwrap(),
                         Cut::Frame(opcode, payload) => {
                             let head = [0x80 | opcode, payload.len() as u8];
@@ -180,7 +183,8 @@ impl Shared {
         }
         .build()
         .unwrap();
-        let options = patient_gateway();
+        let mut options = patient_gateway();
+        options.limits.idle_timeout = IDLE;
         let gateway = serve(
             NativeGateway::new(
                 config,
@@ -384,6 +388,11 @@ pub async fn an_origin_that_gives_the_gateway_up_resets_every_subscriber(db: Db)
     assert_cut_is_told(db, Cut::Deaf, reset).await;
 }
 
+/// Each side is alive, and neither hears the other.
+pub async fn an_upstream_gone_silent_resets_every_subscriber(db: Db) {
+    assert_cut_is_told(db, Cut::Silent, reset).await;
+}
+
 pub async fn an_upstream_socket_reset_resets_every_subscriber(db: Db) {
     assert_cut_is_told(db, Cut::Reset, reset).await;
 }
@@ -419,4 +428,16 @@ pub async fn a_failed_origin_execution_resets_every_subscriber(db: Db) {
         rename_causal_table(repository, "causal_query_views_away", "causal_query_views").await;
     };
     assert_told(&shared, fail, reset).await;
+}
+
+/// A client that vanished without closing its connection.
+pub async fn a_vanished_client_releases_its_shared_read(db: Db) {
+    let shared = Shared::new(db, true).await;
+    let link = Link::to(&shared.gateway).await;
+    let mut client = Client::connect(&link.near.origin).await;
+    client.subscribe("vanished").await;
+    client.assert_shows("vanished", "causal row").await;
+    assert_eq!(shared.live(), (1, 1, 1));
+    link.cuts.send(Cut::Silent).unwrap();
+    reaches("nothing serves nobody", || shared.live(), (0, 0, 0)).await;
 }
