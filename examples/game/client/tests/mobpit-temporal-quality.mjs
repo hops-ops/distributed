@@ -1,0 +1,155 @@
+/**
+ * Run `node tests/mobpit-temporal-quality.mjs [off native upscale]` after
+ * building the renderer. Each output line is JSON. Pixel reads deliberately
+ * serialize the GPU, so use the separate perf replay to measure throughput.
+ */
+import assert from 'node:assert/strict';
+import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
+import { scenes } from '../src/mobpit/replay-scenes.ts';
+import { evaluateRenderer } from './helpers/temporal-browser.mjs';
+
+const modes = ['off', 'native', 'upscale'];
+const selected = process.argv.slice(2);
+for (const mode of selected.length ? selected : modes) {
+	assert.ok(modes.includes(mode), mode);
+	const result = await evaluateRenderer(600, 400, measure, { mode, meadow: scenes.meadow, ...PIT_WORLD });
+	assert.ok(result.triangles > 0, 'the meadow must contain grass');
+	assert.deepEqual(result.output, [600, 400]);
+	assert.deepEqual(result.scene, mode === 'upscale' ? [450, 300] : result.output);
+	if (mode !== 'off') assert.ok(result.displacement.pixels > 0, 'the hero must expose visible ground');
+	console.log(JSON.stringify({ mode, ...result }));
+}
+
+async function measure({ mode, meadow, defaultSeed, roomSize }) {
+	const { default: init, PitRenderer } = await import('/mobpit_renderer.js');
+	await init();
+	const canvas = document.querySelector('canvas');
+	const r = await PitRenderer.mount(canvas, true, 0, false, undefined, mode, 2);
+	const device = canvas.getContext('webgpu').getConfiguration().device;
+	const { vendor, architecture } = device.adapterInfo;
+	const { width, height } = canvas;
+	const body = async name => new Uint8Array(await (await fetch('/vesper/' + name + '.glb')).arrayBuffer());
+	r.setAvatars(await body('kael'), await body('lyra'));
+	const [rx, ry, hour, weather, distance] = meadow;
+	const hero = { k: 'hero', kind: 'player', mine: true, rx, ry, x: -14.5, y: 9.6, z: 1.36,
+		avatar: 1, hp: 100, interest: 1, look: 818113699, gear: 26 };
+	const start = hero.x;
+	const follow = () => r.setFollow(rx * roomSize + start, hero.z + 1.2, ry * roomSize + hero.y, 3000);
+	const camera = (offset = 0) => r.setCamera(2.85 + offset - Math.PI / 2, Math.PI / 2 - 0.32, distance);
+	const sync = (dt = 0) => r.sync(JSON.stringify([hero]), dt);
+	const read = async () => {
+		await device.queue.onSubmittedWorkDone();
+		const data = await r.readback();
+		const header = new DataView(data.buffer, data.byteOffset, 8);
+		if (header.getUint32(0, true) !== width || header.getUint32(4, true) !== height) throw Error('size changed');
+		return data.subarray(8);
+	};
+	const hold = async count => {
+		for (let i = 1; i <= count; i++) {
+			r.render(0);
+			if (i % 5 === 0) await device.queue.onSubmittedWorkDone();
+		}
+	};
+
+	// Score a whole 32-sample Halton cycle. Report both luma variation
+	// and detail so simple blurring cannot look like a free improvement.
+	async function motion(step) {
+		let previous, before;
+		let change = 0, acceleration = 0, contrast = 0, count = 0;
+		for (let i = 0; i < 40; i++) {
+			camera(i * step);
+			r.render(0);
+			const rgba = await read(), frame = new Uint8Array(width * height);
+			for (let y = 2; y < height - 2; y++) {
+				for (let x = 2; x < width - 2; x++) {
+					const p = x + y * width, j = 4 * p;
+					const value = (54 * rgba[j] + 183 * rgba[j + 1] + 19 * rgba[j + 2]) >> 8;
+					frame[p] = value;
+					if (i < 8 || x === 2 || y === 2) continue;
+					change += Math.abs(value - previous[p]);
+					acceleration += Math.abs(value - 2 * previous[p] + before[p]);
+					contrast += Math.abs(value - frame[p - 1]) + Math.abs(value - frame[p - width]);
+					count++;
+				}
+			}
+			before = previous;
+			previous = frame;
+		}
+		return { meanAbsChange: change / count, meanAbsSecond: acceleration / count, contrast: contrast / (2 * count) };
+	}
+
+	// Jump the avatar 75 cm sideways while keeping the lens fixed. Project
+	// each residual colour onto the difference between settled poses. Zero
+	// means no old colour remains on that axis, one means the entire pose.
+	async function displacement() {
+		const pose = offset => { hero.x = start + offset; follow(); camera(); sync(); r.render(0); };
+		const reference = async () => {
+			const avg = new Float32Array(4 * width * height);
+			for (let i = 0; i < 8; i++) {
+				r.render(0);
+				const frame = await read();
+				for (let j = 0; j < frame.length; j++) avg[j] += frame[j] / 8;
+			}
+			return avg;
+		};
+		pose(0);
+		await hold(58);
+		const a = await reference();
+		pose(0.75);
+		const samples = [];
+		for (let index = 1; index <= 16; index++) {
+			if (index > 1) r.render(0);
+			if ([1, 2, 4, 8, 16].includes(index)) samples.push({ index, frame: await read(), dot: 0, error: 0 });
+		}
+		await hold(40);
+		const b = await reference();
+
+		// Green marks moving geometry in the inspector. Only score strongly
+		// contrasting pixels covered in pose A and uncovered in pose B.
+		r.setMotionDebug(true);
+		pose(0);
+		const maskA = await read();
+		pose(0.75);
+		const maskB = await read();
+		const covered = (m, j) => m[j + 1] > Math.max(m[j], m[j + 2]) + 35;
+		let pixels = 0, norm = 0;
+		for (let j = 0; j < a.length; j += 4) {
+			if (!covered(maskA, j) || covered(maskB, j)) continue;
+			const difference = [a[j] - b[j], a[j + 1] - b[j + 1], a[j + 2] - b[j + 2]];
+			const squared = difference.reduce((sum, value) => sum + value * value, 0);
+			if (squared < 60 ** 2) continue;
+			norm += squared;
+			pixels++;
+			for (const s of samples) {
+				for (let c = 0; c < 3; c++) {
+					const residual = s.frame[j + c] - b[j + c];
+					s.dot += difference[c] * residual;
+					s.error += Math.abs(residual);
+				}
+			}
+		}
+		return { pixels, frames: samples.map(({ index, dot, error }) =>
+			({ index, oldProjection: dot / norm, meanAbsError: error / (3 * pixels) })) };
+	}
+
+	r.setFocus(defaultSeed, rx, ry);
+	follow();
+	r.setCamera(-Math.PI / 2, 1.34, 4.6);
+	r.worldMode(0, false, false);
+	r.setDaylight(hour, 0.25, 0, false);
+	r.setWeather(weather);
+	r.setGrass(3, 1, 1, true, 0);
+	sync(16);
+	r.render(16);
+	for (let i = 0; i < 5; i++) { sync(); r.render(0); }
+	camera();
+	await hold(41);
+	const result = {
+		vendor, architecture, output: [width, height], scene: Array.from(r.temporalStats()).slice(1, 3),
+		triangles: r.grassStats()[4], fixed: await motion(0), pan: await motion(0.00045),
+		displacement: mode === 'off' ? null : await displacement()
+	};
+	r.dispose();
+	r.free();
+	return result;
+}
