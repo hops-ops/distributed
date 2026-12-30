@@ -132,14 +132,19 @@ exposes motion and stage settings independently of gameplay controls.
    overrides quality changes while retaining camera motion and pixel limits.
 
 The [recording format](../../client/src/mobpit/render-recording.ts) stores
-a bounded sequence of renderer calls, content versions, camera and lens
-state at pose and draw time, display size changes, predicted poses, room
-edits, compact shader selection, wardrobe readiness and which close
-companion meshes were ready at each pose update. It records
-authoritative soil updates separately from mesh changes. For example,
-a slam can use the new ground height before the mesh arrives. A restart
-clears those samples. Earlier takes use the mesh update for both. The viewer
-accepts only known method signatures. A device remount starts a new take.
+renderer calls, content versions, camera and lens state at pose and draw
+time, display sizes, predicted poses, edits and compact shader selection.
+It tracks when the wardrobe and close companion meshes became available.
+
+- The viewer decodes accepted terrain grids before playback, then supplies
+  each one at the same point as the original worker delivery. This keeps
+  preparation off a crossing frame if the worker finished in time.
+- Authoritative soil updates are separate from mesh changes. A slam can
+  use the new ground height before the mesh arrives. A restart clears
+  those samples. Older captures regenerate missing grids locally and use
+  the mesh update for both geometry and soil.
+
+The viewer accepts only known method signatures. A device remount starts a new take.
 The limits are 3,600 frames and 64 MiB. Export does not contact a server.
 Treat files as private game data. They can contain actor identifiers,
 appearance, positions and authored materials. No login credentials or

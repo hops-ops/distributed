@@ -97,6 +97,30 @@ and GPU submission. The packed bytes and rejection counts matched
 on 151 poses at each limit. A further 5,000 randomized native trials
 matched across modes, source order, lens and budget changes.
 
+### Coppercross streets and walls
+
+The [city visibility rules](../../../../distributed_game_three/visibility.md#city-walls-and-covered-ground)
+let 72.8% of the submitted facade triangles in one rainy market view
+and 99.4% in a view outside the Guild Hall use an opaque shader.
+The shadow map kept the entire wall. In two 720p replay pairs with
+world counters, all 24 blocks per scene submitted fewer world triangles
+per frame. The median reductions were 10,640 in the market and 7,680
+in combat. Both added a median five world draws and one pipeline.
+
+Five High pairs per scene measured 900 frames per build with temporal
+sampling off. Both scenes improved in 36 of 60 paired blocks. The
+median paired changes in GPU pass time were −3.4% for market and −3.6%
+for combat. Severe stalls affected the runs. Pooling the individual
+frames yielded higher medians, from 21.9 to 24.0 ms and 17.8 to 19.8 ms.
+The geometry reduction is reliable. A speedup remains unproven.
+
+The largest mean absolute RGB difference across moving and held images
+was 0.000214 out of 255. The market changed by at most two channel
+levels. At most two pixels per combat capture differed by more than five
+levels, with a maximum of 18. In 42 additional views, whole shadow
+spans, caster totals and light counts matched across wet streets, winter
+with native temporal sampling and upscaling.
+
 ### Kestrel Sound
 
 At a fixed 864×486 view, 776 of 2,624 terrain patches and 5,186 of 33,703

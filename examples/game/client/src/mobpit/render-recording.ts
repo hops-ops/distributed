@@ -13,7 +13,7 @@ import { validStyle, type RenderStyle } from './render-quality.ts';
 // unsigned/signed 32-bit, B/b are byte/boolean, and t is a quality tier.
 // f and u encode the cloud profile and byte arrays respectively.
 const calls = {
-	setFocus: 'Iii', setFollow: 'nnnn', setView: 's', setWeather: 'B', setSky: 'IInnnnn',
+	stageTerrain: 'Iiiu', setFocus: 'Iii', setFollow: 'nnnn', setView: 's', setWeather: 'B', setSky: 'IInnnnn',
 	setTint: 'I', setLod: 'b', setReducedMotion: 'b', setFramePixels: 'I',
 	setGrass: 'BnnbB', worldMode: 'Bbb', setDaylight: 'nnnb', setOcean: 'onnnn',
 	setClouds: 'B', setCloudProfile: 'f', setFire: 'ssb', setPlanting: 's',
@@ -182,6 +182,25 @@ function decodeBytes(text: string) {
 	return out;
 }
 
+// A successful worker delivery can avoid synchronous terrain generation
+// during handoff. Decode outside timed frames and keep the original bytes
+// in the JSON so the input digest also covers those heights.
+const grids = new WeakMap<Call, Float32Array>();
+
+function heights(command: Call) {
+	const existing = grids.get(command);
+	if (existing) return existing;
+	const bytes = decodeBytes(command[4] as string);
+	const length = bytes.byteLength / Float32Array.BYTES_PER_ELEMENT;
+	if (length < 4 || !Number.isInteger(length) || !Number.isInteger(Math.sqrt(length))) {
+		throw new Error('Invalid terrain dimensions');
+	}
+	const grid = new Float32Array(bytes.buffer, bytes.byteOffset, length);
+	if (!grid.every(Number.isFinite)) throw new Error('Invalid terrain height');
+	grids.set(command, grid);
+	return grid;
+}
+
 export function recordingFromJson(text: string): RenderRecording {
 	if (text.length > maxRecordingBytes || (text.length > maxRecordingBytes / 3 &&
 		new TextEncoder().encode(text).length > maxRecordingBytes)) throw new Error('Recording exceeds 64 MiB');
@@ -203,6 +222,7 @@ export function recordingFromJson(text: string): RenderRecording {
 		for (const command of frame.commands) {
 			schema(command);
 			checkPacket(command);
+			if (command[0] === 'stageTerrain') heights(command);
 			if (command[0] === 'sync') poses++;
 		}
 		if (frame.syncCameras !== undefined && (!Array.isArray(frame.syncCameras) ||
@@ -280,6 +300,11 @@ export function captureView(view: CameraSource, options: CaptureOptions, canvas:
 			// Only persist changes, never the worker payload or its clock.
 			const mask = before ? view.companionReady?.() : undefined;
 			const result = invoke.apply(view, args);
+			if (name === 'stageTerrain') {
+				if (!result) return result;
+				const grid = args[3];
+				if (grid instanceof Float32Array) args[3] = new Uint8Array(grid.buffer, grid.byteOffset, grid.byteLength);
+			}
 			if (mask !== undefined && mask !== ready && !reason) {
 				pending.push(['setCompanionReady', mask]);
 				ready = mask;
@@ -360,7 +385,7 @@ export function playFrame(view: { restoreCamera(values: Float64Array): void; ren
 		if (pinQuality && ['setFrameBudgets', 'setQuality', 'setGeometryBudget', 'setLightBudget', 'setDetailShadows'].includes(command[0])) continue;
 		const args = command.slice(1).map((arg, i) => {
 			if (signature[i] === 'f') return new Float32Array(arg as number[]);
-			if (signature[i] === 'u') return decodeBytes(arg as string);
+			if (signature[i] === 'u') return command[0] === 'stageTerrain' ? heights(command) : decodeBytes(arg as string);
 			return arg;
 		});
 		if (command[0] === 'pitStepEarth' || (command[0] === 'observeEarth' && soil?.mirrorMesh)) {
@@ -372,7 +397,8 @@ export function playFrame(view: { restoreCamera(values: Float64Array): void; ren
 		if (command[0] === 'sync') {
 			view.restoreCamera(frame.syncCameras ? new Float64Array(frame.syncCameras[pose++]) : camera);
 		}
-		method.apply(view, args);
+		const result = method.apply(view, args);
+		if (command[0] === 'stageTerrain' && !result) throw new Error('Renderer rejected recorded terrain');
 	}
 	view.restoreCamera(camera);
 	view.render(frame.ms);

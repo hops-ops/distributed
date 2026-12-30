@@ -178,7 +178,9 @@ current view.
    when terrain, roofs or rooms change. Use `clear()` when changing worlds.
    Mob Pit samples resident terrain, surviving decks, canopy cover, ruins
    and cave roofs. Changing emitters refresh about ten times per simulation
-   second. The cache follows the eye within a bounded distance of the
+   second. Explicit solar, weather and fire edits also relight a paused
+   camera without discarding cached visibility. The cache follows the eye
+   within a bounded distance of the
    subject, so an elevated orbit can still see the ground around the player.
 
 Each refresh sends 9,464 bytes of linear RGBA16F. Two filtered texture

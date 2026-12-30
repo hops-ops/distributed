@@ -83,6 +83,38 @@ test('presentation capture freezes typed inputs and preserves event order across
 	]);
 });
 
+test('only accepted worker grids reach a handoff and retain their exact float samples', t => {
+	Object.defineProperty(globalThis, 'window', { value: { devicePixelRatio: 1 }, configurable: true });
+	t.after(() => Reflect.deleteProperty(globalThis, 'window'));
+	const samples = new Float32Array([91, -0, 0.125, 9.3, -2.7, 93]).subarray(1, 5);
+	const grid = samples.slice();
+	const seen = [];
+	const target = {
+		captureCamera: () => new Float64Array(8), restoreCamera() {}, render() {},
+		stageTerrain: (seed, x, y, values) => { seen.push(values); return x > 0; },
+		setFocus: () => seen.push('focus')
+	};
+	const capture = captureView(target, { habitats: true, practice: 0, airfield: false },
+		{ clientWidth: 640, clientHeight: 400 });
+	target.stageTerrain(13, 0, 1, samples);
+	target.stageTerrain(13, 1, 1, samples);
+	target.setFocus(13, 1, 1);
+	capture.submit(33);
+	capture.stop();
+	samples.fill(0);
+	seen.length = 0;
+	const take = recordingFromJson(JSON.stringify(capture.snapshot()));
+	const frame = take.frames[0];
+	playFrame(target, frame);
+	assert.deepEqual(seen, [grid, 'focus']);
+	assert.throws(() => playFrame({ ...target, stageTerrain: () => false }, frame), /rejected recorded terrain/);
+	frame.commands[0][4] = 'AAAA';
+	assert.throws(() => recordingFromJson(JSON.stringify(take)), /terrain dimensions/);
+	grid[2] = Infinity;
+	frame.commands[0][4] = Buffer.from(grid.buffer).toString('base64');
+	assert.throws(() => recordingFromJson(JSON.stringify(take)), /terrain height/);
+});
+
 test('companion detail follows worker readiness at each pose sync', t => {
 	Object.defineProperty(globalThis, 'window', { value: { devicePixelRatio: 1 }, configurable: true });
 	t.after(() => Reflect.deleteProperty(globalThis, 'window'));
