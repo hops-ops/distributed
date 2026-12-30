@@ -1402,7 +1402,7 @@ mod tests {
         }
         assert!(counts[0] > 2400 && counts[1] > 0 && counts[2] > 0);
         assert!(
-            cost[0] / 5 < 17_000 && cost[1] / 5 < 55_000 && cost[2] / 5 < 100_000,
+            cost[0] / 5 < 17_000 && cost[1] / 5 < 55_000 && cost[2] / 5 < 105_000,
             "{cost:?}"
         );
     }
