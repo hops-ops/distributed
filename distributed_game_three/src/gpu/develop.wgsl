@@ -19,8 +19,16 @@ fn leaning(p:vec2<i32>,away:f32,step:vec2<i32>)->f32 {
 fn effect(uv:vec2<f32>)->vec4<f32> {
     let at=vec2<i32>(uv*vec2<f32>(textureDimensions(input_texture)));
     let color=max(textureLoad(input_texture,at,0),vec4(0.));
+    let inspect=i32(params[0].x);
     let size=vec2<i32>(textureDimensions(history_texture));
-    let p=vec2<i32>(uv*vec2<f32>(size));
+    let p=clamp(vec2<i32>((uv+params[1].xy)*vec2<f32>(size)),vec2(0),size-1);
+    if inspect==7 {return vec4(vec3(abs(textureLoad(history_texture,p,0).r)),1.);}
+    if inspect==8 {return vec4(rolled_off(textureSampleLevel(glowing,between,uv,0.).rgb),1.);}
+    if inspect==9 {return vec4(vec3((into_shade(color.rgb,uv)-1.)*1.35),1.);}
+    if inspect>0 {return vec4(color.rgb,1.);}
+    if params[0].y==0. {
+        return vec4(rolled_off(color.rgb*into_shade(color.rgb,uv)),min(1.,color.a));
+    }
     // Occlusion is blurred over the pattern of its samples, along a surface but not
     // across edges. What has no plane takes it from beside, and a pixel at the edge
     // of something closer shows some of that as well.

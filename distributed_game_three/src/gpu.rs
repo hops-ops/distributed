@@ -132,6 +132,8 @@ pub struct GpuApp {
     target: RenderTarget,
     photo: Option<photo::Photo>,
     lighting_pass: Option<Box<dyn PhotoPass>>,
+    shot: crate::film::Shot,
+    transport: Option<optics::Transport>,
     labels: PassLabels,
     temporal: Option<temporal::Temporal>,
     temporal_display: Option<RenderTarget>,
@@ -244,7 +246,7 @@ impl GpuApp {
         .map_err(|err| GpuError(err.to_string()))?;
         target.set_canvas(true);
         let photo = if config.photographic {
-            Some(photo::Photo::new(&renderer, &target, &target, shown_format).await?)
+            Some(photo::Photo::new(&renderer, &target, shown_format).await?)
         } else {
             None
         };
@@ -757,7 +759,7 @@ impl GpuApp {
         let sample = self
             .temporal
             .as_ref()
-            .filter(|_| present)
+            .filter(|_| present && self.shot.film.inspect == crate::film::Inspection::Final)
             .map(|pass| pass.jitter(&mut self.scene, self.camera_node, size))
             .transpose()?;
         self.labels.mark("World");
@@ -772,7 +774,20 @@ impl GpuApp {
             .scene
             .get(self.camera_node)
             .map_err(|err| GpuError(err.to_string()))?;
-        let world = camera.matrix_world;
+        if let (Some(pass), Some(_), NodeKind::Camera(Camera::Perspective(lens))) =
+            (&mut self.lighting_pass, &self.photo, &camera.kind)
+        {
+            self.labels.mark("Rays");
+            pass.apply(&self.renderer, &self.target, lens, camera.matrix_world)?;
+        }
+        if let Some(photo) = &mut self.photo {
+            photo
+                .pool
+                .prepare(&self.renderer, &self.shot, size, output)?;
+        }
+        let depth_jitter = sample
+            .as_ref()
+            .map_or([0.; 2], temporal::Sample::depth_uv_offset);
         let radiance = &self.target;
         let still;
         let frame = if let (Some(pass), Some(sample)) = (&mut self.temporal, sample) {
@@ -793,17 +808,16 @@ impl GpuApp {
         if let (Some(photo), NodeKind::Camera(Camera::Perspective(camera))) =
             (&mut self.photo, &camera.kind)
         {
-            if let Some(pass) = &mut self.lighting_pass {
-                pass.apply(&self.renderer, &self.target, camera, world)?;
-            }
-            photo.take(
-                &self.renderer,
+            photo.take(photo::Exposure {
+                renderer: &self.renderer,
+                shot: &self.shot,
                 camera,
-                self.scene.fog.as_ref(),
-                &self.labels,
+                fog: self.scene.fog.as_ref(),
+                labels: &self.labels,
                 frame,
-                &self.target,
-            )?;
+                scene: &self.target,
+                depth_jitter,
+            })?;
         } else if let Some(display) = &mut self.temporal_display {
             display
                 .set_size(&self.renderer.device, output[0], output[1])
@@ -897,7 +911,11 @@ impl GpuApp {
             self.retained_frame = true;
         }
         frame.present();
-        if let Some(pass) = &mut self.temporal {
+        if let Some(pass) = self
+            .temporal
+            .as_mut()
+            .filter(|_| self.shot.film.inspect == crate::film::Inspection::Final)
+        {
             pass.presented();
         }
         self.frames = self.frames.wrapping_add(1);

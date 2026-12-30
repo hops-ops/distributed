@@ -1,0 +1,326 @@
+//! The photographic frame. A shot owns the scene and temporal history.
+//! Scratch images can share memory once their last reader has finished.
+
+use crate::render::{
+    graph::{
+        Graph, Plan,
+        Storage::{Owned, Temporary},
+    },
+    quality::Tier,
+};
+
+/// Visualize a pass at its actual resolution. Changing the view invalidates history.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Inspection {
+    /// Developed photograph.
+    #[default]
+    Final,
+    /// Camera-space distance on a logarithmic scale.
+    Depth,
+    /// Reconstructed surface normals.
+    Normals,
+    /// Diffuse light reflected by nearby surfaces.
+    Indirect,
+    /// Reflections including the offscreen environment.
+    Reflection,
+    /// In-scattering along the camera ray.
+    Air,
+    /// Indirect light available independently of the screen.
+    Probes,
+    /// Contact darkening.
+    Obscurance,
+    /// Highlights spilling into neighbouring pixels.
+    Bloom,
+    /// Local exposure used to lift shadows.
+    Exposure,
+    /// Linear scene colour before any processing.
+    Radiance,
+}
+
+/// Lighting evaluations before temporal reconstruction. Always in scene-linear HDR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Film {
+    /// Screen-space budget. `None` retains the original photographic pipeline.
+    pub tier: Option<Tier>,
+    /// Select the output of a single pass.
+    pub inspect: Inspection,
+    /// Permit screen-space reflections, e.g. on wet surfaces.
+    pub reflections: bool,
+    /// Permit volumetric lighting, e.g. on land above water.
+    pub shafts: bool,
+    /// Permit diffuse light transport.
+    pub indirect: bool,
+}
+
+impl Default for Film {
+    fn default() -> Self {
+        Self {
+            tier: None,
+            inspect: Inspection::Final,
+            reflections: true,
+            shafts: true,
+            indirect: true,
+        }
+    }
+}
+
+impl Film {
+    /// The surface field is generated once per reduced-resolution pixel.
+    pub fn reduction(self) -> u32 {
+        match self.tier {
+            Some(Tier::Ultra) => 2,
+            Some(Tier::High) => 3,
+            _ => 4,
+        }
+    }
+
+    /// Compile just the passes that reach this shot. The three-rs renderer
+    /// records shadows, opaque and transparent materials together in World.
+    pub fn compile(self, temporal: bool) -> Shot {
+        use Image::*;
+        let final_view = self.inspect == Inspection::Final;
+        let high = self.tier >= Some(Tier::High);
+        let medium = self.tier >= Some(Tier::Medium);
+        let mut graph = Graph::new(&[Environment, History]);
+        graph.add(
+            Pass::World,
+            &[],
+            &[(Raw, Owned), (Depth, Owned), (Shadows, Owned)],
+        );
+        let field = Temporary(Scratch::Field);
+        graph.add(Pass::Surface, &[Depth], &[(Surface, field)]);
+        graph.add(
+            Pass::Indirect,
+            &[Raw, Surface, Environment],
+            &[(Bounce, field)],
+        );
+        graph.add(
+            Pass::Reflection,
+            &[Raw, Surface, Environment],
+            &[(Gloss, field)],
+        );
+        graph.add(Pass::Air, &[Surface, Shadows, Environment], &[(Air, field)]);
+        let mut transport = vec![Raw, Depth, Surface];
+        if (final_view && medium && self.indirect)
+            || matches!(self.inspect, Inspection::Indirect | Inspection::Probes)
+        {
+            transport.push(Bounce);
+        }
+        if (final_view && high && self.reflections) || self.inspect == Inspection::Reflection {
+            transport.push(Gloss);
+        }
+        if (final_view && medium && self.shafts) || self.inspect == Inspection::Air {
+            transport.push(Air);
+        }
+        let illuminate =
+            transport.len() > 3 || matches!(self.inspect, Inspection::Depth | Inspection::Normals);
+        graph.add(Pass::Combine, &transport, &[(Illuminated, Owned)]);
+        let mut source = if illuminate { Illuminated } else { Raw };
+        if temporal && final_view {
+            graph.add(
+                Pass::Temporal,
+                &[source, Depth, History],
+                &[(Resolved, Owned)],
+            );
+            source = Resolved;
+        }
+        graph.add(Pass::Bloom, &[source], &[(Glow, Owned)]);
+        graph.add(
+            Pass::Obscurance,
+            &[Depth],
+            &[(Open, Temporary(Scratch::Contacts))],
+        );
+        let cell = Temporary(Scratch::Cells);
+        graph.add(Pass::Meter, &[source], &[(Brightness, cell)]);
+        graph.add(Pass::Guide, &[Brightness], &[(Guide, cell)]);
+        graph.add(Pass::Region, &[Guide], &[(Region, cell)]);
+        let mut develop = vec![source];
+        let full = self.tier != Some(Tier::Low);
+        if (final_view && full) || self.inspect == Inspection::Bloom {
+            develop.push(Glow);
+        }
+        if (final_view && full) || self.inspect == Inspection::Obscurance {
+            develop.push(Open);
+        }
+        if final_view || self.inspect == Inspection::Exposure {
+            develop.push(Region);
+        }
+        graph.add(Pass::Develop, &develop, &[(Display, Owned)]);
+        Shot {
+            film: self,
+            plan: graph
+                .compile(&[Display])
+                .expect("the built-in film graph is complete"),
+        }
+    }
+}
+
+/// The ordered stages of a shot.
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pass {
+    World,
+    Surface,
+    Indirect,
+    Reflection,
+    Air,
+    Combine,
+    Temporal,
+    Bloom,
+    Obscurance,
+    Meter,
+    Guide,
+    Region,
+    Develop,
+}
+
+/// Logical images. The world inputs and temporal history survive graph execution.
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Image {
+    Environment,
+    History,
+    Shadows,
+    Raw,
+    Depth,
+    Surface,
+    Bounce,
+    Gloss,
+    Air,
+    Illuminated,
+    Resolved,
+    Glow,
+    Open,
+    Brightness,
+    Guide,
+    Region,
+    Display,
+}
+
+/// A size and format class. Images in distinct classes never share a texture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scratch {
+    /// Reduced-resolution RGBA16F lighting and geometry.
+    Field,
+    /// Scene-resolution RG16F obscurance and depth.
+    Contacts,
+    /// RG16F local exposure, at most 256 by 64.
+    Cells,
+}
+
+impl Scratch {
+    /// Dimensions for the current scene and display. No zero-sized textures.
+    pub fn size(self, film: Film, scene: [u32; 2], display: [u32; 2]) -> [u32; 2] {
+        match self {
+            Self::Field => scene.map(|v| v.div_ceil(film.reduction()).max(1)),
+            Self::Contacts => scene.map(|v| v.max(1)),
+            Self::Cells => [
+                display[0]
+                    .saturating_mul(64)
+                    .div_ceil(display[1].max(1))
+                    .clamp(1, 256),
+                64,
+            ],
+        }
+    }
+
+    /// Bytes per allocated pixel.
+    pub const fn stride(self) -> u64 {
+        match self {
+            Self::Field => 8,
+            Self::Contacts | Self::Cells => 4,
+        }
+    }
+}
+
+/// A compiled frame and its target requirements.
+#[derive(Debug, Clone)]
+pub struct Shot {
+    /// Settings at compilation.
+    pub film: Film,
+    /// Reachable passes, required images and transient storage.
+    pub plan: Plan<Pass, Image, Scratch>,
+}
+
+impl Shot {
+    /// Test if this stage is reachable.
+    pub fn has(&self, pass: Pass) -> bool {
+        self.plan.steps().iter().any(|s| s.pass == pass)
+    }
+
+    /// Bytes in the transient pool, excluding history and three-rs owned images.
+    pub fn scratch_bytes(&self, scene: [u32; 2], display: [u32; 2]) -> u64 {
+        self.plan
+            .slots()
+            .iter()
+            .map(|s| {
+                let [w, h] = s.size(self.film, scene, display);
+                u64::from(w) * u64::from(h) * s.stride()
+            })
+            .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stages_feed_history_before_develop_and_reuse_meter() {
+        for tier in [
+            None,
+            Some(Tier::Low),
+            Some(Tier::Medium),
+            Some(Tier::High),
+            Some(Tier::Ultra),
+        ] {
+            let shot = Film {
+                tier,
+                ..Film::default()
+            }
+            .compile(true);
+            assert_eq!(shot.has(Pass::Reflection), tier >= Some(Tier::High));
+            assert_eq!(shot.has(Pass::Surface), tier >= Some(Tier::Medium));
+            assert_eq!(shot.has(Pass::Obscurance), tier != Some(Tier::Low));
+            assert!(shot.has(Pass::Temporal));
+            assert_eq!(
+                shot.plan.slot(Image::Brightness),
+                shot.plan.slot(Image::Region)
+            );
+            assert_ne!(shot.plan.slot(Image::Guide), shot.plan.slot(Image::Region));
+            assert_eq!(shot.plan.steps().first().unwrap().pass, Pass::World);
+            assert_eq!(shot.plan.steps().last().unwrap().pass, Pass::Develop);
+        }
+    }
+
+    #[test]
+    fn single_effect_inspection_prunes_the_other_passes() {
+        let shot = Film {
+            inspect: Inspection::Reflection,
+            ..Film::default()
+        }
+        .compile(true);
+        assert_eq!(
+            shot.plan.steps().iter().map(|s| s.pass).collect::<Vec<_>>(),
+            [
+                Pass::World,
+                Pass::Surface,
+                Pass::Reflection,
+                Pass::Combine,
+                Pass::Develop
+            ]
+        );
+        assert_eq!(
+            shot.scratch_bytes([641, 481], [1920, 1080]),
+            2 * 161 * 121 * 8
+        );
+        let raw = Film {
+            inspect: Inspection::Radiance,
+            ..Film::default()
+        }
+        .compile(false);
+        assert_eq!(raw.plan.steps().len(), 2);
+        assert_eq!(raw.scratch_bytes([10; 2], [10; 2]), 0);
+    }
+}
