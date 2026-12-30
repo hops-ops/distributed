@@ -521,6 +521,43 @@ mod postgres {
         }
     }
 
+    /// Not even with the statistics that a bulk insert leaves, which say that
+    /// any transaction may have written all of it.
+    #[tokio::test]
+    async fn a_look_never_reads_the_whole_feed() {
+        let Some((_schema, here, there)) = schema().await else {
+            return;
+        };
+        sqlx::raw_sql(
+            "INSERT INTO distributed_read_model_changes (change) \
+             SELECT '{\"tables\":[\"todos\"]}' FROM generate_series(1, 65536); \
+             ANALYZE distributed_read_model_changes",
+        )
+        .execute(there.pool())
+        .await
+        .unwrap();
+        let mut follower = sqlx::Postgres::follower(here.pool()).await.unwrap();
+        let mut cursor = None;
+        for _ in 0..20 {
+            // Enough for the server to settle on a plan.
+            let look = sqlx::Postgres::look(&mut follower, cursor.as_deref());
+            cursor = look.await.unwrap().cursor;
+        }
+        let scans = "SELECT pg_stat_force_next_flush(); \
+             SELECT seq_scan FROM pg_stat_user_tables \
+             WHERE relid = 'distributed_read_model_changes'::regclass";
+        let scans = async |follower: &mut sqlx::PgConnection| -> i64 {
+            let row = sqlx::raw_sql(scans).fetch_all(follower).await.unwrap();
+            row.last().unwrap().get(0)
+        };
+        let before = scans(&mut follower).await;
+        for _ in 0..20 {
+            let look = sqlx::Postgres::look(&mut follower, cursor.as_deref());
+            cursor = look.await.unwrap().cursor;
+        }
+        assert_eq!(scans(&mut follower).await, before);
+    }
+
     /// The server at the other end of the next connection may have lost what
     /// the last one showed, so the follower starts over.
     #[tokio::test]
