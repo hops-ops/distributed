@@ -52,7 +52,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let bent=screen+vec2(normal.x,-normal.z)*.02*smoothstep(0.,.2,elevation);
     var gap=viewport_read_depth(bent)+s.view_position.z;
     let at=select(screen,bent,gap>0.);
-    if gap<=0. {gap=viewport_read_depth(screen)+s.view_position.z;}
+    // On the outline of a thing before the wave even its own pixel can be nearer.
+    if gap<=0. {gap=max(0.,viewport_read_depth(screen)+s.view_position.z);}
     let through=exp(-gap*away/max(.1,-s.view_position.z)*vec3(3.48,1.49,1.08));
     let scatter=mix(vec3(.0125,.2675,.392),vec3(.021,.46,.50),.7*thin);
     let cavity=1.-.45*w.stage.y*smoothstep(.56,.695,v)*(1.-smoothstep(.73,.84,v));
