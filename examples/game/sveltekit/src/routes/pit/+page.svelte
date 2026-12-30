@@ -12,6 +12,7 @@
  import Leaderboard from '$lib/pit/Leaderboard.svelte';
 
  let { data } = $props();
+ const city = { market: '/pit?city=1', entrance: '/pit?city=0' };
  const atField = $derived(data.zone === AIRFIELD_ZONE);
  const habitats = $derived(!atField && page.url.searchParams.get('world') !== 'grid');
  let webgpu = $state(false);
@@ -35,6 +36,7 @@
    fail: message => { failure = message; },
    zone: data.zone,
    training: true,
+   city,
    contentVersion: data.contentVersion,
    roomOrigin: data.roomsUrls[0].replace(/^ws/, 'http'),
    principal: data.principal,
@@ -44,7 +46,7 @@
    liveVersion: async () => (await (await fetch('/api/game/content')).json()).version
   });
   const babylon = new URL(location.href).searchParams.get('renderer') === 'babylon'
-   || !import.meta.env.MOBPIT_WEBGPU || !('gpu' in navigator);
+   || !import.meta.env.MOBPIT_RENDERER || !('gpu' in navigator);
   if (atField && babylon) {
    failure = 'Kestrel Sound requires WebGPU. Choose Return to Mob Pit under Player stats.';
    return;
@@ -85,11 +87,18 @@
   <a href={habitats ? '/pit?world=grid' : '/pit'} data-sveltekit-reload>
    {habitats ? 'Show grid' : 'Explore habitats'}
   </a>
+  {#if data.city}
+   <a href={city.entrance} data-sveltekit-reload>Return to entrance</a>
+   <p>Coppercross · Press M for the street map. Find the red car north of the crossroads and press F beside it.</p>
+  {:else}
+   <a href={city.market} data-sveltekit-reload>Visit Coppercross</a>
+  {/if}
   {#if webgpu}<a href="/pit?airfield=1" data-sveltekit-reload>Fly at Kestrel Sound</a>{/if}
  {/if}
  {#if webgpu && !atField}
   <p>Draw a firearm with 1–5. L opens the loadout, range and yard. I shows the controls. H holsters.</p>
-  <p>U opens equipment. Hold Space to chain strikes, Shift to guard or parry, and E to dodge. While holstered, press Z or click the left stick (L3) to blast the ground ahead or aim in first person with V. Hold Q to fly with Skyweave.</p>
+  <p>U opens equipment. Hold Space to chain strikes, Shift to guard or parry, and E to dodge. Hold Q to fly with Skyweave.</p>
+  <p>With weapons holstered, press Z or click the left stick (L3) to blast the ground ahead. Dig a tunnel with Shift + X or LT + L3. Press Shift + Z for a demolition charge. Switch to first person with V to aim.</p>
  {/if}
  <MyStats />
  <Leaderboard me={data.principal} initial={data.board} />

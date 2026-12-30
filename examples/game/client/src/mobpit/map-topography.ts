@@ -1,5 +1,6 @@
 import { PIT_WORLD, type MobpitPures, type PitRoomContext, type RoomTerrain } from '#mobpit';
-import { iceAt, waterLevel, type RoomSurvey } from './map-survey.ts';
+import { MARKET } from './coppercross.ts';
+import { iceAt, waterLevel, type RoomSurvey, type SoilRoof } from './map-survey.ts';
 
 export const MAP_TILE_SIZE = 128;
 const HALF = PIT_WORLD.half;
@@ -20,7 +21,7 @@ const namedSites = new Map<string, string>([
 	['-3,-1', 'Ink World'], ['-4,-3', 'Neon World'], ['9,-1', 'Crystal Cavern'], ['10,-2', 'Neon Cavern'],
 	['-3,-13', 'Basalt Pass'], ['-1,-20', 'Slate Pass'], ['-3,20', 'Sandstone Pass'], ['60,-4', 'Granite Pass'],
 	['4,0', 'Old Wood'], ['4,-1', 'Temple Portal'], ['1,-1', 'Mason’s Wall'],
-	['2,-2', 'Mason’s Cottage'], ['20,-60', 'Coppercross'], ['428,-106', 'Kestrel Sound']
+	['2,-2', 'Mason’s Cottage'], [`${MARKET.x},${MARKET.y}`, 'Coppercross'], ['428,-106', 'Kestrel Sound']
 ]);
 
 export function atlasName({ seed, x, y }: PitRoomContext): string | undefined {
@@ -61,7 +62,7 @@ const iceLead: RGB = [91, 148, 174];
 /** The exact planar triangles used by visibleTerrain and the simulation's
  * bed survey. A cell bordering a missing sample has no visible floor. */
 export function surveyPoint(terrain: Survey, x: number, y: number, earth?: RoomSurvey['earth']):
-	{ height: number; dx: number; dy: number; cut?: number; dry?: boolean } | undefined {
+	{ height: number; dx: number; dy: number; cut?: number; dry?: boolean; roof?: SoilRoof } | undefined {
 	if (terrain.cell <= 0 || terrain.nx < 2 || terrain.ny < 2) return undefined;
 	const u = (x - terrain.minX) / terrain.cell;
 	const v = (y - terrain.minY) / terrain.cell;
@@ -94,6 +95,8 @@ export function surveyPoint(terrain: Survey, x: number, y: number, earth?: RoomS
 	const east = fx > fy ? b - a : d - c;
 	const north = fx > fy ? d - b : c - a;
 	const surface = { height: a + east * fx + north * fy, dx: east / terrain.cell, dy: north / terrain.cell };
+	const roof = earth?.roofs?.get(k);
+	if (roof && roof.top > surface.height) return { ...surface, cut, dry: true, roof };
 	return cut > 0 || dry ? { ...surface, cut, dry } : surface;
 }
 
@@ -121,7 +124,15 @@ export function rasterTopography(terrain: Survey, biome: number, size = MAP_TILE
 			if (sample) {
 				const depth = (live ? waterLevel(live, x, y) : PIT_WORLD.waterLevel) - sample.height;
 				const slope = Math.hypot(sample.dx, sample.dy);
-				if (depth > 0 && !sample.dry) {
+				if (sample.roof) {
+					// The upper surface remains walkable. Hatch the ground over
+					// the lower route in gold, leaving any open cut brown.
+					const roof = sample.roof;
+					const clear = roof.base - sample.height;
+					color = blend(land, [175, 164, 125], clamp(roof.top * 0.19));
+					const stripe = (row + col) % 5 < 2;
+					color = blend(color, stripe ? [244, 201, 122] : [43, 53, 41], clamp(clear * 0.33));
+				} else if (depth > 0 && !sample.dry) {
 					// Pale, thin shoreline and depth-dependent teal. Darker basin
 					// tones and subtle 25 cm bathymetric contours reveal crossings.
 					color = blend(shallowWater, deepWater, 1 - Math.exp(-depth * 2.4));

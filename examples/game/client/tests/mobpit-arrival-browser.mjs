@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BUTTON } from '../src/generated/mobpit/index.ts';
-import { alignWithDoorway, delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { alignWithDoorway, delayRoomAdmission, openPit, recordCommands, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 function assertPlayable(sample, kind, destination) {
 	assert.equal(sample.kind, kind);
@@ -36,24 +36,6 @@ async function warmUp(page) {
 		for (let i = 0; i < 3; i++) {
 			await new Promise(requestAnimationFrame);
 			await queue.onSubmittedWorkDone();
-		}
-	});
-}
-
-/** Keep the buttons of each command, by whether the player could see the place. */
-function recordCommands() {
-	let mobpit;
-	const sent = window.sent = { pending: [], playable: [] };
-	Object.defineProperty(window, 'mobpit', {
-		get: () => mobpit,
-		set(value) {
-			mobpit = value;
-			const { client, pit } = value;
-			const send = client.sendInput.bind(client);
-			client.sendInput = (input, ...rest) => {
-				sent[pit.arrival.snapshot()?.status]?.push(input.buttons);
-				return send(input, ...rest);
-			};
 		}
 	});
 }
@@ -173,7 +155,7 @@ test('initial arrival and real handoff have distinct first playable frames', { t
 	try {
 		const source = 'pit.23.-6';
 		const target = 'pit.24.-6';
-		const { page, errors } = await openPit(h, 'webgpu', 'ArrivalBrowser', source, {}, page => page.addInitScript(recordCommands), pageOptions);
+		const { page, errors } = await openPit(h, 'webgpu', 'ArrivalBrowser', source, { perf: '1' }, page => page.addInitScript(recordCommands), pageOptions);
 		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable', null, { timeout: 30_000 });
 		await assertWebGpu(page);
 		const snapshot = () => page.evaluate(() => window.mobpit.pit.arrival.snapshot());
@@ -247,6 +229,11 @@ test('initial arrival and real handoff have distinct first playable frames', { t
 		} finally {
 			await page.keyboard.up('KeyD');
 		}
+		await page.waitForFunction(() => {
+			const meter = document.querySelector('.pit-perf-floating');
+			return meter?.getBoundingClientRect().width && /GPU queue [0-9]/.test(meter.textContent)
+				&& /RTT [0-9]/.test(meter.textContent) && window.mobpit.performance().fps > 0;
+		});
 		await assertWebGpu(page);
 		assert.deepEqual(errors, []);
 		console.log('playable arrivals', JSON.stringify({ initial, handoff: await snapshot() }));

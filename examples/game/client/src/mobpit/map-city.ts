@@ -97,7 +97,7 @@ export type ParkedRide = { x: number; y: number; yaw: number; name: string };
 
 export function parkedRides(bytes: Uint8Array): ParkedRide[] {
 	const spots: ParkedRide[] = [];
-	const size = bytes[0] === 1 ? 7 : bytes[0] === 2 ? 9 : bytes[0] === 3 ? 13 : bytes[0] === 4 ? 14 : 0;
+	const size = bytes[0] === 1 ? 7 : bytes[0] === 2 ? 9 : bytes[0] === 3 ? 13 : bytes[0] === 4 ? 14 : bytes[0] === 5 ? 19 : 0;
 	if (!size || bytes.length > 1 + 250 * size || (bytes.length - 1) % size) return spots;
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	for (let i = 1; i < bytes.length; i += size) {
@@ -107,7 +107,7 @@ export function parkedRides(bytes: Uint8Array): ParkedRide[] {
 			x: view.getInt16(i + 1, true) / 1000,
 			y: view.getInt16(i + 3, true) / 1000,
 			yaw: (view.getUint16(i + 5, true) & 16383) * Math.PI / 8192,
-			name: vehicles[slot % vehicles.length]
+			name: size === 19 && bytes[i + 14] ? 'Taxi' : vehicles[slot % vehicles.length]
 		});
 	}
 	return spots;
@@ -136,6 +136,11 @@ export function drawStreet(ctx: CanvasRenderingContext2D, x: number, y: number, 
 		ctx.fillRect(-half, -r, 2 * half, 2 * r);
 	};
 	if (paved) {
+		// Each neighbour supplies the other half of the back street.
+		ctx.strokeStyle = '#405359';
+		ctx.lineWidth = 2.65;
+		const rim = half - ctx.lineWidth / 2;
+		ctx.strokeRect(-rim, -rim, rim * 2, rim * 2);
 		cross(4.36, '#9b9b87');
 		cross(3.06, '#243c43');
 	}
@@ -151,7 +156,7 @@ export function drawStreet(ctx: CanvasRenderingContext2D, x: number, y: number, 
 		}
 	}
 	for (const ride of rides ?? []) {
-		const car = ride.name === 'Car' || ride.name === 'Truck';
+		const car = ride.name === 'Car' || ride.name === 'Taxi' || ride.name === 'Truck';
 		const small = ride.name === 'Inline skates' || ride.name === 'Skateboard';
 		const length = Math.max(3.2 / scale, car ? ride.name === 'Truck' ? 5.7 : 4.3 : small ? 1 : 1.9);
 		const width = Math.max(2.1 / scale, car ? 1.8 : 0.75);
@@ -160,7 +165,7 @@ export function drawStreet(ctx: CanvasRenderingContext2D, x: number, y: number, 
 		ctx.rotate(-ride.yaw);
 		ctx.fillStyle = '#071a1e';
 		ctx.fillRect(-length / 2 - 0.2, -width / 2 - 0.2, length + 0.4, width + 0.4);
-		ctx.fillStyle = car ? '#ffc36b' : '#73f5dc';
+		ctx.fillStyle = ride.name === 'Taxi' ? '#ffea36' : car ? '#ffc36b' : '#73f5dc';
 		ctx.fillRect(-length / 2, -width / 2, length, width);
 		if (car && scale > 1.8) {
 			ctx.fillStyle = '#624529';

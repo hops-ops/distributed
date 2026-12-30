@@ -1,4 +1,4 @@
-// The practice sites have fixed afternoon light. On the grid sample the
+// The practice sites have fixed afternoon light. In the world sample the
 // same sun, hemisphere and nearby point lights as the rest of the room.
 fn diffuse_light(s:VertexOut,n:vec3f)->vec3f {
     if FATHOM {

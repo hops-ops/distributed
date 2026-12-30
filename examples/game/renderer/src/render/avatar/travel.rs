@@ -798,13 +798,16 @@ impl Travel {
         let door = f64::from(path.door.side());
         let (origin, yaw, pitch) = path.pelvis(kind, height);
         let hip = frame(origin);
+        let seated = if cab { ease(0.69, 0.97, t) } else { 0. };
+        let pitch = pitch + f64::from(ride.brace) * seated;
+        let sway = if path.pulled {
+            0.24 * door * (t * std::f64::consts::PI).sin()
+        } else {
+            -f64::from(ride.lean) * 1.43 * seated
+        };
         let shoulder = Quaternion::from_rotation_y(yaw)
             * Quaternion::from_rotation_x(pitch)
-            * Quaternion::from_rotation_z(if path.pulled {
-                0.24 * door * (t * std::f64::consts::PI).sin()
-            } else {
-                0.
-            });
+            * Quaternion::from_rotation_z(sway);
         let hips = scene.get_mut(self.hips).map_err(super::error)?;
         hips.position = hips.position.lerp(hip, blend);
         hips.quaternion = hips.quaternion.slerp(shoulder, blend);
@@ -818,7 +821,10 @@ impl Travel {
         for bone in self.spine {
             pose(bone, Quaternion::IDENTITY)?;
         }
-        pose(self.neck, Quaternion::from_rotation_x(-0.31 * pitch))?;
+        pose(
+            self.neck,
+            Quaternion::from_rotation_x(-0.31 * pitch) * Quaternion::from_rotation_z(-0.47 * sway),
+        )?;
         let glance = if path.seat.passenger() {
             let look = if path.seat.right() { 1. } else { -1. };
             look * 0.137
@@ -827,8 +833,10 @@ impl Travel {
         };
         pose(
             self.head,
-            Quaternion::from_rotation_y(-0.47 * yaw + glance * ease(0.68, 1., t))
-                * Quaternion::from_rotation_x(-pitch * 0.521),
+            Quaternion::from_rotation_y(
+                -0.47 * yaw + glance * ease(0.68, 1., t)
+                    - door * 0.32 * ease(0.04, 0.25, t) * (1. - ease(0.42, 0.67, t)),
+            ) * Quaternion::from_rotation_x(-pitch * 0.521),
         )?;
         let chair = path.chair(kind);
         let stand = matches!(kind, Kind::Skateboard | Kind::Skates);

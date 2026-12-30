@@ -6,7 +6,7 @@
 use crate::Vector3;
 #[cfg(target_arch = "wasm32")]
 use distributed_game_three::three_rs_wasm::math::Vector3;
-use game_sim::mobpit::street::{Drive, Kind};
+use game_sim::mobpit::street::{Drive, Kind, Panels};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 pub(crate) mod boarding;
 mod cabin;
@@ -17,6 +17,7 @@ pub(crate) mod hinges;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use game_sim::mobpit::street::crowd as neighbours;
 pub(crate) mod presentation;
+pub(crate) mod springs;
 pub(crate) mod tyres;
 
 type P = [f32; 3];
@@ -109,21 +110,26 @@ impl Style {
             123 => 2,
             124 => 7,
             125 => 1,
+            // The district's last plate in each block keeps its checked
+            // doors and amber paint even when somebody else takes it.
+            n if n.is_multiple_of(10) => 2,
             _ => (variant as usize) % PAINTS.len(),
         };
         Self {
             kind,
             colour,
             detail,
-            riding: riding && (kind == Kind::Skates || kind.enclosed()),
+            // The seats and glazing stay in the car when its driver leaves.
+            // Only the skates change geometry while being worn.
+            riding: riding && kind == Kind::Skates,
         }
     }
     pub fn build(self) -> Model {
         let mut m = Model {
             near: self.detail,
-            // Empty cabins use the opaque, reflected interior. Only a
-            // detailed cabin with occupants needs a second draw.
-            windows: (self.kind.enclosed() && self.detail && self.riding).then(Layer::default),
+            // Only nearby cabins need a second draw. Distant traffic
+            // uses the inexpensive interior projection in the shader.
+            windows: (self.kind.enclosed() && self.detail).then(Layer::default),
             ..Default::default()
         };
         let paint = Enamel(PAINTS[self.colour], 1);
@@ -134,7 +140,7 @@ impl Style {
             Kind::Skateboard => m.board(paint),
             Kind::Skates => m.skates(paint, self.riding),
         }
-        if self.riding && self.detail && self.kind.enclosed() {
+        if self.detail && self.kind.enclosed() {
             m.cabin(self.kind);
         }
         m
@@ -389,6 +395,16 @@ pub(crate) fn handles(kind: Kind) -> P {
         _ => [0.; 3],
     }
 }
+/// Light remaining behind the two lenses. Both the lens material and
+/// the pool cast onto walls and paving use the same damage.
+pub(crate) fn lamps(damage: Panels) -> [f32; 2] {
+    [1, 7].map(|side| {
+        let grade = damage.grade(0).max(damage.grade(side));
+        let k = (f32::from(grade) - 7.).clamp(0., 5.) * 0.2;
+        1. - k * k * (3. - 2. * k)
+    })
+}
+
 /// Where the headlamps are (forward, height, to the right), half of how wide one is, and
 /// how much light it sends ahead, as `Lamp::power` counts it.
 pub(crate) fn headlamps(kind: Kind) -> (Vec<P>, f32, f32) {
@@ -495,6 +511,19 @@ mod tests {
     }
 
     #[test]
+    fn leaving_a_car_keeps_its_cabin_and_glass_on_the_same_meshes() {
+        for id in [121, 122, 130] {
+            let parked = Style::new(Drive(id), true, false);
+            assert_eq!(parked, Style::new(Drive(id), true, true));
+            assert!(parked.build().windows.is_some());
+            assert!(Style::new(Drive(id), false, false)
+                .build()
+                .windows
+                .is_none());
+        }
+    }
+
+    #[test]
     fn every_vehicle_fits_its_chassis_and_reaches_the_road() {
         let mut visited = std::collections::HashSet::new();
         for id in 1..=250 {
@@ -511,7 +540,7 @@ mod tests {
                     }
                     let size = style.kind.chassis();
                     let model = style.build();
-                    let glazed = style.kind.enclosed() && detail && riding;
+                    let glazed = style.kind.enclosed() && detail;
                     assert_eq!(model.windows.is_some(), glazed);
                     let triangles = (model.body.indices.len()
                         + model.windows.as_ref().map_or(0, |w| w.indices.len()))
@@ -571,6 +600,10 @@ pub(crate) struct Road {
 pub(crate) struct Ride {
     pub turn: f32,
     pub pitch: f32,
+    /// Fore-aft flex of a belted occupant under acceleration and impact.
+    pub brace: f32,
+    brace_rate: f32,
+    sampled: bool,
     pub lean: f32,
     pub roll: f32,
     rear: f32,
@@ -607,8 +640,25 @@ impl Ride {
         let [dx, dy] = drive.axis();
         let speed = vx * dx + vy * dy;
         let amount = 1. - (-dt * 11.).exp();
-        let acceleration = (speed - self.speed) / dt.max(0.005);
+        let change = if self.sampled && dt < 0.21 {
+            speed - self.speed
+        } else {
+            0.
+        };
+        let acceleration = change / dt.max(0.005);
         self.speed = speed;
+        self.sampled = true;
+        if kind.enclosed() {
+            // Impulse proportional to the change in velocity. Damp the
+            // recovery independently of render frequency and chassis roll.
+            self.brace_rate = (self.brace_rate - change * 1.48).clamp(-2.4, 5.6);
+            let decay = (-8. * dt).exp();
+            let (sin, cos) = (11. * dt).sin_cos();
+            let x = self.brace;
+            let v = self.brace_rate;
+            self.brace = (decay * (x * cos + (v + 8. * x) * sin / 11.)).clamp(-0.079, 0.193);
+            self.brace_rate = decay * (v * cos - (8. * v + 185. * x) * sin / 11.);
+        }
         let limit = s.lock.min((s.axles * 8. / (speed * speed).max(0.1)).atan());
         self.turn += (limit * drive.steer() - self.turn) * amount;
         let lateral = self.turn.tan() * speed * speed / s.axles;
@@ -738,6 +788,32 @@ impl Ride {
 #[cfg(test)]
 mod motion_tests {
     use super::*;
+    #[test]
+    fn a_struck_lens_stops_casting_a_beam_on_its_side() {
+        assert_eq!(lamps(Panels(0)), [1.; 2]);
+        assert_eq!(lamps(Panels(12 << 4)), [0., 1.]);
+        assert_eq!(lamps(Panels(13 << 28)), [1., 0.]);
+        assert_eq!(lamps(Panels(14)), [0.; 2]);
+    }
+
+    #[test]
+    fn a_sudden_stop_loads_the_belt_then_the_occupant_settles_back() {
+        for hz in [30, 60, 120] {
+            let mut ride = Ride::default();
+            let drive = Drive::new(121, 0., 0.);
+            let dt = 1. / hz as f32;
+            ride.tick(drive, 12., 0., dt);
+            assert_eq!(ride.brace, 0.);
+            let mut peak = 0_f32;
+            for _ in 0..hz {
+                ride.tick(drive, 0., 0., dt);
+                peak = peak.max(ride.brace);
+            }
+            assert!((0.16..0.20).contains(&peak));
+            assert!(ride.brace.abs() < 0.001);
+        }
+    }
+
     #[test]
     fn front_tyres_share_a_turn_centre_and_only_the_locked_axle_stops_spinning() {
         for id in [121, 122] {

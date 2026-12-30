@@ -152,15 +152,9 @@ test('WebGPU peers agree on player models, camera visibility and replicated acti
 		const observe = counter => Promise.all(tabs.map(({ page }) =>
 			page.waitForFunction(index => window.mobpit.renderer.avatarStats()[index] === 1, counter)
 		));
-		await kael.page.keyboard.down('KeyD');
-		try {
-			await observe(3);
-			await kael.page.keyboard.down('KeyE');
-			await observe(6);
-		} finally {
-			await kael.page.keyboard.up('KeyE');
-			await kael.page.keyboard.up('KeyD');
-		}
+		await Promise.all(tabs.map(({ page }) =>
+			page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable')
+		));
 		await kael.page.keyboard.down('ShiftLeft');
 		try {
 			await observe(11);
@@ -177,12 +171,23 @@ test('WebGPU peers agree on player models, camera visibility and replicated acti
 			await lyra.page.keyboard.up('Space');
 		}
 		for (const [key, counter] of [['KeyQ', 5], ['KeyR', 7]]) {
-			await lyra.page.keyboard.down(key);
-			try {
-				await observe(counter);
-			} finally {
-				await lyra.page.keyboard.up(key);
-			}
+			// The mobs may have her down for a moment, and a shot has to cool before
+			// the next. A press is lost then, so press again until both have seen it.
+			let waiting = true;
+			const seen = observe(counter).finally(() => { waiting = false; });
+			while (waiting) await lyra.page.keyboard.press(key, { delay: 100 });
+			await seen;
+		}
+		// The run comes last. It goes on until the slower tab has seen it, and the room
+		// does not replicate a player who is more than 24 m away.
+		await kael.page.keyboard.down('KeyD');
+		try {
+			await observe(3);
+			await kael.page.keyboard.down('KeyE');
+			await observe(6);
+		} finally {
+			await kael.page.keyboard.up('KeyE');
+			await kael.page.keyboard.up('KeyD');
 		}
 		await kael.page.evaluate(() => window.mobpit.remountRenderer());
 		await expectPlayers(kael.page, 1, 1);

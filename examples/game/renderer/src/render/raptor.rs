@@ -81,17 +81,17 @@ impl Flock {
     pub async fn new(gpu: &GpuApp, climate: Option<&GpuBuffer>) -> Result<Self, String> {
         let color = ShaderProgram::with_surface(
             gpu.renderer(),
-            concat!(
+            &[
                 include_str!("sunlight.wgsl"),
-                "\n",
                 include_str!("charm.wgsl"),
                 include_str!("raptor.wgsl"),
-                "\n",
+                distributed_game_three::gpu::SHADOW_PAYLOAD_WGSL,
                 include_str!("fibre.wgsl"),
                 include_str!("charm-color.wgsl"),
                 include_str!("raptor-feather.wgsl"),
-                include_str!("raptor-color.wgsl")
-            ),
+                include_str!("raptor-color.wgsl"),
+            ]
+            .join("\n"),
             &[super::around(climate), include_str!("raptor-surface.wgsl")].join("\n"),
             include_str!("raptor-output.wgsl"),
             climate.as_slice(),

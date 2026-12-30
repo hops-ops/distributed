@@ -1,6 +1,7 @@
 //! A validated Vesper scene is immutable. New players need their own joint
 //! transforms and animated face, but only the wardrobe pieces they equip.
-use super::super::{Attribute, BufferAttribute, BufferGeometry, Matrix4, Mesh};
+use super::super::{Attribute, BufferAttribute, BufferGeometry, Matrix4, Mesh, Vector3};
+use super::ears::{thickness, THICK};
 use super::{error, patterns, playback, Arc, NodeKind, Object3D, Outfit, Programs, Scene};
 use crate::hair::{budget, Hair, Ribbons, Scalp};
 use distributed_game_three::three_rs_wasm::{gltf::GltfInstance, scene::Node};
@@ -33,6 +34,9 @@ impl Template {
         for &id in &instance.meshes {
             let part = scene.get_mut(id).map_err(error)?;
             compact_skin(part)?;
+            if part.name == "Face" {
+                carry_shape(part)?;
+            }
             if let Some(skin) = &part.skin {
                 required.extend(&skin.joints);
             }
@@ -172,6 +176,50 @@ fn grown(
     }
     geometry.set_index(Some(hair.index));
     Ok(geometry)
+}
+
+/// What surface.wgsl needs to know of a face goes where its color has no alpha. The
+/// chart has two of the three rest coordinates of a pore: here is the third, metres in
+/// front of the spine, and one more, so that no alpha test throws it away. The thin parts
+/// of an ear are from 2, where they are `THICK`, to 3, where nothing would be left.
+fn carry_shape(face: &mut Node) -> Result<(), String> {
+    let NodeKind::Mesh(mesh) = &mut face.kind else {
+        return Err("invalid Vesper face".into());
+    };
+    let geometry = Arc::make_mut(&mut mesh.geometry);
+    let color = geometry
+        .get_attribute("color")
+        .ok_or("missing Vesper face color")?;
+    let normal = geometry
+        .get_attribute("normal")
+        .ok_or("missing Vesper face normals")?;
+    let points = geometry.positions().map_err(error)?;
+    // The ears are more than 6 cm from the middle. Only what is there is in their way.
+    let sides: Vec<[Vector3; 3]> = geometry
+        .get_index()
+        .ok_or("missing Vesper face triangles")?
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|t| t.map(|i| points[i as usize]))
+        .filter(|t| t.iter().any(|p| p.x.abs() > 0.06))
+        .collect();
+    let mut values = Vec::with_capacity(points.len() * 4);
+    for (i, &p) in points.iter().enumerate() {
+        let paint = color.vector3(i).map_err(error)?.as_vec3();
+        let mut shape = 1. + p.z;
+        if p.x.abs() > 0.06 {
+            let inward = -normal.vector3(i).map_err(error)?;
+            let thick = thickness(p, inward, &sides);
+            if thick < THICK {
+                shape = 3. - thick / THICK;
+            }
+        }
+        values.extend(paint.extend(shape as f32).to_array());
+    }
+    let color = BufferAttribute::new(values, 4, false).map_err(error)?;
+    geometry.set_attribute("color", Attribute::F32(color));
+    Ok(())
 }
 
 /// A shoe or earring uses a fraction of the full rig. Keep the four joint

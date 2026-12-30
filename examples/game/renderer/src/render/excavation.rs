@@ -1,7 +1,7 @@
 //! Recut the bed, shoreline, and the surfaces seated on them. Room
 //! identity, actors, broken walls, and the weather stay intact.
 use super::*;
-use game_sim::mobpit::earth::{observe, DryCuts, Excavation};
+use game_sim::mobpit::earth::{DryCuts, Excavation};
 
 #[wasm_bindgen]
 impl PitRenderer {
@@ -17,7 +17,9 @@ impl PitRenderer {
             return Ok(false);
         };
         let next = Excavation::unpack(cuts).ok_or("Invalid soil runs")?;
-        if next != room.cuts {
+        if next.same_floor(&room.cuts) {
+            room.cuts.ruts = next.ruts;
+        } else {
             room.recut(
                 &mut inner.gpu,
                 inner.environment.as_mut(),
@@ -31,7 +33,6 @@ impl PitRenderer {
                 body.strike = Default::default();
             }
         }
-        observe(room.context, room.cuts.clone());
         Ok(true)
     }
 
@@ -77,7 +78,15 @@ impl PitRenderer {
     /// Transient effects are sent separately from the persistent edit so
     /// crossing a room boundary never replays an explosion.
     #[wasm_bindgen(js_name = blast)]
-    pub fn blast(&self, rx: i32, ry: i32, x: f32, y: f32, z: f32) -> Result<(), String> {
+    pub fn blast(
+        &self,
+        rx: i32,
+        ry: i32,
+        x: f32,
+        y: f32,
+        z: f32,
+        times: f32,
+    ) -> Result<(), String> {
         let inner = &mut *self.inner.borrow_mut();
         let Some(room) = inner.rooms.get(&(rx, ry)) else {
             return Ok(());
@@ -88,17 +97,32 @@ impl PitRenderer {
         if inner.clock.reduced {
             return Ok(());
         }
+        let ceiling = room
+            .cuts
+            .roof_at(&room.terrain.heights, [x, y])
+            .filter(|r| z < r.top - 0.04)
+            .map(|r| r.base);
         let level = room.stage([x, y]);
-        let submerged = level - z > 0.035;
+        let submerged = ceiling.is_none() && level - z > 0.035;
         let (height, size, of) = if submerged {
-            let strength = (4.2 - (level - z) * 0.7).clamp(1., 4.);
+            let strength = (4.2 * times - (level - z) * 0.7).clamp(1., 4. * times);
             env.water.impact(&room.context, x, y, z, level, strength);
             (level, strength * 0.48, ruin::Hit::Water)
         } else {
-            (z, 2.18, ruin::Hit::Earth)
+            // By now the bed may already have dropped. Compare the hit to
+            // the original ground so a fresh crater still throws up soil.
+            let grade = room.original.as_ref().unwrap_or(&room.terrain);
+            let of = if ceiling.is_none() && z > sample_height(grade, x, y) + 0.2 {
+                ruin::Hit::Wall
+            } else {
+                ruin::Hit::Earth { ceiling }
+            };
+            let size = if ceiling.is_some() { 1.48 } else { 2.18 };
+            (z, size * times.sqrt(), of)
         };
+        let below = |h: f32| ceiling.map_or(h, |lid| h.min(lid - 0.12));
         let mut blows = vec![ruin::Blow {
-            at: [x, y, height + 0.1],
+            at: [x, y, below(height + 0.1)],
             size,
             normal: [0., 0., 1.],
             of,
@@ -125,7 +149,7 @@ impl PitRenderer {
                     .clamp(z - 0.18, z + 0.55)
             };
             blows.push(ruin::Blow {
-                at: [x + c * radius, y + s * radius, height],
+                at: [x + c * radius, y + s * radius, below(height)],
                 size: size * (0.44 + 0.25 * roll(2)),
                 normal: [c * 0.8, s * 0.8, 0.6],
                 of,
@@ -261,11 +285,17 @@ impl RoomChunk {
         let len = uv.len();
         let mut debris = mesh_from(fragments.positions, uv, fragments.indices)?;
         for attr in ["uv1", "uv2"] {
+            // Negative uv1.x marks newly exposed chips. An old cliff's
+            // lichen and moss do not belong on fresh fracture faces.
+            let mut values = vec![0.; len];
+            if attr == "uv1" {
+                for x in values.iter_mut().step_by(2) {
+                    *x = -1.;
+                }
+            }
             debris.set_attribute(
                 attr,
-                Attribute::F32(
-                    BufferAttribute::new(vec![0.; len], 2, false).map_err(|e| e.to_string())?,
-                ),
+                Attribute::F32(BufferAttribute::new(values, 2, false).map_err(|e| e.to_string())?),
             );
         }
         set_stone_colors(&mut debris, &fragments.colors, tags)?;
@@ -339,6 +369,7 @@ impl RoomChunk {
             // on the next budgeted masonry update, retaining loose fragments.
             self.refresh |= !self.layout.city.is_empty() && self.landscape.is_some();
             self.grass.excavate(&self.terrain, &self.cuts);
+            self.till(gpu)?;
             if self.cover_cut {
                 self.pending_cover = None;
             }

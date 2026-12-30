@@ -31,6 +31,12 @@ impl Shade {
         Ok(Self(node))
     }
 
+    pub fn set_enabled(&self, gpu: &mut GpuApp, enabled: bool) -> Result<(), String> {
+        let light = gpu.scene_mut().get_mut(self.0).map_err(|e| e.to_string())?;
+        light.cast_shadow = enabled;
+        Ok(())
+    }
+
     /// Follows the eye by whole texels, so that no edge of a shadow crawls.
     pub fn follow(&self, gpu: &mut GpuApp, view: &clip::View) -> Result<(), String> {
         let sun = gpu.scene().get(gpu.sun_node()).map_err(|e| e.to_string())?;

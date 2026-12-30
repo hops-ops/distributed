@@ -37,16 +37,20 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     if kind==4. && u.custom[7].y==2. && cut!=12. {linear*=.6;}
     // Compress overbright reflections with a continuous shoulder. Scaling
     // all channels together keeps cheek and lip colors in direct noon sun.
+    // The fitting room adds up light instead, and develops the picture as a
+    // whole (develop.wgsl). But for the eyes: their highlights are larger than
+    // the lamp they mirror, and as light of a lamp they would glow.
     let peak=max(linear.r,max(linear.g,linear.b));
-    if peak>.64 {
+    if (!STAGE || kind==2.) && peak>.64 {
         linear*=(1.-.36/(1.+(peak-.64)/.36))/peak;
     }
     let base=srgb_output(max(linear,vec3(0.)));
     let pigment=u.custom[6];
-    var color=base;
+    var color=select(base,max(linear,vec3(0.)),STAGE);
     if pigment.w==4. {
         // Luminous piping on the lift weave.
-        color+=vec3(.05,.62,.77)*smoothstep(.29,.53,base.b);
+        let glow=vec3(.05,.62,.77)*smoothstep(.29,.53,base.b);
+        color+=select(glow,glow*glow,STAGE);
     }
     let immersed=mix(color,vec3(.11,.45,.45),.21*wet);
     let hit=mix(immersed,vec3(.99,.82,.57),.75*u.custom[3].x);

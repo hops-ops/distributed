@@ -122,6 +122,12 @@ export type InputPacerOptions = Readonly<{
 	 * and up to 1/2 for a persistent backlog of half a second or more.
 	 */
 	waiting?: () => number;
+	/** Unacknowledged commands, including transit time. Used only by dispatch. */
+	pending?: () => number;
+	/** Coalesce identical idle commands at this many outstanding inputs. Default 12. */
+	idleBacklog?: number;
+	/** Maximum time between idle sends under pressure. Default 500 ms. */
+	idleRefreshMs?: number;
 }>;
 
 /**
@@ -132,6 +138,13 @@ export type InputPacerOptions = Readonly<{
  * it at 30 Hz.
  */
 export class InputPacer {
+	#idle: string | number | undefined;
+	#reserved = false;
+	#previousIdle: string | number | undefined;
+	#lastSent = -Infinity;
+	readonly #pending: (() => number) | undefined;
+	readonly #idleBacklog: number;
+	readonly #idleRefreshMs: number;
 	readonly #rate: number | undefined;
 	readonly #tickRate: (() => number | undefined) | undefined;
 	readonly #maxPerUpdate: number;
@@ -144,6 +157,9 @@ export class InputPacer {
 		this.#tickRate = options.tickRate;
 		this.#maxPerUpdate = Math.max(1, options.maxPerUpdate ?? 4);
 		this.#waiting = options.waiting;
+		this.#pending = options.pending;
+		this.#idleBacklog = options.idleBacklog ?? 12;
+		this.#idleRefreshMs = options.idleRefreshMs ?? 500;
 	}
 
 	/** Current input interval (ms). */
@@ -152,7 +168,38 @@ export class InputPacer {
 		return 1000 / (rate > 0 ? rate : 30);
 	}
 
-	/** Call every frame with a monotonic time; returns the inputs sent. */
+	/**
+	 * Call inside update. Supply a stable key only for a settled, repeatable
+	 * command. Movement, actions and releases must reach the predictor.
+	 * Reserve one duplicate for immediate input. Under pressure coalesce
+	 * further repeats, keeping periodic refreshes.
+	 * A rejected send (undefined) cannot establish an idle baseline.
+	 */
+	dispatch(key: string | number | undefined, send: () => number | undefined): number | undefined {
+		const now = this.#last;
+		if (now === undefined) throw new Error('dispatch requires an active input clock');
+		if (key !== undefined && key === this.#previousIdle && now - this.#lastSent < this.#idleRefreshMs &&
+			(!this.#reserved || (this.#pending?.() ?? 0) >= this.#idleBacklog)) {
+			this.#idle = key;
+			this.#reserved = true;
+			return undefined;
+		}
+		const seq = send();
+		this.#idle = seq === undefined ? undefined : key;
+		if (seq !== undefined) this.#lastSent = now;
+		return seq;
+	}
+
+	/** Spend one reserved tick synchronously through the normal prediction path. */
+	tryImmediate(now: number, send: (dtMs: number) => void): boolean {
+		if (!this.#reserved || this.#idle === undefined || this.#waiting?.()) return false;
+		this.reset();
+		this.#last = now;
+		send(this.intervalMs);
+		return true;
+	}
+
+	/** Call every frame with a monotonic time; returns the number of command callbacks. */
 	update(now: number, send: (dtMs: number) => void): number {
 		if (this.#last === undefined) this.#last = now;
 		const interval = this.intervalMs;
@@ -166,7 +213,12 @@ export class InputPacer {
 		// Tolerate float drift from summing frame times.
 		while (this.#acc >= interval - 1e-6 && sent < this.#maxPerUpdate) {
 			this.#acc -= interval;
+			// A callback that bypasses dispatch (e.g. during a handoff)
+			// must not leave the previous idle command eligible.
+			this.#previousIdle = this.#idle;
+			this.#idle = undefined;
 			send(interval);
+			this.#previousIdle = undefined;
 			sent += 1;
 		}
 		if (sent === this.#maxPerUpdate) this.#acc = Math.min(this.#acc, interval);
@@ -178,5 +230,9 @@ export class InputPacer {
 	reset(): void {
 		this.#acc = 0;
 		this.#last = undefined;
+		this.#idle = undefined;
+		this.#previousIdle = undefined;
+		this.#reserved = false;
+		this.#lastSent = -Infinity;
 	}
 }

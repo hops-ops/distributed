@@ -39,6 +39,7 @@ pub(super) struct Dynamics {
     neck: Object3D,
     tie: Vector3,
     portrait: Vector3,
+    eyes: [Vector3; 2],
     chest: Object3D,
     seam: Vector3,
     scarf: Drape,
@@ -57,6 +58,8 @@ impl Dynamics {
         let crown = [1.82, 1.70][index];
         let tie = q.inverse() * (Vector3::new(0., crown + 0.017, -0.061) - p);
         let portrait = q.inverse() * (Vector3::new(0., crown - 0.112, 0.037) - p);
+        let eyes =
+            [-0.031, 0.031].map(|x| q.inverse() * (Vector3::new(x, crown - 0.106, 0.124) - p));
         let chest = travel.spine[2];
         let (p, q) = anchor(scene, chest, Some(model), Vector3::ZERO)?;
         let shoulder = [
@@ -68,6 +71,7 @@ impl Dynamics {
             neck: travel.neck,
             tie,
             portrait,
+            eyes,
             chest,
             seam: q.inverse() * (shoulder - p),
             scarf: Default::default(),
@@ -78,6 +82,11 @@ impl Dynamics {
 
     pub fn focus(&self, scene: &Scene) -> Result<Vector3, String> {
         Ok(anchor(scene, self.head, None, self.portrait)?.0)
+    }
+
+    pub fn eyes(&self, scene: &Scene) -> Result<[Vector3; 2], String> {
+        let [a, b] = self.eyes.map(|eye| anchor(scene, self.head, None, eye));
+        Ok([a?.0, b?.0])
     }
 
     pub fn update(

@@ -74,6 +74,9 @@ fn vesper_ribbon_hairs(s:VertexOut)->vec2<f32> {
     return vec2(min(sum.x,1.),tone/(1.+3.*count*count*reach*reach));
 }
 
+// The light that comes out of a place of skin but fell nearby (scatter.rs).
+var<private> vesper_glow:vec3<f32>;
+
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let kind=u.custom[7].x;
     let grown=kind==5. && u.custom[7].y==2.;
@@ -233,5 +236,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         if EMISSIVE_MAP {color*=2.*vesper_fabric(s);}
     }
     vesper_film=vesper_exposure(s,color,kind);
-    return vec4(vesper_film.color,base.a);
+    if kind==1. || kind==3. {vesper_scatter(s.uv);}
+    return vec4(vesper_film.color*vesper_own,base.a);
 }

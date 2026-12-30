@@ -20,10 +20,12 @@ use std::{
 mod bundle;
 mod compact;
 mod dynamics;
+mod ears;
 mod keys;
 mod package;
 mod patterns;
 mod playback;
+pub(super) mod scatter;
 mod template;
 mod trail;
 mod travel;
@@ -62,7 +64,7 @@ impl Programs {
         self.portrait = true;
     }
 
-    /// In the grid and practice sites, use just albedo and room light.
+    /// On software adapters use albedo and room light for gameplay.
     pub(super) fn compact(&mut self, gpu: &super::GpuApp, training: bool) {
         self.shading = Shading::Albedo;
         let source = [
@@ -136,11 +138,15 @@ impl Programs {
         properties.shadow_program.clone_from(&self.shadow);
     }
 
-    /// Without a `climate` nobody knows of rooms, caves and street lamps.
+    /// `around` is what the shader knows of the place the figure stands in, and reads
+    /// from `buffers`: [`super::around`], or the fitting room. Without a `scatter` a warm
+    /// edge of the shadows stands in for the light inside skin.
     pub async fn new(
         gpu: &super::GpuApp,
         shadows: bool,
-        climate: Option<&super::GpuBuffer>,
+        around: &str,
+        buffers: &[&super::GpuBuffer],
+        scatter: Option<&scatter::Scatter>,
     ) -> Result<Self, String> {
         let color = ShaderProgram::with_surface(
             gpu.renderer(),
@@ -157,10 +163,18 @@ impl Programs {
                 "\n",
                 include_str!("avatar/condition.wgsl")
             ),
-            &[super::around(climate), include_str!("avatar/surface.wgsl")].join("\n"),
+            &[
+                around,
+                match scatter {
+                    Some(_) => include_str!("avatar/scattered.wgsl"),
+                    None => "fn vesper_scatter(uv:vec2<f32>) {}",
+                },
+                include_str!("avatar/surface.wgsl"),
+            ]
+            .join("\n"),
             include_str!("avatar/output.wgsl"),
-            climate.as_slice(),
-            &[],
+            buffers,
+            scatter.map(|s| (&s.light, &s.sampler)).as_slice(),
         )
         .await
         .map_err(error)?;
@@ -189,7 +203,7 @@ impl Programs {
             flat: plain([128, 128, 255, 255]).map_err(error)?,
             shading: Shading::Full,
             portrait: false,
-            fog: climate.is_none(),
+            fog: buffers.is_empty(),
         })
     }
 }
@@ -434,8 +448,32 @@ impl Avatar {
         Ok(span)
     }
 
+    /// The skin that lies on the atlas. The toes of open shoes do not.
+    pub(super) fn skin(&self, scene: &Scene) -> Vec<Object3D> {
+        let on_atlas = |name: &str| name == "Face" || name.starts_with("Body_");
+        let shown = self.wardrobe.shown.iter().copied();
+        shown
+            .filter(|&id| scene.get(id).is_ok_and(|part| on_atlas(&part.name)))
+            .collect()
+    }
+
     pub(super) fn focus(&self, scene: &Scene) -> Result<super::Vector3, String> {
         self.dynamics.focus(scene)
+    }
+
+    pub(super) fn eyes(&self, scene: &Scene) -> Result<[super::Vector3; 2], String> {
+        self.dynamics.eyes(scene)
+    }
+
+    pub(super) fn settled(&self) -> bool {
+        self.travel.melee.settled()
+    }
+
+    /// Whether the lids are in a blink.
+    pub(super) fn blinks(&self, scene: &Scene) -> bool {
+        let face = |id: &Object3D| scene.get(*id).ok().map(|mesh| &mesh.morph_weights);
+        let mut faces = self.wardrobe.shown.iter().filter_map(face);
+        faces.any(|weights| weights.len() == 14 && weights[1] > 0.02)
     }
 
     fn dress(&mut self, scene: &mut Scene, outfit: Outfit) -> Result<(), String> {
