@@ -34,36 +34,36 @@ pub(super) fn street(lamp: Lamp) -> LocalLight {
         power,
     } = lamp;
     let direction = [u, 0., v];
-    let range;
-    let air_range;
-    let color;
-    let shape;
-    if half[1].is_sign_negative() {
-        shape = Shape::Spot {
+    let (shape, color, range, air_range) = if half[1].is_sign_negative() {
+        let shape = Shape::Spot {
             direction,
             inner: 0.98,
             outer: 0.75,
         };
-        color = [1., 0.89, 0.70];
-        range = 36.;
-        air_range = (-half[1] + 0.6).min(range);
+        (shape, [1., 0.89, 0.70], 36., (-half[1] + 0.6).min(36.))
     } else {
-        shape = if u * u + v * v > 0.5 && half[1] >= 0.1 {
-            Shape::Rectangle {
-                normal: direction,
-                half,
-            }
+        let (shape, range) = if u * u + v * v > 0.5 && half[1] >= 0.1 {
+            // A window's inverse square intensity reaches 1/64 at this
+            // distance. Keep the nearer highlights on the opposite pavement
+            // and the full eight metres of participating air.
+            let reach = (8. * power.max(0.).sqrt()).clamp(10., 16.);
+            (
+                Shape::Rectangle {
+                    normal: direction,
+                    half,
+                },
+                reach,
+            )
         } else {
-            Shape::Point
+            (Shape::Point, 16.)
         };
         // A modulo on centimetres avoids a tiny rounding change jumping
         // from one end of the colour ramp to the other on a handoff.
         let [a, b, c] = [x, y, z].map(|v| (v * 100.).round() as i32);
         let tint = (17 * a + 33 * b + 23 * c).rem_euclid(1000) as f32 * 0.001;
-        color = [1., 0.50 + tint * 0.26, 0.19 + tint * 0.29];
-        range = 16.;
-        air_range = 8.;
-    }
+        let color = [1., 0.50 + tint * 0.26, 0.19 + tint * 0.29];
+        (shape, color, range, 8.)
+    };
     LocalLight {
         position: [x, y, z],
         power: color.map(|c| c * power),

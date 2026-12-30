@@ -44,7 +44,10 @@ test('Coppercross windows, wet streets and fog agree with exhaustive lighting', 
 				r.setFocus(defaultSeed, rx, ry);
 				r.setFollow(x, 2, y, 4000);
 				r.setCamera(-Math.PI / 2, 1.42, 6.5);
-				for (let i = 0; i < 48; i++) {
+				// Keep streaming and pipeline warmup cheap on software WebGPU.
+				// The captures below switch to the full light set.
+				r.setLightBudget(8);
+				for (let i = 0; i < 32; i++) {
 					r.render(1000 / 60);
 					await device.queue.onSubmittedWorkDone();
 				}
@@ -91,6 +94,7 @@ test('Coppercross windows, wet streets and fog agree with exhaustive lighting', 
 		assert.ok(stats[3] > 0 && stats[6] > 0 && stats[4] < stats[1] && stats[7] < stats[1], 'pruned surface and air lists');
 		assert.ok(stats[5] === 0 && stats[8] === 0, 'a typical market view should fit both lists');
 		assert.ok(fallback[5] > 0 && fallback[8] > 0 && fallback[11] === 2, 'forced overflow in both passes');
+		assert.ok(result.repeat < 32, 'the reference view should have settled');
 		assert.ok(result.direct <= result.repeat + 8 && result.forced <= result.repeat + 8, JSON.stringify(result));
 		assert.ok(result.reduced > result.repeat + 100, 'lights should visibly contribute to the frame');
 		assert.equal(capped[1], 1);
