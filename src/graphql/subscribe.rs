@@ -616,13 +616,11 @@ impl LiveRead for PlanRead {
             });
             execute_plan(&self.inner, &self.inner.pool, true, plan, read)
         };
-        let query = match &self.plan.routed {
-            Some(routed) => &routed.query,
-            None => &self.plan,
-        };
+        let query = self.plan.query();
         let by_table = self.by_table.load(Ordering::Relaxed);
-        let mut executed = execute(if by_table { query } else { &self.plan }).await;
-        if let (Err(error), Some(_), false) = (&executed, &self.plan.routed, by_table) {
+        let statement = if by_table { query } else { &self.plan };
+        let mut executed = execute(statement).await;
+        if let (Err(error), false) = (&executed, std::ptr::eq(statement, query)) {
             // The rows are asked for on top of the query. If the database
             // answers the query without them, so does the read.
             tracing::warn!(%error, "live read failed with what routes it by row; executing its query alone");

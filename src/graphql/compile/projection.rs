@@ -45,8 +45,10 @@ pub struct SqlPlan {
 pub(crate) struct RoutedRead {
     /// Decides from the rows the statement scanned which commits alter it.
     pub(crate) rows: RowRead,
-    /// The query itself, without the columns and sets that show those rows.
-    pub(crate) query: Arc<SqlPlan>,
+    /// The query itself, if the statement is another one that the database may
+    /// refuse or that names other snapshots. Else all it adds is the keys of
+    /// the rows it shows.
+    query: Option<Arc<SqlPlan>>,
 }
 
 impl SqlPlan {
@@ -63,10 +65,17 @@ impl SqlPlan {
         self.evidence.extract_and_strip(value)
     }
 
+    /// The query without what routes it by row.
+    pub(crate) fn query(&self) -> &Self {
+        let routed = self.routed.as_ref();
+        let query = routed.and_then(|routed| routed.query.as_deref());
+        query.unwrap_or(self)
+    }
+
     /// What makes two executions comparable snapshots of one query: the same
     /// statement over the same binds and tables, routed or not.
     pub(crate) fn snapshot_scope(&self) -> impl serde::Serialize + '_ {
-        let query = self.routed.as_ref().map_or(self, |routed| &routed.query);
+        let query = self.query();
         #[derive(serde::Serialize)]
         struct QueryPlanInstance<'a> {
             domain: &'static str,
@@ -369,22 +378,24 @@ pub fn compile_root(
     selection: &SelectionNode,
 ) -> Result<SqlPlan, CompileError> {
     let scan = ModelScan::open(inner, session, role, model_name)?;
-    let (query, _) = compile_statement(scan, kind, selection, false)?;
-    if !matches!(kind, RootKind::Live) {
-        return Ok(query);
+    let live = matches!(kind, RootKind::Live);
+    let (mut plan, rows) = compile_statement(scan, kind, selection, live)?;
+    // A waiting read keeps its plan, so it has a second one only if it needs
+    // it: for want of the sets, or to name its snapshots as a query does.
+    let mut query = None;
+    if live && (plan.evidence.has_sets() || inner.protocol.is_some()) {
+        let (alone, _) = compile_statement(scan, kind, selection, false)?;
+        query = Some(alone).filter(|query| query.sql != plan.sql);
     }
-    let (routed, rows) = compile_statement(scan, kind, selection, true)?;
-    Ok(match rows {
-        None => query,
-        Some(rows) => SqlPlan {
-            tables_touched: query.tables_touched.clone(),
-            routed: Some(RoutedRead {
-                rows,
-                query: Arc::new(query),
-            }),
-            ..routed
-        },
-    })
+    let Some(rows) = rows else {
+        return Ok(query.unwrap_or(plan));
+    };
+    if let Some(query) = &query {
+        plan.tables_touched.clone_from(&query.tables_touched);
+    }
+    let query = query.map(Arc::new);
+    plan.routed = Some(RoutedRead { rows, query });
+    Ok(plan)
 }
 
 /// The statement for a root field. If it is `routed`, it also shows which

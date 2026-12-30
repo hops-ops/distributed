@@ -134,6 +134,11 @@ struct QueryEvidenceExtraction {
 }
 
 impl QueryEvidencePlan {
+    /// Whether the statement returns rows beside its result.
+    pub(super) fn has_sets(&self) -> bool {
+        !self.sets.is_empty()
+    }
+
     pub(super) fn new(
         root_response_key: String,
         root: QueryEvidenceNode,
@@ -158,7 +163,7 @@ impl QueryEvidencePlan {
             self.root_response_key.clone(),
         )];
         let mut beside = serde_json::Map::new();
-        if !self.sets.is_empty() {
+        if self.has_sets() {
             if let JsonValue::Object(map) = value {
                 beside = std::mem::take(map);
             }

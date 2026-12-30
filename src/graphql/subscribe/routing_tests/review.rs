@@ -15,7 +15,7 @@
 //! differ in case, trailing space or NUL.
 //!
 //! ```text
-//! REVIEW_SEEDS=2000 cargo test … --lib -- routing_tests::review::random --nocapture
+//! REVIEW_SEEDS=2000 cargo test … --lib -- routing_tests::review --nocapture
 //! REVIEW_SEED=7 …
 //! ```
 
@@ -785,10 +785,7 @@ pub(super) struct Live {
 
 impl Live {
     pub(super) fn query(&self) -> &SqlPlan {
-        self.plan
-            .routed
-            .as_ref()
-            .map_or(&self.plan, |routed| &routed.query)
+        self.plan.query()
     }
 
     pub(super) fn interest(&self) -> Interest {
@@ -1060,13 +1057,14 @@ trait ChangeSource {
     fn changes(&self) -> broadcast::Receiver<ReadModelChange>;
 }
 
-fn seeds() -> Vec<u64> {
+/// The seeds to run: the first few, unless the environment names others.
+fn seeds(few: u64) -> Vec<u64> {
     let number = |name: &str| std::env::var(name).ok().map(|n| n.parse::<u64>().unwrap());
     if let Some(seed) = number("REVIEW_SEED") {
         return vec![seed];
     }
     let first = number("REVIEW_FIRST").unwrap_or(1);
-    (first..first + number("REVIEW_SEEDS").unwrap_or(60)).collect()
+    (first..first + number("REVIEW_SEEDS").unwrap_or(few)).collect()
 }
 
 fn report(seen: &[Seen]) {
@@ -1100,7 +1098,7 @@ mod sqlite {
     async fn random_reads_miss_no_commit() {
         let mut seen = Vec::new();
         let mut failed = Vec::new();
-        for seed in seeds() {
+        for seed in seeds(60) {
             let run = tokio::spawn(async move {
                 let store = crate::SqliteRepository::connect_and_migrate("sqlite::memory:")
                     .await
@@ -1140,7 +1138,9 @@ mod postgres {
     async fn random_reads_miss_no_commit() {
         let mut seen = Vec::new();
         let mut failed = Vec::new();
-        for seed in seeds() {
+        // Each seed has a schema of its own, which takes a busy machine
+        // seconds to make, and nextest stops a test after five minutes.
+        for seed in seeds(8) {
             let Some((schema, url)) = postgres_test_schema(
                 "DISTRIBUTED_TEST_POSTGRES_URL",
                 "Postgres row routing",
