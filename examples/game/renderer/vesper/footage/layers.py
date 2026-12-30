@@ -88,6 +88,17 @@ def painted(shoots, footage, names, chart, size):
     return samples
 
 
+def cloth(image, skin):
+    """Where the actor's plain grey clothes reach further than the mesh's.
+
+    Not for the upper 0.3 of the atlas's left half: a shaved scalp is as grey.
+    """
+    soft = cv2.GaussianBlur(image[..., :3], (0, 0), 3).astype(np.float32) + 1
+    warm = np.log(soft[..., 2] / soft[..., 0])
+    grey = warm < 0.5 * np.median(warm[skin])
+    return cv2.dilate(grey.astype(np.uint8), np.ones((13, 13), np.uint8)) > 0
+
+
 def filmed(shoots, footage, size):
     """Samples of the bare shoots of ../bake.py, which have the atlas in a pass."""
 
@@ -103,6 +114,7 @@ def filmed(shoots, footage, size):
                 use &= (facing > baker.FACING) & (cv2.dilate(baker.backdrop(image, part).astype(np.uint8), square) == 0)
                 if image.shape[2] == 4:
                     use &= image[..., 3] == 255
+                use &= ~cloth(image, use) | ((u < 0.5) & (v > 0.7))
                 if use.sum() < 500:
                     continue
                 sight = (facing * border(view.size))[use]

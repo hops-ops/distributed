@@ -1,0 +1,66 @@
+{
+	"model": "lyra",
+	"shoot": "legs",
+	"generator": "mflux-community/z-image-turbo-controlnet-union-2-1-mflux-q8",
+	"revision": "22d15619d158aaf35725dabb8c1998852d444a75",
+	"base": "z-image-turbo-controlnet-union-2.1",
+	"license": "Apache-2.0 (Tongyi-MAI/Z-Image-Turbo, alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1)",
+	"tool": "mflux 0.25.0",
+	"seed": 11,
+	"steps": 8,
+	"strength": 0.8,
+	"relief": 0,
+	"until": 5,
+	"lead": 4,
+	"template": "A raw, unretouched medical photograph, {view}, of the legs of a lean, athletic 30 year old woman, from the waist down to the bare feet, standing upright, wearing plain light grey sports shorts. Smooth legs with fine, barely visible hair. Light olive skin with clearly visible pores, faint veins on the feet, creased toes, a few small moles, uneven skin tone, slightly redder knees and heels. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+	"views": [
+		{
+			"name": "Rest_0_000",
+			"prompt": "A raw, unretouched medical photograph, front view, of the legs of a lean, athletic 30 year old woman, from the waist down to the bare feet, standing upright, wearing plain light grey sports shorts. Smooth legs with fine, barely visible hair. Light olive skin with clearly visible pores, faint veins on the feet, creased toes, a few small moles, uneven skin tone, slightly redder knees and heels. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 1,
+			"kept": 0.5648
+		},
+		{
+			"name": "Rest_0_002",
+			"prompt": "A raw, unretouched medical photograph, three-quarter view from the subject's left, of the legs of a lean, athletic 30 year old woman, from the waist down to the bare feet, standing upright, wearing plain light grey sports shorts. Smooth legs with fine, barely visible hair. Light olive skin with clearly visible pores, faint veins on the feet, creased toes, a few small moles, uneven skin tone, slightly redder knees and heels. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 1,
+			"kept": 0.4849
+		},
+		{
+			"name": "Rest_0_014",
+			"prompt": "A raw, unretouched medical photograph, three-quarter view from the subject's right, of the legs of a lean, athletic 30 year old woman, from the waist down to the bare feet, standing upright, wearing plain light grey sports shorts. Smooth legs with fine, barely visible hair. Light olive skin with clearly visible pores, faint veins on the feet, creased toes, a few small moles, uneven skin tone, slightly redder knees and heels. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 1,
+			"kept": 0.5009
+		},
+		{
+			"name": "Rest_0_004",
+			"prompt": "A raw, unretouched medical photograph, side view from the subject's left, of the legs of a lean, athletic 30 year old woman, from the waist down to the bare feet, standing upright, wearing plain light grey sports shorts. Smooth legs with fine, barely visible hair. Light olive skin with clearly visible pores, faint veins on the feet, creased toes, a few small moles, uneven skin tone, slightly redder knees and heels. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 1,
+			"kept": 0.5766
+		},
+		{
+			"name": "Rest_0_012",
+			"prompt": "A raw, unretouched medical photograph, side view from the subject's right, of the legs of a lean, athletic 30 year old woman, from the waist down to the bare feet, standing upright, wearing plain light grey sports shorts. Smooth legs with fine, barely visible hair. Light olive skin with clearly visible pores, faint veins on the feet, creased toes, a few small moles, uneven skin tone, slightly redder knees and heels. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 1,
+			"kept": 0.5817
+		},
+		{
+			"name": "Rest_0_006",
+			"prompt": "A raw, unretouched medical photograph, rear view from the subject's left, of the legs of a lean, athletic 30 year old woman, from the waist down to the bare feet, standing upright, wearing plain light grey sports shorts. Smooth legs with fine, barely visible hair. Light olive skin with clearly visible pores, faint veins on the feet, creased toes, a few small moles, uneven skin tone, slightly redder knees and heels. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 1,
+			"kept": 0.6369
+		},
+		{
+			"name": "Rest_0_010",
+			"prompt": "A raw, unretouched medical photograph, rear view from the subject's right, of the legs of a lean, athletic 30 year old woman, from the waist down to the bare feet, standing upright, wearing plain light grey sports shorts. Smooth legs with fine, barely visible hair. Light olive skin with clearly visible pores, faint veins on the feet, creased toes, a few small moles, uneven skin tone, slightly redder knees and heels. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 1,
+			"kept": 0.6305
+		},
+		{
+			"name": "Rest_0_008",
+			"prompt": "A raw, unretouched medical photograph, back view, seen from directly behind, of the legs of a lean, athletic 30 year old woman, from the waist down to the bare feet, standing upright, wearing plain light grey sports shorts. Smooth legs with fine, barely visible hair. Light olive skin with clearly visible pores, faint veins on the feet, creased toes, a few small moles, uneven skin tone, slightly redder knees and heels. No tattoos, no jewellery. Completely even, flat, shadowless light from all sides, no shine on the skin. Empty, plain, uniform mid-grey background with nothing else in the picture. Extremely sharp and high resolution, every hair and pore in focus.",
+			"scale": 1,
+			"kept": 0.7576
+		}
+	]
+}

@@ -25,8 +25,8 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 23.3 MB once per page, 1.6 MB of it photographed skin
-and beard and 60 kB the wear of photographed denim. The ordinary GLBs
+The browser downloads about 24.6 MB once per page, 3.4 MB of it the photographed skin
+and hair of both faces and 70 kB the wear of photographed denim. The ordinary GLBs
 remain available individually for asset tools and as a recovery path.
 
 The [loader](../src/render/avatar/package.rs) yields between decompression
@@ -160,6 +160,62 @@ seam to theirs. If one view is wrong, make that part of its image transparent
 and the bake takes it from the neighbours: `used` in `jacket.json` says where
 that was done.
 
+## Photographed layers
+
+A player chooses beard, hair colour, complexion and dyes one by one, so footage of a
+person is taken apart into layers, and none of them holds a colour that a player picks:
+
+| Layer | File | Serves |
+| --- | --- | --- |
+| Skin | `skin/<model>/albedo.jpg` | every complexion |
+| Beard, brows, shaved scalp | `skin/<model>/growth.jpg` | every hair colour, beard on or off |
+| Wear of the jeans | `fabric/kael/jeans` | every dye, above every shoe |
+
+**Growth** lies on the head's quarter of the skin atlas. Red is how much of the skin
+brows and scalp stubble hide, green the same for the beard, and blue how light each hair
+is. The [shader](../src/render/avatar/shade.wgsl) dyes it, and the strands of the mesh
+stand in it. The jaw's own stubble is in neither, so a face without a beard is shaved clean.
+
+**Jeans** are made like the denim jacket and hold their wear alone. Each leg unrolls
+about the line from hip to knee to ankle and opens at the inseam. Folds painted into the
+colour look like stains, so the folds are the mesh's and the shader's. Lyra's jeans are
+cut from the same pattern, and her set is a link to Kael's.
+
+All of it shows at any distance, so nothing changes where close detail enters.
+
+**Complexions** in the menu are the colours the skin has in even light. Those before them
+were up to 3.1 times as red as green. Skin on a ColorChecker and on the
+[Monk scale](https://en.wikipedia.org/wiki/Monk_Skin_Tone_Scale) is at most 2.2 times.
+
+The skin comes from the shoots above. The beard comes from one of a dressed man, whose
+shoots show everything he wears and have no atlas of their own:
+
+```sh
+node vesper/capture.mjs actor-head kael deps shoots       # and actor, actor-high
+uv run vesper/footage/shoot.py shoots/kael footage actor-head/Rest_0_000 actor-head/Rest_0_002 ...
+uv run vesper/footage/layers.py skin bakes/kael shoots/kael <footage of the bare shoots> --size 4096
+uv run vesper/footage/layers.py beard bakes/kael shoots/kael footage actor-head/Rest_0_000 ...
+uv run vesper/footage/grow.py vesper/skin/kael bakes/kael bakes/kael --lift 0.006
+```
+
+The last command takes a skin and a beard, which need not be the same person's: both
+models have one atlas. Lyra's skin is `bakes/lyra`, with Kael's beard for whoever wants
+one. `--lift` moves the photographed brows up to the strands of the mesh: 0.013 for her.
+
+- [`shoot.py`](footage/shoot.py) is `paint.py` for what has no atlas. A view starts
+  from what earlier views saw of the same places, found by depth.
+- [`fuse.py`](footage/fuse.py) takes the light out first. The views disagree about
+  places they share, and the light of each, nine numbers a colour, is what
+  explains most of it. Then it blends tone widely over all views and
+  takes detail from the best one alone, so a seam shows in neither.
+- [`grow.py`](footage/grow.py) parts a head into skin and hair. A pixel's colour lies
+  between the two, and how far along is how much hair there is. It also takes out most
+  of the shade that the photograph has in the sockets and beside the nose, where the
+  game's own light puts it again.
+
+The `views` in each `bake.json` are those it was baked from, and
+[`kael.json`](footage/kael.json) records how the dressed ones were painted.
+
 ## A garment cut from a pattern
 
 [The trucker jacket](trucker.mjs) is cut as a tailor cuts one, unlike the
@@ -192,59 +248,6 @@ pixel covers 10 to 20 mm, which is 10 to 20 m away on a 900-pixel screen.
 One mesh in one cloth holds all of it, thinned to 21,000 triangles. Both
 models get theirs from the same code: seams are placed by the wearer's own
 shoulders, neck and hips.
-
-## Photographed layers
-
-A player chooses beard, hair colour, complexion and dyes one by one, so footage of a
-person is taken apart into layers, and none of them holds a colour that a player picks:
-
-| Layer | File | Serves |
-| --- | --- | --- |
-| Skin | `skin/<model>/albedo.jpg` | every complexion |
-| Beard, brows, shaved scalp | `skin/<model>/growth.jpg` | every hair colour, beard on or off |
-| Wear of the jeans | `fabric/kael/jeans` | every dye, above every shoe |
-
-**Growth** lies on the head's quarter of the skin atlas. Red is how much of the skin
-brows and scalp stubble hide, green the same for the beard, and blue how light each hair
-is. The [shader](../src/render/avatar/shade.wgsl) dyes it. The jaw's own stubble is in
-neither, so a face without a beard is shaved clean.
-
-**Jeans** are made like the denim jacket and hold their wear alone. Each leg unrolls
-about the line from hip to knee to ankle and opens at the inseam. Folds painted into the
-colour look like stains, so the folds are the mesh's and the shader's. Lyra's jeans are
-cut from the same pattern, and her set is a link to Kael's.
-
-All of it shows at any distance, so nothing changes where close detail enters.
-
-**Complexions** in the menu are the colours the skin has in even light. Those before them
-were up to 3.1 times as red as green. Skin on a ColorChecker and on the
-[Monk scale](https://en.wikipedia.org/wiki/Monk_Skin_Tone_Scale) is at most 2.2 times.
-
-The skin comes from the shoots above. The beard comes from one of a dressed man, whose
-shoots show everything he wears and have no atlas of their own:
-
-```sh
-node vesper/capture.mjs actor-head kael deps shoots       # and actor, actor-high
-uv run vesper/footage/shoot.py shoots/kael footage actor-head/Rest_0_000 actor-head/Rest_0_002 ...
-uv run vesper/footage/layers.py skin bakes/kael shoots/kael <footage of the bare shoots> --size 4096
-uv run vesper/footage/layers.py beard bakes/kael shoots/kael footage actor-head/Rest_0_000 ...
-uv run vesper/footage/grow.py vesper/skin/kael bakes/kael bakes/kael
-```
-
-The last command takes a skin and a beard, which need not be the same person's: both
-models have one atlas. Lyra's skin is `bakes/lyra`, with Kael's beard for whoever wants one.
-
-- [`shoot.py`](footage/shoot.py) is `paint.py` for what has no atlas. A view starts
-  from what earlier views saw of the same places, found by depth.
-- [`fuse.py`](footage/fuse.py) takes the light out first. The views disagree about
-  places they share, and the light of each, nine numbers a colour, is what
-  explains most of it. Then it blends tone widely over all views and
-  takes detail from the best one alone, so a seam shows in neither.
-- [`grow.py`](footage/grow.py) parts a head into skin and hair. A pixel's colour lies
-  between the two, and how far along is how much hair there is.
-
-The `views` in each `bake.json` are those it was baked from, and
-[`kael.json`](footage/kael.json) records how the dressed ones were painted.
 
 ## Materials and secondary motion
 

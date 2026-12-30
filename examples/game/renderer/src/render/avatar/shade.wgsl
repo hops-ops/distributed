@@ -134,10 +134,12 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let mm=vec2(abs(uv.x-90.),uv.y+1470.);
         if photo {
             let grown=textureSample(emissive_map,emissive_sampler,vec2(2.*s.uv.x,2.*s.uv.y-1.)).rgb;
-            // Dark hair was photographed. Light hair shows as little where it is thin.
+            // Dark hair was photographed. Fair hair lets the skin through, most where it
+            // is thin, and is darker on a face than on a head.
             let pale=dot(dye,vec3(.2126,.7152,.0722));
-            vesper_growth=pow(max(grown.r,grown.g*f32(pigment.w==6.)),1.+2.*pale);
-            color=mix(color,2.6*grown.b*dye,vesper_growth);
+            let fair=1.-.45*sqrt(pale);
+            vesper_growth=fair*pow(max(grown.r,grown.g*f32(pigment.w==6.)),1.+2.*pale);
+            color=mix(color,2.6*fair*grown.b*dye,vesper_growth);
         }
         if pigment.w==6. && !photo {
             // A directional shadow just underneath the short 3D bristles.
