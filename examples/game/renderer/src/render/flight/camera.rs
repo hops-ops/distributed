@@ -52,6 +52,7 @@ pub(super) struct Rig {
     last_look: Option<[f64; 2]>,
     manual: f64,
     rush: f64,
+    clearance: f64,
     base: Option<View>,
     last_first: bool,
     last_rear: bool,
@@ -84,6 +85,7 @@ impl Rig {
         self.last_look = None;
         self.manual = 0.;
         self.rush = 0.;
+        self.clearance = 0.;
         self.velocity = None;
         self.acceleration = V::ZERO;
         self.extension = None;
@@ -138,6 +140,9 @@ impl Rig {
         let base = *reference;
         let mut focus = v.follow;
         let mut target = focus;
+        let (width, height) = gpu.size();
+        let aspect = f64::from(width) / f64::from(height.max(1));
+        let widen = (1.4 - aspect).max(0.) * 22.;
         let mut fov = if v.first { 75. } else { 60. };
         let mut cockpit = false;
         let floor =
@@ -161,6 +166,11 @@ impl Rig {
             let engine = craft.rpm();
             let speed = craft.velocity.length();
             let rotor = ride.kind() == Kind::Helicopter;
+            // Open the shot once on entry, before the tail sweeps
+            // beneath the cabin. Hold that space through linked moves.
+            let spinning = ride.pilot.surfaces.is_some();
+            self.clearance =
+                (self.clearance + dt * if spinning { 2.46 } else { -1.09 }).clamp(0., 1.);
             let accel = ramp(
                 if rotor { 4. } else { 12. },
                 if rotor { 33. } else { 63. },
@@ -280,15 +290,24 @@ impl Rig {
                 };
                 // Widen the periphery without shrinking the aircraft into
                 // a speck. Move closer to the tail as the lens opens.
-                let r = ((if rotor { 13.2 } else { 13.45 }) - 1.72 * self.rush) * zoom;
-                let boom = frame * Q::from_rotation_y(angle) * Q::from_rotation_z(-p);
-                let mut chase = focus - boom * V::X * r + V::Y * sway;
-                chase.y = chase.y.max(floor(chase) + 0.40);
                 fov = if v.reduced {
                     54.
                 } else {
                     50. + 19. * self.rush
                 };
+                let fit = if v.reduced {
+                    1.
+                } else {
+                    ramp(0., 1., self.clearance).max(1. - ramp(0.82, 1.2, aspect))
+                };
+                let (centre, minimum) =
+                    aviation::attitude::clearance(ride.kind(), aspect, fov + widen);
+                focus = focus.lerp(craft.at + ride.rotation * centre, fit);
+                let normal = (if rotor { 13.2 } else { 13.45 }) - 1.72 * self.rush;
+                let r = (normal + (minimum - normal).max(0.) * fit) * zoom;
+                let boom = frame * Q::from_rotation_y(angle) * Q::from_rotation_z(-p);
+                let mut chase = focus - boom * V::X * r + V::Y * sway;
+                chase.y = chase.y.max(floor(chase) + 0.40);
                 let roll = if v.reduced {
                     0.
                 } else if v.rear {
@@ -296,7 +315,7 @@ impl Rig {
                 } else {
                     0.16 * bank
                 };
-                target = focus + frame * V::Y * (0.67 + 0.59 * accel);
+                target = focus + frame * V::Y * ((0.67 + 0.59 * accel) * (1. - fit));
                 let tail = frame
                     * toward(V::ZERO, frame.inverse() * (target - chase))
                     * Q::from_rotation_z(-roll);
@@ -353,7 +372,6 @@ impl Rig {
         }
         self.last_eye = Some(eye);
         self.last_rotation = Some(rotation);
-        let (width, height) = gpu.size();
         let id = gpu.camera_node();
         let node = gpu.scene_mut().get_mut(id).map_err(error)?;
         if let NodeKind::Camera(Camera::Perspective(c)) = &mut node.kind {
@@ -365,8 +383,8 @@ impl Rig {
                 0.155
             };
             c.far = 7800.;
-            c.aspect = f64::from(width) / f64::from(height.max(1));
-            c.fov = fov + (1.4 - c.aspect).max(0.) * 22.;
+            c.aspect = aspect;
+            c.fov = fov + widen;
         }
         node.position = eye;
         node.quaternion = rotation;

@@ -36,6 +36,18 @@ pub fn stick(axes: DVec2) -> Q {
     Q::from_rotation_z(axes.y * 0.76) * Q::from_rotation_x(axes.x * 0.42)
 }
 
+/// Frame the whole swept airframe during a rotation. A sphere about
+/// this point bounds every roll angle without pumping the zoom twice
+/// per revolution. Use the narrower side for a portrait viewport.
+pub fn clearance(kind: Kind, aspect: f64, fov: f64) -> (V, f64) {
+    let (center, radius) = match kind {
+        Kind::Helicopter => (V::new(-1.1, 2.13, 0.), 6.56),
+        Kind::Plane => (V::new(0., 1.93, 0.), 5.72),
+    };
+    let tangent = (fov.to_radians() * 0.5).tan() * aspect.clamp(0.12, 1.) * 0.9;
+    (center, radius * (1. + tangent.recip().powi(2)).sqrt())
+}
+
 /// An unbanked frame trailing the aircraft. Carry the old up vector
 /// around the bend instead of constructing a new horizon at each tick.
 /// A roll stays visible against the horizon and a loop can go through
@@ -104,6 +116,29 @@ impl Pursuit {
 mod tests {
     use super::*;
     use std::f64::consts::{PI, TAU};
+
+    #[test]
+    fn swept_aircraft_fit_the_chase_view_in_portrait_and_landscape() {
+        use crate::aviation::Airframe;
+        for kind in [Kind::Helicopter, Kind::Plane] {
+            let mesh = Airframe::build(kind);
+            for (aspect, fov) in [(0.46, 71.), (1., 59.), (1.6, 50.), (2.3, 69.)] {
+                let (centre, boom) = clearance(kind, aspect, fov);
+                let view = (fov.to_radians() * 0.5).tan() * aspect.min(1.);
+                let radius = boom * view.atan().sin();
+                for (part, surface) in &mesh.sections {
+                    let max = surface
+                        .points
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|p| V::from_array(p.map(f64::from)).distance(centre))
+                        .fold(0., f64::max);
+                    assert!(max < radius, "{kind:?} {part:?}: {max} > {radius}");
+                }
+            }
+        }
+    }
 
     fn pose(q: Q) -> Pilot {
         let (yaw, pitch, bank) = q.to_euler(EulerRot::YZX);
