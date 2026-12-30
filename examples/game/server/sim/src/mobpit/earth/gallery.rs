@@ -8,7 +8,14 @@ const LINED: u8 = 0x80;
 // A gallery never crosses a room edge, so the inlet flag is available.
 const ROOF: u8 = border::WET;
 const CLEARANCE: u8 = 18;
+// Reserve extra space for the head and shoulders on descending ground.
+// Old saves can still have the minimum clearance above.
+const HEADROOM: u8 = 21;
 const REACH: f32 = 7.5;
+const RUN: f32 = 5.7;
+// A steeper grade can become unwalkable after rounding both axes to
+// tenth-metre layers on the half-metre grid.
+const MAX_GRADE: f32 = 0.72;
 const WIDTH: f32 = 1.65;
 const SPAN: u8 = 5;
 
@@ -274,6 +281,88 @@ fn nearest([x, y]: [f32; 2]) -> Option<usize> {
     (u < SIDE && v < SIDE).then(|| u + v * SIDE)
 }
 
+// A cut can only remove material. Where it crosses a lower floor, the
+// new route has to meet that floor, including on the inside of a bend.
+fn drive_profile(
+    bed: &Heightfield,
+    cuts: &Excavation,
+    [x, y, z]: [f32; 3],
+    [dx, dy]: [f32; 2],
+    mut grade: f32,
+    aimed: bool,
+) -> impl Fn(f32) -> f32 {
+    // Include the posts supporting both sides of the walking capsule,
+    // not just the triangle under its centre.
+    let margin = arena::PLAYER_RADIUS + TERRAIN_CELL * std::f32::consts::FRAC_1_SQRT_2;
+    let mut anchors = cuts
+        .posts()
+        .filter_map(|(i, [u, v], _)| {
+            let along = (u - x) * dx + (v - y) * dy;
+            let across = ((v - y) * dx - (u - x) * dy).abs();
+            ((0.0..REACH - TERRAIN_CELL).contains(&along) && across <= margin)
+                .then(|| (along, bed.samples()[i]))
+        })
+        .collect::<Vec<_>>();
+    // At full upward aim, try to reach daylight on a rising bank.
+    // Account for the run already taken up by the previous drive.
+    if grade >= 0.49 {
+        let rim = bed
+            .height_at([x + dx * REACH, y + dy * REACH])
+            .map_or(z, |g| g.0);
+        for &(q, level) in &anchors {
+            grade = grade.max(((rim - level) / (REACH - q)).min(MAX_GRADE));
+        }
+    }
+    let start = if grade > 0. {
+        anchors
+            .iter()
+            .fold(z, |h, &(q, level)| h.min(level.max(z) - q * grade))
+    } else {
+        z
+    };
+    // Blend shallow dips on the way back up. A separate storey under
+    // an intact roof must not pull a surface charge into the ground.
+    anchors.retain(|&(_, level)| level < z - LAYER * 0.5 && level > z - TALL);
+    move |q| {
+        let target = start + grade * q.clamp(0., if aimed { REACH } else { RUN });
+        let target = if grade > 0. { target.max(z) } else { target };
+        anchors.iter().fold(target, |h, &(d, level)| {
+            h.min(level + MAX_GRADE * (q - d).abs())
+        })
+    }
+}
+
+fn depth_limit(h: f32) -> u8 {
+    LAYERS.min(((h - drainage::REEF_FLOOR) / LAYER) as u8)
+}
+
+impl Excavation {
+    // A switchback may cut across the entrance ramp. Work outwards
+    // from that junction only along the existing lined floor, leaving
+    // the banks, surface and untouched passages alone.
+    fn blend_junction(
+        &mut self,
+        previous: &Gallery,
+        base: &[f32],
+        mut queue: VecDeque<usize>,
+        pinned: impl Fn(usize) -> bool,
+    ) {
+        while let Some(i) = queue.pop_front() {
+            let limit = base[i] - self.depth(i) + MAX_GRADE * TERRAIN_CELL;
+            for j in neighbours(i) {
+                if !previous.lined(j) || base[j] - self.depth(j) <= limit + 0.001 || pinned(j) {
+                    continue;
+                }
+                let depth = (((base[j] - limit) / LAYER).ceil() as u8).min(depth_limit(base[j]));
+                if self.empty[j] < depth {
+                    self.empty[j] = depth;
+                    queue.push_back(j);
+                }
+            }
+        }
+    }
+}
+
 impl RoomMovement {
     /// Orbit digs an entrance ramp, then levels off. In first person the
     /// crosshair also controls grade, for side drives and uphill exits.
@@ -309,21 +398,9 @@ impl RoomMovement {
         let grade = if aimed {
             (dir[2] / length).clamp(-0.5, 0.5)
         } else {
-            -((2.85 - depth) / 5.7).clamp(0., 0.5)
+            -((0.5 * RUN - depth) / RUN).clamp(0., 0.5)
         };
-        // An exit starts where there is still rock to cut. Starting its
-        // grade inside an empty gallery would leave a step at the face.
-        let mut rise_from = 0.;
-        if grade > 0. {
-            for step in 1..=(REACH * 4.) as usize {
-                let q = step as f32 * 0.25;
-                if bed.height_at([x + dx * q, y + dy * q])?.0 > z + LAYER {
-                    break;
-                }
-                rise_from = q;
-            }
-        }
-        let floor = |q: f32| z + grade * (q - rise_from).clamp(0., if aimed { REACH } else { 5.7 });
+        let floor = drive_profile(bed, &self.excavation, foot, [dx, dy], grade, aimed);
         let supported = border::protections(self.context, &self.layout, &self.sites);
         let pinned = |i: usize| apron(i) || base[i] == HOLE || supported(i);
         // Don't punch through a foundation to excavate the far side.
@@ -348,6 +425,7 @@ impl RoomMovement {
         }
         let mut cuts = self.excavation.clone();
         cuts.empty.resize(POSTS, 0);
+        let mut junction = VecDeque::new();
         let mut impact = None;
         let mut best = f32::INFINITY;
         let bounds = |a: f32, d: f32| {
@@ -378,18 +456,23 @@ impl RoomMovement {
             let old = cuts.empty[i];
             let before = h - f32::from(old) * LAYER;
             let target = floor(q) + (0.18 + 0.17 * grain(25117)) * (w - 0.62).max(0.).powi(2);
-            let limit = ((h - drainage::REEF_FLOOR) / LAYER) as u8;
-            let next = (((h - target) / LAYER).round() as u8)
-                .min(LAYERS)
-                .min(limit)
-                .max(old);
-            let crown = target + (2.22 - 0.49 * edge + 0.36 * grain(25118)).max(1.82);
             let key = i as u16;
             let prior = cuts.gallery.0.get(&key).copied();
+            // At a junction, taper the sides of the cut after the centre
+            // cell so a sharp turn leaves a way back up the old ramp.
+            let target = if prior.is_some() {
+                target + 0.78 * (w - TERRAIN_CELL * 0.5).max(0.)
+            } else {
+                target
+            };
+            let next = (((h - target) / LAYER).round() as u8)
+                .min(depth_limit(h))
+                .max(old);
+            let crown = target + (2.22 - 0.49 * edge + 0.36 * grain(25118)).max(1.82);
             // Never line an existing spring or seal off a flooded passage.
             let wet = before < DryCuts::HIGH && !self.dry.sealed(i);
             let top = prior.filter(|c| c.solid()).map_or(old, |c| c.top);
-            let bottom = (((h - crown) / LAYER).floor() as u8).min(next.saturating_sub(CLEARANCE));
+            let bottom = (((h - crown) / LAYER).floor() as u8).min(next.saturating_sub(HEADROOM));
             let mut cap = if bottom >= top + 2 {
                 Cap { top, bottom }
             } else {
@@ -403,6 +486,9 @@ impl RoomMovement {
             }
             if next == old && prior.is_none_or(|c| c == cap) {
                 continue;
+            }
+            if prior.is_some() && next > old {
+                junction.push_back(i);
             }
             cuts.empty[i] = next;
             if !wet {
@@ -421,6 +507,7 @@ impl RoomMovement {
             }
         }
         let mut at = impact?;
+        cuts.blend_junction(&self.excavation.gallery, base, junction, pinned);
         // Underground, dust and damage belong at the face being opened.
         // A mob on top of the roof is still behind pre-blast cover.
         if depth > 0.4 {
@@ -456,26 +543,121 @@ mod tests {
         room.set_cuts(bore.cuts);
     }
 
+    // Keep obstacles out of the fixture so only rock can catch the capsule.
+    fn hillside(height: impl Fn(f32, f32) -> f32) -> RoomMovement {
+        let field = Heightfield::new([-22.; 2], TERRAIN_CELL, SIDE, SIDE, height).triangulated();
+        let mut room = RoomMovement::on_ground(ROAD, field.clone());
+        room.sites = Default::default();
+        room.layout.obstacles.clear();
+        room.layout.ramps.clear();
+        room.layout.platforms.clear();
+        room.layout.portals.clear();
+        room.round.clear();
+        room.ground = room_bed(field, (ROAD.x, ROAD.y), &[], &[]);
+        room.firm = room.ground.len();
+        room
+    }
+
+    fn walk(room: &RoomMovement, s: &mut PitState, dx: f32, dy: f32, distance: f32) {
+        let walk = PitInput {
+            mx: (dx * 127.).round() as i8,
+            my: (dy * 127.).round() as i8,
+            ..Default::default()
+        };
+        let start = *s;
+        let progress = |p: &PitState| (p.x - start.x) * dx + (p.y - start.y) * dy;
+        let bed = room.ground().terrain().unwrap().samples();
+        for _ in 0..100 {
+            *s = room.step(*s, walk);
+            if let Some(cap) = room.cuts().roof_at(bed, [s.x, s.y]) {
+                assert!(s.z + TALL <= cap.base + 0.01, "head in roof: {s:?} {cap:?}");
+            }
+            if progress(s) >= distance {
+                break;
+            }
+        }
+        assert!(
+            progress(s) >= distance,
+            "blocked going {dx},{dy} from {start:?} at {s:?}"
+        );
+        for _ in 0..10 {
+            *s = room.step(*s, PitInput::default());
+        }
+    }
+
+    #[test]
+    fn dig_around_a_bend_and_walk_out_both_ends_on_uneven_ground() {
+        use std::f32::consts::TAU;
+        // Include switchbacks that cut into the entrance and uphill
+        // stretches that hit the limit of the excavatable soil.
+        for grade in [-0.12, 0., 0.18, 0.21] {
+            for heading in [0., 2., 19., 21., 32., 45.] {
+                let angle = (heading + 0.16) * TAU / 64.;
+                let (v, u) = angle.sin_cos();
+                for bend in [-6., -4., 0., 2., 6.] {
+                    let (dy, dx) = (angle + bend * TAU / 16.).sin_cos();
+                    let mut room = hillside(|x, y| {
+                        4. + grade * (u * x + v * y)
+                            + 0.07 * (0.82 * x + 0.47 * y).sin()
+                            + 0.12 * (0.92 * y - 0.51 * x).cos()
+                    });
+                    let (x, y) = (0.44 - 6. * u, 0.11 - 6. * v);
+                    let mut s = PitState {
+                        x,
+                        y,
+                        z: ground(room.ground(), x, y).0,
+                        ..Default::default()
+                    };
+                    let mut path = Vec::new();
+                    for (hx, hy, aimed, pitch, distance) in [
+                        (u, v, false, 0., 6.05),
+                        (dx, dy, true, 0., 6.05),
+                        (dx, dy, true, 0.5, 7.8),
+                    ] {
+                        path.push((s, hx, hy));
+                        let plan = room
+                            .plan_bore([s.x, s.y, s.z], [hx, hy, pitch], aimed, &room.colliders())
+                            .expect("drill from the last stopping point");
+                        room.set_cuts(plan.cuts);
+                        walk(&room, &mut s, hx, hy, distance);
+                    }
+                    let surface = |s: PitState| {
+                        let level = room
+                            .original
+                            .as_ref()
+                            .unwrap()
+                            .height_at([s.x, s.y])
+                            .unwrap()
+                            .0;
+                        assert!(
+                            s.grounded() && (s.z - level).abs() < 0.1,
+                            "still underground: {s:?}"
+                        );
+                    };
+                    surface(s);
+                    for (i, (start, hx, hy)) in path.into_iter().enumerate().rev() {
+                        let distance = (s.x - start.x) * hx + (s.y - start.y) * hy;
+                        // Coast to the turning point. At the entrance walk
+                        // a little beyond the lip onto undisturbed soil.
+                        let stop = if i == 0 {
+                            distance + 0.24
+                        } else {
+                            distance - 0.265
+                        };
+                        walk(&room, &mut s, -hx, -hy, stop);
+                    }
+                    surface(s);
+                }
+            }
+        }
+    }
+
     #[test]
     fn ramps_can_be_walked_both_ways_across_the_voxel_grid() {
         for grade in [0., 0.09, -0.09] {
             for turn in 0..32 {
                 let (dy, dx) = (turn as f32 * std::f32::consts::TAU / 32.).sin_cos();
-                // Deliberately start between posts. Keep obstacles out of
-                // the fixture so only rock can catch the moving capsule.
-                let field = Heightfield::new([-22.; 2], TERRAIN_CELL, SIDE, SIDE, |x, y| {
-                    1. + grade * (dx * x + dy * y)
-                })
-                .triangulated();
-                let mut room = RoomMovement::on_ground(ROAD, field.clone());
-                room.sites = Default::default();
-                room.layout.obstacles.clear();
-                room.layout.ramps.clear();
-                room.layout.platforms.clear();
-                room.layout.portals.clear();
-                room.round.clear();
-                room.ground = room_bed(field, (ROAD.x, ROAD.y), &[], &[]);
-                room.firm = room.ground.len();
+                let mut room = hillside(|x, y| 1. + grade * (dx * x + dy * y));
                 let (x, y) = (0.17, -0.32);
                 let z = ground(room.ground(), x, y).0;
                 drill(&mut room, [x, y], [dx, dy, 0.], false);

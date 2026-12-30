@@ -910,14 +910,18 @@ swimming where the pool gets deep. In cold rooms a blast breaks nearby
 ice. Water rushing into a newly opened channel stays open for 44 seconds
 before it can freeze. A dry crater stays free of ice.
 
-**Tunnels.** Start on dry ground in [Old Wood](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.0&toward=west&season=summer&hour=15&weather=fair&grass=lush).
-With weapons holstered, press **Shift + Z** (LT + L3) in third person.
-Walk forward down the ramp until the road is over your head. Fire another
-tunnelling charge to extend the passage. In first person (**V**), aim
-level at the wall to dig straight ahead or tilt up to cut an exit ramp.
-Each shot reaches up to 7.5 m. An ordinary **Z** aimed at the ceiling
-opens a skylight. A blast through the compacted floor or a breach into a
-river can flood the tunnel and collapse the roof.
+**Tunnels.** In a fresh [Old Wood](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.0&toward=west&season=summer&hour=15&weather=fair&grass=lush)
+room, turn about 10° right to face due west across the cobbled road.
+The river is close on the left. With weapons holstered, press **Shift + Z**
+(LT + L3) in third person. Walk about six metres down the ramp, stop
+under the road and switch to first person with **V**.
+
+- To walk out on dry ground, aim up about 30° and press **Shift + Z** again.
+- For a longer tunnel, aim level instead. Walk to the far wall and look
+  back at the entrance. Each charge cuts up to 7.5 m.
+- Aim an ordinary **Z** at the ceiling to open a skylight. To flood the
+  passage, face west at the far wall and tunnel uphill into the river.
+  Breaching the floor seal can also let water in and bring down the roof.
 
 To check before you dig further, press **M** and tap the striped part
 of the map. The two profiles show the same floor and ceiling that stop
