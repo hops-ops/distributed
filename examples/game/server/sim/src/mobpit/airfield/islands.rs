@@ -348,12 +348,30 @@ pub fn terrain(seed: u32, x: f32, y: f32) -> f32 {
     interpolate(x, y, |a, b| post(seed, a, b))
 }
 
+/// The wheel, wing and rotor probes for one tick share most of their
+/// triangle vertices. Keep a small, stack-local table for that footprint.
+/// All three grid spacings are odd multiples of GRID, so adjacent posts
+/// within a band occupy separate slots. Always compare both coordinates.
+pub(super) fn patch(seed: u32) -> impl FnMut(f32, f32) -> f32 {
+    let mut cache = [[f32::NAN; 3]; 16];
+    move |x, y| {
+        interpolate(x, y, |a, b| {
+            let index = |v: f32| ((v / GRID) as i32 & 3) as usize;
+            let entry = &mut cache[index(a) + 4 * index(b)];
+            if entry[0] != a || entry[1] != b {
+                *entry = [a, b, post(seed, a, b)];
+            }
+            entry[2]
+        })
+    }
+}
+
 /// Sample the same triangles from an existing chart or the procedural posts.
-pub fn interpolate(x: f32, y: f32, sample: impl Fn(f32, f32) -> f32) -> f32 {
+pub fn interpolate(x: f32, y: f32, mut sample: impl FnMut(f32, f32) -> f32) -> f32 {
     let (a, width) = longitude(x);
     let (b, height) = cell(y);
     let (u, v) = ((x - a) / width, (y - b) / height);
-    let h = |dx, dy| sample(a + width * dx, b + height * dy);
+    let mut h = |dx, dy| sample(a + width * dx, b + height * dy);
     if u + v <= 1. {
         // Interpolate differences so the flat parts of a strip stay
         // exactly at deck height even near a triangle boundary.
@@ -426,18 +444,42 @@ pub fn pine_on(
 }
 
 pub fn solid(seed: u32, x: f32, y: f32, z: f32, r: f32) -> bool {
-    if HANGARS
-        .iter()
-        .chain(&STRUCTURES)
-        .any(|b| b.distance(x, y) < r && z < terrain(seed, b.center[0], b.center[1]) + b.height)
-    {
+    obstacles(seed, [x, y, z], r, |_, _, _, _| true)
+}
+
+/// Visit obstacles overlapping the query footprint, starting at its
+/// lowest point. Provide the closest offset, top and tree radius for
+/// a second test against a tilted surface such as the rotor disk.
+pub(super) fn obstacles(
+    seed: u32,
+    [x, y, z]: [f32; 3],
+    r: f32,
+    mut intersects: impl FnMut(f32, f32, f32, f32) -> bool,
+) -> bool {
+    let mut building = |b: &Building, top: f32| {
+        if z >= top {
+            return false;
+        }
+        let dx = b.center[0] - x;
+        let dy = b.center[1] - y;
+        intersects(
+            dx - dx.clamp(-b.half[0], b.half[0]),
+            dy - dy.clamp(-b.half[1], b.half[1]),
+            top,
+            0.,
+        )
+    };
+    if HANGARS.iter().chain(&STRUCTURES).any(|b| {
+        b.distance(x, y) < r && building(b, terrain(seed, b.center[0], b.center[1]) + b.height)
+    }) {
         return true;
     }
     if z < west::DECK + 32.
         && west::near_market(x, y, r)
         && west::district(seed, |lots| {
-            lots.iter()
-                .any(|lot| z < west::DECK + lot.shell.height && lot.shell.distance(x, y) < r)
+            lots.iter().any(|lot| {
+                lot.shell.distance(x, y) < r && building(&lot.shell, west::DECK + lot.shell.height)
+            })
         })
     {
         return true;
@@ -445,14 +487,25 @@ pub fn solid(seed: u32, x: f32, y: f32, z: f32, r: f32) -> bool {
     if z > 156. {
         return false;
     }
-    let i = (x / GROVE).floor() as i32;
-    let j = (y / GROVE).floor() as i32;
-    for a in i - 1..=i + 1 {
-        for b in j - 1..=j + 1 {
-            if let Some([tx, ty, base, h]) = pine(seed, a, b) {
+    // Only query grove cells touched by this footprint. Do the
+    // horizontal test before generating the terrain under each pine.
+    let reach = r + 1.05;
+    let cells =
+        |v: f32| ((v - reach) / GROVE).floor() as i32..=((v + reach) / GROVE).floor() as i32;
+    let bed = |tx: f32, ty: f32| {
+        if (x - tx) * (x - tx) + (y - ty) * (y - ty) < reach * reach {
+            terrain(seed, tx, ty)
+        } else {
+            SEA
+        }
+    };
+    for a in cells(x) {
+        for b in cells(y) {
+            if let Some([tx, ty, base, h]) = pine_on(seed, a, b, bed) {
                 let radius = if z < base + 1.6 { 0.22 } else { 1.05 };
                 if z < base + h
                     && (x - tx) * (x - tx) + (y - ty) * (y - ty) < (r + radius) * (r + radius)
+                    && intersects(tx - x, ty - y, base + h, radius)
                 {
                     return true;
                 }

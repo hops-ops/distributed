@@ -111,7 +111,10 @@ pub fn hinge(kind: Kind) -> V {
 pub fn pivot(kind: Kind, part: Part) -> V {
     match (kind, part) {
         (_, Part::Door | Part::DoorGlass) => hinge(kind),
-        (Kind::Helicopter, Part::Rotor | Part::Disc | Part::RotorHead) => v(-0.18, 3.16, 0.),
+        (Kind::Helicopter, Part::Rotor | Part::Disc | Part::RotorHead) => {
+            let [x, h, _] = game_sim::mobpit::airfield::HUB;
+            v(x.into(), h.into(), 0.)
+        }
         (Kind::Helicopter, Part::TailRotor | Part::TailDisc) => v(-6.47, 1.94, 0.26),
         (Kind::Plane, Part::Rotor | Part::Disc) => v(2.49, 1.33, 0.),
         (_, Part::Elevator) => v(-4.31, 1.42, 0.),

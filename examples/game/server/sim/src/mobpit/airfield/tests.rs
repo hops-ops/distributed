@@ -468,6 +468,19 @@ fn a_pilot_can_cross_the_channel_land_and_walk_away() {
 const DOWN_WALK: PitInput = PitInput { my: -127, ..IDLE };
 
 #[test]
+fn repeated_contacts_across_all_terrain_bands_match_the_unsampled_surface() {
+    let mut terrain = islands::patch(SEED);
+    for i in -islands::WEST..=islands::OUTER {
+        let east = islands::easting(i);
+        let north = if i % 2 == 0 { 1404. } else { -72. };
+        for (dx, dy) in [(-0.1, 0.3), (0., 0.), (0.3, 1.1), (6.2, -3.1), (-0.1, 0.3)] {
+            let (x, y) = (east + dx, north + dy);
+            assert_eq!(terrain(x, y), islands::terrain(SEED, x, y));
+        }
+    }
+}
+
+#[test]
 fn grid_transitions_and_landing_sites_match_the_same_terrain() {
     for seed in [0, SEED, u32::MAX] {
         for i in -islands::OUTER + 1..islands::OUTER {
@@ -665,6 +678,73 @@ fn high_angle_of_attack_can_stall_a_fast_wing_and_recover() {
     t.advance(120, GO);
     assert_eq!(t.p.systems.stall, 0);
     assert_eq!(t.s.vz, 0.);
+}
+
+#[test]
+fn gusting_past_a_windsock_checks_the_whole_disk_at_its_banked_height() {
+    let [pole_x, pole_y, _] = islands::SOCKS[0];
+    let mut fast = cruise(1, 2., 20.);
+    fast.s.x = pole_x - 5.5;
+    fast.s.y = pole_y;
+    fast.advance(1, IDLE);
+    assert_eq!(fast.p.phase, Phase::Wreck);
+    for (forward, right, z, pitch, bank, hit) in [
+        (4.83, 0., 2., 0., 0., true),
+        (5.36, 0., 2., 0., 0., false),
+        (3.18, 3.86, 2., 0., 0., true),
+        (4., 4., 2., 0., 0., false),
+        (4., 0., 4.64, 0., 0., false),
+        (4., 0., 4.64, -0.28, 0., true),
+        (0., 4., 4.64, 0., 0.28, true),
+        (0., 4., 4.64, 0., -0.28, false),
+    ] {
+        let mut t = cruise(1, z, 0.);
+        t.s.x = pole_x - forward;
+        t.s.y = pole_y + right;
+        t.p.pitch = pitch;
+        t.p.bank = bank;
+        t.advance(1, IDLE);
+        assert_eq!(t.p.phase, Phase::Running);
+        assert_eq!(t.p.systems.cut, hit, "{forward} {right} {z} {pitch} {bank}");
+        assert_eq!(t.p.systems.damage > 0, hit);
+        assert_eq!(t.p.rpm < FULL, hit);
+    }
+}
+
+#[test]
+fn two_helicopters_cannot_hover_through_one_anothers_blades() {
+    for (offset, dz, hit) in [(10.2, 0., true), (10.5, 0., false), (10.2, 1., false)] {
+        let mut t = cruise(1, 82., 0.);
+        t.fleet[2] = Stand {
+            x: t.s.x,
+            y: t.s.y + offset,
+            z: t.s.z + dz,
+            heading: 0.,
+            occupied: true,
+            ..HOME[2]
+        };
+        t.advance(1, IDLE);
+        assert_eq!(t.p.systems.cut, hit);
+        if hit {
+            let rpm = t.p.rpm;
+            t.advance(1, IDLE);
+            assert!(
+                t.p.rpm.abs_diff(rpm) < 7,
+                "a single hit cannot drain the rotor twice"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_pole_can_clip_the_inner_wing_between_the_hull_and_tip() {
+    let [x, y, _] = islands::SOCKS[0];
+    let mut t = cruise(2, 3., 24.);
+    t.s.x = x - 24. * DT;
+    t.s.y = y + 2.54;
+    t.advance(1, IDLE);
+    assert_eq!(t.p.phase, Phase::Running);
+    assert!(t.p.systems.cut && t.p.systems.damage > 0 && t.p.bank < -0.08);
 }
 
 #[test]

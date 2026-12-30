@@ -2,6 +2,8 @@
 //! glancing strike can cost an engine without ending control of the flight.
 use super::*;
 
+mod shape;
+
 fn wreck(s: &mut PitState, p: &mut Pilot) {
     p.phase = Phase::Wreck;
     p.ticks = 0;
@@ -67,29 +69,30 @@ pub(super) fn contact(
     p: &mut Pilot,
 ) {
     let rotorcraft = kind(p.slot) == Kind::Helicopter;
-    let (sin, cos) = direction(p.yaw);
-    let probes = if rotorcraft {
-        [
+    let frame = shape::Frame::new(s, p);
+    let mut terrain_at = islands::patch(seed);
+    let probes: &[[f32; 3]] = if rotorcraft {
+        &[
             [0., 0., 0.65],
             [1.8, 0., 1.],
+            [-3.5, 0., 1.45],
             [-5.5, 0., 1.35],
-            [0., 4.6, 2.9],
-            [0., -4.6, 2.9],
+            [-6.47, 0.26, 1.21],
         ]
     } else {
-        [
+        &[
             [0., 0., 0.75],
             [2.15, 0., 0.95],
             [-3.9, 0., 1.1],
-            [0., 5., 2.25],
-            [0., -5., 2.25],
+            [0.1, 2.54, 2.26],
+            [0.1, -2.54, 2.26],
+            [0.1, 5.17, 2.35],
+            [0.1, -5.17, 2.35],
         ]
     };
-    for [f, r, h] in probes {
-        let x = s.x + f * cos + r * sin;
-        let y = s.y + f * sin - r * cos;
-        let z = s.z + h + f * p.pitch - r * p.bank;
-        let terrain = islands::terrain(seed, x, y);
+    for &[f, r, h] in probes {
+        let [x, y, z] = frame.point(f, r, h);
+        let terrain = terrain_at(x, y);
         let collision = islands::solid(seed, x, y, z, 0.8)
             || stands.iter().any(|v| v.slot != p.slot && v.blocks(x, y, z))
             || terrain > z + 0.28;
@@ -99,7 +102,7 @@ pub(super) fn contact(
         let v = speed(*s);
         // A wingtip can deflect past a tree. Keep the primary probes
         // active, so a following hit on the fuselage still ends the flight.
-        if r != 0. && !s.grounded() && v > 7. && v < 51. && terrain < s.z {
+        if !rotorcraft && r != 0. && !s.grounded() && v > 7. && v < 51. && terrain < s.z {
             if p.systems.impact == 0 {
                 damage(p, 0.36 + v * 0.009);
                 p.turn += r.signum() * 0.48;
@@ -123,7 +126,22 @@ pub(super) fn contact(
         }
         return;
     }
-    let ground = islands::terrain(seed, s.x, s.y);
+    if rotorcraft && p.rpm > 24 && frame.rotor(seed, stands, p.slot, &mut terrain_at) {
+        // Even in a hover the tip carries energy. The pilot keeps the
+        // controls for the forced landing. Lose rotor energy once per
+        // strike, without freezing a damaged aircraft above the ground.
+        if speed(*s) > 18. || s.vz < -6. {
+            wreck(s, p);
+            return;
+        }
+        if p.systems.impact == 0 && p.systems.damage == 0 {
+            damage(p, 0.61);
+            p.rpm = p.rpm.saturating_sub(36);
+            s.vx *= 0.62;
+            s.vy *= 0.62;
+        }
+    }
+    let ground = terrain_at(s.x, s.y);
     if s.z <= ground.max(islands::SEA) + 0.001 && s.vz <= 0.01 {
         s.z = ground.max(islands::SEA);
         let speed = speed(*s);

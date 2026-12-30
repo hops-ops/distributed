@@ -192,6 +192,7 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) 
             color,
         );
     }
+    let radius = f64::from(game_sim::mobpit::airfield::HUB[2]);
     let mut blades = Surface::default();
     let mut rotor = Surface::default();
     rotor.cylinder(hub - V::Y * 0.095, hub + V::Y * 0.068, 0.224, 24, ALLOY);
@@ -214,14 +215,14 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) 
             (0.74, 4.49, INK),
             (4.49, 4.61, PAINT),
             (4.61, 4.95, INK),
-            (4.95, 5.19, CAUTION),
+            (4.95, radius, CAUTION),
         ] {
             let section = |r: f64| {
                 [
                     r,
                     0.141 - 0.44 * (r - 4.88).max(0.),
                     0.278 - 0.091 * (r - 4.88).max(0.),
-                    -0.063 * (r / 5.19).powi(2),
+                    -0.063 * (r / radius).powi(2),
                     0.05,
                 ]
             };
@@ -258,7 +259,7 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) 
     fan.cylinder(tail - V::Z * 0.06, tail + V::Z * 0.074, 0.099, 18, ALLOY);
     frame.add(Part::TailRotor, fan);
     for (part, center, normal, size) in [
-        (Part::Disc, hub, V::Y, 5.19),
+        (Part::Disc, hub, V::Y, radius),
         (Part::TailDisc, tail, V::Z, 0.867),
     ] {
         let mut disk = Surface::default();

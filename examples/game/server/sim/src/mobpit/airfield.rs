@@ -39,6 +39,8 @@ pub const FULL: u8 = 240;
 /// Longitudinal station of the tricycle gear. Leave the rear doorpost and
 /// step unobstructed for the pilot passing between the wheel and door.
 pub const MAIN_AXLE: f32 = -1.12;
+/// Mast station, height above the skids and blade tip radius.
+pub const HUB: [f32; 3] = [-0.18, 3.16, 5.19];
 pub const LIFTOFF: f32 = 17.;
 pub const STALL: f32 = 13.5;
 pub const COUNT: usize = 4;
