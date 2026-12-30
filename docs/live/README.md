@@ -9,6 +9,8 @@ with one harness on any revision. The contract being measured is
   table changes.
 - [With row routing, at `267903ee9`](engine-267903ee9.md): a commit runs the
   SQL of the reads its rows can alter, and no others.
+- [Scale on one Mac](scale-mac.md): 1,000,000 subscribers in one process,
+  200,000 real connections, and what stops there.
 - [Memory per live subscriber](memory.md): what it is made of and what would
   make it smaller.
 - [Application check at `91320f3fa`](e2e-check.md): the JS client and the
@@ -33,8 +35,9 @@ One machine cannot hold as many TCP connections to itself as one node should
 hold subscribers, so `LIVE_LOAD_OVER` picks one of three ways. Every number
 must say which.
 
-- `tcp`: WebSockets over TCP on the loopback interface. macOS's loopback
-  stops delivering to some connections from about 60,000 of them on.
+- `tcp`: WebSockets over TCP on the loopback interface. On macOS some
+  connections [stop working](scale-mac.md#why-tcp-stops-near-60000-connections)
+  when there are about 60,000 of them or more.
 - `unix`: the same WebSockets, client and server code over Unix-domain
   sockets. Everything but TCP is measured, up to the machine's open files.
 - `in-process`: the server opens the subscriptions itself, through the same
