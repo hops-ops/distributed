@@ -24,6 +24,29 @@ fn dg_air(uv: vec2<f32>) -> DgLightList {
     return dg_bin(uv, DG_BINS.z);
 }
 
+// Optional acceleration only. Direct and overflow queries keep their
+// exhaustive lists. An overflowing subset or a long ray uses the broad
+// list with the same per-entry depth test.
+fn dg_subset(list: DgLightList, slot: u32) -> DgLightList {
+    if list.first == 0u || list.count > DG_PREFIX_LIMIT || slot >= 4u || !dg_use_subsets() {
+        return list;
+    }
+    let lengths = dg_lights.cells[list.first + DG_SUBSET_COUNTS];
+    let count = (lengths >> (slot * 8u)) & 255u;
+    if count > DG_SUBSET_LIMIT { return list; }
+    return DgLightList(dg_subset_start(list.first, slot), count);
+}
+
+fn dg_surface_list(p: vec3<f32>, bit: u32) -> DgLightList {
+    // Bits 12 through 15 select a quarter. A zero bit disables rejection.
+    return dg_subset(dg_cluster(p), countTrailingZeros(bit) - 12u);
+}
+
+fn dg_air_list(uv: vec2<f32>, limit: u32) -> DgLightList {
+    // Combine two adjacent four-metre tags. Longer rays use the broad list.
+    return dg_subset(dg_air(uv), limit >> 13u);
+}
+
 fn dg_entry(list: DgLightList, i: u32) -> u32 {
     // A direct or overflow list has no culling tags.
     if list.first == 0u { return i; }

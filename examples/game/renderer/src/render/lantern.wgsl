@@ -25,8 +25,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // One two-dimensional tile covers every depth along the ray. Test
     // against the finite segment to opaque depth even on overflow.
     let clip=dg_lights.view_projection*vec4(pane(s.uv),1.);
-    let list=dg_air(clip.xy*(.5/clip.w)+.5);
     let limit=dg_air_limit(u.camera.xyz+ray*far);
+    let list=dg_air_list(clip.xy*(.5/clip.w)+.5,limit);
     for(var i=0u;i<list.count;i++) {
         let entry=dg_entry(list,i);
         if entry>limit {continue;}

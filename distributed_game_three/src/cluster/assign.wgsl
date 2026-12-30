@@ -72,6 +72,19 @@ fn dg_tag(cone: DgCone, cell: u32, p: vec3<f32>, radius: f32) -> u32 {
     return ((1u << first) - 1u) | ((15u << end) & 15u);
 }
 
+// Counts cannot exceed the broad prefix length. Keep counting a subset
+// that fills up so a reader can detect its overflow and use the broad list.
+const_assert DG_PREFIX_LIMIT < 256u && DG_PREFIX_LIMIT % 2u == 0u;
+const_assert DG_SUBSET_LIMIT % 2u == 0u;
+
+fn dg_store_pairs(first: u32, counts: vec4<u32>, write: vec4<bool>, pairs: vec4<u32>) {
+    let room = counts < vec4(DG_SUBSET_LIMIT);
+    if write.x && room.x { dg_lights.cells[dg_subset_start(first, 0u) + counts.x / 2u] = pairs.x; }
+    if write.y && room.y { dg_lights.cells[dg_subset_start(first, 1u) + counts.y / 2u] = pairs.y; }
+    if write.z && room.z { dg_lights.cells[dg_subset_start(first, 2u) + counts.z / 2u] = pairs.z; }
+    if write.w && room.w { dg_lights.cells[dg_subset_start(first, 3u) + counts.w / 2u] = pairs.w; }
+}
+
 // Each invocation owns one list. Source order is deterministic and no
 // inter-workgroup synchronization, sort, counter reset or atomic is required.
 @compute @workgroup_size(16)
@@ -81,6 +94,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let key = vec3(id.y, id.z, select(cell, 0u, air));
     let offset = dg_offset(vec3(id.y, id.z, cell)) * dg_lights.stride;
     let cone = dg_cone(key.xy);
+    let compact = dg_use_subsets();
+    var lengths = vec4(0u);
+    var pending = vec4(0u);
     var count = 0u;
     var first = 0u;
     for (var i = 0u; i < dg_lights.count; i++) {
@@ -92,12 +108,30 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let radius = select(dg_lights.sources[i].range, dg_lights.sources[i].air_range, air);
         let tag = dg_tag(cone, cell, dg_lights.sources[i].at, radius);
         let entry = i | (tag << 12u);
+        // Each lane keeps the original order for one depth subdivision.
+        // Air lanes cover ray lengths below 8, 16, 24 and 32 metres.
+        // Once the broad list grows beyond the prefix, let it overwrite
+        // the tail. In that case the reader never consults the tail.
+        if compact && count <= DG_PREFIX_LIMIT {
+            let outside = (vec4(tag) & vec4(1u, 2u, 4u, 8u)) != vec4(0u);
+            let skip = select(outside, vec4(tag) > vec4(1u, 3u, 5u, 7u), air);
+            let add = select(vec4(1u), vec4(0u), skip);
+            let paired = (lengths & add) != vec4(0u);
+            dg_store_pairs(offset + 1u, lengths, paired, pending | vec4(entry << 16u));
+            pending = select(vec4(entry), pending, skip);
+            lengths += add;
+        }
         // Hold the first entry until its neighbour arrives.
         if (count & 1u) != 0u {
             first = entry;
         } else {
             dg_lights.cells[offset + count / 2u] = first | (entry << 16u);
         }
+    }
+    if compact && count <= DG_PREFIX_LIMIT {
+        dg_store_pairs(offset + 1u, lengths, (lengths & vec4(1u)) != vec4(0u), pending);
+        dg_lights.cells[offset + 1u + DG_SUBSET_COUNTS] =
+            lengths.x | (lengths.y << 8u) | (lengths.z << 16u) | (lengths.w << 24u);
     }
     let filled = min(count, dg_lights.capacity);
     if (filled & 1u) != 0u {

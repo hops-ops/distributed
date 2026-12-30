@@ -121,7 +121,7 @@ async function checkLightMasks(page) {
 	const shaders = await Promise.all(['layout', 'assign', 'query'].map(name =>
 		readFile(new URL(name + '.wgsl', folder), 'utf8')));
 	// A smaller source array keeps the test independent of the world budget.
-	const declarations = 'const DG_CAPACITY = 16u; const DG_BINS = vec3<u32>(20,12,15); const DG_STEP = 8.;';
+	const declarations = 'const DG_CAPACITY = 192u; const DG_BINS = vec3<u32>(20,12,15); const DG_STEP = 8.;';
 	return page.evaluate(async source => {
 		const adapter = await navigator.gpu.requestAdapter();
 		const gpu = await adapter.requestDevice();
@@ -133,13 +133,15 @@ async function checkLightMasks(page) {
 			});
 			const assign = pipeline('main');
 			const verify = pipeline('check_mask');
+			const checkLists = pipeline('check_lists');
 			const depths = [0.015625, 2, 4, 6, 8, 10, 16, 32, 112, 114, 116, 118, 120, 320, 20000];
 			// One extra source is entirely beyond the tested ray segment.
 			const count = depths.length + 1;
-			const stride = 1 + Math.ceil(count / 2);
-			const upload = new Float32Array((count + 1) * 20);
+			const stride = 257;
+			const allCells = [0, 19 | (11 << 8) | (14 << 16), (19 << 16) | (11 << 24)];
+			const upload = new Float32Array((192 + 1) * 20);
 			const bits = new Uint32Array(upload.buffer);
-			bits.set([count, stride, count, 0], 16);
+			bits.set([count, 1 + Math.ceil(count / 2), count, 0], 16);
 			const storage = gpu.createBuffer({
 				size: upload.byteLength + 20 * 12 * 16 * stride * 4,
 				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
@@ -150,6 +152,28 @@ async function checkLightMasks(page) {
 			const read = gpu.createBuffer({
 				size: count * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
 			});
+			const run = async (check, groupsCount) => {
+				gpu.queue.writeBuffer(storage, 0, upload);
+				const encoder = gpu.createCommandEncoder();
+				for (const [step, buffers, groups] of [
+					[assign, [storage], [1, 20, 12]], [check, [storage, result], [groupsCount]]
+				]) {
+					const pass = encoder.beginComputePass();
+					pass.setPipeline(step);
+					pass.setBindGroup(0, gpu.createBindGroup({
+						layout: step.getBindGroupLayout(0),
+						entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } }))
+					}));
+					pass.dispatchWorkgroups(...groups);
+					pass.end();
+				}
+				encoder.copyBufferToBuffer(result, 0, read, 0, read.size);
+				gpu.queue.submit([encoder.finish()]);
+				await read.mapAsync(GPUMapMode.READ);
+				const status = new Uint32Array(read.getMappedRange()).slice(0, groupsCount);
+				read.unmap();
+				return status;
+			};
 			const failures = [];
 			// Symmetric, very wide, narrow and off-centre perspective lenses.
 			for (const [fx, fy, shift] of [[1, 1, 0], [.012, .025, .1], [36, 72, -.25], [.7, 1.2, .52]]) {
@@ -164,33 +188,36 @@ async function checkLightMasks(page) {
 					const center = i === 0 ? [0, 0, 0] : [point[0], point[1], point[2] - 1];
 					if (i === count - 1) center[2] = -80;
 					upload.set([...center, 1, ...point], offset);
-					bits.set([0, 19 | (11 << 8) | (14 << 16), (19 << 16) | (11 << 24)], offset + 16);
+					bits.set(allCells, offset + 16);
 					upload[offset + 19] = 1;
 				}
-				gpu.queue.writeBuffer(storage, 0, upload);
-				const encoder = gpu.createCommandEncoder();
-				for (const [step, buffers, groups] of [
-					[assign, [storage], [1, 20, 12]], [verify, [storage, result], [count]]
-				]) {
-					const pass = encoder.beginComputePass();
-					pass.setPipeline(step);
-					pass.setBindGroup(0, gpu.createBindGroup({
-						layout: step.getBindGroupLayout(0),
-						entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } }))
-					}));
-					pass.dispatchWorkgroups(...groups);
-					pass.end();
-				}
-				encoder.copyBufferToBuffer(result, 0, read, 0, read.size);
-				gpu.queue.submit([encoder.finish()]);
-				await read.mapAsync(GPUMapMode.READ);
-				const status = new Uint32Array(read.getMappedRange());
+				const status = await run(verify, count);
 				for (let i = 0; i < depths.length; i++) {
 					if (status[i] !== 0) failures.push({ fx, depth: depths[i], rejected: status[i] });
 				}
 				// Check the masks actually prune, including the air at the end of the ray.
 				if (fx === 1 && status[count - 1] !== 3) failures.push({ fx, control: status[count - 1] });
-				read.unmap();
+			}
+			// Alternate short and overflowing lists on the same buffer. In each
+			// short list keep a gap just before the last surviving source.
+			upload.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, 0, 0, -.1, 0]);
+			for (const [total, hits, expected] of [
+				[95, 79, 95], [96, 79, 79], [190, 80, 80], [190, 81, 190],
+				[191, 79, 191], [190, 0, 0], [190, 1, 1]
+			]) {
+				bits.set([total, stride, 512, 0], 16);
+				for (let i = 0; i < total; i++) {
+					const hit = i + 1 < hits || (hits > 0 && i + 1 === total);
+					const offset = (i + 1) * 20;
+					upload.set([0, 0, hit ? -4 : -900, hit ? 20 : 1], offset);
+					bits.set(allCells, offset + 16);
+					upload[offset + 19] = hit ? 20 : 1;
+				}
+				const lists = await run(checkLists, 9);
+				// The ninth ray is longer than the last cached air interval.
+				if (!lists.every((value, i) => value === (i === 8 ? total : expected))) {
+					failures.push({ total, hits, expected, lists: [...lists] });
+				}
 			}
 			const error = await gpu.popErrorScope();
 			if (error) failures.push(error.message);
@@ -216,9 +243,25 @@ fn check_mask(@builtin(global_invocation_id) id: vec3<u32>) {
 	let wrong_index = dg_index(cell, i) != i || dg_index(air, i) != i;
 	rejected[i] = select(0u, 1u, surface_missed) | select(0u, 2u, air_missed) | select(0u, 4u, wrong_index);
 }
+
+@compute @workgroup_size(1)
+fn check_lists(@builtin(global_invocation_id) id: vec3<u32>) {
+	let slot = f32(id.x % 4u);
+	let p = vec3(0., 0., -1. - 2. * slot);
+	var list = dg_surface_list(p, dg_depth_bit(p));
+	if id.x >= 4u {
+		let end = vec3(0., 0., -1. - 8. * f32(id.x - 4u));
+		list = dg_air_list(vec2(.5), dg_air_limit(end));
+	}
+	rejected[id.x] = list.count;
+	for (var i = 0u; i < list.count; i++) {
+		let expected = select(i, dg_lights.count - 1u, i + 1u == list.count);
+		if dg_index(list, i) != expected { rejected[id.x] = 0xffffffffu; }
+	}
+}
 `;
 
-test('Packed masks keep contacts at the eye, tile and depth edges and beyond the last slice', async () => {
+test('Packed masks keep edge contacts and preserve source order across short list overflows', async () => {
 	const browser = await launch();
 	try {
 		const page = await browser.newPage();

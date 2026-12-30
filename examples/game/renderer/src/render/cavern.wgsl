@@ -76,8 +76,8 @@ fn gleam(p:vec3<f32>,ray:vec3<f32>,rough:f32)->vec3<f32> {
     if on<=0. {return vec3(0.);}
     let across=normalize(vec3(ray.z,1.e-5,-ray.x));
     var sum=vec3(0.);
-    let list=dg_cluster(p);
     let depth_bit=dg_depth_bit(p);
+    let list=dg_surface_list(p,depth_bit);
     for(var i=0u;i<list.count;i++) {
         let entry=dg_entry(list,i);
         if (entry & depth_bit)!=0u {continue;}
