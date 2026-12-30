@@ -107,6 +107,8 @@ mod bough;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/environment/deposits.rs"]
 mod deposits;
+#[cfg(any(target_arch = "wasm32", test))]
+mod hair;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "render/clip/holes.rs"]
 mod holes;

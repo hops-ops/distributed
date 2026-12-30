@@ -106,7 +106,7 @@ if __name__ == "__main__":
     q = len(head)
     down, across = (np.mgrid[:q, :q].astype(np.float32) + 0.5) / q
     at = np.abs(across - 0.5), down
-    lips = ellipse(at, (0, 0.471), (0.058, 0.021), 0.15)
+    lips = ellipse(at, (0, 0.475), (0.046, 0.017), 0.15)
     scalp = above(at, [(0, 0.79), (0.12, 0.79), (0.16, 0.76), (0.22, 0.67), (0.3, 0.66), (0.36, 0.52), (0.5, 0.47)])
     brows = ellipse(at, (0.083, 0.668), (0.062, 0.017), 0.4)
     jaw = above(at, [(0, 0.3), (0.1, 0.32), (0.2, 0.4), (0.28, 0.45)])
@@ -128,10 +128,19 @@ if __name__ == "__main__":
     cast = np.median(head[face], axis=0)
     head *= 1 + above(at, [(0, 0.3), (0.2, 0.4), (0.5, 0.5)], 0.1)[..., None] * (cast[1] / cast - 1)
 
+    chin = above(at, [(0, 0.34), (0.1, 0.36), (0.2, 0.42), (0.28, 0.47)], 0.06) * (1 - above(at, [(0, 0.48), (0.5, 0.52)], 0.04))
+
+    # Skin that was never seen gets the pores of the forehead, mirrored on and on.
+    fine = np.log(head.mean(2))
+    fine = (fine - blur(fine, q / 400))[int(0.715 * q) : int(0.765 * q), int(0.41 * q) : int(0.59 * q)]
+    pores = np.exp(np.pad(fine, [(0, q - n) for n in fine.shape], mode="symmetric"))[..., None]
+
     def grown(color, where):
         bare = tone(color, np.clip(where + apart, 0, 1), q / 40)
-        # Around a scalp there is only more hair. Its skin is that of the forehead.
-        bare += scalp[..., None] * (np.median(color[forehead], axis=0) - bare)
+        # Around a scalp there is only more hair, and below a jaw the shade of the neck.
+        for hidden, seen in ((scalp, forehead), (chin, face)):
+            bare += hidden[..., None] * (np.median(color[seen], axis=0) - bare)
+        bare *= pores
         return part(color, where * (1 - ellipse(at, (0.302, 0.605), (0.07, 0.11), 0.15)), bare)
 
     kept = np.clip(scalp + brows, 0, 1)

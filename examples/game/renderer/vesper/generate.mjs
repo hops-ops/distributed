@@ -17,13 +17,16 @@ const bakers = new Map(
 	[
 		'wardrobe',
 		'complexion',
+		'eyes',
 		'fibre',
+		'strands',
 		'textiles',
 		'occlusion',
 		'haircuts',
 		'patterns',
 		'proportions',
 		'streetwear',
+		'trucker',
 		'footwear',
 		'equipment'
 	].map((name) => [resolve(root, name + '.mjs'), new URL(name + '.mjs', import.meta.url)])
@@ -40,6 +43,7 @@ const server = await createServer({
 				if (id === resolve(root, 'src/tee.js')) return code + '\nexport { drape, waistline, bindings };';
 				if (id === resolve(root, 'src/denim.js')) return code + '\nexport { sections, last };';
 				if (id === resolve(root, 'src/arms.js')) return code + '\nexport { forge };';
+				if (id === resolve(root, 'src/groom.js')) return code + '\nexport { hairline, lids };';
 			},
 			resolveId(id) {
 				const path = resolve(root, id.replace(/^\//, ''));
@@ -292,6 +296,7 @@ try {
 		const face = part('Face');
 		assert.ok('TEXCOORD_2' in face.attributes);
 		assert.equal(doc.materials[face.material].occlusionTexture.strength, 0);
+		for (const key of ['TANGENT', 'TEXCOORD_1']) assert.ok(key in part('Eyes').attributes);
 		assert.equal(part('Beard').targets.length, face.targets.length);
 		for (const style of collection.hair.keys()) {
 			if (style === 3) continue;

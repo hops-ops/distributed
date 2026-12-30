@@ -80,6 +80,33 @@ fn vesper_key(i:u32)->bool {
     return light_type(i)==0. && any(u.light_color[i].rgb>vec3(0.));
 }
 
+fn vesper_lobe(wide:f32,x:f32)->f32 {
+    return exp(-.5*x*x/(wide*wide))/(2.5066*wide);
+}
+// A hair in the light from `l`: Marschner et al. 2003 with the fits of Karis
+// ("Physically Based Hair Shading in Unreal", 2016), after hair.brdf.glsl of
+// threepipe (Apache-2.0, Copyright 2026 repalash, THIRD_PARTY_LICENSES.md).
+// The scales reflect the light as it is, a little towards the root. What goes
+// through the hair, and what is reflected inside it towards the tip, takes on
+// its color. `run` goes from the root to the tip.
+fn vesper_strand(run:vec3<f32>,v:vec3<f32>,l:vec3<f32>,color:vec3<f32>,wide:f32,lit:f32,thin:f32)->vec3<f32> {
+    let sl=clamp(dot(run,l),-1.,1.);
+    let sv=clamp(dot(run,v),-1.,1.);
+    let lp=l-sl*run;
+    let vp=v-sv*run;
+    let cp=dot(lp,vp)*inverseSqrt(dot(lp,lp)*dot(vp,vp)+1.e-4);
+    let ch=sqrt(clamp(.5+.5*cp,0.,1.));
+    let cd=sqrt(clamp(.5+.5*(sl*sv+sqrt((1.-sl*sl)*(1.-sv*sv))),.05,1.));
+    // Each strand of a lock is turned a little differently.
+    let tilt=sl+sv+.08*vesper_strands;
+    let edge=1.-sqrt(clamp(.5+.5*dot(v,l),0.,1.));
+    let outside=vesper_lobe(1.41*wide*max(ch,.1),tilt+.14*ch)*.25*ch*(.0465+.9535*pow(edge,5.));
+    let through=vesper_lobe(.5*wide,tilt-.035)*exp(-3.65*cp-3.98)*pow(color,vec3(.5/cd));
+    let within=vesper_lobe(2.*wide,tilt-.14)*exp(17.*cp-16.78)*.065*pow(color,vec3(.4/cd));
+    // A strand seen from its end shines without limit.
+    return min(lit*(outside+within)+thin*through,vec3(1.5));
+}
+
 // Pores, in millimetres of the skin at rest: they neither stretch with an atlas nor swim
 // when the body moves. `vesper_hash4` is Dave Hoskins' hash43 (MIT). The cells and the pits
 // are those of "nobody" by Ediz Ege Mercan (MIT), as in faceSkin.frag.glsl of threepipe,
@@ -173,7 +200,15 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     m.shadow_position=vec3(1.e6);
     let kind=u.custom[7].x;
     let near=u.custom[7].y;
-    let normal=normalize(s.normal);
+    // A ribbon of hair has its direction in the normal (src/hair.rs).
+    let grown=kind==5. && near>=2.;
+    hairy=grown;
+    let normal=normalize(select(s.normal,s.tangent.xyz,grown));
+    if grown {m.normal=normal;}
+    // The whole locks cast the shadows, and these hairs lie inside. Look for the lamps
+    // from the outside of a lock.
+    var outside=s;
+    if near>=2. {outside.position+=.004*receiver_normal;}
     let view=normalize(-s.view_position);
     let photo=EMISSIVE_MAP && (kind==1. || kind==3.);
     // The material sampled a tile of pores. Up close the skin has its own below.
@@ -187,6 +222,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let fres=1.-clamp(dot(m.normal,view),0.,1.);
     let color=vesper_film.color;
     var through=vec3(0.);
+    var sky=vec3(0.);
+    var lit=vec3(0.);
     if kind==1. || kind==3. {
         let scattered=vesper_own.r<1.;
         flesh=!scattered;
@@ -234,63 +271,89 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         if scattered {m.emissive+=color*vesper_glow;}
         else {m.light_map+=vec3(.114,.046,.029);}
     } else if kind==2. {
-        // Convex wet cornea with a broad environment reflection and a
-        // smaller live key reflection. Preserve lid occlusion at the rim.
-        let radial=(s.uv-vec2(.5))/.203;
-        let r=length(radial);
-        let iris=1.-smoothstep(.7,1.18,r);
-        let n=normalize(mix(normal,m.normal,.35));
-        let lid=1.-.74*smoothstep(.54,1.,radial.y+.16*radial.x*radial.x);
-        m.roughness=mix(.24,.155,iris);
-        m.light_map=vec3(.04,.045,.06)*iris;
-        let ray=reflect(-view,n);
-        let world=(transpose(u.view)*vec4(ray,0.)).xyz;
-        let sky=smoothstep(.14,.38,world.y)*(.033+.22*fres*fres);
-        var shine=vec3(0.);
-        for(var i=0u;i<light_count();i++) {
-            if vesper_key(i) {
-                let dir=u.light_position[i].xyz;
-                let d=max(dot(dir,world),0.);
-                shine+=u.light_color[i].xyz*(.61*pow(d,86.)+.025*pow(d,9.));
-                // A small softbox reflected in the additional convexity
-                // over the iris. Its location follows the key in view space.
-                let axis=(u.view*vec4(dir,0.)).xyz;
-                let glint=vesper_gauss(radial,axis.xy*.61,vec2(.132,.105));
-                shine+=u.light_color[i].rgb*glint*smoothstep(.05,.78,axis.z);
-            }
+        m.normal=vesper_eye.wet;
+        if near>0. {
+            // The lids shade the ball already (`vesper_lids`), and are too close to it for a
+            // map. Look for the lamps from in front of them.
+            var before=s;
+            before.position+=.005*(vec4(normal,0.)*u.view).xyz;
+            m.emissive+=vesper_reflected(before,view);
         }
-        let energy=clamp(length(u.ambient.rgb)+length(u.light_color[0].rgb)*.38,.05,1.);
-        m.emissive+=lid*(vec3(.83,.91,1.)*energy*sky+shine);
+        if STAGE {
+            // The film has mirrored the lamps. What lies behind it is dull.
+            m.normal=vesper_eye.normal;
+            m.roughness=.98;
+            // Anything but metal reflects 4% here. A hole reflects nothing, like black metal.
+            m.metalness=vesper_eye.hole;
+        }
     } else if kind>=4. && kind<=7. {
-        // Suppress white glints at the hairline. The satin lobe belongs
-        // to the fibers exposed to light, not the shadowed roots.
-        m.roughness=max(m.roughness,select(.59,.79,kind==7.));
-        if kind<=5. {
+        // All of the shine is in vesper_strand. The engine knows no hair, and
+        // its highlight on the flat side of a ribbon is a sliver of sky.
+        m.roughness=1.;
+        // Normals are of the head, not of the ribbon, so it does not matter
+        // which side of a ribbon is in front.
+        m.normal*=sign(dot(m.normal,normal));
+        m.normal=normalize(m.normal+view*max(0.,.2-dot(m.normal,view)));
+        if kind<=6. {
             let dx=dpdx(s.view_position);
             let dy=dpdy(s.view_position);
-            let fibre=dy*dpdx(s.uv.x)-dx*dpdy(s.uv.x);
-            let along=select(fibre,s.bitangent,abs(s.tangent.w)>.5 && u.custom[8].w!=4.);
-            let strand=along*inverseSqrt(max(dot(along,along),1.e-20));
-            let streak=vesper_strands;
-            m.roughness=clamp(m.roughness-.093*streak,.51,.83);
+            let ux=dpdx(s.uv);
+            let uy=dpdy(s.uv);
+            // From the root to the tip.
+            let along=(dy*ux.x-dx*uy.x)*sign(ux.x*uy.y-ux.y*uy.x);
+            let smoothed=s.bitangent*sign(dot(s.bitangent,along));
+            var run=select(along,smoothed,abs(s.tangent.w)>.5 && u.custom[8].w!=4.);
+            // A ribbon bends at its joints, and a highlight would jump there.
+            // Most of the bend is that of the head, and the normal has it.
+            run-=.9*dot(run,normal)*normal;
+            if grown {run=s.normal;}
+            let strand=run*inverseSqrt(max(dot(run,run),1.e-20));
+            let single=s.uv.x<0.;
+            let cut=u.custom[8].w;
+            let curly=kind<=5. && (cut==7. || cut==9. || cut==12.);
+            let wide=select(select(.17,.13,grown),.3,curly)-.03*vesper_strands-.05*vesper_film.moisture;
+            // Light comes through at the edge of the head, not through all of it.
+            let thin=.35*fres*fres;
             var sheen=vec3(0.);
             for(var i=0u;i<light_count();i++) {
+                let l=(u.view*vec4(u.light_position[i].xyz,0.)).xyz;
+                if light_type(i)==3. {
+                    sky=mix(u.light_params[i].xyz,u.light_color[i].rgb,.5*dot(m.normal,l)+.5);
+                }
                 if vesper_key(i) {
-                    let l=(u.view*vec4(u.light_position[i].xyz,0.)).xyz;
-                    let half_vector=l+view;
-                    let h=half_vector*inverseSqrt(max(dot(half_vector,half_vector),1.e-12));
-                    let a=dot(strand,h)+.092*streak;
-                    let visibility=smoothstep(-.19,.8,dot(m.normal,l));
-                    let primary=exp(-55.*a*a);
-                    let secondary=.36*exp(-27.*vesper_sq(a+.28));
-                    let lobe=(primary+secondary)*(.1+.90*visibility)*exp(.87*streak);
-                    sheen+=u.light_color[i].rgb*lobe;
+                    var light=u.light_color[i].rgb;
+                    if near>0. {light=transform_light_color(outside,i,light);}
+                    let facing=dot(m.normal,l);
+                    // The engine only draws these hairs (template.rs). Here is what it adds
+                    // for the rest of the hair, without looking for each lamp again.
+                    if grown {
+                        let half=normalize(l+view);
+                        let edge=.04+.96*exp2((-5.55473*dot(view,half)-6.98316)*dot(view,half));
+                        let nl=clamp(facing,0.,1.);
+                        let nv=clamp(dot(m.normal,view),0.,1.);
+                        lit+=light*nl*(color+.5*edge/max(nl+nv,1.e-6))/3.14159265;
+                        let back=pow(clamp(dot(view,-normalize(l+.2*m.normal)),0.,1.),3.);
+                        lit+=light*.7*(back+.01)*vec3(.047,.032,.015)*sqrt(color);
+                    }
+                    sheen+=light*vesper_strand(strand,view,l,color,wide,smoothstep(-.2,.7,facing),thin);
+                    // From a lamp behind the head, light goes from hair to hair, and out at the
+                    // edge in all directions: the scattering of Karis 2016, for that alone.
+                    if near>=2. {
+                        let behind=smoothstep(-.1,.7,-dot(view,l));
+                        sheen+=light*1.1*behind*fres*fres*fres*smoothstep(-.1,.8,facing)*sqrt(color);
+                    }
                 }
             }
-            let cut=u.custom[8].w;
-            let matte=select(1.,.39,cut==7. || cut==9. || cut==12.);
-            let damp=matte+1.34*vesper_film.moisture;
-            m.emissive+=sheen*(.005+.042*sqrt(color))*(.42+.58*smoothstep(0.,.24,s.uv.y))*damp;
+            // Short hair lies in the shade of the hair beside it. The sky at a
+            // grazing angle would make it gray, and lashes most of all.
+            if kind==6. {
+                sheen*=.25;
+                m.normal=normalize(m.normal+view*select(1.,9.,cut==2.));
+            }
+            // Deep in the hair there is less light: at the roots, and on the dark
+            // layer under the locks.
+            let deep=mix(.4,1.,smoothstep(0.,.3,s.uv.y))*mix(.2,1.,smoothstep(.06,.2,s.color.r));
+            m.emissive+=sheen*deep*select(1.,vesper_facing,kind==4. || grown)*select(1.,select(.95,.8,curly),grown)*(1.+1.4*vesper_film.moisture)*exp(.4*vesper_strands);
         }
         m.thickness_color=vec3(.047,.032,.015)*sqrt(color);
         m.thickness=vec4(.2,.01,.7,3.);
@@ -300,7 +363,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             let plane=normalize(cross(dpdy(s.view_position),dpdx(s.view_position)));
             m.normal=normalize(mix(m.normal,plane,.64));
         }
-        m.normal=vesper_relief(s,m.normal,vesper_weave.height*near);
+        m.normal=vesper_relief(s,m.normal,vesper_weave.height*near+vesper_weave.fold);
         m.roughness=clamp(m.roughness+vesper_weave.rough,.185,.94);
         if kind<=11. || kind==14. {
             let nap=fres*fres*(.26+.14*near);
@@ -339,7 +402,13 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             m.emissive+=incident*reflectance*(1.-.71*m.roughness)*max(leather,max(coat,m.metalness));
         }
     }
-    m=without_sky(s,m,.48);
+    m=without_sky(outside,m,.48);
+    if near>=2. {
+        // Of the light from all around, some goes from hair to hair: the darkest is not black.
+        let around=(sky+m.light_map)/3.14159265;
+        m.emissive+=.25*sqrt(color)*around;
+        if grown {m.backdrop=vec4(m.emissive+lit+color*around,1.);}
+    }
     // Gone before `near` switches off, 8 m away.
     let close=near*smoothstep(-8.,-5.,s.view_position.z);
     if (kind==1. || kind==3.) && near>0. {m.emissive+=close*vesper_lamps(s,m,normal,view,through);}

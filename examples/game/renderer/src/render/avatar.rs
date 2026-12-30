@@ -4,6 +4,7 @@ use super::{Arc, Color, NodeKind, Object3D, Quaternion, ShaderProgram};
 use crate::raptor::talons::Perch;
 use crate::wardrobe::Outfit;
 use distributed_game_three::three_rs_wasm::{
+    geometry::DrawRange,
     gltf::{import_animated, AnimatedGltf},
     material::{Material, MeshBasicMaterial, MeshStandardMaterial, Texture},
     scene::Scene,
@@ -148,7 +149,11 @@ impl Programs {
                 "\n",
                 include_str!("avatar/deform.wgsl"),
                 "\n",
+                include_str!("avatar/portrait.wgsl"),
+                "\n",
                 include_str!("avatar/shade.wgsl"),
+                "\n",
+                include_str!("avatar/eye.wgsl"),
                 "\n",
                 include_str!("avatar/cloth.wgsl"),
                 "\n",
@@ -176,6 +181,7 @@ impl Programs {
                     gpu.renderer(),
                     concat!(
                         include_str!("avatar/deform.wgsl"),
+                        "\nfn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return vesper_deform(p,n,uv);}",
                         "\nfn shade(surface:VertexOut,base:vec4<f32>)->vec4<f32>{return base;}"
                     ),
                 )
@@ -252,6 +258,17 @@ impl Models {
         })
     }
 }
+
+/// How far Vesper's expressions move the edge of the upper and of the lower lid
+/// above the middle of the eye. Millimetres up, by morph target.
+const LIDS: [(usize, f32, f32); 6] = [
+    (1, -9.6, 0.),  // Blink
+    (2, -0.5, 0.9), // Frown
+    (4, 1.7, 0.),   // Surprise
+    (5, -0.9, 3.),  // Squint
+    (12, 0.5, 0.5), // Jaw contour
+    (13, 0.2, 1.),  // Nose length
+];
 
 const CLIPS: [&str; 5] = ["Idle", "Walk", "Slash", "Combo", "Flight"];
 
@@ -465,6 +482,33 @@ impl Avatar {
         faces.any(|weights| weights.len() == 14 && weights[1] > 0.02)
     }
 
+    /// Have every hair, which only the creator can pay for, and not the ribbons of the pit.
+    pub(super) fn portrait(&mut self) {
+        self.wardrobe.portrait = true;
+    }
+
+    /// Draw a part of the hairs of a portrait, up to 1. Any part is an even one (hair.rs).
+    /// The fewer they are, the wider: at this power neither the tone nor the outline of the
+    /// hair changes much.
+    pub(super) fn thin(&self, scene: &mut Scene, hairs: f64) -> Result<(), String> {
+        for &id in &self.wardrobe.shown {
+            let node = scene.get_mut(id).map_err(error)?;
+            let NodeKind::Mesh(mesh) = &mut node.kind else {
+                continue;
+            };
+            if node.name.starts_with("Flyaways_") {
+                let triangles = mesh.geometry.draw_count() as f64 / 3.;
+                node.draw_range = Some(DrawRange {
+                    start: 0,
+                    count: Some((triangles * hairs) as usize * 3),
+                });
+                let properties = Arc::make_mut(&mut mesh.materials[0]).properties_mut();
+                properties.vertex_uniforms[7][1] = 1. + hairs.powf(-0.6) as f32;
+            }
+        }
+        Ok(())
+    }
+
     fn dress(&mut self, scene: &mut Scene, outfit: Outfit) -> Result<(), String> {
         if self.outfit == Some(outfit) {
             return Ok(());
@@ -493,14 +537,24 @@ impl Avatar {
                     self.index,
                     outfit.physique,
                 )?;
+                let kind = outfit.fabric(&node.name);
+                if kind == 5. && self.wardrobe.portrait {
+                    self.wardrobe.comb(&node.name, mesh)?;
+                }
                 self.wardrobe.compact_mesh(&mut mesh.geometry)?;
                 let properties = Arc::make_mut(&mut mesh.materials[0]).properties_mut();
                 if matches!(node.name.as_str(), "Face" | "Toes") || node.name.starts_with("Body_") {
                     properties.color = skin;
                 }
                 properties.vertex_uniforms[6] = outfit.pigment(&node.name);
-                properties.vertex_uniforms[7][0] = outfit.fabric(&node.name);
-                properties.vertex_uniforms[7][1] = f32::from(outfit.close);
+                properties.vertex_uniforms[7][0] = kind;
+                let portrait = self.wardrobe.portrait
+                    && ((4. ..=5.).contains(&kind) || node.name.starts_with("Hairline"));
+                properties.vertex_uniforms[7][1] = if portrait {
+                    2.
+                } else {
+                    f32::from(outfit.close)
+                };
                 let channel = |shift: u32| ((target >> shift) & 255) as f32 / 255.;
                 let style = match node.name.as_str() {
                     "Braided_knot" | "Flyaways_1" => 1.,
@@ -512,10 +566,13 @@ impl Avatar {
                     n if n.starts_with("Trousers") || n.starts_with("legs_") => {
                         outfit.kit.get(vesper::LEGS) as f32
                     }
+                    // Sewn denim: uv2.y is the distance to a seam.
+                    "coat_4_Shell_Textile" => 32.,
                     n if n.starts_with("coat_") => outfit.kit.get(vesper::COAT) as f32,
                     n if n.contains("_Glow_") => 30.,
                     n if n.contains("_Lens_") => 31.,
                     "Training_shorts" | "Brows" => 1.,
+                    "Lash" => 2.,
                     _ => 0.,
                 };
                 properties.vertex_uniforms[8] = [channel(16), channel(8), channel(0), style];
@@ -753,6 +810,7 @@ impl Avatar {
         } else if let Some(reach) = entity.reach {
             self.travel.pull(scene, reach)?;
         }
+        let sleeves = self.travel.sleeves(scene)?;
         self.twist.apply(scene)?;
         self.trail
             .lift(scene, if reduced { 0. } else { flying }, self.lean, clock)?;
@@ -803,6 +861,10 @@ impl Avatar {
         // is in the centre. Draw nearby players' skins as a unit through
         // hand contact and release. Residents keep their own culling budget.
         let reaching = outfit.close && self.travel.visit.hands_busy();
+        // The shade of the lids stays with them while the eyes look around and the
+        // face, which comes before them, blinks. The ball measures 14.6 mm.
+        let gaze = scene.get(self.travel.eye).map_err(error)?.quaternion * super::Vector3::Z;
+        let mut lids = [0., 0., 14.6 * gaze.y as f32, 14.6 * gaze.x as f32];
         for &id in &self.wardrobe.shown {
             let mesh = scene.get_mut(id).map_err(error)?;
             if entity.kind != super::ActorKind::Resident {
@@ -832,6 +894,12 @@ impl Avatar {
                     let weight = &mut mesh.morph_weights[index];
                     *weight += (1. - *weight) * value;
                 }
+                if mesh.name == "Face" {
+                    for (index, upper, lower) in LIDS {
+                        lids[0] += mesh.morph_weights[index] as f32 * upper;
+                        lids[1] += mesh.morph_weights[index] as f32 * lower;
+                    }
+                }
             }
             if let NodeKind::Mesh(m) = &mut mesh.kind {
                 super::apply_pose(m, pose);
@@ -849,7 +917,13 @@ impl Avatar {
                 } else {
                     ((entity.wear >> (4 * piece as u32)) & 15) as f32
                 };
+                if u[7][0] == 2. {
+                    u[10] = lids;
+                }
                 dynamics::uniforms(&shape, u, time);
+                if u[8][3] == 32. {
+                    u[10..12].copy_from_slice(&sleeves);
+                }
             }
         }
         Ok(())

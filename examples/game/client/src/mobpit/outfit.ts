@@ -6,6 +6,7 @@ export type Catalog = {
 	version: number;
 	heightCm: number[][];
 	legBases: number[];
+	shellBases: number[];
 	hairBank: Field;
 	physique: Field[];
 	collection: {

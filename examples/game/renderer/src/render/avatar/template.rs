@@ -1,12 +1,16 @@
 //! A validated Vesper scene is immutable. New players need their own joint
 //! transforms and animated face, but only the wardrobe pieces they equip.
-use super::super::{Attribute, Matrix4, Vector3};
+use super::super::{Attribute, BufferAttribute, BufferGeometry, Matrix4, Mesh, Vector3};
 use super::ears::{thickness, THICK};
 use super::{error, patterns, playback, Arc, NodeKind, Object3D, Outfit, Programs, Scene};
+use crate::hair::{Hair, Ribbons, Scalp};
 use distributed_game_three::three_rs_wasm::{
-    attribute::BufferAttribute, gltf::GltfInstance, scene::Node,
+    gltf::GltfInstance,
+    material::{Material, MeshBasicMaterial},
+    scene::Node,
 };
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     rc::Rc,
 };
@@ -18,6 +22,9 @@ pub(super) struct Template {
     animated: Vec<Object3D>,
     pub playback: playback::Bank,
     pub patterns: patterns::Patterns,
+    /// The hair of the last portraits. It is some ten megabytes for a haircut, and
+    /// only the ponytail takes two of these.
+    hair: RefCell<[(String, Arc<BufferGeometry>); 2]>,
     compact: super::compact::Layout,
 }
 
@@ -66,8 +73,19 @@ impl Template {
             animated,
             playback,
             patterns: Default::default(),
+            hair: Default::default(),
             compact: Default::default(),
         }))
+    }
+
+    fn mesh(&self, name: &str) -> Result<&Mesh, String> {
+        for &id in &self.meshes {
+            let node = self.scene.get(id).map_err(error)?;
+            if let (true, NodeKind::Mesh(mesh)) = (node.name == name, &node.kind) {
+                return Ok(mesh);
+            }
+        }
+        Err(format!("no {name} in the model"))
     }
 
     pub fn bind(
@@ -97,12 +115,81 @@ impl Template {
             program: program.clone(),
             shadows,
             shown: Vec::new(),
+            portrait: false,
         };
         for &source in &self.animated {
             wardrobe.part(scene, source)?;
         }
         Ok((wardrobe, nodes))
     }
+}
+
+fn floats<const N: usize>(from: &BufferGeometry, name: &str) -> Result<Vec<[f32; N]>, String> {
+    let attribute = from
+        .get_attribute(name)
+        .ok_or_else(|| format!("missing {name} for hair"))?;
+    let mut values = vec![[0.; N]; attribute.count()];
+    for (i, value) in values.iter_mut().enumerate() {
+        for (k, x) in value.iter_mut().enumerate() {
+            *x = attribute.get_component(i, k).map_err(error)? as f32;
+        }
+    }
+    Ok(values)
+}
+
+/// Triangles for one haircut. The ponytail goes with the crown of the braid.
+fn budget(name: &str) -> usize {
+    match name {
+        "Flyaways_1" => 75_000,
+        "Flyaways_4" => 45_000,
+        _ => 120_000,
+    }
+}
+
+fn grown(
+    ribbons: &BufferGeometry,
+    face: &BufferGeometry,
+    budget: usize,
+) -> Result<BufferGeometry, String> {
+    let light: Vec<_> = floats::<1>(ribbons, "color")?.concat();
+    let inside: Vec<_> = floats::<2>(face, "uv2")?.iter().map(|uv| uv[1]).collect();
+    let hair = Hair::grow(
+        &Ribbons {
+            position: &floats(ribbons, "position")?,
+            normal: &floats(ribbons, "normal")?,
+            uv: &floats(ribbons, "uv")?,
+            size: &floats(ribbons, "uv1")?,
+            curl: &floats(ribbons, "uv2")?,
+            light: &light,
+        },
+        &Scalp {
+            position: &floats(face, "position")?,
+            normal: &floats(face, "normal")?,
+            inside: &inside,
+            index: face.get_index().ok_or("the face has no index")?,
+        },
+        budget,
+    );
+    // All of it moves with the head, the only joint that is left.
+    let count = hair.position.len() / 3;
+    let mut geometry = BufferGeometry::default();
+    let joints = BufferAttribute::new(vec![0; 4 * count], 4, false).map_err(error)?;
+    let weights = [1_f32, 0., 0., 0.].repeat(count);
+    geometry.set_attribute("skinIndex", Attribute::U16(joints));
+    for (name, size, values) in [
+        ("position", 3, hair.position),
+        ("normal", 3, hair.along),
+        ("tangent", 4, hair.out),
+        ("uv", 2, hair.uv),
+        ("uv1", 2, hair.place),
+        ("color", 3, hair.tone),
+        ("skinWeight", 4, weights),
+    ] {
+        let values = BufferAttribute::new(values, size, false).map_err(error)?;
+        geometry.set_attribute(name, Attribute::F32(values));
+    }
+    geometry.set_index(Some(hair.index));
+    Ok(geometry)
 }
 
 /// What surface.wgsl needs to know of a face goes where its color has no alpha. The
@@ -187,16 +274,35 @@ pub(super) struct Wardrobe {
     program: Programs,
     shadows: bool,
     pub shown: Vec<Object3D>,
+    pub portrait: bool,
 }
 
 impl Wardrobe {
-    pub fn compact_mesh(
-        &self,
-        geometry: &mut Arc<super::super::BufferGeometry>,
-    ) -> Result<(), String> {
+    pub fn compact_mesh(&self, geometry: &mut Arc<BufferGeometry>) -> Result<(), String> {
         if self.program.shading != super::Shading::Full {
             *geometry = self.template.compact.shared(geometry)?;
         }
+        Ok(())
+    }
+
+    /// Every hair (src/hair.rs) for the ribbons on the locks. The shader draws these hairs,
+    /// and needs no picture of a lock. They are most of the pixels of a portrait, each many
+    /// times over: surface.wgsl has a short way to light them, and the engine adds nothing.
+    pub fn comb(&self, name: &str, mesh: &mut Mesh) -> Result<(), String> {
+        let mut last = self.template.hair.borrow_mut();
+        if last[0].0 != name {
+            last.swap(0, 1);
+        }
+        if last[0].0 != name {
+            let ribbons = &self.template.mesh(name)?.geometry;
+            let face = &self.template.mesh("Face")?.geometry;
+            let hair = grown(ribbons, face, budget(name))?;
+            last[0] = (name.into(), Arc::new(hair));
+        }
+        mesh.geometry = last[0].1.clone();
+        let mut properties = mesh.materials[0].properties().clone();
+        properties.map = Some(self.program.white.clone());
+        mesh.materials[0] = Arc::new(Material::Basic(MeshBasicMaterial { properties }));
         Ok(())
     }
 
@@ -234,11 +340,12 @@ impl Wardrobe {
             let properties = material.properties_mut();
             // Both WebGPU views use 4x MSAA. Keep depth writes and let the
             // mask cover individual samples along a strand.
-            if node.name.starts_with("Flyaways_") {
+            let kind = crate::wardrobe::surface(&node.name);
+            if (4.0..=7.0).contains(&kind) {
                 properties.alpha_to_coverage = true;
-                properties.alpha_test = 0.11;
-            } else if node.name == "Brows" || node.name.starts_with("Hairline_") {
-                properties.alpha_to_coverage = true;
+                if kind <= 5. {
+                    properties.alpha_test = 0.11;
+                }
             }
         }
         let id = scene.insert_node(node);

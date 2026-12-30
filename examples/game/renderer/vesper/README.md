@@ -10,8 +10,8 @@ Each file embeds `Idle`, `Walk`, `Combo`, `Flight` and `Slash`.
 
 | Model | Everyday triangles | Rider triangles | Sentinel triangles | All triangles in file | Bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `kael.glb` | 66,856 | 63,569 | 85,394 | 497,339 | 32,860,268 |
-| `lyra.glb` | 74,808 | 61,171 | 82,990 | 502,566 | 33,443,552 |
+| `kael.glb` | 75,299 | 73,518 | 95,188 | 503,512 | 38,533,352 |
+| `lyra.glb` | 78,571 | 65,218 | 86,753 | 507,994 | 38,270,624 |
 
 The last two columns include alternate outfits, hairstyles and hidden
 body regions. Mob Pit draws the selected layers and adapts close details
@@ -25,8 +25,8 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 23.5 MB once per page, 1.5 MB of it Kael's
-photographed skin and beard and 2.6 MB his photographed hair, shirt and denim. The ordinary GLBs
+The browser downloads about 23.3 MB once per page, 1.6 MB of it photographed skin
+and beard and 60 kB the wear of photographed denim. The ordinary GLBs
 remain available individually for asset tools and as a recovery path.
 
 The [loader](../src/render/avatar/package.rs) yields between decompression
@@ -52,8 +52,9 @@ download and GPU memory.
 check the result with the studio's Khronos validator:
 
 ```sh
-node vesper/attach.mjs vesper/kael.glb target/kael.glb skin=vesper/skin/kael jeans=vesper/fabric/kael/jeans /path/to/gnm-studio # and the other sets
-node vesper/bundle.mjs target/vesper-v3.zst target/kael.glb vesper/lyra.glb
+node vesper/attach.mjs vesper/kael.glb target/kael.glb skin=vesper/skin/kael coat_4=vesper/fabric/kael/coat_4 jeans=vesper/fabric/kael/jeans /path/to/gnm-studio
+node vesper/attach.mjs vesper/lyra.glb target/lyra.glb skin=vesper/skin/lyra coat_4=vesper/fabric/lyra/coat_4 jeans=vesper/fabric/lyra/jeans /path/to/gnm-studio
+node vesper/bundle.mjs target/vesper-v3.zst target/kael.glb target/lyra.glb
 ```
 
 [Attaching](attach.mjs) also takes the painted blush and lips out of the
@@ -104,12 +105,19 @@ views) sit beside the set. The footage itself is not checked in. See the
 
 A fabric set in `vesper/fabric/<model>/<garment>/` puts a photograph on the
 shell of one garment, named as its meshes are: `coat_4` is the denim jacket
-and `coat_4_Shell_Textile` its shell. Collar, pockets and stitching are trim
-and stay as they are. The set is
-again one `albedo.jpg` with no colour of its own: linear 0.5 leaves the dye
-alone, darker is a crease or a seam, paler is wear. The dye stays in the
-vertex colours and the weave in its tile, so every colour of the garment
-wears the same photograph.
+and `coat_4_Shell_Textile` its shell: every piece cut from the garment's own
+cloth. Buttons and buckles stay as they are. The set is again one
+`albedo.jpg` with the dye divided out: linear 0.5 leaves the dye alone and
+paler is wear. It holds nothing finer than a few millimetres, which is as
+much as the footage resolves. The [cloth shader](../src/render/avatar/cloth.wgsl)
+adds what is finer when the camera is near: unevenly spun warp, thread, and
+the white cotton on rubbed edges and roped seams. The dye stays in the vertex
+colours and the weave in its tile, so every colour of the garment wears the
+same photograph. In the garment's own dye (the first choice in the creator,
+`SHELL_BASE` in [`wardrobe.rs`](../src/wardrobe.rs)) the photograph's hues
+count too: indigo fades toward grey, not toward white. Another dye takes only
+its light and dark, since the blue in it was the indigo's, and the paler the
+dye the less of that, since it has less to lose.
 
 Garments have no atlas. The photograph lies on a chart worked out from the
 rest position each vertex already carries: the trunk unrolls about the spine
@@ -118,19 +126,72 @@ elbow to wrist and opens under the arm. [`capture.mjs`](capture.mjs) and the
 [cloth shader](../src/render/avatar/cloth.wgsl) hold the same few lines, and
 a change to one is a change to the other.
 
+Both models' denim jackets are cut from one pattern and lie on that chart at
+nearly the same places, so one photograph fits both, seams included. Lyra's
+set is a link to Kael's, and the bundle's long window stores the picture once.
+
 A set is made like a skin set, from a shoot whose `wear` lists the outfit in
 frame, the garment first:
 
 ```sh
 node vesper/capture.mjs jacket kael deps shoots
-uv run vesper/paint.py shoots/kael/jacket footage/jacket vesper/fabric/kael/coat_4/jacket.txt --until 5 --every 2
-uv run vesper/bake.py vesper/fabric/kael/coat_4 shoots/kael/jacket=footage/jacket --size 2048 --bare 50 --grey
+uv run vesper/paint.py shoots/kael/jacket footage/jacket vesper/fabric/kael/coat_4/jacket.txt --until 7 --relief 12
+uv run vesper/bake.py vesper/fabric/kael/coat_4 shoots/kael/jacket=footage/jacket --size 1024 --wear
 ```
 
-`--bare 50` takes the median as the dye, since cloth fades paler and creases
-darker about it. Skin keeps the default, where nothing is brighter than bare
-skin. `--grey` keeps the lightness alone: the hue of the footage would tint
-whatever dye the game puts on.
+`--relief 12` raises seams and folds in the depth pass. They stand a few
+millimetres proud and eight bits of depth lose them, so without it the model
+sews its own jacket over the mesh's.
+
+`--wear` is for denim. A fold darkens blue cloth and leaves it blue, while
+rubbing lets white cotton through. So the bake reads how blue each pixel is
+and ignores how bright it is, and the footage's folds and lamps, which would
+look like stains on a moving arm, stay out. Pixels in deep shade count for
+little, and cloth that no view saw well stays plain. A median over 50 mm of
+cloth then takes out the painted seams, which the mesh and the shader draw,
+and leaves the fade that runs on across them. For any other cloth,
+`--bare 50` takes the median as the dye, and `--grey` keeps the lightness
+alone, for a garment with no dye of its own.
+
+Look at every view beside its normal pass before baking. The painter may sew
+a seam where it expects one and not where the mesh has it, and the shader's
+thread then runs beside a painted seam. If all views agree, move the mesh's
+seam to theirs. If one view is wrong, make that part of its image transparent
+and the bake takes it from the neighbours: `used` in `jacket.json` says where
+that was done.
+
+## A garment cut from a pattern
+
+[The trucker jacket](trucker.mjs) is cut as a tailor cuts one, unlike the
+wrapped shells in [streetwear](streetwear.mjs). It starts from slices of the
+body (`figure` in [patterns](patterns.mjs)): cloth lies on the chest and the
+shoulder blades and spans the hollows between them and the waistband. Large
+folds are part of that surface. Each piece is a panel between seam curves
+drawn on it, so whatever is sewn on follows the folds:
+
+- A side of a panel is a `lap`, raised by the seam allowance under it, a
+  `free` edge that turns around and shows its inside, or goes `under` the
+  neighbour's lap. That gives cloth its thickness without a second shell.
+- The panels carry the distance to the nearest seam, exported in the second
+  half of TEXCOORD_2. [The cloth shader](../src/render/avatar/cloth.wgsl)
+  draws topstitching, puckers and worn edges from it, in the creator and up
+  close only. Thread is added after the dye, so it stays copper on every
+  colour.
+- Skin weights are averaged from the body within a few centimetres. The
+  collar stays with the shoulders when the head turns. The bottom of the
+  armhole follows a raised arm a third of the way: with the ribs it would gape.
+
+Its sleeves fold with the arms, in the [cloth shader](../src/render/avatar/cloth.wgsl)
+(`vesper_folds`): at the elbow as it bends, down from the shoulder point while
+the arm hangs, and at the armpit when it lifts. `Travel::sleeves` reads the
+joints once a frame. The folds are relief and the shade in it, and an armpit is
+dark only while the arm hangs. The outline does not move. Folds stay where they
+are in the cloth and deepen with the joint, so nothing pops. They fade where a
+pixel covers 10 to 20 mm, which is 10 to 20 m away on a 900-pixel screen.
+
+One mesh in one cloth holds all of it, thinned to 21,000 triangles. Both
+models get theirs from the same code: seams are placed by the wearer's own
+shoulders, neck and hips.
 
 ## Photographed layers
 
@@ -188,14 +249,35 @@ The `views` in each `bake.json` are those it was baked from, and
 ## Materials and secondary motion
 
 The baker authors all added surface detail deterministically. [Complexion](complexion.mjs)
-generates a 2048² face color map, 1024² tissue, oil and fold data, a tiled
-pore normal and a 512² iris map. The [WebGPU material](../src/render/avatar/surface.wgsl)
-uses the game lights for corneal reflections, adjusts pupil size to the sky
-and approximates light through thin skin. Skin tone affects diffuse color
+generates a 2048² face color map, 1024² tissue, oil and fold data and a tiled
+pore normal. The [WebGPU material](../src/render/avatar/surface.wgsl)
+approximates light through thin skin. Skin tone affects diffuse color
 separately from surface reflections.
 [Textiles](textiles.mjs) give jersey, twill and wool distinct weaves, with
-threads 1.2 to 1.7 mm apart: seen in a portrait, gone from across a room. Extra
-UVs track the rest surface while the rig moves.
+threads 1.2 to 1.7 mm apart: seen in a portrait, gone from across a room. Denim
+is woven thread by thread, dyed warp over white weft, 62 by 44 to an inch. Its
+ribs rise to the right, 1.3 mm apart, on mirrored panels too. Extra UVs track
+the rest surface while the rig moves.
+
+[Eyes](eyes.mjs) puts back the cornea that the studio leaves off and paints one
+512² map for both eyes: fibres, crypts and collarette of the iris, the white and
+its veins, with the nose at u = 0. `TANGENT` carries the frame of the eye, and
+`TEXCOORD_1` the millimetres to the upper and the lower lid, measured on the
+finished face. The [eye shader](../src/render/avatar/eye.wgsl) bends the view at
+the cornea and finds it again on the iris 2.6 mm behind, opens the pupil in the
+dark, shades the ball under the lids and lays a line of tears on the lower one.
+Its lengths are those of `eyes.mjs`: change both together. `LIDS` in
+[avatar.rs](../src/render/avatar.rs) holds how far each expression moves the
+lids, so their shade follows a blink, and stays with them when the eyes look
+around: measure it again if the face changes. Beyond ten metres only the map and
+the shade of the lids remain.
+
+An eye shows every lamp once. In the fitting room the film of tears mirrors the
+[lamps](#the-fitting-rooms-light-and-camera) themselves, so a glint moves with the
+lamp, the head and the gaze, and a lamp that hangs high goes behind the upper lid.
+A reflector below the face adds a faint, wide glint low in the iris, which is what is
+left when the head turns away from the key. What lies behind the film has no
+highlight of its own. In the pit the sun's is that of the renderer.
 
 A character shades itself. In the pit the sun's two shadow maps do it; in the
 [fitting room](#the-fitting-rooms-light-and-camera) every lamp has a map of its
@@ -219,16 +301,50 @@ so no atlas stretches them. They fade before a pixel is too large for them.
 The loader measures how thick the ears are, and a light behind one shines
 through, red.
 
-[Hair](fibre.mjs) combines opaque volume, masked ribbons and individual
-geometric fibers. Both WebGPU views use alpha-to-coverage on the fine
-strands with 4× multisampling. The [occlusion baker](occlusion.mjs) measures
-the sky visible around the fitted locks from 72 directions. Each quadrant
+[Hair](fibre.mjs) is made of opaque locks with a masked ribbon on each, and of
+hairs drawn [one by one](strands.mjs): the brows, the lashes and the short beard.
+Such a hair is a ribbon three times as wide as itself, marked by a `u` below
+zero. The shader works out how much of each pixel the hair in the middle covers,
+so it gets faint instead of flickering, and it is gone where a pixel is wider
+than 2 mm. Locks fray by their height above the skin.
+
+In the creator the ribbons on the locks are only guides. The renderer [grows a
+full head of hair](../src/hair.rs) along them the first time it shows a haircut:
+for most cuts 4,000 to 10,000 ribbons, one to seven millimetres wide with three to
+fifteen hairs each, which turn to face the camera. Short hairs root in the skin
+around the hairline, get sparser over a centimetre, but for the forehead of a
+fade, and lie the way of the nearest locks. The locks become the dark inside. This
+takes at most 120,000 triangles a haircut and 12 MB of memory, and nothing of the
+download: a guide says how long the hair on it gets, and how tightly it curls. The
+pit and the software renderer never grow it. Contrast between hairs fades where
+they are thinner than a pixel.
+
+While the figure moves, only a part of the ribbons is drawn, and each is wider. They are
+in such an order that the first of them, however many, are spread evenly over the head.
+There are the fewer the wider a pixel is: about half for a face 1,200 pixels high, and a
+fifth for a whole figure. The rest come while the figure settles, and a still has all.
+
+All lamps of the fitting room shine on this hair, and one behind the head lights up
+its edge. It casts no shadow itself: the whole locks do, 6,000 to 28,000 triangles in
+each of the six maps, and so each hair looks for the lamps from the outside of its
+lock. A hair takes few samples of each map, for its own grain hides theirs, and
+[`surface.wgsl`](../src/render/avatar/surface.wgsl) alone lights it: without the
+engine's light for any material, a frame of a face costs about half.
+
+Both WebGPU views use alpha-to-coverage on all hair with 4× multisampling, and
+write depth, so nothing has to be sorted. Light
+glances off a strand, goes through it at the edge of the head, and comes back
+from inside it in the color of the hair. The [occlusion baker](occlusion.mjs)
+measures the sky visible around the fitted locks from 72 directions. Each quadrant
 of a 1024² atlas packs four haircut masks. [Additional cuts](haircuts.mjs)
 include tapered fades, curls, locs, plaits and buns. The ponytail shares the braided crown
 and the shaved style bypasses the map. Ordinary glTF viewers see zero
 occlusion strength because they cannot select a channel by style.
-The short beard follows the facial expressions. Close
-detail enters below 8 m and leaves above 10 m with game LOD enabled.
+The short beard, brows and lashes follow the facial expressions. Close
+detail enters below 8 m and leaves above 10 m with game LOD enabled: all single
+hairs and masked ribbons are part of it, 19,300 triangles for Kael in everyday
+clothes and 13,800 for Lyra. From further away brows and beard are painted, and
+hair is its locks.
 [Secondary motion](../src/secondary.rs) solves six pinned ponytail links,
 spring motion for short styles and hems, and a [two-edge cloth panel](../src/secondary/drape.rs)
 on the cowl. The final head and spine poses anchor the simulation after IK.
@@ -278,9 +394,13 @@ cannot change saved wear, health, rewards or the room's weather.
 The creator is a photo studio, and the numbers are those of one. Each of its
 three lights ([`SETUPS`](../src/render/fitting.rs)) is a key lamp and a rim lamp
 with a place and a size in metres, and what the room gives back from above and
-below. **Studio** is a softbox of 90 × 120 cm at 2.3 m, a strip of 30 × 120 cm
-behind the shoulder and grey paper; **Sunset** the low sun through a square metre
-of silk; **Moonlight** a cold lamp behind 160 cm of cloth and a warm bulb.
+below. The places are from the face, so that everyone has the same light, tall or
+small. **Studio** is a softbox of 90 × 120 cm at 2.1 m, 25° above the eyes and 42°
+aside, a strip of 30 × 120 cm behind the shoulder and grey paper; **Sunset** the
+low sun through a square metre of silk; **Moonlight** a cold lamp behind 160 cm of
+cloth and a warm bulb. A key much higher than that is behind the upper lid for an
+eye, which then has no glint, and leaves the sockets dark: look at Kael's eyes
+after you move one.
 
 - **Shadows** are as soft as the lamp is wide: sharp where a collar meets the
   neck, wide where an arm hangs away from the body. `seen` in
@@ -304,16 +424,20 @@ of silk; **Moonlight** a cold lamp behind 160 cm of cloth and a warm bulb.
   the room only shows the picture until something changes. With reduced motion it
   begins after 0.3 s.
 - **While it moves** the figure gets what the device keeps up with. The creator has
-  the pit's own [frame pacing](../../client/src/mobpit/frame-pacing.ts): when
+  the pit's own [frame pacing](../../../../js/src/game/frame-pacing.ts): when
   frames take longer than 36 ms, or the queue is full, a moving frame has fewer
-  pixels, 1 million at the least, and at the least it goes without the four maps of
-  the fill as well. A still always has all of both.
+  pixels, 1 million at the least. From there until it rests it goes without the four
+  maps of the fill as well, and with half as many hairs. A still always has all of
+  them.
 
-A shader that mirrors the key can ask `softbox(place, ray)`, both in world space.
-Times the colour of the key it is what a mirror shows that way: a rectangle with a
-hot middle. It is 0 in the pit, and `STAGE` is false there, so that the pit
-compiles none of this. A software renderer gets the key's shadow and the
-film curve, without the other maps, the still and the grain.
+A shader that mirrors the lamps can ask `softbox(lamp, place, ray, rough)`: 0 is the
+key, 1 the rim and 2 a reflector of 110 × 70 cm across from the key, below the face,
+which only mirrors see and which stands for the fill. Place and ray are in world
+space. Times the colour of the lamp it is what a mirror shows that way: a rectangle
+with a hot middle, and the wider and fainter the rougher the mirror. It is 0 in the
+pit, and `STAGE` is false there, so that the pit compiles none of this. A software
+renderer gets the key's shadow and the film curve, without the other maps, the still
+and the grain.
 
 | Settled kills | New items | Effect while equipped |
 | ---: | --- | --- |
@@ -358,8 +482,9 @@ Swimming, diving and rowing retain their own movement rules.
 - [The baker](wardrobe.mjs) cuts garments on both rest bodies and splits
   the body and tunic lining at triangle boundaries. Opaque layers hide
   covered triangles. The sport top and boxers provide base coverage.
-  [Streetwear](streetwear.mjs) includes fitted linings, short and long
-  sleeves, a sleeveless vest, jackets and a pullover. An open jacket can
+  [Streetwear](streetwear.mjs) and [the denim jacket](trucker.mjs) include
+  fitted linings, short and long sleeves, a sleeveless vest, jackets and a
+  pullover. An open jacket can
   show the top color. Remove it to see the full garment and print.
   A sleeve takes its section from the arm inside it: the convex outline
   of each slice of the arm, plus the garment's own clearance. Under a

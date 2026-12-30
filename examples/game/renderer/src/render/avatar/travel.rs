@@ -37,6 +37,8 @@ pub(super) struct Travel {
     pub(super) spine: [Object3D; 3],
     pub(super) neck: Object3D,
     pub(super) head: Object3D,
+    /// Both look the same way.
+    pub(super) eye: Object3D,
     sides: [Side; 2],
     stature: [f64; 3],
     arm_clearance: f64,
@@ -120,6 +122,7 @@ impl Travel {
             spine,
             neck: find("neck")?,
             head: find("head")?,
+            eye: find("left_eye")?,
             sides,
             stature: [1.; 3],
             arm_clearance: 0.,
@@ -157,6 +160,24 @@ impl Travel {
 
     pub(super) fn leg_length(&self) -> f64 {
         self.sides[0].bind.length() * self.stature[1]
+    }
+
+    /// What folds the sleeves, left arm first, in the frame of the rig at rest: where the
+    /// forearm has gone from there, then how far the upper arm points down. Read it before
+    /// the twist is spread, as the cloth at an elbow turns with all of it.
+    pub(super) fn sleeves(&self, scene: &Scene) -> Result<[[f32; 4]; 2], String> {
+        let turn = |id| {
+            let node = scene.get(id).map_err(|e| e.to_string())?;
+            Ok::<_, String>(node.quaternion)
+        };
+        let mut rows = [[0.; 4]; 2];
+        for (row, side) in rows.iter_mut().zip(&self.sides) {
+            let fore = side.fore.normalize();
+            let bent = turn(side.elbow)? * fore - fore;
+            let upper = turn(side.shoulder)? * turn(side.arm)? * side.upper.normalize();
+            *row = [bent.x, bent.y, bent.z, -upper.y].map(|v| v as f32);
+        }
+        Ok(rows)
     }
 
     pub(super) fn animate(

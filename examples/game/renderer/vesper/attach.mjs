@@ -108,9 +108,6 @@ export function attach(glb, albedo, growth) {
 		const shade = Math.min(open, (c[0] * lip) / 1.105);
 		c.set([shade, (shade * green) / red, (shade * blue) / red].map(Math.round));
 	}
-	// Bristles stand in a photographed beard now, and no longer have to make it alone.
-	for (const c of parts(doc.materials.find((m) => m.name === 'Beard_strands')).flatMap(colors))
-		for (const k of [0, 1, 2]) c[k] = Math.min(255, c[k] * 3.5);
 	return pack(doc, views);
 }
 

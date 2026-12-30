@@ -26,19 +26,18 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     let depth=u.custom[3].z-fragment_surface.position.y;
     let wet=smoothstep(-.05,.05,depth)*step(.002,u.custom[2].w);
     let kind=u.custom[7].x;
-    if kind==4. || kind==5. {
+    if kind>=4. && kind<=6. {
         // Compress the grazing lobe before a narrow fiber becomes a
         // flashing white pixel against a much darker background.
-        let limit=.15+vesper_luma(fragment_diffuse.rgb)*1.9;
+        let limit=select(.15,.35,STAGE)+vesper_luma(fragment_diffuse.rgb)*1.9;
         linear=linear/(1.+max(0.,vesper_luma(linear)-limit)/limit);
     }
     // Compress overbright reflections with a continuous shoulder. Scaling
     // all channels together keeps cheek and lip colors in direct noon sun.
     // The fitting room adds up light instead, and develops the picture as a
-    // whole (develop.wgsl). But for the eyes: their highlights are larger than
-    // the lamp they mirror, and as light of a lamp they would glow.
+    // whole (develop.wgsl).
     let peak=max(linear.r,max(linear.g,linear.b));
-    if (!STAGE || kind==2.) && peak>.64 {
+    if !STAGE && peak>.64 {
         linear*=(1.-.36/(1.+(peak-.64)/.36))/peak;
     }
     let base=srgb_output(max(linear,vec3(0.)));
@@ -52,8 +51,8 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     let immersed=mix(color,vec3(.11,.45,.45),.21*wet);
     let hit=mix(immersed,vec3(.99,.82,.57),.75*u.custom[3].x);
     var coverage=value.a;
-    if kind==5. {coverage=smoothstep(.07,.81,vesper_coverage);}
-    if kind==6. && u.custom[8].w==1. {coverage=1.-.48*u.custom[7].y;}
+    if kind==5. || kind==6. {coverage=vesper_quarters(vesper_coverage);}
+    if kind==4. {coverage=vesper_coverage;}
     if kind==7. {coverage=.62;}
     return of_room(vec4(mix(hit,u.fog_color.rgb,fog),coverage));
 }

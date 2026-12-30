@@ -21,8 +21,9 @@ fn js(e: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&e.to_string())
 }
 
-/// A box of light: a lamp behind cloth, as large as `size` in metres. It is turned to the
-/// face, and `power` is what it gives there.
+/// A box of light: a lamp behind cloth, as large as `size` in metres. It hangs `at` so many
+/// metres from the face, whoever stands there, and is turned to it. `power` is what it gives
+/// there.
 struct Softbox {
     color: u32,
     power: f64,
@@ -30,16 +31,15 @@ struct Softbox {
     size: [f64; 2],
 }
 
-impl Softbox {
-    /// From its middle to its right and to its upper edge.
-    fn halves(&self, face: Vector3) -> [Vector3; 2] {
-        let front = (face - self.at).normalize();
-        let across = Vector3::Y.cross(front).normalize();
-        [
-            across * (self.size[0] / 2.),
-            front.cross(across) * (self.size[1] / 2.),
-        ]
-    }
+/// What hangs there and is so large is turned to the face: from its middle to its right and
+/// to its upper edge.
+fn halves(at: Vector3, size: [f64; 2]) -> [Vector3; 2] {
+    let front = -at.normalize();
+    let across = Vector3::Y.cross(front).normalize();
+    [
+        across * (size[0] / 2.),
+        front.cross(across) * (size[1] / 2.),
+    ]
 }
 
 struct Setup {
@@ -49,19 +49,21 @@ struct Setup {
     fill: (u32, u32, f64),
 }
 
+/// A key hangs no more than 25 degrees above the eyes. Those mirror it in the upper half of
+/// the iris. At 33 the lid of Kael hides that, and his eyes look dead.
 const SETUPS: [Setup; 3] = [
     // A softbox of 90 x 120 cm beside the camera, a strip of 30 x 120 cm behind, white walls.
     Setup {
         key: Softbox {
             color: 0xfff1e4,
             power: 3.1,
-            at: Vector3::new(-1.15, 2.95, 1.5),
+            at: Vector3::new(-1.27, 0.93, 1.52),
             size: [0.9, 1.2],
         },
         rim: Softbox {
             color: 0xcfe6ff,
             power: 3.8,
-            at: Vector3::new(1.55, 2.8, -1.75),
+            at: Vector3::new(1.55, 1.13, -1.75),
             size: [0.3, 1.2],
         },
         fill: (0xe2ebf6, 0xb8a698, 1.85),
@@ -71,29 +73,29 @@ const SETUPS: [Setup; 3] = [
         key: Softbox {
             color: 0xffbe85,
             power: 3.9,
-            at: Vector3::new(2.76, 2.27, 1.5),
+            at: Vector3::new(2.55, 0.76, 1.9),
             size: [1., 1.],
         },
         rim: Softbox {
             color: 0xff9955,
             power: 4.,
-            at: Vector3::new(-1.6, 2.55, -1.7),
+            at: Vector3::new(-1.6, 0.88, -1.7),
             size: [0.4, 1.],
         },
         fill: (0xa9c0ea, 0xc08a6c, 1.45),
     },
-    // A night: a cold lamp behind 160 cm of cloth, high up, and a warm bulb in a window.
+    // A night: a cold lamp behind 160 cm of cloth, and a warm bulb in a window.
     Setup {
         key: Softbox {
             color: 0xb9d3ff,
             power: 3.,
-            at: Vector3::new(-2.17, 3.34, 1.67),
+            at: Vector3::new(-1.81, 1.18, 1.92),
             size: [1.6, 1.6],
         },
         rim: Softbox {
             color: 0xff9d5a,
             power: 4.4,
-            at: Vector3::new(2., 2.17, -1.23),
+            at: Vector3::new(2., 0.5, -1.23),
             size: [0.3, 0.3],
         },
         fill: (0x8fb0f5, 0x706a86, 1.),
@@ -106,8 +108,14 @@ const ALONE: f64 = 1200.;
 const REST: f64 = 600.;
 
 /// With a smaller budget of pixels than that, the figure moves without the depth of its fill
-/// light: four of the six shadow maps, and most of what a pixel costs.
+/// light: four of the six shadow maps, and most of what a pixel costs. It also has half of
+/// the hair then. Both until it comes to rest: frames without all that are fast, and say
+/// nothing about a frame with it.
 const PLAIN: u32 = 1_100_000;
+
+/// While the figure moves it has all of its hairs only where a pixel is so many metres wide.
+/// With wider pixels it has fewer: they would only flicker. A still picture has them all.
+const HAIR: f64 = 0.00022;
 
 /// Focal lengths in millimetres, on film 24 mm high: for a whole figure, and for a face.
 /// A face from close by has a large nose and no ears.
@@ -132,6 +140,7 @@ pub struct FittingRoom {
     alone: f64,
     /// How many pixels a frame may have while the figure moves.
     budget: u32,
+    plain: bool,
     actors: [avatar::Avatar; 2],
     clocks: [pose::Motion; 2],
     reduced: bool,
@@ -211,7 +220,7 @@ impl PitRenderer {
             node.shadow.map_size = Some(1024);
             node.shadow.far = 14.;
         }
-        let stage = GpuBuffer::zeroed(gpu.renderer(), 64, BufferAccess::Uniform).map_err(js)?;
+        let stage = GpuBuffer::zeroed(gpu.renderer(), 160, BufferAccess::Uniform).map_err(js)?;
         let around = include_str!("stage.wgsl");
         // Skin: after the lights, before the programs that read it.
         let scatter = if software {
@@ -250,9 +259,13 @@ impl PitRenderer {
         )));
         let turntable = scene.insert(NodeKind::Group);
         let mut actor = |i| {
-            models
+            let mut actor = models
                 .spawn(scene, turntable, i, true, &programs)
-                .map_err(js)
+                .map_err(js)?;
+            if !software {
+                actor.portrait();
+            }
+            Ok::<_, JsValue>(actor)
         };
         let actors = [actor(0)?, actor(1)?];
         Ok(FittingRoom {
@@ -267,6 +280,7 @@ impl PitRenderer {
             asked: None,
             alone: 0.,
             budget: u32::MAX,
+            plain: false,
             actors,
             clocks: std::array::from_fn(|_| pose::Motion::new("fitting", 100.)),
             reduced,
@@ -312,8 +326,8 @@ impl FittingRoom {
             // More often through its middle, which is brighter. The rest of its width is
             // in the soft edge of every frame.
             let [x, y] = point.map(|v| (2. * v - 1.) * (2. * v - 1.).abs().powf(0.25) * 0.85);
-            let [across, along] = lamp.halves(face);
-            let way = lamp.at + across * x + along * y - face;
+            let [across, along] = halves(lamp.at, lamp.size);
+            let way = lamp.at + across * x + along * y;
             let wide = (across.length() * along.length()).sqrt() / way.length();
             let wide = if first { wide } else { wide / 2. };
             hang(id, way, wide, lamp.color, lamp.power)?;
@@ -333,14 +347,20 @@ impl FittingRoom {
             ground: Color::from_hex(ground),
             intensity,
         });
-        let [across, along] = setup.key.halves(face);
-        let row = |v: Vector3, w: f64| v.extend(w).as_vec4().to_array();
-        let rows = [
-            row(setup.key.at, (setup.key.at - face).length_squared()),
-            row(across, 0.),
-            row(along, 0.),
-            [point[0] as f32, 0., 0., 0.],
-        ];
+        // A reflector stands across from the key, below the face. The fill is from all around,
+        // but what mirrors the room sees the reflector, as bright as if it gave all of it.
+        let board = Vector3::new(-0.83 * setup.key.at.x.signum(), -1., 0.8);
+        let panels = [&setup.key, &setup.rim].map(|lamp| (lamp.at, lamp.size));
+        let mut rows = [[point[0] as f32, 0., 0., 0.]; 10];
+        for (rows, (at, size)) in rows
+            .chunks_exact_mut(3)
+            .zip(panels.into_iter().chain([(board, [1.1, 0.7])]))
+        {
+            let [across, along] = halves(at, size);
+            for (row, v) in rows.iter_mut().zip([face + at, across, along]) {
+                *row = v.extend(at.length_squared()).as_vec4().to_array();
+            }
+        }
         self.stage
             .write(self.gpu.renderer(), 0, bytemuck::cast_slice(&rows))
             .map_err(js)
@@ -501,6 +521,8 @@ impl FittingRoom {
             },
             dt,
         );
+        let moving = pace > 0.;
+        self.plain = moving && (self.plain || self.budget < PLAIN);
         self.actors[index]
             .update(
                 scene,
@@ -562,13 +584,20 @@ impl FittingRoom {
         let focal = WHOLE + (FACE - WHOLE) * zoom;
         let away = focal / WHOLE;
         let half = distance * (12. / WHOLE);
+        if !self.software {
+            let budget = if moving { self.budget } else { u32::MAX };
+            let pixel = 2. * half / f64::from(lens::corner(pixels, budget)[1]);
+            let some = if self.plain { 0.5 * HAIR } else { HAIR } / pixel;
+            // The rest of them grow while the figure comes to rest.
+            let hairs = some.clamp(0.2, 1.).powf(pace);
+            self.actors[index].thin(scene, hairs).map_err(js)?;
+        }
         let from = target
             + Vector3::new(
                 0.,
                 (0.20 - 0.16 * zoom + 0.14 * footwear) * away,
                 distance * away + offset.z.max(0.),
             );
-        let moving = pace > 0.;
         let Some(frame) = self.still.next(&self.gpu, !moving).map_err(js)? else {
             self.still.show(&mut self.gpu, self.software).map_err(js)?;
             return Ok(moving);
@@ -608,14 +637,7 @@ impl FittingRoom {
         }
         scene.look_at(camera, target).map_err(js)?;
         let face = Vector3::new(0., center.y, 0.);
-        self.light(
-            sky,
-            frame,
-            moving && self.budget < PLAIN,
-            face,
-            target,
-            (1.5 * half).min(1.25),
-        )?;
+        self.light(sky, frame, self.plain, face, target, (1.5 * half).min(1.25))?;
         if let Some(scatter) = &self.scatter {
             let skin = self.actors[index].skin(self.gpu.scene());
             scatter.draw(&mut self.gpu, &skin).map_err(js)?;

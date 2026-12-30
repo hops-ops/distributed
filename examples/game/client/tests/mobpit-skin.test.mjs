@@ -56,9 +56,7 @@ test('a photograph replaces the skin of a model and nothing else', async () => {
 	const painted = before.doc.materials.find(m => m.name === 'Skin').pbrMetallicRoughness.baseColorTexture;
 	const touched = new Set([
 		before.doc.images[before.doc.textures[painted.index].source].bufferView,
-		// The drawn bristles are as light as the photographed beard they stand in.
-		...['Skin', 'Beard_strands'].flatMap(before.primitives)
-			.map(p => before.doc.accessors[p.attributes.COLOR_0].bufferView)
+		...before.primitives('Skin').map(p => before.doc.accessors[p.attributes.COLOR_0].bufferView)
 	]);
 	for (const index of before.doc.bufferViews.keys())
 		assert.equal(after.view(index).equals(before.view(index)), !touched.has(index), `buffer view ${index}`);

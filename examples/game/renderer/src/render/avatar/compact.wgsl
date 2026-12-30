@@ -27,6 +27,7 @@ fn diffuse_light(s:VertexOut,n:vec3f)->vec3f {
 }
 
 // The full material and this albedo pass use the same animated silhouette.
+fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return vesper_deform(p,n,uv);}
 fn shade(s:VertexOut,base:vec4f)->vec4f {
     let dist=length(s.view_position);
     let cut=u.custom[3].w;
@@ -43,6 +44,8 @@ fn shade(s:VertexOut,base:vec4f)->vec4f {
     } else if kind==2. {
         let r=length(s.uv-.5);
         c*=mix(dye.rgb*dye.rgb,vec3f(.83),smoothstep(.155,.20,r))*mix(.05,1.,smoothstep(.077,.097,r));
+        // TEXCOORD_1 is the distance to the upper lid in millimetres.
+        c*=1.-.6*exp(-.4*max(s.uv1.x,0.));
     } else if dye.w==2. || dye.w==5. {
         c=dye.rgb*dye.rgb*clamp(dot(c,vec3f(8.,30.,4.)),.19,1.8);
     } else if dye.w!=4. {

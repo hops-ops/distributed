@@ -25,6 +25,9 @@ fn vesper_noise(p:vec2<f32>)->f32 {
 // coalesce into locks as the camera pulls back or the head turns.
 var<private> vesper_strands:f32;
 var<private> vesper_coverage:f32;
+// How much a lock faces the eye. Its far side shows through the open root,
+// and no light gets in there.
+var<private> vesper_facing:f32;
 fn vesper_fibers(uv:vec2<f32>)->f32 {
     let u=uv.x;
     let t=uv.y;
@@ -33,9 +36,49 @@ fn vesper_fibers(uv:vec2<f32>)->f32 {
     let a=vesper_noise(vec2((u+bend)*31.,2.7*t))-.5;
     let b=vesper_noise(vec2((u+.81*bend)*101.,1.9*t))-.5;
     let c=vesper_noise(vec2((u+1.23*bend)*247.,3.2*t))-.5;
-    return .76*a*(1.-smoothstep(.023,.055,pitch))
-          +1.18*b*(1.-smoothstep(.006,.021,pitch))
-          +.83*c*(1.-smoothstep(.0028,.009,pitch));
+    return .6*a*(1.-smoothstep(.023,.055,pitch))
+          +1.3*b*(1.-smoothstep(.004,.012,pitch))
+          +1.5*c*(1.-smoothstep(.0014,.0042,pitch));
+}
+
+// A single hair is drawn down the middle of a ribbon about three times as wide
+// (vesper/strands.mjs). Take the exact part of the pixel it covers, so that a
+// hair much thinner than a pixel is faint, and does not flicker.
+fn vesper_hair(across:f32)->f32 {
+    let x=abs(across*100.+1.);
+    let reach=max(fwidth(across)*50.,1.e-4);
+    let low=max(x-reach,-1.);
+    let high=min(x+reach,1.);
+    return clamp((min(high,.36)-max(low,-.36))/max(high-low,1.e-4),0.,1.);
+}
+
+// The hairs of one ribbon (src/hair.rs): how much of the pixel they cover, and
+// how bright they are. No two lie the same way or end at the same place. Hairs
+// thinner than a pixel share it, and would flicker with all their contrast.
+fn vesper_ribbon_hairs(s:VertexOut)->vec2<f32> {
+    let x=s.uv1.x;
+    let t=s.uv1.y;
+    let count=round(s.color.b*8.);
+    let seed=round(s.color.g*4096.);
+    let reach=max(.5*fwidth(x),1.e-4);
+    var sum=vec2(0.);
+    for(var i=0.;i<count;i+=1.) {
+        let a=vesper_hash(vec2(seed,i));
+        let b=vesper_hash(vec2(i+9.,seed));
+        let middle=(2.*i+1.+sin(6.3*(a+t*(.4+b))))/count-1.;
+        let half=mix(.3,.62,b)/count*(1.-smoothstep(.3+.4*a,.6+.4*a,t))*smoothstep(.12*b,.12*b+.08,t);
+        let part=max(0.,min(x+reach,middle+half)-max(x-reach,middle-half))/(2.*reach);
+        sum+=part*vec2(1.,a);
+    }
+    let tone=sum.y/max(sum.x,1.e-4)-.5;
+    return vec2(min(sum.x,1.),tone/(1.+3.*count*count*reach*reach));
+}
+
+// Four samples know only quarters. Spread some of what is between them, in every
+// frame of a still picture to other pixels.
+fn vesper_quarters(part:f32)->f32 {
+    let grain=fract(52.9829189*fract(dot(floor(fragment_surface.clip.xy),vec2(.06711056,.00583715)))+grain_turn());
+    return floor(part*4.+.2+.6*grain)*.25;
 }
 
 // How much of the skin the hair that grows on it hides. A photographed face has it as a
@@ -48,9 +91,32 @@ var<private> vesper_glow:vec3<f32>;
 
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let kind=u.custom[7].x;
+    let grown=kind==5. && u.custom[7].y>=2.;
+    let single=s.uv.x<0. && !grown;
     // The opaque path resets alpha after its discard test. Preserve the
     // filtered mask for multisample coverage in the output hook.
     vesper_coverage=base.a;
+    // The locks are cut at the same place as in any other viewer, but smoothly.
+    if kind==4. {vesper_coverage=clamp((base.a-.38)/max(fwidth(base.a),.02)+.5,0.,1.);}
+    if (kind==5. && !grown) || kind==6. {
+        // Ribbons are a fraction of a pixel wide where a pixel is a millimetre
+        // or more. The solid hair and the painted brows are enough there.
+        let pixel=min(length(dpdx(s.view_position)),length(dpdy(s.view_position)));
+        let hair=vesper_hair(s.uv.x)*(1.-smoothstep(.0009,.0021,pixel));
+        // The ribbons with many hairs start at different heights, not at a line.
+        let start=.13*vesper_noise(vec2(s.uv.x*61.,3.));
+        let mask=smoothstep(.12,.75,base.a)*smoothstep(start,start+.05,s.uv.y);
+        vesper_coverage=select(mask,hair,single);
+        if kind==6. && u.custom[8].w==1. {vesper_coverage=mix(.25,1.,smoothstep(.0003,.0015,pixel));}
+    }
+    var hairs=vec2(0.);
+    if grown {
+        hairs=vesper_ribbon_hairs(s);
+        vesper_coverage=vesper_quarters(hairs.x);
+        // Much of a ribbon is between its hairs or past their ends, and needs no light.
+        if vesper_coverage==0. {discard;}
+        receiver_normal=(vec4(s.tangent.xyz,0.)*u.view).xyz;
+    }
     let pigment=u.custom[6];
     var color=base.rgb;
     // Only a photographed skin fills the emissive slot (vesper/attach.mjs).
@@ -87,7 +153,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         }
         let style=u.custom[8].w;
         let line=s.uv2.y+breakup*1.18;
-        var scalp=smoothstep(-6.,11.,line)*.73;
+        var scalp=smoothstep(-6.,8.,line)*.86;
         if style==3. {
             scalp=select(.18,0.,photo)*smoothstep(-5.,27.,line);
         } else if style==5. {
@@ -124,32 +190,19 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             color*=vec3(1.+.07*mottling+.076*grain*u.custom[7].y)-vec3(.02,.17,.11)*joint;
         }
     } else if kind==2. {
-        let radial=(s.uv-vec2(.5))/.203;
-        let r=length(radial);
-        let iris=smoothstep(.31,.39,r)*(1.-smoothstep(.87,1.02,r));
-        // Use the incoming sky as a common exposure for both pupils,
-        // independent of eye orientation and specular highlights.
-        var light=vesper_luma(u.ambient.rgb);
-        for(var i=0u;i<light_count();i++) {
-            if light_type(i)==3. {light+=vesper_luma(u.light_color[i].rgb);}
-        }
-        let pupil=mix(.545,.34,smoothstep(.15,1.24,light));
-        let open=smoothstep(pupil-.042,pupil+.042,r);
-        let upper=smoothstep(-.56,.62,radial.y+.13*radial.x*radial.x);
-        let tint=mix(vec3(.79),pow(pigment.rgb,vec3(2.1))*.54,iris);
-        color*=tint*(1.-.24*upper)*mix(.042,1.,open);
+        color=vesper_look(s,color,pigment.rgb);
     } else if pigment.w==2. || pigment.w==5. {
         let value=vesper_luma(color);
         let scale=select(49.,22.,kind==7. || kind==6.);
-        let shade=clamp(value*scale,.11,2.6);
+        let shade=clamp(select(value*scale,s.color.r*5.,grown),.11,2.6);
         let tint=srgb_input(pigment.rgb);
         color=tint*shade*select(1.,.73,pigment.w==5.);
         if kind==4. || kind==5. {
-            vesper_strands=vesper_fibers(s.uv)*u.custom[7].y;
+            if grown {vesper_strands=1.8*hairs.y;} else {vesper_strands=vesper_fibers(s.uv)*u.custom[7].y;}
             // Tight curls scatter in multiple directions. The locs have a
             // helically banded grain around each guide instead of long streaks.
             let cut=u.custom[8].w;
-            if cut==7. || cut==9. || cut==12. {
+            if !grown && (cut==7. || cut==9. || cut==12.) {
                 let close=u.custom[7].y;
                 let arc=vec2(s.uv.x,s.uv.y*2.);
                 let coil=vesper_noise(arc*vec2(39.,80.))-.5;
@@ -159,7 +212,26 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             let depth=1.-.29*(1.-smoothstep(.0,.18,s.uv.y));
             let value=mix(shade,.62+shade*.36,.35);
             color=tint*value*depth*exp(vesper_strands*1.06);
-        } else if kind==7. || pigment.w==5. {
+            vesper_facing=1.;
+            if kind==4. {vesper_facing=smoothstep(-.45,0.,dot(normalize(s.normal),normalize(-s.view_position)));}
+            if grown {vesper_facing=smoothstep(-.45,0.,dot(normalize(s.tangent.xyz),normalize(-s.view_position)));}
+            color*=mix(.4,1.,vesper_facing);
+            if grown {color*=.72;}
+            if kind==4. && u.custom[7].y==2. {
+                if cut!=12. {
+                    vesper_facing=.15;
+                    // One that faces the lamp is a stripe between darker hairs.
+                    color=min(color,tint*.75);
+                }
+                // Not at the ends, where the hair spreads.
+                vesper_coverage*=smoothstep(.06,.16,s.uv.y+.06*vesper_strands);
+                if cut!=12. {vesper_coverage*=1.-smoothstep(.75,.92,s.uv.y+.1*vesper_strands);}
+            }
+            if single {color=tint*shade*mix(.62,1.,smoothstep(0.,.3,s.uv.y));}
+        } else if u.custom[8].w==2. {
+            // Lashes are nearly black, whatever the color of the hair.
+            color=vec3(.016,.011,.009)+.04*tint;
+        } else if (kind==7. || pigment.w==5.) && !single {
             let edge=smoothstep(.12,.78,s.color.r);
             color=mix(tint*clamp(shade,.25,.78),srgb_input(u.custom[8].rgb)*.67,edge);
         }
@@ -180,6 +252,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             let worn=mix(vesper_luma(cloth),1.,min(1.4*vesper_luma(color),1.));
             color*=select(vec3(worn),cloth,pigment.w==8.);
         }
+        // Rubbed cloth is white thread by thread: the ribs run on through it.
+        let thread=base.g/max(s.color.g,.01);
+        color=mix(color,max(color,vec3(.66,.69,.72)*thread),vesper_weave.cotton);
+        // Thread is sewn in after the dye.
+        color=mix(color,vesper_weave.thread.rgb,vesper_weave.thread.a);
     }
     vesper_film=vesper_exposure(s,color,kind);
     if kind==1. || kind==3. {vesper_scatter(s.uv);}
