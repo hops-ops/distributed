@@ -56,7 +56,8 @@ pub(super) struct TreeShade {
 }
 
 impl TreeShade {
-    const BYTES: u64 = 4096 * 6144;
+    // 256 x 64 page table, followed by 128 x 128 single-byte tiles.
+    const BYTES: u64 = 4 * 16384 + scenery::SHADOW_PAGES as u64 * 128 * 128;
     pub async fn new(gpu: &GpuApp, chart: &GpuBuffer, forest: &GpuBuffer) -> Result<Self, String> {
         let renderer = gpu.renderer();
         let storage =
@@ -79,8 +80,7 @@ impl TreeShade {
     pub fn bake(&mut self, gpu: &GpuApp, count: u32) -> Result<(), String> {
         let renderer = gpu.renderer();
         if self.populated {
-            // Reset all 16 MiB where they already live, before stamping
-            // the new trees. A new field never needs a CPU copy of this atlas.
+            // Clear the table and atlas on the adapter between seeds.
             let mut encoder = renderer.device.create_command_encoder(&Default::default());
             encoder.clear_buffer(&self.atlas.buffer, 0, None);
             renderer.queue.submit([encoder.finish()]);
@@ -89,11 +89,16 @@ impl TreeShade {
         if count == 0 {
             return Ok(());
         }
-        self.count
-            .write(renderer, 0, &count.to_le_bytes())
-            .map_err(error)?;
-        self.kernel
-            .dispatch(renderer, [256, count.div_ceil(256), 1])
-            .map_err(error)
+        // The first dispatch reserves shadow pages for tree crowns.
+        // The second sees the finished table and stamps into those pages.
+        for pass in 0..2 {
+            self.count
+                .write(renderer, 0, bytemuck::cast_slice(&[count, pass]))
+                .map_err(error)?;
+            self.kernel
+                .dispatch(renderer, [256, count.div_ceil(256), 1])
+                .map_err(error)?;
+        }
+        Ok(())
     }
 }

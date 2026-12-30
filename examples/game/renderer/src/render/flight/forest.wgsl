@@ -8,7 +8,9 @@ fn alder(tree:vec4<f32>,seed:f32)->bool{
 }
 
 fn deform(p:vec3<f32>,normal:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
-    let tree=grove[vertex_instance_index];
+    let tree=grove[vertex_instance_index+u32(flight.track.z)];
+    let range=distance(tree.xyz,u.camera.xyz);
+    if range>4590. {return tree.xyz;}
     let seed=spark(tree.xz);
     let broad=alder(tree,seed);
     let angle=seed*TAU_F;
@@ -25,11 +27,12 @@ fn deform(p:vec3<f32>,normal:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let gust=sin(clockTime()*1.38+tree.z*.061+tree.x*.049)*.009;
     let bend=vec2((seed-.5)*.073+gust,.055*(spark(tree.xz+.82)-.46));
     let crown=offset+bend*h*h;
-    return tree.xyz+vec3(crown.x,h-.022,crown.y)*tree.w;
+    let fade=1.-smoothstep(3400.,4580.,range);
+    return tree.xyz+vec3(crown.x,h-.022,crown.y)*(tree.w*fade);
 }
 
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
-    let tree=grove[s.instance_index];
+    let tree=grove[s.instance_index+u32(flight.track.z)];
     let seed=spark(tree.xz);
     let broad=alder(tree,seed);
     let crown=s.uv.x>1.5;

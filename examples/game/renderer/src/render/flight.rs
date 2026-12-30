@@ -151,9 +151,6 @@ async fn sheet(gpu: &GpuApp) -> Result<GpuBuffer, String> {
 const HEADER: usize = 12;
 const AIRFRAME: usize = 24;
 const WORDS: usize = HEADER + AIRFRAME * COUNT;
-// The island mask is sparse. Keep capacity bounded even when the
-// generated forest occupies a much larger rectangle of open sea.
-const TREES: usize = 131_072;
 
 pub(super) struct World {
     frame: GpuBuffer,
@@ -162,6 +159,7 @@ pub(super) struct World {
     sea: sea::Channel,
     shade: sea::TreeShade,
     trees: Object3D,
+    groves: scenery::Groves,
     grass: Object3D,
     land: Object3D,
     port: Object3D,
@@ -181,8 +179,12 @@ impl World {
     pub async fn new(gpu: &mut GpuApp) -> Result<Self, String> {
         let frame = GpuBuffer::zeroed(gpu.renderer(), (WORDS * 4) as u64, BufferAccess::Uniform)
             .map_err(error)?;
-        let forest = GpuBuffer::zeroed(gpu.renderer(), (TREES * 16) as u64, BufferAccess::Read)
-            .map_err(error)?;
+        let forest = GpuBuffer::zeroed(
+            gpu.renderer(),
+            (scenery::TREE_LIMIT * 16) as u64,
+            BufferAccess::Read,
+        )
+        .map_err(error)?;
         // Submit independent programs in the same turn. Only the two
         // dependent passes need to wait for the chart and weather buffers.
         let frame_only = [&frame];
@@ -271,7 +273,7 @@ impl World {
             },
         )?;
         let mut cluster = geometry(scenery::fir())?;
-        cluster.instance_count = Some(TREES as u32);
+        cluster.instance_count = Some(scenery::TREE_LIMIT as u32);
         let trees = spawn(
             gpu,
             root,
@@ -351,6 +353,7 @@ impl World {
             sea,
             shade,
             trees,
+            groves: Default::default(),
             grass,
             land,
             port,
@@ -381,7 +384,7 @@ impl World {
         land.instance_count = Some(survey.patches.len() as u32);
         land.visible = !survey.patches.is_empty();
         let trees = survey.trees;
-        if trees.len() > TREES {
+        if trees.len() > scenery::TREE_LIMIT {
             return Err("airfield forest exceeds instance capacity".into());
         }
         if !trees.is_empty() {
@@ -390,9 +393,7 @@ impl World {
                 .map_err(error)?;
         }
         self.shade.bake(gpu, trees.len() as u32)?;
-        let canopy = gpu.scene_mut().get_mut(self.trees).map_err(error)?;
-        canopy.instance_count = Some(trees.len() as u32);
-        canopy.visible = !trees.is_empty();
+        self.groves = survey.groves;
         self.seed = seed;
         self.ready = true;
         Ok(())
@@ -538,6 +539,11 @@ impl World {
         gpu.scene_mut().get_mut(self.port).map_err(error)?.visible =
             self.ready && eye.x < f64::from(islands::west::MARKET[0]) + 5300.;
         let mut words = [0f32; WORDS];
+        let range = self.groves.visible(eye.x as f32);
+        let canopy = gpu.scene_mut().get_mut(self.trees).map_err(error)?;
+        canopy.visible = !range.is_empty();
+        canopy.instance_count = Some(range.len() as u32);
+        words[10] = range.start as f32;
         words[..4].copy_from_slice(&[
             self.time as f32,
             f32::from(view.reduced),

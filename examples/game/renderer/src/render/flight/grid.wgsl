@@ -43,3 +43,15 @@ fn chartHeight(xy:vec2<f32>)->f32{
     let w=select(f,1.-f.yx,high);
     return base+(a-base)*w.x+(b-base)*w.y;
 }
+// Each occupied page covers 176 m square. The first 256 by 64 words
+// address pages, with the unreachable north-west corner reserved as
+// the GPU allocator. Layout in XZ, shared by canopy stamping and sampling.
+const GROVE_PIXEL=1.375;
+const GROVE_ORIGIN=vec2<i32>(16384,4096);
+fn grovePage(p:vec2<u32>)->u32{
+    let tile=p>>vec2(7u);
+    return tile.x+tile.y*256u;
+}
+fn groveSample(p:vec2<u32>)->u32{
+    return (p.x&127u)+((p.y&127u)<<7u);
+}

@@ -86,8 +86,9 @@ pub fn near_market(x: f32, y: f32, r: f32) -> bool {
 
 pub(super) fn cleared(x: f32, y: f32) -> bool {
     (-16860. ..-15760.).contains(&x) && (1532. ..1712.).contains(&y)
+        || (-9180. ..-7550.).contains(&x) && (794. ..949.).contains(&y)
         || (x - MARKET[0]).abs() < 155. && (y - MARKET[1]).abs() < 167.
-        || noise(497, x, y, 178.) < 0.29
+        || noise(497, x, y, 178.) < if x > -14800. { 0.45 } else { 0.29 }
 }
 
 pub(super) fn post(seed: u32, x: f32, y: f32) -> f32 {
@@ -110,10 +111,14 @@ pub(super) fn post(seed: u32, x: f32, y: f32) -> f32 {
     let fine = noise(seed, x, y, 58.);
     let u = x + (medium - 0.5) * 139. + (fine - 0.5) * 32.;
     let v = y + (large - 0.5) * 202. + (fine - 0.5) * 43.;
-    let folded = 1. - (2. * large - 1.).abs();
-    let ridge = 0.23 + 0.53 * folded * folded + 0.22 * medium + 0.17 * (fine - 0.39);
-    let roughness = 0.51 + 0.68 * (1. - (medium + fine - 1.).abs());
-    let floor = -38. + (medium - 0.5) * 39. + (fine - 0.5) * 14.;
+    // Long, oblique watersheds define the summits. Small rock noise
+    // cuts ravines without turning every 54 m cell into a separate peak.
+    let fault = noise(seed, x + y * 0.34, y * 0.78 - x * 0.22, 679.);
+    let folded = 1. - (1.48 * fault + 0.52 * large - 1.).abs();
+    let ridge = 0.18 + 0.70 * folded * folded + 0.14 * medium + 0.034 * fine;
+    let channels = (large * 1.14 + medium * 0.86 - 1.).abs();
+    let roughness = 0.49 + 0.64 * (1. - channels).powi(2) + 0.05 * (fine - 0.5);
+    let floor = -38. + (medium - 0.5) * 35. + (fine - 0.5) * 9.;
     let headland = if x > -7100. {
         // Leave an east-west passage along the north side of the cliffs.
         shelf(u, v, -4640., -1730., 1230., 1986.) * 826.
@@ -138,7 +143,10 @@ pub(super) fn post(seed: u32, x: f32, y: f32) -> f32 {
             + shelf(u, v, -14534., 684., 216., 247.) * 83.;
         // Suppress peaks on the last kilometre of both approaches.
         let lane = terrace(x, y, [-17820., 1500., -14868., 1740.], 346.);
-        coast * (1. - 0.69 * lane)
+        // A low coastal terrace under the threshold prevents the
+        // intertidal zone from breaking into enclosed, angular pools.
+        let beach = terrace(u, v, [-17060., 1488., -15812., 1780.], 284.);
+        coast * (1. - 0.68 * lane) + 32. * beach
     };
     let mountains = shelf(u, v, -6100., 4394., 3360., 1320.) * 954.
         + shelf(u, v, -10410., -4213., 4790., 1610.) * 826.
@@ -149,6 +157,8 @@ pub(super) fn post(seed: u32, x: f32, y: f32) -> f32 {
     let coast = floor + headland * roughness + mountains * ridge;
     let edge = fade((-3204. - x) / 420.);
     let h = -23. + (coast + 23.) * edge;
+    let approach = terrace(x, y, [-9160., 812., -7530., 916.], 316.);
+    let h = h - (h - 12.).max(0.) * approach;
     let h = h * (1. - relay) + BREAKWATER_DECK * relay;
     h * (1. - port) + DECK * port
 }

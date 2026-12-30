@@ -14,6 +14,8 @@ pub const HEIGHT: usize = (2 * COAST + 1) as usize;
 const TILE: usize = 8;
 pub const PATCHES: usize = ((WIDTH - 1) / TILE) * ((HEIGHT - 1) / TILE);
 pub const CHART_SAMPLES: usize = WIDTH * HEIGHT;
+pub const TREE_LIMIT: usize = 180_224;
+pub const SHADOW_PAGES: usize = 1280;
 const _: () = assert!((WIDTH - 1).is_multiple_of(TILE) && (HEIGHT - 1).is_multiple_of(TILE));
 
 /// The only CPU samples are collision data the pilot can interact with.
@@ -23,6 +25,26 @@ pub struct Survey {
     pub posts: Vec<f32>,
     pub patches: Vec<u32>,
     pub trees: Vec<[f32; 4]>,
+    pub groves: Groves,
+}
+
+/// A prefix sum per longitude column. Keep the trees resident and
+/// submit one contiguous section of their instance table on each frame.
+#[derive(Default)]
+pub struct Groves(Vec<(f32, u32)>);
+
+impl Groves {
+    pub fn visible(&self, x: f32) -> std::ops::Range<u32> {
+        const FAR: f32 = 4600.;
+        let n = self.0.partition_point(|(edge, _)| *edge <= x - FAR);
+        let m = self.0.partition_point(|(edge, _)| *edge < x + FAR);
+        let start = self.0.get(n.saturating_sub(1)).map_or(0, |v| v.1);
+        let end = self
+            .0
+            .get(m.min(self.0.len().saturating_sub(1)))
+            .map_or(0, |v| v.1);
+        start..end
+    }
 }
 
 pub fn survey(seed: u32) -> Survey {
@@ -48,8 +70,10 @@ pub fn survey(seed: u32) -> Survey {
         debug_assert_eq!(slot.fract(), 0.);
         slot as i32
     };
-    for y in (0..HEIGHT - 1).step_by(TILE) {
-        for x in (0..WIDTH - 1).step_by(TILE) {
+    let mut groves = Groves::default();
+    for x in (0..WIDTH - 1).step_by(TILE) {
+        groves.0.push((east(x), trees.len() as u32));
+        for y in (0..HEIGHT - 1).step_by(TILE) {
             let dry = (y..=y + TILE).any(|row| {
                 let start = row * WIDTH + x;
                 posts[start..=start + TILE].iter().any(|&h| h >= SEA)
@@ -60,7 +84,7 @@ pub fn survey(seed: u32) -> Survey {
             patches.push(x as u32 | (y as u32) << 16);
             let first = edge(east(x), -WEST_GROVE);
             let last = edge(east(x + TILE), -WEST_GROVE);
-            if first < WEST_SHORE || last > -GROVE_RADIUS {
+            if first < last {
                 for j in edge(north(y), -GROVE_RADIUS)..edge(north(y + TILE), -GROVE_RADIUS) {
                     for i in first..last {
                         if let Some([a, b, h, r]) = pine_on(seed, i, j, height) {
@@ -71,7 +95,9 @@ pub fn survey(seed: u32) -> Survey {
             }
         }
     }
+    groves.0.push((east(WIDTH - 1), trees.len() as u32));
     Survey {
+        groves,
         posts,
         patches,
         trees,

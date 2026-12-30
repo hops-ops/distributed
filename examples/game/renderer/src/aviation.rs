@@ -398,7 +398,28 @@ var<private> vertex_instance_index:u32;
         let mut data = scenery::survey(DEFAULT_SEED);
         assert_eq!(data.posts.len(), scenery::CHART_SAMPLES);
         assert!((1..scenery::PATCHES).contains(&data.patches.len()));
-        assert!(data.trees.len() > 1200);
+        let mut pages = std::collections::HashSet::new();
+        for &[x, _, z, _] in &data.trees {
+            for dx in [-5, 26] {
+                for dz in [-19, 4] {
+                    pages.insert((
+                        ((x / 1.375).floor() as i32 + dx) >> 7,
+                        ((z / 1.375).floor() as i32 + dz) >> 7,
+                    ));
+                }
+            }
+        }
+        assert!(pages.len() <= scenery::SHADOW_PAGES);
+        assert!((1200..scenery::TREE_LIMIT).contains(&data.trees.len()));
+        for x in [0., -4350., -8334., -12700., -16320.] {
+            let range = data.groves.visible(x);
+            assert!(range.len() < data.trees.len());
+            for (index, tree) in data.trees.iter().enumerate() {
+                if (x - tree[0]).abs() < 4600. {
+                    assert!(range.contains(&(index as u32)));
+                }
+            }
+        }
         let mut all = Vec::new();
         for i in -WEST_GROVE..GROVE_RADIUS {
             for j in -GROVE_RADIUS..GROVE_RADIUS {

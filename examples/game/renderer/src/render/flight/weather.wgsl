@@ -11,7 +11,7 @@ struct AirframeState {
 struct FlightFrame {
     clock: vec4<f32>,     // seconds, reduce motion, player tail number, pilot eye
     waypoint: vec4<f32>,  // east, north, elevation, half strip (+E or -N)
-    track: vec4<f32>,     // pilot ground velocity, east and north
+    track: vec4<f32>,     // ground velocity east, north, first visible tree, reserved
     craft: array<AirframeState,4>,
 }
 @group(1) @binding(0) var<uniform> flight:FlightFrame;

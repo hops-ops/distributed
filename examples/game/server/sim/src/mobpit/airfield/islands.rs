@@ -388,7 +388,6 @@ pub fn paved(x: f32, y: f32) -> bool {
 pub const GROVE: f32 = 8.;
 pub const GROVE_RADIUS: i32 = 350;
 pub const WEST_GROVE: i32 = 2214;
-pub const WEST_SHORE: i32 = -1869;
 pub fn pine(seed: u32, i: i32, j: i32) -> Option<[f32; 4]> {
     pine_on(seed, i, j, |x, y| terrain(seed, x, y))
 }
@@ -400,7 +399,7 @@ pub fn pine_on(
     j: i32,
     height: impl FnOnce(f32, f32) -> f32,
 ) -> Option<[f32; 4]> {
-    let western = (-WEST_GROVE..WEST_SHORE).contains(&i) && (0..GROVE_RADIUS).contains(&j);
+    let western = (-WEST_GROVE..-GROVE_RADIUS).contains(&i) && j.abs() < GROVE_RADIUS;
     if !western && i.abs().max(j.abs()) >= GROVE_RADIUS {
         return None;
     }

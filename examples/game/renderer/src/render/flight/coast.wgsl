@@ -170,18 +170,20 @@ fn pavement(p:vec2<f32>,aa:f32,grain:f32,apronZone:bool,strip:bool,north:bool)->
     return max(rgb-vec3(.89,.91,.87)*scuff,vec3(.052));
 }
 @group(1) @binding(3) var<storage,read> shadeMap:array<u32>;
-fn canopy(i:u32)->f32{
-    let bits=(shadeMap[i>>2u]>>((i&3u)*8u))&255u;
+fn canopy(p:vec2<u32>)->f32{
+    let base=shadeMap[grovePage(p)];
+    if base<=1u{return 0.;}
+    let i=groveSample(p);
+    let bits=(shadeMap[base+(i>>2u)]>>((i&3u)*8u))&255u;
     return f32(countOneBits(bits))*.125;
 }
 fn treeCover(p:vec2<f32>)->f32{
-    let west=p.x< -14000.;
-    let relative=p+select(vec2(0.),vec2(16320.,1408.),west);
-    let a=relative/1.375+vec2(2047.5,select(2047.5,5119.5,west));
-    if any(a<vec2(0.,select(0.,4096.,west))) || any(a>=vec2(4095.,select(4095.,6143.,west))){return 0.;}
-    let i=u32(a.x)+u32(a.y)*4096u;
+    let a=p/GROVE_PIXEL-.5;
+    if any(abs(a)>vec2<f32>(GROVE_ORIGIN)-2.){return 0.;}
+    let i=vec2<u32>(vec2<i32>(floor(a))+GROVE_ORIGIN);
     let w=fract(a);
-    return mix(mix(canopy(i),canopy(i+1u),w.x),mix(canopy(i+4096u),canopy(i+4097u),w.x),w.y);
+    return mix(mix(canopy(i),canopy(i+vec2(1u,0u)),w.x),
+               mix(canopy(i+vec2(0u,1u)),canopy(i+vec2(1u)),w.x),w.y);
 }
 
 // Specular filtering by the projected pixel footprint. Gently advect and
