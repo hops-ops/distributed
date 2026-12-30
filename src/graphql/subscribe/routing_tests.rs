@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 
 use super::*;
-use crate::graphql::{claim, col, read, GraphqlEngine, GraphqlPool, IdentityConfig};
+use crate::graphql::{
+    claim, col, read, GraphqlEngine, GraphqlEngineBuilder, GraphqlPool, IdentityConfig,
+};
 use crate::graphql::{FilterExpr, ModelPermissions};
 use crate::microsvc::{Session, ROLE_KEY, USER_ID_KEY};
 use crate::read_model::{ReadModel, RelationalReadModel, RowChange};
@@ -96,6 +98,13 @@ fn engine(
     pool: impl Into<GraphqlPool>,
     changes: broadcast::Receiver<ReadModelChange>,
 ) -> GraphqlEngine {
+    builder(pool, changes).build().unwrap()
+}
+
+fn builder(
+    pool: impl Into<GraphqlPool>,
+    changes: broadcast::Receiver<ReadModelChange>,
+) -> GraphqlEngineBuilder {
     let owner = || col("owner_id").eq(claim("x-user-id"));
     let policies: [(&'static str, FilterExpr); 3] = [
         ("owner", owner()),
@@ -114,8 +123,6 @@ fn engine(
         .roles(&["owner", "member", "junior", "admin"])
         .model::<LiveNotes>(permissions)
         .change_stream(changes)
-        .build()
-        .unwrap()
 }
 
 fn session(role: &str, user: &str, org: i64) -> Session {
@@ -183,7 +190,9 @@ fn settled(engine: &GraphqlEngine) -> Option<u64> {
 async fn settle<T>(engine: &GraphqlEngine, changes: u64, publish: impl Future<Output = T>) -> T {
     let before = settled(engine).expect("every read waits");
     let output = publish.await;
+    let deadline = Instant::now() + Duration::from_secs(120);
     while settled(engine) != Some(before + changes) {
+        assert!(Instant::now() < deadline, "the live reads do not settle");
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     output
@@ -360,6 +369,16 @@ async fn a_commit_costs_what_it_affects<DB>(
     }
 }
 
+/// What the first reads of 32 users give, which execute as one statement.
+async fn first_reads(engine: &GraphqlEngine) -> Vec<async_graphql::Response> {
+    let reads = (0..32).map(|user| {
+        let session = session("owner", &format!("user-{user}"), 0);
+        let mut stream = engine.execute_stream(&session, format!("subscription {NOTES}").into());
+        async move { stream.next().await.unwrap() }
+    });
+    futures_util::future::join_all(reads).await
+}
+
 /// Deterministic pseudo-random commits, and the rows they leave.
 struct Dice {
     state: u64,
@@ -484,6 +503,58 @@ mod sqlite {
         let engine = engine(store.pool().clone(), store.read_model_changes());
         live_reads_show_what_the_query_shows(&store, engine).await;
     }
+
+    #[tokio::test]
+    async fn reads_that_share_a_statement_share_its_timeout() {
+        const TIMEOUT: Duration = Duration::from_secs(1);
+        let store = crate::SqliteRepository::connect_and_migrate("sqlite::memory:")
+            .await
+            .unwrap();
+        store
+            .bootstrap_table_schema_for_dev(&registry())
+            .await
+            .unwrap();
+        let engine = builder(store.pool().clone(), store.read_model_changes());
+        let engine = engine.statement_timeout(TIMEOUT).build().unwrap();
+        let mut readers = Vec::new();
+        for user in 0..32 {
+            let session = session("owner", &format!("user-{user}"), 0);
+            readers.push(Reader::open(&engine, session, NOTES).await);
+        }
+        let entries = &engine.inner.live.plans.entries;
+        let shared: Vec<_> = lock(entries)
+            .values()
+            .filter_map(|entry| entry.shared.upgrade())
+            .collect();
+        let reads = shared.iter();
+        let reads: Vec<_> = reads
+            .map(|shared| (&shared.read, RequestedLiveResume::Absent))
+            .collect();
+        assert_eq!(reads.len(), 32);
+
+        // The execution waits for the one connection.
+        let _taken = store.pool().acquire().await.unwrap();
+        tokio::time::pause();
+        let started = Instant::now();
+        assert!(PlanRead::execute(&reads).await.is_err());
+        assert!(started.elapsed() < TIMEOUT * 2);
+    }
+
+    #[tokio::test]
+    async fn a_timeout_may_be_no_limit() {
+        let store = crate::SqliteRepository::connect_and_migrate("sqlite::memory:")
+            .await
+            .unwrap();
+        store
+            .bootstrap_table_schema_for_dev(&registry())
+            .await
+            .unwrap();
+        let engine = builder(store.pool().clone(), store.read_model_changes());
+        let engine = engine.statement_timeout(Duration::MAX).build().unwrap();
+        for response in first_reads(&engine).await {
+            assert_eq!(data(response), json!({ TABLE: [] }));
+        }
+    }
 }
 
 #[cfg(feature = "postgres")]
@@ -526,5 +597,25 @@ mod postgres {
         a_commit_publishes_the_rows_it_stored(&store, store.read_model_changes()).await;
         let engine = engine(pool.clone(), store.read_model_changes());
         live_reads_show_what_the_query_shows(&store, engine).await;
+    }
+
+    #[tokio::test]
+    async fn a_timeout_may_be_no_limit() {
+        let counting = COUNTING.lock().await;
+        let Some((_schema, pool)) =
+            counted_postgres_pool(&counting, DATABASE, "live_no_timeout").await
+        else {
+            return;
+        };
+        let store = crate::PostgresRepository::new(pool.clone());
+        store
+            .bootstrap_table_schema_for_dev(&registry())
+            .await
+            .unwrap();
+        let engine = builder(pool.clone(), store.read_model_changes());
+        let engine = engine.statement_timeout(Duration::MAX).build().unwrap();
+        for response in first_reads(&engine).await {
+            assert_eq!(data(response), json!({ TABLE: [] }));
+        }
     }
 }

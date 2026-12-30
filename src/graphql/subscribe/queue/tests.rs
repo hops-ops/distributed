@@ -15,11 +15,12 @@ struct Numbered {
     gate: Arc<Semaphore>,
 }
 
-/// These always fail, panic or take long, and so does every execution they
-/// are part of.
+/// These always fail, panic, take long or never end, and so does every
+/// execution they are part of.
 const BROKEN: u32 = 13;
 const PANICS: u32 = 14;
 const TAKES_LONG: u32 = 15;
+const HANGS: u32 = 16;
 
 impl LiveRead for Numbered {
     type Meta = ();
@@ -38,6 +39,9 @@ impl LiveRead for Numbered {
         }
         if numbers.contains(&TAKES_LONG) {
             tokio::time::sleep(SLOW * 2).await;
+        }
+        if numbers.contains(&HANGS) {
+            std::future::pending::<()>().await;
         }
         let answer = |(read, resume): &(&Self, RequestedLiveResume)| {
             let frame = LiveFrame {
@@ -67,13 +71,17 @@ struct Setup {
 }
 
 impl Setup {
-    /// A queue whose one worker already executes read 0.
-    async fn new() -> (Self, Queued<Numbered>) {
-        let setup = Self {
-            queue: Arc::new(Queue::new(Arc::new(Semaphore::new(1)))),
+    fn with_workers(most: usize) -> Self {
+        Self {
+            queue: Arc::new(Queue::new(Arc::new(Semaphore::new(most)))),
             batches: Batches::default(),
             gate: Arc::new(Semaphore::new(0)),
-        };
+        }
+    }
+
+    /// A queue whose one worker already executes read 0.
+    async fn new() -> (Self, Queued<Numbered>) {
+        let setup = Self::with_workers(1);
         let first = setup.queue(Reason::Other, 0, "first");
         while !lock(&setup.queue.waiting).jobs.is_empty() {
             tokio::task::yield_now().await;
@@ -260,4 +268,20 @@ fn a_read_outlives_the_runtime_of_the_worker() {
     setup.gate.add_permits(1_000);
     let executions = stays.block_on(join_all([first, waits].map(|read| read.finish(None))));
     assert!(executions.iter().all(|execution| execution.result.is_ok()));
+}
+
+/// One of two workers never ends. The other ends whenever nothing waits, and
+/// a read that comes at that moment does not wait for the busy one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_that_ends_leaves_no_read_behind() {
+    const TIMES: usize = 20_000;
+    let setup = Setup::with_workers(2);
+    setup.gate.add_permits(TIMES + 1);
+    let _busy = setup.queue(Reason::Other, HANGS, "busy");
+    let read = setup.read(1, "a");
+    for _ in 0..TIMES {
+        let quick = setup.again(Reason::Other, &read).finish(None);
+        let quick = tokio::time::timeout(Duration::from_secs(20), quick).await;
+        assert!(quick.is_ok(), "it waits for the busy worker");
+    }
 }

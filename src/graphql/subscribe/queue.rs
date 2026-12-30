@@ -142,17 +142,28 @@ impl<R: LiveRead> Queue<R> {
     }
 }
 
-/// Counted for as long as it runs, which may be until its runtime drops it.
-struct Worker<R: LiveRead>(Arc<Queue<R>>);
+/// Counted until it finds nothing that waits, or its runtime drops it.
+struct Worker<R: LiveRead> {
+    queue: Arc<Queue<R>>,
+    counted: bool,
+}
 
 impl<R: LiveRead> Worker<R> {
-    async fn work(self) {
-        let queue = &self.0;
+    async fn work(mut self) {
+        let queue = Arc::clone(&self.queue);
         while let Ok(_permit) = queue.permits.acquire().await {
-            let (began, jobs) = lock(&queue.waiting).take();
-            if jobs.is_empty() {
-                return;
-            }
+            let (began, jobs) = {
+                let mut waiting = lock(&queue.waiting);
+                let taken = waiting.take();
+                if taken.1.is_empty() {
+                    // Before the lock goes: a read that enters next must not
+                    // count on this worker.
+                    waiting.workers -= 1;
+                    self.counted = false;
+                    return;
+                }
+                taken
+            };
             let mut reads = Vec::with_capacity(jobs.len());
             let mut done = Vec::with_capacity(jobs.len());
             for job in jobs {
@@ -200,7 +211,10 @@ impl<R: LiveRead> Worker<R> {
 
 impl<R: LiveRead> Drop for Worker<R> {
     fn drop(&mut self) {
-        let mut waiting = lock(&self.0.waiting);
+        if !self.counted {
+            return;
+        }
+        let mut waiting = lock(&self.queue.waiting);
         waiting.workers -= 1;
         if waiting.workers == 0 {
             // Reads that wait with no worker left enter again, and start one.
@@ -294,7 +308,11 @@ impl<R: LiveRead> Queued<R> {
             waiting.workers += 1;
             // A runtime that shuts down drops the worker here.
             drop(waiting);
-            tokio::spawn(Worker(Arc::clone(queue)).work());
+            let worker = Worker {
+                queue: Arc::clone(queue),
+                counted: true,
+            };
+            tokio::spawn(worker.work());
         }
     }
 
