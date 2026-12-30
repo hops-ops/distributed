@@ -6,8 +6,7 @@ use distributed_game_world::architecture::Region;
 use distributed_game_world::architecture::{
     add, blend, gateway, portal_ring, rock_cut, tint,
     trees::{self, Plant},
-    BuildingStyle, Color, FireBowl, Mesh as Architecture, Palette, PavedDeck, Point, Random,
-    Recipe, Surface, BRONZE, GOLD,
+    BuildingStyle, Color, Mesh as Architecture, Palette, Point, Random, Recipe, Surface,
 };
 #[cfg(test)]
 use game_sim::mobpit::DWELLING_FOUNDATION_LOOK;
@@ -15,7 +14,7 @@ use game_sim::{
     arena::HALF,
     grid,
     mobpit::{
-        drainage::{offshore_room, BASIN},
+        drainage::BASIN,
         portal::{portal, temple, Portal, OPENING, SPRING},
         roads::{preview_site, region, settlement_recipes},
         temple::UNLISTED_LOOK,
@@ -26,6 +25,7 @@ use game_sim::{
 };
 use std::f32::consts::FRAC_PI_2;
 
+pub(crate) mod bank;
 pub(crate) mod blanket;
 mod boundary;
 pub(crate) mod cavity;
@@ -36,13 +36,14 @@ mod grotto;
 pub(crate) mod halls;
 #[cfg(any(target_arch = "wasm32", test))]
 mod homes;
+mod ramp;
 mod roads;
 mod scree;
 pub(crate) mod spring;
 pub(crate) mod stones;
 pub(crate) mod strata;
+use ramp::Deck;
 use roads::Dressing;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use roads::Footings;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use scree::fragments;
@@ -339,51 +340,33 @@ pub(crate) fn line_trenches(
     volcanic
 }
 
-fn ramp_deck(ramp: &Ramp) -> PavedDeck {
-    let (dx, dz) = (ramp.x1 - ramp.x0, ramp.y1 - ramp.y0);
-    let (origin, length, width) = match ramp.uphill {
-        0 => ([ramp.x0, ramp.y0], dx, dz),
-        1 => ([ramp.x1, ramp.y1], dx, dz),
-        2 => ([ramp.x1, ramp.y0], dz, dx),
-        _ => ([ramp.x0, ramp.y1], dz, dx),
-    };
-    PavedDeck {
-        origin,
-        length,
-        width,
-        direction: ramp.uphill,
-        bottom: 0.,
-        low: 0.,
-        high: ramp.height,
-    }
-}
-
-fn platform_deck(platform: &Platform) -> PavedDeck {
-    PavedDeck {
-        origin: [platform.x0, platform.y0],
-        length: platform.x1 - platform.x0,
-        width: platform.y1 - platform.y0,
-        direction: 0,
-        bottom: if platform.height > 0. { 0. } else { -4. },
-        low: platform.height,
-        high: platform.height,
-    }
-}
-
 /// The same edge is keyed by the lower coordinate from both room owners.
 /// Each owner's arch occupies only its half of the existing wall thickness.
 fn gateway_site(ctx: &PitRoomContext, edge: u8) -> Option<(Point, f32, u8, boundary::GateKind)> {
     boundary::gate(ctx, edge)
 }
 
+#[cfg(test)]
 pub(crate) fn build(
     ctx: &PitRoomContext,
     layout: &PitRoomLayout,
     terrain: &RoomTerrain,
 ) -> Architecture {
     let sites = game_sim::mobpit::living::Sites::new(ctx, layout, terrain);
-    let plan = settlement_plan(ctx, layout, terrain, &sites, false);
-    assemble(ctx, layout, terrain, &plan, None, None, |_, _| {}).0
+    build_with_footings(ctx, layout, terrain, &sites).0
+}
+
+/// Keep the paving supports with the static batch so Babylon can
+/// discard tiles whose footing was lost while the room was resident.
+pub(crate) fn build_with_footings(
+    ctx: &PitRoomContext,
+    layout: &PitRoomLayout,
+    terrain: &RoomTerrain,
+    sites: &game_sim::mobpit::living::Sites,
+) -> (Architecture, Footings) {
+    let plan = settlement_plan(ctx, layout, terrain, sites, false);
+    let (mesh, dressing, _) = assemble(ctx, layout, terrain, &plan, None, None, |_, _| {});
+    (mesh, dressing.footings)
 }
 
 /// Keep both halves of an arch in the lower owner's stone, even when the
@@ -514,7 +497,7 @@ pub(crate) struct SettlementPlan {
     pub(crate) roads: RoadNetwork,
     pub(crate) authored: bool,
     /// The solid site on which a facade is tried out.
-    preview: Option<usize>,
+    pub(crate) preview: Option<usize>,
 }
 
 impl SettlementPlan {
@@ -594,7 +577,6 @@ fn assemble(
 ) -> (Architecture, Dressing, city::Works) {
     debug_assert_eq!(plan.authored, style.is_some());
     let mut mesh = Architecture::default();
-    let mut rng = Random::new(grid::mix(ctx.seed, 7219, ctx.x, ctx.y));
     let palette = Palette::for_region(region(layout.biome));
     let upland = upland(ctx.seed, (ctx.x, ctx.y));
     if let Some(p) = portal(ctx.seed, (ctx.x, ctx.y)) {
@@ -765,49 +747,18 @@ fn assemble(
         }
         record_finish(first..mesh.materials.len(), biome);
     }
-    for platform in &layout.platforms {
-        platform_deck(platform).pave(&mut mesh, palette.stone, &mut rng);
-    }
-    for ramp in &layout.ramps {
-        let stone = if ramp.walkable() {
-            palette.stone
-        } else {
-            blend(palette.stone, [0.83, 0.40, 0.20], 0.50)
+    let platforms = layout.platforms.iter().map(|p| (Deck::from(p), true));
+    let ramps = layout.ramps.iter().map(|r| (Deck::from(r), r.walkable()));
+    for (i, (deck, walkable)) in platforms.chain(ramps).enumerate() {
+        // Nobody can walk up on red stone.
+        let red = |stone| blend(stone, [0.83, 0.40, 0.20], if walkable { 0. } else { 0.5 });
+        let palette = Palette {
+            stone: red(palette.stone),
+            rock: red(palette.rock),
+            ..palette
         };
-        ramp_deck(ramp).pave(&mut mesh, stone, &mut rng);
-    }
-    // A small corner shoal may be the only solid surface in open sea.
-    // Preserve it for collision without erecting a chain of burning hearths.
-    if offshore_room(ctx.seed, (ctx.x, ctx.y)) {
-        return (mesh, dressing, city::Works::default());
-    }
-    // The rare layout with fewer than two obstacles still has corner posts.
-    // These small wall-top dishes are outside the traversal area.
-    for p in pieces.iter().filter(|p| p.width.max(p.depth) < 1.) {
-        if mesh.hearths.len() >= 2 {
-            break;
-        }
-        let (x, z) = (p.x as f32, p.y as f32);
-        let origin = [x, upland.at(x, z) + WALL_HEIGHT, z];
-        mesh.with_surface(Surface::Metal, |mesh| {
-            mesh.lathe(
-                origin,
-                &[
-                    (0., 0.10, BRONZE),
-                    (0.05, 0.17, GOLD),
-                    (0.10, 0.18, GOLD),
-                    (0.10, 0.14, BRONZE),
-                    (0.035, 0.07, [0.17, 0.075, 0.03]),
-                ],
-                8,
-                0.,
-                0.,
-            )
-        });
-        mesh.hearths.push(FireBowl {
-            origin: add(origin, [0., 0.064, 0.]),
-            radius: 0.14,
-        });
+        let seed = grid::mix(ctx.seed, 7240 + i as u32, ctx.x, ctx.y);
+        deck.lay(&mut mesh, &palette, seed, &mut dressing);
     }
     (mesh, dressing, city::Works::default())
 }
@@ -952,6 +903,7 @@ mod tests {
     fn hot_rock_and_regional_finishes_keep_their_own_faces() {
         let mut seen = [false; 13];
         for (x, y) in [
+            (0, -11),
             (22, -16),
             (0, -6),
             (1, 4),
@@ -998,7 +950,7 @@ mod tests {
                 assert_eq!([code(a), code(b)], [code(c); 2]);
             }
         }
-        for role in [0, 1, 2, 3, 5, 6, 7, 8, 11, 12] {
+        for role in [0, 1, 2, 3, 5, 6, 8, 11, 12] {
             assert!(seen[role], "Missing surface {role}");
         }
     }
@@ -1070,9 +1022,8 @@ mod tests {
             assert_eq!(mesh.positions, repeated.positions);
             assert_eq!(mesh.indices, repeated.indices);
             assert_eq!(mesh.colors, repeated.colors);
-            assert_eq!(mesh.hearths, repeated.hearths);
             assert!(mesh.positions.len() <= 440_000);
-            assert!(mesh.indices.len() <= 330_000);
+            assert!(mesh.indices.len() <= 364_000);
             assert_eq!(mesh.positions.len(), mesh.colors.len());
             let uv = facade_uv(&mesh);
             assert_eq!(uv.len() * 3, mesh.positions.len() * 2);
@@ -1084,11 +1035,6 @@ mod tests {
                 .indices
                 .iter()
                 .all(|i| (*i as usize) < mesh.positions.len() / 3));
-            if offshore_room(ctx.seed, (x, y)) {
-                assert!(mesh.hearths.is_empty());
-            } else {
-                assert!((2..=4).contains(&mesh.hearths.len()));
-            }
         }
     }
 
@@ -1104,12 +1050,12 @@ mod tests {
                 };
                 let mesh = build(&ctx, &pit_room(&ctx), &terrain(&ctx));
                 assert!(mesh.positions.len() <= 440_000);
-                // With the rock of a waterfall.
-                assert!(mesh.indices.len() <= 339_000);
+                // With the rock of a waterfall and three terraces of field stones.
+                assert!(mesh.indices.len() <= 364_000);
                 triangles += mesh.indices.len() / 3;
             }
         }
-        assert!(triangles <= 1_900_000);
+        assert!(triangles <= 2_050_000);
     }
 
     #[test]
@@ -1175,73 +1121,6 @@ mod tests {
         assert!(tags.contains(&layout.biome));
         for (&code, &surface) in tags.iter().zip(&mesh.materials) {
             assert_eq!(code == 7, surface == Surface::Metal);
-        }
-    }
-
-    #[test]
-    fn paved_ramps_and_platforms_preserve_the_collision_surface() {
-        let check = |deck: PavedDeck, bounds: [f32; 4], plane: &dyn Fn(f32, f32) -> f32| {
-            let mut mesh = Architecture::default();
-            deck.pave(
-                &mut mesh,
-                Palette::for_region(Region::Meadow).stone,
-                &mut Random::new(19),
-            );
-            let points = mesh.positions.as_chunks::<3>().0;
-            for &[x, y, z] in points {
-                assert!(x >= bounds[0] - 1e-5 && x <= bounds[1] + 1e-5);
-                assert!(z >= bounds[2] - 1e-5 && z <= bounds[3] + 1e-5);
-                assert!(y >= deck.bottom - 1e-5 && y <= plane(x, z) + 1e-5);
-            }
-            let area: f32 = mesh
-                .indices
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|ids| {
-                    let [a, b, c] = ids.map(|i| points[i as usize]);
-                    if [a, b, c]
-                        .iter()
-                        .all(|p| (p[1] - plane(p[0], p[2])).abs() < 1e-5)
-                    {
-                        ((b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0])).abs() * 0.5
-                    } else {
-                        0.
-                    }
-                })
-                .sum();
-            assert!((area - deck.length * deck.width).abs() < 1e-4);
-        };
-        let bounds = [-3., 2., 4., 7.];
-        for uphill in 0..4 {
-            let ramp = Ramp {
-                x0: bounds[0],
-                x1: bounds[1],
-                y0: bounds[2],
-                y1: bounds[3],
-                height: 1.7,
-                uphill,
-                degrees: 30,
-            };
-            check(ramp_deck(&ramp), bounds, &|x, z| {
-                ramp.height
-                    * match uphill {
-                        0 => (x + 3.) / 5.,
-                        1 => (2. - x) / 5.,
-                        2 => (z - 4.) / 3.,
-                        _ => (7. - z) / 3.,
-                    }
-            });
-        }
-        for height in [0., 1.3] {
-            let platform = Platform {
-                x0: bounds[0],
-                x1: bounds[1],
-                y0: bounds[2],
-                y1: bounds[3],
-                height,
-            };
-            check(platform_deck(&platform), bounds, &|_, _| height);
         }
     }
 
@@ -1383,15 +1262,14 @@ mod tests {
                 key,
             );
             let find = |mesh: &Architecture| {
-                mesh.placements
-                    .iter()
-                    .find(|p| p.center == [o.x, o.y])
-                    .unwrap()
-                    .vertices
-                    .clone()
+                let there =
+                    |p: &&distributed_game_world::architecture::Placement| p.center == [o.x, o.y];
+                Some(mesh.placements.iter().find(there)?.vertices.clone())
             };
-            let old = find(&base);
-            let new = find(&authored);
+            // The pillar there is built of pieces.
+            assert_eq!(plan.recipes[i], Recipe::Column);
+            assert!(plan.village[i].is_some() && find(&base).is_none());
+            let new = find(&authored).unwrap();
             assert_eq!(
                 &authored.positions[new.start * 3..new.end * 3],
                 &expected.positions
@@ -1402,15 +1280,10 @@ mod tests {
             );
             assert_eq!(&authored.materials[new.clone()], &expected.materials);
             assert!(authored_tags[new.clone()].contains(&(AUTHORED_MASONRY + layout.biome)));
-            let peak = |mesh: &Architecture, r: std::ops::Range<usize>| {
-                mesh.positions[r.start * 3..r.end * 3]
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|p| p[1])
-                    .fold(0., f32::max)
-            };
-            assert!(peak(&authored, new) > peak(&base, old) + 1.5);
+            let points = authored.positions[new.start * 3..new.end * 3]
+                .as_chunks::<3>()
+                .0;
+            assert!(points.iter().any(|p| p[1] > origin[1] + 3.9));
         }
         assert_eq!(trees.positions, authored_trees.positions);
         // Even while the reference changes building and street meshes,

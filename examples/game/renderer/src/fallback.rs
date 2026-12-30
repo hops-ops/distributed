@@ -1,15 +1,17 @@
 //! GPU-independent mesh exports for the optional Babylon habitat renderer.
 //! They use the same room survey, architecture and botany as WebGPU and
 //! never mount or request a WebGPU device.
-use crate::{actors, architecture, guardian, habitat, terrain_mesh};
+use crate::{actors, architecture, guardian, habitat, landmark, terrain_mesh};
 use distributed_game_world::{
     architecture::{foundry, Mesh as Architecture, Region},
     botany::Detail,
+    masonry::Building,
     surface,
     water::spectral,
 };
 use game_sim::mobpit::{
-    living::Sites, pit_room, terrain, PitRoomContext, PitRoomLayout, RoomTerrain,
+    earth::Excavation, living::Sites, pit_room, roads::settlement_recipes, ruin::Site, terrain,
+    village, PitRoomContext, PitRoomLayout, RoomTerrain,
 };
 use wasm_bindgen::prelude::*;
 
@@ -94,6 +96,33 @@ pub struct HabitatRoom {
     stone: HabitatMesh,
     plants: HabitatMesh,
     hearths: Vec<f32>,
+    ctx: PitRoomContext,
+    biome: u8,
+    bed: RoomTerrain,
+    paving: architecture::Footings,
+    roots: architecture::Footings,
+}
+
+/// The static vertices already live on the GPU. A cut changes only the
+/// supported runs of triangles and the small batch of loose fragments.
+#[wasm_bindgen]
+pub struct HabitatPatch {
+    paving: Option<Vec<u32>>,
+    roots: Option<Vec<u32>>,
+    fragments: HabitatMesh,
+}
+
+#[wasm_bindgen]
+impl HabitatPatch {
+    pub fn paving(&mut self) -> Option<Vec<u32>> {
+        self.paving.take()
+    }
+    pub fn roots(&mut self) -> Option<Vec<u32>> {
+        self.roots.take()
+    }
+    pub fn fragments(&mut self) -> HabitatMesh {
+        std::mem::take(&mut self.fragments)
+    }
 }
 
 #[wasm_bindgen]
@@ -109,6 +138,33 @@ impl HabitatRoom {
     }
     pub fn hearths(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.hearths)
+    }
+
+    pub fn recut(&mut self, earth: &[u8]) -> HabitatPatch {
+        let cuts = Excavation::unpack(earth).unwrap_or_default();
+        let paving = self.paving.lost_ranges(&cuts);
+        let roots = self.roots.lost_ranges(&cuts);
+        let fragments = if cuts.is_empty() {
+            HabitatMesh::default()
+        } else {
+            let pieces = architecture::fragments(
+                &self.ctx,
+                self.biome,
+                &cuts.surface(&self.bed),
+                &cuts,
+                &self.paving,
+            );
+            HabitatMesh {
+                positions: pieces.positions,
+                colors: pieces.colors,
+                indices: pieces.indices,
+            }
+        };
+        HabitatPatch {
+            paving,
+            roots,
+            fragments,
+        }
     }
 }
 
@@ -127,7 +183,8 @@ pub fn fallback_room(
     let bed = terrain(&ctx);
     let terrain = terrain_mesh::visible_terrain(&bed);
     let soil = habitat::ground_colors(&ctx, &layout, &terrain.positions);
-    let mut built = architecture::build(&ctx, &layout, &bed);
+    let sites = Sites::new(&ctx, &layout, &bed);
+    let (mut built, paving) = architecture::build_with_footings(&ctx, &layout, &bed, &sites);
     // Babylon swaps the whole grid layer for the native dressing at once.
     // Keep the rock faces in the stone batch to avoid an extra draw call.
     architecture::line_trenches(&mut built, &ctx, &layout, &bed);
@@ -141,12 +198,25 @@ pub fn fallback_room(
             built.face(&face, color);
         }
     }
-    let hearths = built
-        .hearths
-        .iter()
-        .flat_map(|b| [b.origin[0], b.origin[1], b.origin[2], b.radius])
-        .collect();
-    let sites = Sites::new(&ctx, &layout, &bed);
+    // Of what is built of pieces only the fire bowls: a house is too much for this page.
+    let mut hearths = Vec::new();
+    let recipes = settlement_recipes(&ctx, &layout, &bed);
+    for (key, site) in (0..).zip(village::sites(&layout, &recipes, &bed)) {
+        let bowl = |site: &Site| matches!(site.what, Building::Village(v) if v.is_fire());
+        let ground = |x, y| Some(bed.surface(x, y)?.0);
+        let Some(plan) = site.filter(bowl).and_then(|site| site.plan(key, ground)) else {
+            continue;
+        };
+        for piece in plan.built().pieces {
+            let color = landmark::look(piece.seat(&plan)).0;
+            for side in piece.sides(&plan) {
+                let [a, b, c, d] = side.map(|[x, y, up]| [x, up, y]);
+                built.face(&[a, b, d, c], color);
+            }
+        }
+        let fires = plan.fires(&plan.seats).into_iter();
+        hearths.extend(fires.flat_map(|([x, y, up], radius)| [x, up, y, radius]));
+    }
     let mut stone = HabitatMesh {
         positions: built.positions,
         colors: built.colors,
@@ -167,8 +237,14 @@ pub fn fallback_room(
     if let Some(p) = sites.tree {
         roots.push(habitat::bearing_tree(&ctx, &bed, p));
     }
-    let grown = habitat::Cover::grow_detail(&roots, if near { Detail::Mid } else { Detail::Far });
+    let (grown, roots) =
+        habitat::rooted_cover(&roots, if near { Detail::Mid } else { Detail::Far });
     HabitatRoom {
+        ctx,
+        biome: layout.biome,
+        bed,
+        paving,
+        roots,
         soil,
         stone,
         plants: HabitatMesh {

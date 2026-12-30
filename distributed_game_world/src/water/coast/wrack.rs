@@ -1,10 +1,10 @@
-//! Piles of shell debris and stranded driftwood. All geometry uses the
+//! Shells that were washed up, and stranded driftwood. All geometry uses the
 //! same opaque surface batch as the surrounding vegetation. Nothing moves
 //! with the wind or obstructs gameplay.
 use super::Coast;
 use crate::{
-    botany::{Detail, Mesh, Organ, PlantTexture},
-    fraction, mix, variation, Rgb,
+    botany::{Detail, LeafShape, Mesh, Organ, PlantTexture},
+    fraction, variation,
 };
 use std::f32::consts::TAU;
 
@@ -25,101 +25,75 @@ impl Patch {
         let y = self.bed + dx * self.slope[0] + dz * self.slope[1] + h * self.scale;
         [self.origin[0] + dx, y, self.origin[1] + dz]
     }
-    fn add(self, mesh: &mut Mesh, p: [f32; 3], color: Rgb, uv: [f32; 2]) -> u32 {
-        mesh.point(p, color, 0., 0., Organ::Tissue, (PlantTexture::Surface, uv))
-    }
-
-    // A shelly hinge with dark radial notches, a raised mantle and an
-    // uneven scalloped fan. The buried edge points into the sand.
-    fn shell(self, mesh: &mut Mesh, ribs: u32) {
-        let base = mix(
-            [0.86, 0.35, 0.19],
-            [0.97, 0.92, 0.71],
-            fraction(self.seed ^ 82),
-        );
-        let hinge = self.add(
-            mesh,
-            self.sample(-0.36, 0., -0.06),
-            base.map(|v| v * 0.59),
-            [0.5, 0.],
-        );
-        for j in 0..=ribs {
-            let u = j as f32 / ribs as f32;
-            let (s, c) = ((u - 0.5) * 2.32).sin_cos();
-            let ridge = if j % 2 == 0 { 1. } else { 0.76 };
-            let radius = 0.93 + 0.06 * ridge + 0.09 * fraction(self.seed ^ j);
-            let mid = self.add(
-                mesh,
-                self.sample(
-                    c * 0.60 - 0.36,
-                    s * 0.58,
-                    0.21 * ridge * (1. - s.abs() * 0.55),
-                ),
-                base.map(|v| v * ridge),
-                [u, 0.57],
-            );
-            let tip = self.add(
-                mesh,
-                self.sample(c * radius - 0.36, s * radius, 0.017 + 0.027 * ridge),
-                mix(base, [0.94, 0.89, 0.72], 0.57).map(|v| v * ridge),
-                [u, 1.],
-            );
-            if j > 0 {
-                mesh.tri(hinge, mid, mid - 2);
-                mesh.quad(mid - 2, mid, tip, tip - 2);
-            }
-        }
-    }
-
-    // Driftwood is aligned along the wrack line with a split branch and
-    // weathered, pale tips. Keep the trunk below the avatar's ankle.
-    fn branch(self, mesh: &mut Mesh, fork: bool, sides: u32) {
-        let ring = |t: f32| {
-            if fork {
-                [
-                    -0.17 + 0.34 * t,
-                    0.30 * t,
-                    0.025 + 0.13 * t,
-                    0.057 - 0.03 * t,
-                ]
-            } else {
-                [
-                    t - 0.5,
-                    0.043 * (5. * t).sin(),
-                    0.01 + 0.028 * (3. * t).sin(),
-                    0.078 - 0.038 * t,
-                ]
-            }
+    /// A shell of one of five kinds, with the convex side up or on its back.
+    fn shell(self, mesh: &mut Mesh, kind: u32, near: bool) {
+        let first = mesh.maps.len();
+        let roll = |salt| fraction(self.seed ^ salt);
+        let on_back = kind != WHELK && roll(5) < 0.35;
+        let number = kind + 5 * u32::from(on_back) + 10 * (self.seed % 3);
+        let [rows, columns] = match (near, kind) {
+            (true, WHELK) => [5, 6],
+            (true, _) => [3, 7],
+            _ => [2, 4],
         };
-        let first = (mesh.positions.len() / 3) as u32;
-        for j in 0..=3 {
-            let t = j as f32 / 3.;
-            let [x, z, h, r] = ring(t);
-            for i in 0..sides {
-                let u = i as f32 / sides as f32;
-                let (s, c) = (TAU * u).sin_cos();
-                let tone = 0.3 * fraction(self.seed ^ (91 * i + 27 * j)) + 0.35 * u + 0.24 * t;
-                let color = mix([0.13, 0.074, 0.041], [0.69, 0.53, 0.33], tone);
-                let offset = if fork { -0.7 * c * r } else { 0. };
-                let v = self.add(
-                    mesh,
-                    self.sample(x + offset, z + c * r, h + s * r),
-                    color,
-                    [u, t],
-                );
-                if j > 0 {
-                    let next = first + j * sides + (i + 1) % sides;
-                    mesh.quad(v - sides, v, next, next - sides);
+        let mut point = |[along, up, across]: [f32; 3], chart: [f32; 2]| {
+            let at = self.sample(along - 0.5, across, up - 0.03);
+            let skin = (PlantTexture::Leaf, chart);
+            mesh.point(at, [0.5; 3], roll(9), 0., Organ::Tissue, skin)
+        };
+        if kind == WHELK {
+            let mut seams = Vec::new();
+            for row in 0..=rows {
+                // From the open end to the point. Each whorl is a step narrower.
+                let t = row as f32 / rows as f32;
+                let r = 0.29 * (t / 0.3).min(1.).powf(0.6) * ((1. - t) / 0.7).min(1.);
+                for side in 0..=columns {
+                    let u = side as f32 / columns as f32;
+                    let (s, c) = (TAU * (u % 1.)).sin_cos();
+                    let end = point([t, 0.24 * (1. - 0.6 * t) - r * c, r * s], [u, t]);
+                    if side == columns {
+                        seams.push([end - columns as u32, end]);
+                    }
+                }
+            }
+            mesh.seams.extend(seams);
+        } else {
+            // How far it opens, how round its rim is, its width and height, and its bend.
+            let [open, round, wide, high, bend] = [
+                [1.12, 0.45, 1.0, 0.20, 0.],
+                [1.50, 0.80, 1.0, 0.40, 0.04],
+                [1.40, 2.00, 0.70, 0.26, 0.10],
+                [1.50, 0.90, 1.5, 0.16, 0.],
+            ][kind as usize];
+            for row in 0..=rows {
+                let v = (row as f32 / rows as f32).powf(1.4);
+                for column in 0..=columns {
+                    let u = column as f32 / columns as f32;
+                    let side = 2. * u - 1.;
+                    let (s, c) = (open * side).sin_cos();
+                    let long = v * c.powf(round);
+                    // It is highest near the hinge, and flat at the rim.
+                    let k = 2. * v.powf(0.7) - 1.;
+                    let dome = high * ((1. - k * k) * (1. - side.powi(4))).max(0.).sqrt();
+                    let up = if on_back { high + 0.05 - dome } else { dome };
+                    point([long * c, up, wide * long * s + bend * v * v], [u, v]);
                 }
             }
         }
-        for i in 1..sides - 1 {
-            mesh.tri(first, first + i, first + i + 1);
-            let last = first + 3 * sides;
-            mesh.tri(last, last + i + 1, last + i);
-        }
+        mesh.strip(first, [rows, columns], LeafShape::Shell, number as f32);
     }
 }
+
+/// The last kind, after scallops, cockles, mussels and tellins.
+const WHELK: u32 = 4;
+/// The lengths of small and large ones in metres.
+const SIZES: [[f32; 2]; 5] = [
+    [0.070, 0.130],
+    [0.030, 0.055],
+    [0.045, 0.085],
+    [0.022, 0.042],
+    [0.045, 0.100],
+];
 
 impl Coast {
     /// Scatter small clusters of shells and wood on actual, accessible
@@ -164,11 +138,7 @@ impl Coast {
             };
             let (s, c) = (bearing + 0.47 * (r(93) - 0.5)).sin_cos();
             let drift = r(13) < 0.16;
-            let scale = if drift {
-                0.49 + 0.53 * r(33)
-            } else {
-                0.085 + 0.124 * r(139)
-            };
+            let scale = 0.49 + 0.53 * r(33);
             let patch = Patch {
                 origin,
                 bed,
@@ -190,31 +160,30 @@ impl Coast {
                 if !grounded {
                     continue;
                 }
-                let sides = if near { 7 } else { 4 };
-                patch.branch(mesh, false, sides);
-                patch.branch(mesh, true, sides);
+                mesh.driftwood(detail, key, |[a, h, b]| patch.sample(a, b, h));
             } else {
-                patch.shell(mesh, if near { 14 } else { 6 });
-                if near && r(68) > 0.38 {
-                    for i in 0..2 {
-                        let [x, _, z] = patch.sample(-1.35 + 2.7 * i as f32, 1.2 * r(i + 418), 0.);
-                        let Some((y, grad)) = surface([x, z]) else {
-                            continue;
-                        };
-                        if (y - bed).abs() > 0.11 {
-                            continue;
-                        }
-                        let (sz, sx) = (TAU * r(i + 814)).sin_cos();
-                        Patch {
-                            origin: [x, z],
-                            bed: y,
-                            slope: grad,
-                            along: [sx, sz],
-                            scale: scale * (0.35 + 0.36 * r(i + 95)),
-                            seed: key ^ 83 ^ i,
-                        }
-                        .shell(mesh, 8);
+                // What floats alike is washed up together.
+                for i in 0..if near { 3 + key % 5 } else { 2 } {
+                    let r = |salt| fraction(key ^ (i * 0x101 + salt));
+                    let (s, c) = (TAU * r(418)).sin_cos();
+                    let out = 0.42 * i as f32 / 7. + 0.10 * r(419);
+                    let at = [origin[0] + out * c, origin[1] + out * s];
+                    let Some((y, grad)) = surface(at).filter(|(y, _)| (y - bed).abs() < 0.11)
+                    else {
+                        continue;
+                    };
+                    let kind = [key >> 8, key >> (9 + i)][(r(95) < 0.4) as usize] % 5;
+                    let [small, large] = SIZES[kind as usize];
+                    let (s, c) = (TAU * r(814)).sin_cos();
+                    Patch {
+                        origin: at,
+                        bed: y,
+                        slope: grad,
+                        along: [c, s],
+                        scale: small + (large - small) * r(96),
+                        seed: variation(key ^ i),
                     }
+                    .shell(mesh, kind, near);
                 }
             }
             used += 1;
@@ -247,7 +216,8 @@ mod tests {
         let (m, mid) = collect(Detail::Mid);
         assert_eq!(n, 40);
         assert_eq!(m, n);
-        assert!(near.triangle_count() < 5000 && mid.triangle_count() < near.triangle_count());
+        let faces = [&near, &mid].map(Mesh::triangle_count);
+        assert!(faces[0] < 10_000 && faces[1] < faces[0], "{faces:?}");
         assert_eq!(near, collect(Detail::Near).1);
         assert!(near
             .positions

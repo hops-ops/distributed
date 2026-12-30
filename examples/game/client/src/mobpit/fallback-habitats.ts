@@ -1,4 +1,4 @@
-import { VertexBuffer } from '@babylonjs/core/Buffers/buffer';
+import type { FallbackGround } from './fallback-earth.ts';
 import { DirectionalLight } from '@babylonjs/core/Lights/directionalLight';
 import { PointLight } from '@babylonjs/core/Lights/pointLight';
 import { ShadowGenerator } from '@babylonjs/core/Lights/Shadows/shadowGenerator';
@@ -29,6 +29,13 @@ interface NativeRoom {
 	stone(): NativeMesh;
 	plants(): NativeMesh;
 	hearths(): Float32Array;
+	recut(cuts: Uint8Array): NativePatch;
+	free(): void;
+}
+interface NativePatch {
+	paving(): Uint32Array | undefined;
+	roots(): Uint32Array | undefined;
+	fragments(): NativeMesh;
 	free(): void;
 }
 interface NativeSurface {
@@ -86,6 +93,31 @@ function mesh(name: string, native: NativeMesh, scene: Scene, material: Standard
 	} finally {
 		native.free();
 	}
+}
+
+/** Keep the original index buffer for restoration. Each update names
+ * complete slabs or rooted plants, so every retained normal stays valid. */
+function supported(part: Mesh | undefined) {
+	const raw = part?.getIndices();
+	const all = raw instanceof Uint32Array ? raw : new Uint32Array(raw ?? []);
+	return (lost: Uint32Array | undefined) => {
+		if (!part || !lost) return;
+		let count = all.length;
+		for (let i = 0; i < lost.length; i += 2) count -= lost[i + 1]! - lost[i]!;
+		const visible = count === all.length ? all : new Uint32Array(count);
+		if (visible !== all) {
+			let src = 0, dst = 0;
+			for (let i = 0; i < lost.length; i += 2) {
+				const end = lost[i]!;
+				visible.set(all.subarray(src, end), dst);
+				dst += end - src;
+				src = lost[i + 1]!;
+			}
+			visible.set(all.subarray(src), dst);
+		}
+		part.setIndices(visible);
+		part.setEnabled(visible.length > 0);
+	};
 }
 
 function sharedMaterial(scene: Scene, name: string, specular: number): StandardMaterial {
@@ -234,6 +266,7 @@ export type HabitatDressing = {
 	flame?: Mesh;
 	hearths: Float32Array;
 	triangles: number;
+	recut(cuts: Uint8Array): void;
 	/** This room's soil stays colored if the expensive scenery is evicted. */
 	dispose(): void;
 };
@@ -353,12 +386,21 @@ export class FallbackHabitat {
 		visual.alphaIndex = 2;
 		return visual;
 	}
-	room(name: string, seed: number, room: readonly [number, number], root: TransformNode, ground: Mesh, near: boolean, planting?: string): HabitatDressing | undefined {
+	room(name: string, seed: number, room: readonly [number, number], root: TransformNode, ground: FallbackGround, near: boolean, planting?: string): HabitatDressing | undefined {
 		const native = this.api.fallbackRoom(seed, room[0], room[1], near, planting);
 		const parts: Mesh[] = [];
+		let fragments: Mesh | undefined;
+		const dispose = () => {
+			fragments?.dispose();
+			for (const part of parts) part.dispose();
+			native.free();
+		};
 		try {
 			const soil = native.soil();
-			if (soil.length !== ground.getTotalVertices() * 3) return undefined;
+			if (soil.length !== ground.gridSize * 3) {
+				dispose();
+				return undefined;
+			}
 			const stone = mesh(`${name}-habitat-stone`, native.stone(), this.scene, this.stone);
 			if (stone) parts.push(stone);
 			const plants = mesh(`${name}-habitat-plants`, native.plants(), this.scene, this.leaves);
@@ -366,23 +408,39 @@ export class FallbackHabitat {
 			const hearths = native.hearths();
 			const flame = this.fire(`${name}-habitat-flames`, hearths);
 			if (flame) parts.push(flame);
-			ground.setVerticesData(VertexBuffer.ColorKind, rgba(soil));
-			ground.material = this.soil;
-			ground.receiveShadows = true;
+			ground.dress(rgba(soil), this.soil);
 			for (const part of parts) {
 				part.parent = root;
 				part.receiveShadows = part === stone;
 			}
+			const paving = supported(stone), roots = supported(plants);
+			const recut = (cuts: Uint8Array) => {
+				const patch = native.recut(cuts);
+				try {
+					paving(patch.paving());
+					roots(patch.roots());
+					fragments?.dispose();
+					fragments = mesh(`${name}-habitat-fragments`, patch.fragments(), this.scene, this.stone);
+					if (fragments) {
+						fragments.parent = root;
+						fragments.receiveShadows = true;
+					}
+				} finally {
+					patch.free();
+				}
+			};
+			if (ground.cuts) recut(ground.cuts);
 			return {
 				root, stone, plants, flame, hearths,
-				triangles: ((stone?.getTotalIndices() ?? 0) + (plants?.getTotalIndices() ?? 0)) / 3,
-				dispose: () => { for (const part of parts) part.dispose(); }
+				get triangles() {
+					return ((stone?.getTotalIndices() ?? 0) + (plants?.getTotalIndices() ?? 0) +
+						(fragments?.getTotalIndices() ?? 0)) / 3;
+				},
+				recut, dispose
 			};
 		} catch (error) {
-			for (const part of parts) part.dispose();
+			dispose();
 			throw error;
-		} finally {
-			native.free();
 		}
 	}
 	guardian(name: string, tier: number): Mesh | undefined {

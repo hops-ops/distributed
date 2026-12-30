@@ -499,11 +499,6 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
     // Whoever walks below keeps the lowest leaves out of the way.
     let head = if plant == Plant::Ancient { 2.25 } else { 1.95 };
 
-    // The bole flares into buttresses that run out between the roots.
-    const SIDES: usize = 13;
-    const FLARE: [[f32; 2]; 4] = [[-0.35, 0.42], [0.12, 0.34], [0.5, 0.17], [1.1, 0.05]];
-    let [a, b, c, d] = FLARE.map(|[up, _]| up / tall);
-    let heights = [a, b, c, d, 0.2, 0.33, 0.46, 0.58, 0.70, 0.82, 0.95];
     let taper = |t: f32| {
         let wide = habit.bole * r * (1. - t.max(0.)).powf(0.8);
         // Each limb takes its share of the stem, until that is a twig itself.
@@ -515,21 +510,50 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
         };
         wide * left
     };
-    let first = mesh.materials.len();
-    let widths = heights.map(|t| taper(t) + 0.005);
-    curved_limb(mesh, &heights.map(axis), &widths, SIDES, bark);
-    let buttress = |a: f32| {
-        let buttress = 0.5 + 0.5 * (5. * a + turn).cos();
-        r * (0.25 + 0.75 * buttress * buttress)
+    let girth = |up: f32| taper(up / tall) + 0.005;
+    // The foot runs out into roots: which way each goes, how far, and half its width. It
+    // has numbers of its own, so that the tree is the same without them.
+    const ROOTS: usize = 5;
+    let mut own = Random::new(seed ^ 0x2f8b_33d1);
+    let roots = std::array::from_fn::<_, ROOTS, _>(|i| {
+        let way = turn + TAU * (i as f32 + own.range(-0.3, 0.3)) / ROOTS as f32;
+        (way, own.range(0.35, 1.), own.range(0.24, 0.42))
+    });
+    let low = |up: f32| (-up.max(0.) / 0.3).exp();
+    // 1 on the crest of a root, and 0 far from all.
+    let ridge = |up: f32, a: f32| {
+        let one = |(way, long, half): (f32, f32, f32)| {
+            let off = ((a - way + PI).rem_euclid(TAU) - PI) / (half * (1.7 - 0.7 * low(up)));
+            long * (-off * off).exp()
+        };
+        roots.map(one).into_iter().fold(0., f32::max)
     };
-    for (ring, [_, flare]) in FLARE.into_iter().enumerate() {
-        for side in 0..SIDES {
-            let i = 3 * (first + ring * SIDES + side);
-            let [x, _, z] = axis(heights[ring]);
-            let a = (mesh.positions[i + 2] - z).atan2(mesh.positions[i] - x);
-            let out = flare * buttress(a);
-            mesh.positions[i] += out * a.cos();
-            mesh.positions[i + 2] += out * a.sin();
+    let bark_at = |up: f32, a: f32, off: f32| {
+        let out = girth(up) + r * low(up) * (0.12 + 0.48 * ridge(up, a)) + off;
+        add(axis(up / tall), polar(a, out, 0.))
+    };
+    // Four sides to a root: one along its crest, and one in the hollow beside it.
+    const SIDES: usize = 4 * ROOTS;
+    let ways = std::array::from_fn::<_, SIDES, _>(|j| {
+        let (from, next) = (roots[j / 4].0, roots[(j / 4 + 1) % ROOTS].0);
+        from + (next - from).rem_euclid(TAU) * (j % 4) as f32 / 4.
+    });
+    let stem = [0.2, 0.33, 0.46, 0.58, 0.70, 0.82, 0.95].map(|t| t * tall);
+    let foot = [-0.35, 0., 0.12, 0.28, 0.55, 0.95];
+    let stem = stem.into_iter().filter(|&up| up > 1.2);
+    let ups: Vec<f32> = foot.into_iter().chain(stem).collect();
+    let first = mesh.materials.len();
+    let middle: Vec<Point> = ups.iter().map(|up| axis(up / tall)).collect();
+    let widths: Vec<f32> = ups.iter().map(|&up| girth(up)).collect();
+    curved_limb(mesh, &middle, &widths, SIDES, bark);
+    for (i, up) in ups.iter().enumerate() {
+        for (j, a) in ways.into_iter().enumerate() {
+            let at = 3 * (first + i * SIDES + j);
+            mesh.positions[at..at + 3].copy_from_slice(&bark_at(*up, a, 0.));
+            // Little light gets between the roots.
+            let hollow = 0.5 * low(*up) * (1. - ridge(*up, a));
+            let light = 0.95 + 0.6 * (up / tall).max(0.);
+            mesh.colors[at..at + 3].copy_from_slice(&tint(bark, light * (1. - hollow)));
         }
     }
 
@@ -537,15 +561,21 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
     if plant.evergreen() {
         // Below the living boughs the dead ones stay on for years.
         for i in 0..14 {
-            let up = 2.1 + 0.12 * i as f32 * rng.range(0.8, 1.2);
+            let up = 2.25 + 0.12 * i as f32 * rng.range(0.8, 1.2);
             let foot = axis(up / tall);
             let a = turn + 2.4 * i as f32;
             let long = rng.range(0.2, 1.1);
             let sag = long * rng.range(0.05, 0.3);
-            let bend = add(foot, polar(a, 0.55 * long, -sag));
-            let end = add(foot, polar(a + rng.range(-0.3, 0.3), long, -0.8 * sag));
-            let widths = [0.014, 0.009, 0.003];
+            let turned = a + rng.range(-0.3, 0.3);
+            let bend = add(foot, polar(a, 0.45 * long, -0.25 * sag));
+            let end = add(foot, polar(turned, long, -sag));
+            let widths = [0.022, 0.012, 0.003];
             curved_limb(mesh, &[foot, bend, end], &widths, 3, tint(bark, 1.15));
+            // Most have kept a twig, some two.
+            for side in [-1., 1.].into_iter().skip(i % 2) {
+                let twig = add(bend, polar(a + 0.8 * side, 0.4 * long, 0.1 * sag * side));
+                curved_limb(mesh, &[bend, twig], &[0.008, 0.002], 3, tint(bark, 1.15));
+            }
         }
     }
     if plant == Plant::Spruce {
@@ -691,21 +721,11 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
         Plant::Oak | Plant::Elm => 0.25,
         _ => 0.,
     };
-    let girth = |up: f32| taper(up / tall);
-    let bark = |up: f32, a: f32, off: f32| {
-        let ring = FLARE.windows(2).find(|ring| up < ring[1][0]);
-        let flare = ring.map_or(FLARE[3][1], |ring| {
-            let k = (up - ring[0][0]) / (ring[1][0] - ring[0][0]);
-            ring[0][1] + k * (ring[1][1] - ring[0][1])
-        });
-        let out = girth(up) + flare * buttress(a) + off;
-        add(axis(up / tall), polar(a, out, 0.))
-    };
     if rng.sample() < often {
         let start = mesh.materials.len();
         let top = tall * habit.fork * rng.range(0.6, 1.25);
         let head = origin[1] + head + 0.3;
-        ivy(mesh, bark, girth, &limbs, [top, head], &mut rng);
+        ivy(mesh, bark_at, girth, &limbs, [top, head], &mut rng);
         place(mesh, start, origin, r, Plant::Ivy);
     }
     if plant == Plant::Ancient && rng.sample() < 0.7 {
@@ -714,7 +734,7 @@ pub fn tree(mesh: &mut Mesh, plant: Plant, origin: Point, r: f32, seed: u32) {
         let low = head + 0.9;
         polypody(
             mesh,
-            bark,
+            bark_at,
             [low, (tall * habit.fork).max(low + 1.)],
             &mut rng,
         );
@@ -779,7 +799,7 @@ mod tests {
             let first = end(&mesh.placements[0]);
             let faces = mesh.indices.as_chunks::<3>().0.iter();
             let own = faces.filter(|face| face[0] < first).count();
-            assert!(own < 3200, "{own}");
+            assert!(own < 3500, "{own}");
             let worn = mesh.indices.len() / 3 - own;
             assert!(worn < 1700, "{plant:?} {seed}: {worn}");
             let (head, wide) = if old {

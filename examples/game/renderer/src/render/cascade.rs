@@ -92,21 +92,43 @@ async fn lit(
     gpu: &GpuApp,
     climate: &GpuBuffer,
     source: &str,
+    software: bool,
 ) -> Result<MeshStandardMaterial, String> {
     let source = [
         include_str!("climate.wgsl"),
         include_str!("stone.wgsl"),
         include_str!("sight.wgsl"),
         include_str!("ruin/rooms.wgsl"),
-        include_str!("sunlight.wgsl"),
+        if software {
+            ""
+        } else {
+            include_str!("sunlight.wgsl")
+        },
         source,
     ]
     .join("\n");
-    let surface = include_str!("cavern.wgsl");
-    let program =
-        ShaderProgram::with_surface(gpu.renderer(), &source, surface, AIR, &[climate], &[])
-            .await
-            .map_err(|e| e.to_string())?;
+    // The waterfall and its ice still follow the live flow field. Skip
+    // the interior daylight grid and street lamps on a CPU rasterizer.
+    let surface = if software {
+        "var<private> translucent:bool=false;
+        fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
+            var lit=input;
+            lit.emissive*=1.-underground(s.position)*(1.-select(keep,1.,translucent));
+            return lit;
+        }"
+    } else {
+        include_str!("cavern.wgsl")
+    };
+    let program = ShaderProgram::with_surface(
+        gpu.renderer(),
+        &source,
+        surface,
+        room_air(software),
+        &[climate],
+        &[],
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let mut material = MeshStandardMaterial::default();
     material.properties.fog = false;
     material.properties.vertex_program = Some(Arc::new(program));
@@ -195,11 +217,11 @@ fn dynamic(
 }
 
 impl CascadeRenderer {
-    pub async fn new(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Self, String> {
+    pub async fn new(gpu: &GpuApp, climate: &GpuBuffer, software: bool) -> Result<Self, String> {
         let (mut curtain, spray, ice) = futures_util::try_join!(
-            lit(gpu, climate, include_str!("cascade/curtain.wgsl")),
+            lit(gpu, climate, include_str!("cascade/curtain.wgsl"), software),
             program(gpu, climate, include_str!("cascade/spray.wgsl"), true),
-            lit(gpu, climate, include_str!("cascade/ice.wgsl")),
+            lit(gpu, climate, include_str!("cascade/ice.wgsl"), software),
         )?;
         curtain.properties.transparent = true;
         curtain.properties.force_single_pass = true;

@@ -6,7 +6,7 @@ import { atlasName, chartRoom, rasterTopography, surveyPoint, surveyableRoom, MA
 import { floorAt, parkedRides, rideNear } from '../src/mobpit/map-city.ts';
 import { guestCityTravel, marketBearing } from '../src/mobpit/coppercross.ts';
 import { TerrainMap } from '../src/mobpit/map-tiles.ts';
-import { nearestPassage, passageProfile } from '../src/mobpit/map-passage.ts';
+import { cutProfileAt, drawPassage, nearestPassage, passageProfile } from '../src/mobpit/map-passage.ts';
 
 test('the guest map can leave a practice site without losing the named character or camera options', () => {
 	const { market, entrance } = guestCityTravel('https://game.test/mobpit/webgpu/?name=Road%20Trip&range=1&zone=pit.8.12&camera=close&creator=1');
@@ -323,6 +323,38 @@ test('a dry cut changes the relief without inventing water and a breach floods t
 	assert.equal(water(raster(dry), center, center), false);
 	assert.equal(water(raster(wet), center, center), true);
 	assert.equal(read([[4, 44]]).earth, undefined);
+});
+
+test('a roof-only change opens the right half-metre of a tunnel on the chart', async () => {
+	const { parseRoomSurveys, rasterKey } = await import('../src/mobpit/map-survey.ts');
+	const bed = { minX: -20, minY: -20, cell: 0.5, nx: 81, ny: 81, heights: Array(81 * 81).fill(0) };
+	const k = 40 * 81 + 39;
+	const read = roofs => parseRoomSurveys(JSON.stringify([{
+		x: 0, y: 0, levels: Array(4).fill(-0.3), ice: '0'.repeat(64),
+		earth: [k, k + 1, k + 81, k + 82].map(i => [i, -2.8]), roofs
+	}]))[0];
+	const tunnel = read([[k, -0.6, 0]]), open = read([]);
+	const here = cutProfileAt(-0.01, 0.49);
+	assert.deepEqual([here.x, here.y], [-0.25, 0.25]);
+	assert.notEqual(rasterKey(tunnel), rasterKey(open));
+	assert.equal(rasterKey(read([[k, 0, -0.6]])), rasterKey(open));
+	const at = (survey, x, y) => surveyPoint(bed, x, y, survey.earth);
+	const p = at(tunnel, here.x, here.y);
+	assert.deepEqual(p.roof, { base: -0.6, top: 0 });
+	assert.equal(p.height, at(open, here.x, here.y).height);
+	assert.equal(at(tunnel, 0, here.y).roof, undefined);
+	assert.notDeepEqual(rasterTopography(bed, 1, 128, tunnel), rasterTopography(bed, 1, 128, open));
+	for (const survey of [tunnel, open]) {
+		const profile = passageProfile(here, (x, y) => at(survey, x, y).height,
+			() => ({ level: -3, ice: false, live: true }), (x, y) => at(survey, x, y).roof);
+		for (const side of [profile.along, profile.across]) {
+			assert.equal(side.heights[20], p.height);
+			assert.deepEqual([...side.roofs.keys()], survey === tunnel ? [19, 20] : []);
+		}
+		const panel = {};
+		drawPassage(panel, here, profile, p.cut);
+		assert.match(panel.innerHTML, survey === tunnel ? /Tunnel.*2\.20 m clear.*0\.60 m roof/ : /Open cut.*2\.80 m removed · Dry/);
+	}
 });
 
 test('rising live water recolors the exact bed, and ice cells never cover dry land or holes', () => {

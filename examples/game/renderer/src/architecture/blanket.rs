@@ -7,10 +7,10 @@ use game_sim::mobpit::ROOM_SIZE;
 use std::collections::BTreeMap;
 
 /// Edge of a cell, which is also how wide the round rim is (m).
-const CELL: f32 = 0.1;
+pub(super) const CELL: f32 = 0.1;
 /// From the middle of a room to beyond the walls around it.
 const REACH: f32 = ROOM_SIZE / 2. + 1.;
-const SIDE: usize = (2. * REACH / CELL) as usize;
+pub(super) const SIDE: usize = (2. * REACH / CELL) as usize;
 /// Two tops no further apart, square to them, are one to the snow (m).
 const STEP: f32 = 0.09;
 /// It slides off of what is steeper: how much of a slope is level.
@@ -58,7 +58,7 @@ impl Top {
         halves.filter_map(|corners| Self::new(corners, true))
     }
 
-    fn high(&self, [x, y]: [f32; 2]) -> f32 {
+    pub(super) fn high(&self, [x, y]: [f32; 2]) -> f32 {
         self.plane[0] + self.plane[1] * x + self.plane[2] * y
     }
 
@@ -90,15 +90,10 @@ pub(crate) fn of_mesh(mesh: &Mesh, ground: impl Fn(f32, f32) -> f32) -> Vec<Top>
         );
         Top::new(corners.map(|i| points[i as usize]), holds)
     });
-    let clear = tops.filter_map(|mut top| {
+    let clear = tops.filter(|top| {
         let [a, b, c] = top.corners;
         let at = [0, 2].map(|k| (a[k] + b[k] + c[k]) / 3.);
-        // It melts on what a fire stands on.
-        top.holds &= mesh.hearths.iter().all(|fire| {
-            let [x, _, y] = fire.origin;
-            (at[0] - x).hypot(at[1] - y) > 1.8 * fire.radius
-        });
-        (top.high(at) > ground(at[0], at[1]) - 0.02).then_some(top)
+        top.high(at) > ground(at[0], at[1]) - 0.02
     });
     clear.collect()
 }
@@ -120,14 +115,13 @@ type Quad = [[Corner; 2]; 2];
 pub(crate) struct Blanket {
     pub positions: Vec<f32>,
     pub normals: Vec<f32>,
-    /// How much higher a corner gets with the snow, and nothing.
+    /// How much higher a corner gets with the snow, and 1 for one of a bank.
     pub uv: Vec<f32>,
     pub indices: Vec<u32>,
 }
 
 impl Blanket {
-    pub fn over(tops: &[Top]) -> Self {
-        let field = Field::new(tops);
+    pub fn over(field: &Field) -> Self {
         // What may still grow by the next row: by which side of a cell, and from where
         // to where along the row.
         let mut open: BTreeMap<(usize, usize, usize), (usize, Quad)> = BTreeMap::new();
@@ -184,6 +178,50 @@ impl Blanket {
         out
     }
 
+    /// Both as one.
+    pub fn append(&mut self, other: Self) {
+        let first = (self.positions.len() / 3) as u32;
+        self.positions.extend(other.positions);
+        self.normals.extend(other.normals);
+        self.uv.extend(other.uv);
+        self.indices
+            .extend(other.indices.into_iter().map(|i| first + i));
+    }
+
+    /// Turn each corner the way that the faces around it look when all is white. Steep are
+    /// only those that end in a wall.
+    pub(super) fn round(&mut self, thick: f32) {
+        let points = self.positions.as_chunks::<3>().0;
+        let lifts = self.uv.as_chunks::<2>().0;
+        let at = |i: u32| {
+            let [x, high, y] = points[i as usize];
+            [x, high + thick * lifts[i as usize][0], y]
+        };
+        let normals = self.normals.as_chunks_mut::<3>().0;
+        for corners in self.indices.as_chunks::<3>().0 {
+            let [a, b, c] = corners.map(at);
+            let [p, q] = [b, c].map(|v| [0, 1, 2].map(|k| v[k] - a[k]));
+            let way = [1, 2, 0].map(|k| p[k] * q[(k + 1) % 3] - p[(k + 1) % 3] * q[k]);
+            let long = way.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if way[1] < 0.75 * long {
+                continue;
+            }
+            for &i in corners {
+                for (sum, v) in normals[i as usize].iter_mut().zip(way) {
+                    *sum += v;
+                }
+            }
+        }
+        for normal in normals {
+            let long = normal.iter().map(|v| v * v).sum::<f32>().sqrt();
+            *normal = if long > 0. {
+                normal.map(|v| v / long)
+            } else {
+                [0., 1., 0.]
+            };
+        }
+    }
+
     /// Those that look back along x or y are the wrong way `around`.
     fn add(&mut self, [[a, b], [c, d]]: Quad, around: bool) {
         let first = (self.positions.len() / 3) as u32;
@@ -225,7 +263,7 @@ fn runs_on([a0, a1]: [[Corner; 2]; 2], [b0, b1]: [[Corner; 2]; 2]) -> bool {
 type Cell = [isize; 2];
 
 /// Where a part of a cell is (m).
-fn place(cell: isize, part: f32) -> f32 {
+pub(super) fn place(cell: isize, part: f32) -> f32 {
     (cell as f32 + part) * CELL - REACH
 }
 
@@ -234,14 +272,14 @@ fn between([a, b]: [Cell; 2]) -> [f32; 2] {
     [0, 1].map(|k| 0.5 * (place(a[k], 0.5) + place(b[k], 0.5)))
 }
 
-struct Field<'a> {
+pub(crate) struct Field<'a> {
     tops: &'a [Top],
     /// Which of them is the highest over each cell.
     cells: Vec<Option<u32>>,
 }
 
 impl<'a> Field<'a> {
-    fn new(tops: &'a [Top]) -> Self {
+    pub fn new(tops: &'a [Top]) -> Self {
         let mut cells: Vec<Option<u32>> = vec![None; SIDE * SIDE];
         for (i, top) in tops.iter().enumerate() {
             let [x, y] = [0, 1].map(|axis| {
@@ -292,7 +330,7 @@ impl<'a> Field<'a> {
         }
     }
 
-    fn at(&self, [x, y]: Cell) -> Option<&Top> {
+    pub(super) fn at(&self, [x, y]: Cell) -> Option<&Top> {
         let inside = |v: isize| (0..SIDE as isize).contains(&v);
         let cell = (inside(x) && inside(y)).then(|| self.cells[y as usize * SIDE + x as usize]);
         cell.flatten().map(|i| &self.tops[i as usize])
@@ -477,7 +515,7 @@ mod tests {
 
     #[test]
     fn it_covers_a_slab_to_its_edge_and_hangs_over() {
-        let blanket = Blanket::over(&top([0.02, -1.03], [1.98, 0.51], 2.));
+        let blanket = Blanket::over(&Field::new(&top([0.02, -1.03], [1.98, 0.51], 2.)));
         let wide = (1.96 + 2. * OVER) * (1.54 + 2. * OVER);
         assert!((area(&blanket) - wide).abs() < 1e-3);
         // The middle, a rim with corners and what hangs down.
@@ -493,18 +531,18 @@ mod tests {
 
     #[test]
     fn it_runs_on_over_the_joints_of_stones() {
-        let one = Blanket::over(&top([0., 0.], [3., 0.5], 1.));
+        let one = Blanket::over(&Field::new(&top([0., 0.], [3., 0.5], 1.)));
         let stones = [0., 0.83, 1.6, 2.41, 3.];
         let many: Vec<_> = stones
             .windows(2)
             .flat_map(|x| top([x[0], 0.], [x[1], 0.5], 1.))
             .collect();
-        assert_eq!(Blanket::over(&many), one);
+        assert_eq!(Blanket::over(&Field::new(&many)), one);
     }
 
     #[test]
     fn it_lies_on_a_gentle_slope_as_one() {
-        let blanket = Blanket::over(&slope([0., 0.], [2., 1.], [1., 1.6]));
+        let blanket = Blanket::over(&Field::new(&slope([0., 0.], [2., 1.], [1., 1.6])));
         assert_eq!(blanket.indices.len() / 3, 2 * (9 + 4 * 3));
         for [x, high, _] in blanket.positions.as_chunks::<3>().0 {
             assert!((high - 1. - 0.3 * x).abs() < 1e-3);
@@ -515,7 +553,7 @@ mod tests {
     fn none_lies_under_a_steep_roof_or_on_it() {
         let mut tops = top([0., 0.], [2., 2.], 1.);
         tops.extend(slope([1., -1.], [3., 3.], [3., 6.]));
-        let blanket = Blanket::over(&tops);
+        let blanket = Blanket::over(&Field::new(&tops));
         let mut corners = blanket.positions.as_chunks::<3>().0.iter();
         assert!(corners.all(|p| p[0] <= 1. + 1e-3 && (p[1] - 1.).abs() < 1e-3));
         assert!(area(&blanket) > 1.9);
@@ -525,7 +563,7 @@ mod tests {
     fn it_lies_against_a_wall_with_no_rim() {
         let mut tops = top([0., 0.], [1., 1.], 1.);
         tops.extend(top([1., 0.], [1.5, 1.], 2.));
-        let blanket = Blanket::over(&tops);
+        let blanket = Blanket::over(&Field::new(&tops));
         let corners = blanket.positions.as_chunks::<3>().0.iter();
         let mut lifts = corners.zip(blanket.uv.as_chunks::<2>().0);
         assert!(lifts.any(|(p, uv)| p[1] == 1. && (p[0] - 1.).abs() < 1e-3 && uv[0] == 1.));
@@ -539,7 +577,7 @@ mod tests {
         let sides = standing.iter().flat_map(|piece| piece.sides(&plan));
         let sides = sides.map(|side| side.map(|[x, y, z]| [x, z, y]));
         let tops: Vec<_> = sides.flat_map(Top::of_side).collect();
-        let blanket = Blanket::over(&tops);
+        let blanket = Blanket::over(&Field::new(&tops));
         let count = blanket.indices.len() / 3;
         assert!(area(&blanket) > 50. && count < 20_000, "{count}");
     }
@@ -564,7 +602,7 @@ mod tests {
             let sides = standing.iter().flat_map(|piece| piece.sides(&plan));
             let sides = sides.map(|side| side.map(|[x, y, z]| [x, z, y]));
             let tops: Vec<_> = sides.flat_map(Top::of_side).collect();
-            let blanket = Blanket::over(&tops);
+            let blanket = Blanket::over(&Field::new(&tops));
             let points = blanket.positions.as_chunks::<3>().0.iter();
             let near = points.zip(blanket.uv.as_chunks::<2>().0).filter(|(p, _)| {
                 let far = (p[0] - at[0]).abs().max((p[2] - at[1]).abs());
@@ -590,7 +628,7 @@ mod tests {
         let ground = terrain(&ctx);
         let (mesh, _) = super::super::build_finished(&ctx, &pit_room(&ctx), &ground);
         let tops = of_mesh(&mesh, |x, y| ground.surface(x, y).map_or(0., |s| s.0));
-        let blanket = Blanket::over(&tops);
+        let blanket = Blanket::over(&Field::new(&tops));
         for (axis, side) in [(0, -1.), (0, 1.), (2, -1.), (2, 1.)] {
             let beside = |p: &V3| (side * p[axis] - ROOM_SIZE / 2.).abs() < 0.4;
             let there = tops.iter().filter(|top| top.corners.iter().all(beside));

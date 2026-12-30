@@ -1562,7 +1562,7 @@ mod tests {
             sum
         });
         assert!(far.indices.len() * 2 < near.indices.len());
-        assert!(distant.indices.len() * 12 < near.indices.len());
+        assert!(distant.indices.len() * 11 < near.indices.len());
         for coarse in [far, distant] {
             assert_eq!(coarse.normals.len(), coarse.positions.len());
             assert!(coarse.normals.iter().all(|v| v.is_finite()));

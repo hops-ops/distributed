@@ -25,6 +25,16 @@ const CHIP: f32 = 8.;
 /// how uneven a crack through a stone is, in voxels.
 const JAGGED: f32 = 1.4;
 const UNEVEN: f32 = 0.35;
+/// How far a piece has to be shoved until what weighs on it drops, as a part of
+/// how far it reaches below that.
+const SHOVE: f32 = 0.06;
+/// A stone rings, and does not crack, below so many times the work that opens a
+/// crack through all of it.
+const RINGS: f32 = 2.;
+/// The same for a joint and all of a blow that goes into the joints there, as a part of
+/// the work that would part it now. Pellets do not shift a drum of half a ton, however
+/// many hit it.
+const STIRS: f32 = 0.25;
 /// About how wide a plate of old plaster is (m), and the work that takes it off
 /// its laths (J/m²).
 const PLATE: f32 = 0.24;
@@ -91,6 +101,20 @@ impl Joint {
         }
         close * (-(apart(left, [0.; 3]) / FELT).powi(2)).exp()
     }
+
+    /// Take its share of a blow, and tell whether it parts. What weighs on it holds it as
+    /// well: blow by blow that has to be shoved aside against its friction.
+    fn gives(&mut self, work: f32, blow: f32) -> bool {
+        let [x, y, z, ..] = self.force.map(|v| v as f32);
+        let weight = (-super::dot([x, y, z], self.axes[0])).max(0.);
+        let way = SHOVE * self.reach[1].min(self.reach[2]);
+        let holds = self.left + way * self.bond.friction * weight;
+        if blow < STIRS * holds {
+            return false;
+        }
+        self.left -= work;
+        work >= holds
+    }
 }
 
 impl Cluster {
@@ -118,7 +142,8 @@ impl Cluster {
             work: blow.work * takes,
             ..blow
         };
-        let parts = crack(plan, piece, own, key);
+        let deep = piece.seat(plan).breaks().bite();
+        let parts = crack(plan, piece, own, deep, key);
         if parts != [piece] {
             self.shake(blow.at);
             self.leave(plan, place, parts);
@@ -141,9 +166,10 @@ impl Cluster {
         let feels: Vec<f32> = self.joints.iter().map(|j| j.feels(blow.at)).collect();
         let all = feels.iter().sum::<f32>() + FIRM;
         let takes = 1. - (1. - takes) * (1. - FIRM / all);
+        let blow = blow.work * (1. - takes);
         for i in (0..self.joints.len()).rev() {
-            self.joints[i].left -= blow.work * (1. - takes) * feels[i] / (all - FIRM).max(1e-9);
-            if self.joints[i].left <= 0. {
+            let work = blow * feels[i] / (all - FIRM).max(1e-9);
+            if self.joints[i].gives(work, blow) {
                 self.part(i);
             }
         }
@@ -157,8 +183,8 @@ impl Cluster {
         let does = |far: f32| blow.work / far.max(CLOSEST).powi(2);
         for i in (0..self.joints.len()).rev() {
             let joint = &mut self.joints[i];
-            joint.left -= does(apart(joint.center, blow.at)) * joint.area;
-            if joint.left <= 0. {
+            let work = does(apart(joint.center, blow.at)) * joint.area;
+            if joint.gives(work, work) {
                 self.part(i);
             }
         }
@@ -182,7 +208,12 @@ impl Cluster {
                 at: frame.place(near),
                 work: does * a * b,
             };
-            let parts = crack(plan, piece, own, key ^ place as u32);
+            // A crater in a stone is as deep as the work goes.
+            let deep = match seat.breaks() {
+                Breaks::Chunks => f32::MAX,
+                breaks => breaks.bite(),
+            };
+            let parts = crack(plan, piece, own, deep, key ^ place as u32);
             if parts != [piece] {
                 self.shake(blow.at);
                 self.leave(plan, place, parts);
@@ -218,7 +249,7 @@ impl Cluster {
     }
 
     /// Put what is left of a piece in its place. The joints around it are as weak
-    /// as they were.
+    /// as they were, and carry as much.
     pub(super) fn leave(&mut self, plan: &Plan, place: usize, parts: Vec<Piece>) {
         // Take it out, with its joints.
         self.pieces.swap_remove(place);
@@ -240,18 +271,26 @@ impl Cluster {
             // The new part comes first in its joints, and this force is the first
             // one's.
             let sign = if a == place { 1. } else { -1. };
-            worn.push((other, left, joint.force.map(|v| sign * v)));
+            worn.push((other, left, joint.center, joint.force.map(|v| sign * v)));
             false
         });
+        let from = self.joints.len();
         for part in parts {
-            let from = self.joints.len();
             self.lay(plan, part);
-            for joint in &mut self.joints[from..] {
-                if let Some(worn) = worn.iter_mut().find(|w| w.0 == joint.of[1]) {
-                    joint.left *= worn.1;
-                    // The first part takes over what the piece carried.
-                    joint.force = std::mem::take(&mut worn.2);
-                }
+        }
+        for (other, left, center, force) in worn {
+            let new = self.joints[from..].iter_mut();
+            let mut new: Vec<_> = new.filter(|j| j.of[1] == other).collect();
+            let all: f32 = new.iter().map(|j| j.area).sum();
+            for joint in &mut new {
+                joint.left *= left;
+                // They share what the piece carried, which goes on along the same
+                // line.
+                let [x, y, z, a, b, c] = force.map(|v| v * f64::from(joint.area / all));
+                let off = std::array::from_fn(|k| center[k] - joint.center[k]);
+                let turn = super::cross(off, [x, y, z].map(|v| v as f32));
+                let [d, e, f] = turn.map(f64::from);
+                joint.force = [x, y, z, a + d, b + e, c + f];
             }
         }
     }
@@ -292,8 +331,8 @@ pub fn closest(
     all.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(it, _)| it)
 }
 
-/// What a blow leaves of a piece.
-fn crack(plan: &Plan, piece: Piece, blow: Blow, key: u32) -> Vec<Piece> {
+/// What a blow that goes so deep at most (m) leaves of a piece.
+fn crack(plan: &Plan, piece: Piece, blow: Blow, deep: f32, key: u32) -> Vec<Piece> {
     let seat = piece.seat(plan);
     let hit = plan.frame(&piece).find(blow.at);
     let (traits, breaks) = (seat.material.traits(), seat.breaks());
@@ -314,7 +353,7 @@ fn crack(plan: &Plan, piece: Piece, blow: Blow, key: u32) -> Vec<Piece> {
         chip * around.map(|(k, _)| opens[k]).sum::<f32>()
     };
     let wide = (0..3).filter(|&k| k != long).map(|k| cell[k]);
-    let bite = breaks.bite() + 0.5 * wide.fold(0., f32::max);
+    let bite = deep + 0.5 * wide.fold(0., f32::max);
     let mut near: Vec<(f32, usize)> = piece
         .cells
         .iter()
@@ -390,7 +429,7 @@ fn crack(plan: &Plan, piece: Piece, blow: Blow, key: u32) -> Vec<Piece> {
             } else {
                 // Thin ones mostly snap. Others mostly come out of their bed.
                 let thin = seat.size.iter().any(|&v| v < 30);
-                luck < (0.12 * odds).min(if thin { 0.9 } else { 0.5 })
+                luck < (0.12 * (odds - RINGS)).min(if thin { 0.9 } else { 0.5 })
             };
             if goes {
                 let middle = seat.point(seat.voxel(0).map(|_| f32::from(thin) + 0.5));

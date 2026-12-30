@@ -3,7 +3,6 @@
 //! callers own collision footprints and choose where each recipe is placed.
 use std::f32::consts::TAU;
 
-mod deck;
 pub mod foundry;
 pub mod geology;
 mod objects;
@@ -14,15 +13,13 @@ pub mod trees;
 pub use crate::settlement::{
     plan, plan_settlement, ObjectKind, ObjectSite, Recipe, Region, SiteSurvey,
 };
-pub use deck::PavedDeck;
 pub use rock::rock_cut;
 pub use shard::{outcrop, Shard};
 pub use structures::{gateway, portal_ring, BuildingStyle, RoofForm};
 
 impl Recipe {
-    /// Emit a single asset in local coordinates. Hearths are returned as
-    /// sockets in the mesh; flames and lighting belong to the renderer. What
-    /// is built of pieces is a [`Village`](crate::masonry::Village).
+    /// Emit a single asset in local coordinates. What is built of pieces is a
+    /// [`Village`](crate::masonry::Village).
     pub fn emit(self, mesh: &mut Mesh, origin: Point, radius: f32, region: Region, seed: u32) {
         if !radius.is_finite() || radius <= 0.0 || !origin.iter().all(|v| v.is_finite()) {
             return;
@@ -32,7 +29,6 @@ impl Recipe {
         let mut rng = Random::new(seed);
         let mut plant = None;
         match self {
-            Self::Column => objects::column(mesh, origin, radius, &palette, &mut rng),
             Self::Boulder => geology::boulder(mesh, origin, radius, palette.rock, seed),
             Self::Tree => {
                 plant = Some(objects::tree_for_region(
@@ -40,7 +36,6 @@ impl Recipe {
                 ));
             }
             Self::Crystal => objects::crystal(mesh, origin, radius, &palette, seed),
-            Self::Altar => objects::altar(mesh, origin, radius, &palette),
             _ => return,
         }
         mesh.placements.push(Placement {
@@ -151,13 +146,6 @@ impl Palette {
     }
 }
 
-/// Base of a luminous volume and its usable aperture, in metres.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FireBowl {
-    pub origin: Point,
-    pub radius: f32,
-}
-
 /// A complete asset can be faded or highlighted inside a batched mesh.
 /// Vertex indices refer to triples, not individual components.
 #[derive(Clone, Debug, PartialEq)]
@@ -204,7 +192,6 @@ pub struct Mesh {
     /// One role for each position triple. All vertices of a face share a role.
     pub materials: Vec<Surface>,
     pub indices: Vec<u32>,
-    pub hearths: Vec<FireBowl>,
     /// Crystals, which are not among the faces above.
     pub shards: Vec<Shard>,
     pub placements: Vec<Placement>,
@@ -452,13 +439,7 @@ mod tests {
 
     #[test]
     fn every_recipe_is_seeded_finite_and_has_a_bounded_foundation() {
-        let recipes = [
-            Recipe::Column,
-            Recipe::Boulder,
-            Recipe::Tree,
-            Recipe::Crystal,
-            Recipe::Altar,
-        ];
+        let recipes = [Recipe::Boulder, Recipe::Tree, Recipe::Crystal];
         for region in [
             Region::Highlands,
             Region::Steppe,
@@ -478,8 +459,6 @@ mod tests {
                 assert_eq!(mesh.colors, repeated.colors);
                 assert_eq!(mesh.materials, repeated.materials);
                 assert_eq!(mesh.indices, repeated.indices);
-                assert_eq!(mesh.hearths, repeated.hearths);
-                assert_eq!(mesh.hearths.len(), usize::from(recipe == Recipe::Altar));
                 for &[x, y, z] in mesh.positions.as_chunks::<3>().0 {
                     if y < 0.5 {
                         assert!(x.hypot(z) <= 1.47, "{recipe:?}: {x}, {y}, {z}");
@@ -533,11 +512,9 @@ mod tests {
     fn representative_assets_distinguish_authored_surface_roles() {
         use Surface::*;
         for (recipe, expected) in [
-            (Recipe::Column, &[Masonry, Foliage][..]),
-            (Recipe::Boulder, &[Rock]),
+            (Recipe::Boulder, &[Rock][..]),
             (Recipe::Tree, &[Timber, Foliage]),
             (Recipe::Crystal, &[Rock]),
-            (Recipe::Altar, &[Masonry, Timber, Metal]),
         ] {
             let mut mesh = Mesh::default();
             recipe.emit(&mut mesh, [0., 0., 0.], 1.4, Region::Forest, 81);
@@ -549,34 +526,6 @@ mod tests {
                 mesh.materials.iter().all(|role| expected.contains(role)),
                 "{recipe:?}"
             );
-        }
-    }
-
-    #[test]
-    fn deck_roles_cover_the_walkable_stone_and_ornamental_bands() {
-        let deck = PavedDeck {
-            origin: [0., 0.],
-            length: 2.,
-            width: 1.25,
-            direction: 0,
-            bottom: -2.5,
-            low: 0.,
-            high: 0.,
-        };
-        let emit = || {
-            let mut mesh = Mesh::default();
-            deck.pave(
-                &mut mesh,
-                Palette::for_region(Region::Meadow).stone,
-                &mut Random::new(7),
-            );
-            mesh
-        };
-        let mesh = emit();
-        validate(&mesh);
-        assert_eq!(mesh.materials, emit().materials);
-        for surface in [Surface::Masonry, Surface::Metal, Surface::Roof] {
-            assert!(mesh.materials.contains(&surface));
         }
     }
 

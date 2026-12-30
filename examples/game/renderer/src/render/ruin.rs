@@ -106,7 +106,11 @@ pub(super) enum Hit {
     Piece(Substance),
     /// By its tier.
     Guardian(u8),
-    Earth,
+    Earth {
+        ceiling: Option<f32>,
+    },
+    /// By a charge: what somebody built.
+    Wall,
     Water,
     /// By a laser.
     Burn,
@@ -174,14 +178,25 @@ impl Blow {
                 };
                 return [[r, g, b, 0.8], [u, v, w, f32::from(bits as u8)]];
             }
-            // The shader has their colours.
-            Hit::Earth => return [[1.; 4], [1., 1., 1., f32::from(Bits::Earth as u8)]],
+            Hit::Earth { .. } => {
+                return [
+                    [0.53, 0.358, 0.193, 1.],
+                    [0.38, 0.226, 0.11, f32::from(Bits::Earth as u8)],
+                ];
+            }
+            Hit::Wall => {
+                return [
+                    [0.98, 0.90, 0.78, 1.],
+                    [0.56, 0.51, 0.43, f32::from(Bits::Earth as u8)],
+                ];
+            }
+            // The shader has its colours.
             Hit::Water => return [[1.; 4], [1., 1., 1., f32::from(Bits::Spray as u8)]],
             Hit::Burn => {
                 return [
                     [0.30, 0.29, 0.28, 0.75],
                     [1., 1., 1., f32::from(Bits::Sparks as u8)],
-                ]
+                ];
             }
         };
         let ([r, g, b], thick, [u, v, w], bits) = match of {
@@ -414,6 +429,8 @@ pub(super) struct Ruin {
     light: Vec<Light>,
     pub damage: Vec<u8>,
     standing: Vec<Piece>,
+    /// Where a house is tried out, and nothing else shows.
+    lot: Option<Area>,
     quarters: Vec<Quarter>,
     litter: Lies,
     overgrowth: Option<overgrowth::Overgrowth>,
@@ -565,6 +582,7 @@ impl Ruin {
             ground,
             quarters: Quarter::all(&plan),
             standing,
+            lot: None,
             beside: plan.neighbours(),
             dry: vec![1.; plan.halls.len()],
             light: plan
@@ -593,16 +611,21 @@ impl Ruin {
     }
 
     /// How much of what was built in an area still stands, from 0 to 1.
-    pub fn left(&self, [lo, hi]: Area) -> f32 {
-        let there = |seat: &Seat| {
-            let ends = self.plan.box_of(seat);
-            (0..2).all(|k| (lo[k]..hi[k]).contains(&(0.5 * (ends[0][k] + ends[1][k]))))
-        };
+    pub fn left(&self, area: Area) -> f32 {
+        let there = |seat: &Seat| within(&self.plan, seat, &area);
         let seats = self.plan.seats.iter().filter(|seat| there(seat));
         let built: usize = seats.map(|seat| seat.cells.count()).sum();
         let standing = self.standing.iter().filter(|p| there(p.seat(&self.plan)));
         let standing: usize = standing.map(|piece| piece.cells.count()).sum();
         standing as f32 / built.max(1) as f32
+    }
+
+    /// Show nothing in this area, or everything again.
+    pub fn give_way(&mut self, lot: Option<Area>) {
+        if self.lot != lot {
+            self.lot = lot;
+            self.quarters.iter_mut().for_each(|q| q.spoil(|_| true));
+        }
     }
 
     /// Whether all that stands was drawn at least once.
@@ -640,7 +663,12 @@ impl Ruin {
         if let (Some(overgrowth), Some((plants, season))) = (&mut self.overgrowth, plants) {
             overgrowth.mend(gpu, parent, plants, season, &self.standing, eye)?;
         }
-        let (plan, standing) = (&self.plan, &self.standing);
+        let plan = &self.plan;
+        let shown: Option<Vec<_>> = self.lot.as_ref().map(|lot| {
+            let away = |p: &&Piece| !within(plan, p.seat(plan), lot);
+            self.standing.iter().filter(away).copied().collect()
+        });
+        let standing = shown.as_ref().unwrap_or(&self.standing);
         let add = |skin: &mut Skin, place, range| {
             skin.add_part(plan, &self.beside, standing, place, range);
         };
@@ -710,9 +738,14 @@ impl Ruin {
         }
         let seats = self.standing.iter().map(|p| p.seat(&self.plan));
         let fires = self.plan.fires(seats).into_iter();
-        let bowls = fires.map(|([x, y, z], radius)| FireBowl {
+        let coals: Vec<_> = (self.plan.seats.iter())
+            .filter(|seat| seat.is_warm() && !seat.burns())
+            .map(|seat| self.plan.box_of(seat).map(|[x, y, _]| [x, y]))
+            .collect();
+        let bowls = fires.map(|([x, y, z], radius)| fire::FireBowl {
             origin: [x, z, y],
             radius,
+            rim: coals.iter().any(|area| holds(area, [x, y], 0.)),
         });
         let bowls: Vec<_> = bowls.collect();
         if self.hearths.bowls != bowls {
@@ -749,7 +782,10 @@ impl Ruin {
     /// Corners of all faces of what stands and does not burn, across from the first
     /// one last. Like those of its mesh they are along x, up and along y.
     pub fn faces(&self) -> impl Iterator<Item = [V3; 4]> + '_ {
-        let cold = self.standing.iter().filter(|p| !p.seat(&self.plan).burns());
+        let cold = self
+            .standing
+            .iter()
+            .filter(|p| !p.seat(&self.plan).is_warm());
         let sides = cold.flat_map(|p| p.sides(&self.plan));
         sides.map(|side| side.map(|[x, y, z]| [x, z, y]))
     }
@@ -989,6 +1025,12 @@ impl Ruin {
     }
 }
 
+/// Whether the middle of a seat is over an area.
+fn within(plan: &Plan, seat: &Seat, area: &Area) -> bool {
+    let [a, b] = plan.box_of(seat);
+    holds(area, [0, 1].map(|k| 0.5 * (a[k] + b[k])), 0.)
+}
+
 /// Whether a point lies in a rectangle, or no further than a `radius` beside it.
 fn holds([lo, hi]: &Area, at: [f32; 2], radius: f32) -> bool {
     (0..2).all(|k| (lo[k] - radius..hi[k] + radius).contains(&at[k]))
@@ -1020,8 +1062,8 @@ const PUFFS: usize = 28;
 pub(super) struct Dust {
     pub(super) material: Arc<Material>,
     cards: Arc<BufferGeometry>,
-    /// Oldest first, with when they are gone.
-    puffs: std::collections::VecDeque<(Object3D, f32)>,
+    /// With when they are gone, and how large they are.
+    puffs: Vec<(Object3D, f32, f32)>,
     count: u32,
 }
 
@@ -1064,7 +1106,7 @@ impl Dust {
         Ok(Self {
             material: Arc::new(Material::Basic(mat)),
             cards: Arc::new(cards),
-            puffs: std::collections::VecDeque::new(),
+            puffs: Vec::new(),
             count: 0,
         })
     }
@@ -1078,13 +1120,18 @@ impl Dust {
         now: f32,
         ground: impl Fn(f32, f32) -> f32,
     ) -> Result<(), String> {
-        // A collapse is one cloud: only a few of its blows are drawn.
-        for blow in blows.iter().step_by(blows.len().div_ceil(8).max(1)) {
+        // A collapse is one cloud: only the largest of its blows are drawn,
+        // and they never take the place of a larger one.
+        let mut blows: Vec<_> = blows.iter().collect();
+        blows.sort_by(|a, b| b.size.total_cmp(&a.size));
+        for blow in blows.into_iter().take(8) {
             if self.puffs.len() >= PUFFS {
-                if let Some((old, _)) = self.puffs.pop_front() {
-                    // Its room may be gone, and it with that.
-                    let _ = gpu.scene_mut().dispose(old);
-                }
+                self.puffs.sort_by(|a, b| b.2.total_cmp(&a.2));
+                let Some((old, ..)) = self.puffs.pop_if(|p| p.2 <= blow.size) else {
+                    break;
+                };
+                // Its room may be gone, and it with that.
+                let _ = gpu.scene_mut().dispose(old);
             }
             self.count += 1;
             let [x, y, z] = blow.at;
@@ -1103,6 +1150,9 @@ impl Dust {
             };
             uniforms[1] = [nx, nz, ny, rises];
             [uniforms[2], uniforms[3]] = blow.looks();
+            if let Hit::Earth { ceiling: Some(lid) } = blow.of {
+                uniforms[4] = [lid - z, lid, 0., 0.];
+            }
             let node = gpu
                 .spawn_with_material(room, Arc::clone(&self.cards), material, Default::default())
                 .map_err(|e| e.to_string())?;
@@ -1113,13 +1163,13 @@ impl Dust {
             item.receive_shadow = true;
             item.render_order = 14;
             let gone = now + blow.after + blow.lasts();
-            self.puffs.push_back((node, gone));
+            self.puffs.push((node, gone, blow.size));
         }
         Ok(())
     }
 
     pub fn settle(&mut self, gpu: &mut GpuApp, now: f32) {
-        self.puffs.retain(|&(old, gone)| {
+        self.puffs.retain(|&(old, gone, _)| {
             if gone < now {
                 let _ = gpu.scene_mut().dispose(old);
             }

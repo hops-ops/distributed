@@ -7,6 +7,7 @@ import { Vector3, Vector4 } from '@babylonjs/core/Maths/math.vector';
 import { CreateBox } from '@babylonjs/core/Meshes/Builders/boxBuilder';
 import type { Scene } from '@babylonjs/core/scene';
 import { panorama } from './fallback-panorama.ts';
+import { seasons } from './sky-settings.ts';
 
 interface Clock {
 	hour(): number;
@@ -65,10 +66,10 @@ export class HabitatSky {
 	constructor(scene: Scene, Native: NativeSky, params: URLSearchParams) {
 		this.scene = scene;
 		const hour = Number(params.get('hour') ?? 17.95);
-		const season = ['spring', 'summer', 'autumn', 'winter'].indexOf(params.get('season') ?? '');
+		const season = seasons.indexOf(params.get('season') ?? '');
 		const rate = Number(params.get('rate'));
 		this.flashes = params.get('flashes') !== '0';
-		this.clock = new Native(hour >= 0 && hour < 24 ? hour : 17.95, season < 0 ? 0.25 : season / 4, Number.isFinite(rate) ? rate : 0);
+		this.clock = new Native(hour >= 0 && hour < 24 ? hour : 17.95, season >= 0 && season < 4 ? season / 4 : 0.25, Number.isFinite(rate) ? rate : 0);
 		scene.onDisposeObservable.addOnce(() => this.clock.free());
 		this.air = this.map(this.clock.daylight(), 40, 45 * 16, Constants.TEXTUREFORMAT_RGBA);
 		this.clouds = this.map(this.clock.cover(), 256, 256, Constants.TEXTUREFORMAT_RG);

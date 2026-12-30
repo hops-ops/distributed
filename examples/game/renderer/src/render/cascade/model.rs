@@ -886,53 +886,65 @@ fn brash_shard(
     key: u32,
 ) {
     let phase = unit(key ^ 0x1738);
-    let angle = unit(key ^ 0x9217) * TAU;
-    let count = 4 + (unit(key ^ 0x5519) * 3.) as usize;
-    let stretch = 0.55 + 0.40 * unit(key ^ 0x9421);
+    let (sin, cos) = (unit(key ^ 0x9217) * TAU).sin_cos();
+    let count = 6 + (radius * 7.) as usize;
+    let stretch = 0.62 + 0.38 * unit(key ^ 0x9421);
+    // Straight where it broke, with corners that have been knocked off.
     let polygon: Vec<_> = (0..count)
         .map(|i| {
-            let v = TAU * (i as f32 + 0.16 * unit(key ^ (i as u32 * 0x13a1))) / count as f32;
-            let r = radius * (0.75 + 0.25 * unit(key ^ (i as u32 * 0x2151)));
+            let v = TAU * (i as f32 + 0.6 * unit(key ^ (i as u32 * 0x13a1))) / count as f32;
+            let r = radius * (0.74 + 0.26 * unit(key ^ (i as u32 * 0x2151)));
             let [x, z] = [r * v.cos(), r * v.sin() * stretch];
-            [
-                centre[0] + x * angle.cos() - z * angle.sin(),
-                centre[1] + x * angle.sin() + z * angle.cos(),
-            ]
+            [x * cos - z * sin, x * sin + z * cos]
         })
         .collect();
-    if polygon.iter().any(|&p| !surface.wet(p)) {
+    let at = |p: [f32; 2]| [centre[0] + p[0], centre[1] + p[1]];
+    if polygon.iter().any(|&p| !surface.wet(at(p))) {
         return;
     }
-    let tilt = (unit(key ^ 0x718f) - 0.5) * 0.88;
-    let axis = [angle.cos(), angle.sin()];
-    let colour = [0.42 + 0.54 * unit(key ^ 0xa17f), unit(key ^ 0x49a0), 0.25];
-    let depth = 0.025 + radius * 0.17;
-    let height = water(surface.field, centre) + 0.036;
-    let along = |p: [f32; 2]| (p[0] - centre[0]) * axis[0] + (p[1] - centre[1]) * axis[1];
-    let vertex = |mesh: &mut Geometry, p: [f32; 2], low: f32, colour| {
-        let slope = along(p);
+    // It lies flat, a tenth of it above the water, and the snow on it.
+    let depth = 0.030 + radius * 0.17;
+    let top = water(surface.field, centre) + 0.014 + 0.16 * depth;
+    let tilt = (unit(key ^ 0x718f) - 0.5) * 0.03 / (radius + 0.15);
+    let tone = unit(key ^ 0xa17f);
+    let mut vertex = |p: [f32; 2], wide: f32, high: f32, rim: f32| {
+        let p = p.map(|v| v * wide);
+        let along = p[0] * cos + p[1] * sin;
         mesh.vertex(
-            point(p, height + slope * tilt - low),
-            [BRASH_UV + phase, slope],
-            colour,
+            point(at(p), top + along * tilt - (1. - high) * depth),
+            [BRASH_UV + phase, along],
+            [tone, high, rim],
         )
     };
-    let start = mesh.positions.len() as u32 / 3;
-    for &p in &polygon {
-        vertex(mesh, p, 0., colour);
+    let first = vertex([0.; 2], 0., 1., 0.);
+    // Worn round above, undercut at the water, and with a foot below it.
+    let rings = [
+        (0.86, 1., 0.45),
+        (0.97, 0.90, 0.8),
+        (0.95, 0.72, 1.),
+        (1., 0.45, 1.),
+        (0.8, 0., 1.),
+    ];
+    for (wide, high, rim) in rings {
+        for &p in &polygon {
+            vertex(p, wide, high, rim);
+        }
     }
-    for i in 1..count as u32 - 1 {
-        mesh.indices.extend([start, start + i + 1, start + i]);
-    }
-    for i in 0..count {
-        let a = polygon[i];
-        let b = polygon[(i + 1) % count];
-        let side = [colour[0], colour[1], 0.75];
-        let a0 = vertex(mesh, a, 0., side);
-        let b0 = vertex(mesh, b, 0., side);
-        let b1 = vertex(mesh, b, depth, side);
-        let a1 = vertex(mesh, a, depth, side);
-        mesh.quad(a0, b0, b1, a1);
+    let last = vertex([0.; 2], 0., 0., 1.);
+    let n = count as u32;
+    let ring = |row: u32, i: u32| first + 1 + row * n + i % n;
+    for i in 0..n {
+        mesh.indices.extend([first, ring(0, i + 1), ring(0, i)]);
+        for row in 0..rings.len() as u32 - 1 {
+            mesh.quad(
+                ring(row, i),
+                ring(row, i + 1),
+                ring(row + 1, i + 1),
+                ring(row + 1, i),
+            );
+        }
+        let row = rings.len() as u32 - 1;
+        mesh.indices.extend([last, ring(row, i), ring(row, i + 1)]);
     }
 }
 
@@ -1002,10 +1014,15 @@ fn brash(mesh: &mut Geometry, ctx: &PitRoomContext, surface: &IceSurface<'_>) {
 /// Where a sheet ends it has broken up, and the pieces drift beside it, fewer farther out.
 fn drifting_floes(mesh: &mut Geometry, ctx: &PitRoomContext, surface: &IceSurface<'_>) {
     let n = ROOM_SIZE as i32;
-    for (x, z) in (0..n).flat_map(|z| (0..n).map(move |x| (x, z))) {
+    let piece = |x: i32, z: i32| {
         let world = |room: i32, i: i32| room.wrapping_mul(n).wrapping_add(i);
         let key = grid::mix(ctx.seed, 0xf10e, world(ctx.x, x), world(ctx.y, z));
         let p = [(x, 0x3a71), (z, 0x90d3)].map(|(i, salt)| i as f32 + unit(key ^ salt) - HALF);
+        let big = unit(key ^ 0x51c3);
+        (key, p, 0.12 + 0.72 * big * big)
+    };
+    for (x, z) in (0..n).flat_map(|z| (0..n).map(move |x| (x, z))) {
+        let (key, p, wanted) = piece(x, z);
         if surface.state.at(p) >= ICE_EDGE {
             continue;
         }
@@ -1015,8 +1032,15 @@ fn drifting_floes(mesh: &mut Geometry, ctx: &PitRoomContext, surface: &IceSurfac
             surface.state.at([p[0] + far * cos, p[1] + far * sin])
         });
         if around.sum::<f32>() / 8. > 0.03 + 0.6 * unit(key ^ 0x6b1d) {
-            let big = unit(key ^ 0x51c3);
-            brash_shard(mesh, surface, p, 0.12 + 0.62 * big * big, key);
+            // They have pushed each other aside.
+            let room = (0..25).filter(|k| *k != 12).map(|k| {
+                let (_, other, size) = piece(x + k % 5 - 2, z + k / 5 - 2);
+                distance(p, other) * wanted / (wanted + size)
+            });
+            let radius = room.fold(wanted, f32::min);
+            if radius > 0.05 {
+                brash_shard(mesh, surface, p, radius, key);
+            }
         }
     }
 }

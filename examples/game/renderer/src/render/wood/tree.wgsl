@@ -69,24 +69,58 @@ fn furrowed(q:vec3<f32>,pigment:vec3<f32>,near:f32)->Bark{
     let color=mean*mix(vec3(.26,.22,.19),vec3(1.36),top*(.62+.42*grain))*(.88+.24*ridge.y);
     return Bark(mix(mean,color,near),(.020*crest-.005*crack*crest+.004*grain)*near);
 }
-// Thin scales over one another, `fine` of them to a metre: the finer, the shallower
-// the joints.
-fn scaly(q:vec3<f32>,pigment:vec3<f32>,near:f32,fine:vec3<f32>)->Bark{
+// The old bark of a pine: long plates with deep cracks between them. Each is made of thin
+// layers that have come off to a different depth, like the pieces of a puzzle.
+fn plated(q:vec3<f32>,pigment:vec3<f32>,near:f32)->Bark{
+    if near<=0. {return Bark(pigment*.62,0.);}
+    let grain=stone_noise(q*vec3(1.,.7,1.),4200.);
+    let bend=vec3(stone_noise(q,330.),stone_noise(q+3.,330.),stone_noise(q+7.,330.))-.5;
+    let rag=stone_noise(q+11.,1500.)-.5;
+    let plate=plates(q*vec3(12.,5.,12.)+1.1*bend+.22*rag);
+    let crack=smoothstep(.02,.17,plate.x+.10*(grain-.5));
+    // The layers step down to the cracks.
+    let depth=3.2*min(plate.x,.8)+2.6*stone_noise(q*vec3(1.,.7,1.)+plate.y*9.,520.)+.9*rag+.25*(grain-.5);
+    let layer=floor(depth);
+    let on=depth-layer;
+    let lip=1.-smoothstep(.0,.16,on);
+    let own=fract(sin(layer*12.9898+plate.y*78.233)*43758.547);
+    // Where a layer came off lately, the bark is still rusty.
+    let tone=mix(vec3(.92,.98,1.02),vec3(1.16,1.00,.86),smoothstep(.45,.95,own));
+    let color=pigment*mix(vec3(.24,.19,.16),tone*(.62+.60*grain)*(1.-.52*lip)*(.86+.22*on),crack);
+    return Bark(mix(pigment*.62,color,near),(.016*crack+.0016*min(depth,5.)*crack+.002*grain)*near);
+}
+// The old bark of a spruce comes off in thin round scales that lie over one another and
+// curl at the rim: grey above, and redder the deeper they lie.
+fn flaky(q:vec3<f32>,pigment:vec3<f32>,near:f32)->Bark{
     if near<=0. {return Bark(pigment*.85,0.);}
-    let grain=stone_noise(q,2600.);
-    let layer=stone_noise(q*vec3(1.,.7,1.)+7.,900.);
-    let bend=1.3*stone_noise(q,420.)-.65;
-    let rag=stone_noise(q*vec3(1.,.6,1.)+11.,1300.)-.5;
-    let plate=plates(q*fine+vec3(bend+.35*rag,.5*bend+.6*rag,.35*rag-bend));
-    // Joints are wide in some places and closed in others, and rusty inside.
-    let open=stone_noise(q*vec3(1.,.4,1.)+3.,170.);
-    let flat_=smoothstep(.0,.02+.40*open*open,plate.x+.16*(grain-.40));
-    let flake=smoothstep(.44,.50,layer)+smoothstep(.62,.66,layer);
-    // Where scales came off lately, the bark is still orange.
-    let fresh=smoothstep(.74,.90,plate.y+.5*(layer-.5));
-    let color=pigment*mix(vec3(.50,.40,.34)*(.4+.02*fine.x),mix(vec3(1.),vec3(1.06,.95,.86),fresh),flat_)
-        *(.56+.20*flake+.30*grain)*(.80+.45*plate.y);
-    return Bark(mix(pigment*.85,color,near),((.006+.005*plate.y)*flat_+.002*flake+.003*grain)*near);
+    let bend=vec3(stone_noise(q,900.),stone_noise(q+3.,900.),stone_noise(q+7.,900.))-.5;
+    let p=q*vec3(44.,36.,44.)+1.1*bend;
+    // They break off along ragged lines.
+    let crumb=stone_noise(q+11.,16000.);
+    let rag=.62*(stone_noise(q,5200.)-.5)+.24*(crumb-.5);
+    let corner=floor(p-.5);
+    // How far inside of each scale this is, and how high that lies.
+    var scales:array<vec2<f32>,8>;
+    var top=vec2(.3,0.);
+    for(var k=0;k<8;k++){
+        let one=corner+vec3(f32(k&1),f32((k>>1u)&1),f32(k>>2u));
+        let r=stone_cell(one,4096.);
+        // None reaches further than the cells that are looked at.
+        let away=abs(p-one-.5);
+        scales[k]=vec2(min(.70+.30*r.x+rag*(.6+.8*r.z)-length(p-one-.5-.6*(r-.5)),1.-max(away.x,max(away.y,away.z))),r.y);
+        if scales[k].x>0. && r.y>top.y {top=scales[k];}
+    }
+    var gap=1.;
+    for(var k=0;k<8;k++){if scales[k].y>top.y {gap=min(gap,-scales[k].x);}}
+    // Each has thin layers of its own.
+    let layer=stone_noise(q*vec3(1.,.6,1.)+top.y*9.,3600.);
+    let step_=smoothstep(.52,.56,layer);
+    let shade=1.-.70*exp(-gap*7.);
+    let rim=smoothstep(.10,.0,top.x);
+    let deep=smoothstep(.60,.05,top.y+.35*(layer-.5));
+    let color=mix(pigment*mix(1.05,1.30,step_),pigment*vec3(1.00,.74,.56),deep)
+        *(.55+.65*crumb)*(1.+.18*rim)*shade*(.72+.50*stone_noise(q,340.));
+    return Bark(mix(pigment*.85,color,near),(.009*top.y+.002*step_+.002*rim+.003*crumb)*near);
 }
 // White skin with thin dark lines across, black and torn at the foot.
 fn papery(q:vec3<f32>,height:f32,pigment:vec3<f32>,near:f32)->Bark{
@@ -105,6 +139,19 @@ fn uphill(v:f32,uv:vec2<f32>)->vec2<f32>{
     let det=x.x*y.y-x.y*y.x;
     return vec2(g.x*y.y-g.y*x.y,g.y*x.x-g.x*y.x)/select(det,1.e-9,abs(det)<1.e-9);
 }
+// So much snow is still on a conifer here. What slides off a bough strips the ones below it
+// as well, the less the deeper.
+fn laden(q:vec3<f32>)->f32{
+    var left=1.;
+    for(var k=2;k<FALLS && u.custom[k].w>0.;k+=2){
+        let at=beside(q,k);
+        let below=max(-at.z,0.);
+        let since=u.custom[k].w-.5*abs(at.x-.75)-.35*sqrt(below);
+        left*=1.-u.custom[k+1].w*smoothstep(0.,.15,since)*(1.-smoothstep(.8,1.3,at.y))
+            *(1.-smoothstep(.25,.45,at.z))*(1.-smoothstep(.4,3.2,below));
+    }
+    return left;
+}
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let pigment=shadow_payload(s).xyz;
     let q=s.local_position;
@@ -115,7 +162,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let steps=vec2(length(dpdx(s.uv)*chart),length(dpdy(s.uv)*chart));
     let fine=max(steps.x,steps.y);
     let dither=fract(52.982*fract(dot(s.clip.xy,vec2(.06711,.005838))));
-    let deposits=deposition(s.position);
+    var deposits=deposition(s.position);
     bark=s.uv.y<0.;
     blade=vec3(0.);
     crown=vec3(s.local_position.xz-s.uv2,s.local_position.y-s.uv1.x).xzy;
@@ -135,8 +182,16 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         var skin:Bark;
         switch kind {
             case 3: {skin=papery(q,height,pigment,near);}
-            case 6: {skin=scaly(q,mix(pigment,pigment*vec3(1.50,1.27,.95),smoothstep(2.5,5.5,height)),near,vec3(12.,4.5,12.));}
-            case 7: {skin=scaly(q,pigment,near,vec3(52.,44.,52.));}
+            case 6: {
+                // High up it is thin, orange, and peels like paper.
+                let young=smoothstep(.42,.58,(height-1.5)*.18+.7*(stone_noise(q,90.)-.5)+.2*(stone_noise(q,900.)-.5));
+                if young<1. {skin=plated(q,pigment,near);}
+                if young>0. {
+                    let thin=flaky(q*vec3(.62,.40,.62),pigment*vec3(1.42,1.12,.82),near);
+                    skin=Bark(mix(skin.color,thin.color,young),mix(skin.relief,thin.relief,young));
+                }
+            }
+            case 7: {skin=flaky(q,pigment,near);}
             default: {skin=furrowed(q,pigment,near);}
         }
         let grain=stone_noise(q*vec3(1.,.4,1.),1700.);
@@ -144,7 +199,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         // None is left on charred bark.
         let moss=smoothstep(.50,.74,damp+.18*(grain-.5))*smoothstep(.03,.08,pigment.g);
         // Cork is made of fibres. The white skin of a birch is smooth.
-        let fibre=(stone_noise(q*vec3(1.,.4,1.),9000.)-.5)*(1.-smoothstep(1.5,4.5,away))*select(1.,.2,kind==3);
+        let fibre=(stone_noise(q*vec3(1.,.4,1.),9000.)-.5)*(1.-smoothstep(1.5,4.5,away))*select(1.,.2,kind==3 || kind==7);
         color=mix(skin.color*(1.+.9*fibre),mix(vec3(.060,.085,.024),vec3(.230,.290,.080),grain),moss*.85);
         relief=skin.relief+.018*moss*grain*near+.003*fibre;
     } else {
@@ -160,6 +215,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         // On a conifer it bends the boughs down under thick pads, out of which some
         // needles look at the rim. On ivy, which stands upright, none stays.
         if deposits.x>0. && !bare(kind) && kind!=CREEPER {
+            deposits.x*=laden(q);
             let lump=.62*stone_noise(q,95.)+.38*stone_noise(q,330.)+.45*(over-.6)-.10*leaf.tone;
             pad=smoothstep(.50,.54,(lump+.04)*min(1.,2.*deposits.x))*step(0.,over);
             relief=.10*smoothstep(.50,.95,lump);

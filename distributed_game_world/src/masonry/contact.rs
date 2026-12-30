@@ -1,7 +1,9 @@
 //! Where pieces touch, and the joints there.
 use super::Material::Oak;
 use super::{
-    cross, dot, material::PAPER, turned, Bond, Breaks, Piece, Plan, Seat, GROUND, MORTAR, NEAR, V3,
+    cross, dot,
+    material::{DRY, PAPER},
+    turned, Bond, Breaks, Piece, Plan, Seat, GROUND, MORTAR, NEAR, V3,
 };
 
 /// What is between two pieces that touch, or below one on the ground.
@@ -53,9 +55,11 @@ const GAP: f32 = 0.035;
 /// The joint between two pieces, if they touch and something holds them.
 pub(super) fn between(plan: &Plan, of: [&Piece; 2], places: [u16; 2]) -> Option<Joint> {
     let seats = of.map(|p| p.seat(plan));
-    // Parts of one stone have a crack between them. In a sheet paper goes over it.
     let cracked = of[0].seat == of[1].seat;
-    if cracked && seats[0].breaks() != Breaks::Crumbles || !near(plan, seats[0], seats[1]) {
+    let breaks = seats[0].breaks();
+    if cracked && !matches!(breaks, Breaks::Crumbles | Breaks::Chunks)
+        || !near(plan, seats[0], seats[1])
+    {
         return None;
     }
     let same = seats[0].frame == seats[1].frame;
@@ -92,15 +96,16 @@ pub(super) fn between(plan: &Plan, of: [&Piece; 2], places: [u16; 2]) -> Option<
     let [a, b] = seats.map(|s| plan.along(s, s.long()));
     let same = dot(a, b).abs() > 0.9;
     let oak = seats.iter().all(|s| s.material == Oak);
-    let bond = if cracked {
-        &PAPER
-    } else {
-        Bond::between(
-            seats[0],
-            seats[1],
-            joint.axes[0][2].abs() > 0.7,
-            oak && same && dot(a, joint.axes[0]).abs() < 0.7,
-        )?
+    let on_top = joint.axes[0][2].abs() > 0.7;
+    let bond = match breaks {
+        // Paper goes over the crack in a sheet. The upper part of a stone stays on
+        // the lower one.
+        Breaks::Crumbles if cracked => &PAPER,
+        _ if cracked => on_top.then_some(&DRY)?,
+        _ => {
+            let side_by_side = oak && same && dot(a, joint.axes[0]).abs() < 0.7;
+            Bond::between(seats[0], seats[1], on_top, side_by_side)?
+        }
     };
     let [a, b] = of.map(|p| p.center(plan)[2]);
     Some(Joint {

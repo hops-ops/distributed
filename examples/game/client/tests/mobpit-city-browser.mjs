@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
-import { startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { compactAdapter, picture, startBrowserPit } from './helpers/webgpu-browser.mjs';
 import { enter, market, walk } from './helpers/coppercross.mjs';
 
 test('a loose stone in the grid follows its joint in both directions', { timeout: 90_000 }, async () => {
@@ -139,29 +139,43 @@ test('Coppercross shares a new entrance, upstairs route and collapse with a late
 	}
 });
 
-test('the market material switch follows the GPU upload and survives a renderer replacement', { timeout: 90_000 }, async () => {
+test('compact terrain keeps the street snowy and the Guild Hall rug visible', { timeout: 120_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await enter(h, 'Stonework', market, undefined, { s6k: '1' });
-		const toggle = page.locator('input[name=synth6k]');
-		const uploaded = enabled => page.waitForFunction(enabled => {
-			const { renderer, synth6k } = window.mobpit;
-			const texture = JSON.parse(renderer.synth6kStats());
-			const shown = synth6k();
-			return texture.uploaded && shown.uploaded && texture.format === shown.format &&
-				texture.vram === shown.decodedVram && texture.enabled === enabled && shown.enabled === enabled;
-		}, enabled);
-		await uploaded(true);
-		await page.keyboard.press('KeyB');
-		await page.locator('#land-tab').click();
-		assert.ok(await toggle.isChecked());
-		await toggle.uncheck();
-		await uploaded(false);
-		await page.evaluate(() => window.mobpit.remountRenderer());
-		await uploaded(false);
-		assert.equal(await toggle.isChecked(), false);
-		await toggle.check();
-		await uploaded(true);
+		const { page, errors } = await enter(h, 'SnowVisitor', market, compactAdapter,
+			{ season: 'winter', weather: 'snow', hour: '13' });
+		// Measure the ground around the visitor's feet, clear of labels and the HUD.
+		// A dry rug material is insufficient if the snow mesh rises through it.
+		const floor = async () => {
+			await page.evaluate(() => window.mobpit.renderer.setCamera(-Math.PI / 2, 0.93, 3.6));
+			const { width, height } = page.viewportSize();
+			const clip = { x: width * 0.28, y: height * 0.55, width: width * 0.44, height: height * 0.23 };
+			const image = await picture(page, { clip });
+			return page.evaluate(async png => {
+				const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+				const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+				const { width, height } = bitmap;
+				const ctx = new OffscreenCanvas(width, height).getContext('2d');
+				ctx.drawImage(bitmap, 0, 0);
+				bitmap.close();
+				const pixels = ctx.getImageData(0, 0, width, height).data;
+				let snow = 0, rug = 0;
+				for (let i = 0; i < pixels.length; i += 4) {
+					const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+					if (r > 150 && g > 155 && b > 160 && b >= r - 8) snow++;
+					if (r > 80 && r > 1.8 * Math.max(g, b)) rug++;
+				}
+				return { snow: snow / (width * height), rug: rug / (width * height) };
+			}, image.toString('base64'));
+		};
+		await walk(page, 11, 2);
+		const outside = await floor();
+		assert.ok(outside.snow > 0.4, JSON.stringify(outside));
+		await walk(page, 11, 4.23);
+		await page.waitForFunction(() => window.mobpit.renderer.streetPose()[12] > 0);
+		await walk(page, 11, 8);
+		const inside = await floor();
+		assert.ok(inside.snow < 0.1 && inside.rug > 0.15, JSON.stringify(inside));
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();

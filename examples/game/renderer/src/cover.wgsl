@@ -22,6 +22,29 @@ fn organ_id(s:VertexOut)->i32 {return i32(plant_tag(s)&7u);}
 
 // The body of a clipped hedge, as a shape of leaves.
 const BODY:i32=13;
+// A cobble. Its number tells what rock it is, and its chart how the layers in it lean.
+const STONE:i32=28;
+// Driftwood. The sea has taken its bark, and the sun has bleached it.
+const DRIFT:i32=29;
+// At a place around it and along it, where a pixel is so `fine` a part of the way around:
+// how light the grain is, how much a crack takes away, and how high the grain stands.
+fn driftwood(at:vec2<f32>,key:f32,fine:f32)->vec3<f32>{
+    var p=at*vec2(24.,5.)+key*vec2(31.,17.);
+    p.x+=1.6*sin(at.y*3.+key*20.);
+    var knot=0.;
+    for(var k=0;k<2;k++){
+        // The grain runs around each knot.
+        let d=(at-vec2(.25+.5*fract(key*(7.+f32(k)*4.)),.15+.7*fract(key*(13.+f32(k)*5.))))*vec2(8.,5.);
+        let near=exp(-dot(d,d)*2.);
+        p.x+=5.*d.x*near;
+        knot=max(knot,smoothstep(.70,.86,near));
+    }
+    // Fibres thinner than a pixel would crawl.
+    let keep=1.-smoothstep(vec3(.25),vec3(.7),fine*vec3(24.,74.,192.));
+    let fibre=(vec3(leaf_noise(p*vec2(1.,.35)),leaf_noise(p*vec2(3.1,.5)+7.),leaf_noise(p*vec2(8.,.9)+3.))-.5)*keep;
+    let split=smoothstep(.62,.74,leaf_noise(p*vec2(1.3,.3)+19.))*(1.-smoothstep(.05,.16,abs(fract(p.x*.8)-.5)))*keep.y;
+    return vec3(.5+dot(fibre,vec3(.75,.55,.40)*(1.-.5*knot)),max(split,.8*knot),.0022*fibre.x+.0007*fibre.y-.0030*split);
+}
 fn floating_chart(position:vec3<f32>, phase:f32)->vec2<f32>{
     let slot=u32(floor(phase));
     return vec2(f32(slot%32u),f32(slot/32u))+(position.xz+20.)/40.;
@@ -160,12 +183,31 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     leaf_relief=0.;
     // Those of box and privet shine.
     leaf_rough=select(.62,select(.40,.44,shape==IVY),shape==12 || shape==IVY); leaf_thin=select(1.,.55,shape==IVY);
-    if carved {
+    var lain=normalize(s.normal);
+    if shape==STONE {
+        let kind=u32(at.x)&3u;
+        let rock=rolled_stone(s.local_position,vec2(f32(kind&1u),f32(kind>>1u)),s.local_normal,sqrt(length(cross(vx,vy)))/.0013,deposition(s.position).y,chart);
+        skin=vec4(rock.color,1.);
+        lain=normalize(lain+(u.view*vec4((rock.tilt-rock.grit)*vec3(1.,1.,-1.),0.)).xyz);
+        leaf_relief=rock.relief; leaf_rough=rock.rough; leaf_thin=0.;
+    } else if shape==DRIFT {
+        let wood=driftwood(chart,leaf_hash(vec2(at.x,5.)),.5*max(length(dx),length(dy)));
+        let wet=max(deposition(s.position).y,.0);
+        skin=vec4(mix(vec3(.235,.195,.155),vec3(.575,.535,.470),smoothstep(.2,.8,wood.x))*(1.-.75*wood.y)*(1.-.4*wet),1.);
+        leaf_relief=wood.z; leaf_rough=.85-.3*wet; leaf_thin=0.;
+    } else if shape==SHELL {
+        let shell=shell_skin(i32(at.x),s.uv.x,chart,max(length(dx),length(dy)));
+        let wet=max(deposition(s.position).y,0.);
+        skin=vec4(shell.color*(1.-.35*wet),shell.cover);
+        leaf_relief=shell.relief; leaf_rough=shell.rough*(1.-.5*wet); leaf_thin=0.;
+    } else if carved {
         let fine=max(length(dx),length(dy));
         if shape>BODY && shape!=IVY {
             let half=length(vx*dy.y-vy*dx.y)/max(abs(area),1.e-9);
             let facing=abs(dot(normalize(s.normal),normalize(s.view_position)));
-            let pond=pond_skin(shape,base.rgb,p,leaf_hash(vec2(at.x,round(s.uv.x*37.))),fine,half,facing,fragment_front);
+            let key=leaf_hash(vec2(at.x,round(s.uv.x*37.)));
+            var pond:PondSkin;
+            if shape>=KELP {pond=sea_skin(shape,base.rgb,p,key,fine,half);} else {pond=pond_skin(shape,base.rgb,p,key,fine,half,facing,fragment_front);}
             skin=pond.color; leaf_relief=pond.relief; leaf_rough=pond.rough; leaf_thin=pond.thin;
         } else {
             skin=leaf_skin(s,shape,base.rgb,p,at.x,fine,size);
@@ -174,7 +216,7 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     }
     let high=leaf_noise(s.local_position.xz*13.);
     if shape==BODY {leaf_relief=.035*high+.010*leaf_noise(s.local_position.xz*47.);}
-    leaf_normal=stone_face(normalize(s.normal),s.view_position,leaf_relief,1.);
+    leaf_normal=stone_face(lain,s.view_position,leaf_relief,1.);
     let settled=deposition(s.position);
     // On a clipped hedge it lies in lumps. Few of the leaves reach out of it.
     var lump=0.;
@@ -206,7 +248,7 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let terrestrial=select(1.,0.,s.uv.y<0.);
     let blossom=id==1;
     let pad=id==2;
-    let mineral=id==3 || id==4;
+    let mineral=id==3 || id==4 || shape>=STONE;
     let blade=!carved && (id==7 || id==0);
     let midrib=max(0.,1.-abs(chart.x-.5)*22.);
     let rim=smoothstep(.71,1.,abs(chart.x*2.-1.));
@@ -257,7 +299,7 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let wet=settled.y*.12;
     // Preserve flower, fruit, aquatic and char cues over the landscape dye.
     var leaf=skin.rgb;
-    if climate.region_stone.w>0. && terrestrial>.5 && (blade || (carved && shape!=PETAL && shape!=VELVET && shape!=WOOL) || id==5) {
+    if climate.region_stone.w>0. && terrestrial>.5 && (blade || (carved && !mineral && shape!=PETAL && shape!=VELVET && shape!=WOOL) || id==5) {
         let cue=select(climate.region_canopy.rgb,climate.region_timber.rgb,id==5);
         leaf=regional_color(leaf,cue,.60);
     }

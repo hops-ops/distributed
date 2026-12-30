@@ -40,6 +40,14 @@ closes. A timer keeps movement and save commands flowing when the browser
 delays animation callbacks. The timer and the renderer use the same input
 pacer, so a tick is sent only once.
 
+The renderer checks the canvas device each time it mounts. On a software
+adapter, [simpler materials](src/render/compact) use the same edited bed,
+shoreline, tree silhouettes and buried-plant mask as the hardware path.
+Grass has a shorter drawing distance and fewer blades. One 1024-pixel sun
+map covers the area around the player. The second close shadow map and
+the more expensive light scattering and reflections stay on hardware.
+The simulation and the network messages are identical on both paths.
+
 At a doorway, the first prediction can reuse terrain already in the renderer
 or supplied by its worker. The cache key includes the seed and both room
 coordinates. Prediction applies the latest known wall damage separately and
@@ -76,8 +84,6 @@ Both browser hosts include the license and the [world shader
 notices](../../../distributed_game_world/THIRD_PARTY_NOTICES.md).
 Keep the [Vesper credits](vesper/THIRD_PARTY_LICENSES.md), including
 the attribution for adapted 100STYLE motion, with the characters.
-The optional Synth-6K surfaces have a separate [MIT license](../client/public/synth6k/LICENSE)
-and [CC0 source list](../client/public/synth6k/PROVENANCE.md).
 Keep the [FPS lab notice](FPS-LAB-LICENSE.txt) with the renderer too.
 
 Start the game services and client from `examples/game`.
@@ -826,26 +832,74 @@ The first strips away paving and grass and exposes the soil. Cut through a
 bank or reach the water table at −2 m and the connected hollow floods.
 You can walk down into a dry cut and swim out of a deep one.
 
+**Shift + Z** fires a demolition charge at the same target. Its horizontal
+reach is about 5.3 m compared with 2.85 m for a regular charge. The room
+cuts one bowl, then settles the banks and checks which roofs still have
+support. Ice over bedrock can break even when the bed stays put.
+
+In [Old Wood](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.4.0&toward=west&season=summer&hour=15&weather=fair&grass=lush),
+holster your weapon and press **Shift + X**. Walk down the ramp, switch
+to first person with **V** and aim straight ahead. A second **Shift + X**
+extends the passage under the road. Look up and press **Z** to blow out
+a skylight, or aim uphill at the far wall and press **Shift + X** to
+cut a way out. Breaking into the river can flood the passage.
+
 [Loose earth](../server/sim/src/mobpit/earth.rs) has up to 32 layers of
-50 × 50 × 10 cm voxels. Unsupported soil settles after every impact, so
-the result is a single walkable surface without tunnels or overhangs.
-Bedrock, crags, caverns, temple floors, foundations and the two-metre
-overlap at each room edge stay solid. The room replicates runs of missing
-layers. The renderer rebuilds the bed, clips paving and vegetation, and
+50 × 50 × 10 cm voxels. Each column can retain one supported roof above
+the floor. The [simulation](../server/sim/src/mobpit/earth/gallery.rs)
+checks for overlapping rock leading back to a bank after every cut.
+Flooding or cutting away the supports can bring the roof down. The
+[mesh](src/terrain_mesh.rs), collision boxes and [third-person camera](../server/sim/src/mobpit/earth/camera.rs)
+use the same remaining spans. The room sends runs of missing layers
+with one extra byte per roofed post.
+
+Open cuts and water connections cross room boundaries. Both sides
+share the [same soil samples](../server/sim/src/mobpit/earth/border.rs)
+for two metres either side of an opening. A new report can deepen the
+floor or connect it to water. Late reports cannot refill a cut with
+soil. Tunnels stop at this strip. Bedrock, corners, crags, caverns,
+temple floors and fixed foundations stay solid.
+
+On receipt, the movement and aim caches use the authoritative soil.
+Movement also checks the replica on the first replay of a new tick
+because reconciliation runs before delta listeners. The delayed view
+of a remote player cannot put an older roof back into either cache.
+On its next frame the renderer rebuilds the bed, clips paving and vegetation, and
 surveys the new shoreline. Dust, clods and spray play only on live hits.
 Floating ice is clipped to the same shoreline. A charge can break the
 ice above it even at bedrock. In freezing weather the newly flooded
 part of a cut uses the same 44-second thaw as a broken ice plate.
 The plant shader checks a 2 KiB visibility mask for the room so each
 uprooted plant disappears as a whole. An intact room keeps the same
-placement and wind phase. The chart samples the edited triangles and
-marks sealed depressions as dry.
+placement and wind phase. The chart samples the edited triangles, marks
+sealed depressions as dry and hatches walkable roofs. Tap a cut or roof
+to see both profiles through the selected voxel. The pin stays live even
+if another player changes only the ceiling.
+
+After a device loss the Babylon client reads the room's current cuts
+before replaying pending movement. Its [ground mesh](../client/src/mobpit/fallback-earth.ts)
+uses the same floor, roof intervals and drainage survey. Intact roofs
+keep their original topsoil and roads. When paving or vegetation loses
+support, Babylon removes those triangles from the draw list and keeps
+the original vertices on the GPU. A dry cut away from the shoreline
+also reuses the water mesh. The camera fits inside the passage for
+each draw and releases the original orbit on exit. Swings and slam
+warnings use the attacker's floor and stop at cover. Both clients send
+quiet inputs until the first playable frame on arrival or reconnect.
+The habitat setting **Explore quietly until I attack** survives a renderer
+switch. Walking through a doorway keeps live controls. Babylon uses the
+fixed basin level without seasonal ice or moving water.
 
 With the demo built, run
 `cd client && node --test tests/mobpit-earth-browser.mjs` from the game
-directory to check two WebGPU players, a late join and a doorway round
-trip. The original cuts must return with the player and the neighbouring
-room must stay intact.
+directory to check two WebGPU players, a late join, roof collapse and a
+doorway round trip. A cut inside a room stays there. A cut through a
+doorway must have the same depths and water on both sides. Set
+`MOBPIT_WEBGPU_SWIFTSHADER=1` for the software WebGPU run.
+Run `cd client && node --test tests/mobpit-fallback-earth-browser.mjs`
+to destroy a real WebGPU device after digging and continue the tunnel
+in Babylon. The other cases check paving and plant removal, open a
+crater across two doorway markers, break a roof and flood the exposed bed.
 
 The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
 their own, with one WGSL file for each and no game around them.
@@ -863,6 +917,8 @@ their own, with one WGSL file for each and no game around them.
 | Shift | Hold to guard or press just before impact to parry |
 | R | Fire a laser |
 | Z or L3 (left stick click) | Fire an impact charge five metres ahead, or at the crosshair in first person |
+| Shift + Z | Set off a demolition charge at the same target as Z. It needs five seconds to recharge |
+| Shift + X or LT + L3 | With weapons holstered, dig a tunnel from your feet. Aim uphill to cut an exit |
 | V / H / O | First person or orbit, hide the interface, diagnostics |
 | I | Browse seeds, choose a variety or replant a harvested bed |
 | L | Point to the next landmark, including surveyed diving pools and nearby wildfires |
@@ -905,18 +961,7 @@ Look for separate blades around the player's legs. In the browser console,
 `window.mobpit.renderer.grassStats()[4]` reports the candidate triangle budget.
 The GPU drops stems outside the view or excluded by the terrain, density
 and weather before drawing. The game never waits for those counts.
-The ground is drawn without textures from files. Add `&s6k=1` to the
-meadow URL to compare it with scanned maps, which the page then bakes.
-`window.mobpit.synth6k()` reports their upload. Once `uploaded` is true,
-compare the surfaces using **B → Land → Synth-6K PBR maps**. The switch keeps your choice if WebGPU restarts.
-`format` reports the renderer’s atlas format. `bakerCompression` lists
-the compression formats available to the device that baked the maps.
-On a cache hit the worker skips baking, so only the upload format applies.
-The baker keeps one atlas in IndexedDB
-(up to 16 MiB plus metadata), keyed by preset contents, format and bake
-revision. When `cached` is true, the worker skipped GPU baking. The demo can
-still generate the maps with storage disabled. The plain grid route omits
-both layers.
+The ground is drawn without textures from files.
 
 Compare the rise in [Cinder Grove](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-88.-94&weather=clear&hour=16.4&season=summer&camera=close&grass=lush)
 with the margins of the water. Exposed leaves bleach from the tips. Cured

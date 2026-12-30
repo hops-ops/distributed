@@ -1,5 +1,11 @@
 import { AIRFIELD_ZONE, BUTTON, PIT_RULES, PIT_WORLD, type PitInput, type PlayerFields } from '#mobpit';
 
+/** Use the same quiet stance while either renderer is preparing the
+ * first view. A handoff is live play and keeps the player's real input. */
+export const exploreIdle: PitInput = {
+	mx: 0, my: 0, buttons: BUTTON.explore, yaw: 0, pitch: 0, shot: 0, delayMs: 0
+};
+
 type Motion = Pick<PlayerFields,
 	'vx' | 'vy' | 'vz' | 'dash' | 'cd' | 'air' | 'held' | 'buf' | 'travel' | 'dead'>;
 

@@ -40,9 +40,11 @@ fn peel(w:Crest,along:f32)->f32{
     // shoreline at different times. Fine turbulence roughens the lip.
     return w.stage.w+w.water.z*along+.022*sin(5.4*along+SEA_TAU*w.life.y);
 }
+// A wave is highest in its middle and runs out to both ends.
+fn crest_end(along:f32)->f32{return 1.-smoothstep(.25,1.,abs(along));}
 fn crest_pos(w:Crest,uv:vec2<f32>)->vec3<f32>{
     let along=uv.x*2.-1.;
-    let fade=1.-smoothstep(.68,1.,abs(along));
+    let fade=crest_end(along);
     let cycle=peel(w,along);
     let seed=SEA_TAU*w.life.y;
     let lip=smoothstep(.31,.56,uv.y)*(1.-smoothstep(.58,.8,uv.y));

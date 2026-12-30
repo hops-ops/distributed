@@ -953,6 +953,7 @@ impl Landscape {
         self.wet_history
             .retain(|wet| wet.until.saturating_add(EMBER_MEMORY) > self.second);
         self.pending_seams.retain(|input| match input.disturbance {
+            Disturbance::Earth { .. } => true,
             Disturbance::Ice { fracture } => fracture.until > self.second,
             Disturbance::Fire { ember } => ember.sent.saturating_add(EMBER_MEMORY) > self.second,
         });
@@ -1018,6 +1019,7 @@ impl Landscape {
         #[cfg(all(feature = "celld", target_arch = "wasm32"))]
         {
             let disturbance = match msg {
+                PitMessage::Passage(soil) => Disturbance::Earth { soil },
                 PitMessage::IceFracture { x, y, cell, until } => Disturbance::Ice {
                     fracture: Fracture {
                         plate: Plate { x, y, cell },
@@ -1108,6 +1110,7 @@ impl Landscape {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn mob_support(
         &self,
         ground: &Colliders,
@@ -1115,10 +1118,21 @@ impl Landscape {
         height: f32,
         contact: &mut Option<MobContact>,
     ) -> living::MobSupport {
+        self.mob_support_from(ground, point, f32::INFINITY, height, contact)
+    }
+
+    pub(super) fn mob_support_from(
+        &self,
+        ground: &Colliders,
+        point: [f32; 2],
+        feet: f32,
+        height: f32,
+        contact: &mut Option<MobContact>,
+    ) -> living::MobSupport {
         if contact.as_ref().is_none_or(|c| c.point != point) {
             *contact = Some(MobContact {
                 point,
-                bed: floor_at(ground, point[0], point[1]),
+                bed: floor_from(ground, point, feet),
                 ice: None,
             });
         }
@@ -1137,7 +1151,7 @@ impl Landscape {
     /// The slam's jump clearance is measured from the actual support, even
     /// if the player has just taken off from a plate and is now airborne.
     pub(super) fn low_for_slam(&self, ground: &Colliders, state: MoveState) -> bool {
-        let bed = floor_at(ground, state.x, state.y);
+        let bed = floor_from(ground, [state.x, state.y], state.z);
         if state.z - bed < SLAM_CLEARANCE {
             return true;
         }

@@ -453,8 +453,7 @@ fn shoals_reject_launch_and_beach_a_vessel_before_the_middle_runs_dry() {
             .ground_at([u, v], crate::mobpit::GROUND_MASK)
             .map(|g| g.height)
     };
-    let mut samples = 0;
-    let mut beside = 0;
+    let [mut samples, mut beside, mut afloat, mut beached] = [0; 4];
     for ix in -34..=34 {
         for iy in -34..=34 {
             let p = [ix as f32 * 0.5, iy as f32 * 0.5];
@@ -497,12 +496,19 @@ fn shoals_reject_launch_and_beach_a_vessel_before_the_middle_runs_dry() {
                 },
                 PitInput::default(),
             );
-            assert_ne!(moored.travel & MODE, BOAT);
+            // It shoves off into clear water within reach, or it beaches.
+            if moored.travel & MODE == BOAT {
+                assert!((moored.x - x).hypot(moored.y - y) <= 0.11);
+                assert!(keel_clear([moored.x, moored.y], water.level, bed));
+                afloat += 1;
+            } else {
+                beached += 1;
+            }
         }
     }
     assert!(
-        samples > 0 && beside > 0,
-        "rejected {samples}, seated {beside}"
+        samples > 0 && beside > 0 && afloat > 0 && beached > afloat,
+        "rejected {samples}, seated {beside}, afloat {afloat}, beached {beached}"
     );
 }
 

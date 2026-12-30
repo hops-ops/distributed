@@ -42,8 +42,8 @@ impl Finish {
     }
 }
 
-fn at(ground: &RoomTerrain, [x, z]: [f32; 2], relief: f32) -> Point {
-    [x, height(ground, x, z) + relief, z]
+fn at(ground: Bed, [x, z]: [f32; 2], relief: f32) -> Point {
+    [x, ground(x, z) + relief, z]
 }
 
 fn grid_point(col: usize, row: usize) -> [f32; 2] {
@@ -89,9 +89,12 @@ impl Patch {
 
 type Xz = [f32; 2];
 
+/// How high the ground is under a stone.
+type Bed<'a> = &'a dyn Fn(f32, f32) -> f32;
+
 enum Support {
     Slab(Patch, Finish),
-    Pebble(Xz),
+    Point(Xz),
 }
 
 /// A paving slab spans up to four tiles. Keep it as one object, with
@@ -104,8 +107,17 @@ pub(crate) struct Footings {
 }
 
 impl Footings {
-    pub(crate) fn stone(&mut self, indices: std::ops::Range<usize>, point: Xz) {
-        self.runs.push((indices, Support::Pebble(point)));
+    pub(crate) fn point(&mut self, indices: std::ops::Range<usize>, point: Xz) {
+        self.runs.push((indices, Support::Point(point)));
+    }
+
+    /// Where the loose stones lie, and their indices.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn stones(&self) -> impl Iterator<Item = (std::ops::Range<usize>, Xz)> + '_ {
+        self.runs.iter().filter_map(|(run, support)| match support {
+            Support::Point(at) => Some((run.clone(), *at)),
+            Support::Slab(..) => None,
+        })
     }
 
     /// Fractured flags keep their original mineral or glaze. A stable seed
@@ -126,10 +138,27 @@ impl Footings {
                 if rng.sample() > 0.58 {
                     continue;
                 }
-                let [x, y] = tile_center(tile).map(|v| v + rng.range(-0.11, 0.11));
+                let mut p = tile_center(tile).map(|v| v + rng.range(-0.11, 0.11));
+                // A broken paver cannot stick to a mine wall. Slide to
+                // the foot of the bank before fitting its plane.
+                for _ in 0..3 {
+                    let Some((_, [sx, sy])) = ground.surface(p[0], p[1]) else {
+                        break;
+                    };
+                    let slope = sx.hypot(sy);
+                    if slope <= 0.91 {
+                        break;
+                    }
+                    p[0] -= 0.32 * sx / slope;
+                    p[1] -= 0.32 * sy / slope;
+                }
+                let [x, y] = p;
                 let Some((bed, [sx, sy])) = ground.surface(x, y) else {
                     continue;
                 };
+                if sx.hypot(sy) > 0.91 {
+                    continue;
+                }
                 let r = rng.range(0.115, 0.24);
                 let w = r * rng.range(0.42, 0.91);
                 let (s, c) = rng.range(0., std::f32::consts::TAU).sin_cos();
@@ -162,13 +191,7 @@ impl Footings {
         }
     }
 
-    /// Original indices are retained only for a damaged batch. A reset
-    /// or a replacement snapshot restores the exact original joints.
-    pub(crate) fn recut(
-        &mut self,
-        indices: &[u32],
-        cuts: &game_sim::mobpit::earth::Excavation,
-    ) -> Option<Vec<u32>> {
+    fn update(&mut self, cuts: &game_sim::mobpit::earth::Excavation) -> bool {
         let dug = |[x, y]: Xz| cuts.disturbed(x, y);
         let removed: Vec<_> = self
             .runs
@@ -177,15 +200,45 @@ impl Footings {
             .filter_map(|(i, (_, support))| {
                 let loose = match support {
                     Support::Slab(patch, _) => patch.tiles().map(tile_center).any(dug),
-                    Support::Pebble(p) => dug(*p),
+                    Support::Point(p) => dug(*p),
                 };
                 loose.then_some(i)
             })
             .collect();
         if removed == self.removed {
-            return None;
+            return false;
         }
         self.removed = removed;
+        true
+    }
+
+    /// Babylon already owns the original triangles. Send only the ranges
+    /// to omit. An empty list restores the intact batch after a reset.
+    pub(crate) fn lost_ranges(
+        &mut self,
+        cuts: &game_sim::mobpit::earth::Excavation,
+    ) -> Option<Vec<u32>> {
+        self.update(cuts).then(|| {
+            self.removed
+                .iter()
+                .flat_map(|&i| {
+                    let range = &self.runs[i].0;
+                    [range.start as u32, range.end as u32]
+                })
+                .collect()
+        })
+    }
+
+    /// Original indices are retained only for a damaged batch. A reset
+    /// or a replacement snapshot restores the exact original joints.
+    pub(crate) fn recut(
+        &mut self,
+        indices: &[u32],
+        cuts: &game_sim::mobpit::earth::Excavation,
+    ) -> Option<Vec<u32>> {
+        if !self.update(cuts) {
+            return None;
+        }
         if self.removed.is_empty() {
             return self.complete.take();
         }
@@ -248,15 +301,15 @@ fn along(a: Xz, b: Xz, t: f32) -> Xz {
 }
 
 #[derive(Default)]
-struct Outline {
-    ring: Vec<Xz>,
+pub(in crate::architecture) struct Outline {
+    pub ring: Vec<Xz>,
     scratch: Vec<Xz>,
 }
 
 impl Outline {
     /// Retain points on the inward side of a line. Work in local metres
     /// relative to the site, even in rooms with negative coordinates.
-    fn clip(&mut self, normal: Xz, offset: f32) {
+    pub fn clip(&mut self, normal: Xz, offset: f32) {
         let Some(&mut_a) = self.ring.last() else {
             return;
         };
@@ -280,7 +333,7 @@ impl Outline {
         std::mem::swap(&mut self.ring, &mut self.scratch);
     }
 
-    fn compact(&mut self) {
+    pub fn compact(&mut self) {
         // A chord always remains within the convex cell. Remove near-zero
         // slivers produced by the intersection of nearly coincident planes.
         self.scratch.clear();
@@ -490,6 +543,7 @@ pub(super) fn emit_tiles(
     }
     let mut shape = Outline::default();
     let mut half = Outline::default();
+    let bed = |x: f32, z: f32| height(ground, x, z);
     for &site in &sites {
         let first = mesh.indices.len();
         let mut rng = Random::new(site.key ^ 0x2bb5_f00d);
@@ -512,7 +566,7 @@ pub(super) fn emit_tiles(
                 shape.compact();
                 emit_stone(
                     mesh,
-                    ground,
+                    &bed,
                     site,
                     &half.ring,
                     palette,
@@ -523,7 +577,7 @@ pub(super) fn emit_tiles(
         }
         emit_stone(
             mesh,
-            ground,
+            &bed,
             site,
             &shape.ring,
             palette,
@@ -538,12 +592,62 @@ pub(super) fn emit_tiles(
     dressing
 }
 
+/// The same stones between two corners of a slope that something else holds up.
+pub(in crate::architecture) fn flags(
+    mesh: &mut Architecture,
+    [lo, hi]: [Xz; 2],
+    slope: Bed,
+    palette: &Palette,
+    seed: u32,
+    dressing: &mut Dressing,
+) {
+    const PITCH: f32 = 0.74;
+    let count = [0, 1].map(|k| ((hi[k] - lo[k]) / PITCH).round().max(1.) as usize);
+    let size = |k: usize| (hi[k] - lo[k]) / count[k] as f32;
+    let mut rng = Random::new(seed);
+    let points: Vec<Xz> = (0..count[0] * count[1])
+        .map(|i| {
+            let cell = [i % count[0], i / count[0]];
+            std::array::from_fn(|k| {
+                lo[k] + size(k) * (cell[k] as f32 + 0.5 + rng.range(-0.36, 0.36))
+            })
+        })
+        .collect();
+    for (i, &point) in points.iter().enumerate() {
+        let [a, b] = [diff(lo, point), diff(hi, point)];
+        let mut shape = Outline::default();
+        shape.ring.extend([a, [b[0], a[1]], b, [a[0], b[1]]]);
+        for &other in points.iter().filter(|&&p| p != point) {
+            let d = diff(other, point);
+            shape.clip(d, dot(d, d) * 0.5);
+        }
+        shape.compact();
+        let site = Site {
+            key: grid::hash32(seed ^ i as u32),
+            point,
+            patch: Patch {
+                col: 0,
+                row: 0,
+                cols: 1,
+                rows: 1,
+            },
+            finish: Finish {
+                class: 2,
+                inlay: false,
+            },
+            folded: false,
+        };
+        let rng = &mut Random::new(site.key);
+        emit_stone(mesh, slope, site, &shape.ring, palette, rng, dressing);
+    }
+}
+
 type Rim = (Point, Point, Color);
 
 /// The bed is piecewise planar. The largest gap under a straight edge is
 /// at an intersection with a terrain grid line or the cell's diagonal.
 /// Insert a shared bend in the bevel and the crown only where needed.
-fn seat_edge(ground: &RoomTerrain, a: Rim, b: Rim, depth: u8, out: &mut Vec<Rim>) {
+fn seat_edge(ground: Bed, a: Rim, b: Rim, depth: u8, out: &mut Vec<Rim>) {
     let [x, h, z] = a.0;
     let [u, k, v] = b.0;
     let mut worst = 0.009;
@@ -570,7 +674,7 @@ fn seat_edge(ground: &RoomTerrain, a: Rim, b: Rim, depth: u8, out: &mut Vec<Rim>
     }
     if let Some((t, f)) = split {
         let p = along([a.1[0], a.1[2]], [b.1[0], b.1[2]], t);
-        let rise = |p: Rim| p.1[1] - height(ground, p.1[0], p.1[2]);
+        let rise = |p: Rim| p.1[1] - ground(p.1[0], p.1[2]);
         let bend = (
             f,
             at(ground, p, rise(a) * (1. - t) + rise(b) * t),
@@ -585,7 +689,7 @@ fn seat_edge(ground: &RoomTerrain, a: Rim, b: Rim, depth: u8, out: &mut Vec<Rim>
 
 fn emit_stone(
     mesh: &mut Architecture,
-    ground: &RoomTerrain,
+    ground: Bed,
     site: Site,
     shape: &[Xz],
     palette: &Palette,
@@ -726,7 +830,7 @@ fn emit_stone(
     dressing.rises.extend(
         mesh.positions.as_chunks::<3>().0[start..]
             .iter()
-            .map(|&[x, y, z]| y - height(ground, x, z)),
+            .map(|&[x, y, z]| y - ground(x, z)),
     );
     dressing
         .caps

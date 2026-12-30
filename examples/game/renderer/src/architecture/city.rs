@@ -1,7 +1,8 @@
 //! Street elevations, furnishings and roofs for a live city block. Members
 //! come from the simulation in shop-local metres. The same member controls
 //! collision, both faces of its wall, and anything fastened to the wall.
-use super::{grid, tint, Architecture, Color, PitRoomContext, Point, Surface, GOLD};
+use super::{grid, tint, Architecture, Color, PitRoomContext, Point, Surface};
+use distributed_game_world::architecture::GOLD;
 use game_sim::mobpit::city::{self, Building, CitySolid, Damage, Part, Trade, DOOR, WALL};
 use std::ops::Range;
 

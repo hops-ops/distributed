@@ -75,7 +75,7 @@ impl Building {
             Self::Temple => temple::DEPTH,
             Self::Castle => castle::DEPTH,
             Self::Workshop => workshop::DEPTH,
-            Self::Village(_) => Village::DEPTH,
+            Self::Village(village) => village.depth(),
         }
     }
 
