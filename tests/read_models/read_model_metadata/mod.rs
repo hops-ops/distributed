@@ -5,6 +5,7 @@ use distributed::table::{
     ColumnType, RelationshipKind, RowValue, TableStoreError, DEFAULT_TABLE_VERSION_COLUMN,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ReadModel)]
 #[table("account_summaries")]
@@ -225,6 +226,53 @@ fn row_conversion_round_trips_scalar_option_and_jsonb_fields() {
 
     let round_trip = AccountSummary::from_row(row).unwrap();
     assert_eq!(round_trip, summary);
+}
+
+#[test]
+fn row_conversion_gives_json_columns_json_values() {
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ReadModel)]
+    #[table("documents")]
+    #[readmodel(primary_key = ["tag"])]
+    struct Document {
+        #[readmodel(jsonb)]
+        tag: String,
+        value: Value,
+        optional: Option<Value>,
+        absent: Option<Value>,
+        #[readmodel(jsonb)]
+        count: Option<u32>,
+        #[readmodel(jsonb)]
+        bytes: Vec<u8>,
+    }
+    let document = Document {
+        tag: "1".into(),
+        value: json!("text"),
+        optional: Some(json!(true)),
+        absent: None,
+        count: Some(1),
+        bytes: vec![0, 255],
+    };
+
+    let row = document.to_row().unwrap();
+
+    let columns: Vec<_> = row.iter().collect();
+    assert_eq!(
+        columns,
+        [
+            ("absent", &RowValue::Null),
+            ("bytes", &RowValue::Json(json!([0, 255]))),
+            ("count", &RowValue::Json(json!(1))),
+            ("optional", &RowValue::Json(json!(true))),
+            ("tag", &RowValue::Json(json!("1"))),
+            ("value", &RowValue::Json(json!("text"))),
+        ]
+    );
+    assert_eq!(
+        document.primary_key().unwrap().get("tag"),
+        row.get("tag"),
+        "the key finds the row"
+    );
+    assert_eq!(Document::from_row(row).unwrap(), document);
 }
 
 #[test]
