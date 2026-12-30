@@ -1314,9 +1314,18 @@ pub struct PitRules {
 /// Ground height under `(x, y)`: the terrain, a ramp or a platform; 0
 /// over a hole (the fall is the player's step's business).
 fn floor_at(ground: &Colliders, x: f32, y: f32) -> f32 {
-    ground
-        .ground_at([x, y], GROUND_MASK | rooms::LAYER_SOIL)
-        .map_or(0.0, |g| g.height)
+    standing_floor(ground, [x, y], false).unwrap_or(0.)
+}
+
+// Resolve the surface again at admission. A roof might have been
+// opened, or the bed cut deeper, while the player was away.
+fn standing_floor(ground: &Colliders, at: [f32; 2], underground: bool) -> Option<f32> {
+    let mask = if underground {
+        GROUND_MASK
+    } else {
+        GROUND_MASK | rooms::LAYER_SOIL
+    };
+    ground.ground_at(at, mask).map(|g| g.height)
 }
 
 fn floor_from(ground: &Colliders, point: [f32; 2], feet: f32) -> f32 {
@@ -1471,6 +1480,10 @@ impl Mob {
 
     fn within_slam_height(&self, feet: f32) -> bool {
         rooms::living::within_slam_height(self.support.z, mob_height(self.tier), feet)
+    }
+
+    fn centre(&self) -> [f32; 3] {
+        [self.x, self.y, self.support.z + mob_height(self.tier) * 0.5]
     }
 }
 
@@ -1747,6 +1760,9 @@ struct Parked {
     y: f32,
     face: f32,
     hp: i32,
+    /// Earlier saves have a single exposed surface at each position.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    underground: bool,
 }
 
 /// Most players a room remembers (oldest forgotten first).
@@ -1757,6 +1773,8 @@ struct SavedMob {
     id: u32,
     x: f32,
     y: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    underground: bool,
     face: f32,
     hp: i32,
     dead: bool,
@@ -1939,8 +1957,17 @@ impl MobPit {
             .map(|(id, _)| *id)
     }
 
+    fn underground(&self, x: f32, y: f32, z: f32) -> bool {
+        self.movement.cuts().has_gallery()
+            && self
+                .movement
+                .ground()
+                .ground_at([x, y], rooms::LAYER_SOIL)
+                .is_some_and(|cap| z + PLAYER_HEIGHT * 0.5 < cap.height)
+    }
+
     /// Where `player` stands now, unless it is dead or handed off.
-    fn parked_of(player: &Player) -> Option<Parked> {
+    fn parked_of(&self, player: &Player) -> Option<Parked> {
         (player.dead_until.is_none()
             && !player.leaving
             && !player.principal.is_empty()
@@ -1949,6 +1976,7 @@ impl MobPit {
                 principal: player.principal.clone(),
                 x: player.state.x,
                 y: player.state.y,
+                underground: self.underground(player.state.x, player.state.y, player.state.z),
                 face: player.face,
                 hp: player.hp,
             })
@@ -1979,11 +2007,11 @@ impl MobPit {
         let state = MoveState {
             x: parked.x,
             y: parked.y,
-            z: self
-                .movement
-                .ground()
-                .ground_at([parked.x, parked.y], GROUND_MASK)?
-                .height,
+            z: standing_floor(
+                self.movement.ground(),
+                [parked.x, parked.y],
+                parked.underground,
+            )?,
             ..MoveState::default()
         };
         (admissible_with_open(&state, self.movement.open()) && parked.face.is_finite()).then(|| {
@@ -2729,7 +2757,12 @@ impl MobPit {
                 if cos < ATTACK_ARC_COS && d > radius + PLAYER_RADIUS {
                     continue;
                 }
-                self.hurt_mob(ctx, Killer::Here(player), i, damage);
+                if !self
+                    .movement
+                    .screened_by_earth([x, y, z + rooms::STRIKE_HEIGHT], m.centre())
+                {
+                    self.hurt_mob(ctx, Killer::Here(player), i, damage);
+                }
             }
         }
     }
@@ -2963,11 +2996,9 @@ impl MobPit {
             let eye = [m.x, m.y, m.support.z + mob_height(m.tier) * 0.8];
             let visible = |id: &PlayerId| {
                 self.players.get(id).is_some_and(|p| {
-                    !self.ordnance.obscured(
-                        tick,
-                        eye,
-                        [p.state.x, p.state.y, p.state.z + EYE_HEIGHT],
-                    )
+                    let target = [p.state.x, p.state.y, p.state.z + EYE_HEIGHT];
+                    !self.ordnance.obscured(tick, eye, target)
+                        && !self.movement.screened_by_earth(eye, target)
                 })
             };
             let target_pos = |t: Option<PlayerId>| {
@@ -3000,6 +3031,8 @@ impl MobPit {
                         m.generation += 1;
                         m.hp = max_hp;
                         (m.x, m.y) = m.home;
+                        m.contact = None;
+                        m.support.z = floor_at(self.movement.ground(), m.x, m.y);
                         m.state = MobState::Idle;
                     }
                     continue;
@@ -3008,9 +3041,8 @@ impl MobPit {
                 MobState::Idle => {
                     let nearest = living
                         .iter()
-                        .filter(|(id, _, _)| visible(id))
                         .map(|(id, x, y)| (*id, dist((m.x, m.y), (*x, *y))))
-                        .filter(|(_, d)| *d < aggro)
+                        .filter(|(id, d)| *d < aggro && visible(id))
                         .min_by(|a, b| a.1.total_cmp(&b.1));
                     if let Some((id, _)) = nearest {
                         m.state = MobState::Chase;
@@ -3051,9 +3083,14 @@ impl MobPit {
                         let mut staggered = false;
                         for (id, x, y) in &living {
                             if dist((m.x, m.y), (*x, *y)) <= tele + PLAYER_RADIUS * 0.5
-                                && low
-                                    .iter()
-                                    .any(|(player, z)| player == id && m.within_slam_height(*z))
+                                && low.iter().any(|(player, z)| {
+                                    player == id
+                                        && m.within_slam_height(*z)
+                                        && !self.movement.screened_by_earth(
+                                            m.centre(),
+                                            [*x, *y, *z + rooms::STRIKE_HEIGHT],
+                                        )
+                                })
                             {
                                 let p = self.players.get_mut(id).expect("living player");
                                 let source = [m.x - x, m.y - y];
@@ -3116,6 +3153,9 @@ impl MobPit {
                 let (dx, dy) = (b.x - a.x, b.y - a.y);
                 let d = (dx * dx + dy * dy).sqrt();
                 if d < min && d > 1e-4 {
+                    if self.movement.screened_by_earth(a.centre(), b.centre()) {
+                        continue;
+                    }
                     let push = (min - d) * 0.5;
                     let (nx, ny) = (dx / d * push, dy / d * push);
                     self.mobs[i].x -= nx;
@@ -3134,9 +3174,13 @@ impl MobPit {
                     continue;
                 }
                 let radius = tier_stats(mob.tier).3;
-                [mob.x, mob.y] =
-                    self.movement
-                        .tread_at(from, [mob.x, mob.y], radius, mob.support.z);
+                [mob.x, mob.y] = self.movement.tread_at(
+                    from,
+                    [mob.x, mob.y],
+                    radius,
+                    mob.support.z,
+                    mob_height(mob.tier),
+                );
                 mob.settle_horizontal(ctx.colliders(), radius);
             }
         }
@@ -3657,7 +3701,7 @@ impl Zone for MobPit {
         }
         // Its place is kept unless it moved on (a doorway) or is rejoining.
         if !matches!(reason, LeaveReason::Handoff | LeaveReason::Rejoined) {
-            if let Some(parked) = left.as_ref().and_then(Self::parked_of) {
+            if let Some(parked) = left.as_ref().and_then(|p| self.parked_of(p)) {
                 self.park(parked);
             }
         }
@@ -4080,6 +4124,7 @@ impl Zone for MobPit {
                     id: m.id.get(),
                     x: m.x,
                     y: m.y,
+                    underground: self.underground(m.x, m.y, m.support.z),
                     face: m.face,
                     hp: m.hp,
                     dead: m.state == MobState::Dead,
@@ -4096,11 +4141,12 @@ impl Zone for MobPit {
                 // snapshot brings them back here.
                 let mut parked = self.parked.clone();
                 for p in self.players.values().filter_map(|player| {
-                    let mut pos = Self::parked_of(player)?;
+                    let mut pos = self.parked_of(player)?;
                     if player.state.drive != 0 {
                         let walk = self.movement.leave_vehicle(player.state)?;
                         pos.x = walk.x;
                         pos.y = walk.y;
+                        pos.underground = self.underground(walk.x, walk.y, walk.z);
                     }
                     Some(pos)
                 }) {
@@ -4167,6 +4213,9 @@ impl Zone for MobPit {
                 // Back home-side where it stood, calm again.
                 m.x = saved.x;
                 m.y = saved.y;
+                m.contact = None;
+                m.support.z = standing_floor(self.movement.ground(), [m.x, m.y], saved.underground)
+                    .unwrap_or(0.);
                 m.hp = saved
                     .hp
                     .clamp(1, pack_hp(m.tier, mobpit_tiers::MAX_TIER, &self.pack));

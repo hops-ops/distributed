@@ -2,7 +2,7 @@
 //! are measured from +x in the gameplay plane. GPU local +z points south.
 use game_sim::{
     arena::PLAYER_RADIUS,
-    mobpit::{floor_patch_from, living, FloorPatch, PitRoomContext},
+    mobpit::{attack_patch, living, FloorPatch, PitRoomContext, STRIKE_HEIGHT},
 };
 use std::f64::consts::{FRAC_PI_3, TAU};
 
@@ -60,7 +60,7 @@ impl Strike {
                 segments: SAMPLES as u8,
             };
             self.feet = feet;
-            self.heights = floor_patch_from(&self.patch, feet);
+            self.heights = attack_patch(&self.patch, feet, STRIKE_HEIGHT);
         } else if self.angle == Some(face) {
             return None;
         }

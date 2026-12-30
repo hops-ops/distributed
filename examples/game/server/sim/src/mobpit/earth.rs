@@ -144,18 +144,39 @@ impl Excavation {
         }
     }
 
-    pub fn disturbed(&self, x: f32, y: f32) -> bool {
+    fn corners(&self, x: f32, y: f32) -> Option<[usize; 4]> {
         if self.empty.is_empty() {
-            return false;
+            return None;
         }
         let [i, j] = [x, y].map(|v| ((v + arena::HALF + PASSAGE) / TERRAIN_CELL).floor() as isize);
         if i < 0 || j < 0 || i >= SIDE as isize - 1 || j >= SIDE as isize - 1 {
-            return false;
+            return None;
         }
         let k = i as usize + j as usize * SIDE;
-        [k, k + 1, k + SIDE, k + SIDE + 1]
-            .iter()
-            .any(|&i| !self.intact_top(i))
+        Some([k, k + 1, k + SIDE, k + SIDE + 1])
+    }
+
+    pub fn disturbed(&self, x: f32, y: f32) -> bool {
+        self.corners(x, y)
+            .is_some_and(|cell| cell.into_iter().any(|i| !self.intact_top(i)))
+    }
+
+    // A roof can preserve the top of a quad with a tunnel below it.
+    fn dug(&self, [x, y, _]: [f32; 3]) -> bool {
+        self.corners(x, y)
+            .is_some_and(|cell| cell.into_iter().any(|i| self.empty[i] != 0))
+    }
+
+    pub(super) fn screens(&self, ground: &Colliders, from: [f32; 3], to: [f32; 3]) -> bool {
+        if !self.dug(from) && !self.dug(to) {
+            return false;
+        }
+        let delta = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+        let distance = delta.iter().map(|d| d * d).sum::<f32>().sqrt();
+        distance > 0.01
+            && ground
+                .raycast(&Ray::new(from, delta, distance).mask(LAYER_FLOOR | LAYER_SOIL))
+                .is_some()
     }
 
     /// Always subtract from the same unmodified samples. This keeps a full
@@ -448,6 +469,12 @@ impl RoomMovement {
             self.set_floor(&prior_ruts, had_roofs);
         }
         changed
+    }
+
+    /// An intact roof or bank separates bodies on opposite sides of the
+    /// cut. Leave the usual detection rules alone away from edited ground.
+    pub fn screened_by_earth(&self, from: [f32; 3], to: [f32; 3]) -> bool {
+        self.excavation.screens(&self.ground, from, to)
     }
 
     pub fn cuts(&self) -> &Excavation {

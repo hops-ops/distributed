@@ -898,6 +898,20 @@ mod tests {
     }
 
     #[test]
+    fn only_mobs_short_enough_for_the_arch_can_follow_a_player_underground() {
+        let mut room = RoomMovement::new(ROAD);
+        drill(&mut room, [4.5, 4.5], [-1., 0., 0.], false);
+        for (height, fits) in [(1.5, true), (2.8, false)] {
+            let mut x = 3.;
+            for _ in 0..45 {
+                let feet = ground(room.ground(), x, 4.5).0;
+                x = room.tread_at([x, 4.5], [x - 0.1, 4.5], 0.5, feet, height)[0];
+            }
+            assert_eq!(x < -1., fits, "height {height} reached {x}");
+        }
+    }
+
+    #[test]
     fn the_road_supports_a_parked_car_until_the_roof_is_broken() {
         let mut room = RoomMovement::new(ROAD);
         let car = street::Vehicle {

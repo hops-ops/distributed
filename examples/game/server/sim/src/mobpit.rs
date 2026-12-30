@@ -628,12 +628,19 @@ impl RoomMovement {
     /// Where a creature of radius `r` gets to that sets out for `to`. It never
     /// climbs, so it goes along the foot of a cliff in its way.
     pub fn tread(&self, from: [f32; 2], to: [f32; 2], r: f32) -> [f32; 2] {
-        self.tread_at(from, to, r, f32::INFINITY)
+        self.tread_at(from, to, r, f32::INFINITY, 1.5)
     }
 
     /// An actor on the road stays on the road. One approaching from
     /// below follows the tunnel floor underneath the same point.
-    pub fn tread_at(&self, from: [f32; 2], to: [f32; 2], r: f32, feet: f32) -> [f32; 2] {
+    pub fn tread_at(
+        &self,
+        from: [f32; 2],
+        to: [f32; 2],
+        r: f32,
+        feet: f32,
+        height: f32,
+    ) -> [f32; 2] {
         let bed = |p| {
             let floor = self.ground.terrain()?.height_at(p)?;
             if self.excavation.has_gallery() {
@@ -652,6 +659,16 @@ impl RoomMovement {
             return to;
         };
         let free = |[x, y]: [f32; 2]| {
+            // A large creature cannot squeeze through an opening in
+            // the bank that only admits a player or a smaller pursuer.
+            if height > 1.5
+                && self.excavation.has_gallery()
+                && self
+                    .ground
+                    .stops(from, [x, y], 0.8 * r, [z + 1.5, z + height], LAYER_SOIL)
+            {
+                return false;
+            }
             // Low stones it steps over, and it ducks under high ones.
             let body = [z + 0.5, z + 1.5];
             !self
@@ -2661,6 +2678,19 @@ pub fn floor_patch(patch: &FloorPatch) -> Vec<f32> {
 /// Project a combat marker on the same level as its owner. A roof
 /// overhead must neither lift a marker nor hide it from players below.
 pub fn floor_patch_from(patch: &FloorPatch, feet: f32) -> Vec<f32> {
+    sample_patch(patch, feet, None)
+}
+
+/// Height through a standing player's torso used to check combat cover.
+pub const STRIKE_HEIGHT: f32 = 0.9;
+
+/// Project a strike or a slam from its owner's body. Suppress the
+/// part of a marker across rock that would also stop the real blow.
+pub fn attack_patch(patch: &FloorPatch, feet: f32, rise: f32) -> Vec<f32> {
+    sample_patch(patch, feet, Some([patch.x, patch.y, feet + rise]))
+}
+
+fn sample_patch(patch: &FloorPatch, feet: f32, source: Option<[f32; 3]>) -> Vec<f32> {
     GROUNDS.with(|grounds| {
         let mut grounds = grounds.borrow_mut();
         let mut height = |x: f32, y: f32| {
@@ -2702,7 +2732,27 @@ pub fn floor_patch_from(patch: &FloorPatch, feet: f32) -> Vec<f32> {
                 }
             };
             let local = [x - dx as f32 * ROOM_SIZE, y - dy as f32 * ROOM_SIZE];
-            floor_from(&grounds[i].1, local, feet).unwrap_or(TERRAIN_HOLE)
+            let ground = &grounds[i].1;
+            let Some(bed) = floor_from(ground, local, feet) else {
+                return TERRAIN_HOLE;
+            };
+            if let Some(from) = source.filter(|_| dx == 0 && dy == 0) {
+                let mut screened = false;
+                earth::known(
+                    &PitRoomContext {
+                        seed: patch.seed,
+                        x: rx,
+                        y: ry,
+                    },
+                    |cuts| {
+                        screened = cuts.screens(ground, from, [x, y, bed + STRIKE_HEIGHT]);
+                    },
+                );
+                if screened {
+                    return TERRAIN_HOLE;
+                }
+            }
+            bed
         };
         let rings = usize::from(patch.rings.clamp(1, 16));
         let dirs = ring_dirs(usize::from(patch.segments));

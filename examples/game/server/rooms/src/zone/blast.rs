@@ -355,6 +355,84 @@ mod tests {
     }
 
     #[test]
+    fn a_sleeping_room_remembers_who_was_under_the_road() {
+        let clock = ManualClock::new().with_unix_origin_ms(1_798_011_322_000);
+        let zone = "pit.4.0";
+        let config = RoomConfig::for_zone(zone, rooms::DEFAULT_SEED).unwrap();
+        let host = || {
+            ZoneHost::<MobPit>::new(zone, HostConfig::default(), Arc::new(clock.clone()), config)
+        };
+        let join = |room: &mut ZoneHost<MobPit>, name: &str| {
+            let claims = TicketClaims::new(name, zone, u64::MAX, name, Role::Player);
+            let joined = room.join(&claims, 0, "").unwrap();
+            let distributed_game::Viewer::Player(id) = joined.viewer else {
+                panic!()
+            };
+            (id, joined.client)
+        };
+        let mut room = host();
+        let (miner, client) = join(&mut room, "miner");
+        let (hiker, _) = join(&mut room, "hiker");
+        room.zone_mut().place_player(miner, 4.5, 4.5);
+        let shot = PitInput {
+            buttons: PitInput::FIRE | PitInput::BED_TWO | PitInput::NO_COMP,
+            yaw: std::f32::consts::PI,
+            ..Default::default()
+        };
+        room.push_input(client, 1, 1, &shot.to_payload());
+        clock.advance(Duration::from_micros(33_334));
+        room.advance();
+        let pit = room.zone_mut();
+        pit.place_player(hiker, -1.5, 4.5);
+        pit.place_player(miner, -1.5, 4.5);
+        let below = floor_from(pit.movement.ground(), [-1.5, 4.5], -3.);
+        assert!(below < -2.5 && pit.players[&hiker].state.z.abs() < 0.01);
+        pit.players.get_mut(&miner).unwrap().state.z = below;
+        pit.mobs[0].support.z = below;
+        pit.place_mob(1, -2., 4.5);
+        assert!(pit.mobs[0].support.z < -2.5);
+        let bytes = room.hibernate_state().unwrap();
+        let mut restored = host();
+        restored.restore(&bytes, "");
+        for (name, level) in [("hiker", 0.), ("miner", below)] {
+            let (id, _) = join(&mut restored, name);
+            let p = restored.zone().players[&id].state;
+            assert!((p.x + 1.5).hypot(p.y - 4.5) < 0.001);
+            assert!(
+                (p.z - level).abs() < 0.01,
+                "{name} rejoined at {} instead of {level}",
+                p.z
+            );
+        }
+        assert!(restored.zone().mobs[0].support.z < -2.5);
+
+        // Someone opens the road while both players are away. A saved
+        // level selects a current support, never a stale world height.
+        let mut opened = host();
+        opened.restore(&bytes, "");
+        let (digger, client) = join(&mut opened, "digger");
+        opened.zone_mut().place_player(digger, 4.5, 4.5);
+        let blast = PitInput {
+            buttons: PitInput::FIRE | PitInput::BED_TWO,
+            ..shot
+        };
+        opened.push_input(client, 1, 1, &blast.to_payload());
+        clock.advance(Duration::from_micros(33_334));
+        opened.advance();
+        let bed = floor_at(opened.zone().movement.ground(), -1.5, 4.5);
+        assert!(bed < -2.5);
+        for name in ["hiker", "miner"] {
+            let (id, _) = join(&mut opened, name);
+            let p = opened.zone().players[&id].state;
+            assert!(
+                (p.z - bed).abs() < 0.01,
+                "{name} stood on the missing road at {}",
+                p.z
+            );
+        }
+    }
+
+    #[test]
     fn charge_obeys_cooldown_lowers_support_and_survives_hibernation() {
         let clock = ManualClock::new().with_unix_origin_ms(1_798_011_322_000);
         let zone = "pit.0.0";

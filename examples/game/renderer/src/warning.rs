@@ -1,6 +1,6 @@
 //! Project the slam onto standing surfaces. Reuse the same floor survey,
 //! ice threshold and vertical reach as contact on the authority.
-use game_sim::mobpit::{floor_patch_from, living, ring_dirs, FloorPatch, PitRoomContext};
+use game_sim::mobpit::{attack_patch, living, ring_dirs, FloorPatch, PitRoomContext};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Contact {
@@ -36,7 +36,7 @@ pub fn survey(
         y: patch.room_y,
     };
     let dirs = ring_dirs(usize::from(patch.segments));
-    floor_patch_from(patch, base)
+    attack_patch(patch, base, height * 0.5)
         .into_iter()
         .enumerate()
         .map(|(i, bed)| {
@@ -105,6 +105,38 @@ mod tests {
                 assert!(point.z >= bed.max(-0.2));
             }
         }
+    }
+
+    #[test]
+    fn the_road_lip_stops_the_warning_but_not_a_slam_under_the_same_arch() {
+        use game_sim::mobpit::{earth, RoomMovement, DEFAULT_SEED};
+        let ctx = PitRoomContext {
+            x: 4,
+            y: 0,
+            seed: DEFAULT_SEED,
+        };
+        let mut room = RoomMovement::new(ctx);
+        let plan = room
+            .plan_bore([4.5, 4.5, 0.], [-1., 0., 0.], false, &room.colliders())
+            .unwrap();
+        room.set_cuts(plan.cuts);
+        earth::observe(ctx, room.cuts().clone());
+        let patch = FloorPatch {
+            seed: ctx.seed,
+            room_x: 4,
+            room_y: 0,
+            x: -1.8,
+            y: 4.5,
+            radius: 2.3,
+            rings: 1,
+            segments: 4,
+        };
+        let dry = |_, _| (-4., false);
+        let above = survey(&patch, 0., 1.5, 0., dry);
+        let below = survey(&patch, -2.8, 1.5, 0., dry);
+        earth::observe(ctx, Default::default());
+        assert!(above[0].reachable && below[0].reachable);
+        assert!(!above[1].reachable && below[1].reachable);
     }
 
     #[test]

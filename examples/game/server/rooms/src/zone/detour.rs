@@ -25,7 +25,7 @@ impl Mob {
                 from[1] + k * (sin * x + cos * y),
             ]
         };
-        let tread = |p| room.tread_at(from, p, radius, self.support.z);
+        let tread = |p| room.tread_at(from, p, radius, self.support.z, mob_height(self.tier));
         let free = |p: &[f32; 2]| tread(*p) == *p;
         let straight = if self.round == 0. || goal == 0. {
             let next = tread(to(0., 1.));

@@ -95,7 +95,10 @@ impl Field<'_> {
                     [z + size.height * 0.24, z + size.height],
                     rooms::LAYER_SOLID | rooms::STREET_SOLIDS,
                 )
-                || self.movement.tread_at(prev, next, size.radius, z) != next
+                || self
+                    .movement
+                    .tread_at(prev, next, size.radius, z, size.height)
+                    != next
             {
                 break;
             }
