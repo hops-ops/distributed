@@ -354,6 +354,15 @@ fn bedrock(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32)->Stone{
     stone.rough=clamp(select(.86,.62,kind==SLATE)-.18*grit-.16*wet-(crystals.y+.25*filled)*(1.-moss),.30,.97);
     return stone;
 }
+// A stone that water has rolled smooth. It is lighter or darker than others, and its layers
+// `lean` some way of their own: two numbers from 0 to 1.
+fn rolled_stone(q:vec3<f32>,code:vec2<f32>,n:vec3<f32>,away:f32,wet:f32,lean:vec2<f32>)->Stone{
+    // All of it is finer than on a cliff.
+    var stone=bedrock(2.4*q+vec3(0.,dot(q.xz,6.*lean-3.),0.),code,n,2.4*away,wet);
+    stone.tilt*=.35; stone.relief*=.15; stone.grit*=.55; stone.rough*=.85;
+    stone.color*=.70+.55*fract(7.*(lean.x+lean.y));
+    return stone;
+}
 // Tilt a view-space normal by the relief's screen derivatives.
 fn stone_face(n:vec3<f32>,at:vec3<f32>,relief:f32,strength:f32)->vec3<f32>{
     let dx=dpdx(at); let dy=dpdy(at);

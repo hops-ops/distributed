@@ -70,55 +70,6 @@ impl Patch {
             }
         }
     }
-
-    // Driftwood is aligned along the wrack line with a split branch and
-    // weathered, pale tips. Keep the trunk below the avatar's ankle.
-    fn branch(self, mesh: &mut Mesh, fork: bool, sides: u32) {
-        let ring = |t: f32| {
-            if fork {
-                [
-                    -0.17 + 0.34 * t,
-                    0.30 * t,
-                    0.025 + 0.13 * t,
-                    0.057 - 0.03 * t,
-                ]
-            } else {
-                [
-                    t - 0.5,
-                    0.043 * (5. * t).sin(),
-                    0.01 + 0.028 * (3. * t).sin(),
-                    0.078 - 0.038 * t,
-                ]
-            }
-        };
-        let first = (mesh.positions.len() / 3) as u32;
-        for j in 0..=3 {
-            let t = j as f32 / 3.;
-            let [x, z, h, r] = ring(t);
-            for i in 0..sides {
-                let u = i as f32 / sides as f32;
-                let (s, c) = (TAU * u).sin_cos();
-                let tone = 0.3 * fraction(self.seed ^ (91 * i + 27 * j)) + 0.35 * u + 0.24 * t;
-                let color = mix([0.13, 0.074, 0.041], [0.69, 0.53, 0.33], tone);
-                let offset = if fork { -0.7 * c * r } else { 0. };
-                let v = self.add(
-                    mesh,
-                    self.sample(x + offset, z + c * r, h + s * r),
-                    color,
-                    [u, t],
-                );
-                if j > 0 {
-                    let next = first + j * sides + (i + 1) % sides;
-                    mesh.quad(v - sides, v, next, next - sides);
-                }
-            }
-        }
-        for i in 1..sides - 1 {
-            mesh.tri(first, first + i, first + i + 1);
-            let last = first + 3 * sides;
-            mesh.tri(last, last + i + 1, last + i);
-        }
-    }
 }
 
 impl Coast {
@@ -190,9 +141,7 @@ impl Coast {
                 if !grounded {
                     continue;
                 }
-                let sides = if near { 7 } else { 4 };
-                patch.branch(mesh, false, sides);
-                patch.branch(mesh, true, sides);
+                mesh.driftwood(detail, key, |[a, h, b]| patch.sample(a, b, h));
             } else {
                 patch.shell(mesh, if near { 14 } else { 6 });
                 if near && r(68) > 0.38 {
