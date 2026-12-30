@@ -296,6 +296,12 @@ detail enters below 8 m and leaves above 10 m with game LOD enabled: all single
 hairs and masked ribbons are part of it, 19,300 triangles for Kael in everyday
 clothes and 13,800 for Lyra. From further away brows and beard are painted, and
 hair is its locks.
+
+With the first figure in the pit the renderer asks for the programs of all that both
+models can wear, behind the page that covers the arrival (`Template::swatches`). A
+translation takes seconds on a cold cache, and what is not translated yet is left out of
+the picture: the next player to come into view would arrive in pieces.
+
 [Secondary motion](../src/secondary.rs) solves six pinned ponytail links,
 spring motion for short styles and hems, and a [two-edge cloth panel](../src/secondary/drape.rs)
 on the cowl. The final head and spine poses anchor the simulation after IK.

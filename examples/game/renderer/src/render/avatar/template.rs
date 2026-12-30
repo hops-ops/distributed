@@ -122,6 +122,56 @@ impl Template {
         }
         Ok((wardrobe, nodes))
     }
+
+    /// A point in place of each part of the wardrobe, with the same material and the same
+    /// attributes: what is drawn with it asks for the same program. There is nothing to see,
+    /// and neither the models nor their pictures go to the graphics card for it.
+    pub fn swatches(
+        &self,
+        scene: &mut Scene,
+        parent: Object3D,
+        program: &Programs,
+        shadows: bool,
+    ) -> Result<(), String> {
+        for &source in &self.meshes {
+            let mut node = self.scene.get(source).map_err(error)?.clone();
+            program.fit(&mut node, shadows);
+            node.skin = None;
+            node.morph_weights.clear();
+            node.frustum_culled = false;
+            let NodeKind::Mesh(mesh) = &mut node.kind else {
+                continue;
+            };
+            let mut point = BufferGeometry::default();
+            for (name, attribute) in &mesh.geometry.attributes {
+                if !name.starts_with("skin") {
+                    let size = attribute.item_size();
+                    let values = BufferAttribute::new(vec![0.; size], size, false);
+                    point.set_attribute(name, Attribute::F32(values.map_err(error)?));
+                }
+            }
+            point.set_index(Some(vec![0; 3]));
+            mesh.geometry = Arc::new(point);
+            let material = Arc::make_mut(&mut mesh.materials[0]);
+            let base = match material {
+                Material::Standard(m) => m,
+                Material::Physical(m) => &mut m.base,
+                _ => return Err("invalid Vesper material".into()),
+            };
+            for map in [
+                &mut base.properties.map,
+                &mut base.normal_map,
+                &mut base.occlusion_map,
+                &mut base.metallic_roughness_map,
+                &mut base.emissive_map,
+            ] {
+                *map = map.take().map(|_| program.white.clone());
+            }
+            let id = scene.insert_node(node);
+            scene.add(parent, id).map_err(error)?;
+        }
+        Ok(())
+    }
 }
 
 fn floats<const N: usize>(from: &BufferGeometry, name: &str) -> Result<Vec<[f32; N]>, String> {
@@ -267,6 +317,32 @@ fn compact_skin(part: &mut Node) -> Result<(), String> {
     Ok(())
 }
 
+impl Programs {
+    /// What a part of the wardrobe is drawn with, and whether it takes part in shadows.
+    fn fit(&self, node: &mut Node, shadows: bool) {
+        // What is in a face or flat on it does not change the outline of the shadow.
+        let flat = [
+            "Eyes", "Mouth", "Lash", "Brow", "Hairline", "Roots", "Flyaways",
+        ];
+        node.cast_shadow = shadows && !flat.iter().any(|part| node.name.starts_with(part));
+        node.receive_shadow = shadows;
+        if let NodeKind::Mesh(m) = &mut node.kind {
+            let material = Arc::make_mut(&mut m.materials[0]);
+            self.dress(material);
+            let properties = material.properties_mut();
+            // Both WebGPU views use 4x MSAA. Keep depth writes and let the
+            // mask cover individual samples along a strand.
+            let kind = crate::wardrobe::surface(&node.name);
+            if (4.0..=7.0).contains(&kind) {
+                properties.alpha_to_coverage = true;
+                if kind <= 5. {
+                    properties.alpha_test = 0.11;
+                }
+            }
+        }
+    }
+}
+
 pub(super) struct Wardrobe {
     pub template: Rc<Template>,
     model: Object3D,
@@ -328,26 +404,7 @@ impl Wardrobe {
         // Newly bound skins have no cached pose bounds. Equipping a
         // player enables culling immediately. Residents share the work.
         node.frustum_culled = node.skin.is_none();
-        // What is in a face or flat on it does not change the outline of the shadow.
-        let flat = [
-            "Eyes", "Mouth", "Lash", "Brow", "Hairline", "Roots", "Flyaways",
-        ];
-        node.cast_shadow = self.shadows && !flat.iter().any(|part| node.name.starts_with(part));
-        node.receive_shadow = self.shadows;
-        if let NodeKind::Mesh(m) = &mut node.kind {
-            let material = Arc::make_mut(&mut m.materials[0]);
-            self.program.dress(material);
-            let properties = material.properties_mut();
-            // Both WebGPU views use 4x MSAA. Keep depth writes and let the
-            // mask cover individual samples along a strand.
-            let kind = crate::wardrobe::surface(&node.name);
-            if (4.0..=7.0).contains(&kind) {
-                properties.alpha_to_coverage = true;
-                if kind <= 5. {
-                    properties.alpha_test = 0.11;
-                }
-            }
-        }
+        self.program.fit(&mut node, self.shadows);
         let id = scene.insert_node(node);
         scene.add(parent, id).map_err(error)?;
         self.bound.insert(source, id);
