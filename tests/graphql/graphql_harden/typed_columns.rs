@@ -90,6 +90,7 @@ pub async fn a_value_is_shown_by_its_type_on_every_read_path(db: Db) {
     let cases = [
         (Some(true), Some(vec![0, 255]), json!([true, "AP8="])),
         (Some(false), Some(Vec::new()), json!([false, ""])),
+        (None, None, json!([null, null])),
     ];
     let mut rows = Vec::new();
     for (n, (flag, blob, _)) in cases.iter().enumerate() {

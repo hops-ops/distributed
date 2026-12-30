@@ -422,9 +422,6 @@ fn compare(left: &RowValue, right: &RowValue) -> Option<Ordering> {
 /// Whether `shown` is how the surface renders the stored value.
 fn renders_as(kind: &ColumnType, stored: &RowValue, shown: &Json) -> bool {
     match (kind, stored) {
-        // A known SQLite defect hides nothing, so it is not this check's to
-        // fail: a NULL `Bytea` is shown as "" (`null_bytes_are_null`).
-        (ColumnType::Bytes, RowValue::Null) => shown.is_null() || shown == "",
         (_, RowValue::Null) => shown.is_null(),
         // SQLite returns the text that was written, Postgres its own spelling
         // of the same instant (`2026-01-02 00:00:00+00`).

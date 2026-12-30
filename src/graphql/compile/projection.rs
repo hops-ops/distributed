@@ -908,7 +908,10 @@ pub(super) fn column_json_expr(
     match (&col.column_type, dialect) {
         (ColumnType::Timestamp, SqlDialect::Postgres) => format!("{q}::text"),
         (ColumnType::Bytes, SqlDialect::Postgres) => format!("encode({q}, 'base64')"),
-        (ColumnType::Bytes, SqlDialect::Sqlite) => format!("hex({q})"),
+        // The executor makes base64 of it. `hex(NULL)` is the empty string.
+        (ColumnType::Bytes, SqlDialect::Sqlite) => {
+            format!("CASE WHEN {q} IS NOT NULL THEN hex({q}) END")
+        }
         // SQLite stores JSON as text and a boolean as 0 or 1; `json()` gives
         // the value its JSON subtype, so the enclosing object embeds it as
         // JSON, not as a string.

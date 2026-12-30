@@ -468,8 +468,6 @@ async fn booleans_are_booleans() {
 }
 
 #[tokio::test]
-#[ignore = "known defect: on SQLite the engine selects hex(column) for a Bytea, \
-            which is '' for NULL, so NULL is shown as empty bytes"]
 async fn null_bytes_are_null() {
     let rows = json!([["r0", null]]);
     let shown = answer(
