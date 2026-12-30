@@ -13,6 +13,8 @@ with one harness on any revision. The contract being measured is
   make it smaller.
 - [Application check at `91320f3fa`](e2e-check.md): the JS client and the
   `e2e-ui` application, unmodified, on the incremental live queries.
+- [Can the engine run in the browser](browser-engine.md): the size of the engine
+  as WebAssembly, what difference frames must carry, and what offline use takes.
 
 ## The scenario
 

@@ -1,0 +1,35 @@
+# Spike for docs/live/browser-engine.md: the live engine's own source files,
+# compiled for the browser to see whether they build and how big they are.
+# Its own workspace, so its release profile and lockfile stay out of the root's.
+[workspace]
+
+[package]
+name = "live-engine-wasm"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["json", "routing", "lists"]
+# How plans, rows and changes cross from JavaScript. `json` parses text with
+# serde_json; without it a small hand-written binary form is read.
+json = []
+# src/graphql/live_engine.rs: which waiting reads a changed row can alter.
+routing = []
+# What the engine does not have yet: `order_by` and pages. A prototype, here
+# to count what replacing js/src/replica/index-maintenance would add.
+lists = []
+
+[dependencies]
+serde = { version = "1.0.210", features = ["derive"] }
+serde_json = { version = "1.0.129", features = ["float_roundtrip"] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
