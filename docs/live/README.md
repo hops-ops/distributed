@@ -90,7 +90,7 @@ and max over every commit of every repetition) and the raw `repetitions`.
 | `frames`, `receivers`, `frameBytes` | Frames the commit caused, subscribers that got one, and their payload bytes (without WebSocket framing) |
 | `connectMs`, `firstFrameMs` | From the dial until `connection_ack`, and until the first frame, with 1,000 clients opening at once |
 | `allSubscribedMs` | Until every subscriber had its first frame |
-| `serverBytesPerSubscriber` | Growth of the server's resident memory from no subscriber to all of them, divided by their number. In process it includes the subscriber's own task |
+| `serverBytesPerSubscriber` | Growth of the server's memory from no subscriber to all of them, divided by their number: on macOS its footprint, which counts memory that the system compressed or swapped out, elsewhere its resident memory. In process it includes the subscriber's own task |
 | `kernelBytesPerSubscriber` | macOS only: growth of the memory in use in the kernel's zones, divided the same way. The kernel belongs to the whole machine, and both ends of a connection are on it |
 | `idleCpuPercent` | CPU of the server while nothing is committed; 100 is one core |
 | `lagScreenMs` | `screenMs` of the commits made while every live read runs again |

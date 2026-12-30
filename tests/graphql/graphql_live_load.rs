@@ -369,10 +369,13 @@ fn spawn(command: &mut Command) -> (Child, Output) {
     (child, output)
 }
 
-/// Prints a [`Usage`] of process `$0` for every line it reads.
+/// Prints a [`Usage`] of process `$0` for every line it reads. macOS compresses
+/// idle memory, which `rss` leaves out and the footprint counts; elsewhere
+/// there is only `rss`.
 const USAGE: &str = r#"while read -r _; do
     kernel=$(zprint 2>/dev/null | awk '$2 ~ /^[0-9]+$/ && $7 ~ /^[0-9]+$/ { b += $2 * $7 } END { print b + 0 }')
-    echo "$(ps -o rss=,time= -p $0) $kernel"
+    memory=$(footprint -f bytes -p $0 2>/dev/null | awk '$1 == "phys_footprint:" { print $2 }')
+    echo "${memory:-$(($(ps -o rss= -p $0) * 1024))} $(ps -o time= -p $0) $kernel"
 done"#;
 
 /// What the server uses, and the kernel's zones (sockets, their buffers and
@@ -380,7 +383,7 @@ done"#;
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Usage {
-    resident_bytes: u64,
+    memory_bytes: u64,
     cpu_seconds: f64,
     kernel_zone_bytes: u64,
 }
@@ -439,7 +442,7 @@ impl Server {
         request: reqwest::RequestBuilder,
     ) -> Result<T, String> {
         let answer = async { request.send().await?.error_for_status()?.json().await };
-        answer.await.map_err(|error| format!("server: {error}"))
+        answer.await.map_err(|error| format!("server: {error:?}"))
     }
 
     async fn project(&self, position: u64, fact: &RowsChanged) -> Result<f64, String> {
@@ -461,11 +464,11 @@ impl Server {
             .await
             .unwrap();
         let line = output.next_line().await.unwrap().unwrap();
-        let [kilobytes, time, kernel] = line.split_whitespace().collect::<Vec<_>>()[..] else {
+        let [memory, time, kernel] = line.split_whitespace().collect::<Vec<_>>()[..] else {
             panic!("the server is gone: {line}");
         };
         Usage {
-            resident_bytes: kilobytes.parse::<u64>().unwrap() * 1_024,
+            memory_bytes: memory.parse().unwrap(),
             // [hours:]minutes:seconds
             cpu_seconds: time.split(':').fold(0.0, |total, part| {
                 total * 60.0 + part.parse::<f64>().unwrap()
@@ -962,7 +965,7 @@ fn summary(subscribers: usize, repetitions: &[Value]) -> Value {
     });
     let mut summary = json!({
         "allSubscribedMs": each(&|r| r["allSubscribedMs"].as_f64().unwrap()),
-        "serverBytesPerSubscriber": grown("residentBytes"),
+        "serverBytesPerSubscriber": grown("memoryBytes"),
         "kernelBytesPerSubscriber": grown("kernelZoneBytes"),
         "idleCpuPercent": each(&|r| r["idleCpuPercent"].as_f64().unwrap()),
         "lagScreenMs": percentiles(lagged.map(|ms| ms.as_f64().unwrap()).collect()),
