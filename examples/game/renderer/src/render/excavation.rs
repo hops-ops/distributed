@@ -40,14 +40,9 @@ impl PitRenderer {
             if inner.gpu.temporal_stats().mode != TemporalMode::Off {
                 // Include the adjacent triangles around disturbed posts and
                 // cover restored soil when replaying an earlier snapshot.
-                let changed = room
-                    .cuts
-                    .posts()
-                    .chain(next.posts())
-                    .filter(|(i, _, _)| room.cuts.depth(*i) != next.depth(*i));
                 let mut lo = [f32::INFINITY; 2];
                 let mut hi = [f32::NEG_INFINITY; 2];
-                for (_, p, _) in changed {
+                for p in next.changed_posts(&room.cuts) {
                     for k in 0..2 {
                         lo[k] = lo[k].min(p[k]);
                         hi[k] = hi[k].max(p[k]);

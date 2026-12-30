@@ -57,6 +57,8 @@ pub struct TemporalStats {
     pub commands: u32,
     /// Resident GPU vertex, index and morph data mirrored for movement.
     pub geometry_bytes: u64,
+    /// Instances using a registered material displacement function.
+    pub custom: u32,
 }
 
 /// Camera cuts and pose matching, based on presented world coordinates.

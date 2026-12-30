@@ -124,6 +124,18 @@ impl Graphics {
                 return Access::Solid;
             }
         }
+        if let Some(roof) = room
+            .cuts
+            .roof_at(&room.terrain.heights, [x as f32, y as f32])
+        {
+            if h < f64::from(roof.top) {
+                return if h >= f64::from(roof.base) {
+                    Access::Solid
+                } else {
+                    Access::Sky(0.02)
+                };
+            }
+        }
         if room.shelter(Vector3::new(x, h, -y)).is_some() {
             return Access::Sky(0.085);
         }

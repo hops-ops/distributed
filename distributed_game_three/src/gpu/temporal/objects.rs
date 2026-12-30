@@ -58,6 +58,26 @@ impl GpuApp {
         }
         Ok(())
     }
+
+    /// Share an existing motion pipeline with a new material that uses
+    /// identical vertex displacement and custom uniforms. Switching only
+    /// fragment shading need not trigger a second pipeline compilation.
+    pub fn reuse_motion_shader(
+        &mut self,
+        source: &Arc<ShaderProgram>,
+        replacement: &Arc<ShaderProgram>,
+    ) {
+        let Some(pass) = &mut self.temporal else {
+            return;
+        };
+        let programs = &mut pass.objects.programs;
+        if let Some((_, pipeline)) = programs.get(&Arc::as_ptr(source)) {
+            programs.insert(
+                Arc::as_ptr(replacement),
+                (Arc::downgrade(replacement), pipeline.clone()),
+            );
+        }
+    }
 }
 
 #[repr(C)]
@@ -452,6 +472,7 @@ impl Objects {
                     });
                 }
                 stats.matches += u32::from(old.is_some());
+                stats.custom += u32::from(moving);
                 stats.deformed += u32::from(moving || data[1] > 0 || morphs > 0);
             }
         }

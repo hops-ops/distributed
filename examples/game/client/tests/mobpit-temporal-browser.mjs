@@ -62,7 +62,10 @@ test('temporal resolution follows presented poses through corrections, cuts and 
 		const post = Math.floor(terrainSamples(seed, hero.rx, hero.ry).length / 2);
 		const cut = new Uint8Array([post & 255, post >> 8, 1, 5]);
 		const observe = cuts => { r.observeEarth(seed, hero.rx, hero.ry, cuts); return present(); };
-		const edits = [observe(cut), observe(cut), observe(new Uint8Array())];
+		// The gallery loses its roof without changing its 24-layer floor.
+		const tunnel = new Uint8Array([post & 255, post >> 8, 1, 0xd8, 5]);
+		const open = new Uint8Array([post & 255, post >> 8, 1, 0x98]);
+		const edits = [cut, cut, new Uint8Array(), tunnel, open, open, new Uint8Array()].map(observe);
 		hero.dead = true; sync(); present();
 		hero.dead = false; sync();
 		const respawn = present(), rejected = await read();
@@ -106,9 +109,16 @@ test('temporal resolution follows presented poses through corrections, cuts and 
 		}
 		const stone = await read(native);
 		const nativeStats = Array.from(native.temporalStats());
+		// Live software WebGPU switches to compact shading after mount.
+		// The custom displacement must stay registered on the new program.
+		native.spareShaders();
+		native.setAvatars(await body('kael'), await body('lyra'));
+		native.sync(JSON.stringify([{ ...hero, rx: 2, ry: -2, x: 0 }]), 16);
+		native.render(0);
+		const compact = Array.from(native.temporalStats());
 		native.dispose(); native.free();
 		return { first, picture, afterRead, projected, stable, quiet, before, moved, object, orbit, edits,
-			respawn, rejected, frozen, reshaped, near, across, firstPerson, resized, pixels, warp, stone, nativeStats };
+			respawn, rejected, frozen, reshaped, near, across, firstPerson, resized, pixels, warp, stone, nativeStats, compact };
 	}, PIT_WORLD);
 	assert.deepEqual(result.nativeStats.slice(0, 7), [1, 480, 320, 480, 320, 2, 0]);
 	assert.ok(result.nativeStats[9] > 0 && result.stone.green > 20, JSON.stringify(result.stone));
@@ -127,7 +137,8 @@ test('temporal resolution follows presented poses through corrections, cuts and 
 	assert.ok(result.object.red > result.quiet.red + 50,
 		'moving the hero must reject its old silhouette on newly exposed terrain');
 	assert.ok(result.orbit.blue > 5000, JSON.stringify(result.orbit));
-	assert.deepEqual(result.edits.map(s => s[10]), [1, 0, 1]);
+	assert.deepEqual(result.edits.map(s => s[10]), [1, 0, 1, 1, 1, 0, 1]);
+	assert.ok(result.compact[13] > result.nativeStats[13], 'compact character still has its displacement shader');
 	assert.ok(result.edits.every(s => s[6] === 0));
 	assert.equal(result.respawn[5], 1);
 	assert.ok(result.rejected.red > 0.9 * 480 * 320, 'a respawn discards the entire view');
