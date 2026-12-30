@@ -263,6 +263,7 @@ impl PitRenderer {
         training: Option<u8>,
         airfield: Option<bool>,
         guardians: Option<js_sys::Promise>,
+        software: Option<js_sys::Function>,
     ) -> Result<PitRenderer, JsValue> {
         let inner = Inner::mount(
             canvas.clone(),
@@ -270,6 +271,7 @@ impl PitRenderer {
             training.unwrap_or(0),
             airfield.unwrap_or(false),
             guardians,
+            software,
         )
         .await
         .map_err(|err| JsValue::from_str(&err))?;
@@ -971,7 +973,7 @@ impl PitRenderer {
     pub fn spare_shaders(&self) {
         let inner = &mut *self.inner.borrow_mut();
         inner.arms.software = true;
-        if inner.grid.is_some() || inner.training.is_some() {
+        if inner.grid.is_some() || inner.training.is_some() || inner.environment.is_some() {
             inner
                 .avatar_program
                 .compact(&inner.gpu, inner.training.is_some());
@@ -1386,7 +1388,12 @@ struct Vegetation {
 }
 
 impl Vegetation {
-    async fn new(gpu: &GpuApp, field: &GpuBuffer, shore: &GpuBuffer) -> Result<Self, String> {
+    async fn new(
+        gpu: &GpuApp,
+        field: &GpuBuffer,
+        shore: &GpuBuffer,
+        software: bool,
+    ) -> Result<Self, String> {
         use distributed_game_three::{three_rs_wasm::material::MeshStandardMaterial, wgpu};
         let wind = GpuBuffer::zeroed(
             gpu.renderer(),
@@ -1407,22 +1414,35 @@ impl Vegetation {
                 wgpu::AddressMode::ClampToEdge,
             )
             .map_err(|err| err.to_string())?;
+        // Keep plant silhouettes, swaying and the uprooted-plant mask
+        // identical. Software adapters can skip per-leaf transmission.
         let shader = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("render/climate.wgsl"),
             water::SHORE_SHADER.replace("@binding(1)", "@binding(2)"),
             include_str!("render/stone.wgsl"),
             include_str!("render/leaf.wgsl"),
             include_str!("render/pond_plants.wgsl"),
-            include_str!("render/sunlight.wgsl"),
-            include_str!("render/leaflight.wgsl"),
+            if software {
+                ""
+            } else {
+                concat!(
+                    include_str!("render/sunlight.wgsl"),
+                    "\n",
+                    include_str!("render/leaflight.wgsl")
+                )
+            },
             include_str!("cover.wgsl")
         );
         let program = ShaderProgram::with_surface_texture_types(
             gpu.renderer(),
             &shader,
-            include_str!("render/tissue.wgsl"),
-            AIR,
+            if software {
+                distributed_game_three::three_rs_wasm::shader::DEFAULT_SURFACE
+            } else {
+                include_str!("render/tissue.wgsl")
+            },
+            room_air(software),
             &[field, &wind, shore, &uprooted],
             &[(&maps.view, &maps.sampler)],
             &[wgpu::TextureViewDimension::D2Array],
@@ -2331,6 +2351,7 @@ impl Inner {
         practice: u8,
         airfield: bool,
         guardians: Option<js_sys::Promise>,
+        software: Option<js_sys::Function>,
     ) -> Result<Self, String> {
         let mut lighting = distributed_game_three::LightingConfig::outdoor();
         lighting.sky = 0xffffff;
@@ -2356,6 +2377,12 @@ impl Inner {
         let mut gpu = GpuApp::mount_with_pixel_limit(canvas, config, habitats.then_some(2_304_000))
             .await
             .map_err(|err| err.to_string())?;
+        // The canvas first knows its device after configuration. Use the
+        // shared SDK detector before creating any habitat materials.
+        let software = software
+            .and_then(|f| f.call0(&JsValue::UNDEFINED).ok())
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
         let (particles, fog_program) =
             futures_util::try_join!(particles::Particles::new(&gpu), async {
                 gpu.compile_output_shader(RADIAL_FOG)
@@ -2408,7 +2435,10 @@ impl Inner {
         let (grid, environment) = if airfield {
             (None, None)
         } else if habitats {
-            (None, Some(Environment::new(&mut gpu, guardians).await?))
+            (
+                None,
+                Some(Environment::new(&mut gpu, guardians, software).await?),
+            )
         } else {
             (Some(water::Grid::new(&gpu).await?), None)
         };
@@ -5005,7 +5035,9 @@ impl Inner {
                 let reach = room_window::visibility(block, self.follow.x, -self.follow.z);
                 env.haze = [near, far, far.min(offset + reach)];
             }
-            env.shade.follow(&mut self.gpu, &camera)?;
+            if let Some(shade) = &env.shade {
+                shade.follow(&mut self.gpu, &camera)?;
+            }
             // Use this frame's final light direction, including the temple
             // and the night key. Leave moving debris to three-rs.
             let sun = camera.sun(&self.gpu)?;
@@ -6151,6 +6183,14 @@ const AIR: &str = concat!(
     include_str!("render/air.wgsl"),
     "fn transform_output(c:vec4<f32>)->vec4<f32>{let seen=of_room(c); return vec4(held(seen.rgb),seen.a);}"
 );
+
+fn room_air(software: bool) -> &'static str {
+    if software {
+        include_str!("render/compact/air.wgsl")
+    } else {
+        AIR
+    }
+}
 
 // The pinned three-rs fog first mixes by smoothstep(view depth). Babylon's
 // linear fog measures the radial distance to the camera. Its output hook

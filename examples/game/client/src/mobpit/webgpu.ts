@@ -161,7 +161,7 @@ type RendererGlue = AvatarBindings & FlightGlue & RendererBindings & {
 	carveGuardians?(): GuardianMeshes;
 	PitRenderer: {
 		mount(canvas: HTMLCanvasElement, habitats: boolean, practice?: number, airfield?: boolean,
-			guardians?: Promise<GuardianMeshes | undefined>): Promise<PitView>;
+			guardians?: Promise<GuardianMeshes | undefined>, software?: () => boolean): Promise<PitView>;
 	};
 };
 
@@ -379,8 +379,11 @@ async function loadRenderer() {
 		let library = deferAvatars ? undefined : loader();
 		const loadAvatars = (view: PitView) => (library ??= loader())(view);
 		const mount = async () => {
+			// Read the device the renderer actually acquired. This also runs
+			// on remount, which may pick a different adapter after device loss.
 			const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield,
-				habitats && bindings && glue.carveGuardians ? prepareGuardians(bindings) : undefined);
+				habitats && bindings && glue.carveGuardians ? prepareGuardians(bindings) : undefined,
+				() => softwareAdapter(canvas.getContext('webgpu')?.getConfiguration?.()?.device));
 			if (bindings && typeof Worker !== 'undefined') {
 				view.setCompanionBuilder?.(companionBuilder(bindings, inputEvents.signal));
 			}

@@ -40,6 +40,14 @@ closes. A timer keeps movement and save commands flowing when the browser
 delays animation callbacks. The timer and the renderer use the same input
 pacer, so a tick is sent only once.
 
+The renderer checks the canvas device each time it mounts. On a software
+adapter, [simpler materials](src/render/compact) use the same edited bed,
+shoreline, tree silhouettes and buried-plant mask as the hardware path.
+Grass has a shorter drawing distance and fewer blades. One 1024-pixel sun
+map covers the area around the player. The second close shadow map and
+the more expensive light scattering and reflections stay on hardware.
+The simulation and the network messages are identical on both paths.
+
 At a doorway, the first prediction can reuse terrain already in the renderer
 or supplied by its worker. The cache key includes the seed and both room
 coordinates. Prediction applies the latest known wall damage separately and

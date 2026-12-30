@@ -54,7 +54,12 @@ impl Finishes {
         Arc::clone(&self.default)
     }
 
-    pub async fn new(gpu: &GpuApp, field: &GpuBuffer, molten: &GpuBuffer) -> Result<Self, String> {
+    pub async fn new(
+        gpu: &GpuApp,
+        field: &GpuBuffer,
+        molten: &GpuBuffer,
+        software: bool,
+    ) -> Result<Self, String> {
         let layer = |encoding, bytes| {
             textures::finishes(encoding)
                 .upload_reserved(gpu, bytes, wgpu::AddressMode::Repeat, region::COUNT)
@@ -67,18 +72,15 @@ impl Finishes {
             .upload_texture(&plane(256, &MINERAL, false)?)
             .map_err(|e| e.to_string())?;
         let growth = growth::Growth::new(gpu).await?;
-        let shader = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\nconst LAVA_LEVEL:f32={};\n{}\n{}",
-            include_str!("climate.wgsl"),
-            include_str!("stone.wgsl"),
-            include_str!("magma-state.wgsl"),
-            include_str!("sight.wgsl"),
-            include_str!("sunlight.wgsl"),
-            include_str!("snow.wgsl"),
-            crate::fissure::LAVA_LEVEL,
-            distributed_game_three::gpu::SHADOW_PAYLOAD_WGSL,
+        let detail = if software {
+            include_str!("compact/masonry.wgsl")
+        } else {
             concat!(
-                include_str!("city.wgsl"),
+                include_str!("stone.wgsl"),
+                "\n",
+                include_str!("sunlight.wgsl"),
+                "\n",
+                include_str!("snow.wgsl"),
                 "\n",
                 include_str!("ruin/cut.wgsl"),
                 "\n",
@@ -88,18 +90,33 @@ impl Finishes {
                 "\n",
                 include_str!("masonry.wgsl")
             )
-        );
+        };
+        let shader = [
+            include_str!("climate.wgsl"),
+            include_str!("magma-state.wgsl"),
+            include_str!("sight.wgsl"),
+            &format!("const LAVA_LEVEL:f32={};", crate::fissure::LAVA_LEVEL),
+            distributed_game_three::gpu::SHADOW_PAYLOAD_WGSL,
+            include_str!("city.wgsl"),
+            include_str!("finish_codes.wgsl"),
+            detail,
+        ]
+        .join("\n");
         let program = ShaderProgram::with_surface_texture_types(
             gpu.renderer(),
             &shader,
-            concat!(
-                include_str!("cavern.wgsl"),
-                "\n",
-                include_str!("windows.wgsl"),
-                "\n",
-                include_str!("glaze.wgsl")
-            ),
-            AIR,
+            if software {
+                ""
+            } else {
+                concat!(
+                    include_str!("cavern.wgsl"),
+                    "\n",
+                    include_str!("windows.wgsl"),
+                    "\n",
+                    include_str!("glaze.wgsl")
+                )
+            },
+            room_air(software),
             &[field, molten, &growth.cells],
             &[
                 (&pigment.view, &pigment.sampler),
