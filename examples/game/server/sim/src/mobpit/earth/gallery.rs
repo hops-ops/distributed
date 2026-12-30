@@ -456,6 +456,10 @@ impl RoomMovement {
             let old = cuts.empty[i];
             let before = h - f32::from(old) * LAYER;
             let target = floor(q) + (0.18 + 0.17 * grain(25117)) * (w - 0.62).max(0.).powi(2);
+            // The taper below limits how much floor a crossing can remove.
+            // Transferring that rise to the ceiling would shear both
+            // supports off an otherwise level extension of a tunnel.
+            let crown = target + (2.22 - 0.49 * edge + 0.36 * grain(25118)).max(1.82);
             let key = i as u16;
             let prior = cuts.gallery.0.get(&key).copied();
             // At a junction, taper the sides of the cut after the centre
@@ -468,7 +472,6 @@ impl RoomMovement {
             let next = (((h - target) / LAYER).round() as u8)
                 .min(depth_limit(h))
                 .max(old);
-            let crown = target + (2.22 - 0.49 * edge + 0.36 * grain(25118)).max(1.82);
             // Never line an existing spring or seal off a flooded passage.
             let wet = before < DryCuts::HIGH && !self.dry.sealed(i);
             let top = prior.filter(|c| c.solid()).map_or(old, |c| c.top);
@@ -895,6 +898,32 @@ mod tests {
             covered > 10 && state.x < -9.7 && state.z > -0.18,
             "covered {covered} {state:?}"
         );
+    }
+
+    #[test]
+    fn a_walker_on_top_stays_supported_when_the_tunnel_is_extended() {
+        // The drive overlaps the old arch at the shoulders. A second
+        // player stays on top both there and over the centre line.
+        for stop in [-1.37, -1.55, -1.86, -2.13] {
+            let mut room = RoomMovement::new(ROAD);
+            drill(&mut room, [4.5, 4.5], [-1., 0., 0.], false);
+            let mut walkers = [3.65, 4.54, 5.35].map(|y| PitState {
+                x: -2.04,
+                y,
+                ..Default::default()
+            });
+            for extending in [false, true] {
+                if extending {
+                    drill(&mut room, [stop, 4.5], [-1., 0., 0.], true);
+                }
+                for walker in &mut walkers {
+                    for _ in 0..30 {
+                        *walker = room.step(*walker, PitInput::default());
+                        assert!(walker.z.abs() < 0.01, "stop {stop}: {walker:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
