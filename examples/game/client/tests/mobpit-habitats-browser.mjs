@@ -135,8 +135,13 @@ test('every atlas start opens its own playable WebGPU room for a returning guest
 			if (zone === 'pit.22.-16') {
 				// The foreground pass follows room streaming and uses the same
 				// native planting. At most four nearby rooms meet at a corner.
-				await page.waitForFunction(() => window.mobpit.renderer.foregroundStats()[0] > 0);
-				const [plants, triangles] = await page.evaluate(() => Array.from(window.mobpit.renderer.foregroundStats()));
+				// Take both counts from the frame that has replacements. A
+				// streaming cover rebuild can clear them on the next frame.
+				const foreground = await page.waitForFunction(() => {
+					const stats = window.mobpit.renderer.foregroundStats();
+					if (stats[0] > 0) return Array.from(stats);
+				});
+				const [plants, triangles] = await foreground.jsonValue();
 				assert.ok(plants <= 4 * 20 && triangles > 0 && triangles <= 4 * 4800);
 			}
 			await page.goBack();
