@@ -585,16 +585,11 @@ fn resolved_row_key(
                     "projection key contains an invalid canonical i64".into(),
                 )
             })?),
-            ProjectionValueRef::U64(value) => {
-                let value = value.parse::<u64>().map_err(|_| {
-                    ProjectionProtocolError::InvalidBatch(
-                        "projection key contains an invalid canonical u64".into(),
-                    )
-                })?;
-                i64::try_from(value)
-                    .map(RowValue::I64)
-                    .unwrap_or(RowValue::U64(value))
-            }
+            ProjectionValueRef::U64(value) => RowValue::U64(value.parse().map_err(|_| {
+                ProjectionProtocolError::InvalidBatch(
+                    "projection key contains an invalid canonical u64".into(),
+                )
+            })?),
             ProjectionValueRef::F64(value) => RowValue::F64(value.parse().map_err(|_| {
                 ProjectionProtocolError::InvalidBatch(
                     "projection key contains an invalid canonical f64".into(),

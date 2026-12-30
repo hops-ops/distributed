@@ -1453,11 +1453,7 @@ fn projection_value_to_row(
             .map_err(|_| invalid()),
         (ColumnType::UnsignedInteger, ProjectionValueRef::U64(value)) => value
             .parse::<u64>()
-            .map(|value| {
-                i64::try_from(value)
-                    .map(RowValue::I64)
-                    .unwrap_or_else(|_| RowValue::U64(value))
-            })
+            .map(RowValue::U64)
             .map_err(|_| invalid()),
         (ColumnType::Float, ProjectionValueRef::F64(value)) => value
             .parse::<f64>()
@@ -1566,16 +1562,10 @@ mod tests {
                 RowValue::I64(-7),
             ),
             (
-                "unsigned within i64",
+                "unsigned",
                 ProjectionValue::unsigned(7),
                 ColumnType::UnsignedInteger,
-                RowValue::I64(7),
-            ),
-            (
-                "unsigned above i64",
-                ProjectionValue::unsigned(u64::MAX),
-                ColumnType::UnsignedInteger,
-                RowValue::U64(u64::MAX),
+                RowValue::U64(7),
             ),
             (
                 "float",

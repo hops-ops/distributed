@@ -479,6 +479,21 @@ impl RowValue {
         Ok(Self::from_json_value(value))
     }
 
+    /// Serialize a field of a scalar column to the variant the column stores.
+    /// This is public only for derive output.
+    #[doc(hidden)]
+    pub fn from_scalar_serde<T: Serialize + ?Sized>(
+        value: &T,
+        column_type: &ColumnType,
+        column: &str,
+    ) -> Result<Self, TableStoreError> {
+        let mut value = Self::from_serde(value)?;
+        column_type
+            .conform(&mut value)
+            .map_err(|reason| TableStoreError::Metadata(format!("column `{column}` {reason}")))?;
+        Ok(value)
+    }
+
     /// Serialize a JSON column's value: a scalar is a whole document, as a list
     /// or an object is. Null is SQL NULL, so a column that is not nullable
     /// refuses it. This is public only for derive output.
@@ -748,6 +763,20 @@ pub(crate) mod tests {
                 assert_eq!(conformed, expected, "{value:?} in {column_type:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_refusal_names_the_column_and_the_variant_but_not_the_value() {
+        let error = RowValue::from_scalar_serde("secret", &ColumnType::Float, "score").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            TableStoreError::Metadata(
+                "column `score` is Float: it takes a RowValue::F64 or an integer an f64 holds \
+                 exactly, not this string"
+                    .into()
+            )
+            .to_string()
+        );
     }
 
     fn valid_schema() -> TableSchema {
