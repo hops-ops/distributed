@@ -358,6 +358,7 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 			const noon = await draw(0);
 			r.setDaylight(20.5, .25, 0, false);
 			const back = await draw(0);
+			r.setDaylight(20.5, .25, 0, false);
 			const frames = [await draw(0)];
 			const remove = (rx, member) => {
 				const city = Array((member >> 2) + 1).fill(0);
@@ -387,6 +388,8 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 	const { night, noon, back } = result;
 	assert.ok(night.sources > noon.sources && night.lit > noon.lit, 'noon removes lamp bounce on paused views');
 	assert.deepEqual([back.sources, back.lit], [night.sources, night.lit]);
+	assert.deepEqual([noon, back, before].map(frame => frame.resets - night.resets), [1, 2, 2],
+		'only changes to the sun discard temporal lighting');
 	assert.deepEqual([noon.probes, back.probes, before.probes].map(n => n - night.probes), [1, 2, 2]);
 	assert.equal(noon.rebuilt + back.rebuilt, 0, 'relighting reuses the shelter survey');
 	assert.equal(before.mask & 2, 0);

@@ -636,7 +636,10 @@ impl PitRenderer {
                 let old = (env.cycle.weather.clock.hour, env.cycle.season);
                 env.cycle.configure(hour, season, scale, flashes);
                 if old != (env.cycle.weather.clock.hour, env.cycle.season) {
+                    // An explicit sun jump can change every colour without
+                    // changing depth. Normal clock progression keeps history.
                     inner.graphics.relight();
+                    inner.gpu.reset_temporal();
                 }
             }
         }
