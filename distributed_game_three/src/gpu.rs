@@ -212,8 +212,14 @@ impl GpuApp {
             backends: wgpu::Backends::BROWSER_WEBGPU,
             ..Default::default()
         });
+        // Both canvas interfaces expose the same width and height setters.
+        // A transferred canvas has no DOM layout or pointer capture.
+        let surface_target = match canvas.dyn_ref::<web_sys::OffscreenCanvas>() {
+            Some(target) => wgpu::SurfaceTarget::OffscreenCanvas(target.clone()),
+            None => wgpu::SurfaceTarget::Canvas(canvas.clone()),
+        };
         let surface = instance
-            .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+            .create_surface(surface_target)
             .map_err(|err| GpuError(err.to_string()))?;
         let mut configuration = surface
             .get_default_config(&renderer.adapter, width, height)
@@ -1226,12 +1232,20 @@ impl PendingReadback {
         // Mapping waits for previous GPU uses of this buffer, including the
         // copy above. Waiting for the whole queue first adds a round trip.
         let window = web_sys::window();
+        let worker = js_sys::global()
+            .dyn_into::<web_sys::WorkerGlobalScope>()
+            .ok();
         let mut timer = None;
         let ready = js_sys::Promise::new(&mut |resolve, reject| {
-            timer = window.as_ref().and_then(|w| {
+            timer = if let Some(w) = &window {
                 w.set_timeout_with_callback_and_timeout_and_arguments_0(&reject, 2_000)
                     .ok()
-            });
+            } else {
+                worker.as_ref().and_then(|w| {
+                    w.set_timeout_with_callback_and_timeout_and_arguments_0(&reject, 2_000)
+                        .ok()
+                })
+            };
             self.buffer
                 .slice(..)
                 .map_async(wgpu::MapMode::Read, move |result| {
@@ -1245,6 +1259,8 @@ impl PendingReadback {
         });
         let result = wasm_bindgen_futures::JsFuture::from(ready).await;
         if let (Some(w), Some(handle)) = (window, timer) {
+            w.clear_timeout_with_handle(handle);
+        } else if let (Some(w), Some(handle)) = (worker, timer) {
             w.clear_timeout_with_handle(handle);
         }
         result.map_err(|err| {
@@ -1338,8 +1354,10 @@ fn canvas_size(canvas: &HtmlCanvasElement, max_pixels: Option<u32>) -> ((f64, f6
     let ratio = web_sys::window()
         .map(|window| window.device_pixel_ratio())
         .unwrap_or(1.0);
-    let width = canvas.client_width();
-    let height = canvas.client_height();
+    let (width, height) = match canvas.dyn_ref::<web_sys::OffscreenCanvas>() {
+        Some(target) => (target.width() as i32, target.height() as i32),
+        None => (canvas.client_width(), canvas.client_height()),
+    };
     let pixels = crate::config::canvas_size(
         [width.max(1) as u32, height.max(1) as u32],
         ratio,

@@ -284,6 +284,7 @@ impl PitRenderer {
     ///
     /// A string naming the adapter, surface or shader failure.
     pub async fn mount(
+        #[wasm_bindgen(unchecked_param_type = "HTMLCanvasElement | OffscreenCanvas")]
         canvas: HtmlCanvasElement,
         habitats: bool,
         training: Option<u8>,
@@ -346,11 +347,13 @@ impl PitRenderer {
             inner.apply_quality().map_err(|e| JsValue::from_str(&e))?;
         }
         let inner = Rc::new(RefCell::new(inner));
-        let listeners = listen(&canvas, &inner)?;
-        Ok(Self {
-            inner,
-            listeners: Some(listeners),
-        })
+        // Worker playback restores the recorded camera and has no DOM input.
+        let listeners = if canvas.is_instance_of::<web_sys::OffscreenCanvas>() {
+            None
+        } else {
+            Some(listen(&canvas, &inner)?)
+        };
+        Ok(Self { inner, listeners })
     }
 
     /// Drop canvas listeners so a later [`Self::mount`] on the same canvas

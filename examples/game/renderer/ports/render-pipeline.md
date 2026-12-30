@@ -59,6 +59,13 @@ reference scene can be linked directly, for example
 [the breach at frame 105](http://localhost:5173/mobpit/replay/?scene=combat&frame=105).
 Use `paused` to load the first frame. Imported data stays out of the URL.
 
+On browsers with worker WebGPU, the viewer transfers its canvas to a
+dedicated worker. The first frame can still take several seconds while the
+GPU prepares shaders and accepts scene data. The page stays responsive
+during that work. The viewer uses the page renderer if the worker cannot
+start. Benchmarks always use the page renderer to measure synchronous
+submission without message latency. The live game has its own render loop.
+
 The flight reference is an unoccupied pass over Kestrel Sound. To inspect
 a moving aircraft, record a piloted flight. The recording includes the
 dusk, rear view and motion blur switches. The shutter uses depth after

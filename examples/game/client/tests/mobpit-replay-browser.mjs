@@ -204,6 +204,9 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		await player.addInitScript(() => {
 			// Let the subsequent deep-link reload open normally.
 			if (new URLSearchParams(location.search).has('frame') || location.search.includes('benchmark')) return;
+			// Exercise the page fallback (and its owned device) on the first visit.
+			// The deep link below uses a transferred canvas on the same browser.
+			HTMLCanvasElement.prototype.transferControlToOffscreen = undefined;
 			const fetchModel = window.fetch;
 			window.fetch = function (input, ...args) {
 				if (String(input).includes('/mobpit-renderer/vesper/')) {
@@ -228,6 +231,7 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		});
 		await player.goto(h.url + '/mobpit/replay/?scene=doorway&paused');
 		await ready(player, 1);
+		assert.equal(await player.locator('#stage').getAttribute('data-renderer'), 'page');
 		await player.waitForFunction(() => window.firstDeviceLoss === 'destroyed');
 		assert.ok(await player.evaluate(() => window.overlap), 'wardrobe fetch started during the abandoned mount');
 		const timeline = player.getByRole('slider', { name: 'Seek to frame' });
@@ -236,6 +240,9 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		assert.equal(new URL(player.url()).searchParams.get('frame'), '2');
 		await player.reload();
 		await ready(player, 2);
+		assert.equal(await player.locator('#stage').getAttribute('data-renderer'), 'worker');
+		// The page no longer owns a context that can block its UI during GPU uploads.
+		await assert.rejects(player.locator('#stage').evaluate(canvas => canvas.getContext('webgpu')), /InvalidStateError|transferred/i);
 		await timeline.press('Home');
 		await ready(player, 1);
 		await player.locator('#file').setInputFiles({ name: 'play.view.json', mimeType: 'application/json', buffer: data });
@@ -251,6 +258,7 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 			}
 		});
 		await ready(player, 2);
+		assert.equal(await player.locator('#stage').getAttribute('data-renderer'), 'worker');
 		assert.equal(await player.locator('#scene').inputValue(), '');
 		await player.locator('#play').click();
 		await ready(player, take.frames.length);
@@ -317,6 +325,8 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 			assert.equal(await player.evaluate(() => window.replay.draws().length), 0);
 			await player.locator('#file').setInputFiles({ name: 'play.view.json', mimeType: 'application/json', buffer: data });
 			await ready(player, 10);
+			assert.equal(await player.locator('#stage').getAttribute('data-renderer'), 'page');
+			assert.equal(await player.evaluate(() => window.replay.graphics().inFlight), 0);
 			assert.equal(await player.evaluate(() => JSON.parse(window.replay.reference()).frames.length), 40);
 			for (const end of [25, 40]) {
 				await player.evaluate(end => window.replay.playTo(end), end);

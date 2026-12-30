@@ -24,6 +24,14 @@ canvas { position: absolute; top: 50%; left: 50%; transform-origin: center; poin
 	background: #151a19ed; border: 1px solid var(--edge); padding: 12px 18px; border-radius: 3px;
 	overflow-wrap: anywhere;
 }
+#status[data-loading]::before {
+	content: ""; display: inline-block; width: .8em; height: .8em; margin-right: .7em; vertical-align: -.1em;
+	border: 2px solid var(--edge); border-top-color: var(--accent); border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+	#status[data-loading]::before { animation: loading .9s linear infinite; }
+	@keyframes loading { to { transform: rotate(1turn); } }
+}
 #transport { padding-top: 16px; gap: 8px; }
 button, .button, select {
 	position: relative; font: inherit; font-size: 13px; font-weight: 600; padding: 8px 13px;

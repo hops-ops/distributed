@@ -1,35 +1,14 @@
 /// <reference types="@webgpu/types" />
-import { FramePacing, mountWithGpuTiming, profileGpuPasses, type GpuPassProfiler } from '@hops-ops/distributed/game';
-import { avatarLoader, type AvatarBindings } from './avatars.ts';
-import { rendererScript, rendererWasm, type RendererBindings } from './renderer-assets.ts';
-import { passCosts, saveFile, type InstrumentedView } from './render-inspector.ts';
-import { comparisonWindow, maxRecordingBytes, playFrame, presentationDelay, recordingFromJson, viewSoil, type RenderRecording, type SoilBinding } from './render-recording.ts';
-import { applyStyle, filmName, renderStyle, stages, tierNames } from './render-quality.ts';
+import { rendererScript, rendererWasm } from './renderer-assets.ts';
+import { passCosts, saveFile } from './render-inspector.ts';
+import { comparisonWindow, maxRecordingBytes, presentationDelay, recordingFromJson, mirrorsSoil, type RenderRecording } from './render-recording.ts';
+import { filmName, renderStyle, stages, tierNames } from './render-quality.ts';
 import { scenes, referenceRecording } from './replay-scenes.ts';
-
-interface View extends InstrumentedView {
-	view(): string;
-	cameraState(): Float64Array;
-	aimYaw(): number;
-	aimPitch(): number;
-	setAvatars(kael: Uint8Array, lyra: Uint8Array): void;
-	restoreCamera(sample: Float64Array): void;
-	setRecordedDisplay?(width: number, height: number, density: number): void;
-	readback(): Promise<Uint8Array>;
-	spareShaders?(): void;
-	free(): void;
-}
-interface Bindings extends RendererBindings, AvatarBindings, SoilBinding {
-	terrainSamples(seed: number, rx: number, ry: number): Float32Array;
-	PitRenderer: {
-		readonly prototype: Partial<View>;
-		mount(canvas: HTMLCanvasElement, habitats: boolean, practice: number, airfield: boolean,
-			guardians?: undefined, software?: () => boolean, temporal?: string, quality?: string, inspect?: boolean): Promise<View>;
-	};
-}
+import { ReplayOutput, type Bindings, type ReplayStats } from './replay-output.ts';
+import { replayBridge } from './replay-bridge.ts';
 
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const canvas = el<HTMLCanvasElement>('stage');
+let canvas = el<HTMLCanvasElement>('stage');
 const status = el('status');
 const scene = el<HTMLSelectElement>('scene');
 const file = el<HTMLInputElement>('file');
@@ -47,16 +26,15 @@ const params = new URLSearchParams(location.search);
 if (params.get('quality') === 'auto') params.delete('quality');
 const benchmark = params.get('benchmark') === '1';
 let warmup = 0;
-const draws: { at: number; cpu: number; queue?: number }[] = [];
-let mountStart = 0;
-let startup: { mountMs: number; firstSubmitMs?: number } | undefined;
-let view: View | undefined;
-let mounting: Promise<View> | undefined;
-let device: GPUDevice | undefined;
-let pacing: FramePacing | undefined;
-let profiler: GpuPassProfiler | undefined;
+type Bridge = ReturnType<typeof replayBridge>;
+let view: ReplayOutput | Bridge | undefined;
+let output: ReplayOutput | Bridge | undefined;
+let mounting: Promise<void> | undefined;
+let stats: ReplayStats | undefined;
+let generation = 0;
+let drawing: Promise<void> | undefined;
+let settling = false;
 let recording: RenderRecording;
-let soil: ReturnType<typeof viewSoil> | undefined;
 let index = 0;
 let busy = false;
 let playing = false;
@@ -64,9 +42,9 @@ let raf = 0;
 let started = 0;
 let elapsed = 0;
 let stopAt = 0;
-let pinQuality = false;
 
 function show(text = '') {
+	status.toggleAttribute('data-loading', busy && text.startsWith('Preparing'));
 	status.textContent = text;
 	status.hidden = !text;
 }
@@ -81,7 +59,6 @@ new ResizeObserver(fit).observe(el('monitor'));
 function resize([width, height, scale]: number[]) {
 	// CSS can round a logical pixel. Reproduce the original drawing buffer
 	// in Rust independently of the density of this browser or monitor.
-	view?.setRecordedDisplay?.(width, height, scale);
 	const density = Math.min(scale, 4096 / Math.max(width, height),
 		Math.sqrt(8_294_400 / (width * height))) / devicePixelRatio;
 	canvas.style.width = Math.max(1, Math.round(width * density)) + 'px';
@@ -107,18 +84,13 @@ function pause() {
 	controls();
 }
 function release() {
+	generation++;
+	drawing = undefined;
+	settling = false;
 	pause();
-	profiler?.dispose();
-	profiler = undefined;
-	pacing = undefined;
-	soil?.clear();
-	soil = undefined;
-	// Free drops the RAII guards for canvas listeners as well.
-	try { view?.free(); } catch { /* the device may already be lost */ }
+	view?.close();
 	view = undefined;
-	if (device) canvas.getContext('webgpu')?.unconfigure();
-	device?.destroy();
-	device = undefined;
+	stats = undefined;
 }
 
 function fail(error: unknown) {
@@ -128,20 +100,8 @@ function fail(error: unknown) {
 	controls();
 }
 
-function counters() {
-	return {
-		surface: Array.from(view?.surfaceStats() ?? []),
-		film: Array.from(view?.filmStats?.() ?? []),
-		temporal: Array.from(view?.temporalStats?.() ?? []),
-		lights: Array.from(view?.localLightStats?.() ?? []),
-		visibility: Array.from(view?.visibilityStats?.() ?? [])
-	};
-}
-
-// Asking Rust for exact cluster occupancy scans the submitted bounds.
-// Pay for that only when this panel is visible, or on an explicit snapshot.
-function showCounters(costs: ReturnType<typeof passCosts>) {
-	const { surface, film, temporal, lights, visibility } = counters();
+function showCounters(costs: ReturnType<typeof passCosts>, snapshot: ReplayStats) {
+	const { surface, film, temporal, lights, visibility } = snapshot;
 	const nodes: HTMLElement[] = [];
 	function row(label: string, value: string | number) {
 		const name = document.createElement('dt');
@@ -194,7 +154,8 @@ for (const button of metrics) button.onclick = () => {
 };
 
 function report() {
-	const profile = profiler?.snapshot();
+	const profile = view instanceof ReplayOutput ? view.snapshot(!el('counters').hidden) : stats;
+	if (!profile) return;
 	const frames = profile?.frames ?? [];
 	const costs = passCosts(benchmark ? frames.filter(f => f.id > warmup) : frames);
 	el('draws').textContent = costs.samples ? costs.draws.toLocaleString() : '—';
@@ -204,8 +165,8 @@ function report() {
 	el('memory').textContent = !resources ? '—' :
 		((resources.bufferBytes + resources.textureBytes) / 1048576).toFixed(1) + ' MiB';
 	el('writes').textContent = !resources ? '—' : (costs.bytesPerFrame / 1024).toFixed(0) + ' KiB';
-	el('resolution').textContent = canvas.width + ' × ' + canvas.height;
-	if (!el('counters').hidden) return showCounters(costs);
+	el('resolution').textContent = profile.width + ' × ' + profile.height;
+	if (!el('counters').hidden) return showCounters(costs, profile);
 	const nodes = costs.passes.map(p => {
 		const row = document.createElement('div');
 		const value = document.createElement('span');
@@ -217,78 +178,78 @@ function report() {
 	el('passes').replaceChildren(...nodes);
 }
 
-// A wardrobe may have arrived after several placeholder frames in a live take.
-// Pause the replay clock for preparation and install on that exact frame.
-function present() {
-	if (index > 0 && recording.avatars === index && install) {
-		busy = true;
-		controls();
-		void install(view!).then(installed => {
-			if (!installed) return;
-			busy = false;
-			started = performance.now() - elapsed;
-			drawFrame();
-			controls();
-			if (playing) raf = requestAnimationFrame(tick);
-		}).catch(fail);
-		return;
-	}
-	drawFrame();
-}
-
-function drawFrame() {
-	const frame = recording.frames[index];
-	if (frame.size) resize(frame.size);
-	const draw = () => {
-		const at = benchmark ? performance.now() : 0;
-		playFrame(view!, frame, pinQuality, soil);
-		// Time the presentation boundary only. Inspector refresh, UI,
-		// pauses between blocks and timestamp resolve stay outside.
-		if (benchmark) {
-			const end = performance.now();
-			draws.push({ at, cpu: end - at });
-			if (index === 0 && startup) startup.firstSubmitMs = end - mountStart;
-		}
-	};
-	if (profiler) profiler.capture(draw);
-	else draw();
-	// Unprofiled runs use the live pacer's existing fence. Keep the
-	// original row in case a new clip starts before completion.
-	const row = benchmark ? draws.at(-1) : undefined;
-	const queued = pacing?.submitted(undefined, row ? (_, elapsed) => { row.queue = elapsed; } : undefined);
+// The clock and controls stay on the page. Post at most one outstanding
+// draw, even when a cold GPU takes several seconds to accept the first one.
+function submitted() {
 	elapsed += presentationDelay(recording.frames[index + 1]);
 	position.dataset.frame = String(++index);
 	seek.valueAsNumber = index;
-	if (index === 1) seek.disabled = busy || benchmark;
 	position.textContent = index + ' / ' + recording.frames.length;
-	if (index === recording.frames.length || index === stopAt) pause();
-	if (!playing || index % 15 === 0) report();
-	if (!playing) {
-		const current = device;
-		const refresh = () => {
-			if (device !== current || playing) return;
-			// A queue fence can finish before the last profiler map.
-			if (profiler?.snapshot().inFlight) requestAnimationFrame(refresh);
-			else report();
-		};
-		void (queued ?? current?.queue.onSubmittedWorkDone())?.then(refresh, () => {});
+	if (index === 1) {
+		show();
+		busy = false;
+		controls();
 	}
+	if (index === recording.frames.length || index === stopAt) pause();
+	if (!playing || index === 1 || index % 15 === 0) refresh();
+}
+
+function refresh() {
+	const target = view;
+	if (!target) return;
+	const current = generation;
+	if (target instanceof ReplayOutput) {
+		report();
+		if (!playing) void target.settled().then(() => {
+			if (current === generation && !playing) report();
+		}, () => {});
+		return;
+	}
+	const settle = !playing;
+	if (settle) settling = true;
+	void target.stats(settle).then(next => {
+		if (generation !== current) return;
+		if (settle) settling = false;
+		stats = next;
+		report();
+	}).catch(error => { if (current === generation) fail(error); });
 }
 
 function tick(now: number) {
-	if (!playing) return;
+	if (!playing || drawing || !view) return;
 	try {
-		// Never skip a state transition. A slow machine can inspect the
-		// same frame numbers, even when it plays a take below real time.
-		// Catch up to a selected frame without replaying long idle times.
-		// Keep the normal queue limit and yield to the UI between batches.
 		const seeking = !benchmark && stopAt > 0;
-		for (let i = 0; i < (seeking ? 2 : 1) && playing && !busy; i++) {
-			if ((!seeking && now - started < elapsed) || (pacing && !pacing.canRender(device)) ||
-				(benchmark && profiler && !profiler.canCapture())) break;
-			present();
+		for (let i = 0; i < (seeking ? 2 : 1) && playing; i++) {
+			if (!seeking && now - started < elapsed) break;
+			const target = view;
+			const frame = recording.frames[index];
+			const wardrobe = index > 0 && recording.avatars === index;
+			if (target instanceof ReplayOutput && !target.canDraw()) break;
+			if (frame.size) resize(frame.size);
+			if (target instanceof ReplayOutput && !wardrobe) {
+				target.draw(frame);
+				submitted();
+				continue;
+			}
+			// The wardrobe belongs to this exact pose, even if loading it
+			// takes longer than the recorded delay.
+			const current = generation;
+			const draw = target instanceof ReplayOutput ? target.wardrobe().then(installed => {
+				if (!installed || current !== generation) return false;
+				target.draw(frame);
+				return true;
+			}) : target.draw(frame, wardrobe);
+			drawing = draw.then(drawn => {
+				if (generation !== current) return;
+				drawing = undefined;
+				if (wardrobe || !index) started = performance.now() - elapsed;
+				if (drawn) submitted();
+				if (playing) raf = requestAnimationFrame(tick);
+				else controls();
+			}).catch(error => { if (generation === current) fail(error); });
+			return;
 		}
-		if (playing && !busy) raf = requestAnimationFrame(tick);
+		if (playing) raf = requestAnimationFrame(tick);
 	} catch (error) { fail(error); }
 }
 function play() {
@@ -305,11 +266,38 @@ const glue = (async () => {
 	return module;
 })();
 let lifetime = new AbortController();
-let install: ReturnType<typeof avatarLoader> | undefined;
+function replaceCanvas() {
+	// A transferred HTML canvas cannot be transferred a second time.
+	const fresh = canvas.cloneNode(false) as HTMLCanvasElement;
+	canvas.replaceWith(fresh);
+	canvas = fresh;
+}
+
+async function createOutput(module: Bindings, signal: AbortSignal) {
+	if (!benchmark && typeof Worker !== 'undefined' && module.rendererModule &&
+		typeof canvas.transferControlToOffscreen === 'function' && typeof OffscreenCanvas !== 'undefined') {
+		let bridge: Bridge | undefined;
+		try {
+			bridge = replayBridge(signal, fail);
+			const offscreen = canvas.transferControlToOffscreen();
+			await bridge.init(offscreen, {
+				gluePath: new URL(rendererScript, location.origin).href, module: module.rendererModule()
+			});
+			return bridge;
+		} catch (error) {
+			bridge?.stop(error);
+			signal.throwIfAborted();
+			replaceCanvas();
+			console.warn('Replay worker unavailable. Using the page renderer.', error);
+		}
+	}
+	return new ReplayOutput(canvas, module, signal, fail);
+}
 window.addEventListener('pagehide', () => {
 	lifetime.abort();
-	install = undefined;
 	release();
+	if (!(output instanceof ReplayOutput)) replaceCanvas();
+	output = undefined;
 });
 window.addEventListener('pageshow', event => {
 	if (!event.persisted) return;
@@ -323,7 +311,8 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 	const { signal } = lifetime;
 	busy = true;
 	release();
-	index = elapsed = draws.length = 0;
+	index = elapsed = 0;
+	const current = generation;
 	position.dataset.frame = '0';
 	position.textContent = '0 / 0';
 	seek.valueAsNumber = 1;
@@ -335,11 +324,11 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 		// opening the adapter. The previous owner must finish its cleanup
 		// before this canvas can be configured for the next view.
 		if (mounting) await mounting.catch(() => undefined);
-		if (signal.aborted) return;
+		if (signal.aborted || generation !== current) return;
 		if (input instanceof File) {
 			if (input.size > maxRecordingBytes) throw new Error('Recording exceeds 64 MiB');
 			const take = await input.text();
-			if (signal.aborted) return;
+			if (signal.aborted || generation !== current) return;
 			recording = recordingFromJson(take);
 			scene.value = '';
 		} else {
@@ -358,7 +347,6 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 				throw new Error('A recorded session needs a renderer with camera and display restoration');
 			}
 		}
-		soil = viewSoil(module, recording);
 		resize(recording.size);
 		seek.max = String(recording.frames.length);
 		const style = renderStyle(params, recording.style);
@@ -367,64 +355,32 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 		if (!film) style.inspect = 0;
 		quality.value = params.get('quality') ?? '';
 		quality.options[0].textContent = recording.style ? 'As captured' : 'Device default';
-		pinQuality = quality.value !== '';
 		temporal.value = style.temporal;
 		inspect.value = style.motion ? 'motion' : stages[style.inspect];
-		const open = () => module.PitRenderer.mount(canvas, recording.habitats, recording.practice, recording.airfield,
-			undefined, () => recording.compact || softwareAdapter(canvas.getContext('webgpu')?.getConfiguration?.()?.device),
-			style.temporal, style.quality, style.inspect !== 0);
-		const profile = params.get('profile') !== 'off';
-		const prepare = () => avatarLoader(signal, () => view, module.prepareAvatars);
-		// Overlap the download and import with device setup. Installation
-		// still belongs to the recorded frame. A benchmark keeps mountMs
-		// separate from model preparation on both sides of the comparison.
-		if (!benchmark && recording.avatars !== undefined) install ??= prepare();
-		if (benchmark) mountStart = performance.now();
-		mounting = profile ? mountWithGpuTiming(open) : open();
-		try {
-			view = await mounting;
-		} finally {
-			// Configuration can succeed before a shader fails to compile.
-			mounting = undefined;
-			device = canvas.getContext('webgpu')?.getConfiguration()?.device;
-			if (signal.aborted) release();
-		}
-		if (signal.aborted) return;
-		if (benchmark) startup = { mountMs: performance.now() - mountStart };
-		if (!device) throw new Error('This viewer needs WebGPU');
-		resize(recording.size);
-		applyStyle(view, style);
-		device.addEventListener('uncapturederror', event => {
-			if (event.target === device) fail(event.error.message);
-		});
-		const owned = device;
-		void device.lost.then(loss => { if (owned === device) fail('Device lost. ' + loss.message); });
-		if (profile) {
-			profiler = profileGpuPasses(canvas, benchmark ? recording.frames.length : undefined);
-			if (profiler) view.setPassListener?.(profiler.stage);
-		}
-		// Timestamp slots bound the offline benchmark. For ordinary
-		// playback or devices without queries use the live queue gate,
-		// leaving all sizing decisions to the recorded frame.
-		if (!benchmark || !profiler?.snapshot().timestamps) {
-			pacing = new FramePacing();
-			pacing.canRender(device);
-		}
-		if (recording.avatars !== undefined) {
-			install ??= prepare();
-			if (recording.avatars === 0 && (!await install(view) || signal.aborted)) return;
-		}
-		// Hardware captures and built-in clips omit the software-specific
-		// shader switch. Match the live view before the first pose sync.
-		if (softwareAdapter(device) && !recording.frames[0].commands.some(([key]) => key === 'spareShaders')) {
-			view.spareShaders?.();
-		}
-		show();
-		busy = false;
+		mounting = (async () => {
+			if (output && !(output instanceof ReplayOutput) && output.stopped) {
+				replaceCanvas();
+				output = undefined;
+			}
+			const target = output ?? await createOutput(module, signal);
+			if (signal.aborted || generation !== current) return;
+			output = view = target;
+			canvas.dataset.renderer = target instanceof ReplayOutput ? 'page' : 'worker';
+			await target.open({
+				habitats: recording.habitats, practice: recording.practice, airfield: recording.airfield,
+				compact: recording.compact, avatars: recording.avatars, size: recording.size,
+				profile: params.get('profile') !== 'off', style, pinQuality: quality.value !== '',
+				benchmarkFrames: benchmark ? recording.frames.length : undefined,
+				mirrorMesh: mirrorsSoil(recording),
+				spare: !recording.frames[0].commands.some(([key]) => key === 'spareShaders')
+			});
+		})();
+		try { await mounting; } finally { mounting = undefined; }
+		if (signal.aborted || generation !== current) return;
+		show('Preparing first frame…');
 		stopAt = Math.min(benchmark && params.has('paired') ? warmup : hold, recording.frames.length);
-		if (stopAt === 1) { present(); controls(); }
-		else play();
-	} catch (error) { if (!signal.aborted) fail(error); }
+		play();
+	} catch (error) { if (!signal.aborted && generation === current) fail(error); }
 }
 
 // A reference view can be linked at a particular pose. Never encode
@@ -435,10 +391,19 @@ function linkFrame(frame = 0) {
 	else params.delete('frame');
 	updateUrl();
 }
-toggle.onclick = () => {
-	linkFrame(playing ? index : 0);
-	if (playing) pause();
-	else play();
+toggle.onclick = async () => {
+	if (!playing) {
+		linkFrame();
+		play();
+		return;
+	}
+	const current = generation;
+	pause();
+	// A submitted worker frame can finish after the pause click. Keep
+	// the link in sync with the pose that is actually held on screen.
+	if (drawing) await drawing;
+	else refresh();
+	if (generation === current && !playing) linkFrame(index);
 };
 step.onclick = () => {
 	stopAt = index + 1;
@@ -454,7 +419,7 @@ seek.onchange = () => {
 	linkFrame(to);
 	// Draw every intervening pose. Earlier camera, clothing and room
 	// changes also affect motion history, depth and exposure.
-	if (to < index) void load(recording, to);
+	if (to < index || (drawing && to === index)) void load(recording, to);
 	else if (to > index) {
 		stopAt = to;
 		play();
@@ -501,11 +466,7 @@ file.onchange = () => {
 	}
 	file.value = '';
 };
-async function readImage(source: View) {
-	// Cold initialization can take longer than the short watchdog on
-	// the actual copy and map operation. Only an export waits here.
-	await device?.queue.onSubmittedWorkDone();
-	if (source !== view) return;
+async function readImage(source: ReplayOutput | Bridge) {
 	const data = await source.readback();
 	if (source !== view) return;
 	const header = new DataView(data.buffer, data.byteOffset, 8);
@@ -520,9 +481,14 @@ async function readImage(source: View) {
 }
 save.onclick = async () => {
 	const source = view!;
+	const current = generation;
 	busy = true;
 	pause();
 	try {
+		// A click can arrive during a worker submission. Name the exported
+		// pixels after the frame that actually finished.
+		await drawing;
+		if (generation !== current) return;
 		const frame = index;
 		const image = await readImage(source);
 		image?.toBlob(blob => { if (blob && view === source) saveFile(blob, 'frame-' + frame + '.png'); });
@@ -542,11 +508,12 @@ Object.assign(window, { replay: {
 	// Confirm the controls accepted by each build at each block boundary.
 	// Older builds normalise first-person yaw to a different full turn.
 	lens: benchmark ? () => {
-		const first = view!.view() === 'first';
-		const [yaw, pitch, radius] = first ? [view!.aimYaw(), view!.aimPitch(), 0] : view!.cameraState();
+		const renderer = (view as ReplayOutput).view!;
+		const first = renderer.view() === 'first';
+		const [yaw, pitch, radius] = first ? [renderer.aimYaw(), renderer.aimPitch(), 0] : renderer.cameraState();
 		return [Number(first), Math.cos(yaw), Math.sin(yaw), pitch, radius];
 	} : undefined,
-	draws: benchmark ? () => draws : undefined,
+	draws: benchmark ? () => (view as ReplayOutput | undefined)?.draws ?? [] : undefined,
 	// Interleave the same sequence of presented inputs across independent
 	// devices. Hold the next block until the previous timestamps have mapped.
 	playTo: benchmark ? (end: number) => {
@@ -557,14 +524,12 @@ Object.assign(window, { replay: {
 		play();
 	} : undefined,
 	graphics: () => {
-		const profile = profiler?.snapshot();
+		const profile = view instanceof ReplayOutput ? view.snapshot() : stats;
 		const frames = profile?.frames ?? [];
 		return {
 			...profile,
-			software: softwareAdapter(device),
-			startup,
-			work: passCosts(benchmark ? frames.filter(f => f.id > warmup) : frames),
-			...counters()
+			inFlight: settling ? 1 : profile?.inFlight ?? 0,
+			work: passCosts(benchmark ? frames.filter(f => f.id > warmup) : frames)
 		};
 	}
 } });

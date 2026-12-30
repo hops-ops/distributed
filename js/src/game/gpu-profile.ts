@@ -245,7 +245,7 @@ function observeRender(encoder: GPUCommandEncoder, pass: GPURenderPassEncoder, s
  * whole sample incomplete, so it cannot masquerade as an unusually fast frame.
  * History retains 120 submissions by default, up to 600 for offline studies.
  */
-export function profileGpuPasses(canvas: HTMLCanvasElement, historySize = HISTORY): GpuPassProfiler | undefined {
+export function profileGpuPasses(canvas: HTMLCanvasElement | OffscreenCanvas, historySize = HISTORY): GpuPassProfiler | undefined {
 	const device = canvas.getContext('webgpu')?.getConfiguration()?.device;
 	if (!device || !Object.isExtensible(device)) return;
 	const timestamps = device.features.has('timestamp-query');

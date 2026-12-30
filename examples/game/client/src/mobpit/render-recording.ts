@@ -236,6 +236,12 @@ export function recordingFromJson(text: string): RenderRecording {
 type SoilReport = [seed: number, x: number, y: number, cuts: Uint8Array];
 export type SoilBinding = { pitStepEarth?(...args: SoilReport): boolean };
 
+// Earlier files only recorded the corresponding mesh notification. Send
+// this one decision to the worker instead of cloning the entire recording.
+export function mirrorsSoil(recording: RenderRecording) {
+	return !recording.frames.some(f => f.commands.some(c => c[0] === 'pitStepEarth'));
+}
+
 /** The renderer module keeps collision samples for warning rings and
  * strikes separately from terrain meshes. Updates can precede the first
  * draw of the room. Mirror earth::observe's last 25 reports in insertion
@@ -243,8 +249,7 @@ export type SoilBinding = { pitStepEarth?(...args: SoilReport): boolean };
 export function viewSoil(module: SoilBinding, recording?: RenderRecording) {
 	const previous = new Map<string, SoilReport>();
 	return {
-		// Earlier files only recorded the corresponding mesh notification.
-		mirrorMesh: recording && !recording.frames.some(f => f.commands.some(c => c[0] === 'pitStepEarth')),
+		mirrorMesh: recording && mirrorsSoil(recording),
 		send(seed: number, x: number, y: number, cuts: Uint8Array) {
 			if (!module.pitStepEarth?.(seed, x, y, cuts)) return false;
 			const id = seed + '/' + x + '/' + y;
