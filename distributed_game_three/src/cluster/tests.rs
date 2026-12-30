@@ -172,6 +172,50 @@ fn budget_considers_lateral_distance_and_fades_only_the_cutoff() {
     assert!(frame.lights.iter().all(|v| v.light.power == dim.power));
 }
 
+#[test]
+fn packed_lights_match_fragment_decoding() {
+    let mut frame = Frame::default();
+    let mut spot = at([1., 2., -10.]);
+    spot.shape = Shape::Spot {
+        direction: [0., -1., 0.],
+        inner: 0.95,
+        outer: 0.7,
+    };
+    spot.layers = 0xa000_0001;
+    spot.custom = [0.25, -4.];
+    let panel = LocalLight {
+        shape: Shape::Rectangle {
+            normal: [1., 0., 0.],
+            half: [0.5, 0.3],
+        },
+        air_range: 0.,
+        ..spot
+    };
+    frame.prepare(CAMERA, [0.; 3], [spot, panel], 0, Mode::ForceOverflow);
+    let word = |i: usize| u32::from_le_bytes(frame.data[4 * i..4 * i + 4].try_into().unwrap());
+    assert_eq!(
+        [word(16), word(17), word(18), word(19)],
+        [2, CELL_CAPACITY as u32 + 1, 1, 0]
+    );
+    let start = HEADER_BYTES / 4;
+    let next = start + LIGHT_BYTES / 4;
+    assert_eq!(word(start + 7), spot.layers);
+    assert_eq!(word(start + 11), 1);
+    assert_eq!(word(next + 11), 2);
+    assert_eq!(word(start + 12), 0.95_f32.to_bits());
+    assert_eq!(word(next + 13), 0.3_f32.to_bits());
+    assert_eq!(word(next + 15), (-4_f32).to_bits());
+    for (i, offset) in [start, next].into_iter().enumerate() {
+        let [x, y, _, _, u, v, _, _] = frame.lights[i].air.words();
+        assert_eq!(word(offset + 18).to_le_bytes(), [x, y, u, v]);
+        assert_eq!(word(offset + 19), frame.lights[i].light.air_range.to_bits());
+    }
+    assert!(frame.has_air());
+    frame.prepare(CAMERA, [0.; 3], [panel], 0, Mode::Clustered);
+    assert!(!frame.has_air());
+    assert!(frame.direct());
+}
+
 fn validate(source: &str) -> naga::Module {
     let module = naga::front::wgsl::parse_str(source)
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));

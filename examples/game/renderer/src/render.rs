@@ -5429,10 +5429,13 @@ impl Inner {
             )?;
             let lamps = local_lights::lamps(&self.rooms, self.focus)
                 .chain(self.street.beams.iter().copied());
+            // Bolts remain visible for aiming with reduced motion. Avoid
+            // flashing the whole street when they appear.
+            let combat = self.effects.values().filter_map(|effect| effect.lamp);
             let dynamic = env
                 .fire
                 .spill()
-                .chain(self.effects.values().filter_map(|e| e.lamp));
+                .chain(combat.filter(|_| !self.clock.reduced));
             let visible = env.local.update(&self.gpu, &camera, lamps, dynamic)?;
             env.lantern.show(&mut self.gpu, visible)?;
             self.graphics.update(

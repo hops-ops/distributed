@@ -63,16 +63,23 @@ test('Coppercross windows, wet streets and fog agree with exhaustive lighting', 
 				const fallback = await draw(2);
 				const capped = await draw(0, 1);
 				r.effects(JSON.stringify([{
-					id: 'blast', points: [[x, y + 2, 0.14]], color: 0xff8335,
-					radius: 3.8, born: 0, opacity: 1, normal: [0, 0, 1], look: { kind: 'blast', age: 0.04 }
+					id: 'blast', points: [[x, y + 2, 0.14]], color: 0xffc363,
+					radius: 1.56, born: 0, opacity: 1, look: { kind: 'blast', age: 0.04, clearance: 0.14 }
 				}]));
+				// Keep the particle and its age fixed. Changing reduced motion
+				// must immediately suppress the light, including an active burst.
+				const muted = await draw();
+				r.setReducedMotion(false);
 				const burst = await draw();
+				r.setReducedMotion(true);
+				const mutedAgain = await draw();
+				r.setReducedMotion(false);
 				r.effects('[]');
 				const cleared = await draw();
 				return {
 					errors, repeat, direct, forced: changes(fallback), reduced: changes(capped),
 					stats: first.stats, fallback: fallback.stats, capped: capped.stats,
-					burst: burst.stats[1], cleared: cleared.stats[1]
+					burst: burst.stats[1], muted: muted.stats[1], mutedAgain: mutedAgain.stats[1], cleared: cleared.stats[1]
 				};
 			} finally {
 				r.free();
@@ -88,7 +95,9 @@ test('Coppercross windows, wet streets and fog agree with exhaustive lighting', 
 		assert.equal(capped[1], 1);
 		assert.equal(capped[2] + 1, stats[1]);
 		assert.ok(capped[9] < stats[9] && capped[10] === stats[10], 'only the active prefix is uploaded');
+		assert.equal(result.muted, stats[1]);
 		assert.equal(result.burst, stats[1] + 1);
+		assert.equal(result.mutedAgain, stats[1]);
 		assert.equal(result.cleared, stats[1]);
 	} finally {
 		await browser.close();

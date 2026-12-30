@@ -674,6 +674,28 @@ and straight timbers, never as cubes, and walks against the same shapes as the
 authority. From more than 12 m away a whole piece is drawn as only its visible
 sides, which looks the same with about a sixth of the triangles.
 
+### Local lights
+
+At night, windows, lanterns and vehicle beams in Coppercross use the
+[shared light grid](../../../distributed_game_three/lighting.md).
+The renderer projects lights after the camera moves and room coordinates
+change. Each fragment looks up its own depth. Wet streets use those same
+lights for highlights. Rain and fog gather a separate list along the full
+camera ray and stop at the visible surface. Rooms keep their own window
+and daylight model.
+
+The grid also carries the light from combat effects and [hearths](ports/fire.md).
+The [surface shader](src/render/local_lights.wgsl) reads the normal,
+roughness, metallic weight and transmission that each material supplies.
+The room, plant, character and vehicle shaders keep their own pigments,
+reflections and sunlight.
+
+To compare clustered and exhaustive lighting on the same camera, run
+`node --test tests/mobpit-local-lights-browser.mjs` in
+`examples/game/client` after building the renderer and generating the
+client. The test mounts the renderer directly in headless Chromium and
+does not need a running gateway.
+
 ### Walking Coppercross
 
 Start at the market in `pit.20.-60`. The gold compass northeast of the

@@ -115,7 +115,8 @@ The following notes link to the source inventory and fixtures for each port.
 - **FireyJS.** [Combustion](fire.md) includes spread and molten-surface
   solvers, exhaust and workshop recipes. The playable scene uses weather-
   responsive hearths with a shared 30 Hz fuel field, twelve translucent
-  slices per source, four local lights and three spatial sound sources.
+  slices per source, four native point lights, clustered lighting for
+  additional sources and three spatial sound sources.
   Exposed lava uses a shared 7,680-byte field at up to 12 Hz with
   per-frame flow and light on the neighboring walls.
   [Audio](sound.md) runs in a separate, optional Wasm worklet. A separate
