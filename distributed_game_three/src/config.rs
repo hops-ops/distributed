@@ -32,8 +32,8 @@ impl std::fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-/// Canvas, camera and light defaults for [`crate::gpu::GpuApp`] (wasm32)
-/// and for [`CameraRig`].
+/// Canvas, camera and light defaults for `gpu::GpuApp` (wasm32)
+/// and for [`crate::CameraRig`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct RendererConfig {
     /// Clear colour, `0xRRGGBB`.

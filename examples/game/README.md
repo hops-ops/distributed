@@ -80,6 +80,10 @@ and built separately for the browser). The [Babylon adapter](../../distributed_g
 and the [Three adapter](../../distributed_game_three/) provide the rendering
 code. Both pages use the same room client and weather palette. The [firearms workbench](#first-person-firearms) uses WebGPU.
 
+**Rendering and replay.** [Compare the same camera move](renderer/ports/render-pipeline.md)
+with different renderer builds, profile a live game, or open
+[the replay viewer](http://localhost:5173/mobpit/replay/) without a room connection.
+
 **Flying at Kestrel Sound** requires WebGPU. Build the renderer with
 `(cd examples/game/renderer && ./build.sh)`, then run
 `examples/game/run.sh mobpit`. Open **Airfield** on the [world atlas](http://localhost:5173/)

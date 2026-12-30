@@ -1,0 +1,140 @@
+# Drawing one view with three-rs
+
+A view owns its camera, light grid, transient images and presentation
+history. Keep each view alive across frames. The Rust
+[rendering core](../distributed_game_render/README.md) also works without
+a GPU. The browser adapter binds its plans to the pinned three-rs renderer,
+the game's materials and the canvas.
+
+## A photographic view
+
+Set `RendererConfig::photographic` at mount. The ordinary photographic
+pipeline works on its own. Call `enable_transport` once to compile the
+additional light transport shaders. A device that rejects one can still
+present using the original photographic path. Report the error in the
+application and stop requesting optional effects for that device.
+
+```rust,ignore
+use distributed_game_three::{
+    film::{Atmosphere, Film},
+    gpu::GpuApp,
+    render::quality::Tier,
+    RendererConfig, TemporalMode,
+};
+
+let config = RendererConfig {
+    photographic: true,
+    temporal: TemporalMode::Native,
+    ..Default::default()
+};
+let mut app = GpuApp::mount(canvas, config).await?;
+let film = Film { tier: Some(Tier::High), ..Default::default() };
+app.enable_transport(film).await?;
+app.set_atmosphere(Atmosphere { wetness: 0.6, ..Default::default() });
+app.render()?;
+```
+
+Use `set_film` to change quality or inspect a stage. It recompiles the
+schedule only on a settings change. `shot()` exposes the plan and
+`scratch_bytes(scene, output)` estimates the pool for the supplied sizes.
+The graph counts logical stages. A stage may issue multiple GPU passes.
+For example, `World` includes shadows, opaque and transparent draws.
+`set_pass_listener` labels groups of actual device passes for a profiler.
+
+The [compiled shot](src/film.rs) determines which attachments to allocate,
+write, bind and release. Requesting raw radiance prunes the optical passes
+and retires their scratch storage. The two region filters keep the meter
+cell and guide separate during the horizontal filter. The vertical filter
+can overwrite the meter cell. HDR input, histories, depth, bloom's internal
+pyramid and final colour have separate owners.
+
+| Stage | Input and result |
+|---|---|
+| World | Linear HDR, camera depth and shadow maps from three-rs |
+| Surface | Camera-space normals and linear depth reconstructed at scene resolution |
+| Tiles and Spans | Minimum and maximum depth over 4×4 and 16×16 footprints |
+| Indirect | Short screen-space gather, sky and light from the world probe grid |
+| Reflection | Hierarchical screen-space trace on wet upward-facing surfaces, with sky and probe fallback |
+| Air | Single scattering along the view ray with directional shadow visibility and probe lighting |
+| Combine | Bilateral reconstruction using depth and normals, preserving the fibre scattering channel |
+| Temporal | Motion, coverage and history at output resolution when enabled |
+| Bloom, Obscurance | Highlight diffusion and depth contacts. Contacts move before temporal accumulation when enabled together |
+| Meter, Guide, Region | Local luminance and two edge-aware filters |
+| Develop | Exposure, optional resolved detail, tone mapping and transfer to the display |
+
+Set the atmosphere from the **same** linear lighting as the scene.
+`Film::reflections`, `indirect` and `shafts` allow the caller to omit work,
+for example when the ground dries. An inspection view can request the
+individual stage independently. The optics use the current perspective
+projection, including lens zoom and off-centre projection. They approximate
+a single bounce. A screen-space ray cannot see the back of an occluder or
+detail outside the frame.
+
+## Lighting across a handoff
+
+Follow [Local lights and shared surfaces](lighting.md) for direct lighting
+and analytic light through mist. Generate the local sources once from the
+visible world and immediate neighbours. Use the same source positions and
+powers for the probe refresh, including lamps behind the camera. Probe
+emitters use **absolute** double-precision world coordinates. Material
+bindings and the uploaded probe origin use coordinates relative to the
+current view.
+
+1. Keep a `render::probes::Field` for the view. Its 13×7×13 lattice moves
+   in 3 m horizontal and 2 m vertical steps. A ring keeps overlapping
+   samples on a move. Up to 256 emitters contribute, selected by influence.
+2. Call `Field::refresh` with an absolute eye, a geometry survey and an
+   iterator over emitters. Return `Access::Solid` inside ground. For air
+   return `Access::Sky` with local sky visibility. Evaluate emitter changes
+   independently of this survey.
+3. Call `app.upload_probes(&field, origin)` after a refresh and after an
+   origin change. Call `invalidate(low, high)` with affected world bounds
+   when terrain, roofs or rooms change. Use `clear()` when changing worlds.
+   Mob Pit samples resident terrain, shelter and cave roofs and refreshes
+   changing emitters about ten times per simulation second.
+
+Geometry surveys and local light are approximations. The grid stores
+diffuse radiance and sky access. Thin walls can leak bounced light. It
+does not store per-emitter shadow maps. Keep gameplay visibility, damage
+and authoritative lighting rules independent.
+
+## Motion between presentations
+
+Select `TemporalMode::Off`, `Native` or `Upscale` at mount. Off uses the
+configured spatial sample count. Both temporal paths use a single
+jittered scene sample. Upscale rasterizes at 75% of each output dimension
+rounded up, then resolves to the budgeted display resolution. The foreground
+and DOM stay at output resolution.
+
+- Set the camera once per draw after interpolation and local prediction.
+  Set `set_temporal_origin` to the floating origin in Y-up world metres.
+  Continuous handoffs preserve history using the absolute camera position.
+- Use `track_motion(root)` for each moving subtree. Static geometry gets
+  camera velocity from depth. Moving opaque depth writers add mesh velocity
+  from the current and previous presented poses. Stable node identity matters.
+  Replace the root when an entity identity changes.
+- Skinning and morph targets use their previous palettes and weights.
+  For vertex animation call `register_motion_shader` with the material
+  programs and their WGSL `deform(position, normal, uv)` implementation.
+  The motion pass evaluates it for each pose with the corresponding
+  sixteen rows of `u.custom`.
+- Call `invalidate_temporal_region` for a changed world region and
+  `reset_temporal` on a discontinuous cut. The renderer also detects
+  jumps, projection changes, target changes and failed frames. Keep state
+  changes between submissions separate from the presentation clock.
+- `set_motion_debug(true)` displays velocity. `temporal_stats()` reports
+  the resolution, resets, pose matches, geometry and submission counts.
+  For a screenshot, use `read_presented` on the retained image. A readback
+  is asynchronous and should stay outside normal frame submission.
+
+The pinned three-rs custom material interface has one colour output.
+Velocity is a separate pass, which adds work and retains geometry for
+moving objects. Transparent particles and unregistered custom displacement
+have no independent motion vectors. Thin moving details and disocclusions
+can still exhibit a temporal trail. The coverage mask reduces history and
+sharpening at reveals. Test the effect on the actual camera motion.
+
+See [visibility and streaming](visibility.md) and
+[Mob Pit's controls and measurements](../examples/game/renderer/ports/render-pipeline.md)
+for working examples.
+

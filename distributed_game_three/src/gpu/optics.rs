@@ -274,7 +274,12 @@ impl Transport {
         let matrix = camera.matrix_world.as_mat4();
         let (frustum, offset) = super::photo::projection(lens, *jitter)?;
         rows[0] = frustum;
-        rows[1] = [target.width as f32, target.height as f32, offset[0], offset[1]];
+        rows[1] = [
+            target.width as f32,
+            target.height as f32,
+            offset[0],
+            offset[1],
+        ];
         rows[2] = matrix
             .w_axis
             .truncate()

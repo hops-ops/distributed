@@ -3,9 +3,10 @@
 //! Host builds expose the pure layer: [`math`], [`coords`], [`camera`],
 //! [`scene`], [`mesh`], [`material`], [`lighting`], [`input`] and
 //! [`config`]. Games and this crate's unit tests use that layer without a
-//! GPU.
+//! GPU. See [`render`] for frame planning, visibility and lighting policy,
+//! and [`film`] for the photographic graph.
 //!
-//! On `wasm32` the [`gpu`] module mounts a canvas, owns the
+//! On `wasm32` the `gpu` module mounts a canvas, owns the
 //! `three-rs-wasm` scene and runs the WebGPU frame. Downstream wasm crates
 //! (`examples/game/renderer`, Meridian, …) depend on this library instead
 //! of copying that wiring.

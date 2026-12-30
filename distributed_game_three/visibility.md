@@ -66,7 +66,7 @@ Words 8–13 arrive together by asynchronous readback about every 15 frames. Slo
 After building the game client and renderer, run the headless checks from the repository root.
 
 ```sh
-cargo test -p distributed_game_three
+cargo test -p distributed_game_render -p distributed_game_three
 cargo test --manifest-path examples/game/renderer/Cargo.toml --lib
 cd examples/game/client
 node --test tests/mobpit-terrain-preparation.test.mjs tests/mobpit-visibility-browser.mjs

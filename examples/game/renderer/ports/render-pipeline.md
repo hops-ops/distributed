@@ -1,0 +1,185 @@
+# Mob Pit rendering and replay
+
+Every draw starts at the existing Rust view boundary. The game client
+predicts the local player, interpolates other actors, applies confirmed
+changes and submits a camera. The renderer decides what to draw and how to
+light it. Its budgets have no effect on simulation ticks, room watches,
+combat, collision, ownership or the server.
+
+The starting point was a study of
+[RaySynapse at 00c8069](https://github.com/georgevibing/raysynapse/tree/00c8069d915d7b508938173d96b9b3f4bd13d932)
+(MIT). We used its ideas about visibility, temporal sampling, light
+transport and examining individual passes. The implementations here use
+Rust, WGSL, WebGPU and the existing pinned three-rs-wasm. The game uses
+its own meshes and materials. No external rendering runtime or reference
+assets are required.
+
+## Look at the renderer
+
+Build the static client inputs from the repository root. If this worktree
+already has fresh bindings and renderer assets, only the last two commands
+are needed to run the local viewer.
+
+```sh
+examples/game/run.sh build
+examples/game/renderer/build.sh
+cd examples/game/client
+GAME_CODEGEN=external npm run dev
+```
+
+Open [View recordings](http://localhost:5173/mobpit/replay/). The viewer
+loads the local renderer, materials and wardrobe, with no account, game
+server or gateway. Select a reference scene, pause, advance one frame or
+save the rendered PNG. Changing sampling, quality or inspection output
+while paused replays from the beginning and stops on the same frame.
+A direct link can specify `scene` and `paused`.
+
+| Scene | What to look for |
+|---|---|
+| [market](http://localhost:5173/mobpit/replay/?scene=market) | Coppercross after dark, lit windows, headlamps, fog and wet paving |
+| [meadow](http://localhost:5173/mobpit/replay/?scene=meadow) | Fine grass at a low camera angle |
+| [forest](http://localhost:5173/mobpit/replay/?scene=forest) | Old Wood canopy, wind and moving silhouettes |
+| [caverns](http://localhost:5173/mobpit/replay/?scene=caverns) | Crystal Cavern and access to the sky |
+| [portrait](http://localhost:5173/mobpit/replay/?scene=portrait) | A close view of a remote Vesper character |
+| [sea](http://localhost:5173/mobpit/replay/?scene=sea) | Atmospheric falloff at the coast |
+| [combat](http://localhost:5173/mobpit/replay/?scene=combat) | Impact light and a breach in the Guild Hall masonry |
+| [doorway](http://localhost:5173/mobpit/replay/?scene=doorway) | Two actors crossing the boundary between Grid rooms |
+| [flight](http://localhost:5173/mobpit/replay/?scene=flight) | Kestrel Sound ridges, moving viewpoint and forest visibility |
+
+To use a live game, run `examples/game/run.sh mobpit` from the root.
+[Inspect the meadow](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.2.-7&grass=lush&camera=close&profile=gpu&record=1)
+or add the following query parameters to a WebGPU view. Use the same
+rendering options on the offline viewer.
+
+| Parameter | Behaviour |
+|---|---|
+| `quality=auto` | Live default. Starts at High, then adjusts geometry, local lights, shadows and screen effects independently. A replay follows the captured budget decisions. Reference clips hold High. |
+| `quality=low` | Up to 64 local lights. Wide 1024 shadow map, exposure and tone mapping. Skips bloom, contacts and secondary light transport. |
+| `quality=medium` | Up to 192 lights. Wide 2048 shadow map, contacts, bloom, diffuse bounce and air sampled at one quarter of each scene dimension. |
+| `quality=high` | Up to 512 lights. Adds detailed shadows and wet reflections. Lighting samples at one third of each dimension. |
+| `quality=ultra` | Up to 4096 lights. Longer reflection traces. Lighting samples at half of each dimension. |
+| `quality=legacy` | Original photographic finish in the current build. Geometry and local lighting still use the new implementation. Use an actual earlier build for a performance baseline. |
+| `temporal=off` | Default 4× spatial MSAA. |
+| `temporal=native` | Jittered temporal antialiasing at the budgeted output resolution. |
+| `temporal=upscale` | Jittered scene at 75% on each axis, resolved to the full budgeted output. |
+| `inspect=motion` | Motion vectors. Selects native temporal sampling if disabled. |
+| `inspect=depth`, `normals`, `indirect`, `reflection`, `air`, `probes`, `obscurance`, `bloom`, `exposure`, `radiance` | Isolate one photographic stage in Habitats. `inspect=final` restores the photograph. |
+| `indirect=0`, `reflections=0`, `volumetrics=0` | Disable individual contributions to the final frame. |
+| `profile=gpu` | Opt into the live pass and allocation inspector. The offline viewer profiles by default. `profile=off` disables it. |
+| `record=1` | Start a view recording on live mount. Use **Export view** to download the accumulated frames. |
+
+A fixed tier still respects the backing pixel ceiling. The live
+[frame pacer](../../../../js/src/game/frame-pacing.ts) handles queue depth
+and resolution. The optional Rust controller consumes its completions
+and CPU times, plus timestamp results when profiling. It responds to
+sustained pressure and takes longer to raise detail again. Browser queue
+delay includes scheduling. The game can still reduce work on devices
+without a timestamp clock.
+
+The photographic passes apply to Habitats. Grid and the airfield have
+their own lighting. A dry day omits wet reflections. The submerged and
+temple views keep their original lighting. Roof access limits wetness in
+interiors. An adapter that rejects the optional transport shaders keeps
+the basic photographic pipeline and reports the fallback. The viewer
+exposes motion and stage settings independently of gameplay controls.
+
+## Record a view
+
+1. Start the game with `record=1`. Wait for a playable frame, move or
+   cross a room boundary, then choose **Export view**.
+2. Open **View recordings** in a fresh tab or browser profile. Use
+   **Open recording** to load the downloaded `.view.json` file from disk.
+3. Use **Step** or **Play**. Files replay the sequence of presentation
+   calls in order with the captured frame deltas, even on a slower device.
+   **As captured** follows recorded settings. Selecting a fixed tier
+   overrides quality changes while retaining camera motion and pixel limits.
+
+The [recording format](../../client/src/mobpit/render-recording.ts) stores
+a bounded sequence of renderer calls, content versions, camera and lens
+state, predicted poses, room edits and wardrobe readiness. The viewer
+accepts only known method signatures. A device remount starts a new take.
+The limits are 3,600 frames and 64 MiB. Export does not contact a server.
+Treat files as private game data. They can contain actor identifiers,
+appearance, positions and authored materials. No login credentials or
+network tickets are needed for playback.
+
+Use a matching content and renderer build. The file contains inputs,
+not rendered video. Streaming completion, display density, hardware and
+shader precision can affect pixels. A live device resize, a change to
+generated terrain or a different wardrobe can change the image. The
+reference clips remove those sources of variation where possible.
+
+## Compare builds
+
+Run these commands from `examples/game/client`. Use hardware WebGPU for
+timings. For an existing earlier build, point `MOBPIT_BASE_RENDERER` at
+the directory containing its `mobpit_renderer.js` and matching
+`mobpit_renderer_bg.wasm`. For example, build the renderer in an adjacent
+checkout with its own lockfile and toolchain. Both builds share the same
+client and art assets. Keep optimization settings equal.
+
+```sh
+npm run perf:replay -- forest
+MOBPIT_BASE_RENDERER=/path/to/earlier/mobpit-renderer \
+MOBPIT_RENDER_QUERY='quality=high&temporal=off' \
+MOBPIT_RENDER_REPORT="$PWD/../../../target/review/paired" \
+npm run perf:replay
+```
+
+With a baseline and output directory, open `index.html` in that directory.
+Drag the divider to compare pixels, switch between motion and the last
+frame, and inspect each run's JSON or PNG. The report works from disk.
+Paths under the workspace target directory stay out of version control.
+
+- Omit scene names to run all nine. Each clip uses 240 submitted frames
+  at 1280×720 with a fixed 60 Hz simulation delta. Frames 1–60 settle the
+  scene. The next 150 cover motion and the last 30 hold the camera.
+- The default comparison verifies matching serialized inputs and alternates
+  two independent devices in 15-frame blocks, reversing order each time.
+  The player drains queries and the queue between blocks. Motion PNGs are
+  read after both devices finish a block. Interval statistics omit block
+  boundaries. The benchmark requires all 180 scored GPU samples when
+  timestamps are supported.
+- `MOBPIT_RENDERER` supplies a candidate outside the public folder.
+  `MOBPIT_BASE_QUERY` can set the baseline's options separately.
+  `MOBPIT_RENDER_ROUNDS=3` repeats the pairs and changes starting order.
+  `MOBPIT_RENDER_INTERLEAVE=0` runs whole clips in sequence.
+- The JSON includes p50, p95 and p99 in order, frame timings, block
+  medians, the last GPU pass sample and the resource counters.
+  CPU duration includes the instrumented animation callback. GPU pass
+  duration is the union of measured pass intervals. It excludes gaps,
+  presentation and most copies. Per-pass shares estimate overlap.
+  The live game never waits for timestamp slots. Only this offline
+  benchmark waits to avoid losing the costliest frames.
+- Check the [SDK measurement definitions](../../../../js/README.md#profiling-webgpu-frames)
+  before interpreting memory, uploads or triangles. Indirect draw counts
+  are separate. Compare multiple runs on an idle adapter before drawing
+  conclusions about frame rate.
+
+## Inspect and verify
+
+In a profiled live game call `window.mobpit.graphics()` and
+`window.mobpit.recording()`. The viewer exposes `window.replay.graphics()`.
+Both views expose the following Rust counters.
+
+| Array | Entries in order |
+|---|---|
+| `film` | Geometry, light, shadow and screen tiers (0–3), logical scratch images, physical slots, scratch bytes, stages, probe sources, illuminated probes, rebuilt cells, uploads, inspection index, effect bits (bounce 1, reflections 2, scattering 4), optional shader fallback |
+| `temporal` | Mode, scene width and height, output width and height, samples, resets, moving instances, matched poses, deformed instances, invalidated regions, GPU motion commands, mirrored geometry bytes |
+| `visibility` | [Meshlets, page uploads, compacted patches and trees, queued rooms](../../../../distributed_game_three/visibility.md) |
+| `lights` | [Source count, selection, occupied clusters, overflow and storage](../../../../distributed_game_three/lighting.md) |
+
+Run the full live doorway test from the root and use the WebGPU suites
+after building the local server and client. The browser checks run headlessly.
+
+```sh
+examples/game/run.sh test-streaming
+cd examples/game/client
+MOBPIT_WEBGPU_REQUIRED=1 MOBPIT_WEBGPU_SWIFTSHADER=0 npm run test:render
+npm run perf:temporal
+npm run perf:metal
+```
+
+For a new game start with the [Rust core](../../../../distributed_game_render/)
+and the [three-rs integration guide](../../../../distributed_game_three/frame.md).
+

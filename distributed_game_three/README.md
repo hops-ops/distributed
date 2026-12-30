@@ -4,6 +4,12 @@ Reusable browser renderer for [`distributed_game`](../distributed_game)
 titles. Downstream games (Mob Pit, Meridian, …) depend on this crate
 instead of copy-pasting `examples/game/renderer`.
 
+See [drawing one view](frame.md) for frame scheduling, motion vectors,
+temporal AA, upscaling and photographic lighting. See [visibility and
+streaming](visibility.md) for geometry budgets and GPU culling. The
+[device-independent core](../distributed_game_render/) is re-exported as
+`distributed_game_three::render`.
+
 The host build is pure Rust: math, Y-up coordinates, orbit / first-person
 camera, a scene graph, mesh data, materials, lights, pointer input and
 renderer config. Unit tests cover that layer with `cargo test -p
@@ -57,8 +63,8 @@ assert!(eye.y > target.y);
 Native checks:
 
 ```sh
-cargo test -p distributed_game_three
-cargo clippy -p distributed_game_three --all-targets -- -D warnings
+cargo test -p distributed_game_render -p distributed_game_three
+cargo clippy -p distributed_game_render -p distributed_game_three --all-targets -- -D warnings
 cargo check -p distributed_game_three --target wasm32-unknown-unknown
 ```
 

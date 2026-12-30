@@ -11,6 +11,10 @@ server workspace. It builds a wasm-pack cdylib using Rust 1.100.1. The shared
 renderer supplies scene, camera, mesh, lighting, input and the frame loop.
 Mob Pit owns its scene generation, presentation and flat predicted-step ABI.
 
+[Frame controls, recordings and profiling](ports/render-pipeline.md)
+covers the adaptive quality settings, lighting and temporal paths, live
+inspection, and the [offline replay viewer](http://localhost:5173/mobpit/replay/).
+
 ## What runs where
 
 | Work | Implementation |
