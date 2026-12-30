@@ -52,9 +52,32 @@ fn vesper_hair(across:f32)->f32 {
     return clamp((min(high,.36)-max(low,-.36))/max(high-low,1.e-4),0.,1.);
 }
 
+// The hairs of one ribbon (src/hair.rs): how much of the pixel they cover, and
+// how bright they are. No two lie the same way or end at the same place. Hairs
+// thinner than a pixel share it, and would flicker with all their contrast.
+fn vesper_ribbon_hairs(s:VertexOut)->vec2<f32> {
+    let x=s.uv1.x;
+    let t=s.uv1.y;
+    let count=round(s.color.b*8.);
+    let seed=round(s.color.g*4096.);
+    let reach=max(.5*fwidth(x),1.e-4);
+    var sum=vec2(0.);
+    for(var i=0.;i<count;i+=1.) {
+        let a=vesper_hash(vec2(seed,i));
+        let b=vesper_hash(vec2(i+9.,seed));
+        let middle=(2.*i+1.+sin(6.3*(a+t*(.4+b))))/count-1.;
+        let half=mix(.3,.62,b)/count*(1.-smoothstep(.3+.4*a,.6+.4*a,t))*smoothstep(.12*b,.12*b+.08,t);
+        let part=max(0.,min(x+reach,middle+half)-max(x-reach,middle-half))/(2.*reach);
+        sum+=part*vec2(1.,a);
+    }
+    let tone=sum.y/max(sum.x,1.e-4)-.5;
+    return vec2(min(sum.x,1.),tone/(1.+3.*count*count*reach*reach));
+}
+
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let kind=u.custom[7].x;
-    let single=s.uv.x<0.;
+    let grown=kind==5. && u.custom[7].y==2.;
+    let single=s.uv.x<0. && !grown;
     // The opaque path resets alpha after its discard test. Preserve the
     // filtered mask for multisample coverage in the output hook.
     vesper_coverage=base.a;
@@ -70,6 +93,12 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let mask=smoothstep(.12,.75,base.a)*smoothstep(start,start+.05,s.uv.y);
         vesper_coverage=select(mask,hair,single);
         if kind==6. && u.custom[8].w==1. {vesper_coverage=mix(.25,1.,smoothstep(.0003,.0015,pixel));}
+    }
+    var hairs=vec2(0.);
+    if grown {
+        hairs=vesper_ribbon_hairs(s);
+        vesper_coverage=hairs.x;
+        receiver_normal=(vec4(s.tangent.xyz,0.)*u.view).xyz;
     }
     let pigment=u.custom[6];
     var color=base.rgb;
@@ -100,7 +129,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         }
         let style=u.custom[8].w;
         let line=s.uv2.y+breakup*1.18;
-        var scalp=smoothstep(-6.,11.,line)*.73;
+        var scalp=smoothstep(-6.,8.,line)*.86;
         if style==3. {
             scalp=select(.18,0.,photo)*smoothstep(-5.,27.,line);
         } else if style==5. {
@@ -154,7 +183,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     } else if pigment.w==2. || pigment.w==5. {
         let value=vesper_luma(color);
         let scale=select(49.,22.,kind==7. || kind==6.);
-        let shade=clamp(value*scale,.11,2.6);
+        let shade=clamp(select(value*scale,s.color.r*5.,grown),.11,2.6);
         let tint=srgb_input(pigment.rgb);
         color=tint*shade*select(1.,.73,pigment.w==5.);
         if kind==4. || kind==5. {
@@ -169,12 +198,21 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
                 let crimp=sin(205.*s.uv.y+18.*s.uv.x+3.*coil);
                 vesper_strands=.34*vesper_strands+close*(.73*coil+.14*crimp);
             }
+            if grown {vesper_strands=1.8*hairs.y;}
             let depth=1.-.29*(1.-smoothstep(.0,.18,s.uv.y));
             let value=mix(shade,.62+shade*.36,.35);
             color=tint*value*depth*exp(vesper_strands*1.06);
             vesper_facing=1.;
             if kind==4. {vesper_facing=smoothstep(-.45,0.,dot(normalize(s.normal),normalize(-s.view_position)));}
+            if grown {vesper_facing=smoothstep(-.45,0.,dot(normalize(s.tangent.xyz),normalize(-s.view_position)));}
             color*=mix(.4,1.,vesper_facing);
+            if grown {color*=.72;}
+            if kind==4. && u.custom[7].y==2. {
+                if cut!=12. {vesper_facing=.15;}
+                // Not at the ends, where the hair spreads.
+                vesper_coverage*=smoothstep(.06,.16,s.uv.y+.06*vesper_strands);
+                if cut!=12. {vesper_coverage*=1.-smoothstep(.75,.92,s.uv.y+.1*vesper_strands);}
+            }
             if single {color=tint*shade*mix(.62,1.,smoothstep(0.,.3,s.uv.y));}
         } else if u.custom[8].w==2. {
             // Lashes are nearly black, whatever the color of the hair.

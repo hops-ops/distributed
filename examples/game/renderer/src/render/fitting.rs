@@ -78,6 +78,8 @@ impl PitRenderer {
         let mut programs = avatar::Programs::new(&gpu, true, None).await.map_err(js)?;
         if self.inner.borrow().arms.software {
             programs.standard();
+        } else {
+            programs.portrait();
         }
         let stage = gpu
             .compile_output_shader(include_str!("fitting.wgsl"))

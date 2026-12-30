@@ -8,7 +8,7 @@ import { createAvatar, baseLayer, everyday, ranger, starters } from '/src/charac
 import { shape, nearestIndex } from '/src/model.js';
 import { complexion } from '/complexion.mjs';
 import { hairOcclusion } from '/occlusion.mjs';
-import { hairMaterials, hairDensity, loosen, styles } from '/fibre.mjs';
+import { hairMaterials, hairDensity, guides, middle, far, styles } from '/fibre.mjs';
 import { features } from '/strands.mjs';
 import { fitRest } from '/proportions.mjs';
 import { patternBook } from '/patterns.mjs';
@@ -108,7 +108,6 @@ function groom(ctx, style, index) {
 	const locks = ctx.group.getObjectByName(style);
 	const g = locks.geometry;
 	const fringe = ctx.group.getObjectByName('Flyaways');
-	const cards = fringe.geometry;
 	const face = ctx.group.getObjectByName('Face').geometry;
 	const eyes = ctx.group.getObjectByName('Eyes').geometry;
 	const tee = ctx.group.getObjectByName('Crew neck T-shirt')?.geometry;
@@ -139,6 +138,20 @@ function groom(ctx, style, index) {
 		ctx.group.getObjectByName('Crew neck T-shirt').geometry = subset(tee, indices);
 	}
 	const { normal, position, uv } = g.attributes;
+	// Short tufts at the temples, which stand there like the teeth of a comb.
+	const p = new T.Vector3(),
+		from = new T.Vector3();
+	for (let i = 0, end; i < position.count; i = end) {
+		for (end = i + 1; end < position.count && uv.getY(end) >= uv.getY(end - 1); ) end++;
+		let length = 0;
+		from.fromBufferAttribute(position, i);
+		for (let k = i + 1; k < end; k++) {
+			if (uv.getY(k) === uv.getY(k - 1)) continue;
+			length += p.fromBufferAttribute(position, k).distanceTo(from);
+			from.copy(p);
+		}
+		if (length < 0.11) for (let k = i; k < end; k++) uv.setX(k, uv.getX(k) + far);
+	}
 	const attrs = new Float32Array(5 * position.count);
 	for (let i = 0; i < position.count; i++) {
 		attrs.set(normal.array.subarray(i * 3, i * 3 + 3), i * 5);
@@ -157,24 +170,11 @@ function groom(ctx, style, index) {
 		['RegularizeLight']
 	);
 	locks.geometry = subset(g, triangles);
-	loosen(cards, eyes);
-	const strands = [];
-	let last = -1,
-		strip = -1;
-	for (let i = 0; i < cards.index.count; i += 3) {
-		const [a, b, c] = cards.index.array.subarray(i, i + 3);
-		if (Math.min(a, b, c) > last) strip++;
-		last = Math.max(last, a, b, c);
-		// The short hairs along the edge have no v. As wide triangles with a
-		// blunt end at the root, they made a comb of it.
-		const { uv } = cards.attributes;
-		const ribbon = Math.max(uv.getY(a), uv.getY(b), uv.getY(c)) > 0;
-		if (ribbon && strip % 2) strands.push(a, b, c);
-	}
-	fringe.geometry = subset(cards, strands);
-	fringe.visible = true;
-	fringe.name = 'Flyaways_' + index;
-	hairMaterials(ctx, locks, fringe);
+	const name = 'Flyaways_' + index;
+	guides(ctx, name, g.attributes, fringe, { hair: [0.075, 1, 0.17][index], center: middle(ctx) });
+	fringe.removeFromParent();
+	fringe.geometry.dispose();
+	hairMaterials(ctx, locks, ctx.group.getObjectByName(name));
 	ctx.group.getObjectByName('Hairline').name = 'Hairline_' + index;
 	return ctx;
 }

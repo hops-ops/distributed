@@ -1,9 +1,11 @@
 //! A validated Vesper scene is immutable. New players need their own joint
 //! transforms and animated face, but only the wardrobe pieces they equip.
-use super::super::{Attribute, Matrix4};
+use super::super::{Attribute, BufferAttribute, BufferGeometry, Matrix4, Mesh};
 use super::{error, patterns, playback, Arc, NodeKind, Object3D, Outfit, Programs, Scene};
+use crate::hair::{budget, Hair, Ribbons, Scalp};
 use distributed_game_three::three_rs_wasm::{gltf::GltfInstance, scene::Node};
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     rc::Rc,
 };
@@ -15,6 +17,9 @@ pub(super) struct Template {
     animated: Vec<Object3D>,
     pub playback: playback::Bank,
     pub patterns: patterns::Patterns,
+    /// The hair of the last portraits. It is some ten megabytes for a haircut, and
+    /// only the ponytail takes two of these.
+    hair: RefCell<[(String, Arc<BufferGeometry>); 2]>,
     compact: super::compact::Layout,
 }
 
@@ -60,8 +65,19 @@ impl Template {
             animated,
             playback,
             patterns: Default::default(),
+            hair: Default::default(),
             compact: Default::default(),
         }))
+    }
+
+    fn geometry(&self, name: &str) -> Result<&BufferGeometry, String> {
+        for &id in &self.meshes {
+            let node = self.scene.get(id).map_err(error)?;
+            if let (true, Some(geometry)) = (node.name == name, node.geometry()) {
+                return Ok(geometry);
+            }
+        }
+        Err(format!("no {name} in the model"))
     }
 
     pub fn bind(
@@ -97,6 +113,65 @@ impl Template {
         }
         Ok((wardrobe, nodes))
     }
+}
+
+fn floats<const N: usize>(from: &BufferGeometry, name: &str) -> Result<Vec<[f32; N]>, String> {
+    let attribute = from
+        .get_attribute(name)
+        .ok_or_else(|| format!("missing {name} for hair"))?;
+    let mut values = vec![[0.; N]; attribute.count()];
+    for (i, value) in values.iter_mut().enumerate() {
+        for (k, x) in value.iter_mut().enumerate() {
+            *x = attribute.get_component(i, k).map_err(error)? as f32;
+        }
+    }
+    Ok(values)
+}
+
+fn grown(
+    ribbons: &BufferGeometry,
+    face: &BufferGeometry,
+    budget: usize,
+) -> Result<BufferGeometry, String> {
+    let light: Vec<_> = floats::<1>(ribbons, "color")?.concat();
+    let inside: Vec<_> = floats::<2>(face, "uv2")?.iter().map(|uv| uv[1]).collect();
+    let hair = Hair::grow(
+        &Ribbons {
+            position: &floats(ribbons, "position")?,
+            normal: &floats(ribbons, "normal")?,
+            uv: &floats(ribbons, "uv")?,
+            size: &floats(ribbons, "uv1")?,
+            curl: &floats(ribbons, "uv2")?,
+            light: &light,
+        },
+        &Scalp {
+            position: &floats(face, "position")?,
+            normal: &floats(face, "normal")?,
+            inside: &inside,
+            index: face.get_index().ok_or("the face has no index")?,
+        },
+        budget,
+    );
+    // All of it moves with the head, the only joint that is left.
+    let count = hair.position.len() / 3;
+    let mut geometry = BufferGeometry::default();
+    let joints = BufferAttribute::new(vec![0; 4 * count], 4, false).map_err(error)?;
+    let weights = [1_f32, 0., 0., 0.].repeat(count);
+    geometry.set_attribute("skinIndex", Attribute::U16(joints));
+    for (name, size, values) in [
+        ("position", 3, hair.position),
+        ("normal", 3, hair.along),
+        ("tangent", 4, hair.out),
+        ("uv", 2, hair.uv),
+        ("uv1", 2, hair.place),
+        ("color", 3, hair.tone),
+        ("skinWeight", 4, weights),
+    ] {
+        let values = BufferAttribute::new(values, size, false).map_err(error)?;
+        geometry.set_attribute(name, Attribute::F32(values));
+    }
+    geometry.set_index(Some(hair.index));
+    Ok(geometry)
 }
 
 /// A shoe or earring uses a fraction of the full rig. Keep the four joint
@@ -140,13 +215,32 @@ pub(super) struct Wardrobe {
 }
 
 impl Wardrobe {
-    pub fn compact_mesh(
-        &self,
-        geometry: &mut Arc<super::super::BufferGeometry>,
-    ) -> Result<(), String> {
+    pub fn compact_mesh(&self, geometry: &mut Arc<BufferGeometry>) -> Result<(), String> {
         if self.program.shading != super::Shading::Full {
             *geometry = self.template.compact.shared(geometry)?;
         }
+        Ok(())
+    }
+
+    pub fn portrait(&self) -> bool {
+        self.program.portrait
+    }
+
+    /// Put every hair in the place of the ribbons on the locks (src/hair.rs).
+    pub fn grow(&self, name: &str, mesh: &mut Mesh) -> Result<(), String> {
+        let mut last = self.template.hair.borrow_mut();
+        if last[0].0 != name {
+            last.swap(0, 1);
+        }
+        if last[0].0 != name {
+            let ribbons = self.template.geometry(name)?;
+            let hair = grown(ribbons, self.template.geometry("Face")?, budget(name))?;
+            last[0] = (name.into(), Arc::new(hair));
+        }
+        mesh.geometry = last[0].1.clone();
+        // The shader draws these hairs, and not a picture of a lock.
+        let properties = Arc::make_mut(&mut mesh.materials[0]).properties_mut();
+        properties.map = Some(self.program.white.clone());
         Ok(())
     }
 

@@ -4,6 +4,10 @@ import * as T from 'three';
 import { beardLine } from '/src/groom.js';
 import { random, clamp, texture, relief, lattice } from '/complexion.mjs';
 
+// A lock that is this far along the texture, which repeats, only stands for hair.
+// Where the hair itself grows, deform.wgsl leaves it out.
+export const far = 30;
+
 export function hairDensity(ctx, face) {
 	const values = [];
 	for (const id of ctx.faceSources) {
@@ -88,6 +92,12 @@ function filaments() {
 	};
 }
 
+// Inside the head, between the ears.
+export function middle(ctx) {
+	const eye = ctx.group.getObjectByName('Eyes').geometry.attributes.position.getY(0);
+	return new T.Vector3(0, eye + 0.021, 0.036);
+}
+
 export function hairMaterials(ctx, locks, fringe) {
 	const { map, normalMap, fringe: tips } = (materialMaps ??= filaments());
 	Object.assign(locks.material, {
@@ -102,11 +112,7 @@ export function hairMaterials(ctx, locks, fringe) {
 	Object.assign(fringe.material, { map: tips, alphaTest: 0.28, roughness: 0.62 });
 	// Narrow the gaps between generated clumps. Retain the lock profile
 	// near the tips, and blend into a smooth scalp frame over the crown.
-	const head = new T.Vector3().fromBufferAttribute(
-		ctx.group.getObjectByName('Eyes').geometry.attributes.position,
-		0
-	);
-	head.set(0, head.y + 0.021, 0.036);
+	const head = middle(ctx);
 	const { position, normal, uv } = locks.geometry.attributes;
 	const p = new T.Vector3(),
 		n = new T.Vector3();
@@ -116,42 +122,6 @@ export function hairMaterials(ctx, locks, fringe) {
 		p.y *= 0.74;
 		n.fromBufferAttribute(normal, i).lerp(p.normalize(), weight).normalize();
 		normal.setXYZ(i, n.x, n.y, n.z);
-	}
-}
-
-// Lift the studio's masked ribbons off the volume along the scalp normal.
-export function loosen(cards, face) {
-	const { position, uv, normal } = cards.attributes;
-	const rand = random(7083);
-	const eye = face.attributes.position.getY(0);
-	const center = V(0, eye + 0.02, 0.032);
-	let phase, off, bend;
-	for (let i = 0; i + 1 < position.count; i++) {
-		if (uv.getX(i) !== 0 || uv.getX(i + 1) !== 1) continue;
-		const t = uv.getY(i);
-		if (t === 0) {
-			phase = rand() * 6.28;
-			off = 0.0012 + rand() ** 2 * 0.0055;
-			bend = (rand() - 0.5) * 0.013;
-		}
-		const a = V().fromBufferAttribute(position, i),
-			b = V().fromBufferAttribute(position, i + 1);
-		const mid = a.clone().lerp(b, 0.5);
-		const radial = mid.clone().sub(center);
-		radial.y *= 0.5;
-		radial.normalize();
-		const lateral = b.sub(a).multiplyScalar(0.5);
-		const dir = lateral.clone().normalize();
-		mid
-			.addScaledVector(radial, off * sin(2.69 * t) + t * t * 0.0023)
-			.addScaledVector(dir, t * t * bend + 0.0008 * sin(t * 14 + phase));
-		lateral.multiplyScalar(1.64);
-		for (let j = 0; j <= 1; j++) {
-			const p = mid.clone().addScaledVector(lateral, 2 * j - 1);
-			position.setXYZ(i + j, p.x, p.y, p.z);
-			normal.setXYZ(i + j, radial.x, radial.y, radial.z);
-		}
-		i++;
 	}
 }
 
@@ -182,7 +152,7 @@ export class Strips {
 
 	// The centerline and radial frame are evaluated in the rest pose.
 	// Each root-to-tip coordinate survives vertex skinning on the GPU.
-	tuft(guide, steps, sides, radius, offset, light, single = false) {
+	tuft(guide, steps, sides, radius, offset, light) {
 		for (let j = 0; j <= steps; j++) {
 			const t = j / steps;
 			const { center, side, up, ring, arc } = guide(t);
@@ -200,7 +170,7 @@ export class Strips {
 						.addScaledVector(side, x)
 						.normalize();
 				const shade = light * (0.63 + 0.46 * sin(t * 2.8) + 0.12 * y);
-				const u = sides > 2 ? offset + s * 0.62 : single ? 0.02 * s - 0.02 : s;
+				const u = sides > 2 ? offset + s * 0.62 : s;
 				const id = this.add(p, n, shade, u, arc ?? t);
 				if (j && (sides > 2 || !k)) this.join(id, id + (k === sides - 1 ? 1 - sides : 1), sides);
 			}
@@ -224,8 +194,58 @@ export class Strips {
 	emit(ctx, name, like) {
 		const mesh = new T.Mesh(this.geometry(), like.material);
 		mesh.name = name;
-		ctx.bind(mesh, 'head');
+		return ctx.bind(mesh, 'head');
 	}
+}
+
+// One ribbon lies on every lock. A few metres away it is a card of hair. In the
+// creator the hair itself grows along it (src/hair.rs): `hair` is how long that
+// gets, in metres, and `curl` the radius and the length of a turn.
+export function guides(ctx, name, { position, uv, color }, like, { hair = 1, curl = [0, 1], center } = {}) {
+	const out = new Strips(),
+		sizes = [],
+		curls = [];
+	const p = V();
+	let above = -1,
+		sign = 1;
+	for (let i = 0, n; i < position.count; i += n) {
+		// All points of a ring are as far along their lock.
+		const v = uv.getY(i);
+		for (n = 1; i + n < position.count && uv.getY(i + n) === v; ) n++;
+		const at = V(),
+			side = V(),
+			up = V();
+		let light = 0;
+		for (let k = 0; k < n; k++) {
+			p.fromBufferAttribute(position, i + k);
+			at.addScaledVector(p, 1 / n);
+			side.addScaledVector(p, (2 / n) * sin((tau * k) / n));
+			up.addScaledVector(p, (2 / n) * cos((tau * k) / n));
+			light += color.getX(i + k) / n;
+		}
+		const root = v <= above;
+		above = v;
+		// Our own locks begin each ring on the outside. Others may not.
+		if (center && (root || !i)) sign = Math.sign(up.dot(p.copy(at).sub(center))) || 1;
+		up.multiplyScalar(sign);
+		const depth = up.length();
+		up.normalize();
+		for (let k = 0; k < 2; k++) {
+			const id = out.add(
+				at.clone().addScaledVector(up, depth).addScaledVector(side, 2 * k - 1),
+				up,
+				light,
+				k,
+				v
+			);
+			sizes.push(depth, hair);
+			curls.push(...curl);
+			if (k && !root && i) out.join(id - 1, id, 2);
+		}
+	}
+	const mesh = out.emit(ctx, name, like);
+	mesh.geometry.setAttribute('uv1', new T.Float32BufferAttribute(sizes, 2));
+	mesh.geometry.setAttribute('uv2', new T.Float32BufferAttribute(curls, 2));
 }
 
 // The root and these six equally parameterized knots are also used by the
@@ -250,21 +270,14 @@ function ponytail(ctx, crown) {
 		)
 	);
 	const rand = random(817),
-		main = new Strips(),
-		fine = new Strips();
-	for (let i = 0; i < 162; i++) {
-		const card = i >= 46,
-			single = i >= 100;
-		const r = card ? 0.83 + rand() * 0.39 : Math.sqrt((i + 0.35) / 46);
+		main = new Strips();
+	for (let i = 0; i < 46; i++) {
+		const r = Math.sqrt((i + 0.35) / 46);
 		const angle = 2.39996 * i,
 			phase = tau * rand(),
 			freq = 8 + rand() * 8;
 		const length = 0.77 + 0.23 * Math.sqrt(rand());
-		const width = card
-			? single
-				? 0.00014 + rand() * 0.00032
-				: 0.002 + rand() * 0.005
-			: 0.0069 + rand() * 0.0041;
+		const width = 0.0069 + rand() * 0.0041;
 		const value = 0.12 + 0.105 * rand();
 		const guide = (t) => {
 			const u = t * length;
@@ -288,10 +301,10 @@ function ponytail(ctx, crown) {
 			const ring = 0.045 + 0.955 * clamp((1 - t) * 3.6) * (0.83 + 0.22 * sin(t * 4.7));
 			return { center, side, up, ring, arc: u };
 		};
-		(card ? fine : main).tuft(guide, 18, card ? 2 : 5, width, rand(), value, single);
+		main.tuft(guide, 18, 5, width, rand(), value);
 	}
-	main.emit(ctx, 'Ponytail', ctx.group.getObjectByName('Windswept'));
-	fine.emit(ctx, 'Flyaways_4', ctx.group.getObjectByName('Flyaways_0'));
+	const { geometry } = main.emit(ctx, 'Ponytail', ctx.group.getObjectByName('Windswept'));
+	guides(ctx, 'Flyaways_4', geometry.attributes, ctx.group.getObjectByName('Flyaways_0'));
 }
 
 function mohawk(ctx, crown) {
@@ -303,20 +316,13 @@ function mohawk(ctx, crown) {
 	);
 	const origin = V(0, crown - 0.106, 0.027);
 	const rand = random(4531),
-		main = new Strips(),
-		fine = new Strips();
-	for (let i = 0; i < 250; i++) {
-		const card = i >= 94,
-			single = i >= 169;
+		main = new Strips();
+	for (let i = 0; i < 94; i++) {
 		const t = ((i % 31) + rand()) / 31;
 		const angle = 0.43 + t * 3.52;
 		const radial = V(0, sin(angle), cos(angle));
 		const section = 0.014 + 0.012 * sin(Math.PI * t);
-		const x =
-			section *
-			(card
-				? (i % 2 ? 1 : -1) * (0.63 + 0.47 * rand())
-				: ((Math.floor(i / 31) % 3) - 1) * 0.66 + rand() * 0.34 - 0.17);
+		const x = section * (((Math.floor(i / 31) % 3) - 1) * 0.66 + rand() * 0.34 - 0.17);
 		const ray = new T.Raycaster(
 			origin
 				.clone()
@@ -331,7 +337,7 @@ function mohawk(ctx, crown) {
 		const len = (0.041 + 0.049 * Math.exp(-((t - 0.23) ** 2) / 0.115) - 0.021 * t) * (0.83 + 0.34 * rand());
 		const arc = 0.36 * rand() - 0.18;
 		const phase = rand() * tau;
-		const width = card ? (single ? 0.00022 + rand() * 0.00022 : 0.006) : 0.0075 + 0.004 * rand();
+		const width = 0.0075 + 0.004 * rand();
 		const guide = (u) => {
 			const center = root
 				.clone()
@@ -343,11 +349,11 @@ function mohawk(ctx, crown) {
 			const side = up.clone().cross(dir).normalize();
 			return { center, up, side, ring: 0.024 + 0.98 * (1 - u ** 1.65) };
 		};
-		(card ? fine : main).tuft(guide, 8, card ? 2 : 5, width, rand(), 0.135 + 0.12 * rand(), single);
+		main.tuft(guide, 8, 5, width, rand(), 0.135 + 0.12 * rand());
 	}
 	skull.material.dispose();
-	main.emit(ctx, 'Mohawk', ctx.group.getObjectByName('Windswept'));
-	fine.emit(ctx, 'Flyaways_5', ctx.group.getObjectByName('Flyaways_0'));
+	const { geometry } = main.emit(ctx, 'Mohawk', ctx.group.getObjectByName('Windswept'));
+	guides(ctx, 'Flyaways_5', geometry.attributes, ctx.group.getObjectByName('Flyaways_0'));
 }
 
 export function styles(ctx, name) {

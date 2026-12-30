@@ -105,7 +105,10 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     m.shadow_position=vec3(1.e6);
     let kind=u.custom[7].x;
     let near=u.custom[7].y;
-    let normal=normalize(s.normal);
+    // A ribbon of hair has its direction in the normal (src/hair.rs).
+    let grown=kind==5. && near==2.;
+    let normal=normalize(select(s.normal,s.tangent.xyz,grown));
+    if grown {m.normal=normal;}
     let view=normalize(-s.view_position);
     let photo=EMISSIVE_MAP && (kind==1. || kind==3.);
     if photo {
@@ -190,11 +193,12 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             // A ribbon bends at its joints, and a highlight would jump there.
             // Most of the bend is that of the head, and the normal has it.
             run-=.9*dot(run,normal)*normal;
+            if grown {run=s.normal;}
             let strand=run*inverseSqrt(max(dot(run,run),1.e-20));
             let single=s.uv.x<0.;
             let cut=u.custom[8].w;
             let curly=kind<=5. && (cut==7. || cut==9. || cut==12.);
-            let wide=select(.17,.3,curly)-.03*vesper_strands-.05*vesper_film.moisture;
+            let wide=select(select(.17,.13,grown),.3,curly)-.03*vesper_strands-.05*vesper_film.moisture;
             // Light comes through at the edge of the head, not through all of it.
             let thin=.35*fres*fres;
             var sheen=vec3(0.);
@@ -216,7 +220,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             // Deep in the hair there is less light: at the roots, and on the dark
             // layer under the locks.
             let deep=mix(.4,1.,smoothstep(0.,.3,s.uv.y))*mix(.2,1.,smoothstep(.06,.2,s.color.r));
-            m.emissive+=sheen*deep*select(1.,vesper_facing,kind==4.)*(1.+1.4*vesper_film.moisture)*exp(.4*vesper_strands);
+            m.emissive+=sheen*deep*select(1.,vesper_facing,kind==4. || grown)*select(1.,select(.95,.8,curly),grown)*(1.+1.4*vesper_film.moisture)*exp(.4*vesper_strands);
         }
         m.thickness_color=vec3(.047,.032,.015)*sqrt(color);
         m.thickness=vec4(.2,.01,.7,3.);

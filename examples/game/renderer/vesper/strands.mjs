@@ -1,6 +1,6 @@
-// Hair drawn one by one: brows, lashes, stubble, and the strands that break up
-// the edge and the surface of every haircut. All of it is in the meshes that
-// Outfit::visible shows only to a camera close enough to see a single hair.
+// Hair drawn one by one: brows, lashes and stubble. All of it is in the meshes
+// that Outfit::visible shows only to a camera close enough to see a single hair.
+// The hair on the head grows in the renderer (src/hair.rs).
 //
 // A hair is a flat ribbon with u from -0.02 to 0, about three times as wide as
 // the hair itself. shade.wgsl draws the hair down the middle, and works out how
@@ -281,34 +281,23 @@ export function features(ctx) {
 	beard(ctx, skin);
 }
 
-// What is outermost around the head in every direction, on the six sides of a
-// cube: how far away it is, which way its hair runs, and how far along.
+// How far out the skin is in every direction, on the six sides of a cube.
 const size = 224;
 class Shell {
 	r = new Float32Array(6 * size * size);
-	flow = new Float32Array(18 * size * size);
-	v = new Float32Array(6 * size * size);
-	light = new Float32Array(6 * size * size);
 
-	constructor(center, meshes, skin) {
+	constructor(center, { index, attributes: { position } }) {
 		this.center = center;
-		for (const { geometry } of meshes) this.draw(geometry);
-		// A cap that ends under the skin has no edge to be seen there.
-		if (skin) this.r.forEach((r, i) => r < skin.r[i] && (this.r[i] = 0));
-	}
-
-	draw({ index, attributes: { position, uv, color } }) {
 		const p = [];
-		for (let i = 0; i < position.count; i++) p.push(V().fromBufferAttribute(position, i).sub(this.center));
+		for (let i = 0; i < position.count; i++) p.push(V().fromBufferAttribute(position, i).sub(center));
 		const xy = new Float32Array(2 * p.length);
 		for (let side = 0; side < 6; side++) {
 			const axis = side >> 1,
 				sign = side & 1 ? -1 : 1;
-			const [a, b, c] = [axis, (axis + 1) % 3, (axis + 2) % 3];
-			const deep = p.map((v) => sign * v.getComponent(a));
+			const deep = p.map((v) => sign * v.getComponent(axis));
 			p.forEach((v, i) => {
-				xy[2 * i] = (v.getComponent(b) / deep[i] + 1) * 0.5 * size - 0.5;
-				xy[2 * i + 1] = (v.getComponent(c) / deep[i] + 1) * 0.5 * size - 0.5;
+				xy[2 * i] = (v.getComponent((axis + 1) % 3) / deep[i] + 1) * 0.5 * size - 0.5;
+				xy[2 * i + 1] = (v.getComponent((axis + 2) % 3) / deep[i] + 1) * 0.5 * size - 0.5;
 			});
 			const faces = [];
 			for (let i = 0; i < index.count; i += 3) {
@@ -316,212 +305,46 @@ class Shell {
 				if (face.every((v) => deep[v] > 0.008)) faces.push(...face);
 			}
 			raster(faces, xy, size, (pixel, i, j, k, ...w) => {
-				const ids = [i, j, k];
 				// Straight on the screen is not straight in space.
-				const near = ids.map((v, n) => w[n] / deep[v]);
-				const sum = near[0] + near[1] + near[2];
-				const blend = (read) => (near[0] * read(i) + near[1] * read(j) + near[2] * read(k)) / sum;
-				const r = hypot(...[0, 1, 2].map((n) => blend((v) => p[v].getComponent(n))));
-				const at = side * size * size + pixel;
-				if (r <= this.r[at]) return;
-				this.r[at] = r;
-				if (!uv) return;
-				this.v[at] = blend((v) => uv.getY(v));
-				this.light[at] = blend((v) => color.getX(v));
-				const e = p[j].clone().sub(p[i]),
-					f = p[k].clone().sub(p[i]);
-				const [du, dv] = [uv.getX(j) - uv.getX(i), uv.getY(j) - uv.getY(i)];
-				const [eu, ev] = [uv.getX(k) - uv.getX(i), uv.getY(k) - uv.getY(i)];
-				const det = du * ev - eu * dv;
-				const way = f
-					.multiplyScalar(du)
-					.addScaledVector(e, -eu)
-					.multiplyScalar(Math.sign(det))
-					.normalize();
-				way.toArray(this.flow, 3 * at);
+				const near = [i, j, k].map((v, n) => w[n] / deep[v]);
+				const at = V()
+					.addScaledVector(p[i], near[0])
+					.addScaledVector(p[j], near[1])
+					.addScaledVector(p[k], near[2])
+					.divideScalar(near[0] + near[1] + near[2]);
+				const cell = side * size * size + pixel;
+				this.r[cell] = max(this.r[cell], at.length());
 			});
 		}
 	}
 
-	index(d) {
+	at(d) {
 		const m = [abs(d.x), abs(d.y), abs(d.z)];
 		const a = m.indexOf(max(...m));
 		const cell = (k) => min(size - 1, Math.floor((d.getComponent(k % 3) / m[a] + 1) * 0.5 * size));
-		return ((2 * a + (d.getComponent(a) < 0 ? 1 : 0)) * size + cell(a + 2)) * size + cell(a + 1);
-	}
-
-	// The average around a direction, so strands do not follow every facet.
-	sample(d, spread = 0.03) {
-		const first = this.r[this.index(d)];
-		if (!first) return;
-		const x = V(d.z, 0, -d.x + 1e-6).normalize(),
-			y = d.clone().cross(x);
-		const out = { r: 0, v: 0, light: 0, flow: V() };
-		let n = 0,
-			top = 0;
-		for (let k = 0; k < 13; k++) {
-			const a = 2.4 * k,
-				s = spread * Math.sqrt(k / 13);
-			const i = this.index(d.clone().addScaledVector(x, s * cos(a)).addScaledVector(y, s * sin(a)));
-			if (abs(this.r[i] - first) > 0.012) continue;
-			out.r += this.r[i];
-			top = max(top, this.r[i]);
-			out.v += this.v[i];
-			out.light += this.light[i];
-			out.flow.add(V().fromArray(this.flow, 3 * i));
-			n++;
-		}
-		for (const key of ['r', 'v', 'light']) out[key] /= n;
-		// Over the locks more than between them.
-		out.r = mix(out.r, top, 0.6);
-		out.flow.normalize();
-		return out;
-	}
-
-	// The nearest direction in which there is something, up to `reach` radians.
-	nearest(d, reach) {
-		const x = V(d.z, 0, -d.x + 1e-6).normalize(),
-			y = d.clone().cross(x);
-		for (let s = 0; s <= reach; s += 0.009)
-			for (let k = 0; k < 14; k++) {
-				const a = (2 * PI * k) / 14;
-				const to = d.clone().addScaledVector(x, s * cos(a)).addScaledVector(y, s * sin(a)).normalize();
-				if (this.r[this.index(to)]) return { d: to, away: s };
-				if (!s) break;
-			}
+		return this.r[((2 * a + (d.getComponent(a) < 0 ? 1 : 0)) * size + cell(a + 2)) * size + cell(a + 1)];
 	}
 }
 
 // Locks are tubes that begin inside the head, and come out of it like pegs. The
 // texture is frayed where v is small: let that be at the skin, not at the end of
 // the tube. Locks that begin in the air, behind a tie, are whole.
-function plant({ position, uv }, scalp) {
+export function plant(ctx, center, names) {
+	const scalp = new Shell(center, ctx.group.getObjectByName('Face').geometry);
+	for (const name of names) root(ctx.group.getObjectByName(name).geometry.attributes, scalp);
+}
+
+function root({ position, uv }, scalp) {
 	const p = V();
 	for (let i = 0; i < position.count; i++) {
 		const v = uv.getY(i);
 		if (v >= 0.3) continue;
 		p.fromBufferAttribute(position, i).sub(scalp.center);
-		const height = p.length() - scalp.r[scalp.index(p)];
+		const height = p.length() - scalp.at(p);
 		// Always rising along the lock, as the shader reads its direction from v.
 		const low = v * mix(clamp(height / 0.006), 1, smooth(0.15, 0.3, v));
 		uv.setY(i, low + (0.17 - 0.57 * v) * smooth(0.011, 0.018, height));
 		p.setLength(p.length() - 0.003 * clamp(1 - v / 0.14) ** 2).add(scalp.center);
 		position.setXYZ(i, p.x, p.y, p.z);
-	}
-}
-
-// Follow the hair from `p`, `lift` above its surface, or above the skin where
-// there is none. `drift` turns the strand off the run of the lock.
-function follow(hair, scalp, p, way, length, steps, lift, drift, rand) {
-	const points = [p.clone()],
-		arc = [];
-	const step = length / steps;
-	const phase = rand() * 2 * PI;
-	let v = 0,
-		free = 0;
-	for (let j = 0; j < points.length; j++) {
-		const t = j / steps;
-		const out = points[j].clone().sub(hair.center);
-		const d = out.clone().normalize();
-		const lock = hair.sample(d);
-		if (lock) {
-			way.lerp(lock.flow, 0.45).normalize();
-			v = max(v, lock.v);
-		}
-		arc.push(v);
-		if (j === steps) break;
-		const turned = way.clone().applyAxisAngle(d, drift * (0.6 + sin(5 * t + phase)));
-		const next = points[j].clone().addScaledVector(turned, step);
-		const at = next.clone().sub(hair.center);
-		const r = at.length();
-		at.normalize();
-		const cover = hair.sample(at)?.r;
-		const ground = cover ?? max((scalp.sample(at)?.r ?? 0) + 0.0004, r - 0.4 * step);
-		const goal = ground + lift((j + 1) / steps);
-		next.addScaledVector(at, max(-0.7 * step, min(0.7 * step, goal - r)));
-		points.push(next);
-		// Nothing holds a hair up for long past the end of its lock.
-		if (cover) free = 0;
-		else if (v > 0) free += step;
-		if (free > 0.008) break;
-	}
-	return { points, arc };
-}
-
-// Every haircut gets three kinds of strand. Short ones grow out of the skin in
-// front of the edge and run into the hair. A veil lies on the locks and leaves
-// them where they end. Flyaways stand off it.
-export function strands(ctx, center, cuts) {
-	const skin = new Skin(ctx);
-	const scalp = new Shell(center, [ctx.group.getObjectByName('Face')]);
-	for (const [id, names] of cuts.entries()) {
-		if (!names) continue;
-		const locks = names.map((name) => ctx.group.getObjectByName(name));
-		plant(locks.at(-1).geometry.attributes, scalp);
-		const hair = new Shell(center, locks, scalp);
-		const out = new Hairs(),
-			rand = random(6047 + 31 * id);
-		const noise = () => rand() - 0.5;
-		// The ponytail comes with the edge of the knot it is tied from.
-		const roots = [];
-		for (const root of id === 4 ? [] : skin.scatter(rand, 0.6, (q) => hairline(q) > -7)) {
-			const d = root.p.clone().sub(center).normalize();
-			const edge = hair.nearest(d, 0.1);
-			if (!edge) continue;
-			// Under the hair only close to its edge. Deeper nobody sees them.
-			const x = V(d.z, 0, -d.x).normalize(),
-				y = d.clone().cross(x);
-			const hidden = [0, 1.3, 2.5, 3.8, 5].every((a) =>
-				hair.r[hair.index(d.clone().addScaledVector(x, 0.035 * cos(a)).addScaledVector(y, 0.035 * sin(a)))]
-			);
-			// The face is looked at more than the neck.
-			const chance =
-				Math.exp(-((edge.away / 0.05) ** 2)) *
-				smooth(-7, 3, hairline(root.q) + 5 * noise()) *
-				mix(0.35, 1, smooth(10, 50, root.q.z));
-			if (!hidden && rand() < chance) roots.push({ ...root, d, edge });
-		}
-		// The faces come in order. Take as many from everywhere.
-		for (let i = 0; i < min(560, roots.length); i++) {
-			const [{ p, q, n, d, edge }] = roots.splice(Math.floor(rand() * roots.length), 1);
-			const { flow } = hair.sample(edge.d);
-			// At the nape hair falls, unless it is tied up.
-			if (q.z < 30 && ![1, 11, 13, 14].includes(id)) flow.y = -abs(flow.y) - 0.5;
-			const way = flow.clone().addScaledVector(n, -flow.dot(n)).normalize();
-			// Towards the hair, or along with it where it only passes by.
-			if (edge.away) way.addScaledVector(edge.d.clone().sub(d).normalize(), 0.5).normalize();
-			way.applyAxisAngle(n, noise() * 0.9).addScaledVector(n, 0.5);
-			const baby = i % 3 === 0;
-			const length = (baby ? 5 + 6 * rand() : 11 + 13 * rand()) * mm;
-			const rise = (baby ? 0.8 : 1.5) * (1 + 0.5 * rand()) * mm;
-			const { points, arc } = follow(hair, scalp, p, way, length, baby ? 2 : 4, (t) => rise * t, noise() * 0.5, rand);
-			out.hair(points, n, (baby ? 0.28 : 0.35) * mm, 0.08 + 0.12 * rand(), { arc });
-		}
-		// Even over the surface, however far from the middle it is.
-		const place = (rooted) => {
-			for (let k = 0; ; k++) {
-				const d = V(noise(), noise(), noise());
-				if (d.length() > 0.5 || d.length() < 0.05) continue;
-				d.normalize();
-				const lock = hair.sample(d);
-				if (lock && lock.r > rand() * 0.2 && (!rooted || lock.v < 0.16 || k > 400)) return { d, lock };
-			}
-		};
-		for (let i = 0; i < 380; i++) {
-			const loose = i % 4 === 0;
-			// Every other one starts with the locks, to join them up.
-			const { d, lock } = place(i % 2);
-			const p = center.clone().addScaledVector(d, lock.r - 0.0006);
-			const height = (loose ? 2.5 + 7 * rand() ** 2 : 0.5 + 0.9 * rand()) * mm;
-			const length = (loose ? 34 + 30 * rand() : 26 + 34 * rand()) * mm;
-			const rise = (t) => height * sin(PI * mix(0.05, loose ? 0.75 : 0.9, t));
-			const drift = noise() * (loose ? 0.8 : 0.3);
-			const { points, arc } = follow(hair, scalp, p, lock.flow, length, loose ? 9 : 7, rise, drift, rand);
-			out.hair(points, d, (loose ? 0.27 : 0.32) * mm, clamp(lock.light * (0.8 + 1.1 * rand())), {
-				arc,
-				roll: loose ? noise() * 2.4 : noise() * 0.8
-			});
-		}
-		out.append(ctx, 'Flyaways_' + id);
 	}
 }

@@ -1,8 +1,8 @@
 // Hair is authored in head space, in metres. First sample the shaped skull,
 // then lay guides from a shared short undergrowth into the final silhouette.
 import * as T from 'three';
-import { Strips } from '/fibre.mjs';
-import { strands } from '/strands.mjs';
+import { Strips, guides, far } from '/fibre.mjs';
+import { plant } from '/strands.mjs';
 import { random, clamp } from '/complexion.mjs';
 
 const { sin, cos, abs, PI, sqrt, exp, max } = Math;
@@ -60,7 +60,7 @@ function base(ctx, crown) {
 				p,
 				p.clone().sub(center).normalize(),
 				0.05 + 0.055 * (1 - v),
-				u * 4,
+				far + u * 4,
 				// The roots thin out where the cap goes into the skin.
 				0.2 * clamp(d / 0.0025)
 			);
@@ -72,66 +72,44 @@ function base(ctx, crown) {
 
 function brush(ctx, id, center) {
 	const main = new Strips(),
-		fine = new Strips(),
 		rand = random(8191 * id);
 	const noise = () => rand() - 0.5;
 	// Transport a perpendicular frame along each guide to keep ribbons
 	// continuous at bends and let the fragment stage read strand direction.
-	function lock(path, radius, opts = {}) {
+	function lock(path, radius, opts = {}, strips = main) {
 		const {
 			steps = 8,
-			card = false,
 			light = 0.14 + 0.13 * rand(),
-			single = false,
 			sides = 5,
 			length = 1,
 			ring = (t) => 0.055 + 0.99 * (1 - t ** 2),
 			normal,
-			roll = 0
+			roll = 0,
+			u = rand()
 		} = opts;
 
 		let up = normal?.clone() ?? path(0.42).sub(center).normalize();
-		const guide = (t) => {
-			const p = path(t);
+		const frame = (t) => {
 			const tan = path(Math.min(1, t + 0.006))
 				.sub(path(Math.max(0, t - 0.006)))
 				.normalize();
 			if (abs(up.dot(tan)) > 0.985) up = abs(tan.y) > 0.8 ? V(1, 0, 0) : V(0, 1, 0);
 			const side = up.clone().cross(tan).normalize();
 			up = tan.clone().cross(side).normalize();
+			return { tan, side };
+		};
+		// Out is certain halfway, and not where a lock leaves the crown.
+		for (let t = 0.42; t > 0; t -= 0.06) frame(t);
+		const guide = (t) => {
+			const p = path(t);
+			const { tan, side } = frame(t);
 			if (roll) up.applyAxisAngle(tan, roll / steps);
 			return { center: p, up, side, ring: ring(t), arc: t * length };
 		};
-		(card ? fine : main).tuft(
-			guide,
-			card ? Math.ceil(steps * 0.72) : steps,
-			card ? 2 : sides,
-			radius,
-			rand(),
-			light,
-			single
-		);
-	}
-	function cluster(path, r, opts = {}) {
-		const { frizz = 0.002, wisps = 1 } = opts;
-		lock(path, r, opts);
-		for (let i = 0; i < wisps; i++) {
-			const single = i % 2 === 1,
-				phase = tau * rand();
-			const offset = axis(phase, noise() * 2);
-			lock(
-				(t) =>
-					path(t)
-						.clone()
-						.addScaledVector(offset, r * (0.6 + 0.37 * sin(3 * t)) + frizz * t * sin(8 * t + phase)),
-				single ? 0.00036 : r * 0.7,
-				{ ...opts, card: true, single }
-			);
-		}
+		strips.tuft(guide, steps, sides, radius, u, light);
 	}
 	return {
 		lock,
-		cluster,
 		rand,
 		noise,
 		add(strips) {
@@ -139,9 +117,11 @@ function brush(ctx, id, center) {
 			for (const k of ['p', 'normal', 'color', 'uv']) main[k].push(...strips[k]);
 			main.index.push(...strips.index.map((i) => i + offset));
 		},
-		finish() {
+		// Hair grows along the locks, or along `inside` where they are only a shape.
+		finish(growth, inside = main) {
 			main.emit(ctx, 'Groom_' + id, ctx.group.getObjectByName('Windswept'));
-			fine.emit(ctx, 'Flyaways_' + id, ctx.group.getObjectByName('Flyaways_0'));
+			const like = ctx.group.getObjectByName('Flyaways_0');
+			guides(ctx, 'Flyaways_' + id, inside.geometry().attributes, like, growth);
 		}
 	};
 }
@@ -149,7 +129,7 @@ function brush(ctx, id, center) {
 // Clippers at the temples, longer brushed-back ridge at the hairline.
 function crop(b, cap, id) {
 	const { at, center } = cap,
-		{ rand, noise, cluster } = b;
+		{ rand, noise, lock } = b;
 	const spikes = id === 15,
 		quiff = id === 8;
 	for (let i = 0; i < 89; i++) {
@@ -183,20 +163,20 @@ function crop(b, cap, id) {
 			}
 			return r;
 		};
-		cluster(p, (spikes ? 0.0135 : 0.013) + 0.003 * noise(), {
+		lock(p, (spikes ? 0.0135 : 0.013) + 0.003 * noise(), {
 			steps: 7,
 			normal: dir,
-			length: spikes ? 0.81 : 0.24 + 0.19 * front,
-			ring: (u) => 0.027 + (0.83 + 0.21 * sin(PI * u)) * (1 - u ** (spikes ? 1.36 : 2.9)),
-			wisps: i % 4 === 0 ? 2 : 1
+			length: spikes ? 1 : 0.24 + 0.19 * front,
+			ring: (u) => 0.027 + (0.83 + 0.21 * sin(PI * u)) * (1 - u ** (spikes ? 1.36 : 2.9))
 		});
 	}
+	b.finish();
 }
 
 // A raised soft contour for the Afro and a close fade beneath the curls.
 function curls(b, cap, afro) {
 	const { center, at } = cap,
-		{ cluster, rand, lock } = b;
+		{ rand, noise, lock } = b;
 	const o = center.clone().add(V(0, afro ? 0.048 : 0.075, afro ? -0.013 : 0.016));
 	const size = afro ? V(0.142, 0.131, 0.148) : V(0.087, 0.058, 0.095);
 	const direction = (a, v) => {
@@ -239,23 +219,32 @@ function curls(b, cap, afro) {
 				.addScaledVector(x, cos(k) * r * 0.78)
 				.addScaledVector(z, sin(k) * r * 0.85);
 		};
-		cluster(coil, r, {
+		lock(coil, r, {
 			steps: afro ? 5 : 8,
 			sides: afro ? 4 : 5,
 			normal: d,
 			length: 0.51,
 			light: 0.113 + 0.076 * rand(),
-			ring: (t) => 0.14 + 0.86 * sin(0.41 + t * 2.47),
-			wisps: 1
+			u: far + rand(),
+			ring: (t) => 0.14 + 0.86 * sin(0.41 + t * 2.47)
 		});
-		const w = (t) =>
-			tip
-				.clone()
-				.addScaledVector(x, r * cos(phase + 9 * t))
-				.addScaledVector(z, r * sin(phase + 9 * t))
-				.addScaledVector(d, r * (0.39 + 0.96 * sin(PI * t)));
-		lock(w, afro ? 0.0031 : 0.0044, { steps: 8, card: true, normal: d });
 	}
+	// Ringlets come out of the volume and lie on it, any way but mostly down.
+	const ringlets = new Strips();
+	for (let i = 0; i < 420; i++) {
+		const a = i * 2.39996,
+			v = sqrt((i + 0.4) / 420) * 0.97;
+		const d = direction(a, v),
+			tip = puff(a, v);
+		const way = V(noise(), noise() - 0.3, noise()).projectOnPlane(d).setLength(0.03);
+		lock(
+			(t) => tip.clone().addScaledVector(d, 0.018 * t - 0.009).addScaledVector(way, t - 0.4),
+			afro ? 0.013 : 0.009,
+			{ steps: 3, normal: d, length: 0.51, light: 0.19, ring: () => 1 },
+			ringlets
+		);
+	}
+	b.finish({ curl: afro ? [0.0042, 0.009] : [0.0055, 0.013] }, ringlets);
 }
 
 // Sections follow a loose centre part. Each lock has its own length,
@@ -306,16 +295,6 @@ function locs(b, cap, ctx) {
 			roll: 5.75,
 			ring: (t) => (0.97 + 0.163 * sin(t * 78 + phase)) * end(t)
 		});
-		// Tightly coiled secondary fibres break up the long highlights.
-		for (const sign of [-1, 1]) {
-			const wind = (t) => {
-				const r = sign * radius * 0.94 * end(t);
-				return sweep(t)
-					.addScaledVector(right, r * cos(t * 52 + phase))
-					.addScaledVector(outward, r * 0.83 * sin(t * 52 + phase));
-			};
-			lock(wind, 0.0027, { steps: 32, normal: outward, ring: end, card: true });
-		}
 		if ([0, 3, 6, 17, 20].includes(i)) {
 			const t0 = 0.665 + 0.183 * rand();
 			const guide = (v) => {
@@ -339,21 +318,21 @@ function locs(b, cap, ctx) {
 			at(a + side * 0.57 * t, 0.97 - 0.86 * t, 0.001 + 0.034 * sin(PI * t)).add(
 				V(0.006 * sin(phase + t * 7), 0.005 * t, -0.069 * t ** 2)
 			);
-		b.cluster(crest, 0.0118, {
+		lock(crest, 0.0118, {
 			normal: axis(a),
 			steps: 10,
 			roll: 3.5,
 			ring: (t) => 0.16 + 0.88 * sin(0.32 + 2.51 * t),
-			length: 0.36,
-			wisps: 1
+			length: 0.36
 		});
 	}
 	cuffs.emit(ctx, 'Groom_12_Cuffs', { material: bronze });
+	b.finish({ hair: 0.05, curl: [0.0016, 0.006] });
 }
 
 function curtain(b, cap) {
 	const { at } = cap,
-		{ cluster, rand, noise } = b;
+		{ lock, rand, noise } = b;
 	const n = 65;
 	for (let i = 0; i < n; i++) {
 		const sign = i % 2 ? 1 : -1;
@@ -377,11 +356,10 @@ function curtain(b, cap) {
 				(0.013 + 0.065 * smooth((drop - 0.08) * 1.53)) * max(0, -cos(a)) - 0.024 * drop * max(0, cos(a));
 			return root;
 		};
-		cluster(path, r, {
+		lock(path, r, {
 			steps: 14,
 			normal: radial,
 			sides: 5,
-			wisps: i % 3 ? 1 : 2,
 			ring: (t) => 0.09 + 1.09 * (1 - t ** 7)
 		});
 	}
@@ -395,32 +373,27 @@ function curtain(b, cap) {
 			point.z += 0.012 * smooth((t - 0.59) * 2.42);
 			return point;
 		};
-		cluster(p, 0.0098, { steps: 10, normal: axis(a), ring: (t) => 0.08 + 0.96 * (1 - t ** 4), wisps: 2 });
+		lock(p, 0.0098, { steps: 10, normal: axis(a), ring: (t) => 0.08 + 0.96 * (1 - t ** 4) });
 	}
+	b.finish();
 }
 
 function tied(b, cap, id) {
 	const { at, center } = cap,
-		{ cluster, noise, rand } = b;
+		{ lock, noise, rand } = b;
 	for (const sign of [-1, 1]) {
 		const bun = id === 14,
 			plait = id === 13;
 		const tie = center
 			.clone()
 			.add(V(sign * (plait ? 0.073 : 0.071), plait ? -0.031 : 0.073, plait ? -0.043 : -0.032));
-		// Comb both halves towards their own tie with a narrow centre part.
-		for (let i = 0; i < 38; i++) {
-			const a = (sign * (i + 0.2) * PI) / 38;
-			const start = at(a, 0.986, -0.001);
-			const height = 0.007 + 0.007 * rand();
-			const mid = at(a, 0.5, height);
-			const top = at(a, 0.14, 0.007);
+		const comb = (start, mid, height, normal, top) => {
 			const p = (t) => {
 				const r = start
 					.clone()
 					.lerp(mid, t)
 					.lerp(tie, smooth(t * 0.97));
-				if (plait) r.lerp(top, 0.32 * sin(PI * t));
+				if (plait && top) r.lerp(top, 0.32 * sin(PI * t));
 				const v = r.clone().sub(center);
 				const d = scale(v, 1 / 0.084, 1 / 0.11, 1 / 0.106).length();
 				r.addScaledVector(
@@ -429,12 +402,20 @@ function tied(b, cap, id) {
 				);
 				return r;
 			};
-			cluster(p, 0.011, {
-				normal: axis(a),
-				steps: 8,
-				length: 0.26,
-				ring: (t) => 0.54 + 0.48 * sin(PI * t)
-			});
+			lock(p, 0.012, { normal, steps: 6, length: 0.26, ring: (t) => 0.54 + 0.48 * sin(PI * t) });
+		};
+		// Comb both halves towards their own tie with a narrow centre part.
+		for (let i = 0; i < 27; i++) {
+			const a = (sign * (i + 0.2) * PI) / 27;
+			const height = 0.007 + 0.007 * rand();
+			comb(at(a, 0.986, -0.001), at(a, 0.5, height), height, axis(a), at(a, 0.14, 0.007));
+		}
+		// And down from that part, between the forehead and the nape.
+		for (let i = 0; i < 23; i++) {
+			const v = -0.62 + (1.5 * i) / 22;
+			const start = at(v < 0 ? sign * 0.03 : PI - sign * 0.03, abs(v), 0);
+			const out = start.clone().sub(center).normalize();
+			comb(start, start.clone().addScaledVector(out, 0.004), 0.007 + 0.004 * rand(), out);
 		}
 		if (bun) {
 			const c = tie.clone().add(V(0.006 * sign, 0.014, 0));
@@ -446,7 +427,12 @@ function tied(b, cap, id) {
 					const r = 0.043 * sin(PI * t) * (0.94 + 0.1 * cos(9 * t + phase));
 					return c.clone().add(V(r * cos(a), -0.034 * cos(PI * t), r * sin(a)));
 				};
-				cluster(p, 0.012, { steps: 10, length: 0.16, ring: (t) => 0.65 + 0.41 * sin(PI * t), wisps: 2 });
+				lock(p, 0.012, {
+					steps: 10,
+					normal: p(0.42).sub(c).normalize(),
+					length: 0.16,
+					ring: (t) => 0.65 + 0.41 * sin(PI * t)
+				});
 			}
 		} else {
 			const length = plait ? 0.285 : 0.3;
@@ -473,12 +459,11 @@ function tied(b, cap, id) {
 					const z = plait ? 0.009 * sin(2 * q) + 0.005 * cos(u) : 0.021 * sin(a) * sin(t * 2.74 + 0.1);
 					return base(t * (plait ? 1 : 0.92 + 0.14 * twist)).add(V(sign * r * x, 0, r * z));
 				};
-				cluster(p, plait ? 0.0105 : 0.011, {
+				lock(p, plait ? 0.0105 : 0.011, {
 					steps: plait ? 27 : 13,
 					normal: V(sign, 0, 0),
 					ring: (t) =>
-						plait ? 0.04 + (0.93 - 0.48 * smooth((t - 0.69) * 5)) * (1 - t ** 18) : 0.03 + (1 - t ** 4),
-					wisps: (i % 2) + 1
+						plait ? 0.04 + (0.93 - 0.48 * smooth((t - 0.69) * 5)) * (1 - t ** 18) : 0.03 + (1 - t ** 4)
 				});
 			}
 		}
@@ -493,9 +478,10 @@ function tied(b, cap, id) {
 						0.009 * t
 					)
 				);
-			cluster(p, 0.0044, { normal: axis(a), wisps: 3, steps: 13 });
+			lock(p, 0.0044, { normal: axis(a), steps: 13 });
 		}
 	}
+	b.finish();
 }
 
 export function haircuts(ctx, name) {
@@ -507,16 +493,13 @@ export function haircuts(ctx, name) {
 		else if (id === 12) locs(b, cap, ctx);
 		else if (id === 11 || id === 13 || id === 14) tied(b, cap, id);
 		else crop(b, cap, id);
-		b.finish();
 	}
-	// The volume of each haircut, by number. Nothing grows on a shaved head.
-	strands(ctx, cap.center, [
-		['Windswept'],
-		['Braided_knot'],
-		['Side_part'],
-		null,
-		['Ponytail'],
-		['Mohawk'],
-		...Array.from({ length: 10 }, (_, i) => ['Roots', 'Groom_' + (i + 6)])
+	plant(ctx, cap.center, [
+		'Windswept',
+		'Braided_knot',
+		'Side_part',
+		'Ponytail',
+		'Mohawk',
+		...Array.from({ length: 10 }, (_, i) => 'Groom_' + (i + 6))
 	]);
 }
