@@ -1,12 +1,12 @@
 import { HabitatSound } from '../habitat-sound.ts';
 import type { Instruments } from './state.ts';
 import { padPressed } from '../../shared/input.ts';
-import { approachHint, arrivals, course, hoverCue, nextDestination, waypoints, type Course } from './navigation.ts';
+import { arrivals, course, hoverCue, nextDestination, waypoints } from './navigation.ts';
+import { bindings, guidance, typeName } from './prompts.ts';
 import { canEngage, type Cruise } from './cruise.ts';
 import { flightFeedback } from './feedback.ts';
 import './flight.css';
 
-const typeName = (slot: number) => slot % 2 ? 'K-61' : 'NX 42';
 const machine = (slot: number) => slot % 2 ? 'Helicopter' : 'Plane';
 const digits = (n: number) => String(Math.round(n)).padStart(3, '0');
 const wrap = (n: number) => ((n % 360) + 360) % 360;
@@ -14,84 +14,6 @@ const put = (e: HTMLElement, value: string) => {
 	if (e.textContent !== value) e.textContent = value;
 };
 type Project = (x: number, y: number, up: number) => Float64Array;
-
-function guidance(s: Instruments, pad: boolean, route: Course | undefined, hasFlown: boolean): [string, string] {
-	const use = pad ? 'Y' : 'F';
-	const lift = pad ? 'RT' : 'Space';
-	const lower = pad ? 'LT' : 'Shift';
-	const heli = s.slot % 2 === 1;
-	if (!s.slot) {
-		if (s.door < 0) return ['', 'Pilot seat occupied'];
-		if (s.door) return [use, `Hold to board   ·   ${typeName(s.door)}`];
-		if (!s.closest) return ['', 'All aircraft in use'];
-		return [pad ? 'L' : 'WASD', 'Walk to a pilot door'];
-	}
-	if (s.phase === 1) return ['', 'Boarding'];
-	if (!s.air && s.speed < .42 && s.door < 0 && (s.phase === 2 || s.phase === 3)) {
-		if (s.phase === 2) return [pad ? 'X' : 'R', 'Door blocked   ·   Start to reposition'];
-		return [heli ? lift : pad ? 'L ↑' : 'W', heli ? 'Door blocked   ·   Lift to level ground' : 'Door blocked   ·   Taxi clear'];
-	}
-	if (s.phase === 2) return [pad ? 'X' : 'R', heli ? 'Start turbine' : 'Start engine'];
-	if (s.phase === 4) return ['', 'Shutting down'];
-	if (s.phase === 5) return ['', 'Climbing out'];
-	if (s.phase === 6) return ['', 'Impact   ·   Returning to the field'];
-	if (s.boundary) return ['', 'Airspace limit   ·   Turning inland'];
-	if (s.cut) {
-		if (!s.air) {
-			if (s.speed >= .42) return heli ? ['', 'Engine off   ·   Skids sliding'] : ['B', 'Brake to a stop'];
-			if (s.damage > 0) return [use, 'Hard landing   ·   Hold to exit'];
-			if (s.door >= 0) return [use, 'Hold to shut down and exit'];
-			return [pad ? 'X' : 'R', 'Door blocked   ·   Restart to reposition'];
-		}
-		if (heli && s.height < 4.2 && s.climb < -2.4) return [lift, 'Flare   ·   Cushion touchdown'];
-		if (s.damage > 0) return [heli ? lower : '', heli ? 'Rotor strike   ·   Lower collective' : 'Wing strike   ·   Land ahead'];
-		if (heli && s.rpm < .84) return [lower, 'Autorotation   ·   Lower collective'];
-		return [pad ? 'X' : 'R', heli ? 'Autorotation   ·   Restart turbine' : 'Gliding   ·   Restart engine'];
-	}
-	if ((heli && s.rpm < .88) || (!heli && s.rpm < .22)) return ['', heli ? 'Rotors spooling up' : 'Engine starting'];
-	if (s.air) {
-		if (!heli && (s.airspeed < 14.8 || s.stall > .28)) return [pad ? 'L ↑' : 'W', 'Stall   ·   Lower nose and add power'];
-		// The collective governor is already reducing the normal descent
-		// rate below ten metres. Warn only if that reduction is late.
-		if (s.height < (heli ? 3.5 : 8) && s.climb < -5.1) return [lift, heli ? 'Arrest descent' : 'Flare'];
-		const approach = route && approachHint(s, route, pad);
-		if (approach) return approach;
-		if (!heli && s.height < 28 && s.climb < -0.6 && s.speed < 43) {
-			return [pad ? 'L ↓ + LT' : 'S + Shift', 'Reduce power to land'];
-		}
-		if (s.height < 5 && s.climb <= 0 && heli) return [lower, 'Lower onto the skids'];
-		return ['', ''];
-	}
-	if (s.ticks > 0 || (hasFlown && s.speed < .42)) return [use, 'Hold to shut down and exit'];
-	if (heli) return [lift, 'Raise collective to lift off'];
-	if (s.speed >= .42 && s.power < .18) return ['B', 'Brake to a stop'];
-	if (s.airspeed >= 17) return [lift, 'Rotate   ·   Ease the nose up'];
-	if (s.speed < .42 && s.power < .1) return [pad ? 'L ↑' : 'W', 'Advance throttle'];
-	return ['', 'Rotate at 34 kt'];
-}
-
-function bindings(s: Instruments, pad: boolean): string[][] {
-	const active = s.phase === 2 || s.phase === 3;
-	const heli = !!(s.slot % 2);
-	const keys = (keyboard: string, gamepad: string, action: string) => [pad ? gamepad : keyboard, action];
-	const view = keys('V', 'R3', s.slot ? 'Camera' : 'View');
-	if (!s.slot) return [keys('Drag', 'R', 'Look'), keys('F', 'Y', 'Hold to board'), view];
-	if (!active) return [];
-	const list = [
-		keys(heli ? 'WASD' : 'W / S', 'L' + (heli ? '' : ' ↕'), heli ? 'Cyclic' : 'Throttle'),
-		...heli ? [] : [keys('A / D', 'L ↔', s.air ? 'Bank' : 'Steer')],
-		keys('Q / E', 'LB / RB', 'Yaw'),
-		keys('Space / Shift', 'RT / LT', heli ? 'Lift' : 'Pitch'),
-		...heli || s.air ? [] : [keys('B', 'B', 'Brake')],
-		view
-	];
-	if (s.phase === 3 && !s.damage) {
-		if (s.cut) list.push(keys('R', 'X', 'Restart'));
-		else if (s.air) list.push(keys('K', '↓', 'Cut engine'));
-	}
-	if (!s.air && s.speed < .42 && s.door >= 0) list.push(keys('F', 'Y', 'Hold to exit'));
-	return list;
-}
 
 /** The overlay projects the actual step and never supplies a boarding
  * action. Its only interactive controls are navigation and presentation. */

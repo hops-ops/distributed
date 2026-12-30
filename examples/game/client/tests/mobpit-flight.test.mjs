@@ -4,6 +4,7 @@ import { arrivals, course, approachHint, coastSeconds, nextDestination, hoverCue
 import { needsDoorConfirmation, stands, instrumentState, unpackPilot, words } from '../src/mobpit/flight/state.ts';
 import { KIND } from '#mobpit';
 import { canEngage, cruiseSwitch } from '../src/mobpit/flight/cruise.ts';
+import { bindings, guidance } from '../src/mobpit/flight/prompts.ts';
 import { impulse } from '../src/mobpit/flight/feedback.ts';
 
 test('controller contact pulses fire once per step and respond to touchdown speed', () => {
@@ -147,6 +148,24 @@ test('the final word reports a cut engine and separates wind-relative airspeed f
 	assert.deepEqual([...s.anchors], [2, 13, 14, 0, 0]);
 	assert.ok(impulse({ ...s, cut: false }, s));
 	assert.equal(impulse(s, s), undefined);
+});
+
+test('a blocked pilot step offers recovery in the order the aircraft can accept it', () => {
+	for (const [slot, pad, restart, move] of [[1, true, 'X', 'RT'], [2, false, 'R', 'W']]) {
+		const s = { phase: 3, slot, speed: 0, door: -slot, air: false, cut: true, damage: .62, rpm: 0 };
+		const prompt = () => guidance(s, pad, undefined, true);
+		assert.deepEqual(prompt(), ['', 'Door blocked   ·   Engine cooling']);
+		assert.ok(!bindings(s, pad).some(([, label]) => /Restart|exit/.test(label)));
+		s.damage = 0;
+		assert.deepEqual(prompt(), [restart, 'Door blocked   ·   Restart to reposition']);
+		assert.ok(bindings(s, pad).some(([key, label]) => key === restart && label === 'Restart'));
+		s.cut = false;
+		assert.equal(prompt()[0], '');
+		s.rpm = 1;
+		assert.equal(prompt()[0], move);
+		s.door = 0;
+		assert.equal(prompt()[0], pad ? 'Y' : 'F');
+	}
 });
 
 test('cruise needs a long airborne leg and always yields to the pilot', () => {
