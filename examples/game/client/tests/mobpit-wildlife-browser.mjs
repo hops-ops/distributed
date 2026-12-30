@@ -36,3 +36,27 @@ test('a habitat room has animals on its ground, and the grid has none', { timeou
 		await h.stop();
 	}
 });
+
+test('a textured species is drawn in detail with its picture', { timeout: 240_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'Ranger', 'pit.0.0', { world: 'habitats', weather: 'clear', hour: '13', wildlife: 'horse' });
+		await page.waitForFunction(() => window.mobpit.pit.arrival.snapshot()?.status === 'playable' && window.mobpit.wildlife.animals().length > 0);
+		assert.deepEqual(await page.evaluate(() => window.mobpit.wildlife.animals().map((animal) => animal.key)), ['horse', 'horse']);
+		// The detailed level is for animals near the player. Stand the eye by a horse.
+		await page.evaluate(() => {
+			const life = window.mobpit.wildlife;
+			const frame = life.frame.bind(life);
+			life.frame = (view, room, conditions, dt, eye, observers) => {
+				const [horse] = life.animals();
+				return frame(view, room, conditions, dt, horse ? { id: 'eye', x: horse.x + 1, y: horse.y } : eye, observers);
+			};
+		});
+		// Its near mesh has 40 940 triangles. The renderer refuses one without its picture.
+		await page.waitForFunction(() => window.mobpit.renderer.faunaStats()[3] >= 40_000, undefined, { timeout: 120_000 });
+		if (screenshotDir) await picture(page, { path: join(screenshotDir, 'wildlife-textured.png') });
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});

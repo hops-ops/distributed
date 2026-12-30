@@ -19,6 +19,8 @@ pub struct Mesh<'a> {
     pub weights: &'a [f32],
     /// Roughness and metalness.
     pub surface: &'a [f32],
+    /// Where each vertex lies in the coat picture. Empty without one.
+    pub uvs: &'a [f32],
 }
 
 impl Mesh<'_> {
@@ -44,10 +46,18 @@ impl Mesh<'_> {
                 ));
             }
         }
+        // A model without a picture has none.
+        if !self.uvs.is_empty() && self.uvs.len() != vertices * 2 {
+            return Err(format!(
+                "{} uvs, expected 2 for each of {vertices} vertices",
+                self.uvs.len()
+            ));
+        }
         for (name, values) in [
             ("positions", self.positions),
             ("normals", self.normals),
             ("colors", self.colors),
+            ("uvs", self.uvs),
         ] {
             if values.iter().any(|v| !v.is_finite()) {
                 return Err(format!("{name} are not all finite"));
@@ -147,6 +157,7 @@ mod tests {
         joints: &[0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0],
         weights: &[1., 0., 0., 0., 0.25, 0.75, 0., 0., 1., 0., 0., 0.],
         surface: &[0.8, 0.],
+        uvs: &[],
     };
 
     fn refused(mesh: Mesh, why: &str) {
@@ -225,6 +236,26 @@ mod tests {
             },
             "surface",
         );
+        refused(
+            Mesh {
+                uvs: &[0.; 4],
+                ..TRIANGLE
+            },
+            "4 uvs",
+        );
+        refused(
+            Mesh {
+                uvs: &[0., 0., 0.5, f32::INFINITY, 1., 1.],
+                ..TRIANGLE
+            },
+            "uvs are not all finite",
+        );
+        Mesh {
+            uvs: &[0., 0., 0.5, 1., 1., 1.],
+            ..TRIANGLE
+        }
+        .check()
+        .unwrap();
     }
 
     #[test]

@@ -1349,6 +1349,8 @@ impl PitRenderer {
     /// In metres, +X forward, +Y up and +Z to the right of the animal, with
     /// linear RGB, four joints and weights for each vertex, and
     /// `surface = [roughness, metalness]`. It stays until the renderer goes.
+    /// A textured model has two `uvs` for each vertex and its `coat`, an sRGB
+    /// picture the vertex colours shade. The renderer closes the picture.
     ///
     /// # Errors
     ///
@@ -1370,6 +1372,8 @@ impl PitRenderer {
         joints: &[u16],
         weights: &[f32],
         surface: &[f32],
+        uvs: &[f32],
+        coat: Option<web_sys::ImageBitmap>,
     ) -> Result<(), JsValue> {
         let arrays = fauna::model::Mesh {
             bones,
@@ -1380,9 +1384,13 @@ impl PitRenderer {
             joints,
             weights,
             surface,
+            uvs,
         };
         self.with(|inner| {
-            fauna::Model::new(&arrays, &inner.avatar_program)
+            coat.map(Texture::from_bitmap)
+                .transpose()
+                .map_err(|e| e.to_string())
+                .and_then(|coat| fauna::Model::new(&arrays, &inner.avatar_program, coat))
                 .and_then(|model| inner.fauna.models.set(key, level, model))
                 .map_err(|e| format!("fauna model {key:?}: {e}"))
         })

@@ -3,7 +3,8 @@
 //   node fauna/bundle.mjs <public dir>...
 //
 // Writes <public dir>/fauna/ with the animaJS runtime as browser ES modules,
-// one GLB per species and level, and the notices that must travel with them.
+// one GLB per species and level, a coat picture for the textured ones, and
+// the notices that must travel with them.
 // Sources are fetched once per machine. Git checks the animaJS tree against
 // the commit id below, and the three.js tarball against its npm integrity.
 // Only Node and git are needed: this runs before any `npm ci`.
@@ -28,8 +29,9 @@ export const THREE = {
 	integrity: 'sha512-5aojFCXKwnjBRZvUnt3WFfEcvUJgkN5LlijRFN95hMy8WVkG4I0QNcJE+OuWvuJ0bOdStrbfXn0pkd6/QyiAlg=='
 };
 // Bump when `prepare` or `withheld` changes what is written.
-const LAYOUT = 2;
+const LAYOUT = 3;
 const INDEX = 'index.json';
+const SCULPTS = 'extras/sculpts';
 
 /** Packs the client cannot draw yet. Insects need the leg and wing writers of
  * animaJS's drawing layer. The others use skins synthesised at load. */
@@ -100,15 +102,31 @@ const prepare = async () => {
 			await writeFile(join(out, 'three', addon), relink(source, '../three.core.min.js', '../'));
 		}
 		const species = {};
-		for (const file of (await readdir(join(anima, 'assets'))).sort()) {
-			if (!file.endsWith('.glb') || withheld(file)) continue;
-			const far = file.endsWith('-far.glb');
-			for (const [key, glb] of splitGlb(await readFile(join(anima, 'assets', file)))) {
+		const pack = async (path, entry) => {
+			for (const [key, glb, { far, picture }] of splitGlb(await readFile(path))) {
 				// Not `.gz`: a server would take that for a copy of another file.
 				const packed = gzipSync(coarsen(glb), { level: 9 });
 				await writeFile(join(out, 'glb', far ? `${key}-far.glbz` : `${key}.glbz`), packed);
-				(species[key] ??= {})[far ? 'far' : 'near'] = packed.length;
+				entry(key)[far ? 'far' : 'near'] = packed.length;
+				if (!picture) continue;
+				if (far) throw new Error(`${key}: a picture on the far level`);
+				await writeFile(join(out, 'glb', `${key}.jpg`), picture);
+				entry(key).coat = picture.length;
 			}
+		};
+		for (const file of (await readdir(join(anima, 'assets'))).sort()) {
+			if (file.endsWith('.glb') && !withheld(file)) await pack(join(anima, 'assets', file), (key) => (species[key] ??= {}));
+		}
+		// Twelve species have a textured model as well. It takes the place of
+		// the plain one: same key, same joints, both levels in one file.
+		for (const file of (await readdir(join(anima, SCULPTS))).sort()) {
+			if (!file.endsWith('.glb')) continue;
+			const sculpted = {};
+			await pack(join(anima, SCULPTS, file), (key) => {
+				if (!species[key]) throw new Error(`a sculpt of ${key}, which no pack holds`);
+				return (sculpted[key] ??= {});
+			});
+			Object.assign(species, sculpted);
 		}
 		const incomplete = Object.entries(species).filter(([, sizes]) => !sizes.near || !sizes.far).map(([key]) => key);
 		if (incomplete.length) throw new Error(`animaJS species without both levels: ${incomplete.join(', ')}`);

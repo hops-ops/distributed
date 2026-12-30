@@ -1,11 +1,12 @@
 // animaJS packs hold one glTF scene per species. A room needs a handful of
 // species, so each scene becomes a GLB of its own. Nothing is re-encoded:
 // buffer views are copied whole and `asset`, with the licence text in its
-// extras, travels with every file.
+// extras, travels with every file. A base colour picture leaves the GLB as
+// the JPEG it is, so the client decodes it and Node can read the mesh.
 //
-// Assumes what the animaJS packs contain: flat nodes with one mesh each, no
-// skins, cameras, textures, morph targets or sparse accessors, one embedded
-// buffer. Anything else throws.
+// Assumes what the animaJS files contain: flat nodes with one mesh each, no
+// skins, cameras, samplers, morph targets or sparse accessors, one embedded
+// buffer, and no picture but a base colour. Anything else throws.
 
 const MAGIC = 0x46546c67;
 const JSON_CHUNK = 0x4e4f534a;
@@ -59,13 +60,19 @@ function renumber(source, what) {
 	};
 }
 
-/** One `[key, glb]` per scene of a pack. */
+/** One `[key, glb, { far, picture }]` per scene of a pack. `far` is the
+ * distant level. `picture` is the base colour image of a textured model. */
 export function splitGlb(bytes) {
 	const { gltf, bin } = readGlb(bytes);
-	for (const field of ['skins', 'cameras', 'textures', 'images', 'animations']) {
+	for (const field of ['skins', 'cameras', 'samplers', 'animations']) {
 		if (gltf[field]?.length) throw new Error(`unexpected ${field} in an animaJS pack`);
 	}
 	if (gltf.buffers?.length !== 1 || gltf.buffers[0].uri) throw new Error('expected one embedded buffer');
+	const slice = (view, key) => {
+		const start = view?.byteOffset ?? 0;
+		if (view?.buffer !== 0 || start + view.byteLength > bin.length) throw new Error(`${key}: buffer view outside the pack`);
+		return bin.subarray(start, start + view.byteLength);
+	};
 	return (gltf.scenes ?? []).map((scene) => {
 		const key = scene.extras?.key ?? scene.name;
 		if (!/^[a-z][a-z0-9-]*$/.test(key ?? '')) throw new Error(`scene without a usable key: ${key}`);
@@ -90,7 +97,19 @@ export function splitGlb(bytes) {
 				return part;
 			})
 		}));
-		if (materials.order.size) out.materials = materials.list();
+		const pictures = new Set();
+		if (materials.order.size) {
+			out.materials = materials.list((material) => {
+				const { baseColorTexture, ...surface } = material.pbrMetallicRoughness ?? {};
+				if (JSON.stringify({ ...material, pbrMetallicRoughness: surface }).includes('Texture"')) throw new Error(`${key}: a picture that is not a base colour`);
+				if (!baseColorTexture) return material;
+				const image = gltf.images?.[gltf.textures?.[baseColorTexture.index]?.source];
+				if (baseColorTexture.texCoord || image?.mimeType !== 'image/jpeg') throw new Error(`${key}: unusable base colour picture`);
+				pictures.add(image.bufferView);
+				return { ...material, pbrMetallicRoughness: surface };
+			});
+		}
+		if (pictures.size > 1) throw new Error(`${key}: more than one picture`);
 		out.accessors = accessors.list((accessor) => {
 			if (accessor.sparse || accessor.bufferView === undefined) throw new Error(`${key}: sparse or empty accessor`);
 			return { ...accessor, bufferView: views.of(accessor.bufferView) };
@@ -98,17 +117,17 @@ export function splitGlb(bytes) {
 		const parts = [];
 		let length = 0;
 		out.bufferViews = views.list((view) => {
-			const start = view.byteOffset ?? 0;
-			if (view.buffer !== 0 || start + view.byteLength > bin.length) throw new Error(`${key}: buffer view outside the pack`);
+			const bytes = slice(view, key);
 			length += (4 - (length % 4)) % 4;
-			parts.push([length, bin.subarray(start, start + view.byteLength)]);
+			parts.push([length, bytes]);
 			length += view.byteLength;
 			return { ...view, buffer: 0, byteOffset: parts.at(-1)[0] };
 		});
 		const data = new Uint8Array(length);
-		for (const [at, slice] of parts) data.set(slice, at);
+		for (const [at, bytes] of parts) data.set(bytes, at);
 		out.buffers = [{ byteLength: length }];
-		return [key, writeGlb(out, data)];
+		const picture = pictures.size ? slice(gltf.bufferViews[[...pictures][0]], key).slice() : undefined;
+		return [key, writeGlb(out, data), { far: scene.extras?.lod === 1, picture }];
 	});
 }
 

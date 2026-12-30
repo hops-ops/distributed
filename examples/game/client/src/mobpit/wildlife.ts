@@ -14,7 +14,9 @@
 export type FaunaView = {
 	faunaModel(
 		key: string, level: number, bones: number, positions: Float32Array, normals: Float32Array, colors: Float32Array,
-		indices: Uint32Array, joints: Uint16Array, weights: Float32Array, surface: Float32Array
+		indices: Uint32Array, joints: Uint16Array, weights: Float32Array, surface: Float32Array,
+		/** Two for each vertex of a textured model, with its decoded picture. The renderer closes it. */
+		uvs: Float32Array, coat: unknown
 	): void;
 	faunaSpawn(key: string): number;
 	faunaPose(id: number, level: number, palette: Float32Array): boolean;
@@ -25,7 +27,7 @@ export type FaunaView = {
 
 type Vec = { x: number; y: number; z: number };
 type Matrix = { elements: ArrayLike<number> };
-type Attribute = { array: ArrayLike<number>; itemSize: number };
+type Attribute = { array: ArrayLike<number> & { BYTES_PER_ELEMENT?: number }; itemSize: number; normalized?: boolean };
 type Part = {
 	part: string;
 	copies: number;
@@ -66,6 +68,7 @@ export function mesh(level: Model) {
 	const count = (part: Part): number => part.geo.attributes.position!.array.length / 3;
 	const vertices = drawn.reduce((sum, { part, skinned }) => sum + count(part) * (skinned ? 1 : part.copies), 0);
 	const triangles = drawn.reduce((sum, { part, skinned }) => sum + (part.geo.index?.array.length ?? count(part) * 3) * (skinned ? 1 : part.copies), 0);
+	const mapped = drawn.some(({ part }) => part.geo.attributes.uv);
 	const out = {
 		bones: bones(level),
 		positions: new Float32Array(vertices * 3),
@@ -74,7 +77,9 @@ export function mesh(level: Model) {
 		indices: new Uint32Array(triangles),
 		joints: new Uint16Array(vertices * 4),
 		weights: new Float32Array(vertices * 4),
-		surface: new Float32Array([level.parts[0]?.mat.roughness ?? 0.8, level.parts[0]?.mat.metalness ?? 0])
+		surface: new Float32Array([level.parts[0]?.mat.roughness ?? 0.8, level.parts[0]?.mat.metalness ?? 0]),
+		/** Empty for a model without a picture. */
+		uvs: new Float32Array(mapped ? vertices * 2 : 0)
 	};
 	let vertex = 0;
 	let index = 0;
@@ -86,7 +91,9 @@ export function mesh(level: Model) {
 			if (!skinned) bone += copies;
 			return;
 		}
-		const { position, normal, color, skinIndex, skinWeight } = part.geo.attributes;
+		const { position, normal, color, skinIndex, skinWeight, uv } = part.geo.attributes;
+		// glTF may store them as fractions of the largest integer.
+		const unit = uv?.normalized ? 1 / (2 ** (8 * (uv.array.BYTES_PER_ELEMENT ?? 4)) - 1) : 1;
 		if (!position || !normal || !color || (skinned && (!skinIndex || !skinWeight))) throw new TypeError(`${level.key}/${part.part} lacks an attribute`);
 		const n = count(part);
 		for (let copy = 0; copy < copies; copy++) {
@@ -94,6 +101,7 @@ export function mesh(level: Model) {
 			out.normals.set(normal.array, vertex * 3);
 			// Membranes carry alpha. Opaque parts use three channels.
 			for (let v = 0; v < n; v++) for (let c = 0; c < 3; c++) out.colors[(vertex + v) * 3 + c] = color.array[v * color.itemSize + c]!;
+			if (uv) for (let k = 0; k < n * 2; k++) out.uvs[vertex * 2 + k] = uv.array[k]! * unit;
 			if (skinned) {
 				out.joints.set(skinIndex!.array, vertex * 4);
 				out.weights.set(skinWeight!.array, vertex * 4);
@@ -180,6 +188,9 @@ export function site(room: { biome: number; city: boolean; wet: number; pick: nu
 	return { biome, nearWater: room.wet > 0.03, ...climate(conditions) };
 }
 
+/** Every animaJS habitat `site` can name. */
+const HABITATS = ['woodland', 'meadow', 'hedgerow', 'farmland', 'garden', 'alpine', 'pond', 'town'];
+
 /** A small repeatable generator (mulberry32). */
 export function dice(seed: number): () => number {
 	let state = seed >>> 0;
@@ -214,15 +225,22 @@ function guild({ kind, motion }: Species): string | undefined {
 
 /** The animals of a room: a few species of each guild among `keys`, the
  * species animaJS finds active at the site. `young` names the young of a
- * mother. They never appear alone. Half the mothers bring one. */
-export function cast(seed: number, keys: readonly string[], species: Record<string, Species | undefined>, young: Record<string, string | undefined> = {}): { key: string; count: number; young?: string }[] {
+ * mother. They never appear alone. Half the mothers bring one. A guild takes
+ * its `favoured` species first. */
+export function cast(
+	seed: number, keys: readonly string[], species: Record<string, Species | undefined>, young: Record<string, string | undefined> = {},
+	favoured: (key: string) => boolean = () => false
+): { key: string; count: number; young?: string }[] {
 	const random = dice(seed);
 	const between = ([low, high]: [number, number]): number => low + Math.floor(random() * (high - low + 1));
 	const orphans = new Set(Object.values(young));
 	return GUILDS.flatMap(([name, kinds, animals]) => {
 		const pool = keys.filter((key) => species[key] && guild(species[key]) === name && !orphans.has(key));
 		return Array.from({ length: Math.min(between(kinds), pool.length) }, () => {
-			const key = pool.splice(Math.floor(random() * pool.length), 1)[0]!;
+			const best = pool.filter(favoured);
+			const from = best.length ? best : pool;
+			const key = from[Math.floor(random() * from.length)]!;
+			pool.splice(pool.indexOf(key), 1);
 			return { key, count: between(animals), ...(young[key] && random() < 0.5 ? { young: young[key] } : {}) };
 		});
 	});
@@ -297,7 +315,8 @@ type World = {
 };
 type Runtime = {
 	species: Record<string, Species | undefined>;
-	shipped: Record<string, unknown>;
+	/** `coat` is the size of a textured species' picture. */
+	shipped: Record<string, { coat?: number } | undefined>;
 	profiles: Record<string, { water?: boolean; juvenile?: boolean; mother?: string } | undefined>;
 	library(near: unknown, far?: unknown): Map<string, Model>;
 	surface(options: { height(x: number, z: number): number }): unknown;
@@ -315,6 +334,9 @@ const download: Read = async (url) => {
 	if (!response.ok) throw new Error(`${url} returned HTTP ${response.status}`);
 	return response.arrayBuffer();
 };
+/** A coat picture as the renderer takes it: colours as stored, alpha apart. */
+const decode = (jpeg: ArrayBuffer): Promise<unknown> =>
+	createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
 /** Models ship gzipped. */
 const unzip = (bytes: ArrayBuffer): Promise<ArrayBuffer> =>
 	new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
@@ -354,8 +376,10 @@ const PROBES = [[0, 0], [0.25, 0.25], [-0.25, 0.25], [0.25, -0.25], [-0.25, -0.2
 type Animal = { actor: Actor; id: number; level: Model; sample: ReturnType<Runtime['sampler']>; shown: number; up: number };
 type Stage = { key: string; world: World; animals: Animal[]; climate: string; land: ReturnType<typeof terrain>; ground: unknown; water: unknown };
 
-/** Wildlife for the focus room. `frame` is called once per rendered frame. */
-export function wildlife(root: string, read: Read = download) {
+/** Wildlife for the focus room. `frame` is called once per rendered frame.
+ * `only` replaces the animals a room would choose with two of each species
+ * named, to look at them. */
+export function wildlife(root: string, { read = download, picture = decode, only }: { read?: Read; picture?: typeof decode; only?: readonly string[] } = {}) {
 	const base = root.replace(/\/?$/, '/');
 	const ready = runtime(base, read);
 	// The folder is optional. Without it the rooms stay as they were.
@@ -367,6 +391,10 @@ export function wildlife(root: string, read: Read = download) {
 	const models = new Map<string, Model>();
 	const refining = new Map<string, () => Promise<void>>();
 	const registered = new WeakMap<FaunaView, Set<string>>();
+	// The pictures of textured species as downloaded, and decoded for one
+	// renderer. A renderer closes the ones it took, so each has its own.
+	const coats = new Map<string, ArrayBuffer>();
+	const decoded = new WeakMap<FaunaView, Map<string, unknown>>();
 	let stage: Stage | undefined;
 	let entering: string | undefined;
 	let visit = 0;
@@ -384,7 +412,11 @@ export function wildlife(root: string, read: Read = download) {
 			found = read(`${base}glb/${key}-far.glbz`).then(unzip).then(run.parse).then((coarse) => {
 				const level = run.library(coarse).get(key)!;
 				models.set(key, level);
-				refining.set(key, () => read(`${base}glb/${key}.glbz`).then(unzip).then(run.parse).then((fine) => void models.set(key, run.library(fine, coarse).get(key)!)));
+				refining.set(key, async () => {
+					const [fine, coat] = await Promise.all([read(`${base}glb/${key}.glbz`).then(unzip).then(run.parse), run.shipped[key]?.coat ? read(`${base}glb/${key}.jpg`) : undefined]);
+					if (coat) coats.set(key, coat);
+					models.set(key, run.library(fine, coarse).get(key)!);
+				});
 				return level;
 			});
 			loading.set(key, found);
@@ -394,7 +426,8 @@ export function wildlife(root: string, read: Read = download) {
 		return found;
 	}
 
-	/** Fetch the near level of a species, about 450 kB, once somebody is close. */
+	/** Fetch the near level of a species, about 450 kB, once somebody is close.
+	 * A textured one is 1.2 MB with its picture. */
 	function refine(key: string): void {
 		const load = refining.get(key);
 		if (!load) return;
@@ -405,23 +438,44 @@ export function wildlife(root: string, read: Read = download) {
 		});
 	}
 
+	/** Whether `view` can draw the near level of a species. Starts decoding
+	 * its picture if it has one. The far level is drawn until then. */
+	function dressed(view: FaunaView, key: string): boolean {
+		const jpeg = coats.get(key);
+		if (!jpeg) return true;
+		const mine = decoded.get(view) ?? decoded.set(view, new Map()).get(view)!;
+		if (!mine.has(key)) {
+			mine.set(key, undefined);
+			void Promise.resolve(jpeg).then(picture).then((image) => mine.set(key, image), (error) => console.warn(`No coat for ${key}.`, error));
+		}
+		return mine.get(key) !== undefined;
+	}
+
 	function register(view: FaunaView, level: Model, index: number): void {
 		const seen = registered.get(view) ?? registered.set(view, new Set()).get(view)!;
 		const name = `${level.key}/${index}`;
 		if (seen.has(name)) return;
 		seen.add(name);
 		const m = mesh(level);
-		view.faunaModel(level.key, index, m.bones, m.positions, m.normals, m.colors, m.indices, m.joints, m.weights, m.surface);
+		view.faunaModel(level.key, index, m.bones, m.positions, m.normals, m.colors, m.indices, m.joints, m.weights, m.surface, m.uvs, m.uvs.length ? decoded.get(view)?.get(level.key) : undefined);
 	}
 
 	async function enter(run: Runtime, view: FaunaView, room: Room, conditions: Conditions, key: string, players: readonly Observer[], current: () => boolean): Promise<void> {
 		const half = room.size / 2;
 		const land = terrain(room.size, (x, y) => view.faunaGround(x, y));
 		const random = dice(roomSeed(room.seed, room.x, room.y));
-		const here = site({ biome: room.biome, city: room.city, wet: land.wet, pick: random() }, conditions);
+		let here = site({ biome: room.biome, city: room.city, wet: land.wet, pick: random() }, conditions);
+		if (only) {
+			// A species away from its habitat walks off. Take the one most of them share.
+			const at = (biome: string): number => run.select({ ...here, biome }).filter((name) => only.includes(name)).length;
+			here = { ...here, biome: [here.biome, ...HABITATS].reduce((best, biome) => (at(biome) > at(best) ? biome : best)) };
+		}
 		const active = run.select(here).filter((name) => run.shipped[name]);
 		const young = Object.fromEntries(Object.entries(run.profiles).flatMap(([name, profile]) => (profile?.juvenile && profile.mother && run.shipped[name] ? [[profile.mother, name]] : [])));
-		const chosen = cast(roomSeed(room.seed, room.x, room.y) ^ 0x51ed, active, run.species, young);
+		// The textured species look best, so a room shows them where they live.
+		const textured = (name: string): boolean => !!(run.shipped[name]?.coat || run.shipped[young[name] ?? '']?.coat);
+		const chosen = only?.filter((name) => run.shipped[name]).map((name) => ({ key: name, count: 2, young: undefined }))
+			?? cast(roomSeed(room.seed, room.x, room.y) ^ 0x51ed, active, run.species, young, textured);
 		const levels = new Map<string, Model>();
 		await Promise.all(chosen.flatMap((c) => [c.key, ...(c.young ? [c.young] : [])]).map((name) =>
 			model(run, name).then((level) => levels.set(name, level), (error) => console.warn(`No model for ${name}.`, error))));
@@ -533,7 +587,7 @@ export function wildlife(root: string, read: Read = download) {
 					continue;
 				}
 				if (near.has(animal)) refine(animal.actor.key);
-				const fine = animal.level.distant && near.has(animal);
+				const fine = animal.level.distant && near.has(animal) && dressed(view, animal.actor.key);
 				const level = fine ? animal.level : animal.level.distant ?? animal.level;
 				register(view, level, fine ? NEAR : FAR);
 				const out = buffer(bones(level));

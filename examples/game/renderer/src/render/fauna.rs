@@ -1,7 +1,7 @@
 //! Animals whose shapes and poses come from the client. It hands over a mesh
 //! for each species and level once, and the bones of each animal every frame.
 use super::*;
-use distributed_game_three::three_rs_wasm::{deformation::Skin, scene::Scene};
+use distributed_game_three::three_rs_wasm::{deformation::Skin, material::Filter, scene::Scene};
 pub(super) mod model;
 use model::{Mesh as Arrays, Species};
 
@@ -12,8 +12,16 @@ pub(super) struct Model {
 }
 
 impl Model {
-    pub fn new(arrays: &Arrays, programs: &avatar::Programs) -> Result<Self, String> {
+    /// `coat` is the picture of a textured model, which then has `uvs`.
+    pub fn new(
+        arrays: &Arrays,
+        programs: &avatar::Programs,
+        coat: Option<Texture>,
+    ) -> Result<Self, String> {
         arrays.check()?;
+        if coat.is_some() == arrays.uvs.is_empty() {
+            return Err("a coat picture and uvs come together".into());
+        }
         let floats = |values: &[f32], each| {
             BufferAttribute::new(values.to_vec(), each, false)
                 .map(Attribute::F32)
@@ -27,6 +35,9 @@ impl Model {
         geometry.set_attribute("color", floats(arrays.colors, 3)?);
         geometry.set_attribute("skinIndex", Attribute::U16(joints));
         geometry.set_attribute("skinWeight", floats(arrays.weights, 4)?);
+        if coat.is_some() {
+            geometry.set_attribute("uv", floats(arrays.uvs, 2)?);
+        }
         geometry.set_index(Some(arrays.indices.to_vec()));
 
         // As the untextured parts of a player. Of their uniforms, the other ones
@@ -38,6 +49,15 @@ impl Model {
         }
         // The dye, which is black at 0.
         look.properties_mut().vertex_uniforms[6] = [1., 1., 1., 0.];
+        if let Some(mut picture) = coat {
+            // As a glTF base colour: the first row of the picture is v = 0.
+            picture.flip_y = false;
+            picture.anisotropy = 4;
+            picture.min_filter = Some(Filter::Linear);
+            picture.mipmap_filter = Some(Filter::Linear);
+            // The vertex colours shade it.
+            look.properties_mut().map = Some(Arc::new(picture));
+        }
         Ok(Self {
             geometry: Arc::new(geometry),
             material,
@@ -197,11 +217,12 @@ impl Fauna {
             joints: &[0; 4],
             weights: &[1., 0., 0., 0.],
             surface: &[1., 0.],
+            uvs: &[],
         };
         let mut probe = Animal::new(scene, "warm-up")?;
         scene.add(root, probe.mesh).map_err(|e| e.to_string())?;
         let still = Matrix4::IDENTITY.as_mat4().to_cols_array();
-        probe.show(scene, &Model::new(&arrays, programs)?, &still)
+        probe.show(scene, &Model::new(&arrays, programs, None)?, &still)
     }
 }
 

@@ -149,7 +149,9 @@ owls, lizards and more, 232 species from [animaJS](fauna/README.md). The
 client chooses a few for each room from its biome, hour, season and
 weather, and runs animaJS's own simulation and motion. The renderer draws
 each animal as one skinned mesh with the scene's lighting, fog and
-shadows. `?wildlife=0` turns them off.
+shadows. Twelve species, among them the horse, the cow and the brown bear,
+are textured, and a room shows those first. `?wildlife=0` turns the animals
+off, and `?wildlife=horse,cow` shows the species named.
 
 ### Vesper players
 

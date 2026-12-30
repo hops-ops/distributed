@@ -1340,7 +1340,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	let lastStats = -Infinity;
 	const drawn: Drawn[] = [];
 	const audible: Drawn[] = [];
-	const fauna = habitats && params.get('wildlife') !== '0' ? wildlife(new URL('/mobpit-renderer/fauna/', location.origin).href) : undefined;
+	// `?wildlife=0` leaves the animals out. `?wildlife=horse,cow` shows those species everywhere.
+	const animals = params.get('wildlife') ?? '';
+	const fauna = habitats && animals !== '0' ? wildlife(new URL('/mobpit-renderer/fauna/', location.origin).href, animals ? { only: animals.split(',') } : {}) : undefined;
 	const seen = new Set<string>();
 	const names = new Map<string, string>();
 	const hits: { row: Drawn; drop: number }[] = [];
