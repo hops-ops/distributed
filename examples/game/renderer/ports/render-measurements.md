@@ -114,6 +114,9 @@ for combat. Severe stalls affected the runs. Pooling the individual
 frames yielded higher medians, from 21.9 to 24.0 ms and 17.8 to 19.8 ms.
 The geometry reduction is reliable. A speedup remains unproven.
 
+These isolated city trials preceded a correction to the reference
+blast. Their combat fixture included a surface normal that selected a
+flat impact. The final matched runs use the same volume as a live grenade.
 The largest mean absolute RGB difference across moving and held images
 was 0.000214 out of 255. The market changed by at most two channel
 levels. At most two pixels per combat capture differed by more than five

@@ -198,6 +198,20 @@ test('reference views use fixed clocks and can be round-tripped as recordings', 
 	}
 });
 
+test('the Guild Hall breach carries a fading volume and clears its effect at expiry', () => {
+	const { frames } = referenceRecording('combat', () => new Float32Array([0]));
+	const effects = frames.flatMap(f => f.commands.filter(c => c[0] === 'effects').map(c => JSON.parse(c[1])));
+	assert.equal(effects.length, Math.ceil(860 * 60 / 1000) + 1);
+	assert.deepEqual(effects.pop(), []);
+	for (const [i, [blast]] of effects.entries()) {
+		assert.equal(blast.normal, undefined, 'a surface normal selects a flat impact');
+		assert.equal(blast.look.kind, 'blast');
+		assert.equal(blast.look.clearance, blast.points[0][2]);
+		assert.equal(blast.look.age, (i * (1000 / 60)) / 860);
+		assert.equal(blast.opacity, 1);
+	}
+});
+
 test('pinning a tier preserves the pixel budget and the camera while skipping recorded changes', () => {
 	const events = [];
 	const view = {

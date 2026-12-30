@@ -20,19 +20,23 @@ const ms = 1000 / 60;
 const clamp = (n: number) => Math.max(0, Math.min(1, n));
 
 function combat(i: number, commands: RenderFrame['commands']) {
-	const age = (i - 94) / 42;
-	if (i === 94) {
+	const first = 94;
+	const lifetime = 860;
+	const elapsed = (i - first) * ms;
+	if (i === first) {
 		// Coppercross Guild Hall, lot 2, ground storey, south bay 1.
 		// Two-bit grade 3 takes out the same masonry the live city test hits.
 		const city = Array(129).fill(0);
 		city[128] = 3 << 2;
 		commands.push(['observePieces', JSON.stringify([{ rx: 20, ry: -60, damage: [], city, loose: [] }])]);
 	}
-	if (age < 0 || age > 1) return;
-	commands.push(['effects', JSON.stringify(age === 1 ? [] : [{
+	// Use the grenade volume from arms/feedback.ts. A surface normal
+	// selects an impact disc, which cannot contain a volumetric blast.
+	if (elapsed < 0 || elapsed >= lifetime + ms) return;
+	commands.push(['effects', JSON.stringify(elapsed >= lifetime ? [] : [{
 		id: 'breach', points: [[20 * side + 8.75, -60 * side + 4.9, 0.8]],
-		color: 0xff8335, radius: 3.8, born: 0, opacity: 1 - age, normal: [0, 0, 1],
-		look: { kind: 'blast', age }
+		color: 0xffc363, radius: 1.56, born: first * ms, opacity: 1,
+		look: { kind: 'blast', age: elapsed / lifetime, clearance: 0.8 }
 	}])]);
 }
 
