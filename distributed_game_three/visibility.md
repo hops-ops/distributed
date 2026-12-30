@@ -14,6 +14,20 @@ For ordered meshes, pass the projected errors of successively coarser levels to 
 
 Mob Pit builds these trees for room surfaces in [clip.rs](../examples/game/renderer/src/render/clip.rs). When an excavation replaces the floor and shoreline, [the replacement path](../examples/game/renderer/src/render/excavation.rs) removes the old surfaces and rebuilds the bounds from the edited meshes. Cached beds retain the original elevations for subsequent absolute excavation reports.
 
+### City walls and covered ground
+
+Mob Pit uses the hierarchy for [camera cutaways](../examples/game/renderer/src/render/clip/holes.rs).
+A strip clear of the corridor from the eye to the hero can use a solid shader.
+The three longest such spans keep each building batch within seven draws in
+its original order. Strips along a fading room edge keep the fragment mask.
+The sun still sees the full caster. The compact material uses one path for both.
+
+The [street test](../examples/game/renderer/src/render/clip/street.rs) omits the
+flat ground only when an intact slab covers it and the near plane remains
+above it. Snow, excavation, pending recuts, partial paving ranges and room
+fades keep the ordinary draw. The [device regression](../examples/game/client/tests/mobpit-city-depth-browser.mjs)
+digs and refills the street to check that the hidden ground returns.
+
 ## Terrain pages
 
 `GridMeshlet` covers 8×8 cells. A single layout provides two triangle lists and a split vertex order. The first 37 posts include every border sample and draw 40 triangles. A page of 44 more posts brings the tile to 128 triangles. Compute shared normals before packing. Use the same source samples and shader deformation on both sides of every edge.

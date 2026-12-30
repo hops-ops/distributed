@@ -75,6 +75,28 @@ passes also spiked, so the result supports a median gain only.
 [Overflow and packing rules](../../../../distributed_game_three/lighting.md)
 retain the original broad list for dense cells.
 
+In a separate CPU experiment, 5,082 street lamps from 25 Coppercross
+rooms went through the [light selector](../../../../distributed_game_render/src/cluster.rs).
+Computing exact tile intervals after budget selection reduced work
+without changing the uploads. We compared `745b9ba10` with `2d32bada4`
+in Node 26.15.1 using Wasm built at optimization level 3. The input
+omitted lamp half-height, so both builds used the larger of half-width
+and 12 cm. An orbit at 9.5 m and vertical field of view 0.93 radians
+put an average of 1,698 lamps in view before selection.
+
+| Lamp limit | Original CPU time | New CPU time | Median paired saving |
+|---:|---:|---:|---:|
+| 64 | 266 μs | 109 μs | 59% |
+| 192 | 274 μs | 124 μs | 55% |
+| 512 | 296 μs | 152 μs | 48% |
+| 4,096 | 273 μs | 226 μs | 19% |
+
+The medians include lamp conversion, selection, projection and packing
+over 13 paired rounds of 65 views. Thread CPU time excludes scheduling
+and GPU submission. The packed bytes and rejection counts matched
+on 151 poses at each limit. A further 5,000 randomized native trials
+matched across modes, source order, lens and budget changes.
+
 ### Kestrel Sound
 
 At a fixed 864×486 view, 776 of 2,624 terrain patches and 5,186 of 33,703
