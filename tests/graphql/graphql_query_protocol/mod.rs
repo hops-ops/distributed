@@ -2704,7 +2704,9 @@ pub async fn hundred_subscribers_one_upstream_over_remote_websockets(db: Db) {
 async fn hundred_subscribers_one_upstream(db: Db, remote: bool) {
     use axum::Router;
     use distributed::gateway::{delivery::LiveLimits, native::*, *};
-    use distributed::graphql::{delivery::GatewayVersionStore, IdentityConfig, OidcConfig};
+    use distributed::graphql::{
+        delivery::GatewayVersionStore, IdentityConfig, OidcConfig, WebsocketLimits,
+    };
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
     // A fixed key: generating an RSA one takes this unoptimized build seconds
     // of CPU, and over a minute on a loaded machine.
@@ -2824,6 +2826,10 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
                 .change_stream(fixture.repository.read_model_changes())
                 .gateway_versions(versions.clone())
                 .statement_timeout(HUNG)
+                .websocket_limits(WebsocketLimits {
+                    idle_timeout: HUNG,
+                    ..Default::default()
+                })
                 .build()
                 .unwrap(),
         );
@@ -2956,11 +2962,16 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         resumed.send(WsMessage::Text(json!({"id":"legacy-resume","type":"start","payload":{"query":LIVE_SUBSCRIPTION,"extensions":{"distributed":{"resume":{"cursors":first["extensions"]["distributed"]["live"]["cursors"]}}}}}).to_string().into())).await.unwrap();
         let replay = next(&mut resumed, "legacy-resume", "committed-live").await;
         assert_eq!(replay["extensions"]["distributed"]["live"]["reset"], false);
-        let producers = || (delivery.live_counts().0, engine.live_producer_count());
+        // Consumers cut off (`.3`) stay 0: losing an upstream empties the
+        // registry as well, and must not pass for the last leave.
+        let live = || {
+            let counts = delivery.live_counts();
+            (counts.0, engine.live_producer_count(), counts.3)
+        };
         reaches(
             "independent replay handed off and released its origin producer",
-            producers,
-            (1, 1),
+            live,
+            (1, 1, 0),
         )
         .await;
         assert!(delivery.live_counts().6 >= 1);
@@ -2997,8 +3008,8 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         let _ = resumed.close(None).await;
         reaches(
             "last leave tears down gateway and origin live producers",
-            producers,
-            (0, 0),
+            live,
+            (0, 0, 0),
         )
         .await;
         // A stale client freshness context cannot share: it runs alone and
