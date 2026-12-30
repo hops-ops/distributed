@@ -108,6 +108,8 @@ pub(crate) struct Lamp {
 pub(crate) struct Works {
     pub solid: Skin,
     pub panes: Skin,
+    /// Indices of a continuous street slab in the ordinary masonry mesh.
+    pub paving: Option<Range<usize>>,
     pub lamps: Vec<Lamp>,
     /// What lights the rooms: by day windows and holes, in the evening lanterns.
     pub rooms: Vec<Lamp>,

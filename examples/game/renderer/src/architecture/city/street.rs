@@ -9,12 +9,16 @@ const FLAME: f32 = 4.;
 
 /// Draw one slab in an intact block. After a blast, merge the untouched
 /// cells on each row so the street cannot bridge an excavated triangle.
-pub(super) fn pave(m: &mut Architecture, cuts: &game_sim::mobpit::earth::Excavation) {
+pub(super) fn pave(
+    m: &mut Architecture,
+    cuts: &game_sim::mobpit::earth::Excavation,
+) -> Option<Range<usize>> {
     use game_sim::{arena::HALF, mobpit::TERRAIN_CELL};
     let color = [0.5, 0.465, 0.415];
     if cuts.is_empty() {
+        let start = m.indices.len();
         m.top(&ring([0., 0.012, 0.], HALF, HALF), color);
-        return;
+        return Some(start..m.indices.len());
     }
     const N: usize = (2. * HALF / TERRAIN_CELL) as usize;
     let edge = |i: usize| i as f32 * TERRAIN_CELL - HALF;
@@ -32,6 +36,7 @@ pub(super) fn pave(m: &mut Architecture, cuts: &game_sim::mobpit::earth::Excavat
             }
         }
     }
+    None
 }
 
 /// The roof of a house: how high it rises, and its corners at the eaves and at the ridge. All but

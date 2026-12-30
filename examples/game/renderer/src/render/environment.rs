@@ -111,6 +111,7 @@ pub(super) struct Environment {
     pub stones: ruin::Looks,
     /// Those of them that the view does not open.
     pub solid: Arc<Material>,
+    pub solid_front: Arc<Material>,
     pub fronts: ruin::Looks,
     pub dust: ruin::Dust,
     /// Whether the hero is down in the temple, out of the weather.
@@ -534,6 +535,11 @@ impl Environment {
             snow,
             solid: Arc::new(ruin::solid(&stones[0])),
             stones,
+            solid_front: if software {
+                Arc::clone(&fronts[ruin::SOLID])
+            } else {
+                Arc::new(ruin::solid(&fronts[ruin::SOLID]))
+            },
             fronts,
             dust,
             trails: traffic::trails::Trails::new(gpu, &field).await?,
@@ -1130,7 +1136,7 @@ impl Environment {
         node.cast_shadow = true;
         node.receive_shadow = true;
         shards::put(gpu, root, &self.shards, &structures.shards)?;
-        let (lamps, rooms) = (works.lamps, works.rooms);
+        let (lamps, rooms, paving) = (works.lamps, works.rooms, works.paving);
         let [works, panes] = [(ruin::SOLID, works.solid), (ruin::PANES, works.panes)]
             .map(|(look, skin)| ruin::put_front(gpu, root, &self.fronts, look, skin));
         let works = works?
@@ -1141,6 +1147,7 @@ impl Environment {
             excavation::Masonry {
                 damage: room.city.damage.clone(),
                 surface: clip::Surface::mounted(gpu, handle)?,
+                paving,
                 works,
                 panes,
                 lamps,

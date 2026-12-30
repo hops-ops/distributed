@@ -1083,6 +1083,7 @@ impl PitRenderer {
         }
         if let Some(env) = &mut inner.environment {
             env.solid = Arc::clone(&env.stones[ruin::SOLID]);
+            env.solid_front = Arc::clone(&env.fronts[ruin::SOLID]);
             env.idols[0] = Arc::clone(&env.idols[1]);
         }
     }
@@ -5635,6 +5636,15 @@ impl Inner {
                 for surface in room.ruin.iter().flat_map(ruin::Ruin::surfaces) {
                     surface.arrange(&mut self.gpu, &holes, root, [&env.solid, &env.stones[0]])?;
                 }
+                if let Some(front) = room.structure.as_ref().and_then(|m| m.works.as_ref()) {
+                    front.arrange_front(
+                        &mut self.gpu,
+                        &camera.holes(subject_distance, room.present < 1.),
+                        root,
+                        [&env.solid_front, &env.fronts[ruin::SOLID]],
+                    )?;
+                }
+                room.screen_ground(&mut self.gpu, env, root, eye)?;
                 for surface in room
                     .cover
                     .iter()

@@ -351,9 +351,11 @@ pub(super) fn build(
     cuts: &game_sim::mobpit::earth::Excavation,
     mut finish: impl FnMut(Range<usize>, u8),
 ) -> Works {
-    let mut works = Works::default();
     let first = m.materials.len();
-    street::pave(m, cuts);
+    let mut works = Works {
+        paving: street::pave(m, cuts),
+        ..Works::default()
+    };
     finish(first..m.materials.len(), STREET);
     let buildings = city::buildings(ctx.seed, (ctx.x, ctx.y));
     let district = District::at(ctx.seed, (ctx.x, ctx.y));
@@ -516,10 +518,21 @@ mod tests {
             x: 20,
             y: -60,
         };
+        let (block, tags, works) = street(ctx, State::default());
+        let intact = works.paving.expect("intact street");
+        assert_eq!(intact.len(), 6);
+        let points = block.positions.as_chunks::<3>().0;
+        assert!(block.indices[intact].iter().all(|&index| {
+            let [x, y, z] = points[index as usize];
+            x.abs() == game_sim::arena::HALF
+                && z.abs() == game_sim::arena::HALF
+                && y == 0.012
+                && tags[index as usize] == STREET
+        }));
         let mut room = game_sim::mobpit::RoomMovement::new(ctx);
         assert!(room.excavate([0., 0., 0.]));
         let mut mesh = Architecture::default();
-        street::pave(&mut mesh, room.cuts());
+        assert!(street::pave(&mut mesh, room.cuts()).is_none());
         for i in 0..80 {
             for j in 0..80 {
                 let [x, y] = [i, j].map(|k| k as f32 * 0.5 - 19.75);

@@ -1,10 +1,13 @@
 //! Trim complete offscreen strips without changing the resident index
-//! buffer or splitting draws. The shadow map keeps its own light frustum.
+//! buffer. City walls can also group consecutive strips by material.
+//! The shadow map keeps its own light frustum.
 use super::*;
 use distributed_game_three::three_rs_wasm::{geometry::DrawRange, math::Box3};
 use distributed_game_three::visibility::{Bounds, Hierarchy};
+mod fronts;
 mod holes;
 mod shadow;
+mod street;
 pub(super) use holes::Holes;
 pub(super) use shadow::Sun;
 
