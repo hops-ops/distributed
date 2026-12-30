@@ -140,8 +140,15 @@ pore normal and a 512² iris map. The [WebGPU material](../src/render/avatar/sur
 uses the game lights for corneal reflections, adjusts pupil size to the sky
 and approximates light through thin skin. Skin tone affects diffuse color
 separately from surface reflections.
-[Textiles](textiles.mjs) give jersey, twill and wool distinct weaves. Extra
+[Textiles](textiles.mjs) give jersey, twill and wool distinct weaves, with
+threads 1.2 to 1.7 mm apart: seen in a portrait, gone from across a room. Extra
 UVs track the rest surface while the rig moves.
+
+A character shades itself. In the pit the sun's two shadow maps do it; in the
+fitting room the key light has a map of its own, two and a half metres across,
+whose 2.4 mm texels make the soft edge of a softbox. Under the edge of a
+shadow skin turns warm, as red light travels furthest through flesh; cloth and
+hair stay grey there.
 
 [Hair](fibre.mjs) combines opaque volume, masked ribbons and individual
 geometric fibers. Both WebGPU views use alpha-to-coverage on the fine
