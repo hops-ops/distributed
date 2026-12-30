@@ -1266,7 +1266,7 @@ pub(super) fn over() -> wgpu::BlendState {
 /// each, which takes as much shader again as all the rest.
 pub(super) async fn looks(
     gpu: &GpuApp,
-    climate: &GpuBuffer,
+    lit: local_lights::Bindings<'_>,
     pages: &GpuBuffer,
 ) -> Result<[Looks; 2], String> {
     let source = [
@@ -1295,13 +1295,14 @@ pub(super) async fn looks(
         include_str!("ruin/workshop.wgsl"),
     ]
     .join("\n");
+    let surface = local_lights::surface(1, "");
     let program = async |made: &str, facade: bool| {
         ShaderProgram::with_surface(
             gpu.renderer(),
             &format!("const FACADE:bool={facade};\n{source}{made}"),
-            include_str!("cavern.wgsl"),
+            &surface,
             AIR,
-            &[climate],
+            &lit,
             &[],
         )
         .await
@@ -1366,7 +1367,7 @@ pub(super) async fn looks(
         &source,
         "fn transform_surface(s:VertexOut,l:LitSurface)->LitSurface{return l;}",
         CLEARED,
-        &[climate, pages],
+        &[lit[0], pages],
         &[],
     )
     .await

@@ -16,6 +16,10 @@ always remains linear. The descriptor validates dimensions and byte counts
 both offline and before WebGPU upload. Mob Pit uses it for architectural
 surfaces and plant organs.
 
+[Local lights and shared surfaces](lighting.md) covers the bounded
+cluster grid for opaque geometry, transparent surfaces and participating
+media, including custom emitter profiles and comparison modes.
+
 On `wasm32-unknown-unknown` the `gpu` module mounts a canvas, builds a
 [`three-rs-wasm`](https://github.com/takahirox/three-rs-wasm) scene and
 runs the WebGPU frame loop. `GpuApp::info` records the adapter backend,

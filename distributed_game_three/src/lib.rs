@@ -20,6 +20,7 @@
 pub use distributed_game_render as render;
 
 pub mod camera;
+pub mod cluster;
 pub mod config;
 pub mod coords;
 pub mod film;

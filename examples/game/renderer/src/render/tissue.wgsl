@@ -12,7 +12,7 @@ fn leaf_surface(s:VertexOut,input:LitSurface)->LitSurface{
     result.roughness=mix(1.,result.roughness,smoothstep(0.,.45,dot(result.normal,normalize(-s.view_position))));
     let n=(transpose(u.view)*vec4(result.normal,0.)).xyz;
     result.emissive=leaf_pigment*vec3(1.22,1.02,.90)*leaf_thin*through_leaf(s.position,n);
-    return result;
+    return locally_lit(s,result,leaf_pigment,n,1.-indoors(s.position),.4*leaf_thin,1.);
 }
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     var result=input;
@@ -38,5 +38,5 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     result.metalness=0.;
     result.emissive=s.color.rgb*(lit*thin+.033*climate.sun.w+lamplight(s.position))
         +fresnel*(.022+.08*wet+.072*wax);
-    return result;
+    return locally_lit(s,result,s.color.rgb,world_n,1.-indoors(s.position),thin,1.-.2*tissue.r);
 }

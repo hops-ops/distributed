@@ -97,7 +97,10 @@ impl Frame<'_> {
 }
 
 impl Herd {
-    pub async fn new(gpu: &GpuApp, climate: Option<&GpuBuffer>) -> Result<Self, String> {
+    pub async fn new(
+        gpu: &GpuApp,
+        climate: Option<&super::local_lights::Bindings<'_>>,
+    ) -> Result<Self, String> {
         let skin = crate::quadruped::skin();
         let program = ShaderProgram::with_surface(
             gpu.renderer(),
@@ -114,12 +117,12 @@ impl Herd {
             ]
             .join("\n"),
             &[
-                super::around(climate),
+                &super::around(climate),
                 include_str!("quadruped-surface.wgsl"),
             ]
             .join("\n"),
             include_str!("raptor-output.wgsl"),
-            climate.as_slice(),
+            climate.map_or(&[], |inputs| inputs.as_slice()),
             &[],
         )
         .await

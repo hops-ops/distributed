@@ -1,9 +1,9 @@
-@group(1) @binding(4) var gravel_map:texture_2d<f32>;
-@group(1) @binding(5) var gravel_sampler:sampler;
-@group(1) @binding(6) var land_colors:texture_2d_array<f32>;
-@group(1) @binding(7) var land_color_sampler:sampler;
-@group(1) @binding(8) var land_shapes:texture_2d_array<f32>;
-@group(1) @binding(9) var land_shape_sampler:sampler;
+@group(1) @binding(5) var gravel_map:texture_2d<f32>;
+@group(1) @binding(6) var gravel_sampler:sampler;
+@group(1) @binding(7) var land_colors:texture_2d_array<f32>;
+@group(1) @binding(8) var land_color_sampler:sampler;
+@group(1) @binding(9) var land_shapes:texture_2d_array<f32>;
+@group(1) @binding(10) var land_shape_sampler:sampler;
 var<private> road_surface:vec2<f32>;
 var<private> regional_soil:vec4<f32>;
 var<private> cinders:vec2<f32>;

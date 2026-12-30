@@ -21,7 +21,7 @@ pub(super) struct Look {
     pub kind: Kind,
     // Clouds and fragments use seconds. All other effects run from 0 to 1.
     #[serde(default)]
-    age: f32,
+    pub(super) age: f32,
     #[serde(default)]
     sparks: u8,
     #[serde(default)]

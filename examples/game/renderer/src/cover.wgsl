@@ -7,8 +7,8 @@ struct VegetationMotion {
 }
 @group(1) @binding(1) var<uniform> breeze: VegetationMotion;
 @group(1) @binding(3) var<storage,read> uprooted:array<u32>;
-@group(1) @binding(4) var organ_maps:texture_2d_array<f32>;
-@group(1) @binding(5) var organ_sampler:sampler;
+@group(1) @binding(5) var organ_maps:texture_2d_array<f32>;
+@group(1) @binding(6) var organ_sampler:sampler;
 var<private> tissue:vec4<f32>;
 var<private> vein_relief:f32;
 // A leaf that is cut out of a strip has a normal of its own.

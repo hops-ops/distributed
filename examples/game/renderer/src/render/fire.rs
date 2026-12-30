@@ -2,6 +2,7 @@
 //! pool of point lights follows the closest sources, independently of how
 //! many distant rooms the client has streamed.
 use super::*;
+use distributed_game_three::cluster::LocalLight;
 use distributed_game_world::combustion::{
     FireControls, FirePreset, FireSource, FuelField, PaletteId, Quality,
 };
@@ -30,7 +31,7 @@ pub(super) struct Emitter {
 }
 
 /// A steady light that borrows a lamp from the hearths' pool, in room
-/// coordinates. The renderer takes eight lights in all.
+/// coordinates. The nearest lights can use native point slots.
 pub(super) struct Beacon {
     pub at: [f32; 3],
     pub tint: Color,
@@ -108,7 +109,10 @@ pub(super) struct Flames {
     next: f64,
     lamps: [Object3D; LAMPS],
     pub emitters: Vec<Emitter>,
-    light_sources: Vec<Emitter>,
+    candidates: Vec<Emitter>,
+    /// Unculled and at full strength, for gathering indirect illumination.
+    pub sources: Vec<LocalLight>,
+    native: [f32; LAMPS],
 }
 
 fn key(ctx: &PitRoomContext, index: usize) -> u32 {
@@ -169,6 +173,23 @@ fn geometry(ctx: &PitRoomContext, hearths: &[FireBowl]) -> Result<BufferGeometry
 }
 
 impl Flames {
+    /// The native point slots light even basic materials. The grid carries
+    /// the balance, including emitters fading out of those slots.
+    pub fn spill(&self) -> impl Iterator<Item = LocalLight> + '_ {
+        self.sources
+            .iter()
+            .copied()
+            .enumerate()
+            .filter_map(|(i, mut light)| {
+                let native = self.native.get(i).copied().unwrap_or(0.);
+                if native >= 1. {
+                    return None;
+                }
+                light.power = light.power.map(|p| p * (1. - native));
+                Some(light)
+            })
+    }
+
     pub async fn prepare(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Attach<Self>, String> {
         let preset = FirePreset::Brazier;
         let fuel = FuelField::new(SEED, preset, Quality::Balanced, 1);
@@ -227,7 +248,9 @@ impl Flames {
                 next: 0.,
                 lamps,
                 emitters: Vec::with_capacity(40),
-                light_sources: Vec::with_capacity(40),
+                candidates: Vec::with_capacity(40),
+                sources: Vec::with_capacity(40),
+                native: [0.; LAMPS],
             })
         }))
     }
@@ -315,8 +338,8 @@ impl Flames {
         }
         self.emitters.clear();
         self.emitters.extend_from_slice(&wildfire.emitters);
-        self.light_sources.clear();
-        self.light_sources.extend_from_slice(&wildfire.lights);
+        self.candidates.clear();
+        self.candidates.extend_from_slice(&wildfire.lights);
         let power = (state.light * 0.75 + state.power * 0.7) * self.fuel.radiance;
         for room in rooms.values() {
             let forge = room.foundry.as_ref().map(|foundry| &foundry.lamp);
@@ -330,7 +353,7 @@ impl Flames {
             for (i, beacon) in steady.enumerate() {
                 let [x, up, z] = beacon.at.map(f64::from);
                 let at = root + Vector3::new(x, up, -z);
-                self.light_sources.push(Emitter {
+                self.candidates.push(Emitter {
                     id: key(&room.context, 16 + i),
                     at,
                     distance: at.distance(listener),
@@ -378,9 +401,6 @@ impl Flames {
                             -f64::from(z),
                         );
                     let distance = at.distance(listener);
-                    if distance > 23. {
-                        continue;
-                    }
                     let id = key(&room.context, slot);
                     let phase = game_sim::grid::unit(variation(id)) as f64 * 7.1;
                     let flicker = 1.
@@ -399,40 +419,50 @@ impl Flames {
                         tint: None,
                         bowl: rim,
                     };
-                    self.emitters.push(emitter);
-                    self.light_sources.push(emitter);
+                    // Audio remains local. A distant hearth can still light the
+                    // wall behind it or contribute to an indirect light probe.
+                    if distance <= 23. {
+                        self.emitters.push(emitter);
+                    }
+                    self.candidates.push(emitter);
                 }
             }
         }
         self.emitters
             .sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance).then(a.id.cmp(&b.id)));
-        self.light_sources
+        self.candidates
             .sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance).then(a.id.cmp(&b.id)));
-        let last = self.light_sources.get(LAMPS).map_or(20., |s| s.distance);
+        let last = self.candidates.get(LAMPS).map_or(20., |s| s.distance);
         let tint = palette(lut.light).0;
         let warm = Color(tint);
-        for (slot, handle) in self.lamps.iter().enumerate() {
-            let n = gpu
-                .scene_mut()
-                .get_mut(*handle)
-                .map_err(|e| e.to_string())?;
-            let mut glow = 0.;
-            let mut tint = warm;
-            let mut reach = RADIUS;
-            if let Some(lamp) = self.light_sources.get(slot) {
-                let fade = ((last.min(20.) - lamp.distance) * 0.42).clamp(0., 1.);
-                let night = sky.sun.night;
-                let flame = lamp.tint.is_none() && lamp.drive.is_none();
-                let much = if flame {
+        self.sources.clear();
+        let mut slots = [(Vector3::ZERO, warm, 0., RADIUS); LAMPS];
+        for (i, lamp) in self.candidates.iter().enumerate() {
+            let native = if i < LAMPS {
+                ((last.min(20.) - lamp.distance) * 0.42).clamp(0., 1.)
+            } else {
+                0.
+            };
+            let night = sky.sun.night;
+            let flame = lamp.tint.is_none() && lamp.drive.is_none();
+            let power = lamp.intensity
+                * if flame {
                     9. + 30. * night
                 } else {
                     9.7 + 3. * night
                 };
-                glow = lamp.intensity * fade * much;
-                reach = if lamp.bowl { REACH } else { RADIUS };
-                n.position = lamp.at;
-                tint = lamp.tint.unwrap_or(warm);
+            let reach = if lamp.bowl { REACH } else { RADIUS };
+            let tint = lamp.tint.unwrap_or(warm);
+            if let Some(slot) = slots.get_mut(i) {
+                *slot = (lamp.at, tint, power * native, reach);
+                self.native[i] = native as f32;
             }
+            self.sources
+                .push(local_lights::glow(lamp.at, tint, power, reach, lamp.bowl));
+        }
+        for (&handle, (at, tint, glow, reach)) in self.lamps.iter().zip(slots) {
+            let n = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
+            n.position = at;
             if let NodeKind::Light(Light::Point {
                 color,
                 intensity,

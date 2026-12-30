@@ -11,7 +11,10 @@ use game_sim::mobpit::earth::Excavation;
 /// How much of the ground has to lie under snow for a blanket to show (blanket.wgsl).
 const LEAST: f32 = 0.35;
 
-pub(super) async fn material(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Arc<Material>, String> {
+pub(super) async fn material(
+    gpu: &GpuApp,
+    lit: local_lights::Bindings<'_>,
+) -> Result<Arc<Material>, String> {
     let source = [
         include_str!("climate.wgsl"),
         include_str!("stone.wgsl"),
@@ -22,18 +25,17 @@ pub(super) async fn material(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Arc<Ma
         include_str!("blanket.wgsl"),
     ]
     .join("\n");
-    let surface = concat!(
-        include_str!("cavern.wgsl"),
+    let surface = local_lights::surface(
+        1,
         "fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
             var result=input;
             result.normal=face;
             return without_sky(s,snowed(s,result),.6);
-        }"
+        }",
     );
-    let program =
-        ShaderProgram::with_surface(gpu.renderer(), &source, surface, AIR, &[climate], &[])
-            .await
-            .map_err(|e| e.to_string())?;
+    let program = ShaderProgram::with_surface(gpu.renderer(), &source, &surface, AIR, &lit, &[])
+        .await
+        .map_err(|e| e.to_string())?;
     let mut mat = MeshStandardMaterial::default();
     mat.properties.fog = false;
     mat.properties.vertex_program = Some(Arc::new(program));

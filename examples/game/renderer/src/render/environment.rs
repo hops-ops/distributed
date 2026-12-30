@@ -25,7 +25,7 @@ const AFTER_HOUSE: usize = HOUSE_OFFSET + size_of::<House>();
 const FIELD_BYTES: usize = AFTER_HOUSE
     + size_of::<traffic::Contacts>()
     + size_of::<quadruped::Contacts>()
-    + size_of::<Lamps>()
+    + size_of::<[f32; 4]>() // town and solar time
     + size_of::<Rims>()
     + size_of::<country::Page>()
     + size_of::<Present>()
@@ -54,34 +54,6 @@ const HOUSE: usize = 2
     + daylight::WALLS[0] * daylight::WALLS[1]
     + daylight::ALL / 2
     + daylight::ALL;
-
-/// How many lamps there are, and for each where it is, its light, which way it
-/// shines, and half of its size, as climate.wgsl reads them.
-pub(super) type Lamps = [[f32; 4]; 1 + 2 * LAMPS];
-const LAMPS: usize = 40;
-
-/// The lamps of a town and of vehicles that give an eye the most light, in the scene's axes.
-pub(super) fn lamps(all: impl Iterator<Item = Lamp>, eye: Vector3) -> Lamps {
-    let eye = [eye.x, eye.y, eye.z].map(|v| v as f32);
-    let share = |l: &Lamp| {
-        let far = (0..3).map(|k| (l.at[k] - eye[k]).powi(2)).sum::<f32>();
-        l.power / (far + 9.)
-    };
-    let mut all: Vec<_> = all.map(|l| (share(&l), l)).collect();
-    all.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-    // The last ones fade in and out, or one would see them take turns.
-    let least = all.get(LAMPS).map_or(0., |l| l.0);
-    let mut rows = [[0.; 4]; _];
-    rows[0][0] = all.len().min(LAMPS) as f32;
-    // Only a town lights the air all around.
-    rows[0][1] = f32::from(all.iter().any(|(_, l)| l.half[1] >= 0.));
-    for (to, (share, l)) in rows[1..].as_chunks_mut::<2>().0.iter_mut().zip(all) {
-        let near = (3. * (1. - least / share)).clamp(0., 1.);
-        let ([x, y, z], [u, v], [wide, high]) = (l.at, l.out, l.half);
-        *to = [[x, y, z, near * l.power], [u, v, wide, high]];
-    }
-    rows
-}
 
 mod deposits;
 mod storm;
@@ -120,7 +92,7 @@ pub(super) struct Environment {
     /// The map of its roofs, and which way its room lies.
     pub shelter: Option<((i32, i32), [f32; 2])>,
     pub contacts: traffic::Contacts,
-    pub lamps: Lamps,
+    pub local: local_lights::Lights,
     pub companions: quadruped::Contacts,
     pub footfalls: audio::Footfalls,
     pub fire: fire::Flames,
@@ -314,12 +286,14 @@ impl Environment {
             .renderer()
             .upload_texture(&Arc::new(clouds::atlas()?))
             .map_err(|e| e.to_string())?;
-        let (clouds, mountains, magma) = futures_util::try_join!(
+        let (local, clouds, mountains, magma) = futures_util::try_join!(
+            local_lights::Lights::new(gpu),
             clouds::Clouds::new(gpu, &pages, &field, &grain),
             mountains::Mountains::new(gpu, &pages),
             magma::Magma::new(gpu, &field),
         )?;
         let water = water::WaterRenderer::new(gpu, &field, &pages, software).await?;
+        let lit = [&field, local.buffer()];
         // Each compiler starts its own validation before yielding. Submit
         // independent programs together so one device round trip can resolve
         // several scopes. Keep scene mutations in their original order.
@@ -340,21 +314,21 @@ impl Environment {
             dome,
             traffic,
         ) = futures_util::try_join!(
-            cascade::CascadeRenderer::new(gpu, &field, software),
-            Vegetation::new(gpu, &field, &water.shore_buffer, software),
-            finishes::Finishes::new(gpu, &field, &magma.params, software),
+            cascade::CascadeRenderer::new(gpu, lit, software),
+            Vegetation::new(gpu, lit, &water.shore_buffer, software),
+            finishes::Finishes::new(gpu, lit, &magma.params, software),
             foundry::FoundryFx::new(gpu),
             temple::Temple::new(gpu, &field),
             grotto::Grotto::new(gpu, &field),
-            shards::material(gpu, &field),
-            drifts::material(gpu, &field),
-            ruin::looks(gpu, &field, &pages),
+            shards::material(gpu, lit),
+            drifts::material(gpu, lit),
+            ruin::looks(gpu, lit, &pages),
             ruin::Dust::new(gpu, &field),
             vista::Vista::new(gpu, &field),
             star::StarFx::new(gpu, &field, &pages),
             reef::ReefRenderer::new(gpu, &field),
             dome(gpu, &field, &pages, software),
-            traffic::material(gpu, &field),
+            traffic::material(gpu, lit),
         )?;
         let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
         let verge = GpuBuffer::zeroed(gpu.renderer(), ROAD_BYTES as u64, BufferAccess::Read)
@@ -441,13 +415,15 @@ impl Environment {
                     ShaderProgram::with_surface_texture_types(
                         gpu.renderer(),
                         &bank,
-                        concat!(
-                            include_str!("cavern.wgsl"),
-                            "\n",
-                            include_str!("sediment.wgsl")
-                        ),
+                        &local_lights::surface(4, include_str!("sediment.wgsl")),
                         concat!(include_str!("air.wgsl"), include_str!("vista_near.wgsl")),
-                        &buffers,
+                        &[
+                            &field,
+                            &water.shore_buffer,
+                            &wildfire.scorch,
+                            &verge,
+                            local.buffer(),
+                        ],
                         &[
                             (&gravel.view, &gravel.sampler),
                             (&finishes.pigment.view, &finishes.pigment.sampler),
@@ -467,13 +443,9 @@ impl Environment {
                     ShaderProgram::with_surface(
                         gpu.renderer(),
                         &shader,
-                        concat!(
-                            include_str!("cavern.wgsl"),
-                            "\n",
-                            include_str!("armor-surface.wgsl")
-                        ),
+                        &local_lights::surface(1, include_str!("armor-surface.wgsl")),
                         AIR,
-                        &[&field],
+                        &lit,
                         &[],
                     )
                     .await
@@ -487,7 +459,7 @@ impl Environment {
         ground.properties.shadow_program = Some(Arc::new(ground_shadow));
         armor.properties.vertex_program = Some(Arc::new(program));
         armor.properties.shadow_program = Some(Arc::new(armor_shadow));
-        let idols = guardians::looks(gpu, &field, gait, software).await?;
+        let idols = guardians::looks(gpu, lit, gait, software).await?;
         let mut warning = MeshBasicMaterial::default();
         warning.properties.vertex_colors = true;
         warning.properties.transparent = true;
@@ -506,8 +478,8 @@ impl Environment {
                 storm::Tornado::prepare(gpu, &field, &grain),
                 underwater::Underwater::prepare(gpu, &field),
                 look::Looks::prepare(gpu, &field),
-                wood::Wood::prepare(gpu, &field, software),
-                lantern::Lantern::prepare(gpu, &field),
+                wood::Wood::prepare(gpu, lit, software),
+                lantern::Lantern::prepare(gpu, lit),
                 grove::Grove::prepare(gpu, &field),
                 landmark::Landmarks::prepare(gpu, &field),
             )?;
@@ -579,7 +551,7 @@ impl Environment {
             house: [[0.; 4]; HOUSE],
             shelter: None,
             contacts: traffic::EMPTY,
-            lamps: [[0.; 4]; _],
+            local,
             companions: Default::default(),
             footfalls: audio::Footfalls::default(),
             view_sword: actor_geometry(actors::view_sword())?,
@@ -864,16 +836,21 @@ impl Environment {
         let end = weather.len() - deposits::SIZE - SHELTER_BYTES;
         let (rows, rest) = weather.split_at_mut(end);
         let rims = self.vista.rims(eye);
-        self.lamps[0][2] = self.cycle.weather.clock.hour as f32;
         // The listener's ears are followed 1.2 m above their feet.
         self.wood.near[2] = listener.y as f32 - 1.2;
+        let lamps = [[
+            f32::from(self.local.town),
+            self.cycle.weather.clock.hour as f32,
+            0.,
+            0.,
+        ]];
         let land = self.country.around(self.verge_seed, (focus.x, focus.y));
         let mut offset = 0;
         for part in [
             std::slice::from_ref(&self.wood.near),
             &self.contacts,
             bytemuck::cast_slice(&self.companions),
-            &self.lamps,
+            &lamps,
             &rims,
             bytemuck::cast_slice(land),
             &self.present,
@@ -901,8 +878,7 @@ impl Environment {
         self.clouds
             .cast(gpu, &self.cycle, eye, origin, values[12])?;
         // As `evening` in climate.wgsl.
-        let evening = values[5][3] * (1. - 0.65 * values[8][2]) < 0.6;
-        self.lantern.show(gpu, evening && self.lamps[0][0] > 0.)?;
+        self.local.evening = values[5][3] * (1. - 0.65 * values[8][2]) < 0.6;
         self.cover
             .advance(gpu, dt_ms, wind, &self.air, self.cycle.season)?;
         let sky = gpu

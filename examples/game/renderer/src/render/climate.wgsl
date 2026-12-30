@@ -57,10 +57,9 @@ struct Climate {
     // with a midpoint and freshness followed by the two wheel paths.
     contacts: array<vec4<f32>,145>,
     companions: array<Footing,4>,
-    // The lamps and lit windows of a town that give the eye the most light. How many, then for each where it
-    // is, how much light it sends out, which way (XZ), and half of its width and height.
-    // The count shares its row with the town flag (y) and the local solar hour (z).
-    lamps: array<vec4<f32>,81>,
+    // Town flag and solar hour. Local light records live in a separate
+    // storage buffer shared by the surfaces and the air.
+    lamps: vec4<f32>,
     // How steeply the eye looks up to the land behind what fades, 64 ways around
     // from +X toward -Z (Land::rims).
     rims: array<vec4<f32>,16>,
@@ -442,17 +441,6 @@ fn skylight()->f32 {
 }
 // How far the lamps in the houses are turned on, at dusk or in a storm.
 fn evening()->f32 {return 1.-smoothstep(.20,.60,climate.sun.w*(1.-.65*climate.air.z));}
-// No two lamps burn alike, and neither do two rooms. Whole turns for the 40 m of a
-// room: a lamp keeps its colour when the scene moves on to the next one.
-fn flame_color(at:vec3<f32>)->vec3<f32> {
-    return mix(vec3(1.,.50,.19),vec3(1.,.76,.48),fract(at.x*1.7+at.y*3.3+at.z*2.3));
-}
-// The light of one of `climate.lamps`. A negative height marks a headlamp, and says how
-// far the road ahead of it is free.
-const HEADLAMP=vec3<f32>(1.,.89,.70);
-fn lamp_light(lamp:vec4<f32>,side:vec4<f32>)->vec3<f32> {
-    return select(flame_color(lamp.xyz),HEADLAMP,side.w<0.)*lamp.w;
-}
 // How much of its light a headlamp sends along `way`, to a place `far` off. It is brightest
 // just under the horizon, and next to nothing goes over that, into the eyes of others.
 fn headlight(side:vec4<f32>,way:vec3<f32>,far:f32)->f32 {

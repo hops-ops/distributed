@@ -20,7 +20,10 @@ use game_sim::mobpit::{
     PitState,
 };
 
-pub(super) async fn material(gpu: &GpuApp, field: &GpuBuffer) -> Result<Arc<Material>, String> {
+pub(super) async fn material(
+    gpu: &GpuApp,
+    field: local_lights::Bindings<'_>,
+) -> Result<Arc<Material>, String> {
     let shader = concat!(
         include_str!("climate.wgsl"),
         "\n",
@@ -39,13 +42,9 @@ pub(super) async fn material(gpu: &GpuApp, field: &GpuBuffer) -> Result<Arc<Mate
     let program = ShaderProgram::with_surface(
         gpu.renderer(),
         shader,
-        concat!(
-            include_str!("cavern.wgsl"),
-            "\n",
-            include_str!("traffic-surface.wgsl")
-        ),
+        &local_lights::surface(1, include_str!("traffic-surface.wgsl")),
         AIR,
-        &[field],
+        &field,
         &[],
     )
     .await

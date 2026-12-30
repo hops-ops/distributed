@@ -80,6 +80,7 @@ use crate::habitat::focus as close_plants;
 mod lantern;
 mod life;
 mod lightning;
+mod local_lights;
 mod magma;
 mod mountains;
 mod overcast;
@@ -1640,7 +1641,7 @@ struct Vegetation {
 impl Vegetation {
     async fn new(
         gpu: &GpuApp,
-        field: &GpuBuffer,
+        [field, lights]: local_lights::Bindings<'_>,
         shore: &GpuBuffer,
         software: bool,
     ) -> Result<Self, String> {
@@ -1692,10 +1693,10 @@ impl Vegetation {
             if software {
                 distributed_game_three::three_rs_wasm::shader::DEFAULT_SURFACE
             } else {
-                include_str!("render/tissue.wgsl")
+                &surface
             },
             room_air(software),
-            &[field, &wind, shore, &uprooted],
+            &[field, &wind, shore, &uprooted, lights],
             &[(&maps.view, &maps.sampler)],
             &[wgpu::TextureViewDimension::D2Array],
             &[wgpu::TextureSampleType::Float { filterable: true }],
@@ -2654,14 +2655,14 @@ struct Inner {
 }
 
 /// What a shader that is lit knows of the rooms, caves and lamps around it.
-fn around(climate: Option<&GpuBuffer>) -> &'static str {
+fn around(climate: Option<&local_lights::Bindings<'_>>) -> String {
     match climate {
-        Some(_) => concat!(
+        Some(_) => [
             include_str!("render/climate.wgsl"),
-            include_str!("render/cavern.wgsl"),
-            include_str!("render/air.wgsl")
-        ),
-        None => include_str!("render/homeless.wgsl"),
+            &local_lights::surface(1, include_str!("render/air.wgsl")),
+        ]
+        .join("\n"),
+        None => include_str!("render/homeless.wgsl").into(),
     }
 }
 
@@ -2774,7 +2775,8 @@ impl Inner {
         } else {
             (Some(water::Grid::new(&gpu).await?), None)
         };
-        let climate = environment.as_ref().map(|e| &e.field);
+        let inputs = environment.as_ref().map(|e| [&e.field, e.local.buffer()]);
+        let climate = inputs.as_ref();
         let (avatar_program, flock, herd, pet_signals) = futures_util::try_join!(
             avatar::Programs::new(
                 &gpu,
@@ -2962,6 +2964,12 @@ impl Inner {
                 (y - oy) as f64 * ROOM_SIZE as f64,
             );
             self.follow += offset;
+            if self.snap_follow {
+                self.street.beams.clear();
+                self.sync_effects("[]")?;
+            } else {
+                self.rebase_lights(offset)?;
+            }
             // Actor sync selects rigs from the previous eye before this
             // frame places the camera. Rebase that eye along with the
             // target so a crossing cannot discard and reload nearby rigs.
@@ -4792,6 +4800,7 @@ impl Inner {
                         self.release_effect(effect.slot)?;
                     }
                     Effect {
+                        lamp: None,
                         slot: self.take_effect(kind)?,
                         key: None,
                         opacity,
@@ -4869,6 +4878,7 @@ impl Inner {
                 .get_mut(effect.slot.root)
                 .map_err(|err| err.to_string())?
                 .position = origin;
+            effect.lamp = local_lights::burst(&row, origin);
             self.effects.insert(row.id, effect);
         }
         if let Some(env) = self.environment.as_mut() {
@@ -5226,20 +5236,10 @@ impl Inner {
                         self.clock.reduced,
                     )?;
                 }
-                let lamps = self.rooms.iter().flat_map(|(&(x, y), room)| {
-                    let away = [x - origin.1, origin.2 - y].map(|v| v as f32 * ROOM_SIZE);
-                    let lamps = room.structure.iter().flat_map(|m| &m.lamps);
-                    lamps.map(move |lamp| {
-                        let ([x, h, z], [u, v]) = (lamp.at, lamp.out);
-                        Lamp {
-                            at: [x + away[0], h, away[1] - z],
-                            out: [u, -v],
-                            ..*lamp
-                        }
-                    })
-                });
-                env.lamps =
-                    environment::lamps(lamps.chain(self.street.beams.iter().copied()), self.follow);
+                env.local.town = self
+                    .rooms
+                    .values()
+                    .any(|r| r.structure.as_ref().is_some_and(|m| !m.lamps.is_empty()));
                 let mut lighting: environment::House = [[0.; 4]; _];
                 env.shelter = None;
                 let shop = self.rooms.get_mut(&(origin.1, origin.2)).and_then(|room| {
@@ -5345,6 +5345,14 @@ impl Inner {
                 exposure,
                 &env.wildfire,
             )?;
+            let lamps = local_lights::lamps(&self.rooms, self.focus)
+                .chain(self.street.beams.iter().copied());
+            let dynamic = env
+                .fire
+                .spill()
+                .chain(self.effects.values().filter_map(|e| e.lamp));
+            let visible = env.local.update(&self.gpu, &camera, lamps, dynamic)?;
+            env.lantern.show(&mut self.gpu, visible)?;
             env.magma.advance(
                 &mut self.gpu,
                 env.time,
@@ -6347,6 +6355,7 @@ struct EffectSlot {
     kind: EffectKind,
 }
 struct Effect {
+    lamp: Option<distributed_game_three::cluster::LocalLight>,
     slot: EffectSlot,
     key: Option<(u32, u64, u64)>,
     opacity: u8,
