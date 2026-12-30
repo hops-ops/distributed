@@ -93,18 +93,22 @@ test('one moving marker through native history and an upscaled photograph', { ti
 						const stats = [...app.frameStats()];
 						const pixels = await app.readback();
 						const size = new DataView(pixels.buffer, pixels.byteOffset);
-						let dark = 255, bright = 0;
+						let dark = 255, bright = 0, floor = 0;
 						for (let i = 8; i < pixels.length; i += 16) {
+							// Both floor tiles are green. Counting non-black pixels
+							// alone would miss a back-facing floor against a lit sky.
+							if (pixels[i + 1] > pixels[i] + 10 && pixels[i + 1] > pixels[i + 2] + 4) floor++;
 							dark = Math.min(dark, pixels[i]);
 							bright = Math.max(bright, pixels[i]);
 						}
-						return { stats, width: size.getUint32(0, true), height: size.getUint32(4, true), range: bright - dark };
+						return { stats, width: size.getUint32(0, true), height: size.getUint32(4, true), range: bright - dark, floor: floor * 16 / (pixels.length - 8) };
 					});
 					const input = [width, height].map(v => settings.temporal === 'upscale' ? Math.ceil(v * 0.75) : v);
 					assert.deepEqual(frame.stats.slice(0, 5), [...input, width, height, stages]);
 					assert.equal(frame.stats[6], 1, 'only the sphere contributes object velocity');
 					assert.deepEqual([frame.width, frame.height], [width, height]);
 					assert.ok(frame.range > 20, 'retained frame contains shaded surfaces');
+					assert.ok(frame.floor > 0.02, 'visible floor coverage ' + frame.floor);
 					if (screenshotDir && width === 640) {
 						mkdirSync(screenshotDir, { recursive: true });
 						await page.screenshot({ path: join(screenshotDir, 'three-scene-' + settings.temporal + '.png') });

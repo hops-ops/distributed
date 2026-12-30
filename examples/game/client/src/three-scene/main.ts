@@ -33,8 +33,15 @@ const glue = await (new Function('url', 'return import(url)') as (url: string) =
 await glue.default();
 const options = new URLSearchParams(location.search);
 const mount = () => glue.SceneApp.mount(canvas, options.get('quality') ?? undefined, options.get('temporal') ?? undefined);
-let view = await mount();
-status.textContent = view.info();
+for (const link of document.querySelectorAll<HTMLAnchorElement>('nav a')) {
+	const preset = new URL(link.href).searchParams;
+	if (['quality', 'temporal'].every(key => options.get(key) === preset.get(key))) link.setAttribute('aria-current', 'page');
+}
+let view = await mount().catch(error => {
+	status.textContent = String(error);
+	throw error;
+});
+status.title = view.info();
 
 let last = performance.now();
 let remounting = false;
@@ -44,8 +51,10 @@ const frame = (now: number) => {
 	if (!remounting) {
 		view.render(dt);
 		const [w, h, width, height, stages, samples] = view.frameStats();
-		status.textContent = view.info() + (stages ? ' · ' + stages + ' stages' : '') +
-			(samples ? ' · ' + w + '×' + h + ' → ' + width + '×' + height : '');
+		const size = w === width && h === height ? '' : w + '×' + h + ' → ';
+		const label = 'WebGPU · ' + size + width + '×' + height +
+			(stages ? ' · ' + stages + ' stages' : '') + (samples && w === width ? ' · TAA' : '');
+		if (status.textContent !== label) status.textContent = label;
 	}
 	requestAnimationFrame(frame);
 };

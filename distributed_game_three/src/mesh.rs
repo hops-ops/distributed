@@ -13,11 +13,11 @@ pub struct MeshData {
 }
 
 impl MeshData {
-    /// A single triangle used when a heightfield has nothing to draw.
+    /// A zero-area triangle keeps empty buffers valid without filling a hole.
     #[must_use]
     pub fn degenerate() -> Self {
         Self {
-            positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            positions: vec![0.0; 9],
             uvs: vec![0.0; 6],
             indices: vec![0, 1, 2],
         }
@@ -43,35 +43,48 @@ pub struct Heightfield {
     pub nx: u16,
     /// Samples along y.
     pub ny: u16,
-    /// Heights row by row (`y` outer). Values below [`Self::hole_below`] are holes.
+    /// Heights row by row (`y` outer). Non-finite values
+    /// and samples below [`Self::hole_below`] are holes.
     pub heights: Vec<f32>,
     /// Heights strictly below this are holes (Mob Pit uses `-100`).
     pub hole_below: f32,
 }
 
 impl Heightfield {
+    fn valid(&self) -> bool {
+        self.nx >= 2
+            && self.ny >= 2
+            && self.heights.len() >= usize::from(self.nx) * usize::from(self.ny)
+            && self.min_x.is_finite()
+            && self.min_y.is_finite()
+            && self.cell.is_finite()
+            && self.cell > 0.
+    }
+
+    fn hole(&self, height: f32) -> bool {
+        !height.is_finite() || height < self.hole_below
+    }
+
     /// Bilinear height at game `(x, y)`, or `0` outside the grid / over a hole.
     #[must_use]
     pub fn sample(&self, x: f32, y: f32) -> f32 {
-        if self.cell <= 0.0 || self.nx < 2 || self.ny < 2 {
+        if !self.valid() {
             return 0.0;
         }
         let fx = (x - self.min_x) / self.cell;
         let fy = (y - self.min_y) / self.cell;
-        let i = fx.floor() as i32;
-        let j = fy.floor() as i32;
-        if i < 0 || j < 0 || i + 1 >= i32::from(self.nx) || j + 1 >= i32::from(self.ny) {
+        if !(0.0..f32::from(self.nx - 1)).contains(&fx)
+            || !(0.0..f32::from(self.ny - 1)).contains(&fy)
+        {
             return 0.0;
         }
+        let i = fx.floor() as i32;
+        let j = fy.floor() as i32;
         let at = |column: i32, row: i32| -> f32 {
             self.heights[row as usize * usize::from(self.nx) + column as usize]
         };
         let (c0, c1, c2, c3) = (at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1));
-        if c0 < self.hole_below
-            || c1 < self.hole_below
-            || c2 < self.hole_below
-            || c3 < self.hole_below
-        {
+        if [c0, c1, c2, c3].into_iter().any(|v| self.hole(v)) {
             return 0.0;
         }
         let u = fx - i as f32;
@@ -85,7 +98,7 @@ impl Heightfield {
     pub fn mesh(&self) -> MeshData {
         let nx = usize::from(self.nx);
         let ny = usize::from(self.ny);
-        if nx < 2 || ny < 2 || self.heights.len() < nx * ny {
+        if !self.valid() {
             return MeshData::degenerate();
         }
         let mut positions = Vec::with_capacity(nx * ny * 3);
@@ -95,11 +108,7 @@ impl Heightfield {
                 let x = self.min_x + column as f32 * self.cell;
                 let y = self.min_y + row as f32 * self.cell;
                 let height = self.heights[row * nx + column];
-                let up = if height < self.hole_below {
-                    0.0
-                } else {
-                    height
-                };
+                let up = if self.hole(height) { 0.0 } else { height };
                 positions.extend([x, up, y]);
                 uvs.extend([
                     column as f32 / (nx - 1) as f32,
@@ -114,18 +123,16 @@ impl Heightfield {
                 let corners = [a, a + 1, a + nx as u32, a + nx as u32 + 1];
                 if corners
                     .iter()
-                    .any(|index| self.heights[*index as usize] < self.hole_below)
+                    .any(|index| self.hole(self.heights[*index as usize]))
                 {
                     continue;
                 }
-                indices.extend([
-                    a,
-                    a + 1,
-                    a + nx as u32 + 1,
-                    a,
-                    a + nx as u32 + 1,
-                    a + nx as u32,
-                ]);
+                // Rows advance along +Z. Keep the original diagonal and
+                // wind both triangles toward +Y so they face the camera above the floor.
+                let b = a + 1;
+                let c = a + nx as u32;
+                let d = c + 1;
+                indices.extend([a, d, b, a, c, d]);
             }
         }
         if indices.is_empty() {
@@ -157,7 +164,8 @@ pub struct Wedge {
 }
 
 impl Wedge {
-    /// Closed wedge: top quad plus four sides.
+    /// Five outward-facing surfaces, including the underside. The two
+    /// triangular sides each collapse one edge at the foot of the ramp.
     #[must_use]
     pub fn mesh(self) -> MeshData {
         let corners = [
@@ -179,7 +187,7 @@ impl Wedge {
             for point in quad {
                 positions.extend(point);
             }
-            indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
         };
         let top: [[f32; 3]; 4] = std::array::from_fn(|index| {
             let (x, y) = corners[index];
@@ -191,9 +199,12 @@ impl Wedge {
             [x, 0.0, y]
         });
         push_quad(top);
+        push_quad([bottom[3], bottom[2], bottom[1], bottom[0]]);
         for index in 0..4 {
             let next = (index + 1) % 4;
-            push_quad([bottom[index], bottom[next], top[next], top[index]]);
+            if high(index) || high(next) {
+                push_quad([bottom[index], bottom[next], top[next], top[index]]);
+            }
         }
         let uvs = vec![0.0; (positions.len() / 3) * 2];
         MeshData {
@@ -220,6 +231,18 @@ mod tests {
         }
     }
 
+    fn face(mesh: &MeshData, triangle: &[u32]) -> ([f32; 3], [f32; 3]) {
+        let vertex = |i: usize| -> [f32; 3] {
+            std::array::from_fn(|k| mesh.positions[triangle[i] as usize * 3 + k])
+        };
+        let [a, b, c] = [0, 1, 2].map(vertex);
+        let normal = std::array::from_fn(|i| {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            (b[j] - a[j]) * (c[k] - a[k]) - (b[k] - a[k]) * (c[j] - a[j])
+        });
+        (a, normal)
+    }
+
     #[test]
     fn heightfield_sample_is_bilinear_at_the_centre() {
         let height = flat().sample(0.5, 0.5);
@@ -231,6 +254,9 @@ mod tests {
         let mesh = flat().mesh();
         assert_eq!(mesh.vertex_count(), 4);
         assert_eq!(mesh.indices.len(), 6);
+        for triangle in mesh.indices.as_chunks::<3>().0 {
+            assert!(face(&mesh, triangle).1[1] > 0.);
+        }
     }
 
     #[test]
@@ -239,20 +265,42 @@ mod tests {
         field.heights[0] = -1000.0;
         let mesh = field.mesh();
         assert_eq!(mesh, MeshData::degenerate());
+        assert_eq!(face(&mesh, &mesh.indices).1, [0.; 3]);
+        assert_eq!(field.sample(f32::MAX, 0.5), 0.);
+        field.heights[0] = f32::NAN;
+        assert_eq!(field.sample(0.5, 0.5), 0.);
+        assert_eq!(field.mesh(), mesh);
+        field.heights.clear();
+        assert_eq!(field.sample(0.5, 0.5), 0.);
+        assert_eq!(field.mesh(), mesh);
     }
 
     #[test]
-    fn wedge_mesh_has_five_quads() {
-        let mesh = Wedge {
-            x0: 0.0,
-            y0: 0.0,
-            x1: 2.0,
-            y1: 1.0,
-            height: 1.5,
-            uphill: 0,
+    fn wedge_mesh_has_five_outward_faces_in_every_direction() {
+        for uphill in 0..4 {
+            let mesh = Wedge {
+                x0: 0.,
+                y0: 0.,
+                x1: 2.,
+                y1: 1.,
+                height: 1.5,
+                uphill,
+            }
+            .mesh();
+            assert_eq!(mesh.vertex_count(), 20);
+            assert_eq!(mesh.indices.len(), 30);
+            let interior = [1., 0.25, 0.5];
+            let mut faces = [0; 5];
+            for (i, triangle) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+                let (p, normal) = face(&mesh, triangle);
+                if normal != [0.; 3] {
+                    let outward: f32 = (0..3).map(|k| normal[k] * (p[k] - interior[k])).sum();
+                    assert!(outward > 0., "direction {uphill}, triangle {i}");
+                    faces[i / 2] += 1;
+                }
+            }
+            faces.sort();
+            assert_eq!(faces, [1, 1, 2, 2, 2]);
         }
-        .mesh();
-        assert_eq!(mesh.vertex_count(), 20);
-        assert_eq!(mesh.indices.len(), 30);
     }
 }
