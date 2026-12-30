@@ -150,7 +150,7 @@ impl Frame {
         scene: &Scene,
         node: &Node,
         morphs: u32,
-        vertices: usize,
+        stride: u32,
     ) -> Result<[u32; 4], GpuError> {
         let rows = &mut self.palette.rows;
         let first = rows.len() as u32;
@@ -162,12 +162,18 @@ impl Frame {
             }
         }
         let count = (rows.len() as u32 - first) / 4;
+        // Do not visit an unused tail of facial morphs in both vertex poses.
+        let weights = &node.morph_weights[..node.morph_weights.len().min(morphs as usize)];
+        let morphs = weights
+            .iter()
+            .rposition(|&w| w != 0.)
+            .map_or(0, |i| i as u32 + 1);
         for i in 0..morphs.div_ceil(4) as usize {
             rows.push(std::array::from_fn(|k| {
                 node.morph_weights.get(i * 4 + k).copied().unwrap_or(0.) as f32
             }));
         }
-        Ok([first, count, morphs, vertices as u32])
+        Ok([first, count, morphs, stride])
     }
 }
 
@@ -278,7 +284,7 @@ impl Objects {
             current: Frame::new(device),
             poses: Stream::new(device),
             draws: Vec::new(),
-            no_morphs: geometry::morph_group(device, &mesh_layout, &[[0.; 4]]),
+            no_morphs: geometry::morph_group(device, &mesh_layout, &[0; 4]),
             mesh_layout,
             pose_layout,
             layout,
@@ -395,13 +401,12 @@ impl Objects {
                         &mesh.geometry,
                     )?);
                 }
-                let morphs = self.geometry[&key].morphs;
+                let geometry = &self.geometry[&key];
+                let morphs = geometry.morphs;
                 let data = if let Some(data) = palette {
                     data
                 } else {
-                    let data =
-                        self.current
-                            .pack(scene, node, morphs, mesh.geometry.vertex_count())?;
+                    let data = self.current.pack(scene, node, morphs, geometry.stride)?;
                     palette = Some(data);
                     data
                 };

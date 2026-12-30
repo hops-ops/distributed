@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::sync::{Arc, Weak};
 
 use super::{error, GpuError};
+use crate::temporal::packing;
 use three_rs_wasm::geometry::{BufferGeometry, DrawRange};
 use wgpu::util::DeviceExt;
 
@@ -33,8 +34,9 @@ pub(super) fn layout() -> wgpu::VertexBufferLayout<'static> {
 pub(super) struct Geometry {
     pub source: Weak<BufferGeometry>,
     vertices: wgpu::Buffer,
-    indices: Option<wgpu::Buffer>,
+    indices: Option<(wgpu::Buffer, wgpu::IndexFormat)>,
     pub morphs: u32,
+    pub stride: u32,
     pub deltas: Option<wgpu::BindGroup>,
     pub bytes: u64,
 }
@@ -43,7 +45,7 @@ pub(super) struct Geometry {
 pub(super) fn morph_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    deltas: &[[f32; 4]],
+    deltas: &[u32],
 ) -> wgpu::BindGroup {
     let storage = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("Motion morph deltas"),
@@ -98,55 +100,65 @@ impl Geometry {
             }
             vertices.push(vertex);
         }
-        let mut deltas = Vec::<[f32; 4]>::new();
         let morphs = geometry
             .morph_attributes
             .get("position")
             .map(Vec::as_slice)
             .unwrap_or_default();
-        for morph in morphs {
+        let mut values = Vec::with_capacity(vertices.len() * morphs.len());
+        if !morphs.is_empty() {
             for i in 0..vertices.len() {
-                let mut delta = morph.vector3(i).map_err(error)?;
-                if !geometry.morph_targets_relative {
-                    delta -= positions.vector3(i).map_err(error)?;
+                for morph in morphs {
+                    let mut delta = morph.vector3(i).map_err(error)?;
+                    if !geometry.morph_targets_relative {
+                        delta -= positions.vector3(i).map_err(error)?;
+                    }
+                    values.push(delta.as_vec3().to_array().map(f32::to_bits));
                 }
-                deltas.push(delta.as_vec3().extend(0.).to_array());
             }
         }
-        let bytes = (size_of_val(&vertices[..])
-            + size_of_val(&deltas[..])
-            + geometry.get_index().map_or(0, size_of_val)) as u64;
-        let upload = |label, contents, usage| {
+        let table = packing::pack(&values, morphs.len());
+        let upload = |label, contents: &[u8], usage| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
                 contents,
                 usage,
             })
         };
+        let vertices = upload(
+            "Motion vertices",
+            bytemuck::cast_slice(&vertices),
+            wgpu::BufferUsages::VERTEX,
+        );
+        let indices = geometry.get_index().map(|indices| {
+            let compact = packing::narrow_indices(indices);
+            let (contents, format) = match &compact {
+                Some(small) => (bytemuck::cast_slice(small), wgpu::IndexFormat::Uint16),
+                None => (bytemuck::cast_slice(indices), wgpu::IndexFormat::Uint32),
+            };
+            (
+                upload("Motion indices", contents, wgpu::BufferUsages::INDEX),
+                format,
+            )
+        });
+        let bytes = vertices.size()
+            + indices.as_ref().map_or(0, |(buffer, _)| buffer.size())
+            + size_of_val(&table.words[..]) as u64;
         Ok(Self {
             source: Arc::downgrade(geometry),
-            vertices: upload(
-                "Motion vertices",
-                bytemuck::cast_slice(&vertices),
-                wgpu::BufferUsages::VERTEX,
-            ),
-            indices: geometry.get_index().map(|indices| {
-                upload(
-                    "Motion indices",
-                    bytemuck::cast_slice(indices),
-                    wgpu::BufferUsages::INDEX,
-                )
-            }),
+            vertices,
+            indices,
             morphs: morphs.len() as u32,
-            deltas: (!deltas.is_empty()).then(|| morph_group(device, layout, &deltas)),
+            stride: table.stride,
+            deltas: (!table.words.is_empty()).then(|| morph_group(device, layout, &table.words)),
             bytes,
         })
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>, instances: Range<u32>) {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
-        if let Some(indices) = &self.indices {
-            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        if let Some((indices, format)) = &self.indices {
+            pass.set_index_buffer(indices.slice(..), *format);
             pass.draw_indexed(range, 0, instances);
         } else {
             pass.draw(range, instances);

@@ -4,7 +4,7 @@
 struct ObjectPose {
     clip_from_object: mat4x4<f32>,
     custom: array<vec4<f32>, 16>,
-    // First palette row, bone count, morph count, vertices per morph
+    // First palette row, bone count, active morph count, target stride
     palette: vec4<u32>,
 }
 struct Pair {
@@ -17,7 +17,7 @@ var<private> u: Parameters;
 @group(1) @binding(0) var<storage, read> poses: array<Pair>;
 @group(1) @binding(1) var<storage, read> now_palette: array<vec4<f32>>;
 @group(1) @binding(2) var<storage, read> old_palette: array<vec4<f32>>;
-@group(2) @binding(0) var<storage, read> deltas: array<vec4<f32>>;
+@group(2) @binding(0) var<storage, read> deltas: array<u32>;
 
 struct Vertex {
     @builtin(vertex_index) vertex: u32,
@@ -46,10 +46,17 @@ fn endpoint(v: Vertex, pose: ObjectPose, old: bool) -> vec4<f32> {
     var n = v.normal;
     let data = pose.palette;
     let weights = data.x + 4u * data.y;
+    // Offsets and stride are in 32-bit words. A high stride bit means
+    // identical vertex columns share a single set of position deltas.
+    let stride = data.w & 0x7fffffffu;
+    var base = 3u * v.vertex;
+    if data.z > 0u && data.w != stride { base = deltas[v.vertex]; }
     for (var i = 0u; i < data.z; i++) {
         let amount = palette_row(weights + i / 4u, old)[i % 4u];
         if amount != 0. {
-            pos += deltas[i * data.w + v.vertex].xyz * amount;
+            let start = i * stride + base;
+            let xyz = vec3(deltas[start], deltas[start+1u], deltas[start+2u]);
+            pos += bitcast<vec3<f32>>(xyz) * amount;
         }
     }
     if data.y > 0u {

@@ -1,6 +1,9 @@
 //! Temporal sampling and history for the WebGPU backend.
 pub use distributed_game_render::temporal::*;
 
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) mod packing;
+
 #[cfg(test)]
 mod tests {
     #[test]
