@@ -91,8 +91,8 @@ fn vesper_quarters(part:f32)->f32 {
 // hair is. The head has the first half of the atlas across and the second half down.
 var<private> vesper_growth:f32;
 
-// A photograph of a part is in its emissive slot. A single pixel there only saves a
-// software adapter a second program (`Programs::dress`).
+// A photograph of a part is in its emissive slot. A single pixel there stands for none,
+// so that parts with and without one share a program (`Programs::dress`).
 fn vesper_photographed()->bool {return EMISSIVE_MAP && textureDimensions(emissive_map).x>1u;}
 
 // The light that comes out of a place of skin but fell nearby (scatter.rs).

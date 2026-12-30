@@ -121,12 +121,12 @@ impl Programs {
             if self.shading == Shading::Standard {
                 m.metallic_roughness_map
                     .get_or_insert_with(|| self.white.clone());
-                // `vesper_photographed` tells this from a photograph.
-                m.emissive_map.get_or_insert_with(|| self.white.clone());
             }
             m.properties.map.get_or_insert_with(|| self.white.clone());
             m.normal_map.get_or_insert_with(|| self.flat.clone());
             m.occlusion_map.get_or_insert_with(|| self.white.clone());
+            // `vesper_photographed` tells this from a photograph.
+            m.emissive_map.get_or_insert_with(|| self.white.clone());
         }
         let properties = material.properties_mut();
         properties.fog = self.fog;
