@@ -125,6 +125,35 @@ CPU time includes profiling here. This short run compares sampling
 modes within one build. Fine blades and distant leaves looked softer
 in the upscaled capture.
 
+### Queue pressure and handoffs
+
+We tested the live controls separately on `cf1174985`. During a captured
+1280×720 session with temporal upscaling, we delayed the renderer’s
+completion callbacks by 94 ms. This simulates delayed notifications.
+It does not add GPU work. A held movement key moved the player about
+half a metre. The client dropped the pixel ceiling from 1,474,560 to
+1,036,800, disabled the detail shadow and reduced the screen tier from
+High to Medium to Low. Geometry, light and shadow budget indices stayed
+at High. The final grass count was 1,921,688 triangles.
+
+A fresh browser at 1100×705 with device pixel ratio 1.25 replayed all
+1,556 frames offline. The final film and temporal statistics matched
+exactly, including the 960×540 scene, 1280×720 output and 19 tracked
+poses. The earlier pixel ceiling of 2,304,000 also appears at the start of
+the recording. This check compares control decisions and dimensions.
+The retained-image check above measures pixels.
+
+Two more checks exercised the live game independently of this recording.
+
+- A signed-in player on the production SvelteKit host created a character,
+  then opened Habitats on a three-node celld fleet. The WebGPU renderer
+  drew nine rooms with 881,168 grass triangles.
+- In Coppercross a second player faced away from an occupied car. We
+  inspected the two uploaded headlight records with visibility culling
+  on, off and on again. The car stayed outside the camera frustum and
+  both beams remained identical. After the driver exited, neither beam
+  remained in the list.
+
 ## Sampling in motion
 
 [The sampling test](../../client/tests/mobpit-temporal-quality.mjs)
