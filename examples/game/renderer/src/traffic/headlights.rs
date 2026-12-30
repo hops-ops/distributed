@@ -3,6 +3,7 @@ use super::presentation::street_clearance;
 use crate::architecture::city::Lamp;
 use distributed_game_three::cluster::{LocalLight, Shape};
 use game_sim::mobpit::city::{CitySolid, Damage};
+use game_sim::mobpit::ROOM_SIZE;
 use glam::{DQuat, DVec3};
 
 pub(crate) struct Headlight {
@@ -17,27 +18,38 @@ impl Headlight {
     /// chassis. Pass narrow posts but stop at the first wall on each ray.
     pub fn cast<'a>(
         &self,
-        blocks: impl Iterator<Item = (DVec3, &'a [CitySolid], &'a Damage)> + Clone,
+        (rx, ry): (i32, i32),
+        blocks: impl IntoIterator<Item = ((i32, i32), &'a [CitySolid], &'a Damage)>,
     ) -> Lamp {
         const FAR: f64 = 34.;
+        // An adjacent car can shine into the next block beyond it. Cull
+        // against each ray's horizontal span, including the 22 cm wall
+        // expansion in street_clearance, independently of the viewer.
+        const HALF: f32 = ROOM_SIZE * 0.5 + 0.25;
         let point = |v: DVec3| [v.x as f32, -v.z as f32, v.y as f32];
-        let ray = |side| {
-            let delta = point((self.turn * DVec3::new(1., 0., side)) * FAR);
-            blocks
-                .clone()
-                .map(|(base, walls, damage)| {
-                    street_clearance(
-                        point(self.at - base),
-                        delta,
-                        walls
-                            .iter()
-                            .filter(|w| (w.x1 - w.x0).max(w.y1 - w.y0) > 0.8),
-                        damage,
-                    )
-                })
-                .fold(1., f32::min)
-        };
-        let free = [-0.13, 0., 0.13].map(ray).into_iter().fold(0., f32::max) * FAR as f32 + 0.3;
+        let rays =
+            [-0.13, 0., 0.13].map(|side| point((self.turn * DVec3::new(1., 0., side)) * FAR));
+        let mut limits = [1_f32; 3];
+        for ((x, y), walls, damage) in blocks {
+            if walls.is_empty() {
+                continue;
+            }
+            let base = DVec3::new(f64::from(x - rx), 0., f64::from(ry - y)) * f64::from(ROOM_SIZE);
+            let from = point(self.at - base);
+            for (limit, delta) in limits.iter_mut().zip(rays) {
+                if (0..2).any(|i| {
+                    let end = from[i] + delta[i];
+                    from[i].min(end) > HALF || from[i].max(end) < -HALF
+                }) {
+                    continue;
+                }
+                let wide = walls
+                    .iter()
+                    .filter(|w| (w.x1 - w.x0).max(w.y1 - w.y0) > 0.8);
+                *limit = (*limit).min(street_clearance(from, delta, wide, damage));
+            }
+        }
+        let free = limits.into_iter().fold(0., f32::max) * FAR as f32 + 0.3;
         let ahead = self.turn * DVec3::X;
         let flat = ahead.x.hypot(ahead.z).max(1e-6);
         Lamp {
@@ -106,25 +118,27 @@ mod tests {
         };
         let intact = Damage::default();
         let breached = Damage::read(&[3]);
-        let step = DVec3::X * 40.;
         let mut origin = DVec3::ZERO;
         let mut field = Field::default();
         // Both damage reports arrive after the last vehicle pose. The
         // nearby wall swaps immediately. The next one waits for budget.
-        // Rebase before its replacement, without sending another pose.
-        for (first, second, base, free, lit) in [
-            (&intact, &intact, DVec3::ZERO, 1.58, 0),
-            (&breached, &intact, DVec3::ZERO, 4.58, 1),
-            (&breached, &intact, step, 4.58, 1),
-            (&breached, &breached, step, 34.3, 2),
+        // The east wall starts two rooms from focus. Neither a diagonal
+        // nor an eastward crossing should change its reach before the swap.
+        for (first, second, (rx, ry), free, lit) in [
+            (&intact, &intact, (-1, -1), 1.58, 0),
+            (&breached, &intact, (-1, -1), 4.58, 1),
+            (&breached, &intact, (0, 0), 4.58, 1),
+            (&breached, &intact, (1, 0), 4.58, 1),
+            (&breached, &breached, (1, 0), 34.3, 2),
         ] {
+            let base = DVec3::new(f64::from(rx), 0., -f64::from(ry)) * f64::from(ROOM_SIZE);
             lamp.at += origin - base;
             origin = base;
             let blocks = [
-                (-origin, here.as_slice(), first),
-                (step - origin, east.as_slice(), second),
+                ((0, 0), here.as_slice(), first),
+                ((1, 0), east.as_slice(), second),
             ];
-            let beam = spot(lamp.cast(blocks.into_iter()), 1);
+            let beam = spot(lamp.cast((rx, ry), blocks), 1);
             let Shape::Spot { direction, .. } = beam.shape else {
                 panic!("expected a headlamp")
             };

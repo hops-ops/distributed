@@ -169,20 +169,18 @@ impl Street {
     ) -> &[Lamp] {
         self.beams.clear();
         let Some((_, rx, ry)) = focus else { return &[] };
-        let blocks = rooms
-            .iter()
-            .filter(|(&(x, y), _)| x.abs_diff(rx) <= 1 && y.abs_diff(ry) <= 1)
-            .map(|(&(x, y), room)| {
-                let base =
-                    Vector3::new(f64::from(x - rx), 0., f64::from(ry - y)) * f64::from(ROOM_SIZE);
-                (
-                    base,
-                    room.layout.city.as_slice(),
-                    graphics::Graphics::visible_damage(room),
-                )
-            });
-        self.beams
-            .extend(self.headlights.iter().map(|lamp| lamp.cast(blocks.clone())));
+        let blocks = rooms.iter().map(|(&key, room)| {
+            (
+                key,
+                room.layout.city.as_slice(),
+                graphics::Graphics::visible_damage(room),
+            )
+        });
+        self.beams.extend(
+            self.headlights
+                .iter()
+                .map(|lamp| lamp.cast((rx, ry), blocks.clone())),
+        );
         &self.beams
     }
 
