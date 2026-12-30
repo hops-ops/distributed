@@ -178,7 +178,7 @@ impl Film {
             graph.add(
                 Pass::Temporal,
                 &[source, Depth, History],
-                &[(Resolved, Owned)],
+                &[(Resolved, Owned), (Coverage, Owned)],
             );
             source = Resolved;
         }
@@ -193,6 +193,9 @@ impl Film {
         graph.add(Pass::Guide, &[Brightness], &[(Guide, cell)]);
         graph.add(Pass::Region, &[Guide], &[(Region, cell)]);
         let mut develop = vec![source];
+        if source == Resolved {
+            develop.push(Coverage);
+        }
         if (final_view && full) || self.inspect == Inspection::Bloom {
             develop.push(Glow);
         }
@@ -250,6 +253,7 @@ pub enum Image {
     Air,
     Illuminated,
     Resolved,
+    Coverage,
     Glow,
     Open,
     Brightness,
@@ -357,6 +361,8 @@ mod tests {
             assert_eq!(shot.has(Pass::Surface), tier >= Some(Tier::Medium));
             assert_eq!(shot.has(Pass::Obscurance), tier != Some(Tier::Low));
             assert!(shot.has(Pass::Temporal));
+            let develop = shot.plan.steps().last().unwrap();
+            assert!(develop.reads.contains(&Image::Coverage));
             assert_eq!(
                 shot.plan.slot(Image::Brightness),
                 shot.plan.slot(Image::Region)

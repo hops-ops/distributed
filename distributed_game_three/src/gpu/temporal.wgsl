@@ -49,11 +49,17 @@ const REJECT = vec4(4., 4., 0., 0.);
     if old.w <= 0. { return MotionOutput(REJECT, 0.); }
     let prior = old.xy / old.w;
     // A newly exposed surface must not inherit the actor in front of it.
-    // Test the previous raster grid. Require interior coverage to preserve
-    // subpixel blending at a stationary silhouette. The object draw below
-    // replaces this result wherever a tracked mesh is visible now.
+    // Use a majority of the four previous texels to preserve subpixel
+    // blending at a stationary silhouette. The object pass writes 1
+    // wherever a tracked mesh is visible now.
     let previous_uv = prior * vec2(.5, -.5) + .5 + motion.previous_uv_offset.xy;
     let occupied = textureGather(0, previous_coverage, coverage_sampler, previous_uv);
-    if all(occupied > vec4(.5)) { return MotionOutput(REJECT, 0.); }
-    return MotionOutput(vec4(ndc - prior, 1., 0.), 0.);
+    let actor = occupied > vec4(.5);
+    let count = dot(select(vec4(0.), vec4(1.), actor), vec4(1.));
+    // The lower half of the mask marks recently exposed background.
+    // Fade that mark over the next few frames as the resolve settles.
+    if count >= 3. { return MotionOutput(REJECT, .45); }
+    let recent = select(occupied, vec4(0.), actor);
+    let decay = dot(recent, vec4(.25)) * .6;
+    return MotionOutput(vec4(ndc - prior, 1., 0.), select(0., decay, decay > .01));
 }

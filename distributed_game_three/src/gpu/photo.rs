@@ -228,7 +228,12 @@ impl Photo {
         Ok(())
     }
 
-    pub fn take(&mut self, view: &Exposure<'_>, frame: &RenderTarget) -> Result<(), GpuError> {
+    pub fn take(
+        &mut self,
+        view: &Exposure<'_>,
+        frame: &RenderTarget,
+        coverage: Option<&RenderTarget>,
+    ) -> Result<(), GpuError> {
         let Exposure {
             renderer,
             shot,
@@ -293,11 +298,22 @@ impl Photo {
                         shot.film.inspect as u8 as f32,
                         f32::from(shot.has(Pass::Obscurance) && !view.early_contacts),
                         f32::from(shot.has(Pass::Bloom)),
-                        0.,
+                        // Only correct the low-pass filter on resolved frames.
+                        // Upscaling integrates a wider footprint than native AA.
+                        coverage.map_or(0., |mask| {
+                            if mask.width == frame.width && mask.height == frame.height {
+                                0.6
+                            } else {
+                                1.4
+                            }
+                        }),
                     ];
-                    let contacts = (!view.early_contacts).then(|| image(Image::Open));
+                    self.develop.parameters[1][..2].copy_from_slice(&view.depth_jitter);
+                    // A resolved frame already includes its contacts. Reuse
+                    // that binding for the confidence of the current sample.
+                    let field = coverage.unwrap_or_else(|| image(Image::Open));
                     self.develop
-                        .apply(renderer, frame, contacts, &self.done)
+                        .apply(renderer, frame, Some(field), &self.done)
                         .map_err(gpu_error)?;
                 }
                 // World and transport consume their stages before temporal resolve.

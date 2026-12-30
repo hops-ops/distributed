@@ -826,36 +826,39 @@ impl GpuApp {
             _ => &self.target,
         };
         let still;
-        let frame = if let (Some(pass), Some(sample)) = (&mut self.temporal, sample) {
-            let radiance = match &self.photo {
-                Some(photo)
-                    if self
-                        .shot
-                        .plan
-                        .slot(crate::film::Image::Illuminated)
-                        .is_some() =>
-                {
-                    photo.pool.get(&self.shot, crate::film::Image::Illuminated)
-                }
-                _ => radiance,
-            };
-            self.labels.mark("Temporal");
-            pass.resolve(
-                &self.renderer,
-                (&self.scene, self.camera_node),
-                sample,
-                radiance,
-                &self.target,
-                output,
-            )?
-        } else if let Some(pass) = &self.temporal {
-            still = pass.still(&self.renderer, radiance, output)?;
-            still.as_ref().unwrap_or(radiance)
-        } else {
-            radiance
+        let (frame, coverage) = match (&mut self.temporal, sample) {
+            (Some(pass), Some(sample)) => {
+                let radiance = match &self.photo {
+                    Some(photo)
+                        if self
+                            .shot
+                            .plan
+                            .slot(crate::film::Image::Illuminated)
+                            .is_some() =>
+                    {
+                        photo.pool.get(&self.shot, crate::film::Image::Illuminated)
+                    }
+                    _ => radiance,
+                };
+                self.labels.mark("Temporal");
+                let (resolved, mask) = pass.resolve(
+                    &self.renderer,
+                    (&self.scene, self.camera_node),
+                    sample,
+                    radiance,
+                    &self.target,
+                    output,
+                )?;
+                (resolved, Some(mask))
+            }
+            (Some(pass), None) => {
+                still = pass.still(&self.renderer, radiance, output)?;
+                (still.as_ref().unwrap_or(radiance), None)
+            }
+            (None, _) => (radiance, None),
         };
         if let (Some(photo), Some(view)) = (&mut self.photo, &exposure) {
-            photo.take(view, frame)?;
+            photo.take(view, frame, coverage)?;
         } else if let Some(display) = &mut self.temporal_display {
             display
                 .set_size(&self.renderer.device, output[0], output[1])

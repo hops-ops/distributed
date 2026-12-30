@@ -436,7 +436,7 @@ impl Temporal {
         radiance: &RenderTarget,
         depth: &RenderTarget,
         output: [u32; 2],
-    ) -> Result<&RenderTarget, GpuError> {
+    ) -> Result<(&RenderTarget, &RenderTarget), GpuError> {
         let (Camera::Perspective(camera), local_world) =
             source.0.camera(source.1).map_err(error)?
         else {
@@ -578,7 +578,7 @@ impl Temporal {
             clip: sample.projection * world.inverse(),
             offset: sample.depth_uv_offset(),
         });
-        Ok(self.aa.output())
+        Ok((self.aa.output(), &self.coverage[1].mask))
     }
 
     pub fn presented(&mut self) {
