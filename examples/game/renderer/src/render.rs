@@ -1494,6 +1494,7 @@ struct RoomChunk {
     cover_cut: bool,
     beds: seabed::Beds,
     fields: habitat::FieldPlan,
+    tilth: Option<Object3D>,
     grass: habitat::grass::Survey,
     foreground: foreground::Foreground,
     drip_sites: Vec<crate::drip_sites::Leaf>,
@@ -1802,6 +1803,58 @@ impl RoomChunk {
         Ok(())
     }
 
+    /// Lay the dug earth of the fields on the ground, in its material.
+    fn till(&mut self, gpu: &mut GpuApp) -> Result<(), String> {
+        if let Some(old) = self.tilth.take() {
+            gpu.dispose(old).map_err(|e| e.to_string())?;
+        }
+        let bed = self.original.as_ref().unwrap_or(&self.terrain);
+        let tilth = self.fields.tilth(bed, |[x, y]| self.cuts.disturbed(x, y));
+        let (Some(coast), Some(floor)) = (&self.coast, self.floor) else {
+            return Ok(());
+        };
+        if tilth.indices.is_empty() {
+            return Ok(());
+        }
+        let around = habitat::coastal_samples(&self.context, &self.layout, &tilth.positions, coast);
+        let mut colors = Vec::with_capacity(tilth.pigments.len() * 4);
+        let mut straw = Vec::with_capacity(tilth.pigments.len() * 2);
+        for ([r, g, b, own], (ground, stand, dune)) in tilth.pigments.into_iter().zip(around) {
+            colors.extend(std::array::from_fn::<_, 3, _>(|i| {
+                ground[i] + ([r, g, b][i] - ground[i]) * own
+            }));
+            colors.push(1. - dune * (1. - own));
+            straw.extend(stand.map(|v| v * (1. - own)));
+        }
+        let uv = vec![0.; straw.len()];
+        let mut mesh = attribute_mesh(tilth.positions, uv, tilth.indices)?;
+        for (name, values, size) in [
+            ("normal", tilth.normals, 3),
+            ("color", colors, 4),
+            ("uv2", straw, 2),
+        ] {
+            mesh.set_attribute(
+                name,
+                Attribute::F32(
+                    BufferAttribute::new(values, size, false).map_err(|e| e.to_string())?,
+                ),
+            );
+        }
+        water::set_ground_phase(&mut mesh, &self.context)?;
+        let ground = match &gpu.scene().get(floor).map_err(|e| e.to_string())?.kind {
+            NodeKind::Mesh(mesh) => Arc::clone(&mesh.materials[0]),
+            _ => return Err("expected the ground of a room".into()),
+        };
+        let handle = gpu
+            .spawn_with_material(self.root, Arc::new(mesh), ground, Default::default())
+            .map_err(|e| e.to_string())?;
+        let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
+        node.name = "Tilth".into();
+        node.receive_shadow = true;
+        self.tilth = Some(handle);
+        Ok(())
+    }
+
     fn update_cover(
         &mut self,
         gpu: &mut GpuApp,
@@ -1964,6 +2017,7 @@ impl RoomChunk {
                 });
                 self.planting = vegetation.preset;
                 self.placement_authored = Some(self.living.authored);
+                self.till(gpu)?;
             }
             if let Some(wall) = &self.ruin {
                 // No stone that falls beside a tree fells it.
@@ -3139,6 +3193,7 @@ impl Inner {
             cover_cut: false,
             beds: seabed::Beds::default(),
             fields: habitat::FieldPlan::default(),
+            tilth: None,
             grass: habitat::grass::Survey::default(),
             foreground: foreground::Foreground::default(),
             drip_sites: Vec::new(),

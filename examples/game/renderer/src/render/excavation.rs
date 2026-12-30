@@ -355,6 +355,7 @@ impl RoomChunk {
             // on the next budgeted masonry update, retaining loose fragments.
             self.refresh |= !self.layout.city.is_empty() && self.landscape.is_some();
             self.grass.excavate(&self.terrain, &self.cuts);
+            self.till(gpu)?;
             if self.cover_cut {
                 self.pending_cover = None;
             }

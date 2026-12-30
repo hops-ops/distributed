@@ -3,7 +3,7 @@
 use super::{apply_damage, focus::Catalogue, garden_reserved, reserved, site, Cover, CoverScars};
 use crate::architecture::RoadNetwork;
 use distributed_game_world::{
-    botany::{self, Biome, BiomeInfo, Detail, Organ, PlantTexture, Root, Season, Species},
+    botany::{self, Biome, BiomeInfo, Detail, Root, Season, Species},
     ecology::MAX_RISE,
 };
 use game_sim::{
@@ -45,7 +45,6 @@ struct Parcel {
     seed: u32,
     rows: Vec<f32>,
     roots: Vec<Root>,
-    edge_colors: [[f32; 3]; 8],
 }
 
 impl Parcel {
@@ -112,64 +111,6 @@ impl Parcel {
             u - u.signum() * along_edge * a,
             v - v.signum() * across_edge * b,
         ]
-    }
-
-    fn local_edge_colors(
-        &mut self,
-        ctx: &PitRoomContext,
-        layout: &PitRoomLayout,
-        terrain: &RoomTerrain,
-        coast: &distributed_game_world::water::coast::Coast,
-    ) {
-        let [u, v] = [self.length * 0.5, self.width * 0.5];
-        let positions: Vec<_> = [
-            [-u, -v],
-            [0., -v],
-            [u, -v],
-            [u, 0.],
-            [u, v],
-            [0., v],
-            [-u, v],
-            [-u, 0.],
-        ]
-        .into_iter()
-        .flat_map(|[a, b]| {
-            let [x, z] = self.point(a, b);
-            [x, terrain.surface(x, z).expect("surveyed edge").0, z]
-        })
-        .collect();
-        let colors = super::coastal_soil(ctx, layout, &positions, coast);
-        self.edge_colors.copy_from_slice(colors.as_chunks::<3>().0);
-    }
-
-    fn edge_color(&self, u: f32, v: f32) -> [f32; 3] {
-        let a = (u / self.length + 0.5).clamp(0., 1.);
-        let b = (v / self.width + 0.5).clamp(0., 1.);
-        let interpolate = |first: usize, middle: usize, last: usize, t: f32| {
-            if t <= 0.5 {
-                mix_color(self.edge_colors[first], self.edge_colors[middle], 2. * t)
-            } else {
-                mix_color(
-                    self.edge_colors[middle],
-                    self.edge_colors[last],
-                    2. * t - 1.,
-                )
-            }
-        };
-        let du = self.length * 0.5 - u.abs();
-        let dv = self.width * 0.5 - v.abs();
-        let side = if v < 0. {
-            interpolate(0, 1, 2, a)
-        } else {
-            interpolate(6, 5, 4, a)
-        };
-        let end = if u < 0. {
-            interpolate(0, 7, 6, b)
-        } else {
-            interpolate(2, 3, 4, b)
-        };
-        // Blend adjacent side samples independently at the rounded corners.
-        mix_color(end, side, du / (du + dv).max(0.001))
     }
 }
 
@@ -344,7 +285,6 @@ impl FieldPlan {
         let auto = explicit.is_none();
         let mut mask = unsafe_tiles(layout, terrain, sites, roads);
         let mut parcels = Vec::new();
-        let coast = game_sim::mobpit::drainage::coast(ctx.seed, (ctx.x, ctx.y));
         for i in 0..count {
             let key = grid::hash32(seed ^ (i as u32).wrapping_mul(0x9e3779b9));
             let Some(r) = choose_rect(&mask, key, anchor, auto) else {
@@ -361,9 +301,7 @@ impl FieldPlan {
                 seed: key,
                 rows: rows.rows,
                 roots: Vec::new(),
-                edge_colors: [[0.4; 3]; 8],
             };
-            parcel.local_edge_colors(ctx, layout, terrain, &coast);
             let mut roots = rows.roots;
             // Recover a few widely spaced seedlings within their original
             // species section. A repeated row can then develop a full leafy
@@ -434,8 +372,17 @@ impl FieldPlan {
         }
     }
 
-    /// The field's cached crowns and geometry remain in the ordinary cover
-    /// draw. Dynamic fire, season and soil pigments use the same scar sample.
+    /// The dug earth, but for what a charge has thrown out.
+    pub(crate) fn tilth(&self, terrain: &RoomTerrain, dug_out: impl Fn([f32; 2]) -> bool) -> Tilth {
+        let mut tilth = Tilth::default();
+        for parcel in &self.parcels {
+            parcel.earth(terrain, &dug_out, &mut tilth);
+        }
+        tilth
+    }
+
+    /// The crops remain in the ordinary cover draw. Fire and season use the
+    /// same scar sample.
     pub(crate) fn append(
         &self,
         mesh: &mut Cover,
@@ -446,7 +393,6 @@ impl FieldPlan {
         cover: &mut Catalogue,
     ) {
         for parcel in &self.parcels {
-            parcel.soil(mesh, terrain, detail, scars, cover);
             parcel.crops(mesh, detail, season, scars, cover);
             parcel.fringe(mesh, terrain, detail, season, scars, cover);
         }
@@ -457,133 +403,83 @@ fn mix_color(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t.clamp(0., 1.))
 }
 
+/// The dug earth of a room's fields, for the material of the ground.
+#[derive(Default)]
+pub(crate) struct Tilth {
+    pub positions: Vec<f32>,
+    pub normals: Vec<f32>,
+    /// Its pigment, and how much of it shows over that of the ground around it.
+    pub pigments: Vec<[f32; 4]>,
+    pub indices: Vec<u32>,
+}
+
 impl Parcel {
-    fn soil_color(&self, u: f32, v: f32, scar: f32) -> [f32; 3] {
-        // Cool dark humus, churned aggregate and compressed treadways
-        // differ in pigment and grain size. Natural patch noise crosses
-        // rows while the raised furrows retain their own soft relief bands.
-        let moist = botany::pigment(0x31291f).map(f32::sqrt);
-        let dry = botany::pigment(0x584a34).map(f32::sqrt);
-        let ridge = botany::pigment(0x62513e).map(f32::sqrt);
-        let lane = botany::pigment(0x716451).map(f32::sqrt);
-        let soot = botany::pigment(0x271f1a).map(f32::sqrt);
-        let fine = self.noise(u, v, 8.5, 0x1953);
+    // Cool dark humus, churned crumbs and the trodden way between the rows.
+    // The finer grain is the ground material's own.
+    fn pigment(&self, u: f32, v: f32) -> [f32; 3] {
+        let moist = [0.150, 0.104, 0.068];
+        let dry = [0.262, 0.190, 0.126];
+        let lane = [0.320, 0.246, 0.172];
         let patch = self.noise(u, v, 1.2, 0xba9);
         let churn = self.noise(u, v, 3.6, 0xfcd);
-        let distance = self
-            .rows
-            .iter()
-            .map(|a| (a - v).abs())
-            .fold(f32::INFINITY, f32::min);
-        let packed = ((distance - 0.29) / 0.19)
-            .clamp(0., 1.)
-            .max((0.46 - (self.length * 0.5 - u.abs())) / 0.46);
+        let between = self.rows.iter().map(|a| (a - v).abs());
+        let packed = ((between.fold(f32::INFINITY, f32::min) - 0.29) / 0.19).clamp(0., 1.);
         let base = mix_color(moist, dry, patch * 0.58 + churn * 0.42);
-        let raised = mix_color(base, ridge, self.ridge(v) * (0.30 + 0.48 * churn));
-        let color = mix_color(raised, lane, packed * (0.30 + 0.30 * patch))
-            .map(|c| c * (0.72 + 0.48 * fine));
-        let margin = (self.margin(u, v) / 0.43).clamp(0., 1.);
-        let fade = margin * margin * (3. - 2. * margin);
-        let color = mix_color(self.edge_color(u, v), color, fade);
-        mix_color(color, soot, scar * 0.84 * fade)
+        let raised = mix_color(base, dry, self.ridge(v) * (0.30 + 0.48 * churn));
+        mix_color(raised, lane, packed * (0.30 + 0.30 * patch))
     }
 
-    fn soil_vertex(mesh: &mut Cover, pos: [f32; 3], color: [f32; 3], uv: [f32; 2]) {
-        mesh.positions.extend(pos);
-        mesh.colors.extend(color);
-        mesh.wind.extend([0., 0.]);
-        mesh.organs.push(Organ::Tissue);
-        mesh.maps.push(PlantTexture::Surface);
-        mesh.texcoords.extend(uv);
-    }
-
-    fn soil(
-        &self,
-        mesh: &mut Cover,
-        terrain: &RoomTerrain,
-        detail: Detail,
-        scars: &CoverScars,
-        cover: &mut Catalogue,
-    ) {
-        let (along_step, across_step) = if detail >= Detail::Mid {
-            (0.42, 0.14)
-        } else {
-            (0.85, 0.28)
+    fn earth(&self, terrain: &RoomTerrain, dug_out: &impl Fn([f32; 2]) -> bool, to: &mut Tilth) {
+        let cols = (self.length / 0.16).ceil() as usize;
+        let rows = (self.width / 0.07).ceil() as usize;
+        let start = to.positions.len() as u32 / 3;
+        let at = |u: f32, v: f32| {
+            let [a, b] = self.irregular_edge(u, v);
+            let mut p = self.surface(terrain, a, b);
+            let crumbs = self.noise(a, b, 9., 0x1953) - 0.5;
+            // The rim dips below the turf, so no edge stands above it.
+            let rim = 1. - self.edge(u, v);
+            p[1] += 0.016 * crumbs * (1. - rim) - 0.05 * rim * rim;
+            p
         };
-        let cols = (self.length / along_step).ceil() as usize;
-        let rows = (self.width / across_step).ceil() as usize;
-        let at = |i: usize, j: usize| {
-            [
-                self.length * (i as f32 / cols as f32 - 0.5),
-                self.width * (j as f32 / rows as f32 - 0.5),
-            ]
-        };
-        for j in 0..rows {
-            for i in 0..cols {
-                let quad = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
-                let mut foot = [[0.; 2]; 4];
-                let start = mesh.positions.len() as u32 / 3;
-                for (k, [u, v]) in quad.into_iter().enumerate() {
-                    let [a, b] = self.irregular_edge(u, v);
-                    let [x, z] = self.point(a, b);
-                    foot[k] = [x, z];
-                    let h = terrain.surface(x, z).expect("surveyed parcel floor").0;
-                    let ridge = self.ridge(b) * (0.62 + 0.38 * self.noise(a, b, 3.2, 0x177));
-                    let pos = [x, h + 0.018 + self.edge(u, v) * (0.014 + ridge * 0.051), z];
-                    let scar = scars.at([x, z]).char;
-                    let color = self.soil_color(u, v, scar);
-                    Self::soil_vertex(
-                        mesh,
-                        pos,
-                        color,
-                        [[0., 0.], [1., 0.], [1., 1.], [0., 1.]][k],
-                    );
-                }
-                cover.anchor(mesh.maps.len(), &foot);
-                mesh.indices
-                    .extend([start, start + 2, start + 1, start, start + 3, start + 2]);
+        for j in 0..=rows {
+            for i in 0..=cols {
+                let u = self.length * (i as f32 / cols as f32 - 0.5);
+                let v = self.width * (j as f32 / rows as f32 - 0.5);
+                let p = at(u, v);
+                // Reach inwards at the edges: outside there is no survey.
+                let side = |t: f32, half: f32| if t > half - 0.04 { -0.04 } else { 0.04 };
+                let [du, dv] = [side(u, self.length * 0.5), side(v, self.width * 0.5)];
+                let [a, b] = [at(u + du, v), at(u, v + dv)].map(|q| {
+                    let d: [f32; 3] = std::array::from_fn(|k| q[k] - p[k]);
+                    d
+                });
+                let up = [
+                    a[1] * b[2] - a[2] * b[1],
+                    a[2] * b[0] - a[0] * b[2],
+                    a[0] * b[1] - a[1] * b[0],
+                ];
+                let long = up.map(|v| v * v).iter().sum::<f32>().sqrt() * up[1].signum();
+                to.normals.extend(up.map(|v| v / long));
+                let margin = (self.margin(u, v) / 0.43).clamp(0., 1.);
+                let [r, g, b] = self.pigment(u, v);
+                to.pigments
+                    .push([r, g, b, margin * margin * (3. - 2. * margin)]);
+                to.positions.extend(p);
             }
         }
-        if detail >= Detail::Near {
-            // A few angular low aggregates break up the smooth furrow
-            // silhouettes. They follow the surveyed bed, stay in the
-            // narrow side of a furrow and never approach the food crowns.
-            let count = (self.length * self.width * 4.).round().min(100.) as u32;
-            for i in 0..count {
-                let seed = grid::hash32(self.seed ^ i.wrapping_mul(0x91a97));
-                let random = |salt| grid::unit(seed ^ salt);
-                let u = (random(0x37) - 0.5) * (self.length - 0.7);
-                let v = (random(0x935) - 0.5) * (self.width - 0.7);
-                if self.ridge(v) > 0.12 || self.rows.iter().any(|a| (a - v).abs() < 0.22) {
-                    continue;
-                }
-                let radius = 0.035 + 0.045 * random(0x299);
-                let height = 0.010 + 0.017 * random(0xba3);
-                let mid = self.surface(terrain, u, v);
-                let scar = scars.at([mid[0], mid[2]]).char;
-                let color = self
-                    .soil_color(u, v, scar)
-                    .map(|c| c * (0.82 + 0.23 * random(0xea5)));
-                let angle = random(0x28) * std::f32::consts::TAU;
-                let ring = std::array::from_fn::<_, 5, _>(|j| {
-                    let phase = angle + j as f32 * std::f32::consts::TAU / 5.;
-                    let r = radius * (0.65 + 0.35 * random((j as u32 + 1) * 0x371));
-                    self.surface(terrain, u + r * phase.cos(), v + r * phase.sin())
+        let wide = cols as u32 + 1;
+        for j in 0..rows as u32 {
+            for i in 0..cols as u32 {
+                let quad = [0, 1, wide + 1, wide].map(|k| start + j * wide + i + k);
+                let gone = quad.iter().any(|&k| {
+                    let p = 3 * k as usize;
+                    dug_out([to.positions[p], to.positions[p + 2]])
                 });
-                let top = [mid[0], mid[1] + height, mid[2]];
-                for j in 0..ring.len() {
-                    let start = mesh.positions.len() as u32 / 3;
-                    let tone = color.map(|c| c * (0.78 + 0.32 * random((j as u32 + 1) * 0x8e1)));
-                    for (pos, uv) in [
-                        (ring[j], [0., 0.]),
-                        (top, [0.5, 1.]),
-                        (ring[(j + 1) % ring.len()], [1., 0.]),
-                    ] {
-                        Self::soil_vertex(mesh, pos, tone, uv);
-                    }
-                    mesh.indices.extend([start, start + 1, start + 2]);
+                if !gone {
+                    let [a, b, c, d] = quad;
+                    to.indices.extend([a, c, b, a, d, c]);
                 }
-                cover.anchor(mesh.maps.len(), &[[mid[0], mid[2]]]);
             }
         }
     }
@@ -597,7 +493,7 @@ impl Parcel {
         cover: &mut Catalogue,
     ) {
         let allotment = match detail {
-            Detail::Near | Detail::Macro => 11_300,
+            Detail::Near | Detail::Macro => 48_000,
             Detail::Mid => 7_000,
             _ => 3_000,
         };
@@ -639,32 +535,14 @@ impl Parcel {
             } else {
                 apply_damage(&mut root, (1. - scar.char * 1.35).max(0.), scar);
             }
-            let leafy = matches!(
-                root.species.info().recipe,
-                botany::Recipe::Root
-                    | botany::Recipe::Rosette
-                    | botany::Recipe::Cabbage
-                    | botany::Recipe::Broadleaf
-                    | botany::Recipe::Fruit
-            );
-            let level = if detail >= Detail::Near && leafy && i.is_multiple_of(3) {
-                Detail::Near
-            } else if detail >= Detail::Near && (leafy || i.is_multiple_of(4)) {
-                Detail::Mid
-            } else if detail >= Detail::Mid {
-                Detail::Far
-            } else {
-                Detail::Stand
-            };
-            let remaining = (self.roots.len() - i).max(1);
-            let share = left / remaining;
-            let mut plant = botany::get_plant_data(&root, level);
-            if plant.triangle_count() > (share * 2).max(60) && level > Detail::Far {
-                plant = botany::get_plant_data(&root, Detail::Far);
-            }
-            if plant.triangle_count() > (share * 2).max(60) && level != Detail::Stand {
-                plant = botany::get_plant_data(&root, Detail::Stand);
-            }
+            // A plant that takes far more than its share is drawn more simply.
+            let share = (2 * left / (self.roots.len() - i)).max(60);
+            let plant = [Detail::Near, Detail::Mid, Detail::Far, Detail::Stand]
+                .into_iter()
+                .filter(|&level| level <= detail)
+                .map(|level| botany::get_plant_data(&root, level))
+                .find(|plant| plant.triangle_count() <= share)
+                .unwrap_or_else(|| botany::get_plant_data(&root, Detail::Stand));
             if plant.triangle_count() <= left {
                 left -= plant.triangle_count();
                 mesh.append(plant);
@@ -730,6 +608,7 @@ impl Parcel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use distributed_game_world::botany::Organ;
     use game_sim::mobpit::{pit_room, terrain, DEFAULT_SEED, MAX_ROOM};
 
     fn fixture(
@@ -800,6 +679,10 @@ mod tests {
         assert!(before.as_chunks::<3>().0.iter().any(near));
         assert!(room.excavate([x, y, bed.surface(x, y).unwrap().0]));
         let after = field(&mut cover, &room);
+        let whole = plan.tilth(&bed, |_| false);
+        let torn = plan.tilth(&bed, |[x, y]| room.cuts().disturbed(x, y));
+        assert_eq!(whole.positions, torn.positions);
+        assert!(!torn.indices.is_empty() && torn.indices.len() < whole.indices.len());
         assert!(!after.as_chunks::<3>().0.iter().any(near));
         assert!(!after.is_empty() && after.len() < before.len());
     }
@@ -824,14 +707,8 @@ mod tests {
             for (parcel, other) in plan.parcels.iter().zip(&again.parcels) {
                 assert_eq!(parcel.center, other.center);
                 assert_eq!(parcel.roots, other.roots);
-                let mut soil = Cover::default();
-                parcel.soil(
-                    &mut soil,
-                    &bed,
-                    Detail::Near,
-                    &CoverScars::default(),
-                    &mut Catalogue::default(),
-                );
+                let mut soil = Tilth::default();
+                parcel.earth(&bed, &|_| false, &mut soil);
                 // Each soil edge remains inside its reserved rectangle but
                 // gently changes position between sampled spade strokes.
                 let edge = parcel.width * 0.5;
@@ -843,16 +720,27 @@ mod tests {
                 let low = offsets.iter().copied().fold(f32::INFINITY, f32::min);
                 let high = offsets.iter().copied().fold(f32::NEG_INFINITY, f32::max);
                 assert!(high - low > 0.005);
-                assert!(soil
-                    .colors
-                    .as_chunks::<3>()
-                    .0
-                    .windows(2)
-                    .any(|p| p[0] != p[1]));
+                // Nothing in it is green: the ground material grows turf on that.
+                assert!(soil.pigments.iter().all(|[r, g, _, _]| *g < 0.81 * r));
+                assert!(soil.normals.as_chunks::<3>().0.iter().all(|n| n[1] > 0.5));
+                let upright = |t: &[u32; 3]| {
+                    let at = soil.positions.as_chunks::<3>().0;
+                    let [a, b, c] = t.map(|i| at[i as usize]);
+                    (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]) > 0.
+                };
+                assert!(soil.indices.as_chunks::<3>().0.iter().all(upright));
 
-                for &[px, h, pz] in soil.positions.as_chunks::<3>().0 {
+                for (&[px, h, pz], [.., own]) in
+                    soil.positions.as_chunks::<3>().0.iter().zip(&soil.pigments)
+                {
                     let floor = bed.surface(px, pz).unwrap().0;
-                    assert!(floor >= DRY && (h - floor) > 0.015 && h - floor <= 0.085);
+                    assert!(floor >= DRY && h - floor <= 0.095);
+                    // It lies above the ground wherever its own colour shows.
+                    assert!(if *own > 0.5 {
+                        h - floor > 0.015
+                    } else {
+                        h - floor > -0.04
+                    });
                     assert!(!reserved(&layout, px, pz));
                     assert!(!roads.covers([px, pz]));
                     assert!(sites.ruin.is_none_or(|r| r.clear([px, pz], 0.35)));
@@ -911,7 +799,7 @@ mod tests {
                     .chain(&mesh.colors)
                     .all(|v| v.is_finite()));
                 assert!(mesh.indices.iter().all(|i| (*i as usize) < mesh.maps.len()));
-                assert!(mesh.triangle_count() < 42_000);
+                assert!(mesh.triangle_count() < 3 * 48_360);
                 if !plan.parcels.is_empty() {
                     assert!(mesh.organs.contains(&Organ::Stem));
                 }
