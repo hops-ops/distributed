@@ -190,22 +190,55 @@ pub(crate) fn parts(plan: &Plan) -> BTreeMap<Place, Area> {
     all
 }
 
-/// One or two of them that are drawn together.
-pub(crate) type Pair = Vec<(Place, Area)>;
+/// How many stones and how much of a room (m, both ways together) are drawn as one.
+/// A frame has time to make that many anew.
+const MANY: usize = 250;
+const WIDE: f32 = 12.;
+/// A room with fewer stones is not worth four quarters.
+const FEW: usize = 1500;
 
-/// Those in each quarter of the room, and apart from them those that light goes
-/// through.
-pub(crate) fn quarters(plan: &Plan) -> Vec<Vec<Pair>> {
-    let mut quarters = BTreeMap::<_, Vec<_>>::new();
-    let places = Vec::from_iter(parts(plan));
-    // Two lattice sections fit the repair budget of one frame. Keep
-    // their independent mortar masks but upload their faces together.
-    let alike = places.chunk_by(|a, b| a.0 .0 == b.0 .0);
-    for pair in alike.flat_map(|alike| alike.chunks(2)) {
-        let [lo, hi] = pair.iter().fold(pair[0].1, |all, p| around(all, p.1));
-        let side = [0, 1].map(|k| lo[k] + hi[k] > 0.);
-        let quarter = quarters.entry((pair[0].0 .0 == CLEAR, side));
-        quarter.or_default().push(pair.to_vec());
+/// Parts that are drawn as one.
+pub(crate) struct Group {
+    pub places: Vec<Place>,
+    pub area: Area,
+    seats: usize,
+}
+
+/// Those in each quarter of the room if there are many, and apart from them those that light goes
+/// through. Each draw costs the same however small it is, so parts beside each other
+/// are put together.
+pub(crate) fn quarters(plan: &Plan) -> Vec<Vec<Group>> {
+    let mut seats = BTreeMap::<Place, usize>::new();
+    for seat in &plan.seats {
+        *seats.entry(part_of(plan, seat)).or_default() += 1;
+    }
+    let mut quarters = BTreeMap::<_, Vec<Group>>::new();
+    for (place, area) in parts(plan) {
+        let seats = seats.get(&place).copied().unwrap_or(0);
+        let [lo, hi] = area;
+        let side = [0, 1].map(|k| plan.seats.len() > FEW && lo[k] + hi[k] > 0.);
+        let quarter = quarters.entry((place.0 == CLEAR, side)).or_default();
+        let beside = quarter.iter_mut().find(|group| {
+            let [from, to] = group.area;
+            let meets = |k: usize| lo[k] <= to[k] + 0.1 && from[k] <= hi[k] + 0.1;
+            let [from, to] = around(group.area, area);
+            meets(0)
+                && meets(1)
+                && group.seats + seats <= MANY
+                && to[0] - from[0] + to[1] - from[1] <= WIDE
+        });
+        if let Some(group) = beside {
+            group.places.push(place);
+            group.area = around(group.area, area);
+            group.seats += seats;
+        } else {
+            let places = vec![place];
+            quarter.push(Group {
+                places,
+                area,
+                seats,
+            });
+        }
     }
     quarters.into_values().collect()
 }
@@ -1464,12 +1497,32 @@ mod tests {
 
     #[test]
     fn each_part_is_in_one_quarter() {
-        let plan = plan();
+        let plan = Building::Castle.plan(3, Frame::level([-4., -4., 0.]));
         let quarters = quarters(&plan);
         assert!(quarters.len() > 1);
-        let mut all: Vec<_> = quarters.into_iter().flatten().flatten().collect();
-        all.sort_unstable_by_key(|part| part.0);
-        assert_eq!(all, Vec::from_iter(parts(&plan)));
+        let places = quarters.into_iter().flatten().flat_map(|g| g.places);
+        let mut all = Vec::from_iter(places);
+        all.sort_unstable();
+        assert_eq!(all, Vec::from_iter(parts(&plan).into_keys()));
+    }
+
+    #[test]
+    fn walls_around_a_room_take_few_draws_and_none_reaches_across_it() {
+        use game_sim::mobpit::{boundary, pit_room, PitRoomContext};
+        let ctx = PitRoomContext {
+            seed: 7,
+            x: 1,
+            y: 1,
+        };
+        let fenced = boundary::fenced(&ctx, pit_room(&ctx).open);
+        let mut plan = None;
+        boundary::join(&ctx, fenced, boundary::half, &mut plan);
+        let plan = plan.unwrap();
+        let groups = Vec::from_iter(quarters(&plan).into_iter().flatten());
+        assert!(parts(&plan).len() > 60 && groups.len() < 16);
+        for Group { area: [lo, hi], .. } in groups {
+            assert!(hi[0] - lo[0] + hi[1] - lo[1] <= WIDE);
+        }
     }
 
     #[test]

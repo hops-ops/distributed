@@ -1,7 +1,14 @@
 //! The Kestrel Sound airfield is one Mob Pit authority. At cruise speed
 //! a normal doorway would need to move ownership twice a second. Here the
-//! apron, all three strips, the mountains and their airspace share one clock.
+//! apron, the western passage, the mountains and their airspace share one clock.
+mod attitude;
+use attitude::Axes;
+mod contact;
+mod cruise;
+pub use cruise::cruise;
 mod dynamics;
+mod wind;
+pub use wind::Wind;
 pub mod islands;
 pub use dynamics::returning;
 
@@ -18,13 +25,24 @@ pub const POSITION: FieldType = FieldType::F32;
 pub const ELEVATION: FieldType = FieldType::quant_centered(1024., 22);
 pub const VELOCITY: FieldType = FieldType::quant_centered(128., 15);
 pub const LIMIT: f32 = 3170.;
+/// A straight air corridor with a turning area at each end. Keep the
+/// original north, south and east boundaries and extend only to the west.
+pub const PASSAGE: f32 = islands::EXTENSION;
+pub fn in_chart(x: f32, y: f32) -> bool {
+    x > -PASSAGE - LIMIT && x < LIMIT && y.abs() < LIMIT
+}
 // Even at maximum speed, leave room for the automatic turn at the chart edge.
 pub const TURN_BACK: f32 = LIMIT - 340.;
 pub const CEILING: f32 = 560.;
 pub const HOLD: u8 = 12;
-pub const BOARD: u8 = 63;
+pub const BOARD: u8 = 78;
 pub const RESCUE: u8 = 100;
 pub const FULL: u8 = 240;
+/// Longitudinal station of the tricycle gear. Leave the rear doorpost and
+/// step unobstructed for the pilot passing between the wheel and door.
+pub const MAIN_AXLE: f32 = -1.12;
+/// Mast station, height above the skids and blade tip radius.
+pub const HUB: [f32; 3] = [-0.18, 3.16, 5.19];
 pub const LIFTOFF: f32 = 17.;
 pub const STALL: f32 = 13.5;
 pub const COUNT: usize = 4;
@@ -80,8 +98,8 @@ impl Kind {
                 [-4.1, -0.94, 0.28],
                 [-4.1, 1.67, 0.25],
                 [-4.1, -1.67, 0.25],
-                [-0.53, 1.14, 0.24],
-                [-0.53, -1.14, 0.24],
+                [MAIN_AXLE, 1.14, 0.24],
+                [MAIN_AXLE, -1.14, 0.24],
             ],
         }
     }
@@ -177,6 +195,43 @@ pub enum Phase {
     Wreck,
 }
 
+/// Once seated, the word that held the approach offset carries the mechanical
+/// state instead. This is part of each prediction checkpoint, including during
+/// an engine-out glide. No local timer or frame rate enters the simulation.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Systems {
+    /// Engine speed, independent of the freewheeling rotor or propeller.
+    pub drive: u8,
+    pub damage: u8,
+    /// Decaying contact impulse for gear, cockpit, smoke and impact sound.
+    pub impact: u8,
+    /// Flow separation on the wing, in 127ths.
+    pub stall: u8,
+    pub cut: bool,
+}
+
+impl Systems {
+    fn packed(self) -> u32 {
+        u32::from_le_bytes([
+            self.drive,
+            self.damage,
+            self.impact,
+            self.stall.min(127) | (u8::from(self.cut) << 7),
+        ])
+    }
+
+    fn read(word: u32) -> Self {
+        let [drive, damage, impact, flow] = word.to_le_bytes();
+        Self {
+            drive,
+            damage,
+            impact,
+            stall: flow & 127,
+            cut: flow & 128 != 0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Pilot {
     pub slot: u8,
@@ -189,8 +244,12 @@ pub struct Pilot {
     /// Positive is starboard wing down.
     pub bank: f32,
     pub turn: f32,
+    /// Actual lateral and longitudinal stick deflections in sevenths of full travel.
+    /// Present during free rotation. Landing restores the door timer.
+    pub surfaces: Option<[i8; 2]>,
     /// Actual foot position at the start of the boarding animation.
     pub approach: [f32; 2],
+    pub systems: Systems,
 }
 
 fn signed(v: f32, scale: f32) -> u32 {
@@ -204,19 +263,37 @@ fn unpack(v: u32, scale: f32) -> [f32; 2] {
 }
 
 impl Pilot {
+    // A running pilot cannot operate the door in flight. Slots 0..=12
+    // count the held interaction on the ground. The other 225 combinations
+    // carry both control surfaces, including their return through neutral.
+    fn controls_byte(self) -> u8 {
+        if self.phase == Phase::Running {
+            if let Some([roll, pull]) = self.surfaces {
+                let encode = |v: i8| (v.clamp(-7, 7) + 7) as u8;
+                return 16 + encode(roll) * 15 + encode(pull);
+            }
+        }
+        self.ticks
+    }
+
     /// Four delta-coded words in the player view. No flight fields enter
     /// doorway tickets, and a walker ordinarily sends four unchanged zeros.
     pub fn words(self) -> [u32; 4] {
         [
             u32::from_le_bytes([
                 self.slot | (self.phase as u8) << 4,
-                self.ticks,
+                self.controls_byte(),
                 self.rpm,
                 self.power,
             ]),
-            pair(self.pitch, self.bank, 16384.),
+            // Pitch stays within a quadrant. Bank, like heading, must
+            // cover the entire circle without saturating the signed half.
+            signed(self.pitch, 16384.) | (signed(self.bank, 10000.) << 16),
             pair(self.yaw, self.turn, 10000.),
-            pair(self.approach[0], self.approach[1], 4096.),
+            match self.phase {
+                Phase::Boarding | Phase::Exiting => pair(self.approach[0], self.approach[1], 4096.),
+                _ => self.systems.packed(),
+            },
         ]
     }
     pub fn read([motor, tilt, course, entry]: [u32; 4]) -> Self {
@@ -234,19 +311,30 @@ impl Pilot {
         if usize::from(slot) > COUNT || (slot == 0) != (phase == Phase::Walk) {
             return Self::default();
         }
-        let [pitch, bank] = unpack(tilt, 16384.);
+        let pitch = f32::from(tilt as i16) / 16384.;
+        let bank = f32::from((tilt >> 16) as i16) / 10000.;
+        let surfaces = (phase == Phase::Running && (16..=240).contains(&ticks)).then(|| {
+            let axes = ticks - 16;
+            [(axes / 15) as i8 - 7, (axes % 15) as i8 - 7]
+        });
         let [yaw, turn] = unpack(course, 10000.);
+        let (approach, systems) = match phase {
+            Phase::Boarding | Phase::Exiting => (unpack(entry, 4096.), Systems::default()),
+            _ => ([0.; 2], Systems::read(entry)),
+        };
         Self {
             slot,
             phase,
-            ticks,
+            ticks: if surfaces.is_some() { 0 } else { ticks },
+            surfaces,
             rpm,
             power,
             pitch,
             bank,
             yaw,
             turn,
-            approach: unpack(entry, 4096.),
+            approach,
+            systems,
         }
     }
     pub fn vehicle(self, s: PitState) -> Option<Stand> {
@@ -344,7 +432,7 @@ pub fn nearby(s: PitState, stands: &[Stand]) -> Option<Stand> {
     }
     stands.iter().copied().find(|v| {
         let [x, y] = v.step();
-        (s.x - x) * (s.x - x) + (s.y - y) * (s.y - y) < 1.16 * 1.16 && (s.z - v.z).abs() < 0.72
+        (s.x - x) * (s.x - x) + (s.y - y) * (s.y - y) < 1. && (s.z - v.z).abs() < 0.72
     })
 }
 
@@ -359,8 +447,7 @@ fn walk(seed: u32, s: PitState, input: PitInput, stands: &[Stand]) -> PitState {
         let z = islands::terrain(seed, x, y);
         z > islands::SEA + 0.08
             && z < s.z + 0.32
-            && x.abs() < LIMIT
-            && y.abs() < LIMIT
+            && in_chart(x, y)
             && !islands::solid(seed, x, y, s.z, 0.45)
             && !stands.iter().any(|v| v.blocks(x, y, s.z))
     };
@@ -496,11 +583,20 @@ fn advance(
                     p.phase = Phase::Running;
                 }
             } else {
+                // The starter and fuel shutoff are different controls. Neither
+                // can release the seat. A damaged engine needs a ground stop.
+                if input.jump() && !s.grounded() {
+                    p.systems.cut = true;
+                } else if start && p.systems.damage == 0 {
+                    p.systems.cut = false;
+                }
                 dynamics::fly(seed, stands, s, p, input);
             }
         }
         Phase::Stopping => {
             p.rpm = p.rpm.saturating_sub(5);
+            p.systems.drive = p.systems.drive.saturating_sub(8);
+            p.systems.impact = p.systems.impact.saturating_sub(5);
             if p.rpm == 0 {
                 if let Some([x, y]) = p.exit_point(seed, *s, stands) {
                     p.phase = Phase::Exiting;
@@ -539,6 +635,7 @@ fn advance(
             }
         }
         Phase::Wreck => {
+            contact::settle(seed, stands, s, p);
             p.ticks += 1;
             if p.ticks >= RESCUE {
                 change = Some(Change::Recover(p.slot));

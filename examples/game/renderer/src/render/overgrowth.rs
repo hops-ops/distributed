@@ -7,15 +7,15 @@ use distributed_game_world::{
 };
 use std::collections::BTreeSet;
 
-/// Edge of a patch, which is as high as the building, from where on its leaves are fewer and larger, and how much closer
+/// From how far away the leaves of a patch are fewer and larger, and how much closer
 /// one has to come for all of them (m).
-const EDGE: f32 = 4.;
-const FAR: f64 = 8.;
+const FAR: f64 = 6.;
 const BACK: f64 = 2.;
 
 #[derive(Default)]
 struct Patch {
-    middle: [f64; 2],
+    /// Its lowest and highest x and y. It is as high as the building.
+    area: [[f64; 2]; 2],
     /// Which joints of which creeper.
     joints: BTreeMap<usize, Vec<u32>>,
     weeds: Vec<Weed>,
@@ -31,9 +31,9 @@ pub(super) struct Overgrowth {
     season: Season,
 }
 
-/// How many creepers grow on something, how many joints each of them has, and how well
-/// it is kept.
-pub(super) type Habit = (usize, usize, f32);
+/// How many creepers grow on something, how many joints each of them has, how well it is
+/// kept, and the edge of a patch (m): the less there is in one, the larger they are.
+pub(super) type Habit = (usize, usize, f32, f32);
 
 /// The same for a wall between two rooms, in the biomes where something climbs.
 pub(super) fn on_wall(biome: u8, key: u32) -> Option<Habit> {
@@ -42,15 +42,15 @@ pub(super) fn on_wall(biome: u8, key: u32) -> Option<Habit> {
         3 => 30,
         _ => 0,
     };
-    (key % 100 < part).then_some((1, 400, 0.2))
+    (key % 100 < part).then_some((1, 400, 0.2, 14.))
 }
 
 pub(super) fn habit(what: Building) -> Option<Habit> {
     match what {
-        Building::Castle => Some((6, 3000, 0.)),
-        Building::Wall => Some((1, 2200, 0.)),
-        Building::Workshop => Some((2, 2600, 0.04)),
-        Building::Cottage => Some((1, 2200, 0.12)),
+        Building::Castle => Some((6, 3000, 0., 4.)),
+        Building::Wall => Some((1, 2200, 0., 4.)),
+        Building::Workshop => Some((2, 2600, 0.04, 4.)),
+        Building::Cottage => Some((1, 2200, 0.12, 4.)),
         // These are looked after, and walls between rooms have their own.
         Building::House
         | Building::Shop
@@ -65,7 +65,7 @@ impl Overgrowth {
     /// all in the room.
     pub fn grow(
         &mut self,
-        (count, joints, kept): Habit,
+        (count, joints, kept, edge): Habit,
         plan: &Plan,
         first: u16,
         key: u32,
@@ -81,7 +81,7 @@ impl Overgrowth {
             joints
         }));
         let mut patches: BTreeMap<[i32; 2], Patch> = BTreeMap::new();
-        let place = |[x, y, _]: V3| [x, y].map(|v| (v / EDGE).floor() as i32);
+        let place = |[x, y, _]: V3| [x, y].map(|v| (v / edge).floor() as i32);
         for (creeper, joints) in self.creepers.iter().enumerate().skip(before) {
             for (i, joint) in joints.iter().enumerate() {
                 let patch = patches.entry(place(joint.at)).or_default();
@@ -94,7 +94,7 @@ impl Overgrowth {
             patch.weeds.push(weed);
         }
         for (at, patch) in &mut patches {
-            patch.middle = at.map(|v| (f64::from(v) + 0.5) * f64::from(EDGE));
+            patch.area = [0, 1].map(|end| at.map(|v| f64::from(v + end) * f64::from(edge)));
             patch.stale = true;
         }
         self.patches.extend(patches.into_values());
@@ -130,8 +130,9 @@ impl Overgrowth {
         for patch in &mut self.patches {
             patch.stale |= turned && !patch.weeds.is_empty();
             let range = if patch.far { FAR - BACK } else { FAR };
-            let [x, z] = patch.middle;
-            let far = (x - eye.x).hypot(z - eye.z) > range;
+            let [lo, hi] = patch.area;
+            let beside = |k: usize, v: f64| (lo[k] - v).max(v - hi[k]).max(0.);
+            let far = beside(0, eye.x).hypot(beside(1, eye.z)) > range;
             patch.stale |= far != patch.far;
             patch.far = far;
         }

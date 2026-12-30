@@ -33,9 +33,9 @@ pub(super) struct Quarter {
 
 impl Quarter {
     pub fn all(plan: &Plan) -> Vec<Self> {
-        let part = |pair: stones::Pair| Part {
-            places: pair.iter().map(|p| p.0).collect(),
-            area: pair.iter().fold(pair[0].1, |all, p| around(all, p.1)),
+        let part = |group: stones::Group| Part {
+            places: group.places,
+            area: group.area,
             range: Range::Distant,
             surface: None,
             meshes: Default::default(),
@@ -43,8 +43,8 @@ impl Quarter {
             flat: None,
             old: true,
         };
-        let quarter = |pairs: Vec<_>| {
-            let parts: Vec<_> = pairs.into_iter().map(part).collect();
+        let quarter = |groups: Vec<_>| {
+            let parts: Vec<_> = groups.into_iter().map(part).collect();
             Self {
                 area: parts
                     .iter()

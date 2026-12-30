@@ -192,6 +192,20 @@ pub fn flight_step_fields(
     crate::step::airfield::predict(state, input, reports, seed).map_err(JsValue::from_str)
 }
 
+/// Request control deflections for an airborne channel crossing.
+///
+/// # Errors
+/// Rejects a malformed state or waypoint.
+#[wasm_bindgen(js_name = flightCruise)]
+pub fn flight_cruise(
+    state: &[f64],
+    seed: u32,
+    destination: &[f64],
+    engage: bool,
+) -> Result<Vec<f64>, JsValue> {
+    crate::step::airfield::cruise(state, seed, destination, engage).map_err(JsValue::from_str)
+}
+
 /// Read the door, height and return-to-field indicators from the simulation.
 ///
 /// # Errors
@@ -410,7 +424,10 @@ impl PitRenderer {
         // The first sample has no previous camera target. Easing from the
         // room origin would send the eye through the bed and props during
         // a cold join or device recovery. Adjacent handoffs keep momentum.
-        if inner.first_person || inner.snap_follow {
+        // Rescue changes locations in one tick, sometimes by 16 km.
+        // Forget the chase target before returning control on the apron.
+        let rescue = inner.airfield.as_ref().is_some_and(|f| f.rescue.snap());
+        if inner.first_person || inner.snap_follow || rescue {
             inner.follow = at;
             inner.snap_follow = false;
         } else {
@@ -470,6 +487,16 @@ impl PitRenderer {
             env.weather = phase;
         } else if let Some(grid) = &mut inner.grid {
             grid.weather = phase;
+        }
+    }
+
+    /// These presentation choices never enter the flight commands.
+    #[wasm_bindgen(js_name = setFlightView)]
+    pub fn set_flight_view(&self, dusk: bool, rear: bool, blur: bool) {
+        if let Some(field) = &mut self.inner.borrow_mut().airfield {
+            field.dusk = dusk;
+            field.rear = rear;
+            field.blur = blur;
         }
     }
 
@@ -894,7 +921,7 @@ impl PitRenderer {
         };
         let right = camera.quaternion * Vector3::new(1., 0., 0.);
         if let Some(field) = &inner.airfield {
-            return field.sound(camera.position, right, inner.first_person);
+            return field.sound(camera.position, right, inner.first_person && !field.rear);
         }
         let Some(env) = &inner.environment else {
             return vec![0.; crate::audio_layout::FRAME_LEN];
@@ -2396,9 +2423,13 @@ impl Inner {
             orbit_distance: 20.0,
             ..RendererConfig::default()
         };
-        let mut gpu = GpuApp::mount_with_pixel_limit(canvas, config, habitats.then_some(2_304_000))
-            .await
-            .map_err(|err| err.to_string())?;
+        let mut gpu = GpuApp::mount_with_pixel_limit(
+            canvas,
+            config,
+            (habitats || airfield).then_some(2_304_000),
+        )
+        .await
+        .map_err(|err| err.to_string())?;
         // The canvas first knows its device after configuration. Use the
         // shared SDK detector before creating any habitat materials.
         let software = software

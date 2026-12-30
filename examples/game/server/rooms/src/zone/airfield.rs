@@ -5,7 +5,7 @@ use super::*;
 use rooms::airfield::{self as sim, islands, Change, Phase, Stand, COUNT, HOME};
 
 const STAND_BASE: u32 = 920;
-pub(super) const RADIUS: f32 = sim::LIMIT * 3.;
+pub(super) const RADIUS: f32 = sim::PASSAGE + sim::LIMIT * 3.;
 
 #[derive(Debug, Clone, PartialEq, Replicated, Serialize, Deserialize)]
 #[replicated(kind = "aircraft", id = 10, global)]
@@ -155,7 +155,7 @@ impl Fleet {
     }
 
     fn landable(&self, seed: u32, x: f32, y: f32) -> bool {
-        if !(x.abs() < sim::LIMIT && y.abs() < sim::LIMIT) {
+        if !sim::in_chart(x, y) {
             return false;
         }
         let z = islands::terrain(seed, x, y);
@@ -171,13 +171,22 @@ impl Fleet {
         if self.0.iter().any(|v| v.blocks(x, y, z)) {
             return None;
         }
-        // If a different pilot has flown off with the only transport
-        // on an outlying island, reconnect at the terminal on foot.
+        // The terminal and both ends of runway 27 share one walkable
+        // field. The normal 160 m search misses even a typical rollout.
+        // Only extend the search to the paved parts of this field.
+        let at_port = |x: f32, y: f32| {
+            use islands::west::{COPPERCROSS, TERMINAL};
+            (COPPERCROSS[0]..=COPPERCROSS[2]).contains(&x)
+                && (COPPERCROSS[1]..=TERMINAL.center[1] - TERMINAL.half[1]).contains(&y)
+        };
+        // If another pilot took the last available aircraft, return
+        // on foot at Kestrel instead of stranding the player.
         if x.hypot(y) > 200.
-            && !self
-                .0
-                .iter()
-                .any(|v| !v.occupied && (v.x - x).hypot(v.y - y) < 160.)
+            && !self.0.iter().any(|v| {
+                !v.occupied
+                    && ((v.x - x).hypot(v.y - y) < 160.
+                        || (at_port(x, y) && at_port(v.x, v.y) && islands::paved(v.x, v.y)))
+            })
         {
             return None;
         }
@@ -274,6 +283,42 @@ mod tests {
     }
 
     #[test]
+    fn returning_from_the_market_walks_back_to_the_plane_after_room_sleep() {
+        use islands::west::{COPPERCROSS, DECK, TERMINAL};
+        let seed = rooms::DEFAULT_SEED;
+        let door = Parked {
+            principal: "Return".into(),
+            underground: false,
+            x: TERMINAL.center[0],
+            y: TERMINAL.center[1] - TERMINAL.half[1] - 2.,
+            hp: PLAYER_HP,
+            face: 0.,
+        };
+        let mut fleet = Fleet::default();
+        assert!(fleet.resume(seed, &door).is_none());
+        let [west, south, east, north] = COPPERCROSS;
+        // Normal rollout from the east, plus both ends of the 720 m strip.
+        for x in [-16162., east - 4., west + 4.] {
+            let mut parked = Fleet::default();
+            parked.0[1] = Stand {
+                x,
+                y: (south + north) * 0.5,
+                z: DECK,
+                heading: std::f32::consts::PI,
+                ..HOME[1]
+            };
+            fleet.restore(seed, parked.save(&BTreeMap::new()));
+            let at = fleet
+                .resume(seed, &door)
+                .expect("the runway is walkable from arrivals");
+            assert_eq!([at.x, at.y, at.z], [door.x, door.y, DECK]);
+            assert_eq!(fleet.0[1], parked.0[1]);
+            fleet.0[1].occupied = true;
+            assert!(fleet.resume(seed, &door).is_none());
+        }
+    }
+
+    #[test]
     fn competing_pilots_cannot_duplicate_an_aircraft_and_the_parked_position_survives_sleep() {
         let clock = ManualClock::new();
         let mut host = field(&clock);
@@ -328,7 +373,7 @@ mod tests {
             .instruments
             .is_empty());
         assert!(host.zone().fleet.as_ref().unwrap().0[1].occupied);
-        run(&mut host, 56, PitInput::INTERACT, 0, 0);
+        run(&mut host, i32::from(sim::BOARD), PitInput::INTERACT, 0, 0);
         let pilot = &host.zone().players[&ids[0]];
         assert_eq!(pilot.pilot.phase, Phase::Cold);
         let view = pilot.view().unwrap();
@@ -343,7 +388,13 @@ mod tests {
             stop.x > 30. && stop.grounded() && sim::speed(stop) < 0.1,
             "{stop:?}"
         );
-        run(&mut host, 120, PitInput::INTERACT, 0, 0);
+        run(
+            &mut host,
+            i32::from(sim::BOARD) + 64,
+            PitInput::INTERACT,
+            0,
+            0,
+        );
         let parked = host.zone().fleet.as_ref().unwrap().0[1];
         assert!(!parked.occupied);
         assert_eq!(parked.x, stop.x);

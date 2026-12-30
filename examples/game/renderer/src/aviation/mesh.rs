@@ -28,6 +28,8 @@ pub const BODY: Paint = Paint(0xdf561d, 18.);
 pub const LCD: Paint = Paint(0x1b2b32, 19.);
 pub const DIAL: f32 = 20.;
 pub const ENAMEL: Paint = Paint(0xf3f2ec, 26.);
+pub const TITANIUM: Paint = Paint(0x939699, 27.);
+pub const COMPASS: Paint = Paint(0x1b2b32, 28.);
 pub const LINING: Paint = Paint(0x535f66, 35.);
 pub const TRIM: Paint = Paint(0x424b50, 36.);
 pub const CREST: Paint = Paint(0xe5ba65, 37.);
@@ -200,6 +202,7 @@ impl Surface {
             '8' => "105061635414010110 145465685919080514",
             '9' => "6505061909 6414030110506168",
             'A' => "09306069 1555",
+            'B' => "09005061635404 5465685909",
             'C' => "601001081969",
             'E' => "60000969 0454",
             'F' => "600009 0454",
@@ -207,6 +210,7 @@ impl Surface {
             'I' => "0060 3039 0969",
             'K' => "0009 0560 2469",
             'L' => "000969",
+            'M' => "0900346069",
             'N' => "09006960",
             'O' => "105061685919080110",
             'P' => "09005061635404",
