@@ -772,6 +772,7 @@ impl Load {
         &mut self,
         server: &Server,
         frames: &mut Frames,
+        subscribers: usize,
         users: impl Iterator<Item = usize>,
     ) -> Result<Value, String> {
         let before = server.counts().await?;
@@ -790,11 +791,12 @@ impl Load {
         }
         loop {
             let after = server.counts().await?;
-            if now_ms() > after.last_read_at as f64 + QUIET_MS {
+            let executions = after.result_executions - before.result_executions;
+            if executions >= subscribers as u64 && now_ms() > after.last_read_at as f64 + QUIET_MS {
                 return Ok(json!({
                     "screenMs": screen_ms,
                     "settledMs": after.last_read_at as f64 - started,
-                    "resultExecutions": after.result_executions - before.result_executions,
+                    "resultExecutions": executions,
                 }));
             }
             tokio::time::sleep(POLL).await;
@@ -882,7 +884,10 @@ impl Load {
         }
         let lag = match self.lag_commits {
             0 => Value::Null,
-            _ => self.lag(server, frames, (1..).map(nth)).await?,
+            _ => {
+                self.lag(server, frames, subscribers, (1..).map(nth))
+                    .await?
+            }
         };
         Ok(json!({
             "connectMs": percentiles(connect),
