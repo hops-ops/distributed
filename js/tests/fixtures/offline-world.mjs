@@ -343,12 +343,11 @@ export class Page {
 			},
 			...options.replica
 		});
-		if (options.offline === false) return;
-		this.offline = new OfflineStore(
-			this.replica,
-			{ user: this.user, models: this.models, lifetimeMs: options.lifetimeMs ?? LIFETIME },
-			tab
-		);
+		if (options.offline !== false) this.openOffline(this.user, options.lifetimeMs);
+	}
+
+	openOffline(user, lifetimeMs = LIFETIME) {
+		this.offline = new OfflineStore(this.replica, { user, models: this.models, lifetimeMs }, this.tab);
 		this.offline.subscribe((state) => this.states.push(state));
 	}
 

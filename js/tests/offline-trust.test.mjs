@@ -236,6 +236,31 @@ test('rows of a session another tab switched are never saved under the old user'
 	assert.doesNotMatch(world.profile.rawText(), /ada|bob/);
 });
 
+test('rows are not saved under another name while the page has the old session', async () => {
+	const world = new World();
+	const page = world.open();
+	page.render('all');
+	await world.advance(SAVED);
+	// The application names the next user too early, and does so twice.
+	for (const attempt of ['first', 'second']) {
+		page.offline.destroy();
+		page.openOffline('bob');
+		await world.advance(SAVED);
+		assert.equal(page.state.reason, 'replaced', attempt);
+		assert.equal(world.copy.user, 'ada', attempt);
+	}
+	// With the new session it is the usual change of user.
+	world.session = 'bob';
+	await page.refresh('all');
+	page.offline.destroy();
+	page.openOffline('bob');
+	await world.advance(SAVED);
+	assert.equal(page.state.status, 'on');
+	assert.equal(world.copy.user, 'bob');
+	assert.equal(world.stored.length, 1);
+	assert.doesNotMatch(world.profile.rawText(), /ada\//);
+});
+
 test('a frozen page neither saves into the copy of the next user nor shows it', async () => {
 	const { world } = await visited(['open']);
 	const page = await reopened(world, ['open']);

@@ -28,9 +28,10 @@
  * every script of the same origin, which can also change it: a changed copy is
  * shown as unconfirmed until the server answers, and no longer. The store
  * cannot check who the user is: rows saved under a wrong or reused `user` open
- * for that user. Deletion needs a page of this application to run: a copy of
- * a user who never comes back stays on the disk, past its lifetime too, and
- * the lifetime is measured with the device's clock.
+ * for that user. (It notices only a new user under the scope of the one whose
+ * copy is there, and is then off.) Deletion needs a page of this application to
+ * run: a copy of a user who never comes back stays on the disk, past its
+ * lifetime too, and the lifetime is measured with the device's clock.
  */
 import type { DistributedReplica } from '../replica/types.js';
 import type { OfflineDropReason } from './database.js';
@@ -41,8 +42,8 @@ export type { OfflineDropReason } from './database.js';
 export type OfflineOptions = Readonly<{
 	/**
 	 * A stable, unique id of the signed-in user, from the same source as the
-	 * credential of the requests. `null`: nobody is signed in, and a stored copy
-	 * is deleted.
+	 * credential of the requests, and named after that credential is in place.
+	 * `null`: nobody is signed in, and a stored copy is deleted.
 	 */
 	user: string | null;
 	/**
@@ -74,7 +75,10 @@ export type OfflineOffReason =
 	 * deleted. Call `openOffline` again with the current user.
 	 */
 	| 'scope-changed'
-	/** Another tab deleted the copy, or opened it for another user or version. */
+	/**
+	 * The copy is not this page's: another tab deleted it or opened it for another
+	 * user or version, or this page still has the session of the user before.
+	 */
 	| 'replaced'
 	/** `destroy()` was called. */
 	| 'closed';

@@ -142,7 +142,9 @@ export class OfflineDatabase {
 	 * their lifetime are deleted either way.
 	 *
 	 * Only the page that opens the copy may `create` it: for one that was left
-	 * behind, a copy that is gone or is somebody else's yields `undefined`.
+	 * behind, a copy that is gone or is somebody else's yields `undefined`. So
+	 * does one with the caller's own scope under another user: the server issues
+	 * a scope to one user, so the caller still has that user's session.
 	 */
 	claim(
 		owner: OfflineOwner,
@@ -151,6 +153,12 @@ export class OfflineDatabase {
 		return this.#transact('readwrite', async (transaction) => {
 			const held = await readOwner(transaction);
 			if (!options.create && !sameHolder(held, owner)) return undefined;
+			if (
+				held?.scope !== undefined &&
+				owner.scope !== undefined &&
+				held.user !== owner.user &&
+				sameScope(held.scope, owner.scope)
+			) return undefined;
 			const queries = transaction.objectStore(QUERIES);
 			const reason = held === undefined ? undefined : difference(held, owner, options.schemaHash);
 			const kept = held !== undefined && reason === undefined;
