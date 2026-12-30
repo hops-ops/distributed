@@ -664,10 +664,20 @@ export function maintainEntityIndex(
 		}
 	}
 
+	const coverage = index.metadata.coverage;
+	const skipsRows = coverage.kind === 'offset' && coverage.offset > 0;
 	let inserted = false;
 	let removed = false;
 	for (const key of candidates) {
 		const record = changes.records.get(key);
+		if (skipsRows && !members.has(key)) {
+			// An offset counts rows this page does not list. One that may have
+			// matched moves the page when it goes.
+			const base = changes.baseRecords.get(key);
+			removed ||=
+				base === undefined ||
+				belongs(planValue, index, base, changes, trustedPresets) !== false;
+		}
 		let related = true;
 		if (planValue.kind === 'relationship') {
 			const override = relationshipOverrides.get(key);
