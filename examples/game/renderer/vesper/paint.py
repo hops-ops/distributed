@@ -151,7 +151,10 @@ def generate(model, prompt, depth, known, keep, follow, seed, steps, strength, u
     )
     image = ImageUtil._to_numpy(ImageUtil._denormalize(decoded))[0].astype(np.float32) * 255
     wide = lambda a: cv2.GaussianBlur(a.astype(np.float32), (0, 0), blur * 8)
-    image = np.clip(image + follow[..., None] * (wide(known) - wide(image)), 0, 255).astype(np.uint8)
+    # Only what known does say counts: the black it holds elsewhere is not a tone.
+    share = follow[..., None]
+    shift = wide(share * (known - image)) / np.maximum(wide(share), 1e-3).reshape(share.shape)
+    image = np.clip(image + share * shift, 0, 255).astype(np.uint8)
     # Kept pixels return untouched, with a soft edge into the new skin.
     # Alpha marks what this view generated itself: only that is footage.
     soft = cv2.GaussianBlur(cv2.erode(keep, np.ones((9, 9), np.float32)), (0, 0), 3)[..., None]

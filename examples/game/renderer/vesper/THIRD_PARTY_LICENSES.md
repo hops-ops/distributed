@@ -83,6 +83,9 @@ onto the GNM skin atlas. Nobody's photograph was an input. That folder holds
 the prompts as `.txt` files and one `.json` record per shoot of how it was
 painted: model revision, seed, settings and every view in order.
 
+His beard, brows, hair, T-shirt and jeans come from a second shoot with the same
+models ([`footage`](footage)): the prompts are there and `kael.json` is its record.
+
 The photographed denim of his jacket in `vesper/fabric/kael/coat_4` was made
 the same way, with the same components, and its folder holds the same record.
 
@@ -95,7 +98,7 @@ the same way, with the same components, and its folder holds the same record.
 
 The licenses were read from each model's Hugging Face record and from PyPI
 on 2026-12-29. None of these components is distributed with the game: only
-the baked skin is. It is part of our Vesper work under the
+the baked pictures are. They are part of our Vesper work under the
 [MIT license](VESPER-LICENSE.txt).
 
 ## The camera of the fitting room

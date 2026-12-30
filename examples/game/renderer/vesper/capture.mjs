@@ -17,6 +17,12 @@ import { encode } from './png.mjs';
 const dir = fileURLToPath(new URL('.', import.meta.url));
 const cache = resolve(dir, '../target/capture');
 
+// Kael as the actor shoots film him: skin, eyes, mouth, hair and beard, then a jacket
+// over a vest and jeans, or what a new player wears. three.js writes _ for a space.
+const person = [/^(Face|Body_(0|16|32|96))$/, /^Eyes$/, /^Mouth$/, /^Windswept$/, /^Beard$/];
+const jacket = [/^(Face|Body_(0|16))$/, ...person.slice(1), /^coat_4_Shell_Textile$/, /^coat_4_Textile$/, /^coat_4_Bronze$/, /^Liner_Top_Textile$/, /^Jeans/];
+const everyday = [...person, /^Crew.neck.T-shirt$/, /^Jeans/, /^Sneakers/];
+
 // Angles are degrees. Azimuth 0 faces the character and turns to its left.
 // A subject is the part of the body the camera frames. Each view keeps one
 // depth range for the whole shoot, so a video model sees stable brightness.
@@ -49,7 +55,17 @@ export const shoots = {
 		fov: 30,
 		elevation: [0],
 		wear: [/^coat_4_Shell_Textile$/, /^(Face|Body_(0|16))$/, /^Eyes$/, /^Mouth$/, /^coat_4_/, /^Liner_Top_Textile$/, /^Jeans/]
-	}
+	},
+	// A whole dressed person, for what has no atlas of its own: vesper/footage
+	// finds every pixel by its depth, so the parts only say what it shows.
+	actor: { subject: 'body', span: [0.5, 1], wide: 0.62, size: [1536, 1536], frames: 16, fov: 30, elevation: [0], wear: jacket },
+	// The same from above, for the crown and the shoulders.
+	'actor-high': { subject: 'body', span: [0.5, 1], wide: 0.62, size: [1536, 1536], frames: 8, fov: 30, elevation: [35], wear: jacket },
+	// The head closer up. reach is half the depth range where wide would clip the shoulders.
+	'actor-head': { subject: 'body', span: [0.86, 1], wide: 0.13, reach: 0.3, size: [1536, 1536], frames: 16, fov: 20, elevation: [0, 35], wear: jacket },
+	everyday: { subject: 'body', span: [0, 1], wide: 0.62, size: [1536, 2048], frames: 8, fov: 30, elevation: [0], wear: everyday },
+	'everyday-top': { subject: 'body', span: [0.5, 1], wide: 0.62, size: [1536, 1536], frames: 8, fov: 30, elevation: [0], wear: everyday },
+	'everyday-legs': { subject: 'body', span: [0, 0.55], wide: 0.34, size: [1152, 1536], frames: 8, fov: 30, elevation: [0], wear: everyday }
 };
 
 // Where a point of a garment lies on its fabric atlas, from its rest position
@@ -176,8 +192,10 @@ async function film({ shoot, parts, fabric }) {
 		// generated picture is at its worst. They face nothing there, so no
 		// footage of them reaches the atlas and a body shoot paints them.
 		const claim = shoot.subject === 'head' && o.name !== 'Face' ? 0 : 1;
-		// Only parts with a rest chart have it. Give the others one to read.
-		for (const name of ['uv1', 'uv2']) if (!o.geometry.attributes[name]) o.geometry.setAttribute(name, o.geometry.attributes.uv);
+		// Only parts with a rest chart have it, and strands have no
+		// coordinates at all. Give the others something to read.
+		const blank = o.geometry.attributes.uv ?? new T.BufferAttribute(new Float32Array(o.geometry.attributes.position.count * 2), 2);
+		for (const name of ['uv1', 'uv2']) if (!o.geometry.attributes[name]) o.geometry.setAttribute(name, blank);
 		o.onBeforeRender = () => {
 			material.uniforms.id.value = id;
 			material.uniforms.claim.value = claim;
@@ -185,6 +203,10 @@ async function film({ shoot, parts, fabric }) {
 		};
 		meshes.push(o);
 	});
+
+	// Without its part a mesh would pass for the backdrop.
+	const absent = parts.filter((p) => !meshes.some((o) => new RegExp(p).test(o.name)));
+	if (absent.length) throw Error('No mesh is called ' + absent.join(' or '));
 
 	// Frame the rest shape. Skinned bounds equal the geometry at bind.
 	// The camera orbits a vertical axis, so fit the cylinder around it.
@@ -223,7 +245,7 @@ async function film({ shoot, parts, fabric }) {
 	const margin = shoot.subject === 'head' ? 1.12 : 1.06;
 	const distance = wide + margin * Math.max(high / slope, wide / (slope * camera.aspect));
 	// Depth spans the orbit cylinder: white at its near side, black behind.
-	const reach = shoot.subject === 'head' ? 2 * wide : wide;
+	const reach = shoot.reach ?? (shoot.subject === 'head' ? 2 * wide : wide);
 	material.uniforms.range.value.set(distance - reach, distance + reach);
 	camera.near = Math.max(0.05, distance - 1.5);
 	camera.far = distance + 1.5;
