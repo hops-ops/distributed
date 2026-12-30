@@ -177,8 +177,8 @@ drawn on it, so whatever is sewn on follows the folds:
   close only. Thread is added after the dye, so it stays copper on every
   colour.
 - Skin weights are averaged from the body within a few centimetres. The
-  collar stays with the shoulders when the head turns, and the bottom of the
-  armhole with the ribs when an arm moves.
+  collar stays with the shoulders when the head turns. The bottom of the
+  armhole follows a raised arm a third of the way: with the ribs it would gape.
 
 Its sleeves fold with the arms, in the [cloth shader](../src/render/avatar/cloth.wgsl)
 (`vesper_folds`): at the elbow as it bends, down from the shoulder point while

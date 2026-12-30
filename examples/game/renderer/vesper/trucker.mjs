@@ -120,9 +120,9 @@ function crease([x0, y0], [x1, y1], width, depth) {
 export function trucker(k) {
 	const { ctx, joints, Y } = k;
 	const mesh = { position: [], uv: [], seam: [], pull: [], index: [] };
-	// The bottom of an armhole stays with the ribs when the arm moves. Only
-	// toward the shoulder does an arm take the body of the jacket with it.
-	const held = ({ y }) => smooth((y - Y(1.235)) / (Y(1.4) - Y(1.235)));
+	// The bottom of an armhole stays nearly with the ribs when the arm moves.
+	// Toward the shoulder an arm takes the body of the jacket with it.
+	const held = ({ y }) => smooth((y - Y(1.15)) / (Y(1.4) - Y(1.15)));
 
 	// Sew one panel. surface maps the unit square to metres. The sides are
 	// named as in finish, with edge for a lap that has one row of stitches.
