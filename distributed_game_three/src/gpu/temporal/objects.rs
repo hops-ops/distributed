@@ -76,20 +76,74 @@ impl GpuApp {
         programs: &[&Arc<ShaderProgram>],
         deform: &str,
     ) -> Result<(), GpuError> {
-        if let Some(pass) = &mut self.temporal {
-            let objects = &mut pass.objects;
-            let pipeline = objects.pipeline(&self.renderer.device, deform).await?;
-            objects
-                .programs
-                .retain(|_, (program, _)| program.strong_count() > 0);
-            for program in programs {
-                objects.programs.insert(
-                    Arc::as_ptr(program),
-                    (Arc::downgrade(program), pipeline.clone()),
-                );
+        self.register_displacement(programs, deform, None)
+            .await
+            .map(|_| ())
+    }
+
+    /// Like [`Self::register_motion_shader`], with a shared, immutable
+    /// lookup table for meshes without position morphs. Bind a storage
+    /// buffer from this device. WGSL reads its words as `deltas: array<u32>`.
+    /// Both poses read the same table, so keep varying inputs in `u.custom`.
+    /// Returns false without allocating when temporal sampling is off.
+    ///
+    /// # Errors
+    ///
+    /// Returns a validation error for an incompatible shader or binding.
+    /// Registration is atomic so a failed optional shader keeps rigid motion.
+    pub async fn register_motion_shader_with_table(
+        &mut self,
+        programs: &[&Arc<ShaderProgram>],
+        deform: &str,
+        table: &wgpu::Buffer,
+    ) -> Result<bool, GpuError> {
+        self.register_displacement(programs, deform, Some(table))
+            .await
+    }
+
+    async fn register_displacement(
+        &mut self,
+        programs: &[&Arc<ShaderProgram>],
+        deform: &str,
+        table: Option<&wgpu::Buffer>,
+    ) -> Result<bool, GpuError> {
+        let Some(pass) = &mut self.temporal else {
+            return Ok(false);
+        };
+        let objects = &mut pass.objects;
+        let device = &self.renderer.device;
+        let pipeline = objects.pipeline(device, deform).await?;
+        let table = if let Some(buffer) = table {
+            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Motion lookup table"),
+                layout: &objects.mesh_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            });
+            if let Some(e) = device.pop_error_scope().await {
+                return Err(GpuError(e.to_string()));
             }
+            Some(group)
+        } else {
+            None
+        };
+        objects
+            .programs
+            .retain(|_, entry| entry.source.strong_count() > 0);
+        for program in programs {
+            objects.programs.insert(
+                Arc::as_ptr(program),
+                Displacement {
+                    source: Arc::downgrade(program),
+                    pipeline: pipeline.clone(),
+                    table: table.clone(),
+                },
+            );
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Share an existing motion pipeline with a new material that uses
@@ -104,10 +158,14 @@ impl GpuApp {
             return;
         };
         let programs = &mut pass.objects.programs;
-        if let Some((_, pipeline)) = programs.get(&Arc::as_ptr(source)) {
+        if let Some(entry) = programs.get(&Arc::as_ptr(source)) {
             programs.insert(
                 Arc::as_ptr(replacement),
-                (Arc::downgrade(replacement), pipeline.clone()),
+                Displacement {
+                    source: Arc::downgrade(replacement),
+                    pipeline: entry.pipeline.clone(),
+                    table: entry.table.clone(),
+                },
             );
         }
     }
@@ -236,12 +294,18 @@ struct Parts {
     pending: Vec<Range<u32>>,
 }
 
+struct Displacement {
+    source: Weak<ShaderProgram>,
+    pipeline: wgpu::RenderPipeline,
+    table: Option<wgpu::BindGroup>,
+}
+
 pub(super) struct Objects {
     roots: HashSet<GpuNode>,
     parts: HashMap<GpuNode, Parts>,
     stack: Vec<GpuNode>,
     geometry: HashMap<MeshKey, geometry::Geometry>,
-    programs: HashMap<MaterialKey, (Weak<ShaderProgram>, wgpu::RenderPipeline)>,
+    programs: HashMap<MaterialKey, Displacement>,
     previous: Frame,
     current: Frame,
     poses: Stream<Pair>,
@@ -426,7 +490,15 @@ impl Objects {
                 _ => (p.vertex_program.as_ref(), p.vertex_uniforms),
             };
             let program = program.map_or(std::ptr::null(), Arc::as_ptr);
-            let moving = self.programs.contains_key(&program);
+            let displacement = self.programs.get(&program);
+            let moving = displacement.is_some();
+            if displacement.is_some_and(|entry| entry.table.is_some())
+                && mesh.geometry.morph_attributes.contains_key("position")
+            {
+                return Err(GpuError(
+                    "Position morphs and a motion lookup table share one binding".into(),
+                ));
+            }
             // Instance attributes supplied only by a custom shader have no
             // scene transform to match. Keep their depth-derived velocity.
             if node.instances.is_empty() && mesh.geometry.instance_count.is_some() {
@@ -575,10 +647,8 @@ impl Objects {
         let mut active = None;
         let mut morphs = None;
         for draw in &self.draws {
-            let pipeline = self
-                .programs
-                .get(&draw.program)
-                .map_or(&self.rigid, |(_, p)| p);
+            let displacement = self.programs.get(&draw.program);
+            let pipeline = displacement.map_or(&self.rigid, |entry| &entry.pipeline);
             if active != Some(pipeline) {
                 pass.set_pipeline(pipeline);
                 if active.is_none() {
@@ -587,7 +657,10 @@ impl Objects {
                 active = Some(pipeline);
             }
             let mesh = &self.geometry[&draw.mesh];
-            let deltas = mesh.deltas.as_ref().unwrap_or(&self.no_morphs);
+            let deltas = displacement
+                .and_then(|entry| entry.table.as_ref())
+                .or(mesh.deltas.as_ref())
+                .unwrap_or(&self.no_morphs);
             if morphs != Some(deltas) {
                 pass.set_bind_group(2, deltas, &[]);
                 morphs = Some(deltas);

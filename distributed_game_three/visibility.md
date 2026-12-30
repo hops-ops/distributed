@@ -53,13 +53,17 @@ Build an `InstanceSelector` with the source storage buffer, record stride in 32-
 
 Call `encode` once per queue submission before using the draw. It clears counters on the queue, then compacts visible records and writes the indirect instance count. Pass `None` to copy the original records in order. An invalid view also takes this path. Use direct draws if the device cannot create the optional pipeline. Atomic compaction has no ordering guarantee, so keep sorted transparency separate.
 
+For a contiguous part of a resident table, use `encode_range`. The same source offset applies to the boxes and instance data. The shader starts its output at zero. With selection disabled the copy also starts at zero, in source order. A valid empty range produces a zero-instance draw. An out-of-bounds or inverted range falls back to the full live prefix.
+
 Use conventional WebGPU clip depth, 0 near and 1 far. Render opaque occluders into a single-sampled depth attachment cleared to 1. Build the pyramid in the same camera pose and before testing instances. Recreate it when changing the source view. Each mip keeps the farthest depth, including any uncovered pixels in odd final rows and columns. The selector projects all eight corners, expands silhouettes and skips occlusion for boxes crossing the near plane. Set the pixel margin to cover projection jitter, and use zero minimum diameter for full silhouette detail.
 
 `DepthPyramid::new` builds down to one cell. For small instances, `DepthPyramid::with_max_levels` stops earlier. If the projected rectangle covers more than two cells on either axis at the last level, the selector keeps the instance visible. For a single-level source matching the supplied extent with both dimensions multiples of 16, a workgroup can build the first four levels of its tile in one dispatch. Other sources use the overlapping reduction at each level.
 
 [Kestrel Sound](../examples/game/renderer/src/render/flight/visibility.rs) selects dry terrain patches by frustum. The visible ground and collision samples keep their full resolution. For the 512×288 depth pass, the renderer fits [two triangles per four-by-four cell](../examples/game/renderer/src/aviation/scenery/ridges.rs) when surveying the islands. A plane below every post also lies below every triangle between those posts. Adjacent cells take the lower corner height at their shared vertices. This closes gaps without raising either surface above its bound.
 
-Only cells wholly above the sea contribute depth. If the near plane might intersect the land or sea, or the eye leaves the forest survey, the renderer sets `CullView::depth_bias` to `None`. The selector keeps its frustum and size tests and ignores the pyramid. In clear views, four depth levels reject distant trees behind the ridges. The compacted records are reused only while the camera matrix, target dimensions, thresholds, occlusion state and survey stay identical. The original forest remains available to the shadow atlas. Disabling LOD bypasses the occluder pass and draws the full input.
+The western extension of the chart makes the easting and northing grids different sizes. Each patch uses the physical coordinates of its corners and every elevation within them. The grove survey keeps a prefix count per longitude column. Each frame the renderer selects the columns within 4,600 m of the eye, beyond the shader's 4,580 m fade. It passes the range to both the compute path and the direct fallback. Only the direct shader needs a nonzero base index.
+
+Only cells wholly above the sea contribute depth. If the near plane might intersect the land or sea, or the eye leaves the forest survey, the renderer sets `CullView::depth_bias` to `None`. The selector keeps its frustum and size tests and ignores the pyramid. In clear views, four depth levels reject distant trees behind the ridges. The compacted records are reused only while the camera matrix, target dimensions, thresholds, occlusion state, tree interval and survey stay identical. The original forest remains available to the shadow atlas. Disabling LOD bypasses the occluder pass and draws all patches and all trees in the selected columns.
 
 ## Crossing a room boundary
 
@@ -84,7 +88,7 @@ Read `window.mobpit.renderer.visibilityStats()` for the current geometry tier an
 | 1–3 | Terrain meshlets in sheet, visible, detailed |
 | 4–7 | Resident detail pages, uploaded pages, uploaded bytes and byte budget for this frame |
 | 8–9 | Candidate and drawn flight terrain patches |
-| 10–12 | Candidate trees, drawn trees and trees rejected by occlusion |
+| 10–12 | Trees within the selected columns, drawn trees and trees rejected by occlusion |
 | 13 | GPU sample frame, zero until available |
 | 14–15 | Pending room builds and cumulative rooms built |
 

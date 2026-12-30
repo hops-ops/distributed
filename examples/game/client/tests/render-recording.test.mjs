@@ -83,6 +83,30 @@ test('presentation capture freezes typed inputs and preserves event order across
 	]);
 });
 
+test('recorded flight frames preserve dusk, rear and shutter switches', t => {
+	Object.defineProperty(globalThis, 'window', { value: { devicePixelRatio: 1 }, configurable: true });
+	t.after(() => Reflect.deleteProperty(globalThis, 'window'));
+	const expected = [[false, false, true], [true, false, true], [true, true, false]];
+	const observed = [];
+	const view = {
+		captureCamera: () => new Float64Array(8), restoreCamera() {}, render() {},
+		setFlightView: (...values) => observed.push(values)
+	};
+	const trace = captureView(view, { habitats: false, practice: 0, airfield: true },
+		{ clientWidth: 640, clientHeight: 360 });
+	for (const values of expected) {
+		view.setFlightView(...values);
+		trace.submit(16);
+	}
+	trace.stop();
+	const take = recordingFromJson(JSON.stringify(trace.snapshot()));
+	observed.length = 0;
+	for (const frame of take.frames) playFrame(view, frame);
+	assert.deepEqual(observed, expected);
+	take.frames[0].commands[0][1] = 'true';
+	assert.throws(() => recordingFromJson(JSON.stringify(take)));
+});
+
 test('only accepted worker grids reach a handoff and retain their exact float samples', t => {
 	Object.defineProperty(globalThis, 'window', { value: { devicePixelRatio: 1 }, configurable: true });
 	t.after(() => Reflect.deleteProperty(globalThis, 'window'));

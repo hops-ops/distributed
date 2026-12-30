@@ -183,6 +183,7 @@ pub(super) struct World {
     pub(super) blur: bool,
     evening: f64,
     rig: camera::Rig,
+    paint_motion: Result<bool, String>,
     shutter: shutter::Shutter,
     cover: Object3D,
     pub(super) rescue: aviation::Rescue,
@@ -241,6 +242,16 @@ impl World {
         )?;
         paint.depth = Some(Arc::new(shadow));
         terminal.depth = paint.depth.clone();
+        // Reuse the blades' immutable GPU table. If this optional pipeline
+        // is unavailable, aircraft still retain their rigid part motion.
+        let paint_motion = gpu
+            .register_motion_shader_with_table(
+                &[&paint.draw],
+                aviation::AIRCRAFT_MOTION,
+                &blades.buffer,
+            )
+            .await
+            .map_err(error);
         let ground = clouds
             .material(
                 gpu,
@@ -441,6 +452,7 @@ impl World {
             blur: true,
             evening: 0.,
             rig: Default::default(),
+            paint_motion,
             shutter: shutter::Shutter::new(gpu),
             cover: camera::cover(gpu)?,
             rescue: Default::default(),
@@ -509,6 +521,10 @@ impl World {
 
     pub(super) fn visibility_stats(&self) -> [u32; 6] {
         self.visibility.as_ref().map_or([0; 6], |v| v.stats())
+    }
+
+    pub(super) fn motion_fallback(&self) -> Option<&str> {
+        self.paint_motion.as_ref().err().map(String::as_str)
     }
 
     pub(super) fn fallback(&self) -> Option<&str> {
@@ -760,6 +776,9 @@ impl World {
             .zip(states[HEADER..].as_chunks_mut::<AIRFRAME>().0)
         {
             v.animate(gpu, eye, dt, info, trails, view.reduced)?;
+            if matches!(self.paint_motion, Ok(true)) {
+                v.save_motion(gpu, info, self.time as f32, view.reduced)?;
+            }
         }
         self.frame
             .write(gpu.renderer(), 0, bytemuck::cast_slice(&words))

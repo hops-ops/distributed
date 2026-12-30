@@ -248,6 +248,14 @@ and DOM stay at output resolution.
   sixteen rows of `u.custom`. When a compact material keeps the same
   deformation, call `reuse_motion_shader(&original, &compact)` before
   swapping it in. A different deformation needs its own registration.
+- For a mesh without position morphs, `register_motion_shader_with_table`
+  binds an immutable storage buffer in the same slot. Its words are
+  available as `deltas` in WGSL. Kestrel Sound reuses the paint shader's
+  table of blade positions. The [aircraft shader](../examples/game/renderer/src/render/flight/temporal.wgsl)
+  combines that table with each pose's clock, rotor speed and rain.
+  The two wing poses likewise use the same flex function as the paint
+  pass. If the optional shader fails to register, the game reports the
+  error in `info()` and keeps rigid motion.
 - Call `invalidate_temporal_region` for a changed world region. A ray
   through a demolished wall rejects the old image even when the revealed
   surface lies beyond the edited box. Nearer surfaces keep their history.
@@ -261,6 +269,16 @@ and DOM stay at output resolution.
   the resolution, resets, pose matches, geometry and submission counts.
   For a screenshot, use `read_presented` on the retained image. A readback
   is asynchronous and should stay outside normal frame submission.
+
+Use `present_resized_with_motion` for an effect that needs the resolved
+colour and the original depth, such as the [Kestrel shutter](../examples/game/renderer/src/render/flight/shutter.rs).
+Read depth from the scene at its own dimensions. Add the supplied jitter
+offset to the display UV first. With MSAA, read multisampled depth with
+zero offset. This compositing happens after the history update, so blur
+does not accumulate on successive frames. The callback skips diagnostic
+images and frames that restart temporal history. The game also suppresses
+the shutter on changes of seat or view, abrupt turns, resizes, slow
+frames and reduced motion.
 
 The [colour reconstruction shader](src/gpu/temporal/resolve.wgsl) adapts
 the MIT-licensed Three.js r187 and three-rs-wasm e66d38c temporal filters.

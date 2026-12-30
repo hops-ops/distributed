@@ -59,6 +59,12 @@ reference scene can be linked directly, for example
 [the breach at frame 105](http://localhost:5173/mobpit/replay/?scene=combat&frame=105).
 Use `paused` to load the first frame. Imported data stays out of the URL.
 
+The flight reference is an unoccupied pass over Kestrel Sound. To inspect
+a moving aircraft, record a piloted flight. The recording includes the
+dusk, rear view and motion blur switches. The shutter uses depth after
+temporal reconstruction and stays off during motion inspection. This
+keeps the wing and wiper velocities visible in the debug image.
+
 | Scene | What to look for |
 |---|---|
 | [market](http://localhost:5173/mobpit/replay/?scene=market) | Coppercross after dark, lit windows, headlamps, fog and wet paving |

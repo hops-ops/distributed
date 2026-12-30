@@ -321,6 +321,46 @@ impl Aircraft {
         }
     }
 
+    /// The flight uniform advances every frame. Save only the changing
+    /// inputs used by opaque paint so the motion pass can replay both
+    /// poses without copying the frame, weather maps or blade table.
+    pub fn save_motion(
+        &self,
+        gpu: &mut GpuApp,
+        info: &[f32],
+        seconds: f32,
+        reduced: bool,
+    ) -> Result<(), String> {
+        if !gpu.scene().get(self.root).map_err(error)?.visible {
+            return Ok(());
+        }
+        let helicopter = kind(self.slot) == Kind::Helicopter;
+        let wet = if helicopter {
+            airfield::Wind::rain(info[0], -info[2])
+        } else {
+            0.
+        };
+        for &(part, id) in &self.nodes {
+            if !matches!(
+                part,
+                Part::Hull | Part::Flaps | Part::PortAileron | Part::StarboardAileron
+            ) {
+                continue;
+            }
+            let node = gpu.scene_mut().get_mut(id).map_err(error)?;
+            if let NodeKind::Mesh(mesh) = &mut node.kind {
+                let pose = &mut Arc::make_mut(&mut mesh.materials[0])
+                    .properties_mut()
+                    .vertex_uniforms;
+                // Keep the tail number in [0].x for the paint shader.
+                pose[0][1] = seconds;
+                pose[0][2] = f32::from(reduced);
+                pose[1] = [info[30], info[19], wet, info[6]];
+            }
+        }
+        Ok(())
+    }
+
     pub fn animate(
         &mut self,
         gpu: &mut GpuApp,

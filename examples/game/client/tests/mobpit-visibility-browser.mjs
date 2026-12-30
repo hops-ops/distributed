@@ -87,14 +87,19 @@ async function depthOpening(t, size, fused, bounded = false) {
 		if (bounded) boxes.push(box(0,0,.66,.33));
 		const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC;
 		const allocate = (size, usage = storage) => device.createBuffer({ size, usage: usage | GPUBufferUsage.COPY_DST });
-		const frame = allocate(96, GPUBufferUsage.UNIFORM);
-		const params = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1, 0,0,0,0, ...size,0,1]);
+		// A western grove can begin after many resident records. A
+		// visible sentinel on either side must never reach the draw.
+		const start = bounded ? 1 : 0;
+		const records = bounded ? [boxes[0], ...boxes, boxes[0]] : boxes;
+		const frame = allocate(112, GPUBufferUsage.UNIFORM);
+		const params = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1, 0,0,0,0, ...size,0,1, 0,0,0,0]);
+		new Uint32Array(params.buffer)[24] = start;
 		new Uint32Array(params.buffer).set([boxes.length, 1, 1], 16);
 		device.queue.writeBuffer(frame, 0, params);
-		const regions = allocate(boxes.length * 32);
-		device.queue.writeBuffer(regions, 0, new Float32Array(boxes.flat()));
-		const ids = allocate(boxes.length * 4);
-		device.queue.writeBuffer(ids, 0, new Uint32Array(boxes.map((_, i) => i + 1)));
+		const regions = allocate(records.length * 32);
+		device.queue.writeBuffer(regions, 0, new Float32Array(records.flat()));
+		const ids = allocate(records.length * 4);
+		device.queue.writeBuffer(ids, 0, new Uint32Array(records.map((_, i) => i - start + 1)));
 		const visible = allocate(boxes.length * 4);
 		const command = allocate(32, storage | GPUBufferUsage.INDIRECT);
 		// Row zero holds counters and instance IDs. The four tile levels
