@@ -195,13 +195,40 @@ fn foil(
     }
 }
 
+pub const AIRCRAFT_MATERIAL: &str = concat!(
+    include_str!("render/flight/grid.wgsl"),
+    include_str!("render/flight/chart.wgsl"),
+    include_str!("render/flight/instruments.wgsl"),
+    include_str!("render/flight/lighting.wgsl"),
+    include_str!("render/flight/finish.wgsl"),
+    include_str!("render/flight/paint.wgsl")
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use game_sim::mobpit::DEFAULT_SEED;
 
     #[test]
-    fn flight_compute_kernels_compile() {
+    fn flight_kernels_and_aircraft_material_compile() {
+        // Native tests have no WebGPU device. Supply only the small portion of
+        // the Three material interface used by the actual draw shader.
+        let aircraft = [
+            r#"struct Draw { model:mat4x4<f32>,view:mat4x4<f32>,camera:vec4<f32>,
+                    custom:array<vec4<f32>,8>, shadow_params:array<vec4<f32>,8> }
+                struct VertexOut { position:vec3<f32>,local_position:vec3<f32>,
+                    normal:vec3<f32>,local_normal:vec3<f32>,color:vec4<f32>,
+                    uv:vec2<f32>,uv1:vec2<f32> }
+                var<private> u:Draw;
+                fn light_count()->u32{return 0u;}
+                fn shadow_visibility(i:u32,p:vec3<f32>,n:vec3<f32>)->f32{return 1.;}
+                @group(1) @binding(3) var<storage,read> cloudCells:array<u32>;"#,
+            include_str!("render/flight/weather.wgsl"),
+            include_str!("render/flight/clouds.wgsl"),
+            AIRCRAFT_MATERIAL,
+            "@fragment fn fs()->@location(0) vec4<f32>{var v:VertexOut;return shade(v,vec4(1.));}",
+        ]
+        .join("\n");
         let canopy = concat!(
             include_str!("render/flight/grid.wgsl"),
             include_str!("render/flight/chart.wgsl"),
@@ -217,6 +244,7 @@ mod tests {
                 include_str!("render/flight/horizon.wgsl")
             ),
             &canopy,
+            &aircraft,
         ] {
             let module = naga::front::wgsl::parse_str(source)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));

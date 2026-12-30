@@ -200,7 +200,7 @@ pub(super) fn skin(kind: Kind, frame: &mut Airframe, hull: &mut Surface, glass: 
                     dest.join(ids, side < 0.);
                     // The inner card follows the same loft and opens with
                     // the outer skin. Return the window ledge to its seal.
-                    if !clear && x >= rear && x < front && band <= 5 {
+                    if !clear && x >= rear && x < windshield && band <= 5 {
                         let liner = |x, t| at(x, t) - normal(x, t) * 0.032;
                         let ids =
                             [(row[0], a), (row[0], b), (row[1], b), (row[1], a)].map(|(x, t)| {

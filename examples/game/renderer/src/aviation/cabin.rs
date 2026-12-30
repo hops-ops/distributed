@@ -3,6 +3,8 @@
 //! directly from the pilot packet, without a canvas or per-frame textures.
 use super::*;
 
+mod glareshield;
+
 /// Starboard pilot's pedals. The passenger set is mirrored about the keel.
 pub(super) fn pedal(kind: Kind, side: f64) -> V {
     let floor = if kind == Kind::Helicopter {
@@ -26,7 +28,11 @@ fn panel(kind: Kind) -> V {
 
 /// Centre of the rotary switch. The pilot grips the raised selector.
 pub(super) fn starter(kind: Kind) -> V {
-    panel(kind) + v(-0.142, -0.198, 0.079)
+    let offset = match kind {
+        Kind::Helicopter => v(-0.142, -0.198, 0.079),
+        Kind::Plane => v(-0.164, -0.21, -0.041),
+    };
+    panel(kind) + offset
 }
 
 fn switch(kind: Kind, frame: &mut Airframe, dash: &mut Surface) {
@@ -36,7 +42,7 @@ fn switch(kind: Kind, frame: &mut Airframe, dash: &mut Surface) {
         face,
         -V::X,
         &[
-            [-0.071, 0.068],
+            [-0.097, 0.068],
             [-0.042, 0.067],
             [-0.023, 0.055],
             [-0.006, 0.054],
@@ -172,7 +178,7 @@ pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
             );
         }
     }
-    let socket = dash + v(-0.023, 0.111, -0.453);
+    let socket = dash + v(-0.023, 0.111, -0.48);
     for y in [0., -0.166] {
         let p = socket + V::Y * y;
         m.cylinder(p, p + V::X * 0.019, 0.053, 24, DARK);
@@ -224,7 +230,7 @@ pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
         }
     }
     // Central moving map with a dark rubber glare hood and pushbuttons.
-    let nav = dash + v(-0.037, 0.016, -0.135);
+    let nav = dash + v(-0.037, 0.016, -0.186);
     m.block(nav, v(0.077, 0.32, 0.421), SEAL);
     let p = nav - v(0.041, 0., 0.);
     let u = V::Z * 0.182;
@@ -235,13 +241,7 @@ pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
         m.block(p + v(-0.002, -0.144, z), v(0.01, 0.013, 0.027), DARK);
         m.block(p + v(-0.008, -0.144, z), v(0.002, 0.002, 0.010), PAINT);
     }
-    // Recessed master warning, electrical and starter annunciators.
-    let q = dash + v(-0.015, -0.216, -0.362);
-    m.block(q, v(0.037, 0.081, 0.182), SEAL);
-    let a = V::Y * 0.028;
-    let b = V::Z * 0.077;
-    let r = q - V::X * 0.019;
-    m.panel([r - a - b, r - a + b, r + a + b, r + a - b], STATUS);
+    glareshield::fit(&mut m, dash, seat, heli);
     switch(kind, frame, &mut m);
     for i in 0..11 {
         let z = (i as f64 - 5.) * 0.06 + 0.088;
@@ -362,12 +362,19 @@ pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
         );
         frame.add(Part::Collective, handle);
     } else {
-        stick.pipe(grip, grip + V::X * 0.32, 0.021, ALLOY);
+        // A low U yoke keeps the shaft below the directional gyro.
+        let hub = grip - V::Y * 0.166;
+        stick.pipe(hub, hub + V::X * 0.32, 0.018, ALLOY);
+        for ring in 0..6 {
+            let p = hub + V::X * (0.187 + ring as f64 * 0.012);
+            stick.cylinder(p, p + V::X * 0.009, 0.031, 18, RUBBER);
+        }
         for side in [-1., 1.] {
             stick.line(
                 &[
-                    grip,
-                    grip + v(0., -0.07, side * 0.13),
+                    hub,
+                    hub + v(0., 0.014, side * 0.128),
+                    grip + v(-0.014, -0.104, side * 0.154),
                     grip + v(-0.03, -0.055, side * 0.17),
                     grip + v(-0.046, 0.078, side * 0.17),
                 ],
@@ -382,16 +389,16 @@ pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
                 if side < 0. { RED } else { DARK },
             );
             stick.cylinder(thumb - V::Y * 0.013, thumb - V::Y * 0.015, 0.019, 14, ALLOY);
-            let spoke = grip + v(-0.004, -0.023, side * 0.039);
+            let spoke = hub + v(-0.004, 0.006, side * 0.068);
             stick.oriented(
                 spoke,
-                [V::X * 0.024, V::Y * 0.038, v(0., -0.058, 0.111 * side)],
+                [V::X * 0.024, V::Y * 0.038, v(0., 0.013, 0.134 * side)],
                 TRIM,
             );
         }
-        stick.oval(grip, v(0.047, 0.041, 0.062), 20, TRIM);
-        let cap = grip - V::X * 0.049;
-        stick.cylinder(cap, grip, 0.033, 28, SEAL);
+        stick.oval(hub, v(0.047, 0.041, 0.062), 20, TRIM);
+        let cap = hub - V::X * 0.049;
+        stick.cylinder(cap, hub, 0.033, 28, SEAL);
         stick.lathe(
             cap,
             -V::X,

@@ -144,11 +144,18 @@ impl Posture {
         let (upper, fore) = bend(a.length(), b.length(), wrist - clavicle * socket, pole);
         let shoulder = Q::from_rotation_arc(a.normalize(), upper);
         let elbow = Q::from_rotation_arc(b.normalize(), fore);
+        let loose = if arm.side > 0. {
+            arch(ramp(0.517, 0.797, self.path.t))
+        } else {
+            arch(ramp(0.224, 0.517, self.path.t))
+        };
+        let wrist_turn =
+            (elbow.inverse() * grasp).slerp(Q::from_rotation_y(arm.side * 0.106), loose * 0.86);
         [
             clavicle,
             clavicle.inverse() * shoulder,
             shoulder.inverse() * elbow,
-            elbow.inverse() * grasp,
+            wrist_turn,
         ]
     }
 }

@@ -134,25 +134,6 @@ fn rotorExposure(s:VertexOut,st:AirframeState,heli:bool)->vec4<f32>{
     return vec4(gold+flash,clamp(opacity*select(1.,.469,cabin),0.,.948));
 }
 
-fn annunciator(uv:vec2<f32>,st:AirframeState)->vec3<f32>{
-    let face=uv*vec2(1.5,1.);
-    let col=i32(floor(face.x+1.5));
-    let x=fract(face.x+.5)-.5;
-    let y=fract(face.y)-.5;
-    let cell=max(abs(x),abs(y));
-    let border=stripe(cell,.442,.038);
-    let on=st.rotor.z==3.;
-    let trouble=st.systems.w>.12 || st.flow.w>.5 || st.systems.y>.01;
-    let warning=st.engine.z<.674 || st.engine.w>.91 || trouble;
-    let lit=select(select(st.systems.x<.16,warning,col==2),st.systems.x>.2 && !trouble,uv.y>0.);
-    let tint=select(select(vec3(.99,.507,.061),vec3(1.,.049,.008),trouble),vec3(.22,.856,.625),uv.y>0.);
-    let power=select(.067,.977,lit && on);
-    let rain=stripe(abs(y)-.153,.042,.03)*stripe(x,.28,.035);
-    let pip=stripe(x,.091,.02)*stripe(y,.15,.04);
-    let rgb=tint*(.925+.216*max(pip,rain))*power;
-    return mix(vec3(.044,.054,.061),rgb,border);
-}
-
 fn wheelRubber(q:vec2<f32>,aa:f32)->vec3<f32>{
     let side=abs(q.x);
     let contact=1.-smoothstep(.197,.268,side);
@@ -196,12 +177,13 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let blaze=select(vec3(.921,.316,.072),vec3(.896,.616,.091),alt);
     var rgb=s.color.rgb;
     if tag==16{return rotorExposure(s,st,heli);}
-    if tag==19 || (tag>=20 && tag<26) || tag==38 {
+    if tag==19 || (tag>=20 && tag<26) || tag==28 || tag==38 {
         var panel=vec3(0.);
         if tag==19 {panel=navigation(s.uv1,st,f32(tail)==flight.clock.z);}
-        else if tag==38 {panel=annunciator(s.uv1,st);}
+        else if tag==28 {panel=standbyCompass(-s.uv1,st);}
+        else if tag==38 {panel=annunciator(s.uv1,st,heli);}
         else {
-            panel=flightDial(-s.uv1,tag-20,st);
+            panel=flightDial(-s.uv1,tag-20,st,heli);
             let radial=length(s.uv1);
             panel*=1.-.47*smoothstep(.81,1.,radial);
             panel+=vec3(.114,.136,.145)*stripe(radial-.963,.018,.018);

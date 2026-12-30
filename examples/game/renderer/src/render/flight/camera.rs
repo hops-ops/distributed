@@ -152,7 +152,7 @@ impl Rig {
                 cockpit = t > 0.54;
                 let (head, gaze, down) = ride.path().view();
                 let seated = ramp(0.79, 1., t);
-                fov = if rotor { 83. } else { 85. };
+                fov = if rotor { 84. } else { 86. };
                 // Follow the pilot's glance at the starter. Free look is
                 // additive and motion reduction keeps the usual eyeline.
                 let start = if v.reduced {
@@ -165,11 +165,15 @@ impl Rig {
                 // when lining up the runway. Keep the pedals and map in
                 // reach of look-down without cropping the sky at cruise.
                 let scan = if rotor { 0. } else { ramp(9., 25., speed) };
-                let pitch = down + (v.tilt - base.tilt) * seated - 0.017 * scan - 0.359 * start;
+                let pitch = down + (v.tilt - base.tilt) * seated
+                    - if rotor { 0.048 } else { 0.077 } * seated
+                    - 0.011 * scan
+                    - 0.316 * start;
                 let inertia = self.acceleration * (-0.046 / (17. + self.acceleration.length()));
                 let neck = (Q::from_rotation_y(look) * V::X - V::X) * (0.061 * seated)
-                    + V::new(0.071, 0.062, 0.) * scan
-                    + V::new(0.036, -0.019, -0.025) * start;
+                    + V::new(-0.051, 0., -0.037) * seated
+                    + V::new(0.023, 0.039, 0.) * scan
+                    + V::new(0.067, -0.033, -0.061) * start;
                 let eye = craft.at + ride.rotation * (head + neck + inertia + V::Y * sway);
                 let lean = if v.reduced {
                     0.
@@ -182,8 +186,12 @@ impl Rig {
                 let offset = if ride.kind() == Kind::Helicopter {
                     // A little shoulder room exposes the tail rotor in hover.
                     0.315 - 0.158 * ramp(1., 28., speed)
-                } else {
+                } else if v.reduced {
                     0.
+                } else {
+                    // A shallow quarter view at altitude. Ease back onto
+                    // the runway axis for the flare and ground roll.
+                    0.196 * ramp(9., 49., craft.at.y - f64::from(craft.deck))
                 };
                 let angle = heading + v.orbit - base.orbit + offset;
                 let p = (0.235 + v.pitch - base.pitch - 0.33 * f64::from(ride.pilot.pitch))

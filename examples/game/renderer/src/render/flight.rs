@@ -225,18 +225,7 @@ impl World {
                 ),
                 &land
             ),
-            clouds.material(
-                gpu,
-                concat!(
-                    include_str!("flight/grid.wgsl"),
-                    include_str!("flight/chart.wgsl"),
-                    include_str!("flight/instruments.wgsl"),
-                    include_str!("flight/lighting.wgsl"),
-                    include_str!("flight/finish.wgsl"),
-                    include_str!("flight/paint.wgsl")
-                ),
-                &coating
-            ),
+            clouds.material(gpu, aviation::AIRCRAFT_MATERIAL, &coating),
         )?;
         paint.depth = Some(Arc::new(shadow));
         let ground = clouds
