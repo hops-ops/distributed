@@ -32,6 +32,8 @@ use super::protocol::{
     DistributedLiveMetadata, DistributedQuerySnapshot, ProtocolResponseAccumulator,
     RequestedLiveResume,
 };
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+use super::query_protocol::{finish_protocol_queries, ProtocolQuery};
 use super::surface::Surface;
 use crate::projection_protocol::ProjectionProtocolError;
 
@@ -126,11 +128,7 @@ pub(crate) struct ProtocolEvidence {
     pub(crate) live: Option<DistributedLiveMetadata>,
 }
 
-/// Run `plan` on `pool`, within `statement_timeout`.
-///
-/// `primary` asks PostgreSQL to prove the connection is not a standby
-/// (`gateway` builds only). `protocol` adds the evidence reads; without it the
-/// result carries no evidence.
+/// Run `plan` on `pool`: [`execute_plans`] for one.
 pub(crate) async fn execute_plan(
     inner: &EngineInner,
     pool: &GraphqlPool,
@@ -138,20 +136,39 @@ pub(crate) async fn execute_plan(
     plan: &SqlPlan,
     protocol: Option<ProtocolRead>,
 ) -> Result<Executed, ExecuteError> {
-    let timeout = inner.statement_timeout;
+    let protocol = protocol.map(|read| vec![read]);
+    let mut executed = execute_plans(inner, pool, primary, &[plan], protocol).await?;
+    Ok(executed.remove(0))
+}
+
+/// Run `plans`, which have the same SQL and each its own binds, in one read
+/// snapshot on `pool`, within `statement_timeout` for each. One result for
+/// each, in order, or one failure for all.
+///
+/// `primary` asks PostgreSQL to prove the connection is not a standby
+/// (`gateway` builds only). `protocol`, one for each plan, adds the evidence
+/// reads; without it the results carry no evidence.
+pub(crate) async fn execute_plans(
+    inner: &EngineInner,
+    pool: &GraphqlPool,
+    primary: bool,
+    plans: &[&SqlPlan],
+    protocol: Option<Vec<ProtocolRead>>,
+) -> Result<Vec<Executed>, ExecuteError> {
+    let timeout = inner.statement_timeout * plans.len() as u32;
     let run = async move {
         match pool {
             #[cfg(feature = "sqlite")]
             GraphqlPool::Sqlite(pool) => {
-                run_plan(inner, pool, timeout, primary, plan, protocol).await
+                run_plans(inner, pool, timeout, primary, plans, protocol).await
             }
             #[cfg(feature = "postgres")]
             GraphqlPool::Postgres(pool) => {
-                run_plan(inner, pool, timeout, primary, plan, protocol).await
+                run_plans(inner, pool, timeout, primary, plans, protocol).await
             }
             #[allow(unreachable_patterns)]
             _ => {
-                let _ = (inner, primary, plan, protocol);
+                let _ = (inner, primary, plans, protocol);
                 Err(ExecuteError::failed(
                     "no database pool available for GraphQL execution",
                 ))
@@ -182,13 +199,14 @@ pub(crate) trait GraphqlBackend: crate::sqlx_repo::repo::SqlxRepoBackend {
     /// bounded by `timeout`.
     fn begin_read(timeout: Duration) -> String;
 
-    /// Run the plan's statement and decode its JSON column (`null` for no
-    /// row). With `primary`, fail on a standby.
+    /// Run the statement of `plans`, which have the same SQL, and decode the
+    /// JSON column of each (`null` for no row). With `primary`, fail on a
+    /// standby.
     fn fetch<'c>(
         connection: &'c mut Self::Connection,
-        plan: &'c SqlPlan,
+        plans: &'c [&'c SqlPlan],
         primary: bool,
-    ) -> impl Future<Output = Result<JsonValue, ExecuteError>> + Send + 'c;
+    ) -> impl Future<Output = Result<Vec<JsonValue>, ExecuteError>> + Send + 'c;
 
     /// The dependency versions a gateway validator binds, read in the same
     /// snapshot as the result.
@@ -201,14 +219,14 @@ pub(crate) trait GraphqlBackend: crate::sqlx_repo::repo::SqlxRepoBackend {
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
-async fn run_plan<DB>(
+async fn run_plans<DB>(
     inner: &EngineInner,
     pool: &sqlx::Pool<DB>,
     timeout: Duration,
     primary: bool,
-    plan: &SqlPlan,
-    protocol: Option<ProtocolRead>,
-) -> Result<Executed, ExecuteError>
+    plans: &[&SqlPlan],
+    protocol: Option<Vec<ProtocolRead>>,
+) -> Result<Vec<Executed>, ExecuteError>
 where
     DB: GraphqlBackend,
     for<'c> &'c mut DB::Connection: sqlx::Executor<'c, Database = DB>,
@@ -220,7 +238,7 @@ where
     for<'q> &'q [u8]: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
-    if let Some(read) = &protocol {
+    for (plan, read) in plans.iter().zip(protocol.iter().flatten()) {
         // Matching compiler plans share one comparable snapshot scope, so a
         // lagging refresh is never authoritative over a newer live frame
         // merely because the transport operation differs.
@@ -234,50 +252,107 @@ where
         .begin_with(sqlx::AssertSqlSafe(DB::begin_read(timeout)))
         .await?;
     #[cfg(feature = "gateway")]
-    if protocol.is_some() {
-        if let Some(store) = &inner.gateway_versions {
+    if let Some(store) = &inner.gateway_versions {
+        for _ in protocol.iter().flatten() {
             store.record_result();
         }
     }
-    let (value, evidence) = fetch_value::<DB>(&mut tx, plan, primary).await?;
-    let held = plan.rows.as_ref().and_then(|rows| rows.hold(&evidence));
-    let protocol = match protocol {
-        None => None,
-        Some(read) => Some(read_evidence::<DB>(inner, &mut tx, plan, read, evidence).await?),
-    };
+    let mut executed = Vec::with_capacity(plans.len());
+    let mut extracted = Vec::with_capacity(plans.len());
+    for (plan, (value, evidence)) in plans
+        .iter()
+        .zip(fetch_values::<DB>(&mut tx, plans, primary).await?)
+    {
+        executed.push(Executed {
+            value,
+            protocol: None,
+            held: plan.rows.as_ref().and_then(|rows| rows.hold(&evidence)),
+        });
+        extracted.push(evidence);
+    }
+    if let Some(reads) = protocol {
+        let evidence = read_evidence::<DB>(inner, &mut tx, plans, reads, extracted).await?;
+        for (executed, evidence) in executed.iter_mut().zip(evidence) {
+            executed.protocol = Some(evidence);
+        }
+    }
     tx.commit().await?;
-    Ok(Executed {
-        value,
-        protocol,
-        held,
-    })
+    Ok(executed)
 }
 
-/// The result-producing statement, including dialect normalization and
-/// removal of compiler-only keys, on the caller's or the engine's connection.
+/// The result-producing statement of `plans`, which have the same SQL,
+/// including dialect normalization and removal of compiler-only keys, on the
+/// caller's or the engine's connection. One result for each plan, in order.
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
-pub(crate) async fn fetch_value<DB: GraphqlBackend>(
+pub(crate) async fn fetch_values<DB: GraphqlBackend>(
     connection: &mut DB::Connection,
-    plan: &SqlPlan,
+    plans: &[&SqlPlan],
     primary: bool,
-) -> Result<(Value, ExtractedQueryEvidence), ExecuteError> {
-    let mut json = DB::fetch(connection, plan, primary).await?;
-    let evidence = plan
-        .extract_evidence_and_strip(&mut json)
-        .map_err(ExecuteError::Failed)?;
-    let value = Value::from_json(json)
-        .map_err(|error| ExecuteError::failed(format!("graphql value: {error}")))?;
-    Ok((value, evidence))
+) -> Result<Vec<(Value, ExtractedQueryEvidence)>, ExecuteError> {
+    let fetched = DB::fetch(connection, plans, primary).await?;
+    plans
+        .iter()
+        .zip(fetched)
+        .map(|(plan, mut json)| {
+            let evidence = plan
+                .extract_evidence_and_strip(&mut json)
+                .map_err(ExecuteError::Failed)?;
+            let value = Value::from_json(json)
+                .map_err(|error| ExecuteError::failed(format!("graphql value: {error}")))?;
+            Ok((value, evidence))
+        })
+        .collect()
+}
+
+/// One statement for `count` plans that all have the SQL `sql` and `binds`
+/// binds each: a column for each plan, whose binds follow those of the plans
+/// before it.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+fn select_each(sql: &str, binds: usize, count: usize) -> String {
+    let columns = (0..count).map(|plan| format!("({})", shift_binds(sql, plan * binds)));
+    format!("SELECT {}", columns.collect::<Vec<_>>().join(", "))
+}
+
+/// `sql` with `by` added to the number of each `$n` placeholder. SQLite's `?`
+/// counts by itself. Quoted text is left alone.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+fn shift_binds(sql: &str, by: usize) -> String {
+    let mut shifted = String::with_capacity(sql.len() + 16);
+    let mut quote = None;
+    let mut rest = sql;
+    while let Some(found) = rest.find(['$', '\'', '"']) {
+        let (before, after) = rest.split_at(found + 1);
+        shifted.push_str(before);
+        rest = after;
+        match (before.as_bytes()[found], quote) {
+            (b'$', None) => {
+                let digits =
+                    rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+                let (number, after) = rest.split_at(digits);
+                if let Ok(number) = number.parse::<usize>() {
+                    shifted.push_str(&(number + by).to_string());
+                    rest = after;
+                }
+            }
+            (b'$', Some(_)) => {}
+            // A doubled quote closes and opens again.
+            (mark, None) => quote = Some(mark),
+            (mark, Some(open)) if mark == open => quote = None,
+            _ => {}
+        }
+    }
+    shifted.push_str(rest);
+    shifted
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 async fn read_evidence<DB>(
     inner: &EngineInner,
     connection: &mut DB::Connection,
-    plan: &SqlPlan,
-    read: ProtocolRead,
-    evidence: ExtractedQueryEvidence,
-) -> Result<ProtocolEvidence, ExecuteError>
+    plans: &[&SqlPlan],
+    reads: Vec<ProtocolRead>,
+    extracted: Vec<ExtractedQueryEvidence>,
+) -> Result<Vec<ProtocolEvidence>, ExecuteError>
 where
     DB: GraphqlBackend,
     for<'c> &'c mut DB::Connection: sqlx::Executor<'c, Database = DB>,
@@ -289,18 +364,25 @@ where
     for<'q> &'q [u8]: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
-    let (snapshot, live) = super::query_protocol::finish_protocol_query::<DB>(
-        connection,
-        &inner.query_protocol,
-        &read.role_surface,
-        &read.accumulator,
-        plan,
-        evidence,
-        read.live_resume,
-    )
-    .await?;
+    let answers = plans
+        .iter()
+        .zip(&reads)
+        .zip(extracted)
+        .map(|((plan, read), evidence)| ProtocolQuery {
+            role_surface: &read.role_surface,
+            accumulator: &read.accumulator,
+            plan,
+            evidence,
+            live_resume: read.live_resume.clone(),
+        })
+        .collect();
+    let evidence =
+        finish_protocol_queries::<DB>(connection, &inner.query_protocol, answers).await?;
     #[cfg(feature = "gateway")]
-    if read.accumulator.gateway_enabled() {
+    for (plan, read) in plans.iter().zip(&reads) {
+        if !read.accumulator.gateway_enabled() {
+            continue;
+        }
         if let Some(store) = &inner.gateway_versions {
             if store.covers(&plan.tables_touched) {
                 let versions = DB::gateway_versions(store, connection, &plan.tables_touched)
@@ -312,7 +394,10 @@ where
             }
         }
     }
-    Ok(ProtocolEvidence { snapshot, live })
+    Ok(evidence
+        .into_iter()
+        .map(|(snapshot, live)| ProtocolEvidence { snapshot, live })
+        .collect())
 }
 
 /// Apply [`BindValue`]s to a sqlx query builder.
@@ -321,9 +406,9 @@ where
 /// in one place. Macro because sqlx `Query` is database-generic.
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 macro_rules! apply_binds {
-    ($qb:expr, $binds:expr) => {{
+    ($qb:expr, $plans:expr) => {{
         let mut __qb = $qb;
-        for __bind in $binds {
+        for __bind in $plans.iter().flat_map(|plan| &plan.binds) {
             __qb = match __bind {
                 BindValue::Null => __qb.bind(None::<String>),
                 BindValue::Bool(b) => __qb.bind(*b),
@@ -349,27 +434,35 @@ impl GraphqlBackend for sqlx::Sqlite {
 
     async fn fetch(
         connection: &mut sqlx::SqliteConnection,
-        plan: &SqlPlan,
+        plans: &[&SqlPlan],
         _primary: bool,
-    ) -> Result<JsonValue, ExecuteError> {
+    ) -> Result<Vec<JsonValue>, ExecuteError> {
         use sqlx::Row;
 
-        let query = apply_binds!(
-            sqlx::query(sqlx::AssertSqlSafe(Arc::clone(&plan.sql))),
-            &plan.binds
-        );
+        let sql = match plans {
+            [plan] => Arc::clone(&plan.sql),
+            _ => select_each(&plans[0].sql, plans[0].binds.len(), plans.len()).into(),
+        };
+        let query = apply_binds!(sqlx::query(sqlx::AssertSqlSafe(sql)), plans);
         // by_pk and filtered lookups may return zero rows → GraphQL null.
-        let text = match query.fetch_optional(&mut *connection).await? {
-            Some(row) => row.try_get::<Option<String>, _>(0)?,
-            None => None,
-        };
-        let mut json = match text {
-            Some(text) => serde_json::from_str(&text)
-                .map_err(|error| ExecuteError::failed(format!("json decode: {error}")))?,
-            None => JsonValue::Null,
-        };
-        rewrite_hex_bytes(&mut json, &plan.bytes_hex_paths);
-        Ok(json)
+        let row = query.fetch_optional(&mut *connection).await?;
+        plans
+            .iter()
+            .enumerate()
+            .map(|(column, plan)| {
+                let text = match &row {
+                    Some(row) => row.try_get::<Option<&str>, _>(column)?,
+                    None => None,
+                };
+                let mut json = match text {
+                    Some(text) => serde_json::from_str(text)
+                        .map_err(|error| ExecuteError::failed(format!("json decode: {error}")))?,
+                    None => JsonValue::Null,
+                };
+                rewrite_hex_bytes(&mut json, &plan.bytes_hex_paths);
+                Ok(json)
+            })
+            .collect()
     }
 
     #[cfg(feature = "gateway")]
@@ -395,37 +488,45 @@ impl GraphqlBackend for sqlx::Postgres {
 
     async fn fetch(
         connection: &mut sqlx::PgConnection,
-        plan: &SqlPlan,
+        plans: &[&SqlPlan],
         primary: bool,
-    ) -> Result<JsonValue, ExecuteError> {
+    ) -> Result<Vec<JsonValue>, ExecuteError> {
         use sqlx::Row;
 
         // Only gateway builds route reads to replicas, so only they check
         // that the "primary" connection is not a standby. The check rides
-        // in the plan's statement, on the same connection and snapshot.
+        // in the plans' statement, on the same connection and snapshot.
         let check_primary = cfg!(feature = "gateway") && primary;
-        let sql: Arc<str> = if check_primary {
-            format!("SELECT pg_is_in_recovery(), ({})", plan.sql).into()
-        } else {
-            Arc::clone(&plan.sql)
+        let sql: Arc<str> = match plans {
+            [plan] if !check_primary => Arc::clone(&plan.sql),
+            _ => {
+                let mut sql = select_each(&plans[0].sql, plans[0].binds.len(), plans.len());
+                if check_primary {
+                    sql.push_str(", pg_is_in_recovery()");
+                }
+                sql.into()
+            }
         };
-        let column = usize::from(check_primary);
-        let query = apply_binds!(sqlx::query(sqlx::AssertSqlSafe(sql)), &plan.binds);
+        let query = apply_binds!(sqlx::query(sqlx::AssertSqlSafe(sql)), plans);
         let Some(row) = query.fetch_optional(&mut *connection).await? else {
-            return Ok(JsonValue::Null);
+            return Ok(vec![JsonValue::Null; plans.len()]);
         };
-        if check_primary && row.try_get::<bool, _>(0)? {
+        if check_primary && row.try_get::<bool, _>(plans.len())? {
             return Err(ExecuteError::failed("authoritative primary is unavailable"));
         }
         // Plans select `json`; accept text too, as a JSON document.
-        if let Ok(json) = row.try_get::<Option<sqlx::types::Json<JsonValue>>, _>(column) {
-            return Ok(json.map_or(JsonValue::Null, |json| json.0));
-        }
-        match row.try_get::<Option<String>, _>(column)? {
-            Some(text) => serde_json::from_str(&text)
-                .map_err(|error| ExecuteError::failed(format!("json decode: {error}"))),
-            None => Ok(JsonValue::Null),
-        }
+        (0..plans.len())
+            .map(|column| {
+                if let Ok(json) = row.try_get::<Option<sqlx::types::Json<JsonValue>>, _>(column) {
+                    return Ok(json.map_or(JsonValue::Null, |json| json.0));
+                }
+                match row.try_get::<Option<String>, _>(column)? {
+                    Some(text) => serde_json::from_str(&text)
+                        .map_err(|error| ExecuteError::failed(format!("json decode: {error}"))),
+                    None => Ok(JsonValue::Null),
+                }
+            })
+            .collect()
     }
 
     #[cfg(feature = "gateway")]
@@ -504,6 +605,30 @@ pub(crate) async fn ensure_primary_backend(
     }
     let _ = (connection, primary);
     Ok(())
+}
+
+#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
+mod select_each_tests {
+    use super::select_each;
+
+    #[test]
+    fn each_plan_binds_after_those_before_it() {
+        assert_eq!(
+            select_each("SELECT a FROM t WHERE b = $2 AND c = $1 AND b <> $2", 2, 3),
+            "SELECT (SELECT a FROM t WHERE b = $2 AND c = $1 AND b <> $2), \
+             (SELECT a FROM t WHERE b = $4 AND c = $3 AND b <> $4), \
+             (SELECT a FROM t WHERE b = $6 AND c = $5 AND b <> $6)"
+        );
+    }
+
+    #[test]
+    fn quoted_text_is_not_a_bind() {
+        assert_eq!(
+            select_each(r#"SELECT '$1 ''$1' || "$1" || $1 || '"$1' || $1"#, 1, 2),
+            r#"SELECT (SELECT '$1 ''$1' || "$1" || $1 || '"$1' || $1), "#.to_string()
+                + r#"(SELECT '$1 ''$1' || "$1" || $2 || '"$1' || $2)"#
+        );
+    }
 }
 
 #[cfg(test)]

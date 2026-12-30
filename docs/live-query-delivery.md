@@ -32,6 +32,13 @@ slow subscriber never holds the others back.
 
 At most `GraphqlEngineBuilder::live_concurrency` live executions (default
 8) run at once per engine: first reads, refreshes and catch-ups together.
+Reads that a change singled out go first. First reads, and reads that run
+again because anything may have changed, wait behind them; every eighth
+execution is one of theirs, so they always advance. Of the reads that wait,
+up to 32 with the same SQL execute as one statement, each with its own binds
+and a result column of its own, in one snapshot. When that statement fails,
+each of them executes alone, so a failure ends only the read that caused it.
+
 When the last subscriber of a read leaves, its producer stops.
 `GraphqlEngine::live_producer_count()` counts producers (distinct reads);
 `GraphqlEngine::live_subscriber_count()` counts subscription streams.

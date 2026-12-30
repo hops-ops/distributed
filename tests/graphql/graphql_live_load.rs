@@ -177,7 +177,6 @@ struct Counts {
     model_reads: u64,
     statements: u64,
     last_read_at: u64,
-    live_subscribers: usize,
 }
 
 fn projector() -> SurfaceProjector {
@@ -323,9 +322,13 @@ async fn serve<St: SqlStores>(url: &str) {
                             model_reads: statements.model_reads.load(Ordering::Relaxed),
                             statements: statements.all.load(Ordering::Relaxed),
                             last_read_at: statements.last_read_at.load(Ordering::Relaxed),
-                            live_subscribers: counted.live_subscriber_count(),
                         })
                     }),
+                )
+                .route(
+                    // Goes through them all, so not part of `/counts`.
+                    "/subscribers",
+                    get(move || async move { Json(counted.live_subscriber_count()) }),
                 )
                 .route(
                     "/users",
@@ -475,11 +478,11 @@ impl Server {
     async fn state(&mut self) -> String {
         match self.process.try_wait().unwrap() {
             Some(status) => format!("the server ended with {status}"),
-            None => match self.counts().await {
-                Ok(counts) => format!(
-                    "the server runs with {} subscribers",
-                    counts.live_subscribers
-                ),
+            None => match self
+                .call::<usize>(self.http.get(self.url("subscribers")))
+                .await
+            {
+                Ok(count) => format!("the server runs with {count} subscribers"),
                 Err(error) => error,
             },
         }
@@ -997,7 +1000,7 @@ async fn measure() {
     let lag_commits = number("LIVE_LOAD_LAG_COMMITS", "0");
     let idle_seconds = number("LIVE_LOAD_IDLE_SECONDS", "20");
     let in_process = number("LIVE_LOAD_IN_PROCESS", "0") == 1;
-    let share = Duration::from_secs(cell_seconds as u64) / repetitions as u32;
+    let share = Duration::from_secs(cell_seconds as u64) / repetitions.max(1) as u32;
     let subscribers = setting("LIVE_LOAD_SUBSCRIBERS", "1000,2000,5000,10000,20000,50000");
     let path = setting("LIVE_LOAD_REPORT", "target/live-load-report.json");
     let run = json!({

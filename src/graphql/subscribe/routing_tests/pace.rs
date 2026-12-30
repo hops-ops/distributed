@@ -11,6 +11,7 @@ use crate::graphql::live_engine::RowRead;
 struct Page {
     read: RowRead,
     executions: Arc<AtomicUsize>,
+    takes: Duration,
 }
 
 fn nothing() -> ExtractedQueryEvidence {
@@ -26,6 +27,7 @@ impl LiveRead for Page {
 
     async fn execute(&self, _: RequestedLiveResume) -> LiveResult<(LiveFrame<()>, HeldRows)> {
         let execution = self.executions.fetch_add(1, Ordering::SeqCst) as u64;
+        tokio::time::sleep(self.takes).await;
         let frame = LiveFrame {
             value: Value::from(execution),
             hash: execution,
@@ -58,6 +60,7 @@ async fn executions(policy: Option<FilterExpr>, change: ReadModelChange) -> usiz
         let page = Page {
             read: RowRead::new(shape, claims),
             executions: Arc::clone(&executions),
+            takes: Duration::ZERO,
         };
         let resume = RequestedLiveResume::Absent;
         let mut stream = registry.subscribe(&hub, org, resume, || page, Box::new(|_| Ok(())));
@@ -98,4 +101,44 @@ async fn a_change_that_wakes_every_read_of_a_table_is_debounced() {
     let no_policy = executions(None, row()).await;
     let threshold = executions(Some(col("org").lt(claim("x-org"))), row()).await;
     assert_eq!([no_policy, threshold], [debounced; 2]);
+}
+
+/// Every read of the table waits to execute again, one at a time, when a
+/// commit writes a row that one of them holds.
+#[tokio::test(start_paused = true)]
+async fn a_read_that_waits_with_all_the_others_goes_first_once_a_change_singles_it_out() {
+    const READS: usize = 200;
+    const EXECUTION: Duration = Duration::from_millis(10);
+    let hub = ChangeHub::new();
+    let registry = LiveRegistry::<usize, Page>::new(Arc::new(Semaphore::new(1)));
+    let policy = col("org").eq(claim("x-org"));
+    let mut streams = Vec::new();
+    for org in 0..READS {
+        let shape = hub.shape(LiveNotes::schema(), Some(&policy));
+        let page = Page {
+            read: RowRead::new(shape, vec![org.to_string()]),
+            executions: Arc::default(),
+            takes: EXECUTION,
+        };
+        let resume = RequestedLiveResume::Absent;
+        let mut stream = registry.subscribe(&hub, org, resume, || page, Box::new(|_| Ok(())));
+        stream.next().await.unwrap().unwrap();
+        streams.push(stream);
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    hub.publish(ReadModelChange::default());
+    tokio::time::sleep(DEBOUNCE + EXECUTION * 10).await;
+    let last = READS - 1;
+    hub.publish(written(write("n", None, last as i64, true, "body")));
+    let committed = Instant::now();
+    streams[last].next().await.unwrap().unwrap();
+    // The execution in its way, its own, and perhaps the others' turn.
+    assert!(committed.elapsed() <= EXECUTION * 3);
+
+    // The others are not forgotten, and none executes twice.
+    for stream in &mut streams[..last] {
+        assert_eq!(stream.next().await.unwrap().unwrap(), Value::from(1));
+    }
+    assert!(committed.elapsed() <= EXECUTION * READS as u32);
 }

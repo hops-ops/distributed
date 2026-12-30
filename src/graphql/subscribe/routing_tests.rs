@@ -172,13 +172,18 @@ impl Reader {
     }
 }
 
+/// How many changes were published, once every live read has dealt with them.
+fn settled(engine: &GraphqlEngine) -> Option<u64> {
+    let queue = &engine.inner.live.plans.queue;
+    queue.when_empty(|| lock(&engine.change_hub().engine).settled())
+}
+
 /// Run `publish`, then wait until every live read has dealt with the
 /// `changes` changes it published.
 async fn settle<T>(engine: &GraphqlEngine, changes: u64, publish: impl Future<Output = T>) -> T {
-    let settled = || lock(&engine.change_hub().engine).settled();
-    let before = settled().expect("every read waits");
+    let before = settled(engine).expect("every read waits");
     let output = publish.await;
-    while settled() != Some(before + changes) {
+    while settled(engine) != Some(before + changes) {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     output
@@ -211,8 +216,9 @@ fn frames(readers: &mut [Reader]) -> Vec<usize> {
 
 fn reads(statements: &[String]) -> usize {
     let from = format!("FROM \"{TABLE}\"");
-    let read = |sql: &&String| sql.starts_with("SELECT") && sql.contains(&from);
-    statements.iter().filter(read).count()
+    let selects = statements.iter().filter(|sql| sql.starts_with("SELECT"));
+    // One statement may execute several reads.
+    selects.map(|sql| sql.matches(&from).count()).sum()
 }
 
 /// Every kind of write publishes the whole row it stored, also when it named
@@ -344,6 +350,7 @@ async fn a_commit_costs_what_it_affects<DB>(
     )
     .await;
     assert_eq!(reads(&ran), count);
+    assert!(ran.len() < count / 8, "{} statements", ran.len());
     assert_eq!(frames(&mut readers), [0; 0]);
     assert_eq!(readers[7].shows, json!({ TABLE: [] }));
 

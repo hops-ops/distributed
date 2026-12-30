@@ -373,6 +373,11 @@ fn a_change_published_during_an_execution_is_judged_by_its_result() {
     engine.skip(alice.id);
     alice.wait(&mut engine, "alice", &["a1"]);
     assert_eq!(woken(&mut engine, change([deleted("a2")])), [""; 0]);
+    // So it is for an execution that no change asked for: its result holds
+    // a3, which she did not wait for.
+    engine.skip(alice.id);
+    assert_eq!(woken(&mut engine, change([deleted("a3")])), [""; 0]);
+    assert_eq!(alice.missed(&mut engine, &["a1", "a3"]), 1);
 }
 
 #[test]

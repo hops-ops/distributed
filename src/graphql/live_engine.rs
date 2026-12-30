@@ -591,10 +591,17 @@ impl<W> LiveEngine<W> {
     }
 
     /// `read` executes now, on a snapshot that holds every change published
-    /// so far.
+    /// so far. It no longer waits: a change published from here on may alter
+    /// the result to come and nothing it asked for.
     pub(crate) fn skip(&mut self, read: ReadId) {
-        if let Some(position) = self.position(read) {
-            self.advance(read, position, self.published);
+        let position = self.position(read);
+        let Some(executing) = self.reads.get_mut(&read) else {
+            return;
+        };
+        executing.state = State::Behind(self.published);
+        self.arrive(self.published, 1);
+        if let Some(position) = position {
+            self.leave(position);
         }
     }
 
