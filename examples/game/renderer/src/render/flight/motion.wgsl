@@ -1,7 +1,7 @@
 // A small screen-facing halo sits on each lens. Keep the cards in
 // aircraft space so the airframe and other aircraft still occlude them.
 fn lensCard(at:vec3<f32>,n:vec3<f32>,lamp:f32,st:AirframeState)->vec3<f32>{
-    if st.engine.z<.015 {return at;}
+    if st.engine.z<.015 || st.rotor.z==6. {return at;}
     let camera=aircraftFrame(u.camera.xyz-st.site.xyz,st);
     let look=camera-at;
     let d=length(look);

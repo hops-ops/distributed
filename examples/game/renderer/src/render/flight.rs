@@ -149,7 +149,7 @@ async fn sheet(gpu: &GpuApp) -> Result<GpuBuffer, String> {
 
 // Six vec4s per tail number, consecutive to permit one upload.
 const HEADER: usize = 16 + 4 * airfield::Wind::SHOWERS.len();
-const AIRFRAME: usize = 24;
+const AIRFRAME: usize = 28;
 const WORDS: usize = HEADER + AIRFRAME * COUNT;
 
 pub(super) struct World {

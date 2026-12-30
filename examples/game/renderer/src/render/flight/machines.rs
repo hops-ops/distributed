@@ -55,7 +55,14 @@ impl Sample {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Impact {
+    at: V,
+    seconds: f64,
+}
+
 pub(super) struct Aircraft {
+    impact: Option<Impact>,
     pub slot: u8,
     root: Object3D,
     nodes: Vec<(Part, Object3D)>,
@@ -140,6 +147,7 @@ impl Aircraft {
         };
         Ok(Self {
             slot: home.slot,
+            impact: None,
             root,
             nodes,
             spray,
@@ -212,7 +220,12 @@ impl Aircraft {
         }
         new.deck = islands::terrain(seed, new.at.x as f32, -new.at.z as f32).max(islands::SEA);
         self.filtered = new;
-        if kind(new.pilot.slot) == Kind::Plane
+        if new.pilot.phase != Phase::Wreck {
+            self.impact = None;
+        }
+        if new.pilot.phase == Phase::Wreck {
+            self.impact_pose(&mut new, ms);
+        } else if kind(new.pilot.slot) == Kind::Plane
             && new.pilot.phase == Phase::Running
             && new.pilot.pitch >= -0.30
             && new.pilot.bank.abs() <= 0.46
@@ -238,6 +251,53 @@ impl Aircraft {
         self.pose = new;
         self.seen = true;
         self.missing = 0.;
+    }
+
+    /// Start the contact effects at the first ground sample. A tree
+    /// can trip the engine several metres above the eventual resting
+    /// place. Leave the launch point behind as the aircraft slides.
+    fn impact_pose(&mut self, sample: &mut Sample, ms: f64) {
+        let deck = f64::from(sample.deck);
+        if sample.in_air && sample.at.y > deck + 0.12 && self.impact.is_none() {
+            return;
+        }
+        let hit = match self.impact.as_mut() {
+            Some(hit) => {
+                hit.seconds += ms.max(0.) * 0.001;
+                *hit
+            }
+            None => {
+                let hit = Impact {
+                    at: sample.at.with_y(deck),
+                    seconds: if self.seen {
+                        0.
+                    } else {
+                        f64::from(sample.pilot.ticks) / 30.
+                    },
+                };
+                self.impact = Some(hit);
+                hit
+            }
+        };
+        if sample.deck <= islands::SEA + 0.08 {
+            // A ditching throws water, then the hull settles into the sea.
+            sample.at.y = deck - 0.86 * ramp(0., 1.89, hit.seconds);
+        } else if kind(self.slot) == Kind::Plane {
+            let a = self
+                .gear
+                .collapse(f64::from(sample.pilot.bank), hit.seconds);
+            sample.at.y = deck + a.height;
+            sample.pilot.bank = a.bank as f32;
+            sample.pilot.pitch = a.pitch as f32;
+        } else {
+            // Let the lower shoe arrest the roll before both skids settle.
+            let settle = 1. - ramp(0., 1.3, hit.seconds);
+            sample.pilot.bank *= (0.59 * settle) as f32;
+            sample.pilot.pitch *= (0.42 * settle) as f32;
+            sample.at.y = deck
+                + 1.046 * f64::from(sample.pilot.bank).abs()
+                + 1.9 * f64::from(sample.pilot.pitch).abs();
+        }
     }
 
     pub fn animate(
@@ -293,7 +353,15 @@ impl Aircraft {
             };
             ramp(6., 22., speed) * (1. - ramp(0.2, 1.4, contact)) * scrub
         };
-        info.copy_from_slice(&[
+        let impact = self.impact.map_or([0., 0., 0., -1.], |hit| {
+            [
+                hit.at.x as f32,
+                hit.at.y as f32,
+                hit.at.z as f32,
+                hit.seconds as f32,
+            ]
+        });
+        info[..24].copy_from_slice(&[
             frame.at.x as f32,
             frame.at.y as f32,
             frame.at.z as f32,
@@ -323,6 +391,7 @@ impl Aircraft {
             airspeed,
             f32::from(p.systems.cut),
         ]);
+        info[24..].copy_from_slice(&impact);
         let dist = frame.at.distance(eye);
         let root = gpu.scene_mut().get_mut(self.root).map_err(error)?;
         root.visible = self.present() && dist < 1750.;
@@ -350,12 +419,20 @@ impl Aircraft {
             if !node.visible {
                 continue;
             }
+            if !rotor && matches!(part, Part::Rotor | Part::Disc) {
+                // The tips shear off when the failed nose strut drops
+                // the spinner too low to clear the strip.
+                let clipped = self.impact.is_some() && deck > islands::SEA + 0.08;
+                let radius = if clipped { 0.69 } else { 1. };
+                node.scale = V::new(1., radius, radius);
+            }
             let q = match part {
                 Part::Door | Part::DoorGlass => {
                     Q::from_rotation_y(aviation::boarding::SWING * ride.door())
                 }
                 Part::Rotor | Part::RotorHead if rotor => Q::from_rotation_y(self.angle),
                 Part::Rotor => Q::from_rotation_x(self.angle),
+                Part::Disc if !rotor => Q::IDENTITY,
                 Part::TailRotor => Q::from_rotation_z(self.angle * 5.),
                 Part::NoseWheel | Part::NoseFork => {
                     let steer = f64::from(p.turn).clamp(-0.6, 0.6) * (1. - ramp(3., 21., speed));
@@ -368,9 +445,11 @@ impl Aircraft {
                 }
                 Part::MainLegs => {
                     node.scale.y = 1. - self.gear.stroke / (gear::MOUNT - gear::MAIN[1]);
-                    Q::IDENTITY
+                    Q::from_rotation_x(self.gear.axle_roll)
                 }
-                Part::MainGear => Q::from_rotation_z(self.wheels[0]),
+                Part::MainGear => {
+                    Q::from_rotation_x(self.gear.axle_roll) * Q::from_rotation_z(self.wheels[0])
+                }
                 Part::Flaps => Q::from_rotation_z(self.flaps),
                 Part::Rudder => Q::from_rotation_y(-0.42 * f64::from(p.turn)),
                 Part::PortAileron => Q::from_rotation_z(bank * 0.31),
@@ -383,8 +462,14 @@ impl Aircraft {
             };
             let pivot = aviation::pivot(ride.kind(), part);
             node.position = pivot - q * (pivot * node.scale);
-            if matches!(part, Part::NoseWheel | Part::NoseFork | Part::MainGear) {
-                node.position += V::Y * self.gear.stroke;
+            match part {
+                Part::MainLegs => {
+                    let offset = V::Y * (gear::MOUNT - gear::MAIN[1] - self.gear.stroke);
+                    node.position += q * offset - offset;
+                }
+                Part::MainGear => node.position += V::Y * self.gear.stroke,
+                Part::NoseWheel | Part::NoseFork => node.position += V::Y * self.gear.nose,
+                _ => {}
             }
             node.quaternion = q;
         }

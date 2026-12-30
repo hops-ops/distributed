@@ -430,8 +430,11 @@ Lower the nose, level the wings and add power as the buffet subsides.
 
 Press **R** or **X** to restart a healthy engine. A tip strike or hard landing
 can damage the aircraft and trip the engine. Stay with the aircraft, brake
-to a stop, then exit at the door or wait for the restart prompt. A major
-impact or ditching brings the pilot back to the apron on foot after rescue.
+to a stop, then exit at the door or wait for the restart prompt. If the
+step is blocked, wait for the engine to cool before restarting to move
+clear. A severe runway impact folds the nose strut and leaves dust where
+the plane hit. A ditching sends up spray and a wave as the hull settles.
+In both cases rescue brings you back to the apron on foot.
 
 ### Room and renderer
 

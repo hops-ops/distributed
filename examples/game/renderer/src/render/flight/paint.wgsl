@@ -69,7 +69,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         return vec4(mix(vec3(.086,.149,.202),vec3(.994,.713,.236),max(vee,bars)),1.);
     }
     if tag>=12 && tag<=15 {
-        let powered=st.engine.z>.015;
+        let powered=st.engine.z>.015 && !hazard;
         let light=select(.33+.43*dotSun*shadow,1.16,powered);
         let pulse=beacon(flight.clock.x*5.2+f32(tail));
         let blink=select(1.,.34+1.54*pulse,tag==15 && powered);
@@ -218,6 +218,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         light+=(instruments+screen)*(rgb+.037)*select(.07,.92,st.rotor.z>=2. && st.rotor.z<=4.);
         result+=light*flight.light.x;
     }
-    if hazard {result*=.4;}
+    if hazard {
+        let hot=engineVent(st,heli)-p;
+        let reach=1./(1.+dot(hot,hot));
+        result*=.83-.58*reach;
+        result+=vec3(1.,.306,.047)*reach*combustion(st)*(.36+rgb);
+    }
     return vec4(veil(compress(result),p),1.);
 }

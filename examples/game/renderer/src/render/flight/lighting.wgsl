@@ -52,22 +52,29 @@ fn stepLight(local:vec3<f32>,heli:bool,open:f32)->f32{
     return smoothstep(.012,.344,open)*shade*exp(-1.49*fall)/(1.+.47*delta.y*delta.y);
 }
 
-fn airfieldLights(p:vec3<f32>)->vec3<f32>{
+fn airfieldLights(p:vec3<f32>)->vec4<f32>{
+    var ember=0.;
     var sun=1.;
     var spill=0.;
     var step=0.;
     for(var i=0u;i<4u;i++){
         let st=flight.craft[i];
         let d=p-st.site.xyz;
-        if dot(d,d)>1156. || (st.engine.z<.16 && st.air.w<.01) {continue;}
+        if dot(d,d)>1156. {continue;}
         let heli=(i%2u)==0u;
+        if st.rotor.z==6. {
+            let v=engineVent(st,heli)-p;
+            ember+=combustion(st)*2.8/(1.+dot(v,v));
+            continue;
+        }
+        if st.engine.z<.16 && st.air.w<.01 {continue;}
         let local=aircraftFrame(d,st);
         if st.air.w>.01 {step+=stepLight(local,heli,st.air.w);}
         if heli {sun*=rotorShade(local,aircraftFrame(SUN,st),st);}
         let powered=smoothstep(.16,mix(.53,.238,flight.light.x),st.engine.z);
         spill+=landingPool(local,heli)*powered;
     }
-    return vec3(sun,spill,step);
+    return vec4(sun,spill,step,ember);
 }
 
 // Hangar floodlights. Exact centres shared with the housings, no

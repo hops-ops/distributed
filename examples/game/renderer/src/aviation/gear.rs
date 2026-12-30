@@ -15,8 +15,11 @@ pub struct Gear {
     sink: f64,
     age: f64,
     load: f64,
-    /// Compression along the struts, shared by the fork, legs and axles.
+    /// Normal suspension travel is shared. A failed nose strut
+    /// compresses separately and the main axle twists at its mount.
     pub stroke: f64,
+    pub nose: f64,
+    pub axle_roll: f64,
 }
 
 pub struct Attitude {
@@ -33,6 +36,27 @@ impl Gear {
             self.age
         } else {
             2.
+        }
+    }
+
+    /// After a runway impact the nose oleo folds and the main axle
+    /// rolls against the hull. Keep both hubs level and solve the nose
+    /// travel from the strip, including during the first rebound.
+    pub fn collapse(&mut self, bank: f64, seconds: f64) -> Attitude {
+        let settle = ramp(0., 0.26, seconds);
+        let bounce = (seconds * 18.).sin() * (-seconds * 5.1).exp();
+        let bank = (bank * 0.48).clamp(-0.121, 0.121) * settle;
+        let pitch = -0.044 - 0.034 * settle - 0.031 * bounce;
+        let (s, c) = pitch.sin_cos();
+        let normal = c * bank.cos();
+        self.stroke = 0.062 + 0.083 * settle + 0.061 * bounce;
+        let height = MAIN[1] - MAIN[0] * s - (MAIN[1] + self.stroke) * normal;
+        self.nose = (NOSE[1] - height - NOSE[0] * s) / normal - NOSE[1];
+        self.axle_roll = -bank;
+        Attitude {
+            height,
+            pitch,
+            bank,
         }
     }
 
@@ -72,6 +96,8 @@ impl Gear {
         // This is frame-rate independent, including across a batched tick.
         let t = self.age;
         self.stroke = self.load * (-9. * t).exp() * (18. * t).sin();
+        self.nose = self.stroke;
+        self.axle_roll = 0.;
         let (s, c) = a.pitch.sin_cos();
         let (roll, level) = a.bank.sin_cos();
         let main = MAIN[1] * (1. - level * c) - MAIN[0] * s + TRACK * roll.abs() * c;
@@ -86,6 +112,26 @@ impl Gear {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folded_gear_keeps_three_wheels_on_the_runway_through_rebound() {
+        for angle in [-0.39, 0., 0.23] {
+            let mut gear = Gear::default();
+            for frame in 0..150 {
+                let a = gear.collapse(angle, f64::from(frame) / 120.);
+                let (s, c) = a.pitch.sin_cos();
+                let normal = a.bank.cos() * c;
+                let main = a.height + MAIN[0] * s + (MAIN[1] + gear.stroke) * normal;
+                let tilt = (a.bank + gear.axle_roll).sin() * TRACK * c;
+                let nose = a.height + NOSE[0] * s + (NOSE[1] + gear.nose) * normal;
+                assert!((nose - NOSE[1]).abs() < 1e-6);
+                assert!((main + tilt - MAIN[1]).abs() < 1e-6);
+                assert!((main - tilt - MAIN[1]).abs() < 1e-6);
+                assert!((0.1..0.48).contains(&gear.nose));
+                assert!((0.01..0.23).contains(&gear.stroke));
+            }
+        }
+    }
 
     #[test]
     fn main_wheels_touch_first_and_neither_axle_sinks_into_the_strip() {

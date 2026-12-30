@@ -193,7 +193,13 @@ impl Rig {
                     // the runway axis for the flare and ground roll.
                     0.196 * ramp(9., 49., craft.at.y - f64::from(craft.deck))
                 };
-                let angle = heading + v.orbit - base.orbit + offset;
+                // Keep the airframe in sight as smoke crosses the tail.
+                let slide = if ride.pilot.phase == Phase::Wreck && !v.reduced {
+                    0.82 * ramp(0., 56., f64::from(ride.pilot.ticks))
+                } else {
+                    0.
+                };
+                let angle = heading + v.orbit - base.orbit + offset + slide;
                 let p = (0.235 + v.pitch - base.pitch - 0.33 * f64::from(ride.pilot.pitch))
                     .clamp(-0.26, 1.27);
                 let r = (if ride.kind() == Kind::Helicopter {

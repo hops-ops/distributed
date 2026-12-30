@@ -241,9 +241,34 @@ fn ocean(s:VertexOut,grain:f32,foot:f32)->vec3<f32>{
     var slope=waves.xy;
     slope+=vec2(chop-.5,wave-.5)*vec2(.038,.028)*(1.-smoothstep(58.,530.,length(eye)));
     var foam=.45*waves.z;
-    for(var i=0u;i<4u;i+=2u){
+    var occlusion=1.;
+    for(var i=0u;i<4u;i++){
         let state=flight.craft[i];
-        if state.rotor.y>.001 && state.air.z< -3.8 {
+        if state.rotor.z==6. && state.impact.w>=0. && state.impact.y<=-3.92 {
+            // A pressure wave spreads from the point of entry. Foam
+            // lingers on the line between it and the settling hull.
+            let age=state.impact.w;
+            let delta=p-state.impact.xz;
+            if dot(delta,delta)>576. {continue;}
+            let path=state.site.xz-state.impact.xz;
+            let u=clamp(dot(path,delta)/max(.02,dot(path,path)),0.,1.);
+            let slip=delta-u*path;
+            let wake=length(slip);
+            let r=length(delta);
+            let salt=billow(p*3.91+vec2(.51*age,-.073*age)+wave*1.36);
+            let radius=1.14+age*(7.4-.74*age);
+            let offset=r-radius+.69*(wave-.5);
+            let ring=exp(-offset*offset*.46)/(1.+age*.53);
+            slope+=delta/max(.08,r)*ring*.62*sin(offset*3.75+salt);
+            let crown=1.-smoothstep(1.18,5.17,wake+salt*1.61);
+            let within=1.-smoothstep(radius-.47,radius+.19,r);
+            let head=smoothstep(.29,.64,salt+wave*.28)*ring;
+            let trail=crown*within*(1.52-.21*age)*smoothstep(.27,.68,salt+wave*.14);
+            let edge=turn2(p-state.site.xz,state.site.w);
+            let hull=length(edge*vec2(.44,1.));
+            occlusion*=.48+.52*smoothstep(.56,2.56,hull);
+            foam+=head+trail+.36*exp(-4.*abs(hull-.94))*(.25+salt);
+        } else if (i%2u)==0u && state.rotor.y>.001 && state.air.z< -3.8 {
             let delta=p-state.site.xz;
             let r=length(delta);
             let front=state.rotor.y*exp(-.052*(r-5.4)*(r-5.4));
@@ -267,7 +292,7 @@ fn ocean(s:VertexOut,grain:f32,foot:f32)->vec3<f32>{
     foam+=(1.-smoothstep(.003,3.61,depth))*smoothstep(.32,.61,froth);
     foam+=smoothstep(.78,.96,wave)*smoothstep(.65,.86,chop)*.64;
     let salt=clamp(foam*1.3,0.,1.);
-    return mix(rgb,vec3(.841,.906,.855)*flight.light.yzw,salt*.90)+(grain-.5)*.014;
+    return mix(rgb,vec3(.841,.906,.855)*flight.light.yzw,salt*.90)*occlusion+(grain-.5)*.014;
 }
 
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
@@ -396,6 +421,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     }
     rgb+=lamps.y*(.47+.72*color)*GOLD*(1.+1.62*flight.light.x);
     rgb+=lamps.z*vec3(1.,.722,.416)*(color+.21)*flight.light.x;
+    rgb+=lamps.w*vec3(1.,.317,.076)*(color+.132)*(.39+flight.light.x);
     rgb+=(spark(s.clip.xy)-.5)*.011;
     return vec4(veil(rgb,s.position),1.);
 }

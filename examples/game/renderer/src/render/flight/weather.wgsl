@@ -7,6 +7,7 @@ struct AirframeState {
     rotor: vec4<f32>,     // mechanical phase, downwash, flight phase, timer
     systems: vec4<f32>,   // engine speed, damage, contact impulse, stall
     flow: vec4<f32>,      // wind east, south, indicated airspeed, fuel shutoff
+    impact: vec4<f32>,    // first contact in scene coordinates, seconds since (-1 until contact)
 }
 struct FlightFrame {
     clock: vec4<f32>,     // seconds, reduce motion, player tail number, pilot eye
@@ -45,6 +46,21 @@ fn turn2(v:vec2<f32>,a:f32)->vec2<f32>{
     let c=cos(a);let s=sin(a);
     return vec2(v.x*c-v.y*s,v.x*s+v.y*c);
 }
+// Follow the front of the engine compartment as the wreck slides.
+fn engineVent(st:AirframeState,heli:bool)->vec3<f32>{
+    let along=select(1.87,-1.13,heli);
+    let nose=turn2(vec2(along,0.),st.site.w);
+    return st.site.xyz+vec3(nose.x,select(1.16,2.53,heli),-nose.y);
+}
+
+fn combustion(st:AirframeState)->f32{
+    if st.impact.w<0. || st.impact.y<=-3.92 {return 0.;}
+    let t=st.impact.w;
+    let heat=smoothstep(.012,.23,t)*(1.-smoothstep(1.12,3.52,t));
+    let flutter=.818+.32*value2(vec2(t*14.,st.impact.z));
+    return heat*mix(flutter,.94,flight.clock.y);
+}
+
 fn flightNormal(s:VertexOut)->vec3<f32>{
     let n=normalize((transpose(u.view)*vec4(s.normal,0.)).xyz);
     return select(-n,n,dot(n,u.camera.xyz-s.position)>0.);
