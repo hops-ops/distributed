@@ -2,7 +2,7 @@
 // rest bodies. Each named section becomes one draw per surface finish.
 import * as T from 'three';
 import { V, tau, smooth, bell, mix, sides, ink, ivory, steel, gold, neutral } from '/patterns.mjs';
-const { sin, cos, abs, PI } = Math;
+const { sin, cos, abs, max, hypot, PI } = Math;
 
 function sleeves(k, name, mat, color, pad, kind) {
 	const { grid, section, arm, strip, seam, ring, cloth, skin, plate } = k;
@@ -34,22 +34,17 @@ function sleeves(k, name, mat, color, pad, kind) {
 		const elastic = kind === 3 || kind === 5 || kind === 0;
 		const band = (a, v, r) => surface(a, 1.758 + 0.187 * v, 0.005 - 0.011 * smooth(v) + r);
 		section(name.replace('_Shell', '').replace('_Top', ''), bind);
-		strip(elastic ? cloth : mat, elastic ? 0x28282b : kind === 4 ? 0x34496a : 0x24202a, 21, 3, (a, v) =>
-			band(a, v, 0)
-		);
+		strip(elastic ? cloth : mat, elastic ? 0x28282b : 0x24202a, 21, 3, (a, v) => band(a, v, 0));
 		if (kind === 3) {
 			for (const v of [0.19, 0.54]) strip(cloth, ivory, 20, 1, (a, u) => band(a, v + 0.13 * u, 0.001));
 			for (const t of [0.49, 0.62])
 				strip(cloth, 0x8b3231, 20, 1, (a, v) => surface(a, t + 0.073 * v, 0.0028));
 		}
-		if (kind === 2 || kind === 4) {
-			const line = (t) => surface(side * 1.39, 0.16 + t * 1.54, 0.002);
-			seam(mat, kind === 2 ? 0x443a35 : 0xc59054, 0.0016, 28, line);
-			if (kind === 2) {
-				for (let j = 0; j < 4; j++)
-					strip(skin, 0x23242b, 16, 1, (a, v) => surface(a, 0.34 + 0.061 * j + 0.045 * v, 0.0027));
-				seam(plate, steel, 0.002, 7, (t) => surface(side * 0.83, 1.52 + t * 0.37, 0.006));
-			}
+		if (kind === 2) {
+			seam(mat, 0x443a35, 0.0016, 28, (t) => surface(side * 1.39, 0.16 + t * 1.54, 0.002));
+			for (let j = 0; j < 4; j++)
+				strip(skin, 0x23242b, 16, 1, (a, v) => surface(a, 0.34 + 0.061 * j + 0.045 * v, 0.0027));
+			seam(plate, steel, 0.002, 7, (t) => surface(side * 0.83, 1.52 + t * 0.37, 0.006));
 		}
 		ring(elastic ? cloth : mat, ink, 0.0025, 18, (a) => band(a, 0.99, 0));
 	}
@@ -63,25 +58,24 @@ function waistEase(a, h) {
 	);
 }
 
-// Leather, varsity cloth, brushed denim, fleece and sleeveless hide.
+// Leather, varsity cloth, fleece and sleeveless hide. The denim jacket has
+// a pattern of its own in trucker.mjs.
 function jacket(k, id) {
 	const { grid, chest, seam, ring, piping, trunk, cloth, skin, plate, brass, stud } = k;
 	const name = 'coat_' + id;
 	const biker = id === 2,
 		bomber = id === 3,
-		denim = id === 4,
 		hood = id === 5,
 		vest = id === 6;
 	const mat = biker || vest ? skin : cloth;
-	const trim = denim ? 0xb2824d : bomber ? ivory : 0x483a34;
+	const trim = bomber ? ivory : 0x483a34;
 	const hardware = vest ? brass : plate,
 		metal = vest ? gold : steel;
-	const low = hood ? 0.859 : vest ? 0.949 : denim ? 0.921 : 0.906;
+	const low = hood ? 0.859 : vest ? 0.949 : 0.906;
 	const gap = (h) => {
 		const v = smooth((h - 1.13) / 0.3);
 		if (biker) return 0.006 + 0.355 * v;
 		if (bomber) return 0.002 + 0.247 * v;
-		if (denim) return 0.23 + 0.168 * v;
 		if (vest) return 0.34 + 0.123 * v;
 		return 0;
 	};
@@ -143,7 +137,7 @@ function jacket(k, id) {
 		);
 	// A distinct waistband, with double tipping on the letter jacket.
 	const band = (u, v, r = 0) => shell(u, v * (hood || bomber ? 0.095 : 0.061), 0.004 + r);
-	grid(mat, hood ? 0x202626 : bomber ? 0x302a32 : denim ? 0x384863 : ink, 48, 3, band, hood);
+	grid(mat, hood ? 0x202626 : bomber ? 0x302a32 : ink, 48, 3, band, hood);
 	if (bomber)
 		for (const j of [0.24, 0.64]) grid(cloth, ivory, 48, 1, (u, v) => band(u, j + v * 0.106, 0.002));
 	if (!hood)
@@ -151,70 +145,60 @@ function jacket(k, id) {
 			seam(mat, trim, 0.002, 46, (u) => band(u, edge, 0.002));
 			const path = (t) => shell(edge, t, 0.004);
 			seam(mat, ink, 0.006, 28, path);
-			if (!denim) seam(hardware, metal, 0.0026, 28, (t) => shell(edge, t, 0.009));
+			seam(hardware, metal, 0.0026, 28, (t) => shell(edge, t, 0.009));
 			if (biker || bomber) stud(shell(edge, 0.58, 0.016), [0.004, 0.017, 0.004], plate, steel);
 		}
 	for (const side of sides) {
-		// Folded lapels with a bright snap, a tipped knit collar, or shearling.
-		if (biker || vest || denim) {
+		// Folded lapels with a bright snap, or a tipped knit collar.
+		if (biker || vest) {
 			const collar = (u, v, r = 0) => {
-				const h = mix(denim ? 1.39 - 0.084 * u : 1.192 + 0.111 * u, 1.446 - 0.034 * u, v);
+				const h = mix(1.192 + 0.111 * u, 1.446 - 0.034 * u, v);
 				const a = opening(side, h) + side * (0.018 + u * (0.48 + 0.077 * v));
 				return clothAt(a, h, 0.007 + 0.007 * (1 - u) + 0.007 * v + r);
 			};
-			grid(denim ? cloth : skin, denim ? 0xe3d2b5 : 0x343237, 8, 8, collar);
-			seam(mat, denim ? 0xcbb897 : ink, 0.0034, 8, (u) => collar(u, 0, 0.002));
-			seam(mat, denim ? 0xcbb897 : ink, 0.0034, 9, (v) => collar(0, v, 0.002));
-			if (biker || vest) {
-				const notch = (u, v) => {
-					const a = opening(side, 1.406) + side * (0.1 + 0.81 * u);
-					return clothAt(a, 1.373 + 0.069 * v - 0.034 * sin(u * PI), 0.036 - 0.023 * v);
-				};
-				grid(skin, 0x393437, 6, 3, notch);
-				seam(skin, ink, 0.0024, 8, (t) => notch(t, 0));
-			}
-			if (!denim) stud(collar(0.22, 0.23, 0.005), [0.008, 0.008, 0.004], hardware, metal);
+			grid(skin, 0x343237, 8, 8, collar);
+			seam(mat, ink, 0.0034, 8, (u) => collar(u, 0, 0.002));
+			seam(mat, ink, 0.0034, 9, (v) => collar(0, v, 0.002));
+			const notch = (u, v) => {
+				const a = opening(side, 1.406) + side * (0.1 + 0.81 * u);
+				return clothAt(a, 1.373 + 0.069 * v - 0.034 * sin(u * PI), 0.036 - 0.023 * v);
+			};
+			grid(skin, 0x393437, 6, 3, notch);
+			seam(skin, ink, 0.0024, 8, (t) => notch(t, 0));
+			stud(collar(0.22, 0.23, 0.005), [0.008, 0.008, 0.004], hardware, metal);
 		}
 		// Slash pockets are pitched toward the hand, with a raised welt.
 		if (!hood) {
 			const pocket = (u, v) =>
 				clothAt(side * (0.5 + 0.56 * u), low + 0.103 + 0.09 * u + 0.019 * v, 0.008 + 0.005 * v);
-			grid(mat, denim ? 0x3c4b65 : ink, 8, 2, pocket);
+			grid(mat, ink, 8, 2, pocket);
 			seam(biker ? plate : mat, biker ? steel : trim, 0.002, 8, (t) => pocket(t, 1));
 			if (biker) stud(pocket(0.91, 1), [0.004, 0.013, 0.005], plate, steel);
 		}
-		if (denim || vest) {
+		if (vest) {
 			const flap = (u, v) =>
 				clothAt(
 					side * (0.445 + 0.493 * u),
 					1.203 + 0.049 * v - 0.018 * sin(u * PI),
 					0.009 + 0.006 * (1 - v)
 				);
-			grid(mat, vest ? 0x3c2e2a : 0x40516c, 6, 3, flap);
+			grid(mat, 0x3c2e2a, 6, 3, flap);
 			seam(mat, trim, 0.002, 7, (t) => flap(t, 0));
 			stud(flap(0.5, 0.44), 0.006, brass, gold);
 		}
-		if (denim && side === 1)
-			for (let j = 0; j < 6; j++) {
-				const h = 0.952 + j * 0.074;
-				stud(clothAt(opening(side, h) + side * 0.066, h, 0.012), 0.0065, brass, gold);
-			}
 	}
 	// Build the collar from the neck socket so a hood never rises with
 	// the head joint as the player looks around.
 	const neck = k.joints.neck;
 	const rim = (a, t, h = 0) => {
-		const r = (denim ? 0.101 : bomber ? 0.088 : hood ? 0.121 : 0.087) + 0.006 * sin(PI * t) + h;
+		const r = (bomber ? 0.088 : hood ? 0.121 : 0.087) + 0.006 * sin(PI * t) + h;
 		return neck
 			.clone()
 			.add(V(r * sin(a), 0.027 + 0.048 * t - (0.012 + 0.025 * t) * cos(a), 0.011 + r * cos(a)));
 	};
-	const collarMat = denim ? cloth : mat;
 	const collar = (u, v) => rim(mix(1.36, tau - 1.36, u), v);
-	grid(collarMat, denim ? 0xdecaaa : bomber ? 0x2b2730 : ink, 30, 4, collar);
-	seam(collarMat, bomber ? ivory : denim ? 0xe8d9c4 : 0x393036, denim ? 0.008 : 0.0038, 32, (t) =>
-		collar(t, 0.88)
-	);
+	grid(mat, bomber ? 0x2b2730 : ink, 30, 4, collar);
+	seam(mat, bomber ? ivory : 0x393036, 0.0038, 32, (t) => collar(t, 0.88));
 	if (hood) {
 		chest(name + '_Shell');
 		const cowl = (u, v) => {
@@ -262,30 +246,48 @@ function jacket(k, id) {
 }
 
 export function streetwear(k) {
-	for (let i = 2; i <= 6; i++) jacket(k, i);
+	for (const id of [2, 3, 5, 6]) jacket(k, id);
 	linings(k);
 	trousers(k);
 	tops(k);
 }
 
-// Use the same seam allowances as the jacket, leaving a separate layer of
-// dyed jersey under each opening. An exposed tee keeps its looser drape.
+// A shirt under an open jacket lies on the body, since the coat above needs the
+// room, and sinks into the waistband of whatever is worn below. An exposed tee
+// keeps its looser drape.
 function linings(k) {
-	const { chest, section, grid, arm, seam, cloth, trunk } = k;
+	const { ctx, chest, section, grid, arm, seam, cloth, figure, Y } = k;
 	chest('Liner_Top');
-	const panel = (u, v, r = 0) => {
-		const a = (u - 0.5) * 1.96;
-		const h = mix(0.929, 1.457 - 0.058 * cos(a * 2.16), v);
-		return trunk(a, h, 0.005 + waistEase(a, h) + r);
+	const body = figure();
+	// The shorts follow the skin into the hollow of the belly, which the shirt
+	// inside them spans. Let their waist span it as well.
+	const waist = ctx.group.getObjectByName('Training_shorts').geometry.attributes.position;
+	for (let i = 0; i < waist.count; i++) {
+		const [x, y, z] = [waist.getX(i), waist.getY(i), waist.getZ(i)];
+		if (z < 0 || y < Y(0.92) || y > Y(1.05)) continue;
+		// The height on the pattern that lies at y on this body.
+		let h = 0.92;
+		for (let step = 0.065; step > 1e-5; step /= 2) if (Y(h + step) < y) h += step;
+		const r = hypot(x, z),
+			spanned = body(Math.atan2(x, z), h) + 0.009,
+			out = mix(r, max(r, spanned), smooth((h - 0.92) / 0.025));
+		waist.setXYZ(i, (x * out) / r, y, (z * out) / r);
+	}
+	const lying = (a, h, r) => {
+		const pull = 0.0016 * sin(9 * a + 60 * h) * bell((h - 1.02) / 0.09) + 0.0012 * sin(38 * h - 5 * a);
+		r += body(a, h) + mix(-0.006, 0.0045, smooth((h - 0.947) / 0.015)) + pull;
+		return V(r * sin(a), Y(h), r * cos(a));
 	};
-	grid(cloth, ivory, 20, 17, panel);
-	seam(cloth, ivory, 0.005, 20, (t) => panel(t, 1, 0.002));
+	const panel = (u, v, r = 0) => {
+		const a = (u - 0.5) * 2.2;
+		return lying(a, mix(0.929, 1.382 + 0.062 * smooth(abs(a) / 1.1), v), r);
+	};
+	grid(cloth, ivory, 28, 26, panel);
+	seam(cloth, ivory, 0.0035, 24, (t) => panel(t, 1, 0.001));
 	// A cropped vest can expose the hem in back, especially on a narrow
 	// torso. Join the back and sides to the same yoke and lining.
 	grid(cloth, ivory, 28, 6, (u, v) => {
-		const a = mix(0.96, tau - 0.96, u),
-			h = 0.929 + 0.155 * v;
-		return trunk(a, h, 0.005 + waistEase(a, h));
+		return lying(mix(1.08, tau - 1.08, u), 0.929 + 0.155 * v, 0);
 	});
 	for (const side of sides) {
 		const { bind, at } = arm(side);

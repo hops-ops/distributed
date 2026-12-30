@@ -12,10 +12,11 @@ import { hairOcclusion } from '/occlusion.mjs';
 import { hairMaterials, hairDensity, guides, middle, far, styles } from '/fibre.mjs';
 import { features } from '/strands.mjs';
 import { fitRest } from '/proportions.mjs';
-import { patternBook } from '/patterns.mjs';
+import { patternBook, subset } from '/patterns.mjs';
 import { equipment } from '/equipment.mjs';
 import { footwear } from '/footwear.mjs';
 import { streetwear } from '/streetwear.mjs';
+import { trucker } from '/trucker.mjs';
 import { haircuts } from '/haircuts.mjs';
 import { textiles } from '/textiles.mjs';
 import { MeshoptSimplifier } from 'three/addons/libs/meshopt_simplifier.module.js';
@@ -28,26 +29,6 @@ const TEE = 1,
 	BOOTS = 16,
 	SLEEVES = 32,
 	CAPS = 64;
-
-function subset(g, indices) {
-	const used = [...new Set(indices)];
-	const remap = new Map(used.map((id, j) => [id, j]));
-	const out = new g.constructor();
-	out.setIndex(Array.from(indices, (id) => remap.get(id)));
-	const gather = (src) => {
-		const n = src.itemSize;
-		const values = new src.array.constructor(used.length * n);
-		used.forEach((id, j) => values.set(src.array.subarray(id * n, id * n + n), j * n));
-		const attr = new src.constructor(values, n, src.normalized);
-		attr.name = src.name;
-		return attr;
-	};
-	for (const [key, src] of Object.entries(g.attributes)) out.setAttribute(key, gather(src));
-	out.morphTargetsRelative = g.morphTargetsRelative;
-	for (const [key, attrs] of Object.entries(g.morphAttributes))
-		out.morphAttributes[key] = attrs.map(gather);
-	return out;
-}
 
 // Preserve eyelid contours and asymmetric mouth shapes. Lock the original
 // boundary so the face and the modular body still share all neck vertices.
@@ -466,6 +447,7 @@ export function assemble(data, name) {
 	footwear(book);
 	equipment(book);
 	book.finish();
+	trucker(book);
 	jerseys(ctx);
 	bootCut(ctx, 'Jeans · indigo', 'Ankle_jeans');
 	bootCut(ctx, 'Trousers_Leather', 'Trousers_ankle_Leather');

@@ -10,8 +10,8 @@ Each file embeds `Idle`, `Walk`, `Combo`, `Flight` and `Slash`.
 
 | Model | Everyday triangles | Rider triangles | Sentinel triangles | All triangles in file | Bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `kael.glb` | 75,299 | 72,710 | 95,188 | 491,012 | 37,898,588 |
-| `lyra.glb` | 78,571 | 64,410 | 86,753 | 495,494 | 37,635,956 |
+| `kael.glb` | 75,299 | 73,518 | 95,188 | 503,512 | 38,533,352 |
+| `lyra.glb` | 78,571 | 65,218 | 86,753 | 507,994 | 38,270,624 |
 
 The last two columns include alternate outfits, hairstyles and hidden
 body regions. Mob Pit draws the selected layers and adapts close details
@@ -25,8 +25,8 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 23.4 MB once per page, 1.3 MB of it Kael's
-photographed skin and 0.8 MB his photographed denim. The ordinary GLBs
+The browser downloads about 23.1 MB once per page, 1.3 MB of it Kael's
+photographed skin and 35 kB the photographed denim. The ordinary GLBs
 remain available individually for asset tools and as a recovery path.
 
 The [loader](../src/render/avatar/package.rs) yields between decompression
@@ -53,7 +53,8 @@ check the result with the studio's Khronos validator:
 
 ```sh
 node vesper/attach.mjs vesper/kael.glb target/kael.glb skin=vesper/skin/kael coat_4=vesper/fabric/kael/coat_4 /path/to/gnm-studio
-node vesper/bundle.mjs target/vesper-v3.zst target/kael.glb vesper/lyra.glb
+node vesper/attach.mjs vesper/lyra.glb target/lyra.glb coat_4=vesper/fabric/lyra/coat_4 /path/to/gnm-studio
+node vesper/bundle.mjs target/vesper-v3.zst target/kael.glb target/lyra.glb
 ```
 
 [Attaching](attach.mjs) also takes the painted blush and lips out of the
@@ -104,12 +105,19 @@ views) sit beside the set. The footage itself is not checked in. See the
 
 A fabric set in `vesper/fabric/<model>/<garment>/` puts a photograph on the
 shell of one garment, named as its meshes are: `coat_4` is the denim jacket
-and `coat_4_Shell_Textile` its shell. Collar, pockets and stitching are trim
-and stay as they are. The set is
-again one `albedo.jpg` with no colour of its own: linear 0.5 leaves the dye
-alone, darker is a crease or a seam, paler is wear. The dye stays in the
-vertex colours and the weave in its tile, so every colour of the garment
-wears the same photograph.
+and `coat_4_Shell_Textile` its shell: every piece cut from the garment's own
+cloth. Buttons and buckles stay as they are. The set is again one
+`albedo.jpg` with the dye divided out: linear 0.5 leaves the dye alone and
+paler is wear. It holds nothing finer than a few millimetres, which is as
+much as the footage resolves. The [cloth shader](../src/render/avatar/cloth.wgsl)
+adds what is finer when the camera is near: unevenly spun warp, thread, and
+the white cotton on rubbed edges and roped seams. The dye stays in the vertex
+colours and the weave in its tile, so every colour of the garment wears the
+same photograph. In the garment's own dye (the first choice in the creator,
+`SHELL_BASE` in [`wardrobe.rs`](../src/wardrobe.rs)) the photograph's hues
+count too: indigo fades toward grey, not toward white. Another dye takes only
+its light and dark, since the blue in it was the indigo's, and the paler the
+dye the less of that, since it has less to lose.
 
 Garments have no atlas. The photograph lies on a chart worked out from the
 rest position each vertex already carries: the trunk unrolls about the spine
@@ -118,19 +126,72 @@ elbow to wrist and opens under the arm. [`capture.mjs`](capture.mjs) and the
 [cloth shader](../src/render/avatar/cloth.wgsl) hold the same few lines, and
 a change to one is a change to the other.
 
+Both models' denim jackets are cut from one pattern and lie on that chart at
+nearly the same places, so one photograph fits both, seams included. Lyra's
+set is a link to Kael's, and the bundle's long window stores the picture once.
+
 A set is made like a skin set, from a shoot whose `wear` lists the outfit in
 frame, the garment first:
 
 ```sh
 node vesper/capture.mjs jacket kael deps shoots
-uv run vesper/paint.py shoots/kael/jacket footage/jacket vesper/fabric/kael/coat_4/jacket.txt --until 5 --every 2
-uv run vesper/bake.py vesper/fabric/kael/coat_4 shoots/kael/jacket=footage/jacket --size 2048 --bare 50 --grey
+uv run vesper/paint.py shoots/kael/jacket footage/jacket vesper/fabric/kael/coat_4/jacket.txt --until 7 --relief 12
+uv run vesper/bake.py vesper/fabric/kael/coat_4 shoots/kael/jacket=footage/jacket --size 1024 --wear
 ```
 
-`--bare 50` takes the median as the dye, since cloth fades paler and creases
-darker about it. Skin keeps the default, where nothing is brighter than bare
-skin. `--grey` keeps the lightness alone: the hue of the footage would tint
-whatever dye the game puts on.
+`--relief 12` raises seams and folds in the depth pass. They stand a few
+millimetres proud and eight bits of depth lose them, so without it the model
+sews its own jacket over the mesh's.
+
+`--wear` is for denim. A fold darkens blue cloth and leaves it blue, while
+rubbing lets white cotton through. So the bake reads how blue each pixel is
+and ignores how bright it is, and the footage's folds and lamps, which would
+look like stains on a moving arm, stay out. Pixels in deep shade count for
+little, and cloth that no view saw well stays plain. A median over 50 mm of
+cloth then takes out the painted seams, which the mesh and the shader draw,
+and leaves the fade that runs on across them. For any other cloth,
+`--bare 50` takes the median as the dye, and `--grey` keeps the lightness
+alone, for a garment with no dye of its own.
+
+Look at every view beside its normal pass before baking. The painter may sew
+a seam where it expects one and not where the mesh has it, and the shader's
+thread then runs beside a painted seam. If all views agree, move the mesh's
+seam to theirs. If one view is wrong, make that part of its image transparent
+and the bake takes it from the neighbours: `used` in `jacket.json` says where
+that was done.
+
+## A garment cut from a pattern
+
+[The trucker jacket](trucker.mjs) is cut as a tailor cuts one, unlike the
+wrapped shells in [streetwear](streetwear.mjs). It starts from slices of the
+body (`figure` in [patterns](patterns.mjs)): cloth lies on the chest and the
+shoulder blades and spans the hollows between them and the waistband. Large
+folds are part of that surface. Each piece is a panel between seam curves
+drawn on it, so whatever is sewn on follows the folds:
+
+- A side of a panel is a `lap`, raised by the seam allowance under it, a
+  `free` edge that turns around and shows its inside, or goes `under` the
+  neighbour's lap. That gives cloth its thickness without a second shell.
+- The panels carry the distance to the nearest seam, exported in the second
+  half of TEXCOORD_2. [The cloth shader](../src/render/avatar/cloth.wgsl)
+  draws topstitching, puckers and worn edges from it, in the creator and up
+  close only. Thread is added after the dye, so it stays copper on every
+  colour.
+- Skin weights are averaged from the body within a few centimetres. The
+  collar stays with the shoulders when the head turns. The bottom of the
+  armhole follows a raised arm a third of the way: with the ribs it would gape.
+
+Its sleeves fold with the arms, in the [cloth shader](../src/render/avatar/cloth.wgsl)
+(`vesper_folds`): at the elbow as it bends, down from the shoulder point while
+the arm hangs, and at the armpit when it lifts. `Travel::sleeves` reads the
+joints once a frame. The folds are relief and the shade in it, and an armpit is
+dark only while the arm hangs. The outline does not move. Folds stay where they
+are in the cloth and deepen with the joint, so nothing pops. They fade where a
+pixel covers 10 to 20 mm, which is 10 to 20 m away on a 900-pixel screen.
+
+One mesh in one cloth holds all of it, thinned to 21,000 triangles. Both
+models get theirs from the same code: seams are placed by the wearer's own
+shoulders, neck and hips.
 
 ## Materials and secondary motion
 
@@ -140,8 +201,10 @@ pore normal. The [WebGPU material](../src/render/avatar/surface.wgsl)
 approximates light through thin skin. Skin tone affects diffuse color
 separately from surface reflections.
 [Textiles](textiles.mjs) give jersey, twill and wool distinct weaves, with
-threads 1.2 to 1.7 mm apart: seen in a portrait, gone from across a room. Extra
-UVs track the rest surface while the rig moves.
+threads 1.2 to 1.7 mm apart: seen in a portrait, gone from across a room. Denim
+is woven thread by thread, dyed warp over white weft, 62 by 44 to an inch. Its
+ribs rise to the right, 1.3 mm apart, on mirrored panels too. Extra UVs track
+the rest surface while the rig moves.
 
 [Eyes](eyes.mjs) puts back the cornea that the studio leaves off and paints one
 512² map for both eyes: fibres, crypts and collarette of the iris, the white and
@@ -366,8 +429,9 @@ Swimming, diving and rowing retain their own movement rules.
 - [The baker](wardrobe.mjs) cuts garments on both rest bodies and splits
   the body and tunic lining at triangle boundaries. Opaque layers hide
   covered triangles. The sport top and boxers provide base coverage.
-  [Streetwear](streetwear.mjs) includes fitted linings, short and long
-  sleeves, a sleeveless vest, jackets and a pullover. An open jacket can
+  [Streetwear](streetwear.mjs) and [the denim jacket](trucker.mjs) include
+  fitted linings, short and long sleeves, a sleeveless vest, jackets and a
+  pullover. An open jacket can
   show the top color. Remove it to see the full garment and print.
   A sleeve takes its section from the arm inside it: the convex outline
   of each slice of the arm, plus the garment's own clearance. Under a

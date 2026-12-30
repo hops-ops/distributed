@@ -566,6 +566,8 @@ impl Avatar {
                     n if n.starts_with("Trousers") || n.starts_with("legs_") => {
                         outfit.kit.get(vesper::LEGS) as f32
                     }
+                    // Sewn denim: uv2.y is the distance to a seam.
+                    "coat_4_Shell_Textile" => 32.,
                     n if n.starts_with("coat_") => outfit.kit.get(vesper::COAT) as f32,
                     n if n.contains("_Glow_") => 30.,
                     n if n.contains("_Lens_") => 31.,
@@ -808,6 +810,7 @@ impl Avatar {
         } else if let Some(reach) = entity.reach {
             self.travel.pull(scene, reach)?;
         }
+        let sleeves = self.travel.sleeves(scene)?;
         self.twist.apply(scene)?;
         self.trail
             .lift(scene, if reduced { 0. } else { flying }, self.lean, clock)?;
@@ -918,6 +921,9 @@ impl Avatar {
                     u[10] = lids;
                 }
                 dynamics::uniforms(&shape, u, time);
+                if u[8][3] == 32. {
+                    u[10..12].copy_from_slice(&sleeves);
+                }
             }
         }
         Ok(())

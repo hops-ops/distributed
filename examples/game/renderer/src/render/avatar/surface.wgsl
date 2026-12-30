@@ -357,7 +357,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             let plane=normalize(cross(dpdy(s.view_position),dpdx(s.view_position)));
             m.normal=normalize(mix(m.normal,plane,.64));
         }
-        m.normal=vesper_relief(s,m.normal,vesper_weave.height*near);
+        m.normal=vesper_relief(s,m.normal,vesper_weave.height*near+vesper_weave.fold);
         m.roughness=clamp(m.roughness+vesper_weave.rough,.185,.94);
         if kind<=11. || kind==14. {
             let nap=fres*fres*(.26+.14*near);

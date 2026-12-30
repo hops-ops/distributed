@@ -287,10 +287,14 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 			}
 			for (const b of node.querySelectorAll('button')) {
 				const choice = Number(b.dataset.value);
-				if (field === feature.trim && choice === 0 && catalog.legBases) {
-					const swatch = '#' + catalog.legBases[worn('legs')].toString(16).padStart(6, '0');
+				// The first choice of a dye is what the garment came in.
+				const original = choice !== 0 ? undefined
+					: field === feature.trim ? ['Legwear dye', catalog.legBases?.[worn('legs')]] as const
+					: field === slot.shell ? ['Coat color', catalog.shellBases?.[worn('coat')]] as const : undefined;
+				if (original?.[1] !== undefined) {
+					const swatch = '#' + original[1].toString(16).padStart(6, '0');
 					b.style.setProperty('--swatch', swatch);
-					b.setAttribute('aria-label', `Legwear dye · Original ${swatch}`);
+					b.setAttribute('aria-label', `${original[0]} · Original ${swatch}`);
 				}
 				b.setAttribute('aria-pressed', String(value === choice));
 				const needed = ranks[choice] ?? 0;

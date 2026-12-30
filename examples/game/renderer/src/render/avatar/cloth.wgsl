@@ -23,7 +23,11 @@ fn vesper_fabric(s:VertexOut)->vec3<f32> {
     let radius=q-origin-along*axis;
     along+=select(0.,distance(shoulder,elbow),fore);
     var uv=vec2(atan2(p.x,.02-p.z)/6.2831853+.5,.55*clamp((p.y-.95)/.75,0.,1.));
-    if length(radius)<=.095 && along>=-.14 {
+    // Inside the armhole only the top of the shoulder is the sleeve's. The
+    // chest and the shoulder blades beside it lie at another depth on each
+    // model, and one photograph has to fit both.
+    let trunk=along<0. && abs(p.z-shoulder.z)>.03;
+    if length(radius)<=.095 && along>=-.14 && !trunk {
         let outward=normalize(cross(vec3(0.,0.,1.),axis));
         let turn=atan2(dot(radius,cross(axis,outward)),dot(radius,outward))/6.2831853+.5;
         uv=vec2(select(0.,.5,p.x<0.)+.5*turn,.55+.45*clamp((along+.14)/.72,0.,1.));
@@ -33,12 +37,118 @@ fn vesper_fabric(s:VertexOut)->vec3<f32> {
     return textureSampleLevel(emissive_map,emissive_sampler,uv,log2(max(span,1.))).rgb;
 }
 
+// Folds that an arm presses into its sleeve, as a height in metres, and the
+// light that reaches them. Rows 10 and 11 hold, for the left arm and the right, where the forearm has gone from its
+// rest, then how far the upper arm points down (Travel::sleeves). A fold stays
+// where it is in the cloth and only deepens with the joint: none pops up, and
+// none slides.
+fn vesper_crease(t:f32,soft:f32)->f32 {
+    // Cloth buckles in round tubes with sharp valleys between them. 0 on average.
+    let c=cos(t);
+    return sqrt(c*c+soft)-sqrt(.42+soft);
+}
+fn vesper_folds(s:VertexOut,pixel:f32)->vec2<f32> {
+    // No valley is sharper than a few pixels.
+    let soft=.02+vesper_sq(45.*pixel);
+    let side=select(1.,-1.,s.uv1.x<0.);
+    let q=vec3(side*s.uv1.x,s.uv1.y,s.uv2.x);
+    let arm=u.custom[select(10,11,side<0.)];
+    // From the shoulder to the wrist, through the elbow.
+    let line=vec3(.714,-.694,.092);
+    let at=q-vec3(.387,1.272,-.03);
+    let along=dot(at,line);
+    let out=at-along*line;
+    let far=dot(out,out);
+    let sleeve=1.-smoothstep(.0085,.0125,far);
+    let around=out*inverseSqrt(max(far,1.e-8));
+    // 1 inside the elbow and -1 over its point. A straight one is about to bend
+    // to the front.
+    let gone=vec3(side*arm.x,arm.yz);
+    let front=gone-line*dot(gone,line)+vec3(0.,0.,.15);
+    let toward=front*inverseSqrt(max(dot(front,front),1.e-6));
+    let inner=dot(around,toward);
+    let aside=dot(around,cross(line,toward));
+    // Pressed together on the inside and pulled apart over the point, the same
+    // folds fan out from the bend. No two are as deep.
+    let bent=.22+.78*min(length(gone)/1.4,1.);
+    let uneven=.35+1.3*vesper_noise(vec2(along*38.+7.*side,2.*aside+1.5*inner));
+    let fan=along/(.0125-.0035*inner)+.9*aside+.8*sin(2.6*aside+27.*along);
+    // Two sizes of them: the small ones are gone at a few metres.
+    let elbow=bent*exp(-along*along/.012)*(.0062+.0034*inner)
+        *(uneven*vesper_crease(fan,soft)+1.5*vesper_crease(.43*fan+1.1,soft));
+    // A hanging sleeve falls from the point of the shoulder.
+    let turn=atan2(around.z,dot(around,vec3(.697,.717,0.)));
+    let down=along+.279;
+    let hang=smoothstep(.45,.98,arm.w)*smoothstep(.01,.08,down)*(1.-smoothstep(.1,.25,down));
+    let drape=hang*uneven*.0068*vesper_crease(2.5*turn+24.*down+1.6*sin(2.*turn+9.*down+side),soft);
+    // A lifted one hangs from the armpit, and a lowered one shuts it.
+    let pit=q-vec3(.224,1.33,-.01);
+    let reach=dot(pit,pit);
+    let shut=smoothstep(.05,.7,arm.w);
+    let armpit=(1.-shut)*exp(-reach/.0075)*smoothstep(.0003,.003,dot(pit.xy,pit.xy))
+        *.0055*vesper_crease(4.*atan2(pit.y,pit.x)+30.*q.z,soft);
+    let height=sleeve*(elbow+drape)+armpit;
+    // Light hardly gets into a valley.
+    return vec2(height,(1.+clamp(75.*height,-.5,.12))*(1.-.65*shut*exp(-reach/.002)));
+}
+
 struct VesperWeave {
-    albedo:vec3<f32>, height:f32, rough:f32,
+    albedo:vec3<f32>, height:f32, rough:f32, thread:vec4<f32>,
+    // How much white cotton shows through a worn dye.
+    cotton:f32,
+    // The part of the height that is seen from any distance.
+    fold:f32,
 }
 var<private> vesper_weave:VesperWeave;
+
+// Denim cut by vesper/trucker.mjs. uv2.y is the distance to a seam: 0 at the
+// edge of the upper layer, .03 away from any, .06 where a layer goes under.
+// Two rows of thread hold a lap down, one holds an edge. uv is laid along the
+// grain at 37.5 tiles a metre, so a row runs along the axis the distance does
+// not change on.
+fn vesper_sewn(s:VertexOut,cloth_in:VesperWeave)->VesperWeave {
+    var cloth=cloth_in;
+    let d=s.uv2.y;
+    let at=s.uv/37.5;
+    let gap=vec2(dpdx(d),dpdy(d));
+    let dx=dpdx(at);
+    let dy=dpdy(at);
+    let turned=abs(gap.x*dy.y-gap.y*dx.y)>abs(gap.y*dx.x-gap.x*dy.x);
+    let along=select(at.x,at.y,turned);
+    let pixel=max(length(dx),length(dy));
+    let fine=1.-smoothstep(.0006,.0018,pixel);
+    // Worn edges narrower than a pixel would sparkle. The photograph has them
+    // too, broader and averaged.
+    let clear=1.-smoothstep(.0012,.004,pixel);
+    // A row narrower than a pixel keeps its share of the pixel.
+    let width=max(.00052,.8*pixel);
+    let rows=(vesper_ridge(d-.002,width)+vesper_ridge(d-.0085,width))*.00052/width;
+    let dash=mix(.7,smoothstep(-.75,-.35,cos(along*2094.)),fine);
+    let stitch=rows*dash;
+    // Washing rubs the indigo off whatever stands proud: edges first, then
+    // the ropes that a shrunken seam twists into.
+    let patchy=vesper_noise(vec2(along*140.,d*300.));
+    let rope=vesper_noise(vec2(along*230.+d*200.,d*170.));
+    let lap=clear*(1.-smoothstep(.009,.0135,d));
+    let edge=clear*(1.-smoothstep(.0008,.0045,d));
+    let proud=lap*smoothstep(.45,.8,rope);
+    let shadow=smoothstep(.052,.0595,d);
+    let pucker=clear*vesper_ridge(d-.0145,.0055)*(vesper_noise(at*130.)-.5);
+    let sunk=vesper_ridge(d-.002,.0012)+vesper_ridge(d-.0085,.0012);
+    // Between seams the weave is the cloth's own (vesper/textiles.mjs). Its
+    // warp was spun and dyed unevenly, which streaks it.
+    let slub=.7*fine*(vesper_noise(s.uv*vec2(43.,9.))-.5)+clear*(vesper_noise(s.uv*vec2(17.,6.))-.5);
+    cloth.cotton=clamp(.55*edge*(.3+.7*patchy)+.18*proud+.22*max(pucker,0.),0.,.65);
+    cloth.albedo*=1.+.18*slub+.5*pucker-.2*lap*(1.-smoothstep(.15,.5,rope))
+        -.42*shadow-.16*sunk;
+    cloth.height+=fine*(.00028*stitch-.0002*sunk+.0007*lap*(rope-.5)+.0011*pucker+.00006*slub);
+    cloth.rough+=.1*cloth.cotton;
+    cloth.thread=vec4(.47,.2,.055,clamp(1.25*stitch,0.,1.)*.92);
+    return cloth;
+}
+
 fn vesper_cloth(s:VertexOut,kind:f32)->VesperWeave {
-    var cloth=VesperWeave(vec3(1.),0.,0.);
+    var cloth=VesperWeave(vec3(1.),0.,0.,vec4(0.),0.,0.);
     let x=s.uv1.x;
     let y=s.uv1.y;
     let z=s.uv2.x;
@@ -84,6 +194,20 @@ fn vesper_cloth(s:VertexOut,kind:f32)->VesperWeave {
             +.00018*ribbing*sin(1560.*angle));
         cloth.albedo*=1.+.068*fold+(.21*stitch+.16*raised-seam_dark)*close
             -.083*arm-.066*side*waist;
+    } else if kind==9. && u.custom[8].w==32. {
+        // Indigo fades in soft clouds. The photograph has its own.
+        if !EMISSIVE_MAP {
+            let cloud=vesper_noise(pattern*vec2(31.,22.))-.5;
+            cloth.albedo*=1.+.45*cloud+.4*broad;
+        }
+        if close>0. {cloth=vesper_sewn(s,cloth);}
+        // The narrowest folds are 39 mm apart: under two pixels they would shimmer.
+        let pixel=max(length(dpdx(s.uv1)),length(dpdy(s.uv1)));
+        if pixel<.02 {
+            let folds=mix(vesper_folds(s,pixel),vec2(0.,1.),smoothstep(.01,.02,pixel));
+            cloth.fold=folds.x;
+            cloth.albedo*=folds.y;
+        }
     } else if kind==9. {
         let ankle=vesper_ridge(y-.167,.073);
         let knee=vesper_ridge(y-.52-.015*step_w,.104);

@@ -26,6 +26,7 @@ const bakers = new Map(
 		'patterns',
 		'proportions',
 		'streetwear',
+		'trucker',
 		'footwear',
 		'equipment'
 	].map((name) => [resolve(root, name + '.mjs'), new URL(name + '.mjs', import.meta.url)])

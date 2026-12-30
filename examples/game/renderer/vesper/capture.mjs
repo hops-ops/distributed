@@ -39,15 +39,16 @@ export const shoots = {
 	'right-arm': { subject: 'body', span: [0.44, 0.84], wide: 0.36, aside: -0.46, size: [1536, 1536], frames: 2, fov: 30, elevation: [0] },
 	// A garment as worn, for its fabric. wear lists the meshes in frame and
 	// the first entry is the garment's shell: its pixels carry fabric
-	// coordinates. Collar, pockets and stitching are trim and keep their own.
+	// coordinates. Buttons are trim and keep their own.
 	jacket: {
 		subject: 'body',
 		span: [0.5, 1],
 		wide: 0.62,
 		size: [1536, 1536],
-		frames: 16,
+		frames: 8,
 		fov: 30,
-		elevation: [0],
+		// The raised ring sees the shoulders and the yoke, level views graze them.
+		elevation: [0, 40],
 		wear: [/^coat_4_Shell_Textile$/, /^(Face|Body_(0|16))$/, /^Eyes$/, /^Mouth$/, /^coat_4_/, /^Liner_Top_Textile$/, /^Jeans/]
 	}
 };
@@ -67,7 +68,8 @@ export const fabric = `
 		float along = dot(q - from, axis);
 		vec3 radius = q - from - along * axis;
 		along += fore ? distance(shoulder, elbow) : 0.;
-		if (length(radius) > .095 || along < -.14)
+		bool trunk = along < 0. && abs(p.z - shoulder.z) > .03;
+		if (length(radius) > .095 || along < -.14 || trunk)
 			return vec2(atan(p.x, .02 - p.z) / 6.2831853 + .5, .55 * clamp((p.y - .95) / .75, 0., 1.));
 		vec3 outward = normalize(cross(vec3(0., 0., 1.), axis));
 		float turn = atan(dot(radius, cross(axis, outward)), dot(radius, outward)) / 6.2831853 + .5;
