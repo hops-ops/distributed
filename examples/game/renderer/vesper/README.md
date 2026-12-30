@@ -25,7 +25,7 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 24.6 MB once per page, 3.4 MB of it the photographed skin
+The browser downloads about 24.5 MB once per page, 3.3 MB of it the photographed skin
 and hair of both faces and 70 kB the wear of photographed denim. The ordinary GLBs
 remain available individually for asset tools and as a recovery path.
 
@@ -188,19 +188,26 @@ were up to 3.1 times as red as green. Skin on a ColorChecker and on the
 [Monk scale](https://en.wikipedia.org/wiki/Monk_Skin_Tone_Scale) is at most 2.2 times.
 
 The skin comes from the shoots above. The beard comes from one of a dressed man, whose
-shoots show everything he wears and have no atlas of their own:
+shoots show everything he wears and have no atlas of their own. Each layer is one
+command, from the mesh to the files here:
 
 ```sh
-node vesper/capture.mjs actor-head kael deps shoots       # and actor, actor-high
-uv run vesper/footage/shoot.py shoots/kael footage actor-head/Rest_0_000 actor-head/Rest_0_002 ...
-uv run vesper/footage/layers.py skin bakes/kael shoots/kael <footage of the bare shoots> --size 4096
-uv run vesper/footage/layers.py beard bakes/kael shoots/kael footage actor-head/Rest_0_000 ...
-uv run vesper/footage/grow.py vesper/skin/kael bakes/kael bakes/kael --lift 0.006
+bash vesper/footage/make.sh skin kael <work> deps
+bash vesper/footage/make.sh skin lyra <work> deps
+bash vesper/footage/make.sh beard kael <work> deps
+bash vesper/footage/make.sh jeans kael <work> deps
 ```
 
-The last command takes a skin and a beard, which need not be the same person's: both
-models have one atlas. Lyra's skin is `bakes/lyra`, with Kael's beard for whoever wants
-one. `--lift` moves the photographed brows up to the strands of the mesh: 0.013 for her.
+[`make.sh`](footage/make.sh) paints the views that the records list, with their settings
+and in their order, so run it again whenever the shape of a face or a leg has changed, with
+an empty `<work>`. A stopped run goes on where it was. On an M5 Max skin takes about an
+hour and a half a figure, the beard up to two hours and the jeans a quarter of one. Run
+one at a time.
+
+Both models have one atlas, so Lyra gets Kael's beard, for whoever wants one, and her brows
+are her own. `lift` in `bake.json` moves the photographed brows up to the strands of the
+mesh, in heights of the head's quarter of the atlas. Measure it again on a new face: with
+the wrong one the brows are double.
 
 - [`shoot.py`](footage/shoot.py) is `paint.py` for what has no atlas. A view starts
   from what earlier views saw of the same places, found by depth.
@@ -320,13 +327,19 @@ around the hairline, get sparser over a centimetre, but for the forehead of a
 fade, and lie the way of the nearest locks. The locks become the dark inside. This
 takes at most 120,000 triangles a haircut and 12 MB of memory, and nothing of the
 download: a guide says how long the hair on it gets, and how tightly it curls. The
-pit and the software renderer never grow it. Contrast between hairs fades where
+pit and the software renderer never grow it. Their programs do not hold the code for it
+either (`STAGE` in [`surface.wgsl`](../src/render/avatar/surface.wgsl)): its mere size
+took a millisecond of a frame with 24 players. Contrast between hairs fades where
 they are thinner than a pixel.
 
 While the figure moves, only a part of the ribbons is drawn, and each is wider. They are
 in such an order that the first of them, however many, are spread evenly over the head.
 There are the fewer the wider a pixel is: about half for a face 1,200 pixels high, and a
 fifth for a whole figure. The rest come while the figure settles, and a still has all.
+A light hair over a dark gap would flicker then, most of all in the highlight of long
+straight hair. So a hair spreads over two pixels, and the highlight is half as wide again
+and as much fainter, until the rest are back. The dark locks inside take the part of a
+lamp that is open to them, not one place of it, which left dots between the hairs.
 
 All lamps of the fitting room shine on this hair, and one behind the head lights up
 its edge. It casts no shadow itself: the whole locks do, 6,000 to 28,000 triangles in
@@ -349,6 +362,12 @@ detail enters below 8 m and leaves above 10 m with game LOD enabled: all single
 hairs and masked ribbons are part of it, 19,300 triangles for Kael in everyday
 clothes and 13,800 for Lyra. From further away brows and beard are painted, and
 hair is its locks.
+
+With the first figure in the pit the renderer asks for the programs of all that both
+models can wear, behind the page that covers the arrival (`Template::swatches`). A
+translation takes seconds on a cold cache, and what is not translated yet is left out of
+the picture: the next player to come into view would arrive in pieces.
+
 [Secondary motion](../src/secondary.rs) solves six pinned ponytail links,
 spring motion for short styles and hems, and a [two-edge cloth panel](../src/secondary/drape.rs)
 on the cowl. The final head and spine poses anchor the simulation after IK.

@@ -52,6 +52,11 @@ fn vesper_hair(across:f32)->f32 {
     return clamp((min(high,.36)-max(low,-.36))/max(high-low,1.e-4),0.,1.);
 }
 
+// 1 while the hairs are so thin on the screen that not half of them are drawn, and 0 with
+// all of them, as in a still picture (`Avatar::thin`). A light hair over a dark gap flickers
+// then: take in twice as much of the ribbon, and spread the highlight (surface.wgsl).
+fn vesper_fine()->f32 {return clamp(2.*u.custom[7].y-4.,0.,1.);}
+
 // The hairs of one ribbon (src/hair.rs): how much of the pixel they cover, and
 // how bright they are. No two lie the same way or end at the same place. Hairs
 // thinner than a pixel share it, and would flicker with all their contrast.
@@ -60,7 +65,7 @@ fn vesper_ribbon_hairs(s:VertexOut)->vec2<f32> {
     let t=s.uv1.y;
     let count=round(s.color.b*8.);
     let seed=round(s.color.g*4096.);
-    let reach=max(.5*fwidth(x),1.e-4);
+    let reach=max(.5*(1.+vesper_fine())*fwidth(x),1.e-4);
     var sum=vec2(0.);
     for(var i=0.;i<count;i+=1.) {
         let a=vesper_hash(vec2(seed,i));
@@ -86,6 +91,10 @@ fn vesper_quarters(part:f32)->f32 {
 // hair is. The head has the first half of the atlas across and the second half down.
 var<private> vesper_growth:f32;
 
+// A photograph of a part is in its emissive slot. A single pixel there stands for none,
+// so that parts with and without one share a program (`Programs::dress`).
+fn vesper_photographed()->bool {return EMISSIVE_MAP && textureDimensions(emissive_map).x>1u;}
+
 // The light that comes out of a place of skin but fell nearby (scatter.rs).
 var<private> vesper_glow:vec3<f32>;
 // And the share of what fell a quarter of a millimetre away: closer than a texel of that.
@@ -93,7 +102,7 @@ var<private> vesper_soft:vec3<f32>;
 
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let kind=u.custom[7].x;
-    let grown=kind==5. && u.custom[7].y>=2.;
+    let grown=STAGE && kind==5. && u.custom[7].y>=2.;
     let single=s.uv.x<0. && !grown;
     // The opaque path resets alpha after its discard test. Preserve the
     // filtered mask for multisample coverage in the output hook.
@@ -123,7 +132,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     var color=base.rgb;
     // Only a photographed skin fills the emissive slot (vesper/attach.mjs).
     // Its linear .5 is the chosen tone. It replaces the paint skipped below.
-    let photo=EMISSIVE_MAP && (kind==1. || kind==3.);
+    let photo=(kind==1. || kind==3.) && vesper_photographed();
     if photo {color*=2.;}
     if kind==1. {
         let uv=s.uv1*vec2(180.,240.);
@@ -221,7 +230,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             if grown {vesper_facing=smoothstep(-.45,0.,dot(normalize(s.tangent.xyz),normalize(-s.view_position)));}
             color*=mix(.4,1.,vesper_facing);
             if grown {color*=.72;}
-            if kind==4. && u.custom[7].y==2. {
+            if STAGE && kind==4. && u.custom[7].y==2. {
                 if cut!=12. {
                     vesper_facing=.15;
                     // One that faces the lamp is a stripe between darker hairs.
@@ -250,7 +259,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         // linear .5 is the dye, as with skin. Its hues belong to the dye it
         // was photographed in, so another one takes only its light and dark,
         // and a pale one little of that: it is near white cotton already.
-        if EMISSIVE_MAP {
+        if vesper_photographed() {
             // The photograph fades less than worn denim does, so deepen it.
             let cloth=pow(2.*vesper_fabric(s),vec3(1.6));
             let worn=mix(vesper_luma(cloth),1.,min(1.4*vesper_luma(color),1.));

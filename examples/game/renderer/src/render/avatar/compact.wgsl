@@ -40,7 +40,7 @@ fn shade(s:VertexOut,base:vec4f)->vec4f {
     let dye=u.custom[6];
     var c=base.rgb;
     if kind==1. {
-        c=mix(c,dye.rgb*dye.rgb*.5,smoothstep(-3.,5.,s.uv2.x));
+        c=mix(c,dye.rgb*dye.rgb*.5,smoothstep(-3.,5.,s.uv2.x)*f32(dye.w==6.));
     } else if kind==2. {
         let r=length(s.uv-.5);
         c*=mix(dye.rgb*dye.rgb,vec3f(.83),smoothstep(.155,.20,r))*mix(.05,1.,smoothstep(.077,.097,r));

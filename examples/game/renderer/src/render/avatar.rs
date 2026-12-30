@@ -125,6 +125,8 @@ impl Programs {
             m.properties.map.get_or_insert_with(|| self.white.clone());
             m.normal_map.get_or_insert_with(|| self.flat.clone());
             m.occlusion_map.get_or_insert_with(|| self.white.clone());
+            // `vesper_photographed` tells this from a photograph.
+            m.emissive_map.get_or_insert_with(|| self.white.clone());
         }
         let properties = material.properties_mut();
         properties.fog = self.fog;
@@ -210,6 +212,23 @@ impl Models {
         // The color atlases use JPEG. Normal and packed data stay lossless.
         distributed_game_three::three_rs_wasm::material::install_image_codecs();
         Ok(Self([decode(kael)?, decode(lyra)?]))
+    }
+
+    /// Something to ask for every program with that either body can take.
+    pub fn swatches(
+        &self,
+        scene: &mut Scene,
+        parent: Object3D,
+        shadows: bool,
+        program: &Programs,
+    ) -> Result<(), String> {
+        // A software adapter translates while the picture waits: nothing in advance there.
+        if program.shading == Shading::Full {
+            for template in &self.0 {
+                template.swatches(scene, parent, program, shadows)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn spawn(
@@ -517,7 +536,8 @@ impl Avatar {
         root.scale = super::Vector3::from_array(outfit.scale());
         root.matrix_world_needs_update = true;
         let (target, base) = outfit.skin();
-        let skin = Color(Color::from_hex(target).0 / Color::from_hex(base).0);
+        let skin =
+            Color(Color::from_hex(target).0 / Color::from_hex(base).0 * self.wardrobe.exposure()?);
         self.wardrobe.equip(scene, outfit)?;
         self.next_bound = 0;
         let cut = outfit.kit.haircut(outfit.look);

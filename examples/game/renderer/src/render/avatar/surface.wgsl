@@ -176,6 +176,9 @@ fn vesper_mirror(n:vec3<f32>,l:vec3<f32>,view:vec3<f32>,h:vec3<f32>,rough:f32)->
 fn vesper_lamps(s:VertexOut,m:LitSurface,normal:vec3<f32>,view:vec3<f32>,through:vec3<f32>)->vec3<f32> {
     // The light loop roughens a curve that a pixel does not resolve. So do both of these.
     let bend=max(abs(dpdx(normal)),abs(dpdy(normal)));
+    // Gone before `near` switches off, 8 m away.
+    let close=smoothstep(-8.,-5.,s.view_position.z);
+    if close==0. {return vec3(0.);}
     let sharp=min(max(m.roughness,.045)+max(bend.x,max(bend.y,bend.z)),1.);
     let broad=normalize(mix(m.normal,normal,.7));
     // The head is in the way of a lamp on its other side.
@@ -192,7 +195,7 @@ fn vesper_lamps(s:VertexOut,m:LitSurface,normal:vec3<f32>,view:vec3<f32>,through
             shine+=transform_light_color(s,i,u.light_color[i].rgb)*(oil+behind*through);
         }
     }
-    return shine;
+    return close*shine;
 }
 
 // What the lamps give a place that looks along `n`. scatter.rs has the same for a texel.
@@ -212,23 +215,30 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     m.shadow_position=vec3(1.e6);
     let kind=u.custom[7].x;
     let near=u.custom[7].y;
+    // Only the creator draws portraits. As a constant this keeps their code out of the
+    // programs of the pit, where two dozen figures would pay for its size.
+    let portrait=STAGE && near>=2.;
     // A ribbon of hair has its direction in the normal (src/hair.rs).
-    let grown=kind==5. && near>=2.;
+    let grown=portrait && kind==5.;
     hairy=grown;
+    under_hair=portrait && kind==4.;
     let normal=normalize(select(s.normal,s.tangent.xyz,grown));
     if grown {m.normal=normal;}
     // The whole locks cast the shadows, and these hairs lie inside. Look for the lamps
     // from the outside of a lock.
     var outside=s;
-    if near>=2. {outside.position+=.004*receiver_normal;}
+    if portrait {outside.position+=.004*receiver_normal;}
     let view=normalize(-s.view_position);
-    let photo=EMISSIVE_MAP && (kind==1. || kind==3.);
+    let photo=(kind==1. || kind==3.) && vesper_photographed();
     // The material sampled a tile of pores. Up close the skin has its own below.
     if kind==1. || kind==3. {m.normal=normalize(mix(m.normal,normal,near));}
     if photo {
-        // The bitangent runs along +v.
+        // The bitangent runs along +v. The meshes of a software adapter have neither
+        // (compact.rs), and no relief.
         let skin=vesper_skin(s.uv);
-        m.normal=normalize(m.normal-normalize(s.tangent.xyz)*skin.x-normalize(s.bitangent)*skin.y);
+        if abs(s.tangent.w)>.5 {
+            m.normal=normalize(m.normal-normalize(s.tangent.xyz)*skin.x-normalize(s.bitangent)*skin.y);
+        }
         m.roughness=mix(skin.z,.62,vesper_growth);
     }
     // The relief that is finer than a millimetre.
@@ -267,8 +277,8 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             pores=(1.-lips)*smoothstep(13.,24.,distance(xy,vec2(31.,1600.)))*(.75+large);
             m.roughness=mix(m.roughness,.20,tear*.88);
             if !photo {m.roughness=clamp(m.roughness+.073*grain*near,.235,.72);}
-            // Hair stands on the skin, and there are no pores in it.
-            if photo && near>0. {m.normal=vesper_relief(s,m.normal,.0005*vesper_growth*near);}
+            // Hair stands on the skin, and there are no pores in it. Too fine for the pit.
+            if STAGE && photo && near>0. {m.normal=vesper_relief(s,m.normal,.0005*vesper_growth*near);}
             pores*=1.-vesper_growth;
         } else if !photo {
             m.roughness=.55;
@@ -334,7 +344,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             let single=s.uv.x<0.;
             let cut=u.custom[8].w;
             let curly=kind<=5. && (cut==7. || cut==9. || cut==12.);
-            let wide=select(select(.17,.13,grown),.3,curly)-.03*vesper_strands-.05*vesper_film.moisture;
+            let wide=select(select(.17,.13+.065*vesper_fine(),grown),.3,curly)-.03*vesper_strands-.05*vesper_film.moisture;
             // Light comes through at the edge of the head, not through all of it.
             let thin=.35*fres*fres;
             var sheen=vec3(0.);
@@ -361,7 +371,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
                     sheen+=light*vesper_strand(strand,view,l,color,wide,smoothstep(-.2,.7,facing),thin);
                     // From a lamp behind the head, light goes from hair to hair, and out at the
                     // edge in all directions: the scattering of Karis 2016, for that alone.
-                    if near>=2. {
+                    if portrait {
                         let behind=smoothstep(-.1,.7,-dot(view,l));
                         sheen+=light*1.1*behind*fres*fres*fres*smoothstep(-.1,.8,facing)*sqrt(color);
                     }
@@ -426,14 +436,12 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         }
     }
     m=without_sky(outside,m,.48);
-    if near>=2. {
+    if portrait {
         // Of the light from all around, some goes from hair to hair: the darkest is not black.
         let around=(sky+m.light_map)/3.14159265;
         m.emissive+=.25*sqrt(color)*around;
         if grown {m.backdrop=vec4(m.emissive+lit+color*around,1.);}
     }
-    // Gone before `near` switches off, 8 m away.
-    let close=near*smoothstep(-8.,-5.,s.view_position.z);
-    if (kind==1. || kind==3.) && near>0. {m.emissive+=close*vesper_lamps(s,m,normal,view,through);}
+    if (kind==1. || kind==3.) && near>0. {m.emissive+=vesper_lamps(s,m,normal,view,through);}
     return m;
 }
