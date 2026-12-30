@@ -289,13 +289,14 @@ own. Cloth and hair stay grey under the edge of a shadow, and skin turns warm.
 Light that enters skin comes out a little way off, the red farthest. In the
 fitting room [a pass of its own](../src/render/avatar/scatter.rs) draws the
 light of the lamps on the face and body into their atlas, 1024² texels, with
-the same shadows as everything else, and blurs it there by 0.5, 1.4 and 4 mm.
-The skin reads each color from its own mix of the three instead of the light
-that falls on it. So shadows get a soft red edge, and relief shows in the
-highlights more than in the light. The fill light is as good as the same 4 mm
-further on, and falls on skin as it does on cloth. A lamp that joins the fitting
-room after `Scatter::new` has to be on layer 1 as well, or it does not reach the
-skin. The pass takes 29 MB of textures. The pit and software WebGPU have none:
+the same shadows as everything else, and blurs it there by 0.6, 1.2 and 2.5 mm.
+The skin reads each color from its own mix of the three and of two that are finer
+than a texel: the light that falls on the place itself, and the light around it,
+which sees less than a third of the pores (`vesper_nearby`). So shadows get a
+soft red edge, and relief shows in the highlights more than in the light. The
+fill light is as good as the same 2 mm further on, and falls on skin as it does
+on cloth. A lamp that joins the fitting room after `Scatter::new` has to be on
+layer 1 as well, or it does not reach the skin. The pass takes 29 MB of textures. The pit and software WebGPU have none:
 there the shader only warms the edge of a shadow on skin.
 
 Close skin has two highlights, one off the pores and a broad one off the skin

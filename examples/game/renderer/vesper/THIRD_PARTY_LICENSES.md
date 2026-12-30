@@ -49,9 +49,9 @@ shaders beside it) follows the method of
 [SkinPlugin of threepipe](https://github.com/repalash/threepipe/pull/468),
 copyright 2026 repalash,
 [Apache License 2.0](https://github.com/repalash/threepipe/blob/eae9c8c425a2626529f2b5829dbdf78af584cfdf/plugins/human/LICENSE):
-light drawn into the atlas, three blurs of the same widths, the shares they
-are given, and two highlights. We wrote it anew for WebGPU. Threepipe
-measures its blurs on a map of rest positions, ours on the skin as it is posed.
+light drawn into the atlas, three blurs, and two highlights. We wrote it anew
+for WebGPU, with other widths and shares. Threepipe measures its blurs on a map
+of rest positions, ours on the skin as it is posed.
 
 The pores in [`surface.wgsl`](../src/render/avatar/surface.wgsl) are adapted
 from its `faceSkin.frag.glsl`, which has them from two others. We changed both
@@ -62,7 +62,9 @@ to give the slope of the relief instead of its height:
 - `vesper_cells` and `vesper_pits` are from
   [nobody](https://github.com/EddizEge/nobody), copyright (c) 2026 Ediz Ege
   Mercan, MIT License, and so is the share of each color that an ear lets
-  through, by its thickness
+  through, by its thickness, how far each color gets in skin (`sacilmaD` of its
+  `temel.wgsl`) and the idea to blur the shortest way in the pixel, with a
+  smoother normal
 
 Both are under these terms:
 

@@ -368,7 +368,10 @@ impl FittingRoom {
         // but what mirrors the room sees the reflector, as bright as if it gave all of it.
         let board = Vector3::new(-0.83 * setup.key.at.x.signum(), -1., 0.8);
         let panels = [&setup.key, &setup.rim].map(|lamp| (lamp.at, lamp.size));
-        let mut rows = [[point[0] as f32, 0., 0., 0.]; 10];
+        // The taps of a shadow (sunlight.wgsl) turn in another order than the lamp moves in, or
+        // the frames keep the stripes of one.
+        let taps = lens::spread(5 * frame)[0];
+        let mut rows = [[taps as f32, 0., 0., 0.]; 10];
         for (rows, (at, size)) in rows
             .chunks_exact_mut(3)
             .zip(panels.into_iter().chain([(board, [1.1, 0.7])]))

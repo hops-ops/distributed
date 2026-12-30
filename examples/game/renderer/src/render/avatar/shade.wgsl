@@ -88,6 +88,8 @@ var<private> vesper_growth:f32;
 
 // The light that comes out of a place of skin but fell nearby (scatter.rs).
 var<private> vesper_glow:vec3<f32>;
+// And the share of what fell a quarter of a millimetre away: closer than a texel of that.
+var<private> vesper_soft:vec3<f32>;
 
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let kind=u.custom[7].x;

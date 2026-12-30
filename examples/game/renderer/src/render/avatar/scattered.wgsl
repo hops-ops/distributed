@@ -1,7 +1,9 @@
 // Read back what scatter.rs has blurred. The shares of the light that comes out where it
-// went in, and from about .5, 1.4 and 4 mm away, for red, green and blue. They add up to 1.
-// They are the closest to Burley's profile (2015) for the reflectance and the mean free
-// path that Jensen and others measured on skin (2001): .44, .22, .13 and 3.67, 1.37, .68 mm.
+// went in, about .25 mm away (`vesper_nearby`: finer than a texel), and .6, 1.2 and 2.5 mm
+// away, for red, green and blue. They add up to 1, and are the closest to Burley's profile
+// (2015) with the distances that "nobody" by Ediz Ege Mercan (MIT) has for skin with 2% of
+// blood: .36, .128 and .096 mm, see vesper/THIRD_PARTY_LICENSES.md. Those that Jensen and
+// others measured on skin (2001) are two to three times as long, and look like wax.
 @group(1) @binding(1) var skin_light:texture_2d<f32>;
 @group(1) @binding(2) var skin_sampler:sampler;
 fn vesper_scatter(uv:vec2<f32>) {
@@ -11,8 +13,9 @@ fn vesper_scatter(uv:vec2<f32>) {
     if near.a<=0. {return;}
     let wide=textureSampleLevel(skin_light,skin_sampler,at,1.);
     let far=textureSampleLevel(skin_light,skin_sampler,at,2.);
-    vesper_own=vec3(.099,.253,.474);
-    vesper_glow=vec3(.201,.396,.457)*near.rgb/near.a
-               +vec3(.363,.319,.067)*wide.rgb/max(wide.a,1.e-6)
-               +vec3(.337,.032,.002)*far.rgb/max(far.a,1.e-6);
+    vesper_own=vec3(.127,.337,.423);
+    vesper_soft=vec3(.281,.473,.495);
+    vesper_glow=vec3(.259,.169,.073)*near.rgb/near.a
+               +vec3(.262,.021,.009)*wide.rgb/max(wide.a,1.e-6)
+               +vec3(.071,0.,0.)*far.rgb/max(far.a,1.e-6);
 }
