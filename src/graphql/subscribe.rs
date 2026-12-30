@@ -53,7 +53,7 @@ use super::engine::EngineInner;
 use super::execute::{execute_plan, ProtocolEvidence, ProtocolRead};
 use super::external_roots::{ExternalKey, ExternalRead};
 use super::filter::FilterExpr;
-use super::live_engine::{HeldRows, Interest, LiveEngine, ReadId, Shape};
+use super::live_engine::{HeldRows, Interest, LiveEngine, Offer, ReadId, Shape};
 use super::protocol::{ProtocolResponseAccumulator, RequestedLiveResume, TokenScope};
 use super::schema::client_error;
 use super::surface::Surface;
@@ -143,13 +143,13 @@ struct Changes {
 impl Changes {
     /// The next change the read has not seen, waiting for one that offers
     /// what `interest` asks for. `None` once the hub is gone.
-    async fn next(&self, interest: &Interest) -> Option<Arc<ReadModelChange>> {
+    async fn next(&self, interest: &Interest) -> Option<Arc<Offer>> {
         loop {
             let woken = {
                 let engine = self.engine.upgrade()?;
                 let mut engine = lock(&engine);
-                if let Some(change) = engine.next(self.read) {
-                    return Some(change);
+                if let Some(offer) = engine.next(self.read) {
+                    return Some(offer);
                 }
                 let (wake, woken) = oneshot::channel();
                 engine.wait(self.read, interest, wake);
@@ -395,17 +395,17 @@ where
             if let Some(held) = &last {
                 // Wait for a change to what the last frame read.
                 let interest = shared.read.interest(held);
-                let change = loop {
-                    let Some(change) = self.while_watched(changes.next(&interest)).await else {
+                let offer = loop {
+                    let Some(offer) = self.while_watched(changes.next(&interest)).await else {
                         return;
                     };
-                    match change {
-                        Some(change) if shared.read.touched_by(held, &change) => break change,
+                    match offer {
+                        Some(offer) if shared.read.touched_by(held, &offer.change) => break offer,
                         Some(_) => continue,
                         None => return self.retire(None),
                     }
                 };
-                let settled = if interest.singled_out(&change) {
+                let settled = if offer.singles_out(&interest) {
                     started + ROUTED_INTERVAL
                 } else {
                     Instant::now() + DEBOUNCE

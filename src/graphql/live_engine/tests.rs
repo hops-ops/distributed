@@ -129,7 +129,7 @@ impl Reader {
     fn missed(&self, engine: &mut Named, ids: &[&str]) -> usize {
         let held = self.read.hold(&page(ids)).unwrap();
         std::iter::from_fn(|| engine.next(self.id))
-            .filter(|change| self.read.touched_by(&held, change))
+            .filter(|offer| self.read.touched_by(&held, &offer.change))
             .count()
     }
 }
@@ -243,6 +243,29 @@ fn json_written_to_a_text_column_is_not_the_value_it_spells() {
         reader(&mut engine, Some(&policy), &[]).wait(&mut engine, "reader", &[]);
         let row = row("n", &[("owner", RowValue::Json(written))]);
         assert_eq!(woken(&mut engine, change([row])), ["reader"], "{policy:?}");
+    }
+}
+
+/// Under "public or mine" a private row concerns a few reads, a public one all.
+#[test]
+fn a_change_singles_reads_out_unless_it_wakes_the_whole_shape() {
+    let mut engine = Named::default();
+    let policy = col("public").eq(true).or(by_owner());
+    let alice = reader(&mut engine, Some(&policy), &[("x-user-id", "alice")]);
+    let held = alice.read.hold(&page(&["a1"])).unwrap();
+    let interest = alice.read.interest(&held);
+    let public = row("p", &[("public", RowValue::Bool(true))]);
+    for (change, singled_out) in [
+        (change([owned("a1", "alice")]), true),
+        (change([deleted("a1")]), true),
+        (change([public.clone()]), false),
+        (change([owned("a1", "alice"), public]), false),
+        (ReadModelChange::new(["notes"]), false),
+        (ReadModelChange::default(), false),
+    ] {
+        engine.publish(change);
+        let offer = engine.next(alice.id).unwrap();
+        assert_eq!(offer.singles_out(&interest), singled_out, "{offer:?}");
     }
 }
 
@@ -363,7 +386,7 @@ fn a_read_that_falls_too_far_behind_is_told_anything_changed() {
     }
     assert_eq!(engine.changes.len(), MAX_CHANGES);
     let first = engine.next(alice.id).unwrap();
-    assert!(first.is_empty(), "stands for everything it missed");
+    assert!(first.change.is_empty(), "stands for everything it missed");
     assert!(engine.next(alice.id).is_none());
 }
 

@@ -71,15 +71,16 @@ impl From<Subject<'_>> for Topic {
 #[derive(Clone, Debug)]
 pub(crate) struct Interest {
     topics: Vec<Topic>,
-    /// The shape of a read that is routed by row.
-    shape: Option<Arc<Shape>>,
+    /// If the read is routed by row: the topic of the changes that wake every
+    /// read of its shape.
+    everyone: Option<Topic>,
 }
 
 impl Interest {
     pub(crate) fn any_change() -> Self {
         Self {
             topics: vec![Subject::AnyChange.into()],
-            shape: None,
+            everyone: None,
         }
     }
 
@@ -89,15 +90,24 @@ impl Interest {
                 .into_iter()
                 .map(|table| Subject::Table(table.as_ref()).into())
                 .collect(),
-            shape: None,
+            everyone: None,
         }
     }
+}
 
-    /// Whether `change` wakes this read for its own rows, and not every read
+/// A published change and the topics it offers.
+#[derive(Debug, Default)]
+pub(crate) struct Offer {
+    pub(crate) change: ReadModelChange,
+    topics: BTreeSet<Topic>,
+}
+
+impl Offer {
+    /// Whether the change wakes a read for its own rows, and not every read
     /// of its tables or its shape with it.
-    pub(crate) fn singled_out(&self, change: &ReadModelChange) -> bool {
-        let shape = self.shape.as_ref();
-        shape.is_some_and(|shape| shape.offers(change).is_some())
+    pub(crate) fn singles_out(&self, interest: &Interest) -> bool {
+        let everyone = interest.everyone.as_ref();
+        !self.change.is_empty() && everyone.is_some_and(|topic| !self.topics.contains(topic))
     }
 }
 
@@ -416,11 +426,12 @@ impl RowRead {
             // here, the whole table is the safe answer.
             return Interest::tables([&self.shape.schema.table_name]);
         };
-        topics.push(Subject::Everyone(self.shape.id).into());
+        let everyone = Subject::Everyone(self.shape.id).into();
+        topics.push(everyone);
         topics.extend(&held.0);
         Interest {
             topics,
-            shape: Some(Arc::clone(&self.shape)),
+            everyone: Some(everyone),
         }
     }
 
@@ -473,7 +484,7 @@ pub(crate) struct LiveEngine<W> {
     reads: HashMap<ReadId, Read<W>>,
     index: BTreeSet<(Topic, ReadId)>,
     /// The newest changes, from the first one that some read has yet to see.
-    changes: VecDeque<Arc<ReadModelChange>>,
+    changes: VecDeque<Arc<Offer>>,
     /// How many changes were ever published: the position after the newest.
     published: u64,
     /// How many reads are not waiting, by the position they are at.
@@ -589,7 +600,7 @@ impl<W> LiveEngine<W> {
 
     /// The next change `read` has yet to see, whatever it touches. `None`
     /// when there is none: the read may wait.
-    pub(crate) fn next(&mut self, read: ReadId) -> Option<Arc<ReadModelChange>> {
+    pub(crate) fn next(&mut self, read: ReadId) -> Option<Arc<Offer>> {
         let position = self.position(read)?;
         let missing = usize::try_from(self.published - position).unwrap_or(usize::MAX);
         if missing == 0 {
@@ -661,10 +672,11 @@ impl<W> LiveEngine<W> {
     /// Publish `change`; returns the wake handle of every waiting read it may
     /// alter. An empty change may alter them all.
     pub(crate) fn publish(&mut self, change: ReadModelChange) -> Vec<W> {
+        let topics = self.offers(&change);
         let reads = if change.is_empty() {
             self.reads.keys().copied().collect()
         } else {
-            self.interested(&change)
+            self.interested(&topics)
         };
         let position = self.published;
         let mut woken = Vec::new();
@@ -689,17 +701,17 @@ impl<W> LiveEngine<W> {
             if self.changes.len() == MAX_CHANGES {
                 self.changes.pop_front();
             }
-            self.changes.push_back(Arc::new(change));
+            self.changes.push_back(Arc::new(Offer { change, topics }));
         }
         woken
     }
 
-    fn interested(&self, change: &ReadModelChange) -> Vec<ReadId> {
-        self.offers(change)
-            .into_iter()
+    fn interested(&self, topics: &BTreeSet<Topic>) -> Vec<ReadId> {
+        topics
+            .iter()
             .flat_map(|topic| {
                 self.index
-                    .range((topic, ReadId(0))..=(topic, ReadId(u64::MAX)))
+                    .range((*topic, ReadId(0))..=(*topic, ReadId(u64::MAX)))
                     .map(|(_, read)| *read)
             })
             .collect()
