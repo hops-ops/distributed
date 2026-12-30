@@ -21,7 +21,6 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
 use sqlx::migrate::{Migrate, Migration, MigrationType, Migrator};
-use sqlx::pool::PoolOptions;
 use sqlx::query_builder::Separated;
 use sqlx::{Encode, Executor, IntoArguments, Pool, QueryBuilder, Row, Transaction, Type};
 use tracing::Instrument as _;

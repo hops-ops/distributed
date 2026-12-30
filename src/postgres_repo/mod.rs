@@ -111,7 +111,8 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
     /// the next `SET TRANSACTION ISOLATION LEVEL` on it is refused ("must be
     /// called before any query"). A connection released in that state is
     /// closed instead of reused.
-    fn pool_options(options: sqlx::pool::PoolOptions<Self>) -> sqlx::pool::PoolOptions<Self> {
+    fn pool_options(_: &str) -> sqlx::pool::PoolOptions<Self> {
+        let options = sqlx::postgres::PgPoolOptions::new().max_connections(5);
         options.after_release(|connection, _| {
             Box::pin(async move {
                 // Outside a transaction block a simple query starts its own
