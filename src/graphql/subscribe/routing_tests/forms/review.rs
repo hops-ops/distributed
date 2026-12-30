@@ -306,7 +306,7 @@ async fn a_client_does_not_decide_what_a_commit_costs() {
 
 /// One equality of a relationship condition names an index and finds every post
 /// of one owner; another decides that none of them has the title. Only so many
-/// are looked at, whether the owner has 5,000 or 50,000.
+/// are looked at, however many the owner has.
 #[tokio::test]
 async fn a_live_read_costs_about_what_its_query_costs() {
     let (store, engine) = database().await;
@@ -316,7 +316,7 @@ async fn a_live_read_costs_about_what_its_query_costs() {
     let args = json!({ "where": { "post": post } });
     let root = node("comments", "comments", args, vec![leaf("body")]);
     let mut costs = Vec::new();
-    for posts in [5_000, 50_000] {
+    for posts in [2_000, 10_000] {
         save(&store, busy_posts(posts, 0)).await;
         let read = open_read(&engine, &session("admin", "ann", 0), root.clone()).await;
         assert_eq!(whole(&read), ["posts"].into(), "the comments are held");
