@@ -894,8 +894,10 @@ There is no default for any of the three. What they mean:
 - **User.** The copy opens only for the user it was stored for; for another one
   it is deleted. Use a stable, unique id from the same source as the
   credential. `null` means signed out, not "not known yet": call `openOffline`
-  once you know. `copy.signOut()` deletes the copy at once, in every tab, and
-  rejects if it could not.
+  once you know. If the user can change without a page load, call it again only
+  when requests carry the new credential; a store that finds the old session
+  turns itself off. `copy.signOut()` deletes the copy at once, in every tab,
+  and rejects if it could not.
 - **Lifetime.** Each query is shown until `lifetimeMs` after the server last
   answered it, and then deleted. Reading it offline does not extend this.
 
@@ -903,11 +905,12 @@ While `unconfirmed` is true no server has confirmed the copy. A query shown
 from it is `complete` and `stale`, and its `status` is `error` once the request
 failed, so show data by `complete`, not by `status`. A query that was never
 loaded, or is not stored, is not `complete`; do not show its list as empty.
-Commands are refused, as they are before any first answer. The first
-answer under the same scope confirms the copy. Under another scope, or when
-the server refuses the credential (401, 403), the copy is deleted and `offline`
-is off. A changed schema deletes it too (`schema-changed`), and a new copy
-begins.
+Commands are refused, as they are before any first answer.
+
+The first answer under the same scope confirms the copy; a query stays `stale`
+until its own answer is there. Under another scope, or when the server refuses
+the credential (401, 403), the copy is deleted and `offline` is off. A changed
+schema deletes it too (`schema-changed`), and a new copy begins.
 
 Only confirmed rows are stored, never a command's prediction. One tab saves for
 all of them. Where the browser cannot store (no IndexedDB, Web Locks or

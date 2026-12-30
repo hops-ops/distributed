@@ -18,6 +18,7 @@ import {
 	World,
 	artifact
 } from './fixtures/offline-world.mjs';
+import { COMMAND_SCHEMA_HASH, commandArtifact, commandRuntime } from './fixtures/replica-commands.mjs';
 
 const json = JSON.stringify;
 
@@ -516,14 +517,29 @@ test('one answer confirms the copy, and the rest of it is asked for too', async 
 });
 
 test('an unconfirmed copy is no authority', async () => {
-	const { world } = await visited(['all']);
-	const page = await reopened(world, ['all']);
+	const world = new World();
+	world.service.schema = COMMAND_SCHEMA_HASH;
+	const before = world.open();
+	before.render('all');
+	await world.advance(SAVED);
+	await before.close();
+	const page = await reopened(world);
+	assert.equal(page.shown('all').complete, true);
 	assert.equal(page.replica.scope, undefined);
 	assert.throws(() => page.replica.dehydrate(), /before the server establishes/);
 	await page.refresh('all');
 	for (const { extensions } of page.requests) {
 		assert.doesNotMatch(json(extensions ?? {}), /cacheScope|cache:ada|resume:/);
 	}
+	const { run, requests } = commandRuntime(
+		page.replica,
+		commandArtifact({ model: { id: 'Todo', identityFields: ['id'] } })
+	);
+	await assert.rejects(run({ id: '1', title: 'PREDICTED' }), {
+		code: 'REPLICA_COMMAND_AUTHORITY_UNAVAILABLE'
+	});
+	assert.deepEqual(requests, []);
+	assert.doesNotMatch(json(page.shown('all').data), /PREDICTED/);
 });
 
 test('the server\'s first word wins over a stored row that claims to be newer', async () => {
