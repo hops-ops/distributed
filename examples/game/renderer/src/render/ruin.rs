@@ -738,9 +738,14 @@ impl Ruin {
         }
         let seats = self.standing.iter().map(|p| p.seat(&self.plan));
         let fires = self.plan.fires(seats).into_iter();
-        let bowls = fires.map(|([x, y, z], radius)| FireBowl {
+        let coals: Vec<_> = (self.plan.seats.iter())
+            .filter(|seat| seat.is_warm() && !seat.burns())
+            .map(|seat| self.plan.box_of(seat).map(|[x, y, _]| [x, y]))
+            .collect();
+        let bowls = fires.map(|([x, y, z], radius)| fire::FireBowl {
             origin: [x, z, y],
             radius,
+            rim: coals.iter().any(|area| holds(area, [x, y], 0.)),
         });
         let bowls: Vec<_> = bowls.collect();
         if self.hearths.bowls != bowls {
@@ -777,7 +782,10 @@ impl Ruin {
     /// Corners of all faces of what stands and does not burn, across from the first
     /// one last. Like those of its mesh they are along x, up and along y.
     pub fn faces(&self) -> impl Iterator<Item = [V3; 4]> + '_ {
-        let cold = self.standing.iter().filter(|p| !p.seat(&self.plan).burns());
+        let cold = self
+            .standing
+            .iter()
+            .filter(|p| !p.seat(&self.plan).is_warm());
         let sides = cold.flat_map(|p| p.sides(&self.plan));
         sides.map(|side| side.map(|[x, y, z]| [x, z, y]))
     }

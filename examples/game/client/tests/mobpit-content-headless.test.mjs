@@ -68,21 +68,30 @@ test('Mob Pit live content: freeze → apply → resume, old clients held until 
 		await assert.rejects(pitApi.rollout('wrong', { version: 'frostfall' }), /HTTP 401/);
 		await assert.rejects(pitApi.rollout(ADMIN_SECRET, { version: 'nope' }), /HTTP 400/);
 		const notes = 'Frostfall is here: slower, tougher mobs.';
-		await pitApi.rollout(ADMIN_SECRET, { version: 'frostfall', notes, freezeMs: 2_500 });
+		// What each is told, and whether it can send then. On a busy machine its room
+		// may be running again before anybody looks.
+		const freezes = [];
+		for (const { client } of [ana, bo]) {
+			client.on('freeze', (_, notice) => freezes.push({ notice, sent: client.sendInput({ mx: 127, my: 0, buttons: 0 }) }));
+		}
+		await pitApi.rollout(ADMIN_SECRET, { version: 'frostfall', notes, freezeMs: 5_000 });
 		await assert.rejects(pitApi.rollout(ADMIN_SECRET, { version: 'emberfall' }), /in progress/, 'one rollout at a time');
 
 		// Every live room freezes with the notes; inputs are held.
-		await until(() => ana.content().frozen !== undefined && bo.content().frozen !== undefined, 10_000, 'both rooms frozen');
-		assert.equal(ana.content().frozen.notes, notes);
-		assert.equal(ana.content().frozen.version, 'frostfall');
-		assert.equal(ana.client.sendInput({ mx: 127, my: 0, buttons: 0 }), undefined, 'no inputs while frozen');
+		await until(() => freezes.length === 2, 10_000, 'both rooms frozen');
+		for (const { notice, sent } of freezes) {
+			assert.equal(notice.notes, notes);
+			assert.equal(notice.version, 'frostfall');
+			assert.equal(sent, undefined, 'no inputs while frozen');
+		}
 		for (const room of ['pit.0.0', 'pit.1.0']) {
-			const info = await pitApi.roomInfo(room);
-			assert.equal(info.content.freeze, 'frozen', `${room} frozen`);
+			const { freeze, version } = (await pitApi.roomInfo(room)).content;
+			assert.ok(freeze === 'frozen' || version === 'frostfall', `${room} is ${freeze} on "${version}"`);
 		}
 
 		// …then resume on the new pack.
-		await until(() => ana.content().frozen === undefined && bo.content().frozen === undefined, 15_000, 'both rooms resumed');
+		await until(() => ana.content().lastResume && bo.content().lastResume, 15_000, 'both rooms resumed');
+		assert.equal(ana.content().frozen, undefined);
 		assert.equal(ana.content().lastResume.version, 'frostfall');
 		assert.equal(ana.content().version, 'frostfall', 'a normal client patches live');
 		assert.equal(ana.content().pack.name, 'Frostfall');

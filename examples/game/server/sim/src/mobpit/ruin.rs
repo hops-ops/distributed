@@ -62,10 +62,12 @@ impl Site {
         relief(self.area(), ground)
     }
 
-    /// Its pieces, as they were laid. The same key gives the same ones.
-    fn plan(&self, key: u32, ground: impl Fn(f32, f32) -> Option<f32>) -> Option<Plan> {
-        let [_, high] = self.relief(ground)?;
-        Some(self.what.plan(key, self.frame(high - self.what.depth())))
+    /// Its pieces, as they were laid. The same key gives the same ones. On a steep bank
+    /// it stands in the ground on one side rather than above it on the other.
+    pub fn plan(&self, key: u32, ground: impl Fn(f32, f32) -> Option<f32>) -> Option<Plan> {
+        let [low, high] = self.relief(ground)?;
+        let level = low.min(high - self.what.depth());
+        Some(self.what.plan(key, self.frame(level)))
     }
 
     /// The lattice of its pieces, with level 0 at a height.
@@ -296,8 +298,7 @@ fn relief([from, to]: [[f32; 2]; 2], ground: impl Fn(f32, f32) -> Option<f32>) -
 }
 
 /// The pieces of all that stands in a room, as they were laid: of what it has a
-/// lot for, then of its [`village`](super::village::sites), and of its pillars. Those
-/// come last, for they are newer, and rooms remember what broke by the number of its seat.
+/// lot for, then of its [`village`](super::village::sites), by the rank of each.
 pub fn plan(
     ctx: &PitRoomContext,
     sites: &Sites,
@@ -305,15 +306,12 @@ pub fn plan(
     ground: impl Fn(f32, f32) -> Option<f32>,
 ) -> Option<Plan> {
     let key = grid::mix(ctx.seed, RUIN + 1, ctx.x, ctx.y);
-    let is_pillar = |site: &Option<Site>| match site.map(|site| site.what) {
-        Some(Building::Village(village)) => village.is_pillar(),
-        _ => false,
-    };
-    let small = [false, true].into_iter().flat_map(|last| {
-        let some = (1..).zip(village);
-        let some = some.filter(move |(_, site)| is_pillar(site) == last);
-        some.map(|(i, site)| (grid::hash32(key ^ i), site))
+    let mut small: Vec<_> = (1..).zip(village).collect();
+    small.sort_by_key(|(_, site)| match site.map(|site| site.what) {
+        Some(Building::Village(village)) => village.rank(),
+        _ => 0,
     });
+    let small = (small.into_iter()).map(|(i, site)| (grid::hash32(key ^ i), site));
     let mut plans = [(key, &sites.ruin)]
         .into_iter()
         .chain(small)

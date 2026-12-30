@@ -80,11 +80,13 @@ async function cameraGesture(tab, gpu) {
 test('WebGPU and Babylon orbit, zoom and presentation agree across the four biomes', { timeout: 240_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
+		// Rooms with few buildings, for each of which Babylon draws a plain stand-in,
+		// and with nothing behind the player that the WebGPU camera would rise over.
 		for (const [biome, zone] of [
 			[0, 'pit.3.4'],
 			[1, 'pit.-3.-1'],
-			[2, 'pit.0.0'],
-			[3, 'pit.-1.-2']
+			[2, 'pit.6.0'],
+			[3, 'pit.4.0']
 		]) {
 			const tabs = await Promise.all([openPit(h, 'babylon', `Babylon-${biome}`, zone), openPit(h, 'webgpu', `WebGPU-${biome}`, zone)]);
 			for (const tab of tabs) {
@@ -98,7 +100,9 @@ test('WebGPU and Babylon orbit, zoom and presentation agree across the four biom
 				await tab.page.evaluate(() => {
 					const g = window.mobpit;
 					const mine = g.client.render().find((e) => e.predicted);
-					const fixed = { ...mine, fields: { ...mine.fields, x: 4.5, y: 4.5, z: 0, face: 0, hp: 100, dead: false, swing: 0 } };
+					const { seed, roomX, roomY } = g.pit.hello();
+					const [z] = g.pit.pures.floorPatch({ seed, roomX, roomY, x: 4.5, y: 4.5, radius: 0, rings: 1, segments: 4 });
+					const fixed = { ...mine, fields: { ...mine.fields, x: 4.5, y: 4.5, z, face: 0, hp: 100, dead: false, swing: 0 } };
 					g.client.render = () => [fixed];
 					const world = g.pit.world.bind(g.pit);
 					g.pit.world = () => ({ ...world(), weather: window.calibrationWeather ?? 0 });
@@ -127,11 +131,11 @@ test('WebGPU and Babylon orbit, zoom and presentation agree across the four biom
 				if (weather !== 0) {
 					const error = await imageDifference(tabs[0].page, captures);
 					console.log(`biome ${biome} weather ${weather}: mean RGB error ${error.toFixed(2)}`);
-					assert.ok(error < 6, `biome ${biome}, weather ${weather}: ${error.toFixed(2)} mean RGB error`);
+					assert.ok(error < 5, `biome ${biome}, weather ${weather}: ${error.toFixed(2)} mean RGB error`);
 				}
 				for (const tab of tabs) await checkRenderer(tab);
 			}
-			if (biome === 2) {
+			if (biome === 1) {
 				const babylon = await cameraGesture(tabs[0], false);
 				const gpu = await cameraGesture(tabs[1], true);
 				console.log('camera gesture [alpha rad, beta rad, zoom m]', { babylon, gpu });
@@ -141,23 +145,24 @@ test('WebGPU and Babylon orbit, zoom and presentation agree across the four biom
 				// Include bodies whose centres are clipped while the outer
 				// edge of a slam warning still reaches the rotated view.
 				const result = await tabs[1].page.evaluate(() => {
-					const { renderer } = window.mobpit;
+					const { renderer, pit } = window.mobpit;
+					const { seed, roomX, roomY } = pit.hello();
+					const room = [roomX * 40, roomY * 40];
 					let edges = 0;
 					let outside = 0;
 					for (let x = -20; x <= 20; x += 2) {
 						for (let y = -20; y <= 20; y += 2) {
-							const projects = (a, b) => renderer.project(a, 1, b).length === 2;
+							const projects = (a, b) => renderer.project(room[0] + a, 1, room[1] + b).length === 2;
 							const center = projects(x, y);
 							const expected = center || projects(x + 3, y) || projects(x - 3, y) || projects(x, y + 3) || projects(x, y - 3);
-							if (renderer.visible(x, 1, y, 3) !== expected) throw new Error(`culling disagrees at ${x},${y}`);
+							if (renderer.visible(room[0] + x, 1, room[1] + y, 3) !== expected) throw new Error(`culling disagrees at ${x},${y}`);
 							if (!expected) outside++;
 							else if (!center) edges++;
 						}
 					}
 					// The doorway frame runs setFocus before visibility checks and
 					// before rendering the next camera. The drawn pose is still fixed.
-					const { seed, roomX, roomY } = window.mobpit.pit.hello();
-					const point = [4.5, 1, 4.5];
+					const point = [room[0] + 4.5, 1, room[1] + 4.5];
 					const before = Array.from(renderer.project(...point));
 					renderer.setFocus(seed, roomX + 1, roomY);
 					const after = Array.from(renderer.project(...point));

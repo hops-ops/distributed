@@ -16,11 +16,7 @@ const WHOLE: i16 = 1100;
 
 pub fn pillar(yard: &mut Yard, village: Village) {
     let side = village.size[0] * MM;
-    let what = match village.region {
-        Region::Highlands => Material::Granite,
-        Region::Steppe => Material::Sandstone,
-        Region::Forest | Region::Meadow => Material::Limestone,
-    };
+    let what = dressed(village.region);
     let round = yard.chance() < if what == Material::Granite { 0.3 } else { 0.65 };
     let tread = side / 13;
     let foot = steps(yard, side, 2, [tread, 170], GROUND, what);

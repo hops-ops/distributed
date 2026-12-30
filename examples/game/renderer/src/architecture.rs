@@ -6,8 +6,7 @@ use distributed_game_world::architecture::Region;
 use distributed_game_world::architecture::{
     add, blend, gateway, portal_ring, rock_cut, tint,
     trees::{self, Plant},
-    BuildingStyle, Color, FireBowl, Mesh as Architecture, Palette, Point, Random, Recipe, Surface,
-    BRONZE, GOLD,
+    BuildingStyle, Color, Mesh as Architecture, Palette, Point, Random, Recipe, Surface,
 };
 #[cfg(test)]
 use game_sim::mobpit::DWELLING_FOUNDATION_LOOK;
@@ -15,7 +14,7 @@ use game_sim::{
     arena::HALF,
     grid,
     mobpit::{
-        drainage::{offshore_room, BASIN},
+        drainage::BASIN,
         portal::{portal, temple, Portal, OPENING, SPRING},
         roads::{preview_site, region, settlement_recipes},
         temple::UNLISTED_LOOK,
@@ -761,39 +760,6 @@ fn assemble(
         let seed = grid::mix(ctx.seed, 7240 + i as u32, ctx.x, ctx.y);
         deck.lay(&mut mesh, &palette, seed, &mut dressing);
     }
-    // A small corner shoal may be the only solid surface in open sea.
-    // Preserve it for collision without erecting a chain of burning hearths.
-    if offshore_room(ctx.seed, (ctx.x, ctx.y)) {
-        return (mesh, dressing, city::Works::default());
-    }
-    // The rare layout with fewer than two obstacles still has corner posts.
-    // These small wall-top dishes are outside the traversal area.
-    for p in pieces.iter().filter(|p| p.width.max(p.depth) < 1.) {
-        if mesh.hearths.len() >= 2 {
-            break;
-        }
-        let (x, z) = (p.x as f32, p.y as f32);
-        let origin = [x, upland.at(x, z) + WALL_HEIGHT, z];
-        mesh.with_surface(Surface::Metal, |mesh| {
-            mesh.lathe(
-                origin,
-                &[
-                    (0., 0.10, BRONZE),
-                    (0.05, 0.17, GOLD),
-                    (0.10, 0.18, GOLD),
-                    (0.10, 0.14, BRONZE),
-                    (0.035, 0.07, [0.17, 0.075, 0.03]),
-                ],
-                8,
-                0.,
-                0.,
-            )
-        });
-        mesh.hearths.push(FireBowl {
-            origin: add(origin, [0., 0.064, 0.]),
-            radius: 0.14,
-        });
-    }
     (mesh, dressing, city::Works::default())
 }
 
@@ -984,7 +950,7 @@ mod tests {
                 assert_eq!([code(a), code(b)], [code(c); 2]);
             }
         }
-        for role in [0, 1, 2, 3, 5, 6, 7, 8, 11, 12] {
+        for role in [0, 1, 2, 3, 5, 6, 8, 11, 12] {
             assert!(seen[role], "Missing surface {role}");
         }
     }
@@ -1056,7 +1022,6 @@ mod tests {
             assert_eq!(mesh.positions, repeated.positions);
             assert_eq!(mesh.indices, repeated.indices);
             assert_eq!(mesh.colors, repeated.colors);
-            assert_eq!(mesh.hearths, repeated.hearths);
             assert!(mesh.positions.len() <= 440_000);
             assert!(mesh.indices.len() <= 364_000);
             assert_eq!(mesh.positions.len(), mesh.colors.len());
@@ -1070,11 +1035,6 @@ mod tests {
                 .indices
                 .iter()
                 .all(|i| (*i as usize) < mesh.positions.len() / 3));
-            if offshore_room(ctx.seed, (x, y)) {
-                assert!(mesh.hearths.is_empty());
-            } else {
-                assert!((2..=4).contains(&mesh.hearths.len()));
-            }
         }
     }
 

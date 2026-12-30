@@ -73,10 +73,11 @@ mod tests {
         pit_room, roads::settlement_recipes, PitRoomContext, RoomMovement, DEFAULT_SEED,
     };
 
-    /// A hole in a house that a room saved before it had pillars stays where it was.
+    /// A hole in a house that a room saved before it had pillars, or a fire that one can
+    /// overturn, stays where it was.
     #[test]
-    fn pillars_do_not_change_the_numbers_of_older_stones() {
-        let mut both = 0;
+    fn newer_kinds_do_not_change_the_numbers_of_older_stones() {
+        let mut both = [0; 2];
         for i in 0..225 {
             let ctx = PitRoomContext {
                 seed: DEFAULT_SEED,
@@ -86,35 +87,36 @@ mod tests {
             let room = RoomMovement::new(ctx);
             let ground = |x, y| Some(room.terrain().surface(x, y)?.0);
             let (sites, all) = (&room.sites, &room.village);
-            let older: Vec<_> = (all.iter().copied())
-                .map(|site| {
-                    site.filter(|s| !matches!(s.what, Building::Village(v) if v.is_pillar()))
-                })
-                .collect();
-            let plan = |village| super::super::ruin::plan(&ctx, sites, village, ground);
-            let (Some(all), Some(older)) = (plan(all), plan(&older)) else {
-                continue;
-            };
-            both += usize::from(all.seats.len() > older.seats.len());
-            let same = all.seats.iter().zip(&older.seats);
-            assert!(same.clone().count() == older.seats.len());
-            for (a, b) in same {
-                assert_eq!((a.at, a.size), (b.at, b.size), "{ctx:?}");
+            let plan =
+                |village: &[Option<Site>]| super::super::ruin::plan(&ctx, sites, village, ground);
+            for (rank, both) in (1..).zip(&mut both) {
+                let old = |s: &Site| matches!(s.what, Building::Village(v) if v.rank() < rank);
+                let older: Vec<_> = all.iter().map(|site| site.filter(old)).collect();
+                let (Some(all), Some(older)) = (plan(all), plan(&older)) else {
+                    continue;
+                };
+                *both += usize::from(all.seats.len() > older.seats.len());
+                let same = all.seats.iter().zip(&older.seats);
+                assert!(same.clone().count() == older.seats.len());
+                for (a, b) in same {
+                    assert_eq!((a.at, a.size), (b.at, b.size), "{ctx:?}");
+                }
             }
         }
-        assert!(both > 5, "{both}");
+        assert!(both.iter().all(|&n| n > 5), "{both:?}");
     }
 
-    /// Every door opens on dry ground, and the ground below is level enough for
-    /// the foundations.
+    /// Every door opens on dry ground, and all foundations stand in the ground. What is
+    /// on a bank, as the fires in the last two rooms, is not buried in it.
     #[test]
     fn villages_stand_on_dry_ground_that_one_gets_to() {
-        let (mut all, mut shut, mut hanging) = (0, 0, Vec::new());
-        for i in 0..225 {
+        let (mut all, mut shut) = (0, 0);
+        let near = (0..225).map(|i| [i % 15 - 7, i / 15 - 7]);
+        for [x, y] in near.chain([[-9, 19], [11, -4]]) {
             let ctx = PitRoomContext {
                 seed: DEFAULT_SEED,
-                x: i % 15 - 7,
-                y: i / 15 - 7,
+                x,
+                y,
             };
             let layout = pit_room(&ctx);
             let room = RoomMovement::new(ctx);
@@ -128,10 +130,14 @@ mod tests {
                 all += 1;
                 let [[x0, y0], [x1, y1]] = site.area();
                 assert!((x1 - x0).hypot(y1 - y0) < 2. * o.r + 0.01, "{site:?}");
-                let relief = site.relief(|x, y| Some(terrain.surface(x, y)?.0));
-                if relief.is_none_or(|[low, high]| high - low >= site.what.depth()) {
-                    hanging.push(format!("{ctx:?} {site:?}: {relief:?}"));
-                }
+                let ground = |x, y| Some(terrain.surface(x, y)?.0);
+                let [low, high] = site.relief(ground).expect("it is on the ground");
+                let foot = site.plan(1, ground).unwrap().frames[0].at[2];
+                let buried = high - foot - site.what.depth();
+                assert!(
+                    foot <= low && buried < 0.9,
+                    "{ctx:?} {site:?}: {foot} {buried}"
+                );
                 let [dx, dy] = Site::facing(site.turn);
                 let before = [o.x + (o.r + 0.7) * dx, o.y + (o.r + 0.7) * dy];
                 let dry = terrain
@@ -140,7 +146,6 @@ mod tests {
                 shut += usize::from(!dry);
             }
         }
-        assert!(hanging.is_empty(), "{}", hanging.join("\n"));
         println!("{all} buildings, {shut} without a dry step before the door");
         assert!(all > 40 && shut * 20 < all, "{shut} of {all}");
     }

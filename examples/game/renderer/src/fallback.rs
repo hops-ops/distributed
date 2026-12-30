@@ -1,15 +1,17 @@
 //! GPU-independent mesh exports for the optional Babylon habitat renderer.
 //! They use the same room survey, architecture and botany as WebGPU and
 //! never mount or request a WebGPU device.
-use crate::{actors, architecture, guardian, habitat, terrain_mesh};
+use crate::{actors, architecture, guardian, habitat, landmark, terrain_mesh};
 use distributed_game_world::{
     architecture::{foundry, Mesh as Architecture, Region},
     botany::Detail,
+    masonry::Building,
     surface,
     water::spectral,
 };
 use game_sim::mobpit::{
-    earth::Excavation, living::Sites, pit_room, terrain, PitRoomContext, PitRoomLayout, RoomTerrain,
+    earth::Excavation, living::Sites, pit_room, roads::settlement_recipes, ruin::Site, terrain,
+    village, PitRoomContext, PitRoomLayout, RoomTerrain,
 };
 use wasm_bindgen::prelude::*;
 
@@ -196,11 +198,25 @@ pub fn fallback_room(
             built.face(&face, color);
         }
     }
-    let hearths = built
-        .hearths
-        .iter()
-        .flat_map(|b| [b.origin[0], b.origin[1], b.origin[2], b.radius])
-        .collect();
+    // Of what is built of pieces only the fire bowls: a house is too much for this page.
+    let mut hearths = Vec::new();
+    let recipes = settlement_recipes(&ctx, &layout, &bed);
+    for (key, site) in (0..).zip(village::sites(&layout, &recipes, &bed)) {
+        let bowl = |site: &Site| matches!(site.what, Building::Village(v) if v.is_fire());
+        let ground = |x, y| Some(bed.surface(x, y)?.0);
+        let Some(plan) = site.filter(bowl).and_then(|site| site.plan(key, ground)) else {
+            continue;
+        };
+        for piece in plan.built().pieces {
+            let color = landmark::look(piece.seat(&plan)).0;
+            for side in piece.sides(&plan) {
+                let [a, b, c, d] = side.map(|[x, y, up]| [x, up, y]);
+                built.face(&[a, b, d, c], color);
+            }
+        }
+        let fires = plan.fires(&plan.seats).into_iter();
+        hearths.extend(fires.flat_map(|([x, y, up], radius)| [x, up, y, radius]));
+    }
     let mut stone = HabitatMesh {
         positions: built.positions,
         colors: built.colors,

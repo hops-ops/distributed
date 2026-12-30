@@ -23,7 +23,6 @@ use distributed_game_three::three_rs_wasm::math::{
 use distributed_game_three::three_rs_wasm::scene::{Fog, Light, Mesh, NodeKind, Object3D};
 use distributed_game_three::three_rs_wasm::shader::ShaderProgram;
 use distributed_game_three::{RendererConfig, THREE_RS_REV};
-use distributed_game_world::architecture::FireBowl;
 use distributed_game_world::botany::{self, Detail, Root, Season};
 use distributed_game_world::masonry::Material as Substance;
 use distributed_game_world::water::coast::Coast;
@@ -1537,7 +1536,6 @@ struct RoomChunk {
     present: f32,
     surface: Option<crate::hydrology::Water>,
     static_surfaces: Vec<clip::Surface>,
-    hearths: fire::Hearths,
     vents: Vec<magma::Cut>,
     /// Light from a black hole, a crystal hollow or the lamps of the temple.
     beacons: Vec<fire::Beacon>,
@@ -1673,11 +1671,10 @@ impl RoomChunk {
     ) -> Result<(), String> {
         self.ensure_settlement();
         let plan = self.settlement.as_ref().expect("surveyed settlement");
-        let (hearths, mut masonry, tree_cover) = env.room(gpu, group, self, plan)?;
+        let (mut masonry, tree_cover) = env.room(gpu, group, self, plan)?;
         if let Some(old) = self.structure.take() {
-            // Only city blocks take this path. They have no hearth draw.
+            // Only city blocks take this path.
             debug_assert!(!self.layout.city.is_empty());
-            debug_assert!(self.hearths.flames.is_none());
             if let Some(trees) = self.tree_cover.take() {
                 gpu.dispose(trees.surface.node).map_err(|e| e.to_string())?;
             }
@@ -1689,7 +1686,6 @@ impl RoomChunk {
         }
         self.structure = Some(masonry);
         self.tree_cover = tree_cover;
-        self.hearths = hearths;
         Ok(())
     }
 
@@ -1710,14 +1706,6 @@ impl RoomChunk {
                 && living::ice_thickness(&self.context, [x, y], seconds) > 0.;
             living::ice_support(bed, self.stage([x, y]), ice).unwrap_or(bed)
         }
-    }
-
-    /// What burns in its bowls and in what is built of pieces.
-    fn fires(&self) -> impl Iterator<Item = (Option<&ruin::Ruin>, &fire::Hearths)> {
-        let ruin = self.ruin.as_ref();
-        [(None, &self.hearths)]
-            .into_iter()
-            .chain(ruin.map(|r| (ruin, &r.hearths)))
     }
 
     // A second ring keeps the high-detail environment resident a little
@@ -1760,7 +1748,6 @@ impl RoomChunk {
             if let Some(group) = self.landscape.take() {
                 budget.busy = true;
                 gpu.dispose(group).map_err(|e| e.to_string())?;
-                self.hearths = fire::Hearths::default();
                 self.vents.clear();
                 self.beacons.clear();
                 self.structure = None;
@@ -3070,9 +3057,13 @@ impl Inner {
             }
         }
 
+        let recipes = game_sim::mobpit::roads::settlement_recipes(&ctx, &layout, &ground);
+        let village = game_sim::mobpit::village::sites(&layout, &recipes, &ground);
         let mut lods = Vec::new();
         if self.environment.is_none() {
-            for obstacle in &layout.obstacles {
+            // What is built of pieces is drawn as such in the grid as well.
+            let whole = layout.obstacles.iter().zip(&village);
+            for (obstacle, _) in whole.filter(|(_, site)| site.is_none()) {
                 let base = sample_height(&ground, obstacle.x, obstacle.y) as f64;
                 let r = obstacle.r as f64;
                 let (shape, height, scale) = match obstacle.look {
@@ -3187,8 +3178,6 @@ impl Inner {
             }
         }
         let living = life::RoomLife::new(&ctx, &layout, &ground);
-        let recipes = game_sim::mobpit::roads::settlement_recipes(&ctx, &layout, &ground);
-        let village = game_sim::mobpit::village::sites(&layout, &recipes, &ground);
         let built = |village: &[_]| {
             game_sim::mobpit::ruin::plan(&ctx, &living.sites, village, |x, y| {
                 Some(ground.surface(x, y)?.0)
@@ -3240,7 +3229,6 @@ impl Inner {
             present: 0.,
             surface: None,
             static_surfaces,
-            hearths: fire::Hearths::default(),
             vents: Vec::new(),
             beacons: Vec::new(),
             structure: None,
