@@ -18,8 +18,9 @@ This project tracks its work in GitKB; see `.kb/AGENTS.md` for that workflow.
 | `tests/common/` | Shared test support: fixtures (the Todo aggregate, ids, service guard) and the conformance suites every backend instantiates (repository, bus, lock, lease, schedule, GraphQL dialects). |
 | `tests/{core,gateway,graphql,observability,read_models,repositories,services,transports}/` | The eight integration test binaries of the `distributed` crate (`cargo test --test <name>`). |
 | `examples/quickstart/` | The no-Docker quickstart crate (workspace member). |
+| `examples/domain-inbox/` | Sample domain package and the default `distributed package workbench` target. |
 | `domains/support/rust/` | Shared validation, clock, session and reference-surface helpers for standalone packages. |
-| `domains/sdk/` | Svelte package builder. Its prepack step takes the shared runtime and stylesheet from `js/ui/src/`. |
+| `domains/sdk/` | Svelte package builder and package workbench. Its prepack step takes the shared runtime and stylesheet from `js/ui/src/`. |
 | `js/` | `@hops-ops/distributed`, the JS/TS client. |
 | `tests/e2e-ui/` | The full-stack playground and template. Its own Cargo workspace and `Cargo.lock`. |
 | `tests/e2e-celld/` | The same application on celld cells. |

@@ -1,0 +1,30 @@
+{
+  "name": "@distributed/inbox",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "files": ["dist"],
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./Inbox.svelte": { "svelte": "./dist/client/Inbox.svelte", "default": "./dist/client/Inbox.svelte" },
+    "./Compose.svelte": { "svelte": "./dist/client/Compose.svelte", "default": "./dist/client/Compose.svelte" },
+    "./MessageCard.svelte": { "svelte": "./dist/client/MessageCard.svelte", "default": "./dist/client/MessageCard.svelte" },
+    "./UnreadBadge.svelte": { "svelte": "./dist/client/UnreadBadge.svelte", "default": "./dist/client/UnreadBadge.svelte" },
+    "./styles.css": "./dist/styles.css",
+    "./graphql/*.graphql": "./dist/graphql/*.graphql"
+  },
+  "scripts": {
+    "build": "node --input-type=module -e \"import { build } from '@hops-ops/distributed-domain-sdk'; await build()\"",
+    "check": "node --input-type=module -e \"import { checkPackage } from '@hops-ops/distributed-domain-sdk'; await checkPackage()\""
+  },
+  "peerDependencies": {
+    "svelte": "^5.7.0"
+  },
+  "devDependencies": {
+    "@hops-ops/distributed-domain-sdk": "file:../../../domains/sdk",
+    "@sveltejs/package": "2.5.7",
+    "esbuild": "0.25.9",
+    "svelte": "5.57.1",
+    "typescript": "5.8.3"
+  }
+}

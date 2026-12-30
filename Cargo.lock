@@ -1572,6 +1572,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "distributed_domain_inbox"
+version = "0.1.0"
+dependencies = [
+ "distributed",
+ "distributed_domain_support",
+ "serde",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "distributed_domain_support"
 version = "0.1.0"
 dependencies = [

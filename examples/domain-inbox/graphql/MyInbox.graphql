@@ -1,0 +1,12 @@
+query MyInbox {
+  inbox_messages {
+    message_id
+    recipient_id
+    sender_id
+    subject
+    body
+    unread
+    archived
+    sent_at
+  }
+}

@@ -35,6 +35,13 @@ pub enum PackageCommand {
         #[arg(default_value = ".")]
         path: PathBuf,
     },
+    /// Open the Storybook-style workbench for a package, or the sample inbox
+    Workbench {
+        #[command(flatten)]
+        native: build::Native,
+        /// Package directory. Defaults to the sample inbox when run from this repository
+        path: Option<PathBuf>,
+    },
     /// Produce a verified native release directory without publishing
     Pack(build::PackageArgs),
     /// Recheck archive digests against a recorded inventory
@@ -63,6 +70,7 @@ impl PackageCommand {
                 }
             }
             Self::Preview { path, native } => preview::run(path, *native)?,
+            Self::Workbench { path, native } => preview::workbench(path.as_deref(), *native)?,
             Self::Pack(args) => args.run(build::Action::Pack)?,
             Self::Verify { path, expect } => pack::verify(path, expect)?,
             Self::Inspect { path } => {

@@ -9,7 +9,7 @@ import { startWorkflowHost } from './workflow-host.mjs';
 const shell = fileURLToPath(new URL('./Studio.svelte', import.meta.url));
 const operationView = fileURLToPath(new URL('./Operation.svelte', import.meta.url));
 const liveWorkflow = fileURLToPath(new URL('./LiveWorkflow.svelte', import.meta.url));
-const page = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Package preview</title><link rel="stylesheet" href="/preview.css"></head><body><script type="module" src="/preview.js"></script></body></html>';
+const page = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Domain workbench</title><link rel="stylesheet" href="/preview.css"></head><body><script type="module" src="/preview.js"></script></body></html>';
 
 async function catalog(entry, contract, backend) {
   try {
@@ -128,6 +128,7 @@ async function bundle(root, entry, contract, backend) {
         mount(Studio, { target: document.body, props: {
           title, directory: ${JSON.stringify(contract?.directory ?? null)},
           hasArchitecture: ${!!(backend?.describe || contract?.architecture)},
+          workbench: ${!!backend?.workbench},
           stories: stories.filter(story => !story.live || ${!!backend})
         } });
       `,
@@ -303,6 +304,52 @@ export async function startPreview({
         return respond(200, 'application/json', JSON.stringify(result));
       } catch (error) {
         return respond(502, 'application/json', JSON.stringify({ error: String(error) }));
+      }
+    }
+    if (path === '/__preview/workbench' && req.method === 'GET') {
+      if (!backend?.workbench) return respond(404, 'application/json', JSON.stringify({ error: 'No workbench host' }));
+      try {
+        return respond(200, 'application/json', JSON.stringify(await backend.workbench.catalog()));
+      } catch (error) {
+        return respond(502, 'application/json', JSON.stringify({ error: String(error) }));
+      }
+    }
+    if (path === '/__preview/workbench/live' && req.method === 'GET') {
+      if (!backend?.workbench) return respond(404, 'text/plain', 'No workbench host');
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-store',
+        connection: 'keep-alive'
+      });
+      const send = event => {
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+      };
+      send({ kind: 'ready' });
+      const stop = backend.workbench.subscribe(send);
+      req.on('close', () => stop());
+      return;
+    }
+    if (path?.startsWith('/__preview/workbench/') && req.method === 'POST') {
+      if (!backend?.workbench) return respond(404, 'application/json', JSON.stringify({ error: 'No workbench host' }));
+      if (req.headers.origin !== `http://${req.headers.host}` ||
+          req.headers['content-type'] !== 'application/json') {
+        return respond(403, 'text/plain', 'Expected a same-origin JSON request');
+      }
+      try {
+        const body = await readRequest(req);
+        if (path === '/__preview/workbench/control') {
+          return respond(200, 'application/json', JSON.stringify(await backend.workbench.control(body)));
+        }
+        if (path === '/__preview/workbench/command') {
+          const result = await backend.workbench.execute(body);
+          return respond(result.status === 'rejected' ? 409 : 200, 'application/json', JSON.stringify(result));
+        }
+        if (path === '/__preview/workbench/read') {
+          return respond(200, 'application/json', JSON.stringify(await backend.workbench.read(body)));
+        }
+        return respond(404, 'application/json', JSON.stringify({ error: 'Unknown workbench route' }));
+      } catch (error) {
+        return respond(400, 'application/json', JSON.stringify({ errors: [{ message: String(error) }] }));
       }
     }
     if (path?.startsWith('/__preview/')) {

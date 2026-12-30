@@ -106,6 +106,11 @@ the domain SDK and esbuild installed. It serves authored component stories
 or the package's GraphQL contract at a local URL. Rust-only packages expose
 their manifest through `distributed package inspect .`.
 
+`distributed package workbench` opens the Storybook-style shell for the
+same preview. From this repository, with no path, it loads
+`examples/domain-inbox`. The sample host seeds fixture data, executes
+commands, and can switch to the live `inbox-preview` runtime.
+
 ## `distributed add <directory>`
 
 Preview a local dependency from the host root. Use `--host` to point at a

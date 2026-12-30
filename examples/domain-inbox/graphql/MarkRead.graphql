@@ -1,0 +1,5 @@
+mutation MarkRead($commandId: ID!, $input: MarkReadInput!) {
+  inbox_mark_read(commandId: $commandId, input: $input) {
+    stream_id
+  }
+}

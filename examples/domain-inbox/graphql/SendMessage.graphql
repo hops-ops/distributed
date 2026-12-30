@@ -1,0 +1,5 @@
+mutation SendMessage($commandId: ID!, $input: SendMessageInput!) {
+  inbox_send(commandId: $commandId, input: $input) {
+    stream_id
+  }
+}

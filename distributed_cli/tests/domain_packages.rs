@@ -11,6 +11,10 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+fn sample_inbox() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/domain-inbox")
+}
+
 fn inspect(root: &Path, host: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_distributed"))
         .args(["package", "inspect"])
@@ -19,6 +23,21 @@ fn inspect(root: &Path, host: &Path) -> Output {
         .env("PATH", host.join("empty-path"))
         .output()
         .unwrap()
+}
+
+#[test]
+fn sample_inbox_inspects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = inspect(&sample_inbox(), tmp.path());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(data["name"], "inbox");
+    assert_eq!(data["client"]["name"], "@distributed/inbox");
+    assert_eq!(data["commands"]["MarkRead"], "inbox.mark_read");
 }
 
 #[test]

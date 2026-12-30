@@ -21,7 +21,8 @@
   },
   "scripts": {
     "prepack": "node stage.mjs",
-    "test": "node --test test.mjs pack.test.mjs",
+    "pretest": "node stage.mjs",
+    "test": "node --test test.mjs pack.test.mjs workbench.test.mjs",
     "quality": "npm test"
   },
   "peerDependencies": {
@@ -31,6 +32,7 @@
   },
   "devDependencies": {
     "@sveltejs/package": "2.5.7",
+    "esbuild": "0.25.9",
     "svelte": "5.57.1",
     "typescript": "5.8.3"
   },
