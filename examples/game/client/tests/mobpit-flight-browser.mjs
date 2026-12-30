@@ -223,3 +223,101 @@ test('an unoccupied aircraft only accepts a pilot beside its door and returns to
 		assert.deepEqual([...errors, ...peer.errors], []);
 	} finally { await h.stop(); }
 });
+
+// Read the synchronized attitude words on both browsers. The public
+// camera direction alone cannot distinguish upright and inverted flight.
+async function observeFlight(page) {
+	await page.addInitScript(() => {
+		window.attitude = (s = window.mobpit.client.predicted()) => {
+			const data = s?.instruments;
+			if (!s?.air || data?.length !== 12) return {};
+			const bytes = new DataView(data.buffer, data.byteOffset, 12);
+			return {
+				pitch: bytes.getInt16(0, true) / 16384,
+				bank: bytes.getInt16(2, true) / 10000,
+				vx: s.vx, vz: s.vz
+			};
+		};
+		if (!window.GPUCommandEncoder) return;
+		window.exposures = 0;
+		const begin = GPUCommandEncoder.prototype.beginRenderPass;
+		GPUCommandEncoder.prototype.beginRenderPass = function (descriptor) {
+			if (descriptor.label === 'Kestrel shutter') window.exposures++;
+			return begin.call(this, descriptor);
+		};
+	});
+}
+
+test('a pilot and observer share a loop, sustained inverted flight and a roll back to level',
+	{ timeout: 150_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'Lark', AIRFIELD_ZONE, {}, async tab => {
+			await installPad(tab);
+			await observeFlight(tab);
+		}, screen);
+		const peer = await openPit(h, 'webgpu', 'River', AIRFIELD_ZONE, {}, observeFlight, screen);
+		await Promise.all([page, peer.page].map(onDeck));
+		await walkTo(page, 'x', 8.71, true);
+		await walkTo(page, 'y', -1.58, true);
+		await stick(page, 0, 0, 3);
+		await claimed(page, 2);
+		await stick(page);
+		await phase(page, 0x22);
+		assert.equal(await page.evaluate(() => window.exposures), 0);
+
+		// Trigger starts the engine from the cold seat. Partial back
+		// stick on the takeoff roll leaves some room to level off.
+		await stick(page, 0, 0, 7);
+		await phase(page, 0x32);
+		await page.waitForFunction(() => window.mobpit.client.predicted().vx > 18);
+		await stick(page, 0, -.77, 7);
+		await page.waitForFunction(() => window.mobpit.client.predicted().z > 47);
+		await stick(page, 0, 0, 7);
+		await page.waitForFunction(() => window.attitude().vx > 59 && Math.abs(window.attitude().vz) < .9);
+		await stick(page);
+		assert.ok(await page.evaluate(() => window.exposures > 0));
+
+		// Pitch past both poles and return to the original heading.
+		await hold(page, 'Numpad5', async () => {
+			await page.waitForFunction(() => window.attitude().pitch > 1.06);
+			await page.waitForFunction(() => window.attitude().vx < -27);
+			await page.waitForFunction(() => window.attitude().pitch < -1.06);
+			await page.waitForFunction(() => window.attitude().vx > 38 && window.attitude().pitch > -.16);
+		});
+		await page.waitForFunction(() => Math.abs(window.attitude().pitch) < .04);
+
+		// Catch the horizon upside down. Wait for a remote snapshot
+		// while the local pilot checks behind and operates the shutter.
+		await stick(page, 1);
+		await page.waitForFunction(() => Math.abs(window.attitude().bank) > 2.51);
+		await stick(page);
+		const witness = inverted => peer.page.waitForFunction(inverted => {
+			const e = window.mobpit.client.render().find(e => !e.predicted && (e.fields.motor & 255) === 0x32);
+			const bank = e && Math.abs(window.attitude(e.fields).bank);
+			return inverted ? bank > 2.96 : bank < .18;
+		}, inverted);
+		await witness(true);
+		await stick(page, 0, 0, 8);
+		await page.locator('.ks-cockpit').waitFor();
+		await stick(page, 0, 0, 11);
+		await page.locator('.ks-cockpit').waitFor({ state: 'detached' });
+		await stick(page);
+		await page.locator('.ks-cockpit').waitFor();
+		assert.equal(await page.evaluate(() => window.mobpit.renderer.view()), 'first');
+		await page.emulateMedia({ reducedMotion: 'reduce' });
+		await page.waitForTimeout(300);
+		const stopped = await page.evaluate(() => window.exposures);
+		await page.waitForFunction(() => {
+			const c = window.mobpit.client;
+			return [c.predicted(), c.predictor.authoritative()].every(s => Math.abs(window.attitude(s).bank) > 3.07);
+		});
+		await hold(page, 'ArrowRight', () => page.waitForFunction(() => Math.abs(window.attitude().bank) < .36));
+		await witness(false);
+		assert.equal(await page.evaluate(() => window.exposures), stopped);
+		await page.emulateMedia({ reducedMotion: 'no-preference' });
+		await page.waitForFunction(old => window.exposures > old, stopped);
+		await phase(page, 0x32);
+		assert.deepEqual([...errors, ...peer.errors], []);
+	} finally { await h.stop(); }
+});
