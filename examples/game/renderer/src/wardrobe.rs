@@ -128,6 +128,7 @@ impl Outfit {
         };
         let tee = !ranger && top != 0;
         let mid = matches!(feet, 3 | 5 | 7);
+        let cap = tee && !matches!(top, 2 | 3) && coat == 6;
         let cut = kit.haircut(self.look);
         let mut parts = name.split('_');
         let key = parts.next().unwrap_or_default();
@@ -144,6 +145,13 @@ impl Outfit {
                         0 => 0,
                         2 | 6 => 16,
                         _ => 8,
+                    }
+                    // A long sleeve covers the arm down to its cuff. A cap
+                    // sleeve covers the shoulder.
+                    | match coat {
+                        2..=5 => 32,
+                        6 if cap => 64,
+                        _ => 0,
                     };
                 (key == "Underlayer") == ranger && id.is_some_and(|mask| mask & hidden == 0)
             }
@@ -167,7 +175,7 @@ impl Outfit {
             "Thermal" => top == 3 && coat == 6,
             "shirt" if name.ends_with("_Knit") => coat == 0 && id == Some(top),
             "Liner" => tee && coat >= 2 && coat != 5,
-            "VestSleeve" => tee && !matches!(top, 2 | 3) && coat == 6,
+            "VestSleeve" => cap,
             "Training" => matches!(legs, 1 | 6),
             "Tucked" => legs == 2 && tall,
             "Trousers" => {

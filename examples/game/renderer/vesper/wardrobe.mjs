@@ -23,7 +23,9 @@ const TEE = 1,
 	SHORTS = 2,
 	JEANS = 4,
 	SHOES = 8,
-	BOOTS = 16;
+	BOOTS = 16,
+	SLEEVES = 32,
+	CAPS = 64;
 
 function subset(g, indices) {
 	const used = [...new Set(indices)];
@@ -313,20 +315,35 @@ function regions(ctx, mesh) {
 	const source = new Map();
 	for (let i = 0; i < ctx.positions.length / 3; i++) source.set(key(ctx.positions, i), i);
 	const g = mesh.geometry;
+	const limb = [];
 	const masks = Array.from({ length: g.attributes.position.count }, (_, i) => {
 		const base = source.get(key(g.attributes.position.array, i));
 		if (base === undefined) throw Error('Missing ' + mesh.name + ' template vertex ' + i);
 		const x = Math.abs(ctx.template[base * 3]);
 		const y = ctx.template[base * 3 + 1];
-		if (x > 0.28) return 0;
+		// A sleeve fitted to the arm cannot also clear every elbow in
+		// motion, nor can its cap clear a deltoid that rises with the
+		// collarbone. A long sleeve ends in a cuff above the wrist. A cap
+		// sleeve ends above the biceps.
+		limb[i] = x > 0.18 || (x > 0.158 && y > 1.26);
+		if (limb[i]) return (x < 0.465 ? SLEEVES : 0) | (x < 0.22 ? CAPS : 0);
 		let mask = 0;
 		if (y < 0.953 && y > 0.124) mask |= JEANS;
 		if (y < 0.95 && y > 0.606) mask |= SHORTS;
 		if (y < 0.103) mask |= SHOES;
 		if (y < 0.358) mask |= BOOTS;
 		if (x < 0.158 && y > 1.024 && y < 1.292) mask |= TEE;
+		// A coat's yoke lies on the shoulder from the collar outward, and
+		// its side seam closes the armpit.
+		if (x > 0.158 || (x > 0.11 && y > 1.3)) mask |= SLEEVES;
 		return mask;
 	});
+	// The seam between the trunk and an arm goes with the arm.
+	for (let i = 0; i < g.index.count; i += 3) {
+		const corners = [...g.index.array.subarray(i, i + 3)];
+		const arm = corners.filter((id) => limb[id]).reduce((mask, id) => mask & masks[id], -1);
+		if (arm !== -1) for (const id of corners) if (!limb[id]) masks[id] |= arm;
+	}
 	const groups = new Map();
 	for (let i = 0; i < g.index.count; i += 3) {
 		const [a, b, c] = g.index.array.subarray(i, i + 3);

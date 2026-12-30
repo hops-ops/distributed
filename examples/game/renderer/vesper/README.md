@@ -25,7 +25,7 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 21.0 MB once per page, 1.3 MB of it Kael's
+The browser downloads about 21.1 MB once per page, 1.3 MB of it Kael's
 photographed skin. The ordinary GLBs
 remain available individually for asset tools and as a recovery path.
 
@@ -211,6 +211,9 @@ Swimming, diving and rowing retain their own movement rules.
   [Streetwear](streetwear.mjs) includes fitted linings, short and long
   sleeves, a sleeveless vest, jackets and a pullover. An open jacket can
   show the top color. Remove it to see the full garment and print.
+  A sleeve takes its section from the arm inside it: the convex outline
+  of each slice of the arm, plus the garment's own clearance. Under a
+  long sleeve the arm and shoulder are hidden like the trunk under a top.
   Jeans and trousers have low, ankle and tucked cuts matched to each
   [shoe or boot](footwear.mjs). [Accessories and equipment](equipment.mjs)
   use the same measured waist, neck, hand and forearm frames.

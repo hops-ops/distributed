@@ -111,7 +111,12 @@ function matches(s, name, label, hair, gear) {
 	const top = ranger ? -1 : coat === 5 ? 1 : tank ? 2 : shirt;
 	const tee = top > 0,
 		mid = [3, 5, 7].includes(feet);
-	const coverage = Number(tee) | ([1, 6].includes(legs) ? 2 : legs ? 4 : 0) | (tall ? 16 : feet ? 8 : 0);
+	const cap = tee && ![2, 3].includes(top) && coat === 6;
+	const coverage =
+		Number(tee) |
+		([1, 6].includes(legs) ? 2 : legs ? 4 : 0) |
+		(tall ? 16 : feet ? 8 : 0) |
+		(sleeve ? 32 : cap ? 64 : 0);
 	const [slot, id] = s.split('_');
 	if (['Face', 'Mouth', 'Eyes', 'Brows', 'Brow_strands', 'Lash'].includes(s)) return true;
 	if (s === 'Beard') return name === 'Kael' || label === 'Trail';
@@ -131,7 +136,7 @@ function matches(s, name, label, hair, gear) {
 	if (s === 'Thermal_Knit') return top === 3 && coat === 6;
 	if (s.endsWith('_Knit')) return !coat && Number(id) === top;
 	if (slot === 'Liner') return tee && coat >= 2 && coat !== 5;
-	if (slot === 'VestSleeve') return tee && ![2, 3].includes(top) && coat === 6;
+	if (slot === 'VestSleeve') return cap;
 	if (s === 'Boxers') return !ranger && !legs;
 	if (s === 'Training_shorts') return legs === 1 || legs === 6;
 	if (s === 'Tucked_jeans') return legs === 2 && tall;

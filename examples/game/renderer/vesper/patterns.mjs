@@ -35,6 +35,79 @@ export function patternBook(ctx) {
 	const line = (mat, color, r, p, q) => seam(mat, color, r, 1, (t) => p.clone().lerp(q, t));
 	const chest = (name) => section(name, torsoWeights);
 
+	// A sleeve takes its section from the arm inside it. Slice the arm
+	// across a limb's axis and keep the convex outline of each slice. Cloth
+	// spans a hollow such as the inside of the elbow. It never follows one.
+	function outline(limb, side, first, last, joined = -Infinity) {
+		const { positions: p, template } = ctx;
+		const o = limb.surface(0, 0, 0, 0),
+			d = limb.surface(0, 1, 0, 0).sub(o),
+			x = limb.surface(PI / 2, 0, 1, 0).sub(o),
+			z = limb.surface(0, 0, 0, 1).sub(o);
+		const length = d.lengthSq();
+		const flesh = [];
+		for (let i = 0; i < p.length; i += 3) {
+			if (template[i] * side < 0.17) continue;
+			const q = V(p[i], p[i + 1], p[i + 2]).sub(o);
+			// The rest pose holds the arm away from the flank, out of reach.
+			if (Math.hypot(q.dot(x), q.dot(z)) < 0.09) flesh.push([q.dot(d) / length, q.dot(x), q.dot(z)]);
+		}
+		const step = 0.05,
+			rays = 48;
+		const turn = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+		const half = (list) => {
+			const hull = [];
+			for (const q of list) {
+				while (hull.length > 1 && turn(hull.at(-2), hull.at(-1), q) <= 0) hull.pop();
+				hull.push(q);
+			}
+			return hull.slice(0, -1);
+		};
+		const slice = (t) => {
+			const points = flesh
+				.filter((q) => abs(q[0] - t) <= 1.2 * step)
+				.map(([, u, w]) => [u, w])
+				.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+			const hull = [...half(points), ...half(points.reverse())];
+			return Array.from({ length: rays }, (_, j) => {
+				const a = (tau * j) / rays;
+				// Follow a ray from the joint axis to where it leaves the
+				// slice. Above the shoulder the axis can lie outside it.
+				let enter = 0,
+					leave = Infinity;
+				for (const [i, [u, w]] of hull.entries()) {
+					const [nu, nw] = hull[(i + 1) % hull.length];
+					const out = (nw - w) * sin(a) - (nu - u) * cos(a),
+						far = (nw - w) * u - (nu - u) * w;
+					if (out > 1e-9) leave = Math.min(leave, far / out);
+					else if (out < -1e-9) enter = Math.max(enter, far / out);
+					else if (far < 0) return Infinity;
+				}
+				return enter < leave ? leave : Infinity;
+			});
+		};
+		// Work up the limb. Where it joins the body a slice is open on the
+		// inside and takes in the chest and the back. There a ray never
+		// narrows, and widens no faster than a deltoid does.
+		const rows = [];
+		for (let t = last; t > first - step / 2; t -= step) {
+			const row = slice(t);
+			for (const [j, r] of row.entries()) {
+				if (t < joined) row[j] = Math.min(Math.max(r < Infinity ? r : 0, rows[0][j]), 1.04 * rows[0][j]);
+				if (!(row[j] > 0.01 && row[j] < 0.11)) throw Error('the arm axis left the arm at ' + t);
+			}
+			rows.unshift(row);
+		}
+		return (a, t) => {
+			const row = Math.min(rows.length - 1.001, Math.max(0, (t - first) / step));
+			const ray = ((((a / tau) % 1) + 1) % 1) * rays;
+			const i = Math.floor(row),
+				j = Math.floor(ray);
+			const along = (k) => mix(rows[i][k % rays], rows[i + 1][k % rays], row - i);
+			return mix(along(j), along(j + 1), ray - j);
+		};
+	}
+
 	function arm(side) {
 		const upper = body.limb(side, 'arm', 'elbow'),
 			lower = body.limb(side, 'elbow', 'hand');
@@ -47,8 +120,13 @@ export function patternBook(ctx) {
 			if (t < -0.13) return ['spine_3', upper.id, smooth((t + elbow.distanceTo(shoulder) + 0.085) / 0.114)];
 			return [upper.id, lower.id, smooth(0.49 + t / 0.165)];
 		};
+		// Past the elbow each axis leaves the other limb. Its last slice
+		// carries on through the blend.
+		const above = outline(upper, side, -0.25, 1, 0.35),
+			below = outline(lower, side, 0, 0.9);
 		// Use one continuous surface across the elbow. A blend between axes
 		// avoids a kink where the hand rotates inward in the neutral pose.
+		// The pad is the whole clearance between the arm and the cloth.
 		const at = (a, t, pad = 0) => {
 			const q = smooth((t - 0.79) / 0.4),
 				bend = bell((t - 1) / 0.29),
@@ -56,14 +134,13 @@ export function patternBook(ctx) {
 			const wave =
 				(0.0013 + 0.0028 * bend + 0.0029 * roll) * sin(36 * t + 1.6 * sin(4 * a + 9 * t)) +
 				0.0018 * cos(6 * a + t * 4);
-			const scale = mix(upper.scale, lower.scale, q);
-			const r =
-				scale * (t < 1 ? 0.079 - 0.022 * t : 0.055 - 0.022 * (t - 1) + 0.005 * bell((t - 1.35) / 0.27)) +
-				wave +
-				pad;
-			const depth = r + (0.012 - 0.005 * q);
-			const x = side * 0.008 * (1 - smooth(t));
-			return upper.surface(a, t, r, depth, x).lerp(lower.surface(a, t - 1, r, depth, x), q);
+			const on = (limb, radius, t) => {
+				const r = radius(a, t) + wave + pad;
+				return limb.surface(a, t, r, r);
+			};
+			if (q === 0) return on(upper, above, t);
+			if (q === 1) return on(lower, below, t - 1);
+			return on(upper, above, t).lerp(on(lower, below, t - 1), q);
 		};
 		return { bind, at, upper, lower };
 	}
