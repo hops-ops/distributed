@@ -39,6 +39,8 @@ fn vesper_fabric(s:VertexOut)->vec3<f32> {
 
 struct VesperWeave {
     albedo:vec3<f32>, height:f32, rough:f32, thread:vec4<f32>,
+    // How much white cotton shows through a worn dye.
+    cotton:f32,
 }
 var<private> vesper_weave:VesperWeave;
 
@@ -58,6 +60,9 @@ fn vesper_sewn(s:VertexOut,cloth_in:VesperWeave)->VesperWeave {
     let along=select(at.x,at.y,turned);
     let pixel=max(length(dx),length(dy));
     let fine=1.-smoothstep(.0006,.0018,pixel);
+    // Worn edges narrower than a pixel would sparkle. The photograph has them
+    // too, broader and averaged.
+    let seen=1.-smoothstep(.0012,.004,pixel);
     // A row narrower than a pixel keeps its share of the pixel.
     let width=max(.00052,.8*pixel);
     let rows=(vesper_ridge(d-.002,width)+vesper_ridge(d-.0085,width))*.00052/width;
@@ -66,24 +71,29 @@ fn vesper_sewn(s:VertexOut,cloth_in:VesperWeave)->VesperWeave {
     // Washing rubs the indigo off whatever stands proud: edges first, then
     // the ropes that a shrunken seam twists into.
     let patchy=vesper_noise(vec2(along*140.,d*300.));
-    let rope=vesper_noise(vec2(along*230.+d*260.,3.));
-    let lap=1.-smoothstep(.009,.0135,d);
-    let edge=1.-smoothstep(.0,.0024,d);
-    let rubbed=.7*edge*(.25+.75*patchy)+.45*lap*smoothstep(.45,.85,rope);
+    let rope=vesper_noise(vec2(along*230.+d*200.,d*170.));
+    let lap=seen*(1.-smoothstep(.009,.0135,d));
+    let edge=seen*(1.-smoothstep(.0008,.0032,d));
+    let proud=lap*smoothstep(.45,.8,rope);
     let shadow=smoothstep(.052,.0595,d);
-    let pucker=vesper_ridge(d-.0145,.0055)*(vesper_noise(vec2(along*150.,7.))-.5);
+    let pucker=seen*vesper_ridge(d-.0145,.0055)*(vesper_noise(vec2(along*150.,7.))-.5);
     let sunk=vesper_ridge(d-.002,.0012)+vesper_ridge(d-.0085,.0012);
-    // A photograph has most of its wear already.
-    let wear=select(1.,.4,EMISSIVE_MAP);
-    cloth.albedo*=1.+wear*(1.05*rubbed+.8*pucker)-.42*shadow-.16*sunk;
-    cloth.height+=fine*(.00028*stitch-.0002*sunk+.0004*lap*(rope-.5)+.0011*pucker);
-    cloth.rough+=.04*rubbed;
+    // Between seams it goes thread by thread: short slubs along the warp,
+    // and the weft's white between them.
+    let slub=fine*(vesper_noise(s.uv*vec2(37.,9.))-.5);
+    let lint=fine*(vesper_noise(s.uv*vec2(67.,59.))-.5);
+    cloth.cotton=clamp(.6*edge*(.3+.7*patchy)+.2*proud+.25*max(pucker,0.)
+        +.2*max(.6*slub+lint,0.),0.,.65);
+    cloth.albedo*=1.+.32*slub+.5*lint+.6*pucker-.24*lap*(1.-smoothstep(.15,.5,rope))
+        -.42*shadow-.16*sunk;
+    cloth.height+=fine*(.00028*stitch-.0002*sunk+.0007*lap*(rope-.5)+.0011*pucker+.00012*slub);
+    cloth.rough+=.1*cloth.cotton;
     cloth.thread=vec4(.47,.2,.055,clamp(1.25*stitch,0.,1.)*.92);
     return cloth;
 }
 
 fn vesper_cloth(s:VertexOut,kind:f32)->VesperWeave {
-    var cloth=VesperWeave(vec3(1.),0.,0.,vec4(0.));
+    var cloth=VesperWeave(vec3(1.),0.,0.,vec4(0.),0.);
     let x=s.uv1.x;
     let y=s.uv1.y;
     let z=s.uv2.x;
@@ -130,12 +140,10 @@ fn vesper_cloth(s:VertexOut,kind:f32)->VesperWeave {
         cloth.albedo*=1.+.068*fold+(.21*stitch+.16*raised-seam_dark)*close
             -.083*arm-.066*side*waist;
     } else if kind==9. && u.custom[8].w==32. {
-        // Indigo fades thread by thread along the warp and in soft clouds.
-        // The photograph has its own.
+        // Indigo fades in soft clouds. The photograph has its own.
         if !EMISSIVE_MAP {
-            let slub=vesper_noise(s.uv*vec2(26.,5.))-.5;
             let cloud=vesper_noise(pattern*vec2(31.,22.))-.5;
-            cloth.albedo*=1.+.3*slub+.45*cloud+.4*broad;
+            cloth.albedo*=1.+.45*cloud+.4*broad;
         }
         if close>0. {cloth=vesper_sewn(s,cloth);}
     } else if kind==9. {

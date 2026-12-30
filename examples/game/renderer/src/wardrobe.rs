@@ -26,7 +26,7 @@ const SHELL_COLORS: [u32; 8] = [
 /// indigo.
 const SHELL_BASE: [u32; 8] = {
     let mut dyes = [SHELL_COLORS[0]; 8];
-    dyes[4] = 0x49637a;
+    dyes[4] = 0x354f6b;
     dyes
 };
 const LEG_BASE: [u32; 7] = [

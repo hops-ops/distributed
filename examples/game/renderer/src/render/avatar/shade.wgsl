@@ -162,6 +162,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             let cloth=vesper_fabric(s);
             color*=2.*select(vec3(vesper_luma(cloth)),cloth,pigment.w==8.);
         }
+        color=mix(color,vec3(.4,.42,.44),vesper_weave.cotton);
         // Thread is sewn in after the dye.
         color=mix(color,vesper_weave.thread.rgb,vesper_weave.thread.a);
     }
