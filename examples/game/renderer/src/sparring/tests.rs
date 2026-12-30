@@ -1,0 +1,201 @@
+use super::*;
+use crate::rig_fixture::{hand, player};
+use game_sim::mobpit::sparring::{Mode, DOWN, GRAB, GUARD, HEAVY, LIGHT, UP};
+
+fn rig<'a>(name: &str, bones: &'a (Rig, V, [Leg; 2])) -> Body<'a> {
+    let bytes = std::fs::read(format!("vesper/{name}.glb")).unwrap();
+    let size = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let data: serde_json::Value = serde_json::from_slice(&bytes[20..20 + size]).unwrap();
+    let offset = |part: &str| {
+        let node = data["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == part)
+            .unwrap();
+        V::from_array(std::array::from_fn(|i| {
+            node["translation"][i].as_f64().unwrap()
+        }))
+    };
+    Body {
+        arms: &bones.0,
+        rest: bones.1,
+        legs: [&bones.2[0], &bones.2[1]],
+        neck: offset("neck"),
+        head: offset("head"),
+    }
+}
+
+#[test]
+fn fitted_contacts_and_landings_on_both_casts() {
+    let bank =
+        Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
+    let k = player("kael");
+    let l = player("lyra");
+    let mut largest: f64 = 0.;
+    let mut step: f64 = 0.;
+    for swap in [false, true] {
+        let mut rigs = [rig("kael", &k), rig("lyra", &l)];
+        if swap {
+            rigs.swap(0, 1);
+        }
+        for (entry, choice, bridge) in [
+            (LIGHT, 0, false),
+            (LIGHT | DOWN, 0, false),
+            (HEAVY, 0, false),
+            (HEAVY | DOWN, 0, false),
+            (GRAB, LIGHT, false),
+            (GRAB, LIGHT | UP, false),
+            (GRAB, HEAVY, false),
+            (GRAB, HEAVY | UP, false),
+            (GRAB, HEAVY | DOWN, false),
+            (GRAB | DOWN, 0, true),
+            (GRAB | DOWN, GUARD, false),
+            (GRAB | DOWN, 0, false),
+            (GRAB | DOWN, LIGHT, false),
+        ] {
+            let mut d = Director::default();
+            let mut b = Bout::new(Mode::Versus);
+            let mut previous = d.sample(&bank, &b, &rigs, 0.);
+            let mut scored = false;
+            for tick in 0..170 {
+                let first = match tick {
+                    0 => entry,
+                    1..=44 if entry == LIGHT => LIGHT,
+                    30 if entry == GRAB => choice,
+                    73 if entry == GRAB | DOWN && choice == LIGHT => LIGHT,
+                    _ => 0,
+                };
+                d.step(
+                    &bank,
+                    &mut b,
+                    &rigs,
+                    [
+                        first,
+                        if bridge && tick == 75 {
+                            GRAB
+                        } else if choice == GUARD && tick == 10 {
+                            GUARD
+                        } else {
+                            0
+                        },
+                    ],
+                );
+                for alpha in [0., 0.5] {
+                    let poses = d.sample(&bank, &b, &rigs, alpha);
+                    for i in 0..2 {
+                        let frame = poses[i].frame;
+                        assert!(frame.q.iter().all(|q| q.is_normalized()));
+                        assert!(poses[i].soles.iter().all(|v| v.y >= -0.0001));
+                        assert!(rigs[i].head_point(&poses[i]).y >= 0.094);
+                        let delta = frame.hips.distance(previous[i].frame.hips);
+                        step = step.max(delta);
+                    }
+                    previous = poses;
+                    if b.feedback.tick != b.tick || alpha != 0. {
+                        continue;
+                    }
+                    let side = match b.feedback.action {
+                        Action::Jab | Action::Hook | Action::BodyShot => 1,
+                        Action::Cross | Action::Uppercut | Action::Ground => 0,
+                        _ => {
+                            scored |= b.feedback.points > 0;
+                            continue;
+                        }
+                    };
+                    let p = poses[0].frame;
+                    let r = &rigs[0];
+                    let (wrist, rot) = hand(r.arms, side, &p, r.rest + p.hips);
+                    let mut knuckle = r.arms.knuckle;
+                    if side == 1 {
+                        knuckle.x = -knuckle.x;
+                    }
+                    let target = match b.feedback.action {
+                        Action::BodyShot => rigs[1].ribs(&poses[1], 1.),
+                        Action::Ground => rigs[1].head_point(&poses[1]) + V::new(0., 0.107, -0.042),
+                        _ => rigs[1].head_point(&poses[1]) + V::new(0., 0.012, -0.097),
+                    };
+                    let miss = (wrist + rot * knuckle).distance(target);
+                    assert!(
+                        miss < 0.05,
+                        "{:?} contact missed by {miss}",
+                        b.feedback.action
+                    );
+                    largest = largest.max(miss);
+                    scored = true;
+                }
+            }
+            assert!(scored);
+            assert!(b.exchange.is_none());
+        }
+    }
+    assert!(largest < 0.05, "knuckle cue error {largest}");
+    assert!(step < 0.17, "hip step {step}");
+}
+
+#[test]
+fn idle_guard_keeps_both_pairs_of_shoes_on_the_mat() {
+    let bank =
+        Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
+    let k = player("kael");
+    let l = player("lyra");
+    let rigs = [rig("kael", &k), rig("lyra", &l)];
+    let mut d = Director::default();
+    let mut b = Bout::new(Mode::Practice);
+    let frames = d.sample(&bank, &b, &rigs, 0.);
+    for _ in 0..130 {
+        d.step(&bank, &mut b, &rigs, [0, 0]);
+        let next = d.sample(&bank, &b, &rigs, 0.);
+        for i in 0..2 {
+            for foot in 0..2 {
+                let v = next[i].soles[foot];
+                assert!(v.y.abs() < 0.002, "{i} foot {foot} height {}", v.y);
+                assert!(
+                    v.distance(frames[i].soles[foot]) < 0.008,
+                    "{i} foot {foot} moved {v:?} from {:?}",
+                    frames[i].soles[foot]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shot_at_either_edge_keeps_the_pair_on_the_mat_through_recovery() {
+    let bank =
+        Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
+    let k = player("kael");
+    let l = player("lyra");
+    let rigs = [rig("kael", &k), rig("lyra", &l)];
+    for sign in [-1, 1] {
+        for follow in [[LIGHT, 0], [0, GRAB], [0, 0], [GRAB, 0]] {
+            let mut b = Bout::new(Mode::Versus);
+            let mut d = Director::default();
+            b.players[0].x = 1810 * sign;
+            b.players[1].x = 2750 * sign;
+            let mut old = d.sample(&bank, &b, &rigs, 0.);
+            let mut far = 0_f64;
+            let mut jump = 0_f64;
+            for tick in 0..173 {
+                let keys = match tick {
+                    0 => [GRAB | DOWN, 0],
+                    73 => follow,
+                    _ => [0, 0],
+                };
+                d.step(&bank, &mut b, &rigs, keys);
+                for a in [0., 0.5] {
+                    let poses = d.sample(&bank, &b, &rigs, a);
+                    for i in 0..2 {
+                        let z = poses[i].frame.hips.z;
+                        far = far.max(z.abs());
+                        jump = jump.max((z - old[i].frame.hips.z).abs());
+                    }
+                    old = poses;
+                }
+            }
+            assert!(far < 3., "hip left mat at {far}, largest step {jump}");
+            assert!(jump < 0.17, "hip step at edge {jump}");
+            assert!(b.exchange.is_none());
+        }
+    }
+}

@@ -31,6 +31,7 @@ pub mod drainage;
 pub mod earth;
 pub mod encounter;
 mod field_guide;
+pub mod sparring;
 pub mod street;
 pub use field_guide::{
     dive_site, field_guide, volcanic_fissure, FieldGuide, FieldGuideFn, SurveyMark,

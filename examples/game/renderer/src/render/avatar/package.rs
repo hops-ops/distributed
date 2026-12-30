@@ -167,3 +167,17 @@ async fn decode(maps: Vec<&[u8]>) -> Result<Vec<Texture>, JsValue> {
         .map(|index| textures[index].clone())
         .collect())
 }
+
+#[wasm_bindgen]
+impl AvatarLibrary {
+    /// A private two-actor scene, independent of any live room.
+    #[wasm_bindgen(js_name = openMat)]
+    pub async fn open_mat(
+        &self,
+        canvas: web_sys::HtmlCanvasElement,
+        motions: Vec<u8>,
+        software: bool,
+    ) -> Result<super::super::sparring::OpenMat, JsValue> {
+        super::super::sparring::OpenMat::mount(canvas, &self.0, motions, software).await
+    }
+}

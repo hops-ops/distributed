@@ -9,7 +9,7 @@ import { defineConfig } from 'vite';
 
 import { distributedGamesOptions } from './distributed.config.js';
 
-const PAGES = ['mobpit', 'leaderboard', 'mobpit/replay', 'three-scene', 'guide', 'shaders'];
+const PAGES = ['mobpit', 'leaderboard', 'mobpit/replay', 'mobpit/sparring', 'three-scene', 'guide', 'shaders'];
 const server = process.env.GAME_DEMOS_SERVER ?? 'http://127.0.0.1:2567';
 
 export default defineConfig({

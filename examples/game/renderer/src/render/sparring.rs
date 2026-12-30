@@ -1,0 +1,262 @@
+//! Local combat practice on an isolated stage. No room session, input
+//! forwarding, rewards or attack commands are created by this page.
+use super::{
+    avatar, mesh_from, Arc, Camera, CanvasOutput, Color, GpuApp, HtmlCanvasElement, JsValue, Light,
+    Material, Mesh, MeshBasicMaterial, NodeKind, Object3D, RendererConfig, Side, Vector3,
+};
+use crate::sparring::{Bank, Director};
+use distributed_game_three::{LightingConfig, Vec3};
+use game_sim::mobpit::sparring::{
+    self as rules, Action, Bout, Mode, BRIDGE_END, BRIDGE_OPEN, GRIP_END, GRIP_OPEN, REVERSE_END,
+    REVERSE_OPEN,
+};
+use wasm_bindgen::prelude::wasm_bindgen;
+
+fn js(e: impl std::fmt::Display) -> JsValue {
+    JsValue::from_str(&e.to_string())
+}
+
+#[wasm_bindgen]
+pub struct OpenMat {
+    gpu: GpuApp,
+    fighters: [avatar::Avatar; 2],
+    stage: Object3D,
+    motions: Bank,
+    director: Director,
+    bout: Bout,
+    swap: bool,
+    focus: f64,
+    distance: f64,
+}
+
+impl OpenMat {
+    pub(super) async fn mount(
+        canvas: HtmlCanvasElement,
+        library: &avatar::Models,
+        bytes: Vec<u8>,
+        software: bool,
+    ) -> Result<Self, JsValue> {
+        let motions = Bank::parse(bytes).map_err(js)?;
+        let config = RendererConfig {
+            fov: 32.,
+            samples: if software { 1 } else { 4 },
+            srgb: false,
+            near: 0.05,
+            far: 52.,
+            lighting: LightingConfig {
+                sky: 0xc1e1ff,
+                ground: 0xb79780,
+                hemi_intensity: 1.56,
+                sun_color: 0xffe5cb,
+                sun_intensity: 2.68,
+                sun_position: Vec3::new(-2.8, 5., 3.5),
+                sun_target: Vec3::new(0., 0.95, 0.),
+            },
+            ..RendererConfig::default()
+        };
+        let mut gpu = GpuApp::mount(canvas, config).await.map_err(js)?;
+        let mut programs =
+            avatar::Programs::new(&gpu, false, false, &super::around(None), &[], None)
+                .await
+                .map_err(js)?;
+        if software {
+            programs.standard();
+        }
+        let floor = gpu
+            .compile_output_shader(include_str!("sparring.wgsl"))
+            .await
+            .map_err(js)?;
+        let scene = gpu.scene_mut();
+        let rim = scene.insert(NodeKind::Light(Light::Directional {
+            color: Color::from_hex(0x9cd9fc),
+            intensity: 3.85,
+            target: Vector3::Y,
+        }));
+        scene.get_mut(rim).map_err(js)?.position = Vector3::new(1.8, 2.7, -3.);
+        let geometry = mesh_from(
+            vec![
+                -24., 0., 14., 24., 0., 14., 24., 0., -6., -24., 0., -6., -24., 0., -6., 24., 0.,
+                -6., 24., 17., -6., -24., 17., -6.,
+            ],
+            vec![0.; 16],
+            vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
+        )
+        .map_err(js)?;
+        let mut paint = MeshBasicMaterial::default();
+        paint.properties.side = Side::Double;
+        paint.properties.vertex_program = Some(Arc::new(floor));
+        let stage = scene.insert(NodeKind::Mesh(Mesh::new(
+            Arc::new(geometry),
+            Arc::new(Material::Basic(paint)),
+        )));
+        let root = scene.insert(NodeKind::Group);
+        let mut actor = |i| library.spawn(scene, root, i, false, &programs).map_err(js);
+        let fighters = [actor(0)?, actor(1)?];
+        Ok(Self {
+            gpu,
+            fighters,
+            stage,
+            motions,
+            director: Director::default(),
+            bout: Bout::new(Mode::Practice),
+            swap: false,
+            focus: 0.,
+            distance: 0.,
+        })
+    }
+}
+
+#[wasm_bindgen]
+impl OpenMat {
+    pub fn reset(&mut self, mode: u8, swap: bool) {
+        self.bout = Bout::new(match mode {
+            1 => Mode::Counter,
+            2 => Mode::Spar,
+            3 => Mode::Versus,
+            _ => Mode::Practice,
+        });
+        self.swap = swap;
+        self.director = Director::default();
+        self.distance = 0.;
+        self.focus = 0.;
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn hz(&self) -> u16 {
+        rules::HZ
+    }
+
+    pub fn step(&mut self, p1: u16, p2: u16) -> Result<(), JsValue> {
+        let scene = self.gpu.scene_mut();
+        let first = usize::from(self.swap);
+        let rigs = [
+            self.fighters[first].measurements(scene).map_err(js)?,
+            self.fighters[1 - first].measurements(scene).map_err(js)?,
+        ];
+        self.director
+            .step(&self.motions, &mut self.bout, &rigs, [p1, p2]);
+        Ok(())
+    }
+
+    /// The HUD observes resolved state. Keep timing windows in the Rust rules.
+    pub fn status(&self) -> String {
+        let b = &self.bout;
+        let feedback = b.feedback;
+        let pair = b.exchange;
+        let window = pair.and_then(|p| match p.action {
+            Action::Clinch => Some((GRIP_OPEN, GRIP_END - 1)),
+            Action::Control => Some((BRIDGE_OPEN, BRIDGE_END)),
+            Action::Ground => p.action.impact().map(|end| (0, end - 1)),
+            a if a.reversible() && !p.counter => Some((REVERSE_OPEN, REVERSE_END)),
+            _ => None,
+        });
+        serde_json::json!({
+            "tick": b.tick, "winner": b.winner,
+            "health":b.players.map(|p|p.health), "gap":b.gap(), "face":b.facing(0),
+            "action":b.players.map(|p|format!("{:?}",p.action)),
+            "age":b.players.map(|p|p.age),
+            "cue":b.players.map(|p|p.action.contact()),
+            "parry":b.players.map(|p|p.parry),
+            "slip":b.players.map(|p|p.slip_delay),
+            "lead":pair.map(|p|p.lead),
+            "window":window,
+            "event":{"serial":feedback.serial,"tick":feedback.tick,"who":feedback.who,
+                "kind":format!("{:?}",feedback.kind),"action":format!("{:?}",feedback.action),"points":feedback.points}
+        }).to_string()
+    }
+
+    pub fn draw(
+        &mut self,
+        fraction: f64,
+        elapsed_ms: f64,
+        reduced: bool,
+        view: f64,
+    ) -> Result<(), JsValue> {
+        if ![fraction, elapsed_ms, view].iter().all(|n| n.is_finite()) {
+            return Err(js("Invalid camera time"));
+        }
+        let alpha = if self.bout.winner.is_some() {
+            0.
+        } else {
+            fraction.clamp(0., 1.)
+        };
+        let clock = (f64::from(self.bout.tick) + alpha) / f64::from(rules::HZ);
+        self.gpu.resize_to_canvas().map_err(js)?;
+        let (w, h) = self.gpu.size();
+        let aspect = f64::from(w) / f64::from(h.max(1));
+        let camera = self.gpu.camera_node();
+        let scene = self.gpu.scene_mut();
+        let first = usize::from(self.swap);
+        let rigs = [
+            self.fighters[first].measurements(scene).map_err(js)?,
+            self.fighters[1 - first].measurements(scene).map_err(js)?,
+        ];
+        let poses = self
+            .director
+            .sample(&self.motions, &self.bout, &rigs, alpha);
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        let mut shadows = [[0.; 4]; 6];
+        for (i, p) in poses.iter().enumerate() {
+            let hip = p.frame.hips + rigs[i].rest;
+            let head = rigs[i].head_point(p);
+            lo = lo.min(head.z - 0.15);
+            hi = hi.max(head.z + 0.15);
+            lo = lo.min(hip.z);
+            hi = hi.max(hip.z);
+            shadows[i] = [hip.z as f32, -hip.x as f32, hip.y as f32, 0.];
+            for (j, foot) in p.soles.iter().enumerate() {
+                shadows[2 + i * 2 + j] = [foot.z as f32, -foot.x as f32, foot.y as f32, 0.];
+                lo = lo.min(foot.z);
+                hi = hi.max(foot.z);
+            }
+        }
+        for (i, p) in poses.iter().enumerate() {
+            self.fighters[i ^ first]
+                .practice(scene, p, clock)
+                .map_err(js)?;
+        }
+        if let NodeKind::Mesh(m) = &mut scene.get_mut(self.stage).map_err(js)?.kind {
+            Arc::make_mut(&mut m.materials[0])
+                .properties_mut()
+                .vertex_uniforms[..6]
+                .copy_from_slice(&shadows);
+        }
+        let lens = &mut scene.get_mut(camera).map_err(js)?.kind;
+        if let NodeKind::Camera(Camera::Perspective(c)) = lens {
+            c.aspect = aspect;
+        }
+        let middle = (lo + hi) * 0.5;
+        let ease = if self.distance == 0. {
+            1.
+        } else {
+            1. - (-elapsed_ms.clamp(0., 100.) * 0.009).exp()
+        };
+        let spread = if reduced {
+            self.bout.gap() as f64 / 1000. + 1.65
+        } else {
+            hi - lo + 0.98
+        };
+        let lifting = matches!(
+            self.bout.players[0].action,
+            Action::Shoulder | Action::Hip | Action::Slam
+        );
+        let distance = (if lifting || reduced {
+            5.45_f64
+        } else {
+            4.78_f64
+        })
+        .max((spread + 0.23) / (0.52 * aspect.max(0.15)));
+        self.focus += (middle - self.focus) * ease;
+        self.distance += (distance - self.distance) * ease;
+        // A fast shot can outrun a damped pan on a narrow screen.
+        let required = (hi - self.focus).max(self.focus - lo) + 0.38;
+        self.distance = self.distance.max(required / (0.26 * aspect.max(0.15)));
+        let yaw = view.clamp(-0.67, 0.67);
+        let center = Vector3::new(self.focus, 0.88, 0.);
+        scene.get_mut(camera).map_err(js)?.position =
+            center + Vector3::new(yaw.sin(), 0.135, yaw.cos()) * self.distance;
+        scene.look_at(camera, center).map_err(js)?;
+        self.gpu.present_resized(CanvasOutput::Direct).map_err(js)
+    }
+}

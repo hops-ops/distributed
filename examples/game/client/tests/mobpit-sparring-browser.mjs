@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+import { moves } from '../src/mobpit/sparring/moves.ts';
+import { webGpuArgs } from './helpers/webgpu-launch.mjs';
+
+// The local mat needs neither a room nor a prediction guest. Serve the real
+// page with its compiled renderer and allow the bank next to that renderer.
+test('Open Mat plays both roles through the rules, including counter windows and recovery', { timeout: 150_000 }, async t => {
+	const root = fileURLToPath(new URL('../', import.meta.url));
+	const server = await createServer({
+		root, configFile: false, logLevel: 'warn',
+		optimizeDeps: { noDiscovery: true, include: [] },
+		server: {
+			host: '127.0.0.1', port: 0, hmr: false,
+			fs: { allow: [root, fileURLToPath(new URL('../../renderer/vesper/motion/sparring/', import.meta.url))] }
+		}
+	});
+	t.after(() => server.close());
+	await server.listen();
+	const browser = await chromium.launch({
+		channel: 'chromium', executablePath: process.env.MOBPIT_CHROMIUM, headless: true,
+		args: webGpuArgs(process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')
+	});
+	t.after(() => browser.close());
+	const page = await browser.newPage({ viewport: { width: 1200, height: 780 }, hasTouch: true });
+	page.setDefaultTimeout(30_000);
+	const errors = [];
+	page.on('pageerror', error => errors.push(error.message));
+	page.on('console', m => {
+		if (/Invalid CommandBuffer|does not match the size of the other attachments/.test(m.text())) errors.push(m.text());
+	});
+	page.on('websocket', ws => { if (new URL(ws.url()).pathname.startsWith('/zones/')) errors.push(ws.url()); });
+	await page.goto(server.resolvedUrls.local[0] + 'mobpit/sparring/?move=shoulder');
+	const stage = page.locator('#stage');
+	const time = page.locator('#timeline');
+	await page.waitForFunction(() => document.querySelector('#overlay').hidden || document.querySelector('#heading').textContent.startsWith('Unable'));
+	assert.ok(await page.locator('#overlay').isHidden(), await page.locator('#detail').textContent());
+	assert.equal(await page.locator('#tag').textContent(), 'Shoulder throw');
+
+	// Each timeline input runs the same controller sequence as continuous
+	// playback. Check what actually scored, including parries and reversals.
+	const cases = {
+		boxing: [39, 'Hook'], uppercut: [15, 'Uppercut'], body: [12, 'Body shot'], parry: [15, 'Parried'],
+		kick: [18, 'Push kick'], knee: [46, 'Clinch knee'], shoulder: [67, 'Shoulder throw'],
+		hip: [64, 'Hip throw'], reap: [59, 'Outer reap'], reversal: [65, 'Outer reap'], shot: [41, 'Double-leg'],
+		slam: [82, 'Body slam'], ground: [92, 'Ground punch'], cover: [92, 'Blocked'],
+		bridge: [105, 'Bridge escape'], sprawl: [28, 'Sprawl']
+	};
+	assert.deepEqual(moves.map(m => m.id), Object.keys(cases));
+	for (const m of moves) {
+		const [tick, landed] = cases[m.id];
+		await page.locator('#moves').getByText(m.name, { exact: true }).click();
+		await time.fill(String(tick));
+		assert.equal(await page.locator('#beat:visible').textContent(), landed, m.id);
+		await page.locator('#swap').click();
+		assert.equal(await time.inputValue(), String(tick));
+		assert.equal(await page.locator('#beat:visible').textContent(), landed, m.id);
+		await time.fill(String(m.duration));
+		assert.equal(await stage.getAttribute('data-action'), 'Ready', m.id);
+		assert.equal(await stage.getAttribute('data-partner'), 'Ready', m.id);
+	}
+	await page.keyboard.press('Comma');
+	assert.equal(await time.inputValue(), String(moves.at(-1).duration - 1));
+	await page.keyboard.press('Period');
+	assert.equal(await time.inputValue(), String(moves.at(-1).duration));
+	await page.locator('#finish').click();
+
+	// A live input can begin a bout. Player two wins a grip and chooses a
+	// throw. Tapping a demonstration button must never be necessary.
+	await page.locator('[data-mode="3"]').click();
+	await page.keyboard.press('3');
+	await page.waitForFunction(() => document.querySelector('#prompt').textContent.includes('2  Throw'));
+	assert.ok(await page.locator('#overlay').isHidden());
+	await page.keyboard.press('2');
+	await page.waitForFunction(() => document.querySelector('#p1 output').textContent === '76');
+	assert.equal(await page.locator('#p2 output').textContent(), '100');
+
+	await page.setViewportSize({ width: 393, height: 852 });
+	await page.locator('[data-mode="0"]').tap();
+	await page.locator('[data-key="64"]').tap();
+	await page.waitForFunction(() => document.querySelector('#prompt').textContent.includes('K  Throw'));
+	await page.locator('[data-key="16"]').tap();
+	await page.waitForFunction(() => document.querySelector('#stage').dataset.action === 'Knee');
+	assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 393);
+	await page.setViewportSize({ width: 1200, height: 780 });
+	await page.waitForFunction(() => {
+		const canvas = document.querySelector('canvas');
+		return canvas.width > 650 && canvas.width === canvas.clientWidth;
+	});
+	// A standard pad's low modifier and light button select a body shot.
+	// Cover the same input path even on CI machines with no controllers.
+	await page.evaluate(() => {
+		Object.defineProperty(navigator, 'getGamepads', {
+			configurable: true,
+			value: () => [{ mapping: 'standard', axes: [0, 1], buttons: [{}, {}, { pressed: true }] }]
+		});
+	});
+	await page.locator('[data-mode="0"]').click();
+	await page.waitForFunction(() => document.querySelector('#stage').dataset.action === 'BodyShot');
+	await page.evaluate(() => { delete navigator.getGamepads; });
+	await page.waitForFunction(() => document.querySelector('#stage').dataset.partner === 'Fold');
+
+	// The counter and sparring partners run on the same clock as live input.
+	for (const mode of [1, 2]) {
+		await page.locator('[data-mode="' + mode + '"]').click();
+		await page.locator('#continue').click();
+		await page.waitForFunction(() => document.querySelector('#stage').dataset.partner !== 'Ready');
+		await page.waitForFunction(() => !document.querySelector('#beat').hidden);
+		const hp = Number(await page.locator('#p1 output').textContent());
+		assert.ok(mode === 1 ? hp === 100 : hp < 100, 'Only a scoring bout lowers health');
+	}
+	assert.deepEqual(errors, []);
+});

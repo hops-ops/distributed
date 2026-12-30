@@ -200,6 +200,7 @@ mod locomotion;
 mod melee;
 #[cfg(any(target_arch = "wasm32", test))]
 mod motion_bank;
+
 #[cfg(any(target_arch = "wasm32", test))]
 mod performance;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -218,6 +219,7 @@ mod sidewalk;
 #[cfg(any(target_arch = "wasm32", test))]
 mod sky_model;
 #[cfg(any(target_arch = "wasm32", test))]
+mod sparring;
 mod speech;
 #[cfg(any(target_arch = "wasm32", test))]
 mod traffic;

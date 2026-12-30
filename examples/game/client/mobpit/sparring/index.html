@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+	<meta name="theme-color" content="#101718">
+	<title>Open Mat · Mob Pit</title>
+	<link rel="icon" type="image/svg+xml" href="/mobpit/compass.svg">
+	<link rel="stylesheet" href="/src/mobpit/sparring/style.css">
+</head>
+<body>
+	<header>
+		<div class="brand">
+			<svg viewBox="0 0 46 38" width="42" height="36" aria-hidden="true"><path d="M9 3h8L8 35H0zm13 0h8l-9 32h-8zm13 0h9l-9 32h-9z"/></svg>
+			<div><span>Mob Pit</span><h1>Open Mat</h1></div>
+		</div>
+		<nav aria-label="Training mode">
+			<button data-mode="0" aria-pressed="true">Practice</button>
+			<button data-mode="1" aria-pressed="false">Counter</button>
+			<button data-mode="2" aria-pressed="false">Spar</button>
+			<button data-mode="3" aria-pressed="false">2 players</button>
+		</nav>
+		<button id="guide" class="minor"><svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h2m3 0h2m3 0h2M6 12h2m3 0h2m3 0h2M8 15h8"/></svg>Controls</button>
+	</header>
+	<main>
+		<div id="ring">
+			<section id="stage" aria-label="Sparring">
+				<canvas aria-label="Kael and Lyra on the practice mat. Drag to turn the camera."></canvas>
+				<div class="hud">
+					<section id="p1">
+						<div><span>01</span><h2>Kael</h2><small>You</small><output>100</output></div>
+						<div class="health"><i></i></div>
+					</section>
+					<strong id="vs">VS</strong>
+					<section id="p2">
+						<div><span>02</span><h2>Lyra</h2><small>Partner</small><output>100</output></div>
+						<div class="health"><i></i></div>
+					</section>
+				</div>
+				<div id="beat" hidden></div>
+				<div id="message" role="status"><span id="tag"></span><strong id="prompt"></strong><i id="meter" hidden></i></div>
+				<div id="overlay">
+					<div id="eyebrow">Mob Pit</div><h2 id="heading">Warming up</h2>
+					<p id="detail">Loading the two fighters…</p>
+					<button id="continue" hidden>Resume</button>
+				</div>
+			</section>
+			<section id="transport" aria-label="Mat controls">
+				<button id="pause" class="icon" aria-label="Pause" title="Pause or resume (Esc)"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path id="pause-shape" d="M5 3v14M15 3v14"/></svg></button>
+				<button id="reset" class="minor" title="Reset positions (R)"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2 7M4 4v7h7"/></svg>Reset</button>
+				<button id="swap" class="minor" title="Swap fighters"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h17l-4-4M21 17H4l4 4"/></svg>Swap</button>
+				<button id="speed" title="Toggle slow motion (T)" aria-pressed="false">1×</button>
+				<div id="scene-note">Drag to rotate</div>
+				<div id="review" hidden>
+					<button id="prev" aria-label="Previous frame" title="Previous frame (comma)">‹</button>
+					<input id="timeline" type="range" min="0" step="1" value="0" aria-label="Demo frame">
+					<button id="next" aria-label="Next frame" title="Next frame (period)">›</button>
+					<output id="time" for="timeline" aria-live="off"></output>
+				</div>
+				<button id="finish" hidden>Exit demo</button>
+			</section>
+			<section id="pad" aria-label="Player one controls">
+				<div class="directions">
+					<button data-key="1" aria-label="Move left">←</button><button data-key="2" aria-label="Move right">→</button>
+				</div>
+				<div class="modifiers"><button data-key="4" aria-label="High modifier">↑ High</button><button data-key="8" aria-label="Low modifier">↓ Low</button></div>
+				<div class="attacks">
+					<button data-key="16"><kbd>J</kbd><span>Light</span></button>
+					<button data-key="32"><kbd>K</kbd><span>Heavy</span></button>
+					<button data-key="64"><kbd>L</kbd><span>Grab</span></button>
+					<button data-key="128"><kbd>Shift</kbd><span>Guard</span></button>
+					<button data-key="256"><kbd>E</kbd><span>Dodge</span></button>
+				</div>
+			</section>
+		</div>
+		<aside>
+			<div class="panel-title"><h2>Techniques</h2><small id="count"></small></div>
+			<p id="instruction">Select a move to see it on the mat.</p>
+			<div id="moves"></div>
+		</aside>
+	</main>
+	<footer>
+		<span id="connection">Local practice</span>
+		<span id="credit">Motion by <a href="https://booca.org" target="_blank" rel="noopener">Booca All Sports</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a></span>
+		<button id="licenses">Credits</button>
+	</footer>
+	<dialog aria-labelledby="dialog-title">
+		<form method="dialog"><button aria-label="Close" class="close">×</button></form>
+		<h2 id="dialog-title">Controls</h2>
+		<div id="help">
+			<p>Practice with a partner who stays put. Use Counter to learn defensive timing. In Spar, a CPU opponent fights back. In 2 players, share this keyboard or connect controllers.</p>
+			<table>
+				<thead><tr><th>Action</th><th>Player 1</th><th>Player 2</th><th>Gamepad</th></tr></thead>
+				<tbody>
+					<tr><td>Move</td><td>A / D</td><td>← / →</td><td>Left stick</td></tr>
+					<tr><td>High / low</td><td>W / S</td><td>↑ / ↓</td><td>Stick ↑ / ↓</td></tr>
+					<tr><td>Light chain</td><td>J</td><td>1</td><td>X / □</td></tr>
+					<tr><td>Heavy</td><td>K</td><td>2</td><td>A / ×</td></tr>
+					<tr><td>Grab / escape</td><td>L</td><td>3</td><td>B / ○</td></tr>
+					<tr><td>Guard / parry</td><td>Left Shift</td><td>Right Shift</td><td>Y / △</td></tr>
+					<tr><td>Dodge</td><td>E</td><td>0</td><td>LB / L1</td></tr>
+				</tbody>
+			</table>
+			<p>Hold light to box. From standing, press low + light for a body shot or low + heavy for a push kick.</p>
+			<h3>In a clinch</h3>
+			<p>Press light for a knee, high + light for a hip throw, heavy for a shoulder throw, low + heavy for an outer reap or high + heavy for a body slam. Tap grab again to break. The defender can also press grab to escape or tap guard as the throw starts to reverse it.</p>
+			<h3>On the mat</h3>
+			<p>Low + grab shoots for both legs. Tap guard just before a shot connects to sprawl. Holding guard leaves you open to the takedown. With top control, press light to throw one ground punch or grab to release. The bottom fighter can press grab to bridge before the punch starts, or hold guard to cover through impact. On touch screens, hold the high or low modifier while tapping an action.</p>
+			<p>Esc pauses or resumes. R resets and T toggles half speed. Drag the stage to orbit. In a demo, scrub the slider or use comma and period to step backward and forward. Press an attack key to try it yourself. Use a fresh press just before a strike lands to parry it. Holding guard reduces damage.</p>
+		</div>
+		<div id="notices" hidden>
+			<p>Motions and muscle data: Booca All Sports, <a href="https://booca.org">booca.org</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Copyright 2026 Booca, Inc. The practice bank trims, retargets, centers and quantizes reconstructed takes and adjusts wrists and floor contact.</p>
+			<p><a href="https://github.com/marcohildebrandmh-ops/booca-all-sports/blob/cc7cbb06bbf3ae15de3834ac2d9be50521ec8110/README.md">Sports sources</a> · <a href="https://github.com/marcohildebrandmh-ops/booca-all-sports/blob/cc7cbb06bbf3ae15de3834ac2d9be50521ec8110/NOTICE">Notice</a> · <a href="https://github.com/marcohildebrandmh-ops/booca-all-sports/blob/cc7cbb06bbf3ae15de3834ac2d9be50521ec8110/FLAGGED.md">Motion warnings</a></p>
+			<p>Get-up adapted from <a href="https://github.com/Mesh2Motion/mesh2motion-app/blob/342da14956893dab0d2a4687588c2ce09f423e01/LICENSE-CC0.MD">Mesh2Motion and Quaternius, CC0</a>.</p>
+			<p>Walk cycle adapted from the Neutral takes in <a href="https://zenodo.org/records/8127870">100STYLE</a> by Ian Mason, Sebastian Starke and Taku Komura, CC BY 4.0.</p>
+			<p><a href="/mobpit-renderer/vesper/THIRD_PARTY_LICENSES.md">Vesper motion credits</a> · <a href="/mobpit-renderer/vesper/GNM-LICENSE.txt">GNM</a> · <a href="/mobpit-renderer/vesper/VESPER-LICENSE.txt">Vesper</a> · <a href="/mobpit-renderer/vesper/MESHOPT-LICENSE.txt">Mesh processing</a></p>
+			<p>Local practice only. No account, room connection or leaderboard effects.</p>
+		</div>
+	</dialog>
+	<script type="module" src="/src/mobpit/sparring/main.ts"></script>
+</body>
+</html>

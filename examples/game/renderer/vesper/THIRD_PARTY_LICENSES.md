@@ -200,4 +200,29 @@ Rendering* (JCGT 2020), as threepipe has it.
 
 We studied starts, stops, cuts and lateral movement in the football
 export to guide Vesper's weight shifts and arm swing. Mob Pit computes
-these poses from player movement. It includes no Booca clips or code.
+these poses from player movement. This locomotion layer uses no Booca clips or code.
+
+## Open Mat practice
+
+Motions and muscle data: Booca All Sports, booca.org, CC BY 4.0
+
+Copyright 2026 Booca, Inc. · [Website](https://booca.org) ·
+[Source and terms](https://github.com/marcohildebrandmh-ops/booca-all-sports/blob/cc7cbb06bbf3ae15de3834ac2d9be50521ec8110/README.md) ·
+[Notice](https://github.com/marcohildebrandmh-ops/booca-all-sports/blob/cc7cbb06bbf3ae15de3834ac2d9be50521ec8110/NOTICE) ·
+[Third parties](https://github.com/marcohildebrandmh-ops/booca-all-sports/blob/cc7cbb06bbf3ae15de3834ac2d9be50521ec8110/THIRD_PARTY.md) ·
+[Publisher warnings](https://github.com/marcohildebrandmh-ops/booca-all-sports/blob/cc7cbb06bbf3ae15de3834ac2d9be50521ec8110/FLAGGED.md) ·
+[Data license](https://github.com/marcohildebrandmh-ops/booca-all-sports/blob/cc7cbb06bbf3ae15de3834ac2d9be50521ec8110/LICENSE-DATA) ·
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+The optional sparring bank adapts fifteen reconstructed motions, including
+both partners in twelve exchanges. We sampled sections of the original data,
+retargeted rotations and root displacement to Vesper, aligned partners and
+wrists and quantized the result. Gameplay adjusts timing, stance, contacts
+and transitions. These adaptations remain under CC BY 4.0. Retain credit,
+the license and notice links, and indicate further changes when sharing.
+There is no endorsement by the authors. No upstream software, models,
+branding, film or audio is bundled.
+
+The recovery uses Mesh2Motion’s [LayToIdle](https://github.com/Mesh2Motion/mesh2motion-app/blob/342da14956893dab0d2a4687588c2ce09f423e01/static/assets/human/animations/laytoidle.glb)
+under the CC0 terms above. See vesper/motion/sparring/inputs.json and
+vesper/motion/sparring/sources.json for input digests, roles, cuts and licenses.

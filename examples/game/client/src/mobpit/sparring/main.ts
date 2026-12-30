@@ -1,0 +1,298 @@
+import { mount, type Mat } from './assets.ts';
+import { Inputs } from './controls.ts';
+import { cue, labels, moves, sample, type Status, type Technique } from './moves.ts';
+
+const find = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+const button = (selector: string) => find<HTMLButtonElement>(selector);
+const canvas = find<HTMLCanvasElement>('canvas');
+const dialog = find<HTMLDialogElement>('dialog');
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+const modes = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-mode]'));
+const cards = new Map<Technique, HTMLButtonElement>();
+const overlay = find('#overlay');
+const resume = button('#continue');
+const names = ['Kael', 'Lyra'];
+const label = (selector: string, value: string) => {
+	const element = find(selector);
+	if (element.textContent !== value) element.textContent = value;
+};
+const bar = find('#meter');
+const timeline = find<HTMLInputElement>('#timeline');
+const beat = find('#beat');
+let mat: Mat, state: Status, demo: Technique | undefined;
+let mode = 0, swap = false, paused = false, slow = false, loaded = false;
+let last = 0, phase = 0, yaw = 0.14, refresh = true, demoTick = 0;
+const inputs = new Inputs(() => {
+	if (!loaded || dialog.open || state.winner !== null) return false;
+	if (demo) reset();
+	if (paused) begin();
+	return true;
+}, () => mode === 3);
+
+function setOverlay(title: string, description: string, action = '') {
+	overlay.hidden = !title;
+	label('#heading', title);
+	label('#detail', description);
+	resume.hidden = !action;
+	resume.textContent = action;
+}
+
+function pause(value: boolean) {
+	if (!loaded || state.winner !== null) return;
+	inputs.clear();
+	paused = value;
+	last = 0;
+	button('#pause').setAttribute('aria-label', paused ? 'Resume' : 'Pause');
+	find('#pause-shape').setAttribute('d', paused ? 'M6 4l10 6-10 6Z' : 'M5 3v14M15 3v14');
+	label('#scene-note', paused ? 'Paused · period to step' : 'Drag to rotate');
+	find('#stage').classList.toggle('paused', paused);
+}
+
+function reset(next?: Technique) {
+	if (!loaded) return;
+	inputs.clear();
+	demo = next;
+	demoTick = 0;
+	phase = 0;
+	refresh = true;
+	mat.reset(demo ? 3 : mode, swap);
+	state = JSON.parse(mat.status());
+	pause(false);
+	for (const [i, el] of modes.entries()) el.setAttribute('aria-pressed', String(mode === i));
+	for (const [move, el] of cards) {
+		el.setAttribute('aria-pressed', String(move === demo));
+		el.disabled = mode !== 0;
+	}
+	find('#finish').hidden = !demo;
+	find('#review').hidden = !demo;
+	if (demo) timeline.max = String(demo.duration);
+	label('#instruction', mode === 0 ? 'Select a move to see it on the mat.' : 'Return to Practice for demos.');
+	label('#p1 small', mode === 3 ? 'Player 1' : 'You');
+	label('#p2 small', mode === 3 ? 'Player 2' : mode === 2 ? 'CPU' : 'Partner');
+	label('#p1 h2', names[Number(swap)]);
+	label('#p2 h2', names[Number(!swap)]);
+	label('#connection', demo ? 'Technique demo' : ['Free practice', 'Counter drill', 'CPU sparring', 'Local versus'][mode]);
+	document.body.classList.toggle('swap', swap);
+	document.body.classList.toggle('demo', !!demo);
+	setOverlay('', '');
+	if (!demo && mode > 0) {
+		pause(true);
+		setOverlay(['', 'Read the attack', 'Spar with ' + names[Number(!swap)], 'Two players'][mode],
+			['', 'Tap guard just before contact. Break a grip with grab.', 'First to empty the other health bar wins.', 'Player 1 uses WASD and JKL. Player 2 uses arrows and 123.'][mode], 'Begin');
+	}
+	sync();
+}
+
+function sync() {
+	for (const [i, id] of ['#p1', '#p2'].entries()) {
+		const hp = demo ? 100 : state.health[i];
+		label(id + ' output', String(hp));
+		find(id + ' i').style.transform = 'scaleX(' + hp / 100 + ')';
+	}
+	if (demo) {
+		timeline.value = String(demoTick);
+		label('#time', demoTick + ' / ' + demo.duration);
+	}
+	const [tag, prompt, amount] = demo
+		? [demo.name, demo.tip, undefined] as const
+		: cue(state, mode);
+	label('#tag', tag);
+	label('#prompt', prompt);
+	bar.hidden = amount === undefined;
+	if (amount !== undefined) bar.style.transform = 'scaleX(' + Math.max(0, Math.min(1, amount)) + ')';
+	const hit = state.event;
+	beat.hidden = hit.serial === 0 || state.tick - hit.tick > 19;
+	if (!beat.hidden) {
+		const caption = hit.kind === 'Landed' ? labels[hit.action] : hit.kind;
+		label('#beat', caption + (hit.points && !demo && mode >= 2 ? '  +' + hit.points : ''));
+		beat.dataset.who = String(hit.who);
+	}
+	const grip = state.lead === 0 && state.action[0] === 'Clinch';
+	const top = state.lead === 0 && state.action[0] === 'Control';
+	const held = state.lead === 1 && ['Control', 'Clinch'].includes(state.action[0]);
+	label('[data-key="16"] span', grip ? 'Knee' : top ? 'Punch' : 'Light');
+	label('[data-key="32"] span', grip ? 'Throw' : 'Heavy');
+	label('[data-key="64"] span', grip || top ? 'Release' : held ? 'Escape' : 'Grab');
+	find('[data-key="256"]').classList.toggle('waiting', state.slip[0] > 0);
+	find('#stage').dataset.action = state.action[0];
+	find('#stage').dataset.partner = state.action[1];
+	if (state.winner !== null) {
+		paused = true;
+		inputs.clear();
+		const who = names[state.winner ^ Number(swap)];
+		setOverlay(who + ' wins', 'Deciding move · ' + (labels[hit.action] ?? hit.action), 'Rematch');
+	}
+}
+
+function step() {
+	if (state.winner !== null) return;
+	if (demo && demoTick === demo.duration) {
+		mat.reset(3, swap);
+		demoTick = 0;
+	}
+	const [a, b] = demo ? sample(demo, demoTick++) : inputs.read();
+	mat.step(a, b);
+	state = JSON.parse(mat.status());
+	sync();
+	refresh = true;
+}
+
+// Replay from neutral, including counter inputs and both sides of the grip.
+// The longest example costs 183 simulation steps and one GPU draw.
+function seek(tick: number) {
+	if (!demo) return;
+	pause(true);
+	phase = 0;
+	mat.reset(3, swap);
+	demoTick = Math.max(0, Math.min(demo.duration, tick));
+	for (let i = 0; i < demoTick; i++) mat.step(...sample(demo, i));
+	state = JSON.parse(mat.status());
+	sync();
+	refresh = true;
+}
+
+function render(time: number) {
+	const elapsed = last ? Math.min(100, Math.max(0, time - last)) : 0;
+	last = time;
+	if (!paused && !dialog.open && !document.hidden) {
+		phase += elapsed * mat.hz * (slow ? 0.0005 : 0.001);
+		while (phase >= 1 && !paused) {
+			step();
+			phase -= 1;
+		}
+		refresh = true;
+	}
+	if (refresh) {
+		refresh = false;
+		try {
+			mat.draw(phase, elapsed, reduced.matches, yaw);
+		} catch (error) {
+			failure(error);
+			return;
+		}
+	}
+	requestAnimationFrame(render);
+}
+
+function speed() {
+	slow = !slow;
+	label('#speed', slow ? '½×' : '1×');
+	button('#speed').setAttribute('aria-pressed', String(slow));
+}
+
+function begin() {
+	if (state.winner !== null) reset();
+	setOverlay('', '');
+	pause(false);
+}
+
+for (const [i, el] of modes.entries()) el.onclick = () => { mode = i; reset(); };
+button('#swap').onclick = () => {
+	swap = !swap;
+	if (demo) {
+		const frame = demoTick, stop = paused;
+		reset(demo);
+		seek(frame);
+		if (!stop) pause(false);
+	} else reset();
+};
+timeline.oninput = () => seek(timeline.valueAsNumber);
+button('#prev').onclick = () => seek(demoTick - 1);
+button('#next').onclick = () => seek(demoTick + 1);
+button('#speed').onclick = speed;
+button('#reset').onclick = () => reset(demo);
+button('#finish').onclick = () => reset();
+button('#pause').onclick = () => paused ? begin() : pause(true);
+resume.onclick = begin;
+let lastGroup = '';
+for (const move of moves) {
+	if (lastGroup !== move.group) {
+		const group = document.createElement('h3');
+		group.textContent = move.group;
+		lastGroup = move.group;
+		find('#moves').append(group);
+	}
+	const el = document.createElement('button');
+	const title = document.createElement('span');
+	title.textContent = move.name;
+	el.append(title);
+	for (const [i, key] of move.keys.entries()) {
+		if (i) el.append('›');
+		const cap = document.createElement('kbd');
+		cap.textContent = key;
+		el.append(cap);
+	}
+	el.title = move.tip;
+	el.onclick = () => {
+		reset(move);
+		if (matchMedia('(max-width: 850px)').matches) find('#stage').scrollIntoView({ block: 'start' });
+	};
+	find('#moves').append(el);
+	cards.set(move, el);
+}
+label('#count', String(moves.length));
+
+for (const [id, credits] of [['#guide', false], ['#licenses', true]] as const) {
+	button(id).onclick = () => {
+		inputs.clear();
+		label('#dialog-title', credits ? 'Credits' : 'Controls');
+		find('#help').hidden = credits;
+		find('#notices').hidden = !credits;
+		dialog.showModal();
+	};
+}
+dialog.onclose = () => { last = 0; };
+window.addEventListener('keydown', e => {
+	if (!loaded || dialog.open || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+	if (e.code === 'Escape') paused ? begin() : pause(true);
+	if (e.code === 'KeyR') reset(demo);
+	if (e.code === 'KeyT') speed();
+	if (demo && (e.code === 'Comma' || e.code === 'Period')) {
+		seek(demoTick + (e.code === 'Period' ? 1 : -1));
+	} else if (e.code === 'Period' && paused && overlay.hidden) {
+		phase = 0;
+		step();
+	}
+});
+
+let drag: { start: number; angle: number } | undefined;
+canvas.onpointerdown = e => {
+	drag = { start: e.clientX, angle: yaw };
+	canvas.setPointerCapture(e.pointerId);
+};
+canvas.onpointermove = e => {
+	if (!drag) return;
+	yaw = Math.max(-0.67, Math.min(0.67, drag.angle + (e.clientX - drag.start) * 0.005));
+	refresh = true;
+};
+canvas.onlostpointercapture = () => { drag = undefined; };
+canvas.ondblclick = () => { yaw = 0; refresh = true; };
+window.addEventListener('blur', () => {
+	inputs.clear();
+	if (loaded && !demo && mode > 0) pause(true);
+});
+document.addEventListener('visibilitychange', () => {
+	last = 0;
+	inputs.clear();
+	if (document.hidden && loaded) pause(true);
+});
+
+// GpuApp owns the backing store and its matching depth and color targets.
+// A paused mat still needs a new render when its CSS size changes.
+new ResizeObserver(() => { refresh = true; }).observe(canvas);
+
+function failure(error: unknown) {
+	console.error(error);
+	loaded = false;
+	setOverlay('Unable to open the mat', String(error), 'Retry');
+	resume.onclick = () => location.reload();
+}
+
+async function boot() {
+	mat = await mount(canvas, text => label('#detail', text));
+	loaded = true;
+	const requested = new URLSearchParams(location.search).get('move');
+	reset(moves.find(m => m.id === requested));
+	requestAnimationFrame(render);
+}
+void boot().catch(failure);

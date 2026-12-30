@@ -31,7 +31,7 @@ pub const NAMES: [&str; 22] = [
     "left_foot",
     "left_toe_base",
 ];
-const SIZE: usize = 6 + NAMES.len() * 8;
+pub(crate) const SIZE: usize = 6 + NAMES.len() * 8;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Clip {
@@ -63,7 +63,10 @@ pub struct Frame {
 
 impl Frame {
     fn read(offset: usize) -> Self {
-        let bytes = &BANK[offset..offset + SIZE];
+        Self::decode(&BANK[offset..offset + SIZE])
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Self {
         let scalar = |i| f64::from(i16::from_le_bytes([bytes[i], bytes[i + 1]]));
         let hips = Vector3::new(scalar(0), scalar(2), scalar(4)) / 10000.;
         let q = std::array::from_fn(|i| {

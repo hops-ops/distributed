@@ -72,6 +72,7 @@ mod look;
 mod particles;
 mod portrait;
 mod quadruped;
+mod sparring;
 use portrait::Portrait;
 mod companion_cues;
 mod companion_models;

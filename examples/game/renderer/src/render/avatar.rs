@@ -1155,3 +1155,63 @@ impl Avatar {
         Ok(())
     }
 }
+
+impl Avatar {
+    pub(super) fn measurements(&self, scene: &Scene) -> Result<crate::sparring::Body<'_>, String> {
+        self.travel.body(scene)
+    }
+
+    /// Both bodies live under a common, fixed training mount. Use the same
+    /// visible outfit, face channels, finger grips and twist bones as play.
+    pub(super) fn practice(
+        &mut self,
+        scene: &mut Scene,
+        pose: &crate::sparring::Pose,
+        clock: f64,
+    ) -> Result<(), String> {
+        use game_sim::vesper::{DYE, LEGS, TRIM};
+        let first = self.index == 0;
+        let look = vesper::starter(if first { "Kael" } else { "Lyra" });
+        let look = DYE.set(look, if first { 4 } else { 5 });
+        let look = TRIM.set(look, if first { 1 } else { 0 });
+        let kit = Kit(LEGS.set(vesper::EVERYDAY, 1));
+        self.dress(
+            scene,
+            Outfit {
+                look,
+                kit,
+                physique: 0,
+                fine: false,
+                close: true,
+                stowed: false,
+            },
+        )?;
+        for (slot, action) in self.mixer.actions.iter_mut().enumerate() {
+            action.time = clock;
+            action.weight = f64::from(slot == 0 || slot == CLIPS.len());
+        }
+        self.mixer.update(
+            &self.wardrobe.template.playback,
+            scene,
+            false,
+            Some([pose.fist; 2]),
+        )?;
+        self.twist.decode(scene)?;
+        let hips = self.travel.body(scene)?.rest + pose.frame.hips;
+        self.travel.place(scene, hips, &pose.frame)?;
+        self.twist.apply(scene)?;
+        for id in &self.wardrobe.shown {
+            let node = scene.get_mut(*id).map_err(error)?;
+            if node.skin.is_some() {
+                node.frustum_culled = false;
+            }
+            if node.morph_weights.len() == 14 {
+                for (j, w) in [(1, 0.13), (2, 0.27), (8, 0.31)] {
+                    let value = &mut node.morph_weights[j];
+                    *value += (1. - *value) * pose.strain * w;
+                }
+            }
+        }
+        Ok(())
+    }
+}

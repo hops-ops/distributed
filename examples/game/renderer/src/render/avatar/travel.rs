@@ -257,6 +257,31 @@ impl Travel {
         self.support.active() && !self.rig.sword && !self.rig.shield
     }
 
+    pub(super) fn body(&self, scene: &Scene) -> Result<crate::sparring::Body<'_>, String> {
+        Ok(crate::sparring::Body {
+            rest: self.rest,
+            arms: &self.rig,
+            legs: [&self.sides[1].bind, &self.sides[0].bind],
+            neck: scene.get(self.neck).map_err(super::error)?.position,
+            head: scene.get(self.head).map_err(super::error)?.position,
+        })
+    }
+
+    pub(super) fn place(
+        &self,
+        scene: &mut Scene,
+        hips: Vector3,
+        body: &Frame,
+    ) -> Result<(), String> {
+        scene.get_mut(self.hips).map_err(super::error)?.position = hips;
+        for (id, q) in self.controls.into_iter().zip(body.q) {
+            let node = scene.get_mut(id).map_err(super::error)?;
+            node.quaternion = q;
+            node.matrix_world_needs_update = true;
+        }
+        Ok(())
+    }
+
     pub(super) fn animate(
         &mut self,
         scene: &mut Scene,
@@ -406,12 +431,7 @@ impl Travel {
             &mut body,
             &mut hips,
         );
-        scene.get_mut(self.hips).map_err(super::error)?.position = hips;
-        for (id, q) in self.controls.into_iter().zip(body.q) {
-            let node = scene.get_mut(id).map_err(super::error)?;
-            node.quaternion = q;
-            node.matrix_world_needs_update = true;
-        }
+        self.place(scene, hips, &body)?;
         // A broader torso need not stretch the head, hair or eye sockets.
         let [width, height, depth] = self.stature;
         scene.get_mut(self.head).map_err(super::error)?.scale =
