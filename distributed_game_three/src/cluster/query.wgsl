@@ -26,7 +26,8 @@ fn dg_air(uv: vec2<f32>) -> DgLightList {
 
 fn dg_index(list: DgLightList, i: u32) -> u32 {
     if list.first == 0u { return i; }
-    return dg_lights.cells[list.first + i];
+    let pair = dg_lights.cells[list.first + i / 2u];
+    return (pair >> (16u * (i & 1u))) & 65535u;
 }
 
 // The standard emitter. Games may add their own angular profiles using

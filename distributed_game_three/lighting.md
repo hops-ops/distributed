@@ -88,7 +88,8 @@ support sphere. A candidate list can contain false positives.
 The default grid has 20 × 12 screen tiles and 15 depth slices. The final
 slice covers everything beyond 112 m. Assignment runs on the GPU after
 conservative projection on the CPU. Up to eight lights use direct
-evaluation. A cell exceeding 192 candidates evaluates all selected lights
+evaluation. Two indices fit in each 32-bit word.
+A cell exceeding 512 candidates evaluates all selected lights
 in original order. No storage grows in response to an overflowing cell.
 
 A separate scene budget limits the visible source set. Zero permits

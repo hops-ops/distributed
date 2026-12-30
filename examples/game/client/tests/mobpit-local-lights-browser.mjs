@@ -89,6 +89,7 @@ test('Coppercross windows, wet streets and fog agree with exhaustive lighting', 
 		const { stats, fallback, capped } = result;
 		assert.ok(stats[1] > 40 && stats[2] === 0, 'test should cover more than the old array allowed');
 		assert.ok(stats[3] > 0 && stats[6] > 0 && stats[4] < stats[1] && stats[7] < stats[1], 'pruned surface and air lists');
+		assert.ok(stats[5] === 0 && stats[8] === 0, 'a typical market view should fit both lists');
 		assert.ok(fallback[5] > 0 && fallback[8] > 0 && fallback[11] === 2, 'forced overflow in both passes');
 		assert.ok(result.direct <= result.repeat + 8 && result.forced <= result.repeat + 8, JSON.stringify(result));
 		assert.ok(result.reduced > result.repeat + 100, 'lights should visibly contribute to the frame');

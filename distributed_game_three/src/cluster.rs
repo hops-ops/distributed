@@ -17,7 +17,7 @@ pub mod gpu;
 /// GPU storage and CPU staging are bounded even with a very large source scene.
 pub const MAX_LIGHTS: usize = 4096;
 /// Maximum indices per cell. Additional lights trigger the full-list path.
-pub const CELL_CAPACITY: usize = 192;
+pub const CELL_CAPACITY: usize = 512;
 /// Number of screen tiles in X and Y and bins in positive eye depth.
 /// A further plane with the same tile resolution is reserved for air.
 pub const GRID: [usize; 3] = [20, 12, 15];
@@ -26,11 +26,13 @@ pub const DEPTH_STEP: f32 = 8.;
 
 const TILES: usize = GRID[0] * GRID[1];
 const CELLS: usize = TILES * (GRID[2] + 1);
+// A word of count followed by two 16-bit light indices per word.
+const CELL_WORDS: usize = 1 + CELL_CAPACITY.div_ceil(2);
+const _: () = assert!(MAX_LIGHTS <= u16::MAX as usize);
 const HEADER_BYTES: usize = 80; // view projection + light count, stride, cap and direct flag
 const LIGHT_BYTES: usize = 80;
 /// Storage used by a single grid on the device, including the overflow counts.
-pub const STORAGE_BYTES: usize =
-    HEADER_BYTES + MAX_LIGHTS * LIGHT_BYTES + CELLS * (1 + CELL_CAPACITY) * 4;
+pub const STORAGE_BYTES: usize = HEADER_BYTES + MAX_LIGHTS * LIGHT_BYTES + CELLS * CELL_WORDS * 4;
 
 /// Selection for the current view. Lights in each list keep source order.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -310,7 +312,7 @@ impl Frame {
         }
         for word in [
             self.lights.len() as u32,
-            CELL_CAPACITY as u32 + 1,
+            CELL_WORDS as u32,
             self.capacity() as u32,
             u32::from(self.direct()),
         ] {

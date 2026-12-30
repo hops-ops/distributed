@@ -195,7 +195,7 @@ fn packed_lights_match_fragment_decoding() {
     let word = |i: usize| u32::from_le_bytes(frame.data[4 * i..4 * i + 4].try_into().unwrap());
     assert_eq!(
         [word(16), word(17), word(18), word(19)],
-        [2, CELL_CAPACITY as u32 + 1, 1, 0]
+        [2, CELL_WORDS as u32, 1, 0]
     );
     let start = HEADER_BYTES / 4;
     let next = start + LIGHT_BYTES / 4;
