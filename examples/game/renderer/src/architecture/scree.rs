@@ -79,7 +79,11 @@ pub(super) fn scatter(
             center,
             half,
             worn,
-            if size > 0.22 { 6 } else { 4 },
+            match upland.level() {
+                true => (2. + 15. * size).max(4.) as usize,
+                false if size > 0.22 => 6,
+                false => 4,
+            },
             color,
             id,
         );

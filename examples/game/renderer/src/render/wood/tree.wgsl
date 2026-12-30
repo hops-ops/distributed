@@ -88,6 +88,37 @@ fn scaly(q:vec3<f32>,pigment:vec3<f32>,near:f32,fine:vec3<f32>)->Bark{
         *(.56+.20*flake+.30*grain)*(.80+.45*plate.y);
     return Bark(mix(pigment*.85,color,near),((.006+.005*plate.y)*flat_+.002*flake+.003*grain)*near);
 }
+// The old bark of a spruce comes off in thin round scales that lie over one another and
+// curl at the rim: grey above, and redder the deeper they lie.
+fn flaky(q:vec3<f32>,pigment:vec3<f32>,near:f32)->Bark{
+    if near<=0. {return Bark(pigment*.85,0.);}
+    let bend=vec3(stone_noise(q,900.),stone_noise(q+3.,900.),stone_noise(q+7.,900.))-.5;
+    let p=q*vec3(44.,36.,44.)+1.1*bend;
+    // They break off along ragged lines.
+    let crumb=stone_noise(q+11.,16000.);
+    let rag=.62*(stone_noise(q,5200.)-.5)+.24*(crumb-.5);
+    let corner=floor(p-.5);
+    // How far inside of each scale this is, and how high that lies.
+    var scales:array<vec2<f32>,8>;
+    var top=vec2(.3,0.);
+    for(var k=0;k<8;k++){
+        let one=corner+vec3(f32(k&1),f32((k>>1u)&1),f32(k>>2u));
+        let r=stone_cell(one,4096.);
+        scales[k]=vec2(.70+.30*r.x+rag*(.6+.8*r.z)-length(p-one-.5-.6*(r-.5)),r.y);
+        if scales[k].x>0. && r.y>top.y {top=scales[k];}
+    }
+    var gap=1.;
+    for(var k=0;k<8;k++){if scales[k].y>top.y {gap=min(gap,-scales[k].x);}}
+    // Each has thin layers of its own.
+    let layer=stone_noise(q*vec3(1.,.6,1.)+top.y*9.,3600.);
+    let step_=smoothstep(.52,.56,layer);
+    let shade=1.-.70*exp(-gap*7.);
+    let rim=smoothstep(.10,.0,top.x);
+    let deep=smoothstep(.60,.05,top.y+.35*(layer-.5));
+    let color=mix(pigment*mix(1.05,1.30,step_),pigment*vec3(1.00,.74,.56),deep)
+        *(.55+.65*crumb)*(1.+.18*rim)*shade*(.72+.50*stone_noise(q,340.));
+    return Bark(mix(pigment*.85,color,near),(.009*top.y+.002*step_+.002*rim+.003*crumb)*near);
+}
 // White skin with thin dark lines across, black and torn at the foot.
 fn papery(q:vec3<f32>,height:f32,pigment:vec3<f32>,near:f32)->Bark{
     let grain=stone_noise(vec3(q.x,q.y*3.,q.z),1600.);
@@ -149,7 +180,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         switch kind {
             case 3: {skin=papery(q,height,pigment,near);}
             case 6: {skin=scaly(q,mix(pigment,pigment*vec3(1.50,1.27,.95),smoothstep(2.5,5.5,height)),near,vec3(12.,4.5,12.));}
-            case 7: {skin=scaly(q,pigment,near,vec3(52.,44.,52.));}
+            case 7: {skin=flaky(q,pigment,near);}
             default: {skin=furrowed(q,pigment,near);}
         }
         let grain=stone_noise(q*vec3(1.,.4,1.),1700.);
@@ -157,7 +188,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         // None is left on charred bark.
         let moss=smoothstep(.50,.74,damp+.18*(grain-.5))*smoothstep(.03,.08,pigment.g);
         // Cork is made of fibres. The white skin of a birch is smooth.
-        let fibre=(stone_noise(q*vec3(1.,.4,1.),9000.)-.5)*(1.-smoothstep(1.5,4.5,away))*select(1.,.2,kind==3);
+        let fibre=(stone_noise(q*vec3(1.,.4,1.),9000.)-.5)*(1.-smoothstep(1.5,4.5,away))*select(1.,.2,kind==3 || kind==7);
         color=mix(skin.color*(1.+.9*fibre),mix(vec3(.060,.085,.024),vec3(.230,.290,.080),grain),moss*.85);
         relief=skin.relief+.018*moss*grain*near+.003*fibre;
     } else {

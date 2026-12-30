@@ -70,16 +70,7 @@ pub(crate) fn ground_colors(
     positions: &[f32],
 ) -> Vec<f32> {
     let coast = game_sim::mobpit::drainage::coast(ctx.seed, (ctx.x, ctx.y));
-    coastal_soil(ctx, layout, positions, &coast)
-}
-
-pub(crate) fn coastal_soil(
-    ctx: &PitRoomContext,
-    layout: &PitRoomLayout,
-    positions: &[f32],
-    coast: &distributed_game_world::water::coast::Coast,
-) -> Vec<f32> {
-    coastal_samples(ctx, layout, positions, coast)
+    coastal_samples(ctx, layout, positions, &coast)
         .flat_map(|(color, _, _)| color)
         .collect()
 }

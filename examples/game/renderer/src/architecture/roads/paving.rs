@@ -108,6 +108,15 @@ impl Footings {
         self.runs.push((indices, Support::Point(point)));
     }
 
+    /// Where the loose stones lie, and their indices.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn stones(&self) -> impl Iterator<Item = (std::ops::Range<usize>, Xz)> + '_ {
+        self.runs.iter().filter_map(|(run, support)| match support {
+            Support::Point(at) => Some((run.clone(), *at)),
+            Support::Slab(..) => None,
+        })
+    }
+
     /// Fractured flags keep their original mineral or glaze. A stable seed
     /// per tile seats the same pieces after another cut or a late arrival.
     pub(crate) fn shards(

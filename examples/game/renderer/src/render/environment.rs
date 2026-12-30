@@ -12,7 +12,7 @@ use distributed_game_three::wgpu;
 use distributed_game_world::architecture::Surface;
 use distributed_game_world::masonry::daylight;
 use distributed_game_world::{combustion::Hearth, surface, weather::Atmosphere};
-use game_sim::mobpit::meadow::Clearings;
+use game_sim::{grid, mobpit::meadow::Clearings};
 
 // Keep Climate's two changing spans on either side of the indoor light map.
 // Both the table and the GPU buffer start zeroed.
@@ -1107,6 +1107,21 @@ impl Environment {
                 *uv = strata::code(strata::rock(&upland, layout.biome, at[0], at[2]));
                 let wet = |site| architecture::spring::splashed(site, at);
                 uv[0] += 0.45 * plan.fall.map_or(0., wet);
+            }
+        }
+        if upland.level() {
+            // Water has rolled these smooth. The layers of each lean their own way.
+            let uvs = uv.as_chunks_mut::<2>().0;
+            for (run, [x, y]) in dressing.footings.stones() {
+                let key = grid::hash32(x.to_bits() ^ y.to_bits().rotate_left(13));
+                let rock = strata::rock(&upland, layout.biome, x, y);
+                let [a, b] = strata::code(strata::carried(rock, grid::unit(key)));
+                for &i in &structures.indices[run] {
+                    let i = i as usize;
+                    uvs[i] = [a + uvs[i][0] % 0.5, b + 0.45];
+                    centers[2 * i..2 * i + 2]
+                        .copy_from_slice(&[1, 2].map(|k| grid::unit(grid::hash32(key ^ k))));
+                }
             }
         }
         architecture::windows::project_windows(&structures, &mut uv, &mut radiance);
