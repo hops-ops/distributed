@@ -5,6 +5,8 @@ use super::*;
 use crate::read_model::RowChange;
 use crate::table::{RowKey, RowValue, RowValues};
 
+mod review;
+
 fn key(id: &str) -> RowKey {
     RowKey::new([("id", RowValue::String(id.into()))])
 }
