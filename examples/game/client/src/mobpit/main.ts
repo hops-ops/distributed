@@ -100,7 +100,7 @@ import type { EarthView } from './earth.ts';
 import type { FallbackHabitat, HabitatDressing } from './fallback-habitats.ts';
 import { habitatHeading, habitatShortcut, nextSolarHour } from './habitat-heading.ts';
 import { weatherModes, weatherPhases } from './sky-settings.ts';
-import { arrivalBearing, BIOME_LIGHT, roomSkyAt, roomWallPieces, trenchShafts, SKY } from './presentation.ts';
+import { arrivalBearing, BIOME_LIGHT, recoveryCamera, roomSkyAt, roomWallPieces, trenchShafts, SKY } from './presentation.ts';
 import {
 	createMobPitClient,
 	DEFAULT_ZONE,
@@ -171,7 +171,13 @@ const stage = createStage(canvas, { half: HALF, background: '#120f14', lookStick
 const { scene } = stage;
 // Establish the habitat orbit before accepting camera input. Optional
 // scenery can arrive after the player has already turned or zoomed.
-if (wantsHabitat) {
+const recovered = initialYaw ? undefined : recoveryCamera(location.hash);
+if (recovered) {
+	stage.camera.alpha = recovered.alpha;
+	stage.camera.beta = recovered.beta;
+	stage.camera.radius = recovered.radius;
+	if (recovered.aim) stage.setView('first', recovered.aim);
+} else if (wantsHabitat) {
 	stage.camera.beta = 1.12;
 	stage.camera.radius = 13.6;
 }
@@ -263,7 +269,7 @@ hud.toggle('Debug overlay (celld node per room)', debug, (on) => {
 }, 'o');
 const debugToggle = hud.root.querySelector<HTMLInputElement>('.toggle input');
 hud.toggle('Client prediction', true, (on) => client.setPredictionEnabled(on), 'p');
-hud.toggle('First-person view (click to look, R / click / RT fires)', false, (on) => stage.setView(on ? 'first' : 'third'), 'v', PAD.r3);
+hud.toggle('First-person view (click to look, R / click / RT fires)', stage.view() === 'first', (on) => stage.setView(on ? 'first' : 'third'), 'v', PAD.r3);
 hud.toggle('Lag compensation (ranged)', true, (on) => (compensated = on), 'c', PAD.view);
 hud.toggle('Explore quietly until I attack', exploring, (on) => {
 	exploring = on;

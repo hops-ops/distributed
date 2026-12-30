@@ -148,6 +148,8 @@ combat effects and health bars with the same camera and UI behavior. If
 initialization, rendering or the device fails, Mob Pit releases the WebGPU
 client and opens the Babylon page in the same room. That page rebuilds
 craters, gallery roofs and clipped water from the current room snapshot.
+During play, the switch carries the camera orbit or first-person aim
+in the URL fragment. Click the canvas to resume mouse look in first person.
 You can keep digging, switch between first and third person underground
 and see changes from other players. Babylon uses a fixed water level
 and leaves moving water and seasonal ice to WebGPU. See

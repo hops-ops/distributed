@@ -20,12 +20,12 @@ async function checkArrival(page, exploring) {
 	assert.ok(playable.every(b => !!(b & BUTTON.explore) === exploring), JSON.stringify(playable));
 }
 
-async function watchGround(page) {
+async function watchGround(page, keepCamera = false) {
 	await ready(page);
 	await page.waitForFunction(() => window.mobpit.scene.getMeshByName('pit.4.0-water')?.getTotalIndices());
-	await page.evaluate(() => {
+	await page.evaluate(keepCamera => {
 		const game = window.mobpit;
-		game.setCamera(0, 0.91, 10.5);
+		if (!keepCamera) game.setCamera(0, 0.91, 10.5);
 		window.blasts = [];
 		game.pit.on('blast', () => window.blasts.push(performance.now()));
 		const mesh = suffix => game.scene.getMeshByName('pit.4.0-' + suffix);
@@ -46,7 +46,7 @@ async function watchGround(page) {
 					game.scene.meshes.filter(m => m.name === 'pit.4.0-' + name).length)
 			};
 		};
-	});
+	}, keepCamera);
 }
 
 function scenery(page) {
@@ -82,7 +82,9 @@ test('a WebGPU tunnel survives device loss, camera fitting, melee and a first-pe
 			return data;
 		});
 		await page.waitForURL(url => url.pathname === '/mobpit/');
-		await watchGround(page);
+		await watchGround(page, true);
+		const orbit = await page.evaluate(() => window.mobpit.cameraState());
+		assert.ok(orbit.every((n, i) => Math.abs(n - [0, 0.83, 8][i]) < 1e-5), JSON.stringify(orbit));
 		assert.equal(new URL(page.url()).searchParams.get('explore'), '1');
 		await page.waitForFunction(() => document.querySelector('.habitat-time')?.textContent === '15:00' &&
 			document.querySelector('.habitat-weather')?.textContent === 'fair · Local');
@@ -113,7 +115,7 @@ test('a WebGPU tunnel survives device loss, camera fitting, melee and a first-pe
 		}));
 		assert.ok(Math.abs(lens.feet - road.bed) < 0.03, JSON.stringify(lens));
 		assert.ok(lens.radius < 8 && lens.minZ <= 0.05, JSON.stringify(lens));
-		assert.deepEqual(lens.orbit, [0, 0.91, 10.5], 'the fitted lens never changes the chosen orbit');
+		assert.deepEqual(lens.orbit, orbit, 'the fitted lens never changes the chosen orbit');
 
 		// The confirmed arc can last just one draw on a slow software GPU.
 		await page.evaluate(() => {

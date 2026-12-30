@@ -2,8 +2,16 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createMobpitPures, PIT_WORLD, WEATHER } from '../src/generated/mobpit/index.ts';
-import { arrivalBearing, roomSkyAt, roomWallPieces, SKY, trenchShafts, visibleTerrain } from '../src/mobpit/presentation.ts';
+import { arrivalBearing, recoveryCamera, roomSkyAt, roomWallPieces, SKY, trenchShafts, visibleTerrain } from '../src/mobpit/presentation.ts';
 import { carrySky, weatherModes, weatherPhases } from '../src/mobpit/sky-settings.ts';
+
+test('the recovered camera accepts just the orbit or the orbit plus aim, within the WebGL zoom limits', () => {
+	for (const text of ['', '#camera=1,0,', '#camera=1,0,8,5', '#camera=NaN,1,7', '#camera=0,1,7,0,-Infinity', '#other=0,1,8'])
+		assert.equal(recoveryCamera(text), undefined);
+	assert.deepEqual(recoveryCamera('#camera=0,1.13,3.25'), { alpha: 0, beta: 1.13, radius: 6, aim: undefined });
+	assert.deepEqual(recoveryCamera('#camera=-1,1.6,80,-2,0.3'),
+		{ alpha: -1, beta: 1.45, radius: 60, aim: { yaw: -2, pitch: 0.3 } });
+});
 
 test('the recovery sky follows the displayed sun, keeps public presets and ignores unknown parameters', () => {
 	const transfer = (values, hour) => {

@@ -19,6 +19,11 @@ package exports TypeScript source so Vite can bundle it with the game.
 `createStage` takes an optional `lookStick` callback. Gamepad sampling
 stays in the game (`examples/game/client/src/shared/input.ts`).
 
+Use `stage.setView('first', { yaw, pitch })` to resume a first-person
+view after replacing a renderer. The angles match `stage.aim()` in
+radians, with yaw measured from +x and positive pitch looking up.
+Omit the angles to face the current orbit direction.
+
 For uneven terrain, `stage.follow(x, y, dtMs, feet, orbitHeight)` uses
 the foot elevation for the first-person eye and eases the orbit target
 toward an absolute elevation. Both elevations default to zero. In linked

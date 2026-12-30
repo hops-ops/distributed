@@ -298,6 +298,17 @@ function recover(error: unknown): void {
 		if (params.has('debug')) fallback.searchParams.set('debug', params.get('debug') === '0' ? '0' : '1');
 		if (zone !== undefined && parseRoom(zone) !== undefined) fallback.searchParams.set('zone', zone);
 	}
+	// The same movement key should keep leading down the tunnel. Use
+	// the player's orbit, never the shorter lens fitted to the ceiling.
+	if (activeView && !initialYaw && activePit?.arrival.snapshot()?.status === 'playable') {
+		try {
+			const pose = Array.from(activeView.cameraState());
+			if (activeView.view() === 'first') pose.push(activeView.aimYaw(), activeView.aimPitch());
+			fallback.hash = 'camera=' + pose.join(',');
+		} catch {
+			// A Wasm trap can leave the view unreadable. Still switch.
+		}
+	}
 	showStatus('WebGPU failed. Switching to the WebGL renderer…');
 	console.warn('Mob Pit WebGPU renderer failed', error);
 	try {

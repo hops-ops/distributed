@@ -13,6 +13,22 @@ export function arrivalBearing(toward: string | null) {
 	return (x: number, y: number) => Math.atan2(y - gy, x - gx);
 }
 
+/** The failed renderer passes only its orbit and optional first-person
+ * aim in the fragment. Treat it like any other user-editable URL. */
+export function recoveryCamera(hash: string) {
+	if (!hash.startsWith('#camera=') || hash.length > 160) return;
+	const parts = hash.slice(8).split(',');
+	if ((parts.length !== 3 && parts.length !== 5) || parts.some(v => !v.trim())) return;
+	const values = parts.map(Number);
+	if (!values.every(Number.isFinite)) return;
+	return {
+		alpha: values[0]! % (2 * Math.PI),
+		beta: Math.max(0.01, Math.min(1.45, values[1]!)),
+		radius: Math.max(6, Math.min(60, values[2]!)),
+		aim: values.length === 5 ? { yaw: values[3]! % (2 * Math.PI), pitch: values[4]! } : undefined
+	};
+}
+
 export const SKY: Record<string, { clear: string; clearM: number; fadeM: number; light: number }> = {
 	storm: { clear: '#1c2230', clearM: 12, fadeM: 34, light: 0.7 },
 	rain: { clear: '#2e3a4a', clearM: 16, fadeM: 40, light: 0.8 },
