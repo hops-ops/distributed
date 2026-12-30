@@ -3,10 +3,10 @@
  * across a room boundary. The live handoff suite tests those separately. */
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { chromium } from 'playwright';
 import { AIRFIELD_ZONE, PIT_WORLD } from '../src/generated/mobpit/constants.ts';
+import { rendererAsset } from './helpers/renderer-fixture.mjs';
 import { webGpuArgs } from './helpers/webgpu-launch.mjs';
 
 // Separate contexts isolate the devices and prototype overrides.
@@ -33,8 +33,8 @@ async function canvas(t) {
 			contentType: 'text/html',
 			body: '<body style="margin:0"><canvas style="width:100%;height:100%"></canvas></body>'
 		});
-		const file = new URL('../public/mobpit-renderer/' + name, import.meta.url);
-		return route.fulfill({ path: fileURLToPath(file) });
+		const file = rendererAsset(name);
+		return file ? route.fulfill({ path: file }) : route.fulfill({ status: 404 });
 	});
 	await page.goto(origin);
 	return page;

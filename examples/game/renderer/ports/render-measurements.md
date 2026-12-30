@@ -154,6 +154,21 @@ passes also spiked, so the result supports a median gain only.
 [Overflow and packing rules](../../../../distributed_game_three/lighting.md)
 retain the original broad list for dense cells.
 
+A second experiment tightened the spotlight bounds and marked one-sided
+windows that could skip direct lighting for an entire cell. Wet pavement
+and fog still use the full window contribution. A sweep of 160 lenses
+retained all 18,346 expected direct contacts and 22,271 wet or fog
+contacts while rejecting 990 back faces.
+
+We swapped the assignment and shading code together on the optimized
+`a1d37ada7` build, with 512 lamps at 720p and 4× MSAA. We repeated a
+240-pose rainy orbit twice, alternating order within each run. The median
+cost of assigning lights rose from 0.162 to 0.197 ms. The main scene fell
+from 9.08 to 8.45 ms. Across all timed passes, GPU time improved in 310
+of 480 pairs with a median paired saving of 0.59 ms (5.9%). The median
+went from 11.93 to 11.45 ms and p90 from 20.00 to 19.11 ms. All six
+sampled images matched byte for byte, including repeat draws.
+
 In a separate CPU experiment, 5,082 street lamps from 25 Coppercross
 rooms went through the [light selector](../../../../distributed_game_render/src/cluster.rs).
 Computing exact tile intervals after budget selection reduced work

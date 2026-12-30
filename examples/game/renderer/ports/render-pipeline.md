@@ -229,7 +229,8 @@ Paths under the workspace target directory stay out of version control.
   boundaries. The benchmark requires all 180 scored GPU samples when
   timestamps are supported.
 - `MOBPIT_RENDERER` supplies a candidate outside the public folder.
-  The film and motion fixtures can also use this override.
+  Film, motion, local light and visibility fixtures also use this
+  override. Character models still come from the public folder.
   `MOBPIT_BASE_QUERY` can set the baseline's options separately. If you set
   `profile=off`, use it for both. The runner snapshots both Wasm files and
   their JavaScript bindings at launch and records their checksums. Paired

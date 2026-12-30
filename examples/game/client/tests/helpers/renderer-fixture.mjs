@@ -7,6 +7,17 @@ import { webGpuArgs } from './webgpu-launch.mjs';
 
 const assets = new URL('../../public/mobpit-renderer/', import.meta.url);
 
+/** Pin renderer tests to the same candidate as perf:replay. Models stay local. */
+export function rendererAsset(name) {
+	const build = process.env.MOBPIT_RENDERER;
+	if (name === 'mobpit_renderer.js' || name === 'mobpit_renderer_bg.wasm') {
+		if (build) return resolve(build, name);
+	} else if (name !== 'vesper/kael.glb' && name !== 'vesper/lyra.glb') {
+		return undefined;
+	}
+	return fileURLToPath(new URL(name, assets));
+}
+
 export async function evaluateRenderer(width, height, render, inputs) {
 	const browser = await chromium.launch({
 		channel: 'chromium', headless: true, executablePath: process.env.MOBPIT_CHROMIUM,
@@ -26,14 +37,10 @@ export async function evaluateRenderer(width, height, render, inputs) {
 			if (!path) return route.fulfill({
 				contentType: 'text/html', body: `<!doctype html><canvas style="width:${width}px;height:${height}px"></canvas>`
 			});
-			if (!['mobpit_renderer.js', 'mobpit_renderer_bg.wasm', 'vesper/kael.glb', 'vesper/lyra.glb'].includes(path)) {
-				return route.fulfill({ status: 404 });
-			}
+			const file = rendererAsset(path);
+			if (!file) return route.fulfill({ status: 404 });
 			const contentType = path.endsWith('.js') ? 'application/javascript'
 				: path.endsWith('.wasm') ? 'application/wasm' : 'model/gltf-binary';
-			const build = process.env.MOBPIT_RENDERER;
-			const file = build && path.startsWith('mobpit_renderer')
-				? resolve(build, path) : fileURLToPath(new URL(path, assets));
 			return route.fulfill({ contentType, path: file });
 		});
 		await page.goto('http://127.0.0.1/');

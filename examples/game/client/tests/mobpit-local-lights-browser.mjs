@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { chromium } from 'playwright';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
+import { rendererAsset } from './helpers/renderer-fixture.mjs';
 import { webGpuArgs } from './helpers/webgpu-launch.mjs';
 
 function launch() {
@@ -26,9 +26,10 @@ test('Coppercross windows, wet streets and fog agree with exhaustive lighting', 
 			if (!key) return route.fulfill({
 				contentType: 'text/html', body: '<canvas style="width:384px;height:216px"></canvas>'
 			});
-			if (!['mobpit_renderer.js', 'mobpit_renderer_bg.wasm'].includes(key)) return route.abort();
+			const file = rendererAsset(key);
+			if (!file) return route.abort();
 			return route.fulfill({
-				path: fileURLToPath(new URL('../public/mobpit-renderer/' + key, import.meta.url)),
+				path: file,
 				contentType: key.endsWith('.wasm') ? 'application/wasm' : 'text/javascript'
 			});
 		});
