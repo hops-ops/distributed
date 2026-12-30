@@ -17,10 +17,11 @@ export type RoomSurvey = {
 	/** 8×8 load-bearing ice cells, west to east and south to north. */
 	readonly ice: string;
 	/** Post index → metres removed, negative for a sealed depression. */
-	earth?: { key: string; cuts: Map<number, number>; roofs?: Map<number, SoilRoof>; pools?: PoolLevels };
+	earth?: { key: string; cuts: Map<number, number>; roofs?: Map<number, SoilRoof>; pools?: PoolLevels; poolKey?: string };
 	burns?: Burn[];
 } & Partial<Record<SiteKind, SurveyPoint | null>>;
-export type WaterReading = { level: number; ice: boolean; live: boolean };
+export type SurfacePool = { level: number; bed: number };
+export type WaterReading = { level: number; ice: boolean; live: boolean; above?: SurfacePool };
 export type Landmark = { kind: SiteKind; x: number; y: number };
 
 const ROOM = PIT_WORLD.roomSize;
@@ -54,12 +55,7 @@ export function parseRoomSurveys(json: string): RoomSurvey[] | undefined {
 			earth.every(post => Array.isArray(post) && post.length === 2 && Number.isInteger(post[0]) &&
 				post[0] >= 0 && post[0] < 8192 && finite(post[1]) && Math.abs(post[1]) <= 11.01)) {
 			survey.earth = { key: JSON.stringify(earth), cuts: new Map(earth) };
-			if (Array.isArray(pools) && pools.length <= 8192 && pools.every(p => Array.isArray(p)
-				&& p.length === 2 && Number.isInteger(p[0]) && p[0] >= 0 && p[0] < 8192
-				&& (p[1] === null || finite(p[1]) && p[1] >= -14.601 && p[1] <= 0))) {
-				survey.earth.pools = new Map(pools);
-				survey.earth.key += JSON.stringify(pools.map(([i, h]) => [i, h === null ? null : Math.round(h * 100)]));
-			}
+
 			// A skylight can change the roof without touching the floor.
 			// Malformed or absent roofs must not erase a valid bed survey.
 			if (Array.isArray(roofs) && roofs.length > 0 && roofs.length <= 8192 * 5 &&
@@ -74,6 +70,14 @@ export function parseRoomSurveys(json: string): RoomSurvey[] | undefined {
 				}
 				survey.earth.key += JSON.stringify(roofs);
 			}
+		}
+		if (Array.isArray(pools) && pools.length > 0 && pools.length <= 8192 && pools.every(p => Array.isArray(p)
+			&& p.length === 2 && Number.isInteger(p[0]) && p[0] >= 0 && p[0] < 8192
+			&& (p[1] === null || finite(p[1]) && p[1] >= -14.601 && p[1] <= 0))) {
+			const geometry: NonNullable<RoomSurvey['earth']> = survey.earth ?? { key: '', cuts: new Map() };
+			geometry.pools = new Map(pools);
+			geometry.poolKey = [...geometry.pools].map(([i, h]) => `${i}:${h === null ? 'dry' : Math.round(h * 100)}`).join(',');
+			survey.earth = geometry;
 		}
 		if (Array.isArray(burns) && burns.length <= 100) {
 			for (const cell of burns) {
@@ -109,7 +113,18 @@ export function iceAt(survey: RoomSurvey, x: number, y: number): boolean {
 /** A one-centimetre raster key avoids remaking textures for imperceptible
  * changes; pointer and passage readings still use the exact live levels. */
 export function rasterKey(survey: RoomSurvey): string {
-	return survey.levels.map(v => Math.round(v * 100)).join(':') + ':' + survey.ice + (survey.earth?.key ?? '');
+	return survey.levels.map(v => Math.round(v * 100)).join(':') + ':' + survey.ice + (survey.earth?.key ?? '') + '|' + (survey.earth?.poolKey ?? '');
+}
+
+/** Compare the exact live readings without serializing the survey again. */
+export function sameSurvey(a: RoomSurvey, b: RoomSurvey): boolean {
+	if (a.ice !== b.ice || a.earth?.key !== b.earth?.key ||
+		!a.levels.every((level, i) => level === b.levels[i]) ||
+		SITE_KINDS.some(kind => a[kind]?.[0] !== b[kind]?.[0] || a[kind]?.[1] !== b[kind]?.[1])) return false;
+	const left = a.earth?.pools, right = b.earth?.pools;
+	if ((left?.size ?? 0) !== (right?.size ?? 0)) return false;
+	if (left) for (const [i, level] of left) if (right?.get(i) !== level) return false;
+	return true;
 }
 
 export function waterReading(survey: RoomSurvey | undefined, x: number, y: number): WaterReading {

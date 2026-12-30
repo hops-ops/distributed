@@ -104,9 +104,11 @@ impl Surface {
         Self::sheet(node, geometry, padding)
     }
 
-    pub fn sheet(node: Object3D, geometry: &BufferGeometry, padding: Vector3) -> Self {
+    pub fn sheet(node: Object3D, geometry: &BufferGeometry, mut padding: Vector3) -> Self {
         // A newly filled pit can be many metres below the original water
-        // table. Keep the range of each strip from its bed up to datum.
+        // table. Keep the range of each strip from its bed up to the
+        // highest supported pool head, including on pool-only updates.
+        padding.y = padding.y.max(crate::hydrology::pool_height_margin());
         Self::padded(
             node,
             geometry,

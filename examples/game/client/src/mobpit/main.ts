@@ -557,7 +557,7 @@ const earthView: EarthView = {
 	observePools(seed, x, y, pools) {
 		const chunk = chunks.get(roomZone(x, y));
 		if (!chunk?.ground || chunk.seed !== seed) return false;
-		chunk.ground.wet(pools);
+		chunk.ground.wet(pools, cuts => pit.pures.surveyEarth({ report: { seed, x, y, cuts }, first: 0 }).shelves);
 		return true;
 	},
 	observeEarth(seed, x, y, cuts, pools) {

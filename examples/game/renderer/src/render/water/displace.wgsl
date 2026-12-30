@@ -103,7 +103,7 @@ fn deform(position: vec3<f32>, normal: vec3<f32>, weather: vec2<f32>) -> vec3<f3
     let c=sea_band(p,2u).displacement;
     let history=shore_sample(uv);
     let local=saturate(pool.y);
-    let ice=history.w*(1.-local);
+    let ice=history.w*mix(1.,smoothstep(.015,.035,depth),local);
     let shoal=smoothstep(0.0,0.24,depth)*(1.0-ice*0.95);
     let horizontal=shoal*0.58*(1.-.8*local)*(a.yz+b.yz+c.yz*0.4);
     let world=(u.model*vec4(position.x+horizontal.x,0.,position.z+horizontal.y,1.)).xz;

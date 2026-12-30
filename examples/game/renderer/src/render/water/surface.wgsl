@@ -153,7 +153,8 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let local=surface.uv1.x;
     let signed_depth=surface.color.r+stage.x;let sea=surface.color.g;let flow=surface.color.b;
     let history=shore_sample(surface.uv);
-    let cold=clamp(history.w,0.,1.)*(1.-local);let ice=sea_floes(p,cold,pixel);let rain=clamp(shore_rain(surface.uv),0.,1.);
+    let local_depth=surface.color.r+surface.position.y-climate.ground.w;
+    let cold=clamp(history.w,0.,1.)*mix(1.,smoothstep(.015,.035,local_depth),local);let ice=sea_floes(p,cold,pixel);let rain=clamp(shore_rain(surface.uv),0.,1.);
     let wind=clamp(climate.field.y,0.,1.);let daylight=clamp(climate.field.w,0.,1.);
     let eye=normalize(u.camera.xyz-surface.position);
     let distance=length(surface.view_position);
@@ -166,7 +167,7 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let wave_height=(a.displacement.x+b.displacement.x+0.40*c.displacement.x+hull.height)*smoothstep(0.,0.24,signed_depth);
     let wave=(wave_height*(1.-cold*.95)+(swash+contact.x)*(1.-cold))*(1.-cold*.8);
     let tide_depth=select(signed_depth+wave,max(signed_depth+wave,history.z),history.z>0.001);
-    let depth=select(tide_depth,surface.color.r+surface.position.y-climate.ground.w,local>0.);
+    let depth=select(tide_depth,local_depth,local>0.);
     let wade=max(0.0,depth);
     let rush=surface.uv1.y*detail*smoothstep(.003,.08,wade);
     if wade==0. || hull.exclusion==1. {return vec4(0.);}

@@ -23,8 +23,15 @@ fn fx_life(id:f32,hot:bool)->f32{
     return max(.001,mix(range.x,range.y,fx_hash(vec3f(id,u.custom[0].z,3.7))));
 }
 
+// Stay slightly clear of the solid ceiling so a camera inside the
+// volume can see its clipped cap through the opaque depth test.
+fn fx_roof()->f32 {return u.custom[6].x-u.custom[6].y-.01;}
+
 fn deform(p:vec3f,n:vec3f,uv:vec2f)->vec3f{
     let fx=u.custom[0];
+    if fx.x==2. && u.custom[6].x>0. {
+        return vec3f(p.x,min(p.y,fx_roof()/max(.001,length(u.model[1].xyz))),p.z);
+    }
     if fx.x!=6. {return p;}
     let counts=u.custom[1];
     let cold=u.custom[2];
@@ -71,16 +78,40 @@ fn fx_volume(s:VertexOut,cloud:bool)->vec4f{
     let eye=(u.camera.xyz-origin)/max(.001,size);
     let ray=normalize(s.position-u.camera.xyz);
     let p=(s.position-origin)/max(.001,size);
-    let inside=length(eye)<=1.;
-    if !inside && dot(p,ray)>.001 {discard;}
-    let roof=u.custom[6].x-u.custom[6].y;
-    if !cloud && u.custom[6].x>0. && p.y*size>roof {discard;}
+    let capped=!cloud && u.custom[6].x>0.;
+    let roof=fx_roof()/max(.001,size);
+    let inside=length(eye)<=1. && (!capped || eye.y<=roof);
     let mid=eye-ray*dot(ray,eye);
     let r=length(mid);
     let thickness=sqrt(max(0.,1.-r*r));
+    var entry=select(mid-ray*thickness,eye,inside);
+    var exit=select(mid+ray*thickness,p,inside);
+    var share=1.;
+    if capped {
+        // Intersect the spherical ray interval with the half-space below
+        // the cap. From inside the camera is the start, even looking up.
+        let center=-dot(ray,eye);
+        let first=max(0.,center-thickness);
+        let last=center+thickness;
+        var begin=first;
+        var end=last;
+        if abs(ray.y)<.00001 {
+            if eye.y>roof {discard;}
+        } else {
+            let cut=(roof-eye.y)/ray.y;
+            if ray.y>0. {end=min(end,cut);} else {begin=max(begin,cut);}
+        }
+        if end<=begin {discard;}
+        // Only the near proxy surface contributes for an outside eye.
+        // A flattened cap need not have a radial surface normal.
+        if !inside && dot(p-eye,ray)>.5*(begin+end) {discard;}
+        entry=eye+ray*begin;
+        exit=eye+ray*end;
+        share=clamp((end-begin)/max(.0001,last-first),0.,1.);
+    } else if !inside && dot(p,ray)>.001 {discard;}
     // A grazing ray traverses less soot. Without the path length,
     // the enclosure of an airburst leaves a hard circular edge.
-    let path=select(smoothstep(0.,.79,thickness),1.,cloud || inside);
+    let path=select(smoothstep(0.,.79,thickness),1.,cloud || inside)*share;
     let core=select(.47,.819,cloud);
     let slide=select(vec3f(.54,-2.79,.23),vec3f(.055,-.225,-.031),cloud)*age;
     var density=0.;
@@ -90,7 +121,7 @@ fn fx_volume(s:VertexOut,cloud:bool)->vec4f{
     // cloud space so rotation, recoil and zoom do not slide the pattern.
     for(var j=0u;j<4u;j++){
         let sample_at=(f32(j)+.5)*.25;
-        let q=select(mid+ray*thickness*(sample_at*2.-1.),mix(eye,p,sample_at),inside);
+        let q=mix(entry,exit,sample_at);
         // The core expands while the outer folds turn back up its sides.
         // Neither the curl nor the turbulence affects gameplay smoke.
         var cell=q*vec3f(3.7,3.1,3.7)+slide+seed*.39;
@@ -126,7 +157,7 @@ fn fx_volume(s:VertexOut,cloud:bool)->vec4f{
     var color=mix(vec3f(.155,.20,.222),vec3f(.79,.831,.791),lighting);
     // Only gameplay smoke must remain opaque across its sight blocker.
     var alpha=select(density,max(density,1.-smoothstep(core,core+.093,r)),cloud);
-    if inside {alpha=max(.96,density);color+=vec3f(.061,.074,.078);}
+    if inside {alpha=max(.96*share,density);color+=vec3f(.061,.074,.078);}
     if cloud && !inside {
         // The cloud is centred a metre above the burst. Fade the thin
         // outer skirt where the front of the proxy meets the floor.

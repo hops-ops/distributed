@@ -78,7 +78,7 @@ type Options = {
 	audio?: HTMLInputElement;
 	canvas: HTMLCanvasElement;
 	effect: Effect;
-	debris(zone: string, at: Vec3): number | void;
+	debris(zone: string, at: Vec3, strength: 0 | 1): number | void;
 	playersReady(): boolean;
 	paused(): boolean;
 	reduced(): boolean;
@@ -208,9 +208,9 @@ export function fieldArms(o: Options) {
 		sound,
 		effect: o.effect,
 		reduceFlashes,
-		blast(zone, at) {
+		blast(zone, at, strength) {
 			perf.first('blast');
-			if (!reduceFlashes()) return o.debris(zone, at);
+			return o.debris(zone, at, strength);
 		},
 		hit(damage, head, down) {
 			if (!id) return;

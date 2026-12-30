@@ -1116,12 +1116,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	let riding = false;
 	const arms = fieldArms({
 		pit, canvas, signal, params: airfield ? new URLSearchParams() : params,
-		debris(zone, at) {
+		debris(zone, at, strength) {
 			// The arms clock reaches the fuse after ground.draw has applied
 			// this tick's cuts. Reuse the exposed surface without playing a
 			// second detonation sound or adding another camera kick.
 			const room = parseRoom(zone);
-			if (room && !remounting && !stopped) return view.blast(...room, ...at, 1);
+			if (room && !remounting && !stopped) return view.blast(...room, ...at, strength);
 		},
 		travel: !airfield && (!host || !!host.training), view: () => view, effect, playersReady,
 		sound: field?.sound ?? new HabitatSound(signal),

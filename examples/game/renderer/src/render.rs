@@ -1736,8 +1736,7 @@ impl RoomChunk {
         use game_sim::mobpit::living;
         move |x, y| {
             let bed = self.ground()(x, y);
-            let ice = !self.living.broken([x, y])
-                && living::ice_thickness(&self.context, [x, y], seconds) > 0.;
+            let ice = life::ice_solid(self, [x, y], seconds);
             living::ice_support(bed, self.stage([x, y]), ice).unwrap_or(bed)
         }
     }
@@ -5313,6 +5312,7 @@ impl Inner {
                         room.living.field,
                         room.living.cracks,
                         self.clock.seconds,
+                        &room.dry,
                     );
                 }
                 if let Some(reef) = &mut room.reef {

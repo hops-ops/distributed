@@ -127,9 +127,13 @@ export function splitBanks(surface: Surface, slab: ReturnType<typeof excavation>
 	return { grid, bank };
 }
 
+function sameShelves(a: Uint8Array, b: Uint8Array): boolean {
+	return a === b || (a.length === b.length && a.every((s, i) => s === b[i]));
+}
+
 function sameSurface(a: EarthSurvey, b: EarthSurvey): boolean {
 	return a.layer === b.layer && a.layers.length === b.layers.length && a.roofs.length === b.roofs.length &&
-		a.shelves.length === b.shelves.length && a.shelves.every((s, i) => s === b.shelves[i]) &&
+		sameShelves(a.shelves, b.shelves) &&
 		a.layers.every((d, i) => d === b.layers[i]) && a.roofs.every((r, i) => {
 			const t = b.roofs[i]!;
 			return r.post === t.post && r.base === t.base && r.top === t.top && r.quarters === t.quarters;
@@ -228,13 +232,17 @@ export class FallbackGround {
 		return true;
 	}
 
-	wet(bytes: Uint8Array) {
+	wet(bytes: Uint8Array, readShelves?: (cuts: Uint8Array) => Uint8Array) {
 		const before = this.#pools;
 		const levels = poolLevels(bytes, this.original.heights.length);
 		this.#pools = levels;
-		// A breach next door can activate a pond with no local blast. Only
-		// the water batch needs new indices when its footprint changes.
-		if (before.size !== levels.size || !samePosts(before, levels)) {
+		// A pool can change floors under an intact deck without an edit.
+		// Only a room with low slabs needs the predictor's support sample.
+		const shelves = this.cuts && this.#survey.shelves.length && readShelves
+			? readShelves(this.cuts) : this.#survey.shelves;
+		const moved = !sameShelves(this.#survey.shelves, shelves);
+		if (moved) this.#survey = { ...this.#survey, shelves };
+		if (moved || before.size !== levels.size || !samePosts(before, levels)) {
 			this.#slab = excavation(this.original, this.#survey, levels);
 			this.#buildWater(visibleTerrain(this.#slab.shore));
 		} else if (this.#waterMesh) this.#water.fill(this.#waterMesh, levels);

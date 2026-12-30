@@ -24,6 +24,12 @@ pub(crate) fn water_depth(ground: f32) -> f32 {
     }
 }
 
+/// Pool packets can carry heads from bedrock up to zero metres. Keep that
+/// entire range in the grid sheet's bounds even when the pool is still dry.
+pub(crate) fn pool_height_margin() -> f64 {
+    -f64::from(BASIN.level())
+}
+
 /// Vertex heads for a moving shoreline, in biased millimetres. The outer
 /// row belongs to the next room. Zero leaves a vertex on the tidal sheet.
 /// A dry corner should sit below both the bed and the adjacent water.
@@ -419,6 +425,54 @@ pub(crate) fn shore_field(
 mod tests {
     use super::*;
     use game_sim::mobpit::{pit_room, terrain, DEFAULT_SEED};
+
+    #[test]
+    fn pool_bounds_cover_the_highest_supported_head() {
+        use game_sim::mobpit::earth::Pools;
+        let packet = [0, 0, 1, 0, 0];
+        let pools = Pools::unpack(&packet).unwrap();
+        let top = pools.posts().next().unwrap().1.unwrap();
+        assert_eq!(
+            f64::from(BASIN.level()) + pool_height_margin(),
+            f64::from(top)
+        );
+        assert!(Pools::unpack(&[0, 0, 1, 1, 0]).is_none());
+    }
+
+    #[test]
+    fn a_drained_roof_corner_uses_the_slab_top_when_meeting_its_wet_neighbour() {
+        use game_sim::mobpit::earth::{DryCuts, Excavation, Pools};
+        let mut field = RoomTerrain {
+            min_x: -22.,
+            min_y: -22.,
+            cell: 0.5,
+            nx: 89,
+            ny: 89,
+            heights: vec![0.; 89 * 89],
+        };
+        let p = 44 * 89 + 44;
+        field.heights[p] = -0.9;
+        field.heights[p + 1] = -1.;
+        // A 36-layer drive under a two-layer roof at each post.
+        let mut cuts = vec![254, 255];
+        cuts.extend((p as u16).to_le_bytes());
+        cuts.extend([2, 0x80 | 36, 0x82, 0, 0x80 | 36, 0x82, 0]);
+        let cuts = Excavation::unpack(&cuts).unwrap();
+        let terrain = cuts.surface(&field);
+        let mut dry = DryCuts::survey(&cuts, &field.heights);
+        let mut packet = Vec::from((p as u16).to_le_bytes());
+        packet.push(2);
+        packet.extend(i16::MIN.to_le_bytes());
+        packet.extend((-950i16).to_le_bytes());
+        dry.set_pools(Pools::unpack(&packet).unwrap());
+        let bed = dry.water_bed(&terrain);
+        let levels = pool_heights(&bed, dry.pools());
+        let centre = 40 * 81 + 40;
+        assert!(terrain.heights[p] < -4.);
+        assert!((bed.heights[p] + 0.9).abs() < 0.001);
+        assert_eq!(levels[centre], 16384 - 950);
+        assert_eq!(levels[centre + 1], 16384 - 950);
+    }
 
     #[test]
     fn a_draining_bank_keeps_whole_triangles_and_meets_the_new_waterline() {

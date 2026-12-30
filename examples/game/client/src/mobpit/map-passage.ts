@@ -132,6 +132,16 @@ function section({ heights, rims, surface, roofs }: Section, top: number, bottom
 		}
 		start = end;
 	}
+	// Water resting on a deck has its own shallow cross-section. Do not
+	// fill all the space from the pool's head down to the tunnel floor.
+	for (const [i, first] of roofs) for (const deck of [first, ...(first.below ?? [])]) {
+		const a = surface[i]?.above, b = surface[i + 1]?.above;
+		const ha = a?.bed === deck.top ? a.level : deck.top;
+		const hb = b?.bed === deck.top ? b.level : deck.top;
+		if (ha <= deck.top && hb <= deck.top) continue;
+		layers += `<path d="M${x(i)} ${up(ha)} L${x(i + 1)} ${up(hb)} V${up(deck.top)} H${x(i)}Z" fill="#238898"/>
+			<path d="M${x(i)} ${up(ha)} L${x(i + 1)} ${up(hb)}" fill="none" stroke="#82ead9" stroke-width="1.5"/>`;
+	}
 	layers += slabs;
 	const centre = heights[Math.floor(heights.length / 2)];
 	if (centre != null) {
@@ -145,7 +155,7 @@ function section({ heights, rims, surface, roofs }: Section, top: number, bottom
 export function drawPassage(target: HTMLElement, gate: Passage, profile: Profile, cut = 0) {
 	const { water, along, across, ice } = profile;
 	const sample = [...along.heights, ...across.heights, ...along.rims.values(), ...across.rims.values()].filter(h => h !== null);
-	const surfaceLevels = [...along.surface, ...across.surface].map(s => s.level);
+	const surfaceLevels = [...along.surface, ...across.surface].flatMap(s => s.above ? [s.level, s.above.level] : [s.level]);
 	const tops = [...along.roofs.values(), ...across.roofs.values()].map(r => r.top);
 	const top = Math.max(0, ...surfaceLevels, ...sample, ...tops);
 	const bottom = Math.min(Math.min(...surfaceLevels) - 0.1, ...sample);
@@ -167,6 +177,8 @@ export function drawPassage(target: HTMLElement, gate: Passage, profile: Profile
 			heading = roof.below ? `${roof.below.length + 1} passages` : 'Tunnel';
 			detail = `${(lowest.base - bed).toFixed(2)} m clear · ${(lowest.top - lowest.base).toFixed(2)} m roof`;
 			if (depth) detail += ` · ${depth} cm water`;
+			const above = along.surface[middle]?.above;
+			if (above && above.level > above.bed) detail += ' · Water above';
 		}
 	}
 	target.innerHTML = `<div class="chart-summary"><strong>${heading}</strong>${detail}</div>

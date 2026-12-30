@@ -38,7 +38,8 @@ export type FeedbackOptions = {
 	effect: Effect;
 	reduceFlashes(): boolean;
 	hit(damage: number, head: boolean, down: boolean): void;
-	blast(zone: string, at: Vec3): number | void;
+	/** Zero strength samples the local water surface without raising debris. */
+	blast(zone: string, at: Vec3, strength: 0 | 1): number | void;
 	knock(strength: number, angle: number): void;
 	hurt(bearing: number): void;
 };
@@ -342,7 +343,7 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 					const p: Vec3 = [g.burst.at[0] + x, g.burst.at[1] + y, g.burst.at[2]];
 					placed(g.kind === SMOKE ? 'hiss' : 'blast', p);
 					if (g.kind !== SMOKE) {
-						const level = blast(zone, g.burst.at);
+						const level = blast(zone, g.burst.at, reduceFlashes() ? 0 : 1);
 						const d = feels(g.by).suppress ? distance(p, ear) : Infinity;
 						if (d < 15) suppression.round({ strike: d });
 						if (d < 10) knock(1.5 * (1 - d / 10), yaw - Math.atan2(p[1] - ear[1], p[0] - ear[0]));

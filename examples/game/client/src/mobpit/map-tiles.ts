@@ -1,6 +1,6 @@
 import { PIT_WORLD, createMobpitPures, type MobpitPures, type PitRoomContext, type StormChart, type StormQuery, type DryFuel } from '#mobpit';
 import { MAP_TILE_SIZE, atlasName, chartRoom, rasterTopography, surveyPoint, surveyableRoom, type RoomGuide } from './map-topography.ts';
-import { landmarks, owner, rasterKey, roomKey, waterReading, type Burn, type Landmark, type RoomSurvey } from './map-survey.ts';
+import { landmarks, owner, rasterKey, roomKey, sameSurvey, waterReading, type Burn, type Landmark, type RoomSurvey } from './map-survey.ts';
 
 const keyOf = ({ seed, x, y }: PitRoomContext) => `${seed}:${x}:${y}`;
 // The maximum zoom shows at most 13 × 13 rooms. The excess entries permit
@@ -33,7 +33,6 @@ export class TerrainMap {
 	private live = new Map<string, RoomSurvey>();
 	private sites: Landmark[] = [];
 	private burns: Burn[] = [];
-	private fingerprint = '';
 	private revision = 0;
 	private rasters = 0;
 	private worker?: Worker;
@@ -137,10 +136,16 @@ export class TerrainMap {
 			return survey;
 		});
 		this.burns.sort((a, b) => a.heat - b.heat);
-		const fingerprint = JSON.stringify(water);
-		if (fingerprint === this.fingerprint) return;
-		this.fingerprint = fingerprint;
-		this.live = new Map(water.map(survey => [roomKey(survey.x, survey.y), survey]));
+		const next = new Map(water.map(survey => [roomKey(survey.x, survey.y), survey]));
+		if (next.size === this.live.size && [...next].every(([key, survey]) => {
+			const current = this.live.get(key);
+			return current !== undefined && sameSurvey(current, survey);
+		})) return;
+		if (next.size !== this.live.size || [...next].some(([key, survey]) => {
+			const current = this.live.get(key);
+			return !current || rasterKey(current) !== rasterKey(survey);
+		})) this.rasters++;
+		this.live = next;
 		this.sites = landmarks(water);
 		this.revision++;
 		for (const [key, work] of this.liveQueue) {
@@ -151,7 +156,7 @@ export class TerrainMap {
 	get surveyVersion() { return this.revision; }
 	/** A survey can switch a room back to its base chart immediately.
 	 * A worker can finish painting the new water or terrain later. */
-	get rasterVersion() { return this.revision + this.rasters; }
+	get rasterVersion() { return this.rasters; }
 	get liveSites(): readonly Landmark[] { return this.sites; }
 	get liveBurns(): readonly Burn[] { return this.burns; }
 	get hasSurvey() { return this.live.size > 0; }
@@ -169,7 +174,10 @@ export class TerrainMap {
 		if (live?.earth) {
 			const tile = this.tiles.get(keyOf({ seed, x, y }));
 			const point = tile && surveyPoint(tile.bed, wx - x*SIZE, wy - y*SIZE, live.earth);
-			if (point?.water !== undefined) return { level: point.water, ice: reading.ice && point.water >= reading.level - 0.05, live: true };
+			if (point?.water !== undefined) return {
+				level: point.water, ice: !point.dry && reading.ice && point.water - point.height > 0.035,
+				live: true, ...(point.above ? { above: point.above } : {})
+			};
 			if (point?.dry) return { level: Math.min(reading.level, point.height), ice: false, live: true };
 		}
 		return reading;

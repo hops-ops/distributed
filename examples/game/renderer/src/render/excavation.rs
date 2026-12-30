@@ -114,7 +114,8 @@ impl PitRenderer {
     }
 
     /// Transient effects are sent separately from the persistent edit so
-    /// crossing a room boundary never replays an explosion.
+    /// crossing a room boundary never replays an explosion. A zero-strength
+    /// query still classifies the hit for players who turn flashes off.
     #[wasm_bindgen(js_name = blast)]
     pub fn blast(
         &self,
@@ -144,7 +145,7 @@ impl PitRenderer {
         let Some(env) = inner.environment.as_mut() else {
             return Ok(spray);
         };
-        if inner.clock.reduced {
+        if inner.clock.reduced || times <= 0. {
             return Ok(spray);
         }
         let submerged = spray.is_some();
@@ -390,12 +391,11 @@ impl RoomChunk {
         grid: Option<&water::Grid>,
         pools: Pools,
     ) -> Result<(), String> {
-        // An incoming spill can recruit a natural pond in a room whose
-        // bed has never changed. Only that transition needs new water
-        // indices. Free surface motion stays in the existing vertex buffer.
-        let rebuild = !self.dry.pools().same_footprint(&pools);
-        self.dry.set_pools(pools);
-        if rebuild {
+        // Rebuild the clipped sheet when a spill recruits new posts or
+        // changes the supporting deck. Ordinary ripples keep the buffer.
+        let new_posts = !self.dry.pools().same_footprint(&pools);
+        let new_bed = self.dry.set_pools(pools);
+        if new_posts || new_bed {
             self.refresh_water(gpu, env, grid)?;
         }
         Ok(())

@@ -9,7 +9,7 @@ fn shade(s:VertexOut,base:vec4f)->vec4f {
     let depth=max(s.color.r+s.position.y-climate.ground.w,history.z*(1.-local));
     let hull=sea_hulls(s.position.xz);
     if s.color.r <= -.38 || depth<=0. || hull.exclusion==1. {return vec4f(0.);}
-    let ice=smoothstep(.04,.85,history.w)*(1.-local);
+    let ice=smoothstep(.04,.85,history.w)*mix(1.,smoothstep(.015,.035,depth),local);
     let t=contact_grid[0].x;
     let rush=s.uv1.y*smoothstep(.003,.08,depth);
     let eddy=inlet(uv,t,rush);

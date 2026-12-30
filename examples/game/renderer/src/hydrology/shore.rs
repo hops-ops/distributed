@@ -10,6 +10,7 @@ use distributed_game_world::water::{
 };
 use game_sim::mobpit::{
     drainage::BASIN,
+    earth::{DryCuts, Pools, BEDROCK},
     living::{self, CurrentSite, IceSite},
 };
 use std::{collections::HashSet, ops::Range};
@@ -136,6 +137,8 @@ struct RoomShore {
     broken: u64,
     support: Vec<u8>,
     thermal: Vec<u8>,
+    local_ice: Vec<Option<u8>>,
+    pool_sample: Pools,
     ice_sites: Vec<IceSite>,
     coldest: IceSite,
     ice_reference: (f32, WaterField),
@@ -146,6 +149,53 @@ struct RoomShore {
 }
 
 impl RoomShore {
+    /// Local pool heads are sampled only after a water observation or on
+    /// the authority's quarter-second weather cadence. Natural rooms keep
+    /// the existing sparse regional ice update and allocate no local grid.
+    fn update_pool_ice(&mut self, dry: &DryCuts, line: f32, quarter_changed: bool) -> u64 {
+        let pools = dry.pools();
+        if pools.is_empty() {
+            if self.local_ice.is_empty() {
+                return 0;
+            }
+            self.local_ice.clear();
+            self.pool_sample = Pools::default();
+            return u64::MAX;
+        }
+        if !quarter_changed && self.pool_sample.same_observation(pools) {
+            return 0;
+        }
+        self.pool_sample = pools.clone();
+        self.local_ice.resize(SHORE_CELLS, None);
+        let mut changed = 0;
+        for (i, value) in self.local_ice.iter_mut().enumerate() {
+            let cover = dry.local_level(sample_at(i)).map(|level| {
+                if level < BEDROCK {
+                    0
+                } else {
+                    self.ice_sites[i].cover(line, level)
+                }
+            });
+            if *value != cover {
+                *value = cover;
+                changed |= cell_bit(i);
+            }
+        }
+        changed
+    }
+
+    fn ice_byte(&self, i: usize) -> u8 {
+        if self.broken & cell_bit(i) != 0 {
+            0
+        } else {
+            self.local_ice
+                .get(i)
+                .copied()
+                .flatten()
+                .unwrap_or_else(|| self.support[i].max(self.thermal[i]))
+        }
+    }
+
     /// Rebuild the visual cover on its staggered cadence. Between those
     /// surveys check only the sites close enough to cross the shared solid
     /// threshold. The checked prefix never shrinks until the next rebuild,
@@ -479,6 +529,8 @@ impl ShoreAtlas {
             broken: 0,
             support: vec![0; SHORE_CELLS],
             thermal: vec![0; SHORE_CELLS],
+            local_ice: Vec::new(),
+            pool_sample: Pools::default(),
             ice_sites,
             coldest,
             ice_reference: (f32::NAN, WaterField([0.; 4])),
@@ -501,6 +553,7 @@ impl ShoreAtlas {
         field: WaterField,
         cracks: u64,
         seconds: f64,
+        dry: &DryCuts,
     ) {
         let key = Self::key(ctx);
         let index = 4 * key;
@@ -567,18 +620,16 @@ impl ShoreAtlas {
         if refreshed {
             room.epoch = epoch;
         }
+        let line = living::ice_line(ctx.seed, survey_time);
         if refreshed || quarter_changed {
-            changed |= room.update_ice(living::ice_line(ctx.seed, survey_time), field, refreshed);
+            changed |= room.update_ice(line, field, refreshed);
         }
+        changed |= room.update_pool_ice(dry, line, quarter_changed);
         if history {
             for (i, sample) in room.tile.samples().enumerate() {
                 let start = 4 * (SHORE_LOOKUP + slot * SHORE_CELLS + i);
                 let mut packed = pack(sample);
-                packed[3] = if cracks & cell_bit(i) != 0 {
-                    0
-                } else {
-                    room.support[i].max(room.thermal[i])
-                };
+                packed[3] = room.ice_byte(i);
                 self.bytes[start..start + 4].copy_from_slice(&packed);
             }
             self.dirty.tile(slot);
@@ -587,14 +638,9 @@ impl ShoreAtlas {
             // of the slower shore simulation. Thermal ice is retained in
             // a separate byte so thaw/crack changes can also restore it.
             let start = 4 * (SHORE_LOOKUP + slot * SHORE_CELLS);
-            for (i, (&support, &thermal)) in room.support.iter().zip(&room.thermal).enumerate() {
-                let bit = cell_bit(i);
-                if changed & bit != 0 {
-                    self.bytes[start + i * 4 + 3] = if cracks & bit != 0 {
-                        0
-                    } else {
-                        support.max(thermal)
-                    };
+            for i in 0..SHORE_CELLS {
+                if changed & cell_bit(i) != 0 {
+                    self.bytes[start + i * 4 + 3] = room.ice_byte(i);
                 }
             }
             self.dirty.tile(slot);
@@ -695,16 +741,11 @@ impl ShoreAtlas {
                 });
             }
             for (i, mut sample) in room.tile.samples().enumerate() {
-                let bit = cell_bit(i);
                 room.thermal[i] = (sample[3].min(0.28) * 255. + 0.5) as u8;
                 sample[3] = 0.;
                 let start = 4 * (SHORE_LOOKUP + slot * SHORE_CELLS + i);
                 let mut packed = pack(sample);
-                packed[3] = if room.broken & bit != 0 {
-                    0
-                } else {
-                    room.thermal[i].max(room.support[i])
-                };
+                packed[3] = room.ice_byte(i);
                 self.bytes[start..start + 4].copy_from_slice(&packed);
             }
         }
@@ -733,7 +774,7 @@ mod tests {
         let mut ground = terrain(&ctx);
         atlas.register(&ctx, &ground);
         let field = WaterField([BASIN.level() + 0.05; 4]);
-        atlas.observe(&ctx, field, 0x1234, 130.);
+        atlas.observe(&ctx, field, 0x1234, 130., &DryCuts::default());
         let header = atlas.bytes[..4 * SHORE_LOOKUP].to_vec();
         let current = atlas.rooms[0].as_ref().unwrap().current.clone();
         ground.heights.fill(-1.);
@@ -1037,7 +1078,13 @@ mod tests {
         let mut atlas = ShoreAtlas::new();
         atlas.register(&ctx, &ground);
         atlas.rooms[0].as_mut().unwrap().stagger = 0.;
-        atlas.observe(&ctx, WaterField([level; 4]), 0, seconds);
+        atlas.observe(
+            &ctx,
+            WaterField([level; 4]),
+            0,
+            seconds,
+            &DryCuts::default(),
+        );
         let room = atlas.rooms[0].as_ref().unwrap();
         let epoch = room.epoch;
         let reference = room.ice_reference;
@@ -1051,7 +1098,13 @@ mod tests {
         let start = 4 * (SHORE_LOOKUP + index);
         assert!(atlas.bytes[start + 3] >= 128);
 
-        atlas.observe(&ctx, WaterField([level + 0.01; 4]), 0, seconds + 0.25);
+        atlas.observe(
+            &ctx,
+            WaterField([level + 0.01; 4]),
+            0,
+            seconds + 0.25,
+            &DryCuts::default(),
+        );
         let room = atlas.rooms[0].as_ref().unwrap();
         assert_eq!(room.epoch, epoch);
         assert_eq!(room.ice_reference, reference);
@@ -1066,12 +1119,83 @@ mod tests {
         // The same prefix must continue to be checked if the runoff
         // recedes before the next full survey, including a threshold that
         // has already crossed in the opposite direction.
-        atlas.observe(&ctx, WaterField([level; 4]), 0, seconds + 0.5);
+        atlas.observe(
+            &ctx,
+            WaterField([level; 4]),
+            0,
+            seconds + 0.5,
+            &DryCuts::default(),
+        );
         let room = atlas.rooms[0].as_ref().unwrap();
         let actual = sites[index].cover(living::ice_line(ctx.seed, seconds + 0.5), level);
         assert_eq!(room.support[index] >= 128, actual >= 128);
         assert_eq!(atlas.bytes[start + 3] >= 128, actual >= 128);
     }
+    #[test]
+    fn local_pool_cover_follows_its_head_and_refreezes_when_the_crack_heals() {
+        use distributed_game_world::ecology::MAX_RISE;
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -9,
+            y: -16,
+        };
+        let ground = terrain(&ctx);
+        let sites: Vec<_> = (0..SHORE_CELLS)
+            .map(|i| IceSite::new(&ctx, sample_at(i)))
+            .collect();
+        let pond = -1.;
+        let regional = BASIN.level() + MAX_RISE;
+        let (seconds, i) = (0..1536)
+            .step_by(16)
+            .find_map(|t| {
+                let seconds = f64::from(t);
+                let line = living::ice_line(ctx.seed, seconds);
+                sites
+                    .iter()
+                    .enumerate()
+                    .find(|(i, site)| {
+                        i % SHORE_SIZE < SHORE_SIZE - 1
+                            && site.cover(line, pond) >= 128
+                            && site.cover(line, regional) < 128
+                    })
+                    .map(|(i, _)| (seconds, i))
+            })
+            .expect("a cold pond beside a thawed regional channel");
+        let [x, y] = sample_at(i).map(|p| ((p + 22.) * 2.) as usize);
+        let post = y * 89 + x;
+        let mut packet = Vec::from((post as u16).to_le_bytes());
+        packet.push(1);
+        packet.extend((-1000i16).to_le_bytes());
+        packet.extend(((post + 2) as u16).to_le_bytes());
+        packet.push(1);
+        packet.extend(i16::MIN.to_le_bytes());
+        let mut dry = DryCuts::default();
+        dry.set_pools(Pools::unpack(&packet).unwrap());
+        let mut atlas = ShoreAtlas::new();
+        atlas.register(&ctx, &ground);
+        let field = WaterField([regional; 4]);
+        let at = 4 * (SHORE_LOOKUP + i) + 3;
+        atlas.observe(&ctx, field, 0, seconds, &dry);
+        let frozen = sites[i].cover(living::ice_line(ctx.seed, seconds), pond);
+        assert_eq!(atlas.bytes[at], frozen);
+        assert_eq!(atlas.bytes[at + 4], 0, "dry corner cannot have ice");
+        atlas.observe(&ctx, field, cell_bit(i), seconds, &dry);
+        assert_eq!(atlas.bytes[at], 0);
+        atlas.observe(&ctx, field, 0, seconds, &dry);
+        assert_eq!(atlas.bytes[at], frozen);
+        atlas.advance(
+            0.1,
+            0.1,
+            SeaState::HARBOR,
+            FoamControls::default(),
+            &Impacts::default(),
+        );
+        assert_eq!(atlas.bytes[at], frozen);
+        assert_eq!(atlas.bytes[at + 4], 0);
+        atlas.observe(&ctx, field, 0, seconds, &DryCuts::default());
+        assert!(atlas.bytes[at] < 128);
+    }
+
     #[test]
     fn cached_shore_initializes_cracks_immediately_and_staggers_resident_ticks() {
         let centre = (-48..=48)
@@ -1099,7 +1223,7 @@ mod tests {
             }
         }
         let field = living::water_field(&centre, 100.);
-        atlas.observe(&centre, field, 0, 100.);
+        atlas.observe(&centre, field, 0, 100., &DryCuts::default());
         let slot = u32::from_le_bytes(
             atlas.bytes[4 * ShoreAtlas::key(&centre)..4 * ShoreAtlas::key(&centre) + 4]
                 .try_into()
@@ -1142,11 +1266,11 @@ mod tests {
         let before = atlas.bytes[start + frozen * 4 + 3];
         let bit = cell_bit(frozen);
         let previous = atlas.rooms[slot].as_ref().unwrap().last_step;
-        atlas.observe(&centre, field, bit, 100.);
+        atlas.observe(&centre, field, bit, 100., &DryCuts::default());
         assert_eq!(upload(&mut atlas, 0., 0.), SHORE_CELLS * 4);
         assert_eq!(atlas.rooms[slot].as_ref().unwrap().last_step, previous);
         assert_eq!(atlas.bytes[start + frozen * 4 + 3], 0);
-        atlas.observe(&centre, field, 0, 100.);
+        atlas.observe(&centre, field, 0, 100., &DryCuts::default());
         assert_eq!(atlas.bytes[start + frozen * 4 + 3], before);
         let mut total = 0;
         let mut maximum = 0;
@@ -1154,7 +1278,13 @@ mod tests {
             let previous: Vec<_> = atlas.rooms.iter().flatten().map(|r| r.last_step).collect();
             let t = frame as f32 / 60.;
             let now = 100. + f64::from(t);
-            atlas.observe(&centre, living::water_field(&centre, now), 0, now);
+            atlas.observe(
+                &centre,
+                living::water_field(&centre, now),
+                0,
+                now,
+                &DryCuts::default(),
+            );
             let bytes = upload(&mut atlas, 1. / 60., t);
             let changed = atlas
                 .rooms
@@ -1200,7 +1330,7 @@ mod tests {
         for room in [ctx, next] {
             let field = living::water_field(&room, seconds);
             atlas.register(&room, &terrain(&room));
-            atlas.observe(&room, field, 0, seconds);
+            atlas.observe(&room, field, 0, seconds, &DryCuts::default());
         }
         let packed = |slot: usize, i: usize| {
             let offset = 4 * (ROOM_HEADERS + slot * ROOM_HEADER + 8 + i);

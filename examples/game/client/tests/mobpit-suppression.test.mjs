@@ -241,14 +241,15 @@ test('the interpolated burst places one local spray or plume, smoke never throws
 	const life = new AbortController();
 	t.after(() => life.abort());
 	const events = new Map(), impacts = [], effects = [];
+	let reduced = false;
 	const fx = feedback({
 		pit: {
 			room: () => 'pit.3.0', hello: () => ({ entity: 8 }),
 			on(event, handler) { events.set(event, handler); },
 			pures: { loaded: () => false }
 		},
-		signal: life.signal, sound: { running: false }, knock() {}, reduceFlashes: () => false,
-		blast(zone, at) { impacts.push([zone, at]); return at[2] < -1 ? -0.6 : undefined; },
+		signal: life.signal, sound: { running: false }, knock() {}, reduceFlashes: () => reduced,
+		blast(zone, at, strength) { impacts.push([zone, at, strength]); return at[2] < -1 ? -0.6 : undefined; },
 		effect(points, _color, _radius, ms, _key, _normal, look) { effects.push({ points, ms, ...look }); }
 	});
 	const fire = (kind, z) => {
@@ -264,5 +265,15 @@ test('the interpolated burst places one local spray or plume, smoke never throws
 	assert.ok(effects.find(f => f.kind === 'blast').ms > 1000);
 	fire(SMOKE, 0);
 	assert.equal(effects.some(f => f.kind === 'blast' || f.kind === 'fragments'), false);
-	assert.deepEqual(impacts, [['pit.4.0', [-15, 2, -2]], ['pit.4.0', [-15, 2, 0]]]);
+	reduced = true;
+	fire(FRAG, -2);
+	assert.deepEqual(effects.find(f => f.kind === 'water').points, [[145, 2, -0.6]]);
+	assert.deepEqual(effects.find(f => f.kind === 'fragments').chips, IMPACT.water.chips);
+	assert.equal(effects.find(f => f.kind === 'fragments').sparks, 0);
+	fire(STICKY, 0);
+	assert.equal(effects.some(f => f.kind === 'blast'), false);
+	assert.deepEqual(impacts, [
+		['pit.4.0', [-15, 2, -2], 1], ['pit.4.0', [-15, 2, 0], 1],
+		['pit.4.0', [-15, 2, -2], 0], ['pit.4.0', [-15, 2, 0], 0]
+	]);
 });

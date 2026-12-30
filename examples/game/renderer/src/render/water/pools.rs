@@ -113,7 +113,8 @@ impl PoolAtlas {
                 continue;
             }
             tile.sample = sample.clone();
-            let data = tile.frame(&room.terrain, time);
+            let bed = room.dry.water_bed(&room.terrain);
+            let data = tile.frame(&bed, time);
             write(LOOKUP + slot * WORDS, &data)?;
         }
         Ok(())

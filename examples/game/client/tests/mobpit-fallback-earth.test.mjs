@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData.js';
+import { NullEngine } from '@babylonjs/core/Engines/nullEngine.js';
+import { Scene } from '@babylonjs/core/scene.js';
+import { TransformNode } from '@babylonjs/core/Meshes/transformNode.js';
 import { PIT_WORLD } from '#mobpit';
-import { changesWater, excavation, roofGeometry, splitBanks } from '../src/mobpit/fallback-earth.ts';
+import { changesWater, excavation, FallbackGround, roofGeometry, splitBanks } from '../src/mobpit/fallback-earth.ts';
 import { waterGeometry } from '../src/mobpit/fallback-water.ts';
 import { visibleTerrain } from '../src/mobpit/presentation.ts';
 
@@ -28,6 +31,33 @@ test('a pond clips against the slab over the tunnel and falls to the floor only 
 	const broken = excavation(original, survey(-50), pool);
 	assert.equal(broken.shore.heights[12], -5);
 	assert.ok(changesWater(intact.shore, broken.shore));
+});
+
+test('a pool can change decks without replacing the Babylon terrain', t => {
+	const engine = new NullEngine();
+	t.after(() => engine.dispose());
+	const scene = new Scene(engine);
+	const root = new TransformNode('room', scene);
+	let builds = 0;
+	const ground = new FallbackGround('floor', [0, 0], root, original, null, null,
+		{ mesh() { builds++; } });
+	const cut = survey(-50);
+	cut.shelves = new Uint8Array(2 * cut.layers.length);
+	cut.shelves.set([25, 40], 2 * 12);
+	const level = mm => Uint8Array.of(12, 0, 1, mm & 255, mm >> 8);
+	ground.recut(Uint8Array.of(1), cut, level(-480));
+	const start = builds, rock = scene.getMeshByName('floor-bank');
+	assert.ok(rock);
+	assert.equal(ground.waterLevel(0, 0, -5), -Infinity);
+	ground.wet(level(-490), () => cut.shelves.slice());
+	assert.equal(builds, start);
+	ground.wet(level(-3400), () => new Uint8Array(cut.shelves.length));
+	assert.equal(ground.waterLevel(0, 0, -5), -3.4);
+	assert.equal(builds, start + 1);
+	assert.equal(scene.getMeshByName('floor-bank'), rock);
+	ground.wet(level(-480), () => cut.shelves);
+	assert.equal(ground.waterLevel(0, 0, -5), -Infinity);
+	assert.equal(builds, start + 2);
 });
 
 test('a sealed blast and a flooded one have identical rock and different water', () => {

@@ -319,6 +319,21 @@ impl RoomLife {
     }
 }
 
+/// The frozen surface can follow the regional field or the head of an
+/// excavated pond. A dry activated post never supports ice.
+pub(super) fn ice_solid(room: &RoomChunk, p: [f32; 2], seconds: f64) -> bool {
+    !room.living.broken(p)
+        && room.dry.local_level(p).map_or_else(
+            || living::ice_thickness(&room.context, p, seconds) > 0.,
+            |level| {
+                level >= game_sim::mobpit::earth::BEDROCK
+                    && living::IceSite::new(&room.context, p)
+                        .fraction(living::ice_line(room.context.seed, seconds), level)
+                        >= living::SOLID_COVER
+            },
+        )
+}
+
 /// Use the already streamed terrain when available. The broad regional
 /// survey gives a conservative contact for a cold room beyond the window.
 fn vortex_surface(
@@ -331,9 +346,7 @@ fn vortex_surface(
     if let Some(room) = rooms.get(&key) {
         let bed = room.terrain.surface(p[0], p[1]).map_or(0., |s| s.0);
         let level = room.stage(p);
-        let frozen = level - bed > 0.035
-            && !room.living.broken(p)
-            && living::ice_thickness(&room.context, p, seconds) > 0.;
+        let frozen = level - bed > 0.035 && ice_solid(room, p, seconds);
         return Contact::surface(bed, level, frozen);
     }
     let water = game_sim::mobpit::drainage::survey(seed, key, p[0], p[1]);
@@ -543,14 +556,17 @@ impl Clock {
         ];
         let bed = room.living.support(&room.terrain, p[0], p[1])?;
         let ctx = &room.context;
-        let mut contact = living::WaterContact::at(
+        if room.dry.below_pool(p, eye.y as f32) {
+            return None;
+        }
+        let contact = living::WaterContact::at_level(
             ctx,
             room.living.field,
             self.seconds,
             p,
             room.living.broken(p),
+            room.dry.local_level(p),
         );
-        contact.level = room.dry.level_at_feet(p, eye.y as f32, contact.level);
         if bed >= contact.level || (eye.y as f32) < bed - 0.25 {
             return None;
         }
@@ -1015,8 +1031,7 @@ impl Clock {
             let ice = (0..living::ICE_RES.pow(2))
                 .map(|i| {
                     let p = living::ice_center(i);
-                    let solid = !life.broken(p)
-                        && living::ice_thickness(&room.context, p, self.seconds) > 0.;
+                    let solid = ice_solid(room, p, self.seconds);
                     if solid {
                         '1'
                     } else {
