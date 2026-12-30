@@ -491,3 +491,48 @@ async fn a_read_past_the_last_form_misses_nothing() {
         }
     }
 }
+
+/// Conditions on related rows that a read must not mix up or lose: two of one
+/// form with different values, the join row of a many-to-many condition, and a
+/// condition nested in one no index answers, on a table the read also selects.
+#[tokio::test]
+async fn each_relationship_condition_is_watched() {
+    let first = || {
+        vec![
+            post("p1", "ann", "first"),
+            post("p2", "ben", "first"),
+            comment("c1", "p1", "u", false, "x"),
+            comment("c2", "p2", "u", false, "x"),
+            tag("t1", "one"),
+            tagged("p1", "t1"),
+            tagged("later", "t1"),
+        ]
+    };
+    let either = "{ comments(where: {_or: [{post: {owner_id: {_eq: \"cat\"}}}, \
+                  {post: {owner_id: {_eq: \"dan\"}}}]}) { body } }";
+    let with_tag = "{ posts(where: {tags: {tag_id: {_eq: \"t1\"}}}) { title } }";
+    let nested = "{ comments(where: {post: {title: {_eq: \"first\"}, \
+                  members: {user_id: {_eq: \"zed\"}}}}) \
+                  { body post { members { member_id } } } }";
+    let cases = [
+        (either, vec![post("p1", "cat", "first")]),
+        (either, vec![post("p2", "dan", "first")]),
+        (with_tag, vec![delete(tagged("p1", "t1"))]),
+        (with_tag, vec![tagged("p2", "t1")]),
+        (with_tag, vec![post("later", "ann", "first")]),
+        (with_tag, vec![delete(tag("t1", "one"))]),
+        (nested, vec![member("m", "p1", "zed")]),
+    ];
+    for (selection, commit) in cases {
+        let (store, engine) = database().await;
+        save(&store, first()).await;
+        let mut reader = Reader::open(&engine, session("admin", "ann", 0), selection).await;
+        let before = reader.shows.clone();
+        let written = format!("{commit:?}");
+        settle(&engine, 1, save(&store, commit)).await;
+        while reader.frame() {}
+        let now = reader.query(&engine).await;
+        assert_ne!(before, now, "{selection} after {written}");
+        assert_eq!(reader.shows, now, "{selection} after {written}");
+    }
+}
