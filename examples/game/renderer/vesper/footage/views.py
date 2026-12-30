@@ -17,8 +17,8 @@ import numpy as np
 
 # Parts that may lend each other colour, by the names of their meshes: the head's
 # skin with what grows on or sits in it, the hair, and each garment with its trim.
-MATERIALS = ("Face|Eyes|Mouth|Beard", "Windswept", "coat_", "Liner", "Jeans", "T-shirt", "Sneakers")
-SKIN, HAIR, JACKET, VEST, JEANS, TEE, SHOES = range(1, len(MATERIALS) + 1)
+MATERIALS = ("Face|Eyes|Mouth|Beard", "Windswept", "coat_", "Liner", "Jeans")
+SKIN, HAIR = 1, 2
 # The trunk ends and the raised arms begin this far from the middle, in metres.
 ARM = 0.25
 

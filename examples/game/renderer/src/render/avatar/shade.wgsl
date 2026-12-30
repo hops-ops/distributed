@@ -159,14 +159,6 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             let depth=1.-.29*(1.-smoothstep(.0,.18,s.uv.y));
             let value=mix(shade,.62+shade*.36,.35);
             color=tint*value*depth*exp(vesper_strands*1.06);
-            // A photographed haircut has its own strands, too fine to see across the pit. Its
-            // linear .5 is the dye.
-            if EMISSIVE_MAP && u.custom[7].y>0. {
-                let hair=vesper_crown(s);
-                let strand=clamp(log(max(hair.x,.02)/max(hair.y,.02)),-1.2,1.2);
-                vesper_strands=mix(vesper_strands,strand,hair.z);
-                color=mix(color,tint*2.*hair.x,hair.z);
-            }
         } else if kind==7. || pigment.w==5. {
             let edge=smoothstep(.12,.78,s.color.r);
             color=mix(tint*clamp(shade,.25,.78),srgb_input(u.custom[8].rgb)*.67,edge);
@@ -179,13 +171,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         vesper_weave=vesper_cloth(s,kind);
         color*=vesper_weave.albedo;
         // Only a photographed fabric fills a cloth's emissive slot. Its
-        // linear .5 is the dye, as with skin.
-        if EMISSIVE_MAP && (kind!=8. || u.custom[7].y>0.) {
-            let cloth=vesper_fabric(s);
-            // Shirts and jeans have their folds in green and blue.
-            let folded=kind==8. || (kind==9. && u.custom[8].w==0.);
-            color*=2.*select(cloth,cloth.rrr,folded);
-            vesper_folds=select(vec2(0.),2.*cloth.gb-1.,folded);
+        // linear .5 is the dye, as with skin. Its hues belong to the dye it
+        // was photographed in, so another one takes only its light and dark,
+        // and a pale one little of that: it is near white cotton already.
+        if EMISSIVE_MAP {
+            // The photograph fades less than worn denim does, so deepen it.
+            let cloth=pow(2.*vesper_fabric(s),vec3(1.6));
+            let worn=mix(vesper_luma(cloth),1.,min(1.4*vesper_luma(color),1.));
+            color*=select(vec3(worn),cloth,pigment.w==8.);
         }
     }
     vesper_film=vesper_exposure(s,color,kind);

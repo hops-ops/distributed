@@ -34,9 +34,6 @@ impl Template {
             if part.name == "Face" {
                 carry_shape(part)?;
             }
-            if part.name == "Windswept" {
-                carry_rest(part)?;
-            }
             if let Some(skin) = &part.skin {
                 required.extend(&skin.joints);
             }
@@ -149,26 +146,6 @@ fn carry_shape(face: &mut Node) -> Result<(), String> {
     }
     let color = BufferAttribute::new(values, 4, false).map_err(error)?;
     geometry.set_attribute("color", Attribute::F32(color));
-    Ok(())
-}
-
-/// A photographed haircut is found by where each vertex is at rest, as garments are
-/// (cloth.wgsl). The file has that once already.
-fn carry_rest(hair: &mut Node) -> Result<(), String> {
-    let NodeKind::Mesh(mesh) = &mut hair.kind else {
-        return Err("invalid Vesper hair".into());
-    };
-    let geometry = Arc::make_mut(&mut mesh.geometry);
-    let points = geometry.positions().map_err(error)?;
-    let (mut side, mut front) = (Vec::new(), Vec::new());
-    for p in points {
-        side.extend([p.x as f32, p.y as f32]);
-        front.extend([p.z as f32, 0.]);
-    }
-    for (name, values) in [("uv1", side), ("uv2", front)] {
-        let values = BufferAttribute::new(values, 2, false).map_err(error)?;
-        geometry.set_attribute(name, Attribute::F32(values));
-    }
     Ok(())
 }
 

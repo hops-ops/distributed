@@ -1,6 +1,6 @@
 //! Vesper players share imported geometry and textures. Bind a fresh hierarchy
 //! and mixer for each player, then sample it from distance travelled.
-use super::{Arc, Color, NodeKind, Object3D, Quaternion, ShaderProgram, Vector3};
+use super::{Arc, Color, NodeKind, Object3D, Quaternion, ShaderProgram};
 use crate::raptor::talons::Perch;
 use crate::wardrobe::Outfit;
 use distributed_game_three::three_rs_wasm::{
@@ -48,15 +48,6 @@ pub(super) struct Programs {
     shading: Shading,
     /// Whether the renderer has to mix in the haze.
     fog: bool,
-}
-
-/// The complexions are drawn, and up to 3.1 times as red as they are green. The two skins of
-/// a ColorChecker are 1.8 and 2.0 times. So a photographed skin takes the lightness of the
-/// drawn one, and comes out 1.5 to 1.9 times as red as green and 1.3 to 1.4 as green as blue.
-fn natural(drawn: Color) -> Color {
-    let lightness = |c: Vector3| c.dot(Vector3::new(0.2126, 0.7152, 0.0722));
-    let skin = drawn.0.map(|v| v.powf(0.3)) * Vector3::new(1.53, 1.13, 1.);
-    Color(skin * (lightness(drawn.0) / lightness(skin)))
 }
 
 impl Programs {
@@ -479,7 +470,7 @@ impl Avatar {
             return Ok(());
         }
         let root = scene.get_mut(self.model).map_err(error)?;
-        root.scale = Vector3::from_array(outfit.scale());
+        root.scale = super::Vector3::from_array(outfit.scale());
         root.matrix_world_needs_update = true;
         let (target, base) = outfit.skin();
         let skin = Color(Color::from_hex(target).0 / Color::from_hex(base).0);
@@ -503,15 +494,9 @@ impl Avatar {
                     outfit.physique,
                 )?;
                 self.wardrobe.compact_mesh(&mut mesh.geometry)?;
-                // Only a photographed skin fills the emissive slot (vesper/attach.mjs).
-                let photo = matches!(&*mesh.materials[0], Material::Standard(m) if m.emissive_map.is_some());
                 let properties = Arc::make_mut(&mut mesh.materials[0]).properties_mut();
                 if matches!(node.name.as_str(), "Face" | "Toes") || node.name.starts_with("Body_") {
-                    properties.color = if photo {
-                        Color(natural(Color::from_hex(target)).0 / Color::from_hex(base).0)
-                    } else {
-                        skin
-                    };
+                    properties.color = skin;
                 }
                 properties.vertex_uniforms[6] = outfit.pigment(&node.name);
                 properties.vertex_uniforms[7][0] = outfit.fabric(&node.name);

@@ -4,17 +4,19 @@
 # ///
 """Part a photographed head into its skin and the hair that grows on it.
 
-    uv run vesper/footage/grow.py <out> <bakes>
+    uv run vesper/footage/grow.py <out> <skin> <beard>
 
-<bakes> holds what layers.py made of the two shoots, skin and beard. A pixel of a face is skin, hair or
+<skin> and <beard> hold what layers.py made of a shaved head and of a bearded one. The
+second may be another person's, as both have one atlas. A pixel of a face is skin, hair or
 something between: hair that covers part of it. So its colour lies between the two,
 and how far along is how much hair there is. Put back together with the hair of the
 shoot that gives the photograph again. With another dye it gives another man.
 
 <out> gets albedo.jpg, the skin with no hair on its head, and growth.jpg for the head's
-quarter of the atlas: red are the brows and the stubble of the shaved man, green is the
-beard of the bearded one, and blue how light each hair is, which a light dye would
-otherwise turn to paint. A chest keeps its hair: nobody dyes it.
+quarter of the atlas: red are the brows and the stubble of the scalp, green is the
+beard, and blue how light each hair is, which a light dye would otherwise turn to paint.
+The stubble of the jaw is in neither: without a beard a chin is shaved clean. A chest
+keeps its hair: nobody dyes it.
 """
 
 import argparse
@@ -88,9 +90,10 @@ def tone(color, off, sigma):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
-    parser.add_argument("bakes", type=Path)
+    parser.add_argument("skin", type=Path)
+    parser.add_argument("beard", type=Path)
     args = parser.parse_args()
-    shaved = np.load(args.bakes / "skin.npz")
+    shaved = np.load(args.skin / "skin.npz")
     logs = shaved["color"].astype(np.float32)
     size = len(logs)
     half = size // 2
@@ -103,7 +106,7 @@ if __name__ == "__main__":
     q = len(head)
     down, across = (np.mgrid[:q, :q].astype(np.float32) + 0.5) / q
     at = np.abs(across - 0.5), down
-    lips = ellipse(at, (0, 0.471), (0.058, 0.021), 0.45)
+    lips = ellipse(at, (0, 0.471), (0.058, 0.021), 0.15)
     scalp = above(at, [(0, 0.79), (0.12, 0.79), (0.16, 0.76), (0.22, 0.67), (0.3, 0.66), (0.36, 0.52), (0.5, 0.47)])
     brows = ellipse(at, (0.083, 0.668), (0.062, 0.017), 0.4)
     jaw = above(at, [(0, 0.3), (0.1, 0.32), (0.2, 0.4), (0.28, 0.45)])
@@ -120,6 +123,10 @@ if __name__ == "__main__":
     )
 
     forehead = ellipse(at, (0, 0.74), (0.1, 0.03), 0.1) > 0.5
+    face = forehead | (ellipse(at, (0.14, 0.58), (0.04, 0.03), 0.1) > 0.5)
+    # The shoots leave a face cooler than its neck, and a complexion is one for both.
+    cast = np.median(head[face], axis=0)
+    head *= 1 + above(at, [(0, 0.3), (0.2, 0.4), (0.5, 0.5)], 0.1)[..., None] * (cast[1] / cast - 1)
 
     def grown(color, where):
         bare = tone(color, np.clip(where + apart, 0, 1), q / 40)
@@ -127,16 +134,17 @@ if __name__ == "__main__":
         bare += scalp[..., None] * (np.median(color[forehead], axis=0) - bare)
         return part(color, where * (1 - ellipse(at, (0.302, 0.605), (0.07, 0.11), 0.15)), bare)
 
-    skin, stubble = grown(head, np.clip(scalp + brows + jaw, 0, 1))
-    bearded = np.exp(cv2.resize(np.load(args.bakes / "beard.npz")["color"].astype(np.float32), (size, size), interpolation=cv2.INTER_LINEAR)[half:, :half])
-    # Both men are one: the forehead and the cheeks say how their exposures differ.
-    same = forehead | (ellipse(at, (0.14, 0.58), (0.04, 0.03), 0.1) > 0.5)
-    bearded *= np.median(head[same], axis=0) / np.median(bearded[same], axis=0)
+    kept = np.clip(scalp + brows, 0, 1)
+    skin, stubble = grown(head, np.clip(kept + jaw, 0, 1))
+    stubble *= kept / np.maximum(kept + jaw, 1e-6)
+    bearded = np.exp(cv2.resize(np.load(args.beard / "beard.npz")["color"].astype(np.float32), (size, size), interpolation=cv2.INTER_LINEAR)[half:, :half])
+    # The forehead and the cheeks say how the two skins and exposures differ.
+    bearded *= np.median(head[face], axis=0) / np.median(bearded[face], axis=0)
     beard = grown(bearded, jaw)[1]
     atlas[half:, :half] = skin
     args.out.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(args.out / "albedo.jpg"), srgb(np.log(np.maximum(atlas, 1e-3))).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 92])
-    records = {layer: json.loads((args.bakes / f"{layer}.json").read_text()) for layer in ("skin", "beard")}
+    records = {layer: json.loads((getattr(args, layer) / f"{layer}.json").read_text()) for layer in ("skin", "beard")}
     (args.out / "bake.json").write_text(json.dumps(records, indent="\t") + "\n")
     small = lambda a: cv2.resize(a.astype(np.float32), (GROWTH, GROWTH), interpolation=cv2.INTER_AREA)
     hairs = strands(head, q / 136) * (1 - jaw) + strands(bearded, q / 136) * jaw

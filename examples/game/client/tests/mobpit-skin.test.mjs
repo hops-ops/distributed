@@ -69,9 +69,7 @@ test('a photograph replaces the skin of a model and nothing else', async () => {
 
 const worn = {
 	coat_4: ['coat_4_Shell_Textile'],
-	tee: ['Crew neck T-shirt'],
-	jeans: ['Ankle_jeans', 'Jeans \u00b7 indigo', 'Tucked_jeans'],
-	Windswept: ['Windswept']
+	jeans: ['Ankle_jeans', 'Jeans \u00b7 indigo', 'Tucked_jeans']
 };
 for (const [set, names] of Object.entries(worn))
 	test(`a photographed ${set} goes on what wears it and changes nothing else`, async () => {

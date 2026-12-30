@@ -76,18 +76,19 @@ Both are under these terms:
 
 ## Generated skin
 
-The photographed skin of Kael in `vesper/skin/kael` shows no real person. An
-image model painted it over depth renders of the Vesper mesh
+The photographed skins in `vesper/skin` show no real person. An
+image model painted them over depth renders of the Vesper mesh
 ([`paint.py`](paint.py)), and [`bake.py`](bake.py) projected the pictures
-onto the GNM skin atlas. Nobody's photograph was an input. That folder holds
+onto the GNM skin atlas. Nobody's photograph was an input. Each folder holds
 the prompts as `.txt` files and one `.json` record per shoot of how it was
 painted: model revision, seed, settings and every view in order.
 
-His beard, brows, hair, T-shirt and jeans come from a second shoot with the same
-models ([`footage`](footage)): the prompts are there and `kael.json` is its record.
+Kael's beard comes from a second shoot with the same models ([`footage`](footage)):
+the prompts are there and `kael.json` is its record.
 
-The photographed denim of his jacket in `vesper/fabric/kael/coat_4` was made
-the same way, with the same components, and its folder holds the same record.
+The photographed denim of his jacket in `vesper/fabric/kael/coat_4` and of the jeans in
+`vesper/fabric/kael/jeans` was made the same way, with the same components, and each
+folder holds the same record.
 
 | Used for | Component | License |
 |---|---|---|

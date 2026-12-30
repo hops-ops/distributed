@@ -3,8 +3,8 @@
 //     node vesper/attach.mjs <model.glb> <out.glb> [skin=<set>] [<garment>=<set> ...] [gnm-studio]
 //
 // A set holds albedo.jpg. A skin's lies on TEXCOORD_0, and has the hair that grows on
-// the head in growth.jpg. A fabric's and a haircut's lie on a chart of where the
-// part is at rest (../src/render/avatar/cloth.wgsl). Relief and roughness of skin come
+// the head in growth.jpg. A fabric's lies on a chart of where the garment is at rest
+// (../src/render/avatar/cloth.wgsl). Relief and roughness of skin come
 // from the photograph too, while shading (../src/render/avatar/surface.wgsl).
 // Given a studio checkout, its Khronos validator checks the result.
 import assert from 'node:assert/strict';
@@ -26,11 +26,7 @@ function read(glb, albedo) {
 
 // What wears each set. A jacket's trim keeps its own look, so a set of any other name
 // goes on the shell of that garment. Jeans are the same above every shoe.
-const wearers = {
-	tee: ['Crew neck T-shirt'],
-	jeans: ['Jeans \u00b7 indigo', 'Ankle_jeans', 'Tucked_jeans'],
-	Windswept: ['Windswept']
-};
+const wearers = { jeans: ['Jeans \u00b7 indigo', 'Ankle_jeans', 'Tucked_jeans'] };
 
 // The dye stays in the vertex colors and the weave in the base texture, so
 // every color of the garment wears the same photograph. As with skin, a
@@ -44,11 +40,11 @@ export function dress(glb, set, albedo) {
 	doc.images.push({ bufferView: views.push(albedo) - 1, mimeType: 'image/jpeg' });
 	const own = new Map();
 	for (const primitive of worn.flatMap((node) => doc.meshes[node.mesh].primitives)) {
-		// Other shirts and haircuts share the material, and were not photographed.
+		// Shorts share the material, and were not photographed.
 		if (!own.has(primitive.material)) {
 			const material = structuredClone(doc.materials[primitive.material]);
 			assert.ok(!material.emissiveTexture, set + ' already has a photograph');
-			// The sampler of the weave repeats, which closes the chart of a trunk or a head.
+			// The sampler of the weave repeats, which closes the chart of a trunk.
 			const { sampler } = doc.textures[material.pbrMetallicRoughness.baseColorTexture.index];
 			const index = doc.textures.push({ name: 'Photographed ' + set, sampler, source: doc.images.length - 1 }) - 1;
 			material.name += ' photographed';

@@ -2,9 +2,14 @@
 //! Kit. This module only chooses geometry, pigment and proportions.
 use game_sim::vesper::*;
 
+/// As red as the two skins of a ColorChecker are for their lightness: 1.5 to 2.1 times as
+/// much as green, in linear light. Green is 1.4 to 1.7 times blue, between those and the
+/// Monk scale.
 const SKINS: [u32; 8] = [
-    0xf4d3b9, 0xe7b28e, 0xce956d, 0xb87c5a, 0x985e42, 0x774631, 0x593222, 0x40241d,
+    0xf8d2b6, 0xe0b496, 0xc4987a, 0xab8167, 0x8a644e, 0x6b4b3b, 0x4f362a, 0x392720,
 ];
+/// The complexions that the vertex colors of Kael and Lyra hold.
+const BAKED: [u32; 2] = [0xb87c5a, 0xce956d];
 const HAIR_COLORS: [u32; 8] = [
     0x161519, 0x35241d, 0x633e29, 0x8d432c, 0xae7750, 0xd7b584, 0xbab6b0, 0x592e42,
 ];
@@ -231,7 +236,7 @@ impl Outfit {
     pub fn skin(self) -> (u32, u32) {
         (
             SKINS[SKIN.read(self.look) as usize],
-            SKINS[3 - FRAME.read(self.look) as usize],
+            BAKED[FRAME.read(self.look) as usize],
         )
     }
 
@@ -267,10 +272,10 @@ impl Outfit {
             "Crew neck T-shirt" => (color(DYE, COTTON), COTTON[0], 0.),
             "Tunic_Textile" | "Sports_top" => (color(DYE, COTTON), COTTON[0], 3.),
             "Boxers" if self.kit.flight() => (0x498aaf, 0x293a54, 4.),
-            "Training_shorts" | "Tucked_jeans" | "Ankle_jeans" | "Boxers" => {
-                (color(TRIM, ACCENT), ACCENT[0], 0.)
-            }
-            _ if name.starts_with("Jeans") => (color(TRIM, ACCENT), ACCENT[0], 0.),
+            // Photographed jeans keep their own hues too, in their own dye.
+            _ if surface(name) == 9. && TRIM.read(self.look) == 0 => (ACCENT[0], ACCENT[0], 8.),
+            _ if surface(name) == 9. => (color(TRIM, ACCENT), ACCENT[0], 0.),
+            "Training_shorts" | "Boxers" => (color(TRIM, ACCENT), ACCENT[0], 0.),
             _ => return [1., 1., 1., 0.],
         };
         let ratio =
@@ -530,8 +535,7 @@ mod tests {
                     }
                 }
             }
-            let (target, baked) = outfit.skin();
-            assert_eq!(target, baked, "{name} has a neutral default complexion");
+            let baked = BAKED[FRAME.read(look) as usize];
             for (index, &swatch) in SKINS.iter().enumerate() {
                 let toned = Outfit {
                     look: SKIN.set(look, index as u32),

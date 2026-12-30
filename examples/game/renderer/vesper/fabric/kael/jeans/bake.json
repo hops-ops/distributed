@@ -1,41 +1,63 @@
 {
-	"spread_of_tone_with_shared_light": 0.64,
-	"spread_of_tone_without": 0.586,
-	"shared_light_from_above_over_below": 1.389,
-	"exposure_of_views": [
-		0.798,
-		0.99,
-		0.789,
-		0.7,
-		0.757,
-		2.19,
-		0.902,
-		1.016,
-		0.969,
-		1.021,
-		1.085,
-		0.92,
-		1.007,
-		1.517
+	"size": 1024,
+	"frames": [
+		{
+			"shoot": "jeans",
+			"name": "Rest_0_000",
+			"pixels": 309588,
+			"bare": 0.0293,
+			"spill": 0.035
+		},
+		{
+			"shoot": "jeans",
+			"name": "Rest_0_001",
+			"pixels": 311640,
+			"bare": 0.0145,
+			"spill": 0.1069
+		},
+		{
+			"shoot": "jeans",
+			"name": "Rest_0_002",
+			"pixels": 194899,
+			"bare": 0.0011,
+			"spill": 0.0925
+		},
+		{
+			"shoot": "jeans",
+			"name": "Rest_0_003",
+			"pixels": 329836,
+			"bare": 0.0078,
+			"spill": 0.08
+		},
+		{
+			"shoot": "jeans",
+			"name": "Rest_0_004",
+			"pixels": 343207,
+			"bare": 0.0247,
+			"spill": 0.043
+		},
+		{
+			"shoot": "jeans",
+			"name": "Rest_0_005",
+			"pixels": 331249,
+			"bare": 0.022,
+			"spill": 0.0723
+		},
+		{
+			"shoot": "jeans",
+			"name": "Rest_0_006",
+			"pixels": 197260,
+			"bare": 0.0177,
+			"spill": 0.0877
+		},
+		{
+			"shoot": "jeans",
+			"name": "Rest_0_007",
+			"pixels": 313298,
+			"bare": 0.0319,
+			"spill": 0.0973
+		}
 	],
-	"size": 2048,
-	"seen": 0.6495,
-	"views": [
-		"everyday-top/Rest_0_000",
-		"everyday-top/Rest_0_001",
-		"everyday-top/Rest_0_002",
-		"everyday-top/Rest_0_003",
-		"everyday-top/Rest_0_004",
-		"everyday-top/Rest_0_005",
-		"everyday-top/Rest_0_006",
-		"everyday-top/Rest_0_007",
-		"everyday-legs/Rest_0_000",
-		"everyday-legs/Rest_0_001",
-		"everyday-legs/Rest_0_002",
-		"everyday-legs/Rest_0_003",
-		"everyday-legs/Rest_0_004",
-		"everyday-legs/Rest_0_005",
-		"everyday-legs/Rest_0_006",
-		"everyday-legs/Rest_0_007"
-	]
+	"texels_seen": 782332,
+	"atlas_share_seen": 0.7461
 }

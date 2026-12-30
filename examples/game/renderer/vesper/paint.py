@@ -198,6 +198,8 @@ if __name__ == "__main__":
         color = cv2.imread(str(args.atlas / "working.png"), cv2.IMREAD_COLOR).astype(np.float32)
         best = cv2.imread(str(args.atlas / "facing.png"), cv2.IMREAD_UNCHANGED).astype(np.float32) / 65535
 
+    # Freed buffers are kept without limit otherwise: 100 GB after three views.
+    mx.set_cache_limit(2 << 30)
     # A local folder: only then does the loader take the ControlNet from the same download.
     weights = snapshot_download(WEIGHTS)
     model = ZImageTurboControlnet(model_config=ConfigResolution.resolve(weights, BASE), model_path=weights)

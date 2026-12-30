@@ -11,6 +11,11 @@ fn vesper_height(uv:vec2<f32>,level:f32)->vec4<f32> {
     let color=vesper_photo(uv,level);
     return vec4(color,dot(color-vesper_photo(uv,max(level,2.5)),VESPER_GRAY));
 }
+fn vesper_oil(color:vec3<f32>,uv:vec2<f32>)->f32 {
+    // Mip 5 blurs by about 16 texels.
+    let bright=dot(color-vesper_photo(uv,5.),VESPER_GRAY);
+    return clamp(.58-.9*bright-.8*max(color.r-color.g-.1,0.),.3,.85);
+}
 // The slope along +u and +v, then the roughness. Four taps lie one texel out,
 // at the mip whose texels span three quarters of a pixel. Magnified, that is
 // still a whole texel, as nearer taps would see the step between two. Far
@@ -21,6 +26,8 @@ fn vesper_skin(uv:vec2<f32>)->vec3<f32> {
     let dy=dpdy(uv)*size;
     let reach=max(1.,.75*sqrt(max(dot(dx,dx),dot(dy,dy))));
     let level=log2(reach);
+    // From here on both heights are the same mip: no relief is left, only roughness.
+    if level>=2.5 {return vec3(0.,0.,vesper_oil(vesper_photo(uv,level),uv));}
     let x=vec2(reach/size.x,0.);
     let y=vec2(0.,reach/size.y);
     let left=vesper_height(uv-x,level);
@@ -29,11 +36,7 @@ fn vesper_skin(uv:vec2<f32>)->vec3<f32> {
     let below=vesper_height(uv+y,level);
     // Any stronger and stubble reads as sandpaper.
     let slope=vec2(right.w-left.w,below.w-above.w)*7./reach;
-    // Mip 5 blurs by about 16 texels.
-    let color=.25*(left+right+above+below).rgb;
-    let bright=dot(color-vesper_photo(uv,5.),VESPER_GRAY);
-    let rough=.58-.9*bright-.8*max(color.r-color.g-.1,0.);
-    return vec3(slope,clamp(rough,.3,.85));
+    return vec3(slope,vesper_oil(.25*(left+right+above+below).rgb,uv));
 }
 
 // The imported standard material has already evaluated its normal, color
@@ -298,13 +301,6 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             m.normal=normalize(mix(m.normal,plane,.64));
         }
         m.normal=vesper_relief(s,m.normal,vesper_weave.height*near);
-        if EMISSIVE_MAP && near>0. {
-            let right=dpdx(vesper_chart);
-            let down=dpdy(vesper_chart);
-            // The chart jumps where it opens.
-            let whole=f32(max(length(right),length(down))<.1);
-            m.normal=vesper_tilt(s,m.normal,near*whole*vec2(dot(vesper_folds,right),dot(vesper_folds,down)));
-        }
         m.roughness=clamp(m.roughness+vesper_weave.rough,.185,.94);
         if kind<=11. || kind==14. {
             let nap=fres*fres*(.26+.14*near);

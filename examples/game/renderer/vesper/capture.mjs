@@ -17,11 +17,22 @@ import { encode } from './png.mjs';
 const dir = fileURLToPath(new URL('.', import.meta.url));
 const cache = resolve(dir, '../target/capture');
 
-// Kael as the actor shoots film him: skin, eyes, mouth, hair and beard, then a jacket
-// over a vest and jeans, or what a new player wears. three.js writes _ for a space.
-const person = [/^(Face|Body_(0|16|32|96))$/, /^Eyes$/, /^Mouth$/, /^Windswept$/, /^Beard$/];
-const jacket = [/^(Face|Body_(0|16))$/, ...person.slice(1), /^coat_4_Shell_Textile$/, /^coat_4_Textile$/, /^coat_4_Bronze$/, /^Liner_Top_Textile$/, /^Jeans/];
-const everyday = [...person, /^Crew.neck.T-shirt$/, /^Jeans/, /^Sneakers/];
+// Where a point of the jeans lies on their atlas: each leg unrolls about the line from
+// hip to knee to ankle and opens at the inseam. Keep this in step with vesper_leg in
+// ../src/render/avatar/cloth.wgsl.
+const legs = `
+	vec2 fabric(vec3 p) {
+		vec2 low = mix(vec2(.185, -.054), vec2(.145, -.01), clamp((p.y - .084) / .416, 0., 1.));
+		vec2 axis = mix(low, vec2(.103, .024), clamp((p.y - .5) / .439, 0., 1.));
+		float turn = atan(p.z - axis.y, abs(p.x) - axis.x) / 6.2831853 + .5;
+		return vec2((p.x < 0. ? .5 : 0.) + .5 * turn, clamp((p.y - .06) / 1.02, 0., 1.));
+	}`;
+
+// Kael as the actor shoots film him, in a jacket over a vest and jeans.
+const actor = [
+	/^(Face|Body_(0|16))$/, /^Eyes$/, /^Mouth$/, /^Windswept$/, /^Beard$/,
+	/^coat_4_Shell_Textile$/, /^coat_4_Textile$/, /^coat_4_Bronze$/, /^Liner_Top_Textile$/, /^Jeans/
+];
 
 // Angles are degrees. Azimuth 0 faces the character and turns to its left.
 // A subject is the part of the body the camera frames. Each view keeps one
@@ -56,16 +67,25 @@ export const shoots = {
 		elevation: [0],
 		wear: [/^coat_4_Shell_Textile$/, /^(Face|Body_(0|16))$/, /^Eyes$/, /^Mouth$/, /^coat_4_/, /^Liner_Top_Textile$/, /^Jeans/]
 	},
-	// A whole dressed person, for what has no atlas of its own: vesper/footage
+	// Jeans over a vest, so that nothing hides their waist. three.js writes _ for a space.
+	jeans: {
+		subject: 'body',
+		span: [0, 0.55],
+		wide: 0.34,
+		size: [1152, 1536],
+		frames: 8,
+		fov: 30,
+		elevation: [0],
+		wear: [/^Jeans/, /^(Face|Body_(0|16|32|96))$/, /^Liner_Top_Textile$/, /^Sneakers/],
+		chart: legs
+	},
+	// A whole dressed person, for the beard, which has no atlas of its own: vesper/footage
 	// finds every pixel by its depth, so the parts only say what it shows.
-	actor: { subject: 'body', span: [0.5, 1], wide: 0.62, size: [1536, 1536], frames: 16, fov: 30, elevation: [0], wear: jacket },
+	actor: { subject: 'body', span: [0.5, 1], wide: 0.62, size: [1536, 1536], frames: 16, fov: 30, elevation: [0], wear: actor },
 	// The same from above, for the crown and the shoulders.
-	'actor-high': { subject: 'body', span: [0.5, 1], wide: 0.62, size: [1536, 1536], frames: 8, fov: 30, elevation: [35], wear: jacket },
+	'actor-high': { subject: 'body', span: [0.5, 1], wide: 0.62, size: [1536, 1536], frames: 8, fov: 30, elevation: [35], wear: actor },
 	// The head closer up. reach is half the depth range where wide would clip the shoulders.
-	'actor-head': { subject: 'body', span: [0.86, 1], wide: 0.13, reach: 0.3, size: [1536, 1536], frames: 16, fov: 20, elevation: [0, 35], wear: jacket },
-	everyday: { subject: 'body', span: [0, 1], wide: 0.62, size: [1536, 2048], frames: 8, fov: 30, elevation: [0], wear: everyday },
-	'everyday-top': { subject: 'body', span: [0.5, 1], wide: 0.62, size: [1536, 1536], frames: 8, fov: 30, elevation: [0], wear: everyday },
-	'everyday-legs': { subject: 'body', span: [0, 0.55], wide: 0.34, size: [1152, 1536], frames: 8, fov: 30, elevation: [0], wear: everyday }
+	'actor-head': { subject: 'body', span: [0.86, 1], wide: 0.13, reach: 0.3, size: [1536, 1536], frames: 16, fov: 20, elevation: [0, 35], wear: actor }
 };
 
 // Where a point of a garment lies on its fabric atlas, from its rest position
@@ -93,6 +113,8 @@ export const fabric = `
 // Skin meshes share the GNM atlas in TEXCOORD_0. The other parts are in
 // frame so the model sees a whole person. Their coordinates mean nothing.
 const parts = [/^(Face|Body_\d+)$/, /^Eyes$/, /^Mouth$/, /^Toes$/, /^Boxers$/];
+// She wears her sports top as well.
+const base = { kael: parts, lyra: [...parts, /^Sports_top$/] };
 
 // Keep the rig and the capture subject. One scene, no clips: the shoot
 // poses the facial controls itself and the body rests in its bind A-pose.
@@ -318,15 +340,15 @@ async function film({ shoot, parts, fabric }) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-	const [label = 'turntable', model = 'kael', deps = cache, base = cache] = process.argv.slice(2);
+	const [label = 'turntable', model = 'kael', deps = cache, folder = cache] = process.argv.slice(2);
 	const shoot = shoots[label];
 	if (!shoot) throw Error('Choose a shoot: ' + Object.keys(shoots).join(', '));
 	const require = createRequire(resolve(deps, 'package.json'));
 	const three = resolve(deps, 'node_modules/three');
 	const { chromium } = require('playwright');
-	const out = join(resolve(base), model, label);
+	const out = join(resolve(folder), model, label);
 	await mkdir(out, { recursive: true });
-	const worn = shoot.wear ?? parts;
+	const worn = shoot.wear ?? base[model];
 	const glb = subject(await readFile(resolve(dir, model + '.glb')), worn);
 	const [width, height] = shoot.size;
 
@@ -358,11 +380,11 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
 		return route.fulfill({ status: 404 });
 	});
 	await page.goto('http://capture.invalid/');
-	const result = await page.evaluate(film, { shoot: { ...shoot, wear: !!shoot.wear }, parts: worn.map((p) => p.source), fabric });
+	const result = await page.evaluate(film, { shoot: { ...shoot, wear: !!shoot.wear }, parts: worn.map((p) => p.source), fabric: shoot.chart ?? fabric });
 	await Promise.all(writes);
 	await browser.close();
 	assert.equal(result.revision, '188');
-	const { wear, ...framing } = shoot;
+	const { wear, chart, ...framing } = shoot;
 	const record = { model, shoot: label, ...framing, parts: worn.map((p) => p.source), ...result };
 	await writeFile(join(out, 'shoot.json'), JSON.stringify(record, null, '\t') + '\n');
 	console.log(`${result.frames.length} frames of ${model} ${label} in ${out}`);
