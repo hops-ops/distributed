@@ -1787,6 +1787,9 @@ struct Snapshot {
     pools: Vec<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     water_edges: Vec<[u64; 4]>,
+    /// Millimetres held behind a full tunnel ceiling, keyed by terrain post.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    water_pressure: Vec<[u16; 2]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     city_damage: Vec<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -4219,6 +4222,7 @@ impl Zone for MobPit {
             landscape: self.landscape.snapshot(),
             pools: self.runoff.packet().to_vec(),
             water_edges: self.runoff.counters(),
+            water_pressure: self.runoff.pressure(),
             earth: if self.street.ruts_dirty {
                 self.movement.cuts().pack()
             } else {
@@ -4296,10 +4300,11 @@ impl Zone for MobPit {
         if let Some(cuts) = rooms::earth::Excavation::unpack(&snapshot.earth) {
             self.movement.set_cuts(cuts);
             self.earth = snapshot.earth;
-            self.runoff.restore(
+            self.runoff.restore_with_pressure(
                 &mut self.movement,
                 &snapshot.pools,
                 &snapshot.water_edges,
+                &snapshot.water_pressure,
                 |p| self.landscape.regional_level(p),
             );
             self.refresh_ground(ctx);

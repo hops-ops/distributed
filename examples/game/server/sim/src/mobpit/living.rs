@@ -553,18 +553,37 @@ impl WaterContact {
         position: [f32; 2],
         fractured: bool,
     ) -> Self {
+        Self::at_level(ctx, field, seconds, position, fractured, None)
+    }
+
+    /// A draining pool can lose the regional current while its ice
+    /// still supports a traveller. Evaluate cover at the actual surface.
+    pub fn at_level(
+        ctx: &PitRoomContext,
+        field: WaterField,
+        seconds: f64,
+        position: [f32; 2],
+        fractured: bool,
+        local: Option<f32>,
+    ) -> Self {
         let (owner, p) = water_owner(ctx, position);
         let center = if owner.x == ctx.x && owner.y == ctx.y {
             field
         } else {
             water_field(&owner, seconds)
         };
-        let (level, slope) = stage_and_slope(owner, center, seconds, p);
-        let solid = !fractured
+        let (regional, slope) = stage_and_slope(owner, center, seconds, p);
+        let level = local.unwrap_or(regional);
+        let solid = level >= super::earth::BEDROCK
+            && !fractured
             && IceSite::new(&owner, p).fraction(ice_line(owner.seed, seconds), level)
                 >= SOLID_COVER;
-        let wind = Front::at(owner.seed, world(&owner, p), seconds).wind;
-        let velocity = CurrentSite::new(&owner, p).flow_at(slope, wind);
+        let velocity = if level < regional - 0.05 {
+            [0.; 2]
+        } else {
+            let wind = Front::at(owner.seed, world(&owner, p), seconds).wind;
+            CurrentSite::new(&owner, p).flow_at(slope, wind)
+        };
         Self {
             level,
             solid,

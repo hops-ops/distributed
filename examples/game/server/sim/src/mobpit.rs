@@ -570,7 +570,9 @@ impl RoomMovement {
     fn with_known_damage(mut self) -> Self {
         let context = self.context;
         earth::known(&context, |cuts| self.set_cuts(cuts.clone()));
-        earth::known_pools(&context, |pools| self.dry.set_pools(pools.clone()));
+        earth::known_pools(&context, |pools| {
+            self.dry.set_pools(pools.clone());
+        });
         TOLD.with_borrow(|report| {
             if report.of(&self.context) {
                 self.tell(report);
@@ -2790,7 +2792,7 @@ pub fn marker_patch(marker: &MarkerPatch) -> Vec<f32> {
         if slam && !living::within_slam_height(feet, mob_height, bed) {
             return TERRAIN_HOLE;
         }
-        let level = earth::water_level(ctx, p, BASIN.level());
+        let level = earth::water_level(ctx, p, bed, BASIN.level());
         if bed >= level + 0.025 {
             bed
         } else if slam && level - bed > living::SWIM_DEPTH {

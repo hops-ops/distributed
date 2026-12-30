@@ -517,10 +517,10 @@ impl RoomMovement {
         let original = self
             .original
             .get_or_insert_with(|| self.ground.terrain().expect("room floor").clone());
-        self.dry = DryCuts::survey(&self.excavation, original.samples());
         self.excavation
             .gallery
             .settle(original.samples(), &self.excavation.empty);
+        self.dry = DryCuts::survey(&self.excavation, original.samples());
         self.excavation
             .remember_inlets(self.context, original.samples());
         let bed = self.excavation.field(original);
@@ -639,12 +639,12 @@ pub(super) fn known_pools(ctx: &PitRoomContext, apply: impl FnOnce(&Pools)) {
     });
 }
 
-pub(super) fn water_level(ctx: PitRoomContext, p: [f32; 2], stage: f32) -> f32 {
+pub(super) fn water_level(ctx: PitRoomContext, p: [f32; 2], feet: f32, stage: f32) -> f32 {
     KNOWN.with_borrow(|rooms| {
         rooms
             .iter()
             .find(|r| r.ctx == ctx && (!r.cuts.is_empty() || !r.pools.is_empty()))
-            .map_or(stage, |r| r.display().1.level(p, stage))
+            .map_or(stage, |r| r.display().1.level_at_feet(p, feet, stage))
     })
 }
 
@@ -896,6 +896,38 @@ mod tests {
         cuts.empty[center + 10] = 76;
         let full = DryCuts::survey(&cuts, &base);
         assert!(full.contains(at(10)));
+    }
+
+    #[test]
+    fn collapsed_roof_no_longer_separates_water_from_the_floor_below() {
+        let center = POSTS / 2;
+        let original = vec![0.; POSTS];
+        let mut room = RoomMovement::new(ORIGIN);
+        room.original = Some(Heightfield::from_samples(
+            [-22., -22.],
+            TERRAIN_CELL,
+            SIDE,
+            SIDE,
+            original.clone(),
+        ));
+        let mut cuts = Excavation {
+            empty: vec![0; POSTS],
+            ..Default::default()
+        };
+        for i in [center, center - 1, center + 1, center - SIDE, center + SIDE] {
+            cuts.empty[i] = 50;
+        }
+        cuts.gallery.set(
+            center,
+            Rock {
+                slabs: (1u128 << 25) - (1u128 << 5),
+                lined: true,
+            },
+        );
+        assert!(DryCuts::survey(&cuts, &original).below_pool(point(center), -4.));
+        room.set_cuts(cuts);
+        assert!(!room.cuts().gallery.has_roofs());
+        assert!(!room.dry_cuts().below_pool(point(center), -4.));
     }
 
     #[test]

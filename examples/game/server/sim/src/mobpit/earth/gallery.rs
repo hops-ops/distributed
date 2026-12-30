@@ -618,6 +618,55 @@ mod tests {
     }
 
     #[test]
+    fn a_pond_above_the_attackers_roof_cannot_lift_or_hide_a_warning() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -9,
+            y: -16,
+        };
+        let p = [4.5, 4.5];
+        let i = nearest(p).unwrap();
+        let original = terrain(&ctx).heights[i];
+        assert!(original < BASIN.level());
+        let mut cuts = Excavation::default();
+        cuts.empty.resize(POSTS, 0);
+        for row in [i - SIDE, i, i + SIDE] {
+            for post in row - 1..=row + 1 {
+                cuts.empty[post] = 50;
+                cuts.gallery.set(post, Column::bore(25, 50).rock);
+            }
+        }
+        observe(ctx, cuts);
+        let [lo, hi] = (i as u16).to_le_bytes();
+        let [a, b] = ((BASIN.level() * 1000.).round() as i16).to_le_bytes();
+        assert!(observe_pools(ctx, &[lo, hi, 1, a, b]));
+        let patch = FloorPatch {
+            seed: ctx.seed,
+            room_x: ctx.x,
+            room_y: ctx.y,
+            x: p[0],
+            y: p[1],
+            radius: 0.,
+            rings: 1,
+            segments: 4,
+        };
+        let marker = |feet, mob_height| {
+            marker_patch(&MarkerPatch {
+                patch,
+                feet,
+                mob_height,
+            })[0]
+        };
+        let floor = original - 5.;
+        for height in [0., 1.5] {
+            assert!((marker(floor, height) - floor).abs() < 0.001);
+        }
+        assert!((marker(original, 0.) - (BASIN.level() + 0.025)).abs() < 0.001);
+        observe(ctx, Excavation::default());
+        assert!(observe_pools(ctx, &[]));
+    }
+
+    #[test]
     fn fallback_warnings_stay_on_the_attackers_side_of_the_road() {
         let mut room = RoomMovement::new(ROAD);
         drill(&mut room, [4.5, 4.5], [-1., 0., 0.], false);
