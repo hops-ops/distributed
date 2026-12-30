@@ -357,7 +357,8 @@ query row does. A `serde_json::Value` field of a derived `CommandInput` or
 The column holds the field's serialized value, a scalar as much as a list or
 an object: a unit-only enum is a JSON string. Null is SQL `NULL`, so a field
 that can be null is an `Option`; a `serde_json::Value` that is null is refused
-in a column that is not nullable.
+in a column that is not nullable. A hand-written row or patch sets the column
+with `RowValue::Json`; another row value is refused.
 
 A generated client's contract (and its schema hash) does not depend on the
 database. Its JSON-column filters are the dialect-neutral operators (`_eq`,
