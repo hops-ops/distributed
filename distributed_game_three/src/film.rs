@@ -152,8 +152,28 @@ impl Film {
         }
         let illuminate =
             transport.len() > 3 || matches!(self.inspect, Inspection::Depth | Inspection::Normals);
-        graph.add(Pass::Combine, &transport, &[(Illuminated, Owned)]);
-        let mut source = if illuminate { Illuminated } else { Raw };
+        // A jittered depth sample belongs to the matching HDR sample. Mixing
+        // current-only contacts into a resolved image makes foliage sparkle.
+        let full = self.tier != Some(Tier::Low);
+        let early_contacts = temporal && final_view && full;
+        if early_contacts {
+            if !illuminate {
+                // No light transport. Skip normals, rays and reconstruction.
+                transport.truncate(1);
+            }
+            transport.insert(1, Open);
+        }
+        let storage = if illuminate {
+            Owned
+        } else {
+            Temporary(Scratch::Geometry)
+        };
+        graph.add(Pass::Combine, &transport, &[(Illuminated, storage)]);
+        let mut source = if illuminate || early_contacts {
+            Illuminated
+        } else {
+            Raw
+        };
         if temporal && final_view {
             graph.add(
                 Pass::Temporal,
@@ -173,11 +193,10 @@ impl Film {
         graph.add(Pass::Guide, &[Brightness], &[(Guide, cell)]);
         graph.add(Pass::Region, &[Guide], &[(Region, cell)]);
         let mut develop = vec![source];
-        let full = self.tier != Some(Tier::Low);
         if (final_view && full) || self.inspect == Inspection::Bloom {
             develop.push(Glow);
         }
-        if (final_view && full) || self.inspect == Inspection::Obscurance {
+        if (final_view && full && !early_contacts) || self.inspect == Inspection::Obscurance {
             develop.push(Open);
         }
         if final_view || self.inspect == Inspection::Exposure {
@@ -242,7 +261,7 @@ pub enum Image {
 /// A size and format class. Images in distinct classes never share a texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scratch {
-    /// Scene-resolution RGBA16F normals and linear depth.
+    /// Scene-resolution RGBA16F normals and depth or contact-shaded light.
     Geometry,
     /// RG16F near and far depths over 4 × 4 pixels.
     Tiles,
@@ -298,6 +317,11 @@ impl Shot {
         self.plan.steps().iter().any(|s| s.pass == pass)
     }
 
+    /// Include ambient obscurance in the HDR image accumulated by the view.
+    pub fn early_contacts(&self) -> bool {
+        self.has(Pass::Temporal) && self.has(Pass::Obscurance)
+    }
+
     /// Bytes in the transient pool, excluding history and three-rs owned images.
     pub fn scratch_bytes(&self, scene: [u32; 2], display: [u32; 2]) -> u64 {
         self.plan
@@ -340,6 +364,68 @@ mod tests {
             assert_ne!(shot.plan.slot(Image::Guide), shot.plan.slot(Image::Region));
             assert_eq!(shot.plan.steps().first().unwrap().pass, Pass::World);
             assert_eq!(shot.plan.steps().last().unwrap().pass, Pass::Develop);
+        }
+    }
+
+    #[test]
+    fn exactly_one_pass_shades_contacts_at_the_matching_resolution() {
+        use Image::{Illuminated, Open, Raw, Resolved};
+        let high = Film {
+            tier: Some(Tier::High),
+            ..Film::default()
+        };
+        for (film, temporal, consumer) in [
+            (Film::default(), true, Some(Pass::Combine)),
+            (high, true, Some(Pass::Combine)),
+            (
+                Film {
+                    shafts: false,
+                    reflections: false,
+                    indirect: false,
+                    ..high
+                },
+                true,
+                Some(Pass::Combine),
+            ),
+            (high, false, Some(Pass::Develop)),
+            (
+                Film {
+                    inspect: Inspection::Obscurance,
+                    ..high
+                },
+                true,
+                Some(Pass::Develop),
+            ),
+            (
+                Film {
+                    tier: Some(Tier::Low),
+                    ..high
+                },
+                true,
+                None,
+            ),
+        ] {
+            let shot = film.compile(temporal);
+            let steps = shot.plan.steps();
+            let consumers: Vec<_> = steps
+                .iter()
+                .filter(|s| s.reads.contains(&Open))
+                .map(|s| s.pass)
+                .collect();
+            assert_eq!(consumers, consumer.as_slice());
+            if shot.early_contacts() {
+                let resolve = steps.iter().find(|s| s.pass == Pass::Temporal).unwrap();
+                assert_eq!(resolve.reads[0], Illuminated);
+                assert_eq!(steps.last().unwrap().reads[0], Resolved);
+                if shot.has(Pass::Surface) {
+                    // Reuse the existing transport pass and its target.
+                    assert!(shot.plan.slot(Illuminated).is_none());
+                } else {
+                    let combine = steps.iter().find(|s| s.pass == Pass::Combine).unwrap();
+                    assert_eq!(combine.reads, [Raw, Open]);
+                    assert!(shot.plan.slot(Illuminated).is_some());
+                }
+            }
         }
     }
 
@@ -399,8 +485,18 @@ pub(crate) mod shaders {
         include_str!("gpu/optics/air.wgsl")
     );
     pub const COMBINE: &str = concat!(
+        include_str!("gpu/contacts.wgsl"),
         include_str!("gpu/optics/view.wgsl"),
         include_str!("gpu/optics/combine.wgsl")
+    );
+
+    pub const SHADE: &str = concat!(
+        include_str!("gpu/contacts.wgsl"),
+        include_str!("gpu/shade.wgsl")
+    );
+    pub const DEVELOP: &str = concat!(
+        include_str!("gpu/contacts.wgsl"),
+        include_str!("gpu/develop.wgsl")
     );
 
     #[test]
@@ -415,7 +511,10 @@ pub(crate) mod shaders {
             REFLECTION,
             AIR,
             COMBINE,
-            include_str!("gpu/develop.wgsl"),
+            SHADE,
+            DEVELOP,
+            include_str!("gpu/occlusion.wgsl"),
+            &include_str!("gpu/occlusion.wgsl").replace("depth_multisampled_2d", "depth_2d"),
         ] {
             let source = format!("
                 @group(0) @binding(0) var input_texture:texture_2d<f32>;

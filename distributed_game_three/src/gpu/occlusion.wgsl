@@ -16,7 +16,8 @@ fn occlusion_away(p:vec2<i32>)->f32 {
 // A place in front of the camera: right, up, and away from it.
 fn occlusion_place(p:vec2<i32>)->vec3<f32> {
     let size=vec2<f32>(textureDimensions(frame_depth));
-    let at=((vec2<f32>(p)+.5)/size*2.-1.)*vec2(1.,-1.);
+    let uv=(vec2<f32>(p)+.5)/size-params[2].xy;
+    let at=(uv*2.-1.)*vec2(1.,-1.);
     let z=occlusion_away(p);
     return vec3(at*params[0].xy*z,z);
 }

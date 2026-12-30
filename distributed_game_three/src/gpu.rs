@@ -248,7 +248,7 @@ impl GpuApp {
         .map_err(|err| GpuError(err.to_string()))?;
         target.set_canvas(true);
         let photo = if config.photographic {
-            Some(photo::Photo::new(&renderer, &target, shown_format).await?)
+            Some(photo::Photo::new(&renderer, &target, shown_format, temporal).await?)
         } else {
             None
         };
@@ -784,23 +784,37 @@ impl GpuApp {
             self.labels.mark("Rays");
             pass.apply(&self.renderer, &self.target, lens, camera.matrix_world)?;
         }
-        if let Some(photo) = &mut self.photo {
-            photo
-                .pool
-                .prepare(&self.renderer, &self.shot, size, output)?;
-        }
         let depth_jitter = sample
             .as_ref()
             .map_or([0.; 2], temporal::Sample::depth_uv_offset);
+        let early_contacts = sample.is_some() && self.shot.early_contacts();
+        let exposure = if let NodeKind::Camera(Camera::Perspective(camera)) = &camera.kind {
+            Some(photo::Exposure {
+                renderer: &self.renderer,
+                shot: &self.shot,
+                camera,
+                fog: self.scene.fog.as_ref(),
+                labels: &self.labels,
+                scene: &self.target,
+                depth_jitter,
+                early_contacts,
+            })
+        } else {
+            None
+        };
+        if let (Some(photo), Some(view)) = (&mut self.photo, &exposure) {
+            photo.prepare(view, output)?;
+        }
         let radiance = match (&mut self.transport, &self.photo, &camera.kind) {
             (Some(pass), Some(photo), NodeKind::Camera(Camera::Perspective(lens)))
-                if self.shot.has(crate::film::Pass::Combine) =>
+                if self.shot.has(crate::film::Pass::Surface) =>
             {
                 pass.compose(optics::View {
                     renderer: &self.renderer,
                     scene: &self.scene,
                     lens,
                     jitter: depth_jitter,
+                    early_contacts,
                     camera: self.camera_node,
                     sun: self.sun,
                     target: &self.target,
@@ -813,6 +827,19 @@ impl GpuApp {
         };
         let still;
         let frame = if let (Some(pass), Some(sample)) = (&mut self.temporal, sample) {
+            let radiance = match &self.photo {
+                Some(photo)
+                    if self
+                        .shot
+                        .plan
+                        .slot(crate::film::Image::Illuminated)
+                        .is_some() =>
+                {
+                    photo.pool.get(&self.shot, crate::film::Image::Illuminated)
+                }
+                _ => radiance,
+            };
+            self.labels.mark("Temporal");
             pass.resolve(
                 &self.renderer,
                 (&self.scene, self.camera_node),
@@ -827,19 +854,8 @@ impl GpuApp {
         } else {
             radiance
         };
-        if let (Some(photo), NodeKind::Camera(Camera::Perspective(camera))) =
-            (&mut self.photo, &camera.kind)
-        {
-            photo.take(photo::Exposure {
-                renderer: &self.renderer,
-                shot: &self.shot,
-                camera,
-                fog: self.scene.fog.as_ref(),
-                labels: &self.labels,
-                frame,
-                scene: &self.target,
-                depth_jitter,
-            })?;
+        if let (Some(photo), Some(view)) = (&mut self.photo, &exposure) {
+            photo.take(view, frame)?;
         } else if let Some(display) = &mut self.temporal_display {
             display
                 .set_size(&self.renderer.device, output[0], output[1])

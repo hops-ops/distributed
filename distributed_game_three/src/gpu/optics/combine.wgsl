@@ -1,6 +1,7 @@
 @group(1) @binding(0) var bounce_map:texture_2d<f32>;
 @group(1) @binding(2) var gloss_map:texture_2d<f32>;
 @group(1) @binding(4) var air_map:texture_2d<f32>;
+@group(1) @binding(6) var contacts:texture_2d<f32>;
 
 // Reconstruct all enabled terms with the same edge weights. Each source
 // pixel has a full-resolution normal and distance. Never filter through a
@@ -52,6 +53,8 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     let tint=min(vec3(1.),sqrt(max(source.rgb,vec3(0.))));
     let indirect=diffuse*(.043+.19*tint);
     let reflection=(reflected.rgb-source.rgb*reflected.w)*(1.-scatter);
-    let lit=max(vec3(0.),source.rgb+indirect+reflection);
+    var lit=max(vec3(0.),source.rgb+indirect+reflection);
+    // Apply contacts to the surface before the light along the view ray.
+    if params[5].w>0. {lit*=contact_light(contacts,p,vec4(lit,source.a));}
     return vec4(lit*(1.-air.w*.42)+air.rgb,source.a);
 }

@@ -1,7 +1,7 @@
 //! Render the photographic stages of a shot. The scratch pool is shared with
 //! the transport passes. Only named live resources get a texture.
 use super::{GpuError, PassLabels};
-use crate::film::{Image, Pass, Scratch, Shot};
+use crate::film::{shaders, Image, Pass, Scratch, Shot};
 use three_rs_wasm::camera::PerspectiveCamera;
 use three_rs_wasm::postprocessing::Effect;
 use three_rs_wasm::render_target::{RenderTarget, RenderTargetOptions};
@@ -97,6 +97,7 @@ impl Pool {
 
 pub(super) struct Photo {
     occlusion: Effect,
+    shade: Option<Effect>,
     depth: wgpu::Texture,
     meter: Effect,
     region: Effect,
@@ -115,7 +116,7 @@ pub(super) struct Exposure<'a> {
     pub camera: &'a PerspectiveCamera,
     pub fog: Option<&'a Fog>,
     pub labels: &'a PassLabels,
-    pub frame: &'a RenderTarget,
+    pub early_contacts: bool,
     pub scene: &'a RenderTarget,
     pub depth_jitter: [f32; 2],
 }
@@ -125,6 +126,7 @@ impl Photo {
         renderer: &Renderer,
         scene: &RenderTarget,
         shown: wgpu::TextureFormat,
+        temporal: bool,
     ) -> Result<Self, GpuError> {
         let format = wgpu::TextureFormat::Rg16Float;
         let depth = scene
@@ -150,12 +152,21 @@ impl Photo {
         let develop = Effect::with_textures(
             renderer,
             shown,
-            include_str!("develop.wgsl"),
+            shaders::DEVELOP,
             &[(&pool.empty.view, &between); 2],
         )
         .await;
         Ok(Self {
             occlusion: occlusion.map_err(gpu_error)?,
+            shade: if temporal {
+                Some(
+                    Effect::new(renderer, FORMAT, shaders::SHADE)
+                        .await
+                        .map_err(gpu_error)?,
+                )
+            } else {
+                None
+            },
             depth: scene
                 .depth_texture()
                 .ok_or_else(|| GpuError("a frame without depth".into()))?
@@ -176,31 +187,58 @@ impl Photo {
         })
     }
 
-    pub fn take(&mut self, shot_frame: Exposure<'_>) -> Result<(), GpuError> {
+    pub fn prepare(&mut self, view: &Exposure<'_>, display: [u32; 2]) -> Result<(), GpuError> {
         let Exposure {
             renderer,
             shot,
-            camera,
-            fog,
-            labels,
-            frame,
             scene,
-            depth_jitter,
-        } = shot_frame;
+            labels,
+            ..
+        } = *view;
+        self.pool
+            .prepare(renderer, shot, [scene.width, scene.height], display)?;
+        if let (Some(depth), Some(depth_view)) = (scene.depth_texture(), scene.depth_view.as_ref())
+        {
+            if *depth != self.depth {
+                self.occlusion
+                    .set_depth(renderer, depth_view)
+                    .map_err(gpu_error)?;
+                self.depth = depth.clone();
+            }
+        }
+        if view.early_contacts {
+            let open = self.pool.get(shot, Image::Open);
+            obscure(&mut self.occlusion, view, open)?;
+            // Transport includes contacts in its own reconstruction. A shot
+            // without transport borrows one surface from the transient pool.
+            if shot.plan.slot(Image::Illuminated).is_some() {
+                labels.mark("Reconstruct");
+                self.shade
+                    .as_ref()
+                    .ok_or_else(|| GpuError("Missing temporal contact pass".into()))?
+                    .apply(
+                        renderer,
+                        scene,
+                        Some(open),
+                        self.pool.get(shot, Image::Illuminated),
+                    )
+                    .map_err(gpu_error)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn take(&mut self, view: &Exposure<'_>, frame: &RenderTarget) -> Result<(), GpuError> {
+        let Exposure {
+            renderer,
+            shot,
+            labels,
+            ..
+        } = *view;
         if [self.done.width, self.done.height] != [frame.width, frame.height] {
             self.done
                 .set_size(&renderer.device, frame.width, frame.height)
                 .map_err(gpu_error)?;
-        }
-        // Temporal upscaling resolves colour at display resolution. Obscurance
-        // and transport still operate on the scene's original depth samples.
-        if let (Some(depth), Some(view)) = (scene.depth_texture(), scene.depth_view.as_ref()) {
-            if *depth != self.depth {
-                self.occlusion
-                    .set_depth(renderer, view)
-                    .map_err(gpu_error)?;
-                self.depth = depth.clone();
-            }
         }
         let image = |name| self.pool.get(shot, name);
         let mut glow = None;
@@ -211,19 +249,8 @@ impl Photo {
                     let target = self.bloom.render(renderer, frame).map_err(gpu_error)?;
                     glow = Some(target.texture.clone());
                 }
-                Pass::Obscurance => {
-                    labels.mark("Obscurance");
-                    let high = (camera.fov.to_radians() * 0.5).tan();
-                    let haze = match fog {
-                        Some(Fog::Linear { near, far, .. }) => [near + 0.3 * (far - near), *far],
-                        _ => [40., 60.],
-                    };
-                    self.occlusion.parameters[0] =
-                        [high * camera.aspect, high, camera.near, camera.far].map(|v| v as f32);
-                    self.occlusion.parameters[1] = [haze[0] as f32, haze[1] as f32, STRENGTH, 0.];
-                    self.occlusion
-                        .apply(renderer, frame, None, image(Image::Open))
-                        .map_err(gpu_error)?;
+                Pass::Obscurance if !view.early_contacts => {
+                    obscure(&mut self.occlusion, view, image(Image::Open))?;
                 }
                 Pass::Meter => {
                     labels.mark("Exposure");
@@ -264,13 +291,13 @@ impl Photo {
                     }
                     self.develop.parameters[0] = [
                         shot.film.inspect as u8 as f32,
-                        f32::from(shot.has(Pass::Obscurance)),
+                        f32::from(shot.has(Pass::Obscurance) && !view.early_contacts),
                         f32::from(shot.has(Pass::Bloom)),
                         0.,
                     ];
-                    self.develop.parameters[1] = [depth_jitter[0], depth_jitter[1], 0., 0.];
+                    let contacts = (!view.early_contacts).then(|| image(Image::Open));
                     self.develop
-                        .apply(renderer, frame, Some(image(Image::Open)), &self.done)
+                        .apply(renderer, frame, contacts, &self.done)
                         .map_err(gpu_error)?;
                 }
                 // World and transport consume their stages before temporal resolve.
@@ -279,4 +306,28 @@ impl Photo {
         }
         Ok(())
     }
+}
+
+/// Reconstruct contacts on the same depth grid as the world. A fresh
+/// unjittered still and the diagnostics keep their original late shading.
+fn obscure(pass: &mut Effect, view: &Exposure<'_>, open: &RenderTarget) -> Result<(), GpuError> {
+    let Exposure {
+        labels,
+        camera,
+        fog,
+        renderer,
+        scene,
+        depth_jitter,
+        ..
+    } = *view;
+    labels.mark("Obscurance");
+    let high = (camera.fov.to_radians() * 0.5).tan();
+    let haze = match fog {
+        Some(Fog::Linear { near, far, .. }) => [near + 0.3 * (far - near), *far],
+        _ => [40., 60.],
+    };
+    pass.parameters[0] = [high * camera.aspect, high, camera.near, camera.far].map(|v| v as f32);
+    pass.parameters[1] = [haze[0] as f32, haze[1] as f32, STRENGTH, 0.];
+    pass.parameters[2] = [depth_jitter[0], depth_jitter[1], 0., 0.];
+    pass.apply(renderer, scene, None, open).map_err(gpu_error)
 }

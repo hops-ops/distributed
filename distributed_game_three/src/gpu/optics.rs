@@ -92,7 +92,7 @@ pub(super) struct Transport {
     fallback: wgpu::TextureView,
     shadow: Option<wgpu::Texture>,
     revision: u64,
-    bindings: [Option<usize>; 5],
+    bindings: [Option<usize>; 6],
 }
 
 pub(super) struct View<'a> {
@@ -101,6 +101,7 @@ pub(super) struct View<'a> {
     pub sun: GpuNode,
     pub lens: &'a PerspectiveCamera,
     pub jitter: [f32; 2],
+    pub early_contacts: bool,
     pub renderer: &'a Renderer,
     pub target: &'a RenderTarget,
     pub pool: &'a Pool,
@@ -183,7 +184,7 @@ impl Transport {
             )
             .await
             .map_err(gpu_error)?,
-            combine: Effect::with_textures(renderer, FORMAT, shaders::COMBINE, &[none; 3])
+            combine: Effect::with_textures(renderer, FORMAT, shaders::COMBINE, &[none; 4])
                 .await
                 .map_err(gpu_error)?,
             lit: flat(renderer, [1; 2], FORMAT)?,
@@ -194,7 +195,7 @@ impl Transport {
             shadow: None,
             sampler,
             revision: 0,
-            bindings: [None; 5],
+            bindings: [None; 6],
         })
     }
 
@@ -232,16 +233,26 @@ impl Transport {
             Image::Bounce,
             Image::Gloss,
             Image::Air,
+            Image::Open,
         ];
-        let bindings = names.map(|name| shot.plan.slot(name));
+        // The unjittered path produces contacts later. Keep that texture
+        // out of this pass's bindings until a pre-resolve sample needs it.
+        let needed = |name| name != Image::Open || view.early_contacts;
+        let bindings = names.map(|name| shot.plan.slot(name).filter(|_| needed(name)));
         if self.revision != pool.revision() || self.bindings != bindings {
-            let [tiles, spans, bounce, gloss, air] =
-                names.map(|name| (&pool.get(shot, name).view, &self.sampler));
+            let [tiles, spans, bounce, gloss, air, contacts] = names.map(|name| {
+                let target = if needed(name) {
+                    pool.get(shot, name)
+                } else {
+                    &pool.empty
+                };
+                (&target.view, &self.sampler)
+            });
             self.reflection
                 .set_textures(renderer, &[field, tiles, spans])
                 .map_err(gpu_error)?;
             self.combine
-                .set_textures(renderer, &[bounce, gloss, air])
+                .set_textures(renderer, &[bounce, gloss, air, contacts])
                 .map_err(gpu_error)?;
             self.revision = pool.revision();
             self.bindings = bindings;
@@ -287,6 +298,7 @@ impl Transport {
             .extend(shot.film.inspect as u8 as f32)
             .to_array();
         rows[5] = (-matrix.z_axis).to_array();
+        rows[5][3] = f32::from(view.early_contacts);
         let [r, g, b] = self.atmosphere.sky;
         rows[6] = [r, g, b, self.atmosphere.density.clamp(0., 0.03)];
         let node = scene.get(*sun).map_err(gpu_error)?;

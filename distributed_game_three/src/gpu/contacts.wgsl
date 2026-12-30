@@ -1,0 +1,51 @@
+// How much farther away a surface is by the pixel, on the side where it changes
+// less.
+fn leaning(field:texture_2d<f32>,p:vec2<i32>,away:f32,step:vec2<i32>)->f32 {
+    let a=textureLoad(field,p+step,0).y-away;
+    let b=away-textureLoad(field,p-step,0).y;
+    return select(b,a,abs(a)<abs(b));
+}
+// All three consumers use the same edge weights and scatter response.
+// Sample the field on its original depth grid before resolving jitter.
+fn contact_light(field:texture_2d<f32>,p:vec2<i32>,color:vec4<f32>)->vec3<f32> {
+    let size=vec2<i32>(textureDimensions(field));
+    // Occlusion is blurred over the pattern of its samples, along a surface but not
+    // across edges. What has no plane takes it from beside, and a pixel at the edge
+    // of something closer shows some of that as well.
+    let away=textureLoad(field,p,0).y;
+    let lean=vec2(leaning(field,p,away,vec2(1,0)),leaning(field,p,away,vec2(0,1)));
+    var sum=0.; var weight=0.; var relief=0.;
+    var planes=0.;
+    for(var x=-2;x<2;x++) {
+        for(var y=-2;y<2;y++) {
+            let there=textureLoad(field,clamp(p+vec2(x,y),vec2(0),size-1),0).xy;
+            relief=max(relief,abs(there.y-away));
+            planes+=select(0.,1.,there.x>0.);
+            let edge=abs(x)<2 && abs(y)<2 && there.y<away;
+            let off=abs(there.y-away-dot(lean,vec2(f32(x),f32(y))));
+            let w=max(1.-off/(.012*away+.02),select(.001,.5,edge))*select(.01,1.,there.x>0.);
+            sum+=abs(there.x)*w; weight+=w;
+        }
+    }
+    // Close fibres break up the plane without forming a corner. With only
+    // one reliable depth sample its darkness spreads across all 4 x 4 pixels.
+    // At portrait distance a tuft may stand several centimetres off its
+    // skin. Trust that depth change when multiple planes support it.
+    // Preserve the edge response farther from the lens.
+    let reliable=smoothstep(3.,12.,weight);
+    let layers=smoothstep(1.,5.,planes);
+    let edge=smoothstep(.034,.068,relief)*max(layers,smoothstep(1.15,2.15,away));
+    let confidence=max(reliable,max(edge,smoothstep(2.5,4.,away)));
+    // An opaque shader can use the spare range of the float target to
+    // return light scattered inside a material. A sample with alpha at
+    // or below one retains the full obscurance and its original opacity.
+    let scatter=clamp(color.a-1.,0.,1.);
+    let open=mix(1.,sum/weight,confidence*(1.-scatter));
+    // What is pale lights its own corners (Jimenez et al. 2016). In good light a
+    // surface looks brighter than it is.
+    let bright=.6*min(color.rgb,vec3(1.));
+    let lit=max(vec3(open),((open*(2.0404*bright-.3324)-4.7951*bright+.6417)*open+2.7552*bright+.6903)*open);
+    // The sun reaches into a corner. Only the light from all around does not.
+    let sunny=smoothstep(.9,2.,max(color.r,max(color.g,color.b)));
+    return mix(lit,vec3(1.),.6*sunny);
+}
