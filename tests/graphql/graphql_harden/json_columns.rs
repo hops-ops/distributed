@@ -212,6 +212,8 @@ pub async fn a_json_column_holds_the_value_the_model_gave(db: Db) {
         ("empty string", json!("")),
         ("integer", json!(1)),
         ("float", json!(1.5)),
+        ("long float", json!(0.9856906946328695)),
+        ("largest float", json!(f64::MAX)),
         ("large", json!(u64::MAX)),
         ("true", json!(true)),
         ("false", json!(false)),
