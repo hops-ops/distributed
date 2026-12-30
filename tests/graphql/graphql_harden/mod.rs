@@ -107,5 +107,6 @@ on_each_dialect! {
         a_policy_compares_a_value_alone_and_in_a_list_alike,
         a_json_column_is_asked_for_its_content,
         a_timestamp_key_finds_its_row,
+        a_json_scalar_compares_as_json,
     }
 }

@@ -11,8 +11,8 @@ use distributed::graphql::{
 use distributed::microsvc::Session;
 use distributed::read_model::{ReadModel, RelationalReadModel};
 use distributed::table::{
-    ColumnType, ExpectedVersion, ReadModelCatalog, RelationshipDef, RelationshipKind, RowWriteMode,
-    TableMutation, TableRowMutation, TableSchema, TableWritePlan,
+    ColumnType, ExpectedVersion, ReadModelCatalog, RelationshipDef, RelationshipKind, RowValue,
+    RowWriteMode, TableMutation, TableRowMutation, TableSchema, TableWritePlan,
 };
 use distributed::ReadModelWritePlanStore;
 use futures_util::StreamExt;
@@ -67,10 +67,15 @@ static SCHEMA: LazyLock<TableSchema> = LazyLock::new(|| {
 async fn engine(db: &Db, rows: &[Typed], policies: &[(String, FilterExpr)]) -> GraphqlEngine {
     db.create_tables([&*SCHEMA]).await;
     let write = |row: &Typed| {
+        let mut values = row.to_row().expect("a row");
+        // `to_row` makes a string of a JSON string, which is stored as such.
+        if let Some(doc) = &row.doc {
+            values.insert("doc", RowValue::Json(doc.clone()));
+        }
         TableMutation::UpsertRow(TableRowMutation {
             schema: &SCHEMA,
             key: row.primary_key().expect("a key"),
-            values: row.to_row().expect("a row"),
+            values,
             expected_version: ExpectedVersion::Any,
             mode: RowWriteMode::Insert,
         })
@@ -350,6 +355,28 @@ pub async fn a_json_column_is_asked_for_its_content(db: Db) {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A string, a number or a boolean is a whole JSON document, too.
+pub async fn a_json_scalar_compares_as_json(db: Db) {
+    let documents = [
+        ("text", json!("1")),
+        ("number", json!(1)),
+        ("flag", json!(true)),
+    ];
+    let rows = documents.clone().map(|(id, document)| Typed {
+        id: id.into(),
+        doc: Some(document),
+        ..Typed::default()
+    });
+    let engine = engine(&db, &rows, &[]).await;
+    for (id, document) in documents {
+        for comparison in [format!("_eq: {document}"), format!("_in: [{document}]")] {
+            let query = format!("{{ typed(where: {{ doc: {{ {comparison} }} }}) {{ id }} }}");
+            let data = exec_json(&engine, &session("user", "u"), &query).await;
+            assert_eq!(data["typed"], json!([{ "id": id }]), "{query}");
+        }
+    }
 }
 
 /// A row found by a key that is a timestamp.
