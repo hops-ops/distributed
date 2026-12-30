@@ -202,7 +202,7 @@ Both views expose the following Rust counters.
 
 | Array | Entries in order |
 |---|---|
-| `film` | Geometry, light, shadow and screen tiers (0–3), logical scratch images, physical slots, scratch bytes, stages, probe sources, illuminated probes, rebuilt cells, uploads, inspection index, effect bits (bounce 1, reflections 2, scattering 4), optional shader fallback |
+| `film` | Geometry, light, shadow and screen tiers (0–3), logical scratch images, physical slots, scratch bytes, stages, probe sources, illuminated probes, rebuilt cells, uploads, inspection index, effect bits (bounce 1, reflections 2, scattering 4), optional shader fallback, blocked emitter-to-probe paths, newly tested paths |
 | `temporal` | Mode, scene width and height, output width and height, samples, resets, moving instances, matched poses, deformed instances, invalidated regions, GPU motion commands, mirrored geometry bytes, instances using a custom displacement shader |
 | `visibility` | [Meshlets, page uploads, compacted patches and trees, queued rooms](../../../../distributed_game_three/visibility.md) |
 | `lights` | [Source count, selection, occupied clusters, overflow and storage](../../../../distributed_game_three/lighting.md) |

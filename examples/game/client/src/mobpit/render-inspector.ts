@@ -111,6 +111,7 @@ export function inspectRenderer(view: InstrumentedView, canvas: HTMLCanvasElemen
 				text.push('Geometry · lights · shadows · film\n' + Array.from(film.slice(0, 4), v => tierNames[v]).join(' · '));
 				if (film[7]) text.push(film[7] + ' stages · ' + film[5] + '/' + film[4] + ' scratch targets · ' +
 					(film[6] / 1048576).toFixed(1) + ' MiB');
+				if (film[15] || film[16]) text.push(film[15] + ' blocked probe paths · ' + film[16] + ' traced');
 				if (film[11]) text.push(film[9] + ' lit probes · ' + film[10] + ' rebuilt · ' + film[11] + ' updates');
 			}
 			if (temporal?.[0]) text.push(temporal[8] + ' matched poses · ' + temporal[6] + ' history resets');

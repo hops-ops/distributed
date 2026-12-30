@@ -155,6 +155,7 @@ function showCounters(costs: ReturnType<typeof passCosts>) {
 		row('Screen effects', film[14] ? 'Basic' : tierNames[film[3]]);
 		row('Scratch images', portion(film[5], film[4]));
 		if (film[11]) row('Lit probes', film[9]);
+		if (film[15]) row('Blocked probe paths', film[15]);
 	}
 	if (lights[0]) {
 		row('Active lights', portion(lights[1], lights[0]));

@@ -89,7 +89,8 @@ queue depth and canvas resolution under the browser pacer's control.
   provides a CPU reference for the surface and air bins.
 - `probes::Field` caches world-space geometry access in a ring and refreshes
   local light using bounded source selection. Rebase the upload with
-  `first(origin)`. Invalidate edited world bounds and clear on a world change.
+  `first(origin)`. Call `refresh_occluded` with a survey of opaque boxes for
+  local occlusion. Invalidate edited world bounds and clear on a world change.
 - `temporal` defines sampling modes, pose discontinuities and history counters.
   Advance history for presented images. Multiple predicted steps or a
   correction can occur between consecutive presentations.

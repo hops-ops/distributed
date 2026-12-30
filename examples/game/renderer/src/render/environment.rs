@@ -1139,6 +1139,7 @@ impl Environment {
         let panes = panes?;
         Ok((
             excavation::Masonry {
+                damage: room.city.damage.clone(),
                 surface: clip::Surface::mounted(gpu, handle)?,
                 works,
                 panes,

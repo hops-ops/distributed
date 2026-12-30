@@ -2030,6 +2030,14 @@ impl RoomChunk {
             if let Some(trees) = self.tree_cover.take() {
                 gpu.dispose(trees.surface.node).map_err(|e| e.to_string())?;
             }
+            if let Some((center, half)) = crate::architecture::city::probes::changed(
+                (self.context.x, self.context.y),
+                &self.layout.city,
+                &old.damage,
+                &masonry.damage,
+            ) {
+                gpu.invalidate_temporal_region(center, half);
+            }
             // Loose soil is separate from the block and its detail level.
             masonry.fragments = old.fragments;
             for node in old.nodes() {

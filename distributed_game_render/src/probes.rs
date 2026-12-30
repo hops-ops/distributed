@@ -2,6 +2,11 @@
 //! so changes to the render origin do not change the samples. Only probes
 //! near the viewer own storage. Geometry and emitter updates are independent.
 
+mod occlusion;
+
+use crate::visibility::Bounds;
+use occlusion::{Occluders, REACH};
+
 /// X, Y (up), Z. One texture row for each (Y, Z), X consecutive.
 pub const DIMENSIONS: [usize; 3] = [13, 7, 13];
 /// Physical distance between probes in metres.
@@ -42,6 +47,10 @@ pub struct Statistics {
     pub sources: u32,
     /// Active probes that receive local light.
     pub illuminated: u32,
+    /// Emitter-to-probe segments newly tested for occlusion.
+    pub traced: u32,
+    /// Segments rejected, including cached results.
+    pub blocked: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -69,6 +78,7 @@ pub struct Field {
     base: [i64; 3],
     texture: Vec<[f32; 4]>,
     stats: Statistics,
+    occluders: Occluders,
 }
 
 impl Default for Field {
@@ -79,6 +89,7 @@ impl Default for Field {
             base: [0; 3],
             texture: vec![[0.; 4]; COUNT],
             stats: Statistics::default(),
+            occluders: Occluders::default(),
         }
     }
 }
@@ -111,19 +122,30 @@ impl Field {
         self.cells.fill(None);
         self.texture.fill([0.; 4]);
         self.stats = Statistics::default();
+        self.occluders = Occluders::default();
     }
 
     /// Invalidate a changed region in absolute coordinates. Include the one-cell
     /// halo used for trilinear interpolation around the edited object.
-    pub fn invalidate(&mut self, low: [f64; 3], high: [f64; 3]) {
+    /// Returns true when the next refresh needs new samples or a survey.
+    pub fn invalidate(&mut self, low: [f64; 3], high: [f64; 3]) -> bool {
+        let mut changed = self.occluders.invalidate(low, high);
+        let first = location(self.base);
+        if (0..3).any(|i| {
+            first[i] - SPACING[i] > high[i] || first[i] + DIMENSIONS[i] as f64 * SPACING[i] < low[i]
+        }) {
+            return changed;
+        }
         for cell in &mut self.cells {
             if let Some(sample) = cell {
                 let p = location(sample.key);
                 if (0..3).all(|k| p[k] >= low[k] - SPACING[k] && p[k] <= high[k] + SPACING[k]) {
                     *cell = None;
+                    changed = true;
                 }
             }
         }
+        changed
     }
 
     /// Minimum sample location relative to a render origin. Subtraction in
@@ -149,8 +171,32 @@ impl Field {
     pub fn refresh(
         &mut self,
         center: [f64; 3],
+        query: impl FnMut([f64; 3]) -> Access,
+        lights: impl IntoIterator<Item = Emitter>,
+    ) -> bool {
+        self.integrate(center, query, lights, None::<fn(Bounds) -> Vec<Bounds>>)
+    }
+
+    /// As [`Self::refresh`], with occlusion between local sources and probes.
+    /// Return nearby opaque boxes in absolute coordinates, in spatial order.
+    /// The survey runs only when there are relevant emitters and the lattice
+    /// leaves the cached bounds or [`Self::invalidate`] touches the survey.
+    pub fn refresh_occluded(
+        &mut self,
+        center: [f64; 3],
+        query: impl FnMut([f64; 3]) -> Access,
+        lights: impl IntoIterator<Item = Emitter>,
+        survey: impl FnOnce(Bounds) -> Vec<Bounds>,
+    ) -> bool {
+        self.integrate(center, query, lights, Some(survey))
+    }
+
+    fn integrate(
+        &mut self,
+        center: [f64; 3],
         mut query: impl FnMut([f64; 3]) -> Access,
         lights: impl IntoIterator<Item = Emitter>,
+        survey: Option<impl FnOnce(Bounds) -> Vec<Bounds>>,
     ) -> bool {
         if center.iter().any(|v| !v.is_finite() || v.abs() > 1.0e15) {
             return false;
@@ -202,7 +248,7 @@ impl Field {
             {
                 continue;
             }
-            let reach = light.radius.min(7.);
+            let reach = light.radius.min(REACH);
             if (0..3).any(|k| {
                 delta[k] < -reach
                     || delta[k] > (DIMENSIONS[k] - 1) as f32 * SPACING[k] as f32 + reach
@@ -220,6 +266,7 @@ impl Field {
                 local.truncate(MAX_LIGHTS);
             }
         }
+        self.occluders.prepare(first, !local.is_empty(), survey);
         local.sort_unstable_by(priority);
         for i in 0..local.len().min(MAX_LIGHTS) {
             let (_, delta, source) = self.candidates[i];
@@ -239,7 +286,8 @@ impl Field {
     }
 
     fn inject(&mut self, delta: [f32; 3], source: Emitter) {
-        let reach = source.radius.min(7.);
+        let reach = source.radius.min(REACH);
+        let mut segments = self.occluders.segments(source.point);
         let spacing = SPACING.map(|s| s as f32);
         let span = |k: usize| {
             let min = ((delta[k] - reach) / spacing[k]).ceil() as usize;
@@ -275,6 +323,16 @@ impl Field {
                     } else {
                         1.
                     };
+                    if cosine == 0. {
+                        continue;
+                    }
+                    if let Some(segments) = &mut segments {
+                        let local = [x, y, z];
+                        let key = std::array::from_fn(|k| self.base[k] + local[k] as i64);
+                        if segments.blocked(key, &mut self.stats) {
+                            continue;
+                        }
+                    }
                     // Limit leakage between storeys with different sky access.
                     let through = if outside >= 0. && (outside - access).abs() > 0.38 {
                         0.12
@@ -367,6 +425,97 @@ mod tests {
         assert_eq!(samples[index([6, 3, 6])], [2., 0.5, 0.0001, 0.]);
         assert_eq!(samples[index([7, 3, 6])], [0.; 4]);
         assert!(samples[index([5, 3, 6])][2] > 0.);
+    }
+
+    #[test]
+    fn direct_paths_follow_doors_decks_and_lamp_motion() {
+        let mut field = Field::default();
+        let wall = Bounds {
+            min: [1., -2., -1.],
+            max: [1.2, 3., 1.],
+        };
+        let deck = Bounds {
+            min: [-5., 1., -5.],
+            max: [5., 1.1, 5.],
+        };
+        let enclosed = |_| Access::Sky(0.02);
+        field.refresh_occluded([0.; 3], enclosed, [LIGHT], |_| vec![wall, deck]);
+        let stats = field.stats();
+        assert!(stats.blocked > 0 && stats.traced > stats.blocked);
+        assert_eq!(field.texture[index([6, 3, 6])][0], 0.); // behind a wall
+        assert_eq!(field.texture[index([7, 4, 6])][0], 0.); // above a deck
+        assert!(field.texture[index([6, 3, 7])][0] > 0.); // around the corner
+                                                          // Moving the lattice or changing intensity reuses static segments.
+        let dim = Emitter {
+            power: [0.5; 3],
+            ..LIGHT
+        };
+        field.refresh_occluded([3., 0., 0.], enclosed, [dim], |_| panic!());
+        assert_eq!(field.stats().blocked, stats.blocked);
+        assert_eq!(field.stats().traced, 0);
+        assert_eq!(field.texture[index([5, 3, 6])][0], 0.);
+        assert_eq!(field.texture[index([6, 3, 6])][0], 0.5);
+        // An emitter flush with the wall lights only its outward side.
+        let window = Emitter {
+            point: [1., 0., 0.],
+            ..LIGHT
+        };
+        field.refresh_occluded([0.; 3], enclosed, [window], |_| panic!());
+        assert!(field.stats().traced > 0);
+        assert!(field.texture[index([6, 3, 6])][0] > 0.);
+        assert_eq!(field.texture[index([7, 3, 6])][0], 0.);
+        // A breach rechecks paths and only the nearby sky samples.
+        field.invalidate(wall.min, wall.max);
+        field.refresh_occluded([0.; 3], enclosed, [window], |_| vec![deck]);
+        assert!(field.stats().rebuilt < COUNT as u32);
+        assert!(field.texture[index([7, 3, 6])][0] > 0.);
+        assert_eq!(field.texture[index([7, 4, 6])][0], 0.);
+        field.clear();
+        field.refresh([0.; 3], enclosed, [window]);
+        assert_eq!(field.stats().traced, 0);
+        assert!(field.texture[index([7, 4, 6])][0] > 0.);
+    }
+
+    #[test]
+    fn the_cached_survey_tracks_sources_outside_the_probe_volume() {
+        let mut field = Field::default();
+        let edge_light = Emitter {
+            point: [-23., 0., 0.],
+            ..LIGHT
+        };
+        let wall = Bounds {
+            min: [-21., -5., -5.],
+            max: [-20., 5., 5.],
+        };
+        let sky = |_| Access::Sky(1.);
+        // An unlit view surveys the sky without building a hierarchy.
+        field.refresh_occluded([0.; 3], sky, [], |_| panic!());
+        field.refresh_occluded([0.; 3], sky, [edge_light], |region| {
+            assert!(region.min[0] < edge_light.point[0]);
+            vec![wall]
+        });
+        assert_eq!(field.texture[index([0, 3, 6])][0], 0.);
+        assert!(!field.invalidate([1000.; 3], [1002.; 3]));
+        field.refresh_occluded([0.; 3], sky, [edge_light], |_| panic!());
+        assert!(field.invalidate(wall.min, wall.max));
+        field.refresh_occluded([0.; 3], sky, [edge_light], |_| vec![]);
+        assert!(field.texture[index([0, 3, 6])][0] > 0.);
+        // A large move replaces the survey even at constant light power.
+        let moved = Emitter {
+            point: [43., 0., 0.],
+            ..LIGHT
+        };
+        field.refresh_occluded([45., 0., 0.], sky, [moved], |region| {
+            assert!(region.min[0] > 0.);
+            vec![Bounds {
+                min: [43.5, -5., -5.],
+                max: [44., 5., 5.],
+            }]
+        });
+        assert_eq!(field.texture[index([6, 3, 6])][0], 0.);
+        // Requesting the plain field again must retire old visibility.
+        field.refresh([45., 0., 0.], sky, [moved]);
+        assert!(field.texture[index([6, 3, 6])][0] > 0.);
     }
 
     #[test]

@@ -249,6 +249,9 @@ impl PitRenderer {
 pub(super) type Walls = [[f32; 4]; 2];
 
 pub(super) struct Masonry {
+    /// Damage represented by this drawn mesh, even when a later report
+    /// has arrived and the replacement is waiting for its streaming budget.
+    pub damage: city::Damage,
     pub surface: clip::Surface,
     /// What is built of pieces, and its panes, which cast no shadow.
     pub works: Option<clip::Surface>,

@@ -78,16 +78,12 @@ impl Graphics {
             let x = f64::from(x) * size;
             let z = -f64::from(y) * size;
             let half = size * 0.5;
-            if let Some(eye) = self.eye {
-                if (x - eye.x).abs() > half + 22. || (z - eye.z).abs() > half + 22. {
-                    return;
-                }
-            }
-            field.invalidate(
+            if field.invalidate(
                 [x - half, f64::NEG_INFINITY, z - half],
                 [x + half, f64::INFINITY, z + half],
-            );
-            self.refresh_at = 0.;
+            ) {
+                self.refresh_at = 0.;
+            }
         }
     }
 
@@ -103,6 +99,14 @@ impl Graphics {
             power: source.power,
             radius: source.range,
         }
+    }
+
+    // A second room can remain on its previous mesh for this submission.
+    // Use the same damage for sky access, bounce paths and visible masonry.
+    fn visible_damage(room: &RoomChunk) -> &city::Damage {
+        room.structure
+            .as_ref()
+            .map_or(&room.city.damage, |m| &m.damage)
     }
 
     /// Sample only resident geometry. Unknown neighbours keep the open-sky
@@ -142,7 +146,7 @@ impl Graphics {
         }
         if crate::architecture::city::covered_at(
             &room.buildings,
-            &room.city.damage,
+            Self::visible_damage(room),
             [x as f32, y as f32, h as f32],
         ) {
             return Access::Sky(0.085);
@@ -236,10 +240,23 @@ impl Graphics {
         let sources = town
             .chain(env.fire.sources.iter().copied())
             .map(|light| Self::emitter(origin, light));
-        if field.refresh(
+        if field.refresh_occluded(
             center.to_array(),
             |point| Self::access(rooms, &env.rain, point),
             sources,
+            |region| {
+                let mut boxes = Vec::new();
+                for (&key, room) in rooms {
+                    crate::architecture::city::probes::blockers(
+                        &mut boxes,
+                        region,
+                        key,
+                        &room.buildings,
+                        Self::visible_damage(room),
+                    );
+                }
+                boxes
+            },
         ) {
             gpu.upload_probes(field, origin.to_array());
             self.uploads = self.uploads.saturating_add(1);
@@ -377,11 +394,11 @@ impl PitRenderer {
     /// Geometry, lights, shadows and film, logical and physical transient
     /// targets, transient bytes, stages, active lights reaching probes, lit
     /// probes, rebuilt cells, uploads, inspection index, effect mask and
-    /// optional-pipeline fallback flag.
+    /// optional-pipeline fallback flag, blocked probe paths and new segment tests.
     #[wasm_bindgen(js_name = filmStats)]
     pub fn film_stats(&self) -> Vec<u32> {
         let inner = self.inner.borrow();
-        let mut stats = vec![0; 15];
+        let mut stats = vec![0; 17];
         stats[14] = u32::from(inner.graphics.fallback.is_some());
         for (dst, level) in stats
             .iter_mut()
@@ -408,6 +425,8 @@ impl PitRenderer {
             stats[9] = p.illuminated;
             stats[10] = p.rebuilt;
             stats[11] = inner.graphics.uploads;
+            stats[15] = p.blocked;
+            stats[16] = p.traced;
         }
         stats
     }

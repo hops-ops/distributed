@@ -161,8 +161,19 @@ The atmosphere falls back to open sky outside the measured region. Wet
 reflections fade near the edge of a surveyed field, where the renderer
 cannot tell whether a roof keeps the receiving surface dry.
 
+For a city use `refresh_occluded` and supply solid walls, partitions and
+decks for the requested world box. The CPU tests segments against their
+bounding hierarchy. A source reaches less than seven metres. That leaves
+at most 5 × 7 × 5 candidate sites per source. Two bit sets retain tested
+and blocked paths by absolute lattice position, so moving the camera or
+changing a lamp's intensity can reuse them. The survey includes two extra
+cells on every side. A nearby room edit invalidates its paths immediately.
+The game keeps the damage state of the visible mesh until the replacement
+is drawn. It rejects the changed region from temporal history on the swap.
+
 Geometry surveys and local light are approximations. The grid stores
-diffuse radiance and sky access. Thin walls can leak bounced light. It
+diffuse radiance and sky access. Interpolation can leak across thin walls
+and the survey treats glazed bays as emitting exterior surfaces. The field
 does not store per-emitter shadow maps. Keep gameplay visibility, damage
 and authoritative lighting rules independent.
 

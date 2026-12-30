@@ -13,6 +13,7 @@ mod facade;
 pub(crate) mod far;
 mod fittings;
 pub(crate) mod fixtures;
+pub(crate) mod probes;
 mod signs;
 mod street;
 mod works;
