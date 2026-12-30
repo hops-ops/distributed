@@ -47,13 +47,13 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     diffuse*=confidence;
     reflected*=confidence;
     air*=confidence;
-    if inspect==3 || inspect==6 {return vec4(diffuse*2.,1.);}
-    if inspect==4 {return vec4(reflected.rgb*4.,1.);}
-    // Map the large range of in-scattering from night mist to moon shafts.
-    if inspect==5 {return vec4(sqrt(max(air.rgb*9.,vec3(0.))),1.);}
     // Alpha above one encodes fibre scatter in the scene. Preserve it for
     // the photographic pass and keep glossy wetness off those surfaces.
     let scatter=clamp(source.a-1.,0.,1.);
+    if inspect==3 || inspect==6 {return vec4(diffuse*2.,1.);}
+    if inspect==4 {return vec4(reflected.rgb*(1.-scatter)*4.,1.);}
+    // Map the large range of in-scattering from night mist to moon shafts.
+    if inspect==5 {return vec4(sqrt(max(air.rgb*9.,vec3(0.))),1.);}
     let tint=min(vec3(1.),sqrt(max(source.rgb,vec3(0.))));
     let indirect=diffuse*(.043+.19*tint);
     let reflection=(reflected.rgb-source.rgb*reflected.w)*(1.-scatter);

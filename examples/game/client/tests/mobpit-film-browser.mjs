@@ -304,6 +304,71 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 	assert.ok(restored.temporal[6] >= first.temporal[6] + 2);
 });
 
+test('dry streets and delayed wall replacements agree with probe and temporal history', options, async () => {
+	const result = await evaluateRenderer(448, 252, async ({ defaultSeed: seed, roomSize }) => {
+		const { default: init, PitRenderer } = await import('/mobpit_renderer.js');
+		await init();
+		const canvas = document.querySelector('canvas');
+		const r = await PitRenderer.mount(canvas, true, 0, false, undefined, undefined, 'native', 'high');
+		const { device } = canvas.getContext('webgpu').getConfiguration();
+		try {
+			r.setReducedMotion(true);
+			r.setFocus(seed, 20, -60);
+			r.worldMode(0, false, false);
+			r.setFollow(20 * roomSize + 12, 1.2, -60 * roomSize + 1.9, 3000);
+			r.setCamera(5.1 - Math.PI / 2, Math.PI / 2 - .32, 6.5);
+			r.setDaylight(20.5, .25, 0, false);
+			r.setWeather(3);
+			r.setLightBudget(32);
+			const draw = async dt => {
+				r.render(dt);
+				await device.queue.onSubmittedWorkDone();
+				const film = r.filmStats(), temporal = r.temporalStats();
+				return { resets: temporal[6], edits: temporal[10], probes: film[11], rebuilt: film[10], mask: film[13] };
+			};
+			for (let i = 0; i < 32; i++) await draw(50);
+			// Debugging can schedule an omitted stage. It must not make a
+			// dry street wet, or illuminate floors under a standing roof.
+			r.inspectFilm(4, 7);
+			const inspection = await draw(0);
+			const data = (await r.readback()).subarray(8);
+			const dry = !data.some((v, i) => i % 4 !== 3 && v > 0);
+			r.inspectFilm(0, 7);
+			await draw(0);
+			const frames = [await draw(0)];
+			const remove = (rx, member) => {
+				const city = Array((member >> 2) + 1).fill(0);
+				city[member >> 2] = 3 << (2 * (member & 3));
+				return { rx, ry: -60, city, loose: [], damage: [] };
+			};
+			// The subject is eight metres from the eastern boundary, just
+			// outside the seven-metre priority band for that second block.
+			// Freeze time so a periodic survey cannot cover a missed edit.
+			r.observePieces(JSON.stringify([remove(20, 513), remove(21, 1280)]));
+			for (let i = 0; i < 3; i++) frames.push(await draw(0));
+			// The articulated entry leaves have their own draw. Keep the
+			// south bay open and change just the Guild Hall's front door.
+			const door = remove(20, 2016 + 2 * 2);
+			door.city[128] = 3 << 2;
+			r.observePieces(JSON.stringify([door]));
+			return { dry, inspection, frames, door: await draw(0) };
+		} finally {
+			r.free();
+			device.destroy();
+		}
+	}, PIT_WORLD);
+	console.log('city replacements', result);
+	assert.equal(result.inspection.mask, 2);
+	assert.ok(result.dry, 'reflection inspection must respect the actual weather');
+	const [before, hall, east, settled] = result.frames;
+	assert.equal(before.mask & 2, 0);
+	assert.deepEqual(result.frames.map(f => f.edits), [0, 1, 1, 0], 'invalidate each wall on its own mesh swap');
+	assert.deepEqual(result.frames.map(f => f.probes - before.probes), [0, 1, 2, 2]);
+	assert.ok(hall.rebuilt > 0 && east.rebuilt > 0);
+	assert.equal(result.door.probes, settled.probes, 'an articulated door change needs no survey');
+	assert.equal(settled.resets, before.resets, 'local changes retain the rest of the view');
+});
+
 test('automatic compact views skip optional transport shader compilation', options, async () => {
 	const result = await evaluateRenderer(256, 144, async () => {
 		const { default: init, PitRenderer } = await import('/mobpit_renderer.js');

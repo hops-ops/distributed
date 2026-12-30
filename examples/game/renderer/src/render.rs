@@ -3227,7 +3227,12 @@ impl Inner {
                             .heed_street(&mut self.gpu, &room.context, &damage)?;
                     }
                     room.city.damage = damage;
-                    self.graphics.room_changed(at.0, at.1);
+                    // Resident probes see the same masonry as the camera.
+                    // Rain::sync_roofs invalidates them when the new mesh
+                    // arrives. A door leaf alone never changes this survey.
+                    if rebuild && room.structure.is_none() {
+                        self.graphics.room_changed(at.0, at.1);
+                    }
                     if rebuild && self.environment.is_none() {
                         if let Some(old) = room.city_grid.take() {
                             self.gpu.dispose(old).map_err(|e| e.to_string())?;

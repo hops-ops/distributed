@@ -105,7 +105,9 @@ delay includes scheduling. The game can still reduce work on devices
 without a timestamp clock.
 
 The photographic passes apply to Habitats. Grid and the airfield have
-their own lighting. A dry day omits wet reflections. The submerged and
+their own lighting. A dry day omits wet reflections. The reflection
+inspection shows the wet contribution at four times brightness. It stays
+black on dry or fully sheltered ground. The submerged and
 temple views keep their original lighting. Roof access limits wetness in
 interiors. Wet reflections fade at the edge of the local probe grid.
 A compact view at Low skips compiling the extra lighting shaders unless
