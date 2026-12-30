@@ -142,6 +142,8 @@ test('temporal resolution follows presented poses through corrections, cuts and 
 		assert.ok(commands > 0 && commands <= instances && bytes > 0);
 		assert.equal(result.quiet.green, 0, 'a corrected prediction must not create movement');
 		assert.ok(result.object.green > 50, JSON.stringify(result.object));
+		assert.ok(result.object.red > result.quiet.red + 50,
+			'moving the hero must reject its old silhouette on newly exposed terrain');
 		assert.ok(result.orbit.blue > 5000, JSON.stringify(result.orbit));
 		assert.deepEqual(result.edits.map(s => s[10]), [1, 0, 1]);
 		assert.ok(result.edits.every(s => s[6] === 0));
