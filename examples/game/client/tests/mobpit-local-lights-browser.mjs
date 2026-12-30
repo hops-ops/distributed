@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { chromium } from 'playwright';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
-import { rendererAsset } from './helpers/renderer-fixture.mjs';
+import { evaluateRenderer, rendererAsset } from './helpers/renderer-fixture.mjs';
 import { webGpuArgs } from './helpers/webgpu-launch.mjs';
 
 function launch() {
@@ -14,6 +14,55 @@ function launch() {
 		args: webGpuArgs(process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')
 	});
 }
+
+// The two braziers in this room are outside the frame and more than
+// 23 m away. Their light reaches the town even outside the sound radius.
+test('losing and restoring a brazier removes and restores both direct and indirect light',
+	{ timeout: 240_000 }, async () => {
+	const frames = await evaluateRenderer(384, 216, async ({ defaultSeed, roomSize }) => {
+		const glue = await import('/mobpit_renderer.js');
+		await glue.default();
+		const canvas = document.querySelector('canvas');
+		const r = await glue.PitRenderer.mount(canvas, true, 0, false, undefined, undefined, 'off', 'high');
+		const { device } = canvas.getContext('webgpu').getConfiguration();
+		try {
+			const rx = 1, ry = 0;
+			r.setReducedMotion(true);
+			r.setDaylight(22.1, 0.36, 0, false);
+			r.setWeather(0);
+			r.setFocus(defaultSeed, rx, ry);
+			r.setLightBudget(0);
+			r.setFollow(roomSize, 3, 18, 4000);
+			r.setCamera(Math.PI, 0.30, 9);
+			for (let i = 0; i < 12; i++) {
+				r.render(1000 / 60);
+				await device.queue.onSubmittedWorkDone();
+			}
+			// Each fire has five logs. The damage wire format lists the
+			// little-endian seat number and how many pieces remain in it.
+			const west = [13, 14, 15, 16, 17];
+			const east = [31, 32, 33, 34, 35];
+			const result = [];
+			for (const lost of [[], west, [...west, ...east], west, []]) {
+				const damage = lost.flatMap(seat => [seat, 0, 0]);
+				r.observePieces(JSON.stringify([{ rx, ry, damage, loose: [] }]));
+				r.render(0);
+				await device.queue.onSubmittedWorkDone();
+				const [sources, active] = r.localLightStats();
+				const film = r.filmStats();
+				result.push([sources, active, film[8], film[11]]);
+			}
+			return result;
+		} finally {
+			r.free();
+		}
+	}, PIT_WORLD);
+	const [sources, active, probes, uploads] = frames[0];
+	assert.ok(probes >= 2, 'both fires illuminate the probe field');
+	for (const [index, lost] of [0, 1, 2, 1, 0].entries()) {
+		assert.deepEqual(frames[index], [sources - lost, active - lost, probes - lost, uploads + index]);
+	}
+});
 
 // A single renderer keeps the exact same camera, streamed rooms, draw order
 // and exposure for all three paths. No game server or wall clock is involved.
