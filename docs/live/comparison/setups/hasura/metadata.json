@@ -1,0 +1,84 @@
+{
+  "type": "replace_metadata",
+  "version": 2,
+  "args": {
+    "allow_inconsistent_metadata": false,
+    "metadata": {
+      "version": 3,
+      "sources": [
+        {
+          "name": "default",
+          "kind": "postgres",
+          "configuration": {
+            "connection_info": {
+              "database_url": { "from_env": "PG_DATABASE_URL" },
+              "isolation_level": "read-committed",
+              "use_prepared_statements": true
+            }
+          },
+          "tables": [
+            {
+              "table": { "schema": "public", "name": "items" },
+              "select_permissions": [
+                {
+                  "role": "user",
+                  "permission": {
+                    "columns": ["id", "title", "version"],
+                    "filter": { "owner_id": { "_eq": "X-Hasura-User-Id" } }
+                  }
+                }
+              ]
+            },
+            {
+              "table": { "schema": "public", "name": "feed_items" },
+              "select_permissions": [
+                {
+                  "role": "user",
+                  "permission": { "columns": ["id", "feed_id", "title"], "filter": {} }
+                }
+              ]
+            },
+            {
+              "table": { "schema": "public", "name": "project_members" }
+            },
+            {
+              "table": { "schema": "public", "name": "tasks" },
+              "array_relationships": [
+                {
+                  "name": "members",
+                  "using": {
+                    "manual_configuration": {
+                      "remote_table": { "schema": "public", "name": "project_members" },
+                      "column_mapping": { "project_id": "project_id" }
+                    }
+                  }
+                }
+              ],
+              "select_permissions": [
+                {
+                  "role": "user",
+                  "permission": {
+                    "columns": ["id", "project_id", "title"],
+                    "filter": { "members": { "user_id": { "_eq": "X-Hasura-User-Id" } } }
+                  }
+                }
+              ]
+            },
+            {
+              "table": { "schema": "public", "name": "ranked_items" },
+              "select_permissions": [
+                {
+                  "role": "user",
+                  "permission": {
+                    "columns": ["id", "priority", "title"],
+                    "filter": { "owner_id": { "_eq": "X-Hasura-User-Id" } }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

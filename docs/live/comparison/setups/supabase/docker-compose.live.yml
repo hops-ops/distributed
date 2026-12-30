@@ -1,0 +1,29 @@
+# Laid over Supabase's own docker-compose.yml (release self-hosted/v0.8.7),
+# which pins supabase/realtime:v2.190.20, supabase/postgres:17.6.1.136 and
+# postgrest/postgrest:v14.18. README.md has the commands.
+services:
+  db:
+    ports:
+      - "127.0.0.1:5435:5432"
+
+  rest:
+    ports:
+      - "127.0.0.1:3000:3000"
+
+  realtime:
+    ports:
+      - "127.0.0.1:4000:4000"
+    ulimits:
+      nofile: 1048576
+    environment:
+      RLIMIT_NOFILE: "1048576"
+      # The shipped limits stop the test at 200 users. Realtime reads the
+      # TENANT_* ones when it creates its tenant, which the self-hosted seed
+      # does again on every start.
+      MAX_CONNECTIONS: ${MAX_CONNECTIONS:-200000}
+      TENANT_MAX_CONCURRENT_USERS: ${TENANT_MAX_CONCURRENT_USERS:-200000}
+      TENANT_MAX_JOINS_PER_SECOND: ${TENANT_MAX_JOINS_PER_SECOND:-10000}
+      TENANT_MAX_EVENTS_PER_SECOND: ${TENANT_MAX_EVENTS_PER_SECOND:-100000}
+      TENANT_MAX_BYTES_PER_SECOND: ${TENANT_MAX_BYTES_PER_SECOND:-1000000000}
+      # Refuses joins above this rate once a minute's worth is used up.
+      NODE_JOIN_BUDGET_FLOOR: ${NODE_JOIN_BUDGET_FLOOR:-10000}

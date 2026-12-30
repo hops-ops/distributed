@@ -1,0 +1,67 @@
+# The "Minimum Viable Strategy" of https://zero.rocicorp.dev/docs/self-host:
+# zero-cache on one node, Postgres, and the API server that zero-cache asks for
+# the ZQL of each query.
+name: live-comparison-zero
+
+services:
+  zero-cache:
+    image: rocicorp/zero:1.14.0
+    ports:
+      - "127.0.0.1:4848:4848"
+    stop_grace_period: 10m
+    ulimits:
+      nofile: 1048576
+    environment:
+      ZERO_UPSTREAM_DB: postgres://postgres:postgres@postgres:5432/live
+      ZERO_CVR_DB: postgres://postgres:postgres@postgres:5432/live
+      ZERO_REPLICA_FILE: /data/replica.db
+      ZERO_ADMIN_PASSWORD: live-comparison
+      ZERO_QUERY_URL: http://api:3000/query
+      ZERO_ENABLE_CRUD_MUTATIONS: "false"
+      ZERO_AUTH_REQUIRE_SERVER_USER_ID: "true"
+      ZERO_ENABLE_TELEMETRY: "false"
+    volumes:
+      - zero-cache-data:/data
+    healthcheck:
+      test: curl -f http://localhost:4848/keepalive
+      interval: 5s
+      start_period: 10m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_started
+
+  api:
+    build: ./api
+    environment:
+      HS256_SECRET: ${HS256_SECRET:-live-comparison-secret-of-32-bytes-or-more}
+
+  postgres:
+    image: postgres:17.12-bookworm
+    environment:
+      POSTGRES_DB: live
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "127.0.0.1:5433:5432"
+    command:
+      - postgres
+      - -c
+      - wal_level=logical
+      - -c
+      - max_connections=300
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track=all
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      # Before zero-cache starts, so that its first copy has the tables.
+      - ../schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    healthcheck:
+      test: pg_isready -U postgres -d live
+      interval: 5s
+
+volumes:
+  zero-cache-data:
+  postgres:

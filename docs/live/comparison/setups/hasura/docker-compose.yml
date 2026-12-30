@@ -1,0 +1,59 @@
+# Hasura's compose file (install-manifests/docker-compose at 15af4042 of
+# github.com/hasura/graphql-engine) without the data connector agent, which
+# only databases other than Postgres need. Community Edition.
+name: live-comparison-hasura
+
+services:
+  graphql-engine:
+    image: hasura/graphql-engine:v2.51.11
+    ports:
+      - "127.0.0.1:8080:8080"
+    ulimits:
+      nofile: 1048576
+    environment:
+      # Its own database, so that its queries can be told apart by database id.
+      HASURA_GRAPHQL_METADATA_DATABASE_URL: postgres://postgres:postgres@postgres:5432/hasura_metadata
+      PG_DATABASE_URL: postgres://postgres:postgres@postgres:5432/live
+      HASURA_GRAPHQL_ADMIN_SECRET: live-comparison
+      HASURA_GRAPHQL_JWT_SECRET: '{"type":"HS256","key":"${HS256_SECRET:-live-comparison-secret-of-32-bytes-or-more}"}'
+      HASURA_GRAPHQL_EXPERIMENTAL_FEATURES: streaming_subscriptions
+      HASURA_GRAPHQL_ENABLE_CONSOLE: "false"
+      HASURA_GRAPHQL_DEV_MODE: "false"
+      HASURA_GRAPHQL_ENABLE_TELEMETRY: "false"
+      # Add livequery-poller-log to see every poll. It is a line per poll.
+      HASURA_GRAPHQL_ENABLED_LOG_TYPES: ${LOG_TYPES:-startup}
+      # The defaults. "Tuned" runs change them, see README.md.
+      HASURA_GRAPHQL_LIVE_QUERIES_MULTIPLEXED_REFETCH_INTERVAL: ${REFETCH_INTERVAL_MS:-1000}
+      HASURA_GRAPHQL_LIVE_QUERIES_MULTIPLEXED_BATCH_SIZE: ${BATCH_SIZE:-100}
+      HASURA_GRAPHQL_STREAMING_QUERIES_MULTIPLEXED_REFETCH_INTERVAL: ${REFETCH_INTERVAL_MS:-1000}
+      HASURA_GRAPHQL_STREAMING_QUERIES_MULTIPLEXED_BATCH_SIZE: ${BATCH_SIZE:-100}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17.12-bookworm
+    environment:
+      POSTGRES_DB: live
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "127.0.0.1:5434:5432"
+    command:
+      - postgres
+      - -c
+      - max_connections=300
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track=all
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./metadata-database.sql:/docker-entrypoint-initdb.d/0-metadata-database.sql:ro
+      - ../schema.sql:/docker-entrypoint-initdb.d/1-schema.sql:ro
+      - ./streaming.sql:/docker-entrypoint-initdb.d/2-streaming.sql:ro
+    healthcheck:
+      test: pg_isready -U postgres -d live
+      interval: 5s
+
+volumes:
+  postgres:

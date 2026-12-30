@@ -1,0 +1,51 @@
+# W1, W2, W6, W8 and W9: the rows the user owns. The permission adds
+# `owner_id = X-Hasura-User-Id`; the client does not name its user.
+subscription MyItems {
+  items {
+    id
+    title
+  }
+}
+
+# The same as a stream: each changed row once, instead of the whole result.
+subscription MyItemsStream {
+  items_stream(cursor: { initial_value: { version: 0 } }, batch_size: 100) {
+    id
+    title
+    version
+  }
+}
+
+# W3: one feed for everybody.
+subscription Feed {
+  feed_items(where: { feed_id: { _eq: "public" } }) {
+    id
+    title
+  }
+}
+
+# W4: the tasks of the user's projects, by the permission on `tasks`.
+subscription MyTasks {
+  tasks {
+    id
+    title
+  }
+}
+
+# W5: the user's ten rows of highest priority.
+subscription MyTopItems {
+  ranked_items(order_by: [{ priority: desc }, { id: asc }], limit: 10) {
+    id
+    priority
+    title
+  }
+}
+
+# W7: all 100 of the user's ranked rows.
+subscription MyRankedItems {
+  ranked_items(order_by: [{ priority: desc }, { id: asc }]) {
+    id
+    priority
+    title
+  }
+}
