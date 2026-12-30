@@ -1,6 +1,5 @@
-//! The chart feeds two indirect draws. First reject terrain tiles outside
-//! the view. Rasterize those exact tiles once into a small depth map, then
-//! compact the forest against the ridgelines before shading the aircraft.
+//! The chart feeds two indirect draws. Reject terrain tiles outside the
+//! view and compact the forest against a small depth map of the ridges.
 //! The forest shadow atlas always uses the full source, including trees
 //! outside the camera frustum.
 use super::*;
@@ -8,6 +7,7 @@ use distributed_game_three::{
     gpu::visibility::{CullView, DepthPyramid, InstanceSelector},
     wgpu,
 };
+use scenery::ridges::Ridges;
 use std::cell::Cell;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -16,15 +16,40 @@ struct Selection {
     size: [u32; 2],
     minimum: f32,
     enabled: bool,
+    occlude: bool,
+}
+
+struct Land {
+    ridges: Ridges,
+    bindings: wgpu::BindGroup,
+    vertices: u32,
+}
+
+impl Land {
+    /// Cover all four near corners with a small margin for jitter and
+    /// conversion of the final camera matrix to single precision.
+    fn clear(&self, camera: &clip::View) -> bool {
+        let inverse = camera.projection.inverse();
+        let mut radius = 0_f64;
+        for x in [-1.02, 1.02] {
+            for y in [-1.02, 1.02] {
+                let near = inverse.project_point3(V::new(x, y, 0.));
+                if !near.is_finite() {
+                    return false;
+                }
+                radius = radius.max(camera.eye.distance(near));
+            }
+        }
+        self.ridges.clear(camera.eye.to_array(), radius + 0.04)
+    }
 }
 
 pub(super) struct Visibility {
     pub ground: InstanceSelector,
     pub forest: InstanceSelector,
     camera: GpuBuffer,
-    index: GpuBuffer,
     occluders: wgpu::RenderPipeline,
-    bindings: wgpu::BindGroup,
+    land: Option<Land>,
     target: wgpu::TextureView,
     depth: DepthPyramid,
     last: Option<Selection>,
@@ -42,8 +67,6 @@ impl Visibility {
         let renderer = gpu.renderer();
         let device = &renderer.device;
         let camera = GpuBuffer::zeroed(renderer, 64, BufferAccess::Uniform).map_err(error)?;
-        let index = GpuBuffer::new(renderer, bytemuck::cast_slice(patch), BufferAccess::Read)
-            .map_err(error)?;
         let ground = InstanceSelector::new(renderer, &chart.patches, 1, patch.len() as u32, None)
             .await
             .map_err(error)?;
@@ -77,9 +100,7 @@ impl Visibility {
         device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Island occluders"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(include_str!("grid.wgsl"), include_str!("occluders.wgsl")).into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(include_str!("occluders.wgsl").into()),
         });
         let occluders = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Island occluders"),
@@ -103,15 +124,6 @@ impl Visibility {
             multiview: None,
             cache: None,
         });
-        let buffers = [&camera, &chart.posts, ground.visible()];
-        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Island occluders"),
-            layout: &occluders.get_bind_group_layout(0),
-            entries: &std::array::from_fn::<_, 3, _>(|i| wgpu::BindGroupEntry {
-                binding: i as u32,
-                resource: buffers[i].buffer.as_entire_binding(),
-            }),
-        });
         if let Some(err) = device.pop_error_scope().await {
             return Err(format!("Island occluders: {err}"));
         }
@@ -119,9 +131,8 @@ impl Visibility {
             ground,
             forest,
             camera,
-            index,
             occluders,
-            bindings,
+            land: None,
             target,
             depth,
             last: None,
@@ -136,9 +147,36 @@ impl Visibility {
         self.forest
             .set_bounds(gpu.renderer(), survey.tree_bounds())
             .map_err(error)?;
+        self.land = self.build_land(gpu, survey)?;
         self.last = None;
         self.sample = Sample::new(&gpu.renderer().device);
         Ok(())
+    }
+
+    fn build_land(&self, gpu: &GpuApp, survey: &scenery::Survey) -> Result<Option<Land>, String> {
+        let (ridges, cells) = Ridges::build(survey);
+        if cells.is_empty() {
+            return Ok(None);
+        }
+        let renderer = gpu.renderer();
+        let buffer = GpuBuffer::new(renderer, bytemuck::cast_slice(&cells), BufferAccess::Read)
+            .map_err(error)?;
+        let buffers = [&self.camera, &buffer];
+        let bindings = renderer
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Island occluders"),
+                layout: &self.occluders.get_bind_group_layout(0),
+                entries: &std::array::from_fn::<_, 2, _>(|i| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: buffers[i].buffer.as_entire_binding(),
+                }),
+            });
+        Ok(Some(Land {
+            ridges,
+            bindings,
+            vertices: cells.len() as u32 * 6,
+        }))
     }
 
     pub fn stats(&self) -> [u32; 6] {
@@ -148,17 +186,18 @@ impl Visibility {
     pub fn draw(
         &mut self,
         gpu: &GpuApp,
-        projection: Matrix4,
+        camera: &clip::View,
         tier: u8,
         lod: bool,
     ) -> Result<(), String> {
         let renderer = gpu.renderer();
         let size = gpu.size();
         let selection = Selection {
-            clip: projection.to_cols_array().map(|v| v as f32),
+            clip: camera.projection.to_cols_array().map(|v| v as f32),
             size: [size.0, size.1],
             minimum: [0.8, 0.4, 0., 0.][tier as usize],
             enabled: lod,
+            occlude: lod && self.land.as_ref().is_some_and(|land| land.clear(camera)),
         };
         // Terrain is immutable until bake(), and tree bounds include the
         // entire wind envelope. Reuse compacted records only for an exact
@@ -199,10 +238,10 @@ impl Visibility {
             size: selection.size,
             margin: 2.,
             minimum: 0.,
-            bias: 0.0000003,
+            depth_bias: None,
         };
         self.ground.encode(renderer, encoder, lod.then_some(view));
-        if lod {
+        if let Some(land) = self.land.as_ref().filter(|_| selection.occlude) {
             self.camera
                 .write(renderer, 0, bytemuck::cast_slice(&view.clip))
                 .map_err(error)?;
@@ -222,14 +261,14 @@ impl Visibility {
                     occlusion_query_set: None,
                 });
                 pass.set_pipeline(&self.occluders);
-                pass.set_bind_group(0, &self.bindings, &[]);
-                pass.set_index_buffer(self.index.buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed_indirect(self.ground.command(), 0);
+                pass.set_bind_group(0, &land.bindings, &[]);
+                pass.draw(0..land.vertices, 0..1);
             }
             self.depth.encode(encoder);
         }
         let trees = CullView {
             minimum: selection.minimum,
+            depth_bias: selection.occlude.then_some(0.0000003),
             ..view
         };
         self.forest.encode(renderer, encoder, lod.then_some(trees));

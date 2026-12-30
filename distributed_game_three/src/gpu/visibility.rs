@@ -193,8 +193,10 @@ pub struct CullView {
     pub minimum: f32,
     /// Guard band in pixels. Include any jitter of the color pass here.
     pub margin: f32,
-    /// Extra depth in 0..1 units before accepting an occlusion.
-    pub bias: f32,
+    /// Extra depth in 0..1 units before accepting an occlusion. Set to
+    /// `None` when the depth pyramid cannot be used for this camera.
+    /// Frustum and projected size tests still run in that case.
+    pub depth_bias: Option<f32>,
 }
 
 /// An opaque indexed draw with one packed record per instance in a storage
@@ -388,7 +390,7 @@ impl InstanceSelector {
         let view = view.filter(|v| {
             !v.size.contains(&0)
                 && v.clip.iter().all(|n| n.is_finite())
-                && [v.bias, v.minimum, v.margin]
+                && [v.depth_bias.unwrap_or_default(), v.minimum, v.margin]
                     .iter()
                     .all(|&n| n >= 0. && n.is_finite())
         });
@@ -410,8 +412,8 @@ impl InstanceSelector {
         frame[16..20].copy_from_slice(&[
             self.count,
             self.stride,
-            u32::from(self.depth),
-            view.bias.to_bits(),
+            u32::from(self.depth && view.depth_bias.is_some()),
+            view.depth_bias.unwrap_or_default().to_bits(),
         ]);
         frame[20..].copy_from_slice(
             &[

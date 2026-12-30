@@ -7,6 +7,7 @@ use game_sim::mobpit::airfield::islands::*;
 mod headlands;
 mod market;
 pub use market::coppercross;
+pub mod ridges;
 
 // One 9 by 9 vertex grid supplies every dry patch,
 // with a one-post overlap at the edge for a watertight triangle seam.
