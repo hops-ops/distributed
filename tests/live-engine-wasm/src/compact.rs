@@ -1,5 +1,5 @@
 //! Arguments in a small binary form: a tag, then a length or eight bytes.
-//! No serde_json parser, no derives. `encode` in `check.mjs` writes it.
+//! No serde_json parser, no derives. `encode` in `loader.mjs` writes it.
 
 use serde_json::{Map, Number, Value};
 
