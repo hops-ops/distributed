@@ -352,7 +352,10 @@ async fn serve<St: SqlStores>(url: &str) {
                 .route(
                     // What the engine is told when it missed changes.
                     "/lag",
-                    post(move || async move { Json(lagging.publish(ReadModelChange::default())) }),
+                    post(move || async move {
+                        lagging.publish(ReadModelChange::default());
+                        Json(())
+                    }),
                 ),
         );
     let mut servers = JoinSet::new();

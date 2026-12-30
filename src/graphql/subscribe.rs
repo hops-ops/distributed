@@ -226,6 +226,10 @@ pub(crate) struct LiveFrame<M> {
 
 pub(crate) type LiveResult<T> = Result<T, async_graphql::Error>;
 
+/// What one execution of a live read gives: its frame, and what decides which
+/// changes alter it.
+type Answer<R> = (LiveFrame<<R as LiveRead>::Meta>, <R as LiveRead>::Held);
+
 /// A read a live producer re-executes, independent of who subscribed to it.
 pub(crate) trait LiveRead: Send + Sync + 'static {
     /// What each subscriber records with a frame.
@@ -238,7 +242,7 @@ pub(crate) trait LiveRead: Send + Sync + 'static {
     fn execute(
         &self,
         resume: RequestedLiveResume,
-    ) -> impl Future<Output = LiveResult<(LiveFrame<Self::Meta>, Self::Held)>> + Send;
+    ) -> impl Future<Output = LiveResult<Answer<Self>>> + Send;
 
     /// What the read has in common with those it can execute together with,
     /// and how many they may be.
@@ -251,7 +255,7 @@ pub(crate) trait LiveRead: Send + Sync + 'static {
     /// them it is shows when each executes alone.
     fn execute_together(
         _reads: &[(&Self, RequestedLiveResume)],
-    ) -> impl Future<Output = Option<Vec<(LiveFrame<Self::Meta>, Self::Held)>>> + Send {
+    ) -> impl Future<Output = Option<Vec<Answer<Self>>>> + Send {
         std::future::ready(None)
     }
 
@@ -656,10 +660,7 @@ impl LiveRead for PlanRead {
     /// commits alter it.
     type Held = Option<HeldRows>;
 
-    async fn execute(
-        &self,
-        resume: RequestedLiveResume,
-    ) -> LiveResult<(LiveFrame<Self::Meta>, Self::Held)> {
+    async fn execute(&self, resume: RequestedLiveResume) -> LiveResult<Answer<Self>> {
         let read = self.protocol_read(resume);
         execute_plan(&self.inner, &self.inner.pool, true, &self.plan, read)
             .await
@@ -673,9 +674,7 @@ impl LiveRead for PlanRead {
         (&self.plan.sql, MOST_TOGETHER.min(binds).min(sql))
     }
 
-    async fn execute_together(
-        reads: &[(&Self, RequestedLiveResume)],
-    ) -> Option<Vec<(LiveFrame<Self::Meta>, Self::Held)>> {
+    async fn execute_together(reads: &[(&Self, RequestedLiveResume)]) -> Option<Vec<Answer<Self>>> {
         // Every read of a registry is its engine's.
         let inner = &reads.first()?.0.inner;
         let plans: Vec<&SqlPlan> = reads.iter().map(|(read, _)| &*read.plan).collect();

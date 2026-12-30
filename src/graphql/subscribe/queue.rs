@@ -60,7 +60,7 @@ struct Job<R: LiveRead> {
 
 pub(super) struct Execution<R: LiveRead> {
     pub(super) started: Instant,
-    pub(super) result: LiveResult<(LiveFrame<R::Meta>, R::Held)>,
+    pub(super) result: LiveResult<Answer<R>>,
 }
 
 impl<R: LiveRead> Queue<R> {
@@ -149,9 +149,7 @@ impl<R: LiveRead> Queue<R> {
 
 /// Execute `reads` at once, or else one after the other, so that a failure
 /// ends only the read that causes it. One result for each, in order.
-async fn execute<R: LiveRead>(
-    reads: Vec<(&R, RequestedLiveResume)>,
-) -> Vec<LiveResult<(LiveFrame<R::Meta>, R::Held)>> {
+async fn execute<R: LiveRead>(reads: Vec<(&R, RequestedLiveResume)>) -> Vec<LiveResult<Answer<R>>> {
     if reads.len() > 1 {
         if let Some(executed) = R::execute_together(&reads).await {
             return executed.into_iter().map(Ok).collect();
