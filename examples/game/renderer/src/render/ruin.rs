@@ -106,7 +106,9 @@ pub(super) enum Hit {
     Piece(Substance),
     /// By its tier.
     Guardian(u8),
-    Earth,
+    Earth {
+        ceiling: Option<f32>,
+    },
     /// By a charge: what somebody built.
     Wall,
     Water,
@@ -176,17 +178,17 @@ impl Blow {
                 };
                 return [[r, g, b, 0.8], [u, v, w, f32::from(bits as u8)]];
             }
-            Hit::Earth => {
+            Hit::Earth { .. } => {
                 return [
                     [0.53, 0.358, 0.193, 1.],
                     [0.38, 0.226, 0.11, f32::from(Bits::Earth as u8)],
-                ]
+                ];
             }
             Hit::Wall => {
                 return [
                     [0.98, 0.90, 0.78, 1.],
                     [0.56, 0.51, 0.43, f32::from(Bits::Earth as u8)],
-                ]
+                ];
             }
             // The shader has its colours.
             Hit::Water => return [[1.; 4], [1., 1., 1., f32::from(Bits::Spray as u8)]],
@@ -194,7 +196,7 @@ impl Blow {
                 return [
                     [0.30, 0.29, 0.28, 0.75],
                     [1., 1., 1., f32::from(Bits::Sparks as u8)],
-                ]
+                ];
             }
         };
         let ([r, g, b], thick, [u, v, w], bits) = match of {
@@ -1121,6 +1123,9 @@ impl Dust {
             };
             uniforms[1] = [nx, nz, ny, rises];
             [uniforms[2], uniforms[3]] = blow.looks();
+            if let Hit::Earth { ceiling: Some(lid) } = blow.of {
+                uniforms[4] = [lid - z, lid, 0., 0.];
+            }
             let node = gpu
                 .spawn_with_material(room, Arc::clone(&self.cards), material, Default::default())
                 .map_err(|e| e.to_string())?;

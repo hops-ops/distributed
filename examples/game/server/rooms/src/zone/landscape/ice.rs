@@ -31,6 +31,7 @@ impl Landscape {
     pub(super) fn blast_plates(
         &self,
         [x, y, z]: [f32; 3],
+        radius: f32,
         before: &Colliders,
         movement: &RoomMovement,
     ) -> u64 {
@@ -59,7 +60,7 @@ impl Landscape {
             }
             let horizontal = (a - x).powi(2) + (b - y).powi(2);
             let sealed = self.dry.sealed(i);
-            if h == prior && !sealed && horizontal > rooms::earth::RADIUS.powi(2) {
+            if h == prior && !sealed && horizontal > radius.powi(2) {
                 continue;
             }
             let bit = 1u64 << living::ice_cell([a, b]);
@@ -72,7 +73,7 @@ impl Landscape {
             }
             let fresh = sealed || prior + 0.035 >= level;
             let distance2 = horizontal + (z - level).max(0.).powi(2);
-            if (fresh || distance2 <= rooms::earth::RADIUS.powi(2))
+            if (fresh || distance2 <= radius.powi(2))
                 && living::IceSite::new(&self.context, [a, b]).fraction(line, level)
                     >= living::SOLID_COVER
             {
@@ -86,9 +87,10 @@ impl Landscape {
         &mut self,
         ctx: &mut Ctx<'_, MobPit>,
         at: [f32; 3],
+        radius: f32,
         movement: &RoomMovement,
     ) -> bool {
-        let mut plates = self.blast_plates(at, ctx.colliders(), movement);
+        let mut plates = self.blast_plates(at, radius, ctx.colliders(), movement);
         let before = self.cracks;
         let until = self.second.saturating_add(CRACK_SECONDS);
         while plates != 0 {

@@ -136,6 +136,7 @@ for (const { name, pures } of pureSurfaces) {
 			const module = await PredictModule.load(readFileSync(new URL(`${name}/wasm/${name}.wasm`, GENERATED)));
 			assert.ok(module.pures.includes(pure.export));
 			const trace = traces().pures.find((p) => p.export === pure.export);
+			if (trace.earth) module.call('tell_earth', fromHex(trace.earth));
 			for (const [i, call] of trace.calls.entries()) {
 				assert.equal(toHex(module.call(pure.export, fromHex(call.arg))), call.output, `call ${i}`);
 			}

@@ -685,7 +685,7 @@ mod tests {
     }
 
     #[test]
-    fn a_charge_tears_out_only_the_part_of_a_field_it_hits() {
+    fn a_tunnel_keeps_the_field_above_it_until_a_charge_opens_the_roof() {
         let (ctx, _, bed, _, _, plan) = fixture(-12, 18, Some("rootBed"));
         let [x, y] = plan.parcels[0].center;
         let mut room = game_sim::mobpit::RoomMovement::new(ctx);
@@ -713,14 +713,34 @@ mod tests {
         let near = |p: &[f32; 3]| (p[0] - x).hypot(p[2] - y) < 1.;
         let before = field(&mut cover, &room);
         assert!(before.as_chunks::<3>().0.iter().any(near));
+        // Drive under the planted rows. Only the entrance loses its topsoil.
+        let entrance = y - 6.5;
+        let bore = room
+            .plan_bore(
+                [x, entrance, bed.surface(x, entrance).unwrap().0],
+                [0., 1., 0.],
+                false,
+                &room.colliders(),
+            )
+            .unwrap();
+        room.set_cuts(bore.cuts);
+        assert!(room
+            .cuts()
+            .roof_at(&room.terrain().heights, [x, y])
+            .is_some());
+        let over = field(&mut cover, &room);
+        let above = |points: &[f32]| points.as_chunks::<3>().0.iter().filter(|p| near(p)).count();
+        assert_eq!(above(&over), above(&before));
+        let whole = plan.tilth(&bed, |_| false);
+        let ramp = plan.tilth(&bed, |[x, y]| room.cuts().disturbed(x, y));
+        assert!(ramp.indices.len() < whole.indices.len());
         assert!(room.excavate([x, y, bed.surface(x, y).unwrap().0]));
         let after = field(&mut cover, &room);
-        let whole = plan.tilth(&bed, |_| false);
         let torn = plan.tilth(&bed, |[x, y]| room.cuts().disturbed(x, y));
         assert_eq!(whole.positions, torn.positions);
-        assert!(!torn.indices.is_empty() && torn.indices.len() < whole.indices.len());
+        assert!(!torn.indices.is_empty() && torn.indices.len() < ramp.indices.len());
         assert!(!after.as_chunks::<3>().0.iter().any(near));
-        assert!(!after.is_empty() && after.len() < before.len());
+        assert!(!after.is_empty() && after.len() < over.len());
     }
 
     #[test]

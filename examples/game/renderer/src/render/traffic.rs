@@ -372,6 +372,11 @@ impl Inner {
                 .as_ref()
                 .is_some_and(|env| env.trails.active())
         {
+            // An excavated room can have two walkable levels even when
+            // there are no streets, parked cars or tyre marks nearby.
+            if let Some(env) = &mut self.environment {
+                env.contacts = contacts(&mut [], drawn, rx, ry, self.follow);
+            }
             self.street.name = None;
             self.street.stats = [0; 6];
             self.street.widen = 0.;
@@ -871,7 +876,7 @@ impl Inner {
                 rows
             } else {
                 self.street.rubber = tyres::Marks::default();
-                EMPTY
+                contacts(&mut [], drawn, rx, ry, self.follow)
             };
             env.trails.update(
                 &mut self.gpu,
@@ -1143,9 +1148,10 @@ fn contacts(frames: &mut [Frame], drawn: &[Drawn], rx: i32, ry: i32, eye: Vector
     rows[0][0] = frames.len().min(VEHICLES) as f32;
     let mut count = 0;
     for actors in [true, false] {
-        for e in drawn.iter().filter(|e| {
-            (e.kind != ActorKind::Mob) == actors && !e.dead && e.drive == 0 && e.z.abs() < 0.5
-        }) {
+        for e in drawn
+            .iter()
+            .filter(|e| (e.kind != ActorKind::Mob) == actors && !e.dead && e.drive == 0)
+        {
             if count == PEOPLE {
                 break;
             }
@@ -1162,8 +1168,7 @@ fn contacts(frames: &mut [Frame], drawn: &[Drawn], rx: i32, ry: i32, eye: Vector
             } else {
                 0.429 + 0.103 * f32::from(e.tier)
             };
-            rows[1 + 2 * VEHICLES + count] =
-                [at.x as f32, at.z as f32, radius, 1. - 2. * e.z.abs()];
+            rows[1 + 2 * VEHICLES + count] = [at.x as f32, at.z as f32, radius, e.z];
             count += 1;
         }
     }

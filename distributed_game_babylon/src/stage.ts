@@ -41,8 +41,9 @@ export type Stage = Readonly<{
 	labels: LabelLayer;
 	/** Current view: orbiting third person, or first person at the followed position. */
 	view(): CameraView;
-	/** Switch view; first person keeps the current facing direction. */
-	setView(view: CameraView): void;
+	/** Switch view. Entering first person keeps the current facing
+	 * direction unless restoring an aim in game coordinates. */
+	setView(view: CameraView, aim?: { yaw: number; pitch: number }): void;
 	/** Ground-plane direction the camera looks along (game x/y), for camera-relative input. */
 	cameraForward(): { x: number; y: number };
 	/** Where the view looks, in game terms: yaw (radians from +x on the floor) and pitch (up positive; 0 in third person). */
@@ -176,13 +177,13 @@ export function createStage(canvas: HTMLCanvasElement, options: StageOptions): S
 		camera,
 		labels,
 		view: () => view,
-		setView(next) {
+		setView(next, aim) {
 			if (next === view) return;
 			const f = forward();
 			view = next;
 			if (next === 'first') {
-				yaw = Math.atan2(f.x, f.y);
-				pitch = 0;
+				yaw = aim ? Math.PI / 2 - aim.yaw : Math.atan2(f.x, f.y);
+				pitch = aim ? Math.max(-1.3, Math.min(1.3, -aim.pitch)) : 0;
 				eye.rotation.set(pitch, yaw, 0);
 				camera.detachControl();
 				scene.activeCamera = eye;

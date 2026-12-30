@@ -11,14 +11,25 @@ import { webGpuArgs } from './webgpu-launch.mjs';
 
 const CLIENT = fileURLToPath(new URL('../../', import.meta.url));
 
+/** Exercise the software material path on the same WebGPU device as the rest of the suite. */
+export const compactAdapter = page => page.addInitScript(() => {
+	const configure = GPUCanvasContext.prototype.configure;
+	GPUCanvasContext.prototype.configure = function (config) {
+		if (!config.device.adapterInfo.isFallbackAdapter) {
+			Object.defineProperty(config.device, 'adapterInfo', { value: { isFallbackAdapter: true } });
+		}
+		return configure.call(this, config);
+	};
+});
+
 export async function startBrowserPit() {
 	const server = await startPit('mobpit');
 	let vite;
-	let browser;
+	const browsers = [];
 	let cacheDir;
 	async function stop() {
 		try {
-			await browser?.close();
+			await Promise.all(browsers.map(browser => browser.close()));
 		} finally {
 			try {
 				// Closing Vite awaits its dependency optimizer and pending requests.
@@ -58,22 +69,23 @@ export async function startBrowserPit() {
 			}
 		}
 		await vite.listen();
-		browser = await chromium.launch({
-			channel: 'chromium',
-			executablePath: process.env.MOBPIT_CHROMIUM,
-			headless: true,
-			args: webGpuArgs(process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')
-		});
-		browser.on('context', context => context.on('console', message => {
-			if (message.text().includes('Mob Pit WebGPU renderer failed')) console.warn(message.text());
-		}));
 		const url = `http://127.0.0.1:${port}`;
-		return {
-			server,
-			browser,
-			url,
-			stop
-		};
+		// An independent player can have its own GPU process while sharing
+		// the server and its celld store with the other players.
+		async function newBrowser() {
+			const browser = await chromium.launch({
+				channel: 'chromium',
+				executablePath: process.env.MOBPIT_CHROMIUM,
+				headless: true,
+				args: webGpuArgs(process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')
+			});
+			browsers.push(browser);
+			browser.on('context', context => context.on('console', message => {
+				if (message.text().includes('Mob Pit WebGPU renderer failed')) console.warn(message.text());
+			}));
+			return { server, browser, url };
+		}
+		return { ...await newBrowser(), newBrowser, stop };
 	} catch (error) {
 		try {
 			await stop();
@@ -142,6 +154,24 @@ export async function picture(page, options) {
 		await frames();
 	});
 	return page.screenshot(options);
+}
+
+/** Keep the buttons of each command, by whether the player could see the place. */
+export function recordCommands() {
+	let mobpit;
+	const sent = window.sent = { pending: [], playable: [] };
+	Object.defineProperty(window, 'mobpit', {
+		get: () => mobpit,
+		set(value) {
+			mobpit = value;
+			const { client, pit } = value;
+			const send = client.sendInput.bind(client);
+			client.sendInput = (input, ...rest) => {
+				sent[pit.arrival.snapshot()?.status]?.push(input.buttons);
+				return send(input, ...rest);
+			};
+		}
+	});
 }
 
 /** Separate contexts are separate players, even when both renderer pages use localhost. */

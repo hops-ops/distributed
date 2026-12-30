@@ -69,5 +69,7 @@ fn transform_surface(vertex:VertexOut,input:LitSurface)->LitSurface{
             }
         }
     }
-    return without_sky(s,result,.24);
+    result=without_sky(s,result,.24);
+    if fresh_rock(s,id,paved) {return cut_light(s,result,1.);}
+    return result;
 }

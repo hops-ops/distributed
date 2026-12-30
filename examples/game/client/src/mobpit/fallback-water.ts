@@ -392,7 +392,7 @@ export class FallbackWater {
 	advance(dtMs: number, weather: number, light: number, seed: number | undefined, habitats: FallbackHabitat | undefined, reducedMotion: boolean): void {
 		const dt = Math.min(0.1, Math.max(0, dtMs * 0.001));
 		const k = 1 - Math.exp(-dt * 1.8);
-		this.rain += (([1, 0.63, 0.07, 0][weather] ?? 0) - this.rain) * k;
+		this.rain += (([1, 0.63, 0.07, 0, 0, 0, 0, 0.25, 0][weather] ?? 0) - this.rain) * k;
 		this.wind += ((0.22 + 0.65 * this.rain) - this.wind) * k;
 		const motion = reducedMotion ? 0 : dt;
 		this.seconds = (this.seconds + motion * (0.65 + 0.5 * this.wind)) % (40 * Math.PI);

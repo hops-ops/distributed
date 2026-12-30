@@ -1,4 +1,5 @@
-import { PIT_WORLD, WEATHER, type Hole, type RoomTerrain } from '#mobpit';
+import { PIT_WORLD, type Hole, type RoomTerrain } from '#mobpit';
+import { weatherPhases } from './sky-settings.ts';
 
 /** An optional one-time camera heading from the actual spawn to a gate.
  * Coordinates are local to the spawn room, even at distant world addresses. */
@@ -12,11 +13,32 @@ export function arrivalBearing(toward: string | null) {
 	return (x: number, y: number) => Math.atan2(y - gy, x - gx);
 }
 
+/** The failed renderer passes only its orbit and optional first-person
+ * aim in the fragment. Treat it like any other user-editable URL. */
+export function recoveryCamera(hash: string) {
+	if (!hash.startsWith('#camera=') || hash.length > 160) return;
+	const parts = hash.slice(8).split(',');
+	if ((parts.length !== 3 && parts.length !== 5) || parts.some(v => !v.trim())) return;
+	const values = parts.map(Number);
+	if (!values.every(Number.isFinite)) return;
+	return {
+		alpha: values[0]! % (2 * Math.PI),
+		beta: Math.max(0.01, Math.min(1.45, values[1]!)),
+		radius: Math.max(6, Math.min(60, values[2]!)),
+		aim: values.length === 5 ? { yaw: values[3]! % (2 * Math.PI), pitch: values[4]! } : undefined
+	};
+}
+
 export const SKY: Record<string, { clear: string; clearM: number; fadeM: number; light: number }> = {
 	storm: { clear: '#1c2230', clearM: 12, fadeM: 34, light: 0.7 },
 	rain: { clear: '#2e3a4a', clearM: 16, fadeM: 40, light: 0.8 },
 	clearing: { clear: '#56708c', clearM: 24, fadeM: 50, light: 0.95 },
-	clear: { clear: '#8fc3f0', clearM: 36, fadeM: 70, light: 1.1 }
+	clear: { clear: '#8fc3f0', clearM: 36, fadeM: 70, light: 1.1 },
+	snow: { clear: '#bec9d5', clearM: 14, fadeM: 42, light: 0.92 },
+	fog: { clear: '#acb8c2', clearM: 5, fadeM: 24, light: 0.85 },
+	cloudy: { clear: '#889cae', clearM: 24, fadeM: 52, light: 0.9 },
+	drizzle: { clear: '#748596', clearM: 20, fadeM: 46, light: 0.86 },
+	fair: { clear: '#98bad5', clearM: 32, fadeM: 64, light: 1.04 }
 };
 
 /** Light tint per biome (highlands, steppe, forest, meadow). */
@@ -24,7 +46,7 @@ export const BIOME_LIGHT = ['#d6dcea', '#ffe1b3', '#b9dfb4', '#eaf6cf'];
 
 /** Fog and darkness of the current room, from its borough and boss proximity. */
 export function roomSkyAt(weather: number, bossDistance: number) {
-	const sky = SKY[WEATHER[weather] ?? 'storm'] ?? SKY.storm!;
+	const sky = SKY[weatherPhases[weather] ?? 'storm'] ?? SKY.storm!;
 	const near = Math.max(0, 1 - bossDistance / 6);
 	const close = 1 - 0.5 * near;
 	return { clear: sky.clear, clearM: sky.clearM * close, fadeM: sky.fadeM * close, light: sky.light * (1 - 0.2 * near), near };
@@ -59,7 +81,11 @@ export function visibleTerrain(t: RoomTerrain) {
 			indices.push(a, a + 1, a + width + 1, a, a + width + 1, a + width);
 		}
 	}
-	return { positions, uvs, indices };
+	// Translate between the cropped mesh and the full simulation grid.
+	// The latter includes the terrain behind adjoining doorways.
+	const post = (vertex: number) => x0 + vertex % width + (y0 + Math.floor(vertex / width)) * t.nx;
+	const vertex = (post: number) => post % t.nx - x0 + (Math.floor(post / t.nx) - y0) * width;
+	return { positions, uvs, indices, post, vertex };
 }
 
 /** Open trench interiors. Every lip vertex matches a raw terrain sample,

@@ -4,6 +4,7 @@
 // custom[1]: out of what was hit, and how fast it rises (m/s).
 // custom[2]: colour of the dust, and how thick it is.
 // custom[3]: colour of the bits, and what they are.
+// custom[4]: in a tunnel, clearance over this jet and height of the soffit.
 const CHIPS:f32=0.;
 const SPARKS:f32=1.;
 const SPLINTERS:f32=2.;
@@ -48,6 +49,7 @@ fn deform(r:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     let age=max(puff_age(),0.);
     let size=u.custom[0].y;
     let k=puff_card(r);
+    let clearance=u.custom[4].x;
     let turn=6.2832*k.x;
     let out=vec3(cos(turn),0.,sin(turn));
     var at=vec3(0.);
@@ -67,13 +69,29 @@ fn deform(r:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
             // A fast pressure front with slower, rising columns of dirt.
             let loft=(1.-exp(-5.*age))*(.27+1.51*k.z);
             at+=vec3(0.,loft,.0)+u.custom[1].xyz*spread*.64;
+            if clearance>0. {
+                // The front spreads along the ceiling, then settles.
+                at+=out*.38*max(0.,at.y-.6*clearance);
+                at.y=min(at.y,.6*clearance-.17*age*age);
+                wide=min(wide,.62+.34*k.z+.14*age);
+            }
         }
     } else if impact_charge() {
         let t=min(age,1.8);
         let launch=out*(1.13+2.36*k.z)+u.custom[1].xyz*1.75;
         at=launch*t+vec3(0.,t*(2.25+4.9*k.y-4.905*t),0.);
         let radius=select(.024+.09*k.x*k.x,.014+.038*k.x,puff_flies(SPRAY));
-        wide=radius*smoothstep(-.28,.03,at.y)*(1.-smoothstep(1.38,1.8,age));
+        var above=at.y;
+        if clearance>0. {
+            // Solve the first intersection with the ceiling. After impact
+            // the same parabola continues with a damped downward velocity.
+            let v=launch.y+2.25+4.9*k.y;
+            let hit=sqrt(max(0.,v*v-19.62*max(0.,clearance-radius)));
+            let since=max(0.,t-(v-hit)/9.81);
+            at.y-=1.28*hit*since;
+            above=at.y+u.custom[0].z;
+        }
+        wide=radius*smoothstep(-.28,.03,above)*(1.-smoothstep(1.38,1.8,age));
         spin+=t*(6.+9.*k.x);
     } else if puff_flies(SPARKS) || puff_flies(SPLINTERS) {
         let s=streak(k,turn,age);
@@ -112,6 +130,9 @@ fn puff_noise(p:vec2<f32>)->f32{
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let age=puff_age();
     if age<0. || age>puff_lasts() {discard;}
+    // A turning billboard can straddle the rock even when its centre
+    // stays below it. Never draw the far edge through the road.
+    if u.custom[4].x>0. && s.position.y>u.custom[4].y {discard;}
     let c=vec2(s.uv.x,2.*s.uv.y-1.);
     let day=climate.sun.w;
     let sun=climate.solar.rgb*climate.solar.w*sunbeam(s.position);

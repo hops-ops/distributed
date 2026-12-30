@@ -97,6 +97,7 @@ impl CelldZone for MobPit {
                     Some(PitMessage::SeamView {
                         fractures: view.fractures,
                         embers: view.embers,
+                        soil: view.soil,
                     })
                 },
             )

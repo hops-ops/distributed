@@ -21,37 +21,52 @@ pub(super) async fn looks(
     gpu: &GpuApp,
     climate: &GpuBuffer,
     gait: &str,
+    software: bool,
 ) -> Result<[Arc<Material>; 2], String> {
     let limbs = [
         &gait.replace("fn deform(", "fn gait("),
         include_str!("limbs.wgsl"),
     ]
     .join("\n");
-    let source = [
-        include_str!("climate.wgsl"),
-        include_str!("stone.wgsl"),
-        include_str!("sight.wgsl"),
-        include_str!("ruin/cut.wgsl"),
-        include_str!("ruin/rooms.wgsl"),
-        include_str!("sunlight.wgsl"),
-        // A statue has all of this but its own shape and patterns.
-        distributed_game_three::gpu::SHADOW_PAYLOAD_WGSL,
-        "const FACADE:bool=false;",
-        &include_str!("ruin/stones.wgsl")
-            .replace("fn deform(", "fn laid(")
-            .replace("fn shade(", "fn piece("),
-        &limbs,
-        include_str!("cutaway.wgsl"),
-        include_str!("guardian.wgsl"),
-    ]
-    .join("\n");
+    let source = if software {
+        [
+            include_str!("climate.wgsl"),
+            &limbs,
+            include_str!("cutaway.wgsl"),
+            include_str!("compact/guardian.wgsl"),
+        ]
+        .join("\n")
+    } else {
+        [
+            include_str!("climate.wgsl"),
+            include_str!("stone.wgsl"),
+            include_str!("sight.wgsl"),
+            include_str!("ruin/cut.wgsl"),
+            include_str!("ruin/rooms.wgsl"),
+            include_str!("sunlight.wgsl"),
+            // A statue has all of this but its own shape and patterns.
+            distributed_game_three::gpu::SHADOW_PAYLOAD_WGSL,
+            "const FACADE:bool=false;",
+            &include_str!("ruin/stones.wgsl")
+                .replace("fn deform(", "fn laid(")
+                .replace("fn shade(", "fn piece("),
+            &limbs,
+            include_str!("cutaway.wgsl"),
+            include_str!("guardian.wgsl"),
+        ]
+        .join("\n")
+    };
     let climate = [climate];
     let program = |source| {
         ShaderProgram::with_surface(
             gpu.renderer(),
             source,
-            include_str!("cavern.wgsl"),
-            AIR,
+            if software {
+                ""
+            } else {
+                include_str!("cavern.wgsl")
+            },
+            room_air(software),
             &climate,
             &[],
         )
@@ -152,7 +167,7 @@ fn unpack(streams: JsValue) -> Option<guardian::Statue> {
     Some(guardian::Statue { skin, lumps })
 }
 
-pub(super) async fn load(job: Option<Promise>) -> Result<Vec<Vec<Statue>>, String> {
+pub(super) async fn load(job: Option<Promise>, software: bool) -> Result<Vec<Vec<Statue>>, String> {
     // Older glue, blocked workers and failed transfers can all use the
     // same carving code locally. Never postpone carving until a fight.
     let ready = match job {
@@ -167,10 +182,25 @@ pub(super) async fn load(job: Option<Promise>) -> Result<Vec<Vec<Statue>>, Strin
         let mut variants = Vec::with_capacity(LEVELS);
         for lod in 0..LEVELS {
             let i = usize::from(tier - 1) * LEVELS + lod;
-            let statue = ready
+            let mut statue = ready
                 .as_ref()
                 .and_then(|v| unpack(v.get(i as u32)))
                 .unwrap_or_else(|| guardian::build(tier, lod));
+            if software {
+                let skin = &mut statue.skin;
+                for (uv, color) in skin
+                    .uv
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .zip(skin.colors.as_chunks_mut::<4>().0)
+                {
+                    let pigment = guardian::paint(tier, uv[1].round() as usize % 8);
+                    let light = 0.3 + 0.7 * color[0];
+                    color[..3].copy_from_slice(&pigment.map(|c| c * light));
+                    color[3] = 1.;
+                }
+            }
             variants.push(Statue::new(statue)?);
         }
         tiers.push(variants);
