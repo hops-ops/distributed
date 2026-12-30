@@ -12,9 +12,10 @@ test('concurrent mounts negotiate timestamps only for supported three-rs devices
 	const device = new Adapter();
 	const original = device.requestDevice;
 	const options = { label: 'three-rs-wasm', requiredFeatures: ['float32-filterable'] };
-	const { promise, resolve } = Promise.withResolvers();
+	let resume;
+	const waiting = new Promise(resolve => { resume = resolve; });
 	const mount = mountWithGpuTiming(async () => {
-		await promise;
+		await waiting;
 		return device.requestDevice(options);
 	});
 	try {
@@ -26,7 +27,7 @@ test('concurrent mounts negotiate timestamps only for supported three-rs devices
 			throw new Error('unavailable');
 		}), /unavailable/);
 	} finally {
-		resolve();
+		resume();
 	}
 	assert.deepEqual((await mount).requiredFeatures, ['float32-filterable', 'timestamp-query']);
 	assert.deepEqual(options.requiredFeatures, ['float32-filterable']);
@@ -44,9 +45,7 @@ function setup(timestamps, ticks = [100n, 200100n, 200100n, 500100n], copy) {
 				destroy() { this.gone = true; },
 				unmap() {},
 				mapAsync() {
-					const { promise, resolve, reject } = Promise.withResolvers();
-					maps.push({ resolve, reject });
-					return promise;
+					return new Promise((resolve, reject) => { maps.push({ resolve, reject }); });
 				},
 				getMappedRange() { return copy ? this.data : new BigUint64Array(ticks).buffer; }
 			};
