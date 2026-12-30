@@ -32,8 +32,8 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     if uv.x>=1024. {
         let phase=fract(uv.x)*6.283185;
         let t=climate.field.x*2.3+phase;
-        let bob=.016*sin(t)+.009*sin(t*.71+phase);
-        return p+vec3(.021*sin(t*.55),bob+uv.y*.19*sin(t*.88),.021*cos(t*.67));
+        let bob=.012*sin(t)+.007*sin(t*.71+phase);
+        return p+vec3(.021*sin(t*.55),bob+uv.y*.05*sin(t*.88),.021*cos(t*.67));
     }
     return p;
 }
@@ -92,11 +92,26 @@ fn sheet(s:VertexOut,fine:f32)->vec3<f32>{
     let blown=ice_field(q*vec2(.5,1.5)+vec2(swirl*.5,cloud*2.),vec2(320.,960.));
     let crystals=mix(.5,ice_field(q*20.+swirl*.8,vec2(12800.)),near);
     let lumps=ice_field(vec2(q.x+q.y,q.y-q.x)*3.+vec2(swirl,cloud)*2.,vec2(3840.));
-    let snow=.44*cloud+.33*blown+.12*swirl+.09*lumps+.02*crystals+.5*deposition(s.position).x;
+    let clods=mix(.5,ice_field(vec2(q.x-q.y,q.x+q.y)*7.+lumps,vec2(8960.)),near);
+    let snow=.42*cloud+.31*blown+.11*swirl+.09*lumps+.05*clods+.02*crystals+.5*deposition(s.position).x;
     let lies=smoothstep(.56,.62,snow);
 
-    let deep=ice_field((q+way*.30)*1.25+vec2(cloud*2.,swirl),vec2(800.));
-    var color=mix(vec3(.013,.030,.036),vec3(.050,.115,.130),smoothstep(.40,.95,deep));
+    // Veils of tiny bubbles, and larger ones that froze in as they rose, one below the other.
+    let veil=q+way*.12;
+    let deep=.55*ice_field(veil*vec2(1.25,2.)+vec2(cloud*2.,swirl),vec2(800.,1280.))
+        +.45*mix(.5,ice_field(veil*vec2(6.,4.)+swirl*2.,vec2(3840.,2560.)),near);
+    var color=mix(vec3(.018,.040,.047),vec3(.062,.125,.138),smoothstep(.36,.80,deep));
+    var pearls=0.;
+    for(var k=0;k<3;k++){
+        let at=(q+way*(.03+.05*f32(k)))*9.;
+        let cell=floor(at);
+        let id=ice_wrap(cell,vec2(5760.));
+        let size=ice_hash(id+vec2(17.,5.));
+        let d=length(at-cell-.3-.4*vec2(ice_hash(id),ice_hash(id+vec2(37.,91.))));
+        let r=.42*(size-.70)*(1.-.2*f32(k));
+        pearls=max(pearls,(1.-smoothstep(r-.02,r+.02+9.*fine,d))*step(.02,r)*(.75-.2*f32(k)));
+    }
+    color=mix(color,vec3(.46,.60,.63),.8*near*pearls*smoothstep(.42,.60,swirl));
     let bend=.35*vec2(swirl,cloud);
     let wide=crack(q/2.5+bend,way*.18,vec2(256.));
     let small=crack(q/.8+bend*2.,way*.14,vec2(800.));
@@ -112,10 +127,30 @@ fn sheet(s:VertexOut,fine:f32)->vec3<f32>{
     relief=lies*(.030*smoothstep(.55,.95,snow)+.004*crystals);
     return mix(color,SNOW*(.86+.14*crystals),lies);
 }
-fn pigment(s:VertexOut,fine:f32)->vec3<f32>{
+// A piece that has broken off. It froze downwards in layers, clear ones and ones full of air, and its
+// crystals stand upright. Snow is left on some of it.
+fn floe(s:VertexOut,pixel:f32)->vec3<f32>{
+    let q=s.local_position;
+    let own=fract(s.uv.x);
+    let lump=bumps(q,vec3(1.),190.,pixel);
+    let grain=bumps(SKEWED*q,vec3(1.),900.,pixel);
+    let fine=bumps(SKEWED*q,vec3(1.),3600.,pixel);
+    let fibre=bumps(q,vec3(1.,.10,1.),2100.,pixel);
+    let above=smoothstep(.86,.98,s.color.y);
+    let snow=above*smoothstep(.44,.56,.55*lump.x+.30*grain.x+.15*fine.x+.42*(s.color.x-.42)-.22*max(0.,s.color.z-.3));
+    let layer=stone_noise(vec3(own*31.,s.color.y*7.+.5*lump.x+own*9.,.5),40.);
+    let air=clamp(.45*smoothstep(.35,.65,layer)+.35*fibre.x+.35*grain.x-.12+.3*above*(1.-s.color.z),0.,1.);
+    // Wet up to a hand above the water.
+    let wet=1.-smoothstep(.80,.97,s.color.y+.06*(grain.x-.5));
+    var color=mix(vec3(.105,.245,.270),vec3(.56,.69,.72),air)*(1.-.22*wet);
+    rise=mix(.010*lump.yzw+.0022*fibre.yzw+.0016*grain.yzw*SKEWED,.030*lump.yzw+.0045*grain.yzw*SKEWED+.0008*fine.yzw*SKEWED,snow);
+    gloss=.75*(1.-snow);
+    rough=mix(mix(.34,.14,wet),.85,snow);
+    return mix(color,SNOW*(.88+.12*fine.x),snow);
+}
+fn pigment(s:VertexOut,fine:f32,pixel:f32)->vec3<f32>{
     if u.custom[1].w>=.5 {
         let q=s.local_position;
-        let pixel=.0013*stone_away(s.view_position);
         let flow=bumps(q,vec3(1.,.13,1.),700.,pixel);
         let thread=bumps(q,vec3(1.,.09,1.),2600.,pixel);
         let lump=bumps(q,vec3(1.,.42,1.),360.,pixel);
@@ -133,18 +168,16 @@ fn pigment(s:VertexOut,fine:f32)->vec3<f32>{
         return mix(clear,vec3(.80,.86,.88),.90*milk);
     }
     if s.uv.x>=1024. {
-        // Loose chips show cloudy white cores and wet blue cleavage.
-        let snow=mix(vec3(.45,.56,.60),vec3(.80,.86,.88),s.color.x);
-        let wet=mix(vec3(.13,.23,.26),vec3(.40,.54,.58),s.color.y);
-        return mix(snow,wet,select(0.,.72,s.color.z>.5));
+        return floe(s,pixel);
     }
     if s.color.z>.5 {return mix(vec3(.030,.11,.14),vec3(.40,.62,.68),s.uv.y);}
     return sheet(s,fine);
 }
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let fine=max(length(dpdx(s.uv)),length(dpdy(s.uv)));
+    let pixel=.0013*stone_away(s.view_position);
     if faded(s) {discard;}
-    let color=pigment(s,fine);
+    let color=pigment(s,fine,pixel);
     face=stone_face(normalize(normalize(s.normal)-(u.view*vec4(rise*vec3(1.,1.,-1.),0.)).xyz),s.view_position,relief,1.);
     return vec4(color,1.);
 }
@@ -154,7 +187,9 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     result.roughness=rough;
     let eye=normalize(u.camera.xyz-s.position);
     let out=(vec4(result.normal,0.)*u.view).xyz;
-    let ray=reflect(-eye,out);
+    var ray=reflect(-eye,out);
+    // From a side one sees the sky in the water.
+    ray.y=abs(ray.y);
     let part=.02+.98*pow(1.-max(dot(eye,out),0.),5.);
     result.emissive+=gloss*part*linear(behind(ray));
     return without_sky(s,result,.6);
