@@ -297,10 +297,14 @@ macro_rules! on_both_backends {
                 assert_eq!(next(&mut changes).await, ReadModelChange::default());
                 older.rollback().await.unwrap();
                 // When it can tell again depends on what else runs in the
-                // Postgres server. From then on it misses none.
-                commit(&there, plain("next")).await;
-                while next(&mut changes).await.is_empty() {
+                // Postgres server; until then every look says the same. From
+                // then on it misses none.
+                loop {
+                    changes = changes.resubscribe();
                     commit(&there, plain("next")).await;
+                    if !next(&mut changes).await.is_empty() {
+                        break;
+                    }
                 }
                 commit(&there, plain("last")).await;
                 keys_until(&mut changes, "last").await;
