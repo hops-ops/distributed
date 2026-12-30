@@ -188,19 +188,26 @@ were up to 3.1 times as red as green. Skin on a ColorChecker and on the
 [Monk scale](https://en.wikipedia.org/wiki/Monk_Skin_Tone_Scale) is at most 2.2 times.
 
 The skin comes from the shoots above. The beard comes from one of a dressed man, whose
-shoots show everything he wears and have no atlas of their own:
+shoots show everything he wears and have no atlas of their own. Each layer is one
+command, from the mesh to the files here:
 
 ```sh
-node vesper/capture.mjs actor-head kael deps shoots       # and actor, actor-high
-uv run vesper/footage/shoot.py shoots/kael footage actor-head/Rest_0_000 actor-head/Rest_0_002 ...
-uv run vesper/footage/layers.py skin bakes/kael shoots/kael <footage of the bare shoots> --size 4096
-uv run vesper/footage/layers.py beard bakes/kael shoots/kael footage actor-head/Rest_0_000 ...
-uv run vesper/footage/grow.py vesper/skin/kael bakes/kael bakes/kael --lift 0.006
+bash vesper/footage/make.sh skin kael <work> deps
+bash vesper/footage/make.sh skin lyra <work> deps
+bash vesper/footage/make.sh beard kael <work> deps
+bash vesper/footage/make.sh jeans kael <work> deps
 ```
 
-The last command takes a skin and a beard, which need not be the same person's: both
-models have one atlas. Lyra's skin is `bakes/lyra`, with Kael's beard for whoever wants
-one. `--lift` moves the photographed brows up to the strands of the mesh: 0.013 for her.
+[`make.sh`](footage/make.sh) paints the views that the records list, with their settings
+and in their order, so run it again whenever the shape of a face or a leg has changed, with
+an empty `<work>`. A stopped run goes on where it was. On an M5 Max skin takes about an
+hour and a half a figure, the beard up to two hours and the jeans a quarter of one. Run
+one at a time.
+
+Both models have one atlas, so Lyra gets Kael's beard, for whoever wants one, and her brows
+are her own. `lift` in `bake.json` moves the photographed brows up to the strands of the
+mesh, in heights of the head's quarter of the atlas. Measure it again on a new face: with
+the wrong one the brows are double.
 
 - [`shoot.py`](footage/shoot.py) is `paint.py` for what has no atlas. A view starts
   from what earlier views saw of the same places, found by depth.
