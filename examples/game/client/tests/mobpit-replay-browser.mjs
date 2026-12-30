@@ -94,6 +94,7 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 			const frames = window.mobpit.recording().frames;
 			return frames.some(frame => frame.size?.[0] === 919 && frame.size?.[1] === 561);
 		});
+		if (!software) await page.waitForFunction(() => window.mobpit.recording().frames.length > 40);
 		await page.locator('.render-inspector button').evaluate(button => {
 			button.addEventListener('click', () => {
 				window.liveFrame = window.mobpit.renderer.readback();
@@ -111,6 +112,8 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		const names = new Set(take.frames.flatMap(frame => frame.commands.map(command => command[0])));
 		for (const name of ['setFocus', 'setFollow', 'setGrass', 'pitStepEarth', 'sync']) assert.ok(names.has(name), name);
 		assert.doesNotMatch(data.toString(), /"(?:(?:access|refresh)[_-]?)?token"|"ticket"|"authorization"|bearer /i);
+		// Local synthetic session only. Never include the take in a timing report.
+		if (output) await writeFile(join(output, 'meadow.view.json'), data, { mode: 0o600 });
 		await page.close();
 
 		// A new browser context has no page state, cookies or local credentials.
@@ -128,7 +131,7 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		// mount resolves. The abandoned device must retire before playback.
 		await player.addInitScript(() => {
 			// Let the subsequent deep-link reload open normally.
-			if (new URLSearchParams(location.search).has('frame')) return;
+			if (new URLSearchParams(location.search).has('frame') || location.search.includes('benchmark')) return;
 			const original = GPUCanvasContext.prototype.configure;
 			GPUCanvasContext.prototype.configure = function (descriptor) {
 				original.call(this, descriptor);
@@ -203,6 +206,21 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		await player.setViewportSize({ width: 385, height: 780 });
 		assert.ok(await player.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 		if (output) await player.screenshot({ path: join(output, 'replay-narrow.png'), fullPage: true });
+		if (!software) {
+			// A benchmark should never briefly load a reference scene first.
+			await player.goto(h.url + '/mobpit/replay/?benchmark=1&paired=1&capture=1&profile=off&end=40');
+			await player.waitForFunction(() => !!window.replay);
+			assert.equal(await player.evaluate(() => window.replay.draws().length), 0);
+			await player.locator('#file').setInputFiles({ name: 'play.view.json', mimeType: 'application/json', buffer: data });
+			await ready(player, 10);
+			assert.equal(await player.evaluate(() => JSON.parse(window.replay.reference()).frames.length), 40);
+			for (const end of [25, 40]) {
+				await player.evaluate(end => window.replay.playTo(end), end);
+				await ready(player, end);
+				await player.waitForFunction(() => window.replay.draws().every(row => Number.isFinite(row.queue)));
+				assert.equal(await player.evaluate(() => window.replay.draws().length), end);
+			}
+		}
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();

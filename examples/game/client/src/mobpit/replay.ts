@@ -3,7 +3,7 @@ import { FramePacing, mountWithGpuTiming, profileGpuPasses, type GpuPassProfiler
 import { avatarLoader, type AvatarBindings } from './avatars.ts';
 import { rendererScript, rendererWasm, type RendererBindings } from './renderer-assets.ts';
 import { passCosts, saveFile, type InstrumentedView } from './render-inspector.ts';
-import { maxRecordingBytes, playFrame, recordingFromJson, viewSoil, type RenderRecording, type SoilBinding } from './render-recording.ts';
+import { comparisonWindow, maxRecordingBytes, playFrame, recordingFromJson, viewSoil, type RenderRecording, type SoilBinding } from './render-recording.ts';
 import { applyStyle, renderStyle, stages, tierNames } from './render-quality.ts';
 import { scenes, referenceRecording } from './replay-scenes.ts';
 
@@ -21,6 +21,7 @@ interface View extends InstrumentedView {
 interface Bindings extends RendererBindings, AvatarBindings, SoilBinding {
 	terrainSamples(seed: number, rx: number, ry: number): Float32Array;
 	PitRenderer: {
+		readonly prototype: Partial<View>;
 		mount(canvas: HTMLCanvasElement, habitats: boolean, practice: number, airfield: boolean,
 			guardians?: undefined, software?: () => boolean, temporal?: string, quality?: string, inspect?: boolean): Promise<View>;
 	};
@@ -44,6 +45,7 @@ const params = new URLSearchParams(location.search);
 // Auto follows a live recording's choices, including an explicitly fixed tier.
 if (params.get('quality') === 'auto') params.delete('quality');
 const benchmark = params.get('benchmark') === '1';
+let warmup = 0;
 const draws: { at: number; cpu: number; queue?: number }[] = [];
 let mountStart = 0;
 let startup: { mountMs: number; firstSubmitMs?: number } | undefined;
@@ -193,7 +195,7 @@ for (const button of metrics) button.onclick = () => {
 function report() {
 	const profile = profiler?.snapshot();
 	const frames = profile?.frames ?? [];
-	const costs = passCosts(benchmark ? frames.filter(f => f.id > 60) : frames);
+	const costs = passCosts(benchmark ? frames.filter(f => f.id > warmup) : frames);
 	el('draws').textContent = costs.samples ? costs.draws.toLocaleString() : '—';
 	el('tris').textContent = costs.triangles?.toLocaleString() ?? (costs.samples ? 'Unavailable' : '—');
 	el('time').textContent = costs.ms === undefined ? 'Unavailable' : costs.ms.toFixed(2) + ' ms';
@@ -338,6 +340,19 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 		} else {
 			recording = input ?? referenceRecording(scene.value as keyof typeof scenes, module.terrainSamples);
 		}
+		if (benchmark) {
+			const requested = input instanceof File && params.has('end') ? Number(params.get('end')) : undefined;
+			const range = comparisonWindow(recording.frames.length, requested);
+			warmup = range.warmup;
+			if (range.end < recording.frames.length) {
+				recording.frames.length = range.end;
+				if (recording.avatars !== undefined && recording.avatars >= range.end) delete recording.avatars;
+			}
+			if (input instanceof File && (!module.PitRenderer.prototype?.restoreCamera ||
+				!module.PitRenderer.prototype.setRecordedDisplay)) {
+				throw new Error('A recorded session needs a renderer with camera and display restoration');
+			}
+		}
 		soil = viewSoil(module, recording);
 		resize(recording.size);
 		seek.max = String(recording.frames.length);
@@ -391,7 +406,7 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 		}
 		show();
 		busy = false;
-		stopAt = Math.min(benchmark && params.has('paired') ? 60 : hold, recording.frames.length);
+		stopAt = Math.min(benchmark && params.has('paired') ? warmup : hold, recording.frames.length);
 		if (stopAt === 1) { present(); controls(); }
 		else play();
 	} catch (error) { if (!signal.aborted) fail(error); }
@@ -518,7 +533,7 @@ Object.assign(window, { replay: {
 		return {
 			...profile,
 			startup,
-			work: passCosts(benchmark ? frames.filter(f => f.id > 60) : frames),
+			work: passCosts(benchmark ? frames.filter(f => f.id > warmup) : frames),
 			...counters()
 		};
 	}
@@ -526,4 +541,9 @@ Object.assign(window, { replay: {
 const name = params.get('scene');
 if (name && Object.hasOwn(scenes, name)) scene.value = name;
 const frame = Number(params.get('frame'));
-void load(undefined, !benchmark && Number.isSafeInteger(frame) && frame > 0 ? frame : undefined);
+// Automated local imports use the same File input, without mounting a
+// reference scene or putting local paths in a query string.
+if (benchmark && params.has('capture')) {
+	show('Preparing local recording…');
+	controls();
+} else void load(undefined, !benchmark && Number.isSafeInteger(frame) && frame > 0 ? frame : undefined);

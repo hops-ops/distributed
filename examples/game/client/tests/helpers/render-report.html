@@ -183,18 +183,19 @@ const tracks = [
 	{ title: 'CPU submission', samples: 'cpuSamples', stats: 'cpuMs' },
 	{ title: 'Queue delay', samples: 'queueSamples', stats: 'queueMs' }
 ].filter(({ samples }) => pairs.every(pair => pair.every(r =>
-	r[samples]?.length === 180 && r[samples].every(Number.isFinite))));
+	r[samples]?.length === r.cpuSamples.length && r[samples].every(Number.isFinite))));
 for (const track of tracks) selector.add(new Option(track.title, track.samples));
 let track = tracks[0];
 const sample = el('sample');
 function showSample() {
 	const n = Number(sample.value);
-	const x = 1000 * (n - 61) / 179;
+	const i = n - Number(sample.min);
+	const x = 1000 * i / (Number(sample.max) - Number(sample.min));
 	el('cursor').setAttribute('x1', x);
 	el('cursor').setAttribute('x2', x);
-	el('sampleId').textContent = 'Frame ' + n + (n > 210 ? ' · Hold' : ' · Motion');
-	el('timeA').textContent = 'Before ' + ms(pair[0][track.samples][n - 61]) + ' ms';
-	el('timeB').textContent = 'After ' + ms(pair[1][track.samples][n - 61]) + ' ms';
+	el('sampleId').textContent = 'Frame ' + n + (pair[1].name === 'capture' ? '' : n > 210 ? ' · Hold' : ' · Motion');
+	el('timeA').textContent = 'Before ' + ms(pair[0][track.samples][i]) + ' ms';
+	el('timeB').textContent = 'After ' + ms(pair[1][track.samples][i]) + ' ms';
 	sample.setAttribute('aria-valuetext', [el('sampleId'), el('timeA'), el('timeB')].map(v => v.textContent).join(', '));
 }
 function ms(value) {
@@ -221,7 +222,7 @@ function plot() {
 }
 el('scale').onclick = () => { zoom = !zoom; plot(); };
 function showFrame() {
-	const moving = frame.value !== '240';
+	const moving = Number(frame.value) !== pair[1].frames;
 	const suffix = moving ? '-moving.png' : '.png';
 	el('before').src = el('original').href = pair[0].file + suffix;
 	el('after').src = el('candidate').href = pair[1].file + suffix;
@@ -234,7 +235,7 @@ function showFrame() {
 		delta.textContent = 'Absolute RGB change out of 255 · mean ' + rgb.mean.toFixed(2) + ' · p95 ' + rgb.p95 +
 			' · peak ' + rgb.peak + ' · ' + percent + '% of pixels changed by more than 8 in any channel.';
 	}
-	el('resolution').textContent = pair[1].width + ' × ' + pair[1].height + ' · Frame ' + frame.value;
+	el('resolution').textContent = (stats?.width ?? pair[1].width) + ' × ' + (stats?.height ?? pair[1].height) + ' · Frame ' + frame.value;
 	sample.value = frame.value;
 	if (track && !el('timings').hidden) showSample();
 }
@@ -275,11 +276,13 @@ function select(index) {
 	el('device').textContent = [b.vendor, b.architecture, b.isFallbackAdapter ? 'Software' : 'WebGPU', b.chromium ? 'Chromium ' + b.chromium : ''].filter(Boolean).join(' · ');
 	el('source').href = a.file + '.json';
 	el('result').href = b.file + '.json';
-	const held = frame.value === '240';
+	const held = frame.selectedIndex >= 0 && frame.selectedIndex === frame.options.length - 1;
+	sample.max = b.frames;
+	sample.min = b.frames - b.cpuSamples.length + 1;
 	frame.replaceChildren();
-	if (b.moving) frame.add(new Option('In motion', b.moving));
-	frame.add(new Option('Last frame', 240));
-	if (held) frame.value = 240;
+	if (b.moving) frame.add(new Option(b.name === 'capture' ? 'Midpoint' : 'In motion', b.moving));
+	frame.add(new Option('Last frame', b.frames));
+	if (held) frame.value = b.frames;
 	showFrame();
 	el('metrics').replaceChildren();
 	const metric = (title, pick, digits = 2) => row('metrics', title, ...pair.map(r => {
@@ -291,8 +294,10 @@ function select(index) {
 	if (pair.some(r => r.timed)) {
 		metric('GPU p50 · ms', r => r.gpuPassMs[0]);
 		metric('GPU p95 · ms', r => r.gpuPassMs[1]);
-		metric('Moving p50 · ms', r => r.gpuMovingMs[0]);
-		metric('Still p50 · ms', r => r.gpuHoldMs[0]);
+		if (b.name !== 'capture') {
+			metric('Moving p50 · ms', r => r.gpuMovingMs[0]);
+			metric('Still p50 · ms', r => r.gpuHoldMs[0]);
+		}
 	}
 	metric('CPU p50 · ms', r => r.cpuMs[0]);
 	metric('CPU p95 · ms', r => r.cpuMs[1]);
@@ -351,7 +356,7 @@ function select(index) {
 		b.graphics.lights[1] ? b.graphics.lights[1] + ' active lights' : ''];
 	el('configuration').textContent = details.filter(Boolean).join(' · ');
 	el('note').textContent = (b.paired ? 'Alternating 15-frame blocks' : 'Sequential runs') +
-		' · 60 warmup frames · ' + b.cpuSamples.length + ' scored frames per build' +
+		' · Warmup ' + (b.frames - b.cpuSamples.length) + ' · ' + b.cpuSamples.length + ' scored frames per build' +
 		(b.timed ? '' : b.measured ? ' · GPU times unavailable' : ' · GPU profiling off');
 }
 function overview() {

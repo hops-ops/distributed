@@ -6,13 +6,14 @@
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { webGpuArgs } from './helpers/webgpu-launch.mjs';
 import { compareFrames } from './helpers/render-pixels.mjs';
 import { writeComparison } from './helpers/render-report.mjs';
+import { comparisonBlock as block, comparisonWindow, maxRecordingBytes, recordingFromJson } from '../src/mobpit/render-recording.ts';
 import { scenes } from '../src/mobpit/replay-scenes.ts';
 
 const output = process.env.MOBPIT_RENDER_REPORT;
@@ -23,10 +24,16 @@ const builds = baseline ? ['before', 'after'] : ['after'];
 const rounds = Number(process.env.MOBPIT_RENDER_ROUNDS ?? 1);
 assert.ok(Number.isSafeInteger(rounds) && rounds >= 1 && rounds <= 30);
 const paired = !!baseline && process.env.MOBPIT_RENDER_INTERLEAVE !== '0';
-const block = 15;
+const take = process.env.MOBPIT_RENDER_TAKE;
+const last = process.env.MOBPIT_RENDER_END;
 const selected = process.argv.slice(2);
-const names = selected.length ? [...new Set(selected)] : Object.keys(scenes);
-for (const name of names) assert.ok(Object.hasOwn(scenes, name), name);
+assert.ok(!take || !selected.length, 'Use a local recording or named scenes in one run');
+assert.ok(take || last === undefined, 'MOBPIT_RENDER_END requires MOBPIT_RENDER_TAKE');
+if (take) assert.ok((await stat(take)).size <= maxRecordingBytes, 'Recording exceeds 64 MiB');
+const range = take ? comparisonWindow(recordingFromJson(await readFile(take, 'utf8')).frames.length,
+	last === undefined ? undefined : Number(last)) : comparisonWindow(240);
+const names = take ? ['capture'] : selected.length ? [...new Set(selected)] : Object.keys(scenes);
+if (!take) for (const name of names) assert.ok(Object.hasOwn(scenes, name), name);
 if (output) await mkdir(output, { recursive: true });
 process.env.GAME_CODEGEN = 'external';
 const vite = await createServer({ server: { host: '127.0.0.1', port: 0, strictPort: false, watch: null }, logLevel: 'warn',
@@ -42,6 +49,7 @@ for (const build of builds) {
 }
 
 function movingFrame(name) {
+	if (take) return range.middle;
 	return name === 'combat' ? 105 : name === 'doorway' ? 150 : 135;
 }
 
@@ -82,7 +90,7 @@ async function prepare(name, build, round) {
 		};
 	}`;
 		await page.route('**/mobpit_renderer.js', route =>
-			route.fulfill({ body: js + compat, contentType: 'application/javascript' }));
+			route.fulfill({ body: take ? js : js + compat, contentType: 'application/javascript' }));
 		await page.route('**/mobpit_renderer_bg.wasm', route =>
 			route.fulfill({ path: resolve(renderer, 'mobpit_renderer_bg.wasm'), contentType: 'application/wasm' }));
 	}
@@ -99,13 +107,28 @@ async function prepare(name, build, round) {
 	});
 	const query = new URLSearchParams(build === 'before'
 		? process.env.MOBPIT_BASE_QUERY ?? process.env.MOBPIT_RENDER_QUERY : process.env.MOBPIT_RENDER_QUERY);
-	query.set('scene', name);
+	for (const key of ['capture', 'paired', 'scene', 'end', 'paused']) query.delete(key);
+	if (take) {
+		query.set('capture', '1');
+		query.set('end', String(range.end));
+	} else query.set('scene', name);
 	query.set('benchmark', '1');
 	if (paired) query.set('paired', '1');
 	const url = new URL('mobpit/replay/?' + query, vite.resolvedUrls.local[0]);
 	await page.goto(url.href, { waitUntil: 'domcontentloaded' });
+	if (take) {
+		await page.waitForFunction(() => !!window.replay);
+		await page.locator('#file').setInputFiles(resolve(take));
+	}
 	const view = { page, errors, name, build, round, query };
-	await waitForFrame(view, paired ? 60 : 240);
+	await waitForFrame(view, paired ? range.warmup : range.end);
+	// A large take may be private. Only bring back a digest of the
+	// normalized, actually played inputs. Never include its local name.
+	view.inputs = await page.evaluate(async () => {
+		const data = new TextEncoder().encode(window.replay.reference());
+		const digest = await crypto.subtle.digest('SHA-256', data);
+		return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+	});
 	return view;
 }
 
@@ -114,7 +137,7 @@ async function waitForFrame({ page, errors }, end) {
 		const position = document.getElementById('position');
 		const status = document.getElementById('status');
 		return Number(position?.dataset.frame) === end || (status && !status.hidden && !status.textContent.startsWith('Preparing'));
-	}, end, { timeout: 420_000 });
+	}, end, { timeout: take ? 4_200_000 : 420_000 });
 	assert.deepEqual(errors, []);
 	const failure = await page.locator('#status').evaluate(el => el.hidden ? '' : el.textContent);
 	assert.equal(failure, '');
@@ -132,7 +155,7 @@ async function checkLens(pair, frame) {
 
 async function differences(page, name, round) {
 	const result = {};
-	for (const key of paired ? ['movement', 'hold'] : ['hold']) {
+	for (const key of paired && movingFrame(name) ? ['movement', 'hold'] : ['hold']) {
 		const suffix = key === 'movement' ? '-moving.png' : '.png';
 		const file = build => resolve(output, filename({ name, build, round }) + suffix);
 		result[key] = await compareFrames(page, await readFile(file('before')), await readFile(file('after')));
@@ -141,7 +164,7 @@ async function differences(page, name, round) {
 }
 
 async function collect({ page, name, build, round, query, inputs }) {
-	const stats = await page.evaluate(async block => {
+	const stats = await page.evaluate(async ({ block, warmup, local }) => {
 		const status = document.getElementById('status');
 		if (!status.hidden) throw new Error(status.textContent);
 		const canvas = document.querySelector('canvas');
@@ -149,9 +172,9 @@ async function collect({ page, name, build, round, query, inputs }) {
 		await device.queue.onSubmittedWorkDone();
 		const { vendor, architecture, isFallbackAdapter } = device.adapterInfo;
 		const { frames, ...graphics } = window.replay.graphics();
-		const scored = (frames ?? []).filter(f => f.id > 60);
+		const scored = (frames ?? []).filter(f => f.id > warmup);
 		const draws = window.replay.draws();
-		const rows = draws.slice(60);
+		const rows = draws.slice(warmup);
 		const sorted = a => a.sort((a,b) => a - b);
 		const percentile = (a, p) => a[Math.ceil(a.length * p) - 1];
 		const blocks = a => block && a.length === rows.length && a.every(Number.isFinite) ?
@@ -167,12 +190,12 @@ async function collect({ page, name, build, round, query, inputs }) {
 		return {
 			label: document.getElementById('scene').selectedOptions[0].textContent,
 			vendor, architecture, isFallbackAdapter, width: canvas.width, height: canvas.height,
-			frames: draws.length, graphics,
+			frames: draws.length, warmup, graphics,
 			measured: scored.length,
 			timed: scored.filter(f => Number.isFinite(f.passMs)).length,
 			gpuPassMs: describe(gpuMs),
-			gpuMovingMs: describe(scored.filter(f => f.id <= 210).flatMap(f => f.passMs ?? [])),
-			gpuHoldMs: describe(scored.filter(f => f.id > 210).flatMap(f => f.passMs ?? [])),
+			gpuMovingMs: local ? undefined : describe(scored.filter(f => f.id <= 210).flatMap(f => f.passMs ?? [])),
+			gpuHoldMs: local ? undefined : describe(scored.filter(f => f.id > 210).flatMap(f => f.passMs ?? [])),
 			gpuMs,
 			sample: frames?.at(-1)?.passes.map(p => [p.name, p.ms, p.coveredMs]),
 			intervalMs: describe(rows.slice(1).flatMap((r, i) =>
@@ -183,14 +206,14 @@ async function collect({ page, name, build, round, query, inputs }) {
 			passMs: document.getElementById('time').textContent,
 			passes: [...document.querySelectorAll('#passes div')].map(row => [row.firstChild.textContent, row.lastChild.textContent])
 		};
-	}, paired ? block : 0);
-	assert.ok(stats.frames === 240 && stats.width > 0 && stats.height > 0);
-	assert.equal(stats.cpuSamples.length, 180);
-	if (!stats.graphics.timestamps) assert.equal(stats.queueSamples.length, 180, 'missing pacer completions');
+	}, { block: paired ? block : 0, warmup: range.warmup, local: !!take });
+	assert.ok(stats.frames === range.end && stats.width > 0 && stats.height > 0);
+	assert.equal(stats.cpuSamples.length, range.scored);
+	if (!stats.graphics.timestamps) assert.equal(stats.queueSamples.length, range.scored, 'missing pacer completions');
 	if (stats.graphics.timestamps) {
 		// Setup can exceed 256 passes during streaming. Require every
 		// scored frame, including the expensive ones, in both builds.
-		assert.equal(stats.timed, 180,
+		assert.equal(stats.timed, range.scored,
 			name + ' ' + build + ' missing scored GPU samples (' + stats.graphics.dropped + ' dropped total)');
 	}
 	if (process.env.MOBPIT_WEBGPU_SWIFTSHADER !== '1') assert.ok(!stats.isFallbackAdapter, 'hardware WebGPU required');
@@ -235,15 +258,11 @@ try {
 				else await collect(view);
 			}
 			if (!paired) continue;
-			const [first, second] = await Promise.all(pair.map(({ page }) =>
-				page.evaluate(() => window.replay.reference())));
-			assert.ok(first === second, 'The two renderers must receive identical frame inputs');
-			const inputs = createHash('sha256').update(first).digest('hex');
-			for (const view of pair) view.inputs = inputs;
-			await checkLens(pair, 60);
-			// Both shots have already rendered 60 setup frames. Alternate
+			assert.equal(pair[0].inputs, pair[1].inputs, 'The two renderers must receive identical frame inputs');
+			await checkLens(pair, range.warmup);
+			// Both shots have already rendered every setup frame. Alternate
 			// AB and BA blocks, with no idle time in the measured intervals.
-			for (let end = 60 + block; end <= 240; end += block) {
+			for (let end = range.warmup + block; end <= range.end; end += block) {
 				for (const view of pair) {
 					await view.page.evaluate(end => window.replay.playTo(end), end);
 					await waitForFrame(view, end);

@@ -1,7 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { captureView, recordingFromJson, playFrame, viewSoil } from '../src/mobpit/render-recording.ts';
+import { comparisonWindow, captureView, recordingFromJson, playFrame, viewSoil } from '../src/mobpit/render-recording.ts';
 import { referenceRecording, scenes } from '../src/mobpit/replay-scenes.ts';
+
+test('a local comparison keeps the full prefix and scores equal blocks ending at the chosen frame', () => {
+	assert.deepEqual(comparisonWindow(240), { warmup: 60, scored: 180, middle: 150, end: 240 });
+	assert.deepEqual(comparisonWindow(1280, 751), { warmup: 571, scored: 180, middle: 661, end: 751 });
+	assert.deepEqual(comparisonWindow(16), { warmup: 1, scored: 15, middle: undefined, end: 16 });
+	for (let n = 16; n <= 3600; n++) {
+		const { warmup, scored, middle } = comparisonWindow(n);
+		assert.ok(warmup > 0 && warmup + scored === n);
+		assert.ok(scored <= 180 && scored % 15 === 0);
+		if (middle) assert.ok(warmup < middle && middle < n && (middle - warmup) % 15 === 0);
+	}
+	for (const end of [0, 15, 42.2, NaN, Infinity, 181]) assert.throws(() => comparisonWindow(180, end));
+});
 
 test('presentation capture freezes typed inputs and preserves event order across a handoff', t => {
 	Object.defineProperty(globalThis, 'window', { value: { devicePixelRatio: 2 }, configurable: true });

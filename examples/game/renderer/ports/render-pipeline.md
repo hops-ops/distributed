@@ -171,6 +171,27 @@ MOBPIT_RENDER_REPORT="$PWD/../../../target/review/paired" \
 npm run perf:replay
 ```
 
+To isolate a slowdown from a live game, pass an exported view instead
+of scene names. Both builds must support camera and display restoration.
+This example compares two sampling modes on one build through frame 751.
+
+```sh
+MOBPIT_RENDER_TAKE=/path/to/mobpit.view.json MOBPIT_RENDER_END=751 \
+MOBPIT_BASE_RENDERER=public/mobpit-renderer \
+MOBPIT_BASE_QUERY='quality=high&temporal=off' \
+MOBPIT_RENDER_QUERY='quality=high&temporal=upscale' \
+MOBPIT_RENDER_REPORT=/tmp/mobpit-correction npm run perf:replay
+```
+
+Omit `MOBPIT_RENDER_END` to run to the last frame. The selected prefix
+must have at least 16 frames. The player reconstructs state from the
+beginning, scoring up to 180 frames in whole blocks of 15 at the end.
+For shorter recordings it reserves about a quarter for setup when possible.
+Recorded sessions keep their own timing and resizes. The report marks the
+midpoint and last frame without assuming when the camera moved. It includes
+the input checksum and rendered images. Keep those images private if they
+show sensitive play. Only the local player needs the source recording.
+
 With a baseline and output directory, open `index.html` in that directory.
 Drag the divider to compare pixels, switch between motion and the last
 frame, and inspect each run's JSON or PNG. **Difference ×4** amplifies
@@ -274,6 +295,9 @@ compare the same patch of grass or garment across modes. Follow the 75 cm
 position correction frame by frame. The numbers measure detail, change and
 residual colour under a controlled view. GPU readback serializes these tests,
 so use the matched replay for timing.
+
+Setting `MOBPIT_RENDER_REPORT` on `npm run test:render` also saves the
+synthetic meadow session as `meadow.view.json` alongside its screenshots.
 
 For a new game start with the [Rust core](../../../../distributed_game_render/)
 and the [three-rs integration guide](../../../../distributed_game_three/frame.md).

@@ -68,6 +68,23 @@ const maxFrames = 3600;
 export const maxRecordingBytes = 64 * 1024 * 1024;
 const maxCommands = 4096;
 
+/** Alternate builds in equal blocks. Play from the original beginning to
+ * reconstruct streaming, edits, effects, exposure and temporal history.
+ * The full 240-frame reference scores its final 180. Shorter clips still
+ * leave at least one setup frame and only score complete blocks. */
+export const comparisonBlock = 15;
+
+export function comparisonWindow(length: number, end = length) {
+	if (!Number.isSafeInteger(end) || end <= comparisonBlock || end > length || end > maxFrames) {
+		throw new Error('End frame must be between 16 and the length of the recording');
+	}
+	const blocks = Math.min(12, Math.max(1, Math.floor(end * 0.75 / comparisonBlock)));
+	const scored = comparisonBlock * blocks;
+	const warmup = end - scored;
+	const middle = blocks > 1 ? warmup + Math.floor(blocks / 2) * comparisonBlock : undefined;
+	return { warmup, scored, middle, end };
+}
+
 function encode(arg: unknown): Value {
 	if (arg instanceof Float32Array) return [...arg];
 	if (arg instanceof Uint8Array) {
