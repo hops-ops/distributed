@@ -5412,7 +5412,8 @@ impl Inner {
                     })
                 {
                     env.shelter = Some(room);
-                    let light = walls.into_iter().chain(ruin.daylight(hall, sun));
+                    let lit = env.fire.source.state.lit;
+                    let light = walls.into_iter().chain(ruin.daylight(hall, sun, lit));
                     lighting.iter_mut().zip(light).for_each(|(to, v)| *to = v);
                 }
                 env.set_house(&self.gpu, &lighting)?;
