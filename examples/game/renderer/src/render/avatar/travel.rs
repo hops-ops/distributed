@@ -348,7 +348,7 @@ impl Travel {
         use Vector3 as V;
         let t = ride.progress;
         let path = ride.path();
-        let body = Posture::new(path, ride.pilot, ride.ignition);
+        let body = Posture::new(path, ride.pilot, ride.ignition, ride.stick);
         let turning = ramp(0., 0.131, t);
         let local = Q::from_rotation_y(path.yaw());
         let waist = self.rest.y * self.stature[1];

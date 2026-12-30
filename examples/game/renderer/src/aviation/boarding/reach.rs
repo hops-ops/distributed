@@ -18,17 +18,19 @@ pub struct Posture {
     start: f64,
     ignition: Ignition,
     pilot: Pilot,
+    stick: Q,
 }
 
 impl Posture {
-    pub fn new(path: Climb, pilot: Pilot, ignition: Ignition) -> Self {
+    pub fn new(path: Climb, pilot: Pilot, ignition: Ignition, stick: Q) -> Self {
         let t = path.t;
         let start = ramp(0.735, 0.954, t) * ignition.reach;
         let duck = path.duck();
         let latch = ramp(0., 0.127, t) * (1. - ramp(0.169, 0.331, t));
         let closing = ramp(0.575, 0.688, t) * (1. - ramp(0.786, 0.959, t));
-        let pitch = f64::from(pilot.pitch);
-        let bank = f64::from(pilot.bank);
+        let orientation = crate::aviation::attitude::rotation(pilot);
+        let pitch = (orientation * V::X).y;
+        let bank = -(orientation * V::Z).y;
         let lean = 0.492 * duck
             + 0.035 * ramp(0.4, 0.85, t)
             + 0.438 * start
@@ -42,6 +44,7 @@ impl Posture {
             ignition,
             start,
             pilot,
+            stick,
             spine: Q::from_rotation_y(twist / 3.)
                 * Q::from_rotation_x(lean / 3.)
                 * Q::from_rotation_z(roll / 3.),
@@ -63,9 +66,7 @@ impl Posture {
             pin + Q::from_rotation_z(lever_angle(self.pilot.power)) * (collective() - pin)
         } else {
             let pin = pivot(kind, Part::Stick);
-            let stick = Q::from_rotation_z(f64::from(self.pilot.pitch) * 0.76)
-                * Q::from_rotation_x(f64::from(self.pilot.bank) * 0.42);
-            pin + stick
+            pin + self.stick
                 * (seat(kind)
                     + v(
                         if heli { 0.4 } else { 0.36 },
@@ -204,7 +205,8 @@ mod tests {
                     for tick in 15..=51 {
                         path.t = tick as f64 / 100.;
                         let at = path.hips(rest.y * scale.y);
-                        let body = Posture::new(path, Pilot::default(), Ignition::default());
+                        let body =
+                            Posture::new(path, Pilot::default(), Ignition::default(), Q::IDENTITY);
                         let mut pose = Frame {
                             hips: V::ZERO,
                             q: [Q::IDENTITY; NAMES.len()],
@@ -280,7 +282,7 @@ mod tests {
                         path.t = tick as f64 * 0.01;
                         for scale in [V::ONE, v(0.885, 0.934, 0.903), v(1.154, 1.088, 1.13)] {
                             let at = path.hips(rest.y * scale.y);
-                            let body = Posture::new(path, pilot, ignition);
+                            let body = Posture::new(path, pilot, ignition, Q::IDENTITY);
                             assert!(body.neck.is_finite() && body.gaze.is_finite());
                             let mut pose = Frame {
                                 hips: V::ZERO,

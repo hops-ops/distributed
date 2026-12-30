@@ -9,6 +9,7 @@ use mesh::*;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 mod apron;
+pub mod attitude;
 pub mod boarding;
 mod cabin;
 mod fuselage;

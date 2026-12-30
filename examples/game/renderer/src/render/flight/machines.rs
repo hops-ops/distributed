@@ -1,11 +1,12 @@
 use super::*;
-use aviation::{boarding::Ignition, gear};
+use aviation::{attitude, boarding::Ignition, gear};
 use game_sim::mobpit::airfield::{Stand, FULL};
 
 #[derive(Clone, Copy)]
 pub(super) struct Sample {
     pub pilot: Pilot,
     ignition: Ignition,
+    controls: glam::DVec2,
     in_air: bool,
     pub deck: f32,
     pub at: V,
@@ -27,6 +28,7 @@ impl Sample {
         (pilot.slot > 0).then_some(Self {
             pilot,
             ignition: Ignition::at(pilot),
+            controls: attitude::deflection(pilot),
             in_air: e.airborne,
             deck: 0.,
             at: V::new(e.x.into(), e.z.into(), -f64::from(e.y)),
@@ -41,9 +43,8 @@ impl Sample {
         Ride {
             pilot: self.pilot,
             ignition: self.ignition,
-            rotation: Q::from_rotation_y(f64::from(self.pilot.yaw))
-                * Q::from_rotation_z(f64::from(self.pilot.pitch))
-                * Q::from_rotation_x(f64::from(self.pilot.bank)),
+            rotation: attitude::rotation(self.pilot),
+            stick: attitude::stick(self.controls),
             progress: self.progress,
         }
     }
@@ -137,6 +138,7 @@ impl Aircraft {
             velocity: V::ZERO,
             progress: 0.,
             ignition: Ignition::default(),
+            controls: glam::DVec2::ZERO,
             in_air: false,
             deck: home.z,
             pilot: Pilot {
@@ -180,11 +182,12 @@ impl Aircraft {
             new.at = old.at.lerp(new.at, t);
             new.velocity = old.velocity.lerp(new.velocity, t);
             let p = &mut new.pilot;
-            let delta = f64::from(p.yaw - old.pilot.yaw);
-            p.yaw = old.pilot.yaw + (t * delta.sin().atan2(delta.cos())) as f32;
-            p.pitch = old.pilot.pitch + (p.pitch - old.pilot.pitch) * t as f32;
-            p.bank = old.pilot.bank + (p.bank - old.pilot.bank) * t as f32;
-            if p.phase == old.pilot.phase {
+            attitude::smooth(old.pilot, p, t);
+            new.controls = old.controls.lerp(new.controls, t);
+            // A seated target must reach exactly 1. The rate limiter
+            // below finishes the climb. Repeated exponential smoothing
+            // of that endpoint can leave the door camera active forever.
+            if p.phase == old.pilot.phase && matches!(p.phase, Phase::Boarding | Phase::Exiting) {
                 new.progress = old.progress + (new.progress - old.progress) * t;
             }
         }
@@ -231,6 +234,7 @@ impl Aircraft {
             self.impact_pose(&mut new, ms);
         } else if kind(new.pilot.slot) == Kind::Plane
             && new.pilot.phase == Phase::Running
+            && new.pilot.surfaces.is_none()
             && new.pilot.pitch >= -0.30
             && new.pilot.bank.abs() <= 0.46
         {
@@ -410,8 +414,7 @@ impl Aircraft {
             return Ok(());
         }
         let blur = drive > 16.;
-        let pitch = f64::from(p.pitch);
-        let bank = f64::from(p.bank);
+        let [bank, pitch] = frame.controls.to_array();
         for &(part, id) in &self.nodes {
             let node = gpu.scene_mut().get_mut(id).map_err(error)?;
             node.visible = match part {
@@ -463,7 +466,7 @@ impl Aircraft {
                 Part::Elevator => Q::from_rotation_z(-pitch * 0.85),
                 Part::Starter => Q::from_rotation_x(ride.ignition.angle),
                 Part::Collective => Q::from_rotation_z(aviation::lever_angle(p.power)),
-                Part::Stick => Q::from_rotation_z(pitch * 0.76) * Q::from_rotation_x(bank * 0.42),
+                Part::Stick => ride.stick,
                 _ => continue,
             };
             let pivot = aviation::pivot(ride.kind(), part);

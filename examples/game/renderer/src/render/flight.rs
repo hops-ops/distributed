@@ -29,6 +29,7 @@ pub(super) struct Ride {
     pub pilot: Pilot,
     pub ignition: aviation::boarding::Ignition,
     pub rotation: Q,
+    pub stick: Q,
     pub progress: f64,
 }
 

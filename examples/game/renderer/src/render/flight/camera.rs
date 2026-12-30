@@ -46,7 +46,10 @@ pub(super) struct View {
 
 #[derive(Default)]
 pub(super) struct Rig {
-    heading: Option<f64>,
+    pursuit: aviation::attitude::Pursuit,
+    last_look: Option<[f64; 2]>,
+    manual: f64,
+    rush: f64,
     base: Option<View>,
     last_first: bool,
     change: bool,
@@ -66,7 +69,7 @@ fn camera_rotation(heading: f64, pitch: f64, roll: f64) -> Q {
 }
 fn toward(from: V, to: V) -> Q {
     let d = (to - from).normalize_or(V::X);
-    camera_rotation((-d.z).atan2(d.x), d.y.asin(), 0.)
+    camera_rotation((-d.z).atan2(d.x), d.y.clamp(-1., 1.).asin(), 0.)
 }
 
 impl Rig {
@@ -74,7 +77,10 @@ impl Rig {
         self.change = true;
         self.exit = !entering;
         self.base = None;
-        self.heading = None;
+        self.pursuit = Default::default();
+        self.last_look = None;
+        self.manual = 0.;
+        self.rush = 0.;
         self.velocity = None;
         self.acceleration = V::ZERO;
         self.extension = None;
@@ -96,6 +102,26 @@ impl Rig {
         }
         let craft = own.map(|i| fleet[i].pose);
         let reference = self.base.get_or_insert(v);
+        // Let go of free look at speed and the camera returns to the
+        // flight path. At rest the pilot can keep looking out a window.
+        let current = if v.first {
+            [v.look, v.tilt]
+        } else {
+            [v.orbit, v.pitch]
+        };
+        if self.last_look.replace(current) != Some(current) {
+            self.manual = 1.36;
+        } else {
+            self.manual = (self.manual - dt).max(0.);
+        }
+        if let Some(craft) = craft.filter(|_| self.manual == 0. && !v.reduced) {
+            let restore = (1. - (-dt * 2.9).exp()) * ramp(3., 11., craft.velocity.length());
+            let delta = v.orbit - reference.orbit;
+            reference.orbit += delta.sin().atan2(delta.cos()) * restore;
+            reference.pitch += (v.pitch - reference.pitch) * restore;
+            reference.look += (v.look - reference.look) * restore;
+            reference.tilt += (v.tilt - reference.tilt) * restore;
+        }
         // Keep the stick responsive coming back from a head stop.
         if v.first && craft.is_some() {
             reference.look = reference.look.clamp(v.look - 1.77, v.look + 1.77);
@@ -116,24 +142,35 @@ impl Rig {
         };
         let (mut eye, mut rotation) = if let Some(craft) = craft {
             let ride = craft.ride();
-            let h = f64::from(ride.pilot.yaw);
-            let previous = self.heading.unwrap_or(h);
-            let turn = h - previous;
-            let heading = previous + turn.sin().atan2(turn.cos()) * (1. - (-dt * 5.8).exp());
-            self.heading = Some(heading);
+            let frame = self
+                .pursuit
+                .track(ride.pilot, ride.rotation, craft.velocity, dt);
+            let bank = -(ride.rotation * V::Z).y;
             let t = ride.progress;
             focus = craft.at + ride.rotation * V::new(-0.34, 1.38, 0.);
             let zoom = (v.distance / base.distance.max(1.)).clamp(0.64, 3.);
             let amount = ramp(0.634, 1., t);
             let engine = craft.rpm();
-            let speed = craft.velocity();
-            let accel = ramp(3., 59., speed);
+            let speed = craft.velocity.length();
+            let rotor = ride.kind() == Kind::Helicopter;
+            let accel = ramp(
+                if rotor { 4. } else { 12. },
+                if rotor { 33. } else { 63. },
+                speed,
+            );
+            let dive = ramp(12., 59., -craft.velocity.y);
+            let ground = 1. - ramp(6., 72., craft.at.y - f64::from(craft.deck));
+            let rush = (0.88 + 0.12 * ground) * accel + 0.21 * dive;
+            self.rush = if v.reduced {
+                0.
+            } else {
+                self.rush + (rush - self.rush) * (1. - (-dt * 3.6).exp())
+            };
             let vibration = if v.reduced {
                 0.
             } else {
                 engine * (1. - 0.50 * engine)
             };
-            let rotor = ride.kind() == Kind::Helicopter;
             self.phase = (self.phase + dt * engine * if rotor { 36.8 } else { 83.1 }) % TAU;
             let systems = ride.pilot.systems;
             self.buffet = (self.buffet + dt * 28.) % (TAU * 10.);
@@ -180,7 +217,7 @@ impl Rig {
                 cockpit = t > 0.54;
                 let (head, gaze, down) = ride.path().view();
                 let seated = ramp(0.79, 1., t);
-                fov = if rotor { 84. } else { 86. };
+                fov = (if rotor { 84. } else { 86. }) + 9.5 * self.rush;
                 // Follow the pilot's glance at the starter. Free look is
                 // additive and motion reduction keeps the usual eyeline.
                 let start = if v.reduced {
@@ -203,11 +240,7 @@ impl Rig {
                     + V::new(0.023, 0.039, 0.) * scan
                     + V::new(0.067, -0.033, -0.061) * start;
                 let eye = craft.at + ride.rotation * (head + neck + inertia + V::Y * sway);
-                let lean = if v.reduced {
-                    0.
-                } else {
-                    0.073 * f64::from(ride.pilot.bank)
-                };
+                let lean = if v.reduced { 0. } else { 0.073 * bank };
                 let orientation = ride.rotation * camera_rotation(look + lean, pitch, -lean);
                 (eye, orientation)
             } else {
@@ -227,29 +260,29 @@ impl Rig {
                 } else {
                     0.
                 };
-                let angle = heading + v.orbit - base.orbit + offset + slide;
-                let p = (0.235 + v.pitch - base.pitch - 0.33 * f64::from(ride.pilot.pitch))
-                    .clamp(-0.26, 1.27);
-                let r = (if ride.kind() == Kind::Helicopter {
-                    13.2
+                let angle = v.orbit - base.orbit + offset + slide;
+                let p = (0.235 + v.pitch - base.pitch - 0.048 * self.rush).clamp(-0.26, 1.27);
+                // Widen the periphery without shrinking the aircraft into
+                // a speck. Move closer to the tail as the lens opens.
+                let r = ((if rotor { 13.2 } else { 13.45 }) - 1.72 * self.rush) * zoom;
+                let boom = frame * Q::from_rotation_y(angle) * Q::from_rotation_z(-p);
+                let mut chase = focus - boom * V::X * r + V::Y * sway;
+                chase.y = chase.y.max(floor(chase) + 0.40);
+                fov = if v.reduced {
+                    54.
                 } else {
-                    13.45
-                }) * zoom
-                    + accel * 1.28;
-                let chase = orbit(focus, angle, p, r) + V::Y * sway;
-                fov = 50. + 6.4 * accel;
-                let roll = if v.reduced {
-                    0.
-                } else {
-                    0.16 * f64::from(ride.pilot.bank)
+                    50. + 19. * self.rush
                 };
-                target = focus + V::Y * (0.67 + 0.53 * accel);
-                let tail = toward(chase, target) * Q::from_rotation_z(-roll);
+                let roll = if v.reduced { 0. } else { 0.16 * bank };
+                target = focus + frame * V::Y * (0.67 + 0.59 * accel);
+                let tail = frame
+                    * toward(V::ZERO, frame.inverse() * (target - chase))
+                    * Q::from_rotation_z(-roll);
                 // The move to the tail describes an arc around the door.
                 if t < 1. {
                     let a = board_eye - board_at;
                     let start = (-a.z).atan2(a.x) + std::f64::consts::PI;
-                    let delta = angle - start;
+                    let delta = f64::from(ride.pilot.yaw) + angle - start;
                     let yaw = start + delta.sin().atan2(delta.cos()) * amount;
                     let center = board_at.lerp(focus, amount);
                     let eye = orbit(
