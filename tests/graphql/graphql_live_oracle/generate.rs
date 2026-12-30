@@ -13,6 +13,7 @@ use distributed::table::{
     PrimaryKey, RelationshipDef, RelationshipKind, RowKey, RowPatch, RowValue, RowValues,
     RowWriteMode, TableColumn, TableIndex, TableKind, TableMutation, TableRowMutation, TableSchema,
 };
+use serde_json::json;
 
 use super::model::{Claims, Grant, Selection, State, Table};
 
@@ -537,7 +538,14 @@ fn present(rng: &mut Rng, column: &TableColumn) -> RowValue {
         }
         ColumnType::Json => {
             let n = rng.below(3);
-            RowValue::Json(serde_json::json!({ "n": n, "tags": ["x", null, n] }))
+            let documents = [
+                json!({ "n": n, "tags": ["x", null, n] }),
+                json!("text"),
+                json!("1"),
+                json!(1),
+                json!(true),
+            ];
+            RowValue::Json(rng.pick(&documents).clone())
         }
         ColumnType::Bytes => RowValue::Bytes(rng.pick(&BLOBS).0.to_vec()),
         other => unreachable!("no generated column is {other:?}"),

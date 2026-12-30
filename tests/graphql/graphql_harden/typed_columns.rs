@@ -11,8 +11,8 @@ use distributed::graphql::{
 use distributed::microsvc::Session;
 use distributed::read_model::{ReadModel, RelationalReadModel};
 use distributed::table::{
-    ColumnType, ExpectedVersion, ReadModelCatalog, RelationshipDef, RelationshipKind, RowValue,
-    RowWriteMode, TableMutation, TableRowMutation, TableSchema, TableWritePlan,
+    ColumnType, ExpectedVersion, ReadModelCatalog, RelationshipDef, RelationshipKind, RowWriteMode,
+    TableMutation, TableRowMutation, TableSchema, TableWritePlan,
 };
 use distributed::ReadModelWritePlanStore;
 use futures_util::StreamExt;
@@ -67,15 +67,10 @@ static SCHEMA: LazyLock<TableSchema> = LazyLock::new(|| {
 async fn engine(db: &Db, rows: &[Typed], policies: &[(String, FilterExpr)]) -> GraphqlEngine {
     db.create_tables([&*SCHEMA]).await;
     let write = |row: &Typed| {
-        let mut values = row.to_row().expect("a row");
-        // `to_row` makes a string of a JSON string, which is stored as such.
-        if let Some(doc) = &row.doc {
-            values.insert("doc", RowValue::Json(doc.clone()));
-        }
         TableMutation::UpsertRow(TableRowMutation {
             schema: &SCHEMA,
             key: row.primary_key().expect("a key"),
-            values,
+            values: row.to_row().expect("a row"),
             expected_version: ExpectedVersion::Any,
             mode: RowWriteMode::Insert,
         })
