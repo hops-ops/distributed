@@ -899,10 +899,11 @@ within 22 m. The first solid surface stops the charge. Cover shields mobs,
 loose stones can lose their support and the laser shares the cooldown.
 
 **Demolition charges.** Press **Shift + Z** for one that is 40 times as
-strong, every five seconds. Stone and concrete need it: a sword, a laser
-or bullets only chip them, and an impact charge blows out a crater. What
-weighs on a stone holds it in place, so a drum of a temple that carries
-ten tonnes stays where one that lies there comes loose after two blows.
+strong, every five seconds. In first person (**V**) it goes off where you
+look, up to 22 metres away, so you can stand back. Stone and concrete need
+it: a sword, a laser or bullets only chip them, and an impact charge blows
+out a crater. What weighs on a stone holds it in place: a drum of a temple
+that carries ten tonnes stays where a loose one is gone after two blows.
 Three charges at one column bring down half of the temple
 ([`pit.-3.2`](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.-3.2)).
 

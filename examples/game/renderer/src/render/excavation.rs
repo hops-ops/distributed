@@ -105,7 +105,13 @@ impl PitRenderer {
             env.water.impact(&room.context, x, y, z, level, strength);
             (level, strength * 0.48, ruin::Hit::Water)
         } else {
-            (z, 2.18 * times, ruin::Hit::Earth)
+            let above = z - sample_height(&room.terrain, x, y);
+            let of = if above > 0.2 {
+                ruin::Hit::Wall
+            } else {
+                ruin::Hit::Earth
+            };
+            (z, 2.18 * times.sqrt(), of)
         };
         let mut blows = vec![ruin::Blow {
             at: [x, y, height + 0.1],
@@ -124,11 +130,9 @@ impl PitRenderer {
             x.to_bits() as i32,
             y.to_bits() as i32,
         );
-        let jets = (6. * times) as u32;
-        for i in 0..jets {
+        for i in 0..6u32 {
             let roll = |n: u32| game_sim::grid::unit(game_sim::grid::hash32(key ^ (3 * i + n)));
-            let (s, c) =
-                ((i as f32 + roll(0) * 0.48) * std::f32::consts::TAU / jets as f32).sin_cos();
+            let (s, c) = ((i as f32 + roll(0) * 0.48) * std::f32::consts::TAU / 6.).sin_cos();
             let radius = size * (0.28 + 0.36 * roll(1));
             let height = if submerged {
                 height

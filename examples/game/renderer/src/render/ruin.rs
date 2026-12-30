@@ -107,6 +107,8 @@ pub(super) enum Hit {
     /// By its tier.
     Guardian(u8),
     Earth,
+    /// By a charge: what somebody built.
+    Wall,
     Water,
     /// By a laser.
     Burn,
@@ -174,8 +176,19 @@ impl Blow {
                 };
                 return [[r, g, b, 0.8], [u, v, w, f32::from(bits as u8)]];
             }
-            // The shader has their colours.
-            Hit::Earth => return [[1.; 4], [1., 1., 1., f32::from(Bits::Earth as u8)]],
+            Hit::Earth => {
+                return [
+                    [0.53, 0.358, 0.193, 1.],
+                    [0.38, 0.226, 0.11, f32::from(Bits::Earth as u8)],
+                ]
+            }
+            Hit::Wall => {
+                return [
+                    [0.98, 0.90, 0.78, 1.],
+                    [0.56, 0.51, 0.43, f32::from(Bits::Earth as u8)],
+                ]
+            }
+            // The shader has its colours.
             Hit::Water => return [[1.; 4], [1., 1., 1., f32::from(Bits::Spray as u8)]],
             Hit::Burn => {
                 return [
@@ -1020,8 +1033,8 @@ const PUFFS: usize = 28;
 pub(super) struct Dust {
     pub(super) material: Arc<Material>,
     cards: Arc<BufferGeometry>,
-    /// Oldest first, with when they are gone.
-    puffs: std::collections::VecDeque<(Object3D, f32)>,
+    /// With when they are gone, and how large they are.
+    puffs: Vec<(Object3D, f32, f32)>,
     count: u32,
 }
 
@@ -1064,7 +1077,7 @@ impl Dust {
         Ok(Self {
             material: Arc::new(Material::Basic(mat)),
             cards: Arc::new(cards),
-            puffs: std::collections::VecDeque::new(),
+            puffs: Vec::new(),
             count: 0,
         })
     }
@@ -1078,13 +1091,18 @@ impl Dust {
         now: f32,
         ground: impl Fn(f32, f32) -> f32,
     ) -> Result<(), String> {
-        // A collapse is one cloud: only a few of its blows are drawn.
-        for blow in blows.iter().step_by(blows.len().div_ceil(8).max(1)) {
+        // A collapse is one cloud: only the largest of its blows are drawn,
+        // and they never take the place of a larger one.
+        let mut blows: Vec<_> = blows.iter().collect();
+        blows.sort_by(|a, b| b.size.total_cmp(&a.size));
+        for blow in blows.into_iter().take(8) {
             if self.puffs.len() >= PUFFS {
-                if let Some((old, _)) = self.puffs.pop_front() {
-                    // Its room may be gone, and it with that.
-                    let _ = gpu.scene_mut().dispose(old);
-                }
+                self.puffs.sort_by(|a, b| b.2.total_cmp(&a.2));
+                let Some((old, ..)) = self.puffs.pop_if(|p| p.2 <= blow.size) else {
+                    break;
+                };
+                // Its room may be gone, and it with that.
+                let _ = gpu.scene_mut().dispose(old);
             }
             self.count += 1;
             let [x, y, z] = blow.at;
@@ -1113,13 +1131,13 @@ impl Dust {
             item.receive_shadow = true;
             item.render_order = 14;
             let gone = now + blow.after + blow.lasts();
-            self.puffs.push_back((node, gone));
+            self.puffs.push((node, gone, blow.size));
         }
         Ok(())
     }
 
     pub fn settle(&mut self, gpu: &mut GpuApp, now: f32) {
-        self.puffs.retain(|&(old, gone)| {
+        self.puffs.retain(|&(old, gone, _)| {
             if gone < now {
                 let _ = gpu.scene_mut().dispose(old);
             }
