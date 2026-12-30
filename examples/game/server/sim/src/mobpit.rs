@@ -82,7 +82,8 @@ pub struct PitInput {
     /// A sow request uses the high seven bits for the one-based seed
     /// and bed. Both codes must be present in the same command frame.
     /// Bed one with the seed code zero is reserved for [`PitInput::guard`].
-    /// Bed two and no seed with FIRE requests an impact charge.
+    /// Bed two and no seed with FIRE requests an impact charge, and a
+    /// demolition charge with NO_COMP as well.
     /// Bed two, no seed and NO_COMP alone select a stationary wardrobe frame.
     #[buttons(
         dash,
@@ -253,6 +254,11 @@ impl PitInput {
     /// a ground charge. A guard, fitting or sow command cannot set it.
     pub fn charge(self) -> bool {
         self.fire() && self.buttons & !(Self::SEED_ONE - 1) == Self::BED_TWO
+    }
+
+    /// Whether that is a demolition charge, for walls of stone.
+    pub fn bomb(self) -> bool {
+        self.charge() && self.buttons & Self::NO_COMP != 0
     }
 
     /// A ranged shot this frame.

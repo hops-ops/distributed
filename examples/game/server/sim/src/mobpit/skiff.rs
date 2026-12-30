@@ -162,6 +162,9 @@ impl SkiffClearance {
     }
 }
 
+/// How far a grounded skiff can push itself off a bank in one tick, m.
+const SHOVE_OFF: f32 = 0.1;
+
 impl super::RoomMovement {
     /// Remove only motion into the bank. Quantize and re-test the slide,
     /// including the swept wall and obstacle envelope. A near head-on
@@ -180,19 +183,25 @@ impl super::RoomMovement {
                 .ground_at([x, y], super::GROUND_MASK)
                 .map(|g| g.height)
         };
-        if !living::keel_clear(from, level, support) {
-            return None;
-        }
-        let [nx, ny, _] = super::ground(&self.ground, shoal[0], shoal[1]).1;
-        let d = nx * nx + ny * ny;
-        let dx = next.x - state.x;
-        let dy = next.y - state.y;
-        if d > 1e-9 {
-            let along = (dx * ny - dy * nx) / d;
-            let tangent = [ny * along, -nx * along];
+        let aground = living::shoal(from, level, support);
+        let [x, y] = aground.unwrap_or(shoal);
+        let [nx, ny, _] = super::ground(&self.ground, x, y).1;
+        let steep = nx.hypot(ny);
+        if steep > 3e-5 {
+            let [nx, ny] = [nx / steep, ny / steep];
+            let along = (next.x - state.x) * ny - (next.y - state.y) * nx;
+            // Where the bank bends towards the boat its contour leads
+            // aground again: lean out over the falling bed, up to 45 degrees.
+            // A hull that a trough set down on the edge shoves off.
+            let out = along.abs().max(match aground {
+                Some(_) => SHOVE_OFF,
+                None => 0.,
+            });
             let solids = self.solids.at(from);
-            for scale in [1., 0.5, 0.25] {
-                let [x, y] = tangent.map(|v| v * scale);
+            for lean in [0f32, 0.25, 0.5, 1.] {
+                let k = lean.hypot(1.).recip();
+                let x = (ny * along + nx * out * lean) * k;
+                let y = (ny * out * lean - nx * along) * k;
                 let candidate = super::canonicalize(super::PitState {
                     x: state.x + x,
                     y: state.y + y,
@@ -207,6 +216,9 @@ impl super::RoomMovement {
                     return Some(candidate);
                 }
             }
+        }
+        if aground.is_some() {
+            return None;
         }
         // No safe tangential movement. Allow the passenger to step out
         // only near a real landing, never into deep water.
@@ -422,5 +434,66 @@ mod tests {
             assert_eq!(chart.fits([20. + x, y]), right.solids.fits([-20. + x, y]));
         }
         assert!(chart.fits([19.6, y]));
+    }
+
+    /// Beside this landing the bank bends towards the channel, and the waves
+    /// let a hull down on its edge.
+    #[test]
+    fn a_skiff_leaves_a_curved_bank_whenever_it_is_launched() {
+        use crate::mobpit::{PitInput, PitState};
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 6,
+            y: 8,
+        };
+        let movement = RoomMovement::new(ctx);
+        for start in (0..1536).step_by(12) {
+            for idle in [0, 20, 160] {
+                let mut t = 1_798_596_000. + f64::from(start);
+                let mut s = PitState {
+                    x: 4.5,
+                    y: 4.5,
+                    z: super::super::ground(movement.ground(), 4.5, 4.5).0,
+                    ..Default::default()
+                };
+                let mut step = |s: &mut PitState, input| {
+                    t += f64::from(arena::DT);
+                    let field = living::water_field(&ctx, t);
+                    s.ambient =
+                        living::WaterContact::at(&ctx, field, t, [s.x, s.y], false).encode();
+                    *s = movement.step(*s, input);
+                    s.travel & living::MODE == living::BOAT
+                };
+                for _ in 0..30 {
+                    step(&mut s, PitInput::default());
+                }
+                let board = PitInput {
+                    buttons: PitInput::INTERACT,
+                    ..Default::default()
+                };
+                assert!(step(&mut s, board), "no skiff at {start} s");
+                for _ in 0..idle {
+                    step(&mut s, PitInput::default());
+                }
+                // Row to the middle of the northern opening.
+                for _ in 0..180 {
+                    let [x, y] = [-s.x, (20. - s.y).max(2.)];
+                    let gain = 127. / x.hypot(y);
+                    let row = PitInput {
+                        mx: (x * gain) as i8,
+                        my: (y * gain) as i8,
+                        ..Default::default()
+                    };
+                    assert!(
+                        step(&mut s, row),
+                        "aground at {start} s after {idle}: {s:?}"
+                    );
+                    if s.y > 15. {
+                        break;
+                    }
+                }
+                assert!(s.y > 15., "stuck at {start} s after {idle}: {s:?}");
+            }
+        }
     }
 }

@@ -79,7 +79,15 @@ impl PitRenderer {
     /// Transient effects are sent separately from the persistent edit so
     /// crossing a room boundary never replays an explosion.
     #[wasm_bindgen(js_name = blast)]
-    pub fn blast(&self, rx: i32, ry: i32, x: f32, y: f32, z: f32) -> Result<(), String> {
+    pub fn blast(
+        &self,
+        rx: i32,
+        ry: i32,
+        x: f32,
+        y: f32,
+        z: f32,
+        times: f32,
+    ) -> Result<(), String> {
         let inner = &mut *self.inner.borrow_mut();
         let Some(room) = inner.rooms.get(&(rx, ry)) else {
             return Ok(());
@@ -93,11 +101,17 @@ impl PitRenderer {
         let level = room.stage([x, y]);
         let submerged = level - z > 0.035;
         let (height, size, of) = if submerged {
-            let strength = (4.2 - (level - z) * 0.7).clamp(1., 4.);
+            let strength = (4.2 * times - (level - z) * 0.7).clamp(1., 4. * times);
             env.water.impact(&room.context, x, y, z, level, strength);
             (level, strength * 0.48, ruin::Hit::Water)
         } else {
-            (z, 2.18, ruin::Hit::Earth)
+            let above = z - sample_height(&room.terrain, x, y);
+            let of = if above > 0.2 {
+                ruin::Hit::Wall
+            } else {
+                ruin::Hit::Earth
+            };
+            (z, 2.18 * times.sqrt(), of)
         };
         let mut blows = vec![ruin::Blow {
             at: [x, y, height + 0.1],

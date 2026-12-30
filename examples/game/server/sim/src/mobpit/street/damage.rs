@@ -76,8 +76,7 @@ impl RoomMovement {
             z >= v.z - 0.025 && z <= top + 0.025 && v.nearest(x, y) < 0.035
         })?;
         let speed = match force {
-            0 => return None,
-            1 => 3.6,
+            0 | 1 => 3.6,
             2 => 5.2,
             _ => 6.4,
         };

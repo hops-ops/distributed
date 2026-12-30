@@ -436,7 +436,7 @@ impl Live {
         }
         // Use the actual charge position. Only the damage rays above
         // need a lift off the surface. Smoke never enters this path.
-        room.excavate_ground(ctx, self.flight.at, Killer::Here(self.player));
+        room.excavate_ground(ctx, self.flight.at, 0., Killer::Here(self.player));
         hits
     }
 }

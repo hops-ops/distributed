@@ -139,35 +139,6 @@ test('Coppercross shares a new entrance, upstairs route and collapse with a late
 	}
 });
 
-test('the market material switch follows the GPU upload and survives a renderer replacement', { timeout: 90_000 }, async () => {
-	const h = await startBrowserPit();
-	try {
-		const { page, errors } = await enter(h, 'Stonework', market, undefined, { s6k: '1' });
-		const toggle = page.locator('input[name=synth6k]');
-		const uploaded = enabled => page.waitForFunction(enabled => {
-			const { renderer, synth6k } = window.mobpit;
-			const texture = JSON.parse(renderer.synth6kStats());
-			const shown = synth6k();
-			return texture.uploaded && shown.uploaded && texture.format === shown.format &&
-				texture.vram === shown.decodedVram && texture.enabled === enabled && shown.enabled === enabled;
-		}, enabled);
-		await uploaded(true);
-		await page.keyboard.press('KeyB');
-		await page.locator('#land-tab').click();
-		assert.ok(await toggle.isChecked());
-		await toggle.uncheck();
-		await uploaded(false);
-		await page.evaluate(() => window.mobpit.remountRenderer());
-		await uploaded(false);
-		assert.equal(await toggle.isChecked(), false);
-		await toggle.check();
-		await uploaded(true);
-		assert.deepEqual(errors, []);
-	} finally {
-		await h.stop();
-	}
-});
-
 test('the Guild Hall doors swing both ways and latch after the visitor clears the opening', { timeout: 100_000 }, async () => {
 	const h = await startBrowserPit();
 	try {

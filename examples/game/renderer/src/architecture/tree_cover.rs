@@ -5,7 +5,7 @@ use distributed_game_world::{
     architecture::{
         blend,
         trees::{Plant, COLUMNS, SHEET},
-        Mesh, Surface,
+        Mesh, Placement, Point, Surface,
     },
     botany::Season,
 };
@@ -37,6 +37,11 @@ pub(crate) fn crown_charts(mesh: &Mesh) -> [Vec<f32>; 2] {
         }
     }
     charts
+}
+
+/// Snow lies in pads on the boughs of these.
+fn holds(tree: &Placement) -> bool {
+    matches!(tree.plant, Some(Plant::Pine | Plant::Spruce))
 }
 
 pub(crate) struct TreeCoverModel {
@@ -117,6 +122,30 @@ impl TreeCoverModel {
                         (scars.at(tree.center).char * 7.).round() as u8 == grade
                     }
                 })
+    }
+
+    /// How many trees could drop snow, burnt or not.
+    pub(crate) fn conifers(&self) -> usize {
+        self.source.placements.iter().filter(|t| holds(t)).count()
+    }
+
+    /// A bough of one of them, unless that tree is burnt: where it begins and ends, and
+    /// how high the foot of the tree is.
+    pub(crate) fn bough(&self, revision: &[u8], key: u32) -> Option<([Point; 2], f32)> {
+        let trees = self.source.placements.iter().zip(revision);
+        let trees: Vec<_> = trees.filter(|(tree, _)| holds(tree)).collect();
+        let (tree, &grade) = trees.get((key & 0xff) as usize % trees.len().max(1))?;
+        let leaves = tree.vertices.clone();
+        let leaves: Vec<_> = leaves
+            .filter(|&i| self.source.materials[i] == Surface::Foliage)
+            .collect();
+        let (sprays, _) = leaves.as_chunks::<SHEET>();
+        // The low ones are the longest, and hold the most.
+        let low = game_sim::grid::unit(key).powi(2);
+        let spray = sprays.get((low * sprays.len() as f32) as usize)?;
+        let at = |i: usize| [0, 1, 2].map(|k| self.source.positions[3 * spray[i] + k]);
+        let ends = [at(COLUMNS / 2), at(SHEET - COLUMNS + COLUMNS / 2)];
+        (grade == 0).then_some((ends, tree.elevation))
     }
 
     pub(crate) fn mesh(&self, revision: &[u8], season: Season) -> Mesh {
@@ -240,6 +269,30 @@ mod tests {
         );
         model.excavate(&Default::default());
         assert!(model.matches_revision(&scars, &healthy));
+    }
+
+    #[test]
+    fn a_living_conifer_offers_all_its_boughs_and_no_other_tree_does() {
+        let mut source = Mesh::default();
+        tree(&mut source, Plant::Oak, [-10., 2., 1.], 0.8, 36);
+        tree(&mut source, Plant::Spruce, [8., 3., -4.], 0.8, 37);
+        let model = TreeCoverModel::new(source);
+        assert_eq!(model.conifers(), 1);
+        let mut found = Vec::new();
+        for key in 0..400_u32 {
+            let ([foot, end], ground) = model.bough(&[0, 0], key << 23).unwrap();
+            assert!((ground - 3.).abs() < 0.5, "{ground}");
+            let out = |p: Point| (p[0] - 8.).hypot(p[2] + 4.);
+            assert!(out(foot) < 1.5 && out(end) < 7. && foot[1] > ground + 1.9);
+            let far = (0..3).map(|k| (end[k] - foot[k]).powi(2)).sum::<f32>();
+            assert!(far.sqrt() > 0.1 && far.sqrt() < 6., "{foot:?} {end:?}");
+            found.push(end.map(f32::to_bits));
+        }
+        found.sort();
+        found.dedup();
+        assert!(found.len() > 60, "{} boughs", found.len());
+        assert!(model.bough(&[0, 3], 5).is_none(), "it is burnt");
+        assert!(TreeCoverModel::new(Mesh::default()).bough(&[], 5).is_none());
     }
 
     #[test]
