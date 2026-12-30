@@ -354,6 +354,18 @@ pub(super) struct Wardrobe {
 }
 
 impl Wardrobe {
+    /// How much brighter skin is than its picture. The linear .5 of a photograph is the
+    /// complexion. shade.wgsl knows that, and the compact program knows no photographs.
+    pub fn exposure(&self) -> Result<f64, String> {
+        let photographed = match &*self.template.mesh("Face")?.materials[0] {
+            Material::Standard(m) => m.emissive_map.is_some(),
+            Material::Physical(m) => m.base.emissive_map.is_some(),
+            _ => false,
+        };
+        let compact = self.program.shading == super::Shading::Albedo;
+        Ok(if photographed && compact { 2. } else { 1. })
+    }
+
     pub fn compact_mesh(&self, geometry: &mut Arc<BufferGeometry>) -> Result<(), String> {
         if self.program.shading != super::Shading::Full {
             *geometry = self.template.compact.shared(geometry)?;

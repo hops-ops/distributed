@@ -536,7 +536,8 @@ impl Avatar {
         root.scale = super::Vector3::from_array(outfit.scale());
         root.matrix_world_needs_update = true;
         let (target, base) = outfit.skin();
-        let skin = Color(Color::from_hex(target).0 / Color::from_hex(base).0);
+        let skin =
+            Color(Color::from_hex(target).0 / Color::from_hex(base).0 * self.wardrobe.exposure()?);
         self.wardrobe.equip(scene, outfit)?;
         self.next_bound = 0;
         let cut = outfit.kit.haircut(outfit.look);
