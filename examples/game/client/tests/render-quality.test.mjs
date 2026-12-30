@@ -50,4 +50,15 @@ test('budget samples follow submitted frames, ignore detached queues and count a
 	samples.apply(view, profiler);
 	samples.apply(view, profiler);
 	assert.deepEqual(observed, [[20, 12, 24, 1, 13, 3, 2, 1], [40, 1, 6, 0]]);
+	// Resuming after a few covered frames starts a fresh Rust window.
+	// The last mapped sample can still describe the covered scene.
+	samples.reset();
+	samples.reset();
+	samples.submit(200, 4);
+	samples.complete(200, 6);
+	samples.apply(view, profiler);
+	samples.submit(220, 5);
+	samples.complete(220, 8);
+	samples.apply(view, profiler);
+	assert.deepEqual(observed.slice(2), [[200], [200, 4, 6, 0], [220, 5, 8, 0]]);
 });

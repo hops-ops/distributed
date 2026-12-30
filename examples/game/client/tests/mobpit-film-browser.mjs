@@ -193,8 +193,29 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 			const small = await read(0);
 			r.setFramePixels(512 * 288);
 			const restored = await read(0);
+			// Use deterministic submission and timestamp samples to exercise
+			// the actual Wasm policy without depending on host load. Draw after
+			// each change to verify the bound resources match the new plan.
+			const adaptive = [];
+			let at = 0;
+			for (const sample of [
+				[18, 5, 0], [4, 12, 0, 20, 2, 1, 14],
+				[4, 12, 0, 20, 14, 1, 2], [4, 12, 0, 20, 2, 14, 1]
+			]) {
+				r.observeQuality(at, new Float32Array());
+				let changes = 0;
+				const cost = new Float32Array(sample);
+				for (let i = 0; i <= 75; i++, at += 20) if (r.observeQuality(at, cost)) changes++;
+				r.render(0);
+				await device.queue.onSubmittedWorkDone();
+				const film = r.filmStats();
+				adaptive.push([changes, ...film.slice(0, 4), film[13]]);
+			}
+			r.setFrameBudgets(2, 2, 2, 2);
+			r.render(0);
+			await device.queue.onSubmittedWorkDone();
 			return { views, back, bypass, levels, first, small, restored, errors, retiredAtRaw,
-				lowShadows, moreTargets, freedStill, resets };
+				lowShadows, moreTargets, freedStill, resets, adaptive, resumed: [...r.filmStats()] };
 		} finally {
 			GPUCommandEncoder.prototype.beginRenderPass = open;
 			GPUDevice.prototype.createTexture = createTexture;
@@ -212,6 +233,11 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 		}
 	}
 	assert.deepEqual(errors, []);
+	assert.deepEqual(result.adaptive, [
+		[1, 1, 2, 2, 2, 7], [1, 1, 2, 2, 1, 5], [1, 1, 2, 1, 1, 5], [1, 1, 1, 1, 1, 5]
+	]);
+	assert.deepEqual(result.resumed.slice(0, 4), [2, 2, 2, 2]);
+	assert.equal(result.resumed[13], 7);
 	assert.equal(result.moreTargets, 0, 'repeat inspection reuses the display texture');
 	assert.ok(result.freedStill, 'normal resolve retires the unjittered display texture');
 	assert.equal(result.resets[0] + 1, result.resets[1]);

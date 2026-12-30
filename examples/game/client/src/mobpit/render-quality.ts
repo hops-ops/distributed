@@ -93,10 +93,12 @@ export function costsForBudget(frame: GpuFrameSample) {
 export class QualitySamples {
 	private pending = new Map<number, [number, boolean]>();
 	private blocked = false;
+	private phase: 'fresh' | 'visible' | 'suspended' = 'fresh';
 	private lastId = 0;
 	private ready?: [number, number, number, boolean];
 
 	reset() {
+		if (this.phase === 'visible') this.phase = 'suspended';
 		this.pending.clear();
 		this.blocked = false;
 		this.ready = undefined;
@@ -123,6 +125,14 @@ export class QualitySamples {
 		const [at, cpu, queue, deferred] = this.ready;
 		this.ready = undefined;
 		const frame = profiler?.snapshot().frames.at(-1);
+		if (this.phase === 'suspended') {
+			// Clear the Rust pressure window once on resumption. A short
+			// wardrobe visit can be shorter than its idle timeout. Never
+			// invoke a detached renderer from a visibilitychange listener.
+			view.observeQuality(at, new Float32Array());
+			this.lastId = frame?.id ?? 0;
+		}
+		this.phase = 'visible';
 		const costs = frame && frame.id > this.lastId ? costsForBudget(frame) : [];
 		if (frame) this.lastId = frame.id;
 		if (view.observeQuality(at, new Float32Array([cpu, queue, Number(deferred), ...costs]))) {

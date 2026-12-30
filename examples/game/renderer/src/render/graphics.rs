@@ -343,6 +343,7 @@ impl PitRenderer {
 
     /// Existing frame-pacer completion and CPU callback. Optionally provide
     /// measured total, shadow, cluster and post milliseconds in the same sample.
+    /// An empty slice starts a fresh pressure window after a pause.
     /// Returns true only when a setting changed.
     #[wasm_bindgen(js_name = observeQuality)]
     pub fn observe_quality(&self, at: f64, times: &[f32]) -> Result<bool, JsValue> {
