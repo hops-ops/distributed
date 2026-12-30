@@ -16,6 +16,19 @@ pub enum TemporalMode {
     Upscale,
 }
 
+impl std::str::FromStr for TemporalMode {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "off" => Ok(Self::Off),
+            "native" => Ok(Self::Native),
+            "upscale" => Ok(Self::Upscale),
+            _ => Err("Use off, native or upscale for temporal sampling"),
+        }
+    }
+}
+
 impl TemporalMode {
     /// Size for 3D rasterization given the budgeted drawing buffer dimensions.
     /// Return at least one pixel on each axis.

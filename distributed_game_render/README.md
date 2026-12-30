@@ -6,6 +6,22 @@ and examples on a host with `cargo test -p distributed_game_render`. The
 `distributed_game_three` crate re-exports these modules under `render` and
 provides a WebGPU implementation.
 
+## Read player settings
+
+The rendering core parses fixed tiers (`low`, `medium`, `high`, `ultra`)
+and temporal modes (`off`, `native`, `upscale`). A game can decide its
+own defaults based on the available device.
+
+```rust
+use distributed_game_render::{quality::Tier, temporal::TemporalMode};
+
+let budget: Tier = "high".parse().unwrap();
+let mode: TemporalMode = "upscale".parse().unwrap();
+assert_eq!(budget.lights(), 512);
+assert_eq!(mode.scene_size([1280, 720]), [960, 540]);
+assert!("unknown".parse::<Tier>().is_err());
+```
+
 ## Schedule a view
 
 Use distinct names for successive versions of a resource. Declare external

@@ -181,6 +181,17 @@ artifact. For a production build with both WebGPU entries, also run
 the client directory. Use `npm run test:webgpu-parity` there to compare
 the renderers and check the second scene.
 
+### Try the shared renderer without a game server
+
+The [small scene](three_scene/src/gpu.rs) shows how to adopt individual
+rendering features. After building the three-scene Wasm, start Vite in the
+client with `GAME_CODEGEN=external npm run dev`. Open the
+[basic camera](http://localhost:5173/three-scene/) or the
+[upscaled photograph](http://localhost:5173/three-scene/?quality=high&temporal=upscale).
+Drag to orbit. The sphere uses object motion while the walls use camera
+motion. The [rendering guide](../../distributed_game_three/frame.md)
+explains the stage graph, budgets and lifetime of the two histories.
+
 ### Sharing Coppercross
 
 The original city code and procedural assets in this example use the

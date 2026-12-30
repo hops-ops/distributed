@@ -294,15 +294,15 @@ impl PitRenderer {
         quality: Option<String>,
         inspect: Option<bool>,
     ) -> Result<PitRenderer, JsValue> {
-        let temporal = match temporal.as_deref() {
-            None | Some("off") => TemporalMode::Off,
-            Some("native") => TemporalMode::Native,
-            Some("upscale") => TemporalMode::Upscale,
-            _ => {
-                return Err(JsValue::from_str(
-                    "Use off, native or upscale for temporal sampling",
-                ))
-            }
+        let temporal = temporal
+            .as_deref()
+            .unwrap_or("off")
+            .parse::<TemporalMode>()
+            .map_err(JsValue::from_str)?;
+        use distributed_game_three::render::quality::Tier;
+        let fixed = match quality.as_deref() {
+            None | Some("legacy" | "auto") => None,
+            Some(tier) => Some(tier.parse::<Tier>().map_err(JsValue::from_str)?),
         };
         let mut inner = Inner::mount(
             canvas.clone(),
@@ -315,6 +315,11 @@ impl PitRenderer {
         )
         .await
         .map_err(|err| JsValue::from_str(&err))?;
+        let quality = if quality.as_deref() == Some("auto") {
+            Some(if software { Tier::Low } else { Tier::High })
+        } else {
+            fixed
+        };
         if let Some(tier) = quality {
             inner.graphics = graphics::Graphics::new(quality, habitats);
             if habitats {

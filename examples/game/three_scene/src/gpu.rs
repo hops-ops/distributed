@@ -4,7 +4,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use distributed_game_three::gpu::{listen_orbit, GpuApp, GpuNode, OrbitListeners, Pose};
-use distributed_game_three::{RendererConfig, Vec3};
+use distributed_game_three::{
+    film::{Atmosphere, Film},
+    render::quality::Tier,
+    RendererConfig, TemporalMode, Vec3,
+};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
@@ -16,21 +20,59 @@ pub struct SceneApp {
     app: Rc<RefCell<GpuApp>>,
     listeners: RefCell<Option<OrbitListeners>>,
     marker: GpuNode,
-    frames: Cell<u32>,
+    seconds: Cell<f64>,
 }
 
 #[wasm_bindgen]
 impl SceneApp {
     /// Open WebGPU on `canvas` and build the representative scene.
+    /// A quality tier enables photographic lighting. Temporal sampling
+    /// works independently, including on the ordinary scene colour.
     ///
     /// # Errors
     ///
     /// A string naming the adapter, surface or mesh failure.
-    pub async fn mount(canvas: HtmlCanvasElement) -> Result<SceneApp, JsValue> {
+    pub async fn mount(
+        canvas: HtmlCanvasElement,
+        quality: Option<String>,
+        temporal: Option<String>,
+    ) -> Result<SceneApp, JsValue> {
         console_error_panic_hook::set_once();
-        let mut gpu = GpuApp::mount(canvas.clone(), RendererConfig::default())
+        let tier = quality
+            .as_deref()
+            .map(str::parse::<Tier>)
+            .transpose()
+            .map_err(JsValue::from_str)?;
+        let config = RendererConfig {
+            photographic: tier.is_some(),
+            samples: if tier.is_some() { 4 } else { 1 },
+            temporal: temporal
+                .as_deref()
+                .unwrap_or("off")
+                .parse::<TemporalMode>()
+                .map_err(JsValue::from_str)?,
+            ..Default::default()
+        };
+        let mut gpu = GpuApp::mount(canvas.clone(), config)
             .await
             .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        if let Some(level) = tier {
+            let film = Film {
+                tier,
+                ..Default::default()
+            };
+            if level == Tier::Low {
+                gpu.set_film(film);
+            } else {
+                gpu.enable_transport(film)
+                    .await
+                    .map_err(|err| JsValue::from_str(&err.to_string()))?;
+                gpu.set_atmosphere(Atmosphere {
+                    wetness: 0.65,
+                    ..Default::default()
+                });
+            }
+        }
         let root = gpu.insert_group();
         for floor in connected_floors() {
             gpu.spawn_mesh(root, &floor.mesh(), 0x3d4a3a, Pose::default())
@@ -61,6 +103,8 @@ impl SceneApp {
                 },
             )
             .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        // Only the marker moves. Static walls and floors use camera motion.
+        gpu.track_motion(marker);
         gpu.set_follow(Vec3::new(8.0, 1.2, 4.0));
         let app = Rc::new(RefCell::new(gpu));
         let listeners =
@@ -69,7 +113,7 @@ impl SceneApp {
             app,
             listeners: RefCell::new(Some(listeners)),
             marker,
-            frames: Cell::new(0),
+            seconds: Cell::new(0.),
         })
     }
 
@@ -85,15 +129,18 @@ impl SceneApp {
     /// A string when the device rejects the frame.
     pub fn render(&self, dt_ms: f64) -> Result<(), JsValue> {
         let mut gpu = self.app.borrow_mut();
-        self.frames.set(self.frames.get().wrapping_add(1));
-        let t = f64::from(self.frames.get()) * dt_ms.max(1.0) / 1000.0;
+        // Integrate the delta so a single slow frame cannot teleport
+        // the marker and contaminate all subsequent motion samples.
+        let t = self.seconds.get() + dt_ms.clamp(0., 100.) / 1000.;
         gpu.set_position(
             self.marker,
             Vec3::new(4.0 + t.sin() * 2.0, 0.6, 4.0 + t.cos() * 1.5),
         )
         .map_err(|err| JsValue::from_str(&err.to_string()))?;
         gpu.render()
-            .map_err(|err| JsValue::from_str(&err.to_string()))
+            .map_err(|err| JsValue::from_str(&err.to_string()))?;
+        self.seconds.set(t);
+        Ok(())
     }
 
     /// Babylon alpha/beta/radius.
@@ -117,19 +164,35 @@ impl SceneApp {
         self.app.borrow().info()
     }
 
-    /// Offscreen RGBA8 of the last camera, even when the canvas stays blank.
+    /// Scene size, output size, photographic stage count, history length,
+    /// and the number of moving meshes matched to the previous picture.
+    #[wasm_bindgen(js_name = frameStats)]
+    pub fn frame_stats(&self) -> Vec<u32> {
+        let gpu = self.app.borrow();
+        let stats = gpu.temporal_stats();
+        let stages = gpu.shot().map_or(0, |shot| shot.plan.steps().len() as u32);
+        vec![
+            stats.scene[0],
+            stats.scene[1],
+            stats.output[0],
+            stats.output[1],
+            stages,
+            stats.samples,
+            stats.matches,
+        ]
+    }
+
+    /// Retained RGBA8 of the last frame without advancing the marker or history.
     ///
     /// # Errors
     ///
     /// A string when the target cannot be copied.
     pub async fn readback(&self) -> Result<Vec<u8>, JsValue> {
-        // Copy first so the RefCell borrow is not held across the GPU map.
-        // The async map still needs `&mut GpuApp`; pause is the caller's job
-        // if a frame is in flight. SceneApp methods take `&self`.
+        // Do not hold the RefCell borrow across an asynchronous GPU map.
         let pending = self
             .app
-            .borrow_mut()
-            .begin_readback()
+            .borrow()
+            .read_presented()
             .map_err(|err| JsValue::from_str(&err.to_string()))?;
         pending
             .finish()

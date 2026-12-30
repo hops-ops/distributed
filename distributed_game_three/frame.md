@@ -6,6 +6,24 @@ history. Keep each view alive across frames. The Rust
 a GPU. The browser adapter binds its plans to the pinned three-rs renderer,
 the game's materials and the canvas.
 
+## Run the small example
+
+The [three_scene consumer](../examples/game/three_scene/src/gpu.rs)
+creates two floor tiles, walls, a ramp and a moving sphere. It needs no
+game server. Run `examples/game/three_scene/build.sh` from the repository
+root and start the [game client](../examples/game/README.md).
+
+- The [plain scene](http://localhost:5173/three-scene/) uses spatial
+  sampling. [Native temporal](http://localhost:5173/three-scene/?temporal=native)
+  adds history without enabling photography.
+- Open [the wet floor](http://localhost:5173/three-scene/?quality=high&temporal=upscale)
+  to combine the two. The sphere submits previous and current transforms.
+  Camera depth supplies the motion of the static surfaces.
+- In the browser console, `window.threeScene.renderer.frameStats()`
+  returns scene width and height, display width and height, stage count,
+  accumulated samples and matching moving objects. Resize or orbit the
+  camera to inspect the effect. A retained screenshot preserves history.
+
 ## A photographic view
 
 Set `RendererConfig::photographic` at mount. The ordinary photographic
@@ -104,6 +122,13 @@ They require their own history per view. A stage inspection excludes
 temporal resolve. Motion inspection uses the velocity target instead.
 The profiler's tracked allocations provide a broader per-device
 estimate, including the buffers and textures of other systems.
+
+Applications can pin a virtual display with
+`set_display_override(Some(([width, height], density)))`. Pass the original
+CSS size and pixel ratio directly when replaying frames on another screen.
+Rounding the layout to fit the second monitor before computing the
+drawing buffer can move the result by one pixel and reset temporal history.
+Pass `None` to resume following the local canvas.
 
 ## Lighting across a handoff
 

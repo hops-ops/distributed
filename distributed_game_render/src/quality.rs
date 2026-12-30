@@ -17,6 +17,20 @@ pub enum Tier {
     Ultra,
 }
 
+impl std::str::FromStr for Tier {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            "ultra" => Ok(Self::Ultra),
+            _ => Err("Use low, medium, high or ultra for a fixed rendering quality"),
+        }
+    }
+}
+
 impl Tier {
     /// Decode a compact game or platform preference, saturating at Ultra.
     pub const fn from_index(index: u8) -> Self {
