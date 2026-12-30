@@ -1,19 +1,24 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { chromium } from 'playwright';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { webGpuArgs } from './helpers/webgpu-launch.mjs';
 
-// A single renderer keeps the exact same camera, streamed rooms, draw order
-// and exposure for all three paths. No game server or wall clock is involved.
-test('Coppercross windows, wet streets and fog agree with exhaustive lighting', { timeout: 180_000 }, async () => {
-	const browser = await chromium.launch({
+function launch() {
+	return chromium.launch({
 		channel: 'chromium',
 		executablePath: process.env.MOBPIT_CHROMIUM,
 		headless: true,
 		args: webGpuArgs(process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')
 	});
+}
+
+// A single renderer keeps the exact same camera, streamed rooms, draw order
+// and exposure for all three paths. No game server or wall clock is involved.
+test('Coppercross windows, wet streets and fog agree with exhaustive lighting', { timeout: 180_000 }, async () => {
+	const browser = await launch();
 	try {
 		const page = await browser.newPage();
 		await page.route('http://localhost/**', route => {
@@ -104,6 +109,122 @@ test('Coppercross windows, wet streets and fog agree with exhaustive lighting', 
 		assert.equal(result.burst, stats[1] + 1);
 		assert.equal(result.mutedAgain, stats[1]);
 		assert.equal(result.cleared, stats[1]);
+	} finally {
+		await browser.close();
+	}
+});
+
+// Give every cell every source. This isolates the packed depth mask from
+// the Rust projection, which has its own coverage and ordering tests.
+async function checkLightMasks(page) {
+	const folder = new URL('../../../../distributed_game_three/src/cluster/', import.meta.url);
+	const shaders = await Promise.all(['layout', 'assign', 'query'].map(name =>
+		readFile(new URL(name + '.wgsl', folder), 'utf8')));
+	// A smaller source array keeps the test independent of the world budget.
+	const declarations = 'const DG_CAPACITY = 16u; const DG_BINS = vec3<u32>(20,12,15); const DG_STEP = 8.;';
+	return page.evaluate(async source => {
+		const adapter = await navigator.gpu.requestAdapter();
+		const gpu = await adapter.requestDevice();
+		try {
+			gpu.pushErrorScope('validation');
+			const module = gpu.createShaderModule({ code: source });
+			const pipeline = entryPoint => gpu.createComputePipeline({
+				layout: 'auto', compute: { module, entryPoint }
+			});
+			const assign = pipeline('main');
+			const verify = pipeline('check_mask');
+			const depths = [0.015625, 2, 4, 6, 8, 10, 16, 32, 112, 114, 116, 118, 120, 320, 20000];
+			// One extra source is entirely beyond the tested ray segment.
+			const count = depths.length + 1;
+			const stride = 1 + Math.ceil(count / 2);
+			const upload = new Float32Array((count + 1) * 20);
+			const bits = new Uint32Array(upload.buffer);
+			bits.set([count, stride, count, 0], 16);
+			const storage = gpu.createBuffer({
+				size: upload.byteLength + 20 * 12 * 16 * stride * 4,
+				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+			});
+			const result = gpu.createBuffer({
+				size: count * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
+			});
+			const read = gpu.createBuffer({
+				size: count * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+			});
+			const failures = [];
+			// Symmetric, very wide, narrow and off-centre perspective lenses.
+			for (const [fx, fy, shift] of [[1, 1, 0], [.012, .025, .1], [36, 72, -.25], [.7, 1.2, .52]]) {
+				upload.set([fx, 0, 0, 0, 0, fy, 0, 0, shift, -shift, -1, -1, 0, 0, -.1, 0]);
+				for (let i = 0; i < count; i++) {
+					const depth = depths[i] ?? 2;
+					const x = i % 2 ? .5 : 0;
+					const y = i % 3 ? -.5 : 0;
+					const point = [depth * (x + shift) / fx, depth * (y - shift) / fy, -depth];
+					const offset = (i + 1) * 20;
+					// At the eye, then exact tangencies at tile and depth edges.
+					const center = i === 0 ? [0, 0, 0] : [point[0], point[1], point[2] - 1];
+					if (i === count - 1) center[2] = -80;
+					upload.set([...center, 1, ...point], offset);
+					bits.set([0, 19 | (11 << 8) | (14 << 16), (19 << 16) | (11 << 24)], offset + 16);
+					upload[offset + 19] = 1;
+				}
+				gpu.queue.writeBuffer(storage, 0, upload);
+				const encoder = gpu.createCommandEncoder();
+				for (const [step, buffers, groups] of [
+					[assign, [storage], [1, 20, 12]], [verify, [storage, result], [count]]
+				]) {
+					const pass = encoder.beginComputePass();
+					pass.setPipeline(step);
+					pass.setBindGroup(0, gpu.createBindGroup({
+						layout: step.getBindGroupLayout(0),
+						entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } }))
+					}));
+					pass.dispatchWorkgroups(...groups);
+					pass.end();
+				}
+				encoder.copyBufferToBuffer(result, 0, read, 0, read.size);
+				gpu.queue.submit([encoder.finish()]);
+				await read.mapAsync(GPUMapMode.READ);
+				const status = new Uint32Array(read.getMappedRange());
+				for (let i = 0; i < depths.length; i++) {
+					if (status[i] !== 0) failures.push({ fx, depth: depths[i], rejected: status[i] });
+				}
+				// Check the masks actually prune, including the air at the end of the ray.
+				if (fx === 1 && status[count - 1] !== 3) failures.push({ fx, control: status[count - 1] });
+				read.unmap();
+			}
+			const error = await gpu.popErrorScope();
+			if (error) failures.push(error.message);
+			return failures;
+		} finally {
+			gpu.destroy();
+		}
+	}, [declarations, ...shaders, maskCheck].join('\n'));
+}
+
+const maskCheck = `
+@group(0) @binding(1) var<storage,read_write> rejected: array<u32>;
+
+@compute @workgroup_size(1)
+fn check_mask(@builtin(global_invocation_id) id: vec3<u32>) {
+	let i = id.x;
+	let p = dg_lights.sources[i].power;
+	let cell = dg_cluster(p);
+	let clip = dg_lights.view_projection * vec4(p, 1.);
+	let air = dg_air(clip.xy * (.5 / clip.w) + .5);
+	let surface_missed = (dg_entry(cell, i) & dg_depth_bit(p)) != 0u;
+	let air_missed = dg_entry(air, i) > dg_air_limit(p);
+	let wrong_index = dg_index(cell, i) != i || dg_index(air, i) != i;
+	rejected[i] = select(0u, 1u, surface_missed) | select(0u, 2u, air_missed) | select(0u, 4u, wrong_index);
+}
+`;
+
+test('Packed masks keep contacts at the eye, tile and depth edges and beyond the last slice', async () => {
+	const browser = await launch();
+	try {
+		const page = await browser.newPage();
+		await page.route('http://localhost/**', route => route.fulfill({ contentType: 'text/html', body: '' }));
+		await page.goto('http://localhost/');
+		assert.deepEqual(await checkLightMasks(page), []);
 	} finally {
 		await browser.close();
 	}

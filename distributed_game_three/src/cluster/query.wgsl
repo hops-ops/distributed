@@ -24,10 +24,37 @@ fn dg_air(uv: vec2<f32>) -> DgLightList {
     return dg_bin(uv, DG_BINS.z);
 }
 
-fn dg_index(list: DgLightList, i: u32) -> u32 {
+fn dg_entry(list: DgLightList, i: u32) -> u32 {
+    // A direct or overflow list has no culling tags.
     if list.first == 0u { return i; }
     let pair = dg_lights.cells[list.first + i / 2u];
     return (pair >> (16u * (i & 1u))) & 65535u;
+}
+
+fn dg_source(entry: u32) -> u32 {
+    return entry & 4095u;
+}
+
+fn dg_index(list: DgLightList, i: u32) -> u32 {
+    return dg_source(dg_entry(list, i));
+}
+
+// A set bit means this source cannot reach the fragment's quarter of
+// the depth slice. Outside the viewport, disable this refinement.
+// The final subdivision extends to infinity.
+fn dg_depth_bit(p: vec3<f32>) -> u32 {
+    let clip = dg_lights.view_projection * vec4(p, 1.);
+    if any(abs(clip.xy) > vec2(clip.w)) { return 0u; }
+    let level = min(u32(clip.w * (4. / DG_STEP)), 4u * DG_BINS.z - 1u);
+    return 1u << (12u + (level & 3u));
+}
+
+// Air tags encode the earliest possible contributor depth. Entries
+// above this value cannot reach the visible part of the camera ray.
+fn dg_air_limit(end: vec3<f32>) -> u32 {
+    let clip = dg_lights.view_projection * vec4(end, 1.);
+    let last = min(u32(max(0., clip.w) * (2. / DG_STEP)), 14u);
+    return (last << 12u) | 4095u;
 }
 
 // The standard emitter. Games may add their own angular profiles using

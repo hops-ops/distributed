@@ -77,8 +77,11 @@ fn gleam(p:vec3<f32>,ray:vec3<f32>,rough:f32)->vec3<f32> {
     let across=normalize(vec3(ray.z,1.e-5,-ray.x));
     var sum=vec3(0.);
     let list=dg_cluster(p);
+    let depth_bit=dg_depth_bit(p);
     for(var i=0u;i<list.count;i++) {
-        let lamp=dg_lights.sources[dg_index(list,i)];
+        let entry=dg_entry(list,i);
+        if (entry & depth_bit)!=0u {continue;}
+        let lamp=dg_lights.sources[dg_source(entry)];
         if (lamp.layers & TOWN_LIGHT)==0u {continue;}
         let to=lamp.at-p;
         let range2=lamp.range*lamp.range;

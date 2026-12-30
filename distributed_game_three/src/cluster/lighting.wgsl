@@ -4,8 +4,11 @@
 fn dg_local_lighting(s: DgSurface, p: vec3<f32>, eye: vec3<f32>, layers: u32) -> vec3<f32> {
     var sum = vec3(0.);
     let list = dg_cluster(p);
+    let depth_bit = dg_depth_bit(p);
     for (var i = 0u; i < list.count; i++) {
-        let light = dg_lights.sources[dg_index(list, i)];
+        let entry = dg_entry(list, i);
+        if (entry & depth_bit) != 0u { continue; }
+        let light = dg_lights.sources[dg_source(entry)];
         if (light.layers & layers) == 0u { continue; }
         let delta = light.at - p;
         let r2 = dot(delta, delta);
