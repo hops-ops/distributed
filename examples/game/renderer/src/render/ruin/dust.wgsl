@@ -92,7 +92,7 @@ fn deform(r:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
             above=at.y+u.custom[0].z;
         }
         wide=radius*smoothstep(-.28,.03,above)*(1.-smoothstep(1.38,1.8,age));
-        spin+=t*(6.+9.*k.x);
+        spin=0.;
     } else if puff_flies(SPARKS) || puff_flies(SPLINTERS) {
         let s=streak(k,turn,age);
         let c=vec2(uv.x,2.*uv.y-1.);
@@ -115,7 +115,8 @@ fn deform(r:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
         let t=min(age,lands);
         at=out*((.5+1.7*k.z)*t+.4*size*k.y)+vec3(0.,up*t-4.905*t*t,0.);
         wide=(.010+select(.020,.034,puff_flies(SHARDS))*k.y*k.z)*smoothstep(puff_lasts(),puff_lasts()-.5,age);
-        spin+=14.*(k.y-.3)*t;
+        // Glass is flat. The rest is solid, and `bit` turns it.
+        spin=select(0.,spin+14.*(k.y-.3)*t,puff_flies(SHARDS));
     }
     let c=vec2(uv.x,2.*uv.y-1.);
     let q=vec2(c.x*cos(spin)-c.y*sin(spin),c.x*sin(spin)+c.y*cos(spin));
@@ -126,6 +127,31 @@ fn puff_hash(p:vec2<f32>)->f32{return fract(sin(dot(p,vec2(127.1,311.7)))*43758.
 fn puff_noise(p:vec2<f32>)->f32{
     let i=floor(p); let f=fract(p); let h=f*f*(3.-2.*f);
     return mix(mix(puff_hash(i),puff_hash(i+vec2(1.,0.)),h.x),mix(puff_hash(i+vec2(0.,1.)),puff_hash(i+1.),h.x),h.y);
+}
+// Something small and solid, cut from a few planes, that tumbles until it lies. What
+// of it the eye sees at a place of its card: its normal, and how light that face is, 0
+// beside it.
+fn bit(c:vec2<f32>,own:vec2<f32>,age:f32)->vec4<f32>{
+    let axis=normalize(vec3(own-.5,.3));
+    let turn=6.28*own.x+(9.+12.*own.y)*(1.-exp(-1.7*age))/1.7;
+    var front=1e3;
+    var back=-1e3;
+    var seen=vec4(0.);
+    for(var i=0;i<9;i++) {
+        let k=f32(i);
+        let roll=vec2(puff_hash(own*61.+k),puff_hash(own.yx*37.-k));
+        let up=1.-2.*(k+.2+.6*roll.x)/9.;
+        let way=vec3(sqrt(1.-up*up)*vec2(cos(2.4*k+roll.y),sin(2.4*k+roll.y)),up);
+        let n=way*cos(turn)+cross(axis,way)*sin(turn)+axis*dot(axis,way)*(1.-cos(turn));
+        let depth=(.36+.30*roll.y-dot(n.xy,c))/n.z;
+        if n.z<0. {
+            back=max(back,depth);
+        } else if depth<front {
+            front=depth;
+            seen=vec4(n,.8+.35*roll.x);
+        }
+    }
+    return seen*step(back,front);
 }
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let age=puff_age();
@@ -161,19 +187,21 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         return vec4(bits*light*a+sun*flash*1.6+sky*flash*.5,a);
     }
     if s.color.r<0. {
-        // Chips are broken shapes, not squares. Some are of the mortar.
-        let edge=abs(c.x)*.9+abs(c.y+.35*c.x)*.75;
-        if edge>.8 {discard;}
         if puff_flies(SPRAY) {
-            let glint=smoothstep(.2,.9,c.y);
+            if dot(c,c)>.7 {discard;}
+            let glint=smoothstep(.1,.7,c.y);
             return vec4((vec3(.45,.74,.78)+glint)*(sky+.64*sun)*.73,.76);
         }
-        if puff_flies(EARTH) {
-            let clod=bits*mix(.22,1.,s.color.g);
-            let face=select(.66,1.27,c.y>.12-.38*c.x);
-            return vec4(clod*(sky+.85*sun)*face*(.84+.34*c.y),1.);
-        }
-        return vec4(mix(bits,u.custom[2].rgb,step(.6,s.color.g))*light,1.);
+        // Clods crumble: their outline is not as straight as that of stone.
+        let soft=select(.08,.24,puff_flies(EARTH));
+        let grain=puff_noise(c*5.+s.color.gb*29.);
+        let face=bit(c*(1.+soft*(grain-.5)),s.color.gb,age);
+        if face.w<=0. {discard;}
+        let n=camera_right()*face.x+camera_up()*face.y-camera_forward()*face.z;
+        // Some are of the mortar.
+        let stuff=select(mix(bits,u.custom[2].rgb,step(.6,s.color.g)),bits*mix(.6,1.15,s.color.g),puff_flies(EARTH));
+        let lit=sky*(.9+.3*n.y)+sun*(1.1*max(dot(n,climate.sun.xyz),0.)+.4);
+        return vec4(stuff*face.w*(.8+.4*grain)*lit,1.);
     }
     let thick=u.custom[2].w;
     if thick<=0. {discard;}

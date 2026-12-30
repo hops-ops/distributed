@@ -31,33 +31,65 @@ pub(super) struct Overgrowth {
     season: Season,
 }
 
+/// How many creepers grow on something, how many joints each of them has, and how well
+/// it is kept.
+pub(super) type Habit = (usize, usize, f32);
+
+/// The same for a wall between two rooms, in the biomes where something climbs.
+pub(super) fn on_wall(biome: u8, key: u32) -> Option<Habit> {
+    let part = match biome {
+        2 => 60,
+        3 => 30,
+        _ => 0,
+    };
+    (key % 100 < part).then_some((1, 400, 0.2))
+}
+
+pub(super) fn habit(what: Building) -> Option<Habit> {
+    match what {
+        Building::Castle => Some((6, 3000, 0.)),
+        Building::Wall => Some((1, 2200, 0.)),
+        Building::Workshop => Some((2, 2600, 0.04)),
+        Building::Cottage => Some((1, 2200, 0.12)),
+        // These are looked after, and walls between rooms have their own.
+        Building::House
+        | Building::Shop
+        | Building::Temple
+        | Building::Village(_)
+        | Building::Fence(_) => None,
+    }
+}
+
 impl Overgrowth {
-    pub fn new(what: Building, plan: &Plan, key: u32, ground: impl Fn(f32, f32) -> f32) -> Self {
-        let (count, joints, kept) = match what {
-            Building::Castle => (6, 3000, 0.),
-            Building::Wall => (1, 2200, 0.),
-            Building::Workshop => (2, 2600, 0.04),
-            Building::Cottage => (1, 2200, 0.12),
-            // These are looked after.
-            Building::House | Building::Shop | Building::Temple | Building::Village(_) => {
-                return Self::default()
-            }
-        };
+    /// Something grows on a building, the first of whose seats has this number among
+    /// all in the room.
+    pub fn grow(
+        &mut self,
+        (count, joints, kept): Habit,
+        plan: &Plan,
+        first: u16,
+        key: u32,
+        ground: impl Fn(f32, f32) -> f32,
+    ) {
         let touch = Touch::new(plan);
         let feet = feet(&touch, &ground, key);
         let feet = feet.iter().zip(key..).take(count);
-        let creepers: Vec<_> = feet
-            .map(|(foot, key)| creep(&touch, foot, &ground, key, joints))
-            .collect();
+        let before = self.creepers.len();
+        self.creepers.extend(feet.map(|(foot, key)| {
+            let mut joints = creep(&touch, foot, &ground, key, joints);
+            joints.iter_mut().for_each(|joint| joint.seat += first);
+            joints
+        }));
         let mut patches: BTreeMap<[i32; 2], Patch> = BTreeMap::new();
         let place = |[x, y, _]: V3| [x, y].map(|v| (v / EDGE).floor() as i32);
-        for (creeper, joints) in creepers.iter().enumerate() {
+        for (creeper, joints) in self.creepers.iter().enumerate().skip(before) {
             for (i, joint) in joints.iter().enumerate() {
                 let patch = patches.entry(place(joint.at)).or_default();
                 patch.joints.entry(creeper).or_default().push(i as u32);
             }
         }
-        for weed in weeds(&touch, &ground, kept, key) {
+        for mut weed in weeds(&touch, &ground, kept, key) {
+            weed.on.seat += first;
             let patch = patches.entry(place(weed.on.at)).or_default();
             patch.weeds.push(weed);
         }
@@ -65,11 +97,7 @@ impl Overgrowth {
             patch.middle = at.map(|v| (f64::from(v) + 0.5) * f64::from(EDGE));
             patch.stale = true;
         }
-        Self {
-            creepers,
-            patches: patches.into_values().collect(),
-            season: Season::default(),
-        }
+        self.patches.extend(patches.into_values());
     }
 
     pub fn surfaces(&self) -> impl Iterator<Item = &clip::Surface> {

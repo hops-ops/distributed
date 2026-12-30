@@ -1,7 +1,9 @@
 //! All that can be built. Each kind has a file of its own. It lays its pieces
 //! on a lattice in millimetres that begins at a corner: x runs along the front,
 //! y goes in from it, and level 0 is the foot of its foundations.
-use super::{castle, cottage, house, shop, temple, wall, workshop, Frame, Plan, Village, CELL};
+use super::{
+    castle, cottage, house, shop, temple, wall, workshop, Fence, Frame, Plan, Village, CELL,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Building {
@@ -21,6 +23,8 @@ pub enum Building {
     Workshop,
     /// One of the small ones that stand together.
     Village(Village),
+    /// Half of a wall between two fields.
+    Fence(Fence),
 }
 
 impl Building {
@@ -47,6 +51,7 @@ impl Building {
             Self::Castle => castle::SIZE,
             Self::Workshop => workshop::SIZE,
             Self::Village(village) => village.size(),
+            Self::Fence(fence) => fence.size(),
         }
     }
 
@@ -60,6 +65,7 @@ impl Building {
             Self::Temple => temple::EAVES,
             Self::Workshop => workshop::EAVES,
             Self::Village(village) => village.eaves(),
+            Self::Fence(_) => 0.,
         }
     }
 
@@ -76,6 +82,7 @@ impl Building {
             Self::Castle => castle::DEPTH,
             Self::Workshop => workshop::DEPTH,
             Self::Village(village) => village.depth(),
+            Self::Fence(_) => Fence::DEPTH,
         }
     }
 
@@ -111,6 +118,7 @@ impl Building {
             Self::Castle => castle::castle(key, on),
             Self::Workshop => workshop::workshop(key, on),
             Self::Village(village) => village.plan(key, on),
+            Self::Fence(fence) => fence.plan(key, on),
         }
     }
 }

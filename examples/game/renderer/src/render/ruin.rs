@@ -433,7 +433,7 @@ pub(super) struct Ruin {
     lot: Option<Area>,
     quarters: Vec<Quarter>,
     litter: Lies,
-    overgrowth: Option<overgrowth::Overgrowth>,
+    overgrowth: overgrowth::Overgrowth,
     /// Where nothing grows because of it.
     ground: Vec<Area>,
     /// The same of what fell and lies still, and how often that changed. Nothing
@@ -558,7 +558,7 @@ impl Ruin {
             .any(|piece| usize::from(piece.seat) == seat)
     }
 
-    pub fn new(plan: Plan, overgrowth: Option<overgrowth::Overgrowth>) -> Self {
+    pub fn new(plan: Plan, overgrowth: overgrowth::Overgrowth) -> Self {
         let standing = wire::unpack_damage(&plan, &[]);
         let still = Frame::level([0.; 3]);
         let mut ground = Vec::new();
@@ -642,8 +642,7 @@ impl Ruin {
 
     /// What grows on them.
     pub fn plants(&self) -> impl Iterator<Item = &clip::Surface> {
-        let all = self.overgrowth.iter();
-        all.flat_map(overgrowth::Overgrowth::surfaces)
+        self.overgrowth.surfaces()
     }
 
     /// Draw some of what stands anew where it changed, or where the `eye`, in the
@@ -660,8 +659,10 @@ impl Ruin {
         eye: Vector3,
         ground: impl Fn(f32, f32) -> f32,
     ) -> Result<(), String> {
-        if let (Some(overgrowth), Some((plants, season))) = (&mut self.overgrowth, plants) {
-            overgrowth.mend(gpu, parent, plants, season, &self.standing, eye)?;
+        if let Some((plants, season)) = plants {
+            let standing = &self.standing;
+            self.overgrowth
+                .mend(gpu, parent, plants, season, standing, eye)?;
         }
         let plan = &self.plan;
         let shown: Option<Vec<_>> = self.lot.as_ref().map(|lot| {
@@ -923,9 +924,7 @@ impl Ruin {
             // What was behind them shows now.
             let behind = lost.keys().flat_map(|&s| &self.beside[usize::from(s)]);
             changed.extend(behind.map(|&s| usize::from(s)));
-            if let Some(overgrowth) = &mut self.overgrowth {
-                overgrowth.shake(&changed);
-            }
+            self.overgrowth.shake(&changed);
             self.dry = dry(plan, &self.standing);
             self.litter.stale = true;
             self.light.iter_mut().for_each(|l| l.stale = true);

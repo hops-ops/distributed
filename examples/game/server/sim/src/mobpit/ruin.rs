@@ -297,15 +297,21 @@ fn relief([from, to]: [[f32; 2]; 2], ground: impl Fn(f32, f32) -> Option<f32>) -
     Some(found)
 }
 
+/// What the pieces of a room come from.
+pub fn key(ctx: &PitRoomContext) -> u32 {
+    grid::mix(ctx.seed, RUIN + 1, ctx.x, ctx.y)
+}
+
 /// The pieces of all that stands in a room, as they were laid: of what it has a
-/// lot for, then of its [`village`](super::village::sites), by the rank of each.
+/// lot for, and then of its [`village`](super::village::sites), by the rank of each.
+/// The walls around it follow ([`super::boundary::join`]).
 pub fn plan(
     ctx: &PitRoomContext,
     sites: &Sites,
     village: &[Option<Site>],
     ground: impl Fn(f32, f32) -> Option<f32>,
 ) -> Option<Plan> {
-    let key = grid::mix(ctx.seed, RUIN + 1, ctx.x, ctx.y);
+    let key = key(ctx);
     let mut small: Vec<_> = (1..).zip(village).collect();
     small.sort_by_key(|(_, site)| match site.map(|site| site.what) {
         Some(Building::Village(village)) => village.rank(),

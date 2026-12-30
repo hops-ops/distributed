@@ -38,7 +38,7 @@ pub use seat::{Cells, Form, Seat, DRUM, FLUTE};
 pub use strike::{closest, Blow};
 pub use ties::{ties, Rod, Tie};
 pub use touch::{Hold, Touch};
-pub use village::Village;
+pub use village::{Fence, Village};
 
 pub type V3 = [f32; 3];
 
@@ -156,6 +156,14 @@ impl Plan {
             ground: vec![0],
             seats: Vec::new(),
             halls: Vec::new(),
+        }
+    }
+
+    /// Some of it alone, whose first seat is number 0 there.
+    pub fn only(&self, seats: std::ops::Range<u16>) -> Self {
+        Self {
+            seats: self.seats[usize::from(seats.start)..usize::from(seats.end)].to_vec(),
+            ..self.clone()
         }
     }
 

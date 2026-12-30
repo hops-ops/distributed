@@ -183,60 +183,58 @@ impl Face {
     }
 }
 
-impl Span {
-    /// Both rooms lay their half of the wall. The slabs on top run through.
-    pub(super) fn drystone(self, mesh: &mut Architecture, frame: &WallFrame, seam_sign: f32) {
-        let stone = Palette::for_region(region(self.biome)).stone;
-        let rng = &mut Random::new(self.seed ^ 60_317);
-        let outer = -seam_sign;
-        let half = frame.depth * 0.5;
-        let foot = BASIN.level() - 0.27;
-        let top = WALL_HEIGHT - COPING;
-        frame.block(
-            mesh,
-            [0., foot, seam_sign * DEEP * 0.5],
-            [frame.length, top - 0.04 - foot, frame.depth - DEEP],
-            tint(stone, 0.26),
-            0.01,
-        );
-        let face = Face {
-            length: frame.length,
-            foot: [foot, -0.2],
-            top: [top; 2],
-            size: 1.,
-            stone,
+/// Both rooms lay their half of the wall. The slabs on top run through.
+pub(super) fn drystone(span: Span, mesh: &mut Architecture, frame: &WallFrame, seam_sign: f32) {
+    let stone = Palette::for_region(region(span.biome)).stone;
+    let rng = &mut Random::new(span.seed ^ 60_317);
+    let outer = -seam_sign;
+    let half = frame.depth * 0.5;
+    let foot = BASIN.level() - 0.27;
+    let top = WALL_HEIGHT - COPING;
+    frame.block(
+        mesh,
+        [0., foot, seam_sign * DEEP * 0.5],
+        [frame.length, top - 0.04 - foot, frame.depth - DEEP],
+        tint(stone, 0.26),
+        0.01,
+    );
+    let face = Face {
+        length: frame.length,
+        foot: [foot, -0.2],
+        top: [top; 2],
+        size: 1.,
+        stone,
+    };
+    face.lay(mesh, rng, |[x, y, back]| {
+        frame.point([x, y, outer * (half - back)])
+    });
+    let ends = cuts(frame.length, 0.62, rng);
+    for pair in ends.windows(2) {
+        let [a, b] = [pair[0] + GAP * 0.5, pair[1] - GAP * 0.5];
+        let high = WALL_HEIGHT - rng.range(0., 0.035);
+        let [k, l] = [rng.range(0.01, 0.05), rng.range(0.01, 0.05)];
+        let back = rng.range(0., 0.02);
+        let color = weathered(stone, rng);
+        let ring = |inset: f32, y: f32| -> Vec<Point> {
+            let [a, b] = [a + inset, b - inset];
+            let face = half - back - inset;
+            [
+                [a, y, -outer * half],
+                [a, y, outer * (face - k)],
+                [a + k, y, outer * face],
+                [b - l, y, outer * face],
+                [b, y, outer * (face - l)],
+                [b, y, -outer * half],
+            ]
+            .map(|p| frame.point(p))
+            .into()
         };
-        face.lay(mesh, rng, |[x, y, back]| {
-            frame.point([x, y, outer * (half - back)])
-        });
-        let ends = cuts(frame.length, 0.62, rng);
-        for pair in ends.windows(2) {
-            let [a, b] = [pair[0] + GAP * 0.5, pair[1] - GAP * 0.5];
-            let high = WALL_HEIGHT - rng.range(0., 0.035);
-            let [k, l] = [rng.range(0.01, 0.05), rng.range(0.01, 0.05)];
-            let back = rng.range(0., 0.02);
-            let color = weathered(stone, rng);
-            let ring = |inset: f32, y: f32| -> Vec<Point> {
-                let [a, b] = [a + inset, b - inset];
-                let face = half - back - inset;
-                [
-                    [a, y, -outer * half],
-                    [a, y, outer * (face - k)],
-                    [a + k, y, outer * face],
-                    [b - l, y, outer * face],
-                    [b, y, outer * (face - l)],
-                    [b, y, -outer * half],
-                ]
-                .map(|p| frame.point(p))
-                .into()
-            };
-            let mut rings = [
-                ring(0.004, top - 0.02),
-                ring(0., high - 0.026),
-                ring(0.022, high),
-            ];
-            lump(mesh, &mut rings, color);
-        }
+        let mut rings = [
+            ring(0.004, top - 0.02),
+            ring(0., high - 0.026),
+            ring(0.022, high),
+        ];
+        lump(mesh, &mut rings, color);
     }
 }
 
@@ -262,7 +260,7 @@ mod tests {
                 let frame = WallFrame::new(&piece);
                 let build = |sign| {
                     let mut mesh = Architecture::default();
-                    span.drystone(&mut mesh, &frame, sign);
+                    drystone(span, &mut mesh, &frame, sign);
                     mesh
                 };
                 let (a, b) = (build(1.), build(-1.));

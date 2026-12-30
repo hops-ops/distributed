@@ -6,7 +6,7 @@ use rooms::earth::RADIUS;
 
 /// How much more is in a demolition charge. It reaches as many times further as
 /// the cube root of that.
-const BOMB: f32 = 40.;
+pub(super) const BOMB: f32 = 40.;
 
 pub(super) struct Charge {
     player: PlayerId,
@@ -50,8 +50,9 @@ impl Charge {
             [dx, dy, aim - z - 0.01]
         };
         let hit = solids.raycast(&Ray::new(self.from, dir, 22.).mask(LASER_MASK))?;
-        // Each cell owns only its interior, never the simulated overlap.
-        (hit.point[0].abs().max(hit.point[1].abs()) <= movement::HALF).then_some(hit.point)
+        // Each cell owns only its interior, never the simulated overlap. The face of a
+        // wall on the other side is right at the line.
+        (hit.point[0].abs().max(hit.point[1].abs()) <= movement::HALF + 0.01).then_some(hit.point)
     }
 }
 
@@ -196,6 +197,7 @@ impl MobPit {
         if let Some(ruin) = &mut self.ruin {
             ruin.blast(by.clone(), at, charge.power);
         }
+        self.blast_next_door(ctx, charge.player, at, charge.power);
         if let Some(bore) = bore {
             let prior = self.movement.cuts().clone();
             self.movement.set_cuts(bore.cuts);

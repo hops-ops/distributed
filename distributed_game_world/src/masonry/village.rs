@@ -8,6 +8,7 @@ use std::f32::consts::PI;
 
 mod brazier;
 mod cabin;
+mod fence;
 mod framed;
 mod granary;
 mod hall;
@@ -22,6 +23,8 @@ mod ruin;
 mod stall;
 mod turret;
 mod well;
+
+pub use fence::Fence;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Village {

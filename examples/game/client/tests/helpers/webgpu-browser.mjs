@@ -26,6 +26,10 @@ export async function startBrowserPit() {
 	const server = await startPit('mobpit');
 	let vite;
 	const browsers = [];
+	// Vite does not close what its proxy opened. One that the server never
+	// answered would keep this process alive after its last test.
+	const proxied = new Set();
+	const configure = proxy => proxy.on('proxyReqWs', request => request.on('socket', socket => proxied.add(socket)));
 	let cacheDir;
 	async function stop() {
 		try {
@@ -35,6 +39,7 @@ export async function startBrowserPit() {
 				// Closing Vite awaits its dependency optimizer and pending requests.
 				await vite?.close();
 			} finally {
+				for (const socket of proxied) socket.destroy();
 				try {
 					if (cacheDir) await rm(cacheDir, { recursive: true, force: true });
 				} finally {
@@ -59,7 +64,7 @@ export async function startBrowserPit() {
 				root: CLIENT,
 				cacheDir,
 				optimizeDeps: { entries: ['index.html', 'mobpit/index.html', 'mobpit/webgpu/index.html', 'leaderboard/index.html'] },
-				server: { host: '127.0.0.1', port, strictPort: true },
+				server: { host: '127.0.0.1', port, strictPort: true, proxy: { '/zones': { configure } } },
 				logLevel: 'warn'
 			});
 		} finally {
