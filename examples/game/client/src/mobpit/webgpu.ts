@@ -181,7 +181,8 @@ type RendererGlue = AvatarBindings & FlightGlue & RendererBindings & {
 	carveGuardians?(): GuardianMeshes;
 	PitRenderer: {
 		mount(canvas: HTMLCanvasElement, habitats: boolean, practice?: number, airfield?: boolean,
-			guardians?: Promise<GuardianMeshes | undefined>, software?: () => boolean, temporal?: string, quality?: number): Promise<PitView>;
+			guardians?: Promise<GuardianMeshes | undefined>, software?: () => boolean,
+			temporal?: string, quality?: string, inspect?: boolean): Promise<PitView>;
 	};
 };
 

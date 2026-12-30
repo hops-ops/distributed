@@ -62,13 +62,12 @@ fn priority((a, _, u): &Candidate, (b, _, v): &Candidate) -> std::cmp::Ordering 
         .then_with(|| u.radius.total_cmp(&v.radius))
 }
 
-/// Fixed-capacity cache and its packed GPU representation.
+/// Fixed-capacity cache with a linear RGBA sample for each probe.
 pub struct Field {
     cells: Vec<Option<Sample>>,
     candidates: Vec<Candidate>,
     base: [i64; 3],
-    rgb: Vec<[f32; 3]>,
-    texture: Vec<[u8; 4]>,
+    texture: Vec<[f32; 4]>,
     stats: Statistics,
 }
 
@@ -78,8 +77,7 @@ impl Default for Field {
             cells: vec![None; COUNT],
             candidates: Vec::new(),
             base: [0; 3],
-            rgb: vec![[0.; 3]; COUNT],
-            texture: vec![[0; 4]; COUNT],
+            texture: vec![[0.; 4]; COUNT],
             stats: Statistics::default(),
         }
     }
@@ -111,7 +109,7 @@ impl Field {
     /// Discard geometry after switching worlds.
     pub fn clear(&mut self) {
         self.cells.fill(None);
-        self.texture.fill([0; 4]);
+        self.texture.fill([0.; 4]);
         self.stats = Statistics::default();
     }
 
@@ -134,9 +132,9 @@ impl Field {
         difference(location(self.base), origin)
     }
 
-    /// RGBA8 linear texture. RGB encodes sqrt(irradiance / 4). Alpha is sky
-    /// visibility. The shader interpolates adjacent levels independently.
-    pub fn pixels(&self) -> &[u8] {
+    /// Linear diffuse energy in RGB, sky visibility in alpha. Keeping the
+    /// radiance linear lets the GPU interpolate without bias near dark probes.
+    pub fn pixels(&self) -> &[f32] {
         self.texture.as_flattened()
     }
 
@@ -161,7 +159,6 @@ impl Field {
             (center[k] / SPACING[k]).round() as i64 - (DIMENSIONS[k] / 2) as i64
         });
         self.stats = Statistics::default();
-        self.rgb.fill([0.; 3]);
         for z in 0..DIMENSIONS[2] {
             for y in 0..DIMENSIONS[1] {
                 for x in 0..DIMENSIONS[0] {
@@ -177,13 +174,14 @@ impl Field {
                         }
                     };
                     let sky = match access {
-                        Access::Solid => 0,
+                        // A dark open cell can receive light. A solid cannot.
+                        Access::Solid => -1.,
                         Access::Sky(v) => {
                             self.stats.open += 1;
-                            (v.clamp(0., 1.) * 254.).round() as u8 + 1
+                            v.clamp(0., 1.)
                         }
                     };
-                    self.texture[index([x, y, z])] = [0, 0, 0, sky];
+                    self.texture[index([x, y, z])] = [0., 0., 0., sky];
                 }
             }
         }
@@ -227,12 +225,10 @@ impl Field {
             let (_, delta, source) = self.candidates[i];
             self.inject(delta, source);
         }
-        for (texel, energy) in self.texture.iter_mut().zip(&self.rgb) {
-            if *energy != [0.; 3] {
+        for texel in &mut self.texture {
+            texel[3] = texel[3].max(0.);
+            if texel[..3] != [0.; 3] {
                 self.stats.illuminated += 1;
-                for k in 0..3 {
-                    texel[k] = (127.5 * energy[k].sqrt()).round() as u8;
-                }
             }
         }
         true
@@ -261,7 +257,7 @@ impl Field {
                 for x in span(0) {
                     let p = index([x, y, z]);
                     let access = self.texture[p][3];
-                    if access == 0 {
+                    if access < 0. {
                         continue;
                     }
                     let v = [
@@ -280,14 +276,14 @@ impl Field {
                         1.
                     };
                     // Limit leakage between storeys with different sky access.
-                    let through = if outside != 0 && outside.abs_diff(access) > 96 {
+                    let through = if outside >= 0. && (outside - access).abs() > 0.38 {
                         0.12
                     } else {
                         1.
                     };
                     let edge = 1. - r2 / (reach * reach);
                     let flux = cosine * through * edge * edge / (1. + r2);
-                    for (e, c) in self.rgb[p].iter_mut().zip(source.power) {
+                    for (e, c) in self.texture[p].iter_mut().zip(source.power) {
                         *e += c.max(0.) * flux;
                     }
                 }
@@ -334,8 +330,8 @@ mod tests {
             ..LIGHT
         };
         field.refresh([0.; 3], |_| Access::Sky(0.75), [light]);
-        assert_eq!(field.texture[index([6, 3, 6])][0], 0);
-        assert!(field.texture[index([8, 3, 6])][0] > 0);
+        assert_eq!(field.texture[index([6, 3, 6])][0], 0.);
+        assert!(field.texture[index([8, 3, 6])][0] > 0.);
         assert!(field.stats().illuminated > 0);
         field.refresh([0.; 3], |_| panic!(), []);
         assert_eq!(field.stats().illuminated, 0);
@@ -344,7 +340,33 @@ mod tests {
             .as_chunks::<4>()
             .0
             .iter()
-            .all(|pixel| pixel[..3] == [0; 3]));
+            .all(|pixel| pixel[..3] == [0.; 3]));
+    }
+
+    #[test]
+    fn a_dark_room_can_receive_linear_light_but_a_solid_cannot() {
+        let mut field = Field::default();
+        let light = Emitter {
+            point: [0.; 3],
+            radius: 4.,
+            power: [2., 0.5, 0.0001],
+            ..LIGHT
+        };
+        field.refresh(
+            [0.; 3],
+            |[x, _, _]| {
+                if x > 0. {
+                    Access::Solid
+                } else {
+                    Access::Sky(0.)
+                }
+            },
+            [light],
+        );
+        let samples = field.pixels().as_chunks::<4>().0;
+        assert_eq!(samples[index([6, 3, 6])], [2., 0.5, 0.0001, 0.]);
+        assert_eq!(samples[index([7, 3, 6])], [0.; 4]);
+        assert!(samples[index([5, 3, 6])][2] > 0.);
     }
 
     #[test]

@@ -25,6 +25,24 @@ pub(crate) use street::lights;
 use works::{of, Of};
 pub(crate) use works::{Lamp, Works};
 
+/// A probe can be above the highest surviving ceiling even when its
+/// horizontal position is inside a shop. Use actual deck heights, including
+/// the Hall's gallery, independently of the player's current storey.
+pub(crate) fn covered_at(
+    buildings: &[Building],
+    damage: &Damage,
+    [east, north, height]: [f32; 3],
+) -> bool {
+    buildings.iter().any(|&b| {
+        let [x, y] = b.local(east, north);
+        x.abs() < b.width
+            && y.abs() < b.depth
+            && (0..=b.floors)
+                .rev()
+                .any(|level| height < b.floor(level + 1) && b.covered(damage, level))
+    })
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct State {
     pub damage: Damage,
@@ -701,6 +719,24 @@ mod tests {
             assert_eq!(state.update(distance, false), changed);
             assert_eq!(state.detail, detail);
         }
+    }
+
+    #[test]
+    fn probe_shelter_ends_at_the_highest_surviving_deck() {
+        let lots = city::buildings(DEFAULT_SEED, (20, -60));
+        let hall = *lots.iter().find(|b| b.trade == Trade::Hall).unwrap();
+        let [x, y] = hall.center;
+        let mut damage = Damage::default();
+        let under = |damage: &Damage, z| covered_at(&lots, damage, [x, y, z]);
+        assert!(under(&damage, hall.roof() - 0.01));
+        assert!(!under(&damage, hall.roof()));
+        assert!(!under(&damage, hall.roof() + 5.));
+        for _ in 0..3 {
+            assert!(damage.strike(&lots, [x, y, hall.floor(2) - 0.08], 2));
+        }
+        assert!(!under(&damage, hall.floor(2) - 0.01));
+        assert!(!under(&damage, hall.floor(1) + 0.01));
+        assert!(under(&damage, hall.floor(1) - 0.01));
     }
 
     #[test]

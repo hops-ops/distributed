@@ -1,6 +1,6 @@
 /** Shader validation on a device, including changes to the live graph. */
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
@@ -9,6 +9,76 @@ import { evaluateRenderer } from './helpers/renderer-fixture.mjs';
 
 const output = process.env.MOBPIT_RENDER_REPORT;
 const options = { timeout: 420_000 };
+
+// Exercise the production WGSL with analytically known inputs. A fixed
+// plane through the near clip has a depth of zero in conventional WebGPU.
+test('near surfaces retain unit normals and filtered probes conserve linear light', options, async () => {
+	const shader = file => readFile(new URL('../../../../distributed_game_three/src/gpu/optics/' + file + '.wgsl', import.meta.url), 'utf8');
+	const source = (await shader('view')) + (await shader('field')) + (await shader('surface'))
+		.replace('@binding(0)', '@binding(2)').replace('depth_multisampled_2d', 'depth_2d');
+	const results = await evaluateRenderer(4, 4, async source => {
+		const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+		const gpu = GPUBufferUsage;
+		const tex = GPUTextureUsage;
+		const bytes = 9 * 16;
+		const output = device.createBuffer({ size: bytes, usage: gpu.STORAGE | gpu.COPY_SRC });
+		const read = device.createBuffer({ size: bytes, usage: gpu.MAP_READ | gpu.COPY_DST });
+		const depth = device.createTexture({ size: [1920, 1080], format: 'depth32float',
+			usage: tex.RENDER_ATTACHMENT | tex.TEXTURE_BINDING });
+		const probes = device.createTexture({ size: [13, 7 * 13], format: 'rgba16float',
+			usage: tex.COPY_DST | tex.TEXTURE_BINDING });
+		// One lit cell (1, 1/2, 1/4, 1) with dark neighbours.
+		device.queue.writeTexture({ texture: probes, origin: [6, 6 * 7 + 3] },
+			new Uint16Array([0x3c00, 0x3800, 0x3400, 0x3c00]), {}, [1, 1]);
+		const sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' });
+		const module = device.createShaderModule({ code: source + `
+			@group(0) @binding(0) var<storage, read_write> output: array<vec4f,9>;
+			var<private> params:array<vec4f,16>;
+			@compute @workgroup_size(1)
+			fn run() {
+				let distances=array(.2,1.,3.);
+				for (var i=0; i<6; i++) {
+					params[0]=vec4(.9,.5,distances[i%3],500.);
+					params[1]=vec4(select(vec2(1280.,720.),vec2(1920.,1080.),i>=3),0.,0.);
+					output[i]=effect(vec2(.5));
+				}
+				params[9]=vec4(0.,0.,0.,1.);
+				let lit=vec3(18.,6.,18.);
+				let far=vec3(99.,6.,18.);
+				output[6]=irradiance(lit+vec3(1.5,0.,0.));
+				output[7]=irradiance(lit+vec3(1.5,1.,1.5));
+				output[8]=vec4(rain_exposure(lit), rain_exposure(lit+vec3(3.,0.,0.)),
+					rain_exposure(far),irradiance(far).w);
+			}
+		` });
+		const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'run' } });
+		const encoder = device.createCommandEncoder();
+		encoder.beginRenderPass({ colorAttachments: [], depthStencilAttachment: {
+			view: depth.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0
+		} }).end();
+		const pass = encoder.beginComputePass();
+		pass.setPipeline(pipeline);
+		for (const [id, bindings] of [[{ buffer: output }], [probes.createView(), sampler, depth.createView()]].entries()) {
+			pass.setBindGroup(id, device.createBindGroup({ layout: pipeline.getBindGroupLayout(id),
+				entries: bindings.map((resource, binding) => ({ binding, resource })) }));
+		}
+		pass.dispatchWorkgroups(1);
+		pass.end();
+		encoder.copyBufferToBuffer(output, 0, read, 0, bytes);
+		device.queue.submit([encoder.finish()]);
+		await read.mapAsync(GPUMapMode.READ);
+		const values = Array.from(new Float32Array(read.getMappedRange()));
+		read.unmap();
+		device.destroy();
+		return values;
+	}, source);
+	const expected = [
+		...[.2, 1, 3, .2, 1, 3].flatMap(z => [0, 0, -1, z]),
+		.5, .25, .125, .5, .125, .0625, .03125, .125, 1, 0, 0, 1
+	];
+	results.forEach((v, i) => assert.ok(Math.abs(v - expected[i]) < .002, 'word ' + i + ' = ' + v));
+});
+
 
 test('the rainy HDR pipeline changes live inputs, retires scratch textures and resumes temporal output', options, async () => {
 	const result = await evaluateRenderer(512, 288, async ({ seed, side, count, save }) => {
@@ -172,6 +242,32 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 	assert.ok(restored.temporal[6] >= first.temporal[6] + 2);
 });
 
+test('automatic compact views skip optional transport shader compilation', options, async () => {
+	const result = await evaluateRenderer(256, 144, async () => {
+		const { default: init, PitRenderer } = await import('/mobpit_renderer.js');
+		await init();
+		const canvas = document.querySelector('canvas');
+		const create = GPUDevice.prototype.createShaderModule;
+		let optional = 0;
+		GPUDevice.prototype.createShaderModule = function (descriptor) {
+			if (descriptor.code.includes('fn leave_tile(') || descriptor.code.includes('fn sample_field(')) optional++;
+			return create.call(this, descriptor);
+		};
+		let view;
+		try {
+			view = await PitRenderer.mount(canvas, true, 0, false, undefined, () => true, 'off', 'auto', false);
+			return { optional, stages: [...view.filmStats()] };
+		} finally {
+			GPUDevice.prototype.createShaderModule = create;
+			view?.free();
+		}
+	});
+	assert.equal(result.optional, 0);
+	assert.deepEqual(result.stages.slice(0, 4), [0, 0, 0, 0]);
+	assert.equal(result.stages[7], 5);
+	assert.equal(result.stages[14], 0);
+});
+
 test('an unsupported optional shader leaves a usable photographic WebGPU scene', options, async () => {
 	const result = await evaluateRenderer(320, 180, async seed => {
 		const { default: init, PitRenderer } = await import('/mobpit_renderer.js');
@@ -205,6 +301,9 @@ test('an unsupported optional shader leaves a usable photographic WebGPU scene',
 	}, PIT_WORLD.defaultSeed);
 	assert.equal(result.rejected, 1);
 	assert.match(result.info, /basic film/);
-	assert.ok(result.stats[7] > 0 && result.stats[13] === 0 && result.stats[14] === 1);
+	assert.equal(result.stats[3], 0);
+	assert.equal(result.stats[7], 5, 'basic film omits both bloom and contacts');
+	assert.equal(result.stats[13], 0);
+	assert.equal(result.stats[14], 1);
 	assert.equal(result.drawn, 8 + 320 * 180 * 4);
 });

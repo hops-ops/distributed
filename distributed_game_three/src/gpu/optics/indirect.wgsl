@@ -29,9 +29,11 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
             let dir=v*inverseSqrt(r2);
             let receive=max(0.,dot(n,dir)-.04);
             let emit=max(0.,dot(surface.xyz,-dir));
-            let fall=1.-r2/(reach*reach);
-            let incoming=clamp(textureLoad(input_texture,there,0).rgb,vec3(0.),vec3(3.));
-            energy+=incoming*(receive*emit*fall*fall);
+            if receive>0. && emit>0. {
+                let fall=1.-r2/(reach*reach);
+                let incoming=clamp(textureLoad(input_texture,there,0).rgb,vec3(0.),vec3(3.));
+                energy+=incoming*(receive*emit*fall*fall);
+            }
         }
     }
     return vec4(min(distant+energy*(2.15/f32(count)),vec3(1.)),fade);

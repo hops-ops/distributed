@@ -79,8 +79,10 @@ without a timestamp clock.
 The photographic passes apply to Habitats. Grid and the airfield have
 their own lighting. A dry day omits wet reflections. The submerged and
 temple views keep their original lighting. Roof access limits wetness in
-interiors. An adapter that rejects the optional transport shaders keeps
-the basic photographic pipeline and reports the fallback. The viewer
+interiors. Wet reflections fade at the edge of the local probe grid.
+A compact view at Low skips compiling the extra lighting shaders unless
+an inspection needs them. An adapter that rejects those shaders keeps
+the Low photographic pipeline and reports the fallback. The viewer
 exposes motion and stage settings independently of gameplay controls.
 
 ## Record a view
@@ -143,6 +145,7 @@ Paths under the workspace target directory stay out of version control.
   boundaries. The benchmark requires all 180 scored GPU samples when
   timestamps are supported.
 - `MOBPIT_RENDERER` supplies a candidate outside the public folder.
+  The film and motion fixtures can also use this override.
   `MOBPIT_BASE_QUERY` can set the baseline's options separately.
   `MOBPIT_RENDER_ROUNDS=3` repeats the pairs and changes starting order.
   `MOBPIT_RENDER_INTERLEAVE=0` runs whole clips in sequence.

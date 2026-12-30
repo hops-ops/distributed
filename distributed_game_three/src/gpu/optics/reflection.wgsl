@@ -78,8 +78,7 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     let world=params[2].xyz+world_vector(q)+world_n*.65;
     // Rain cannot wet a floor under a roof. Test the receiving surface,
     // not the reflected ray's destination, which may be outdoors.
-    let sky=irradiance(world).w;
-    let wet=select(params[2].w*smoothstep(.15,.7,sky),1.,i32(params[4].w)==4);
+    let wet=select(params[2].w*rain_exposure(world),1.,i32(params[4].w)==4);
     if wet<=0. {return vec4(0.);}
     let probe=irradiance(world+reflected*2.);
     let fallback=environment(reflected)*probe.w+min(probe.rgb*.085,vec3(.4));

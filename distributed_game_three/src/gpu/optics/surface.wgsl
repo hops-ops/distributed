@@ -18,6 +18,9 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     if q.z>=params[0].w*.999 {return vec4(0.,0.,0.,min(q.z,65000.));}
     let x=slope(p,vec2(1,0),q);
     let y=slope(p,vec2(0,1),q);
-    let n=unit(cross(x,y));
+    // Pixel slopes shrink with both depth and inverse resolution. The
+    // squared area of a valid near surface can be much less than 1e-10.
+    let area=cross(x,y);
+    let n=area*inverseSqrt(max(dot(area,area),1.e-30));
     return vec4(select(n,-n,dot(n,q)>0.),min(q.z,65000.));
 }

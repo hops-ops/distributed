@@ -9,7 +9,8 @@ the game's materials and the canvas.
 ## A photographic view
 
 Set `RendererConfig::photographic` at mount. The ordinary photographic
-pipeline works on its own. Call `enable_transport` once to compile the
+pipeline works on its own. Use `set_film` with a Low tier to skip
+bloom, contact shadows and extra shader compilation on a compact device. Call `enable_transport` once to compile the
 additional light transport shaders. A device that rejects one can still
 present using the original photographic path. Report the error in the
 application and stop requesting optional effects for that device.
@@ -58,7 +59,7 @@ pyramid and final colour have separate owners.
 | Air | Single scattering along the view ray with directional shadow visibility and probe lighting |
 | Combine | Bilateral reconstruction using depth and normals, preserving the fibre scattering channel |
 | Temporal | Motion, coverage and history at output resolution when enabled |
-| Bloom, Obscurance | Highlight diffusion and depth contacts. Contacts move before temporal accumulation when enabled together |
+| Bloom, Obscurance | Highlight diffusion and depth contacts. Contacts shade the surface before air and temporal accumulation |
 | Meter, Guide, Region | Local luminance and two edge-aware filters |
 | Develop | Exposure, optional resolved detail, tone mapping and transfer to the display |
 
@@ -90,8 +91,16 @@ current view.
 3. Call `app.upload_probes(&field, origin)` after a refresh and after an
    origin change. Call `invalidate(low, high)` with affected world bounds
    when terrain, roofs or rooms change. Use `clear()` when changing worlds.
-   Mob Pit samples resident terrain, shelter and cave roofs and refreshes
-   changing emitters about ten times per simulation second.
+   Mob Pit samples resident terrain, surviving decks, canopy cover, ruins
+   and cave roofs. Changing emitters refresh about ten times per simulation
+   second. The cache follows the eye within a bounded distance of the
+   subject, so an elevated orbit can still see the ground around the player.
+
+Each refresh sends 9,464 bytes of linear RGBA16F. Two filtered texture
+reads and a blend across slices interpolate diffuse energy and visibility.
+The atmosphere falls back to open sky outside the measured region. Wet
+reflections fade near the edge of a surveyed field, where the renderer
+cannot tell whether a roof keeps the receiving surface dry.
 
 Geometry surveys and local light are approximations. The grid stores
 diffuse radiance and sky access. Thin walls can leak bounced light. It

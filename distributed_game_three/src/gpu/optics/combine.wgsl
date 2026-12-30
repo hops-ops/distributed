@@ -13,6 +13,9 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     let inspect=i32(params[4].w);
     if inspect==1 {return vec4(vec3(log2(s.w+1.)/log2(params[11].w+1.)),1.);}
     if inspect==2 {return vec4(s.xyz*.5+.5,1.);}
+    // A sky pixel still sees scattered light. It cannot receive bounce
+    // or specular light from a surface in a neighbouring sample.
+    let receiver=dot(s.xyz,s.xyz)>.5 && s.w<params[11].w;
     let size=ceil(params[1].xy/params[10].w);
     let u=uv*size-.5;
     let base=vec2<i32>(floor(u));
@@ -30,11 +33,11 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
         let delta=(other.w-s.w)/(.08+.036*s.w);
         let weight=w.x*w.y*(.08+.92*planar*planar)/(1.+delta*delta);
         sum+=weight;
-        if params[10].x>0. {
+        if receiver && params[10].x>0. {
             let d=textureLoad(bounce_map,at,0);
             diffuse+=weight*d.rgb*d.a;
         }
-        if params[10].y>0. {
+        if receiver && params[10].y>0. {
             let r=textureLoad(gloss_map,at,0);
             reflected+=weight*vec4(r.rgb*r.w,r.w);
         }

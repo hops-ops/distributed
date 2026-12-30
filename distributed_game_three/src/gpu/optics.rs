@@ -39,13 +39,17 @@ impl GpuApp {
     }
 
     /// Apply changed budgets or a debug view. The next frame resizes the
-    /// scratch pool. An unchanged setting performs no allocation.
+    /// scratch pool. An unchanged setting performs no allocation. Before
+    /// transport is enabled, only shots without a surface pass can run.
     pub fn set_film(&mut self, film: Film) {
-        if self.transport.is_some() && self.shot.film != film {
+        if self.photo.is_some() && self.shot.film != film {
             // Different illumination can land in the same pooled image
             // (e.g. exchanging air for indirect). Do not accumulate its
             // old contents. Flags pruned by the tier need no reset.
             let next = film.compile(self.temporal.is_some());
+            if self.transport.is_none() && next.has(Pass::Surface) {
+                return;
+            }
             if self.shot.film.inspect != film.inspect
                 || self.shot.plan.steps() != next.plan.steps()
                 || (next.has(Pass::Surface) && self.shot.film.reduction() != film.reduction())
@@ -69,12 +73,18 @@ impl GpuApp {
         if let Some(transport) = &mut self.transport {
             let [x, y, z] = field.first(origin);
             transport.first = [x, y, z, 1.];
+            // Two filtered XY reads and one Z blend must average energy,
+            // including dim cells next to a bright one. A nonlinear encoding
+            // would need eight manual reads to recover that interpolation.
+            for (dst, &value) in transport.probe_pixels.iter_mut().zip(field.pixels()) {
+                *dst = half::f16::from_f32(value.clamp(0., 4.)).to_bits();
+            }
             self.renderer.queue.write_texture(
                 transport.probes.texture.as_image_copy(),
-                field.pixels(),
+                bytemuck::cast_slice(&transport.probe_pixels),
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(transport.probes.width * 4),
+                    bytes_per_row: Some(transport.probes.width * 8),
                     rows_per_image: None,
                 },
                 transport.probes.texture.size(),
@@ -91,6 +101,7 @@ pub(super) struct Transport {
     air: Effect,
     combine: Effect,
     probes: RenderTarget,
+    probe_pixels: Vec<u16>,
     first: [f32; 4],
     atmosphere: Atmosphere,
     sampler: wgpu::Sampler,
@@ -146,7 +157,7 @@ impl Transport {
             ..Default::default()
         });
         let [x, y, z] = DIMENSIONS.map(|v| v as u32);
-        let probes = flat(renderer, [x, y * z], wgpu::TextureFormat::Rgba8Unorm)?;
+        let probes = flat(renderer, [x, y * z], FORMAT)?;
         let field = (&probes.view, &sampler);
         let none = (&pool.empty.view, &sampler);
         // The shadow atlas only exists once a caster has been rendered.
@@ -194,6 +205,7 @@ impl Transport {
                 .await
                 .map_err(gpu_error)?,
             probes,
+            probe_pixels: vec![0; 4 * DIMENSIONS.iter().product::<usize>()],
             atmosphere: Atmosphere::default(),
             first: [0.; 4],
             fallback,
@@ -240,8 +252,8 @@ impl Transport {
             Image::Air,
             Image::Open,
         ];
-        // The unjittered path produces contacts later. Keep that texture
-        // out of this pass's bindings until a pre-resolve sample needs it.
+        // The contact inspection reads Open in Develop. Bind it here only
+        // when the graph includes contact shading during reconstruction.
         let needed = |name| name != Image::Open || (view.early_contacts && shot.has(Pass::Surface));
         let bindings = names.map(|name| shot.plan.slot(name).filter(|_| needed(name)));
         if self.revision != pool.revision() || self.bindings != bindings {

@@ -55,9 +55,9 @@ impl Graphics {
 
     /// Retain geometry, shadows, local lighting and photographic output
     /// when a device cannot build one of the optional effect pipelines.
-    pub fn disable_transport(&mut self, reason: String) {
+    pub fn disable_transport(&mut self, reason: Option<String>) {
         self.probes = None;
-        self.fallback = Some(reason);
+        self.fallback = reason;
         self.control = limits(self.control.quality().geometry, true, false);
     }
 
@@ -107,7 +107,11 @@ impl Graphics {
 
     /// Sample only resident geometry. Unknown neighbours keep the open-sky
     /// fallback until room_changed marks their cells for a new survey.
-    fn access(rooms: &HashMap<(i32, i32), RoomChunk>, point: [f64; 3]) -> Access {
+    fn access(
+        rooms: &HashMap<(i32, i32), RoomChunk>,
+        rain: &rain::Rain,
+        point: [f64; 3],
+    ) -> Access {
         let [x, h, z] = point;
         let side = f64::from(ROOM_SIZE);
         let key = (
@@ -136,7 +140,11 @@ impl Graphics {
                 };
             }
         }
-        if room.shelter(Vector3::new(x, h, -y)).is_some() {
+        if crate::architecture::city::covered_at(
+            &room.buildings,
+            &room.city.damage,
+            [x as f32, y as f32, h as f32],
+        ) {
             return Access::Sky(0.085);
         }
         let upland = game_sim::mobpit::upland::upland(room.context.seed, key);
@@ -146,7 +154,8 @@ impl Graphics {
         {
             return Access::Sky(0.02);
         }
-        Access::Sky(1.)
+        // Pergolas, ruins and foliage share the rain solver's roof grid.
+        Access::Sky(1. - 0.915 * rain.cover_at(point))
     }
 
     pub fn update(&mut self, gpu: &mut GpuApp, scene: ProbeScene<'_>) {
@@ -157,6 +166,7 @@ impl Graphics {
             rooms,
             env,
             eye,
+            subject,
             focus,
             origin,
             beams,
@@ -189,7 +199,10 @@ impl Graphics {
         if !gpu.shot().is_some_and(|shot| shot.needs_probes()) {
             return;
         }
-        let center = origin + eye;
+        // Keep the player and nearby receiving surfaces in the field on
+        // elevated or wide orbits. The lattice stays fixed in world space.
+        let extent = Vector3::new(9., 3., 9.);
+        let center = origin + subject + (eye - subject).clamp(-extent, extent);
         // Refresh dynamic irradiance at most ten times per simulation second.
         // Cuts, handoffs and edits always refresh before the next presentation.
         if self.origin == origin
@@ -225,7 +238,7 @@ impl Graphics {
             .map(|light| Self::emitter(origin, light));
         if field.refresh(
             center.to_array(),
-            |point| Self::access(rooms, point),
+            |point| Self::access(rooms, &env.rain, point),
             sources,
         ) {
             gpu.upload_probes(field, origin.to_array());
@@ -242,6 +255,7 @@ pub(super) struct ProbeScene<'a> {
     pub rooms: &'a HashMap<(i32, i32), RoomChunk>,
     pub focus: Option<(u32, i32, i32)>,
     pub eye: Vector3,
+    pub subject: Vector3,
     pub origin: Vector3,
     pub beams: &'a [Lamp],
 }

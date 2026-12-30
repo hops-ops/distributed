@@ -1643,6 +1643,7 @@ dependencies = [
  "bytemuck",
  "console_error_panic_hook",
  "distributed_game_render",
+ "half",
  "js-sys",
  "naga",
  "three-rs-wasm",

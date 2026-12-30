@@ -21,7 +21,7 @@ interface Bindings extends RendererBindings, AvatarBindings {
 	terrainSamples(seed: number, rx: number, ry: number): Float32Array;
 	PitRenderer: {
 		mount(canvas: HTMLCanvasElement, habitats: boolean, practice: number, airfield: boolean,
-			guardians?: undefined, temporal?: string, quality?: number): Promise<View>;
+			guardians?: undefined, software?: () => boolean, temporal?: string, quality?: string, inspect?: boolean): Promise<View>;
 	};
 }
 
@@ -323,7 +323,7 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 		inspect.value = style.motion ? 'motion' : stages[style.inspect];
 		const open = () => module.PitRenderer.mount(canvas, recording.habitats, recording.practice, recording.airfield,
 			undefined, () => recording.compact || softwareAdapter(canvas.getContext('webgpu')?.getConfiguration?.()?.device),
-			style.temporal, style.quality);
+			style.temporal, style.quality, style.inspect !== 0);
 		const profile = params.get('profile') !== 'off';
 		if (benchmark) mountStart = performance.now();
 		const mounted = await (profile ? mountWithGpuTiming(open) : open());

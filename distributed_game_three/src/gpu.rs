@@ -787,7 +787,8 @@ impl GpuApp {
         let depth_jitter = sample
             .as_ref()
             .map_or([0.; 2], temporal::Sample::depth_uv_offset);
-        let early_contacts = sample.is_some() && self.shot.early_contacts();
+        let early_contacts = self.shot.early_contacts()
+            && (sample.is_some() || self.shot.has(crate::film::Pass::Surface));
         let exposure = if let NodeKind::Camera(Camera::Perspective(camera)) = &camera.kind {
             Some(photo::Exposure {
                 renderer: &self.renderer,

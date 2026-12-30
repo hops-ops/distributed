@@ -1,6 +1,7 @@
 /** Run a renderer fixture with built assets, independent of the game server. */
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { webGpuArgs } from './webgpu-launch.mjs';
 
@@ -30,7 +31,10 @@ export async function evaluateRenderer(width, height, render, inputs) {
 			}
 			const contentType = path.endsWith('.js') ? 'application/javascript'
 				: path.endsWith('.wasm') ? 'application/wasm' : 'model/gltf-binary';
-			return route.fulfill({ contentType, path: fileURLToPath(new URL(path, assets)) });
+			const build = process.env.MOBPIT_RENDERER;
+			const file = build && path.startsWith('mobpit_renderer')
+				? resolve(build, path) : fileURLToPath(new URL(path, assets));
+			return route.fulfill({ contentType, path: file });
 		});
 		await page.goto('http://127.0.0.1/');
 		const result = await page.evaluate(render, inputs);

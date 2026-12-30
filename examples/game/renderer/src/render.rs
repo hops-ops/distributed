@@ -291,7 +291,8 @@ impl PitRenderer {
         guardians: Option<js_sys::Promise>,
         software: Option<js_sys::Function>,
         temporal: Option<String>,
-        quality: Option<u8>,
+        quality: Option<String>,
+        inspect: Option<bool>,
     ) -> Result<PitRenderer, JsValue> {
         let temporal = match temporal.as_deref() {
             None | Some("off") => TemporalMode::Off,
@@ -323,8 +324,18 @@ impl PitRenderer {
                     )),
                     ..Default::default()
                 };
-                if let Err(err) = inner.gpu.enable_transport(film).await {
-                    inner.graphics.disable_transport(err.to_string());
+                // A compact view at Low never schedules the six optional
+                // shaders. Keep direct mounts and explicit inspectors free
+                // to switch to any stage without reopening the device.
+                if software && tier == Tier::Low && inspect == Some(false) {
+                    inner.graphics.disable_transport(None);
+                    inner.gpu.set_film(film);
+                } else if let Err(err) = inner.gpu.enable_transport(film).await {
+                    inner.graphics.disable_transport(Some(err.to_string()));
+                    inner.gpu.set_film(distributed_game_three::film::Film {
+                        tier: Some(Tier::Low),
+                        ..film
+                    });
                 }
             }
             inner.apply_quality().map_err(|e| JsValue::from_str(&e))?;
@@ -5435,6 +5446,8 @@ impl Inner {
                 .chain(combat.filter(|_| !self.clock.reduced));
             let visible = env.local.update(&self.gpu, &camera, lamps, dynamic)?;
             env.lantern.show(&mut self.gpu, visible)?;
+            env.rain
+                .sync_roofs(&self.rooms, |(x, y)| self.graphics.room_changed(x, y));
             self.graphics.update(
                 &mut self.gpu,
                 graphics::ProbeScene {
@@ -5442,6 +5455,7 @@ impl Inner {
                     rooms: &self.rooms,
                     focus: self.focus,
                     eye: camera.eye,
+                    subject: self.follow,
                     origin: world_origin,
                     beams: &self.street.beams,
                 },
@@ -5491,15 +5505,18 @@ impl Inner {
             }
             env.water
                 .sync_contacts(&mut self.gpu, &env.surf.hulls, &camera.frustum)?;
-            let dry = HashMap::new();
-            env.rain.advance(
-                &mut self.gpu,
-                &env.cycle,
-                if env.below { &dry } else { &self.rooms },
-                eye,
-                self.follow,
-                (dt_ms * 0.001).clamp(0., 0.1) as f32,
-            )?;
+            if env.below {
+                env.rain.hide(&mut self.gpu)?;
+            } else {
+                env.rain.advance(
+                    &mut self.gpu,
+                    &env.cycle,
+                    &self.rooms,
+                    eye,
+                    self.follow,
+                    (dt_ms * 0.001).clamp(0., 0.1) as f32,
+                )?;
+            }
         }
         for body in self.bodies.values() {
             if let Some((bar, _)) = body.bar {

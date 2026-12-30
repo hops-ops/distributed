@@ -152,10 +152,11 @@ impl Film {
         }
         let illuminate =
             transport.len() > 3 || matches!(self.inspect, Inspection::Depth | Inspection::Normals);
-        // A jittered depth sample belongs to the matching HDR sample. Mixing
-        // current-only contacts into a resolved image makes foliage sparkle.
+        // Contact shadows belong to the surface, before light scattered by
+        // air. For a temporal frame they also belong to the current jittered
+        // sample. A plain photograph can apply them in the last pass.
         let full = self.tier != Some(Tier::Low);
-        let early_contacts = temporal && final_view && full;
+        let early_contacts = (temporal || illuminate) && final_view && full;
         if early_contacts {
             if !illuminate {
                 // No light transport. Skip normals, rays and reconstruction.
@@ -329,7 +330,10 @@ impl Shot {
 
     /// Include ambient obscurance in the HDR image accumulated by the view.
     pub fn early_contacts(&self) -> bool {
-        self.has(Pass::Temporal) && self.has(Pass::Obscurance)
+        self.plan
+            .steps()
+            .iter()
+            .any(|s| s.pass == Pass::Combine && s.reads.contains(&Image::Open))
     }
 
     /// Bytes in the transient pool, excluding history and three-rs owned images.
@@ -399,7 +403,8 @@ mod tests {
                 true,
                 Some(Pass::Combine),
             ),
-            (high, false, Some(Pass::Develop)),
+            (high, false, Some(Pass::Combine)),
+            (Film::default(), false, Some(Pass::Develop)),
             (
                 Film {
                     inspect: Inspection::Obscurance,
@@ -426,9 +431,13 @@ mod tests {
                 .collect();
             assert_eq!(consumers, consumer.as_slice());
             if shot.early_contacts() {
-                let resolve = steps.iter().find(|s| s.pass == Pass::Temporal).unwrap();
-                assert_eq!(resolve.reads[0], Illuminated);
-                assert_eq!(steps.last().unwrap().reads[0], Resolved);
+                if temporal {
+                    let resolve = steps.iter().find(|s| s.pass == Pass::Temporal).unwrap();
+                    assert_eq!(resolve.reads[0], Illuminated);
+                    assert_eq!(steps.last().unwrap().reads[0], Resolved);
+                } else {
+                    assert_eq!(steps.last().unwrap().reads[0], Illuminated);
+                }
                 if shot.has(Pass::Surface) {
                     assert!(shot.plan.slot(Illuminated).is_some());
                     assert_ne!(shot.plan.slot(Illuminated), shot.plan.slot(Image::Surface));

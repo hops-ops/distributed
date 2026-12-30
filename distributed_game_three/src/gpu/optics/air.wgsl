@@ -28,12 +28,17 @@ fn effect(uv:vec2<f32>)->vec4<f32> {
     var light=vec3(0.);
     var through=1.;
     let start=params[2].xyz;
+    // Only ascending rays pass through progressively thinner air.
+    let constant_amount=1.-exp(-density*step);
     for(var i=0;i<steps;i++) {
         let t=step*(f32(i)+.5);
         let world=start+t*direction;
         let probe=irradiance(world);
-        let fog=density*exp(-max(0.,world.y-start.y)*.085);
-        let amount=1.-exp(-fog*step);
+        var amount=constant_amount;
+        if direction.y>0. {
+            let fog=density*exp(-t*direction.y*.085);
+            amount=1.-exp(-fog*step);
+        }
         let direct=sun*sunlight(world)*probe.w;
         let ambient=params[11].rgb*probe.w*.22+min(vec3(1.5),probe.rgb)*.095;
         light+=through*amount*(ambient+direct);
