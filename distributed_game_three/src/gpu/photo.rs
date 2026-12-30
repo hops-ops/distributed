@@ -7,11 +7,11 @@ use three_rs_wasm::postprocessing::Effect;
 use three_rs_wasm::render_target::{RenderTarget, RenderTargetOptions};
 use three_rs_wasm::renderer::Renderer;
 use three_rs_wasm::scene::Fog;
-use three_rs_wasm::tsl::bloom::Bloom;
+
+#[path = "glow.rs"]
+mod glow;
 
 const STRENGTH: f32 = 3.6;
-const GLOWING: f32 = 1.25;
-const GLOW: f32 = 0.22;
 
 /// Preserve values brighter than white, and the scatter channel in alpha.
 pub(super) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -110,7 +110,7 @@ pub(super) struct Stages {
     depth: wgpu::Texture,
     meter: Effect,
     region: Effect,
-    bloom: Bloom,
+    bloom: glow::Glow,
     glow: Option<wgpu::Texture>,
     between: wgpu::Sampler,
     revision: u64,
@@ -148,10 +148,7 @@ impl Photo {
             let source = source.replace("depth_multisampled_2d", "depth_2d");
             Effect::with_depth(renderer, format, &source, depth).await
         };
-        let mut bloom = Bloom::new(renderer).await.map_err(gpu_error)?;
-        bloom.threshold = GLOWING;
-        bloom.strength = GLOW;
-        bloom.radius = 0.4;
+        let bloom = glow::Glow::new(renderer).await?;
         let between = renderer.device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             ..Default::default()
@@ -263,13 +260,15 @@ impl Stages {
                 .map_err(gpu_error)?;
         }
         let image = |name| pool.get(shot, name);
+        if !shot.has(Pass::Bloom) {
+            self.bloom.release();
+        }
         let mut glow = None;
         for step in shot.plan.steps() {
             match step.pass {
                 Pass::Bloom => {
                     labels.mark("Bloom");
-                    let target = self.bloom.render(renderer, frame).map_err(gpu_error)?;
-                    glow = Some(target.texture.clone());
+                    glow = Some(self.bloom.render(renderer, frame, shot.film.tier)?);
                 }
                 Pass::Obscurance if !view.early_contacts => {
                     obscure(&mut self.occlusion, view, image(Image::Open))?;

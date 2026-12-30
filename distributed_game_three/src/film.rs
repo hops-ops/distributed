@@ -493,6 +493,10 @@ mod tests {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "gpu/glow/filter.rs"]
+mod glow_filter;
+
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) mod shaders {
     pub const SURFACE: &str = concat!(
