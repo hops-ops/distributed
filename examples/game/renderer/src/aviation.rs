@@ -148,6 +148,38 @@ pub fn entry_progress(old: f64, target: f64, ms: f64) -> f64 {
     target.clamp(old, old + ms.clamp(0., 118.) * 0.00079)
 }
 
+/// Cover a discontinuous rescue between the last view of the wreck
+/// and the first settled view of the apron. Never run on a door exit.
+#[derive(Default)]
+pub struct Rescue {
+    wreck: bool,
+    cover: f64,
+}
+
+impl Rescue {
+    pub fn snap(&self) -> bool {
+        self.wreck || self.cover > 0.
+    }
+
+    pub fn update(&mut self, wreck_tick: Option<u8>, dt: f64) -> f64 {
+        use game_sim::mobpit::airfield::RESCUE;
+        let step = dt / 0.38;
+        if let Some(tick) = wreck_tick {
+            // Hold until the room has confirmed the player's return.
+            // Ticks can pause or go backwards on reconciliation.
+            let left = f64::from(RESCUE.saturating_sub(tick));
+            let target = ((18. - left) / 12.).clamp(0., 1.);
+            self.cover = target.clamp(self.cover, self.cover + step);
+        } else if self.wreck {
+            self.cover = 1.16;
+        } else {
+            self.cover = (self.cover - step).max(0.);
+        }
+        self.wreck = wreck_tick.is_some();
+        ramp(0., 1., self.cover)
+    }
+}
+
 /// Thin airfoil with distinct rounded leading edge and trailing edge.
 /// Sections run from the root to the tip, expressed as span, leading
 /// edge, chord, dihedral and twist.
@@ -255,6 +287,39 @@ pub const AIRCRAFT_MATERIAL: &str = concat!(
 mod tests {
     use super::*;
     use game_sim::mobpit::DEFAULT_SEED;
+
+    #[test]
+    fn rescue_covers_the_cut_without_easing_the_camera_across_the_map() {
+        use game_sim::mobpit::airfield::RESCUE;
+        for rate in [30, 60, 120] {
+            let mut transition = Rescue::default();
+            let dt = 1. / f64::from(rate);
+            assert_eq!(transition.update(None, dt), 0.);
+            assert!(!transition.snap());
+            let mut opacity = 0.;
+            for tick in 0..RESCUE {
+                for _ in 0..rate / 30 {
+                    let next = transition.update(Some(tick), dt);
+                    assert!(next >= opacity);
+                    if tick < RESCUE - 18 {
+                        assert_eq!(next, 0.);
+                    }
+                    opacity = next;
+                }
+            }
+            assert_eq!(opacity, 1.);
+            assert_eq!(transition.update(Some(RESCUE - 23), dt), 1.);
+            assert!(transition.snap());
+            assert_eq!(transition.update(None, dt), 1.);
+            for _ in 0..rate / 2 {
+                let next = transition.update(None, dt);
+                assert!(next <= opacity);
+                opacity = next;
+            }
+            assert_eq!(opacity, 0.);
+            assert!(!transition.snap());
+        }
+    }
 
     #[test]
     fn flight_kernels_and_aircraft_material_compile() {

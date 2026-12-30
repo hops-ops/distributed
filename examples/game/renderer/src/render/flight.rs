@@ -147,7 +147,7 @@ async fn sheet(gpu: &GpuApp) -> Result<GpuBuffer, String> {
     })
 }
 
-// Six vec4s per tail number, consecutive to permit one upload.
+// Seven vec4s per tail number, consecutive to permit one upload.
 const HEADER: usize = 16 + 4 * airfield::Wind::SHOWERS.len();
 const AIRFRAME: usize = 28;
 const WORDS: usize = HEADER + AIRFRAME * COUNT;
@@ -175,6 +175,8 @@ pub(super) struct World {
     pub(super) dusk: bool,
     evening: f64,
     rig: camera::Rig,
+    cover: Object3D,
+    pub(super) rescue: aviation::Rescue,
     seed: u32,
 }
 
@@ -417,6 +419,8 @@ impl World {
             dusk: false,
             evening: 0.,
             rig: Default::default(),
+            cover: camera::cover(gpu)?,
+            rescue: Default::default(),
             seed: 0,
         })
     }
@@ -508,7 +512,11 @@ impl World {
             }
         }
         if self.own != local {
-            self.rig.transfer(local.is_some());
+            if self.rescue.snap() {
+                self.rig = camera::Rig::default();
+            } else {
+                self.rig.transfer(local.is_some());
+            }
             self.own = local;
         }
         for (v, s) in self.fleet.iter_mut().zip(samples) {
@@ -585,6 +593,21 @@ impl World {
         let (focus, eye, cockpit) =
             self.rig
                 .apply(gpu, self.seed, view, &self.fleet, self.own, dt)?;
+        let wreck = self
+            .own
+            .map(|i| self.fleet[i].pose.pilot)
+            .filter(|p| p.phase == Phase::Wreck)
+            .map(|p| p.ticks);
+        let alpha = self.rescue.update(wreck, dt);
+        let cover = gpu.scene_mut().get_mut(self.cover).map_err(error)?;
+        cover.visible = alpha > 0.;
+        if cover.visible {
+            if let NodeKind::Mesh(mesh) = &mut cover.kind {
+                Arc::make_mut(&mut mesh.materials[0])
+                    .properties_mut()
+                    .opacity = alpha;
+            }
+        }
         // Keep the lunar key aligned with the sun. The ridgeline and
         // paged canopy projections then remain valid at both times of day.
         let target = f64::from(self.dusk);

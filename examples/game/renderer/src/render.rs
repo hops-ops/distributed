@@ -411,7 +411,10 @@ impl PitRenderer {
         // The first sample has no previous camera target. Easing from the
         // room origin would send the eye through the bed and props during
         // a cold join or device recovery. Adjacent handoffs keep momentum.
-        if inner.first_person || inner.snap_follow {
+        // Rescue changes locations in one tick, sometimes by 16 km.
+        // Forget the chase target before returning control on the apron.
+        let rescue = inner.airfield.as_ref().is_some_and(|f| f.rescue.snap());
+        if inner.first_person || inner.snap_follow || rescue {
             inner.follow = at;
             inner.snap_follow = false;
         } else {

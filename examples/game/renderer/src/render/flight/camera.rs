@@ -4,6 +4,34 @@ use super::*;
 
 mod boom;
 
+/// A single camera-space draw during rescue, after glass and particles.
+pub(super) fn cover(gpu: &mut GpuApp) -> Result<Object3D, String> {
+    use distributed_game_three::three_rs_wasm::geometry::PlaneGeometry;
+    let mut material = MeshBasicMaterial::default();
+    let props = &mut material.properties;
+    props.color = Color::from_hex(0x070b10);
+    props.transparent = true;
+    props.depth_test = false;
+    props.depth_write = false;
+    props.fog = false;
+    let id = gpu
+        .spawn_with_material(
+            gpu.camera_node(),
+            Arc::new(PlaneGeometry::build(8., 2., 1, 1).map_err(error)?),
+            Arc::new(Material::Basic(material)),
+            Default::default(),
+        )
+        .map_err(error)?;
+    let panel = gpu.scene_mut().get_mut(id).map_err(error)?;
+    panel.position = -V::Z * 0.25;
+    panel.render_order = 100;
+    panel.frustum_culled = false;
+    panel.cast_shadow = false;
+    panel.receive_shadow = false;
+    panel.visible = false;
+    Ok(id)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct View {
     pub follow: V,
