@@ -37,6 +37,7 @@ const TABLE: &str = "live_notes";
 
 mod pace;
 mod race;
+mod review;
 mod wide;
 
 fn registry() -> TableSchemaRegistry {
