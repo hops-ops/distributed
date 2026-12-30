@@ -97,7 +97,8 @@
  {/if}
  {#if webgpu && !atField}
   <p>Draw a firearm with 1–5. L opens the loadout, range and yard. I shows the controls. H holsters.</p>
-  <p>U opens equipment. Hold Space to chain strikes, Shift to guard or parry, and E to dodge. While holstered, press Z or click the left stick (L3) to blast the ground ahead or aim in first person with V. Dig a tunnel with Shift + Z or LT + L3. Hold Q to fly with Skyweave.</p>
+  <p>U opens equipment. Hold Space to chain strikes, Shift to guard or parry, and E to dodge. Hold Q to fly with Skyweave.</p>
+  <p>With weapons holstered, press Z or click the left stick (L3) to blast the ground ahead. Dig a tunnel with Shift + X or LT + L3. Press Shift + Z for a demolition charge. Switch to first person with V to aim.</p>
  {/if}
  <MyStats />
  <Leaderboard me={data.principal} initial={data.board} />
