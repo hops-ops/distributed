@@ -36,17 +36,52 @@ export const shoots = {
 	torso: { subject: 'body', span: [0.5, 0.9], wide: 0.36, size: [1536, 1536], frames: 16, fov: 30, elevation: [0] },
 	legs: { subject: 'body', span: [0, 0.53], wide: 0.34, size: [1152, 1536], frames: 16, fov: 30, elevation: [0] },
 	'left-arm': { subject: 'body', span: [0.44, 0.84], wide: 0.36, aside: 0.46, size: [1536, 1536], frames: 2, fov: 30, elevation: [0] },
-	'right-arm': { subject: 'body', span: [0.44, 0.84], wide: 0.36, aside: -0.46, size: [1536, 1536], frames: 2, fov: 30, elevation: [0] }
+	'right-arm': { subject: 'body', span: [0.44, 0.84], wide: 0.36, aside: -0.46, size: [1536, 1536], frames: 2, fov: 30, elevation: [0] },
+	// A garment as worn, for its fabric. wear lists the meshes in frame and
+	// the first entry is the garment's shell: its pixels carry fabric
+	// coordinates. Collar, pockets and stitching are trim and keep their own.
+	jacket: {
+		subject: 'body',
+		span: [0.5, 1],
+		wide: 0.62,
+		size: [1536, 1536],
+		frames: 16,
+		fov: 30,
+		elevation: [0],
+		wear: [/^coat_4_Shell_Textile$/, /^(Face|Body_(0|16))$/, /^Eyes$/, /^Mouth$/, /^coat_4_/, /^Liner_Top_Textile$/, /^Jeans/]
+	}
 };
+
+// Where a point of a garment lies on its fabric atlas, from its rest position
+// in metres (TEXCOORD_1 and the first half of TEXCOORD_2). The trunk unrolls
+// about the spine and opens at the front. Each sleeve unrolls about the line
+// from shoulder to elbow to wrist and opens under the arm. Keep this in step
+// with vesper_fabric in ../src/render/avatar/cloth.wgsl.
+export const fabric = `
+	vec2 fabric(vec3 p) {
+		vec3 q = vec3(abs(p.x), p.y, p.z);
+		vec3 shoulder = vec3(.19, 1.47, -.015), elbow = vec3(.387, 1.272, -.03), wrist = vec3(.579, 1.092, .035);
+		bool fore = dot(q - elbow, wrist - elbow) > 0.;
+		vec3 from = fore ? elbow : shoulder;
+		vec3 axis = normalize((fore ? wrist : elbow) - from);
+		float along = dot(q - from, axis);
+		vec3 radius = q - from - along * axis;
+		along += fore ? distance(shoulder, elbow) : 0.;
+		if (length(radius) > .095 || along < -.14)
+			return vec2(atan(p.x, .02 - p.z) / 6.2831853 + .5, .55 * clamp((p.y - .95) / .75, 0., 1.));
+		vec3 outward = normalize(cross(vec3(0., 0., 1.), axis));
+		float turn = atan(dot(radius, cross(axis, outward)), dot(radius, outward)) / 6.2831853 + .5;
+		return vec2((p.x < 0. ? .5 : 0.) + .5 * turn, .55 + .45 * clamp((along + .14) / .72, 0., 1.));
+	}`;
 
 // Skin meshes share the GNM atlas in TEXCOORD_0. The other parts are in
 // frame so the model sees a whole person. Their coordinates mean nothing.
 const parts = [/^(Face|Body_\d+)$/, /^Eyes$/, /^Mouth$/, /^Toes$/, /^Boxers$/];
-const part = (name) => parts.findIndex((p) => p.test(name)) + 1;
 
 // Keep the rig and the capture subject. One scene, no clips: the shoot
 // poses the facial controls itself and the body rests in its bind A-pose.
-function subject(glb) {
+function subject(glb, parts) {
+	const part = (name) => parts.findIndex((p) => p.test(name)) + 1;
 	const length = glb.readUInt32LE(12);
 	const doc = JSON.parse(glb.subarray(20, 20 + length));
 	const roots = doc.scenes[0].nodes.filter((i) => doc.nodes[i].mesh === undefined);
@@ -68,7 +103,7 @@ function subject(glb) {
 }
 
 // Runs in the page. Returns the frame list after posting every pass.
-async function film({ shoot, parts }) {
+async function film({ shoot, parts, fabric }) {
 	const T = await import('three');
 	const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
 	const [width, height] = shoot.size;
@@ -80,15 +115,25 @@ async function film({ shoot, parts }) {
 
 	// Channel meanings by pass. 0: depth, 1: view normal, 2: atlas coordinate.
 	const material = new T.ShaderMaterial({
-		uniforms: { pass: { value: 0 }, id: { value: 0 }, claim: { value: 1 }, range: { value: new T.Vector2() } },
+		uniforms: {
+			pass: { value: 0 },
+			id: { value: 0 },
+			claim: { value: 1 },
+			worn: { value: Number(!!shoot.wear) },
+			range: { value: new T.Vector2() }
+		},
 		vertexShader: `
 			#include <common>
 			#include <morphtarget_pars_vertex>
 			#include <skinning_pars_vertex>
+			attribute vec2 uv1;
+			attribute vec2 uv2;
 			varying vec3 vNormal;
 			varying vec2 vUv;
+			varying vec3 vRest;
 			varying float vDepth;
 			void main() {
+				vRest = vec3(uv1, uv2.x);
 				#include <beginnormal_vertex>
 				#include <morphnormal_vertex>
 				#include <skinbase_vertex>
@@ -106,15 +151,18 @@ async function film({ shoot, parts }) {
 			uniform float pass;
 			uniform float id;
 			uniform float claim;
+			uniform float worn;
 			uniform vec2 range;
 			varying vec3 vNormal;
 			varying vec2 vUv;
+			varying vec3 vRest;
 			varying float vDepth;
+			${fabric}
 			void main() {
 				vec3 n = normalize(vNormal) * (gl_FrontFacing ? 1. : -1.);
 				if (pass < .5) gl_FragColor = vec4(vec3(1. - (vDepth - range.x) / (range.y - range.x)), 1.);
 				else if (pass < 1.5) gl_FragColor = vec4(n * .5 + .5, 1.);
-				else gl_FragColor = vec4(vUv, id / 255., n.z * claim);
+				else gl_FragColor = vec4(worn > .5 ? fabric(vRest) : vUv, id / 255., n.z * claim);
 			}`,
 		side: T.DoubleSide
 	});
@@ -128,6 +176,8 @@ async function film({ shoot, parts }) {
 		// generated picture is at its worst. They face nothing there, so no
 		// footage of them reaches the atlas and a body shoot paints them.
 		const claim = shoot.subject === 'head' && o.name !== 'Face' ? 0 : 1;
+		// Only parts with a rest chart have it. Give the others one to read.
+		for (const name of ['uv1', 'uv2']) if (!o.geometry.attributes[name]) o.geometry.setAttribute(name, o.geometry.attributes.uv);
 		o.onBeforeRender = () => {
 			material.uniforms.id.value = id;
 			material.uniforms.claim.value = claim;
@@ -254,7 +304,8 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
 	const { chromium } = require('playwright');
 	const out = join(resolve(base), model, label);
 	await mkdir(out, { recursive: true });
-	const glb = subject(await readFile(resolve(dir, model + '.glb')));
+	const worn = shoot.wear ?? parts;
+	const glb = subject(await readFile(resolve(dir, model + '.glb')), worn);
 	const [width, height] = shoot.size;
 
 	// Software rendering keeps the passes independent of the graphics card.
@@ -285,11 +336,12 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
 		return route.fulfill({ status: 404 });
 	});
 	await page.goto('http://capture.invalid/');
-	const result = await page.evaluate(film, { shoot, parts: parts.map((p) => p.source) });
+	const result = await page.evaluate(film, { shoot: { ...shoot, wear: !!shoot.wear }, parts: worn.map((p) => p.source), fabric });
 	await Promise.all(writes);
 	await browser.close();
 	assert.equal(result.revision, '188');
-	const record = { model, shoot: label, ...shoot, parts: parts.map((p) => p.source), ...result };
+	const { wear, ...framing } = shoot;
+	const record = { model, shoot: label, ...framing, parts: worn.map((p) => p.source), ...result };
 	await writeFile(join(out, 'shoot.json'), JSON.stringify(record, null, '\t') + '\n');
 	console.log(`${result.frames.length} frames of ${model} ${label} in ${out}`);
 }

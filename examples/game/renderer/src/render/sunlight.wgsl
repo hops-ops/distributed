@@ -81,6 +81,9 @@ fn over_rim(i:u32,at:vec3<f32>)->f32{
 var<private> dazzle:vec3<f32>=vec3(1.);
 // The sun gets through what is drawn, and is on both of its sides.
 var<private> translucent:bool=false;
+// Flesh carries red light a little way under the edge of a shadow, and less of
+// the green: the edge is warm, where on cloth or stone it is grey.
+var<private> flesh:bool=false;
 // A moving surface may provide the world normal of the shadow receiver.
 // Use the smooth posed skin before fine coat detail perturbs its normal.
 var<private> receiver_normal:vec3<f32>;
@@ -103,5 +106,6 @@ fn transform_light_color(s:VertexOut,i:u32,color:vec3<f32>)->vec3<f32>{
     if light_type(i)!=0. {return color;}
     if u.shadow_params[i].x==0. {return dazzle*color;}
     let far_side=translucent && dot(out,sun_ray())<0.;
-    return dazzle*below_clouds(s.position)*sunlit(s.position,select(out,-out,far_side))*color;
+    let lit=sunlit(s.position,select(out,-out,far_side));
+    return dazzle*below_clouds(s.position)*select(vec3(lit),pow(vec3(lit),vec3(.6,.88,1.)),flesh)*color;
 }

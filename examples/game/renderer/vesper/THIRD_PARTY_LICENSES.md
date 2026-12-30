@@ -41,6 +41,9 @@ onto the GNM skin atlas. Nobody's photograph was an input. That folder holds
 the prompts as `.txt` files and one `.json` record per shoot of how it was
 painted: model revision, seed, settings and every view in order.
 
+The photographed denim of his jacket in `vesper/fabric/kael/coat_4` was made
+the same way, with the same components, and its folder holds the same record.
+
 | Used for | Component | License |
 |---|---|---|
 | Image model | [Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo), Tongyi-MAI | Apache-2.0 |
