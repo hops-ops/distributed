@@ -746,7 +746,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host || airfield ? undefined : 'WASD move · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · 1–5 draw firearm, H holster, L loadout, I controls · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead, Shift + Z with a demolition charge · Q jump · V first person · C lag compensation · N wake rooms in reach · 9 choose a pet, 7 cycle, 8 ability, 0 close camera · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. With weapons holstered, Menu opens Pets. D-pad left/right cycle pets, up uses the ability and down toggles the close camera. Y boards or leaves a ride. LT + Y pulls someone out. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
+		hint: host || airfield ? undefined : 'WASD move · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · 1–5 draw firearm, H holster, L loadout, I controls · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead, Shift + Z with a demolition charge · Q jump · V first person · C lag compensation · N wake rooms in reach · 9 choose a pet, 7 cycle, 8 ability, 0 close camera · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, LT + L3 for a demolition charge, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. With weapons holstered, Menu opens Pets. D-pad left/right cycle pets, up uses the ability and down toggles the close camera. Y boards or leaves a ride. LT + Y pulls someone out. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
 		client,
 		...hudOptions
 	});
@@ -1261,9 +1261,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() ||
 			document.hidden || !document.hasFocus();
 		const action = fieldPad.read(pad, blocked, companions.open());
-		if (action === 'blast') {
+		if (action === 'blast' || action === 'demolish') {
 			chargeQueued = true;
-			bomb = false;
+			bomb = action === 'demolish';
 		}
 		else if (action || pad?.mapping !== 'standard' || arms.active) companions.onPad(action);
 		if (remounting) return;

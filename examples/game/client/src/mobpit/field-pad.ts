@@ -8,7 +8,7 @@ const navigation = [
 	[9, 'menu'], [0, 'accept'], [1, 'back'], [12, 'up'], [13, 'down'], [14, 'left'], [15, 'right']
 ] as const;
 
-export type FieldAction = typeof bindings[number][1] | typeof navigation[number][1];
+export type FieldAction = typeof bindings[number][1] | typeof navigation[number][1] | 'demolish';
 
 export class FieldPad {
 	#index?: number;
@@ -45,7 +45,8 @@ export class FieldPad {
 			if (!pad.buttons[index]?.pressed) continue;
 			this.#neutral = false;
 			if (!edge || action !== undefined) return;
-			action = name;
+			// With the left trigger, as for all that takes force.
+			action = name === 'blast' && pad.buttons[6]?.pressed ? 'demolish' : name;
 		}
 		return action;
 	}
