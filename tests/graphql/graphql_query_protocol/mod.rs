@@ -361,8 +361,24 @@ fn assert_opaque_token(token: &Value, purpose: &str) {
     }
 }
 
+/// How long to wait for an event before calling it lost. No assertion is about
+/// time: a starved machine makes a wait longer, never wrong. It is under the
+/// 300 s at which nextest kills a test, so a hang still says what it waited for.
+const HUNG: Duration = Duration::from_secs(200);
+
+/// Wait until `read` gives `expected`, for counters, which signal no change.
+async fn reaches<T: PartialEq + std::fmt::Debug>(what: &str, read: impl Fn() -> T, expected: T) {
+    let _ = tokio::time::timeout(HUNG, async {
+        while read() != expected {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert_eq!(read(), expected, "{what}");
+}
+
 async fn next_wire_frame(stream: &mut BoxStream<'static, async_graphql::Response>) -> Value {
-    let response = tokio::time::timeout(Duration::from_secs(2), stream.next())
+    let response = tokio::time::timeout(HUNG, stream.next())
         .await
         .expect("timeout waiting for GraphQL subscription frame")
         .expect("GraphQL subscription ended");
@@ -1018,7 +1034,7 @@ fn assert_live_failure_frame(response: async_graphql::Response) {
 }
 
 async fn assert_stream_ended(stream: &mut BoxStream<'static, async_graphql::Response>) {
-    let next = tokio::time::timeout(Duration::from_secs(2), stream.next())
+    let next = tokio::time::timeout(HUNG, stream.next())
         .await
         .expect("a failed live subscription must complete");
     assert!(
@@ -1040,7 +1056,7 @@ pub async fn live_subscription_initial_failure_is_one_terminal_error_only_frame(
         .engine
         .execute_stream(&user_session(), Request::new(LIVE_SUBSCRIPTION));
 
-    let failure = tokio::time::timeout(Duration::from_secs(2), stream.next())
+    let failure = tokio::time::timeout(HUNG, stream.next())
         .await
         .expect("timeout waiting for failure frame")
         .expect("a failed live execution still emits one frame");
@@ -1080,7 +1096,7 @@ pub async fn live_subscription_refresh_failure_is_terminal_and_never_takes_later
     project_item(&fixture.repository, &fixture.bus, 2, "causal row 2").await;
     tokio::time::sleep(Duration::from_millis(400)).await;
 
-    let failure = tokio::time::timeout(Duration::from_secs(2), stream.next())
+    let failure = tokio::time::timeout(HUNG, stream.next())
         .await
         .expect("timeout waiting for failure frame")
         .expect("the refresh failure is delivered");
@@ -1647,7 +1663,7 @@ async fn exercise_query_transport(db: Db, mode: QueryGatewayMode) {
             )
             .await;
         }
-        let frame = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        let frame = tokio::time::timeout(HUNG, socket.next())
             .await
             .unwrap()
             .unwrap()
@@ -2184,17 +2200,17 @@ pub async fn hundred_reads_one_execution_with_cache_disabled(db: Db) {
                 if value["extensions"]["gatewayDelivery"]["action"] == "snapshot" {
                     gate.acquire().await.unwrap().forget();
                 }
-                axum::Json(
-                    serde_json::to_value(
-                        engine
-                            .execute(
-                                &user_session(),
-                                serde_json::from_value::<Request>(value).unwrap(),
-                            )
-                            .await,
-                    )
-                    .unwrap(),
-                )
+                let request = serde_json::from_value::<Request>(value).unwrap();
+                let mut answer =
+                    serde_json::to_value(engine.execute(&user_session(), request).await).unwrap();
+                // The first consumer is held until the last has joined, which
+                // may outlast the 30 s for which an origin admits a session.
+                if let Some(expiry) =
+                    answer.pointer_mut("/extensions/gatewayDelivery/admission/expiresAt")
+                {
+                    *expiry = json!(u64::MAX);
+                }
+                axum::Json(answer)
             }
         }),
     );
@@ -2209,7 +2225,11 @@ pub async fn hundred_reads_one_execution_with_cache_disabled(db: Db) {
     let _server = Stop(tokio::spawn(async move {
         axum::serve(listener, origin).await.unwrap()
     }));
-    let delivery = Arc::new(NativeDelivery::coalescing(FlightLimits::default()).unwrap());
+    let limits = FlightLimits {
+        deadline_ms: HUNG.as_millis() as u64,
+        ..Default::default()
+    };
+    let delivery = Arc::new(NativeDelivery::coalescing(limits).unwrap());
     let config = GatewayConfig {
         bindings: vec![Binding::new(
             "api",
@@ -2272,16 +2292,11 @@ pub async fn hundred_reads_one_execution_with_cache_disabled(db: Db) {
         })
     };
     let wait = |groups, consumers| {
-        let delivery = delivery.clone();
-        async move {
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while delivery.flight_counts() != (groups, consumers) {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            })
-            .await
-            .expect("all consumers admitted and joined before releasing result execution");
-        }
+        reaches(
+            "all consumers admitted and joined before releasing result execution",
+            || delivery.flight_counts(),
+            (groups, consumers),
+        )
     };
     let mut consumers = Vec::new();
     for _ in 0..100 {
@@ -2575,14 +2590,13 @@ pub async fn native_delivery_runs_alone_whenever_it_cannot_share(db: Db) {
     )));
     gate.forget_permits(gate.available_permits());
     let holder = tokio::spawn(run(router.clone(), plain.clone()));
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while full.flight_counts() != (1, 1) {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("the first consumer holds the registry's only seat");
-    let alone = tokio::time::timeout(Duration::from_secs(10), run(router, plain.clone()))
+    reaches(
+        "the first consumer holds the registry's only seat",
+        || full.flight_counts(),
+        (1, 1),
+    )
+    .await;
+    let alone = tokio::time::timeout(HUNG, run(router, plain.clone()))
         .await
         .expect("a consumer that cannot join runs alone instead of waiting");
     assert_eq!(alone, fresh);
@@ -2655,13 +2669,12 @@ pub async fn hundred_origin_subscribers_share_one_execution_per_change(db: Db) {
     );
 
     drop(streams);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while engine.live_producer_count() != 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the last subscriber tears the shared producer down");
+    reaches(
+        "the last subscriber tears the shared producer down",
+        || engine.live_producer_count(),
+        0,
+    )
+    .await;
 }
 
 #[cfg(feature = "gateway-graphql-native")]
@@ -2680,24 +2693,25 @@ async fn hundred_subscribers_one_upstream(db: Db, remote: bool) {
     use distributed::gateway::{delivery::LiveLimits, native::*, *};
     use distributed::graphql::{delivery::GatewayVersionStore, IdentityConfig, OidcConfig};
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
-    use rsa::{pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts, RsaPrivateKey, RsaPublicKey};
-    let private = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
-    let public = RsaPublicKey::from(&private);
-    let encoding = EncodingKey::from_rsa_pem(
-        private
-            .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
-            .unwrap()
-            .as_bytes(),
+    // A fixed key: generating an RSA one takes this unoptimized build seconds
+    // of CPU, and over a minute on a loaded machine.
+    let encoding = EncodingKey::from_ec_pem(
+        b"-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgWTFfCGljY6aw3Hrt
+kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
+950IxEzvw/x5BMEINRMrXLBJhqzO9Bm+d6JbqA21YQmd1Kt4RzLJR1W+
+-----END PRIVATE KEY-----",
     )
     .unwrap();
-    let jwks=json!({"keys":[{"kty":"RSA","kid":"live-test","alg":"RS256","use":"sig",
-        "n":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),"e":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.e().to_bytes_be())}]}).to_string();
+    let jwks = json!({"keys":[{"kty":"EC","crv":"P-256","kid":"live-test","alg":"ES256","use":"sig",
+        "x":"w7JAoU_gJbZJvV-zCOvU9yFJq0FNC_edCMRM78P8eQQ","y":"wQg1EytcsEmGrM70Gb53oluoDbVhCZ3Uq3hHMslHVb4"}]})
+    .to_string();
     let token = |subject: &str| {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        let mut header = Header::new(Algorithm::RS256);
+        let mut header = Header::new(Algorithm::ES256);
         header.kid = Some("live-test".into());
         encode(&header,&json!({"iss":"https://live-fixture.invalid","aud":"live-fixture","sub":subject,"iat":now-1,"nbf":now-1,"exp":now+3600,"roles":["user"]}),&encoding).unwrap()
     };
@@ -2737,7 +2751,7 @@ async fn hundred_subscribers_one_upstream(db: Db, remote: bool) {
         );
         let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
         socket.send(WsMessage::Text(json!({"type":"connection_init","payload":{"authorization":format!("Bearer {token}")}}).to_string().into())).await.unwrap();
-        let ack = tokio::time::timeout(Duration::from_secs(10), socket.next())
+        let ack = tokio::time::timeout(HUNG, socket.next())
             .await
             .unwrap()
             .unwrap()
@@ -2749,7 +2763,7 @@ async fn hundred_subscribers_one_upstream(db: Db, remote: bool) {
         socket
     }
     async fn next(socket: &mut Socket, id: &str, title: &str) -> Value {
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(HUNG, async {
             loop {
                 let message = socket.next().await.unwrap().unwrap();
                 if let WsMessage::Text(text) = message {
@@ -2924,13 +2938,13 @@ async fn hundred_subscribers_one_upstream(db: Db, remote: bool) {
         resumed.send(WsMessage::Text(json!({"id":"legacy-resume","type":"start","payload":{"query":LIVE_SUBSCRIPTION,"extensions":{"distributed":{"resume":{"cursors":first["extensions"]["distributed"]["live"]["cursors"]}}}}}).to_string().into())).await.unwrap();
         let replay = next(&mut resumed, "legacy-resume", "committed-live").await;
         assert_eq!(replay["extensions"]["distributed"]["live"]["reset"], false);
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while delivery.live_counts().0 != 1 || engine.live_producer_count() != 1 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("independent replay handed off and released its origin producer");
+        let producers = || (delivery.live_counts().0, engine.live_producer_count());
+        reaches(
+            "independent replay handed off and released its origin producer",
+            producers,
+            (1, 1),
+        )
+        .await;
         assert!(delivery.live_counts().6 >= 1);
         for (n, socket) in sockets.iter_mut().enumerate() {
             socket
@@ -2943,13 +2957,12 @@ async fn hundred_subscribers_one_upstream(db: Db, remote: bool) {
                 .unwrap();
             let _ = socket.close(None).await;
         }
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while delivery.live_counts().1 != 1 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
+        reaches(
+            "only the resumed client is left",
+            || delivery.live_counts().1,
+            1,
+        )
+        .await;
         assert_eq!(
             engine.live_producer_count(),
             1,
@@ -2964,13 +2977,12 @@ async fn hundred_subscribers_one_upstream(db: Db, remote: bool) {
             .await
             .unwrap();
         let _ = resumed.close(None).await;
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while delivery.live_counts().0 != 0 || engine.live_producer_count() != 0 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("last leave tears down gateway and origin live producers");
+        reaches(
+            "last leave tears down gateway and origin live producers",
+            producers,
+            (0, 0),
+        )
+        .await;
         // A stale client freshness context cannot share: it runs alone and
         // gets the origin's own answer, the one it gets with sharing off.
         let stale = json!({"query":LIVE_SUBSCRIPTION,"extensions":{"gatewayFreshness":{
@@ -2987,7 +2999,7 @@ async fn hundred_subscribers_one_upstream(db: Db, remote: bool) {
                 ))
                 .await
                 .unwrap();
-            let answer = tokio::time::timeout(Duration::from_secs(10), async {
+            let answer = tokio::time::timeout(HUNG, async {
                 loop {
                     if let WsMessage::Text(text) = socket.next().await.unwrap().unwrap() {
                         let value: Value = serde_json::from_str(&text).unwrap();
