@@ -13,6 +13,9 @@ with one harness on any revision. The contract being measured is
   make it smaller.
 - [Application check at `91320f3fa`](e2e-check.md): the JS client and the
   `e2e-ui` application, unmodified, on the incremental live queries.
+- [Comparison with four other systems](comparison/README.md): how Convex, Zero,
+  Hasura and Supabase Realtime keep data live, and one workload for all five.
+  Prepared, not measured yet.
 
 ## The scenario
 
