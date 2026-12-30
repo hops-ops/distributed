@@ -3,25 +3,26 @@
 //   SHOTS='[[outfit, figure, angle, zoom, body, action, frames, light], ...]' \
 //   node tests/vesper-portrait.mjs <out dir> <label>=<kael.glb>,<lyra.glb> ...
 // outfit is a preset of the wardrobe, with slots changed after a plus
-// ("Everyday+coat=4"); body 0 is Kael and 1 Lyra; zoom runs from 0, the whole
+// ("Everyday+coat=4"), and features of the look the same way ("Everyday+hair=6");
+// body 0 is Kael and 1 Lyra; zoom runs from 0, the whole
 // figure, to 1, the face; light is one of the room's three (0, 1, 2).
 // The room refines what holds still: STILL draws are added to each shot, 80 for the
 // finished picture unless said otherwise, 0 for what a player sees while turning it.
 // A swing (action 1 to 3) is a matter of its frames, and never holds still.
-// Needs the renderer built into public/mobpit-renderer.
+// Needs the renderer built into public/mobpit-renderer, or into the folder BUILD names.
 import { createReadStream } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { choose, figures, presets } from '../src/mobpit/outfit.ts';
+import { choose, cutHair, figures, presets } from '../src/mobpit/outfit.ts';
 import { webGpuArgs } from './helpers/webgpu-launch.mjs';
 
 const at = path => fileURLToPath(new URL(path, import.meta.url));
 const [out, ...sets] = process.argv.slice(2);
 const columns = sets.map(set => set.split('=')[0]);
-const build = at('../public/mobpit-renderer');
+const build = process.env.BUILD ?? at('../public/mobpit-renderer');
 const shots = JSON.parse(process.env.SHOTS);
 const size = Number(process.env.SIZE ?? 1200);
 const still = Number(process.env.STILL ?? 80);
@@ -69,16 +70,17 @@ try {
 		return JSON.parse(base.wardrobeCatalog());
 	}, columns);
 	const gears = presets(catalog), builds = figures(catalog);
-	const frame = catalog.features.find(field => field.key === 'frame');
+	const field = key => [...catalog.slots, ...catalog.features].find(field => field.key === key);
 	const labels = [];
 	for (const [n, [spec, figure, angle, zoom, body = 0, action = 0, frames = 4, sky = 0]] of shots.entries()) {
 		const [preset, ...changes] = spec.split('+');
-		let gear = gears[preset];
+		let gear = gears[preset], look = choose(catalog.starters[body], field('frame'), body);
 		for (const change of changes) {
 			const [key, value] = change.split('=');
-			gear = choose(gear, catalog.slots.find(slot => slot.key === key), Number(value));
+			if (key === 'hair') ({ look, gear } = cutHair({ look, gear, physique: 0 }, field(key), catalog, Number(value)));
+			else if (catalog.slots.includes(field(key))) gear = choose(gear, field(key), Number(value));
+			else look = choose(look, field(key), Number(value));
 		}
-		const look = ((catalog.starters[body] & ~(frame.mask << frame.shift)) | (body << frame.shift)) >>> 0;
 		const pictures = await page.evaluate(({ columns, look, gear, angle, zoom, action, frames, sky, physique, size, still }) => columns.map(name => {
 			const { view, room } = window.stages[name];
 			const swing = action >= 1 && action <= 3;
