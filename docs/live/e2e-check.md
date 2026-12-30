@@ -68,3 +68,15 @@ Follow the `browser` job of `.github/workflows/integration-e2e-ui.yaml` and
 the `application` job of `integration-gateway.yaml`. On a shared machine set
 `COMPOSE_PROJECT_NAME`, or the containers land in a project called `docker`;
 the stack needs the ports 5433, 18080, 8791 and 5180.
+
+The two-user check is [`e2e-check/two-users.mjs`](e2e-check/two-users.mjs).
+With the `browser` job's stack running and the browser suite run once (it
+leaves the admin session the script reuses):
+
+```sh
+node docs/live/e2e-check/two-users.mjs
+```
+
+It exits 0 when every check passed and writes each user's frames and
+screenshots to `target/two-users/`. The copy here has its paths changed from
+the one that ran, and was not run again after the move.
