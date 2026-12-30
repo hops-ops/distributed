@@ -261,7 +261,9 @@ pub(super) struct Mixer {
     panes: [Pane; 2],
     wind: f32,
     airflow: f32,
-    stereo: [[f32; 3]; 2],
+    stereo: [[f32; 5]; 2],
+    pressure: [f32; 3],
+    flow_target: [f32; 3],
     step: f32,
     stride: f32,
     foot: f32,
@@ -282,6 +284,8 @@ impl Mixer {
             wind: 0.,
             airflow: 0.,
             stereo: Default::default(),
+            pressure: [0.; 3],
+            flow_target: [0.; 3],
             step: 0.,
             stride: 0.,
             foot: 0.,
@@ -290,7 +294,12 @@ impl Mixer {
     }
     pub fn update(&mut self, frame: &[f32; FRAME_LEN]) {
         self.target = bounded(frame[0], 0., 1.);
-        self.airflow = bounded(frame[1], 0., 1.);
+        self.airflow = bounded(frame[1], 0., 1.5);
+        self.flow_target = [
+            bounded(frame[layout::WING_LOAD], 0., 1.),
+            bounded(frame[layout::PASS_HEIGHT], 0., 1.),
+            bounded(frame[layout::SLIP], -1., 1.),
+        ];
         self.stride = bounded(frame[2], 0., 8.);
         self.rain = bounded(frame[layout::CABIN_RAIN], 0., 1.);
         for (i, motor) in self.motor.iter_mut().enumerate() {
@@ -318,18 +327,32 @@ impl Mixer {
             let cabin = approach(&mut self.cabin, self.target, dt * 11.);
             let air = approach(&mut self.wind, self.airflow, dt * 5.);
             let wet = approach(&mut self.wet, self.rain, dt * 14.);
+            for (pressure, target) in self.pressure.iter_mut().zip(self.flow_target) {
+                approach(pressure, target, dt * 9.);
+            }
+            let [load, low_pass, slip] = self.pressure;
+            let dynamic = air * air;
             for (side, buf) in [l, r].into_iter().enumerate() {
-                let [pass, low, rush] = &mut self.stereo[side];
+                let [pass, low, rush, pulse, hiss] = &mut self.stereo[side];
                 let rand = noise(&mut self.random);
                 let rain = if wet > 0.0001 {
                     self.panes[side].sample(dt, rand, wet, cabin, air)
                 } else {
                     0.
                 };
-                let wind = approach(rush, rand, dt * 2060.);
+                // The air brightens on a dive. Pulling hard buffets the
+                // canopy and the ground reflects a low, broad rush. Give
+                // the windward side of the cabin more of the high band.
+                let wind = approach(rush, rand, dt * (1640. + 680. * air));
                 let deep = approach(low, wind, dt * 313.);
-                let outside =
-                    mix[side] + footstep + (0.051 + air * 0.395) * (wind * 0.55 + deep * 1.76);
+                let flutter = approach(pulse, deep, dt * (86. + 45. * load));
+                let edge = approach(hiss, rand, dt * (3540. + 1570. * air)) - wind;
+                let side_flow = 1. + if side == 0 { -slip } else { slip } * 0.55;
+                let airframe = (0.051 + air * 0.33) * (wind * 0.52 + deep * 1.82)
+                    + dynamic
+                        * (edge * (0.35 + 0.31 * load) * side_flow
+                            + flutter * (load * 2.74 + low_pass * 2.17));
+                let outside = mix[side] + footstep + airframe;
                 let inside = approach(pass, outside, (dt * 4291.).min(1.));
                 let out = outside * (1. - 0.89 * cabin) + inside * 0.54 * cabin + rain;
                 *buf = out / (1. + 0.71 * out.abs());
@@ -341,6 +364,33 @@ impl Mixer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dives_low_passes_and_load_change_the_wind_without_clipping() {
+        for rate in [8000, 48000, 96000] {
+            let energy = |speed, turn, deck, slip| {
+                let mut mixer = Mixer::new(rate);
+                let mut frame = [0.; FRAME_LEN];
+                frame[1] = speed;
+                frame[layout::WING_LOAD] = turn;
+                frame[layout::PASS_HEIGHT] = deck;
+                frame[layout::SLIP] = slip;
+                mixer.update(&frame);
+                let mut l = vec![0.; rate as usize];
+                let mut r = l.clone();
+                mixer.render(&mut l, &mut r);
+                [l, r].map(|v| {
+                    assert!(v.iter().all(|x| x.is_finite() && x.abs() <= 1.));
+                    v[v.len() / 2..].iter().map(|x| x * x).sum::<f32>()
+                })
+            };
+            let level = energy(1., 0., 0., 0.)[0];
+            assert!(energy(1.39, 0., 0., 0.)[0] > level * 1.5);
+            assert!(energy(1., 0., 1., 0.)[0] > level * 1.25);
+            let [left, right] = energy(1.4, 1., 1., 1.);
+            assert!(right > left && left > level);
+        }
+    }
+
     #[test]
     fn rain_on_both_panes_rises_and_fades_without_disturbing_the_motor_clock() {
         for rate in [8000, 48000, 96000] {

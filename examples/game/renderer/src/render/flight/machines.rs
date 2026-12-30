@@ -51,6 +51,11 @@ impl Sample {
     pub fn velocity(self) -> f64 {
         self.velocity.with_y(0.).length()
     }
+    pub fn load(self) -> f64 {
+        let speed = self.velocity.length();
+        let pull = (self.controls.y.abs() * 1.98 + self.controls.x.abs() * 0.24).min(1.);
+        pull * ramp(12., 45., speed)
+    }
     pub fn rpm(self) -> f64 {
         f64::from(self.pilot.rpm) / f64::from(FULL)
     }

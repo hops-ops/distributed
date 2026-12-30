@@ -1,11 +1,14 @@
 //! Shared control record for the separate renderer and sound Wasm modules.
 //! The original 45 weather, thunder, fire and footfall values stay fixed.
 // In airfield mode the control stream is 3 listener values followed by
-// four sources in tail-number order, then local precipitation. The
+// four sources in tail-number order, precipitation and airflow. The
 // airfield shares the normal allocation. No worklet ABI change.
 pub const ENGINE_START: usize = 3;
 pub const ENGINE_WIDTH: usize = 16;
 pub const CABIN_RAIN: usize = ENGINE_START + 4 * ENGINE_WIDTH;
+pub const WING_LOAD: usize = CABIN_RAIN + 1;
+pub const PASS_HEIGHT: usize = WING_LOAD + 1;
+pub const SLIP: usize = PASS_HEIGHT + 1;
 pub const FIRE_END: usize = 40;
 pub const CONTACT_END: usize = FIRE_END + 5;
 // Contact IDs remain exact positive u16 values. The top two bits describe

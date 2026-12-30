@@ -13,8 +13,8 @@ mod atmosphere;
 mod camera;
 mod chart;
 mod machines;
-mod shutter;
 mod sea;
+mod shutter;
 
 use machines::{Aircraft, Sample};
 
@@ -543,7 +543,9 @@ impl World {
     /// Listener state and four spatialized engines. The worklet integrates
     /// pressure, fire order and air turbulence at the actual sample rate.
     pub fn sound(&self, eye: V, right: V, first: bool) -> Vec<f32> {
-        use crate::audio_layout::{CABIN_RAIN, ENGINE_START, ENGINE_WIDTH, FRAME_LEN};
+        use crate::audio_layout::{
+            CABIN_RAIN, ENGINE_START, ENGINE_WIDTH, FRAME_LEN, PASS_HEIGHT, SLIP, WING_LOAD,
+        };
         let mut values = vec![0.; FRAME_LEN];
         let motion = self
             .own
@@ -555,7 +557,24 @@ impl World {
                 * (1. - seat.ride().door() as f32)
         });
         values[CABIN_RAIN] = airfield::Wind::rain(eye.x as f32, -eye.z as f32);
-        values[1] = (motion.length() / 58.).min(1.) as f32;
+        values[1] = (motion.length() / 58.).min(1.5) as f32;
+        if let Some(index) = self.own {
+            let seat = self.fleet[index].pose;
+            if seat.pilot.phase == Phase::Running {
+                let wind =
+                    airfield::Wind::at(seat.at.x as f32, -seat.at.z as f32, seat.at.y as f32);
+                let flow =
+                    motion - V::new(wind.east.into(), wind.up.into(), -f64::from(wind.north));
+                let local = seat.ride().rotation.inverse() * flow;
+                let altitude = seat.at.y - f64::from(seat.deck);
+                // Slipstream over a loaded wing and ground reflections
+                // change independently of the free-running motor voice.
+                values[1] = (flow.length() / 58.).min(1.5) as f32;
+                values[WING_LOAD] = seat.load() as f32;
+                values[PASS_HEIGHT] = (1. - ramp(2., 36., altitude)) as f32;
+                values[SLIP] = (local.z / 12.).clamp(-1., 1.) as f32;
+            }
+        }
         values[2] = if self.own.is_none() {
             self.walker.length() as f32
         } else {
