@@ -219,7 +219,14 @@ and DOM stay at output resolution.
 - Use `track_motion(root)` for each moving subtree. Static geometry gets
   camera velocity from depth. Moving opaque depth writers add mesh velocity
   from the current and previous presented poses. Stable node identity matters.
-  Replace the root when an entity identity changes.
+  Replace the root when an entity identity changes. A skiff and its oars
+  share a tracked root separate from the rider.
+- Use `track_motion_part` for a moving part of an otherwise static indexed
+  mesh. Supply its triangle index range and previous world bounds on every
+  change. Mob Pit uses this for swinging doors and toppling street fixtures.
+  Repeated requests for the same part coalesce before presentation.
+  Unchanged frames incur no motion draw for the part. A motion buffer is
+  retained while the source mesh is resident.
 - Skinning and morph targets use their previous palettes and weights.
   For vertex animation call `register_motion_shader` with the material
   programs and their WGSL `deform(position, normal, uv)` implementation.
@@ -227,9 +234,12 @@ and DOM stay at output resolution.
   sixteen rows of `u.custom`. When a compact material keeps the same
   deformation, call `reuse_motion_shader(&original, &compact)` before
   swapping it in. A different deformation needs its own registration.
-- Call `invalidate_temporal_region` for a changed world region and
-  `reset_temporal` on a discontinuous cut. The renderer also detects
-  jumps, projection changes, target changes and failed frames. Keep state
+- Call `invalidate_temporal_region` for a changed world region. A ray
+  through a demolished wall rejects the old image even when the revealed
+  surface lies beyond the edited box. Nearer surfaces keep their history.
+  Use `reset_temporal` for a discontinuous camera or lighting cut. The
+  renderer also detects jumps, projection changes, target changes and
+  failed frames. Keep state
   changes between submissions separate from the presentation clock.
 - `set_motion_debug(true)` displays velocity. `temporal_stats()` reports
   the resolution, resets, pose matches, geometry and submission counts.

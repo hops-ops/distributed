@@ -343,3 +343,47 @@ test('the Guild Hall tracks the moving door leaves and rejects their exposed int
 	assert.ok(added(sign)[0][0] < added(start)[0][0], detail);
 	assert.ok(moving.green > 10 && moving.red > 10 && broken.red > 10, detail);
 });
+
+test('boarding a skiff adds separate poses for the hull and both oars until dismount',
+	{ timeout: 180_000 }, async () => {
+	const rows = await evaluateRenderer(384, 216, async ({ defaultSeed: seed, roomSize }) => {
+		const { default: init, PitRenderer } = await import('/mobpit_renderer.js');
+		await init();
+		const canvas = document.querySelector('canvas');
+		const r = await PitRenderer.mount(canvas, true, 0, false, undefined, undefined, 'native', 'low');
+		const { device } = canvas.getContext('webgpu').getConfiguration();
+		try {
+			const model = async name => new Uint8Array(await (await fetch('/vesper/' + name + '.glb')).arrayBuffer());
+			r.setAvatars(await model('kael'), await model('lyra'));
+			r.setFocus(seed, 6, 8);
+			r.setFollow(6 * roomSize, 1, 8 * roomSize, 3000);
+			r.setCamera(-Math.PI / 2, 1.13, 8);
+			r.worldMode(0, false, false);
+			r.setDaylight(13, .25, 0, false);
+			const hero = { k: 'rider', kind: 'player', mine: true, avatar: 0, rx: 6, ry: 8,
+				x: 0, y: 0, z: 0, vx: 0, hp: 100, face: 0 };
+			const draw = async travel => {
+				const vy = travel ? 3 : 0;
+				hero.y += vy * .05;
+				r.sync(JSON.stringify([{ ...hero, travel, vy }]), 50);
+				r.render(50);
+				await device.queue.onSubmittedWorkDone();
+				const stats = r.temporalStats();
+				return { boarded: r.skiffStats().length > 0, poses: stats[7], matches: stats[8] };
+			};
+			await draw(0);
+			return [await draw(0), await draw(3), await draw(3), await draw(0)];
+		} finally {
+			r.dispose(); r.free();
+			device.destroy();
+		}
+	}, PIT_WORLD);
+	const count = rows[0].poses;
+	assert.ok(count > 0);
+	assert.deepEqual(rows, [
+		{ boarded: false, poses: count, matches: count },
+		{ boarded: true, poses: count + 3, matches: count },
+		{ boarded: true, poses: count + 3, matches: count + 3 },
+		{ boarded: false, poses: count, matches: count }
+	]);
+});

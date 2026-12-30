@@ -68,7 +68,8 @@ impl GpuApp {
         }
     }
 
-    /// Reject history on surfaces in an edited box for the next presentation.
+    /// Reject history in and behind an edited box for the next presentation.
+    /// Surfaces in front of the box keep their previous samples.
     /// Supply its centre in absolute Y-up coordinates and positive half-extents.
     /// Numerous simultaneous edits fall back to restarting the whole view.
     pub fn invalidate_temporal_region(&mut self, center: Vec3, half: Vec3) {

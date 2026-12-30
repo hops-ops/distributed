@@ -26,6 +26,8 @@ impl GpuApp {
     /// rooms to depth reprojection and register the player or vehicle roots.
     pub fn track_motion(&mut self, root: GpuNode) {
         if let Some(pass) = &mut self.temporal {
+            // A whole-mesh registration supersedes any pending slices.
+            pass.objects.parts.remove(&root);
             pass.objects.roots.insert(root);
         }
     }
