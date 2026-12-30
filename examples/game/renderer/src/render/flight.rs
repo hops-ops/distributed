@@ -13,6 +13,7 @@ mod atmosphere;
 mod camera;
 mod chart;
 mod machines;
+mod shutter;
 mod sea;
 
 use machines::{Aircraft, Sample};
@@ -176,6 +177,7 @@ pub(super) struct World {
     pub(super) dusk: bool,
     evening: f64,
     rig: camera::Rig,
+    shutter: shutter::Shutter,
     cover: Object3D,
     pub(super) rescue: aviation::Rescue,
     seed: u32,
@@ -420,6 +422,7 @@ impl World {
             dusk: false,
             evening: 0.,
             rig: Default::default(),
+            shutter: shutter::Shutter::new(gpu),
             cover: camera::cover(gpu)?,
             rescue: Default::default(),
             seed: 0,
@@ -727,13 +730,15 @@ impl Inner {
             tilt: self.look_pitch,
             reduced: self.clock.reduced,
         };
-        if let Some(field) = &mut self.airfield {
-            field.draw(&mut self.gpu, view, ms)?;
-        }
+        let Some(field) = &mut self.airfield else {
+            return Ok(());
+        };
+        field.draw(&mut self.gpu, view, ms)?;
         let camera = clip::View::new(&self.gpu)?;
-        self.gpu
-            .present_resized(CanvasOutput::Retained)
-            .map_err(error)?;
+        let seat = field.own.map(|id| field.fleet[id].pose);
+        field
+            .shutter
+            .present(&mut self.gpu, &camera, seat, view, ms)?;
         self.record_presentation(camera.projection);
         Ok(())
     }

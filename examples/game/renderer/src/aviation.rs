@@ -355,6 +355,7 @@ var<private> vertex_instance_index:u32;
         )
         .replace("@group(1)", "@group(0)");
         for source in [
+            include_str!("render/flight/shutter.wgsl"),
             include_str!("render/flight/sheet.wgsl"),
             include_str!("render/flight/vapor.wgsl"),
             include_str!("render/flight/scatter.wgsl"),
