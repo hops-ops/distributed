@@ -152,6 +152,7 @@ mod sqlite {
     /// A store in a file, so that it has several connections.
     async fn store() -> (File, crate::SqliteRepository) {
         let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+        std::fs::create_dir_all(&directory).unwrap();
         let file = File(directory.join(format!("review-{}.db", uuid::Uuid::now_v7())));
         let url = format!("sqlite://{}?mode=rwc", file.0.display());
         let store = crate::SqliteRepository::connect_and_migrate(&url)
