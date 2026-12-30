@@ -134,7 +134,6 @@ pub(super) fn compile_filter_expr(
                     binds,
                 );
             }
-            let ph = comparand(inner.dialect, bind, binds);
             let sql_op = match op {
                 CmpOp::Eq => "=",
                 CmpOp::Neq => "<>",
@@ -156,8 +155,12 @@ pub(super) fn compile_filter_expr(
                     "?"
                 }
             };
-            let cast_ph = cast_placeholder(inner.dialect, &col.column_type, &ph);
-            Ok(format!("{col_ref} {sql_op} {cast_ph}"))
+            let compared = match op {
+                CmpOp::HasKey => &ColumnType::Text,
+                _ => &col.column_type,
+            };
+            let rhs = comparand(inner.dialect, compared, bind, binds);
+            Ok(format!("{col_ref} {sql_op} {rhs}"))
         }
         FilterExpr::In {
             column,
@@ -188,7 +191,7 @@ pub(super) fn compile_filter_expr(
             let mut phs = Vec::new();
             for v in values {
                 let bind = operand_to_bind(v, session, &col.column_type)?;
-                phs.push(comparand(inner.dialect, bind, binds));
+                phs.push(comparand(inner.dialect, &col.column_type, bind, binds));
             }
             let op = if *negated { "NOT IN" } else { "IN" };
             Ok(format!("{col_ref} {op} ({})", phs.join(", ")))
@@ -340,8 +343,12 @@ fn client_comparison(
     rhs: &Value,
 ) -> Result<Option<FilterExpr>, CompileError> {
     let name = || column.column_name.clone();
+    let compared = match op {
+        "_has_key" => &ColumnType::Text,
+        _ => &column.column_type,
+    };
     let literal = |value: &Value| -> Result<Operand, CompileError> {
-        Ok(Operand::Lit(value_to_literal(value, &column.column_type)?))
+        Ok(Operand::Lit(value_to_literal(value, compared)?))
     };
     let text = || match rhs {
         Value::String(text) => Ok(text),
@@ -428,23 +435,27 @@ fn compile_text_pattern(
     Ok(sql)
 }
 
-/// The right side of a comparison: a placeholder for `bind`, or `NULL`.
+/// A value compared with one of `column_type`, alone or in a list: a
+/// placeholder for `bind`, or `NULL`.
 ///
 /// A NULL is written into the statement rather than bound. A bound NULL has
 /// to be given some type, and Postgres then rejects it against a column of
-/// any other type instead of answering unknown as SQLite does.
-fn comparand(dialect: SqlDialect, bind: BindValue, binds: &mut Vec<BindValue>) -> String {
+/// any other type instead of answering unknown as SQLite does. A timestamp
+/// and JSON are bound as text, which Postgres compares only after a cast.
+pub(super) fn comparand(
+    dialect: SqlDialect,
+    column_type: &ColumnType,
+    bind: BindValue,
+    binds: &mut Vec<BindValue>,
+) -> String {
     if matches!(bind, BindValue::Null) {
         return "NULL".into();
     }
     binds.push(bind);
-    placeholder(dialect, binds.len())
-}
-
-fn cast_placeholder(dialect: SqlDialect, column_type: &ColumnType, ph: &str) -> String {
+    let ph = placeholder(dialect, binds.len());
     match (dialect, column_type) {
         (SqlDialect::Postgres, ColumnType::Timestamp) => format!("{ph}::timestamptz"),
         (SqlDialect::Postgres, ColumnType::Json) => format!("{ph}::jsonb"),
-        _ => ph.to_string(),
+        _ => ph,
     }
 }

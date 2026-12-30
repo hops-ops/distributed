@@ -223,7 +223,6 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
                 answers: Vec::new(),
                 last: None,
                 next: 0,
-                replayed: false,
                 frames: 0,
             }
         })
@@ -426,8 +425,8 @@ async fn postgres() {
     check("postgres", setup, features, open).await;
 }
 
-// Defects of one-shot and live reads alike that the seeds found. Each is the
-// smallest case; the generator or the model steps around it by name.
+// Defects of one-shot and live reads alike that the seeds found, each as its
+// smallest case.
 
 /// The answer to `document` over a `t0` with `rows` of an id and a `shown`.
 async fn answer(db: Db, shown: ColumnType, rows: Json, document: &str) -> Result<Json, String> {
@@ -455,8 +454,6 @@ async fn answer(db: Db, shown: ColumnType, rows: Json, document: &str) -> Result
 }
 
 #[tokio::test]
-#[ignore = "known defect: SQLite stores a Boolean as 0 or 1, and the engine shows \
-            that number in a field the schema calls Boolean"]
 async fn booleans_are_booleans() {
     let rows = json!([["r0", true]]);
     let shown = answer(
@@ -470,8 +467,6 @@ async fn booleans_are_booleans() {
 }
 
 #[tokio::test]
-#[ignore = "known defect: on SQLite the engine selects hex(column) for a Bytea, \
-            which is '' for NULL, so NULL is shown as empty bytes"]
 async fn null_bytes_are_null() {
     let rows = json!([["r0", null]]);
     let shown = answer(
@@ -486,8 +481,6 @@ async fn null_bytes_are_null() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
-#[ignore = "known defect: _in and _nin on a Timestamptz column omit the ::timestamptz \
-            cast that _eq has, and Postgres rejects the statement"]
 async fn timestamps_compare_with_a_list() {
     let Some(db) = Db::postgres("a list of timestamps").await else {
         return;
@@ -498,8 +491,6 @@ async fn timestamps_compare_with_a_list() {
 }
 
 #[tokio::test]
-#[ignore = "known defect: the live hash gate covers the replay beside the answer, so \
-            a second signal for a commit already shown sends the same answer again"]
 async fn a_repeated_signal_is_silent() {
     let db = Db::sqlite().await;
     let state = State::empty(&causal::SCHEMAS);

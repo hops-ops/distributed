@@ -480,9 +480,7 @@ fn filter(
     let comparison = match rng.below(10) {
         0 | 1 => format!("_eq: {}", operand(rng)),
         2 => format!("_neq: {}", operand(rng)),
-        // Postgres rejects a list of timestamps, a known defect
-        // (`timestamps_compare_with_a_list`).
-        3 | 4 if column.column_type != ColumnType::Timestamp => {
+        3 | 4 => {
             let operator = *rng.pick(&["_in", "_nin"]);
             format!("{operator}: [{}, {}]", operand(rng), operand(rng))
         }

@@ -142,6 +142,8 @@ pub(super) fn value_to_bind(v: &Value, column_type: &ColumnType) -> Result<BindV
 pub(super) fn value_to_literal(v: &Value, column_type: &ColumnType) -> Result<LitValue, String> {
     Ok(match v {
         Value::Null => LitValue::Null,
+        // A scalar is a JSON document as much as a list or an object is.
+        _ if *column_type == ColumnType::Json => LitValue::Json(value_to_json(v)?),
         Value::Boolean(b) => LitValue::Bool(*b),
         Value::Number(n) => match (n.as_i64(), n.as_f64()) {
             (Some(i), _) => LitValue::I64(i),

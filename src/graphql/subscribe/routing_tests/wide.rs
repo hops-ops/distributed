@@ -242,9 +242,7 @@ fn policy(rng: &mut Rng, depth: usize) -> FilterExpr {
         let is_null = rng.below(2) == 0;
         return FilterExpr::IsNull { column, is_null };
     }
-    // `IN` on a `timestamptz` is refused by Postgres
-    // (incidents/postgres-in-list-on-timestamptz-rejected).
-    if column_type != ColumnType::Timestamp && rng.below(4) == 0 {
+    if rng.below(4) == 0 {
         let count = 1 + rng.below(3);
         return FilterExpr::In {
             column,
@@ -431,12 +429,7 @@ async fn published_as_stored(
             let shown = &found[*column];
             let same = match (column_type, row.get(column)) {
                 (_, None) => false,
-                // SQLite shows a NULL blob as "" and a boolean as 0 or 1.
-                (ColumnType::Bytes, Some(RowValue::Null)) => shown.is_null() || shown == "",
                 (_, Some(RowValue::Null)) => shown.is_null(),
-                (ColumnType::Boolean, Some(RowValue::Bool(flag))) => {
-                    *shown == json!(flag) || *shown == json!(u8::from(*flag))
-                }
                 // The spelling of its time may be the writer's or the database's.
                 (ColumnType::Timestamp, Some(RowValue::String(text))) => shown
                     .as_str()
