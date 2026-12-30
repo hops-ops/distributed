@@ -89,6 +89,10 @@ body.ks-field .webgpu-hud { z-index: 24; }
 	background: currentColor;
 	clip-path: polygon(50% 0, 100% 100%, 50% 74%, 0 100%);
 }
+.ks-nav.ks-attitude i {
+	width: 28px; height: 14px;
+	clip-path: polygon(0 56%, 40% 47%, 47% 0, 53% 0, 60% 47%, 100% 56%, 100% 67%, 61% 65%, 55% 87%, 45% 87%, 39% 65%, 0 67%);
+}
 .ks-compass { top: var(--gap); height: 46px; left: 50%; transform: translateX(-50%); width: min(35vw, 430px); text-align: center; overflow: hidden; mask-image: linear-gradient(90deg, transparent, #000 13% 87%, transparent); }
 .ks-tape { position: absolute; left: 50%; top: 7px; }
 .ks-tape i { position: absolute; transform: translateX(-50%); top: 0; padding-top: 12px; font-style: normal; }

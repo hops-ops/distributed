@@ -2,7 +2,7 @@ import { HabitatSound } from '../habitat-sound.ts';
 import type { Instruments } from './state.ts';
 import { padPressed } from '../../shared/input.ts';
 import { arrivals, course, hoverCue, nextDestination, waypoints, type ApronTarget } from './navigation.ts';
-import { bindings, guidance, typeName } from './prompts.ts';
+import { attitudeCue, bindings, guidance, maneuverTips, typeName } from './prompts.ts';
 import { canEngage, type Cruise } from './cruise.ts';
 import { flightFeedback } from './feedback.ts';
 import './flight.css';
@@ -142,6 +142,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 	}
 	const wind = el('.ks-wind');
 	const feedback = flightFeedback();
+	const tip = maneuverTips();
 	let listing = '';
 	let show = true;
 	let next = 0;
@@ -265,12 +266,14 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 					? 'Cruise needs 22 m clearance and a 2.2 km leg'
 					: 'Cruise needs 22 m clearance and a long east–west leg';
 			}
+			const lesson = tip(s, pad, performance.now(), !text && !engaged && !route?.runway && !root.hidden);
+			if (lesson) [key, text] = lesson;
 			prompt.hidden = !text;
 			button.hidden = !key;
 			put(button, key);
 			put(hint, text);
 			progress.style.transform = `scaleX(${s.phase === 0 || s.phase === 2 || s.phase === 3 ? Math.min(1, s.ticks / 12) : 0})`;
-			prompt.classList.toggle('ks-alert', s.phase === 6 || s.cut || s.boundary || text.startsWith('Door blocked') || text.startsWith('Stall') || text === 'Flare' || text === 'Arrest descent');
+			prompt.classList.toggle('ks-alert', s.phase === 6 || s.cut || s.boundary || text.startsWith('Door blocked') || text.startsWith('Stall') || ['Flare', 'Arrest descent', 'Roll upright', 'Pull up'].includes(text));
 			const keyset = [s.slot, s.phase, s.air, s.speed < .42, Math.sign(s.door), s.cut, !!s.damage, pad, available, engaged, atGate, apronTarget].join('-');
 			if (listing !== keyset) {
 				listing = keyset;
@@ -288,7 +291,8 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			}
 			gauges.hidden = compass.hidden = !flying;
 			nav.hidden = true;
-			localizer.hidden = !route?.runway || engaged;
+			localizer.hidden = s.rotating || !route?.runway || engaged;
+			nav.classList.toggle('ks-attitude', s.rotating);
 			nav.classList.toggle('ks-cruise', engaged);
 			hover.hidden = true;
 			if (flying) {
@@ -302,9 +306,17 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 				put(engine, s.cut ? (heli ? 'Free rotor' : 'Prop RPM') : heli ? 'Rotor RPM' : s.rpm < .22 ? 'RPM' : 'Throttle');
 				bar.style.setProperty('--fill', (100 * amount).toFixed(1) + '%');
 				put(power, Math.round(amount * 100) + '%');
-				put(head, digits(s.heading));
-				tape.style.transform = `translateX(${-s.heading * 5}px)`;
-				if (route) {
+				const vertical = s.rotating && Math.abs(s.pitch) >= 1.318;
+				tape.hidden = vertical;
+				put(head, vertical ? Math.round(Math.abs(s.pitch) * 180 / Math.PI) + '°' : digits(s.heading));
+				if (!vertical) tape.style.transform = `translateX(${-s.heading * 5}px)`;
+				if (s.rotating) {
+					nav.hidden = false;
+					navIcon.hidden = vertical;
+					navIcon.style.transform = `rotate(${s.bank}rad)`;
+					put(navTitle, attitudeCue(s));
+				} else if (route) {
+					navIcon.hidden = false;
 					const { site, runway, distance, bearing } = route;
 					nav.hidden = false;
 					if (runway && !engaged) {

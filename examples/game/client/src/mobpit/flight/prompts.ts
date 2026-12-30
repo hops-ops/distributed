@@ -3,6 +3,47 @@ import { approachHint, type Course } from './navigation.ts';
 
 export const typeName = (slot: number) => slot % 2 ? 'K-61' : 'NX 42';
 
+/** One short lesson per airframe on the first safe, powered run.
+ * Keep the advice clear of navigation, approaches and emergencies. */
+export function maneuverTips() {
+	let until = 0;
+	let current = 0;
+	let seen = 0;
+	return (s: Instruments, pad: boolean, now: number, clear: boolean): [string, string] | undefined => {
+		const rotor = s.slot % 2 === 1;
+		const bit = rotor ? 1 : 2;
+		if (s.rotating) seen |= bit;
+		const ready = clear && s.air && s.phase === 3 && !s.boundary && !s.cut && !s.damage &&
+			!s.rotating && s.stall < .08 && s.climb > -1 &&
+			(rotor ? s.height > 75 && s.rpm > .92 &&
+				(s.vx - s.windEast) * Math.cos(s.yaw) + (s.vy - s.windNorth) * Math.sin(s.yaw) > 20
+				: s.height > 23 && s.airspeed > 40 && s.power > .55 && Math.abs(s.pitch) < .21);
+		if (!ready) {
+			current = 0;
+			return;
+		}
+		if (!(seen & bit)) {
+			seen |= bit;
+			current = s.slot;
+			until = now + 4800;
+		}
+		if (s.slot !== current || now > until) return;
+		if (rotor) return [pad ? 'RT + L ↓' : 'W + ↓', 'Hold to flip   ·   Keep lift on'];
+		return [pad ? 'L ↓' : '↓', 'Hold to loop   ·   ← / → to roll'];
+	};
+}
+
+/** On the vertical there is no unique compass heading or bank.
+ * Give the pilot pitch until the wings define a horizon again. */
+export function attitudeCue(s: Instruments) {
+	const pitch = Math.round(s.pitch * 180 / Math.PI);
+	const bank = Math.round(Math.abs(s.bank) * 180 / Math.PI);
+	if (Math.abs(pitch) >= 76) return pitch > 0 ? 'Nose up' : 'Nose down';
+	const wings = bank >= 135 ? 'Inverted' : bank <= 5 ? 'Wings level' :
+		`Bank ${bank}° ${s.bank < 0 ? 'L' : 'R'}`;
+	return `${wings}   ·   Pitch ${pitch > 0 ? '+' : ''}${pitch}°`;
+}
+
 export function guidance(s: Instruments, pad: boolean, route: Course | undefined, hasFlown: boolean): [string, string] {
 	const use = pad ? 'Y' : 'F';
 	const lift = pad ? 'RT' : 'W';
@@ -23,6 +64,14 @@ export function guidance(s: Instruments, pad: boolean, route: Course | undefined
 	if (s.phase === 5) return ['', 'Climbing out'];
 	if (s.phase === 6) return ['', 'Impact   ·   Returning to the field'];
 	if (s.boundary) return ['', 'Airspace limit   ·   Turning inland'];
+	if (s.air && s.rotating) {
+		const bank = Math.abs(s.bank);
+		const low = s.height < Math.max(heli ? 39 : 12, -s.climb * (heli ? 3.2 : 1.93));
+		if (low && bank > 1.23 && Math.abs(s.pitch) < 1.05) {
+			return [pad ? 'L ↔' : '← / →', 'Roll upright'];
+		}
+		if (low && s.climb < -5 && bank < .76) return [heli ? lift : pull, heli ? 'Arrest descent' : 'Pull up'];
+	}
 	if (s.cut) {
 		if (!s.air) {
 			if (s.speed >= .42) return heli ? ['', 'Engine off   ·   Skids sliding'] : [lower, 'Brake to a stop'];
@@ -40,7 +89,12 @@ export function guidance(s: Instruments, pad: boolean, route: Course | undefined
 	}
 	if (heli ? s.rpm < .88 : s.rpm < .22) return ['', heli ? 'Rotors spooling up' : 'Engine starting'];
 	if (s.air) {
+		if (s.rotating && Math.abs(s.bank) > Math.PI / 2) {
+			if (!heli && s.stall > .28) return [lift, 'Stall   ·   Add power and roll upright'];
+			return ['', ''];
+		}
 		if (!heli && (s.airspeed < 14.8 || s.stall > .28)) return [pad ? 'L ↑ + RT' : '↑ + W', 'Stall   ·   Lower nose and add power'];
+		if (s.rotating) return ['', ''];
 		// The collective governor is already reducing the normal descent
 		// rate below ten metres. Warn only if that reduction is late.
 		if (s.height < (heli ? 3.5 : 8) && s.climb < -5.1) return [heli ? lift : pull, heli ? 'Arrest descent' : 'Flare'];

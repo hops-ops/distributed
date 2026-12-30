@@ -5,7 +5,7 @@ import { needsDoorConfirmation, stands, instrumentState, unpackPilot, words } fr
 import { KIND } from '#mobpit';
 import { flightAxes } from '../src/mobpit/flight/controls.ts';
 import { canEngage, cruiseSwitch } from '../src/mobpit/flight/cruise.ts';
-import { bindings, guidance } from '../src/mobpit/flight/prompts.ts';
+import { attitudeCue, bindings, guidance, maneuverTips } from '../src/mobpit/flight/prompts.ts';
 import { impulse } from '../src/mobpit/flight/feedback.ts';
 
 test('a seated pilot has independent pitch, roll and throttle on either aircraft', () => {
@@ -24,6 +24,59 @@ test('a seated pilot has independent pitch, roll and throttle on either aircraft
 	pad.axes = [.04, .06];
 	assert.deepEqual(flightAxes(2, new Set(), pad), { mx: 0, my: 64, pitch: 0, power: .5 });
 	assert.deepEqual(flightAxes(2, new Set(), pad, { x: -.4, y: .2 }), { mx: -51, my: 64, pitch: .2, power: .5 });
+});
+
+test('the airborne timer carries stick travel through a loop without arming the door meter', () => {
+	const instruments = new Uint8Array(12);
+	const data = new DataView(instruments.buffer);
+	data.setInt16(0, Math.round(1.56 * 16384), true);
+	data.setInt16(2, -31416, true);
+	const running = (code, air = 1) => instrumentState({
+		motor: (240 << 24) | (240 << 16) | (code << 8) | 0x32, air, instruments
+	}, new Float64Array(9));
+	for (const code of [16, 128, 240]) {
+		const s = running(code);
+		assert.equal(s.ticks, 0);
+		assert.equal(s.rotating, true);
+		assert.equal(attitudeCue(s), 'Nose up');
+		assert.equal(attitudeCue({ ...s, pitch: -1.56 }), 'Nose down');
+	}
+	assert.equal(running(12, 0).ticks, 12);
+	assert.equal(running(12).rotating, false);
+	assert.equal(running(241).rotating, false);
+	assert.equal(running(16, 0).rotating, false);
+});
+
+test('a short maneuver hint waits for safe clearance, power and a quiet display', () => {
+	const hint = maneuverTips();
+	const cruise = { slot: 2, air: true, phase: 3, height: 47, power: 1, rpm: 1,
+		airspeed: 53, vx: 51, vy: 0, pitch: 0, climb: 0, yaw: 0, windNorth: 0, windEast: -2, stall: 0 };
+	for (const change of [{ power: .3 }, { height: 5 }, { cut: true }, { stall: .15 }, { airspeed: 37 }]) {
+		assert.equal(hint({ ...cruise, ...change }, false, 0, true), undefined);
+	}
+	assert.equal(hint(cruise, false, 0, false), undefined);
+	assert.match(hint(cruise, false, 40, true)[1], /loop.*roll/);
+	assert.equal(hint(cruise, true, 160, true)[0], 'L ↓');
+	assert.equal(hint(cruise, true, 5100, true), undefined);
+	const rotor = { ...cruise, slot: 3, height: 90, airspeed: 23, vx: 21 };
+	assert.equal(hint({ ...rotor, yaw: Math.PI }, true, 6200, true), undefined);
+	assert.equal(hint(rotor, true, 7400, true)[0], 'RT + L ↓');
+	assert.equal(hint(cruise, false, 8800, true), undefined);
+});
+
+test('a low inverted pass offers roll recovery instead of a landing flare', () => {
+	const high = { phase: 3, slot: 2, air: true, rotating: true, pitch: 0, bank: Math.PI,
+		height: 140, airspeed: 48, speed: 43, climb: -14, stall: 0, rpm: 1 };
+	const low = { ...high, height: 7 };
+	assert.deepEqual(guidance(high, false), ['', '']);
+	assert.match(attitudeCue(high), /Inverted/);
+	for (const slot of [1, 2]) {
+		assert.deepEqual(guidance({ ...low, slot }, true), ['L ↔', 'Roll upright']);
+	}
+	assert.deepEqual(guidance({ ...low, bank: 0 }, false), ['↓', 'Pull up']);
+	assert.ok(impulse({ ...high, rotating: false }, high));
+	assert.equal(impulse(high, high), undefined);
+	assert.ok(impulse(high, { ...high, bank: 0, pitch: .18, climb: 1 }));
 });
 
 test('controller contact pulses fire once per step and respond to touchdown speed', () => {

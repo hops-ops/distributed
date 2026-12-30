@@ -20,6 +20,13 @@ export function impulse(from: Instruments, to: Instruments): Pulse | undefined {
 	if (from.air && !to.air) return [126, .19 + .52 * Math.min(1, Math.max(0, -from.climb / 5)), .23];
 	if (!from.air && to.air) return [60, .09, .18];
 	if (!(to.slot % 2) && to.air && to.stall > .14 && from.stall <= .14) return [179, .16, .47];
+	if (!to.rotating || !to.air) return;
+	// A brief load on entering the turn and a second, heavier one
+	// pulling through the bottom of a loop. No buzz at inverted trim.
+	if (!from.rotating) return [112, .11, .26];
+	if (from.climb < 0 && to.climb >= 0 && to.pitch > .06 && Math.abs(to.bank) < .56 && to.airspeed > 38) {
+		return [190, .35, .19];
+	}
 }
 
 export function flightFeedback() {
