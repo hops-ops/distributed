@@ -3,8 +3,13 @@
 use distributed::PostgresRepository;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::Executor;
+use std::time::Duration;
 
 use crate::env as env_support;
+
+/// How long a test waits for a connection. A starved machine makes the wait
+/// longer, never wrong. It is under the 300 s at which nextest kills a test.
+const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(200);
 
 /// A fresh schema of `DATABASE_URL`, dropped (with everything in it) when this
 /// value is dropped — including when the test panics.
@@ -32,6 +37,7 @@ impl PostgresTestSchema {
     pub async fn create(database_url: &str, prefix: &str) -> Result<Self, sqlx::Error> {
         let schema_name = unique_schema_name(prefix);
         let admin_pool = PgPoolOptions::new()
+            .acquire_timeout(ACQUIRE_TIMEOUT)
             .max_connections(1)
             .connect(database_url)
             .await?;
@@ -64,6 +70,7 @@ impl PostgresTestSchema {
     pub async fn repository_unmigrated(&self) -> PostgresRepository {
         PostgresRepository::new(
             PgPoolOptions::new()
+                .acquire_timeout(ACQUIRE_TIMEOUT)
                 .max_connections(crate::POOL_CONNECTIONS)
                 .after_connect({
                     let schema_name = self.schema_name.clone();

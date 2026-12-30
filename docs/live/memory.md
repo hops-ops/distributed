@@ -74,4 +74,5 @@ ping and the connection's maximum lifetime. A credential that expires adds a
 third. Nothing polls. The server pings every `idle_timeout / 3`, 20 seconds by
 default, so a million connections are 50,000 pings written and 50,000 pongs
 read each second. A longer `WebsocketLimits::idle_timeout` lowers that, and
-notices a vanished client later.
+notices a vanished client later. A gateway that shares live reads does the same
+for its clients, every `ProxyLimits::idle_timeout / 3`.

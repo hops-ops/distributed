@@ -43,6 +43,23 @@ upstream loss and incomplete/invalid origin envelopes also require recovery.
 An origin failure frame (an error-only live execution result) carries no evidence
 and is not fanned out; the group's consumers receive `LIVE_RESET_REQUIRED`.
 
+A quiet group stays open however long it is quiet. The gateway pings each client
+and the origin of each shared upstream three times in `ProxyLimits::idle_timeout`
+(60s), as the origin pings the gateway in its `WebsocketLimits::idle_timeout`, and
+gives up a peer that left all three unanswered. So a vanished client leaves its
+group, and an upstream that went silent ends like one that disconnected. Pings
+are counted, not the time since a peer was heard: a process that was itself
+suspended does not blame its peers for it.
+
+What a consumer is told when its shared read ends:
+
+| The upstream | The consumer gets | It should |
+|---|---|---|
+| disconnects, is reset, goes silent, closes or sends an error frame | `error` `LIVE_RESET_REQUIRED` | subscribe again |
+| completes | `complete` | stop: the read is over |
+| cannot be reached when the consumer subscribes | `error` `LIVE_RESET_REQUIRED` | subscribe again |
+| refuses the operation | the origin's answer, then `complete` | show the refusal |
+
 Dropping a consumer releases only its lease. Last leave aborts the actual upstream
 stream, socket and origin change-feed receiver, including a pending origin SQL
 read. An expired credential cannot continue receiving shared frames or own other
