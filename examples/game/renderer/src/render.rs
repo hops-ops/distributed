@@ -2405,7 +2405,8 @@ impl Inner {
                 &gpu,
                 habitats || airfield,
                 around(climate),
-                climate.as_slice()
+                climate.as_slice(),
+                None
             ),
             raptor::Flock::new(&gpu, climate),
             quadruped::Herd::new(&gpu, climate),

@@ -50,8 +50,9 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface{
     var out=receiver_normal;
     if dot(out,out)<1.e-12 {out=n;}
     var fill=vec3(0.);
+    // Without the lamps, what a place sees on the average.
     var around=.02;
-    var open=.02;
+    var open=.015;
     for(var i=0u;i<light_count();i++) {
         let way=u.light_position[i].xyz;
         if light_type(i)==3. {
@@ -60,13 +61,17 @@ fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface{
             let much=dot(n,way);
             if much<=0. {continue;}
             around+=much;
-            open+=much*seen(i32(u.shadow_params[i].x)-1,s.position,out,u.shadow_filters[i].x);
+            let map=i32(u.shadow_params[i].x)-1;
+            let place=spot(map,s.position,out);
+            if place.lit>=0. {open+=much*place.lit; continue;}
+            // Four of them, and each so wide that nobody sees an edge.
+            open+=much*open_around(map,place,.5*u.shadow_filters[i].x,4.);
         }
     }
     let v=open/around;
-    let c=fragment_diffuse.rgb;
+    let c=fragment_diffuse.rgb/vesper_own;
     let share=max(vec3(v),((v*(2.0404*c-.3324)-4.7951*c+.6417)*v+2.7552*c+.6903)*v);
-    // The renderer adds `fill` itself.
-    m.light_map=share*(m.light_map+fill)-fill;
+    // The renderer adds `fill` itself. Nobody scatters it: skin gives back all of it here.
+    m.light_map=share*(m.light_map+fill)/vesper_own-fill;
     return m;
 }

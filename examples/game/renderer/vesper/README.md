@@ -146,8 +146,25 @@ UVs track the rest surface while the rig moves.
 
 A character shades itself. In the pit the sun's two shadow maps do it; in the
 [fitting room](#the-fitting-rooms-light-and-camera) every lamp has a map of its
-own. Under the edge of a shadow skin turns warm, as red light travels furthest
-through flesh; cloth and hair stay grey there.
+own. Cloth and hair stay grey under the edge of a shadow, and skin turns warm.
+
+Light that enters skin comes out a little way off, the red farthest. In the
+fitting room [a pass of its own](../src/render/avatar/scatter.rs) draws the
+light of the lamps on the face and body into their atlas, 1024² texels, with
+the same shadows as everything else, and blurs it there by 0.5, 1.4 and 4 mm.
+The skin reads each color from its own mix of the three instead of the light
+that falls on it. So shadows get a soft red edge, and relief shows in the
+highlights more than in the light. The fill light is as good as the same 4 mm
+further on, and falls on skin as it does on cloth. A lamp that joins the fitting
+room after `Scatter::new` has to be on layer 1 as well, or it does not reach the
+skin. The pass takes 29 MB of textures. The pit and software WebGPU have none:
+there the shader only warms the edge of a shadow on skin.
+
+Close skin has two highlights, one off the pores and a broad one off the skin
+as a whole. The pores are cells in space, in millimetres of the body at rest,
+so no atlas stretches them. They fade before a pixel is too large for them.
+The loader measures how thick the ears are, and a light behind one shines
+through, red.
 
 [Hair](fibre.mjs) combines opaque volume, masked ribbons and individual
 geometric fibers. Both WebGPU views use alpha-to-coverage on the fine
@@ -230,8 +247,9 @@ of silk; **Moonlight** a cold lamp behind 160 cm of cloth and a warm bulb.
   frames, each through another point of the pixel, the lens and the lamps, are
   added up ([`still.rs`](../src/render/fitting/still.rs)). That gives a depth of
   field at f/2, focused on the closer eye, shadows of the real lamps and edges
-  without steps. After that the room only shows the picture until something
-  changes. With reduced motion it begins after 0.3 s.
+  without steps. The light inside skin is drawn again for each of them. After that
+  the room only shows the picture until something changes. With reduced motion it
+  begins after 0.3 s.
 
 A shader that mirrors the key can ask `softbox(place, ray)`, both in world space.
 Times the colour of the key it is what a mirror shows that way: a rectangle with a

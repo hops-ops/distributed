@@ -1,5 +1,6 @@
 //! A private WebGPU stage. Reuse the validated Vesper models and the game's
 //! animation path. The live camera, world, player state and peers are untouched.
+use super::avatar::scatter::Scatter;
 use super::{
     avatar, mesh_from, Arc, BufferAccess, Color, Drawn, GpuApp, GpuBuffer, HtmlCanvasElement,
     JsValue, Light, Material, Matrix4, Mesh, NodeKind, Object3D, PitRenderer, Quaternion,
@@ -119,6 +120,8 @@ pub struct FittingRoom {
     rim: Object3D,
     sky: Vec<Object3D>,
     stage: GpuBuffer,
+    /// Not on software WebGPU.
+    scatter: Option<Scatter>,
     still: still::Still,
     software: bool,
     asked: Option<Asked>,
@@ -182,25 +185,6 @@ impl PitRenderer {
         let mut gpu = GpuApp::mount_with_pixel_limit(canvas, config, Some(1 << 22))
             .await
             .map_err(js)?;
-        let stage = GpuBuffer::zeroed(gpu.renderer(), 64, BufferAccess::Uniform).map_err(js)?;
-        let around = include_str!("stage.wgsl");
-        let mut programs = avatar::Programs::new(&gpu, true, around, &[&stage])
-            .await
-            .map_err(js)?;
-        if software {
-            programs.standard();
-        }
-        let paper = ShaderProgram::with_surface(
-            gpu.renderer(),
-            include_str!("sunlight.wgsl"),
-            around,
-            include_str!("fitting.wgsl"),
-            &[&stage],
-            &[],
-        )
-        .await
-        .map_err(js)?;
-        let still = still::Still::new(&gpu).await.map_err(js)?;
         let key = gpu.sun_node();
         let scene = gpu.scene_mut();
         let mut lamp = || {
@@ -221,6 +205,36 @@ impl PitRenderer {
             node.shadow.map_size = Some(1024);
             node.shadow.far = 14.;
         }
+        let stage = GpuBuffer::zeroed(gpu.renderer(), 64, BufferAccess::Uniform).map_err(js)?;
+        let around = include_str!("stage.wgsl");
+        // Skin: after the lights, before the programs that read it.
+        let scatter = if software {
+            None
+        } else {
+            Some(
+                Scatter::new(&mut gpu, around, &[&stage])
+                    .await
+                    .map_err(js)?,
+            )
+        };
+        let mut programs = avatar::Programs::new(&gpu, true, around, &[&stage], scatter.as_ref())
+            .await
+            .map_err(js)?;
+        if software {
+            programs.standard();
+        }
+        let paper = ShaderProgram::with_surface(
+            gpu.renderer(),
+            include_str!("sunlight.wgsl"),
+            around,
+            include_str!("fitting.wgsl"),
+            &[&stage],
+            &[],
+        )
+        .await
+        .map_err(js)?;
+        let still = still::Still::new(&gpu).await.map_err(js)?;
+        let scene = gpu.scene_mut();
         let mut material = MeshStandardMaterial::default();
         material.properties.color = Color::from_hex(0x6b6b6b);
         material.properties.vertex_program = Some(Arc::new(paper));
@@ -241,6 +255,7 @@ impl PitRenderer {
             rim,
             sky,
             stage,
+            scatter,
             still,
             software,
             asked: None,
@@ -313,7 +328,7 @@ impl FittingRoom {
             row(setup.key.at, (setup.key.at - face).length_squared()),
             row(across, 0.),
             row(along, 0.),
-            [point[0] as f32 * f32::from(!first), 0., 0., 0.],
+            [point[0] as f32, 0., 0., 0.],
         ];
         self.stage
             .write(self.gpu.renderer(), 0, bytemuck::cast_slice(&rows))
@@ -573,6 +588,10 @@ impl FittingRoom {
         scene.look_at(camera, target).map_err(js)?;
         let face = Vector3::new(0., center.y, 0.);
         self.light(sky, frame, face, target, (1.5 * half).min(1.25))?;
+        if let Some(scatter) = &self.scatter {
+            let skin = self.actors[index].skin(self.gpu.scene());
+            scatter.draw(&mut self.gpu, &skin).map_err(js)?;
+        }
         self.still.take(&mut self.gpu).map_err(js)?;
         self.still.show(&mut self.gpu, self.software).map_err(js)
     }
