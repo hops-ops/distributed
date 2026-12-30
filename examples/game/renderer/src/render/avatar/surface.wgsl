@@ -90,6 +90,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     let fres=1.-clamp(dot(m.normal,view),0.,1.);
     let color=fragment_diffuse.rgb;
     if kind==1. || kind==3. {
+        flesh=true;
         var thin=.115;
         var lips=0.;
         if kind==1. {

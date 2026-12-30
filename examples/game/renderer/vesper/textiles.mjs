@@ -56,7 +56,9 @@ function weave(type) {
 			color[4 * k + 2] = light - (twill ? 14 * diagonal : 0);
 			color[4 * k + 3] = 255;
 		}
-	const repeat = twill ? 1.04 : wool ? 5.4 : 8.7;
+	// Threads a metre: a tile of wool holds 44, so 13 tiles lay them 1.7 mm
+	// apart. Any coarser and a shirt across a room reads as sacking.
+	const repeat = twill ? 1.04 : wool ? 13 : 8.7;
 	const maps = {
 		map: texture(type + ' threads', n, n, color, { srgb: true, jpeg: true, repeat }),
 		normalMap: relief(type + ' relief', n, h, twill ? 0.48 : wool ? 0.49 : 0.39, repeat)

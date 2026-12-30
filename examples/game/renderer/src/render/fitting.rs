@@ -64,7 +64,18 @@ impl PitRenderer {
             ..RendererConfig::default()
         };
         let mut gpu = GpuApp::mount(canvas, config).await.map_err(js)?;
-        let mut programs = avatar::Programs::new(&gpu, false, None).await.map_err(js)?;
+        // The key is a softbox, not the sun. An edge of its shadow is never
+        // narrower than a few texels (`seen` in sunlight.wgsl), so texels of
+        // 2.4 mm make it about 7 mm wide, and a collar still meets its neck.
+        let sun = gpu.sun_node();
+        let key = gpu.scene_mut().get_mut(sun).map_err(js)?;
+        key.cast_shadow = true;
+        key.shadow.map_size = Some(1024);
+        key.shadow.extent = 1.25;
+        key.shadow.bias = -0.0002;
+        key.shadow.normal_bias = 0.002;
+        key.shadow.far = 14.;
+        let mut programs = avatar::Programs::new(&gpu, true, None).await.map_err(js)?;
         if self.inner.borrow().arms.software {
             programs.standard();
         }
@@ -98,7 +109,7 @@ impl PitRenderer {
         let turntable = scene.insert(NodeKind::Group);
         let mut actor = |i| {
             models
-                .spawn(scene, turntable, i, false, &programs)
+                .spawn(scene, turntable, i, true, &programs)
                 .map_err(js)
         };
         let actors = [actor(0)?, actor(1)?];
