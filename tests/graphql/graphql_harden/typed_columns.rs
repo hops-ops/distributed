@@ -87,10 +87,14 @@ async fn engine(db: &Db, rows: &[Typed]) -> GraphqlEngine {
 }
 
 pub async fn a_value_is_shown_by_its_type_on_every_read_path(db: Db) {
+    // Long enough for an encoder that breaks lines to break one.
+    let long = vec![0xfb; 100];
+    let base64 = format!("{}+w==", "+/v7".repeat(33));
     let cases = [
         (Some(true), Some(vec![0, 255]), json!([true, "AP8="])),
         (Some(false), Some(Vec::new()), json!([false, ""])),
         (None, None, json!([null, null])),
+        (None, Some(long), json!([null, base64])),
     ];
     let mut rows = Vec::new();
     for (n, (flag, blob, _)) in cases.iter().enumerate() {

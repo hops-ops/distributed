@@ -865,14 +865,6 @@ pub(super) fn record_identity_projection(
             (ColumnType::Integer | ColumnType::UnsignedInteger, SqlDialect::Sqlite) => {
                 format!("CAST({alias}.\"{}\" AS TEXT)", column.column_name)
             }
-            // PostgreSQL's MIME-style base64 encoder inserts line breaks for
-            // long values. Evidence uses canonical RFC 4648 text so the scope
-            // codec can reject ambiguous spellings without rejecting valid
-            // byte primary keys.
-            (ColumnType::Bytes, SqlDialect::Postgres) => format!(
-                "replace(encode({alias}.\"{}\", 'base64'), E'\\n', '')",
-                column.column_name
-            ),
             _ => column_json_expr(dialect, alias, column),
         };
         if matches!(column.column_type, ColumnType::Bytes) && matches!(dialect, SqlDialect::Sqlite)
@@ -907,7 +899,11 @@ pub(super) fn column_json_expr(
     let q = format!("{alias}.\"{}\"", col.column_name);
     match (&col.column_type, dialect) {
         (ColumnType::Timestamp, SqlDialect::Postgres) => format!("{q}::text"),
-        (ColumnType::Bytes, SqlDialect::Postgres) => format!("encode({q}, 'base64')"),
+        // PostgreSQL's MIME-style encoder breaks the lines of a long value;
+        // the scalar, like a causal record key, is canonical RFC 4648 text.
+        (ColumnType::Bytes, SqlDialect::Postgres) => {
+            format!("replace(encode({q}, 'base64'), E'\\n', '')")
+        }
         // The executor makes base64 of it. `hex(NULL)` is the empty string.
         (ColumnType::Bytes, SqlDialect::Sqlite) => {
             format!("CASE WHEN {q} IS NOT NULL THEN hex({q}) END")
