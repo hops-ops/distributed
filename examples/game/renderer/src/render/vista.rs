@@ -136,6 +136,7 @@ impl Vista {
             item.scale.z = -1.;
             item.frustum_culled = false;
             item.cast_shadow = false;
+            item.visible = false;
             item.instance_count = Some(0);
             Ok::<_, String>(id)
         };
@@ -173,10 +174,9 @@ impl Vista {
         };
         let Some((_, Some(sheet))) = &mut self.drawn else {
             for id in nodes {
-                gpu.scene_mut()
-                    .get_mut(id)
-                    .map_err(|e| e.to_string())?
-                    .instance_count = Some(0);
+                let item = gpu.scene_mut().get_mut(id).map_err(|e| e.to_string())?;
+                item.visible = false;
+                item.instance_count = Some(0);
             }
             self.stats = [0; 7];
             return Ok(());
@@ -218,6 +218,7 @@ impl Vista {
                 self.last[level].clone_from(batch);
             }
             let item = gpu.scene_mut().get_mut(id).map_err(|e| e.to_string())?;
+            item.visible = !batch.is_empty();
             item.instance_count = Some(batch.len() as u32);
             item.position = root;
         }

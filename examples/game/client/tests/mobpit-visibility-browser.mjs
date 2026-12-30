@@ -247,16 +247,32 @@ test('rejecting only the optional Kestrel depth pipeline falls back to direct dr
 test('the hillside streams detail within budget, draws a resident base and survives a handoff',
 	{ timeout: 180_000 }, async t => {
 	const page = await canvas(t);
-	const { low, full, high, crossing } = await page.evaluate(async world => {
+	const { low, full, high, crossing, draws } = await page.evaluate(async world => {
 		const glue = await import('/mobpit_renderer.js');
 		await glue.default();
 		const view = await glue.PitRenderer.mount(document.querySelector('canvas'), true);
+		// The two meshlet templates have 40 and 128 triangles. Switching
+		// to the full sheet empties the coarse list, then restores it.
+		const draws = [];
+		const encoder = GPURenderPassEncoder.prototype;
+		const indexed = encoder.drawIndexed;
 		const focus = x => {
 			view.setFocus(world.defaultSeed, x, -7);
 			view.setFollow(x * world.roomSize, 6, -7 * world.roomSize, 2000);
 		};
 		const draw = count => Array.from({ length: count }, () => {
-			view.render(0);
+			const batch = [];
+			draws.push(batch);
+			encoder.drawIndexed = function (...args) {
+				const [indices, instances] = args;
+				if (indices === 3 * 40 || indices === 3 * 128) batch.push([indices, instances]);
+				return indexed.apply(this, args);
+			};
+			try {
+				view.render(0);
+			} finally {
+				encoder.drawIndexed = indexed;
+			}
 			return Array.from(view.visibilityStats());
 		});
 		focus(2);
@@ -271,10 +287,15 @@ test('the hillside streams detail within budget, draws a resident base and survi
 		focus(3);
 		const crossing = draw(5);
 		await view.readback();
-		return { low, full, high, crossing };
+		return { low, full, high, crossing, draws };
 	}, PIT_WORLD);
 	t.diagnostic(JSON.stringify({ low: low[0], full: full.at(-1), high: high[0], crossing: crossing.at(-1) }));
-	for (const [tier, total, visible, fine, resident, uploads, bytes, budget] of [...low, ...full, ...high, ...crossing]) {
+	for (const [i, frame] of [...low, ...full, ...high, ...crossing].entries()) {
+		const [tier, total, visible, fine, resident, uploads, bytes, budget] = frame;
+		for (const [indices, count] of [[3 * 40, visible - fine], [3 * 128, fine]]) {
+			const submitted = draws[i].some(([length, instances]) => length === indices && instances === count);
+			assert.equal(submitted, count > 0, `frame ${i}, expected ${count} instances for ${indices} indices`);
+		}
 		assert.ok(visible > 0 && visible <= total);
 		assert.ok(fine <= visible && fine <= resident);
 		assert.ok(uploads <= resident && bytes <= budget);
