@@ -1,7 +1,7 @@
 import { HabitatSound } from '../habitat-sound.ts';
 import type { Instruments } from './state.ts';
 import { padPressed } from '../../shared/input.ts';
-import { arrivals, course, hoverCue, nextDestination, waypoints } from './navigation.ts';
+import { arrivals, course, hoverCue, nextDestination, waypoints, type ApronTarget } from './navigation.ts';
 import { bindings, guidance, typeName } from './prompts.ts';
 import { canEngage, type Cruise } from './cruise.ts';
 import { flightFeedback } from './feedback.ts';
@@ -154,6 +154,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 	let padNext = false;
 	let padUse = false;
 	let atGate = false;
+	let apronTarget: ApronTarget | undefined;
 	function enterMarket() {
 		if (!market || !atGate || root.hidden) return;
 		atGate = false;
@@ -165,7 +166,10 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 		guide.setAttribute('aria-pressed', String(show));
 	};
 	const cycle = () => {
-		if (!lastSlot) return;
+		if (!lastSlot) {
+			if (apronTarget) apronTarget = apronTarget === 'market' ? 'aircraft' : 'market';
+			return;
+		}
 		selected = true;
 		next = nextDestination(next, lastSlot);
 	};
@@ -211,7 +215,9 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			const left = padPressed(14);
 			if (left && !padDusk && !root.hidden) toggleDusk();
 			padDusk = left;
-			const gate = market ? arrivals(s) : undefined;
+			const gate = market ? arrivals(s, apronTarget) : undefined;
+			apronTarget = gate?.target;
+			const toMarket = gate && apronTarget !== 'aircraft';
 			atGate = !!gate?.enter;
 			const use = padPressed(3);
 			if (use && !padUse) enterMarket();
@@ -227,7 +233,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			if (gate?.enter) {
 				key = pad ? 'Y' : 'F';
 				text = 'Enter Coppercross market';
-			} else if (gate && !s.door) {
+			} else if (toMarket && !s.door) {
 				key = pad ? 'L' : 'WASD';
 				text = 'Walk to the arrivals hall';
 			}
@@ -244,10 +250,11 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			put(hint, text);
 			progress.style.transform = `scaleX(${s.phase === 0 || s.phase === 2 || s.phase === 3 ? Math.min(1, s.ticks / 12) : 0})`;
 			prompt.classList.toggle('ks-alert', s.phase === 6 || s.cut || s.boundary || text.startsWith('Door blocked') || text.startsWith('Stall') || text === 'Flare' || text === 'Arrest descent');
-			const keyset = [s.slot, s.phase, s.air, s.speed < .42, s.door < 0, s.cut, !!s.damage, pad, available, engaged].join('-');
+			const keyset = [s.slot, s.phase, s.air, s.speed < .42, s.door < 0, s.cut, !!s.damage, pad, available, engaged, atGate, apronTarget].join('-');
 			if (listing !== keyset) {
 				listing = keyset;
-				const list = bindings(s, pad);
+				const list = bindings(s, pad, atGate);
+				if (apronTarget) list.push([pad ? '↑' : 'M', toMarket ? 'Find aircraft' : 'Find market']);
 				if (flying) list.push([pad ? '↑' : 'M', 'Destination']);
 				if (available || engaged) list.push([pad ? '→' : 'J', engaged ? 'Disconnect' : 'Cruise']);
 				controls.replaceChildren(...list.map(([shortcut, label]) => {
@@ -323,7 +330,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 					navIcon.style.transform = `rotate(${Math.atan2(fy, fx) - s.bearing}rad)`;
 				}
 			}
-			if (gate) {
+			if (toMarket) {
 				nav.hidden = false;
 				put(navTitle, gate.enter ? 'Coppercross   /   Arrivals' : `Coppercross market   ·   ${Math.round(gate.distance)} m`);
 				navIcon.style.transform = `rotate(${Math.atan2(fy, fx) - gate.bearing}rad)`;

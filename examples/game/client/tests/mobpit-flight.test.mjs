@@ -204,8 +204,27 @@ test('cruise needs a long airborne leg and always yields to the pilot', () => {
 test('the Coppercross gate opens only on foot in front of the terminal', () => {
 	const atDoor = { x: -16320, y: 1712, z: 16, slot: 0, phase: 0, air: false, door: 0 };
 	assert.equal(arrivals(atDoor).enter, true);
+	for (const pad of [false, true]) {
+		const use = bindings(atDoor, pad, true).filter(([key]) => key === (pad ? 'Y' : 'F'));
+		assert.deepEqual(use, [[pad ? 'Y' : 'F', 'Enter market']]);
+	}
 	assert.equal(arrivals({ ...atDoor, x: 8, y: 0 }), undefined);
 	for (const change of [{ slot: 2 }, { phase: 5 }, { door: 1 }, { y: 1723 }, { x: -16316 }, { air: true }, { z: 20 }]) {
 		assert.ok(!arrivals({ ...atDoor, ...change })?.enter);
+	}
+});
+
+test('directions lead from a landed plane to arrivals and back after a market visit', () => {
+	const runway = { slot: 0, phase: 0, x: -16162, y: 1618, z: 16, closest: 2, distance: .5 };
+	const hall = { ...runway, x: -16320, y: 1712, distance: 184 };
+	const inbound = arrivals(runway);
+	assert.equal(inbound.target, 'market');
+	assert.equal(arrivals(hall, inbound.target).target, 'market');
+	const outbound = arrivals(hall);
+	assert.equal(outbound.target, 'aircraft');
+	assert.equal(outbound.enter, true);
+	assert.equal(arrivals(runway, outbound.target).target, 'aircraft');
+	for (const change of [{ closest: 0 }, { distance: 16400 }]) {
+		assert.equal(arrivals({ ...hall, ...change }, outbound.target).target, undefined);
 	}
 });

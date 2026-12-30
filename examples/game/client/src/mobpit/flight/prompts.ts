@@ -60,12 +60,12 @@ export function guidance(s: Instruments, pad: boolean, route: Course | undefined
 	return ['', 'Rotate at 34 kt'];
 }
 
-export function bindings(s: Instruments, pad: boolean): string[][] {
+export function bindings(s: Instruments, pad: boolean, atGate = false): string[][] {
 	const active = s.phase === 2 || s.phase === 3;
 	const heli = !!(s.slot % 2);
 	const keys = (keyboard: string, gamepad: string, action: string) => [pad ? gamepad : keyboard, action];
 	const view = keys('V', 'R3', s.slot ? 'Camera' : 'View');
-	if (!s.slot) return [keys('Drag', 'R', 'Look'), keys('F', 'Y', 'Hold to board'), view];
+	if (!s.slot) return [keys('Drag', 'R', 'Look'), keys('F', 'Y', atGate ? 'Enter market' : 'Hold to board'), view];
 	if (!active) return [];
 	const list = [
 		keys(heli ? 'WASD' : 'W / S', 'L' + (heli ? '' : ' ↕'), heli ? 'Cyclic' : 'Throttle'),

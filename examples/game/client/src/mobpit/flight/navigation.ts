@@ -17,15 +17,21 @@ export const stations = [
 // and the location of both thresholds. A zero denotes a landing pad.
 export const waypoints = stations.map(s => [s.x, s.y, s.elevation, (s.half ?? 0) * (s.north ? -1 : 1)]);
 
+export type ApronTarget = 'market' | 'aircraft';
+
 /** Front of the arrivals hall on the north edge of the apron. A fresh
  * interaction here changes rooms only after the pilot is back on foot. */
-export function arrivals(s: Instruments) {
+export function arrivals(s: Instruments, selected?: ApronTarget) {
 	if (s.slot || s.phase) return;
 	const dx = -16320 - s.x, dy = 1713.5 - s.y;
 	const distance = Math.hypot(dx, dy);
 	if (distance > 840) return;
 	const enter = !s.air && !s.door && Math.abs(dx) < 2.6 && dy > -0.5 && dy < 3.8 && Math.abs(s.z - 16) < .3;
-	return { distance, bearing: Math.atan2(dy, dx), enter };
+	// A pilot coming back through the market needs directions to the
+	// nearest free door. Keep that choice as they walk away from the hall.
+	const target: ApronTarget | undefined = s.closest && s.distance <= 840
+		? selected ?? (enter ? 'aircraft' : 'market') : undefined;
+	return { distance, bearing: Math.atan2(dy, dx), enter, target };
 }
 
 export function nextDestination(index: number, slot: number) {

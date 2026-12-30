@@ -414,8 +414,14 @@ Continue forward, allow room for the flare and descend in a hover.
 
 At Coppercross, come to a stop and climb out. Follow the arrow on foot to
 the arrivals hall across the apron. Press **F** or **Y** at the marked doors
-to enter the live market. You can also board again and fly back. The flight
-scene uses the city's street grid and building generator for its exteriors.
+to enter the live market. To return, open the field controls with **B**
+and select **Airfield**. If a plane or helicopter is still available on
+the field, you return on foot at the hall. Follow the marker back to a
+pilot door. **M** or **D-pad up** switches directions between the market
+and the nearest available aircraft. If the last one has left, you return
+on foot at Kestrel.
+
+The flight scene uses the city's street grid and building generator for its exteriors.
 The market session loads separately with residents, destructible interiors
 and street vehicles. The aircraft stays with the airfield.
 
