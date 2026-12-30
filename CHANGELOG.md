@@ -1,29 +1,57 @@
-# Distributed 5.0.0
+### What's changed in v5.18.1
 
-**Upgrading from v4?** Read the [migration guide](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md)
-before deploying. Keep the Rust framework, the CLI and the JavaScript client
-on the same version.
+* chore(game): walls between rooms that one can break through (#612) (by @patrickleet)
 
-- **Commands and projections.** Typed commands use a shared command ledger.
-  Projections own read model writes. Snapshot projections use source versions
-  to ignore older inputs, and stream-ordered projections stop on an ordering
-  violation.
-- **GraphQL and TypeScript.** Run authorized queries inside an application-owned
-  SQLx transaction. The [query client](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/guides/query-client.md)
-  runs generated queries over HTTP, including during SvelteKit server rendering.
-- **Operations.** Use `distributed projections stopped`, `distributed outbox failed`
-  and `distributed dead-letters list` to investigate delivery failures. A failed
-  outbox row holds later messages in its stream until you requeue or discard it.
-- **Games and leaderboards.** `distributed_game` and `distributed_game_macros`
-  support authoritative multiplayer zones. Leaderboards have moved to
-  `distributed_leaderboard`.
+  * chore(game): walls between rooms that one can break through
 
-## Before upgrading
+  The walls of field stones and of cut blocks between two rooms were the largest
+  things that nothing could break. Each room now has the half of a wall that
+  stands on its own ground as pieces. A side with such a wall is an open side with
+  stones standing in it, so whoever opens a hole walks through it into the next
+  room. A blow that reaches the other half is passed on to the room that owns it,
+  and each room tells its neighbours what is left, also those that sleep.
 
-Plan a broker cutover. The v4 and v5 wire formats cannot share a broker.
-Review [storage migration 0020](https://github.com/hops-ops/distributed/blob/v5.0.0/docs/migrating-to-v5.md#storage)
-before upgrading an existing database. It clears projector receipts and
-releases stopped partitions. Stream-ordered projections that cannot tolerate
-reapplying inputs need a rebuild.
+  Damage to the neighbour's half is saved by side, everything else by the number
+  of a seat as before. Cliffs, cities, caves and the airfield keep their walls.
 
-[Full comparison with v4.12.3](https://github.com/hops-ops/distributed/compare/v4.12.3...v5.0.0)
+  Grass grows up to these walls. What flies out of a blast is a solid that tumbles
+  and no longer a flat flake. The browser tests close sockets that a proxy left
+  open, and the cost test of prediction counts short groups of calls at their
+  fastest, so that a busy machine does not fail it.
+
+  Implements [[tasks/mobpit-room-walls]]
+
+  Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+  * chore(game): walls have the colour of stone on both plain pages
+
+  Refs [[tasks/mobpit-room-walls]]
+
+  Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+  ---------
+
+  Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+
+* perf(game): trim software canopy work and track player delivery through retries (#618) (by @patrickleet)
+
+  * test(game): follow player delivery across soak reconnects
+
+  [[tasks/mobpit-deep-water]]
+
+  * perf(game): simplify software canopy meshes and foliage cutouts
+
+  Experimental checkpoint. The mesh test passes. A software WebGPU visual and timing comparison is still pending.
+
+  [[tasks/mobpit-deep-water]]
+
+  * fix(game): preserve rain interception and stable ivy silhouettes on software WebGPU
+
+  [[tasks/mobpit-deep-water]]
+
+  * fix(game): stagger near-camera foliage along each software-rendered shoot
+
+  [[tasks/mobpit-deep-water]]
+
+
+See full diff: [v5.18.0...v5.18.1](https://github.com/hops-ops/distributed/compare/v5.18.0...v5.18.1)
