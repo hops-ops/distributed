@@ -105,7 +105,9 @@ fn flaky(q:vec3<f32>,pigment:vec3<f32>,near:f32)->Bark{
     for(var k=0;k<8;k++){
         let one=corner+vec3(f32(k&1),f32((k>>1u)&1),f32(k>>2u));
         let r=stone_cell(one,4096.);
-        scales[k]=vec2(.70+.30*r.x+rag*(.6+.8*r.z)-length(p-one-.5-.6*(r-.5)),r.y);
+        // None reaches further than the cells that are looked at.
+        let away=abs(p-one-.5);
+        scales[k]=vec2(min(.70+.30*r.x+rag*(.6+.8*r.z)-length(p-one-.5-.6*(r-.5)),1.-max(away.x,max(away.y,away.z))),r.y);
         if scales[k].x>0. && r.y>top.y {top=scales[k];}
     }
     var gap=1.;
