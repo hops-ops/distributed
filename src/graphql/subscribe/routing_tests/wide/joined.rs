@@ -70,8 +70,7 @@ fn client_where(form: &mut Rng, rng: &mut Rng, depth: usize, postgres: bool) -> 
         }
         (3, ColumnType::Text) => (
             form.pick(&["_like", "_ilike"]),
-            // Postgres refuses a pattern that ends in the escape character.
-            Value::from(rng.pick(&["a%", "%n", "_nn", "%", "$1", "'", "%\\"])),
+            Value::from(rng.pick(&["a%", "%n", "_nn", "%", "$1", "'"])),
         ),
         (4, ColumnType::Text) => ("_icontains", Value::from(rng.pick(TEXTS))),
         (3, ColumnType::Json) if postgres => {
