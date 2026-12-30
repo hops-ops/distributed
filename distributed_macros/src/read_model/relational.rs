@@ -9,8 +9,8 @@ use crate::shared::{
 use super::attrs::{foreign_key_tokens, FieldAttrs, RelationshipKindAttr, StructAttrs};
 use super::types::{
     box_inner_type, bytes_row_value_tokens, column_type_tokens, default_storage_name,
-    effect_model_wire_tokens, json_type_tokens, option_inner_type, option_string_tokens,
-    vec_inner_type,
+    effect_model_wire_tokens, is_json_column, json_type_tokens, option_inner_type,
+    option_string_tokens, vec_inner_type,
 };
 
 pub(super) fn expand_relational_read_model(
@@ -197,54 +197,24 @@ pub(super) fn expand_relational_read_model(
             }
         });
 
-        if attrs.text {
-            row_inserts.push(quote! {
-                row.insert(
-                    #column_name,
-                    #framework::table::RowValue::from_text_serde(
-                        &self.#ident,
-                        #nullable,
-                        #column_name,
-                    )?,
-                );
-            });
-        } else if let Some(value) = bytes_row_value_tokens(&field.ty, quote! { self.#ident }) {
-            row_inserts.push(quote! {
-                row.insert(#column_name, #value);
-            });
+        let value = quote! { self.#ident };
+        let row_value = if is_json_column(&field.ty, attrs.jsonb, attrs.text) {
+            quote! { #framework::table::RowValue::from_json_serde(&#value)? }
+        } else if attrs.text {
+            quote! {
+                #framework::table::RowValue::from_text_serde(&#value, #nullable, #column_name)?
+            }
         } else {
-            row_inserts.push(quote! {
-                row.insert_serde(#column_name, &self.#ident)?;
-            });
-        }
+            bytes_row_value_tokens(&field.ty, value.clone())
+                .unwrap_or_else(|| quote! { #framework::table::RowValue::from_serde(&#value)? })
+        };
+        row_inserts.push(quote! { row.insert(#column_name, #row_value); });
         row_fields.push(quote! {
             #ident: row.get_serde(#column_name)?
         });
 
         if primary_key {
-            if attrs.text {
-                key_inserts.push(quote! {
-                    key.values.insert(
-                        #column_name.to_string(),
-                        #framework::table::RowValue::from_text_serde(
-                            &self.#ident,
-                            #nullable,
-                            #column_name,
-                        )?,
-                    );
-                });
-            } else if let Some(value) = bytes_row_value_tokens(&field.ty, quote! { self.#ident }) {
-                key_inserts.push(quote! {
-                    key.values.insert(#column_name.to_string(), #value);
-                });
-            } else {
-                key_inserts.push(quote! {
-                    key.values.insert(
-                        #column_name.to_string(),
-                        #framework::table::RowValue::from_serde(&self.#ident)?,
-                    );
-                });
-            }
+            key_inserts.push(quote! { key.insert(#column_name, #row_value); });
         }
 
         if attrs.indexed || attrs.unique {
