@@ -72,6 +72,12 @@ fn stations(s: MoveState, face: f32, heel: f32) -> [Point; 3] {
     ]
 }
 
+// Only a roof can be passed underneath. Limiting the height of the
+// entire query would let a paw enter the high end of a solid ramp.
+fn paw_step(ground: &Colliders, next: Point, z: f32) -> Option<f32> {
+    rooms::floor_from(ground, next, z).filter(|&floor| floor <= z + 0.34 && z - floor <= 0.78)
+}
+
 impl Field<'_> {
     /// Sweep in increments smaller than the smallest paw capsule. The room
     /// bed includes stairs and ramps, whereas the ray world adds walls,
@@ -83,27 +89,24 @@ impl Field<'_> {
         let pieces = (distance(from, to) / 0.15).ceil() as u32;
         for i in 1..=pieces {
             let next = toward(from, to, i as f32 / pieces as f32);
-            let Some(floor) = ground.ground_below(next, z + 0.34, GROUND_MASK | rooms::LAYER_SOIL)
-            else {
+            let Some(floor) = paw_step(ground, next, z) else {
                 break;
             };
-            if z - floor.height > 0.78
-                || self.solids.stops(
-                    prev,
-                    next,
-                    size.radius,
-                    [z + size.height * 0.24, z + size.height],
-                    rooms::LAYER_SOLID | rooms::STREET_SOLIDS,
-                )
-                || self
-                    .movement
-                    .tread_at(prev, next, size.radius, z, size.height)
-                    != next
+            if self.solids.stops(
+                prev,
+                next,
+                size.radius,
+                [z + size.height * 0.24, z + size.height],
+                rooms::LAYER_SOLID | rooms::STREET_SOLIDS,
+            ) || self
+                .movement
+                .tread_at(prev, next, size.radius, z, size.height)
+                != next
             {
                 break;
             }
             prev = next;
-            z = floor.height;
+            z = floor;
         }
         prev
     }
@@ -445,4 +448,22 @@ impl Trail {
         }
         self.gap(m) < 0.02
     }
+}
+
+#[test]
+fn paws_can_pass_under_a_roof_but_not_under_a_ramp() {
+    use distributed_game::collide::{Collider, Uphill};
+
+    let mut ground = Colliders::new()
+        .with(Collider::aabb([-5., -2.], [5., 2.], 0.).on_layers(rooms::LAYER_FLOOR))
+        .with(Collider::ramp([-4., -1.], [0., 1.], 2., Uphill::PosX).on_layers(rooms::LAYER_RAMP));
+    ground.push_with_base(
+        Collider::aabb([1., -1.], [4., 1.], 2.8).on_layers(rooms::LAYER_SOIL),
+        2.3,
+    );
+    assert_eq!(paw_step(&ground, [-0.1, 0.], 0.), None);
+    assert!((paw_step(&ground, [-3.5, 0.], 0.).unwrap() - 0.25).abs() < 1e-6);
+    assert_eq!(paw_step(&ground, [2., 0.], 0.), Some(0.));
+    assert_eq!(paw_step(&ground, [2., 0.], 2.7), Some(2.8));
+    assert_eq!(paw_step(&ground, [4.1, 0.], 2.8), None);
 }

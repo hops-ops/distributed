@@ -3,7 +3,7 @@
 //! the actual terrain decide what a vehicle can touch or drive over.
 use super::super::{
     drainage::REEF_FLOOR, DOOR_HALF, GRAVITY, GROUND_MASK, LAYER_FIXTURE, LAYER_SOIL, STEP_UP,
-    WALL_HEIGHT,
+    TERRAIN_CELL, WALL_HEIGHT,
 };
 use super::*;
 
@@ -404,6 +404,64 @@ impl RoomMovement {
         })
     }
 
+    // The index has already found a roof in reach. Measure the distance
+    // to the union of its slabs so sliding past a joint isn't a new hit.
+    fn soil_contact(
+        &self,
+        from: [f32; 2],
+        to: [f32; 2],
+        radius: f32,
+        span: [f32; 2],
+        parked: bool,
+    ) -> Option<Contact> {
+        let bed = self.ground.terrain()?.samples();
+        let cells = |v: f32| {
+            let index = |x: f32| (x / TERRAIN_CELL).floor() as i32;
+            index(v - radius)..=index(v + radius)
+        };
+        let closest = |[x, y]: [f32; 2]| {
+            let mut distance = radius * radius;
+            let mut face = None;
+            for j in cells(y) {
+                for i in cells(x) {
+                    let corner = [i, j].map(|k| k as f32 * TERRAIN_CELL);
+                    let Some(roof) = self.excavation.roof_at(bed, corner) else {
+                        continue;
+                    };
+                    if roof.base >= span[1] || roof.top <= span[0] {
+                        continue;
+                    }
+                    let [a, b] = roof.corner;
+                    let cx = x.clamp(a, a + TERRAIN_CELL);
+                    let cy = y.clamp(b, b + TERRAIN_CELL);
+                    let d2 = (x - cx).powi(2) + (y - cy).powi(2);
+                    if d2 < distance {
+                        distance = d2;
+                        face = Some([cx, cy, roof.base.max(span[0])]);
+                    }
+                }
+            }
+            (distance, face)
+        };
+        let (distance, face) = closest(to);
+        let at = face?;
+        let (before, prior) = closest(from);
+        if !parked && distance >= before {
+            return None;
+        }
+        let normal = if distance > 0. {
+            unit([to[0] - at[0], to[1] - at[1]])
+        } else {
+            let edge = prior.unwrap_or(at);
+            unit([from[0] - edge[0], from[1] - edge[1]])
+        };
+        Some(Contact {
+            obstacle: Obstacle::Solid,
+            normal,
+            at,
+        })
+    }
+
     pub(super) fn road_contact(
         &self,
         from: Vehicle,
@@ -492,15 +550,10 @@ impl RoomMovement {
                     return Some(hit);
                 }
             }
-            if self.excavation.has_gallery()
-                && (self.ground.stops([a, b], p, s.width, span, LAYER_SOIL)
-                    || (from == v && self.ground.overlaps(p, s.width, span, LAYER_SOIL)))
-            {
-                return Some(Contact {
-                    obstacle: Obstacle::Solid,
-                    normal: unit([a - x, b - y]),
-                    at: [x, y, v.z + 0.57],
-                });
+            if self.excavation.has_gallery() && self.ground.overlaps(p, s.width, span, LAYER_SOIL) {
+                if let Some(hit) = self.soil_contact([a, b], p, s.width, span, from == v) {
+                    return Some(hit);
+                }
             }
             if self.ground.stops([a, b], p, s.width, span, LAYER_PIECE)
                 || (from == v && self.ground.overlaps(p, s.width, span, LAYER_PIECE))
@@ -600,5 +653,56 @@ impl RoomMovement {
         let bytes = self.parking.pack();
         self.restore_parking(&bytes);
         true
+    }
+}
+
+#[test]
+fn glancing_rock_contact_keeps_speed_along_the_face() {
+    let mut room = RoomMovement::new(PitRoomContext {
+        seed: crate::mobpit::DEFAULT_SEED,
+        x: 4,
+        y: 0,
+    });
+    let bore = room
+        .plan_bore([4.5, 4.5, 0.], [-1., 0., 0.], false, &room.colliders())
+        .unwrap();
+    room.set_cuts(bore.cuts);
+    // The east lip of the retained road is at x = -0.5. A tall truck
+    // sideswipes it while travelling across several half-metre joints.
+    let chassis = Kind::Truck.chassis();
+    let truck = Vehicle {
+        drive: Drive::new(2, FRAC_PI_2, 0.),
+        x: -0.5 + chassis.width + 0.01,
+        y: 4.5,
+        z: -2.8,
+        dents: 0,
+        locals: 0,
+        taxi: None,
+    };
+    let next = PitState {
+        drive: truck.drive.0,
+        x: truck.x - 0.6 * DT,
+        y: truck.y + 10. * DT,
+        z: truck.z,
+        vx: -0.6,
+        vy: 10.,
+        ..PitState::default()
+    };
+    let touch = room.sweep(truck, next, None).unwrap();
+    assert_eq!(touch.obstacle, Obstacle::Solid);
+    assert_eq!(touch.at[0], -0.5);
+    assert!((touch.impact(next).speed - 0.6).abs() < 1e-5);
+    let rebound = touch.rebound(truck, next);
+    assert!(rebound.vx.abs() < 1e-5 && rebound.vy > 9.8);
+
+    let inside = Vehicle { x: next.x, ..truck };
+    assert!(room.road_contact(inside, inside, chassis, None).is_some());
+    for dx in [0., 0.025] {
+        let slide = Vehicle {
+            x: inside.x + dx,
+            y: next.y,
+            ..inside
+        };
+        assert!(room.road_contact(inside, slide, chassis, None).is_none());
     }
 }
