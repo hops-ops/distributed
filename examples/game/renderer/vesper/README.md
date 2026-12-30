@@ -109,8 +109,8 @@ cloth. Buttons and buckles stay as they are. The set is again one
 `albedo.jpg` with the dye divided out: linear 0.5 leaves the dye alone and
 paler is wear. It holds nothing finer than a few millimetres, which is as
 much as the footage resolves. The [cloth shader](../src/render/avatar/cloth.wgsl)
-adds what is finer when the camera is near: slubs, thread, and the white
-cotton on rubbed edges and roped seams. The dye stays in the vertex
+adds what is finer when the camera is near: unevenly spun warp, thread, and
+the white cotton on rubbed edges and roped seams. The dye stays in the vertex
 colours and the weave in its tile, so every colour of the garment wears the
 same photograph. In the garment's own dye (the first choice in the creator,
 `SHELL_BASE` in [`wardrobe.rs`](../src/wardrobe.rs)) the photograph's hues
@@ -146,7 +146,9 @@ sews its own jacket over the mesh's.
 rubbing lets white cotton through. So the bake reads how blue each pixel is
 and ignores how bright it is, and the footage's folds and lamps, which would
 look like stains on a moving arm, stay out. Pixels in deep shade count for
-little, and cloth that no view saw well stays plain. For any other cloth,
+little, and cloth that no view saw well stays plain. A median over 50 mm of
+cloth then takes out the painted seams, which the mesh and the shader draw,
+and leaves the fade that runs on across them. For any other cloth,
 `--bare 50` takes the median as the dye, and `--grey` keeps the lightness
 alone, for a garment with no dye of its own.
 
@@ -178,6 +180,14 @@ drawn on it, so whatever is sewn on follows the folds:
   collar stays with the shoulders when the head turns, and the bottom of the
   armhole with the ribs when an arm moves.
 
+Its sleeves fold with the arms, in the [cloth shader](../src/render/avatar/cloth.wgsl)
+(`vesper_folds`): at the elbow as it bends, down from the shoulder point while
+the arm hangs, and at the armpit when it lifts. `Travel::sleeves` reads the
+joints once a frame. The folds are relief and the shade in it, and an armpit is
+dark only while the arm hangs. The outline does not move. Folds stay where they
+are in the cloth and deepen with the joint, so nothing pops. They fade where a
+pixel covers 10 to 20 mm, which is 10 to 20 m away on a 900-pixel screen.
+
 One mesh in one cloth holds all of it, thinned to 21,000 triangles. Both
 models get theirs from the same code: seams are placed by the wearer's own
 shoulders, neck and hips.
@@ -191,8 +201,10 @@ uses the game lights for corneal reflections, adjusts pupil size to the sky
 and approximates light through thin skin. Skin tone affects diffuse color
 separately from surface reflections.
 [Textiles](textiles.mjs) give jersey, twill and wool distinct weaves, with
-threads 1.2 to 1.7 mm apart: seen in a portrait, gone from across a room. Extra
-UVs track the rest surface while the rig moves.
+threads 1.2 to 1.7 mm apart: seen in a portrait, gone from across a room. Denim
+is woven thread by thread, dyed warp over white weft, 62 by 44 to an inch. Its
+ribs rise to the right, 1.3 mm apart, on mirrored panels too. Extra UVs track
+the rest surface while the rig moves.
 
 A character shades itself. In the pit the sun's two shadow maps do it; in the
 [fitting room](#the-fitting-rooms-light-and-camera) every lamp has a map of its
