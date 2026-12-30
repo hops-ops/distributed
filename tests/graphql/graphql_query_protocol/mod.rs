@@ -361,9 +361,10 @@ fn assert_opaque_token(token: &Value, purpose: &str) {
     }
 }
 
-/// How long to wait for an event before calling it lost. No assertion is about
-/// time: a starved machine makes a wait longer, never wrong. It is under the
-/// 300 s at which nextest kills a test, so a hang still says what it waited for.
+/// How long to wait for an event before calling it lost. A starved machine makes
+/// a wait longer, never wrong. Engines and gateways get it as their own time
+/// limits where those would end a wait first. It is under the 300 s at which
+/// nextest kills a test, so a hang still says what it waited for.
 const HUNG: Duration = Duration::from_secs(200);
 
 /// Wait until `read` gives `expected`, for counters, which signal no change.
@@ -375,6 +376,14 @@ async fn reaches<T: PartialEq + std::fmt::Debug>(what: &str, read: impl Fn() -> 
     })
     .await;
     assert_eq!(read(), expected, "{what}");
+}
+
+/// Options of a gateway whose requests may take as long as the test waits.
+fn patient_gateway() -> distributed::gateway::native::NativeOptions {
+    let mut options = distributed::gateway::native::NativeOptions::new("http://public.invalid");
+    options.limits.response_header_timeout = HUNG;
+    options.limits.read_timeout = HUNG;
+    options
 }
 
 async fn next_wire_frame(stream: &mut BoxStream<'static, async_graphql::Response>) -> Value {
@@ -2179,6 +2188,7 @@ pub async fn hundred_reads_one_execution_with_cache_disabled(db: Db) {
             .model::<CausalQueryView>(ModelPermissions::new().grant("user", read().all_columns()))
             .client_projectors([projector()])
             .gateway_versions(store.clone())
+            .statement_timeout(HUNG)
             .build()
             .unwrap(),
     );
@@ -2252,7 +2262,7 @@ pub async fn hundred_reads_one_execution_with_cache_disabled(db: Db) {
     .unwrap();
     let router = NativeGateway::new(
         config,
-        NativeOptions::new("http://public.invalid"),
+        patient_gateway(),
         [(
             "api".into(),
             NativeBinding::GraphqlWithDelivery(
@@ -2298,11 +2308,13 @@ pub async fn hundred_reads_one_execution_with_cache_disabled(db: Db) {
             (groups, consumers),
         )
     };
+    // Ten at a time: each admission queues for the origin's one SQLite
+    // connection, and the pool refuses whoever waits 30 s for it.
     let mut consumers = Vec::new();
-    for _ in 0..100 {
-        consumers.push(spawn(None));
+    while consumers.len() < 100 {
+        consumers.extend((0..10).map(|_| spawn(None)));
+        wait(1, consumers.len()).await;
     }
-    wait(1, 100).await;
     assert_eq!(store.metrics().validations, 100);
     assert_eq!(store.metrics().result_executions, 0);
     gate.add_permits(1);
@@ -2469,7 +2481,7 @@ pub async fn native_delivery_runs_alone_whenever_it_cannot_share(db: Db) {
         };
         NativeGateway::new(
             config,
-            NativeOptions::new("http://public.invalid"),
+            patient_gateway(),
             [("api".into(), binding)],
             NativeAuth::anonymous(),
         )
@@ -2630,6 +2642,7 @@ pub async fn hundred_origin_subscribers_share_one_execution_per_change(db: Db) {
         .client_projectors([projector()])
         .change_stream(fixture.repository.read_model_changes())
         .gateway_versions(versions.clone())
+        .statement_timeout(HUNG)
         .build()
         .unwrap();
     let mut streams = (0..100)
@@ -2810,6 +2823,7 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
                 .client_projectors([projector()])
                 .change_stream(fixture.repository.read_model_changes())
                 .gateway_versions(versions.clone())
+                .statement_timeout(HUNG)
                 .build()
                 .unwrap(),
         );
@@ -2857,7 +2871,7 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         let gateway = serve(
             NativeGateway::new(
                 config,
-                NativeOptions::new("http://public.invalid"),
+                patient_gateway(),
                 [(
                     "api".into(),
                     NativeBinding::GraphqlWithDelivery(binding, delivery.clone()),
@@ -2876,6 +2890,10 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         .await;
         for (n, socket) in sockets.iter_mut().enumerate() {
             socket.send(WsMessage::Text(json!({"id":format!("consumer-{n}"),"type":"subscribe","payload":{"query":LIVE_SUBSCRIPTION}}).to_string().into())).await.unwrap();
+            // Ten at a time, as in `hundred_reads_one_execution_with_cache_disabled`.
+            if n % 10 == 9 {
+                reaches("consumers admitted", || delivery.live_counts().1, n + 1).await;
+            }
         }
         let mut first = None;
         for (n, socket) in sockets.iter_mut().enumerate() {
