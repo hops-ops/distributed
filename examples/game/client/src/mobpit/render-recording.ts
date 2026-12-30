@@ -21,7 +21,7 @@ const calls = {
 	pitStepEarth: 'Iiiu', observeEarth: 'Iiiu', observeLife: 's', observePieces: 's',
 	burn: 'iinnnnnn', blast: 'iinnnn', shake: 'nnn',
 	setRange: 'nB', setFirearm: 's', sync: 'sn', effects: 's',
-	spareShaders: '', prepareMore: '',
+	spareShaders: '', prepareMore: '', setCompanionReady: 'B',
 	setFrameBudgets: 'tttt', setQuality: 't', setGeometryBudget: 't', setLightBudget: 'I', setLightMode: 'B', setDetailShadows: 'b'
 } as const;
 
@@ -60,6 +60,7 @@ export type RenderRecording = CaptureOptions & {
 
 type CameraSource = {
 	captureCamera(): Float64Array;
+	companionReady?(): number | undefined;
 	render(ms: number): void;
 };
 
@@ -227,6 +228,7 @@ export function captureView(view: CameraSource, options: CaptureOptions, canvas:
 	let bytes = encoder.encode(JSON.stringify(recording)).length + 24;
 	let pending: Call[] = [];
 	let syncCameras: number[][] = [];
+	let ready: number | undefined;
 	let version = '';
 	let reason: string | undefined;
 	const undo: (() => void)[] = [];
@@ -245,7 +247,14 @@ export function captureView(view: CameraSource, options: CaptureOptions, canvas:
 		const saved = Object.getOwnPropertyDescriptor(view, name);
 		const wrapper = (...args: unknown[]) => {
 			const before = name === 'sync' ? Array.from(view.captureCamera()) : undefined;
+			// A close companion mesh may still be on a worker at pose sync.
+			// Only persist changes, never the worker payload or its clock.
+			const mask = before ? view.companionReady?.() : undefined;
 			const result = invoke.apply(view, args);
+			if (mask !== undefined && mask !== ready && !reason) {
+				pending.push(['setCompanionReady', mask]);
+				ready = mask;
+			}
 			if (pending.length >= maxCommands) stop('Command limit reached');
 			else if (!reason) {
 				try {

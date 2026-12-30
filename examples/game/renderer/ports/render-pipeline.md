@@ -99,7 +99,8 @@ exposes motion and stage settings independently of gameplay controls.
 The [recording format](../../client/src/mobpit/render-recording.ts) stores
 a bounded sequence of renderer calls, content versions, camera and lens
 state at pose and draw time, display size changes, predicted poses, room
-edits, compact shader selection and wardrobe readiness. It records
+edits, compact shader selection, wardrobe readiness and which close
+companion meshes were ready at each pose update. It records
 authoritative soil updates separately from mesh changes. For example,
 a slam can use the new ground height before the mesh arrives. A restart
 clears those samples. Earlier takes use the mesh update for both. The viewer

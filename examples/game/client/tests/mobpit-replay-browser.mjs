@@ -80,6 +80,13 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 			await page.screenshot({ path: join(output, 'live-meadow.png') });
 			await page.locator('.render-inspector summary').click();
 		}
+		// A worker can deliver a close mesh between submissions. Record
+		// the first sync allowed to use it, independently of playback speed.
+		const dog = 1 << (3 - 1);
+		if (!software) {
+			await page.evaluate(() => window.mobpit.renderer.prepareCompanion(3));
+			await page.waitForFunction(bit => !!(window.mobpit.renderer.companionReady() & bit), dog);
+		}
 		// Change the aspect ratio and wait for a submitted frame. The
 		// replay must keep odd dimensions even on a different display density.
 		await page.setViewportSize({ width: 919, height: 561 });
@@ -97,6 +104,10 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		if (software) assert.equal(result.film[3], 0);
 		const take = recordingFromJson(data.toString());
 		assert.ok(take.frames.length >= result.capture.frames && take.avatars !== undefined);
+		if (!software) {
+			const masks = take.frames.flatMap(f => f.commands.filter(c => c[0] === 'setCompanionReady').map(c => c[1]));
+			assert.ok(masks.length > 1 && !(masks[0] & dog) && masks.at(-1) & dog);
+		}
 		const names = new Set(take.frames.flatMap(frame => frame.commands.map(command => command[0])));
 		for (const name of ['setFocus', 'setFollow', 'setGrass', 'pitStepEarth', 'sync']) assert.ok(names.has(name), name);
 		assert.doesNotMatch(data.toString(), /"(?:(?:access|refresh)[_-]?)?token"|"ticket"|"authorization"|bearer /i);

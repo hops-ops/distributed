@@ -61,6 +61,39 @@ test('presentation capture freezes typed inputs and preserves event order across
 	]);
 });
 
+test('companion detail follows worker readiness at each pose sync', t => {
+	Object.defineProperty(globalThis, 'window', { value: { devicePixelRatio: 1 }, configurable: true });
+	t.after(() => Reflect.deleteProperty(globalThis, 'window'));
+	let available = 0;
+	const view = {
+		captureCamera: () => new Float64Array([0, 0, 8, 0, 0, 0, 0, 0]),
+		companionReady: () => available,
+		sync: () => {},
+		render: () => {}
+	};
+	const capture = captureView(view, { habitats: true, airfield: false, practice: 0 },
+		{ clientWidth: 320, clientHeight: 200 });
+	view.sync('[]', 16);
+	capture.submit(16);
+	view.sync('[]', 16);
+	available = 4;
+	view.sync('[]', 16);
+	capture.submit(16);
+	const { frames } = recordingFromJson(JSON.stringify(capture.snapshot()));
+	assert.deepEqual(frames.flatMap(f => f.commands.map(c => c[0])),
+		['setCompanionReady', 'sync', 'sync', 'setCompanionReady', 'sync']);
+	const observed = [];
+	let mask;
+	const replay = {
+		setCompanionReady(v) { mask = v; },
+		sync() { observed.push(mask); },
+		render() {}, restoreCamera() {}
+	};
+	for (const frame of frames) playFrame(replay, frame, true);
+	assert.deepEqual(observed, [0, 0, 4]);
+	capture.stop();
+});
+
 test('ground samples reach combat before room meshes and are cleared on replay restart', t => {
 	Object.defineProperty(globalThis, 'window', { value: { devicePixelRatio: 1 }, configurable: true });
 	t.after(() => Reflect.deleteProperty(globalThis, 'window'));

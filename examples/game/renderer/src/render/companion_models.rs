@@ -26,6 +26,7 @@ struct Model {
 #[derive(Default)]
 pub(super) struct Models {
     build: Option<Function>,
+    recorded: Option<u8>,
     species: [Model; (GOAT - HAWK + 1) as usize],
 }
 
@@ -36,6 +37,31 @@ impl PitRenderer {
     #[wasm_bindgen(js_name = setCompanionBuilder)]
     pub fn set_companion_builder(&self, build: Function) {
         self.inner.borrow_mut().pet_models.build = Some(build);
+    }
+
+    /// Species whose close mesh would be immediately available at the next
+    /// sync. A failed worker falls back to the local builder on that sync.
+    /// Without a worker the local builder is always available.
+    #[wasm_bindgen(js_name = companionReady)]
+    pub fn companion_ready(&self) -> Option<u8> {
+        let inner = self.inner.borrow();
+        let pets = &inner.pet_models;
+        pets.build.as_ref()?;
+        let mut mask = 0;
+        for (i, model) in pets.species.iter().enumerate() {
+            if matches!(*model.near.borrow(), Detail::Local | Detail::Ready(_)) {
+                mask |= 1 << i;
+            }
+        }
+        Some(mask)
+    }
+
+    /// In a replay without workers, allow local builds at the recorded
+    /// availability boundary. Otherwise a near mesh could stay visible in
+    /// the distance hysteresis band while the live view was still waiting.
+    #[wasm_bindgen(js_name = setCompanionReady)]
+    pub fn set_companion_ready(&self, mask: u8) {
+        self.inner.borrow_mut().pet_models.recorded = Some(mask);
     }
 
     /// Start when the owner chooses a companion, before the server replies.
@@ -75,7 +101,9 @@ impl Models {
         detail: bool,
     ) -> Result<(Arc<BufferGeometry>, bool), String> {
         let index = usize::from(kind - HAWK);
-        if detail {
+        let ready =
+            self.build.is_some() || self.recorded.is_none_or(|mask| mask & (1 << index) != 0);
+        if detail && ready {
             self.request(kind);
             let mut close = self.species[index].near.borrow_mut();
             if matches!(*close, Detail::Cold | Detail::Local) {
