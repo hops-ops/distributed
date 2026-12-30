@@ -842,7 +842,7 @@ fn build(
     let mut builder = GraphqlEngine::builder(pool)
         .identity(IdentityConfig::dev_headers())
         .roles(&ROLES)
-        .statement_timeout(super::forms::PATIENCE)
+        .statement_timeout(PATIENCE)
         .max_rows(u64::MAX);
     for table in tables {
         builder = builder.register_schema_exposed((*table).clone()).unwrap();

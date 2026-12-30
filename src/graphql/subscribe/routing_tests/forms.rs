@@ -232,9 +232,6 @@ fn delete(mutation: TableMutation) -> TableMutation {
 /// Users, and rows of each table. User `n` owns post `p{n}`, wrote comment
 /// `c{n}` on it, is a member of it, and it alone has tag `t{n}`.
 const USERS: usize = 10;
-/// For a statement or a connection: what is measured is never whether a loaded
-/// machine keeps up.
-pub(super) const PATIENCE: Duration = Duration::from_secs(120);
 
 fn first_rows() -> Vec<TableMutation> {
     (0..USERS)
