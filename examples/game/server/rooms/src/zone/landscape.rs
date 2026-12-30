@@ -1096,17 +1096,21 @@ impl Landscape {
         }
     }
 
+    pub(super) fn regional_level(&self, point: [f32; 2]) -> f32 {
+        let (owner, local) = living::water_owner(&self.context, point);
+        if (owner.x, owner.y) == (self.context.x, self.context.y) {
+            self.field.at(living::uv(local))
+        } else {
+            living::water_field(&owner, self.last_ms as f64 * 0.001).at(living::uv(local))
+        }
+    }
+
     fn support_water(&self, point: [f32; 2]) -> (PitRoomContext, [f32; 2], f32) {
         let (owner, local) = living::water_owner(&self.context, point);
-        let field = if (owner.x, owner.y) == (self.context.x, self.context.y) {
-            self.field
-        } else {
-            living::water_field(&owner, self.last_ms as f64 * 0.001)
-        };
         (
             owner,
             local,
-            self.dry.level(point, field.at(living::uv(local))),
+            self.dry.level(point, self.regional_level(point)),
         )
     }
 
@@ -1158,7 +1162,7 @@ impl Landscape {
         let point = [state.x, state.y];
         let (owner, local, level) = self.support_water(point);
         let depth = level - bed;
-        if depth <= 0.035 || bed < game_sim::mobpit::drainage::REEF_FLOOR - 0.01 {
+        if depth <= 0.035 || bed < game_sim::mobpit::earth::BEDROCK - 0.01 {
             return false;
         }
         let solid = !self.fractured(point)
@@ -1184,14 +1188,21 @@ impl Landscape {
         {
             return 0;
         }
-        WaterContact::at(
+        let mut water = WaterContact::at(
             &self.context,
             self.field,
             self.last_ms as f64 * 0.001,
             [state.x, state.y],
             self.fractured([state.x, state.y]),
-        )
-        .encode()
+        );
+        if let Some(local) = self.dry.local_level([state.x, state.y]) {
+            if local < water.level - 0.05 {
+                water.velocity = [0.; 2];
+                water.solid = false;
+            }
+            water.level = local;
+        }
+        water.encode()
     }
 
     /// Quiet travellers have shelter at working sites and on the water.

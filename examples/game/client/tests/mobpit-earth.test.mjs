@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { poolLevels, poolLevel } from '../src/mobpit/pools.ts';
 import { earthUpdates } from '../src/mobpit/earth.ts';
 
 function room(zoneId, cuts) {
@@ -11,13 +12,14 @@ function room(zoneId, cuts) {
 test('a blast sees the recut roof once, even if its event arrives before the mesh', () => {
 	const ground = earthUpdates({ module: {}, send: () => true });
 	const zone = room('pit.4.0', Uint8Array.of(1, 2));
-	const seen = [];
+	const seen = [], splashes = [];
 	let roof;
 	const view = {
 		observeEarth(_seed, _x, _y, cuts) { roof = cuts; return true; },
-		blast(...hit) { seen.push({ roof, hit }); }
+		blast(...hit) { seen.push({ roof, hit }); return -0.32; }
 	};
-	const draw = (target = view) => ground.draw(target, 3, zone.zoneId, [zone.row], () => zone);
+	const draw = (target = view) => ground.draw(target, 3, zone.zoneId, [zone.row], () => zone,
+		(hit, level) => splashes.push({ hit, level }));
 	draw();
 	const hit = [4, 0, -2, 4.5, -0.5, Math.cbrt(40)];
 	ground.blast(view, ...hit);
@@ -26,6 +28,7 @@ test('a blast sees the recut roof once, even if its event arrives before the mes
 	draw();
 	draw();
 	assert.deepEqual(seen, [{ roof: zone.row.fields.earth, hit }]);
+	assert.deepEqual(splashes, [{ hit, level: -0.32 }]);
 
 	// A remounted device gets the new mesh without replaying old dust.
 	ground.blast(view, ...hit);
@@ -129,4 +132,50 @@ test('clients sharing one Wasm module replay their own floors, even within one t
 	b.sync(late, 21);
 	assert.deepEqual(writes.slice(-2), [7, 3]);
 	assert.deepEqual(native, [3]);
+});
+
+test('a moving pond reaches prediction and the current mesh without reinstalling soil', () => {
+	const events = [];
+	const zone = room('pit.-1.4', Uint8Array.of(20, 3, 9));
+	const { row, replica } = zone;
+	const ground = earthUpdates({
+		module: {},
+		send() { events.push('cut'); return true; },
+		water({ seed, x, y, pools }) {
+			assert.deepEqual([seed, x, y], [12, -1, 4]);
+			events.push(['move', pools]); return true;
+		}
+	});
+	const view = {
+		observeEarth(_seed, _x, _y, _cuts, water) { events.push(['mesh', water]); return true; },
+		observePools(_seed, _x, _y, water) { events.push(['fill', water]); return true; }
+	};
+	const draw = (target = view) => ground.draw(target, 12, row.zoneId, [row], () => zone);
+	const dry = Uint8Array.of(20, 0, 1, 0, 128);
+	const wet = Uint8Array.of(20, 0, 1, 182, 250);
+	row.fields.pools = dry;
+	draw();
+	for (let step = 0; step < 4; step++) {
+		replica.serverTick++;
+		row.fields.pools = wet.slice();
+		ground.sync(zone, 12);
+		draw();
+	}
+	// A replacement renderer has neither the geometry nor the current water.
+	draw({ ...view });
+	assert.deepEqual(events, [
+		'cut', ['move', dry], ['mesh', dry],
+		['move', wet], ['fill', wet], ['mesh', wet]
+	]);
+});
+
+test('a partially flooded triangle draws from its pond without lifting the surface to the regional tide', () => {
+	const levels = poolLevels(Uint8Array.of(0, 0, 2, 0, 128, 48, 248, 4, 0, 1, 144, 232), 9);
+	assert.equal(poolLevel(levels, 0, 3, 0, 0), null);
+	assert.equal(poolLevel(levels, 0, 3, 1, 0), -2);
+	assert.equal(poolLevel(levels, 0, 3, 1, 0.5), -4);
+	assert.equal(poolLevel(levels, 0, 3, 0, 1), undefined);
+	for (const bad of [[1], [0, 0, 0], [0, 0, 1, 1, 0], [9, 0, 1, 0, 128], [0, 0, 1, 0, 128, 0, 0, 1, 0, 128]]) {
+		assert.throws(() => poolLevels(Uint8Array.from(bad), 9));
+	}
 });

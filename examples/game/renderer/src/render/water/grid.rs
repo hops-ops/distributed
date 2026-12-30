@@ -4,13 +4,14 @@ use super::*;
 use std::collections::VecDeque;
 
 const CONTACTS: usize = 12;
-const STORAGE: usize = 16 * (1 + 2 * CONTACTS);
+const STORAGE: usize = 16 * (2 + 2 * CONTACTS);
 
 pub(in crate::render) struct Grid {
     pub texture: Arc<Texture>,
     pub surface: Arc<Material>,
     pub weather: u8,
     parameters: GpuBuffer,
+    pools: pools::PoolAtlas,
     walker: Walker,
     wakes: VecDeque<Impact>,
     elapsed: f32,
@@ -22,17 +23,25 @@ pub(in crate::render) struct Grid {
 
 impl Grid {
     pub async fn new(gpu: &GpuApp) -> Result<Self, String> {
+        let pools = pools::PoolAtlas::new(gpu)?;
         let parameters = GpuBuffer::zeroed(gpu.renderer(), STORAGE as u64, BufferAccess::Read)
             .map_err(|e| e.to_string())?;
         // The shader receives the original (pre-deformation) position
         // here. Interpolate depth exactly as the former color attribute.
         let shader = ShaderProgram::with_projection(
             gpu.renderer(),
-            include_str!("grid.wgsl"),
-            &[&parameters],
+            &format!(
+                "{}\n{}",
+                pools::SHADER.replace("@binding(5)", "@binding(1)"),
+                include_str!("grid.wgsl")
+            ),
+            &[&parameters, &pools.buffer],
             &[],
             "fn project_vertex(s:VertexOut,p:vec3<f32>)->VertexOut {
-                var vertex=s; vertex.color.r=p.y; return vertex;
+                var vertex=s;
+                vertex.color.r=p.y+s.position.y-u.custom[0].x;
+                vertex.color.g=max(0.,pool_height(s.uv,grid_conditions[25].x,u.custom[0].x).y-1.);
+                return vertex;
             }",
         )
         .await
@@ -49,6 +58,7 @@ impl Grid {
             texture: Arc::new(grid_texture()?),
             surface: Arc::new(Material::Basic(material)),
             parameters,
+            pools,
             walker: Walker::default(),
             wakes: VecDeque::with_capacity(CONTACTS),
             elapsed: 0.,
@@ -80,7 +90,10 @@ impl Grid {
         let ground = sample_height(&room.terrain, actor.x, actor.y);
         let sample = WalkerSample {
             position: hydrology::phase(&room.context, actor.x, actor.y).map(|v| v * ROOM_SIZE),
-            depth: hydrology::water_depth(ground),
+            depth: room.dry.level(
+                [actor.x, actor.y],
+                game_sim::mobpit::drainage::BASIN.level(),
+            ) - ground,
             lift: (actor.z - ground).max(0.),
             radius: 0.34,
             time: self.elapsed,
@@ -94,7 +107,13 @@ impl Grid {
         }
     }
 
-    pub fn advance(&mut self, gpu: &GpuApp, dt_ms: f64, sky: Sky) -> Result<(), String> {
+    pub fn advance(
+        &mut self,
+        gpu: &GpuApp,
+        dt_ms: f64,
+        sky: Sky,
+        rooms: &HashMap<(i32, i32), RoomChunk>,
+    ) -> Result<(), String> {
         let dt = (dt_ms * 0.001).clamp(0., 0.1) as f32;
         let k = 1. - (-dt * 1.8).exp();
         let rain = match self.weather {
@@ -125,6 +144,8 @@ impl Grid {
             0,
             [self.time, self.wind, self.rain, sky.light as f32],
         );
+        self.pools.sync(gpu, rooms, self.elapsed)?;
+        encode(&mut bytes, 1 + 2 * CONTACTS, [self.elapsed, 0., 0., 0.]);
         self.parameters
             .write(gpu.renderer(), 0, &bytes)
             .map_err(|e| e.to_string())

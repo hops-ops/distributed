@@ -543,14 +543,15 @@ impl Clock {
         ];
         let bed = room.living.support(&room.terrain, p[0], p[1])?;
         let ctx = &room.context;
-        let contact = living::WaterContact::at(
+        let mut contact = living::WaterContact::at(
             ctx,
             room.living.field,
             self.seconds,
             p,
             room.living.broken(p),
         );
-        if room.dry.contains(p) || bed >= contact.level || (eye.y as f32) < bed - 0.25 {
+        contact.level = room.dry.level(p, contact.level);
+        if bed >= contact.level || (eye.y as f32) < bed - 0.25 {
             return None;
         }
         let sky = living::cold(ctx.seed, living::world(ctx, p), self.seconds);
@@ -992,7 +993,9 @@ struct ChartTile {
     /// mark sealed vertices that cannot carry water or ice.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     earth: Vec<(usize, f32)>,
-    /// One interval of solid rock per supported quad. Use the same
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pools: Vec<(usize, Option<f32>)>,
+    /// Solid rock intervals in each supported quad. Use the same
     /// absolute elevations as the visible mesh and the movement boxes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     roofs: Vec<(usize, f32, f32)>,
@@ -1030,6 +1033,7 @@ impl Clock {
                 smithy: life.sites.smithy,
                 fall: room.waterfall.as_ref().and_then(cascade::RoomCascade::site),
                 vent: room.avalanche.as_ref().map(|v| v.center),
+                pools: room.dry.pools().posts().collect(),
                 earth: room
                     .cuts
                     .posts()

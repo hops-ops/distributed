@@ -828,9 +828,9 @@ measurements.
 ### Excavation
 
 Try two **Z** shots from the [riverbank](http://localhost:5173/mobpit/webgpu/?world=habitats&zone=pit.5.4&toward=west&hour=10.5&weather=clear&season=summer&grass=lush).
-The first strips away paving and grass and exposes the soil. Cut through a
-bank or reach the water table at −2 m and the connected hollow floods.
-You can walk down into a dry cut and swim out of a deep one.
+The first strips away paving and grass and exposes the soil. Blow through
+the bank to watch water advance. Deep inland cuts start to seep when
+the unlined bed drops below the water table at −7.5 m.
 
 **Shift + Z** fires a demolition charge at the same target. Its horizontal
 reach is about 5.3 m compared with 2.85 m for a regular charge. The room
@@ -844,21 +844,31 @@ extends the passage under the road. Look up and press **Z** to blow out
 a skylight, or aim uphill at the far wall and press **Shift + X** to
 cut a way out. Breaking into the river can flood the passage.
 
-[Loose earth](../server/sim/src/mobpit/earth.rs) has up to 32 layers of
-50 × 50 × 10 cm voxels. Each column can retain one supported roof above
-the floor. The [simulation](../server/sim/src/mobpit/earth/gallery.rs)
+[Loose earth](../server/sim/src/mobpit/earth.rs) has up to 110 layers of
+50 × 50 × 10 cm voxels. [Solid spans](../server/sim/src/mobpit/earth/column.rs)
+leave room for up to five passages under the same road. The
+[simulation](../server/sim/src/mobpit/earth/gallery.rs)
 checks for overlapping rock leading back to a bank after every cut.
-Flooding or cutting away the supports can bring the roof down. The
+Cutting away the supports can bring a roof down. The
 [mesh](src/terrain_mesh.rs), collision boxes and [third-person camera](../server/sim/src/mobpit/earth/camera.rs)
-use the same remaining spans. The room sends runs of missing layers
-with one extra byte per roofed post.
+use the same remaining spans. Shallow cuts retain the original compact
+format. A deeper stack adds the thickness and spacing of the remaining rock.
 
-Open cuts and water connections cross room boundaries. Both sides
+Open cuts, covered passages and water connections cross room boundaries. Both sides
 share the [same soil samples](../server/sim/src/mobpit/earth/border.rs)
-for two metres either side of an opening. A new report can deepen the
-floor or connect it to water. Late reports cannot refill a cut with
-soil. Tunnels stop at this strip. Bedrock, corners, crags, caverns,
+for two metres either side of an opening. Late reports cannot refill a
+cut with soil. Bedrock, corners, crags, caverns,
 temple floors and fixed foundations stay solid.
+
+[Water](../server/sim/src/mobpit/earth/water.rs) flows in steps of
+100 ms. Each millimetre over a post represents a quarter litre.
+An isolated pond spreads the same volume over its new bed. Only
+groundwater, flowing rivers and the open sea can supply more. Neighbours
+acknowledge cumulative transfers so a retried message cannot add the
+same water twice. The room replicates local surface heights separately
+from the cuts. The [water material](src/render/water/pools.wgsl)
+interpolates between samples and shades the moving front on the
+resident mesh. Joining a room mid-flow starts at its current levels.
 
 On receipt, the movement and aim caches use the authoritative soil.
 Movement also checks the replica on the first replay of a new tick

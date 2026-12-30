@@ -177,6 +177,12 @@ pub fn pit_step_earth(seed: u32, x: i32, y: i32, bytes: &[u8]) -> bool {
     true
 }
 
+/// Water-only deltas update prediction without rebuilding the floor.
+#[wasm_bindgen(js_name = pitStepPools)]
+pub fn pit_step_pools(seed: u32, x: i32, y: i32, bytes: &[u8]) -> bool {
+    game_sim::mobpit::earth::observe_pools(PitRoomContext { seed, x, y }, bytes)
+}
+
 /// Predict a fixed command against the last known physical airframes.
 ///
 /// # Errors
@@ -1795,7 +1801,11 @@ impl RoomChunk {
         {
             let bed = self.dry.water_bed(&self.terrain);
             env.water.register(&self.context, &bed);
-            self.surface = Some(crate::hydrology::build_with_shore(&self.context, &bed));
+            self.surface = Some(crate::hydrology::build_with_shore(
+                &self.context,
+                &bed,
+                !self.dry.pools().is_empty(),
+            ));
         }
         if self.landscape.is_none()
             && distance <= reach + 5.
@@ -2422,19 +2432,24 @@ impl Inner {
             orbit_distance: 20.0,
             ..RendererConfig::default()
         };
-        let mut gpu = GpuApp::mount_with_pixel_limit(
+        let detector = software;
+        let mut software = false;
+        // Run the SDK detector after configuration but before the first
+        // offscreen pass. This also handles a change of device on recovery.
+        let mut gpu = GpuApp::mount_adaptive(
             canvas,
             config,
             (habitats || airfield).then_some(2_304_000),
+            || {
+                software = detector
+                    .and_then(|f| f.call0(&JsValue::UNDEFINED).ok())
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                software
+            },
         )
         .await
         .map_err(|err| err.to_string())?;
-        // The canvas first knows its device after configuration. Use the
-        // shared SDK detector before creating any habitat materials.
-        let software = software
-            .and_then(|f| f.call0(&JsValue::UNDEFINED).ok())
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
         let (particles, fog_program) =
             futures_util::try_join!(particles::Particles::new(&gpu), async {
                 gpu.compile_output_shader(RADIAL_FOG)
@@ -2991,7 +3006,7 @@ impl Inner {
             .as_ref()
             .filter(|_| !training && self.environment.is_none())
         {
-            let sheet = crate::hydrology::build_surface(&ctx, &ground);
+            let sheet = crate::hydrology::build_surface(&ctx, &ground, false);
             if !sheet.indices.is_empty() {
                 let geometry = Arc::new(clipped_mesh(sheet.positions, sheet.uvs, sheet.indices)?);
                 let material = Arc::clone(&grid.surface);
@@ -4410,6 +4425,10 @@ impl Inner {
                 self.release_effect(effect.slot)?;
             }
         }
+        // Share the strongest nearby flash across the scene. Avoid one
+        // light pass per fragment or changing the pipeline on ignition.
+        let mut best = 0.;
+        let mut impact = [[0.; 4]; 2];
         for row in rows {
             let Some(first) = row.points.first() else {
                 continue;
@@ -4484,6 +4503,14 @@ impl Inner {
                 effect.opacity = opacity;
             }
             if let Some(look) = &row.look {
+                if let Some(light) = look.light(origin, row.radius) {
+                    let score = f64::from(light[0][3]) * row.radius.powi(2)
+                        / (4. + (origin - self.follow).length_squared());
+                    if score > best {
+                        best = score;
+                        impact = light;
+                    }
+                }
                 for &mesh in &effect.slot.meshes {
                     let node = self
                         .gpu
@@ -4501,6 +4528,9 @@ impl Inner {
                 .map_err(|err| err.to_string())?
                 .position = origin;
             self.effects.insert(row.id, effect);
+        }
+        if let Some(env) = self.environment.as_mut() {
+            env.impact = impact;
         }
         Ok(())
     }
@@ -4786,7 +4816,7 @@ impl Inner {
         }
         self.update_lods((dt_ms * 0.001).clamp(0., 0.1) as f32, &camera)?;
         if let Some(grid) = &mut self.grid {
-            grid.advance(&self.gpu, dt_ms, self.sky)?;
+            grid.advance(&self.gpu, dt_ms, self.sky, &self.rooms)?;
         }
         // Occluders compare their depth with the subject. Pet orbits
         // scale with the animal, so the player orbit can be metres

@@ -24,6 +24,56 @@ pub(crate) fn water_depth(ground: f32) -> f32 {
     }
 }
 
+/// Vertex heads for a moving shoreline, in biased millimetres. The outer
+/// row belongs to the next room. Zero leaves a vertex on the tidal sheet.
+/// A dry corner should sit below both the bed and the adjacent water.
+/// Raising it to the old tide would stretch the pool up a steep bank.
+pub(crate) fn pool_heights(
+    terrain: &RoomTerrain,
+    pools: &game_sim::mobpit::earth::Pools,
+) -> Vec<u16> {
+    const SIDE: usize = 81;
+    let nx = usize::from(terrain.nx);
+    let margin = (nx - SIDE) / 2;
+    let visible = margin..margin + SIDE;
+    let index = |x: usize, y: usize| (x - margin) + (y - margin) * SIDE;
+    let code = |h: f32| ((h * 1000.).round() + 16384.).clamp(1., 65535.) as u16;
+    let mut levels = vec![0; SIDE * SIDE];
+    let high = BASIN.level() + distributed_game_world::ecology::MAX_RISE;
+    for (i, surface) in pools.posts() {
+        let (x, y) = (i % nx, i / nx);
+        if !visible.contains(&x) || !visible.contains(&y) {
+            continue;
+        }
+        let k = index(x, y);
+        let Some(h) = surface else {
+            levels[k] = code(terrain.heights[i] - 0.012);
+            continue;
+        };
+        levels[k] = code(h);
+    }
+    // Use the matching terrain diagonal. Apply the apron after all posts
+    // are present, so the chosen head is independent of traversal order.
+    for (i, surface) in pools.posts() {
+        let Some(h) = surface else { continue };
+        for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1)] {
+            let x = (i % nx).wrapping_add_signed(dx);
+            let y = (i / nx).wrapping_add_signed(dy);
+            if !visible.contains(&x) || !visible.contains(&y) {
+                continue;
+            }
+            let next = &mut levels[index(x, y)];
+            let bed = terrain.heights[x + y * nx];
+            if *next == 0 && bed >= high {
+                *next = code(h.min(bed - 0.012));
+            } else if *next != 0 && *next <= code(bed) {
+                *next = (*next).min(code(h));
+            }
+        }
+    }
+    levels
+}
+
 /// Clipped water triangles in room coordinates. Both shaders supply the
 /// level, so Y stores depth. Grid UVs hold persistent wave phase. Habitats
 /// uses those same two floats for open-water influence and channel flow.
@@ -149,21 +199,22 @@ impl Water {
     }
 }
 
-pub(crate) fn build_with_shore(ctx: &PitRoomContext, terrain: &RoomTerrain) -> Water {
+pub(crate) fn build_with_shore(ctx: &PitRoomContext, terrain: &RoomTerrain, moving: bool) -> Water {
     // Include the high-water envelope and the maximum breaking bore.
     // No per-frame retriangulation is needed as the shoreline advances.
     build_inner(
         ctx,
         terrain,
         -0.12 - distributed_game_world::ecology::MAX_RISE,
+        moving,
     )
 }
 
-pub(crate) fn build_surface(ctx: &PitRoomContext, terrain: &RoomTerrain) -> Water {
-    build_inner(ctx, terrain, 0.)
+pub(crate) fn build_surface(ctx: &PitRoomContext, terrain: &RoomTerrain, moving: bool) -> Water {
+    build_inner(ctx, terrain, 0., moving)
 }
 
-fn build_inner(ctx: &PitRoomContext, terrain: &RoomTerrain, limit: f32) -> Water {
+fn build_inner(ctx: &PitRoomContext, terrain: &RoomTerrain, limit: f32, moving: bool) -> Water {
     let mut mesh = Water::default();
     let nx = usize::from(terrain.nx);
     let ny = usize::from(terrain.ny);
@@ -183,6 +234,11 @@ fn build_inner(ctx: &PitRoomContext, terrain: &RoomTerrain, limit: f32) -> Water
     let width = x1 - x0 + 1;
     let vertices = width * (y1 - y0 + 1);
     let grid_ctx = (limit == 0.).then_some(ctx);
+    let limit = if moving && grid_ctx.is_some() {
+        -distributed_game_world::ecology::MAX_RISE
+    } else {
+        limit
+    };
     // A linear pass through the heights is cheaper than building the
     // coastal survey and clipping table on dry land or the open sea.
     let mut wet = 0;
@@ -204,11 +260,12 @@ fn build_inner(ctx: &PitRoomContext, terrain: &RoomTerrain, limit: f32) -> Water
     // Square heightfields and the separate shore simulation use the same
     // regional noise as the simulation's point queries. Keep irregular fields
     // on the point path and the depth-only Grid view free of survey work.
-    let axis = (limit < 0. && x0 == y0 && x1 == y1 && terrain.min_x == terrain.min_y).then(|| {
-        (x0..=x1)
-            .map(|i| terrain.min_x + i as f32 * terrain.cell)
-            .collect::<Vec<_>>()
-    });
+    let axis =
+        (grid_ctx.is_none() && x0 == y0 && x1 == y1 && terrain.min_x == terrain.min_y).then(|| {
+            (x0..=x1)
+                .map(|i| terrain.min_x + i as f32 * terrain.cell)
+                .collect::<Vec<_>>()
+        });
     let grid = axis
         .as_deref()
         .map(|axis| survey_square(ctx.seed, (ctx.x, ctx.y), axis));
@@ -219,7 +276,7 @@ fn build_inner(ctx: &PitRoomContext, terrain: &RoomTerrain, limit: f32) -> Water
         // current and exposure noise for the entire 5x5 room window.
         let mut water = if let Some(grid) = &grid {
             grid(col - x0, row - y0)
-        } else if limit < 0. {
+        } else if grid_ctx.is_none() {
             hydrology(ctx, x, y)
         } else {
             WaterSample {
@@ -261,7 +318,11 @@ fn build_inner(ctx: &PitRoomContext, terrain: &RoomTerrain, limit: f32) -> Water
     mesh.indices.reserve_exact(capacity * 6);
     // Each survey point owns the cuts on its east, north and diagonal
     // segments. Two incident triangles reuse the exact same cut index.
-    let mut cuts = vec![u32::MAX; 3 * samples.len()];
+    // A static shore shares intersections along edges. A moving shore
+    // instead shares the high corner itself. Clipping it at the old datum
+    // and snapping that new vertex to the nearest post creates floating
+    // triangles after drawdown.
+    let mut cuts = vec![u32::MAX; samples.len() * if moving { 1 } else { 3 }];
     for row in 0..y1 - y0 {
         for col in 0..x1 - x0 {
             let i = row * width + col;
@@ -281,6 +342,20 @@ fn build_inner(ctx: &PitRoomContext, terrain: &RoomTerrain, limit: f32) -> Water
             let coords = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)];
             let ground = coords.map(|(x, y)| terrain.heights[y * nx + x]);
             if ground.iter().any(|&h| h < -100.) {
+                continue;
+            }
+            if moving {
+                let [a, b, c, d] = [0, 1, 2, 3].map(|k| {
+                    let i = corners[k];
+                    samples[i].unwrap_or_else(|| {
+                        if cuts[i] == u32::MAX {
+                            let (x, y) = coords[k];
+                            cuts[i] = mesh.point(vertex(x, y, water_depth(ground[k])), grid_ctx);
+                        }
+                        cuts[i]
+                    })
+                });
+                mesh.indices.extend([a, d, b, a, c, d]);
                 continue;
             }
             let [a, b, c, d] = [0, 1, 2, 3].map(|k| {
@@ -346,6 +421,63 @@ mod tests {
     use game_sim::mobpit::{pit_room, terrain, DEFAULT_SEED};
 
     #[test]
+    fn a_draining_bank_keeps_whole_triangles_and_meets_the_new_waterline() {
+        use game_sim::mobpit::earth::Pools;
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: -1,
+            y: 0,
+        };
+        let mut field = RoomTerrain {
+            min_x: -22.,
+            min_y: -22.,
+            cell: 0.5,
+            nx: 89,
+            ny: 89,
+            heights: vec![0.; 89 * 89],
+        };
+        let p = 44 * 89 + 44;
+        field.heights[p - 1] = -0.63;
+        field.heights[p] = -2.9;
+        field.heights[p + 1] = -3.1;
+        let packet = |height: i16| {
+            let mut bytes = Vec::from(((p - 1) as u16).to_le_bytes());
+            bytes.push(3);
+            for h in [i16::MIN, height, i16::MIN] {
+                bytes.extend(h.to_le_bytes());
+            }
+            Pools::unpack(&bytes).unwrap()
+        };
+        let wet = packet(-2100);
+        let lower = packet(-2330);
+        assert!(wet.same_footprint(&lower));
+        assert!(!wet.same_footprint(&Pools::default()));
+        let centre = 40 * 81 + 40;
+        for (sample, height) in [(&wet, 2100), (&lower, 2330)] {
+            let levels = pool_heights(&field, sample);
+            // Raised, dry and natural corners follow the waterline. The
+            // deep dry front stays just below the bed until water reaches it.
+            for k in [centre - 1, centre, centre + 81, centre - 81] {
+                assert_eq!(levels[k], 16384 - height);
+            }
+            assert_eq!(levels[centre + 1], 16384 - 3112);
+            assert_eq!(levels[centre + 2], 0);
+        }
+        for mesh in [
+            build_surface(&ctx, &field, true),
+            build_with_shore(&ctx, &field, true),
+        ] {
+            assert!(!mesh.indices.is_empty());
+            for &[x, depth, y] in mesh.positions.as_chunks::<3>().0 {
+                assert_eq!((x * 2.).fract(), 0.);
+                assert_eq!((y * 2.).fract(), 0.);
+                let post = (x * 2. + 44.) as usize + (y * 2. + 44.) as usize * 89;
+                assert_eq!(depth, water_depth(field.heights[post]));
+            }
+        }
+    }
+
+    #[test]
     fn uniform_tiles_skip_clipping_and_keep_the_terrain_diagonal() {
         let ctx = PitRoomContext {
             seed: DEFAULT_SEED,
@@ -361,8 +493,8 @@ mod tests {
             heights: vec![BASIN.level() - 1.; 9],
         };
         let expected = crate::terrain_mesh::visible_terrain(&field).indices;
-        let grid = build_surface(&ctx, &field);
-        let connected = build_with_shore(&ctx, &field);
+        let grid = build_surface(&ctx, &field, false);
+        let connected = build_with_shore(&ctx, &field, false);
         assert_eq!(grid.indices, expected);
         assert_eq!(connected.indices, expected);
         assert_eq!(grid.uvs.len(), 18);
@@ -377,8 +509,8 @@ mod tests {
             );
         }
         field.heights.fill(5.);
-        assert!(build_surface(&ctx, &field).indices.is_empty());
-        assert!(build_with_shore(&ctx, &field).indices.is_empty());
+        assert!(build_surface(&ctx, &field, false).indices.is_empty());
+        assert!(build_with_shore(&ctx, &field, false).indices.is_empty());
     }
 
     #[test]
@@ -396,7 +528,7 @@ mod tests {
         bed.ny = 2;
         let level = BASIN.level();
         bed.heights = vec![level - 0.2, level + 0.2, level + 0.2, level + 0.2];
-        let mesh = build_surface(&ctx, &bed);
+        let mesh = build_surface(&ctx, &bed, false);
         assert_eq!(mesh.positions.len(), 4 * 3);
         assert_eq!(mesh.indices.len(), 6);
         assert_eq!(mesh.indices[1], mesh.indices[5]);
@@ -414,7 +546,7 @@ mod tests {
                 x,
                 y: -2,
             };
-            let water = build_with_shore(&ctx, &terrain(&ctx));
+            let water = build_with_shore(&ctx, &terrain(&ctx), false);
             let start = merged.positions.len() / 3;
             let first = merged.indices.len();
             merged.append(&water, x, 0);
@@ -496,7 +628,7 @@ mod tests {
                 y,
             };
             let terrain = terrain(&ctx);
-            let mesh = build_surface(&ctx, &terrain);
+            let mesh = build_surface(&ctx, &terrain, false);
             assert!(mesh.indices.len() > 250, "no substantial water in {x}.{y}");
             assert!(mesh.indices.len() < 6 * 80 * 80, "arena flooded in {x}.{y}");
             assert_eq!(mesh.positions.len() / 3, mesh.uvs.len() / 2);
@@ -526,8 +658,8 @@ mod tests {
             y: -2,
         };
         let terrain = terrain(&ctx);
-        let dry = build_surface(&ctx, &terrain);
-        let extended = build_with_shore(&ctx, &terrain);
+        let dry = build_surface(&ctx, &terrain, false);
+        let extended = build_with_shore(&ctx, &terrain, false);
         assert!(extended.indices.len() >= dry.indices.len());
         assert!(extended
             .positions
@@ -544,7 +676,7 @@ mod tests {
             let ctx = PitRoomContext { x, y, ..ctx };
             let terrain = game_sim::mobpit::terrain(&ctx);
             let layout = pit_room(&ctx);
-            let mesh = build_with_shore(&ctx, &terrain);
+            let mesh = build_with_shore(&ctx, &terrain, false);
             for tri in mesh.indices.as_chunks::<3>().0 {
                 let points = tri.map(|i| &mesh.positions[i as usize * 3..][..3]);
                 let x = (points[0][0] + points[1][0] + points[2][0]) / 3.;

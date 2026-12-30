@@ -18,6 +18,8 @@ export type Particle = {
 	sparkLife?: [number, number];
 	chips?: ImpactLook['chips'];
 	clearance?: number;
+	ceiling?: number;
+	burst?: boolean;
 };
 
 export type Effect = (
@@ -36,10 +38,18 @@ export type FeedbackOptions = {
 	effect: Effect;
 	reduceFlashes(): boolean;
 	hit(damage: number, head: boolean, down: boolean): void;
-	blast(): void;
+	blast(zone: string, at: Vec3): number | void;
 	knock(strength: number, angle: number): void;
 	hurt(bearing: number): void;
 };
+/** Hold back the first few visual samples of a burst when a slow frame
+ * would skip its ignition. Never move a fuse, gameplay smoke or the time
+ * of a hit. Hidden tabs and long suspensions should resume in the present. */
+export function burstHold(elapsedMs: number, ageMs: number, heldMs: number) {
+	if (elapsedMs >= 1500 || ageMs > 950) return 0;
+	return Math.max(0, Math.min(520 - heldMs, Math.min(elapsedMs, ageMs) - 80));
+}
+
 const clock = () => performance.now() / 1000;
 export const scene = (p: Vec3): Point => ({ x: p[0], y: p[2], z: p[1] });
 export const position = (p: Point): Vec3 => [p.x, p.z, p.y];
@@ -121,14 +131,37 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 		sound.cue(name, { kind, level, pan, metres, enclosure, blocked, rear });
 	}
 
-	function fragments(at: Vec3, normal: Vec3, look: ImpactLook, bounce = false) {
+	function fragments(at: Vec3, normal: Vec3, look: ImpactLook, source: 'hit' | 'bounce' | 'burst' = 'hit', ceiling?: number) {
 		const { sparks, chips } = look;
 		const hot = reduceFlashes() ? 0 : sparks.count;
 		const life = Math.max(hot ? sparks.life[1] : 0, chips.count ? chips.life[1] : 0);
 		if (!life) return;
-		effect([at], bounce ? 0x59eeff : colour(sparks.colour), 1, life * 1000, undefined, normal, {
-			kind: 'fragments', sparks: hot, speed: sparks.power, sparkLife: sparks.life, chips
+		effect([at], source === 'bounce' ? 0x59eeff : colour(sparks.colour), 1, life * 1000, undefined, normal, {
+			kind: 'fragments', burst: source === 'burst' || undefined, ceiling, sparks: hot, speed: sparks.power, sparkLife: sparks.life, chips
 		});
+	}
+
+	// Charges and thrown grenades share one visual response. Their damage,
+	// audio, reaction and clocks still come from the two distinct events.
+	function burst(p: Vec3, level: number | void, size = 1) {
+		const scale = Math.min(2.35, Math.sqrt(size));
+		if (level !== undefined) {
+			const surface: Vec3 = [p[0], p[1], level];
+			fragments(surface, [0, 0, 1], IMPACT.water, 'burst');
+			effect([surface], 0xd6faff, 2.5 * scale, 970, undefined, [0, 0, 1], { kind: 'water', burst: true });
+			return;
+		}
+		// Start just clear of the bed. A roof that survived the cut
+		// stops the rising fireball and fragments beneath the road.
+		const above = trace([p[0], p[1], p[2] + 0.06], [0, 0, 1], 7);
+		const ceiling = Number.isFinite(above) ? above + 0.06 : undefined;
+		if (!reduceFlashes()) {
+			const below = trace(p, [0, 0, -1], 2);
+			effect([p], 0xffc363, 2.1 * scale, 1560, undefined, undefined, {
+				kind: 'blast', burst: true, ceiling, clearance: Number.isFinite(below) ? below : undefined
+			});
+		}
+		fragments(p, [0, 0, 1], BLAST, 'burst', ceiling);
 	}
 
 	function contacts(zone: string, hits: readonly ArmsHit[], mine: boolean, origin?: Vec3, suppress = true) {
@@ -159,7 +192,7 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 					played === 1 ? 1 : 0.45
 				);
 			}
-			fragments(p, normal, look, bounce);
+			fragments(p, normal, look, bounce ? 'bounce' : 'hit');
 			const mark = look.mark;
 			if (mark && !bounce && h.kind !== 4)
 				effect([p], colour(mark.tint), mark.size * 0.5, mark.spreads ? 530 : 4200, undefined, normal, {
@@ -277,6 +310,7 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 		clouds,
 		gunfire,
 		contacts,
+		burst,
 		get enclosure() {
 			return enclosure;
 		},
@@ -305,22 +339,14 @@ export function feedback({ pit, sound, signal, effect, reduceFlashes, hit, blast
 				for (const g of track.due(now)) {
 					if (!g.burst || !present(g.by)) continue;
 					stats.bursts++;
-					if (g.kind !== SMOKE) blast();
 					const p: Vec3 = [g.burst.at[0] + x, g.burst.at[1] + y, g.burst.at[2]];
 					placed(g.kind === SMOKE ? 'hiss' : 'blast', p);
 					if (g.kind !== SMOKE) {
+						const level = blast(zone, g.burst.at);
 						const d = feels(g.by).suppress ? distance(p, ear) : Infinity;
 						if (d < 15) suppression.round({ strike: d });
 						if (d < 10) knock(1.5 * (1 - d / 10), yaw - Math.atan2(p[1] - ear[1], p[0] - ear[0]));
-						if (!reduceFlashes()) {
-							// The volume meets the floor below a resting grenade.
-							// Airbursts with no surface close by keep the full plume.
-							const below = trace(p, [0, 0, -1], 2);
-							effect([p], 0xffc363, 1.56, 860, undefined, undefined, {
-								kind: 'blast', clearance: Number.isFinite(below) ? below : undefined
-							});
-						}
-						fragments(p, [0, 0, 1], BLAST);
+						burst(p, level);
 					}
 					contacts(zone, g.burst.hits, own(zone, g.by), p, feels(g.by).suppress);
 				}

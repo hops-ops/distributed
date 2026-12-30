@@ -4,10 +4,6 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-const LINED: u8 = 0x80;
-// A gallery never crosses a room edge, so the inlet flag is available.
-const ROOF: u8 = border::WET;
-const CLEARANCE: u8 = 18;
 // Reserve extra space for the head and shoulders on descending ground.
 // Old saves can still have the minimum clearance above.
 const HEADROOM: u8 = 21;
@@ -19,74 +15,32 @@ const MAX_GRADE: f32 = 0.72;
 const WIDTH: f32 = 1.65;
 const SPAN: u8 = 5;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Cap {
-    top: u8,
-    bottom: u8,
-}
-
-impl Cap {
-    fn solid(self) -> bool {
-        self.bottom > self.top
-    }
-
-    fn interval(self, h: f32) -> (f32, f32) {
-        (
-            h - f32::from(self.bottom) * LAYER,
-            h - f32::from(self.top) * LAYER,
-        )
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Gallery(BTreeMap<u16, Cap>);
+pub(super) struct Gallery(BTreeMap<u16, Rock>);
 
 impl Gallery {
+    pub(super) fn rock(&self, i: usize) -> Rock {
+        self.0.get(&(i as u16)).copied().unwrap_or_default()
+    }
+
+    pub(super) fn set(&mut self, i: usize, rock: Rock) {
+        if rock == Rock::default() {
+            self.0.remove(&(i as u16));
+        } else {
+            self.0.insert(i as u16, rock);
+        }
+    }
+
     pub(super) fn has_roofs(&self) -> bool {
-        self.0.values().any(|c| c.solid())
+        self.0.values().any(|r| r.solid())
     }
 
     pub(super) fn lined(&self, i: usize) -> bool {
-        self.0.contains_key(&(i as u16))
+        self.rock(i).lined
     }
 
-    // Most disturbed posts still cost one byte. A roof has at least 18
-    // empty layers below, leaving at most 14 above. The two ends of that
-    // remaining span therefore fit in the nibbles of one additional byte.
-    pub(super) fn pack(&self, bytes: &mut Vec<u8>, i: usize, sample: u8) {
-        match self.0.get(&(i as u16)) {
-            None => bytes.push(sample),
-            Some(cap) if !cap.solid() => bytes.push(sample | LINED),
-            Some(cap) => bytes.extend([sample | LINED | ROOF, cap.top << 4 | cap.bottom]),
-        }
-    }
-
-    pub(super) fn read(&mut self, bytes: &mut &[u8], i: usize) -> Option<u8> {
-        let sample = bytes.split_off_first().copied()?;
-        if sample & LINED == 0 {
-            return Some(sample);
-        }
-        if i >= POSTS || apron(i) {
-            return None;
-        }
-        let depth = sample & !(LINED | ROOF);
-        let mut cap = Cap::default();
-        if sample & ROOF != 0 {
-            let span = bytes.split_off_first().copied()?;
-            cap = Cap {
-                top: span >> 4,
-                bottom: span & 15,
-            };
-            if cap.bottom < cap.top + 2 || depth < cap.bottom + CLEARANCE {
-                return None;
-            }
-        }
-        self.0.insert(i as u16, cap);
-        Some(depth)
-    }
-
-    // An ordinary explosion can punch a skylight without changing the
-    // floor, or break the floor seal and let a spring into the passage.
+    // Erode the struck face of each intersected span. A surface charge
+    // can break a thin arch but should leave metres of overburden intact.
     pub(super) fn blast(
         &mut self,
         base: &[f32],
@@ -96,7 +50,7 @@ impl Gallery {
         depth: f32,
     ) -> bool {
         let mut changed = false;
-        self.0.retain(|&k, cap| {
+        self.0.retain(|&k, rock| {
             let i = k as usize;
             let [u, v] = point(i);
             let span = 1. - ((u - x).powi(2) + (v - y).powi(2)) / radius.powi(2);
@@ -104,65 +58,87 @@ impl Gallery {
                 return true;
             }
             let reach = span.sqrt() * depth;
-            let (bottom, top) = cap.interval(base[i]);
-            if cap.solid() && z + reach > bottom && z - reach < top {
-                *cap = Cap::default();
-                changed = true;
+            let prior = *rock;
+            for mut cap in prior.caps() {
+                let (bottom, top) = cap.interval(base[i]);
+                if z + reach <= bottom || z - reach >= top {
+                    continue;
+                }
+                rock.slabs &= !cap.mask();
+                if z >= (bottom + top) * 0.5 {
+                    cap.top = ((base[i] - z + reach) / LAYER).ceil() as u8;
+                } else {
+                    cap.bottom = ((base[i] - z - reach) / LAYER).floor() as u8;
+                }
+                if cap.bottom.saturating_sub(cap.top) >= 2 {
+                    rock.slabs |= cap.mask();
+                }
             }
             let floor = base[i] - f32::from(empty[i]) * LAYER;
             if (floor - z).abs() < reach {
-                changed = true;
-                return false;
+                rock.lined = false;
             }
-            true
+            changed |= prior != *rock;
+            *rock != Rock::default()
         });
         changed
     }
 
-    // Flooded cuts vent to the sky. Of the remaining caps, only spans
-    // that can transfer load through overlapping rock to a bank survive.
-    pub(super) fn settle(&mut self, base: &[f32], empty: &[u8], dry: &DryCuts) {
-        if self.0.is_empty() {
+    // Track each span's path into the bank independently. A supported
+    // road overhead does not prop up a floating deck in the next storey.
+    pub(super) fn settle(&mut self, base: &[f32], empty: &[u8]) {
+        if !self.has_roofs() {
             return;
         }
         let floor = |i: usize| base[i] - f32::from(empty[i]) * LAYER;
-        let mut stable = BTreeSet::new();
+        let mut stable = BTreeMap::<u16, u128>::new();
         let mut queue = VecDeque::new();
-        for (&k, cap) in &mut self.0 {
-            if !cap.solid() {
-                continue;
-            }
+        for (&k, stone) in &self.0 {
             let i = k as usize;
-            if floor(i) < DryCuts::HIGH && !dry.sealed(i) {
-                *cap = Cap::default();
-                continue;
-            }
-            let (bottom, _) = cap.interval(base[i]);
-            if neighbours(i).into_iter().any(|j| floor(j) > bottom + 0.04) {
-                stable.insert(k);
-                queue.push_back((i, 1));
-            }
-        }
-        while let Some((i, distance)) = queue.pop_front() {
-            if distance >= SPAN {
-                continue;
-            }
-            let (a, b) = self.0[&(i as u16)].interval(base[i]);
-            for j in neighbours(i) {
-                let k = j as u16;
-                let Some(cap) = self.0.get(&k) else { continue };
-                let (c, d) = cap.interval(base[j]);
-                if b.min(d) > a.max(c) + 0.04 && stable.insert(k) {
-                    queue.push_back((j, distance + 1));
+            for cap in stone.caps() {
+                let (bottom, _) = cap.interval(base[i]);
+                // The last row is supported and edited by the other room.
+                if border::outside(i) || neighbours(i).into_iter().any(|j| floor(j) > bottom + 0.04)
+                {
+                    *stable.entry(k).or_default() |= cap.mask();
+                    queue.push_back((i, cap, 1));
                 }
             }
         }
-        for (k, cap) in &mut self.0 {
-            if cap.solid() && !stable.contains(k) {
-                *cap = Cap::default();
+        while let Some((i, cap, distance)) = queue.pop_front() {
+            if distance >= SPAN {
+                continue;
+            }
+            let (a, b) = cap.interval(base[i]);
+            for j in adjacent(i) {
+                for next in self.rock(j).caps() {
+                    let (c, d) = next.interval(base[j]);
+                    if b.min(d) > a.max(c) + 0.04 {
+                        let mask = stable.entry(j as u16).or_default();
+                        if *mask & next.mask() == 0 {
+                            *mask |= next.mask();
+                            queue.push_back((j, next, distance + 1));
+                        }
+                    }
+                }
             }
         }
+        self.0.retain(|k, rock| {
+            rock.slabs &= stable.get(k).copied().unwrap_or_default();
+            *rock != Rock::default()
+        });
     }
+}
+
+fn adjacent(i: usize) -> impl Iterator<Item = usize> {
+    let x = i % SIDE;
+    let y = i / SIDE;
+    (y.saturating_sub(1)..=(y + 1).min(SIDE - 1)).flat_map(move |v| {
+        (x.saturating_sub(1)..=(x + 1).min(SIDE - 1)).filter_map(move |u| {
+            let j = v * SIDE + u;
+            (j != i).then_some(j)
+        })
+    })
 }
 
 /// A piece of retained earth extending one cell from its lower XY corner.
@@ -194,15 +170,15 @@ impl Excavation {
             return 0;
         }
         self.gallery
-            .0
-            .get(&(i as u16))
-            .filter(|cap| cap.solid())
+            .rock(i)
+            .caps()
+            .next()
             .map_or(bed, |cap| cap.top)
     }
 
     /// Roots at a post also depend on the four surrounding quads.
     pub fn keeps_surface(&self, i: usize) -> bool {
-        if !self.has_gallery() || i >= POSTS || apron(i) {
+        if !self.has_gallery() || i >= POSTS || border::outside(i) {
             return false;
         }
         [i - SIDE, i, i + SIDE]
@@ -213,59 +189,86 @@ impl Excavation {
     /// Fit slabs to the terrain quads, reaching all the way to the
     /// undisturbed shoulders. No overlap or half-cell gap at the wall.
     pub fn roofs(&self, bed: &[f32]) -> Vec<Roof> {
-        if self.gallery.0.is_empty() || bed.len() != POSTS {
+        if !self.has_gallery() || bed.len() != POSTS {
             return Vec::new();
         }
         let mut cells = BTreeSet::new();
-        for (&key, cap) in &self.gallery.0 {
-            if cap.solid() {
+        for (&key, rock) in &self.gallery.0 {
+            if rock.solid() {
                 let i = key as usize;
-                cells.extend([i, i - 1, i - SIDE, i - SIDE - 1]);
+                for u in (i % SIDE).saturating_sub(1)..=(i % SIDE).min(SIDE - 2) {
+                    for v in (i / SIDE).saturating_sub(1)..=(i / SIDE).min(SIDE - 2) {
+                        cells.insert(u + v * SIDE);
+                    }
+                }
             }
         }
-        cells
-            .into_iter()
-            .filter_map(|i| self.roof(i, bed))
-            .collect()
+        cells.into_iter().flat_map(|i| self.spans(i, bed)).collect()
     }
 
-    /// Infrequent point queries such as a camera sweep avoid rebuilding
-    /// the roof mesh. Use the same quad as the heightfield underneath.
-    pub fn roof_at(&self, bed: &[f32], [x, y]: [f32; 2]) -> Option<Roof> {
-        if self.gallery.0.is_empty() || bed.len() != POSTS {
-            return None;
-        }
-        let [u, v] = [x, y].map(|p| ((p + arena::HALF + PASSAGE) / TERRAIN_CELL).floor() as usize);
-        if u >= SIDE - 1 || v >= SIDE - 1 {
-            return None;
-        }
-        self.roof(u + v * SIDE, bed)
+    /// Topmost exposed surface for foliage and snow.
+    pub fn roof_at(&self, bed: &[f32], p: [f32; 2]) -> Option<Roof> {
+        self.roofs_at(bed, p).next()
     }
 
-    fn roof(&self, i: usize, bed: &[f32]) -> Option<Roof> {
-        let mut base = f32::NEG_INFINITY;
-        let mut top = 0.;
-        let mut bank = f32::INFINITY;
-        let mut depth = 0.;
-        for j in [i, i + 1, i + SIDE, i + SIDE + 1] {
-            if let Some(cap) = self.gallery.0.get(&(j as u16)).filter(|c| c.solid()) {
-                let (lo, hi) = cap.interval(bed[j] + self.depth(j));
-                base = base.max(lo);
-                top += hi;
-                depth += f32::from(cap.top) * LAYER;
-            } else {
-                bank = bank.min(bed[j]);
-                top += bed[j];
-                depth += self.depth(j);
+    /// All spans from sky to bed, with the same quads as collision. Camera
+    /// sweeps and contact queries do not need to allocate a mesh.
+    pub fn roofs_at<'a>(
+        &'a self,
+        bed: &'a [f32],
+        [x, y]: [f32; 2],
+    ) -> impl Iterator<Item = Roof> + 'a {
+        let cell = (self.has_gallery() && bed.len() == POSTS)
+            .then(|| self.corners(x, y))
+            .flatten();
+        cell.into_iter().flat_map(move |[i, ..]| self.spans(i, bed))
+    }
+
+    // Intersect the four stacks from above. The highest remaining
+    // underside is the only possible ceiling of the next common span.
+    // A bare bank counts as solid all the way down from its surface.
+    fn spans<'a>(&'a self, i: usize, bed: &'a [f32]) -> impl Iterator<Item = Roof> + 'a {
+        let quad = [i, i + 1, i + SIDE, i + SIDE + 1];
+        let mut stone = quad.map(|j| self.gallery.rock(j));
+        std::iter::from_fn(move || loop {
+            let mut base = f32::NEG_INFINITY;
+            let mut bank = f32::INFINITY;
+            let mut top = 0.;
+            let mut depth = 0.;
+            let mut floors = [f32::NEG_INFINITY; 4];
+            for (k, &j) in quad.iter().enumerate() {
+                if let Some(cap) = stone[k].caps().next() {
+                    let (lo, hi) = cap.interval(bed[j] + self.depth(j));
+                    floors[k] = lo;
+                    bank = bank.min(hi);
+                    base = base.max(lo);
+                    top += hi;
+                    depth += f32::from(cap.top) * LAYER;
+                } else {
+                    bank = bank.min(bed[j]);
+                    top += bed[j];
+                    depth += self.depth(j);
+                }
             }
-        }
-        top *= 0.25;
-        (base.is_finite() && top.min(bank) > base + 0.04).then(|| Roof {
-            post: i,
-            corner: point(i),
-            top,
-            base,
-            depth: depth * 0.25,
+            if !base.is_finite() {
+                return None;
+            }
+            for (k, lo) in floors.into_iter().enumerate() {
+                if lo == base {
+                    let cap = stone[k].caps().next().unwrap();
+                    stone[k].slabs &= !cap.mask();
+                }
+            }
+            top *= 0.25;
+            if top.min(bank) > base + 0.04 {
+                return Some(Roof {
+                    post: i,
+                    corner: point(i),
+                    top,
+                    base,
+                    depth: depth * 0.25,
+                });
+            }
         })
     }
 
@@ -291,8 +294,9 @@ pub struct Bore {
 }
 
 fn nearest([x, y]: [f32; 2]) -> Option<usize> {
-    let [u, v] = [x, y].map(|a| ((a + arena::HALF + PASSAGE) / TERRAIN_CELL).round() as usize);
-    (u < SIDE && v < SIDE).then(|| u + v * SIDE)
+    let [u, v] = [x, y].map(|a| ((a + arena::HALF + PASSAGE) / TERRAIN_CELL).round() as isize);
+    let inside = |v| (0..SIDE as isize).contains(&v);
+    (inside(u) && inside(v)).then(|| u as usize + v as usize * SIDE)
 }
 
 // A cut can only remove material. Where it crosses a lower floor, the
@@ -346,10 +350,6 @@ fn drive_profile(
     }
 }
 
-fn depth_limit(h: f32) -> u8 {
-    LAYERS.min(((h - drainage::REEF_FLOOR) / LAYER) as u8)
-}
-
 impl Excavation {
     // A switchback may cut across the entrance ramp. Work outwards
     // from that junction only along the existing lined floor, leaving
@@ -359,15 +359,16 @@ impl Excavation {
         previous: &Gallery,
         base: &[f32],
         mut queue: VecDeque<usize>,
-        pinned: impl Fn(usize) -> bool,
+        mut pinned: impl FnMut(usize) -> bool,
     ) {
         while let Some(i) = queue.pop_front() {
             let limit = base[i] - self.depth(i) + MAX_GRADE * TERRAIN_CELL;
             for j in neighbours(i) {
-                if !previous.lined(j) || base[j] - self.depth(j) <= limit + 0.001 || pinned(j) {
+                let above = base[j] - self.depth(j) - limit;
+                if !previous.lined(j) || above <= 0.001 || above > TALL || pinned(j) {
                     continue;
                 }
-                let depth = (((base[j] - limit) / LAYER).ceil() as u8).min(depth_limit(base[j]));
+                let depth = (((base[j] - limit) / LAYER).ceil() as u8).min(LAYERS);
                 if self.empty[j] < depth {
                     self.empty[j] = depth;
                     queue.push_back(j);
@@ -398,7 +399,7 @@ impl RoomMovement {
         let bed = self.ground.terrain()?;
         let field = self.original.as_ref().unwrap_or(bed);
         let base = field.samples();
-        if length < 0.02 || field.size() != (SIDE, SIDE) || apron(nearest([x, y])?) {
+        if length < 0.02 || field.size() != (SIDE, SIDE) || border::outside(nearest([x, y])?) {
             return None;
         }
         let at = self
@@ -414,15 +415,30 @@ impl RoomMovement {
         } else {
             -((0.5 * RUN - depth) / RUN).clamp(0., 0.5)
         };
-        let floor = drive_profile(bed, &self.excavation, foot, [dx, dy], grade, aimed);
-        let supported = border::protections(self.context, &self.layout, &self.sites);
-        let pinned = |i: usize| apron(i) || base[i] == HOLE || supported(i);
+        let profile = drive_profile(bed, &self.excavation, foot, [dx, dy], grade, aimed);
+        // Keep the entrance steep enough to support the uphill shoulder.
+        // Level out earlier in a rising bank so the return trip can still
+        // reach daylight. First-person pitch controls the entire run.
+        let bank = field
+            .height_at([x + dx * RUN, y + dy * RUN])
+            .map_or(depth, |(h, _)| h - z - STONE_STEP);
+        let limit = z - (0.5 * RUN - bank).max(2.);
+        let floor = |q| {
+            if aimed {
+                profile(q)
+            } else {
+                profile(q).max(limit)
+            }
+        };
+        let mut borders = Borders::default();
+        let mut supported = border::pins(self.context, &self.layout, &self.sites, &mut borders);
+        let mut pinned = |i: usize| base[i] == HOLE || supported(i);
         // Don't punch through a foundation to excavate the far side.
         let mut reach = REACH;
         for step in 1..=(REACH * 4.) as usize {
             let q = step as f32 * 0.25;
             let p = [x + dx * q, y + dy * q];
-            if nearest(p).is_none_or(pinned)
+            if nearest(p).is_none_or(&mut pinned)
                 || solids.overlaps(
                     p,
                     0.2,
@@ -474,43 +490,32 @@ impl RoomMovement {
             // Transferring that rise to the ceiling would shear both
             // supports off an otherwise level extension of a tunnel.
             let crown = target + (2.22 - 0.49 * edge + 0.36 * grain(25118)).max(1.82);
-            let key = i as u16;
-            let prior = cuts.gallery.0.get(&key).copied();
-            // At a junction, taper the sides of the cut after the centre
-            // cell so a sharp turn leaves a way back up the old ramp.
-            let target = if prior.is_some() {
+            let prior = cuts.column(i);
+            // Taper only a junction on this floor. A drive passing under a
+            // different level leaves that level and its supports in place.
+            let crossing = prior.rock.lined && (before - target).abs() < TALL;
+            let target = if crossing {
                 target + 0.78 * (w - TERRAIN_CELL * 0.5).max(0.)
             } else {
                 target
             };
-            let next = (((h - target) / LAYER).round() as u8)
-                .min(depth_limit(h))
-                .max(old);
-            // Never line an existing spring or seal off a flooded passage.
-            let wet = before < DryCuts::HIGH && !self.dry.sealed(i);
-            let top = prior.filter(|c| c.solid()).map_or(old, |c| c.top);
-            let bottom = (((h - crown) / LAYER).floor() as u8).min(next.saturating_sub(HEADROOM));
-            let mut cap = if bottom >= top + 2 {
-                Cap { top, bottom }
-            } else {
-                Cap::default()
-            };
-            if let Some(stone) = prior.filter(|c| c.solid()) {
-                // An intersecting drive can only raise the underside.
-                if cap.bottom > stone.bottom {
-                    cap = stone;
-                }
+            let mut depth = (((h - target) / LAYER).round() as u8).min(LAYERS);
+            if crossing {
+                depth = depth.max(old);
             }
-            if next == old && prior.is_none_or(|c| c == cap) {
+            let bottom = (((h - crown) / LAYER).floor() as u8).min(depth.saturating_sub(HEADROOM));
+            let mut next = prior.join(Column::bore(bottom, depth));
+            if before < DryCuts::HIGH && !self.dry.sealed(i) {
+                next.rock.lined = false;
+            }
+            if next == prior {
                 continue;
             }
-            if prior.is_some() && next > old {
+            if crossing && next.depth > old {
                 junction.push_back(i);
             }
-            cuts.empty[i] = next;
-            if !wet {
-                cuts.gallery.0.insert(key, cap);
-            }
+            cuts.empty[i] = next.depth;
+            cuts.gallery.set(i, next.rock);
             let score = w * w + (q - 4.8).powi(2);
             if score < best {
                 best = score;
@@ -518,7 +523,9 @@ impl RoomMovement {
                     u,
                     v,
                     prior
-                        .filter(|c| c.solid())
+                        .rock
+                        .caps()
+                        .find(|c| c.interval(h).1 > target)
                         .map_or(before, |c| c.interval(h).0),
                 ]);
             }
@@ -564,16 +571,21 @@ mod tests {
         cuts.empty.resize(POSTS, 0);
         for i in (0..POSTS).filter(|&i| !apron(i)) {
             cuts.empty[i] = LAYERS;
-            cuts.gallery.0.insert(i as u16, Cap { top: 0, bottom: 5 });
+            cuts.gallery.set(i, Column::bore(5, LAYERS).rock);
         }
-        let survey = Known {
+        let known = Known {
             ctx: ROAD,
             cuts: Excavation::unpack(&cuts.pack()).unwrap(),
             original: bed.into(),
             ..Default::default()
-        }
-        .survey();
-        assert_eq!(survey.roofs.len(), (border::LENGTH + 1).pow(2));
+        };
+        let survey = known.survey(0);
+        let next = known.survey(usize::from(survey.next));
+        assert_eq!(
+            survey.roofs.len() + next.roofs.len(),
+            (border::LENGTH + 1).pow(2)
+        );
+        assert_eq!(next.next, 0);
         assert!(survey.roofs.iter().all(|r| r.base == 41. && r.top == 41.5));
         let mut writer = Writer::new();
         survey.encode(&mut writer);
@@ -671,6 +683,158 @@ mod tests {
     }
 
     #[test]
+    fn successive_impacts_reach_deep_bedrock_with_walkable_banks() {
+        let mut room = hillside(|_, _| 0.);
+        let mut low = 0.;
+        for _ in 0..16 {
+            if !room.excavate([0., 0., low]) {
+                break;
+            }
+            let bed = room.terrain();
+            let now = bed.surface(0., 0.).unwrap().0;
+            assert!(now <= low);
+            low = now;
+            for (i, _, _) in room.cuts().posts() {
+                for j in neighbours(i) {
+                    assert!(bed.heights[j] <= bed.heights[i] + RISE + 0.001);
+                }
+            }
+        }
+        assert!(low <= -8., "bottomed out at {low}");
+    }
+
+    #[test]
+    fn two_passages_cross_at_different_heights_without_losing_the_road() {
+        for upper_first in [true, false] {
+            let mut room = hillside(|_, _| 0.);
+            let upper = |room: &mut RoomMovement| {
+                drill(room, [0., -9.], [0., 1., 0.], false);
+                drill(room, [0., -3.], [0., 1., 0.], false);
+            };
+            if upper_first {
+                upper(&mut room);
+            }
+            for start in [-15., -9., -3.] {
+                drill(&mut room, [start, 0.], [1., 0., -0.5], true);
+            }
+            if !upper_first {
+                upper(&mut room);
+            }
+            let cuts = Excavation::unpack(&room.cuts().pack()).unwrap();
+            assert_eq!(&cuts, room.cuts());
+            let bed = room.terrain();
+            let spans = cuts.roofs_at(&bed.heights, [0., 0.]).collect::<Vec<_>>();
+            assert_eq!(spans.len(), 2, "order {upper_first} {spans:?}");
+            assert!(spans[0].top.abs() < 0.02 && (spans[1].top + 2.9).abs() <= 0.12);
+            assert!(spans[0].base - spans[1].top > TALL);
+            assert!(spans[1].base - bed.surface(0., 0.).unwrap().0 > TALL);
+            let mut restored = hillside(|_, _| 0.);
+            restored.set_cuts(cuts);
+            assert_eq!(room.ground(), restored.ground());
+            for (x, y, z, mx, my) in [
+                (-2., 0., -6.5, 127, 0),
+                (0., -2., -2.9, 0, 127),
+                (-2., 0., 0., 127, 0),
+            ] {
+                let mut s = PitState {
+                    x,
+                    y,
+                    z,
+                    ..Default::default()
+                };
+                for tick in 0..60 {
+                    s = restored.step(
+                        s,
+                        PitInput {
+                            mx,
+                            my,
+                            buttons: if tick == 10 { PitInput::JUMP } else { 0 },
+                            ..Default::default()
+                        },
+                    );
+                    assert!(admissible_with_open(&s, restored.open()));
+                    for cap in restored.cuts().roofs_at(&bed.heights, [s.x, s.y]) {
+                        assert!(
+                            s.z + 0.02 >= cap.top || s.z + TALL <= cap.base + 0.02,
+                            "hit {cap:?} {s:?}"
+                        );
+                    }
+                    if s.x.max(s.y) > 2. {
+                        break;
+                    }
+                }
+                assert!(s.x.max(s.y) > 2., "blocked at {s:?} from {z}");
+                assert!((s.z - z).abs() < 2.7, "wrong deck {s:?} from {z}");
+            }
+            assert!(restored.excavate([0., 0., 0.]));
+            let after = restored.terrain();
+            let left = restored
+                .cuts()
+                .roofs_at(&after.heights, [0., 0.])
+                .collect::<Vec<_>>();
+            assert_eq!(
+                left,
+                vec![spans[1]],
+                "surface blast damaged a lower passage"
+            );
+        }
+    }
+
+    #[test]
+    fn a_covered_route_can_continue_after_a_doorway_handoff() {
+        let mut a = RoomMovement::new(ROAD);
+        let mut b = RoomMovement::new(PitRoomContext { x: 5, ..ROAD });
+        drill(&mut a, [9., 0.], [1., 0., 0.], false);
+        drill(&mut a, [15., 0.], [1., 0., 0.], false);
+        let strip = a.cuts().passage((1, 0)).unwrap();
+        assert!(b.join_passage((-1, 0), &strip));
+        assert!(!b.join_passage((-1, 0), &strip));
+        let mut s = PitState {
+            x: 16.,
+            z: ground(a.ground(), 16., 0.).0,
+            ..Default::default()
+        };
+        let walk = PitInput {
+            mx: 127,
+            ..Default::default()
+        };
+        for _ in 0..80 {
+            s = a.step(s, walk);
+            if a.onward(s).is_some() {
+                break;
+            }
+        }
+        let (_, incoming) = a.onward(s).unwrap_or_else(|| panic!("blocked {s:?}"));
+        assert!(admissible_with_open(&incoming, b.open()));
+        let at = [incoming.x, incoming.y];
+        let roof = b.ground().ground_at(at, LAYER_SOIL).expect("shared roof");
+        assert!(roof.height > incoming.z + TALL);
+        let bore = b
+            .plan_bore(
+                [incoming.x, incoming.y, incoming.z],
+                [1., 0., 0.],
+                false,
+                &b.colliders(),
+            )
+            .expect("extend across boundary");
+        b.set_cuts(bore.cuts);
+        let newer = b.cuts().passage((-1, 0)).unwrap();
+        assert!(a.join_passage((1, 0), &newer));
+        assert!(!b.join_passage((-1, 0), &strip));
+        let mut body = incoming;
+        for _ in 0..105 {
+            body = b.step(body, walk);
+            if body.x > -14.8 {
+                break;
+            }
+        }
+        assert!(
+            body.x > -15. && body.z < -2. && body.grounded(),
+            "could not walk into the next room {body:?}"
+        );
+    }
+
+    #[test]
     fn dig_around_a_bend_and_walk_out_both_ends_on_uneven_ground() {
         use std::f32::consts::TAU;
         // Include switchbacks that cut into the entrance and uphill
@@ -704,6 +868,25 @@ mod tests {
                             .plan_bore([s.x, s.y, s.z], [hx, hy, pitch], aimed, &room.colliders())
                             .expect("drill from the last stopping point");
                         room.set_cuts(plan.cuts);
+                        if pitch > 0. {
+                            // There is no longer shallow bedrock to push a
+                            // level drive up the side of a hill. Continue
+                            // the climb if its first segment ends in rock.
+                            let end = [s.x + hx * 7., s.y + hy * 7.];
+                            if room.cuts().vertex_depth(end[0], end[1]) > 0.1 {
+                                walk(&room, &mut s, hx, hy, 5.95);
+                                if let Some(next) = room.plan_bore(
+                                    [s.x, s.y, s.z],
+                                    [hx, hy, pitch],
+                                    true,
+                                    &room.colliders(),
+                                ) {
+                                    room.set_cuts(next.cuts);
+                                }
+                                walk(&room, &mut s, hx, hy, 7.15);
+                                continue;
+                            }
+                        }
                         walk(&room, &mut s, hx, hy, distance);
                     }
                     let surface = |s: PitState| {
@@ -716,7 +899,7 @@ mod tests {
                             .0;
                         assert!(
                             s.grounded() && (s.z - level).abs() < 0.1,
-                            "still underground: {s:?}"
+                            "still underground: {s:?}, grade {grade} heading {heading} bend {bend} target {level}"
                         );
                     };
                     surface(s);
@@ -789,16 +972,15 @@ mod tests {
             for col in 38..=50 {
                 let i = row * SIDE + col;
                 empty[i] = 30;
-                gallery.0.insert(i as u16, Cap { top: 0, bottom: 6 });
+                gallery.set(i, Column::bore(6, 30).rock);
             }
         }
         let roof = |g: &Gallery, i: usize| g.0[&(i as u16)].solid();
-        let dry = DryCuts(Some(vec![true; POSTS].into()));
-        gallery.settle(&base, &empty, &dry);
+        gallery.settle(&base, &empty);
         assert!(!roof(&gallery, middle));
         assert!(roof(&gallery, middle + 2));
         empty.fill(30);
-        gallery.settle(&base, &empty, &dry);
+        gallery.settle(&base, &empty);
         assert!(!gallery.has_roofs());
         assert!(gallery.lined(middle));
     }
@@ -972,8 +1154,8 @@ mod tests {
         assert!(again.dry.contains(from));
         assert!(again.ground().ground_at([-8., 4.5], LAYER_SOIL).is_some());
         assert!(again.excavate([from[0], from[1], floor]));
-        assert!(!again.dry.contains(from));
-        assert!(again.cuts().roofs(&again.terrain().heights).is_empty());
+        assert!(!again.cuts().gallery.lined(nearest(from).unwrap()));
+        assert!(again.ground().ground_at([-8., 4.5], LAYER_SOIL).is_some());
         again.set_cuts(Excavation::default());
         assert_eq!(again.ground(), RoomMovement::new(ROAD).ground());
     }
@@ -1086,7 +1268,13 @@ mod tests {
         drill(&mut room, [-2., 4.5], [-1., 0., 0.], false);
         assert!(room.dry.contains([-2., 4.5]));
         drill(&mut room, [-8.5, 4.5], [-1., 0., 0.5], true);
-        assert!(room.cuts().roofs(&room.terrain().heights).is_empty());
+        assert!(room.ground().ground_at([-2., 4.5], LAYER_SOIL).is_some());
+        let mut runoff = Runoff::default();
+        runoff.recut(&mut room, |_| -0.23);
+        assert!(room.dry.contains([-2., 4.5]));
+        for _ in 0..1200 {
+            runoff.advance(&mut room, |_| -0.23);
+        }
         assert!(!room.dry.contains([-2., 4.5]));
         let mut state = PitState {
             x: -2.,
@@ -1123,14 +1311,15 @@ mod tests {
         let j = nearest([19., 0.]).unwrap() as u16;
         let [lo, hi] = i.to_le_bytes();
         let [a, b] = j.to_le_bytes();
-        let arch = LINED | ROOF;
+        let lined = 0x80;
+        let arch = lined | 0x40;
         for bytes in [
             vec![lo, hi, 1, arch | 28],
             vec![lo, hi, 1, arch | 28, 0x32],
             vec![lo, hi, 1, arch | 28, 0x01],
             vec![lo, hi, 1, arch | 28, 0x0b],
             vec![lo, hi, 1, arch | 28, 0xff],
-            vec![a, b, 1, LINED | 21],
+            vec![a, b, 1, lined | 21],
             vec![a, b, 1, arch | 28, 0x05],
         ] {
             assert!(Excavation::unpack(&bytes).is_none(), "{bytes:?}");

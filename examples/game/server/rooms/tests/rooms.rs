@@ -228,21 +228,46 @@ fn a_room_greets_with_its_coordinates_and_hands_off_through_doorways() {
 
 #[test]
 fn a_cut_crosses_with_the_player_even_if_the_neighbour_was_asleep() {
+    crossing("pit.0.0", "pit.1.0", false);
+    crossing("pit.4.0", "pit.5.0", true);
+}
+
+fn crossing(source: &str, destination: &str, tunnel: bool) {
     use distributed_game::{GameInput, Project};
     use game_sim::mobpit::earth::Excavation;
     use mobpit_rooms::{PitMessage, PitView};
 
     let clock = ManualClock::new().with_unix_origin_ms(1_798_011_322_000);
     let issued = Issued::default();
-    let mut west = host_issuing("pit.0.0", &clock, issued.clone());
+    let mut west = host_issuing(source, &clock, issued.clone());
     let (client, player) = join(&mut west, "digger");
-    west.zone_mut().place_player(player, 14.7, 0.);
+    west.zone_mut()
+        .place_player(player, if tunnel { 9. } else { 14.7 }, 0.);
+    let east = encode_bot_input([1., 0.]);
     let charge = PitInput {
-        buttons: PitInput::FIRE | PitInput::BED_TWO,
+        buttons: PitInput::FIRE | PitInput::BED_TWO | if tunnel { PitInput::BED_ONE } else { 0 },
         ..Default::default()
     };
     west.push_input(client, 1, 1, &charge.to_payload());
     tick(&mut west, &clock);
+    let mut seq = 2;
+    if tunnel {
+        // Reach the end of the entrance under motor control so the
+        // second bore starts below the road instead of on its roof.
+        while west.zone().player_position(player).unwrap().0 < 14.8 && seq < 90 {
+            west.push_input(client, seq, seq, &east);
+            tick(&mut west, &clock);
+            seq += 1;
+        }
+        let (at, _) = west.zone().player_state(player).unwrap();
+        assert!(
+            at.x >= 14.8 && at.z < -1.6,
+            "could not enter the tunnel {at:?}"
+        );
+        west.push_input(client, seq, seq, &charge.to_payload());
+        tick(&mut west, &clock);
+        seq += 1;
+    }
     let read = |room: &ZoneHost<MobPit>| {
         let view = Project::<PitView>::view(room.zone()).unwrap();
         Excavation::unpack(&view.earth).unwrap()
@@ -254,19 +279,18 @@ fn a_cut_crosses_with_the_player_even_if_the_neighbour_was_asleep() {
         .take_zone_messages()
         .into_iter()
         .find(|p| {
-            p.to == "pit.1.0"
+            p.to == destination
                 && matches!(
                     PitMessage::decode_event(p.type_id, &p.payload),
                     Ok(Some(PitMessage::Passage(_)))
                 )
         })
         .expect("live neighbour notification");
-    let mut live = host("pit.1.0", &clock);
+    let mut live = host(destination, &clock);
     live.deliver_zone(notice.clone()).unwrap();
     assert_eq!(read(&live).passage((-1, 0)).as_ref(), Some(&expected));
 
-    let east = encode_bot_input([1., 0.]);
-    for seq in 2..110 {
+    for seq in seq..seq + 110 {
         west.push_input(client, seq, seq, &east);
         tick(&mut west, &clock);
         if issued.lock().unwrap().is_some() {
@@ -278,17 +302,18 @@ fn a_cut_crosses_with_the_player_even_if_the_neighbour_was_asleep() {
         .unwrap()
         .take()
         .expect("walk through the crater");
-    let mut cold = host("pit.1.0", &clock);
+    let mut cold = host(destination, &clock);
     assert!(read(&cold).is_empty());
     let transfer = Transfer {
-        claims: TicketClaims::new("digger", "pit.1.0", u64::MAX, "t2", Role::Player),
-        source_zone: "pit.0.0".into(),
+        claims: TicketClaims::new("digger", destination, u64::MAX, "t2", Role::Player),
+        source_zone: source.into(),
         issuer: "test".into(),
         generation: 0,
         carried: request.carried,
         departed_at_ms: request.departed_at_ms,
     };
-    let Viewer::Player(arrived) = cold.join_transfer(&transfer, 0, "").unwrap().viewer else {
+    let joined = cold.join_transfer(&transfer, 0, "").unwrap();
+    let Viewer::Player(arrived) = joined.viewer else {
         panic!("player")
     };
     let (state, _) = cold.zone().player_state(arrived).unwrap();
@@ -300,9 +325,45 @@ fn a_cut_crosses_with_the_player_even_if_the_neighbour_was_asleep() {
     cold.deliver_zone(notice).unwrap();
     assert_eq!(read(&cold), read(&live));
     let saved = cold.hibernate_state().unwrap();
-    let mut restored = host("pit.1.0", &clock);
+    let mut restored = host(destination, &clock);
     restored.restore(&saved, "");
     assert_eq!(read(&restored), read(&live));
+    if tunnel {
+        assert!(
+            read(&cold).has_gallery() && state.z < -2.,
+            "emerged at {state:?}"
+        );
+        cold.push_input(joined.client, 1, 1, &charge.to_payload());
+        tick(&mut cold, &clock);
+        for seq in 2..88 {
+            cold.push_input(joined.client, seq, seq, &east);
+            tick(&mut cold, &clock);
+            if cold.zone().player_position(arrived).unwrap().0 > -14.8 {
+                break;
+            }
+        }
+        let (now, _) = cold.zone().player_state(arrived).unwrap();
+        assert!(
+            now.x > -15. && now.z < -2.,
+            "could not extend into the next room {now:?}"
+        );
+        let newer = read(&cold);
+        assert_ne!(newer, read(&live));
+        // The extension also changes the mouth back in the first room.
+        let update = cold
+            .take_zone_messages()
+            .into_iter()
+            .find(|msg| {
+                msg.to == source
+                    && matches!(
+                        PitMessage::decode_event(msg.type_id, &msg.payload),
+                        Ok(Some(PitMessage::Passage(_)))
+                    )
+            })
+            .expect("return passage");
+        west.deliver_zone(update).unwrap();
+        assert_eq!(read(&west).passage((1, 0)), newer.passage((-1, 0)));
+    }
 }
 
 #[test]
@@ -2021,10 +2082,28 @@ fn a_winter_blast_breaks_the_wall_and_a_second_cut_floods_the_dry_hollow() {
     let east = PitInput { yaw: 0., ..charge };
     room.push_input(client, 2, 2, &east.to_payload());
     tick(&mut room, &clock);
-    let flooded = view(&room);
-    assert_ne!(flooded.earth, hit.earth);
+    let breach = view(&room);
+    assert_ne!(breach.earth, hit.earth);
     let far_end = game_sim::mobpit::living::ice_cell([5., 11.]);
     let cracks = |v: &PitView| u64::from(v.cracks_lo) | (u64::from(v.cracks_hi) << 32);
+    assert_eq!(
+        cracks(&breach) & (1 << far_end),
+        0,
+        "water has not reached the far plate"
+    );
+    // Sample once a second as the channel fills. This plateau sits
+    // several metres from the breach and takes about a minute to thaw.
+    let mut flooded = breach.clone();
+    for _ in 0..90 {
+        for _ in 0..30 {
+            tick(&mut room, &clock);
+        }
+        flooded = view(&room);
+        if cracks(&flooded) & (1 << far_end) != 0 {
+            break;
+        }
+    }
+    assert_ne!(flooded.pools, breach.pools);
     assert_ne!(cracks(&flooded) & (1 << far_end), 0);
 
     let mut woke = host(zone, &clock);
@@ -2032,6 +2111,7 @@ fn a_winter_blast_breaks_the_wall_and_a_second_cut_floods_the_dry_hollow() {
     let after = view(&woke);
     assert_eq!(after.ruin, flooded.ruin);
     assert_eq!(after.earth, flooded.earth);
+    assert_eq!(after.pools, flooded.pools);
     assert_eq!(cracks(&after), cracks(&flooded));
 }
 

@@ -18,7 +18,9 @@ use distributed_game::Wire;
 use distributed_game_world::masonry::{wire, Loose, Piece};
 use game_sim::arena;
 use game_sim::mobpit::earth::camera::{TunnelOrbit, TunnelViewFn};
-use game_sim::mobpit::earth::{EarthReport, SurveyEarthFn, TellEarthFn};
+use game_sim::mobpit::earth::{
+    EarthReport, PoolReport, SurveyEarthFn, SurveyRequest, TellEarthFn, TellPoolsFn,
+};
 use game_sim::mobpit::{ruin::PiecesReport, PitStep, TellPiecesFn};
 use serde_json::{json, Value};
 
@@ -530,29 +532,30 @@ fn crater() -> EarthReport {
     }
 }
 
-fn tell_earth_args() -> Vec<Vec<u8>> {
+fn earth_reports() -> Vec<EarthReport> {
     let mut report = crater();
     let mut args = Vec::new();
     for (x, y) in content_cells() {
         report.x = x;
         report.y = y;
-        args.push(report.encode_context());
-        args.push(
-            EarthReport {
-                cuts: vec![0xff, 0xff, 1, 33],
-                ..report
-            }
-            .encode_context(),
-        );
-        args.push(
-            EarthReport {
-                cuts: Vec::new(),
-                ..report
-            }
-            .encode_context(),
-        );
+        args.push(report.clone());
+        args.push(EarthReport {
+            cuts: vec![0xff, 0xff, 1, 33],
+            ..report
+        });
+        args.push(EarthReport {
+            cuts: Vec::new(),
+            ..report
+        });
     }
     args
+}
+
+fn tell_earth_args() -> Vec<Vec<u8>> {
+    earth_reports()
+        .into_iter()
+        .map(|report| report.encode_context())
+        .collect()
 }
 
 const OLD_WOOD: game_sim::mobpit::PitRoomContext = game_sim::mobpit::PitRoomContext {
@@ -575,9 +578,11 @@ fn ramp() -> EarthReport {
 }
 
 fn survey_earth_args() -> Vec<Vec<u8>> {
-    let mut args = tell_earth_args();
-    args.push(ramp().encode_context());
-    args
+    earth_reports()
+        .into_iter()
+        .chain([ramp()])
+        .map(|report| SurveyRequest { report, first: 0 }.encode_context())
+        .collect()
 }
 
 /// Start each client projection with the same published gallery. A pristine
@@ -987,6 +992,8 @@ pub fn traces() -> Value {
             pure_trace::<game_sim::mobpit::RoomTerrainFn>(terrain_args()),
             pure_trace::<TellPiecesFn>(tell_pieces_args()),
             pure_trace::<TellEarthFn>(tell_earth_args()),
+            pure_trace::<TellPoolsFn>([vec![], vec![120, 15, 1, 180, 226], vec![255]].into_iter()
+                .map(|pools| PoolReport {seed: OLD_WOOD.seed, x: OLD_WOOD.x, y: OLD_WOOD.y, pools}.encode_context()).collect()),
             pure_trace::<SurveyEarthFn>(survey_earth_args()),
             gallery_trace::<TunnelViewFn>(tunnel_args()),
             pure_trace::<game_sim::mobpit::FloorPatchFn>(floor_patch_args(|patch| patch.encode_context())),

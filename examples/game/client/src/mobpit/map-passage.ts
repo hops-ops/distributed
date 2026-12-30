@@ -93,14 +93,14 @@ function section({ heights, rims, surface, roofs }: Section, top: number, bottom
 	// each slab. Fill the quads together, so antialiasing cannot leave
 	// thin cracks between them at fractional display scales.
 	let soil = '', crown = '', ceiling = '';
-	for (const [i, roof] of roofs) {
+	for (const [i, first] of roofs) for (const roof of [first, ...(first.below ?? [])]) {
 		const high = up(roof.top), low = up(roof.base);
 		const edge = `M${x(i)} ${high} H${x(i + 1)}`;
 		soil += edge + ` V${low} H${x(i)}Z`;
 		crown += edge;
 		ceiling += `M${x(i)} ${low} H${x(i + 1)}`;
 	}
-	if (soil) layers = `<path d="${soil}" fill="#986040"/>
+	const slabs = !soil ? '' : `<path d="${soil}" fill="#986040"/>
 		<path d="${crown}" stroke="#bbca88"/>
 		<path d="${ceiling}" stroke="#efc280"/>`;
 	for (let start = 0; start < heights.length; start++) {
@@ -132,6 +132,7 @@ function section({ heights, rims, surface, roofs }: Section, top: number, bottom
 		}
 		start = end;
 	}
+	layers += slabs;
 	const centre = heights[Math.floor(heights.length / 2)];
 	if (centre != null) {
 		const y = up(centre);
@@ -162,8 +163,10 @@ export function drawPassage(target: HTMLElement, gate: Passage, profile: Profile
 		const depth = depths[middle]!;
 		if (cut > 0) detail = `${cut.toFixed(2)} m removed · ${depth ? depth + ' cm water' : 'Dry'}`;
 		if (roof && bed != null && roof.base > bed) {
-			heading = 'Tunnel';
-			detail = `${(roof.base - bed).toFixed(2)} m clear · ${(roof.top - roof.base).toFixed(2)} m roof`;
+			const lowest = roof.below?.at(-1) ?? roof;
+			heading = roof.below ? `${roof.below.length + 1} passages` : 'Tunnel';
+			detail = `${(lowest.base - bed).toFixed(2)} m clear · ${(lowest.top - lowest.base).toFixed(2)} m roof`;
+			if (depth) detail += ` · ${depth} cm water`;
 		}
 	}
 	target.innerHTML = `<div class="chart-summary"><strong>${heading}</strong>${detail}</div>

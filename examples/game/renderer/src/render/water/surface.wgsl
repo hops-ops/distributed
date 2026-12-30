@@ -150,9 +150,10 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     // coverage. This transparent pass never writes depth.
     if surface.color.r<=-.38 {return vec4(0.);}
     let stage=water_stage(surface.uv);
+    let local=surface.uv1.x;
     let signed_depth=surface.color.r+stage.x;let sea=surface.color.g;let flow=surface.color.b;
     let history=shore_sample(surface.uv);
-    let cold=clamp(history.w,0.,1.);let ice=sea_floes(p,cold,pixel);let rain=clamp(shore_rain(surface.uv),0.,1.);
+    let cold=clamp(history.w,0.,1.)*(1.-local);let ice=sea_floes(p,cold,pixel);let rain=clamp(shore_rain(surface.uv),0.,1.);
     let wind=clamp(climate.field.y,0.,1.);let daylight=clamp(climate.field.w,0.,1.);
     let eye=normalize(u.camera.xyz-surface.position);
     let distance=length(surface.view_position);
@@ -164,8 +165,10 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let swash=sea_runup(p,flow,rain)*(1.0-smoothstep(0.04,0.23,signed_depth));
     let wave_height=(a.displacement.x+b.displacement.x+0.40*c.displacement.x+hull.height)*smoothstep(0.,0.24,signed_depth);
     let wave=(wave_height*(1.-cold*.95)+(swash+contact.x)*(1.-cold))*(1.-cold*.8);
-    let depth=select(signed_depth+wave,max(signed_depth+wave,history.z),history.z>0.001);
+    let tide_depth=select(signed_depth+wave,max(signed_depth+wave,history.z),history.z>0.001);
+    let depth=select(tide_depth,surface.color.r+surface.position.y-climate.ground.w,local>0.);
     let wade=max(0.0,depth);
+    let rush=surface.uv1.y*detail*smoothstep(.003,.08,wade);
     if wade==0. || hull.exclusion==1. {return vec4(0.);}
     // A displaced corner may move laterally across a steep bank. Use
     // the retained bed depth as a second optical shoreline so the sheet
@@ -180,7 +183,7 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let receiver_fade=smoothstep(0.,.036,max(bed_gap,gap*.025));
     if !below && receiver_fade==0. {return vec4(0.);}
     let clipped_edge=smoothstep(-.38,-.32,surface.color.r);
-    let downhill=water_downhill(surface.uv,stage.yz);
+    let downhill=water_downhill(surface.uv,stage.yz)*(1.-local);
     let current=water_current(surface.uv);
     let speed=length(current);
     let across=vec2(-current.y,current.x)/max(.05,speed);
@@ -193,7 +196,8 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let fresh=1.-smoothstep(.02,.30,sea);
     let waves=mix(a.shading.xy+b.shading.xy+c.shading.xy*detail+d.shading.xy*detail*.75,
         pond_slope(p,c.shading.xy,d.shading.xy,current,wade,pixel,t),fresh);
-    let slope=(waves+hull_gradient)*liquid;
+    let eddy=inlet(surface.uv,t,rush);
+    let slope=(waves+hull_gradient+.082*eddy.xy)*liquid;
     var fine=vec2(0.);
     if detail>0. {fine=vec2(sea_noise(p*6.4+t*0.10),sea_noise(p.yx*6.4-t*0.09))-0.5;}
     var ripples=vec3(0.);
@@ -278,7 +282,11 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
         let glint=max(.5,1.+.9*direct*(focus-.25)*smoothstep(0.,.06,wade)*detail*(.35+.65*motion)
             +1.5*direct*brook_net(p+sun_ray.xz*wade,wade,speed,pixel,t));
         let silt=mix(mix(SILT,GLOW,green),vec3(.115,.078,.040),plume)*lit*lit;
-        let body=linear(bed.rgb)*through*glint*rings+silt*(1.-through*(1.-plume));
+        // A pond keeps its tint when a breach starts the local simulation.
+        // Only moving water stirs up additional suspended particles.
+        let still=(1.-smoothstep(.12,.42,flow))*(1.-smoothstep(.38,1.2,speed));
+        let scatter=(.72*still+.28*rush)*smoothstep(.025,.55,wade)*vec3f(.016,.060,.068)*lit;
+        let body=linear(bed.rgb)*through*glint*rings+silt*(1.-through*(1.-plume))+scatter;
         let mirrored=pond_mirror(surface.view_position,reflected,linear(backdrop));
         color=mix(color,shown(mix(body,mirrored,f)),fresh);
     }
@@ -321,7 +329,8 @@ fn sea_surface(surface: VertexOut, base: vec4<f32>) -> vec4<f32> {
     let crest=smoothstep(0.68,0.98,1.0-jacobian)*sea;
     let bow=hull.foam*(.86+.75*pore)*smoothstep(.025,.18,wade);
     let current_lace=smoothstep(.54,.76,transport)*motion*flow*(1.-.65*sea)*smoothstep(.025,.24,wade)*mix(1.,smoothstep(.9,1.6,speed),fresh);
-    let foam_mass=clamp(spectral_foam*0.58+(history.y*0.65+0.48)*bank+strand*history.y*(1.-fresh)+crest*0.22+abs(contact.x)*2.+bow+current_lace*.66,0.,1.);
+    let churn=(rush*(.09+.35*smoothstep(.38,.76,pore))+.28*eddy.z)*(1.-smoothstep(.12,.9,wade));
+    let foam_mass=clamp(spectral_foam*0.58+(history.y*0.65+0.48)*bank+strand*history.y*(1.-fresh)+crest*0.22+abs(contact.x)*2.+bow+current_lace*.66+churn,0.,1.);
     var foam=0.;
     // The nine-cell search only contributes where foam is present.
     if foam_mass>0. && liquid>0. {

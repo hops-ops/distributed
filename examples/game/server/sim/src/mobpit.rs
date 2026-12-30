@@ -555,6 +555,7 @@ impl RoomMovement {
     fn with_known_damage(mut self) -> Self {
         let context = self.context;
         earth::known(&context, |cuts| self.set_cuts(cuts.clone()));
+        earth::known_pools(&context, |pools| self.dry.set_pools(pools.clone()));
         TOLD.with_borrow(|report| {
             if report.of(&self.context) {
                 self.tell(report);
@@ -738,7 +739,14 @@ impl RoomMovement {
             level: self.dry.level(p, contact.level),
             ..contact
         };
-        let bed = ground(&self.ground, state.x, state.y).0;
+        let floor_at = |p: [f32; 2], z| {
+            if self.excavation.has_gallery() {
+                floor_from(&self.ground, p, z).unwrap_or(HOLE)
+            } else {
+                ground(&self.ground, p[0], p[1]).0
+            }
+        };
+        let bed = floor_at([state.x, state.y], state.z);
         let controls = water_at([state.x, state.y]).controls(state, input, bed);
         let circles = if state.travel & living::MODE == living::BOAT {
             self.solids.at([state.x, state.y])
@@ -758,8 +766,29 @@ impl RoomMovement {
             return canonicalize(next);
         }
         let next = step_among(state, controls, circles, &self.ground, self.open);
-        let floor = ground(&self.ground, next.x, next.y).0;
+        let floor = floor_at([next.x, next.y], next.z);
         let water = water_at([next.x, next.y]);
+        // Water can rise into a covered drive. Submerge before the
+        // leading shoulder meets a low arch, then surface in open water.
+        if self.excavation.has_gallery()
+            && floor.is_finite()
+            && water.level - floor > living::SWIM_DEPTH
+            && self.ground.overlaps(
+                [next.x, next.y],
+                SLIM + 0.62,
+                [next.z + STONE_STEP, water.level + TALL],
+                LAYER_SOIL,
+            )
+        {
+            let mut dive = input;
+            dive.buttons |= PitInput::DIVE;
+            let mut swimmer = water;
+            swimmer.solid = false;
+            // A chest-deep pool can be too shallow for a manual dive
+            // yet still float a head into the next step in the roof.
+            swimmer.level = swimmer.level.min(floor + living::SWIM_DRAFT + 0.12);
+            return swimmer.float(state, dive, next, floor, false);
+        }
         let boarding = state.travel & living::MODE != living::BOAT
             && state.travel & living::USING == 0
             && input.buttons & PitInput::INTERACT != 0
@@ -1224,7 +1253,7 @@ pub fn step_among(
                 (next.vx, next.vy, vz) = (out[0], out[1], out[2]);
             }
         }
-        if z < FALL_FLOOR {
+        if z < FALL_FLOOR && g1 == HOLE {
             // Down a hole: held at the bottom until the room respawns it.
             (z, vz) = (FALL_FLOOR, 0.0);
             (next.vx, next.vy) = (0.0, 0.0);
@@ -2732,8 +2761,8 @@ pub fn marker_patch(marker: &MarkerPatch) -> Vec<f32> {
         if slam && !living::within_slam_height(feet, mob_height, bed) {
             return TERRAIN_HOLE;
         }
-        let level = BASIN.level();
-        if bed >= level + 0.025 || earth::sealed(ctx, p) {
+        let level = earth::water_level(ctx, p, BASIN.level());
+        if bed >= level + 0.025 {
             bed
         } else if slam && level - bed > living::SWIM_DEPTH {
             TERRAIN_HOLE
@@ -3544,7 +3573,7 @@ pub fn admissible_with_open(s: &PitState, open: u8) -> bool {
         && s.vy.is_finite()
         && s.z.is_finite()
         && s.vz.is_finite()
-        && (drainage::REEF_FLOOR - SLACK..=64.0).contains(&s.z)
+        && (earth::BEDROCK - SLACK..=64.0).contains(&s.z)
         && ((s.drive != 0 && s.travel & living::MODE == street::WHEELS && ax <= far && ay <= far)
             || (ax <= lim && ay <= lim)
             || (ay <= gap(s.x, 1, 2) && ax <= far)

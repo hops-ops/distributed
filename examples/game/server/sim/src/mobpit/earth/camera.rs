@@ -88,8 +88,9 @@ pub fn fit(
     // the camera is still outside the entrance. Allow for a low arch
     // immediately above the player (for example at the apex of a jump).
     let head = cuts
-        .roof_at(&terrain.heights, [x as f32, -z as f32])
+        .roofs_at(&terrain.heights, [x as f32, -z as f32])
         .filter(|r| y < f64::from(r.base))
+        .last()
         .map_or(1.12, |r| (f64::from(r.base) - y - 0.08).clamp(0., 1.12));
     let mut from_head = f64::INFINITY;
     let mut lo = f64::NEG_INFINITY;
@@ -107,7 +108,7 @@ pub fn fit(
         };
         let mut lower = (f64::from(bed) + 0.24 - y) / d;
         let mut upper = f64::INFINITY;
-        if let Some(cap) = cuts.roof_at(&terrain.heights, p) {
+        for cap in cuts.roofs_at(&terrain.heights, p) {
             covered = true;
             if y >= f64::from(cap.top) {
                 lower = lower.max((f64::from(cap.top) + 0.22 - y) / d);
@@ -171,7 +172,7 @@ pub fn fit(
                 terrain
                     .surface(p[0], p[1])
                     .is_none_or(|(h, _)| f64::from(h) + margin > height)
-                    || cuts.roof_at(&terrain.heights, p).is_some_and(|roof| {
+                    || cuts.roofs_at(&terrain.heights, p).any(|roof| {
                         f64::from(roof.base) < height + (1. - t) * head + margin
                             && height < f64::from(roof.top) + margin
                     })
@@ -244,7 +245,7 @@ mod tests {
 
     #[test]
     fn the_fallback_lens_and_roof_survey_follow_the_latest_published_road() {
-        use super::super::{survey_earth, tell_earth, EarthReport};
+        use super::super::{survey_earth, tell_earth, EarthReport, SurveyRequest};
         let room = tunnel();
         let at = PitRoomContext {
             x: 4,
@@ -257,7 +258,10 @@ mod tests {
             y: at.y,
             cuts: room.cuts().pack(),
         };
-        let quarry = survey_earth(&report);
+        let quarry = survey_earth(&SurveyRequest {
+            report: report.clone(),
+            first: 0,
+        });
         let bed = room.terrain();
         let roofs = room.cuts().roofs(&bed.heights);
         assert!(!roofs.is_empty());
@@ -287,7 +291,13 @@ mod tests {
             ..Default::default()
         };
         assert!(tell_earth(&report));
-        assert_eq!(survey_earth(&report), quarry);
+        assert_eq!(
+            survey_earth(&SurveyRequest {
+                report: report.clone(),
+                first: 0
+            }),
+            quarry
+        );
         let view = tunnel_view(&q).expect("lens in the gallery");
         let native = fit(
             &bed,
@@ -306,16 +316,36 @@ mod tests {
             cuts: open.cuts().pack(),
             ..report.clone()
         };
-        let crater = survey_earth(&changed);
+        let crater = survey_earth(&SurveyRequest {
+            report: changed.clone(),
+            first: 0,
+        });
         assert!(tell_earth(&changed));
         assert!(tunnel_view(&q).is_none());
-        assert_eq!(survey_earth(&report), quarry);
-        assert_eq!(survey_earth(&changed), crater);
+        assert_eq!(
+            survey_earth(&SurveyRequest {
+                report: report.clone(),
+                first: 0
+            }),
+            quarry
+        );
+        assert_eq!(
+            survey_earth(&SurveyRequest {
+                report: changed.clone(),
+                first: 0
+            }),
+            crater
+        );
         assert!(tunnel_view(&q).is_none());
         report.cuts.clear();
         assert!(tell_earth(&report));
         assert!(tunnel_view(&q).is_none());
-        assert!(survey_earth(&report).roofs.is_empty());
+        assert!(survey_earth(&SurveyRequest {
+            report: report.clone(),
+            first: 0
+        })
+        .roofs
+        .is_empty());
     }
 
     #[test]

@@ -5,12 +5,16 @@ fn shade(s:VertexOut,base:vec4f)->vec4f {
     let uv=s.uv;
     let p=uv*40.;
     let history=shore_sample(uv);
-    let depth=max(s.color.r+s.position.y-climate.ground.w,history.z);
+    let local=s.uv1.x;
+    let depth=max(s.color.r+s.position.y-climate.ground.w,history.z*(1.-local));
     let hull=sea_hulls(s.position.xz);
     if s.color.r <= -.38 || depth<=0. || hull.exclusion==1. {return vec4f(0.);}
-    let ice=smoothstep(.04,.85,history.w);
+    let ice=smoothstep(.04,.85,history.w)*(1.-local);
+    let t=contact_grid[0].x;
+    let rush=s.uv1.y*smoothstep(.003,.08,depth);
+    let eddy=inlet(uv,t,rush);
     let contact=sea_contacts(p);
-    let slope=sea_band(p,1u).shading.xy+sea_band(p,2u).shading.xy+contact.yz;
+    let slope=sea_band(p,1u).shading.xy+sea_band(p,2u).shading.xy+contact.yz+.082*eddy.xy;
     let normal=normalize(vec3f(-slope.x,1.,-slope.y));
     let eye=normalize(u.camera.xyz-s.position);
     let ray=reflect(-eye,normal);
@@ -25,7 +29,8 @@ fn shade(s:VertexOut,base:vec4f)->vec4f {
     let reflection=pow(1.-saturate(abs(dot(eye,normal))),4.);
     let sky=mix(climate.haze.rgb,vec3f(.24,.48,.72)*light,smoothstep(.0,.71,ray.y));
     let flash=pow(max(0.,dot(ray,climate.sun.xyz)),73.)*climate.solar.rgb*climate.solar.w;
-    let foam=(1.-smoothstep(.015,.135,depth))*(.21+.39*salinity);
+    let foam=(1.-smoothstep(.015,.135,depth))*(.21+.39*salinity)
+        +.51*eddy.z;
     color=mix(color,sky,.16+.75*reflection)+flash+foam*light;
     color=mix(color,vec3f(.63,.81,.88)*light,ice*.94);
     let fog=smoothstep(climate.fog.x,climate.fog.y,-s.view_position.z);

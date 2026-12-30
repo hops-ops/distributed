@@ -3,11 +3,21 @@ import test from 'node:test';
 
 import { SUPPRESSION, Suppression, darkening, passBy, weight } from '../src/mobpit/arms/suppression.ts';
 import { Gunplay } from '../src/mobpit/arms/gunplay.ts';
-import { feedback } from '../src/mobpit/arms/feedback.ts';
+import { burstHold, feedback } from '../src/mobpit/arms/feedback.ts';
 import { BLAST, IMPACT, MATERIALS } from '../src/mobpit/arms/materials.ts';
-import { BURST, FRAG } from '../src/mobpit/arms/thrown.ts';
+import { BURST, FRAG, SMOKE, STICKY } from '../src/mobpit/arms/thrown.ts';
 
 const FRAME = 1 / 60;
+
+test('a long render cannot skip straight through ignition or keep the burst alive indefinitely', () => {
+	assert.equal(burstHold(16, 12, 0), 0);
+	assert.equal(burstHold(530, 0, 0), 0);
+	const held = burstHold(430, 430, 0);
+	assert.equal(430 - held, 80);
+	assert.equal(held + burstHold(300, 380, held), 520);
+	assert.equal(burstHold(400, 500, 520), 0);
+	assert.equal(burstHold(3000, 3000, 0), 0);
+});
 
 /** Step `s` for `seconds` at `rate` frames a second, returning the level after each frame. */
 function run(s, seconds, rate = 60) {
@@ -106,7 +116,7 @@ test('materials set independent spark and debris lifetimes and reduced flashes k
 		pit: {
 			room: () => 'pit.0.0', hello: () => ({ entity: 9 }),
 			on(event, handler) { events.set(event, handler); },
-			pures: { loaded: () => true, laserPath: ({ x, y, z }) => [{ x, y, z: z - gap, nz: 1 }] }
+			pures: { loaded: () => true, laserPath: ({ x, y, z, dz }) => [{ x, y, z: dz > 0 ? 2.1 : z - gap, nz: -dz }] }
 		},
 		signal: life.signal,
 		sound: { running: false }, blast() {}, knock() {},
@@ -148,6 +158,7 @@ test('materials set independent spark and debris lifetimes and reduced flashes k
 		particles.length = 0;
 		burst();
 		assert.equal(particles.find(p => p.kind === 'blast').clearance, gap < 2 ? gap : undefined);
+		assert.deepEqual(particles.map(p => [p.kind, p.ceiling]), [['blast', 2.1], ['fragments', 2.1]]);
 	}
 });
 
@@ -224,4 +235,34 @@ test('suppression sways a scope more and leaves the hip and open sights exactly 
 	hip.equip('rifle');
 	for (let i = 0; i < 240; i++) hip.step(FRAME, { ...idle, ads: false, suppressed: 1 });
 	assert.ok(hip.sway.x === 0 && hip.sway.y === 0, "the rifle at the hip swayed");
+});
+
+test('the interpolated burst places one local spray or plume, smoke never throws up dirt', t => {
+	const life = new AbortController();
+	t.after(() => life.abort());
+	const events = new Map(), impacts = [], effects = [];
+	const fx = feedback({
+		pit: {
+			room: () => 'pit.3.0', hello: () => ({ entity: 8 }),
+			on(event, handler) { events.set(event, handler); },
+			pures: { loaded: () => false }
+		},
+		signal: life.signal, sound: { running: false }, knock() {}, reduceFlashes: () => false,
+		blast(zone, at) { impacts.push([zone, at]); return at[2] < -1 ? -0.6 : undefined; },
+		effect(points, _color, _radius, ms, _key, _normal, look) { effects.push({ points, ms, ...look }); }
+	});
+	const fire = (kind, z) => {
+		effects.length = 0;
+		events.get('thrown')({ by: 4, grenade: kind, kind, what: BURST, step: 0, x: -15, y: 2, z, hits: [] }, 'pit.4.0');
+		for (let i = 0; i < 2; i++) fx.update([0, 0, 1.5], 0, FRAME, false, new Map());
+	};
+	fire(FRAG, -2);
+	assert.equal(effects.some(f => f.kind === 'blast'), false);
+	assert.deepEqual(effects.find(f => f.kind === 'water').points, [[145, 2, -0.6]]);
+	assert.deepEqual(effects.find(f => f.kind === 'fragments').chips, IMPACT.water.chips);
+	fire(STICKY, 0);
+	assert.ok(effects.find(f => f.kind === 'blast').ms > 1000);
+	fire(SMOKE, 0);
+	assert.equal(effects.some(f => f.kind === 'blast' || f.kind === 'fragments'), false);
+	assert.deepEqual(impacts, [['pit.4.0', [-15, 2, -2]], ['pit.4.0', [-15, 2, 0]]]);
 });

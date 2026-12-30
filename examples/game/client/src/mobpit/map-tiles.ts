@@ -169,6 +169,7 @@ export class TerrainMap {
 		if (live?.earth) {
 			const tile = this.tiles.get(keyOf({ seed, x, y }));
 			const point = tile && surveyPoint(tile.bed, wx - x*SIZE, wy - y*SIZE, live.earth);
+			if (point?.water !== undefined) return { level: point.water, ice: reading.ice && point.water >= reading.level - 0.05, live: true };
 			if (point?.dry) return { level: Math.min(reading.level, point.height), ice: false, live: true };
 		}
 		return reading;

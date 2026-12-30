@@ -80,8 +80,7 @@ impl SkiffClearance {
         level: f32,
         support: impl Fn(f32, f32) -> Option<f32>,
     ) -> Option<[f32; 2]> {
-        let wet =
-            |h: f32| h >= super::drainage::REEF_FLOOR - 0.01 && level - h >= living::EMBARK_DEPTH;
+        let wet = |h: f32| h >= super::earth::BEDROCK - 0.01 && level - h >= living::EMBARK_DEPTH;
         if !support(from[0], from[1]).is_some_and(wet) || !self.fits(from) {
             return None;
         }

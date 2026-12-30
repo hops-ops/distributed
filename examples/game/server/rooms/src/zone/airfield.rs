@@ -265,7 +265,7 @@ mod tests {
         let [x, y] = fleet.0[3].step();
         let place = Parked {
             principal: "South".into(),
-            underground: false,
+            underground: None,
             x,
             y,
             hp: PLAYER_HP,

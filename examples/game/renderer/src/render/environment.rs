@@ -19,6 +19,7 @@ use game_sim::{grid, mobpit::meadow::Clearings};
 const HOUSE_OFFSET: usize = size_of::<atmosphere::Snapshot>()
     + size_of::<crate::region::Swatches>()
     + (tracks::PRINTS + burns::BURNS) * 16
+    + size_of::<[[f32; 4]; 2]>()
     + size_of::<Caves>();
 const AFTER_HOUSE: usize = HOUSE_OFFSET + size_of::<House>();
 const FIELD_BYTES: usize = AFTER_HOUSE
@@ -147,6 +148,7 @@ pub(super) struct Environment {
     pub landmarks: landmark::Landmarks,
     pub tracks: tracks::Tracks,
     pub burns: burns::Burns,
+    pub impact: [[f32; 4]; 2],
     pub finishes: finishes::Finishes,
     pub field: GpuBuffer,
     verge: GpuBuffer,
@@ -185,7 +187,12 @@ fn tile(data: Vec<u8>) -> Result<Arc<Texture>, String> {
     Ok(Arc::new(texture))
 }
 
-async fn dome(gpu: &GpuApp, field: &GpuBuffer, pages: &GpuBuffer) -> Result<Arc<Material>, String> {
+async fn dome(
+    gpu: &GpuApp,
+    field: &GpuBuffer,
+    pages: &GpuBuffer,
+    software: bool,
+) -> Result<Arc<Material>, String> {
     let mut mat = MeshBasicMaterial::default();
     let p = &mut mat.properties;
     let source = format!(
@@ -194,7 +201,11 @@ async fn dome(gpu: &GpuApp, field: &GpuBuffer, pages: &GpuBuffer) -> Result<Arc<
         include_str!("country.wgsl"),
         include_str!("aurora.wgsl"),
         panorama::shader(1),
-        include_str!("sky.wgsl")
+        if software {
+            include_str!("compact/sky.wgsl")
+        } else {
+            include_str!("sky.wgsl")
+        }
     );
     p.vertex_program = Some(Arc::new(
         ShaderProgram::new(gpu.renderer(), &source, &[field, pages])
@@ -342,7 +353,7 @@ impl Environment {
             vista::Vista::new(gpu, &field),
             star::StarFx::new(gpu, &field, &pages),
             reef::ReefRenderer::new(gpu, &field),
-            dome(gpu, &field, &pages),
+            dome(gpu, &field, &pages, software),
             traffic::material(gpu, &field),
         )?;
         let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
@@ -538,6 +549,7 @@ impl Environment {
             foundry_fx,
             tracks: tracks::Tracks::default(),
             burns: burns::Burns::default(),
+            impact: [[0.; 4]; 2],
             looks: looks(gpu)?,
             wood: wood(gpu)?,
             grove: grove(gpu)?,
@@ -823,6 +835,7 @@ impl Environment {
             .chain(region)
             .chain(prints.take(tracks::PRINTS))
             .chain(self.burns.uniforms(origin))
+            .chain(self.impact)
             .chain(self.caves);
         for (dst, row) in header.iter_mut().zip(uniforms) {
             *dst = row;

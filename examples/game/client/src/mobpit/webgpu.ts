@@ -66,7 +66,7 @@ import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
 import { habitatHud, type HabitatRenderer } from './habitats.ts';
 import { destination, trainingZone } from './arms/yard-site.ts';
-import type { Particle } from './arms/feedback.ts';
+import { burstHold, type Particle } from './arms/feedback.ts';
 import { fieldArms } from './arms/field-arms.ts';
 import { weaponState } from './arms/command.ts';
 import { HabitatSound } from './habitat-sound.ts';
@@ -165,6 +165,7 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 type RendererGlue = AvatarBindings & FlightGlue & RendererBindings & {
 	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
 	pitStepFrame?(frame: Float64Array, seed: number, x: number, y: number): void;
+	pitStepPools?(seed: number, x: number, y: number, pools: Uint8Array): boolean;
 	pitStepEarth?(seed: number, x: number, y: number, cuts: Uint8Array): boolean;
 	carveGuardians?(): GuardianMeshes;
 	PitRenderer: {
@@ -700,8 +701,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	let reports: Float64Array = new Float64Array();
 	let predictionClient: MobPitClient | undefined;
 	const ground = earthUpdates(
-		{ module: glue, send: ({ seed, x, y, cuts }) => glue.pitStepEarth?.(seed, x, y, cuts) ?? true },
-		{ module: PURES_WASM_URL, send: report => !!predictionClient?.pures.loaded() && predictionClient.pures.tellEarth(report) }
+		{ module: glue, send: ({ seed, x, y, cuts }) => glue.pitStepEarth?.(seed, x, y, cuts) ?? true,
+			water: ({ seed, x, y, pools }) => glue.pitStepPools?.(seed, x, y, pools) ?? true },
+		{ module: PURES_WASM_URL, send: report => !!predictionClient?.pures.loaded() && predictionClient.pures.tellEarth(report),
+			water: report => !!predictionClient?.pures.loaded() && predictionClient.pures.tellPools(report) }
 	);
 	let predictedRoom: { zone: string; seed: number; x: number; y: number } | undefined;
 	const stepFrame = new Float64Array(22);
@@ -929,7 +932,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		reduceMotion.matches = event.matches;
 		if (!field) activeView?.setReducedMotion(reduceMotion.matches);
 	}, { signal: inputEvents.signal });
-	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; normal?: Vec3; opacity?: number; look?: Particle }>();
+	const effects = new Map<string, { points: Vec3[]; color: number; radius: number; until: number; born: number; held?: number; normal?: Vec3; opacity?: number; look?: Particle }>();
 	let effectSeq = 0;
 	const worldPoint = (zone: string, point: Vec3): Vec3 => {
 		const [rx, ry] = parseRoom(zone) ?? [0, 0];
@@ -994,8 +997,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	pit.on('blast', ({ x, y, z, size }, zone) => {
 		const room = parseRoom(zone);
 		if (!room || remounting || stopped) return;
-		if (habitats) ground.blast(view, room[0], room[1], x, y, z, size);
-		else if (!reduceMotion.matches) effect([worldPoint(zone, [x, y, z])], 0xffad43, 1.1, 480, undefined, [0, 0, 1]);
+		if (!arms.reduceFlashes()) ground.blast(view, room[0], room[1], x, y, z, size);
 		const here = parseRoom(pit.room() ?? '');
 		if (!here) return;
 		const me = playerFields({ fields: client.predicted() ?? {} });
@@ -1114,6 +1116,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	let riding = false;
 	const arms = fieldArms({
 		pit, canvas, signal, params: airfield ? new URLSearchParams() : params,
+		debris(zone, at) {
+			// The arms clock reaches the fuse after ground.draw has applied
+			// this tick's cuts. Reuse the exposed surface without playing a
+			// second detonation sound or adding another camera kick.
+			const room = parseRoom(zone);
+			if (room && !remounting && !stopped) return view.blast(...room, ...at, 1);
+		},
 		travel: !airfield && (!host || !!host.training), view: () => view, effect, playersReady,
 		sound: field?.sound ?? new HabitatSound(signal),
 		audio: field?.audio, paused: (): boolean => airfield || riding || paused() || !!living?.browsing() || companions.open(),
@@ -1355,13 +1364,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		character.draw(now);
 		const software = softwareAdapter(activeDevice);
 		if (software && firstPlayer === undefined && pit.me()) firstPlayer = now;
-		// The first picture keeps a software adapter busy for minutes, and one can
-		// only play once a picture has all that takes. A cold room may take time to
-		// deliver the account. Allow play even if the profile never arrives.
+		// A sky-only frame before Welcome can occupy a software adapter for
+		// longer than the whole admission. Input and character selection keep
+		// running below. Once the player arrives, bound the wait for a profile.
 		const joining = pit.arrival.snapshot();
 		const steers = joining?.status !== 'pending' || joining.kind === 'handoff' || joining.readyAt.controls !== undefined;
-		const incomplete = software && (character.awaitingProfile() || !steers || (training && firstPlayer === undefined)) &&
-			(firstPlayer === undefined || now - firstPlayer < 30_000);
+		const incomplete = software && (firstPlayer === undefined ||
+			((character.awaitingProfile() || !steers) && now - firstPlayer < 30_000));
 		// The studio timer may still be driving this tick. Yield back to
 		// the browser to present the save before submitting the landscape.
 		const studio = software && character.usingAdapter();
@@ -1440,7 +1449,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		view.setTint(pit.content().pack.tint);
 		const loopStart = performance.now();
 		const rendered = withoutHomeCopies(client.render());
-		ground.draw(view, seed, here, rendered, zoneFor);
+		ground.draw(view, seed, here, rendered, zoneFor, ([rx, ry, x, y, z, size], level) =>
+			arms.burst([rx * ROOM_SIZE + x, ry * ROOM_SIZE + y, z], level, size));
 		const authority = client.authority;
 		if (airfield) reports = stands(rendered, hello && `${here}:${hello.entity}`);
 		drawn.length = 0;
@@ -1748,6 +1758,13 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		if (effects.size) {
 			// Send the final empty array when the last effect expires.
 			for (const [key, value] of effects) {
+				if (value.look?.burst && !document.hidden && !reduceMotion.matches) {
+					const held = value.held ?? 0;
+					const pause = burstHold(elapsedMs, now - value.born, held);
+					value.born += pause;
+					value.until += pause;
+					value.held = held + pause;
+				}
 				// Let the round-winning impact linger locally. Keep canisters
 				// and smoke on the same clock as their gameplay effects.
 				if (slow > 0 && (value.points.length > 1 || value.look?.kind === 'fragments' || value.look?.kind === 'mark')) {
@@ -1810,7 +1827,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			if (software && queued && arrival.kind !== 'handoff' && picture.sceneReady && picture.playerRendered) {
 				const device = activeDevice;
 				void queued.then(() => {
-					if (!stopped && !remounting && device === activeDevice) pit.reportArrivalFrame(picture);
+					if (stopped || remounting || device !== activeDevice) return;
+					pit.reportArrivalFrame(picture);
+					// The first completed frame can be the last animation
+					// callback for seconds on a software compositor.
+					const shown = pit.arrival.snapshot();
+					if (!waitingForAvatars && shown?.id === picture.attempt && shown.status === 'playable') cover.show();
 				}, () => { /* device recovery owns a rejected submission */ });
 			} else pit.reportArrivalFrame(picture);
 		} else if (arrival?.status === 'playable') {
