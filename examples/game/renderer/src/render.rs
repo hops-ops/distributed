@@ -3057,9 +3057,13 @@ impl Inner {
             }
         }
 
+        let recipes = game_sim::mobpit::roads::settlement_recipes(&ctx, &layout, &ground);
+        let village = game_sim::mobpit::village::sites(&layout, &recipes, &ground);
         let mut lods = Vec::new();
         if self.environment.is_none() {
-            for obstacle in &layout.obstacles {
+            // What is built of pieces is drawn as such in the grid as well.
+            let whole = layout.obstacles.iter().zip(&village);
+            for (obstacle, _) in whole.filter(|(_, site)| site.is_none()) {
                 let base = sample_height(&ground, obstacle.x, obstacle.y) as f64;
                 let r = obstacle.r as f64;
                 let (shape, height, scale) = match obstacle.look {
@@ -3174,8 +3178,6 @@ impl Inner {
             }
         }
         let living = life::RoomLife::new(&ctx, &layout, &ground);
-        let recipes = game_sim::mobpit::roads::settlement_recipes(&ctx, &layout, &ground);
-        let village = game_sim::mobpit::village::sites(&layout, &recipes, &ground);
         let built = |village: &[_]| {
             game_sim::mobpit::ruin::plan(&ctx, &living.sites, village, |x, y| {
                 Some(ground.surface(x, y)?.0)
