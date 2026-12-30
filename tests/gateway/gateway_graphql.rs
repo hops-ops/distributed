@@ -19,7 +19,10 @@ use std::{
     },
     time::Duration,
 };
-use tokio::task::JoinHandle;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    task::JoinHandle,
+};
 use tokio_tungstenite::{
     tungstenite::{client::IntoClientRequest, Message},
     MaybeTlsStream, WebSocketStream,
@@ -803,6 +806,70 @@ async fn an_origin_that_refuses_connection_init_closes_the_client() {
     let close = close_code(next_control(&mut socket).await);
     // The origin's own close frame, as async-graphql sends it.
     assert_eq!(close, Some((1002, "not admitted".into())));
+}
+
+/// A client whose request fails at the origin sees a bare 502. Why is in the
+/// gateway's log.
+#[tokio::test]
+async fn a_502_for_a_failed_request_to_the_origin_is_explained_in_the_log() {
+    let logs = common::logs::Logs::new();
+    let _logged = tracing::dispatcher::set_default(&logs.dispatch());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = Server {
+        origin: format!("http://{}", listener.local_addr().unwrap()),
+        task: tokio::spawn(async move {
+            loop {
+                let (mut request, _) = listener.accept().await.unwrap();
+                let _ = request.read_u8().await;
+                let _ = request.write_all(b"no HTTP\r\n\r\n").await;
+                let _ = request.shutdown().await;
+                // Read to the end, so that closing does not reset the answer.
+                let _ = tokio::io::copy(&mut request, &mut tokio::io::sink()).await;
+            }
+        }),
+    };
+    let gateway = serve(mounted(
+        GraphqlBinding::Remote(RemoteGraphql::default()),
+        GraphqlExecutor::Remote {
+            origin: origin.origin.clone(),
+        },
+        GraphqlCapabilities {
+            queries: true,
+            live: true,
+            ..Default::default()
+        },
+        vec![],
+    ))
+    .await;
+
+    let query = reqwest::Client::new()
+        .post(format!("{}/graphql", gateway.origin))
+        .json(&json!({"query":"{ __typename }"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(query.status(), StatusCode::BAD_GATEWAY);
+    let mut upgrade = format!("{}/graphql/ws", gateway.origin.replace("http:", "ws:"))
+        .into_client_request()
+        .unwrap();
+    upgrade.headers_mut().insert(
+        "sec-websocket-protocol",
+        "graphql-transport-ws".parse().unwrap(),
+    );
+    match tokio_tungstenite::connect_async(upgrade).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(refused)) => {
+            assert_eq!(refused.status(), StatusCode::BAD_GATEWAY)
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let reasons = logs.containing("upstream request failed");
+    assert_eq!(reasons.len(), 2, "{:?}", logs.lines());
+    for line in reasons {
+        assert_eq!(line.level, common::logs::Level::WARN);
+        let reason = line.field("error").unwrap();
+        assert!(reason.contains("Parse"), "{reason}");
+    }
 }
 
 /// One GraphQL binding declared with `declared` and bound at runtime to

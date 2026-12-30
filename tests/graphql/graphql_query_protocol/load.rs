@@ -93,23 +93,6 @@ async fn separate_origin_and_client_savings() {
         .route("/__block", post(move || {let gate=gate.clone();async move {gate.forget_permits(gate.available_permits());"blocked"}}))
         .route("/__release", post(move || {let gate=release.clone();async move {gate.add_permits(10000);"released"}}))
         .route("/__next/{position}",post(move |axum::extract::Path(position):axum::extract::Path<u64>| {let repository=repository.clone();let bus=bus.clone();async move {project_item(&repository,&bus,position,&format!("load-{position}-{}","x".repeat(4096))).await;"committed"}}));
-    struct Server {
-        origin: String,
-        task: tokio::task::JoinHandle<()>,
-    }
-    impl Drop for Server {
-        fn drop(&mut self) {
-            self.task.abort();
-        }
-    }
-    async fn serve(router: Router) -> Server {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        Server {
-            origin,
-            task: tokio::spawn(async move { axum::serve(listener, router).await.unwrap() }),
-        }
-    }
     let origin = serve(gql.merge(control)).await;
     // Reserve an ephemeral metering proxy port for the owned Node runner.
     let meter = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -275,7 +275,8 @@ serves its sockets with `serve_graphql_ws` to get the same codes and bounds.
 Each origin WebSocket is bounded by `WebsocketLimits` (set with
 `.websocket_limits(..)`): it closes when the token that opened it expires
 (close code `4401 token expired`) or after `max_lifetime` (12h), whichever is first; the
-server pings and drops a peer silent for `idle_timeout` (60s); and one
+server drops a peer that leaves three pings in a row unanswered, sent over
+`idle_timeout` (60s); and one
 connection holds at most `max_live_queries` (100) subscriptions.
 
 > **Note:** Raw microsvc HTTP/gRPC routes still treat `Session` as opaque unless

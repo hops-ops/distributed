@@ -524,17 +524,14 @@ async fn remote_websocket(
     if proxy::add_hop(&mut parts.headers, inner).is_err() {
         return response(StatusCode::BAD_REQUEST);
     }
-    let pending = inner
+    let request = inner
         .client
         .get(format!("{}{path}", origin.trim_end_matches('/')))
-        .headers(parts.headers)
-        .send();
-    let upstream =
-        match tokio::time::timeout(inner.options.limits.response_header_timeout, pending).await {
-            Ok(Ok(upstream)) => upstream,
-            Err(_) => return response(StatusCode::GATEWAY_TIMEOUT),
-            _ => return response(StatusCode::BAD_GATEWAY),
-        };
+        .headers(parts.headers);
+    let upstream = match proxy::send(inner, request).await {
+        Ok(upstream) => upstream,
+        Err(status) => return response(status),
+    };
     if upstream.status() != StatusCode::SWITCHING_PROTOCOLS {
         let status = upstream.status();
         let mut headers = upstream.headers().clone();

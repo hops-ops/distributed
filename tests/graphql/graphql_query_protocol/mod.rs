@@ -383,6 +383,7 @@ fn patient_gateway() -> distributed::gateway::native::NativeOptions {
     let mut options = distributed::gateway::native::NativeOptions::new("http://public.invalid");
     options.limits.response_header_timeout = HUNG;
     options.limits.read_timeout = HUNG;
+    options.limits.idle_timeout = HUNG;
     options
 }
 
@@ -2690,6 +2691,29 @@ pub async fn hundred_origin_subscribers_share_one_execution_per_change(db: Db) {
     .await;
 }
 
+/// A task serving one address until it is dropped.
+struct Server {
+    origin: String,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn serve(router: axum::Router) -> Server {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    Server {
+        origin,
+        task: tokio::spawn(async move { axum::serve(listener, router).await.unwrap() }),
+    }
+}
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
 #[cfg(feature = "gateway-graphql-native")]
 pub async fn hundred_subscribers_one_upstream_over_embedded_websockets(db: Db) {
     hundred_subscribers_one_upstream(db, false).await;
@@ -2702,7 +2726,6 @@ pub async fn hundred_subscribers_one_upstream_over_remote_websockets(db: Db) {
 
 #[cfg(feature = "gateway-graphql-native")]
 async fn hundred_subscribers_one_upstream(db: Db, remote: bool) {
-    use axum::Router;
     use distributed::gateway::{delivery::LiveLimits, native::*, *};
     use distributed::graphql::{
         delivery::GatewayVersionStore, IdentityConfig, OidcConfig, WebsocketLimits,
@@ -2730,26 +2753,6 @@ kHmPRiazukxPLb6ilpRAewjW8nihRANCAATDskChT+Altkm9X7MI69T3IUmrQU0L
         header.kid = Some("live-test".into());
         encode(&header,&json!({"iss":"https://live-fixture.invalid","aud":"live-fixture","sub":subject,"iat":now-1,"nbf":now-1,"exp":now+3600,"roles":["user"]}),&encoding).unwrap()
     };
-    struct Server {
-        origin: String,
-        task: tokio::task::JoinHandle<()>,
-    }
-    impl Drop for Server {
-        fn drop(&mut self) {
-            self.task.abort();
-        }
-    }
-    async fn serve(router: Router) -> Server {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        Server {
-            origin,
-            task: tokio::spawn(async move { axum::serve(listener, router).await.unwrap() }),
-        }
-    }
-    type Socket = tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >;
     async fn connect(origin: &str, token: &str, legacy: bool) -> Socket {
         let mut request = format!("{}/graphql/ws", origin.replace("http:", "ws:"))
             .into_client_request()
@@ -3358,7 +3361,21 @@ async fn worker_live_coordinator_uses_actual_oidc_origin() {
 }
 
 #[cfg(feature = "gateway-graphql-native")]
-on_each_dialect! { ;
+on_each_dialect! {
+    upstream::{
+        a_quiet_subscriber_gets_the_next_change_embedded,
+        a_quiet_subscriber_gets_the_next_change_remote,
+        a_stalled_process_keeps_its_quiet_upstream,
+        an_origin_that_gives_the_gateway_up_resets_every_subscriber,
+        an_upstream_gone_silent_resets_every_subscriber,
+        an_upstream_socket_reset_resets_every_subscriber,
+        an_origin_close_frame_resets_every_subscriber,
+        an_upstream_error_frame_resets_every_subscriber,
+        an_upstream_that_completes_completes_every_subscriber,
+        a_failed_origin_execution_resets_every_subscriber,
+        an_origin_that_is_gone_resets_every_subscriber,
+        a_vanished_client_releases_its_shared_read,
+    };
     projected_query_emits_exact_record_and_index_revisions_without_key_leaks,
     count_only_aggregate_emits_no_unselected_node_record_evidence,
     aggregate_node_aliases_drive_data_and_exact_record_paths,
@@ -3404,3 +3421,4 @@ on_each_dialect! { ;
 }
 
 mod load;
+mod upstream;
