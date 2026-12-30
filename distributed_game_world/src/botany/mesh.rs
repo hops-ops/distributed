@@ -105,6 +105,8 @@ pub enum LeafShape {
     Stone = 28,
     /// Driftwood, around it and along it.
     Drift = 29,
+    /// A shell, across it and from the hinge to the rim.
+    Shell = 30,
 }
 
 /// Double-sided triangle geometry, with world-local metre positions. The

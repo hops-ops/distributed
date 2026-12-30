@@ -193,6 +193,11 @@ fn shade(s: VertexOut, base: vec4<f32>) -> vec4<f32> {
         let wet=max(deposition(s.position).y,.0);
         skin=vec4(mix(vec3(.235,.190,.145),vec3(.565,.520,.445),smoothstep(.2,.8,wood.x))*(1.-.75*wood.y)*(1.-.4*wet),1.);
         leaf_relief=.006*wood.x-.008*wood.y; leaf_rough=.85-.3*wet; leaf_thin=0.;
+    } else if shape==SHELL {
+        let shell=shell_skin(i32(at.x),s.uv.x,chart,max(length(dx),length(dy)));
+        let wet=max(deposition(s.position).y,0.);
+        skin=vec4(shell.color*(1.-.35*wet),shell.cover);
+        leaf_relief=shell.relief; leaf_rough=shell.rough*(1.-.5*wet); leaf_thin=0.;
     } else if carved {
         let fine=max(length(dx),length(dy));
         if shape>BODY && shape!=IVY {
