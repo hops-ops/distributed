@@ -11,12 +11,15 @@ fn main(@builtin(workgroup_id) group:vec3<u32>, @builtin(local_invocation_id) la
     let tree=trees[i];
     let sunRay=vec2(56.,-39.)/38.;
     let dir=normalize(sunRay);
-    let lower=vec2<i32>(floor(tree.xz/1.375))+vec2(2043,2029);
+    let west=tree.x< -14000.;
+    let offset=select(vec2(0.),vec2(16320.,1408.),west);
+    let center=vec2(2048,select(2048,5120,west));
+    let lower=vec2<i32>(floor((tree.xz+offset)/1.375))+center-vec2(5,19);
     for(var j=0;j<3;j++){
         for(var k=0;k<4;k++){
             let pixel=lower+vec2<i32>(lane.xy)+vec2(k*8,j*8);
-            if any(pixel<vec2(0)) || any(pixel>=vec2(4096)){continue;}
-            let xz=(vec2<f32>(pixel)-2047.5)*1.375;
+            if any(pixel<vec2(0,select(0,4096,west))) || any(pixel>=vec2(4096,select(4096,6144,west))){continue;}
+            let xz=(vec2<f32>(pixel-center)+.5)*1.375-offset;
             let d=xz-tree.xz;
             let w=abs(dot(d,vec2(-dir.y,dir.x)));
             if w>tree.w*.32+.88 {continue;}

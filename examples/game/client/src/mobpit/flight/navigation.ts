@@ -1,18 +1,32 @@
 import type { Instruments } from './state.ts';
 
 /** Destinations are runway centres and helipads in field coordinates.
- * Navigation is advisory. Every control input still comes from the pilot. */
+ * The optional cruise director uses the same survey as the cockpit chart. */
 export const stations = [
 	{ name: 'Kestrel field', x: 216, y: 0, elevation: 0, strip: '09 / 27', half: 216, north: false },
 	{ name: 'North strip', x: 603, y: 510, elevation: 18, strip: '36 / 18', half: 174, north: true },
 	{ name: 'Relay peak', x: -594, y: 546, elevation: 162, strip: 'Helipad' },
 	{ name: 'East channel', x: 2340, y: 0, elevation: 24, strip: '09 / 27', half: 270, north: false },
-	{ name: 'Cape light', x: -2178, y: -1278, elevation: 63, strip: 'Helipad' }
+	{ name: 'Cape light', x: -2178, y: -1278, elevation: 63, strip: 'Helipad' },
+	{ name: 'Breakwater', x: -8334, y: 864, elevation: 9, strip: '09 / 27', half: 216, north: false },
+	{ name: 'Coppercross', x: -16326, y: 1620, elevation: 16, strip: '09 / 27', half: 360, north: false },
+	{ name: 'Coppercross apron', x: -16366, y: 1689, elevation: 16, strip: 'Helipad' }
 ];
 
 // The signed half length gives the GPU chart both the runway axis
 // and the location of both thresholds. A zero denotes a landing pad.
 export const waypoints = stations.map(s => [s.x, s.y, s.elevation, (s.half ?? 0) * (s.north ? -1 : 1)]);
+
+/** Front of the arrivals hall on the north edge of the apron. A fresh
+ * interaction here changes rooms only after the pilot is back on foot. */
+export function arrivals(s: Instruments) {
+	if (s.slot || s.phase) return;
+	const dx = -16320 - s.x, dy = 1713.5 - s.y;
+	const distance = Math.hypot(dx, dy);
+	if (distance > 840) return;
+	const enter = !s.air && !s.door && Math.abs(dx) < 2.6 && dy > -0.5 && dy < 3.8 && Math.abs(s.z - 16) < .3;
+	return { distance, bearing: Math.atan2(dy, dx), enter };
+}
 
 export function nextDestination(index: number, slot: number) {
 	do {

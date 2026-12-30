@@ -82,7 +82,10 @@ fn canopyLight(p:vec3<f32>,ray:vec3<f32>,sky:vec3<f32>,st:AirframeState)->vec3<f
     let wave=value2(xy*.064);
     let tarmac=(all(abs(xy-vec2(180.,0.))<vec2(224.,18.)) ||
         all(abs(xy-vec2(2340.,0.))<vec2(276.,21.)) ||
-        all(abs(xy-vec2(603.,510.))<vec2(10.,174.)));
+        all(abs(xy-vec2(603.,510.))<vec2(10.,174.)) ||
+        all(abs(xy-vec2(-8334.,864.))<vec2(216.,10.)) ||
+        all(abs(xy-vec2(-16326.,1620.))<vec2(360.,12.)) ||
+        all(abs(xy-vec2(-16320.,1690.))<vec2(94.,22.)));
     let water=mix(vec3(.084,.193,.261),vec3(.404,.56,.606),.31+.47*wave);
     let grass=mix(vec3(.104,.153,.109),vec3(.248,.284,.151),wave);
     let ground=select(grass,vec3(.298,.312,.333)*(.81+.39*wave),tarmac);
@@ -262,6 +265,39 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         gloss=.021;
         smoothness=23.;
     }
+    if tag==29 {
+        // Shop and hall walls. Windows use the measured bay count of
+        // each wall. Stamp the brick courses and span the reveals in
+        // metres so a change in lot width doesn't stretch the material.
+        let wall=select(p.x,p.z,abs(n.x)>.57);
+        let y=s.uv1.y;
+        let above=y>3.02;
+        let bay=s.uv1.x;
+        let q=vec2((fract(bay)-.5)*2.27,fract(y/3.12)*3.12-1.55);
+        let pane=select(vec2(.869,1.064),vec2(.563,.851),above);
+        let edge=abs(q)-pane;
+        let dist=max(edge.x,edge.y);
+        let seam=vec2(wall/.358+.5*floor(y/.153),y/.153);
+        let mortar=stripe(min(repeatLine(seam.x),repeatLine(seam.y)),.039,aa*4.1);
+        let stone=(spark(floor(seam))-.51)*.154-.216*mortar;
+        let variation=(value2(vec2(wall*.66,y*.083))-.47)*.206;
+        let masonry=rgb*(.91+variation+stone*(1.-smoothstep(.02,.132,aa)));
+        let sash=max(stripe(q.x,.025,aa),stripe(q.y-.247,.031,aa));
+        let reveal=stripe(dist-.052,.099,aa);
+        let lintel=stripe(q.y+pane.y+.09,.074,aa)*stripe(q.x,pane.x+.148,aa);
+        let bayId=floor(vec2(bay+wall*.001,y/3.12));
+        let blinds=spark(bayId+floor(p.xz*.02));
+        let sky=reflection*vec3(.254,.349,.435);
+        let inside=mix(vec3(.057,.066,.07),vec3(.474,.358,.24),
+            step(.67,blinds)*smoothstep(.42,.743,blinds+q.y*.28));
+        let paneLight=mix(inside,sky,.32+.57*fresnel);
+        let trim=mix(masonry,vec3(.218,.185,.153),reveal);
+        let detail=mix(trim,mix(paneLight,vec3(.376,.314,.267),sash),
+            1.-smoothstep(-aa,aa,dist));
+        rgb=mix(masonry*.736,mix(detail,vec3(.673,.593,.487),lintel),
+            1.-smoothstep(.163,.48,aa));
+        gloss=mix(.121,.021,smoothstep(-aa,aa,dist));
+    }
     if tag==30 {
         let horizontal=select(p.x,p.z,abs(n.x)>.6);
         let side=select(horizontal,p.z,abs(n.y)>.71);
@@ -270,7 +306,8 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let lap=stripe(repeatLine(side*.487),.006,aa*.487);
         let weathering=billow(vec2(side*2.17,p.y*.249));
         let rain=smoothstep(.474,.729,weathering);
-        let localY=p.y-select(select(0.,18.,p.x>550.),24.,p.x>1900.);
+        let land=select(select(0.,18.,p.x>550.),24.,p.x>1900.);
+        let localY=p.y-select(land,select(9.,16.,p.x< -14000.),p.x< -7500.);
         let edge=1.-smoothstep(.25,2.,localY+.65*(weathering-.543));
         let stain=rain*edge;
         let slope=.919+.068*corrugation-.046*corrugation*corrugation-.17*lap*close;

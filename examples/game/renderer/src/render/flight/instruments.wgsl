@@ -260,13 +260,21 @@ fn navigation(v:vec2<f32>,st:AirframeState,own:bool)->vec3<f32>{
     let ridge=stripe(length(north-vec2(-594.,546.))-ringM,pen,pen);
     let east=stripe(north.x-2340.,270.,pen)*stripe(north.y,width,pen);
     let point=stripe(length(north-vec2(-2178.,-1278.))-ringM,pen,pen);
+    let relay=stripe(north.x+8334.,216.,pen)*stripe(north.y-864.,width,pen);
+    let port=stripe(north.x+16326.,360.,pen)*stripe(north.y-1620.,width,pen);
+    let ramp=stripe(length(north-vec2(-16366.,1689.))-ringM,pen,pen);
+    let blocks=abs(north-vec2(-16320.,1840.));
+    if all(blocks<vec2(100.)) {
+        let streets=min(repeatLine(blocks.x/40.),repeatLine(blocks.y/40.));
+        rgb=mix(vec3(.287,.299,.342),vec3(.658,.58,.436),1.-smoothstep(.049,.17,streets));
+    }
     let wing=stripe(p.y,.017,.01)*stripe(p.x,.114,.011);
     let fuselage=stripe(p.x,.017,.011)*stripe(p.y,.116,.009);
     let tail=stripe(p.y+.082,.014,.01)*stripe(p.x,.053,.011);
     let ring=stripe(length(p)-.794,.006,.006);
     let poles=turn2(p,-bearing(st));
     let marker=glyph((poles-vec2(0.,.881))/.092,NORTH_LETTER,.044);
-    rgb=mix(rgb,vec3(.213,.924,.794),max(max(max(max(home,remote),ridge),max(east,point)),max(ring,marker)));
+    rgb=mix(rgb,vec3(.213,.924,.794),max(max(max(max(home,remote),ridge),max(east,point)),max(max(ring,marker),max(relay,max(port,ramp)))));
     rgb+=vec3(.851,.843,.664)*digital((p-vec2(0.,.921)),bearing(st)*360./TAU_F,3.,.098);
     if own {
         // Heading-up course line and ground track are independent. Near

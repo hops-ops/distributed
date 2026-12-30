@@ -1,7 +1,7 @@
 //! Short-field approach guides. All housings are part of the airport
-//! mesh. The lenses are one transparent batch on all six approaches.
+//! mesh. The lenses are one transparent batch on all ten approaches.
 use super::*;
-use game_sim::mobpit::airfield::islands::{EAST, EAST_HEIGHT, NORTH, NORTH_HEIGHT, STRIP};
+use game_sim::mobpit::airfield::islands::{west,EAST, EAST_HEIGHT, NORTH, NORTH_HEIGHT, STRIP};
 
 /// The card's corner passes in the normal attribute and the lens colour
 /// in the same material as its solid housing. The vertex shader expands
@@ -15,7 +15,7 @@ pub(super) fn halo(glass: &mut Surface, center: V, lens: Paint) {
 
 pub(super) fn approaches(m: &mut Surface) -> Surface {
     let mut lights = Surface::default();
-    for (bounds, height) in [(STRIP, 0.), (EAST, EAST_HEIGHT), (NORTH, NORTH_HEIGHT)] {
+    for (bounds, height) in [(STRIP, 0.), (EAST, EAST_HEIGHT), (NORTH, NORTH_HEIGHT),(west::COPPERCROSS,west::DECK),(west::BREAKWATER,west::BREAKWATER_DECK)] {
         let [l, b, r, t] = bounds.map(f64::from);
         let center = v((l + r) * 0.5, height.into(), -(b + t) * 0.5);
         let long = (r - l).max(t - b) * 0.5;

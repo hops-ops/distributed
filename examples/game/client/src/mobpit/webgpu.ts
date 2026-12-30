@@ -15,6 +15,7 @@
 import { DrivePacing, RideTimings } from './frame-pacing.ts';
 import { FramePacing, InputPacer, softwareAdapter, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
+import { guestCityTravel } from './coppercross.ts';
 import { flightControls } from './flight/controls.ts';
 import { flightState, instrumentState, needsDoorConfirmation, stands, unpackPilot, words, type FlightGlue } from './flight/state.ts';
 import { arrivalPage } from './arrival-page.ts';
@@ -1018,8 +1019,15 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		start: params.get('creator') === '1' ? 'open' : airfield || training || (!host && params.has('name')) ? 'play' : 'create'
 	});
 	const paused = () => !!remounting || !!waitingForAvatars || !!host?.paused() || character.open();
-	const controls = airfield ? flightControls(signal, paused) : undefined;
-	const flight = airfield ? flightDisplay(canvas, signal, !!host) : undefined;
+	const controls = airfield ? flightControls(signal, paused, (site, engage) => {
+		const state = client.predicted() ?? pit.me()?.fields;
+		const hello = pit.hello();
+		if (!state || !hello) return new Float64Array();
+		packMotion(motion, state);
+		return glue.flightCruise(flightState(motion, state), hello.seed, new Float64Array(site), engage);
+	}) : undefined;
+	const flight = airfield ? flightDisplay(canvas, signal, !!host,
+		(host ? host.city : guestCityTravel(location.href))?.market) : undefined;
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
 	const ground = earthUpdates(report => pit.pures.loaded() && pit.pures.tellEarth(report));
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
@@ -1174,9 +1182,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			pit.noteArrivalInput(client.sendInput(fitting ?? exploreIdle));
 			return;
 		}
-		if (controls) {
+		if (controls && flight) {
 			chargeQueued = fireQueued = false;
-			pit.noteArrivalInput(client.sendInput(controls.command(sample, move, body.motor)));
+			pit.noteArrivalInput(client.sendInput(controls.command(sample, move, body.motor, flight.destination())));
 			return;
 		}
 		// Fittings, arena readiness and companion orders each own one input frame.
@@ -1733,7 +1741,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			if (state && at && me) {
 				packMotion(motion, state);
 				const info = glue.flightInstruments(flightState(motion, state), reports, seed);
-				flight.update(instrumentState(state, info), controls.pad(), first, view.forwardX(), view.forwardY(),
+				flight.update(instrumentState(state, info), controls.pad(), controls.cruise(), first, view.forwardX(), view.forwardY(),
 					(x, y, up) => view.project(at[0] * ROOM_SIZE + x, up, at[1] * ROOM_SIZE + y));
 			}
 			hud.root.hidden = !debug;

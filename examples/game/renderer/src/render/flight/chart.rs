@@ -44,9 +44,10 @@ impl Chart {
         self.patches
             .write(gpu.renderer(), 0, bytemuck::cast_slice(&field.patches))
             .map_err(error)?;
-        let width = (scenery::CHART_SAMPLES.isqrt() as u32).div_ceil(8);
+        let width = (scenery::WIDTH as u32).div_ceil(8);
+        let height = (scenery::HEIGHT as u32).div_ceil(8);
         self.kernel
-            .dispatch(gpu.renderer(), [width, width, 1])
+            .dispatch(gpu.renderer(), [width, height, 1])
             .map_err(error)
     }
 }

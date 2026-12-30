@@ -476,7 +476,22 @@ fn grid_transitions_and_landing_sites_match_the_same_terrain() {
                 assert_eq!(islands::post(seed, x, y), islands::terrain(seed, x, y));
             }
         }
-        for rect in [islands::STRIP, islands::NORTH, islands::EAST] {
+        for i in -islands::WEST + 46..=-islands::OUTER {
+            let x = islands::easting(i);
+            assert_eq!(islands::west_post_index(x), (i + islands::WEST) as usize);
+            for y in [0., 864., 1620., 1836.] {
+                assert_eq!(islands::post(seed, x, y), islands::terrain(seed, x, y));
+            }
+        }
+        for rect in [
+            islands::STRIP,
+            islands::NORTH,
+            islands::EAST,
+            islands::west::BREAKWATER,
+            islands::west::COPPERCROSS,
+            islands::west::TAXI,
+            islands::west::RAMP,
+        ] {
             let [l, b, r, t] = rect;
             let elevation = islands::terrain(seed, l, b);
             for x in [l, (l + r) * 0.5, r] {
@@ -654,4 +669,141 @@ fn a_hard_touchdown_stays_on_site_with_the_engine_out_until_stopped() {
         assert!(!t.p.systems.cut);
         assert!(t.s.x >= 45. && t.s.y.abs() < 1.);
     }
+}
+
+const PORT: [f32; 4] = [-16326., 1620., 16., 360.];
+const BREAKWATER: [f32; 4] = [-8334., 864., 9., 216.];
+const PAD: [f32; 4] = [-16366., 1689., 16., 0.];
+
+fn fly_passage(t: &mut Test, site: [f32; 4]) {
+    assert!(super::cruise(SEED, t.s, t.p, site).is_none());
+    let heli = kind(t.p.slot) == Kind::Helicopter;
+    let base = t.s.z;
+    for _ in 0..450 {
+        t.advance(
+            1,
+            if heli {
+                UP
+            } else {
+                PitInput { pitch: 1., ..GO }
+            },
+        );
+        if t.s.z - base > 31. {
+            break;
+        }
+    }
+    assert!(t.s.z - base > 31.);
+    let mut ticks = 0;
+    while let Some(command) = super::cruise(SEED, t.s, t.p, site) {
+        t.advance(1, command);
+        ticks += 1;
+        assert!(ticks < 27000);
+        assert!(!returning(t.s, t.p));
+        assert_eq!(t.p.phase, Phase::Running, "{:?} {:?}", t.s, t.p);
+        assert!(!t.s.grounded() && !t.p.systems.cut);
+    }
+    let [x, y, deck, half] = site;
+    let distance = (x - t.s.x).hypot(y - t.s.y);
+    if heli {
+        assert!((208. ..211.).contains(&distance));
+        assert!((40. ..54.).contains(&(t.s.z - deck)));
+    } else {
+        assert!((506. ..511.).contains(&(distance - half)));
+        assert!((t.s.y - y).abs() < 4., "{:?}", t.s);
+        assert!((72. ..86.).contains(&(t.s.z - deck)), "{:?}", t.s);
+    }
+
+    // From here the pilot must make the landing. Follow the same brake
+    // lead and flare cues displayed in the cockpit using digital keys.
+    let mut touchdown = None;
+    let side = (t.s.x - x).signum();
+    for _ in 0..990 {
+        let dx = (t.s.x - x) * side;
+        let remaining = dx - half;
+        let v = speed(t.s);
+        let input = if heli {
+            let stop = v * (0.63 + v * (0.054 - 0.000655 * v));
+            PitInput {
+                my: if dx > stop + 3. { 127 } else { 0 },
+                pitch: if dx < 42. { -1. } else { 0. },
+                ..IDLE
+            }
+        } else {
+            let reduce = (0.069 * v * v - 26.).max(88.);
+            let lower = ((t.s.z - deck) * 2.18 - 30.).clamp(48., 290.);
+            PitInput {
+                my: if remaining <= reduce || t.p.power < 150 {
+                    -127
+                } else {
+                    0
+                },
+                pitch: if remaining < lower { -1. } else { 0. },
+                ..IDLE
+            }
+        };
+        t.advance(1, input);
+        assert_eq!(t.p.phase, Phase::Running, "{:?} {:?}", t.s, t.p);
+        if t.s.grounded() {
+            touchdown.get_or_insert(t.s);
+            if speed(t.s) < 0.1 {
+                break;
+            }
+        }
+    }
+    let wheels = touchdown.expect("landed on the far side of the passage");
+    for s in [wheels, t.s] {
+        assert_eq!(s.z, deck);
+        assert!((s.y - y).abs() < 7., "{s:?}");
+        assert!((s.x - x).abs() < half.max(4.), "{s:?}");
+    }
+    assert_eq!(t.p.systems.damage, 0);
+    assert!(speed(t.s) < 0.1);
+}
+
+#[test]
+fn the_western_passage_is_flyable_from_the_apron() {
+    for site in [BREAKWATER, PORT, PAD] {
+        let mut t = Test::board(if site == PAD { 1 } else { 2 });
+        fly_passage(&mut t, site);
+        if site == PORT {
+            fly_passage(&mut t, [216., 0., 0., 216.]);
+        }
+        let slot = t.p.slot;
+        t.advance(150, keys(PitInput::INTERACT));
+        assert_eq!(t.p.phase, Phase::Walk);
+        assert_eq!(nearby(t.s, &t.fleet).unwrap().slot, slot);
+    }
+}
+
+#[test]
+fn market_blocks_match_the_city_and_leave_the_arrival_walk_clear() {
+    use islands::west::*;
+    assert_eq!(MARKET, [-16320., 1840.]);
+    district(SEED, |lots| {
+        assert!(lots.len() > 100);
+        for lot in lots {
+            let b = lot.shell;
+            let [x, y] = b.center;
+            assert_eq!(islands::terrain(SEED, x, y), DECK);
+            assert!(near_market(x, y, 0.));
+            let [a, c] = lot.building.point(-lot.building.width, lot.building.depth);
+            assert!(((a - lot.building.center[0]).abs() - b.half[0]).abs() < 0.001);
+            assert!(((c - lot.building.center[1]).abs() - b.half[1]).abs() < 0.001);
+        }
+    });
+    let [x, y, h] = district(SEED, |lots| {
+        let lot = lots
+            .iter()
+            .find(|l| l.building.trade == crate::mobpit::city::Trade::Hall)
+            .unwrap();
+        [lot.shell.center[0], lot.shell.center[1], lot.shell.height]
+    });
+    assert!(islands::solid(SEED, x, y, DECK + h - 0.01, 0.1));
+    assert!(!islands::solid(SEED, x, y, DECK + h + 0.01, 0.1));
+    for i in 0..94 {
+        let y = 1620. + i as f32;
+        assert!(!islands::solid(SEED, MARKET[0], y, DECK, 0.4));
+        assert_eq!(islands::terrain(SEED, MARKET[0], y), DECK);
+    }
+    assert!(islands::solid(SEED, MARKET[0], 1714., DECK, 0.4));
 }

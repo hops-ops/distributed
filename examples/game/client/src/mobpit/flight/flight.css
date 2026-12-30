@@ -68,6 +68,8 @@ body.ks-field .webgpu-hud { z-index: 24; }
 .ks-engine b { min-width: 4ch; text-align: right; }
 .ks-engine i { height: 5px; flex: 1; background: linear-gradient(90deg, var(--sun) var(--fill), #ffffff42 var(--fill)); mask-image: repeating-linear-gradient(90deg,black 0 6px, transparent 6px 8px); }
 .ks-nav { left: 50%; transform: translateX(-50%); top: calc(var(--gap) + 55px); font-size: 12px; font-weight: 600; white-space: pre; gap: 7px; }
+.ks-nav.ks-cruise { color: #a5f8e6; }
+.ks-nav.ks-cruise i { color: inherit; }
 .ks-nav i { color: var(--sun); font-size: 15px; font-style: normal; }
 .ks-compass { top: var(--gap); height: 46px; left: 50%; transform: translateX(-50%); width: min(35vw, 430px); text-align: center; overflow: hidden; mask-image: linear-gradient(90deg, transparent, #000 13% 87%, transparent); }
 .ks-tape { position: absolute; left: 50%; top: 7px; }

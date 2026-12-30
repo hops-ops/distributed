@@ -164,6 +164,7 @@ pub(super) struct World {
     trees: Object3D,
     grass: Object3D,
     land: Object3D,
+    port: Object3D,
     ready: bool,
     sky: Object3D,
     fleet: Vec<Aircraft>,
@@ -206,38 +207,15 @@ impl World {
         let (shade, sky_program, trees_program, grass_program, mut paint) = futures_util::try_join!(
             sea::TreeShade::new(gpu, &chart.posts, &forest),
             clouds.material(gpu, include_str!("flight/sky.wgsl"), &frame_only),
-            clouds.material(
-                gpu,
-                concat!(
-                    include_str!("flight/grid.wgsl"),
-                    include_str!("flight/chart.wgsl"),
-                    include_str!("flight/forest.wgsl")
-                ),
-                &grove
-            ),
-            clouds.material(
-                gpu,
-                concat!(
-                    include_str!("flight/grid.wgsl"),
-                    include_str!("flight/chart.wgsl"),
-                    include_str!("flight/lighting.wgsl"),
-                    include_str!("flight/grass.wgsl")
-                ),
-                &land
-            ),
+            clouds.material(gpu, aviation::TREE_MATERIAL, &grove),
+            clouds.material(gpu, aviation::GRASS_MATERIAL, &land),
             clouds.material(gpu, aviation::AIRCRAFT_MATERIAL, &coating),
         )?;
         paint.depth = Some(Arc::new(shadow));
         let ground = clouds
             .material(
                 gpu,
-                concat!(
-                    include_str!("flight/grid.wgsl"),
-                    include_str!("flight/chart.wgsl"),
-                    include_str!("water/spectrum.wgsl"),
-                    include_str!("flight/lighting.wgsl"),
-                    include_str!("flight/coast.wgsl")
-                ),
+                aviation::LAND_MATERIAL,
                 &[
                     &frame,
                     &chart.posts,
@@ -280,7 +258,6 @@ impl World {
                 ..Pass::default()
             },
         )?;
-        gpu.scene_mut().get_mut(land).map_err(error)?.instance_count = Some(0);
         let mut clump = geometry(scenery::tuft())?;
         clump.instance_count = Some(2 * 128 * 128);
         let grass = spawn(
@@ -305,10 +282,6 @@ impl World {
                 ..Pass::default()
             },
         )?;
-        gpu.scene_mut()
-            .get_mut(trees)
-            .map_err(error)?
-            .instance_count = Some(0);
         let (apron, lights) = scenery::airport();
         spawn(
             gpu,
@@ -320,16 +293,26 @@ impl World {
                 ..Pass::default()
             },
         )?;
-        spawn(
-            gpu,
-            root,
-            Arc::new(geometry(apron)?),
-            &paint,
-            Pass {
-                shadow: true,
-                ..Pass::default()
-            },
-        )?;
+        // Share the existing geometry until the room seed arrives. The
+        // western district gets its own culled draw with the same material.
+        let apron = Arc::new(geometry(apron)?);
+        let hangars = |gpu: &mut GpuApp| {
+            spawn(
+                gpu,
+                root,
+                Arc::clone(&apron),
+                &paint,
+                Pass {
+                    shadow: true,
+                    ..Pass::default()
+                },
+            )
+        };
+        hangars(gpu)?;
+        let port = hangars(gpu)?;
+        for id in [port, land, trees, grass] {
+            gpu.scene_mut().get_mut(id).map_err(error)?.visible = false;
+        }
         let mut fleet = Vec::new();
         for variant in [Kind::Helicopter, Kind::Plane] {
             let batches = Airframe::build(variant)
@@ -370,6 +353,7 @@ impl World {
             trees,
             grass,
             land,
+            port,
             ready: false,
             sky,
             fleet,
@@ -389,10 +373,13 @@ impl World {
         self.sea.seed(gpu, seed)?;
         let survey = scenery::survey(seed);
         self.chart.bake(gpu, &survey)?;
-        gpu.scene_mut()
-            .get_mut(self.land)
-            .map_err(error)?
-            .instance_count = Some(survey.patches.len() as u32);
+        let port = gpu.scene_mut().get_mut(self.port).map_err(error)?;
+        if let NodeKind::Mesh(mesh) = &mut port.kind {
+            mesh.geometry = Arc::new(geometry(scenery::coppercross(seed))?);
+        }
+        let land = gpu.scene_mut().get_mut(self.land).map_err(error)?;
+        land.instance_count = Some(survey.patches.len() as u32);
+        land.visible = !survey.patches.is_empty();
         let trees = survey.trees;
         if trees.len() > TREES {
             return Err("airfield forest exceeds instance capacity".into());
@@ -403,10 +390,9 @@ impl World {
                 .map_err(error)?;
         }
         self.shade.bake(gpu, trees.len() as u32)?;
-        gpu.scene_mut()
-            .get_mut(self.trees)
-            .map_err(error)?
-            .instance_count = Some(trees.len() as u32);
+        let canopy = gpu.scene_mut().get_mut(self.trees).map_err(error)?;
+        canopy.instance_count = Some(trees.len() as u32);
+        canopy.visible = !trees.is_empty();
         self.seed = seed;
         self.ready = true;
         Ok(())
@@ -548,7 +534,9 @@ impl World {
         gpu.scene_mut().get_mut(self.sky).map_err(error)?.position = eye;
         let ground = islands::terrain(self.seed, eye.x as f32, -eye.z as f32);
         gpu.scene_mut().get_mut(self.grass).map_err(error)?.visible =
-            eye.y < f64::from(ground.max(islands::SEA)) + 38.;
+            self.ready && eye.y < f64::from(ground.max(islands::SEA)) + 38.;
+        gpu.scene_mut().get_mut(self.port).map_err(error)?.visible =
+            self.ready && eye.x < f64::from(islands::west::MARKET[0]) + 5300.;
         let mut words = [0f32; WORDS];
         words[..4].copy_from_slice(&[
             self.time as f32,

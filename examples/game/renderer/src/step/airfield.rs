@@ -63,6 +63,38 @@ pub(crate) fn predict(
     Ok(packed)
 }
 
+/// Return just the four flight axes. The caller sends them in place of
+/// neutral stick samples and must disconnect on an empty response.
+pub(crate) fn cruise(
+    state: &[f64],
+    seed: u32,
+    destination: &[f64],
+    engage: bool,
+) -> Result<Vec<f64>, &'static str> {
+    let Sample {
+        state: s, pilot, ..
+    } = sample(state, &[])?;
+    let site: &[f64; 4] = destination.try_into().map_err(|_| "invalid waypoint")?;
+    let site = site.map(finite);
+    let plane = airfield::kind(pilot.slot) == airfield::Kind::Plane;
+    let clearance = s.z - islands::terrain(seed, s.x, s.y).max(islands::SEA);
+    if engage
+        && ((site[0] - s.x).abs() < 2200. || clearance < 22. || plane && airfield::speed(s) < 18.)
+    {
+        return Ok(Vec::new());
+    }
+    Ok(
+        airfield::cruise(seed, s, pilot, site).map_or_else(Vec::new, |input| {
+            vec![
+                f64::from(input.mx),
+                f64::from(input.my),
+                f64::from(input.yaw),
+                f64::from(input.pitch),
+            ]
+        }),
+    )
+}
+
 /// Signed door ID (negative if occupied or blocked), ground level, boundary assist,
 /// nearest empty door, distance, bearing, horizontal wind and indicated
 /// airspeed. Each remaining group of five values projects a door marker.
@@ -123,6 +155,30 @@ pub(crate) fn instruments(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cruise_suggests_stick_inputs_only_after_a_manual_takeoff() {
+        let seed = game_sim::mobpit::DEFAULT_SEED;
+        let dest = [-16326., 1620., 16., 360.];
+        let mut state = pack_state(PitState::default()).to_vec();
+        let mut pilot = Pilot {
+            slot: 2,
+            phase: airfield::Phase::Running,
+            ..Pilot::default()
+        };
+        state.extend(pilot.words().map(f64::from));
+        assert!(cruise(&state, seed, &dest, true).unwrap().is_empty());
+        state[2] = 34.;
+        state[8] = 1.;
+        state[6] = 8.;
+        assert!(cruise(&state, seed, &dest, true).unwrap().is_empty());
+        state[6] = 30.;
+        assert_eq!(cruise(&state, seed, &dest, true).unwrap().len(), 4);
+        state[0] = -14000.;
+        assert!(!cruise(&state, seed, &dest, false).unwrap().is_empty());
+        pilot.systems.cut = true;
+        state[STEP_STATE_LEN..].copy_from_slice(&pilot.words().map(f64::from));
+        assert!(cruise(&state, seed, &dest, false).unwrap().is_empty());
+    }
     #[test]
     fn wasm_layout_replays_door_and_motor_without_rounding_the_high_bits() {
         let seed = game_sim::mobpit::DEFAULT_SEED;

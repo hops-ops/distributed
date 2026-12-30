@@ -1,7 +1,8 @@
 import { HabitatSound } from '../habitat-sound.ts';
 import type { Instruments } from './state.ts';
 import { padPressed } from '../../shared/input.ts';
-import { approachHint, course, hoverCue, nextDestination, waypoints, type Course } from './navigation.ts';
+import { approachHint, arrivals, course, hoverCue, nextDestination, waypoints, type Course } from './navigation.ts';
+import { canEngage, type Cruise } from './cruise.ts';
 import { flightFeedback } from './feedback.ts';
 import './flight.css';
 
@@ -94,7 +95,7 @@ function bindings(s: Instruments, pad: boolean): string[][] {
 
 /** The overlay projects the actual step and never supplies a boarding
  * action. Its only interactive controls are navigation and presentation. */
-export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, host: boolean) {
+export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, host: boolean, market?: string) {
 	const root = document.createElement('div');
 	root.className = 'ks';
 	root.innerHTML = `
@@ -133,6 +134,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 	document.title = 'Kestrel Sound · Mob Pit';
 	signal.addEventListener('abort', () => { root.remove(); document.body.classList.remove('ks-field'); });
 	const el = (selector: string) => root.querySelector<HTMLElement>(selector)!;
+	const region = el('header strong');
 	const prompt = el('.ks-prompt');
 	const button = el('.ks-prompt kbd');
 	const hint = el('.ks-prompt span');
@@ -214,6 +216,13 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 	let lastSlot = 0;
 	let hasFlown = false;
 	let padNext = false;
+	let padUse = false;
+	let atGate = false;
+	function enterMarket() {
+		if (!market || !atGate || root.hidden) return;
+		atGate = false;
+		location.assign(market);
+	}
 	const toggle = () => {
 		show = !show;
 		root.classList.toggle('ks-clean', !show);
@@ -229,6 +238,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 		if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || root.hidden) return;
 		if (event.code === 'KeyH') toggle();
 		if (event.code === 'KeyM') cycle();
+		if (event.code === 'KeyF') enterMarket();
 	}, { signal });
 	return {
 		destination() { return waypoints[next]; },
@@ -241,7 +251,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 		sound(view: { soundFrame(): Float32Array }) {
 			if (enabled) sound.update(view);
 		},
-		update(s: Instruments, pad: boolean, first: boolean, fx: number, fy: number, project: Project) {
+		update(s: Instruments, pad: boolean, cruise: Cruise, first: boolean, fx: number, fy: number, project: Project) {
 			const mounted = !!s.slot;
 			const flying = mounted && (s.phase === 2 || s.phase === 3);
 			const heli = !!(s.slot % 2);
@@ -260,21 +270,43 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			const up = padPressed(12);
 			if (up && !padNext) cycle();
 			padNext = up;
+			const gate = market ? arrivals(s) : undefined;
+			atGate = !!gate?.enter;
+			const use = padPressed(3);
+			if (use && !padUse) enterMarket();
+			padUse = use;
 			feedback(s, pad && !root.hidden);
 			if (!show) return;
+			put(region, s.x < -14200 ? 'Coppercross' : Math.abs(s.x + 8334) < 1420 ? 'Breakwater' :
+				s.x < -3100 ? 'West Passage' : 'Kestrel Sound');
 			const route = flying && (selected || s.air) ? course(s, next) : undefined;
-			const [key, text] = guidance(s, pad, route, hasFlown);
+			const engaged = cruise === 'engaged';
+			const available = !!route && canEngage(s, route);
+			let [key, text] = guidance(s, pad, route, hasFlown);
+			if (gate?.enter) {
+				key = pad ? 'Y' : 'F';
+				text = 'Enter Coppercross market';
+			} else if (gate && !s.door) {
+				key = pad ? 'L' : 'WASD';
+				text = 'Walk to the arrivals hall';
+			}
+			if (!text && s.air) {
+				if (cruise === 'released') text = 'Manual control   ·   Approach ahead';
+				if (cruise === 'busy') text = 'Release flight controls to engage cruise';
+				if (cruise === 'unavailable') text = 'Cruise needs 22 m clearance and a long east–west leg';
+			}
 			prompt.hidden = !text;
 			button.hidden = !key;
 			put(button, key);
 			put(hint, text);
 			progress.style.transform = `scaleX(${s.phase === 0 || s.phase === 2 || s.phase === 3 ? Math.min(1, s.ticks / 12) : 0})`;
 			prompt.classList.toggle('ks-alert', s.phase === 6 || s.cut || s.boundary || text.startsWith('Door blocked') || text.startsWith('Stall') || text === 'Flare' || text === 'Arrest descent');
-			const keyset = [s.slot, s.phase, s.air, s.speed < .42, s.door < 0, s.cut, !!s.damage, pad].join('-');
+			const keyset = [s.slot, s.phase, s.air, s.speed < .42, s.door < 0, s.cut, !!s.damage, pad, available, engaged].join('-');
 			if (listing !== keyset) {
 				listing = keyset;
 				const list = bindings(s, pad);
 				if (flying) list.push([pad ? '↑' : 'M', 'Destination']);
+				if (available || engaged) list.push([pad ? '→' : 'J', engaged ? 'Disconnect' : 'Cruise']);
 				controls.replaceChildren(...list.map(([shortcut, label]) => {
 					const row = document.createElement('span');
 					const kbd = document.createElement('kbd');
@@ -285,7 +317,8 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			}
 			gauges.hidden = compass.hidden = !flying;
 			nav.hidden = true;
-			localizer.hidden = !route?.runway;
+			localizer.hidden = !route?.runway || engaged;
+			nav.classList.toggle('ks-cruise', engaged);
 			hover.hidden = true;
 			if (flying) {
 				put(name, `${typeName(s.slot)}   /   ${machine(s.slot)}`);
@@ -303,7 +336,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 				if (route) {
 					const { site, runway, distance, bearing } = route;
 					nav.hidden = false;
-					if (runway) {
+					if (runway && !engaged) {
 						const { remaining, end, cross } = runway;
 						const label = remaining > 0 ? Math.round(remaining) + ' m to threshold' : 'Over runway';
 						put(navTitle, `${site.name}   /   RWY ${end}   ·   ${label}`);
@@ -319,7 +352,11 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 						const above = route.height >= 0 ? 'above' : 'below';
 						put(navTitle, `${site.name}   ·   ${Math.round(distance)} m   /   ${Math.round(Math.abs(route.height))} m ${above}`);
 					} else {
-						put(navTitle, `${site.name}   /   ${site.strip}    ·    ${Math.round(distance)} m`);
+						const range = distance >= 1000 ? (distance / 1000).toFixed(1) + ' km' : Math.round(distance) + ' m';
+						const closure = ((site.x - s.x) * s.vx + (site.y - s.y) * s.vy) / Math.max(distance, 1);
+						const seconds = Math.round(distance / Math.max(1, closure));
+						const eta = distance > 1200 && closure > 10 ? '   ·   ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '';
+						put(navTitle, `${engaged ? 'CRUISE   /   ' : ''}${site.name}   /   ${site.strip}    ·    ${range}${eta}`);
 					}
 					navIcon.style.transform = `rotate(${bearing}rad)`;
 				}
@@ -342,6 +379,11 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 					put(navTitle, `${typeName(s.closest)}   ·   ${Math.round(s.distance)} m`);
 					navIcon.style.transform = `rotate(${Math.atan2(fy, fx) - s.bearing}rad)`;
 				}
+			}
+			if (gate) {
+				nav.hidden = false;
+				put(navTitle, gate.enter ? 'Coppercross   /   Arrivals' : `Coppercross market   ·   ${Math.round(gate.distance)} m`);
+				navIcon.style.transform = `rotate(${Math.atan2(fy, fx) - gate.bearing}rad)`;
 			}
 			markers.forEach(({ e }, i) => {e.hidden = !visible.has(i + 1);});
 		}

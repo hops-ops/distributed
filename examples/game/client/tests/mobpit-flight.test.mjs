@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { course, approachHint, coastSeconds, nextDestination, hoverCue, stations, waypoints } from '../src/mobpit/flight/navigation.ts';
+import { arrivals, course, approachHint, coastSeconds, nextDestination, hoverCue, stations, waypoints } from '../src/mobpit/flight/navigation.ts';
 import { needsDoorConfirmation, stands, instrumentState, unpackPilot, words } from '../src/mobpit/flight/state.ts';
 import { KIND } from '#mobpit';
+import { canEngage, cruiseSwitch } from '../src/mobpit/flight/cruise.ts';
 import { impulse } from '../src/mobpit/flight/feedback.ts';
 
 test('controller contact pulses fire once per step and respond to touchdown speed', () => {
@@ -63,15 +64,15 @@ test('the altimeter uses the local surface and decodes signed attitudes and unsi
 	assert.equal(info.height, 82);
 });
 
-test('the plane cycles only strips and the helicopter can navigate to both pads', () => {
-	for (const [slot, expected] of [[1, [1, 2, 3, 4, 0]], [2, [1, 3, 0]]]) {
+test('the plane cycles only strips and the helicopter can navigate to all pads', () => {
+	for (const [slot, expected] of [[1, [1, 2, 3, 4, 5, 6, 7, 0]], [2, [1, 3, 5, 6, 0]]]) {
 		let index = 0;
 		for (const stop of expected) {
 			index = nextDestination(index, slot);
 			assert.equal(index, stop);
 		}
 	}
-	assert.deepEqual(waypoints.map(p => p[3]), [216, -174, 0, 270, 0]);
+	assert.deepEqual(waypoints.map(p => p[3]), [216, -174, 0, 270, 0, 216, 360, 0]);
 });
 
 test('hover drift is heading up and the braking lead follows the measured coast at each airspeed', () => {
@@ -146,4 +147,43 @@ test('the final word reports a cut engine and separates wind-relative airspeed f
 	assert.deepEqual([...s.anchors], [2, 13, 14, 0, 0]);
 	assert.ok(impulse({ ...s, cut: false }, s));
 	assert.equal(impulse(s, s), undefined);
+});
+
+test('cruise needs a long airborne leg and always yields to the pilot', () => {
+	const site = waypoints[6];
+	const plane = { x: 48, y: 0, slot: 2, air: true, phase: 3, height: 28, speed: 27, stall: 0 };
+	const route = { site: stations[6] };
+	assert.equal(canEngage(plane, route), true);
+	assert.equal(canEngage({ ...plane, air: false }, route), false);
+	assert.equal(canEngage({ ...plane, x: -15100 }, route), false);
+	assert.equal(canEngage({ ...plane, cut: true }, route), false);
+	assert.equal(canEngage(plane, {site: stations[7]}), false);
+	const idle = { buttons: 0, mx: 0, my: 0, yaw: 0, pitch: 0, shot: 0, delayMs: 0 };
+	const director = cruiseSwitch();
+	const trim = () => new Float64Array([-7, 0, 0, .16]);
+	const step = (manual = idle, toggle = false, dest = site, fn = trim) => director.apply(manual, dest, toggle, 1, fn);
+	for (const input of [{mx: -1}, {my: 1}, {yaw: 1}, {pitch: -.4}, {buttons: 1}]) {
+		assert.equal(step(idle, true).mx, -7);
+		assert.equal(step().pitch, .16);
+		assert.equal(director.mode(1), 'engaged');
+		const manual = { ...idle, ...input };
+		assert.equal(step(manual), manual);
+		assert.equal(step(), idle);
+	}
+	step(idle, true);
+	assert.equal(step(idle, false, waypoints[5]), idle);
+	assert.equal(step(), idle);
+	step(idle, true);
+	assert.equal(step(idle, false, site, () => new Float64Array()), idle);
+	assert.equal(director.mode(2), 'released');
+	assert.equal(director.mode(5000), 'off');
+	assert.equal(step(), idle);
+});
+test('the Coppercross gate opens only on foot in front of the terminal', () => {
+	const atDoor = { x: -16320, y: 1712, z: 16, slot: 0, phase: 0, air: false, door: 0 };
+	assert.equal(arrivals(atDoor).enter, true);
+	assert.equal(arrivals({ ...atDoor, x: 8, y: 0 }), undefined);
+	for (const change of [{ slot: 2 }, { phase: 5 }, { door: 1 }, { y: 1723 }, { x: -16316 }, { air: true }, { z: 20 }]) {
+		assert.ok(!arrivals({ ...atDoor, ...change })?.enter);
+	}
 });

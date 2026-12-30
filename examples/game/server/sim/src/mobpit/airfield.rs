@@ -1,7 +1,9 @@
 //! The Kestrel Sound airfield is one Mob Pit authority. At cruise speed
 //! a normal doorway would need to move ownership twice a second. Here the
-//! apron, all three strips, the mountains and their airspace share one clock.
+//! apron, the western passage, the mountains and their airspace share one clock.
 mod contact;
+mod cruise;
+pub use cruise::cruise;
 mod dynamics;
 mod wind;
 pub use wind::Wind;
@@ -21,6 +23,12 @@ pub const POSITION: FieldType = FieldType::F32;
 pub const ELEVATION: FieldType = FieldType::quant_centered(1024., 22);
 pub const VELOCITY: FieldType = FieldType::quant_centered(128., 15);
 pub const LIMIT: f32 = 3170.;
+/// A straight air corridor with a turning area at each end. Keep the
+/// original north, south and east boundaries and extend only to the west.
+pub const PASSAGE: f32 = islands::EXTENSION;
+pub fn in_chart(x: f32, y: f32) -> bool {
+    x > -PASSAGE - LIMIT && x < LIMIT && y.abs() < LIMIT
+}
 // Even at maximum speed, leave room for the automatic turn at the chart edge.
 pub const TURN_BACK: f32 = LIMIT - 340.;
 pub const CEILING: f32 = 560.;
@@ -411,8 +419,7 @@ fn walk(seed: u32, s: PitState, input: PitInput, stands: &[Stand]) -> PitState {
         let z = islands::terrain(seed, x, y);
         z > islands::SEA + 0.08
             && z < s.z + 0.32
-            && x.abs() < LIMIT
-            && y.abs() < LIMIT
+            && in_chart(x, y)
             && !islands::solid(seed, x, y, s.z, 0.45)
             && !stands.iter().any(|v| v.blocks(x, y, s.z))
     };

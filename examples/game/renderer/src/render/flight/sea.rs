@@ -56,7 +56,7 @@ pub(super) struct TreeShade {
 }
 
 impl TreeShade {
-    const BYTES: u64 = 4096 * 4096;
+    const BYTES: u64 = 4096 * 6144;
     pub async fn new(gpu: &GpuApp, chart: &GpuBuffer, forest: &GpuBuffer) -> Result<Self, String> {
         let renderer = gpu.renderer();
         let storage =

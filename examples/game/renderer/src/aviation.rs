@@ -195,6 +195,27 @@ fn foil(
     }
 }
 
+pub const TREE_MATERIAL: &str = concat!(
+    include_str!("render/flight/grid.wgsl"),
+    include_str!("render/flight/chart.wgsl"),
+    include_str!("render/flight/forest.wgsl")
+);
+
+pub const GRASS_MATERIAL: &str = concat!(
+    include_str!("render/flight/grid.wgsl"),
+    include_str!("render/flight/chart.wgsl"),
+    include_str!("render/flight/lighting.wgsl"),
+    include_str!("render/flight/grass.wgsl")
+);
+
+pub const LAND_MATERIAL: &str = concat!(
+    include_str!("render/flight/grid.wgsl"),
+    include_str!("render/flight/chart.wgsl"),
+    include_str!("render/water/spectrum.wgsl"),
+    include_str!("render/flight/lighting.wgsl"),
+    include_str!("render/flight/coast.wgsl")
+);
+
 pub const AIRCRAFT_MATERIAL: &str = concat!(
     include_str!("render/flight/grid.wgsl"),
     include_str!("render/flight/chart.wgsl"),
@@ -213,22 +234,28 @@ mod tests {
     fn flight_kernels_and_aircraft_material_compile() {
         // Native tests have no WebGPU device. Supply only the small portion of
         // the Three material interface used by the actual draw shader.
-        let aircraft = [
+        let material = |body: &str, cloud: usize| {
+            let volume =
+                format!("@group(1) @binding({cloud}) var<storage,read> cloudCells:array<u32>;");
+            [
             r#"struct Draw { model:mat4x4<f32>,view:mat4x4<f32>,camera:vec4<f32>,
                     custom:array<vec4<f32>,8>, shadow_params:array<vec4<f32>,8> }
                 struct VertexOut { position:vec3<f32>,local_position:vec3<f32>,
                     normal:vec3<f32>,local_normal:vec3<f32>,color:vec4<f32>,
-                    uv:vec2<f32>,uv1:vec2<f32> }
+                    uv:vec2<f32>,uv1:vec2<f32>,clip:vec4<f32>,instance_index:u32 }
+var<private> vertex_instance_index:u32;
                 var<private> u:Draw;
                 fn light_count()->u32{return 0u;}
                 fn shadow_visibility(i:u32,p:vec3<f32>,n:vec3<f32>)->f32{return 1.;}
-                @group(1) @binding(3) var<storage,read> cloudCells:array<u32>;"#,
+                "#,
+&volume,
             include_str!("render/flight/weather.wgsl"),
             include_str!("render/flight/clouds.wgsl"),
-            AIRCRAFT_MATERIAL,
+            body,
             "@fragment fn fs()->@location(0) vec4<f32>{var v:VertexOut;return shade(v,vec4(1.));}",
         ]
-        .join("\n");
+        .join("\n")
+        };
         let canopy = concat!(
             include_str!("render/flight/grid.wgsl"),
             include_str!("render/flight/chart.wgsl"),
@@ -244,7 +271,13 @@ mod tests {
                 include_str!("render/flight/horizon.wgsl")
             ),
             &canopy,
-            &aircraft,
+            &material(AIRCRAFT_MATERIAL, 3),
+            &material(GRASS_MATERIAL, 2),
+            &material(LAND_MATERIAL, 5),
+            &material(TREE_MATERIAL, 3),
+            &material(include_str!("render/flight/sky.wgsl"), 1),
+            &material(include_str!("render/flight/guides.wgsl"), 1),
+            &material(include_str!("render/flight/wash.wgsl"), 1),
         ] {
             let module = naga::front::wgsl::parse_str(source)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
@@ -350,9 +383,12 @@ mod tests {
         validate(&scenery::tuft());
         let (airport, approach) = scenery::airport();
         validate(&airport);
+        let city = scenery::coppercross(game_sim::mobpit::DEFAULT_SEED);
+        validate(&city);
+        assert!(city.uv.as_chunks::<2>().0.iter().any(|uv| uv[0] == 29.));
         validate(&approach);
         // Four slope lights and nine inset threshold lights on each end.
-        assert_eq!(approach.indices.len(), 6 * (4 + 9) * 6);
+        assert_eq!(approach.indices.len(), 10 * (4 + 9) * 6);
         validate(&scenery::fir());
     }
 
@@ -364,7 +400,7 @@ mod tests {
         assert!((1..scenery::PATCHES).contains(&data.patches.len()));
         assert!(data.trees.len() > 1200);
         let mut all = Vec::new();
-        for i in -GROVE_RADIUS..GROVE_RADIUS {
+        for i in -WEST_GROVE..GROVE_RADIUS {
             for j in -GROVE_RADIUS..GROVE_RADIUS {
                 if let Some([x, y, h, r]) = pine(DEFAULT_SEED, i, j) {
                     all.push([x, h, -y, r]);

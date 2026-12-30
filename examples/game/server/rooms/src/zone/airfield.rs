@@ -5,7 +5,7 @@ use super::*;
 use rooms::airfield::{self as sim, islands, Change, Phase, Stand, COUNT, HOME};
 
 const STAND_BASE: u32 = 920;
-pub(super) const RADIUS: f32 = sim::LIMIT * 3.;
+pub(super) const RADIUS: f32 = sim::PASSAGE + sim::LIMIT * 3.;
 
 #[derive(Debug, Clone, PartialEq, Replicated, Serialize, Deserialize)]
 #[replicated(kind = "aircraft", id = 10, global)]
@@ -155,7 +155,7 @@ impl Fleet {
     }
 
     fn landable(&self, seed: u32, x: f32, y: f32) -> bool {
-        if !(x.abs() < sim::LIMIT && y.abs() < sim::LIMIT) {
+        if !sim::in_chart(x, y) {
             return false;
         }
         let z = islands::terrain(seed, x, y);

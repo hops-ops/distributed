@@ -4,14 +4,17 @@
 use super::*;
 use game_sim::mobpit::airfield::islands::*;
 mod headlands;
+mod market;
+pub use market::coppercross;
 
-// 760 cells per axis. One 9 by 9 vertex grid supplies every dry patch,
+// One 9 by 9 vertex grid supplies every dry patch,
 // with a one-post overlap at the edge for a watertight triangle seam.
-const SIDE: usize = 2 * COAST as usize + 1;
+pub const WIDTH: usize = (WEST + COAST + 1) as usize;
+pub const HEIGHT: usize = (2 * COAST + 1) as usize;
 const TILE: usize = 8;
-pub const PATCHES: usize = ((SIDE - 1) / TILE).pow(2);
-pub const CHART_SAMPLES: usize = SIDE * SIDE;
-const _: () = assert!((SIDE - 1).is_multiple_of(TILE));
+pub const PATCHES: usize = ((WIDTH - 1) / TILE) * ((HEIGHT - 1) / TILE);
+pub const CHART_SAMPLES: usize = WIDTH * HEIGHT;
+const _: () = assert!((WIDTH - 1).is_multiple_of(TILE) && (HEIGHT - 1).is_multiple_of(TILE));
 
 /// The only CPU samples are collision data the pilot can interact with.
 /// WebGPU expands the shared grid, generates normals and horizon lighting,
@@ -23,42 +26,46 @@ pub struct Survey {
 }
 
 pub fn survey(seed: u32) -> Survey {
-    let metres = |i: usize| axis(i as i32 - COAST);
+    let east = |i: usize| easting(i as i32 - WEST);
+    let north = |i: usize| axis(i as i32 - COAST);
     let mut posts = Vec::with_capacity(CHART_SAMPLES);
-    for y in 0..SIDE {
-        for x in 0..SIDE {
-            posts.push(post(seed, metres(x), metres(y)));
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            posts.push(post(seed, east(x), north(y)));
         }
     }
     let mut patches = Vec::with_capacity(PATCHES);
     let mut trees = Vec::new();
     // Each candidate sees the exact three vertices already computed
     // above. Skip repeated generation of those coastline samples.
-    let read = |x, y| posts[post_index(y) * SIDE + post_index(x)];
+    let read = |x, y| posts[post_index(y) * WIDTH + west_post_index(x)];
     let height = |x, y| interpolate(x, y, read);
     // Within the grove both the 6 m and 18 m charts have patch
     // boundaries on whole 8 m planting cells. Each cell belongs to
     // exactly one patch. No scatter work on the open sea.
-    let edge = |i: usize| {
-        let radius = GROVE_RADIUS as f32;
-        let slot = (metres(i) / GROVE).clamp(-radius, radius);
+    let edge = |metres: f32, min: i32| {
+        let slot = (metres / GROVE).clamp(min as f32, GROVE_RADIUS as f32);
         debug_assert_eq!(slot.fract(), 0.);
         slot as i32
     };
-    for y in (0..SIDE - 1).step_by(TILE) {
-        for x in (0..SIDE - 1).step_by(TILE) {
+    for y in (0..HEIGHT - 1).step_by(TILE) {
+        for x in (0..WIDTH - 1).step_by(TILE) {
             let dry = (y..=y + TILE).any(|row| {
-                let start = row * SIDE + x;
+                let start = row * WIDTH + x;
                 posts[start..=start + TILE].iter().any(|&h| h >= SEA)
             });
             if !dry {
                 continue;
             }
             patches.push(x as u32 | (y as u32) << 16);
-            for j in edge(y)..edge(y + TILE) {
-                for i in edge(x)..edge(x + TILE) {
-                    if let Some([a, b, h, r]) = pine_on(seed, i, j, height) {
-                        trees.push([a, h, -b, r]);
+            let first = edge(east(x), -WEST_GROVE);
+            let last = edge(east(x + TILE), -WEST_GROVE);
+            if first < WEST_SHORE || last > -GROVE_RADIUS {
+                for j in edge(north(y), -GROVE_RADIUS)..edge(north(y + TILE), -GROVE_RADIUS) {
+                    for i in first..last {
+                        if let Some([a, b, h, r]) = pine_on(seed, i, j, height) {
+                            trees.push([a, h, -b, r]);
+                        }
                     }
                 }
             }
@@ -88,7 +95,13 @@ pub fn patch() -> Surface {
 
 pub fn water() -> Surface {
     let mut sea = Surface::default();
-    let corner = |x: f64, z: f64| v(12000. * x, SEA as f64, 12000. * z);
+    let corner = |x: f64, z: f64| {
+        v(
+            12000. * x + f64::from(EXTENSION) * 0.5 * (x - 1.),
+            SEA as f64,
+            12000. * z,
+        )
+    };
     sea.panel(
         [
             corner(-1., 1.),
@@ -177,7 +190,10 @@ pub fn airport() -> (Surface, Surface) {
     let curb = Paint(0x98968e, 31.);
     for (i, h) in HANGARS.iter().enumerate() {
         let door = Paint(
-            [0x3f5961, 0x77868a, 0x536462, 0x4c5d66, 0x896453, 0x3f5964][i],
+            [
+                0x3f5961, 0x77868a, 0x536462, 0x4c5d66, 0x896453, 0x3f5964, 0x976a43, 0x284455,
+                0x366361, 0x536462,
+            ][i],
             30.,
         );
         let trim = if i == 1 || i == 5 { KEEL } else { STRIPE };
@@ -186,15 +202,18 @@ pub fn airport() -> (Surface, Surface) {
             match i {
                 4 => f64::from(NORTH_HEIGHT),
                 5 => f64::from(EAST_HEIGHT),
+                6 => f64::from(west::BREAKWATER_DECK),
+                7..=9 => f64::from(west::DECK),
                 _ => 0.,
             },
             -h.center[1] as f64,
         );
-        if i == 2 {
+        if matches!(i, 2 | 9) {
             tower(&mut m, base);
             continue;
         }
-        let (x, z) = if i < 2 || i == 5 {
+        let south = !(2..5).contains(&i);
+        let (x, z) = if south {
             (V::X, V::Z)
         } else if i == 3 {
             (-V::Z, V::X)
@@ -202,7 +221,7 @@ pub fn airport() -> (Surface, Surface) {
             (V::Z, -V::X)
         };
         let [w, d] = h.half.map(f64::from);
-        let [w, d] = if i < 2 || i == 5 { [w, d] } else { [d, w] };
+        let [w, d] = if south { [w, d] } else { [d, w] };
         let y = V::Y;
         let height = f64::from(h.height);
         let eave = height * 0.794;
@@ -449,6 +468,16 @@ pub fn airport() -> (Surface, Surface) {
     apron::furnish(&mut m);
     // Recessed white edge lights, blue apron lamps and the threshold bar.
     for side in [-1., 1.] {
+        for (rect, deck) in [
+            (west::BREAKWATER, west::BREAKWATER_DECK),
+            (west::COPPERCROSS, west::DECK),
+        ] {
+            let [l, b, r, t] = rect.map(f64::from);
+            for i in 0..=((r - l) / 18.) as usize {
+                let z = if side > 0. { -b + 0.28 } else { -t - 0.28 };
+                lamp(&mut m, v(l + 18. * i as f64, f64::from(deck), z), WHITE);
+            }
+        }
         for i in 0..=30 {
             lamp(&mut m, v(2070. + i as f64 * 18., 24., 10.28 * side), WHITE);
         }
@@ -475,6 +504,12 @@ pub fn airport() -> (Surface, Surface) {
             );
         }
     }
+    let [x, y] = west::BEACON.center.map(f64::from);
+    mast(
+        &mut m,
+        v(x, west::BREAKWATER_DECK.into(), -y),
+        west::BEACON.height.into(),
+    );
     let guidance = lights::approaches(&mut m);
     headlands::build(&mut m);
     // Wind cone and fabric ribs. Its free end waves in the vertex shader.

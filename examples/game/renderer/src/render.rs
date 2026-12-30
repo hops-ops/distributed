@@ -181,6 +181,20 @@ pub fn flight_step_fields(
     crate::step::airfield::predict(state, input, reports, seed).map_err(JsValue::from_str)
 }
 
+/// Request control deflections for an airborne channel crossing.
+///
+/// # Errors
+/// Rejects a malformed state or waypoint.
+#[wasm_bindgen(js_name = flightCruise)]
+pub fn flight_cruise(
+    state: &[f64],
+    seed: u32,
+    destination: &[f64],
+    engage: bool,
+) -> Result<Vec<f64>, JsValue> {
+    crate::step::airfield::cruise(state, seed, destination, engage).map_err(JsValue::from_str)
+}
+
 /// Read the door, height and return-to-field indicators from the simulation.
 ///
 /// # Errors

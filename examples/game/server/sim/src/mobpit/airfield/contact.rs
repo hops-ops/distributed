@@ -26,8 +26,7 @@ pub(super) fn settle(seed: u32, stands: &[Stand], s: &mut PitState, p: &mut Pilo
         || stands
             .iter()
             .any(|v| v.slot != p.slot && v.blocks(x, y, s.z))
-        || x.abs() > LIMIT
-        || y.abs() > LIMIT
+        || !in_chart(x, y)
     {
         s.vx = 0.;
         s.vy = 0.;
@@ -94,7 +93,7 @@ pub(super) fn contact(
         let collision = islands::solid(seed, x, y, z, 0.8)
             || stands.iter().any(|v| v.slot != p.slot && v.blocks(x, y, z))
             || terrain > z + 0.28;
-        if !collision && x.abs() <= LIMIT && y.abs() <= LIMIT {
+        if !collision && in_chart(x, y) {
             continue;
         }
         let v = speed(*s);

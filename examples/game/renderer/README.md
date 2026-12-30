@@ -333,6 +333,8 @@ An occupied seat stays with its pilot until they land and get out.
 | Chase / cockpit, third / first person on foot | V | R3 |
 | Orbit / look around | Drag, or click for mouse look in first person | Right stick |
 | Cycle navigation target | M | D-pad up |
+| Engage or disconnect cruise in flight | J | D-pad right |
+| Enter the market on foot at Coppercross arrivals | F | Y |
 | Hide / show flight display | H | |
 
 **First helicopter trip.** Wait for rotor speed, raise collective and
@@ -346,8 +348,8 @@ about 50 m to stop. Cape Light is a second landing site by the lighthouse.
 
 The cockpit map follows your heading, zooms in on approach and stays
 active with the overlay hidden. **M** or **D-pad up** changes the destination
-on both displays. Planes cycle through the three runways. Helicopters can
-also select either pad. The display only gives guidance. You fly the route.
+on both displays. Planes cycle through the five runways. Helicopters can
+also select the pads at Relay Peak, Cape Light and Coppercross.
 
 **First plane trip.** Start the engine, apply full throttle and keep
 straight on runway 09. Rotate at 34 kt, climb to about 65 m above the
@@ -365,11 +367,40 @@ button to shut down. If water, a steep drop or another aircraft blocks
 the step, the pilot keeps the engine running. Move to a clear spot
 and try again. The aircraft remains where you left it, available to
 another pilot.
+
 The shorter North Strip runs north–south. Look at the windsocks before
 rolling. The wind readout gives the direction the air comes **from**.
 Airspeed measures movement through that air. A crosswind can push you
 to one side even with the heading held steady. The map and hover cue
 track movement over the ground.
+
+**Crossing to Coppercross.** Select Breakwater for an 8.4 km hop or
+Coppercross for the full 16.4 km flight. Fly west along the channel,
+keeping the high mountains to your left. The shorter Breakwater strip
+is a diversion between the two coasts. After passing it, look for the
+valley running inland from the far shore. Runway 27 is 720 m long.
+Helicopter pilots can aim for the marked pad west of the taxiway.
+
+For the long east–west legs, climb at least 22 m above the ground,
+release the controls and tap **J** or **D-pad right**. Cruise uses normal
+stick, pedal and power inputs to bank onto course, correct for wind,
+climb and descend. You can look around or switch cameras. Move a flight
+control, change destination or tap the switch again to disconnect.
+It also releases on an engine failure or stall. You need at least
+2.2 km of east–west separation to engage, and the plane needs 18 m/s
+of ground speed. Watch the terrain throughout the flight.
+
+Take over on final. The NX 42 hands back control about 510 m before the
+threshold. Follow the centreline, reduce power on the approach cue and
+brake through touchdown. The K-61 hands back control 210 m from the pad.
+Continue forward, allow room for the flare and descend in a hover.
+
+At Coppercross, come to a stop and climb out. Follow the arrow on foot to
+the arrivals hall across the apron. Press **F** or **Y** at the marked doors
+to enter the live market. You can also board again and fly back. The flight
+scene uses the city's street grid and building generator for its exteriors.
+The market session loads separately with residents, destructible interiors
+and street vehicles. The aircraft stays with the airfield.
 
 **Power loss and hard landings.** Practise with height to spare. Cut fuel
 with **K** or **D-pad down**. The K-61 turbine spins down independently

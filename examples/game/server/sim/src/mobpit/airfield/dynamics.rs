@@ -267,14 +267,19 @@ fn wing(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], brake: bool, height: f
     s.vy = sin * along - cos * cross;
 }
 
+/// Vector from the closest point on the centre line of the passage.
+fn outward(x: f32) -> f32 {
+    x - x.clamp(-PASSAGE, 0.)
+}
 pub fn returning(s: PitState, p: Pilot) -> bool {
-    if s.grounded() || s.x * s.x + s.y * s.y <= TURN_BACK * TURN_BACK {
+    let dx = outward(s.x);
+    if s.grounded() || dx * dx + s.y * s.y <= TURN_BACK * TURN_BACK {
         return false;
     }
     // A hovering helicopter can face seaward long after the brakes
     // have arrested its drift. Complete the turn before handing back.
     let (sin, cos) = direction(p.yaw);
-    s.x * s.vx + s.y * s.vy > 0. || s.x * cos + s.y * sin > -0.16 * TURN_BACK
+    dx * s.vx + s.y * s.vy > 0. || dx * cos + s.y * sin > -0.16 * TURN_BACK
 }
 
 pub(super) fn fly(seed: u32, stands: &[Stand], s: &mut PitState, p: &mut Pilot, input: PitInput) {
@@ -301,9 +306,10 @@ pub(super) fn fly(seed: u32, stands: &[Stand], s: &mut PitState, p: &mut Pilot, 
     // of the sector rather than cutting or reflecting the velocity.
     if returning(*s, *p) {
         let (sin, cos) = direction(p.yaw);
-        let right = if s.x * sin - s.y * cos > 0. { -1. } else { 1. };
+        let dx = outward(s.x);
+        let right = if dx * sin - s.y * cos > 0. { -1. } else { 1. };
         if rotorcraft {
-            let pedal = if s.x * cos + s.y * sin < -0.63 * TURN_BACK {
+            let pedal = if dx * cos + s.y * sin < -0.63 * TURN_BACK {
                 0.
             } else {
                 -right

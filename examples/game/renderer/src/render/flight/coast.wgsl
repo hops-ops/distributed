@@ -8,8 +8,8 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     if uv.x>34.5 {return p;} // the independent FFT water sheet
     let base=patches[vertex_instance_index];
     let at=vec2(base&65535u,base>>16u)+vec2<u32>(p.xz);
-    let xy=axisMetres(vec2<f32>(at)-380.);
-    let post=chart[at.y*761u+at.x];
+    let xy=axisMetres(vec2<f32>(at)-ORIGIN);
+    let post=chart[at.y*COLS+at.x];
     let slope=unpack2x16float(post.slope);
     slopeNormal=normalize(vec3(slope.x,1.,slope.y));
     return vec3(xy.x,post.height,-xy.y);
@@ -59,7 +59,21 @@ fn pad(p:vec2<f32>,aa:f32)->vec2<f32>{
     let crosshair=stripe(min(abs(p.x),abs(p.y)),.11,aa)*stripe(r-5.47,.46,aa);
     return vec2(inner,clamp(border+crosshair,0.,1.));
 }
+fn portApron(q:vec2<f32>,aa:f32)->vec2<f32>{
+    let helipad=pad(q-vec2(-46.,0.),aa);
+    let center=stripe(q.x,.13,aa)*step(q.y,4.);
+    let dock=stripe(q.y-4.,.126,aa)*stripe(q.x,2.27,aa);
+    let taxi=stripe(abs(q.x)-9.42,.142,aa)*step(q.y,-21.);
+    let hold=stripe(abs(q.y+37.)-.3,.121,aa)*step(q.y,-22.);
+    let rim=stripe(rectangle(q-vec2(0.,1.),vec2(93.,21.)),.104,aa);
+    let walk=stripe(q.y-18.4,1.48,aa)*stripe(q.x,77.,aa);
+    let zebra=walk*step(.47,fract(q.x*.738));
+    let broken=stripe(abs(q.y-18.4)-1.72,.083,aa)*stripe(q.x,77.,aa);
+    let yellow=max(max(center,dock),max(hold,max(rim,taxi)));
+    return max(helipad,vec2(max(zebra,broken),yellow));
+}
 fn apron(p:vec2<f32>,aa:f32)->vec2<f32>{
+    if p.x< -14000. {return portApron(p-vec2(-16320.,1689.),aa);}
     let primary=pad(turn2(p-vec2(-8.55,.2),.55),aa);
     let reserve=pad(turn2(p-vec2(-25.,1.),.20),aa);
     let safety=stripe(p.y+7.74,.088,aa)*step(p.x,0.);
@@ -77,9 +91,33 @@ fn apron(p:vec2<f32>,aa:f32)->vec2<f32>{
     let amber=max(limit,max(zebra,max(max(safety,broken),max(angle,max(tip,stands)))));
     return max(max(primary,reserve),vec2(max(mount,walk),amber));
 }
+fn marketPaving(q:vec2<f32>,aa:f32,grain:f32)->vec3<f32>{
+    // Roads pass through the centres of the city's 40 m rooms.
+    let a=abs(fract(q/40.+.5)-.5)*40.;
+    let lane=min(a.x,a.y);
+    let line=stripe(lane-3.59,.076,aa)*step(4.8,max(a.x,a.y));
+    let drain=stripe(lane-3.88,.142,aa);
+    let paving=q/vec2(.91,.61);
+    let grout=stripe(min(repeatLine(paving.x),repeatLine(paving.y)),.018,aa);
+    let concrete=vec3(.509,.471,.399)+.144*(grain-.5)+.063*(spark(floor(paving))-.51)
+        -.094*grout*(1.-smoothstep(.033,.19,aa));
+    let road=vec3(.22,.23,.248)+.073*(billow(q*1.43)-.47)+.38*line-.079*drain;
+    let back=smoothstep(100.,104.,max(abs(q.x),abs(q.y)));
+    return mix(road,concrete,max(back,smoothstep(4.-aa,4.+aa,lane)));
+}
 fn pavement(p:vec2<f32>,aa:f32,grain:f32,apronZone:bool,strip:bool,north:bool)->vec3<f32>{
     let east=p.x>1600.;
-    let v=select(select(p,p-vec2(2070.,0.),east),vec2(p.y-336.,603.-p.x),north);
+    var v=select(select(p,p-vec2(2070.,0.),east),vec2(p.y-336.,603.-p.x),north);
+    var stripLength=select(select(432.,540.,east),348.,north);
+    var halfWidth=select(select(8.,10.,east),9.,north);
+    if p.x< -14000. {
+        v=p-vec2(-16686.,1620.);
+        stripLength=720.;
+        halfWidth=11.;
+    } else if p.x< -7000. {
+        v=p-vec2(-8550.,864.);
+        halfWidth=9.;
+    }
     let deck=apronZone && !strip;
     let slab=(p+vec2(.67,1.21))/5.6;
     let crack=min(repeatLine(slab.x),repeatLine(slab.y))*5.6;
@@ -101,10 +139,10 @@ fn pavement(p:vec2<f32>,aa:f32,grain:f32,apronZone:bool,strip:bool,north:bool)->
     var scuff=0.;
     var ink=vec2(0.);
     if strip {
-        ink.x=runway(v,select(select(432.,540.,east),348.,north),select(select(8.,10.,east),9.,north),aa,north);
+        ink.x=runway(v,stripLength,halfWidth,aa,north);
         let rubber=stripe(abs(v.y)-1.12,.19,.36)*billow(v*vec2(.062,10.));
         let track=stripe(v.y,2.5,1.2)*value2(v*vec2(.038,6.45));
-        let touchdown=1.-smoothstep(60.,240.,min(v.x,select(select(432.,540.,east),348.,north)-v.x));
+        let touchdown=1.-smoothstep(60.,240.,min(v.x,stripLength-v.x));
         let lane=stripe(abs(v.y)-1.209,.42,.677)*touchdown;
         scuff=.131*rubber+.085*track+lane*trackDust*.23;
         rgb-=.016*(1.-trackDust)*near;
@@ -137,8 +175,10 @@ fn canopy(i:u32)->f32{
     return f32(countOneBits(bits))*.125;
 }
 fn treeCover(p:vec2<f32>)->f32{
-    let a=p/1.375+2047.5;
-    if any(a<vec2(0.)) || any(a>=vec2(4095.)){ return 0.; }
+    let west=p.x< -14000.;
+    let relative=p+select(vec2(0.),vec2(16320.,1408.),west);
+    let a=relative/1.375+vec2(2047.5,select(2047.5,5119.5,west));
+    if any(a<vec2(0.,select(0.,4096.,west))) || any(a>=vec2(4095.,select(4095.,6143.,west))){return 0.;}
     let i=u32(a.x)+u32(a.y)*4096u;
     let w=fract(a);
     return mix(mix(canopy(i),canopy(i+1u),w.x),mix(canopy(i+4096u),canopy(i+4097u),w.x),w.y);
@@ -244,16 +284,26 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let reliefLight=ridgeLight(s.position);
     let lamps=airfieldLights(s.position);
     let visible=sunlit(s.position,n)*(1.-.941*leaf)*reliefLight.x*lamps.x;
-    let area=rectangle(p-vec2(-9.,-3.),vec2(35.,19.))<0.;
+    let port=rectangle(p-vec2(-16320.,1690.),vec2(94.,22.))<0. ||
+        rectangle(p-vec2(-16320.,1650.),vec2(10.,21.))<0.;
+    let area=rectangle(p-vec2(-9.,-3.),vec2(35.,19.))<0. || port;
     let east=rectangle(p-vec2(2340.,0.),vec2(270.,10.))<0.;
-    let strip=rectangle(p-vec2(216.,0.),vec2(216.,8.))<0. || east;
+    let strip=rectangle(p-vec2(216.,0.),vec2(216.,8.))<0. || east ||
+        rectangle(p-vec2(-8334.,864.),vec2(216.,9.))<0. ||
+        rectangle(p-vec2(-16326.,1620.),vec2(360.,11.))<0.;
     let north=rectangle(p-vec2(603.,510.),vec2(9.,174.))<0.;
     let helipad=length(p-vec2(-594.,546.))<7.25 || length(p-vec2(-2178.,-1278.))<7.25;
-    let hard=area || strip || north || helipad;
+    let district=p-vec2(-16320.,1840.);
+    let market=rectangle(district,vec2(104.))<0. || rectangle(district+vec2(0.,116.),vec2(94.,12.))<0.;
+    let hard=area || strip || north || helipad || market;
     var moisture=0.;
     var color=vec3(0.);
     if hard {
-        color=pavement(p,aa,grain,area,strip||north,north);
+        if market {
+            color=marketPaving(district,aa,grain);
+        } else {
+            color=pavement(p,aa,grain,area,strip||north,north);
+        }
         if r<144. {
             let relief=vec2(value2(p*12.),value2(p*12.32+3.))-.5;
             let grit=vec2(value2(p*57.62),value2(p*57.9-2.))-.5;

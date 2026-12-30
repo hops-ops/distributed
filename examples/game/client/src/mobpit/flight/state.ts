@@ -2,6 +2,7 @@ import type { EntityFields, FieldValue, RenderedEntity } from '@hops-ops/distrib
 import { aircraftFields, isAircraft, isPlayer, playerFields } from '#mobpit';
 
 export interface FlightGlue {
+	flightCruise(state: Float64Array, seed: number, destination: Float64Array, engage: boolean): Float64Array;
 	flightStepFields(state: Float64Array, input: Float64Array, reports: Float64Array, seed: number): Float64Array;
 	flightInstruments(state: Float64Array, reports: Float64Array, seed: number): Float64Array;
 }
