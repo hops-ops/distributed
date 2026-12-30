@@ -21,7 +21,7 @@ test('temporal resolution follows presented poses through corrections, cuts and 
 		const sync = (elapsed = 16) => r.sync(JSON.stringify([hero]), elapsed);
 		const stats = () => Array.from(r.temporalStats());
 		const present = () => { r.render(0); return stats(); };
-		const read = async (view = r) => {
+		const read = async (view = r, contrast = 35) => {
 			await canvas.getContext('webgpu').getConfiguration().device.queue.onSubmittedWorkDone();
 			const data = await view.readback();
 			const header = new DataView(data.buffer, data.byteOffset);
@@ -29,9 +29,9 @@ test('temporal resolution follows presented poses through corrections, cuts and 
 			let green = 0, blue = 0, red = 0;
 			for (let i = 8; i < data.length; i += 4) {
 				const r = data[i], g = data[i + 1], b = data[i + 2];
-				if (g > r + 35 && g > b + 35) green++;
-				if (b > r + 35 && b > g + 35) blue++;
-				if (r > g + 35 && r > b + 35) red++;
+				if (g > r + contrast && g > b + contrast) green++;
+				if (b > r + contrast && b > g + contrast) blue++;
+				if (r > g + contrast && r > b + contrast) red++;
 			}
 			return { size, green, blue, red };
 		};
@@ -66,6 +66,19 @@ test('temporal resolution follows presented poses through corrections, cuts and 
 		hero.dead = true; sync(); present();
 		hero.dead = false; sync();
 		const respawn = present(), rejected = await read();
+
+		// Freeze the camera, skeleton and simulation while changing only
+		// Vesper's face and nose morphs from 6 to 0 (neutral is 3).
+		// Subpixel motion needs a lower contrast threshold than walking.
+		const neutral = hero.look, shape = (3 << 22) + (3 << 28);
+		hero.x = 6; hero.face = -Math.PI / 2; hero.look = neutral + shape;
+		follow(); r.setCamera(-Math.PI / 2, 1.41, 6);
+		sync(0); present();
+		sync(0); present();
+		const frozen = await read(r, 3);
+		hero.look = neutral - shape; sync(0); present();
+		const reshaped = await read(r, 3);
+		hero.look = neutral; hero.face = 0;
 		r.setMotionDebug(false);
 
 		hero.x = roomSize / 2 - 0.1; follow(); sync();
@@ -95,7 +108,7 @@ test('temporal resolution follows presented poses through corrections, cuts and 
 		const nativeStats = Array.from(native.temporalStats());
 		native.dispose(); native.free();
 		return { first, picture, afterRead, projected, stable, quiet, before, moved, object, orbit, edits,
-			respawn, rejected, near, across, firstPerson, resized, pixels, warp, stone, nativeStats };
+			respawn, rejected, frozen, reshaped, near, across, firstPerson, resized, pixels, warp, stone, nativeStats };
 	}, PIT_WORLD);
 	assert.deepEqual(result.nativeStats.slice(0, 7), [1, 480, 320, 480, 320, 2, 0]);
 	assert.ok(result.nativeStats[9] > 0 && result.stone.green > 20, JSON.stringify(result.stone));
@@ -118,6 +131,8 @@ test('temporal resolution follows presented poses through corrections, cuts and 
 	assert.ok(result.edits.every(s => s[6] === 0));
 	assert.equal(result.respawn[5], 1);
 	assert.ok(result.rejected.red > 0.9 * 480 * 320, 'a respawn discards the entire view');
+	assert.equal(result.frozen.green, 0, 'a frozen rig has no facial motion');
+	assert.ok(result.reshaped.green > 10, JSON.stringify(result.reshaped));
 	assert.equal(result.across[5], result.near[5] + 1);
 	assert.equal(result.across[6], result.near[6]);
 	assert.ok(result.across[8] > 0, 'a rebased player must match its previous pose');
