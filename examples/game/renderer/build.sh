@@ -33,13 +33,18 @@ mkdir -p "$dest"
 cp ../client/public/mobpit-renderer/mobpit_renderer{.js,_bg.wasm} "$dest/"
 
 # Node ships the encoder. Neither the studio nor a texture baker is needed.
-# A model with a photographed skin set wears it in the bundle. The GLBs
-# published beside it stay classic, for `?skin=classic` and asset tools.
+# A model wears its photographed skin and fabric sets in the bundle. The
+# GLBs published beside it stay classic, for `?skin=classic` and asset tools.
 models=()
 for name in kael lyra; do
 	model=vesper/$name.glb
-	if [[ -f vesper/skin/$name/albedo.jpg ]]; then
-		node vesper/attach.mjs "$model" "vesper/skin/$name" "target/$name.glb"
+	sets=()
+	[[ -f vesper/skin/$name/albedo.jpg ]] && sets+=("skin=vesper/skin/$name")
+	for set in vesper/fabric/"$name"/*/; do
+		[[ -f ${set}albedo.jpg ]] && sets+=("$(basename "$set")=$set")
+	done
+	if ((${#sets[@]})); then
+		node vesper/attach.mjs "$model" "target/$name.glb" "${sets[@]}"
 		model=target/$name.glb
 	fi
 	models+=("$model")

@@ -155,6 +155,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     if kind>=8. && kind<=14. {
         vesper_weave=vesper_cloth(s,kind);
         color*=vesper_weave.albedo;
+        // Only a photographed fabric fills a cloth's emissive slot. Its
+        // linear .5 is the dye, as with skin.
+        if EMISSIVE_MAP {color*=2.*vesper_fabric(s);}
     }
     vesper_film=vesper_exposure(s,color,kind);
     return vec4(vesper_film.color,base.a);

@@ -25,8 +25,8 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 21.0 MB once per page, 1.3 MB of it Kael's
-photographed skin. The ordinary GLBs
+The browser downloads about 21.9 MB once per page, 1.3 MB of it Kael's
+photographed skin and 0.8 MB his photographed denim. The ordinary GLBs
 remain available individually for asset tools and as a recovery path.
 
 The [loader](../src/render/avatar/package.rs) yields between decompression
@@ -52,7 +52,7 @@ download and GPU memory.
 check the result with the studio's Khronos validator:
 
 ```sh
-node vesper/attach.mjs vesper/kael.glb vesper/skin/kael target/kael.glb /path/to/gnm-studio
+node vesper/attach.mjs vesper/kael.glb target/kael.glb skin=vesper/skin/kael coat_4=vesper/fabric/kael/coat_4 /path/to/gnm-studio
 node vesper/bundle.mjs target/vesper-v3.zst target/kael.glb vesper/lyra.glb
 ```
 
@@ -100,6 +100,38 @@ The prompts and the record of each shoot (model, revision, seed, settings and
 views) sit beside the set. The footage itself is not checked in. See the
 [credits](THIRD_PARTY_LICENSES.md#generated-skin) for the models' licenses.
 
+## Photographed fabric
+
+A fabric set in `vesper/fabric/<model>/<garment>/` puts a photograph on the
+shell of one garment, named as its meshes are: `coat_4` is the denim jacket
+and `coat_4_Shell_Textile` its shell. Collar, pockets and stitching are trim
+and stay as they are. The set is
+again one `albedo.jpg` with no colour of its own: linear 0.5 leaves the dye
+alone, darker is a crease or a seam, paler is wear. The dye stays in the
+vertex colours and the weave in its tile, so every colour of the garment
+wears the same photograph.
+
+Garments have no atlas. The photograph lies on a chart worked out from the
+rest position each vertex already carries: the trunk unrolls about the spine
+and opens at the front, each sleeve unrolls about the line from shoulder to
+elbow to wrist and opens under the arm. [`capture.mjs`](capture.mjs) and the
+[cloth shader](../src/render/avatar/cloth.wgsl) hold the same few lines, and
+a change to one is a change to the other.
+
+A set is made like a skin set, from a shoot whose `wear` lists the outfit in
+frame, the garment first:
+
+```sh
+node vesper/capture.mjs jacket kael deps shoots
+uv run vesper/paint.py shoots/kael/jacket footage/jacket vesper/fabric/kael/coat_4/jacket.txt --until 5 --every 2
+uv run vesper/bake.py vesper/fabric/kael/coat_4 shoots/kael/jacket=footage/jacket --size 2048 --bare 50 --grey
+```
+
+`--bare 50` takes the median as the dye, since cloth fades paler and creases
+darker about it. Skin keeps the default, where nothing is brighter than bare
+skin. `--grey` keeps the lightness alone: the hue of the footage would tint
+whatever dye the game puts on.
+
 ## Materials and secondary motion
 
 The baker authors all added surface detail deterministically. [Complexion](complexion.mjs)
@@ -108,8 +140,15 @@ pore normal and a 512² iris map. The [WebGPU material](../src/render/avatar/sur
 uses the game lights for corneal reflections, adjusts pupil size to the sky
 and approximates light through thin skin. Skin tone affects diffuse color
 separately from surface reflections.
-[Textiles](textiles.mjs) give jersey, twill and wool distinct weaves. Extra
+[Textiles](textiles.mjs) give jersey, twill and wool distinct weaves, with
+threads 1.2 to 1.7 mm apart: seen in a portrait, gone from across a room. Extra
 UVs track the rest surface while the rig moves.
+
+A character shades itself. In the pit the sun's two shadow maps do it; in the
+fitting room the key light has a map of its own, two and a half metres across,
+whose 2.4 mm texels make the soft edge of a softbox. Under the edge of a
+shadow skin turns warm, as red light travels furthest through flesh; cloth and
+hair stay grey there.
 
 [Hair](fibre.mjs) combines opaque volume, masked ribbons and individual
 geometric fibers. Both WebGPU views use alpha-to-coverage on the fine
