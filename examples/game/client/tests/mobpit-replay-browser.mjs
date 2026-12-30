@@ -1,14 +1,67 @@
 /** Round trip a real predicted game view through the offline player. */
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { chromium } from 'playwright';
+import { writeComparison } from './helpers/render-report.mjs';
 import { compareFrames } from './helpers/render-pixels.mjs';
 import { recordingFromJson } from '../src/mobpit/render-recording.ts';
 import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const output = process.env.MOBPIT_RENDER_REPORT;
 const software = process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1';
+
+test('a local comparison link restores the selected picture and timing sample', async t => {
+	const dir = await mkdtemp(join(tmpdir(), 'render-comparison-'));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const browser = await chromium.launch({
+		channel: 'chromium', headless: true, executablePath: process.env.MOBPIT_CHROMIUM, args: ['--disable-gpu']
+	});
+	t.after(() => browser.close());
+	const page = await browser.newPage();
+	const errors = [];
+	page.on('pageerror', error => errors.push(error.message));
+	const png = await page.screenshot({ clip: { x: 0, y: 0, width: 2, height: 2 } });
+	for (const suffix of ['.png', '-moving.png']) await writeFile(join(dir, 'fixture' + suffix), png);
+	const reports = [];
+	for (const name of ['market', 'flight']) for (const round of [1, 2]) for (const build of ['before', 'after']) {
+		reports.push({
+			name, round, build, file: 'fixture', label: 'Untrusted </script> label', inputs: name, frames: 240, moving: 225,
+			cpuMs: [2, 2], cpuSamples: Array(30).fill(2), queueMs: [7, 7], queueSamples: Array(30).fill(7), intervalMs: [16, 17],
+			graphics: { film: [], lights: [], temporal: [] }
+		});
+	}
+	await writeComparison(dir, reports);
+	const url = pathToFileURL(join(dir, 'index.html')).href;
+	await page.goto(url);
+	await page.getByRole('navigation').getByText('Flight').click();
+	await page.locator('#round').selectOption('2');
+	await page.locator('#frame').selectOption('240');
+	await page.locator('#metric').selectOption('queueSamples');
+	await page.locator('#sample').fill('233');
+	const link = page.url();
+	assert.ok(link.startsWith(url + '#scene=flight&'), link);
+	assert.equal(new URLSearchParams(new URL(link).hash.slice(1)).get('sample'), '233', link);
+	await page.goto('about:blank');
+	await page.goto(link);
+	assert.deepEqual(errors, []);
+	assert.equal(await page.locator('nav [aria-current="true"]').textContent(), 'Flight');
+	assert.equal(await page.locator('#round').inputValue(), '2');
+	assert.equal(await page.locator('#frame').inputValue(), '240');
+	assert.equal(await page.locator('#metric').inputValue(), 'queueSamples');
+	assert.match(await page.locator('#sample').getAttribute('aria-valuetext'), /Frame 233 .*Before 7.00 ms/);
+	assert.equal(await page.locator('#title').textContent(), reports[0].label);
+
+	// Old links to removed rounds and unsupported metrics have safe defaults.
+	await page.goto(url + '#scene=missing&round=3&sample=99999&metric=gpuMs');
+	await page.waitForFunction(() => document.getElementById('round').value === '1');
+	assert.equal(await page.locator('#metric').inputValue(), 'cpuSamples');
+	assert.equal(await page.locator('#sample').inputValue(), '225');
+	assert.deepEqual(errors, []);
+});
 
 async function download(page, label) {
 	const [transfer] = await Promise.all([

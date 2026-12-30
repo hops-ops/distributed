@@ -239,12 +239,18 @@ whether a change helped.
 Choose GPU passes or CPU submission, then drag across the timing chart
 or use the arrow keys to read the matched samples. **Zoom to p95**
 clips the plot to the slower 95th percentile and reports the number of
-points above it. The underlying samples stay unchanged. The scene table pools the original frame samples for median and p95
-across all rounds. Paired changes use the median of the matching block
-differences before rounding. Select a round above the image to see just
-that pair's pictures, counters, startup times and trace. The report works
-from disk.
-Paths under the workspace target directory stay out of version control.
+points above it. The underlying samples stay unchanged. The scene table
+pools the original frame samples for median and p95 across all rounds.
+Paired changes use the median of the matching block differences before
+rounding. Select a round above the image to see just that pair's pictures,
+counters, startup times and trace.
+
+The report works from disk. Bookmark the page to return to the selected
+scene, round, picture, timing metric and sample. The chart can point to
+any measured frame. The pictures remain at the two recorded checkpoints.
+If you share a report directory, the part of the URL starting with
+`#scene=` also works on the other copy. Paths under the workspace
+target directory stay out of version control.
 
 - Omit scene names to run all nine. Each clip uses 240 submitted frames
   at 1280×720 with a fixed 60 Hz simulation delta. Frames 1–60 settle the

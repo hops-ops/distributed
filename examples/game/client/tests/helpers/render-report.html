@@ -202,11 +202,25 @@ function ms(value) {
 	return Number.isFinite(value) ? value.toFixed(2) : '—';
 }
 sample.oninput = showSample;
+// Link to a measured frame even when the report is opened directly from
+// disk. Keep filenames, settings and recording contents out of the URL.
+function bookmark() {
+	const state = new URLSearchParams({ scene: pair[1].name, round: round.value, picture: frame.value });
+	if (track) {
+		state.set('metric', track.samples);
+		state.set('sample', sample.value);
+	}
+	// A browser can disallow history changes on local files or throttle
+	// rapid key repeats. The controls still work in those cases.
+	try { history.replaceState(null, '', '#' + state); } catch { /* optional */ }
+}
+sample.onchange = bookmark;
 function plot() {
 	const all = track ? pair.flatMap(r => r[track.samples]) : [];
 	const peak = Math.ceil(Math.max(...all));
 	el('timings').hidden = !(peak > 0);
 	if (!(peak > 0)) return;
+	el('trace').querySelector('svg').setAttribute('aria-label', track.title + ' in milliseconds per frame');
 	const p95 = Math.max(1, ...pair.map(r => Math.ceil(r[track.stats][1])));
 	const top = zoom ? p95 : peak;
 	el('scale').textContent = zoom ? 'Full range' : 'Zoom to p95';
@@ -244,15 +258,16 @@ split.oninput = () => {
 	document.querySelector('.label.a').hidden = +split.value < 15;
 	document.querySelector('.label.b').hidden = +split.value > 85;
 };
-frame.onchange = showFrame;
+frame.onchange = () => { showFrame(); bookmark(); };
 function row(id, ...cells) {
 	const tr = el(id).insertRow();
 	for (const value of cells) tr.insertCell().textContent = value;
 	return tr;
 }
-function select(index) {
+function select(index, state) {
 	const rounds = scenes[index].rounds;
-	const selected = Math.min(Math.max(round.selectedIndex, 0), rounds.length - 1);
+	const requested = state ? rounds.findIndex(([r]) => String(r.round) === state.get('round')) : round.selectedIndex;
+	const selected = Math.min(Math.max(requested, 0), rounds.length - 1);
 	round.replaceChildren(...rounds.map(([r]) => new Option('Round ' + r.round, r.round)));
 	round.hidden = rounds.length === 1;
 	round.selectedIndex = selected;
@@ -282,8 +297,10 @@ function select(index) {
 	frame.replaceChildren();
 	if (b.moving) frame.add(new Option(b.name === 'capture' ? 'Midpoint' : 'In motion', b.moving));
 	frame.add(new Option('Last frame', b.frames));
-	if (held) frame.value = b.frames;
+	if (state ? state.get('picture') === String(b.frames) : held) frame.value = b.frames;
 	showFrame();
+	const n = Number(state?.get('sample'));
+	if (Number.isSafeInteger(n) && n >= Number(sample.min) && n <= b.frames) sample.value = n;
 	el('metrics').replaceChildren();
 	const metric = (title, pick, digits = 2) => row('metrics', title, ...pair.map(r => {
 		const value = pick(r, r.graphics.work);
@@ -359,6 +376,7 @@ function select(index) {
 	el('note').textContent = (b.paired ? 'Alternating 15-frame blocks' : 'Sequential runs') +
 		' · Warmup ' + (b.frames - b.cpuSamples.length) + ' · ' + b.cpuSamples.length + ' scored frames per build' +
 		(b.timed ? '' : b.measured ? ' · GPU times unavailable' : ' · GPU profiling off');
+	bookmark();
 }
 function overview() {
 	el('overview').hidden = !track || (pairs.length < 2 && !pairs[0][0].paired);
@@ -377,6 +395,7 @@ selector.onchange = () => {
 	track = tracks[selector.selectedIndex];
 	plot();
 	overview();
+	bookmark();
 };
 for (const [i, { name }] of scenes.entries()) {
 	const button = document.createElement('button');
@@ -392,7 +411,14 @@ for (const [i, { name }] of scenes.entries()) {
 	const tr = row('summary', '', '', '', '', '', '');
 	tr.cells[0].append(jump);
 }
-overview();
-select(0);
+function restore() {
+	const state = new URLSearchParams(location.hash.slice(1));
+	track = tracks.find(t => t.samples === state.get('metric')) ?? tracks[0];
+	if (track) selector.value = track.samples;
+	overview();
+	select(Math.max(0, scenes.findIndex(s => s.name === state.get('scene'))), state);
+}
+window.addEventListener('hashchange', restore);
+restore();
 </script>
 </html>
