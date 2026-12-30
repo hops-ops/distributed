@@ -103,7 +103,7 @@ fn registry() -> TableSchemaRegistry {
 fn open<M>(roles: &[&'static str]) -> ModelPermissions<M> {
     let all = || read().all_columns().aggregations();
     roles.iter().fold(ModelPermissions::new(), |granted, role| {
-        granted.grant(*role, all())
+        granted.grant(role, all())
     })
 }
 

@@ -355,8 +355,8 @@ fn operand(rng: &mut Rng, column: &TableColumn, op: Option<CmpOp>) -> Operand {
     }
     if !json && rng.chance(65) {
         return claim(match &column.column_type {
-            ColumnType::Text => *rng.pick(&["x-a", "x-b"]),
-            ColumnType::Integer => *rng.pick(&["x-int", "x-size"]),
+            ColumnType::Text => rng.pick(&["x-a", "x-b"]),
+            ColumnType::Integer => rng.pick(&["x-int", "x-size"]),
             ColumnType::UnsignedInteger => "x-size",
             ColumnType::Float => "x-float",
             ColumnType::Boolean => "x-bool",
@@ -520,7 +520,7 @@ fn other_values(rng: &mut Rng, filter: &mut Json) {
 
 fn new_filter(rng: &mut Rng, tables: &[&'static TableSchema], table: usize, depth: usize) -> Json {
     if depth > 0 && rng.chance(60) {
-        let mut inner = |rng: &mut Rng| filter(rng, tables, table, depth - 1);
+        let inner = |rng: &mut Rng| filter(rng, tables, table, depth - 1);
         let way = match rng.below(8) {
             3 if rng.narrow => 4,
             way => way,

@@ -526,7 +526,7 @@ fn clients_do_not_decide_how_many_lookups_a_table_has() {
         // `form` in base three decides what is asked of each column.
         let columns = ["owner", "org", "public", "level", "due", "id"];
         let asked = columns.iter().enumerate().map(|(place, column)| {
-            let column = col(*column);
+            let column = col(column);
             match form / 3_i64.pow(place as u32) % 3 {
                 0 => column.eq(form),
                 1 => column.neq(form),
