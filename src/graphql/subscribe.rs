@@ -105,10 +105,7 @@ impl ChangeHub {
     /// lag signal the forwarder sends).
     pub fn publish(&self, change: ReadModelChange) {
         let woken = lock(&self.engine).publish(change);
-        for wake in woken {
-            // A producer that stopped meanwhile needs no waking.
-            let _ = wake.send(());
-        }
+        wake(woken);
     }
 
     /// Forward an external receiver into this hub until the source closes.
@@ -137,6 +134,13 @@ impl ChangeHub {
             engine: Arc::downgrade(&self.engine),
             read: lock(&self.engine).open(),
         }
+    }
+}
+
+fn wake(waiting: Vec<oneshot::Sender<()>>) {
+    for wake in waiting {
+        // A producer that stopped meanwhile needs no waking.
+        let _ = wake.send(());
     }
 }
 
@@ -178,7 +182,8 @@ impl Changes {
     /// An execution that starts now sees every change published so far.
     fn skip(&self) {
         if let Some(engine) = self.engine.upgrade() {
-            lock(&engine).skip(self.read);
+            let woken = lock(&engine).skip(self.read);
+            wake(woken);
         }
     }
 }
@@ -186,7 +191,8 @@ impl Changes {
 impl Drop for Changes {
     fn drop(&mut self) {
         if let Some(engine) = self.engine.upgrade() {
-            lock(&engine).close(self.read);
+            let woken = lock(&engine).close(self.read);
+            wake(woken);
         }
     }
 }
@@ -433,7 +439,14 @@ where
                         return;
                     };
                     match offer {
-                        Some(offer) if shared.read.touched_by(held, &offer.change) => break offer,
+                        // An empty change may have altered anything. The engine
+                        // counts on it that the read executes.
+                        Some(offer)
+                            if offer.change.is_empty()
+                                || shared.read.touched_by(held, &offer.change) =>
+                        {
+                            break offer
+                        }
                         Some(_) => continue,
                         None => return self.retire(None),
                     }

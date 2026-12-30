@@ -46,6 +46,11 @@ up to 32 with the same SQL execute as one statement, each with its own binds
 and a result column of its own, in one snapshot. When that statement fails,
 each of them executes alone, so a failure ends only the read that caused it.
 
+A signal that anything may have changed (a receiver that lagged) makes every
+read execute again, but not at once: 4,096 of them are on their way at a time,
+and one more learns of it when one of these executes or ends. A change that
+singles out a read whose turn has not come wakes it like any other.
+
 When the last subscriber of a read leaves, its producer stops.
 `GraphqlEngine::live_producer_count()` counts producers (distinct reads);
 `GraphqlEngine::live_subscriber_count()` counts subscription streams.

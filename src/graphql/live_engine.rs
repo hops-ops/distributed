@@ -39,6 +39,11 @@ use crate::table::{ColumnType, RowValue, RowValues, TableSchema};
 /// is told that anything may have changed.
 const MAX_CHANGES: usize = 1_024;
 
+/// Reads on their way to execute at once because anything may have changed.
+/// The others learn it as these execute: enough of them to keep every
+/// execution busy, few enough that a refresh does not wait behind their tasks.
+const SWEEP: usize = 4_096;
+
 /// Alternatives one policy is split into at most.
 const MAX_ALTERNATIVES: usize = 64;
 
@@ -489,6 +494,12 @@ pub(crate) struct LiveEngine<W> {
     published: u64,
     /// How many reads are not waiting, by the position they are at.
     behind: BTreeMap<u64, usize>,
+    /// Reads that have yet to learn of the change at `stale_from`, the newest
+    /// that may have altered anything. Until then they wait for others.
+    stale: BTreeSet<ReadId>,
+    stale_from: u64,
+    /// Reads that learned of it and have yet to execute.
+    sweeping: BTreeSet<ReadId>,
     next_id: u64,
 }
 
@@ -509,6 +520,12 @@ enum State<W> {
     Behind(u64),
 }
 
+impl<W> Read<W> {
+    fn waits(&self) -> bool {
+        matches!(self.state, State::Waiting(_))
+    }
+}
+
 impl<W> Default for LiveEngine<W> {
     fn default() -> Self {
         Self {
@@ -518,6 +535,9 @@ impl<W> Default for LiveEngine<W> {
             changes: VecDeque::new(),
             published: 0,
             behind: BTreeMap::new(),
+            stale: BTreeSet::new(),
+            stale_from: 0,
+            sweeping: BTreeSet::new(),
             next_id: 0,
         }
     }
@@ -561,13 +581,13 @@ impl<W> LiveEngine<W> {
     /// How many changes were published, once every read has seen them all.
     #[cfg(test)]
     pub(crate) fn settled(&self) -> Option<u64> {
-        self.behind.is_empty().then_some(self.published)
+        (self.behind.is_empty() && self.stale.is_empty()).then_some(self.published)
     }
 
     /// Open a read. It sees every change published from here on.
     pub(crate) fn open(&mut self) -> ReadId {
         let read = ReadId(self.next_id());
-        self.arrive(self.published, 1);
+        self.arrive(self.published);
         self.reads.insert(
             read,
             Read {
@@ -578,31 +598,26 @@ impl<W> LiveEngine<W> {
         read
     }
 
-    pub(crate) fn close(&mut self, read: ReadId) {
-        let Some(closed) = self.reads.remove(&read) else {
-            return;
-        };
-        for topic in closed.topics {
-            self.index.remove(&(topic, read));
+    /// Returns the wake handles of the reads whose turn it is now.
+    pub(crate) fn close(&mut self, read: ReadId) -> Vec<W> {
+        if let Some(closed) = self.reads.remove(&read) {
+            for topic in closed.topics {
+                self.index.remove(&(topic, read));
+            }
+            if let State::Behind(position) = closed.state {
+                self.leave(position);
+            }
         }
-        if let State::Behind(position) = closed.state {
-            self.leave(position);
-        }
+        self.swept(read)
     }
 
     /// `read` executes now, on a snapshot that holds every change published
     /// so far. It no longer waits: a change published from here on may alter
-    /// the result to come and nothing it asked for.
-    pub(crate) fn skip(&mut self, read: ReadId) {
-        let position = self.position(read);
-        let Some(executing) = self.reads.get_mut(&read) else {
-            return;
-        };
-        executing.state = State::Behind(self.published);
-        self.arrive(self.published, 1);
-        if let Some(position) = position {
-            self.leave(position);
-        }
+    /// the result to come and nothing it asked for. Returns the wake handles
+    /// of the reads whose turn it is now.
+    pub(crate) fn skip(&mut self, read: ReadId) -> Vec<W> {
+        self.move_to(read, self.published);
+        self.swept(read)
     }
 
     /// The next change `read` has yet to see, whatever it touches. `None`
@@ -614,11 +629,11 @@ impl<W> LiveEngine<W> {
             return None;
         }
         let Some(index) = self.changes.len().checked_sub(missing) else {
-            self.advance(read, position, self.published);
+            self.move_to(read, self.published);
             return Some(Arc::default());
         };
         let change = Arc::clone(&self.changes[index]);
-        self.advance(read, position, position + 1);
+        self.move_to(read, position + 1);
         Some(change)
     }
 
@@ -649,16 +664,23 @@ impl<W> LiveEngine<W> {
         }
     }
 
-    fn advance(&mut self, read: ReadId, from: u64, to: u64) {
-        if let Some(read) = self.reads.get_mut(&read) {
-            read.state = State::Behind(to);
-            self.arrive(to, 1);
-            self.leave(from);
+    /// `read` has yet to see the changes from `position` on. Returns its wake
+    /// handle if it waited.
+    fn move_to(&mut self, read: ReadId, position: u64) -> Option<W> {
+        let read = self.reads.get_mut(&read)?;
+        let was = std::mem::replace(&mut read.state, State::Behind(position));
+        self.arrive(position);
+        match was {
+            State::Waiting(wake) => Some(wake),
+            State::Behind(position) => {
+                self.leave(position);
+                None
+            }
         }
     }
 
-    fn arrive(&mut self, position: u64, reads: usize) {
-        *self.behind.entry(position).or_default() += reads;
+    fn arrive(&mut self, position: u64) {
+        *self.behind.entry(position).or_default() += 1;
     }
 
     /// One read leaves `position`. Changes that no other has yet to see go.
@@ -676,32 +698,43 @@ impl<W> LiveEngine<W> {
         }
     }
 
-    /// Publish `change`; returns the wake handle of every waiting read it may
-    /// alter. An empty change may alter them all.
+    /// `read` executes or is gone: the next of the stale ones take its place.
+    fn swept(&mut self, read: ReadId) -> Vec<W> {
+        self.stale.remove(&read);
+        self.sweeping.remove(&read);
+        self.sweep()
+    }
+
+    fn sweep(&mut self) -> Vec<W> {
+        let mut woken = Vec::new();
+        while self.sweeping.len() < SWEEP {
+            let Some(read) = self.stale.pop_first() else {
+                break;
+            };
+            self.sweeping.insert(read);
+            // Back to that change, even if it woke for a later one meanwhile.
+            woken.extend(self.move_to(read, self.stale_from));
+        }
+        woken
+    }
+
+    /// Publish `change`; returns the wake handles of the waiting reads it may
+    /// alter. An empty change may alter them all, so they take turns.
     pub(crate) fn publish(&mut self, change: ReadModelChange) -> Vec<W> {
         let topics = self.offers(&change);
-        let reads = if change.is_empty() {
-            self.reads.keys().copied().collect()
-        } else {
-            self.interested(&topics)
-        };
         let position = self.published;
         let mut woken = Vec::new();
-        for read in reads {
-            let Some(read) = self.reads.get_mut(&read) else {
-                continue;
-            };
-            if matches!(read.state, State::Waiting(_)) {
-                let State::Waiting(wake) =
-                    std::mem::replace(&mut read.state, State::Behind(position))
-                else {
-                    unreachable!("matched above");
-                };
-                woken.push(wake);
+        if change.is_empty() {
+            let waiting = self.reads.iter().filter(|(_, read)| read.waits());
+            self.stale.extend(waiting.map(|(id, _)| *id));
+            self.stale_from = position;
+            woken = self.sweep();
+        } else {
+            for read in self.interested(&topics) {
+                if self.reads.get(&read).is_some_and(Read::waits) {
+                    woken.extend(self.move_to(read, position));
+                }
             }
-        }
-        if !woken.is_empty() {
-            self.arrive(position, woken.len());
         }
         self.published += 1;
         if !self.behind.is_empty() {

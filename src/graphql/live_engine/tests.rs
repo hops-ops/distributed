@@ -395,6 +395,59 @@ fn a_read_that_falls_too_far_behind_is_told_anything_changed() {
     assert!(engine.next(alice.id).is_none());
 }
 
+/// As many reads as take their turn at once and `more`, which wait for any
+/// change of `notes`, and whose turn comes in the order of their numbers.
+fn crowd(engine: &mut LiveEngine<usize>, more: usize) -> Vec<ReadId> {
+    let wait = |number| {
+        let read = engine.open();
+        engine.wait(read, &Interest::tables(["notes"]), number);
+        read
+    };
+    (0..SWEEP + more).map(wait).collect()
+}
+
+#[test]
+fn reads_take_turns_when_anything_may_have_changed() {
+    let mut engine = LiveEngine::default();
+    let reads = crowd(&mut engine, 3);
+    let woken = engine.publish(ReadModelChange::default());
+    assert_eq!(woken, (0..SWEEP).collect::<Vec<_>>());
+    // Whoever executes or leaves makes room for the next.
+    assert_eq!(engine.skip(reads[0]), [SWEEP]);
+    assert_eq!(engine.close(reads[1]), [SWEEP + 1]);
+    assert_eq!(engine.settled(), None, "one has yet to learn of it");
+    assert_eq!(engine.close(reads[SWEEP + 2]), [0; 0]);
+    assert_eq!(engine.skip(reads[2]), [0; 0], "nobody is left");
+    for read in &reads[3..SWEEP + 2] {
+        assert!(engine.next(*read).unwrap().change.is_empty());
+    }
+}
+
+#[test]
+fn a_read_whose_turn_has_not_come_still_wakes_for_its_own_change() {
+    let mut engine = LiveEngine::default();
+    let reads = crowd(&mut engine, 3);
+    let [executes, waits, slow] = [SWEEP, SWEEP + 1, SWEEP + 2].map(|number| reads[number]);
+    engine.publish(ReadModelChange::default());
+    assert_eq!(
+        engine.publish(change([owned("a1", "alice")])),
+        [SWEEP, SWEEP + 1, SWEEP + 2]
+    );
+    // Its result is from after both changes.
+    assert_eq!(engine.skip(executes), [0; 0]);
+    // The change turns out to be none of its business. Its turn still comes.
+    assert!(!engine.next(waits).unwrap().change.is_empty());
+    assert!(engine.next(waits).is_none());
+    engine.wait(waits, &Interest::tables(["notes"]), SWEEP + 1);
+    assert_eq!(engine.skip(reads[0]), [SWEEP + 1]);
+    assert!(engine.next(waits).unwrap().change.is_empty());
+    // This one is awake and has not looked yet: it learns of both.
+    assert_eq!(engine.skip(reads[1]), [0; 0]);
+    assert!(engine.next(slow).unwrap().change.is_empty());
+    assert!(!engine.next(slow).unwrap().change.is_empty());
+    assert!(engine.next(slow).is_none());
+}
+
 #[test]
 fn nothing_is_kept_for_reads_that_wait_or_left() {
     let mut engine = Named::default();
