@@ -22,6 +22,7 @@ import {
 	trustedPresetInventoryFingerprint,
 	validatedCommandAuthorityContract
 } from './helpers.js';
+import { sameScope } from './hydration.js';
 import type {
 	ProtocolGeneration,
 	RegisteredCommandAuthorityContract,
@@ -310,15 +311,7 @@ export class ReplicaAuthority {
 			return 'artifact-mismatch';
 		}
 		const current = this.#scope;
-		if (
-			current !== undefined &&
-			(
-				current.protocolVersion !== scope.protocolVersion ||
-				current.schemaHash !== scope.schemaHash ||
-				current.authorizationGeneration !== scope.authorizationGeneration ||
-				current.cacheScope !== scope.cacheScope
-			)
-		) {
+		if (current !== undefined && !sameScope(current, scope)) {
 			return 'active-scope-mismatch';
 		}
 		if (mode === 'reauthorize' && current === undefined) {
@@ -376,13 +369,7 @@ export class ReplicaAuthority {
 		};
 		const current = this.#scope;
 		if (current === undefined) return next;
-		if (
-			current.cacheScope === next.cacheScope &&
-			current.schemaHash === next.schemaHash &&
-			current.authorizationGeneration === next.authorizationGeneration
-		) {
-			return current;
-		}
+		if (sameScope(current, next)) return current;
 		this.#purge();
 		return next;
 	}

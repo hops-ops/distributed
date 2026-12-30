@@ -3,6 +3,10 @@ import {
 	sameAuthCredential,
 	snapshotAuthCredential
 } from './identity.js';
+import {
+	parseAuthoritativeScope,
+	sameScope
+} from './replica/distributed-replica/hydration.js';
 import { createDistributedReplica } from './replica/distributed-replica/index.js';
 import { createReplicaGraphqlTransport, type ReplicaGraphqlTransport } from './replica/graphql-transport.js';
 import type {
@@ -186,7 +190,7 @@ export function createDistributedClient<TCommands>(
 			const active = replica?.scope;
 			if (
 				active === undefined ||
-				!sameReplicaScope(active, validatedHydrationAuthority(transfer.authority))
+				!sameScope(active, validatedHydrationAuthority(transfer.authority))
 			) return false;
 			if (!accepts(transfer.hydration)) return false;
 			return transfer.hydration.version === 1 && replica!.reauthorize(
@@ -227,7 +231,7 @@ export function createDistributedClient<TCommands>(
 			const expected = validatedHydrationAuthority(authority);
 			const active = replica!.scope;
 			accepted =
-				(active === undefined || sameReplicaScope(active, expected)) &&
+				(active === undefined || sameScope(active, expected)) &&
 				hydration?.version === 1 &&
 				accepts(hydration) &&
 				replica!.hydrate(hydration.state, expected);
@@ -406,32 +410,8 @@ function createAuthorizationFence(
 function validatedHydrationAuthority(
 	value: DistributedHydrationAuthority
 ): ReplicaAuthoritativeScope {
-	const scope = value?.scope;
-	if (
-		value?.version !== 1 ||
-		scope === null ||
-		typeof scope !== 'object' ||
-		scope.protocolVersion !== 1 ||
-		typeof scope.schemaHash !== 'string' ||
-		scope.schemaHash.length === 0 ||
-		typeof scope.authorizationGeneration !== 'string' ||
-		scope.authorizationGeneration.length === 0 ||
-		typeof scope.cacheScope !== 'string' ||
-		scope.cacheScope.length === 0
-	) {
+	if (value?.version !== 1) {
 		throw new TypeError('Distributed client hydration authority is invalid');
 	}
-	return scope;
-}
-
-function sameReplicaScope(
-	left: ReplicaAuthoritativeScope,
-	right: ReplicaAuthoritativeScope
-): boolean {
-	return (
-		left.protocolVersion === right.protocolVersion &&
-		left.schemaHash === right.schemaHash &&
-		left.authorizationGeneration === right.authorizationGeneration &&
-		left.cacheScope === right.cacheScope
-	);
+	return parseAuthoritativeScope(value.scope);
 }

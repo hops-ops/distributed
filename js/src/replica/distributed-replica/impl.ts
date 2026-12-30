@@ -131,7 +131,8 @@ import {
 	hydrationTables,
 	parseAuthoritativeScope,
 	parseDehydratedState,
-	reachableConfirmedState
+	reachableConfirmedState,
+	sameScope
 } from './hydration.js';
 import { ReplicaWatchState } from './watch.js';
 import { ReplicaAuthority } from './authority.js';
@@ -611,7 +612,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	}
 
 	dehydrate(): ReplicaDehydratedState {
-		const scope = this.#authority.scope;
+		const scope = this.#authority.publicScope();
 		if (scope === undefined) {
 			throw new Error(
 				'cannot dehydrate replica before the server establishes an authoritative scope'
@@ -635,12 +636,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		});
 		return Object.freeze({
 			version: 1 as const,
-			scope: Object.freeze({
-				protocolVersion: 1 as const,
-				schemaHash: scope.schemaHash,
-				authorizationGeneration: scope.authorizationGeneration,
-				cacheScope: scope.cacheScope
-			}),
+			scope,
 			payload
 		});
 	}
@@ -688,15 +684,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		} catch {
 			return rejected('invalid');
 		}
-		if (
-			parsed.scope.protocolVersion !== expectedScope.protocolVersion ||
-			parsed.scope.schemaHash !== expectedScope.schemaHash ||
-			parsed.scope.authorizationGeneration !==
-				expectedScope.authorizationGeneration ||
-			parsed.scope.cacheScope !== expectedScope.cacheScope
-		) {
-			return rejected('scope-mismatch');
-		}
+		if (!sameScope(parsed.scope, expectedScope)) return rejected('scope-mismatch');
 		const rejection = this.#authority.hydrationRejection(
 			parsed.scope,
 			parsed.trustedPresets,
