@@ -74,6 +74,7 @@ mod types;
 
 use backend::*;
 use changes::ChangeFeed;
+pub(crate) use changes::Entries;
 use events::*;
 use outbox::*;
 use snapshots::*;

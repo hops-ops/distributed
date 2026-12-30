@@ -5,31 +5,58 @@
 //! changed can always be read back from the database, whoever wrote it.
 //!
 //! A change reaches this process's live reads in two ways. A commit made here
-//! is published at once. And while someone listens, a follower reads what was
-//! committed since it last looked: commits of other processes, and commits
+//! is published at once. And while someone listens, a follower looks for what
+//! was committed since it last did: commits of other processes, and commits
 //! made here that never got to publishing (the reply to `COMMIT` was lost).
 //! Each entry is published by whichever comes first.
+//!
+//! # What the follower vouches for
+//!
+//! A look either finds every entry since the last one, or it publishes an
+//! empty change, which means that anything may have changed. The second is
+//! the answer to everything that the follower cannot rule out, and then it
+//! starts over with a new cursor:
+//!
+//! - It has just started, or entries were deleted before it read them.
+//! - It lost its connection. A server that crashed with `synchronous_commit =
+//!   off`, or a standby that took over, may have lost its newest
+//!   transactions; a cursor from before that would call new ones old.
+//! - It cannot read the feed: the role may not, the table is locked, or the
+//!   server is a standby. (The snapshots of a standby do not name the
+//!   transactions that still run, so only a primary can be followed.)
+//!
+//! An entry that is not a [`ReadModelChange`] is itself such a change, and is
+//! passed like any other.
+//!
+//! An empty change makes every live read run. So those that come in a row
+//! come at growing distances, up to [`LONGEST_PAUSE`].
 
-use std::convert::Infallible;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, Weak};
 
-use sqlx::ConnectOptions;
 use tokio::sync::broadcast;
 
 use super::*;
 use crate::read_model::ReadModelChange;
 
+/// The time between two looks, and so the most that a commit made elsewhere
+/// waits to be heard of. Live reads that a change singles out run no more
+/// often than this either. A look costs the database about 0.1 ms, however
+/// many commits it finds. The alternative, a notification that commits with
+/// the change, makes Postgres run such commits one after the other.
+const PAUSE: Duration = Duration::from_millis(25);
+
+/// The time between two empty changes, while there is nothing else to say:
+/// how old a live read can be then, against how often all of them run.
+const LONGEST_PAUSE: Duration = Duration::from_secs(30);
+
 /// Entries kept for a follower that is behind. One that needs an older entry
 /// is told that anything may have changed.
 const RETAINED: i64 = 1 << 16;
 
-/// Entries deleted at a time, by the commit that makes them too many.
-const PRUNED: i64 = 1 << 8;
-
-/// How long a read of the feed may take before its connection counts as
-/// lost, and how long to wait before the next one is opened.
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
-const RECONNECT: Duration = Duration::from_secs(1);
+/// Whoever commits or reads an entry whose position is a multiple of this
+/// deletes those that are too many, some at a time.
+const PRUNE_EVERY: i64 = 1 << 8;
+const PRUNED_AT_ONCE: i64 = 1 << 10;
 
 /// A change whose entry is written, in a transaction yet to commit.
 pub(crate) struct RecordedChange {
@@ -40,9 +67,23 @@ pub(crate) struct RecordedChange {
 /// This process's end of the feed.
 pub(super) struct ChangeFeed {
     listeners: broadcast::Sender<ReadModelChange>,
-    /// While a follower runs: the entries of this process's commits that it
-    /// has yet to reach, and whether each is published.
-    own: Mutex<Option<HashMap<i64, bool>>>,
+    own: Mutex<Own>,
+}
+
+/// The entries of this process's commits that the follower has yet to reach,
+/// and whether each is published.
+#[derive(Default)]
+struct Own {
+    /// The follower holds the other end for as long as it runs, however it
+    /// ends. Without one, nothing is remembered here.
+    follower: Weak<()>,
+    published: HashMap<i64, bool>,
+}
+
+impl Own {
+    fn is_followed(&self) -> bool {
+        self.follower.strong_count() > 0
+    }
 }
 
 impl Default for ChangeFeed {
@@ -55,7 +96,7 @@ impl Default for ChangeFeed {
 }
 
 impl ChangeFeed {
-    fn own(&self) -> MutexGuard<'_, Option<HashMap<i64, bool>>> {
+    fn own(&self) -> MutexGuard<'_, Own> {
         self.own.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -66,23 +107,23 @@ impl ChangeFeed {
 
     /// The entry at `position` is about to commit.
     fn committing(&self, position: i64) {
-        if let Some(own) = &mut *self.own() {
+        let mut own = self.own();
+        if own.is_followed() {
             // A follower this far behind has to start over anyway. Those yet
             // to be published stay, or nobody might.
-            if own.len() >= RETAINED as usize {
-                own.retain(|_, published| !*published);
+            if own.published.len() >= RETAINED as usize {
+                own.published.retain(|_, published| !*published);
             }
-            own.insert(position, false);
+            own.published.insert(position, false);
         }
     }
 
     fn committed(&self, RecordedChange { position, change }: RecordedChange) {
-        let publish = match &mut *self.own() {
-            // The follower took the entry already, or will.
-            Some(own) => own.get_mut(&position).map(|published| *published = true),
-            None => Some(()),
-        };
-        if publish.is_some() {
+        let mut own = self.own();
+        let ours = own.published.get_mut(&position);
+        let ours = ours.map(|published| *published = true).is_some();
+        // If not, the follower took the entry already, or will.
+        if ours || !own.is_followed() {
             self.publish(change);
         }
     }
@@ -90,33 +131,45 @@ impl ChangeFeed {
     /// `COMMIT` failed. If it took effect all the same, the follower finds
     /// the entry.
     fn not_committed(&self, position: i64) {
-        if let Some(own) = &mut *self.own() {
-            own.remove(&position);
-        }
+        self.own().published.remove(&position);
     }
 
-    /// Publish what one read of the feed found, as one change.
-    fn followed(&self, entries: Entries) {
-        // Held until the change is out, so a commit made here never returns
-        // before its change is published.
-        let mut own = self.own();
-        let Some(own) = &mut *own else { return };
-        let mut news = None;
-        if !entries.complete {
-            // The next read finds whatever this one was too early for.
-            own.clear();
-            news = Some(ReadModelChange::default());
-        }
-        for (position, change) in entries.changes {
-            if own.remove(&position) != Some(true) {
-                // What does not parse may say anything.
-                let change = serde_json::from_str(&change).unwrap_or_default();
-                news = Some(match news {
-                    Some(news) => ReadModelChange::and(news, change),
-                    None => change,
-                });
+    /// Publish what one look at the feed found, as one change.
+    fn followed(
+        &self,
+        Entries {
+            complete,
+            mut changes,
+            ..
+        }: Entries,
+    ) {
+        // What does not parse may say anything.
+        let parse = |change: &[u8]| serde_json::from_slice(change).unwrap_or_default();
+        {
+            // Commits wait for this lock, so only what is needed is done
+            // under it.
+            let mut own = self.own();
+            if !complete {
+                // The next look finds whatever this one was too early for.
+                own.published.clear();
             }
+            changes.retain(|(position, change)| match own.published.remove(position) {
+                None => true,
+                Some(true) => false,
+                Some(false) => {
+                    // A commit made here never returns before its change is
+                    // published.
+                    self.publish(parse(change));
+                    false
+                }
+            });
         }
+        let changes = changes.iter().map(|(_, change)| parse(change));
+        let news = if complete {
+            changes.reduce(ReadModelChange::and)
+        } else {
+            Some(ReadModelChange::default())
+        };
         if let Some(change) = news {
             self.publish(change);
         }
@@ -128,54 +181,115 @@ impl ChangeFeed {
             self.listeners.closed().await;
             let mut own = self.own();
             if self.listeners.receiver_count() == 0 {
-                *own = None;
+                *own = Own::default();
                 return;
             }
         }
     }
 }
 
-/// One read of the feed.
-struct Entries {
-    /// Whether these are all entries since the last read. They are not for
-    /// the first read, or if entries were deleted before they were read.
+/// What one look at the feed found.
+pub struct Entries {
+    /// Whether these are all entries since the last look. If not, there are
+    /// none here.
     complete: bool,
-    /// Where the next read starts.
-    cursor: String,
-    changes: Vec<(i64, String)>,
+    /// Where the next look starts.
+    cursor: Option<String>,
+    /// The position of each entry, and what it says: JSON, if its writer kept
+    /// to the format.
+    changes: Vec<(i64, Vec<u8>)>,
 }
 
-impl<DB> SqlxRepository<DB>
-where
-    DB: SqlxRepoBackend,
-    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    DB::Arguments: IntoArguments<DB>,
-    for<'q> bool: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> i64: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> String: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> Option<&'q str>: Encode<'q, DB> + Type<DB>,
-    for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
-{
+impl Entries {
+    /// From rows of `complete` and `cursor`, the same in each, and `position`
+    /// and `change`, which are `NULL` in the only row if there is no entry.
+    pub(crate) fn read<R: Row>(rows: Vec<R>) -> Result<Self, sqlx::Error>
+    where
+        for<'r> bool: Type<R::Database> + sqlx::Decode<'r, R::Database>,
+        for<'r> i64: Type<R::Database> + sqlx::Decode<'r, R::Database>,
+        for<'r> String: Type<R::Database> + sqlx::Decode<'r, R::Database>,
+        for<'r> Vec<u8>: sqlx::Decode<'r, R::Database>,
+        for<'n> &'n str: sqlx::ColumnIndex<R>,
+    {
+        let first = rows.first().ok_or(sqlx::Error::RowNotFound)?;
+        let mut entries = Self {
+            complete: first.try_get("complete")?,
+            cursor: first.try_get("cursor")?,
+            changes: Vec::new(),
+        };
+        for row in &rows {
+            if let Some(position) = row.try_get("position")? {
+                // Unchecked: SQLite stores bytes in a column of text.
+                let change = row.try_get_unchecked("change")?;
+                entries.changes.push((position, change));
+            }
+        }
+        Ok(entries)
+    }
+}
+
+impl<DB: SqlxRepoBackend> SqlxRepository<DB> {
     /// Every read-model change from here on, whoever commits it: this
     /// process, or another one on the same database.
     ///
     /// An empty change means that anything may have changed. One comes once
     /// the first receiver's feed is followed, for what was committed until
-    /// then, and one whenever the feed no longer holds what is next. A
-    /// receiver that lags ([`RecvError::Lagged`](broadcast::error::RecvError::Lagged)) must
+    /// then, and one whenever the follower cannot tell what was committed
+    /// since it last looked. A receiver that lags
+    /// ([`RecvError::Lagged`](broadcast::error::RecvError::Lagged)) must
     /// assume the same.
     ///
-    /// Following takes one connection beside the pool's for as long as a
-    /// receiver exists. An in-memory SQLite database is not followed: nobody
-    /// else can write it. Call this inside a Tokio runtime.
+    /// The follower runs on the Tokio runtime this is called in, for as long
+    /// as a receiver exists. If the runtime ends first, the next call starts
+    /// another. On Postgres it takes one connection beside the pool's, to a
+    /// primary; on SQLite it looks through the pool. An in-memory SQLite
+    /// database is not followed: nobody else can write it.
     pub fn read_model_changes(&self) -> broadcast::Receiver<ReadModelChange> {
         let changes = self.changes.listeners.subscribe();
-        let mut own = self.changes.own();
-        if own.is_none() && DB::has_other_writers(&self.pool) {
-            *own = Some(HashMap::new());
-            tokio::spawn(follow(Arc::clone(&self.changes), self.pool.clone()));
+        let running = Arc::new(());
+        {
+            let mut own = self.changes.own();
+            if own.is_followed() || !DB::has_other_writers(&self.pool) {
+                return changes;
+            }
+            *own = Own {
+                follower: Arc::downgrade(&running),
+                published: HashMap::new(),
+            };
         }
+        let feed = Arc::clone(&self.changes);
+        tokio::spawn(follow(running, feed, self.pool.clone()));
         changes
+    }
+
+    /// Commit `tx` and publish the change it `recorded`. Both run in a task
+    /// of their own: a caller that goes away while the database commits
+    /// leaves neither undone. The task holds the transaction's connection, so
+    /// closing the pool waits for it; a runtime that shuts down drops it like
+    /// any other task.
+    pub(crate) async fn commit_and_publish(
+        &self,
+        tx: Transaction<'static, DB>,
+        recorded: Option<RecordedChange>,
+    ) -> Result<(), sqlx::Error> {
+        let Self { changes, pool, .. } = self.clone();
+        let committed = async move {
+            let Some(recorded) = recorded else {
+                return tx.commit().await;
+            };
+            let position = recorded.position;
+            changes.committing(position);
+            if let Err(error) = tx.commit().await {
+                changes.not_committed(position);
+                return Err(error);
+            }
+            changes.committed(recorded);
+            prune_after(&pool, [position]);
+            Ok(())
+        };
+        tokio::spawn(committed.in_current_span())
+            .await
+            .map_err(|stopped| sqlx::Error::Io(stopped.into()))?
     }
 }
 
@@ -184,7 +298,7 @@ where
     DB: SqlxRepoBackend,
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
     DB::Arguments: IntoArguments<DB>,
-    for<'q> i64: Encode<'q, DB> + Type<DB> + sqlx::Decode<'q, DB>,
+    for<'q> i64: Type<DB> + sqlx::Decode<'q, DB>,
     for<'q> &'q str: Encode<'q, DB> + Type<DB>,
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
@@ -202,40 +316,8 @@ where
             "INSERT INTO distributed_read_model_changes (change) VALUES ($1) RETURNING position",
         );
         let written = insert.bind(entry.as_str()).fetch_one(&mut **tx).await?;
-        let position: i64 = written.try_get("position")?;
-        if position % PRUNED == 0 {
-            let prune = sqlx::query(DB::PRUNE_CHANGES).bind(position - RETAINED);
-            prune.execute(&mut **tx).await?;
-        }
+        let position = written.try_get("position")?;
         Ok(Some(RecordedChange { position, change }))
-    }
-
-    /// Commit `tx` and publish the change it `recorded`. Both run in a task
-    /// of their own: a caller that goes away while the database commits
-    /// leaves neither undone. The task holds the transaction's connection, so
-    /// closing the pool waits for it; a runtime that shuts down drops it like
-    /// any other task.
-    pub(crate) async fn commit_and_publish(
-        &self,
-        tx: Transaction<'static, DB>,
-        recorded: Option<RecordedChange>,
-    ) -> Result<(), sqlx::Error> {
-        let changes = Arc::clone(&self.changes);
-        let committed = async move {
-            let Some(recorded) = recorded else {
-                return tx.commit().await;
-            };
-            changes.committing(recorded.position);
-            if let Err(error) = tx.commit().await {
-                changes.not_committed(recorded.position);
-                return Err(error);
-            }
-            changes.committed(recorded);
-            Ok(())
-        };
-        tokio::spawn(committed.in_current_span())
-            .await
-            .map_err(|stopped| sqlx::Error::Io(stopped.into()))?
     }
 }
 
@@ -248,103 +330,90 @@ impl<DB: sqlx::Database> SqlxRepository<DB> {
         }
     }
 
-    #[cfg(all(test, feature = "graphql"))]
+    #[cfg(test)]
     pub(crate) fn is_followed(&self) -> bool {
-        self.changes.own().is_some()
+        self.changes.own().is_followed()
     }
 }
 
 /// Publish what is committed to the feed until nobody listens or the pool is
-/// closed.
-async fn follow<DB>(changes: Arc<ChangeFeed>, pool: Pool<DB>)
-where
-    DB: SqlxRepoBackend,
-    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    DB::Arguments: IntoArguments<DB>,
-    for<'q> bool: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> i64: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> String: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> Option<&'q str>: Encode<'q, DB> + Type<DB>,
-    for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
-{
-    let mut cursor = None;
+/// closed. The feed counts as followed for as long as `_running` exists.
+async fn follow<DB: SqlxRepoBackend>(_running: Arc<()>, changes: Arc<ChangeFeed>, pool: Pool<DB>) {
     let following = async {
+        let mut pause = PAUSE;
+        let mut last = None;
         loop {
-            // The cursor outlives the connection, so nothing is missed.
-            let Err(error) = follow_connected(&changes, &pool, &mut cursor).await;
-            tracing::warn!(%error, "following the read-model changes failed; retrying");
-            tokio::time::sleep(RECONNECT).await;
+            let first = last.is_none();
+            // A look that fails leaves neither follower nor cursor behind.
+            match look_again(last.take(), &pool).await {
+                Ok((follower, entries)) => {
+                    pause = if entries.complete {
+                        PAUSE
+                    } else {
+                        longer(pause)
+                    };
+                    last = Some((follower, entries.cursor.clone()));
+                    prune_after(&pool, entries.changes.iter().map(|(position, _)| *position));
+                    changes.followed(entries);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "following the read-model changes failed; retrying");
+                    pause = longer(pause);
+                    // If only the connection was lost, the first look over the
+                    // next one says so. And while the database is away live
+                    // reads could but fail.
+                    if first && pool.acquire().await.is_ok() {
+                        changes.publish(ReadModelChange::default());
+                    }
+                }
+            }
+            tokio::time::sleep(pause).await;
         }
     };
     tokio::select! {
         () = following => {}
         () = changes.unheard() => {}
-        () = pool.close_event() => *changes.own() = None,
+        () = pool.close_event() => {}
     }
 }
 
-async fn follow_connected<DB>(
-    changes: &ChangeFeed,
+fn longer(pause: Duration) -> Duration {
+    (pause * 2).min(LONGEST_PAUSE)
+}
+
+/// Look past the `last` look's cursor, or start over if there was none.
+async fn look_again<DB: SqlxRepoBackend>(
+    last: Option<(DB::Follower, Option<String>)>,
     pool: &Pool<DB>,
-    cursor: &mut Option<String>,
-) -> Result<Infallible, sqlx::Error>
-where
-    DB: SqlxRepoBackend,
-    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    DB::Arguments: IntoArguments<DB>,
-    for<'q> bool: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> i64: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> String: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> Option<&'q str>: Encode<'q, DB> + Type<DB>,
-    for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
-{
-    // A pool of its own with the settings of the application's, so that the
-    // connection finds the same tables and takes none away from it.
-    let options = pool.connect_options().as_ref().clone();
-    let own = pool.options().clone().min_connections(0).max_connections(1);
-    let own = own.connect_lazy_with(options.disable_statement_logging());
-    let mut listener = DB::listen_for_changes(&own).await?;
-    loop {
-        let read = entries_since::<DB>(&mut listener, cursor.as_deref());
-        let entries = tokio::time::timeout(READ_TIMEOUT, read)
-            .await
-            .map_err(|late| sqlx::Error::Io(late.into()))??;
-        *cursor = Some(entries.cursor.clone());
-        changes.followed(entries);
-        DB::changes_may_follow(&mut listener).await?;
-    }
+) -> Result<(DB::Follower, Entries), sqlx::Error> {
+    let (mut follower, cursor) = match last {
+        Some(last) => last,
+        None => (DB::follower(pool).await?, None),
+    };
+    let entries = DB::look(&mut follower, cursor.as_deref()).await?;
+    Ok((follower, entries))
 }
 
-async fn entries_since<DB>(
-    listener: &mut DB::ChangeListener,
-    cursor: Option<&str>,
-) -> Result<Entries, sqlx::Error>
-where
-    DB: SqlxRepoBackend,
-    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
-    DB::Arguments: IntoArguments<DB>,
-    for<'q> bool: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> i64: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> String: Type<DB> + sqlx::Decode<'q, DB>,
-    for<'q> Option<&'q str>: Encode<'q, DB> + Type<DB>,
-    for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
-{
-    let connection = DB::change_connection(listener).await?;
-    let rows = sqlx::query(DB::CHANGES_SINCE).bind(cursor);
-    let rows = rows.fetch_all(connection).await?;
-    // There is always a first row; without news it names no entry.
-    let first = rows.first().ok_or(sqlx::Error::RowNotFound)?;
-    let mut changes = Vec::new();
-    for row in &rows {
-        if let Some(position) = row.try_get::<Option<i64>, _>("position")? {
-            changes.push((position, row.try_get("change")?));
+/// Delete the entries that those at `positions` made too many, if it is time.
+/// Not in the transaction of a commit, which would wait for it, and fail with
+/// it where the isolation level says so.
+fn prune_after<DB: SqlxRepoBackend>(pool: &Pool<DB>, positions: impl IntoIterator<Item = i64>) {
+    let due = positions.into_iter().filter(|p| p % PRUNE_EVERY == 0);
+    let Some(newest) = due.max() else { return };
+    let pool = pool.clone();
+    tokio::spawn(async move {
+        loop {
+            match DB::prune(&pool, newest - RETAINED, PRUNED_AT_ONCE).await {
+                Ok(pruned) if pruned == PRUNED_AT_ONCE as u64 => {}
+                Ok(_) => return,
+                Err(error) => {
+                    tracing::warn!(%error, "deleting old read-model changes failed");
+                    return;
+                }
+            }
+            tokio::time::sleep(PAUSE).await;
         }
-    }
-    Ok(Entries {
-        complete: first.try_get("complete")?,
-        cursor: first.try_get("cursor")?,
-        changes,
-    })
+    });
 }
 
 #[cfg(test)]

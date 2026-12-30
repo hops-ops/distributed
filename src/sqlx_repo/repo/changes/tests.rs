@@ -170,8 +170,8 @@ macro_rules! on_both_backends {
             }
             commit(&there, plain("last")).await;
             assert_eq!(keys_until(&mut changes, "last").await, [key("last")]);
-            let own = here.changes.own().clone();
-            assert_eq!(own, Some(HashMap::new()), "nothing is remembered for good");
+            let own = here.changes.own().published.clone();
+            assert_eq!(own, HashMap::new(), "nothing is remembered for good");
         }
 
         /// The database committed, and this process did not get to publish.
@@ -321,9 +321,10 @@ macro_rules! on_both_backends {
                 return;
             };
             let read = async |cursor: Option<&str>| {
-                let mut listener = <$DB>::listen_for_changes(here.pool()).await.unwrap();
-                let entries = entries_since::<$DB>(&mut listener, cursor).await.unwrap();
-                (entries.complete, entries.cursor, entries.changes.len())
+                let mut follower = <$DB>::follower(here.pool()).await.unwrap();
+                let entries = <$DB>::look(&mut follower, cursor).await.unwrap();
+                let cursor = entries.cursor.expect("the feed is not empty");
+                (entries.complete, cursor, entries.changes.len())
             };
             let (complete, start, news) = read(None).await;
             assert_eq!((complete, news), (false, 0), "only the cursor is placed");
@@ -360,7 +361,7 @@ macro_rules! on_both_backends {
             fill(3).await;
             let mut since = 3 * BATCH;
             // And it may delay the deletion.
-            while since < 4 * BATCH || entries(&here).await > RETAINED + PRUNED + BATCH {
+            while since < 4 * BATCH || entries(&here).await > RETAINED + PRUNE_EVERY + BATCH {
                 commit(&here, plain("n")).await;
                 since += 1;
             }
@@ -385,7 +386,7 @@ macro_rules! on_both_backends {
                 commit(&there, plain("b")).await;
                 assert_eq!(next(&mut second).await, plain("b"));
                 drop(second);
-                while here.changes.own().is_some() {
+                while here.is_followed() {
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
                 commit(&there, plain("unheard")).await;
@@ -399,7 +400,7 @@ macro_rules! on_both_backends {
             };
             let _changes = listen(&here).await;
             here.pool().close().await;
-            while here.changes.own().is_some() {
+            while here.is_followed() {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         }
@@ -438,7 +439,7 @@ mod sqlite {
         let mut changes = store.read_model_changes();
         commit(&store, plain("a")).await;
         assert_eq!(changes.try_recv().unwrap(), plain("a"));
-        assert_eq!(*store.changes.own(), None);
+        assert!(!store.is_followed());
     }
 }
 
@@ -509,20 +510,21 @@ mod postgres {
         .execute(there.pool())
         .await
         .unwrap();
-        for _ in 0..PRUNED {
+        for _ in 0..PRUNE_EVERY {
             commit(&there, ReadModelChange::new(["todos"])).await;
         }
         assert!(entries(&here).await > 80_000);
         open.commit().await.unwrap();
         assert_eq!(found.await.unwrap(), [key("open")]);
-        while entries(&here).await > RETAINED + PRUNED + 1_000 {
+        while entries(&here).await > RETAINED + PRUNE_EVERY + 1_000 {
             commit(&there, ReadModelChange::new(["todos"])).await;
         }
     }
 
-    /// The connection dies, with commits before and after it is replaced.
+    /// The server at the other end of the next connection may have lost what
+    /// the last one showed, so the follower starts over.
     #[tokio::test]
-    async fn a_lost_connection_loses_no_change() {
+    async fn a_lost_connection_means_that_anything_may_have_changed() {
         let Some((_schema, here, there)) = schema().await else {
             return;
         };
@@ -536,8 +538,9 @@ mod postgres {
             .await
             .unwrap();
             assert_eq!(ended, 1, "the follower has one connection");
-            commit(&there, plain("while it is gone")).await;
-            assert_eq!(next(&mut changes).await, plain("while it is gone"));
+            assert_eq!(next(&mut changes).await, ReadModelChange::default());
+            commit(&there, plain("after")).await;
+            assert_eq!(next(&mut changes).await, plain("after"));
         }
     }
 }

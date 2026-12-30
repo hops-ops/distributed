@@ -7,7 +7,9 @@
 --   INSERT INTO distributed_read_model_changes (change) VALUES ('{"tables":["todos"]}');
 --
 -- `change` is a `ReadModelChange` as JSON. One that names no table, or does
--- not parse, means that anything may have changed.
+-- not parse, means that anything may have changed. It repeats values of the
+-- rows, so whoever may read this table may read those, whatever the grants
+-- and row policies of the read models say.
 --
 -- Positions are handed out in the order of the inserts, and a transaction may
 -- commit long after one with a higher position. `xid` is the transaction, so
@@ -21,19 +23,9 @@ CREATE TABLE distributed_read_model_changes (
 CREATE INDEX distributed_read_model_changes_xid_idx
   ON distributed_read_model_changes (xid);
 
+-- Nothing here wakes the followers, which look by themselves: Postgres runs
+-- transactions that `NOTIFY` one after the other, flush to disk included.
+
 -- A follower that finds an entry older than its last snapshot knows that
 -- none it has yet to read was deleted. This one is older than any.
 INSERT INTO distributed_read_model_changes (xid, change) VALUES ('0', '{}');
-
--- Wakes the followers when the transaction commits.
-CREATE FUNCTION distributed_read_model_changes_notify() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-  PERFORM pg_notify('distributed_read_model_changes', '');
-  RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER distributed_read_model_changes_notify
-  AFTER INSERT ON distributed_read_model_changes
-  FOR EACH STATEMENT EXECUTE FUNCTION distributed_read_model_changes_notify();

@@ -108,37 +108,33 @@ pub trait SqlxRepoBackend: SqlxReadModelBackend {
     /// Whether a `sqlx::Error` is this backend's unique-violation error.
     fn is_unique_violation(err: &sqlx::Error) -> bool;
 
-    /// Read the feed of read-model changes past the cursor `$1`, or only
-    /// place the cursor if that is `NULL`: `complete`, whether every entry
-    /// since is there; `cursor`, for the next read; and the `position` and
-    /// `change` of each entry, `NULL` in the only row if there is none.
-    const CHANGES_SINCE: &'static str;
-
-    /// Delete the entries of the feed up to position `$1`, but none that a
-    /// follower needs to tell whether it missed any.
-    const PRUNE_CHANGES: &'static str;
-
-    /// The connection that follows the feed.
-    type ChangeListener: Send;
+    /// What the feed of read-model changes is followed through. Whatever ends
+    /// it takes the cursor with it.
+    type Follower: Send;
 
     /// Whether the database can be written by anyone but this process's
     /// `pool`. If not, the feed has nothing to add to its own commits.
     fn has_other_writers(pool: &Pool<Self>) -> bool;
 
-    fn listen_for_changes(
+    fn follower(
         pool: &Pool<Self>,
-    ) -> impl Future<Output = Result<Self::ChangeListener, sqlx::Error>> + Send;
+    ) -> impl Future<Output = Result<Self::Follower, sqlx::Error>> + Send;
 
-    /// To read the feed with. No commit after that read goes unnoticed by the
-    /// next [`changes_may_follow`](Self::changes_may_follow).
-    fn change_connection(
-        listener: &mut Self::ChangeListener,
-    ) -> impl Future<Output = Result<&mut Self::Connection, sqlx::Error>> + Send;
+    /// Read the feed past the cursor of the last look, or only place the
+    /// cursor if there was none.
+    fn look(
+        follower: &mut Self::Follower,
+        cursor: Option<&str>,
+    ) -> impl Future<Output = Result<Entries, sqlx::Error>> + Send;
 
-    /// Wait until the feed may hold a new entry.
-    fn changes_may_follow(
-        listener: &mut Self::ChangeListener,
-    ) -> impl Future<Output = Result<(), sqlx::Error>> + Send;
+    /// Delete the oldest entries up to position `through`, `at_once` at most,
+    /// but none that a follower needs to tell whether it missed any. Returns
+    /// how many were deleted.
+    fn prune(
+        pool: &Pool<Self>,
+        through: i64,
+        at_once: i64,
+    ) -> impl Future<Output = Result<u64, sqlx::Error>> + Send;
 
     /// Push a JSON value bind, adding the backend's native JSON cast if needed.
     fn push_command_ledger_json(builder: &mut QueryBuilder<Self>, json: &str);
