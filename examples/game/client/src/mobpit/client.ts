@@ -452,7 +452,9 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 	// In Babylon and headless clients the generated step and the pure
 	// functions share one Wasm instance. WebGPU supplies its own step.
 	const prediction = options.predict === undefined ? pit.createMobpitPrediction() : undefined;
-	const ground = prediction && earthUpdates(report => pures.loaded() && pures.tellEarth(report));
+	const ground = prediction && earthUpdates({
+		module: pit.PURES_WASM_URL, send: report => pures.loaded() && pures.tellEarth(report)
+	});
 	const predict: pit.MobpitPrediction['predict'] = (state, input, dtMs) => {
 		if (!prediction || state.dead === true) return {};
 		// Reconciliation runs before delta listeners. Read the replacement
@@ -683,6 +685,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		// the first drawn mob along any of its legs.
 		const room = parseRoom(zone.zoneId);
 		const roomContext = room === undefined ? undefined : { seed: hello.get()?.seed ?? pit.PIT_WORLD.defaultSeed, x: room[0], y: room[1] };
+		if (roomContext) ground?.sync(zone, roomContext.seed);
 		const bounces: { point: Vec3; normal: Vec3 | undefined }[] =
 			pures.loaded() && room !== undefined
 				? pures

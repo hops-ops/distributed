@@ -40,6 +40,7 @@ import {
 	lootFields,
 	mobFields,
 	playerFields,
+	PURES_WASM_URL,
 	type PitInput
 } from '#mobpit';
 import { avatarIndex, avatarLoader, avatarPreparation, preloadAvatars, type AvatarBindings } from './avatars.ts';
@@ -682,8 +683,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	let reports: Float64Array = new Float64Array();
 	let predictionClient: MobPitClient | undefined;
 	const ground = earthUpdates(
-		({ seed, x, y, cuts }) => glue.pitStepEarth?.(seed, x, y, cuts) ?? true,
-		report => !!predictionClient?.pures.loaded() && predictionClient.pures.tellEarth(report)
+		{ module: glue, send: ({ seed, x, y, cuts }) => glue.pitStepEarth?.(seed, x, y, cuts) ?? true },
+		{ module: PURES_WASM_URL, send: report => !!predictionClient?.pures.loaded() && predictionClient.pures.tellEarth(report) }
 	);
 	let predictedRoom: { zone: string; seed: number; x: number; y: number } | undefined;
 	const stepFrame = new Float64Array(22);

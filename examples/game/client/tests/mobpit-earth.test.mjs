@@ -9,7 +9,7 @@ function room(zoneId, cuts) {
 }
 
 test('a blast sees the recut roof once, even if its event arrives before the mesh', () => {
-	const ground = earthUpdates(() => true, () => true);
+	const ground = earthUpdates({ module: {}, send: () => true });
 	const zone = room('pit.4.0', Uint8Array.of(1, 2));
 	const seen = [];
 	let roof;
@@ -43,13 +43,10 @@ test('a soil report reaches movement and aim before the mesh, including a roof-o
 			return resident;
 		}
 	};
-	const ground = earthUpdates(report => {
-		moves.push(report);
-		return true;
-	}, report => {
-		if (loaded) aims.push(report);
-		return loaded;
-	});
+	const ground = earthUpdates(
+		{ module: {}, send(report) { moves.push(report); return true; } },
+		{ module: {}, send(report) { if (loaded) aims.push(report); return loaded; } }
+	);
 	const report = { seed: 21, x: -2, y: 3, cuts: Uint8Array.of(120, 15, 1, 220, 5) };
 	const zone = room('pit.-2.3', report.cuts);
 	const { row, zoneId, replica } = zone;
@@ -101,7 +98,7 @@ test('a soil report reaches movement and aim before the mesh, including a roof-o
 
 test('late Hello, replacement replica, seed change and restored soil never reuse a stale cut', () => {
 	const observed = [];
-	const ground = earthUpdates(report => { observed.push(report); return true; }, () => true);
+	const ground = earthUpdates({ module: {}, send(report) { observed.push(report); return true; } });
 	const zone = room('pit.4.0', Uint8Array.of(120, 15, 1, 9));
 	const draw = (z, seed) => ground.draw({ observeEarth: () => true }, seed, z.zoneId, [z.row], () => z);
 	draw(zone, 4);
@@ -111,4 +108,25 @@ test('late Hello, replacement replica, seed change and restored soil never reuse
 	draw(room('pit.4.0', new Uint8Array()), 3);
 	draw(room('not-a-room', new Uint8Array()), 3);
 	assert.deepEqual(observed.map(r => [r.seed, r.cuts.length]), [[4, 4], [3, 4], [3, 0]]);
+});
+
+test('clients sharing one Wasm module replay their own floors, even within one tick', () => {
+	const module = {}, writes = [], native = [];
+	const pures = () => ({ module, send({ cuts }) { writes.push(cuts[0]); return true; } });
+	const a = earthUpdates(pures());
+	const b = earthUpdates({ module: {}, send({ cuts }) { native.push(cuts[0]); return true; } }, pures());
+	const first = room('pit.4.0', Uint8Array.of(9));
+	const late = room('pit.4.0', Uint8Array.of(3));
+	a.sync(first, 21, 37);
+	b.sync(late, 21, 37);
+	for (let n = 0; n < 8; n++) a.sync(first, 21);
+	b.sync(late, 21);
+	assert.deepEqual(writes, [9, 3, 9, 3]);
+	assert.deepEqual(native, [3]);
+	// The pure reader has a finite window. A stationary replica can
+	// outlive its slot while the other player crosses the map.
+	for (let i = 1; i <= 25; i++) a.sync(room(`pit.4.${i}`, Uint8Array.of(7)), 21, 37);
+	b.sync(late, 21);
+	assert.deepEqual(writes.slice(-2), [7, 3]);
+	assert.deepEqual(native, [3]);
 });
