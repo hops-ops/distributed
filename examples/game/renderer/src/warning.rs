@@ -63,8 +63,8 @@ pub fn survey(
 /// count fixed even if the whole projection lies on a wall.
 pub(crate) fn clip_faces(positions: &[f32], indices: &mut [u32]) {
     let points = positions.as_chunks::<3>().0;
-    for triangle in indices.chunks_exact_mut(3) {
-        let [a, b, c] = [triangle[0], triangle[1], triangle[2]].map(|i| points[i as usize]);
+    for triangle in indices.as_chunks_mut::<3>().0 {
+        let [a, b, c] = triangle.map(|i| points[i as usize]);
         let [x, y, z] = [0, 1, 2].map(|i| b[i] - a[i]);
         let [u, v, w] = [0, 1, 2].map(|i| c[i] - a[i]);
         let up = z * u - x * w;
