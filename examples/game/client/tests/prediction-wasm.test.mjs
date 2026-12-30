@@ -175,18 +175,23 @@ function pureType(generated, surfaceName, exportName) {
 	return { arg: resolve(pure.arg), output: resolve(pure.output) };
 }
 
-/** Median of `runs` timings of `fn` (each `iterations` calls), µs per call. */
-function measure(fn, iterations, runs = 7) {
+/**
+ * What a call of `fn` costs (µs). The same calls run several times, in groups that are
+ * shorter than what a thread gets at once. The fastest run of a group is what the code
+ * costs. The others also measure what else the machine was doing.
+ */
+function measure(fn, iterations, runs = 7, group = 20) {
 	for (let i = 0; i < iterations; i += 1) fn(i); // warm up (JIT tiers, wasm tier-up)
-	const samples = [];
+	const fastest = new Float64Array(Math.ceil(iterations / group)).fill(Infinity);
 	for (let r = 0; r < runs; r += 1) {
-		const start = process.hrtime.bigint();
-		for (let i = 0; i < iterations; i += 1) fn(i);
-		samples.push(Number(process.hrtime.bigint() - start) / 1000 / iterations);
+		for (let g = 0; g < fastest.length; g += 1) {
+			const end = Math.min(iterations, (g + 1) * group);
+			const start = process.hrtime.bigint();
+			for (let i = g * group; i < end; i += 1) fn(i);
+			fastest[g] = Math.min(fastest[g], Number(process.hrtime.bigint() - start));
+		}
 	}
-	// The fastest run is what the code costs. The others also measure what
-	// else the machine was doing.
-	return Math.min(...samples);
+	return fastest.reduce((a, b) => a + b) / 1000 / iterations;
 }
 
 test('cost: generating a room in WASM', async () => {

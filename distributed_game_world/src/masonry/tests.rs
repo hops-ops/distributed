@@ -593,7 +593,7 @@ fn an_arch_of_wedges_carries_itself() {
 #[test]
 fn every_building_fits_and_stands() {
     for what in Building::ALL {
-        fits_and_stands(what, 5);
+        building_fits_and_stands(what, 5);
     }
 }
 
@@ -601,16 +601,32 @@ fn every_building_fits_and_stands() {
 fn every_village_building_fits_and_stands() {
     for what in Village::all().map(Building::Village) {
         for key in 5..8 {
-            fits_and_stands(what, key);
+            building_fits_and_stands(what, key);
         }
     }
 }
 
-fn fits_and_stands(what: Building, key: u32) {
+#[test]
+fn every_wall_between_fields_fits_and_stands() {
+    let region = crate::settlement::Region::Meadow;
+    for (cut, gate) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = Building::Fence(Fence { region, cut, gate });
+        (5..12).for_each(|key| building_fits_and_stands(what, key));
+    }
+}
+
+fn building_fits_and_stands(what: Building, key: u32) {
     let begin = Instant::now();
     let plan = what.plan(key, Frame::level([0.; 3]));
+    let lot = (what.size(), what.eaves() + 0.12, -0.01);
+    fits_and_stands(&format!("{what:?}"), begin, plan, lot);
+}
+
+/// The lot is how long and deep it is, how far something may stick out there, and
+/// how far down.
+fn fits_and_stands(what: &str, begin: Instant, plan: Plan, lot: ([f32; 2], f32, f32)) {
     let seats: Vec<_> = (0..plan.seats.len() as u16).collect();
-    assert!(seats.len() < 1 << 15, "{what:?}");
+    assert!(seats.len() < 1 << 15, "{what}");
     plan.meet(&seats, |a, b| {
         let [a, b] = [a, b].map(|i| &plan.seats[usize::from(i)]);
         if a.frame != b.frame || a.form != Form::Block || b.form != Form::Block {
@@ -620,30 +636,27 @@ fn fits_and_stands(what: Building, key: u32) {
         let deep = (0..3).map(|k| q[k].min(s[k]) - p[k].max(r[k])).min();
         // A stone that is cut to fit shares its box with others.
         let whole = [a, b].iter().all(|s| s.cells.count() == s.volume());
-        assert!(!whole || deep <= Some(1), "{what:?}: {a:?} {b:?}");
+        assert!(!whole || deep <= Some(1), "{what}: {a:?} {b:?}");
     });
-    let ([long, deep], out) = (what.size(), what.eaves() + 0.12);
+    let ([long, deep], out, low) = lot;
     for seat in &plan.seats {
         let [lo, hi] = plan.box_of(seat);
         assert!(
-            lo[0] > -out && lo[1] > -out && lo[2] > -0.01,
-            "{what:?}: {seat:?}"
+            lo[0] > -out && lo[1] > -out && lo[2] > low,
+            "{what}: {seat:?}"
         );
-        assert!(
-            hi[0] < long + out && hi[1] < deep + out,
-            "{what:?}: {seat:?}"
-        );
+        assert!(hi[0] < long + out && hi[1] < deep + out, "{what}: {seat:?}");
     }
     // What one mesh of flames can draw.
     let fires = plan.fires(&plan.seats).len();
-    assert!(fires <= 16, "{what:?}: {fires} fires");
+    assert!(fires <= 16, "{what}: {fires} fires");
     let mut all = plan.built();
     let (pieces, joints) = (all.pieces.len(), all.joints.len());
     let built = begin.elapsed();
     let floats: Vec<_> = all.shed(true).into_iter().flat_map(|c| c.pieces).collect();
     let seats = floats.iter().map(|p| p.seat(&plan));
     let seats: Vec<_> = seats.map(|s| (s.frame, s.material, s.at, s.size)).collect();
-    assert!(seats.is_empty(), "{what:?}, {}: {seats:?}", seats.len());
+    assert!(seats.is_empty(), "{what}, {}: {seats:?}", seats.len());
     let strains = strains(&plan, &all);
     let most = (0..strains.len()).max_by(|&a, &b| strains[a].total_cmp(&strains[b]));
     let most = most.expect("a joint");
@@ -655,10 +668,10 @@ fn fits_and_stands(what: Building, key: u32) {
     });
     let mass = plan.built().mass(&plan) * 1e-3;
     println!(
-        "{what:?}: {pieces} pieces, {joints} joints, {mass:.0} t, worst {worst:.2}, {built:?} {:?}",
+        "{what}: {pieces} pieces, {joints} joints, {mass:.0} t, worst {worst:.2}, {built:?} {:?}",
         begin.elapsed()
     );
-    assert!(worst < 0.95, "{what:?}: {worst} between {seats:?}");
+    assert!(worst < 0.95, "{what}: {worst} between {seats:?}");
 }
 
 /// The drums of a column in the middle of the left flank of a temple, the lowest

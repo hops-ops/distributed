@@ -22,6 +22,7 @@
 use std::cell::RefCell;
 
 pub mod arms;
+pub mod boundary;
 pub mod city;
 pub mod companion;
 use arms::yard;
@@ -410,6 +411,10 @@ pub struct RoomMovement {
     context: PitRoomContext,
     sites: living::Sites,
     village: Vec<Option<ruin::Site>>,
+    /// Which sides have walls of stones ([`boundary::fenced`]), and the seats of
+    /// these in the plan: its own half, and that of the next room.
+    fenced: u8,
+    walls: [boundary::Sides; 2],
     /// What stands in the way of somebody on foot, but for pieces.
     round: Vec<skiff::Circle>,
     solids: SkiffClearance,
@@ -456,13 +461,21 @@ impl RoomMovement {
         let terrain = RoomTerrain::from_heightfield(&field);
         let recipes = roads::settlement_recipes(&context, &layout, &terrain);
         let village = village::sites(&layout, &recipes, &terrain);
-        let ground = room_bed(field, at, &layout.ramps, &layout.platforms);
+        let mut ground = room_bed(field, at, &layout.ramps, &layout.platforms);
         let sites = living::Sites::survey(&context, &layout, |x, y| {
             ground.terrain()?.height_at([x, y]).map(|p| p.0)
         });
-        let ruin = ruin::plan(&context, &sites, &village, |x, y| {
+        let mut ruin = ruin::plan(&context, &sites, &village, |x, y| {
             Some(ground.terrain()?.height_at([x, y])?.0)
         });
+        let fenced = boundary::fenced(&context, layout.open);
+        // Damage is saved by the number of a seat: what is built of pieces from now on
+        // comes after the room's own half of the walls. That of the next rooms is last.
+        let walls = [boundary::half, boundary::other_half]
+            .map(|half| boundary::join(&context, fenced, half, &mut ruin));
+        for [lo, hi] in boundary::jambs(&context, fenced) {
+            ground.push(Collider::aabb(lo, hi, WALL_HEIGHT).on_layers(LAYER_FIXTURE));
+        }
         Self {
             context,
             sites,
@@ -473,6 +486,8 @@ impl RoomMovement {
                 .map(|(_, circle)| circle)
                 .collect(),
             village,
+            fenced,
+            walls,
             solids: SkiffClearance::new(context, &layout, &sites),
             damage: city::Damage::default(),
             debris: Vec::new(),
@@ -483,7 +498,7 @@ impl RoomMovement {
             curb: 0,
             ground,
             ruin,
-            open: layout.open,
+            open: layout.open | fenced,
             layout,
             original: None,
             excavation: earth::Excavation::default(),
@@ -605,8 +620,21 @@ impl RoomMovement {
         RoomTerrain::from_heightfield(self.ground.terrain().expect("room collision floor"))
     }
 
+    /// The sides that one may cross anywhere, as [`DOORWAYS`] bits: without a wall,
+    /// or with one of stones, which stop who comes until there is a hole.
     pub fn open(&self) -> u8 {
         self.open
+    }
+
+    /// The sides with a wall of stones, as [`DOORWAYS`] bits.
+    pub fn fenced(&self) -> u8 {
+        self.fenced
+    }
+
+    /// The seats of the walls of stones on each side: those on the ground of this
+    /// room, and those on that of the next one.
+    pub fn walls(&self) -> &[boundary::Sides; 2] {
+        &self.walls
     }
 
     /// Add the room's solid walls, obstacles and barriers for ray queries.
@@ -620,6 +648,7 @@ impl RoomMovement {
             self.sites,
             &self.layout,
             &self.village,
+            self.open,
         )
     }
 
@@ -2882,19 +2911,8 @@ pub fn ramp_colliders(ramps: &[Ramp]) -> Colliders {
 /// [`LASER_MASK`]), and above each wall its laser barrier on
 /// [`LAYER_BARRIER`] (standing uses [`GROUND_MASK`]).
 pub fn room_colliders(seed: u32, room: (i32, i32)) -> Colliders {
-    let movement = RoomMovement::new(PitRoomContext {
-        seed,
-        x: room.0,
-        y: room.1,
-    });
-    add_room_solids(
-        seed,
-        room,
-        movement.ground,
-        movement.sites,
-        &movement.layout,
-        &movement.village,
-    )
+    let (x, y) = room;
+    RoomMovement::new(PitRoomContext { seed, x, y }).colliders()
 }
 
 fn add_room_solids(
@@ -2904,6 +2922,7 @@ fn add_room_solids(
     sites: living::Sites,
     layout: &PitRoomLayout,
     village: &[Option<ruin::Site>],
+    open: u8,
 ) -> Colliders {
     if yard::practice(room) {
         // Only rays travel past the firing apron. No doorway or next
@@ -2949,7 +2968,6 @@ fn add_room_solids(
         );
     }
     let (h, t, d) = (arena::HALF, WALL_THICKNESS, DOOR_HALF);
-    let open = layout.open;
     let upland = upland::upland(seed, room);
     // Each wall has its laser barrier on the same footprint. On a slope it
     // is a row of short pieces, each as high as its upper end.
@@ -2998,8 +3016,8 @@ fn add_room_solids(
         }
         // Corner posts stand even between open sides.
         for other in [-1.0f32, 1.0] {
-            let (x0, x1) = (sign * h, sign * (h + t));
-            let (y0, y1) = (other * h, other * (h + t));
+            let (x0, x1) = (sign * (h - t), sign * (h + t));
+            let (y0, y1) = (other * (h - t), other * (h + t));
             let level = upland.at(x0, y0);
             colliders.push(
                 Collider::aabb(
@@ -3615,7 +3633,7 @@ pub struct ReachContext {
     pub y: f32,
     /// [`DOORWAYS`] bits near so far (the hysteresis).
     pub near: u8,
-    /// The room's open sides ([`PitRoomLayout::open`]): reach is measured
+    /// The sides that one may cross anywhere ([`ways_out`]): reach is measured
     /// to the whole side, not its doorway.
     pub open: u8,
 }
@@ -3625,6 +3643,14 @@ pub struct ReachContext {
 pub struct Reach {
     /// [`DOORWAYS`] bits.
     pub near: u8,
+}
+
+/// The sides of a room that one may cross anywhere ([`RoomMovement::open`]), before
+/// anything else of it is known.
+#[game_pure(WaysOutFn)]
+pub fn ways_out(room: &PitRoomContext) -> u8 {
+    let open = open_sides(room.seed, (room.x, room.y));
+    open | boundary::fenced(room, open)
 }
 
 /// Proximity wake: which of the four doorway neighbours a player at
@@ -5165,7 +5191,10 @@ mod tests {
     fn lasers_leave_through_doorways_never_over_a_wall() {
         let room = (-8..8)
             .flat_map(|x| (-8..8).map(move |y| (x, y)))
-            .find(|&r| open_sides(DEFAULT_SEED, r) & 1 == 0)
+            .find(|&(x, y)| {
+                let seed = DEFAULT_SEED;
+                ways_out(&PitRoomContext { seed, x, y }) & 1 == 0
+            })
             .expect("a room walled to the east");
         let colliders = room_colliders(DEFAULT_SEED, room);
         let h = arena::HALF;

@@ -1023,6 +1023,7 @@ pub fn traces() -> Value {
         "pures": [
             pure_trace::<game_sim::mobpit::PitRoomFn>(pit_room_args()),
             pure_trace::<game_sim::mobpit::FieldGuideFn>(pit_room_args()),
+            pure_trace::<game_sim::mobpit::WaysOutFn>(pit_room_args()),
             pure_trace::<game_sim::mobpit::city::CityDirectoryFn>(city_directory_args()),
             pure_trace::<game_sim::mobpit::StormChartFn>(weather_survey_args()),
             pure_trace::<game_sim::mobpit::living::DryFuelFn>(weather_survey_args()),

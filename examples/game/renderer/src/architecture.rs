@@ -607,6 +607,8 @@ fn assemble(
             None
         }
     });
+    // Some walls are built of stones that come apart, like what is within them.
+    let fenced = game_sim::mobpit::boundary::fenced(ctx, layout.open);
     for piece in &pieces {
         if plan.city.skyline() {
             // Keep the perimeter and its gate gaps, skip individual stones.
@@ -630,19 +632,18 @@ fn assemble(
         let stone = Palette::for_region(region(span.biome));
         let first = mesh.materials.len();
         let rng = &mut Random::new(span.seed);
+        let edge = match (frame.along_x, piece.x > 0., piece.y > 0.) {
+            (false, true, _) => 0,
+            (false, false, _) => 1,
+            (true, _, true) => 2,
+            (true, _, false) => 3,
+        };
+        if fenced & 1 << edge != 0 {
+            coastal::jamb(piece, span.seed, gates[edge], &mut mesh, &mut record_finish);
+            continue;
+        }
         match span.treatment {
             boundary::Treatment::Rock => {
-                let edge = if frame.along_x {
-                    if piece.y > 0. {
-                        2
-                    } else {
-                        3
-                    }
-                } else if piece.x > 0. {
-                    0
-                } else {
-                    1
-                };
                 coastal::emit(piece, span, gates[edge], &mut mesh, &mut record_finish);
                 continue;
             }

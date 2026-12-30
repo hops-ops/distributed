@@ -795,12 +795,12 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 		let bits = 0;
 		if (wake && at !== undefined && meNow !== undefined && meNow.zoneId === room && pures.loaded()) {
 			const p = pit.playerFields(meNow);
-			// Reach runs to the whole of an open side (its layout, once per room).
+			// Reach runs to the whole of a side that is open or has a wall of stones.
 			const seed = hello.get()?.seed ?? pit.PIT_WORLD.defaultSeed;
 			const key = `${seed}:${room}`;
 			if (openKey !== key && at !== undefined) {
 				openKey = key;
-				openBits = pures.pitRoom({ seed, x: at[0], y: at[1] }).open;
+				openBits = pures.waysOut({ seed, x: at[0], y: at[1] });
 			}
 			bits = pures.roomsInReach({ ...wakePoint(p), near: reachBits, open: openBits }).near;
 		}

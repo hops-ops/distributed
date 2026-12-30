@@ -10,10 +10,7 @@ use distributed_game_world::masonry::{
 };
 use game_sim::{
     arena::snap,
-    mobpit::{
-        ruin::{Landing, PiecesReport},
-        LAYER_SOFT,
-    },
+    mobpit::{boundary::Sides, ruin::PiecesReport, LAYER_SOFT},
 };
 use rapier3d::parry::{query, shape::Capsule};
 use rapier3d::prelude::{
@@ -336,6 +333,15 @@ fn around([a, b]: [V3; 2], [c, d]: [V3; 2]) -> [V3; 2] {
     ]
 }
 
+fn voxels(pieces: impl Iterator<Item = Piece>) -> u32 {
+    pieces.map(|p| p.cells.count() as u32).sum()
+}
+
+/// How far a charge of so much `power` throws what lies loose (m).
+pub(super) fn reach(power: f32) -> f32 {
+    THROWS * power.cbrt()
+}
+
 fn grown([lo, hi]: [V3; 2], by: f32) -> [V3; 2] {
     [lo.map(|v| v - by), hi.map(|v| v + by)]
 }
@@ -577,6 +583,11 @@ struct Bound {
 pub(super) struct Ruin {
     plan: Plan,
     standing: Cluster,
+    /// What stands of the walls around the room on the ground of the next ones. Only
+    /// these say what happens to it.
+    beyond: Vec<Piece>,
+    /// The seats of the walls on each side: of its own half, and of the other one.
+    walls: [Sides; 2],
     load: Load,
     /// Whether its joints know what they carry.
     settled: bool,
@@ -604,6 +615,10 @@ pub(super) struct Ruin {
 #[derive(Debug, Serialize, Deserialize, Default)]
 pub(super) struct SavedRuin {
     standing: String,
+    /// The sides where the next room's half of a wall is damaged, and how. Not by the
+    /// seats of this room: what is built here later would move those.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    beyond: Vec<(usize, String)>,
     parted: BTreeSet<[u16; 2]>,
     /// The joints that blows have worn, here and in what is loose.
     worn: BTreeSet<([u16; 2], i16)>,
@@ -657,9 +672,13 @@ fn face(boxes: &[[V3; 2]], at: V3, way: V3) -> Option<usize> {
 }
 
 impl Ruin {
-    pub fn new(plan: &Plan) -> Self {
+    pub fn new(plan: &Plan, walls: &[Sides; 2]) -> Self {
+        let whole = (0..plan.seats.len() as u16).map(|seat| plan.whole(seat));
+        let (own, beyond) = whole.partition(|p| p.seat < walls[1][0].start);
         Self {
-            standing: plan.built(),
+            standing: Cluster::of(plan, own, BTreeSet::new()),
+            beyond,
+            walls: walls.clone(),
             plan: plan.clone(),
             load: Load::default(),
             settled: false,
@@ -678,8 +697,15 @@ impl Ruin {
 
     pub fn save(&self) -> SavedRuin {
         let loose = self.loose.values().map(|r| &r.cluster);
+        let others = self.walls[1][0].start..self.plan.seats.len() as u16;
+        let whole: Vec<_> = others.map(|seat| self.plan.whole(seat)).collect();
+        let own = [&self.standing.pieces[..], &whole].concat();
         SavedRuin {
-            standing: hex(&self.damage.concat()),
+            standing: hex(&wire::pack_damage(&self.plan, &own).concat()),
+            beyond: (0..self.walls[1].len())
+                .map(|side| (side, hex(&self.wall(1, side).1)))
+                .filter(|(_, damage)| !damage.is_empty())
+                .collect(),
             parted: self.standing.gaps(),
             worn: loose
                 .chain([&self.standing])
@@ -713,8 +739,15 @@ impl Ruin {
 
     pub fn restore(&mut self, saved: SavedRuin) {
         let mut motion = saved.motion.into_iter();
-        let standing = wire::unpack_damage(&self.plan, &unhex(&saved.standing));
-        self.standing = Cluster::of(&self.plan, standing, saved.parted);
+        let all = wire::unpack_damage(&self.plan, &unhex(&saved.standing)).into_iter();
+        let own = all.filter(|p| p.seat < self.walls[1][0].start).collect();
+        self.standing = Cluster::of(&self.plan, own, saved.parted);
+        for (side, damage) in saved.beyond {
+            if let Some(seats) = self.walls[1].get(side) {
+                self.beyond.retain(|p| !seats.contains(&p.seat));
+                self.beyond.extend(self.told(side, &unhex(&damage)));
+            }
+        }
         self.standing.shaken = saved.shaken;
         // Of two halves of a stone the one that holds less counts: it comes last.
         let worn = saved.worn.into_iter().rev().collect();
@@ -1044,38 +1077,83 @@ impl Ruin {
                 ..Rubble::new(&self.plan, cluster, speed, spin)
             });
         }
-        let damage = wire::pack_damage(&self.plan, &self.standing.pieces);
-        let before = std::mem::replace(&mut self.damage, damage);
-        if before == self.damage {
-            return;
+        if self.assess() {
+            self.bind();
         }
+    }
+
+    /// All that stands in the way.
+    fn stands(&self) -> Vec<Piece> {
+        [&self.standing.pieces[..], &self.beyond].concat()
+    }
+
+    /// Find out what is damaged now, and whether that has changed.
+    fn assess(&mut self) -> bool {
+        let damage = wire::pack_damage(&self.plan, &self.stands());
+        let before = std::mem::replace(&mut self.damage, damage);
         for (part, (was, is)) in before.iter().zip(&self.damage).enumerate() {
             if let (true, Some(tumble)) = (was != is, &mut self.tumble) {
                 tumble.stale.insert(part);
             }
         }
-        self.changed = true;
-        self.bind();
+        let changed = before != self.damage;
+        self.changed |= changed;
+        changed
     }
 
-    /// A strike lands on something solid. `force` is its damage to a body next
-    /// to that of a plain blow.
-    pub fn blow(&mut self, by: Killer, Landing { hit, way }: Landing, force: f32) {
+    /// The damage to a half of the walls on a side, its own (0) or the other one: how
+    /// many voxels are gone, and the bytes of [`wire::pack_damage`].
+    pub fn wall(&self, half: usize, side: usize) -> (u32, Vec<u8>) {
+        let seats = &self.walls[half][side];
+        let wall = self.plan.only(seats.clone());
+        let whole = (0..wall.seats.len() as u16).map(|seat| wall.whole(seat));
+        let mut left = self.stands();
+        left.retain(|p| seats.contains(&p.seat));
+        left.iter_mut().for_each(|p| p.seat -= seats.start);
+        let gone = voxels(whole) - voxels(left.iter().copied());
+        (gone, wire::pack_damage(&wall, &left).concat())
+    }
+
+    /// What the damage to the next room's half of the walls on a side leaves of it.
+    fn told(&self, side: usize, damage: &[u8]) -> Vec<Piece> {
+        let seats = self.walls[1][side].clone();
+        let mut left = wire::unpack_damage(&self.plan.only(seats.clone()), damage);
+        left.iter_mut().for_each(|p| p.seat += seats.start);
+        left
+    }
+
+    /// The room on a side tells of its half of the walls there. Nothing grows again,
+    /// so old news are those with more left.
+    pub fn hear(&mut self, side: usize, damage: &[u8]) {
+        let seats = self.walls[1][side].clone();
+        let news = self.told(side, damage);
+        let (had, rest): (Vec<_>, Vec<_>) =
+            (self.beyond.iter()).partition(|p| seats.contains(&p.seat));
+        if voxels(news.iter().copied()) >= voxels(had.iter().copied()) {
+            return;
+        }
+        // What lay on that falls.
+        let still = Frame::level([0.; 3]);
+        let lost = had.iter().filter(|p| !news.contains(p));
+        let boxes = lost.flat_map(|p| p.boxes(&self.plan, &still));
+        let there = boxes.fold(NOTHING, around);
+        self.beyond = [rest, news].concat();
+        self.assess();
+        self.stir(grown(there, 0.05), |_, _| true);
+    }
+
+    /// A strike or a bumper lands on something solid. `force` is its damage to a body
+    /// next to that of a plain blow.
+    pub fn blow(&mut self, by: Killer, at: V3, way: V3, force: f32) {
         self.by = by;
-        self.hit(hit.point, way, SWING.map(|v| v * force));
+        self.hit(at, way, SWING.map(|v| v * force));
     }
 
     #[cfg(test)]
     fn swing(&mut self, by: Killer, solids: &Colliders, strike: Strike, force: f32) {
         if let Some(landing) = game_sim::mobpit::ruin::lands(solids, strike) {
-            self.blow(by, landing, force);
+            self.blow(by, landing.hit.point, landing.way, force);
         }
-    }
-
-    /// A bumper transfers its momentum to a stone or timber.
-    pub fn ram(&mut self, by: Killer, at: V3, way: [f32; 2], strength: f32) {
-        self.by = by;
-        self.hit(at, [way[0], way[1], 0.12], SWING.map(|v| v * strength));
     }
 
     /// Loose stones in an area that was dug lose support even if they had gone to
@@ -1142,7 +1220,7 @@ impl Ruin {
             let far = off.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.3);
             off.map(|v| push * v / far.powi(3))
         };
-        let [lo, hi] = grown([at; 2], THROWS * power.cbrt());
+        let [lo, hi] = grown([at; 2], reach(power));
         let near = |r: &Rubble| (0..3).all(|k| (lo[k]..hi[k]).contains(&r.at[k]));
         let lying = self.loose.iter().filter(|(_, r)| near(r));
         for id in lying.map(|(&id, _)| id).collect::<Vec<_>>() {
@@ -1373,7 +1451,8 @@ impl Ruin {
         let tumble = self.tumble.get_or_insert_with(|| Tumble::new(floor, parts));
         // Little by little, so that nobody waits when something falls.
         let most = if still { PARTS } else { usize::MAX };
-        tumble.stand(&self.plan, &self.standing.pieces, most);
+        let stands = [&self.standing.pieces[..], &self.beyond].concat();
+        tumble.stand(&self.plan, &stands, most);
         if new {
             for (&id, rubble) in &self.loose {
                 tumble.put(&self.plan, id, rubble);
@@ -1648,13 +1727,22 @@ mod tests {
     }
 
     fn ruin() -> Ruin {
-        Ruin::new(&wall(4, [120, 41], Frame::level([-4.2, -0.28, -0.2])))
+        alone(&wall(4, [120, 41], Frame::level([-4.2, -0.28, -0.2])))
     }
 
     /// A blow, alone in its tick.
     fn strike(ruin: &mut Ruin, at: V3, way: V3, force: [f32; 2]) {
         ruin.hit(at, way, force);
         ruin.shed();
+    }
+
+    /// A building in a room that has no walls of stones around it.
+    fn alone(plan: &Plan) -> Ruin {
+        let end = plan.seats.len() as u16;
+        Ruin::new(
+            plan,
+            &std::array::from_fn(|_| std::array::from_fn(|_| end..end)),
+        )
     }
 
     /// Until nothing moves, in ticks.
@@ -1748,7 +1836,7 @@ mod tests {
     fn who_misses_or_leans_takes_one_look_at_the_building() {
         let [w, d] = Building::Shop.size();
         let plan = Building::Shop.plan(5, Frame::level([-0.5 * w, -0.5 * d, 0.]));
-        let mut ruin = Ruin::new(&plan);
+        let mut ruin = alone(&plan);
         let least = |f: &mut dyn FnMut()| {
             let took = |_| {
                 let start = Instant::now();
@@ -1898,7 +1986,7 @@ mod tests {
         // Nothing holds it, so that it comes out. Then it lies there.
         for [lo, hi] in piece.boxes(&plan, &Frame::level([0.; 3])) {
             let front = [0.5 * (lo[0] + hi[0]), lo[1], 0.5 * (lo[2] + hi[2])];
-            let mut ruin = Ruin::new(&plan);
+            let mut ruin = alone(&plan);
             ruin.standing = Cluster::of(&plan, vec![piece], BTreeSet::new());
             for _ in 0..2 {
                 strike(&mut ruin, front, [0., 1., 0.], SWING);
@@ -2037,7 +2125,7 @@ mod tests {
             ),
             (|[_, _, z]| z > 0.2 && z < 1.4, 3, 25),
         ] {
-            let mut ruin = Ruin::new(&plan);
+            let mut ruin = alone(&plan);
             let stays = |p: &Piece| !out(plan.frames[0].find(p.center(&plan)));
             let whole = std::mem::take(&mut ruin.standing.pieces);
             let (stay, gone): (Vec<_>, Vec<_>) = whole.into_iter().partition(stays);
@@ -2092,7 +2180,7 @@ mod tests {
     #[test]
     fn a_pile_under_a_roof_comes_to_rest() {
         let floor = flat();
-        let mut ruin = Ruin::new(&cottage(3, Frame::level([-3., -2., 0.])));
+        let mut ruin = alone(&cottage(3, Frame::level([-3., -2., 0.])));
         // Someone shoots the front wall to pieces.
         for shot in 0..90 {
             let [x, z] = [0.618, 0.7549].map(|v| (shot as f32 * v).fract());
@@ -2163,7 +2251,7 @@ mod tests {
     #[test]
     fn the_plaster_of_a_shop_comes_down_in_plates() {
         let plan = Building::Shop.plan(5, Frame::level([0.; 3]));
-        let mut ruin = Ruin::new(&plan);
+        let mut ruin = alone(&plan);
         let plaster = |p: &Piece| p.seat(&plan).breaks() == Breaks::Flakes;
         let sheet = plan.built().pieces.into_iter().find(plaster);
         ruin.blast(
@@ -2194,7 +2282,7 @@ mod tests {
         });
         let (mut plates, mut hang) = (0, 0);
         for sheet in sheets {
-            let mut ruin = Ruin::new(&plan);
+            let mut ruin = alone(&plan);
             settle(&mut ruin);
             let [x, y, z] = sheet.center(&plan);
             for [along, up] in [[-0.2, 0.3], [0.1, 0.1], [0., -0.3], [0.3, 0.4], [0.2, -0.2]] {
@@ -2227,7 +2315,7 @@ mod tests {
     fn a_blow_right_after_it_woke_costs_a_building_little_more() {
         let plan = Building::Cottage.plan(5, Frame::level([0.; 3]));
         let parted = |calm: usize| {
-            let mut ruin = Ruin::new(&plan);
+            let mut ruin = alone(&plan);
             let whole = ruin.standing.joints.len();
             for _ in 0..calm {
                 ruin.advance(&flat(), &[]);
@@ -2252,7 +2340,7 @@ mod tests {
         for (what, high) in all {
             let [w, d] = what.size();
             let plan = what.plan(5, Frame::level([-0.5 * w, -0.5 * d, 0.]));
-            let mut ruin = Ruin::new(&plan);
+            let mut ruin = alone(&plan);
             let gone = |p: &Piece| {
                 let [x, y, z] = p.center(&plan);
                 x < 0. && y < 0.1 * d && (0.2..high).contains(&z)
@@ -2292,7 +2380,7 @@ mod tests {
             (Building::Castle, [6., -4., 1.6], [6., 2., 1.6]),
         ] {
             let plan = what.plan(5, Frame::level([0.; 3]));
-            let mut ruin = Ruin::new(&plan);
+            let mut ruin = alone(&plan);
             let whole = ruin.standing.mass(&plan);
             while !ruin.settled {
                 ruin.advance(&flat(), &[]);
@@ -2337,7 +2425,7 @@ mod tests {
     fn pellets_do_not_shift_the_drums_of_a_pillar_or_a_pedestal() {
         use distributed_game_world::settlement::{Recipe, Region};
         let settled = |plan: &Plan| {
-            let mut ruin = Ruin::new(plan);
+            let mut ruin = alone(plan);
             while !ruin.settled {
                 ruin.advance(&flat(), &[]);
             }
@@ -2395,7 +2483,7 @@ mod tests {
             gone.for_each(|i| part.cells.take(i));
             part
         });
-        let mut ruin = Ruin::new(&plan);
+        let mut ruin = alone(&plan);
         ruin.standing = Cluster::of(&plan, vec![stays, plan.whole(1)], BTreeSet::new());
         ruin.damage = wire::pack_damage(&plan, &ruin.standing.pieces);
         let lump = Cluster::of(&plan, vec![falls], BTreeSet::new());
@@ -2416,7 +2504,7 @@ mod tests {
         assert!(ruin.bound.len() == 1 && ruin.cut.is_empty());
         assert!((0.3..1.2).contains(&lowest(&ruin)), "it hangs");
         // As it does for who comes later.
-        let mut later = Ruin::new(&plan);
+        let mut later = alone(&plan);
         later.restore(ruin.save());
         rest(&mut later);
         assert!(later.bound.len() == 1 && (0.3..1.2).contains(&lowest(&later)));
@@ -2430,7 +2518,7 @@ mod tests {
         }
         rest(&mut ruin);
         assert!(lowest(&ruin) < 0.2, "it fell: {}", lowest(&ruin));
-        later = Ruin::new(&plan);
+        later = alone(&plan);
         later.restore(ruin.save());
         // Its parts may still hang on each other, but on nothing that stands.
         assert!(later.cut == ruin.cut && later.bound.len() == ruin.bound.len());
@@ -2503,7 +2591,7 @@ mod tests {
             plan.seats
                 .push(Seat::new(at, [100, 100, 100], Material::Brick));
         }
-        let mut ruin = Ruin::new(&plan);
+        let mut ruin = alone(&plan);
         let pieces = std::mem::take(&mut ruin.standing).pieces;
         for piece in pieces {
             let cluster = Cluster::of(&plan, vec![piece], BTreeSet::new());
@@ -2566,7 +2654,7 @@ mod tests {
         }
         let falling = ruin.loose.values().next().unwrap();
         assert!(falling.speed[2] < -0.5);
-        let mut woke = Ruin::new(&ruin.plan);
+        let mut woke = alone(&ruin.plan);
         let saved = ruin.save();
         assert_eq!(saved.motion.len(), 1);
         let bytes = serde_json::to_vec(&saved).unwrap();
@@ -2579,7 +2667,7 @@ mod tests {
         // A pre-motion save has only the flag and the pose.
         let mut legacy = serde_json::to_value(&saved).unwrap();
         legacy.as_object_mut().unwrap().remove("motion");
-        let mut old = Ruin::new(&ruin.plan);
+        let mut old = alone(&ruin.plan);
         old.restore(serde_json::from_value(legacy).unwrap());
         let old_piece = old.loose.values().next().unwrap();
         assert_eq!(old_piece.moving, 1);
@@ -2645,7 +2733,7 @@ mod tests {
         let seat = Seat::new([0, 0, 0], [400, 100, 400], Material::Glasswool);
         let mut plan = Plan::new(Frame::level([-0.2, 4.95, 3.]));
         plan.seats.push(seat);
-        let mut ruin = Ruin::new(&plan);
+        let mut ruin = alone(&plan);
         let wool = std::mem::take(&mut ruin.standing);
         ruin.add(Rubble::new(&plan, wool, [0.; 3], [0.; 3]));
         let (mut ticks, mut fastest) = (0, 0_f32);
@@ -2673,7 +2761,7 @@ mod tests {
                     .push(Seat::new(at, [225, 112, 75], Material::Brick));
             }
         }
-        let mut ruin = Ruin::new(&plan);
+        let mut ruin = alone(&plan);
         let chunk = std::mem::take(&mut ruin.standing);
         let mass = chunk.mass(&plan);
         ruin.add(Rubble::new(&plan, chunk, [0.; 3], [0.; 3]));
@@ -2711,7 +2799,7 @@ mod tests {
     #[test]
     fn a_body_leans_through_a_torn_sheet_but_not_through_a_whole_one() {
         let leans = |material, torn: bool| {
-            let mut ruin = Ruin::new(&lined(material));
+            let mut ruin = alone(&lined(material));
             if torn {
                 strike(&mut ruin, [0.5, -0.013, 1.1], [0., 1., 0.], SWING);
             }

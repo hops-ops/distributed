@@ -65,7 +65,7 @@ use game_sim::mobpit::PitState as MoveState;
 use game_sim::mobpit::{
     self as rooms, admissible_with_open, borough_of, hood_of, pair_shard, parse_room, pit_world,
     room_zone, FieldGuideFn, FloorPatchFn, LaserHit, LaserPathFn, PitRoomContext, PitRoomFn,
-    RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn, TellPiecesFn, BOSS_TIER,
+    RoomMovement, RoomTerrainFn, RoomsInReachFn, StormChartFn, TellPiecesFn, WaysOutFn, BOSS_TIER,
     GROUND_MASK, LASER_BOUNCES, LASER_ENDS, LASER_MASK, LASER_RANGE, LAYER_FLOOR, LAYER_PIECE,
 };
 use game_sim::mobpit::{
@@ -866,6 +866,12 @@ pub enum PitMessage {
     /// The current ground and water connections along a shared side.
     #[game_event(id = 22)]
     Passage(crate::seams::PassageSoil),
+    /// What is left of the walls of stones on a shared side, on the ground there.
+    #[game_event(id = 23)]
+    Wall(crate::seams::WallNews),
+    /// A blow or a charge next door that reaches the stones here.
+    #[game_event(id = 24)]
+    Blow(fence::BlowNextDoor),
     /// A committed or failed kill in another room, on behalf of the killer.
     #[game_event(id = 20)]
     KillSettled(KillUpdate),
@@ -897,6 +903,7 @@ pub enum PitMessage {
         fractures: Vec<crate::seams::Fracture>,
         embers: Vec<crate::seams::Ember>,
         soil: Vec<crate::seams::PassageSoil>,
+        walls: Vec<crate::seams::WallNews>,
     },
     /// A load-bearing plate in the shared doorway apron broke. Its
     /// absolute expiry applies at the owner and every overlapping room.
@@ -1092,6 +1099,7 @@ pub fn game_surface() -> GameSurface {
         .pure::<RoomsInReachFn>()
         .pure::<LaserPathFn>()
         .pure::<TellPiecesFn>()
+        .pure::<WaysOutFn>()
         .pure::<rooms::earth::TellEarthFn>()
         .pure::<rooms::earth::TellPoolsFn>()
         .pure::<rooms::earth::SurveyEarthFn>()
@@ -1874,6 +1882,10 @@ pub struct MobPit {
     buildings: Vec<city::Building>,
     city_damage: city::Damage,
     city_changed: bool,
+    /// Whether something of the walls around it may have changed since the next rooms
+    /// were told, and how much of each side was gone then.
+    walls_changed: bool,
+    walls_told: [u32; 4],
     street: traffic::Street,
     /// Players who just left through a side, for mobs to follow ([`cross`]).
     departed: Vec<cross::Departed>,
@@ -2777,9 +2789,8 @@ impl MobPit {
                 if let Some(landing) = rooms::ruin::lands(ctx.colliders(), strike) {
                     let force = damage as f32 / ATTACK_DAMAGE as f32;
                     if !self.hit_street(ctx, landing.hit.point, if force >= 1.5 { 2 } else { 1 }) {
-                        if let Some(ruin) = &mut self.ruin {
-                            ruin.blow(Killer::Here(player), landing, force);
-                        }
+                        let (at, way) = (landing.hit.point, landing.way);
+                        self.strike_stones(ctx, player, at, way, force);
                     }
                 }
             }
@@ -3397,6 +3408,7 @@ mod condition;
 mod cross;
 mod detour;
 mod encounter;
+mod fence;
 mod landscape;
 mod melee;
 #[cfg(test)]
@@ -3530,10 +3542,12 @@ impl Zone for MobPit {
             encounter,
             room,
             fleet: (room.room == flight::ROOM).then(airfield::Fleet::default),
-            ruin: movement.ruin().map(ruin::Ruin::new),
+            ruin: (movement.ruin()).map(|plan| ruin::Ruin::new(plan, movement.walls())),
             buildings: city::buildings(context.seed, (context.x, context.y)),
             city_damage: city::Damage::default(),
             city_changed: false,
+            walls_changed: false,
+            walls_told: [0; 4],
             street: traffic::Street::new(&context, !layout.city.is_empty()),
             landscape,
             players: BTreeMap::new(),
@@ -3918,6 +3932,9 @@ impl Zone for MobPit {
                     self.landscape.flood(ctx, &self.runoff, &self.movement);
                 }
             }
+            PitMessage::Wall(wall) if parse_room(&from.zone) == Some((wall.x, wall.y)) => {
+                self.hear_walls(&[wall]);
+            }
             PitMessage::Approach(hint) => self.receive_approach(from, ctx.unix_ms(), hint),
             PitMessage::FireContact(packet) => self.landscape.receive_contact(ctx, from, packet),
             PitMessage::FireDouse { x, y, tick, serial } => {
@@ -3946,10 +3963,12 @@ impl Zone for MobPit {
                 fractures,
                 embers,
                 soil,
+                walls,
             } => {
                 self.landscape.advance(ctx);
                 self.landscape.apply_seams(fractures, embers);
                 self.merge_passages(ctx, soil);
+                self.hear_walls(&walls);
                 self.refresh_mob_supports();
                 return;
             }
@@ -4100,6 +4119,8 @@ impl Zone for MobPit {
             PitMessage::SeamView { .. }
             | PitMessage::Passage(_)
             | PitMessage::WaterEdge { .. }
+            | PitMessage::Wall(_)
+            | PitMessage::Blow(_)
             | PitMessage::IceFracture { .. }
             | PitMessage::Ember { .. }
             | PitMessage::FireContact(_)
@@ -4182,7 +4203,7 @@ impl Zone for MobPit {
             .or_else(|| self.landscape.seam_work().map(Work::Seam))
             .or_else(|| {
                 let falls = self.ruin.as_ref().is_some_and(ruin::Ruin::restless);
-                falls.then_some(Work::Seam("falling stones"))
+                (falls || self.walls_changed).then_some(Work::Seam("falling stones"))
             })
     }
 
@@ -4288,6 +4309,7 @@ impl Zone for MobPit {
         self.city_changed = !self.buildings.is_empty() || !snapshot.parking.is_empty();
         if let (Some(ruin), Some(saved)) = (&mut self.ruin, snapshot.ruin) {
             ruin.restore(saved);
+            self.walls_told = std::array::from_fn(|side| ruin.wall(0, side).0);
         }
         self.settle_ruin(ctx);
         if !snapshot.taxi_seeded && !self.buildings.is_empty() && self.movement.start_taxi() {
@@ -4540,6 +4562,8 @@ impl MobPit {
     fn settle_ruin(&mut self, ctx: &mut Ctx<'_, Self>) {
         let changed = std::mem::take(&mut self.city_changed);
         let news = self.ruin.as_mut().and_then(ruin::Ruin::news);
+        self.walls_changed |= news.is_some() && self.movement.fenced() != 0;
+        self.tell_walls(ctx);
         if changed || news.is_some() {
             let mut report = news.unwrap_or_else(|| {
                 self.ruin
