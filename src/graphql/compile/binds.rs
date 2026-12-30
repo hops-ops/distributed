@@ -58,7 +58,7 @@ impl std::hash::Hash for BindValue {
     }
 }
 
-/// Give a numeric column one bind type.
+/// Give a numeric column one bind type, and a byte column its bytes.
 ///
 /// The Postgres driver prepares a statement once per connection and reuses
 /// its parameter types for every later bind of the same SQL. Bound as an
@@ -70,6 +70,13 @@ fn for_column(bind: BindValue, column_type: &ColumnType) -> Result<BindValue, St
         (ColumnType::Float, BindValue::I64(value)) => Ok(BindValue::F64(value as f64)),
         (ColumnType::Integer | ColumnType::UnsignedInteger, BindValue::F64(value)) => {
             Err(format!("expected integer, got `{value}`"))
+        }
+        (ColumnType::Bytes, BindValue::Text(value)) => {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD
+                .decode(value.as_bytes())
+                .map(BindValue::Bytes)
+                .map_err(|e| format!("invalid base64: {e}"))
         }
         (_, bind) => Ok(bind),
     }
@@ -125,39 +132,32 @@ pub(crate) fn parse_claim(raw: &str, column_type: &ColumnType) -> Result<BindVal
 }
 
 pub(super) fn value_to_bind(v: &Value, column_type: &ColumnType) -> Result<BindValue, String> {
-    match v {
-        Value::Null => Ok(BindValue::Null),
-        Value::Boolean(b) => Ok(BindValue::Bool(*b)),
-        Value::Number(n) => {
-            let bind = if let Some(i) = n.as_i64() {
-                BindValue::I64(i)
-            } else if let Some(f) = n.as_f64() {
-                BindValue::F64(f)
-            } else {
-                return Err("number out of range".into());
-            };
-            for_column(bind, column_type)
-        }
-        Value::String(s) => match column_type {
-            ColumnType::Bytes => {
-                use base64::Engine as _;
-                base64::engine::general_purpose::STANDARD
-                    .decode(s.as_bytes())
-                    .map(BindValue::Bytes)
-                    .map_err(|e| format!("invalid base64: {e}"))
-            }
-            ColumnType::Integer | ColumnType::UnsignedInteger => s
-                .parse::<i64>()
-                .map(BindValue::I64)
-                .map_err(|_| format!("expected integer, got `{s}`")),
-            _ => Ok(BindValue::Text(s.clone())),
+    for_column(
+        lit_to_bind(&value_to_literal(v, column_type)?)?,
+        column_type,
+    )
+}
+
+/// A client's value as a literal to compare a column of the type to.
+pub(super) fn value_to_literal(v: &Value, column_type: &ColumnType) -> Result<LitValue, String> {
+    Ok(match v {
+        Value::Null => LitValue::Null,
+        Value::Boolean(b) => LitValue::Bool(*b),
+        Value::Number(n) => match (n.as_i64(), n.as_f64()) {
+            (Some(i), _) => LitValue::I64(i),
+            (None, Some(f)) => LitValue::F64(f),
+            (None, None) => return Err("number out of range".into()),
         },
-        Value::List(_) | Value::Object(_) | Value::Enum(_) => {
-            let json = value_to_json(v)?;
-            Ok(BindValue::Json(json))
-        }
-        _ => Err("unsupported GraphQL value for bind".into()),
-    }
+        Value::String(s) => match column_type {
+            ColumnType::Integer | ColumnType::UnsignedInteger => LitValue::I64(
+                s.parse()
+                    .map_err(|_| format!("expected integer, got `{s}`"))?,
+            ),
+            _ => LitValue::String(s.clone()),
+        },
+        Value::List(_) | Value::Object(_) | Value::Enum(_) => LitValue::Json(value_to_json(v)?),
+        _ => return Err("unsupported GraphQL value for bind".into()),
+    })
 }
 
 fn value_to_json(v: &Value) -> Result<JsonValue, String> {

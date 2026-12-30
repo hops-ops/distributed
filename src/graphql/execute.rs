@@ -240,7 +240,11 @@ where
         }
     }
     let (value, evidence) = fetch_value::<DB>(&mut tx, plan, primary).await?;
-    let held = plan.rows.as_ref().and_then(|rows| rows.hold(&evidence));
+    let held = plan
+        .routed
+        .as_ref()
+        .zip(evidence.scanned.as_ref())
+        .and_then(|(routed, scanned)| routed.rows.hold(scanned));
     let protocol = match protocol {
         None => None,
         Some(read) => Some(read_evidence::<DB>(inner, &mut tx, plan, read, evidence).await?),

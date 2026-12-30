@@ -1,61 +1,46 @@
 use async_graphql::Value;
 
-use crate::graphql::filter::{CmpOp, FilterExpr};
+use crate::graphql::filter::{CmpOp, FilterExpr, Operand};
 use crate::microsvc::Session;
-use crate::table::{ColumnType, TableSchema};
+use crate::table::{ColumnType, TableColumn, TableSchema};
 
 use super::super::engine::EngineInner;
-use super::binds::{operand_to_bind, value_to_bind, BindValue};
+use super::binds::{operand_to_bind, value_to_literal, BindValue};
 use super::dialect::{placeholder, text_pattern, SqlDialect};
-use super::scan::{relationship_link, ModelScan, ScanLink};
+use super::reads::{all_rows, Reads};
+use super::scan::{hops, relationship_link, ModelScan, ScanLink};
 use super::CompileError;
 
-impl ModelScan<'_> {
-    /// `FROM "table" alias [JOIN …] WHERE [link AND] (row policy AND where)`.
+impl<'a> ModelScan<'a> {
+    /// `FROM "table" alias [JOIN …] WHERE [link AND] (row policy AND where)`:
+    /// the rows of the scan `reads` knows as `scan`.
     ///
     /// Every `SELECT` over a model is built from this, so the row policy is
     /// applied on every access path. Binds are pushed here: call it where the
     /// clause appears in the statement text.
     pub(super) fn visible_rows(
         &self,
+        scan: usize,
         alias: &str,
         link: &ScanLink,
         client_where: Option<&Value>,
         binds: &mut Vec<BindValue>,
-        tables: &mut Vec<String>,
+        reads: &mut Reads<'a>,
         depth: usize,
     ) -> Result<String, CompileError> {
-        if depth > self.inner.max_depth {
-            return Err(CompileError::TooDeep);
-        }
-        let mut preds = Vec::new();
-        if let Some(policy) = self.grant.row_policy.filter() {
-            preds.push(compile_filter_expr(
-                self.inner,
-                self.session,
-                self.schema,
-                policy,
-                alias,
-                binds,
-                tables,
-                depth,
-            )?);
-        }
-        if let Some(client_where) = client_where {
-            preds.extend(compile_client_where(
-                *self,
-                client_where,
-                alias,
-                binds,
-                tables,
-                depth,
-            )?);
-        }
-        let visible = if preds.is_empty() {
-            "TRUE".to_string()
-        } else {
-            preds.join(" AND ")
-        };
+        let condition = self.condition(client_where, depth)?;
+        reads.route(scan, &condition, link.linked.as_ref())?;
+        let condition = FilterExpr::And(condition.into());
+        let visible = compile_filter_expr(
+            self.inner,
+            self.session,
+            self.schema,
+            &condition,
+            alias,
+            binds,
+            &mut reads.tables,
+            depth,
+        )?;
         let on = if link.on.is_empty() {
             String::new()
         } else {
@@ -66,9 +51,27 @@ impl ModelScan<'_> {
             self.schema.table_name, link.join
         ))
     }
+
+    /// The rows the privilege may read that the client asks for: those that
+    /// meet the row policy and `client_where`.
+    fn condition(
+        &self,
+        client_where: Option<&Value>,
+        depth: usize,
+    ) -> Result<[FilterExpr; 2], CompileError> {
+        if depth > self.inner.max_depth {
+            return Err(CompileError::TooDeep);
+        }
+        let policy = self.grant.row_policy.filter().cloned();
+        let client = match client_where {
+            Some(client_where) => client_filter(self, client_where, depth)?,
+            None => None,
+        };
+        Ok([policy, client].map(|filter| filter.unwrap_or_else(all_rows)))
+    }
 }
 
-fn compile_filter_expr(
+pub(super) fn compile_filter_expr(
     inner: &EngineInner,
     session: &Session,
     schema: &TableSchema,
@@ -169,7 +172,8 @@ fn compile_filter_expr(
             }
             if values.len() > inner.max_in_list {
                 return Err(CompileError::ListTooLong(format!(
-                    "_in list length {} exceeds max_in_list {}",
+                    "{} list length {} exceeds max_in_list {}",
+                    if *negated { "_nin" } else { "_in" },
                     values.len(),
                     inner.max_in_list
                 )));
@@ -204,6 +208,7 @@ fn compile_filter_expr(
                 .ok_or_else(|| format!("unknown relationship `{field}`"))?;
             // A row policy is authored, trusted server logic: it reads the
             // related model directly, not as the requesting privilege does.
+            // A client's predicate brings the related model's own policy.
             let target = inner
                 .catalog
                 .get(&rel.target_model)
@@ -219,16 +224,8 @@ fn compile_filter_expr(
                 tables,
                 depth + 1,
             )?;
-            let link = relationship_link(
-                inner,
-                schema,
-                rel,
-                &target.schema,
-                alias,
-                &child_alias,
-                &format!("j{depth}"),
-                tables,
-            )?;
+            let hops = hops(inner, schema, rel)?;
+            let link = relationship_link(&hops, alias, &child_alias, &format!("j{depth}"), tables);
             Ok(format!(
                 "EXISTS (SELECT 1 FROM \"{}\" {child_alias}{} WHERE {} AND ({inner_pred}))",
                 target.schema.table_name, link.join, link.on
@@ -237,16 +234,13 @@ fn compile_filter_expr(
     }
 }
 
-/// The predicate a client `where` adds, or `None` when it adds nothing (an
+/// What a client `where` asks for, or `None` when it asks for nothing (an
 /// empty object, or only soft-skipped keys).
-fn compile_client_where(
-    scan: ModelScan<'_>,
+fn client_filter(
+    scan: &ModelScan<'_>,
     value: &Value,
-    alias: &str,
-    binds: &mut Vec<BindValue>,
-    tables: &mut Vec<String>,
     depth: usize,
-) -> Result<Option<String>, CompileError> {
+) -> Result<Option<FilterExpr>, CompileError> {
     let (inner, schema) = (scan.inner, scan.schema);
     if depth > inner.max_depth {
         return Err(CompileError::TooDeep);
@@ -254,7 +248,7 @@ fn compile_client_where(
     let Value::Object(map) = value else {
         return Ok(None);
     };
-    let bool_list = |key: &str, items: &Vec<Value>| -> Result<(), CompileError> {
+    let bool_list = |key: &str, items: &[Value]| -> Result<Vec<Option<FilterExpr>>, CompileError> {
         if items.len() > inner.max_bool_width {
             return Err(CompileError::ListTooLong(format!(
                 "{key} list length {} exceeds max_bool_width {}",
@@ -262,124 +256,74 @@ fn compile_client_where(
                 inner.max_bool_width
             )));
         }
-        Ok(())
+        items
+            .iter()
+            .map(|item| client_filter(scan, item, depth + 1))
+            .collect()
     };
-    let mut preds = Vec::new();
-    for (key, val) in map {
-        match key.as_str() {
-            "_and" => {
-                if let Value::List(items) = val {
-                    bool_list("_and", items)?;
-                    for item in items {
-                        preds.extend(compile_client_where(
-                            scan,
-                            item,
-                            alias,
-                            binds,
-                            tables,
-                            depth + 1,
-                        )?);
-                    }
-                }
+    let mut filters = Vec::new();
+    for (key, value) in map {
+        match (key.as_str(), value) {
+            ("_and", Value::List(items)) => {
+                filters.extend(bool_list("_and", items)?.into_iter().flatten());
             }
-            "_or" => {
-                if let Value::List(items) = val {
-                    bool_list("_or", items)?;
-                    let mut parts = Vec::new();
-                    for item in items {
-                        // An empty disjunct matches every row, so the whole
-                        // `_or` does.
-                        match compile_client_where(scan, item, alias, binds, tables, depth + 1)? {
-                            Some(part) => parts.push(part),
-                            None => parts.push("TRUE".into()),
-                        }
-                    }
-                    if !parts.is_empty() {
-                        preds.push(format!("({})", parts.join(" OR ")));
-                    }
-                }
+            ("_or", Value::List(items)) => {
+                // An empty disjunct matches every row, so the whole `_or` does.
+                let any: Vec<_> = bool_list("_or", items)?
+                    .into_iter()
+                    .map(|item| item.unwrap_or_else(all_rows))
+                    .collect();
+                filters.extend((!any.is_empty()).then_some(FilterExpr::Or(any)));
             }
-            "_not" => {
-                if let Some(inner_pred) =
-                    compile_client_where(scan, val, alias, binds, tables, depth + 1)?
-                {
-                    preds.push(format!("NOT ({inner_pred})"));
-                } else {
-                    // `NOT (TRUE)`: an empty `_not` matches no row.
-                    preds.push("FALSE".into());
-                }
+            ("_and" | "_or", _) => {}
+            ("_not", value) => {
+                // An empty `_not` matches no row.
+                let not = client_filter(scan, value, depth + 1)?.unwrap_or_else(all_rows);
+                filters.push(FilterExpr::Not(Box::new(not)));
             }
-            col_name => {
-                if let Some(col) = schema.columns.iter().find(|c| c.column_name == *col_name) {
-                    if !scan.allows_column(col_name) {
+            (name, value) => {
+                if let Some(column) = schema.columns.iter().find(|c| c.column_name == name) {
+                    if !scan.allows_column(name) {
                         if inner.strict_where {
                             return Err(CompileError::InvalidFilter(format!(
-                                "ungranted where column `{col_name}`"
+                                "ungranted where column `{name}`"
                             )));
                         }
                         continue;
                     }
-                    if let Value::Object(ops) = val {
+                    if let Value::Object(ops) = value {
                         for (op, rhs) in ops {
-                            preds.extend(compile_client_op(
-                                inner,
-                                col_name,
-                                &col.column_type,
-                                op,
-                                rhs,
-                                alias,
-                                binds,
-                            )?);
+                            filters.extend(client_comparison(column, op, rhs)?);
                         }
                     }
-                } else if let Some(rel) = schema
-                    .relationships
-                    .iter()
-                    .find(|r| r.field_name == *col_name)
+                } else if let Some(rel) = schema.relationships.iter().find(|r| r.field_name == name)
                 {
-                    // Relationship predicate → EXISTS over the target as this
-                    // privilege reads it, so the target's row policy cannot be
-                    // bypassed by a source-model predicate.
+                    // The target as this privilege reads it, so its row policy
+                    // cannot be bypassed by a source-model predicate.
                     let Some(target) = scan.target(rel) else {
                         if inner.strict_where {
                             return Err(CompileError::InvalidFilter(format!(
-                                "ungranted where relationship `{col_name}`"
+                                "ungranted where relationship `{name}`"
                             )));
                         }
                         continue;
                     };
-                    let child_alias = format!("cw{depth}");
-                    let link = relationship_link(
-                        inner,
-                        schema,
-                        rel,
-                        target.schema,
-                        alias,
-                        &child_alias,
-                        &format!("cwj{depth}"),
-                        tables,
-                    )?;
-                    preds.push(format!(
-                        "EXISTS (SELECT 1 {})",
-                        target.visible_rows(
-                            &child_alias,
-                            &link,
-                            Some(val),
-                            binds,
-                            tables,
-                            depth + 1
-                        )?
-                    ));
+                    filters.push(FilterExpr::Rel {
+                        field: name.to_string(),
+                        predicate: Box::new(FilterExpr::And(
+                            target.condition(Some(value), depth + 1)?.into(),
+                        )),
+                    });
                 } else if inner.strict_where {
                     return Err(CompileError::InvalidFilter(format!(
-                        "unknown where field `{col_name}`"
+                        "unknown where field `{name}`"
                     )));
                 }
                 // soft-skip: ignore unknown keys when strict_where is false
             }
         }
     }
-    Ok((!preds.is_empty()).then(|| format!("({})", preds.join(" AND "))))
+    Ok((!filters.is_empty()).then_some(FilterExpr::And(filters)))
 }
 
 /// One comparison of a client `where`, or `None` when its operand is `null`.
@@ -389,124 +333,72 @@ fn compile_client_where(
 /// client replica drops the field it fills, so an optional variable (a window
 /// cursor, a search box) means "no constraint" on both sides. Use `_is_null`
 /// to match SQL NULL.
-fn compile_client_op(
-    inner: &EngineInner,
-    column: &str,
-    column_type: &ColumnType,
+fn client_comparison(
+    column: &TableColumn,
     op: &str,
     rhs: &Value,
-    alias: &str,
-    binds: &mut Vec<BindValue>,
-) -> Result<Option<String>, CompileError> {
-    if matches!(rhs, Value::Null) {
-        return Ok(None);
-    }
-    compile_client_comparison(inner, column, column_type, op, rhs, alias, binds).map(Some)
-}
-
-fn compile_client_comparison(
-    inner: &EngineInner,
-    column: &str,
-    column_type: &ColumnType,
-    op: &str,
-    rhs: &Value,
-    alias: &str,
-    binds: &mut Vec<BindValue>,
-) -> Result<String, CompileError> {
-    let col_ref = format!("{alias}.\"{column}\"");
-    match op {
+) -> Result<Option<FilterExpr>, CompileError> {
+    let name = || column.column_name.clone();
+    let literal = |value: &Value| -> Result<Operand, CompileError> {
+        Ok(Operand::Lit(value_to_literal(value, &column.column_type)?))
+    };
+    let text = || match rhs {
+        Value::String(text) => Ok(text),
+        _ => Err(CompileError::BadRequest(format!("{op} requires a string"))),
+    };
+    let compare = |op, rhs| FilterExpr::Cmp {
+        column: name(),
+        op,
+        rhs,
+    };
+    let op = match op {
+        _ if matches!(rhs, Value::Null) => return Ok(None),
+        "_eq" => CmpOp::Eq,
+        "_neq" => CmpOp::Neq,
+        "_gt" => CmpOp::Gt,
+        "_gte" => CmpOp::Gte,
+        "_lt" => CmpOp::Lt,
+        "_lte" => CmpOp::Lte,
+        "_contains" => CmpOp::Contains,
+        "_contained_in" => CmpOp::ContainedIn,
+        "_has_key" => CmpOp::HasKey,
+        "_like" => return Ok(Some(compare(CmpOp::Like, Operand::from(text()?.as_str())))),
+        "_ilike" => return Ok(Some(compare(CmpOp::Ilike, Operand::from(text()?.as_str())))),
         "_icontains" => {
-            let Value::String(text) = rhs else {
-                return Err(CompileError::BadRequest(
-                    "_icontains requires a string".into(),
-                ));
-            };
-            // Use an explicit escape character on both dialects. The operand
-            // stays a bind parameter; user text never becomes SQL or a wildcard.
+            // User text never becomes SQL or a wildcard.
             let mut pattern = String::from("%");
-            for ch in text.chars() {
-                if matches!(ch, '!' | '%' | '_') {
-                    pattern.push('!');
+            for ch in text()?.chars() {
+                if matches!(ch, '\\' | '%' | '_') {
+                    pattern.push('\\');
                 }
                 pattern.push(ch);
             }
             pattern.push('%');
-            compile_text_pattern(inner.dialect, &col_ref, &pattern, '!', false, binds)
-        }
-        "_like" | "_ilike" => {
-            let Value::String(pattern) = rhs else {
-                return Err(CompileError::BadRequest(format!("{op} requires a string")));
-            };
-            compile_text_pattern(inner.dialect, &col_ref, pattern, '\\', op == "_like", binds)
+            return Ok(Some(compare(CmpOp::Ilike, Operand::from(pattern))));
         }
         "_is_null" => {
-            let yes = matches!(rhs, Value::Boolean(true));
-            Ok(if yes {
-                format!("{col_ref} IS NULL")
-            } else {
-                format!("{col_ref} IS NOT NULL")
-            })
+            return Ok(Some(FilterExpr::IsNull {
+                column: name(),
+                is_null: matches!(rhs, Value::Boolean(true)),
+            }))
         }
         "_in" | "_nin" => {
             let Value::List(items) = rhs else {
                 return Err(CompileError::BadRequest(format!("{op} requires a list")));
             };
-            if items.is_empty() {
-                return Ok(if op == "_in" {
-                    "FALSE".into()
-                } else {
-                    "TRUE".into()
-                });
-            }
-            if items.len() > inner.max_in_list {
-                return Err(CompileError::ListTooLong(format!(
-                    "{op} list length {} exceeds max_in_list {}",
-                    items.len(),
-                    inner.max_in_list
-                )));
-            }
-            let mut phs = Vec::new();
-            for item in items {
-                phs.push(comparand(
-                    inner.dialect,
-                    value_to_bind(item, column_type)?,
-                    binds,
-                ));
-            }
-            let sql_op = if op == "_in" { "IN" } else { "NOT IN" };
-            Ok(format!("{col_ref} {sql_op} ({})", phs.join(", ")))
+            return Ok(Some(FilterExpr::In {
+                column: name(),
+                values: items.iter().map(literal).collect::<Result<_, _>>()?,
+                negated: op == "_nin",
+            }));
         }
         other => {
-            let sql_op = match other {
-                "_eq" => "=",
-                "_neq" => "<>",
-                "_gt" => ">",
-                "_gte" => ">=",
-                "_lt" => "<",
-                "_lte" => "<=",
-                "_contains" => {
-                    require_postgres_json_op(inner.dialect, "_contains")?;
-                    "@>"
-                }
-                "_contained_in" => {
-                    require_postgres_json_op(inner.dialect, "_contained_in")?;
-                    "<@"
-                }
-                "_has_key" => {
-                    require_postgres_json_op(inner.dialect, "_has_key")?;
-                    "?"
-                }
-                _ => {
-                    return Err(CompileError::InvalidFilter(format!(
-                        "unknown comparison op `{other}`"
-                    )))
-                }
-            };
-            let ph = comparand(inner.dialect, value_to_bind(rhs, column_type)?, binds);
-            let cast_ph = cast_placeholder(inner.dialect, column_type, &ph);
-            Ok(format!("{col_ref} {sql_op} {cast_ph}"))
+            return Err(CompileError::InvalidFilter(format!(
+                "unknown comparison op `{other}`"
+            )))
         }
-    }
+    };
+    Ok(Some(compare(op, literal(rhs)?)))
 }
 
 /// Postgres jsonb operators are not emitted on SQLite (would confuse the driver

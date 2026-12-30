@@ -15,9 +15,10 @@ use super::binds::{operand_to_bind, value_to_bind, BindValue};
 use super::dialect::{placeholder, SqlDialect};
 use super::evidence::{
     ExtractedQueryEvidence, QueryEvidenceFieldPlan, QueryEvidenceKeyPlan, QueryEvidenceNode,
-    QueryEvidenceObjectPlan, QueryEvidencePlan, QueryEvidenceRecordPlan,
-    QUERY_EVIDENCE_HIDDEN_PREFIX,
+    QueryEvidenceObjectPlan, QueryEvidencePlan, QueryEvidenceRecordPlan, ScannedRowPlan,
+    QUERY_EVIDENCE_HIDDEN_PREFIX, QUERY_RESULT_KEY,
 };
+use super::reads::Reads;
 use super::relationship::{compile_relationship_aggregate_subquery, compile_relationship_subquery};
 use super::scan::{value_as_u64, ModelScan, ScanLink};
 use super::CompileError;
@@ -35,7 +36,16 @@ pub struct SqlPlan {
     pub(crate) evidence: QueryEvidencePlan,
     /// How commits are routed to this read row by row. `None` when only the
     /// database can tell which commits alter it.
-    pub(crate) rows: Option<RowRead>,
+    pub(crate) routed: Option<RoutedRead>,
+}
+
+/// What the routed form of a live statement is for.
+#[derive(Clone, Debug)]
+pub(crate) struct RoutedRead {
+    /// Decides from the rows the statement scanned which commits alter it.
+    pub(crate) rows: RowRead,
+    /// The query itself, without the columns and sets that show those rows.
+    pub(crate) query: Arc<SqlPlan>,
 }
 
 impl SqlPlan {
@@ -53,8 +63,9 @@ impl SqlPlan {
     }
 
     /// What makes two executions comparable snapshots of one query: the same
-    /// statement over the same binds and tables.
+    /// statement over the same binds and tables, routed or not.
     pub(crate) fn snapshot_scope(&self) -> impl serde::Serialize + '_ {
+        let query = self.routed.as_ref().map_or(self, |routed| &routed.query);
         #[derive(serde::Serialize)]
         struct QueryPlanInstance<'a> {
             domain: &'static str,
@@ -66,9 +77,9 @@ impl SqlPlan {
         QueryPlanInstance {
             domain: "distributed.graphql.query-plan-instance",
             version: 1,
-            sql: &self.sql,
-            binds: &self.binds,
-            tables: &self.tables_touched,
+            sql: &query.sql,
+            binds: &query.binds,
+            tables: &query.tables_touched,
         }
     }
 }
@@ -81,7 +92,7 @@ pub struct SelectionNode {
     pub children: Vec<SelectionNode>,
 }
 
-type RecordEvidenceProjection = (Vec<(String, String)>, Option<QueryEvidenceRecordPlan>);
+type HiddenColumns = (Vec<(String, String)>, Vec<QueryEvidenceKeyPlan>);
 
 /// Compiled GraphQL read: SQL scan or cell GET-by-pk.
 #[derive(Clone, Debug)]
@@ -356,15 +367,38 @@ pub fn compile_root(
     kind: RootKind,
     selection: &SelectionNode,
 ) -> Result<SqlPlan, CompileError> {
-    let live = matches!(kind, RootKind::Live);
-    let scan = ModelScan {
-        live,
-        ..ModelScan::open(inner, session, role, model_name)?
-    };
+    let scan = ModelScan::open(inner, session, role, model_name)?;
+    let (query, _) = compile_statement(scan, kind, selection, false)?;
+    if !matches!(kind, RootKind::Live) {
+        return Ok(query);
+    }
+    let (routed, rows) = compile_statement(scan, kind, selection, true)?;
+    Ok(match rows {
+        None => query,
+        Some(rows) => SqlPlan {
+            tables_touched: query.tables_touched.clone(),
+            routed: Some(RoutedRead {
+                rows,
+                query: Arc::new(query),
+            }),
+            ..routed
+        },
+    })
+}
+
+/// The statement for a root field. If it is `routed`, it also shows which
+/// rows it scans, and returns how commits are routed to them.
+fn compile_statement(
+    scan: ModelScan<'_>,
+    kind: RootKind,
+    selection: &SelectionNode,
+    routed: bool,
+) -> Result<(SqlPlan, Option<RowRead>), CompileError> {
+    let inner = scan.inner;
     let mut binds = Vec::new();
     let mut bytes_paths = Vec::new();
-    let mut tables = vec![scan.schema.table_name.clone()];
-    let mut identified = false;
+    let mut reads = Reads::new(inner, scan.session, routed);
+    reads.tables.push(scan.schema.table_name.clone());
     let alias = "t0";
     let root = ScanLink::default();
 
@@ -378,11 +412,10 @@ pub fn compile_root(
                 &root,
                 &mut binds,
                 &mut bytes_paths,
-                &mut tables,
+                &mut reads,
                 "",
                 0,
             )?;
-            identified = evidence.record.is_some();
             (
                 page,
                 QueryEvidenceNode::List(Box::new(QueryEvidenceNode::Object(evidence))),
@@ -392,13 +425,15 @@ pub fn compile_root(
         RootKind::ByPk => {
             // Binds are positional: the projection's (nested LIMIT/OFFSET)
             // come first in the statement text, then the key, then the WHERE.
+            let row = reads.open(scan.schema);
             let (projection, evidence, nested) = compile_object_projection(
                 scan,
+                row,
                 selection,
                 alias,
                 &mut binds,
                 &mut bytes_paths,
-                &mut tables,
+                &mut reads,
                 "",
                 0,
             )?;
@@ -419,15 +454,16 @@ pub fn compile_root(
                 key.push(format!("{alias}.\"{pk}\" = {ph}"));
             }
             let one_row = ScanLink {
-                join: String::new(),
                 on: format!("({})", key.join(" AND ")),
+                ..ScanLink::default()
             };
             let rows = scan.visible_rows(
+                row,
                 alias,
                 &one_row,
                 selection.args.get("where"),
                 &mut binds,
-                &mut tables,
+                &mut reads,
                 0,
             )?;
             (
@@ -444,7 +480,7 @@ pub fn compile_root(
                 &root,
                 &mut binds,
                 &mut bytes_paths,
-                &mut tables,
+                &mut reads,
                 "",
                 0,
             )?;
@@ -457,21 +493,29 @@ pub fn compile_root(
             max_rows: inner.max_rows,
         });
     }
-    let evidence = QueryEvidencePlan::new(selection.response_key.clone(), evidence_root)
+    let (sets, beside): (Vec<_>, Vec<_>) = reads.beside(&mut binds)?.into_iter().unzip();
+    let sql = if sets.is_empty() {
+        sql
+    } else {
+        for path in &mut bytes_paths {
+            *path = format!("{QUERY_RESULT_KEY}.{path}");
+        }
+        let result = inner.dialect.ops().nested_json(format!("({sql})"));
+        let mut members = vec![(QUERY_RESULT_KEY.to_string(), result)];
+        members.extend(sets.iter().map(|set| set.hidden_key.clone()).zip(beside));
+        format!("SELECT {}", chunked_json_object(inner.dialect, &members))
+    };
+    let evidence = QueryEvidencePlan::new(selection.response_key.clone(), evidence_root, sets)
         .map_err(CompileError::Internal)?;
-
-    // Past the first row, a row nobody holds can shift the page by leaving it;
-    // over several tables, a row can matter without being in the result.
-    let routable = live && identified && tables.len() == 1 && page_offset(&selection.args) == 0;
-
-    Ok(SqlPlan {
+    let plan = SqlPlan {
         sql: sql.into(),
         binds,
         bytes_hex_paths: bytes_paths,
-        tables_touched: tables,
+        tables_touched: std::mem::take(&mut reads.tables),
         evidence,
-        rows: routable.then(|| scan.row_read()).transpose()?,
-    })
+        routed: None,
+    };
+    Ok((plan, reads.finish()))
 }
 
 /// The most model rows one evaluation of a compiled expression can produce:
@@ -521,32 +565,38 @@ fn page_offset(args: &BTreeMap<String, Value>) -> u64 {
 
 /// One page of a scan as a JSON array: `fields` projected from the rows the
 /// privilege may read, filtered, ordered and limited by `args`.
-pub(super) fn compile_page(
-    scan: ModelScan<'_>,
+pub(super) fn compile_page<'a>(
+    scan: ModelScan<'a>,
     fields: &SelectionNode,
     args: &BTreeMap<String, Value>,
     alias: &str,
     link: &ScanLink,
     binds: &mut Vec<BindValue>,
     bytes_paths: &mut Vec<String>,
-    tables: &mut Vec<String>,
+    reads: &mut Reads<'a>,
     path_prefix: &str,
     depth: usize,
 ) -> Result<(String, QueryEvidenceObjectPlan, Rows), CompileError> {
     let dialect = scan.inner.dialect;
     let ops = dialect.ops();
     let order_sql = scan.order_by(args.get("order_by"), alias)?;
+    let page = reads.open(scan.schema);
     let (projection, evidence, nested) = compile_object_projection(
         scan,
+        page,
         fields,
         alias,
         binds,
         bytes_paths,
-        tables,
+        reads,
         path_prefix,
         depth,
     )?;
-    let rows = scan.visible_rows(alias, link, args.get("where"), binds, tables, depth)?;
+    let rows = scan.visible_rows(page, alias, link, args.get("where"), binds, reads, depth)?;
+    if page_offset(args) > 0 {
+        // A row before the page shifts it by leaving, and is not held.
+        reads.any_row_of(&scan.schema.table_name);
+    }
     let limit = scan.limit(args.get("limit"));
     binds.push(BindValue::I64(i64::try_from(limit).unwrap_or(i64::MAX)));
     let limit_ph = placeholder(dialect, binds.len());
@@ -567,14 +617,14 @@ pub(super) fn compile_page(
 }
 
 /// `{ aggregate { count } nodes { … } }` over a scan, as a JSON object.
-pub(super) fn compile_aggregate(
-    scan: ModelScan<'_>,
+pub(super) fn compile_aggregate<'a>(
+    scan: ModelScan<'a>,
     selection: &SelectionNode,
     alias: &str,
     link: &ScanLink,
     binds: &mut Vec<BindValue>,
     bytes_paths: &mut Vec<String>,
-    tables: &mut Vec<String>,
+    reads: &mut Reads<'a>,
     path_prefix: &str,
     depth: usize,
 ) -> Result<(String, QueryEvidenceNode, Rows), CompileError> {
@@ -587,6 +637,7 @@ pub(super) fn compile_aggregate(
     let dialect = scan.inner.dialect;
     let mut pairs = Vec::new();
     let mut evidence_fields = Vec::new();
+    let mut sets = Vec::new();
     let mut rows = Rows::default();
     for member in &selection.children {
         match member.field_name.as_str() {
@@ -594,23 +645,28 @@ pub(super) fn compile_aggregate(
             "aggregate" => {
                 validate_response_key(&member.response_key)?;
                 let mut metrics = Vec::new();
+                let mut counted = None;
                 for metric in &member.children {
                     match metric.field_name.as_str() {
                         "__typename" => {}
                         "count" => {
                             validate_response_key(&metric.response_key)?;
+                            let set = reads.open(scan.schema);
+                            let first = binds.len();
                             let rows = scan.visible_rows(
+                                set,
                                 alias,
                                 link,
                                 selection.args.get("where"),
                                 binds,
-                                tables,
+                                reads,
                                 depth,
                             )?;
                             metrics.push((
                                 metric.response_key.clone(),
                                 format!("(SELECT count(*) {rows})"),
                             ));
+                            counted = Some((set, rows, first..binds.len()));
                         }
                         _ => {
                             return Err(CompileError::BadRequest(
@@ -623,6 +679,17 @@ pub(super) fn compile_aggregate(
                     member.response_key.clone(),
                     chunked_json_object(dialect, &metrics),
                 ));
+                // Every count is of the same rows.
+                if let Some((set, rows, own)) = counted {
+                    if let Some((plan, set)) = reads.hidden_set(set, alias, &rows) {
+                        if matches!(dialect, SqlDialect::Sqlite) {
+                            // Its placeholders are bound by place, not by number.
+                            binds.extend_from_within(own);
+                        }
+                        pairs.push((plan.hidden_key.clone(), set));
+                        sets.push(plan);
+                    }
+                }
             }
             "nodes" => {
                 validate_response_key(&member.response_key)?;
@@ -639,7 +706,7 @@ pub(super) fn compile_aggregate(
                     link,
                     binds,
                     bytes_paths,
-                    tables,
+                    reads,
                     &nodes_path,
                     depth,
                 )?;
@@ -667,22 +734,26 @@ pub(super) fn compile_aggregate(
         chunked_json_object(dialect, &pairs),
         QueryEvidenceNode::Object(QueryEvidenceObjectPlan {
             record: None,
+            scanned: None,
+            sets,
             fields: evidence_fields,
         }),
         rows,
     ))
 }
 
-/// The JSON object for one row of `scan`: its selected columns and nested
-/// relationships, plus the hidden identity the causal evidence needs. Also
-/// returns the rows nested under that one row.
-pub(super) fn compile_object_projection(
-    scan: ModelScan<'_>,
+/// The JSON object for one row of `scan`, which `reads` knows as `row`: its
+/// selected columns and nested relationships, plus the hidden columns that the
+/// causal evidence and the live engine need. Also returns the rows nested
+/// under that one row.
+pub(super) fn compile_object_projection<'a>(
+    scan: ModelScan<'a>,
+    row: usize,
     selection: &SelectionNode,
     alias: &str,
     binds: &mut Vec<BindValue>,
     bytes_paths: &mut Vec<String>,
-    tables: &mut Vec<String>,
+    reads: &mut Reads<'a>,
     path_prefix: &str,
     depth: usize,
 ) -> Result<(String, QueryEvidenceObjectPlan, Rows), CompileError> {
@@ -690,8 +761,7 @@ pub(super) fn compile_object_projection(
     if depth > inner.max_depth {
         return Err(CompileError::TooDeep);
     }
-    let (mut pairs, record) =
-        compile_record_evidence_projection(scan, alias, bytes_paths, path_prefix)?;
+    let mut pairs = Vec::new();
     let mut evidence_fields = Vec::new();
     let mut nested = Rows::default();
     let path = |response_key: &str| {
@@ -746,12 +816,13 @@ pub(super) fn compile_object_projection(
         let (sub, evidence, rows) = if let Some(rel) = relationship(&child.field_name) {
             compile_relationship_subquery(
                 scan,
+                row,
                 alias,
                 rel,
                 child,
                 binds,
                 bytes_paths,
-                tables,
+                reads,
                 &path(&child.response_key),
                 depth + 1,
             )?
@@ -762,12 +833,13 @@ pub(super) fn compile_object_projection(
         {
             compile_relationship_aggregate_subquery(
                 scan,
+                row,
                 alias,
                 rel,
                 child,
                 binds,
                 bytes_paths,
-                tables,
+                reads,
                 &path(&child.response_key),
                 depth + 1,
             )?
@@ -790,91 +862,87 @@ pub(super) fn compile_object_projection(
         });
     }
 
+    // Embedded client models deliberately have no stable normalized identity.
+    // Do not manufacture per-record evidence that the client cannot address;
+    // table/projector dependencies still flow through `tables_touched` and
+    // produce conservative index evidence.
+    let causal = inner.protocol.is_some() && scan.has_client_normalized_identity();
+    let scanned = reads.columns(row);
+    let mut columns = Vec::new();
+    if causal {
+        columns.extend(schema.primary_key.columns.iter().map(String::as_str));
+    }
+    let recorded = columns.len();
+    for column in scanned {
+        if !columns.contains(&column.as_str()) {
+            columns.push(column);
+        }
+    }
+    let (mut hidden, keys) = hidden_columns(
+        inner.dialect,
+        schema,
+        &columns,
+        alias,
+        bytes_paths,
+        path_prefix,
+    )
+    .map_err(CompileError::Internal)?;
+    let scanned = (!scanned.is_empty()).then(|| ScannedRowPlan {
+        scan: row,
+        hidden_keys: scanned
+            .iter()
+            .filter_map(|column| keys.iter().find(|key| key.column == *column))
+            .map(|key| key.hidden_key.clone())
+            .collect(),
+    });
+    let record = causal.then(|| QueryEvidenceRecordPlan {
+        model: schema.model_name.clone(),
+        key_fields: keys[..recorded].to_vec(),
+    });
+    let mut sets = Vec::new();
+    for (set, sql) in reads.under(row) {
+        pairs.push((set.hidden_key.clone(), sql));
+        sets.push(set);
+    }
+    hidden.append(&mut pairs);
+
     Ok((
-        chunked_json_object(inner.dialect, &pairs),
+        chunked_json_object(inner.dialect, &hidden),
         QueryEvidenceObjectPlan {
             record,
+            scanned,
+            sets,
             fields: evidence_fields,
         },
         nested,
     ))
 }
 
-pub(super) fn compile_record_evidence_projection(
-    scan: ModelScan<'_>,
-    alias: &str,
-    bytes_paths: &mut Vec<String>,
-    path_prefix: &str,
-) -> Result<RecordEvidenceProjection, CompileError> {
-    let identified = if scan.inner.protocol.is_some() {
-        // Embedded client models deliberately have no stable normalized
-        // identity. Do not manufacture per-record evidence that the client
-        // cannot address; table/projector dependencies still flow through
-        // `tables_touched` and produce conservative index evidence.
-        scan.has_client_normalized_identity()
-    } else {
-        // Without the causal protocol only a live root reads the hidden
-        // identity columns; elsewhere they would be selected to be stripped.
-        scan.live && !scan.schema.primary_key.columns.is_empty()
-    };
-    if !identified {
-        return Ok((Vec::new(), None));
-    }
-    record_identity_projection(
-        scan.inner.dialect,
-        scan.schema,
-        alias,
-        bytes_paths,
-        path_prefix,
-    )
-    .map_err(CompileError::Internal)
-}
-
-/// The hidden primary-key copy that names one row in causal evidence.
-pub(super) fn record_identity_projection(
+/// Private copies of a row's columns, stripped before GraphQL sees data.
+pub(super) fn hidden_columns(
     dialect: SqlDialect,
     schema: &TableSchema,
+    columns: &[&str],
     alias: &str,
     bytes_paths: &mut Vec<String>,
     path_prefix: &str,
-) -> Result<RecordEvidenceProjection, String> {
-    let mut pairs = Vec::with_capacity(schema.primary_key.columns.len());
-    let mut key_fields = Vec::with_capacity(schema.primary_key.columns.len());
+) -> Result<HiddenColumns, String> {
+    let mut pairs = Vec::with_capacity(columns.len());
+    let mut keys = Vec::with_capacity(columns.len());
 
-    for (ordinal, column_name) in schema.primary_key.columns.iter().enumerate() {
+    for (ordinal, column_name) in columns.iter().enumerate() {
         let column = schema
             .columns
             .iter()
             .find(|column| column.column_name == *column_name)
             .ok_or_else(|| {
                 format!(
-                    "primary key column `{column_name}` missing from model `{}`",
+                    "key column `{column_name}` missing from model `{}`",
                     schema.model_name
                 )
             })?;
         let hidden_key = format!("{QUERY_EVIDENCE_HIDDEN_PREFIX}{ordinal}");
         debug_assert!(!is_valid_graphql_name(&hidden_key));
-
-        // GraphQL BigInt uses decimal strings. Casting the private identity
-        // copy avoids any JSON-number precision loss while leaving the visible
-        // field's legacy representation unchanged.
-        let expression = match (&column.column_type, dialect) {
-            (ColumnType::Integer | ColumnType::UnsignedInteger, SqlDialect::Postgres) => {
-                format!("{alias}.\"{}\"::text", column.column_name)
-            }
-            (ColumnType::Integer | ColumnType::UnsignedInteger, SqlDialect::Sqlite) => {
-                format!("CAST({alias}.\"{}\" AS TEXT)", column.column_name)
-            }
-            // PostgreSQL's MIME-style base64 encoder inserts line breaks for
-            // long values. Evidence uses canonical RFC 4648 text so the scope
-            // codec can reject ambiguous spellings without rejecting valid
-            // byte primary keys.
-            (ColumnType::Bytes, SqlDialect::Postgres) => format!(
-                "replace(encode({alias}.\"{}\", 'base64'), E'\\n', '')",
-                column.column_name
-            ),
-            _ => column_json_expr(dialect, alias, column),
-        };
         if matches!(column.column_type, ColumnType::Bytes) && matches!(dialect, SqlDialect::Sqlite)
         {
             bytes_paths.push(if path_prefix.is_empty() {
@@ -883,20 +951,40 @@ pub(super) fn record_identity_projection(
                 format!("{path_prefix}.{hidden_key}")
             });
         }
-        pairs.push((hidden_key.clone(), expression));
-        key_fields.push(QueryEvidenceKeyPlan {
+        pairs.push((hidden_key.clone(), key_expr(dialect, alias, column)));
+        keys.push(QueryEvidenceKeyPlan {
             hidden_key,
             column: column.column_name.clone(),
         });
     }
+    Ok((pairs, keys))
+}
 
-    Ok((
-        pairs,
-        Some(QueryEvidenceRecordPlan {
-            model: schema.model_name.clone(),
-            key_fields,
-        }),
-    ))
+/// A key column in the one spelling the server compares keys in.
+pub(super) fn key_expr(
+    dialect: SqlDialect,
+    alias: &str,
+    column: &crate::table::TableColumn,
+) -> String {
+    let q = format!("{alias}.\"{}\"", column.column_name);
+    match (&column.column_type, dialect) {
+        // GraphQL BigInt uses decimal strings. Casting the private copy avoids
+        // any JSON-number precision loss while leaving the visible field's
+        // legacy representation unchanged.
+        (ColumnType::Integer | ColumnType::UnsignedInteger, SqlDialect::Postgres) => {
+            format!("{q}::text")
+        }
+        (ColumnType::Integer | ColumnType::UnsignedInteger, SqlDialect::Sqlite) => {
+            format!("CAST({q} AS TEXT)")
+        }
+        // PostgreSQL's MIME-style base64 encoder inserts line breaks for long
+        // values. Evidence uses canonical RFC 4648 text so the scope codec can
+        // reject ambiguous spellings without rejecting valid byte keys.
+        (ColumnType::Bytes, SqlDialect::Postgres) => {
+            format!("replace(encode({q}, 'base64'), E'\\n', '')")
+        }
+        _ => column_json_expr(dialect, alias, column),
+    }
 }
 
 pub(super) fn column_json_expr(

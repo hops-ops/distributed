@@ -4,9 +4,10 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::graphql::compile::QueryRecordEvidence;
 use crate::graphql::{claim, col, rel};
 use crate::table::{PrimaryKey, RowKey, TableColumn, TableKind};
+
+mod scans;
 
 fn notes() -> TableSchema {
     let column = |name: &str, column_type| TableColumn {
@@ -80,18 +81,12 @@ fn change(rows: impl IntoIterator<Item = RowChange>) -> ReadModelChange {
 }
 
 /// A page of notes holding `ids`.
-fn page(ids: &[&str]) -> ExtractedQueryEvidence {
-    ExtractedQueryEvidence {
-        records: ids
-            .iter()
-            .map(|id| QueryRecordEvidence {
-                model: "Note".into(),
-                key_columns: BTreeMap::from([("id".to_string(), JsonValue::from(*id))]),
-                response_path: Vec::new(),
-            })
-            .collect(),
-        complete: true,
-    }
+fn page(ids: &[&str]) -> Vec<ScannedRow> {
+    let row = |id: &&str| ScannedRow {
+        scan: 0,
+        values: vec![JsonValue::from(*id)],
+    };
+    ids.iter().map(row).collect()
 }
 
 type Named = LiveEngine<&'static str>;
@@ -103,18 +98,46 @@ struct Reader {
 }
 
 fn reader(engine: &mut Named, policy: Option<&FilterExpr>, claims: &[(&str, &str)]) -> Reader {
-    let shape = engine.shape(&notes(), policy);
-    let claims = shape
-        .claims()
-        .iter()
-        .map(|name| {
-            let (_, value) = claims.iter().find(|(claim, _)| claim == name).unwrap();
-            value.to_string()
-        })
-        .collect();
+    let everything = FilterExpr::And(Vec::new());
+    let condition = policy.unwrap_or(&everything);
+    let scan = scan(engine, 0, &notes(), condition, Vec::new(), claims);
     Reader {
         id: engine.open(),
-        read: RowRead::new(shape, claims),
+        read: one_scan(scan),
+    }
+}
+
+/// Scan `id` of a read that brings `claims`: the rows of `schema` that meet
+/// `condition`, each link of it with its place in [`RowRead::sources`].
+fn scan<W>(
+    engine: &mut LiveEngine<W>,
+    id: usize,
+    schema: &TableSchema,
+    condition: &FilterExpr,
+    links: Vec<(Link, usize)>,
+    claims: &[(&str, &str)],
+) -> Scan {
+    let (links, sources) = links.into_iter().unzip();
+    let shape = engine.shape(schema, condition.clone(), links).unwrap();
+    // A shape lasts as long as a read of it, and most tests keep only what
+    // the read waits for.
+    std::mem::forget(Arc::clone(&shape));
+    let value = |name: &String| {
+        let (_, value) = claims.iter().find(|(claim, _)| claim == name).unwrap();
+        value.to_string()
+    };
+    Scan {
+        id,
+        claims: shape.claims().iter().map(value).collect(),
+        shape,
+        links: sources,
+    }
+}
+
+fn one_scan(scan: Scan) -> RowRead {
+    RowRead {
+        scans: vec![scan],
+        ..RowRead::default()
     }
 }
 
@@ -270,17 +293,13 @@ fn a_change_singles_reads_out_unless_it_wakes_the_whole_shape() {
 }
 
 #[test]
-fn an_incomplete_or_unspellable_result_is_not_routed_by_row() {
+fn an_unspellable_result_is_not_routed_by_row() {
     let mut engine = Named::default();
     let (alice, _) = alice_and_bob(&mut engine);
-    let incomplete = ExtractedQueryEvidence {
-        complete: false,
-        ..page(&[])
-    };
-    assert!(alice.read.hold(&incomplete).is_none());
-    let mut foreign = page(&["a1"]);
-    foreign.records[0].key_columns = BTreeMap::from([("id".into(), JsonValue::from(1))]);
-    assert!(alice.read.hold(&foreign).is_none());
+    for values in [vec![JsonValue::from(1)], vec![]] {
+        let foreign = [ScannedRow { scan: 0, values }];
+        assert!(alice.read.hold(&foreign).is_none());
+    }
 }
 
 #[test]
@@ -409,9 +428,14 @@ fn nothing_is_kept_for_reads_that_wait_or_left() {
 fn readers_of_one_policy_share_one_shape() {
     let mut engine = Named::default();
     let (alice, bob) = alice_and_bob(&mut engine);
-    assert!(Arc::ptr_eq(&alice.read.shape, &bob.read.shape));
-    let other = engine.shape(&notes(), Some(&col("owner").eq("alice")));
-    assert!(!Arc::ptr_eq(&alice.read.shape, &other));
+    let shape = |reader: &Reader| Arc::clone(&reader.read.scans[0].shape);
+    assert!(Arc::ptr_eq(&shape(&alice), &shape(&bob)));
+    let other = reader(
+        &mut engine,
+        Some(&col("org").eq(claim("x-org"))),
+        &[("x-org", "1")],
+    );
+    assert!(!Arc::ptr_eq(&shape(&alice), &shape(&other)));
 }
 
 /// Deterministic pseudo-random choices.
@@ -494,19 +518,11 @@ fn routing_never_misses_a_read_the_filter_admits() {
     for _ in 0..3_000 {
         let policy = dice.policy(3);
         let mut engine = LiveEngine::<usize>::default();
-        let shape = engine.shape(&notes(), Some(&policy));
         let reads = (0..8)
             .map(|index| {
                 let (user, org) = (format!("u{}", index % 4 + 1), format!("{}", index % 3 + 1));
-                let claims = shape
-                    .claims()
-                    .iter()
-                    .map(|name| match name.as_str() {
-                        "x-user-id" => user.clone(),
-                        _ => org.clone(),
-                    })
-                    .collect();
-                let read = RowRead::new(Arc::clone(&shape), claims);
+                let claims = [("x-user-id", user.as_str()), ("x-org", org.as_str())];
+                let read = one_scan(scan(&mut engine, 0, &notes(), &policy, Vec::new(), &claims));
                 let id = format!("n{}", dice.below(6));
                 let held = read.hold(&page(&[&id])).unwrap();
                 let open = engine.open();
@@ -524,7 +540,7 @@ fn routing_never_misses_a_read_the_filter_admits() {
                     .iter()
                     .map(|(column, value)| (column.to_string(), value.clone().into_json()))
                     .collect();
-                let claims = |claim: &ClaimRef, column_type: &ColumnType| match read
+                let claims = |claim: &ClaimRef, column_type: &ColumnType| match read.scans[0]
                     .claim(claim, column_type)?
                 {
                     BindValue::Text(value) => Some(LitValue::String(value)),

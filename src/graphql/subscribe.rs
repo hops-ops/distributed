@@ -35,6 +35,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::hash::Hash;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -53,7 +54,7 @@ use super::engine::EngineInner;
 use super::execute::{execute_plan, ProtocolEvidence, ProtocolRead};
 use super::external_roots::{ExternalKey, ExternalRead};
 use super::filter::FilterExpr;
-use super::live_engine::{HeldRows, Interest, LiveEngine, Offer, ReadId, Shape};
+use super::live_engine::{HeldRows, Interest, Link, LiveEngine, Offer, ReadId, Shape};
 use super::protocol::{ProtocolResponseAccumulator, RequestedLiveResume, TokenScope};
 use super::schema::client_error;
 use super::surface::Surface;
@@ -117,8 +118,13 @@ impl ChangeHub {
         });
     }
 
-    pub(crate) fn shape(&self, schema: &TableSchema, policy: Option<&FilterExpr>) -> Arc<Shape> {
-        lock(&self.engine).shape(schema, policy)
+    pub(crate) fn shape(
+        &self,
+        schema: &TableSchema,
+        condition: FilterExpr,
+        links: Vec<Link>,
+    ) -> Option<Arc<Shape>> {
+        lock(&self.engine).shape(schema, condition, links)
     }
 
     fn changes(&self) -> Changes {
@@ -585,6 +591,10 @@ pub(crate) struct PlanKey {
 pub(crate) struct PlanRead {
     inner: Arc<EngineInner>,
     plan: Arc<SqlPlan>,
+    /// A result showed that its rows do not decide which commits alter it.
+    /// From then on the read executes the query alone, without what routing
+    /// adds to it, and every change to its tables wakes it.
+    by_table: AtomicBool,
     /// The role surface and what its tokens are bound to, under the causal
     /// protocol.
     protocol: Option<(Arc<Surface>, Arc<TokenScope>)>,
@@ -592,8 +602,8 @@ pub(crate) struct PlanRead {
 
 impl LiveRead for PlanRead {
     type Meta = Option<ProtocolEvidence>;
-    /// The rows in the frame, when they and the row policy decide which
-    /// commits alter it.
+    /// The rows the frame was made from, when they decide which commits alter
+    /// it.
     type Held = Option<HeldRows>;
 
     async fn execute(
@@ -609,9 +619,25 @@ impl LiveRead for PlanRead {
                 accumulator: ProtocolResponseAccumulator::issuer(scope, runtime.codec.clone()),
                 live_resume: Some(resume),
             });
-        let executed = execute_plan(&self.inner, &self.inner.pool, true, &self.plan, read)
+        let plan = match &self.plan.routed {
+            Some(routed) if self.by_table.load(Ordering::Relaxed) => &routed.query,
+            _ => &self.plan,
+        };
+        let executed = execute_plan(&self.inner, &self.inner.pool, true, plan, read)
             .await
             .map_err(|error| error.client_error())?;
+        // A resumable frame also carries its projections' positions, which
+        // every commit to them moves.
+        let resumable = |evidence: &ProtocolEvidence| {
+            let live = evidence.live.as_ref();
+            live.is_some_and(|live| live.mode == super::protocol::DistributedLiveMode::Resumable)
+        };
+        let held = executed
+            .held
+            .filter(|_| !executed.protocol.as_ref().is_some_and(resumable));
+        if held.is_none() {
+            self.by_table.store(true, Ordering::Relaxed);
+        }
         let Some(evidence) = executed.protocol else {
             let frame = LiveFrame {
                 hash: response_hash(&executed.value),
@@ -619,20 +645,15 @@ impl LiveRead for PlanRead {
                 next: RequestedLiveResume::Absent,
                 meta: None,
             };
-            return Ok((frame, executed.held));
+            return Ok((frame, held));
         };
         let hash = hash_json(&(&executed.value, &evidence.snapshot, &evidence.live));
         let next = evidence
             .live
             .as_ref()
-            .filter(|live| live.mode == super::protocol::DistributedLiveMode::Resumable)
+            .filter(|_| resumable(&evidence))
             .map(|live| RequestedLiveResume::Cursors(live.cursors.clone()))
             .unwrap_or(RequestedLiveResume::Absent);
-        // A resumable frame also carries its projections' positions, which
-        // every commit to them moves.
-        let held = executed
-            .held
-            .filter(|_| matches!(next, RequestedLiveResume::Absent));
         let frame = LiveFrame {
             value: executed.value,
             hash,
@@ -643,15 +664,15 @@ impl LiveRead for PlanRead {
     }
 
     fn interest(&self, held: &Self::Held) -> Interest {
-        match (&self.plan.rows, held) {
-            (Some(rows), Some(held)) => rows.interest(held),
+        match (&self.plan.routed, held) {
+            (Some(routed), Some(held)) => routed.rows.interest(held),
             _ => Interest::tables(&self.plan.tables_touched),
         }
     }
 
     fn touched_by(&self, held: &Self::Held, change: &ReadModelChange) -> bool {
-        match (&self.plan.rows, held) {
-            (Some(rows), Some(held)) => rows.touched_by(held, change),
+        match (&self.plan.routed, held) {
+            (Some(routed), Some(held)) => routed.rows.touched_by(held, change),
             _ => names_a_table(change, &self.plan.tables_touched),
         }
     }
@@ -711,6 +732,7 @@ pub(crate) fn live_query_stream(
     let read = || PlanRead {
         inner: Arc::clone(inner),
         plan: Arc::clone(&plan),
+        by_table: AtomicBool::new(false),
         protocol: shared_protocol,
     };
     Ok(inner

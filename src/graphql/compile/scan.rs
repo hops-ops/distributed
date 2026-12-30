@@ -14,9 +14,7 @@ use crate::table::{
 };
 
 use super::super::engine::EngineInner;
-use super::super::live_engine::RowRead;
-use super::binds::claim_text;
-use super::dialect::{join_predicate_direct, join_predicate_m2m_pairs};
+use super::reads::{Linked, Reads};
 use super::CompileError;
 
 /// Ties a scan to what encloses it: an optional `JOIN` (many-to-many through
@@ -26,6 +24,35 @@ use super::CompileError;
 pub(super) struct ScanLink {
     pub(super) join: String,
     pub(super) on: String,
+    /// How a live read is told that a row meets `on`.
+    pub(super) linked: Option<Linked>,
+}
+
+/// One step along a relationship: the rows of `schema` that go with a row of
+/// the step before, or of the relationship's source.
+pub(super) struct Hop<'a> {
+    pub(super) schema: &'a TableSchema,
+    /// A column of the row before and the column of `schema` equal to it.
+    columns: Vec<(String, String)>,
+}
+
+impl Hop<'_> {
+    pub(super) fn from(&self) -> Vec<&String> {
+        self.columns.iter().map(|(from, _)| from).collect()
+    }
+
+    pub(super) fn to(&self) -> Vec<&String> {
+        self.columns.iter().map(|(_, to)| to).collect()
+    }
+
+    /// The predicate that ties a row at `alias` to the one at `before`.
+    pub(super) fn on(&self, before: &str, alias: &str) -> String {
+        self.columns
+            .iter()
+            .map(|(from, to)| format!("{alias}.\"{to}\" = {before}.\"{from}\""))
+            .collect::<Vec<_>>()
+            .join(" AND ")
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -37,9 +64,6 @@ pub(super) struct ModelScan<'a> {
     /// relationships the privilege cannot select.
     pub(super) schema: &'a TableSchema,
     pub(super) grant: &'a SurfaceModel,
-    /// The root of a live read, which needs its rows' identities to know
-    /// which commits alter it.
-    pub(super) live: bool,
 }
 
 impl<'a> ModelScan<'a> {
@@ -64,22 +88,7 @@ impl<'a> ModelScan<'a> {
             role,
             schema: &entry.schema,
             grant,
-            live: false,
         })
-    }
-
-    /// The rows of this scan as the live engine routes commits to them.
-    pub(super) fn row_read(&self) -> Result<RowRead, CompileError> {
-        let shape = self
-            .inner
-            .change_hub
-            .shape(self.schema, self.grant.row_policy.filter());
-        let claims = shape
-            .claims()
-            .iter()
-            .map(|claim| claim_text(claim, self.session).map(str::to_string))
-            .collect::<Result<_, _>>()?;
-        Ok(RowRead::new(shape, claims))
     }
 
     /// The relationship's target as this privilege may read it, or `None`
@@ -88,17 +97,19 @@ impl<'a> ModelScan<'a> {
         Self::open(self.inner, self.session, self.role, &rel.target_model).ok()
     }
 
-    /// The target scan and its link to this scan's row at `alias`.
+    /// The target scan and its link to the row of this scan at `alias`, which
+    /// `reads` knows as `scan`.
     ///
     /// The per-privilege schema never offers a relationship to an ungranted
     /// model, so reaching one here is a schema/compiler disagreement.
     pub(super) fn related(
         &self,
         rel: &RelationshipDef,
+        scan: usize,
         alias: &str,
         target_alias: &str,
         join_alias: &str,
-        tables: &mut Vec<String>,
+        reads: &mut Reads<'a>,
     ) -> Result<(ModelScan<'a>, ScanLink), CompileError> {
         let target = self.target(rel).ok_or_else(|| {
             CompileError::internal(format!(
@@ -106,17 +117,10 @@ impl<'a> ModelScan<'a> {
                 rel.field_name, rel.target_model
             ))
         })?;
-        let link = relationship_link(
-            self.inner,
-            self.schema,
-            rel,
-            target.schema,
-            alias,
-            target_alias,
-            join_alias,
-            tables,
-        )?;
-        Ok((target, link))
+        let hops = hops(self.inner, self.schema, rel)?;
+        let link = relationship_link(&hops, alias, target_alias, join_alias, &mut reads.tables);
+        let linked = reads.descend(scan, &hops, alias, join_alias)?;
+        Ok((target, ScanLink { linked, ..link }))
     }
 
     pub(super) fn allows_column(&self, column: &str) -> bool {
@@ -157,53 +161,85 @@ impl<'a> ModelScan<'a> {
     }
 }
 
-/// `source` row at `source_alias` → its `rel` rows in `target` at
-/// `target_alias`. Records every table the link reads.
-pub(super) fn relationship_link(
-    inner: &EngineInner,
+/// The steps from a `source` row to its `rel` rows: through the join table, if
+/// there is one.
+pub(super) fn hops<'a>(
+    inner: &'a EngineInner,
     source: &TableSchema,
     rel: &RelationshipDef,
-    target: &TableSchema,
+) -> Result<Vec<Hop<'a>>, CompileError> {
+    let internal = |error: crate::table::TableStoreError| CompileError::internal(error.to_string());
+    let schema = |model: &str| inner.catalog.get(model).map(|entry| &entry.schema);
+    let target = schema(&rel.target_model)
+        .ok_or_else(|| format!("rel target `{}` not in catalog", rel.target_model))?;
+    if !matches!(rel.kind, RelationshipKind::ManyToMany) {
+        let pairs = resolve_direct_join_keys(source, rel, target).map_err(internal)?;
+        let columns = pairs.into_iter().map(|pair| match rel.kind {
+            RelationshipKind::HasMany => (pair.primary_key_column, pair.foreign_key_column),
+            _ => (pair.foreign_key_column, pair.primary_key_column),
+        });
+        return Ok(vec![Hop {
+            schema: target,
+            columns: columns.collect(),
+        }]);
+    }
+    let through = rel
+        .through
+        .as_deref()
+        .ok_or_else(|| CompileError::internal("m2m missing through"))?;
+    let through = inner
+        .by_table
+        .get(through)
+        .and_then(|model| schema(model))
+        .ok_or_else(|| {
+            CompileError::internal(format!("through table `{through}` not in catalog"))
+        })?;
+    let keys = resolve_m2m_join_keys(source, rel, through, target).map_err(internal)?;
+    let to_through = keys.parent.into_iter();
+    let to_target = keys.target.into_iter();
+    Ok(vec![
+        Hop {
+            schema: through,
+            columns: to_through
+                .map(|pair| (pair.end_column, pair.through_column))
+                .collect(),
+        },
+        Hop {
+            schema: target,
+            columns: to_target
+                .map(|pair| (pair.through_column, pair.end_column))
+                .collect(),
+        },
+    ])
+}
+
+/// The rows a relationship leads to from the row at `source_alias`, scanned
+/// at `target_alias`. Records every table the link reads.
+pub(super) fn relationship_link(
+    hops: &[Hop<'_>],
     source_alias: &str,
     target_alias: &str,
     join_alias: &str,
     tables: &mut Vec<String>,
-) -> Result<ScanLink, CompileError> {
-    tables.push(target.table_name.clone());
-    match rel.kind {
-        RelationshipKind::HasMany | RelationshipKind::BelongsTo => {
-            let pairs = resolve_direct_join_keys(source, rel, target)
-                .map_err(|error| CompileError::internal(error.to_string()))?;
-            Ok(ScanLink {
-                join: String::new(),
-                on: join_predicate_direct(rel.kind.clone(), source_alias, target_alias, &pairs)
-                    .map_err(CompileError::Internal)?,
-            })
-        }
-        RelationshipKind::ManyToMany => {
-            let through = rel
-                .through
-                .as_deref()
-                .ok_or_else(|| CompileError::internal("m2m missing through"))?;
-            let through_schema = inner
-                .by_table
-                .get(through)
-                .and_then(|model| inner.catalog.get(model))
-                .map(|entry| &entry.schema)
-                .ok_or_else(|| {
-                    CompileError::internal(format!("through table `{through}` not in catalog"))
-                })?;
-            let keys = resolve_m2m_join_keys(source, rel, through_schema, target)
-                .map_err(|error| CompileError::internal(error.to_string()))?;
-            tables.push(through.to_string());
-            let on_target = join_predicate_m2m_pairs(join_alias, target_alias, &keys.target)
-                .map_err(CompileError::Internal)?;
-            Ok(ScanLink {
-                join: format!(" JOIN \"{through}\" {join_alias} ON {on_target}"),
-                on: join_predicate_m2m_pairs(join_alias, source_alias, &keys.parent)
-                    .map_err(CompileError::Internal)?,
-            })
-        }
+) -> ScanLink {
+    tables.extend(hops.iter().rev().map(|hop| hop.schema.table_name.clone()));
+    match hops {
+        [through, target] => ScanLink {
+            join: format!(
+                " JOIN \"{}\" {join_alias} ON {}",
+                through.schema.table_name,
+                target.on(join_alias, target_alias)
+            ),
+            on: through.on(source_alias, join_alias),
+            linked: None,
+        },
+        direct => ScanLink {
+            on: direct
+                .iter()
+                .map(|hop| hop.on(source_alias, target_alias))
+                .collect(),
+            ..ScanLink::default()
+        },
     }
 }
 
@@ -288,6 +324,64 @@ pub(super) fn compile_order_by(
         Ok(String::new())
     } else {
         Ok(format!("ORDER BY {}", parts.join(", ")))
+    }
+}
+
+#[cfg(test)]
+mod hop_tests {
+    use super::*;
+    use crate::table::{PrimaryKey, TableKind};
+
+    fn hop<'a>(schema: &'a TableSchema, columns: &[(&str, &str)]) -> Hop<'a> {
+        let pair = |(from, to): &(&str, &str)| (from.to_string(), to.to_string());
+        Hop {
+            schema,
+            columns: columns.iter().map(pair).collect(),
+        }
+    }
+
+    fn table(name: &str) -> TableSchema {
+        TableSchema {
+            model_name: name.into(),
+            table_name: name.into(),
+            columns: Vec::new(),
+            primary_key: PrimaryKey::new(["id"]),
+            version_column: None,
+            indexes: Vec::new(),
+            relationships: Vec::new(),
+            kind: TableKind::ReadModel,
+        }
+    }
+
+    #[test]
+    fn a_direct_link_equates_every_key_pair() {
+        let files = table("files");
+        let hops = [hop(
+            &files,
+            &[("workspace", "workspace_id"), ("path", "path")],
+        )];
+        let mut tables = Vec::new();
+        let link = relationship_link(&hops, "t0", "t1", "j1", &mut tables);
+        assert_eq!(link.join, "");
+        assert_eq!(
+            link.on,
+            r#"t1."workspace_id" = t0."workspace" AND t1."path" = t0."path""#
+        );
+        assert_eq!(tables, ["files"]);
+    }
+
+    #[test]
+    fn a_many_to_many_link_joins_through_its_table() {
+        let (tagged, tags) = (table("tagged"), table("tags"));
+        let hops = [
+            hop(&tagged, &[("id", "post_id")]),
+            hop(&tags, &[("tag_id", "id")]),
+        ];
+        let mut tables = Vec::new();
+        let link = relationship_link(&hops, "t0", "t1", "j1", &mut tables);
+        assert_eq!(link.join, r#" JOIN "tagged" j1 ON t1."id" = j1."tag_id""#);
+        assert_eq!(link.on, r#"j1."post_id" = t0."id""#);
+        assert_eq!(tables, ["tags", "tagged"]);
     }
 }
 

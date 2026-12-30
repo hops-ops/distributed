@@ -4,20 +4,12 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use crate::graphql::compile::ExtractedQueryEvidence;
-use crate::graphql::live_engine::RowRead;
+use crate::graphql::live_engine::{RowRead, Scan};
 
 /// An empty page of `live_notes` under a policy; it counts its executions.
 struct Page {
     read: RowRead,
     executions: Arc<AtomicUsize>,
-}
-
-fn nothing() -> ExtractedQueryEvidence {
-    ExtractedQueryEvidence {
-        records: Vec::new(),
-        complete: true,
-    }
 }
 
 impl LiveRead for Page {
@@ -32,7 +24,7 @@ impl LiveRead for Page {
             next: RequestedLiveResume::Absent,
             meta: (),
         };
-        Ok((frame, self.read.hold(&nothing()).unwrap()))
+        Ok((frame, self.read.hold(&[]).unwrap()))
     }
 
     fn touched_by(&self, held: &HeldRows, change: &ReadModelChange) -> bool {
@@ -53,10 +45,20 @@ async fn executions(policy: Option<FilterExpr>, change: ReadModelChange) -> usiz
     let executions = Arc::new(AtomicUsize::new(0));
     let mut streams = Vec::new();
     for org in 1..=READS {
-        let shape = hub.shape(LiveNotes::schema(), policy.as_ref());
-        let claims = shape.claims().iter().map(|_| org.to_string()).collect();
+        let condition = policy.clone().unwrap_or(FilterExpr::And(Vec::new()));
+        let shape = hub.shape(LiveNotes::schema(), condition, Vec::new());
+        let shape = shape.unwrap();
+        let scan = Scan {
+            id: 0,
+            claims: shape.claims().iter().map(|_| org.to_string()).collect(),
+            shape,
+            links: Vec::new(),
+        };
         let page = Page {
-            read: RowRead::new(shape, claims),
+            read: RowRead {
+                scans: vec![scan],
+                ..RowRead::default()
+            },
             executions: Arc::clone(&executions),
         };
         let resume = RequestedLiveResume::Absent;

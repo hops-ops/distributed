@@ -35,6 +35,7 @@ struct LiveNotes {
 
 const TABLE: &str = "live_notes";
 
+mod forms;
 mod pace;
 mod race;
 mod wide;
