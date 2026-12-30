@@ -19,14 +19,17 @@ pub use catalog::ReadModelCatalog;
 pub use distributed_macros::JsonType;
 pub use error::TableStoreError;
 pub use json_type::{JsonField, JsonShape, JsonType};
+#[cfg(test)]
+pub(crate) use metadata::tests::sample_values;
 pub use metadata::{
     ColumnType, ForeignKey, PrimaryKey, RelationshipDef, RelationshipKind, RowKey, RowValue,
     RowValues, TableColumn, TableIndex, TableKind, TableSchema, DEFAULT_TABLE_VERSION_COLUMN,
 };
 pub(crate) use mutation::{
-    belongs_to_join_columns, column_name_for, has_many_join_columns, key_fingerprint, key_from_row,
-    sort_writes, validate_delete_mutation, validate_expected_version, validate_key,
-    validate_patch_mutation, validate_row_mutation, validate_row_values, WritePosition,
+    belongs_to_join_columns, column_name_for, conform_delete_mutation, conform_key,
+    conform_patch_mutation, conform_row_mutation, conform_row_values, conform_value,
+    has_many_join_columns, key_fingerprint, key_from_row, sort_writes, validate_expected_version,
+    WritePosition,
 };
 pub use mutation::{
     DeleteTableRowMutation, ExpectedVersion, PatchMode, PatchTableRowMutation, RowPatch,

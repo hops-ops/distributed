@@ -289,14 +289,14 @@ where
     {
         async move {
             batch.validate()?;
-            let write_plan = TableWritePlan::new(
+            let mut write_plan = TableWritePlan::new(
                 batch
                     .mutations
                     .iter()
                     .map(|mutation| mutation.mutation.clone())
                     .collect(),
             );
-            write_plan.validate()?;
+            write_plan.conform()?;
 
             let topology = batch.input.topology.clone();
             let partition = batch.input.partition.clone();

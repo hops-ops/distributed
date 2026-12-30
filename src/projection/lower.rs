@@ -25,7 +25,7 @@ use crate::read_model::{ReadModelWritePlanBuilder, RelationalReadModel};
 #[cfg(any(feature = "graphql", test))]
 use crate::table::PatchTableRowMutation;
 use crate::table::{
-    sort_writes, validate_key, validate_row_values, DeleteTableRowMutation, TableMutation,
+    conform_key, conform_row_values, sort_writes, DeleteTableRowMutation, TableMutation,
     TableRowMutation, WritePosition,
 };
 use crate::table::{
@@ -932,7 +932,6 @@ where
     validate_target::<M>(mutation)?;
     let schema = ReadModelWritePlanBuilder::projection_validated_schema::<M>()?;
     let key = resolved_key::<M>(mutation.key())?;
-    validate_key(schema, &key)?;
     let values = match mutation.kind() {
         MutationKind::Insert | MutationKind::Upsert | MutationKind::Recreate => {
             resolved_full_row::<M>(mutation.fields())?
@@ -1003,7 +1002,6 @@ where
                 &parent_row,
                 &mut values,
             )?;
-            validate_key(schema, &key)?;
             Ok(LoweredRecord {
                 schema,
                 key,
@@ -1012,7 +1010,6 @@ where
         }
         MutationKind::Delete => {
             let key = resolved_key::<R::Target>(mutation.key())?;
-            validate_key(schema, &key)?;
             Ok(LoweredRecord {
                 schema,
                 key,
@@ -1312,6 +1309,7 @@ where
             projection_value_to_row(field.value(), &column.column_type)?,
         );
     }
+    conform_key(schema, &mut result)?;
     Ok(result)
 }
 
@@ -1321,10 +1319,10 @@ fn resolved_full_row<M>(
 where
     M: ProjectionReadModelMetadata,
 {
-    let row = resolved_values::<M>(fields, false)?;
-    validate_row_values(
+    let mut row = resolved_values::<M>(fields, false)?;
+    conform_row_values(
         ReadModelWritePlanBuilder::projection_validated_schema::<M>()?,
-        &row,
+        &mut row,
         true,
     )?;
     Ok(row)
@@ -1337,7 +1335,7 @@ where
     M: ProjectionReadModelMetadata,
 {
     let schema = ReadModelWritePlanBuilder::projection_validated_schema::<M>()?;
-    let patch = resolved_values::<M>(fields, true)?;
+    let mut patch = resolved_values::<M>(fields, true)?;
     if patch.is_empty() {
         return Err(TableStoreError::Metadata(format!(
             "model `{}` patch must set at least one column",
@@ -1345,7 +1343,7 @@ where
         ))
         .into());
     }
-    validate_row_values(schema, &patch, false)?;
+    conform_row_values(schema, &mut patch, false)?;
     Ok(patch)
 }
 
@@ -1431,7 +1429,7 @@ where
         }
         candidate.insert(column, value.clone());
     }
-    validate_row_values(schema, &candidate, true)?;
+    conform_row_values(schema, &mut candidate, true)?;
     Ok(())
 }
 
@@ -1455,11 +1453,7 @@ fn projection_value_to_row(
             .map_err(|_| invalid()),
         (ColumnType::UnsignedInteger, ProjectionValueRef::U64(value)) => value
             .parse::<u64>()
-            .map(|value| {
-                i64::try_from(value)
-                    .map(RowValue::I64)
-                    .unwrap_or_else(|_| RowValue::U64(value))
-            })
+            .map(RowValue::U64)
             .map_err(|_| invalid()),
         (ColumnType::Float, ProjectionValueRef::F64(value)) => value
             .parse::<f64>()
@@ -1568,16 +1562,10 @@ mod tests {
                 RowValue::I64(-7),
             ),
             (
-                "unsigned within i64",
+                "unsigned",
                 ProjectionValue::unsigned(7),
                 ColumnType::UnsignedInteger,
-                RowValue::I64(7),
-            ),
-            (
-                "unsigned above i64",
-                ProjectionValue::unsigned(u64::MAX),
-                ColumnType::UnsignedInteger,
-                RowValue::U64(u64::MAX),
+                RowValue::U64(7),
             ),
             (
                 "float",

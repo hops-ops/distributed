@@ -7,7 +7,8 @@ use crate::projection::lower::LoweredProjectionPlan;
 use crate::projection::{MutationKind, ResolvedProjectionValue};
 use crate::read_model::RelationalReadModel;
 use crate::table::{
-    RowKey, RowValue, RowValues, RowWriteMode, TableMutation, TableStoreError, TableWritePlan,
+    conform_key, conform_row_values, RowKey, RowValue, RowValues, RowWriteMode, TableMutation,
+    TableStoreError, TableWritePlan,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,32 +105,29 @@ impl ProjectionCommitProof {
     where
         M: RelationalReadModel + 'static,
     {
-        let schema = M::schema();
-        schema.validate()?;
-        let key = model.primary_key()?;
-        let row = model.to_row()?;
-        Ok(Self {
-            model_type_id: TypeId::of::<M>(),
-            model_name: schema.model_name.clone(),
-            table_name: schema.table_name.clone(),
-            key_fingerprint: fingerprint_key(&key),
-            row_fingerprint: fingerprint_row(&row),
-        })
+        Self::for_materialized(
+            TypeId::of::<M>(),
+            M::schema(),
+            model.primary_key()?,
+            model.to_row()?,
+        )
     }
 
     pub(crate) fn for_materialized(
         model_type_id: TypeId,
         schema: &'static crate::table::TableSchema,
-        key: &RowKey,
-        row: &RowValues,
+        mut key: RowKey,
+        mut row: RowValues,
     ) -> Result<Self, TableStoreError> {
         schema.validate()?;
+        conform_key(schema, &mut key)?;
+        conform_row_values(schema, &mut row, true)?;
         Ok(Self {
             model_type_id,
             model_name: schema.model_name.clone(),
             table_name: schema.table_name.clone(),
-            key_fingerprint: fingerprint_key(key),
-            row_fingerprint: fingerprint_row(row),
+            key_fingerprint: fingerprint_key(&key),
+            row_fingerprint: fingerprint_row(&row),
         })
     }
 
@@ -211,7 +209,7 @@ impl ProjectionCommitProof {
         if plans[plan_index].mutations.is_empty() {
             plans.remove(plan_index);
         } else {
-            plans[plan_index].validate().map_err(|_| {
+            plans[plan_index].conform().map_err(|_| {
                 CommandCommitProofError::ProjectionWriteConflict {
                     model: self.model_name.clone(),
                 }
@@ -286,9 +284,9 @@ pub(crate) fn validate_resolved_direct_plan(
     }
     // The direct path commits one unfenced full-row upsert; the protocol
     // record revision, not a row version, fences it.
-    let mutation = record.clone().upsert();
+    let mut mutation = record.clone().upsert();
     mutation
-        .validate()
+        .conform()
         .map_err(|error| direct_plan_error(error.to_string()))?;
     Ok(mutation)
 }

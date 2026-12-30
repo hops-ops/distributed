@@ -141,14 +141,14 @@ where
     for<'r> &'r str: sqlx::ColumnIndex<DB::Row>,
 {
     batch.validate()?;
-    let write_plan = TableWritePlan::new(
+    let mut write_plan = TableWritePlan::new(
         batch
             .mutations
             .iter()
             .map(|mutation| mutation.mutation.clone())
             .collect(),
     );
-    write_plan.validate()?;
+    write_plan.conform()?;
     SqlxRepository::<DB>::verify_registered_topology_in_tx(tx, verified, &batch.topology).await?;
     let mut state = lock_partition_in_tx(tx, &batch.topology, &batch.partition).await?;
     if let Some(failure_id) = &state.stopped_failure_id {
@@ -455,7 +455,7 @@ where
             aliased.column_name = format!("ps_row_{index}");
             values.insert(column.column_name.clone(), DB::row_value(first, &aliased)?);
         }
-        validate_row_values(schema, &values, true)?;
+        conform_row_values(schema, &mut values, true)?;
         validate_values_match_key(schema, &request.key, &values)?;
         Some(values)
     } else {
