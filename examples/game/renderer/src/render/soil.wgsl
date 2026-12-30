@@ -623,7 +623,10 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let clay=mix(vec3(.163,.072,.038),vec3(.37,.203,.106),.48+.42*clouds);
         let flint=mix(vec3(.073,.056,.043),vec3(.46,.41,.32),smoothstep(.77,.92,grit));
         let gravel=mix(vec3(.197,.159,.123),flint,.12+.15*chips);
-        let overhang=smoothstep(.25,.76,-s.local_normal.y);
+        // Vertical steps inside the roof expose the same rock as the
+        // underside. A step on the road or at the portal still gets sky.
+        let cover=clamp(-s.uv2.y-1.,0.,1.);
+        let overhang=cover*(1.-smoothstep(.02,.22,s.local_normal.y));
         var face=mix(dark,clay,smoothstep(.095,.235,section));
         face=mix(face,gravel,smoothstep(.64,1.21,section));
         // Beds run through the whole cut. A three-dimensional fracture
@@ -655,8 +658,7 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let side_n=select(vec3(chips_n,0.),vec3(0.,chips_n.y, -chips_n.x),along_z);
         cut_relief=vec4(select(vec3(chips_n.x,0.,-chips_n.y),side_n,wall),margin);
         face=mix(face,face*vec3(.65,.83,.97),overhang);
-        let sheltered=max(overhang,clamp(-s.uv2.y-1.,0.,1.));
-        let cavity=mix(1.,.81,smoothstep(.16,1.62,cut))*mix(1.,.57,sheltered);
+        let cavity=mix(1.,.81,smoothstep(.16,1.62,cut))*mix(1.,.57,cover);
         // A sealed crater can be damp from rain without being a riverbed.
         let damp=mix(wet,rain_soaked,smoothstep(.0,.36,-s.uv2.y));
         let grain_light=clamp(1.+detail*(mix(grains,grit,.37)-.85)*1.7,.68,1.24);

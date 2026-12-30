@@ -47,7 +47,7 @@ fn shade(s:VertexOut,base:vec4f)->vec4f {
         let seam=smoothstep(.83,.98,sin(24.*band+cloud));
         let clay=mix(vec3f(.09,.043,.018),vec3f(.222,.121,.067),smoothstep(.12,.25,band));
         let rock=mix(vec3f(.123,.101,.079),vec3f(.251,.217,.173),.5+cloud*.67);
-        let shelter=max(smoothstep(.22,.86,-up),clamp(-s.uv2.y-1.,0.,1.));
+        let shelter=clamp(-s.uv2.y-1.,0.,1.);
         let stone=mix(clay,rock,max(shelter,smoothstep(.58,1.19,band)));
         color=mix(color,stone*(1.-.19*seam)*(1.-.47*shelter),smoothstep(0.,.10,cut));
     }

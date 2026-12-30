@@ -6650,7 +6650,8 @@ fn mesh_from_terrain(
         if let Some((colors, turf)) = &mut surface {
             let start = 4 * vertex.source;
             colors.extend_from_within(start..start + 4);
-            turf.extend([-vertex.depth, -1.]);
+            // Use the same dry and fully covered values as the tunnel bed.
+            turf.extend([-vertex.depth, if vertex.sheltered { -2. } else { -1. }]);
         }
         if let Some(colors) = &mut grid_colors {
             let t = (vertex.depth * 2.).min(1.);

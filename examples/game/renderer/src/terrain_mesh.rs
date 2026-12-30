@@ -85,6 +85,8 @@ pub(crate) fn visible_terrain(terrain: &RoomTerrain) -> TerrainMesh {
 pub(crate) struct RoofVertex {
     pub source: usize,
     pub depth: f32,
+    /// The underside includes vertical risers between adjacent ceilings.
+    pub sheltered: bool,
 }
 
 /// Diffuse light reaching the lower surface through a broken roof.
@@ -125,7 +127,7 @@ impl TerrainMesh {
         for (&[u, v], r) in &lookup {
             let [x, z] = r.corner;
             let (l, h) = (r.base, r.top);
-            let mut face = |normal: [f32; 3], corners: [[f32; 3]; 4]| {
+            let mut face = |normal: [f32; 3], corners: [[f32; 3]; 4], sheltered: bool| {
                 let first = (self.positions.len() / 3) as u32;
                 for p @ [a, height, b] in corners {
                     let [i, j] = index([a, b]);
@@ -135,7 +137,11 @@ impl TerrainMesh {
                     } else {
                         (r.depth + h - height).max(0.1)
                     };
-                    extra.push(RoofVertex { source, depth });
+                    extra.push(RoofVertex {
+                        source,
+                        depth,
+                        sheltered,
+                    });
                     self.positions.extend(p);
                     self.normals.extend(normal);
                     self.uvs.extend_from_within(2 * source..2 * source + 2);
@@ -145,29 +151,32 @@ impl TerrainMesh {
             face(
                 [0., 1., 0.],
                 [[x, h, z], [x, h, z + C], [x + C, h, z + C], [x + C, h, z]],
+                false,
             );
             face(
                 [0., -1., 0.],
                 [[x, l, z], [x + C, l, z], [x + C, l, z + C], [x, l, z + C]],
+                true,
             );
             for (du, dv) in [(1, 0), (0, -1), (-1, 0), (0, 1)] {
                 let (nx, nz) = (du as f32, dv as f32);
                 let a = x + 0.5 * C * (1. + nx - nz);
                 let b = z + 0.5 * C * (1. + nz + nx);
                 let (c, d) = (a + nz * C, b - nx * C);
-                let mut edge = |low: f32, high: f32| {
+                let mut edge = |low: f32, high: f32, sheltered: bool| {
                     if high > low + 0.0001 {
                         face(
                             [nx, 0., nz],
                             [[a, low, b], [c, low, d], [c, high, d], [a, high, b]],
+                            sheltered,
                         );
                     }
                 };
                 if let Some(other) = lookup.get(&[u + du, v + dv]) {
-                    edge(l, h.min(other.base));
-                    edge(l.max(other.top), h);
+                    edge(l, h.min(other.base), other.base < h);
+                    edge(l.max(other.top), h, false);
                 } else {
-                    edge(l, h);
+                    edge(l, h, false);
                 }
             }
         }
@@ -209,6 +218,8 @@ mod tests {
         assert!(extra.iter().all(|v| v.source < offset));
         assert!(extra.iter().any(|v| v.depth == 0.));
         assert!(extra.iter().any(|v| v.depth == 0.6));
+        // Only the two ceilings and the step between them are sheltered.
+        assert_eq!(extra.iter().filter(|v| v.sheltered).count(), 3 * 4);
         assert_eq!(mesh.positions.len(), mesh.normals.len());
         assert_eq!(mesh.uvs.len(), (offset + extra.len()) * 2);
         let pos = mesh.positions.as_chunks::<3>().0;
@@ -222,6 +233,7 @@ mod tests {
             assert!(n[0] * (y * w - z * v) + n[1] * (z * u - x * w) + n[2] * (x * v - y * u) > 0.);
             if [a, b, c].into_iter().all(|p| p[0] == 0.5) {
                 assert!([a, b, c].into_iter().all(|p| (-0.6..=-0.4).contains(&p[1])));
+                assert!(tri.iter().all(|&i| extra[i as usize - offset].sheltered));
                 inside += 1;
             }
         }
