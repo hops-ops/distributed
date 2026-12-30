@@ -123,6 +123,7 @@ export function wardrobe({ pit, catalog, preview, signal, blocked, start }: Opti
 					<option value="0">Studio</option>
 					<option value="1">Sunset</option>
 					<option value="2">Moonlight</option>
+					<option value="3">Portrait</option>
 				</select>
 				<select aria-label="Preview condition" name="sample" title="Preview only. Your actual condition is saved during play.">
 					<option value="0">As worn</option>

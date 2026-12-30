@@ -5,7 +5,7 @@
 // outfit is a preset of the wardrobe, with slots and features changed after a
 // plus ("Everyday+coat=4+cut=7+beard=1"); cut is one of the haircuts of
 // collection.json; body 0 is Kael and 1 Lyra; zoom runs from 0, the whole
-// figure, to 1, the face; light is one of the room's three (0, 1, 2).
+// figure, to 1, the face; light is one of the room's four (0 to 3).
 // The room refines what holds still: STILL draws are added to each shot, 80 for the
 // finished picture unless said otherwise, 0 for what a player sees while turning it.
 // A swing (action 1 to 3) is a matter of its frames, and never holds still.

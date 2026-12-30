@@ -386,7 +386,7 @@ animation and equipment rules. Other players see changes only after a
 confirmed save. The world keeps running during a fitting.
 
 Use the two menus above the character to inspect a fit in **Studio**,
-**Sunset** or **Moonlight**. **As worn** shows the live body and the
+**Sunset**, **Moonlight** or **Portrait**. **As worn** shows the live body and the
 condition of pieces still equipped. A replacement appears clean until the
 room confirms it. **Clean**, **Rain**, **Battle wear** and **Ash** show
 temporary samples. Closing the dialog resets the menus. These samples
@@ -395,15 +395,17 @@ cannot change saved wear, health, rewards or the room's weather.
 ### The fitting room's light and camera
 
 The creator is a photo studio, and the numbers are those of one. Each of its
-three lights ([`SETUPS`](../src/render/fitting.rs)) is a key lamp and a rim lamp
+four lights ([`SETUPS`](../src/render/fitting.rs)) is a key lamp and a rim lamp
 with a place and a size in metres, and what the room gives back from above and
 below. The places are from the face, so that everyone has the same light, tall or
 small. **Studio** is a softbox of 90 × 120 cm at 2.1 m, 25° above the eyes and 42°
 aside, a strip of 30 × 120 cm behind the shoulder and grey paper; **Sunset** the
 low sun through a square metre of silk; **Moonlight** a cold lamp behind 160 cm of
-cloth and a warm bulb. A key much higher than that is behind the upper lid for an
-eye, which then has no glint, and leaves the sockets dark: look at Kael's eyes
-after you move one.
+cloth and a warm bulb. **Portrait** is a softbox of 80 × 120 cm at 1.6 m, 25° above
+the eyes and 40° aside, in a dark room: one cheek gets four to five times the light
+of the other, and the same paper is nearly black. A key much higher than that is
+behind the upper lid for an eye, which then has no glint, and leaves the sockets
+dark: look at Kael's eyes after you move one.
 
 - **Shadows** are as soft as the lamp is wide: sharp where a collar meets the
   neck, wide where an arm hangs away from the body. `seen` in
