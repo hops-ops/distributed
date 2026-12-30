@@ -79,6 +79,7 @@ pub(super) fn veil(
 pub(super) struct Wood {
     /// For the geometry of `trees::tree` under `spray_uv`.
     pub tree: Arc<Material>,
+    pub compact: bool,
     /// The mist, and what floats in it.
     pub(super) air: [Object3D; 2],
     /// The rooms around the hero's that are part of a wood, as `wooded` in
@@ -105,20 +106,26 @@ impl Wood {
                 include_str!("wood/tree.wgsl")
             )
         };
+        // Share the exact wind and cutout functions with the depth pass.
+        let leaves = [
+            include_str!("leaf.wgsl"),
+            include_str!("wood/bough.wgsl"),
+            if software {
+                include_str!("compact/spray.wgsl")
+            } else {
+                include_str!("wood/spray.wgsl")
+            },
+        ]
+        .join("\n");
         let source = [
             include_str!("climate.wgsl"),
             include_str!("sight.wgsl"),
-            include_str!("leaf.wgsl"),
-            include_str!("wood/spray.wgsl"),
+            &leaves,
             distributed_game_three::gpu::SHADOW_PAYLOAD_WGSL,
             lighting,
         ]
         .join("\n");
-        let cut = concat!(
-            include_str!("leaf.wgsl"),
-            include_str!("wood/spray.wgsl"),
-            include_str!("wood/shadow.wgsl")
-        );
+        let cut = [leaves.as_str(), include_str!("wood/shadow.wgsl")].join("\n");
         let inputs = [climate];
         let (looks, mist, motes) = futures_util::try_join!(
             async {
@@ -135,7 +142,7 @@ impl Wood {
                         &inputs,
                         &[],
                     ),
-                    ShadowProgram::new(gpu.renderer(), cut),
+                    ShadowProgram::new(gpu.renderer(), &cut),
                 )
                 .map_err(|e| e.to_string())
             },
@@ -163,6 +170,7 @@ impl Wood {
             ];
             Ok(Self {
                 tree: Arc::new(Material::Standard(mat)),
+                compact: software,
                 air,
                 near: [0.; 4],
             })
