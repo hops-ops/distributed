@@ -1041,6 +1041,21 @@ impl PitRenderer {
         }
     }
 
+    /// Preserve the original CSS size and density across replay devices.
+    /// Cap playback targets even when the take has no frame pixel limit.
+    #[wasm_bindgen(js_name = setRecordedDisplay)]
+    pub fn set_recorded_display(&self, width: u32, height: u32, density: f64) {
+        let [w, h] = [width, height].map(|n| n.clamp(1, 16_384));
+        let scale = density
+            .max(f64::EPSILON)
+            .min(4096. / f64::from(w.max(h)))
+            .min((8_294_400. / f64::from(w * h)).sqrt());
+        self.inner
+            .borrow_mut()
+            .gpu
+            .set_display_override(Some(([w, h], scale)));
+    }
+
     /// The wide sun map always remains available in habitats. Drop only
     /// the extra close-up pass when the browser cannot sustain both.
     #[wasm_bindgen(js_name = setDetailShadows)]

@@ -89,11 +89,11 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 			await page.locator('.render-inspector summary').click();
 		}
 		// Change the aspect ratio and wait for a submitted frame. The
-		// replay should use that size even in a differently sized tab.
-		await page.setViewportSize({ width: 920, height: 560 });
+		// replay must keep odd dimensions even on a different display density.
+		await page.setViewportSize({ width: 919, height: 561 });
 		await page.waitForFunction(() => {
 			const frames = window.mobpit.recording().frames;
-			return frames.some(frame => frame.size?.[0] === 920 && frame.size?.[1] === 560);
+			return frames.some(frame => frame.size?.[0] === 919 && frame.size?.[1] === 561);
 		});
 		await page.locator('.render-inspector button').evaluate(button => {
 			button.addEventListener('click', () => {
@@ -111,7 +111,7 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		await page.close();
 
 		// A new browser context has no page state, cookies or local credentials.
-		const player = await h.browser.newPage({ viewport: { width: 1280, height: 820 } });
+		const player = await h.browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 });
 		player.setDefaultTimeout(210_000);
 		player.on('pageerror', error => errors.push(error.message));
 		player.on('request', request => {
@@ -121,8 +121,25 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		player.on('websocket', socket => {
 			if (!socket.url().includes('?token=')) errors.push(new URL(socket.url()).pathname);
 		});
+		// Exercise back navigation after the first configure but before
+		// mount resolves. The abandoned device must retire before playback.
+		await player.addInitScript(() => {
+			const original = GPUCanvasContext.prototype.configure;
+			GPUCanvasContext.prototype.configure = function (descriptor) {
+				original.call(this, descriptor);
+				if (this.canvas.id !== 'stage') return;
+				GPUCanvasContext.prototype.configure = original;
+				void descriptor.device.lost.then(loss => { window.firstDeviceLoss = loss.reason; });
+				queueMicrotask(() => {
+					for (const type of ['pagehide', 'pageshow']) {
+						window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
+					}
+				});
+			};
+		});
 		await player.goto(h.url + '/mobpit/replay/?scene=doorway&paused');
 		await ready(player, 1);
+		await player.waitForFunction(() => window.firstDeviceLoss === 'destroyed');
 		await player.locator('#file').setInputFiles({ name: 'play.view.json', mimeType: 'application/json', buffer: data });
 		await ready(player, 1);
 		assert.equal(await player.locator('#scene').inputValue(), '');

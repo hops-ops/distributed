@@ -14,6 +14,7 @@ interface View extends InstrumentedView {
 	aimPitch(): number;
 	setAvatars(kael: Uint8Array, lyra: Uint8Array): void;
 	restoreCamera(sample: Float64Array): void;
+	setRecordedDisplay?(width: number, height: number, density: number): void;
 	readback(): Promise<Uint8Array>;
 	free(): void;
 }
@@ -39,11 +40,14 @@ const toggle = el<HTMLButtonElement>('play');
 const save = el<HTMLButtonElement>('save');
 const progress = document.querySelector('progress')!;
 const params = new URLSearchParams(location.search);
+// Auto follows a live recording's choices, including an explicitly fixed tier.
+if (params.get('quality') === 'auto') params.delete('quality');
 const benchmark = params.get('benchmark') === '1';
 const draws: { at: number; cpu: number }[] = [];
 let mountStart = 0;
 let startup: { mountMs: number; firstSubmitMs?: number } | undefined;
 let view: View | undefined;
+let mounting: Promise<View> | undefined;
 let device: GPUDevice | undefined;
 let pacing: FramePacing | undefined;
 let profiler: GpuPassProfiler | undefined;
@@ -70,6 +74,9 @@ function fit() {
 new ResizeObserver(fit).observe(el('monitor'));
 
 function resize([width, height, scale]: number[]) {
+	// CSS can round a logical pixel. Reproduce the original drawing buffer
+	// in Rust independently of the density of this browser or monitor.
+	view?.setRecordedDisplay?.(width, height, scale);
 	const density = Math.min(scale, 4096 / Math.max(width, height),
 		Math.sqrt(8_294_400 / (width * height))) / devicePixelRatio;
 	canvas.style.width = Math.max(1, Math.round(width * density)) + 'px';
@@ -101,7 +108,7 @@ function release() {
 	// Free drops the RAII guards for canvas listeners as well.
 	try { view?.free(); } catch { /* the device may already be lost */ }
 	view = undefined;
-	canvas.getContext('webgpu')?.unconfigure();
+	if (device) canvas.getContext('webgpu')?.unconfigure();
 	device?.destroy();
 	device = undefined;
 }
@@ -299,6 +306,10 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 	show('Preparing scene…');
 	try {
 		const module = await glue;
+		// A page may leave and return from the history cache while Rust is
+		// opening the adapter. The previous owner must finish its cleanup
+		// before this canvas can be configured for the next view.
+		if (mounting) await mounting.catch(() => undefined);
 		if (signal.aborted) return;
 		if (input instanceof File) {
 			if (input.size > maxRecordingBytes) throw new Error('Recording exceeds 64 MiB');
@@ -316,7 +327,7 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 		const film = recording.habitats && style.quality !== 'legacy';
 		inspect.querySelector('optgroup')!.disabled = !film;
 		if (!film) style.inspect = 0;
-		quality.value = params.get('quality') === 'auto' ? '' : params.get('quality') ?? '';
+		quality.value = params.get('quality') ?? '';
 		quality.options[0].textContent = recording.style ? 'As captured' : 'Device default';
 		pinQuality = quality.value !== '';
 		temporal.value = style.temporal;
@@ -326,13 +337,20 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 			style.temporal, style.quality, style.inspect !== 0);
 		const profile = params.get('profile') !== 'off';
 		if (benchmark) mountStart = performance.now();
-		const mounted = await (profile ? mountWithGpuTiming(open) : open());
+		mounting = profile ? mountWithGpuTiming(open) : open();
+		try {
+			view = await mounting;
+		} finally {
+			// Configuration can succeed before a shader fails to compile.
+			mounting = undefined;
+			device = canvas.getContext('webgpu')?.getConfiguration()?.device;
+			if (signal.aborted) release();
+		}
+		if (signal.aborted) return;
 		if (benchmark) startup = { mountMs: performance.now() - mountStart };
-		if (signal.aborted) return mounted.free();
-		view = mounted;
-		applyStyle(view, style);
-		device = canvas.getContext('webgpu')?.getConfiguration()?.device;
 		if (!device) throw new Error('This viewer needs WebGPU');
+		resize(recording.size);
+		applyStyle(view, style);
 		device.addEventListener('uncapturederror', event => {
 			if (event.target === device) fail(event.error.message);
 		});
@@ -351,7 +369,7 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 		}
 		if (recording.avatars !== undefined) {
 			install ??= avatarLoader(signal, () => view, module.prepareAvatars);
-			if (recording.avatars === 0 && !await install(view)) return;
+			if (recording.avatars === 0 && (!await install(view) || signal.aborted)) return;
 		}
 		show();
 		busy = false;
@@ -400,16 +418,17 @@ file.onchange = () => {
 	file.value = '';
 };
 save.onclick = async () => {
+	const source = view!;
 	busy = true;
 	pause();
 	try {
 		const frame = index;
 		// Only a manual export waits. Cold initialization can take longer
 		// than the short watchdog on the actual copy and map operation.
-		const source = view!;
 		await device?.queue.onSubmittedWorkDone();
 		if (source !== view) return;
 		const data = await source.readback();
+		if (source !== view) return;
 		const header = new DataView(data.buffer, data.byteOffset, 8);
 		const output = document.createElement('canvas');
 		output.width = header.getUint32(0, true);
@@ -418,9 +437,9 @@ save.onclick = async () => {
 		const image = ctx.createImageData(output.width, output.height);
 		image.data.set(data.subarray(8));
 		ctx.putImageData(image, 0, 0);
-		output.toBlob(blob => { if (blob) saveFile(blob, 'frame-' + frame + '.png'); });
-	} catch (error) { show(String(error)); }
-	finally { busy = false; controls(); }
+		output.toBlob(blob => { if (blob && view === source) saveFile(blob, 'frame-' + frame + '.png'); });
+	} catch (error) { if (view === source) show(String(error)); }
+	finally { if (view === source) { busy = false; controls(); } }
 };
 Object.assign(window, { replay: {
 	reference: benchmark ? () => JSON.stringify(recording) : undefined,

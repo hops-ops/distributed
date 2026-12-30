@@ -127,6 +127,7 @@ pub trait PhotoPass {
 pub struct GpuApp {
     canvas: HtmlCanvasElement,
     max_pixels: Option<u32>,
+    display_override: Option<([u32; 2], f64)>,
     css_size: (f64, f64),
     renderer: Renderer,
     surface: wgpu::Surface<'static>,
@@ -315,6 +316,7 @@ impl GpuApp {
         Ok(Self {
             canvas,
             max_pixels,
+            display_override: None,
             css_size,
             renderer,
             surface,
@@ -651,7 +653,14 @@ impl GpuApp {
         self.max_pixels = max_pixels;
     }
 
-    /// Match the drawing buffer to the canvas CSS size.
+    /// Render for a specific logical size and device pixel ratio, for
+    /// example when replaying a view on a different monitor. The pixel
+    /// limit still applies. Pass `None` to resume following the canvas.
+    pub fn set_display_override(&mut self, display: Option<([u32; 2], f64)>) {
+        self.display_override = display;
+    }
+
+    /// Match the drawing buffer to the canvas or overridden display size.
     ///
     /// # Errors
     ///
@@ -994,7 +1003,13 @@ impl GpuApp {
     }
 
     fn resize(&mut self) -> Result<(), GpuError> {
-        let (css_size, (width, height)) = canvas_size(&self.canvas, self.max_pixels);
+        let (css_size, (width, height)) = match self.display_override {
+            Some((css, ratio)) => (
+                css.map(f64::from).into(),
+                crate::config::canvas_size(css, ratio, self.max_pixels).into(),
+            ),
+            None => canvas_size(&self.canvas, self.max_pixels),
+        };
         self.css_size = css_size;
         if width == self.configuration.width && height == self.configuration.height {
             return Ok(());
