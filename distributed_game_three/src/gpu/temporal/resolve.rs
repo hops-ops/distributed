@@ -85,12 +85,13 @@ impl Resolver {
         output: [u32; 2],
         replaced: bool,
     ) -> Result<(), GpuError> {
-        if !replaced
-            && self.images.as_ref().is_some_and(|images| {
-                let current = &images.colors[0].target;
-                [current.width, current.height] == output
-            })
-        {
+        let reusable = self.images.as_mut().filter(|images| {
+            let color = &images.colors[0].target;
+            let depth = &images.previous_depth;
+            [color.width, color.height] == output
+                && [depth.width(), depth.height()] == [input.width, input.height]
+        });
+        if !replaced && reusable.is_some() {
             return Ok(());
         }
         let depth = input
@@ -98,6 +99,36 @@ impl Resolver {
             .as_ref()
             .ok_or_else(|| GpuError("Missing temporal depth".into()))?;
         let device = &renderer.device;
+        let layout = self.pipeline.get_bind_group_layout(0);
+        let bind = |target: &RenderTarget, old_depth: &wgpu::TextureView| {
+            use wgpu::BindingResource::{Sampler, TextureView};
+            let resources = [
+                camera.as_entire_binding(),
+                TextureView(&input.view),
+                TextureView(depth),
+                TextureView(&input.views[1]),
+                TextureView(&target.view),
+                TextureView(old_depth),
+                Sampler(&self.linear),
+            ];
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Temporal color history"),
+                layout: &layout,
+                entries: &std::array::from_fn::<_, 7, _>(|i| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: resources[i].clone(),
+                }),
+            })
+        };
+        // A lighting change invalidates the samples but leaves their storage
+        // usable. Both ping-pong groups reference the old scene input.
+        if let Some(images) = reusable {
+            let old_depth = images.previous_depth.create_view(&Default::default());
+            for color in &mut images.colors {
+                color.read = bind(&color.target, &old_depth);
+            }
+            return Ok(());
+        }
         let previous_depth = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Last temporal depth"),
             size: wgpu::Extent3d {
@@ -113,27 +144,9 @@ impl Resolver {
             view_formats: &[],
         });
         let old_depth = previous_depth.create_view(&Default::default());
-        let layout = self.pipeline.get_bind_group_layout(0);
         let make = || {
-            use wgpu::BindingResource::{Sampler, TextureView};
             let target = photo::flat(renderer, output, photo::FORMAT)?;
-            let resources = [
-                camera.as_entire_binding(),
-                TextureView(&input.view),
-                TextureView(depth),
-                TextureView(&input.views[1]),
-                TextureView(&target.view),
-                TextureView(&old_depth),
-                Sampler(&self.linear),
-            ];
-            let read = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Temporal color history"),
-                layout: &layout,
-                entries: &std::array::from_fn::<_, 7, _>(|i| wgpu::BindGroupEntry {
-                    binding: i as u32,
-                    resource: resources[i].clone(),
-                }),
-            });
+            let read = bind(&target, &old_depth);
             Ok::<_, GpuError>(Color { target, read })
         };
         let images = Images {

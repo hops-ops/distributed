@@ -104,13 +104,14 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 			}
 			return pass;
 		};
-		let displayTargets = 0;
+		let displayTargets = 0, temporalDepths = 0;
 		const createTexture = GPUDevice.prototype.createTexture;
 		GPUDevice.prototype.createTexture = function (descriptor) {
 			const texture = createTexture.call(this, descriptor);
 			if (texture.format === 'rgba16float' && texture.width === 512 && texture.height === 288) {
 				displayTargets++;
 			}
+			if (descriptor.label === 'Last temporal depth') temporalDepths++;
 			return texture;
 		};
 		const dispose = GPUTexture.prototype.destroy;
@@ -177,6 +178,10 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 			retired.length = 0;
 			const back = await read(0);
 			const freedStill = retired.some(([w, h]) => w === 512 && h === 288);
+			// Switch between raw, contact-shaded and fully lit HDR inputs
+			// without resizing either the scene or the display.
+			const colors = displayTargets, depths = temporalDepths;
+			const allocations = () => [displayTargets - colors, temporalDepths - depths];
 			const bypass = await read(0, 0);
 			// These lights can use an identical scratch slot. History
 			// depends on what it holds, not just its texture identity.
@@ -198,6 +203,7 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 				}
 			}
 			const first = await read(0);
+			const transitions = allocations();
 			r.setFramePixels(320 * 180);
 			// Switching to normals retires the last HDR source. A pending
 			// motion preview must never bind that previous frame's texture.
@@ -207,6 +213,7 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 			const small = await read(0);
 			r.setFramePixels(512 * 288);
 			const restored = await read(0);
+			const resized = allocations();
 			// Use deterministic submission and timestamp samples to exercise
 			// the actual Wasm policy without depending on host load. Draw after
 			// each change to verify the bound resources match the new plan.
@@ -229,7 +236,7 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 			r.render(0);
 			await device.queue.onSubmittedWorkDone();
 			return { startup, views, back, bypass, levels, first, inspection, small, restored, errors, retiredAtRaw,
-				lowShadows, moreTargets, freedStill, resets, adaptive, resumed: [...r.filmStats()] };
+				lowShadows, moreTargets, freedStill, resets, transitions, resized, adaptive, resumed: [...r.filmStats()] };
 		} finally {
 			GPUCommandEncoder.prototype.beginRenderPass = open;
 			GPUDevice.prototype.createTexture = createTexture;
@@ -264,6 +271,11 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 	assert.ok(result.freedStill, 'normal resolve retires the unjittered display texture');
 	assert.equal(result.resets[0] + 1, result.resets[1]);
 	assert.equal(result.resets[1], result.resets[2]);
+	assert.deepEqual(result.transitions, [0, 0], 'changing illumination retains both color histories and depth');
+	// Each resize replaces depth. Only the return to 512×288 counts
+	// toward the original display-size color allocations.
+	assert.deepEqual(result.resized, [2, 2]);
+	assert.ok(levels.every(v => v.range > 0));
 	assert.deepEqual(result.lowShadows, [[2048, 2048], [1024]], 'each map must fill its atlas layer');
 	const initial = views[0];
 	assert.deepEqual(initial.temporal.slice(0, 5), [2, 384, 216, 512, 288]);
