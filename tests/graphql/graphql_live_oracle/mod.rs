@@ -223,7 +223,6 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
                 answers: Vec::new(),
                 last: None,
                 next: 0,
-                replayed: false,
                 frames: 0,
             }
         })
@@ -426,8 +425,8 @@ async fn postgres() {
     check("postgres", setup, features, open).await;
 }
 
-// Defects of one-shot and live reads alike that the seeds found. Each is the
-// smallest case; the generator or the model steps around it by name.
+// Defects of one-shot and live reads alike that the seeds found, each as its
+// smallest case.
 
 /// The answer to `document` over a `t0` with `rows` of an id and a `shown`.
 async fn answer(db: Db, shown: ColumnType, rows: Json, document: &str) -> Result<Json, String> {
@@ -492,8 +491,6 @@ async fn timestamps_compare_with_a_list() {
 }
 
 #[tokio::test]
-#[ignore = "known defect: the live hash gate covers the replay beside the answer, so \
-            a second signal for a commit already shown sends the same answer again"]
 async fn a_repeated_signal_is_silent() {
     let db = Db::sqlite().await;
     let state = State::empty(&causal::SCHEMAS);
