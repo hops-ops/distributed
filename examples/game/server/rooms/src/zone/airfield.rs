@@ -288,6 +288,7 @@ mod tests {
         let seed = rooms::DEFAULT_SEED;
         let door = Parked {
             principal: "Return".into(),
+            underground: false,
             x: TERMINAL.center[0],
             y: TERMINAL.center[1] - TERMINAL.half[1] - 2.,
             hp: PLAYER_HP,
