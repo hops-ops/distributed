@@ -125,3 +125,25 @@ test('the cross-channel circuit calls for throttle reduction before descent and 
 		assert.equal(approachHint(sample, course(sample, 3), false)?.[0], hint);
 	}
 });
+
+test('the final word reports a cut engine and separates wind-relative airspeed from ground speed only when seated', () => {
+	const info = new Float64Array([0, 0, 0, 0, 0, 0, -3, 2, 25, 2, 13, 14, 0, 0]);
+	const read = phase => instrumentState({
+		...unpackPilot(new Float64Array([phase * 16 + 2, 0, 0, 0xb4783c78])),
+		vx: 22, vy: 0, air: 1
+	}, info);
+	for (const phase of [1, 5]) {
+		const p = read(phase);
+		assert.equal(p.cut, false);
+		assert.equal(p.impact + p.damage + p.drive + p.stall, 0);
+	}
+	const s = read(3);
+	assert.ok(s.cut && s.drive === .5 && s.damage === .25 && s.impact === .5);
+	assert.equal(s.stall, 52 / 127);
+	assert.equal(s.airspeed, 25);
+	assert.equal(s.speed, 22);
+	assert.deepEqual([s.windEast, s.windNorth], [-3, 2]);
+	assert.deepEqual([...s.anchors], [2, 13, 14, 0, 0]);
+	assert.ok(impulse({ ...s, cut: false }, s));
+	assert.equal(impulse(s, s), undefined);
+});

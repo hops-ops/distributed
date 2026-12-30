@@ -104,7 +104,21 @@ pub const LOCKER: Building = Building {
 };
 
 /// Other solid silhouettes approached on a low pass.
-pub const STRUCTURES: [Building; 8] = [
+pub const SOCKS: [[f32; 3]; 3] = [
+    [48., 14., 0.],
+    [622., 383., NORTH_HEIGHT],
+    [2150., 19., EAST_HEIGHT],
+];
+
+const fn windsock(at: [f32; 3]) -> Building {
+    Building {
+        center: [at[0], at[1]],
+        half: [0.13, 0.13],
+        height: 7.35,
+    }
+}
+
+pub const STRUCTURES: [Building; 10] = [
     FUELER,
     TUG,
     LOCKER,
@@ -128,11 +142,9 @@ pub const STRUCTURES: [Building; 8] = [
         half: [5., 3.6],
         height: 4.5,
     },
-    Building {
-        center: [48., 14.],
-        half: [0.13, 0.13],
-        height: 7.35,
-    },
+    windsock(SOCKS[0]),
+    windsock(SOCKS[1]),
+    windsock(SOCKS[2]),
 ];
 
 fn fade(v: f32) -> f32 {

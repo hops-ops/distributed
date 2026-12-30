@@ -132,7 +132,8 @@ fn spawn(
 
 // Four vec4s per tail number, consecutive to permit one upload.
 const HEADER: usize = 12;
-const WORDS: usize = HEADER + 16 * COUNT;
+const AIRFRAME: usize = 24;
+const WORDS: usize = HEADER + AIRFRAME * COUNT;
 // The island mask is sparse. Keep capacity bounded even when the
 // generated forest occupies a much larger rectangle of open sea.
 const TREES: usize = 131_072;
@@ -516,6 +517,9 @@ impl World {
                 pose.progress as f32,
                 altitude.max(0.) as f32,
                 pose.velocity.y as f32,
+                f32::from(p.systems.drive) / f32::from(airfield::FULL),
+                f32::from(p.systems.stall) / 127.,
+                f32::from(p.systems.impact) / f32::from(airfield::FULL),
             ]);
         }
         values
@@ -565,7 +569,7 @@ impl World {
         for (v, info) in self
             .fleet
             .iter_mut()
-            .zip(words[HEADER..].as_chunks_mut::<16>().0)
+            .zip(words[HEADER..].as_chunks_mut::<AIRFRAME>().0)
         {
             v.animate(gpu, eye, dt, info)?;
         }

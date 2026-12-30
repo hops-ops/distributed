@@ -107,5 +107,5 @@ export function approachHint(s: Instruments, route: Course, pad: boolean): [stri
 	if (s.speed > 43 && s.power > .29 && remaining <= reduce) {
 		return [pad ? 'L ↓' : 'S', 'Reduce power for landing'];
 	}
-	if (s.speed < 19 && remaining > 65) return [throttle, 'Maintain approach speed'];
+	if (s.airspeed < 19 && remaining > 65) return [throttle, 'Maintain approach speed'];
 }

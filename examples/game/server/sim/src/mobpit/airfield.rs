@@ -1,7 +1,10 @@
 //! The Kestrel Sound airfield is one Mob Pit authority. At cruise speed
 //! a normal doorway would need to move ownership twice a second. Here the
 //! apron, all three strips, the mountains and their airspace share one clock.
+mod contact;
 mod dynamics;
+mod wind;
+pub use wind::Wind;
 pub mod islands;
 pub use dynamics::returning;
 
@@ -177,6 +180,43 @@ pub enum Phase {
     Wreck,
 }
 
+/// Once seated, the word that held the approach offset carries the mechanical
+/// state instead. This is part of each prediction checkpoint, including during
+/// an engine-out glide. No local timer or frame rate enters the simulation.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Systems {
+    /// Engine speed, independent of the freewheeling rotor or propeller.
+    pub drive: u8,
+    pub damage: u8,
+    /// Decaying contact impulse for gear, cockpit, smoke and impact sound.
+    pub impact: u8,
+    /// Flow separation on the wing, in 127ths.
+    pub stall: u8,
+    pub cut: bool,
+}
+
+impl Systems {
+    fn packed(self) -> u32 {
+        u32::from_le_bytes([
+            self.drive,
+            self.damage,
+            self.impact,
+            self.stall.min(127) | (u8::from(self.cut) << 7),
+        ])
+    }
+
+    fn read(word: u32) -> Self {
+        let [drive, damage, impact, flow] = word.to_le_bytes();
+        Self {
+            drive,
+            damage,
+            impact,
+            stall: flow & 127,
+            cut: flow & 128 != 0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Pilot {
     pub slot: u8,
@@ -191,6 +231,7 @@ pub struct Pilot {
     pub turn: f32,
     /// Actual foot position at the start of the boarding animation.
     pub approach: [f32; 2],
+    pub systems: Systems,
 }
 
 fn signed(v: f32, scale: f32) -> u32 {
@@ -216,7 +257,10 @@ impl Pilot {
             ]),
             pair(self.pitch, self.bank, 16384.),
             pair(self.yaw, self.turn, 10000.),
-            pair(self.approach[0], self.approach[1], 4096.),
+            match self.phase {
+                Phase::Boarding | Phase::Exiting => pair(self.approach[0], self.approach[1], 4096.),
+                _ => self.systems.packed(),
+            },
         ]
     }
     pub fn read([motor, tilt, course, entry]: [u32; 4]) -> Self {
@@ -236,6 +280,10 @@ impl Pilot {
         }
         let [pitch, bank] = unpack(tilt, 16384.);
         let [yaw, turn] = unpack(course, 10000.);
+        let (approach, systems) = match phase {
+            Phase::Boarding | Phase::Exiting => (unpack(entry, 4096.), Systems::default()),
+            _ => ([0.; 2], Systems::read(entry)),
+        };
         Self {
             slot,
             phase,
@@ -246,7 +294,8 @@ impl Pilot {
             bank,
             yaw,
             turn,
-            approach: unpack(entry, 4096.),
+            approach,
+            systems,
         }
     }
     pub fn vehicle(self, s: PitState) -> Option<Stand> {
@@ -496,11 +545,20 @@ fn advance(
                     p.phase = Phase::Running;
                 }
             } else {
+                // The starter and fuel shutoff are different controls. Neither
+                // can release the seat. A damaged engine needs a ground stop.
+                if input.jump() && !s.grounded() {
+                    p.systems.cut = true;
+                } else if start && p.systems.damage == 0 {
+                    p.systems.cut = false;
+                }
                 dynamics::fly(seed, stands, s, p, input);
             }
         }
         Phase::Stopping => {
             p.rpm = p.rpm.saturating_sub(5);
+            p.systems.drive = p.systems.drive.saturating_sub(8);
+            p.systems.impact = p.systems.impact.saturating_sub(5);
             if p.rpm == 0 {
                 if let Some([x, y]) = p.exit_point(seed, *s, stands) {
                     p.phase = Phase::Exiting;
@@ -539,6 +597,7 @@ fn advance(
             }
         }
         Phase::Wreck => {
+            contact::settle(seed, stands, s, p);
             p.ticks += 1;
             if p.ticks >= RESCUE {
                 change = Some(Change::Recover(p.slot));

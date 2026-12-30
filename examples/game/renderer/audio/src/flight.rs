@@ -22,6 +22,10 @@ struct Motor {
     core: f32,
     rpm: f32,
     torque: f32,
+    turbine: f32,
+    drive: f32,
+    stall: f32,
+    contact: f32,
     volume: f32,
     balance: f32,
     smooth: f32,
@@ -59,6 +63,13 @@ impl Motor {
         let progress = bounded(values[10], 0., 1.);
         let clearance = bounded(values[11], 0., 400.);
         let descent = bounded(-values[12], 0., 30.);
+        self.drive = bounded(values[13], 0., 1.);
+        self.stall = bounded(values[14], 0., 1.);
+        let contact = bounded(values[15], 0., 1.);
+        if contact > self.contact + 0.35 {
+            self.impact = self.impact.max(contact);
+        }
+        self.contact = contact;
         // Tread contact comes from the same two foot plants as the IK
         // path. Crossing an interval once also works on a slow frame.
         if phase == self.phase && (phase == 1 || phase == 5) {
@@ -80,7 +91,7 @@ impl Motor {
         if self.phase != phase && phase == 6 {
             self.impact = 1.;
         } else if !self.grounded && grounded && phase == 3 && self.phase == 3 {
-            self.impact = (0.21 + 0.061 * self.descent).min(0.62);
+            self.impact = self.impact.max((0.21 + 0.061 * self.descent).min(0.62));
             self.tire = (speed / 35.).min(1.);
         }
         self.descent = descent;
@@ -109,6 +120,7 @@ impl Motor {
         let [rpm, power, volume, pan, doppler, wheel] = self.aim;
         let speed = approach(&mut self.rpm, rpm, dt * 35.);
         let load = approach(&mut self.torque, power, dt * 23.);
+        let drive = approach(&mut self.turbine, self.drive, dt * 21.);
         let gain = approach(&mut self.volume, volume, dt * 22.);
         let pan = approach(&mut self.balance, pan, dt * 20.);
         // Discard distant contacts while inaudible. Keep new local
@@ -139,7 +151,7 @@ impl Motor {
         let voice = if rotor {
             // Four pressure fronts. The advancing and retreating edges have
             // opposite polarity. The turbine spools independently of blade load.
-            self.core = (self.core + dt * doppler * (223. + 1215. * speed + 109. * load)).fract();
+            self.core = (self.core + dt * doppler * (223. + 1215. * drive + 109. * load)).fract();
             let compressor = self.core * TAU;
             let hit = angle * 4. + (angle * 2.).sin() * 0.053;
             let chop = (hit.sin() * 0.5 + 0.5).powi(8);
@@ -156,7 +168,9 @@ impl Motor {
             // in hover, then rolls off as the helicopter climbs.
             let ground = approach(&mut self.wash, self.cushion, dt * 7.6);
             let reflected = ground * (rumble - breath) * (0.83 + 1.54 * chop);
-            blade + reflected + hot + 0.029 * (random - fan) + fan * (0.135 + 0.109 * load)
+            blade
+                + reflected
+                + drive * (hot + 0.029 * (random - fan) + fan * (0.135 + 0.109 * load))
         } else {
             // A six-cylinder four-stroke fires three times per turn. Amplitude
             // and idle roughness follow manifold load, even before the roll.
@@ -167,7 +181,10 @@ impl Motor {
             let case =
                 0.052 * angle.sin() + 0.044 * (angle * 2.).sin() + 0.028 * (angle * 5.).sin();
             let buzz = 0.021 * (firing * 7. + 0.35 * (3. * angle).sin()).sin();
-            (case + pressure + buzz + fan * 0.146 + rumble * 0.466) * (0.8 + 0.27 * load)
+            // A windmilling prop still moves air, but no cylinders fire.
+            let combustion = (case + pressure + buzz) * (drive * 4.).min(1.);
+            (combustion + fan * 0.146 + rumble * 0.466) * (0.8 + 0.27 * load)
+                + self.stall * ((rumble - breath) * 3.5 + fan * 0.22)
         };
         let impact = (rumble * 4.6 + fan * 0.66 + 0.135 * random) * self.impact;
         let handle = (fan * 0.69 + random * 0.081 + rumble * 1.48) * self.latch;
@@ -338,6 +355,7 @@ mod tests {
             f[0] = f32::from(inside);
             let ix = layout::ENGINE_START + slot * layout::ENGINE_WIDTH;
             f[ix..ix + 10].copy_from_slice(&[1., 0.8, 1., 0.71, 0., 3., 0., 0., 11., 0.]);
+            f[ix + 13] = 1.;
             mixer.update(&f);
             let mut left = vec![0.; 24000];
             let mut right = left.clone();

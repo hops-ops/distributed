@@ -1,16 +1,18 @@
 import { BUTTON, type PitInput } from '#mobpit';
 import { activeGamepad, toAxis, type Sample } from '../../shared/input.ts';
 
-/** Keyboard taps are queued for engine start only. Boarding is a sustained
+/** Only engine control taps are queued. Boarding is a sustained
  * physical interaction, measured on the authority's 30 Hz clock. */
 export function flightControls(signal: AbortSignal, blocked: () => boolean) {
 	const down = new Set<string>();
 	let blurred = false;
 	let start = false;
+	let cutoff = false;
 	let controller = false;
 	const zero = () => {
 		down.clear();
 		start = false;
+		cutoff = false;
 	};
 	window.addEventListener('keydown', event => {
 		if (blocked() || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
@@ -19,6 +21,7 @@ export function flightControls(signal: AbortSignal, blocked: () => boolean) {
 		controller = false;
 		down.add(event.code);
 		start ||= event.code === 'KeyR';
+		cutoff ||= event.code === 'KeyK';
 	}, { signal });
 	window.addEventListener('keyup', event => down.delete(event.code), { signal });
 	window.addEventListener('blur', () => { blurred = true; zero(); }, { signal });
@@ -41,7 +44,9 @@ export function flightControls(signal: AbortSignal, blocked: () => boolean) {
 			};
 			const door = down.has('KeyF') || held(3) ? BUTTON.interact : 0;
 			const ignition = start || held(2);
+			const fuelOff = cutoff || held(13);
 			start = false;
+			cutoff = false;
 			if (!(motor & 15)) {
 				const jump = sample.jump || down.has('Space');
 				return { ...neutral, mx: toAxis(move.x), my: toAxis(move.y),
@@ -53,7 +58,7 @@ export function flightControls(signal: AbortSignal, blocked: () => boolean) {
 			const lift = down.has('Space') ? 1 : trigger(7);
 			const lower = down.has('ShiftLeft') || down.has('ShiftRight') ? 1 : trigger(6);
 			return { ...neutral, mx: toAxis(sample.x), my: toAxis(sample.y),
-				buttons: door | (ignition ? BUTTON.attack : 0) | (brake ? BUTTON.dash : 0),
+				buttons: door | (ignition ? BUTTON.attack : 0) | (brake ? BUTTON.dash : 0) | (fuelOff ? BUTTON.jump : 0),
 				yaw: Number(left) - Number(right), pitch: lift - lower };
 		}
 	};

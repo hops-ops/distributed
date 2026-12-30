@@ -70,7 +70,7 @@ fn flightDial(p:vec2<f32>,k:i32,st:AirframeState)->vec3<f32>{
         label=digital(p+vec2(0.,.386),rose*360./TAU_F,3.,.144);
         color+=vec3(.88,.29,.04)*stripe(p.x,.04,.014)*step(.817,p.y);
     }else{
-        let knots=st.air.x*1.943844;
+        let knots=st.flow.z*1.943844;
         let feet=(st.site.y+4.)*3.28084;
         let rpm=st.engine.z*100.;
         let climb=st.air.y;

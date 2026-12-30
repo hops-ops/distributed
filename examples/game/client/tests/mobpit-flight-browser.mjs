@@ -78,6 +78,7 @@ test('an unoccupied aircraft only accepts a pilot beside its door and returns to
 		const { page, errors } = await openPit(h, 'webgpu', 'Arden', AIRFIELD_ZONE, {}, installPad, screen);
 		const peer = await openPit(h, 'webgpu', 'Sol', AIRFIELD_ZONE, {}, undefined, screen);
 		await Promise.all([page, peer.page].map(onDeck));
+		assert.ok(await page.locator('.fp-launch').isHidden(), 'airfield controls own the overlay');
 		await stick(page, 0, 0, 3);
 		await page.waitForTimeout(900);
 		await phase(page, 0);

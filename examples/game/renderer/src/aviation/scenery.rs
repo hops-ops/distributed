@@ -474,9 +474,18 @@ pub fn airport() -> (Surface, Surface) {
     let guidance = lights::approaches(&mut m);
     headlands::build(&mut m);
     // Wind cone and fabric ribs. Its free end waves in the vertex shader.
-    let foot = v(48., 0., -14.);
+    for sock in SOCKS {
+        wind_cone(&mut m, sock);
+    }
+    (m, guidance)
+}
+
+fn wind_cone(m: &mut Surface, [x, y, z]: [f32; 3]) {
+    let foot = v(x.into(), z.into(), -f64::from(y));
     m.cylinder(foot, foot + V::Y * 7.1, 0.075, 12, ALLOY);
-    let axis = v(1., -0.271, 0.16).normalize();
+    let wind = game_sim::mobpit::airfield::Wind::at(x, y, z + 6.5);
+    let axis = v(wind.east.into(), -0.71, -f64::from(wind.north)).normalize();
+    let first = m.uv.len();
     let at = foot + V::Y * 6.5;
     for k in 0..7 {
         let t = k as f64;
@@ -491,8 +500,15 @@ pub fn airport() -> (Surface, Surface) {
             Paint(if k % 2 == 0 { 0xe95116 } else { 0xfff8d7 }, 32.),
         );
     }
+    for (uv, st) in m.uv[first..]
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(m.coords[first..].as_chunks::<2>().0)
+    {
+        uv[1] = st[0];
+    }
     m.oval(foot + V::Y * 7.21, V::splat(0.106), 10, BEACON);
-    (m, guidance)
 }
 
 fn lamp(m: &mut Surface, a: V, paint: Paint) {

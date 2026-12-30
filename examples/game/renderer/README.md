@@ -321,7 +321,8 @@ An occupied seat stays with its pilot until they land and get out.
 |---|---|---|
 | Walk to an aircraft | W A S D | Left stick |
 | Board at the step, or shut down and climb out at rest | Hold F | Hold Y |
-| Start engine | R | X |
+| Start or restart engine | R | X |
+| Cut fuel in flight | K | D-pad down |
 | Helicopter cyclic | W A S D | Left stick |
 | Helicopter climb / descend | Space / Shift | RT / LT |
 | Plane power up / down | W / S | Left stick up / down |
@@ -364,8 +365,25 @@ button to shut down. If water, a steep drop or another aircraft blocks
 the step, the pilot keeps the engine running. Move to a clear spot
 and try again. The aircraft remains where you left it, available to
 another pilot.
-The shorter North Strip runs north–south. A stall costs height and
-a steep or fast impact returns the pilot to the apron on foot.
+The shorter North Strip runs north–south. Look at the windsocks before
+rolling. The wind readout gives the direction the air comes **from**.
+Airspeed measures movement through that air. A crosswind can push you
+to one side even with the heading held steady. The map and hover cue
+track movement over the ground.
+
+**Power loss and hard landings.** Practise with height to spare. Cut fuel
+with **K** or **D-pad down**. The K-61 turbine spins down independently
+of the rotor. Hold **Shift** or **LT** to keep air flowing up through the
+blades, then raise collective in the last few metres to cushion the landing.
+The flare spends stored rotor energy. Pulling early leaves less for touchdown.
+The NX 42 trims into a glide with its propeller windmilling. A steep turn or
+an abrupt pull can stall the wing even above the straight-flight stall speed.
+Lower the nose, level the wings and add power as the buffet subsides.
+
+Press **R** or **X** to restart a healthy engine. A tip strike or hard landing
+can damage the aircraft and trip the engine. Stay with the aircraft, brake
+to a stop, then exit at the door or wait for the restart prompt. A major
+impact or ditching brings the pilot back to the apron on foot after rescue.
 
 ### Room and renderer
 
@@ -375,7 +393,8 @@ a steep or fast impact returns the pilot to the apron on foot.
   placement and aircraft doors all use the same metre coordinates.
 - [Fleet ownership](../server/rooms/src/zone/airfield.rs) transfers between
   a parked room entity and its pilot. A player's four additional state
-  words encode engine and phase, attitude, course and approach to the door.
+  words encode engine and phase, attitude, course and either the approach
+  to the door or the engine speed, damage, impact and flow separation.
   To fit the 32-field player update mask alongside companions, the room
   sends the engine word in `motor` and the last three as little-endian
   bytes in `instruments`. An empty byte string means all three are zero.

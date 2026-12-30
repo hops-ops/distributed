@@ -1,6 +1,6 @@
 .ks-link { display: block; width: fit-content; color: #ffca70; font-weight: 600; margin-bottom: 8px; text-decoration: none; }
 .ks-link:is(:hover,:focus-visible) { text-decoration: underline; }
-body.ks-field :is(.pit-xp, .pit-facts, .pit-top, .pit-rooms, .pit-crosshair, .vr-launch, .labels) { display: none; }
+body.ks-field :is(.pit-xp, .pit-facts, .pit-top, .pit-rooms, .pit-crosshair, .vr-launch, .fp, .labels) { display: none; }
 body.ks-field .webgpu-hud[hidden], .ks [hidden], .ks[hidden], .ks.ks-clean > * { display: none; }
 body.ks-field .webgpu-hud { z-index: 24; }
 .ks {
@@ -60,7 +60,8 @@ body.ks-field .webgpu-hud { z-index: 24; }
 .ks-flying .ks-controls { font-size: 12px; gap: 13px; max-width: calc(100% - 385px); row-gap: 10px; }
 .ks-flying .ks-controls span { font-size: 12px; }
 .ks-instruments { bottom: var(--gap); width: 268px; }
-.ks-name { color: var(--sun); font-size: 11px; padding: 0 0 8px; border-bottom: 1px solid #fff7; }
+.ks-wind { color: #edf4f6; font-size: 10px; letter-spacing: .035em; white-space: nowrap; }
+.ks-name { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; color: var(--sun); font-size: 11px; padding: 0 0 8px; border-bottom: 1px solid #fff7; }
 .ks-data { padding: 11px 0; font: 600 10px/1 Menlo, monospace; justify-content: space-between; }
 .ks-data b { font: 500 29px/1 "Helvetica Neue", Arial, sans-serif; letter-spacing: -.04em; }
 .ks-engine { gap: 8px; }

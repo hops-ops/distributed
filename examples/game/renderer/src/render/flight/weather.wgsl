@@ -3,8 +3,10 @@
 struct AirframeState {
     site: vec4<f32>,      // centre of gear, course
     engine: vec4<f32>,    // pitch, bank, shaft rate, throttle
-    air: vec4<f32>,       // airspeed, climb rate, deck, canopy
+    air: vec4<f32>,       // wheel/ground speed, climb rate, deck, canopy
     rotor: vec4<f32>,     // mechanical phase, downwash, flight phase, timer
+    systems: vec4<f32>,   // engine speed, damage, contact impulse, stall
+    flow: vec4<f32>,      // wind east, south, indicated airspeed, fuel shutoff
 }
 struct FlightFrame {
     clock: vec4<f32>,     // seconds, reduce motion, player tail number, pilot eye

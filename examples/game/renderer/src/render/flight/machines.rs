@@ -253,6 +253,13 @@ impl Aircraft {
         let rotor = ride.kind() == Kind::Helicopter;
         let deck = frame.deck;
         let speed = frame.velocity();
+        let wind = airfield::Wind::at(frame.at.x as f32, -frame.at.z as f32, frame.at.y as f32);
+        let airspeed = wind.indicated(
+            ride.kind(),
+            frame.velocity.x as f32,
+            -frame.velocity.z as f32,
+            p.yaw,
+        );
         let drive = rpm * if rotor { 36.8 } else { 231. };
         self.angle = (self.angle + dt * drive) % TAU;
         let contact = (frame.at.y - f64::from(deck)).max(0.);
@@ -267,7 +274,7 @@ impl Aircraft {
             for (angle, radius) in self.wheels.iter_mut().zip([0.322, 0.255]) {
                 *angle = (*angle - dt * self.roll / radius) % TAU;
             }
-            let lift = 1. - ramp(31., 42., speed);
+            let lift = 1. - ramp(31., 42., f64::from(airspeed));
             let takeoff = ramp(0.18, 0.42, f64::from(p.power) / f64::from(FULL));
             let deflection =
                 rpm * (0.205 * takeoff + (1. - takeoff) * 0.46 * ramp(7., 23., speed)) * lift;
@@ -306,6 +313,14 @@ impl Aircraft {
             } else {
                 f32::from(p.ticks) / 30.
             },
+            f32::from(p.systems.drive) / f32::from(FULL),
+            f32::from(p.systems.damage) / f32::from(FULL),
+            f32::from(p.systems.impact) / f32::from(FULL),
+            f32::from(p.systems.stall) / 127.,
+            wind.east,
+            -wind.north,
+            airspeed,
+            f32::from(p.systems.cut),
         ]);
         let dist = frame.at.distance(eye);
         let root = gpu.scene_mut().get_mut(self.root).map_err(error)?;
@@ -314,7 +329,7 @@ impl Aircraft {
         root.quaternion = ride.rotation;
         let visible = root.visible;
         gpu.scene_mut().get_mut(self.spray).map_err(error)?.visible =
-            visible && strength > 0.002 && dist < 230.;
+            visible && (strength > 0.002 || p.systems.damage > 0) && dist < 230.;
         if !visible {
             return Ok(());
         }

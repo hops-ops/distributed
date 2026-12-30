@@ -38,7 +38,20 @@ fn glow(s:VertexOut,tint:vec3<f32>,st:AirframeState,tail:u32)->vec4<f32>{
 }
 
 fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
-    if uv.x>=40. {return lensCard(p,n,uv.x,flight.craft[u32(u.custom[0].x)-1u]);}
+    let tail=u32(u.custom[0].x);
+    if tail>0u && tail%2u==0u && abs(p.z)>2.1 && p.y>2.02 {
+        // Cantilever beyond the lift strut. The lamp, tip fairing and
+        // aileron share the same deflection as the loaded spar.
+        let st=flight.craft[tail-1u];
+        let span=clamp((abs(p.z)-2.1)/3.4,0.,1.);
+        let load=smoothstep(.0,1.4,st.site.y-st.air.z)*smoothstep(7.,22.,st.flow.z);
+        let vibration=sin(flight.clock.x*31.+p.z)*st.systems.w*(1.-flight.clock.y);
+        let bend=.075*load*(1.+abs(st.engine.y))+.064*vibration-.16*st.systems.y;
+        let flex=p+vec3(0.,span*span*(bend-.028),0.);
+        if uv.x>=40. {return lensCard(flex,n,uv.x,st);}
+        return flex;
+    }
+    if uv.x>=40. {return lensCard(p,n,uv.x,flight.craft[tail-1u]);}
     // Under load the articulated blades rise from the rotating
     // cuffs. Bend the swept surface in hub space with the same power.
     if uv.x==16. && p.y>2.86 && (u32(u.custom[0].x)%2u)==1u {
@@ -48,9 +61,9 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
         return p+vec3(0.,rotorCone(fan)*length(span)/5.19+flap,0.);
     }
     if uv.x==32. {
-        let k=max(0.,p.x-48.);
+        let k=uv.y;
         let t=clockTime()*4.8-k*3.;
-        return p+vec3(0.,.024*sin(t),.045*cos(t*.66))*k;
+        return p+vec3(.025*sin(t*.37),.037*sin(t)-.035*k,.043*cos(t*.66))*k;
     }
     return p;
 }
@@ -129,9 +142,10 @@ fn annunciator(uv:vec2<f32>,st:AirframeState)->vec3<f32>{
     let cell=max(abs(x),abs(y));
     let border=stripe(cell,.442,.038);
     let on=st.rotor.z==3.;
-    let warning=st.engine.z<.674 || st.engine.w>.91;
-    let lit=select(select(st.engine.z<.26,warning,col==2),st.engine.z>.41,uv.y>0.);
-    let tint=select(vec3(.99,.507,.061),vec3(.22,.856,.625),uv.y>0.);
+    let trouble=st.systems.w>.12 || st.flow.w>.5 || st.systems.y>.01;
+    let warning=st.engine.z<.674 || st.engine.w>.91 || trouble;
+    let lit=select(select(st.systems.x<.16,warning,col==2),st.systems.x>.2 && !trouble,uv.y>0.);
+    let tint=select(select(vec3(.99,.507,.061),vec3(1.,.049,.008),trouble),vec3(.22,.856,.625),uv.y>0.);
     let power=select(.067,.977,lit && on);
     let rain=stripe(abs(y)-.153,.042,.03)*stripe(x,.28,.035);
     let pip=stripe(x,.091,.02)*stripe(y,.15,.04);

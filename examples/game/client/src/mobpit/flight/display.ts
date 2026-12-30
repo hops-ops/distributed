@@ -35,9 +35,21 @@ function guidance(s: Instruments, pad: boolean, route: Course | undefined, hasFl
 	if (s.phase === 5) return ['', 'Climbing out'];
 	if (s.phase === 6) return ['', 'Impact   ·   Returning to the field'];
 	if (s.boundary) return ['', 'Airspace limit   ·   Turning inland'];
+	if (s.cut) {
+		if (!s.air) {
+			if (s.speed >= .42) return heli ? ['', 'Engine off   ·   Skids sliding'] : ['B', 'Brake to a stop'];
+			if (s.damage > 0) return [use, 'Hard landing   ·   Hold to exit'];
+			if (s.door >= 0) return [use, 'Hold to shut down and exit'];
+			return [pad ? 'X' : 'R', 'Door blocked   ·   Restart to reposition'];
+		}
+		if (heli && s.height < 4.2 && s.climb < -2.4) return [lift, 'Flare   ·   Cushion touchdown'];
+		if (s.damage > 0) return [heli ? lower : '', heli ? 'Rotor strike   ·   Lower collective' : 'Wing strike   ·   Land ahead'];
+		if (heli && s.rpm < .84) return [lower, 'Autorotation   ·   Lower collective'];
+		return [pad ? 'X' : 'R', heli ? 'Autorotation   ·   Restart turbine' : 'Gliding   ·   Restart engine'];
+	}
 	if ((heli && s.rpm < .88) || (!heli && s.rpm < .22)) return ['', heli ? 'Rotors spooling up' : 'Engine starting'];
 	if (s.air) {
-		if (!heli && s.speed < 14.8) return [pad ? 'L ↑' : 'W', 'Stall   ·   Add power and level off'];
+		if (!heli && (s.airspeed < 14.8 || s.stall > .28)) return [pad ? 'L ↑' : 'W', 'Stall   ·   Lower nose and add power'];
 		// The collective governor is already reducing the normal descent
 		// rate below ten metres. Warn only if that reduction is late.
 		if (s.height < (heli ? 3.5 : 8) && s.climb < -5.1) return [lift, heli ? 'Arrest descent' : 'Flare'];
@@ -52,7 +64,7 @@ function guidance(s: Instruments, pad: boolean, route: Course | undefined, hasFl
 	if (s.ticks > 0 || (hasFlown && s.speed < .42)) return [use, 'Hold to shut down and exit'];
 	if (heli) return [lift, 'Raise collective to lift off'];
 	if (s.speed >= .42 && s.power < .18) return ['B', 'Brake to a stop'];
-	if (s.speed >= 17) return [lift, 'Rotate   ·   Ease the nose up'];
+	if (s.airspeed >= 17) return [lift, 'Rotate   ·   Ease the nose up'];
 	if (s.speed < .42 && s.power < .1) return [pad ? 'L ↑' : 'W', 'Advance throttle'];
 	return ['', 'Rotate at 34 kt'];
 }
@@ -72,6 +84,10 @@ function bindings(s: Instruments, pad: boolean): string[][] {
 		...heli || s.air ? [] : [keys('B', 'B', 'Brake')],
 		view
 	];
+	if (s.phase === 3 && !s.damage) {
+		if (s.cut) list.push(keys('R', 'X', 'Restart'));
+		else if (s.air) list.push(keys('K', '↓', 'Cut engine'));
+	}
 	if (!s.air && s.speed < .42 && s.door >= 0) list.push(keys('F', 'Y', 'Hold to exit'));
 	return list;
 }
@@ -102,7 +118,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 		<div class="ks-localizer" hidden><i></i><b></b></div>
 		<div class="ks-hover" hidden aria-label="Hover position"><i></i><b></b><em></em></div>
 		<div class="ks-instruments" hidden>
-			<div class="ks-name"></div>
+			<div class="ks-name"><span></span><span class="ks-wind"></span></div>
 			<div class="ks-data">
 				<div><small>Airspeed</small><b data-ks="speed"></b> KT</div>
 				<div><small>Height</small><b data-ks="height"></b> M</div>
@@ -131,7 +147,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 	const drift = el('.ks-hover b');
 	const trend = el('.ks-hover em');
 	const controls = el('.ks-controls');
-	const name = el('.ks-name');
+	const name = el('.ks-name span');
 	const gauges = el('.ks-instruments');
 	const compass = el('.ks-compass');
 	const tape = el('.ks-tape');
@@ -189,6 +205,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 		if (!(mark % 15)) tick.textContent = ({ 0: 'N', 90: 'E', 180: 'S', 270: 'W' } as Record<number, string>)[direction] ?? digits(direction);
 		tape.append(tick);
 	}
+	const wind = el('.ks-wind');
 	const feedback = flightFeedback();
 	let listing = '';
 	let show = true;
@@ -252,8 +269,8 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			put(button, key);
 			put(hint, text);
 			progress.style.transform = `scaleX(${s.phase === 0 || s.phase === 2 || s.phase === 3 ? Math.min(1, s.ticks / 12) : 0})`;
-			prompt.classList.toggle('ks-alert', s.phase === 6 || s.boundary || text.startsWith('Door blocked') || text.startsWith('Stall') || text === 'Flare' || text === 'Arrest descent');
-			const keyset = [s.slot, s.phase, s.air, s.speed < .42, s.door < 0, pad].join('-');
+			prompt.classList.toggle('ks-alert', s.phase === 6 || s.cut || s.boundary || text.startsWith('Door blocked') || text.startsWith('Stall') || text === 'Flare' || text === 'Arrest descent');
+			const keyset = [s.slot, s.phase, s.air, s.speed < .42, s.door < 0, s.cut, !!s.damage, pad].join('-');
 			if (listing !== keyset) {
 				listing = keyset;
 				const list = bindings(s, pad);
@@ -272,11 +289,13 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			hover.hidden = true;
 			if (flying) {
 				put(name, `${typeName(s.slot)}   /   ${machine(s.slot)}`);
-				put(speed, String(Math.round(s.speed * 1.94384)));
+				const from = wrap(Math.round(270 - Math.atan2(s.windNorth, s.windEast) * 180 / Math.PI));
+				put(wind, `Wind ${digits(from)}°  ${Math.round(Math.hypot(s.windEast, s.windNorth) * 1.94384)} kt`);
+				put(speed, String(Math.round(s.airspeed * 1.94384)));
 				put(height, String(Math.round(s.height)));
 				put(climb, (s.climb > .05 ? '+' : '') + s.climb.toFixed(1));
-				const amount = heli || s.rpm < .22 ? s.rpm : s.power;
-				put(engine, heli ? 'Rotor RPM' : s.rpm < .22 ? 'RPM' : 'Throttle');
+				const amount = heli || s.rpm < .22 || s.cut ? s.rpm : s.power;
+				put(engine, s.cut ? (heli ? 'Free rotor' : 'Prop RPM') : heli ? 'Rotor RPM' : s.rpm < .22 ? 'RPM' : 'Throttle');
 				bar.style.setProperty('--fill', (100 * amount).toFixed(1) + '%');
 				put(power, Math.round(amount * 100) + '%');
 				put(head, digits(s.heading));

@@ -18,6 +18,7 @@ impl Ignition {
         let speed = f64::from(pilot.rpm);
         let (reach, angle) = match pilot.phase {
             Phase::Boarding | Phase::Cold | Phase::Exiting => (1., 0.),
+            Phase::Running if pilot.systems.cut => (0., 0.),
             Phase::Running => (
                 1. - ramp(20., 56., speed),
                 1.28 * ramp(0., 14., speed) - 0.49 * ramp(16., 26., speed),

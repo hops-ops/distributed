@@ -457,7 +457,11 @@ fn a_pilot_can_cross_the_channel_land_and_walk_away() {
     assert_eq!(t.p, Pilot::default());
     assert_eq!(nearby(t.s, &t.fleet).unwrap().slot, 2);
     t.advance(48, DOWN_WALK);
-    assert!(t.s.y < -4. && t.s.z == islands::EAST_HEIGHT);
+    assert!(
+        t.s.y < -4. && t.s.z == islands::EAST_HEIGHT,
+        "{wheels:?} {:?}",
+        t.s
+    );
 }
 
 const DOWN_WALK: PitInput = PitInput { my: -127, ..IDLE };
@@ -513,5 +517,140 @@ fn encoded_flight_commands_match_prediction_including_neutral_trim() {
                 "{slot} at {tick} {decoded:?}"
             );
         }
+    }
+}
+
+fn cruise(slot: u8, z: f32, speed: f32) -> Test {
+    let mut t = Test::board(slot);
+    t.s.x = 45.;
+    t.s.y = 0.;
+    t.s.z = z;
+    t.s.vx = speed;
+    t.s.air = 1;
+    t.p.yaw = 0.;
+    t.p.rpm = FULL;
+    t.p.power = if slot == 1 { 115 } else { FULL };
+    t.p.systems.drive = FULL;
+    t
+}
+
+#[test]
+fn one_air_mass_changes_runway_roll_cross_track_drift_and_indicated_speed() {
+    let wind = Wind::at(0., 0., 0.);
+    let head = wind.indicated(Kind::Plane, 16., 0., 0.);
+    let tail = wind.indicated(Kind::Plane, -16., 0., PI);
+    assert!(head > LIFTOFF && tail < LIFTOFF);
+    let mut upwind = cruise(2, 0., 16.);
+    upwind.s.air = 0;
+    let mut downwind = cruise(2, 0., -16.);
+    downwind.s.air = 0;
+    downwind.p.yaw = PI;
+    upwind.advance(5, UP);
+    downwind.advance(5, UP);
+    assert!(!upwind.s.grounded() && downwind.s.grounded());
+    let mut crossing = cruise(2, 150., 45.);
+    crossing.s.y = 190.;
+    crossing.advance(60, IDLE);
+    assert!(
+        crossing.s.y > 192. && crossing.p.yaw.abs() < 0.01,
+        "{:?}",
+        crossing.s
+    );
+}
+
+#[test]
+fn the_rotor_carries_energy_through_a_power_loss_and_flare() {
+    let mut t = cruise(1, 46., 0.);
+    t.advance(1, keys(PitInput::JUMP));
+    assert!(t.p.systems.cut && t.p.rpm > 225);
+    for _ in 0..360 {
+        if t.s.z < 3.8 {
+            break;
+        }
+        t.advance(1, DOWN);
+    }
+    assert!(
+        t.p.systems.drive == 0 && t.p.rpm > 186 && t.s.vz < -4.,
+        "{:?} {:?}",
+        t.s,
+        t.p
+    );
+    let stored = t.p.rpm;
+    let before = t.s.vz;
+    t.advance(12, UP);
+    assert!(t.s.vz > before && t.p.rpm < stored, "{:?} {:?}", t.s, t.p);
+    for _ in 0..55 {
+        if t.s.grounded() {
+            break;
+        }
+        t.advance(1, IDLE);
+    }
+    assert!(
+        t.s.grounded() && t.p.phase == Phase::Running && t.p.systems.damage == 0,
+        "{:?} {:?}",
+        t.s,
+        t.p
+    );
+}
+
+#[test]
+fn the_plane_can_windmill_glide_and_restart_without_releasing_the_pilot() {
+    let mut t = cruise(2, 155., 44.);
+    t.advance(1, keys(PitInput::JUMP));
+    t.advance(94, IDLE);
+    assert!(t.s.z < 154. && t.s.vz < -1.);
+    assert!(t.p.systems.cut && t.p.systems.drive == 0 && t.p.rpm > 0);
+    t.advance(1, keys(PitInput::ATTACK));
+    t.advance(120, GO);
+    assert!(!t.p.systems.cut && t.p.systems.drive == FULL && t.s.vz == 0.);
+    assert_eq!(t.p.phase, Phase::Running);
+    assert!(t.fleet[1].occupied);
+}
+
+#[test]
+fn high_angle_of_attack_can_stall_a_fast_wing_and_recover() {
+    let mut t = cruise(2, 210., 39.);
+    t.s.vz = -11.;
+    t.p.pitch = 0.39;
+    t.advance(6, UP);
+    assert!(
+        t.p.systems.stall > 40 && t.s.vx > LIFTOFF,
+        "{:?} {:?}",
+        t.s,
+        t.p
+    );
+    t.advance(15, DOWN);
+    t.advance(120, GO);
+    assert_eq!(t.p.systems.stall, 0);
+    assert_eq!(t.s.vz, 0.);
+}
+
+#[test]
+fn a_hard_touchdown_stays_on_site_with_the_engine_out_until_stopped() {
+    for (slot, speed) in [(1, 0.), (2, 21.)] {
+        let mut t = cruise(slot, 0.08, speed);
+        t.s.vz = -6.7;
+        t.advance(1, IDLE);
+        assert!(
+            t.s.grounded() && t.p.systems.damage > 100 && t.p.systems.cut,
+            "{:?} {:?}",
+            t.s,
+            t.p
+        );
+        assert_eq!(t.p.phase, Phase::Running);
+        t.advance(1, keys(PitInput::ATTACK));
+        assert!(t.p.systems.cut);
+        t.advance(
+            270,
+            PitInput {
+                buttons: PitInput::DASH,
+                my: -127,
+                ..IDLE
+            },
+        );
+        assert!(t.p.systems.cut && t.p.systems.damage == 0 && t.p.rpm == 0);
+        t.advance(1, keys(PitInput::ATTACK));
+        assert!(!t.p.systems.cut);
+        assert!(t.s.x >= 45. && t.s.y.abs() < 1.);
     }
 }

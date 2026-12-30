@@ -14,10 +14,11 @@ export function impulse(from: Instruments, to: Instruments): Pulse | undefined {
 		if (from.ticks < 58 && to.ticks >= 58) return [51, .13, .32];
 	}
 	if (to.phase !== 3) return;
+	if (to.cut && !from.cut) return to.damage ? [230, .55, .44] : [90, .12, .28];
 	if (from.phase === 2) return [152, .16, .32];
 	if (from.air && !to.air) return [126, .19 + .52 * Math.min(1, Math.max(0, -from.climb / 5)), .23];
 	if (!from.air && to.air) return [60, .09, .18];
-	if (!(to.slot % 2) && to.air && to.speed < 14.8 && from.speed >= 14.8) return [179, .16, .47];
+	if (!(to.slot % 2) && to.air && to.stall > .14 && from.stall <= .14) return [179, .16, .47];
 }
 
 export function flightFeedback() {

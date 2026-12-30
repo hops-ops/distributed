@@ -12,73 +12,140 @@ fn heading(p: &mut Pilot, rate: f32) {
     p.yaw = wrap(p.yaw + p.turn * DT);
 }
 
-fn rotor(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], height: f32) {
+fn spool(speed: u8, target: u8, up: u8, down: u8) -> u8 {
+    speed
+        .saturating_add(up)
+        .min(target.max(speed.saturating_sub(down)))
+}
+
+fn ratio(speed: u8) -> f32 {
+    f32::from(speed) / f32::from(FULL)
+}
+
+fn rotor(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], height: f32, wind: Wind) {
     let [lateral, cyclic, pedal, collective] = stick;
-    p.rpm = p.rpm.saturating_add(3).min(FULL);
-    let drive = f32::from(p.rpm) / f32::from(FULL);
+    let engine = &mut p.systems;
+    engine.drive = if engine.cut {
+        engine.drive.saturating_sub(8)
+    } else {
+        engine.drive.saturating_add(6).min(FULL)
+    };
     let (sin, cos) = direction(p.yaw);
     let forward = s.vx * cos + s.vy * sin;
     let side = s.vx * sin - s.vy * cos;
-    let flying = !s.grounded() || (collective > 0.05 && drive > 0.88);
+    let flying = !s.grounded() || (collective > 0.05 && p.rpm > 211 && !engine.cut);
     let cyclic = if flying { cyclic } else { 0. };
     let lateral = if flying { lateral } else { 0. };
-    // Opposite cyclic on release arrests a drift. Keep the rotor disc
-    // clear of the ground when flaring onto the skids.
+    let airspeed = wind.indicated(Kind::Helicopter, s.vx, s.vy, p.yaw);
+    // Tilt back under braking. The stabiliser cancels wind drift at
+    // hover but not in translational flight.
     let clearance = (0.28 + height * 0.6).min(1.);
     let pitch = -cyclic * 0.39 + (1. - cyclic.abs()) * (forward * 0.12).clamp(-0.33, 0.33);
     let bank = lateral * 0.42 - (1. - lateral.abs()) * (side * 0.14).clamp(-0.35, 0.35);
-    p.pitch += (clearance * pitch - p.pitch) * 0.105;
-    p.bank += (clearance * bank - p.bank) * 0.13;
+    let authority = ratio(p.rpm);
+    p.pitch += (clearance * pitch - p.pitch) * 0.105 * authority;
+    p.bank += (clearance * bank - p.bank) * 0.13 * authority;
+
+    // A freewheel clutch lets the disc overrun the turbine. Descending
+    // airflow sustains RPM at low collective. A flare spends that energy.
+    let engine_out = engine.cut || (!s.grounded() && engine.drive < 184);
+    let descent_rate = (1.35 + height * 0.49).min(6.5);
+    let climb = collective * if collective > 0. { 9.6 } else { descent_rate };
+    let flow = (airspeed / 14.).min(1.);
+    let cushion = (1. - height / 5.2).max(0.);
+    let disk = (1. + 0.10 * cushion + 0.08 * flow) * direction(p.pitch).1 * direction(p.bank).1;
+    let lift = 9.81 + (climb - s.vz) * 2.7;
+    let requested = if engine_out {
+        if s.grounded() {
+            0.
+        } else if collective > 0. {
+            0.46 + 0.52 * collective
+        } else {
+            // Lowering the lever trades height for RPM. Retain enough
+            // pitch at the low stop to arrest a runaway descent.
+            let descent = -4.9 + collective * 1.6;
+            ((9.81 + (descent - s.vz) * 2.) / (20. * disk.max(0.5))).clamp(0.16, 0.54)
+        }
+    } else {
+        lift / (20. * disk.max(0.5))
+    };
+    let previous = p.power;
+    p.power = spool(
+        p.power,
+        (requested.clamp(0., 1.) * f32::from(FULL)) as u8,
+        13,
+        15,
+    );
+    let blade = ratio(p.power);
+    let stored = if s.grounded() {
+        0
+    } else {
+        let feed = (wind.up - s.vz).max(0.) * (18. + 4. * flow);
+        let drag = blade * 185. + 12.;
+        (f32::from(p.rpm) + (feed - drag) * DT)
+            .round()
+            .clamp(0., f32::from(FULL)) as u8
+    };
+    let governor = engine
+        .drive
+        .saturating_sub(((blade - 0.6).max(0.) * 16.) as u8);
+    let driven = spool(p.rpm, governor, 3, 4);
+    p.rpm = stored.max(driven);
+    let rpm = ratio(p.rpm);
+    // Tail rotor compensation lags sudden collective changes.
+    let torque = (ratio(previous) - blade) * ratio(engine.drive);
     heading(
         p,
         if flying {
-            pedal * 1.32 - lateral * 0.58
+            (pedal * 1.32 - lateral * 0.58) * rpm + torque * 1.12
         } else {
             0.
         },
     );
-    let descent_rate = (1.35 + height * 0.49).min(6.5);
-    let climb = collective * if collective > 0. { 9.6 } else { descent_rate };
-    let power = (0.56 + collective * 0.30 + 0.15 * (p.pitch.abs() + p.bank.abs())).clamp(0., 1.);
-    p.power = (power * f32::from(FULL) * drive).round() as u8;
     if !flying {
         s.vx = approach(s.vx, 0., 8.);
         s.vy = approach(s.vy, 0., 8.);
         s.vz = 0.;
         return;
     }
-    // A collective governor holds climb rate with neutral input. The
-    // small extra efficiency close to the ground simulates ground effect.
-    let lift = (9.81 + (climb - s.vz) * 2.7).clamp(1., 20. + 2. * (1. - clearance)) * drive * drive;
-    s.vz += (lift - 9.81) * DT;
-    // Brake the last fraction of a metre per second. Without this the
-    // nearest representable acceleration is zero before the hover settles.
-    if collective == 0. && drive == 1. && s.vz.abs() < 0.05 {
+    s.vz += (20. * blade * disk * rpm * rpm - 9.81 + wind.up * flow) * DT;
+    // Snap the last command step in the detent, once the governor catches.
+    if !engine_out && collective == 0. && p.rpm == FULL && s.vz.abs() < 0.1 {
         s.vz = 0.;
     }
-    let accel = -p.pitch * 20. * drive;
-    let slide = p.bank * 14. * drive - side * 0.29;
-    let drag = 0.11 + speed(*s) * 0.005;
-    s.vx += (cos * accel + sin * slide - s.vx * drag) * DT;
-    s.vy += (sin * accel - cos * slide - s.vy * drag) * DT;
+    let accel = -p.pitch * 20. * rpm;
+    let slide = p.bank * 14. * rpm - side * 0.29;
+    let drag = 0.11 + airspeed * 0.005;
+    let drift = cyclic
+        .abs()
+        .max(lateral.abs())
+        .max((speed(*s) * 0.05).min(1.));
+    s.vx += (cos * accel + sin * slide - (s.vx - wind.east * drift) * drag) * DT;
+    s.vy += (sin * accel - cos * slide - (s.vy - wind.north * drift) * drag) * DT;
     if cyclic == 0. && lateral == 0. && speed(*s) < 0.055 {
         s.vx = 0.;
         s.vy = 0.;
     }
 }
 
-fn wing(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], brake: bool, height: f32) {
+fn wing(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], brake: bool, height: f32, wind: Wind) {
     let [aileron, thrust, pedal, elevator] = stick;
     let taxi = s.grounded();
     let change = (thrust * 5.).round() as i16;
     p.power = (i16::from(p.power) + change).clamp(0, i16::from(FULL)) as u8;
-    let throttle = f32::from(p.power) / f32::from(FULL);
-    let target = 58 + (throttle * 182.) as u8;
-    p.rpm = p
-        .rpm
-        .saturating_add(4)
-        .min(target.max(p.rpm.saturating_sub(4)));
-    let mut v = speed(*s);
+    let throttle = ratio(p.power);
+    let airspeed = wind.indicated(Kind::Plane, s.vx, s.vy, p.yaw);
+    let target = if p.systems.cut {
+        0
+    } else {
+        58 + (throttle * 182.) as u8
+    };
+    p.systems.drive = spool(p.systems.drive, target, 4, 5);
+    let windmill = ((airspeed - 4.) * 1.8).min(108.) as u8;
+    p.rpm = spool(p.rpm, p.systems.drive.max(windmill), 4, 4);
+    // Use wheel speed on the ground. Once clear of the runway the
+    // air mass carries the aircraft. Reproject before each course change.
+    let mut v = if taxi { speed(*s) } else { airspeed };
     let hard = brake || thrust < -0.4;
     let rolling = if taxi {
         if hard {
@@ -91,20 +158,44 @@ fn wing(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], brake: bool, height: f
     } else {
         0.
     };
-    let prop = (f32::from(p.rpm) / f32::from(FULL)).max(0.);
+    let prop = ratio(p.systems.drive);
     // Induced drag rises with load in a turn. Climbing consumes kinetic
     // energy, and lowering the nose recovers airspeed even at idle.
-    let landing = hard || throttle < 0.45;
-    let thrust = 9.4 * throttle * prop;
-    let drag = 0.0027 * v * v + 1.6 * p.bank * p.bank + 0.44;
+    let landing = hard || throttle < 0.45 || p.systems.cut;
+    let thrust = if p.systems.cut {
+        0.
+    } else {
+        9.4 * throttle * prop
+    };
+    let drag = 0.0027 * airspeed * airspeed
+        + 1.6 * p.bank * p.bank
+        + 0.44
+        + 1.9 * ratio(p.systems.damage)
+        + 0.016 * f32::from(p.systems.stall);
     let climb = if taxi { 0. } else { 9.81 * s.vz / v.max(12.) };
     v = (v + (thrust - drag - climb - rolling) * DT).clamp(0., 74.);
-    let pressure = (v * v / (LIFTOFF * LIFTOFF)).min(1.);
-    let stall = ((STALL + 1.5 - v) / 5.0).clamp(0., 1.);
+    let pressure = (airspeed * airspeed / (LIFTOFF * LIFTOFF)).min(1.);
+    // In a steep turn the wing must carry more than one g. A rapid
+    // pull can also separate the flow well above the level stall speed.
+    // The flow takes longer to reattach than to break away.
+    let path = ((s.vz - wind.up) / airspeed.max(11.)).clamp(-0.77, 0.77);
+    let critical = STALL / direction(p.bank).1.max(0.35).sqrt();
+    let slow = (critical + 1.5 - airspeed) / 5.;
+    let stalled = ((p.pitch - path - 0.285) / 0.20).min(0.88);
+    let separation = if taxi {
+        0
+    } else {
+        (slow.max(stalled).clamp(0., 1.) * 127.) as u8
+    };
+    p.systems.stall = spool(p.systems.stall, separation, 17, 6);
+    let stall = f32::from(p.systems.stall) / 127.;
     let bank = if taxi {
         0.
     } else {
-        aileron * 1.12 * (0.18 + 0.82 * pressure) * (0.12 + height * 0.22).min(1.)
+        (aileron * 1.12 * (0.18 + 0.82 * pressure) * (1. - 0.68 * stall)
+            + 0.17 * stall
+            + 0.021 * wind.up)
+            * (0.12 + height * 0.22).min(1.)
     };
     p.bank = approach(p.bank, bank, (bank - p.bank).abs() * 3.6 + 0.1);
     let pitch = if taxi {
@@ -114,7 +205,14 @@ fn wing(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], brake: bool, height: f
         // approach and flare over the last few metres. Full deflection
         // on a key must still allow touchdown on the wheels. The pilot
         // can pull up early or dive at power, and a stall still sinks.
-        let mut angle = elevator * 0.47;
+        // With the engine stopped, neutral seeks a glide rather than
+        // holding the nose up until all kinetic energy is gone.
+        let glide = if p.systems.cut {
+            0.115 * (1. - elevator.abs())
+        } else {
+            0.
+        };
+        let mut angle = elevator * 0.47 - glide;
         if landing && elevator < 0. {
             let sink = (2.1 + 0.32 * height) / v.max(LIFTOFF);
             angle = angle.max(-sink);
@@ -134,19 +232,18 @@ fn wing(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], brake: bool, height: f
         pedal * 0.20 - 13.5 * bank_sin / (bank_cos * v.max(16.))
     };
     heading(p, turn);
-    if !taxi || (v >= LIFTOFF && p.pitch > 0.045) {
+    if !taxi || (airspeed >= LIFTOFF && p.pitch > 0.045) {
         // Relative wind follows the flight path, so trimming the nose up
         // produces lift only while the wing has enough dynamic pressure.
-        let path = (s.vz / v.max(11.)).clamp(-0.77, 0.77);
         let alpha = p.pitch - path;
         let lift = (9.81 + alpha * 62.).clamp(-7., 32.) * pressure;
         let support = lift * bank_cos * (1. - 0.86 * stall);
         s.vz = (s.vz + (support - 9.81) * DT).clamp(-24., 22.);
         if elevator == 0.
             && pressure == 1.
-            && p.bank.abs() < 0.005
+            && p.bank.abs() < 0.017
             && p.pitch.abs() < 0.001
-            && s.vz.abs() < 0.18
+            && s.vz.abs() < 0.56
         {
             s.vz = 0.;
         }
@@ -154,15 +251,20 @@ fn wing(s: &mut PitState, p: &mut Pilot, stick: [f32; 4], brake: bool, height: f
         s.vz = 0.;
     }
     let (sin, cos) = direction(p.yaw);
-    s.vx = cos * v;
-    s.vy = sin * v;
-}
-
-fn wreck(s: &mut PitState, p: &mut Pilot) {
-    p.phase = Phase::Wreck;
-    p.ticks = 0;
-    p.power = 0;
-    *s = still(*s);
+    // Wind across a runway loads the tyres until the wheels unload.
+    // Blend only the lateral component, keeping forward energy continuous.
+    let cross = if taxi {
+        0.
+    } else {
+        (wind.east * sin - wind.north * cos) * (0.09 + height * 0.32).min(1.)
+    };
+    let along = if taxi {
+        v
+    } else {
+        v + wind.east * cos + wind.north * sin
+    };
+    s.vx = cos * along + sin * cross;
+    s.vy = sin * along - cos * cross;
 }
 
 pub fn returning(s: PitState, p: Pilot) -> bool {
@@ -214,10 +316,22 @@ pub(super) fn fly(seed: u32, stands: &[Stand], s: &mut PitState, p: &mut Pilot, 
     if s.z > CEILING - 32. {
         stick[3] = stick[3].min(((CEILING - s.z) * 0.03).clamp(-1., 1.));
     }
+    let wind = Wind::sample(*s);
+    p.systems.impact = p.systems.impact.saturating_sub(5);
+    if s.grounded() && speed(*s) < 0.42 && p.systems.impact == 0 {
+        p.systems.damage = p.systems.damage.saturating_sub(2);
+    }
     if rotorcraft {
-        rotor(s, p, stick, height);
+        rotor(s, p, stick, height, wind);
     } else {
-        wing(s, p, stick, input.buttons & PitInput::DASH != 0, height);
+        wing(
+            s,
+            p,
+            stick,
+            input.buttons & PitInput::DASH != 0,
+            height,
+            wind,
+        );
     }
     s.x += s.vx * DT;
     s.y += s.vy * DT;
@@ -226,66 +340,5 @@ pub(super) fn fly(seed: u32, stands: &[Stand], s: &mut PitState, p: &mut Pilot, 
         s.z = CEILING;
         s.vz = s.vz.min(0.);
     }
-    // Contact at the tips as well as at the fuselage prevents flying
-    // through a hangar with a wing, or taxiing through another tail.
-    let (sin, cos) = direction(p.yaw);
-    for [f, r, h] in if rotorcraft {
-        [
-            [0., 0., 0.65],
-            [1.8, 0., 1.],
-            [-5.5, 0., 1.35],
-            [0., 4.6, 2.9],
-            [0., -4.6, 2.9],
-        ]
-    } else {
-        [
-            [0., 0., 0.75],
-            [2.15, 0., 0.95],
-            [-3.9, 0., 1.1],
-            [0., 5., 2.25],
-            [0., -5., 2.25],
-        ]
-    } {
-        let x = s.x + f * cos + r * sin;
-        let y = s.y + f * sin - r * cos;
-        let z = s.z + h + f * p.pitch - r * p.bank;
-        let terrain = islands::terrain(seed, x, y);
-        let collision = islands::solid(seed, x, y, z, 0.8)
-            || stands.iter().any(|v| v.slot != p.slot && v.blocks(x, y, z))
-            || terrain > z + 0.28;
-        if collision || x.abs() > LIMIT || y.abs() > LIMIT {
-            let impact = speed(*s) > 7. || s.vz < -4.;
-            *s = previous;
-            s.vx = 0.;
-            s.vy = 0.;
-            s.vz = 0.;
-            if impact {
-                wreck(s, p);
-            } else {
-                p.power = 0;
-            }
-            return;
-        }
-    }
-    let ground = islands::terrain(seed, s.x, s.y);
-    if s.z <= ground.max(islands::SEA) + 0.001 && s.vz <= 0.01 {
-        s.z = ground.max(islands::SEA);
-        if ground <= islands::SEA + 0.08
-            || s.vz < -6.
-            || p.bank.abs() > 0.46
-            || (rotorcraft && speed(*s) > 9.)
-            || (!rotorcraft && p.pitch < -0.30)
-        {
-            wreck(s, p);
-            return;
-        }
-        s.vz = 0.;
-        s.air = 0;
-        p.bank *= 0.67;
-        if rotorcraft {
-            p.pitch *= 0.67;
-        }
-    } else {
-        s.air = 1;
-    }
+    contact::contact(seed, stands, previous, s, p);
 }

@@ -18,6 +18,21 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
     var delta=vec3(cos(theta),0.,sin(theta))*(1.15+age*(6.+5.*r));
     var size=.19+age*1.83;
     delta.y=.12+age*age*(.83+r);
+    let smoke=!wreck && state.systems.y>0. && id<112.;
+    if smoke {
+        // Oil trails leave the cowling and drift in the same air the
+        // pilot feels. A short-lived contact burst hugs the ground.
+        let h=select(2.54,1.39,plane);
+        let cowl=select(-1.09,1.41,plane);
+        let life=age*(1.45+.42*a);
+        let swirl=vec2(cos(theta),sin(theta))*(.08+.64*life);
+        let local=vec2(cowl-life*state.air.x,side*.36);
+        let drift=turn2(local,state.site.w)*vec2(1.,-1.)+state.flow.xy*life+swirl;
+        let alt=state.site.y+h+(1.97+.68*r-state.air.y)*life;
+        let radius=(.079+1.54*age)*smoothstep(0.,.08,age);
+        return vec3(state.site.x+drift.x,max(alt,state.air.z+.21),state.site.z+drift.y)+
+            (right*p.x+up*p.y)*radius;
+    }
     if plane {
         let pos=turn2(vec2(-.53-age*(3.+8.*r),side*(1.+age*a)),state.site.w);
         delta=vec3(pos.x,.04+age*age*1.5,-pos.y);
@@ -36,7 +51,8 @@ fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{
         }
     }
     if wreck {
-        delta=vec3(cos(theta)*age*2.+age*2.8,age*(4.+6.*r),sin(theta)*age*2.);
+        delta=vec3(cos(theta)*age*2.,age*(4.+6.*r),sin(theta)*age*2.);
+        delta+=vec3(state.flow.x,0.,state.flow.y)*age*1.42;
         size=.42+2.9*age;
     }
     let baseHeight=select(state.air.z,state.site.y,wreck);
@@ -52,6 +68,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let plume=mix(vec3(1.,.433,.069),vec3(.155,.15,.145),smoothstep(.2,2.4,h));
     let grain=value2(s.uv1*3.+f32(s.instance_index));
     let r=dot(s.uv1,s.uv1);
+    if !wreck && state.systems.y>0. && s.instance_index<112u {
+        let edge=1.-smoothstep(.012,.84,r+(grain-.5)*.29);
+        let alpha=edge*.133*sqrt(state.systems.y)*(.31+grain);
+        return vec4(mix(vec3(.089,.106,.123),vec3(.39,.418,.43),grain),alpha);
+    }
     let tyre=!wreck && (u32(u.custom[0].x)%2u)==0u && s.instance_index>=128u;
     let slip=(1.-smoothstep(.117,.77,state.rotor.w))*smoothstep(10.,26.,state.air.x);
     let amount=(1.-smoothstep(.04,.94,r))*(.32+grain)*select(state.rotor.y,slip*1.45,tyre);

@@ -64,7 +64,8 @@ pub(crate) fn predict(
 }
 
 /// Signed door ID (negative if occupied or blocked), ground level, boundary assist,
-/// nearest empty door, distance, and bearing in world metres/radians.
+/// nearest empty door, distance, bearing, horizontal wind and indicated
+/// airspeed. Each remaining group of five values projects a door marker.
 pub(crate) fn instruments(
     state: &[f64],
     reports: &[f64],
@@ -84,6 +85,7 @@ pub(crate) fn instruments(
     } else {
         0.
     };
+    let wind = airfield::Wind::sample(s);
     let mut info = vec![
         at,
         f64::from(islands::terrain(seed, s.x, s.y).max(islands::SEA)),
@@ -91,6 +93,9 @@ pub(crate) fn instruments(
         0.,
         0.,
         0.,
+        f64::from(wind.east),
+        f64::from(wind.north),
+        f64::from(wind.indicated(airfield::kind(pilot.slot), s.vx, s.vy, pilot.yaw)),
     ];
     let mut nearest = f32::INFINITY;
     for stand in stands {

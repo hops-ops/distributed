@@ -27,6 +27,7 @@ pub(super) struct Rig {
     transition: f64,
     exit: bool,
     phase: f64,
+    buffet: f64,
     extension: Option<f64>,
     acceleration: V,
     velocity: Option<V>,
@@ -106,7 +107,18 @@ impl Rig {
             };
             let rotor = ride.kind() == Kind::Helicopter;
             self.phase = (self.phase + dt * engine * if rotor { 36.8 } else { 83.1 }) % TAU;
-            let sway = vibration * (0.0035 * self.phase.sin() + 0.0012 * (self.phase * 3.).sin());
+            let systems = ride.pilot.systems;
+            self.buffet = (self.buffet + dt * 28.) % (TAU * 10.);
+            let sway = if v.reduced {
+                0.
+            } else {
+                let stall = f64::from(systems.stall) / 127.;
+                let contact = f64::from(systems.impact) / f64::from(airfield::FULL);
+                let rattle = self.buffet.sin() + 0.41 * (self.buffet * 1.9).sin();
+                vibration * (0.0035 * self.phase.sin() + 0.0012 * (self.phase * 3.).sin())
+                    + 0.019 * stall * rattle
+                    - contact * contact * (0.031 + 0.017 * rattle)
+            };
             // Low-pass acceleration in the cabin frame. This is a small
             // compliant head movement, independent of camera look input.
             let delta = craft.velocity - self.velocity.unwrap_or(craft.velocity);

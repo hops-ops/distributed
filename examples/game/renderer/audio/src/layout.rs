@@ -3,7 +3,7 @@
 // In airfield mode the control stream is 3 listener values followed by
 // four source blocks in tail-number order. The worklet ABI stays fixed.
 pub const ENGINE_START: usize = 3;
-pub const ENGINE_WIDTH: usize = 13;
+pub const ENGINE_WIDTH: usize = 16;
 pub const FIRE_END: usize = 40;
 pub const CONTACT_END: usize = FIRE_END + 5;
 // Contact IDs remain exact positive u16 values. The top two bits describe
