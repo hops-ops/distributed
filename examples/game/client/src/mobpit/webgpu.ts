@@ -81,7 +81,7 @@ import { rendererScript, rendererWasm, type RendererBindings } from './renderer-
 import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
 import { createMobPitPanels, div } from './panels.ts';
-import { arrivalBearing, BIOME_LIGHT, roomSkyAt } from './presentation.ts';
+import { arrivalBearing, BIOME_LIGHT, needsActor, roomSkyAt } from './presentation.ts';
 import { carrySky, weatherPhases } from './sky-settings.ts';
 import { wildlife, type FaunaView } from './wildlife.ts';
 import { activeGamepad, cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
@@ -375,14 +375,6 @@ function rendererAction(action: () => void): void {
 }
 
 const num = (value: FieldValue | undefined): number => (typeof value === 'number' ? value : 0);
-
-function visible(view: PitView, x: number, up: number, y: number, radius: number): boolean {
-	if (view.visible) return view.visible(x, up, y, radius);
-	// A cached renderer can predate the combined test. Stay on WebGPU while
-	// the static files roll over and use its point projection instead.
-	const projects = (a: number, b: number) => view.project(a, up, b).length === 2;
-	return projects(x, y) || projects(x + radius, y) || projects(x - radius, y) || projects(x, y + radius) || projects(x, y - radius);
-}
 
 async function prepareGuardians(bindings: WorkerModule): Promise<GuardianMeshes | undefined> {
 	try {
@@ -1618,11 +1610,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }:
 			// Footsteps, grenade anchors and assist need the replicated bodies
 			// even when a player turns the camera away.
 			audible.push(displayed);
-			const x = displayed.rx * ROOM_SIZE + displayed.x;
-			const y = displayed.ry * ROOM_SIZE + displayed.y;
-			// Test several points around the body so it remains visible at the viewport edge.
-			const radius = row.kind === 'mob' ? (row.teleRadius ?? 3) : 3;
-			if (!airfield && cullOn && !mine && !visible(view, x, displayed.z + 1, y, radius)) {
+			if (!airfield && cullOn && !mine && !needsActor(view, displayed)) {
 				culled += 1;
 				continue;
 			}
