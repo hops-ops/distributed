@@ -478,6 +478,7 @@ impl Avatar {
                     n if n.contains("_Glow_") => 30.,
                     n if n.contains("_Lens_") => 31.,
                     "Training_shorts" | "Brows" => 1.,
+                    "Lash" => 2.,
                     _ => 0.,
                 };
                 properties.vertex_uniforms[8] = [channel(16), channel(8), channel(0), style];

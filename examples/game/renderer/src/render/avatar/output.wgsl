@@ -26,7 +26,7 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     let depth=u.custom[3].z-fragment_surface.position.y;
     let wet=smoothstep(-.05,.05,depth)*step(.002,u.custom[2].w);
     let kind=u.custom[7].x;
-    if kind==4. || kind==5. {
+    if kind>=4. && kind<=6. {
         // Compress the grazing lobe before a narrow fiber becomes a
         // flashing white pixel against a much darker background.
         let limit=.15+vesper_luma(fragment_diffuse.rgb)*1.9;
@@ -48,8 +48,12 @@ fn transform_output(value:vec4<f32>)->vec4<f32>{
     let immersed=mix(color,vec3(.11,.45,.45),.21*wet);
     let hit=mix(immersed,vec3(.99,.82,.57),.75*u.custom[3].x);
     var coverage=value.a;
-    if kind==5. {coverage=smoothstep(.07,.81,vesper_coverage);}
-    if kind==6. && u.custom[8].w==1. {coverage=1.-.48*u.custom[7].y;}
+    if kind==5. || kind==6. {
+        // Four samples know only quarters. Spread some of what is between them.
+        let grain=fract(52.9829189*fract(dot(floor(fragment_surface.clip.xy),vec2(.06711056,.00583715))));
+        coverage=floor(vesper_coverage*4.+.2+.6*grain)*.25;
+    }
+    if kind==4. {coverage=vesper_coverage;}
     if kind==7. {coverage=.62;}
     return of_room(vec4(mix(hit,u.fog_color.rgb,fog),coverage));
 }

@@ -32,6 +32,16 @@ The source tree stores the record in vesper/motion/sources.json.
 The body's GNM and mesh processing notices are supplied separately in
 GNM-LICENSE.txt and MESHOPT-LICENSE.txt.
 
+## Light in hair
+
+`vesper_strand` in [`surface.wgsl`](../src/render/avatar/surface.wgsl) is
+adapted from `plugins/human/src/hair/shaders/hair.brdf.glsl` of
+[@threepipe/plugin-human](https://github.com/repalash/threepipe/tree/eae9c8c425a2626529f2b5829dbdf78af584cfdf/plugins/human),
+Copyright 2026 repalash, licensed under the Apache License, Version 2.0. The
+text of that license is in GNM-LICENSE.txt. We rewrote it in WGSL, took the
+color from the hair dye instead of from melanin, widened the lobes for ribbons
+that stand for many hairs, and left out its tufts and its depth map.
+
 ## Generated skin
 
 The photographed skin of Kael in `vesper/skin/kael` shows no real person. An

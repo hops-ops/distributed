@@ -25,6 +25,9 @@ fn vesper_noise(p:vec2<f32>)->f32 {
 // coalesce into locks as the camera pulls back or the head turns.
 var<private> vesper_strands:f32;
 var<private> vesper_coverage:f32;
+// How much a lock faces the eye. Its far side shows through the open root,
+// and no light gets in there.
+var<private> vesper_facing:f32;
 fn vesper_fibers(uv:vec2<f32>)->f32 {
     let u=uv.x;
     let t=uv.y;
@@ -33,16 +36,41 @@ fn vesper_fibers(uv:vec2<f32>)->f32 {
     let a=vesper_noise(vec2((u+bend)*31.,2.7*t))-.5;
     let b=vesper_noise(vec2((u+.81*bend)*101.,1.9*t))-.5;
     let c=vesper_noise(vec2((u+1.23*bend)*247.,3.2*t))-.5;
-    return .76*a*(1.-smoothstep(.023,.055,pitch))
-          +1.18*b*(1.-smoothstep(.006,.021,pitch))
-          +.83*c*(1.-smoothstep(.0028,.009,pitch));
+    return .6*a*(1.-smoothstep(.023,.055,pitch))
+          +1.3*b*(1.-smoothstep(.004,.012,pitch))
+          +1.5*c*(1.-smoothstep(.0014,.0042,pitch));
+}
+
+// A single hair is drawn down the middle of a ribbon about three times as wide
+// (vesper/strands.mjs). Take the exact part of the pixel it covers, so that a
+// hair much thinner than a pixel is faint, and does not flicker.
+fn vesper_hair(across:f32)->f32 {
+    let x=abs(across*100.+1.);
+    let reach=max(fwidth(across)*50.,1.e-4);
+    let low=max(x-reach,-1.);
+    let high=min(x+reach,1.);
+    return clamp((min(high,.36)-max(low,-.36))/max(high-low,1.e-4),0.,1.);
 }
 
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let kind=u.custom[7].x;
+    let single=s.uv.x<0.;
     // The opaque path resets alpha after its discard test. Preserve the
     // filtered mask for multisample coverage in the output hook.
     vesper_coverage=base.a;
+    // The locks are cut at the same place as in any other viewer, but smoothly.
+    if kind==4. {vesper_coverage=clamp((base.a-.38)/max(fwidth(base.a),.02)+.5,0.,1.);}
+    if kind==5. || kind==6. {
+        // Ribbons are a fraction of a pixel wide where a pixel is a millimetre
+        // or more. The solid hair and the painted brows are enough there.
+        let pixel=min(length(dpdx(s.view_position)),length(dpdy(s.view_position)));
+        let hair=vesper_hair(s.uv.x)*(1.-smoothstep(.0009,.0021,pixel));
+        // The ribbons with many hairs start at different heights, not at a line.
+        let start=.13*vesper_noise(vec2(s.uv.x*61.,3.));
+        let mask=smoothstep(.12,.75,base.a)*smoothstep(start,start+.05,s.uv.y);
+        vesper_coverage=select(mask,hair,single);
+        if kind==6. && u.custom[8].w==1. {vesper_coverage=mix(.25,1.,smoothstep(.0003,.0015,pixel));}
+    }
     let pigment=u.custom[6];
     var color=base.rgb;
     // Only a photographed skin fills the emissive slot (vesper/attach.mjs).
@@ -144,7 +172,14 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             let depth=1.-.29*(1.-smoothstep(.0,.18,s.uv.y));
             let value=mix(shade,.62+shade*.36,.35);
             color=tint*value*depth*exp(vesper_strands*1.06);
-        } else if kind==7. || pigment.w==5. {
+            vesper_facing=1.;
+            if kind==4. {vesper_facing=smoothstep(-.45,0.,dot(normalize(s.normal),normalize(-s.view_position)));}
+            color*=mix(.4,1.,vesper_facing);
+            if single {color=tint*shade*mix(.62,1.,smoothstep(0.,.3,s.uv.y));}
+        } else if u.custom[8].w==2. {
+            // Lashes are nearly black, whatever the color of the hair.
+            color=vec3(.016,.011,.009)+.04*tint;
+        } else if (kind==7. || pigment.w==5.) && !single {
             let edge=smoothstep(.12,.78,s.color.r);
             color=mix(tint*clamp(shade,.25,.78),srgb_input(u.custom[8].rgb)*.67,edge);
         }

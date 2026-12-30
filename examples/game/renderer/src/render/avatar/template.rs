@@ -184,11 +184,12 @@ impl Wardrobe {
             let properties = material.properties_mut();
             // Both WebGPU views use 4x MSAA. Keep depth writes and let the
             // mask cover individual samples along a strand.
-            if node.name.starts_with("Flyaways_") {
+            let kind = crate::wardrobe::surface(&node.name);
+            if (4.0..=7.0).contains(&kind) {
                 properties.alpha_to_coverage = true;
-                properties.alpha_test = 0.11;
-            } else if node.name == "Brows" || node.name.starts_with("Hairline_") {
-                properties.alpha_to_coverage = true;
+                if kind <= 5. {
+                    properties.alpha_test = 0.11;
+                }
             }
         }
         let id = scene.insert_node(node);

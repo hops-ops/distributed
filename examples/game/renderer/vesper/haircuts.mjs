@@ -2,6 +2,7 @@
 // then lay guides from a shared short undergrowth into the final silhouette.
 import * as T from 'three';
 import { Strips } from '/fibre.mjs';
+import { strands } from '/strands.mjs';
 import { random, clamp } from '/complexion.mjs';
 
 const { sin, cos, abs, PI, sqrt, exp, max } = Math;
@@ -58,9 +59,10 @@ function base(ctx, crown) {
 			const k = roots.add(
 				p,
 				p.clone().sub(center).normalize(),
-				0.065 + 0.062 * (1 - v),
+				0.05 + 0.055 * (1 - v),
 				u * 4,
-				0.02 + v * 0.13
+				// The roots thin out where the cap goes into the skin.
+				0.2 * clamp(d / 0.0025)
 			);
 			if (i && j) roots.join(k - 1, k, width + 1);
 		}
@@ -507,4 +509,14 @@ export function haircuts(ctx, name) {
 		else crop(b, cap, id);
 		b.finish();
 	}
+	// The volume of each haircut, by number. Nothing grows on a shaved head.
+	strands(ctx, cap.center, [
+		['Windswept'],
+		['Braided_knot'],
+		['Side_part'],
+		null,
+		['Ponytail'],
+		['Mohawk'],
+		...Array.from({ length: 10 }, (_, i) => ['Roots', 'Groom_' + (i + 6)])
+	]);
 }

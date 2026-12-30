@@ -18,6 +18,7 @@ const bakers = new Map(
 		'wardrobe',
 		'complexion',
 		'fibre',
+		'strands',
 		'textiles',
 		'occlusion',
 		'haircuts',
@@ -40,6 +41,7 @@ const server = await createServer({
 				if (id === resolve(root, 'src/tee.js')) return code + '\nexport { drape, waistline, bindings };';
 				if (id === resolve(root, 'src/denim.js')) return code + '\nexport { sections, last };';
 				if (id === resolve(root, 'src/arms.js')) return code + '\nexport { forge };';
+				if (id === resolve(root, 'src/groom.js')) return code + '\nexport { hairline, lids };';
 			},
 			resolveId(id) {
 				const path = resolve(root, id.replace(/^\//, ''));

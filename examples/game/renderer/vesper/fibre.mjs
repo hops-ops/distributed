@@ -51,27 +51,31 @@ function filaments() {
 			pixels[i + 1] = luma;
 			pixels[i + 2] = luma - 8 * strand;
 			const taper = 0.84 + 0.22 * noise(d * 112, 5) + 0.08 * strand;
-			pixels[i + 3] = 255 * clamp((taper - v) * 29 + 0.53) * clamp(v * 26 + 0.56 + fibres);
+			pixels[i + 3] = 255 * clamp((taper - v) * 29 + 0.53) * clamp(v * 14 - 0.74 + 1.12 * fibres);
 			heights[i / 4] = fibres * 0.55 + strand * 0.8 + clump;
 			// White dilation into transparent areas prevents dark fringes.
 			ends.set([189, 189, 189, 0], i);
 		}
 	}
-	// Cards group hairs with different lengths, widths and curl phases.
-	// Leave a few isolated fibers outside each dense center.
-	for (let j = 0; j < 15; j++) {
-		const u = 0.085 + rand() * 0.83,
-			h = 0.61 + 0.39 * Math.sqrt(rand());
+	// Each card has hairs of about a tenth of a millimetre, in a few tufts that
+	// close towards the tip, with different lengths, starts and shades.
+	for (let j = 0; j < 46; j++) {
+		const tuft = (Math.floor(rand() * 6) + 0.5) / 6;
+		const root = 0.06 + 0.88 * rand(),
+			tip = 0.09 + 0.82 * tuft + 0.07 * (rand() - 0.5);
+		const from = 0.12 * rand(),
+			to = 0.5 + 0.49 * Math.sqrt(rand());
 		const phase = tau * rand(),
-			width = 0.005 + 0.014 * rand();
-		const light = 164 + 91 * rand();
-		for (let y = 0; y < h * n; y++) {
-			const t = y / (h * n);
-			const center = n * (u + 0.045 * sin(t * 5 + phase) + 0.024 * cos(t * 9 + phase * 0.7));
-			const thick = n * width * (1 - t ** 5) * (0.52 + 0.48 * clamp(t * 8));
-			for (let x = Math.ceil(center - thick); x < center + thick; x++) {
+			width = 0.0022 + 0.0032 * rand();
+		const light = 120 + 135 * rand();
+		for (let y = Math.ceil(from * n); y < to * n; y++) {
+			const t = (y / n - from) / (to - from);
+			const u = root + (tip - root) * t ** 1.4 + 0.012 * sin(t * 5 + phase) + 0.006 * cos(t * 11 + phase);
+			const center = n * u,
+				thick = n * width * (1 - t ** 3) + 0.3;
+			for (let x = Math.max(0, Math.ceil(center - thick - 1)); x < Math.min(n, center + thick + 1); x++) {
 				const i = 4 * (x + n * y),
-					alpha = 255 * clamp(thick - Math.abs(center - x));
+					alpha = 255 * clamp(thick + 0.5 - Math.abs(center - x));
 				if (ends[i + 3] < alpha) ends.set([light, light, light, alpha], i);
 			}
 		}
@@ -115,23 +119,19 @@ export function hairMaterials(ctx, locks, fringe) {
 	}
 }
 
-// Convert some of the original masked strips to sub-millimetre geometry,
-// lifting them off the volume along the scalp normal. The thin strand uses
-// the solid edge of the atlas for stable coverage as the camera pulls back.
+// Lift the studio's masked ribbons off the volume along the scalp normal.
 export function loosen(cards, face) {
 	const { position, uv, normal } = cards.attributes;
 	const rand = random(7083);
 	const eye = face.attributes.position.getY(0);
 	const center = V(0, eye + 0.02, 0.032);
-	let width, phase, off, single, bend;
+	let phase, off, bend;
 	for (let i = 0; i + 1 < position.count; i++) {
 		if (uv.getX(i) !== 0 || uv.getX(i + 1) !== 1) continue;
 		const t = uv.getY(i);
 		if (t === 0) {
-			single = rand() < 0.36;
-			width = 0.00009 + 0.00014 * rand();
 			phase = rand() * 6.28;
-			off = 0.0012 + rand() ** 2 * (single ? 0.011 : 0.0055);
+			off = 0.0012 + rand() ** 2 * 0.0055;
 			bend = (rand() - 0.5) * 0.013;
 		}
 		const a = V().fromBufferAttribute(position, i),
@@ -145,46 +145,14 @@ export function loosen(cards, face) {
 		mid
 			.addScaledVector(radial, off * sin(2.69 * t) + t * t * 0.0023)
 			.addScaledVector(dir, t * t * bend + 0.0008 * sin(t * 14 + phase));
-		if (single) lateral.copy(dir).multiplyScalar(width * (1.12 - 0.7 * t * t));
-		else lateral.multiplyScalar(1.64);
+		lateral.multiplyScalar(1.64);
 		for (let j = 0; j <= 1; j++) {
 			const p = mid.clone().addScaledVector(lateral, 2 * j - 1);
 			position.setXYZ(i + j, p.x, p.y, p.z);
 			normal.setXYZ(i + j, radial.x, radial.y, radial.z);
-			if (single) uv.setX(i + j, 0.009 + j * 0.009);
 		}
 		i++;
 	}
-}
-
-// The studio emits single triangles along the cheeks and five-point
-// curved hairs on the chin. Trim alternate hairs to one tapered triangle,
-// keeping the root and tip's original skin weights and expression IDs.
-export function trimBeard(source) {
-	const { position } = source.attributes;
-	const out = [];
-	const v = source.index.array;
-	const root = V(),
-		point = V();
-	let strip = 0;
-	for (let i = 0; i < v.length; ) {
-		const start = v[i];
-		const curved = v[i + 2] === start + 3;
-		const tip = start + (curved ? 4 : 2);
-		if (v[i + 1] !== start + 1 || v[i + (curved ? 8 : 2)] !== tip)
-			throw Error('Unexpected beard strand topology');
-		if (strip++ % 2 === 0) {
-			root.fromBufferAttribute(position, start);
-			for (const j of [start + 1, tip]) {
-				point.fromBufferAttribute(position, j);
-				point.lerp(root, j === tip && curved ? 0.45 : 0.26);
-				position.setXYZ(j, point.x, point.y, point.z);
-			}
-			out.push(start, start + 1, tip);
-		}
-		i += curved ? 9 : 3;
-	}
-	return out;
 }
 
 // A strip can be a curved lock, a mask carrying many hairs, or just one
@@ -232,14 +200,14 @@ export class Strips {
 						.addScaledVector(side, x)
 						.normalize();
 				const shade = light * (0.63 + 0.46 * sin(t * 2.8) + 0.12 * y);
-				const u = sides > 2 ? offset + s * 0.62 : single ? 0.009 + 0.009 * s : s;
+				const u = sides > 2 ? offset + s * 0.62 : single ? 0.02 * s - 0.02 : s;
 				const id = this.add(p, n, shade, u, arc ?? t);
 				if (j && (sides > 2 || !k)) this.join(id, id + (k === sides - 1 ? 1 - sides : 1), sides);
 			}
 		}
 	}
 
-	emit(ctx, name, like) {
+	geometry() {
 		const g = new T.BufferGeometry();
 		for (const [attr, values, dim] of [
 			['position', this.p, 3],
@@ -250,7 +218,11 @@ export class Strips {
 			g.setAttribute(attr, new T.Float32BufferAttribute(values, dim));
 		}
 		g.setIndex(this.index);
-		const mesh = new T.Mesh(g, like.material);
+		return g;
+	}
+
+	emit(ctx, name, like) {
+		const mesh = new T.Mesh(this.geometry(), like.material);
 		mesh.name = name;
 		ctx.bind(mesh, 'head');
 	}

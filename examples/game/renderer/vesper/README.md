@@ -10,8 +10,8 @@ Each file embeds `Idle`, `Walk`, `Combo`, `Flight` and `Slash`.
 
 | Model | Everyday triangles | Rider triangles | Sentinel triangles | All triangles in file | Bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `kael.glb` | 66,856 | 63,569 | 85,394 | 497,339 | 32,860,268 |
-| `lyra.glb` | 74,808 | 61,171 | 82,990 | 502,566 | 33,443,552 |
+| `kael.glb` | 84,969 | 82,082 | 103,024 | 631,606 | 45,552,624 |
+| `lyra.glb` | 86,399 | 73,720 | 94,581 | 635,246 | 45,237,736 |
 
 The last two columns include alternate outfits, hairstyles and hidden
 body regions. Mob Pit draws the selected layers and adapts close details
@@ -25,7 +25,7 @@ groups the byte lanes of successive vertices and stores their differences.
 Images, JSON and padding stay verbatim. The build runs the actual Wasm
 decoder and compares both GLBs byte for byte before publishing. Serve
 the file as binary data without a Zstandard HTTP content encoding.
-The browser downloads about 21.9 MB once per page, 1.3 MB of it Kael's
+The browser downloads about 25.4 MB once per page, 1.3 MB of it Kael's
 photographed skin and 0.8 MB his photographed denim. The ordinary GLBs
 remain available individually for asset tools and as a recovery path.
 
@@ -150,16 +150,26 @@ whose 2.4 mm texels make the soft edge of a softbox. Under the edge of a
 shadow skin turns warm, as red light travels furthest through flesh; cloth and
 hair stay grey there.
 
-[Hair](fibre.mjs) combines opaque volume, masked ribbons and individual
-geometric fibers. Both WebGPU views use alpha-to-coverage on the fine
-strands with 4× multisampling. The [occlusion baker](occlusion.mjs) measures
-the sky visible around the fitted locks from 72 directions. Each quadrant
+[Hair](fibre.mjs) combines opaque volume, masked ribbons and hairs drawn
+[one by one](strands.mjs): the brows, the lashes, the short beard, and on every
+haircut up to 940 strands that grow out of the skin at its edge, lie on its
+locks or stand off them. Such a hair is a ribbon three times as wide as itself,
+marked by a `u` below zero. The shader works out how much of each pixel the hair
+in the middle covers, so it gets faint instead of flickering, and it is gone
+where a pixel is wider than 2 mm. Locks fray by their height above the skin.
+Both WebGPU views use alpha-to-coverage on all hair with 4× multisampling. Light
+glances off a strand, goes through it at the edge of the head, and comes back
+from inside it in the color of the hair. The [occlusion baker](occlusion.mjs)
+measures the sky visible around the fitted locks from 72 directions. Each quadrant
 of a 1024² atlas packs four haircut masks. [Additional cuts](haircuts.mjs)
 include tapered fades, curls, locs, plaits and buns. The ponytail shares the braided crown
 and the shaved style bypasses the map. Ordinary glTF viewers see zero
 occlusion strength because they cannot select a channel by style.
-The short beard follows the facial expressions. Close
-detail enters below 8 m and leaves above 10 m with game LOD enabled.
+The short beard, brows and lashes follow the facial expressions. Close
+detail enters below 8 m and leaves above 10 m with game LOD enabled: all single
+hairs and masked ribbons are part of it, 29,000 triangles for Kael in everyday
+clothes and 21,600 for Lyra. From further away brows and beard are painted, and
+hair is its locks.
 [Secondary motion](../src/secondary.rs) solves six pinned ponytail links,
 spring motion for short styles and hems, and a [two-edge cloth panel](../src/secondary/drape.rs)
 on the cowl. The final head and spine poses anchor the simulation after IK.

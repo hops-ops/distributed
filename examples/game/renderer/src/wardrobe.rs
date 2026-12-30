@@ -68,7 +68,7 @@ pub fn surface(name: &str) -> f32 {
         _ if name.starts_with("Groom_") || name == "Roots" => 4.,
         "Windswept" | "Side_part" | "Braided_knot" | "Mohawk" | "Ponytail" => 4.,
         _ if name.starts_with("Flyaways_") => 5.,
-        "Beard" | "Brow_strands" | "Brows" | "Beard_strands" => 6.,
+        "Beard" | "Brow_strands" | "Brows" | "Lash" => 6.,
         _ if name.starts_with("Hairline_") => 7.,
         "Crew neck T-shirt" => 8.,
         _ if name.ends_with("_Knit") => 8.,

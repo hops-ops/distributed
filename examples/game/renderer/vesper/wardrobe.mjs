@@ -8,7 +8,8 @@ import { createAvatar, baseLayer, everyday, ranger, starters } from '/src/charac
 import { shape, nearestIndex } from '/src/model.js';
 import { complexion } from '/complexion.mjs';
 import { hairOcclusion } from '/occlusion.mjs';
-import { hairMaterials, hairDensity, loosen, trimBeard, styles } from '/fibre.mjs';
+import { hairMaterials, hairDensity, loosen, styles } from '/fibre.mjs';
+import { features } from '/strands.mjs';
 import { fitRest } from '/proportions.mjs';
 import { patternBook } from '/patterns.mjs';
 import { equipment } from '/equipment.mjs';
@@ -111,7 +112,6 @@ function groom(ctx, style, index) {
 	const face = ctx.group.getObjectByName('Face').geometry;
 	const eyes = ctx.group.getObjectByName('Eyes').geometry;
 	const tee = ctx.group.getObjectByName('Crew neck T-shirt')?.geometry;
-	const beard = ctx.group.getObjectByName('Beard_strands');
 	knit(ctx);
 	if (index === 0) {
 		portrait(ctx, face);
@@ -137,14 +137,6 @@ function groom(ctx, style, index) {
 			['LockBorder', 'RegularizeLight']
 		);
 		ctx.group.getObjectByName('Crew neck T-shirt').geometry = subset(tee, indices);
-	}
-	if (beard) {
-		// Use real tapered hairs over the follicle mask, including moustache
-		// and chin motion. Keep the mask only when playing at a distance.
-		const source = beard.geometry;
-		const mesh = ctx.group.getObjectByName('Beard');
-		mesh.geometry = subset(source, trimBeard(source));
-		mesh.material = beard.material;
 	}
 	const { normal, position, uv } = g.attributes;
 	const attrs = new Float32Array(5 * position.count);
@@ -173,7 +165,11 @@ function groom(ctx, style, index) {
 		const [a, b, c] = cards.index.array.subarray(i, i + 3);
 		if (Math.min(a, b, c) > last) strip++;
 		last = Math.max(last, a, b, c);
-		if (strip % 3 !== 1) strands.push(a, b, c);
+		// The short hairs along the edge have no v. As wide triangles with a
+		// blunt end at the root, they made a comb of it.
+		const { uv } = cards.attributes;
+		const ribbon = Math.max(uv.getY(a), uv.getY(b), uv.getY(c)) > 0;
+		if (ribbon && strip % 2) strands.push(a, b, c);
 	}
 	fringe.geometry = subset(cards, strands);
 	fringe.visible = true;
@@ -434,7 +430,6 @@ export function assemble(data, name) {
 	// A clean-shaven face can take a separate beard mesh. Baking the studio's
 	// distant beard pigment into the face would leave stubble when removed.
 	const ctx = groom(make(baseLayer, 'swept'), 'Windswept', 0);
-	for (const name of ['Lash', 'Brow_strands']) ctx.group.getObjectByName(name).visible = true;
 	const borrow = (donor, include, rename = (s) => s) => {
 		for (const mesh of [...donor.group.children]) {
 			if (!mesh.isSkinnedMesh || !mesh.visible || !include.test(mesh.name)) continue;
@@ -458,6 +453,7 @@ export function assemble(data, name) {
 	borrow(knit(make({ ...baseLayer, shorts: true }, 'swept')), /^Training_shorts/);
 	borrow(make({ ...baseLayer, jeans: true, boots: true }, 'swept'), /^Jeans/, () => 'Tucked_jeans');
 	regions(ctx, ctx.group.getObjectByName('Body'));
+	features(ctx);
 	sculpt(ctx);
 	complexion(ctx, name);
 	styles(ctx, name);
