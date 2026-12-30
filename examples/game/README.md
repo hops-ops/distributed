@@ -89,7 +89,16 @@ Start with **R** or **X**. For the K-61 helicopter raise collective with
 **Space** or **RT**. For the NX 42 plane first accelerate along the runway
 with **W** or left stick up. At 34 kt ease the nose up with **Space** or
 **RT**. **V** or **R3** switches between chase and cockpit.
-See the [controls, landing circuit and simulation notes](renderer/README.md#kestrel-sound).
+Switch to first person before you board to see the pilot reach for the
+latch, step up and pull the door closed.
+
+For a short dusk flight, press **L** or **D-pad left** and follow the lights
+from runway 09 to East Channel in the NX 42. For rain and a lighthouse
+landing, sit in the K-61 and press **M** or **D-pad up** twice to select
+Cape Light. For the long flight west, select **Coppercross** in the plane
+or **Coppercross apron** in the helicopter. After landing, stop and hold
+**F** or **Y** to climb out. Walk to the arrivals hall to enter the market.
+See the [flight controls, cruise, landings and emergency procedures](renderer/README.md#kestrel-sound).
 
 [Habitats](renderer/README.md#habitats) uses the same live world
 with procedural vegetation, architecture, materials, atmosphere, fire and
