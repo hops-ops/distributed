@@ -234,51 +234,65 @@ impl Damage {
                 self.mark(id, self.grade(id).saturating_add(force.max(1)).min(3));
                 return true;
             }
-            let level = level(id);
-            let slot = (id % MEMBERS as u16) as u8;
-            // Thick joists take three direct blows even from a laser.
-            let hit = if slot == DECK { force.min(1) } else { force };
-            // Bullets only crack what bears weight.
-            let most = if slot <= LOFT && force == 0 { 2 } else { 3 };
-            let grade = self.grade(id).saturating_add(hit.max(1)).min(most);
-            self.mark(id, grade);
-            if grade < 3 {
-                return true;
-            }
-            // The stringers need both landings. The gallery is also the
-            // bottom landing for the first full flight in the guild hall.
-            if slot == DECK || slot == LOFT {
-                self.mark(b.id(level, FLIGHT), 3);
-            }
-            // The deck ties the walls together. Once the joists go, or
-            // too little bearing wall is left, the stack it carried falls.
-            if slot == DECK || (slot < FLIGHT && !b.supported(self, level)) {
-                let first = if slot == DECK { level + 1 } else { level };
-                // A new collapse can bury previously cleared rubble.
-                if first <= b.floors && b.standing(self, first) {
-                    for pile in b.piles() {
-                        if self.grade(pile) != 0 {
-                            self.mark(pile, 0);
-                        }
-                    }
-                }
-                for storey in first..=b.floors {
-                    for part in 0..MEMBERS as u8 {
-                        self.mark(b.id(storey, part), 3);
-                    }
-                }
-            }
+            self.batter(b, id, force);
             return true;
         }
         false
+    }
+
+    /// What a blow does to the part that it lands on.
+    fn batter(&mut self, b: Building, id: u16, force: u8) {
+        let level = level(id);
+        let slot = (id % MEMBERS as u16) as u8;
+        // Thick joists take three direct blows even from a laser.
+        let hit = if slot == DECK { force.min(1) } else { force };
+        // Bullets only crack what bears weight.
+        let most = if slot <= LOFT && force == 0 { 2 } else { 3 };
+        let grade = self.grade(id).saturating_add(hit.max(1)).min(most);
+        self.mark(id, grade);
+        if grade < 3 {
+            return;
+        }
+        // The stringers need both landings. The gallery is also the
+        // bottom landing for the first full flight in the guild hall.
+        if slot == DECK || slot == LOFT {
+            self.mark(b.id(level, FLIGHT), 3);
+        }
+        // The deck ties the walls together. Once the joists go, or
+        // too little bearing wall is left, the stack it carried falls.
+        if slot == DECK || (slot < FLIGHT && !b.supported(self, level)) {
+            let first = if slot == DECK { level + 1 } else { level };
+            // A new collapse can bury previously cleared rubble.
+            if first <= b.floors && b.standing(self, first) {
+                for pile in b.piles() {
+                    if self.grade(pile) != 0 {
+                        self.mark(pile, 0);
+                    }
+                }
+            }
+            for storey in first..=b.floors {
+                for part in 0..MEMBERS as u8 {
+                    self.mark(b.id(storey, part), 3);
+                }
+            }
+        }
     }
 }
 
 impl Damage {
     /// Something large goes off. Everything so close to it takes a direct hit.
     pub fn blast(&mut self, buildings: &[Building], at: [f32; 3], radius: f32) -> bool {
-        let mut near = Vec::new();
-        for b in buildings {
+        let mut hit = false;
+        if !buildings.is_empty() {
+            for (i, (_, a, b, r, h)) in super::street::FITTINGS.into_iter().enumerate() {
+                let push = [a - at[0], b - at[1]];
+                if push[0].hypot(push[1]) < radius + r && at[2] < h {
+                    hit |= self.topple(buildings, i, push);
+                }
+            }
+        }
+        for &b in buildings {
+            let mut near = Vec::new();
             b.parts(|_, p| {
                 let p = b.world(p);
                 let on = [
@@ -287,13 +301,29 @@ impl Damage {
                     at[2].clamp(p.base, p.top),
                 ];
                 let far = (0..3).map(|k| (on[k] - at[k]).powi(2)).sum::<f32>();
-                if far < radius * radius && self.stands(p.member) {
-                    near.push(on);
+                if far < radius * radius {
+                    near.push(p.member);
                 }
             });
+            for rear in [false, true] {
+                let [x, y] = b.entrance(rear);
+                if (x - at[0]).hypot(y - at[1]).hypot(at[2] - 1.) < radius {
+                    near.push(b.door_id(rear));
+                }
+            }
+            for id in near {
+                // What one part carried can be gone already.
+                if self.stands(id) {
+                    if id >= ENTRY {
+                        self.mark(id, 3);
+                    } else {
+                        self.batter(b, id, 3);
+                    }
+                    hit = true;
+                }
+            }
         }
-        near.into_iter()
-            .fold(false, |hit, on| self.strike(buildings, on, 3) | hit)
+        hit
     }
 }
 
@@ -913,6 +943,36 @@ mod tests {
             x,
             y,
         }
+    }
+
+    /// Where a floor meets a wall both are as close, and both take it.
+    #[test]
+    fn a_large_charge_hits_each_part_around_it() {
+        let buildings = buildings(DEFAULT_SEED, HUB);
+        let radius = 40_f32.cbrt();
+        let mut walls = 0;
+        for at in [[5.15, 6., 2.25], [5.15, 6., 0.1], [-6., -5.5, 0.1]] {
+            let mut damage = Damage::default();
+            assert!(damage.blast(&buildings, at, radius));
+            for b in &buildings {
+                b.parts(|_, p| {
+                    let p = b.world(p);
+                    let off = [(p.x0, p.x1), (p.y0, p.y1), (p.base, p.top)];
+                    let far = (0..3)
+                        .map(|k| (at[k].clamp(off[k].0, off[k].1) - at[k]).powi(2))
+                        .sum::<f32>();
+                    if far < radius * radius {
+                        let deck = (p.member % MEMBERS as u16) as u8 == DECK;
+                        let least = if deck { 1 } else { 3 };
+                        assert!(damage.grade(p.member) >= least, "{at:?} {p:?}");
+                        walls += usize::from(!deck);
+                    }
+                });
+            }
+        }
+        assert!(walls > 8);
+        assert!(!Damage::default().blast(&buildings, [0., 0., 40.], radius));
+        assert!(!Damage::default().blast(&[], [0.; 3], radius));
     }
 
     #[test]

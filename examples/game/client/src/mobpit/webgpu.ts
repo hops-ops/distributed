@@ -1261,7 +1261,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() ||
 			document.hidden || !document.hasFocus();
 		const action = fieldPad.read(pad, blocked, companions.open());
-		if (action === 'blast') chargeQueued = true;
+		if (action === 'blast') {
+			chargeQueued = true;
+			bomb = false;
+		}
 		else if (action || pad?.mapping !== 'standard' || arms.active) companions.onPad(action);
 		if (remounting) return;
 		if (!document.hidden) rideTimings.begin(performance.now(), client.predictor?.lastAck);

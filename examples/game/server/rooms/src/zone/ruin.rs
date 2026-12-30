@@ -606,7 +606,7 @@ pub(super) struct SavedRuin {
     standing: String,
     parted: BTreeSet<[u16; 2]>,
     /// The joints that blows have worn, here and in what is loose.
-    worn: BTreeSet<([u16; 2], u8)>,
+    worn: BTreeSet<([u16; 2], i16)>,
     /// Where it may still give way.
     shaken: Vec<V3>,
     /// The loose pieces, as [`wire::pack_loose`], the gaps in each, and
@@ -1985,6 +1985,7 @@ mod tests {
         let before = worn(&ruin);
         let chunks = ruin.loose.values().filter(|r| r.cluster.worn().count() > 0);
         assert!(ruin.standing.worn().count() > 20 && chunks.count() > 0);
+        assert!(before.values().any(|&left| left < 0), "one half shoved off");
         for _ in 0..3 {
             let text = serde_json::to_string(&ruin.save()).unwrap();
             ruin = self::ruin();

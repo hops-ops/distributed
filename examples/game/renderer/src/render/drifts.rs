@@ -85,7 +85,7 @@ impl Drifts {
             return Ok(lies);
         };
         // Holes away from the banks change nothing.
-        let dug = |&[x, y]: &[f32; 2]| ground.disturbed(x, y) != cuts.disturbed(x, y);
+        let dug = |&[x, y]: &[f32; 2]| ground.around(x, y) != cuts.around(x, y);
         if ground != cuts && !self.banks.iter().any(dug) {
             *ground = cuts.clone();
         }

@@ -323,9 +323,13 @@ fn trace(ray:vec3<f32>,offset:f32)->vec4<f32>{
         let step_size=(high-low)/f32(n);
         // Closer together only where there is some of it, as below.
         let part=step_size/3.;
+        var ahead=storm_density(front_place(ray,low),false);
         for(var j=0;j<n && trans>.018;j++){
             let middle=low+(f32(j)+.5)*step_size;
-            if storm_density(front_place(ray,middle),false)<.0005 && storm_density(front_place(ray,middle+.5*step_size),false)<.0005 {continue;}
+            var most=max(ahead,storm_density(front_place(ray,middle),false));
+            ahead=storm_density(front_place(ray,middle+.5*step_size),false);
+            most=max(most,ahead);
+            if most<.0005 {continue;}
             for(var i=0;i<3 && trans>.018;i++){
                 let p=front_place(ray,low+f32(j)*step_size+(f32(i)+offset)*part);
                 let rho=storm_density(p,true);

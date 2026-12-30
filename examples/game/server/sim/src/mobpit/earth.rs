@@ -121,17 +121,20 @@ impl Excavation {
     }
 
     pub fn disturbed(&self, x: f32, y: f32) -> bool {
+        self.around(x, y).iter().any(|&layers| layers > 0)
+    }
+
+    /// How many layers are gone at each corner of the cell around a point.
+    pub fn around(&self, x: f32, y: f32) -> [u8; 4] {
         if self.empty.is_empty() {
-            return false;
+            return [0; 4];
         }
         let [i, j] = [x, y].map(|v| ((v + arena::HALF + PASSAGE) / TERRAIN_CELL).floor() as isize);
         if i < 0 || j < 0 || i >= SIDE as isize - 1 || j >= SIDE as isize - 1 {
-            return false;
+            return [0; 4];
         }
         let k = i as usize + j as usize * SIDE;
-        [k, k + 1, k + SIDE, k + SIDE + 1]
-            .iter()
-            .any(|&i| self.empty[i] > 0)
+        [k, k + 1, k + SIDE, k + SIDE + 1].map(|i| self.empty[i])
     }
 
     /// Always subtract from the same unmodified samples. This keeps a full
