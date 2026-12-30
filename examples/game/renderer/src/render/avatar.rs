@@ -212,6 +212,23 @@ impl Models {
         Ok(Self([decode(kael)?, decode(lyra)?]))
     }
 
+    /// Something to ask for every program with that either body can take.
+    pub fn swatches(
+        &self,
+        scene: &mut Scene,
+        parent: Object3D,
+        shadows: bool,
+        program: &Programs,
+    ) -> Result<(), String> {
+        // A software adapter translates while the picture waits: nothing in advance there.
+        if program.shading == Shading::Full {
+            for template in &self.0 {
+                template.swatches(scene, parent, program, shadows)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn spawn(
         &self,
         scene: &mut Scene,
