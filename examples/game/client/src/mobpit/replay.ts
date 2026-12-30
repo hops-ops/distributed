@@ -4,6 +4,7 @@ import { avatarLoader, type AvatarBindings } from './avatars.ts';
 import { rendererScript, rendererWasm, type RendererBindings } from './renderer-assets.ts';
 import { passCosts, saveFile, type InstrumentedView } from './render-inspector.ts';
 import { maxRecordingBytes, playFrame, recordingFromJson, type RenderRecording } from './render-recording.ts';
+import { applyStyle, initialTier, renderStyle } from './render-quality.ts';
 import { scenes, referenceRecording } from './replay-scenes.ts';
 
 interface View extends InstrumentedView {
@@ -16,7 +17,7 @@ interface Bindings extends RendererBindings, AvatarBindings {
 	terrainSamples(seed: number, rx: number, ry: number): Float32Array;
 	PitRenderer: {
 		mount(canvas: HTMLCanvasElement, habitats: boolean, practice: number, airfield: boolean,
-			guardians?: undefined, temporal?: string): Promise<View>;
+			guardians?: undefined, temporal?: string, quality?: number): Promise<View>;
 	};
 }
 
@@ -189,10 +190,12 @@ async function load(input?: RenderRecording | File) {
 		fit();
 		progress.max = recording.frames.length;
 		progress.value = 0;
+		const style = renderStyle(params, recording.style);
 		const open = () => module.PitRenderer.mount(canvas, recording.habitats, recording.practice, recording.airfield,
-			undefined, params.get('temporal') ?? undefined);
+			undefined, style.temporal, initialTier(style));
 		const profile = params.get('profile') !== 'off';
 		view = await (profile ? mountWithGpuTiming(open) : open());
+		applyStyle(view, style);
 		if (lifetime.signal.aborted) return release();
 		device = canvas.getContext('webgpu')?.getConfiguration()?.device;
 		if (!device) throw new Error('This viewer needs WebGPU');
@@ -245,6 +248,7 @@ Object.assign(window, { replay: {
 	graphics: () => ({
 		...profiler?.snapshot(),
 		surface: Array.from(view?.surfaceStats() ?? []),
+		film: Array.from(view?.filmStats?.() ?? []),
 		temporal: Array.from(view?.temporalStats?.() ?? []),
 		lights: Array.from(view?.localLightStats?.() ?? []),
 		visibility: Array.from(view?.visibilityStats?.() ?? [])

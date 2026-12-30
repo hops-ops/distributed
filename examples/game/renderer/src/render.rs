@@ -78,6 +78,7 @@ mod raptor;
 mod replica;
 mod shards;
 use crate::habitat::focus as close_plants;
+mod graphics;
 mod lantern;
 mod life;
 mod lightning;
@@ -290,6 +291,7 @@ impl PitRenderer {
         guardians: Option<js_sys::Promise>,
         software: Option<js_sys::Function>,
         temporal: Option<String>,
+        quality: Option<u8>,
     ) -> Result<PitRenderer, JsValue> {
         let temporal = match temporal.as_deref() {
             None | Some("off") => TemporalMode::Off,
@@ -301,7 +303,7 @@ impl PitRenderer {
                 ))
             }
         };
-        let inner = Inner::mount(
+        let mut inner = Inner::mount(
             canvas.clone(),
             habitats,
             training.unwrap_or(0),
@@ -312,6 +314,23 @@ impl PitRenderer {
         )
         .await
         .map_err(|err| JsValue::from_str(&err))?;
+        if let Some(tier) = quality {
+            inner.graphics = graphics::Graphics::new(quality, habitats);
+            if habitats {
+                let film = distributed_game_three::film::Film {
+                    tier: Some(distributed_game_three::render::quality::Tier::from_index(
+                        tier,
+                    )),
+                    ..Default::default()
+                };
+                inner
+                    .gpu
+                    .enable_transport(film)
+                    .await
+                    .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            }
+            inner.apply_quality().map_err(|e| JsValue::from_str(&e))?;
+        }
         let inner = Rc::new(RefCell::new(inner));
         let listeners = listen(&canvas, &inner)?;
         Ok(Self {
@@ -2642,6 +2661,7 @@ struct Inner {
     lod: bool,
     lod_counts: [usize; 3],
     geometry_tier: u8,
+    graphics: graphics::Graphics,
     room_builds: u32,
     shake: Vector3,
     /// In how many seconds a blow of the hero lands on something solid, and how
@@ -2870,6 +2890,7 @@ impl Inner {
             lod: true,
             lod_counts: [0; 3],
             geometry_tier: 2,
+            graphics: graphics::Graphics::new(None, habitats),
             room_builds: 0,
             shake: Vector3::ZERO,
             knock: None,
@@ -2967,6 +2988,7 @@ impl Inner {
             .is_some_and(|(s, a, b)| seed != s || a.abs_diff(x) > 1 || b.abs_diff(y) > 1)
         {
             self.gpu.reset_temporal();
+            self.graphics.clear();
         }
         if let Some(field) = &mut self.airfield {
             field.build(&mut self.gpu, seed)?;
@@ -3057,6 +3079,7 @@ impl Inner {
             old.is_some_and(|(s, a, b)| s == seed && a.abs_diff(x).max(b.abs_diff(y)) == 1);
         for room in stale {
             if let Some(chunk) = self.rooms.remove(&room) {
+                self.graphics.room_changed(room.0, room.1);
                 // Cache the original bed only. A returning room reapplies
                 // the current cuts and must never excavate the same layer twice.
                 if crossing {
@@ -3074,6 +3097,7 @@ impl Inner {
         for (rx, ry) in immediate {
             let chunk = self.build_room(seed, rx, ry)?;
             self.rooms.insert((rx, ry), chunk);
+            self.graphics.room_changed(rx, ry);
         }
         for (&pos, chunk) in &self.rooms {
             Self::place_room(&mut self.gpu, chunk.root, (x, y), pos)?;
@@ -3172,6 +3196,7 @@ impl Inner {
                             .heed_street(&mut self.gpu, &room.context, &damage)?;
                     }
                     room.city.damage = damage;
+                    self.graphics.room_changed(at.0, at.1);
                     if rebuild && self.environment.is_none() {
                         if let Some(old) = room.city_grid.take() {
                             self.gpu.dispose(old).map_err(|e| e.to_string())?;
@@ -5150,6 +5175,7 @@ impl Inner {
             let chunk = self.build_room(seed, rx, ry)?;
             Self::place_room(&mut self.gpu, chunk.root, (x, y), (rx, ry))?;
             self.rooms.insert((rx, ry), chunk);
+            self.graphics.room_changed(rx, ry);
         }
         let stones = self.stones();
         let camera = clip::View::new(&self.gpu)?;
@@ -5409,6 +5435,17 @@ impl Inner {
                 .chain(self.effects.values().filter_map(|e| e.lamp));
             let visible = env.local.update(&self.gpu, &camera, lamps, dynamic)?;
             env.lantern.show(&mut self.gpu, visible)?;
+            self.graphics.update(
+                &mut self.gpu,
+                graphics::ProbeScene {
+                    env,
+                    rooms: &self.rooms,
+                    focus: self.focus,
+                    eye: camera.eye,
+                    origin: world_origin,
+                    beams: &self.street.beams,
+                },
+            );
             env.magma.advance(
                 &mut self.gpu,
                 env.time,

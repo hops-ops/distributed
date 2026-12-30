@@ -36,6 +36,7 @@ impl PitRenderer {
             }
             room.cuts.ruts = next.ruts;
         } else {
+            inner.graphics.room_changed(x, y);
             if inner.gpu.temporal_stats().mode != TemporalMode::Off {
                 // Include the adjacent triangles around disturbed posts and
                 // cover restored soil when replaying an earlier snapshot.

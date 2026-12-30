@@ -353,10 +353,10 @@ impl Transport {
         let sun = view.scene.get(view.sun).map_err(gpu_error)?;
         let shadow = if view.shot.has(Pass::Air) && sun.cast_shadow && !sun.shadow.reversed_depth {
             renderer.shadow_atlas().filter(|map| {
-                // Use the full layer for the default directional key light.
-                // An unrelated atlas must not shadow this camera.
-                map.depth_or_array_layers() == 1
-                    && map.width() == sun.shadow.map_size.unwrap_or(view.scene.shadow_map_size)
+                // The mounted sun is inserted before every game-owned light.
+                // Its atlas layer is zero. Later layers can include a close map.
+                let size = sun.shadow.map_size.unwrap_or(view.scene.shadow_map_size);
+                map.width() == size && map.height() == size
             })
         } else {
             None

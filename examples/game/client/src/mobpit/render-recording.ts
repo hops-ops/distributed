@@ -5,6 +5,8 @@
  * Meshes and the wardrobe come from the same local build on playback.
  */
 
+import { validStyle, type RenderStyle } from './render-quality.ts';
+
 // The file is data. Only calls in this schema can reach the view. In
 // particular never dispatch a property name supplied by an imported file.
 const calls = {
@@ -16,7 +18,7 @@ const calls = {
 	observeEarth: 'nnnu', observeLife: 's', observePieces: 's',
 	burn: 'nnnnnnnn', blast: 'nnnnnn', shake: 'nnn',
 	setRange: 'nn', setFirearm: 's', sync: 'sn', effects: 's',
-	setGeometryBudget: 'n', setLightBudget: 'n', setLightMode: 'n', setDetailShadows: 'b'
+	setFrameBudgets: 'nnnn', setQuality: 'n', setGeometryBudget: 'n', setLightBudget: 'n', setLightMode: 'n', setDetailShadows: 'b'
 } as const;
 
 type Method = keyof typeof calls;
@@ -27,6 +29,7 @@ export type CaptureOptions = {
 	habitats: boolean;
 	practice: number;
 	airfield: boolean;
+	style?: RenderStyle;
 };
 
 export type RenderFrame = {
@@ -97,6 +100,7 @@ export function recordingFromJson(text: string): RenderRecording {
 	if (input?.format !== 'mobpit-view-1' || !Array.isArray(input.frames) || !input.frames.length ||
 		input.frames.length > maxFrames || typeof input.habitats !== 'boolean' || typeof input.airfield !== 'boolean' ||
 		![0, 1, 2].includes(input.practice) || +input.habitats + +input.airfield + +(input.practice > 0) > 1 ||
+		(input.style !== undefined && !validStyle(input.style)) ||
 		!Array.isArray(input.size) || input.size.length !== 3 || !input.size.every(v => finite(v) && v > 0 && v <= 16384) ||
 		(input.avatars !== undefined && (!Number.isInteger(input.avatars) || input.avatars < 0 || input.avatars >= input.frames.length))) {
 		throw new Error('Expected a Mob Pit view recording');
@@ -157,6 +161,11 @@ export function captureView(view: CameraSource, options: CaptureOptions, canvas:
 	return {
 		wardrobe() { if (!reason) recording.avatars = recording.frames.length; },
 		content(value: string) { version = value; },
+		budgets(levels: Uint32Array) {
+			if (reason || levels.length !== 4) return;
+			if (pending.length === maxCommands) stop('Command limit reached');
+			else pending.push(['setFrameBudgets', ...levels]);
+		},
 		/** Include inertial orbit left by the native pointer listeners. */
 		submit(ms: number) {
 			if (reason) return;

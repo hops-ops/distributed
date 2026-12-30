@@ -142,6 +142,20 @@ impl Controller {
         self.current
     }
 
+    /// Restore the levels recorded with a presented frame. The next live
+    /// measurement starts a new window rather than mixing two settings.
+    pub fn restore(&mut self, levels: [u8; 4]) {
+        let [geometry, lighting, shadows, screen] =
+            levels.map(|v| Tier::from_index(v).min(self.ceiling));
+        self.current = Quality {
+            geometry,
+            lighting,
+            shadows,
+            screen,
+        };
+        self.suspend();
+    }
+
     /// Ignore loading screens and background tabs. Keep the current tier.
     pub fn suspend(&mut self) {
         self.last = None;

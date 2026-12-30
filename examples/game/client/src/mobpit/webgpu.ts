@@ -15,6 +15,7 @@
 import { GameplayTelemetry, performanceText } from './telemetry.ts';
 import { DrivePacing, RideTimings } from './frame-pacing.ts';
 import { mountWithGpuTiming } from '@hops-ops/distributed/game';
+import { applyStyle, initialTier, QualitySamples, renderStyle } from './render-quality.ts';
 import { inspectRenderer, type InstrumentedView } from './render-inspector.ts';
 import './render-inspector.css';
 import { FramePacing, InputPacer, softwareAdapter, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
@@ -180,12 +181,13 @@ type RendererGlue = AvatarBindings & FlightGlue & RendererBindings & {
 	carveGuardians?(): GuardianMeshes;
 	PitRenderer: {
 		mount(canvas: HTMLCanvasElement, habitats: boolean, practice?: number, airfield?: boolean,
-			guardians?: Promise<GuardianMeshes | undefined>, software?: () => boolean, temporal?: string): Promise<PitView>;
+			guardians?: Promise<GuardianMeshes | undefined>, software?: () => boolean, temporal?: string, quality?: number): Promise<PitView>;
 	};
 };
 
 const params = new URLSearchParams(location.search);
 const profileGpu = params.get('profile') === 'gpu';
+const style = renderStyle(params);
 const capture = params.get('record') === '1';
 let inspector: ReturnType<typeof inspectRenderer> | undefined;
 const forcedZone = host?.zone ?? trainingZone(params) ?? params.get('zone') ?? undefined;
@@ -429,11 +431,11 @@ async function loadRenderer() {
 			const open = () => glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield,
 				habitats && bindings && glue.carveGuardians ? prepareGuardians(bindings) : undefined,
 				() => softwareAdapter(canvas.getContext('webgpu')?.getConfiguration?.()?.device),
-				params.get('temporal') ?? (params.get('motion') === '1' ? 'native' : undefined));
+				style.temporal, initialTier(style));
 			const view = await (profileGpu ? mountWithGpuTiming(open) : open());
 			if (profileGpu || capture) inspector = inspectRenderer(view, canvas,
-				{ habitats, practice: practiceIndex, airfield }, profileGpu, capture);
-			if (params.get('motion') === '1') view.setMotionDebug(true);
+				{ habitats, practice: practiceIndex, airfield, style }, profileGpu, capture);
+			applyStyle(view, style);
 			if (bindings && typeof Worker !== 'undefined') {
 				view.setCompanionBuilder?.(companionBuilder(bindings, inputEvents.signal));
 			}
@@ -1344,17 +1346,20 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 
 	let last = performance.now();
 	const rideTimings = new RideTimings();
+	const adaptive = style.quality === 'auto' ? new QualitySamples() : undefined;
+	let shadowTier = initialTier(style) ?? 2;
 	const completed = (at: number, elapsed: number) => {
 		rideTimings.completed(at, elapsed);
 		telemetry.completed(at, elapsed);
+		adaptive?.complete(at, elapsed);
 	};
 	document.addEventListener('visibilitychange', () => {
 		rideTimings.pause();
+		adaptive?.reset();
 		telemetry.reset();
 	}, { signal });
 	const shadowMode = params.get('shadows');
-	const denoise = params.get('denoise');
-	let detailShadows = true;
+	let detailShadows = shadowTier >= 2;
 	let nextReport = 0;
 	const floating = params.get('perf') === '1';
 	const meter = document.createElement('div');
@@ -1412,11 +1417,14 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		const loading = joining?.kind === 'initial' && joining.status === 'pending';
 		const compiling = loading && joining.readyAt.player !== undefined && !complete(activeDevice);
 		const playing = !document.hidden && !loading && !covered && !studio && !closingPreview;
-		if (!playing) telemetry.reset();
+		if (!playing) {
+			telemetry.reset();
+			adaptive?.reset();
+		}
 		const hold = waitingForAvatars || incomplete || studio || closingPreview || (covered && now - last < 100) ||
 			(compiling && now - last < 64);
 		if (hold || !pacing.canRender(activeDevice)) {
-			if (playing && !hold) telemetry.defer();
+			if (playing && !hold) { telemetry.defer(); adaptive?.defer(); }
 			const owner = pit.me();
 			if (owner) companions.show(playerFields(owner), view.view() === 'first', pit.training());
 			return;
@@ -1425,10 +1433,21 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			pixels = pacing.pixels;
 			view.setFramePixels(pixels);
 			if (habitats) {
-				detailShadows = shadowMode === 'full' || (shadowMode !== 'wide' && !software && !pacing.constrained);
-				view.setDetailShadows(detailShadows);
 				const filter = denoise === 'on' || (denoise !== 'off' && !software && !pacing.constrained);
 				view.setDenoising(denoise === 'raw' ? 2 : filter ? 1 : 0);
+			}
+		}
+		const change = playing ? adaptive?.apply(view, inspector?.gpu) : undefined;
+		if (change) {
+			shadowTier = change[2];
+			inspector?.recording?.budgets(change);
+		}
+		if (habitats) {
+			const allow = shadowMode === 'full' || (shadowMode !== 'wide' && shadowTier >= 2 &&
+				!software && (style.quality !== 'auto' && style.quality !== 'legacy' || !pacing.constrained));
+			if (change || allow !== detailShadows) {
+				detailShadows = allow;
+				view.setDetailShadows(allow);
 			}
 		}
 		arms.perf.begin(performance.now());
@@ -1854,6 +1873,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		}
 		if (playing) telemetry.submit(submitted, submitted - started, client.pendingInputCount,
 			client.waitingInputs, client.authority?.connection.clock);
+		if (playing && activeDevice) adaptive?.submit(submitted, submitted - started);
 		const queued = pacing.submitted(submitted, completed, !loading && !covered);
 		if ((debug || floating) && playing && submitted >= nextReport) {
 			nextReport = submitted + 1000;
@@ -2088,6 +2108,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				if (!field) view.setReducedMotion(reduceMotion.matches);
 				observeRenderer();
 				telemetry.reset();
+				adaptive?.reset();
+				shadowTier = initialTier(style) ?? 2;
+				detailShadows = shadowTier >= 2;
 				pacing = new FramePacing();
 				pixels = 0;
 				watchSoftwareInput();

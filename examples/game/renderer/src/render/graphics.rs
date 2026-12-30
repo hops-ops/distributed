@@ -1,0 +1,338 @@
+//! Presentation-only rendering policy and world lighting. The same camera
+//! and room origin drive geometry, clustered lights, probes and history.
+use super::*;
+use distributed_game_three::{
+    cluster::{LocalLight, Shape},
+    film::{Atmosphere, Film, Inspection, Pass},
+    render::{
+        probes::{Access, Emitter, Field},
+        quality::{Controller, FrameCost, PassCost, Tier},
+    },
+};
+
+const ALL: u8 = 7;
+const BOUNCE: u8 = 1;
+const GLOSS: u8 = 2;
+const SHAFTS: u8 = 4;
+
+pub(super) struct Graphics {
+    control: Controller,
+    probes: Option<Field>,
+    refresh_at: f32,
+    origin: Vector3,
+    eye: Option<Vector3>,
+    effects: u8,
+    inspect: Inspection,
+    uploads: u32,
+}
+
+impl Graphics {
+    pub fn new(quality: Option<u8>, habitats: bool) -> Self {
+        let ceiling = quality.map_or(Tier::High, Tier::from_index);
+        Self {
+            control: Controller::new(ceiling),
+            probes: (habitats && quality.is_some()).then(Field::default),
+            refresh_at: 0.,
+            origin: Vector3::ZERO,
+            eye: None,
+            effects: ALL,
+            inspect: Inspection::Final,
+            uploads: 0,
+        }
+    }
+
+    /// World changes discard the cache. A neighbouring room reuses samples.
+    pub fn clear(&mut self) {
+        if let Some(field) = &mut self.probes {
+            field.clear();
+        }
+        self.eye = None;
+    }
+
+    pub fn room_changed(&mut self, x: i32, y: i32) {
+        if self.eye.is_none() {
+            return;
+        }
+        if let Some(field) = &mut self.probes {
+            let size = f64::from(ROOM_SIZE);
+            let x = f64::from(x) * size;
+            let z = -f64::from(y) * size;
+            let half = size * 0.5;
+            if let Some(eye) = self.eye {
+                if (x - eye.x).abs() > half + 22. || (z - eye.z).abs() > half + 22. {
+                    return;
+                }
+            }
+            field.invalidate(
+                [x - half, f64::NEG_INFINITY, z - half],
+                [x + half, f64::INFINITY, z + half],
+            );
+            self.refresh_at = 0.;
+        }
+    }
+
+    fn emitter(origin: Vector3, source: LocalLight) -> Emitter {
+        let point = origin + Vector3::from_array(source.position.map(f64::from));
+        Emitter {
+            point: point.to_array(),
+            normal: match source.shape {
+                Shape::Point => [0.; 3],
+                Shape::Spot { direction, .. } => direction,
+                Shape::Rectangle { normal, .. } => normal,
+            },
+            power: source.power,
+            radius: source.range,
+        }
+    }
+
+    /// Sample only resident geometry. Unknown neighbours keep the open-sky
+    /// fallback until room_changed marks their cells for a new survey.
+    fn access(rooms: &HashMap<(i32, i32), RoomChunk>, point: [f64; 3]) -> Access {
+        let [x, h, z] = point;
+        let side = f64::from(ROOM_SIZE);
+        let key = (
+            (x / side + 0.5).floor() as i32,
+            (-z / side + 0.5).floor() as i32,
+        );
+        let Some(room) = rooms.get(&key) else {
+            return Access::Sky(1.);
+        };
+        let x = x - side * f64::from(key.0);
+        let y = -z - side * f64::from(key.1);
+        if let Some((height, _)) = room.terrain.surface(x as f32, y as f32) {
+            if h < f64::from(height) - 0.35 {
+                return Access::Solid;
+            }
+        }
+        if room.shelter(Vector3::new(x, h, -y)).is_some() {
+            return Access::Sky(0.085);
+        }
+        let upland = game_sim::mobpit::upland::upland(room.context.seed, key);
+        if upland
+            .roof(x as f32, y as f32)
+            .is_some_and(|roof| h < f64::from(roof))
+        {
+            return Access::Sky(0.02);
+        }
+        Access::Sky(1.)
+    }
+
+    pub fn update(&mut self, gpu: &mut GpuApp, scene: ProbeScene<'_>) {
+        let Some(field) = &mut self.probes else {
+            return;
+        };
+        let ProbeScene {
+            rooms,
+            env,
+            eye,
+            focus,
+            origin,
+            beams,
+        } = scene;
+        let above = !env.below && env.camera_water_depth(eye) <= 0.;
+        let rain = env.air.rain;
+        let snow = env.air.snow;
+        let wet = env.air.wetness.max(rain * 0.65);
+        let sun = env.cycle.sun;
+        let haze = env.cycle.air().haze;
+        let zenith = haze * Vector3::new(0.38, 0.61, 0.98) * (0.66 + 0.34 * sun.daylight);
+        let film = Film {
+            tier: Some(self.control.quality().screen),
+            inspect: self.inspect,
+            indirect: self.effects & BOUNCE != 0 && above,
+            shafts: self.effects & SHAFTS != 0 && above,
+            reflections: self.effects & GLOSS != 0 && above && wet > 0.025,
+        };
+        gpu.set_film(film);
+        if gpu.shot().is_none_or(|shot| !shot.has(Pass::Combine)) {
+            return;
+        }
+        gpu.set_atmosphere(Atmosphere {
+            sky: zenith.as_vec3().to_array(),
+            horizon: haze.as_vec3().to_array(),
+            density: 0.0008 + 0.0027 * rain + 0.0012 * snow,
+            wetness: wet,
+            reach: 52.,
+        });
+        let center = origin + eye;
+        // Refresh dynamic irradiance at most ten times per simulation second.
+        // Cuts, handoffs and edits always refresh before the next presentation.
+        if self.origin == origin
+            && env.time < self.refresh_at
+            && env.time >= self.refresh_at - 0.11
+            && self
+                .eye
+                .is_some_and(|old| old.distance_squared(center) < 4.)
+        {
+            return;
+        }
+        let town = env
+            .local
+            .evening
+            .then(|| local_lights::lamps(rooms, focus).chain(beams.iter().copied()))
+            .into_iter()
+            .flatten()
+            .map(local_lights::street);
+        let sources = town
+            .chain(env.fire.sources.iter().copied())
+            .map(|light| Self::emitter(origin, light));
+        if field.refresh(
+            center.to_array(),
+            |point| Self::access(rooms, point),
+            sources,
+        ) {
+            gpu.upload_probes(field, origin.to_array());
+            self.uploads = self.uploads.saturating_add(1);
+            self.eye = Some(center);
+            self.origin = origin;
+            self.refresh_at = env.time + 0.1;
+        }
+    }
+}
+
+pub(super) struct ProbeScene<'a> {
+    pub env: &'a environment::Environment,
+    pub rooms: &'a HashMap<(i32, i32), RoomChunk>,
+    pub focus: Option<(u32, i32, i32)>,
+    pub eye: Vector3,
+    pub origin: Vector3,
+    pub beams: &'a [Lamp],
+}
+
+impl Inner {
+    pub(super) fn apply_quality(&mut self) -> Result<(), String> {
+        let q = self.graphics.control.quality();
+        self.geometry_tier = q.geometry as u8;
+        if let Some(env) = &mut self.environment {
+            env.local.budget = q.lighting.lights();
+            env.shade
+                .set_enabled(&mut self.gpu, q.shadows >= Tier::High)?;
+            let sun = self.gpu.sun_node();
+            let light = self
+                .gpu
+                .scene_mut()
+                .get_mut(sun)
+                .map_err(|e| e.to_string())?;
+            light.shadow.map_size = Some(if q.shadows == Tier::Low { 1024 } else { 2048 });
+        }
+        Ok(())
+    }
+}
+
+#[wasm_bindgen]
+impl PitRenderer {
+    /// Select an intermediate output and enabled lighting passes. The bit
+    /// mask is diffuse light, wet reflection and air, from the low bit up.
+    #[wasm_bindgen(js_name = inspectFilm)]
+    pub fn inspect_film(&self, inspect: u8, effects: u8) {
+        let graphics = &mut self.inner.borrow_mut().graphics;
+        graphics.effects = effects & ALL;
+        graphics.inspect = match inspect {
+            1 => Inspection::Depth,
+            2 => Inspection::Normals,
+            3 => Inspection::Indirect,
+            4 => Inspection::Reflection,
+            5 => Inspection::Air,
+            6 => Inspection::Probes,
+            7 => Inspection::Obscurance,
+            8 => Inspection::Bloom,
+            9 => Inspection::Exposure,
+            10 => Inspection::Radiance,
+            _ => Inspection::Final,
+        };
+    }
+
+    /// Pin all four independent budgets. Subsequent calls to observeQuality
+    /// may lower them, with this level as the ceiling.
+    #[wasm_bindgen(js_name = setQuality)]
+    pub fn set_quality(&self, tier: u8) -> Result<(), JsValue> {
+        let mut inner = self.inner.borrow_mut();
+        inner.graphics.control = Controller::new(Tier::from_index(tier));
+        inner.apply_quality().map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Apply the independent levels in a recorded presentation.
+    #[wasm_bindgen(js_name = setFrameBudgets)]
+    pub fn set_frame_budgets(
+        &self,
+        geometry: u8,
+        lights: u8,
+        shadows: u8,
+        screen: u8,
+    ) -> Result<(), JsValue> {
+        let mut inner = self.inner.borrow_mut();
+        inner
+            .graphics
+            .control
+            .restore([geometry, lights, shadows, screen]);
+        inner.apply_quality().map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Existing frame-pacer completion and CPU callback. Optionally provide
+    /// measured total, shadow, cluster and post milliseconds in the same sample.
+    /// Returns true only when a setting changed.
+    #[wasm_bindgen(js_name = observeQuality)]
+    pub fn observe_quality(&self, at: f64, times: &[f32]) -> Result<bool, JsValue> {
+        let mut inner = self.inner.borrow_mut();
+        let Some((&[cpu_ms, queue_ms, deferred], rest)) = times.split_first_chunk::<3>() else {
+            inner.graphics.control.suspend();
+            return Ok(false);
+        };
+        let passes = match rest {
+            &[total_ms, shadows_ms, lights_ms, screen_ms] => Some(PassCost {
+                total_ms,
+                shadows_ms,
+                lights_ms,
+                screen_ms,
+            }),
+            _ => None,
+        };
+        let sample = FrameCost {
+            cpu_ms,
+            queue_ms,
+            deferred: deferred > 0.,
+            passes,
+        };
+        if inner.graphics.control.observe(at, sample).is_none() {
+            return Ok(false);
+        }
+        inner.apply_quality().map_err(|e| JsValue::from_str(&e))?;
+        Ok(true)
+    }
+
+    /// Geometry, lights, shadows and film, logical and physical transient
+    /// targets, transient bytes, stages, active lights reaching probes, lit
+    /// probes, rebuilt cells, uploads, inspection index and effect mask.
+    #[wasm_bindgen(js_name = filmStats)]
+    pub fn film_stats(&self) -> Vec<u32> {
+        let inner = self.inner.borrow();
+        let mut stats = vec![0; 14];
+        for (dst, level) in stats
+            .iter_mut()
+            .zip(inner.graphics.control.quality().levels())
+        {
+            *dst = u32::from(level);
+        }
+        if let Some(shot) = inner.gpu.shot() {
+            let temporal = inner.gpu.temporal_stats();
+            stats[4] = shot.plan.lifetimes().len() as u32;
+            stats[5] = shot.plan.slots().len() as u32;
+            stats[6] = shot
+                .scratch_bytes(temporal.scene, temporal.output)
+                .min(u64::from(u32::MAX)) as u32;
+            stats[7] = shot.plan.steps().len() as u32;
+            stats[12] = shot.film.inspect as u32;
+            stats[13] = u32::from(shot.has(Pass::Indirect))
+                | u32::from(shot.has(Pass::Reflection)) << 1
+                | u32::from(shot.has(Pass::Air)) << 2;
+        }
+        if let Some(field) = inner.graphics.probes.as_ref() {
+            let p = field.stats();
+            stats[8] = p.sources;
+            stats[9] = p.illuminated;
+            stats[10] = p.rebuilt;
+            stats[11] = inner.graphics.uploads;
+        }
+        stats
+    }
+}

@@ -1,7 +1,8 @@
 import { profileGpuPasses, type GpuFrameSample } from '@hops-ops/distributed/game';
+import { tierNames, type QualityView } from './render-quality.ts';
 import { captureView, type CaptureOptions } from './render-recording.ts';
 
-export type InstrumentedView = {
+export type InstrumentedView = QualityView & {
 	setPassListener?(listener: (stage: string) => void): void;
 	captureCamera(): Float64Array;
 	render(ms: number): void;
@@ -74,20 +75,30 @@ export function inspectRenderer(view: InstrumentedView, canvas: HTMLCanvasElemen
 			...sample, costs: passCosts(sample?.frames ?? []),
 			textures, textureUploads, geometryUploads, geometryBytes,
 			lods: Array.from(view.lodCounts()), lights: view.localLightStats?.(), visibility: view.visibilityStats?.(),
+			temporal: view.temporalStats?.(), film: view.filmStats?.(),
 			capture: recording?.stats()
 		};
 	}
 	function refresh() {
 		if (!panel.open) return;
-		const { costs: c, capture, textures, lights, visibility, dropped } = stats();
+		const { costs: c, capture, textures, lights, visibility, dropped, temporal, film } = stats();
 		const text = [];
 		if (gpu) {
 			text.push((c.ms === undefined ? 'GPU time unavailable' : c.ms.toFixed(2) + ' ms in passes') +
 				' · ' + c.samples + ' samples · ' + dropped + ' dropped');
 			text.push(c.draws + ' draws · ' + c.indirect + ' indirect · ' + textures + ' textures');
 			text.push(c.directTriangles.toLocaleString() + ' direct triangles');
+			if (film?.length) {
+				text.push('Geometry · lights · shadows · film\n' + Array.from(film.slice(0, 4), v => tierNames[v]).join(' · '));
+				if (film[7]) text.push(film[7] + ' stages · ' + film[5] + '/' + film[4] + ' scratch targets · ' +
+					(film[6] / 1048576).toFixed(1) + ' MiB');
+				if (film[11]) text.push(film[9] + ' lit probes · ' + film[10] + ' rebuilt · ' + film[11] + ' updates');
+			}
+			if (temporal?.[0]) text.push(temporal[8] + ' matched poses · ' + temporal[6] + ' history resets');
 			if (lights?.length) text.push(lights[1] + ' lights · ' + lights[3] + ' clusters · ' + lights[5] + ' overflows');
 			if (visibility?.length) text.push(visibility[2] + ' visible meshlets · ' + visibility[4] + ' resident pages');
+			if (visibility?.[10]) text.push(visibility[11] + '/' + visibility[10] + ' trees · ' + visibility[12] + ' occluded');
+			if (visibility?.[14]) text.push(visibility[14] + ' rooms waiting');
 			costs.replaceChildren(...c.passes.slice(0, 10).map(p => {
 				const row = document.createElement('div');
 				const value = document.createElement('span');
