@@ -341,9 +341,11 @@ impl<'a> Reads<'a> {
         };
         let found_by_index = looked_up(target.schema, predicate).is_some()
             && joins.iter().zip(&hops[1..]).all(|(join, next)| {
-                next.from()
-                    .iter()
-                    .any(|column| leads_an_index(join.schema, column))
+                let key = next.from();
+                indexes(join.schema).any(|index| {
+                    let leads = index.iter().take(key.len());
+                    leads.filter(|column| key.contains(column)).count() == key.len()
+                })
             });
         let link = if found_by_index && self.has_room(hops.len()) {
             let predicate = predicate.as_ref().clone();
@@ -673,10 +675,6 @@ fn indexes(schema: &TableSchema) -> impl Iterator<Item = &[String]> {
     std::iter::once(schema.primary_key.columns.as_slice()).chain(declared)
 }
 
-fn leads_an_index(schema: &TableSchema, column: &str) -> bool {
-    indexes(schema).any(|index| index.first().is_some_and(|first| first == column))
-}
-
 /// A condition that a row meets if it meets one of two.
 fn either(one: FilterExpr, other: FilterExpr) -> FilterExpr {
     let mut any = match one {
@@ -731,4 +729,57 @@ fn looked_up(schema: &TableSchema, filter: &FilterExpr) -> Option<FilterExpr> {
         }
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graphql::{claim, col};
+    use crate::table::{PrimaryKey, TableColumn, TableIndex, TableKind};
+
+    /// What finds rows is what one index decides, and no more: the database
+    /// would read on past the rows that fail the rest.
+    #[test]
+    fn rows_are_looked_up_by_what_one_index_decides() {
+        let columns = ["id", "tenant", "slug", "owner", "title"];
+        let column = |name: &&str| TableColumn::new(*name, *name, ColumnType::Text);
+        let schema = TableSchema {
+            model_name: "Page".into(),
+            table_name: "pages".into(),
+            columns: columns.iter().map(column).collect(),
+            primary_key: PrimaryKey::new(["id"]),
+            version_column: None,
+            indexes: vec![
+                TableIndex::new(["owner"]),
+                TableIndex::new(["tenant", "slug"]),
+            ],
+            relationships: Vec::new(),
+            kind: TableKind::ReadModel,
+        };
+        let is = |column: &str| col(column).eq(claim(column));
+        let all = |filters: &[FilterExpr]| Some(FilterExpr::And(filters.to_vec()));
+        let either = |filters: &[Option<FilterExpr>]| {
+            Some(FilterExpr::Or(filters.iter().flatten().cloned().collect()))
+        };
+        let of_two = col("owner").is_in([claim("a"), claim("b")]);
+        for (filter, found) in [
+            (is("id"), all(&[is("id")])),
+            (of_two.clone(), all(&[of_two])),
+            (is("title"), None),
+            (is("slug"), None),
+            (col("owner").neq("x"), None),
+            (is("title").and(is("owner")), all(&[is("owner")])),
+            (
+                is("slug").and(is("owner").and(is("tenant"))),
+                all(&[is("tenant"), is("slug")]),
+            ),
+            (
+                is("title").and(is("id").or(is("owner").and(is("title")))),
+                either(&[all(&[is("id")]), all(&[is("owner")])]),
+            ),
+            (is("id").or(is("title")), None),
+        ] {
+            assert_eq!(looked_up(&schema, &filter), found, "{filter:?}");
+        }
+    }
 }
