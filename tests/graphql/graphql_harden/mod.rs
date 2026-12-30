@@ -18,7 +18,7 @@
 //! | `softskip` | Fail-closed where/order contracts (strict_where default) |
 //! | `residual` | A8/A12/S9/E4 residual post-quality-1 review |
 //! | `json_columns` | A `Json` column is JSON, not a string, on every read path |
-//! | `typed_columns` | A value is shown by its column's type on both dialects |
+//! | `typed_columns` | A value is shown and compared by its column's type on both dialects |
 //! | `text_patterns` | `_like` / `_ilike` / `_icontains` mean the same on both dialects |
 //! | `dialect` | Dialect-honest comparison ops (no PG JSON ops on SQLite) |
 
@@ -103,5 +103,9 @@ on_each_dialect! {
     }
     typed_columns::{
         a_value_is_shown_by_its_type_on_every_read_path,
+        a_client_compares_a_value_alone_and_in_a_list_alike,
+        a_policy_compares_a_value_alone_and_in_a_list_alike,
+        a_json_column_is_asked_for_its_content,
+        a_timestamp_key_finds_its_row,
     }
 }

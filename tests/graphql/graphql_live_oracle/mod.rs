@@ -482,8 +482,6 @@ async fn null_bytes_are_null() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
-#[ignore = "known defect: _in and _nin on a Timestamptz column omit the ::timestamptz \
-            cast that _eq has, and Postgres rejects the statement"]
 async fn timestamps_compare_with_a_list() {
     let Some(db) = Db::postgres("a list of timestamps").await else {
         return;

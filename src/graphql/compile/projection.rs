@@ -18,6 +18,7 @@ use super::evidence::{
     QueryEvidenceObjectPlan, QueryEvidencePlan, QueryEvidenceRecordPlan,
     QUERY_EVIDENCE_HIDDEN_PREFIX,
 };
+use super::filter::comparand;
 use super::relationship::{compile_relationship_aggregate_subquery, compile_relationship_subquery};
 use super::scan::{value_as_u64, ModelScan, ScanLink};
 use super::CompileError;
@@ -414,9 +415,9 @@ pub fn compile_root(
                     .iter()
                     .find(|c| c.column_name == *pk)
                     .ok_or_else(|| CompileError::internal(format!("pk column `{pk}` missing")))?;
-                binds.push(value_to_bind(value, &column.column_type)?);
-                let ph = placeholder(inner.dialect, binds.len());
-                key.push(format!("{alias}.\"{pk}\" = {ph}"));
+                let bind = value_to_bind(value, &column.column_type)?;
+                let value = comparand(inner.dialect, &column.column_type, bind, &mut binds);
+                key.push(format!("{alias}.\"{pk}\" = {value}"));
             }
             let one_row = ScanLink {
                 join: String::new(),

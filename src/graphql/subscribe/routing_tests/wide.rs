@@ -242,9 +242,7 @@ fn policy(rng: &mut Rng, depth: usize) -> FilterExpr {
         let is_null = rng.below(2) == 0;
         return FilterExpr::IsNull { column, is_null };
     }
-    // `IN` on a `timestamptz` is refused by Postgres
-    // (incidents/postgres-in-list-on-timestamptz-rejected).
-    if column_type != ColumnType::Timestamp && rng.below(4) == 0 {
+    if rng.below(4) == 0 {
         let count = 1 + rng.below(3);
         return FilterExpr::In {
             column,
