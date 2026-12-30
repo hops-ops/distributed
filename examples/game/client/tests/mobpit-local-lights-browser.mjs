@@ -219,6 +219,52 @@ async function checkLightMasks(page) {
 					failures.push({ total, hits, expected, lists: [...lists] });
 				}
 			}
+			// Windows light only their front half-space. Their reflection
+			// and air support must retain both sides, even on a shifted lens.
+			const facing = pipeline('check_windows');
+			for (const [fx, fy, shift] of [[1, 1, 0], [1.6, .8, .03], [.4, 2.5, -.5], [36, 72, .25]]) {
+				upload.set([fx, 0, 0, 0, 0, fy, 0, 0, shift, -shift, -1, -1, 0, 0, -.1, 0]);
+				bits.set([96, stride, 512, 0], 16);
+				for (let i = 0; i < 96; i++) {
+					const offset = (i + 1) * 20;
+					const depth = [1, 2, 4, 8, 17, 112, 118, 430][i >> 1] ?? -1e5;
+					const dir = (i & 1) ? -1 : 1;
+					const point = [depth * shift / fx, -depth * shift / fy, -depth];
+					const normal = i < 4 ? [0, 0, dir] : i < 10 ? [dir, 0, 0] : [0, 0, -dir];
+					const at = point.map((v, k) => v - (i & 1 ? -3 : .5) * normal[k]);
+					upload.set([...at, 8, ...point], offset);
+					upload.set(normal, offset + 8);
+					bits[offset + 11] = 2;
+					bits.set(allCells, offset + 16);
+					upload[offset + 19] = 8;
+				}
+				const windows = await run(facing, count);
+				for (let i = 0; i < count; i++) {
+					// The first pair looks in opposite directions. The second
+					// emitter faces away throughout the first two metres.
+					// Check pruning on the symmetric lens. Lens shift can
+					// conservatively expand the range kept near the plane.
+					const missed = (windows[i] & 6) || (i % 2 === 0 && windows[i]);
+					const extra = shift === 0 && i === 1 && windows[i] !== 1;
+					if (missed || extra) {
+						failures.push({ fx, window: i, rejected: windows[i] });
+					}
+				}
+			}
+			// Around the optical axis an extreme field of view can round the
+			// shared edge of two tiles away from zero. Keep this very close
+			// front-facing contact even if the lens disables the cone bound.
+			upload.set([1e-6, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, 0, 0, -.1, 0]);
+			bits.set([96, stride, 512, 0], 16);
+			upload.set([.01, 0, -8.5, .1, 0, 0, -8.5], 20);
+			upload.set([-1, 0, 0], 28);
+			bits[31] = 2;
+			bits.set(allCells, 36);
+			upload[39] = .1;
+			// The other lights occupy a distant cell so the short list fits.
+			for (let i = 1; i < 96; i++) bits.set([0, 0, 0], (i + 1) * 20 + 16);
+			const edge = await run(facing, 1);
+			if (edge[0]) failures.push({ lensEdge: edge[0] });
 			const error = await gpu.popErrorScope();
 			if (error) failures.push(error.message);
 			return failures;
@@ -242,6 +288,26 @@ fn check_mask(@builtin(global_invocation_id) id: vec3<u32>) {
 	let air_missed = dg_entry(air, i) > dg_air_limit(p);
 	let wrong_index = dg_index(cell, i) != i || dg_index(air, i) != i;
 	rejected[i] = select(0u, 1u, surface_missed) | select(0u, 2u, air_missed) | select(0u, 4u, wrong_index);
+}
+
+@compute @workgroup_size(1)
+fn check_windows(@builtin(global_invocation_id) id: vec3<u32>) {
+	let p = dg_lights.sources[id.x].power;
+	let bit = dg_depth_bit(p);
+	let direct = dg_direct_list(p, bit);
+	let wet = dg_surface_list(p, bit);
+	let clip = dg_lights.view_projection * vec4(p, 1.);
+	let air = dg_air_list(clip.xy * (.5 / clip.w) + .5, dg_air_limit(p));
+	// Direct light, general reflections and the visible air segment.
+	var missed = 7u;
+	for (var i = 0u; i < direct.count; i++) {
+		if dg_index(direct, i) == id.x && (dg_entry(direct, i) & bit) == 0u { missed &= ~1u; }
+		if dg_index(wet, i) == id.x && (dg_entry(wet, i) & bit) == 0u { missed &= ~2u; }
+	}
+	for (var i = 0u; i < air.count; i++) {
+		if dg_index(air, i) == id.x && dg_entry(air, i) <= dg_air_limit(p) { missed &= ~4u; }
+	}
+	rejected[id.x] = missed;
 }
 
 @compute @workgroup_size(1)

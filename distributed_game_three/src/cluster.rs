@@ -43,6 +43,8 @@ pub fn surface_shader(binding: u32) -> String {
 /// intensity. The signature is `dg_incident(light: DgLocalLight, p: vec3<f32>,
 /// toward: vec3<f32>, distance_squared: f32) -> vec3<f32>`. The caller
 /// supplies the cutoff inside the radius, e.g. using `dg_attenuation`.
+/// Return zero outside the light's range and on the back side of a
+/// [one-sided rectangle](Shape::Rectangle). The grid can omit both.
 #[must_use]
 pub fn surface_with(binding: u32, profile: &str) -> String {
     [

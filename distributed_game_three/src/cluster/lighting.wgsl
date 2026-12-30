@@ -1,10 +1,10 @@
 // An application may replace dg_incident to model, for example, the dipped
 // beam of a headlamp. The query, layer check and surface response are shared.
-// Incident light must have zero support outside light.range.
+// Incident light must vanish outside light.range and behind rectangles.
 fn dg_local_lighting(s: DgSurface, p: vec3<f32>, eye: vec3<f32>, layers: u32) -> vec3<f32> {
     var sum = vec3(0.);
     let depth_bit = dg_depth_bit(p);
-    let list = dg_surface_list(p, depth_bit);
+    let list = dg_direct_list(p, depth_bit);
     for (var i = 0u; i < list.count; i++) {
         let entry = dg_entry(list, i);
         if (entry & depth_bit) != 0u { continue; }

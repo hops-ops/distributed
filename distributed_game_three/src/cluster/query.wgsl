@@ -1,21 +1,25 @@
+const DG_ENTRY_MASK = 65535u;
+const DG_ID_MASK = 4095u;
+
 struct DgLightList {
+    mask: u32, // whether to include the four culling bits
     first: u32, // 0 means the entire light set
     count: u32,
 }
 
 fn dg_bin(uv: vec2<f32>, z: u32) -> DgLightList {
-    let full = DgLightList(0u, dg_lights.count);
+    let full = DgLightList(DG_ENTRY_MASK, 0u, dg_lights.count);
     if dg_lights.direct != 0u || dg_lights.count == 0u { return full; }
     let tile = min(vec2<u32>(max(uv, vec2(0.)) * vec2<f32>(DG_BINS.xy)), DG_BINS.xy - vec2(1u));
     let first = dg_offset(vec3(tile, z)) * dg_lights.stride;
     let count = dg_lights.cells[first];
     if count > dg_lights.capacity { return full; }
-    return DgLightList(first + 1u, count);
+    return DgLightList(DG_ENTRY_MASK, first + 1u, count);
 }
 
 fn dg_cluster(p: vec3<f32>) -> DgLightList {
     let clip = dg_lights.view_projection * vec4(p, 1.);
-    if clip.w <= 0. { return DgLightList(0u, dg_lights.count); }
+    if clip.w <= 0. { return DgLightList(DG_ENTRY_MASK, 0u, dg_lights.count); }
     let z = min(u32(clip.w / DG_STEP), DG_BINS.z - 1u);
     return dg_bin(clip.xy * (.5 / clip.w) + .5, z);
 }
@@ -27,35 +31,41 @@ fn dg_air(uv: vec2<f32>) -> DgLightList {
 // Optional acceleration only. Direct and overflow queries keep their
 // exhaustive lists. An overflowing subset or a long ray uses the broad
 // list with the same per-entry depth test.
-fn dg_subset(list: DgLightList, slot: u32) -> DgLightList {
+fn dg_subset(list: DgLightList, slot: u32, mask: u32) -> DgLightList {
     if list.first == 0u || list.count > DG_PREFIX_LIMIT || slot >= 4u || !dg_use_subsets() {
         return list;
     }
     let lengths = dg_lights.cells[list.first + DG_SUBSET_COUNTS];
     let count = (lengths >> (slot * 8u)) & 255u;
     if count > DG_SUBSET_LIMIT { return list; }
-    return DgLightList(dg_subset_start(list.first, slot), count);
+    return DgLightList(mask, dg_subset_start(list.first, slot), count);
 }
 
+// Bits 12 through 15 select a quarter. A zero bit disables rejection.
+// The short lists already omit unreachable quarters. Their additional
+// orientation bits are valid only for one-sided direct illumination.
 fn dg_surface_list(p: vec3<f32>, bit: u32) -> DgLightList {
-    // Bits 12 through 15 select a quarter. A zero bit disables rejection.
-    return dg_subset(dg_cluster(p), countTrailingZeros(bit) - 12u);
+    return dg_subset(dg_cluster(p), countTrailingZeros(bit) - 12u, DG_ID_MASK);
+}
+
+fn dg_direct_list(p: vec3<f32>, bit: u32) -> DgLightList {
+    return dg_subset(dg_cluster(p), countTrailingZeros(bit) - 12u, DG_ENTRY_MASK);
 }
 
 fn dg_air_list(uv: vec2<f32>, limit: u32) -> DgLightList {
     // Combine two adjacent four-metre tags. Longer rays use the broad list.
-    return dg_subset(dg_air(uv), limit >> 13u);
+    return dg_subset(dg_air(uv), limit >> 13u, DG_ENTRY_MASK);
 }
 
 fn dg_entry(list: DgLightList, i: u32) -> u32 {
     // A direct or overflow list has no culling tags.
     if list.first == 0u { return i; }
     let pair = dg_lights.cells[list.first + i / 2u];
-    return (pair >> (16u * (i & 1u))) & 65535u;
+    return (pair >> (16u * (i & 1u))) & list.mask;
 }
 
 fn dg_source(entry: u32) -> u32 {
-    return entry & 4095u;
+    return entry & DG_ID_MASK;
 }
 
 fn dg_index(list: DgLightList, i: u32) -> u32 {
@@ -77,7 +87,7 @@ fn dg_depth_bit(p: vec3<f32>) -> u32 {
 fn dg_air_limit(end: vec3<f32>) -> u32 {
     let clip = dg_lights.view_projection * vec4(end, 1.);
     let last = min(u32(max(0., clip.w) * (2. / DG_STEP)), 14u);
-    return (last << 12u) | 4095u;
+    return (last << 12u) | DG_ID_MASK;
 }
 
 // The standard emitter. Games may add their own angular profiles using

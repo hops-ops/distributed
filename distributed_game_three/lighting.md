@@ -72,7 +72,9 @@ of `dg_incident` to `cluster::surface_with`. The two `light.custom`
 floats are available for game-specific inputs. Mob Pit uses them for
 [headlamp cutoff and lantern dimensions](../examples/game/renderer/src/render/local_lights.wgsl).
 Layers are bit masks. An emitter reaches any surface with at least one
-shared bit.
+shared bit. Custom profiles must return zero outside the declared range
+and behind a rectangular emitter. Use two rectangles with opposite
+normals for a panel that lights both sides.
 
 For a [fog pass](../examples/game/renderer/src/render/lantern.wgsl),
 include `cluster::shader(binding)` instead. Use `dg_air(uv)` with UVs from
@@ -91,8 +93,11 @@ conservative projection on the CPU. Up to eight lights use direct
 evaluation. Each 32-bit word packs two entries, each with a 12-bit
 source index and four bits that let a fragment skip the light record
 early. Surface lists mask out quarters of the depth slice using a
-conservative sphere test against the tile cone. Air lists bound the
-first possible contribution along the ray. Use `dg_index` to get an
+conservative sphere test against the tile cone. At depth `w` the tile
+is within `slope * w` of its centre ray. Intersecting that expanding
+radius with the source gives a near and far depth. Very wide lenses
+can make the quadratic ill-conditioned, in which case the source stays
+in the list. Air lists bound the first possible contribution along the ray. Use `dg_index` to get an
 unpacked index, or follow the `dg_entry` and `dg_source` loop in
 [the shared surface shader](src/cluster/lighting.wgsl) for the fast path.
 The last subdivision of the far slice stays open to infinity.
@@ -102,8 +107,16 @@ candidates can fit four shorter lists in the unused end of its allocation.
 Each contains up to 80 entries. Use `dg_surface_list(p, dg_depth_bit(p))`
 for the quarter containing the surface. In fog use
 `dg_air_list(uv, dg_air_limit(end))` for the visible ray length in 8 m
-steps. Keep the per-entry depth and support tests. A long ray or a
-short list that overflows uses the broad list. A broad list exceeding
+steps. Keep the per-entry depth and support tests.
+
+On a short surface list, membership already guarantees a possible
+intersection with that quarter. A rectangular light can reuse the four
+bits to identify quarters entirely behind its plane. `dg_direct_list`
+exposes this extra test to `dg_local_lighting`. `dg_surface_list` hides
+it so angled reflections on a wet surface still see the whole sphere.
+Fog retains its independent bounds. The plane test accounts for lens
+shift and jitter. A long ray or a short list that overflows uses the
+broad list. A broad list exceeding
 512 candidates evaluates all selected lights in original order.
 No storage grows in response to an overflowing cell.
 

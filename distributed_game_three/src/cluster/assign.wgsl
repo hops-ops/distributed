@@ -13,7 +13,8 @@ struct DgCone {
     scale: vec3<f32>,
     spread: f32,
     ray: vec3<f32>,
-    inverse_len2: f32,
+    inverse_curvature: f32,
+    half_tile: vec2<f32>,
     slope: f32,
     depth_scale: f32,
 }
@@ -35,36 +36,78 @@ fn dg_cone(tile: vec2<u32>) -> DgCone {
     let size = vec2<f32>(DG_BINS.xy);
     let ndc = (vec2<f32>(tile) + .5) * (2. / size) - 1.;
     let ray = vec3(ndc, 1.) * scale;
-    let slope = length(scale.xy / size);
-    return DgCone(scale, spread, ray, 1. / dot(ray,ray), slope, sqrt(norms.z));
+    // Include shared tile edges even if roundoff shifts the centre ray.
+    let half_tile = scale.xy * (1. / size + 2.e-6);
+    let slope = length(half_tile);
+    let len2 = dot(ray, ray);
+    let curvature = len2 - slope * slope;
+    // Fall back to the broad list when an extreme lens makes this
+    // quadratic flat or concave. Avoid dividing by a small difference.
+    var inverse = 0.;
+    if curvature > .25 * len2 && curvature >= 1.e-12 && norms.z >= 1.e-12 {
+        inverse = 1. / curvature;
+    }
+    return DgCone(scale, spread, ray, inverse, half_tile, slope, sqrt(norms.z));
 }
 
-fn dg_tag(cone: DgCone, cell: u32, p: vec3<f32>, radius: f32) -> u32 {
-    if cone.depth_scale < 1.e-6 { return 0u; }
-    let clip = dg_lights.view_projection * vec4(p, 1.);
-    let center = vec3(clip.xy, clip.w) * cone.scale;
+struct DgSphere {
+    center: vec3<f32>,
+    radius: f32,
+    margin: f32,
+}
+
+fn dg_sphere(cone: DgCone, p: vec3<f32>, radius: f32) -> DgSphere {
+    let center = (dg_lights.view_projection * vec4(p, 1.)).xyw * cone.scale;
+    let margin = 1.e-4 * (1. + length(p) + length(center) + radius);
+    return DgSphere(center, radius, margin);
+}
+
+// Which quarters lie entirely behind a one-sided emitter?
+fn dg_back_faces(cone: DgCone, cell: u32, sphere: DgSphere, normal: vec3<f32>) -> u32 {
+    if cone.inverse_curvature == 0. { return 0u; }
+    let m = dg_lights.view_projection;
+    let n = (m * vec4(normal, 0.)).xyw * cone.scale;
+    // Maximum outward distance per unit depth across this tile.
+    let gain = dot(n, cone.ray) + dot(abs(n.xy), cone.half_tile);
+    // A shifted or skewed projection may not preserve dot products.
+    // Bound the corresponding error anywhere inside the sphere.
+    let dual = n * cone.scale;
+    let back = (transpose(m) * vec4(dual.xy, 0., dual.z)).xyz;
+    let edge = dot(sphere.center, n) - length(normal - back) * sphere.radius - sphere.margin;
+    // The far edge maximizes the dot product for a positive gain. With
+    // negative gain the near edge does. The last quarter extends forever.
+    let step = DG_STEP * .25;
+    let depths = f32(cell) * DG_STEP + step * (vec4(0., 1., 2., 3.) + select(0., 1., gain > 0.));
+    let behind = select(vec4(0u), vec4(1u, 2u, 4u, 8u), gain * depths < vec4(edge));
+    let bits = behind.x | behind.y | behind.z | behind.w;
+    return select(bits, bits & 7u, cell + 1u == DG_BINS.z && gain > 0.);
+}
+
+fn dg_tag(cone: DgCone, cell: u32, sphere: DgSphere) -> u32 {
+    if cone.inverse_curvature == 0. { return 0u; }
     let air = cell == DG_BINS.z;
     let last = cell + 1u == DG_BINS.z;
     let start = f32(cell) * DG_STEP;
-    let pad = 1.e-4 * (1. + length(p) + radius);
-    let zmax = clip.w + (radius + pad) * cone.depth_scale;
-    let limit = select(min(start + DG_STEP, zmax), zmax, air || last);
-    // Every point in this tile is within slope * W of the centre ray at
-    // depth W. Enlarge the sphere by that upper bound, then intersect it
-    // with the centre ray. Keep a shared boundary in both subdivisions.
-    let extent = (radius + pad) * cone.spread + max(0., limit) * cone.slope;
-    let middle = dot(center, cone.ray) * cone.inverse_len2;
+    let center = sphere.center;
+    // At clip depth w the whole tile is within slope*w of the centre
+    // ray. In the normalized basis any possible contact must satisfy
+    // |center - w*ray|² <= (r + w*slope)². Bound both roots, including
+    // a tangent in both adjacent depth intervals.
+    let r = (sphere.radius + sphere.margin) * cone.spread;
+    let middle = (dot(center, cone.ray) + r * cone.slope) * cone.inverse_curvature;
     let delta = center - cone.ray * middle;
+    let extent = r + middle * cone.slope;
     let square = extent * extent - dot(delta, delta);
     if square < 0. { return 15u; }
-    let half = sqrt(square * cone.inverse_len2) + pad * cone.depth_scale;
+    let half = sqrt(square * cone.inverse_curvature) + sphere.margin * cone.depth_scale;
+    let hi = middle + half;
+    if hi < select(start, 0., air) { return 15u; }
     let lo = middle - half;
     if air {
         // Earliest four-metre interval reachable by this source. Tag 15
         // means the ray misses it altogether.
         return min(u32(max(lo, 0.) * (2. / DG_STEP)), 14u);
     }
-    let hi = middle + half;
     // Mark subdivisions outside [lo, hi]. Subdivision 3 in the last
     // slice stays open at any distance beyond the nominal end of the grid.
     let first = min(u32(max(lo - start, 0.) * (4. / DG_STEP)), select(4u, 3u, last));
@@ -106,19 +149,28 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         count++;
         if count > dg_lights.capacity { break; }
         let radius = select(dg_lights.sources[i].range, dg_lights.sources[i].air_range, air);
-        let tag = dg_tag(cone, cell, dg_lights.sources[i].at, radius);
+        let sphere = dg_sphere(cone, dg_lights.sources[i].at, radius);
+        let tag = dg_tag(cone, cell, sphere);
         let entry = i | (tag << 12u);
         // Each lane keeps the original order for one depth subdivision.
         // Air lanes cover ray lengths below 8, 16, 24 and 32 metres.
         // Once the broad list grows beyond the prefix, let it overwrite
         // the tail. In that case the reader never consults the tail.
         if compact && count <= DG_PREFIX_LIMIT {
+            // Membership already proves the sphere overlaps this quarter.
+            // Reuse its spare bits to reject back faces for direct light.
+            // Reflections and fog must continue to see the whole sphere.
+            var narrow = entry;
+            if !air && tag != 15u && dg_lights.sources[i].shape == 2u {
+                let behind = dg_back_faces(cone, cell, sphere, dg_lights.sources[i].direction);
+                narrow = i | (behind << 12u);
+            }
             let outside = (vec4(tag) & vec4(1u, 2u, 4u, 8u)) != vec4(0u);
             let skip = select(outside, vec4(tag) > vec4(1u, 3u, 5u, 7u), air);
             let add = select(vec4(1u), vec4(0u), skip);
             let paired = (lengths & add) != vec4(0u);
-            dg_store_pairs(offset + 1u, lengths, paired, pending | vec4(entry << 16u));
-            pending = select(vec4(entry), pending, skip);
+            dg_store_pairs(offset + 1u, lengths, paired, pending | vec4(narrow << 16u));
+            pending = select(vec4(narrow), pending, skip);
             lengths += add;
         }
         // Hold the first entry until its neighbour arrives.
