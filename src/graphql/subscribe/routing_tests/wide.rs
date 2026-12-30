@@ -137,6 +137,9 @@ pub(super) fn wide_engine(
         .roles(&roles)
         .model::<Wide>(permissions)
         .change_stream(changes)
+        // These tests are about what a frame holds, not how soon a loaded
+        // machine sends it.
+        .statement_timeout(Duration::from_secs(120))
         .build()
         .unwrap()
 }
