@@ -234,7 +234,7 @@ fn delete(mutation: TableMutation) -> TableMutation {
 const USERS: usize = 10;
 /// For a statement or a connection: what is measured is never whether a loaded
 /// machine keeps up.
-const PATIENCE: Duration = Duration::from_secs(120);
+pub(super) const PATIENCE: Duration = Duration::from_secs(120);
 
 fn first_rows() -> Vec<TableMutation> {
     (0..USERS)
