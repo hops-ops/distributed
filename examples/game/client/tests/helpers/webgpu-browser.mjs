@@ -156,6 +156,24 @@ export async function picture(page, options) {
 	return page.screenshot(options);
 }
 
+/** Keep the buttons of each command, by whether the player could see the place. */
+export function recordCommands() {
+	let mobpit;
+	const sent = window.sent = { pending: [], playable: [] };
+	Object.defineProperty(window, 'mobpit', {
+		get: () => mobpit,
+		set(value) {
+			mobpit = value;
+			const { client, pit } = value;
+			const send = client.sendInput.bind(client);
+			client.sendInput = (input, ...rest) => {
+				sent[pit.arrival.snapshot()?.status]?.push(input.buttons);
+				return send(input, ...rest);
+			};
+		}
+	});
+}
+
 /** Separate contexts are separate players, even when both renderer pages use localhost. */
 export async function openPit(harness, renderer, name, zone, params = {}, beforeNavigation, pageOptions = {}) {
 	const page = await harness.browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, ...pageOptions });

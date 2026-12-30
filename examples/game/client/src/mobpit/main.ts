@@ -78,7 +78,7 @@ import {
 } from '#mobpit';
 import { cityStanding, ruins, whole } from './pieces.ts';
 import { host, pitSession } from './host.ts';
-import { waitsForRoom } from './idle-input.ts';
+import { exploreIdle, waitsForRoom } from './idle-input.ts';
 import { Hud } from '../shared/hud.ts';
 import { activeGamepad, cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
 import { chargeButtons, chargeFireTime, keyboardCharge, type Charge } from './charges.ts';
@@ -128,7 +128,8 @@ const ATTACK_REACH = attackRange + PLAYER_RADIUS;
 const PLAYER_HP = 100;
 
 const params = new URLSearchParams(location.search);
-const wantsHabitat = params.get('world') === 'habitats';
+const wantsHabitat = host?.habitats ?? params.get('world') === 'habitats';
+let exploring = wantsHabitat ? params.get('explore') !== '0' : params.get('explore') === '1';
 let initialYaw = host ? undefined : arrivalBearing(params.get('toward'));
 let habitats: FallbackHabitat | undefined;
 let heading: ReturnType<typeof habitatHeading> | undefined;
@@ -259,6 +260,12 @@ const debugToggle = hud.root.querySelector<HTMLInputElement>('.toggle input');
 hud.toggle('Client prediction', true, (on) => client.setPredictionEnabled(on), 'p');
 hud.toggle('First-person view (click to look, R / click / RT fires)', false, (on) => stage.setView(on ? 'first' : 'third'), 'v', PAD.r3);
 hud.toggle('Lag compensation (ranged)', true, (on) => (compensated = on), 'c', PAD.view);
+hud.toggle('Explore quietly until I attack', exploring, (on) => {
+	exploring = on;
+	const url = new URL(location.href);
+	url.searchParams.set('explore', on ? '1' : '0');
+	history.replaceState(history.state, '', url);
+});
 let ghostOn = !wantsHabitat;
 hud.toggle('Server ghost', ghostOn, (on) => (ghostOn = on), 'g');
 let cullOn = true;
@@ -1188,6 +1195,13 @@ function sendCommandFrame(): void {
 	const body = playerFields({ fields: client.predicted() ?? {} });
 	if (waitsForRoom(body, pit.room(), client.pendingInputCount)) return sampler.keep();
 	const s = sampler.sample();
+	const arrival = pit.arrival.snapshot();
+	if (arrival?.status === 'pending' && arrival.kind !== 'handoff') {
+		chargeQueued = fireQueued = false;
+		clickFrom = undefined;
+		pit.noteArrivalInput(client.sendInput(exploreIdle));
+		return;
+	}
 	// RT held fires at the fire cooldown.
 	if (s.fire) fireQueued = true;
 	const move = cameraRelative(s, stage.cameraForward());
@@ -1196,7 +1210,7 @@ function sendCommandFrame(): void {
 	let input: PitInput = {
 		mx: toAxis(move.x),
 		my: toAxis(move.y),
-		buttons: pitButtons(s, body, first, false),
+		buttons: pitButtons(s, body, first, exploring),
 		yaw: aim.yaw,
 		pitch: aim.pitch,
 		shot: 0,
@@ -1861,6 +1875,10 @@ if (wantsHabitat) {
 	if (stopped) return;
 	origin = parseRoom(zone) ?? origin;
 	await pit.connectForArrival(zone);
+	// Loading the ground and compiling WebGL shaders can block the first
+	// animation frame long enough for mobs to reach the arriving player.
+	// Only a sampled input above counts toward the first playable frame.
+	if (!stopped && pit.arrival.snapshot()?.status === 'pending') client.sendInput(exploreIdle);
 })().catch((error: unknown) => {
 	hud.row('Status', String(error));
 	host?.fail(String(error));

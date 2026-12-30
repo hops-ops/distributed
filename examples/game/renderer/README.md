@@ -749,7 +749,10 @@ support, Babylon removes those triangles from the draw list and keeps
 the original vertices on the GPU. A dry cut away from the shoreline
 also reuses the water mesh. The camera fits inside the passage for
 each draw and releases the original orbit on exit. Swings and slam
-warnings use the attacker's floor and stop at cover. Babylon uses the
+warnings use the attacker's floor and stop at cover. Both clients send
+quiet inputs until the first playable frame on arrival or reconnect.
+The habitat setting **Explore quietly until I attack** survives a renderer
+switch. Walking through a doorway keeps live controls. Babylon uses the
 fixed basin level without seasonal ice or moving water.
 
 With the demo built, run

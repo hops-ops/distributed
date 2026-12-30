@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BUTTON } from '../src/generated/mobpit/index.ts';
-import { alignWithDoorway, delayRoomAdmission, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { alignWithDoorway, delayRoomAdmission, openPit, recordCommands, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 function assertPlayable(sample, kind, destination) {
 	assert.equal(sample.kind, kind);
@@ -36,24 +36,6 @@ async function warmUp(page) {
 		for (let i = 0; i < 3; i++) {
 			await new Promise(requestAnimationFrame);
 			await queue.onSubmittedWorkDone();
-		}
-	});
-}
-
-/** Keep the buttons of each command, by whether the player could see the place. */
-function recordCommands() {
-	let mobpit;
-	const sent = window.sent = { pending: [], playable: [] };
-	Object.defineProperty(window, 'mobpit', {
-		get: () => mobpit,
-		set(value) {
-			mobpit = value;
-			const { client, pit } = value;
-			const send = client.sendInput.bind(client);
-			client.sendInput = (input, ...rest) => {
-				sent[pit.arrival.snapshot()?.status]?.push(input.buttons);
-				return send(input, ...rest);
-			};
 		}
 	});
 }

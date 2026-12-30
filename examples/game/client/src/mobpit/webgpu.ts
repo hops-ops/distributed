@@ -55,7 +55,7 @@ import { chargeButtons, chargeFireTime, keyboardCharge, type Charge } from './ch
 import { greeting, petCoat, petKind } from './companion-input.ts';
 import { encounterHud } from './encounter-hud.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
-import { settled, waitsForRoom } from './idle-input.ts';
+import { exploreIdle, settled, waitsForRoom } from './idle-input.ts';
 import { expedition } from './expedition.ts';
 import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
@@ -277,6 +277,11 @@ function recover(error: unknown): void {
 	// from its existing browser storage, just as it does on a normal reload.
 	const fallback = new URL(host ? '/pit?renderer=babylon' : '/mobpit/', location.origin);
 	if (params.get('world') === 'habitats') fallback.searchParams.set('world', 'habitats');
+	if (host && params.get('world') === 'grid') fallback.searchParams.set('world', 'grid');
+	// The field controls update the address bar as the player changes
+	// their preference. Only carry the two public choices to the new page.
+	const explore = new URL(location.href).searchParams.get('explore');
+	if (explore === '0' || explore === '1') fallback.searchParams.set('explore', explore);
 	if (!host) {
 		for (const key of ['name', 'player']) {
 			const value = params.get(key);
@@ -1155,9 +1160,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		location.replace(destination);
 	};
 
-	const exploreIdle: PitInput = {
-		mx: 0, my: 0, buttons: BUTTON.explore, yaw: 0, pitch: 0, shot: 0, delayMs: 0
-	};
 	const drivePacing = new DrivePacing(PIT_RULES.inputCapacity);
 	const sendCommandFrame = (tickMs: number): void => {
 		const body = playerFields({ fields: client.predicted() ?? pit.me()?.fields ?? {} });

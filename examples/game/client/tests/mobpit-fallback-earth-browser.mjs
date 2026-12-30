@@ -1,8 +1,8 @@
 /** Actual GPU loss followed by continued play on the same excavated road. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PIT_RULES, PIT_WORLD } from '#mobpit';
-import { alignWithDoorway, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { BUTTON, PIT_RULES, PIT_WORLD } from '#mobpit';
+import { alignWithDoorway, openPit, recordCommands, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const zone = 'pit.4.0';
 const software = process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1';
@@ -12,6 +12,13 @@ const ready = page => page.waitForFunction(() => {
 	const game = window.mobpit;
 	return game?.pit.arrival.snapshot()?.status === 'playable' && game.client.authority?.connection.canSendInput();
 });
+
+async function checkArrival(page, exploring) {
+	await page.waitForFunction(() => window.sent.playable.length > 0);
+	const { pending, playable } = await page.evaluate(() => window.sent);
+	assert.ok(pending.length > 0 && pending.every(b => b === BUTTON.explore), JSON.stringify(pending));
+	assert.ok(playable.every(b => !!(b & BUTTON.explore) === exploring), JSON.stringify(playable));
+}
 
 async function watchGround(page) {
 	await ready(page);
@@ -57,10 +64,12 @@ test('a WebGPU tunnel survives device loss, camera fitting, melee and a first-pe
 	const h = await startBrowserPit();
 	try {
 		const { page, errors } = await openPit(h, 'webgpu', 'LostDeviceMiner', zone,
-			{ world: 'habitats', season: 'summer', weather: 'fair', hour: '15' },
+			{ world: 'habitats', season: 'summer', weather: 'fair', hour: '15', explore: '0' },
 			p => p.setDefaultTimeout(software ? 100_000 : 30_000), pageOptions);
 		await ready(page);
 		const guest = await page.evaluate(() => {
+			// A preference changed during play must survive the switch too.
+			document.querySelector('#habitat-controls [name=explore]').click();
 			window.mobpit.renderer.setCamera(0, 0.83, 8);
 			return window.mobpit.api.last.principal;
 		});
@@ -74,6 +83,7 @@ test('a WebGPU tunnel survives device loss, camera fitting, melee and a first-pe
 		});
 		await page.waitForURL(url => url.pathname === '/mobpit/');
 		await watchGround(page);
+		assert.equal(new URL(page.url()).searchParams.get('explore'), '1');
 		assert.equal(await page.evaluate(() => window.mobpit.api.last.principal), guest);
 		await page.waitForFunction(() => window.survey().roof && window.survey().bank);
 		const road = await page.evaluate(() => window.survey());
@@ -124,9 +134,11 @@ test('successive blasts remove unsupported paving and plants from resident Babyl
 	const h = await startBrowserPit();
 	try {
 		const { page, errors } = await openPit(h, 'babylon', 'OldWood', zone,
-			{ world: 'habitats', season: 'summer', hour: '15', weather: 'fair', grass: 'lush' }, undefined, pageOptions);
+			{ world: 'habitats', season: 'summer', hour: '15', weather: 'fair', grass: 'lush' },
+			p => p.addInitScript(recordCommands), pageOptions);
 		await watchGround(page);
 		await page.waitForFunction(() => window.mobpit.scene.getMeshByName('pit.4.0-habitat-plants'));
+		await checkArrival(page, true);
 		const before = await scenery(page);
 		await page.keyboard.press('KeyZ');
 		await page.waitForFunction(() => window.blasts.length === 1 && window.survey().bank);
@@ -189,8 +201,10 @@ test('a doorway blast drops both Babylon landing markers and draws one continuou
 test('the plain Babylon grid rebuilds the waterline and disposes broken roofs without duplicate meshes', { timeout }, async () => {
 	const h = await startBrowserPit();
 	try {
-		const { page, errors } = await openPit(h, 'babylon', 'BlastGrid', zone, {}, undefined, pageOptions);
+		const { page, errors } = await openPit(h, 'babylon', 'BlastGrid', zone, {},
+			p => p.addInitScript(recordCommands), pageOptions);
 		await watchGround(page);
+		await checkArrival(page, false);
 		const before = await page.evaluate(() => window.survey());
 		assert.deepEqual(before.counts, [1, 0, 0, 1]);
 		await page.keyboard.press('Shift+KeyX');
