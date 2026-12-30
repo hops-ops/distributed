@@ -14,6 +14,27 @@ Rust, WGSL, WebGPU and the existing pinned three-rs-wasm. The game uses
 its own meshes and materials. No external rendering runtime or reference
 assets are required.
 
+## What carries over to another game
+
+The useful separation is between decisions a renderer can make on any
+device and the work each backend must submit. For example, the game knows
+a shop lost its roof. It gives that information to the lighting and
+visibility code once. The camera decides which reflections, shadows and
+detail pages it can afford this frame.
+
+| Rendering problem | Reusable part | What the game supplies |
+|---|---|---|
+| Schedule work and bound memory | [Pass graph and quality controller](../../../../distributed_game_render/) | Requested image, feature limits, CPU and queue samples |
+| Follow motion through a correction | [Temporal history](../../../../distributed_game_three/frame.md#motion-between-presentations) | Current poses after prediction, stable identities, world origin and edited areas |
+| Shade many emitters consistently | [Local light grid](../../../../distributed_game_three/lighting.md) | Linear light sources, material response and the camera projection |
+| Light surfaces outside the frame | [Probe field](../../../../distributed_game_three/frame.md#lighting-across-a-handoff) | Sky access, opaque members and nearby emitters including those behind the camera |
+| Draw distant terrain | [Bounds, pages and visibility](../../../../distributed_game_three/visibility.md) | Displacement limits, mesh error, room topology and camera motion |
+| Reproduce a slow scene | [SDK pass profiler](../../../../js/README.md#profiling-webgpu-frames) | A presentation command stream and a matching local content build |
+
+The [small 3Rs example](../../../../distributed_game_three/frame.md#run-the-small-example)
+uses the same scheduler and temporal resolver with only two floor tiles,
+a ramp and a moving sphere. Start there to integrate another title.
+
 ## Look at the renderer
 
 Build the static client inputs from the repository root. If this worktree

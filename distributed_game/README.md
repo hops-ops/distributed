@@ -12,12 +12,10 @@ smoothing built in.
 It replaces the role a room server like Colyseus plays, but in Rust and on
 the same event-sourced storage the rest of `distributed` uses.
 
-**It is:** the authoritative simulation loop, networking, replication,
-persistence of outcomes, and world layout across servers.
-
-**It is not:** a renderer, a physics engine or a content pipeline. Bring
-your own physics and step it inside `on_tick`. The demos use Babylon.js in
-the browser, but the client SDK has no rendering dependency.
+The runtime owns simulation, networking, replication, persistence of
+outcomes and world layout across servers. Step your physics inside
+`on_tick`. The client SDK has no renderer dependency. For a Rust view on
+WebGPU, see [Rendering a predicted view](#rendering-a-predicted-view).
 
 ## Contents
 
@@ -489,6 +487,30 @@ zone's typed fields, input encoder, events and correction defaults.
 - **Content reloads.** `reloadContent` is called when the server requires
   a newer content version, and the client rejoins afterwards with the same
   player.
+
+### Rendering a predicted view
+
+Consume `client.render()` on the presentation clock. Multiple simulation
+steps can occur between two pictures. Use the player's predicted transform
+and the other actors' interpolated transforms from that call. Attach effects
+to those same poses and retain the last **presented** poses for motion vectors.
+
+The optional [rendering core](../distributed_game_render/) runs on a host
+or in WebAssembly. It plans a frame, budgets work and chooses geometry and
+lights. [distributed_game_three](../distributed_game_three/frame.md) binds
+the plan to three-rs-wasm and WebGPU. Each camera owns its own history.
+For a small working consumer see [connected floors](../examples/game/three_scene/src/gpu.rs).
+
+During a handoff, keep absolute coordinates for both camera poses and for
+edits. Change the renderer's floating origin when the local room changes.
+A continuous walk across a doorway can retain the old frame. A teleport
+needs a history reset. Forecast nearby geometry from available room data,
+leaving watches and transfers under the game client's control. Culling a
+tree or lowering the shadow budget must never remove a collider.
+
+[Mob Pit's replay guide](../examples/game/renderer/ports/render-pipeline.md)
+covers recording a view at that boundary and comparing two renderer builds
+with the same movement, weather, room changes and impacts.
 
 ### Generated clients
 

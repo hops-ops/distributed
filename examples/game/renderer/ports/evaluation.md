@@ -21,6 +21,7 @@ to play it. The toolkit column refers to the actual `distributed_game`,
 
 | Item | License | Verdict | Target | Key caveat |
 | --- | --- | --- | --- | --- |
+| [RaySynapse 00c8069](https://github.com/georgevibing/raysynapse/tree/00c8069d915d7b508938173d96b9b3f4bd13d932) | MIT | Adopt | Rust and three-rs-wasm | [Plan each view and inspect the result](render-pipeline.md). Keep motion, visibility and local light on the presentation side of a handoff. |
 | [AllWeatherJS 0.3.0](https://github.com/maxliebscher/AllWeatherJS/tree/8e715ffa6f6e8761f96f9fff88a0ad16f54db00a) | MIT | Port | three-rs-wasm | Integrate climate, sky, clouds and precipitation once per view. Use the shared clock for travelling rain, lightning and vortices. Keep authored previews local. |
 | [WeedsJS 0.24.1](https://github.com/maxliebscher/WeedsJS/tree/ceb06436d4314594aeea9d988ae9eb51196e37cc) | MIT | Port | three-rs-wasm | This revision has 42 habitats and 180 catalog entries. Gate reef species on depth and exposure. Bound geometry by distance. |
 | [WateryJS 0.8.4](https://github.com/maxliebscher/WateryJS/tree/3218d932d4525248f0940272cbab082c363b7e18) | MIT | Port | three-rs-wasm, distributed_game_toolkit | One authoritative bed and waterline. Authority and prediction agree on currents, support and ice fractures. Spectral detail is local. |
