@@ -444,6 +444,9 @@ one shared command runtime and its definitions on the first command. Queries,
 SSR, hydration, and route prefetch keep their existing behavior. The default
 `provideDistributed` and framework-neutral `createCommands` remain eager.
 
+The rules that filter, order and place predicted rows in lists arrive with that
+command code; until then every list is shown as the server confirmed it.
+
 To load command code before an interaction, call `await client.preloadCommands()`
 when opening an editor or focusing an editing control. This imports code without
 sending a command. The first cold command waits for this import before optimistic

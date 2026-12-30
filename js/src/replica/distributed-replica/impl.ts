@@ -28,6 +28,7 @@ import {
 	replicaCommandAwaitsFetch,
 	replicaCommandDirectProjection,
 	replicaCommandFreshness,
+	replicaCommandIndexMaintenance,
 	replicaCommandLayerHeld,
 	replicaCommandProjectionDelta,
 	replicaCommandReadRecord,
@@ -56,9 +57,9 @@ import {
 	type ReplicaProtocolRecordResolution
 } from '../normalize.js';
 import { createReplicaRevalidationMatcher } from '../revalidation.js';
-import { formatReplicaIndexStaleReason } from '../index-maintenance/engine.js';
-import { createReplicaIndexMaintenanceRegistry } from '../index-maintenance/registry.js';
+import { formatReplicaIndexStaleReason } from '../index-maintenance/stale-reason.js';
 import type {
+	ReplicaIndexMaintenanceRegistry,
 	ReplicaIndexMembershipHolds,
 	ReplicaIndexPlanRegistration,
 	ReplicaIndexSemanticChange
@@ -175,7 +176,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	readonly #resultObservers = new Set<
 		(envelope: ReplicaResultEnvelope<unknown>) => void
 	>();
-	readonly #indexMaintenance = createReplicaIndexMaintenanceRegistry();
+	/** The list rules, once something that can start a layer brought them. */
+	#indexMaintenance: ReplicaIndexMaintenanceRegistry | undefined;
 	readonly #indexPlanRegistrations = new Map<
 		string,
 		ReplicaIndexPlanRegistration
@@ -287,6 +289,21 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 				active = false;
 			}
 		});
+	}
+
+	[replicaCommandIndexMaintenance](
+		create: () => ReplicaIndexMaintenanceRegistry
+	): void {
+		if (this.#indexMaintenance !== undefined) return;
+		this.#indexMaintenance = create();
+		try {
+			// The operations opened before the rules arrived.
+			this.#restoreIndexPlans();
+		} catch (error) {
+			this.#indexMaintenance = undefined;
+			this.#indexPlanRegistrations.clear();
+			throw error;
+		}
 	}
 
 	[replicaCommandFreshness](commandId: string, plan: ReplicaRevalidationPlan): void {
@@ -761,7 +778,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		this.#clocks.clear();
 		this.#optimistic.clear();
 		this.#diagnostics.clearLayers();
-		this.#indexMaintenance.clear();
+		this.#indexMaintenance?.clear();
 		this.#indexPlanRegistrations.clear();
 		this.#authority.reset();
 		this.#engine.restore(EMPTY_CACHE_SNAPSHOT);
@@ -1464,11 +1481,9 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		variables: TVariables
 	): void {
 		this.#diagnostics.operation(artifact);
-		if (this.#indexPlanRegistrations.has(key)) return;
-		const registration = this.#indexMaintenance.registerOperation(
-			artifact,
-			variables
-		);
+		const rules = this.#indexMaintenance;
+		if (rules === undefined || this.#indexPlanRegistrations.has(key)) return;
+		const registration = rules.registerOperation(artifact, variables);
 		this.#indexPlanRegistrations.set(key, registration);
 		try {
 			this.#refreshIndexMaintenance();
@@ -1593,15 +1608,33 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		this.#engine.setDerivedIndexReconciler(this.#derivedIndexReconciler);
 	}
 
+	/**
+	 * The lists as pending and just confirmed commands change them.
+	 *
+	 * Without a layer and without a membership hold there is no such change,
+	 * and every list is the one the server confirmed. That is the answer until
+	 * the rules are loaded, and the same one the rules would give: a hold only
+	 * ever comes from a layer, and a layer is refused here (its transaction
+	 * rolls back) while the rules that place its rows are missing. So a
+	 * prediction is never left out of a list, nor a row shown in a list it no
+	 * longer belongs to, because the rules had not arrived.
+	 */
 	#deriveMaintainedIndexes(
 		confirmed: CacheReader,
 		layers: readonly OptimisticLayerView[],
 		holds?: ReplicaIndexMembershipHolds
 	): readonly DerivedIndexMutation[] {
+		const rules = this.#indexMaintenance;
+		if (rules === undefined) {
+			if (layers.length === 0) return Object.freeze([]);
+			throw new Error(
+				'an optimistic layer needs the list rules, which arrive with the command runtime: await client.preloadCommands() first'
+			);
+		}
 		const snapshot = indexMaintenanceSnapshot(confirmed);
 		const semanticLayers = layers.map(indexSemanticLayer);
 		const mutations: DerivedIndexMutation[] = [];
-		for (const decision of this.#indexMaintenance.evaluate(
+		for (const decision of rules.evaluate(
 			snapshot,
 			semanticLayers,
 			this.#authority.trustedPresets,

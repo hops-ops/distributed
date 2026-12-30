@@ -1026,6 +1026,13 @@ export interface DistributedReplica {
 		state: ReplicaDehydratedState,
 		authoritativeScope: ReplicaAuthoritativeScope
 	): boolean;
+	/**
+	 * Show a prediction until the layer is confirmed or rejected. Placing its
+	 * rows in lists takes the list rules: a replica from
+	 * `createDistributedReplica` has them, a framework client's gets them with
+	 * its command runtime. Without them this throws and changes nothing;
+	 * `client.preloadCommands()` loads them.
+	 */
 	createOptimisticLayer(
 		id: string,
 		update: (writer: ReplicaOptimisticWriter) => void,
