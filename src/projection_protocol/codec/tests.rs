@@ -587,7 +587,7 @@ fn graphql_json_columns_decode_lossless_composite_row_keys() {
             "unsigned_id".into(),
             serde_json::Value::String(u64::MAX.to_string()),
         ),
-        ("is_active".into(), serde_json::json!(1)),
+        ("is_active".into(), serde_json::json!(true)),
         ("digest_bytes".into(), serde_json::json!("AP8=")),
         (
             "attributes_json".into(),

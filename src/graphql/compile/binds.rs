@@ -127,6 +127,8 @@ pub(crate) fn parse_claim(raw: &str, column_type: &ColumnType) -> Result<BindVal
 pub(super) fn value_to_bind(v: &Value, column_type: &ColumnType) -> Result<BindValue, String> {
     match v {
         Value::Null => Ok(BindValue::Null),
+        // A scalar is a JSON document as much as a list or an object is.
+        _ if *column_type == ColumnType::Json => Ok(BindValue::Json(value_to_json(v)?)),
         Value::Boolean(b) => Ok(BindValue::Bool(*b)),
         Value::Number(n) => {
             let bind = if let Some(i) = n.as_i64() {

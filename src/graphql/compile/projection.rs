@@ -18,6 +18,7 @@ use super::evidence::{
     QueryEvidenceObjectPlan, QueryEvidencePlan, QueryEvidenceRecordPlan,
     QUERY_EVIDENCE_HIDDEN_PREFIX,
 };
+use super::filter::comparand;
 use super::relationship::{compile_relationship_aggregate_subquery, compile_relationship_subquery};
 use super::scan::{value_as_u64, ModelScan, ScanLink};
 use super::CompileError;
@@ -414,9 +415,9 @@ pub fn compile_root(
                     .iter()
                     .find(|c| c.column_name == *pk)
                     .ok_or_else(|| CompileError::internal(format!("pk column `{pk}` missing")))?;
-                binds.push(value_to_bind(value, &column.column_type)?);
-                let ph = placeholder(inner.dialect, binds.len());
-                key.push(format!("{alias}.\"{pk}\" = {ph}"));
+                let bind = value_to_bind(value, &column.column_type)?;
+                let value = comparand(inner.dialect, &column.column_type, bind, &mut binds);
+                key.push(format!("{alias}.\"{pk}\" = {value}"));
             }
             let one_row = ScanLink {
                 join: String::new(),
@@ -865,14 +866,6 @@ pub(super) fn record_identity_projection(
             (ColumnType::Integer | ColumnType::UnsignedInteger, SqlDialect::Sqlite) => {
                 format!("CAST({alias}.\"{}\" AS TEXT)", column.column_name)
             }
-            // PostgreSQL's MIME-style base64 encoder inserts line breaks for
-            // long values. Evidence uses canonical RFC 4648 text so the scope
-            // codec can reject ambiguous spellings without rejecting valid
-            // byte primary keys.
-            (ColumnType::Bytes, SqlDialect::Postgres) => format!(
-                "replace(encode({alias}.\"{}\", 'base64'), E'\\n', '')",
-                column.column_name
-            ),
             _ => column_json_expr(dialect, alias, column),
         };
         if matches!(column.column_type, ColumnType::Bytes) && matches!(dialect, SqlDialect::Sqlite)
@@ -907,11 +900,22 @@ pub(super) fn column_json_expr(
     let q = format!("{alias}.\"{}\"", col.column_name);
     match (&col.column_type, dialect) {
         (ColumnType::Timestamp, SqlDialect::Postgres) => format!("{q}::text"),
-        (ColumnType::Bytes, SqlDialect::Postgres) => format!("encode({q}, 'base64')"),
-        (ColumnType::Bytes, SqlDialect::Sqlite) => format!("hex({q})"),
-        // SQLite stores JSON as text; `json()` gives the value its JSON subtype
-        // so the enclosing object embeds it as JSON, not as a string.
+        // PostgreSQL's MIME-style encoder breaks the lines of a long value;
+        // the scalar, like a causal record key, is canonical RFC 4648 text.
+        (ColumnType::Bytes, SqlDialect::Postgres) => {
+            format!("replace(encode({q}, 'base64'), E'\\n', '')")
+        }
+        // The executor makes base64 of it. `hex(NULL)` is the empty string.
+        (ColumnType::Bytes, SqlDialect::Sqlite) => {
+            format!("CASE WHEN {q} IS NOT NULL THEN hex({q}) END")
+        }
+        // SQLite stores JSON as text and a boolean as 0 or 1; `json()` gives
+        // the value its JSON subtype, so the enclosing object embeds it as
+        // JSON, not as a string.
         (ColumnType::Json, SqlDialect::Sqlite) => format!("json({q})"),
+        (ColumnType::Boolean, SqlDialect::Sqlite) => {
+            format!("json(CASE WHEN {q} THEN 'true' WHEN NOT {q} THEN 'false' END)")
+        }
         _ => q,
     }
 }

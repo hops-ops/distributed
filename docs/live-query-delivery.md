@@ -30,6 +30,13 @@ between frames, or skipped one while slow) catches up with one read of its
 own, so replay stays exact. The producer keeps only the latest frame, so a
 slow subscriber never holds the others back.
 
+The gate sends a frame only when it shows something its subscriber's last one
+did not: other data, another revision of a row in it, or another position of
+its projections. What a frame replays (`observations`, records without a
+`path`) and its `reset` say how the subscriber got there from its last frame.
+They are not news by themselves: a second signal for a commit already shown
+reads the same positions again, replays nothing and is silent.
+
 At most `GraphqlEngineBuilder::live_concurrency` live executions (default
 8) run at once per engine: first reads, refreshes and catch-ups together.
 When the last subscriber of a read leaves, its producer stops.
