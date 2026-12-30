@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData.js';
+import { PIT_WORLD } from '#mobpit';
+import { excavation, roofGeometry, splitBanks } from '../src/mobpit/fallback-earth.ts';
+import { waterGeometry } from '../src/mobpit/fallback-water.ts';
+import { visibleTerrain } from '../src/mobpit/presentation.ts';
+
+const original = Object.freeze({
+	minX: -1, minY: -1, cell: 0.5, nx: 5, ny: 5, heights: Object.freeze(Array(25).fill(0))
+});
+const survey = (count, roofs = []) => ({
+	layer: Math.fround(0.1),
+	layers: original.heights.map((_, i) => i === 12 ? count : 0),
+	roofs
+});
+
+test('a sealed blast and a flooded one have identical rock and different water', () => {
+	const dry = excavation(original, survey(-28));
+	const wet = excavation(original, survey(28));
+	const water = slab => waterGeometry(visibleTerrain(slab.shore), [4, 0], PIT_WORLD.waterLevel, PIT_WORLD.half);
+	assert.deepEqual(dry.bed, wet.bed);
+	assert.equal(dry.bed.heights[12], Math.fround(-2.8));
+	assert.equal(water(dry).indices.length, 0);
+	assert.ok(water(wet).indices.length > 0);
+	assert.equal(original.heights[12], 0);
+	assert.equal(excavation(original, { layer: 0, layers: [], roofs: [] }).bed, original);
+});
+
+test('splitting a bank changes no triangle and leaves the source grid intact', () => {
+	const change = survey(-20);
+	const slab = excavation(original, change);
+	const surface = visibleTerrain(slab.bed);
+	const { grid, bank } = splitBanks(surface, slab, change);
+	const triangles = (positions, indices) => {
+		const out = [];
+		for (let i = 0; i < indices.length; i += 3) {
+			out.push(indices.slice(i, i + 3).flatMap(n => positions.slice(3 * n, 3 * n + 3)).join(','));
+		}
+		return out.sort();
+	};
+	assert.equal(bank.indices.length, 6 * 3);
+	assert.equal(bank.positions.length, 7 * 3);
+	assert.equal(bank.colors.length, 7 * 4);
+	assert.deepEqual([...triangles(surface.positions, grid), ...triangles(bank.positions, bank.indices)].sort(),
+		triangles(surface.positions, surface.indices));
+	assert.equal(surface.indices.length, 4 * 4 * 6);
+});
+
+test('the gallery shell closes every outer face and removes only shared vertical intervals', () => {
+	const left = { post: 6, baseMm: -700, topMm: 0, quarters: 4 };
+	const right = { ...left, post: 7 };
+	const shell = roofs => roofGeometry(excavation(original, survey(-28, roofs)), visibleTerrain(original));
+	const one = shell([left]);
+	const normals = [];
+	VertexData.ComputeNormals(one.positions, one.indices, normals);
+	assert.equal(one.indices.length, 6 * 6);
+	for (let i = 0; i < normals.length; i += 3) {
+		const [x, y, z] = one.positions.slice(i, i + 3);
+		const [a, b, c] = normals.slice(i, i + 3);
+		assert.ok(a * (x + 0.25) + b * (y + 0.35) + c * (z + 0.25) > 0, 'outward winding');
+	}
+	for (const [neighbor, quads] of [
+		[right, 10],
+		[{ ...right, baseMm: -600 }, 11],
+		[{ ...right, baseMm: -600, topMm: -100 }, 12],
+		[{ ...right, baseMm: -1500, topMm: -800 }, 12]
+	]) {
+		const mesh = shell([left, neighbor]);
+		assert.equal(mesh.indices.length, quads * 6);
+		assert.equal(mesh.positions.length, quads * 12);
+		assert.equal(mesh.colors.length, quads * 16);
+		assert.ok(mesh.indices.every(i => i >= 0 && i < quads * 4));
+	}
+});
+
+test('a roof with intact topsoil keeps the seeded UVs and pigment sources above the tunnel', () => {
+	const top = { post: 6, baseMm: -700, topMm: 0, quarters: 0 };
+	const slab = excavation(original, survey(-28, [top]));
+	const surface = visibleTerrain(slab.bed);
+	const shell = roofGeometry(slab, surface);
+	assert.equal(shell.indices.length, 5 * 6);
+	assert.deepEqual(shell.turf, [6, 7, 12, 11]);
+	for (const [k, vertex] of shell.turf.entries()) {
+		const i = original.heights.length + k;
+		assert.deepEqual(surface.uvs.slice(i * 2, i * 2 + 2), surface.uvs.slice(vertex * 2, vertex * 2 + 2));
+		assert.equal(surface.positions[3 * i + 1], 0);
+	}
+	assert.equal(surface.positions[3 * 12 + 1], Math.fround(-2.8));
+});

@@ -61,7 +61,6 @@ import {
 } from '@hops-ops/distributed-game-babylon';
 
 import {
-	BUTTON,
 	PIT_RULES,
 	PIT_WORLD,
 	isMob,
@@ -81,16 +80,26 @@ import { cityStanding, ruins, whole } from './pieces.ts';
 import { host, pitSession } from './host.ts';
 import { waitsForRoom } from './idle-input.ts';
 import { Hud } from '../shared/hud.ts';
-import { cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
+import { activeGamepad, cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
+import { chargeButtons, chargeFireTime, keyboardCharge, type Charge } from './charges.ts';
+import { pitButtons } from './combat.ts';
+import { FieldPad } from './field-pad.ts';
 import { easeOutCubic, Pool, Trauma, tween } from '../shared/feel.ts';
 import { BIOME_COLOR, createMobPitPanels, div } from './panels.ts';
 import { prepareRooms } from './room-preparation.ts';
 import { surveyPoint } from './map-topography.ts';
-import { STRIKE_RINGS, STRIKE_SAMPLES, STRIKE_VERTICES, STRIKE_INDEX_COUNT, strikeSurface } from './strike-surface.ts';
+import {
+	SLAM_RINGS, SLAM_SEGMENTS, SLAM_VERTICES, SLAM_INDEX_COUNT, slamSurface,
+	STRIKE_RINGS, STRIKE_SAMPLES, STRIKE_VERTICES, STRIKE_INDEX_COUNT, strikeSurface
+} from './strike-surface.ts';
 import { FallbackWater, type WaterWalkerSample } from './fallback-water.ts';
+import { FallbackGround, tunnelCamera } from './fallback-earth.ts';
+import { exposedRock } from './fallback-rock.ts';
+import { blastDebris } from './fallback-burst.ts';
+import type { EarthView } from './earth.ts';
 import type { FallbackHabitat, HabitatDressing } from './fallback-habitats.ts';
 import { habitatHeading, habitatShortcut, nextSolarHour } from './habitat-heading.ts';
-import { arrivalBearing, BIOME_LIGHT, roomSkyAt, roomWallPieces, trenchShafts, SKY, visibleTerrain } from './presentation.ts';
+import { arrivalBearing, BIOME_LIGHT, roomSkyAt, roomWallPieces, trenchShafts, SKY } from './presentation.ts';
 import {
 	createMobPitClient,
 	DEFAULT_ZONE,
@@ -230,7 +239,7 @@ function applySky(dtMs: number): void {
 
 const hud = new Hud({
 	title: 'Mob Pit',
-	hint: host ? undefined : 'WASD move · Space attack · R / click laser (bounces off walls, ramps, the floor) · E dash · Q jump (over a slam, onto ramps) · V first person · C lag compensation · walk through a doorway to the next room · N wake rooms in reach · O debug overlay · P prediction · G server ghost. Controller: left stick move · right stick look · X / RB attack · RT laser · B / LB dash · A jump · R3 first person · View lag compensation. Rooms run on celld; kills are durable facts.',
+	hint: host ? undefined : 'WASD move · Space attack · Shift guard · R / click laser · Z blast · Shift + X tunnel · Shift + Z demolish · E dash · Q jump (over a slam, onto ramps) · V first person · C lag compensation · walk through a doorway to the next room · N wake rooms in reach · O debug overlay · P prediction · G server ghost. Controller: left stick move · right stick look · X / RB attack · RT laser · L3 blast · LT + L3 tunnel · B / LB dash · A jump · R3 first person · View lag compensation. Rooms run on celld; kills are durable facts.',
 	client,
 	...hudOptions
 });
@@ -436,30 +445,10 @@ const templates = (() => {
 /** Each built room's terrain, for standing mobs on it. */
 const terrains = new Map<string, RoomTerrain>();
 
-/** Whether terrain sample `h` lies over a hole (`TERRAIN_HOLE`, -1000). */
-const isHole = (h: number) => h < -100;
-
 /** Terrain height on the authoritative triangle at room-local `(x, y)` (0 off the terrain or over a hole). */
 function groundAt(zoneId: string, x: number, y: number, fallback = 0): number {
 	const terrain = terrains.get(zoneId);
 	return terrain ? surveyPoint(terrain, x, y)?.height ?? fallback : fallback;
-}
-
-/** A room's ground as one mesh (room-local, scene axes: x, up, y): cells touching a hole are left open. */
-function terrainMesh(name: string, surface: ReturnType<typeof visibleTerrain>, biome: number): Mesh {
-	const { positions, uvs, indices } = surface;
-	const data = new VertexData();
-	data.positions = positions;
-	data.indices = indices;
-	data.uvs = uvs;
-	const normals: number[] = [];
-	VertexData.ComputeNormals(positions, indices, normals);
-	data.normals = normals;
-	const mesh = new Mesh(name, scene);
-	data.applyToMesh(mesh);
-	mesh.material = templates.floors[biome]?.material ?? null;
-	mesh.isPickable = false;
-	return mesh;
 }
 
 /** One ramp of a room as a wedge mesh (room-local, scene axes: x, up, y). */
@@ -504,8 +493,40 @@ function rampMesh(name: string, r: Ramp): Mesh {
 
 type CityPart = { member: number; instance: ReturnType<Mesh['createInstance']> };
 let toldCity: string | undefined;
-type Chunk = { city: CityPart[]; damage?: Uint8Array; room: Room; node: TransformNode; grid: TransformNode; ground?: Mesh; dressing?: HabitatDressing; near?: boolean; failed?: boolean; biome: number | undefined; seed: number; lods: Lod[] };
+type Chunk = { city: CityPart[]; damage?: Uint8Array; room: Room; node: TransformNode; grid: TransformNode; ground?: FallbackGround; dressing?: HabitatDressing; near?: boolean; failed?: boolean; biome: number | undefined; seed: number; lods: Lod[] };
 const chunks = new Map<string, Chunk>();
+const rock = exposedRock(scene);
+const burst = blastDebris(scene);
+const setTunnelFocus = tunnelCamera(stage.camera, pit.pures.tunnelView, clearTunnelSight);
+panels.setSurvey(() => JSON.stringify([...chunks.values()].flatMap(c => c.ground?.cuts ? [c.ground.chart()] : [])));
+let earthRevision = 0;
+const earthView: EarthView = {
+	observeEarth(seed, x, y, cuts) {
+		const id = roomZone(x, y);
+		const chunk = chunks.get(id);
+		if (!chunk?.ground || chunk.seed !== seed || !pit.pures.loaded()) return false;
+		if (!cuts.length && !chunk.ground.cuts) return true;
+		if (chunk.ground.recut(cuts, pit.pures.surveyEarth({ seed, x, y, cuts }))) {
+			earthRevision++;
+			terrains.set(id, chunk.ground.bed);
+			// The next near-room upload reuses the original settlement
+			// plan and removes only paving and roots that lost support.
+			chunk.near = undefined;
+		}
+		return true;
+	},
+	blast(rx, ry, x, y, z, size) {
+		if (reducedMotion.matches) return;
+		const chunk = chunks.get(roomZone(rx, ry));
+		if (chunk?.ground) burst(chunk.node, chunk.ground, x, y, z, size);
+		const d = Vector3.Distance(place([rx, ry], x, y, z), stage.camera.target);
+		trauma.add(0.52 * Math.max(0, 1 - d / (14 * size)));
+	}
+};
+pit.on('blast', ({ x, y, z, size }, zone) => {
+	const room = parseRoom(zone);
+	if (room) pit.earth?.blast(earthView, room[0], room[1], x, y, z, size);
+});
 const preparation = prepareRooms(ROOM_VIEW);
 scene.onDisposeObservable.addOnce(preparation.dispose);
 
@@ -516,7 +537,7 @@ function createChunk(room: Room): Chunk {
 	const grid = new TransformNode(`${key}-grid`, scene);
 	grid.parent = node;
 	const city: CityPart[] = [];
-	let ground: Mesh | undefined;
+	let ground: FallbackGround | undefined;
 	const seed = pit.hello()?.seed ?? PIT_WORLD.defaultSeed;
 	const at = { seed, x: room[0], y: room[1] };
 	const prepared = pit.pures.loaded() ? preparation.take(at) : undefined;
@@ -534,11 +555,7 @@ function createChunk(room: Room): Chunk {
 	if (layout !== undefined && biome !== undefined) {
 		const terrain = prepared?.terrain ?? pit.pures.terrain(at);
 		terrains.set(key, terrain);
-		const surface = visibleTerrain(terrain);
-		ground = terrainMesh(`${key}-terrain`, surface, biome);
-		ground.parent = node;
-		const waterMesh = water.mesh(`${key}-water`, surface, room);
-		if (waterMesh !== undefined) waterMesh.parent = node;
+		ground = new FallbackGround(key, room, node, terrain, templates.floors[biome]?.material ?? null, rock, water);
 		if (layout.holes.length) {
 			const { positions, indices, colors } = trenchShafts(terrain, layout.holes);
 			const data = new VertexData();
@@ -776,7 +793,7 @@ type Culled = {
 	/** Hit stop: drawn frozen until then (performance.now ms). */
 	stopUntil: number;
 };
-type PlayerVisual = { kind: 'player'; body: Mesh; blade: Mesh; arc: Mesh; strike: StrikeArea; nose: Mesh } & HpBar & Culled;
+type PlayerVisual = { kind: 'player'; body: Mesh; blade: Mesh; arc: CombatMarker; nose: Mesh } & HpBar & Culled;
 /**
  * `edge`: last seen near its room's side (it may be crossing); `slide`: it
  * just came across from the room next door and glides from where its old
@@ -787,55 +804,109 @@ type MobVisual = {
 	/** A mesh, or (the round tiers) a node over its levels of detail. */
 	body: TransformNode;
 	lod?: Lod;
-	ring: Mesh;
-	fill: Mesh;
+	ring: CombatMarker;
+	fill: CombatMarker;
 	tier: number;
 	edge: boolean;
 	slide?: { from: Vector3; start: number };
 	/** The floor its slam warning lies on (fetched when a windup starts there). */
-	area?: SlamArea;
+	area?: MarkerSample;
 } & HpBar &
 	Culled;
 type Visual = PlayerVisual | MobVisual;
 const visuals = new Map<string, Visual>();
 
-type StrikeArea = {
-	positions: Float32Array;
-	indices: number[];
-	sample?: { zone: string; x: number; y: number; face: number; heights: readonly number[]; loaded: boolean };
-};
-
-function strikeMesh(id: string, surface: StrikeArea): Mesh {
-	const mesh = new Mesh(id, scene);
-	const data = new VertexData();
-	data.positions = surface.positions;
-	data.normals = Array.from({ length: STRIKE_VERTICES * 3 }, (_, i) => (i % 3 === 1 ? 1 : 0));
-	data.indices = surface.indices;
-	data.applyToMesh(mesh, true);
-	mesh.material = mats.swing;
-	mesh.isPickable = false;
-	mesh.alwaysSelectAsActiveMesh = true;
-	return mesh;
+/** The fitted camera can end up just behind another body. Make that
+ * body translucent for this draw only, keeping its attack warning. */
+function clearTunnelSight(eye: Vector3, target: Vector3) {
+	const line = target.subtract(eye);
+	const length = line.lengthSquared();
+	const faded = new Map<Mesh, number>();
+	const fade = (m: Mesh) => {
+		faded.set(m, m.visibility);
+		m.visibility = 0.16;
+	};
+	for (const v of visuals.values()) {
+		if (v === myVisual || !v.body.isEnabled()) continue;
+		const delta = v.body.position.subtract(eye);
+		const t = Vector3.Dot(delta, line) / length;
+		if (!(t > -0.15 && t < 0.94)) continue;
+		const size = v.kind === 'mob' ? TIERS[v.tier]?.radius ?? 0.5 : PLAYER_RADIUS;
+		if (delta.subtract(line.scale(t)).lengthSquared() > (size + 0.38) ** 2) continue;
+		if (v.body instanceof Mesh) fade(v.body);
+		for (const child of v.body.getChildMeshes()) if (child instanceof Mesh) fade(child);
+		fade(v.hpBack);
+		fade(v.hpFill);
+		if (v.kind === 'player') { fade(v.blade); fade(v.nose); }
+	}
+	return () => { for (const [m, visibility] of faded) m.visibility = visibility; };
 }
 
-function updateStrike(visual: PlayerVisual, zone: string, x: number, y: number, z: number, face: number): void {
-	const surface = visual.strike;
-	const old = surface.sample;
+type MarkerSample = {
+	zone: string; x: number; y: number; feet: number; radius: number;
+	seed: number; loaded: boolean; revision: number; heights: readonly number[];
+};
+
+/** The feet choose the level at a tunnel. Even a stationary attacker
+ * needs a new sample when a blast changes the ground beside them. */
+function markerSample(old: MarkerSample | undefined, zone: string, x: number, y: number,
+	feet: number, radius: number, mobHeight = 0): MarkerSample {
+	const seed = pit.hello()?.seed ?? PIT_WORLD.defaultSeed;
 	const loaded = pit.pures.loaded();
-	const moved = old === undefined || old.zone !== zone || old.loaded !== loaded || Math.hypot(x - old.x, y - old.y) >= 0.04;
-	if (moved || old.face !== face) {
-		const room = parseRoom(zone);
-		const heights = !moved ? old.heights : room !== undefined && loaded
-			? pit.pures.floorPatch({ seed: pit.hello()?.seed ?? PIT_WORLD.defaultSeed, roomX: room[0], roomY: room[1], x, y, radius: ATTACK_REACH, rings: STRIKE_RINGS, segments: STRIKE_SAMPLES })
-			: new Array<number>(1 + STRIKE_RINGS * STRIKE_SAMPLES).fill(groundAt(zone, x, y));
-		const sample = { zone, x: moved ? x : old.x, y: moved ? y : old.y, face, heights, loaded };
-		surface.sample = sample;
-		strikeSurface(surface.positions, surface.indices, heights, ATTACK_REACH, face, SWING_HALF, z, PIT_WORLD.waterLevel);
-		visual.arc.updateVerticesData('position', surface.positions);
-		visual.arc.updateIndices(surface.indices);
+	if (old && old.zone === zone && old.seed === seed && old.loaded === loaded &&
+		old.revision === earthRevision && old.radius === radius &&
+		Math.abs(feet - old.feet) < 0.05 && Math.hypot(x - old.x, y - old.y) < 0.04) return old;
+	const room = parseRoom(zone);
+	const rings = mobHeight ? SLAM_RINGS : STRIKE_RINGS;
+	const segments = mobHeight ? SLAM_SEGMENTS : STRIKE_SAMPLES;
+	const heights = room && loaded
+		? pit.pures.markerPatch({ patch: { seed, roomX: room[0], roomY: room[1], x, y, radius, rings, segments }, feet, mobHeight })
+		: new Array<number>(1 + rings * segments).fill(groundAt(zone, x, y));
+	return { zone, x, y, feet, radius, seed, loaded, revision: earthRevision, heights };
+}
+
+class CombatMarker extends Mesh {
+	readonly #points: Float32Array;
+	readonly #faces: number[];
+	#sample?: MarkerSample;
+	#value = NaN;
+
+	constructor(id: string, mat: StandardMaterial, shape: 'slam' | 'swing') {
+		super(id, scene);
+		const swing = shape === 'swing';
+		this.#points = new Float32Array((swing ? STRIKE_VERTICES : SLAM_VERTICES) * 3);
+		this.#faces = new Array<number>(swing ? STRIKE_INDEX_COUNT : SLAM_INDEX_COUNT).fill(0);
+		const data = new VertexData();
+		data.positions = this.#points;
+		data.normals = Array.from({ length: this.#points.length }, (_, i) => i % 3 === 1 ? 1 : 0);
+		data.indices = this.#faces;
+		data.applyToMesh(this, true);
+		this.material = mat;
+		this.isPickable = false;
+		this.alwaysSelectAsActiveMesh = true;
 	}
-	const sample = surface.sample!;
-	visual.arc.position.copyFrom(place(parseRoom(zone) ?? origin, sample.x, sample.y, 0));
+
+	#update(sample: MarkerSample, value: number) {
+		this.#sample = sample;
+		this.#value = value;
+		this.updateVerticesData('position', this.#points);
+		this.updateIndices(this.#faces);
+	}
+
+	swing(zone: string, x: number, y: number, feet: number, face: number) {
+		const sample = markerSample(this.#sample, zone, x, y, feet, ATTACK_REACH);
+		if (sample !== this.#sample || face !== this.#value) {
+			strikeSurface(this.#points, this.#faces, sample.heights, sample.radius, face, SWING_HALF, feet);
+			this.#update(sample, face);
+		}
+		this.position.copyFrom(place(parseRoom(zone) ?? origin, sample.x, sample.y, 0));
+	}
+
+	slam(sample: MarkerSample, scale: number) {
+		if (sample === this.#sample && scale === this.#value) return;
+		slamSurface(this.#points, this.#faces, sample.heights, sample.radius, scale);
+		this.#update(sample, scale);
+	}
 }
 
 function createPlayer(entity: RenderedEntity, mine: boolean): PlayerVisual {
@@ -847,85 +918,8 @@ function createPlayer(entity: RenderedEntity, mine: boolean): PlayerVisual {
 	const blade = nativeBlade ?? CreateBox(`${entity.key}-blade`, { width: 1.6, height: 0.08, depth: 0.14 }, scene);
 	if (!nativeBlade) blade.material = mats.blade;
 	// Swing wedge: the server's cone draped over the floor and water.
-	const strike = { positions: new Float32Array(STRIKE_VERTICES * 3), indices: new Array<number>(STRIKE_INDEX_COUNT).fill(0) };
-	const arc = strikeMesh(`${entity.key}-arc`, strike);
-	return { kind: 'player', body, blade, arc, strike, nose, culled: false, lastHp: Number.NaN, stopUntil: 0, ...hpBar(entity.key, mats.playerHpFill) };
-}
-
-// ---- slam warnings, draped on the floor ----
-// A mob's slam hits anyone within its reach standing on whatever floor is
-// under them (terrain, ramp or platform top), as the room's `floor_at`
-// says; the warning lies on that floor (the `floor_patch` pure, the room's
-// own ground) instead of a flat disc that hills and ramps cut off.
-const SLAM_RINGS = 6;
-const SLAM_SEGMENTS = 32;
-const SLAM_LIFT = 0.05;
-type SlamArea = { zone: string; x: number; y: number; radius: number; heights: readonly number[] };
-function drapedDisc(id: string, mat: StandardMaterial): Mesh {
-	const mesh = new Mesh(id, scene);
-	const n = 1 + SLAM_RINGS * SLAM_SEGMENTS;
-	const index = (r: number, k: number) => (r === 0 ? 0 : 1 + (r - 1) * SLAM_SEGMENTS + (k % SLAM_SEGMENTS));
-	const indices: number[] = [];
-	for (let k = 0; k < SLAM_SEGMENTS; k += 1) indices.push(0, index(1, k + 1), index(1, k));
-	for (let r = 1; r < SLAM_RINGS; r += 1) {
-		for (let k = 0; k < SLAM_SEGMENTS; k += 1) {
-			indices.push(index(r, k), index(r, k + 1), index(r + 1, k + 1), index(r, k), index(r + 1, k + 1), index(r + 1, k));
-		}
-	}
-	const data = new VertexData();
-	data.positions = new Array<number>(n * 3).fill(0);
-	data.normals = Array.from({ length: n * 3 }, (_, i) => (i % 3 === 1 ? 1 : 0));
-	data.indices = indices;
-	data.applyToMesh(mesh, true);
-	mesh.material = mat;
-	mesh.isPickable = false;
-	// Its bounds change as it is draped: always considered for drawing.
-	mesh.alwaysSelectAsActiveMesh = true;
-	return mesh;
-}
-/** The floor under a slam of `radius` at room-local `(x, y)`: fetched once per spot. */
-function slamArea(visual: MobVisual, zone: string, x: number, y: number, radius: number): SlamArea {
-	const old = visual.area;
-	if (old !== undefined && old.zone === zone && old.radius === radius && Math.hypot(old.x - x, old.y - y) < 0.05) return old;
-	const room = parseRoom(zone);
-	const heights =
-		room !== undefined && pit.pures.loaded()
-			? pit.pures.floorPatch({ seed: pit.hello()?.seed ?? PIT_WORLD.defaultSeed, roomX: room[0], roomY: room[1], x, y, radius, rings: SLAM_RINGS, segments: SLAM_SEGMENTS })
-			: new Array<number>(1 + SLAM_RINGS * SLAM_SEGMENTS).fill(groundAt(zone, x, y));
-	visual.area = { zone, x, y, radius, heights };
-	drape(visual.ring, visual.area, 1);
-	return visual.area;
-}
-/**
- * Lay `mesh` (a `drapedDisc`) on `area` at `scale` of its radius: each
- * ring's height is read along its ray from the area's rings. Over a hole
- * it sinks in.
- */
-function drape(mesh: Mesh, area: SlamArea, scale: number): void {
-	const at = (r: number, k: number) => area.heights[r === 0 ? 0 : 1 + (r - 1) * SLAM_SEGMENTS + k]!;
-	const height = (f: number, k: number) => {
-		const r = Math.min(Math.floor(f), SLAM_RINGS - 1);
-		const t = Math.min(f - r, 1);
-		const a = at(r, k);
-		const b = at(r + 1, k);
-		const ha = isHole(a) ? at(0, k) - 3 : Math.max(a, PIT_WORLD.waterLevel + 0.025);
-		const hb = isHole(b) ? at(0, k) - 3 : Math.max(b, PIT_WORLD.waterLevel + 0.025);
-		return ha + (hb - ha) * t + SLAM_LIFT;
-	};
-	const positions = new Float32Array((1 + SLAM_RINGS * SLAM_SEGMENTS) * 3);
-	positions[1] = height(0, 0);
-	for (let r = 1; r <= SLAM_RINGS; r += 1) {
-		const f = r * scale;
-		const d = (area.radius * r * scale) / SLAM_RINGS;
-		for (let k = 0; k < SLAM_SEGMENTS; k += 1) {
-			const a = (Math.PI * 2 * k) / SLAM_SEGMENTS;
-			const i = (1 + (r - 1) * SLAM_SEGMENTS + k) * 3;
-			positions[i] = d * Math.cos(a);
-			positions[i + 1] = height(f, k);
-			positions[i + 2] = d * Math.sin(a);
-		}
-	}
-	mesh.updateVerticesData('position', positions);
+	const arc = new CombatMarker(`${entity.key}-arc`, mats.swing, 'swing');
+	return { kind: 'player', body, blade, arc, nose, culled: false, lastHp: Number.NaN, stopUntil: 0, ...hpBar(entity.key, mats.playerHpFill) };
 }
 
 /** Three-level bodies of the round tiers (3: a spike, 4: the boss), made on first use. */
@@ -963,8 +957,8 @@ function createMob(entity: RenderedEntity): MobVisual {
 		box.material = tierMats.get(tier) ?? mats.other;
 		body = box;
 	}
-	const ring = drapedDisc(`${entity.key}-tele`, mats.tele);
-	const fill = drapedDisc(`${entity.key}-tele-fill`, mats.teleFill);
+	const ring = new CombatMarker(`${entity.key}-tele`, mats.tele, 'slam');
+	const fill = new CombatMarker(`${entity.key}-tele-fill`, mats.teleFill, 'slam');
 	return { kind: 'mob', body, lod, ring, fill, tier, edge: false, culled: false, lastHp: Number.NaN, stopUntil: 0, ...hpBar(entity.key, mats.hpFill) };
 }
 
@@ -1091,7 +1085,8 @@ pit.on('kill', (kill, zoneId) => {
 });
 
 // ---- input ----
-const sampler = new InputSampler(window, host?.paused);
+const sampler = new InputSampler(window, host?.paused, 'melee');
+const fieldPad = new FieldPad();
 const commandFrames = new InputPacer({
 	tickRate: () => client.authority?.connection.welcome?.tickRate,
 	waiting: () => client.waitingInputs
@@ -1102,11 +1097,16 @@ const commandFrames = new InputPacer({
 // obstacles, ramps and the floor; the room resolves it lag-compensated
 // (C toggles it per shot).
 let fireQueued = false;
+let chargeQueued: Charge | false = false;
 let lastFireAt = 0;
 let compensated = true;
 window.addEventListener('keydown', (e) => {
-	if (!host?.paused() && e.code === 'KeyR' && !e.repeat) fireQueued = true;
+	if (host?.paused()) return;
+	if (e.code === 'KeyR' && !e.repeat) fireQueued = true;
+	const charge = keyboardCharge(e);
+	if (charge && !document.querySelector('.pit-rooms.chart-open')) chargeQueued = charge;
 });
+window.addEventListener('blur', () => { chargeQueued = fireQueued = false; fieldPad.reset(); });
 // Third person, a left drag orbits the camera: fire on release, and only
 // if the mouse stayed put. Pointer events, not mouse events: Babylon
 // cancels pointerdown, so Chromium sends no mousedown/mouseup.
@@ -1128,7 +1128,8 @@ window.addEventListener('pointerup', (e) => {
 });
 
 function sendCommandFrame(): void {
-	if (waitsForRoom(playerFields({ fields: client.predicted() ?? {} }), pit.room(), client.pendingInputCount)) return sampler.keep();
+	const body = playerFields({ fields: client.predicted() ?? {} });
+	if (waitsForRoom(body, pit.room(), client.pendingInputCount)) return sampler.keep();
 	const s = sampler.sample();
 	// RT held fires at the fire cooldown.
 	if (s.fire) fireQueued = true;
@@ -1138,15 +1139,23 @@ function sendCommandFrame(): void {
 	let input: PitInput = {
 		mx: toAxis(move.x),
 		my: toAxis(move.y),
-		buttons: (s.action ? BUTTON.attack : 0) | (s.alt ? BUTTON.dash : 0) | (s.jump ? BUTTON.jump : 0) | (first ? BUTTON.aim : 0),
+		buttons: pitButtons(s, body, first, false),
 		yaw: aim.yaw,
 		pitch: aim.pitch,
 		shot: 0,
 		delayMs: 0
 	};
 	const now = performance.now();
-	if (host?.paused()) fireQueued = false;
-	if (fireQueued && now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30) {
+	const blocked = !!host?.paused() || !!document.querySelector('.pit-rooms.chart-open');
+	const pad = activeGamepad();
+	if (fieldPad.read(pad, blocked || document.hidden || !document.hasFocus()) === 'blast')
+		chargeQueued = (pad?.buttons[6]?.value ?? 0) >= 0.5 ? 'bore' : 'blast';
+	if (blocked || body.drive) chargeQueued = fireQueued = false;
+	const ready = now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30;
+	if (chargeQueued && ready) {
+		input = { ...input, buttons: chargeButtons(input.buttons, chargeQueued, first) };
+		lastFireAt = chargeFireTime(now, chargeQueued);
+	} else if (fireQueued && ready) {
 		const shot = pit.aimShot(aim.yaw, aim.pitch, compensated, first);
 		if (shot !== undefined) {
 			input = { ...input, ...shot.input, buttons: input.buttons | shot.input.buttons };
@@ -1154,7 +1163,7 @@ function sendCommandFrame(): void {
 			marker(shot.record);
 		}
 	}
-	fireQueued = false;
+	chargeQueued = fireQueued = false;
 	pit.noteArrivalInput(client.sendInput(input));
 }
 
@@ -1404,6 +1413,7 @@ stage.onFrame((now, dtMs) => {
 	const authority = client.authority;
 	// One copy of a mob crossing between two watched rooms.
 	const rendered = withoutHomeCopies(client.render());
+	if (hello) pit.earth?.draw(earthView, hello.seed, here, rendered, id => client.zone(id));
 	const seen = new Set<string>();
 	let me: { at: Vector3; hp: number; dead: boolean } | undefined;
 	let playerRendered = false;
@@ -1482,7 +1492,8 @@ stage.onFrame((now, dtMs) => {
 			}
 			const { x, y } = mob;
 			const ground = mob.z ?? groundAt(entity.zoneId, x, y);
-			const height = ground + (visual.tier === 4 ? 1.4 : visual.tier === 3 ? 1 : visual.tier === 2 ? 0.75 : 0.45);
+			const bodyHeight = PIT_RULES.mobHeights[visual.tier] ?? 0.9;
+			const height = ground + bodyHeight * 0.5;
 			visual.edge = Math.max(Math.abs(x), Math.abs(y)) > ROOM_SIZE / 2 - CROSS_MATCH;
 			const slide = visual.slide;
 			const k = slide === undefined ? 1 : (now - slide.start) / CROSS_SLIDE_MS;
@@ -1501,10 +1512,12 @@ stage.onFrame((now, dtMs) => {
 			visual.ring.setEnabled(visible && winding);
 			visual.fill.setEnabled(visible && winding);
 			if (winding) {
-				const area = slamArea(visual, entity.zoneId, x, y, TIERS[visual.tier]?.tele ?? 1);
-				visual.ring.position.copyFrom(at(x, y, 0));
-				visual.fill.position.copyFrom(at(x, y, 0.01));
-				drape(visual.fill, area, Math.max(0.05, tele));
+				const area = markerSample(visual.area, entity.zoneId, x, y, ground, TIERS[visual.tier]?.tele ?? 1, bodyHeight);
+				visual.area = area;
+				visual.ring.slam(area, 1);
+				visual.ring.position.copyFrom(at(area.x, area.y, 0));
+				visual.fill.position.copyFrom(at(area.x, area.y, 0.01));
+				visual.fill.slam(area, Math.max(0.05, tele));
 			}
 			visual.body.scaling.setAll(winding ? 1 + 0.15 * tele : 1);
 			for (const m of [visual.body, visual.hpBack]) m.setEnabled(visible);
@@ -1524,7 +1537,7 @@ stage.onFrame((now, dtMs) => {
 			visual.body.position.copyFrom(at(x, y, 0.9 + z));
 			if (mine && visible && !dead) {
 				const room = parseRoom(entity.zoneId);
-				const ground = groundAt(entity.zoneId, x, y, NaN);
+				const ground = chunks.get(entity.zoneId)?.ground?.waterBed(x, y, z) ?? NaN;
 				if (room !== undefined && Number.isFinite(ground)) {
 					walkerSample = { room, x, y, depth: PIT_WORLD.waterLevel - ground, lift: Math.max(0, z - ground) };
 				}
@@ -1539,7 +1552,7 @@ stage.onFrame((now, dtMs) => {
 			visual.blade.rotation.y = -a;
 			visual.blade.setEnabled(visible && !dead);
 			visual.arc.setEnabled(visible && !dead && swing > 0);
-			if (visible && !dead && swing > 0) updateStrike(visual, entity.zoneId, x, y, z, face);
+			if (visible && !dead && swing > 0) visual.arc.swing(entity.zoneId, x, y, z, face);
 			const label = `${player.name} · L${player.level}`;
 			// First person: you are the camera (no body, no label or bar of your own).
 			const hidden = mine && stage.view() === 'first';
@@ -1583,10 +1596,18 @@ stage.onFrame((now, dtMs) => {
 		stage.labels.delete(`popup:${key}`);
 		popups.delete(key);
 	}
+	setTunnelFocus(undefined);
 	if (me !== undefined) {
 		const feet = me.at.y - 0.9;
+		const chunk = here && chunks.get(here);
+		if (chunk && chunk.ground?.covered && stage.view() === 'third') {
+			setTunnelFocus({
+				room: { seed: chunk.seed, x: chunk.room[0], y: chunk.room[1] },
+				x: me.at.x, y: me.at.z, z: feet + 0.75
+			});
+		}
 		// Match the WebGPU habitat orbit as the player descends into a basin.
-		stage.follow(me.at.x, me.at.z, dtMs, feet, habitats ? feet + 0.75 : 0);
+		stage.follow(me.at.x, me.at.z, dtMs, feet, habitats || (chunk && chunk.ground?.cuts) ? feet + 0.75 : 0);
 		updateHabitats(me.at, dtMs);
 	}
 	stage.shake(trauma.update(dtMs / 1000));

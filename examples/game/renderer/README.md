@@ -714,7 +714,7 @@ cut a way out. Breaking into the river can flood the passage.
 the floor. The [simulation](../server/sim/src/mobpit/earth/gallery.rs)
 checks for overlapping rock leading back to a bank after every cut.
 Flooding or cutting away the supports can bring the roof down. The
-[mesh](src/terrain_mesh.rs), collision boxes and [third-person camera](src/gallery_camera.rs)
+[mesh](src/terrain_mesh.rs), collision boxes and [third-person camera](../server/sim/src/mobpit/earth/camera.rs)
 use the same remaining spans. The room sends runs of missing layers
 with one extra byte per roofed post.
 
@@ -741,12 +741,23 @@ sealed depressions as dry and hatches walkable roofs. Tap a cut or roof
 to see both profiles through the selected voxel. The pin stays live even
 if another player changes only the ceiling.
 
+After a device loss the Babylon client reads the room's current cuts
+before replaying pending movement. Its [ground mesh](../client/src/mobpit/fallback-earth.ts)
+uses the same floor, roof intervals and drainage survey. Intact roofs
+keep their original topsoil and roads. The camera fits inside the passage
+for each draw and releases the original orbit on exit. Swings and slam
+warnings use the attacker's floor and stop at cover. Babylon uses the
+fixed basin level without seasonal ice or moving water.
+
 With the demo built, run
 `cd client && node --test tests/mobpit-earth-browser.mjs` from the game
 directory to check two WebGPU players, a late join, roof collapse and a
 doorway round trip. A cut inside a room stays there. A cut through a
 doorway must have the same depths and water on both sides. Set
 `MOBPIT_WEBGPU_SWIFTSHADER=1` for the software WebGPU run.
+Run `cd client && node --test tests/mobpit-fallback-earth-browser.mjs`
+to destroy a real WebGPU device after digging and continue the tunnel
+in Babylon. The second case opens the roof and floods the exposed bed.
 
 The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
 their own, with one WGSL file for each and no game around them.

@@ -1,4 +1,4 @@
-import { VertexBuffer } from '@babylonjs/core/Buffers/buffer';
+import type { FallbackGround } from './fallback-earth.ts';
 import { DirectionalLight } from '@babylonjs/core/Lights/directionalLight';
 import { PointLight } from '@babylonjs/core/Lights/pointLight';
 import { ShadowGenerator } from '@babylonjs/core/Lights/Shadows/shadowGenerator';
@@ -40,7 +40,7 @@ interface NativeSurface {
 interface NativeHabitat extends RendererBindings {
 	FallbackOcean?: NativeOcean;
 	FallbackSky?: NativeSky;
-	fallbackRoom(seed: number, x: number, y: number, near: boolean, plants?: string): NativeRoom;
+	fallbackRoom(seed: number, x: number, y: number, near: boolean, plants?: string, cuts?: Uint8Array): NativeRoom;
 	fallbackGuardian(tier: number): NativeMesh;
 	fallbackSword(): NativeMesh;
 	fallbackSurface(): NativeSurface;
@@ -353,12 +353,12 @@ export class FallbackHabitat {
 		visual.alphaIndex = 2;
 		return visual;
 	}
-	room(name: string, seed: number, room: readonly [number, number], root: TransformNode, ground: Mesh, near: boolean, planting?: string): HabitatDressing | undefined {
-		const native = this.api.fallbackRoom(seed, room[0], room[1], near, planting);
+	room(name: string, seed: number, room: readonly [number, number], root: TransformNode, ground: FallbackGround, near: boolean, planting?: string): HabitatDressing | undefined {
+		const native = this.api.fallbackRoom(seed, room[0], room[1], near, planting, ground.cuts);
 		const parts: Mesh[] = [];
 		try {
 			const soil = native.soil();
-			if (soil.length !== ground.getTotalVertices() * 3) return undefined;
+			if (soil.length !== ground.gridSize * 3) return undefined;
 			const stone = mesh(`${name}-habitat-stone`, native.stone(), this.scene, this.stone);
 			if (stone) parts.push(stone);
 			const plants = mesh(`${name}-habitat-plants`, native.plants(), this.scene, this.leaves);
@@ -366,9 +366,7 @@ export class FallbackHabitat {
 			const hearths = native.hearths();
 			const flame = this.fire(`${name}-habitat-flames`, hearths);
 			if (flame) parts.push(flame);
-			ground.setVerticesData(VertexBuffer.ColorKind, rgba(soil));
-			ground.material = this.soil;
-			ground.receiveShadows = true;
+			ground.dress(rgba(soil), this.soil);
 			for (const part of parts) {
 				part.parent = root;
 				part.receiveShadows = part === stone;

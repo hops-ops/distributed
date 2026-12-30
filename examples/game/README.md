@@ -146,7 +146,11 @@ inside the renderer. Proximity wake and the bow path still use the generated
 pure module. The WebGPU renderer draws the biome grid, props, players, mobs,
 combat effects and health bars with the same camera and UI behavior. If
 initialization, rendering or the device fails, Mob Pit releases the WebGPU
-client and opens the Babylon page in the same room. See
+client and opens the Babylon page in the same room. That page rebuilds
+craters, gallery roofs and clipped water from the current room snapshot.
+You can keep digging, switch between first and third person underground
+and see changes from other players. Babylon uses a fixed water level
+and leaves moving water and seasonal ice to WebGPU. See
 [the renderer guide](renderer/README.md) for build details and upstream caveats.
 `npm run check` and the default `vite build` do not require the wasm
 artifact. For a production build with both WebGPU entries, also run
@@ -735,7 +739,7 @@ one celld chose.
 
 Controls: WASD / stick move (predicted by `pit_step`, the Rust step as
 WASM), **Space** attack (120° cone, 2.2 m), **R** / click / RT fire the
-laser, **Z** / L3 (click the left stick) fire an impact charge in WebGPU,
+laser, **Z** / L3 (click the left stick) fire an impact charge,
 **Shift + Z** fire a demolition charge, **Shift + X** / LT + L3 dig
 a tunnel with weapons holstered,
 **E** dash, **Q** jump, **V** first-person view, **O** debug

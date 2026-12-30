@@ -59,7 +59,11 @@ export function visibleTerrain(t: RoomTerrain) {
 			indices.push(a, a + 1, a + width + 1, a, a + width + 1, a + width);
 		}
 	}
-	return { positions, uvs, indices };
+	// Translate between the cropped mesh and the full simulation grid.
+	// The latter includes the terrain behind adjoining doorways.
+	const post = (vertex: number) => x0 + vertex % width + (y0 + Math.floor(vertex / width)) * t.nx;
+	const vertex = (post: number) => post % t.nx - x0 + (Math.floor(post / t.nx) - y0) * width;
+	return { positions, uvs, indices, post, vertex };
 }
 
 /** Open trench interiors. Every lip vertex matches a raw terrain sample,

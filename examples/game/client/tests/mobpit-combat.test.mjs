@@ -1,8 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BUTTON } from '#mobpit';
+import { BUTTON, PIT_RULES } from '#mobpit';
+import { chargeButtons, chargeFireTime } from '../src/mobpit/charges.ts';
 import { InputSampler } from '../src/shared/input.ts';
 import { pitButtons } from '../src/mobpit/combat.ts';
+
+test('ground charges override a held guard, preserve movement and share one fire cooldown', () => {
+	const held = BUTTON.jump | BUTTON.dash | BUTTON.bedOne | BUTTON.aim | BUTTON.noComp;
+	const base = BUTTON.jump | BUTTON.dash | BUTTON.bedTwo | BUTTON.fire;
+	for (const [charge, modifier] of [['blast', 0], ['bore', BUTTON.bedOne], ['bomb', BUTTON.noComp]]) {
+		assert.equal(chargeButtons(held, charge, false), base | modifier);
+		assert.equal(chargeButtons(held, charge, true), base | modifier | BUTTON.aim);
+		const cooldown = charge === 'bomb' ? PIT_RULES.bombCooldown : PIT_RULES.fireCooldown;
+		const next = chargeFireTime(700, charge) + PIT_RULES.fireCooldown * 1000 / 30;
+		assert.ok(Math.abs(next - (700 + cooldown * 1000 / 30)) < 1e-6);
+	}
+});
 
 const foot = { air: 0, travel: 0, dash: 0, cd: 0, dead: false };
 const keys = (target, code, type = 'keydown') => target.dispatchEvent(Object.assign(new Event(type), { code }));

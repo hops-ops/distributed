@@ -51,6 +51,7 @@ import { rarity, readyFrame } from './encounter.ts';
 import { companionHud } from './companion.ts';
 import { companionBuilder } from './companion-preparation.ts';
 import { FieldPad } from './field-pad.ts';
+import { chargeButtons, chargeFireTime, keyboardCharge, type Charge } from './charges.ts';
 import { greeting, petCoat, petKind } from './companion-input.ts';
 import { encounterHud } from './encounter-hud.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
@@ -1081,7 +1082,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		waiting: () => client.waitingInputs,
 		pending: () => client.pendingInputCount
 	});
-	let chargeQueued: false | 'blast' | 'bomb' | 'bore' = false;
+	let chargeQueued: false | Charge = false;
 	const chargeBlocked = () => arms.modal || living?.browsing() || field?.controlsOpen() || document.querySelector('.pit-rooms.chart-open');
 	const fieldPad = new FieldPad();
 	window.addEventListener('blur', () => fieldPad.reset(), { signal });
@@ -1105,10 +1106,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
 				(event.target instanceof HTMLElement && event.target.isContentEditable)) return;
 			if (event.code === 'KeyR') fireQueued = true;
-			const charge = event.code === 'KeyZ' || (event.code === 'KeyX' && event.shiftKey);
-			if (charge && !event.defaultPrevented && !(event.target instanceof HTMLSelectElement) && !chargeBlocked()) {
-				chargeQueued = event.code === 'KeyX' ? 'bore' : event.shiftKey ? 'bomb' : 'blast';
-			}
+			const charge = keyboardCharge(event);
+			if (charge && !chargeBlocked()) chargeQueued = charge;
 		},
 		{ signal }
 	);
@@ -1218,12 +1217,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		const ready = now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30;
 		if (chargeQueued && chargeBlocked()) chargeQueued = false;
 		if (chargeQueued && ready) {
-			// Guard and dodge also set AIM, but only the first-person
-			// crosshair should override the five-metre orbit target.
-			input = { ...input, buttons: (input.buttons & ~(BUTTON.bedOne | BUTTON.aim | BUTTON.noComp)) |
-				BUTTON.bedTwo | BUTTON.fire | (view.view() === 'first' ? BUTTON.aim : 0) |
-				(chargeQueued === 'bore' ? BUTTON.bedOne : chargeQueued === 'bomb' ? BUTTON.noComp : 0) };
-			lastFireAt = now + (chargeQueued === 'bomb' ? ((PIT_RULES.bombCooldown - PIT_RULES.fireCooldown) * 1000) / 30 : 0);
+			input = { ...input, buttons: chargeButtons(input.buttons, chargeQueued, view.view() === 'first') };
+			lastFireAt = chargeFireTime(now, chargeQueued);
 		} else if (fireQueued && ready) {
 			// AIM also determines eye vs hip origin for simultaneous shots.
 			const shot = pit.aimShot(input.yaw, input.pitch, compensated, (input.buttons & BUTTON.aim) !== 0);

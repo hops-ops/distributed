@@ -384,6 +384,8 @@ export type MobPitClient = pit.MobpitClient &
 		unsaved: ReadonlyMap<string, pit.KillEvent>;
 		/** The rooms' generated contents (the Rust generator as WASM). */
 		pures: ReturnType<typeof pit.createMobpitPures>;
+		/** Shared soil readings for a view using the generated prediction module. */
+		earth: ReturnType<typeof earthUpdates> | undefined;
 		/** Resolves on the first hello, once the predicted step is loaded. */
 		ready: Promise<pit.HelloEvent>;
 		/** Ranged shots by id (latest 256). */
@@ -810,6 +812,7 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 	return {
 		...typed,
 		prediction,
+		earth: ground,
 		arrival,
 		connectForArrival: async (zone) => {
 			const authority = typed.client.authority;
