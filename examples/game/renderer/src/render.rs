@@ -2984,7 +2984,8 @@ impl Inner {
 
         let fenced = boundary::fenced(&ctx, layout.open);
         let open = layout.open;
-        let wall_color = scale_hex(biome, 0.55);
+        // As what is built of pieces: `Inner::stones`.
+        let wall_color = 0x9c8a70;
         if !training && self.environment.is_none() {
             // Walls of stones are drawn with what else is built of pieces.
             let bare = open | fenced;

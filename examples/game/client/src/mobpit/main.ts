@@ -406,7 +406,8 @@ const templates = (() => {
 		ground.setEnabled(false);
 		return ground;
 	});
-	const wallMat = material(scene, 'room-wall', '#4b5668');
+	// As the stones of the WebGPU page's grid world.
+	const wallMat = material(scene, 'room-wall', '#9c8a70');
 	const wall = CreateBox('room-wall', { size: 1 }, scene);
 	wall.material = wallMat;
 	wall.isPickable = false;
@@ -434,13 +435,6 @@ const templates = (() => {
 	crystal.material = crystalMat;
 	crystal.isPickable = false;
 	crystal.setEnabled(false);
-	// Walls take the biome's tone.
-	const walls = BIOME_COLOR.map((color, biome) => {
-		const w = wall.clone(`room-wall-${biome}`);
-		w.material = material(scene, `room-wall-${biome}`, Color3.FromHexString(color).scale(0.55).toHexString());
-		w.setEnabled(false);
-		return w;
-	});
 	// Ramps: stone you can walk up; rust-red where it is too steep (over
 	// about 45°, `walkable` in the room) and you slide off.
 	const rampMats = {
@@ -459,7 +453,7 @@ const templates = (() => {
 	platform.material = material(scene, 'room-platform', '#8c7f6a');
 	platform.isPickable = false;
 	platform.setEnabled(false);
-	return { floors, wall, walls, gate, pillar, boulder, tree, crystal, rampMats, shaftMat, platform };
+	return { floors, wall, gate, pillar, boulder, tree, crystal, rampMats, shaftMat, platform };
 })();
 
 /** Each built room's terrain, for standing mobs on it. */
@@ -653,10 +647,9 @@ function createChunk(room: Room): Chunk {
 		terrains.delete(key);
 		add(templates.floors[biome ?? 0]!, 'floor', 0, 0, 0);
 	}
-	const wall = templates.walls[biome ?? 0] ?? templates.wall;
 	const open = layout?.open ?? 0;
 	for (const piece of roomWallPieces(open)) {
-		const instance = add(wall, piece.name, piece.x, piece.y, PIT_WORLD.waterLevel + WALL_H / 2);
+		const instance = add(templates.wall, piece.name, piece.x, piece.y, PIT_WORLD.waterLevel + WALL_H / 2);
 		instance.scaling.set(piece.width, WALL_H, piece.depth);
 	}
 	const gates: Chunk['gates'] = [];
