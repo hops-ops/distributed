@@ -139,7 +139,7 @@ test('an unoccupied aircraft only accepts a pilot beside its door and returns to
 		await pilot(peer.page, 1);
 		await page.waitForTimeout(550);
 		await phase(page, 0x31);
-		await stick(page, 0, 0, 11);
+		await stick(page, 0, 0, 8);
 		await page.waitForFunction(() => window.mobpit.renderer.view() === 'first');
 		await stick(page);
 		// The map is in the lower half of the physical panel. In small
@@ -198,12 +198,12 @@ test('an unoccupied aircraft only accepts a pilot beside its door and returns to
 				const s = window.mobpit.client.predicted();
 				return s.x > 22 && s.z === 0 && s.air === 0;
 			}));
-			await hold(plane, 'Space', () => plane.waitForFunction(() => window.mobpit.client.predicted().z > 6));
+			await hold(plane, 'ArrowDown', () => plane.waitForFunction(() => window.mobpit.client.predicted().z > 6));
 		});
 		await pilot(second, 2);
 		await plane.keyboard.press('v');
 		await plane.waitForFunction(() => window.mobpit.renderer.view() === 'first');
-		await hold(plane, 's', () => hold(plane, 'ShiftLeft', () => plane.waitForFunction(() => {
+		await hold(plane, 's', () => hold(plane, 'Numpad8', () => plane.waitForFunction(() => {
 			const s = window.mobpit.client.predicted();
 			return s.air === 0 && s.vx < .15;
 		})));

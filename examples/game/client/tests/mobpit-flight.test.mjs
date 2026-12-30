@@ -3,9 +3,28 @@ import test from 'node:test';
 import { arrivals, guestAirfield, course, approachHint, coastSeconds, nextDestination, hoverCue, stations, waypoints } from '../src/mobpit/flight/navigation.ts';
 import { needsDoorConfirmation, stands, instrumentState, unpackPilot, words } from '../src/mobpit/flight/state.ts';
 import { KIND } from '#mobpit';
+import { flightAxes } from '../src/mobpit/flight/controls.ts';
 import { canEngage, cruiseSwitch } from '../src/mobpit/flight/cruise.ts';
 import { bindings, guidance } from '../src/mobpit/flight/prompts.ts';
 import { impulse } from '../src/mobpit/flight/feedback.ts';
+
+test('a seated pilot has independent pitch, roll and throttle on either aircraft', () => {
+	const axes = (slot, ...keys) => flightAxes(slot, new Set(keys));
+	for (const [pull, roll] of [['Numpad5', 'Numpad4'], ['ArrowDown', 'ArrowLeft']]) {
+		assert.deepEqual(axes(2, 'KeyW', 'KeyD', pull, roll), { mx: -127, my: 127, pitch: 1, power: 1 });
+		assert.deepEqual(axes(1, 'KeyW', 'KeyD', pull, roll), { mx: -127, my: -127, pitch: 1, power: 1 });
+	}
+	for (const [push, roll] of [['Numpad8', 'Numpad6'], ['ArrowUp', 'ArrowRight']]) {
+		assert.deepEqual(axes(4, 'KeyS', push, roll), { mx: 127, my: -127, pitch: -1, power: -1 });
+		assert.deepEqual(axes(3, 'KeyS', push, roll), { mx: 127, my: 127, pitch: -1, power: -1 });
+	}
+	const pad = { axes: [.6, -.8], buttons: Array.from({length: 8}, (_, i) => ({ value: i === 7 ? .5 : .02 })) };
+	assert.deepEqual(flightAxes(2, new Set(), pad), { mx: 76, my: 64, pitch: -.8, power: .5 });
+	assert.deepEqual(flightAxes(1, new Set(), pad), { mx: 76, my: 102, pitch: .5, power: .5 });
+	pad.axes = [.04, .06];
+	assert.deepEqual(flightAxes(2, new Set(), pad), { mx: 0, my: 64, pitch: 0, power: .5 });
+	assert.deepEqual(flightAxes(2, new Set(), pad, { x: -.4, y: .2 }), { mx: -51, my: 64, pitch: .2, power: .5 });
+});
 
 test('controller contact pulses fire once per step and respond to touchdown speed', () => {
 	const standing = { slot: 0, phase: 0, air: false };
@@ -91,7 +110,7 @@ test('hover drift is heading up and the braking lead follows the measured coast 
 	const right = hoverCue({...sample, yaw: Math.PI/2}, route);
 	assert.equal(right.pad.x, 1);
 	assert.ok(right.stop.x > .89);
-	for (const [z, hint] of [[140, 'Space'], [180, 'Shift'], [162, undefined]]) {
+	for (const [z, hint] of [[140, 'W'], [180, 'S'], [162, undefined]]) {
 		const hover = { ...sample, x: site.x + 2, z, vx: 0, speed: 0 };
 		assert.equal(approachHint(hover, course(hover, 2), false)?.[0], hint);
 	}
@@ -113,7 +132,7 @@ test('both ends of each strip have the correct threshold and localiser sign', ()
 			assert.equal(route.runway.end, site.strip.split(' / ')[sign > 0 ? 0 : 1]);
 			assert.equal(route.runway.remaining, 160);
 			assert.equal(route.runway.cross, 9);
-			assert.equal(approachHint(state, route, false)[0], 'E');
+			assert.equal(approachHint(state, route, false)[0], 'D');
 			assert.equal(approachHint(state, route, true)[0], 'RB');
 			assert.equal(course({...state, slot: 1}, index).runway, undefined);
 		}
@@ -122,7 +141,7 @@ test('both ends of each strip have the correct threshold and localiser sign', ()
 
 test('the cross-channel circuit calls for throttle reduction before descent and braking', () => {
 	const state = { slot: 2, x: 1875, y: 0, z: 65, yaw: 0, power: 1, air: true, speed: 57, climb: 0 };
-	for (const [x, hint] of [[1640, undefined], [1875, 'S'], [2014, 'S + Shift'], [2270, 'W + Space']]) {
+	for (const [x, hint] of [[1640, undefined], [1875, 'S'], [2014, 'S + ↑'], [2270, 'W + ↓']]) {
 		const sample = {...state, x};
 		assert.equal(approachHint(sample, course(sample, 3), false)?.[0], hint);
 	}

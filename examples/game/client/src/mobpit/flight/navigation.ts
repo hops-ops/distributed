@@ -102,16 +102,16 @@ export function hoverCue(s: Instruments, route: Course) {
 }
 
 export function approachHint(s: Instruments, route: Course, pad: boolean): [string, string] | undefined {
-	const throttle = pad ? 'L ↑' : 'W';
-	const descend = pad ? 'LT' : 'Shift';
+	const throttle = pad ? 'RT' : 'W';
+	const descend = pad ? 'LT' : 'S';
 	if (s.slot % 2) {
 		const { distance, site, height } = route;
 		const closing = ((site.x - s.x)*s.vx + (site.y - s.y)*s.vy) / Math.max(distance, .01);
 		if (closing > 4 && distance <= closing * (coastSeconds(s.speed) + .25)) {
-			return [pad ? 'L' : 'WASD', 'Release cyclic to hover'];
+			return [pad ? 'L' : 'Arrows', 'Release cyclic to hover'];
 		}
 		if (height < 0 && (distance < 44 || distance < closing * (4 + (26 - height) / 9))) {
-			return [pad ? 'RT' : 'Space', 'Climb above the landing site'];
+			return [throttle, 'Climb above the landing site'];
 		}
 		if (distance <= 5.5 && s.speed < 1.5 && height > 0 && s.climb < .5) {
 			return [descend, site.half ? 'Lower onto the runway' : 'Lower onto the pad'];
@@ -123,21 +123,21 @@ export function approachHint(s: Instruments, route: Course, pad: boolean): [stri
 	const { remaining, cross } = runway;
 	if (remaining > 20 && Math.abs(cross) > 7) {
 		const right = cross > 0;
-		return [pad ? (right ? 'RB' : 'LB') : (right ? 'E' : 'Q'), 'Line up with the centreline'];
+		return [pad ? (right ? 'RB' : 'LB') : (right ? 'D' : 'A'), 'Line up with the centreline'];
 	}
 	if (remaining < -46 && height > 52 || remaining < -190 && height > 12) {
-		return [pad ? 'L ↑ + RT' : 'W + Space', 'Too high   ·   Go around'];
+		return [pad ? 'RT + L ↓' : 'W + ↓', 'Too high   ·   Go around'];
 	}
-	if (remaining > 18 && height < -1) return [pad ? 'RT' : 'Space', 'Climb above the runway'];
+	if (remaining > 18 && height < -1) return [pad ? 'L ↓' : '↓', 'Climb above the runway'];
 	// Allow for the propeller winding down and a period at idle. Prompt
 	// for the flare separately from the initial reduction in power.
 	const reduce = Math.max(88, .069 * s.speed * s.speed - 26);
 	const lower = Math.min(290, Math.max(48, height * 2.18 - 30));
 	if (remaining <= lower && height > 0 && s.climb < 1) {
-		return [pad ? 'L ↓ + LT' : 'S + Shift', 'Descend and brake on touchdown'];
+		return [pad ? 'LT + L ↑' : 'S + ↑', 'Descend and brake on touchdown'];
 	}
 	if (s.speed > 43 && s.power > .29 && remaining <= reduce) {
-		return [pad ? 'L ↓' : 'S', 'Reduce power for landing'];
+		return [descend, 'Reduce power for landing'];
 	}
 	if (s.airspeed < 19 && remaining > 65) return [throttle, 'Maintain approach speed'];
 }

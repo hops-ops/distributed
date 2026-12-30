@@ -1,3 +1,9 @@
+.ks-stick {
+	position: fixed; z-index: 5; pointer-events: none; transform: translate(-50%, -50%);
+	display: grid; place-items: center; border: 1px solid #ffffff6b; border-radius: 50%;
+	background: radial-gradient(circle, #fff9 2px, #0b1a2320 3px, #0b1a2308);
+}
+.ks-stick i { width: 10px; height: 10px; border-radius: 50%; background: #ffca70; box-shadow: 0 1px 5px #0009; }
 .ks-link { display: block; width: fit-content; color: #ffca70; font-weight: 600; margin-bottom: 8px; text-decoration: none; }
 .ks-link:is(:hover,:focus-visible) { text-decoration: underline; }
 body.ks-field :is(.pit-xp, .pit-facts, .pit-top, .pit-rooms, .pit-crosshair, .vr-launch, .fp, .labels) { display: none; }

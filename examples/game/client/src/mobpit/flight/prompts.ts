@@ -5,8 +5,9 @@ export const typeName = (slot: number) => slot % 2 ? 'K-61' : 'NX 42';
 
 export function guidance(s: Instruments, pad: boolean, route: Course | undefined, hasFlown: boolean): [string, string] {
 	const use = pad ? 'Y' : 'F';
-	const lift = pad ? 'RT' : 'Space';
-	const lower = pad ? 'LT' : 'Shift';
+	const lift = pad ? 'RT' : 'W';
+	const lower = pad ? 'LT' : 'S';
+	const pull = pad ? 'L ↓' : '↓';
 	const heli = s.slot % 2 === 1;
 	if (!s.slot) {
 		if (s.door < 0) return ['', 'Pilot seat occupied'];
@@ -24,7 +25,7 @@ export function guidance(s: Instruments, pad: boolean, route: Course | undefined
 	if (s.boundary) return ['', 'Airspace limit   ·   Turning inland'];
 	if (s.cut) {
 		if (!s.air) {
-			if (s.speed >= .42) return heli ? ['', 'Engine off   ·   Skids sliding'] : ['B', 'Brake to a stop'];
+			if (s.speed >= .42) return heli ? ['', 'Engine off   ·   Skids sliding'] : [lower, 'Brake to a stop'];
 			// The room won't let the pilot step out here. Wait for the
 			// engine to cool before offering to reposition under power.
 			if (blocked && s.damage) return ['', 'Door blocked   ·   Engine cooling'];
@@ -39,24 +40,24 @@ export function guidance(s: Instruments, pad: boolean, route: Course | undefined
 	}
 	if (heli ? s.rpm < .88 : s.rpm < .22) return ['', heli ? 'Rotors spooling up' : 'Engine starting'];
 	if (s.air) {
-		if (!heli && (s.airspeed < 14.8 || s.stall > .28)) return [pad ? 'L ↑' : 'W', 'Stall   ·   Lower nose and add power'];
+		if (!heli && (s.airspeed < 14.8 || s.stall > .28)) return [pad ? 'L ↑ + RT' : '↑ + W', 'Stall   ·   Lower nose and add power'];
 		// The collective governor is already reducing the normal descent
 		// rate below ten metres. Warn only if that reduction is late.
-		if (s.height < (heli ? 3.5 : 8) && s.climb < -5.1) return [lift, heli ? 'Arrest descent' : 'Flare'];
+		if (s.height < (heli ? 3.5 : 8) && s.climb < -5.1) return [heli ? lift : pull, heli ? 'Arrest descent' : 'Flare'];
 		const approach = route && approachHint(s, route, pad);
 		if (approach) return approach;
 		if (!heli && s.height < 28 && s.climb < -0.6 && s.speed < 43) {
-			return [pad ? 'L ↓ + LT' : 'S + Shift', 'Reduce power to land'];
+			return [pad ? 'LT + L ↑' : 'S + ↑', 'Reduce power to land'];
 		}
 		if (s.height < 5 && s.climb <= 0 && heli) return [lower, 'Lower onto the skids'];
 		return ['', ''];
 	}
-	if (blocked) return [heli ? lift : pad ? 'L ↑' : 'W', heli ? 'Door blocked   ·   Lift to level ground' : 'Door blocked   ·   Taxi clear'];
+	if (blocked) return [lift, heli ? 'Door blocked   ·   Lift to level ground' : 'Door blocked   ·   Taxi clear'];
 	if (s.ticks > 0 || (hasFlown && s.speed < .42)) return [use, 'Hold to shut down and exit'];
 	if (heli) return [lift, 'Raise collective to lift off'];
-	if (s.speed >= .42 && s.power < .18) return ['B', 'Brake to a stop'];
-	if (s.airspeed >= 17) return [lift, 'Rotate   ·   Ease the nose up'];
-	if (s.speed < .42 && s.power < .1) return [pad ? 'L ↑' : 'W', 'Advance throttle'];
+	if (s.speed >= .42 && s.power < .18) return [lower, 'Brake to a stop'];
+	if (s.airspeed >= 17) return [pull, 'Rotate   ·   Ease the nose up'];
+	if (s.speed < .42 && s.power < .1) return [lift, 'Advance throttle'];
 	return ['', 'Rotate at 34 kt'];
 }
 
@@ -64,7 +65,7 @@ export function bindings(s: Instruments, pad: boolean, atGate = false): string[]
 	const active = s.phase === 2 || s.phase === 3;
 	const heli = !!(s.slot % 2);
 	const keys = (keyboard: string, gamepad: string, action: string) => [pad ? gamepad : keyboard, action];
-	const view = keys('V', 'R3', s.slot ? 'Camera' : 'View');
+	const view = keys('V', 'View', s.slot ? 'Camera' : 'View');
 	if (!s.slot) {
 		const action = atGate ? keys('F', 'Y', 'Enter market')
 			: s.door > 0 ? keys('F', 'Y', 'Hold to board') : keys('Space', 'A', 'Jump');
@@ -72,11 +73,12 @@ export function bindings(s: Instruments, pad: boolean, atGate = false): string[]
 	}
 	if (!active) return [];
 	const list = [
-		keys(heli ? 'WASD' : 'W / S', 'L' + (heli ? '' : ' ↕'), heli ? 'Cyclic' : 'Throttle'),
-		...heli ? [] : [keys('A / D', 'L ↔', s.air ? 'Bank' : 'Steer')],
-		keys('Q / E', 'LB / RB', 'Yaw'),
-		keys('Space / Shift', 'RT / LT', heli ? 'Lift' : 'Pitch'),
-		...heli || s.air ? [] : [keys('B', 'B', 'Brake')],
+		keys('W / S', 'RT / LT', heli ? 'Lift' : 'Throttle'),
+		keys('A / D', 'LB / RB', !heli && !s.air ? 'Steer' : 'Yaw'),
+		...heli ? [keys('Arrows', 'L', 'Cyclic')] : [
+			keys('↑ / ↓', 'L ↕', 'Pitch'), keys('← / →', 'L ↔', 'Roll')
+		],
+		...heli || s.air ? [] : [keys('Space', 'B', 'Brake')],
 		view
 	];
 	if (s.phase === 3 && !s.damage) {

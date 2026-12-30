@@ -17,6 +17,7 @@ import { FramePacing, InputPacer, softwareAdapter, type EntityFields, type Field
 
 import { guestCityTravel } from './coppercross.ts';
 import { guestAirfield } from './flight/navigation.ts';
+import { flightPointer } from './flight/pointer.ts';
 import { flightControls } from './flight/controls.ts';
 import { flightState, instrumentState, needsDoorConfirmation, stands, unpackPilot, words, type FlightGlue } from './flight/state.ts';
 import { arrivalPage } from './arrival-page.ts';
@@ -800,14 +801,14 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				if (!on && document.pointerLockElement === canvas) document.exitPointerLock();
 			}),
 		'v',
-		PAD.r3
+		airfield ? PAD.view : PAD.r3
 	);
 	let compensated = true;
-	hud.toggle('Lag compensation (ranged)', true, (on) => (compensated = on), 'c', PAD.view);
+	if (!airfield) hud.toggle('Lag compensation (ranged)', true, (on) => (compensated = on), 'c', PAD.view);
 	let ghostOn = !habitats && !airfield;
 	hud.toggle('Server ghost', ghostOn, (on) => (ghostOn = on), 'g');
 	let cullOn = true;
-	hud.toggle('Skip off-screen entities', true, (on) => (cullOn = on), 'k');
+	hud.toggle('Skip off-screen entities', true, (on) => (cullOn = on), airfield ? undefined : 'k');
 	let lodOn = true;
 	hud.toggle(
 		'Level of detail (props and mobs)',
@@ -816,7 +817,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			lodOn = on;
 			rendererAction(() => view.setLod(on));
 		},
-		habitats ? undefined : 'l'
+		habitats || airfield ? undefined : 'l'
 	);
 	hud.toggle(
 		'Wake rooms in reach (doorway neighbours you walk up to)',
@@ -1021,13 +1022,19 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		start: params.get('creator') === '1' ? 'open' : airfield || training || (!host && params.has('name')) ? 'play' : 'create'
 	});
 	const paused = () => !!remounting || !!waitingForAvatars || !!host?.paused() || character.open();
+	const seated = (motor: number) => {
+		const phase = (motor >> 4) & 15;
+		return !paused() && (phase === 2 || phase === 3);
+	};
+	const mouse = airfield ? flightPointer(canvas, signal,
+		() => seated(Number((client.predicted() ?? pit.me()?.fields)?.motor)), (dx, dy) => rendererAction(() => view.look(dx, dy))) : undefined;
 	const controls = airfield ? flightControls(signal, paused, (site, engage) => {
 		const state = client.predicted() ?? pit.me()?.fields;
 		const hello = pit.hello();
 		if (!state || !hello) return new Float64Array();
 		packMotion(motion, state);
 		return glue.flightCruise(flightState(motion, state), hello.seed, new Float64Array(site), engage);
-	}) : undefined;
+	}, mouse?.stick) : undefined;
 	const flight = airfield ? flightDisplay(canvas, signal, !!host,
 		(host ? host.city : guestCityTravel(location.href))?.market) : undefined;
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
@@ -1132,7 +1139,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		'mousemove',
 		(event) =>
 			rendererAction(() => {
-				if (arms.active || view.view() !== 'first' || document.pointerLockElement !== canvas) return;
+				if (arms.active || mouse?.dragging() || view.view() !== 'first' || document.pointerLockElement !== canvas) return;
 				view.look(event.movementX, event.movementY);
 			}),
 		{ signal }
@@ -1185,6 +1192,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			return;
 		}
 		if (controls && flight) {
+			if (!seated(body.motor)) mouse?.release();
 			chargeQueued = fireQueued = false;
 			pit.noteArrivalInput(client.sendInput(controls.command(sample, move, body.motor, flight.destination())));
 			return;
