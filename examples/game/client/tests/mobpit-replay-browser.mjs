@@ -228,6 +228,15 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 				await player.waitForFunction(() => window.replay.draws().every(row => Number.isFinite(row.queue)));
 				assert.equal(await player.evaluate(() => window.replay.draws().length), end);
 			}
+			// A sequence may only export the exact pose that is held. Compare
+			// decoded pixels, since different PNG encoders can be lossless.
+			await assert.rejects(player.evaluate(() => window.replay.png(39)), /Frame is not ready/);
+			const encoded = await player.evaluate(() => window.replay.png(40));
+			assert.ok(encoded.startsWith('data:image/png;base64,'));
+			const streamed = Buffer.from(encoded.split(',')[1], 'base64');
+			const saved = await download(player, 'Save frame as PNG');
+			assert.equal((await compareFrames(player, saved, streamed)).rgb.peak, 0);
+			assert.equal(await player.evaluate(() => window.replay.draws().length), 40);
 		}
 		assert.deepEqual(errors, []);
 	} finally {

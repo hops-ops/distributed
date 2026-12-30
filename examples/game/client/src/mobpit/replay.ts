@@ -494,31 +494,43 @@ file.onchange = () => {
 	}
 	file.value = '';
 };
+async function readImage(source: View) {
+	// Cold initialization can take longer than the short watchdog on
+	// the actual copy and map operation. Only an export waits here.
+	await device?.queue.onSubmittedWorkDone();
+	if (source !== view) return;
+	const data = await source.readback();
+	if (source !== view) return;
+	const header = new DataView(data.buffer, data.byteOffset, 8);
+	const output = document.createElement('canvas');
+	output.width = header.getUint32(0, true);
+	output.height = header.getUint32(4, true);
+	const ctx = output.getContext('2d')!;
+	const image = ctx.createImageData(output.width, output.height);
+	image.data.set(data.subarray(8));
+	ctx.putImageData(image, 0, 0);
+	return output;
+}
 save.onclick = async () => {
 	const source = view!;
 	busy = true;
 	pause();
 	try {
 		const frame = index;
-		// Only a manual export waits. Cold initialization can take longer
-		// than the short watchdog on the actual copy and map operation.
-		await device?.queue.onSubmittedWorkDone();
-		if (source !== view) return;
-		const data = await source.readback();
-		if (source !== view) return;
-		const header = new DataView(data.buffer, data.byteOffset, 8);
-		const output = document.createElement('canvas');
-		output.width = header.getUint32(0, true);
-		output.height = header.getUint32(4, true);
-		const ctx = output.getContext('2d')!;
-		const image = ctx.createImageData(output.width, output.height);
-		image.data.set(data.subarray(8));
-		ctx.putImageData(image, 0, 0);
-		output.toBlob(blob => { if (blob && view === source) saveFile(blob, 'frame-' + frame + '.png'); });
+		const image = await readImage(source);
+		image?.toBlob(blob => { if (blob && view === source) saveFile(blob, 'frame-' + frame + '.png'); });
 	} catch (error) { if (view === source) show(String(error)); }
 	finally { if (view === source) { busy = false; controls(); } }
 };
 Object.assign(window, { replay: {
+	// Let a local sequence export transfer pixels directly. Hundreds of
+	// individual browser downloads incur long delays on some platforms.
+	png: benchmark ? async (frame: number) => {
+		if (playing || busy || !view || !index || index !== frame) throw new Error('Frame is not ready');
+		const image = await readImage(view);
+		if (!image || index !== frame) throw new Error('Frame changed during export');
+		return image.toDataURL();
+	} : undefined,
 	reference: benchmark ? () => JSON.stringify(recording) : undefined,
 	// Confirm the controls accepted by each build at each block boundary.
 	// Older builds normalise first-person yaw to a different full turn.

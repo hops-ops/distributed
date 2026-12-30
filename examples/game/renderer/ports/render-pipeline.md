@@ -175,6 +175,34 @@ MOBPIT_RENDER_REPORT="$PWD/../../../target/review/paired" \
 npm run perf:replay
 ```
 
+To inspect motion, pass `MOBPIT_RENDER_SEQUENCE` instead of
+`MOBPIT_RENDER_REPORT`. This exports every frame in the measurement window
+as a PNG, with no HUD, scaling or compression loss. It also writes a JSON
+file with the frame range, input digest and module hashes. Both renderers
+receive every pose, including the setup frames, and their cameras are
+checked at each exported frame. Omit the baseline to capture one build.
+The readbacks deliberately pause playback, so this mode turns off the
+profiler and produces no timing report.
+
+```sh
+export_dir="$PWD/../../../target/review/motion"
+MOBPIT_BASE_RENDERER=/path/to/earlier/mobpit-renderer \
+MOBPIT_RENDER_QUERY='quality=high&temporal=off' \
+MOBPIT_RENDER_SEQUENCE="$export_dir" npm run perf:replay -- market
+```
+
+A reference scene produces frames 0061–0240 at a simulated 60 Hz.
+Allow about 600 MiB per pair of 720p sequences. With FFmpeg installed,
+make a silent side-by-side clip from those frames. The earlier build is
+on the left.
+
+```sh
+ffmpeg -framerate 60 -start_number 61 -i "$export_dir/market-before-%04d.png" \
+  -framerate 60 -start_number 61 -i "$export_dir/market-after-%04d.png" \
+  -filter_complex hstack -c:v libx264 -crf 16 -pix_fmt yuv420p \
+  "$export_dir/market.mp4"
+```
+
 To isolate a slowdown from a live game, pass an exported view instead
 of scene names. Both builds must support camera and display restoration.
 This example compares two sampling modes on one build through frame 751.

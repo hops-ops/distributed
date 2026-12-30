@@ -16,14 +16,18 @@ import { writeComparison } from './helpers/render-report.mjs';
 import { comparisonBlock as block, comparisonWindow, maxRecordingBytes, recordingFromJson } from '../src/mobpit/render-recording.ts';
 import { scenes } from '../src/mobpit/replay-scenes.ts';
 
+const sequence = process.env.MOBPIT_RENDER_SEQUENCE;
 const output = process.env.MOBPIT_RENDER_REPORT;
+assert.ok(!sequence || !output, 'Export images and measure timings in separate runs');
 const baseline = process.env.MOBPIT_BASE_RENDERER;
 const candidate = process.env.MOBPIT_RENDERER;
 const builds = baseline ? ['before', 'after'] : ['after'];
 // Alternate order to avoid systematically warming the GPU for one build.
 const rounds = Number(process.env.MOBPIT_RENDER_ROUNDS ?? 1);
 assert.ok(Number.isSafeInteger(rounds) && rounds >= 1 && rounds <= 30);
-const paired = !!baseline && process.env.MOBPIT_RENDER_INTERLEAVE !== '0';
+if (sequence) assert.equal(rounds, 1, 'Export a single sequence at a time');
+const paired = !!baseline && (!!sequence || process.env.MOBPIT_RENDER_INTERLEAVE !== '0');
+const stepped = paired || !!sequence;
 const take = process.env.MOBPIT_RENDER_TAKE;
 const last = process.env.MOBPIT_RENDER_END;
 const selected = process.argv.slice(2);
@@ -34,9 +38,10 @@ const range = take ? comparisonWindow(recordingFromJson(await readFile(take, 'ut
 	last === undefined ? undefined : Number(last)) : comparisonWindow(240);
 const names = take ? ['capture'] : selected.length ? [...new Set(selected)] : Object.keys(scenes);
 if (!take) for (const name of names) assert.ok(Object.hasOwn(scenes, name), name);
-if (output) await mkdir(output, { recursive: true });
+if (output || sequence) await mkdir(output || sequence, { recursive: true });
 const beforeQuery = new URLSearchParams(process.env.MOBPIT_BASE_QUERY ?? process.env.MOBPIT_RENDER_QUERY);
 const afterQuery = new URLSearchParams(process.env.MOBPIT_RENDER_QUERY);
+if (sequence) for (const query of [beforeQuery, afterQuery]) query.set('profile', 'off');
 if (baseline) assert.equal(beforeQuery.get('profile') === 'off', afterQuery.get('profile') === 'off',
 	'Both builds must use the same profiling mode');
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -72,6 +77,33 @@ async function exportFrame(view, suffix = '') {
 	const download = view.page.waitForEvent('download');
 	await view.page.locator('#save').click();
 	await (await download).saveAs(resolve(output, filename(view) + suffix + '.png'));
+}
+
+// Export the scored interval with no skipped poses. PNG readback and disk
+// writes serialize presentation, so this mode never emits timing samples.
+async function exportSequence(views) {
+	const name = views[0].name;
+	const info = {
+		start: range.warmup + 1, end: range.end, inputs: views[0].inputs,
+		builds: views.map(({ build }) => ({ build, ...binaries.get(build).info }))
+	};
+	for (let end = info.start; end <= info.end; end++) {
+		for (const view of views) {
+			await view.page.evaluate(end => window.replay.playTo(end), end);
+			await waitForFrame(view, end);
+		}
+		if (views.length === 2) await checkLens(views, end);
+		for (const view of views) {
+			const image = await view.page.evaluate(end => window.replay.png(end), end);
+			const prefix = 'data:image/png;base64,';
+			assert.ok(image.startsWith(prefix), 'Could not export frame ' + end);
+			const file = filename(view) + '-' + String(end).padStart(4, '0') + '.png';
+			await writeFile(resolve(sequence, file), Buffer.from(image.slice(prefix.length), 'base64'));
+		}
+		if (end % block === 0) console.log(name, end, '/', info.end);
+	}
+	for (const view of views) await view.page.close();
+	await writeFile(resolve(sequence, name + '.json'), JSON.stringify(info, null, 2));
 }
 
 async function prepare(name, build, round) {
@@ -125,7 +157,7 @@ async function prepare(name, build, round) {
 		query.set('end', String(range.end));
 	} else query.set('scene', name);
 	query.set('benchmark', '1');
-	if (paired) query.set('paired', '1');
+	if (stepped) query.set('paired', '1');
 	const url = new URL('mobpit/replay/?' + query, vite.resolvedUrls.local[0]);
 	await page.goto(url.href, { waitUntil: 'domcontentloaded' });
 	if (take) {
@@ -133,7 +165,7 @@ async function prepare(name, build, round) {
 		await page.locator('#file').setInputFiles(resolve(take));
 	}
 	const view = { page, errors, name, build, round, query };
-	await waitForFrame(view, paired ? range.warmup : range.end);
+	await waitForFrame(view, stepped ? range.warmup : range.end);
 	assert.ok(loadedJs && loadedWasm, 'Both pinned renderer files must be loaded');
 	view.timestamps = await page.evaluate(() => window.replay.graphics().timestamps);
 	assert.equal(view.timestamps === undefined, query.get('profile') === 'off', 'Requested profiler unavailable');
@@ -272,11 +304,15 @@ try {
 			const pair = [];
 			for (const build of order) {
 				const view = await prepare(name, build, round);
-				if (paired) pair.push(view);
+				if (stepped) pair.push(view);
 				else await collect(view);
 			}
-			if (!paired) continue;
-			assert.equal(pair[0].inputs, pair[1].inputs, 'The two renderers must receive identical frame inputs');
+			if (!stepped) continue;
+			if (paired) assert.equal(pair[0].inputs, pair[1].inputs, 'The two renderers must receive identical frame inputs');
+			if (sequence) {
+				await exportSequence(pair);
+				continue;
+			}
 			assert.equal(pair[0].timestamps, pair[1].timestamps, 'Timestamp support must match across builds');
 			await checkLens(pair, range.warmup);
 			// Both shots have already rendered every setup frame. Alternate
