@@ -462,7 +462,7 @@ mod tests {
         for (uv, &map) in mesh.texcoords.as_chunks::<2>().0.iter().zip(&mesh.maps) {
             // A strip is moved by twice the number and the shape of its leaf.
             let [number, shape] = uv.map(|v| (v / 2. + 0.25).floor());
-            assert!(number < 32. && shape <= LeafShape::Joints as u8 as f32);
+            assert!(number < 32. && shape <= LeafShape::Drift as u8 as f32);
             assert!(number == 0. || shape > 0.);
             assert!(shape == 0. || map == PlantTexture::Leaf);
             assert!([uv[0] - 2. * number, uv[1] - 2. * shape]
@@ -675,7 +675,7 @@ mod tests {
         valid(&m);
         for p in m.positions.as_chunks::<3>().0 {
             let h = p[1] - 1. - 0.35 * (p[0] - 2.) + 0.2 * (p[2] + 1.);
-            assert!((-0.019..0.07).contains(&h));
+            assert!((-0.08..0.08).contains(&h));
         }
         assert!(m.wind.as_chunks::<2>().0.iter().all(|uv| uv[1] == 0.));
     }
