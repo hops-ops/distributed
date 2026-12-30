@@ -16,6 +16,7 @@ import { DrivePacing, RideTimings } from './frame-pacing.ts';
 import { FramePacing, InputPacer, softwareAdapter, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
 import { guestCityTravel } from './coppercross.ts';
+import { guestAirfield } from './flight/navigation.ts';
 import { flightControls } from './flight/controls.ts';
 import { flightState, instrumentState, needsDoorConfirmation, stands, unpackPilot, words, type FlightGlue } from './flight/state.ts';
 import { arrivalPage } from './arrival-page.ts';
@@ -764,7 +765,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	if (!host && !training && !airfield && !habitats) {
 		const strip = document.createElement('a');
 		strip.className = 'ks-link';
-		strip.href = `/mobpit/webgpu/?world=habitats&zone=${AIRFIELD_ZONE}`;
+		strip.href = guestAirfield(params);
 		strip.textContent = 'Fly at Kestrel Sound ↗';
 		hud.root.prepend(strip);
 	}

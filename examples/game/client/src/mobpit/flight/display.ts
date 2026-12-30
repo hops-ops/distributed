@@ -42,7 +42,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			<a class="ks-atlas" href="${host ? '/pit?airfield=0' : '/'}">Leave field <span>↗</span></a>
 		</nav>
 		<div class="ks-compass" hidden><div class="ks-tape"></div><b></b></div>
-		<div class="ks-nav" hidden><i>▲</i><span></span></div>
+		<div class="ks-nav" hidden><i aria-hidden="true"></i><span></span></div>
 		<div class="ks-localizer" hidden><i></i><b></b></div>
 		<div class="ks-hover" hidden aria-label="Hover position"><i></i><b></b><em></em></div>
 		<div class="ks-instruments" hidden>

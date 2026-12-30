@@ -1,4 +1,16 @@
+import { AIRFIELD_ZONE } from '#mobpit';
 import type { Instruments } from './state.ts';
+
+/** Keep this pilot's guest slot on the trip back from the market.
+ * A player label selects a different local identity in the same browser. */
+export function guestAirfield(params: URLSearchParams) {
+	const query = new URLSearchParams({ world: 'habitats', zone: AIRFIELD_ZONE });
+	for (const key of ['player', 'name']) {
+		const value = params.get(key);
+		if (value) query.set(key, value);
+	}
+	return '/mobpit/webgpu/?' + query;
+}
 
 /** Destinations are runway centres and helipads in field coordinates.
  * The optional cruise director uses the same survey as the cockpit chart. */

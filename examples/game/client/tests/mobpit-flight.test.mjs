@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { arrivals, course, approachHint, coastSeconds, nextDestination, hoverCue, stations, waypoints } from '../src/mobpit/flight/navigation.ts';
+import { arrivals, guestAirfield, course, approachHint, coastSeconds, nextDestination, hoverCue, stations, waypoints } from '../src/mobpit/flight/navigation.ts';
 import { needsDoorConfirmation, stands, instrumentState, unpackPilot, words } from '../src/mobpit/flight/state.ts';
 import { KIND } from '#mobpit';
 import { canEngage, cruiseSwitch } from '../src/mobpit/flight/cruise.ts';
@@ -212,6 +212,15 @@ test('the Coppercross gate opens only on foot in front of the terminal', () => {
 	for (const change of [{ slot: 2 }, { phase: 5 }, { door: 1 }, { y: 1723 }, { x: -16316 }, { air: true }, { z: 20 }]) {
 		assert.ok(!arrivals({ ...atDoor, ...change })?.enter);
 	}
+});
+
+test('returning to the airfield keeps a named guest without carrying city options', () => {
+	const params = new URLSearchParams({ player: 'two', name: 'Ada & Sol', zone: 'pit.20.-60', toward: 'north', creator: '1' });
+	const url = new URL(guestAirfield(params), 'https://game.test');
+	assert.equal(url.pathname, '/mobpit/webgpu/');
+	assert.deepEqual(Object.fromEntries(url.searchParams), {
+		world: 'habitats', zone: 'pit.428.-106', player: 'two', name: 'Ada & Sol'
+	});
 });
 
 test('directions lead from a landed plane to arrivals and back after a market visit', () => {

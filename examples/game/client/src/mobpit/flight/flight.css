@@ -45,6 +45,8 @@ body.ks-field .webgpu-hud { z-index: 24; }
 .ks-controls span { display: flex; gap: 7px; font-size: 13px; align-items: center; }
 .ks-prompt {
 	--key: var(--sun);
+	box-sizing: border-box; width: max-content; max-width: calc(100% - 2 * var(--gap));
+	text-wrap: balance;
 	bottom: var(--gap); left: var(--gap);
 	padding: 12px 17px 12px 12px;
 	gap: 11px; font-size: 15px; font-weight: 550;
@@ -71,7 +73,12 @@ body.ks-field .webgpu-hud { z-index: 24; }
 .ks-nav { left: 50%; transform: translateX(-50%); top: calc(var(--gap) + 55px); font-size: 12px; font-weight: 600; white-space: pre; gap: 7px; }
 .ks-nav.ks-cruise { color: #a5f8e6; }
 .ks-nav.ks-cruise i { color: inherit; }
-.ks-nav i { color: var(--sun); font-size: 15px; font-style: normal; }
+.ks-nav i {
+	color: var(--sun);
+	width: 14px; height: 17px;
+	background: currentColor;
+	clip-path: polygon(50% 0, 100% 100%, 50% 74%, 0 100%);
+}
 .ks-compass { top: var(--gap); height: 46px; left: 50%; transform: translateX(-50%); width: min(35vw, 430px); text-align: center; overflow: hidden; mask-image: linear-gradient(90deg, transparent, #000 13% 87%, transparent); }
 .ks-tape { position: absolute; left: 50%; top: 7px; }
 .ks-tape i { position: absolute; transform: translateX(-50%); top: 0; padding-top: 12px; font-style: normal; }
@@ -82,9 +89,13 @@ body.ks-field .webgpu-hud { z-index: 24; }
 .ks-cockpit .ks-data b { font-size: 21px; }
 .ks-cockpit .ks-controls { max-width: calc(100% - var(--gap) * 2); }
 .ks-cockpit .ks-prompt { bottom: auto; top: calc(var(--gap) + 106px); }
+@media (min-width: 981px) {
+	.ks-flying .ks-prompt { max-width: calc(100% - 2 * var(--gap) - 564px); }
+}
 @media (max-width: 980px) {
 	.ks-flying .ks-controls { max-width: 45%; }
-	.ks-flying:not(.ks-cockpit) .ks-prompt { bottom: 185px; }
+	.ks-flying .ks-prompt { bottom: 152px; }
+	.ks-cockpit .ks-prompt { bottom: auto; top: calc(var(--gap) + 196px); }
 	.ks-compass { width: 27vw; }
 	.ks header strong { font-size: 19px; }
 	.ks-controls { gap: 9px; }
@@ -92,15 +103,37 @@ body.ks-field .webgpu-hud { z-index: 24; }
 @media (max-width: 700px) {
 	.ks-emblem, .ks nav .ks-guide, .ks-flying header { display: none; }
 	.ks nav { gap: 8px; }
-	.ks-compass { width: 60vw; }
+	.ks-compass { width: min(60vw, 100vw - 176px); }
 	.ks-controls { bottom: 12px; left: var(--gap); }
-	.ks-flying .ks-controls { max-width: none; }
-	.ks .ks-prompt { top: auto; bottom: 86px; font-size: 13px; white-space: nowrap; }
-	.ks-instruments, .ks-cockpit .ks-instruments { top: auto; bottom: 125px; width: 182px; }
+	.ks-flying .ks-controls { max-width: none; gap: 5px 9px; }
+	.ks .ks-prompt { top: auto; bottom: 86px; font-size: 13px; }
+	.ks-instruments, .ks-cockpit .ks-instruments { top: auto; bottom: 146px; width: 182px; }
 	.ks-data b, .ks-cockpit .ks-data b { font-size: 16px; }
 	.ks-data { padding: 6px 0; }
 }
-@media (max-height: 530px) { .ks-flying .ks-controls, .ks-flying header { display:none; } .ks-flying .ks-prompt { bottom: 16px; top: auto; } }
+@media (max-width: 460px) {
+	.ks-nav { white-space: nowrap; }
+	.ks-flying .ks-prompt { bottom: 120px; }
+	.ks .ks-instruments { bottom: 191px; }
+}
+@media (max-width: 385px) {
+	.ks header { display: none; }
+}
+@media (max-height: 530px) {
+	.ks-flying .ks-controls, .ks-flying header { display: none; }
+	.ks-flying .ks-prompt { bottom: var(--gap); top: auto; }
+}
+@media (max-height: 530px) and (max-width: 980px) {
+	.ks-flying .ks-prompt {
+		left: auto; right: var(--gap); transform: none;
+		max-width: calc(100% - 2 * var(--gap) - 284px);
+	}
+	.ks .ks-instruments { bottom: var(--gap); top: auto; }
+}
+@media (max-height: 530px) and (max-width: 520px) {
+	.ks-flying .ks-prompt { max-width: calc(100% - 2 * var(--gap)); }
+	.ks .ks-instruments { bottom: 92px; }
+}
 .ks-localizer {
 	position: absolute; left: 50%; transform: translateX(-50%); top: calc(var(--gap) + 78px);
 	background: repeating-linear-gradient(90deg, #ffffffe0 0 2px, transparent 2px 17px) center / 138px 3px no-repeat;
@@ -122,6 +155,6 @@ body.ks-field .webgpu-hud { z-index: 24; }
 .ks-hover b { margin: -3px; height: 6px; width: 6px; border-radius: 50%; background: #85eeff; }
 .ks-hover em { margin-top: -1px; width: 29px; height: 2px; background: #85eeff; transform-origin: 0 50%; }
 .ks-settled i { border-color: #91f5c9; }
-@media (min-width: 701px) and (min-height: 531px) {
+@media (min-width: 981px) and (min-height: 531px) {
 	.ks-cockpit .ks-hover:not([hidden]) ~ .ks-prompt { top: calc(var(--gap) + 176px); }
 }
