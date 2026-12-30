@@ -203,7 +203,15 @@ test('Kestrel ridge occlusion preserves the exhaustive draw with the camera held
 	const { culled, full, changed, turned, dispatches, info } = await page.evaluate(async ({ zone, world }) => {
 		const glue = await import('/mobpit_renderer.js');
 		await glue.default();
-		const view = await glue.PitRenderer.mount(document.querySelector('canvas'), false, 0, true);
+		const surface = document.querySelector('canvas');
+		const view = await glue.PitRenderer.mount(surface, false, 0, true);
+		const { queue } = surface.getContext('webgpu').getConfiguration().device;
+		// This fixture submits up to fifteen full frames without the
+		// game pacer. Drain those draws before timing out a buffer map.
+		const read = async () => {
+			await queue.onSubmittedWorkDone();
+			return view.readback();
+		};
 		const [x, y] = zone.split('.').slice(1).map(Number);
 		view.setFocus(world.defaultSeed, x, y);
 		view.setFollow(x * world.roomSize, 1.6, y * world.roomSize - 10, 2000);
@@ -213,10 +221,10 @@ test('Kestrel ridge occlusion preserves the exhaustive draw with the camera held
 			view.setLod(enabled);
 			const frame = view.visibilityStats()[13];
 			view.render(0);
-			let pixels = await view.readback();
+			let pixels = await read();
 			for (let i = 0; i < 3 && view.visibilityStats()[13] === frame; i++) {
 				for (let k = 0; k < 15; k++) view.render(0);
-				pixels = await view.readback();
+				pixels = await read();
 			}
 			return { stats: Array.from(view.visibilityStats().slice(8, 14)), pixels };
 		};
@@ -242,10 +250,10 @@ test('Kestrel ridge occlusion preserves the exhaustive draw with the camera held
 		} finally {
 			compute.dispatchWorkgroups = dispatch;
 		}
-		const selected = await view.readback();
+		const selected = await read();
 		view.setLod(false);
 		view.render(0);
-		const exhaustive = await view.readback();
+		const exhaustive = await read();
 		view.setCamera(-Math.PI / 2, 1.38, 9);
 		const b = await draw(false);
 		return { culled: a.stats, full: b.stats, changed: difference(a.pixels, b.pixels),
@@ -291,6 +299,7 @@ test('rejecting only the optional Kestrel depth pipeline falls back to direct dr
 		view.setFollow(x * world.roomSize, 1.6, y * world.roomSize - 10, 2000);
 		view.setCamera(-Math.PI / 2, 1.38, 9);
 		view.render(0);
+		await document.querySelector('canvas').getContext('webgpu').getConfiguration().device.queue.onSubmittedWorkDone();
 		const image = await view.readback();
 		return { info: view.info(), sample: view.visibilityStats()[13], triangles: view.triangles(), range: new Set(image).size };
 	}, { zone: AIRFIELD_ZONE, world: PIT_WORLD });

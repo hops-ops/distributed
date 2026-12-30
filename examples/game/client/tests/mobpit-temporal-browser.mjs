@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
+import { AIRFIELD_ZONE, PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { evaluateRenderer } from './helpers/renderer-fixture.mjs';
 
 test('temporal resolution follows presented poses through corrections, cuts and a room handoff',
@@ -393,6 +393,115 @@ test('a fallen guardian keeps joint motion after its living actor is removed',
 	assert.ok(falling.matches > 0 && falling.deformed > 0 && falling.custom > 0, detail);
 	assert.ok(falling.green > frozen.green + 10, detail);
 });
+
+for (const mode of ['off', 'native', 'upscale']) {
+	test('Kestrel shutter follows the displayed cockpit through cuts and resize with temporal ' + mode,
+		{ timeout: 240_000 }, async t => {
+		const result = await evaluateRenderer(416, 234, async ({ seed, zone, side, mode }) => {
+			const { default: init, PitRenderer } = await import('/mobpit_renderer.js');
+			await init();
+			const canvas = document.querySelector('canvas');
+			const [rx, ry] = zone.split('.').slice(1).map(Number);
+			const body = async name => new Uint8Array(await (await fetch('/vesper/' + name + '.glb')).arrayBuffer());
+			const view = await PitRenderer.mount(canvas, false, 0, true, undefined, undefined, mode, 'high');
+			const { device } = canvas.getContext('webgpu').getConfiguration();
+			const begin = GPUCommandEncoder.prototype.beginRenderPass;
+			let passes = 0;
+			GPUCommandEncoder.prototype.beginRenderPass = function (desc) {
+				if (desc.label === 'Kestrel shutter') passes++;
+				return begin.call(this, desc);
+			};
+			try {
+				view.setAvatars(await body('kael'), await body('lyra'));
+				view.setFocus(seed, rx, ry);
+				view.setView('first');
+				// Slot 2 running, full rpm and power. The pilot covers a
+				// metre per sample above the strip with the camera in the seat.
+				const pilot = { k: 'pilot', kind: 'player', mine: true, rx, ry, hp: 100,
+					x: -120, y: -10, z: 136, vx: 60, airborne: true, flight: [0xf0f08032, 0, 0, 240] };
+				const step = async (rear = false, blur = true, elapsed = 1000 / 60) => {
+					const before = passes;
+					pilot.x++;
+					view.setFollow(rx * side + pilot.x, pilot.z, ry * side + pilot.y, 1000 / 60);
+					view.setFlightView(false, rear, blur);
+					view.sync(JSON.stringify([pilot]), elapsed);
+					view.render(1000 / 60);
+					await device.queue.onSubmittedWorkDone();
+					return passes - before;
+				};
+				const warmup = [await step(), await step(), await step(), await step()];
+				const active = Array.from(view.temporalStats());
+				const reverse = [await step(true), await step(true), await step()];
+				const disabled = [await step(false, false), await step(), await step()];
+				canvas.style.width = '448px';
+				const resized = [await step(), await step()];
+				pilot.x += 80;
+				const jump = [await step(), await step()];
+				// Bank occupies the signed upper half of the tilt word,
+				// in 1/10000 radians. A sudden half-roll cuts the shutter.
+				pilot.flight[1] = Math.round(Math.PI * 10000) * 65536;
+				const inverted = [await step(false, true, 1000), await step()];
+				const debug = [], flex = [], sweep = [];
+				if (mode !== 'off') {
+					view.setMotionDebug(true);
+					debug.push(await step(), await step());
+					// Keep the aircraft root and camera still. Only the
+					// displacement shader knows how the moving surfaces bend.
+					const green = async ms => {
+						view.sync(JSON.stringify([pilot]), 1000);
+						view.render(ms);
+						await device.queue.onSubmittedWorkDone();
+						const pixels = (await view.readback()).subarray(8);
+						let count = 0;
+						for (let i = 0; i < pixels.length; i += 4) {
+							if (pixels[i + 1] > Math.max(pixels[i], pixels[i + 2]) + 20) count++;
+						}
+						return count;
+					};
+					const look = view.captureCamera();
+					view.restoreCamera(new Float64Array([...look.slice(0, 6), look[6] + 1.5, look[7] + .27]));
+					pilot.flight[1] = 0;
+					await green(0);
+					flex.push(await green(0));
+					pilot.flight[0] = 0xf0f08732; // pull fully back
+					flex.push(await green(0), await green(0));
+					// A hovering helicopter in the centre of a rain cell.
+					view.restoreCamera(look);
+					Object.assign(pilot, { x: -1446, y: -817, z: 225, vx: 0, flight: [0xf0f08031, 0, 0, 240] });
+					await green(0);
+					sweep.push(await green(0), await green(50), await green(0));
+					view.setMotionDebug(false);
+				}
+				view.setReducedMotion(true);
+				const reduced = [await step(), await step()];
+				const bytes = await view.readback();
+				const width = new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true);
+				return { warmup, active, reverse, disabled, resized, jump, inverted, debug, flex, sweep, reduced, width };
+			} finally {
+				GPUCommandEncoder.prototype.beginRenderPass = begin;
+				view.dispose(); view.free(); device.destroy();
+			}
+		}, { seed: PIT_WORLD.defaultSeed, zone: AIRFIELD_ZONE, side: PIT_WORLD.roomSize, mode });
+		t.diagnostic(JSON.stringify(result));
+		assert.equal(result.warmup[0], 0);
+		assert.equal(result.warmup.at(-1), 1);
+		if (mode !== 'off') {
+			assert.equal(result.active[3], 416);
+			assert.equal(result.active[1] < result.active[3], mode === 'upscale');
+			assert.deepEqual(result.debug, [0, 0]);
+			for (const [still, moving, held] of [result.flex, result.sweep]) {
+				assert.ok(moving > Math.max(still, held) + 10, 'wing or wiper missing object motion');
+			}
+		}
+		assert.deepEqual(result.reverse, [0, 1, 0]);
+		assert.deepEqual(result.disabled, [0, 0, 1]);
+		assert.equal(result.width, 448);
+		assert.deepEqual(result.resized, [0, 1]);
+		assert.deepEqual(result.jump, [0, 1]);
+		assert.deepEqual(result.inverted, [0, 1]);
+		assert.deepEqual(result.reduced, [0, 0]);
+	});
+}
 
 test('boarding a skiff adds separate poses for the hull and both oars until dismount',
 	{ timeout: 180_000 }, async () => {
