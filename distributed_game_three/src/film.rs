@@ -9,6 +9,33 @@ use crate::render::{
     quality::Tier,
 };
 
+/// Local sky model for indirect light, reflections and single scattering.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Atmosphere {
+    /// Linear RGB light near the zenith.
+    pub sky: [f32; 3],
+    /// Linear RGB light at the horizon.
+    pub horizon: [f32; 3],
+    /// Additional scattering per metre. Zero disables atmospheric transport.
+    pub density: f32,
+    /// Wetness on gently sloping surfaces in the interval [0, 1].
+    pub wetness: f32,
+    /// Distance in metres where screen-space rays have fully faded out.
+    pub reach: f32,
+}
+
+impl Default for Atmosphere {
+    fn default() -> Self {
+        Self {
+            sky: [0.18, 0.31, 0.54],
+            horizon: [0.48, 0.61, 0.67],
+            density: 0.001,
+            wetness: 0.,
+            reach: 55.,
+        }
+    }
+}
+
 /// Visualize a pass at its actual resolution. Changing the view invalidates history.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -66,7 +93,7 @@ impl Default for Film {
 }
 
 impl Film {
-    /// The surface field is generated once per reduced-resolution pixel.
+    /// Every lighting pass shades one sample per block of surface pixels.
     pub fn reduction(self) -> u32 {
         match self.tier {
             Some(Tier::Ultra) => 2,
@@ -89,7 +116,17 @@ impl Film {
             &[(Raw, Owned), (Depth, Owned), (Shadows, Owned)],
         );
         let field = Temporary(Scratch::Field);
-        graph.add(Pass::Surface, &[Depth], &[(Surface, field)]);
+        graph.add(
+            Pass::Surface,
+            &[Depth],
+            &[(Surface, Temporary(Scratch::Geometry))],
+        );
+        graph.add(
+            Pass::Tiles,
+            &[Surface],
+            &[(Tiles, Temporary(Scratch::Tiles))],
+        );
+        graph.add(Pass::Spans, &[Tiles], &[(Spans, Temporary(Scratch::Spans))]);
         graph.add(
             Pass::Indirect,
             &[Raw, Surface, Environment],
@@ -97,7 +134,7 @@ impl Film {
         );
         graph.add(
             Pass::Reflection,
-            &[Raw, Surface, Environment],
+            &[Raw, Surface, Tiles, Spans, Environment],
             &[(Gloss, field)],
         );
         graph.add(Pass::Air, &[Surface, Shadows, Environment], &[(Air, field)]);
@@ -162,6 +199,8 @@ impl Film {
 pub enum Pass {
     World,
     Surface,
+    Tiles,
+    Spans,
     Indirect,
     Reflection,
     Air,
@@ -185,6 +224,8 @@ pub enum Image {
     Raw,
     Depth,
     Surface,
+    Tiles,
+    Spans,
     Bounce,
     Gloss,
     Air,
@@ -201,7 +242,13 @@ pub enum Image {
 /// A size and format class. Images in distinct classes never share a texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scratch {
-    /// Reduced-resolution RGBA16F lighting and geometry.
+    /// Scene-resolution RGBA16F normals and linear depth.
+    Geometry,
+    /// RG16F near and far depths over 4 × 4 pixels.
+    Tiles,
+    /// RG16F near and far depths over 16 × 16 pixels.
+    Spans,
+    /// Reduced-resolution RGBA16F lighting.
     Field,
     /// Scene-resolution RG16F obscurance and depth.
     Contacts,
@@ -214,7 +261,9 @@ impl Scratch {
     pub fn size(self, film: Film, scene: [u32; 2], display: [u32; 2]) -> [u32; 2] {
         match self {
             Self::Field => scene.map(|v| v.div_ceil(film.reduction()).max(1)),
-            Self::Contacts => scene.map(|v| v.max(1)),
+            Self::Tiles => scene.map(|v| v.div_ceil(4).max(1)),
+            Self::Spans => scene.map(|v| v.div_ceil(16).max(1)),
+            Self::Geometry | Self::Contacts => scene.map(|v| v.max(1)),
             Self::Cells => [
                 display[0]
                     .saturating_mul(64)
@@ -228,8 +277,8 @@ impl Scratch {
     /// Bytes per allocated pixel.
     pub const fn stride(self) -> u64 {
         match self {
-            Self::Field => 8,
-            Self::Contacts | Self::Cells => 4,
+            Self::Geometry | Self::Field => 8,
+            Self::Tiles | Self::Spans | Self::Contacts | Self::Cells => 4,
         }
     }
 }
@@ -306,6 +355,8 @@ mod tests {
             [
                 Pass::World,
                 Pass::Surface,
+                Pass::Tiles,
+                Pass::Spans,
                 Pass::Reflection,
                 Pass::Combine,
                 Pass::Develop
@@ -313,7 +364,7 @@ mod tests {
         );
         assert_eq!(
             shot.scratch_bytes([641, 481], [1920, 1080]),
-            2 * 161 * 121 * 8
+            641 * 481 * 8 + 161 * 121 * 12 + 41 * 31 * 4
         );
         let raw = Film {
             inspect: Inspection::Radiance,
@@ -322,5 +373,63 @@ mod tests {
         .compile(false);
         assert_eq!(raw.plan.steps().len(), 2);
         assert_eq!(raw.scratch_bytes([10; 2], [10; 2]), 0);
+    }
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) mod shaders {
+    pub const SURFACE: &str = concat!(
+        include_str!("gpu/optics/view.wgsl"),
+        include_str!("gpu/optics/surface.wgsl")
+    );
+    pub const RANGE: &str = include_str!("gpu/optics/range.wgsl");
+    pub const INDIRECT: &str = concat!(
+        include_str!("gpu/optics/view.wgsl"),
+        include_str!("gpu/optics/field.wgsl"),
+        include_str!("gpu/optics/indirect.wgsl")
+    );
+    pub const REFLECTION: &str = concat!(
+        include_str!("gpu/optics/view.wgsl"),
+        include_str!("gpu/optics/field.wgsl"),
+        include_str!("gpu/optics/reflection.wgsl")
+    );
+    pub const AIR: &str = concat!(
+        include_str!("gpu/optics/view.wgsl"),
+        include_str!("gpu/optics/field.wgsl"),
+        include_str!("gpu/optics/air.wgsl")
+    );
+    pub const COMBINE: &str = concat!(
+        include_str!("gpu/optics/view.wgsl"),
+        include_str!("gpu/optics/combine.wgsl")
+    );
+
+    #[test]
+    fn validate_fullscreen_programs() {
+        use naga::valid::{Capabilities, ValidationFlags, Validator};
+        let surface = SURFACE.replace("depth_multisampled_2d", "depth_2d");
+        for program in [
+            SURFACE,
+            &surface,
+            RANGE,
+            INDIRECT,
+            REFLECTION,
+            AIR,
+            COMBINE,
+            include_str!("gpu/develop.wgsl"),
+        ] {
+            let source = format!("
+                @group(0) @binding(0) var input_texture:texture_2d<f32>;
+                @group(0) @binding(1) var input_sampler:sampler;
+                @group(0) @binding(2) var<uniform> params:array<vec4<f32>,16>;
+                @group(0) @binding(3) var history_texture:texture_2d<f32>;
+                {program}
+                @fragment fn main(@location(0) uv:vec2<f32>)->@location(0) vec4<f32> {{return effect(uv);}}
+            ");
+            let module = naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|err| panic!("{}", err.emit_to_string(&source)));
+            Validator::new(ValidationFlags::all(), Capabilities::empty())
+                .validate(&module)
+                .unwrap_or_else(|err| panic!("{}", err.emit_to_string(&source)));
+        }
     }
 }

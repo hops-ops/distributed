@@ -38,3 +38,6 @@ web-sys = { version = "0.3", features = [
     "AddEventListenerOptions",
 ] }
 console_error_panic_hook = "0.1"
+
+[dev-dependencies]
+naga = { version = "26", features = ["wgsl-in"] }

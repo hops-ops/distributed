@@ -37,7 +37,7 @@ pub(super) fn flat(
 /// Changing quality drops unreachable transient targets on the next frame.
 pub(super) struct Pool {
     slots: Vec<RenderTarget>,
-    empty: RenderTarget,
+    pub(super) empty: RenderTarget,
     revision: u64,
 }
 
@@ -64,7 +64,7 @@ impl Pool {
         }
         for (index, &kind) in descriptors.iter().enumerate() {
             let format = match kind {
-                Scratch::Field => FORMAT,
+                Scratch::Geometry | Scratch::Field => FORMAT,
                 _ => wgpu::TextureFormat::Rg16Float,
             };
             let [w, h] = kind.size(shot.film, scene, display);

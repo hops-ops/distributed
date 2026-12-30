@@ -1,0 +1,38 @@
+// A short cosine-weighted screen-space gather. The radiance comes from
+// the unmodified scene. Never feed the previous composite back into it.
+fn effect(uv:vec2<f32>)->vec4<f32> {
+    let at=pixel(uv);
+    let s=textureLoad(history_texture,at,0);
+    let fade=visible_depth(s.w);
+    if fade<=0. || dot(s.xyz,s.xyz)<.5 {return vec4(0.);}
+    let q=eye_ray(center_of(at))*s.w;
+    let n=s.xyz;
+    let world_n=world_vector(n);
+    let probes=irradiance(params[2].xyz+world_vector(q)+world_n*.45);
+    let sky=environment(world_n)*(.16*max(0.,world_n.y+.22)*probes.w);
+    let distant=sky+min(probes.rgb,vec3(1.6))*.14;
+    if i32(params[4].w)==6 {return vec4(distant,1.);}
+    let reach=min(1.95,s.w*.55);
+    let radius=min(110.,reach*params[1].y/(2.*s.w*params[0].y));
+    let count=i32(select(6.,select(10.,16.,params[3].w>=3.),params[3].w>=2.));
+    var energy=vec3(0.);
+    // A fixed low-discrepancy pattern avoids shimmer with no history.
+    for(var i=0;i<count;i++){
+        let t=(f32(i)+.5)/f32(count);
+        let a=f32(i)*2.39996323;
+        let there=at+vec2<i32>(round(radius*t*vec2(cos(a),sin(a))));
+        if any(there<vec2(0)) || any(there>=vec2<i32>(params[1].xy)){continue;}
+        let surface=textureLoad(history_texture,there,0);
+        let v=eye_ray(center_of(there))*surface.w-q;
+        let r2=dot(v,v);
+        if r2>.0004 && r2<reach*reach {
+            let dir=v*inverseSqrt(r2);
+            let receive=max(0.,dot(n,dir)-.04);
+            let emit=max(0.,dot(surface.xyz,-dir));
+            let fall=1.-r2/(reach*reach);
+            let incoming=clamp(textureLoad(input_texture,there,0).rgb,vec3(0.),vec3(3.));
+            energy+=incoming*(receive*emit*fall*fall);
+        }
+    }
+    return vec4(min(distant+energy*(2.15/f32(count)),vec3(1.)),fade);
+}

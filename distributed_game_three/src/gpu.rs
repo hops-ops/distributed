@@ -30,6 +30,7 @@ use crate::mesh::MeshData;
 use crate::scene::Transform;
 use crate::THREE_RS_REV;
 
+mod optics;
 mod photo;
 mod temporal;
 
@@ -320,6 +321,8 @@ impl GpuApp {
             target,
             photo,
             lighting_pass: None,
+            transport: None,
+            shot: crate::film::Film::default().compile_for_adapter(temporal.is_some(), compact),
             labels: PassLabels::default(),
             temporal,
             temporal_display,
@@ -788,7 +791,25 @@ impl GpuApp {
         let depth_jitter = sample
             .as_ref()
             .map_or([0.; 2], temporal::Sample::depth_uv_offset);
-        let radiance = &self.target;
+        let radiance = match (&mut self.transport, &self.photo, &camera.kind) {
+            (Some(pass), Some(photo), NodeKind::Camera(Camera::Perspective(lens)))
+                if self.shot.has(crate::film::Pass::Combine) =>
+            {
+                pass.compose(optics::View {
+                    renderer: &self.renderer,
+                    scene: &self.scene,
+                    lens,
+                    jitter: depth_jitter,
+                    camera: self.camera_node,
+                    sun: self.sun,
+                    target: &self.target,
+                    pool: &photo.pool,
+                    shot: &self.shot,
+                    labels: &self.labels,
+                })?
+            }
+            _ => &self.target,
+        };
         let still;
         let frame = if let (Some(pass), Some(sample)) = (&mut self.temporal, sample) {
             pass.resolve(

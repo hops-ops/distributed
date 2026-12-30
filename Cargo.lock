@@ -1644,6 +1644,7 @@ dependencies = [
  "console_error_panic_hook",
  "distributed_game_render",
  "js-sys",
+ "naga",
  "three-rs-wasm",
  "wasm-bindgen",
  "wasm-bindgen-futures",
