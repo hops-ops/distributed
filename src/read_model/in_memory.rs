@@ -16,7 +16,7 @@ use super::{
     ReadModelIncludeRows, ReadModelLoadGraph, ReadModelLoadRequest, RelationalReadModel, Versioned,
 };
 use crate::repository::{ReadModelWritePlanStore, RelationalReadModelQueryStore};
-use crate::table::{key_fingerprint, validate_key};
+use crate::table::{conform_key, key_fingerprint};
 use crate::table::{
     PatchMode, RowKey, RowValue, RowValues, RowWriteMode, TableMutation, TableSchema,
     TableSchemaRegistry, TableStoreError, TableWritePlan,
@@ -47,10 +47,10 @@ pub(crate) fn next_model_version(
 }
 
 pub(crate) fn apply_read_model_write_plan(
-    plan: TableWritePlan,
+    mut plan: TableWritePlan,
     staged_rows: &mut HashMap<String, StoredRow>,
 ) -> Result<(), TableStoreError> {
-    plan.validate()?;
+    plan.conform()?;
 
     for mutation in plan.mutations {
         match mutation {
@@ -284,9 +284,10 @@ impl RelationalReadModelQueryStore for InMemoryReadModelStore {
 
     fn load_graph(
         &self,
-        request: ReadModelLoadRequest,
+        mut request: ReadModelLoadRequest,
     ) -> impl Future<Output = Result<ReadModelLoadGraph, TableStoreError>> + Send + '_ {
         async move {
+            conform_key(&request.schema, &mut request.key)?;
             let root_schema = &request.schema;
             let include_specs = {
                 let registry = self.schema_registry.read().map_err(|_| {
@@ -296,7 +297,6 @@ impl RelationalReadModelQueryStore for InMemoryReadModelStore {
                     "many-to-many relationship `{name}` includes are not supported until join metadata declares source and target keys"
                 ))?
             };
-            validate_key(root_schema, &request.key)?;
 
             let rows = self
                 .relational_rows

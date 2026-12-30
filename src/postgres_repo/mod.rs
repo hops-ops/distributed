@@ -228,7 +228,7 @@ impl crate::sqlx_repo::read_model::SqlxReadModelBackend for Postgres {
     const BACKEND: &'static str = POSTGRES_BACKEND;
     const INTEGER_STORAGE: &'static str = BIGINT_STORAGE;
 
-    fn push_row_value_bind(
+    fn push_stored_value_bind(
         builder: &mut QueryBuilder<Postgres>,
         value: RowValue,
         column: &TableColumn,

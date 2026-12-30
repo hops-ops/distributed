@@ -1,6 +1,6 @@
 //! Bounded read-only equality/keyset selection. A row is not authorization.
 use super::{RelationalReadModel, Versioned};
-use crate::table::{ColumnType, RowValue, RowValues, TableSchema, TableStoreError};
+use crate::table::{conform_value, ColumnType, RowValue, RowValues, TableSchema, TableStoreError};
 
 /// Opaque continuation tied to exactly one declared schema and equality scope.
 /// Pages are current reads, not a cross-page database snapshot.
@@ -27,12 +27,16 @@ impl ReadModelScanRequest {
     /// Single nonnullable text PK, at most 16 scalar equality predicates and
     /// 1..=100 rows. No offsets, joins, includes, raw SQL or aggregate reads.
     pub fn new<M: RelationalReadModel>(
-        equals: RowValues,
+        mut equals: RowValues,
         limit: u16,
         cursor: Option<ReadModelScanCursor>,
     ) -> Result<Self, TableStoreError> {
+        let schema = M::schema();
+        for (column, value) in equals.iter_mut() {
+            conform_value(schema, column, value)?;
+        }
         let request = Self {
-            schema: M::schema().clone(),
+            schema: schema.clone(),
             equals,
             cursor,
             limit,
@@ -76,14 +80,13 @@ impl ReadModelScanRequest {
                 (ColumnType::Text, RowValue::String(value)) => {
                     value.len() <= 4096 && !value.contains('\0')
                 }
-                (ColumnType::Boolean, RowValue::Bool(_))
-                | (ColumnType::Integer, RowValue::I64(_)) => true,
-                (ColumnType::UnsignedInteger, RowValue::U64(value)) => *value <= i64::MAX as u64,
-                (ColumnType::UnsignedInteger, RowValue::I64(value)) => *value >= 0,
-                _ => false,
+                (column_type, _) => matches!(
+                    column_type,
+                    ColumnType::Boolean | ColumnType::Integer | ColumnType::UnsignedInteger
+                ),
             };
             if !valid {
-                return Err(invalid("unsupported or mismatched scalar filter"));
+                return Err(invalid("unsupported scalar filter"));
             }
         }
         if let Some(cursor) = &self.cursor {
@@ -106,16 +109,7 @@ impl ReadModelScanRequest {
     pub(crate) fn matches(&self, row: &RowValues) -> bool {
         self.equals
             .iter()
-            .all(|(name, expected)| match (row.get(name), expected) {
-                (Some(RowValue::I64(actual)), RowValue::U64(expected)) => {
-                    *actual >= 0 && *actual as u64 == *expected
-                }
-                (Some(RowValue::U64(actual)), RowValue::I64(expected)) => {
-                    *expected >= 0 && *actual == *expected as u64
-                }
-                (Some(actual), expected) => actual == expected,
-                _ => false,
-            })
+            .all(|(name, expected)| row.get(name) == Some(expected))
     }
     pub(crate) fn finish(
         &self,

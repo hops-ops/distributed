@@ -20,6 +20,88 @@ pub enum ColumnType {
     Unsupported(String),
 }
 
+impl ColumnType {
+    /// Make `value` the one variant a column of this type stores, or refuse
+    /// it. The column's type alone decides what is stored, on every store: a
+    /// value is converted only when it cannot change, and is never
+    /// reinterpreted.
+    ///
+    /// | Column | Stores | Converts | Refuses |
+    /// |---|---|---|---|
+    /// | `Text` | `String` | | every other variant |
+    /// | `Boolean` | `Bool` | | every other variant |
+    /// | `Integer` | `I64` | `U64` up to `i64::MAX` | a greater `U64`; every other variant |
+    /// | `UnsignedInteger` | `U64` up to `i64::MAX` | `I64` from 0 | a greater `U64`, a negative `I64`; every other variant |
+    /// | `Float` | `F64` | `I64` and `U64` an `f64` holds exactly | an integer it would round; every other variant |
+    /// | `Bytes` | `Bytes` | | every other variant |
+    /// | `Json` | `Json` | | every other variant |
+    /// | `Timestamp` | `String` | | every other variant |
+    /// | `Unsupported` | nothing | | every variant |
+    ///
+    /// `Null` fits every column here; whether the column is nullable is a rule
+    /// of the row.
+    ///
+    /// - An integer arrives without its type: [`RowValue::from_serde`] gives a
+    ///   `u32` as `I64`, and JSON writes the float `2.0` as `2`. Both spell a
+    ///   value the column has, so both convert.
+    /// - Past 2^53 an `f64` skips integers. One it holds (2^60) converts; one
+    ///   it would round (2^53 + 1) is refused.
+    /// - A `F64` never becomes an integer, not even `2.0`: no writer turns an
+    ///   integer into a float, so it is the wrong column or the wrong value.
+    /// - SQL has no unsigned 64-bit integer; both databases store a signed
+    ///   one.
+    /// - NaN and the infinities are `F64`s like any other. SQLite has no NaN
+    ///   and keeps `NULL` for it.
+    /// - Text is never parsed, nor anything else spelled as text: `"7"`,
+    ///   `true` and `7` are three values. A `Json` scalar is a document.
+    /// - Whether a `Timestamp`'s text spells a time is the database's check.
+    pub(crate) fn conform(&self, value: &mut RowValue) -> Result<(), String> {
+        let converted = match (self, &*value) {
+            (Self::Text | Self::Timestamp, RowValue::String(_))
+            | (Self::Boolean, RowValue::Bool(_))
+            | (Self::Integer, RowValue::I64(_))
+            | (Self::Float, RowValue::F64(_))
+            | (Self::Bytes, RowValue::Bytes(_))
+            | (Self::Json, RowValue::Json(_))
+            | (_, RowValue::Null) => return Ok(()),
+            (Self::UnsignedInteger, RowValue::U64(number)) if i64::try_from(*number).is_ok() => {
+                return Ok(())
+            }
+            (Self::Integer, RowValue::U64(number)) => {
+                i64::try_from(*number).ok().map(RowValue::I64)
+            }
+            (Self::UnsignedInteger, RowValue::I64(number)) => {
+                u64::try_from(*number).ok().map(RowValue::U64)
+            }
+            (Self::Float, RowValue::I64(number)) => exact_float(i128::from(*number)),
+            (Self::Float, RowValue::U64(number)) => exact_float(i128::from(*number)),
+            _ => None,
+        };
+        *value = converted.ok_or_else(|| {
+            format!(
+                "is {self:?}: it takes {}, not this {}",
+                match self {
+                    Self::Text | Self::Timestamp => "a RowValue::String",
+                    Self::Boolean => "a RowValue::Bool",
+                    Self::Integer => "an integer an i64 holds",
+                    Self::UnsignedInteger => "an integer from 0 to i64::MAX",
+                    Self::Float => "a RowValue::F64 or an integer an f64 holds exactly",
+                    Self::Bytes => "a RowValue::Bytes",
+                    Self::Json => "a RowValue::Json",
+                    Self::Unsupported(_) => "no value",
+                },
+                value.shape()
+            )
+        })?;
+        Ok(())
+    }
+}
+
+fn exact_float(number: i128) -> Option<RowValue> {
+    let float = number as f64;
+    (float as i128 == number).then_some(RowValue::F64(float))
+}
+
 /// A foreign-key declaration from one read-model column to another table column.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForeignKey {
@@ -397,6 +479,21 @@ impl RowValue {
         Ok(Self::from_json_value(value))
     }
 
+    /// Serialize a field of a scalar column to the variant the column stores.
+    /// This is public only for derive output.
+    #[doc(hidden)]
+    pub fn from_scalar_serde<T: Serialize + ?Sized>(
+        value: &T,
+        column_type: &ColumnType,
+        column: &str,
+    ) -> Result<Self, TableStoreError> {
+        let mut value = Self::from_serde(value)?;
+        column_type
+            .conform(&mut value)
+            .map_err(|reason| TableStoreError::Metadata(format!("column `{column}` {reason}")))?;
+        Ok(value)
+    }
+
     /// Serialize a JSON column's value: a scalar is a whole document, as a list
     /// or an object is. Null is SQL NULL, so a column that is not nullable
     /// refuses it. This is public only for derive output.
@@ -437,6 +534,20 @@ impl RowValue {
                     serde_json::Value::String(_) | serde_json::Value::Null => unreachable!(),
                 }
             ))),
+        }
+    }
+
+    /// What an error calls this variant; the value itself stays out of it.
+    pub(crate) fn shape(&self) -> &'static str {
+        match self {
+            RowValue::Null => "null",
+            RowValue::Bool(_) => "boolean",
+            RowValue::I64(_) => "signed integer",
+            RowValue::U64(_) => "unsigned integer",
+            RowValue::F64(_) => "float",
+            RowValue::String(_) => "string",
+            RowValue::Bytes(_) => "bytes",
+            RowValue::Json(_) => "json",
         }
     }
 
@@ -529,6 +640,12 @@ impl RowValues {
             .iter()
             .map(|(column, value)| (column.as_str(), value))
     }
+
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (&str, &mut RowValue)> {
+        self.values
+            .iter_mut()
+            .map(|(column, value)| (column.as_str(), value))
+    }
 }
 
 impl IntoIterator for RowValues {
@@ -541,8 +658,126 @@ impl IntoIterator for RowValues {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Values of every variant, and the ones a conversion could change.
+    pub(crate) fn sample_values() -> Vec<RowValue> {
+        vec![
+            RowValue::Null,
+            RowValue::Bool(true),
+            RowValue::I64(2),
+            RowValue::I64(-1),
+            RowValue::I64((1 << 53) + 1),
+            RowValue::I64(1 << 60),
+            RowValue::I64(i64::MAX),
+            RowValue::U64(3),
+            RowValue::U64((1 << 53) + 1),
+            RowValue::U64(i64::MAX as u64),
+            RowValue::U64(1 << 63),
+            RowValue::U64(u64::MAX),
+            RowValue::F64(1.5),
+            RowValue::F64(2.0),
+            RowValue::F64(f64::INFINITY),
+            RowValue::String("7".into()),
+            RowValue::String("8 bytes!".into()),
+            RowValue::String("2026-01-01 00:00:00+00".into()),
+            RowValue::Bytes(b"8 bytes!".to_vec()),
+            RowValue::Json(serde_json::json!(1)),
+            RowValue::Json(serde_json::json!("7")),
+            RowValue::Json(serde_json::json!([1])),
+        ]
+    }
+
+    /// The table of [`ColumnType::conform`]: what each column makes of each
+    /// sample value it takes. It refuses every sample not listed.
+    #[test]
+    fn a_column_stores_a_value_exactly_or_refuses_it() {
+        let as_is = |shape: &str| {
+            let samples = sample_values().into_iter();
+            samples
+                .filter(|value| value.shape() == shape)
+                .map(|value| (value.clone(), value))
+                .collect::<Vec<_>>()
+        };
+        let table = [
+            (ColumnType::Text, as_is("string")),
+            (ColumnType::Timestamp, as_is("string")),
+            (ColumnType::Boolean, as_is("boolean")),
+            (ColumnType::Bytes, as_is("bytes")),
+            (ColumnType::Json, as_is("json")),
+            (ColumnType::Unsupported("fn()".into()), Vec::new()),
+            (
+                ColumnType::Integer,
+                [
+                    as_is("signed integer"),
+                    vec![
+                        (RowValue::U64(3), RowValue::I64(3)),
+                        (RowValue::U64((1 << 53) + 1), RowValue::I64((1 << 53) + 1)),
+                        (RowValue::U64(i64::MAX as u64), RowValue::I64(i64::MAX)),
+                    ],
+                ]
+                .concat(),
+            ),
+            (
+                ColumnType::UnsignedInteger,
+                vec![
+                    (RowValue::U64(3), RowValue::U64(3)),
+                    (RowValue::U64((1 << 53) + 1), RowValue::U64((1 << 53) + 1)),
+                    (
+                        RowValue::U64(i64::MAX as u64),
+                        RowValue::U64(i64::MAX as u64),
+                    ),
+                    (RowValue::I64(2), RowValue::U64(2)),
+                    (RowValue::I64((1 << 53) + 1), RowValue::U64((1 << 53) + 1)),
+                    (RowValue::I64(1 << 60), RowValue::U64(1 << 60)),
+                    (RowValue::I64(i64::MAX), RowValue::U64(i64::MAX as u64)),
+                ],
+            ),
+            (
+                ColumnType::Float,
+                vec![
+                    (RowValue::F64(1.5), RowValue::F64(1.5)),
+                    (RowValue::F64(2.0), RowValue::F64(2.0)),
+                    (RowValue::F64(f64::INFINITY), RowValue::F64(f64::INFINITY)),
+                    (RowValue::I64(2), RowValue::F64(2.0)),
+                    (RowValue::I64(-1), RowValue::F64(-1.0)),
+                    (RowValue::I64(1 << 60), RowValue::F64(2f64.powi(60))),
+                    (RowValue::U64(3), RowValue::F64(3.0)),
+                    (RowValue::U64(1 << 63), RowValue::F64(2f64.powi(63))),
+                ],
+            ),
+        ];
+
+        for (column_type, takes) in table {
+            for value in sample_values() {
+                let expected = match value {
+                    RowValue::Null => Some(RowValue::Null),
+                    _ => takes
+                        .iter()
+                        .find(|(taken, _)| *taken == value)
+                        .map(|(_, stored)| stored.clone()),
+                };
+                let mut stored = value.clone();
+                let conformed = column_type.conform(&mut stored).ok().map(|()| stored);
+                assert_eq!(conformed, expected, "{value:?} in {column_type:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_the_column_and_the_variant_but_not_the_value() {
+        let error = RowValue::from_scalar_serde("secret", &ColumnType::Float, "score").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            TableStoreError::Metadata(
+                "column `score` is Float: it takes a RowValue::F64 or an integer an f64 holds \
+                 exactly, not this string"
+                    .into()
+            )
+            .to_string()
+        );
+    }
 
     fn valid_schema() -> TableSchema {
         TableSchema {

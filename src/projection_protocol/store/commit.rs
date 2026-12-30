@@ -70,7 +70,7 @@ impl ProjectionCommitBatch {
                 .map(|mutation| mutation.mutation.clone())
                 .collect(),
         )
-        .validate()?;
+        .conform()?;
 
         let mut observations = std::collections::HashSet::new();
         for observation in &self.observations {
@@ -152,9 +152,10 @@ impl SameTransactionProjectionBatch {
         partition: PartitionId,
         ownership: ProjectionModelOwnership,
         scope: ProjectionRecordScope,
-        mutation: TableMutation,
+        mut mutation: TableMutation,
         causation_id: impl Into<String>,
     ) -> Result<Self, ProjectionProtocolError> {
+        mutation.conform()?;
         let observations = vec![ProjectionObservationRequest {
             kind: ProjectionObservationKind::Record,
             target: ProjectionObservationTarget::StagedRecord(scope.clone()),
@@ -218,7 +219,7 @@ impl SameTransactionProjectionBatch {
                 row.schema.model_name, row.schema.table_name
             )));
         }
-        TableWritePlan::new(vec![staged.mutation.clone()]).validate()?;
+        TableWritePlan::new(vec![staged.mutation.clone()]).conform()?;
 
         let observation = &self.observations[0];
         match (&observation.kind, &observation.target) {

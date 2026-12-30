@@ -205,8 +205,13 @@ pub(super) fn expand_relational_read_model(
                 #framework::table::RowValue::from_text_serde(&#value, #nullable, #column_name)?
             }
         } else {
-            bytes_row_value_tokens(&field.ty, value.clone())
-                .unwrap_or_else(|| quote! { #framework::table::RowValue::from_serde(&#value)? })
+            bytes_row_value_tokens(&field.ty, value.clone()).unwrap_or_else(|| {
+                quote! {
+                    #framework::table::RowValue::from_scalar_serde(
+                        &#value, &#column_type, #column_name
+                    )?
+                }
+            })
         };
         row_inserts.push(quote! { row.insert(#column_name, #row_value); });
         row_fields.push(quote! {
