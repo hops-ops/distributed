@@ -127,15 +127,17 @@ frame, the garment first:
 ```sh
 node vesper/capture.mjs jacket kael deps shoots
 uv run vesper/paint.py shoots/kael/jacket footage/jacket vesper/fabric/kael/coat_4/jacket.txt --until 7 --relief 12
-uv run vesper/bake.py vesper/fabric/kael/coat_4 shoots/kael/jacket=footage/jacket --size 2048 --bare 50
+uv run vesper/bake.py vesper/fabric/kael/coat_4 shoots/kael/jacket=footage/jacket --size 2048 --bare 50 --even
 ```
 
 `--bare 50` takes the median as the dye, since cloth fades paler and creases
 darker about it. Skin keeps the default, where nothing is brighter than bare
 skin. `--relief 12` raises seams and folds in the depth pass. They stand a
 few millimetres proud and eight bits of depth lose them, so without it the
-model sews its own jacket over the mesh's. `--grey` keeps the lightness alone,
-for a garment with no dye of its own.
+model sews its own jacket over the mesh's. `--even` takes the light and the
+exposure out of every view before they are merged, so a side lamp does not
+stay in the cloth and neighbouring views meet without an edge. `--grey` keeps
+the lightness alone, for a garment with no dye of its own.
 
 ## A garment cut from a pattern
 

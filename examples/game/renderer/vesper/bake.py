@@ -4,7 +4,7 @@
 # ///
 """Project footage of capture shoots onto the GNM skin atlas.
 
-    uv run vesper/bake.py <out> <shoot>=<footage> [<shoot>=<footage> ...] [--size N] [--bare P] [--grey]
+    uv run vesper/bake.py <out> <shoot>=<footage> [<shoot>=<footage> ...] [--size N] [--bare P] [--even] [--grey]
     uv run vesper/bake.py --check <shoot>
 
 <shoot> is a directory written by capture.mjs. <footage> holds one image
@@ -82,7 +82,26 @@ def fill(color, known):
     return known[..., None] * color + (1 - known[..., None]) * coarse
 
 
-def bake(takes, size: int):
+def even(image, cloth):
+    """A view of cloth without its light and exposure: every hand's width of it averages the same grey.
+
+    A lamp to one side leaves half a jacket darker, and the game lights it
+    again. Two views of one sleeve also differ in exposure and hue, which
+    shows wherever they meet. Wear and creases are smaller than a hand. The
+    mesh casts its own shadows, so the deepest, under a collar, are raised.
+    """
+    tone = np.log(np.maximum((image / 255) ** 2.2, 1e-3)).astype(np.float32)
+    known = cloth.astype(np.float32)
+    broad = lambda a: cv2.GaussianBlur(a, (0, 0), len(image) / 16)
+    ratio = np.exp(tone - broad(tone * known[..., None]) / np.maximum(broad(known), 1e-4)[..., None])
+    grey = ratio.mean(axis=2, keepdims=True)
+    # The shader sews the thread. Orange in the footage would leave green
+    # specks in a blue dye, so no hue goes far from the cloth's own.
+    hue = np.clip(ratio / grey, 0.85, 1.2)
+    return np.clip((0.2 * np.maximum(grey, 0.32) * hue) ** (1 / 2.2) * 255, 0, 255)
+
+
+def bake(takes, size: int, evened=False):
     """takes: (shoot, footage) pairs. footage(name, u, v) returns BGR or None."""
     color = np.zeros((size, size, 3), np.float64)
     weight = np.zeros((size, size), np.float64)
@@ -105,6 +124,8 @@ def bake(takes, size: int):
             if image.shape[2] == 4:
                 use &= image[..., 3] == 255
                 image = image[..., :3]
+            if evened:
+                image = even(image, use)
             # A view counts for more where it faces the skin squarely, where
             # one pixel covers few texels, and away from the frame's edge.
             uy, ux = np.gradient(u * size)
@@ -112,9 +133,16 @@ def bake(takes, size: int):
             spread = np.maximum(np.abs(ux * vy - uy * vx), 0.05)
             rows, cols = np.mgrid[:h, :w]
             edge = np.clip(np.minimum(np.minimum(rows, h - 1 - rows), np.minimum(cols, w - 1 - cols)) / 96, 0.02, 1)
-            # The fourth power lets the best view of a texel win almost alone:
-            # averaging views that differ by a pixel would blur pores and hair.
-            share = ((facing**8 * edge / spread)[use]) ** 4
+            if evened:
+                # Folds hide from one view after another. Cloth has no pores
+                # to blur, so a view fades out before it loses sight of it.
+                inside = cv2.distanceTransform(use.astype(np.uint8), cv2.DIST_L2, 5)
+                square = np.clip((facing - FACING) / (1 - FACING), 0, 1) * np.minimum(inside / 24, 1)
+                share = np.maximum(square**2 * edge / spread, 1e-6)[use]
+            else:
+                # The fourth power lets the best view of a texel win almost alone:
+                # averaging views that differ by a pixel would blur pores and hair.
+                share = ((facing**8 * edge / spread)[use]) ** 4
             # Each pixel lands on the four texels around its coordinate. Where
             # footage is coarser than the atlas, nearest texels would leave
             # holes for the fill to smear over.
@@ -136,7 +164,13 @@ def bake(takes, size: int):
     # Views compete with each other. Any texel a view saw outranks its neighbours.
     seen = weight > 0
     mean = (color / np.where(seen, weight, 1)[..., None]).astype(np.float32)
-    atlas = np.clip(fill(mean, seen.astype(np.float32)), 0, 255)
+    known = seen.astype(np.float32)
+    if evened:
+        # Where a good view skips a texel, its neighbours know better than
+        # another view that only grazed it.
+        near = cv2.dilate(weight, np.ones((5, 5), np.uint8))
+        known *= np.minimum(20 * weight / np.maximum(near, 1e-12), 1).astype(np.float32)
+    atlas = np.clip(fill(mean, known), 0, 255)
     report = {
         "size": size,
         "frames": frames,
@@ -188,7 +222,8 @@ if __name__ == "__main__":
 
         return shoot, footage
 
-    atlas, seen, report = bake([take(a) for a in arguments if "=" in a], size)
+    # --even is for cloth. It leaves the dye out as well.
+    atlas, seen, report = bake([take(a) for a in arguments if "=" in a], size, "--even" in arguments)
     assert report["frames"], "No footage matches a frame of these shoots"
     # Cloth fades paler and creases darker about its dye: pass --bare 50.
     bare = float(arguments[arguments.index("--bare") + 1]) if "--bare" in arguments else BARE

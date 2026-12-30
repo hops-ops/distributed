@@ -306,7 +306,10 @@ export function trucker(k) {
 	// Front edges hang apart, a little wider at the hem.
 	const parted = through([[HEM, 0.071], [1.1, 0.062], [1.3, 0.056], [THROAT, 0.06]]);
 	const edge = (h) => across(h, parted(h));
-	const placket = (h) => edge(h) + 0.043 / radius(edge(h), h);
+	// Above the throat the seams beside the placket run straight up to the
+	// neckline, so the corners of the panels there meet.
+	const upTo = (f) => (h) => f(min(h, THROAT));
+	const placket = upTo((h) => edge(h) + 0.043 / radius(edge(h), h));
 	// The rest of the front divides what is left beside the placket.
 	const share = (h, t) => across(h, mix(parted(h) + 0.043, wide * 0.2, t));
 	const inner = (h) => share(h, 0.16);
@@ -354,7 +357,7 @@ export function trucker(k) {
 	const throat = placket(THROAT);
 	// The neckline climbs too steeply for the yoke to run on beneath the
 	// placket by itself, so cut it wider there.
-	const tucked = (h) => placket(h) - 0.008 / radius(placket(h), h);
+	const tucked = upTo((h) => placket(h) - 0.008 / radius(placket(h), h));
 
 	for (const side of sides) {
 		const flip = side < 0;
@@ -568,9 +571,9 @@ export function trucker(k) {
 	// Over a flat shoulder a little height is a long way, so go by distance.
 	const beyond = (a, d) => [a, level(a, radius(a, neckline(a)) + d, 1.36, neckline(a))];
 	const half = [
-		[across(THROAT - 0.016, 0.112 * wide), THROAT - 0.016],
-		beyond(1.12, 0.036),
-		beyond(1.6, 0.028),
+		[across(THROAT - 0.006, 0.142 * wide), THROAT - 0.006],
+		beyond(1.2, 0.028),
+		beyond(1.6, 0.025),
 		[2.25, neckline(2.25) - 0.017],
 		[PI, neckline(PI) - 0.017]
 	];
@@ -604,16 +607,16 @@ export function trucker(k) {
 	panel((u, v) => section(clamp(u)).getPoint(clamp(v)), 56, 14, { left: 'free', right: 'free', bottom: 'under', top: 'free', flip: true });
 
 	// Shank buttons on the wearer's right, buttonholes on the left.
-	for (let j = 0; j < 7; j++) {
-		const h = j ? mix(HEM + 0.025, THROAT - 0.02, j / 6.3) : (HEM + BAND) / 2;
-		const a = edge(h) + 0.02 / radius(edge(h), h);
+	for (let j = 0; j < 6; j++) {
+		const h = (HEM + BAND) / 2 + 0.0866 * j;
+		const a = edge(h) + 0.0225 / radius(edge(h), h);
 		button(on(-a, h), 0.0085, facing(-a, h));
 		const wideHole = 0.0085 / radius(a, h);
-		panel((u, v) => on(a + mix(-wideHole, wideHole, u), h + mix(-0.0016, 0.0016, v)), 2, 1, { lift: 0.0046, stitched: true });
+		panel((u, v) => on(a + mix(-wideHole, wideHole, u), h + 0.005 + mix(-0.002, 0.002, v)), 2, 1, { lift: 0.0046, stitched: true });
 	}
 	for (const side of sides) {
-		const h = YOKE - 0.048;
-		const a = share(h, 0.485);
+		const h = YOKE - 0.042;
+		const a = share(h, 0.5);
 		button(on(side * a, h), 0.0126, facing(side * a, h));
 	}
 
