@@ -51,12 +51,43 @@ the calls into the renderer. Queue time includes earlier work, completion
 callbacks and browser scheduling. A 60 Hz clock, driver caches and other
 apps affect both runs. None of these measurements gives a maximum FPS.
 
-The measured module grew from 13,369,401 to 13,730,789 bytes (+2.7%).
-With `gzip -9n` the same files took 5,602,114 and 5,742,215 bytes (+2.5%).
+The measured module grew from 13,369,401 to 13,786,466 bytes (+3.1%).
+With `gzip -9n` the same files took 5,602,114 and 5,769,102 bytes (+3.0%).
 These sizes cover Wasm alone. The JavaScript glue, materials and wardrobe
 are separate downloads. The two hosts produced identical renderer files.
 The Wasm SHA-256 digests start with `ca50ecb26d70` for the baseline and
-`74b9ad3ad205` for the candidate. The JSON includes the full hashes.
+`210d34bc64ec` for the candidate at `e3023cae8`. The JSON includes the
+full hashes.
+
+## Time to the first frame
+
+One first visit to the profiled market clip took 29.42 s from opening
+the adapter to submitting a frame. Only 2.27 s was spent in mount.
+The next two runs took 4.32 and 4.18 s overall. These observations
+do not identify the cause of the outlier.
+
+To examine the cost of waiting for character models, we opened the first
+Coppercross frame with profiling off and prepared the same 19,710,360-byte
+wardrobe three ways. Each ran once to prime the browser. We then used all
+six orders of the three variants, opening a fresh page for each trial
+on the local server. Timings below are medians in milliseconds from the
+start of mount, after loading the Wasm module. Completion uses the WebGPU
+queue callback. It excludes display presentation.
+
+| Wardrobe preparation | Mount returned | Models ready | First submission | First completion |
+|---|---:|---:|---:|---:|
+| After mount | 2,116 | 3,172 | 4,666 | 4,768 |
+| During mount, on the page | 2,149 | 1,240 | 3,640 | 3,752 |
+| During mount, worker expansion | 2,281 | 726 | 3,892 | 4,036 |
+
+The replay viewer starts fetching and importing models on the page as
+the device opens. This saved a median 1,057 ms to first submission in
+the paired trials, with a saving in all six rounds. No channel differed
+by more than one level in any retained frame. The viewer still installs
+the models at the recorded frame and skips the download altogether for
+clips without a wardrobe. Benchmarks keep the serial order for a separate
+mount measurement. The live game already uses worker preparation with
+an on-page fallback.
 
 ## Replaying a live frame
 

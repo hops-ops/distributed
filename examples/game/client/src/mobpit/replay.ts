@@ -374,6 +374,11 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 			undefined, () => recording.compact || softwareAdapter(canvas.getContext('webgpu')?.getConfiguration?.()?.device),
 			style.temporal, style.quality, style.inspect !== 0);
 		const profile = params.get('profile') !== 'off';
+		const prepare = () => avatarLoader(signal, () => view, module.prepareAvatars);
+		// Overlap the download and import with device setup. Installation
+		// still belongs to the recorded frame. A benchmark keeps mountMs
+		// separate from model preparation on both sides of the comparison.
+		if (!benchmark && recording.avatars !== undefined) install ??= prepare();
 		if (benchmark) mountStart = performance.now();
 		mounting = profile ? mountWithGpuTiming(open) : open();
 		try {
@@ -406,7 +411,7 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 			pacing.canRender(device);
 		}
 		if (recording.avatars !== undefined) {
-			install ??= avatarLoader(signal, () => view, module.prepareAvatars);
+			install ??= prepare();
 			if (recording.avatars === 0 && (!await install(view) || signal.aborted)) return;
 		}
 		// Hardware captures and built-in clips omit the software-specific

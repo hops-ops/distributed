@@ -279,6 +279,9 @@ Paths under the workspace target directory stay out of version control.
   candidate had a lower median for the selected measurement. Ties count for neither build.
 - Startup timings begin at renderer mount, after module loading and static
   input preparation. First submission includes the wardrobe where present.
+  Benchmarks begin model preparation after mount. Normal playback
+  [starts both together](render-measurements.md#time-to-the-first-frame)
+  and waits for the recorded frame before installing the models.
   Shader call time covers synchronous creation calls over the entire clip.
   A driver cache hit can change these timings between runs.
   CPU duration covers the instrumented renderer calls for each frame,

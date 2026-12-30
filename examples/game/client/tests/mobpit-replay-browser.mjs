@@ -132,11 +132,20 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		await player.addInitScript(() => {
 			// Let the subsequent deep-link reload open normally.
 			if (new URLSearchParams(location.search).has('frame') || location.search.includes('benchmark')) return;
+			const fetchModel = window.fetch;
+			window.fetch = function (input, ...args) {
+				if (String(input).includes('/mobpit-renderer/vesper/')) {
+					window.startedWardrobe = true;
+					window.fetch = fetchModel;
+				}
+				return fetchModel.call(this, input, ...args);
+			};
 			const original = GPUCanvasContext.prototype.configure;
 			GPUCanvasContext.prototype.configure = function (descriptor) {
 				original.call(this, descriptor);
 				if (this.canvas.id !== 'stage') return;
 				GPUCanvasContext.prototype.configure = original;
+				window.overlap = window.startedWardrobe === true;
 				void descriptor.device.lost.then(loss => { window.firstDeviceLoss = loss.reason; });
 				queueMicrotask(() => {
 					for (const type of ['pagehide', 'pageshow']) {
@@ -148,6 +157,7 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		await player.goto(h.url + '/mobpit/replay/?scene=doorway&paused');
 		await ready(player, 1);
 		await player.waitForFunction(() => window.firstDeviceLoss === 'destroyed');
+		assert.ok(await player.evaluate(() => window.overlap), 'wardrobe fetch started during the abandoned mount');
 		const timeline = player.getByRole('slider', { name: 'Seek to frame' });
 		await timeline.press('ArrowRight');
 		await ready(player, 2);
