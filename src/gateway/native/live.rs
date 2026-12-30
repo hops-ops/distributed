@@ -222,8 +222,9 @@ async fn drive(owner: Weak<NativeLive>, generation: u64) -> LiveEnd {
         };
         match tokio::time::timeout(expiry, run).await {
             Ok(Ok(())) => return LiveEnd::Complete,
-            Ok(Err(_)) if super::now() < input.admission.expires_at => {
-                return LiveEnd::ResetRequired
+            Ok(Err(reason)) if super::now() < input.admission.expires_at => {
+                tracing::warn!(reason, "shared live upstream failed");
+                return LiveEnd::ResetRequired;
             }
             // The credential expired, which the origin may notice first:
             // reauthenticate with a remaining unexpired consumer.

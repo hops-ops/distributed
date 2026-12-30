@@ -141,13 +141,9 @@ async fn connect(
     );
     proxy::add_hop(&mut headers, inner).map_err(|_| "gateway loop")?;
     let url = format!("{}{path}", origin.trim_end_matches('/'));
-    let response = tokio::time::timeout(
-        inner.options.limits.response_header_timeout,
-        inner.client.get(url).headers(headers).send(),
-    )
-    .await
-    .map_err(|_| "upstream handshake timed out")?
-    .map_err(|_| "upstream handshake failed")?;
+    let response = proxy::send(inner, inner.client.get(url).headers(headers))
+        .await
+        .map_err(|status| format!("upstream handshake failed: {status}"))?;
     if response.status() == axum::http::StatusCode::UNAUTHORIZED {
         return Err(LiveEnd::AuthExpired.code().into());
     }
