@@ -550,7 +550,7 @@ impl Clock {
             p,
             room.living.broken(p),
         );
-        contact.level = room.dry.level(p, contact.level);
+        contact.level = room.dry.level_at_feet(p, eye.y as f32, contact.level);
         if bed >= contact.level || (eye.y as f32) < bed - 0.25 {
             return None;
         }
@@ -758,8 +758,9 @@ impl Clock {
         // Boarding uses the same contact as the next predicted step.
         // The presentation clock can be ahead during a first observation.
         let contact = (self.contact != 0).then(|| living::WaterContact::decode(self.contact));
-        let stage = room.dry.level(
+        let stage = room.dry.level_at_feet(
             p,
+            z,
             contact.map_or_else(|| r.field.at(living::uv(p)), |c| c.level),
         );
         let bed = r.support(&room.terrain, x, y);

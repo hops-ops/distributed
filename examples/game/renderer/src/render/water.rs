@@ -607,7 +607,7 @@ impl WaterRenderer {
         } else {
             Priority::Remote
         };
-        let level = pet.z.max(room.stage([pet.x, pet.y]));
+        let level = pet.z.max(room.stage_at_feet([pet.x, pet.y], pet.z));
         self.splashes.release(drop, level, priority);
     }
 
@@ -628,7 +628,7 @@ impl WaterRenderer {
             return;
         }
         let water_at = |x, y| GroundWater {
-            level: room.stage([x, y]),
+            level: room.stage_at_feet([x, y], feet),
             bed: room.living.support(&room.terrain, x, y),
         };
         let center = water_at(entity.x, entity.y);

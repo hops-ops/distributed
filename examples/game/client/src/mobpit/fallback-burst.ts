@@ -28,7 +28,7 @@ export function blastDebris(scene: Scene) {
 	return (root: TransformNode, ground: FallbackGround, x: number, y: number, z: number, size: number) => {
 		const born = clock(), power = Math.sqrt(size);
 		const positions: number[] = [], normals: number[] = [], uvs: number[] = [], colors: number[] = [], indices: number[] = [];
-		const level = ground.waterLevel(x, y);
+		const level = ground.waterLevel(x, y, z);
 		const wet = level > z + 0.035;
 		// Encode spray with a negative radius. The first jets and later
 		// billows share a draw call with the falling chips and droplets.

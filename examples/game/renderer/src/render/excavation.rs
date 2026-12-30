@@ -137,7 +137,7 @@ impl PitRenderer {
                 .map(|r| r.base)
         };
         let ceiling = overhead([x, y]);
-        let level = room.stage([x, y]);
+        let level = room.stage_at_feet([x, y], z);
         // The arms pass uses the same surface to place spray in place
         // of a fireball. This also works on the unlit grid.
         let spray = (level - z > 0.035 && ceiling.is_none_or(|lid| level < lid)).then_some(level);
@@ -372,6 +372,15 @@ impl RoomChunk {
     pub(super) fn stage(&self, p: [f32; 2]) -> f32 {
         self.dry
             .level(p, self.living.field.at(game_sim::mobpit::living::uv(p)))
+    }
+
+    /// Water contact at this elevation, excluding a pool above a solid roof.
+    pub(super) fn stage_at_feet(&self, p: [f32; 2], feet: f32) -> f32 {
+        self.dry.level_at_feet(
+            p,
+            feet,
+            self.living.field.at(game_sim::mobpit::living::uv(p)),
+        )
     }
 
     fn observe_pools(

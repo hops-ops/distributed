@@ -173,6 +173,23 @@ impl DryCuts {
         self.pools = pools;
     }
 
+    /// Babylon clips its water mesh against the seeded grid. The roof
+    /// colliders alone describe quads, not the water bed at each corner.
+    pub(super) fn shelf_layers(&self, floor: &[f32]) -> Vec<u8> {
+        let (Some(tops), Some(bases)) = (&self.cut, &self.shelf) else {
+            return Vec::new();
+        };
+        let mut layers = vec![0; 2 * POSTS];
+        for (i, &base) in bases.iter().enumerate() {
+            if base != NATURAL {
+                let offset = |h| ((metres(h) - floor[i]) / LAYER).round() as u8;
+                layers[2 * i] = offset(base);
+                layers[2 * i + 1] = offset(tops[i]);
+            }
+        }
+        layers
+    }
+
     pub fn pools(&self) -> &Pools {
         &self.pools
     }
@@ -781,6 +798,8 @@ mod tests {
         };
         terrain.heights[C] -= cuts.depth(C);
         assert_eq!(mm(dry.water_bed(&terrain).heights[C]), -1280);
+        let shelves = dry.shelf_layers(&terrain.heights);
+        assert_eq!(&shelves[2 * C..2 * C + 2], &[25, 50]);
 
         let packet = Pools::unpack(water.packet()).unwrap();
         let mut resumed = Runoff::default();

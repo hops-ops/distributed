@@ -21,7 +21,7 @@ function samePosts(before: PoolLevels, after: PoolLevels) {
 /** Apply absolute samples once to the original grid. A dry hollow clips
  * water at the bank, matching DryCuts::water_bed in the simulation. */
 export function excavation(original: RoomTerrain, survey: EarthSurvey, pools: PoolLevels = new Map()) {
-	const { layers, layer, roofs } = survey;
+	const { layers, layer, roofs, shelves } = survey;
 	const tiles = new Map<number, Array<typeof roofs[number]>>();
 	for (const tile of roofs) {
 		const stack = tiles.get(tile.post);
@@ -32,9 +32,16 @@ export function excavation(original: RoomTerrain, survey: EarthSurvey, pools: Po
 	const heights = original.heights.map((h, i) =>
 		h < -100 ? h : Math.fround(h - Math.fround(layer * Math.abs(layers[i]!))));
 	const bed = { ...original, heights };
-	const shore = layers.some(d => d < 0)
-		? { ...bed, heights: heights.map((h, i) => layers[i]! < 0 && !pools.has(i) ? 0 : h) }
-		: bed;
+	const shore = !shelves.length && !layers.some(d => d < 0) ? bed : {
+		...bed,
+		heights: heights.map((h, i) => {
+			// A pond can sit on the roof of a dry gallery. Keep the
+			// clipping surface on that roof while the floor stays below.
+			const top = shelves[2 * i + 1];
+			if (top) return Math.fround(h + Math.fround(layer * top));
+			return layers[i]! < 0 && !pools.has(i) ? 0 : h;
+		})
+	};
 	return { bed, shore, tiles, layer };
 }
 
@@ -122,6 +129,7 @@ export function splitBanks(surface: Surface, slab: ReturnType<typeof excavation>
 
 function sameSurface(a: EarthSurvey, b: EarthSurvey): boolean {
 	return a.layer === b.layer && a.layers.length === b.layers.length && a.roofs.length === b.roofs.length &&
+		a.shelves.length === b.shelves.length && a.shelves.every((s, i) => s === b.shelves[i]) &&
 		a.layers.every((d, i) => d === b.layers[i]) && a.roofs.every((r, i) => {
 			const t = b.roofs[i]!;
 			return r.post === t.post && r.base === t.base && r.top === t.top && r.quarters === t.quarters;
@@ -146,7 +154,7 @@ export function changesWater(before: RoomTerrain, after: RoomTerrain): boolean {
 	return false;
 }
 
-const empty: EarthSurvey = { layer: 0, layers: [], roofs: [], next: 0 };
+const empty: EarthSurvey = { layer: 0, layers: [], shelves: new Uint8Array(), roofs: [], next: 0 };
 
 /** The chunk's transform owns all the meshes. A new excavation replaces
  * the bed, the clipped water and the shell as a unit before the next draw. */
@@ -234,12 +242,15 @@ export class FallbackGround {
 
 	get altered() { return this.cuts !== undefined || this.#pools.size > 0; }
 
-	waterLevel(x: number, y: number) {
+	waterLevel(x: number, y: number, z: number) {
 		const { minX, minY, nx, cell } = this.original;
 		const u = (x - minX) / cell, v = (y - minY) / cell;
+		const post = Math.round(u) + Math.round(v) * nx;
+		const base = this.#survey.shelves[2 * post];
+		if (base && z < this.bed.heights[post]! + this.#survey.layer * base) return -Infinity;
 		const i = Math.floor(u), j = Math.floor(v);
 		const k = i + j * nx;
-		const bed = this.bed.heights;
+		const bed = this.#slab.shore.heights;
 		const local = poolLevel(this.#pools, k, nx, u - i, v - j, [bed[k]!, bed[k+1]!, bed[k+nx]!, bed[k+nx+1]!]);
 		if (local !== undefined) return local ?? -Infinity;
 		const shore = surveyPoint(this.#slab.shore, x, y);

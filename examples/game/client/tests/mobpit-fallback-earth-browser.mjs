@@ -148,7 +148,7 @@ test('a WebGPU tunnel survives device loss, camera fitting, melee and a first-pe
 	}
 });
 
-test('successive blasts remove unsupported paving and plants from resident Babylon meshes', { timeout }, async () => {
+test('successive dry blasts remove unsupported paving and plants from resident Babylon meshes', { timeout }, async () => {
 	const h = await startBrowserPit();
 	const sceneryReady = Promise.withResolvers();
 	try {
@@ -173,10 +173,13 @@ test('successive blasts remove unsupported paving and plants from resident Babyl
 		assert.equal(dry.waterId, before.waterId);
 		await page.waitForFunction(ms => performance.now() - window.blasts[0] > ms, PIT_RULES.fireCooldown * 1000 / 30);
 		await page.keyboard.press('Shift+KeyZ');
-		await page.waitForFunction(water => window.blasts.length === 2 && window.survey().water > water, before.water);
-		const wet = await scenery(page);
-		assert.notEqual(wet.waterId, dry.waterId);
-		for (const [a, b] of [[before, dry], [dry, wet]]) {
+		// This second charge deepens the road without reaching a stream or
+		// the water table. The existing shoreline should stay on the GPU.
+		await page.waitForFunction(bed => window.blasts.length === 2 && window.survey().bed < bed, dry.bed);
+		const deeper = await scenery(page);
+		assert.equal(deeper.waterId, dry.waterId);
+		assert.equal(deeper.water, before.water);
+		for (const [a, b] of [[before, dry], [dry, deeper]]) {
 			assert.deepEqual(b.meshes, a.meshes);
 			assert.ok(b.indices.every((n, i) => n > 0 && n < a.indices[i]));
 		}

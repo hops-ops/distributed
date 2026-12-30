@@ -3797,7 +3797,7 @@ impl Inner {
                     water: self
                         .rooms
                         .get(&(entity.rx, entity.ry))
-                        .map_or(-0.48, |r| r.stage([entity.x, entity.y])),
+                        .map_or(-0.48, |r| r.stage_at_feet([entity.x, entity.y], entity.z)),
                     room: [entity.rx, entity.ry],
                     local: [entity.x, entity.y],
                     feet: base as f32,
@@ -4226,7 +4226,9 @@ impl Inner {
                     |owner, p| {
                         self.rooms
                             .get(&(owner.x, owner.y))
-                            .map_or(game_sim::mobpit::drainage::BASIN.level(), |r| r.stage(p))
+                            .map_or(game_sim::mobpit::drainage::BASIN.level(), |r| {
+                                r.stage_at_feet(p, entity.z)
+                            })
                     },
                 ) {
                     if let NodeKind::Mesh(mesh) = &mut node.kind {
@@ -4282,7 +4284,7 @@ impl Inner {
                             self.rooms
                                 .get(&(owner.x, owner.y))
                                 .map_or((game_sim::mobpit::drainage::BASIN.level(), false), |r| {
-                                    (r.stage(p), r.living.broken(p))
+                                    (r.stage_at_feet(p, entity.z), r.living.broken(p))
                                 })
                         },
                     );
@@ -4474,7 +4476,7 @@ impl Inner {
                     {
                         let x = (first[0] - f64::from(rx) * f64::from(ROOM_SIZE)) as f32;
                         let y = (first[1] - f64::from(ry) * f64::from(ROOM_SIZE)) as f32;
-                        let level = room.stage([x, y]);
+                        let level = room.stage_at_feet([x, y], first[2] as f32);
                         if let Some(bed) = room
                             .living
                             .support(&room.terrain, x, y)

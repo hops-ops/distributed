@@ -1668,7 +1668,7 @@ stage.onFrame((now, dtMs) => {
 				const patch = chunks.get(entity.zoneId)?.ground;
 				const ground = patch?.waterBed(x, y, z) ?? NaN;
 				if (room !== undefined && patch && Number.isFinite(ground)) {
-					walkerSample = { room, x, y, depth: patch.waterLevel(x, y) - ground, lift: Math.max(0, z - ground) };
+					walkerSample = { room, x, y, depth: patch.waterLevel(x, y, z) - ground, lift: Math.max(0, z - ground) };
 				}
 			}
 			visual.body.material = dead ? mats.dead : mine ? mats.me : mats.other;

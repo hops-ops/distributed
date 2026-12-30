@@ -90,8 +90,9 @@ impl Grid {
         let ground = sample_height(&room.terrain, actor.x, actor.y);
         let sample = WalkerSample {
             position: hydrology::phase(&room.context, actor.x, actor.y).map(|v| v * ROOM_SIZE),
-            depth: room.dry.level(
+            depth: room.dry.level_at_feet(
                 [actor.x, actor.y],
+                actor.z,
                 game_sim::mobpit::drainage::BASIN.level(),
             ) - ground,
             lift: (actor.z - ground).max(0.),

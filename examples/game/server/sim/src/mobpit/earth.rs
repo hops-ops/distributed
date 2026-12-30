@@ -44,6 +44,9 @@ pub struct EarthReport {
 pub struct EarthSurvey {
     pub layer: f32,
     pub layers: Vec<i8>,
+    /// Optional pairs of lower and upper faces of the rock holding up
+    /// water, in layers above the deepest floor. Zeroes mean no shelf.
+    pub shelves: Vec<u8>,
     pub roofs: Vec<RoofTile>,
     /// First roof on the next page, or zero for the last page.
     pub next: u16,
@@ -69,10 +72,10 @@ pub struct SurveyRequest {
 
 // Index and quarter-layer count each fit in two wire bytes. A room
 // with several storeys can exceed the prediction buffer in one go.
-const PAGE: usize = 4608;
+const PAGE: usize = 3328;
 const _: () = {
     assert!(POSTS <= 1 << 14 && POSTS * 5 <= u16::MAX as usize);
-    assert!(24 + POSTS + PAGE * (2 + 4 + 4 + 2) <= distributed_game::prediction::SCRATCH_BYTES);
+    assert!(32 + 3 * POSTS + PAGE * (2 + 4 + 4 + 2) <= distributed_game::prediction::SCRATCH_BYTES);
 };
 
 /// Drainage and roof geometry for clients without the native renderer.
@@ -605,6 +608,11 @@ impl Known {
         EarthSurvey {
             layer: LAYER,
             layers,
+            shelves: if first == 0 {
+                dry.shelf_layers(&bed.heights)
+            } else {
+                Vec::new()
+            },
             roofs,
             next,
         }

@@ -13,7 +13,21 @@ const original = Object.freeze({
 const survey = (count, roofs = []) => ({
 	layer: Math.fround(0.1),
 	layers: original.heights.map((_, i) => i === 12 ? count : 0),
+	shelves: new Uint8Array(),
 	roofs
+});
+
+test('a pond clips against the slab over the tunnel and falls to the floor only after a breach', () => {
+	const cut = survey(-50);
+	const pool = new Map([[12, -0.48]]);
+	cut.shelves = new Uint8Array(2 * cut.layers.length);
+	cut.shelves.set([25, 40], 2 * 12);
+	const intact = excavation(original, cut, pool);
+	assert.equal(intact.bed.heights[12], -5);
+	assert.equal(intact.shore.heights[12], -1);
+	const broken = excavation(original, survey(-50), pool);
+	assert.equal(broken.shore.heights[12], -5);
+	assert.ok(changesWater(intact.shore, broken.shore));
 });
 
 test('a sealed blast and a flooded one have identical rock and different water', () => {
