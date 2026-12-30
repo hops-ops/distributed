@@ -178,10 +178,11 @@ current view.
    when terrain, roofs or rooms change. Use `clear()` when changing worlds.
    Mob Pit samples resident terrain, surviving decks, canopy cover, ruins
    and cave roofs. Changing emitters refresh about ten times per simulation
-   second. Explicit solar, weather and fire edits also relight a paused
-   camera without discarding cached visibility. The cache follows the eye
-   within a bounded distance of the
-   subject, so an elevated orbit can still see the ground around the player.
+   second. Solar, weather and fire edits also relight a paused camera.
+   A paused scrub compares the current headlight beams with the last
+   upload so a departing car takes its light with it. The grid follows
+   the eye within a bounded distance of the subject. An elevated orbit
+   can still see the ground around the player.
 
 Each refresh sends 9,464 bytes of linear RGBA16F. Two filtered texture
 reads and a blend across slices interpolate diffuse energy and visibility.
@@ -198,6 +199,17 @@ changing a lamp's intensity can reuse them. The survey includes two extra
 cells on every side. A nearby room edit invalidates its paths immediately.
 The game keeps the damage state of the visible mesh until the replacement
 is drawn. It rejects the changed region from temporal history on the swap.
+
+In Coppercross, a car outside the view can still illuminate a visible
+wall. Each of the three rays per headlight checks the resident blocks along
+its reach, including the extra clearance around masonry. A room handoff
+changes the relative coordinates of the car and the walls together.
+The same clipped beam reaches the surface, mist and probe passes.
+
+For a cottage, switching off a hearth removes its contribution to the
+indoor light field and the light that escapes through openings. The
+daylight survey and luminous glass remain. A replacement survey after
+damage only includes the fires that are still standing.
 
 Geometry surveys and local light are approximations. The grid stores
 diffuse radiance and sky access. Interpolation can leak across thin walls
@@ -220,7 +232,9 @@ and DOM stay at output resolution.
   camera velocity from depth. Moving opaque depth writers add mesh velocity
   from the current and previous presented poses. Stable node identity matters.
   Replace the root when an entity identity changes. A skiff and its oars
-  share a tracked root separate from the rider.
+  share a tracked root separate from the rider. When a guardian breaks,
+  the stones get their own tracked skeleton. Removing the living actor
+  leaves the stones moving until their separate animation finishes.
 - Use `track_motion_part` for a moving part of an otherwise static indexed
   mesh. Supply its triangle index range and previous world bounds on every
   change. Mob Pit uses this for swinging doors and toppling street fixtures.
@@ -239,8 +253,10 @@ and DOM stay at output resolution.
   surface lies beyond the edited box. Nearer surfaces keep their history.
   Use `reset_temporal` for a discontinuous camera or lighting cut. The
   renderer also detects jumps, projection changes, target changes and
-  failed frames. Keep state
-  changes between submissions separate from the presentation clock.
+  failed frames. Check the final settings for the draw. Mob Pit restarts
+  sampling after a change to the shadow maps or a light cap that can
+  affect the view. Reapplying a cap or overriding it again before the
+  next draw can leave the visible settings unchanged.
 - `set_motion_debug(true)` displays velocity. `temporal_stats()` reports
   the resolution, resets, pose matches, geometry and submission counts.
   For a screenshot, use `read_presented` on the retained image. A readback

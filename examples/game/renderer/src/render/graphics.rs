@@ -2,7 +2,7 @@
 //! and room origin drive geometry, clustered lights, probes and history.
 use super::*;
 use distributed_game_three::{
-    cluster::{LocalLight, Shape},
+    cluster::{LocalLight, Shape, MAX_LIGHTS},
     film::{Atmosphere, Film, Inspection, Pass},
     render::{
         probes::{Access, Emitter, Field},
@@ -15,10 +15,33 @@ const BOUNCE: u8 = 1;
 const GLOSS: u8 = 2;
 const SHAFTS: u8 = 4;
 
+// A static surface can keep the same depth, normal and position while
+// adaptation replaces its light list or shadow footprint. Check what
+// actually reaches the draw, after per-frame and per-view overrides.
+struct DirectLighting {
+    budget: usize,
+    active: usize,
+    detail: bool,
+    hearths_lit: bool,
+    map_size: Option<u32>,
+}
+
+impl DirectLighting {
+    fn changed(&self, old: &Self) -> bool {
+        let capped = self.active.max(old.active) >= self.budget.min(old.budget);
+        self.detail != old.detail
+            || self.hearths_lit != old.hearths_lit
+            || self.map_size != old.map_size
+            || (self.budget != old.budget && capped)
+    }
+}
+
 pub(super) struct Graphics {
     control: Controller,
+    direct: Option<DirectLighting>,
     probes: Option<Field>,
     refresh_at: f32,
+    probe_beams: Vec<Lamp>,
     origin: Vector3,
     eye: Option<Vector3>,
     effects: u8,
@@ -42,9 +65,11 @@ impl Graphics {
         let ceiling = quality.map_or(Tier::High, Tier::from_index);
         Self {
             control: limits(ceiling, habitats, habitats && quality.is_some()),
+            direct: None,
             fallback: None,
             probes: (habitats && quality.is_some()).then(Field::default),
             refresh_at: 0.,
+            probe_beams: Vec::new(),
             origin: Vector3::ZERO,
             eye: None,
             effects: ALL,
@@ -169,6 +194,27 @@ impl Graphics {
     }
 
     pub fn update(&mut self, gpu: &mut GpuApp, scene: ProbeScene<'_>) {
+        if gpu.temporal_stats().mode != TemporalMode::Off {
+            let env = scene.env;
+            let direct = DirectLighting {
+                budget: match env.local.budget {
+                    0 => MAX_LIGHTS,
+                    limit => limit.min(MAX_LIGHTS),
+                },
+                active: env.local.active(),
+                hearths_lit: env.fire.source.state.lit,
+                detail: env.shade.as_ref().is_some_and(|shade| shade.enabled(gpu)),
+                map_size: gpu
+                    .scene()
+                    .get(gpu.sun_node())
+                    .ok()
+                    .and_then(|sun| sun.shadow.map_size),
+            };
+            if self.direct.as_ref().is_some_and(|old| direct.changed(old)) {
+                gpu.reset_temporal();
+            }
+            self.direct = Some(direct);
+        }
         let Some(field) = &mut self.probes else {
             return;
         };
@@ -180,6 +226,7 @@ impl Graphics {
             focus,
             origin,
             beams,
+            paused,
         } = scene;
         let above = !env.below && env.camera_water_depth(eye) <= 0.;
         let rain = env.air.rain;
@@ -214,8 +261,11 @@ impl Graphics {
         let extent = Vector3::new(9., 3., 9.);
         let center = origin + subject + (eye - subject).clamp(-extent, extent);
         // Refresh dynamic irradiance at most ten times per simulation second.
-        // Cuts, handoffs and explicit edits can also refresh on a paused frame.
+        // A paused replay can still move or remove an occupied car.
+        // Compare its clipped beams to the last upload, leaving animation
+        // and identical paused redraws on the ordinary refresh schedule.
         if self.origin == origin
+            && (!paused || self.probe_beams == beams)
             && env.time < self.refresh_at
             && env.time >= self.refresh_at - 0.11
             && self
@@ -265,6 +315,7 @@ impl Graphics {
             },
         ) {
             gpu.upload_probes(field, origin.to_array());
+            beams.clone_into(&mut self.probe_beams);
             self.uploads = self.uploads.saturating_add(1);
             self.eye = Some(center);
             self.origin = origin;
@@ -281,6 +332,7 @@ pub(super) struct ProbeScene<'a> {
     pub subject: Vector3,
     pub origin: Vector3,
     pub beams: &'a [Lamp],
+    pub paused: bool,
 }
 
 impl Inner {

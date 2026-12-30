@@ -92,7 +92,7 @@ const CARD: f32 = 1000.;
 pub(super) const FAR: f32 = 50.;
 
 /// What shines into a street in the evening: a lamp, or a window of a lit room.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) struct Lamp {
     pub at: Point,

@@ -34,6 +34,10 @@ impl Shade {
         Ok(Self(node))
     }
 
+    pub fn enabled(&self, gpu: &GpuApp) -> bool {
+        gpu.scene().get(self.0).is_ok_and(|light| light.cast_shadow)
+    }
+
     pub fn set_enabled(&self, gpu: &mut GpuApp, enabled: bool) -> Result<(), String> {
         let light = gpu.scene_mut().get_mut(self.0).map_err(|e| e.to_string())?;
         light.cast_shadow = enabled;

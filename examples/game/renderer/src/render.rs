@@ -5519,6 +5519,7 @@ impl Inner {
                     subject: self.follow,
                     origin: world_origin,
                     beams,
+                    paused: dt_ms <= 0.,
                 },
             );
             env.magma.advance(

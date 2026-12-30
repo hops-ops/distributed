@@ -236,6 +236,34 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 			r.render(0);
 			await device.queue.onSubmittedWorkDone();
 			const resumed = [...r.filmStats()];
+			// Hold the lens, sun, scene size and film tier fixed. A lighting
+			// change still affects pixels whose motion and depth are unchanged.
+			const direct = [];
+			const before = r.temporalStats()[6];
+			const present = async () => {
+				r.render(0);
+				await device.queue.onSubmittedWorkDone();
+				direct.push([r.temporalStats()[6] - before, r.localLightStats()[1]]);
+			};
+			r.setFrameBudgets(2, 0, 2, 2);
+			await present();
+			r.setLightBudget(64);
+			await present();
+			r.setLightBudget(17);
+			await present();
+			r.setDetailShadows(false);
+			await present();
+			// A tier restoration and the live shadow override can both run
+			// before a draw. No reset for a transient close map or light cap.
+			r.setFrameBudgets(2, 0, 2, 2);
+			r.setLightBudget(17);
+			r.setDetailShadows(false);
+			await present();
+			r.setFrameBudgets(2, 0, 0, 2);
+			r.setLightBudget(17);
+			await present();
+			r.setFrameBudgets(2, 2, 2, 2);
+			await present();
 			// At noon the town no longer submits window lights. Even on
 			// a device without timestamp queries, reduce a budget that
 			// actually affects this view and retain the cap for night.
@@ -250,7 +278,7 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 			await device.queue.onSubmittedWorkDone();
 			const noon = [...r.filmStats().slice(0, 4)];
 			return { startup, views, back, bypass, levels, first, inspection, small, restored, errors, retiredAtRaw,
-				lowShadows, moreTargets, freedStill, resets, transitions, resized, adaptive, resumed, lights, noon };
+				lowShadows, moreTargets, freedStill, resets, transitions, resized, adaptive, resumed, direct, lights, noon };
 		} finally {
 			GPUCommandEncoder.prototype.beginRenderPass = open;
 			GPUDevice.prototype.createTexture = createTexture;
@@ -276,6 +304,10 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 	assert.equal(result.inspection.temporal[5], first.temporal[5]);
 	assert.ok(views[2].fullscreen > 0);
 	assert.equal(result.inspection.fullscreen, views[2].fullscreen, 'no motion overlay on normals');
+	assert.deepEqual(result.direct.map(([resets]) => resets), [1, 1, 2, 3, 3, 4, 5],
+		'reject stale lighting once per change in the presented light cap or shadow maps');
+	assert.deepEqual(result.direct.slice(0, 6).map(([, count]) => count), [64, 64, 17, 17, 17, 17]);
+	assert.ok(result.direct.at(-1)[1] > 64);
 	assert.deepEqual(result.adaptive, [
 		[1, 1, 2, 2, 2, 7], [1, 1, 2, 2, 1, 5], [1, 1, 2, 1, 1, 5], [1, 1, 1, 1, 1, 5]
 	]);
@@ -375,7 +407,25 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 			const door = remove(20, 2016 + 2 * 2);
 			door.city[128] = 3 << 2;
 			r.observePieces(JSON.stringify([door]));
-			return { dry, inspection, night, noon, back, frames, door: await draw(0) };
+			const swung = await draw(0);
+			// Scrub an occupied car into and out of a paused view. Direct
+			// headlamps and their diffuse spill must disappear together.
+			const car = { k: 'remote', kind: 'player', rx: 20, ry: -60,
+				x: 10, y: 0, z: 0, hp: 100, drive: 121, travel: 5 };
+			const parked = await draw(0);
+			const beams = [];
+			for (const actors of [[car], [], []]) {
+				r.sync(JSON.stringify(actors), 0);
+				const state = await draw(0);
+				beams.push([state.probes - parked.probes, r.localLightStats()[0]]);
+			}
+			const fire = [];
+			const baseline = r.temporalStats()[6];
+			for (const lit of [true, false, false, true]) {
+				if (!r.setFire('brazier', 'auto', lit)) throw Error('fire preset unavailable');
+				fire.push((await draw(0)).resets - baseline);
+			}
+			return { dry, inspection, night, noon, back, frames, door: swung, beams, fire };
 		} finally {
 			r.free();
 			device.destroy();
@@ -397,6 +447,10 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 	assert.deepEqual(result.frames.map(f => f.probes - before.probes), [0, 1, 2, 2]);
 	assert.ok(hall.rebuilt > 0 && east.rebuilt > 0);
 	assert.equal(result.door.probes, settled.probes, 'an articulated door change needs no survey');
+	assert.deepEqual(result.beams.map(([updates]) => updates), [1, 2, 2],
+		'paused headlights refresh the field only when they change');
+	assert.equal(result.beams[0][1] - result.beams[1][1], 2, 'both headlamps leave the direct list');
+	assert.deepEqual(result.fire, [0, 1, 1, 2], 'discard earlier illumination only on a hearth switch');
 	assert.equal(settled.resets, before.resets, 'local changes retain the rest of the view');
 });
 
