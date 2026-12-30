@@ -397,12 +397,19 @@ impl Temporal {
             up: from_three(world.y_axis.truncate().normalize()),
             fov: camera.fov,
         };
+        // Quality changes can exchange raw, contact-shaded and fully lit
+        // sources without changing dimensions. TAAU otherwise retains the
+        // old illumination. Restart the resolve and pose tables together.
+        let new_depth = self.input.depth_texture() != depth.depth_texture();
+        if new_depth || self.input.texture != radiance.texture {
+            self.history.invalidate();
+        }
         let restart = self.history.restart(view, output);
         if restart {
             self.aa.reset();
         }
         let device = &renderer.device;
-        if self.input.depth_texture() != depth.depth_texture() {
+        if new_depth {
             self.input
                 .set_size(device, depth.width, depth.height)
                 .map_err(error)?;
