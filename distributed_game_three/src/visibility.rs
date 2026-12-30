@@ -6,9 +6,11 @@
 //! supplies two watertight index lists for terrain. Keep the coarse vertices
 //! resident and submit requests for the extra vertices to [`PageTable`].
 
+mod forecast;
 mod grid;
 mod pages;
 
+pub use forecast::Forecast;
 pub use grid::GridMeshlet;
 pub use pages::{PageRequest, PageTable, UploadStats};
 
@@ -176,10 +178,24 @@ impl Hierarchy {
     /// with one index buffer can skip both ends without changing draw order.
     #[must_use]
     pub fn span(&self, visible: impl Fn(Bounds) -> bool) -> Range<usize> {
-        let Some(first) = self.edge(0, &visible, false) else {
+        // Nearby strips often touch both ends. Preserve the two-test
+        // fast path without descending either side of the hierarchy.
+        let Some(&head) = self.leaves.first() else {
             return 0..0;
         };
-        first..self.edge(0, &visible, true).unwrap_or(first) + 1
+        let first = if visible(head) {
+            0
+        } else if let Some(first) = self.edge(0, &visible, false) {
+            first
+        } else {
+            return 0..0;
+        };
+        let last = self.leaves.len() - 1;
+        if first == last || visible(self.leaves[last]) {
+            first..self.leaves.len()
+        } else {
+            first..self.edge(0, &visible, true).unwrap_or(first) + 1
+        }
     }
 
     /// Whether any leaf intersects the query.

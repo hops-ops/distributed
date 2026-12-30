@@ -55,6 +55,28 @@ impl PageTable {
         }
     }
 
+    /// Apply a different residency budget without flushing the retained
+    /// prefix. On a downgrade, any page beyond the new end will use its
+    /// base until it wins a surviving slot. Keep the backing GPU allocation
+    /// large enough for the highest budget.
+    pub fn set_memory_limit(&mut self, bytes: usize) {
+        let count = bytes
+            .checked_div(self.bytes)
+            .unwrap_or_default()
+            .min(self.pages.len());
+        if count < self.slots.len() {
+            for page in self.slots.drain(count..).flatten() {
+                self.pages[page] = None;
+                self.resident -= 1;
+            }
+            if self.cursor >= count {
+                self.cursor = 0;
+            }
+        } else {
+            self.slots.resize(count, None);
+        }
+    }
+
     /// Resident slot index. Missing and out-of-version IDs select the base.
     #[must_use]
     pub fn slot(&self, page: usize) -> Option<usize> {
@@ -207,6 +229,26 @@ mod tests {
             .prepare(&mut [request(1, 2.)], 8, &mut upload)
             .unwrap();
         assert_eq!(table.slot(1), Some(0));
+    }
+
+    #[test]
+    fn a_budget_change_only_reuploads_evicted_slots() {
+        let mut table = PageTable::new(3, 8, 24);
+        let mut demand = [request(0, 3.), request(1, 2.), request(2, 1.)];
+        for (bytes, uploads, resident) in [(24, 3, 3), (9, 0, 1), (16, 1, 2), (0, 0, 0), (32, 3, 3)]
+        {
+            table.set_memory_limit(bytes);
+            let stats = table
+                .prepare(&mut demand, 24, |slot, _| {
+                    assert!(slot < bytes / 8);
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
+            assert_eq!((stats.pages, stats.resident), (uploads, resident));
+            for i in 0..3 {
+                assert_eq!(table.slot(i), (i < resident).then_some(i));
+            }
+        }
     }
 
     #[test]

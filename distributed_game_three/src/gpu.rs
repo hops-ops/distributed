@@ -45,6 +45,7 @@ impl PassLabels {
         }
     }
 }
+pub mod visibility;
 
 /// GPU / scene failure as a string the page can show.
 #[derive(Debug, Clone, PartialEq, Eq)]
