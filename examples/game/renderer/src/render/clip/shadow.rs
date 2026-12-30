@@ -5,6 +5,18 @@ use distributed_game_three::three_rs_wasm::math::Vector3;
 #[cfg(not(target_arch = "wasm32"))]
 use glam::DVec3 as Vector3;
 
+use std::ops::Range;
+
+pub(super) fn submission(visible: Range<usize>, lit: Range<usize>) -> Range<usize> {
+    if visible.is_empty() {
+        lit
+    } else if lit.is_empty() {
+        visible
+    } else {
+        visible.start.min(lit.start)..visible.end.max(lit.end)
+    }
+}
+
 pub struct Sun {
     target: Vector3,
     across: [Vector3; 2],
@@ -66,6 +78,20 @@ impl Sun {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometry_covers_camera_and_offscreen_casters_even_when_they_are_disjoint() {
+        for (visible, lit, sent) in [
+            (0..0, 0..0, 0..0),
+            (15..90, 0..0, 15..90),
+            (0..0, 15..90, 15..90),
+            (15..90, 30..60, 15..90),
+            (45..90, 15..60, 15..90),
+            (15..30, 60..90, 15..90),
+        ] {
+            assert_eq!(submission(visible, lit), sent);
+        }
+    }
 
     #[test]
     fn offscreen_casters_can_reach_the_camera_only_along_the_light_ray() {

@@ -8,6 +8,9 @@ use super::*;
 const EXTENT: f64 = 10.;
 const AHEAD: f64 = 7.;
 pub(super) const TEXELS: u32 = 2048;
+/// Maximum offset from the eye on either light-space axis, including
+/// the snap to the nearest shadow texel in `follow`.
+pub(super) const REACH: f64 = AHEAD + EXTENT + EXTENT / TEXELS as f64;
 
 /// A light without light: only its shadow counts.
 pub(super) struct Shade(Object3D);

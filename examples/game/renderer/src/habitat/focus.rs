@@ -33,6 +33,52 @@ pub(crate) const PAGE: usize = ROOTS / 8;
 pub(crate) const BYTES: usize = PAGE * (SIDE * SIDE) as usize;
 const _: () = assert!(BYTES * 8 * 4 * 8 < 1 << 24);
 
+// A 16×16 Hilbert curve keeps consecutive plants close on both axes.
+// The camera can then trim much of the cover at each end of one draw.
+fn cell_order(at: [f32; 2]) -> u8 {
+    use game_sim::arena::HALF;
+    let [mut x, mut z] = at.map(|p| (((p + HALF) * (8. / HALF)) as u8).min(15));
+    let mut order = 0;
+    for bit in (0..4).rev() {
+        let (a, b) = ((x >> bit) & 1, (z >> bit) & 1);
+        order = order * 4 + ((3 * a) ^ b);
+        if b == 0 {
+            if a == 1 {
+                x = 15 - x;
+                z = 15 - z;
+            }
+            std::mem::swap(&mut x, &mut z);
+        }
+    }
+    order
+}
+
+/// Order the index spans by the sites of complete plants, retaining all
+/// vertex numbers, including those that seed procedural leaf patterns.
+/// The author emits a contiguous, independent run of faces for each root.
+pub(crate) fn spatial_faces(
+    indices: Vec<u32>,
+    sites: impl Iterator<Item = (usize, [f32; 2])>,
+) -> Vec<u32> {
+    let mut ranges = Vec::with_capacity(sites.size_hint().0);
+    let mut cursor = 0;
+    for (end, at) in sites {
+        let start = cursor;
+        cursor += indices[start..].partition_point(|&i| (i as usize) < end);
+        if !cursor.is_multiple_of(3) {
+            return indices;
+        }
+        ranges.push((cell_order(at), start, cursor));
+    }
+    ranges.sort_unstable();
+    let mut ordered = Vec::with_capacity(indices.len());
+    for (_, first, end) in ranges {
+        ordered.extend_from_slice(&indices[first..end]);
+    }
+    ordered.extend_from_slice(&indices[cursor..]);
+    ordered
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Catalogue {
     slot: usize,
@@ -185,6 +231,21 @@ impl Catalogue {
         self.spans.get(i).map_or(0, |&(_, id)| id)
     }
 
+    /// Reorder complete opaque plants after computing normals. The vertex
+    /// numbers, edit bits, wind coefficients and close-up tags stay intact.
+    /// Untagged additions such as climbers keep their original suffix.
+    pub fn ordered_faces(&self, indices: Vec<u32>) -> Vec<u32> {
+        if self.spans.len() < 64 {
+            return indices;
+        }
+        let mut anchors = self.anchors.iter();
+        let sites = self.spans.iter().map_while(|&(end, id)| {
+            let &(at, _) = anchors.find(|&&(_, tag)| tag == id)?;
+            Some((end, at))
+        });
+        spatial_faces(indices, sites)
+    }
+
     /// The low three bits select one of eight tissue maps. The higher bits
     /// tag the entire plant. Both values are exactly representable in f32.
     pub fn tags<'a>(&'a self, maps: &'a [PlantTexture]) -> impl Iterator<Item = u32> + 'a {
@@ -294,6 +355,51 @@ mod tests {
             player: [x, 0.8, y],
             heading: None,
         }
+    }
+
+    #[test]
+    fn consecutive_cover_cells_share_a_boundary() {
+        use game_sim::arena::HALF;
+        let center = |x: i32| (x as f32 + 0.5) * HALF / 8. - HALF;
+        let mut cells = [(0i32, 0i32); 256];
+        for x in 0..16 {
+            for z in 0..16 {
+                let index = cell_order([center(x), center(z)]);
+                cells[usize::from(index)] = (x, z);
+            }
+        }
+        for &[(x, z), (u, v)] in cells.array_windows() {
+            assert_eq!(x.abs_diff(u) + z.abs_diff(v), 1);
+        }
+    }
+
+    #[test]
+    fn spatial_order_keeps_each_root_intact_and_untagged_additions_last() {
+        let ctx = PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 2,
+            y: -7,
+        };
+        let roots = plants(&ctx, &pit_room(&ctx), &terrain(&ctx));
+        let (mut mesh, catalogue) = grow_cover(&roots, Detail::Mid, &ctx);
+        let end = catalogue.end as u32;
+        let extra = [end, end + 1, end + 2];
+        mesh.indices.extend(extra);
+        let ordered = catalogue.ordered_faces(mesh.indices.clone());
+        assert_ne!(ordered, mesh.indices);
+        assert!(ordered.ends_with(&extra));
+        let by_root = |indices: &[u32]| {
+            let mut result = std::collections::BTreeMap::<u32, Vec<u32>>::new();
+            let (faces, tail) = indices.as_chunks::<3>();
+            assert!(tail.is_empty());
+            for face in faces {
+                let id = catalogue.id_at(face[0] as usize);
+                assert!(face.iter().all(|&i| catalogue.id_at(i as usize) == id));
+                result.entry(id).or_default().extend_from_slice(face);
+            }
+            result
+        };
+        assert_eq!(by_root(&ordered), by_root(&mesh.indices));
     }
 
     #[test]

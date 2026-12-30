@@ -5620,10 +5620,12 @@ impl Inner {
                     .structure
                     .iter()
                     .flat_map(|m| m.surfaces())
-                    .chain(room.tree_cover.iter().map(|trees| &trees.surface))
                     .chain(room.ruin.iter().flat_map(ruin::Ruin::surfaces))
                 {
                     surface.shadow(&mut self.gpu, &sun, root)?;
+                }
+                if let Some(trees) = &room.tree_cover {
+                    trees.surface.canopy_shadow(&mut self.gpu, &sun, root)?;
                 }
                 for surface in room.ruin.iter().flat_map(ruin::Ruin::surfaces) {
                     surface.arrange(&mut self.gpu, &holes, root, [&env.solid, &env.stones[0]])?;

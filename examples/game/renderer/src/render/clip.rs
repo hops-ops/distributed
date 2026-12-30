@@ -26,12 +26,19 @@ impl View {
         let NodeKind::Light(Light::Directional { target, .. }) = &node.kind else {
             return Err("expected the directional sun".into());
         };
+        // At a long orbit the eye's high-resolution map can extend
+        // outside the main one. Keep potential casters for both maps.
+        // Each light then tests the individual mesh spheres itself.
+        let extent = node
+            .shadow
+            .extent
+            .max(self.eye.distance(*target) + shade::REACH);
         Ok(Sun::new(
             self.frustum.planes.map(|p| (p.normal, p.constant)),
             node.position,
             *target,
             node.up,
-            node.shadow.extent,
+            extent,
         ))
     }
 
@@ -96,9 +103,7 @@ impl Surface {
     }
 
     pub fn canopy(node: Object3D, geometry: &BufferGeometry) -> Self {
-        // canopy.wgsl caps leverage at 1.25, gust at 1.13 and flutter
-        // at .175. The bend uniform approaches .76 at extreme winds.
-        Self::padded(node, geometry, Vector3::new(1.5, 0.33, 1.5), None)
+        Self::padded(node, geometry, tree_cover::SWAY, None)
     }
 
     pub fn water(node: Object3D, geometry: &BufferGeometry, waves: f64) -> Self {
@@ -264,6 +269,46 @@ impl Surface {
             .get_mut(self.node)
             .map_err(|e| e.to_string())?
             .cast_shadow = casts;
+        Ok(())
+    }
+
+    /// The camera respects the node range in addition to the geometry
+    /// range. The shadow passes use the geometry range alone. Trim both
+    /// maps to the smallest run covering all possible casters and every
+    /// camera strip, without extra draws or an index buffer upload.
+    pub fn canopy_shadow(&self, gpu: &mut GpuApp, sun: &Sun, root: Vector3) -> Result<(), String> {
+        let casters = self.strips.span(|b| {
+            sun.reaches_view(
+                root + Vector3::from_array(b.min),
+                root + Vector3::from_array(b.max),
+            )
+        });
+        let draw = gpu
+            .scene_mut()
+            .get_mut(self.node)
+            .map_err(|e| e.to_string())?;
+        draw.cast_shadow = !casters.is_empty();
+        let camera = draw.draw_range.unwrap_or_default();
+        let visible = camera.start
+            ..self
+                .count
+                .min(camera.start + camera.count.unwrap_or(self.count));
+        let lit = casters.start * STRIP..self.count.min(casters.end * STRIP);
+        let span = shadow::submission(visible, lit);
+        if span.is_empty() {
+            // Neither pass will touch this geometry. Moving its Arc while
+            // it is offscreen would orphan its GPU buffers in the cache.
+            return Ok(());
+        }
+        if let NodeKind::Mesh(mesh) = &mut draw.kind {
+            let range = DrawRange {
+                start: span.start,
+                count: Some(span.len()),
+            };
+            if mesh.geometry.draw_range != range {
+                Arc::make_mut(&mut mesh.geometry).draw_range = range;
+            }
+        }
         Ok(())
     }
 
