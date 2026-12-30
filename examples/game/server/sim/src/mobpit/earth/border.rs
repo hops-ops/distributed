@@ -6,7 +6,7 @@
 use super::*;
 
 const WIDTH: usize = (2. * PASSAGE / TERRAIN_CELL) as usize + 1;
-const LENGTH: usize = SIDE - 2 * WIDTH;
+pub(super) const LENGTH: usize = SIDE - 2 * WIDTH;
 const COUNT: usize = LENGTH * WIDTH;
 pub(super) const WET: u8 = 0x40;
 

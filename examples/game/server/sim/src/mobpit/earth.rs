@@ -41,20 +41,25 @@ pub struct EarthSurvey {
     pub roofs: Vec<RoofTile>,
 }
 
-/// A solid interval over the quad starting at `post`. Millimetres keep
-/// both faces within half a millimetre of the authoritative collider.
+/// A solid interval over the quad starting at `post`. Both faces are
+/// the collider's exact heights in metres, even on high mountain roads.
 #[derive(Clone, Debug, PartialEq, GameRecord)]
 pub struct RoofTile {
     pub post: u16,
-    pub base_mm: i16,
-    pub top_mm: i16,
+    pub base: f32,
+    pub top: f32,
     /// The four corners' mean cut depth in quarter layers. Zero retains
     /// the original topsoil, even when the tunnel below is deep.
     pub quarters: u8,
 }
 
-// Even a roof over every quad fits the shared Wasm return buffer.
-const _: () = assert!(16 + POSTS * 8 <= distributed_game::prediction::SCRATCH_BYTES);
+// Only interior posts can hold caps. Each axis gains one quad where
+// they meet the bank. Post indices use at most two varuint bytes.
+const _: () = {
+    const QUADS: usize = (border::LENGTH + 1) * (border::LENGTH + 1);
+    assert!(POSTS <= 1 << 14);
+    assert!(16 + POSTS + QUADS * (2 + 4 + 4 + 1) <= distributed_game::prediction::SCRATCH_BYTES);
+};
 
 /// Drainage and roof geometry for clients without the native renderer.
 /// Reuse the simulation's decoder and supports instead of interpreting
@@ -649,12 +654,11 @@ impl Known {
             .collect();
         let mut roofs = Vec::new();
         if cuts.has_gallery() {
-            let mm = |z: f32| (z * 1000.).round() as i16;
             for roof in cuts.roofs(&bed.heights) {
                 roofs.push(RoofTile {
                     post: roof.post as u16,
-                    base_mm: mm(roof.base),
-                    top_mm: mm(roof.top),
+                    base: roof.base,
+                    top: roof.top,
                     quarters: (roof.depth * (4. / LAYER)).round() as u8,
                 });
             }

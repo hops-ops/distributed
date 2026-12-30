@@ -264,8 +264,8 @@ mod tests {
         assert_eq!(roofs.len(), quarry.roofs.len());
         for (tile, roof) in quarry.roofs.iter().zip(roofs) {
             assert_eq!(usize::from(tile.post), roof.post);
-            assert!((f32::from(tile.base_mm) * 0.001 - roof.base).abs() < 0.00051);
-            assert!((f32::from(tile.top_mm) * 0.001 - roof.top).abs() < 0.00051);
+            assert_eq!(tile.base, roof.base);
+            assert_eq!(tile.top, roof.top);
         }
         assert!(quarry.layers.iter().any(|&v| v < -25));
         for (i, &count) in quarry.layers.iter().enumerate() {

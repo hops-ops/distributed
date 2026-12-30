@@ -67,7 +67,7 @@ test('splitting a bank changes no triangle and leaves the source grid intact', (
 });
 
 test('the gallery shell closes every outer face and removes only shared vertical intervals', () => {
-	const left = { post: 6, baseMm: -700, topMm: 0, quarters: 4 };
+	const left = { post: 6, base: -0.7, top: 0, quarters: 4 };
 	const right = { ...left, post: 7 };
 	const shell = roofs => roofGeometry(excavation(original, survey(-28, roofs)), visibleTerrain(original));
 	const one = shell([left]);
@@ -81,9 +81,9 @@ test('the gallery shell closes every outer face and removes only shared vertical
 	}
 	for (const [neighbor, quads] of [
 		[right, 10],
-		[{ ...right, baseMm: -600 }, 11],
-		[{ ...right, baseMm: -600, topMm: -100 }, 12],
-		[{ ...right, baseMm: -1500, topMm: -800 }, 12]
+		[{ ...right, base: -0.6 }, 11],
+		[{ ...right, base: -0.6, top: -0.1 }, 12],
+		[{ ...right, base: -1.5, top: -0.8 }, 12]
 	]) {
 		const mesh = shell([left, neighbor]);
 		assert.equal(mesh.indices.length, quads * 6);
@@ -94,7 +94,7 @@ test('the gallery shell closes every outer face and removes only shared vertical
 });
 
 test('a roof with intact topsoil keeps the seeded UVs and pigment sources above the tunnel', () => {
-	const top = { post: 6, baseMm: -700, topMm: 0, quarters: 0 };
+	const top = { post: 6, base: -0.7, top: 0, quarters: 0 };
 	const slab = excavation(original, survey(-28, [top]));
 	const surface = visibleTerrain(slab.bed);
 	const shell = roofGeometry(slab, surface);

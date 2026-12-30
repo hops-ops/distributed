@@ -41,7 +41,7 @@ export function roofGeometry({ bed, tiles, layer }: ReturnType<typeof excavation
 	};
 	for (const [k, tile] of tiles) {
 		const x = bed.minX + k % nx * cell, y = bed.minY + Math.floor(k / nx) * cell;
-		const lo = tile.baseMm / 1000, hi = tile.topMm / 1000;
+		const lo = tile.base, hi = tile.top;
 		const depth = tile.quarters * layer / 4;
 		if (depth === 0) {
 			// The road is still there. Copy the four original terrain UVs
@@ -67,8 +67,8 @@ export function roofGeometry({ bed, tiles, layer }: ReturnType<typeof excavation
 			const other = tiles.get(k + dx + dy * nx);
 			if (!other) edge(lo, hi);
 			else {
-				edge(lo, Math.min(hi, other.baseMm / 1000));
-				edge(Math.max(lo, other.topMm / 1000), hi);
+				edge(lo, Math.min(hi, other.base));
+				edge(Math.max(lo, other.top), hi);
 			}
 		}
 	}
@@ -109,7 +109,7 @@ function sameSurface(a: EarthSurvey, b: EarthSurvey): boolean {
 	return a.layer === b.layer && a.layers.length === b.layers.length && a.roofs.length === b.roofs.length &&
 		a.layers.every((d, i) => d === b.layers[i]) && a.roofs.every((r, i) => {
 			const t = b.roofs[i]!;
-			return r.post === t.post && r.baseMm === t.baseMm && r.topMm === t.topMm && r.quarters === t.quarters;
+			return r.post === t.post && r.base === t.base && r.top === t.top && r.quarters === t.quarters;
 		});
 }
 
@@ -249,7 +249,7 @@ export class FallbackGround {
 	/** Suppress splash effects on a sealed bed or on the road above it. */
 	waterBed(x: number, y: number, feet: number) {
 		const tile = this.#tile(x, y);
-		if (tile && feet > tile.baseMm / 1000) return tile.topMm / 1000;
+		if (tile && feet > tile.base) return tile.top;
 		return surveyPoint(this.#slab.shore, x, y)?.height ?? NaN;
 	}
 
@@ -262,7 +262,7 @@ export class FallbackGround {
 
 	blocked(x: number, y: number, z: number, radius: number) {
 		const tile = this.#tile(x, y);
-		return (tile && z + radius > tile.baseMm / 1000 && z - radius < tile.topMm / 1000) ||
+		return (tile && z + radius > tile.base && z - radius < tile.top) ||
 			z - radius < (surveyPoint(this.bed, x, y)?.height ?? -Infinity);
 	}
 
@@ -274,7 +274,7 @@ export class FallbackGround {
 		layers.forEach((d, i) => { if (d) earth.push([i, Math.fround(layer * d)]); });
 		return {
 			x: this.#room[0], y: this.#room[1], earth,
-			roofs: roofs.map(tile => [tile.post, tile.baseMm / 1000, tile.topMm / 1000]),
+			roofs: roofs.map(tile => [tile.post, tile.base, tile.top]),
 			levels: Array(4).fill(PIT_WORLD.waterLevel), ice: '0'.repeat(64)
 		};
 	}

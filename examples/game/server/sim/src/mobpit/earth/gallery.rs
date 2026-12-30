@@ -552,6 +552,39 @@ mod tests {
         seed: DEFAULT_SEED,
     };
 
+    #[test]
+    fn the_largest_mountain_roof_round_trips_through_the_prediction_buffer() {
+        use distributed_game::protocol::wire::{Reader, Writer};
+        use distributed_game::Wire;
+
+        // Exercise even a dense save, before unsupported spans settle.
+        let mut bed = terrain(&ROAD);
+        bed.heights.fill(41.5);
+        let mut cuts = Excavation::default();
+        cuts.empty.resize(POSTS, 0);
+        for i in (0..POSTS).filter(|&i| !apron(i)) {
+            cuts.empty[i] = LAYERS;
+            cuts.gallery.0.insert(i as u16, Cap { top: 0, bottom: 5 });
+        }
+        let survey = Known {
+            ctx: ROAD,
+            cuts: Excavation::unpack(&cuts.pack()).unwrap(),
+            original: bed.into(),
+            ..Default::default()
+        }
+        .survey();
+        assert_eq!(survey.roofs.len(), (border::LENGTH + 1).pow(2));
+        assert!(survey.roofs.iter().all(|r| r.base == 41. && r.top == 41.5));
+        let mut writer = Writer::new();
+        survey.encode(&mut writer);
+        assert!(writer.len() <= distributed_game::prediction::SCRATCH_BYTES);
+        let bytes = writer.into_bytes();
+        assert_eq!(
+            EarthSurvey::decode(&mut Reader::new(&bytes)).unwrap(),
+            survey
+        );
+    }
+
     fn drill(room: &mut RoomMovement, [x, y]: [f32; 2], dir: [f32; 3], aimed: bool) {
         let z = ground(room.ground(), x, y).0;
         let bore = room
