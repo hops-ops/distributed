@@ -68,7 +68,8 @@ export const fabric = `
 		float along = dot(q - from, axis);
 		vec3 radius = q - from - along * axis;
 		along += fore ? distance(shoulder, elbow) : 0.;
-		if (length(radius) > .095 || along < -.14)
+		bool trunk = along < 0. && abs(p.z - shoulder.z) > .03;
+		if (length(radius) > .095 || along < -.14 || trunk)
 			return vec2(atan(p.x, .02 - p.z) / 6.2831853 + .5, .55 * clamp((p.y - .95) / .75, 0., 1.));
 		vec3 outward = normalize(cross(vec3(0., 0., 1.), axis));
 		float turn = atan(dot(radius, cross(axis, outward)), dot(radius, outward)) / 6.2831853 + .5;

@@ -23,7 +23,11 @@ fn vesper_fabric(s:VertexOut)->vec3<f32> {
     let radius=q-origin-along*axis;
     along+=select(0.,distance(shoulder,elbow),fore);
     var uv=vec2(atan2(p.x,.02-p.z)/6.2831853+.5,.55*clamp((p.y-.95)/.75,0.,1.));
-    if length(radius)<=.095 && along>=-.14 {
+    // Inside the armhole only the top of the shoulder is the sleeve's. The
+    // chest and the shoulder blades beside it lie at another depth on each
+    // model, and one photograph has to fit both.
+    let trunk=along<0. && abs(p.z-shoulder.z)>.03;
+    if length(radius)<=.095 && along>=-.14 && !trunk {
         let outward=normalize(cross(vec3(0.,0.,1.),axis));
         let turn=atan2(dot(radius,cross(axis,outward)),dot(radius,outward))/6.2831853+.5;
         uv=vec2(select(0.,.5,p.x<0.)+.5*turn,.55+.45*clamp((along+.14)/.72,0.,1.));

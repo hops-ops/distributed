@@ -121,6 +121,10 @@ elbow to wrist and opens under the arm. [`capture.mjs`](capture.mjs) and the
 [cloth shader](../src/render/avatar/cloth.wgsl) hold the same few lines, and
 a change to one is a change to the other.
 
+Both models' denim jackets are cut from one pattern and lie on that chart at
+nearly the same places, so one photograph fits both, seams included. Lyra's
+set is a link to Kael's, and the bundle's long window stores the picture once.
+
 A set is made like a skin set, from a shoot whose `wear` lists the outfit in
 frame, the garment first:
 
@@ -138,6 +142,13 @@ model sews its own jacket over the mesh's. `--even` takes the light and the
 exposure out of every view before they are merged, so a side lamp does not
 stay in the cloth and neighbouring views meet without an edge. `--grey` keeps
 the lightness alone, for a garment with no dye of its own.
+
+Look at every view beside its normal pass before baking. The painter may sew
+a seam where it expects one and not where the mesh has it, and the shader's
+thread then runs beside a painted seam. If all views agree, move the mesh's
+seam to theirs. If one view is wrong, make that part of its image transparent
+and the bake takes it from the neighbours: `used` in `jacket.json` says where
+that was done.
 
 ## A garment cut from a pattern
 

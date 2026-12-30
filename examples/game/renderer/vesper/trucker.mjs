@@ -314,7 +314,7 @@ export function trucker(k) {
 	const share = (h, t) => across(h, mix(parted(h) + 0.043, wide * 0.2, t));
 	const inner = (h) => share(h, 0.16);
 	const outer = (h) => share(h, mix(0.5, 0.7, smooth((h - BAND) / (YOKE - BAND))));
-	const rear = (h) => across(h, wide * mix(0.086, 0.112, smooth((h - BAND) / (YOKE - BAND))), 1);
+	const rear = (h) => across(h, wide * mix(0.152, 0.159, smooth((h - BAND) / (YOKE - BAND))), 1);
 	const flank = PI / 2 + 0.05;
 
 	// The armhole: up from the armpit, narrow across the chest and the back,
