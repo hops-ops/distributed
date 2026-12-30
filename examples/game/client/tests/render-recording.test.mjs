@@ -162,10 +162,11 @@ test('ground samples reach combat before room meshes and are cleared on replay r
 	const live = viewSoil({ pitStepEarth: () => true });
 	const recording = captureView(view, { habitats: true, practice: 0, airfield: false },
 		{ clientWidth: 393, clientHeight: 852 });
-	// Install before remount. Like the renderer, only retain the last
-	// 25 rooms with edits. Keep amendments in installation order.
-	for (let x = 0; x <= 25; x++) live.send(55, x, -1, bytes);
-	for (let x = 2; x <= 25; x++) live.send(55, x, -1, new Uint8Array());
+	// Visiting 25 unedited rooms evicts the old cut. An amendment to
+	// room 1 then moves it to the end of the renderer's survey window.
+	live.send(55, 0, -1, bytes);
+	for (let x = 1; x <= 25; x++) live.send(55, x, -1, new Uint8Array());
+	live.send(55, 1, -1, bytes);
 	live.seed(recording.earth);
 	view.sync('[]', 16);
 	recording.submit(16);
@@ -180,6 +181,7 @@ test('ground samples reach combat before room meshes and are cleared on replay r
 	for (const frame of take.frames) playFrame(view, frame, false, soil);
 	soil.clear();
 	assert.deepEqual(events, [
+		...Array.from({ length: 24 }, (_, i) => [55, i + 2, -1]),
 		[55, 1, -1, ...bytes], 'sync', [55, 1, -1, 32, 4, 1, 7], 'terrain', [55, 1, -1]
 	]);
 	// Older recordings lack the separate sample report.

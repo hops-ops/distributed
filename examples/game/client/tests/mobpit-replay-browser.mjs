@@ -277,6 +277,20 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		await player.setViewportSize({ width: 385, height: 780 });
 		assert.ok(await player.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 		if (output) await player.screenshot({ path: join(output, 'replay-narrow.png'), fullPage: true });
+		// Change sampling in the same task as the seek so no animation
+		// frame can finish it first, even for a short software capture.
+		await timeline.press('Home');
+		await ready(player, 1);
+		await timeline.evaluate(slider => {
+			slider.valueAsNumber = 3;
+			slider.dispatchEvent(new Event('input'));
+			slider.dispatchEvent(new Event('change'));
+			const sampling = document.getElementById('temporal');
+			sampling.value = 'native';
+			sampling.dispatchEvent(new Event('change'));
+		});
+		await ready(player, 3);
+		assert.equal(await player.locator('#temporal').inputValue(), 'native');
 		if (!software) {
 			// A benchmark should never briefly load a reference scene first.
 			await player.goto(h.url + '/mobpit/replay/?benchmark=1&paired=1&capture=1&profile=off&end=40');

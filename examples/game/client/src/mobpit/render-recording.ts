@@ -238,7 +238,8 @@ export type SoilBinding = { pitStepEarth?(...args: SoilReport): boolean };
 
 /** The renderer module keeps collision samples for warning rings and
  * strikes separately from terrain meshes. Updates can precede the first
- * draw of the room. Mirror its 25 nonempty reports in insertion order. */
+ * draw of the room. Mirror earth::observe's last 25 reports in insertion
+ * order, including explicit restores that also occupy a room slot. */
 export function viewSoil(module: SoilBinding, recording?: RenderRecording) {
 	const previous = new Map<string, SoilReport>();
 	return {
@@ -248,10 +249,8 @@ export function viewSoil(module: SoilBinding, recording?: RenderRecording) {
 			if (!module.pitStepEarth?.(seed, x, y, cuts)) return false;
 			const id = seed + '/' + x + '/' + y;
 			previous.delete(id);
-			if (cuts.length) {
-				if (previous.size >= 25) previous.delete(previous.keys().next().value!);
-				previous.set(id, [seed, x, y, cuts.slice()]);
-			}
+			if (previous.size >= 25) previous.delete(previous.keys().next().value!);
+			previous.set(id, [seed, x, y, cuts.slice()]);
 			return true;
 		},
 		// A remounted canvas starts a new take but keeps the same module.
@@ -262,7 +261,9 @@ export function viewSoil(module: SoilBinding, recording?: RenderRecording) {
 		// installed so an edit cannot leak into a restart or another clip.
 		clear() {
 			const empty = new Uint8Array();
-			for (const [seed, x, y] of previous.values()) module.pitStepEarth?.(seed, x, y, empty);
+			for (const [seed, x, y, cuts] of previous.values()) {
+				if (cuts.length) module.pitStepEarth?.(seed, x, y, empty);
+			}
 			previous.clear();
 		}
 	};

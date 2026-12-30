@@ -489,7 +489,9 @@ quality.onchange = temporal.onchange = inspect.onchange = event => {
 	params.delete('motion');
 	params.set('inspect', inspect.value);
 	updateUrl();
-	void load(recording, playing ? 0 : index || 1);
+	// A seek plays every intervening frame. Keep the selected destination
+	// even if the mode changes before playback catches up.
+	void load(recording, stopAt || (playing ? 0 : index || 1));
 };
 file.onchange = () => {
 	const take = file.files?.[0];
