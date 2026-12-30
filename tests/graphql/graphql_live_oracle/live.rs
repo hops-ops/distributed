@@ -105,8 +105,6 @@ pub struct View<'a> {
     pub last: Option<usize>,
     /// The first of `answers` that the next frame may be.
     pub next: usize,
-    /// Whether the last frame carried a replay.
-    pub replayed: bool,
     /// Frames since it subscribed.
     pub frames: usize,
 }
@@ -155,7 +153,6 @@ impl Live<'_> {
         let view = &mut self.views[index];
         view.last = None;
         view.next = self.states.len() - 1;
-        view.replayed = false;
         view.frames = 0;
         let request = Request::new(format!("subscription {}", view.document));
         let mut stream = self.engine.execute_stream(&view.session, request);
@@ -287,10 +284,7 @@ impl Live<'_> {
             fail(&format!("was told of commits it may not see: {replay:?}"));
         }
         let last = view.last.map(|last| &view.answers[last]);
-        // Known defect, `a_repeated_signal_is_silent`: the engine's hash gate
-        // covers the replay, so running again with nothing to replay passes it.
-        let replay_ended = view.replayed && replay.is_empty();
-        if last == Some(&answer) && !replay_ended {
+        if last == Some(&answer) {
             fail(&format!("got the same answer again: {answer}"));
         }
         // Only the position may be new, and the commit that moved it may be to
@@ -312,8 +306,7 @@ impl Live<'_> {
         }
 
         let permitted = |state: &State| state.permits(&view.viewer, view.read, &answer.data);
-        let from = view.next - usize::from(replay_ended);
-        let later = from..self.states.len();
+        let later = view.next..self.states.len();
         let Some(at) = later.clone().find(|n| view.answers[*n] == answer) else {
             if self.states[later].iter().any(permitted) {
                 fail(&format!("got a frame that is no commit's answer: {answer}"));
@@ -330,7 +323,6 @@ impl Live<'_> {
         let view = &mut self.views[index];
         view.last = Some(at);
         view.next = at + 1;
-        view.replayed = !replay.is_empty();
         view.frames += 1;
     }
 }

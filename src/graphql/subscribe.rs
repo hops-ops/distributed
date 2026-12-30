@@ -712,7 +712,19 @@ fn frame(executed: Executed) -> (LiveFrame<Option<ProtocolEvidence>>, Option<Hel
         };
         return (frame, executed.held);
     };
-    let hash = hash_json(&(&executed.value, &evidence.snapshot, &evidence.live));
+    // A frame is news when what it shows is: the answer, the revisions of its
+    // rows or the positions of its projections. What it replays, and whether it
+    // could, says how the subscriber got there from its last frame. The next
+    // read at those positions replays nothing, and the subscriber has been told
+    // everything it says.
+    let snapshot = &evidence.snapshot;
+    let rows = snapshot.records.iter().filter(|row| row.path.is_some());
+    let hash = hash_json(&(
+        &executed.value,
+        snapshot.records_complete,
+        rows.collect::<Vec<_>>(),
+        evidence.live.as_ref().map(|live| &live.cursors),
+    ));
     let next = evidence
         .live
         .as_ref()
