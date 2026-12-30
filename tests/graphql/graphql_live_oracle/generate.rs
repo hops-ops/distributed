@@ -271,10 +271,15 @@ pub struct Subscriber {
 /// same claims (they share a producer) or with others (they must not).
 pub fn subscribers(rng: &mut Rng, state: &State, roles: &[Vec<Option<Grant>>]) -> Vec<Subscriber> {
     let mut subscribers: Vec<Subscriber> = Vec::new();
-    for _ in 0..4 + rng.below(4) {
+    // A crowd reads few documents, each with claims of its own.
+    let (count, again) = match super::crowd() {
+        true => (24, 85),
+        false => (4 + rng.below(4), 50),
+    };
+    for _ in 0..count {
         let pace = Duration::from_millis(*rng.pick(&[0, 0, 0, 120]));
         let mut claims = claims(rng);
-        if !subscribers.is_empty() && rng.chance(50) {
+        if !subscribers.is_empty() && rng.chance(again) {
             let earlier = rng.pick(&subscribers);
             if rng.chance(30) {
                 claims = earlier.claims.clone();
