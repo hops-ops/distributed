@@ -249,7 +249,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
     var sky=vec3(0.);
     var lit=vec3(0.);
     if kind==1. || kind==3. {
-        let scattered=vesper_own.r<1.;
+        let scattered=STAGE && vesper_own.r<1.;
         flesh=!scattered;
         var thin=.115;
         var lips=0.;
@@ -414,7 +414,7 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
         let right=dpdx(m.normal);
         let down=dpdy(m.normal);
         let ways=min(.12*(dot(right,right)+dot(down,down)),.115);
-        if vesper_own.r<1. {m.roughness=pow(pow(m.roughness,4.)+ways,.25);}
+        if STAGE && vesper_own.r<1. {m.roughness=pow(pow(m.roughness,4.)+ways,.25);}
     }
     if kind>=1. && kind<=14. {
         m.roughness=clamp(m.roughness+vesper_film.rough,.136,.98);
