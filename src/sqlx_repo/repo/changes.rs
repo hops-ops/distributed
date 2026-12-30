@@ -4,7 +4,7 @@
 //! table `distributed_read_model_changes`, which commits with them. So what
 //! changed can always be read back from the database, whoever wrote it.
 //!
-//! A change reaches this process's live reads on two ways. A commit made here
+//! A change reaches this process's live reads in two ways. A commit made here
 //! is published at once. And while someone listens, a follower reads what was
 //! committed since it last looked: commits of other processes, and commits
 //! made here that never got to publishing (the reply to `COMMIT` was lost).
@@ -159,10 +159,10 @@ where
     /// Every read-model change from here on, whoever commits it: this
     /// process, or another one on the same database.
     ///
-    /// An empty change means that anything may have changed. One comes as
-    /// soon as the feed is followed, for what was committed until then, and
-    /// one whenever the feed no longer holds what is next. A receiver that
-    /// lags ([`RecvError::Lagged`](broadcast::error::RecvError::Lagged)) must
+    /// An empty change means that anything may have changed. One comes once
+    /// the first receiver's feed is followed, for what was committed until
+    /// then, and one whenever the feed no longer holds what is next. A
+    /// receiver that lags ([`RecvError::Lagged`](broadcast::error::RecvError::Lagged)) must
     /// assume the same.
     ///
     /// Following takes one connection beside the pool's for as long as a
