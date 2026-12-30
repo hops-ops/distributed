@@ -1,15 +1,16 @@
 // The scene depth is jittered. Both endpoints of a motion vector are NDC
-// without jitter. The three-rs resolve handles the NDC-to-UV conversion.
+// without jitter. The color resolve handles the NDC-to-UV conversion.
 struct Region {
     low: vec4<f32>,
     high: vec4<f32>,
 }
 struct CameraMotion {
+    current_from_previous: mat4x4f,
+    depth_offset: vec4f,
     previous_from_clip: mat4x4<f32>,
     local_from_clip: mat4x4<f32>,
     // Offset applied to NDC, history valid, count of edited regions.
     sample_info: vec4<f32>,
-    previous_uv_offset: vec4<f32>,
     edits: array<Region, 8>,
 }
 @group(0) @binding(0) var<uniform> motion: CameraMotion;
@@ -52,7 +53,7 @@ const REJECT = vec4(4., 4., 0., 0.);
     // Use a majority of the four previous texels to preserve subpixel
     // blending at a stationary silhouette. The object pass writes 1
     // wherever a tracked mesh is visible now.
-    let previous_uv = prior * vec2(.5, -.5) + .5 + motion.previous_uv_offset.xy;
+    let previous_uv = prior * vec2(.5, -.5) + .5 + motion.depth_offset.zw;
     let occupied = textureGather(0, previous_coverage, coverage_sampler, previous_uv);
     let actor = occupied > vec4(.5);
     let count = dot(select(vec4(0.), vec4(1.), actor), vec4(1.));
@@ -61,5 +62,8 @@ const REJECT = vec4(4., 4., 0., 0.);
     if count >= 3. { return MotionOutput(REJECT, .45); }
     let recent = select(occupied, vec4(0.), actor);
     let decay = dot(recent, vec4(.25)) * .6;
-    return MotionOutput(vec4(ndc - prior, 1., 0.), select(0., decay, decay > .01));
+    // Z below .5 rejects history. Above that, encode how much to trust
+    // stationary color at a partial silhouette or on recently revealed soil.
+    let confidence = select(1. - min(.49, decay * 1.8), .51, count > 0.);
+    return MotionOutput(vec4(ndc - prior, confidence, 0.), select(0., decay, decay > .01));
 }

@@ -3,10 +3,11 @@
 //! A three-rs custom WGSL shader has only one colour output at our pin.
 //! Reconstruct the static scene's velocity from depth in one fullscreen pass,
 //! then draw only moving geometry into the velocity attachment. The resulting
-//! RGBA16F pair and the *original* depth go to three-rs TRAA / TAAU.
+//! RGBA16F pair and the original depth feed the native or upscaling resolve.
 
 mod geometry;
 mod objects;
+mod resolve;
 
 use super::{
     photo, to_three, Camera, GpuApp, GpuError, GpuNode, NodeKind, RenderTarget,
@@ -17,7 +18,6 @@ use crate::{TemporalMode, TemporalStats, Vec3};
 use three_rs_wasm::camera::PerspectiveCamera;
 use three_rs_wasm::math::Matrix4;
 use three_rs_wasm::postprocessing::Effect;
-use three_rs_wasm::tsl::temporal::TemporalAA;
 
 fn from_three(v: Vector3) -> Vec3 {
     Vec3::new(v.x, v.y, v.z)
@@ -83,16 +83,17 @@ const MAX_EDITS: usize = 8;
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct CameraMotion {
+    // Prefix shared with ResolveView in temporal/resolve.wgsl.
+    current_from_previous: [f32; 16],
+    depth_offset: [f32; 4],
     previous_from_clip: [f32; 16],
     local_from_clip: [f32; 16],
     sample_info: [f32; 4],
-    previous_uv_offset: [f32; 4],
     edits: [[[f32; 4]; 2]; MAX_EDITS],
 }
 
 pub(super) struct Sample {
     projection: Matrix4,
-    jittered: Matrix4,
     depth_offset: [f32; 2],
     saved: Option<Matrix4>,
 }
@@ -150,7 +151,8 @@ pub(super) struct Temporal {
     previous_clip: Matrix4,
     previous_offset: [f32; 2],
     pending: Option<Pending>,
-    aa: TemporalAA,
+    phase: u32,
+    resolver: resolve::Resolver,
     input: RenderTarget,
     motion: wgpu::RenderPipeline,
     objects: objects::Objects,
@@ -213,12 +215,7 @@ impl Temporal {
         shown: wgpu::TextureFormat,
     ) -> Result<Self, GpuError> {
         let device = &renderer.device;
-        let aa = if mode == TemporalMode::Upscale {
-            TemporalAA::upscaling(renderer).await
-        } else {
-            TemporalAA::new(renderer).await
-        }
-        .map_err(error)?;
+        let resolver = resolve::Resolver::new(device, mode).await?;
         // Share scene colour and depth. Only the second attachment belongs
         // to this pass. Rebind colour if an earlier pass replaces radiance.
         let mut input = RenderTarget::with_options(
@@ -357,7 +354,8 @@ impl Temporal {
             origin: Vector3::ZERO,
             edits: Vec::new(),
             pending: None,
-            aa,
+            phase: 0,
+            resolver,
             input,
             motion,
             objects: objects::Objects::new(device, &view_layout).await?,
@@ -420,13 +418,12 @@ impl Temporal {
     ) -> Result<Sample, GpuError> {
         let camera = camera_mut(scene, id)?;
         let projection = camera.projection_matrix().map_err(error)?;
-        let offset = self.aa.view_offset(size[0], size[1]);
-        let u = -offset.offset_x / offset.width;
-        let v = -offset.offset_y / offset.height;
+        let [x, y] = crate::temporal::jitter(self.phase);
+        let u = -x / f64::from(size[0]);
+        let v = -y / f64::from(size[1]);
         let jittered = Matrix4::from_translation(Vector3::new(2. * u, -2. * v, 0.)) * projection;
         Ok(Sample {
             projection,
-            jittered,
             depth_offset: [u as f32, v as f32],
             saved: camera.projection_override.replace(jittered),
         })
@@ -462,13 +459,11 @@ impl Temporal {
         // sources without changing dimensions. TAAU otherwise retains the
         // old illumination. Restart the resolve and pose tables together.
         let new_depth = self.input.depth_texture() != depth.depth_texture();
-        if new_depth || self.input.texture != radiance.texture {
+        let replaced = new_depth || self.input.texture != radiance.texture;
+        if replaced {
             self.history.invalidate();
         }
         let restart = self.history.restart(view, output);
-        if restart {
-            self.aa.reset();
-        }
         let device = &renderer.device;
         if new_depth {
             self.input
@@ -498,11 +493,14 @@ impl Temporal {
                 .set_texture(0, radiance.texture.clone())
                 .map_err(error)?;
         }
+        self.resolver
+            .prepare(renderer, &self.camera, &self.input, output, replaced)?;
         let [u, v] = sample.depth_uv_offset();
+        let previous_from_clip = self.previous_clip * world * sample.projection.inverse();
         let mut params = CameraMotion {
-            previous_from_clip: (self.previous_clip * world * sample.projection.inverse())
-                .as_mat4()
-                .to_cols_array(),
+            current_from_previous: previous_from_clip.inverse().as_mat4().to_cols_array(),
+            depth_offset: [u, v, self.previous_offset[0], self.previous_offset[1]],
+            previous_from_clip: previous_from_clip.as_mat4().to_cols_array(),
             local_from_clip: (local_world * sample.projection.inverse())
                 .as_mat4()
                 .to_cols_array(),
@@ -512,7 +510,6 @@ impl Temporal {
                 f32::from(!restart),
                 self.edits.len() as f32,
             ],
-            previous_uv_offset: [self.previous_offset[0], self.previous_offset[1], 0., 0.],
             edits: Default::default(),
         };
         for (region, &(center, half)) in params.edits.iter_mut().zip(&self.edits) {
@@ -563,35 +560,23 @@ impl Temporal {
             pass.draw(0..3, 0..1);
             self.objects.draw(&mut pass);
         }
+        let resolved = self.resolver.record(&mut encoder, &self.input)?;
         renderer.queue.submit([encoder.finish()]);
-        if self.mode == TemporalMode::Upscale {
-            self.aa
-                .set_output_size(output[0], output[1])
-                .map_err(error)?;
-        }
-        self.aa
-            .apply(
-                renderer,
-                &self.input,
-                world,
-                sample.jittered,
-                [camera.near, camera.far],
-                false,
-            )
-            .map_err(error)?;
         self.pending = Some(Pending {
             view,
             stats,
             clip: sample.projection * world.inverse(),
             offset: sample.depth_uv_offset(),
         });
-        Ok((self.aa.output(), &self.coverage[1].mask))
+        Ok((resolved, &self.coverage[1].mask))
     }
 
     pub fn presented(&mut self) {
         if let Some(frame) = self.pending.take() {
             self.history.presented(frame.view, frame.stats);
             self.objects.presented();
+            self.resolver.presented();
+            self.phase = self.phase.wrapping_add(1);
             self.coverage.swap(0, 1);
             self.previous_clip = frame.clip;
             self.previous_offset = frame.offset;
