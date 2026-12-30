@@ -153,6 +153,15 @@ Drag to orbit. The sphere uses object motion while the walls use camera
 motion. The [rendering guide](../../distributed_game_three/frame.md)
 explains the stage graph, budgets and lifetime of the two histories.
 
+### Open Mat practice
+
+[Open Mat](http://localhost:5173/mobpit/sparring/) runs a local practice
+bout in the WebGPU client. After building the renderer, run `npm run dev`
+from the client directory. No game services are needed for this page.
+Hold **J** to box, or press **L** and wait for the clinch before pressing
+**K** for a shoulder throw. The [practice guide](renderer/README.md#open-mat)
+covers the other controls, demonstrations and two-player setup.
+
 ### Sharing Coppercross
 
 The original city code and procedural assets in this example use the

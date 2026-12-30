@@ -1012,10 +1012,22 @@ of those weight shifts from changes in velocity.
   expressions have their own clock. The cutting edge follows the final
   hand pose.
 
+### Open Mat motion
+
+[Open Mat](../README.md#open-mat) loads a separate 575,454-byte bank.
+The [input record](motion/sparring/inputs.json) pins the original sources
+and the [clip record](motion/sparring/sources.json) lists roles, rates,
+inclusive frame cuts, licenses and the bank digest. Twelve of the fifteen
+sports takes have partners. The compiler centers each pair once, preserving
+their relative spacing, and writes 22 joint rotations and a hip translation
+per frame. A separate CC0 motion brings a fallen player to their feet.
+Keep the [data credits](THIRD_PARTY_LICENSES.md#open-mat-practice) with
+the bank. The live room uses the existing movement library.
+
 ## Rebuild animation data
 
 The [source record](motion/sources.json) pins filenames, original hashes,
-sample cuts and the digest of the final bank. The offline compilers read
+sample cuts and the digest of the locomotion and action bank. Its compilers read
 only the Neutral takes from the original 100STYLE ZIP and nine GLBs at
 the pinned Mesh2Motion revision. Source recordings stay in the ignored
 `target/motion` cache. Rebuilding requires Node 22.12+, Python 3 and curl.
@@ -1032,6 +1044,13 @@ intentionally regenerate after changing the compiler, run
 `node vesper/motion/pack.mjs target/motion --write`. An existing studio
 directory with the same Three.js version can replace `target/motion` in
 that command. Keep `poses.bin`, `sources.json` and the credits together.
+To verify the practice bank alone, install the same Three.js version with
+the npm command above, then run `node vesper/motion/sparring/pack.mjs`.
+It fetches missing inputs from the pinned public revisions, checks every
+digest, rebuilds in memory and compares both generated files byte for byte.
+To intentionally replace them, pass `--write`. The practice build needs
+neither the 100STYLE download nor the character authoring project.
+
 Run `cargo test --locked --lib` for rig, motion and gameplay pose checks.
 
 ## Source and notices

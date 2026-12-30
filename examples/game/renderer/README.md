@@ -86,7 +86,7 @@ The renderer and its procedural city assets use the [MIT license](LICENSE).
 Both browser hosts include the license and the [world shader
 notices](../../../distributed_game_world/THIRD_PARTY_NOTICES.md).
 Keep the [Vesper credits](vesper/THIRD_PARTY_LICENSES.md), including
-the attribution for adapted 100STYLE motion, with the characters.
+the attribution for adapted 100STYLE and Booca motion, with the characters.
 Keep the [FPS lab notice](FPS-LAB-LICENSE.txt) with the renderer too.
 The animals are [animaJS](fauna/README.md), MIT. The build puts its
 licence, third-party credits and motion references in `fauna/`. Keep them
@@ -320,6 +320,33 @@ defense result. The [WebGPU poses](src/melee.rs) use the current rig's
 arm proportions and shield attachment, keeping the feet on terrain.
 Blue sparks mark a block and gold marks a parry. Reduced motion hides
 sparks and sword trails.
+
+### Open Mat
+
+[Open Mat](http://localhost:5173/mobpit/sparring/) is a local, side-on
+practice mode for two Vesper bodies. It runs without a room or account.
+After building the renderer, start `npm run dev` in the game client and
+open the link in a WebGPU browser. Use **Practice** for a passive partner,
+**Counter** for predictable attacks, **Spar** for a CPU bout or **2 players**
+for a shared keyboard or gamepads. Only the last two modes use health.
+The mat never writes to a character, save or leaderboard.
+
+Hold **J** to box. Press **L**, wait for the clinch prompt, then press
+**K** to throw. From standing, **S + L** shoots for both legs. On top,
+tap **J** to strike or **L** to release. Underneath, tap **L** when the
+bridge window opens or hold **Shift** through the punch. See **Controls**
+for the second player and the touch and gamepad layouts.
+
+Select any of the sixteen techniques for a demonstration, swap roles,
+drag to orbit or scrub through contact. **T** toggles half speed, **Esc**
+pauses, **,** and **.** step through a demo, and **R** restarts it. Try
+[a shoulder throw](http://localhost:5173/mobpit/sparring/?move=shoulder)
+or [a sprawl](http://localhost:5173/mobpit/sparring/?move=sprawl).
+The [client](../client/src/mobpit/sparring/moves.ts) replays commands
+through the [simulation](../server/sim/src/mobpit/sparring.rs). The
+[renderer](src/sparring.rs) fits the two poses to the resolved action.
+See the [motion plan](../../../docs/design/mobpit-open-motion.md) for
+source terms, contact caveats, tests and the path to room play.
 
 <a id="habitats-experiment"></a>
 
