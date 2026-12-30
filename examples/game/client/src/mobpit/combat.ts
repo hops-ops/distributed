@@ -1,4 +1,4 @@
-import { BUTTON, type PlayerFields } from '#mobpit';
+import { BUTTON, PIT_WORLD, type PlayerFields } from '#mobpit';
 import type { Sample } from '../shared/input.ts';
 
 // The low three bits are the travel mode. Flags like USING can share this byte.
@@ -25,6 +25,35 @@ export function pitButtons(sample: Sample, body: Motion, first: boolean, explore
 	return base | (sample.action ? BUTTON.attack : 0) | (sample.jump ? BUTTON.jump : 0) |
 		(dash ? BUTTON.dash : 0) | (faceCamera ? BUTTON.aim : 0) | (guard ? BUTTON.bedOne : 0) |
 		(interact ? BUTTON.interact : 0) | (travel?.dive ? BUTTON.dive : 0);
+}
+
+type Strike = Pick<PlayerFields, 'x' | 'y' | 'z' | 'face' | 'dead' | 'swing'>;
+
+/** The entire six-tick swing can fit between two draws. Remember only
+ * the onset of a confirmed local strike until it gets a frame. Never
+ * carry a missed arc across a room change, a fall or a long pause. */
+export class SwingCue {
+	#previous = 0;
+	#pending?: { at: number; strike: Strike };
+
+	reset() {
+		this.#previous = 0;
+		this.#pending = undefined;
+	}
+
+	observe(strike: Strike, now: number) {
+		if (strike.dead) return this.reset();
+		if (strike.swing > this.#previous) this.#pending = { at: now, strike };
+		this.#previous = strike.swing;
+	}
+
+	missedFace(body: Strike, now: number): number | undefined {
+		const last = this.#pending;
+		this.#pending = undefined;
+		if (!last || body.dead || body.swing || now - last.at > 1000) return undefined;
+		const { x, y, z, face } = last.strike;
+		if (Math.hypot(body.x - x, body.y - y, body.z - z) <= PIT_WORLD.playerRadius / 2) return face;
+	}
 }
 
 const cuts = ['', 'Rising cut', 'Return slash', 'Overhead finish'];

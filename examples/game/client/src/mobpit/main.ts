@@ -82,7 +82,7 @@ import { exploreIdle, waitsForRoom } from './idle-input.ts';
 import { Hud } from '../shared/hud.ts';
 import { activeGamepad, cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
 import { chargeButtons, chargeFireTime, keyboardCharge, type Charge } from './charges.ts';
-import { pitButtons } from './combat.ts';
+import { pitButtons, SwingCue } from './combat.ts';
 import { FieldPad } from './field-pad.ts';
 import { easeOutCubic, Pool, Trauma, tween } from '../shared/feel.ts';
 import { BIOME_COLOR, createMobPitPanels, div } from './panels.ts';
@@ -1150,6 +1150,16 @@ pit.on('kill', (kill, zoneId) => {
 
 // ---- input ----
 const sampler = new InputSampler(window, host?.paused, 'melee');
+const swingCue = new SwingCue();
+client.on('authority', () => swingCue.reset());
+client.on('delta', zone => {
+	const id = pit.hello()?.entity;
+	const authority = client.authority;
+	if (id === undefined || !authority || authority.zoneId !== zone) return;
+	const row = authority.replica.get(id);
+	if (!row || !isPlayer(row) || document.hidden) return swingCue.reset();
+	swingCue.observe(playerFields(row), performance.now());
+});
 const fieldPad = new FieldPad();
 const commandFrames = new InputPacer({
 	tickRate: () => client.authority?.connection.welcome?.tickRate,
@@ -1595,7 +1605,7 @@ stage.onFrame((now, dtMs) => {
 		} else {
 			const player = playerFields(entity);
 			if (entity.authoritative && !entity.stale && entity.zoneId === here && entity.id === hello?.entity) playerRendered = true;
-			const { x, y, z, dead, face, swing } = player;
+			const { x, y, z, dead, face } = player;
 			if (mine && initialYaw) {
 				stage.camera.alpha = initialYaw(x, y);
 				initialYaw = undefined;
@@ -1617,13 +1627,16 @@ stage.onFrame((now, dtMs) => {
 			visual.nose.position.copyFrom(at(x + Math.cos(face) * 0.5, y + Math.sin(face) * 0.5, 1.3 + z));
 			visual.nose.rotation.y = -face;
 			// Blade sweeps through the swing cone while `swing` counts down to 0.
+			const missed = mine && visible ? swingCue.missedFace(player, performance.now()) : undefined;
+			const swing = missed === undefined ? player.swing : SWING_FRAMES / 2;
+			const attackFace = missed ?? face;
 			const sweep = swing > 0 ? ((SWING_FRAMES - swing) / SWING_FRAMES) * 2 * SWING_HALF - SWING_HALF : -Math.PI / 2.5;
-			const a = face + sweep;
+			const a = attackFace + sweep;
 			visual.blade.position.copyFrom(at(x + Math.cos(a) * 0.8, y + Math.sin(a) * 0.8, 1.0 + z));
 			visual.blade.rotation.y = -a;
 			visual.blade.setEnabled(visible && !dead);
 			visual.arc.setEnabled(visible && !dead && swing > 0);
-			if (visible && !dead && swing > 0) visual.arc.swing(entity.zoneId, x, y, z, face);
+			if (visible && !dead && swing > 0) visual.arc.swing(entity.zoneId, x, y, z, attackFace);
 			const label = `${player.name} · L${player.level}`;
 			// First person: you are the camera (no body, no label or bar of your own).
 			const hidden = mine && stage.view() === 'first';

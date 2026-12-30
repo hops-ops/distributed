@@ -112,9 +112,19 @@ test('a WebGPU tunnel survives device loss, camera fitting, melee and a first-pe
 		assert.ok(lens.radius < 8 && lens.minZ <= 0.05, JSON.stringify(lens));
 		assert.deepEqual(lens.orbit, [0, 0.91, 10.5], 'the fitted lens never changes the chosen orbit');
 
+		// The confirmed arc can last just one draw on a slow software GPU.
+		await page.evaluate(() => {
+			const { scene } = window.mobpit;
+			const watch = scene.onAfterRenderObservable.add(() => {
+				const arc = scene.meshes.find(m => m.name.endsWith('-arc') && m.isEnabled() && m.getIndices()?.some(i => i));
+				if (!arc) return;
+				window.swingHeight = arc.getVerticesData('position')[1];
+				scene.onAfterRenderObservable.remove(watch);
+			});
+		});
 		await page.keyboard.press('Space');
-		await page.waitForFunction(() => window.mobpit.scene.meshes.some(m => m.name.endsWith('-arc') &&
-			m.isEnabled() && m.getIndices()?.some(i => i) && m.getVerticesData('position')[1] < -2.5));
+		await page.waitForFunction(() => Number.isFinite(window.swingHeight));
+		assert.ok(await page.evaluate(() => window.swingHeight < -2.5));
 		await page.keyboard.press('KeyV');
 		await page.waitForFunction(() => !window.mobpit.scene.activeCamera.radius);
 		await page.keyboard.press('Shift+KeyX');
