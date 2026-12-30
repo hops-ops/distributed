@@ -323,8 +323,8 @@ test('two players see the same thermal process through a remount, forging, weldi
 test('ice carries the player until a dash fractures it, and a harvested plot starts growing again', { timeout: 70_000 }, async () => {
 	const h = await startBrowserPit();
 	try {
-		// A lake that is frozen all year at every place where a player can come in.
-		const ice = await visit(h, 'Skater', 'pit.0.-5');
+		// A deep lake that is frozen all year at every place where a player can come in.
+		const ice = await visit(h, 'Skater', 'pit.-8.8');
 		await mode(ice.page, 4);
 		await ice.page.keyboard.press('KeyM');
 		await ice.page.waitForFunction(() => document.querySelector('.chart-key b')?.textContent?.endsWith(' · ice'));
