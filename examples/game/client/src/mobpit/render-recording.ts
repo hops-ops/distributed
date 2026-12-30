@@ -31,6 +31,8 @@ export type CaptureOptions = {
 	practice: number;
 	airfield: boolean;
 	style?: RenderStyle;
+	/** The live view used the compact software materials from mount onward. */
+	compact?: boolean;
 };
 
 export type RenderFrame = {
@@ -116,6 +118,7 @@ export function recordingFromJson(text: string): RenderRecording {
 		input.frames.length > maxFrames || typeof input.habitats !== 'boolean' || typeof input.airfield !== 'boolean' ||
 		![0, 1, 2].includes(input.practice) || +input.habitats + +input.airfield + +(input.practice > 0) > 1 ||
 		(input.style !== undefined && !validStyle(input.style)) ||
+		(input.compact !== undefined && typeof input.compact !== 'boolean') ||
 		!validSize(input.size) ||
 		(input.avatars !== undefined && (!Number.isInteger(input.avatars) || input.avatars < 0 || input.avatars >= input.frames.length))) {
 		throw new Error('Expected a Mob Pit view recording');

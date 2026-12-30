@@ -8,6 +8,10 @@ import { applyStyle, initialTier, renderStyle, stages } from './render-quality.t
 import { scenes, referenceRecording } from './replay-scenes.ts';
 
 interface View extends InstrumentedView {
+	view(): string;
+	cameraState(): Float64Array;
+	aimYaw(): number;
+	aimPitch(): number;
 	setAvatars(kael: Uint8Array, lyra: Uint8Array): void;
 	restoreCamera(sample: Float64Array): void;
 	readback(): Promise<Uint8Array>;
@@ -37,6 +41,8 @@ const progress = document.querySelector('progress')!;
 const params = new URLSearchParams(location.search);
 const benchmark = params.get('benchmark') === '1';
 const draws: { at: number; cpu: number }[] = [];
+let mountStart = 0;
+let startup: { mountMs: number; firstSubmitMs?: number } | undefined;
 let view: View | undefined;
 let device: GPUDevice | undefined;
 let pacing: FramePacing | undefined;
@@ -157,7 +163,11 @@ function drawFrame() {
 		playFrame(view!, frame, pinQuality);
 		// Time the presentation boundary only. Inspector refresh, UI,
 		// pauses between blocks and timestamp resolve stay outside.
-		if (benchmark) draws.push({ at, cpu: performance.now() - at });
+		if (benchmark) {
+			const end = performance.now();
+			draws.push({ at, cpu: end - at });
+			if (index === 0 && startup) startup.firstSubmitMs = end - mountStart;
+		}
 	};
 	if (profiler) profiler.capture(draw);
 	else draw();
@@ -242,14 +252,17 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 		inspect.querySelector('optgroup')!.disabled = !film;
 		if (!film) style.inspect = 0;
 		quality.value = params.get('quality') === 'auto' ? '' : params.get('quality') ?? '';
-		quality.options[0].textContent = recording.style ? 'As captured' : 'Default (high)';
+		quality.options[0].textContent = recording.style ? 'As captured' : 'Device default';
 		pinQuality = quality.value !== '';
 		temporal.value = style.temporal;
 		inspect.value = style.motion ? 'motion' : stages[style.inspect];
 		const open = () => module.PitRenderer.mount(canvas, recording.habitats, recording.practice, recording.airfield,
-			undefined, style.temporal, initialTier(style));
+			undefined, () => recording.compact || softwareAdapter(canvas.getContext('webgpu')?.getConfiguration?.()?.device),
+			style.temporal, style.quality);
 		const profile = params.get('profile') !== 'off';
+		if (benchmark) mountStart = performance.now();
 		const mounted = await (profile ? mountWithGpuTiming(open) : open());
+		if (benchmark) startup = { mountMs: performance.now() - mountStart };
 		if (signal.aborted) return mounted.free();
 		view = mounted;
 		applyStyle(view, style);
@@ -346,6 +359,13 @@ save.onclick = async () => {
 };
 Object.assign(window, { replay: {
 	reference: benchmark ? () => JSON.stringify(recording) : undefined,
+	// Confirm the controls accepted by each build at each block boundary.
+	// Older builds normalise first-person yaw to a different full turn.
+	lens: benchmark ? () => {
+		const first = view!.view() === 'first';
+		const [yaw, pitch, radius] = first ? [view!.aimYaw(), view!.aimPitch(), 0] : view!.cameraState();
+		return [Number(first), Math.cos(yaw), Math.sin(yaw), pitch, radius];
+	} : undefined,
 	draws: benchmark ? () => draws : undefined,
 	// Interleave the same sequence of presented inputs across independent
 	// devices. Hold the next block until the previous timestamps have mapped.
@@ -361,6 +381,7 @@ Object.assign(window, { replay: {
 		const frames = profile?.frames ?? [];
 		return {
 			...profile,
+			startup,
 			work: passCosts(benchmark ? frames.filter(f => f.id > 60) : frames),
 			surface: Array.from(view?.surfaceStats() ?? []),
 			film: Array.from(view?.filmStats?.() ?? []),

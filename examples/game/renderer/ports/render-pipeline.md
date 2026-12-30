@@ -53,7 +53,7 @@ rendering options on the offline viewer.
 
 | Parameter | Behaviour |
 |---|---|
-| `quality=auto` | Live default. Starts at High on hardware or Low on software. Adjusts geometry, local lights, shadows and screen effects independently. A replay follows the captured budget decisions. Reference clips hold High. |
+| `quality=auto` | Live default. Starts at High on hardware or Low on software. Adjusts geometry, local lights, shadows and screen effects independently. A replay follows the captured budget decisions. Reference clips hold the starting tier. |
 | `quality=low` | Up to 64 local lights. Wide 1024 shadow map, exposure and tone mapping. Skips bloom, contacts and secondary light transport. |
 | `quality=medium` | Up to 192 lights. Wide 2048 shadow map, contacts, bloom, diffuse bounce and air sampled at one quarter of each scene dimension. |
 | `quality=high` | Up to 512 lights. Adds detailed shadows and wet reflections. Lighting samples at one third of each dimension. |
@@ -97,7 +97,7 @@ exposes motion and stage settings independently of gameplay controls.
 The [recording format](../../client/src/mobpit/render-recording.ts) stores
 a bounded sequence of renderer calls, content versions, camera and lens
 state at pose and draw time, display size changes, predicted poses, room
-edits and wardrobe readiness. The viewer
+edits, compact shader selection and wardrobe readiness. The viewer
 accepts only known method signatures. A device remount starts a new take.
 The limits are 3,600 frames and 64 MiB. Export does not contact a server.
 Treat files as private game data. They can contain actor identifiers,
@@ -135,7 +135,8 @@ Paths under the workspace target directory stay out of version control.
 - Omit scene names to run all nine. Each clip uses 240 submitted frames
   at 1280×720 with a fixed 60 Hz simulation delta. Frames 1–60 settle the
   scene. The next 150 cover motion and the last 30 hold the camera.
-- The default comparison verifies matching serialized inputs and alternates
+- The default comparison verifies matching serialized inputs, checks the
+  accepted lens controls at each block boundary and alternates
   two independent devices in 15-frame blocks, reversing order each time.
   The player drains queries and the queue between blocks. Motion PNGs are
   read after both devices finish a block. Interval statistics omit block
@@ -146,7 +147,13 @@ Paths under the workspace target directory stay out of version control.
   `MOBPIT_RENDER_ROUNDS=3` repeats the pairs and changes starting order.
   `MOBPIT_RENDER_INTERLEAVE=0` runs whole clips in sequence.
 - The JSON includes p50, p95 and p99 in order, frame timings, block
-  medians, the last GPU pass sample and the resource counters.
+  medians, the last GPU pass sample, a Wasm checksum and the resource
+  counters. **Faster blocks** counts the 15-frame groups in which each
+  build had the lower median GPU time. Ties count for neither build.
+- Startup timings begin at renderer mount, after module loading and static
+  input preparation. First submission includes the wardrobe where present.
+  Shader call time covers synchronous creation calls over the entire clip.
+  A driver cache hit can change these timings between runs.
   CPU duration covers the instrumented renderer calls for each frame,
   excluding viewer UI and query resolution. GPU pass
   duration is the union of measured pass intervals. It excludes gaps,

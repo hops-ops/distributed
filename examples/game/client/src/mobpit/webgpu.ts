@@ -428,13 +428,15 @@ async function loadRenderer() {
 			return installed;
 		};
 		const mount = async () => {
+			// Read the device the renderer actually acquired. This also runs
+			// on remount, which may pick a different adapter after device loss.
+			const compact = () => softwareAdapter(canvas.getContext('webgpu')?.getConfiguration?.()?.device);
 			const open = () => glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield,
 				habitats && bindings && glue.carveGuardians ? prepareGuardians(bindings) : undefined,
-				() => softwareAdapter(canvas.getContext('webgpu')?.getConfiguration?.()?.device),
-				style.temporal, initialTier(style));
+				compact, style.temporal, style.quality, style.inspect !== 0);
 			const view = await (profileGpu ? mountWithGpuTiming(open) : open());
 			if (profileGpu || capture) inspector = inspectRenderer(view, canvas,
-				{ habitats, practice: practiceIndex, airfield, style }, profileGpu, capture);
+				{ habitats, practice: practiceIndex, airfield, style, compact: compact() }, profileGpu, capture);
 			applyStyle(view, style);
 			if (bindings && typeof Worker !== 'undefined') {
 				view.setCompanionBuilder?.(companionBuilder(bindings, inputEvents.signal));
@@ -840,11 +842,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	}
 	const field = habitats ? habitatHud(params, inputEvents.signal, () => living?.markHome(), () => living?.browseSeeds(), !!host) : undefined;
 	const spare = (target: PitView) => {
-		if (!softwareAdapter(activeDevice)) return;
-		target.spareShaders();
-		// A software frame can last longer than a whole adaptation
-		// window. Use the low budget before the first visible frame.
-		if (style.quality === 'auto') target.setQuality?.(initialTier(style, true)!);
+		if (softwareAdapter(activeDevice)) target.spareShaders();
 	};
 	spare(view);
 	let debug = host ? params.has('debug') : habitats || airfield ? params.get('debug') === '1' : params.get('debug') !== '0';

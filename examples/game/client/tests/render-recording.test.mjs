@@ -22,7 +22,7 @@ test('presentation capture freezes typed inputs and preserves event order across
 	};
 	const focus = view.setFocus;
 	const canvas = { clientWidth: 900, clientHeight: 500 };
-	const trace = captureView(view, { habitats: true, practice: 0, airfield: false }, canvas);
+	const trace = captureView(view, { habitats: true, practice: 0, airfield: false, compact: true }, canvas);
 	trace.content('v5');
 	trace.wardrobe();
 	view.signIn();
@@ -90,6 +90,9 @@ test('reject malformed inputs, unbounded frames and commands outside the present
 		assert.throws(() => recordingFromJson(JSON.stringify(take)), /command|arguments/);
 	}
 	const take = referenceRecording('sea', () => new Float32Array([0]));
+	take.compact = 'no';
+	assert.throws(() => recordingFromJson(JSON.stringify(take)), /view recording/);
+	delete take.compact;
 	take.frames[1].size = [0, 500, 1];
 	assert.throws(() => recordingFromJson(JSON.stringify(take)), /Invalid frame/);
 	delete take.frames[1].size;

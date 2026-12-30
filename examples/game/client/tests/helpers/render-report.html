@@ -41,6 +41,9 @@ table { width: 100%; border-collapse: collapse; margin-bottom: 24px }
 th, td { padding: 6px 0; text-align: right; border-bottom: 1px solid var(--edge) }
 th:first-child, td:first-child { text-align: left }
 td:first-child { color: var(--dim) }
+details { margin: -8px 0 18px }
+summary { color: var(--dim); font-weight: 500; cursor: pointer }
+details table { margin: 8px 0 }
 p { font-size: 13px }
 footer { margin-top: 30px; border-top: 1px solid var(--edge); padding-top: 12px; font-size: 13px }
 a { text-decoration: underline; text-underline-offset: .22em }
@@ -87,6 +90,14 @@ a { text-decoration: underline; text-underline-offset: .22em }
 			<thead><tr><th>Measured work</th><th class="a">Before</th><th class="b">After</th></tr></thead>
 			<tbody id="metrics"></tbody>
 		</table>
+		<details>
+			<summary>Startup and compilation</summary>
+			<table>
+				<thead><tr><th>Elapsed time</th><th class="a">Before</th><th class="b">After</th></tr></thead>
+				<tbody id="startup"></tbody>
+			</table>
+			<p>Times start at renderer mount. The first submission includes preparing the wardrobe and waiting for a frame. Driver caches may be warm.</p>
+		</details>
 		<h3>After · Mean pass contributions</h3>
 		<table><tbody id="passes"></tbody></table>
 		<p id="configuration"></p>
@@ -95,7 +106,7 @@ a { text-decoration: underline; text-underline-offset: .22em }
 </main>
 <footer>
 	<span id="note"></span>
-	<span>GPU intervals overlap. Individual contributions are estimates. Peak memory covers tracked buffers and textures.</span>
+	<span>GPU intervals overlap. Pass contributions are estimates. Faster blocks compare median GPU times. Peak memory covers tracked buffers and textures.</span>
 </footer>
 <script>
 const pairs = /* results */;
@@ -146,6 +157,12 @@ function select(index) {
 	metric('GPU p95 · ms', r => r.gpuPassMs[1]);
 	metric('Moving p50 · ms', r => r.gpuMovingMs[0]);
 	metric('Still p50 · ms', r => r.gpuHoldMs[0]);
+	if (pair.every(r => r.blockMs?.length && r.blockMs.every(Number.isFinite))) {
+		metric('Faster blocks / ' + b.blockMs.length, r => {
+			const other = r === b ? a : b;
+			return r.blockMs.filter((ms, i) => ms < other.blockMs[i]).length;
+		}, 0);
+	}
 	metric('CPU p50 · ms', r => r.cpuMs[0]);
 	metric('CPU p95 · ms', r => r.cpuMs[1]);
 	metric('Draws / frame', (_, w) => w?.draws, 0);
@@ -153,6 +170,20 @@ function select(index) {
 	metric('Direct triangles', (_, w) => w?.directTriangles, 0);
 	metric('Writes · KiB/frame', (_, w) => w?.bytesPerFrame / 1024, 0);
 	metric('Peak · MiB', r => r.graphics.resources?.peakBytes / 1048576, 1);
+	if (pair.every(r => r.binary)) {
+		metric('Wasm · MiB', r => r.binary.bytes / 1048576, 2);
+		row('metrics', 'SHA-256 prefix', ...pair.map(r => r.binary.sha256.slice(0, 8)));
+	}
+	el('startup').replaceChildren();
+	const start = (name, pick) => row('startup', name, ...pair.map(r => {
+		const value = pick(r.graphics);
+		return Number.isFinite(value) ? value.toFixed(1) : '—';
+	}));
+	start('Mount · ms', g => g.startup?.mountMs);
+	start('First submit · ms', g => g.startup?.firstSubmitMs);
+	start('Shader calls · ms', g => g.resources?.compileCallMs);
+	start('Longest call · ms', g => g.resources?.longestCallMs);
+	row('startup', 'Calls over 2 ms', ...pair.map(r => r.graphics.resources?.slowCalls ?? '—'));
 	el('passes').replaceChildren();
 	for (const pass of b.graphics.work?.passes.slice(0, 6) ?? []) {
 		row('passes', pass.name, pass.ms == null ? '—' : pass.ms.toFixed(2) + ' ms');

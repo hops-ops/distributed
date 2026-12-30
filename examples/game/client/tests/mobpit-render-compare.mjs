@@ -5,6 +5,7 @@
  * by UI panels, CSS scaling or the canvas compositor.
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
@@ -31,6 +32,12 @@ const vite = await createServer({ server: { host: '127.0.0.1', port: 0, strictPo
 	optimizeDeps: { entries: ['mobpit/replay/index.html'] } });
 let browser;
 const reports = [];
+const binaries = new Map();
+for (const build of builds) {
+	const directory = build === 'before' ? baseline : candidate ?? 'public/mobpit-renderer';
+	const bytes = await readFile(resolve(directory, 'mobpit_renderer_bg.wasm'));
+	binaries.set(build, { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+}
 
 function movingFrame(name) {
 	return name === 'combat' ? 105 : name === 'doorway' ? 150 : 135;
@@ -115,6 +122,12 @@ async function waitForFrame({ page, errors }, end) {
 		.getConfiguration().device.queue.onSubmittedWorkDone());
 }
 
+async function checkLens(pair, frame) {
+	const [a, b] = await Promise.all(pair.map(({ page }) => page.evaluate(() => window.replay.lens())));
+	assert.ok(a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= 1e-6),
+		pair[0].name + ' lens differs at frame ' + frame + ' (' + a + ' vs ' + b + ')');
+}
+
 async function collect({ page, name, build, round, query }) {
 	const stats = await page.evaluate(async block => {
 		const status = document.getElementById('status');
@@ -161,7 +174,7 @@ async function collect({ page, name, build, round, query }) {
 			name + ' ' + build + ' missing scored GPU samples (' + stats.graphics.dropped + ' dropped total)');
 	}
 	if (process.env.MOBPIT_WEBGPU_SWIFTSHADER !== '1') assert.ok(!stats.isFallbackAdapter, 'hardware WebGPU required');
-	const report = { name, build, round, paired, moving: paired ? movingFrame(name) : undefined, settings: Object.fromEntries(query), ...stats };
+	const report = { name, build, round, paired, binary: binaries.get(build), moving: paired ? movingFrame(name) : undefined, settings: Object.fromEntries(query), ...stats };
 	assert.ok(!stats.graphics.film[14], 'Optional shader rejected');
 	console.log(JSON.stringify({ ...report, sample: undefined, gpuMs: undefined, cpuSamples: undefined, graphics: undefined,
 		peakBytes: stats.graphics.resources?.peakBytes, dropped: stats.graphics.dropped }));
@@ -196,6 +209,7 @@ try {
 			const [first, second] = await Promise.all(pair.map(({ page }) =>
 				page.evaluate(() => window.replay.reference())));
 			assert.ok(first === second, 'The two renderers must receive identical frame inputs');
+			await checkLens(pair, 60);
 			// Both shots have already rendered 60 setup frames. Alternate
 			// AB and BA blocks, with no idle time in the measured intervals.
 			for (let end = 60 + block; end <= 240; end += block) {
@@ -203,6 +217,7 @@ try {
 					await view.page.evaluate(end => window.replay.playTo(end), end);
 					await waitForFrame(view, end);
 				}
+				await checkLens(pair, end);
 				// Sample the breach and handoff during the action. Only read
 				// pixels between blocks, after both queues have drained.
 				if (output && end === movingFrame(name)) {
