@@ -92,7 +92,7 @@ struct CameraMotion {
 pub(super) struct Sample {
     projection: Matrix4,
     jittered: Matrix4,
-    offset: [f32; 2],
+    depth_offset: [f32; 2],
     saved: Option<Matrix4>,
 }
 
@@ -106,6 +106,12 @@ fn camera_mut(scene: &mut Scene, id: GpuNode) -> Result<&mut PerspectiveCamera, 
 }
 
 impl Sample {
+    /// Add this to display UVs to sample the current scene depth. Subtract
+    /// it when reconstructing a camera ray from jittered scene coordinates.
+    pub fn depth_uv_offset(&self) -> [f32; 2] {
+        self.depth_offset
+    }
+
     /// Never leave the camera jittered for picking, HUD projection, scopes
     /// or the next render, even if the scene draw returned an error.
     pub fn restore(&self, scene: &mut Scene, id: GpuNode) -> Result<(), GpuError> {
@@ -357,13 +363,13 @@ impl Temporal {
         let camera = camera_mut(scene, id)?;
         let projection = camera.projection_matrix().map_err(error)?;
         let offset = self.aa.view_offset(size[0], size[1]);
-        let x = -2. * offset.offset_x / offset.width;
-        let y = 2. * offset.offset_y / offset.height;
-        let jittered = Matrix4::from_translation(Vector3::new(x, y, 0.)) * projection;
+        let u = -offset.offset_x / offset.width;
+        let v = -offset.offset_y / offset.height;
+        let jittered = Matrix4::from_translation(Vector3::new(2. * u, -2. * v, 0.)) * projection;
         Ok(Sample {
             projection,
             jittered,
-            offset: [x as f32, y as f32],
+            depth_offset: [u as f32, v as f32],
             saved: camera.projection_override.replace(jittered),
         })
     }
@@ -418,6 +424,7 @@ impl Temporal {
                 .set_texture(0, radiance.texture.clone())
                 .map_err(error)?;
         }
+        let [u, v] = sample.depth_uv_offset();
         let mut params = CameraMotion {
             previous_from_clip: (self.previous_clip * world * sample.projection.inverse())
                 .as_mat4()
@@ -426,8 +433,8 @@ impl Temporal {
                 .as_mat4()
                 .to_cols_array(),
             sample_info: [
-                sample.offset[0],
-                sample.offset[1],
+                2. * u,
+                -2. * v,
                 f32::from(!restart),
                 self.edits.len() as f32,
             ],
