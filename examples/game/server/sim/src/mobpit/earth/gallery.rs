@@ -155,6 +155,8 @@ impl Gallery {
 /// The renderer and the collider builder use exactly the same intervals.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Roof {
+    /// Lower left post in the full terrain survey, including the room overlap.
+    pub post: usize,
     pub corner: [f32; 2],
     pub top: f32,
     pub base: f32,
@@ -238,6 +240,7 @@ impl Excavation {
         }
         top *= 0.25;
         (base.is_finite() && top.min(bank) > base + 0.04).then(|| Roof {
+            post: i,
             corner: point(i),
             top,
             base,

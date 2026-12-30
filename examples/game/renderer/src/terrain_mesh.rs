@@ -190,12 +190,14 @@ mod tests {
         }));
         let (start, offset) = (mesh.indices.len(), mesh.positions.len() / 3);
         let a = Roof {
+            post: 44 * 89 + 44,
             corner: [0., 0.],
             top: 0.,
             base: -0.6,
             depth: 0.,
         };
         let b = Roof {
+            post: a.post + 1,
             corner: [0.5, 0.],
             base: -0.4,
             ..a

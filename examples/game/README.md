@@ -98,6 +98,9 @@ and collision. A flooded doorway connects the two lowered approaches.
 Press **M** or tap the minimap to see the waterways in either view.
 Point for a depth reading. Tap an opening or use **Passage** to inspect
 the route and its banks for five metres either side of the room boundary.
+Brown cuts mark exposed earth. Gold stripes mark ground you can walk
+under. Tap either to see the east–west and north–south sections, including
+headroom and roof thickness. A pinned section updates as players dig.
 The [water guide](renderer/README.md#water-crossings-and-surface-interaction) covers
 the shared geometry, handoff and headless checks.
 
@@ -915,6 +918,10 @@ level at the wall to dig straight ahead or tilt up to cut an exit ramp.
 Each shot reaches up to 7.5 m. An ordinary **Z** aimed at the ceiling
 opens a skylight. A blast through the compacted floor or a breach into a
 river can flood the tunnel and collapse the roof.
+
+To check before you dig further, press **M** and tap the striped part
+of the map. The two profiles show the same floor and ceiling that stop
+a moving player. Leave a pin there to see a skylight open from above.
 
 The [tunnel simulation](server/sim/src/mobpit/earth/gallery.rs) keeps one
 floor and at most one roof per half-metre column, down to 3.2 m below the
