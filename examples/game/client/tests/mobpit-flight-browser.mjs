@@ -238,6 +238,10 @@ async function observeFlight(page) {
 				vx: s.vx, vz: s.vz
 			};
 		};
+		window.observedPlane = () => {
+			const e = window.mobpit.client.render().find(e => !e.predicted && (e.fields.motor & 255) === 0x32);
+			return e ? window.attitude(e.fields) : {};
+		};
 		if (!window.GPUCommandEncoder) return;
 		window.exposures = 0;
 		const begin = GPUCommandEncoder.prototype.beginRenderPass;
@@ -278,13 +282,24 @@ test('a pilot and observer share a loop, sustained inverted flight and a roll ba
 		await stick(page);
 		assert.ok(await page.evaluate(() => window.exposures > 0));
 
-		// Pitch past both poles and return to the original heading.
-		await hold(page, 'Numpad5', async () => {
-			await page.waitForFunction(() => window.attitude().pitch > 1.06);
-			await page.waitForFunction(() => window.attitude().vx < -27);
-			await page.waitForFunction(() => window.attitude().pitch < -1.06);
-			await page.waitForFunction(() => window.attitude().vx > 38 && window.attitude().pitch > -.16);
-		});
+		// Each browser must see the climb, reversed flight at the top,
+		// dive and recovery, in order. The pilot releases at the bottom
+		// without waiting for the observer's interpolation buffer.
+		await Promise.all([
+			hold(page, 'Numpad5', async () => {
+				await page.waitForFunction(() => window.attitude().pitch > 1.06);
+				await page.waitForFunction(() => window.attitude().vx < -27);
+				await page.waitForFunction(() => window.attitude().pitch < -1.06);
+				await page.waitForFunction(() => window.attitude().vx > 38 && window.attitude().pitch > -.16);
+			}),
+			peer.page.waitForFunction(() => {
+				const { pitch, bank, vx, vz } = window.observedPlane();
+				if (!window.arc && pitch > .8 && vz > 18) window.arc = 1;
+				if (window.arc === 1 && vx < -22 && Math.abs(bank) > 2.4) window.arc = 2;
+				if (window.arc === 2 && pitch < -.8 && vz < -18) window.arc = 3;
+				return window.arc === 3 && vx > 30 && Math.abs(pitch) < .3;
+			})
+		]);
 		await page.waitForFunction(() => Math.abs(window.attitude().pitch) < .04);
 
 		// Catch the horizon upside down. Wait for a remote snapshot
@@ -293,8 +308,7 @@ test('a pilot and observer share a loop, sustained inverted flight and a roll ba
 		await page.waitForFunction(() => Math.abs(window.attitude().bank) > 2.51);
 		await stick(page);
 		const witness = inverted => peer.page.waitForFunction(inverted => {
-			const e = window.mobpit.client.render().find(e => !e.predicted && (e.fields.motor & 255) === 0x32);
-			const bank = e && Math.abs(window.attitude(e.fields).bank);
+			const bank = Math.abs(window.observedPlane().bank);
 			return inverted ? bank > 2.96 : bank < .18;
 		}, inverted);
 		await witness(true);
