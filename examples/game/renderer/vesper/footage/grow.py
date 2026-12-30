@@ -142,7 +142,12 @@ if __name__ == "__main__":
     wide = blur(small(logs) * sure, 512 / 24) / blur(sure, 512 / 24)[..., None]
     even = 0.75 * (np.log(BARE) - cv2.resize(wide, (size, size), interpolation=cv2.INTER_LINEAR))
     even[half:, :half] *= 1 - above(at, [(0, 0.3), (0.2, 0.4), (0.5, 0.5)], 0.1)[..., None]
-    atlas = np.exp(logs + even)
+    logs += even
+    # Skin is not cooler than bare skin. What is has the shine of a lamp on it, or hair.
+    cool = 0.4 * np.maximum(logs[..., 0] - logs[..., 2], 0)
+    logs[..., 0] -= cool
+    logs[..., 2] += cool
+    atlas = np.exp(logs)
     head = atlas[half:, :half]
 
     chin = above(at, [(0, 0.34), (0.1, 0.36), (0.2, 0.42), (0.28, 0.47)], 0.06) * (1 - above(at, [(0, 0.48), (0.5, 0.52)], 0.04))
