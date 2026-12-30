@@ -61,11 +61,12 @@ pub enum Inspection {
     Bloom,
     /// Local exposure used to lift shadows.
     Exposure,
-    /// Linear scene colour before any processing.
+    /// Scene colour from the material shaders before the photographic passes.
     Radiance,
 }
 
-/// Lighting evaluations before temporal reconstruction. Always in scene-linear HDR.
+/// Lighting evaluations before temporal reconstruction. Supply scene-linear HDR
+/// colours for physically meaningful light transport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Film {
     /// Screen-space budget. `None` retains the original photographic pipeline.

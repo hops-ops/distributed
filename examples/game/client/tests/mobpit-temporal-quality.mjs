@@ -2,17 +2,24 @@
  * Run `node tests/mobpit-temporal-quality.mjs [off native upscale]` after
  * building the renderer. Each output line is JSON. Pixel reads deliberately
  * serialize the GPU, so use the separate perf replay to measure throughput.
+ * Set MOBPIT_RENDER_REPORT to save a self-contained temporal.html inspection.
  */
 import assert from 'node:assert/strict';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { scenes } from '../src/mobpit/replay-scenes.ts';
 import { evaluateRenderer } from './helpers/renderer-fixture.mjs';
 
+const directory = process.env.MOBPIT_RENDER_REPORT;
+const reports = [];
 const modes = ['off', 'native', 'upscale'];
 const selected = process.argv.slice(2);
 for (const mode of selected.length ? selected : modes) {
 	assert.ok(modes.includes(mode), mode);
-	const result = await evaluateRenderer(600, 400, measure, { mode, meadow: scenes.meadow, ...PIT_WORLD });
+	const { snapshots, ...result } = await evaluateRenderer(600, 400, measure, {
+		mode, meadow: scenes.meadow, ...PIT_WORLD, capture: !!directory
+	});
 	assert.ok(result.triangles > 0, 'the meadow must contain grass');
 	assert.deepEqual(result.output, [600, 400]);
 	assert.deepEqual(result.scene, mode === 'upscale' ? [450, 300] : result.output);
@@ -21,9 +28,17 @@ for (const mode of selected.length ? selected : modes) {
 		assert.ok(result.displacement.oldTint.pixels > 0, 'the old outfit must change color');
 	}
 	console.log(JSON.stringify({ mode, ...result }));
+	if (directory) reports.push({ mode, snapshots, ...result });
 }
 
-async function measure({ mode, meadow, defaultSeed, roomSize }) {
+if (directory) {
+	const template = await readFile(new URL('./helpers/temporal-report.html', import.meta.url), 'utf8');
+	const data = JSON.stringify(reports).replaceAll('<', '\\u003c');
+	await mkdir(directory, { recursive: true });
+	await writeFile(join(directory, 'temporal.html'), template.replace('/* results */', () => data));
+}
+
+async function measure({ mode, meadow, defaultSeed, roomSize, capture }) {
 	const { default: init, PitRenderer } = await import('/mobpit_renderer.js');
 	await init();
 	const canvas = document.querySelector('canvas');
@@ -47,6 +62,18 @@ async function measure({ mode, meadow, defaultSeed, roomSize }) {
 		if (header.getUint32(0, true) !== width || header.getUint32(4, true) !== height) throw Error('size changed');
 		return data.subarray(8);
 	};
+	// Copy actual sampled frames, never advance the jitter sequence for a
+	// screenshot. PNG conversion is outside any throughput measurements.
+	const snapshots = {};
+	function save(name, rgba) {
+		if (!capture) return;
+		const image = document.createElement('canvas');
+		image.width = width;
+		image.height = height;
+		const pixels = new ImageData(new Uint8ClampedArray(rgba), width, height);
+		image.getContext('2d', { alpha: false }).putImageData(pixels, 0, 0);
+		snapshots[name] = image.toDataURL();
+	}
 	const hold = async count => {
 		for (let i = 1; i <= count; i++) {
 			r.render(0);
@@ -78,6 +105,7 @@ async function measure({ mode, meadow, defaultSeed, roomSize }) {
 					count++;
 				}
 			}
+			if (i === 39) save(step ? 'pan' : 'fixed', rgba);
 			before = previous;
 			previous = frame;
 		}
@@ -102,18 +130,19 @@ async function measure({ mode, meadow, defaultSeed, roomSize }) {
 	// means no old colour remains on that axis, one means the entire pose.
 	async function displacement() {
 		const pose = offset => { hero.x = start + offset; follow(); camera(); sync(); r.render(0); };
-		const reference = async () => {
+		const reference = async name => {
 			const avg = new Float32Array(4 * width * height);
 			for (let i = 0; i < 8; i++) {
 				r.render(0);
 				const frame = await read();
+				if (i === 7) save(name, frame);
 				for (let j = 0; j < frame.length; j++) avg[j] += frame[j] / 8;
 			}
 			return avg;
 		};
 		pose(0);
 		await hold(58);
-		const a = await reference();
+		const a = await reference('before');
 		pose(0.75);
 		const samples = [];
 		for (let index = 1; index <= 16; index++) {
@@ -121,7 +150,10 @@ async function measure({ mode, meadow, defaultSeed, roomSize }) {
 			if ([1, 2, 4, 8, 16].includes(index)) samples.push({ index, frame: await read(), dot: 0, error: 0 });
 		}
 		await hold(40);
-		const b = await reference();
+		const b = await reference('settled');
+		for (const { index, frame } of samples) save(index, frame);
+		// The spatial reference needs matching pictures but has no motion mask.
+		if (mode === 'off') return null;
 
 		// Green marks moving geometry in the inspector. Only score strongly
 		// contrasting pixels covered in pose A and uncovered in pose B.
@@ -206,7 +238,7 @@ async function measure({ mode, meadow, defaultSeed, roomSize }) {
 	const result = {
 		vendor, architecture, output: [width, height], scene: Array.from(r.temporalStats()).slice(1, 3),
 		triangles: r.grassStats()[4], fixed: await motion(0), pan: await motion(0.00045),
-		displacement: mode === 'off' ? null : await displacement()
+		displacement: mode === 'off' && !capture ? null : await displacement(), snapshots
 	};
 	r.dispose();
 	r.free();

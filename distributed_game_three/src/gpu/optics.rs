@@ -1,5 +1,5 @@
 //! Screen-space light transport at a fraction of the frame resolution.
-//! Read the same linear HDR image in each evaluation. A single joint
+//! Read the same HDR source image in each evaluation. A single joint
 //! bilateral reconstruction applies the results before temporal resolve.
 use super::{
     photo::{flat, gpu_error, Pool, FORMAT},

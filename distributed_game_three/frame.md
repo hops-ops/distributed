@@ -83,6 +83,13 @@ pyramid and final colour have separate owners.
 | Develop | Exposure, optional resolved detail, tone mapping and transfer to the display |
 
 Set the atmosphere from the **same** linear lighting as the scene.
+Supply linear HDR from materials and leave the display transfer to the
+final output. The passes consume the values written by each shader as-is.
+Custom materials that transfer colour early (for example, Mob Pit’s
+[leaf shader](../examples/game/renderer/src/render/grass/shade.wgsl) on
+its unorm canvas) retain that curve in the radiance view. Transport and
+exposure in that case are approximations in the game’s palette.
+
 `Film::reflections`, `indirect` and `shafts` allow the caller to omit work,
 for example when the ground dries. An inspection view can request the
 individual stage independently. The optics use the current perspective

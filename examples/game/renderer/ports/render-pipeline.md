@@ -104,6 +104,11 @@ sustained pressure and takes longer to raise detail again. Browser queue
 delay includes scheduling. The game can still reduce work on devices
 without a timestamp clock.
 
+Mob Pit keeps its existing colour palette. Some materials such as
+[grass](../src/render/grass/shade.wgsl) apply a display curve before the
+photographic passes. Treat the radiance inspector as the actual source
+colours. It can include those curves alongside linear light.
+
 The photographic passes apply to Habitats. Grid and the airfield have
 their own lighting. A dry day omits wet reflections. The reflection
 inspection shows the wet contribution at four times brightness. It stays
@@ -259,9 +264,16 @@ export CELLD_ESBUILD="$PWD/examples/game/client/node_modules/.bin/esbuild"
 export GAME_DEMOS_BIN="$PWD/examples/game/server/target/debug/game-demos"
 cd examples/game/client
 MOBPIT_WEBGPU_REQUIRED=1 MOBPIT_WEBGPU_SWIFTSHADER=0 npm run test:render
-npm run perf:temporal
+MOBPIT_RENDER_REPORT=/tmp/mobpit-sampling npm run perf:temporal
 npm run perf:metal
 ```
+
+Open `/tmp/mobpit-sampling/temporal.html` for synchronized MSAA, native and
+upscaled captures. Pick a point in any photograph or use the arrow keys to
+compare the same patch of grass or garment across modes. Follow the 75 cm
+position correction frame by frame. The numbers measure detail, change and
+residual colour under a controlled view. GPU readback serializes these tests,
+so use the matched replay for timing.
 
 For a new game start with the [Rust core](../../../../distributed_game_render/)
 and the [three-rs integration guide](../../../../distributed_game_three/frame.md).
