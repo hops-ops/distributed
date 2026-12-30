@@ -222,8 +222,12 @@ async fn drive(owner: Weak<NativeLive>, generation: u64) -> LiveEnd {
         };
         match tokio::time::timeout(expiry, run).await {
             Ok(Ok(())) => return LiveEnd::Complete,
-            Ok(Err(_)) => return LiveEnd::ResetRequired,
-            Err(_) => continue, // Reauthenticate with a remaining unexpired consumer.
+            Ok(Err(_)) if super::now() < input.admission.expires_at => {
+                return LiveEnd::ResetRequired
+            }
+            // The credential expired, which the origin may notice first:
+            // reauthenticate with a remaining unexpired consumer.
+            _ => continue,
         }
     }
 }
@@ -323,6 +327,53 @@ mod tests {
         drop(second);
         wait(|| dropped.load(Ordering::SeqCst) == 1).await;
         assert_eq!((live.counts().groups, live.counts().consumers), (0, 0));
+    }
+
+    /// An origin closes the upstream when the credential that opened it
+    /// expires, at the second at which this side would reopen it.
+    #[tokio::test]
+    async fn an_origin_that_ends_an_expired_upstream_resets_no_remaining_consumer() {
+        let live = NativeLive::new(LiveLimits::default()).unwrap();
+        let expires_at = super::super::now() + 2;
+        let opened = Arc::new(AtomicUsize::new(0));
+        let opens = opened.clone();
+        let ends_at_expiry: LiveSourceFactory = Arc::new(move |_| {
+            opens.fetch_add(1, Ordering::SeqCst);
+            async move {
+                Ok(futures_util::stream::once(async move {
+                    while super::super::now() < expires_at {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    Err("token expired".to_owned())
+                })
+                .boxed())
+            }
+            .boxed()
+        });
+        let stays: LiveSourceFactory = Arc::new(|_| {
+            async {
+                Ok(futures_util::stream::iter([Ok(frame(1))])
+                    .chain(futures_util::stream::pending())
+                    .boxed())
+            }
+            .boxed()
+        });
+        let request = request();
+        let mut expiring = admission(&request);
+        expiring.expires_at = expires_at;
+        let mut expired = live
+            .join(expiring, request.clone(), None, ends_at_expiry)
+            .unwrap();
+        // The upstream is open with this credential before another one joins.
+        wait(|| opened.load(Ordering::SeqCst) == 1 || super::super::now() >= expires_at).await;
+        let mut remaining = live
+            .join(admission(&request), request, None, stays)
+            .unwrap();
+        assert_eq!(expired.next().await.unwrap_err(), LiveEnd::AuthExpired);
+        assert_eq!(
+            remaining.next().await.unwrap().unwrap().payload(),
+            &frame(1)
+        );
     }
 
     #[tokio::test]
