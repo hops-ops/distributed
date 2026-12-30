@@ -560,6 +560,41 @@ mod tests {
         room.set_cuts(bore.cuts);
     }
 
+    #[test]
+    fn fallback_warnings_stay_on_the_attackers_side_of_the_road() {
+        let mut room = RoomMovement::new(ROAD);
+        drill(&mut room, [4.5, 4.5], [-1., 0., 0.], false);
+        observe(ROAD, room.cuts().clone());
+        let patch = FloorPatch {
+            seed: ROAD.seed,
+            room_x: ROAD.x,
+            room_y: ROAD.y,
+            x: -1.5,
+            y: 4.5,
+            radius: 0.25,
+            rings: 1,
+            segments: 8,
+        };
+        let floor = room.terrain().surface(patch.x, patch.y).unwrap().0;
+        assert!(floor < BASIN.level() - 1.);
+        for mob_height in [0., 0.9, 2.8] {
+            for feet in [floor, 0.] {
+                let projected = marker_patch(&MarkerPatch {
+                    patch,
+                    feet,
+                    mob_height,
+                });
+                assert_eq!(projected.len(), 9);
+                assert!(
+                    projected.iter().all(|h| (h - feet).abs() < 0.01),
+                    "{projected:?}"
+                );
+            }
+        }
+        observe(ROAD, Excavation::default());
+        assert_eq!(floor_patch(&patch)[0], 0.);
+    }
+
     // Keep obstacles out of the fixture so only rock can catch the capsule.
     fn hillside(height: impl Fn(f32, f32) -> f32) -> RoomMovement {
         let field = Heightfield::new([-22.; 2], TERRAIN_CELL, SIDE, SIDE, height).triangulated();

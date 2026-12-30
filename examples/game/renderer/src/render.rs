@@ -5423,7 +5423,7 @@ impl Inner {
                 self.dive_boom = None;
                 offset = self.clear_boom(target, offset, dt_ms);
                 if let Some(room) = self.focus.and_then(|(_, x, y)| self.rooms.get(&(x, y))) {
-                    if let Some(view) = crate::gallery_camera::fit(
+                    if let Some(view) = game_sim::mobpit::earth::camera::fit(
                         &room.terrain,
                         &room.cuts,
                         [target.x, target.y, target.z],

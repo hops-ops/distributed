@@ -9,7 +9,7 @@ use distributed_game_world::{
     water::spectral,
 };
 use game_sim::mobpit::{
-    living::Sites, pit_room, terrain, PitRoomContext, PitRoomLayout, RoomTerrain,
+    earth::Excavation, living::Sites, pit_room, terrain, PitRoomContext, PitRoomLayout, RoomTerrain,
 };
 use wasm_bindgen::prelude::*;
 
@@ -121,13 +121,24 @@ pub fn fallback_room(
     y: i32,
     near: bool,
     planting: Option<String>,
+    earth: Option<Vec<u8>>,
 ) -> HabitatRoom {
     let ctx = PitRoomContext { seed, x, y };
     let layout = pit_room(&ctx);
     let bed = terrain(&ctx);
     let terrain = terrain_mesh::visible_terrain(&bed);
     let soil = habitat::ground_colors(&ctx, &layout, &terrain.positions);
-    let mut built = architecture::build(&ctx, &layout, &bed);
+    let sites = Sites::new(&ctx, &layout, &bed);
+    let (mut built, mut footings) = architecture::build_with_footings(&ctx, &layout, &bed, &sites);
+    let cuts = earth
+        .as_deref()
+        .and_then(Excavation::unpack)
+        .unwrap_or_default();
+    if !cuts.is_empty() {
+        if let Some(indices) = footings.recut(&built.indices, &cuts) {
+            built.indices = indices;
+        }
+    }
     // Babylon swaps the whole grid layer for the native dressing at once.
     // Keep the rock faces in the stone batch to avoid an extra draw call.
     architecture::line_trenches(&mut built, &ctx, &layout, &bed);
@@ -146,12 +157,16 @@ pub fn fallback_room(
         .iter()
         .flat_map(|b| [b.origin[0], b.origin[1], b.origin[2], b.radius])
         .collect();
-    let sites = Sites::new(&ctx, &layout, &bed);
     let mut stone = HabitatMesh {
         positions: built.positions,
         colors: built.colors,
         indices: built.indices,
     };
+    if !cuts.is_empty() {
+        let pieces =
+            architecture::fragments(&ctx, layout.biome, &cuts.surface(&bed), &cuts, &footings);
+        stone.append(pieces.positions, pieces.colors, pieces.indices);
+    }
     if let Some(p) = sites.smithy {
         append_smithy(&mut stone, &ctx, &layout, &bed, p);
     }
@@ -166,6 +181,9 @@ pub fn fallback_room(
     });
     if let Some(p) = sites.tree {
         roots.push(habitat::bearing_tree(&ctx, &bed, p));
+    }
+    if !cuts.is_empty() {
+        roots.retain(|plant| !cuts.disturbed(plant.position[0], plant.position[2]));
     }
     let grown = habitat::Cover::grow_detail(&roots, if near { Detail::Mid } else { Detail::Far });
     HabitatRoom {

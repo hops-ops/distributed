@@ -83,9 +83,6 @@ mod exposure;
 mod terrain_mesh;
 
 #[cfg(any(target_arch = "wasm32", test))]
-mod gallery_camera;
-
-#[cfg(any(target_arch = "wasm32", test))]
 mod wall_layout;
 
 pub use step::{step_components, StepError, STEP_INPUT_LEN, STEP_STATE_LEN};

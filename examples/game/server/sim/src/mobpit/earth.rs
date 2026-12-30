@@ -4,6 +4,7 @@
 use super::*;
 use std::collections::VecDeque;
 mod border;
+pub mod camera;
 mod gallery;
 pub(super) use border::Borders;
 pub use border::{merge_strip, valid_strip};
@@ -27,6 +28,71 @@ pub struct EarthReport {
     pub x: i32,
     pub y: i32,
     pub cuts: Vec<u8>,
+}
+
+/// The fallback renderer keeps the seeded grid in its worker cache.
+/// Send only the changes, in the same row order as the full terrain
+/// (including the passage margin). A negative count means the post
+/// is sealed against surface water.
+#[derive(Clone, Debug, Default, PartialEq, GameRecord)]
+pub struct EarthSurvey {
+    pub layer: f32,
+    pub layers: Vec<i8>,
+    pub roofs: Vec<RoofTile>,
+}
+
+/// A solid interval over the quad starting at `post`. Millimetres keep
+/// both faces within half a millimetre of the authoritative collider.
+#[derive(Clone, Debug, PartialEq, GameRecord)]
+pub struct RoofTile {
+    pub post: u16,
+    pub base_mm: i16,
+    pub top_mm: i16,
+    /// The four corners' mean cut depth in quarter layers. Zero retains
+    /// the original topsoil, even when the tunnel below is deep.
+    pub quarters: u8,
+}
+
+// Even a roof over every quad fits the shared Wasm return buffer.
+const _: () = assert!(16 + POSTS * 8 <= distributed_game::prediction::SCRATCH_BYTES);
+
+/// Drainage and roof geometry for clients without the native renderer.
+/// Reuse the simulation's decoder and supports instead of interpreting
+/// run headers, wheel tracks or flood connectivity in JavaScript.
+#[game_pure(SurveyEarthFn)]
+pub fn survey_earth(report: &EarthReport) -> EarthSurvey {
+    let Some(cuts) = Excavation::unpack(&report.cuts).filter(|cuts| !cuts.is_empty()) else {
+        return EarthSurvey::default();
+    };
+    let original = terrain(&PitRoomContext {
+        seed: report.seed,
+        x: report.x,
+        y: report.y,
+    });
+    let dry = DryCuts::survey(&cuts, &original.heights);
+    let layers = cuts
+        .empty
+        .iter()
+        .enumerate()
+        .map(|(i, &d)| if dry.sealed(i) { -(d as i8) } else { d as i8 })
+        .collect();
+    let mut roofs = Vec::new();
+    if cuts.has_gallery() {
+        let mm = |z: f32| (z * 1000.).round() as i16;
+        for roof in cuts.roofs(&cuts.surface(&original).heights) {
+            roofs.push(RoofTile {
+                post: roof.post as u16,
+                base_mm: mm(roof.base),
+                top_mm: mm(roof.top),
+                quarters: (roof.depth * (4. / LAYER)).round() as u8,
+            });
+        }
+    }
+    EarthSurvey {
+        layer: LAYER,
+        layers,
+        roofs,
+    }
 }
 
 /// Unchanged rooms allocate no voxel storage.
@@ -561,16 +627,45 @@ impl RoomMovement {
 }
 
 // These caches live in each Wasm instance. Server rooms own their cuts directly.
+struct Known {
+    ctx: PitRoomContext,
+    cuts: Excavation,
+    // Only Babylon needs a separate bed for its camera and combat decals.
+    // The native renderer has both of these for the visible mesh.
+    display: std::cell::OnceCell<(RoomTerrain, DryCuts)>,
+}
+
+impl Known {
+    fn display(&self) -> &(RoomTerrain, DryCuts) {
+        self.display.get_or_init(|| {
+            let original = terrain(&self.ctx);
+            let dry = DryCuts::survey(&self.cuts, &original.heights);
+            (self.cuts.surface(&original), dry)
+        })
+    }
+}
+
 thread_local! {
-    static KNOWN: RefCell<Vec<(PitRoomContext, Excavation)>> = const { RefCell::new(Vec::new()) };
+    static KNOWN: RefCell<Vec<Known>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(super) fn known(ctx: &PitRoomContext, apply: impl FnOnce(&Excavation)) {
     KNOWN.with_borrow(|rooms| {
-        if let Some((_, cuts)) = rooms.iter().find(|(room, _)| room == ctx) {
-            apply(cuts);
+        if let Some(room) = rooms.iter().find(|r| r.ctx == *ctx) {
+            apply(&room.cuts);
         }
     });
+}
+
+/// The fallback uses a fixed water stage. Sealed galleries and isolated
+/// craters stay dry even where their beds are far below the waterline.
+pub(super) fn sealed(ctx: PitRoomContext, p: [f32; 2]) -> bool {
+    KNOWN.with_borrow(|rooms| {
+        rooms
+            .iter()
+            .find(|r| r.ctx == ctx && !r.cuts.is_empty())
+            .is_some_and(|r| r.display().1.contains(p))
+    })
 }
 
 #[game_pure(TellEarthFn)]
@@ -597,22 +692,26 @@ pub fn observe(ctx: PitRoomContext, cuts: Excavation) {
         });
     }
     KNOWN.with_borrow_mut(|rooms| {
-        let changed = rooms
+        let old = rooms
             .iter()
-            .find(|(room, _)| room == &ctx)
-            .is_none_or(|(_, before)| !cuts.same_floor(before));
+            .position(|r| r.ctx == ctx)
+            .map(|i| rooms.remove(i));
+        let changed = old.as_ref().is_none_or(|r| !cuts.same_floor(&r.cuts));
         if changed {
             GROUNDS.with_borrow_mut(|grounds| {
                 grounds.retain(|(key, _)| *key != (ctx.seed, ctx.x, ctx.y))
             });
         }
-        rooms.retain(|(room, _)| room != &ctx);
         if !cuts.is_empty() || !cuts.ruts.is_empty() {
             // Keep the entire streamed five-by-five room window.
             if rooms.len() >= 25 {
                 rooms.remove(0);
             }
-            rooms.push((ctx, cuts));
+            let display = old
+                .filter(|_| !changed)
+                .map(|r| r.display)
+                .unwrap_or_default();
+            rooms.push(Known { ctx, cuts, display });
         }
     });
 }

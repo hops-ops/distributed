@@ -2684,7 +2684,7 @@ pub fn floor_patch(patch: &FloorPatch) -> Vec<f32> {
 /// Project a combat marker on the same level as its owner. A roof
 /// overhead must neither lift a marker nor hide it from players below.
 pub fn floor_patch_from(patch: &FloorPatch, feet: f32) -> Vec<f32> {
-    sample_patch(patch, feet, None)
+    sample_patch(patch, feet, None, |_, _, bed| bed)
 }
 
 /// Height through a standing player's torso used to check combat cover.
@@ -2693,10 +2693,62 @@ pub const STRIKE_HEIGHT: f32 = 0.9;
 /// Project a strike or a slam from its owner's body. Suppress the
 /// part of a marker across rock that would also stop the real blow.
 pub fn attack_patch(patch: &FloorPatch, feet: f32, rise: f32) -> Vec<f32> {
-    sample_patch(patch, feet, Some([patch.x, patch.y, feet + rise]))
+    sample_patch(
+        patch,
+        feet,
+        Some([patch.x, patch.y, feet + rise]),
+        |_, _, bed| bed,
+    )
 }
 
-fn sample_patch(patch: &FloorPatch, feet: f32, source: Option<[f32; 3]>) -> Vec<f32> {
+/// A combat marker on a particular floor in the fallback client.
+#[derive(Debug, Clone, Copy, GameRecord)]
+pub struct MarkerPatch {
+    /// Polar grid shared with the native renderer.
+    pub patch: FloorPatch,
+    /// Elevation of the attacker.
+    pub feet: f32,
+    /// Attacking mob's height in metres, or zero for a player swing.
+    pub mob_height: f32,
+}
+
+/// Apply the same cover and vertical reach as a live attack. Resolve water
+/// here so the browser never draws a floating sheet inside a dry tunnel.
+#[game_pure(MarkerPatchFn)]
+pub fn marker_patch(marker: &MarkerPatch) -> Vec<f32> {
+    let &MarkerPatch {
+        patch,
+        feet,
+        mob_height,
+    } = marker;
+    let slam = mob_height > 0.;
+    let rise = if slam {
+        mob_height * 0.5
+    } else {
+        STRIKE_HEIGHT
+    };
+    let source = [patch.x, patch.y, feet + rise];
+    sample_patch(&patch, feet, Some(source), |ctx, p, bed| {
+        if slam && !living::within_slam_height(feet, mob_height, bed) {
+            return TERRAIN_HOLE;
+        }
+        let level = BASIN.level();
+        if bed >= level + 0.025 || earth::sealed(ctx, p) {
+            bed
+        } else if slam && level - bed > living::SWIM_DEPTH {
+            TERRAIN_HOLE
+        } else {
+            level + 0.025
+        }
+    })
+}
+
+fn sample_patch(
+    patch: &FloorPatch,
+    feet: f32,
+    source: Option<[f32; 3]>,
+    project: impl Fn(PitRoomContext, [f32; 2], f32) -> f32,
+) -> Vec<f32> {
     GROUNDS.with(|grounds| {
         let mut grounds = grounds.borrow_mut();
         let mut height = |x: f32, y: f32| {
@@ -2711,6 +2763,11 @@ fn sample_patch(patch: &FloorPatch, feet: f32, source: Option<[f32; 3]>) -> Vec<
                 return TERRAIN_HOLE;
             }
             let key = (patch.seed, rx, ry);
+            let ctx = PitRoomContext {
+                seed: patch.seed,
+                x: rx,
+                y: ry,
+            };
             let i = match grounds.iter().position(|(k, _)| *k == key) {
                 Some(i) => i,
                 None => {
@@ -2718,21 +2775,13 @@ fn sample_patch(patch: &FloorPatch, feet: f32, source: Option<[f32; 3]>) -> Vec<
                         grounds.remove(0);
                     }
                     let mut ground = room_ground(patch.seed, (rx, ry));
-                    earth::known(
-                        &PitRoomContext {
-                            seed: patch.seed,
-                            x: rx,
-                            y: ry,
-                        },
-                        |cuts| {
-                            if let Some(field) = ground.terrain().filter(|_| !cuts.is_empty()) {
-                                let field = cuts.field(field);
-                                ground =
-                                    std::mem::take(&mut ground).with_terrain(field, LAYER_FLOOR);
-                                cuts.install_roofs(&mut ground);
-                            }
-                        },
-                    );
+                    earth::known(&ctx, |cuts| {
+                        if let Some(field) = ground.terrain().filter(|_| !cuts.is_empty()) {
+                            let field = cuts.field(field);
+                            ground = std::mem::take(&mut ground).with_terrain(field, LAYER_FLOOR);
+                            cuts.install_roofs(&mut ground);
+                        }
+                    });
                     grounds.push((key, ground));
                     grounds.len() - 1
                 }
@@ -2744,21 +2793,14 @@ fn sample_patch(patch: &FloorPatch, feet: f32, source: Option<[f32; 3]>) -> Vec<
             };
             if let Some(from) = source.filter(|_| dx == 0 && dy == 0) {
                 let mut screened = false;
-                earth::known(
-                    &PitRoomContext {
-                        seed: patch.seed,
-                        x: rx,
-                        y: ry,
-                    },
-                    |cuts| {
-                        screened = cuts.screens(ground, from, [x, y, bed + STRIKE_HEIGHT]);
-                    },
-                );
+                earth::known(&ctx, |cuts| {
+                    screened = cuts.screens(ground, from, [x, y, bed + STRIKE_HEIGHT]);
+                });
                 if screened {
                     return TERRAIN_HOLE;
                 }
             }
-            bed
+            project(ctx, local, bed)
         };
         let rings = usize::from(patch.rings.clamp(1, 16));
         let dirs = ring_dirs(usize::from(patch.segments));

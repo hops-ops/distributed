@@ -1,16 +1,76 @@
 //! Fit the sight line into the visible gap between the bed and the roof.
 //! A shorter boom alone puts the camera on the player's back as soon as
 //! they enter a low tunnel. Adjust the pitch first, preserving the yaw.
-use game_sim::mobpit::{earth::Excavation, RoomTerrain};
+use super::{game_pure, Excavation, GameRecord, PitRoomContext, RoomTerrain, KNOWN};
 
-pub(crate) struct View {
+/// A Babylon orbit in room-local game coordinates. Z is elevation.
+#[derive(Clone, Copy, Debug, Default, GameRecord)]
+pub struct TunnelOrbit {
+    pub room: PitRoomContext,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub dz: f32,
+    pub aspect: f32,
+}
+
+#[derive(Clone, Copy, Debug, GameRecord)]
+pub struct TunnelView {
+    pub dx: f32,
+    pub dy: f32,
+    pub dz: f32,
+    pub shift_x: f32,
+    pub shift_y: f32,
+    pub shift_z: f32,
+}
+
+/// Consult the same cut that was published to movement and aim by
+/// `tell_earth`. The renderer keeps the player's chosen orbit unchanged
+/// and uses these offsets only when rock crosses the sight line.
+#[game_pure(TunnelViewFn)]
+pub fn tunnel_view(q: &TunnelOrbit) -> Option<TunnelView> {
+    if ![q.x, q.y, q.z, q.dx, q.dy, q.dz, q.aspect]
+        .iter()
+        .all(|v| v.is_finite())
+        || q.aspect <= 0.
+        || q.dx.abs().max(q.dy.abs()).max(q.dz.abs()) > 80.
+    {
+        return None;
+    }
+    KNOWN.with_borrow(|rooms| {
+        let r = rooms
+            .iter()
+            .find(|r| r.ctx == q.room && r.cuts.has_gallery())?;
+        let bed = &r.display().0;
+        let v = fit(
+            bed,
+            &r.cuts,
+            [q.x, q.z, -q.y].map(f64::from),
+            [q.dx, q.dz, -q.dy].map(f64::from),
+            f64::from(q.aspect),
+        )?;
+        Some(TunnelView {
+            dx: v.boom[0] as f32,
+            dy: -v.boom[2] as f32,
+            dz: v.boom[1] as f32,
+            shift_x: v.shift[0] as f32,
+            shift_y: -v.shift[2] as f32,
+            shift_z: v.shift[1] as f32,
+        })
+    })
+}
+
+pub struct View {
     /// Displacement from the look target to the camera.
     pub boom: [f64; 3],
     /// Move eye and target together to keep the direction of aim.
     pub shift: [f64; 3],
 }
 
-pub(crate) fn fit(
+/// Native render coordinates are X, elevation, negative room Y.
+pub fn fit(
     terrain: &RoomTerrain,
     cuts: &Excavation,
     [x, y, z]: [f64; 3],
@@ -127,7 +187,7 @@ pub(crate) fn fit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use game_sim::mobpit::{PitRoomContext, RoomMovement, DEFAULT_SEED};
+    use crate::mobpit::{RoomMovement, DEFAULT_SEED};
 
     #[test]
     fn the_approach_frames_the_whole_player_on_the_entrance_ramp() {
@@ -180,6 +240,67 @@ mod tests {
             room.set_cuts(plan.cuts);
         }
         room
+    }
+
+    #[test]
+    fn the_fallback_lens_and_roof_survey_follow_the_latest_published_road() {
+        use super::super::{survey_earth, tell_earth, EarthReport};
+        let room = tunnel();
+        let at = PitRoomContext {
+            x: 4,
+            y: 0,
+            seed: DEFAULT_SEED,
+        };
+        let mut report = EarthReport {
+            seed: at.seed,
+            x: at.x,
+            y: at.y,
+            cuts: room.cuts().pack(),
+        };
+        let quarry = survey_earth(&report);
+        let bed = room.terrain();
+        let roofs = room.cuts().roofs(&bed.heights);
+        assert!(!roofs.is_empty());
+        assert_eq!(roofs.len(), quarry.roofs.len());
+        for (tile, roof) in quarry.roofs.iter().zip(roofs) {
+            assert_eq!(usize::from(tile.post), roof.post);
+            assert!((f32::from(tile.base_mm) * 0.001 - roof.base).abs() < 0.00051);
+            assert!((f32::from(tile.top_mm) * 0.001 - roof.top).abs() < 0.00051);
+        }
+        assert!(quarry.layers.iter().any(|&v| v < -25));
+        for (i, &count) in quarry.layers.iter().enumerate() {
+            assert_eq!(count < 0, room.dry_cuts().sealed(i));
+            assert_eq!(
+                f32::from(count.unsigned_abs()) * quarry.layer,
+                room.cuts().depth(i)
+            );
+        }
+
+        let q = TunnelOrbit {
+            room: at,
+            x: -2.,
+            y: 4.5,
+            z: -2.05,
+            dx: 9.,
+            dz: 6.,
+            aspect: 1.6,
+            ..Default::default()
+        };
+        assert!(tell_earth(&report));
+        let view = tunnel_view(&q).expect("lens in the gallery");
+        let native = fit(
+            &bed,
+            room.cuts(),
+            [-2., f64::from(q.z), -4.5],
+            [9., 6., 0.],
+            1.6,
+        )
+        .unwrap();
+        assert_eq!([view.dx, view.dz, -view.dy], native.boom.map(|v| v as f32));
+        report.cuts.clear();
+        assert!(tell_earth(&report));
+        assert!(tunnel_view(&q).is_none());
+        assert!(survey_earth(&report).roofs.is_empty());
     }
 
     #[test]
