@@ -33,12 +33,16 @@ use crate::table::{
     TableSchema, TableStoreError,
 };
 
-struct Rng(u64);
+struct Rng {
+    state: u64,
+    /// Conditions are mostly equalities, which route a change to few reads.
+    narrow: bool,
+}
 
 impl Rng {
     fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut mixed = self.0;
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut mixed = self.state;
         mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         mixed ^ (mixed >> 31)
@@ -314,7 +318,8 @@ fn present(rng: &mut Rng, column: &TableColumn, sqlite: bool) -> RowValue {
             1 => RowValue::I64(rng.below(3) as i64),
             _ => RowValue::U64(rng.below(3) as u64),
         },
-        ColumnType::Float if rng.chance(20) => RowValue::I64(rng.below(3) as i64),
+        // Postgres: see `a_float_is_stored_as_written`.
+        ColumnType::Float if sqlite && rng.chance(20) => RowValue::I64(rng.below(3) as i64),
         ColumnType::Float => RowValue::F64(*rng.pick(&FLOATS)),
         ColumnType::Timestamp => RowValue::String(rng.pick(&TIMES).to_string()),
         ColumnType::Json => RowValue::Json(json_value(rng)),
@@ -368,6 +373,22 @@ fn operand(rng: &mut Rng, column: &TableColumn, op: Option<CmpOp>) -> Operand {
     })
 }
 
+/// Any column, or mostly one whose equality is looked up.
+fn pick_column(rng: &mut Rng, table: &TableSchema) -> TableColumn {
+    let equal = |column: &&TableColumn| {
+        use ColumnType::*;
+        matches!(
+            column.column_type,
+            Text | Integer | Boolean | UnsignedInteger
+        )
+    };
+    let looked_up: Vec<_> = table.columns.iter().filter(equal).collect();
+    if rng.narrow && !looked_up.is_empty() && rng.chance(90) {
+        return (*rng.pick(&looked_up)).clone();
+    }
+    rng.pick(&table.columns).clone()
+}
+
 fn policy(
     rng: &mut Rng,
     tables: &[&'static TableSchema],
@@ -375,7 +396,11 @@ fn policy(
     depth: usize,
 ) -> FilterExpr {
     if depth > 0 && rng.chance(65) {
-        return match rng.below(8) {
+        let way = match rng.below(8) {
+            4 if rng.narrow => 5,
+            way => way,
+        };
+        return match way {
             0 | 1 => FilterExpr::And(
                 (0..2 + rng.below(2))
                     .map(|_| policy(rng, tables, table, depth - 1))
@@ -395,8 +420,11 @@ fn policy(
             }
         };
     }
-    let column = rng.pick(&tables[table].columns).clone();
+    let column = pick_column(rng, tables[table]);
     let name = column.column_name.clone();
+    if rng.narrow && rng.chance(85) {
+        return col(&name).eq(operand(rng, &column, Some(CmpOp::Eq)));
+    }
     match rng.below(12) {
         0 => return col(&name).is_null(rng.chance(50)),
         1 | 2 if column.column_type != ColumnType::Json => {
@@ -434,6 +462,9 @@ fn table_of(model: &str) -> usize {
 }
 
 fn literal(rng: &mut Rng, column: &TableColumn) -> Json {
+    if column.column_type == ColumnType::Float && rng.chance(20) {
+        return json!(rng.below(3));
+    }
     match present(rng, column, false) {
         RowValue::I64(value) if rng.chance(30) => json!(value.to_string()),
         value => value.into_json(),
@@ -455,7 +486,10 @@ fn filter(rng: &mut Rng, tables: &[&'static TableSchema], table: usize, depth: u
                 .collect();
             (!known.is_empty()).then(|| rng.pick(&known).2.clone())
         });
-        if let Some(used) = used {
+        if let Some(mut used) = used {
+            if rng.chance(50) {
+                other_values(rng, &mut used);
+            }
             return used;
         }
     }
@@ -467,10 +501,29 @@ fn filter(rng: &mut Rng, tables: &[&'static TableSchema], table: usize, depth: u
     new
 }
 
+/// The same form of a filter, comparing to other values.
+fn other_values(rng: &mut Rng, filter: &mut Json) {
+    match filter {
+        Json::Object(members) => members.values_mut().for_each(|v| other_values(rng, v)),
+        Json::Array(items) => items.iter_mut().for_each(|v| other_values(rng, v)),
+        Json::String(text) if TEXTS[..4].contains(&text.as_str()) => {
+            *text = rng.pick(&TEXTS[..4]).to_string();
+        }
+        Json::Number(number) if number.as_i64().is_some_and(|n| (0..3).contains(&n)) => {
+            *filter = json!(rng.below(3));
+        }
+        _ => {}
+    }
+}
+
 fn new_filter(rng: &mut Rng, tables: &[&'static TableSchema], table: usize, depth: usize) -> Json {
     if depth > 0 && rng.chance(60) {
         let mut inner = |rng: &mut Rng| filter(rng, tables, table, depth - 1);
-        return match rng.below(8) {
+        let way = match rng.below(8) {
+            3 if rng.narrow => 4,
+            way => way,
+        };
+        return match way {
             0 => json!({ "_and": [inner(rng), inner(rng)] }),
             1 | 2 => json!({ "_or": [inner(rng), inner(rng)] }),
             3 => json!({ "_not": inner(rng) }),
@@ -490,15 +543,26 @@ fn new_filter(rng: &mut Rng, tables: &[&'static TableSchema], table: usize, dept
         3 => return json!({ "_not": {} }),
         _ => {}
     }
-    let column = rng.pick(&tables[table].columns).clone();
+    let column = pick_column(rng, tables[table]);
     let name = &column.column_name;
     let json = column.column_type == ColumnType::Json;
-    let comparison = match rng.below(14) {
+    let way = match rng.below(14) {
+        1 => 1,
+        way if rng.narrow && way < 9 => 9,
+        way => way,
+    };
+    let comparison = match way {
         0 => json!({ "_is_null": rng.chance(50) }),
         1..=3 if !json => {
             // Past 64 values a condition is not split into alternatives.
             let length = *rng.pick(&[0, 1, 2, 2, 3, 63, 64, 65]);
-            let values: Vec<_> = (0..length).map(|_| literal(rng, &column)).collect();
+            // The first of a long list match nothing.
+            let values = (0..length).map(|n| match &column.column_type {
+                ColumnType::Text if n + 4 < length => json!(format!("none-{n}")),
+                ColumnType::Integer if n + 4 < length => json!(1_000 + n),
+                _ => literal(rng, &column),
+            });
+            let values: Vec<_> = values.collect();
             json!({ *rng.pick(&["_in", "_in", "_in", "_nin"]): values })
         }
         4 if column.column_type == ColumnType::Text => {
@@ -805,18 +869,70 @@ fn build(
         .unwrap_or_else(|error| panic!("{error:?}\n{log}"))
 }
 
-/// The fresh result of a query, for the comparison with another build of the
-/// compiler (`REVIEW_DUMP`).
-fn dump(seed: u64, about: &str, shows: &Json) {
+/// Append what ordinary queries return to the file `REVIEW_DUMP` names, to be
+/// compared with what another build of the compiler returns: the list, an
+/// aggregate and a row by its key.
+async fn dump(
+    inner: &EngineInner,
+    session: &Session,
+    seed: u64,
+    schema: &TableSchema,
+    list: SelectionNode,
+) {
     use std::io::Write;
     let Ok(path) = std::env::var("REVIEW_DUMP") else {
         return;
     };
+    let role = session.get(ROLE_KEY).unwrap();
+    let count = node("n".into(), "count", Vec::new());
+    let nodes = SelectionNode {
+        args: BTreeMap::new(),
+        response_key: "nodes".into(),
+        field_name: "nodes".into(),
+        ..list.clone()
+    };
+    let aggregate = SelectionNode {
+        children: vec![node("a".into(), "aggregate", vec![count]), nodes],
+        ..list.clone()
+    };
+    let mut kinds = vec![
+        (RootKind::List, list.clone()),
+        (RootKind::Aggregate, aggregate),
+    ];
+    if schema.primary_key.columns == ["id"] {
+        for id in [
+            json!("r0"),
+            json!("r1"),
+            json!(0),
+            json!(1),
+            json!(TIMES[0]),
+        ] {
+            let mut row = list.clone();
+            row.args.retain(|name, _| name == "where");
+            row.args.insert("id".into(), Value::from_json(id).unwrap());
+            kinds.push((RootKind::ByPk, row));
+        }
+    }
     let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path);
-    writeln!(file.unwrap(), "{seed}\t{about}\t{shows}").unwrap();
+    let mut file = file.unwrap();
+    for (kind, selection) in kinds {
+        let about = format!("{seed}\t{role}\t{}", describe(&selection));
+        let shows = match compile_query(inner, session, role, &schema.model_name, kind, &selection)
+        {
+            Ok(QueryPlan::Sql(plan)) => {
+                match execute_plan(inner, &inner.pool, true, &plan, None).await {
+                    Ok(executed) => executed.value.into_json().unwrap().to_string(),
+                    Err(error) => format!("execution failed: {error}"),
+                }
+            }
+            Ok(_) => unreachable!(),
+            Err(error) => format!("refused: {error}"),
+        };
+        writeln!(file, "{about}\t{shows}").unwrap();
+    }
 }
 
 async fn check_seed<S>(
@@ -830,7 +946,10 @@ where
     S: ReadModelWritePlanStore,
     S: ChangeSource,
 {
-    let rng = &mut Rng(seed);
+    let rng = &mut Rng {
+        state: seed,
+        narrow: seed % 2 == 1,
+    };
     let mut seen = Seen::default();
     let tables = schemas(rng);
     let mut log = format!("seed {seed}\n");
@@ -931,7 +1050,7 @@ where
         };
         let (fresh, _) = run(inner, live.query(), &live.about).await;
         assert_eq!(live.shows, fresh, "routed and plain\n{}\n{log}", live.about);
-        dump(seed, &live.about, &fresh);
+        dump(inner, &session, seed, tables[table], selection).await;
         seen.reads += 1;
         seen.routed += usize::from(live.plan.routed.is_some());
         seen.held += usize::from(live.held.is_some());
@@ -1024,7 +1143,7 @@ fn seeds() -> Vec<u64> {
     (first..first + number("REVIEW_SEEDS").unwrap_or(60)).collect()
 }
 
-fn report(seen: Vec<Seen>) {
+fn report(seen: &[Seen]) {
     let mut total = Seen::default();
     let seeds = seen.len();
     for seen in seen {
@@ -1067,12 +1186,15 @@ mod sqlite {
                     };
                 check_seed(seed, store, pool, bootstrap, true).await
             });
+            if seed % 100 == 0 {
+                report(&seen);
+            }
             match run.await {
                 Ok(this) => seen.push(this),
                 Err(_) => failed.push(seed),
             }
         }
-        report(seen);
+        report(&seen);
         assert!(failed.is_empty(), "seeds failed: {failed:?}");
     }
 }
@@ -1113,13 +1235,75 @@ mod postgres {
                     };
                 check_seed(seed, store, pool, bootstrap, false).await
             });
+            if seed % 100 == 0 {
+                report(&seen);
+            }
             match run.await {
                 Ok(this) => seen.push(this),
                 Err(_) => failed.push(seed),
             }
             drop(schema);
         }
-        report(seen);
+        report(&seen);
         assert!(failed.is_empty(), "seeds failed: {failed:?}");
+    }
+
+    /// A write binds each value by its own variant, and the driver keeps the
+    /// parameter types of the first statement it prepared: a float written
+    /// after an integer is read as that integer's bits. What the change then
+    /// says of the row is not what the database holds.
+    #[tokio::test]
+    #[ignore = "review finding, not of this branch: a float is stored as another number"]
+    async fn a_float_is_stored_as_written() {
+        let Some((_schema, url)) = postgres_test_schema(
+            "DISTRIBUTED_TEST_POSTGRES_URL",
+            "Postgres floats",
+            "live_review",
+        )
+        .await
+        else {
+            return;
+        };
+        let mut table = empty_table("t0");
+        table.columns.push(TableColumn {
+            primary_key: true,
+            ..TableColumn::new("id", "id", ColumnType::Text)
+        });
+        table
+            .columns
+            .push(TableColumn::new("score", "score", ColumnType::Float));
+        table.primary_key = PrimaryKey::new(["id"]);
+        let schema: &'static TableSchema = Box::leak(Box::new(table));
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        crate::PostgresRepository::migrate_pool(&pool)
+            .await
+            .unwrap();
+        let store = crate::PostgresRepository::new(pool.clone());
+        let mut known = TableSchemaRegistry::new();
+        known.register_schema(schema.clone()).unwrap();
+        store.bootstrap_table_schema_for_dev(&known).await.unwrap();
+        for (id, score) in [("a", RowValue::I64(2)), ("b", RowValue::F64(1.5))] {
+            let mut values = RowValues::new();
+            values.insert("id", RowValue::String(id.into()));
+            values.insert("score", score);
+            let row = TableMutation::UpsertRow(TableRowMutation {
+                schema,
+                key: key_of(schema, &values),
+                values,
+                expected_version: ExpectedVersion::Any,
+                mode: RowWriteMode::Upsert,
+            });
+            let plan = TableWritePlan::new(vec![row]);
+            store.commit_write_plan(plan).await.unwrap();
+        }
+        let stored: Vec<f64> = sqlx::query_scalar("SELECT score FROM t0 ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, [2.0, 1.5]);
     }
 }

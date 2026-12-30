@@ -82,6 +82,47 @@ async fn open_read(engine: &GraphqlEngine, session: &Session, root: SelectionNod
     }
 }
 
+/// The read as a client writes it.
+fn written(node: &SelectionNode) -> String {
+    fn literal(value: &Json) -> String {
+        match value {
+            Json::Object(members) => {
+                let members = members.iter().map(|(k, v)| format!("{k}: {}", literal(v)));
+                format!("{{{}}}", members.collect::<Vec<_>>().join(", "))
+            }
+            Json::Array(items) => {
+                let items: Vec<_> = items.iter().map(literal).collect();
+                format!("[{}]", items.join(", "))
+            }
+            scalar => scalar.to_string(),
+        }
+    }
+    let args: Vec<_> = node
+        .args
+        .iter()
+        .map(|(name, value)| {
+            let value = value.clone().into_json().unwrap();
+            format!("{name}: {}", literal(&value))
+        })
+        .collect();
+    let args = match args.is_empty() {
+        true => String::new(),
+        false => format!("({})", args.join(", ")),
+    };
+    let children: Vec<_> = node.children.iter().map(written).collect();
+    let children = match children.is_empty() {
+        true => String::new(),
+        false => format!(" {{ {} }}", children.join(" ")),
+    };
+    format!("{}: {}{args}{children}", node.response_key, node.field_name)
+}
+
+/// The read as a subscriber opens it.
+async fn subscribe(engine: &GraphqlEngine, session: &Session, root: &SelectionNode) -> Reader {
+    let selection: &'static str = Box::leak(format!("{{ {} }}", written(root)).into_boxed_str());
+    Reader::open(engine, session.clone(), selection).await
+}
+
 /// `posts` posts with `comments` comments each.
 fn busy_posts(posts: usize, comments: usize) -> Vec<TableMutation> {
     (0..posts)
@@ -154,7 +195,10 @@ async fn a_read_waits_on_a_bounded_number_of_topics() {
         json!({ "limit": 1_000 }),
         counts.collect(),
     );
-    let read = open_read(&engine, &session("admin", "ann", 0), root).await;
+    let admin = session("admin", "ann", 0);
+    // The engine accepts it from a client.
+    drop(subscribe(&engine, &admin, &root).await);
+    let read = open_read(&engine, &admin, root).await;
     assert!(read.held.is_some());
     let started = std::time::Instant::now();
     let interest = read.interest();
@@ -204,7 +248,7 @@ async fn a_client_does_not_decide_what_a_commit_costs() {
         json!({}),
         vec![count("n", "comments", json!({}))],
     );
-    let _one = open_read(&engine, &admin, plain).await;
+    let _one = subscribe(&engine, &admin, &plain).await;
     let alone = time(&engine);
 
     // Four subscriptions of 128 counts: each count a form of its own.
@@ -228,14 +272,45 @@ async fn a_client_does_not_decide_what_a_commit_costs() {
             )
         });
         let root = node("posts", "posts", json!({ "limit": 1 }), counts.collect());
-        reads.push(open_read(&engine, &admin, root).await);
+        reads.push(subscribe(&engine, &admin, &root).await);
     }
+    settle(&engine, 0, async {}).await;
     let crowded = time(&engine);
     println!("200 rows of nobody's: {alone:?} with one read, {crowded:?} with five");
     assert!(
         crowded < alone * 50,
         "four subscriptions make a commit cost {crowded:?} instead of {alone:?}"
     );
+}
+
+/// A relationship condition counts as looked up when one equality of it names
+/// an index. All rows that equality finds are then read, whatever else the
+/// condition asks: here every post of one owner, to learn that none has the
+/// title, for ten comments whose posts the query looks up by key.
+#[tokio::test]
+#[ignore = "review finding: the routed form reads rows the query never looks at"]
+async fn a_live_read_costs_about_what_its_query_costs() {
+    let (store, engine) = database().await;
+    save(&store, busy_posts(50_000, 0)).await;
+    let comments = (0..10).map(|n| comment(&format!("c{n}"), &format!("p000{n}"), "u", false, "x"));
+    save(&store, comments.collect()).await;
+    let post = json!({ "owner_id": { "_eq": "u" }, "title": { "_eq": "rare" } });
+    let args = json!({ "where": { "post": post } });
+    let root = node("comments", "comments", args, vec![leaf("body")]);
+    let read = open_read(&engine, &session("admin", "ann", 0), root).await;
+    assert!(read.held.is_some(), "it holds no row at all");
+    let time = async |plan: &SqlPlan| {
+        let mut fastest = Duration::MAX;
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            run(&engine.inner, plan, "").await;
+            fastest = fastest.min(started.elapsed());
+        }
+        fastest
+    };
+    let (query, routed) = (time(read.query()).await, time(&read.plan).await);
+    println!("the query takes {query:?}, its routed form {routed:?}");
+    assert!(routed < query * 5, "{routed:?} instead of {query:?}");
 }
 
 /// The routed form writes each relationship condition of a `where` at least
