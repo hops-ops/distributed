@@ -3,7 +3,7 @@ import { FramePacing, mountWithGpuTiming, profileGpuPasses, type GpuPassProfiler
 import { avatarLoader, type AvatarBindings } from './avatars.ts';
 import { rendererScript, rendererWasm, type RendererBindings } from './renderer-assets.ts';
 import { passCosts, saveFile, type InstrumentedView } from './render-inspector.ts';
-import { maxRecordingBytes, playFrame, recordingFromJson, type RenderRecording } from './render-recording.ts';
+import { maxRecordingBytes, playFrame, recordingFromJson, viewSoil, type RenderRecording, type SoilBinding } from './render-recording.ts';
 import { applyStyle, renderStyle, stages, tierNames } from './render-quality.ts';
 import { scenes, referenceRecording } from './replay-scenes.ts';
 
@@ -18,7 +18,7 @@ interface View extends InstrumentedView {
 	readback(): Promise<Uint8Array>;
 	free(): void;
 }
-interface Bindings extends RendererBindings, AvatarBindings {
+interface Bindings extends RendererBindings, AvatarBindings, SoilBinding {
 	terrainSamples(seed: number, rx: number, ry: number): Float32Array;
 	PitRenderer: {
 		mount(canvas: HTMLCanvasElement, habitats: boolean, practice: number, airfield: boolean,
@@ -52,6 +52,7 @@ let device: GPUDevice | undefined;
 let pacing: FramePacing | undefined;
 let profiler: GpuPassProfiler | undefined;
 let recording: RenderRecording;
+let soil: ReturnType<typeof viewSoil> | undefined;
 let index = 0;
 let busy = false;
 let playing = false;
@@ -105,6 +106,8 @@ function release() {
 	profiler?.dispose();
 	profiler = undefined;
 	pacing = undefined;
+	soil?.clear();
+	soil = undefined;
 	// Free drops the RAII guards for canvas listeners as well.
 	try { view?.free(); } catch { /* the device may already be lost */ }
 	view = undefined;
@@ -232,7 +235,7 @@ function drawFrame() {
 	if (frame.size) resize(frame.size);
 	const draw = () => {
 		const at = benchmark ? performance.now() : 0;
-		playFrame(view!, frame, pinQuality);
+		playFrame(view!, frame, pinQuality, soil);
 		// Time the presentation boundary only. Inspector refresh, UI,
 		// pauses between blocks and timestamp resolve stay outside.
 		if (benchmark) {
@@ -320,6 +323,7 @@ async function load(input?: RenderRecording | File, hold = params.has('paused') 
 		} else {
 			recording = input ?? referenceRecording(scene.value as keyof typeof scenes, module.terrainSamples);
 		}
+		soil = viewSoil(module, recording);
 		resize(recording.size);
 		progress.max = recording.frames.length;
 		progress.value = 0;

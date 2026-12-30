@@ -9,17 +9,20 @@ import { validStyle, type RenderStyle } from './render-quality.ts';
 
 // The file is data. Only calls in this schema can reach the view. In
 // particular never dispatch a property name supplied by an imported file.
+// Match integer widths before wasm-bindgen can wrap a value. I/i are
+// unsigned/signed 32-bit, B/b are byte/boolean, and t is a quality tier.
+// f and u encode the cloud profile and byte arrays respectively.
 const calls = {
-	setFocus: 'nnn', setFollow: 'nnnn', setView: 's', setWeather: 'n', setSky: 'nnnnnnn',
-	setTint: 'n', setLod: 'b', setReducedMotion: 'b', setFramePixels: 'n',
-	setGrass: 'nnnbn', worldMode: 'nbb', setDaylight: 'nnnb', setOcean: 'nnnnn',
-	setClouds: 'n', setCloudProfile: 'f', setFire: 'ssb', setPlanting: 's',
-	setFinish: 'snu', setConcept: 'snu', setRegion: 'un', setRegionStrength: 'n',
-	observeEarth: 'nnnu', observeLife: 's', observePieces: 's',
-	burn: 'nnnnnnnn', blast: 'nnnnnn', shake: 'nnn',
-	setRange: 'nn', setFirearm: 's', sync: 'sn', effects: 's',
+	setFocus: 'Iii', setFollow: 'nnnn', setView: 's', setWeather: 'B', setSky: 'IInnnnn',
+	setTint: 'I', setLod: 'b', setReducedMotion: 'b', setFramePixels: 'I',
+	setGrass: 'BnnbB', worldMode: 'Bbb', setDaylight: 'nnnb', setOcean: 'onnnn',
+	setClouds: 'B', setCloudProfile: 'f', setFire: 'ssb', setPlanting: 's',
+	setFinish: 'sIu', setConcept: 'sIu', setRegion: 'un', setRegionStrength: 'n',
+	pitStepEarth: 'Iiiu', observeEarth: 'Iiiu', observeLife: 's', observePieces: 's',
+	burn: 'iinnnnnn', blast: 'iinnnn', shake: 'nnn',
+	setRange: 'nB', setFirearm: 's', sync: 'sn', effects: 's',
 	spareShaders: '', prepareMore: '',
-	setFrameBudgets: 'nnnn', setQuality: 'n', setGeometryBudget: 'n', setLightBudget: 'n', setLightMode: 'n', setDetailShadows: 'b'
+	setFrameBudgets: 'tttt', setQuality: 't', setGeometryBudget: 't', setLightBudget: 'I', setLightMode: 'B', setDetailShadows: 'b'
 } as const;
 
 type Method = keyof typeof calls;
@@ -85,17 +88,27 @@ function validCamera(sample: number[]) {
 }
 
 function validSize(sample: number[]) {
-	return Array.isArray(sample) && sample.length === 3 && sample.every(v => finite(v) && v > 0 && v <= 16384);
+	return Array.isArray(sample) && sample.length === 3 &&
+		sample.every((v, i) => finite(v) && v > 0 && v <= 16384 && (i === 2 || Number.isInteger(v)));
 }
 
-function valid(type: string, arg: unknown) {
+function integer(value: unknown, low: number, high: number) {
+	return typeof value === 'number' && Number.isInteger(value) && value >= low && value <= high;
+}
+
+function valid(type: string, arg: unknown): boolean {
 	switch (type) {
-		case 'n': return finite(arg);
+		case 'n': return finite(arg) && Number.isFinite(Math.fround(arg));
+		case 'I': return integer(arg, 0, 0xffff_ffff);
+		case 'i': return integer(arg, -0x8000_0000, 0x7fff_ffff);
+		case 'B': return integer(arg, 0, 255);
+		case 'o': return integer(arg, -128, 127);
+		case 't': return integer(arg, 0, 3);
 		case 'b': return typeof arg === 'boolean';
 		case 's': return typeof arg === 'string';
 		case 'u': return typeof arg === 'string' && arg.length % 4 === 0 &&
 			!/[^A-Za-z0-9+/=]|=[^=]|={3}/.test(arg);
-		case 'f': return Array.isArray(arg) && arg.length < 1024 && arg.every(finite);
+		case 'f': return Array.isArray(arg) && [0, 5].includes(arg.length) && arg.every(v => valid('n', v));
 		default: return false;
 	}
 }
@@ -108,11 +121,40 @@ function schema(command: Call): string {
 	if (command.length !== signature.length + 1 || command.slice(1).some((arg, i) => !valid(signature[i], arg))) {
 		throw new Error('Invalid arguments for ' + command[0]);
 	}
+	if (command[0] === 'setFinish' || command[0] === 'setConcept') {
+		const [, tag, side, encoded] = command as [Method, string, number, string];
+		// Three RGBA planes encode to 16 base64 characters per pixel.
+		const reset = tag === (command[0] === 'setFinish' ? 'auto' : '');
+		if (reset ? side || encoded : side < 16 || side > 2048 || encoded.length !== 16 * side * side || encoded.endsWith('=')) {
+			throw new Error('Invalid material dimensions');
+		}
+	}
 	return signature;
 }
 
+// Validate envelopes once at import. Rust owns the entity and effect fields.
+function checkPacket([name, text]: Call) {
+	const list = ['sync', 'effects', 'observeLife', 'observePieces'].includes(name);
+	if (!list && !((name === 'setFirearm' || name === 'setConcept') && text)) return;
+	try {
+		const packet = JSON.parse(text as string);
+		if (packet && typeof packet === 'object' && Array.isArray(packet) === list) return;
+	} catch { /* report the command without exposing private content */ }
+	throw new Error('Invalid packet for ' + name);
+}
+
+function decodeBytes(text: string) {
+	// Avoid constructing an intermediate array of boxed numbers for a
+	// material containing several million texels.
+	const bytes = atob(text);
+	const out = new Uint8Array(bytes.length);
+	for (let i = 0; i < bytes.length; i++) out[i] = bytes.charCodeAt(i);
+	return out;
+}
+
 export function recordingFromJson(text: string): RenderRecording {
-	if (text.length > maxRecordingBytes) throw new Error('Recording exceeds 64 MiB');
+	if (text.length > maxRecordingBytes || (text.length > maxRecordingBytes / 3 &&
+		new TextEncoder().encode(text).length > maxRecordingBytes)) throw new Error('Recording exceeds 64 MiB');
 	const input: RenderRecording = JSON.parse(text);
 	if (input?.format !== 'mobpit-view-1' || !Array.isArray(input.frames) || !input.frames.length ||
 		input.frames.length > maxFrames || typeof input.habitats !== 'boolean' || typeof input.airfield !== 'boolean' ||
@@ -130,6 +172,7 @@ export function recordingFromJson(text: string): RenderRecording {
 		let poses = 0;
 		for (const command of frame.commands) {
 			schema(command);
+			checkPacket(command);
 			if (command[0] === 'sync') poses++;
 		}
 		if (frame.syncCameras !== undefined && (!Array.isArray(frame.syncCameras) ||
@@ -138,6 +181,41 @@ export function recordingFromJson(text: string): RenderRecording {
 		}
 	}
 	return input;
+}
+
+type SoilReport = [seed: number, x: number, y: number, cuts: Uint8Array];
+export type SoilBinding = { pitStepEarth?(...args: SoilReport): boolean };
+
+/** The renderer module keeps collision samples for warning rings and
+ * strikes separately from terrain meshes. Updates can precede the first
+ * draw of the room. Mirror its 25 nonempty reports in insertion order. */
+export function viewSoil(module: SoilBinding, recording?: RenderRecording) {
+	const previous = new Map<string, SoilReport>();
+	return {
+		// Earlier files only recorded the corresponding mesh notification.
+		mirrorMesh: recording && !recording.frames.some(f => f.commands.some(c => c[0] === 'pitStepEarth')),
+		send(seed: number, x: number, y: number, cuts: Uint8Array) {
+			if (!module.pitStepEarth?.(seed, x, y, cuts)) return false;
+			const id = seed + '/' + x + '/' + y;
+			previous.delete(id);
+			if (cuts.length) {
+				if (previous.size >= 25) previous.delete(previous.keys().next().value!);
+				previous.set(id, [seed, x, y, cuts.slice()]);
+			}
+			return true;
+		},
+		// A remounted canvas starts a new take but keeps the same module.
+		seed(write: (...args: SoilReport) => void) {
+			for (const report of previous.values()) write(...report);
+		},
+		// A replay owns its Wasm module. Clear only the rooms this take
+		// installed so an edit cannot leak into a restart or another clip.
+		clear() {
+			const empty = new Uint8Array();
+			for (const [seed, x, y] of previous.values()) module.pitStepEarth?.(seed, x, y, empty);
+			previous.clear();
+		}
+	};
 }
 
 export function captureView(view: CameraSource, options: CaptureOptions, canvas: HTMLCanvasElement) {
@@ -189,6 +267,11 @@ export function captureView(view: CameraSource, options: CaptureOptions, canvas:
 		});
 	}
 	return {
+		earth(seed: number, x: number, y: number, cuts: Uint8Array) {
+			if (reason) return;
+			if (pending.length >= maxCommands) stop('Command limit reached');
+			else pending.push(['pitStepEarth', seed, x, y, encode(cuts)]);
+		},
 		wardrobe() { if (!reason) recording.avatars = recording.frames.length; },
 		content(value: string) { version = value; },
 		budgets(levels: Uint32Array) {
@@ -197,9 +280,12 @@ export function captureView(view: CameraSource, options: CaptureOptions, canvas:
 			else pending.push(['setFrameBudgets', ...levels]);
 		},
 		/** Include inertial orbit left by the native pointer listeners. */
-		submit(ms: number) {
-			if (reason) return;
+		submit(ms: number, present?: () => void) {
+			if (reason) return present?.();
 			const frame: RenderFrame = { ms, version, camera: Array.from(view.captureCamera()), commands: pending };
+			// Inertial camera state changes during render. Sample it above,
+			// but publish the frame only if the renderer returned normally.
+			present?.();
 			const next = dimensions();
 			if (next.some((v, i) => v !== size[i])) {
 				frame.size = next;
@@ -225,7 +311,8 @@ export function captureView(view: CameraSource, options: CaptureOptions, canvas:
 	};
 }
 
-export function playFrame(view: { restoreCamera(values: Float64Array): void; render(ms: number): void }, frame: RenderFrame, pinQuality = false) {
+export function playFrame(view: { restoreCamera(values: Float64Array): void; render(ms: number): void },
+	frame: RenderFrame, pinQuality = false, soil?: ReturnType<typeof viewSoil>) {
 	let pose = 0;
 	const camera = new Float64Array(frame.camera);
 	for (const command of frame.commands) {
@@ -235,9 +322,13 @@ export function playFrame(view: { restoreCamera(values: Float64Array): void; ren
 		if (pinQuality && ['setFrameBudgets', 'setQuality', 'setGeometryBudget', 'setLightBudget', 'setDetailShadows'].includes(command[0])) continue;
 		const args = command.slice(1).map((arg, i) => {
 			if (signature[i] === 'f') return new Float32Array(arg as number[]);
-			if (signature[i] === 'u') return Uint8Array.from(atob(arg as string), c => c.charCodeAt(0));
+			if (signature[i] === 'u') return decodeBytes(arg as string);
 			return arg;
 		});
+		if (command[0] === 'pitStepEarth' || (command[0] === 'observeEarth' && soil?.mirrorMesh)) {
+			if (!soil?.send(...args as SoilReport)) throw new Error('Cannot restore ground samples');
+			if (command[0] === 'pitStepEarth') continue;
+		}
 		const method = Reflect.get(view, command[0]);
 		if (typeof method !== 'function') throw new Error('Renderer build lacks ' + command[0]);
 		if (command[0] === 'sync') {

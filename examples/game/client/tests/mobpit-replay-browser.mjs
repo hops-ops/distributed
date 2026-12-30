@@ -106,7 +106,7 @@ test('a live meadow capture replays locally, steps, switches output and saves re
 		const take = recordingFromJson(data.toString());
 		assert.ok(take.frames.length >= result.capture.frames && take.avatars !== undefined);
 		const names = new Set(take.frames.flatMap(frame => frame.commands.map(command => command[0])));
-		for (const name of ['setFocus', 'setFollow', 'setGrass', 'sync']) assert.ok(names.has(name), name);
+		for (const name of ['setFocus', 'setFollow', 'setGrass', 'pitStepEarth', 'sync']) assert.ok(names.has(name), name);
 		assert.doesNotMatch(data.toString(), /"(?:(?:access|refresh)[_-]?)?token"|"ticket"|"authorization"|bearer /i);
 		await page.close();
 

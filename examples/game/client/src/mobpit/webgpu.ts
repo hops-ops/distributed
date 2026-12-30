@@ -17,6 +17,7 @@ import { DrivePacing, RideTimings } from './frame-pacing.ts';
 import { mountWithGpuTiming } from '@hops-ops/distributed/game';
 import { applyStyle, initialTier, liveRenderStyle, QualitySamples } from './render-quality.ts';
 import { inspectRenderer, type InstrumentedView } from './render-inspector.ts';
+import { viewSoil } from './render-recording.ts';
 import './render-inspector.css';
 import { FramePacing, InputPacer, softwareAdapter, type EntityFields, type FieldValue, type RenderedEntity } from '@hops-ops/distributed/game';
 
@@ -419,6 +420,7 @@ async function loadRenderer() {
 		const terrain = bindings && prepareTerrain(bindings, inputEvents.signal);
 		const start = parseRoom(forcedZone ?? DEFAULT_ZONE);
 		if (start) terrain?.prime({ seed: PIT_WORLD.defaultSeed, x: start[0], y: start[1] });
+		const soil = capture && glue.pitStepEarth ? viewSoil(glue) : undefined;
 		// Only the bundle has photographed skins. The single GLBs are classic.
 		const prepare = params.get('skin') === 'classic' ? undefined : avatarPreparation(glue, gluePath, inputEvents.signal);
 		const loader = () => avatarLoader(inputEvents.signal, () => activeView, prepare, cover.progress);
@@ -438,6 +440,7 @@ async function loadRenderer() {
 			const view = await (profileGpu ? mountWithGpuTiming(open) : open());
 			if (profileGpu || capture) inspector = inspectRenderer(view, canvas,
 				{ habitats, practice: practiceIndex, airfield, style, compact: compact() }, profileGpu, capture);
+			if (inspector?.recording) soil?.seed(inspector.recording.earth);
 			applyStyle(view, style);
 			if (bindings && typeof Worker !== 'undefined') {
 				view.setCompanionBuilder?.(companionBuilder(bindings, inputEvents.signal));
@@ -445,7 +448,7 @@ async function loadRenderer() {
 			return view;
 		};
 		const view = await mount();
-		return { step: glue.pitStepFields, view, glue, loadAvatars, terrain, mount };
+		return { step: glue.pitStepFields, view, glue, loadAvatars, terrain, mount, soil };
 	} catch (error) {
 		// Mount may have configured a device before a later initialization failed.
 		try {
@@ -688,7 +691,7 @@ void loadRenderer()
 	})
 	.catch(recover);
 
-function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Awaited<ReturnType<typeof loadRenderer>>): void {
+function start({ step, view: initial, glue, loadAvatars, terrain, mount, soil }: Awaited<ReturnType<typeof loadRenderer>>): void {
 	let view = initial;
 	if (airfield) cover.joining('Joining the airfield');
 	let remounting: { camera: number[]; effects: number[] } | undefined;
@@ -729,7 +732,12 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	let reports: Float64Array = new Float64Array();
 	let predictionClient: MobPitClient | undefined;
 	const ground = earthUpdates(
-		{ module: glue, send: ({ seed, x, y, cuts }) => glue.pitStepEarth?.(seed, x, y, cuts) ?? true,
+		{ module: glue, send: ({ seed, x, y, cuts }) => {
+			if (!soil) return glue.pitStepEarth?.(seed, x, y, cuts) ?? true;
+			if (!soil.send(seed, x, y, cuts)) return false;
+			inspector?.recording?.earth(seed, x, y, cuts);
+			return true;
+		},
 			water: ({ seed, x, y, pools }) => glue.pitStepPools?.(seed, x, y, pools) ?? true },
 		{ module: PURES_WASM_URL, send: report => !!predictionClient?.pures.loaded() && predictionClient.pures.tellEarth(report),
 			water: report => !!predictionClient?.pures.loaded() && predictionClient.pures.tellPools(report) }
@@ -1861,9 +1869,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		const arrival = pit.arrival.snapshot();
 		if (inspector?.recording) {
 			inspector.recording.content(pit.content().version);
-			inspector.recording.submit(dt * 1000);
-		}
-		view.render(dt * 1000);
+			inspector.recording.submit(dt * 1000, () => view.render(dt * 1000));
+		} else view.render(dt * 1000);
 		const submitted = performance.now();
 		arms.perf.armed = arms.active;
 		if (arms.active && view.firearmFlash()) arms.perf.drawn();

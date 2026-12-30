@@ -99,7 +99,10 @@ exposes motion and stage settings independently of gameplay controls.
 The [recording format](../../client/src/mobpit/render-recording.ts) stores
 a bounded sequence of renderer calls, content versions, camera and lens
 state at pose and draw time, display size changes, predicted poses, room
-edits, compact shader selection and wardrobe readiness. The viewer
+edits, compact shader selection and wardrobe readiness. It records
+authoritative soil updates separately from mesh changes. For example,
+a slam can use the new ground height before the mesh arrives. A restart
+clears those samples. Earlier takes use the mesh update for both. The viewer
 accepts only known method signatures. A device remount starts a new take.
 The limits are 3,600 frames and 64 MiB. Export does not contact a server.
 Treat files as private game data. They can contain actor identifiers,
@@ -107,9 +110,12 @@ appearance, positions and authored materials. No login credentials or
 network tickets are needed for playback.
 
 Use a matching content and renderer build. The viewer replays the
-captured inputs, including display size changes. Streaming completion,
-hardware, shader precision, changes to generated terrain and a different
-wardrobe can still change the image. The reference clips control those
+captured CSS dimensions and display density, including size changes. It
+limits replay to 4,096 pixels per side and 8,294,400 pixels in total.
+The original view's smaller frame budgets still apply. A software adapter
+uses the compact shaders even when playing a hardware recording.
+Streaming completion, hardware, shader precision, changes to generated
+terrain and a different wardrobe can still change the image. The reference clips control those
 sources of variation where possible.
 
 ## Compare builds

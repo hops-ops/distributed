@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { captureView, recordingFromJson, playFrame } from '../src/mobpit/render-recording.ts';
+import { captureView, recordingFromJson, playFrame, viewSoil } from '../src/mobpit/render-recording.ts';
 import { referenceRecording, scenes } from '../src/mobpit/replay-scenes.ts';
 
 test('presentation capture freezes typed inputs and preserves event order across a handoff', t => {
@@ -31,7 +31,7 @@ test('presentation capture freezes typed inputs and preserves event order across
 	view.setFocus(123, -3, 1);
 	assert.ok(view.observeEarth(123, -3, 1, cuts));
 	cuts.fill(0);
-	view.setCloudProfile(new Float32Array([0.75, 0.5]));
+	view.setCloudProfile(new Float32Array([30, 260, 0.5, 1, 0]));
 	view.sync('[]', 14);
 	distance = 3;
 	trace.submit(14);
@@ -39,6 +39,8 @@ test('presentation capture freezes typed inputs and preserves event order across
 	canvas.clientWidth = 844;
 	view.setFocus(123, -2, 1);
 	view.effects('[]');
+	assert.throws(() => trace.submit(17, () => { throw new Error('lost device'); }), /lost device/);
+	assert.equal(trace.stats().frames, 1);
 	trace.submit(17);
 	trace.stop();
 	assert.equal(view.setFocus, focus);
@@ -53,10 +55,51 @@ test('presentation capture freezes typed inputs and preserves event order across
 	observed.length = 0;
 	for (const frame of recording.frames) playFrame(view, frame);
 	assert.deepEqual(observed, [
-		'software', ['room', 123, -3, 1], ['cuts', 123, -3, 1, 0, 1, 255], ['clouds', 0.75, 0.5],
+		'software', ['room', 123, -3, 1], ['cuts', 123, -3, 1, 0, 1, 255], ['clouds', 30, 260, 0.5, 1, 0],
 		['camera', 0, 0.2, 14, 0, 0, 0, 0, 0], ['snapshot', '[]', 14], ['camera', 0, 0.2, 3, 0, 0, 0, 0, 0], ['draw', 14],
 		['room', 123, -2, 1], ['fx', '[]'], ['camera', 0, 0.2, 3, 0, 0, 0, 0, 0], ['draw', 17]
 	]);
+});
+
+test('ground samples reach combat before room meshes and are cleared on replay restart', t => {
+	Object.defineProperty(globalThis, 'window', { value: { devicePixelRatio: 1 }, configurable: true });
+	t.after(() => Reflect.deleteProperty(globalThis, 'window'));
+	const events = [];
+	const view = {
+		captureCamera: () => new Float64Array(8),
+		restoreCamera() {}, render() {},
+		sync() { events.push('sync'); },
+		observeEarth() { events.push('terrain'); }
+	};
+	const bytes = new Uint8Array([32, 4, 1, 5]);
+	const live = viewSoil({ pitStepEarth: () => true });
+	const recording = captureView(view, { habitats: true, practice: 0, airfield: false },
+		{ clientWidth: 393, clientHeight: 852 });
+	// Install before remount. Like the renderer, only retain the last
+	// 25 rooms with edits. Keep amendments in installation order.
+	for (let x = 0; x <= 25; x++) live.send(55, x, -1, bytes);
+	for (let x = 2; x <= 25; x++) live.send(55, x, -1, new Uint8Array());
+	live.seed(recording.earth);
+	view.sync('[]', 16);
+	recording.submit(16);
+	recording.earth(55, 1, -1, new Uint8Array([32, 4, 1, 7]));
+	view.observeEarth(55, 1, -1, bytes);
+	recording.submit(16);
+	recording.stop();
+	const take = recordingFromJson(JSON.stringify(recording.snapshot()));
+	const module = { pitStepEarth(seed, x, y, cuts) { events.push([seed, x, y, ...cuts]); return true; } };
+	const soil = viewSoil(module, take);
+	events.length = 0;
+	for (const frame of take.frames) playFrame(view, frame, false, soil);
+	soil.clear();
+	assert.deepEqual(events, [
+		[55, 1, -1, ...bytes], 'sync', [55, 1, -1, 32, 4, 1, 7], 'terrain', [55, 1, -1]
+	]);
+	// Older recordings lack the separate sample report.
+	for (const f of take.frames) f.commands = f.commands.filter(c => c[0] !== 'pitStepEarth');
+	events.length = 0;
+	playFrame(view, take.frames[1], false, viewSoil(module, take));
+	assert.deepEqual(events, [[55, 1, -1, ...bytes], 'terrain']);
 });
 
 test('reference views use fixed clocks and can be round-tripped as recordings', () => {
@@ -84,10 +127,16 @@ test('pinning a tier preserves the pixel budget and the camera while skipping re
 });
 
 test('reject malformed inputs, unbounded frames and commands outside the presentation API', () => {
-	for (const command of [['__proto__'], ['constructor'], ['free'], ['setSky', 'wrong'], ['observeEarth', 0, 1, 2, '!'], ['observeEarth', 0, 1, 2, '=Q==']]) {
+	for (const command of [
+		['__proto__'], ['constructor'], ['free'], ['setSky', 'wrong'], ['observeEarth', 0, 1, 2, '!'],
+		['observeEarth', 0, 1, 2, '=Q=='], ['setFramePixels', -1], ['setFocus', 1, 4294967296, 1],
+		['setWeather', 256], ['setOcean', 1, 1e100, 0, 0, 0], ['setFrameBudgets', -1, 99, 1.5, 1e99],
+		['setCloudProfile', [0.75, 0.5]], ['sync', 'invalid', 0], ['observeLife', '{}'],
+		['setFinish', 'stone', 16, ''], ['setConcept', '{}', 16, 'AA==']
+	]) {
 		const take = referenceRecording('market', () => new Float32Array([0]));
 		take.frames[0].commands.push(command);
-		assert.throws(() => recordingFromJson(JSON.stringify(take)), /command|arguments/);
+		assert.throws(() => recordingFromJson(JSON.stringify(take)), /command|arguments|packet|material dimensions/);
 	}
 	const take = referenceRecording('sea', () => new Float32Array([0]));
 	take.compact = 'no';
