@@ -1,5 +1,5 @@
 import { BUTTON, type PitInput } from '#mobpit';
-import { activeGamepad, toAxis, type Sample } from '../../shared/input.ts';
+import { activeGamepad, PAD, padPressed, toAxis, type Sample } from '../../shared/input.ts';
 import { cruiseSwitch, type Director } from './cruise.ts';
 
 /** Read the stick independently of walking. Thrust, rudder, aileron and
@@ -58,6 +58,7 @@ export function flightControls(signal: AbortSignal, blocked: () => boolean, trim
 	const neutral = { mx: 0, my: 0, buttons: 0, yaw: 0, pitch: 0, shot: 0, delayMs: 0 };
 	return {
 		pad: () => controller,
+		rear: () => !blurred && (down.has('KeyC') || padPressed(PAD.r3)),
 		cruise: () => cruise.mode(performance.now()),
 		command(sample: Sample, move: { x: number; y: number }, motor: number, site: number[]): PitInput {
 			if (blocked() || blurred) {

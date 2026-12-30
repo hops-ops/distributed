@@ -28,6 +28,11 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 			<div><small>Mob Pit &nbsp; / &nbsp; Airfield</small><strong>Kestrel Sound</strong></div>
 		</header>
 		<nav>
+			<button class="ks-blur" type="button" aria-label="Motion blur" aria-pressed="true">
+				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.75" width="19" height="19" aria-hidden="true">
+					<circle cx="16" cy="12" r="5"/><path d="M2 12h5m-2-5h5m-5 10h5"/><path class="ks-off" d="m3 3 18 18"/>
+				</svg>
+			</button>
 			<button class="ks-dusk" type="button" aria-label="Dusk lighting" aria-pressed="false" aria-keyshortcuts="L" title="Fly at dusk (L)">
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" width="19" height="19" aria-hidden="true">
 					<path d="M20.5 14.3A9 9 0 0 1 9.7 3.5a8.9 8.9 0 1 0 10.8 10.8Z"/><path d="M16 3v6m-3-3h6"/>
@@ -143,6 +148,20 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 	let selected = false;
 	let lastSlot = 0;
 	let hasFlown = false;
+	const shutter = el('.ks-blur');
+	let blur = true;
+	try { blur = localStorage.getItem('mobpit-flight-blur') !== 'off'; } catch { /* session preference */ }
+	function showBlur() {
+		shutter.setAttribute('aria-pressed', String(blur));
+		shutter.title = blur ? 'Turn off motion blur' : 'Turn on motion blur';
+	}
+	showBlur();
+	shutter.addEventListener('click', () => {
+		blur = !blur;
+		showBlur();
+		try { localStorage.setItem('mobpit-flight-blur', blur ? 'on' : 'off'); } catch { /* session preference */ }
+		shutter.blur();
+	}, { signal });
 	const lighting = el('.ks-dusk');
 	let dusk = false;
 	let padDusk = false;
@@ -184,6 +203,7 @@ export function flightDisplay(canvas: HTMLCanvasElement, signal: AbortSignal, ho
 	}, { signal });
 	return {
 		get dusk() { return dusk; },
+		get blur() { return blur; },
 		destination() { return waypoints[next]; },
 		visible(visible: boolean) {
 			if (root.hidden === visible) {

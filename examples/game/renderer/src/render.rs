@@ -477,12 +477,13 @@ impl PitRenderer {
         }
     }
 
-    /// Local visibility choice. The two wind fields, showers and flight
-    /// physics are identical for all pilots, including observers on foot.
-    #[wasm_bindgen(js_name = setFlightDusk)]
-    pub fn set_flight_dusk(&self, dusk: bool) {
+    /// These presentation choices never enter the flight commands.
+    #[wasm_bindgen(js_name = setFlightView)]
+    pub fn set_flight_view(&self, dusk: bool, rear: bool, blur: bool) {
         if let Some(field) = &mut self.inner.borrow_mut().airfield {
             field.dusk = dusk;
+            field.rear = rear;
+            field.blur = blur;
         }
     }
 
@@ -957,7 +958,7 @@ impl PitRenderer {
         };
         let right = camera.quaternion * Vector3::new(1., 0., 0.);
         if let Some(field) = &inner.airfield {
-            return field.sound(camera.position, right, inner.first_person);
+            return field.sound(camera.position, right, inner.first_person && !field.rear);
         }
         let Some(env) = &inner.environment else {
             return vec![0.; crate::audio_layout::FRAME_LEN];

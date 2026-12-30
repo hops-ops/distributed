@@ -39,6 +39,8 @@ pub(super) struct View {
     pub pitch: f64,
     pub distance: f64,
     pub first: bool,
+    pub rear: bool,
+    pub blur: bool,
     pub look: f64,
     pub tilt: f64,
     pub reduced: bool,
@@ -52,6 +54,7 @@ pub(super) struct Rig {
     rush: f64,
     base: Option<View>,
     last_first: bool,
+    last_rear: bool,
     change: bool,
     last_eye: Option<V>,
     last_rotation: Option<Q>,
@@ -99,6 +102,11 @@ impl Rig {
             self.base = Some(v);
             self.last_first = v.first;
             self.extension = None;
+        }
+        if v.rear != self.last_rear {
+            self.last_rear = v.rear;
+            self.extension = None;
+            self.transition = 0.;
         }
         let craft = own.map(|i| fleet[i].pose);
         let reference = self.base.get_or_insert(v);
@@ -213,7 +221,7 @@ impl Rig {
             let board_eye =
                 craft.at + ride.rotation * V::new(offset, 1.68, if rotor { 4.16 } else { 4.071 });
             let board_pitch = if rotor { 0.146 } else { 0.106 };
-            if v.first {
+            if v.first && !v.rear {
                 cockpit = t > 0.54;
                 let (head, gaze, down) = ride.path().view();
                 let seated = ramp(0.79, 1., t);
@@ -260,8 +268,16 @@ impl Rig {
                 } else {
                     0.
                 };
-                let angle = v.orbit - base.orbit + offset + slide;
-                let p = (0.235 + v.pitch - base.pitch - 0.048 * self.rush).clamp(-0.26, 1.27);
+                // Hold to check behind. The view lives on the nose
+                // without moving either the cockpit or orbit reference.
+                let (angle, p) = if v.rear {
+                    (std::f64::consts::PI - 0.108, 0.158)
+                } else {
+                    (
+                        v.orbit - base.orbit + offset + slide,
+                        (0.235 + v.pitch - base.pitch - 0.048 * self.rush).clamp(-0.26, 1.27),
+                    )
+                };
                 // Widen the periphery without shrinking the aircraft into
                 // a speck. Move closer to the tail as the lens opens.
                 let r = ((if rotor { 13.2 } else { 13.45 }) - 1.72 * self.rush) * zoom;
@@ -273,7 +289,13 @@ impl Rig {
                 } else {
                     50. + 19. * self.rush
                 };
-                let roll = if v.reduced { 0. } else { 0.16 * bank };
+                let roll = if v.reduced {
+                    0.
+                } else if v.rear {
+                    -0.16 * bank
+                } else {
+                    0.16 * bank
+                };
                 target = focus + frame * V::Y * (0.67 + 0.59 * accel);
                 let tail = frame
                     * toward(V::ZERO, frame.inverse() * (target - chase))
@@ -306,7 +328,7 @@ impl Rig {
             let eye = orbit(focus, FRAC_PI_2 + v.orbit, v.pitch, v.distance);
             (eye, toward(eye, focus))
         };
-        if !v.first {
+        if !v.first || v.rear {
             let open = boom::fraction(seed, target, eye, fleet, own);
             let previous = self.extension.unwrap_or(open);
             let extend = (open - previous) * (-dt * 6.8).exp();
@@ -335,9 +357,9 @@ impl Rig {
         let id = gpu.camera_node();
         let node = gpu.scene_mut().get_mut(id).map_err(error)?;
         if let NodeKind::Camera(Camera::Perspective(c)) = &mut node.kind {
-            c.near = if v.first && craft.is_some() {
+            c.near = if v.first && !v.rear && craft.is_some() {
                 0.042
-            } else if v.first {
+            } else if v.first && !v.rear {
                 0.070
             } else {
                 0.155

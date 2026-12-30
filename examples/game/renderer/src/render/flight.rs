@@ -177,6 +177,8 @@ pub(super) struct World {
     walking: bool,
     time: f64,
     pub(super) dusk: bool,
+    pub(super) rear: bool,
+    pub(super) blur: bool,
     evening: f64,
     rig: camera::Rig,
     shutter: shutter::Shutter,
@@ -422,6 +424,8 @@ impl World {
             walking: false,
             time: 0.,
             dusk: false,
+            rear: false,
+            blur: true,
             evening: 0.,
             rig: Default::default(),
             shutter: shutter::Shutter::new(gpu),
@@ -742,18 +746,20 @@ impl Inner {
     }
 
     pub(super) fn draw_airfield(&mut self, ms: f64) -> Result<(), String> {
+        let Some(field) = &mut self.airfield else {
+            return Ok(());
+        };
         let view = camera::View {
             follow: self.follow,
             orbit: self.orbit_yaw,
             pitch: self.orbit_pitch,
             distance: self.distance,
             first: self.first_person,
+            rear: field.rear && field.own.is_some(),
+            blur: field.blur,
             look: self.look_yaw,
             tilt: self.look_pitch,
             reduced: self.clock.reduced,
-        };
-        let Some(field) = &mut self.airfield else {
-            return Ok(());
         };
         field.draw(&mut self.gpu, view, ms)?;
         let camera = clip::View::new(&self.gpu)?;

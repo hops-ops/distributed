@@ -112,7 +112,7 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 	setSky(color: number, tint: number, clearM: number, fadeM: number, light: number, flash: number, dtMs: number): void;
 	setTint(tint: number): void;
 	setWeather(phase: number): void;
-	setFlightDusk(dusk: boolean): void;
+	setFlightView(dusk: boolean, rear: boolean, blur: boolean): void;
 	setLod(on: boolean): void;
 	shake(x: number, y: number, roll: number): void;
 	struck(): number;
@@ -1361,7 +1361,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		}
 		const live = pit.world()?.weather ?? 0;
 		const weather = field?.weather(live, view, living?.read()) ?? live;
-		if (flight) view.setFlightDusk(flight.dusk);
+		const rear = !!controls?.rear() && seated(Number((client.predicted() ?? pit.me()?.fields)?.motor));
+		if (flight) view.setFlightView(flight.dusk, rear, flight.blur);
 		else view.setWeather(weather);
 		if (!habitats && !flight) {
 			const sky = roomSkyAt(weather === 7 ? 1 : weather >= 4 ? 2 : weather, roomLayout?.bossDistance ?? 6);
@@ -1756,7 +1757,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 			if (state && at && me) {
 				packMotion(motion, state);
 				const info = glue.flightInstruments(flightState(motion, state), reports, seed);
-				flight.update(instrumentState(state, info), controls.pad(), controls.cruise(), first, view.forwardX(), view.forwardY(),
+				flight.update(instrumentState(state, info), controls.pad(), controls.cruise(), first && !rear, view.forwardX(), view.forwardY(),
 					(x, y, up) => view.project(at[0] * ROOM_SIZE + x, up, at[1] * ROOM_SIZE + y));
 			}
 			hud.root.hidden = !debug;

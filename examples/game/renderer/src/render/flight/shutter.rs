@@ -15,6 +15,7 @@ struct Previous {
     projection: Matrix4,
     eye: V,
     cockpit: bool,
+    rear: bool,
     slot: u8,
 }
 
@@ -85,7 +86,9 @@ impl Shutter {
         view: camera::View,
         ms: f64,
     ) -> Option<Uniforms> {
-        let Some(seat) = seat.filter(|s| !view.reduced && s.pilot.phase == Phase::Running) else {
+        let Some(seat) =
+            seat.filter(|s| view.blur && !view.reduced && s.pilot.phase == Phase::Running)
+        else {
             self.previous = None;
             return None;
         };
@@ -93,6 +96,7 @@ impl Shutter {
             projection: camera.projection,
             eye: camera.eye,
             cockpit: view.first,
+            rear: view.rear,
             slot: seat.pilot.slot,
         })?;
         let speed = seat.velocity.length();
@@ -104,6 +108,7 @@ impl Shutter {
         };
         if amount < 0.015
             || old.cockpit != view.first
+            || old.rear != view.rear
             || old.slot != seat.pilot.slot
             || old.eye.distance(camera.eye) > 14.
             || !(1.0..=85.).contains(&ms)

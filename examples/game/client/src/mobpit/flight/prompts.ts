@@ -79,7 +79,7 @@ export function bindings(s: Instruments, pad: boolean, atGate = false): string[]
 			keys('↑ / ↓', 'L ↕', 'Pitch'), keys('← / →', 'L ↔', 'Roll')
 		],
 		...heli || s.air ? [] : [keys('Space', 'B', 'Brake')],
-		view
+		view, keys('C', 'R3', 'Look back')
 	];
 	if (s.phase === 3 && !s.damage) {
 		if (s.cut) list.push(keys('R', 'X', 'Restart'));
