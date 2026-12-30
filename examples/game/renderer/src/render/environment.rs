@@ -155,7 +155,7 @@ pub(super) struct Environment {
     verge_seed: u32,
     verge_generation: u32,
     deposits: deposits::Deposits,
-    pub shade: shade::Shade,
+    pub shade: Option<shade::Shade>,
     sky: Object3D,
     mountains: mountains::Mountains,
     pub rain: rain::Rain,
@@ -275,7 +275,11 @@ fn actor_geometry(actor: actors::Actor) -> Result<Arc<BufferGeometry>, String> {
 }
 
 impl Environment {
-    pub async fn new(gpu: &mut GpuApp, statues: Option<js_sys::Promise>) -> Result<Self, String> {
+    pub async fn new(
+        gpu: &mut GpuApp,
+        statues: Option<js_sys::Promise>,
+        software: bool,
+    ) -> Result<Self, String> {
         let field = overcast::field(gpu, FIELD_BYTES);
         let maps = surface::substrate(0x5eeda111);
         let mut ground = MeshStandardMaterial::default();
@@ -304,7 +308,7 @@ impl Environment {
             mountains::Mountains::new(gpu, &pages),
             magma::Magma::new(gpu, &field),
         )?;
-        let water = water::WaterRenderer::new(gpu, &field, &pages).await?;
+        let water = water::WaterRenderer::new(gpu, &field, &pages, software).await?;
         // Each compiler starts its own validation before yielding. Submit
         // independent programs together so one device round trip can resolve
         // several scopes. Keep scene mutations in their original order.
@@ -325,9 +329,9 @@ impl Environment {
             dome,
             traffic,
         ) = futures_util::try_join!(
-            cascade::CascadeRenderer::new(gpu, &field),
-            Vegetation::new(gpu, &field, &water.shore_buffer),
-            finishes::Finishes::new(gpu, &field, &magma.params),
+            cascade::CascadeRenderer::new(gpu, &field, software),
+            Vegetation::new(gpu, &field, &water.shore_buffer, software),
+            finishes::Finishes::new(gpu, &field, &magma.params, software),
             foundry::FoundryFx::new(gpu),
             temple::Temple::new(gpu, &field),
             grotto::Grotto::new(gpu, &field),
@@ -344,26 +348,49 @@ impl Environment {
         let wildfire = wildfire::Wildfire::new(gpu, &field).await?;
         let verge = GpuBuffer::zeroed(gpu.renderer(), ROAD_BYTES as u64, BufferAccess::Read)
             .map_err(|e| e.to_string())?;
-        let grass = grass::Grass::new(gpu, &field, &wildfire.scorch, &verge).await?;
-        let bank = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        let grass = grass::Grass::new(gpu, &field, &wildfire.scorch, &verge, software).await?;
+        let bank = [
             include_str!("climate.wgsl"),
-            distributed_game_world::grass::CANOPY,
+            if software {
+                ""
+            } else {
+                distributed_game_world::grass::CANOPY
+            },
             water::SHORE_SHADER,
             include_str!("fire_ground.wgsl"),
             include_str!("grass/verge.wgsl"),
-            include_str!("stone.wgsl"),
-            include_str!("tread.wgsl"),
-            include_str!("snow.wgsl"),
-            include_str!("soil.wgsl"),
-            include_str!("sunlight.wgsl"),
-            include_str!("country.wgsl"),
-            include_str!("vista.wgsl")
-        );
-        let gravel = gpu
-            .renderer()
-            .upload_texture(&tile(surface::alluvium(0x4272616e))?)
-            .map_err(|e| e.to_string())?;
+            include_str!("soil_detail.wgsl"),
+            include_str!("cut_light.wgsl"),
+            if software {
+                include_str!("compact/soil.wgsl")
+            } else {
+                concat!(
+                    include_str!("stone.wgsl"),
+                    "\n",
+                    include_str!("tread.wgsl"),
+                    "\n",
+                    include_str!("snow.wgsl"),
+                    "\n",
+                    include_str!("soil.wgsl"),
+                    "\n",
+                    include_str!("sunlight.wgsl"),
+                    "\n",
+                    include_str!("country.wgsl"),
+                    "\n",
+                    include_str!("vista.wgsl")
+                )
+            },
+        ]
+        .join("\n");
+        let gravel = if software {
+            None
+        } else {
+            Some(
+                gpu.renderer()
+                    .upload_texture(&tile(surface::alluvium(0x4272616e))?)
+                    .map_err(|e| e.to_string())?,
+            )
+        };
         let ground_depth = "fn deform(p:vec3<f32>,n:vec3<f32>,uv:vec2<f32>)->vec3<f32>{return p;}
             fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{return base;}";
         // Visible and depth passes consume the same pose attributes and
@@ -388,6 +415,18 @@ impl Environment {
         let (terrain, ground_shadow, program, armor_shadow, warning_program, stroke_program) =
             futures_util::try_join!(
                 async {
+                    let buffers = [&field, &water.shore_buffer, &wildfire.scorch, &verge];
+                    let Some(gravel) = &gravel else {
+                        return ShaderProgram::with_surface(
+                            gpu.renderer(),
+                            &bank,
+                            "fn transform_surface(s:VertexOut,m:LitSurface)->LitSurface{return cut_light(s,m,-s.uv2.x);}",
+                            room_air(software),
+                            &buffers,
+                            &[],
+                        )
+                        .await;
+                    };
                     ShaderProgram::with_surface_texture_types(
                         gpu.renderer(),
                         &bank,
@@ -397,7 +436,7 @@ impl Environment {
                             include_str!("sediment.wgsl")
                         ),
                         concat!(include_str!("air.wgsl"), include_str!("vista_near.wgsl")),
-                        &[&field, &water.shore_buffer, &wildfire.scorch, &verge],
+                        &buffers,
                         &[
                             (&gravel.view, &gravel.sampler),
                             (&finishes.pigment.view, &finishes.pigment.sampler),
@@ -437,7 +476,7 @@ impl Environment {
         ground.properties.shadow_program = Some(Arc::new(ground_shadow));
         armor.properties.vertex_program = Some(Arc::new(program));
         armor.properties.shadow_program = Some(Arc::new(armor_shadow));
-        let idols = guardians::looks(gpu, &field, gait).await?;
+        let idols = guardians::looks(gpu, &field, gait, software).await?;
         let mut warning = MeshBasicMaterial::default();
         warning.properties.vertex_colors = true;
         warning.properties.transparent = true;
@@ -456,7 +495,7 @@ impl Environment {
                 storm::Tornado::prepare(gpu, &field, &grain),
                 underwater::Underwater::prepare(gpu, &field),
                 look::Looks::prepare(gpu, &field),
-                wood::Wood::prepare(gpu, &field),
+                wood::Wood::prepare(gpu, &field, software),
                 lantern::Lantern::prepare(gpu, &field),
                 grove::Grove::prepare(gpu, &field),
                 landmark::Landmarks::prepare(gpu, &field),
@@ -478,18 +517,24 @@ impl Environment {
         let sun = gpu.sun_node();
         let light = gpu.scene_mut().get_mut(sun).map_err(|e| e.to_string())?;
         light.cast_shadow = true;
-        light.shadow.map_size = Some(2048);
+        // The compact materials use the engine's main shadow. One map
+        // covers both banks, avoiding a second pass over every canopy.
+        light.shadow.map_size = Some(if software { 1024 } else { 2048 });
         light.shadow.extent = 49.;
         // The PCF taps reuse the receiver's centre depth. Give sloping
         // masonry and paving enough clearance across the full filter radius.
         light.shadow.bias = -0.0008;
         light.shadow.normal_bias = 0.035;
-        light.shadow.radius = 1.6;
+        light.shadow.radius = if software { 0.8 } else { 1.6 };
         light.shadow.far = 160.;
         light.position = Vector3::new(-53., 58., -36.);
-        let shade = shade::Shade::new(gpu)?;
+        let shade = if software {
+            None
+        } else {
+            Some(shade::Shade::new(gpu)?)
+        };
         Ok(Self {
-            guardians: guardians::load(statues).await?,
+            guardians: guardians::load(statues, software).await?,
             foundry_fx,
             tracks: tracks::Tracks::default(),
             burns: burns::Burns::default(),

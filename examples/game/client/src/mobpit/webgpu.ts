@@ -41,6 +41,7 @@ import {
 	lootFields,
 	mobFields,
 	playerFields,
+	PURES_WASM_URL,
 	type PitInput
 } from '#mobpit';
 import { avatarIndex, avatarLoader, avatarPreparation, preloadAvatars, type AvatarBindings } from './avatars.ts';
@@ -52,10 +53,11 @@ import { rarity, readyFrame } from './encounter.ts';
 import { companionHud } from './companion.ts';
 import { companionBuilder } from './companion-preparation.ts';
 import { FieldPad } from './field-pad.ts';
+import { chargeButtons, chargeFireTime, keyboardCharge, type Charge } from './charges.ts';
 import { greeting, petCoat, petKind } from './companion-input.ts';
 import { encounterHud } from './encounter-hud.ts';
 import { combatIndicator, pitButtons } from './combat.ts';
-import { settled, waitsForRoom } from './idle-input.ts';
+import { exploreIdle, settled, waitsForRoom } from './idle-input.ts';
 import { expedition } from './expedition.ts';
 import { earthUpdates, type EarthView } from './earth.ts';
 import { pieces, type PiecesView } from './pieces.ts';
@@ -72,6 +74,7 @@ import { Hud } from '../shared/hud.ts';
 import { Trauma, easeOutCubic } from '../shared/feel.ts';
 import { createMobPitPanels, div } from './panels.ts';
 import { arrivalBearing, BIOME_LIGHT, roomSkyAt } from './presentation.ts';
+import { carrySky } from './sky-settings.ts';
 import { activeGamepad, cameraRelative, InputSampler, PAD, rightStick, toAxis } from '../shared/input.ts';
 import {
 	createMobPitClient,
@@ -158,10 +161,11 @@ type PitView = HabitatRenderer & PiecesView & EarthView & {
 type RendererGlue = AvatarBindings & FlightGlue & RendererBindings & {
 	pitStepFields(state: Float64Array, input: Float64Array, seed: number, x: number, y: number): Float64Array;
 	pitStepFrame?(frame: Float64Array, seed: number, x: number, y: number): void;
+	pitStepEarth?(seed: number, x: number, y: number, cuts: Uint8Array): boolean;
 	carveGuardians?(): GuardianMeshes;
 	PitRenderer: {
 		mount(canvas: HTMLCanvasElement, habitats: boolean, practice?: number, airfield?: boolean,
-			guardians?: Promise<GuardianMeshes | undefined>): Promise<PitView>;
+			guardians?: Promise<GuardianMeshes | undefined>, software?: () => boolean): Promise<PitView>;
 	};
 };
 
@@ -277,6 +281,13 @@ function recover(error: unknown): void {
 	// from its existing browser storage, just as it does on a normal reload.
 	const fallback = new URL(host ? '/pit?renderer=babylon' : '/mobpit/', location.origin);
 	if (params.get('world') === 'habitats') fallback.searchParams.set('world', 'habitats');
+	if (host && params.get('world') === 'grid') fallback.searchParams.set('world', 'grid');
+	// The field controls update the address bar as the player changes
+	// their preference. Only carry the two public choices to the new page.
+	const current = new URL(location.href).searchParams;
+	const explore = current.get('explore');
+	if (explore === '0' || explore === '1') fallback.searchParams.set('explore', explore);
+	if (habitats) carrySky(current, fallback.searchParams, document.querySelector<HTMLInputElement>('#habitat-hour')?.valueAsNumber);
 	if (!host) {
 		for (const key of ['name', 'player']) {
 			const value = params.get(key);
@@ -288,6 +299,17 @@ function recover(error: unknown): void {
 		if (pinContent) fallback.searchParams.set('old', '1');
 		if (params.has('debug')) fallback.searchParams.set('debug', params.get('debug') === '0' ? '0' : '1');
 		if (zone !== undefined && parseRoom(zone) !== undefined) fallback.searchParams.set('zone', zone);
+	}
+	// The same movement key should keep leading down the tunnel. Use
+	// the player's orbit, never the shorter lens fitted to the ceiling.
+	if (activeView && !initialYaw && activePit?.arrival.snapshot()?.status === 'playable') {
+		try {
+			const pose = Array.from(activeView.cameraState());
+			if (activeView.view() === 'first') pose.push(activeView.aimYaw(), activeView.aimPitch());
+			fallback.hash = 'camera=' + pose.join(',');
+		} catch {
+			// A Wasm trap can leave the view unreadable. Still switch.
+		}
 	}
 	showStatus('WebGPU failed. Switching to the WebGL renderer…');
 	console.warn('Mob Pit WebGPU renderer failed', error);
@@ -380,8 +402,11 @@ async function loadRenderer() {
 		let library = deferAvatars ? undefined : loader();
 		const loadAvatars = (view: PitView) => (library ??= loader())(view);
 		const mount = async () => {
+			// Read the device the renderer actually acquired. This also runs
+			// on remount, which may pick a different adapter after device loss.
 			const view = await glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield,
-				habitats && bindings && glue.carveGuardians ? prepareGuardians(bindings) : undefined);
+				habitats && bindings && glue.carveGuardians ? prepareGuardians(bindings) : undefined,
+				() => softwareAdapter(canvas.getContext('webgpu')?.getConfiguration?.()?.device));
 			if (bindings && typeof Worker !== 'undefined') {
 				view.setCompanionBuilder?.(companionBuilder(bindings, inputEvents.signal));
 			}
@@ -671,6 +696,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	}
 	let reports: Float64Array = new Float64Array();
 	let predictionClient: MobPitClient | undefined;
+	const ground = earthUpdates(
+		{ module: glue, send: ({ seed, x, y, cuts }) => glue.pitStepEarth?.(seed, x, y, cuts) ?? true },
+		{ module: PURES_WASM_URL, send: report => !!predictionClient?.pures.loaded() && predictionClient.pures.tellEarth(report) }
+	);
 	let predictedRoom: { zone: string; seed: number; x: number; y: number } | undefined;
 	const stepFrame = new Float64Array(22);
 	const motion = stepFrame.subarray(0, 15);
@@ -706,6 +735,9 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				}
 				predictedRoom = { zone, seed: hello.seed, x, y };
 			}
+			// The SDK reconciles pending input before notifying delta
+			// listeners. See the new bed on the first replay as well.
+			ground.sync(predictionClient.client.authority, hello.seed);
 			const { x, y } = predictedRoom;
 			// Until the ticket arrives the watched street can already
 			// supply the new room's parking, damaged walls and craters.
@@ -746,10 +778,17 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	predictionClient = pit;
 	activePit = pit;
 	const client = pit.client;
+	const zoneFor = (id: string) => client.zone(id);
+	if (!airfield) client.on('delta', (id, delta) => {
+		const hello = pit.hello();
+		if (!hello || stopped) return;
+		const zone = zoneFor(id);
+		rendererAction(() => ground.sync(zone, hello.seed, delta.creates.find(isPit)?.id));
+	});
 
 	const hud = new Hud({
 		title: habitats ? 'Mob Pit · Habitats' : 'Mob Pit · WebGPU',
-		hint: host || airfield ? undefined : 'WASD move · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · 1–5 draw firearm, H holster, L loadout, I controls · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead, Shift + Z with a demolition charge · Q jump · V first person · C lag compensation · N wake rooms in reach · 9 choose a pet, 7 cycle, 8 ability, 0 close camera · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. With weapons holstered, Menu opens Pets. D-pad left/right cycle pets, up uses the ability and down toggles the close camera. Y boards or leaves a ride. LT + Y pulls someone out. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
+		hint: host || airfield ? undefined : 'WASD move · F use, ride, or leave when stopped · Shift + F pull someone out · Driving W/S accelerate or brake and reverse, A/D steer, Space brake, E handbrake · 1–5 draw firearm, H holster, L loadout, I controls · Hold Space for three strikes · Hold Shift to guard or press just before impact to parry · E + direction to dodge · R / click laser (bounces off walls, ramps and floors) · Z blast the ground ahead · Shift + Z demolish · Shift + X dig a tunnel · Q jump · V first person · C lag compensation · N wake rooms in reach · 9 choose a pet, 7 cycle, 8 ability, 0 close camera · O debug overlay · P prediction · G server ghost. On a controller use left stick to move, right stick to look, X / RB to strike, LT to guard, RT to fire, L3 to blast, LT + L3 to tunnel, B / LB to dodge, A to jump, R3 for first person and View for lag compensation. With weapons holstered, Menu opens Pets. D-pad left/right cycle pets, up uses the ability and down toggles the close camera. Y boards or leaves a ride. LT + Y pulls someone out. Steer with the left stick, drive with RT, brake or reverse with LT, and pull the handbrake with B.',
 		client,
 		...hudOptions
 	});
@@ -948,7 +987,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	pit.on('blast', ({ x, y, z, size }, zone) => {
 		const room = parseRoom(zone);
 		if (!room || remounting || stopped) return;
-		if (habitats) view.blast(room[0], room[1], x, y, z, size);
+		if (habitats) ground.blast(view, room[0], room[1], x, y, z, size);
 		else if (!reduceMotion.matches) effect([worldPoint(zone, [x, y, z])], 0xffad43, 1.1, 480, undefined, [0, 0, 1]);
 		const here = parseRoom(pit.room() ?? '');
 		if (!here) return;
@@ -1016,7 +1055,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	const controls = airfield ? flightControls(signal, paused) : undefined;
 	const flight = airfield ? flightDisplay(canvas, signal, !!host) : undefined;
 	const living = habitats ? expedition(params, signal, () => view.gardenSeeds(), paused) : undefined;
-	const ground = earthUpdates(report => pit.pures.loaded() && pit.pures.tellEarth(report));
 	const stones = pieces(report => pit.pures.loaded() && pit.pures.tellPieces(report));
 	let priorOrbit: Float64Array | undefined;
 	let greetingOrbit: number[] | null | undefined;
@@ -1069,11 +1107,21 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		waiting: () => client.waitingInputs,
 		pending: () => client.pendingInputCount
 	});
-	let chargeQueued = false;
-	/** Whether that is a demolition charge. */
-	let bomb = false;
+	let chargeQueued: false | Charge = false;
+	const chargeBlocked = () => arms.modal || living?.browsing() || field?.controlsOpen() || document.querySelector('.pit-rooms.chart-open');
 	const fieldPad = new FieldPad();
 	window.addEventListener('blur', () => fieldPad.reset(), { signal });
+	// Sample with both the display and the software input clock. A slow
+	// presentation can otherwise hide a whole press or the neutral state
+	// between two presses. Both clocks share the same edge detector.
+	const readFieldPad = () => {
+		const pad = activeGamepad();
+		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() ||
+			document.hidden || !document.hasFocus();
+		const action = fieldPad.read(pad, blocked, companions.open());
+		if (action === 'blast') chargeQueued = pad && pad.buttons[6]?.value >= 0.5 ? 'bore' : 'blast';
+		else if (action || pad?.mapping !== 'standard' || arms.active) companions.onPad(action);
+	};
 	let fireQueued = false;
 	let lastFireAt = 0;
 	window.addEventListener(
@@ -1083,11 +1131,8 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
 				(event.target instanceof HTMLElement && event.target.isContentEditable)) return;
 			if (event.code === 'KeyR') fireQueued = true;
-			if (event.code === 'KeyZ' && !event.defaultPrevented && !(event.target instanceof HTMLSelectElement)
-				&& !living?.browsing() && !document.querySelector('.pit-rooms.chart-open')) {
-				chargeQueued = true;
-				bomb = event.shiftKey;
-			}
+			const charge = keyboardCharge(event);
+			if (charge && !chargeBlocked()) chargeQueued = charge;
 		},
 		{ signal }
 	);
@@ -1135,9 +1180,6 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		location.replace(destination);
 	};
 
-	const exploreIdle: PitInput = {
-		mx: 0, my: 0, buttons: BUTTON.explore, yaw: 0, pitch: 0, shot: 0, delayMs: 0
-	};
 	const drivePacing = new DrivePacing(PIT_RULES.inputCapacity);
 	const sendCommandFrame = (tickMs: number): void => {
 		const body = playerFields({ fields: client.predicted() ?? pit.me()?.fields ?? {} });
@@ -1195,13 +1237,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		}
 		if (body.drive || sample.interact || travel?.interact || paused() || travel?.sowing || living?.browsing() || companions.open()) chargeQueued = fireQueued = false;
 		const ready = now - lastFireAt >= (PIT_RULES.fireCooldown * 1000) / 30;
-		if (chargeQueued && (travel?.interact || document.querySelector('.pit-rooms.chart-open'))) chargeQueued = false;
+		if (chargeQueued && chargeBlocked()) chargeQueued = false;
 		if (chargeQueued && ready) {
-			// Guard and dodge also set AIM, but only the first-person
-			// crosshair should override the five-metre orbit target.
-			input = { ...input, buttons: (input.buttons & ~(BUTTON.bedOne | BUTTON.aim | BUTTON.noComp)) |
-				BUTTON.bedTwo | BUTTON.fire | (bomb ? BUTTON.noComp : 0) | (view.view() === 'first' ? BUTTON.aim : 0) };
-			lastFireAt = now + (bomb ? ((PIT_RULES.bombCooldown - PIT_RULES.fireCooldown) * 1000) / 30 : 0);
+			input = { ...input, buttons: chargeButtons(input.buttons, chargeQueued, view.view() === 'first') };
+			lastFireAt = chargeFireTime(now, chargeQueued);
 		} else if (fireQueued && ready) {
 			// AIM also determines eye vs hip origin for simultaneous shots.
 			const shot = pit.aimShot(input.yaw, input.pitch, compensated, (input.buttons & BUTTON.aim) !== 0);
@@ -1211,7 +1250,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 				marker(shot.record);
 			}
 		}
-		chargeQueued = fireQueued = bomb = false;
+		chargeQueued = fireQueued = false;
 		const interval = riding ? drivePacing.interval(input, client.pendingInputCount, tickMs) : tickMs;
 		if (interval === undefined) return;
 		const key = !riding && settled(body, input) && client.authority?.connection.canSendInput() ? input.buttons : undefined;
@@ -1238,7 +1277,10 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	const watchSoftwareInput = () => {
 		clearInterval(softwareInputTimer);
 		if (!softwareAdapter(activeDevice)) return;
-		const pumpInput = () => commandFrames.update(performance.now(), sendCommandFrame);
+		const pumpInput = () => {
+			readFieldPad();
+			commandFrames.update(performance.now(), sendCommandFrame);
+		};
 		softwareInputTimer = window.setInterval(() => {
 			if (!remounting && !document.hidden) rendererAction(pumpInput);
 		}, commandFrames.intervalMs);
@@ -1284,15 +1326,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 	const drawFrame = (frameTime: number): void => {
 		const started = performance.now();
 		const now = softwareAdapter(activeDevice) ? started : frameTime;
-		const pad = activeGamepad();
-		const blocked = airfield || arms.active || arms.pending || arms.modal || paused() || !!living?.browsing() ||
-			document.hidden || !document.hasFocus();
-		const action = fieldPad.read(pad, blocked, companions.open());
-		if (action === 'blast') {
-			chargeQueued = true;
-			bomb = false;
-		}
-		else if (action || pad?.mapping !== 'standard' || arms.active) companions.onPad(action);
+		readFieldPad();
 		if (remounting) return;
 		if (!document.hidden) rideTimings.begin(started, client.predictor?.lastAck);
 		// The fitting room has its own canvas and GPU queue. A cold terrain
@@ -1383,7 +1417,7 @@ function start({ step, view: initial, glue, loadAvatars, terrain, mount }: Await
 		view.setTint(pit.content().pack.tint);
 		const loopStart = performance.now();
 		const rendered = withoutHomeCopies(client.render());
-		ground(view, seed, here, rendered);
+		ground.draw(view, seed, here, rendered, zoneFor);
 		const authority = client.authority;
 		if (airfield) reports = stands(rendered, hello && `${here}:${hello.entity}`);
 		drawn.length = 0;

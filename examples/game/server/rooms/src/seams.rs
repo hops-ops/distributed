@@ -1,7 +1,7 @@
 //! Durable seam disturbances. Each destination survey has a finite number
 //! of overlapping plates and ingress lanes, independent of world size.
 use distributed_game::{FactCommand, GameRecord};
-use game_sim::mobpit::{living, parse_room, PitRoomContext, MAX_ROOM};
+use game_sim::mobpit::{earth, living, parse_room, PitRoomContext, MAX_ROOM};
 use serde::{Deserialize, Serialize};
 
 pub const KIND: &str = "room-ecology";
@@ -115,11 +115,33 @@ impl Ember {
     }
 }
 
+/// A whole doorway, including both sides of the wall line and the
+/// player's handoff margin. Coordinates name the sending authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, GameRecord)]
+pub struct PassageSoil {
+    pub x: i32,
+    pub y: i32,
+    pub seed: u32,
+    pub depths: Vec<u8>,
+}
+
+impl PassageSoil {
+    pub fn step(&self, room: (i32, i32)) -> Option<(i32, i32)> {
+        let dx = self.x.checked_sub(room.0)?;
+        let dy = self.y.checked_sub(room.1)?;
+        (dx.unsigned_abs().saturating_add(dy.unsigned_abs()) == 1
+            && self.x.unsigned_abs().max(self.y.unsigned_abs()) <= MAX_ROOM as u32
+            && earth::valid_strip(&self.depths))
+        .then_some((dx, dy))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Disturbance {
     Ice { fracture: Fracture },
     Fire { ember: Ember },
+    Earth { soil: PassageSoil },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +165,8 @@ impl SeamInput {
                 (Disturbance::Fire { ember: a }, Disturbance::Fire { ember: b }) => {
                     (a.x, a.y, a.lane) == (b.x, b.y, b.lane)
                 }
+                // Every later send contains the full current strip.
+                (Disturbance::Earth { .. }, Disturbance::Earth { .. }) => true,
                 _ => false,
             }
     }
@@ -160,6 +184,9 @@ impl SeamInput {
             return false;
         }
         match self.disturbance {
+            Disturbance::Earth { ref soil } => {
+                (soil.x, soil.y) == source && soil.step(dest).is_some()
+            }
             Disturbance::Ice { fracture: f } => {
                 f.plate.slot(source).is_some()
                     && f.plate.slot(dest).is_some()
@@ -185,6 +212,9 @@ pub struct SeamView {
     pub version: u64,
     pub fractures: Vec<Fracture>,
     pub embers: Vec<Ember>,
+    /// One permanent strip per adjacent room. Older cells have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub soil: Vec<PassageSoil>,
 }
 
 impl SeamView {
@@ -200,6 +230,23 @@ impl SeamView {
         let old = (self.fractures.len(), self.embers.len());
         self.prune(now);
         let changed = match event {
+            Disturbance::Earth { soil } => {
+                if let Some(current) = self
+                    .soil
+                    .iter_mut()
+                    .find(|s| (s.x, s.y) == (soil.x, soil.y))
+                {
+                    if current.seed == soil.seed {
+                        earth::merge_strip(&mut current.depths, &soil.depths)
+                    } else {
+                        *current = soil;
+                        true
+                    }
+                } else {
+                    self.soil.push(soil);
+                    true
+                }
+            }
             Disturbance::Ice { fracture } if fracture.until > now => {
                 if let Some(current) = self
                     .fractures
@@ -248,6 +295,51 @@ impl SeamView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn soil_survives_expiry_and_a_delayed_report_cannot_fill_a_cut() {
+        use game_sim::mobpit::{RoomMovement, DEFAULT_SEED};
+        let mut room = RoomMovement::new(PitRoomContext {
+            seed: DEFAULT_SEED,
+            x: 0,
+            y: 0,
+        });
+        let read = |room: &RoomMovement| SeamInput {
+            destination: "pit.1.0".into(),
+            disturbance: Disturbance::Earth {
+                soil: PassageSoil {
+                    x: 0,
+                    y: 0,
+                    seed: DEFAULT_SEED,
+                    depths: room.cuts().passage((1, 0)).unwrap(),
+                },
+            },
+        };
+        let [earlier, current] = [17., 19.5].map(|x| {
+            let z = room.terrain().surface(x, 0.).unwrap().0;
+            assert!(room.excavate([x, 0., z]));
+            let input = read(&room);
+            assert!(input.valid("pit.0.0", "pit.1.0", 300, 300));
+            assert!(!input.valid("pit.1.0", "pit.1.0", 300, 300));
+            let distant = SeamInput {
+                destination: "pit.1.1".into(),
+                ..input.clone()
+            };
+            assert!(!distant.valid("pit.0.0", "pit.1.1", 300, 300));
+            input.disturbance
+        });
+        let mut view: SeamView =
+            serde_json::from_str(r#"{"version":0,"embers":[],"fractures":[]}"#).unwrap();
+        assert_ne!(earlier, current);
+        assert!(view.apply(current, 300));
+        view.prune(10_000);
+        assert!(!view.apply(earlier, 10_000));
+        assert_eq!(view.version, 1);
+        assert_eq!(view.soil[0].depths, room.cuts().passage((1, 0)).unwrap());
+        let restored: SeamView =
+            serde_json::from_slice(&serde_json::to_vec(&view).unwrap()).unwrap();
+        assert_eq!(restored, view);
+    }
+
     #[test]
     fn trusted_seams_expire_and_merge_monotonically() {
         let dest = "pit.-14.-18";

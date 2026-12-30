@@ -221,11 +221,11 @@ fn street_rubber(p:vec2<f32>,apron:vec2<f32>)->f32 {
 }
 
 fn street_contacts(p:vec2<f32>)->vec4<f32> {
-    let count=vec2<u32>(climate.contacts[0].xy);
+    let count=u32(climate.contacts[0].x);
     var dark=0.;
     var beam=vec3(0.);
     let night=1.-smoothstep(.07,.67,climate.sun.w);
-    for(var i=0u;i<count.x;i++) {
+    for(var i=0u;i<count;i++) {
         let v=climate.contacts[1u+2u*i];
         let dims=climate.contacts[2u+2u*i];
         let d=p-v.xy;
@@ -248,12 +248,6 @@ fn street_contacts(p:vec2<f32>)->vec4<f32> {
             let brake=mix(.034,.47,step(dims.w,0.));
             beam+=vec3(1.,.021,.005)*exp(-dot(tail,tail))*brake*abs(dims.w)*(.15+.85*night);
         }
-    }
-    for(var i=0u;i<count.y;i++) {
-        let person=climate.contacts[33u+i];
-        let d=p-person.xy;
-        let rr=dot(d,d);
-        if rr<1.8 { dark=max(dark,person.w*.69*exp(-.87*rr/(person.z*person.z))); }
     }
     return vec4(beam,dark);
 }

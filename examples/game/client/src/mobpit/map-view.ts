@@ -1,6 +1,6 @@
 import { PIT_WORLD, type MobpitPures, type CityLot, type Platform } from '#mobpit';
 import { MARKET, inCoppercross, marketBearing, type CityTravel } from './coppercross.ts';
-import { drawPassage, nearestPassage, passageProfile, type Passage } from './map-passage.ts';
+import { cutProfileAt, drawPassage, nearestPassage, passageProfile, type Passage } from './map-passage.ts';
 import { surveyableRoom } from './map-topography.ts';
 import { parseRoomSurveys, type Landmark, type SiteKind } from './map-survey.ts';
 import { TerrainMap } from './map-tiles.ts';
@@ -47,10 +47,14 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 	flame.innerHTML = '<i class="chart-flame"></i>Fire';
 	const scar = document.createElement('span');
 	scar.innerHTML = '<i class="chart-ash"></i>Burn scar';
+	const cuts = document.createElement('span'), tunnels = document.createElement('span');
+	cuts.innerHTML = '<i class="chart-cut"></i>Cut';
+	tunnels.innerHTML = '<i class="chart-tunnel"></i>Tunnel';
+	cuts.hidden = tunnels.hidden = true;
 	const streetHint = document.createElement('span');
 	streetHint.className = 'street-hint';
 	streetHint.textContent = 'Point or tap to identify a building or parked ride';
-	features.append(flame, scar, streetHint);
+	features.append(cuts, tunnels, flame, scar, streetHint);
 	const market = document.createElement('button');
 	market.className = 'chart-market';
 	market.type = 'button';
@@ -84,7 +88,7 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 	let expanded = false;
 	let span = ROOM * 3;
 	let pointer: { u: number; v: number } | undefined;
-	let pinned: { x: number; y: number; axis?: Passage['axis'] } | undefined;
+	let pinned: { x: number; y: number; axis?: Passage['axis']; excavation?: boolean } | undefined;
 	let selectionSeed: number | undefined;
 	let retry = 0;
 	let provider: (() => string) | undefined;
@@ -97,7 +101,10 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 		provider = next;
 		surveySeed = undefined;
 		surveyAt = -Infinity;
-		if (!next) tiles.setSurvey([]);
+		if (!next) {
+			tiles.setSurvey([]);
+			cuts.hidden = tunnels.hidden = true;
+		}
 	}
 	function refreshSurvey(seed: number, now = performance.now()) {
 		if (!provider || surveySeed === seed && now - surveyAt < 1000) return;
@@ -105,7 +112,11 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 		surveyAt = now;
 		try {
 			const result = parseRoomSurveys(provider());
-			if (result) tiles.setSurvey(result);
+			if (result) {
+				tiles.setSurvey(result);
+				cuts.hidden = !result.some(room => room.earth);
+				tunnels.hidden = !result.some(room => room.earth?.roofs);
+			}
 		} catch { /* Renderer may still be loading. Retry on the next survey. */ }
 	}
 	function nearSite(x: number, y: number, range: number): Landmark | undefined {
@@ -206,7 +217,7 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 		panel.classList.toggle('chart-open', on);
 		canvas.width = canvas.height = on ? 640 : 256;
 		canvas.setAttribute('aria-expanded', String(on));
-		canvas.title = on ? 'Tap a passage for its bed profile or tap elsewhere to pin depth · scroll to zoom' : 'Open map (M) · scroll to zoom';
+		canvas.title = on ? 'Tap a passage or excavation for a cross-section, or tap elsewhere to pin depth · scroll to zoom' : 'Open map (M) · scroll to zoom';
 		canvas.setAttribute('aria-label', 'North-up topographic map of water, land and players. ' + canvas.title);
 	}
 	function relative(e: MouseEvent) {
@@ -230,7 +241,9 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 			const gate = nearestPassage(hit.x, hit.y);
 			const snap = Math.min(PIT_WORLD.doorHalf, Math.max(1.2, span * 0.018));
 			const near = gate && Math.hypot(hit.x - gate.x, hit.y - gate.y) <= snap;
+			const bed = selectionSeed === undefined ? undefined : tiles.sampleAt(selectionSeed, hit.x, hit.y);
 			if (pinned && Math.hypot(hit.x - pinned.x, hit.y - pinned.y) < span * 0.024) select();
+			else if (!near && (bed?.roof || bed?.cut)) select(cutProfileAt(hit.x, hit.y));
 			else select(nearSite(hit.x, hit.y, SITE_RADIUS / 320 * span) ?? (near ? gate : hit));
 		}
 	});
@@ -348,22 +361,24 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 		}
 		const water = tiles.waterAt(seed, x, y);
 		const site = point && nearSite(x, y, SITE_RADIUS / width * span);
-		const room = (pinned?.axis
+		const room = (pinned?.axis && !pinned.excavation
 			? `${rx - Number(pinned.axis === 'x')}, ${ry - Number(pinned.axis === 'y')} ↔ ${rx}, ${ry}`
 			: `Room ${rx}, ${ry}`) + (provider ? water.live ? " · live" : " · base chart" : "") + (site ? " · " + sites[site.kind].label : "");
 		const burn = point && tiles.liveBurns.find(b => Math.hypot(b.x - x, b.y - y) < Math.max(1.8, 4 * span / width));
 		const place = room + (burn ? burn.heat >= 2 ? ' · Fire' : ' · Burn scar' : '');
 		if (location.textContent !== place) location.textContent = location.title = place;
-		const height = tiles.heightAt(seed, x, y);
+		const sample = tiles.sampleAt(seed, x, y);
+		const height = sample == null ? sample : sample.height;
 		const depth = height == null ? height : water.level - height;
 		if (profileVersion !== tiles.surveyVersion) {
 			profileVersion = tiles.surveyVersion;
 			if (pinned?.axis) retry = 0;
 		}
 		if (pinned?.axis && retry !== Infinity && performance.now() >= retry) {
-			const gate = { x, y, axis: pinned.axis };
-			const result = passageProfile(gate, (wx, wy) => tiles.heightAt(seed, wx, wy), (wx, wy) => tiles.waterAt(seed, wx, wy));
-			if (result) drawPassage(profile, gate, result);
+			const gate = { x, y, axis: pinned.axis, excavation: !!pinned.excavation };
+			const result = passageProfile(gate, (wx, wy) => tiles.heightAt(seed, wx, wy),
+				(wx, wy) => tiles.waterAt(seed, wx, wy), (wx, wy) => tiles.sampleAt(seed, wx, wy)?.roof);
+			if (result) drawPassage(profile, gate, result, sample?.cut);
 			else if (!tiles.surveying) profile.textContent = 'Survey unavailable';
 			retry = result || !tiles.surveying ? Infinity : performance.now() + 100;
 		}
@@ -372,6 +387,8 @@ export function mapView(panel: HTMLElement, pures: MobpitPures,
 			p => lx >= p.x0 && lx <= p.x1 && ly >= p.y0 && ly <= p.y1);
 		let value: string;
 		if (!surveyableRoom(rx, ry)) value = 'World edge';
+		else if (sample?.roof) value = sample.roof.base > sample.height ? 'Tunnel' : 'Bank';
+		else if (sample?.cut && depth != null && depth <= 0) value = Math.max(0.1, sample.cut).toFixed(1) + ' m cut';
 		else if (urban) value = street(local.lots, rx, ry, lx, ly, Math.max(2.2, 6 * span / width));
 		else if (platform) value = 'Platform';
 		else if (depth === undefined) value = tiles.surveying ? 'Surveying…' : 'Unavailable';

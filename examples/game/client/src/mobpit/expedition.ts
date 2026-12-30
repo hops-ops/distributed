@@ -168,7 +168,7 @@ export function expedition(params: URLSearchParams, signal: AbortSignal, catalog
 			f = tap = true;
 			pull = e.shiftKey;
 		}
-		if (e.code === 'KeyX') x = true;
+		if (e.code === 'KeyX' && !e.shiftKey) x = true;
 		if (e.code === 'KeyL') next();
 		if (e.code === 'KeyI' && !document.querySelector('.pit-rooms.chart-open')) seeds.open();
 	}, { signal });

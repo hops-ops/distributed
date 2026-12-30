@@ -267,8 +267,11 @@ mod tests {
 
     impl Fight {
         fn new(windup: u16) -> Self {
+            Self::in_zone("pit.0.0", windup)
+        }
+
+        fn in_zone(zone: &str, windup: u16) -> Self {
             let clock = ManualClock::new();
-            let zone = "pit.0.0";
             let mut room = ZoneHost::<MobPit>::new(
                 zone,
                 HostConfig::default(),
@@ -306,6 +309,62 @@ mod tests {
             self.room.drain_outbound();
             self.room.zone().player_view(self.player).unwrap()
         }
+    }
+
+    #[test]
+    fn a_tunnel_roof_separates_the_hunt_and_stops_a_slam_already_in_flight() {
+        let mut fight = Fight::in_zone("pit.4.0", crate::zone::WINDUP_TICKS);
+        let player = fight.player;
+        let pit = fight.room.zone_mut();
+        pit.place_player(player, 4.5, 4.5);
+        pit.place_mob(1, 10., 10.);
+        fight.tick(PitInput {
+            buttons: PitInput::FIRE | PitInput::BED_TWO | PitInput::BED_ONE,
+            yaw: std::f32::consts::PI,
+            ..Default::default()
+        });
+        let pit = fight.room.zone_mut();
+        pit.place_player(player, -1., 4.5);
+        let state = &mut pit.players.get_mut(&player).unwrap().state;
+        assert!(state.z.abs() < 0.01);
+        state.z = -2.8;
+        pit.mobs[0].support.z = 0.;
+        pit.place_mob(1, -1.5, 4.5);
+        pit.mobs[0].target = Some(player);
+        pit.mobs[0].state = MobState::Chase;
+        for _ in 0..8 {
+            fight.tick(PitInput::default());
+            let pit = fight.room.zone();
+            assert!(pit.players[&player].state.z < -2.5);
+            assert!(pit.mobs[0].support.z.abs() < 0.05);
+            assert!(
+                pit.mobs[0].state != MobState::Windup,
+                "wound up through solid rock"
+            );
+        }
+        // Just inside the entrance, both the range and vertical reach
+        // checks pass. The remaining lip intercepts the descending blow.
+        let pit = fight.room.zone_mut();
+        pit.place_player(player, 0.5, 4.5);
+        let feet = pit.players[&player].state.z;
+        assert!((-2.1..-1.9).contains(&feet), "ramp height {feet}");
+        pit.place_mob(1, -1.8, 4.5);
+        let mob = &mut pit.mobs[0];
+        assert!(mob.within_slam_height(feet));
+        mob.state = MobState::Windup;
+        mob.timer = 1;
+        let hp = fight.tick(PitInput::default()).hp;
+        assert_eq!(i32::from(hp), PLAYER_HP);
+
+        // Walking back onto the same surface restores contact.
+        let pit = fight.room.zone_mut();
+        pit.place_player(player, -1., 4.5);
+        pit.mobs[0].target = Some(player);
+        pit.mobs[0].state = MobState::Chase;
+        fight.tick(PitInput::default());
+        assert!(fight.room.zone().mobs[0].state == MobState::Windup);
+        fight.room.zone_mut().mobs[0].timer = 1;
+        assert!(fight.tick(PitInput::default()).hp < hp);
     }
 
     #[test]

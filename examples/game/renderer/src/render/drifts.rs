@@ -114,8 +114,11 @@ impl Drifts {
         let field = Field::new(&tops);
         let mut blanket = Blanket::over(&field);
         let bank = bank::against(&feet, &field, ctx, |[x, y]| {
-            let (high, _) = terrain.surface(x, y)?;
-            // None lies in water, nor where somebody dug.
+            let (bed, _) = terrain.surface(x, y)?;
+            // A tunnel may leave the road and its snow intact.
+            let high = cuts
+                .roof_at(&terrain.heights, [x, y])
+                .map_or(bed, |r| r.top);
             let dry = (-crate::hydrology::water_depth(high) / 0.15).clamp(0., 1.);
             Some((high, if cuts.disturbed(x, y) { 0. } else { dry }))
         });

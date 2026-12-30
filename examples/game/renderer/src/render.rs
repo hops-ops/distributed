@@ -166,6 +166,18 @@ pub fn pit_step_frame(frame: &mut [f64], seed: u32, x: i32, y: i32) -> Result<()
     crate::step::step_frame(frame, seed, x, y).map_err(|err| JsValue::from_str(&err.to_string()))
 }
 
+/// Apply an authoritative soil change before replaying movement, even while
+/// the renderer is waiting for its device or the next room's first mesh.
+#[wasm_bindgen(js_name = pitStepEarth)]
+pub fn pit_step_earth(seed: u32, x: i32, y: i32, bytes: &[u8]) -> bool {
+    use game_sim::mobpit::earth::{observe, Excavation};
+    let Some(cuts) = Excavation::unpack(bytes) else {
+        return false;
+    };
+    observe(PitRoomContext { seed, x, y }, cuts);
+    true
+}
+
 /// Predict a fixed command against the last known physical airframes.
 ///
 /// # Errors
@@ -250,6 +262,7 @@ impl PitRenderer {
         training: Option<u8>,
         airfield: Option<bool>,
         guardians: Option<js_sys::Promise>,
+        software: Option<js_sys::Function>,
     ) -> Result<PitRenderer, JsValue> {
         let inner = Inner::mount(
             canvas.clone(),
@@ -257,6 +270,7 @@ impl PitRenderer {
             training.unwrap_or(0),
             airfield.unwrap_or(false),
             guardians,
+            software,
         )
         .await
         .map_err(|err| JsValue::from_str(&err))?;
@@ -907,10 +921,17 @@ impl PitRenderer {
     #[wasm_bindgen(js_name = setDetailShadows)]
     pub fn set_detail_shadows(&self, enabled: bool) -> Result<(), JsValue> {
         let inner = &mut *self.inner.borrow_mut();
-        if let Some(env) = &inner.environment {
-            env.shade
-                .set_enabled(&mut inner.gpu, enabled)
-                .map_err(|e| JsValue::from_str(&e))?;
+        if let Some(env) = &mut inner.environment {
+            if let Some(shade) = &env.shade {
+                shade
+                    .set_enabled(&mut inner.gpu, enabled)
+                    .map_err(|e| JsValue::from_str(&e))?;
+            } else if enabled {
+                // Compact habitats start with just the wide map. An explicit
+                // shadows=full can opt in, then reuse this light on every toggle.
+                env.shade =
+                    Some(shade::Shade::new(&mut inner.gpu).map_err(|e| JsValue::from_str(&e))?);
+            }
         }
         Ok(())
     }
@@ -921,7 +942,7 @@ impl PitRenderer {
     pub fn spare_shaders(&self) {
         let inner = &mut *self.inner.borrow_mut();
         inner.arms.software = true;
-        if inner.grid.is_some() || inner.training.is_some() {
+        if inner.grid.is_some() || inner.training.is_some() || inner.environment.is_some() {
             inner
                 .avatar_program
                 .compact(&inner.gpu, inner.training.is_some());
@@ -1336,7 +1357,12 @@ struct Vegetation {
 }
 
 impl Vegetation {
-    async fn new(gpu: &GpuApp, field: &GpuBuffer, shore: &GpuBuffer) -> Result<Self, String> {
+    async fn new(
+        gpu: &GpuApp,
+        field: &GpuBuffer,
+        shore: &GpuBuffer,
+        software: bool,
+    ) -> Result<Self, String> {
         use distributed_game_three::{three_rs_wasm::material::MeshStandardMaterial, wgpu};
         let wind = GpuBuffer::zeroed(
             gpu.renderer(),
@@ -1357,23 +1383,36 @@ impl Vegetation {
                 wgpu::AddressMode::ClampToEdge,
             )
             .map_err(|err| err.to_string())?;
+        // Keep plant silhouettes, swaying and the uprooted-plant mask
+        // identical. Software adapters can skip per-leaf transmission.
         let shader = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             include_str!("render/climate.wgsl"),
             water::SHORE_SHADER.replace("@binding(1)", "@binding(2)"),
             include_str!("render/stone.wgsl"),
             include_str!("render/leaf.wgsl"),
             include_str!("render/pond_plants.wgsl"),
             include_str!("render/seaweed.wgsl"),
-            include_str!("render/sunlight.wgsl"),
-            include_str!("render/leaflight.wgsl"),
+            if software {
+                ""
+            } else {
+                concat!(
+                    include_str!("render/sunlight.wgsl"),
+                    "\n",
+                    include_str!("render/leaflight.wgsl")
+                )
+            },
             include_str!("cover.wgsl")
         );
         let program = ShaderProgram::with_surface_texture_types(
             gpu.renderer(),
             &shader,
-            include_str!("render/tissue.wgsl"),
-            AIR,
+            if software {
+                distributed_game_three::three_rs_wasm::shader::DEFAULT_SURFACE
+            } else {
+                include_str!("render/tissue.wgsl")
+            },
+            room_air(software),
             &[field, &wind, shore, &uprooted],
             &[(&maps.view, &maps.sampler)],
             &[wgpu::TextureViewDimension::D2Array],
@@ -2339,6 +2378,7 @@ impl Inner {
         practice: u8,
         airfield: bool,
         guardians: Option<js_sys::Promise>,
+        software: Option<js_sys::Function>,
     ) -> Result<Self, String> {
         let mut lighting = distributed_game_three::LightingConfig::outdoor();
         lighting.sky = 0xffffff;
@@ -2364,6 +2404,12 @@ impl Inner {
         let mut gpu = GpuApp::mount_with_pixel_limit(canvas, config, habitats.then_some(2_304_000))
             .await
             .map_err(|err| err.to_string())?;
+        // The canvas first knows its device after configuration. Use the
+        // shared SDK detector before creating any habitat materials.
+        let software = software
+            .and_then(|f| f.call0(&JsValue::UNDEFINED).ok())
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
         let (particles, fog_program) =
             futures_util::try_join!(particles::Particles::new(&gpu), async {
                 gpu.compile_output_shader(RADIAL_FOG)
@@ -2416,7 +2462,10 @@ impl Inner {
         let (grid, environment) = if airfield {
             (None, None)
         } else if habitats {
-            (None, Some(Environment::new(&mut gpu, guardians).await?))
+            (
+                None,
+                Some(Environment::new(&mut gpu, guardians, software).await?),
+            )
         } else {
             (Some(water::Grid::new(&gpu).await?), None)
         };
@@ -4129,14 +4178,16 @@ impl Inner {
                     x: entity.rx,
                     y: entity.ry,
                 };
-                if let Some((positions, indices)) =
-                    body.strike
-                        .update(&context, entity.x, entity.y, entity.face, |owner, p| {
-                            self.rooms
-                                .get(&(owner.x, owner.y))
-                                .map_or(game_sim::mobpit::drainage::BASIN.level(), |r| r.stage(p))
-                        })
-                {
+                if let Some((positions, indices)) = body.strike.update(
+                    &context,
+                    [entity.x, entity.y, entity.z],
+                    entity.face,
+                    |owner, p| {
+                        self.rooms
+                            .get(&(owner.x, owner.y))
+                            .map_or(game_sim::mobpit::drainage::BASIN.level(), |r| r.stage(p))
+                    },
+                ) {
                     if let NodeKind::Mesh(mesh) = &mut node.kind {
                         let uvs = crate::strike::uvs();
                         mesh.geometry = Arc::new(mesh_from(positions, uvs, indices)?);
@@ -4981,7 +5032,9 @@ impl Inner {
                 let reach = room_window::visibility(block, self.follow.x, -self.follow.z);
                 env.haze = [near, far, far.min(offset + reach)];
             }
-            env.shade.follow(&mut self.gpu, &camera)?;
+            if let Some(shade) = &env.shade {
+                shade.follow(&mut self.gpu, &camera)?;
+            }
             // Use this frame's final light direction, including the temple
             // and the night key. Leave moving debris to three-rs.
             let sun = camera.sun(&self.gpu)?;
@@ -5421,6 +5474,7 @@ impl Inner {
                 distance * pitch.sin(),
                 horizontal * yaw.cos(),
             );
+            let mut aim = target;
             if self.diving > 0.1 {
                 if let Some((_, rx, ry)) = self.focus {
                     let pose = dive_camera::boom(
@@ -5444,15 +5498,27 @@ impl Inner {
             } else {
                 self.dive_boom = None;
                 offset = self.clear_boom(target, offset, dt_ms);
+                if let Some(room) = self.focus.and_then(|(_, x, y)| self.rooms.get(&(x, y))) {
+                    if let Some(view) = game_sim::mobpit::earth::camera::fit(
+                        &room.terrain,
+                        &room.cuts,
+                        [target.x, target.y, target.z],
+                        [offset.x, offset.y, offset.z],
+                        aspect,
+                    ) {
+                        offset = Vector3::from_array(view.boom);
+                        aim += Vector3::from_array(view.shift);
+                    }
+                }
             }
             self.gpu
                 .scene_mut()
                 .get_mut(self.camera)
                 .map_err(|err| err.to_string())?
-                .position = target + offset;
+                .position = aim + offset;
             self.gpu
                 .scene_mut()
-                .look_at(self.camera, target)
+                .look_at(self.camera, aim)
                 .map_err(|err| err.to_string())?;
         }
         let camera = self
@@ -6119,6 +6185,14 @@ const AIR: &str = concat!(
     "fn transform_output(c:vec4<f32>)->vec4<f32>{let seen=of_room(c); return vec4(held(seen.rgb),seen.a);}"
 );
 
+fn room_air(software: bool) -> &'static str {
+    if software {
+        include_str!("render/compact/air.wgsl")
+    } else {
+        AIR
+    }
+}
+
 // The pinned three-rs fog first mixes by smoothstep(view depth). Babylon's
 // linear fog measures the radial distance to the camera. Its output hook
 // receives the already-fogged color, so adjust that blend to the desired
@@ -6461,6 +6535,7 @@ impl SlamArea {
             }
         }
         let radius = self.patch.radius.max(0.001);
+        crate::warning::clip_faces(&vertices, &mut indices);
         let uvs = vertices
             .as_chunks::<3>()
             .0
@@ -6604,12 +6679,14 @@ fn mesh_from_terrain(
             vec![0, 2, 1],
         );
     }
-    let surface = habitat.map(|(ctx, layout, coast)| {
+    let roofs = cuts.roofs(&terrain.heights);
+    let mut surface = habitat.map(|(ctx, layout, coast)| {
+        let cover = crate::terrain_mesh::roof_cover(&roofs);
         let samples = habitat::coastal_samples(ctx, layout, &mesh.positions, coast);
         let vertices = mesh.positions.as_chunks::<3>().0;
         let mut colors = Vec::with_capacity(4 * vertices.len());
         let mut turf = Vec::with_capacity(2 * vertices.len());
-        for (&[x, _, y], (rgb, stand, dune)) in vertices.iter().zip(samples) {
+        for (i, (&[x, _, y], (rgb, stand, dune))) in vertices.iter().zip(samples).enumerate() {
             // Opaque floor. The fourth colour channel carries salinity over
             // one, or loose sand under it.
             colors.extend(rgb);
@@ -6619,14 +6696,22 @@ fn mesh_from_terrain(
             // carries the thickness lost, interpolated on the collision faces.
             let depth = cuts.vertex_depth(x, y);
             turf.extend(if depth > 0. {
-                [-depth, if dry.contains([x, y]) { -1. } else { 0. }]
+                let shade = cover.get(i).copied().unwrap_or_default();
+                [
+                    -depth,
+                    if dry.contains([x, y]) || shade > 0. {
+                        -1. - shade
+                    } else {
+                        0.
+                    },
+                ]
             } else {
                 stand
             });
         }
         (colors, turf)
     });
-    let grid_colors = habitat.is_none().then(|| {
+    let mut grid_colors: Option<Vec<f32>> = habitat.is_none().then(|| {
         mesh.positions
             .as_chunks::<3>()
             .0
@@ -6637,6 +6722,18 @@ fn mesh_from_terrain(
             })
             .collect()
     });
+    for vertex in mesh.append_roofs(&roofs) {
+        if let Some((colors, turf)) = &mut surface {
+            let start = 4 * vertex.source;
+            colors.extend_from_within(start..start + 4);
+            // Use the same dry and fully covered values as the tunnel bed.
+            turf.extend([-vertex.depth, if vertex.sheltered { -2. } else { -1. }]);
+        }
+        if let Some(colors) = &mut grid_colors {
+            let t = (vertex.depth * 2.).min(1.);
+            colors.extend([1. - 0.18 * t, 1. - 0.56 * t, 1. - 0.72 * t]);
+        }
+    }
     let mut geometry = if habitat.is_some() {
         attribute_mesh(mesh.positions, mesh.uvs, mesh.indices)?
     } else {

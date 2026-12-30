@@ -72,44 +72,50 @@ fn stations(s: MoveState, face: f32, heel: f32) -> [Point; 3] {
     ]
 }
 
+// Only a roof can be passed underneath. Limiting the height of the
+// entire query would let a paw enter the high end of a solid ramp.
+fn paw_step(ground: &Colliders, next: Point, z: f32) -> Option<f32> {
+    rooms::floor_from(ground, next, z).filter(|&floor| floor <= z + 0.34 && z - floor <= 0.78)
+}
+
 impl Field<'_> {
     /// Sweep in increments smaller than the smallest paw capsule. The room
     /// bed includes stairs and ramps, whereas the ray world adds walls,
     /// parked cars, loose stones, pillars and the sides of doorways.
-    fn walk(&self, from: Point, to: Point, size: Size) -> Point {
+    fn walk(&self, from: Point, to: Point, size: Size, feet: f32) -> (Point, f32) {
         let ground = self.movement.ground();
         let mut prev = from;
-        let mut z = floor_at(ground, from[0], from[1]);
+        let mut z = floor_from(ground, from, feet);
         let pieces = (distance(from, to) / 0.15).ceil() as u32;
         for i in 1..=pieces {
             let next = toward(from, to, i as f32 / pieces as f32);
-            let Some(floor) = ground.ground_at(next, GROUND_MASK) else {
+            let Some(floor) = paw_step(ground, next, z) else {
                 break;
             };
-            if floor.height - z > 0.34
-                || z - floor.height > 0.78
-                || self.solids.stops(
-                    prev,
-                    next,
-                    size.radius,
-                    [z + size.height * 0.24, z + size.height],
-                    rooms::LAYER_SOLID | rooms::STREET_SOLIDS,
-                )
-                || self.movement.tread(prev, next, size.radius) != next
+            if self.solids.stops(
+                prev,
+                next,
+                size.radius,
+                [z + size.height * 0.24, z + size.height],
+                rooms::LAYER_SOLID | rooms::STREET_SOLIDS,
+            ) || self
+                .movement
+                .tread_at(prev, next, size.radius, z, size.height)
+                != next
             {
                 break;
             }
             prev = next;
-            z = floor.height;
+            z = floor;
         }
-        prev
+        (prev, z)
     }
 
     /// The walk sweep fits the shoulders. At heel, keep enough space
     /// beyond them for the muzzle. A short ray at chin height sees the
     /// end of a ramp without treating its climbable slope as a wall.
-    fn at_heel(&self, spot: Point, face: f32, size: Size, reach: f32) -> Point {
-        let z = floor_at(self.movement.ground(), spot[0], spot[1]);
+    fn at_heel(&self, spot: Point, face: f32, size: Size, reach: f32, feet: f32) -> Point {
+        let z = floor_from(self.movement.ground(), spot, feet);
         let (sin, cos) = face.sin_cos();
         let room = reach + 0.055;
         let ray = Ray::new(
@@ -128,8 +134,13 @@ impl Field<'_> {
         [spot[0] - cos * back, spot[1] - sin * back]
     }
 
-    fn open(&self, from: Point, to: Point, size: Size) -> bool {
-        distance(self.walk(from, to, size), to) < 0.005
+    fn reached(&self, from: Point, to: Point, size: Size, feet: f32) -> Option<f32> {
+        let (at, z) = self.walk(from, to, size, feet);
+        (distance(at, to) < 0.005).then_some(z)
+    }
+
+    fn open(&self, from: Point, to: Point, size: Size, feet: f32) -> bool {
+        self.reached(from, to, size, feet).is_some()
     }
 }
 
@@ -153,26 +164,32 @@ impl Trail {
         // or jump a new wall to reach the old position.
         let carried = pose.and_then(|p| {
             let at = [s.x + p.offset[0], s.y + p.offset[1]];
-            if distance(home, at) > 2.8 || !field.open(home, at, size) {
+            if distance(home, at) > 2.8 {
                 return None;
             }
+            let mut z = field.reached(home, at, size, s.z)?;
             // Preserve a running stride through the doorway. A stopped
             // animal may now face a wall that the old room could not see.
             let rest = if p.speed == 0. {
-                field.at_heel(at, p.yaw, size, reach)
+                field.at_heel(at, p.yaw, size, reach, z)
             } else {
                 at
             };
-            (rest == at || (distance(home, rest) <= 2.8 && field.open(home, rest, size)))
-                .then_some((rest, p.yaw, p.speed.min(10.5)))
+            if rest != at {
+                if distance(home, rest) > 2.8 {
+                    return None;
+                }
+                z = field.reached(home, rest, size, s.z)?;
+            }
+            Some((rest, z, p.yaw, p.speed.min(10.5)))
         });
-        let (at, heading, speed) = carried.unwrap_or_else(|| {
-            let at = stations(s, face, size.heel)
+        let (at, z, heading, speed) = carried.unwrap_or_else(|| {
+            let (at, z) = stations(s, face, size.heel)
                 .into_iter()
-                .map(|p| field.at_heel(p, face, size, reach))
-                .find(|&p| field.open(home, p, size))
-                .unwrap_or(home);
-            (at, face, 0.)
+                .map(|p| field.at_heel(p, face, size, reach, s.z))
+                .find_map(|p| field.reached(home, p, size, s.z).map(|z| (p, z)))
+                .unwrap_or((home, s.z));
+            (at, z, face, 0.)
         });
         let mut trail = Self {
             at,
@@ -180,7 +197,10 @@ impl Trail {
             size,
             reach,
             speed,
-            support: Default::default(),
+            support: MobSupport {
+                z,
+                ..Default::default()
+            },
             contact: None,
             steps: VecDeque::from([home]),
         };
@@ -195,9 +215,10 @@ impl Trail {
     }
 
     fn settle(&mut self, field: &Field<'_>) {
-        self.support = field.landscape.mob_support(
+        self.support = field.landscape.mob_support_from(
             field.movement.ground(),
             self.at,
+            self.support.z,
             self.size.height,
             &mut self.contact,
         );
@@ -235,9 +256,12 @@ impl Trail {
     }
 
     fn advance(&mut self, field: &Field<'_>, to: Point, dt: f32) {
-        let next = field.walk(self.at, to, self.size);
+        let (next, z) = field.walk(self.at, to, self.size, self.support.z);
         self.speed = distance(self.at, next) / dt;
         self.at = next;
+        // Several legal steps can climb more than one step above the
+        // starting point. Re-sampling there would select the tunnel bed.
+        self.support.z = z;
         self.settle(field);
     }
 
@@ -286,10 +310,10 @@ impl Trail {
         let d = distance(self.at, spot);
         if d > 0.82
             || (self.support.z - s.z).abs() > 0.13
-            || (floor_at(field.movement.ground(), spot[0], spot[1]) - s.z).abs() > 0.1
-            || field.at_heel(spot, yaw, self.size, self.reach) != spot
-            || !field.open(home, spot, self.size)
-            || !field.open(self.at, spot, self.size)
+            || (floor_from(field.movement.ground(), spot, s.z) - s.z).abs() > 0.1
+            || field.at_heel(spot, yaw, self.size, self.reach, s.z) != spot
+            || !field.open(home, spot, self.size, s.z)
+            || !field.open(self.at, spot, self.size, self.support.z)
         {
             return false;
         }
@@ -308,7 +332,7 @@ impl Trail {
     pub fn follow(&mut self, field: &Field<'_>, s: MoveState, face: f32, elapsed: u16) {
         let home = [s.x, s.y];
         let dt = f32::from(elapsed.min(9)) * movement::DT;
-        let open = |point| field.open(self.at, point, self.size);
+        let open = |point| field.open(self.at, point, self.size, self.support.z);
         // An about-face swaps the two sides. Stay on the nearer side
         // instead of passing through the owner's legs on every turn.
         let mut spots = stations(s, face, self.size.heel);
@@ -319,7 +343,7 @@ impl Trail {
         // corrected spot must still pass the same two walk sweeps.
         let mut choices = spots
             .into_iter()
-            .map(|p| field.at_heel(p, face, self.size, self.reach))
+            .map(|p| field.at_heel(p, face, self.size, self.reach, s.z))
             .peekable();
         // At rest, refresh water and ice but avoid sweeping the whole
         // formation on every tick in a room full of stationary players.
@@ -340,7 +364,7 @@ impl Trail {
         let count = if d < 2.5 { spots.len() } else { 1 };
         let target = if let Some(spot) = choices
             .take(count)
-            .find(|&p| field.open(home, p, self.size) && open(p))
+            .find(|&p| field.open(home, p, self.size, s.z) && open(p))
         {
             spot
         } else if open(home) {
@@ -421,7 +445,8 @@ impl Trail {
                     .solids
                     .raycast(&Ray::new(at, dir, len).mask(LASER_MASK))
                     .is_none())
-            && (self.gap(m) <= 0. || field.open(self.at, self.contact(m), self.size))
+            && (self.gap(m) <= 0.
+                || field.open(self.at, self.contact(m), self.size, self.support.z))
     }
 
     pub fn rush(&mut self, field: &Field<'_>, m: &Mob, before: u8, elapsed: u16) -> bool {
@@ -436,5 +461,80 @@ impl Trail {
             self.speed = 0.;
         }
         self.gap(m) < 0.02
+    }
+}
+
+#[test]
+fn paws_can_pass_under_a_roof_but_not_under_a_ramp() {
+    use distributed_game::collide::{Collider, Uphill};
+
+    let mut ground = Colliders::new()
+        .with(Collider::aabb([-5., -2.], [5., 2.], 0.).on_layers(rooms::LAYER_FLOOR))
+        .with(Collider::ramp([-4., -1.], [0., 1.], 2., Uphill::PosX).on_layers(rooms::LAYER_RAMP));
+    ground.push_with_base(
+        Collider::aabb([1., -1.], [4., 1.], 2.8).on_layers(rooms::LAYER_SOIL),
+        2.3,
+    );
+    assert_eq!(paw_step(&ground, [-0.1, 0.], 0.), None);
+    assert!((paw_step(&ground, [-3.5, 0.], 0.).unwrap() - 0.25).abs() < 1e-6);
+    assert_eq!(paw_step(&ground, [2., 0.], 0.), Some(0.));
+    assert_eq!(paw_step(&ground, [2., 0.], 2.7), Some(2.8));
+    assert_eq!(paw_step(&ground, [4.1, 0.], 2.8), None);
+}
+
+#[test]
+fn a_long_stride_up_a_tunnel_roof_keeps_the_floor_it_reached() {
+    let ctx = PitRoomContext {
+        seed: rooms::DEFAULT_SEED,
+        x: 12,
+        y: -5,
+    };
+    let mut movement = RoomMovement::new(ctx);
+    let height = floor_from(movement.ground(), [-6., 4.5], f32::INFINITY);
+    let cut = movement
+        .plan_bore(
+            [-6., 4.5, height],
+            [0., 1., 0.],
+            false,
+            &movement.colliders(),
+        )
+        .unwrap();
+    movement.set_cuts(cut.cuts);
+    let field = Field {
+        movement: &movement,
+        landscape: &landscape::Landscape::new(ctx, &rooms::pit_room(&ctx), &movement, 0),
+        solids: &movement.colliders(),
+    };
+    let from = [-9.75, 8.25];
+    let to = [-7.25, 8.25];
+    let z = floor_from(movement.ground(), from, f32::INFINITY);
+    let roof = floor_from(movement.ground(), to, f32::INFINITY);
+    assert!(roof - z > 0.36 && floor_from(movement.ground(), to, z) < roof - 1.);
+    let owner = MoveState {
+        x: from[0],
+        y: from[1],
+        z,
+        ..Default::default()
+    };
+    let arrive = |offset| {
+        Trail::arrive(
+            &field,
+            owner,
+            0.,
+            DOG,
+            Some(GroundPose {
+                offset: [offset, 0., 0.],
+                speed: 9.,
+                yaw: 0.,
+                guard: 0,
+                swimming: false,
+            }),
+        )
+    };
+    let mut dog = arrive(0.);
+    dog.advance(&field, to, 9. * movement::DT);
+    for trail in [dog, arrive(to[0] - from[0])] {
+        assert_eq!(trail.at, to);
+        assert_eq!(trail.support.z, roof);
     }
 }
