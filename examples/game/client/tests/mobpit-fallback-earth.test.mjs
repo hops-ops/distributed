@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData.js';
 import { PIT_WORLD } from '#mobpit';
-import { excavation, roofGeometry, splitBanks } from '../src/mobpit/fallback-earth.ts';
+import { changesWater, excavation, roofGeometry, splitBanks } from '../src/mobpit/fallback-earth.ts';
 import { waterGeometry } from '../src/mobpit/fallback-water.ts';
 import { visibleTerrain } from '../src/mobpit/presentation.ts';
 
@@ -23,8 +24,26 @@ test('a sealed blast and a flooded one have identical rock and different water',
 	assert.equal(dry.bed.heights[12], Math.fround(-2.8));
 	assert.equal(water(dry).indices.length, 0);
 	assert.ok(water(wet).indices.length > 0);
+	assert.equal(changesWater(original, dry.shore), false);
+	assert.equal(changesWater(dry.shore, wet.shore), true);
+	assert.equal(changesWater(wet.shore, dry.shore), true);
 	assert.equal(original.heights[12], 0);
 	assert.equal(excavation(original, { layer: 0, layers: [], roofs: [] }).bed, original);
+});
+
+test('shore updates match full water clipping on both diagonals and every edge of the grid', () => {
+	const clip = bed => waterGeometry(visibleTerrain(bed), [4, 0], PIT_WORLD.waterLevel, PIT_WORLD.half);
+	for (const wet of original.heights.keys()) {
+		const before = { ...original, heights: [...original.heights] };
+		before.heights[wet] = PIT_WORLD.waterLevel - 1;
+		const surface = clip(before);
+		for (const cut of original.heights.keys()) {
+			const after = { ...before, heights: [...before.heights] };
+			after.heights[cut] -= 0.1;
+			const changed = !isDeepStrictEqual(surface, clip(after));
+			assert.equal(changesWater(before, after), changed, `water at ${wet}, cut at ${cut}`);
+		}
+	}
 });
 
 test('splitting a bank changes no triangle and leaves the source grid intact', () => {

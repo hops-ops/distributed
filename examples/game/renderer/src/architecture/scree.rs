@@ -83,7 +83,7 @@ pub(super) fn scatter(
             color,
             id,
         );
-        footings.stone(start..mesh.indices.len(), [x, y]);
+        footings.point(start..mesh.indices.len(), [x, y]);
     }
 }
 

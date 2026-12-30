@@ -1,8 +1,8 @@
 /** Actual GPU loss followed by continued play on the same excavated road. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PIT_RULES } from '#mobpit';
-import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { PIT_RULES, PIT_WORLD } from '#mobpit';
+import { alignWithDoorway, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const zone = 'pit.4.0';
 const software = process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1';
@@ -33,10 +33,22 @@ async function watchGround(page) {
 				bank: mesh('bank')?.getTotalIndices() ?? 0,
 				roof: mesh('roof')?.getTotalIndices() ?? 0,
 				water: mesh('water').getTotalIndices(),
+				waterId: mesh('water').uniqueId,
 				bed: mesh('terrain').getVerticesData('position')[post + 1],
 				counts: ['terrain', 'bank', 'roof', 'water'].map(name =>
 					game.scene.meshes.filter(m => m.name === 'pit.4.0-' + name).length)
 			};
+		};
+	});
+}
+
+function scenery(page) {
+	return page.evaluate(() => {
+		const parts = ['stone', 'plants'].map(name => window.mobpit.scene.getMeshByName('pit.4.0-habitat-' + name));
+		return {
+			...window.survey(),
+			meshes: parts.map(m => [m.uniqueId, m.getTotalVertices()]),
+			indices: parts.map(m => m.getTotalIndices())
 		};
 	});
 }
@@ -68,6 +80,8 @@ test('a WebGPU tunnel survives device loss, camera fitting, melee and a first-pe
 		assert.deepEqual(road.report, report);
 		assert.deepEqual(road.counts, [1, 1, 1, 1]);
 		assert.ok(road.bed < -2.5);
+		await page.waitForFunction(() => window.mobpit.scene.getMeshByName('pit.4.0-habitat-fragments'));
+		const original = await scenery(page);
 
 		await page.keyboard.down('KeyW');
 		try {
@@ -95,7 +109,77 @@ test('a WebGPU tunnel survives device loss, camera fitting, melee and a first-pe
 		await page.waitForFunction(() => !window.mobpit.scene.activeCamera.radius);
 		await page.keyboard.press('Shift+KeyX');
 		await page.waitForFunction(roof => window.survey().roof > roof, road.roof);
-		assert.deepEqual(await page.evaluate(() => window.survey().counts), [1, 1, 1, 1]);
+		const extended = await scenery(page);
+		assert.deepEqual(extended.counts, [1, 1, 1, 1]);
+		assert.deepEqual(extended.meshes, original.meshes, 'extending a tunnel keeps the original scenery on the GPU');
+		assert.equal(await page.evaluate(() => window.mobpit.scene.meshes.filter(m =>
+			m.name === 'pit.4.0-habitat-fragments').length), 1);
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('successive blasts remove unsupported paving and plants from resident Babylon meshes', { timeout }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'babylon', 'OldWood', zone,
+			{ world: 'habitats', season: 'summer', hour: '15', weather: 'fair', grass: 'lush' }, undefined, pageOptions);
+		await watchGround(page);
+		await page.waitForFunction(() => window.mobpit.scene.getMeshByName('pit.4.0-habitat-plants'));
+		const before = await scenery(page);
+		await page.keyboard.press('KeyZ');
+		await page.waitForFunction(() => window.blasts.length === 1 && window.survey().bank);
+		const dry = await scenery(page);
+		assert.equal(dry.waterId, before.waterId);
+		await page.waitForFunction(ms => performance.now() - window.blasts[0] > ms, PIT_RULES.fireCooldown * 1000 / 30);
+		await page.keyboard.press('Shift+KeyZ');
+		await page.waitForFunction(water => window.blasts.length === 2 && window.survey().water > water, before.water);
+		const wet = await scenery(page);
+		assert.notEqual(wet.waterId, dry.waterId);
+		for (const [a, b] of [[before, dry], [dry, wet]]) {
+			assert.deepEqual(b.meshes, a.meshes);
+			assert.ok(b.indices.every((n, i) => n > 0 && n < a.indices[i]));
+		}
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('a doorway blast drops both Babylon landing markers and draws one continuous bank', { timeout }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'babylon', 'GateMiner', 'pit.2.0', {}, undefined, pageOptions);
+		await ready(page);
+		await page.evaluate(({ half, doorHalf }) => {
+			const game = window.mobpit;
+			game.setCamera(-Math.PI / 2, 0.84, 9.4);
+			const landing = (room, side) => {
+				const grid = game.scene.getMeshByName(room + '-terrain').getVerticesData('position');
+				const heights = [];
+				for (let i = 0; i < grid.length; i += 3) {
+					if (grid[i] === side * half && Math.abs(grid[i + 2]) <= doorHalf) heights.push(grid[i + 1]);
+				}
+				return { heights, marked: !!game.scene.getMeshByName(room + '-door-v' + side) };
+			};
+			window.landings = () => [landing('pit.2.0', 1), landing('pit.3.0', -1)];
+		}, PIT_WORLD);
+		await alignWithDoorway(page);
+		await page.keyboard.down('KeyD');
+		try {
+			await page.waitForFunction(() => window.mobpit.pit.me().fields.x > 13.5, null, { polling: 20 });
+		} finally {
+			await page.keyboard.up('KeyD');
+		}
+		await page.waitForFunction(() => Math.abs(window.mobpit.pit.me().fields.vx) < 0.05);
+		assert.ok(await page.evaluate(() => window.landings().every(d => d.marked)));
+		await page.evaluate(() => window.mobpit.setCamera(Math.PI, 0.91, 9.5));
+		await page.keyboard.press('Shift+KeyZ');
+		await page.waitForFunction(() => window.landings().every(d => d.heights.some(h => h < -0.5)));
+		const [from, to] = await page.evaluate(() => window.landings());
+		assert.deepEqual(from.heights, to.heights);
+		assert.ok(!from.marked && !to.marked);
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();
@@ -113,6 +197,7 @@ test('the plain Babylon grid rebuilds the waterline and disposes broken roofs wi
 		await page.waitForFunction(() => window.blasts.length === 1 && window.survey().roof);
 		const tunnel = await page.evaluate(() => window.survey());
 		assert.equal(tunnel.water, before.water);
+		assert.equal(tunnel.waterId, before.waterId);
 		assert.deepEqual(tunnel.counts, [1, 1, 1, 1]);
 		await page.waitForFunction(ms => performance.now() - window.blasts[0] > ms, PIT_RULES.fireCooldown * 1000 / 30);
 		await page.keyboard.press('Shift+KeyZ');

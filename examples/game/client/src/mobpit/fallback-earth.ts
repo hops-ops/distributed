@@ -113,6 +113,24 @@ function sameSurface(a: EarthSurvey, b: EarthSurvey): boolean {
 		});
 }
 
+/** A dry post only affects the clipped shoreline if it shares a triangle
+ * with a wet one. Check both ends of a cut for flooding or drainage.
+ * The grid and the diagonal in visibleTerrain never change during play. */
+export function changesWater(before: RoomTerrain, after: RoomTerrain): boolean {
+	const { heights: old, nx } = before;
+	const level = PIT_WORLD.waterLevel;
+	const wet = (i: number) => old[i]! < level && old[i]! >= -100;
+	for (let i = 0; i < old.length; i++) {
+		if (old[i] === after.heights[i]) continue;
+		// A newly submerged neighbour will itself be visited in this loop.
+		if (after.heights[i]! < level || wet(i) || wet(i - nx) || wet(i + nx)) return true;
+		const x = i % nx;
+		if (x > 0 && (wet(i - 1) || wet(i - nx - 1))) return true;
+		if (x + 1 < nx && (wet(i + 1) || wet(i + nx + 1))) return true;
+	}
+	return false;
+}
+
 const empty: EarthSurvey = { layer: 0, layers: [], roofs: [] };
 
 /** The chunk's transform owns all the meshes. A new excavation replaces
@@ -175,12 +193,13 @@ export class FallbackGround {
 		if (sameSurface(this.#survey, survey)) return false;
 		this.cuts = survey.layers.length ? cuts : undefined;
 		this.#survey = survey;
+		const previous = this.#slab.shore;
 		this.#slab = excavation(this.original, survey);
-		this.#build();
+		this.#build(changesWater(previous, this.#slab.shore));
 		return true;
 	}
 
-	#build() {
+	#build(updateWater = true) {
 		const { bed, shore, tiles } = this.#slab;
 		const surface = visibleTerrain(bed);
 		type Rock = ReturnType<typeof splitBanks>['bank'];
@@ -195,9 +214,11 @@ export class FallbackGround {
 			data.normals = normals;
 			data.applyToMesh(target);
 		};
-		this.#waterMesh?.dispose();
-		this.#waterMesh = this.#water.mesh(`${this.#key}-water`, shore === bed ? surface : visibleTerrain(shore), this.#room);
-		if (this.#waterMesh) this.#waterMesh.parent = this.#mesh.parent;
+		if (updateWater) {
+			this.#waterMesh?.dispose();
+			this.#waterMesh = this.#water.mesh(`${this.#key}-water`, shore === bed ? surface : visibleTerrain(shore), this.#room);
+			if (this.#waterMesh) this.#waterMesh.parent = this.#mesh.parent;
+		}
 		const rock = (name: string, geometry: Rock) => {
 			const mesh = new Mesh(`${this.#key}-${name}`, this.#mesh.getScene());
 			fill(mesh, geometry);

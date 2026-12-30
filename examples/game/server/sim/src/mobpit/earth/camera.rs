@@ -287,6 +287,7 @@ mod tests {
             ..Default::default()
         };
         assert!(tell_earth(&report));
+        assert_eq!(survey_earth(&report), quarry);
         let view = tunnel_view(&q).expect("lens in the gallery");
         let native = fit(
             &bed,
@@ -297,6 +298,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!([view.dx, view.dz, -view.dy], native.boom.map(|v| v as f32));
+        // Replace the observed floor, then request the older survey. A
+        // read of an earlier report cannot restore the camera's old roof.
+        let mut open = RoomMovement::new(at);
+        assert!(open.excavate([-0.5, 4.5, 0.]));
+        let changed = EarthReport {
+            cuts: open.cuts().pack(),
+            ..report.clone()
+        };
+        let crater = survey_earth(&changed);
+        assert!(tell_earth(&changed));
+        assert!(tunnel_view(&q).is_none());
+        assert_eq!(survey_earth(&report), quarry);
+        assert_eq!(survey_earth(&changed), crater);
+        assert!(tunnel_view(&q).is_none());
         report.cuts.clear();
         assert!(tell_earth(&report));
         assert!(tunnel_view(&q).is_none());

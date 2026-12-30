@@ -94,6 +94,33 @@ pub struct HabitatRoom {
     stone: HabitatMesh,
     plants: HabitatMesh,
     hearths: Vec<f32>,
+    ctx: PitRoomContext,
+    biome: u8,
+    bed: RoomTerrain,
+    paving: architecture::Footings,
+    roots: architecture::Footings,
+}
+
+/// The static vertices already live on the GPU. A cut changes only the
+/// supported runs of triangles and the small batch of loose fragments.
+#[wasm_bindgen]
+pub struct HabitatPatch {
+    paving: Option<Vec<u32>>,
+    roots: Option<Vec<u32>>,
+    fragments: HabitatMesh,
+}
+
+#[wasm_bindgen]
+impl HabitatPatch {
+    pub fn paving(&mut self) -> Option<Vec<u32>> {
+        self.paving.take()
+    }
+    pub fn roots(&mut self) -> Option<Vec<u32>> {
+        self.roots.take()
+    }
+    pub fn fragments(&mut self) -> HabitatMesh {
+        std::mem::take(&mut self.fragments)
+    }
 }
 
 #[wasm_bindgen]
@@ -110,6 +137,33 @@ impl HabitatRoom {
     pub fn hearths(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.hearths)
     }
+
+    pub fn recut(&mut self, earth: &[u8]) -> HabitatPatch {
+        let cuts = Excavation::unpack(earth).unwrap_or_default();
+        let paving = self.paving.lost_ranges(&cuts);
+        let roots = self.roots.lost_ranges(&cuts);
+        let fragments = if cuts.is_empty() {
+            HabitatMesh::default()
+        } else {
+            let pieces = architecture::fragments(
+                &self.ctx,
+                self.biome,
+                &cuts.surface(&self.bed),
+                &cuts,
+                &self.paving,
+            );
+            HabitatMesh {
+                positions: pieces.positions,
+                colors: pieces.colors,
+                indices: pieces.indices,
+            }
+        };
+        HabitatPatch {
+            paving,
+            roots,
+            fragments,
+        }
+    }
 }
 
 /// One room's static architecture, exact soil vertex colors and a bounded
@@ -121,7 +175,6 @@ pub fn fallback_room(
     y: i32,
     near: bool,
     planting: Option<String>,
-    earth: Option<Vec<u8>>,
 ) -> HabitatRoom {
     let ctx = PitRoomContext { seed, x, y };
     let layout = pit_room(&ctx);
@@ -129,16 +182,7 @@ pub fn fallback_room(
     let terrain = terrain_mesh::visible_terrain(&bed);
     let soil = habitat::ground_colors(&ctx, &layout, &terrain.positions);
     let sites = Sites::new(&ctx, &layout, &bed);
-    let (mut built, mut footings) = architecture::build_with_footings(&ctx, &layout, &bed, &sites);
-    let cuts = earth
-        .as_deref()
-        .and_then(Excavation::unpack)
-        .unwrap_or_default();
-    if !cuts.is_empty() {
-        if let Some(indices) = footings.recut(&built.indices, &cuts) {
-            built.indices = indices;
-        }
-    }
+    let (mut built, paving) = architecture::build_with_footings(&ctx, &layout, &bed, &sites);
     // Babylon swaps the whole grid layer for the native dressing at once.
     // Keep the rock faces in the stone batch to avoid an extra draw call.
     architecture::line_trenches(&mut built, &ctx, &layout, &bed);
@@ -162,11 +206,6 @@ pub fn fallback_room(
         colors: built.colors,
         indices: built.indices,
     };
-    if !cuts.is_empty() {
-        let pieces =
-            architecture::fragments(&ctx, layout.biome, &cuts.surface(&bed), &cuts, &footings);
-        stone.append(pieces.positions, pieces.colors, pieces.indices);
-    }
     if let Some(p) = sites.smithy {
         append_smithy(&mut stone, &ctx, &layout, &bed, p);
     }
@@ -182,11 +221,14 @@ pub fn fallback_room(
     if let Some(p) = sites.tree {
         roots.push(habitat::bearing_tree(&ctx, &bed, p));
     }
-    if !cuts.is_empty() {
-        roots.retain(|plant| !cuts.disturbed(plant.position[0], plant.position[2]));
-    }
-    let grown = habitat::Cover::grow_detail(&roots, if near { Detail::Mid } else { Detail::Far });
+    let (grown, roots) =
+        habitat::rooted_cover(&roots, if near { Detail::Mid } else { Detail::Far });
     HabitatRoom {
+        ctx,
+        biome: layout.biome,
+        bed,
+        paving,
+        roots,
         soil,
         stone,
         plants: HabitatMesh {

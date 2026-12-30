@@ -119,6 +119,8 @@ const ROOM_VIEW = 2;
  * the box a laser bounces off (`game_sim::mobpit::room_colliders`). */
 // Sink the base under the tapered bank, with the collision top unchanged.
 const WALL_H = PIT_WORLD.wallHeight - PIT_WORLD.waterLevel;
+const MARKER_DEPTH = 0.15;
+const MARKER_HEIGHT = 0.08;
 /** Swing cone, from the server's rules: reach to a mob's edge, plus the body. */
 const { attackRange, attackHalfAngle: SWING_HALF, swingFrames: SWING_FRAMES } = PIT_RULES;
 const ATTACK_REACH = attackRange + PLAYER_RADIUS;
@@ -393,7 +395,7 @@ const templates = (() => {
 	wall.setEnabled(false);
 	const doorMat = material(scene, 'door', '#4dd0e1', 0.55);
 	doorMat.emissiveColor = Color3.FromHexString('#4dd0e1');
-	const gate = CreateBox('door', { width: PIT_WORLD.doorHalf * 2, depth: 0.15, height: 0.08 }, scene);
+	const gate = CreateBox('door', { width: PIT_WORLD.doorHalf * 2, depth: MARKER_DEPTH, height: MARKER_HEIGHT }, scene);
 	gate.material = doorMat;
 	gate.isPickable = false;
 	gate.setEnabled(false);
@@ -451,6 +453,26 @@ function groundAt(zoneId: string, x: number, y: number, fallback = 0): number {
 	return terrain ? surveyPoint(terrain, x, y)?.height ?? fallback : fallback;
 }
 
+/** A doorway marker needs dry, level support along both edges of its
+ * footprint. A channel cut across either room removes that support. */
+function landing(zone: string, horizontal: boolean, side: number) {
+	const survey = terrains.get(zone);
+	if (!survey) return 0;
+	const steps = Math.ceil(PIT_WORLD.doorHalf * 4 / survey.cell);
+	let low = Infinity, high = -Infinity;
+	for (const at of [side * HALF, side * (HALF - MARKER_DEPTH)]) {
+		for (let i = 0; i <= steps; i++) {
+			const along = -PIT_WORLD.doorHalf + 2 * PIT_WORLD.doorHalf * i / steps;
+			const h = horizontal ? groundAt(zone, along, at, NaN) : groundAt(zone, at, along, NaN);
+			if (!Number.isFinite(h) || h <= PIT_WORLD.waterLevel + 0.015) return undefined;
+			low = Math.min(low, h);
+			high = Math.max(high, h);
+			if (high - low > MARKER_HEIGHT) return undefined;
+		}
+	}
+	return low;
+}
+
 /** One ramp of a room as a wedge mesh (room-local, scene axes: x, up, y). */
 function rampMesh(name: string, r: Ramp): Mesh {
 	// Corner heights: 0 on the low edge, `height` on the high one.
@@ -493,8 +515,26 @@ function rampMesh(name: string, r: Ramp): Mesh {
 
 type CityPart = { member: number; instance: ReturnType<Mesh['createInstance']> };
 let toldCity: string | undefined;
-type Chunk = { city: CityPart[]; damage?: Uint8Array; room: Room; node: TransformNode; grid: TransformNode; ground?: FallbackGround; dressing?: HabitatDressing; near?: boolean; failed?: boolean; biome: number | undefined; seed: number; lods: Lod[] };
+type Chunk = {
+	city: CityPart[];
+	damage?: Uint8Array;
+	room: Room;
+	node: TransformNode;
+	grid: TransformNode;
+	gates: (() => void)[];
+	ground?: FallbackGround;
+	dressing?: HabitatDressing;
+	near?: boolean;
+	failed?: boolean;
+	biome: number | undefined;
+	seed: number;
+	lods: Lod[];
+};
 const chunks = new Map<string, Chunk>();
+scene.onDisposeObservable.addOnce(() => {
+	for (const chunk of chunks.values()) chunk.dressing?.dispose();
+	chunks.clear();
+});
 const rock = exposedRock(scene);
 const burst = blastDebris(scene);
 const setTunnelFocus = tunnelCamera(stage.camera, pit.pures.tunnelView, clearTunnelSight);
@@ -509,9 +549,17 @@ const earthView: EarthView = {
 		if (chunk.ground.recut(cuts, pit.pures.surveyEarth({ seed, x, y, cuts }))) {
 			earthRevision++;
 			terrains.set(id, chunk.ground.bed);
-			// The next near-room upload reuses the original settlement
-			// plan and removes only paving and roots that lost support.
-			chunk.near = undefined;
+			for (const refresh of chunk.gates) refresh();
+			try {
+				chunk.dressing?.recut(cuts);
+			} catch {
+				// Keep the new floor playable even if an older optional
+				// habitat artifact cannot patch its static batches.
+				chunk.dressing?.dispose();
+				chunk.dressing = undefined;
+				chunk.failed = true;
+				chunk.grid.setEnabled(true);
+			}
 		}
 		return true;
 	},
@@ -593,20 +641,29 @@ function createChunk(room: Room): Chunk {
 		const instance = add(wall, piece.name, piece.x, piece.y, PIT_WORLD.waterLevel + WALL_H / 2);
 		instance.scaling.set(piece.width, WALL_H, piece.depth);
 	}
+	const gates: Chunk['gates'] = [];
 	for (const side of [-1, 1]) {
 		const openH = (open & (side > 0 ? 4 : 8)) !== 0;
 		const openV = (open & (side > 0 ? 1 : 2)) !== 0;
 		// A marker lies on the dry landing. Where the surveyed inlet is
 		// submerged or uneven, the water/terrain already delineates the passage.
 		const gate = (horizontal: boolean) => {
-			const at = side * (HALF - 0.075);
-			const survey = terrains.get(key);
-			const h = (across: number) => survey === undefined ? 0 : horizontal ? groundAt(key, across, at, NaN) : groundAt(key, at, across, NaN);
-			const steps = Math.ceil(PIT_WORLD.doorHalf * 4 / (survey?.cell ?? 0.5));
-			const heights = Array.from({ length: steps + 1 }, (_, i) => h(-PIT_WORLD.doorHalf + 2 * PIT_WORLD.doorHalf * i / steps));
-			if (heights.some((height) => !Number.isFinite(height) || height <= PIT_WORLD.waterLevel + 0.015)) return;
-			if (Math.max(...heights) - Math.min(...heights) > 0.08) return;
-			add(templates.gate, `door-${horizontal ? 'h' : 'v'}${side}`, horizontal ? 0 : at, horizontal ? at : 0, h(0) + 0.04, horizontal ? 0 : Math.PI / 2);
+			const at = side * (HALF - MARKER_DEPTH / 2);
+			let marker: ReturnType<Mesh['createInstance']> | undefined;
+			const refresh = () => {
+				const floor = landing(key, horizontal, side);
+				if (floor === undefined) {
+					marker?.dispose();
+					marker = undefined;
+				} else if (marker) {
+					marker.position.y = floor + MARKER_HEIGHT / 2;
+				} else {
+					marker = add(templates.gate, `door-${horizontal ? 'h' : 'v'}${side}`,
+						horizontal ? 0 : at, horizontal ? at : 0, floor + MARKER_HEIGHT / 2, horizontal ? 0 : Math.PI / 2);
+				}
+			};
+			refresh();
+			gates.push(refresh);
 		};
 		if (!openH) gate(true);
 		if (!openV) gate(false);
@@ -646,7 +703,7 @@ function createChunk(room: Room): Chunk {
 	ramps.forEach((r, i) => {
 		rampMesh(`${key}-ramp-${i}`, r).parent = grid;
 	});
-	return { room, node, grid, ground, biome, seed, lods, city };
+	return { room, node, grid, gates, ground, biome, seed, lods, city };
 }
 
 /** Keep the rooms within `ROOM_VIEW` of the origin built and placed. */

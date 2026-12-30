@@ -64,35 +64,28 @@ pub fn survey_earth(report: &EarthReport) -> EarthSurvey {
     let Some(cuts) = Excavation::unpack(&report.cuts).filter(|cuts| !cuts.is_empty()) else {
         return EarthSurvey::default();
     };
-    let original = terrain(&PitRoomContext {
+    let ctx = PitRoomContext {
         seed: report.seed,
         x: report.x,
         y: report.y,
-    });
-    let dry = DryCuts::survey(&cuts, &original.heights);
-    let layers = cuts
-        .empty
-        .iter()
-        .enumerate()
-        .map(|(i, &d)| if dry.sealed(i) { -(d as i8) } else { d as i8 })
-        .collect();
-    let mut roofs = Vec::new();
-    if cuts.has_gallery() {
-        let mm = |z: f32| (z * 1000.).round() as i16;
-        for roof in cuts.roofs(&cuts.surface(&original).heights) {
-            roofs.push(RoofTile {
-                post: roof.post as u16,
-                base_mm: mm(roof.base),
-                top_mm: mm(roof.top),
-                quarters: (roof.depth * (4. / LAYER)).round() as u8,
-            });
+    };
+    KNOWN.with_borrow(|rooms| {
+        // A late map query may describe an older cut. Only reuse a
+        // published floor when both the room and the excavation match.
+        if let Some(room) = rooms
+            .iter()
+            .find(|r| r.ctx == ctx && r.cuts.same_floor(&cuts))
+        {
+            room.survey()
+        } else {
+            Known {
+                ctx,
+                cuts,
+                ..Default::default()
+            }
+            .survey()
         }
-    }
-    EarthSurvey {
-        layer: LAYER,
-        layers,
-        roofs,
-    }
+    })
 }
 
 /// Unchanged rooms allocate no voxel storage.
@@ -627,21 +620,50 @@ impl RoomMovement {
 }
 
 // These caches live in each Wasm instance. Server rooms own their cuts directly.
+#[derive(Default)]
 struct Known {
     ctx: PitRoomContext,
     cuts: Excavation,
     // Only Babylon needs a separate bed for its camera and combat decals.
     // The native renderer has both of these for the visible mesh.
+    original: std::cell::OnceCell<RoomTerrain>,
     display: std::cell::OnceCell<(RoomTerrain, DryCuts)>,
 }
 
 impl Known {
     fn display(&self) -> &(RoomTerrain, DryCuts) {
         self.display.get_or_init(|| {
-            let original = terrain(&self.ctx);
+            let original = self.original.get_or_init(|| terrain(&self.ctx));
             let dry = DryCuts::survey(&self.cuts, &original.heights);
-            (self.cuts.surface(&original), dry)
+            (self.cuts.surface(original), dry)
         })
+    }
+    fn survey(&self) -> EarthSurvey {
+        let (bed, dry) = self.display();
+        let cuts = &self.cuts;
+        let layers = cuts
+            .empty
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| if dry.sealed(i) { -(d as i8) } else { d as i8 })
+            .collect();
+        let mut roofs = Vec::new();
+        if cuts.has_gallery() {
+            let mm = |z: f32| (z * 1000.).round() as i16;
+            for roof in cuts.roofs(&bed.heights) {
+                roofs.push(RoofTile {
+                    post: roof.post as u16,
+                    base_mm: mm(roof.base),
+                    top_mm: mm(roof.top),
+                    quarters: (roof.depth * (4. / LAYER)).round() as u8,
+                });
+            }
+        }
+        EarthSurvey {
+            layer: LAYER,
+            layers,
+            roofs,
+        }
     }
 }
 
@@ -707,11 +729,15 @@ pub fn observe(ctx: PitRoomContext, cuts: Excavation) {
             if rooms.len() >= 25 {
                 rooms.remove(0);
             }
-            let display = old
-                .filter(|_| !changed)
-                .map(|r| r.display)
-                .unwrap_or_default();
-            rooms.push(Known { ctx, cuts, display });
+            let mut room = Known {
+                ctx,
+                cuts,
+                ..old.unwrap_or_default()
+            };
+            if changed {
+                room.display.take();
+            }
+            rooms.push(room);
         }
     });
 }

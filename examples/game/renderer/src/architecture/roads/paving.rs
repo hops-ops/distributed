@@ -91,7 +91,7 @@ type Xz = [f32; 2];
 
 enum Support {
     Slab(Patch, Finish),
-    Pebble(Xz),
+    Point(Xz),
 }
 
 /// A paving slab spans up to four tiles. Keep it as one object, with
@@ -104,8 +104,8 @@ pub(crate) struct Footings {
 }
 
 impl Footings {
-    pub(crate) fn stone(&mut self, indices: std::ops::Range<usize>, point: Xz) {
-        self.runs.push((indices, Support::Pebble(point)));
+    pub(crate) fn point(&mut self, indices: std::ops::Range<usize>, point: Xz) {
+        self.runs.push((indices, Support::Point(point)));
     }
 
     /// Fractured flags keep their original mineral or glaze. A stable seed
@@ -179,13 +179,7 @@ impl Footings {
         }
     }
 
-    /// Original indices are retained only for a damaged batch. A reset
-    /// or a replacement snapshot restores the exact original joints.
-    pub(crate) fn recut(
-        &mut self,
-        indices: &[u32],
-        cuts: &game_sim::mobpit::earth::Excavation,
-    ) -> Option<Vec<u32>> {
+    fn update(&mut self, cuts: &game_sim::mobpit::earth::Excavation) -> bool {
         let dug = |[x, y]: Xz| cuts.disturbed(x, y);
         let removed: Vec<_> = self
             .runs
@@ -194,15 +188,45 @@ impl Footings {
             .filter_map(|(i, (_, support))| {
                 let loose = match support {
                     Support::Slab(patch, _) => patch.tiles().map(tile_center).any(dug),
-                    Support::Pebble(p) => dug(*p),
+                    Support::Point(p) => dug(*p),
                 };
                 loose.then_some(i)
             })
             .collect();
         if removed == self.removed {
-            return None;
+            return false;
         }
         self.removed = removed;
+        true
+    }
+
+    /// Babylon already owns the original triangles. Send only the ranges
+    /// to omit. An empty list restores the intact batch after a reset.
+    pub(crate) fn lost_ranges(
+        &mut self,
+        cuts: &game_sim::mobpit::earth::Excavation,
+    ) -> Option<Vec<u32>> {
+        self.update(cuts).then(|| {
+            self.removed
+                .iter()
+                .flat_map(|&i| {
+                    let range = &self.runs[i].0;
+                    [range.start as u32, range.end as u32]
+                })
+                .collect()
+        })
+    }
+
+    /// Original indices are retained only for a damaged batch. A reset
+    /// or a replacement snapshot restores the exact original joints.
+    pub(crate) fn recut(
+        &mut self,
+        indices: &[u32],
+        cuts: &game_sim::mobpit::earth::Excavation,
+    ) -> Option<Vec<u32>> {
+        if !self.update(cuts) {
+            return None;
+        }
         if self.removed.is_empty() {
             return self.complete.take();
         }

@@ -744,8 +744,11 @@ if another player changes only the ceiling.
 After a device loss the Babylon client reads the room's current cuts
 before replaying pending movement. Its [ground mesh](../client/src/mobpit/fallback-earth.ts)
 uses the same floor, roof intervals and drainage survey. Intact roofs
-keep their original topsoil and roads. The camera fits inside the passage
-for each draw and releases the original orbit on exit. Swings and slam
+keep their original topsoil and roads. When paving or vegetation loses
+support, Babylon removes those triangles from the draw list and keeps
+the original vertices on the GPU. A dry cut away from the shoreline
+also reuses the water mesh. The camera fits inside the passage for
+each draw and releases the original orbit on exit. Swings and slam
 warnings use the attacker's floor and stop at cover. Babylon uses the
 fixed basin level without seasonal ice or moving water.
 
@@ -757,7 +760,8 @@ doorway must have the same depths and water on both sides. Set
 `MOBPIT_WEBGPU_SWIFTSHADER=1` for the software WebGPU run.
 Run `cd client && node --test tests/mobpit-fallback-earth-browser.mjs`
 to destroy a real WebGPU device after digging and continue the tunnel
-in Babylon. The second case opens the roof and floods the exposed bed.
+in Babylon. The other cases check paving and plant removal, open a
+crater across two doorway markers, break a roof and flood the exposed bed.
 
 The [shader gallery](http://localhost:5173/shaders/) shows eleven effects on
 their own, with one WGSL file for each and no game around them.
