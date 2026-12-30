@@ -136,8 +136,7 @@ fn engine(
         .model::<Tag>(open(&["owner", "author", "member", "admin"]))
         .model::<PostTag>(open(&["owner", "author", "member", "admin"]))
         .model::<Vote>(open(&["owner", "author", "member", "admin"]))
-        // What is measured is never whether a loaded machine keeps up.
-        .statement_timeout(Duration::from_secs(120))
+        .statement_timeout(PATIENCE)
         .change_stream(changes)
         .build()
         .unwrap()
@@ -233,6 +232,9 @@ fn delete(mutation: TableMutation) -> TableMutation {
 /// Users, and rows of each table. User `n` owns post `p{n}`, wrote comment
 /// `c{n}` on it, is a member of it, and it alone has tag `t{n}`.
 const USERS: usize = 10;
+/// For a statement or a connection: what is measured is never whether a loaded
+/// machine keeps up.
+const PATIENCE: Duration = Duration::from_secs(120);
 
 fn first_rows() -> Vec<TableMutation> {
     (0..USERS)
@@ -825,6 +827,10 @@ async fn postgres() {
     else {
         return;
     };
+    // Ten readers wait in line for the one connection.
+    let patient = pool.options().clone().acquire_timeout(PATIENCE);
+    let connect = pool.connect_options().as_ref().clone();
+    let pool = patient.connect_with(connect).await.unwrap();
     let store = crate::PostgresRepository::new(pool.clone());
     store
         .bootstrap_table_schema_for_dev(&registry())
