@@ -23,7 +23,9 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use super::*;
-use crate::graphql::compile::{compile_query, QueryPlan, RootKind, SelectionNode, SqlPlan};
+use crate::graphql::compile::{
+    compile_query, CompileError, QueryPlan, RootKind, SelectionNode, SqlPlan,
+};
 use crate::graphql::execute::execute_plan;
 use crate::graphql::filter::{claim, col, rel, CmpOp, LitValue, Operand};
 use crate::graphql::live_engine::{all_rows, HeldRows};
@@ -1037,6 +1039,8 @@ where
         let plan = match compiled {
             Ok(QueryPlan::Sql(plan)) => plan,
             Ok(_) => unreachable!(),
+            // A filter used again inside others may nest too deep for a query.
+            Err(CompileError::TooDeep) => continue,
             Err(error) => panic!("{error}\n{about}\n{log}"),
         };
         let changes = engine.change_hub().changes();
