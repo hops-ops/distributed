@@ -86,21 +86,54 @@ its own whose acknowledgement was lost with the connection. A change is
 published once, by whichever comes first; what one look at the table finds is
 published as one change.
 
-- **Postgres.** An insert into the table notifies the followers, which then
-  read it. A look finds every entry that has become visible since the last
-  one, whatever its position, so a transaction that commits late is neither
-  waited for nor passed over. If notifications do not arrive (a transaction
-  pooler does not pass them on), it looks every 5 seconds. Following takes one
-  connection per process, beside the pool.
-- **SQLite.** Processes that share a file look every 100ms. An in-memory
-  database belongs to one repository and is not followed.
+A follower looks every 25ms, so a commit made elsewhere, by a repository or in
+plain SQL, is heard of about 13ms later on average. That costs Postgres about
+a hundredth of a core per following process, whatever the rate of commits.
+Nothing is sent through `NOTIFY`: Postgres runs the transactions that use it
+one after the other.
 
-The last 65,536 entries are kept, and on Postgres also those since the oldest
-transaction still writing began. A follower that needs an entry already
-deleted, and one that has just started, publishes an empty change instead:
-anything may have changed, so every live read executes. An entry leaves out
-values longer than 1,024 bytes; a policy that compares such a column is left
-to the database.
+- **Postgres.** A look finds every entry that has become visible since the
+  last one, whatever its position, so a transaction that commits late is
+  neither waited for nor passed over. Following takes one connection per
+  process, beside the pool, and it needs a primary: a standby does not say
+  which transactions still run.
+- **SQLite.** A look is one read through the application's pool, so following
+  works with a pool of one connection and with an exclusively locked file. An
+  in-memory database belongs to one repository and is not followed.
+
+Whenever a follower cannot prove that it has seen every entry since its last
+look, it publishes an empty change: anything may have changed, so every live
+read executes. That is so when it has just started, when entries were deleted
+before it read them, and when it lost its connection, because a server that
+crashed with `synchronous_commit = off`, or a standby that took over, may have
+lost commits that live reads already show. It is also so for as long as it
+cannot read the table, for want of a grant or because the server is a standby.
+Empty changes in a row come 50ms apart, then 100ms, and so on up to one every
+30 seconds: live reads are then at most that old. While the database cannot be
+reached at all, nothing is published. Behind a pooler that moves a connection
+to another server without closing it, a lost history is noticed only if the
+new server has not caught up with the old one's transaction ids by the next
+look; follow the server itself there.
+
+#### What the table holds, and for how long
+
+An entry repeats what the commit wrote: for each row its table, its key and
+its columns, except values longer than 1,024 bytes. (A policy that compares
+such a column is left to the database.) A rebuild, and whoever announces a
+change by hand, names tables only. On these grounds:
+
+- `SELECT` on `distributed_read_model_changes` shows the values of every read
+  model, past the column grants and row-level security on the read models
+  themselves. Grant it to the role that serves live reads, which needs it to
+  follow, and to no role that people query with.
+- The last 65,536 entries are kept, and on Postgres also those since the
+  oldest transaction still writing began. So a value that was changed or
+  deleted in a read model stays readable here until 65,536 later entries have
+  come, however long that takes.
+- Every process that commits to read models or follows the table deletes the
+  oldest entries, not in the commit but after it, 1,024 at a time. A role
+  without `DELETE` on the table logs a warning and leaves it to the others. A
+  table that only plain SQL writes and nobody follows is not pruned.
 
 Plain SQL and migrations that change a read model write no entry by
 themselves. Announce them in the same transaction, by table:

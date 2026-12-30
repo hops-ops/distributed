@@ -167,11 +167,12 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
     /// passed over. All of it is one statement, so it is one snapshot.
     ///
     /// A snapshot `c` sees the transactions below `xmax(c)` except the running
-    /// ones, `xip(c)`, all of which are below `xmax(c)`. So "`c` does not see
-    /// `x`" is `x >= xmax(c) OR x = ANY(xip(c))`: two ranges of the index,
-    /// however long a transaction has been running. Subtransactions do not
-    /// come up: an entry has the id of its top-level transaction, and so has
-    /// `xip`.
+    /// ones, `xip(c)`, all of which are from `xmin(c)` up to there. So "`c`
+    /// does not see `x`" is `x >= xmax(c) OR x = ANY(xip(c))`: two ranges of
+    /// the index, however long a transaction has been running. Subtransactions
+    /// do not come up: an entry has the id of its top-level transaction, and so
+    /// has `xip`. The other bounds follow from these. They are there for the
+    /// planner, which without them may take a range to be most of the table.
     ///
     /// Every entry that `c` did not see is there if one below `xmin(c)` is,
     /// because [`prune`](Self::prune) deletes in the order of the ids: what it
@@ -188,24 +189,27 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
     ) -> Result<Entries, sqlx::Error> {
         const TIMEOUT: Duration = Duration::from_secs(10);
         let rows = sqlx::query(
-            "SELECT feed.complete, feed.cursor, entry.position, entry.change \
-             FROM (SELECT pg_current_snapshot()::text AS cursor, \
-                     COALESCE( \
-                       pg_snapshot_xmax($1::text::pg_snapshot) \
-                         <= pg_snapshot_xmax(pg_current_snapshot()) \
-                       AND COALESCE( \
-                         (SELECT true FROM distributed_read_model_changes \
-                          WHERE xid < pg_snapshot_xmin($1::text::pg_snapshot) \
-                          ORDER BY xid DESC LIMIT 1), \
-                         (SELECT xid >= pg_snapshot_xmax(pg_current_snapshot()) \
-                          FROM distributed_read_model_changes ORDER BY xid LIMIT 1)), \
-                       false) AS complete \
-                  ) AS feed \
-             LEFT JOIN distributed_read_model_changes AS entry \
+            "WITH feed AS MATERIALIZED ( \
+               SELECT pg_current_snapshot()::text AS cursor, \
+                 COALESCE( \
+                   pg_snapshot_xmax($1::text::pg_snapshot) \
+                     <= pg_snapshot_xmax(pg_current_snapshot()) \
+                   AND COALESCE( \
+                     (SELECT true FROM distributed_read_model_changes \
+                      WHERE xid < pg_snapshot_xmin($1::text::pg_snapshot) \
+                      ORDER BY xid DESC LIMIT 1), \
+                     (SELECT xid >= pg_snapshot_xmax(pg_current_snapshot()) \
+                      FROM distributed_read_model_changes ORDER BY xid LIMIT 1)), \
+                   false) AS complete) \
+             SELECT feed.complete, feed.cursor, entry.position, entry.change \
+             FROM feed LEFT JOIN distributed_read_model_changes AS entry \
                ON feed.complete \
                AND (entry.xid >= pg_snapshot_xmax($1::text::pg_snapshot) \
-                 OR entry.xid = ANY (ARRAY( \
-                      SELECT pg_snapshot_xip($1::text::pg_snapshot)))) \
+                      AND entry.xid < pg_snapshot_xmax(pg_current_snapshot()) \
+                    OR entry.xid >= pg_snapshot_xmin($1::text::pg_snapshot) \
+                      AND entry.xid < pg_snapshot_xmax($1::text::pg_snapshot) \
+                      AND entry.xid = ANY (ARRAY( \
+                        SELECT pg_snapshot_xip($1::text::pg_snapshot)))) \
                AND pg_visible_in_snapshot(entry.xid, pg_current_snapshot()) \
              ORDER BY entry.position",
         );

@@ -600,6 +600,7 @@ mod postgres {
     }
 
     /// A process whose database role may read the read models and not the feed.
+    /// It says so again and again, but each time only after twice as long.
     #[tokio::test]
     async fn a_follower_that_cannot_read_says_that_anything_may_have_changed() {
         let Some((_schema, _here, there, url)) = schema().await else {
@@ -616,6 +617,7 @@ mod postgres {
         let (_, server) = url.split_once('@').unwrap();
         let url = format!("postgres://{role}:reader@{server}");
         let here = Repository::connect(&url).await.unwrap();
+        let began = Instant::now();
         let heard = listen_in_background(here.read_model_changes());
         let called = Instant::now();
         commit!(&there, plain("a")).await.unwrap();
@@ -624,10 +626,15 @@ mod postgres {
             called,
         }];
         let missing = unheard_of(&commits, &heard).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let times = heard.lock().unwrap().len() as u32;
+        let elapsed = began.elapsed();
         here.pool().close().await;
         let teardown = sqlx::AssertSqlSafe(format!("DROP OWNED BY {role}; DROP ROLE {role}"));
         let _ = sqlx::raw_sql(teardown).execute(there.pool()).await;
         assert_eq!(missing, [""; 0]);
+        let least = PAUSE * (2_u32.pow(times) - 2);
+        assert!(least <= elapsed, "{times} times in {elapsed:?}");
     }
 
     /// A dump of a feed that was pruned, restored into a younger cluster: its

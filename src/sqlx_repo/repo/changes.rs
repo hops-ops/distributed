@@ -40,13 +40,15 @@ use crate::read_model::ReadModelChange;
 
 /// The time between two looks, and so the most that a commit made elsewhere
 /// waits to be heard of. Live reads that a change singles out run no more
-/// often than this either. A look costs the database about 0.1 ms, however
-/// many commits it finds. The alternative, a notification that commits with
-/// the change, makes Postgres run such commits one after the other.
+/// often than this either. A look that finds nothing costs Postgres about
+/// 0.3 ms, most of it planning, so a follower takes a hundredth of a core. The
+/// alternative, a notification that commits with the change, makes Postgres run
+/// such commits one after the other.
 const PAUSE: Duration = Duration::from_millis(25);
 
-/// The time between two empty changes, while there is nothing else to say:
-/// how old a live read can be then, against how often all of them run.
+/// The most time between two empty changes, while the follower has nothing
+/// else to say: how old a live read may be then, against how often all of them
+/// run. It is reached after ten in a row.
 const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 
 /// Entries kept for a follower that is behind. One that needs an older entry
