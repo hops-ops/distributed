@@ -87,7 +87,6 @@ const TAGS: usize = 4;
 /// The read of `{ notes { comments tags } }` by `user`.
 fn note_read<W>(engine: &mut LiveEngine<W>, user: &str) -> RowRead {
     let claims = [("x-user-id", user)];
-    let everything = FilterExpr::And(Vec::new());
     let link = |relationship, column: &str| Link {
         relationship,
         columns: vec![column.to_string()],
@@ -124,7 +123,7 @@ fn note_read<W>(engine: &mut LiveEngine<W>, user: &str) -> RowRead {
             engine,
             TAGGED,
             &tagged(),
-            &everything,
+            &all_rows(),
             vec![(link(None, "note"), note)],
             &claims,
         ),
@@ -349,26 +348,36 @@ fn arguments_are_spelled_as_the_claims_they_stand_for() {
     assert_eq!(argument("x-user-id"), None);
 }
 
+/// A client that asks in ever new forms widens its own reads, no one else's.
 #[test]
-fn a_shape_nobody_reads_is_let_go_and_their_number_is_bounded() {
+fn clients_choose_a_bounded_number_of_shapes() {
     let mut engine = Named::default();
-    let filter = |conditions: usize| {
-        FilterExpr::And((0..conditions).map(|_| col("owner").neq("x")).collect())
+    let link = |relationship: FilterExpr| Link {
+        relationship: Some(relationship),
+        columns: vec!["id".into()],
     };
-    let kept: Vec<_> = (0..MAX_SHAPES)
-        .map(|conditions| engine.shape(&notes(), filter(conditions), Vec::new()))
-        .collect();
-    assert!(kept.iter().all(Option::is_some));
-    assert!(engine
-        .shape(&notes(), filter(MAX_SHAPES), Vec::new())
-        .is_none());
-    assert!(engine.shape(&notes(), filter(3), Vec::new()).is_some());
+    let asked = rel("tags", col("state").eq("public"));
+    let mut shape = |form: usize| {
+        let filters = (0..form).map(|_| col("owner").neq("x"));
+        let client = FilterExpr::And(filters.chain([asked.clone()]).collect());
+        let links = vec![link(by_membership()), link(asked.clone())];
+        engine.shape(&notes(), [may_read(), client], links)
+    };
+    let kept: Vec<_> = (0..MAX_SHAPES).map(&mut shape).collect();
+    assert!(Arc::ptr_eq(&shape(3), &kept[3]));
+    let past = [shape(MAX_SHAPES), shape(MAX_SHAPES + 1)];
+    assert!(Arc::ptr_eq(&past[0], &past[1]));
+    assert_eq!(past[0].links, [link(by_membership())]);
+    assert_eq!(
+        past[0].condition,
+        FilterExpr::And(vec![may_read(), all_rows()])
+    );
     drop(kept);
+    let again = shape(MAX_SHAPES);
+    assert!(!Arc::ptr_eq(&again, &past[0]), "there is room again");
+    drop((past, again));
     engine.publish(change([deleted("n")]));
     assert!(engine.shapes["notes"].is_empty());
-    assert!(engine
-        .shape(&notes(), filter(MAX_SHAPES), Vec::new())
-        .is_some());
 }
 
 /// The tables themselves, and what the statement of [`note_read`] returns.

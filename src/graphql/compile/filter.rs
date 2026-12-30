@@ -1,13 +1,14 @@
 use async_graphql::Value;
 
 use crate::graphql::filter::{CmpOp, FilterExpr, Operand};
+use crate::graphql::live_engine::all_rows;
 use crate::microsvc::Session;
 use crate::table::{ColumnType, TableColumn, TableSchema};
 
 use super::super::engine::EngineInner;
 use super::binds::{operand_to_bind, value_to_literal, BindValue};
 use super::dialect::{placeholder, text_pattern, SqlDialect};
-use super::reads::{all_rows, Reads};
+use super::reads::Reads;
 use super::scan::{hops, relationship_link, ModelScan, ScanLink};
 use super::CompileError;
 

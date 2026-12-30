@@ -121,9 +121,9 @@ impl ChangeHub {
     pub(crate) fn shape(
         &self,
         schema: &TableSchema,
-        condition: FilterExpr,
+        condition: [FilterExpr; 2],
         links: Vec<Link>,
-    ) -> Option<Arc<Shape>> {
+    ) -> Arc<Shape> {
         lock(&self.engine).shape(schema, condition, links)
     }
 

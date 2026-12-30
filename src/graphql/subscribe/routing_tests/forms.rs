@@ -202,7 +202,7 @@ fn delete(mutation: TableMutation) -> TableMutation {
 
 /// Users, and rows of each table. User `n` owns post `p{n}`, wrote comment
 /// `c{n}` on it, is a member of it, and it alone has tag `t{n}`.
-const USERS: usize = 30;
+const USERS: usize = 10;
 
 fn first_rows() -> Vec<TableMutation> {
     (0..USERS)
@@ -437,13 +437,28 @@ fn forms() -> Vec<Form> {
                     vec![4],
                     1,
                 ),
+                // 1024 rows of one set are held at most.
+                (
+                    "more rows than are held",
+                    (0..1_025)
+                        .map(|n| comment(&format!("many-{n}"), "p3", stranger, false, "new"))
+                        .collect(),
+                    vec![3],
+                    1,
+                ),
+                (
+                    "from then on any row executes it",
+                    vec![comment("y", "none", stranger, false, "new")],
+                    vec![],
+                    1,
+                ),
             ],
         },
         Form {
             name: "relationship policy",
             role: "member",
             root: "posts",
-            selection: |_| "{ posts { title } }".into(),
+            selection: |_| "{ posts { post_id title } }".into(),
             steps: vec![
                 (
                     "a held post changes",
@@ -596,9 +611,9 @@ fn forms() -> Vec<Form> {
             role: "admin",
             root: "tags",
             selection: |n| {
-                format!(
-                    "{{ tags(where: {{ label: {{ _eq: \"label-{n}\" }} }}) {{ tag_id label }} }}"
-                )
+                let filter =
+                    format!("label: {{ _eq: \"label-{n}\" }}, tag_id: {{ _neq: \"not\" }}");
+                format!("{{ tags(where: {{ {filter} }}) {{ tag_id label }} }}")
             },
             steps: vec![
                 (
@@ -610,6 +625,12 @@ fn forms() -> Vec<Form> {
                 (
                     "a row meets no filter",
                     vec![tag("other", "nothing")],
+                    vec![],
+                    0,
+                ),
+                (
+                    "a row meets half of one",
+                    vec![tag("not", "label-3")],
                     vec![],
                     0,
                 ),

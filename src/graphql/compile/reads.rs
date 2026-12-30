@@ -15,7 +15,8 @@
 use crate::graphql::engine::EngineInner;
 use crate::graphql::filter::{CmpOp, FilterExpr};
 use crate::graphql::live_engine::{
-    argument, column_type, identifies, parameterize, Link, RowRead, Scan, Source,
+    all_rows, argument, column_type, identifies, parameterize, relationships, Link, RowRead, Scan,
+    Source,
 };
 use crate::microsvc::Session;
 use crate::table::TableSchema;
@@ -73,10 +74,6 @@ struct Sought<'a> {
 pub(super) struct Linked {
     source: usize,
     columns: Vec<String>,
-}
-
-pub(super) fn all_rows() -> FilterExpr {
-    FilterExpr::And(Vec::new())
 }
 
 impl<'a> Reads<'a> {
@@ -162,14 +159,12 @@ impl<'a> Reads<'a> {
                 }
             }
         }
-        let open = FilterExpr::And(vec![policy.clone(), open_client]);
-        let shape = has_identity(schema)
-            .then(|| self.inner.change_hub.shape(schema, open, links))
-            .flatten();
-        let Some(shape) = shape else {
+        if !has_identity(schema) {
             self.any_row_of(&schema.table_name);
             return Ok(());
-        };
+        }
+        let condition = [policy.clone(), open_client];
+        let shape = self.inner.change_hub.shape(schema, condition, links);
         let claims = shape
             .claims()
             .iter()
@@ -511,18 +506,6 @@ fn has_identity(schema: &TableSchema) -> bool {
         && key
             .iter()
             .all(|column| column_type(schema, column).is_some_and(identifies))
-}
-
-/// The relationship conditions on a model's own rows, outermost first.
-fn relationships(filter: &FilterExpr) -> Vec<&FilterExpr> {
-    match filter {
-        FilterExpr::And(filters) | FilterExpr::Or(filters) => {
-            filters.iter().flat_map(relationships).collect()
-        }
-        FilterExpr::Not(filter) => relationships(filter),
-        FilterExpr::Rel { .. } => vec![filter],
-        FilterExpr::Cmp { .. } | FilterExpr::In { .. } | FilterExpr::IsNull { .. } => Vec::new(),
-    }
 }
 
 fn leads_an_index(schema: &TableSchema, column: &str) -> bool {

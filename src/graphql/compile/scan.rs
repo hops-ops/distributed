@@ -172,45 +172,54 @@ pub(super) fn hops<'a>(
     let schema = |model: &str| inner.catalog.get(model).map(|entry| &entry.schema);
     let target = schema(&rel.target_model)
         .ok_or_else(|| format!("rel target `{}` not in catalog", rel.target_model))?;
-    if !matches!(rel.kind, RelationshipKind::ManyToMany) {
+    let hops = if matches!(rel.kind, RelationshipKind::ManyToMany) {
+        let through = rel
+            .through
+            .as_deref()
+            .ok_or_else(|| CompileError::internal("m2m missing through"))?;
+        let through = inner
+            .by_table
+            .get(through)
+            .and_then(|model| schema(model))
+            .ok_or_else(|| {
+                CompileError::internal(format!("through table `{through}` not in catalog"))
+            })?;
+        let keys = resolve_m2m_join_keys(source, rel, through, target).map_err(internal)?;
+        let to_through = keys.parent.into_iter();
+        let to_target = keys.target.into_iter();
+        vec![
+            Hop {
+                schema: through,
+                columns: to_through
+                    .map(|pair| (pair.end_column, pair.through_column))
+                    .collect(),
+            },
+            Hop {
+                schema: target,
+                columns: to_target
+                    .map(|pair| (pair.through_column, pair.end_column))
+                    .collect(),
+            },
+        ]
+    } else {
         let pairs = resolve_direct_join_keys(source, rel, target).map_err(internal)?;
         let columns = pairs.into_iter().map(|pair| match rel.kind {
             RelationshipKind::HasMany => (pair.primary_key_column, pair.foreign_key_column),
             _ => (pair.foreign_key_column, pair.primary_key_column),
         });
-        return Ok(vec![Hop {
+        vec![Hop {
             schema: target,
             columns: columns.collect(),
-        }]);
+        }]
+    };
+    // A step without a key would lead to every row.
+    if hops.iter().any(|hop| hop.columns.is_empty()) {
+        let field = &rel.field_name;
+        return Err(CompileError::internal(format!(
+            "relationship `{field}` has no key column"
+        )));
     }
-    let through = rel
-        .through
-        .as_deref()
-        .ok_or_else(|| CompileError::internal("m2m missing through"))?;
-    let through = inner
-        .by_table
-        .get(through)
-        .and_then(|model| schema(model))
-        .ok_or_else(|| {
-            CompileError::internal(format!("through table `{through}` not in catalog"))
-        })?;
-    let keys = resolve_m2m_join_keys(source, rel, through, target).map_err(internal)?;
-    let to_through = keys.parent.into_iter();
-    let to_target = keys.target.into_iter();
-    Ok(vec![
-        Hop {
-            schema: through,
-            columns: to_through
-                .map(|pair| (pair.end_column, pair.through_column))
-                .collect(),
-        },
-        Hop {
-            schema: target,
-            columns: to_target
-                .map(|pair| (pair.through_column, pair.end_column))
-                .collect(),
-        },
-    ])
+    Ok(hops)
 }
 
 /// The rows a relationship leads to from the row at `source_alias`, scanned

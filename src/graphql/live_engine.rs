@@ -51,8 +51,9 @@ const MAX_CHANGES: usize = 1_024;
 /// Alternatives one condition is split into at most.
 const MAX_ALTERNATIVES: usize = 64;
 
-/// Shapes of one table that are read at once. Every commit to the table is
-/// held against each, and a client chooses the form of its `where`.
+/// Shapes of one table that are read at once before clients' filters are left
+/// out of new ones. Every commit to the table is held against each shape, and
+/// a client chooses the form of its `where`.
 const MAX_SHAPES: usize = 512;
 
 /// Marks a claim that stands for a literal of the condition, by its position.
@@ -523,6 +524,23 @@ pub(crate) fn parameterize(condition: &FilterExpr) -> (FilterExpr, Vec<String>) 
     (condition, arguments)
 }
 
+/// The relationship conditions on a model's own rows, outermost first.
+pub(crate) fn relationships(filter: &FilterExpr) -> Vec<&FilterExpr> {
+    match filter {
+        FilterExpr::And(filters) | FilterExpr::Or(filters) => {
+            filters.iter().flat_map(relationships).collect()
+        }
+        FilterExpr::Not(filter) => relationships(filter),
+        FilterExpr::Rel { .. } => vec![filter],
+        FilterExpr::Cmp { .. } | FilterExpr::In { .. } | FilterExpr::IsNull { .. } => Vec::new(),
+    }
+}
+
+/// A condition that every row meets.
+pub(crate) fn all_rows() -> FilterExpr {
+    FilterExpr::And(Vec::new())
+}
+
 /// Which of the arguments of [`parameterize`] a claim of its condition is.
 pub(crate) fn argument(claim: &str) -> Option<usize> {
     claim.strip_prefix(ARGUMENT)?.parse().ok()
@@ -773,31 +791,47 @@ impl<W> Default for LiveEngine<W> {
 }
 
 impl<W> LiveEngine<W> {
-    /// The shape of `schema` under `condition` and `links`, shared by everyone
-    /// who reads it. `None` when too many others are read.
+    /// The shape of the rows of `schema` that meet a row policy and a client's
+    /// filter, shared by everyone who reads it. When too many are read, the
+    /// filter is left out: that shape is wider, and there is one per policy.
+    ///
+    /// The links the policy decides come before those of the filter, so
+    /// leaving some out moves none that stays.
     pub(crate) fn shape(
         &mut self,
         schema: &TableSchema,
-        condition: FilterExpr,
-        links: Vec<Link>,
-    ) -> Option<Arc<Shape>> {
+        [policy, client]: [FilterExpr; 2],
+        mut links: Vec<Link>,
+    ) -> Arc<Shape> {
         let id = self.next_id();
         let shapes = self.shapes.entry(schema.table_name.clone()).or_default();
-        let known = shapes.iter().find(|shape| {
-            shape.schema.model_name == schema.model_name
-                && shape.condition == condition
-                && shape.links == links
-        });
-        if let Some(shape) = known {
-            return Some(Arc::clone(shape));
+        let known = |shapes: &[Arc<Shape>], condition: &FilterExpr, links: &[Link]| {
+            let same = |shape: &&Arc<Shape>| {
+                shape.schema.model_name == schema.model_name
+                    && shape.condition == *condition
+                    && shape.links == links
+            };
+            shapes.iter().find(same).cloned()
+        };
+        let mut condition = FilterExpr::And(vec![policy.clone(), client]);
+        if let Some(shape) = known(shapes, &condition, &links) {
+            return shape;
         }
         shapes.retain(is_read);
-        if shapes.len() == MAX_SHAPES {
-            return None;
+        if shapes.len() >= MAX_SHAPES {
+            let decided = relationships(&policy);
+            links.retain(|link| {
+                let relationship = link.relationship.as_ref();
+                relationship.is_none_or(|relationship| decided.contains(&relationship))
+            });
+            condition = FilterExpr::And(vec![policy, all_rows()]);
+            if let Some(shape) = known(shapes, &condition, &links) {
+                return shape;
+            }
         }
         let shape = Arc::new(Shape::new(id, schema, condition, links));
         shapes.push(Arc::clone(&shape));
-        Some(shape)
+        shape
     }
 
     fn next_id(&mut self) -> u64 {

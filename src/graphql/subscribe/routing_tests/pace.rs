@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use crate::graphql::live_engine::{RowRead, Scan};
+use crate::graphql::live_engine::{all_rows, RowRead, Scan};
 
 /// An empty page of `live_notes` under a policy; it counts its executions.
 struct Page {
@@ -45,9 +45,8 @@ async fn executions(policy: Option<FilterExpr>, change: ReadModelChange) -> usiz
     let executions = Arc::new(AtomicUsize::new(0));
     let mut streams = Vec::new();
     for org in 1..=READS {
-        let condition = policy.clone().unwrap_or(FilterExpr::And(Vec::new()));
+        let condition = [policy.clone().unwrap_or_else(all_rows), all_rows()];
         let shape = hub.shape(LiveNotes::schema(), condition, Vec::new());
-        let shape = shape.unwrap();
         let scan = Scan {
             id: 0,
             claims: shape.claims().iter().map(|_| org.to_string()).collect(),

@@ -98,9 +98,8 @@ struct Reader {
 }
 
 fn reader(engine: &mut Named, policy: Option<&FilterExpr>, claims: &[(&str, &str)]) -> Reader {
-    let everything = FilterExpr::And(Vec::new());
-    let condition = policy.unwrap_or(&everything);
-    let scan = scan(engine, 0, &notes(), condition, Vec::new(), claims);
+    let policy = policy.cloned().unwrap_or_else(all_rows);
+    let scan = scan(engine, 0, &notes(), &policy, Vec::new(), claims);
     Reader {
         id: engine.open(),
         read: one_scan(scan),
@@ -118,7 +117,7 @@ fn scan<W>(
     claims: &[(&str, &str)],
 ) -> Scan {
     let (links, sources) = links.into_iter().unzip();
-    let shape = engine.shape(schema, condition.clone(), links).unwrap();
+    let shape = engine.shape(schema, [condition.clone(), all_rows()], links);
     // A shape lasts as long as a read of it, and most tests keep only what
     // the read waits for.
     std::mem::forget(Arc::clone(&shape));
