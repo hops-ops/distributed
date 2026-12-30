@@ -403,7 +403,7 @@ async fn published_as_stored(
 ) -> Result<(), String> {
     let mut last = Vec::<RowChange>::new();
     while let Ok(change) = changes.try_recv() {
-        for row in change.rows.into_iter().flat_map(|(_, rows)| rows) {
+        for row in change.rows.into_values().flatten() {
             last.retain(|known| known.key != row.key);
             last.push(row);
         }
