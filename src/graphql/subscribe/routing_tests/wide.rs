@@ -11,6 +11,8 @@ use crate::graphql::filter::{ClaimRef, CmpOp, LitValue, Operand};
 use crate::read_model::RelationalReadModelIncludes;
 use crate::table::{ColumnType, PrimaryKey, TableColumn, TableKind, TableSchema, TableStoreError};
 
+mod joined;
+
 pub(super) static SCHEMA: LazyLock<TableSchema> = LazyLock::new(|| {
     let column = |name: &str, column_type| TableColumn {
         nullable: true,
