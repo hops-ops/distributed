@@ -22,7 +22,7 @@ use distributed_game_three::three_rs_wasm::math::{
 };
 use distributed_game_three::three_rs_wasm::scene::{Fog, Light, Mesh, NodeKind, Object3D};
 use distributed_game_three::three_rs_wasm::shader::ShaderProgram;
-use distributed_game_three::{RendererConfig, THREE_RS_REV};
+use distributed_game_three::{RendererConfig, TemporalMode, THREE_RS_REV};
 use distributed_game_world::botany::{self, Detail, Root, Season};
 use distributed_game_world::masonry::Material as Substance;
 use distributed_game_world::water::coast::Coast;
@@ -96,6 +96,7 @@ mod shade;
 mod star;
 mod surf;
 mod temple;
+mod temporal;
 mod tracks;
 mod traffic;
 mod tree_cover;
@@ -286,7 +287,18 @@ impl PitRenderer {
         airfield: Option<bool>,
         guardians: Option<js_sys::Promise>,
         software: Option<js_sys::Function>,
+        temporal: Option<String>,
     ) -> Result<PitRenderer, JsValue> {
+        let temporal = match temporal.as_deref() {
+            None | Some("off") => TemporalMode::Off,
+            Some("native") => TemporalMode::Native,
+            Some("upscale") => TemporalMode::Upscale,
+            _ => {
+                return Err(JsValue::from_str(
+                    "Use off, native or upscale for temporal sampling",
+                ))
+            }
+        };
         let inner = Inner::mount(
             canvas.clone(),
             habitats,
@@ -294,6 +306,7 @@ impl PitRenderer {
             airfield.unwrap_or(false),
             guardians,
             software,
+            temporal,
         )
         .await
         .map_err(|err| JsValue::from_str(&err))?;
@@ -372,6 +385,38 @@ impl PitRenderer {
                 .count() as u32,
         );
         stats
+    }
+
+    /// Grey is stationary, green shows object movement, blue is camera
+    /// motion and red marks samples that reject history.
+    #[wasm_bindgen(js_name = setMotionDebug)]
+    pub fn set_motion_debug(&self, enabled: bool) {
+        self.inner.borrow_mut().gpu.set_motion_debug(enabled);
+    }
+
+    /// Mode (0 off, 1 native, 2 upscale), scene and output sizes, samples,
+    /// resets, moving draws, matched poses, deformed draws and edit regions.
+    #[wasm_bindgen(js_name = temporalStats)]
+    pub fn temporal_stats(&self) -> Vec<u32> {
+        let stats = self.inner.borrow().gpu.temporal_stats();
+        let mode = match stats.mode {
+            TemporalMode::Off => 0,
+            TemporalMode::Native => 1,
+            TemporalMode::Upscale => 2,
+        };
+        vec![
+            mode,
+            stats.scene[0],
+            stats.scene[1],
+            stats.output[0],
+            stats.output[1],
+            stats.samples,
+            stats.resets,
+            stats.draws,
+            stats.matches,
+            stats.deformed,
+            stats.invalidations,
+        ]
     }
 
     /// Pin Babylon alpha/beta/radius and clear inertial orbit.
@@ -2591,6 +2636,7 @@ struct Inner {
     focus: Option<(u32, i32, i32)>,
     follow: Vector3,
     snap_follow: bool,
+    local_dead: bool,
     orbit_yaw: f64,
     orbit_pitch: f64,
     distance: f64,
@@ -2624,6 +2670,7 @@ impl Inner {
         airfield: bool,
         guardians: Option<js_sys::Promise>,
         software: Option<js_sys::Function>,
+        temporal: TemporalMode,
     ) -> Result<Self, String> {
         let mut lighting = distributed_game_three::LightingConfig::outdoor();
         lighting.sky = 0xffffff;
@@ -2640,6 +2687,7 @@ impl Inner {
         let config = RendererConfig {
             fov: 0.8_f64.to_degrees(),
             samples: 4,
+            temporal,
             photographic: habitats,
             srgb: false,
             lighting,
@@ -2736,6 +2784,16 @@ impl Inner {
             quadruped::Herd::new(&gpu, climate),
             companion_cues::Ribbons::new(&gpu),
         )?;
+        if temporal != TemporalMode::Off {
+            temporal::motion_shaders(
+                &mut gpu,
+                &avatar_program,
+                &flock,
+                &herd,
+                environment.as_ref(),
+            )
+            .await?;
+        }
         let interest_geom = Arc::new(ring(0.998, 1.0, 96)?);
         let mob_round = [round_levels(0.8, 0.0, 2.0)?, round_levels(1.2, 0.48, 2.8)?];
         let mut inner = Self {
@@ -2804,6 +2862,7 @@ impl Inner {
             focus: None,
             follow: Vector3::ZERO,
             snap_follow: habitats || airfield,
+            local_dead: false,
             // Camera sits south of the player, looking toward +game y.
             orbit_yaw: 0.0,
             orbit_pitch: if airfield {
@@ -2860,11 +2919,23 @@ impl Inner {
         }
         self.rays.reset();
         self.fauna.hide(self.gpu.scene_mut())?;
+        if self
+            .focus
+            .is_some_and(|(s, a, b)| seed != s || a.abs_diff(x) > 1 || b.abs_diff(y) > 1)
+        {
+            self.gpu.reset_temporal();
+        }
         if let Some(field) = &mut self.airfield {
             field.build(&mut self.gpu, seed)?;
             self.focus = Some((seed, x, y));
             return Ok(());
         }
+        self.gpu
+            .set_temporal_origin(distributed_game_three::Vec3::new(
+                f64::from(x) * f64::from(ROOM_SIZE),
+                0.,
+                -f64::from(y) * f64::from(ROOM_SIZE),
+            ));
         self.ahead = None;
         let old = self.focus;
         // Adjacent rooms share one continuous phase. Distant warps can
@@ -3067,6 +3138,13 @@ impl Inner {
                     } else if rebuild {
                         room.refresh |= room.landscape.is_some();
                     }
+                }
+                for blow in &blows {
+                    let [east, north, up] = blow.at.map(f64::from);
+                    self.gpu.invalidate_temporal_region(
+                        distributed_game_three::Vec3::new(x + east, up, -y - north),
+                        distributed_game_three::Vec3::splat(f64::from(blow.size).max(1.)),
+                    );
                 }
                 let felt = blows.iter().map(|b| b.felt(hero)).fold(0., f64::max);
                 let more = (felt - self.tremor[0]).max(0.);
@@ -3598,6 +3676,10 @@ impl Inner {
         }
         for mut entity in drawn {
             if entity.mine && entity.kind == ActorKind::Player {
+                if self.local_dead && !entity.dead {
+                    self.gpu.reset_temporal();
+                }
+                self.local_dead = entity.dead;
                 self.flight_camera.track(
                     entity.travel,
                     entity.airborne && !entity.dead,
@@ -3691,6 +3773,7 @@ impl Inner {
                 None
             };
             let root = self.gpu.scene_mut().insert(NodeKind::Group);
+            self.gpu.track_motion(root);
             let (visual, avatar) = if anchor {
                 let group = self.gpu.scene_mut().insert(NodeKind::Group);
                 self.gpu
@@ -6026,6 +6109,7 @@ impl Inner {
             self.orbit_yaw = (-self.look_yaw.cos()).atan2(self.look_yaw.sin());
         }
         if first != self.first_person {
+            self.gpu.reset_temporal();
             self.orbit_pending = Vector3::ZERO;
         }
         self.first_person = first;

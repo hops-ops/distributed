@@ -96,6 +96,7 @@ impl Aircraft {
         wake: &Program,
     ) -> Result<Self, String> {
         let root = gpu.insert_group();
+        gpu.track_motion(root);
         let slot = usize::from(home.slot);
         let mut nodes = Vec::new();
         for &(part, ref g) in geometry_set {

@@ -19,96 +19,17 @@ const CELLS: u32 = 64;
 
 pub(super) struct Photo {
     occlusion: Effect,
-    exposure: Option<Box<Exposure>>,
-    develop: Effect,
-    /// How open each place is, and how far away.
-    open: RenderTarget,
-    pub done: RenderTarget,
-}
-
-struct Exposure {
+    depth: wgpu::Texture,
     /// How bright each cell is, and what that makes of the regions of the frame.
     meter: Effect,
     region: Effect,
     cells: [RenderTarget; 3],
     bloom: Bloom,
     between: wgpu::Sampler,
-}
-
-impl Exposure {
-    async fn new(
-        renderer: &Renderer,
-        frame: &RenderTarget,
-        shown: wgpu::TextureFormat,
-    ) -> Result<(Self, Effect), GpuError> {
-        let format = wgpu::TextureFormat::Rg16Float;
-        let mut bloom = Bloom::new(renderer).await.map_err(gpu_error)?;
-        bloom.threshold = GLOWING;
-        bloom.strength = GLOW;
-        bloom.radius = 0.4;
-        let between = renderer.device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let glow = view(bloom.render(renderer, frame).map_err(gpu_error)?);
-        let size = [frame.width, frame.height];
-        let cell = || flat(renderer, cells(size), format);
-        let cells = [cell()?, cell()?, cell()?];
-        let develop = Effect::with_textures(
-            renderer,
-            shown,
-            concat!(include_str!("exposure.wgsl"), include_str!("develop.wgsl")),
-            &[(&glow, &between), (&view(&cells[2]), &between)],
-        )
-        .await;
-        let exposure = Self {
-            meter: Effect::new(renderer, format, include_str!("meter.wgsl"))
-                .await
-                .map_err(gpu_error)?,
-            region: Effect::new(renderer, format, include_str!("region.wgsl"))
-                .await
-                .map_err(gpu_error)?,
-            cells,
-            bloom,
-            between,
-        };
-        Ok((exposure, develop.map_err(gpu_error)?))
-    }
-
-    fn measure(
-        &mut self,
-        renderer: &Renderer,
-        frame: &RenderTarget,
-        resized: bool,
-        develop: &mut Effect,
-    ) -> Result<(), GpuError> {
-        let glow = self.bloom.render(renderer, frame).map_err(gpu_error)?;
-        if resized {
-            let [width, height] = cells([frame.width, frame.height]);
-            for target in &mut self.cells {
-                target
-                    .set_size(&renderer.device, width, height)
-                    .map_err(gpu_error)?;
-            }
-            let regions = view(&self.cells[2]);
-            let textures = [(&view(glow), &self.between), (&regions, &self.between)];
-            develop
-                .set_textures(renderer, &textures)
-                .map_err(gpu_error)?;
-        }
-        let [bright, guide, region] = &self.cells;
-        self.meter.parameters[0] = [1. / bright.width as f32, 1. / bright.height as f32, 0., 0.];
-        self.meter
-            .apply(renderer, frame, None, bright)
-            .map_err(gpu_error)?;
-        for (smooth, from, to) in [(0., bright, guide), (1., guide, region)] {
-            self.region.parameters[0][0] = smooth;
-            self.region
-                .apply(renderer, from, None, to)
-                .map_err(gpu_error)?;
-        }
-        Ok(())
-    }
+    develop: Effect,
+    /// How open each place is, and how far away.
+    open: RenderTarget,
+    pub done: RenderTarget,
 }
 
 /// What the frame is drawn in, to keep what is brighter than white.
@@ -147,37 +68,55 @@ impl Photo {
     pub async fn new(
         renderer: &Renderer,
         frame: &RenderTarget,
+        scene: &RenderTarget,
         shown: wgpu::TextureFormat,
-        compact: bool,
     ) -> Result<Self, GpuError> {
         let format = wgpu::TextureFormat::Rg16Float;
-        let depth = frame.depth_view.as_ref();
+        let depth = scene.depth_view.as_ref();
         let depth = depth.ok_or_else(|| GpuError("a frame without depth".to_owned()))?;
         let source = include_str!("occlusion.wgsl");
-        let occlusion = if frame.options.samples > 1 {
+        let occlusion = if scene.options.samples > 1 {
             Effect::with_multisampled_depth(renderer, format, source, depth).await
         } else {
             let source = source.replace("depth_multisampled_2d", "depth_2d");
             Effect::with_depth(renderer, format, &source, depth).await
         };
+        let mut bloom = Bloom::new(renderer).await.map_err(gpu_error)?;
+        bloom.threshold = GLOWING;
+        bloom.strength = GLOW;
+        bloom.radius = 0.4;
+        let between = renderer.device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let glow = view(bloom.render(renderer, frame).map_err(gpu_error)?);
         let size = [frame.width, frame.height];
-        let (exposure, develop) = if compact {
-            let source = concat!(include_str!("local.wgsl"), include_str!("develop.wgsl"));
-            (
-                None,
-                Effect::new(renderer, shown, source)
-                    .await
-                    .map_err(gpu_error)?,
-            )
-        } else {
-            let (exposure, develop) = Exposure::new(renderer, frame, shown).await?;
-            (Some(Box::new(exposure)), develop)
-        };
+        let cell = || flat(renderer, cells(size), format);
+        let cells = [cell()?, cell()?, cell()?];
+        let develop = Effect::with_textures(
+            renderer,
+            shown,
+            include_str!("develop.wgsl"),
+            &[(&glow, &between), (&view(&cells[2]), &between)],
+        )
+        .await;
         Ok(Self {
             occlusion: occlusion.map_err(gpu_error)?,
-            exposure,
-            develop,
-            open: flat(renderer, size, format)?,
+            depth: scene
+                .depth_texture()
+                .ok_or_else(|| GpuError("a frame without depth".into()))?
+                .clone(),
+            meter: Effect::new(renderer, format, include_str!("meter.wgsl"))
+                .await
+                .map_err(gpu_error)?,
+            region: Effect::new(renderer, format, include_str!("region.wgsl"))
+                .await
+                .map_err(gpu_error)?,
+            cells,
+            bloom,
+            between,
+            develop: develop.map_err(gpu_error)?,
+            open: flat(renderer, [scene.width, scene.height], format)?,
             done: flat(renderer, size, shown)?,
         })
     }
@@ -187,24 +126,38 @@ impl Photo {
         renderer: &Renderer,
         camera: &PerspectiveCamera,
         fog: Option<&Fog>,
-        labels: &super::PassLabels,
         frame: &RenderTarget,
+        scene: &RenderTarget,
     ) -> Result<(), GpuError> {
         let resized = (self.done.width, self.done.height) != (frame.width, frame.height);
-        labels.mark("Bloom");
-        if let Some(exposure) = &mut self.exposure {
-            exposure.measure(renderer, frame, resized, &mut self.develop)?;
-        }
+        let glow = self.bloom.render(renderer, frame).map_err(gpu_error)?;
         if resized {
-            for target in [&mut self.open, &mut self.done] {
+            let [width, height] = cells([frame.width, frame.height]);
+            for target in &mut self.cells {
                 target
-                    .set_size(&renderer.device, frame.width, frame.height)
+                    .set_size(&renderer.device, width, height)
                     .map_err(gpu_error)?;
             }
-            if let Some(depth) = &frame.depth_view {
-                self.occlusion
-                    .set_depth(renderer, depth)
+            let regions = view(&self.cells[2]);
+            let textures = [(&view(glow), &self.between), (&regions, &self.between)];
+            self.develop
+                .set_textures(renderer, &textures)
+                .map_err(gpu_error)?;
+            self.done
+                .set_size(&renderer.device, frame.width, frame.height)
+                .map_err(gpu_error)?;
+        }
+        // Temporal upscaling resolves colour at the output resolution.
+        // Ambient obscurance still operates on individual scene depth texels.
+        if let (Some(depth), Some(view)) = (scene.depth_texture(), scene.depth_view.as_ref()) {
+            if *depth != self.depth {
+                self.open
+                    .set_size(&renderer.device, scene.width, scene.height)
                     .map_err(gpu_error)?;
+                self.occlusion
+                    .set_depth(renderer, view)
+                    .map_err(gpu_error)?;
+                self.depth = depth.clone();
             }
         }
         let high = (camera.fov.to_radians() * 0.5).tan();
@@ -216,11 +169,20 @@ impl Photo {
         self.occlusion.parameters[0] =
             [high * camera.aspect, high, camera.near, camera.far].map(|v| v as f32);
         self.occlusion.parameters[1] = [haze[0] as f32, haze[1] as f32, STRENGTH, 0.];
-        labels.mark("Obscurance");
         self.occlusion
             .apply(renderer, frame, None, &self.open)
             .map_err(gpu_error)?;
-        labels.mark("Develop");
+        let [bright, guide, region] = &self.cells;
+        self.meter.parameters[0] = [1. / bright.width as f32, 1. / bright.height as f32, 0., 0.];
+        self.meter
+            .apply(renderer, frame, None, bright)
+            .map_err(gpu_error)?;
+        for (smooth, from, to) in [(0., bright, guide), (1., guide, region)] {
+            self.region.parameters[0][0] = smooth;
+            self.region
+                .apply(renderer, from, None, to)
+                .map_err(gpu_error)?;
+        }
         self.develop
             .apply(renderer, frame, Some(&self.open), &self.done)
             .map_err(gpu_error)

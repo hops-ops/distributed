@@ -36,6 +36,33 @@ impl PitRenderer {
             }
             room.cuts.ruts = next.ruts;
         } else {
+            if inner.gpu.temporal_stats().mode != TemporalMode::Off {
+                // Include the adjacent triangles around disturbed posts and
+                // cover restored soil when replaying an earlier snapshot.
+                let changed = room
+                    .cuts
+                    .posts()
+                    .chain(next.posts())
+                    .filter(|(i, _, _)| room.cuts.depth(*i) != next.depth(*i));
+                let mut lo = [f32::INFINITY; 2];
+                let mut hi = [f32::NEG_INFINITY; 2];
+                for (_, p, _) in changed {
+                    for k in 0..2 {
+                        lo[k] = lo[k].min(p[k]);
+                        hi[k] = hi[k].max(p[k]);
+                    }
+                }
+                if lo[0].is_finite() {
+                    let center = |i: usize, room: i32| {
+                        f64::from(room) * f64::from(ROOM_SIZE) + f64::from(lo[i] + hi[i]) * 0.5
+                    };
+                    let extent = |i: usize| 1. + f64::from(hi[i] - lo[i]) * 0.5;
+                    inner.gpu.invalidate_temporal_region(
+                        distributed_game_three::Vec3::new(center(0, x), 0., -center(1, y)),
+                        distributed_game_three::Vec3::new(extent(0), 100., extent(1)),
+                    );
+                }
+            }
             room.recut(
                 &mut inner.gpu,
                 inner.environment.as_mut(),

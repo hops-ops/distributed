@@ -29,6 +29,7 @@ pub mod material;
 pub mod math;
 pub mod mesh;
 pub mod scene;
+pub mod temporal;
 
 #[cfg(target_arch = "wasm32")]
 pub mod gpu;
@@ -51,6 +52,7 @@ pub use material::MaterialDesc;
 pub use math::{Quat, Vec3};
 pub use mesh::{Heightfield, MeshData, Wedge};
 pub use scene::{NodeId, SceneError, SceneGraph, Transform};
+pub use temporal::{TemporalMode, TemporalStats};
 
 /// `takahirox/three-rs-wasm` commit the wasm32 backend links.
 pub const THREE_RS_REV: &str = "e66d38c3fa8d4dfd39464ef38f2b98a950c52f1e";

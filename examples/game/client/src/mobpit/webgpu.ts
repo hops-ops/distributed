@@ -134,6 +134,8 @@ type PitView = HabitatRenderer & PiecesView & EarthView & FaunaView & Instrument
 	setFramePixels(pixels: number): void;
 	setDetailShadows(enabled: boolean): void;
 	setDenoising(mode: number): void;
+	temporalStats(): Uint32Array;
+	setMotionDebug(enabled: boolean): void;
 	spareShaders(): void;
 	prepareMore(): void;
 	setCompanionBuilder?(build: ReturnType<typeof companionBuilder>): void;
@@ -178,7 +180,7 @@ type RendererGlue = AvatarBindings & FlightGlue & RendererBindings & {
 	carveGuardians?(): GuardianMeshes;
 	PitRenderer: {
 		mount(canvas: HTMLCanvasElement, habitats: boolean, practice?: number, airfield?: boolean,
-			guardians?: Promise<GuardianMeshes | undefined>, software?: () => boolean): Promise<PitView>;
+			guardians?: Promise<GuardianMeshes | undefined>, software?: () => boolean, temporal?: string): Promise<PitView>;
 	};
 };
 
@@ -426,10 +428,12 @@ async function loadRenderer() {
 		const mount = async () => {
 			const open = () => glue.PitRenderer.mount(canvas as HTMLCanvasElement, habitats, practiceIndex, airfield,
 				habitats && bindings && glue.carveGuardians ? prepareGuardians(bindings) : undefined,
-				() => softwareAdapter(canvas.getContext('webgpu')?.getConfiguration?.()?.device));
+				() => softwareAdapter(canvas.getContext('webgpu')?.getConfiguration?.()?.device),
+				params.get('temporal') ?? (params.get('motion') === '1' ? 'native' : undefined));
 			const view = await (profileGpu ? mountWithGpuTiming(open) : open());
 			if (profileGpu || capture) inspector = inspectRenderer(view, canvas,
 				{ habitats, practice: practiceIndex, airfield }, profileGpu, capture);
+			if (params.get('motion') === '1') view.setMotionDebug(true);
 			if (bindings && typeof Worker !== 'undefined') {
 				view.setCompanionBuilder?.(companionBuilder(bindings, inputEvents.signal));
 			}

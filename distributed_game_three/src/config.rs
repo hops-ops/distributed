@@ -68,6 +68,9 @@ pub struct RendererConfig {
     pub zoom_step: f64,
     /// MSAA sample count for the offscreen target.
     pub samples: u32,
+    /// Jitter and reproject the scene. Active modes replace MSAA with a single
+    /// HDR sample and keep the resolved output at canvas resolution.
+    pub temporal: crate::TemporalMode,
     /// Finish a frame as a camera would: less light where things meet, more of
     /// it in large dark parts, a glow around what is brighter than white, and
     /// bright light that rolls off instead of ending there.
@@ -96,6 +99,7 @@ impl Default for RendererConfig {
             distance_max: 60.0,
             zoom_step: 1.08,
             samples: 1,
+            temporal: crate::TemporalMode::Off,
             photographic: false,
             srgb: true,
         }

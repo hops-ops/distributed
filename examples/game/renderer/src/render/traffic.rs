@@ -188,7 +188,11 @@ impl Street {
                 entry.insert(Shape::upload(style)?);
             }
             let shape = &self.shapes[&style];
-            let root = *self.root.get_or_insert_with(|| gpu.insert_group());
+            let root = *self.root.get_or_insert_with(|| {
+                let root = gpu.insert_group();
+                gpu.track_motion(root);
+                root
+            });
             let node = gpu
                 .spawn_with_material(
                     root,

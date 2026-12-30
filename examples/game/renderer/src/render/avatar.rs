@@ -42,7 +42,7 @@ enum Shading {
 
 #[derive(Clone)]
 pub(super) struct Programs {
-    color: Arc<ShaderProgram>,
+    pub(super) color: Arc<ShaderProgram>,
     shadow: Option<Arc<ShadowProgram>>,
     white: Arc<Texture>,
     flat: Arc<Texture>,

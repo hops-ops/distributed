@@ -31,6 +31,7 @@ use crate::scene::Transform;
 use crate::THREE_RS_REV;
 
 mod photo;
+mod temporal;
 
 /// Stage tags for GPU timers. With no listener the render loop stays in Wasm.
 #[derive(Default)]
@@ -132,6 +133,8 @@ pub struct GpuApp {
     photo: Option<photo::Photo>,
     lighting_pass: Option<Box<dyn PhotoPass>>,
     labels: PassLabels,
+    temporal: Option<temporal::Temporal>,
+    temporal_display: Option<RenderTarget>,
     retained_frame: bool,
     scene: Scene,
     camera_node: Object3D,
@@ -219,13 +222,15 @@ impl GpuApp {
         };
         surface.configure(&renderer.device, &configuration);
         let compact = compact_photo();
+        let temporal = config.temporal != crate::TemporalMode::Off;
+        let [scene_width, scene_height] = config.temporal.scene_size([width, height]);
         let mut target = RenderTarget::with_options(
             &renderer.device,
-            width,
-            height,
+            scene_width,
+            scene_height,
             RenderTargetOptions {
-                samples: config.samples.max(1),
-                format: if config.photographic {
+                samples: if temporal { 1 } else { config.samples.max(1) },
+                format: if config.photographic || temporal {
                     photo::FORMAT
                 } else {
                     shown_format
@@ -239,7 +244,30 @@ impl GpuApp {
         .map_err(|err| GpuError(err.to_string()))?;
         target.set_canvas(true);
         let photo = if config.photographic {
-            Some(photo::Photo::new(&renderer, &target, shown_format, compact).await?)
+            Some(photo::Photo::new(&renderer, &target, &target, shown_format).await?)
+        } else {
+            None
+        };
+
+        let temporal_display = if temporal && !config.photographic {
+            Some(
+                RenderTarget::with_options(
+                    &renderer.device,
+                    width,
+                    height,
+                    RenderTargetOptions {
+                        format: shown_format,
+                        depth_buffer: false,
+                        ..Default::default()
+                    },
+                )
+                .map_err(|err| GpuError(err.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let temporal = if temporal {
+            Some(temporal::Temporal::new(&renderer, &target, config.temporal, shown_format).await?)
         } else {
             None
         };
@@ -291,6 +319,8 @@ impl GpuApp {
             photo,
             lighting_pass: None,
             labels: PassLabels::default(),
+            temporal,
+            temporal_display,
             scene,
             camera_node,
             box_geom,
@@ -711,7 +741,7 @@ impl GpuApp {
     pub fn begin_presented_readback(&mut self) -> Result<PendingReadback, GpuError> {
         if !self.retained_frame {
             self.target.restore_color();
-            self.draw()?;
+            self.draw(false)?;
         }
         begin_target_copy(&self.renderer, self.drawn())
     }
@@ -721,16 +751,45 @@ impl GpuApp {
         self.lighting_pass = pass;
     }
 
-    fn draw(&mut self) -> Result<(), GpuError> {
+    fn draw(&mut self, present: bool) -> Result<(), GpuError> {
+        let size = [self.target.width, self.target.height];
+        let output = [self.configuration.width, self.configuration.height];
+        let sample = self
+            .temporal
+            .as_ref()
+            .filter(|_| present)
+            .map(|pass| pass.jitter(&mut self.scene, self.camera_node, size))
+            .transpose()?;
         self.labels.mark("World");
-        self.renderer
-            .render(&mut self.scene, self.camera_node, &self.target)
-            .map_err(|err| GpuError(err.to_string()))?;
+        let draw = self
+            .renderer
+            .render(&mut self.scene, self.camera_node, &self.target);
+        if let Some(sample) = &sample {
+            sample.restore(&mut self.scene, self.camera_node)?;
+        }
+        draw.map_err(|err| GpuError(err.to_string()))?;
         let camera = self
             .scene
             .get(self.camera_node)
             .map_err(|err| GpuError(err.to_string()))?;
         let world = camera.matrix_world;
+        let radiance = &self.target;
+        let still;
+        let frame = if let (Some(pass), Some(sample)) = (&mut self.temporal, sample) {
+            pass.resolve(
+                &self.renderer,
+                (&self.scene, self.camera_node),
+                sample,
+                radiance,
+                &self.target,
+                output,
+            )?
+        } else if let Some(pass) = &self.temporal {
+            still = pass.still(&self.renderer, radiance, output)?;
+            still.as_ref().unwrap_or(radiance)
+        } else {
+            radiance
+        };
         if let (Some(photo), NodeKind::Camera(Camera::Perspective(camera))) =
             (&mut self.photo, &camera.kind)
         {
@@ -742,14 +801,28 @@ impl GpuApp {
                 camera,
                 self.scene.fog.as_ref(),
                 &self.labels,
+                frame,
                 &self.target,
             )?;
+        } else if let Some(display) = &mut self.temporal_display {
+            display
+                .set_size(&self.renderer.device, output[0], output[1])
+                .map_err(|err| GpuError(err.to_string()))?;
+            self.renderer
+                .blit(frame, &display.view, display.texture.format());
+        }
+        if let Some(pass) = self.temporal.as_ref().filter(|_| present) {
+            pass.preview(&self.renderer, self.drawn())?;
         }
         Ok(())
     }
 
     fn drawn(&self) -> &RenderTarget {
-        self.photo.as_ref().map_or(&self.target, |p| &p.done)
+        self.photo
+            .as_ref()
+            .map(|p| &p.done)
+            .or(self.temporal_display.as_ref())
+            .unwrap_or(&self.target)
     }
 
     /// Present after the caller has run [`Self::resize_to_canvas`] and placed
@@ -787,16 +860,23 @@ impl GpuApp {
         // by source texture. Keep that texture stable for refractive scenes.
         // A photo is developed from the whole frame and its depth.
         let once = output == CanvasOutput::Direct;
-        let direct =
-            once && self.photo.is_none() && self.target.alias_color(&frame.texture).is_ok();
+        let direct = once
+            && self.photo.is_none()
+            && self.temporal.is_none()
+            && self.target.alias_color(&frame.texture).is_ok();
         self.target.options.store_multisampled_color_buffer = !once;
         self.target.options.store_multisampled_depth_buffer = !direct;
         self.retained_frame = false;
-        let result = self.draw();
+        let result = self.draw(true);
         // Restore even on error, before dropping the acquired canvas texture.
         self.target.restore_color();
         self.target.options.store_multisampled_color_buffer = true;
         self.target.options.store_multisampled_depth_buffer = true;
+        if result.is_err() {
+            if let Some(pass) = &mut self.temporal {
+                pass.failed();
+            }
+        }
         result?;
         if !direct {
             self.labels.mark("Foreground");
@@ -817,6 +897,9 @@ impl GpuApp {
             self.retained_frame = true;
         }
         frame.present();
+        if let Some(pass) = &mut self.temporal {
+            pass.presented();
+        }
         self.frames = self.frames.wrapping_add(1);
         Ok(())
     }
@@ -868,8 +951,13 @@ impl GpuApp {
         self.canvas.set_width(width);
         self.canvas.set_height(height);
         self.retained_frame = false;
+        let output = [width, height];
+        let [scene_width, scene_height] = self
+            .temporal
+            .as_ref()
+            .map_or(output, |pass| pass.scene_size(output));
         self.target
-            .set_size(&self.renderer.device, width, height)
+            .set_size(&self.renderer.device, scene_width, scene_height)
             .map_err(|err| GpuError(err.to_string()))?;
         self.configuration.width = width;
         self.configuration.height = height;
