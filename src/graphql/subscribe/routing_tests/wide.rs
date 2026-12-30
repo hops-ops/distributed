@@ -135,6 +135,8 @@ pub(super) fn wide_engine(
         .roles(&roles)
         .model::<Wide>(permissions)
         .change_stream(changes)
+        // Fifteen readers share a connection, and no answer is due at a time.
+        .statement_timeout(Duration::from_secs(300))
         .build()
         .unwrap()
 }
