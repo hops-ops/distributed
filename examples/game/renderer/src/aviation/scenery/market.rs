@@ -63,7 +63,9 @@ fn terminal(m: &mut Surface) {
         );
         for rib in 0..=2 {
             let top = at(side * (3.64 + 1.87 * f64::from(rib)), 3.53, 12.29);
-            m.pipe(top, top + v(-0.64 * side, -0.91, -3.23), 0.048, ALLOY);
+            let anchor = top + v(-0.64 * side, -0.91, -3.34);
+            m.block(anchor, v(0.23, 0.34, 0.14), FASCIA);
+            m.pipe(top + V::Y * 0.056, anchor, 0.048, ALLOY);
         }
     }
     m.block(at(0., 3.06, 9.32), v(4.45, 0.77, 0.21), FASCIA);

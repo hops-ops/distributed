@@ -308,6 +308,15 @@ var<private> vertex_instance_index:u32;
             let mut triangles = 0;
             for (_, surface) in &frame.sections {
                 validate(surface);
+                // Interpolating between material ids can turn a panel
+                // edge into a lens or an unrelated cockpit instrument.
+                for &[a, b, c] in surface.indices.as_chunks::<3>().0 {
+                    let paint = |i: u32| surface.uv[2 * i as usize];
+                    assert!(
+                        paint(a) == paint(b) && paint(a) == paint(c),
+                        "{kind:?} mixes finishes"
+                    );
+                }
                 triangles += surface.indices.len() / 3;
             }
             assert!((7500..150000).contains(&triangles), "{kind:?} {triangles}");

@@ -2,6 +2,8 @@
 //! bracing, split flaps and a tricycle undercarriage.
 use super::*;
 
+pub(super) mod cowling;
+
 pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) {
     let kind = Kind::Plane;
     let root = v(0., 2.24, 0.);
@@ -168,12 +170,11 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) 
             DARK,
         );
         // Step beam, non-slip tread and diagonal support.
-        m.pipe(
-            v(-0.45, 0.589, side * 0.612),
-            v(0.36, 0.589, side * 0.817),
-            0.033,
-            ALLOY,
-        );
+        let aft = v(-0.45, 0.589, side * 0.612);
+        let fore = v(0.36, 0.589, side * 0.817);
+        m.cylinder(aft, fore, 0.033, 12, ALLOY);
+        m.pipe(aft, v(-0.64, 0.841, side * 0.343), 0.039, KEEL);
+        m.oval(aft, V::splat(0.042), 12, DARK);
         m.block(v(0.32, 0.472, side * 0.898), v(0.48, 0.051, 0.22), GRILLE);
         m.pipe(
             v(0.44, 0.48, side * 0.851),
@@ -181,19 +182,20 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) 
             0.034,
             DARK,
         );
-        // Forward cowl air scoops and exhaust elbows.
-        let inlet = v(2.283, 1.265, side * 0.362);
-        m.oval(inlet, v(0.115, 0.126, 0.124), 16, INK);
-        m.oval(inlet + V::X * 0.043, v(0.092, 0.093, 0.106), 16, GRILLE);
-        m.line(
-            &[
-                v(1.62, 0.949, 0.32 * side),
-                v(1.51, 0.724, 0.381 * side),
-                v(1.32, 0.695, 0.417 * side),
-            ],
-            0.047,
-            DARK,
-        );
+        // Two brackets carry the tread down from the step beam.
+        for f in [0.79, 0.968] {
+            let socket = aft.lerp(fore, f);
+            let lug = v(socket.x + 0.062, 0.476, 0.908 * side);
+            m.pipe(socket, lug, 0.021, ALLOY);
+            m.oval(socket, V::splat(0.033), 10, DARK);
+        }
+        for i in 0..9 {
+            m.block(
+                v(0.12 + 0.05 * f64::from(i), 0.5, side * 0.906),
+                v(0.016, 0.008, 0.188),
+                RUBBER,
+            );
+        }
         for i in 0..5 {
             let x = 1.5 + i as f64 * 0.061;
             m.oriented(
@@ -214,12 +216,41 @@ pub(super) fn build(frame: &mut Airframe, m: &mut Surface, glass: &mut Surface) 
             KEEL,
         );
         legs.pipe(v(-0.345, 0.844, 0.491 * side), main, 0.046, ALLOY);
+        // The brake disc moves with the axle. The caliper and feed
+        // line follow the compression of the strut without spinning.
+        let inside = main - V::Z * side * 0.119;
+        main_gear.cylinder(inside, inside + V::Z * side * 0.018, 0.132, 24, DARK);
+        let caliper = inside + v(-0.075, 0.078, 0.);
+        legs.block(caliper, v(0.063, 0.093, 0.061), DARK);
+        legs.pipe(caliper, inside, 0.027, DARK);
+        let seat = front.lerp(main, 0.763) - V::X * 0.089;
+        legs.line(
+            &[
+                front - V::X * 0.089,
+                seat,
+                caliper + v(-0.015, 0.005, -side * 0.08),
+                caliper,
+            ],
+            0.009,
+            SEAL,
+        );
+        for f in [0.396, 0.717] {
+            let clip = front.lerp(main, f) - V::X * 0.085;
+            legs.oval(clip, v(0.021, 0.019, 0.017), 10, ALLOY);
+        }
         wheel(&mut main_gear, main, 0.322);
     }
     // Oleo nose strut, torque links and fork.
     fork.cylinder(v(1.78, 0.389, 0.), v(1.737, 0.884, 0.), 0.053, 14, ALLOY);
     m.cylinder(v(1.76, 0.597, 0.), v(1.74, 0.991, 0.), 0.082, 14, PAINT);
+    // Scissors prevent the sliding oleo from twisting inside its leg.
+    let knee = v(1.59, 0.555, 0.);
+    let pin = v(1.752, 0.425, 0.);
+    fork.cylinder(knee - V::Z * 0.056, knee + V::Z * 0.056, 0.013, 12, ALLOY);
     for side in [-1., 1.] {
+        let shift = V::Z * side * 0.036;
+        let top = v(1.736, 0.691, 0.);
+        fork.line(&[top + shift, knee + shift, pin + shift], 0.016, DARK);
         fork.pipe(
             v(1.78, 0.557, 0.),
             v(1.72, 0.254, side * 0.104),
@@ -380,8 +411,35 @@ fn wheel(m: &mut Surface, center: V, r: f64) {
         DARK,
     );
     for side in [-1., 1.] {
+        let face = center + V::Z * (side * r * 0.331);
+        m.lathe(
+            face,
+            V::Z * side,
+            &[
+                [0., r * 0.238],
+                [r * 0.031, r * 0.224],
+                [r * 0.065, r * 0.123],
+            ],
+            24,
+            ALLOY,
+        );
+        m.disc(
+            face + V::Z * side * r * 0.065,
+            V::Z * side,
+            r * 0.123,
+            16,
+            DARK,
+        );
         for i in 0..6 {
             let (s, c) = (TAU * i as f64 / 6.).sin_cos();
+            let bolt = face + v(s * 0.189, c * 0.189, side * 0.048) * r;
+            m.cylinder(
+                bolt - V::Z * side * 0.007,
+                bolt + V::Z * side * 0.004,
+                r * 0.031,
+                6,
+                DARK,
+            );
             m.disc(
                 center + v(s * 0.367, c * 0.367, side * 0.307) * r,
                 V::Z * side,

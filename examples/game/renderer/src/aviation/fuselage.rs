@@ -38,8 +38,6 @@ const WING: &[Station] = &[
     [1.56, 0.82, 1.58, 0.585],
     [2.06, 0.865, 1.568, 0.535],
     [2.33, 0.923, 1.53, 0.466],
-    [2.41, 1.096, 1.507, 0.336],
-    [2.435, 1.17, 1.478, 0.185],
 ];
 
 /// Cubic Hermite interpolation with derivatives in metres. Unequal station
@@ -71,6 +69,51 @@ fn ring([x, lo, hi, r]: Station, t: f64, square: f64) -> V {
         (lo + hi) * 0.5 + (hi - lo) * 0.5 * c * (1. + square * s * s),
         r * s * shoulder,
     )
+}
+
+fn skin_point(kind: Kind, x: f64, t: f64) -> V {
+    let (rows, square) = match kind {
+        Kind::Helicopter => (ROTOR, 0.21 * (1. - (x - 1.24).max(0.) / 1.3)),
+        Kind::Plane => (WING, 0.39 * (1. - (x - 0.85).max(0.) / 2.1)),
+    };
+    ring(section(rows, x), t, square)
+}
+
+/// Clip the floorboards to the inside of the bilge. The nose narrows
+/// below the rudder pedals, so a rectangular floor cuts through the hull.
+pub(super) fn floor(m: &mut Surface, kind: Kind, level: f64) {
+    let (back, front) = match kind {
+        Kind::Helicopter => (-1.26, 1.60),
+        Kind::Plane => (-0.81, 1.014),
+    };
+    let edge = |x, h| {
+        let (mut lo, mut hi) = (FRAC_PI_2, PI);
+        for _ in 0..14 {
+            let t = (lo + hi) * 0.5;
+            if skin_point(kind, x, t).y > h {
+                lo = t;
+            } else {
+                hi = t;
+            }
+        }
+        let z = (skin_point(kind, x, lo).z - 0.035).max(0.);
+        [v(x, h, -z), v(x, h, z)]
+    };
+    let station = |i| {
+        let x = back + (front - back) * f64::from(i) / 30.;
+        let [a, b] = edge(x, level + 0.05);
+        let [d, c] = edge(x, level - 0.012);
+        [a, b, c, d]
+    };
+    let mut prev = station(0);
+    for i in 1..=30 {
+        let row = station(i);
+        for j in 0..4 {
+            let next = (j + 1) % 4;
+            m.panel([prev[j], prev[next], row[next], row[j]], RUBBER);
+        }
+        prev = row;
+    }
 }
 
 /// A closed, rounded cross section swept along X. End stations can be
@@ -107,14 +150,7 @@ pub(super) fn skin(kind: Kind, frame: &mut Airframe, hull: &mut Surface, glass: 
     } else {
         (WING, -0.50, 0.85, -1.49, -0.62, 1.39)
     };
-    let ease = |x: f64| {
-        if heli {
-            0.21 * (1. - (x - 1.24).max(0.) / 1.3)
-        } else {
-            0.39 * (1. - (x - 0.85).max(0.) / 2.1)
-        }
-    };
-    let at = |x: f64, t: f64| ring(section(rows, x), t, ease(x));
+    let at = |x: f64, t: f64| skin_point(kind, x, t);
     let normal = |x: f64, t: f64| {
         let side = at(x, t + 0.001) - at(x, t - 0.001);
         let axis = at(x + 0.001, t) - at(x - 0.001, t);
@@ -165,6 +201,7 @@ pub(super) fn skin(kind: Kind, frame: &mut Airframe, hull: &mut Surface, glass: 
     }
     x_samples.push(rows.last().unwrap()[0]);
     for side in [-1., 1.] {
+        let mut cowl = Vec::new();
         for row in x_samples.windows(2) {
             let x = (row[0] + row[1]) * 0.5;
             let front_glass = x >= front && x < windshield;
@@ -198,6 +235,11 @@ pub(super) fn skin(kind: Kind, frame: &mut Airframe, hull: &mut Surface, glass: 
                         dest.point(at(x, t), normal(x, t), paint, [x as f32, t as f32])
                     });
                     dest.join(ids, side < 0.);
+                    // Preserve the exact boundary vertices and their normals.
+                    // The face of the cowling turns inward into two air ducts.
+                    if !heli && row[1] == rows.last().unwrap()[0] {
+                        cowl.push((at(row[1], a), normal(row[1], a)));
+                    }
                     // The inner card follows the same loft and opens with
                     // the outer skin. Return the window ledge to its seal.
                     if !clear && x >= rear && x < windshield && band <= 5 {
@@ -234,6 +276,11 @@ pub(super) fn skin(kind: Kind, frame: &mut Airframe, hull: &mut Surface, glass: 
                     }
                 }
             }
+        }
+        if !heli {
+            let x = rows.last().unwrap()[0];
+            cowl.push((at(x, side * PI), normal(x, side * PI)));
+            plane::cowling::build(hull, side, cowl);
         }
         // Fixed grab handle on the rear jamb. The leading hand stays on
         // this rail while the other hand pulls the leaf past the pilot.

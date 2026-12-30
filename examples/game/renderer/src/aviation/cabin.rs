@@ -84,16 +84,12 @@ fn switch(kind: Kind, frame: &mut Airframe, dash: &mut Surface) {
 pub(super) fn fit(kind: Kind, frame: &mut Airframe) {
     let heli = kind == Kind::Helicopter;
     let seat = seat(kind);
-    let (floor, width) = if heli { (0.62, 0.765) } else { (0.702, 0.535) };
+    let floor = if heli { 0.62 } else { 0.702 };
     let mut m = Surface::default();
     let mut stick = Surface::default();
     let mut start = seat;
     let rows = if heli { 2 } else { 1 };
-    m.block(
-        v(0.17, floor, 0.),
-        v(if heli { 2.86 } else { 1.96 }, 0.10, width * 1.93),
-        RUBBER,
-    );
+    fuselage::floor(&mut m, kind, floor);
     for _ in 0..rows {
         for side in [-1., 1.] {
             let s = v(start.x, start.y, start.z * side);
