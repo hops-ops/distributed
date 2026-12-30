@@ -14,6 +14,7 @@ use crate::graphql::{FilterExpr, ModelPermissions};
 use crate::microsvc::{Session, ROLE_KEY, USER_ID_KEY};
 use crate::read_model::{ReadModel, RelationalReadModel, RowChange};
 use crate::repository::ReadModelWritePlanStore;
+use crate::sqlx_repo::read_model::apply_read_model_write_plan_in_tx;
 use crate::sqlx_repo::statement_count_tests::{statements, COUNTING};
 use crate::table::{
     DeleteTableRowMutation, ExpectedVersion, PatchMode, PatchTableRowMutation, RowKey, RowPatch,
@@ -35,6 +36,7 @@ struct LiveNotes {
 
 const TABLE: &str = "live_notes";
 
+mod feed;
 mod pace;
 mod race;
 mod wide;
@@ -169,6 +171,40 @@ impl Reader {
     async fn query(&self, engine: &GraphqlEngine) -> Json {
         let query = format!("query {}", self.selection);
         data(engine.execute(&self.session, query.into()).await)
+    }
+}
+
+/// The `changes` of a database that nobody has followed yet, from when it is:
+/// the first one stands for whatever was committed before, and a test that
+/// counts leaves it out.
+async fn from_here(
+    mut changes: broadcast::Receiver<ReadModelChange>,
+) -> broadcast::Receiver<ReadModelChange> {
+    assert_eq!(changes.recv().await.unwrap(), ReadModelChange::default());
+    changes
+}
+
+/// A SQLite database file of its own, removed when dropped.
+#[cfg(feature = "sqlite")]
+struct File(std::path::PathBuf);
+
+#[cfg(feature = "sqlite")]
+impl File {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(format!("live-{}.db", uuid::Uuid::now_v7())))
+    }
+
+    fn url(&self) -> String {
+        format!("sqlite://{}?mode=rwc", self.0.display())
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl Drop for File {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
+        }
     }
 }
 
@@ -499,7 +535,7 @@ mod postgres {
             .bootstrap_table_schema_for_dev(&registry())
             .await
             .unwrap();
-        let engine = engine(pool.clone(), store.read_model_changes());
+        let engine = engine(pool.clone(), from_here(store.read_model_changes()).await);
         a_commit_costs_what_it_affects(&pool, &store, engine, 500).await;
     }
 
@@ -516,8 +552,10 @@ mod postgres {
             .bootstrap_table_schema_for_dev(&registry())
             .await
             .unwrap();
-        a_commit_publishes_the_rows_it_stored(&store, store.read_model_changes()).await;
-        let engine = engine(pool.clone(), store.read_model_changes());
+        let changes = from_here(store.read_model_changes()).await;
+        let followed = changes.resubscribe();
+        a_commit_publishes_the_rows_it_stored(&store, changes).await;
+        let engine = engine(pool.clone(), followed.resubscribe());
         live_reads_show_what_the_query_shows(&store, engine).await;
     }
 }

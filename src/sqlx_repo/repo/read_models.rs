@@ -34,18 +34,18 @@ where
                 })?;
             reject_causal_table_writes_in_tx(&mut tx, &tables).await?;
             let rows = apply_read_model_write_plan_in_tx(&mut tx, plan).await?;
-            if self.notify_enabled && !tables.is_empty() {
-                DB::push_change_notify(&mut *tx, &tables).await?;
-            }
-            self.commit_and_publish(tx, crate::read_model::ReadModelChange { tables, rows })
+            let recorded = Self::record_change(&mut tx, rows.into())
                 .await
                 .map_err(|err| {
                     crate::sqlx_repo::read_model_storage_error(
                         DB::BACKEND,
-                        "commit transaction",
+                        "record read-model change",
                         err,
                     )
-                })
+                })?;
+            self.commit_and_publish(tx, recorded).await.map_err(|err| {
+                crate::sqlx_repo::read_model_storage_error(DB::BACKEND, "commit transaction", err)
+            })
         }
     }
 }

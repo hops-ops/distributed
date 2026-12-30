@@ -673,6 +673,9 @@ impl GraphqlEngineBuilder {
         self
     }
 
+    /// The changes that `@live` reads follow: `read_model_changes()` of a
+    /// repository on the database this engine reads. It must carry every
+    /// change to that database; a read that is not told of one stays as it is.
     pub fn change_stream(mut self, rx: tokio::sync::broadcast::Receiver<ReadModelChange>) -> Self {
         self.change_rx = Some(rx);
         self

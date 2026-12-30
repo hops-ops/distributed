@@ -8,9 +8,10 @@
 //! async-only.
 
 use std::sync::LazyLock;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use sqlx::migrate::Migrator;
+use sqlx::pool::PoolConnection;
 use sqlx::query_builder::Separated;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
@@ -82,6 +83,49 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Sqlite {
 
     fn is_unique_violation(err: &sqlx::Error) -> bool {
         is_sqlite_unique_constraint(err)
+    }
+
+    // The cursor is the last position read: with one writer at a time,
+    // positions are in commit order.
+    const CHANGES_SINCE: &'static str = "\
+        SELECT feed.complete, feed.cursor, entry.position, entry.change \
+        FROM (SELECT (SELECT CAST(MAX(position) AS TEXT) \
+                      FROM distributed_read_model_changes) AS cursor, \
+                EXISTS (SELECT 1 FROM distributed_read_model_changes \
+                        WHERE position <= CAST($1 AS INTEGER)) AS complete \
+             ) AS feed \
+        LEFT JOIN distributed_read_model_changes AS entry \
+          ON feed.complete AND entry.position > CAST($1 AS INTEGER) \
+        ORDER BY entry.position";
+
+    const PRUNE_CHANGES: &'static str =
+        "DELETE FROM distributed_read_model_changes WHERE position <= $1";
+
+    type ChangeListener = PoolConnection<Sqlite>;
+
+    /// Nobody else can open `:memory:`, which sqlx gives a name of its own.
+    /// A second connection would only get in the way of the pool's.
+    fn has_other_writers(pool: &SqlitePool) -> bool {
+        let options = pool.connect_options();
+        let name = options.get_filename().to_string_lossy();
+        name != ":memory:" && !name.starts_with("file:sqlx-in-memory-")
+    }
+
+    async fn listen_for_changes(pool: &SqlitePool) -> Result<PoolConnection<Sqlite>, sqlx::Error> {
+        pool.acquire().await
+    }
+
+    async fn change_connection(
+        listener: &mut PoolConnection<Sqlite>,
+    ) -> Result<&mut sqlx::SqliteConnection, sqlx::Error> {
+        Ok(listener)
+    }
+
+    /// SQLite tells no one of a commit by another process, so look again. A
+    /// look that finds nothing is two reads of the table's edges.
+    async fn changes_may_follow(_: &mut PoolConnection<Sqlite>) -> Result<(), sqlx::Error> {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        Ok(())
     }
 
     fn push_command_ledger_json(builder: &mut QueryBuilder<Sqlite>, json: &str) {
@@ -319,15 +363,18 @@ mod tests {
     async fn closing_the_pool_waits_for_a_commit_whose_caller_went_away() {
         let file = std::env::temp_dir().join(format!("commit-{}.db", uuid::Uuid::now_v7()));
         let url = format!("sqlite://{}?mode=rwc", file.display());
-        let repository = SqliteRepository::connect(&url).await.unwrap();
+        let repository = SqliteRepository::connect_and_migrate(&url).await.unwrap();
         let mut changes = repository.read_model_changes();
+        assert!(changes.recv().await.unwrap().is_empty());
         let mut tx = repository.pool().begin().await.unwrap();
         sqlx::query("CREATE TABLE notes (id TEXT)")
             .execute(&mut *tx)
             .await
             .unwrap();
 
-        let commit = repository.commit_and_publish(tx, ReadModelChange::new(["notes"]));
+        let change = ReadModelChange::new(["notes"]);
+        let recorded = SqliteRepository::record_change(&mut tx, change).await;
+        let commit = repository.commit_and_publish(tx, recorded.unwrap());
         assert!(!dropped_after(1, commit).await);
         repository.pool().close().await;
 

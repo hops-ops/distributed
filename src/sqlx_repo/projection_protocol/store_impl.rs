@@ -532,22 +532,14 @@ where
             )
             .await?;
 
-            let mut changed_tables = batch
-                .mutations
-                .iter()
-                .map(|mutation| mutation.mutation.table_name().to_string())
-                .collect::<BTreeSet<_>>();
-            changed_tables.insert(PROJECTION_CHANGE_NOTIFY_TABLE.to_string());
-            if self.projection_notify_enabled() {
-                DB::push_change_notify(&mut *tx, &changed_tables).await?;
-            }
-            let change = crate::read_model::ReadModelChange {
-                tables: changed_tables,
-                rows,
-            };
-            self.commit_and_publish(tx, change).await.map_err(|error| {
-                protocol_storage_error::<DB>("commit projection transaction", error)
-            })?;
+            let recorded = Self::record_change(&mut tx, rows.into())
+                .await
+                .map_err(|error| protocol_storage_error::<DB>("record read-model change", error))?;
+            self.commit_and_publish(tx, recorded)
+                .await
+                .map_err(|error| {
+                    protocol_storage_error::<DB>("commit projection transaction", error)
+                })?;
             Ok(ProjectionCommitResult {
                 outcome: ProjectionCommitOutcome::Applied,
                 change: Some(final_change),
@@ -648,10 +640,6 @@ where
             )
             .await?;
 
-            let changed_tables = BTreeSet::from([PROJECTION_CHANGE_NOTIFY_TABLE.to_string()]);
-            if self.projection_notify_enabled() {
-                DB::push_change_notify(&mut *tx, &changed_tables).await?;
-            }
             let failure = ProjectionFailure {
                 failure_id: batch.failure_id,
                 topology: batch.input.topology,
@@ -667,8 +655,7 @@ where
                 change: change.cursor,
                 input_message: batch.input_message,
             };
-            let change = crate::read_model::ReadModelChange::new(changed_tables);
-            self.commit_and_publish(tx, change).await.map_err(|error| {
+            tx.commit().await.map_err(|error| {
                 protocol_storage_error::<DB>("commit projection failure", error)
             })?;
             Ok(failure)

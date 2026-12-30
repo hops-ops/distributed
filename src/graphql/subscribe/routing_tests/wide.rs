@@ -646,7 +646,8 @@ mod postgres {
             .bootstrap_table_schema_for_dev(&wide_registry())
             .await
             .unwrap();
-        let engine = |policies| wide_engine(pool.clone(), store.read_model_changes(), policies);
+        let changes = from_here(store.read_model_changes()).await;
+        let engine = |policies| wide_engine(pool.clone(), changes, policies);
         a_value_is_null_only_where_the_database_says_so(&store, engine, column, value).await;
     }
 
@@ -680,7 +681,8 @@ mod postgres {
                 .bootstrap_table_schema_for_dev(&wide_registry())
                 .await
                 .unwrap();
-            let engine = |policies| wide_engine(pool.clone(), store.read_model_changes(), policies);
+            let changes = from_here(store.read_model_changes()).await;
+            let engine = |policies| wide_engine(pool.clone(), changes, policies);
             let values = Values { postgres: true };
             results.push(
                 follow_wide(seed, &store, store.read_model_changes(), engine, values, 12).await,

@@ -7,9 +7,10 @@
 //! claim. It is feature-gated behind `postgres` and async-only.
 
 use std::sync::LazyLock;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use sqlx::migrate::Migrator;
+use sqlx::postgres::PgListener;
 use sqlx::query_builder::Separated;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
@@ -132,6 +133,70 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
 
     fn is_unique_violation(err: &sqlx::Error) -> bool {
         is_postgres_unique_violation(err)
+    }
+
+    // The cursor is the snapshot the last read saw. An entry is news if this
+    // read sees its transaction and the last one did not, wherever its
+    // position is: a transaction that commits late is neither waited for nor
+    // passed over. Transactions below a snapshot's xmin had ended by then.
+    // All of it is one statement, so it is one snapshot.
+    const CHANGES_SINCE: &'static str = "\
+        SELECT feed.complete, feed.cursor, entry.position, entry.change \
+        FROM (SELECT pg_current_snapshot()::text AS cursor, \
+                EXISTS (SELECT 1 FROM distributed_read_model_changes \
+                        WHERE xid <= pg_snapshot_xmin($1::text::pg_snapshot)) AS complete \
+             ) AS feed \
+        LEFT JOIN distributed_read_model_changes AS entry \
+          ON feed.complete \
+          AND entry.xid >= pg_snapshot_xmin($1::text::pg_snapshot) \
+          AND NOT pg_visible_in_snapshot(entry.xid, $1::text::pg_snapshot) \
+          AND pg_visible_in_snapshot(entry.xid, pg_current_snapshot()) \
+        ORDER BY entry.position";
+
+    // Whole transactions, all of which began before one that stays: the proof
+    // `CHANGES_SINCE` looks for. That one is below xmin, so no transaction
+    // older than it can still commit. One transaction prunes at a time and
+    // another leaves it to the next, so no commit waits for this.
+    const PRUNE_CHANGES: &'static str = "\
+        DELETE FROM distributed_read_model_changes WHERE xid < ( \
+          SELECT CASE WHEN pg_try_advisory_xact_lock( \
+            'distributed_read_model_changes'::regclass::bigint) THEN xid END \
+          FROM distributed_read_model_changes \
+          WHERE position <= $1 AND xid <= pg_snapshot_xmin(pg_current_snapshot()) \
+          ORDER BY position DESC LIMIT 1)";
+
+    type ChangeListener = PgListener;
+
+    fn has_other_writers(_: &PgPool) -> bool {
+        true
+    }
+
+    async fn listen_for_changes(pool: &PgPool) -> Result<PgListener, sqlx::Error> {
+        let mut listener = PgListener::connect_with(pool).await?;
+        listener.listen("distributed_read_model_changes").await?;
+        Ok(listener)
+    }
+
+    async fn change_connection(
+        listener: &mut PgListener,
+    ) -> Result<&mut sqlx::PgConnection, sqlx::Error> {
+        sqlx::Acquire::acquire(listener).await
+    }
+
+    /// A notification says so. One that is lost (a pooler in between does not
+    /// pass them on, a connection dies in silence) delays the entry until the
+    /// next look.
+    async fn changes_may_follow(listener: &mut PgListener) -> Result<(), sqlx::Error> {
+        const NEXT_LOOK: Duration = Duration::from_secs(5);
+        // Those that came during the last read all ask for one more.
+        if listener.next_buffered().is_some() {
+            while listener.next_buffered().is_some() {}
+            return Ok(());
+        }
+        match tokio::time::timeout(NEXT_LOOK, listener.try_recv()).await {
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(_)) | Err(_) => Ok(()),
+        }
     }
 
     fn push_command_ledger_json(builder: &mut QueryBuilder<Postgres>, json: &str) {
@@ -373,35 +438,6 @@ impl crate::sqlx_repo::read_model::SqlxReadModelBackend for Postgres {
                 )));
             }
         })
-    }
-
-    #[allow(clippy::manual_async_fn)]
-    fn push_change_notify<'e, E>(
-        executor: E,
-        tables: &std::collections::BTreeSet<String>,
-    ) -> impl std::future::Future<Output = Result<(), TableStoreError>> + Send
-    where
-        E: sqlx::Executor<'e, Database = Postgres> + Send,
-    {
-        async move {
-            if tables.is_empty() {
-                return Ok(());
-            }
-            let payload = serde_json::to_string(&tables.iter().collect::<Vec<_>>())
-                .map_err(|err| TableStoreError::Serde(err.to_string()))?;
-            sqlx::query("SELECT pg_notify('distributed_read_model_changes', $1)")
-                .bind(payload)
-                .execute(executor)
-                .await
-                .map_err(|err| {
-                    crate::sqlx_repo::read_model_storage_error(
-                        "postgres",
-                        "pg_notify read model changes",
-                        err,
-                    )
-                })?;
-            Ok(())
-        }
     }
 }
 

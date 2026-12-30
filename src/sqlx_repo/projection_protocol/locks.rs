@@ -1,7 +1,5 @@
 use super::*;
 
-pub(crate) const PROJECTION_CHANGE_NOTIFY_TABLE: &str = "projection_changes";
-
 /// Reject ordinary/raw table writes once a model-wide causal owner exists.
 ///
 /// The writer holds each table's ownership fence until it commits, and

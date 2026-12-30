@@ -7,12 +7,7 @@ use super::*;
 pub struct SqlxRepository<DB: sqlx::Database> {
     pub(super) pool: Pool<DB>,
     pub(super) read_model_schemas: Arc<RwLock<TableSchemaRegistry>>,
-    pub(super) read_model_change_tx:
-        tokio::sync::broadcast::Sender<crate::read_model::ReadModelChange>,
-    /// When false, skips Postgres `pg_notify` (local broadcast still fires).
-    /// Opt-out via [`SqlxRepository::without_read_model_change_notify`]. Writers
-    /// that opt out silently break cross-process GraphQL subscriptions.
-    pub(super) notify_enabled: bool,
+    pub(super) changes: Arc<ChangeFeed>,
     pub(super) projection_change_retention: ProjectionChangeRetention,
     pub(super) causal_storage_identity: CausalStorageIdentity,
     pub(super) verified_registrations: VerifiedRegistrations,
@@ -27,8 +22,7 @@ impl<DB: sqlx::Database> Clone for SqlxRepository<DB> {
         Self {
             pool: self.pool.clone(),
             read_model_schemas: Arc::clone(&self.read_model_schemas),
-            read_model_change_tx: self.read_model_change_tx.clone(),
-            notify_enabled: self.notify_enabled,
+            changes: Arc::clone(&self.changes),
             projection_change_retention: self.projection_change_retention,
             causal_storage_identity: self.causal_storage_identity,
             verified_registrations: self.verified_registrations.clone(),
@@ -62,12 +56,10 @@ where
 {
     /// Create a repository from an existing migrated pool.
     pub fn new(pool: Pool<DB>) -> Self {
-        let (read_model_change_tx, _) = tokio::sync::broadcast::channel(256);
         Self {
             pool,
             read_model_schemas: Arc::new(RwLock::new(TableSchemaRegistry::new())),
-            read_model_change_tx,
-            notify_enabled: true,
+            changes: Arc::default(),
             projection_change_retention: ProjectionChangeRetention::default(),
             causal_storage_identity: CausalStorageIdentity::new(),
             verified_registrations: VerifiedRegistrations::default(),
@@ -78,26 +70,6 @@ where
     #[cfg_attr(not(feature = "graphql"), allow(dead_code))]
     pub(crate) fn causal_storage_identity(&self) -> CausalStorageIdentity {
         self.causal_storage_identity
-    }
-
-    /// Subscribe to read-model table changes (fires after successful write-plan commits).
-    ///
-    /// Lagging receivers observe [`tokio::sync::broadcast::error::RecvError::Lagged`]
-    /// and should treat that as all-dirty for subscription invalidation.
-    pub fn read_model_changes(
-        &self,
-    ) -> tokio::sync::broadcast::Receiver<crate::read_model::ReadModelChange> {
-        self.read_model_change_tx.subscribe()
-    }
-
-    /// Disable Postgres `pg_notify` emission on read-model commits (local broadcast
-    /// remains active). Default is ON.
-    ///
-    /// **Failure mode:** writer processes that opt out silently break
-    /// cross-process GraphQL subscriptions that rely on LISTEN/NOTIFY.
-    pub fn without_read_model_change_notify(mut self) -> Self {
-        self.notify_enabled = false;
-        self
     }
 
     /// Configure the maximum newest projection changes retained per partition.
@@ -112,41 +84,8 @@ where
         self
     }
 
-    pub fn publish_read_model_change(&self, change: crate::read_model::ReadModelChange) {
-        if change.is_empty() {
-            return;
-        }
-        // Zero receivers is a no-op (broadcast::send returns Err).
-        let _ = self.read_model_change_tx.send(change);
-    }
-
-    /// Commit `tx` and publish the `change` it made. Both run in a task of
-    /// their own: a caller that goes away while the database commits leaves
-    /// neither undone, and live reads hear of every row it wrote. The task
-    /// holds the transaction's connection, so closing the pool waits for it; a
-    /// runtime that shuts down drops it like any other task.
-    pub(crate) async fn commit_and_publish(
-        &self,
-        tx: Transaction<'static, DB>,
-        change: crate::read_model::ReadModelChange,
-    ) -> Result<(), sqlx::Error> {
-        let repository = self.clone();
-        let committed = async move {
-            tx.commit().await?;
-            repository.publish_read_model_change(change);
-            Ok(())
-        };
-        tokio::spawn(committed.in_current_span())
-            .await
-            .map_err(|stopped| sqlx::Error::Io(stopped.into()))?
-    }
-
     pub(crate) fn verified_registrations(&self) -> &VerifiedRegistrations {
         &self.verified_registrations
-    }
-
-    pub(crate) fn projection_notify_enabled(&self) -> bool {
-        self.notify_enabled
     }
 
     pub(crate) fn projection_change_retention(&self) -> ProjectionChangeRetention {

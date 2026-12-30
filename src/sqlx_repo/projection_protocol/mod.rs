@@ -65,8 +65,8 @@ mod writes;
 
 use helpers::*;
 use identity::*;
+pub(crate) use locks::reject_causal_table_writes_in_tx;
 use locks::*;
-pub(crate) use locks::{reject_causal_table_writes_in_tx, PROJECTION_CHANGE_NOTIFY_TABLE};
 pub(crate) use partitions::read_projection_partition_snapshot_in_executor;
 use partitions::*;
 use reads::*;
