@@ -1,0 +1,158 @@
+/** Shader validation on a device, including changes to the live graph. */
+import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import test from 'node:test';
+import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
+import { stages } from '../src/mobpit/render-quality.ts';
+import { evaluateRenderer } from './helpers/renderer-fixture.mjs';
+
+const output = process.env.MOBPIT_RENDER_REPORT;
+const options = { timeout: 420_000 };
+
+test('the rainy HDR pipeline changes live inputs, retires scratch textures and resumes temporal output', options, async () => {
+	const result = await evaluateRenderer(512, 288, async ({ seed, side, count, save }) => {
+		const { default: init, PitRenderer } = await import('/mobpit_renderer.js');
+		await init();
+		const canvas = document.querySelector('canvas');
+		const r = await PitRenderer.mount(canvas, true, 0, false, undefined, 'upscale', 2);
+		const { device } = canvas.getContext('webgpu').getConfiguration();
+		const errors = [];
+		device.addEventListener('uncapturederror', event => errors.push(event.error.message));
+		const dispose = GPUTexture.prototype.destroy;
+		const retired = [];
+		GPUTexture.prototype.destroy = function () {
+			if (['rgba16float', 'rg16float'].includes(this.format)) retired.push([this.width, this.height]);
+			return dispose.call(this);
+		};
+		try {
+			r.setReducedMotion(true);
+			r.setFocus(seed, 20, -60);
+			r.worldMode(0, false, false);
+			r.setFollow(20 * side, 1.2, -60 * side, 3000);
+			r.setCamera(5.1 - Math.PI / 2, Math.PI / 2 - .32, 9.5);
+			r.setDaylight(20.5, .25, 0, false);
+			r.setWeather(1);
+			r.setLightBudget(32);
+			for (let i = 0; i < 32; i++) {
+				r.render(1000 / 60);
+				await device.queue.onSubmittedWorkDone();
+			}
+			const read = async (stage, mask = 7) => {
+				r.inspectFilm(stage, mask);
+				r.render(0);
+				await device.queue.onSubmittedWorkDone();
+				const data = await r.readback();
+				const header = new DataView(data.buffer, data.byteOffset);
+				const width = header.getUint32(0, true), height = header.getUint32(4, true);
+				const pixels = data.subarray(8);
+				let min = 255, max = 0, sum = 0;
+				for (let i = 0; i < pixels.length; i += 4) {
+					const v = (pixels[i] + 2 * pixels[i + 1] + pixels[i + 2]) / 4;
+					sum += v;
+					min = Math.min(min, v);
+					max = Math.max(max, v);
+				}
+				let png;
+				if (save) {
+					const image = document.createElement('canvas');
+					image.width = width;
+					image.height = height;
+					const ctx = image.getContext('2d');
+					ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
+					png = image.toDataURL().split(',')[1];
+				}
+				return { stage, width, height, mean: sum / (width * height), range: max - min, png,
+					temporal: [...r.temporalStats()], film: [...r.filmStats()] };
+			};
+			const views = [await read(0)];
+			retired.length = 0;
+			for (let i = 1; i < count; i++) views.push(await read(i));
+			const retiredAtRaw = retired.slice();
+			const back = await read(0);
+			const bypass = await read(0, 0);
+			const levels = [];
+			for (const tier of [0, 1, 3, 2]) {
+				r.setQuality(tier);
+				r.setLightBudget(32);
+				levels.push(await read(0));
+			}
+			const first = await read(0);
+			r.setFramePixels(320 * 180);
+			const small = await read(0);
+			r.setFramePixels(512 * 288);
+			const restored = await read(0);
+			return { views, back, bypass, levels, first, small, restored, errors, retiredAtRaw };
+		} finally {
+			GPUTexture.prototype.destroy = dispose;
+			r.free();
+			device.destroy();
+		}
+	}, { seed: PIT_WORLD.defaultSeed, side: PIT_WORLD.roomSize, count: stages.length, save: !!output });
+	const { views, back, bypass, levels, first, small, restored, errors, retiredAtRaw } = result;
+	console.log('film stages', views.map(v => [stages[v.stage], v.mean.toFixed(1), v.range, v.film[13]]));
+	if (output) {
+		await mkdir(output, { recursive: true });
+		for (const v of views) {
+			await writeFile(join(output, 'film-' + stages[v.stage] + '.png'), Buffer.from(v.png, 'base64'));
+		}
+	}
+	assert.deepEqual(errors, []);
+	const initial = views[0];
+	assert.deepEqual(initial.temporal.slice(0, 5), [2, 384, 216, 512, 288]);
+	assert.equal(initial.film[13], 7);
+	assert.ok(initial.film[4] > initial.film[5] && initial.film[6] > 0);
+	assert.ok(initial.film[8] > 0 && initial.film[9] > 0 && initial.film[11] > 0);
+	for (const v of views) {
+		assert.deepEqual([v.width, v.height], [512, 288]);
+		assert.equal(v.film[12], v.stage);
+		assert.equal(v.temporal[5], initial.temporal[5], 'debug views are not history samples');
+		assert.ok(v.range > 0, stages[v.stage] + ' must have spatial variation');
+	}
+	assert.deepEqual(views.map(v => v.film[13]), [7, 0, 0, 1, 2, 4, 1, 0, 0, 0, 0]);
+	assert.equal(views.at(-1).film[6], 0, 'raw scene owns no pool targets');
+	assert.ok(retiredAtRaw.some(([w, h]) => w === 384 && h === 216), 'release scene-resolution scratch targets');
+	assert.equal(back.temporal[6], initial.temporal[6] + 1);
+	assert.equal(bypass.film[13], 0);
+	assert.ok(bypass.film[6] < initial.film[6]);
+	assert.deepEqual(levels.map(v => v.film[13]), [0, 5, 7, 7]);
+	assert.ok(levels[2].film[6] > levels[3].film[6]);
+	assert.ok(small.width < first.width && small.height < first.height);
+	assert.equal(restored.width, first.width);
+	assert.equal(restored.height, first.height);
+	assert.ok(restored.temporal[6] >= first.temporal[6] + 2);
+});
+
+test('an unsupported optional shader leaves a usable photographic WebGPU scene', options, async () => {
+	const result = await evaluateRenderer(320, 180, async seed => {
+		const { default: init, PitRenderer } = await import('/mobpit_renderer.js');
+		await init();
+		const canvas = document.querySelector('canvas');
+		// Exercise the real effect validation scope, not a mocked renderer.
+		const create = GPUDevice.prototype.createShaderModule;
+		let rejected = 0;
+		GPUDevice.prototype.createShaderModule = function (descriptor) {
+			if (descriptor.code.includes('fn leave_tile(')) {
+				rejected++;
+				descriptor = { ...descriptor, code: 'invalid shader for the optional reflection test' };
+			}
+			return create.call(this, descriptor);
+		};
+		let view;
+		try {
+			view = await PitRenderer.mount(canvas, true, 0, false, undefined, 'off', 2);
+			view.setFocus(seed, 2, -7);
+			view.setFollow(65.5, 2.56, -270.4, 2000);
+			view.render(16);
+			const pixels = await view.readback();
+			return { rejected, info: view.info(), stats: [...view.filmStats()], drawn: pixels.length };
+		} finally {
+			GPUDevice.prototype.createShaderModule = create;
+			view?.free();
+		}
+	}, PIT_WORLD.defaultSeed);
+	assert.equal(result.rejected, 1);
+	assert.match(result.info, /basic film/);
+	assert.ok(result.stats[7] > 0 && result.stats[13] === 0 && result.stats[14] === 1);
+	assert.equal(result.drawn, 8 + 320 * 180 * 4);
+});

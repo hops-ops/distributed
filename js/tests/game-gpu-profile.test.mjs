@@ -109,6 +109,7 @@ test('busy slots drop measurements without delaying gameplay or reordering frame
 	});
 	const { frame, profiler, maps, buffers } = setup(true);
 	for (let i = 0; i < 4; i++) assert.equal(frame(), 'presented');
+	assert.equal(profiler.canCapture(), false);
 	assert.equal(maps.length, 3);
 	assert.equal(profiler.snapshot().inFlight, 3);
 	maps[2].resolve();
@@ -119,9 +120,15 @@ test('busy slots drop measurements without delaying gameplay or reordering frame
 	assert.deepEqual(frames.map(f => [f.id, f.passMs]), [[1, 0.5], [3, 0.5]]);
 	assert.equal(dropped, 2);
 	assert.equal(inFlight, 0);
+	assert.equal(profiler.canCapture(), true);
+	frame();
+	maps[3].resolve();
+	await new Promise(setImmediate);
+	assert.equal(profiler.snapshot().frames.at(-1).id, 5);
 	frame();
 	profiler.dispose();
-	maps[3].resolve();
+	assert.equal(profiler.canCapture(), false);
+	maps[4].resolve();
 	await new Promise(setImmediate);
 	assert.deepEqual(profiler.snapshot().frames, []);
 	assert.ok(buffers.every(b => b.gone));

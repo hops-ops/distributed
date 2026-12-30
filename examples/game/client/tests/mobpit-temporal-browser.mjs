@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
-import { evaluateRenderer } from './helpers/temporal-browser.mjs';
+import { evaluateRenderer } from './helpers/renderer-fixture.mjs';
 
 test('temporal resolution follows presented poses through corrections, cuts and a room handoff',
 	{ timeout: 360_000 }, async () => {

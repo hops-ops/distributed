@@ -1,0 +1,116 @@
+/** Round trip a real predicted game view through the offline player. */
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import test from 'node:test';
+import { recordingFromJson } from '../src/mobpit/render-recording.ts';
+import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+
+const output = process.env.MOBPIT_RENDER_REPORT;
+const software = process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1';
+
+async function download(page, label) {
+	const [transfer] = await Promise.all([
+		page.waitForEvent('download'), page.getByRole('button', { name: label }).click()
+	]);
+	const chunks = [];
+	for await (const chunk of await transfer.createReadStream()) chunks.push(chunk);
+	return Buffer.concat(chunks);
+}
+
+async function ready(page, position) {
+	await page.waitForFunction(position => {
+		const status = document.getElementById('status');
+		return (status.hidden && !document.getElementById('restart').disabled &&
+			document.getElementById('play').textContent === 'Play' &&
+			document.querySelector('progress').value === position) ||
+			(!status.hidden && !status.textContent.startsWith('Preparing'));
+	}, position);
+	const status = page.locator('#status');
+	assert.equal(await status.isHidden(), true, await status.textContent());
+}
+
+test('a live meadow capture replays locally, steps, switches output and saves retained pixels',
+	{ timeout: 720_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		if (output) await mkdir(output, { recursive: true });
+		const { page, errors } = await openPit(h, 'webgpu', 'ReplayViewer', 'pit.2.-7',
+			{ world: 'habitats', grass: 'lush', camera: 'close', profile: 'gpu', record: '1' },
+			p => p.setDefaultTimeout(210_000),
+			{ viewport: { width: 1024, height: 640 }, deviceScaleFactor: software ? 0.25 : 1 });
+		await page.waitForFunction(() => {
+			const api = window.mobpit;
+			const stats = api.graphics();
+			return stats?.capture?.reason || (api.pit.arrival.snapshot()?.status === 'playable' &&
+				stats.capture.frames > 3 && stats.costs.samples > 0 && api.renderer.grassStats()[4] > 0);
+		});
+		const result = await page.evaluate(() => {
+			const api = window.mobpit;
+			const { capture, costs, film, visibility, resources } = api.graphics();
+			return { capture, draws: costs.draws, bytes: resources?.uploadedBytes,
+				film: [...film], visibility: [...visibility], grass: [...api.renderer.grassStats()],
+				info: api.renderer.info(), status: api.pit.arrival.snapshot()?.status };
+		});
+		console.log('meadow capture', result);
+		assert.equal(result.capture.reason, undefined);
+		assert.equal(result.status, 'playable');
+		assert.match(result.info, /three-rs-wasm.*WebGPU/i);
+		assert.ok(result.draws > 0 && result.bytes > 0 && result.grass[4] > 0);
+		assert.ok(result.film[7] > 0 && result.visibility[1] > 0);
+		if (output) {
+			await page.locator('.render-inspector summary').click();
+			await page.screenshot({ path: join(output, 'live-meadow.png') });
+			await page.locator('.render-inspector summary').click();
+		}
+		const data = await download(page, 'Export view');
+		const take = recordingFromJson(data.toString());
+		assert.ok(take.frames.length >= result.capture.frames && take.avatars !== undefined);
+		const names = new Set(take.frames.flatMap(frame => frame.commands.map(command => command[0])));
+		for (const name of ['setFocus', 'setFollow', 'setGrass', 'sync']) assert.ok(names.has(name), name);
+		assert.doesNotMatch(data.toString(), /"(?:(?:access|refresh)[_-]?)?token"|"ticket"|"authorization"|bearer /i);
+		await page.close();
+
+		// A new browser context has no page state, cookies or local credentials.
+		const player = await h.browser.newPage({ viewport: { width: 1280, height: 820 } });
+		player.setDefaultTimeout(210_000);
+		player.on('pageerror', error => errors.push(error.message));
+		player.on('request', request => {
+			const path = new URL(request.url()).pathname;
+			if (/^\/(?:api|zones|auth|account|graphql)(?:\/|$)/.test(path)) errors.push(path);
+		});
+		player.on('websocket', socket => {
+			if (!socket.url().includes('?token=')) errors.push(new URL(socket.url()).pathname);
+		});
+		await player.goto(h.url + '/mobpit/replay/?scene=doorway&paused');
+		await ready(player, 1);
+		await player.locator('#file').setInputFiles({ name: 'play.view.json', mimeType: 'application/json', buffer: data });
+		await ready(player, 1);
+		assert.equal(await player.locator('#scene').inputValue(), '');
+		await player.locator('#step').click();
+		await ready(player, 2);
+		await player.locator('#play').click();
+		await ready(player, take.frames.length);
+		const png = await download(player, 'Save frame as PNG');
+		assert.equal(png.subarray(1, 4).toString(), 'PNG');
+		const size = await player.evaluate(() => {
+			const canvas = document.querySelector('canvas');
+			return [canvas.width, canvas.height];
+		});
+		assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], size);
+		if (output) await player.screenshot({ path: join(output, 'replay-meadow.png') });
+
+		// A paused inspection starts with clean history and holds the same frame.
+		await player.locator('#inspect').selectOption('normals');
+		await ready(player, take.frames.length);
+		const inspected = await player.evaluate(() => window.replay.graphics().film);
+		assert.equal(inspected[12], 2);
+		assert.equal(inspected[13], 0);
+		await player.setViewportSize({ width: 385, height: 780 });
+		assert.ok(await player.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+		if (output) await player.screenshot({ path: join(output, 'replay-narrow.png'), fullPage: true });
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});

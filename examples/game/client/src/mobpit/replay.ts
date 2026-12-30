@@ -4,7 +4,7 @@ import { avatarLoader, type AvatarBindings } from './avatars.ts';
 import { rendererScript, rendererWasm, type RendererBindings } from './renderer-assets.ts';
 import { passCosts, saveFile, type InstrumentedView } from './render-inspector.ts';
 import { maxRecordingBytes, playFrame, recordingFromJson, type RenderRecording } from './render-recording.ts';
-import { applyStyle, initialTier, renderStyle } from './render-quality.ts';
+import { applyStyle, initialTier, renderStyle, stages } from './render-quality.ts';
 import { scenes, referenceRecording } from './replay-scenes.ts';
 
 interface View extends InstrumentedView {
@@ -26,12 +26,16 @@ const canvas = el<HTMLCanvasElement>('stage');
 const status = el('status');
 const scene = el<HTMLSelectElement>('scene');
 const file = el<HTMLInputElement>('file');
+const quality = el<HTMLSelectElement>('quality');
+const temporal = el<HTMLSelectElement>('temporal');
+const inspect = el<HTMLSelectElement>('inspect');
 const restart = el<HTMLButtonElement>('restart');
 const step = el<HTMLButtonElement>('step');
 const toggle = el<HTMLButtonElement>('play');
 const save = el<HTMLButtonElement>('save');
 const progress = document.querySelector('progress')!;
 const params = new URLSearchParams(location.search);
+const benchmark = params.get('benchmark') === '1';
 let view: View | undefined;
 let device: GPUDevice | undefined;
 let profiler: GpuPassProfiler | undefined;
@@ -42,6 +46,8 @@ let playing = false;
 let raf = 0;
 let started = 0;
 let elapsed = 0;
+let stopAt = 0;
+let pinQuality = false;
 
 function show(text = '') {
 	status.textContent = text;
@@ -62,10 +68,12 @@ function controls() {
 	toggle.disabled = busy || end || !view;
 	restart.disabled = busy || !recording;
 	scene.disabled = file.disabled = busy;
+	quality.disabled = temporal.disabled = inspect.disabled = busy || !recording;
 	save.disabled = busy || !index || !view;
 }
 function pause() {
 	playing = false;
+	stopAt = 0;
 	cancelAnimationFrame(raf);
 	controls();
 }
@@ -73,7 +81,8 @@ function release() {
 	pause();
 	profiler?.dispose();
 	profiler = undefined;
-	view?.free();
+	// Free drops the RAII guards for canvas listeners as well.
+	try { view?.free(); } catch { /* the device may already be lost */ }
 	view = undefined;
 	canvas.getContext('webgpu')?.unconfigure();
 	device?.destroy();
@@ -90,7 +99,8 @@ function fail(error: unknown) {
 
 function report() {
 	const profile = profiler?.snapshot();
-	const costs = passCosts(profile?.frames ?? []);
+	const frames = profile?.frames ?? [];
+	const costs = passCosts(benchmark ? frames.filter(f => f.id > 60) : frames);
 	el('draws').textContent = costs.draws.toLocaleString();
 	el('tris').textContent = costs.directTriangles.toLocaleString();
 	el('time').textContent = costs.ms === undefined ? 'Unavailable' : costs.ms.toFixed(2) + ' ms';
@@ -131,13 +141,13 @@ function present() {
 
 function drawFrame() {
 	const frame = recording.frames[index];
-	const draw = () => playFrame(view!, frame);
+	const draw = () => playFrame(view!, frame, pinQuality);
 	if (profiler) profiler.capture(draw);
 	else draw();
 	elapsed += frame.ms;
 	progress.value = ++index;
 	el('position').textContent = index + ' / ' + recording.frames.length;
-	if (index === recording.frames.length) pause();
+	if (index === recording.frames.length || index === stopAt) pause();
 	if (!playing || index % 15 === 0) report();
 	if (!playing) {
 		const current = device;
@@ -152,7 +162,7 @@ function tick(now: number) {
 	try {
 		// Never skip a state transition. A slow machine can inspect the
 		// same frame numbers, even when it plays a take below real time.
-		if (now - started >= elapsed) present();
+		if (now - started >= elapsed && (!benchmark || !profiler || profiler.canCapture())) present();
 		if (playing && !busy) raf = requestAnimationFrame(tick);
 	} catch (error) { fail(error); }
 }
@@ -173,10 +183,12 @@ const lifetime = new AbortController();
 window.addEventListener('pagehide', () => lifetime.abort(), { once: true });
 let install: ReturnType<typeof avatarLoader> | undefined;
 
-async function load(input?: RenderRecording | File) {
+async function load(input?: RenderRecording | File, hold = params.has('paused') ? 1 : 0) {
 	busy = true;
 	release();
 	index = elapsed = 0;
+	progress.value = 0;
+	el('position').textContent = '0 / 0';
 	controls();
 	show('Preparing scene…');
 	try {
@@ -184,7 +196,7 @@ async function load(input?: RenderRecording | File) {
 		if (input instanceof File) {
 			if (input.size > maxRecordingBytes) throw new Error('Recording exceeds 64 MiB');
 			recording = recordingFromJson(await input.text());
-			scene.selectedIndex = -1;
+			scene.value = '';
 		} else {
 			recording = input ?? referenceRecording(scene.value as keyof typeof scenes, module.terrainSamples);
 		}
@@ -196,6 +208,14 @@ async function load(input?: RenderRecording | File) {
 		progress.max = recording.frames.length;
 		progress.value = 0;
 		const style = renderStyle(params, recording.style);
+		const film = recording.habitats && style.quality !== 'legacy';
+		inspect.querySelector('optgroup')!.disabled = !film;
+		if (!film) style.inspect = 0;
+		quality.value = params.get('quality') === 'auto' ? '' : params.get('quality') ?? '';
+		quality.options[0].textContent = recording.style ? 'As captured' : 'Default (high)';
+		pinQuality = quality.value !== '';
+		temporal.value = style.temporal;
+		inspect.value = style.motion ? 'motion' : stages[style.inspect];
 		const open = () => module.PitRenderer.mount(canvas, recording.habitats, recording.practice, recording.airfield,
 			undefined, style.temporal, initialTier(style));
 		const profile = params.get('profile') !== 'off';
@@ -210,7 +230,7 @@ async function load(input?: RenderRecording | File) {
 		const owned = device;
 		void device.lost.then(loss => { if (owned === device) fail('Device lost. ' + loss.message); });
 		if (profile) {
-			profiler = profileGpuPasses(canvas);
+			profiler = profileGpuPasses(canvas, benchmark ? recording.frames.length : undefined);
 			if (profiler) view.setPassListener?.(profiler.stage);
 		}
 		if (recording.avatars !== undefined) {
@@ -219,7 +239,8 @@ async function load(input?: RenderRecording | File) {
 		}
 		show();
 		busy = false;
-		if (params.has('paused')) { present(); controls(); }
+		stopAt = Math.min(hold, recording.frames.length);
+		if (stopAt === 1) { present(); controls(); }
 		else play();
 	} catch (error) { fail(error); }
 }
@@ -227,13 +248,40 @@ async function load(input?: RenderRecording | File) {
 toggle.onclick = () => playing ? pause() : play();
 step.onclick = () => { try { present(); } catch (error) { fail(error); } };
 restart.onclick = () => void load(recording);
-scene.onchange = () => void load();
+function updateUrl() {
+	const url = new URL(location.href);
+	url.search = params.toString();
+	history.replaceState(null, '', url);
+}
+
+scene.onchange = () => {
+	params.set('scene', scene.value);
+	updateUrl();
+	void load();
+};
+quality.onchange = temporal.onchange = inspect.onchange = event => {
+	// Rebuild from frame zero so previous poses, probes and exposure agree
+	// with the selected mode. A paused comparison stops on the same frame.
+	if (quality.value) params.set('quality', quality.value);
+	else params.delete('quality');
+	if (event.target === temporal && temporal.value === 'off' && inspect.value === 'motion') {
+		inspect.value = 'final';
+	}
+	if (quality.value === 'legacy' && inspect.value !== 'motion') inspect.value = 'final';
+	if (inspect.value === 'motion' && temporal.value === 'off') temporal.value = 'native';
+	params.set('temporal', temporal.value);
+	params.delete('motion');
+	params.set('inspect', inspect.value);
+	updateUrl();
+	void load(recording, playing ? 0 : index || 1);
+};
 file.onchange = () => {
 	const take = file.files?.[0];
 	if (take) void load(take);
 	file.value = '';
 };
 save.onclick = async () => {
+	busy = true;
 	pause();
 	try {
 		const frame = index;
@@ -248,6 +296,7 @@ save.onclick = async () => {
 		ctx.putImageData(image, 0, 0);
 		output.toBlob(blob => { if (blob) saveFile(blob, 'frame-' + frame + '.png'); });
 	} catch (error) { show(String(error)); }
+	finally { busy = false; controls(); }
 };
 Object.assign(window, { replay: {
 	graphics: () => ({

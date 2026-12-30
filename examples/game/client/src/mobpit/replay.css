@@ -10,6 +10,9 @@ h1 { gap: 16px; margin: 0; font-size: clamp(17px, 2vw, 24px); font-weight: 600; 
 svg { color: var(--accent); }
 main { display: grid; grid-template-columns: minmax(0, 1fr) 268px; flex: 1; gap: 32px; padding: 28px 0; }
 section { min-width: 0; display: flex; flex-direction: column; }
+#settings { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-bottom: 16px; }
+#settings label { display: flex; gap: 10px; align-items: center; color: var(--ash); font-size: 13px; }
+#settings select { color: var(--paper); padding: 6px 10px; }
 #monitor {
 	position: relative; min-height: 350px; flex: 1; overflow: hidden; background-color: #090d0c;
 	background-image: radial-gradient(#303432 1px, transparent 1px); background-size: 18px 18px;
@@ -41,7 +44,7 @@ dl { display: grid; grid-template-columns: 1fr auto; row-gap: 8px; align-items: 
 dt, footer { color: var(--ash); }
 dd { text-align: right; margin: 0; }
 #passes { flex: 1; min-height: 240px; font-size: 11px; }
-#passes div { padding: 6px; margin-bottom: 4px; background: linear-gradient(to right, #2a4b40 var(--width), #202a26 var(--width)); display: flex; justify-content: space-between; gap: 6px; }
+#passes div { padding: 5px 6px; margin-bottom: 4px; background: linear-gradient(to right, #2a4b40 var(--width), #202a26 var(--width)); display: flex; justify-content: space-between; gap: 6px; }
 #passes span { color: #9fead3; white-space: nowrap; }
 #save { margin-top: 18px; }
 footer { border-top: 1px solid var(--edge); padding: 18px 0; font-size: 12px; }
@@ -56,4 +59,20 @@ em, code { font-style: normal; color: var(--paper); }
 	progress { margin: 0; }
 	#passes { min-height: auto; }
 	footer span { display: block; margin-bottom: 10px; }
+}
+@media (max-width: 1150px) {
+	#settings { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 6px; }
+	#settings label { display: grid; grid-template-columns: minmax(0,1fr); gap: 4px; }
+	#settings select { font-size: 12px; padding: 7px 2px; }
+}
+@media (max-width: 460px) {
+	header { gap: 8px; }
+	h1 { gap: 8px; font-size: 16px; }
+	header .button { text-align: center; font-size: 12px; padding: 7px 5px; }
+	main { padding-top: 14px; }
+	#settings label:last-child { grid-column: 1 / -1; }
+	#settings { grid-template-columns: 1fr 1fr; }
+	#settings select { padding: 6px; }
+	progress { flex-basis: 100%; order: 1; }
+	output { margin-left: auto; }
 }

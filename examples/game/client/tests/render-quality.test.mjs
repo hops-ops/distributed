@@ -9,7 +9,8 @@ test('style is portable across live, replay and device restore', () => {
 	assert.deepEqual(renderStyle(new URLSearchParams(), style), style);
 	const motion = renderStyle(new URLSearchParams('inspect=motion&quality=ultra'), style);
 	assert.equal(motion.motion, true);
-	assert.equal(motion.temporal, 'native');
+	assert.equal(motion.temporal, 'upscale');
+	assert.equal(renderStyle(new URLSearchParams('inspect=motion&temporal=off')).temporal, 'native');
 	assert.equal(initialTier(motion), 3);
 	assert.equal(initialTier(renderStyle(new URLSearchParams('quality=legacy'))), undefined);
 	assert.throws(() => renderStyle(new URLSearchParams('inspect=anything')));

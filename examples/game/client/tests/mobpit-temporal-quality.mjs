@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { PIT_WORLD } from '../src/generated/mobpit/constants.ts';
 import { scenes } from '../src/mobpit/replay-scenes.ts';
-import { evaluateRenderer } from './helpers/temporal-browser.mjs';
+import { evaluateRenderer } from './helpers/renderer-fixture.mjs';
 
 const modes = ['off', 'native', 'upscale'];
 const selected = process.argv.slice(2);

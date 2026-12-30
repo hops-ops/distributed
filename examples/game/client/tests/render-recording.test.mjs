@@ -59,8 +59,23 @@ test('reference views use fixed clocks and can be round-tripped as recordings', 
 	}
 });
 
+test('pinning a tier preserves the pixel budget and the camera while skipping recorded changes', () => {
+	const events = [];
+	const view = {
+		setFramePixels: n => events.push(['pixels', n]),
+		setFrameBudgets: () => assert.fail('reapplied the recorded quality'),
+		setDetailShadows: () => assert.fail('overrode the fixed shadows'),
+		restoreCamera: () => events.push('camera'),
+		render: ms => events.push(['render', ms])
+	};
+	playFrame(view, { ms: 17, camera: [0, 0, 6, 0, 0, 0, 1, 0], commands: [
+		['setFramePixels', 480000], ['setFrameBudgets', 0, 1, 0, 0], ['setDetailShadows', false]
+	]}, true);
+	assert.deepEqual(events, [['pixels', 480000], 'camera', ['render', 17]]);
+});
+
 test('reject malformed inputs, unbounded frames and commands outside the presentation API', () => {
-	for (const command of [['__proto__'], ['constructor'], ['free'], ['setSky', 'wrong'], ['observeEarth', 0, 1, 2, '!']]) {
+	for (const command of [['__proto__'], ['constructor'], ['free'], ['setSky', 'wrong'], ['observeEarth', 0, 1, 2, '!'], ['observeEarth', 0, 1, 2, '=Q==']]) {
 		const take = referenceRecording('market', () => new Float32Array([0]));
 		take.frames[0].commands.push(command);
 		assert.throws(() => recordingFromJson(JSON.stringify(take)), /command|arguments/);

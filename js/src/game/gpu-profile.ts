@@ -19,6 +19,7 @@ export interface GpuPassSample {
 }
 
 export interface GpuFrameSample {
+	/** Submission sequence, including skipped measurements. */
 	id: number;
 	passes: GpuPassSample[];
 	/** Union of measured pass intervals. Parallel work is counted once. */
@@ -34,6 +35,9 @@ export interface GpuPassProfiler {
 	capture<T>(draw: () => T): T;
 	/** Group passes that have generic names, e.g. a chain of fullscreen effects. */
 	stage(name: string): void;
+	/** True when a measurement can start. Only offline players should
+	 * defer a draw for profiling. A live capture drops busy samples. */
+	canCapture(): boolean;
 	snapshot(): {
 		timestamps: boolean;
 		dropped: number;
@@ -179,13 +183,15 @@ function observeRender(pass: GPURenderPassEncoder, sample: GpuPassSample) {
 /** Attach after canvas configuration. Keep a separate profiler per device.
  * Passes with an existing timestamp owner or more than 256 passes make the
  * whole sample incomplete, so it cannot masquerade as an unusually fast frame.
+ * History retains 120 submissions by default, up to 600 for offline studies.
  */
-export function profileGpuPasses(canvas: HTMLCanvasElement): GpuPassProfiler | undefined {
+export function profileGpuPasses(canvas: HTMLCanvasElement, historySize = HISTORY): GpuPassProfiler | undefined {
 	const device = canvas.getContext('webgpu')?.getConfiguration()?.device;
 	if (!device || !Object.isExtensible(device)) return;
 	const timestamps = device.features.has('timestamp-query');
 	const slots = timestamps ? Array.from({ length: 3 }, () => makeSlot(device)) : [];
 	const resources = trackResources(device);
+	const limit = Number.isFinite(historySize) ? Math.min(600, Math.max(1, Math.floor(historySize))) : HISTORY;
 	const history: GpuFrameSample[] = [];
 	let dropped = 0, serial = 0, disposed = false, active = false;
 	let stage = '';
@@ -196,17 +202,20 @@ export function profileGpuPasses(canvas: HTMLCanvasElement): GpuPassProfiler | u
 		let at = history.length;
 		while (at && history[at - 1].id > frame.id) at--;
 		history.splice(at, 0, frame);
-		if (history.length > HISTORY) history.shift();
+		if (history.length > limit) history.shift();
 	}
 
 	return {
 		stage(name) { stage = name; },
+		canCapture() { return !disposed && !active && (!timestamps || slots.some(s => !s.busy)); },
 		capture(draw) {
 			if (active || disposed) return draw();
 			const slot = slots.find(s => !s.busy);
 			if (timestamps && !slot) {
 				dropped++;
-				return draw();
+				const result = draw();
+				serial++;
+				return result;
 			}
 			const passes: GpuPassSample[] = [];
 			let complete = true;
@@ -268,9 +277,10 @@ export function profileGpuPasses(canvas: HTMLCanvasElement): GpuPassProfiler | u
 				if (previous) Object.defineProperty(device, 'createCommandEncoder', previous);
 				else Reflect.deleteProperty(device, 'createCommandEncoder');
 			}
+			const id = ++serial;
 			if (!complete) dropped++;
 			else if (passes.length && !disposed) {
-				const frame: GpuFrameSample = { id: ++serial, passes };
+				const frame: GpuFrameSample = { id, passes };
 				if (resources) {
 					frame.uploadedBytes = resources.stats.uploadedBytes - bytes;
 					frame.compileCallMs = resources.stats.compileCallMs - creation;

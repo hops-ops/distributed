@@ -16,6 +16,11 @@ const output = process.env.MOBPIT_RENDER_REPORT;
 const baseline = process.env.MOBPIT_BASE_RENDERER;
 const candidate = process.env.MOBPIT_RENDERER;
 const builds = baseline ? ['before', 'after'] : ['after'];
+// Alternate order to avoid systematically warming the GPU for one build.
+const rounds = Number(process.env.MOBPIT_RENDER_ROUNDS ?? 1);
+assert.ok(Number.isSafeInteger(rounds) && rounds >= 1 && rounds <= 30);
+const schedule = Array.from({ length: rounds }, (_, i) =>
+	(i % 2 ? [...builds].reverse() : builds).map(build => ({ build, round: i + 1 }))).flat();
 const selected = process.argv.slice(2);
 const names = selected.length ? selected : Object.keys(scenes);
 for (const name of names) assert.ok(Object.hasOwn(scenes, name), name);
@@ -31,7 +36,7 @@ try {
 		args: webGpuArgs(process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1')
 	});
 	for (const name of names) {
-		for (const build of builds) {
+		for (const { build, round } of schedule) {
 			const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 			page.setDefaultTimeout(120_000);
 			const errors = [];
@@ -85,6 +90,7 @@ if (!PitRenderer.prototype.restoreCamera) {
 			});
 			const query = new URLSearchParams(process.env.MOBPIT_RENDER_QUERY);
 			query.set('scene', name);
+			query.set('benchmark', '1');
 			const url = new URL('mobpit/replay/?' + query, vite.resolvedUrls.local[0]);
 			await page.goto(url.href, { waitUntil: 'domcontentloaded' });
 			await page.waitForFunction(() => {
@@ -102,6 +108,7 @@ if (!PitRenderer.prototype.restoreCamera) {
 				await device.queue.onSubmittedWorkDone();
 				const { vendor, architecture, isFallbackAdapter } = device.adapterInfo;
 				const { frames, ...graphics } = window.replay.graphics();
+				const scored = (frames ?? []).filter(f => f.id > 60);
 				const rows = window.draws.slice(60);
 				const sorted = a => a.sort((a,b) => a - b);
 				const describe = a => {
@@ -111,8 +118,10 @@ if (!PitRenderer.prototype.restoreCamera) {
 				return {
 					vendor, architecture, isFallbackAdapter, width: canvas.width, height: canvas.height,
 					frames: window.draws.length, graphics,
-					measured: frames?.length,
-					gpuPassMs: describe((frames ?? []).flatMap(f => f.passMs ?? [])),
+					measured: scored.length,
+					gpuPassMs: describe(scored.flatMap(f => f.passMs ?? [])),
+					gpuMovingMs: describe(scored.filter(f => f.id <= 210).flatMap(f => f.passMs ?? [])),
+					gpuHoldMs: describe(scored.filter(f => f.id > 210).flatMap(f => f.passMs ?? [])),
 					sample: frames?.at(-1)?.passes.map(p => [p.name, p.ms, p.coveredMs]),
 					intervalMs: describe(rows.slice(1).map((r,i) => r.at - rows[i].at)),
 					cpuMs: describe(rows.map(r => r.cpu)),
@@ -120,12 +129,18 @@ if (!PitRenderer.prototype.restoreCamera) {
 					passes: [...document.querySelectorAll('#passes div')].map(row => [row.firstChild.textContent, row.lastChild.textContent])
 				};
 			});
-			assert.ok(stats.frames >= 239 && stats.width > 0 && stats.height > 0);
+			assert.ok(stats.frames === 240 && stats.width > 0 && stats.height > 0);
+			if (stats.graphics.timestamps) {
+				// Setup can exceed 256 passes during streaming. Require every
+				// scored frame, including the expensive ones, in both builds.
+				assert.equal(stats.measured, 180,
+					name + ' ' + build + ' missing scored GPU samples (' + stats.graphics.dropped + ' dropped total)');
+			}
 			if (process.env.MOBPIT_WEBGPU_SWIFTSHADER !== '1') assert.ok(!stats.isFallbackAdapter, 'hardware WebGPU required');
-			const report = { name, build, settings: Object.fromEntries(query), ...stats };
+			const report = { name, build, round, settings: Object.fromEntries(query), ...stats };
 			console.log(JSON.stringify({ ...report, sample: undefined }));
 			if (output) {
-				const prefix = resolve(output, name + '-' + build);
+				const prefix = resolve(output, name + '-' + build + (rounds > 1 ? '-' + round : ''));
 				await writeFile(prefix + '.json', JSON.stringify(report, null, 2));
 				if (process.env.MOBPIT_RENDER_VIEWER === '1') await page.screenshot({ path: prefix + '-viewer.png' });
 				const download = page.waitForEvent('download');

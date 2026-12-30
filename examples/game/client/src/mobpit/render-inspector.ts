@@ -100,6 +100,7 @@ export function inspectRenderer(view: InstrumentedView, canvas: HTMLCanvasElemen
 				text.push(slowCalls + ' creation calls >2 ms · ' + longestCallMs.toFixed(1) + ' ms max');
 			}
 			if (film?.length) {
+				if (film[14]) text.push('Light transport unavailable · using basic film');
 				text.push('Geometry · lights · shadows · film\n' + Array.from(film.slice(0, 4), v => tierNames[v]).join(' · '));
 				if (film[7]) text.push(film[7] + ' stages · ' + film[5] + '/' + film[4] + ' scratch targets · ' +
 					(film[6] / 1048576).toFixed(1) + ' MiB');

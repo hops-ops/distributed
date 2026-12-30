@@ -77,7 +77,8 @@ function valid(type: string, arg: unknown) {
 		case 'n': return finite(arg);
 		case 'b': return typeof arg === 'boolean';
 		case 's': return typeof arg === 'string';
-		case 'u': return typeof arg === 'string' && arg.length % 4 === 0 && !/[^A-Za-z0-9+/=]/.test(arg);
+		case 'u': return typeof arg === 'string' && arg.length % 4 === 0 &&
+			!/[^A-Za-z0-9+/=]|=[^=]|={3}/.test(arg);
 		case 'f': return Array.isArray(arg) && arg.length < 1024 && arg.every(finite);
 		default: return false;
 	}
@@ -108,6 +109,7 @@ export function recordingFromJson(text: string): RenderRecording {
 	for (const frame of input.frames) {
 		if (!finite(frame?.ms) || frame.ms < 0 || frame.ms > 1000 || typeof frame.version !== 'string' ||
 			!Array.isArray(frame.camera) || frame.camera.length !== 8 || !frame.camera.every(finite) ||
+			frame.camera[2] < 0 || frame.camera[2] > 60 ||
 			!Array.isArray(frame.commands) || frame.commands.length > maxCommands) throw new Error('Invalid frame');
 		for (const command of frame.commands) schema(command);
 	}
@@ -187,9 +189,12 @@ export function captureView(view: CameraSource, options: CaptureOptions, canvas:
 	};
 }
 
-export function playFrame(view: { restoreCamera(values: Float64Array): void; render(ms: number): void }, frame: RenderFrame) {
+export function playFrame(view: { restoreCamera(values: Float64Array): void; render(ms: number): void }, frame: RenderFrame, pinQuality = false) {
 	for (const command of frame.commands) {
 		const signature = schema(command);
+		// An explicit tier is an experiment. Keep the trajectory, world
+		// changes and input pixel count, bypass captured budget decisions.
+		if (pinQuality && ['setFrameBudgets', 'setQuality', 'setGeometryBudget', 'setLightBudget', 'setDetailShadows'].includes(command[0])) continue;
 		const args = command.slice(1).map((arg, i) => {
 			if (signature[i] === 'f') return new Float32Array(arg as number[]);
 			if (signature[i] === 'u') return Uint8Array.from(atob(arg as string), c => c.charCodeAt(0));

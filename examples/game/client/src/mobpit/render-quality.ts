@@ -1,7 +1,7 @@
 import type { GpuFrameSample, GpuPassProfiler } from '@hops-ops/distributed/game';
 
 export const tierNames = ['low', 'medium', 'high', 'ultra'] as const;
-const stages = ['final', 'depth', 'normals', 'indirect', 'reflection', 'air', 'probes',
+export const stages = ['final', 'depth', 'normals', 'indirect', 'reflection', 'air', 'probes',
 	'obscurance', 'bloom', 'exposure', 'radiance'] as const;
 const temporalModes = ['off', 'native', 'upscale'] as const;
 
@@ -25,7 +25,10 @@ export function renderStyle(query: URLSearchParams, base?: RenderStyle): RenderS
 	const stage = query.get('inspect');
 	const motion = stage === 'motion' || query.get('motion') === '1' ||
 		(!stage && !query.has('motion') && !!base?.motion);
-	const temporal = query.get('temporal') ?? (motion ? 'native' : base?.temporal ?? 'off');
+	const requested = query.get('temporal') ?? base?.temporal ?? 'off';
+	// A motion image needs the velocity attachment. Retain the upscaler
+	// when switching to motion inspection on a captured upscaled view.
+	const temporal = motion && requested === 'off' ? 'native' : requested;
 	let effects = base?.effects ?? 7;
 	for (const [key, bit] of [['indirect', 1], ['reflections', 2], ['volumetrics', 4]] as const) {
 		if (query.has(key)) effects = query.get(key) === '0' ? effects & ~bit : effects | bit;
