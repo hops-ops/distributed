@@ -10,7 +10,7 @@ use super::{
 };
 use crate::masonry::{
     goods::{BLIND, LINEN},
-    material::{GILT, LIT},
+    material::{GILT, LIT, PAINTED},
     Frame, DRUM,
 };
 
@@ -561,8 +561,9 @@ impl Works {
         ] {
             let neck = foot + 180;
             self.round([x, y], 90, [foot, neck], Glass, &GLOBE).paint = LIT;
-            self.round([x, y], 45, [neck, neck + 25], Iron, &DRUM);
-            self.round([x, y], 10, [neck + 25, top], Iron, &DRUM);
+            for (half, up) in [(45, [neck, neck + 25]), (10, [neck + 25, top])] {
+                self.round([x, y], half, up, Iron, &DRUM).paint = PAINTED;
+            }
         }
     }
 

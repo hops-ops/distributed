@@ -4,7 +4,7 @@
 //! pulled to where matter is left, so that no cube is seen.
 use super::{cell_key, unit, Skin};
 use distributed_game_world::masonry::{
-    turned, Cells, Form, Frame, Material, Piece, Plan, Seat, AROUND, BARK, FLUTE, UP, V3,
+    turned, Cells, Form, Frame, Material, Piece, Plan, Seat, AROUND, BARK, FLUTE, LATHED, UP, V3,
 };
 use game_sim::grid::hash32;
 use std::{collections::HashMap, f32::consts::FRAC_PI_4};
@@ -35,6 +35,8 @@ const FRAY: f32 = 0.34;
 const SPLINTER: f32 = 0.9;
 /// The most that a wall between two rooms is wide between its boards (mm).
 const STUD: i16 = 160;
+/// Half of a joint between two sheets of plaster (m).
+const JOINT: f32 = 2e-3;
 /// Flat strips that stand for a quarter of a circle at most, and for one flute.
 const SIDES: u8 = 16;
 const HOLLOW: u8 = 4;
@@ -329,7 +331,7 @@ impl<'a> Dress<'a> {
     /// The surface of a side at a part of one of its runs.
     fn surface(&self, axis: usize, side: u8, run: &Run, t: f32, up: f32) -> V3 {
         let at = self.voxels(axis, side, Run::lerp(run.ends, t), up);
-        let (mut p, deep) = (self.seat.point(at), run.deep(t));
+        let (mut p, deep) = (self.coat(at), run.deep(t));
         if let Form::Round { .. } = self.seat.form {
             for (p, middle) in p.iter_mut().zip(self.middle).take(2) {
                 *p += (middle - *p) * deep;
@@ -376,8 +378,21 @@ impl<'a> Dress<'a> {
         let side = (0..2).find_map(|k| Some((k, self.rim(at, k)?)));
         match side {
             Some((axis, side)) => self.flat(axis, side, self.along(axis, at[1 - axis]), at[2]),
-            None => self.seat.point(at),
+            None => self.coat(at),
         }
+    }
+
+    /// A place on it. Old plaster is one coat over all of a wall, and nobody sees
+    /// how it was parted: each part of it reaches to the middle of the joint.
+    fn coat(&self, at: V3) -> V3 {
+        let mut p = self.seat.point(at);
+        if (self.seat.material, self.seat.paint) == (Material::Plasterboard, LATHED) {
+            for &k in &self.order[..2] {
+                let ends = [at[k] <= 0., at[k] >= f32::from(self.seat.grid[k])];
+                p[k] += JOINT * (f32::from(ends[1]) - f32::from(ends[0]));
+            }
+        }
+        p
     }
 
     /// How a profile widens at a height within one of its rows, by metres up
@@ -593,7 +608,9 @@ fn back(plan: &Plan, seat: &Seat, thin: usize) -> Option<(usize, u8)> {
     let [lo, hi] = seat.ends();
     let opposite = |it: &Seat| {
         let [a, b] = it.ends();
-        let covers = (0..3).all(|k| k == thin || a[k] < hi[k] && b[k] > lo[k]);
+        // One that meets it in a corner is no less near, but stands across.
+        let along = |k: usize| b[k] - a[k] >= b[thin] - a[thin];
+        let covers = (0..3).all(|k| k == thin || a[k] < hi[k] && b[k] > lo[k] && along(k));
         let gaps = [(lo, b), (a, hi)].map(|(to, from)| to[thin].saturating_sub(from[thin]));
         let near = gaps.iter().position(|gap| (1..=STUD).contains(gap));
         near.filter(|_| covers && it.frame == seat.frame && it.material == seat.material)

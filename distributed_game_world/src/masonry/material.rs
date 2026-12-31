@@ -112,7 +112,9 @@ pub const BRASS: u8 = 5;
 pub const COPPER: u8 = 6;
 pub const DIAL: u8 = 7;
 pub const LACQUER: u8 = 8;
-/// Old bronze, green with age. That of an iron railing is one less.
+/// Cast iron with a coat of black paint, like a railing, a column or a drainpipe.
+pub const PAINTED: u8 = 64;
+/// Old bronze, green with age.
 pub const BRONZE: u8 = 65;
 /// Iron out of the forge that stood in the rain. What is hollow is full of coals.
 pub const COALS: u8 = 72;

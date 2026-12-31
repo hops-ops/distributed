@@ -12,51 +12,6 @@ const ONE:i32=1;
 const FAN:i32=2;
 const FLAT:i32=3;
 
-// One of them: a place from its middle, half of its size, and what only it is
-// called.
-fn single(c:Cut,at:vec2<f32>,half:vec2<f32>,name:vec3<f32>)->Cut{
-    var o=c;
-    let r=roll(name+vec3(0.,0.,16.*floor(c.tone*61.)));
-    o.q=vec3(at,0.);
-    o.own=vec3(at,0.)+r*vec3(17.3,13.1,11.7);
-    o.on=at;
-    o.half=half;
-    o.edge=min(half.x-abs(at.x),half.y-abs(at.y));
-    o.low=half.y+at.y;
-    o.tone=r.y;
-    return o;
-}
-// The same place on a face whose longer side runs that way.
-fn turned(c:Cut,way:vec2<f32>)->Cut{
-    var o=c;
-    let x=frame[0]; let y=frame[1];
-    frame=mat3x3(way.x*x+way.y*y,way.x*y-way.y*x,frame[2]);
-    o.eye=vec3(dot(c.eye.xy,way),way.x*c.eye.y-way.y*c.eye.x,c.eye.z);
-    o.on=vec2(dot(c.on,way),way.x*c.on.y-way.y*c.on.x);
-    o.half=select(c.half.yx,c.half,abs(way.x)>.5);
-    return o;
-}
-// A row that begins at 0 and ends at `end`, cut about every `long`, not everywhere
-// alike, and in every other row between those: the middle and half of the part
-// around `x`, and its number.
-fn part(x:f32,end:f32,long:f32,row:f32,loose:f32)->vec3<f32>{
-    let count=max(round(end/long),1.);
-    if count<2. {return vec3(.5*end,.5*end,0.);}
-    let step_=end/count;
-    let shift=select(0.,.5,fract(.5*row)>.25);
-    let t=x/step_+shift;
-    let i=floor(t);
-    var lo=cutting(i,row,loose); var hi=cutting(i+1.,row,loose);
-    var n=i;
-    if t<lo {hi=lo; n=i-1.; lo=cutting(n,row,loose);}
-    else if t>=hi {lo=hi; n=i+1.; hi=cutting(n+1.,row,loose);}
-    lo=select(max((lo-shift)*step_,0.),0.,n<=0.);
-    hi=select((hi-shift)*step_,end,n+1.>=count+shift);
-    return vec3(.5*(lo+hi),.5*(hi-lo),n);
-}
-fn cutting(i:f32,row:f32,loose:f32)->f32{
-    return i+loose*(roll(vec3(i,row,5.)).x-.5);
-}
 // The dressed stones at the corners of a house, long and short in turn. Where
 // one lies long on this side it lies short on the next.
 fn quoin(c:Cut)->Cut{
@@ -111,7 +66,7 @@ fn masonry(surface:Cut)->Finish{
     let bond=c.paint&3;
     if bond==ONE {
         c.paint=0;
-        var own=brick(c,5);
+        var own=brick(c);
         own.color*=clay(c.tone);
         return own;
     }
@@ -191,7 +146,7 @@ fn masonry(surface:Cut)->Finish{
     if stone {
         look=ashlar(one,select(3,1,sawn(c.paint)));
     } else {
-        look=brick(one,5);
+        look=brick(one);
         look.color*=mix(clay(surface.tone),vec3(1.),ditch.fill);
     }
     if loose+open>0. {

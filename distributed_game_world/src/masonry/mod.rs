@@ -35,7 +35,7 @@ pub use building::Building;
 pub use burst::Burst;
 pub use contact::Joint;
 pub use load::Load;
-pub use material::{Bond, Breaks, Material, Traits, BARK, BURNING, MORTAR, VESSEL};
+pub use material::{Bond, Breaks, Material, Traits, BARK, BURNING, LATHED, MORTAR, VESSEL};
 pub use relief::{Relief, AROUND, UP};
 pub use seat::{Cells, Form, Seat, DRUM, FLUTE};
 pub use strike::{closest, Blow};

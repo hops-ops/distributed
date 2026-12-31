@@ -8,6 +8,8 @@ struct Grain {
     // 1 in a knot, and how far from its middle, in parts of its size.
     knot:f32,
     core:f32,
+    // How far the late wood stands out.
+    ridge:f32,
     // Around the knot the wood is darker.
     halo:f32,
     // Fibres, fine and coarse, and slow changes along the board.
@@ -20,7 +22,7 @@ const GREY:i32=15;
 // `years` how many rings there are to a metre.
 fn grain(c:Cut,q:vec3<f32>,heart:vec2<f32>,years:f32)->Grain{
     // Under paint it only shows from close by.
-    if ((c.paint>0 && c.paint<4) || (c.paint>10 && c.paint!=GREY)) && fine(c,.0065)<=0. {return Grain(.36,0.,9.,0.,vec3(.5),vec3(.5));}
+    if ((c.paint>0 && c.paint<4) || (c.paint>10 && c.paint!=GREY)) && fine(c,.0065)<=0. {return Grain(.36,0.,9.,.36,0.,vec3(.5),vec3(.5));}
     var g:Grain;
     let sway=grains(vec3(q.x*.55+c.tone*40.,c.tone*17.,3.),1.)-.5;
     let pith=q.yz-heart-vec2(.050,.034)*sway.xy;
@@ -48,7 +50,11 @@ fn grain(c:Cut,q:vec3<f32>,heart:vec2<f32>,years:f32)->Grain{
     let ring=fract(year);
     let strong=.55+.45*roll(vec3(floor(year),c.tone*31.,5.)).x;
     let sharp=max(.07,.8*blur);
-    g.late=mix(.36,smoothstep(.22,.88,ring)*(1.-smoothstep(1.-sharp,1.,ring))*strong,1.-smoothstep(.30,.75,blur));
+    let grows=smoothstep(.22,.88,ring)*strong;
+    g.late=mix(.36,grows*(1.-smoothstep(1.-sharp,1.,ring)),1.-smoothstep(.30,.75,blur));
+    // Where it ends its color changes at once, but its ridge has worn round. As
+    // narrow as a pixel, that would be a row of sparks.
+    g.ridge=mix(.36,grows*(1.-smoothstep(1.-max(.24,3.*blur),1.,ring)),1.-smoothstep(.08,.26,blur));
     g.fibre=detail(c,vec3(c.own.x*.030,c.own.yz),.0014);
     g.streak=detail(c,vec3(c.own.x*.045,c.own.yz),.0065);
     return g;
@@ -146,7 +152,7 @@ fn pine(c:Cut,g:Grain)->vec4<f32>{
     // Resin that ran along some fibres.
     color=mix(color,vec3(.470,.235,.080),.30*smoothstep(.72,.86,g.streak.y));
     color=mix(color,vec3(.500,.240,.085),.55*g.halo);
-    var relief=(.00022*g.late+.00018*g.fibre.y)*fine(c,.004);
+    var relief=(.00022*g.ridge+.00018*g.fibre.y)*fine(c,.004);
     // A branch has rings of its own, and dead bark around it.
     let rings=.5+.5*sin(g.core*19.+3.*g.streak.z);
     var knot=mix(vec3(.330,.150,.055),vec3(.200,.080,.030),rings);
@@ -283,7 +289,7 @@ fn lumber(c:Cut,kind:i32)->Finish{
             let worn=smoothstep(.45,.75,g.streak.z);
             let scratch=smoothstep(.80,.86,detail(c,vec3(c.own.x*.10+c.own.y*.02,c.own.yz),.0016).z);
             board=mix(board,board*1.10+.012,.5*worn+.5*scratch);
-            look=Finish(board,.4*wood.a-.00005*scratch,vec3(0.),.20+.16*worn+.05*g.fibre.x,0.);
+            look=Finish(board,.4*wood.a,vec3(0.),.20+.16*worn+.05*g.fibre.x+.15*scratch,0.);
         }
         case 7: {
             // A split log: bark at its back, and else as the axe left it.
