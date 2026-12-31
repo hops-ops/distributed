@@ -122,9 +122,10 @@ the first. It did not repeat. Whether it did so before was not checked.
 - **New: a gateway log line.** With delivery `all`, each fresh load of the lobby
   beside an open one logged
   `WARN shared live upstream failed reason="upstream no longer owned"`, nine
-  times in one run. Nothing failed: a second viewer starts with a read of its
-  own and is then moved to the shared one, which ends its own. The warning came
-  with `c51a89c56`; before it the same event was silent.
+  times in one run. No client lost its subscription. From the code, not from a
+  test, it is the normal move of a second viewer from a read of its own to the
+  shared one, which ends its own. The warning came with `c51a89c56`, after
+  `91320f3fa`.
 - **Not new: a page can be empty without saying why.** In the first run of
   `frames.mjs` the live `/todos` page was right and the fresh load beside it
   showed no todo. The database was stalled: connections were waited for up to
