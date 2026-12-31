@@ -163,7 +163,7 @@ fn dial(surface:Cut)->Finish{
     let on=c.q.xy*scale;
     let far=length(on);
     let turn=atan2(on.x,on.y)/6.2831853;
-    let solar_hour=climate.lamps[0].z;
+    let solar_hour=climate.lamps.y;
     var ink=0.;
     let hour=abs(fract(turn*12.+.5)-.5)*far*.5236;
     let minute=abs(fract(turn*60.+.5)-.5)*far*.10472;

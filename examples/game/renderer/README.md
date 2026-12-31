@@ -11,6 +11,10 @@ server workspace. It builds a wasm-pack cdylib using Rust 1.100.1. The shared
 renderer supplies scene, camera, mesh, lighting, input and the frame loop.
 Mob Pit owns its scene generation, presentation and flat predicted-step ABI.
 
+[Frame controls, recordings and profiling](ports/render-pipeline.md)
+covers the adaptive quality settings, lighting and temporal paths, live
+inspection, and the [offline replay viewer](http://localhost:5173/mobpit/replay/).
+
 ## What runs where
 
 | Work | Implementation |
@@ -108,12 +112,16 @@ On hardware WebGPU with spare frame time, Habitats adds short contact
 shadows and glossy reflections to the existing lighting. The renderer
 traces one ray per effect at half width and height, filters each signal
 with the FidelityFX denoisers and composites it into HDR before bloom.
-Software and constrained adapters keep the original lighting by default.
+The extra rays run at High or Ultra screen quality on unconstrained
+hardware. Auto can release those resources when the screen budget falls.
+Software adapters start with the filter off.
 
 Use the same camera and weather to compare [filtered rays](http://localhost:5173/mobpit/webgpu/?world=habitats&denoise=on),
 [raw rays](http://localhost:5173/mobpit/webgpu/?world=habitats&denoise=raw)
 and [original lighting](http://localhost:5173/mobpit/webgpu/?world=habitats&denoise=off).
-The explicit modes override automatic selection.
+The explicit modes override automatic selection. A view recording preserves
+changes to this setting. To reproduce filtered live lighting on both sides of
+a replay benchmark, add `denoise=on` to both queries.
 
 Only visible surfaces contribute. Normals and camera motion come from
 scene depth. Upward-facing surfaces get a stronger reflection in wet
@@ -674,6 +682,30 @@ and straight timbers, never as cubes, and walks against the same shapes as the
 authority. From more than 12 m away a whole piece is drawn as only its visible
 sides, which looks the same with about a sixth of the triangles.
 
+### Local lights
+
+At night, windows, lanterns and vehicle beams in Coppercross use the
+[shared light grid](../../../distributed_game_three/lighting.md).
+The renderer projects lights after the camera moves and room coordinates
+change. Each fragment looks up its own depth. Wet streets use those same
+lights for highlights. A window's power controls its direct reach between
+10 and 16 metres. Its glow in rain and fog extends eight metres.
+Participating media gather a separate list along the full camera ray and
+stop at the visible surface. Rooms keep their own window
+and daylight model.
+
+The grid also carries the light from combat effects and [hearths](ports/fire.md).
+The [surface shader](src/render/local_lights.wgsl) reads the normal,
+roughness, metallic weight and transmission that each material supplies.
+The room, plant, character and vehicle shaders keep their own pigments,
+reflections and sunlight.
+
+To compare clustered and exhaustive lighting on the same camera, run
+`node --test tests/mobpit-local-lights-browser.mjs` in
+`examples/game/client` after building the renderer and generating the
+client. The test mounts the renderer directly in headless Chromium and
+does not need a running gateway.
+
 ### Walking Coppercross
 
 Start at the market in `pit.20.-60`. The gold compass northeast of the
@@ -1045,10 +1077,12 @@ even when contact is disabled. Grass never changes movement or the hit area.
 **O** shows the four candidate counts, triangle budget, draws, visible tiles
 and clipped workgroups. The budget includes candidates rejected by the
 [compute pass](src/render/grass/grow.wgsl). The renderer prioritizes nearby
-tiles and caps work at 6,144 groups of 64 per frame. Each group packs its
-surviving blades in lane order. The GPU supplies the instance counts for
-four ribbon meshes and one seed head mesh through indexed indirect draws.
-This avoids vertex work for rejected blades and a CPU wait for the counts.
+tiles and caps work at 6,144 groups of 64 per frame. The [GPU packer](src/render/grass/pack.wgsl)
+writes each pair of ribbon levels from opposite ends of one buffer range.
+A blade can move to its coarser mesh as soon as the extra rows coincide,
+even when its neighbours still need them. Flower dots retain their supporting
+row, and the separate head mesh stops drawing at zero scale. The GPU supplies
+the instance counts for all five indexed indirect draws without a CPU wait.
 Off skips dispatch and drawing, keeping about 19.7 MiB of GPU buffers
 allocated for switching density without reloading.
 The grid and WebGL 2 paths retain their existing ground cover.

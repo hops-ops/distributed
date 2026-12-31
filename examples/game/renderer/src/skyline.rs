@@ -1,6 +1,8 @@
 //! How high the land around an eye reaches. What fades in the distance needs to
 //! know whether a mountain is behind it or the sky.
 
+pub(crate) mod pages;
+
 /// Ways around in which it is looked at, as in climate.wgsl.
 const WAYS: usize = 64;
 /// How far off that begins (m): nothing closer has faded.

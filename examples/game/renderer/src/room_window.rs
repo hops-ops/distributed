@@ -1,6 +1,7 @@
 //! Keep the full gameplay neighbourhood ready on a handoff. A newly
 //! exposed outer row starts two room widths from the crossing. It can be
 //! meshed incrementally without delaying the local step, camera or wake.
+use distributed_game_three::visibility::Forecast;
 use game_sim::{
     arena::HALF,
     mobpit::{RoomTerrain, PASSAGE, TERRAIN_CELL},
@@ -112,6 +113,11 @@ pub(crate) struct RoomWindow {
 pub(crate) const CITY_REACH: f64 = 76.;
 pub(crate) const HABITAT_REACH: f64 = 49.;
 
+/// Maximum projected deviation from the full mesh, in render pixels.
+pub(crate) fn error_pixels(tier: u8) -> f64 {
+    [4., 2.4, 1.25, 0.6][usize::from(tier.min(3))]
+}
+
 pub(crate) fn visibility(block: Option<Address>, x: f64, y: f64) -> f64 {
     let Some((i, j)) = block else {
         return HABITAT_REACH;
@@ -177,6 +183,36 @@ impl RoomWindow {
             immediate,
             pending,
         }
+    }
+}
+
+/// Local distances to all selected cells, independent of whether a watch
+/// is open there. Ties are stable across hash-map layouts and replays.
+#[derive(Clone, Copy)]
+pub(crate) struct Demand {
+    pub room: Address,
+    pub now: f64,
+    pub ahead: f64,
+}
+
+impl Demand {
+    pub fn new(view: Forecast, focus: Address, room: Address) -> Self {
+        let half = f64::from(HALF);
+        let delta = |from, to| (f64::from(to) - f64::from(from)) * 2. * half;
+        let center = [delta(focus.0, room.0), delta(focus.1, room.1)];
+        let [now, ahead] = view.distances(center, [half; 2]);
+        Self { room, now, ahead }
+    }
+
+    // The local area always wins. Farther away, prefer the direction of
+    // travel while keeping nearby rooms ready through a sudden reversal.
+    pub fn priority(&self, other: &Self) -> std::cmp::Ordering {
+        let score = |d: &Self| d.now + d.now.min(d.ahead);
+        (self.now >= 7.)
+            .cmp(&(other.now >= 7.))
+            .then_with(|| score(self).total_cmp(&score(other)))
+            .then_with(|| self.now.total_cmp(&other.now))
+            .then_with(|| self.room.cmp(&other.room))
     }
 }
 
@@ -256,6 +292,18 @@ impl CoverRefresh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crossing_prioritizes_travel_without_starving_the_door_or_local_area() {
+        for speed in [-23., 23.] {
+            let view = Forecast::new([0., 0.], [speed, 0.], 0.75, f64::from(HALF));
+            let mut work = [(1, 0), (0, 1), (0, 0), (-1, 0)].map(|r| Demand::new(view, (0, 0), r));
+            work.sort_unstable_by(Demand::priority);
+            assert_eq!(work[0].room, (0, 0));
+            assert_eq!(work[1].room, (speed.signum() as i32, 0));
+            assert!(work[1].ahead < work[1].now);
+        }
+    }
 
     #[test]
     fn recent_meshes_share_a_byte_budget_and_cannot_pin_evicted_detail() {

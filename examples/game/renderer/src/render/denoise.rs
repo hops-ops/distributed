@@ -35,10 +35,11 @@ impl Controls {
         if mode == light.mode {
             return;
         }
+        gpu.reset_temporal();
         if mode == 0 {
             gpu.set_photo_pass(None);
         } else if light.mode == 0 {
-            gpu.set_photo_pass(Some(Box::new(Rays::new(gpu.renderer(), self.0.clone()))));
+            gpu.set_photo_pass(Some(Box::new(Rays::new(gpu, self.0.clone()))));
         }
         light.mode = mode;
         light.cut = true;
@@ -112,6 +113,13 @@ impl Images {
     }
 }
 
+#[derive(Clone, Copy)]
+struct History {
+    world: Matrix4,
+    lens: Matrix4,
+    projection: Matrix4,
+}
+
 struct Rays {
     light: Rc<Cell<Light>>,
     images: Option<Images>,
@@ -121,17 +129,28 @@ struct Rays {
     guides: ComputePipeline,
     combine: RenderPipeline,
     params: Buffer,
-    previous: Option<(Matrix4, Matrix4)>,
+    previous: Option<History>,
+    jitter: [f32; 2],
     frame: u32,
 }
 
 impl Rays {
-    fn new(renderer: &Renderer, light: Rc<Cell<Light>>) -> Self {
+    fn new(gpu: &GpuApp, light: Rc<Cell<Light>>) -> Self {
+        let renderer = gpu.renderer();
         let device = &renderer.device;
+        // Both forms of textureLoad use index zero (mip or MSAA sample).
+        let source = include_str!("denoise.wgsl");
+        let shader = if gpu.depth_samples() == 1 {
+            source
+                .replace("texture_depth_multisampled_2d", "texture_depth_2d")
+                .into()
+        } else {
+            source.into()
+        };
         let label = Some("Habitats screen-space rays");
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label,
-            source: ShaderSource::Wgsl(include_str!("denoise.wgsl").into()),
+            source: ShaderSource::Wgsl(shader),
         });
         let compute = |name| {
             device.create_compute_pipeline(&ComputePipelineDescriptor {
@@ -174,6 +193,7 @@ impl Rays {
             light,
             images: None,
             previous: None,
+            jitter: [0.; 2],
             frame: 0,
             shadow: ShadowDenoiser::new(
                 device.clone(),
@@ -205,6 +225,10 @@ impl Rays {
 }
 
 impl PhotoPass for Rays {
+    fn set_depth_jitter(&mut self, offset: [f32; 2]) {
+        self.jitter = offset;
+    }
+
     fn apply(
         &mut self,
         r: &Renderer,
@@ -226,23 +250,33 @@ impl PhotoPass for Rays {
         }
         let images = self.images.as_ref().expect("allocated above");
         let view = world.inverse();
-        let projection = camera
+        let lens = camera
             .projection_matrix()
             .map_err(|e| GpuError(e.to_string()))?;
+        // Use the true projection for depth reconstruction and motion.
+        // Only a change in the unjittered lens invalidates history.
+        let [x, y] = self.jitter.map(f64::from);
+        let projection = Matrix4::from_translation(Vector3::new(2. * x, -2. * y, 0.)) * lens;
+        let current = History {
+            world,
+            lens,
+            projection,
+        };
         let clip = projection * view;
         let mut light = self.light.get();
-        let old = self.previous.filter(|(last, lens)| {
+        let old = self.previous.filter(|last| {
             !light.cut
-                && *lens == projection
-                && last.w_axis.distance(world.w_axis) < 3.
-                && last.z_axis.dot(world.z_axis) > 0.85
+                && last.lens == lens
+                && last.world.w_axis.distance(world.w_axis) < 3.
+                && last.world.z_axis.dot(world.z_axis) > 0.85
         });
         if old.is_none() {
             self.shadow.reset_history();
             self.reflection.reset_history();
         }
-        let (prev_world, prev_projection) = old.unwrap_or((world, projection));
-        let prev_view = prev_world.inverse();
+        let previous = old.unwrap_or(current);
+        let prev_projection = previous.projection;
+        let prev_view = previous.world.inverse();
         let mut params = [[0f32; 4]; 17];
         for (dst, m) in params.as_chunks_mut::<4>().0.iter_mut().zip([
             clip,
@@ -327,16 +361,25 @@ impl PhotoPass for Rays {
                     (10, &images.rough),
                 ],
             );
-            self.shadow
-                .encode(
-                    &mut encoder,
-                    ShadowInputs {
-                        visibility: &images.visibility,
-                    },
-                    images.guides(),
-                    camera,
-                )
-                .map_err(fail)?;
+            // trace emits full visibility and combine applies zero shadow
+            // below this solar elevation. Keep filtering reflections at
+            // night, and start a fresh shadow history at sunrise.
+            let shadow = if light.sun[1] > 0.02 {
+                self.shadow
+                    .encode(
+                        &mut encoder,
+                        ShadowInputs {
+                            visibility: &images.visibility,
+                        },
+                        images.guides(),
+                        camera,
+                    )
+                    .map_err(fail)?;
+                self.shadow.output().expect("encoded")
+            } else {
+                self.shadow.reset_history();
+                &images.visibility
+            };
             self.reflection
                 .encode(
                     &mut encoder,
@@ -348,10 +391,7 @@ impl PhotoPass for Rays {
                     camera,
                 )
                 .map_err(fail)?;
-            (
-                self.shadow.output().expect("encoded"),
-                self.reflection.output().expect("encoded"),
-            )
+            (shadow, self.reflection.output().expect("encoded"))
         };
         let group = bind(
             &self.combine.get_bind_group_layout(0),
@@ -376,7 +416,7 @@ impl PhotoPass for Rays {
             pass.draw(0..3, 0..1);
         }
         r.queue.submit(Some(encoder.finish()));
-        self.previous = Some((world, projection));
+        self.previous = Some(current);
         self.frame = self.frame.wrapping_add(1);
         light.cut = false;
         self.light.set(light);

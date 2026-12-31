@@ -11,5 +11,7 @@ fn exposure(color:vec3<f32>,uv:vec2<f32>)->vec4<f32> {
     let region=textureSampleLevel(regions,smoothly,uv,0.).xy;
     let base=region.x*stops+region.y;
     let lift=exp2(LIFT*smoothstep(-5.6,-3.6,base)*(1.-smoothstep(-3.2,-1.2,base)));
-    return vec4(textureSampleLevel(glowing,between,uv,0.).rgb,lift);
+    var glow=vec3(0.);
+    if params[0].z>0. {glow=textureSampleLevel(glowing,between,uv,0.).rgb;}
+    return vec4(glow,lift);
 }

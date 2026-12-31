@@ -308,7 +308,7 @@ impl SkyCycle {
         sky.light += (light - sky.light) * k;
     }
 
-    pub fn write(&self, out: &mut Snapshot) {
+    pub fn write(&self, out: &mut Snapshot, air: &Air) {
         let s = self.sun;
         let c = self.weather.conditions;
         let wind = self.weather.wind();
@@ -337,7 +337,6 @@ impl SkyCycle {
             s.moonlight as f32,
         ];
         let [drying, autumn, litter] = GrassSeason::at(self.season).parameters();
-        let air = self.air();
         out[15] = air.gain.as_vec4().to_array();
         out[16] = air.glow.as_vec4().to_array();
         out[17] = air.land.extend(0.).as_vec4().to_array();

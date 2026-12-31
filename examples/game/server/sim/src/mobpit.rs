@@ -556,18 +556,22 @@ impl RoomMovement {
 
     /// This room as far as a client has been told about it.
     fn told(context: PitRoomContext) -> Self {
-        Self::permanent(context).with_known_damage()
+        Self::permanent(context).with_known_damage(None)
     }
 
-    /// The pieces as this client was last told, or as they were built.
-    fn with_known_damage(mut self) -> Self {
+    /// Prefer the focused report, then the last complete watch of this room.
+    fn with_known_damage(mut self, watched: Option<&ruin::PiecesReport>) -> Self {
         let context = self.context;
         earth::known(&context, |cuts| self.set_cuts(cuts.clone()));
         earth::known_pools(&context, |pools| {
             self.dry.set_pools(pools.clone());
         });
         TOLD.with_borrow(|report| {
-            if report.of(&self.context) {
+            if let Some(report) = report
+                .as_ref()
+                .filter(|r| r.of(&context))
+                .or_else(|| watched.filter(|r| r.of(&context)))
+            {
                 self.tell(report);
             } else {
                 self.tell(&ruin::PiecesReport::default());
@@ -653,7 +657,7 @@ impl RoomMovement {
         let mut room = Self::permanent(context);
         room.ground = room.colliders();
         room.firm = room.ground.len();
-        room.with_known_damage()
+        room.with_known_damage(None)
     }
 
     /// Where a creature of radius `r` gets to that sets out for `to`. It never
@@ -853,7 +857,7 @@ thread_local! {
     /// bed, ramps and walls: the last room that somebody aimed or struck in.
     static AIMED_ROOM: RefCell<Option<RoomMovement>> = const { RefCell::new(None) };
     /// The last news of a wall that this client got.
-    static TOLD: RefCell<ruin::PiecesReport> = RefCell::default();
+    static TOLD: RefCell<Option<ruin::PiecesReport>> = const { RefCell::new(None) };
 }
 
 /// Tell the predictor and the aim how the stones of a room are now. Both
@@ -867,7 +871,7 @@ pub fn tell_pieces(report: &ruin::PiecesReport) -> bool {
             }
         });
     }
-    TOLD.set(report.clone());
+    TOLD.set(Some(report.clone()));
     true
 }
 
@@ -876,6 +880,17 @@ pub fn tell_pieces(report: &ruin::PiecesReport) -> bool {
 /// the floor comes from that cache. Walls, ramps and recent piece reports
 /// go through the same path as a cold prediction. Never used by an authority.
 pub fn prime_prediction(context: PitRoomContext, heights: &[f32]) -> bool {
+    prime_prediction_with_pieces(context, heights, None)
+}
+
+/// A handoff can replay inputs before the destination's first focused
+/// report. Use its watched colliders only to seed a new prediction, never
+/// to replace a live room or publish a report to other consumers.
+pub fn prime_prediction_with_pieces(
+    context: PitRoomContext,
+    heights: &[f32],
+    watched: Option<&ruin::PiecesReport>,
+) -> bool {
     let edge = arena::HALF + PASSAGE;
     let n = (2. * edge / TERRAIN_CELL) as usize + 1;
     if heights.len() != n * n || !heights.iter().all(|h| h.is_finite()) {
@@ -889,7 +904,7 @@ pub fn prime_prediction(context: PitRoomContext, heights: &[f32]) -> bool {
                 .collect();
             let field = Heightfield::from_samples([-edge, -edge], TERRAIN_CELL, n, n, samples)
                 .triangulated();
-            *slot = Some(RoomMovement::on_ground(context, field).with_known_damage());
+            *slot = Some(RoomMovement::on_ground(context, field).with_known_damage(watched));
         }
     });
     true

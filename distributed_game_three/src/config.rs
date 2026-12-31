@@ -32,8 +32,8 @@ impl std::fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-/// Canvas, camera and light defaults for [`crate::gpu::GpuApp`] (wasm32)
-/// and for [`CameraRig`].
+/// Canvas, camera and light defaults for `gpu::GpuApp` (wasm32)
+/// and for [`crate::CameraRig`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct RendererConfig {
     /// Clear colour, `0xRRGGBB`.
@@ -68,6 +68,9 @@ pub struct RendererConfig {
     pub zoom_step: f64,
     /// MSAA sample count for the offscreen target.
     pub samples: u32,
+    /// Jitter and reproject the scene. Active modes replace MSAA with a single
+    /// HDR sample and keep the resolved output at canvas resolution.
+    pub temporal: crate::TemporalMode,
     /// Finish a frame as a camera would: less light where things meet, more of
     /// it in large dark parts, a glow around what is brighter than white, and
     /// bright light that rolls off instead of ending there.
@@ -96,6 +99,7 @@ impl Default for RendererConfig {
             distance_max: 60.0,
             zoom_step: 1.08,
             samples: 1,
+            temporal: crate::TemporalMode::Off,
             photographic: false,
             srgb: true,
         }
@@ -156,6 +160,7 @@ mod tests {
             ([2560, 1440], 2., Some(2_073_600), [1920, 1080]),
             ([1440, 2560], 2., Some(2_073_600), [1080, 1920]),
             ([800, 450], 1.25, Some(2_073_600), [1000, 563]),
+            ([393, 852], 3., Some(2_304_000), [1030, 2234]),
             ([0, 0], 1., Some(0), [1, 1]),
         ] {
             assert_eq!(super::canvas_size(size, ratio, budget), expected);

@@ -1082,6 +1082,62 @@ A later attempt invalidates old callbacks. Gates can be revoked before the
 first playable frame. `snapshot()` reports the gate timestamps and elapsed
 `firstPlayableMs` on the same monotonic clock. The tracker never blocks input.
 
+### Profiling WebGPU frames
+
+Use `FramePacing` for queue depth and resolution in normal play. The
+optional profiler adds a separate GPU clock for development builds.
+Wrap the asynchronous three-rs mount and profile the synchronous function
+that submits the view.
+
+```ts
+import { mountWithGpuTiming, profileGpuPasses } from '@hops-ops/distributed/game';
+
+const renderer = await mountWithGpuTiming(() => mountRenderer(canvas));
+const gpu = profileGpuPasses(canvas);
+if (gpu) renderer.setPassListener?.(gpu.stage);
+
+function draw(ms: number) {
+  if (gpu) gpu.capture(() => renderer.render(ms));
+  else renderer.render(ms);
+}
+
+// When closing or replacing this device
+gpu?.dispose();
+```
+
+The mount hook requests `timestamp-query` on supported adapters for
+devices labelled `three-rs-wasm` and tracks resource creation from device
+startup. A preconfigured device can use `profileGpuPasses(canvas)` alone.
+Without timestamps it still reports pass labels, dispatches and draws.
+The device needs extensible WebGPU objects. Use one profiler per device.
+
+Read `gpu.snapshot()` at display or reporting cadence. Samples arrive
+asynchronously in submission order. Three readback slots bound outstanding
+measurements. A busy profiler, invalid clock, conflicting timestamp owner or
+more than 256 passes can drop a sample. For applications that defer
+shader compilation, pass `capture(draw, completeFrame)` to drop frames
+where `completeFrame()` returns false after submission. The default history is 120 frames. A live
+game should keep drawing. Only a controlled replay should use
+`gpu.canCapture()` to delay a submission for a measurement.
+
+- `passMs` is the union of GPU pass intervals. Raw `passes[].ms` may
+  overlap. `coveredMs` assigns each overlap to the active pass finishing
+  first and gives an estimate of each pass's share.
+- `directTriangles` and `indirectTriangles` assume triangle lists.
+  `indirect` counts indirect draw commands. At the end of a render pass,
+  the profiler copies the first eight bytes of each readable command
+  into the same asynchronous readback slot. It reads up to 64 commands
+  per frame. If any buffer in a pass lacks `COPY_SRC` or the limit is
+  exceeded, the indirect triangle count for that pass stays undefined.
+  These are submitted triangles across passes, including depth draws.
+  They do not measure rasterized pixels. Copies can affect GPU scheduling.
+- `resources` estimates tracked buffer and texture allocations. Destroyed
+  resources leave the estimate immediately, other handles on garbage
+  collection. Driver padding, caches and physical residency are unknown.
+  Writes count bytes supplied on the queue. Shader and pipeline call
+  durations measure synchronous CPU time. Asynchronous creation latency
+  can overlap across requests.
+
 ### Generated game clients
 
 Rather than writing `encodeInput`, field names, event ids, correction

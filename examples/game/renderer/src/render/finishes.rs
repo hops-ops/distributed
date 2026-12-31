@@ -56,7 +56,7 @@ impl Finishes {
 
     pub async fn new(
         gpu: &GpuApp,
-        field: &GpuBuffer,
+        lit: local_lights::Bindings<'_>,
         molten: &GpuBuffer,
         software: bool,
     ) -> Result<Self, String> {
@@ -103,22 +103,20 @@ impl Finishes {
             detail,
         ]
         .join("\n");
+        let surface = local_lights::surface(
+            3,
+            concat!(
+                include_str!("windows.wgsl"),
+                "\n",
+                include_str!("glaze.wgsl")
+            ),
+        );
         let program = ShaderProgram::with_surface_texture_types(
             gpu.renderer(),
             &shader,
-            if software {
-                ""
-            } else {
-                concat!(
-                    include_str!("cavern.wgsl"),
-                    "\n",
-                    include_str!("windows.wgsl"),
-                    "\n",
-                    include_str!("glaze.wgsl")
-                )
-            },
+            if software { "" } else { &surface },
             room_air(software),
-            &[field, molten, &growth.cells],
+            &[lit[0], molten, &growth.cells, lit[1]],
             &[
                 (&pigment.view, &pigment.sampler),
                 (&relief.view, &relief.sampler),

@@ -764,7 +764,7 @@ impl Hair {
                 root.is_none_or(|root| root.inside > edge)
             });
             let first = deep.next();
-            let last = deep.last();
+            let last = deep.next_back();
             lock.deep = [first, last.map(|arc| arc + tenth)].map(Option::unwrap_or_default);
             // What is wide lies up to a lock's width beside the middle of a curl, and one that
             // is deep at both ends can come close to the edge in between.
@@ -1232,7 +1232,7 @@ impl Wisp {
         };
         // Mostly on the outside, but ringlets are all through the lock.
         let (around, least) = if curly {
-            (6.28, 0.)
+            (std::f32::consts::TAU, 0.)
         } else {
             (3.3 * mix(0.5, 1.1, dice.roll()), 0.62)
         };

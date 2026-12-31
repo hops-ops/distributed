@@ -1,9 +1,13 @@
 use super::*;
-use crate::traffic::hinges::{Hinges, Visitor};
+use crate::architecture::city::fixtures;
+use crate::traffic::hinges::{Hinges, Visitor, COTTAGE};
+use distributed_game_three::Vec3;
+use game_sim::mobpit::street::FITTINGS;
 
 pub(in crate::render) struct Props {
     node: Object3D,
     motion: Hinges,
+    ranges: fixtures::Ranges,
     pose: crate::pose::Uniforms,
     cue: Option<DoorSound>,
     serial: u32,
@@ -29,7 +33,7 @@ impl Props {
                 .is_some_and(|s| s.what == distributed_game_world::masonry::Building::Cottage)
         });
         let motion = Hinges::new(ctx, &room.city.damage).with_cottage(cottage.map(|r| &r.plan));
-        let (m, uv) = crate::architecture::city::fixtures::batch(&motion.buildings, motion.cottage);
+        let (m, uv, ranges) = fixtures::batch(&motion.buildings, motion.cottage);
         let mut mesh = mesh_from(m.positions, uv, m.indices)?;
         set_colors(&mut mesh, m.colors)?;
         let node = gpu
@@ -46,10 +50,59 @@ impl Props {
         Ok(Self {
             node,
             motion,
+            ranges,
             pose: [[f32::NAN; 4]; 6],
             cue: None,
             serial: game_sim::grid::mix(room.context.seed, 619, room.context.x, room.context.y),
         })
+    }
+
+    // Door leaves and fittings share a static block draw. Only the changed
+    // channels need velocity. Their previous bounds cover the frame where a
+    // stationary part starts moving or disappears before it can be drawn.
+    fn track_changes(&self, gpu: &mut GpuApp, ctx: &PitRoomContext, pose: &crate::pose::Uniforms) {
+        if !self.pose[0][0].is_finite() || gpu.temporal_stats().mode == TemporalMode::Off {
+            return;
+        }
+        let side = f64::from(ROOM_SIZE);
+        for (i, range) in self.ranges.iter().enumerate() {
+            let old = self.pose[i / 4][i % 4];
+            let new = pose[i / 4][i % 4];
+            if range.is_empty() || old == new {
+                continue;
+            }
+            let ([east, north, base], radius, height) =
+                if let Some(&(_, x, y, _, h)) = FITTINGS.get(i) {
+                    // Include crossarms on standing poles and the full length
+                    // of an already fallen post restored by a later snapshot.
+                    ([x, y, 0.], 1.1 + if old == 0. { 0. } else { h }, h)
+                } else {
+                    let slot = i - FITTINGS.len();
+                    let Some(at) = self.motion.centres[slot] else {
+                        continue;
+                    };
+                    // A city entry has two half-width leaves. A cottage has
+                    // one full-width leaf swinging around a single jamb.
+                    let (reach, height) = self
+                        .motion
+                        .cottage
+                        .filter(|_| slot == COTTAGE)
+                        .map_or((city::DOOR, 2.456), |door| (3. * door.half, door.height));
+                    (at, reach + 0.2, height)
+                };
+            let center = Vec3::new(
+                f64::from(ctx.x) * side + f64::from(east),
+                f64::from(base + height * 0.5),
+                -f64::from(ctx.y) * side - f64::from(north),
+            );
+            let half = Vec3::new(radius.into(), f64::from(height * 0.5 + 0.25), radius.into());
+            if i >= FITTINGS.len() && (old > 5. || new > 5.) {
+                // A destroyed or rebuilt door has no matching silhouette.
+                gpu.invalidate_temporal_region(center, half);
+            } else {
+                gpu.track_motion_part(self.node, range.clone(), center, half);
+            }
+        }
     }
 
     pub(super) fn animate(
@@ -94,6 +147,7 @@ impl Props {
             }
         }
         if props.pose != pose {
+            props.track_changes(gpu, ctx, &pose);
             for (slot, centre) in props.motion.centres.iter().enumerate() {
                 let Some(&at) = centre.as_ref() else {
                     continue;

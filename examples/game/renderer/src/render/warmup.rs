@@ -230,6 +230,7 @@ impl Environment {
             (&self.water.material, &sheet, false, false),
             (&self.wood.tree, &wall, true, true),
             (&self.fronts[0], &wall, true, true),
+            (&self.solid_front, &wall, true, true),
             (&self.cascades.curtain, &surface, false, true),
             (&self.cascades.pool, &surface, false, true),
             (&self.cascades.spray, &card, false, true),

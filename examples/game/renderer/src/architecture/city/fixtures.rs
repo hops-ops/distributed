@@ -12,10 +12,15 @@ const RED: Color = [0.42, 0.022, 0.016];
 /// A pole that has stood in the weather for forty years.
 const TARRED: Color = [0.165, 0.130, 0.098];
 
+/// One contiguous index range for each scalar pose channel. Both leaves of
+/// a doorway move together. Preserve one mesh for colour and shadow passes.
+pub(crate) type Ranges = [Range<u32>; 24];
+
 pub(crate) fn batch(
     buildings: &[Building],
     cottage: Option<crate::traffic::hinges::Opening>,
-) -> (Architecture, Vec<f32>) {
+) -> (Architecture, Vec<f32>, Ranges) {
+    let mut ranges = Ranges::default();
     let mut m = Architecture::default();
     let mut uv = Vec::new();
     let near = true;
@@ -24,6 +29,7 @@ pub(crate) fn batch(
         .enumerate()
         .filter(|_| !buildings.is_empty())
     {
+        let start = m.indices.len() as u32;
         let o = [x, 0.015, z];
         let metal = Surface::Metal;
         let toward = -x.signum();
@@ -339,17 +345,21 @@ pub(crate) fn batch(
             }
         }
         tag(&m, &mut uv, index, [x, z], false);
+        ranges[index] = start..m.indices.len() as u32;
     }
     for &b in buildings {
         for rear in [false, true] {
             let slot = FITTINGS.len() + 2 * usize::from(b.lot) + usize::from(rear);
+            let start = m.indices.len() as u32;
             for left in [true, false] {
                 let hinge = leaf(&mut m, b, rear, left);
                 tag(&m, &mut uv, slot, hinge, rear == left);
             }
+            ranges[slot] = start..m.indices.len() as u32;
         }
     }
     if let Some(door) = cottage {
+        let start = m.indices.len() as u32;
         let hinge = cottage_leaf(&mut m, door);
         tag(
             &m,
@@ -358,8 +368,9 @@ pub(crate) fn batch(
             hinge,
             false,
         );
+        ranges[FITTINGS.len() + crate::traffic::hinges::COTTAGE] = start..m.indices.len() as u32;
     }
-    (m, uv)
+    (m, uv, ranges)
 }
 
 /// A ledged and braced door for the stone cottage, of boards that the weather
@@ -650,7 +661,18 @@ mod tests {
         for x in 18..=22 {
             for y in -62..=-58 {
                 let b = city::buildings(game_sim::mobpit::DEFAULT_SEED, (x, y));
-                let (m, uv) = batch(&b, None);
+                let (m, uv, ranges) = batch(&b, None);
+                let mut total = 0;
+                for (slot, range) in ranges.into_iter().enumerate() {
+                    let indices = &m.indices[range.start as usize..range.end as usize];
+                    assert_eq!(indices.len() % 3, 0);
+                    for &index in indices {
+                        let tag = (uv[2 * index as usize] / 64.) as usize - 2;
+                        assert_eq!(tag % 24, slot);
+                    }
+                    total += indices.len();
+                }
+                assert_eq!(total, m.indices.len());
                 assert_eq!(m.positions.len() / 3, uv.len() / 2);
                 let mut slots = [0; 48];
                 for &[a, z] in uv.as_chunks::<2>().0 {

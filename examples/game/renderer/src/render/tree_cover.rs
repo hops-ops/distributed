@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     architecture::tree_cover::{crown_charts, simplify_crowns, TreeCoverModel},
     bough::{Boughs, FALLS},
-    habitat::CoverScars,
+    habitat::{focus::spatial_faces, CoverScars},
 };
 use distributed_game_world::{
     architecture::{
@@ -30,7 +30,6 @@ pub(super) fn figs(root: &Root, detail: botany::Detail) -> botany::Mesh {
 pub(super) struct TreeCover {
     pub surface: clip::Surface,
     model: TreeCoverModel,
-    base: Arc<BufferGeometry>,
     compact: bool,
     revision: Vec<u8>,
     season: Season,
@@ -39,6 +38,11 @@ pub(super) struct TreeCover {
     /// The highest root of the room: the wind bends nothing below it.
     ground: f32,
 }
+
+// wood/bough.wgsl limits the bend to .76 × 1.13 × .8 m, with another
+// .153 × .76 × .3 m of horizontal flutter. Vertically even six coincident
+// snow releases add at most 6 × (.09 + .15) m to the .153 m flutter.
+pub(super) const SWAY: Vector3 = Vector3::new(0.75, 1.6, 0.75);
 
 // Tree shaders read the species from the UV chart. Share the same
 // vertex layout in the color and shadow passes, carrying just the
@@ -50,7 +54,12 @@ fn pigment(geometry: &mut BufferGeometry, colors: &[f32]) -> Result<(), String> 
 
 fn geometry(mesh: Architecture) -> Result<Arc<BufferGeometry>, String> {
     let (uv, charts) = (spray_uv(&mesh), crown_charts(&mesh));
-    let mut geom = mesh_from(mesh.positions, uv, mesh.indices)?;
+    let sites = mesh.placements.iter().map(|t| (t.vertices.end, t.center));
+    let mut geom = mesh_from(mesh.positions, uv, spatial_faces(mesh.indices, sites))?;
+    // Each shadow map tests this sphere before the wind bends the trees.
+    if let Some(sphere) = &mut geom.bounding_sphere {
+        sphere.radius += SWAY.length();
+    }
     for (name, chart) in ["uv1", "uv2"].into_iter().zip(charts) {
         let chart = BufferAttribute::new(chart, 2, false).map_err(|e| e.to_string())?;
         geom.set_attribute(name, Attribute::F32(chart));
@@ -66,20 +75,28 @@ fn staged_geometry(
     // A scar only removes complete sprays and changes pigment. Reuse the
     // precomputed normals, texture charts and bounds of the live canopy.
     let mut geom = base.clone();
-    geom.set_index(Some(mesh.indices));
+    let sites = mesh.placements.iter().map(|t| (t.vertices.end, t.center));
+    geom.set_index(Some(spatial_faces(mesh.indices, sites)));
+    geom.draw_range = Default::default();
     pigment(&mut geom, &mesh.colors)?;
     Ok(Arc::new(geom))
 }
 
 /// What is drawn of the trees. In winter the rain falls through a crown, but its
 /// twigs are there still: the shader cuts them out of the same sprays.
-fn crowns(model: &TreeCoverModel, revision: &[u8], season: Season, compact: bool) -> Architecture {
-    let season = if season == Season::Winter {
-        Season::Summer
-    } else {
-        season
-    };
+fn crowns(
+    model: &TreeCoverModel,
+    revision: &[u8],
+    season: Season,
+    compact: bool,
+    ctx: &PitRoomContext,
+    rain: &mut rain::Rain,
+) -> Architecture {
     let mut mesh = model.mesh(revision, season);
+    rain.tree_roofs(ctx, &mesh);
+    if season == Season::Winter {
+        mesh = model.mesh(revision, Season::Summer);
+    }
     if compact {
         simplify_crowns(&mut mesh);
     }
@@ -117,10 +134,12 @@ impl TreeCover {
         }
         let base = geometry(healthy)?;
         let draw_geometry = if damaged {
-            rain.tree_roofs(ctx, &model.mesh(&revision, season));
-            staged_geometry(&base, crowns(&model, &revision, season, wood.compact))?
+            staged_geometry(
+                &base,
+                crowns(&model, &revision, season, wood.compact, ctx, rain),
+            )?
         } else {
-            Arc::clone(&base)
+            base
         };
         let node = gpu
             .spawn_with_material(
@@ -131,12 +150,12 @@ impl TreeCover {
             )
             .map_err(|e| e.to_string())?;
         let draw = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
+        draw.visible = draw_geometry.draw_count() != 0;
         draw.cast_shadow = true;
         draw.receive_shadow = true;
         Ok(Some(Self {
             surface: clip::Surface::canopy(node, &draw_geometry),
             model,
-            base,
             compact: wood.compact,
             revision,
             season,
@@ -202,20 +221,18 @@ impl TreeCover {
         rain: &mut rain::Rain,
     ) -> Result<(), String> {
         let revision = self.model.revision(scars);
-        rain.tree_roofs(ctx, &self.model.mesh(&revision, season));
-        let geometry = if revision.iter().any(|&grade| grade != 0) || season != Season::Summer {
-            staged_geometry(
-                &self.base,
-                crowns(&self.model, &revision, season, self.compact),
-            )?
-        } else {
-            Arc::clone(&self.base)
-        };
+        let canopy = crowns(&self.model, &revision, season, self.compact, ctx, rain);
         let draw = gpu
             .scene_mut()
             .get_mut(self.surface.node)
             .map_err(|e| e.to_string())?;
         if let NodeKind::Mesh(mesh) = &mut draw.kind {
+            let geometry = staged_geometry(&mesh.geometry, canopy)?;
+            // Landscape changes run after clipping. Re-check the replacement
+            // next frame rather than applying stale offsets to the new faces.
+            draw.draw_range = None;
+            draw.cast_shadow = true;
+            draw.visible = geometry.draw_count() != 0;
             self.surface = clip::Surface::canopy(self.surface.node, &geometry);
             mesh.geometry = geometry;
             self.revision = revision;

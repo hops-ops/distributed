@@ -78,7 +78,10 @@ fn signal(action: u8, sample: &flight::Pose, reduced: bool) -> Option<Signal> {
 }
 
 impl Flock {
-    pub async fn new(gpu: &GpuApp, climate: Option<&GpuBuffer>) -> Result<Self, String> {
+    pub async fn new(
+        gpu: &GpuApp,
+        climate: Option<&super::local_lights::Bindings<'_>>,
+    ) -> Result<Self, String> {
         let color = ShaderProgram::with_surface(
             gpu.renderer(),
             &[
@@ -92,9 +95,9 @@ impl Flock {
                 include_str!("raptor-color.wgsl"),
             ]
             .join("\n"),
-            &[super::around(climate), include_str!("raptor-surface.wgsl")].join("\n"),
+            &[&super::around(climate), include_str!("raptor-surface.wgsl")].join("\n"),
             include_str!("raptor-output.wgsl"),
-            climate.as_slice(),
+            climate.map_or(&[], |inputs| inputs.as_slice()),
             &[],
         )
         .await

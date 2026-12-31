@@ -92,7 +92,7 @@ const CARD: f32 = 1000.;
 pub(super) const FAR: f32 = 50.;
 
 /// What shines into a street in the evening: a lamp, or a window of a lit room.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) struct Lamp {
     pub at: Point,
@@ -108,6 +108,8 @@ pub(crate) struct Lamp {
 pub(crate) struct Works {
     pub solid: Skin,
     pub panes: Skin,
+    /// Indices of a continuous street slab in the ordinary masonry mesh.
+    pub paving: Option<Range<usize>>,
     pub lamps: Vec<Lamp>,
     /// What lights the rooms: by day windows and holes, in the evening lanterns.
     pub rooms: Vec<Lamp>,

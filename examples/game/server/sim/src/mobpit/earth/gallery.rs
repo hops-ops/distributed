@@ -159,6 +159,21 @@ impl Excavation {
         !self.gallery.0.is_empty()
     }
 
+    /// Positions whose excavated geometry or drainage changed. A blast can
+    /// open the roof or break a seal while leaving the floor at the same depth.
+    /// Restoring intact ground also reports the former post, exactly once.
+    pub fn changed_posts<'a>(&'a self, old: &'a Self) -> impl Iterator<Item = [f32; 2]> + 'a {
+        let column = |cuts: &Self, i: usize| {
+            cuts.empty
+                .get(i)
+                .filter(|&&d| d != 0)
+                .map(|_| cuts.column(i))
+        };
+        (0..self.empty.len().max(old.empty.len()))
+            .filter(move |&i| column(self, i) != column(old, i))
+            .map(point)
+    }
+
     /// A tunnel can leave the roadbed intact across the join to a bank.
     pub(super) fn intact_top(&self, i: usize) -> bool {
         self.surface_layers(i) == 0
@@ -571,6 +586,34 @@ mod tests {
         y: 0,
         seed: DEFAULT_SEED,
     };
+
+    #[test]
+    fn column_changes_include_roof_and_inlet_without_duplicate_or_unchanged_posts() {
+        let edge = SIDE * (SIDE / 2) + 1;
+        let center = POSTS / 2;
+        let mut before = Excavation::default();
+        before.empty.resize(POSTS, 0);
+        for i in [edge, center, center + 1] {
+            before.empty[i] = 24;
+        }
+        // Leave the same upper roof and floor, and remove only the
+        // lower slab in the middle of a stacked excavation.
+        before.empty[center] = 76;
+        let mut stack = Column::bore(5, 76).rock;
+        stack.slabs |= 0b11111 << 32;
+        before.gallery.set(center, stack);
+        let mut after = before.clone();
+        after.inlets.push(edge as u16);
+        after.gallery.set(center, Column::bore(5, 76).rock);
+        let found = |a: &Excavation, b: &Excavation| a.changed_posts(b).collect::<Vec<_>>();
+        assert_eq!(found(&after, &before), [point(edge), point(center)]);
+        assert_eq!(found(&before, &after), found(&after, &before));
+        assert!(found(&after, &after).is_empty());
+        assert_eq!(
+            found(&Excavation::default(), &before),
+            [point(edge), point(center), point(center + 1)],
+        );
+    }
 
     #[test]
     fn the_largest_mountain_roof_round_trips_through_the_prediction_buffer() {

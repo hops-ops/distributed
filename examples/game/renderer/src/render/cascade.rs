@@ -90,7 +90,7 @@ async fn program(
 /// Water and ice, which are lit like the snow and the rock beside them.
 async fn lit(
     gpu: &GpuApp,
-    climate: &GpuBuffer,
+    lights: local_lights::Bindings<'_>,
     source: &str,
     software: bool,
 ) -> Result<MeshStandardMaterial, String> {
@@ -109,6 +109,7 @@ async fn lit(
     .join("\n");
     // The waterfall and its ice still follow the live flow field. Skip
     // the interior daylight grid and street lamps on a CPU rasterizer.
+    let detailed = local_lights::surface(1, "");
     let surface = if software {
         "var<private> translucent:bool=false;
         fn without_sky(s:VertexOut,input:LitSurface,keep:f32)->LitSurface {
@@ -117,14 +118,14 @@ async fn lit(
             return lit;
         }"
     } else {
-        include_str!("cavern.wgsl")
+        &detailed
     };
     let program = ShaderProgram::with_surface(
         gpu.renderer(),
         &source,
         surface,
         room_air(software),
-        &[climate],
+        &lights,
         &[],
     )
     .await
@@ -217,10 +218,14 @@ fn dynamic(
 }
 
 impl CascadeRenderer {
-    pub async fn new(gpu: &GpuApp, climate: &GpuBuffer, software: bool) -> Result<Self, String> {
+    pub async fn new(
+        gpu: &GpuApp,
+        climate: local_lights::Bindings<'_>,
+        software: bool,
+    ) -> Result<Self, String> {
         let (mut curtain, spray, ice) = futures_util::try_join!(
             lit(gpu, climate, include_str!("cascade/curtain.wgsl"), software),
-            program(gpu, climate, include_str!("cascade/spray.wgsl"), true),
+            program(gpu, climate[0], include_str!("cascade/spray.wgsl"), true),
             lit(gpu, climate, include_str!("cascade/ice.wgsl"), software),
         )?;
         curtain.properties.transparent = true;

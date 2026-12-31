@@ -15,6 +15,7 @@ mod chart;
 mod machines;
 mod sea;
 mod shutter;
+mod visibility;
 
 use machines::{Aircraft, Sample};
 
@@ -160,6 +161,7 @@ pub(super) struct World {
     frame: GpuBuffer,
     forest: GpuBuffer,
     chart: chart::Chart,
+    visibility: Result<visibility::Visibility, String>,
     sea: sea::Channel,
     shade: sea::TreeShade,
     trees: Object3D,
@@ -181,6 +183,7 @@ pub(super) struct World {
     pub(super) blur: bool,
     evening: f64,
     rig: camera::Rig,
+    paint_motion: Result<bool, String>,
     shutter: shutter::Shutter,
     cover: Object3D,
     pub(super) rescue: aviation::Rescue,
@@ -225,9 +228,19 @@ impl World {
         let bytes = bytemuck::cast_slice(&travel);
         let blades = GpuBuffer::zeroed(gpu.renderer(), bytes.len() as u64, BufferAccess::Read)
             .map_err(error)?;
+        // Keep the direct path available even if an adapter cannot create
+        // the optional occlusion pipeline. The renderer reports the reason.
+        let patch = scenery::patch();
+        let fir = scenery::fir();
+        let visibility =
+            visibility::Visibility::new(gpu, &chart, &forest, &patch.indices, &fir.indices).await;
         blades.write(gpu.renderer(), 0, bytes).map_err(error)?;
         let coating = [&frame, &chart.posts, &skin, &blades];
-        let grove = [&frame, &chart.posts, &forest];
+        let grove = [
+            &frame,
+            &chart.posts,
+            visibility.as_ref().map_or(&forest, |v| v.forest.visible()),
+        ];
         let (shade, sky_program, trees_program, grass_program, mut paint, optics, mut terminal) = futures_util::try_join!(
             sea::TreeShade::new(gpu, &chart.posts, &forest),
             clouds.material(gpu, include_str!("flight/sky.wgsl"), &frame_only),
@@ -239,6 +252,16 @@ impl World {
         )?;
         paint.depth = Some(Arc::new(shadow));
         terminal.depth = paint.depth.clone();
+        // Reuse the blades' immutable GPU table. If this optional pipeline
+        // is unavailable, aircraft still retain their rigid part motion.
+        let paint_motion = gpu
+            .register_motion_shader_with_table(
+                &[&paint.draw],
+                aviation::AIRCRAFT_MOTION,
+                &blades.buffer,
+            )
+            .await
+            .map_err(error);
         let ground = clouds
             .material(
                 gpu,
@@ -248,7 +271,9 @@ impl World {
                     &chart.posts,
                     &sea.waves,
                     &shade.atlas,
-                    &chart.patches,
+                    visibility
+                        .as_ref()
+                        .map_or(&chart.patches, |v| v.ground.visible()),
                 ],
             )
             .await?;
@@ -292,8 +317,12 @@ impl World {
             &ground,
             Pass::default(),
         )?;
-        let mut tile = geometry(scenery::patch())?;
-        tile.instance_count = Some(scenery::PATCHES as u32);
+        let mut tile = geometry(patch)?;
+        if let Ok(v) = &visibility {
+            tile.gpu_indirect = Some(v.ground.command().clone());
+        } else {
+            tile.instance_count = Some(scenery::PATCHES as u32);
+        }
         let land = spawn(
             gpu,
             root,
@@ -316,8 +345,12 @@ impl World {
                 ..Pass::default()
             },
         )?;
-        let mut cluster = geometry(scenery::fir())?;
-        cluster.instance_count = Some(scenery::TREE_LIMIT as u32);
+        let mut cluster = geometry(fir)?;
+        if let Ok(v) = &visibility {
+            cluster.gpu_indirect = Some(v.forest.command().clone());
+        } else {
+            cluster.instance_count = Some(scenery::TREE_LIMIT as u32);
+        }
         let trees = spawn(
             gpu,
             root,
@@ -407,6 +440,7 @@ impl World {
             frame,
             forest,
             chart,
+            visibility,
             sea,
             shade,
             trees,
@@ -428,6 +462,7 @@ impl World {
             blur: true,
             evening: 0.,
             rig: Default::default(),
+            paint_motion,
             shutter: shutter::Shutter::new(gpu),
             cover: camera::cover(gpu)?,
             rescue: Default::default(),
@@ -440,19 +475,27 @@ impl World {
         }
         self.sea.seed(gpu, seed)?;
         let survey = scenery::survey(seed);
-        self.chart.bake(gpu, &survey)?;
+        let structures = scenery::structures(seed);
+        if survey.trees.len() + 2 * structures.len() > scenery::TREE_LIMIT {
+            return Err("airfield scenery exceeds instance capacity".into());
+        }
         let port = gpu.scene_mut().get_mut(self.port).map_err(error)?;
         if let NodeKind::Mesh(mesh) = &mut port.kind {
             mesh.geometry = Arc::new(geometry(scenery::coppercross(seed))?);
         }
-        let land = gpu.scene_mut().get_mut(self.land).map_err(error)?;
-        land.instance_count = Some(survey.patches.len() as u32);
-        land.visible = !survey.patches.is_empty();
-        let trees = survey.trees;
-        let structures = scenery::structures(seed);
-        if trees.len() + 2 * structures.len() > scenery::TREE_LIMIT {
-            return Err("airfield scenery exceeds instance capacity".into());
+        self.chart.bake(gpu, &survey)?;
+        gpu.scene_mut().get_mut(self.land).map_err(error)?.visible = !survey.patches.is_empty();
+        if let Ok(visibility) = &mut self.visibility {
+            visibility.bake(gpu, &survey)?;
+        } else {
+            for (id, count) in [
+                (self.land, survey.patches.len()),
+                (self.trees, survey.trees.len()),
+            ] {
+                gpu.scene_mut().get_mut(id).map_err(error)?.instance_count = Some(count as u32);
+            }
         }
+        let trees = survey.trees;
         if !trees.is_empty() {
             self.forest
                 .write(gpu.renderer(), 0, bytemuck::cast_slice(&trees))
@@ -471,6 +514,27 @@ impl World {
         self.seed = seed;
         self.ready = true;
         Ok(())
+    }
+
+    pub(super) fn candidates(&self, geometry: &BufferGeometry) -> Option<u32> {
+        let visibility = self.visibility.as_ref().ok()?;
+        let command = geometry.gpu_indirect.as_ref()?;
+        [&visibility.ground, &visibility.forest]
+            .into_iter()
+            .find(|batch| batch.command() == command)
+            .map(|batch| batch.candidates())
+    }
+
+    pub(super) fn visibility_stats(&self) -> [u32; 6] {
+        self.visibility.as_ref().map_or([0; 6], |v| v.stats())
+    }
+
+    pub(super) fn motion_fallback(&self) -> Option<&str> {
+        self.paint_motion.as_ref().err().map(String::as_str)
+    }
+
+    pub(super) fn fallback(&self) -> Option<&str> {
+        self.visibility.as_ref().err().map(String::as_str)
     }
 
     /// Return a nearby pilot door's heading on the first frame back
@@ -640,6 +704,9 @@ impl World {
         // Keep the lunar key aligned with the sun. The ridgeline and
         // paged canopy projections then remain valid at both times of day.
         let target = f64::from(self.dusk);
+        if view.reduced && self.evening != target {
+            gpu.reset_temporal();
+        }
         self.evening = if view.reduced {
             target
         } else {
@@ -679,8 +746,12 @@ impl World {
         let range = self.groves.visible(eye.x as f32);
         let canopy = gpu.scene_mut().get_mut(self.trees).map_err(error)?;
         canopy.visible = !range.is_empty();
-        canopy.instance_count = Some(range.len() as u32);
-        words[10] = range.start as f32;
+        // The GPU compacts the selected longitude interval down to element
+        // zero. Only the direct path indexes the original tree table.
+        if self.visibility.is_err() {
+            canopy.instance_count = Some(range.len() as u32);
+            words[10] = range.start as f32;
+        }
         let rain = airfield::Wind::rain(eye.x as f32, -eye.z as f32);
         words[11] = rain;
         // Light multipliers live in display space like the aviation
@@ -718,6 +789,9 @@ impl World {
             .zip(states[HEADER..].as_chunks_mut::<AIRFRAME>().0)
         {
             v.animate(gpu, eye, dt, info, trails, view.reduced)?;
+            if matches!(self.paint_motion, Ok(true)) {
+                v.save_motion(gpu, info, self.time as f32, view.reduced)?;
+            }
         }
         self.frame
             .write(gpu.renderer(), 0, bytemuck::cast_slice(&words))
@@ -763,6 +837,15 @@ impl Inner {
         };
         field.draw(&mut self.gpu, view, ms)?;
         let camera = clip::View::new(&self.gpu)?;
+        if let Ok(visibility) = &mut field.visibility {
+            visibility.draw(
+                &self.gpu,
+                &camera,
+                self.geometry_tier,
+                self.lod,
+                field.groves.visible(camera.eye.x as f32),
+            )?;
+        }
         let seat = field.own.map(|id| field.fleet[id].pose);
         field
             .shutter

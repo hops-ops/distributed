@@ -22,7 +22,8 @@ use distributed_game_three::three_rs_wasm::math::{
 };
 use distributed_game_three::three_rs_wasm::scene::{Fog, Light, Mesh, NodeKind, Object3D};
 use distributed_game_three::three_rs_wasm::shader::ShaderProgram;
-use distributed_game_three::{RendererConfig, THREE_RS_REV};
+use distributed_game_three::visibility::Forecast;
+use distributed_game_three::{RendererConfig, TemporalMode, THREE_RS_REV};
 use distributed_game_world::botany::{self, Detail, Root, Season};
 use distributed_game_world::masonry::Material as Substance;
 use distributed_game_world::water::coast::Coast;
@@ -77,9 +78,11 @@ mod raptor;
 mod replica;
 mod shards;
 use crate::habitat::focus as close_plants;
+mod graphics;
 mod lantern;
 mod life;
 mod lightning;
+mod local_lights;
 mod magma;
 mod mountains;
 mod overcast;
@@ -96,6 +99,7 @@ mod shade;
 mod star;
 mod surf;
 mod temple;
+mod temporal;
 mod tracks;
 mod traffic;
 mod tree_cover;
@@ -107,7 +111,7 @@ mod wood;
 use crate::habitat;
 use crate::locomotion::within_a_turn;
 use crate::room_window::{
-    self, MeshCache, RoomWindow, StreamBudget, TerrainCache, CITY_REACH, HABITAT_REACH,
+    self, Demand, MeshCache, RoomWindow, StreamBudget, TerrainCache, CITY_REACH, HABITAT_REACH,
 };
 use crate::step::step_components;
 use crate::terrain_mesh::visible_terrain;
@@ -279,30 +283,77 @@ impl PitRenderer {
     /// # Errors
     ///
     /// A string naming the adapter, surface or shader failure.
+    // The first six positional arguments are the existing Wasm ABI.
+    #[allow(clippy::too_many_arguments)]
     pub async fn mount(
+        #[wasm_bindgen(unchecked_param_type = "HTMLCanvasElement | OffscreenCanvas")]
         canvas: HtmlCanvasElement,
         habitats: bool,
         training: Option<u8>,
         airfield: Option<bool>,
         guardians: Option<js_sys::Promise>,
         software: Option<js_sys::Function>,
+        temporal: Option<String>,
+        quality: Option<String>,
+        inspect: Option<bool>,
     ) -> Result<PitRenderer, JsValue> {
-        let inner = Inner::mount(
+        let temporal = temporal
+            .as_deref()
+            .unwrap_or("off")
+            .parse::<TemporalMode>()
+            .map_err(JsValue::from_str)?;
+        use distributed_game_three::render::quality::Tier;
+        let fixed = match quality.as_deref() {
+            None | Some("legacy" | "auto") => None,
+            Some(tier) => Some(tier.parse::<Tier>().map_err(JsValue::from_str)?),
+        };
+        let (mut inner, software) = Inner::mount(
             canvas.clone(),
             habitats,
             training.unwrap_or(0),
             airfield.unwrap_or(false),
             guardians,
             software,
+            temporal,
         )
         .await
         .map_err(|err| JsValue::from_str(&err))?;
+        let quality = if quality.as_deref() == Some("auto") {
+            Some(if software { Tier::Low } else { Tier::High })
+        } else {
+            fixed
+        };
+        if let Some(tier) = quality {
+            inner.graphics = graphics::Graphics::new(Some(tier as u8), habitats);
+            if habitats {
+                let film = distributed_game_three::film::Film {
+                    tier: Some(tier),
+                    ..Default::default()
+                };
+                // A compact view at Low never schedules the six optional
+                // shaders. Keep direct mounts and explicit inspectors free
+                // to switch to any stage without reopening the device.
+                if software && tier == Tier::Low && inspect == Some(false) {
+                    inner.graphics.disable_transport(None);
+                    inner.gpu.set_film(film);
+                } else if let Err(err) = inner.gpu.enable_transport(film).await {
+                    inner.graphics.disable_transport(Some(err.to_string()));
+                    inner.gpu.set_film(distributed_game_three::film::Film {
+                        tier: Some(Tier::Low),
+                        ..film
+                    });
+                }
+            }
+            inner.apply_quality().map_err(|e| JsValue::from_str(&e))?;
+        }
         let inner = Rc::new(RefCell::new(inner));
-        let listeners = listen(&canvas, &inner)?;
-        Ok(Self {
-            inner,
-            listeners: Some(listeners),
-        })
+        // Worker playback restores the recorded camera and has no DOM input.
+        let listeners = if canvas.is_instance_of::<web_sys::OffscreenCanvas>() {
+            None
+        } else {
+            Some(listen(&canvas, &inner)?)
+        };
+        Ok(Self { inner, listeners })
     }
 
     /// Drop canvas listeners so a later [`Self::mount`] on the same canvas
@@ -374,6 +425,43 @@ impl PitRenderer {
         stats
     }
 
+    /// Grey is stationary, green shows object movement, blue is camera
+    /// motion and red marks samples that reject history.
+    #[wasm_bindgen(js_name = setMotionDebug)]
+    pub fn set_motion_debug(&self, enabled: bool) {
+        self.inner.borrow_mut().gpu.set_motion_debug(enabled);
+    }
+
+    /// Mode (0 off, 1 native, 2 upscale), scene and output sizes, samples,
+    /// resets, moving instances, matched poses, deformed instances, edit
+    /// regions, motion draw calls, mirrored geometry bytes and instances
+    /// with a registered material deformation.
+    #[wasm_bindgen(js_name = temporalStats)]
+    pub fn temporal_stats(&self) -> Vec<u32> {
+        let stats = self.inner.borrow().gpu.temporal_stats();
+        let mode = match stats.mode {
+            TemporalMode::Off => 0,
+            TemporalMode::Native => 1,
+            TemporalMode::Upscale => 2,
+        };
+        vec![
+            mode,
+            stats.scene[0],
+            stats.scene[1],
+            stats.output[0],
+            stats.output[1],
+            stats.samples,
+            stats.resets,
+            stats.draws,
+            stats.matches,
+            stats.deformed,
+            stats.invalidations,
+            stats.commands,
+            stats.geometry_bytes.min(u64::from(u32::MAX)) as u32,
+            stats.custom,
+        ]
+    }
+
     /// Pin Babylon alpha/beta/radius and clear inertial orbit.
     #[wasm_bindgen(js_name = setCamera)]
     pub fn set_camera(&self, alpha: f64, beta: f64, radius: f64) {
@@ -402,18 +490,27 @@ impl PitRenderer {
     #[wasm_bindgen(js_name = primePrediction)]
     pub fn prime_prediction(&self, seed: u32, x: i32, y: i32) -> bool {
         let inner = self.inner.borrow();
-        let resident = inner
-            .focus
-            .filter(|&(world, _, _)| world == seed)
-            .and_then(|_| inner.rooms.get(&(x, y)))
+        let context = PitRoomContext { seed, x, y };
+        if let Some(room) = inner.rooms.get(&(x, y)).filter(|r| r.context == context) {
+            // The ticket can arrive before observePieces publishes this
+            // destination as the focus. Keep that later notification intact.
+            let watched = inner
+                .news
+                .get(&(x, y))
+                .map(|news| news.report(seed, room.ruin.as_ref().map(|r| &r.plan)));
             // RoomMovement applies the latest excavation report itself.
             // Seeding it from an altered surface would dig each hole twice.
-            .map(|room| room.original.as_ref().unwrap_or(&room.terrain));
-        resident
-            .or_else(|| inner.terrain_cache.get((seed, x, y)))
-            .is_some_and(|floor| {
-                game_sim::mobpit::prime_prediction(PitRoomContext { seed, x, y }, &floor.heights)
-            })
+            let floor = room.original.as_ref().unwrap_or(&room.terrain);
+            return game_sim::mobpit::prime_prediction_with_pieces(
+                context,
+                &floor.heights,
+                watched.as_ref(),
+            );
+        }
+        inner
+            .terrain_cache
+            .get((seed, x, y))
+            .is_some_and(|floor| game_sim::mobpit::prime_prediction(context, &floor.heights))
     }
 
     /// # Errors
@@ -493,7 +590,10 @@ impl PitRenderer {
     pub fn set_weather(&self, phase: u8) {
         let mut inner = self.inner.borrow_mut();
         if let Some(env) = &mut inner.environment {
-            env.weather = phase;
+            if env.weather != phase {
+                env.weather = phase;
+                inner.graphics.relight();
+            }
         } else if let Some(grid) = &mut inner.grid {
             grid.weather = phase;
         }
@@ -543,8 +643,16 @@ impl PitRenderer {
     #[wasm_bindgen(js_name = setDaylight)]
     pub fn set_daylight(&self, hour: f64, season: f32, scale: f64, flashes: bool) {
         if hour.is_finite() && season.is_finite() && scale.is_finite() {
-            if let Some(env) = &mut self.inner.borrow_mut().environment {
+            let mut inner = self.inner.borrow_mut();
+            if let Some(env) = &mut inner.environment {
+                let old = (env.cycle.weather.clock.hour, env.cycle.season);
                 env.cycle.configure(hour, season, scale, flashes);
+                if old != (env.cycle.weather.clock.hour, env.cycle.season) {
+                    // An explicit sun jump can change every colour without
+                    // changing depth. Normal clock progression keeps history.
+                    inner.graphics.relight();
+                    inner.gpu.reset_temporal();
+                }
             }
         }
     }
@@ -681,6 +789,7 @@ impl PitRenderer {
             return false;
         };
         env.fire.set(preset, palette, lit);
+        inner.graphics.relight();
         true
     }
 
@@ -961,24 +1070,26 @@ impl PitRenderer {
         }
     }
 
+    /// Preserve the original CSS size and density across replay devices.
+    /// Cap playback targets even when the take has no frame pixel limit.
+    #[wasm_bindgen(js_name = setRecordedDisplay)]
+    pub fn set_recorded_display(&self, width: u32, height: u32, density: f64) {
+        let [w, h] = [width, height].map(|n| n.clamp(1, 16_384));
+        let scale = density
+            .max(f64::EPSILON)
+            .min(4096. / f64::from(w.max(h)))
+            .min((8_294_400. / f64::from(w * h)).sqrt());
+        self.inner
+            .borrow_mut()
+            .gpu
+            .set_display_override(Some(([w, h], scale)));
+    }
+
     /// The wide sun map always remains available in habitats. Drop only
     /// the extra close-up pass when the browser cannot sustain both.
     #[wasm_bindgen(js_name = setDetailShadows)]
     pub fn set_detail_shadows(&self, enabled: bool) -> Result<(), JsValue> {
-        let inner = &mut *self.inner.borrow_mut();
-        if let Some(env) = &mut inner.environment {
-            if let Some(shade) = &env.shade {
-                shade
-                    .set_enabled(&mut inner.gpu, enabled)
-                    .map_err(|e| JsValue::from_str(&e))?;
-            } else if enabled {
-                // Compact habitats start with just the wide map. An explicit
-                // shadows=full can opt in, then reuse this light on every toggle.
-                env.shade =
-                    Some(shade::Shade::new(&mut inner.gpu).map_err(|e| JsValue::from_str(&e))?);
-            }
-        }
-        Ok(())
+        self.with(|inner| inner.apply_shadows(enabled))
     }
 
     /// On software WebGPU, spare optional shader translations and use
@@ -990,12 +1101,13 @@ impl PitRenderer {
         if inner.grid.is_some() || inner.training.is_some() || inner.environment.is_some() {
             inner
                 .avatar_program
-                .compact(&inner.gpu, inner.training.is_some());
+                .compact(&mut inner.gpu, inner.training.is_some());
         } else {
             inner.avatar_program.standard();
         }
         if let Some(env) = &mut inner.environment {
             env.solid = Arc::clone(&env.stones[ruin::SOLID]);
+            env.solid_front = Arc::clone(&env.fronts[ruin::SOLID]);
             env.idols[0] = Arc::clone(&env.idols[1]);
         }
     }
@@ -1242,7 +1354,34 @@ impl PitRenderer {
             .is_none_or(ruin::Ruin::built)
     }
 
-    /// Triangle budget in the camera frustum, before GPU grass rejection.
+    /// Low, medium, high (default) or ultra visual detail. Collision and
+    /// subscription radii never depend on the client's rendering budget.
+    #[wasm_bindgen(js_name = setGeometryBudget)]
+    pub fn set_geometry_budget(&self, tier: u8) {
+        self.inner.borrow_mut().geometry_tier = tier.min(3);
+    }
+
+    /// Tier, terrain meshlets (all/visible/fine), detail pages (resident,
+    /// writes, bytes, budget), patches and trees (candidates/drawn), trees
+    /// behind ridges, GPU sample frame (0 = unavailable), rooms waiting
+    /// and cumulative room builds.
+    #[wasm_bindgen(js_name = visibilityStats)]
+    pub fn visibility_stats(&self) -> Vec<u32> {
+        let inner = self.inner.borrow();
+        let mut stats = vec![0; 16];
+        stats[0] = u32::from(inner.geometry_tier);
+        if let Some(env) = &inner.environment {
+            stats[1..8].copy_from_slice(&env.vista.stats);
+        }
+        if let Some(field) = &inner.airfield {
+            stats[8..14].copy_from_slice(&field.visibility_stats());
+        }
+        stats[14] = inner.pending_rooms.len() as u32;
+        stats[15] = inner.room_builds;
+        stats
+    }
+
+    /// Triangle budget in the camera frustum, before GPU instance rejection.
     pub fn triangles(&self) -> usize {
         let inner = self.inner.borrow();
         let Some(view) = &inner.presented else {
@@ -1270,6 +1409,7 @@ impl PitRenderer {
                     .instance_count
                     .or(geometry.instance_count)
                     .or_else(|| inner.environment.as_ref()?.grass.candidates(geometry))
+                    .or_else(|| inner.airfield.as_ref()?.candidates(geometry))
                     .unwrap_or(1);
                 let mut count = geometry.draw_count();
                 if let Some(range) = node.draw_range {
@@ -1280,6 +1420,53 @@ impl PitRenderer {
                 Some(count / 3 * instances as usize)
             })
             .sum()
+    }
+
+    /// Capture the lens controls before drawing. Pointer listeners write
+    /// directly to the orbit accumulator, outside the presentation ABI.
+    #[wasm_bindgen(js_name = captureCamera)]
+    pub fn capture_camera(&self) -> Vec<f64> {
+        let inner = self.inner.borrow();
+        let pending = inner.orbit_pending;
+        vec![
+            inner.orbit_yaw,
+            inner.orbit_pitch,
+            inner.distance,
+            pending.x,
+            pending.y,
+            pending.z,
+            inner.look_yaw,
+            inner.look_pitch,
+        ]
+    }
+
+    /// Restore one recorded camera sample on the offline renderer.
+    ///
+    /// # Errors
+    ///
+    /// Reject malformed control packets before changing any state.
+    #[wasm_bindgen(js_name = restoreCamera)]
+    pub fn restore_camera(&self, values: &[f64]) -> Result<(), JsValue> {
+        let &[yaw, pitch, distance, x, y, z, look_yaw, look_pitch] = values else {
+            return Err("Expected eight camera controls".into());
+        };
+        if !values.iter().all(|v| v.is_finite()) || !(0.0..=60.0).contains(&distance) {
+            return Err("Invalid camera controls".into());
+        }
+        let mut inner = self.inner.borrow_mut();
+        inner.orbit_yaw = yaw;
+        inner.orbit_pitch = pitch;
+        inner.distance = distance;
+        inner.orbit_pending = Vector3::new(x, y, z);
+        inner.look_yaw = look_yaw;
+        inner.look_pitch = look_pitch;
+        Ok(())
+    }
+
+    /// Name otherwise identical fullscreen passes in GPU captures.
+    #[wasm_bindgen(js_name = setPassListener)]
+    pub fn set_pass_listener(&self, callback: Option<js_sys::Function>) {
+        self.inner.borrow_mut().gpu.set_pass_listener(callback);
     }
 
     /// Orbit alpha/beta/radius in Babylon's coordinate convention.
@@ -1296,9 +1483,15 @@ impl PitRenderer {
     pub fn info(&self) -> String {
         let inner = self.inner.borrow();
         format!(
-            "three-rs-wasm {THREE_RS_REV} · wgpu 26 {} (vendor depthSlice patch not applied) · frame {}",
+            "three-rs-wasm {THREE_RS_REV} · wgpu 26 {} (vendor depthSlice patch not applied) · frame {}{}{}{}",
             inner.gpu.device_info(),
-            inner.frames
+            inner.frames,
+            inner.airfield.as_ref().and_then(flight::World::fallback)
+                .map_or_else(String::new, |reason| format!(" · direct draws ({reason})")),
+            inner.airfield.as_ref().and_then(flight::World::motion_fallback)
+                .map_or_else(String::new, |reason| format!(" · rigid aircraft motion ({reason})")),
+            inner.graphics.fallback.as_ref()
+                .map_or_else(String::new, |reason| format!(" · basic film ({reason})"))
         )
     }
 
@@ -1545,7 +1738,7 @@ struct Vegetation {
 impl Vegetation {
     async fn new(
         gpu: &GpuApp,
-        field: &GpuBuffer,
+        [field, lights]: local_lights::Bindings<'_>,
         shore: &GpuBuffer,
         software: bool,
     ) -> Result<Self, String> {
@@ -1591,16 +1784,17 @@ impl Vegetation {
             },
             include_str!("cover.wgsl")
         );
+        let surface = local_lights::profile(4, include_str!("render/tissue.wgsl"));
         let program = ShaderProgram::with_surface_texture_types(
             gpu.renderer(),
             &shader,
             if software {
                 distributed_game_three::three_rs_wasm::shader::DEFAULT_SURFACE
             } else {
-                include_str!("render/tissue.wgsl")
+                &surface
             },
             room_air(software),
-            &[field, &wind, shore, &uprooted],
+            &[field, &wind, shore, &uprooted, lights],
             &[(&maps.view, &maps.sampler)],
             &[wgpu::TextureViewDimension::D2Array],
             &[wgpu::TextureSampleType::Float { filterable: true }],
@@ -1706,6 +1900,9 @@ struct RoomChunk {
     /// What is left of the guardians that fell here.
     fallen: Vec<guardians::Rubble>,
     city: crate::architecture::city::State,
+    // Probe surveys and the camera check roofs at different heights on the
+    // same block. Profiles are immutable. Deck damage is queried separately.
+    buildings: Vec<city::Building>,
     city_grid: Option<Object3D>,
     props: Option<traffic::props::Props>,
     parking: game_sim::mobpit::street::Parking,
@@ -1781,11 +1978,7 @@ impl RoomChunk {
     /// The walls of the building that a place is in, how high it is under what is
     /// left of its decks, and the floor and the ceiling of the storey there.
     fn shelter(&self, at: Vector3) -> Option<excavation::Walls> {
-        if self.layout.city.is_empty() {
-            return None;
-        }
-        let ctx = &self.context;
-        for b in city::buildings(ctx.seed, (ctx.x, ctx.y)) {
+        for b in &self.buildings {
             let [x, y] = b.local(at.x as f32, -at.z as f32);
             if x.abs() >= b.width || y.abs() >= b.depth {
                 continue;
@@ -1865,6 +2058,14 @@ impl RoomChunk {
             if let Some(trees) = self.tree_cover.take() {
                 gpu.dispose(trees.surface.node).map_err(|e| e.to_string())?;
             }
+            if let Some((center, half)) = crate::architecture::city::probes::changed(
+                (self.context.x, self.context.y),
+                &self.layout.city,
+                &old.damage,
+                &masonry.damage,
+            ) {
+                gpu.invalidate_temporal_region(center, half);
+            }
             // Loose soil is separate from the block and its detail level.
             masonry.fragments = old.fragments;
             for node in old.nodes() {
@@ -1909,14 +2110,15 @@ impl RoomChunk {
         &mut self,
         gpu: &mut GpuApp,
         env: &mut Environment,
-        player: Vector3,
+        demand: Demand,
         dt: f32,
         budget: &mut StreamBudget,
     ) -> Result<(), String> {
         self.living.authored = env.style.is_some();
-        let distance = (player.x.abs() - f64::from(HALF))
-            .max(0.)
-            .hypot((player.z.abs() - f64::from(HALF)).max(0.));
+        let distance = demand.now;
+        // Speculation can use spare streaming budget up to the existing
+        // retirement limit. It does not move the fog or the fade boundary.
+        let requested = distance.min(demand.ahead);
         let city = !self.layout.city.is_empty();
         let reach = if city { CITY_REACH } else { HABITAT_REACH };
         let retire = reach + 14.;
@@ -1958,7 +2160,7 @@ impl RoomChunk {
         // from the room's stonework while the tile is still behind fog.
         // Some(empty) marks a surveyed dry tile so it never needs a retry.
         if self.surface.is_none()
-            && distance <= HABITAT_REACH + 5.
+            && requested <= HABITAT_REACH + 5.
             && budget.admit(distance <= HABITAT_REACH)
         {
             let bed = self.dry.water_bed(&self.terrain);
@@ -1970,7 +2172,7 @@ impl RoomChunk {
             ));
         }
         if self.landscape.is_none()
-            && distance <= reach + 5.
+            && requested <= reach + 5.
             && budget.admit(distance <= HABITAT_REACH)
         {
             let group = gpu.insert_group();
@@ -2471,7 +2673,7 @@ struct Inner {
     clock: life::Clock,
     street: traffic::Street,
     vessels: Vec<surf::VesselFrame>,
-    audio_velocity: [f32; 2],
+    player_velocity: [f32; 2],
     diving: f64,
     /// Extra orbit pitch that keeps the camera out of the ground.
     boom_raise: f64,
@@ -2513,6 +2715,9 @@ struct Inner {
     mob_round: [[Arc<BufferGeometry>; 3]; 2],
     lod: bool,
     lod_counts: [usize; 3],
+    geometry_tier: u8,
+    graphics: graphics::Graphics,
+    room_builds: u32,
     shake: Vector3,
     /// In how many seconds a blow of the hero lands on something solid, and how
     /// hard it feels.
@@ -2535,6 +2740,7 @@ struct Inner {
     // preview separate from pit_step's authority cache.
     ahead: Option<(PitRoomContext, game_sim::mobpit::RoomMovement)>,
     pending_rooms: Vec<(i32, i32)>,
+    room_demand: Vec<Demand>,
     terrain_cache: TerrainCache,
     room_meshes: MeshCache,
     bodies: HashMap<String, Body>,
@@ -2544,6 +2750,7 @@ struct Inner {
     focus: Option<(u32, i32, i32)>,
     follow: Vector3,
     snap_follow: bool,
+    local_dead: bool,
     orbit_yaw: f64,
     orbit_pitch: f64,
     distance: f64,
@@ -2558,14 +2765,14 @@ struct Inner {
 }
 
 /// What a shader that is lit knows of the rooms, caves and lamps around it.
-fn around(climate: Option<&GpuBuffer>) -> &'static str {
+fn around(climate: Option<&local_lights::Bindings<'_>>) -> String {
     match climate {
-        Some(_) => concat!(
+        Some(_) => [
             include_str!("render/climate.wgsl"),
-            include_str!("render/cavern.wgsl"),
-            include_str!("render/air.wgsl")
-        ),
-        None => include_str!("render/homeless.wgsl"),
+            &local_lights::surface(1, include_str!("render/air.wgsl")),
+        ]
+        .join("\n"),
+        None => include_str!("render/homeless.wgsl").into(),
     }
 }
 
@@ -2577,7 +2784,8 @@ impl Inner {
         airfield: bool,
         guardians: Option<js_sys::Promise>,
         software: Option<js_sys::Function>,
-    ) -> Result<Self, String> {
+        temporal: TemporalMode,
+    ) -> Result<(Self, bool), String> {
         let mut lighting = distributed_game_three::LightingConfig::outdoor();
         lighting.sky = 0xffffff;
         lighting.ground = 0x000000;
@@ -2593,6 +2801,7 @@ impl Inner {
         let config = RendererConfig {
             fov: 0.8_f64.to_degrees(),
             samples: 4,
+            temporal,
             photographic: habitats,
             srgb: false,
             lighting,
@@ -2601,22 +2810,21 @@ impl Inner {
         };
         let detector = software;
         let mut software = false;
+        // Bound initial targets on high-density displays, including Grid.
         // Run the SDK detector after configuration but before the first
         // offscreen pass. This also handles a change of device on recovery.
-        let mut gpu = GpuApp::mount_adaptive(
-            canvas,
-            config,
-            (habitats || airfield).then_some(2_304_000),
-            || {
-                software = detector
-                    .and_then(|f| f.call0(&JsValue::UNDEFINED).ok())
-                    .and_then(|value| value.as_bool())
-                    .unwrap_or(false);
-                software
-            },
-        )
+        let mut gpu = GpuApp::mount_adaptive(canvas, config, Some(2_304_000), || {
+            software = detector
+                .and_then(|f| f.call0(&JsValue::UNDEFINED).ok())
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            software
+        })
         .await
         .map_err(|err| err.to_string())?;
+        if !habitats && !airfield && !software {
+            gpu.set_pixel_limit(None);
+        }
         let (particles, fog_program) =
             futures_util::try_join!(particles::Particles::new(&gpu), async {
                 gpu.compile_output_shader(RADIAL_FOG)
@@ -2676,19 +2884,31 @@ impl Inner {
         } else {
             (Some(water::Grid::new(&gpu).await?), None)
         };
-        let climate = environment.as_ref().map(|e| &e.field);
+        let inputs = environment.as_ref().map(|e| [&e.field, e.local.buffer()]);
+        let climate = inputs.as_ref();
+        let surroundings = around(climate);
         let (avatar_program, flock, herd, pet_signals) = futures_util::try_join!(
             avatar::Programs::new(
                 &gpu,
                 habitats || airfield,
-                around(climate),
-                climate.as_slice(),
+                &surroundings,
+                climate.map_or(&[], |inputs| inputs.as_slice()),
                 None
             ),
             raptor::Flock::new(&gpu, climate),
             quadruped::Herd::new(&gpu, climate),
             companion_cues::Ribbons::new(&gpu),
         )?;
+        if temporal != TemporalMode::Off {
+            temporal::motion_shaders(
+                &mut gpu,
+                &avatar_program,
+                &flock,
+                &herd,
+                environment.as_ref(),
+            )
+            .await?;
+        }
         let interest_geom = Arc::new(ring(0.998, 1.0, 96)?);
         let mob_round = [round_levels(0.8, 0.0, 2.0)?, round_levels(1.2, 0.48, 2.8)?];
         let mut inner = Self {
@@ -2724,6 +2944,9 @@ impl Inner {
             mob_round,
             lod: true,
             lod_counts: [0; 3],
+            geometry_tier: 2,
+            graphics: graphics::Graphics::new(None, habitats),
+            room_builds: 0,
             shake: Vector3::ZERO,
             knock: None,
             tremor: [0.; 2],
@@ -2736,7 +2959,7 @@ impl Inner {
             materials: HashMap::new(),
             clock: life::Clock::default(),
             vessels: Vec::new(),
-            audio_velocity: [0.; 2],
+            player_velocity: [0.; 2],
             diving: 0.,
             boom_raise: 0.,
             roofed: 0.,
@@ -2749,6 +2972,7 @@ impl Inner {
             ahead: None,
             rooms: HashMap::new(),
             pending_rooms: Vec::new(),
+            room_demand: Vec::with_capacity(room_window::MAX_ROOMS),
             terrain_cache: TerrainCache::default(),
             room_meshes: MeshCache::new(48 * 1024 * 1024),
             bodies: HashMap::new(),
@@ -2757,6 +2981,7 @@ impl Inner {
             focus: None,
             follow: Vector3::ZERO,
             snap_follow: habitats || airfield,
+            local_dead: false,
             // Camera sits south of the player, looking toward +game y.
             orbit_yaw: 0.0,
             orbit_pitch: if airfield {
@@ -2785,7 +3010,7 @@ impl Inner {
         if !habitats {
             inner.grid_props = Some(props::Batches::new(&mut inner)?);
         }
-        Ok(inner)
+        Ok((inner, software))
     }
 
     fn world(&self, x: f64, up: f64, y: f64) -> Vector3 {
@@ -2813,11 +3038,24 @@ impl Inner {
         }
         self.rays.reset();
         self.fauna.hide(self.gpu.scene_mut())?;
+        if self
+            .focus
+            .is_some_and(|(s, a, b)| seed != s || a.abs_diff(x) > 1 || b.abs_diff(y) > 1)
+        {
+            self.gpu.reset_temporal();
+            self.graphics.clear();
+        }
         if let Some(field) = &mut self.airfield {
             field.build(&mut self.gpu, seed)?;
             self.focus = Some((seed, x, y));
             return Ok(());
         }
+        self.gpu
+            .set_temporal_origin(distributed_game_three::Vec3::new(
+                f64::from(x) * f64::from(ROOM_SIZE),
+                0.,
+                -f64::from(y) * f64::from(ROOM_SIZE),
+            ));
         self.ahead = None;
         let old = self.focus;
         // Adjacent rooms share one continuous phase. Distant warps can
@@ -2841,6 +3079,12 @@ impl Inner {
                 (y - oy) as f64 * ROOM_SIZE as f64,
             );
             self.follow += offset;
+            if self.snap_follow {
+                self.street.headlights.clear();
+                self.sync_effects("[]")?;
+            } else {
+                self.rebase_lights(offset)?;
+            }
             // Actor sync selects rigs from the previous eye before this
             // frame places the camera. Rebase that eye along with the
             // target so a crossing cannot discard and reload nearby rigs.
@@ -2890,6 +3134,7 @@ impl Inner {
             old.is_some_and(|(s, a, b)| s == seed && a.abs_diff(x).max(b.abs_diff(y)) == 1);
         for room in stale {
             if let Some(chunk) = self.rooms.remove(&room) {
+                self.graphics.room_changed(room.0, room.1);
                 // Cache the original bed only. A returning room reapplies
                 // the current cuts and must never excavate the same layer twice.
                 if crossing {
@@ -2907,6 +3152,7 @@ impl Inner {
         for (rx, ry) in immediate {
             let chunk = self.build_room(seed, rx, ry)?;
             self.rooms.insert((rx, ry), chunk);
+            self.graphics.room_changed(rx, ry);
         }
         for (&pos, chunk) in &self.rooms {
             Self::place_room(&mut self.gpu, chunk.root, (x, y), pos)?;
@@ -2942,20 +3188,18 @@ impl Inner {
     fn road_ahead(&mut self, target: PitRoomContext) -> Option<&game_sim::mobpit::RoomMovement> {
         let key = (target.x, target.y);
         let room = self.rooms.get(&key).filter(|r| r.context == target)?;
-        if self.ahead.as_ref().is_none_or(|(ctx, _)| *ctx != target) {
-            // A displayed street can precede its first observer packet.
-            // Use the seeded walls and bays already visible there. The
-            // first report updates this same road in observe_pieces.
-            let mut road = game_sim::mobpit::RoomMovement::new(target);
-            road.set_cuts(room.cuts.clone());
-            if let Some(news) = self.news.get(&key) {
-                road.tell(&news.report(target.seed, road.ruin()));
-            }
-            self.ahead = Some((target, road));
+        let fresh = self.ahead.as_ref().is_none_or(|(ctx, _)| *ctx != target);
+        if fresh {
+            self.ahead = Some((target, game_sim::mobpit::RoomMovement::new(target)));
         }
         let (_, road) = self.ahead.as_mut()?;
-        if road.cuts() != &room.cuts {
-            road.set_cuts(room.cuts.clone());
+        // Movement can be replayed between the survey and the GPU upload.
+        // Never replace newer terrain or water levels with a stale mesh.
+        road.sync_observed_ground(&room.cuts, room.dry.pools());
+        // Install parking on the correct bed. Later reports update
+        // this same road in observe_pieces.
+        if let Some(news) = self.news.get(&key).filter(|_| fresh) {
+            road.tell(&news.report(target.seed, road.ruin()));
         }
         Some(road)
     }
@@ -3005,6 +3249,12 @@ impl Inner {
                             .heed_street(&mut self.gpu, &room.context, &damage)?;
                     }
                     room.city.damage = damage;
+                    // Resident probes see the same masonry as the camera.
+                    // Rain::sync_roofs invalidates them when the new mesh
+                    // arrives. A door leaf alone never changes this survey.
+                    if rebuild && room.structure.is_none() {
+                        self.graphics.room_changed(at.0, at.1);
+                    }
                     if rebuild && self.environment.is_none() {
                         if let Some(old) = room.city_grid.take() {
                             self.gpu.dispose(old).map_err(|e| e.to_string())?;
@@ -3020,6 +3270,13 @@ impl Inner {
                     } else if rebuild {
                         room.refresh |= room.landscape.is_some();
                     }
+                }
+                for blow in &blows {
+                    let [east, north, up] = blow.at.map(f64::from);
+                    self.gpu.invalidate_temporal_region(
+                        distributed_game_three::Vec3::new(x + east, up, -y - north),
+                        distributed_game_three::Vec3::splat(f64::from(blow.size).max(1.)),
+                    );
                 }
                 let felt = blows.iter().map(|b| b.felt(hero)).fold(0., f64::max);
                 let more = (felt - self.tremor[0]).max(0.);
@@ -3455,6 +3712,7 @@ impl Inner {
             }
             ruin = Some(wall);
         }
+        self.room_builds = self.room_builds.saturating_add(1);
         Ok(RoomChunk {
             floor: floor_node,
             basin,
@@ -3489,6 +3747,11 @@ impl Inner {
             ),
             incidents: Vec::new(),
             props: None,
+            buildings: if layout.city.is_empty() {
+                Vec::new()
+            } else {
+                city::buildings(ctx.seed, (ctx.x, ctx.y))
+            },
             residents: if layout.city.is_empty() {
                 Vec::new()
             } else {
@@ -3539,7 +3802,7 @@ impl Inner {
             env.companions = Default::default();
             env.footfalls.begin((elapsed_ms * 0.001) as f32);
         }
-        self.audio_velocity = [0.; 2];
+        self.player_velocity = [0.; 2];
         if let Some((left, _)) = &mut self.knock {
             *left -= elapsed_ms * 0.001;
         }
@@ -3551,6 +3814,10 @@ impl Inner {
         }
         for mut entity in drawn {
             if entity.mine && entity.kind == ActorKind::Player {
+                if self.local_dead && !entity.dead {
+                    self.gpu.reset_temporal();
+                }
+                self.local_dead = entity.dead;
                 self.flight_camera.track(
                     entity.travel,
                     entity.airborne && !entity.dead,
@@ -3565,7 +3832,7 @@ impl Inner {
                 self.clock.feet = [entity.x, entity.y, entity.z];
                 self.clock.airborne = entity.airborne;
                 self.clock.contact = entity.ambient;
-                self.audio_velocity = [entity.vx, entity.vy];
+                self.player_velocity = [entity.vx, entity.vy];
                 entity.k.clear();
                 entity.k.push_str("controlled");
             }
@@ -3644,6 +3911,7 @@ impl Inner {
                 None
             };
             let root = self.gpu.scene_mut().insert(NodeKind::Group);
+            self.gpu.track_motion(root);
             let (visual, avatar) = if anchor {
                 let group = self.gpu.scene_mut().insert(NodeKind::Group);
                 self.gpu
@@ -4659,6 +4927,7 @@ impl Inner {
                         self.release_effect(effect.slot)?;
                     }
                     Effect {
+                        lamp: None,
                         slot: self.take_effect(kind)?,
                         key: None,
                         opacity,
@@ -4736,6 +5005,7 @@ impl Inner {
                 .get_mut(effect.slot.root)
                 .map_err(|err| err.to_string())?
                 .position = origin;
+            effect.lamp = local_lights::burst(&row, origin);
             self.effects.insert(row.id, effect);
         }
         if let Some(env) = self.environment.as_mut() {
@@ -4950,12 +5220,25 @@ impl Inner {
             return self.draw_airfield(dt_ms);
         }
         let target = self.place_camera(dt_ms)?;
+        let forecast = Forecast::new(
+            [self.follow.x, -self.follow.z],
+            self.player_velocity.map(f64::from),
+            0.75,
+            f64::from(HALF),
+        );
+        if let Some((_, x, y)) = self.focus {
+            self.pending_rooms.sort_unstable_by(|&a, &b| {
+                let demand = |at| Demand::new(forecast, (x, y), at);
+                demand(b).priority(&demand(a))
+            });
+        }
         // Sample the player first. Limit the new outer row to one terrain
         // mesh and its GPU uploads per frame, even at a diagonal crossing.
         if let (Some((seed, x, y)), Some((rx, ry))) = (self.focus, self.pending_rooms.pop()) {
             let chunk = self.build_room(seed, rx, ry)?;
             Self::place_room(&mut self.gpu, chunk.root, (x, y), (rx, ry))?;
             self.rooms.insert((rx, ry), chunk);
+            self.graphics.room_changed(rx, ry);
         }
         let stones = self.stones();
         let camera = clip::View::new(&self.gpu)?;
@@ -5023,7 +5306,7 @@ impl Inner {
                 room.fallen = fallen;
             }
         }
-        self.update_lods((dt_ms * 0.001).clamp(0., 0.1) as f32, &camera)?;
+        self.update_lods((dt_ms * 0.001).clamp(0., 0.1) as f32, &camera, forecast)?;
         if let Some(grid) = &mut self.grid {
             grid.advance(&self.gpu, dt_ms, self.sky, &self.rooms)?;
         }
@@ -5081,7 +5364,12 @@ impl Inner {
                     ];
                     env.caves = caves_around(&room.context);
                     env.wood.follow(&mut self.gpu, &room.context)?;
-                    env.vista.follow(&mut self.gpu, &room.context)?;
+                    env.vista.follow(
+                        &mut self.gpu,
+                        &room.context,
+                        &camera,
+                        self.lod.then_some(self.geometry_tier),
+                    )?;
                     let season = env.cycle.weather.clock.season;
                     env.grove.follow(&mut self.gpu, &room.context, season)?;
                     env.landmarks.follow(&mut self.gpu, &room.context)?;
@@ -5093,20 +5381,10 @@ impl Inner {
                         self.clock.reduced,
                     )?;
                 }
-                let lamps = self.rooms.iter().flat_map(|(&(x, y), room)| {
-                    let away = [x - origin.1, origin.2 - y].map(|v| v as f32 * ROOM_SIZE);
-                    let lamps = room.structure.iter().flat_map(|m| &m.lamps);
-                    lamps.map(move |lamp| {
-                        let ([x, h, z], [u, v]) = (lamp.at, lamp.out);
-                        Lamp {
-                            at: [x + away[0], h, away[1] - z],
-                            out: [u, -v],
-                            ..*lamp
-                        }
-                    })
-                });
-                env.lamps =
-                    environment::lamps(lamps.chain(self.street.beams.iter().copied()), self.follow);
+                env.local.town = self
+                    .rooms
+                    .values()
+                    .any(|r| r.structure.as_ref().is_some_and(|m| !m.lamps.is_empty()));
                 let mut lighting: environment::House = [[0.; 4]; _];
                 env.shelter = None;
                 let shop = self.rooms.get_mut(&(origin.1, origin.2)).and_then(|room| {
@@ -5136,7 +5414,8 @@ impl Inner {
                     })
                 {
                     env.shelter = Some(room);
-                    let light = walls.into_iter().chain(ruin.daylight(hall, sun));
+                    let lit = env.fire.source.state.lit;
+                    let light = walls.into_iter().chain(ruin.daylight(hall, sun, lit));
                     lighting.iter_mut().zip(light).for_each(|(to, v)| *to = v);
                 }
                 env.set_house(&self.gpu, &lighting)?;
@@ -5212,6 +5491,39 @@ impl Inner {
                 exposure,
                 &env.wildfire,
             )?;
+            // A damage packet can follow actor sync, and a second block
+            // may still be waiting for its mesh. Resolve both lighting
+            // paths against the geometry selected by update_lods.
+            let beams = if env.local.evening > 0. {
+                self.street.beams(&self.rooms, self.focus)
+            } else {
+                &[]
+            };
+            let lamps = local_lights::lamps(&self.rooms, self.focus, beams);
+            // Bolts remain visible for aiming with reduced motion. Avoid
+            // flashing the whole street when they appear.
+            let combat = self.effects.values().filter_map(|effect| effect.lamp);
+            let dynamic = env
+                .fire
+                .spill()
+                .chain(combat.filter(|_| !self.clock.reduced));
+            let visible = env.local.update(&self.gpu, &camera, lamps, dynamic)?;
+            env.lantern.show(&mut self.gpu, visible)?;
+            env.rain
+                .sync_roofs(&self.rooms, |(x, y)| self.graphics.room_changed(x, y));
+            self.graphics.update(
+                &mut self.gpu,
+                graphics::ProbeScene {
+                    env,
+                    rooms: &self.rooms,
+                    focus: self.focus,
+                    eye: camera.eye,
+                    subject: self.follow,
+                    origin: world_origin,
+                    beams,
+                    paused: dt_ms <= 0.,
+                },
+            );
             env.magma.advance(
                 &mut self.gpu,
                 env.time,
@@ -5257,15 +5569,18 @@ impl Inner {
             }
             env.water
                 .sync_contacts(&mut self.gpu, &env.surf.hulls, &camera.frustum)?;
-            let dry = HashMap::new();
-            env.rain.advance(
-                &mut self.gpu,
-                &env.cycle,
-                if env.below { &dry } else { &self.rooms },
-                eye,
-                self.follow,
-                (dt_ms * 0.001).clamp(0., 0.1) as f32,
-            )?;
+            if env.below {
+                env.rain.hide(&mut self.gpu)?;
+            } else {
+                env.rain.advance(
+                    &mut self.gpu,
+                    &env.cycle,
+                    &self.rooms,
+                    eye,
+                    self.follow,
+                    (dt_ms * 0.001).clamp(0., 0.1) as f32,
+                )?;
+            }
         }
         for body in self.bodies.values() {
             if let Some((bar, _)) = body.bar {
@@ -5341,14 +5656,25 @@ impl Inner {
                     .structure
                     .iter()
                     .flat_map(|m| m.surfaces())
-                    .chain(room.tree_cover.iter().map(|trees| &trees.surface))
                     .chain(room.ruin.iter().flat_map(ruin::Ruin::surfaces))
                 {
                     surface.shadow(&mut self.gpu, &sun, root)?;
                 }
+                if let Some(trees) = &room.tree_cover {
+                    trees.surface.canopy_shadow(&mut self.gpu, &sun, root)?;
+                }
                 for surface in room.ruin.iter().flat_map(ruin::Ruin::surfaces) {
                     surface.arrange(&mut self.gpu, &holes, root, [&env.solid, &env.stones[0]])?;
                 }
+                if let Some(front) = room.structure.as_ref().and_then(|m| m.works.as_ref()) {
+                    front.arrange_front(
+                        &mut self.gpu,
+                        &camera.holes(subject_distance, room.present < 1.),
+                        root,
+                        [&env.solid_front, &env.fronts[ruin::SOLID]],
+                    )?;
+                }
+                room.screen_ground(&mut self.gpu, env, root, eye)?;
                 for surface in room
                     .cover
                     .iter()
@@ -5454,7 +5780,12 @@ impl Inner {
         self.frames = self.gpu.frames();
     }
 
-    fn update_lods(&mut self, dt: f32, camera: &clip::View) -> Result<(), String> {
+    fn update_lods(
+        &mut self,
+        dt: f32,
+        camera: &clip::View,
+        forecast: Forecast,
+    ) -> Result<(), String> {
         let eye = camera.eye;
         self.lod_counts = [0; 3];
         let swimmer = if matches!(
@@ -5474,16 +5805,26 @@ impl Inner {
         };
         if let Some(env) = &mut self.environment {
             env.present = Default::default();
-            for room in self.rooms.values_mut() {
+            let focus = self.focus.map_or((0, 0), |(_, x, y)| (x, y));
+            self.room_demand.clear();
+            self.room_demand.extend(
+                self.rooms
+                    .keys()
+                    .map(|&room| Demand::new(forecast, focus, room)),
+            );
+            self.room_demand.sort_unstable_by(Demand::priority);
+            for &demand in &self.room_demand {
+                let Some(room) = self.rooms.get_mut(&demand.room) else {
+                    continue;
+                };
                 let root = self
                     .gpu
-                    .scene_mut()
+                    .scene()
                     .get(room.root)
                     .map_err(|err| err.to_string())?
                     .position;
                 room.living.tick(&room.context, &self.clock);
-                let player = self.follow - root;
-                room.update_landscape(&mut self.gpu, env, player, dt, &mut budget)?;
+                room.update_landscape(&mut self.gpu, env, demand, dt, &mut budget)?;
                 let away = self.focus.map_or([-1; 2], |(_, x, y)| {
                     [room.context.x - x + 2, room.context.y - y + 2]
                 });
@@ -5620,7 +5961,7 @@ impl Inner {
                 &mut self.gpu,
                 camera,
                 &mut self.rooms,
-                self.lod,
+                self.lod.then_some(self.geometry_tier),
                 &mut self.lod_counts,
             )?;
         }
@@ -5979,6 +6320,7 @@ impl Inner {
             self.orbit_yaw = (-self.look_yaw.cos()).atan2(self.look_yaw.sin());
         }
         if first != self.first_person {
+            self.gpu.reset_temporal();
             self.orbit_pending = Vector3::ZERO;
         }
         self.first_person = first;
@@ -6213,6 +6555,7 @@ struct EffectSlot {
     kind: EffectKind,
 }
 struct Effect {
+    lamp: Option<distributed_game_three::cluster::LocalLight>,
     slot: EffectSlot,
     key: Option<(u32, u64, u64)>,
     opacity: u8,

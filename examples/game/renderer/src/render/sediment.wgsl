@@ -1,7 +1,7 @@
 fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface {
     var result=input;
-    let rock=river_mix(s);
-    let shore=riparian(s);
+    let rock=soil_stones;
+    let shore=soil_shore;
     let wet=soil_weather.y;
     let snow=soil_weather.x;
     let detail=1.-smoothstep(6.,24.,length(s.view_position));

@@ -133,9 +133,11 @@
 @media (max-width: 1120px) {
     .habitat-play .habitat-guide { display: none; }
 }
-@media (max-width: 1000px) {
+@media (max-width: 1320px) {
 	.habitat-play .pit-event span { display: none; }
 	.habitat-play .pit-top { top: 14px; left: calc(50% + 48px); }
+}
+@media (max-width: 1000px) {
 	.habitat-play .habitat-heading { left: 14px; }
 	.habitat-heading h1 { font-size: 26px; }
 	.habitat-heading svg { width: 36px; }
@@ -232,8 +234,8 @@ body:not(.habitat-play) #habitat-controls { display: none; }
 @media (max-width: 600px), (max-height: 685px) {
 	#habitat-controls { left: 14px; width: min(352px, calc(100vw - 28px)); top: 122px; max-height: calc(100dvh - 136px); }
 }
-@media (max-width: 600px) {
-	.habitat-play .pit-top { left: 50%; top: 110px; }
+@media (max-width: 660px) {
+	.habitat-play .pit-top { left: 50%; top: 118px; }
 	.habitat-play .habitat-heading { max-width: calc(100vw - 170px); }
 	.habitat-heading > div { min-width: 0; }
 	.habitat-heading h1 { overflow-wrap: anywhere; }
@@ -244,6 +246,13 @@ body:not(.habitat-play) #habitat-controls { display: none; }
 	.habitat-play .pit-rooms { right: 12px; top: 14px; width: 72px; }
 	.habitat-heading button:not(.habitat-compass) { font-size: 11px; padding: 3px 6px; }
 	.habitat-heading button::after { display: none; }
+}
+@media (max-width: 365px) {
+	.habitat-play .pit-top {
+		left: 14px;
+		transform: none;
+		align-items: start;
+	}
 }
 
 #habitat-controls .habitat-note:not(:empty) { display: block; color: #abcfc5; margin-top: 6px; font-size: 12px; }
@@ -263,6 +272,20 @@ body:not(.habitat-play) #habitat-controls { display: none; }
 #habitat-controls select:disabled { opacity: .65; }
 
 #habitat-controls:not([hidden]) { display: flex; flex-direction: column; }
+.webgpu-hud .pit-graphics, #habitat-controls .pit-graphics {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	flex: none;
+	margin: 0 0 12px;
+}
+.webgpu-hud .pit-graphics { margin: 8px 0; pointer-events: auto; }
+#habitat-controls .pit-graphics select, .webgpu-hud .pit-graphics select {
+	width: 46%;
+	margin: 0;
+	min-height: 32px;
+}
 #habitat-controls [role=tablist] {
 	display: flex;
 	background: #06192199;

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<link rel="icon" href="data:,">
+	<title>View recordings · Mob Pit</title>
+	<link rel="stylesheet" href="/src/mobpit/replay.css">
+</head>
+<body>
+	<header>
+		<h1><svg aria-hidden="true" width="29" height="25" viewBox="0 0 29 25" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 9V1h8m11 0h8v8M1 16v8h8m11 0h8v-8"/><circle cx="14.5" cy="12.5" r="6"/></svg> View recordings</h1>
+		<label for="file" class="button">Open recording<input type="file" id="file" accept="application/json,.json"></label>
+	</header>
+	<main>
+		<section aria-label="Playback">
+			<div id="settings">
+				<label>Quality
+					<select id="quality" disabled>
+						<option value="">As captured</option>
+						<option value="low">Low</option>
+						<option value="medium">Medium</option>
+						<option value="high">High</option>
+						<option value="ultra">Ultra</option>
+						<option value="legacy">Original film</option>
+					</select>
+				</label>
+				<label>Sampling
+					<select id="temporal" disabled>
+						<option value="off">4× MSAA</option>
+						<option value="native">Native TAA</option>
+						<option value="upscale">Upscaled TAA</option>
+					</select>
+				</label>
+				<label>Output
+					<select id="inspect" disabled>
+						<option value="final">Final image</option>
+						<option value="motion">Motion vectors</option>
+						<optgroup label="Habitats film">
+							<option value="depth">Depth</option>
+							<option value="normals">Normals</option>
+							<option value="radiance">Raw scene</option>
+							<option value="indirect">Indirect light</option>
+							<option value="reflection">Reflections</option>
+							<option value="air">Scattering</option>
+							<option value="probes">Light probes</option>
+							<option value="obscurance">Contact shading</option>
+							<option value="bloom">Bloom</option>
+							<option value="exposure">Exposure</option>
+						</optgroup>
+					</select>
+				</label>
+			</div>
+			<div id="monitor">
+				<canvas id="stage"></canvas>
+				<p id="status" role="status">Preparing WebGPU…</p>
+			</div>
+			<div id="transport">
+				<button type="button" id="restart" title="Play from the beginning" disabled>Restart</button>
+				<button type="button" id="play" disabled>Play</button>
+				<button type="button" id="step" title="Advance one frame" disabled>Step</button>
+				<input type="range" id="seek" min="1" max="1" value="1" aria-label="Seek to frame"
+					title="Choose a frame. Going back rebuilds the view from the beginning." disabled>
+				<output id="position" for="seek" aria-live="off" data-frame="0">0 / 0</output>
+			</div>
+		</section>
+		<aside>
+			<h2>Scene</h2>
+			<select id="scene" aria-label="Reference scene">
+				<option value="market">Coppercross · rain</option>
+				<option value="meadow">Wildflower Meadow</option>
+				<option value="forest">Old Wood · wind</option>
+				<option value="caverns">Crystal Cavern</option>
+				<option value="portrait">Vesper · portrait</option>
+				<option value="sea">Coastal weather</option>
+				<option value="flight">Kestrel Sound · flight</option>
+				<option value="combat">Guild Hall · breach</option>
+				<option value="doorway">Doorway · two players</option>
+				<option value="" disabled hidden>Local recording</option>
+			</select>
+			<dl>
+				<dt>Target</dt><dd id="resolution">—</dd>
+				<dt>Draws per frame</dt><dd id="draws">—</dd>
+				<dt title="Mean submitted triangles including indirect, shadow and depth draws">Triangles per frame</dt><dd id="tris">—</dd>
+				<dt title="GPU time covered by one or more pass queries">Pass time</dt><dd id="time">—</dd>
+				<dt title="Buffers and textures with tracked WebGPU handles">Memory estimate</dt><dd id="memory">—</dd>
+				<dt>Writes per frame</dt><dd id="writes">—</dd>
+			</dl>
+			<div id="metrics" role="group" aria-label="Frame diagnostics">
+				<button type="button" aria-controls="passes" aria-pressed="true" title="When passes overlap, shared time is credited to the first to finish">GPU passes</button>
+				<button type="button" aria-controls="counters" aria-pressed="false">Counters</button>
+			</div>
+			<div id="passes"></div>
+			<dl id="counters" hidden></dl>
+			<button id="save" type="button" disabled>Save frame as PNG</button>
+		</aside>
+	</main>
+	<footer><span>Mob Pit &nbsp; / &nbsp; WebGPU</span>Record a session by adding <code>record=1</code> to the game URL, then choose <em>Export view</em>. Files stay on this device.</footer>
+	<script type="module" src="/src/mobpit/replay.ts"></script>
+</body>
+</html>

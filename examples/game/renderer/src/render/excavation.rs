@@ -36,6 +36,29 @@ impl PitRenderer {
             }
             room.cuts.ruts = next.ruts;
         } else {
+            inner.graphics.room_changed(x, y);
+            if inner.gpu.temporal_stats().mode != TemporalMode::Off {
+                // Include the adjacent triangles around disturbed posts and
+                // cover restored soil when replaying an earlier snapshot.
+                let mut lo = [f32::INFINITY; 2];
+                let mut hi = [f32::NEG_INFINITY; 2];
+                for p in next.changed_posts(&room.cuts) {
+                    for k in 0..2 {
+                        lo[k] = lo[k].min(p[k]);
+                        hi[k] = hi[k].max(p[k]);
+                    }
+                }
+                if lo[0].is_finite() {
+                    let center = |i: usize, room: i32| {
+                        f64::from(room) * f64::from(ROOM_SIZE) + f64::from(lo[i] + hi[i]) * 0.5
+                    };
+                    let extent = |i: usize| 1. + f64::from(hi[i] - lo[i]) * 0.5;
+                    inner.gpu.invalidate_temporal_region(
+                        distributed_game_three::Vec3::new(center(0, x), 0., -center(1, y)),
+                        distributed_game_three::Vec3::new(extent(0), 100., extent(1)),
+                    );
+                }
+            }
             room.recut(
                 &mut inner.gpu,
                 inner.environment.as_mut(),
@@ -226,11 +249,15 @@ impl PitRenderer {
 pub(super) type Walls = [[f32; 4]; 2];
 
 pub(super) struct Masonry {
+    /// Damage represented by this drawn mesh, even when a later report
+    /// has arrived and the replacement is waiting for its streaming budget.
+    pub damage: city::Damage,
     pub surface: clip::Surface,
+    pub paving: Option<std::ops::Range<usize>>,
     /// What is built of pieces, and its panes, which cast no shadow.
     pub works: Option<clip::Surface>,
     pub panes: Option<Object3D>,
-    pub lamps: Vec<crate::architecture::city::Lamp>,
+    pub lamps: Vec<distributed_game_three::cluster::LocalLight>,
     pub rooms: Vec<crate::architecture::city::Lamp>,
     /// The light in the storey that somebody was in last.
     pub light: Option<(Walls, Vec<[f32; 4]>)>,

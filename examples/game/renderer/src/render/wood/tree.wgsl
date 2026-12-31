@@ -281,5 +281,5 @@ fn transform_surface(s:VertexOut,input:LitSurface)->LitSurface{
     let beam=climate.solar.rgb*climate.solar.w*below_clouds(s.position);
     result.emissive+=blade*(vec3(1.2,1.25,1.)*through_leaf(result.shadow_position,n)
         +vec3(.90,.95,.70)*beam*(.04+.14*lump*lump));
-    return without_sky(s,result,.6);
+    return filtered_sky(s,result,.6,select(0.,.28,any(blade>vec3(0.))));
 }

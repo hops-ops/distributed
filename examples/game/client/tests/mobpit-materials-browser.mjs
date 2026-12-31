@@ -69,8 +69,11 @@ async function capture(page) {
 
 async function redToBlue(page, first, second) {
 	return page.evaluate(async ([a, b]) => {
-		const decode = async bytes => {
-			const image = await createImageBitmap(new Blob([Uint8Array.from(bytes)], { type: 'image/png' }));
+		// Send one string per PNG. Serializing each byte as a separate
+		// Playwright value can cost more than the remount under test.
+		const decode = async png => {
+			const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+			const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
 			try {
 				const canvas = new OffscreenCanvas(image.width, image.height);
 				const context = canvas.getContext('2d');
@@ -89,7 +92,7 @@ async function redToBlue(page, first, second) {
 			total += delta;
 		}
 		return { fraction: changed / (red.length / 4), mean: total / (red.length / 4) };
-	}, [[...first], [...second]]);
+	}, [first.toString('base64'), second.toString('base64')]);
 }
 
 async function referenceImage(page) {

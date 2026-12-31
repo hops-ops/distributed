@@ -13,7 +13,7 @@ use game_sim::{
 /// A program for what hangs in the air. It ends in light that is encoded already.
 pub(super) async fn air_program(
     gpu: &GpuApp,
-    climate: &GpuBuffer,
+    bindings: &[&GpuBuffer],
     shade: &str,
 ) -> Result<ShaderProgram, String> {
     let source = [
@@ -24,7 +24,7 @@ pub(super) async fn air_program(
         shade,
     ]
     .join("\n");
-    ShaderProgram::new(gpu.renderer(), &source, &[climate])
+    ShaderProgram::new(gpu.renderer(), &source, bindings)
         .await
         .map_err(|e| e.to_string())
 }
@@ -90,7 +90,7 @@ pub(super) struct Wood {
 impl Wood {
     pub async fn prepare(
         gpu: &GpuApp,
-        climate: &GpuBuffer,
+        inputs: local_lights::Bindings<'_>,
         software: bool,
     ) -> Result<Attach<Self>, String> {
         let lighting = if software {
@@ -120,13 +120,19 @@ impl Wood {
         let source = [
             include_str!("climate.wgsl"),
             include_str!("sight.wgsl"),
+            "const SHADOW_CUT = false;",
             &leaves,
             distributed_game_three::gpu::SHADOW_PAYLOAD_WGSL,
             lighting,
         ]
         .join("\n");
-        let cut = [leaves.as_str(), include_str!("wood/shadow.wgsl")].join("\n");
-        let inputs = [climate];
+        let cut = [
+            "const SHADOW_CUT = true;",
+            &leaves,
+            include_str!("wood/shadow.wgsl"),
+        ]
+        .join("\n");
+        let surface = local_lights::surface(1, "");
         let (looks, mist, motes) = futures_util::try_join!(
             async {
                 futures_util::try_join!(
@@ -136,7 +142,7 @@ impl Wood {
                         if software {
                             distributed_game_three::three_rs_wasm::shader::DEFAULT_SURFACE
                         } else {
-                            include_str!("cavern.wgsl")
+                            &surface
                         },
                         room_air(software),
                         &inputs,
@@ -146,8 +152,8 @@ impl Wood {
                 )
                 .map_err(|e| e.to_string())
             },
-            air_program(gpu, climate, include_str!("wood/air.wgsl")),
-            air_program(gpu, climate, include_str!("wood/motes.wgsl")),
+            air_program(gpu, &inputs[..1], include_str!("wood/air.wgsl")),
+            air_program(gpu, &inputs[..1], include_str!("wood/motes.wgsl")),
         )?;
         let (program, shadow) = looks;
         let mut mat = MeshStandardMaterial::default();

@@ -2,16 +2,18 @@
 //! are identical to the authority's collision sampler. The outer rows widen
 //! towards the horizon. Scatter is a compact GPU instance table.
 use super::*;
+use distributed_game_three::visibility::{Bounds, GridMeshlet};
 use game_sim::mobpit::airfield::islands::*;
 mod headlands;
 mod market;
 pub use market::coppercross;
+pub mod ridges;
 
 // One 9 by 9 vertex grid supplies every dry patch,
 // with a one-post overlap at the edge for a watertight triangle seam.
 pub const WIDTH: usize = (WEST + COAST + 1) as usize;
 pub const HEIGHT: usize = (2 * COAST + 1) as usize;
-const TILE: usize = 8;
+const TILE: usize = GridMeshlet::EDGE;
 pub const PATCHES: usize = ((WIDTH - 1) / TILE) * ((HEIGHT - 1) / TILE);
 pub const CHART_SAMPLES: usize = WIDTH * HEIGHT;
 pub const TREE_LIMIT: usize = 180_224;
@@ -73,6 +75,45 @@ impl Groves {
             .get(m.min(self.0.len().saturating_sub(1)))
             .map_or(0, |v| v.1);
         start..end
+    }
+}
+
+impl Survey {
+    /// Axis spacing changes twice across the islands. Use the physical
+    /// coordinates of the tile corners and every post inside its footprint.
+    pub fn patch_bounds(&self) -> impl ExactSizeIterator<Item = Bounds> + '_ {
+        self.patches.iter().map(|&id| {
+            let [x, y] = [(id & 65535) as usize, (id >> 16) as usize];
+            let east = |i: usize| f64::from(easting(i as i32 - WEST));
+            let north = |j: usize| f64::from(axis(j as i32 - COAST));
+            let mut low = f32::INFINITY;
+            let mut high = f32::NEG_INFINITY;
+            for row in y..=y + TILE {
+                let i = row * WIDTH + x;
+                for &height in &self.posts[i..=i + TILE] {
+                    low = low.min(height);
+                    high = high.max(height);
+                }
+            }
+            Bounds {
+                min: [east(x), f64::from(low), -north(y + TILE)].map(|v| v - 0.01),
+                max: [east(x + TILE), f64::from(high), -north(y)].map(|v| v + 0.01),
+            }
+        })
+    }
+
+    /// forest.wgsl turns and stretches a 0.247 radius crown by up to
+    /// 1.654, then bends it by less than 0.056 of the full height. Include
+    /// the trunk below ground and guard the outer chart against rounding.
+    pub fn tree_bounds(&self) -> impl ExactSizeIterator<Item = Bounds> + '_ {
+        self.trees.iter().map(|tree| {
+            let [x, y, z, h] = tree.map(f64::from);
+            let radius = 0.48 * h + 0.01;
+            Bounds {
+                min: [x - radius, y - 0.03 * h - 0.01, z - radius],
+                max: [x + radius, y + h + 0.01, z + radius],
+            }
+        })
     }
 }
 

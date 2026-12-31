@@ -191,14 +191,23 @@ fn fleck(p:vec2<f32>,size:f32,slim:f32,lobes:f32,loose:f32)->Fleck{
         let key=leaf_hash(cell);
         let place=vec2(fract(key*57.3),fract(key*131.7));
         let middle=cell+.5+.8*(place-.5);
-        let turn=(key-.5)*39.*loose;
-        let way=vec2(cos(turn),sin(turn));
         let d=p-middle;
-        let q=vec2(dot(d,way),d.x*way.y-d.y*way.x);
         let long=size*(.8+.4*place.x);
-        let bend=.5*long*(slim-1./slim);
-        var inside=bend+long/slim-length(vec2(q.x,bend+abs(q.y)*(1.+lobes*(1.-abs(sin(q.x*9.))))));
-        if lobes>=1. {inside=palm((q+vec2(size,0.))/(2.*size)).x*2.*size;}
+        var q=d;
+        var inside=long-length(d);
+        // Both shadow maps need only a silhouette. A circular tuft is
+        // invariant under rotation and a smooth leaf has no lobes.
+        // Keep the color pass branchless for the full pigment chart.
+        if !SHADOW_CUT || slim!=1. || lobes!=0. {
+            let turn=(key-.5)*39.*loose;
+            let way=vec2(cos(turn),sin(turn));
+            q=vec2(dot(d,way),d.x*way.y-d.y*way.x);
+            let bend=.5*long*(slim-1./slim);
+            var width=abs(q.y);
+            if !SHADOW_CUT || lobes>0. {width*=1.+lobes*(1.-abs(sin(q.x*9.)));}
+            inside=bend+long/slim-length(vec2(q.x,bend+width));
+            if lobes>=1. {inside=palm((q+vec2(size,0.))/(2.*size)).x*2.*size;}
+        }
         if select(inside>top.inside,key>top.key || top.inside<=0.,inside>0.) {top=Fleck(inside,key,middle,q);}
     }
     return top;

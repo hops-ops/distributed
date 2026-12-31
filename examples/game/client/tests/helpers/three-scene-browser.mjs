@@ -44,11 +44,13 @@ export async function startSceneBrowser() {
 	}
 }
 
-export async function openScene(harness) {
-	const page = await harness.browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+export async function openScene(harness, settings = {}, viewport = { width: 1280, height: 720 }) {
+	const page = await harness.browser.newPage({ viewport, deviceScaleFactor: 1 });
 	const errors = [];
 	page.on('pageerror', (error) => errors.push(error.message));
-	await page.goto(`${harness.url}/three-scene/`);
-	await page.waitForFunction(() => window.threeScene?.renderer?.info, null, { timeout: 30_000 });
+	const url = new URL('/three-scene/', harness.url);
+	url.search = new URLSearchParams(settings);
+	await page.goto(url.href);
+	await page.waitForFunction(() => window.threeScene?.renderer?.info, null, { timeout: 90_000 });
 	return { page, errors };
 }

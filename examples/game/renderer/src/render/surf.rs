@@ -856,6 +856,8 @@ impl Surf {
                         Default::default(),
                     )
                     .map_err(|e| e.to_string())?;
+                // The hull and both oars move independently of the rider's rig.
+                gpu.track_motion(node);
                 let item = gpu.scene_mut().get_mut(node).map_err(|e| e.to_string())?;
                 item.cast_shadow = true;
                 item.receive_shadow = true;

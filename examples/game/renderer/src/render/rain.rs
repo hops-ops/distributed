@@ -384,6 +384,7 @@ struct Tile {
     seed: u32,
     roof: RoofGrid,
     static_roof: RoofGrid,
+    roof_changed: bool,
     shapes: GroundShapes,
     roof_patches: Vec<Patch>,
     static_patches: Vec<Patch>,
@@ -407,6 +408,7 @@ impl Tile {
             }
             let shelter = Shelter::of(&grid);
             self.ruin = Some((ruin.damage.clone(), grid, shelter));
+            self.roof_changed = true;
         }
     }
     fn ensure_pool(&mut self, room: &RoomChunk, listener: Vector3) -> Result<(), String> {
@@ -777,6 +779,7 @@ impl Rain {
             Tile {
                 seed: ctx.seed,
                 static_roof: roof.clone(),
+                roof_changed: true,
                 roof,
                 shapes: GroundShapes::from_layout(layout),
                 static_patches: roof_patches.clone(),
@@ -801,6 +804,7 @@ impl Rain {
         };
         let (tree_roof, tree_patches) = roofs(trees, &Skin::default());
         tile.roof = tile.static_roof.clone();
+        tile.roof_changed = true;
         for (roof, canopy) in tile.roof.cells.iter_mut().zip(tree_roof.cells) {
             if canopy.height > roof.height {
                 *roof = canopy;
@@ -831,6 +835,43 @@ impl Rain {
         tile.pool = None;
     }
 
+    /// Fraction of overhead cover at an absolute, Y-up renderer position.
+    /// Rain's horizontal grid uses north where the view uses negative Z.
+    pub(super) fn cover_at(&self, [x, height, z]: [f64; 3]) -> f32 {
+        roof_at(&self.tiles, Vector2::new(x, -z))
+            .filter(|s| f64::from(s.height) > height + 0.2)
+            .map_or(0., |s| s.cover)
+    }
+
+    /// Keep the geometry cache live when the observer goes underground.
+    /// The same changed tiles invalidate the light survey before this draw.
+    pub(super) fn sync_roofs(
+        &mut self,
+        rooms: &HashMap<RoomKey, RoomChunk>,
+        mut notify: impl FnMut(RoomKey),
+    ) {
+        self.tiles
+            .retain(|k, t| rooms.get(k).is_some_and(|room| room.context.seed == t.seed));
+        for (key, tile) in &mut self.tiles {
+            if let Some(ruin) = &rooms[key].ruin {
+                tile.shelter(ruin);
+            }
+            if std::mem::take(&mut tile.roof_changed) {
+                notify(*key);
+            }
+        }
+    }
+
+    pub(super) fn hide(&self, gpu: &mut GpuApp) -> Result<(), String> {
+        let node = gpu
+            .scene_mut()
+            .get_mut(self.node)
+            .map_err(|e| e.to_string())?;
+        node.visible = false;
+        node.instance_count = Some(0);
+        Ok(())
+    }
+
     pub fn advance(
         &mut self,
         gpu: &mut GpuApp,
@@ -841,24 +882,10 @@ impl Rain {
         dt: f32,
     ) -> Result<(), String> {
         let Some(origin) = world_origin(gpu, rooms) else {
-            self.tiles.clear();
-            let node = gpu
-                .scene_mut()
-                .get_mut(self.node)
-                .map_err(|e| e.to_string())?;
-            node.visible = false;
-            node.instance_count = Some(0);
-            return Ok(());
+            return self.hide(gpu);
         };
         let eye = world(eye, origin);
         let listener = world(listener, origin);
-        self.tiles
-            .retain(|k, t| rooms.get(k).is_some_and(|room| room.context.seed == t.seed));
-        for (key, tile) in &mut self.tiles {
-            if let Some(ruin) = &rooms[key].ruin {
-                tile.shelter(ruin);
-            }
-        }
         let c = sky.weather.conditions;
         let peak = self.storm.map_or(c.rain, |storm| {
             // Only activate the peak budget when the camera's falling

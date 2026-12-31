@@ -2,17 +2,14 @@
 // displacements apply to both panes and the spring arms above them.
 @group(1) @binding(3) var<storage,read> sweep:array<vec4<f32>>;
 
+fn sweepAt(i:u32)->vec3f {return sweep[i].xyz;}
 fn poweredWipers(st:AirframeState,wet:f32)->f32{
-    return smoothstep(.027,.21,wet)*smoothstep(.08,.57,st.engine.z)*(1.-flight.clock.y);
+    return wiperPower(wet,st.engine.z,flight.clock.y);
 }
-fn wiperPhase()->f32{return flight.clock.x*4.952;}
+fn wiperPhase()->f32{return sweepPhase(flight.clock.x);}
 fn bladeMotion(p:vec3<f32>,station:f32,st:AirframeState)->vec3<f32>{
     let wet=rainAt(st.site.xz*vec2(1.,-1.));
-    let fraction=poweredWipers(st,wet)*16.*(1.-cos(wiperPhase()));
-    let row=min(31u,u32(fraction));
-    let a=row*25u+u32(station)-1u;
-    let delta=mix(sweep[a].xyz,sweep[a+25u].xyz,fraction-f32(row));
-    return p+delta*vec3(1.,1.,sign(p.z));
+    return bladePosition(p,station,poweredWipers(st,wet),wiperPhase());
 }
 
 // Inverse of aviation::wiper::contact. Each patch of glass remembers

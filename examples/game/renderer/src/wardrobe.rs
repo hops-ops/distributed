@@ -592,7 +592,7 @@ mod tests {
         for (name, doc, outfit) in models() {
             let look = outfit.look;
             let names = parts(&doc).map(|(_, n)| n).collect::<Vec<_>>();
-            assert_eq!(outfit.scale(), [1., 1., 1.]);
+            assert_eq!(outfit.scale(), [1., 1., 1.], "{name}");
             for cut in 0..16 {
                 let o = Outfit {
                     look: HAIR.set(look, cut % 8),

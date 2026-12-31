@@ -6,8 +6,16 @@ pub(super) struct Lantern {
 }
 
 impl Lantern {
-    pub async fn prepare(gpu: &GpuApp, climate: &GpuBuffer) -> Result<Attach<Self>, String> {
-        let program = wood::air_program(gpu, climate, include_str!("lantern.wgsl")).await?;
+    pub async fn prepare(
+        gpu: &GpuApp,
+        inputs: local_lights::Bindings<'_>,
+    ) -> Result<Attach<Self>, String> {
+        let source = [
+            distributed_game_three::cluster::shader(1).as_str(),
+            include_str!("lantern.wgsl"),
+        ]
+        .join("\n");
+        let program = wood::air_program(gpu, &inputs, &source).await?;
         Ok(Box::new(move |gpu| {
             let root = gpu.insert_group();
             let air = wood::veil(gpu, root, "Lamps in wet air", program, vec![[0.; 3]], 15)?;

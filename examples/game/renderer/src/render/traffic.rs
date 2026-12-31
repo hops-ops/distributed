@@ -8,6 +8,7 @@ pub(super) mod trails;
 use crate::audio_layout as sound;
 use crate::traffic::{
     boarding::ease,
+    headlights::Headlight,
     neighbours::Traffic,
     presentation::{street_clearance, Sample, Suspension},
     tyres, Ride, Style,
@@ -20,7 +21,10 @@ use game_sim::mobpit::{
     PitState,
 };
 
-pub(super) async fn material(gpu: &GpuApp, field: &GpuBuffer) -> Result<Arc<Material>, String> {
+pub(super) async fn material(
+    gpu: &GpuApp,
+    field: local_lights::Bindings<'_>,
+) -> Result<Arc<Material>, String> {
     let shader = concat!(
         include_str!("climate.wgsl"),
         "\n",
@@ -39,13 +43,9 @@ pub(super) async fn material(gpu: &GpuApp, field: &GpuBuffer) -> Result<Arc<Mate
     let program = ShaderProgram::with_surface(
         gpu.renderer(),
         shader,
-        concat!(
-            include_str!("cavern.wgsl"),
-            "\n",
-            include_str!("traffic-surface.wgsl")
-        ),
+        &local_lights::surface(1, include_str!("traffic-surface.wgsl")),
         AIR,
-        &[field],
+        &field,
         &[],
     )
     .await
@@ -151,8 +151,9 @@ pub(super) struct Street {
     rubber: tyres::Marks,
     acoustic: acoustics::Acoustics,
     fountain: Option<Vector3>,
-    /// What its headlamps throw on the road.
-    pub beams: Vec<Lamp>,
+    /// Vehicle poses survive repeated draws and adjacent room handoffs.
+    pub headlights: Vec<Headlight>,
+    beams: Vec<Lamp>,
     pub current: Drive,
     pub name: Option<&'static str>,
     pub stats: [u32; 6],
@@ -161,6 +162,28 @@ pub(super) struct Street {
 }
 
 impl Street {
+    pub(super) fn beams(
+        &mut self,
+        rooms: &HashMap<(i32, i32), RoomChunk>,
+        focus: Option<(u32, i32, i32)>,
+    ) -> &[Lamp] {
+        self.beams.clear();
+        let Some((_, rx, ry)) = focus else { return &[] };
+        let blocks = rooms.iter().map(|(&key, room)| {
+            (
+                key,
+                room.layout.city.as_slice(),
+                graphics::Graphics::visible_damage(room),
+            )
+        });
+        self.beams.extend(
+            self.headlights
+                .iter()
+                .map(|lamp| lamp.cast((rx, ry), blocks.clone())),
+        );
+        &self.beams
+    }
+
     pub(super) fn audio(&self, right: Vector3, packet: &mut [f32]) {
         self.acoustic.write(right, packet);
     }
@@ -188,7 +211,11 @@ impl Street {
                 entry.insert(Shape::upload(style)?);
             }
             let shape = &self.shapes[&style];
-            let root = *self.root.get_or_insert_with(|| gpu.insert_group());
+            let root = *self.root.get_or_insert_with(|| {
+                let root = gpu.insert_group();
+                gpu.track_motion(root);
+                root
+            });
             let node = gpu
                 .spawn_with_material(
                     root,
@@ -351,7 +378,7 @@ impl Inner {
         self.street.telemetry = [0.; 32];
         self.street.acoustic = Default::default();
         self.street.fountain = None;
-        self.street.beams.clear();
+        self.street.headlights.clear();
         let doors = |r: &RoomChunk| {
             !r.layout.city.is_empty() || r.ruin.as_ref().is_some_and(|r| !r.plan.halls.is_empty())
         };
@@ -772,11 +799,12 @@ impl Inner {
                 self.first_person,
             )?;
         }
-        self.street.beams = frames
-            .iter()
-            .filter(|f| f.cabin.mask != 0)
-            .flat_map(|f| self.headlights(f))
-            .collect();
+        self.street.headlights.extend(
+            frames
+                .iter()
+                .filter(|f| f.cabin.mask != 0)
+                .flat_map(Self::headlights),
+        );
         let stale: Vec<_> = self
             .street
             .models
@@ -969,57 +997,20 @@ impl Inner {
         f.at.y += offset;
     }
 
-    fn headlights(&self, f: &Frame) -> Vec<Lamp> {
+    fn headlights(f: &Frame) -> impl Iterator<Item = Headlight> {
         let (places, half, power) = crate::traffic::headlamps(f.drive.kind().unwrap());
         let turn = Quaternion::from_rotation_y(f.drive.yaw().into()) * f.tilt;
         let lenses = crate::traffic::lamps(game_sim::mobpit::street::Panels(f.dents));
-        let lamp = |at: [f32; 3]| {
+        let origin = f.at;
+        places.into_iter().filter_map(move |at| {
             let power = power * lenses[usize::from(at[2] > 0.)];
-            if power <= 0. {
-                return None;
-            }
-            let at = f.at + turn * Vector3::from_array(at.map(f64::from));
-            // As far as any part of the beam gets.
-            let free = [-0.13, 0., 0.13]
-                .map(|a| self.open_road(at, turn * Vector3::new(1., 0., a)))
-                .into_iter()
-                .fold(0., f32::max);
-            let ahead = turn * Vector3::X;
-            let flat = ahead.x.hypot(ahead.z).max(1e-6);
-            Some(Lamp {
-                at: at.as_vec3().to_array(),
-                out: [ahead.x / flat, ahead.z / flat].map(|v| v as f32),
-                half: [half, -free],
+            (power > 0.).then(|| Headlight {
+                at: origin + turn * Vector3::from_array(at.map(f64::from)),
+                turn,
+                half,
                 power,
             })
-        };
-        places.into_iter().filter_map(lamp).collect()
-    }
-
-    /// How many metres a headlamp shines before a wall of the town stops it. It passes a post.
-    fn open_road(&self, from: Vector3, way: Vector3) -> f32 {
-        const FAR: f64 = 34.;
-        let Some((_, rx, ry)) = self.focus else {
-            return 0.;
-        };
-        let point = |v: Vector3| [v.x as f32, -v.z as f32, v.y as f32];
-        let near = |a: i32, b: i32| (a - b).abs() <= 1;
-        self.rooms
-            .iter()
-            .filter(|(&(x, y), _)| near(x, rx) && near(y, ry))
-            .map(|(&(x, y), room)| {
-                let base = Vector3::new(f64::from(x - rx) * 40., 0., -f64::from(y - ry) * 40.);
-                let walls = room.layout.city.iter();
-                street_clearance(
-                    point(from - base),
-                    point(way * FAR),
-                    walls.filter(|w| (w.x1 - w.x0).max(w.y1 - w.y0) > 0.8),
-                    &room.city.damage,
-                )
-            })
-            .fold(1., f32::min)
-            * FAR as f32
-            + 0.3
+        })
     }
 
     pub(super) fn street_clearance(&self, target: Vector3, offset: Vector3) -> f64 {

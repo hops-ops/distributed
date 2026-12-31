@@ -35,7 +35,8 @@ pub(super) fn geometry(
 ) -> Result<Arc<BufferGeometry>, String> {
     // Compute normals across UV seams before moving out the attributes.
     let normals = batch.normals();
-    let mut geometry = attribute_mesh(batch.positions, batch.wind, batch.indices)?;
+    let indices = catalogue.ordered_faces(batch.indices);
+    let mut geometry = attribute_mesh(batch.positions, batch.wind, indices)?;
     geometry.set_attribute(
         "normal",
         Attribute::F32(BufferAttribute::new(normals, 3, false).map_err(|e| e.to_string())?),

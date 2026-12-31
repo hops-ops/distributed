@@ -1,0 +1,108 @@
+* { box-sizing: border-box; }
+:root { color-scheme: dark; --paper: #eeeee3; --ash: #a4b0ad; --edge: #404644; --accent: #ffba69; }
+body {
+	color: var(--paper); margin: 0; background: #151a19; font: 14px/1.55 "Avenir Next", "Segoe UI", sans-serif;
+	padding: 0 clamp(16px, 3vw, 64px); min-height: 100dvh; display: flex; flex-direction: column;
+}
+header, h1, #transport { display: flex; align-items: center; }
+header { justify-content: space-between; padding: 20px 0; border-bottom: 1px solid var(--edge); gap: 12px; }
+h1 { gap: 16px; margin: 0; font-size: clamp(17px, 2vw, 24px); font-weight: 600; letter-spacing: -.035em; }
+svg { color: var(--accent); }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 268px; flex: 1; gap: 32px; padding: 28px 0; }
+section { min-width: 0; display: flex; flex-direction: column; }
+#settings { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-bottom: 16px; }
+#settings label { display: flex; gap: 10px; align-items: center; color: var(--ash); font-size: 13px; }
+#settings select { color: var(--paper); padding: 6px 10px; }
+#monitor {
+	position: relative; min-height: 350px; flex: 1; overflow: hidden; background-color: #090d0c;
+	background-image: radial-gradient(#303432 1px, transparent 1px); background-size: 18px 18px;
+	box-shadow: inset 0 0 0 1px #434a48;
+}
+canvas { position: absolute; top: 50%; left: 50%; transform-origin: center; pointer-events: none; }
+#status {
+	position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); margin: 0;
+	background: #151a19ed; border: 1px solid var(--edge); padding: 12px 18px; border-radius: 3px;
+	overflow-wrap: anywhere;
+}
+#status[data-loading]::before {
+	content: ""; display: inline-block; width: .8em; height: .8em; margin-right: .7em; vertical-align: -.1em;
+	border: 2px solid var(--edge); border-top-color: var(--accent); border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+	#status[data-loading]::before { animation: loading .9s linear infinite; }
+	@keyframes loading { to { transform: rotate(1turn); } }
+}
+#transport { padding-top: 16px; gap: 8px; }
+button, .button, select {
+	position: relative; font: inherit; font-size: 13px; font-weight: 600; padding: 8px 13px;
+	border: 1px solid #4d5955; background: #222a28; border-radius: 4px; color: inherit; cursor: pointer;
+}
+#file { position: absolute; width: 100%; height: 100%; top: 0; left: 0; opacity: 0; cursor: pointer; }
+button:hover:enabled, .button:hover, select:hover { background: #36413c; }
+button:disabled { opacity: .45; cursor: auto; }
+:focus-visible, .button:focus-within { outline: 2px solid #a0ffed; outline-offset: 3px; }
+#play { min-width: 6em; color: #191711; background: var(--accent); border-color: var(--accent); }
+#play:hover:enabled { background: #ffd49f; }
+#seek { flex: 1; min-width: 50px; width: 50px; margin: 0 10px; height: 32px; cursor: pointer; accent-color: var(--accent); }
+#seek:disabled { cursor: auto; }
+output, dd, footer span, h2, #passes { font: 12px/1.5 ui-monospace, "SFMono-Regular", Consolas, monospace; }
+output { text-align: right; }
+aside { display: flex; flex-direction: column; align-items: stretch; }
+h2, footer span { color: var(--accent); margin: 0 0 12px; font-size: 11px; text-transform: uppercase; letter-spacing: .15em; }
+dl { display: grid; grid-template-columns: 1fr auto; row-gap: 8px; align-items: center; margin: 20px 0; padding-bottom: 20px; border-bottom: 1px solid var(--edge); }
+dt, footer { color: var(--ash); }
+dd { text-align: right; margin: 0; }
+#metrics { display: flex; gap: 14px; margin: -7px 0 10px; }
+#metrics button { padding: 6px 0; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--ash); }
+#metrics button:hover, #metrics button[aria-pressed="true"] { color: var(--accent); border-bottom-color: currentColor; }
+#counters[hidden] { display: none; }
+#counters { align-content: start; row-gap: 6px; column-gap: 4px; margin: 0; border: 0; padding-bottom: 0; font-size: 13px; }
+#counters dd { color: #9fead3; }
+#passes, #counters { flex: 1; min-height: 240px; }
+#passes { font-size: 11px; }
+#passes div { padding: 5px 6px; margin-bottom: 4px; background: linear-gradient(to right, #2a4b40 var(--width), #202a26 var(--width)); display: flex; justify-content: space-between; gap: 6px; }
+#passes span { color: #9fead3; white-space: nowrap; }
+#save { margin-top: 18px; }
+footer { border-top: 1px solid var(--edge); padding: 18px 0; font-size: 12px; }
+footer span { display: inline-block; margin-right: 32px; margin-bottom: 0; }
+em, code { font-style: normal; color: var(--paper); }
+/* Keep controls and composition fixed as new GPU pass names arrive. */
+@media (min-width: 901px) {
+	body { height: 100dvh; min-height: 620px; }
+	header, footer { flex: none; }
+	main { min-height: 0; grid-template-rows: minmax(0, 1fr); }
+	#monitor { min-height: 0; }
+	#passes, #counters { min-height: 0; overflow-y: auto; }
+}
+@media (min-width: 901px) and (max-height: 825px) {
+	header, footer { padding: 12px 0; }
+	main { padding: 16px 0; }
+	dl { row-gap: 5px; margin: 14px 0; padding-bottom: 14px; }
+	#passes div { padding-block: 4px; }
+}
+@media (max-width: 900px) {
+	main { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+	#monitor { min-height: min(55vw, 55dvh); }
+	#transport { flex-wrap: wrap; }
+	button, .button { padding: 7px 9px; }
+	#play { min-width: 4em; }
+	#seek { margin: 0; }
+	#passes, #counters { min-height: auto; }
+	footer span { display: block; margin-bottom: 10px; }
+}
+@media (max-width: 1150px) {
+	#settings { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 6px; }
+	#settings label { display: grid; grid-template-columns: minmax(0,1fr); gap: 4px; }
+	#settings select { font-size: 12px; padding: 7px 2px; }
+}
+@media (max-width: 460px) {
+	header { gap: 8px; }
+	h1 { gap: 8px; font-size: 16px; }
+	header .button { text-align: center; font-size: 12px; padding: 7px 5px; }
+	main { padding-top: 14px; }
+	#settings label:last-child { grid-column: 1 / -1; }
+	#settings { grid-template-columns: 1fr 1fr; }
+	#settings select { padding: 6px; }
+	#seek { flex-basis: 100%; order: 1; }
+	output { margin-left: auto; }
+}

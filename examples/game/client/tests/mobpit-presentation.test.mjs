@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createMobpitPures, PIT_WORLD, WEATHER } from '../src/generated/mobpit/index.ts';
-import { arrivalBearing, recoveryCamera, roomSkyAt, roomWallPieces, SKY, trenchShafts, visibleTerrain } from '../src/mobpit/presentation.ts';
+import { arrivalBearing, needsActor, recoveryCamera, roomSkyAt, roomWallPieces, SKY, trenchShafts, visibleTerrain } from '../src/mobpit/presentation.ts';
 import { carrySky, weatherModes, weatherPhases } from '../src/mobpit/sky-settings.ts';
 
 test('the recovered camera accepts just the orbit or the orbit plus aim, within the WebGL zoom limits', () => {
@@ -43,6 +43,25 @@ test('a shared preview bearing points from an off-axis spawn to the chosen openi
 		assert.ok(Math.abs(y - Math.sin(yaw) * distance - dy) < 1e-8);
 	}
 	for (const value of [null, '', 'inland', 'constructor', '__proto__']) assert.equal(arrivalBearing(value), undefined);
+});
+
+test('a vehicle behind the eye can illuminate the road even when its occupants are off screen', () => {
+	const body = { rx: 20, ry: -60, x: -6, y: 0, z: 0, kind: 'player', dead: false };
+	const eye = body.rx * PIT_WORLD.roomSize;
+	for (const view of [
+		{ visible: (x, _up, _y, radius) => x + radius >= eye },
+		{ project: x => new Float64Array(x >= eye ? 2 : 0) }
+	]) {
+		for (const kind of ['player', 'resident']) {
+			const rider = { ...body, kind, drive: 0x80000001, dents: 0xf000 };
+			assert.equal(needsActor(view, rider), true);
+			assert.equal(needsActor(view, { ...rider, dead: true }), false);
+			assert.equal(needsActor(view, { ...rider, drive: 0 }), false);
+			assert.equal(needsActor(view, { ...rider, drive: 0x80000000 }), false);
+		}
+		assert.equal(needsActor(view, body), false);
+		assert.equal(needsActor(view, { ...body, kind: 'mob', teleRadius: 7 }), true);
+	}
 });
 
 test('drawn room floors meet at the boundary without overlapping the simulation passages', async () => {
