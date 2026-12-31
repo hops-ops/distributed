@@ -436,6 +436,7 @@ assert.deepEqual(Object.keys(rootSurface).sort(), [
   'DISTRIBUTED_PROTOCOL_VERSION',
   'DistributedProtocolError',
   'GraphqlHttpError',
+  'GraphqlNetworkError',
   'GraphqlWsError',
   'authIdentityKey',
   'buildAuthHeaders',
