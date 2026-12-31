@@ -37,12 +37,16 @@ pub async fn a_shared_read_gives_everyone_tokens_of_their_own(db: Db) {
         engine,
     } = &fixture;
     let people = ["alice", "bob"];
-    let subscribe = |who| live(engine, who, Request::new(LIVE_SUBSCRIPTION));
     let resume =
         |who, cursors: Value| live(engine, who, request_with_resume(LIVE_SUBSCRIPTION, cursors));
 
-    let mut streams = people.map(subscribe).into_iter().collect::<Vec<_>>();
-    let first = join_all(streams.iter_mut().map(next_wire_frame)).await;
+    let (mut streams, mut first) = (Vec::new(), Vec::new());
+    for who in people {
+        // In turn: one who opens while the read executes catches up alone.
+        let mut stream = live(engine, who, Request::new(LIVE_SUBSCRIPTION));
+        first.push(next_wire_frame(&mut stream).await);
+        streams.push(stream);
+    }
     assert_eq!(engine.live_producer_count(), 1, "one read for both");
     project_item(repository, bus, 2, "causal row 2").await;
     let second = join_all(streams.iter_mut().map(next_wire_frame)).await;
