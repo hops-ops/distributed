@@ -191,6 +191,10 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             let pale=dot(dye,vec3(.2126,.7152,.0722));
             let fair=1.-.45*sqrt(pale);
             vesper_growth=fair*pow(max(grown.r,grown.g*f32(pigment.w==6.)),1.+2.*pale);
+            // Between the single hairs of a brow the skin is darker than a photograph resolves.
+            if STAGE && s.uv2.y<0. && grown.r>grown.g {
+                vesper_growth+=vesper_growth*vesper_growth*(1.-vesper_growth);
+            }
             color=mix(color,2.6*fair*grown.b*dye,vesper_growth);
         }
         if pigment.w==6. && !photo {
