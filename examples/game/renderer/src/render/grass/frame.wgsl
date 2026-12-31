@@ -9,7 +9,7 @@ struct GrassFrame {
     eye: vec4<f32>,          // position, wind multiplier
     contact: vec4<f32>,      // corner xz, texels per metre, height scale
     density: vec4<f32>,      // peak, half distance, exponent, cutoff
-    starts: vec4<u32>,       // first instance of each detail batch
+    starts: vec4<u32>,       // inclusive ends of the two paired ranges
     sides: array<vec4<f32>,4>, // normalized left, right, bottom and top planes
     rooms: array<GrassRoom,25>,
     warning_count: u32,
@@ -18,3 +18,11 @@ struct GrassFrame {
     far_end: f32,
     warnings: array<vec4<f32>,WARNING_CAPACITY>,
 }
+
+// Even levels grow forwards, odd levels backwards within the same range.
+fn grass_slot(starts:vec4<u32>,level:u32,index:u32)->u32 {
+    return starts[level] + select(index,0u-index,(level & 1u)!=0u);
+}
+
+// How far a head has given way to a dot of its colour, this far from the eye.
+fn grass_dot(reach:f32)->f32 {return smoothstep(8.,11.5,reach);}

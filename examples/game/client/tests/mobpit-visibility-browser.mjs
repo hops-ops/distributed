@@ -40,6 +40,68 @@ async function canvas(t) {
 	return page;
 }
 
+test('grass compaction preserves living roots, flower dots and both ends of a full range', async t => {
+	const page = await canvas(t);
+	const load = file => readFile(new URL('../../renderer/src/render/grass/' + file, import.meta.url), 'utf8');
+	// Feed the shipping packer a full pair and a sparse pair. Tag each root
+	// with its lane so a missing or overwritten blade cannot pass by count.
+	const code = (await load('frame.wgsl')).replace('WARNING_CAPACITY', '1') + `
+		struct Blade { root:vec4f, tip:vec4f }
+		struct View { eye:vec4f, starts:vec4u, near_end:f32, far_end:f32 }
+		const turf = View(vec4f(0), vec4u(0,127,128,255), 5.5, 22.);
+		fn grow(id:u32, batch:u32) -> Blade {
+			let lane = id % 64u;
+			if id >= 128u && lane % 5u == 4u { return Blade(); }
+			let flower = lane == 0u || lane == 32u;
+			let edge = array(5.5,11.5,22.,25.)[batch >> 1u];
+			let distance = edge - select(0.,1.,lane % 3u == 0u);
+			return Blade(vec4f(distance,0.,0.,select(1.,-1.,flower)),vec4f(f32(id+1u),0.,0.,4.));
+		}
+	` + await load('pack.wgsl');
+	const lists = await page.evaluate(async code => {
+		const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+		const pipeline = await device.createComputePipelineAsync({
+			layout: 'auto', compute: { module: device.createShaderModule({ code }) }
+		});
+		const store = size => device.createBuffer({
+			size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
+		});
+		const patches = store(16), stems = store(264 * 32), draws = store(5 * 20);
+		device.queue.writeBuffer(patches, 0, new Uint32Array([0, 2, 4, 6]));
+		const read = device.createBuffer({ size: draws.size + stems.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+		const encoder = device.createCommandEncoder();
+		const pass = encoder.beginComputePass();
+		pass.setPipeline(pipeline);
+		pass.setBindGroup(0, device.createBindGroup({
+			layout: pipeline.getBindGroupLayout(0), entries: [patches, stems, draws].map((buffer, i) =>
+				({ binding: 4 + 2 * i, resource: { buffer } }))
+		}));
+		pass.dispatchWorkgroups(4);
+		pass.end();
+		encoder.copyBufferToBuffer(draws, 0, read, 0, draws.size);
+		encoder.copyBufferToBuffer(stems, 0, read, draws.size, stems.size);
+		device.queue.submit([encoder.finish()]);
+		await read.mapAsync(GPUMapMode.READ);
+		const bytes = read.getMappedRange();
+		const commands = new Uint32Array(bytes, 0, 25);
+		const blades = new Float32Array(bytes, draws.size);
+		const result = [0, 127, 128, 255, 263].map((start, level) =>
+			Array.from({ length: commands[level * 5 + 1] }, (_, i) =>
+				blades[(start + (level === 0 || level === 2 ? i : -i)) * 8 + 4] - 1).sort((a, b) => a - b));
+		read.unmap();
+		device.destroy();
+		return result;
+	}, code);
+	const expected = [[], [], [], [], [0, 32, 64]];
+	for (let id = 0; id < 256; id++) {
+		const lane = id % 64, level = Math.floor(id / 64);
+		if (id >= 128 && lane % 5 === 4) continue;
+		const collapsed = lane % 3 !== 0 && (level === 0 || (level === 2 && lane !== 32));
+		expected[level + Number(collapsed)].push(id);
+	}
+	assert.deepEqual(lists, expected);
+});
+
 test('a one-pixel opening in an odd-sized depth map keeps the matching instance',
 	t => depthOpening(t, [97, 59], false));
 test('four fused mips match the source footprint and feed the remaining odd reductions',

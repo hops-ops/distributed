@@ -1073,10 +1073,12 @@ even when contact is disabled. Grass never changes movement or the hit area.
 **O** shows the four candidate counts, triangle budget, draws, visible tiles
 and clipped workgroups. The budget includes candidates rejected by the
 [compute pass](src/render/grass/grow.wgsl). The renderer prioritizes nearby
-tiles and caps work at 6,144 groups of 64 per frame. Each group packs its
-surviving blades in lane order. The GPU supplies the instance counts for
-four ribbon meshes and one seed head mesh through indexed indirect draws.
-This avoids vertex work for rejected blades and a CPU wait for the counts.
+tiles and caps work at 6,144 groups of 64 per frame. The [GPU packer](src/render/grass/pack.wgsl)
+writes each pair of ribbon levels from opposite ends of one buffer range.
+A blade can move to its coarser mesh as soon as the extra rows coincide,
+even when its neighbours still need them. Flower dots retain their supporting
+row, and the separate head mesh stops drawing at zero scale. The GPU supplies
+the instance counts for all five indexed indirect draws without a CPU wait.
 Off skips dispatch and drawing, keeping about 19.7 MiB of GPU buffers
 allocated for switching density without reloading.
 The grid and WebGL 2 paths retain their existing ground cover.

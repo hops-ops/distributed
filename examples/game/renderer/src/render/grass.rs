@@ -172,8 +172,8 @@ impl Grass {
         let meadow = buffer(PAGE_BYTES * MAX_ROOMS, BufferAccess::Read)?;
         let blocks = buffer(GROUPS * 4, BufferAccess::Read)?;
         let tracks = buffer(SIZE * SIZE * 4, BufferAccess::Read)?;
-        // Candidate ranges bound the survivors for each level. A few stalks
-        // per group also write a head, growing from the other end.
+        // Each adjacent pair of ribbon levels shares one candidate range.
+        // The tail beyond CAPACITY is reserved for flowering heads.
         let stems = buffer((CAPACITY + HEADS * GROUPS) * 48, BufferAccess::ReadWrite)?;
         let commands = buffer(COMMAND_BYTES * COMMANDS, BufferAccess::ReadWrite)?;
         let common = [
@@ -188,6 +188,7 @@ impl Grass {
             include_str!("fire_ground.wgsl"),
             include_str!("grass/verge.wgsl"),
             include_str!("grass/grow.wgsl"),
+            include_str!("grass/pack.wgsl"),
         ]
         .join("\n");
         let (ear, variants, spike_triangles) = flowers(gpu)?;
@@ -504,14 +505,24 @@ impl Grass {
         for (level, node) in self.batches.iter().enumerate() {
             let count = self.stats[level];
             let object = gpu.scene_mut().get_mut(*node).map_err(|e| e.to_string())?;
-            object.visible = count > 0;
+            // Once a row has collapsed, individual blades can use the
+            // coarser mesh even if other roots in their tile still need it.
+            // Pack the two lists from opposite ends. Each surviving root
+            // uses exactly one slot, so no extra storage is required.
+            let coarse = level % 2 == 1;
+            object.visible = count > 0 || (coarse && self.stats[level - 1] > 0);
             self.stats[4] += count * (2 * BLADE_ROWS[level].len() as u32 - 1);
-            self.stats[5] += u32::from(count > 0);
+            self.stats[5] += u32::from(object.visible);
             let i = STARTS_OFFSET + level * 4;
-            header[i..i + 4].copy_from_slice(&offset.to_le_bytes());
+            let start = if coarse {
+                (offset + count).saturating_sub(1)
+            } else {
+                offset
+            };
+            header[i..i + 4].copy_from_slice(&start.to_le_bytes());
             offset += count;
         }
-        // Only one root per workgroup can bear a spike. The near and
+        // At most two roots per workgroup can bear a spike. The near and
         // middle batches are contiguous at the beginning of the blade array.
         let ears = (self.stats[0] + self.stats[1]) * HEADS as u32 / WORKGROUP as u32;
         let object = gpu
