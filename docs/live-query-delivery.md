@@ -19,14 +19,23 @@ has both: `errors` as a query would say them, and the live query goes on.
 ## Shared execution at the origin
 
 A subscription has one root field; one with more is refused. Subscribers whose
-live roots are the same read share one producer. A catalog root is the same read
-when its role, response key, compiled SQL and every bind (row policies and claim
-values included) match and, with the causal protocol on, its cache scope does
-too; an external root when its role, root, arguments and session
-match. The first subscriber's frame is the producer's first execution; a later
-one opens with its own read, which honours its own resume cursors. After that,
-each change that can alter the read executes it once, and the frame goes to
-every subscriber, each with its own hash gate and envelope.
+live roots are the same read share one producer, whoever they are. A catalog
+root is the same read when its role, response key, compiled SQL and every bind
+(row policies and claim values included) match; an external root when its role,
+root, arguments and session match. The first subscriber's frame is the
+producer's first execution; a later one opens with its own read, which honours
+its own resume cursors. After that, each change that can alter the read executes
+it once, and the frame goes to every subscriber, each with its own hash gate and
+envelope.
+
+So a row that a thousand signed-in users watch costs one execution, unless a
+policy compares it with a claim in which they differ. What they share is the
+result and what the store says of it: revisions, positions and the replay. No
+token is shared. Each subscriber's envelope issues its own, under its own cache
+scope, and the cursors that a client presents are verified under the cache scope
+of that client, in the read it opens with. Cursors of somebody else reset the
+one who presents them and move nobody.
+
 A subscriber whose cursors are not where a frame replays from (it joined
 between frames, or skipped one while slow) catches up with one read of its
 own, so replay stays exact. It also does when a frame's execution overlapped

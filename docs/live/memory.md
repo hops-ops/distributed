@@ -43,12 +43,17 @@ Measured as the test does, with short rows: one more row held costs 80 bytes
 (553 before), one more live query on the same connection 12 KB (23 KB before).
 
 A subscriber that asks for [differences](../live-query-delivery.md#differences)
-holds 19,819 bytes in the test, one that does not 19,665. The 154 bytes are the
+holds 19,626 bytes in the test, one that does not 19,472. The 154 bytes are the
 outline of its five rows, which grows with the result: 16 bytes for a row that
 has no evidence; 24 for one that has, and 8 for each of its columns; 16 for each
 list. A read of 50 rows with ten columns and evidence keeps 5.2 KB. Each
 subscriber that asks has its own, of what it was sent last, also when several
 share a read.
+
+Subscribers with one read between them hold less: its plan, its task and its
+place in the registry are there once, whoever they are. The test opens 5,000 in
+its own process, without connections: 9,012 bytes each, against 12,734 when
+each signed-in user had a read of their own.
 
 Resident memory is a little more than the heap: the allocator adds 3 to 4 %,
 thread stacks are 1 MB for the whole process, and what SQLite and the pools

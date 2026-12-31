@@ -16,12 +16,15 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_graphql::Response;
 use distributed::graphql::{
     claim, col, http::graphql_router_composed, read, GraphqlEngine, IdentityConfig,
     ModelPermissions,
 };
+use distributed::microsvc::{Session, ROLE_KEY, USER_ID_KEY};
 use distributed::read_model::{ReadModel, RelationalReadModel};
 use distributed::SqliteRepository;
+use futures_util::stream::BoxStream;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -75,6 +78,10 @@ const MEASURED: usize = 100;
 const MOST_BYTES_PER_SUBSCRIBER: isize = 21_000;
 /// What asking for differences may add, with these rows.
 const MOST_BYTES_FOR_DIFFERENCES: isize = 1_000;
+/// People who follow one feed, each under a session of their own.
+const FOLLOWERS: usize = 5_000;
+/// Measured: 9.0 KB. 12.7 KB if each had a read of their own.
+const MOST_BYTES_PER_FOLLOWER: isize = 10_000;
 
 #[derive(Clone, Serialize, Deserialize, ReadModel)]
 #[readmodel(table = "memory_rows", primary_key = ["id"])]
@@ -83,6 +90,15 @@ struct MemoryRow {
     id: String,
     #[index]
     owner_id: String,
+    title: String,
+}
+
+/// A row that everybody may read.
+#[derive(Clone, Serialize, Deserialize, ReadModel)]
+#[readmodel(table = "memory_feed", primary_key = ["id"])]
+struct FeedRow {
+    #[readmodel(id)]
+    id: String,
     title: String,
 }
 
@@ -143,6 +159,10 @@ async fn an_idle_subscriber_holds_little_memory() {
     common::graphql::Db::Sqlite(store.clone())
         .table(MemoryRow::schema(), Value::Array(rows.collect()))
         .await;
+    let rows = (0..ROWS_PER_USER).map(|index| json!([index.to_string(), "t"]));
+    common::graphql::Db::Sqlite(store.clone())
+        .table(FeedRow::schema(), Value::Array(rows.collect()))
+        .await;
     let engine = GraphqlEngine::builder(store.pool().clone())
         .identity(IdentityConfig::dev_headers())
         .service_id("live-memory")
@@ -156,18 +176,18 @@ async fn an_idle_subscriber_holds_little_memory() {
                     .rows(col("owner_id").eq(claim("x-user-id"))),
             ),
         )
+        .model::<FeedRow>(ModelPermissions::new().grant("user", read().all_columns()))
         .change_stream(store.read_model_changes())
         .build()
         .unwrap();
+    let engine = Arc::new(engine);
+    let served = Arc::clone(&engine);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        axum::serve(
-            listener,
-            graphql_router_composed(Arc::new(engine), None, None),
-        )
-        .await
-        .unwrap();
+        axum::serve(listener, graphql_router_composed(served, None, None))
+            .await
+            .unwrap();
     });
 
     let mut sockets = Vec::with_capacity(WARM_UP + 2 * MEASURED);
@@ -189,6 +209,30 @@ async fn an_idle_subscriber_holds_little_memory() {
             "an idle subscriber (differences: {differences}) holds {each} bytes, more than {most}"
         );
     }
+
+    // Many who share one read, without their connections.
+    let reads = engine.live_producer_count();
+    let before = settled().await;
+    let mut followers = Vec::with_capacity(FOLLOWERS);
+    for user in 0..FOLLOWERS {
+        followers.push(follow(&engine, user).await);
+    }
+    let each = (settled().await - before) / FOLLOWERS as isize;
+    println!("{each} bytes for each of {FOLLOWERS} subscribers to one read, without a connection");
+    assert_eq!(engine.live_producer_count(), reads + 1);
+    assert!(each <= MOST_BYTES_PER_FOLLOWER);
+}
+
+/// Subscribe `user` to the feed in this process, and take the first frame.
+async fn follow(engine: &GraphqlEngine, user: usize) -> BoxStream<'static, Response> {
+    let mut session = Session::new();
+    session.set(ROLE_KEY, "user");
+    session.set(USER_ID_KEY, format!("user-{user}"));
+    let document = "subscription { memory_feed { id title } }";
+    let mut frames = engine.execute_stream(&session, document.into()).boxed();
+    let frame = frames.next().await.unwrap();
+    assert!(frame.errors.is_empty(), "{:?}", frame.errors);
+    frames
 }
 
 /// The live bytes once they stay as they are: the last subscriber's execution
