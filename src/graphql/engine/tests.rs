@@ -206,18 +206,32 @@ mod client_surface_parity_tests {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .connect_lazy("sqlite::memory:")
             .unwrap();
+        policy_protocol_engine_on(pool, namespace, claim_key, true)
+    }
+
+    #[cfg(feature = "sqlite")]
+    fn policy_protocol_engine_on(
+        pool: sqlx::SqlitePool,
+        namespace: &str,
+        claim_key: &str,
+        policy_column_granted: bool,
+    ) -> GraphqlEngine {
         let project = ReadModelCatalog::new("orders-service").table_schema(orders());
         let mut builder = GraphqlEngine::from_schema_catalog(&project, pool)
             .unwrap()
             .identity(crate::graphql::IdentityConfig::dev_headers())
             .roles(&["user"])
             .grant_all("user");
-        builder
+        let grant = builder
             .permissions
             .get_mut("user")
             .and_then(|grants| grants.get_mut("OrderView"))
-            .unwrap()
-            .row_filter = Some(col("status").eq(claim(claim_key)));
+            .unwrap();
+        grant.row_filter = Some(col("status").eq(claim(claim_key)));
+        if !policy_column_granted {
+            grant.all_columns = false;
+            grant.columns = Some(BTreeSet::from(["order_id".to_string()]));
+        }
         builder
             .protocol_token_key([7; 32])
             .protocol_namespace(namespace)
@@ -1379,6 +1393,73 @@ mod client_surface_parity_tests {
             envelope["cacheScope"],
             distributed_extension(&response)["cacheScope"]
         );
+    }
+
+    /// What two tenants are answered under one policy: the rows, and the scope
+    /// that the gateway's answer cache, its shared requests and the clients'
+    /// stored copies tell them apart by.
+    #[cfg(feature = "sqlite")]
+    async fn answers_of_two_tenants(
+        claim_key: &str,
+        policy_column_granted: bool,
+    ) -> [(serde_json::Value, serde_json::Value); 2] {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        for statement in [
+            "CREATE TABLE orders (order_id TEXT PRIMARY KEY, status TEXT, metadata TEXT, \
+             _sourced_version INTEGER)",
+            "INSERT INTO orders VALUES ('of-a', 'tenant-a', '{}', 1), ('of-b', 'tenant-b', '{}', 1)",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        let engine =
+            policy_protocol_engine_on(pool, "public/graphql", claim_key, policy_column_granted);
+        let mut answers = Vec::new();
+        for tenant in ["tenant-a", "tenant-b"] {
+            let mut session = Session::new();
+            session.set("x-roles", "user");
+            // An HTTP request's header names are always lower case.
+            session.set("x-tenant", tenant);
+            let response = engine
+                .execute(&session, Request::new("{ orders { order_id } }"))
+                .await;
+            assert!(!response.is_err(), "{:?}", response.errors);
+            answers.push((
+                response.data.clone().into_json().unwrap(),
+                distributed_extension(&response)["cacheScope"].clone(),
+            ));
+        }
+        answers.try_into().unwrap()
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn answers_that_differ_by_a_claim_have_different_cache_scopes() {
+        for (claim_key, policy_column_granted) in
+            [("x-tenant", true), ("x-tenant", false), ("X-Tenant", true)]
+        {
+            let [(rows_a, scope_a), (rows_b, scope_b)] =
+                answers_of_two_tenants(claim_key, policy_column_granted).await;
+            assert_ne!(rows_a, rows_b);
+            assert_ne!(scope_a, scope_b);
+        }
+    }
+
+    /// The policy finds `X-Tenant` under its lower-case name (`claim_text`), and
+    /// so does the preset that a policy over a granted column exports. A policy
+    /// over a column the role may not read exports none, and then nothing in the
+    /// scope tells the tenants apart.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    #[ignore = "review finding 2: an upper-case claim of a policy over a hidden column is not in the cache scope"]
+    async fn a_hidden_policy_with_an_upper_case_claim_has_a_cache_scope_per_value() {
+        let [(rows_a, scope_a), (rows_b, scope_b)] =
+            answers_of_two_tenants("X-Tenant", false).await;
+        assert_ne!(rows_a, rows_b);
+        assert_ne!(scope_a, scope_b, "one scope for the rows of two tenants");
     }
 
     #[cfg(feature = "sqlite")]
