@@ -425,14 +425,13 @@ const named = (user) => {
 test('servers that do and do not name the user of one scope serve one page', () => {
 	for (const order of [['ada', undefined], [undefined, 'ada']]) {
 		const replica = createDistributedReplica();
-		replica.writeResult(Todos, {}, named(order[0]), 'network');
-		const { authorizationGeneration: generation, scope } = replica;
-		assert.equal(scope.user, order[0]);
-		for (const user of [order[1], ...order]) {
+		const names = [];
+		for (const user of [...order, ...order]) {
 			replica.writeResult(Todos, {}, named(user), 'network');
-			assert.equal(replica.authorizationGeneration, generation, 'the replica was emptied');
-			assert.deepEqual(replica.scope, scope);
+			names.push(replica.scope.user);
 		}
+		assert.equal(replica.authorizationGeneration, 0, 'the replica was emptied');
+		assert.deepEqual(names, [order[0], 'ada', 'ada', 'ada'], 'a name that was given stays');
 	}
 });
 

@@ -149,7 +149,10 @@ test('query and live frames are admitted through the replica in server order', a
 	await flush();
 	assert.deepEqual(watch.get().data, fixture.query.data);
 	assert.equal(watch.get().complete, true);
-	assert.deepEqual(replica.dehydrate().scope, scope);
+	assert.deepEqual(replica.scope, scope);
+	// A client of the version before knows no other member in a state.
+	const { user: _, ...rights } = scope;
+	assert.deepEqual(replica.dehydrate().scope, rights);
 
 	const observer = subscriptions[0].observer;
 	for (const name of ['opening', 'delta', 'reset']) {
