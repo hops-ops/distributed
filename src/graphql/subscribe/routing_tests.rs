@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::sync::atomic::Ordering;
 
 use futures_util::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -267,10 +268,22 @@ fn frames(readers: &mut [Reader]) -> Vec<usize> {
 }
 
 fn reads(statements: &[String]) -> usize {
+    selects(statements).iter().sum()
+}
+
+/// How many reads each of the `statements` that reads the table executes.
+fn selects(statements: &[String]) -> Vec<usize> {
     let from = format!("FROM \"{TABLE}\"");
     let selects = statements.iter().filter(|sql| sql.starts_with("SELECT"));
-    // One statement may execute several reads.
-    selects.map(|sql| sql.matches(&from).count()).sum()
+    let reads = selects.map(|sql| sql.matches(&from).count());
+    reads.filter(|reads| *reads > 0).collect()
+}
+
+/// The live reads that are open.
+fn open_reads(engine: &GraphqlEngine) -> Vec<Arc<Shared<PlanRead>>> {
+    let entries = lock(&engine.inner.live.plans.entries);
+    let shared = entries.values().map(|entry| entry.shared.upgrade());
+    shared.flatten().collect()
 }
 
 /// Every kind of write publishes the whole row it stored, also when it named
@@ -393,7 +406,10 @@ async fn a_commit_costs_what_it_affects<DB>(
     );
 
     // What every commit cost before it was routed: all reads execute. None
-    // of them finds anything that was not already sent.
+    // of them finds anything that was not already sent. They share statements,
+    // except those that took long the last time, as any may on a busy machine.
+    let slow = |read: &Arc<Shared<_>>| read.alone.load(Ordering::Relaxed);
+    let slow = open_reads(&engine).into_iter().filter(slow).count();
     let ((), ran) = statements(
         pool,
         settle(&engine, 1, async {
@@ -402,7 +418,11 @@ async fn a_commit_costs_what_it_affects<DB>(
     )
     .await;
     assert_eq!(reads(&ran), count);
-    assert!(ran.len() < count / 8, "{} statements", ran.len());
+    let selects = selects(&ran).len();
+    assert!(
+        selects < slow + count / 8,
+        "{selects} statements, and {slow} reads were slow"
+    );
     assert_eq!(frames(&mut readers), [0; 0]);
     assert_eq!(readers[7].shows, json!({ TABLE: [] }));
 
@@ -467,8 +487,7 @@ async fn readers_of_one_row_execute_once<DB>(
     let note = json!({ TABLE: [{ "note_id": "n", "body": "for all" }] });
     assert_eq!(frames, vec![note; READERS]);
     assert_eq!(reads(&ran), READERS);
-    let selects = ran.iter().filter(|sql| reads(&[sql.to_string()]) > 0);
-    assert!(selects.count() < READERS / 2, "they execute together");
+    assert!(selects(&ran).len() < READERS / 2, "they execute together");
 }
 
 /// Deterministic pseudo-random commits, and the rows they leave.
@@ -626,11 +645,7 @@ mod sqlite {
             let session = session("owner", &format!("user-{user}"), 0);
             readers.push(Reader::open(&engine, session, NOTES).await);
         }
-        let entries = &engine.inner.live.plans.entries;
-        let shared: Vec<_> = lock(entries)
-            .values()
-            .filter_map(|entry| entry.shared.upgrade())
-            .collect();
+        let shared = open_reads(&engine);
         let reads = shared.iter();
         let reads: Vec<_> = reads
             .map(|shared| (&shared.read, RequestedLiveResume::Absent))
