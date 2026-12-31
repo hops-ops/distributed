@@ -329,7 +329,7 @@ async fn check_seed(seed: u64, db: Db) -> Counts {
             for kind in [kind.to_string(), format!("{kind}, {page}")] {
                 counts.entry(kind).or_default()[how] += 1;
             }
-            if let (Some(after), Some(now)) = (&after, &now) {
+            if after.is_some() {
                 assert_eq!(
                     after, now,
                     "seed {seed}, commit {commit}, list {n}: the rules, then the database.\n\
