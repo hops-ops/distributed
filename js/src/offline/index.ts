@@ -22,6 +22,10 @@
  *   was shown for is asked for at once; a query that is lost then too, while
  *   others are answered, shows its error. (Queries share rows: what one of them
  *   has of the copy, another that reads the same rows shows too, as stale.)
+ * - While the store is open a redirect of the GraphQL URL is not followed, and
+ *   refuses the session: one that leads to the sign-in page of another origin
+ *   looks like a missing network once it is followed. So the URL has to answer
+ *   by itself. Without a store redirects are followed.
  * - What a page shows of the disk is decided by what the transaction that read
  *   the rows says of them, whose they are and under which rights, and by what the
  *   page knows once it has them. What a page believes of the disk is only what a
@@ -120,7 +124,10 @@ export type OfflineOffReason =
 	| 'no-user'
 	/** `signOut()` was called. */
 	| 'signed-out'
-	/** The server refused the credential, or the user its role: the copy is deleted. */
+	/**
+	 * The server refused the credential, or the user its role, or the GraphQL URL
+	 * redirected (the error of the request says which): the copy is deleted.
+	 */
 	| 'refused'
 	/**
 	 * The server says the session is another user's than `user`. The copy is that
@@ -167,7 +174,8 @@ export type OfflineCopy = Readonly<{
 
 /**
  * Keep an offline copy of `replica` for one signed-in user. Call it again when
- * the signed-in user changes. On the server it does nothing.
+ * the signed-in user changes. On the server it does nothing. The GraphQL URL has
+ * to answer without a redirect.
  */
 export function openOffline(
 	replica: DistributedReplica,

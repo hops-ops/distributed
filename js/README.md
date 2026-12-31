@@ -336,11 +336,10 @@ with a `GraphqlHttpError` whose `status` is the HTTP status and `code` its
 class (`UNAUTHENTICATED` 401, `FORBIDDEN` 403, `RATE_LIMITED` 429,
 `UNAVAILABLE` 5xx, `HTTP_ERROR` otherwise). A replica query reports it with
 that `extensions.code` and the `extensions.status`; a WebSocket closed 4401 or
-4403 reports the same codes. A redirect is not followed: a GraphQL endpoint has no
-reason to send one, and a proxy that sends an ended session to its sign-in page
-does. It counts as a 401. A request that got no answer at all, because `fetch`
+4403 reports the same codes. A request that got no answer at all, because `fetch`
 itself rejected, rejects with a `GraphqlNetworkError`, whose `cause` is what
-`fetch` said.
+`fetch` said. Redirects are followed, except while an
+[offline store](#offline-use) is open.
 
 When the API refuses the request's credential (401), `load` renews it if you
 pass `renew(event)`, the server-side counterpart of the browser session
@@ -940,6 +939,17 @@ There is no default for any of the three. What they mean:
   half a lifetime. Neither reading it offline nor an answer to another query
   extends this. The time is that of the device's clock: whoever sets it back
   keeps the copy that much longer.
+
+**The GraphQL URL has to answer by itself, without a redirect.** While the store is
+open no redirect is followed. One counts as a refusal (401): nothing of the copy is
+shown, the copy is deleted, the store is off, and the error says that the URL
+redirected. The reason is that a proxy may answer an ended session with a redirect
+to the sign-in page of another origin, and a browser reports a request that
+followed one there just as if there were no network, which would put the copy on the
+screen. Nor does it say where a redirect leads, so a harmless one counts too (http
+to https, a trailing slash, a 307 or 308 of a load balancer): configure the URL that
+it leads to. Without a store, and once it is closed, redirects are followed as by
+any `fetch`.
 
 **When the copy is on the screen.** A query shows it once a request for it was
 lost for want of a network (a `GraphqlNetworkError`), and until the server answers
