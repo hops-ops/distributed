@@ -359,6 +359,8 @@ export class World {
 		this.profile.busy -= 1;
 		await this.#held;
 		this.profile.busy += 1;
+		// One after another, as answers do arrive.
+		await macrotask();
 	}
 
 	advance(ms) {
