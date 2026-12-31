@@ -98,6 +98,13 @@ upright about its soles and moves the bones of the legs with the ground
 under them: a leg down the slope reaches further. The animal still tips
 with the ground along its length. A standing animal reads the slope
 between its feet, not of the half metre under its middle.
+
+animaJS steps its animals thirty times a second. Like animaJS's own
+drawing layer, `wildlife.ts` draws each one on the way between its last
+two steps, one step behind, in every frame. animaJS steps animals far
+from every player less often, and one that is woken between two such
+steps jumps. A room is in sight from end to end, so all its animals step
+at the full rate.
 Only its drawing layer is replaced: every animal becomes one skinned mesh,
 with one bone for each rigid part of a bird, and the renderer draws it
 with the lighting, fog and shadows of everything else

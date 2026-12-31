@@ -513,6 +513,9 @@ export function wildlife(root: string, { read = download, picture = decode, only
 	const refining = new Map<string, () => Promise<void>>();
 	const registered = new WeakMap<FaunaView, Set<string>>();
 	const rest = new WeakMap<Model, Float32Array>();
+	/** Where the bones of a level lie at rest. A near level brings a far one
+	 * of its own, which the renderer already has under the same name. */
+	const lie = (level: Model): Float32Array => rest.get(level) ?? rest.set(level, centres(mesh(level))).get(level)!;
 	// The pictures of textured species as downloaded, and decoded for one
 	// renderer. A renderer closes the ones it took, so each has its own.
 	const coats = new Map<string, ArrayBuffer>();
@@ -732,7 +735,7 @@ export function wildlife(root: string, { read = download, picture = decode, only
 				const out = buffer(bones(level));
 				const stood = upright(run.orient(axes, pose.up, pose.forward, pose.bank, pose.pitch), pose, level.foot);
 				palette(out, level, pose, axes, stood.position);
-				settle(out, rest.get(level)!, axes, stood);
+				settle(out, lie(level), axes, stood);
 				animal.up = pose.position.y;
 				animal.lean = axes.across.y;
 				animal.pitch = axes.forward.y;

@@ -584,6 +584,21 @@ test('horses across a hillside stand upright with their hooves on it', { skip: !
 	}
 });
 
+test('a species that arrives in detail goes on standing on a hillside', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async () => {
+	const room = { seed: 3, x: 0, y: 0, size: 40, biome: 2, city: false, obstacles: [] };
+	const noon = { hour: 13, year: 0.3, weather: 'fair' };
+	const levels = [];
+	const view = { ...plain(), faunaGround: (x, y) => new Float32Array([0.3 * y, NaN]), faunaModel: (key, level) => void levels.push(level), faunaPose: (id, level, bones) => (levels.push(level), bones.length > 0) };
+	const life = wildlife(fauna.href, { read: file, picture: async () => ({}), only: ['horse'] });
+	// The near level brings a far level of its own, which the renderer has under the
+	// same name. That one is drawn until the picture of the near level is decoded.
+	await approach(life, view, room, noon, () => levels.includes(0));
+	const [{ x, y }] = life.animals();
+	for (let n = 0; n < 30; n++) life.frame(view, room, noon, 1 / 30, { id: 'me', x: x + 1, y }, []);
+	assert.equal(levels.at(-1), 0, 'a horse is drawn in detail');
+	for (const horse of life.animals()) assert.ok(Math.abs(horse.lean) < 1e-6, `a horse leans ${horse.lean}`);
+});
+
 test('a standing animal takes the slope between its feet, not of the furrow under it', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async () => {
 	const room = { seed: 5, x: 0, y: 0, size: 40, biome: 2, city: false, obstacles: [] };
 	const noon = { hour: 13, year: 0.3, weather: 'fair' };
