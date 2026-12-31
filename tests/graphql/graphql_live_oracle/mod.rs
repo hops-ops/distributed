@@ -55,7 +55,7 @@ use tokio::sync::broadcast;
 use tokio_stream::StreamMap;
 
 use causal::{Projector, Row};
-use generate::Rng;
+pub use generate::Rng;
 use live::{Answer, Live, View};
 use model::{Grant, State, Viewer};
 
