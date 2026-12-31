@@ -1,3 +1,9 @@
+use std::sync::{OnceLock, Weak};
+
+use async_graphql::dynamic::ResolverContext;
+use async_graphql::parser::types::OperationType;
+use async_graphql::QueryEnv;
+
 use super::*;
 
 pub(super) enum ProtocolPreparationError {
@@ -35,10 +41,7 @@ pub(super) enum Mode {
     Transaction(TransactionRead),
 }
 
-#[cfg(any(feature = "gateway", feature = "sqlite", feature = "postgres"))]
-pub(super) fn single_root_field(
-    request: &mut Request,
-) -> Option<(async_graphql::parser::types::OperationType, &str)> {
+pub(super) fn single_root_field(request: &mut Request) -> Option<(OperationType, &str)> {
     use async_graphql::parser::types::Selection;
 
     let name = request.operation_name.clone();
@@ -80,6 +83,7 @@ pub(super) struct AfterExecution {
     #[cfg(feature = "gateway")]
     read: read_routing::ReadRequest,
     root_field: String,
+    field_errors: Arc<OnceLock<QueryEnv>>,
 }
 
 impl AfterExecution {
@@ -93,13 +97,33 @@ impl AfterExecution {
         response
     }
 
-    /// Attach the protocol envelope (and, under `gateway`, enforce the read's
-    /// freshness floor) on one response.
-    fn finish(&self, response: Response) -> Response {
+    /// Add the errors of a live frame's fields, attach the protocol envelope
+    /// (and, under `gateway`, enforce the read's freshness floor) on one
+    /// response.
+    fn finish(&self, mut response: Response) -> Response {
+        if let Some(env) = self.field_errors.get() {
+            let mut errors = env.errors.lock().unwrap_or_else(|e| e.into_inner());
+            response.errors.append(&mut errors);
+        }
         let response = attach_protocol_response(response, self.accumulator.as_ref());
         #[cfg(feature = "gateway")]
         let response = read_routing::enforce_minimum(response, &self.read);
         response
+    }
+}
+
+/// Where a live root leaves what async-graphql keeps the errors of a
+/// subscription's fields in. It adds them to the response of a query, but to
+/// no frame of a subscription: the field would just be missing. That state
+/// holds this request's data, so this one must not hold it as well.
+struct FieldErrors(Weak<OnceLock<QueryEnv>>);
+
+/// Have the frames of `ctx`, a live root, say which of their fields failed.
+pub(crate) fn keep_field_errors(ctx: &ResolverContext<'_>) {
+    let kept = ctx.data_opt::<FieldErrors>();
+    if let Some(kept) = kept.and_then(|FieldErrors(kept)| kept.upgrade()) {
+        // One subscription has one root and one state.
+        let _ = kept.set(ctx.query_env.clone());
     }
 }
 
@@ -253,6 +277,11 @@ impl GraphqlEngine {
         if has_multiple_protocol_query_roots(&self.inner, &privilege, &mut request) {
             return Err(protocol_multi_root_error_response());
         }
+        if selected_operation_type(&mut request) == Some(OperationType::Subscription)
+            && single_root_field(&mut request).is_none()
+        {
+            return Err(bad_request("a subscription has exactly one root field"));
+        }
         let accumulator = self
             .protocol_accumulator(&authority, session, &request)
             .map_err(ProtocolPreparationError::into_response)?;
@@ -280,7 +309,9 @@ impl GraphqlEngine {
         #[cfg(feature = "gateway")]
         let mut request = request.data(read.clone());
         let root_field = metric_root_field(&mut request, self.inner.role_surfaces.get(&privilege));
+        let field_errors = Arc::default();
         let mut request = request
+            .data(FieldErrors(Arc::downgrade(&field_errors)))
             .data(session.clone())
             .data(authority)
             .data(Arc::clone(&self.inner));
@@ -295,6 +326,7 @@ impl GraphqlEngine {
                 #[cfg(feature = "gateway")]
                 read,
                 root_field,
+                field_errors,
             },
         })
     }
@@ -423,13 +455,14 @@ impl GraphqlEngine {
         accumulator
             .set_requested_live_resume(parse_requested_live_resume(request))
             .map_err(|_| ())?;
+        if asks_for_differences(request) {
+            accumulator.ask_for_differences().map_err(|_| ())?;
+        }
         Ok(Some(accumulator))
     }
 }
 
-fn selected_operation_type(
-    request: &mut Request,
-) -> Option<async_graphql::parser::types::OperationType> {
+fn selected_operation_type(request: &mut Request) -> Option<OperationType> {
     let name = request.operation_name.clone();
     let document = request.parsed_query().ok()?;
     selected_operation(document, name.as_deref()).map(|operation| operation.ty)

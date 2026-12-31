@@ -484,8 +484,9 @@ async fn first_reads(engine: &GraphqlEngine) -> Vec<async_graphql::Response> {
     futures_util::future::join_all(reads).await
 }
 
-/// Many readers hold one and the same causal row. Each executes once: did the
-/// statement they share fail, each would again, and still show the row.
+/// Many readers hold one and the same causal row, by whatever name they ask
+/// for it. Each executes once: did the statement they share fail, each would
+/// again, and still show the row.
 async fn readers_of_one_row_execute_once<DB>(
     pool: &sqlx::Pool<DB>,
     store: &impl ProjectionProtocolStore,
@@ -516,18 +517,22 @@ async fn readers_of_one_row_execute_once<DB>(
     sqlx::Executor::execute(pool, INSERT).await.unwrap();
 
     const READERS: usize = 32;
+    let names = ["mine", "theirs"];
     let first_frames = async {
         let reads = (0..READERS).map(|user| {
-            let session = session("member", &format!("user-{user}"), 1);
-            let document = format!("subscription {NOTES}");
+            let session = session("member", &format!("user-{}", user / 2), 1);
+            let field = format!("{}: {TABLE}", names[user % 2]);
+            let document = format!("subscription {}", NOTES.replace(TABLE, &field));
             let mut stream = engine.execute_stream(&session, document.into());
             async move { data(stream.next().await.unwrap()) }
         });
         futures_util::future::join_all(reads).await
     };
     let (frames, ran) = statements(pool, first_frames).await;
-    let note = json!({ TABLE: [{ "note_id": "n", "body": "for all" }] });
-    assert_eq!(frames, vec![note; READERS]);
+    let note = json!([{ "note_id": "n", "body": "for all" }]);
+    for (reader, frame) in frames.into_iter().enumerate() {
+        assert_eq!(frame, json!({ names[reader % 2]: note }));
+    }
     assert_eq!(reads(&ran), READERS);
     assert!(selects(&ran).len() < READERS / 2, "they execute together");
 }

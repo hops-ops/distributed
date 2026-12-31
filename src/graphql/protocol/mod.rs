@@ -27,9 +27,9 @@ pub(crate) use token::{
 };
 pub(crate) use types::{
     DistributedCommandConsistency, DistributedCommandMetadata, DistributedCommandState,
-    DistributedEnvelopeV1, DistributedIndexRevision, DistributedLiveCursor,
-    DistributedLiveMetadata, DistributedLiveMode, DistributedObservedRecord,
-    DistributedProjectionDisposition, DistributedProjectionExpectation,
+    DistributedDifference, DistributedDifferenceV1, DistributedEnvelopeV1,
+    DistributedIndexRevision, DistributedLiveCursor, DistributedLiveMetadata, DistributedLiveMode,
+    DistributedObservedRecord, DistributedProjectionDisposition, DistributedProjectionExpectation,
     DistributedProjectionObservation, DistributedQuerySnapshot, DistributedRecordRevision,
     DistributedTrustedPreset, RequestedLiveResume,
 };

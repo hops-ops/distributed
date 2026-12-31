@@ -42,6 +42,7 @@ impl LiveKey {
                 .and_then(serde_json::Value::as_object_mut)
             {
                 distributed.remove("resume");
+                distributed.remove("differences");
                 if distributed.is_empty() {
                     extensions.remove("distributed");
                 }

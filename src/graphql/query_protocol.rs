@@ -758,6 +758,7 @@ where
                 mode: DistributedLiveMode::Snapshot,
                 reset: true,
                 cursors: Vec::new(),
+                frame: None,
             },
             changes: Vec::new(),
         });
@@ -976,6 +977,7 @@ where
             mode: DistributedLiveMode::Resumable,
             reset,
             cursors: current,
+            frame: None,
         },
         changes: replayed_changes,
     })

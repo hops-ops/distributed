@@ -6,10 +6,10 @@
 
 use std::time::Duration;
 
-use async_graphql::{Request, Response};
+use async_graphql::{Request, Response, Value};
 use common::graphql::Db;
 use common::with_repository;
-use distributed::graphql::GraphqlEngine;
+use distributed::graphql::{follow, GraphqlEngine};
 use distributed::microsvc::Session;
 use distributed::table::{RowValues, TableMutation, TableWritePlan};
 use distributed::ReadModelWritePlanStore;
@@ -21,13 +21,10 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 use tokio_stream::StreamMap;
 
 use super::causal::Projector;
-use super::model::{Selection, State, Viewer};
+use super::model::{only_key, Selection, State, Viewer};
 use super::{Coverage, SETTLE_TIMEOUT};
 
 /// What a response says of one state of the database.
-///
-/// This is the seam for an engine that sends differences: make [`Answer::of`]
-/// apply them to the subscriber's last answer, and every check still holds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answer {
     pub data: Json,
@@ -45,29 +42,34 @@ impl Answer {
     /// The answer, and the replay a resumed live query gets with it: the
     /// commits since its last frame, and the rows they wrote elsewhere. A
     /// one-shot query has no last frame, so replay is not part of an answer.
-    pub fn of(response: Response) -> Result<(Self, Vec<Json>), String> {
-        if !response.errors.is_empty() {
-            return Err(format!("{:?}", response.errors));
+    pub fn of(mut response: Json) -> Result<(Self, Vec<Json>), String> {
+        if let Some(errors) = response.get("errors") {
+            return Err(errors.to_string());
         }
-        let envelope = response.extensions.get("distributed").cloned();
-        let envelope = envelope.unwrap_or_default().into_json();
-        let mut snapshot = envelope.expect("an envelope is JSON")["snapshot"].take();
+        let mut snapshot = match response.pointer_mut("/extensions/distributed/snapshot") {
+            Some(snapshot) => snapshot.take(),
+            None => Json::Null,
+        };
         let mut take = |field| match snapshot.get_mut(field) {
             Some(Json::Array(items)) => std::mem::take(items),
             _ => Vec::new(),
         };
         let mut replay = take("observations");
-        let (shown, elsewhere): (Vec<_>, Vec<_>) = take("records")
+        let (mut shown, elsewhere): (Vec<_>, Vec<_>) = take("records")
             .into_iter()
             .partition(|record| record.get("path").is_some());
         replay.extend(elsewhere);
+        // Clients find a row's evidence by its path. The order says nothing:
+        // the engine lists a row that is shown twice at once, and a client
+        // that follows differences lists it where it is.
+        shown.sort_by_cached_key(|record| record["path"].to_string());
         let mut position = take("indexes");
         for index in &mut position {
             // A cursor names its operation, and the query is another one.
             index["resume"].take();
         }
         let answer = Self {
-            data: response.data.into_json().expect("GraphQL data is JSON"),
+            data: response["data"].take(),
             evidence: json!([snapshot, shown]),
             position: position.into(),
         };
@@ -96,6 +98,10 @@ pub struct View<'a> {
     pub read: &'a Selection,
     pub session: Session,
     pub document: String,
+    /// Asks for differences, as the replica does.
+    pub differences: bool,
+    /// The last complete frame, or what the last difference made of it.
+    pub shown: Option<Json>,
     /// Taken after each frame before asking for the next: a slow client skips
     /// frames, and must still end at the newest answer.
     pub pace: Duration,
@@ -153,7 +159,13 @@ impl Live<'_> {
         view.last = None;
         view.next = self.states.len() - 1;
         view.frames = 0;
-        let request = Request::new(format!("subscription {}", view.document));
+        view.shown = None;
+        let mut request = Request::new(format!("subscription {}", view.document));
+        if view.differences {
+            let ask = json!({ "differences": true });
+            let ask = Value::from_json(ask).expect("an extension is JSON");
+            request.extensions.insert("distributed".into(), ask);
+        }
         let mut stream = self.engine.execute_stream(&view.session, request);
         let pace = view.pace;
         let (frames, received) = mpsc::unbounded_channel();
@@ -198,7 +210,7 @@ impl Live<'_> {
         for view in &mut self.views {
             let request = Request::new(format!("query {}", view.document));
             let response = self.engine.execute(&view.session, request).await;
-            let (answer, _) = Answer::of(response).unwrap_or_else(|errors| {
+            let (answer, _) = Answer::of(json!(response)).unwrap_or_else(|errors| {
                 panic!(
                     "the one-shot query failed: {errors}\n{}",
                     describe(view, &self.commits)
@@ -275,7 +287,41 @@ impl Live<'_> {
         let Some(frame) = frame else {
             fail("was dropped: its live query ended");
         };
-        let (answer, replay) = match Answer::of(frame) {
+        let frame = json!(frame);
+        let shown = match follow(view.shown.as_ref(), frame.clone()) {
+            Some(shown) => shown,
+            None => fail(&format!(
+                "got a frame that does not follow its last: {frame}"
+            )),
+        };
+        let protocol = &frame["extensions"]["distributed"];
+        if view.differences && protocol.is_object() {
+            // A number that anything else counts in would tell of what the
+            // role may not see.
+            let number = &shown["extensions"]["distributed"]["live"]["frame"];
+            if *number != view.frames + 1 {
+                fail(&format!("got frame {number} after {} frames", view.frames));
+            }
+        } else if frame != shown
+            || shown
+                .pointer("/extensions/distributed/live/frame")
+                .is_some()
+        {
+            fail(&format!("did not ask for differences and got {frame}"));
+        }
+        let difference = protocol.get("difference");
+        if let Some(difference) = difference {
+            let root = |frame: &'_ Json| only_key(&frame["data"], &view.read.key()).cloned();
+            let was = view.shown.as_ref().and_then(root);
+            let is = root(&shown).unwrap_or_default();
+            let change = difference.get("change");
+            if !frame["data"].is_null()
+                || change.is_some_and(|change| !only_news(change, was.as_ref(), &is))
+            {
+                fail(&format!("got more than what changed: {frame} for {is}"));
+            }
+        }
+        let (answer, replay) = match Answer::of(shown.clone()) {
             Ok(answer) => answer,
             Err(errors) => fail(&format!("got an error: {errors}")),
         };
@@ -316,14 +362,60 @@ impl Live<'_> {
             fail(&format!("got what its role may not see: {answer}"));
         }
         self.coverage.frames += 1;
+        self.coverage.differences += usize::from(difference.is_some());
         self.coverage.evidence_only +=
             usize::from(last.is_some_and(|last| last.data == answer.data));
 
         let view = &mut self.views[index];
         view.last = Some(at);
+        view.shown = Some(shown);
         view.next = at + 1;
         view.frames += 1;
     }
+}
+
+/// Whether `change`, as it was sent, says nothing but how `is` differs from
+/// `was` (`None`: from having no such item). The rows and columns of `is` are
+/// checked with the frame it makes, so then `change` has none that the role
+/// may not see. This reads the wire form itself: the engine's own reader skips
+/// a member it does not know.
+fn only_news(change: &Json, was: Option<&Json>, is: &Json) -> bool {
+    let has_only = |members: &[&str]| {
+        let sent = change.as_object();
+        sent.is_some_and(|sent| sent.keys().all(|key| members.contains(&key.as_str())))
+    };
+    if let Some(value) = change.get("value") {
+        // The same value is sent for the new evidence of a row in it.
+        let news = was != Some(value) || change.get("records").is_some();
+        return has_only(&["value", "records"]) && value == is && news;
+    }
+    let Some(was) = was else { return false };
+    if let Some(Json::Object(fields)) = change.get("fields") {
+        let mut both = fields
+            .iter()
+            .map(|(key, change)| (change, was.get(key), is.get(key)));
+        return has_only(&["fields", "revision"])
+            && (change.get("revision").is_some() || !fields.is_empty())
+            && both.all(|(change, was, is)| {
+                was.is_some() && is.is_some_and(|is| only_news(change, was, is))
+            });
+    }
+    let (Some(items), Some(is)) = (change["items"].as_array(), is.as_array()) else {
+        return false;
+    };
+    let mut next = is.iter();
+    let mut news = |item: &Json| match item.as_array().map(Vec::as_slice) {
+        Some([_, Json::Number(count)]) => {
+            (0..count.as_u64().unwrap()).all(|_| next.next().is_some())
+        }
+        Some([place, change]) => {
+            let was = was.get(place.as_u64().unwrap() as usize);
+            was.is_some() && next.next().is_some_and(|is| only_news(change, was, is))
+        }
+        Some(_) => false,
+        None => next.next().is_some_and(|is| only_news(item, None, is)),
+    };
+    has_only(&["items"]) && items.iter().all(&mut news) && next.next().is_none()
 }
 
 /// How many of the rows `was` are missing from `is` though they still exist.
