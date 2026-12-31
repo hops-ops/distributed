@@ -40,7 +40,7 @@ import { test } from 'node:test';
 import { createCacheEngine } from '../dist/internal/cache-engine.js';
 import { canonicalJson } from '../dist/lib/canonical-json.js';
 import { materializeReplicaOperation } from '../dist/replica/materialize.js';
-import { macrotask } from './fixtures/fake-browser.mjs';
+import { DAYS, macrotask } from './fixtures/fake-browser.mjs';
 import {
 	HOUR,
 	LIFETIME,
@@ -550,7 +550,7 @@ async function walk(seed, { lifetimeMs, jumping = false }, stats = {}) {
 		delete world.profile.fail.put;
 	};
 	const openPage = (options = {}) => {
-		const known = judge.open(world.open({ lifetimeMs, ...options }));
+		const known = judge.open(world.open({ lifetimeMs, enough: DAYS, ...options }));
 		if (jumping) known.page.tab.shifted = (jump.below(2 * HOUR) - HOUR) * jump.pick([0, 1, 24]);
 		return known;
 	};

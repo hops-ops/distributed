@@ -433,7 +433,7 @@ export class Page {
 						if (error instanceof GraphqlHttpError) this.#answered();
 						throw error;
 					}
-				}),
+				}, options.enough),
 				subscribe: (request, observer) => {
 					this.requests.push(request);
 					const told = (kind) => (word) => {

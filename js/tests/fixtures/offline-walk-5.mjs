@@ -23,7 +23,7 @@
  * - with no store open a redirect is followed.
  */
 import { createDistributedClient } from '../../dist/client.js';
-import { bounded, macrotask } from './fake-browser.mjs';
+import { DAYS, bounded, macrotask } from './fake-browser.mjs';
 import { ASKED, LIFETIME, World } from './offline-world.mjs';
 
 const json = JSON.stringify;
@@ -312,7 +312,8 @@ export async function walk(
 					if (id === undefined) give(known, answer);
 				}
 				return reply(known, query, answer);
-			})
+			}),
+			DAYS
 		);
 		const client = createDistributedClient({
 			url: ENDPOINT,

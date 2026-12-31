@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createDistributedClient } from '../dist/client.js';
 import { GraphqlHttpError, GraphqlNetworkError } from '../dist/index.js';
-import { bounded, macrotask } from './fixtures/fake-browser.mjs';
+import { DAYS, bounded, macrotask } from './fixtures/fake-browser.mjs';
 import { ASKED, HELD, LIFETIME, SAVED, World } from './fixtures/offline-world.mjs';
 
 const json = JSON.stringify;
@@ -487,7 +487,8 @@ async function walk(seed, { lossy, sockets }) {
 					answered();
 					if (session === null) throw new GraphqlHttpError(401);
 					return hear(answer);
-				})
+				}),
+				DAYS
 			),
 			subscribe: ({ artifact }, observer) => {
 				let closed = !sockets;
