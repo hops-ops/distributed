@@ -661,11 +661,13 @@ uv run vesper/swap/judge.py score <out> --set into-held             # reads <out
   one.
 - **The outline** of a head is the photograph's. Hair and clothes bring their own; every
   other part stays 3 mm inside both heads, and `mix.py` stops if one pixel of the backdrop
-  has changed. An eye that this would cut, the far one of a head turned 60 degrees, stays
-  the photograph's as a whole. Up to the fifth round parts went 8 mm out: turned mouths had a haze beside
-  the lip, and a third of the answers named that and hardly one the lips. The mouth is the
-  lips and the skin around them, and ends well above the edge of the jaw. With the jaw in
-  it, judges saw a mask laid on the neck, for our jaw came without its shadow. To match
+  has changed. This would cut through the far eye of a head turned 60 degrees: there our
+  side of the face is moved row by row to where the photograph's ends, and both eyes are
+  ours. Half of one eye on half of another, and then one of each, were what judges named
+  first. Up to the fifth round parts went 8 mm out: turned mouths had a haze beside the lip,
+  and a third of the answers named that and hardly one the lips. The mouth is the lips and
+  the skin around them, and ends well above the edge of the jaw. With the jaw in it, judges
+  saw a mask laid on the neck, for our jaw came without its shadow. To match
   its light to the neck would paint over what they are to judge. So jaw and beard are only
   in `face`. Look at whole pictures with a brightened backdrop, and not only at the part,
   before you ask anybody.

@@ -237,6 +237,19 @@ def again(picture):
     return cv2.warpAffine(picture, way, size, flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
 
 
+def beside(picture, other, eye):
+    """The other picture with its far side, up to behind this eye, moved to where the picture's ends: row by
+    row, and hardly another way in one than in the next, so that an eye stays an eye. Heads look left."""
+    rows, cols = np.mgrid[: eye.shape[0], : eye.shape[1]].astype(np.float32)
+    apart = np.argmax(~backdrop(other), 1) - np.argmax(~backdrop(picture), 1)
+    # Lashes and the hairs of a brow stand out of both.
+    reach = round(5 * MM)
+    apart = np.median(np.lib.stride_tricks.sliding_window_view(np.pad(apart, reach, mode="edge"), 2 * reach + 1), 1)
+    apart = blur(np.repeat(apart.astype(np.float32)[:, None], 64, 1), 4 * MM)[:, :1]
+    share = np.clip(1 - (cols - float(np.nonzero(eye.any(0))[0].max())) / (24 * MM), 0, 1)
+    return [cv2.remap(image, cols + apart * share * share * (3 - 2 * share), rows, how) for image, how in ((other, cv2.INTER_CUBIC), (eye, cv2.INTER_NEAREST))]
+
+
 def swapped(picture, other, where, kind, whole=None, marks=None, eyes=None, guide=None, outline=False):
     """The picture with the other's part in it, moved as the guide's would be, or as its own, and with
     its own outline or inside both. An ear has too little in common with another for way(): marks are
@@ -251,17 +264,24 @@ def swapped(picture, other, where, kind, whole=None, marks=None, eyes=None, guid
     else:
         found = way(picture, other if guide is None else guide, where, whole)
     other = warped(other, found)
-    a, b = picture.astype(np.float32), other.astype(np.float32)
     border = np.maximum(away(where), away(~where))
-    paper = backdrop(picture) | backdrop(other)
-    within = np.ones_like(border) if outline else np.clip((away(paper) - EDGE[0]) / (EDGE[1] - EDGE[0]), 0, 1)
+    inside = lambda near, far: np.clip((away(backdrop(picture) | backdrop(other)) - near) / (far - near), 0, 1)
+    within = np.ones_like(border) if outline else inside(*EDGE)
     if eyes is not None:
         eyes = warped(eyes.astype(np.uint8), found, cv2.INTER_NEAREST)
-        # Half of one eye on half of another is none: what an outline cuts stays whole, with its lids.
+        # Half of one eye on half of another is none. Where an outline cuts one of a part that has
+        # the eyes, make the two meet.
         _, balls = cv2.connectedComponents(eyes)
-        cut = np.unique(balls[(eyes > 0) & (within < 1)])
-        if cut.any():
-            within *= np.clip((away(np.isin(balls, cut)) - 6) / 6, 0, 1)
+        cut = (eyes > 0) & np.isin(balls, np.unique(balls[(eyes > 0) & (within < 1) & (away(where) < BAND)]))
+        if cut.any() and where[eyes > 0].mean() > 0.5:
+            other, moved = beside(picture, other, cut.astype(np.uint8))
+            near = np.clip((16 - away(moved > 0)) / 6, 0, 1)
+            within = inside(*EDGE) * (1 - near) + inside(0.3, 1.2) * near
+            eyes = np.where(cut, 0, eyes) | moved
+            # The eye that this one covers can be larger, and look out from behind the nose.
+            where = where | (near == 1)
+            border = np.maximum(away(where), away(~where))
+    a, b = picture.astype(np.float32), other.astype(np.float32)
     # The colour of the picture just inside the border, fading out across the part. Two pictures never
     # lie exactly on each other: stay away from where one thing ends and another begins.
     matter = np.select([kind < 0, np.isin(kind, (4, 5, 7)), kind >= 8], [0, 1, 2], 3).astype(np.uint8)
