@@ -186,6 +186,8 @@ export async function openPit(harness, renderer, name, zone, params = {}, before
 	page.on('pageerror', (error) => errors.push(error.message));
 	const path = renderer === 'webgpu' ? '/mobpit/webgpu/' : '/mobpit/';
 	const query = new URLSearchParams({ name, zone, ...params });
+	// A browser lists 250 files that a page loaded, and forgets the ones after that.
+	await page.addInitScript(() => performance.setResourceTimingBufferSize(10_000));
 	await beforeNavigation?.(page);
 	await page.goto(`${harness.url}${path}?${query}`, { waitUntil: 'commit' });
 	// The first page has a new Vite serve all of its modules, and then the game begins. On a

@@ -82,9 +82,14 @@ fn polished(c:Cut,kind:i32)->Finish{
     color=mix(color,vec3(.160,.145,.120),.75*joint.fill*old);
     relief+=joint.relief*old;
     // It breaks in a few wide curves, and each is as matt as sugar.
-    color=mix(color,vec3(.640,.632,.610)*(.74+.52*sugar.x),.92*c.fresh);
-    relief+=c.fresh*(.024*broad.y+.0016*lump.x+.0003*sugar.x);
-    return Finish(color,relief,vec3(0.),mix(mix(.52,.70,out),1.,c.fresh),0.);
+    var tilt=vec3(0.);
+    if c.fresh>0. {
+        let scar=scars(c,q+.040*(lump-.5),.150);
+        color=mix(color,vec3(.640,.632,.610)*(.74+.52*sugar.x)*(.86+.14*scar.ridge+.14*scar.tone),.92*c.fresh);
+        relief=mix(relief,2.*scar.relief+.0003*sugar.x,c.fresh);
+        tilt=.55*scar.tilt*c.fresh;
+    }
+    return Finish(color,relief,tilt,mix(mix(.52,.70,out),1.,c.fresh),0.);
 }
 // The two crystals closest to a place, and how much of the pixel is the first.
 struct Crystals {one:vec3<f32>,two:vec3<f32>,share:f32};

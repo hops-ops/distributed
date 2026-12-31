@@ -30,7 +30,7 @@ fn rubble(c:Cut,kind:i32)->Finish{
             // That of the steppe has more iron in it.
             color=mix(vec3(.430,.300,.180),vec3(.690,.545,.360),r.x);
             color=mix(color,vec3(.480,.265,.165),step(.80,r.z));
-            core=mix(vec3(.620,.450,.270),vec3(.680,.540,.360),r.x);
+            core=mix(vec3(.560,.450,.315),vec3(.620,.530,.395),r.x);
         }
         // Few still show the layers that they were laid down in.
         let bed=detail(c,vec3(q.x*.20,q.y+.030*lump.y,q.z*.20),.024);
@@ -60,8 +60,12 @@ fn rubble(c:Cut,kind:i32)->Finish{
     let grown=lichen(c,q,.70*smoothstep(.55,1.,r.z)+.25*c.up);
     color=mix(color,grown.rgb,grown.a);
     // The inside of a stone is clean.
-    color=mix(color,core*(.80+.25*grit.x+.25*sand.x),.90*c.fresh);
-    relief+=c.fresh*(.012*lump.y+.010*dent.y+.004*grit.y);
+    if c.fresh>0. {
+        let scar=scars(c,q+.020*(lump-.5),.075);
+        color=mix(color,core*(.46+.60*grit.x+.45*sand.x)*(.80+.18*scar.ridge+.24*scar.tone),.90*c.fresh);
+        relief=mix(relief,scar.relief+.0016*dent.y+.0009*grit.y+.0005*sand.x,c.fresh);
+        tilt=mix(tilt,.65*scar.tilt,c.fresh);
+    }
     return Finish(color,relief,tilt,.92,0.);
 }
 // Lime with coarse sand, washed out here and there. The mason pushed splinters

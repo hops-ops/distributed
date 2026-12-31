@@ -187,8 +187,9 @@ test('a software adapter draws the creator first and starts terrain after saving
 	try {
 		// Exercise software scheduling on real WebGPU canvases even in
 		// hardware browser runs. Delay only the portrait completion signal.
+		// Animals with a picture on their coat have a material of their own.
 		const { page, errors } = await openPit(h, 'webgpu', 'Creator', 'pit.0.0',
-			{ creator: 1, world: 'habitats' }, software);
+			{ creator: 1, world: 'habitats', wildlife: 0 }, software);
 		const panel = page.locator('dialog.vr');
 		await panel.locator('canvas[data-rendered]').waitFor();
 		assert.deepEqual(await panel.locator('canvas').evaluate(canvas => window.wardrobePipelines(canvas)),
