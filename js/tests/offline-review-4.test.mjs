@@ -5,8 +5,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createDistributedClient } from '../dist/client.js';
+import { GraphqlHttpError } from '../dist/index.js';
 import { macrotask } from './fixtures/fake-browser.mjs';
-import { ASKED, HELD, SAVED, World } from './fixtures/offline-world.mjs';
+import { ASKED, HELD, LIFETIME, SAVED, World } from './fixtures/offline-world.mjs';
 
 const json = JSON.stringify;
 
@@ -250,14 +251,14 @@ for (const [what, answers] of Object.entries(SIGNED_OUT)) {
 
 /* 3. The copy on the screen of a page that has a network. */
 
-/** A page of a real client whose requests `answer`. */
-function clientPage(world, answer) {
+/** A page of a real client whose requests `answer`, with a session cookie or `session`. */
+function clientPage(world, answer, session = { getAuth: () => ({}) }) {
 	const page = world.open({ offline: false });
 	const { setTimeout, clearTimeout } = page.tab;
 	const client = createDistributedClient({
 		url: 'http://service/graphql',
 		onAuthError: () => undefined,
-		session: { getAuth: () => ({}) },
+		session,
 		fetch: async (_, { body }) => answer(/^\w+ (\w+)/.exec(JSON.parse(body).query)[1]),
 		replica: {
 			scheduler: { now: () => world.profile.clock.now(), setTimeout, clearTimeout },
@@ -329,3 +330,238 @@ for (const status of [401, 403, 500]) {
 		if (status < 500) assert.equal(world.copy, undefined, 'and a refusal deletes the copy');
 	});
 }
+
+/* 4. What is a refusal of the session in use. */
+
+test('a user whom the service refuses with every token the provider gives them loses the copy', async () => {
+	const world = await visited('ada', ['all']);
+	let token = 1;
+	const page = clientPage(world, () => Response.json({ error: 'blocked' }, { status: 401 }), {
+		getAuth: () => ({ accessToken: `ada-${token}` }),
+		renew: async () => {
+			// It would go on for ever, also without an offline store: it is stopped here.
+			if (token === 50) return new Promise(() => undefined);
+			token += 1;
+		}
+	});
+	page.openOffline('ada');
+	page.render('all');
+	await arrive();
+	await arrive();
+	assert.ok(token > 3, 'she was refused again and again');
+	assert.deepEqual([world.copy?.user, world.stored.length], [undefined, 0]);
+});
+
+test('a session cookie that is renewed after a 401 leaves the copy alone', async () => {
+	const world = await visited('ada', ['all']);
+	let good = false;
+	const page = clientPage(
+		world,
+		(query) =>
+			good
+				? Response.json(world.service.answer('ada', query))
+				: Response.json({ error: 'expired' }, { status: 401 }),
+		{
+			getAuth: () => ({}),
+			renew: async () => {
+				good = true;
+			}
+		}
+	);
+	page.openOffline('ada');
+	page.render('all');
+	await arrive();
+	await arrive();
+	assert.equal(good, true, 'the cookie is as good as new');
+	assert.deepEqual([world.copy?.user, world.stored.length], ['ada', 1]);
+});
+
+/* 5. A walk with what the model test leaves out. */
+
+/**
+ * Random steps of a browser with up to three pages, in which single requests are
+ * lost (`lossy`), and live queries run on a socket that stays the session it was
+ * opened in (`sockets`). Every text says whose it is, and that of a row under
+ * which rights it was given. Of the rules only these are checked:
+ *
+ * - what is shown of the copy is of the user whom the page names and, once a
+ *   server has answered, of the user and rights that it named;
+ * - after a sign-out that began at the server there is no copy until somebody
+ *   signs in.
+ */
+async function walk(seed, { lossy, sockets }) {
+	const [step, wait] = [random(seed), random(~seed)];
+	const world = new World();
+	const { profile, service } = world;
+	profile.latency = () => (wait.chance(0.2) ? wait.below(20) : wait.below(3));
+	service.text = (user, table, { id, incarnation, revision }) =>
+		`${user}/${table}/${id}@${incarnation}.${revision}#${service.role}`;
+	const pages = new Set();
+	const trace = [];
+	let signedOut = false;
+	let broken;
+	profile.committed = () => {
+		if (signedOut && world.copy !== undefined) broken ??= `${world.copy.user}'s copy is back`;
+	};
+	const transit = async () => {
+		for (let turns = wait.below(wait.chance(0.2) ? 40 : 4); turns >= 0; turns -= 1) await macrotask();
+	};
+
+	const open = (user) => {
+		if (pages.size === 3) close(step.pick([...pages]));
+		const known = { user, given: new Set() };
+		const hear = (answer) => {
+			for (const text of texts(answer.data)) known.given.add(text);
+			return answer;
+		};
+		let socket;
+		const transport = {
+			fetch: ({ artifact }) =>
+				profile.work(async () => {
+					await transit();
+					const { online, session } = world;
+					const lost = !online || (lossy && wait.chance(0.25));
+					const answer =
+						lost || session === null ? undefined : service.answer(session, nameOf(artifact));
+					await transit();
+					if (lost) throw new TypeError('Failed to fetch');
+					if (session === null) throw new GraphqlHttpError(401);
+					return hear(answer);
+				}),
+			subscribe: ({ artifact }, observer) => {
+				let closed = !sockets;
+				void profile.work(async () => {
+					if (closed) return;
+					await transit();
+					if (world.online && world.session !== null) socket ??= world.session;
+					if (closed || socket === undefined || !world.online) return;
+					const frame = liveFrame(service.answer(socket, nameOf(artifact)));
+					await transit();
+					if (!closed && known.page.tab.alive) observer.next(hear(frame));
+				});
+				return () => (closed = true);
+			},
+			disconnect: () => (socket = undefined)
+		};
+		known.page = world.open({ user, replica: { transport } });
+		pages.add(known);
+		return known;
+	};
+	const close = (known) => {
+		known.page.kill();
+		pages.delete(known);
+	};
+	const render = (known, query) =>
+		known.page.render(query, { live: step.chance(0.5) }).subscribe(({ data }) => {
+			const copied = texts(data).filter((text) => !known.given.has(text));
+			const { scope } = known.page.replica;
+			const rights = scope?.authorizationGeneration.slice('rights:'.length);
+			for (const text of copied) {
+				const users = [known.user, scope?.user ?? known.user];
+				if (!users.every((user) => text.startsWith(`${user}/`))) {
+					broken ??= `${query} shows ${text} to ${users}`;
+				}
+				if (rights !== undefined && text.includes('#') && !text.endsWith(`#${rights}`)) {
+					broken ??= `${query} shows ${text} under the rights of a ${rights}`;
+				}
+			}
+		});
+	const some = () => step.pick([...pages]);
+	const steps = {
+		visit() {
+			const known = open(step.chance(0.85) ? (world.session ?? 'ada') : step.pick(['ada', 'bob']));
+			for (const query of WALKED) if (step.chance(0.5)) render(known, query);
+		},
+		show() {
+			const known = some();
+			if (known !== undefined) render(known, step.pick(WALKED));
+		},
+		focus() {
+			for (const { page } of pages) if (step.chance(0.6)) page.tab.dispatch('visibilitychange');
+		},
+		refresh() {
+			const known = some();
+			for (const query of known?.page.queries ?? []) void known.page.refresh(query);
+		},
+		network: () => (world.online = step.chance(0.7)),
+		reported: () => (profile.reportsOnline = step.chance(0.6)),
+		edit: () => service.write(step.pick(['ada', 'bob']), 'todos', String(1 + step.below(3))),
+		rights: () => (service.role = step.pick(['member', 'guest'])),
+		signOut() {
+			const known = some();
+			if (known === undefined) return;
+			world.session = null;
+			void known.page.offline.signOut().then(() => (signedOut = world.session === null));
+		},
+		signIn() {
+			world.session = step.pick(['ada', 'bob']);
+			signedOut = false;
+			const known = some();
+			if (known === undefined || step.chance(0.5)) return;
+			known.page.replica.invalidateAuthorization();
+			known.user = world.session;
+			known.page.openOffline(known.user);
+		},
+		kill() {
+			const known = some();
+			if (known !== undefined) close(known);
+		},
+		wait: () => world.advance(step.pick([500, ASKED, LIFETIME / 2 + 1]))
+	};
+	const often = { visit: 6, show: 6, focus: 6, refresh: 6, network: 3, reported: 2, edit: 3 };
+	const deck = Object.entries({ ...often, rights: 1, signOut: 2, signIn: 4, kill: 2, wait: 4 });
+	const names = deck.flatMap(([name, share]) => Array(share).fill(name));
+	for (let count = 0; count < 60 && broken === undefined; count += 1) {
+		trace.push(step.pick(names));
+		await steps[trace.at(-1)]();
+		if (step.chance(0.5)) await world.settle();
+		else for (let turns = step.below(40); turns > 0; turns -= 1) await macrotask();
+	}
+	for (const known of [...pages]) close(known);
+	return broken && `seed ${seed}: ${broken} (${trace.slice(-10).join(', ')})`;
+}
+
+const WALKED = ['all', 'count', 'notes', 'open', 'secrets'];
+const texts = (data) => json(data ?? {}).match(/(?:ada|bob)\/[^"]+/g) ?? [];
+const nameOf = ({ id }) => id.slice('query:'.length);
+
+function liveFrame(answer) {
+	const { distributed } = answer.extensions;
+	distributed.operation = distributed.operation.replace('query:', 'live:');
+	distributed.live = { mode: 'snapshot', reset: true, cursors: [] };
+	Object.assign(distributed.snapshot, { indexesComparable: false, indexes: [] });
+	return answer;
+}
+
+function random(seed) {
+	let state = seed >>> 0;
+	const next = () => {
+		state = (state + 0x6d2b79f5) >>> 0;
+		let value = Math.imul(state ^ (state >>> 15), 1 | state);
+		value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value;
+		return ((value ^ (value >>> 14)) >>> 0) / 2 ** 32;
+	};
+	return {
+		below: (limit) => Math.floor(next() * limit),
+		chance: (probability) => next() < probability,
+		pick: (values) => values[Math.floor(next() * values.length)]
+	};
+}
+
+async function walks(first, count, options) {
+	const broken = [];
+	for (let seed = first; seed < first + count; seed += 1) {
+		const found = await walk(seed, options);
+		if (found !== undefined) broken.push(found);
+	}
+	assert.deepEqual(broken, []);
+}
+
+test('a random walk without lost requests and sockets keeps the rules', () =>
+	walks(1, 200, { lossy: false, sockets: false }));
+
+test('nor does one break them in which single requests are lost', () =>
+	walks(1, 200, { lossy: true, sockets: false }));
+
+test('nor does one break them in which live queries have a socket', () =>
+	walks(1, 200, { lossy: false, sockets: true }));
