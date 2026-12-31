@@ -220,7 +220,7 @@ function brows(ctx, skin) {
 	out.replace(ctx, 'Brow_strands');
 }
 
-// Lashes leave the lid forwards, then curl. A few at a time lean together.
+// Lashes leave the lid forwards, then curl. Two to five at a time meet at their tips.
 function lashes(ctx, skin) {
 	const refined = ctx.options.frame === 'female';
 	const out = new Hairs(),
@@ -231,20 +231,26 @@ function lashes(ctx, skin) {
 	])
 		for (const [eye, ids] of rows.entries()) {
 			const outward = eye ? -1 : 1;
-			const count = upper ? 104 : 46;
-			let lean = 0;
+			const edge = new T.CatmullRomCurve3(ids.map((id) => skin.p[id]));
+			const wide = edge.getLength();
+			const count = upper ? 124 : 74;
+			let tuft = { left: 0 };
 			for (let i = 0; i < count; i++) {
-				if (i % 4 === 0) lean = (rand() - 0.5) * 0.3;
+				if (!tuft.left--) {
+					const size = 2 + Math.floor(rand() * (upper ? 4 : 3));
+					tuft = { left: size - 1, middle: (i + 0.5 * size) / count, lean: (rand() - 0.5) * (upper ? 0.3 : 0.6), long: 0.75 + 0.3 * rand() };
+				}
 				const f = clamp((i + rand() * 0.8) / count);
-				const j = min(ids.length - 2, Math.floor(f * (ids.length - 1)));
-				const t = f * (ids.length - 1) - j;
-				const root = skin.p[ids[j]].clone().lerp(skin.p[ids[j + 1]], t);
-				const rows = rand();
-				root.add(V(0, upper ? -0.25 + 0.6 * rows : 0.1 - 0.5 * rows, 0.15 + 0.35 * rows).multiplyScalar(mm));
+				const id = ids[Math.round(f * (ids.length - 1))];
+				const row = rand();
+				const root = edge.getPoint(f);
+				// The lower ones stand below the edge, which is bare and wet.
+				root.add(V(0, upper ? -0.25 + 0.6 * row : -0.35 - 0.4 * row, upper ? 0.15 + 0.35 * row : 0.1).multiplyScalar(mm));
 				// Longest just outside the middle, and hardly any at the nose.
 				const reach = mix(0.45, 1, smooth(0, 0.6, f)) * mix(1, 0.78, smooth(0.8, 1, f));
-				const length = (upper ? (refined ? 10.4 : 8.4) : refined ? 5 : 4.2) * reach * (0.68 + 0.42 * rand());
-				const fan = outward * (mix(-0.38, 0.95, f) + (upper ? lean : 1.5 * lean) - 0.35 * lean * ((i % 4) - 1.5));
+				const length = (upper ? (refined ? 10.6 : 9) : refined ? 5.2 : 4.8) * reach * tuft.long * (0.72 + 0.35 * rand()) * mm;
+				const meet = (0.75 * (tuft.middle - f) * wide) / length;
+				const fan = outward * (mix(-0.38, 0.95, f) + tuft.lean + meet + (rand() - 0.5) * 0.12);
 				const out0 = V(fan, 0, 1).normalize();
 				const from = upper ? -0.3 : -0.35,
 					to = upper ? (refined ? 1.25 : 0.95) : -0.95;
@@ -254,14 +260,11 @@ function lashes(ctx, skin) {
 					points.push(
 						points[k - 1]
 							.clone()
-							.addScaledVector(out0, (cos(a) * length * mm) / 4)
-							.add(V(0, (sin(a) * length * mm) / 4, 0))
+							.addScaledVector(out0, (cos(a) * length) / 4)
+							.add(V(0, (sin(a) * length) / 4, 0))
 					);
 				}
-				out.hair(points, V(0, upper ? 1 : -1, 0.6).normalize(), (upper ? 0.56 : 0.32) * mm, 0.2 + 0.15 * rand(), {
-					id: ids[t > 0.5 ? j + 1 : j],
-					blunt: 0.08
-				});
+				out.hair(points, V(0, upper ? 1 : -1, 0.6).normalize(), (upper ? 0.5 : 0.45) * mm, 0.2 + 0.15 * rand(), { id, blunt: 0.08 });
 			}
 		}
 	out.replace(ctx, 'Lash');

@@ -44,6 +44,8 @@ fn halves(at: Vector3, size: [f64; 2]) -> [Vector3; 2] {
 
 struct Setup {
     key: Softbox,
+    /// The key is a disc, which shows in the eyes. It lights like a square of its size.
+    round: bool,
     rim: Softbox,
     /// What the room gives back from above, from below, and how much of it.
     fill: (u32, u32, f64),
@@ -60,6 +62,7 @@ const SETUPS: [Setup; 4] = [
             at: Vector3::new(-1.27, 0.93, 1.52),
             size: [0.9, 1.2],
         },
+        round: false,
         rim: Softbox {
             color: 0xcfe6ff,
             power: 3.8,
@@ -76,6 +79,7 @@ const SETUPS: [Setup; 4] = [
             at: Vector3::new(2.55, 0.76, 1.9),
             size: [1., 1.],
         },
+        round: false,
         rim: Softbox {
             color: 0xff9955,
             power: 4.,
@@ -92,6 +96,7 @@ const SETUPS: [Setup; 4] = [
             at: Vector3::new(-1.81, 1.18, 1.92),
             size: [1.6, 1.6],
         },
+        round: false,
         rim: Softbox {
             color: 0xff9d5a,
             power: 4.4,
@@ -107,8 +112,9 @@ const SETUPS: [Setup; 4] = [
             color: 0xfff1e4,
             power: 4.4,
             at: Vector3::new(-0.93, 0.68, 1.11),
-            size: [0.8, 1.2],
+            size: [1., 1.],
         },
+        round: true,
         rim: Softbox {
             color: 0xe4efff,
             power: 2.3,
@@ -381,6 +387,7 @@ impl FittingRoom {
                 *row = v.extend(at.length_squared()).as_vec4().to_array();
             }
         }
+        rows[1][3] = f32::from(setup.round);
         self.stage
             .write(self.gpu.renderer(), 0, bytemuck::cast_slice(&rows))
             .map_err(js)

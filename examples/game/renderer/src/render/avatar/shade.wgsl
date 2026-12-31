@@ -118,7 +118,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let start=.13*vesper_noise(vec2(s.uv.x*61.,3.));
         let mask=smoothstep(.12,.75,base.a)*smoothstep(start,start+.05,s.uv.y);
         vesper_coverage=select(mask,hair,single);
-        if kind==6. && u.custom[8].w==1. {vesper_coverage=mix(.25,1.,smoothstep(.0003,.0015,pixel));}
+        if kind==6. && u.custom[8].w==1. {vesper_coverage=mix(select(.25,0.,STAGE),1.,smoothstep(.0003,.0015,pixel));}
     }
     var hairs=vec2(0.);
     if grown {
@@ -151,6 +151,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             let fair=1.-.45*sqrt(pale);
             vesper_growth=fair*pow(max(grown.r,grown.g*f32(pigment.w==6.)),1.+2.*pale);
             color=mix(color,2.6*fair*grown.b*dye,vesper_growth);
+            if STAGE {color*=mix(vec3(1.),vec3(.34,.22,.19),vesper_fold(mm).x);}
         }
         if pigment.w==6. && !photo {
             // A directional shadow just underneath the short 3D bristles.
@@ -212,7 +213,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         let scale=select(49.,22.,kind==7. || kind==6.);
         let shade=clamp(select(value*scale,s.color.r*5.,grown),.11,2.6);
         let tint=srgb_input(pigment.rgb);
-        color=tint*shade*select(1.,.73,pigment.w==5.);
+        color=tint*shade*select(1.,select(.73,1.9,single),pigment.w==5.);
         if kind==4. || kind==5. {
             if grown {vesper_strands=1.8*hairs.y;} else {vesper_strands=vesper_fibers(s.uv)*u.custom[7].y;}
             // Tight curls scatter in multiple directions. The locs have a
@@ -251,8 +252,9 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             }
             if single {color=tint*shade*mix(.62,1.,smoothstep(0.,.3,s.uv.y));}
         } else if u.custom[8].w==2. {
-            // Lashes are nearly black, whatever the color of the hair.
-            color=vec3(.016,.011,.009)+.04*tint;
+            // Lashes are nearly black, whatever the color of the hair, and brown where they
+            // are thin.
+            color=mix(vec3(.018,.012,.009)+.04*tint,vec3(.045,.027,.017)+.08*tint,s.uv.y);
         } else if (kind==7. || pigment.w==5.) && !single {
             let edge=smoothstep(.12,.78,s.color.r);
             color=mix(tint*clamp(shade,.25,.78),srgb_input(u.custom[8].rgb)*.67,edge);

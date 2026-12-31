@@ -7,8 +7,8 @@
     uv run vesper/swap/judge.py lay <mixed> <out> [--each 3]
     uv run vesper/swap/judge.py score <out> [--set held]
 
-lay makes the sheets of each set in <mixed>. A sheet has every base picture once, each in
-another condition, so no judge sees two versions of one, and every picture is on --each
+lay makes the sheets of each set in <mixed>. A sheet has every base picture once, so no judge
+sees two versions of one, in as many conditions as there are, and every picture is on --each
 sheets. All of them get the same size, grain and compression. It writes
 
     <out>/judge/<sheet>/1.jpg to 8.jpg   all that a judge may see
@@ -68,12 +68,12 @@ def lay(args):
     names = iter(random.permutation(args.each * sum(map(len, conditions.values()))) + 1)
     for kind, among in conditions.items():
         count = len(among)
-        assert count >= BASES, "a judge would see a condition twice"
         # Each base picture goes through one order of the conditions, --each times, from a start
-        # of its own: no sheet has a condition twice, so all judges see about the same mix.
+        # of its own, or one that as few others share as possible: a sheet has no condition much
+        # more often than another, so all judges see about the same mix.
         turns = np.zeros((BASES, args.each * count), int)
         for block in range(args.each):
-            order, start = random.permutation(count), random.permutation(count)[:BASES]
+            order, start = random.permutation(count), random.permutation(np.arange(max(BASES, count)) % count)[:BASES]
             for i in range(count):
                 turns[:, block * count + i] = order[(start + i) % count]
         for sheet in range(args.each * count):

@@ -9,10 +9,22 @@ import { clamp, sq, random, lattice, texture } from '/complexion.mjs';
 // flatter than GNM's 7.3 mm sphere, or it comes through Lyra's lids in a blink.
 const BALL = 14.6,
 	CORNEA = { middle: 6.5, radius: 9 },
-	IRIS = 5.9,
+	IRIS = 6.3,
 	PUPIL = 1.65,
 	// Of the map: it lies flat on the front of the eye.
 	WIDTH = 29;
+const WHITE = [0.355, 0.33, 0.29];
+// How much of the light on the white beside it an iris gives back, by the distance from
+// the middle. With these numbers ours is in the fitting room's Portrait light what the one
+// in the person's portraits is: olive around a brown pupil, and greyer at the edge. The
+// fourth colour in the menu stands for both (../src/wardrobe.rs).
+const TONES = {
+	at: [0.41, 0.52, 0.64, 0.76, 0.87],
+	Kael: [[0.215, 0.157, 0.04], [0.28, 0.216, 0.057], [0.22, 0.193, 0.071], [0.178, 0.156, 0.088], [0.155, 0.133, 0.09]],
+	Lyra: [[0.3, 0.235, 0.08], [0.354, 0.307, 0.115], [0.3, 0.267, 0.142], [0.213, 0.182, 0.137], [0.118, 0.092, 0.073]]
+};
+// In the portraits the eyes look this much further up between the lids than GNM's.
+const UP = (2.5 * Math.PI) / 180;
 
 const smooth = (x) => clamp(x) ** 2 * (3 - 2 * clamp(x));
 const step = (a, b, x) => smooth((x - a) / (b - a));
@@ -37,13 +49,11 @@ function around(rand, n, m) {
 
 // The iris unrolled: columns around the pupil, rows from the pupil to the edge.
 // A dark layer under three of fibres, which sway and go around the pits
-// (crypts), a frill (collarette) a third of the way out, another colour around
-// the pupil, and shade wherever a place lies deeper than its neighbours.
-function iris(rand, W = 1024, H = 128) {
-	const base = [105, 135, 90].map(linear),
-		pale = base.map((v) => mix(v, 0.19, 0.2)),
-		// The game multiplies the iris by a pigment, and the ring with it.
-		ring = base.map((v, c) => v * [1.55, 1, 0.48][c]);
+// (crypts), a frill (collarette) a third of the way out, and shade wherever a
+// place lies deeper than its neighbours. The colours are the person's.
+function iris(rand, tones, W = 1024, H = 128) {
+	const base = [122, 113, 74].map(linear),
+		pale = base.map((v) => mix(v, 0.19, 0.2));
 	const color = new Float32Array(W * H * 3),
 		height = new Float32Array(W * H);
 	const waves = [around(rand, 11, 1), around(rand, 46, 1), around(rand, 46, 3), around(rand, 18, 2)];
@@ -139,18 +149,28 @@ function iris(rand, W = 1024, H = 128) {
 		}
 	const near = blur(height, W, H, 3, 2),
 		far = blur(height, W, H, 9, 6);
+	const luma = (k) => 0.3 * color[k] + 0.6 * color[k + 1] + 0.1 * color[k + 2];
 	const wide = around(rand, 7, 1),
 		narrow = around(rand, 38, 3);
-	const luma = (c, k) => 0.3 * c[k] + 0.6 * c[k + 1] + 0.1 * c[k + 2];
-	for (let j = 0, k = 0; j < H; j++)
+	for (let j = 0, k = 0; j < H; j++) {
+		const light = Float32Array.from({ length: W }, (_, i) => {
+			const open = 1 - 7 * Math.max(0, near[k + i] - height[k + i]) - 5 * Math.max(0, far[k + i] - height[k + i]);
+			return luma(3 * (k + i)) * Math.max(0.25, open);
+		});
+		const mean = light.reduce((a, b) => a + b) / W;
 		for (let i = 0; i < W; i++, k++) {
 			const t = (i / W) * TAU,
 				out = (j + 0.5) / H;
-			const light = luma(color, 3 * k) / luma(base, 0);
-			const inner = 0.72 * (1 - step(0.14, 0.5, out + 0.13 * wide(t, 0) + 0.06 * narrow(t, out)));
-			const open = Math.max(0.25, 1 - 7 * Math.max(0, near[k] - height[k]) - 5 * Math.max(0, far[k] - height[k]));
-			for (let c = 0; c < 3; c++) color[3 * k + c] = mix(color[3 * k + c], ring[c] * light, inner) * open;
+			// The colours do not change along a circle.
+			const at = radius(out + 0.09 * wide(t, 0) + 0.05 * narrow(t, out)) / IRIS;
+			const m = Math.max(0, TONES.at.findLastIndex((v) => v <= at)),
+				next = Math.min(m + 1, TONES.at.length - 1);
+			const part = next > m ? clamp((at - TONES.at[m]) / (TONES.at[next] - TONES.at[m])) : 0;
+			// A cornea and a wet front leave less than half of the contrast of dry fibres.
+			const value = (light[i] / mean) ** 0.5;
+			for (let c = 0; c < 3; c++) color[3 * k + c] = WHITE[c] * mix(tones[m][c], tones[next][c], part) * value;
 		}
+	}
 	return (turn, out, c) => {
 		const x = (((turn / TAU) % 1) + 1) * W,
 			y = clamp(out) * H - 0.5;
@@ -226,10 +246,10 @@ function veins(rand, n) {
 }
 
 /** The iris over the white, seen from the front, as sRGB. The nose is at u = 0. */
-export function eyePixels(n = 512) {
+export function eyePixels(tones, n = 512) {
 	const rand = random(7098),
 		noise = lattice(rand),
-		fibres = iris(rand),
+		fibres = iris(rand, tones),
 		vessels = veins(rand, n);
 	const data = new Uint8ClampedArray(n * n * 4);
 	for (let j = 0, k = 0; j < n; j++)
@@ -239,18 +259,14 @@ export function eyePixels(n = 512) {
 				r = Math.hypot(x, y),
 				turn = Math.atan2(y, x);
 			const pupil = step(PUPIL - 0.05, PUPIL + 0.07, r + 0.03 * noise(turn * 9 + 40, 3)),
-				white = step(-0.25, 0.25, r - IRIS),
-				limbus = 1 - 0.8 * step(4.3, 5.7, r + 0.12 * noise(turn * 6 + 80, 9));
+				white = step(-0.5, 0.4, r - IRIS);
 			const age = 0.55 + 0.35 * noise(x * 0.8 + 32, y * 0.8 + 32) + 0.8 * Math.exp(-sq((x + 9.4) / 1.4) - sq((y + 0.6) / 0.9));
 			const corner = step(7.5, 13, Math.abs(x)) * (x < 0 ? 1 : 0.6),
 				red = 0.32 * vessels[k] + 0.2 * corner + 0.05 * noise(x * 0.5 + 9, y * 0.5 + 9);
-			const fibre = [0, 1, 2].map((c) => limbus * fibres(turn, (r - PUPIL) / (IRIS - PUPIL), c));
-			// A dark pigment leaves little of the difference between fibres and pits.
-			const deep = 0.18 + 3.6 * (0.21 * fibre[0] + 0.72 * fibre[1] + 0.07 * fibre[2]);
 			for (let c = 0; c < 3; c++) {
-				const inside = mix(0.0025, deep * fibre[c], pupil);
+				const inside = mix(0.0025, fibres(turn, (r - PUPIL) / (IRIS - PUPIL), c), pupil);
 				const outside =
-					[0.62, 0.59, 0.55][c] *
+					WHITE[c] *
 					Math.exp(-[0.3, 1.5, 1.35][c] * red - [0.02, 0.05, 0.16][c] * age) *
 					mix(0.62, 1, step(IRIS - 0.3, IRIS + 1.3, r));
 				data[4 * k + c] = 255 * mix(inside, outside, white) ** (1 / 2.2);
@@ -322,7 +338,25 @@ function lids(face, middle, outward) {
 	};
 }
 
-export function eyes(ctx) {
+// The studio has darkened the skin by how little of the sky it sees, and the lids to a
+// tenth. But a ball that is nearly white lies against them, and light goes through them:
+// what shades a lid is the brow, and the renderer knows that.
+function lighten({ position, color }, middle, outward) {
+	const p = new T.Vector3(),
+		near = [];
+	for (let i = 0; i < position.count; i++) {
+		p.fromBufferAttribute(position, i).sub(middle).multiplyScalar(1000);
+		if (p.z > -8 && p.length() < BALL + 18) near.push([i, p.length() - BALL, Math.hypot(p.x * outward - 19, p.y + 3)]);
+	}
+	const open = Math.max(...near.map(([i]) => color.getX(i)));
+	for (const [i, away, corner] of near) {
+		// The hollow beside the outer corner gets light from the skin around it.
+		const more = mix(1, open / color.getX(i), 0.85 * (1 - step(6, 18, away))) * (1 + 0.4 * Math.exp(-sq(corner / 9)));
+		color.setXYZ(i, color.getX(i) * more, color.getY(i) * more, color.getZ(i) * more);
+	}
+}
+
+export function eyes(ctx, name) {
 	const mesh = ctx.group.getObjectByName('Eyes'),
 		face = ctx.group.getObjectByName('Face').geometry,
 		g = mesh.geometry,
@@ -336,6 +370,13 @@ export function eyes(ctx) {
 			middle = ctx.joints[joint];
 		return { outward, middle, lid: lids(face, middle, outward) };
 	});
+	for (const { middle, outward } of sides) lighten(face.attributes, middle, outward);
+	const up = new T.Quaternion().setFromAxisAngle(new T.Vector3(1, 0, 0), -UP);
+	for (const { tracks } of ctx.clips)
+		for (const { name, values } of tracks)
+			if (/^(left|right)_eye\.quaternion$/.test(name))
+				for (let i = 0; i < values.length; i += 4)
+					new T.Quaternion().fromArray(values, i).multiply(up).toArray(values, i);
 	for (let i = 0; i < n; i++) {
 		const { outward, middle, lid } = sides[Number(position.getX(i) > 0)];
 		const x = 1000 * (position.getX(i) - middle.x) * outward,
@@ -365,6 +406,6 @@ export function eyes(ctx) {
 	}
 	g.setAttribute('tangent', tangent);
 	g.setAttribute('uv1', uv1);
-	mesh.material.map = texture('Iris fibers and limbus', 512, 512, eyePixels(), { srgb: true, jpeg: true });
+	mesh.material.map = texture('Iris fibers and limbus', 512, 512, eyePixels(TONES[name]), { srgb: true, jpeg: true });
 	mesh.material.roughness = 0.18;
 }

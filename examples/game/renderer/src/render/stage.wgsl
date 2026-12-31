@@ -4,7 +4,7 @@ const STAGE:bool=true;
 struct Softbox {
     // Where its middle hangs, and the square of how far the face is from it.
     middle:vec4<f32>,
-    // Half of its width and half of its height, in metres.
+    // Half of its width and half of its height, in metres. The first ends in 1 if it is round.
     across:vec4<f32>,
     along:vec4<f32>,
 }
@@ -46,8 +46,9 @@ fn softbox(lamp:u32,at:vec3<f32>,ray:vec3<f32>,rough:vec2<f32>)->f32{
     let p=vec2(dot(hit,box.across.xyz),dot(hit,box.along.xyz))/(size*size);
     let edge=rough*far/size;
     // The wider the blur, the fainter.
-    let inside=(1.-smoothstep(1.-edge,1.+edge,abs(p)))/max(edge,vec2(1.));
-    let area=4.*size.x*size.y;
+    let round=box.across.w==1.;
+    let inside=(1.-smoothstep(1.-edge,1.+edge,select(abs(p),vec2(length(p),0.),round)))/max(edge,vec2(1.));
+    let area=select(4.,3.14,round)*size.x*size.y;
     return inside.x*inside.y*(.83+.56*exp(-2.5*dot(p,p)))*box.middle.w/area;
 }
 // The sky and the floor light from everywhere, and a chin, a collar or an arm keeps some of

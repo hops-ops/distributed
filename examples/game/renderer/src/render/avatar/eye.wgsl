@@ -7,8 +7,19 @@
 const EYE_BALL=14.6;
 const EYE_DOME=vec2(6.5,9.); // middle and radius of the cornea in the mesh
 const EYE_CURVE=7.8; // radius of a real one, which the lids of the mesh leave no room for
-const EYE_IRIS=vec3(5.9,12.9,1.65); // radius, height, radius of the painted pupil
+const EYE_IRIS=vec3(6.3,12.9,1.65); // radius, height, radius of the painted pupil
 const EYE_MAP=29.;
+
+// How deep the upper lid folds in, four millimetres above its edge, by the chart of the
+// face, and how much shallower to the next pixel, right and down. The chart's own relief is
+// too coarse for this line, and its steps show as ribs.
+fn vesper_fold(chart:vec2<f32>)->vec3<f32> {
+    let out=vesper_sq((chart.x-31.)/16.);
+    let above=chart.y-1613.6+4.6*out;
+    let wide=select(.35,.9,above>0.);
+    let deep=exp(-1.3*out-vesper_sq(above/wide));
+    return vec3(deep,2.*deep*above/(wide*wide)*vec2(dpdx(above),dpdy(above)));
+}
 
 struct VesperEye {
     normal:vec3<f32>, // of what the light falls on, behind the film
@@ -25,12 +36,12 @@ fn vesper_pupil()->f32 {
     for(var i=0u;i<light_count();i++) {
         if light_type(i)==3. {light+=vesper_luma(u.light_color[i].rgb);}
     }
-    return mix(2.9,1.8,smoothstep(.15,1.24,light));
+    return mix(1.95,1.6,smoothstep(.15,1.24,light));
 }
 
 // Light that comes past the lids. Skin lets the red through.
 fn vesper_lids(up:f32,low:f32)->vec3<f32> {
-    let shade=(1.-.75*exp(-up/1.4))*(1.-.55*exp(-up/4.2))*(1.-.45*exp(-low/.45))*mix(.12,1.,smoothstep(.3,7.5,up+low));
+    let shade=(1.-.6*exp(-up/1.1))*(1.-.4*exp(-up/4.2))*(1.-.2*exp(-low/.45))*mix(.6,1.,smoothstep(.3,5.5,up+low));
     return pow(vec3(shade),vec3(.82,1.06,1.1));
 }
 
@@ -47,8 +58,8 @@ fn vesper_look(s:VertexOut,painted:vec3<f32>,pigment:vec3<f32>)->vec3<f32> {
     let lift=u.custom[10].xy*max(0.,1.-aside*aside/140.)-u.custom[10].z
         -vec2(.037,-.017)*(aside*aside-p.x*p.x);
     let up=max(s.uv1.x+lift.x,0.);
-    let dye=.85*pow(pigment,vec3(1.7));
-    let iris=1.-smoothstep(EYE_IRIS.x-.45,EYE_IRIS.x+.35,r);
+    let dye=pow(pigment,vec3(2.2));
+    let iris=1.-smoothstep(EYE_IRIS.x-.75,EYE_IRIS.x+.45,r);
     let pupil=vesper_pupil();
     // The map alone would blur the pupil away before the face is small.
     let pixel=.5*EYE_MAP*max(length(dx),length(dy));
@@ -70,7 +81,8 @@ fn vesper_look(s:VertexOut,painted:vec3<f32>,pigment:vec3<f32>)->vec3<f32> {
 
     // The film follows the cornea and, past its edge, the ball.
     let rise=sqrt(max(EYE_DOME.y*EYE_DOME.y-r*r,1.));
-    let cornea=smoothstep(-.12,.12,EYE_DOME.x+rise-EYE_BALL*ball.z);
+    let over=EYE_DOME.x+rise-EYE_BALL*ball.z;
+    let cornea=smoothstep(-.12,.12,over);
     let curve=vec3(p,sqrt(max(EYE_CURVE*EYE_CURVE-r*r,1.)))/EYE_CURVE;
     var wet=normalize(mix(ball,curve,cornea));
 
@@ -85,7 +97,7 @@ fn vesper_look(s:VertexOut,painted:vec3<f32>,pigment:vec3<f32>)->vec3<f32> {
     let seen=hit/out*min(at,far);
     let inside=textureSampleGrad(color_map,color_sampler,.5+seen/EYE_MAP,dx,dy).rgb;
     // The white begins under the edge of the iris.
-    let beyond=p*max(1.,(EYE_IRIS.x+.35)/max(r,.001));
+    let beyond=p*max(1.,(EYE_IRIS.x+.45)/max(r,.001));
     let white=textureSampleGrad(color_map,color_sampler,.5+beyond/EYE_MAP,dx,dy).rgb;
     let hole=1.-smoothstep(-edge,edge,out-pupil);
     var color=mix(white,inside*dye*(1.-hole),iris);
@@ -95,20 +107,24 @@ fn vesper_look(s:VertexOut,painted:vec3<f32>,pigment:vec3<f32>)->vec3<f32> {
     let low=max(s.uv1.y-lift.y+.9*ray.y/min(ray.z,-.3),0.);
     let gap=smoothstep(.3,5.5,up+low)*smoothstep(.1,.6,ball.z);
     let pink=(1.-iris)*max(max(exp(-up/1.3),exp(-low/1.1)),1.-gap);
-    color*=vesper_lids(up,low)*mix(vec3(1.),vec3(1.05,.66,.58),.75*pink)
-        *mix(vec3(.5,.24,.13),vec3(1.),smoothstep(.2,2.6,up+low));
+    color*=vesper_lids(up,low)*mix(vec3(1.),vec3(1.05,.72,.64),.6*pink)
+        *mix(vec3(1.1,.55,.45),vec3(1.),smoothstep(.2,2.6,up+low));
+    // At the nose the opening ends in a small lump of flesh, which faces out of it.
+    let lump=1.-smoothstep(2.2,3.8,length(p-vec2(-12.,-1.3)));
+    color=mix(color,vec3(.36,.17,.14),lump);
 
     // Light also bends on its way in and gathers across from where it came.
     let bowl=normalize(vec3(-vec2(.25,.15)*seen/EYE_IRIS.x,1.));
-    let soft=normalize(mix(ball,vec3(0.,0.,1.),.12));
+    let soft=normalize(mix(ball,vec3(.35*lump,0.,1.),max(.65,.8*lump)));
 
     // Tears stand on the lower lid, so round that some of them face a lamp wherever it hangs.
     let wide=max(.15,2.*pixel);
     let tears=exp(-vesper_sq((low-.2)/wide))*min(1.,.2/wide)*gap;
     wet=normalize(mix(wet,normalize(vec3(wet.x,.62,.78)),.85*tears));
     // The white is not as smooth as the cornea.
-    let rough=mix(vec2(mix(.4,.14,cornea)),vec2(.1,.8),tears);
-    vesper_eye=VesperEye(normalize(axes*mix(soft,bowl,iris)),normalize(axes*wet),rough,vesper_eye.clear*gap,hole);
+    let rough=mix(vec2(mix(.4,.08,cornea)),vec2(.1,.8),tears);
+    vesper_eye=VesperEye(normalize(axes*mix(soft,bowl,iris)),normalize(axes*wet),rough,vesper_eye.clear*gap
+        *(1.-.85*exp(-vesper_sq(over/.22))),hole);
     return color;
 }
 

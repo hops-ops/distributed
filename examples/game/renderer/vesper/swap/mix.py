@@ -4,7 +4,7 @@
 # ///
 """Put parts of a photograph into our render, or of our render into the photograph.
 
-    uv run vesper/swap/mix.py <shots> <held|free> [--into photograph] [--look <sheet.jpg>]
+    uv run vesper/swap/mix.py <shots> <held|free> [--into photograph [--base <mixed>]] [--look <sheet.jpg>]
 
 <shots> is what shoot.sh and photograph.py wrote. Writes mixed/<set>/<n>-<condition>.png, or
 mixed/into-<set>/ for the photograph with parts of ours. That needs <set>/ears.json, written by
@@ -281,6 +281,7 @@ if __name__ == "__main__":
     parser.add_argument("shots", type=Path)
     parser.add_argument("set", choices=("held", "free"))
     parser.add_argument("--into", choices=("ours", "photograph"), default="ours")
+    parser.add_argument("--base", type=Path, help="the mixed/into-<set> of an earlier round, whose untouched photographs to use again")
     parser.add_argument("--look", type=Path, help="also lay all of them side by side, for us")
     args = parser.parse_args()
     turned = args.into == "photograph"
@@ -295,7 +296,8 @@ if __name__ == "__main__":
         read = lambda folder: cv2.imread(str(args.shots / folder / f"{n}.png"))
         ours, photograph = read("ours"), read(args.set)
         shot = Shot(args.shots, n)
-        photograph = clean(photograph, ours, shot.kind)
+        # Our skin has other tones after a change, and so would a photograph matched to it.
+        photograph = cv2.imread(str(args.base / f"{n}-untouched.png")) if args.base else clean(photograph, ours, shot.kind)
         masks = shot.masks(photograph)
         # A part of a photograph has an outline of its own against the paper.
         paper = shot.kind < 0
