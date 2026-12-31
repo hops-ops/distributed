@@ -7,8 +7,8 @@
 // much of each pixel it covers. The ribbon narrows towards the tip.
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { beardLine, hairline, lids } from '/src/groom.js';
-import { Strips } from '/fibre.mjs';
+import { hairline, lids } from '/src/groom.js';
+import { beardLine, Strips } from '/fibre.mjs';
 import { random, clamp } from '/complexion.mjs';
 import { raster } from '/occlusion.mjs';
 
@@ -280,7 +280,7 @@ function beard(ctx, skin) {
 	const out = new Hairs(),
 		rand = random(357);
 	const grows = (q) => beardLine(q) > -9;
-	for (const { p, q, n, id } of skin.scatter(rand, 0.6, grows)) {
+	for (const { p, q, n, id } of skin.scatter(rand, 0.48, grows)) {
 		const line = beardLine(q);
 		const lip = abs(q.x) < 34 && q.y > -72;
 		// Thin out over the cheek and down the neck. Never on the lips.

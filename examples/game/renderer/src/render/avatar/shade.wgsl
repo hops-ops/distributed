@@ -168,8 +168,23 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
             // is thin, and is darker on a face than on a head.
             let pale=dot(dye,vec3(.2126,.7152,.0722));
             let fair=1.-.45*sqrt(pale);
-            vesper_growth=fair*pow(max(grown.r,grown.g*f32(pigment.w==6.)),1.+2.*pale);
+            // The paint is what the pit has of a beard. In the creator it grows (src/hair).
+            let beard=f32(pigment.w==6.);
+            var stubble=grown.r;
+            // So does the hair along the hairline, but not on a shaved head. The photographed
+            // skin is lighter there, so what is left of the paint is its tone, without clouds.
+            if STAGE && u.custom[8].w!=3. && u.custom[8].w!=5. {
+                let even=textureSampleLevel(emissive_map,emissive_sampler,vec2(2.*s.uv.x,2.*s.uv.y-1.),5.).r;
+                stubble=mix(stubble,even,smoothstep(-30.,-20.,s.uv2.y)*(1.-smoothstep(14.,36.,s.uv2.y)));
+            }
+            vesper_growth=fair*pow(max(stubble,select(grown.g*beard,0.,STAGE)),1.+2.*pale);
             color=mix(color,2.6*fair*grown.b*dye,vesper_growth);
+            if STAGE {
+                // Little light gets down to the skin between the hairs.
+                let under=beard*smoothstep(-4.,14.,s.uv2.x);
+                color*=1.-under*vec3(.43,.47,.49);
+                vesper_growth=max(vesper_growth,.7*under);
+            }
         }
         if pigment.w==6. && !photo {
             // A directional shadow just underneath the short 3D bristles.
@@ -188,7 +203,7 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
         var scalp=smoothstep(-6.,8.,line)*.86;
         // Hair grows on it in the creator, and at the hairline the skin is seen between them.
         if STAGE && u.custom[7].y>0. && style!=3. && style!=5. {
-            vesper_scalp=smoothstep(4.,30.,line);
+            vesper_scalp=smoothstep(4.,30.,s.uv2.y);
             scalp=vesper_scalp*.8;
         }
         if style==3. {

@@ -523,7 +523,7 @@ impl Avatar {
             let NodeKind::Mesh(mesh) = &mut node.kind else {
                 continue;
             };
-            if node.name.starts_with("Flyaways_") {
+            if node.name.starts_with("Flyaways_") || node.name == "Beard" {
                 let triangles = mesh.geometry.draw_count() as f64 / 3.;
                 node.draw_range = Some(DrawRange {
                     start: 0,
@@ -555,6 +555,9 @@ impl Avatar {
         {
             self.hair_span = None;
         }
+        let mut shown = self.wardrobe.shown.iter();
+        let face = shown.find_map(|id| scene.get(*id).ok().filter(|node| node.name == "Face"));
+        let joints = face.and_then(|face| face.skin.clone());
         for &id in &self.wardrobe.shown {
             let node = scene.get_mut(id).map_err(error)?;
             if let NodeKind::Mesh(mesh) = &mut node.kind {
@@ -587,6 +590,13 @@ impl Avatar {
                     "Lash" => 2.,
                     _ => 0.,
                 };
+                if self.wardrobe.portrait && node.name == "Beard" {
+                    // Every hair of it, on the joints of the skin. Their shadow on that is in
+                    // shade.wgsl: a lamp cannot tell hairs so close to it from the skin.
+                    kind = 5.;
+                    node.skin = joints.clone();
+                    node.cast_shadow = false;
+                }
                 // Its hairs are all of the hair of a portrait. But a loc is a lock.
                 if self.wardrobe.portrait && kind == 5. {
                     self.wardrobe.comb(&node.name, false, mesh)?;
