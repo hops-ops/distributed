@@ -911,7 +911,8 @@ There is no default for any of the three. What they mean:
 **Signing out.** `copy.signOut()` deletes the copy at once, whoever's it is, in
 every tab, also in one that is just opening, and rejects if it could not. End
 the session at the server first: a page that is opened after `signOut()`, and is
-still told that the user is signed in, begins a new copy.
+still told that the user is signed in, begins a new copy. Under several `name`s
+each copy is signed out of by itself.
 
 **Another user.** If the user can change without a page load, call `openOffline`
 again when requests carry the new credential. With a session cookie the client
@@ -940,16 +941,17 @@ credential (401, 403) or the user its role (the code `FORBIDDEN`), at any time,
 the copy is deleted and `offline` is off. An expired token that is renewed is no
 refusal; one that cannot be renewed is, whatever was sent with it: a query, a
 live query or a command. A 403 for a single command is none. A 403 of a proxy or
-a sign-in page on the way looks like a refusal. Other rights of the same user (`scope-changed`) or a changed schema
-(`schema-changed`) delete the copy too, and a new one begins.
+a sign-in page on the way looks like a refusal. Other rights of the same user
+(`scope-changed`) or a changed schema (`schema-changed`) delete the copy too,
+and a new one begins.
 
 Only confirmed rows are stored, never a command's prediction. Every tab saves
 what it sees; at most the 100 queries answered last are kept. A query is stored
 once this page got an answer to it. One that is on the screen without, because
 the server rendered it, its rows came with other queries, or `openOffline` was
 called later, is asked for once more after some two seconds: nobody could say
-how old it is, for the page may itself come from a cache. Where the browser cannot
-store (no IndexedDB or BroadcastChannel, a private window, a full disk),
+how old it is, for the page may itself come from a cache. Where the browser
+cannot store (no IndexedDB or BroadcastChannel, a private window, a full disk),
 `offline.status` is `off`, `reason` and `error` say why, and the application
 goes on without a copy.
 

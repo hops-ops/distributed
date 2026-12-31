@@ -124,7 +124,7 @@ export type OfflineCopy = Readonly<{
 	/** Calls `run` now and after every change; returns how to stop. */
 	subscribe(run: (state: OfflineState) => void): () => void;
 	/**
-	 * Delete the copy from this computer, whoever's it is, and stop. No page that
+	 * Delete the copy (of this `name`), whoever's it is, and stop. No page that
 	 * is open or opening brings it back; one that is opened later, and is told
 	 * that the user is signed in, begins a new one. So end the session at the
 	 * server first. Rejects if the copy could not be deleted.
