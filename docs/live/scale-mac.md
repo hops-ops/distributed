@@ -205,8 +205,8 @@ Calculated from the measurements, not measured:
   to 7.5 to 9.6 µs. It is set for each connection where the pool is made.
 - **Slow reads that join hold SQLite longer.** 32 reads of about 0.2 s each ran
   one after another on one core; alone they ran on eight. Without WAL, the
-  slowest commit then waited 3.8 to 4.2 s, and 0.7 to 1.6 s before. A read that
-  was that slow runs alone the next time.
+  slowest commit then waited 3.8 to 4.2 s, and 0.7 to 1.6 s before. Half as many
+  run together the next time, unless most statements are that slow.
 
 ## Read the times with care
 

@@ -432,6 +432,42 @@ async fn a_read_that_failed_once_is_routed_by_row_again() {
     }
 }
 
+/// The database takes long and then fails to find the rows a read is routed
+/// by; it answers the query alone at once. What the next execution costs is
+/// both, so the read is slow.
+#[tokio::test]
+async fn a_read_is_as_slow_as_what_failed_before_its_query() {
+    let counting = COUNTING.lock().await;
+    let pool = counted_sqlite_pool(&counting).await;
+    let (store, engine) = open_on(crate::SqliteRepository::new(pool.clone())).await;
+    save(&store, busy_posts(2, 2)).await;
+    let selection = "{ posts { comments_aggregate { aggregate { count } } } }";
+    let _reader = Reader::open(&engine, session("admin", "ann", 0), selection).await;
+
+    let fails = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let failing = Arc::clone(&fails);
+    let mut connection = pool.acquire().await.unwrap();
+    let mut handle = connection.lock_handle().await.unwrap();
+    handle.set_progress_handler(1, move || {
+        let fails = failing.swap(false, Ordering::Relaxed);
+        if fails {
+            std::thread::sleep(HOLD);
+        }
+        !fails
+    });
+    drop(handle);
+    drop(connection);
+
+    settle(&engine, 1, async {
+        let change = ReadModelChange::new(["comments".to_string()]);
+        engine.change_hub().publish(change);
+    })
+    .await;
+    assert!(!fails.load(Ordering::Relaxed), "it was interrupted");
+    let company = open_reads(&engine)[0].company.load(Ordering::Relaxed);
+    assert!(company <= MOST_TOGETHER / 2, "it may have {company}");
+}
+
 /// Exactly at a limit the read is still routed by row; one past it every
 /// change to the table it cannot hold wakes it. Neither misses a commit.
 #[tokio::test]

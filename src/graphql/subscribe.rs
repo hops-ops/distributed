@@ -36,7 +36,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::hash::Hash;
 use std::pin::Pin;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -268,10 +268,11 @@ pub(crate) trait LiveRead: Send + Sync + 'static {
 
     /// Execute `reads`, which have one [`statement`](Self::statement) for the
     /// resume with each, at once, each replaying from there: an answer for
-    /// each, in order, or one failure for all.
+    /// each, in order, and how long that took once there was a connection, or
+    /// one failure for all.
     fn execute(
         reads: &[(&Self, RequestedLiveResume)],
-    ) -> impl Future<Output = LiveResult<Vec<Answer<Self>>>> + Send;
+    ) -> impl Future<Output = LiveResult<(Vec<Answer<Self>>, Duration)>> + Send;
 
     /// What the read, replaying from `resume`, has in common with those it can
     /// execute together with, and how many they may be. Without such a thing
@@ -337,9 +338,9 @@ struct Published<M> {
 /// What a producer and its subscribers share.
 struct Shared<R: LiveRead> {
     read: R,
-    /// Whether the read's last execution failed or was slow, so that the next
-    /// is its own.
-    alone: AtomicBool,
+    /// How many reads the next execution may be of, this one included: one
+    /// after a failure, half after one of them was slow, else twice as many.
+    company: AtomicUsize,
     queue: Arc<Queue<R>>,
 }
 
@@ -377,7 +378,7 @@ where
                 let key = Arc::new(key);
                 let shared = Arc::new(Shared {
                     read: read(),
-                    alone: AtomicBool::new(false),
+                    company: AtomicUsize::new(usize::MAX),
                     queue: Arc::clone(&self.queue),
                 });
                 entries.insert(
@@ -672,7 +673,10 @@ impl LiveRead for PlanRead {
     /// it.
     type Held = Option<HeldRows>;
 
-    async fn execute(reads: &[(&Self, RequestedLiveResume)]) -> LiveResult<Vec<Answer<Self>>> {
+    async fn execute(
+        reads: &[(&Self, RequestedLiveResume)],
+    ) -> LiveResult<(Vec<Answer<Self>>, Duration)> {
+        let started = Instant::now();
         let plans = reads.iter().map(|(read, resume)| read.form(resume));
         let mut executed = Self::execute_as(reads, plans.collect()).await;
         if let (Err(error), [(read, resume)]) = (&executed, reads) {
@@ -684,10 +688,12 @@ impl LiveRead for PlanRead {
                 // it may only have been out of time, or of connections.
                 tracing::debug!(%error, "live read failed with the rows it is routed by; executing its query alone");
                 executed = Self::execute_as(reads, vec![query]).await;
+                // The next execution begins with what failed.
+                executed = executed.map(|(executed, _)| (executed, started.elapsed()));
             }
         }
         executed
-            .map(|executed| executed.into_iter().map(frame).collect())
+            .map(|(executed, took)| (executed.into_iter().map(frame).collect(), took))
             .map_err(|error| error.client_error())
     }
 
@@ -737,10 +743,10 @@ impl PlanRead {
     async fn execute_as(
         reads: &[(&Self, RequestedLiveResume)],
         plans: Vec<&SqlPlan>,
-    ) -> Result<Vec<Executed>, ExecuteError> {
+    ) -> Result<(Vec<Executed>, Duration), ExecuteError> {
         // Every read of a registry is its engine's.
         let Some((Self { inner, .. }, _)) = reads.first() else {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         };
         let protocol = reads
             .iter()
