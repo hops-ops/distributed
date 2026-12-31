@@ -169,16 +169,16 @@ pub(crate) fn assert_at_most(operation: &str, statements: &[String], bound: usiz
 
 /// Pinned counts for one backend: the measured count of each operation.
 ///
-/// SQLite's counts are below. Postgres adds `pg_notify` to every commit that
-/// changes a read model, and its read-model commits lock the table fence and
-/// read the causal marker as two statements where SQLite needs no lock.
+/// SQLite's counts are below. Postgres's read-model commits lock the table
+/// fence and read the causal marker as two statements where SQLite needs no
+/// lock.
 struct Bounds {
     /// One event projected into one model: one row upsert and one record
-    /// observation. 15 = partition lock upsert, generation check, receipt by
+    /// observation. 16 = partition lock upsert, generation check, receipt by
     /// message id, stream head, partition ownership, record read, observation
     /// read, physical row version, row upsert, change insert, record upsert,
     /// observation insert, receipt insert, stream head upsert, partition head
-    /// update.
+    /// update, change feed insert.
     /// More rows add a version read and an upsert each; nothing else grows.
     projection_steady: usize,
     /// The first event of a store and partition adds four: the registered
@@ -189,14 +189,15 @@ struct Bounds {
     /// fence, ledger read, ledger clock, stream version, event insert, outbox
     /// insert, ledger completion.
     command: usize,
-    /// One raw read-model row on its own: marker read and row upsert, plus
-    /// the fence lock and `pg_notify` on Postgres.
+    /// One raw read-model row on its own: marker read, row upsert and change
+    /// feed insert, plus the fence lock on Postgres.
     read_model_plan: usize,
     /// The command with a same-transaction projection of one row instead.
-    /// 15 = the 3 ledger reads, partition lock upsert, generation check,
+    /// 16 = the 3 ledger reads, partition lock upsert, generation check,
     /// partition ownership, record read, physical row version, observation
     /// read, row upsert, change insert, record upsert, observation insert,
-    /// partition head update, ledger completion; no event or outbox message.
+    /// partition head update, change feed insert, ledger completion; no event
+    /// or outbox message.
     direct_projection: usize,
     /// One statement however many rows of one table the batch names.
     snapshot_batch_1: usize,
@@ -596,11 +597,11 @@ async fn sqlite_statements_per_operation_are_pinned() {
         &store,
         &fixture,
         &Bounds {
-            projection_first: 19,
-            projection_steady: 15,
+            projection_first: 20,
+            projection_steady: 16,
             command: 7,
-            read_model_plan: 3,
-            direct_projection: 15,
+            read_model_plan: 4,
+            direct_projection: 16,
             snapshot_batch_1: 1,
             snapshot_batch_10: 1,
         },

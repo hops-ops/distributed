@@ -2,7 +2,9 @@
 //!
 //! Each seed makes a small schema, roles with row and column policies,
 //! subscribers with different claims, and a stream of commits through the
-//! read-model commit path. It uses only the engine's public surface
+//! read-model commit path. A second repository makes about half of them, as
+//! another process would: the engine hears of those only from the change feed
+//! in the database. It uses only the engine's public surface
 //! (`execute`, `execute_stream`, the change stream), so it holds for any way
 //! of computing frames. Three promises are checked:
 //!
@@ -40,6 +42,8 @@ mod live;
 mod model;
 
 use std::ops::AddAssign;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_graphql::Request;
@@ -50,6 +54,7 @@ use distributed::read_model::ReadModelChange;
 use distributed::table::{ColumnType, ReadModelCatalog, TableColumn};
 use futures_util::stream::{self, StreamExt};
 use serde_json::{json, Value as Json};
+use tokio::sync::broadcast;
 use tokio_stream::StreamMap;
 
 use causal::{Projector, Row};
@@ -63,7 +68,7 @@ const SERVICE: &str = "live-oracle";
 const SEEDS: std::ops::RangeInclusive<u64> = 1..=24;
 
 /// Seeds in flight. A seed mostly waits for the engine's debounce; on
-/// Postgres each one has its own pool of up to `common::POOL_CONNECTIONS`.
+/// Postgres each one has two pools of up to `common::POOL_CONNECTIONS`.
 const PARALLEL: usize = 6;
 
 /// Steps per seed: each is a burst of commits, then a settled comparison.
@@ -75,7 +80,8 @@ const SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long to listen, after every subscriber has caught up, for a frame that
 /// should not come. The engine executes a change 100 ms after it (the
-/// debounce in `src/graphql/subscribe.rs`) and these reads take milliseconds.
+/// debounce in `src/graphql/subscribe.rs`), these reads take milliseconds, and
+/// a commit of the second repository to SQLite is noticed within 100 ms more.
 ///
 /// Correctness does not rest on this number. Nothing here fails because time
 /// passed: a frame is judged whenever it arrives, against the commits since
@@ -121,7 +127,13 @@ enum Writes {
     Projector,
 }
 
-fn engine(db: &Db, writes: Writes, state: &State, roles: &[Vec<Option<Grant>>]) -> GraphqlEngine {
+fn engine(
+    db: &Db,
+    changes: broadcast::Receiver<ReadModelChange>,
+    writes: Writes,
+    state: &State,
+    roles: &[Vec<Option<Grant>>],
+) -> GraphqlEngine {
     let mut catalog = ReadModelCatalog::new(SERVICE);
     for table in &state.tables {
         catalog = catalog.table_schema(table.schema.clone());
@@ -138,7 +150,7 @@ fn engine(db: &Db, writes: Writes, state: &State, roles: &[Vec<Option<Grant>>]) 
         // This test is about what a frame holds, not how soon a loaded
         // machine sends it.
         .statement_timeout(SETTLE_TIMEOUT)
-        .change_stream(db.read_model_changes());
+        .change_stream(changes);
     if crowd() {
         engine = engine.live_concurrency(1);
     }
@@ -199,7 +211,11 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
     });
     let roles = generate::roles(&mut rng, &state);
     let subscribers = generate::subscribers(&mut rng, &state, &roles);
-    let engine = engine(&db, writes, &state, &roles);
+    let mut changes = db.read_model_changes();
+    let start = changes.recv().await.expect("the feed is followed");
+    assert_eq!(start, ReadModelChange::default());
+    let engine = engine(&db, changes, writes, &state, &roles);
+    let elsewhere = db.elsewhere().await;
 
     db.create_tables(state.tables.iter().map(|table| table.schema))
         .await;
@@ -239,7 +255,6 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
         })
         .collect();
     let mut live = Live {
-        db: &db,
         projector,
         engine,
         states: vec![state],
@@ -278,7 +293,8 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
         for _ in 0..*rng.pick(&[1, 1, 2, 3]) {
             let state = live.states.last().expect("a state");
             let mutations = generate::commit(&mut rng, state);
-            live.commit(mutations).await;
+            let writer = *rng.pick(&[&db, &elsewhere]);
+            live.commit(writer, mutations).await;
             let pause = *rng.pick(&[0, 0, 50, 150]);
             live.listen(Duration::from_millis(pause)).await;
         }
@@ -423,8 +439,17 @@ impl Coverage {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite() {
-    let open = || async { Some(Db::sqlite().await) };
+    // A file, which a second repository can open.
+    let files = Path::new(env!("CARGO_TARGET_TMPDIR")).join("graphql_live_oracle");
+    let _ = std::fs::remove_dir_all(&files);
+    std::fs::create_dir_all(&files).unwrap();
+    let count = AtomicUsize::new(0);
+    let open = || {
+        let file = files.join(format!("{}.db", count.fetch_add(1, Ordering::Relaxed)));
+        async move { Some(Db::sqlite_at(&format!("sqlite:{}?mode=rwc", file.display())).await) }
+    };
     check("sqlite", "", "graphql,sqlite", open).await;
+    let _ = std::fs::remove_dir_all(&files);
 }
 
 #[cfg(feature = "postgres")]
@@ -512,7 +537,8 @@ async fn a_repeated_signal_is_silent() {
         aggregations: false,
     };
     let role = vec![Some(open); state.tables.len()];
-    let engine = engine(&db, Writes::Projector, &state, &[role]);
+    let changes = db.read_model_changes();
+    let engine = engine(&db, changes, Writes::Projector, &state, &[role]);
     db.create_tables(state.tables.iter().map(|table| table.schema))
         .await;
     let mut projector = Some(Projector::default());

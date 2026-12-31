@@ -43,7 +43,7 @@ use std::time::Duration;
 use async_graphql::Value;
 use futures_util::stream::BoxStream;
 use futures_util::Stream;
-use tokio::sync::{broadcast, oneshot, Semaphore};
+use tokio::sync::{broadcast, oneshot, watch, Semaphore};
 use tokio::time::Instant;
 
 use crate::read_model::ReadModelChange;
@@ -91,6 +91,8 @@ type Wake = oneshot::Sender<()>;
 #[derive(Clone, Debug, Default)]
 pub struct ChangeHub {
     engine: Arc<Mutex<LiveEngine<Wake>>>,
+    /// Closed when the last clone of the hub is gone.
+    open: watch::Sender<()>,
 }
 
 impl ChangeHub {
@@ -106,23 +108,30 @@ impl ChangeHub {
     /// Publish a change. An empty table set means "everything changed" (the
     /// lag signal the forwarder sends).
     pub fn publish(&self, change: ReadModelChange) {
-        let woken = lock(&self.engine).publish(change);
-        wake(woken);
+        publish(&self.engine, change);
     }
 
-    /// Forward an external receiver into this hub until the source closes.
+    /// Forward an external receiver into this hub until the source closes or
+    /// the hub is gone. A source may do work for as long as it is listened to.
     pub fn spawn_forward_from(&self, mut rx: broadcast::Receiver<ReadModelChange>) {
-        let hub = self.clone();
+        let mut open = self.open.subscribe();
+        let engine = Arc::downgrade(&self.engine);
         tokio::spawn(async move {
             loop {
-                match rx.recv().await {
-                    Ok(change) => hub.publish(change),
+                let change = tokio::select! {
+                    change = rx.recv() => change,
+                    _ = open.changed() => break,
+                };
+                let change = match change {
+                    Ok(change) => change,
                     // Empty tables = all-dirty for subscribers.
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        hub.publish(ReadModelChange::default());
-                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => ReadModelChange::default(),
                     Err(broadcast::error::RecvError::Closed) => break,
-                }
+                };
+                let Some(engine) = engine.upgrade() else {
+                    break;
+                };
+                publish(&engine, change);
             }
         });
     }
@@ -151,6 +160,11 @@ fn wake(waiting: Vec<Wake>) {
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn publish(engine: &Mutex<LiveEngine<Wake>>, change: ReadModelChange) {
+    let woken = lock(engine).publish(change);
+    wake(woken);
 }
 
 /// The hub's changes as one producer sees them, from when it was opened. It

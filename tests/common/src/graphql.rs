@@ -114,6 +114,26 @@ impl Db {
         Some(Db::Postgres(repository, std::sync::Arc::new(schema)))
     }
 
+    /// The same database as another process has it open: what is committed
+    /// there is not published here.
+    pub async fn elsewhere(&self) -> Self {
+        async fn reopened<DB: sqlx::Database>(pool: &sqlx::Pool<DB>) -> sqlx::Pool<DB> {
+            let database = pool.connect_options().as_ref().clone();
+            let pool = pool.options().clone().connect_with(database);
+            pool.await.expect("a second pool")
+        }
+        match self {
+            Db::Sqlite(repository) => {
+                Db::Sqlite(SqliteRepository::new(reopened(repository.pool()).await))
+            }
+            #[cfg(feature = "postgres")]
+            Db::Postgres(repository, schema) => Db::Postgres(
+                distributed::PostgresRepository::new(reopened(repository.pool()).await),
+                schema.clone(),
+            ),
+        }
+    }
+
     pub fn is_postgres(&self) -> bool {
         !matches!(self, Db::Sqlite(_))
     }

@@ -7,11 +7,11 @@
 //! claim. It is feature-gated behind `postgres` and async-only.
 
 use std::sync::LazyLock;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use sqlx::migrate::Migrator;
 use sqlx::query_builder::Separated;
-use sqlx::{PgPool, Postgres, QueryBuilder, Row};
+use sqlx::{ConnectOptions, PgPool, Postgres, QueryBuilder, Row};
 
 use crate::outbox::{OutboxMessage, OutboxMessageStatus};
 use crate::outbox_worker::ClaimOutboxMessages;
@@ -19,7 +19,7 @@ use crate::repository::sql::timestamp_micros;
 use crate::repository::RepositoryError;
 use crate::sqlx_repo::read_model::quote_identifier;
 use crate::sqlx_repo::repo::{
-    embedded_migrator, outbox_message_from_row, SqlxOutboxStore, SqlxRepository,
+    embedded_migrator, outbox_message_from_row, Entries, SqlxOutboxStore, SqlxRepository,
     POSTGRES_MIGRATIONS,
 };
 use crate::sqlx_repo::{
@@ -40,6 +40,17 @@ pub type PostgresRepository = SqlxRepository<Postgres>;
 
 /// Postgres-backed outbox table store.
 pub type PostgresOutboxStore = SqlxOutboxStore<Postgres>;
+
+/// Runs one statement on the feed of read-model changes, which is made of index
+/// lookups, each of a few entries. The statistics of a table that fills and
+/// empties are out of date, and by them it can look cheaper to read all of it.
+/// So that is ruled out, for this statement only: the two are one message, which
+/// Postgres runs as one transaction. A setting of the session would stay with a
+/// connection that a pooler lends to others.
+fn by_index(statement: std::fmt::Arguments<'_>) -> sqlx::RawSql {
+    let message = format!("SET LOCAL enable_seqscan = off; {statement}");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(message))
+}
 
 impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
     fn migrator() -> &'static Migrator {
@@ -132,6 +143,131 @@ impl crate::sqlx_repo::repo::SqlxRepoBackend for Postgres {
 
     fn is_unique_violation(err: &sqlx::Error) -> bool {
         is_postgres_unique_violation(err)
+    }
+
+    /// A connection beside the application's pool. It dies with the server it
+    /// leads to, and the cursor with it: a server that crashed, or a standby
+    /// that took over, may have lost its newest transactions and gives their
+    /// ids out again.
+    type Follower = sqlx::PgConnection;
+
+    fn has_other_writers(_: &PgPool) -> bool {
+        true
+    }
+
+    /// Its settings are those of the application's connections, so that it
+    /// finds the same tables.
+    async fn follower(pool: &PgPool) -> Result<sqlx::PgConnection, sqlx::Error> {
+        let options = pool.connect_options().as_ref().clone();
+        let own = pool.options().clone().min_connections(0).max_connections(1);
+        let own = own.acquire_timeout(Duration::from_secs(5));
+        let own = own.connect_lazy_with(options.disable_statement_logging());
+        let mut connection = own.acquire().await?.detach();
+        let standby = sqlx::query_scalar("SELECT pg_is_in_recovery()");
+        if standby.fetch_one(&mut connection).await? {
+            // Its snapshots do not name the transactions that still run.
+            let refused = "the read-model changes of a standby server cannot be followed";
+            return Err(sqlx::Error::Configuration(refused.into()));
+        }
+        Ok(connection)
+    }
+
+    /// The cursor is the snapshot of the last look. An entry is news if this
+    /// look sees its transaction and the last one did not, wherever its
+    /// position is: a transaction that commits late is neither waited for nor
+    /// passed over. All of it is one statement, so it is one snapshot.
+    ///
+    /// A snapshot `c` sees the transactions below `xmax(c)` except the running
+    /// ones, `xip(c)`. So what it did not see and this one does is what is new
+    /// in the range from `xmax(c)` to `xmax` now, and in each id of `xip(c)`
+    /// that has ended since. Subtransactions do not come up: an entry has the
+    /// id of its top-level transaction, and so has `xip`.
+    ///
+    /// `ended` lists these ranges, and `OFFSET 0` keeps the planner from
+    /// turning the lookup of each into one search for all of them. That could
+    /// begin at the oldest: a transaction that stays open for an hour would
+    /// have every look read an hour of entries. See also [`by_index`].
+    ///
+    /// Every entry that `c` did not see is there if one below `xmin(c)` is,
+    /// because [`prune`](Self::prune) deletes in the order of the ids: what it
+    /// deleted is not newer than that one, and `c` saw it. The other proof is
+    /// for a feed restored from the dump of another server. If its oldest
+    /// entry has an id that this server has yet to reach, this server has
+    /// never pruned it.
+    ///
+    /// A cursor that is ahead of the server belongs to a history that was
+    /// lost. A pooler in between can show one to a connection that lives on.
+    async fn look(
+        connection: &mut sqlx::PgConnection,
+        cursor: Option<&str>,
+    ) -> Result<Entries, sqlx::Error> {
+        const TIMEOUT: Duration = Duration::from_secs(10);
+        // A message of two statements takes no parameters, so the cursor becomes
+        // part of its text. Whoever it is from, it can be nothing but a snapshot.
+        let last = match cursor {
+            Some(cursor) if cursor.contains(|c| !matches!(c, '0'..='9' | ':' | ',')) => {
+                let refused = format!("the cursor {cursor:?} is no snapshot");
+                return Err(sqlx::Error::Protocol(refused));
+            }
+            Some(cursor) => format!("'{cursor}'"),
+            None => "NULL".into(),
+        };
+        let look = by_index(format_args!(
+            "WITH look AS MATERIALIZED ( \
+               SELECT {last}::pg_snapshot AS last, pg_current_snapshot() AS this), \
+             feed AS MATERIALIZED ( \
+               SELECT last, this, COALESCE( \
+                 pg_snapshot_xmax(last) <= pg_snapshot_xmax(this) \
+                 AND COALESCE( \
+                   (SELECT true FROM distributed_read_model_changes \
+                    WHERE xid < pg_snapshot_xmin(last) ORDER BY xid DESC LIMIT 1), \
+                   (SELECT xid >= pg_snapshot_xmax(this) \
+                    FROM distributed_read_model_changes ORDER BY xid LIMIT 1)), \
+                 false) AS complete \
+               FROM look), \
+             ended AS ( \
+               SELECT pg_snapshot_xmax(last) AS low, pg_snapshot_xmax(this) AS high \
+               FROM feed WHERE complete \
+               UNION ALL \
+               SELECT id, id FROM feed, pg_snapshot_xip(last) AS id \
+               WHERE complete AND pg_visible_in_snapshot(id, this)) \
+             SELECT feed.complete, feed.this::text AS cursor, entry.position, entry.change \
+             FROM feed LEFT JOIN (ended CROSS JOIN LATERAL ( \
+                 SELECT position, change FROM distributed_read_model_changes \
+                 WHERE xid >= low AND xid <= high \
+                   AND pg_visible_in_snapshot(xid, pg_current_snapshot()) \
+                 OFFSET 0) AS entry) ON true \
+             ORDER BY entry.position",
+        ));
+        let rows = tokio::time::timeout(TIMEOUT, look.fetch_all(connection)).await;
+        Entries::read::<String, _>(rows.map_err(|late| sqlx::Error::Io(late.into()))??)
+    }
+
+    /// In the order of the ids, and only below two: that of the newest entry
+    /// that is too many, and the newest below `xmin`, whose entry stays. Every
+    /// transaction up to the second has ended: none can still commit an entry
+    /// older than one deleted here, and every later look finds the proof it
+    /// needs. One process prunes at a time.
+    ///
+    /// Both numbers become part of the text, and an `i64` can be nothing else.
+    async fn prune(pool: &PgPool, retained: i64, at_once: i64) -> Result<u64, sqlx::Error> {
+        let prune = by_index(format_args!(
+            "DELETE FROM distributed_read_model_changes WHERE position = ANY (ARRAY( \
+               SELECT position FROM distributed_read_model_changes \
+               WHERE xid < ( \
+                 SELECT xid FROM distributed_read_model_changes \
+                 WHERE position <= ( \
+                   SELECT MAX(position) - {retained} FROM distributed_read_model_changes) \
+                 ORDER BY position DESC LIMIT 1) \
+               AND xid < ( \
+                 SELECT CASE WHEN pg_try_advisory_xact_lock( \
+                   'distributed_read_model_changes'::regclass::bigint) THEN xid END \
+                 FROM distributed_read_model_changes \
+                 WHERE xid < pg_snapshot_xmin(pg_current_snapshot()) \
+                 ORDER BY xid DESC LIMIT 1) \
+               ORDER BY xid LIMIT {at_once}))"
+        ));
+        Ok(prune.execute(pool).await?.rows_affected())
     }
 
     fn push_command_ledger_json(builder: &mut QueryBuilder<Postgres>, json: &str) {
@@ -373,35 +509,6 @@ impl crate::sqlx_repo::read_model::SqlxReadModelBackend for Postgres {
                 )));
             }
         })
-    }
-
-    #[allow(clippy::manual_async_fn)]
-    fn push_change_notify<'e, E>(
-        executor: E,
-        tables: &std::collections::BTreeSet<String>,
-    ) -> impl std::future::Future<Output = Result<(), TableStoreError>> + Send
-    where
-        E: sqlx::Executor<'e, Database = Postgres> + Send,
-    {
-        async move {
-            if tables.is_empty() {
-                return Ok(());
-            }
-            let payload = serde_json::to_string(&tables.iter().collect::<Vec<_>>())
-                .map_err(|err| TableStoreError::Serde(err.to_string()))?;
-            sqlx::query("SELECT pg_notify('distributed_read_model_changes', $1)")
-                .bind(payload)
-                .execute(executor)
-                .await
-                .map_err(|err| {
-                    crate::sqlx_repo::read_model_storage_error(
-                        "postgres",
-                        "pg_notify read model changes",
-                        err,
-                    )
-                })?;
-            Ok(())
-        }
     }
 }
 

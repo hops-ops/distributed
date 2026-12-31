@@ -344,8 +344,9 @@ Projection commits publish `ReadModelChange`s. Pass the store's change stream
 to the engine with `.change_stream(stores.read_model_changes())`; the engine's
 `ChangeHub` then invalidates matching `@live` queries so clients receive
 updated lists without polling. Projectors must write the same database the
-engine reads; the e2e-ui chat subscription is the reference. Delivery
-semantics are in [live query delivery](../live-query-delivery.md).
+engine reads, in this process or another; the e2e-ui chat subscription is the
+reference. Delivery semantics, and how to announce a change made in plain SQL,
+are in [live query delivery](../live-query-delivery.md#how-a-commit-reaches-the-engine).
 
 ## GraphiQL
 

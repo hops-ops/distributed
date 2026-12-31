@@ -108,6 +108,34 @@ pub trait SqlxRepoBackend: SqlxReadModelBackend {
     /// Whether a `sqlx::Error` is this backend's unique-violation error.
     fn is_unique_violation(err: &sqlx::Error) -> bool;
 
+    /// What the feed of read-model changes is followed through. Whatever ends
+    /// it takes the cursor with it.
+    type Follower: Send;
+
+    /// Whether the database can be written by anyone but this process's
+    /// `pool`. If not, the feed has nothing to add to its own commits.
+    fn has_other_writers(pool: &Pool<Self>) -> bool;
+
+    fn follower(
+        pool: &Pool<Self>,
+    ) -> impl Future<Output = Result<Self::Follower, sqlx::Error>> + Send;
+
+    /// Read the feed past the cursor of the last look, or only place the
+    /// cursor if there was none.
+    fn look(
+        follower: &mut Self::Follower,
+        cursor: Option<&str>,
+    ) -> impl Future<Output = Result<Entries, sqlx::Error>> + Send;
+
+    /// Delete the oldest entries, `at_once` at most, but none of the last
+    /// `retained` positions, and none that a follower needs to tell whether it
+    /// missed any. Returns how many were deleted.
+    fn prune(
+        pool: &Pool<Self>,
+        retained: i64,
+        at_once: i64,
+    ) -> impl Future<Output = Result<u64, sqlx::Error>> + Send;
+
     /// Push a JSON value bind, adding the backend's native JSON cast if needed.
     fn push_command_ledger_json(builder: &mut QueryBuilder<Self>, json: &str);
 
