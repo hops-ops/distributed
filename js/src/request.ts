@@ -147,7 +147,11 @@ export async function requestGraphql<
 	try {
 		response = await fetchImpl(url, request);
 	} catch (error) {
-		throw options.signal?.aborted ? error : new GraphqlNetworkError(error);
+		// So `fetch` says that there is no answer. What else it throws is an abort,
+		// or of an application's own `fetch`, and is for whoever threw it.
+		throw error instanceof TypeError && !options.signal?.aborted
+			? new GraphqlNetworkError(error)
+			: error;
 	}
 
 	const { body, rawText } = await readResponseBody<TData>(response);
@@ -234,10 +238,11 @@ export function graphqlHttpErrorCode(status: number): GraphqlHttpErrorCode {
 }
 
 /**
- * A GraphQL request to which no answer came: `fetch` rejected with `cause`. It
- * does not say why: there is no network, the server is down, or the browser
- * kept the request or its answer back (CORS, a blocker, a redirect to an origin
- * that does not expect it).
+ * A GraphQL request to which no answer came: `fetch` rejected with `cause`, a
+ * `TypeError`, which is what the Fetch standard has for a network error. It does
+ * not say why: there is no network, the server is down, or the browser kept the
+ * request or its answer back (CORS, a blocker, a redirect to an origin that does
+ * not expect it).
  */
 export class GraphqlNetworkError extends Error {
 	constructor(cause: unknown) {

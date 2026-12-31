@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { GraphqlHttpError, GraphqlNetworkError, requestGraphql } from '../dist/index.js';
 import { createReplicaGraphqlTransport } from '../dist/replica/index.js';
+import { loadDistributedLeaderboard } from '../dist/sveltekit/index.js';
 
 const request = (fetch, variables = {}, options = {}) =>
 	requestGraphql('/graphql', 'query { ok }', {}, variables, { fetch, ...options });
@@ -43,6 +44,39 @@ test('nothing else that goes wrong is a missing network', async () => {
 	);
 	controller.abort(reason);
 	await assert.rejects(aborted, (error) => error === reason);
+	// Nor when the browser says so with an error of its own, as some do.
+	const late = new AbortController();
+	const lost = request(
+		(_, { signal }) =>
+			new Promise((_, reject) => signal.addEventListener('abort', () => reject(new TypeError('x')))),
+		{},
+		{ signal: late.signal }
+	);
+	late.abort();
+	await assert.rejects(lost, TypeError);
+	// The `fetch` of an application throws what it likes, for whoever called.
+	const page = { getUrl: () => '/graphql', getAuth: () => ({}) };
+	for (const thrown of [
+		{ status: 302, location: '/sign-in' },
+		new Error('no'),
+		new DOMException('slow', 'TimeoutError'),
+		'no',
+		undefined
+	]) {
+		const fetch = async () => {
+			throw thrown;
+		};
+		const same = (error) => error === thrown;
+		await assert.rejects(request(fetch), same);
+		await assert.rejects(
+			createReplicaGraphqlTransport({ ...page, fetch }).query('query { ok }', {}),
+			same
+		);
+		await assert.rejects(
+			loadDistributedLeaderboard({ document: 'query Top { top }' }, {}, { url: '/graphql', auth: {}, fetch }),
+			same
+		);
+	}
 	// It was never sent.
 	let sent = 0;
 	await assert.rejects(
