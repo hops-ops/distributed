@@ -32,6 +32,8 @@ MM = 1536 / (24 * (0.98 * 1.82 / 1.8 * 1.898 / 0.085))
 # The eyes are with lids and brows, the nose with the cheeks, the mouth with jaw and beard,
 # and the hair with the forehead.
 PARTS = ("ears", "hair", "eyes", "nose", "mouth", "neck", "clothes", "face")
+# How far a part goes into the paper beside it, and is blended in around it, in millimetres.
+PAPER, BAND = 8, 12
 
 
 def disc(mm):
@@ -73,6 +75,9 @@ class Shot:
         # eyes have those of the skin beside them.
         self.x = np.abs(self.nearest(green, skin) - 0.5)
         self.y = self.nearest(blue, skin)
+        # The average of two other parts can be the number of an eye, at the nape as well.
+        self.eye = (self.kind == 2) & self.near((0.07, 0.63), (0.12, 0.08))
+        self.eye &= cv2.morphologyEx(self.eye.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
 
     @staticmethod
     def nearest(values, known):
@@ -120,7 +125,7 @@ class Shot:
         ears = (self.kind == 1) & self.near((0.314, 0.605), (0.062, 0.105))
         # A beard is dark, narrow and tall too, and he has no strands beside his face.
         skin = head & ~growth & (self.bearded | ~self.loose(photograph))
-        eyes = skin & ((self.kind == 2) | self.near((0.07, 0.63), (0.062, 0.036)) | brows)
+        eyes = skin & (self.eye | self.near((0.07, 0.63), (0.062, 0.036)) | brows)
         # Below the nostrils and above a beard.
         middle = np.interp(self.x, [0, 0.05, 0.1, 0.2, 0.24], [0.505, 0.505, 0.525, 0.57, 0.59])
         below = skin & ~ears & (self.x < 0.26) & (self.y < middle)
@@ -135,14 +140,14 @@ class Shot:
         return {
             "ears": ears,
             "hair": growth | (((away(growth | shaded) < 10) | forehead) & ~(gaze & (away(strands) > 2.5))),
-            "eyes": self.pieces(eyes, self.kind == 2),
+            "eyes": self.pieces(eyes, self.eye),
             "nose": self.pieces(nose & (away(growth) > 2), self.x < 0.1),
             "mouth": self.pieces(below & (away(growth) > 2), self.x < 0.1),
             "neck": neck & (away(cloth) > 14),
             "clothes": cloth | (neck & (away(cloth) < 20)),
             # Not round the ear to the nape.
             "face": self.pieces(
-                skin & ~ears & (self.x < 0.3) & (away(growth) > 7) & (away(strands) > 1.5), self.kind == 2
+                skin & ~ears & (self.x < 0.3) & (away(growth) > 7) & (away(strands) > 1.5), self.eye
             ),
         }
 
@@ -273,7 +278,19 @@ def swapped(picture, other, where, kind, whole=None, marks=None):
     out = mix(*sums, masks[-1])
     for one, two, mask in zip(stacks[0][::-1], stacks[1][::-1], masks[-2::-1]):
         out = cv2.pyrUp(out, dstsize=one.shape[1::-1]) + mix(one, two, mask)
-    return np.clip(out, 0, 255).astype(np.uint8)
+    # The broadest of them would reach over half the head.
+    out = a + (out - a) * np.clip((BAND - away(where)) / 6, 0, 1)[..., None]
+    return np.clip(np.rint(out), 0, 255).astype(np.uint8)
+
+
+def leaks(picture, before, where):
+    """How much a picture has changed further from a part than that is blended in, in levels.
+    Crumbs of a mask are no part: they lie where nobody looks, and bring pieces of our outline."""
+    _, pieces, stats, _ = cv2.connectedComponentsWithStats(where.astype(np.uint8))
+    large = stats[:, cv2.CC_STAT_AREA] > 30 * MM * MM
+    large[0] = False
+    far = away(large[pieces]) > PAPER + BAND
+    return int(cv2.absdiff(picture, before)[far].max(initial=0))
 
 
 if __name__ == "__main__":
@@ -301,20 +318,22 @@ if __name__ == "__main__":
         masks = shot.masks(photograph)
         # A part of a photograph has an outline of its own against the paper.
         paper = shot.kind < 0
-        for name in PARTS:
-            masks[name] = masks[name] | (paper & (away(masks[name]) < (12 if name == "hair" else 8)))
+        grown = {name: mask | (paper & (away(mask) < (12 if name == "hair" else PAPER))) for name, mask in masks.items()}
         picture, other, second = (photograph, ours, again(photograph)) if turned else (ours, photograph, read("again"))
         # The hair, the neck and the clothes are no part of the face, and have a size of their own.
         whole = dict.fromkeys(("eyes", "nose", "mouth", "face"), way(picture, other, masks["face"]))
         pictures = {
             "untouched": picture,
-            "seam": swapped(picture, second, masks[parts[n % len(parts)]], shot.kind),
-            **{name: swapped(picture, other, masks[name], shot.kind, whole.get(name)) for name in parts},
+            "seam": swapped(picture, second, grown[parts[n % len(parts)]], shot.kind),
+            **{name: swapped(picture, other, grown[name], shot.kind, whole.get(name)) for name in parts},
         }
+        for name in ("eyes", "nose", "mouth", "face"):
+            leak = leaks(pictures[name], picture, masks[name])
+            assert leak < 3, f"{n}-{name} differs from the picture by {leak} levels far from the part"
         if turned:
             pictures["ears"] = picture
             for ear in marks[str(n)]:
-                pictures["ears"] = swapped(pictures["ears"], ours, masks["ears"], shot.kind, marks=ear)
+                pictures["ears"] = swapped(pictures["ears"], ours, grown["ears"], shot.kind, marks=ear)
         else:
             pictures["other"] = photograph
         for name, picture in pictures.items():
