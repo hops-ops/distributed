@@ -217,6 +217,7 @@ struct Params {
   invertedDepth: u32,
   visThreshold: f32,
   _pad: f32,
+  prevProjInv: mat4x4f,
 };
 @group(0) @binding(0) var<uniform> P: Params;
 
@@ -239,6 +240,13 @@ fn linearDepth(did: vec2f, depth: f32) -> f32 {
   let uv = (did + 0.5) * P.invDims;
   let ndc = 2.0 * vec2f(uv.x, 1.0 - uv.y) - 1.0;
   let projected = P.projInv * vec4f(ndc, depth, 1.0);
+  return abs(projected.z / projected.w);
+}
+
+fn linearDepthPrev(did: vec2f, depth: f32) -> f32 {
+  let uv = (did + 0.5) * P.invDims;
+  let ndc = 2.0 * vec2f(uv.x, 1.0 - uv.y) - 1.0;
+  let projected = P.prevProjInv * vec4f(ndc, depth, 1.0);
   return abs(projected.z / projected.w);
 }
 `
@@ -301,7 +309,8 @@ ${PARAMS_WGSL}
 const KW = array<f32, 9>(${kernelWeights().join(", ")});
 const KERNEL_RADIUS: i32 = 8;
 
-var<workgroup> wg_false_count: u32;
+var<workgroup> wg_false_count: atomic<u32>;
+var<workgroup> wg_false_uniform: u32;
 var<workgroup> wg_neighborhood: array<array<f32, 24>, 8>;
 var<workgroup> wg_quad_depth: array<f32, 64>;
 var<workgroup> wg_quad_velocity: array<vec2f, 64>;
@@ -318,10 +327,12 @@ fn loadRaytracedShadowMask(i: u32) -> u32 { return shadow_mask[i]; }
 // FFX_DNSR_Shadows_ThreadGroupAllTrue, LDS path (wave size != 64 on most WebGPU targets).
 fn threadGroupAllTrue(val: bool, li: u32) -> bool {
   workgroupBarrier();
-  if (li == 0u) { wg_false_count = 0u; }
+  if (li == 0u) { atomicStore(&wg_false_count, 0u); }
   workgroupBarrier();
-  if (!val) { wg_false_count = 1u; }
-  return workgroupUniformLoad(&wg_false_count) == 0u;
+  if (!val) { atomicStore(&wg_false_count, 1u); }
+  workgroupBarrier();
+  if (li == 0u) { wg_false_uniform = atomicLoad(&wg_false_count); }
+  return workgroupUniformLoad(&wg_false_uniform) == 0u;
 }
 
 // returns (all_in_light, all_in_shadow)
@@ -356,9 +367,9 @@ fn isDisoccluded(did: vec2i, depth: f32, velocity: vec2f) -> bool {
     let view_direction = normalize(P.eye - world_position);
     var z_alignment = 1.0 - dot(view_direction, normal);
     z_alignment = pow(max(z_alignment, 0.0), 8.0);
-    let linear_depth = linearDepth(vec2f(did), clip.z);
+    let linear_depth = linearDepthPrev(vec2f(did), clip.z);
     let idx = vec2i(previous_uv * vec2f(dims));
-    let previous_depth = linearDepth(vec2f(idx), textureLoad(t_prev_depth, idx, 0).r);
+    let previous_depth = linearDepthPrev(vec2f(idx), textureLoad(t_prev_depth, idx, 0).r);
     let depth_difference = abs(previous_depth - linear_depth) / linear_depth;
     let depth_tolerance = mix(1e-2, 1e-1, z_alignment);
     disoccluded = depth_difference >= depth_tolerance;
@@ -670,15 +681,18 @@ fn main(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) gid3: v
       let r = denoiseFromGroupSharedMemory(did, gtid + 4, depth);
       weight_sum = r.x;
       shadow_sum = r.yz;
+      results = vec2f(shadow_sum.x / weight_sum, shadow_sum.y / (weight_sum * weight_sum));
+      do_write = true;
+    } else if (inb && PASS_INDEX == 2u) {
+      results = vec2f(1.0, 0.0);
+      do_write = true;
     }
-    results = vec2f(shadow_sum.x / weight_sum, shadow_sum.y / (weight_sum * weight_sum));
-    do_write = true;
   }
 
   if (do_write && inb) {
 ${pass === 2 ? `    // Recover some of the contrast lost during denoising
     let shadow_remap = max(1.2 - results.y, 1.0);
-    let mean = pow(abs(results.x), shadow_remap);
+    let mean = select(results.x, pow(abs(results.x), shadow_remap), results.x < 0.999);
     textureStore(o_output, did, vec4f(mean, 0.0, 0.0, 1.0));` : `    textureStore(o_output, did, vec4f(results, 0.0, 0.0));`}
   }
 }
@@ -687,7 +701,7 @@ ${pass === 2 ? `    // Recover some of the contrast lost during denoising
 }
 
 // src/shadows.ts
-var PARAMS_SIZE = 256;
+var PARAMS_SIZE = 320;
 var storageTex = () => GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
 var FfxShadowDenoiser = class {
   name = "ffx-shadows";
@@ -804,7 +818,9 @@ var FfxShadowDenoiser = class {
     const VP = mul(Pm, V);
     const viewProjInv = invert(VP);
     const projInv = invert(Pm);
-    const reproj = mul(Pm, mul(Vp, viewProjInv));
+    const prevPm = mat4(camera.prevProjection);
+    const reproj = mul(prevPm, mul(Vp, viewProjInv));
+    const prevProjInv = invert(prevPm);
     const eye = camera.position ?? eyeFromView(V);
     const buf = new ArrayBuffer(PARAMS_SIZE);
     const f = new Float32Array(buf), i32 = new Int32Array(buf), u32 = new Uint32Array(buf);
@@ -824,6 +840,7 @@ var FfxShadowDenoiser = class {
     f[60] = this.opts.depthSimilaritySigma;
     u32[61] = camera.reversedDepth ? 1 : 0;
     f[62] = this.opts.visibilityThreshold;
+    f.set(prevProjInv, 64);
     d.queue.writeBuffer(this.params, 0, buf);
     const enc = d.createCommandEncoder({ label: "ffx-shadows" });
     if (first) {
@@ -929,6 +946,7 @@ struct Params {
   paramsPad0: u32,
   paramsPad1: u32,
   paramsPad2: u32,
+  prevInvProjection: mat4x4f,
 };
 @group(0) @binding(0) var<uniform> P: Params;
 
@@ -996,13 +1014,16 @@ fn invProjectPosition(coord_in: vec3f, m: mat4x4f) -> vec3f {
 fn getLinearDepth(uv: vec2f, depth: f32) -> f32 {
   return abs(invProjectPosition(vec3f(uv, depth), P.invProjection).z);
 }
+fn getHistoryLinearDepth(uv: vec2f, depth: f32) -> f32 {
+  return abs(invProjectPosition(vec3f(uv, depth), P.prevInvProjection).z);
+}
 fn screenSpaceToViewSpace(c: vec3f) -> vec3f { return invProjectPosition(c, P.invProjection); }
 fn worldSpaceToScreenSpacePrevious(p: vec3f) -> vec3f { return projectPosition(p, P.prevViewProjection); }
 fn viewSpaceToWorldSpace(v: vec4f) -> vec3f { return (P.invView * v).xyz; }
 
 fn roundUp8(v: vec2u) -> vec2u {
   let rd = v & vec2u(~7u);
-  return select(v + 8u, v, rd == v);
+  return select(rd + 8u, v, rd == v);
 }
 
 fn luminance(c: vec3f) -> f32 { return max(dot(c, vec3f(0.299, 0.587, 0.114)), 0.001); }
@@ -1210,14 +1231,14 @@ fn pickReprojection(did: vec2i, gtid: vec2i, screen_size: vec2u, roughness: f32,
         && hit_normal_similarity + 1.0e-3 > surface_normal_similarity
         && abs(hit_roughness - roughness) < abs(surface_roughness - roughness) + 1.0e-3) {
       history_normal = hit_normal;
-      history_linear_depth = getLinearDepth(hit_reprojection_uv, sampleDepthHistory(hit_reprojection_uv));
+      history_linear_depth = getHistoryLinearDepth(hit_reprojection_uv, sampleDepthHistory(hit_reprojection_uv));
       o.reprojection_uv = hit_reprojection_uv;
       o.reprojection = hit_history;
     } else {
       if (dot2(surface_history - local_neighborhood.mean) <
           REPROJECT_SURFACE_DISCARD_VARIANCE_WEIGHT * length(local_neighborhood.variance)) {
         history_normal = surface_normal;
-        history_linear_depth = getLinearDepth(surface_reprojection_uv, sampleDepthHistory(surface_reprojection_uv));
+        history_linear_depth = getHistoryLinearDepth(surface_reprojection_uv, sampleDepthHistory(surface_reprojection_uv));
         o.reprojection_uv = surface_reprojection_uv;
         o.reprojection = surface_history;
       } else {
@@ -1240,7 +1261,7 @@ fn pickReprojection(did: vec2i, gtid: vec2i, screen_size: vec2u, roughness: f32,
       for (var x = -1; x <= 1; x++) {
         let suv = base_uv + vec2f(f32(x), f32(y)) * dudv;
         let hn = sampleNormalHistory(suv);
-        let hld = getLinearDepth(suv, sampleDepthHistory(suv));
+        let hld = getHistoryLinearDepth(suv, sampleDepthHistory(suv));
         let w = getDisocclusionFactor(normal, hn, linear_depth, hld);
         if (w > o.disocclusion_factor) {
           o.disocclusion_factor = w;
@@ -1256,7 +1277,7 @@ fn pickReprojection(did: vec2i, gtid: vec2i, screen_size: vec2u, roughness: f32,
     let fs = vec2f(screen_size);
     let uvx = fract(fs.x * o.reprojection_uv.x + 0.5);
     let uvy = fract(fs.y * o.reprojection_uv.y + 0.5);
-    let rtc = vec2i(fs * o.reprojection_uv - 0.5);
+    let rtc = vec2i(floor(fs * o.reprojection_uv - 0.5));
     let r00 = loadRadianceHistory(rtc + vec2i(0, 0));
     let r10 = loadRadianceHistory(rtc + vec2i(1, 0));
     let r01 = loadRadianceHistory(rtc + vec2i(0, 1));
@@ -1265,10 +1286,10 @@ fn pickReprojection(did: vec2i, gtid: vec2i, screen_size: vec2u, roughness: f32,
     let n10 = loadNormalHistory(rtc + vec2i(1, 0));
     let n01 = loadNormalHistory(rtc + vec2i(0, 1));
     let n11 = loadNormalHistory(rtc + vec2i(1, 1));
-    let d00 = getLinearDepth(o.reprojection_uv, loadDepthHistory(rtc + vec2i(0, 0)));
-    let d10 = getLinearDepth(o.reprojection_uv, loadDepthHistory(rtc + vec2i(1, 0)));
-    let d01 = getLinearDepth(o.reprojection_uv, loadDepthHistory(rtc + vec2i(0, 1)));
-    let d11 = getLinearDepth(o.reprojection_uv, loadDepthHistory(rtc + vec2i(1, 1)));
+    let d00 = getHistoryLinearDepth(o.reprojection_uv, loadDepthHistory(rtc + vec2i(0, 0)));
+    let d10 = getHistoryLinearDepth(o.reprojection_uv, loadDepthHistory(rtc + vec2i(1, 0)));
+    let d01 = getHistoryLinearDepth(o.reprojection_uv, loadDepthHistory(rtc + vec2i(0, 1)));
+    let d11 = getHistoryLinearDepth(o.reprojection_uv, loadDepthHistory(rtc + vec2i(1, 1)));
     let half_t = DISOCCLUSION_THRESHOLD / 2.0;
     var w = vec4f(
       select(0.0, 1.0, getDisocclusionFactor(normal, n00, linear_depth, d00) > half_t),
@@ -1337,6 +1358,10 @@ fn main(@builtin(local_invocation_id) lid: vec3u, @builtin(global_invocation_id)
       textureStore(o_variance, did, vec4f(1.0));
       textureStore(o_sample_count, did, vec4f(1.0));
     }
+  } else if (inb) {
+    textureStore(o_reprojected, did, vec4f(0.0));
+    textureStore(o_variance, did, vec4f(0.0));
+    textureStore(o_sample_count, did, vec4f(0.0));
   }
 
   // Downsample 8x8 -> 1 radiance using groupshared memory
@@ -1660,7 +1685,7 @@ fn main(@builtin(local_invocation_id) lid: vec3u, @builtin(global_invocation_id)
 );
 
 // src/reflections.ts
-var PARAMS_SIZE2 = 272;
+var PARAMS_SIZE2 = 336;
 var storageTex2 = () => GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
 var FfxReflectionDenoiser = class {
   name = "ffx-reflections";
@@ -1897,6 +1922,7 @@ var FfxReflectionDenoiser = class {
     u32[62] = sourceOn || distanceOn ? (sourceOn ? 1 : 0) | (distanceOn ? 2 : 0) | 4 | 16 | (sourceOn && this.opts.missesMatchAnySource ? 8 : 0) : 0;
     f[63] = this.opts.hitDistanceWeight;
     u32[64] = (this.opts.keepHistoryOnBlack ? 1 : 0) | (this.opts.preserveEnergy ? 6 : 0);
+    f.set(invert(mat4(camera.prevProjection)), 68);
     d.queue.writeBuffer(this.params, 0, buf);
     const enc = d.createCommandEncoder({ label: "ffx-reflections" });
     if (this.needsReset) {

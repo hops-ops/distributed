@@ -106,6 +106,8 @@ pub struct DemoGpu {
     partials_read: wgpu::Buffer,
     last_score: FrameScore,
     last_denoise_ms: Option<f64>,
+    /// True when the immediately previous frame wrote the residual textures.
+    metrics_ready: bool,
 }
 
 impl DemoGpu {
@@ -426,6 +428,7 @@ impl DemoGpu {
             partials_read,
             last_score: FrameScore::default(),
             last_denoise_ms: None,
+            metrics_ready: false,
         })
     }
 
@@ -511,6 +514,7 @@ impl DemoGpu {
         self.shadows.reset_history();
         self.reflections.reset_history();
         self.frame = 0;
+        self.metrics_ready = false;
     }
 
     /// Trace, denoise and score one frame. `spp` is the reference sample count.
@@ -600,6 +604,9 @@ impl DemoGpu {
 
         if score {
             self.run_metrics().await?;
+            self.metrics_ready = true;
+        } else {
+            self.metrics_ready = false;
         }
         self.prev_cam = cam;
         self.frame = self.frame.wrapping_add(1);
@@ -692,7 +699,7 @@ impl DemoGpu {
             2,
             if self.signal == Signal::Shadows { 0 } else { 1 },
         );
-        write_u32(&mut params, 3, if self.frame == 0 { 0 } else { 1 });
+        write_u32(&mut params, 3, if self.metrics_ready { 1 } else { 0 });
         self.queue.write_buffer(&self.metrics_params, 0, &params);
         let mut encoder = self
             .device
@@ -741,20 +748,22 @@ impl DemoGpu {
             }
         }
         let data = slice.get_mapped_range();
-        self.last_score = reduce_metrics(&data, self.signal);
+        self.last_score = reduce_metrics(&data, self.signal)?;
         drop(data);
         self.partials_read.unmap();
         Ok(())
     }
 }
 
-fn reduce_metrics(data: &[u8], signal: Signal) -> FrameScore {
+fn reduce_metrics(data: &[u8], signal: Signal) -> Result<FrameScore, String> {
     let mut noisy_mse = 0.0f32;
     let mut den_mse = 0.0f32;
     let mut n = 0.0f32;
     let mut noisy_f = 0.0f32;
     let mut den_f = 0.0f32;
     let mut nf = 0.0f32;
+    let mut bad_in = 0.0f32;
+    let mut bad_out = 0.0f32;
     let mut i = 0;
     while i + 48 <= data.len() {
         let a = read_vec4(data, i);
@@ -765,7 +774,14 @@ fn reduce_metrics(data: &[u8], signal: Signal) -> FrameScore {
         den_f += a[3];
         n += b[0];
         nf += b[1];
+        bad_in += b[2];
+        bad_out += b[3];
         i += 48;
+    }
+    if bad_in > 0.0 || bad_out > 0.0 {
+        return Err(format!(
+            "non-finite samples: input {bad_in}, denoised {bad_out}"
+        ));
     }
     let psnr = |mse: f32, count: f32| {
         if count <= 0.0 {
@@ -776,12 +792,12 @@ fn reduce_metrics(data: &[u8], signal: Signal) -> FrameScore {
         }
     };
     let _ = signal;
-    FrameScore {
+    Ok(FrameScore {
         noisy_psnr: psnr(noisy_mse, n),
         denoised_psnr: psnr(den_mse, n),
         noisy_flicker: if nf > 0.0 { noisy_f / nf } else { 0.0 },
         denoised_flicker: if nf > 0.0 { den_f / nf } else { 0.0 },
-    }
+    })
 }
 
 fn read_vec4(data: &[u8], off: usize) -> [f32; 4] {

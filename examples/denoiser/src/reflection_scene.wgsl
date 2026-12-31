@@ -23,7 +23,7 @@ const LIGHT_RADIUS: f32 = 1.2;
 const LIGHT_RADIANCE: vec3f = vec3f(18.0, 16.5, 14.0);
 const SUN_DIR: vec3f = vec3f(0.4319, 0.7559, 0.3239); // normalize(4,7,3)
 
-struct Hit { t: f32, n: vec3f, albedo: vec3f, rough: f32, emissive: f32 };
+struct Hit { t: f32, n: vec3f, albedo: vec3f, rough: f32, emissive: f32, moving: f32 };
 
 const NUM_SPHERES: u32 = 6u;
 const SPHERES = array<vec4f, 6>(
@@ -89,7 +89,7 @@ fn groundRough(p: vec3f) -> f32 {
 }
 
 fn trace(ro: vec3f, rd: vec3f, tmax: f32) -> Hit {
-  var h = Hit(tmax, vec3f(0.0), vec3f(0.0), 1.0, 0.0);
+  var h = Hit(tmax, vec3f(0.0), vec3f(0.0), 1.0, 0.0, 0.0);
   var found = false;
   // ground plane y = 0
   if (rd.y < 0.0) {
@@ -97,14 +97,14 @@ fn trace(ro: vec3f, rd: vec3f, tmax: f32) -> Hit {
     if (t > 1e-4 && t < h.t) {
       let p = ro + rd * t;
       let checker = (i32(floor(p.x)) + i32(floor(p.z))) & 1;
-      h = Hit(t, vec3f(0.0, 1.0, 0.0), select(vec3f(0.55), vec3f(0.35), checker == 1), groundRough(p), 0.0);
+      h = Hit(t, vec3f(0.0, 1.0, 0.0), select(vec3f(0.55), vec3f(0.35), checker == 1), groundRough(p), 0.0, 0.0);
       found = true;
     }
   }
   for (var i = 0u; i < NUM_SPHERES; i++) {
     let t = sphereT(ro, rd, SPHERES[i]);
     if (t > 0.0 && t < h.t) {
-      h = Hit(t, normalize(ro + rd * t - SPHERES[i].xyz), SPHERE_ALBEDO[i], SPHERE_ROUGH[i], 0.0);
+      h = Hit(t, normalize(ro + rd * t - SPHERES[i].xyz), SPHERE_ALBEDO[i], SPHERE_ROUGH[i], 0.0, 0.0);
       found = true;
     }
   }
@@ -112,23 +112,20 @@ fn trace(ro: vec3f, rd: vec3f, tmax: f32) -> Hit {
     var n = vec3f(0.0);
     let t = boxT(ro, rd, BOX_MIN[i], BOX_MAX[i], &n);
     if (t > 0.0 && t < h.t) {
-      h = Hit(t, n, BOX_ALBEDO[i], BOX_ROUGH[i], 0.0);
+      h = Hit(t, n, BOX_ALBEDO[i], BOX_ROUGH[i], 0.0, 0.0);
       found = true;
     }
   }
   // Moving sphere: trails and flicker show up when it crosses the floor.
   let mt = sphereT(ro, rd, u.moving);
   if (mt > 0.0 && mt < h.t) {
-    h = Hit(mt, normalize(ro + rd * mt - u.moving.xyz), vec3f(0.95, 0.55, 0.15), 0.12, 0.0);
+    h = Hit(mt, normalize(ro + rd * mt - u.moving.xyz), vec3f(0.95, 0.55, 0.15), 0.12, 0.0, 1.0);
     found = true;
   }
   if (!found) { h.t = -1.0; }
   return h;
 }
 
-fn hitMoving(p: vec3f) -> bool {
-  return abs(length(p - u.moving.xyz) - u.moving.w) < 0.02;
-}
 
 // any-hit occlusion test, returns occluder distance or -1
 fn occluded(ro: vec3f, rd: vec3f, tmax: f32) -> f32 {
@@ -277,7 +274,7 @@ fn primary(pix: vec2u) -> Primary {
   let c = ndcOf(u.viewProj, o.p);
   o.depth = c.z;
   var prevP = o.p;
-  if (hitMoving(o.p)) {
+  if (h.moving > 0.5) {
     prevP = u.prevMoving.xyz + (o.p - u.moving.xyz);
   }
   o.motion = c.xy - ndcOf(u.prevViewProj, prevP).xy;

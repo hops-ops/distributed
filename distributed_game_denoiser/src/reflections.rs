@@ -101,7 +101,7 @@ impl ReflectionDenoiser {
         let pipes = Pipes::new(&device, &layouts);
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ffx-reflections params"),
-            size: 272,
+            size: 336,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -338,7 +338,9 @@ impl ReflectionDenoiser {
         check_size("motion", guides.motion, self.width, self.height)?;
         check_size("roughness", roughness, self.width, self.height)?;
 
-        self.write_params(camera);
+        // Each encode gets its own uniform buffer so two recorded frames keep
+        // their own cameras until the caller submits.
+        self.params = self.upload_params(camera);
         if self.needs_reset {
             for t in self
                 .sample_count
@@ -539,9 +541,9 @@ impl ReflectionDenoiser {
         pass.dispatch_workgroups(groups.0, groups.1, 1);
     }
 
-    fn write_params(&self, camera: FrameCamera) {
+    fn upload_params(&self, camera: FrameCamera) -> wgpu::Buffer {
         let prev_vp = mul(&camera.prev_projection, &camera.prev_view);
-        let mut bytes = [0u8; 272];
+        let mut bytes = [0u8; 336];
         write_mat(&mut bytes, 0, &invert(&camera.projection));
         write_mat(&mut bytes, 16, &invert(&camera.view));
         write_mat(&mut bytes, 32, &prev_vp);
@@ -578,7 +580,15 @@ impl ReflectionDenoiser {
             64,
             if self.opts.preserve_energy { 6 } else { 0 },
         );
-        self.queue.write_buffer(&self.params, 0, &bytes);
+        write_mat(&mut bytes, 68, &invert(&camera.prev_projection));
+        let params = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ffx-reflections params"),
+            size: 336,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&params, 0, &bytes);
+        params
     }
 
     fn resolve_timestamps(&self, encoder: &mut wgpu::CommandEncoder) -> u32 {

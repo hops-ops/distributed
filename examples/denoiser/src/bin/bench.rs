@@ -40,7 +40,8 @@ async fn run() {
     );
     let mut times = Vec::new();
     for i in 0..frames {
-        pollster::block_on(gpu.step(16, i + 1 == frames)).expect("step");
+        // Flicker needs the previous residual. Score the last two frames.
+        pollster::block_on(gpu.step(16, i + 2 >= frames)).expect("step");
         if i >= 8 {
             if let Some(ms) = gpu.denoise_ms() {
                 times.push(ms);
