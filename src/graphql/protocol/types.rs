@@ -213,9 +213,10 @@ pub(crate) struct DistributedLiveMetadata {
 
 /// `extensions.distributed` of a difference frame, whose `data` is `null`. It
 /// follows a complete frame of the same subscription, and what that one says
-/// and this one does not is as it was.
+/// and this one does not is as it was. It has no other members: one that says
+/// more was not understood.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DistributedDifferenceV1 {
     pub(crate) protocol_version: u32,
     pub(crate) difference: DistributedDifference,
@@ -223,7 +224,7 @@ pub(crate) struct DistributedDifferenceV1 {
 
 /// What a subscription's next frame shows that its last one did not.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DistributedDifference {
     /// One more than the number of the frame it applies to. It counts this
     /// subscription's frames and nothing else: a position in a table or a log
