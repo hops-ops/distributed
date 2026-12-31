@@ -239,11 +239,11 @@ impl Tenants {
         (serve(gateway.router()).await, delivery)
     }
 
-    fn live(&self, tenant: &str) -> BoxStream<'static, async_graphql::Response> {
+    fn live(&self, tenant: &str, request: Request) -> BoxStream<'static, async_graphql::Response> {
         let mut session = user_session();
         session.set("x-user-id", "shared");
         session.set("x-tenant", tenant);
-        self.engine.execute_stream(&session, Request::new(LIVE))
+        self.engine.execute_stream(&session, request)
     }
 }
 
@@ -373,14 +373,39 @@ async fn frame(socket: &mut Socket) -> Value {
     .expect("a frame")
 }
 
+/// Two people of each tenant, one of whom follows differences. The two share a
+/// read, and nothing of it reaches the other tenant: no frame, no difference
+/// and no token.
 pub async fn a_commit_of_one_tenant_reaches_no_live_read_of_another(db: Db) {
     let tenants = Tenants::new(db).await;
-    let (mut a, mut b) = (tenants.live("tenant-a"), tenants.live("tenant-b"));
-    assert_eq!(ids(&next_wire_frame(&mut a).await), ["of-a"]);
-    assert_eq!(ids(&next_wire_frame(&mut b).await), ["of-b"]);
-    tenants.commit(3, "new-of-a", "tenant-a").await;
-    assert_eq!(ids(&next_wire_frame(&mut a).await), ["new-of-a", "of-a"]);
+    let mut people = ["tenant-a", "tenant-b"].map(|tenant| {
+        [asking_for_differences(LIVE), Request::new(LIVE)]
+            .map(|request| (tenants.live(tenant, request), None::<Value>))
+    });
+    let mut sent = [Vec::new(), Vec::new()];
     // The first frame that reaches the other tenant is of its own commit.
-    tenants.commit(4, "new-of-b", "tenant-b").await;
-    assert_eq!(ids(&next_wire_frame(&mut b).await), ["new-of-b", "of-b"]);
+    for (sequence, tenant, id, expected) in [
+        (0, 0, "", vec!["of-a"]),
+        (0, 1, "", vec!["of-b"]),
+        (3, 0, "new-of-a", vec!["new-of-a", "of-a"]),
+        (4, 1, "new-of-b", vec!["new-of-b", "of-b"]),
+    ] {
+        if sequence > 0 {
+            tenants
+                .commit(sequence, id, ["tenant-a", "tenant-b"][tenant])
+                .await;
+        }
+        for (person, (stream, shown)) in people[tenant].iter_mut().enumerate() {
+            let frame = next_wire_frame(stream).await;
+            sent[tenant].extend(shared_reads::tokens(&frame));
+            let difference = distributed_envelope(&frame).get("difference");
+            assert_eq!(difference.is_some(), sequence > 0 && person == 0);
+            *shown = distributed::graphql::follow(shown.as_ref(), frame);
+            assert_eq!(ids(shown.as_ref().unwrap()), expected);
+        }
+    }
+    assert_eq!(tenants.engine.live_producer_count(), 2, "one for a tenant");
+    let [a, b] = sent;
+    assert!(!a.is_empty() && !b.is_empty());
+    assert!(a.iter().all(|token| !b.contains(token)));
 }

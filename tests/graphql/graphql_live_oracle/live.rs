@@ -4,11 +4,13 @@
 //! comes, against the commits since the subscriber's last one, so a slow
 //! machine delays a verdict and cannot change it.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use async_graphql::{Request, Response, Value};
 use common::graphql::Db;
 use common::with_repository;
+use distributed::command_dispatch::VerifiedPrincipal;
 use distributed::graphql::{follow, GraphqlEngine};
 use distributed::microsvc::Session;
 use distributed::table::{RowValues, TableMutation, TableWritePlan};
@@ -63,11 +65,7 @@ impl Answer {
         // the engine lists a row that is shown twice at once, and a client
         // that follows differences lists it where it is.
         shown.sort_by_cached_key(|record| record["path"].to_string());
-        let mut position = take("indexes");
-        for index in &mut position {
-            // A cursor names its operation, and the query is another one.
-            index["resume"].take();
-        }
+        let position = take("indexes");
         let answer = Self {
             data: response["data"].take(),
             evidence: json!([snapshot, shown]),
@@ -97,6 +95,8 @@ pub struct View<'a> {
     pub viewer: Viewer<'a>,
     pub read: &'a Selection,
     pub session: Session,
+    /// Nobody else has it, also where session and document are the same.
+    pub principal: VerifiedPrincipal,
     pub document: String,
     /// Asks for differences, as the replica does.
     pub differences: bool,
@@ -149,6 +149,10 @@ pub struct Live<'a> {
     pub commits: Vec<Vec<TableMutation>>,
     pub views: Vec<View<'a>>,
     pub frames: StreamMap<usize, Frames>,
+    /// Whom each token in a frame was sent to. What an answer says is compared
+    /// with the subscriber's own query, tokens included; this is about what a
+    /// query does not have, such as the replay.
+    pub tokens: HashMap<String, usize>,
     pub coverage: Coverage,
 }
 
@@ -160,7 +164,8 @@ impl Live<'_> {
         view.next = self.states.len() - 1;
         view.frames = 0;
         view.shown = None;
-        let mut request = Request::new(format!("subscription {}", view.document));
+        let request = Request::new(format!("subscription {}", view.document));
+        let mut request = request.data(view.principal.clone());
         if view.differences {
             let ask = json!({ "differences": true });
             let ask = Value::from_json(ask).expect("an extension is JSON");
@@ -209,6 +214,7 @@ impl Live<'_> {
         let state = self.states.last().expect("a state");
         for view in &mut self.views {
             let request = Request::new(format!("query {}", view.document));
+            let request = request.data(view.principal.clone());
             let response = self.engine.execute(&view.session, request).await;
             let (answer, _) = Answer::of(json!(response)).unwrap_or_else(|errors| {
                 panic!(
@@ -321,6 +327,12 @@ impl Live<'_> {
                 fail(&format!("got more than what changed: {frame} for {is}"));
             }
         }
+        let mut tokens = Vec::new();
+        tokens_of(&shown, &mut tokens);
+        let whose = |token: &&String| self.tokens.get(*token).is_some_and(|had| *had != index);
+        if let Some(token) = tokens.iter().find(whose) {
+            fail(&format!("got a token of {}: {token}", self.tokens[token]));
+        }
         let (answer, replay) = match Answer::of(shown.clone()) {
             Ok(answer) => answer,
             Err(errors) => fail(&format!("got an error: {errors}")),
@@ -366,11 +378,31 @@ impl Live<'_> {
         self.coverage.evidence_only +=
             usize::from(last.is_some_and(|last| last.data == answer.data));
 
+        self.tokens
+            .extend(tokens.into_iter().map(|token| (token, index)));
         let view = &mut self.views[index];
         view.last = Some(at);
         view.shown = Some(shown);
         view.next = at + 1;
         view.frames += 1;
+    }
+}
+
+/// Every token in `frame`: each is good for one subscriber alone.
+fn tokens_of(frame: &Json, tokens: &mut Vec<String>) {
+    match frame {
+        Json::Object(fields) => {
+            for (name, value) in fields {
+                match (name.as_str(), value) {
+                    ("cacheScope" | "scopeToken" | "token", Json::String(token)) => {
+                        tokens.push(token.clone());
+                    }
+                    _ => tokens_of(value, tokens),
+                }
+            }
+        }
+        Json::Array(items) => items.iter().for_each(|item| tokens_of(item, tokens)),
+        _ => {}
     }
 }
 

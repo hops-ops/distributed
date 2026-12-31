@@ -14,7 +14,9 @@
 //!   commit order; a frame no commit explains is torn or stale.
 //! - **Permission:** every frame holds only rows and columns that
 //!   [`model`], which shares no code with the engine, lets that role see.
-//!   This is the trust boundary the file exists for.
+//!   This is the trust boundary the file exists for. Every subscriber is a
+//!   person of its own, also where several share one read, and no frame has a
+//!   token that another person was sent.
 //! - **Silence:** a commit that leaves a subscriber's answer as it was sends
 //!   that subscriber nothing.
 //!
@@ -46,6 +48,7 @@ mod generate;
 mod live;
 mod model;
 
+use std::collections::HashMap;
 use std::ops::AddAssign;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -53,6 +56,7 @@ use std::time::Duration;
 
 use async_graphql::Request;
 use common::graphql::{session, Db};
+use distributed::command_dispatch::VerifiedPrincipal;
 use distributed::graphql::{read, GraphqlEngine, GraphqlEngineBuilder, IdentityConfig};
 use distributed::microsvc::USER_ID_KEY;
 use distributed::read_model::ReadModelChange;
@@ -109,6 +113,9 @@ struct Coverage {
     hidden: usize,
     revealed: usize,
     rejoins: usize,
+    /// Subscribers whose frames another one's read makes, though each has
+    /// tokens of its own.
+    sharing: usize,
     /// Every document and row policy, to look for the forms they use.
     forms: String,
 }
@@ -122,6 +129,7 @@ impl AddAssign for Coverage {
         self.hidden += other.hidden;
         self.revealed += other.revealed;
         self.rejoins += other.rejoins;
+        self.sharing += other.sharing;
         self.forms += &other.forms;
     }
 }
@@ -254,6 +262,7 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
                 },
                 read: &subscriber.read,
                 session,
+                principal: VerifiedPrincipal::internal(&format!("subscriber-{index}")).unwrap(),
                 document: match subscriber.renamed {
                     true => format!(
                         "{{ {RENAMED}{}: {} }}",
@@ -288,6 +297,7 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
         },
         views,
         frames: StreamMap::new(),
+        tokens: HashMap::new(),
     };
 
     live.ask().await;
@@ -295,6 +305,9 @@ async fn check_seed(seed: u64, db: Db) -> Coverage {
         live.subscribe(index);
     }
     live.settle().await;
+    if writes != Writes::Plan {
+        live.coverage.sharing += live.views.len() - live.engine.live_producer_count();
+    }
 
     for _ in 0..STEPS {
         // Leave and come back: a late subscriber opens beside a producer that
@@ -388,14 +401,16 @@ where
     );
     println!(
         "{passed} seeds passed on {dialect}: {} frames, {} of them differences, {} silences, \
-         {} evidence-only frames, {} rows hidden, {} revealed, {} rejoins",
+         {} evidence-only frames, {} rows hidden, {} revealed, {} rejoins, \
+         {} sharing the read of somebody else",
         coverage.frames,
         coverage.differences,
         coverage.silences,
         coverage.evidence_only,
         coverage.hidden,
         coverage.revealed,
-        coverage.rejoins
+        coverage.rejoins,
+        coverage.sharing
     );
     if default {
         coverage.assert_broad();
@@ -412,6 +427,7 @@ impl Coverage {
             hidden,
             revealed,
             rejoins,
+            sharing,
             forms,
         } = self;
         for (count, what) in [
@@ -422,6 +438,7 @@ impl Coverage {
             (hidden, "rows hidden by an update"),
             (revealed, "rows revealed by an update"),
             (rejoins, "rejoins"),
+            (sharing, "subscribers to the read of somebody else"),
         ] {
             assert!(*count > 10, "the default seeds made only {count} {what}");
         }

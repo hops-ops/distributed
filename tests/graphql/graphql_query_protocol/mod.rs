@@ -3577,6 +3577,10 @@ async fn worker_live_coordinator_uses_actual_oidc_origin() {
 
 #[cfg(feature = "gateway-graphql-native")]
 on_each_dialect! {
+    shared_reads::{
+        a_shared_read_gives_everyone_tokens_of_their_own,
+        everyone_resumes_a_shared_read_from_their_own_cursors,
+    }
     tenants::{
         an_answer_kept_for_one_tenant_is_not_given_to_another,
         two_tenants_who_ask_at_once_do_not_share_the_answer,
@@ -3658,5 +3662,6 @@ on_each_dialect! {
 
 mod difference_review;
 mod load;
+mod shared_reads;
 mod tenants;
 mod upstream;
