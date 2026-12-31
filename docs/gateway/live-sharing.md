@@ -43,12 +43,11 @@ upstream loss and incomplete/invalid origin envelopes also require recovery.
 An origin failure frame (an error-only live execution result) carries no evidence
 and is not fanned out; the group's consumers receive `LIVE_RESET_REQUIRED`.
 
-An answer above `LiveLimits::frame_bytes` is not shared. When it is the first of
-its read, the native gateway gives each client an upstream of its own, as it does
-when it has no room for another group. When a shared answer grows above the limit,
-its clients receive `LIVE_RESET_REQUIRED` once, and have their own upstreams when
-they subscribe again. The Worker gateway, whose memory the limit protects, resets
-them each time.
+An answer above `LiveLimits::frame_bytes` is not shared. If the first answer of a
+group is, the native gateway gives each of its clients an upstream of its own, as it
+does when it has no room for another group. If the answer grows above the limit
+later, the clients receive `LIVE_RESET_REQUIRED` once, and have their own upstreams
+when they subscribe again. The Worker gateway resets them each time.
 
 ## Differences
 

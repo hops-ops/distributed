@@ -629,7 +629,11 @@ pub async fn every_client_holds_what_a_query_says(db: Db) {
     // With a short history late clients open their own upstream. Where few can
     // be open, or shared by few, the others read alone.
     let alone = rng.chance(25);
+    // Some answers are above the smaller limit, and those are read alone too.
+    let frame_bytes = *Rng::new(seed ^ 3).pick(&[1 << 20, 1 << 20, 3_000]);
+    let small = frame_bytes == 3_000;
     let limits = LiveLimits {
+        frame_bytes,
         history_frames: *rng.pick(&[1, 2, 8]),
         groups: if alone { 2 } else { 256 },
         consumers: if alone { 2 } else { 1024 },
@@ -638,7 +642,11 @@ pub async fn every_client_holds_what_a_query_says(db: Db) {
     let mut rig = Rig::new(db, limits).await;
     let mut harms = Rng::new(seed ^ 1);
     // Who reads alone sees all that its own upstream does.
-    let harm = if alone { 0 } else { *rng.pick(&[0, 10, 30]) };
+    let harm = if alone || small {
+        0
+    } else {
+        *rng.pick(&[0, 10, 30])
+    };
     rig.relay.choose(move |payload| {
         // A first frame that is lost resets everybody, so that is rarer.
         let percent = if difference(payload).is_some() {
@@ -794,7 +802,7 @@ pub async fn every_client_holds_what_a_query_says(db: Db) {
         }
     }
     println!(
-        "seed {seed}: harm {harm}% expiry {expire}% alone {alone}: {} frames, {} differences, {} said nothing new, \
+        "seed {seed}: harm {harm}% expiry {expire}% alone {alone} small {small}: {} frames, {} differences, {} said nothing new, \
          {} upstreams, {} harmed, {:?} ended, {resumed} resumed, {lost} sockets lost, counts {:?}",
         left.frames,
         left.differences,
@@ -805,9 +813,8 @@ pub async fn every_client_holds_what_a_query_says(db: Db) {
         rig.counts(),
     );
     if harm == 0 && expire == 0 {
-        assert_eq!(
-            rig.counts().3,
-            0,
+        assert!(
+            rig.counts().3 == 0 || small,
             "seed {seed}: a reset, and nothing was harmed"
         );
         assert_eq!(left.nothing_new, 0, "seed {seed}");
