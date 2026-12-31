@@ -157,6 +157,36 @@ impl Body<'_> {
         }
     }
 
+    // Roll the bent arm about the shoulder-to-wrist axis as the fighter
+    // pushes off. Lifting the root here would unseat the hips and shoes.
+    pub(super) fn brace(&self, pose: &mut Pose) {
+        const HEIGHT: f64 = 0.052;
+        for i in 0..2 {
+            let a = self.arm(pose, i);
+            if a.elbow.y >= HEIGHT {
+                continue;
+            }
+            let axis = (a.hand - a.socket).normalize_or(V::Y);
+            let centre = a.socket + axis * (a.elbow - a.socket).dot(axis);
+            let radial = a.elbow - centre;
+            // On the elbow circle the vertical offset at angle t is
+            // radial.y * cos(t) + tangent.y * sin(t).
+            let tangent = axis.cross(radial);
+            let span = radial.y.hypot(tangent.y);
+            if span < 1e-6 {
+                continue;
+            }
+            let peak = tangent.y.atan2(radial.y);
+            let desired = ((HEIGHT - centre.y) / span).clamp(-1., 1.).acos();
+            let angle = (peak.abs() - desired).clamp(0., 0.7).copysign(peak);
+            let roll = Q::from_axis_angle(axis, angle);
+            let k = 7 + 4 * i;
+            pose.frame.q[k] = a.parent.inverse() * roll * a.arm;
+            // The elbow keeps its bend. Undo the roll at the planted palm.
+            pose.frame.q[k + 2] = (roll * a.fore).inverse() * a.wrist;
+        }
+    }
+
     fn reach(&self, pose: &mut Pose, i: usize, target: V, weight: f64, punch: bool) {
         if weight <= 0. {
             return;

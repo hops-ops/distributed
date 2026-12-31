@@ -88,6 +88,17 @@ fn fitted_contacts_and_landings_on_both_casts() {
                         assert!(frame.q.iter().all(|q| q.is_normalized()));
                         assert!(poses[i].soles.iter().all(|v| v.y >= -0.0001));
                         assert!(rigs[i].head_point(&poses[i]).y >= 0.094);
+                        if b.players[i].action == Action::Rise {
+                            let rig = &rigs[i];
+                            for side in 0..2 {
+                                let (wrist, turn) =
+                                    hand(rig.arms, side, &frame, rig.rest + frame.hips);
+                                let fore = turn * frame.q[9 + 4 * side].inverse();
+                                let elbow = wrist - fore * rig.arms.fore[side];
+                                assert!(elbow.y >= 0.049, "get-up elbow height {}", elbow.y);
+                                assert!(wrist.y >= 0.04, "get-up wrist height {}", wrist.y);
+                            }
+                        }
                         let delta = frame.hips.distance(previous[i].frame.hips);
                         step = step.max(delta);
                     }

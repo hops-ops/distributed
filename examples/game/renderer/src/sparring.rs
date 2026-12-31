@@ -156,6 +156,9 @@ impl Director {
                 );
                 rig.floor(pose);
             }
+            if p.action == Action::Rise {
+                rig.brace(pose);
+            }
         }
         cast
     }
