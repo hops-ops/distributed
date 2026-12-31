@@ -766,13 +766,19 @@ impl Hair {
             let first = deep.next();
             let last = deep.last();
             lock.deep = [first, last.map(|arc| arc + tenth)].map(Option::unwrap_or_default);
-            let edge = |at| closest(roots, at).is_some_and(|root| root.inside < 8.);
+            // What is wide lies up to a lock's width beside the middle of a curl, and one that
+            // is deep at both ends can come close to the edge in between.
+            let within = lock.deep[0]..=lock.deep[1];
+            let edge = (0..=10).map(|i| i as f32 * tenth).any(|arc| {
+                let root = closest(roots, lock.at(arc).at);
+                within.contains(&arc) && root.is_some_and(|root| root.inside < 30.)
+            });
             let mut cores = match last {
                 // A few ringlets on a forehead are a scribble.
                 None if lock.curl.x > 0. => continue,
                 None => 0,
                 // On a forehead what is wide is a black comb.
-                Some(last) if lock.curl.x > 0. && edge(lock.at(last).at) => 0,
+                _ if lock.curl.x > 0. && edge => 0,
                 // A loc is solid (`Avatar::dress`).
                 _ if lock.curl.x > 0. && lock.layered() => 0,
                 // A short piece would be a square.
@@ -1164,7 +1170,8 @@ impl Wisps {
         if dice.roll() < mix(0.35, 0.8, lock.free()) {
             self.all[(dice.roll() * 0.999 * self.all.len() as f32) as usize]
         } else {
-            self.another(lock, dice)
+            let place = dice.around();
+            self.another(lock, place, dice)
         }
     }
 
@@ -1175,12 +1182,19 @@ impl Wisps {
             turn: mix(0.055, 0.09, dice.roll()),
         };
         let n = (lock.wide / 0.0018).clamp(3., 10.) as usize;
-        wisps.all = (0..n).map(|_| wisps.another(lock, dice)).collect();
+        // One beside the other. By chance they leave a gap, and that is a black slit.
+        wisps.all = (0..n)
+            .map(|i| {
+                let place = (i as f32 + dice.roll()) / n as f32 - 0.5;
+                wisps.another(lock, place, dice)
+            })
+            .collect();
         wisps
     }
 
-    fn another(&self, lock: &Lock, dice: &mut Dice) -> Wisp {
-        let mut wisp = Wisp::new(lock, dice);
+    /// `place` is where it lies around the lock, from -0.5 to 0.5.
+    fn another(&self, lock: &Lock, place: f32, dice: &mut Dice) -> Wisp {
+        let mut wisp = Wisp::new(lock, place, dice);
         wisp.turn = self.turn;
         if lock.curl.x == 0. {
             wisp.phase[1] = self.phase + 1.4 * dice.around();
@@ -1191,7 +1205,7 @@ impl Wisps {
 }
 
 impl Wisp {
-    fn new(lock: &Lock, dice: &mut Dice) -> Self {
+    fn new(lock: &Lock, place: f32, dice: &mut Dice) -> Self {
         let curly = lock.curl.x > 0.;
         let free = match lock.style {
             _ if lock.few => 0.8,
@@ -1223,7 +1237,7 @@ impl Wisp {
             (3.3 * mix(0.5, 1.1, dice.roll()), 0.62)
         };
         Self {
-            angle: around * dice.around(),
+            angle: around * place,
             // The more of it, the further out.
             layer: mix(least, 1.05, dice.roll().sqrt()),
             phase: [dice.roll(), dice.roll(), dice.roll()].map(|x| x * std::f32::consts::TAU),
@@ -1367,6 +1381,19 @@ mod tests {
         curl: [f32; 2],
         budget: usize,
     ) -> Hair {
+        behind(0., style, long, half, locks, curl, budget)
+    }
+
+    /// The front edge of the skin is so many millimetres behind the hairline.
+    fn behind(
+        back: f32,
+        style: Style,
+        long: f32,
+        half: f32,
+        locks: usize,
+        curl: [f32; 2],
+        budget: usize,
+    ) -> Hair {
         let (mut position, mut uv) = (vec![], vec![]);
         for lock in 0..locks {
             for ring in 0..5 {
@@ -1396,7 +1423,7 @@ mod tests {
                     [0.05, 0., 0.05],
                 ],
                 normal: &[[0., 1., 0.]; 4],
-                inside: &[-5., -5., 45., 45.],
+                inside: &[-5., -5., 45., 45.].map(|inside| back + inside),
                 index: &[0, 2, 1, 1, 2, 3],
             },
             style,
@@ -1431,17 +1458,25 @@ mod tests {
 
     #[test]
     fn nobody_sees_through_a_lock() {
-        for curl in [[0., 1.], [0.004, 0.009]] {
+        // But a curl at the hairline is hollow, or it is a comb on the forehead.
+        for (curl, back, expected) in [
+            ([0., 1.], 0., true),
+            ([0.004, 0.009], 35., true),
+            ([0.004, 0.009], 0., false),
+        ] {
             // As long as its hair, or it is a loc.
-            let hair = held(Style::Cut, 0.05, 0.005, 5, curl, 20_000);
+            let hair = behind(back, Style::Cut, 0.05, 0.005, 5, curl, 20_000);
             let solid = |lock: usize| {
-                let on = |corner: &usize| {
+                let on = |corner: usize| {
                     let x = hair.position[3 * corner];
-                    is_solid(&hair, *corner) && (x - 0.01 * lock as f32).abs() < 0.005
+                    is_solid(&hair, corner) && (x - 0.01 * lock as f32).abs() < 0.005
                 };
-                (0..hair.position.len() / 3).filter(on).count()
+                (0..hair.position.len() / 3).any(on)
             };
-            assert!((0..5).all(|lock| solid(lock) > 0), "{curl:?}");
+            assert!(
+                (0..5).all(|lock| solid(lock) == expected),
+                "{curl:?} {back}"
+            );
         }
     }
 

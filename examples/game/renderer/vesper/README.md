@@ -440,10 +440,12 @@ a frame with 24 players. Contrast between hairs fades where they are thinner tha
   straps. The locks of the pit turn under at their ends, which would be loops of hair, so
   those are straightened.
 - **Hairs keep together** in wisps, which wave, close towards the tip and differ in color.
-  One in seven belongs to none and stands off the head, a single hair against the backdrop.
+  The wisps of a lock lie side by side, for a gap between them is a black slit. One hair in
+  seven belongs to none and stands off the head, a single hair against the backdrop.
 - **Inside of each lock** are darker ribbons with nothing between their hairs, up to half as
   wide as the lock. Without them one sees the head and the room through the hair. They are
-  only where the lock is two centimetres behind the hairline, and end before its tips.
+  only where the lock is two centimetres behind the hairline, and end before its tips. A
+  curl that comes within three has none: on a forehead they were a black comb.
 - **A beard** grows out of the face in the same way ([`beard.rs`](../src/hair/beard.rs)), where
   the edge of the painted one is, which the model holds in millimetres (`beardLine` in
   [`fibre.mjs`](fibre.mjs)). It is hairs of 3 to 12 mm, longest at the chin, three to a ribbon
