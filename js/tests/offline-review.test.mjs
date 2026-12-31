@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createDistributedClient } from '../dist/client.js';
-import { GraphqlHttpError } from '../dist/index.js';
+import { GraphqlHttpError, GraphqlWsError } from '../dist/index.js';
 import { createDistributedReplica } from '../dist/replica/index.js';
 import { LIFETIME, SAVED, World, artifact } from './fixtures/offline-world.mjs';
 import {
@@ -486,4 +486,44 @@ test('a query is stored only if every root of it is opted in', async () => {
 	await world.advance(SAVED);
 	assert.equal(world.stored.length, 1);
 	assert.doesNotMatch(world.profile.rawText(), /secrets/);
+});
+
+test('a row that the server deleted in this page does not come back from the copy', async () => {
+	const world = await visited(['all', 'open']);
+	world.online = true;
+	const page = world.open();
+	page.render('all');
+	await world.settle();
+	world.service.delete('ada', 'todos', '2');
+	const answer = world.service.answer.bind(world.service);
+	world.service.answer = (user, query) => {
+		const said = answer(user, query);
+		said.extensions.distributed.snapshot.records.push({
+			path: ['todos', '1'],
+			model: 'Todo',
+			scopeToken: 'record:ada:todos:2',
+			incarnation: '1',
+			revision: '2',
+			tombstone: true
+		});
+		return said;
+	};
+	await page.refresh('all');
+	world.online = false;
+	page.render('open');
+	await world.settle();
+	assert.deepEqual(page.shown('open').data.todos.map(({ id }) => id), ['1']);
+});
+
+test('a live stream that is refused (4401) deletes the copy', async () => {
+	const world = await visited();
+	const page = await reopened(world, []);
+	page.render('all', { live: true });
+	await world.settle();
+	assert.equal(page.shown('all').complete, true);
+	page.live.error(new GraphqlWsError('closed', false, 4401));
+	await world.settle();
+	assert.equal(page.state.reason, 'refused');
+	assert.equal(page.shown('all').complete, false);
+	assert.equal(world.stored.length, 0);
 });
