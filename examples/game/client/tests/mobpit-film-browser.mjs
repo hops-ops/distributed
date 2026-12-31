@@ -105,9 +105,14 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 			return pass;
 		};
 		let displayTargets = 0, temporalDepths = 0;
+		// Hold the same references a cached draw could. Replacing the atlas
+		// must release the allocation without waiting for garbage collection.
+		const shadowAtlases = new Set();
+		const liveShadows = () => [...shadowAtlases].map(t => [t.width, t.depthOrArrayLayers]);
 		const createTexture = GPUDevice.prototype.createTexture;
 		GPUDevice.prototype.createTexture = function (descriptor) {
 			const texture = createTexture.call(this, descriptor);
+			if (descriptor.label === 'shadow atlas' && texture.width > 1) shadowAtlases.add(texture);
 			if (texture.format === 'rgba16float' && texture.width === 512 && texture.height === 288) {
 				displayTargets++;
 			}
@@ -117,6 +122,7 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 		const dispose = GPUTexture.prototype.destroy;
 		const retired = [];
 		GPUTexture.prototype.destroy = function () {
+			shadowAtlases.delete(this);
 			if (['rgba16float', 'rg16float'].includes(this.format)) retired.push([this.width, this.height]);
 			return dispose.call(this);
 		};
@@ -187,7 +193,7 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 			// depends on what it holds, not just its texture identity.
 			const indirect = await read(0, 1), air = await read(0, 4), sameAir = await read(0, 4);
 			const resets = [indirect, air, sameAir].map(v => v.temporal[6]);
-			const levels = [], lowShadows = [];
+			const levels = [], lowShadows = [], residentShadows = [];
 			for (const tier of [0, 1, 3, 2]) {
 				r.setQuality(tier);
 				r.setLightBudget(32);
@@ -199,6 +205,7 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 						r.render(0);
 						await device.queue.onSubmittedWorkDone();
 						lowShadows.push(shadowWidths.slice());
+						residentShadows.push(liveShadows());
 					}
 				}
 			}
@@ -264,6 +271,7 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 			await present();
 			r.setFrameBudgets(2, 2, 2, 2);
 			await present();
+			residentShadows.push(liveShadows());
 			// At noon the town no longer submits window lights. Even on
 			// a device without timestamp queries, reduce a budget that
 			// actually affects this view and retain the cap for night.
@@ -278,7 +286,7 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 			await device.queue.onSubmittedWorkDone();
 			const noon = [...r.filmStats().slice(0, 4)];
 			return { startup, views, back, bypass, levels, first, inspection, small, restored, errors, retiredAtRaw,
-				lowShadows, moreTargets, freedStill, resets, transitions, resized, adaptive, resumed, direct, lights, noon };
+				lowShadows, residentShadows, moreTargets, freedStill, resets, transitions, resized, adaptive, resumed, direct, lights, noon };
 		} finally {
 			GPUCommandEncoder.prototype.beginRenderPass = open;
 			GPUDevice.prototype.createTexture = createTexture;
@@ -325,6 +333,8 @@ test('the rainy HDR pipeline changes live inputs, retires scratch textures and r
 	assert.deepEqual(result.resized, [2, 2]);
 	assert.ok(levels.every(v => v.range > 0));
 	assert.deepEqual(result.lowShadows, [[2048, 2048], [1024]], 'each map must fill its atlas layer');
+	assert.deepEqual(result.residentShadows, [[[2048, 2]], [[1024, 1]], [[2048, 2]]],
+		'only the current atlas remains allocated after manual and adaptive shadow changes');
 	const initial = views[0];
 	assert.deepEqual(initial.temporal.slice(0, 5), [2, 384, 216, 512, 288]);
 	assert.equal(initial.film[13], 7);

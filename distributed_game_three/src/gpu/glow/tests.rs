@@ -128,7 +128,7 @@ fn blur(image: &[f32], step: Step) -> Vec<f32> {
 
 fn core(image: &[f32], i: usize) -> f32 {
     let p = (i as f32 + 0.5) * 0.5 + 0.5;
-    let side = if i % 2 == 0 { -1. } else { 1. };
+    let side = if i.is_multiple_of(2) { -1. } else { 1. };
     let a = linear(image, p - side * 0.44089);
     let b = linear(image, p + side * 0.81284);
     a + (b - a) * 0.352_955_1

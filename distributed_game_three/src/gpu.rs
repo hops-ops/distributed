@@ -159,6 +159,25 @@ pub struct GpuApp {
     device: String,
 }
 
+// A different shadow size or layer count can replace the atlas during
+// either a world draw or an auxiliary draw. Cached material bind groups
+// can otherwise keep several obsolete depth arrays alive per scene.
+fn render_scene(
+    renderer: &Renderer,
+    scene: &mut Scene,
+    camera: GpuNode,
+    target: &RenderTarget,
+) -> Result<(), GpuError> {
+    let previous = renderer.shadow_atlas();
+    let result = renderer.render(scene, camera, target);
+    // three-rs submits its passes before returning. Already submitted work
+    // can finish safely. A pass without casters keeps the current atlas.
+    if let Some(old) = previous.filter(|old| renderer.shadow_atlas().as_ref() != Some(old)) {
+        old.destroy();
+    }
+    result.map_err(|err| GpuError(err.to_string()))
+}
+
 impl GpuApp {
     /// Open a WebGPU device on `canvas` and an empty scene. Fails when the
     /// browser has no WebGPU adapter (`three-rs-wasm` has no WebGL2 fallback).
@@ -550,7 +569,8 @@ impl GpuApp {
         &mut self.scene
     }
 
-    /// three-rs renderer (device, adapter, blit).
+    /// three-rs renderer (device, adapter, blit). Its shadow atlas belongs
+    /// to the app. Reacquire it after a draw that can replace the atlas.
     pub fn renderer(&self) -> &Renderer {
         &self.renderer
     }
@@ -720,9 +740,7 @@ impl GpuApp {
     ///
     /// [`GpuError`] for a stale camera or a device error.
     pub fn render_to(&mut self, camera: GpuNode, target: &RenderTarget) -> Result<(), GpuError> {
-        self.renderer
-            .render(&mut self.scene, camera, target)
-            .map_err(|err| GpuError(err.to_string()))
+        render_scene(&self.renderer, &mut self.scene, camera, target)
     }
 
     /// Read the last composited frame, preserving the game camera and passes.
@@ -796,13 +814,16 @@ impl GpuApp {
             .map(|pass| pass.jitter(&mut self.scene, self.camera_node, size))
             .transpose()?;
         self.labels.mark("World");
-        let draw = self
-            .renderer
-            .render(&mut self.scene, self.camera_node, &self.target);
+        let draw = render_scene(
+            &self.renderer,
+            &mut self.scene,
+            self.camera_node,
+            &self.target,
+        );
         if let Some(sample) = &sample {
             sample.restore(&mut self.scene, self.camera_node)?;
         }
-        draw.map_err(|err| GpuError(err.to_string()))?;
+        draw?;
         let camera = self
             .scene
             .get(self.camera_node)
