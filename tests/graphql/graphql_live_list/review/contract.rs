@@ -247,6 +247,37 @@ async fn a_related_row_changes_the_list() {
     assert_eq!(kept, ask().await);
 }
 
+/// A trigger that discards the write publishes a row of which nothing is known,
+/// not even that it exists. `change` then takes its place from the key.
+#[tokio::test]
+#[ignore = "review finding 3: a row with no known column is placed by its key"]
+async fn a_row_of_which_nothing_is_known() {
+    let db = Db::sqlite().await;
+    let columns = COLUMNS.map(|(name, column_type)| TableColumn {
+        nullable: true,
+        ..TableColumn::new(name, name, column_type)
+    });
+    let schema = generate::table(&[ColumnType::Text], columns.into());
+    let shape = Shape {
+        policy: FilterExpr::And(Vec::new()),
+        order_by: Vec::new(),
+        limit: None,
+        offset: 0,
+    };
+    let table = Table::new(&db, schema, vec![shape]).await;
+    db.execute(format!(
+        "CREATE TRIGGER refuse BEFORE INSERT ON {TABLE} BEGIN SELECT RAISE(IGNORE); END"
+    ))
+    .await;
+    let write = super::filters::upsert(schema, "a", RowValues::new());
+    let changes = table.commit(vec![write]).await;
+    assert_eq!(changes[0].row, Some(RowValues::new()));
+    let lists = table.lists();
+    let (how, kept) = follow(&table, 0, lists[0].as_ref(), Some(Vec::new()), &changes).await;
+    let now = table.places(&lists).await.remove(0);
+    assert!(how == 2 || kept == now, "{kept:?}, and SQL {now:?}");
+}
+
 /// A table whose text columns have the collation of the database: only the
 /// generated DDL pins bytes, no statement does. Documented as unsupported
 /// (`docs/guides/graphql.md`), and nothing refuses such a table.
