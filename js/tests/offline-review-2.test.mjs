@@ -1,0 +1,254 @@
+/**
+ * Second review of the offline copy (PR #623). A skipped test proves a defect:
+ * without its `skip` it fails for the reason in its message. Run one with
+ * `npm run build && node --test tests/offline-review-2.test.mjs`.
+ */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createDistributedClient } from '../dist/client.js';
+import { GraphqlHttpError } from '../dist/index.js';
+import { replicaCommandReadRecord } from '../dist/replica/command-runtime/symbols.js';
+import { SAVED, World } from './fixtures/offline-world.mjs';
+
+const json = JSON.stringify;
+const TODO = { id: 'Todo', identityFields: ['id'] };
+
+/** Let answers and frames that do not wait for a timer of the page arrive. */
+async function arrive() {
+	for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/** A world in which ada saw `queries` and closed the page. */
+async function visited(queries = ['all'], world = new World()) {
+	const page = world.open();
+	for (const query of queries) page.render(query);
+	await world.advance(SAVED);
+	await page.close();
+	return world;
+}
+
+/** A page of a real client, which reaches the service with `options`. */
+function clientPage(world, options) {
+	const page = world.open({ offline: false });
+	const { setTimeout, clearTimeout } = page.tab;
+	const client = createDistributedClient({
+		url: 'http://service/graphql',
+		onAuthError: () => undefined,
+		...options,
+		replica: {
+			scheduler: { now: () => world.profile.clock.now(), setTimeout, clearTimeout },
+			random: () => 0
+		}
+	});
+	page.replica = client.replica;
+	return { page, client };
+}
+
+/* 1. A live query of the next user runs in the session of the user before. */
+
+/**
+ * An application with a session cookie. The browser sends the cookie with each
+ * request and with the upgrade of a socket, so a socket stays the session of
+ * whoever was signed in when it was opened.
+ */
+function cookiePage(world) {
+	const sockets = [];
+	class CookieSocket {
+		user = world.session;
+		constructor() {
+			sockets.push(this);
+			setImmediate(() => this.onopen?.({}));
+		}
+		send(text) {
+			const { type, id } = JSON.parse(text);
+			const reply = (message) =>
+				setImmediate(() => this.onmessage?.({ data: json(message) }));
+			if (type === 'connection_init') reply({ type: 'connection_ack' });
+			if (type !== 'subscribe') return;
+			const payload = world.service.answer(this.user, 'all');
+			const { distributed } = payload.extensions;
+			distributed.operation = 'live:all';
+			distributed.live = { mode: 'snapshot', reset: true, cursors: [] };
+			Object.assign(distributed.snapshot, { indexesComparable: false, indexes: [] });
+			reply({ type: 'next', id, payload });
+		}
+		close() {}
+	}
+	const { page, client } = clientPage(world, {
+		session: { getAuth: () => ({}) },
+		fetch: async () => Response.json(world.service.answer(world.session, 'all')),
+		webSocket: CookieSocket
+	});
+	return { page, client, sockets };
+}
+
+/**
+ * ada looks at a live list and signs out; bob signs in, as the README says to
+ * do it. The list stays on the page, or is gone long enough to close the socket.
+ */
+async function nextUserOfOnePage({ mounted }) {
+	const world = new World();
+	const { page, client, sockets } = cookiePage(world);
+	page.openOffline('ada');
+	page.render('all', { live: true });
+	await arrive();
+	await world.advance(SAVED);
+	assert.match(json(page.shown('all').data), /ada\//);
+
+	await page.offline.signOut();
+	if (!mounted) {
+		page.leave('all');
+		await world.advance(2_000);
+	}
+	world.session = 'bob';
+	client.invalidateAuthorization();
+	page.openOffline('bob');
+	const shown = [];
+	page.render('all', { live: true }).subscribe(({ data }) => shown.push(json(data)));
+	await arrive();
+	await world.advance(SAVED);
+	await arrive();
+	assert.ok(shown.some((data) => /bob\//.test(data)), 'bob sees rows of his own');
+	return { world, page, sockets, shown };
+}
+
+test(
+	'the live query of the next user of a page is not answered for the user before',
+	{ skip: "review finding 1: the open socket of the session before carries the next user's subscriptions" },
+	async () => {
+		const { page, shown } = await nextUserOfOnePage({ mounted: true });
+		assert.deepEqual(shown.filter((data) => /ada\//.test(data)), [], "bob's screen shows ada's rows");
+		assert.equal(page.replica.scope.user, 'bob');
+	}
+);
+
+test('a socket that closed in between is opened again for the next user', async () => {
+	const { world, page, shown, sockets } = await nextUserOfOnePage({ mounted: false });
+	assert.deepEqual(sockets.map(({ user }) => user), ['ada', 'bob']);
+	assert.deepEqual(shown.filter((data) => /ada\//.test(data)), []);
+	assert.deepEqual(page.state, { status: 'on', unconfirmed: false });
+	assert.doesNotMatch(world.profile.rawText(), /ada\//);
+});
+
+test("rows of the user before that reach the next user's page are not stored", async () => {
+	const { world, page } = await nextUserOfOnePage({ mounted: true });
+	assert.equal(page.state.reason, 'user-mismatch');
+	assert.doesNotMatch(world.profile.rawText(), /ada\//);
+});
+
+/* 2. A session that is over keeps its copy, or never stops asking. */
+
+/** ada's page at a server that refuses her token, with an identity provider that says no. */
+function revokedPage(world, provider) {
+	let renewing = false;
+	const { page, client } = clientPage(world, {
+		session: {
+			getAuth: async () => (renewing ? provider() : { accessToken: 'ada-1' }),
+			renew: async () => {
+				renewing = true;
+			}
+		},
+		fetch: async () => Response.json({ error: 'revoked' }, { status: 401 })
+	});
+	return { page, client };
+}
+
+/** `getAuth` rejects, but only so often: the replica asks again without end (see below). */
+function refusing(limit) {
+	const provider = async () => {
+		provider.asked += 1;
+		if (provider.asked > limit) return new Promise(() => undefined);
+		throw new Error('invalid_grant: the session was revoked');
+	};
+	provider.asked = 0;
+	return provider;
+}
+
+test(
+	'a refused credential that cannot be renewed because `getAuth` rejects deletes the copy',
+	{ skip: 'review finding 3: the refusal is dropped with the request the rejection aborted' },
+	async () => {
+		const world = await visited();
+		const { page } = revokedPage(world, refusing(3));
+		page.openOffline('ada');
+		page.render('all');
+		await arrive();
+		await world.advance(SAVED);
+		assert.deepEqual([world.copy, world.stored], [undefined, []]);
+		assert.equal(page.state.reason, 'refused');
+	}
+);
+
+test('a refused credential that is not renewed deletes the copy', async () => {
+	const world = await visited();
+	const { page } = revokedPage(world, async () => ({}));
+	page.openOffline('ada');
+	page.render('all');
+	await arrive();
+	await world.advance(SAVED);
+	assert.deepEqual([world.copy, world.stored], [undefined, []]);
+	assert.equal(page.state.reason, 'refused');
+});
+
+test(
+	'a session source that rejects is not asked again at once, without end',
+	{ skip: 'review finding 4 (older than the PR): the rejection purges, the purge asks, and so on' },
+	async () => {
+		const world = new World();
+		const provider = refusing(100);
+		const { page } = revokedPage(world, provider);
+		page.render('all');
+		await arrive();
+		assert.ok(provider.asked < 10, `asked ${provider.asked} times while no time passed`);
+	}
+);
+
+/* 3. A command computes from the copy. */
+
+/** The server answered `all`; `done` of its rows is known from the copy of `states` alone. */
+async function columnOfTheCopy() {
+	const world = await visited(['states']);
+	world.service.write('ada', 'todos', '1', { done: 'yes' });
+	const answer = world.service.answer.bind(world.service);
+	world.service.answer = (user, query) => {
+		if (query === 'states') throw new GraphqlHttpError(503);
+		return answer(user, query);
+	};
+	const page = world.open();
+	page.render('all');
+	page.render('states');
+	await world.advance(SAVED);
+	assert.deepEqual(page.state, { status: 'on', unconfirmed: false }, 'commands are allowed');
+	assert.equal(page.shown('states').data.todos[0].done, 'no');
+	assert.equal(page.shown('states').stale, true);
+	return { world, page };
+}
+
+test(
+	'a command does not compute its prediction from a value of the copy',
+	{ skip: 'review finding 5: `replicaCommandReadRecord` reads the copy and does not say so' },
+	async () => {
+		const { page } = await columnOfTheCopy();
+		// What `reduce_known_record` reduces: a record that lacks a field is not predicted.
+		const record = page.replica[replicaCommandReadRecord](TODO, '1');
+		assert.equal(record?.done, undefined, 'the server says "yes"');
+	}
+);
+
+/* 4. The copy that a mismatch leaves behind. */
+
+test(
+	'a mismatch deletes the copy of the user before',
+	{ skip: 'review finding 6: only a copy of the user the application named is deleted' },
+	async () => {
+		const world = new World();
+		const page = world.open();
+		page.render('all');
+		await world.advance(SAVED);
+		// bob signs in, and the application forgets `invalidateAuthorization`.
+		page.openOffline('bob');
+		await world.advance(SAVED);
+		assert.equal(page.state.reason, 'user-mismatch');
+		assert.doesNotMatch(world.profile.rawText(), /ada\//, 'README: "deletes the copy"');
+	}
+);
