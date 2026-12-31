@@ -332,12 +332,15 @@ for (const cause of ['a notification', 'an explicit call']) {
 
 test('a source that rejects every other time does not keep the page asking', async () => {
 	let asked = 0;
-	refusedPage(async () => {
+	const { client } = refusedPage(async () => {
 		asked += 1;
 		if (asked > 100) return new Promise(() => undefined);
 		if (asked % 2 === 0) throw new Error('flaky');
 		return {};
 	});
+	// Of two queries one is always refused, which makes both ask again.
+	const other = { ...Todos, id: 'query:other', protocol: { ...Todos.protocol, operation: 'query:other' } };
+	client.replica.watch(other, {}, { live: false }).subscribe(() => undefined);
 	await arrive();
 	assert.ok(asked < 10, `asked ${asked} times while no time passed`);
 });
