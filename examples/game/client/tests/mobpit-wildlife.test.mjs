@@ -192,6 +192,14 @@ test('terrain is sampled once and read between the samples', () => {
 	assert.ok(worked.solid(0, 0));
 	for (let j = 0; j < worked.rows; j++) worked.row(j);
 	assert.deepEqual([worked.rows, worked.solid(0, 0), worked.solid(1, 0)], [9, false, true]);
+	// A hillside of 3 in 4 whichever way it faces, and a wall 2 m high at x = 0.
+	for (const [dx, dy] of [[0.75, 0], [0, 0.75], [0.6, 0.45]]) {
+		assert.ok(Math.abs(terrain(4, (x, y) => [x * dx + y * dy, NaN]).steep(0.3, -0.7, 0) - 0.75) < 1e-6);
+	}
+	const walled = terrain(8, (x) => [x < 0 ? 0 : 2, NaN]);
+	assert.deepEqual([walled.steep(-0.25, 0, 0), walled.steep(-1.2, 0, 0.5), walled.steep(-1.2, 0, 1), walled.steep(3, 3, 1.5)], [4, 0, 4, 0]);
+	// Two corners up and two down are steep, though they are level on average.
+	assert.equal(terrain(1, (x, y) => [Math.abs(Math.round(x * 2) + Math.round(y * 2)) % 2, NaN]).steep(0.25, -0.25, 0), 2 * Math.SQRT2);
 });
 
 const glb = (scenes) => {
@@ -424,6 +432,29 @@ test('a herd makes room for a player without moving the other herds', { skip: !b
 	assert.deepEqual(others(crowded), others(alone));
 	const moved = crowded.find((a) => a.key === first.key);
 	assert.ok(Math.hypot(moved.x - first.x, moved.y - first.y) > 2, `${first.key} started ${Math.hypot(moved.x - first.x, moved.y - first.y)} m away`);
+});
+
+test('animals keep off a cliff, however a player drives them', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async () => {
+	const room = { seed: 3, x: 0, y: 0, size: 40, biome: 2, city: false, obstacles: [] };
+	const noon = { hour: 13, year: 0.3, weather: 'fair' };
+	// Terraces 7 m wide, each 4 m above the last across one metre.
+	const along = (x) => (x + 20) % 8;
+	const view = { ...plain(), faunaGround: (x) => new Float32Array([4 * Math.floor((x + 20) / 8) + 4 * Math.max(along(x) - 7, 0), NaN]) };
+	const life = wildlife(fauna.href, { read: file, only: ['european-bison', 'red-deer', 'red-fox'] });
+	const start = (await arrive(life, view, room, noon, [])).map((a) => ({ ...a }));
+	assert.equal(start.length, 6);
+	let farthest = 0;
+	for (let n = 0; n < 3600; n++) {
+		// Somebody walks up to each animal in turn, from the lower side.
+		const chased = life.animals()[Math.floor(n / 600)];
+		const player = { id: 'me', x: chased.x - 1, y: chased.y };
+		life.frame(view, room, noon, 1 / 30, player, [player]);
+		for (const [i, a] of life.animals().entries()) {
+			assert.ok(along(a.x) <= 7, `${a.key} stands on the cliff at ${a.x}`);
+			farthest = Math.max(farthest, Math.hypot(a.x - start[i].x, a.y - start[i].y));
+		}
+	}
+	assert.ok(farthest > 5, `the farthest went ${farthest} m`);
 });
 
 test('a model that failed to download is asked for again on the next visit', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async (t) => {
