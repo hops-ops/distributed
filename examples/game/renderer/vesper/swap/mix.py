@@ -255,6 +255,13 @@ def swapped(picture, other, where, kind, whole=None, marks=None, eyes=None, guid
     border = np.maximum(away(where), away(~where))
     paper = backdrop(picture) | backdrop(other)
     within = np.ones_like(border) if outline else np.clip((away(paper) - EDGE[0]) / (EDGE[1] - EDGE[0]), 0, 1)
+    if eyes is not None:
+        eyes = warped(eyes.astype(np.uint8), found, cv2.INTER_NEAREST)
+        # Half of one eye on half of another is none: what an outline cuts stays whole, with its lids.
+        _, balls = cv2.connectedComponents(eyes)
+        cut = np.unique(balls[(eyes > 0) & (within < 1)])
+        if cut.any():
+            within *= np.clip((away(np.isin(balls, cut)) - 6) / 6, 0, 1)
     # The colour of the picture just inside the border, fading out across the part. Two pictures never
     # lie exactly on each other: stay away from where one thing ends and another begins.
     matter = np.select([kind < 0, np.isin(kind, (4, 5, 7)), kind >= 8], [0, 1, 2], 3).astype(np.uint8)
@@ -281,7 +288,7 @@ def swapped(picture, other, where, kind, whole=None, marks=None, eyes=None, guid
     flow = blur(flow, 4 * MM) * np.exp(-((np.minimum(border, away(within < 0.5)) / 6) ** 2))[..., None]
     if eyes is not None:
         # An iris and the lamp in it are round, and stay so.
-        flow *= np.clip((away(warped(eyes.astype(np.uint8), found, cv2.INTER_NEAREST) > 0) - 1) / 4, 0, 1)[..., None]
+        flow *= np.clip((away(eyes > 0) - 1) / 4, 0, 1)[..., None]
     rows, cols = np.mgrid[: a.shape[0], : a.shape[1]].astype(np.float32)
     b = cv2.remap(b, cols + flow[..., 0], rows + flow[..., 1], cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
     b = a + (b - a) * within[..., None]
