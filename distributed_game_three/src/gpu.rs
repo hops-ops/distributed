@@ -31,6 +31,7 @@ use crate::scene::Transform;
 use crate::THREE_RS_REV;
 
 mod optics;
+pub use optics::PreparedTransport;
 mod photo;
 mod temporal;
 
@@ -133,7 +134,7 @@ pub struct GpuApp {
     max_pixels: Option<u32>,
     display_override: Option<([u32; 2], f64)>,
     css_size: (f64, f64),
-    renderer: Renderer,
+    renderer: Rc<Renderer>,
     surface: wgpu::Surface<'static>,
     configuration: wgpu::SurfaceConfiguration,
     target: RenderTarget,
@@ -347,7 +348,7 @@ impl GpuApp {
             max_pixels,
             display_override: None,
             css_size,
-            renderer,
+            renderer: Rc::new(renderer),
             surface,
             configuration,
             target,

@@ -51,6 +51,14 @@ export type RenderFrame = {
 	commands: Call[];
 };
 
+/** A compact Low replay must prepare lighting before synchronous frame
+ * playback if the recording later raises its screen budget. */
+export function needsRecordedTransport(recording: RenderRecording, pinQuality: boolean) {
+	return recording.habitats && !pinQuality && recording.frames.some(frame => frame.commands.some(command =>
+		(command[0] === 'setQuality' && Number(command[1]) > 0) ||
+		(command[0] === 'setFrameBudgets' && Number(command[4]) > 0)));
+}
+
 /** Delay before this pose. Live draws clamp animation at 50 ms while
  * sync retains the interval between player samples. Skip extended idle
  * time without changing either input to Rust. */

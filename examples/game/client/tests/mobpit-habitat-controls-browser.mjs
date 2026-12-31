@@ -2,7 +2,7 @@
 import { audioProbe } from './helpers/audio-probe.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
+import { compactAdapter, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const control = (page, name) => page.locator(`#habitat-controls [name="${name}"]`);
 const panel = page => page.locator('#habitat-controls');
@@ -103,6 +103,50 @@ test('graphics quality applies in place, survives a new visit and yields to a sh
 		await page.goto(original.href);
 		await ready();
 		assert.equal(await picker.inputValue(), 'medium');
+		assert.deepEqual(errors, []);
+	} finally {
+		await h.stop();
+	}
+});
+
+test('compact Auto can compile full graphics quality during the same game session', { timeout: 240_000 }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const { page, errors } = await openPit(h, 'webgpu', 'CompactGraphics', 'pit.2.-7',
+			{ world: 'habitats', weather: 'storm', flashes: '0', hour: '12' }, async p => {
+				p.setDefaultTimeout(90_000);
+				await compactAdapter(p);
+			}, { viewport: { width: 864, height: 540 } });
+		const picker = panel(page).getByRole('combobox', { name: 'Graphics quality' });
+		const ready = () => page.waitForFunction(() => window.mobpit?.pit?.arrival.snapshot()?.status === 'playable');
+		const budgets = (tier, mask) => page.waitForFunction(({ tier, mask }) => {
+			const film = window.mobpit.renderer.filmStats();
+			return film.slice(0, 4).every(value => value === tier) && film[13] === mask && film[14] === 0;
+		}, { tier, mask });
+		await ready();
+		await page.keyboard.press('KeyB');
+		assert.equal(await picker.inputValue(), 'auto');
+		await budgets(0, 0);
+		const original = new URL(page.url());
+		const session = await page.evaluateHandle(() => ({
+			renderer: window.mobpit.renderer,
+			client: window.mobpit.client,
+			device: document.querySelector('#stage').getContext('webgpu').getConfiguration().device
+		}));
+		for (const [choice, tier] of [['high', 2], ['ultra', 3]]) {
+			await picker.selectOption(choice);
+			await budgets(tier, 7);
+			assert.ok(await page.evaluate(s => s.renderer === window.mobpit.renderer && s.client === window.mobpit.client &&
+				s.device === document.querySelector('#stage').getContext('webgpu').getConfiguration().device, session));
+			const expected = new URL(original);
+			expected.searchParams.set('quality', choice);
+			assert.equal(page.url(), expected.href);
+		}
+		await page.goto(original.href);
+		await ready();
+		await page.keyboard.press('KeyB');
+		assert.equal(await picker.inputValue(), 'ultra');
+		await budgets(3, 7);
 		assert.deepEqual(errors, []);
 	} finally {
 		await h.stop();

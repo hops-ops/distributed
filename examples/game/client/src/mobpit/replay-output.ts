@@ -34,6 +34,7 @@ export type Setup = CaptureOptions & {
 	benchmarkFrames?: number;
 	avatars?: number;
 	pinQuality: boolean;
+	prepareTransport: boolean;
 	denoise?: number;
 	mirrorMesh: boolean;
 	spare: boolean;
@@ -89,7 +90,7 @@ export class ReplayOutput {
 		const currentDevice = () => canvas.getContext('webgpu')?.getConfiguration()?.device;
 		const open = () => module.PitRenderer.mount(canvas, setup.habitats, setup.practice, setup.airfield,
 			undefined, () => setup.compact || softwareAdapter(currentDevice()),
-			style.temporal, style.quality, style.inspect !== 0);
+			style.temporal, style.quality, style.inspect !== 0 || setup.prepareTransport);
 		const prepare = () => avatarLoader(signal, () => this.view, module.prepareAvatars);
 		// Overlap the wardrobe fetch with device setup on interactive views.
 		// A benchmark separates model preparation from mount time.

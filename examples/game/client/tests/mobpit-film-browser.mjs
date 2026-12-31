@@ -466,7 +466,7 @@ test('dry streets and delayed wall replacements agree with probe and temporal hi
 	assert.equal(settled.resets, before.resets, 'local changes retain the rest of the view');
 });
 
-test('automatic compact views keep exposure and glow in the development pass and skip transport', options, async () => {
+test('compact Auto defers transport until an upgrade and tolerates a resize while compiling', options, async () => {
 	const result = await evaluateRenderer(256, 144, async () => {
 		const { default: init, PitRenderer } = await import('/mobpit_renderer.js');
 		await init();
@@ -481,8 +481,22 @@ test('automatic compact views keep exposure and glow in the development pass and
 		let view;
 		try {
 			view = await PitRenderer.mount(canvas, true, 0, false, undefined, () => true, 'off', 'auto', false);
+			// Start with wet surfaces so reflections can run as soon as we upgrade.
+			view.setDaylight(20.5, 0.25, 0, false);
+			view.setWeather(1);
 			view.render(16);
-			return { optional, local, stages: [...view.filmStats()] };
+			const startup = { optional, local, stages: [...view.filmStats()] };
+			const ready = view.prepareQuality(3);
+			// Continue drawing with a different depth attachment before the
+			// asynchronous preparation can borrow the live view again.
+			canvas.style.width = '208px';
+			canvas.style.height = '117px';
+			view.render(16);
+			await ready;
+			view.setQuality(3);
+			view.render(16);
+			await canvas.getContext('webgpu').getConfiguration().device.queue.onSubmittedWorkDone();
+			return { ...startup, upgraded: [...view.filmStats()], repeated: !!view.prepareQuality(2) };
 		} finally {
 			GPUDevice.prototype.createShaderModule = create;
 			view?.free();
@@ -494,6 +508,10 @@ test('automatic compact views keep exposure and glow in the development pass and
 	assert.equal(result.stages[7], 2, 'world and local development only');
 	assert.equal(result.stages[6], 0, 'no intermediate exposure or glow textures');
 	assert.equal(result.stages[14], 0);
+	assert.deepEqual(result.upgraded.slice(0, 4), [3, 3, 3, 3]);
+	assert.equal(result.upgraded[13], 7);
+	assert.equal(result.upgraded[14], 0);
+	assert.equal(result.repeated, false, 'later switches reuse the compiled effects');
 });
 
 test('an unsupported optional shader leaves a usable photographic WebGPU scene', options, async () => {
