@@ -90,7 +90,14 @@ animaJS's own simulation. Animals graze, hunt, flee from players and mobs,
 and stay out of deep water unless they swim. They also keep off ground
 steeper than a player can walk, 37 degrees, anywhere under their body:
 animaJS sets each foot on the ground under it, so an animal on a cliff is
-drawn out from its top to its foot. animaJS poses each animal.
+drawn out from its top to its foot.
+
+animaJS poses each animal, and lays its body against the ground. Across a
+slope that leans it over like a post, so `wildlife.ts` turns the body
+upright about its soles and moves the bones of the legs with the ground
+under them: a leg down the slope reaches further. The animal still tips
+with the ground along its length. A standing animal reads the slope
+between its feet, not of the half metre under its middle.
 Only its drawing layer is replaced: every animal becomes one skinned mesh,
 with one bone for each rigid part of a bird, and the renderer draws it
 with the lighting, fog and shadows of everything else

@@ -5,7 +5,7 @@ import test from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { patiently, relink, withheld } from '../../renderer/fauna/bundle.mjs';
 import { coarsen, readGlb, splitGlb, writeGlb } from '../../renderer/fauna/split.mjs';
-import { bones, cast, climate, dice, fur, mesh, palette, roomSeed, site, terrain, wildlife } from '../src/mobpit/wildlife.ts';
+import { bones, cast, centres, climate, dice, fur, mesh, palette, roomSeed, settle, site, terrain, upright, wildlife } from '../src/mobpit/wildlife.ts';
 
 const attribute = (array, itemSize) => ({ array, itemSize });
 const triangle = (extra = {}) => ({
@@ -102,6 +102,57 @@ test('a palette places joints and parts in the world as animaJS does', () => {
 	palette(rigid, bird, { position: { x: 0, y: 0, z: 0 } }, axes);
 	assert.deepEqual(translation(rigid, 2), [0.3, 0.2, -0.1]);
 	assert.deepEqual(translation(rigid, 3), [0.3, 0.2, -0.1]);
+});
+
+test('an animal stands upright across a slope and still tips along it', () => {
+	const near = (actual, expected) => assert.ok(Object.keys(expected).every((k) => Math.abs(actual[k] - expected[k]) < 1e-6), JSON.stringify(actual));
+	// The ground rises 0.3 m a metre to the animal's right. animaJS lays it against that.
+	const tilt = Math.hypot(1, 0.3);
+	const laid = () => ({ forward: { x: 1, y: 0, z: 0 }, up: { x: 0, y: 1 / tilt, z: -0.3 / tilt }, across: { x: 0, y: 0.3 / tilt, z: 1 / tilt } });
+	const pose = { position: { x: 5, y: 2, z: 3 }, scale: 2 };
+	const axes = laid();
+	const stood = upright(axes, pose, -0.5);
+	near(axes.up, { x: 0, y: 1, z: 0 });
+	near(axes.across, { x: 0, y: 0, z: 1 });
+	// It turned about the middle of its soles, a metre under the body.
+	near(stood.sole, { x: 5, y: 2 - 1 / tilt, z: 3 + 0.3 / tilt });
+	near(stood.position, { x: 5, y: 3 - 1 / tilt, z: 3 + 0.3 / tilt });
+	near(stood, { rise: 0.3, legs: 0.75 });
+	// Heading up a slope of 3 in 4 it tips back with the ground.
+	const climbing = { forward: { x: 0.8, y: 0.6, z: 0 }, up: { x: -0.6, y: 0.8, z: 0 }, across: { x: 0, y: 0, z: 1 } };
+	near(upright(climbing, pose, -0.5), { rise: 0 });
+	near(climbing.up, { x: -0.6, y: 0.8, z: 0 });
+	near(climbing.across, { x: 0, y: 0, z: 1 });
+	// A banking bird and a squirrel on a trunk keep their pose.
+	for (const [kept, how] of [[laid(), { ...pose, bank: 0.2 }], [{ forward: { x: 0, y: 1, z: 0 }, up: { x: -1, y: 0, z: 0 }, across: { x: 0, y: 0, z: 1 } }, pose]]) {
+		const before = structuredClone(kept);
+		const same = upright(kept, how, -0.5);
+		assert.deepEqual(kept, before);
+		near(same.position, pose.position);
+		assert.equal(same.rise, 0);
+	}
+});
+
+test('the legs take up the slope and the body does not', () => {
+	// A vertex on the first bone, one shared by two and one on the second. None on the third.
+	assert.deepEqual(Array.from(centres({ bones: 3, positions: new Float32Array([0, 0, 0, 2, 4, 6, 1, 1, 1]), joints: new Uint16Array([0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0]), weights: new Float32Array([0.5, 0, 0, 0, 0.5, 0.5, 0, 0, 0.5, 0, 0, 0]) })),
+		[1, 2, 3, 1.5, 2.5, 3.5, NaN, NaN, NaN]);
+	const axes = { forward: { x: 1, y: 0, z: 0 }, up: { x: 0, y: 1, z: 0 }, across: { x: 0, y: 0, z: 1 } };
+	const stance = { position: { x: 0, y: 1, z: 0 }, sole: { x: 0, y: 0, z: 0 }, rise: 0.3, legs: 0.8 };
+	// A hoof to the right, a knee and an elbow above it, a hoof and an elbow on the left, the body, a hidden part and a bone without vertices.
+	const at = [[0, 0, 0.2], [0, 0.4, 0.2], [0, 0.6, 0.2], [0, 0, -0.2], [0, 0.6, -0.2], [0, 1, 0.3], undefined, [0, 0, 0.2]];
+	const out = new Float32Array(at.length * 16);
+	at.forEach((p, bone) => p && out.set(matrix(...p).elements, bone * 16));
+	const rest = new Float32Array(at.length * 3);
+	rest.fill(NaN, 21);
+	settle(out, rest, axes, stance);
+	const lifted = at.map((p, bone) => (p ? +(out[bone * 16 + 13] - p[1]).toFixed(6) : out[bone * 16 + 13]));
+	assert.deepEqual(lifted, [0.06, 0.06, 0.03, -0.06, -0.03, 0, 0, 0]);
+	assert.ok(at.every((p, bone) => !p || (out[bone * 16 + 12] === p[0] && out[bone * 16 + 14] === Math.fround(p[2]))), 'nothing moves sideways');
+	// Level ground moves nothing.
+	const before = out.slice();
+	settle(out, rest, axes, { ...stance, rise: 0 });
+	assert.deepEqual(out, before);
 });
 
 test('a refused download is tried again, but not for ever', async () => {
@@ -455,6 +506,65 @@ test('animals keep off a cliff, however a player drives them', { skip: !built &&
 		}
 	}
 	assert.ok(farthest > 5, `the farthest went ${farthest} m`);
+});
+
+test('horses across a hillside stand upright with their hooves on it', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async () => {
+	const room = { seed: 3, x: 0, y: 0, size: 40, biome: 2, city: false, obstacles: [] };
+	const noon = { hour: 13, year: 0.3, weather: 'fair' };
+	/** Two horses after 1.5 s on ground that rises `rise` metres a metre to the north: how
+	 * far each leans, and its lowest vertex on its uphill and its downhill side, over the ground. */
+	async function standing(rise) {
+		const meshes = new Map();
+		const drawn = new Map();
+		const view = {
+			...plain(),
+			faunaGround: (x, y) => new Float32Array([rise * y, NaN]),
+			faunaModel: (key, level, count, positions, normals, colors, indices, joints, weights) => void meshes.set(`${key}/${level}`, { positions: positions.slice(), joints: joints.slice(), weights: weights.slice() }),
+			faunaPose: (id, level, bones) => (drawn.set(id, { level, bones: bones.slice() }), true)
+		};
+		const life = wildlife(fauna.href, { read: file, only: ['horse'] });
+		await arrive(life, view, room, noon, []);
+		// They start asleep on their feet.
+		for (let n = 0; n < 45; n++) life.frame(view, room, noon, 1 / 30, undefined, []);
+		assert.deepEqual(life.animals().map((animal) => animal.key), ['horse', 'horse']);
+		return [...drawn.values()].map(({ level, bones: m }, i) => {
+			const { positions, joints, weights } = meshes.get(`horse/${level}`);
+			// Every vertex where the renderer draws it.
+			const over = [];
+			for (let v = 0; v < positions.length / 3; v++) {
+				const p = [0, 0, 0];
+				for (let k = 0; k < 4; k++) {
+					const [w, at] = [weights[v * 4 + k], joints[v * 4 + k] * 16];
+					for (let r = 0; r < 3; r++) p[r] += w * (m[at + r] * positions[v * 3] + m[at + 4 + r] * positions[v * 3 + 1] + m[at + 8 + r] * positions[v * 3 + 2] + m[at + 12 + r]);
+				}
+				over.push({ north: -p[2], height: p[1] - rise * -p[2] });
+			}
+			const middle = over.reduce((sum, { north }) => sum + north, 0) / over.length;
+			const lowest = (sign) => Math.min(...over.filter(({ north }) => (north - middle) * sign > 0.05).map(({ height }) => height));
+			return { lean: life.animals()[i].lean, uphill: lowest(1), downhill: lowest(-1) };
+		});
+	}
+	const [level, sloped] = [await standing(0), await standing(0.3)];
+	for (const [i, horse] of sloped.entries()) {
+		assert.ok(Math.abs(horse.lean) < 1e-6, `horse ${i} leans ${horse.lean}`);
+		// animaJS rests a hind hoof on its toe, a little into the ground. No more than on the level.
+		for (const side of ['uphill', 'downhill']) {
+			assert.ok(Math.abs(level[i][side]) < 0.1, `horse ${i} on the level: ${level[i][side]}`);
+			assert.ok(Math.abs(horse[side] - level[i][side]) < 0.03, `horse ${i}: the ${side} hooves are ${(horse[side] * 100).toFixed(1)} cm over the hillside and ${(level[i][side] * 100).toFixed(1)} cm over level ground`);
+		}
+	}
+});
+
+test('a standing animal takes the slope between its feet, not of the furrow under it', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async () => {
+	const room = { seed: 5, x: 0, y: 0, size: 40, biome: 2, city: false, obstacles: [] };
+	const noon = { hour: 13, year: 0.3, weather: 'fair' };
+	// Furrows a metre apart and 15 cm deep: every half metre slopes 17 degrees, north or south.
+	// One of these horses stands with its middle on such a slope, and by it alone would pitch 13 degrees.
+	const view = { ...plain(), faunaGround: (x, y) => new Float32Array([0.15 * (Math.round(y * 2) & 1), NaN]) };
+	const life = wildlife(fauna.href, { read: file, only: ['horse'] });
+	await arrive(life, view, room, noon, []);
+	for (let n = 0; n < 45; n++) life.frame(view, room, noon, 1 / 30, undefined, []);
+	for (const horse of life.animals()) assert.ok(Math.abs(horse.lean) < 1e-6 && Math.abs(horse.pitch) < 0.1, `a horse leans ${horse.lean} and pitches ${horse.pitch}`);
 });
 
 test('a model that failed to download is asked for again on the next visit', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async (t) => {
