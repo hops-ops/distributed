@@ -134,6 +134,12 @@ fn vesper_look(s:VertexOut,painted:vec3<f32>,pigment:vec3<f32>)->vec3<f32> {
     let wide=max(.15,2.*pixel);
     let tears=exp(-vesper_sq((low-.2)/wide))*min(1.,.2/wide)*gap;
     wet=normalize(mix(wet,normalize(vec3(wet.x,.62,.78)),.85*tears));
+    // A film of tears is not even. It bends the edge of a lamp, and another way in each eye: a
+    // round dot at the same place in both is what a drawn eye has.
+    if STAGE {
+        let film=.2*(vec2(vesper_noise(p*.3+7.),vesper_noise(p*.3+31.))-.5)+.06*(vec2(vesper_noise(p*1.3),vesper_noise(p*1.3+17.))-.5);
+        wet=normalize(wet+vec3(film,0.)*cornea);
+    }
     // The white is not as smooth as the cornea.
     let rough=mix(vec2(mix(.4,.05,cornea)),vec2(.6,.8),tears);
     vesper_eye=VesperEye(normalize(axes*mix(soft,bowl,iris)),normalize(axes*wet),rough,vesper_eye.clear*gap
@@ -153,8 +159,9 @@ fn vesper_reflected(s:VertexOut,view:vec3<f32>)->vec3<f32> {
         var lamp=0u;
         for(var i=0u;i<light_count();i++) {
             if !vesper_key(i) {continue;}
-            // Lower than it hangs, or a lid and its lashes cover it.
-            light+=transform_light_color(s,i,u.light_color[i].rgb)*softbox(lamp,s.position,way+vec3(0.,.28,0.),vesper_eye.rough);
+            // Lower than it hangs, or a lid and its lashes cover it. Its cloth has folds.
+            light+=transform_light_color(s,i,u.light_color[i].rgb)*softbox(lamp,s.position,way+vec3(0.,.3,0.),vesper_eye.rough)
+                *mix(.45,1.2,vesper_noise(way.xy*9.));
             lamp+=1u;
         }
     }

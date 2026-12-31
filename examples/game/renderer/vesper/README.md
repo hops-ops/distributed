@@ -391,8 +391,10 @@ lamp, the head and the gaze, and a lamp that hangs high goes behind the upper li
 Its size matters. As large as our lamps are, it is a pale disc over half of the pupil, and
 people see a grey pupil. Much smaller and white, it is a pinpoint, and they see glass. That
 of the photographs is two thirds of a pupil wide and no brighter than paper. So the film
-sees each lamp from 1.25 times as far away and lower than it hangs. What lies
-behind the film has no highlight of its own. In the pit the sun's is that of the renderer.
+sees each lamp from 1.15 times as far away and lower than it hangs. And the film is uneven,
+or both eyes have the same round dot at the same place, which judges called a rendered eye.
+What lies behind the film has no highlight of its own. In the pit the sun's is that of the
+renderer.
 
 In the fitting room someone who comes to rest looks at the camera, if it is before their face,
 and both eyes turn to that one point (`regard` in [travel.rs](../src/render/avatar/travel.rs)).
@@ -590,7 +592,7 @@ dark: look at Kael's eyes after you move one.
   them.
 
 A shader that mirrors the lamps can ask `softbox(lamp, place, ray, rough)`: 0 is the
-key and 1 the rim, both from 1.25 times as far away as they hang. Place and ray are in world
+key and 1 the rim, both from 1.15 times as far away as they hang. Place and ray are in world
 space. Times the colour of the lamp it is what a mirror shows that way: a rectangle
 with a hot middle, and the wider and fainter the rougher the mirror. It is 0 in the
 pit, and `STAGE` is false there, so that the pit compiles none of this. A software
