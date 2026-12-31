@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { gunzipSync } from 'node:zlib';
 import { relink, withheld } from '../../renderer/fauna/bundle.mjs';
 import { coarsen, readGlb, splitGlb, writeGlb } from '../../renderer/fauna/split.mjs';
 import { bones, cast, climate, dice, mesh, palette, roomSeed, site, terrain, wildlife } from '../src/mobpit/wildlife.ts';
@@ -363,6 +364,15 @@ async function arrive(life, view, room, conditions, observers) {
 	}
 	return life.animals();
 }
+/** Stand beside the first animal until `done`. */
+async function approach(life, view, room, conditions, done) {
+	await arrive(life, view, room, conditions, []);
+	for (let n = 0; n < 400 && !done(); n++) {
+		const [{ x, y }] = life.animals();
+		life.frame(view, room, conditions, 1 / 60, { id: 'me', x: x + 1, y }, []);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+}
 
 test('a herd makes room for a player without moving the other herds', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async () => {
 	const room = { seed: 11, x: 4, y: -9, size: 40, biome: 2, city: false, obstacles: [] };
@@ -407,21 +417,12 @@ test('a textured species is drawn in detail once its picture is decoded', { skip
 		const models = [];
 		return { ...plain(), models, faunaModel: (key, level, ...rest) => void models.push({ key, level, uvs: rest.at(-2), coat: rest.at(-1) }) };
 	};
-	/** Stand beside the first animal until `done`. */
-	async function approach(life, view, done) {
-		await arrive(life, view, room, noon, []);
-		for (let n = 0; n < 400 && !done(); n++) {
-			const [{ x, y }] = life.animals();
-			life.frame(view, room, noon, 1 / 60, { id: 'me', x: x + 1, y }, []);
-			await new Promise((resolve) => setTimeout(resolve, 10));
-		}
-	}
 	const pictures = [];
 	const picture = async (jpeg) => (pictures.push(new Uint8Array(jpeg).subarray(0, 2).join()), { picture: pictures.length });
 	const life = wildlife(fauna.href, { read: file, picture, only: ['horse', 'nothing'] });
 	const first = renderer();
 	const near = (view) => view.models.find((m) => m.level === 0);
-	await approach(life, first, () => near(first));
+	await approach(life, first, room, noon, () => near(first));
 	assert.deepEqual(life.animals().map((a) => a.key), ['horse', 'horse']);
 	assert.deepEqual(first.models.find((m) => m.level === 1).uvs.length, 0, 'the far level has vertex colours only');
 	assert.ok(near(first).uvs.length > 50_000);
@@ -430,14 +431,45 @@ test('a textured species is drawn in detail once its picture is decoded', { skip
 	assert.deepEqual(pictures, ['255,216']);
 	// A renderer closes its pictures, so the next one gets its own.
 	const second = renderer();
-	await approach(life, second, () => near(second));
+	await approach(life, second, room, noon, () => near(second));
 	assert.deepEqual(near(second).coat, { picture: 2 });
 	// Without a picture the animal keeps its far level.
 	const blind = wildlife(fauna.href, { read: file, picture: () => Promise.reject(new Error('no decoder')), only: ['horse'] });
 	const third = renderer();
-	await approach(blind, third, () => warn.mock.callCount() > 0);
-	for (let n = 0; n < 30; n++) await approach(blind, third, () => true);
+	await approach(blind, third, room, noon, () => warn.mock.callCount() > 0);
+	for (let n = 0; n < 30; n++) await approach(blind, third, room, noon, () => true);
 	assert.equal(near(third), undefined);
 	assert.ok(third.models.some((m) => m.level === 1));
 	assert.match(String(warn.mock.calls[0].arguments[0]), /No coat for horse/);
+});
+
+test('the near level of a plain mammal and of a bird carries fur and feather strands', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async () => {
+	const room = { seed: 3, x: 0, y: 0, size: 40, biome: 2, city: false, obstacles: [] };
+	const noon = { hour: 13, year: 0.3, weather: 'fair' };
+	const [{ animalLibrary }, { GLTFLoader }] = await Promise.all([import(new URL('anima/index.js', fauna).href), import(new URL('three/loaders/GLTFLoader.js', fauna).href)]);
+	const parse = async (name) => {
+		const glb = gunzipSync(await readFile(new URL(`glb/${name}.glbz`, fauna)));
+		return new GLTFLoader().parseAsync(glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength), '');
+	};
+	/** Triangles of a near level as its file holds it. */
+	const stored = async (key) => mesh(animalLibrary(await parse(key), await parse(`${key}-far`)).get(key)).indices.length / 3;
+	// animaJS grows 11,540 strands on a skinned coat, and 3,740, 1,460 and
+	// 2,190 on the body, head and mantle of a bird. A strand is a triangle.
+	for (const [key, strands] of [['red-deer', 11_540], ['blackbird', 7_390]]) {
+		const levels = new Map();
+		const view = {
+			...plain(),
+			faunaModel(name, level, count, positions, normals, colors, indices, joints, weights) {
+				assert.ok(positions.every(Number.isFinite) && normals.every(Number.isFinite), `${name} is finite`);
+				assert.ok(colors.every((c) => c >= 0 && c <= 1), `${name} keeps its colours in range`);
+				assert.ok(joints.every((j) => j < count), `${name} hangs on its own bones`);
+				for (let v = 0; v < weights.length; v += 4) assert.ok(Math.abs(weights[v] + weights[v + 1] + weights[v + 2] + weights[v + 3] - 1) < 1e-3, `${name} is fully weighted`);
+				levels.set(level, indices.length / 3);
+			}
+		};
+		const life = wildlife(fauna.href, { read: file, only: [key] });
+		await approach(life, view, room, noon, () => levels.has(0));
+		assert.equal(levels.get(0), (await stored(key)) + strands, key);
+		assert.ok(levels.get(1) < 3_000, `${key} keeps a far level without strands`);
+	}
 });

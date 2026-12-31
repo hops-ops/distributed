@@ -326,6 +326,8 @@ type Runtime = {
 	world(options: object): World;
 	sampler(options: { world: World; actor: Actor; model: Model; ground: unknown; water: unknown }): (seconds: number) => (Pose & { up: Vec; forward: Vec; bank?: number; pitch?: number }) | null;
 	parse(glb: ArrayBuffer): Promise<unknown>;
+	/** A near level with animaJS's fur or feather strands, where it grows any. */
+	fur(level: Model): Model;
 };
 
 export type Read = (url: string) => Promise<ArrayBuffer>;
@@ -343,9 +345,9 @@ const unzip = (bytes: ArrayBuffer): Promise<ArrayBuffer> =>
 
 async function runtime(root: string, read: Read): Promise<Runtime> {
 	const load = (path: string) => import(/* @vite-ignore */ root + path);
-	const [anima, world, motion, ecology, frame, loader, index] = await Promise.all([
+	const [anima, world, motion, ecology, frame, detail, loader, index] = await Promise.all([
 		load('anima/index.js'), load('anima/wildlife.js'), load('anima/wildlife-motion.js'), load('anima/ecology.js'),
-		load('anima/frame.js'), load('three/loaders/GLTFLoader.js'), read(root + 'index.json')
+		load('anima/frame.js'), load('anima/detail.js'), load('three/loaders/GLTFLoader.js'), read(root + 'index.json')
 	]);
 	return {
 		species: anima.animalSpecies,
@@ -358,7 +360,13 @@ async function runtime(root: string, read: Read): Promise<Runtime> {
 		select: ecology.selectAnimals,
 		world: world.createWildlife,
 		sampler: motion.makeWildlifePose,
-		parse: (glb) => new loader.GLTFLoader().parseAsync(glb, '')
+		parse: (glb) => new loader.GLTFLoader().parseAsync(glb, ''),
+		// The strands share the coat's vertices and joints, so they cost no
+		// draw. The coat tiles animaJS also makes need its own material.
+		fur: (level) => {
+			const close: Model | undefined = detail.addCloseDetail(level, { coat: false }).close;
+			return close ? { ...level, parts: close.parts } : level;
+		}
 	};
 }
 
@@ -415,7 +423,7 @@ export function wildlife(root: string, { read = download, picture = decode, only
 				refining.set(key, async () => {
 					const [fine, coat] = await Promise.all([read(`${base}glb/${key}.glbz`).then(unzip).then(run.parse), run.shipped[key]?.coat ? read(`${base}glb/${key}.jpg`) : undefined]);
 					if (coat) coats.set(key, coat);
-					models.set(key, run.library(fine, coarse).get(key)!);
+					models.set(key, run.fur(run.library(fine, coarse).get(key)!));
 				});
 				return level;
 			});
