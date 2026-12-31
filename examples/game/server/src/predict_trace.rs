@@ -18,7 +18,9 @@ use distributed_game::Wire;
 use distributed_game_world::masonry::{wire, Loose, Piece};
 use game_sim::arena;
 use game_sim::mobpit::earth::camera::{TunnelOrbit, TunnelViewFn};
-use game_sim::mobpit::earth::{EarthReport, SurveyEarthFn, TellEarthFn};
+use game_sim::mobpit::earth::{
+    EarthReport, PoolReport, SurveyEarthFn, SurveyRequest, TellEarthFn, TellPoolsFn,
+};
 use game_sim::mobpit::{ruin::PiecesReport, PitStep, TellPiecesFn};
 use serde_json::{json, Value};
 
@@ -530,28 +532,68 @@ fn crater() -> EarthReport {
     }
 }
 
-fn tell_earth_args() -> Vec<Vec<u8>> {
+fn earth_reports() -> Vec<EarthReport> {
     let mut report = crater();
     let mut args = Vec::new();
     for (x, y) in content_cells() {
         report.x = x;
         report.y = y;
-        args.push(report.encode_context());
-        args.push(
-            EarthReport {
-                cuts: vec![0xff, 0xff, 1, 33],
-                ..report
-            }
-            .encode_context(),
-        );
-        args.push(
-            EarthReport {
-                cuts: Vec::new(),
-                ..report
-            }
-            .encode_context(),
-        );
+        args.push(report.clone());
+        args.push(EarthReport {
+            cuts: vec![0xff, 0xff, 1, 33],
+            ..report
+        });
+        args.push(EarthReport {
+            cuts: Vec::new(),
+            ..report
+        });
     }
+    args
+}
+
+fn tell_earth_args() -> Vec<Vec<u8>> {
+    earth_reports()
+        .into_iter()
+        .map(|report| report.encode_context())
+        .collect()
+}
+
+/// Follow the changing shoreline of the pond at the south wall of the
+/// origin room, including one truncated update and a return to natural water.
+fn tell_pools_args() -> Vec<Vec<u8>> {
+    use game_sim::mobpit::{
+        drainage::BASIN, earth::Runoff, PitRoomContext, RoomMovement, DEFAULT_SEED,
+    };
+    let ctx = PitRoomContext {
+        seed: DEFAULT_SEED,
+        x: 0,
+        y: 0,
+    };
+    let mut room = RoomMovement::new(ctx);
+    let [x, y] = [11.5, -18.];
+    let z = room.terrain().surface(x, y).unwrap().0;
+    assert!(room.excavate([x, y, z]));
+    let mut water = Runoff::default();
+    let level = |_| BASIN.level();
+    water.recut(&mut room, level);
+    let report = |pools| {
+        PoolReport {
+            seed: ctx.seed,
+            x: ctx.x,
+            y: ctx.y,
+            pools,
+        }
+        .encode_context()
+    };
+    let mut args = Vec::new();
+    for _ in 0..64 {
+        args.push(report(water.packet().to_vec()));
+        water.advance(&mut room, level);
+    }
+    let mut partial = water.packet().to_vec();
+    partial.pop();
+    args.push(report(partial));
+    args.push(report(Vec::new()));
     args
 }
 
@@ -575,9 +617,11 @@ fn ramp() -> EarthReport {
 }
 
 fn survey_earth_args() -> Vec<Vec<u8>> {
-    let mut args = tell_earth_args();
-    args.push(ramp().encode_context());
-    args
+    earth_reports()
+        .into_iter()
+        .chain([ramp()])
+        .map(|report| SurveyRequest { report, first: 0 }.encode_context())
+        .collect()
 }
 
 /// Start each client projection with the same published gallery. A pristine
@@ -988,6 +1032,7 @@ pub fn traces() -> Value {
             pure_trace::<game_sim::mobpit::RoomTerrainFn>(terrain_args()),
             pure_trace::<TellPiecesFn>(tell_pieces_args()),
             pure_trace::<TellEarthFn>(tell_earth_args()),
+            pure_trace::<TellPoolsFn>(tell_pools_args()),
             pure_trace::<SurveyEarthFn>(survey_earth_args()),
             gallery_trace::<TunnelViewFn>(tunnel_args()),
             pure_trace::<game_sim::mobpit::FloorPatchFn>(floor_patch_args(|patch| patch.encode_context())),

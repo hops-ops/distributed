@@ -155,7 +155,12 @@ impl Blow {
 
     /// For how long its dust hangs in the air (s), as in dust.wgsl.
     fn lasts(&self) -> f32 {
-        (1.9 + 2.4 * self.size).min(6.)
+        let limit = match self.of {
+            Hit::Earth { .. } | Hit::Wall => 3.65,
+            Hit::Water => 2.35,
+            _ => 6.,
+        };
+        (1.9 + 2.4 * self.size).min(limit)
     }
 
     /// Colour of the dust and how thick it is, and colour of the bits and what

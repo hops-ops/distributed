@@ -453,7 +453,8 @@ export function createMobPitClient(options: MobPitClientOptions): MobPitClient {
 	// functions share one Wasm instance. WebGPU supplies its own step.
 	const prediction = options.predict === undefined ? pit.createMobpitPrediction() : undefined;
 	const ground = prediction && earthUpdates({
-		module: pit.PURES_WASM_URL, send: report => pures.loaded() && pures.tellEarth(report)
+		module: pit.PURES_WASM_URL, send: report => pures.loaded() && pures.tellEarth(report),
+		water: report => pures.loaded() && pures.tellPools(report)
 	});
 	const predict: pit.MobpitPrediction['predict'] = (state, input, dtMs) => {
 		if (!prediction || state.dead === true) return {};

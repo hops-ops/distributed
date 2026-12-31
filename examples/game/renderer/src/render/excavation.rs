@@ -1,13 +1,20 @@
 //! Recut the bed, shoreline, and the surfaces seated on them. Room
 //! identity, actors, broken walls, and the weather stay intact.
 use super::*;
-use game_sim::mobpit::earth::{DryCuts, Excavation};
+use game_sim::mobpit::earth::{DryCuts, Excavation, Pools};
 
 #[wasm_bindgen]
 impl PitRenderer {
     /// False while the streamed room is still waiting for its first mesh.
     #[wasm_bindgen(js_name = observeEarth)]
-    pub fn observe_earth(&self, seed: u32, x: i32, y: i32, cuts: &[u8]) -> Result<bool, String> {
+    pub fn observe_earth(
+        &self,
+        seed: u32,
+        x: i32,
+        y: i32,
+        cuts: &[u8],
+        pools: &[u8],
+    ) -> Result<bool, String> {
         let inner = &mut *self.inner.borrow_mut();
         let Some(room) = inner
             .rooms
@@ -17,7 +24,16 @@ impl PitRenderer {
             return Ok(false);
         };
         let next = Excavation::unpack(cuts).ok_or("Invalid soil runs")?;
+        let pools = Pools::unpack(pools).ok_or("Invalid pool levels")?;
         if next.same_floor(&room.cuts) {
+            if *room.dry.pools() != pools {
+                room.observe_pools(
+                    &mut inner.gpu,
+                    inner.environment.as_mut(),
+                    inner.grid.as_ref(),
+                    pools,
+                )?;
+            }
             room.cuts.ruts = next.ruts;
         } else {
             room.recut(
@@ -25,6 +41,7 @@ impl PitRenderer {
                 inner.environment.as_mut(),
                 inner.grid.as_ref(),
                 next,
+                pools,
             )?;
             // An otherwise stationary swing or warning can straddle an
             // edited room boundary. Resurvey on its next visible frame.
@@ -33,6 +50,27 @@ impl PitRenderer {
                 body.strike = Default::default();
             }
         }
+        Ok(true)
+    }
+
+    /// Only water elevations changed. Both render paths interpolate
+    /// them in the water shader on the next draw.
+    #[wasm_bindgen(js_name = observePools)]
+    pub fn observe_pools(&self, seed: u32, x: i32, y: i32, pools: &[u8]) -> Result<bool, String> {
+        let inner = &mut *self.inner.borrow_mut();
+        let Some(room) = inner
+            .rooms
+            .get_mut(&(x, y))
+            .filter(|r| r.context.seed == seed)
+        else {
+            return Ok(false);
+        };
+        room.observe_pools(
+            &mut inner.gpu,
+            inner.environment.as_mut(),
+            inner.grid.as_ref(),
+            Pools::unpack(pools).ok_or("Invalid pool levels")?,
+        )?;
         Ok(true)
     }
 
@@ -76,7 +114,8 @@ impl PitRenderer {
     }
 
     /// Transient effects are sent separately from the persistent edit so
-    /// crossing a room boundary never replays an explosion.
+    /// crossing a room boundary never replays an explosion. A zero-strength
+    /// query still classifies the hit for players who turn flashes off.
     #[wasm_bindgen(js_name = blast)]
     pub fn blast(
         &self,
@@ -86,24 +125,30 @@ impl PitRenderer {
         y: f32,
         z: f32,
         times: f32,
-    ) -> Result<(), String> {
+    ) -> Result<Option<f32>, String> {
         let inner = &mut *self.inner.borrow_mut();
         let Some(room) = inner.rooms.get(&(rx, ry)) else {
-            return Ok(());
+            return Ok(None);
         };
+        let overhead = |p| {
+            room.cuts
+                .roofs_at(&room.terrain.heights, p)
+                .filter(|r| z < r.top - 0.04)
+                .last()
+                .map(|r| r.base)
+        };
+        let ceiling = overhead([x, y]);
+        let level = room.stage_at_feet([x, y], z);
+        // The arms pass uses the same surface to place spray in place
+        // of a fireball. This also works on the unlit grid.
+        let spray = (level - z > 0.035 && ceiling.is_none_or(|lid| level < lid)).then_some(level);
         let Some(env) = inner.environment.as_mut() else {
-            return Ok(());
+            return Ok(spray);
         };
-        if inner.clock.reduced {
-            return Ok(());
+        if inner.clock.reduced || times <= 0. {
+            return Ok(spray);
         }
-        let ceiling = room
-            .cuts
-            .roof_at(&room.terrain.heights, [x, y])
-            .filter(|r| z < r.top - 0.04)
-            .map(|r| r.base);
-        let level = room.stage([x, y]);
-        let submerged = ceiling.is_none() && level - z > 0.035;
+        let submerged = spray.is_some();
         let (height, size, of) = if submerged {
             let strength = (4.2 * times - (level - z) * 0.7).clamp(1., 4. * times);
             env.water.impact(&room.context, x, y, z, level, strength);
@@ -120,9 +165,9 @@ impl PitRenderer {
             let size = if ceiling.is_some() { 1.48 } else { 2.18 };
             (z, size * times.sqrt(), of)
         };
-        let below = |h: f32| ceiling.map_or(h, |lid| h.min(lid - 0.12));
+        let below = |h: f32, lid: Option<f32>| lid.map_or(h, |cap| h.min(cap - 0.12));
         let mut blows = vec![ruin::Blow {
-            at: [x, y, below(height + 0.1)],
+            at: [x, y, below(height + 0.1, ceiling)],
             size,
             normal: [0., 0., 1.],
             of,
@@ -148,20 +193,31 @@ impl PitRenderer {
                 sample_height(&room.terrain, x + c * radius, y + s * radius)
                     .clamp(z - 0.18, z + 0.55)
             };
+            let (px, py) = (x + c * radius, y + s * radius);
+            let lid = overhead([px, py]);
+            let of = if matches!(of, ruin::Hit::Earth { .. }) {
+                ruin::Hit::Earth { ceiling: lid }
+            } else {
+                of
+            };
             blows.push(ruin::Blow {
-                at: [x + c * radius, y + s * radius, below(height)],
+                at: [px, py, below(height, lid)],
                 size: size * (0.44 + 0.25 * roll(2)),
                 normal: [c * 0.8, s * 0.8, 0.6],
                 of,
                 blade: false,
-                after: 0.018 + radius * 0.023,
+                after: 0.052 + radius * 0.045 + 0.078 * roll(2),
                 weight: 0.,
             });
         }
         env.dust
             .raise(&mut inner.gpu, room.root, &blows, env.time, |a, b| {
-                sample_height(&room.terrain, a, b)
-            })
+                room.cuts
+                    .roofs_at(&room.terrain.heights, [a, b])
+                    .find(|roof| roof.top <= z + 0.04)
+                    .map_or_else(|| sample_height(&room.terrain, a, b), |roof| roof.top)
+            })?;
+        Ok(spray)
     }
 }
 
@@ -319,18 +375,98 @@ impl RoomChunk {
             .level(p, self.living.field.at(game_sim::mobpit::living::uv(p)))
     }
 
-    fn recut(
+    /// Water contact at this elevation, excluding a pool above a solid roof.
+    pub(super) fn stage_at_feet(&self, p: [f32; 2], feet: f32) -> f32 {
+        self.dry.level_at_feet(
+            p,
+            feet,
+            self.living.field.at(game_sim::mobpit::living::uv(p)),
+        )
+    }
+
+    fn observe_pools(
         &mut self,
         gpu: &mut GpuApp,
         env: Option<&mut Environment>,
         grid: Option<&water::Grid>,
+        pools: Pools,
+    ) -> Result<(), String> {
+        // Rebuild the clipped sheet when a spill recruits new posts or
+        // changes the supporting deck. Ordinary ripples keep the buffer.
+        let new_posts = !self.dry.pools().same_footprint(&pools);
+        let new_bed = self.dry.set_pools(pools);
+        if new_posts || new_bed {
+            self.refresh_water(gpu, env, grid)?;
+        }
+        Ok(())
+    }
+
+    fn refresh_water(
+        &mut self,
+        gpu: &mut GpuApp,
+        env: Option<&mut Environment>,
+        grid: Option<&water::Grid>,
+    ) -> Result<(), String> {
+        let moving = !self.dry.pools().is_empty();
+        if let Some(env) = env {
+            let bed = self.dry.water_bed(&self.terrain);
+            env.water.shore.recut(&self.context, &bed);
+            if let Some(cascade) = &mut self.waterfall {
+                cascade.recut();
+            }
+            if let Some(sheet) = &mut self.surface {
+                let updated = crate::hydrology::build_with_shore(&self.context, &bed, moving);
+                if *sheet != updated {
+                    *sheet = updated;
+                    env.water.invalidate_surface();
+                }
+            }
+        } else if let Some(grid) = grid {
+            if let Some(old) = self.basin.take() {
+                self.static_surfaces.retain(|s| s.node != old);
+                gpu.dispose(old).map_err(|e| e.to_string())?;
+            }
+            let sheet = crate::hydrology::build_surface(
+                &self.context,
+                &self.dry.water_bed(&self.terrain),
+                moving,
+            );
+            if !sheet.indices.is_empty() {
+                let geometry = Arc::new(clipped_mesh(sheet.positions, sheet.uvs, sheet.indices)?);
+                let handle = gpu
+                    .spawn_with_material(
+                        self.root,
+                        Arc::clone(&geometry),
+                        Arc::clone(&grid.surface),
+                        Default::default(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
+                node.render_order = -2;
+                node.name = "Basin".into();
+                node.frustum_culled = false;
+                self.static_surfaces
+                    .push(clip::Surface::sheet(handle, &geometry, Vector3::ZERO));
+                self.basin = Some(handle);
+            }
+        }
+        Ok(())
+    }
+
+    fn recut(
+        &mut self,
+        gpu: &mut GpuApp,
+        mut env: Option<&mut Environment>,
+        grid: Option<&water::Grid>,
         cuts: Excavation,
+        pools: Pools,
     ) -> Result<(), String> {
         let Some(node) = self.floor else {
             return Ok(());
         };
         let base = self.original.get_or_insert_with(|| self.terrain.clone());
         self.dry = DryCuts::survey(&cuts, &base.heights);
+        self.dry.set_pools(pools);
         // Beaches can have driftwood spanning several posts. Only a
         // change to those banks needs the full coastal placement pass.
         if let Some(coast) = &self.coast {
@@ -350,20 +486,9 @@ impl RoomChunk {
         // Both the floor and the grid water sheet change bounds and can
         // change index counts. Never trim the new basin with a retired node.
         self.static_surfaces.clear();
+        self.refresh_water(gpu, env.as_deref_mut(), grid)?;
         if let Some(env) = env {
             water::set_ground_phase(&mut floor, &self.context)?;
-            let bed = self.dry.water_bed(&self.terrain);
-            env.water.shore.recut(&self.context, &bed);
-            if let Some(cascade) = &mut self.waterfall {
-                cascade.recut();
-            }
-            if let Some(sheet) = &mut self.surface {
-                let updated = crate::hydrology::build_with_shore(&self.context, &bed);
-                if *sheet != updated {
-                    *sheet = updated;
-                    env.water.invalidate_surface();
-                }
-            }
             self.refresh_supports(gpu, env)?;
             // City asphalt is a single slab. Split it around disturbed cells
             // on the next budgeted masonry update, retaining loose fragments.
@@ -375,30 +500,6 @@ impl RoomChunk {
             }
             if self.cover.is_some() {
                 self.clip_roots(gpu, &env.cover)?;
-            }
-        } else if let Some(grid) = grid {
-            if let Some(old) = self.basin.take() {
-                gpu.dispose(old).map_err(|e| e.to_string())?;
-            }
-            let sheet =
-                crate::hydrology::build_surface(&self.context, &self.dry.water_bed(&self.terrain));
-            if !sheet.indices.is_empty() {
-                let geometry = Arc::new(clipped_mesh(sheet.positions, sheet.uvs, sheet.indices)?);
-                let handle = gpu
-                    .spawn_with_material(
-                        self.root,
-                        Arc::clone(&geometry),
-                        Arc::clone(&grid.surface),
-                        Default::default(),
-                    )
-                    .map_err(|e| e.to_string())?;
-                let node = gpu.scene_mut().get_mut(handle).map_err(|e| e.to_string())?;
-                node.render_order = -2;
-                node.name = "Basin".into();
-                node.frustum_culled = false;
-                self.static_surfaces
-                    .push(clip::Surface::sheet(handle, &geometry, Vector3::ZERO));
-                self.basin = Some(handle);
             }
         }
         self.static_surfaces.push(clip::Surface::new(node, &floor));

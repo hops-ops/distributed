@@ -96,6 +96,7 @@ import { FallbackWater, type WaterWalkerSample } from './fallback-water.ts';
 import { FallbackGround, tunnelCamera } from './fallback-earth.ts';
 import { exposedRock } from './fallback-rock.ts';
 import { blastDebris } from './fallback-burst.ts';
+import { BURST, SMOKE } from './arms/thrown.ts';
 import type { EarthView } from './earth.ts';
 import type { FallbackHabitat, HabitatDressing } from './fallback-habitats.ts';
 import { habitatHeading, habitatShortcut, nextSolarHour } from './habitat-heading.ts';
@@ -550,15 +551,32 @@ scene.onDisposeObservable.addOnce(() => {
 const rock = exposedRock(scene);
 const burst = blastDebris(scene);
 const setTunnelFocus = tunnelCamera(stage.camera, pit.pures.tunnelView, clearTunnelSight);
-panels.setSurvey(() => JSON.stringify([...chunks.values()].flatMap(c => c.ground?.cuts ? [c.ground.chart()] : [])));
+panels.setSurvey(() => JSON.stringify([...chunks.values()].flatMap(c => c.ground?.altered ? [c.ground.chart()] : [])));
 let earthRevision = 0;
 const earthView: EarthView = {
-	observeEarth(seed, x, y, cuts) {
+	observePools(seed, x, y, pools) {
+		const chunk = chunks.get(roomZone(x, y));
+		if (!chunk?.ground || chunk.seed !== seed) return false;
+		chunk.ground.wet(pools, cuts => pit.pures.surveyEarth({ report: { seed, x, y, cuts }, first: 0 }).shelves);
+		return true;
+	},
+	observeEarth(seed, x, y, cuts, pools) {
 		const id = roomZone(x, y);
 		const chunk = chunks.get(id);
 		if (!chunk?.ground || chunk.seed !== seed || !pit.pures.loaded()) return false;
-		if (!cuts.length && !chunk.ground.cuts) return true;
-		if (chunk.ground.recut(cuts, pit.pures.surveyEarth({ seed, x, y, cuts }))) {
+		if (!cuts.length && !chunk.ground.cuts) {
+			chunk.ground.wet(pools);
+			return true;
+		}
+		const report = { seed, x, y, cuts };
+		const initial = pit.pures.surveyEarth({ report, first: 0 });
+		const survey = { ...initial, roofs: [...initial.roofs] };
+		for (let first = survey.next; first; ) {
+			const page = pit.pures.surveyEarth({ report, first });
+			survey.roofs.push(...page.roofs);
+			first = page.next;
+		}
+		if (chunk.ground.recut(cuts, survey, pools)) {
 			earthRevision++;
 			terrains.set(id, chunk.ground.bed);
 			for (const refresh of chunk.gates) refresh();
@@ -586,6 +604,13 @@ const earthView: EarthView = {
 pit.on('blast', ({ x, y, z, size }, zone) => {
 	const room = parseRoom(zone);
 	if (room) pit.earth?.blast(earthView, room[0], room[1], x, y, z, size);
+});
+// The fallback has no interpolated grenade tracks. Use the authoritative
+// burst once, then let the normal draw queue apply the crater before flying debris.
+pit.on('thrown', ({ what, kind, x, y, z }, zone) => {
+	if (what !== BURST || kind === SMOKE) return;
+	const room = parseRoom(zone);
+	if (room) pit.earth?.blast(earthView, room[0], room[1], x, y, z, 1);
 });
 const preparation = prepareRooms(ROOM_VIEW);
 scene.onDisposeObservable.addOnce(preparation.dispose);
@@ -1633,9 +1658,10 @@ stage.onFrame((now, dtMs) => {
 			visual.body.position.copyFrom(at(x, y, 0.9 + z));
 			if (mine && visible && !dead) {
 				const room = parseRoom(entity.zoneId);
-				const ground = chunks.get(entity.zoneId)?.ground?.waterBed(x, y, z) ?? NaN;
-				if (room !== undefined && Number.isFinite(ground)) {
-					walkerSample = { room, x, y, depth: PIT_WORLD.waterLevel - ground, lift: Math.max(0, z - ground) };
+				const patch = chunks.get(entity.zoneId)?.ground;
+				const ground = patch?.waterBed(x, y, z) ?? NaN;
+				if (room !== undefined && patch && Number.isFinite(ground)) {
+					walkerSample = { room, x, y, depth: patch.waterLevel(x, y, z) - ground, lift: Math.max(0, z - ground) };
 				}
 			}
 			visual.body.material = dead ? mats.dead : mine ? mats.me : mats.other;

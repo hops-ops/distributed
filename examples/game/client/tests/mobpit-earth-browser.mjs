@@ -2,13 +2,68 @@
  * transient effect, persistent replica and both Wasm prediction surfaces. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BUTTON } from '../src/generated/mobpit/index.ts';
+import { BUTTON, PIT_WORLD } from '../src/generated/mobpit/index.ts';
 import { alignWithDoorway, compactAdapter, openPit, startBrowserPit } from './helpers/webgpu-browser.mjs';
 
 const road = 'pit.4.0';
 const software = process.env.MOBPIT_WEBGPU_SWIFTSHADER === '1';
 const pageOptions = { viewport: { width: 640, height: 360 }, deviceScaleFactor: software ? 0.25 : 1 };
 const timeout = software ? 240_000 : 150_000;
+
+test('an unedited pond is visible before a spill and returns after the local water drains', { timeout }, async () => {
+	const h = await startBrowserPit();
+	try {
+		const page = await h.browser.newPage(pageOptions);
+		await page.route(h.url + '/', route => route.fulfill({
+			contentType: 'text/html',
+			body: '<style>*{margin:0}</style><canvas style="width:100vw;height:100vh"></canvas>'
+		}));
+		await page.goto(h.url);
+		const fraction = await page.evaluate(async seed => {
+			const glue = await import('/mobpit-renderer/mobpit_renderer.js');
+			await glue.default();
+			const canvas = document.querySelector('canvas');
+			const r = await glue.PitRenderer.mount(canvas, true, undefined, false, undefined, () => true);
+			r.spareShaders();
+			r.setCamera(1.65, 0.62, 7.7);
+			r.setFocus(seed, 0, 0);
+			r.setFollow(11.2, -0.26, -16.5, 2000);
+			r.setDaylight(14.8, 0.48, 0, true);
+			r.setReducedMotion(true);
+			r.setWeather(0);
+			// The pond beside the south wall in the origin room. A dry
+			// survey lowers only the water surface. Leave the bed intact.
+			const side = Math.sqrt(glue.terrainSamples(seed, 0, 0).length);
+			const middle = (side - 1) / 2;
+			const dry = [];
+			for (let y = -40; y <= -22; y++) {
+				const start = (y + middle) * side + middle + 10;
+				dry.push(start & 255, start >> 8, 27);
+				for (let i = 0; i < 27; i++) dry.push(0, 128);
+			}
+			const queue = canvas.getContext('webgpu').getConfiguration().device.queue;
+			const frame = async ms => { r.render(ms); await queue.onSubmittedWorkDone(); };
+			for (let i = 0; i < 9; i++) await frame(64);
+			const capture = async levels => {
+				if (!r.observePools(seed, 0, 0, new Uint8Array(levels))) throw Error('room missing');
+				await frame(0);
+				return r.readback();
+			};
+			const wet = await capture([]);
+			const bed = await capture(dry);
+			const restored = await capture([]);
+			// Only count channels that return to their starting values.
+			let different = 0;
+			for (let i = 8; i < wet.length; i++) {
+				if (Math.abs(wet[i] - restored[i]) <= 3 && Math.abs(wet[i] - bed[i]) > 10) different++;
+			}
+			return different / (wet.length - 8);
+		}, PIT_WORLD.defaultSeed);
+		assert.ok(fraction > 0.015, `no visible change when draining the pond (${fraction})`);
+	} finally {
+		await h.stop();
+	}
+});
 
 async function join(h, name, { late, compact } = {}) {
 	// On SwiftShader a running world can starve a second context's shader

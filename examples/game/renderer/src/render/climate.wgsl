@@ -36,6 +36,8 @@ struct Climate {
     // Where a laser burnt something: XYZ, and one more than how long ago (s), the
     // latest one first, 0 after the last.
     burns: array<vec4<f32>,24>,
+    // Local flash position and strength, then radius, roof, seat and age.
+    impact: array<vec4<f32>,2>,
     // The caves nearest to the hero: middle XZ and whether there is one, then
     // the height, slopes and bend of the ledge (mobpit::cavern::Cave::plane).
     caves: array<vec4<f32>,8>,
@@ -79,6 +81,23 @@ struct Climate {
     shades: array<vec4<u32>,512>,
 };
 @group(1) @binding(0) var<uniform> climate: Climate;
+
+// The pressure front lifts dust along the ground. The brighter, shorter
+// pulse lights the faces looking into the fireball. Stop at the soffit.
+fn impact_light(c:vec3f,p:vec3f,n:vec3f,view:mat4x4f)->vec3f {
+    let flash=climate.impact[0];
+    if flash.w<=0. {return c;}
+    let limits=climate.impact[1];
+    let d=(flash.xyz-p)/limits.x;
+    let r2=dot(d,d);
+    if r2>=16. || p.y>limits.y+.02 {return c;}
+    let face=max(0.,dot(n,(view*vec4f(d,0.)).xyz)*inverseSqrt(r2+.012));
+    let front=length(d.xz)-2.8*(1.-exp(-9.*limits.w));
+    let lip=exp(-42.*front*front-2.1*abs(p.y-limits.z));
+    let glow=(.43+2.75*face)/(1.+1.38*r2)+.92*lip;
+    let intensity=flash.w*glow*(1.-smoothstep(6.,16.,r2));
+    return c+(c+.14)*vec3f(2.42,1.08,.32)*intensity;
+}
 
 fn shade_of_clouds(k:u32)->f32 {
     return f32((climate.shades[k/16u][k/4u%4u]>>(8u*(k%4u)))&255u)/255.;

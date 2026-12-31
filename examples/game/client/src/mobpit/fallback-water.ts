@@ -4,10 +4,11 @@ import { Mesh } from '@babylonjs/core/Meshes/mesh.js';
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData.js';
 import type { Scene } from '@babylonjs/core/scene.js';
 import type { FallbackHabitat } from './fallback-habitats.ts';
+import type { PoolLevels } from './pools.ts';
 import { panorama } from './fallback-panorama.ts';
 
 /** The collision floor triangles are already cropped to the owning room and omit holes. */
-export type TerrainSurface = { positions: readonly number[]; indices: readonly number[]; uvs: readonly number[] };
+export type TerrainSurface = { positions: readonly number[]; indices: readonly number[]; uvs: readonly number[]; post?(i: number): number };
 type Room = readonly [number, number];
 
 const PHASE_ROOMS = 32;
@@ -27,6 +28,7 @@ export type WaterWalkerSample = {
 	lift: number;
 };
 type TimedSample = WaterWalkerSample & { time: number };
+type PoolVertices = Map<number, { post?: number; adjacent: Set<number> }>;
 type Contact = { x: number; y: number; born: number; strength: number; vx: number; vy: number; radius: number };
 
 /** Presentation-only analogue of the native water Walker. The player keeps
@@ -84,7 +86,9 @@ export class WaterWalker {
 
 /** Clip each authoritative terrain triangle against the physical water table.
  * Shore intersections lie on the exact same edges as the rendered ground. */
-export function waterGeometry(surface: TerrainSurface, room: Room, level: number, half: number) {
+export function waterGeometry(surface: TerrainSurface, room: Room, level: number, half: number, pools?: PoolLevels) {
+	const controls: PoolVertices = new Map();
+	const active = (i: number) => pools?.has(surface.post?.(i) ?? i);
 	const positions: number[] = [];
 	const indices: number[] = [];
 	const uvs: number[] = [];
@@ -102,7 +106,7 @@ export function waterGeometry(surface: TerrainSurface, room: Room, level: number
 	};
 	const wet = (i: number, d: number) => {
 		if (owned[i]! >= 0) return owned[i]!;
-		const index = point(surface.positions[3 * i]!, surface.positions[3 * i + 2]!, Math.max(0, d));
+		const index = point(surface.positions[3 * i]!, surface.positions[3 * i + 2]!, d);
 		owned[i] = index;
 		return index;
 	};
@@ -125,6 +129,25 @@ export function waterGeometry(surface: TerrainSurface, room: Room, level: number
 	for (let i = 0; i < surface.indices.length; i += 3) {
 		const triangle = [surface.indices[i]!, surface.indices[i + 1]!, surface.indices[i + 2]!];
 		const d = triangle.map(depth);
+		// Retain the whole triangle for a moving shoreline. The shader
+		// clips it against the local bed without another mesh upload.
+		if (pools?.size && triangle.some(active)) {
+			const vertices = triangle.map((v, j) => wet(v, d[j]!));
+			indices.push(...vertices);
+			// Extend the surface into the high bank. Leaving that vertex
+			// at datum would pull a deep pool up the side of the crater.
+			for (const [j, v] of triangle.entries()) {
+				if (!active(v) && d[j]! > 0) continue;
+				const vertex = vertices[j]!;
+				const control = controls.get(vertex) ?? { adjacent: new Set<number>() };
+				if (active(v)) control.post = surface.post?.(v) ?? v;
+				for (const n of triangle) {
+					if (n !== v && active(n)) control.adjacent.add(surface.post?.(n) ?? n);
+				}
+				controls.set(vertex, control);
+			}
+			continue;
+		}
 		if (d.every((v) => v <= 0)) continue;
 		const polygon: number[] = [];
 		const add = (index: number) => { if (polygon[polygon.length - 1] !== index) polygon.push(index); };
@@ -138,7 +161,7 @@ export function waterGeometry(surface: TerrainSurface, room: Room, level: number
 			indices.push(polygon[0]!, polygon[n]!, polygon[n + 1]!);
 		}
 	}
-	return { positions, indices, uvs, colors };
+	return { positions, indices, uvs, colors, controls };
 }
 
 const vertex = /* glsl */ `
@@ -148,14 +171,20 @@ attribute vec2 uv;
 attribute vec4 color;
 uniform mat4 world;
 uniform mat4 worldViewProjection;
+uniform float flowTime;
 varying vec2 roomUV;
 varying vec3 worldPoint;
 varying float depth;
+varying float rush;
 void main(void) {
-	worldPoint = (world * vec4(position, 1.0)).xyz;
+	float age = flowTime - color.a;
+	float offset = mix(color.g, color.b, clamp(age * 10.0, 0.0, 1.0));
+	rush = smoothstep(0.003, 0.065, abs(color.g - color.b)) * (1.0 - smoothstep(0.1, 0.5, age));
+	vec3 p = position + vec3(0.0, offset, 0.0);
+	worldPoint = (world * vec4(p, 1.0)).xyz;
 	roomUV = uv;
-	depth = color.r;
-	gl_Position = worldViewProjection * vec4(position, 1.0);
+	depth = color.r + offset;
+	gl_Position = worldViewProjection * vec4(p, 1.0);
 }`;
 
 const fragment = /* glsl */ `
@@ -163,6 +192,7 @@ precision highp float;
 varying vec2 roomUV;
 varying vec3 worldPoint;
 varying float depth;
+varying float rush;
 uniform float seconds;
 uniform float wind;
 uniform float rain;
@@ -221,6 +251,16 @@ void main(void) {
 	froth = swell.w + waves.w + shortSea.w * detail + capillary.w * fine * 0.37;
 #endif
 	float wetFade = smoothstep(0.0, 0.06, depth) * detail;
+	// Same sheared spill front as inlet() in the WebGPU water material.
+	float spill = 0.;
+	if (rush * wetFade > 0.) {
+		vec2 curl = sin(vec2(dot(site, vec2(31., -11.)) + 1.6*t, dot(site, vec2(8., 19.)) - 1.3*t));
+		vec2 wave = vec2(dot(site, vec2(72., 39.)) - 7.*t, dot(site, vec2(-35., 94.)) + 4.*t);
+		vec2 movement = sin(wave + 2.36*curl + 1.18*curl.yx);
+		float seam = abs(movement.x + .72*movement.y + .42*curl.y);
+		spill = (1.-smoothstep(.04, .58, seam)) * (.44 + .27*curl.x + .23*movement.y);
+		slope += rush * wetFade * .095 * movement;
+	}
 	float wakeFoam = 0.0;
 	float wakeHeight = 0.0;
 	if (contactCount > 0 && detail > 0.0) {
@@ -296,7 +336,8 @@ void main(void) {
 	float lace = 0.45 + 0.55 * smoothstep(-0.2, 0.7, sin(a * 1.5 + sin(b)) + 0.32 * cos(c));
 	float bankOffset = (depth - 0.025 - 0.008 * sin(a + t)) / 0.014;
 	float bank = exp(-bankOffset * bankOffset);
-	float foam = min(1.0, bank * lace + froth * (0.28 + 0.42 * lace)) * smoothstep(0.0, 0.008, depth);
+	float churn = rush * wetFade * 0.73 * lace * spill;
+	float foam = min(1.0, bank * lace + froth * (0.28 + 0.42 * lace) + churn) * smoothstep(0.0, 0.008, depth);
 	color = mix(color, vec3(0.73, 0.89, 0.84), foam * 0.64);
 	color *= 1.0 + clamp(wakeHeight * 0.17 * wetFade, -0.22, 0.28);
 	color = mix(color, vec3(0.76, 0.93, 0.89), clamp(wakeFoam * wetFade * 0.30, 0.0, 0.62));
@@ -321,6 +362,8 @@ export class FallbackWater {
 	private readonly contactUniform = new Array<number>(MAX_CONTACTS * 4).fill(0);
 	private readonly momentumUniform = new Array<number>(MAX_CONTACTS * 4).fill(0);
 	private seconds = 0;
+	private elapsed = 0;
+	private readonly uploads = new WeakMap<Mesh, { controls: PoolVertices; colors: Float32Array }>();
 	private wind = 0.2;
 	private rain = 0;
 	private skyBound = false;
@@ -330,7 +373,7 @@ export class FallbackWater {
 		this.half = half;
 		this.material = new ShaderMaterial('pit-water', scene, { vertexSource: vertex, fragmentSource: fragment }, {
 			attributes: ['position', 'uv', 'color'],
-			uniforms: ['world', 'worldViewProjection', 'seconds', 'wind', 'rain', 'daylight', 'eye', 'horizon', 'fogNear', 'fogFar', 'roomSize', 'contactCount', 'contacts', 'momentum'],
+			uniforms: ['world', 'worldViewProjection', 'flowTime', 'seconds', 'wind', 'rain', 'daylight', 'eye', 'horizon', 'fogNear', 'fogFar', 'roomSize', 'contactCount', 'contacts', 'momentum'],
 			needAlphaBlending: true
 		});
 		this.material.backFaceCulling = false;
@@ -348,8 +391,8 @@ export class FallbackWater {
 		this.material.setFloat('fogNear', scene.fogStart);
 		this.material.setFloat('fogFar', scene.fogEnd);
 	}
-	mesh(name: string, surface: TerrainSurface, room: Room): Mesh | undefined {
-		const geometry = waterGeometry(surface, room, this.level, this.half);
+	mesh(name: string, surface: TerrainSurface, room: Room, pools?: PoolLevels): Mesh | undefined {
+		const geometry = waterGeometry(surface, room, this.level, this.half, pools);
 		if (geometry.indices.length === 0) return undefined;
 		const data = new VertexData();
 		data.positions = geometry.positions;
@@ -358,12 +401,45 @@ export class FallbackWater {
 		data.colors = geometry.colors;
 		const mesh = new Mesh(name, this.scene);
 		data.applyToMesh(mesh);
+		if (pools && geometry.controls.size) {
+			const colors = Float32Array.from(geometry.colors);
+			mesh.setVerticesData('color', colors, true);
+			// Displacement is in the vertex shader, potentially metres
+			// below the original bounding box when the player is diving.
+			mesh.alwaysSelectAsActiveMesh = true;
+			this.uploads.set(mesh, { controls: geometry.controls, colors });
+			this.fill(mesh, pools, true);
+		}
 		mesh.material = this.material;
 		mesh.isPickable = false;
 		// Combat markers and attack warnings are drawn over the water.
 		mesh.alphaIndex = -10;
 		return mesh;
 	}
+	fill(mesh: Mesh, pools: PoolLevels, first = false) {
+		const data = this.uploads.get(mesh);
+		if (!data) return;
+		const { colors, controls } = data;
+		for (const [vertex, { post, adjacent }] of controls) {
+			const i = 4 * vertex;
+			let h = post === undefined ? undefined : pools.get(post);
+			if (h == null) {
+				// Reach the slope at the neighbouring wet head. A low
+				// dry post cannot emit a sheet ahead of the advancing front.
+				h = post === undefined ? this.level : this.level - colors[i]! - 0.012;
+				for (const n of adjacent) {
+					const head = pools.get(n);
+					if (head != null) h = Math.min(h, head);
+				}
+			}
+			const next = h - this.level;
+			colors[i + 1] = first ? next : colors[i + 2]!;
+			colors[i + 2] = next;
+			colors[i + 3] = this.elapsed;
+		}
+		mesh.updateVerticesData('color', colors);
+	}
+
 	/** Real monotonic time keeps contact age independent of weather and frame rate. */
 	observePlayer(sample: WaterWalkerSample | undefined, now: number, reducedMotion: boolean): void {
 		const time = now / 1000;
@@ -394,6 +470,8 @@ export class FallbackWater {
 		const k = 1 - Math.exp(-dt * 1.8);
 		this.rain += (([1, 0.63, 0.07, 0, 0, 0, 0, 0.25, 0][weather] ?? 0) - this.rain) * k;
 		this.wind += ((0.22 + 0.65 * this.rain) - this.wind) * k;
+		this.elapsed += dt;
+		this.material.setFloat('flowTime', this.elapsed);
 		const motion = reducedMotion ? 0 : dt;
 		this.seconds = (this.seconds + motion * (0.65 + 0.5 * this.wind)) % (40 * Math.PI);
 		if (seed !== undefined && habitats) {

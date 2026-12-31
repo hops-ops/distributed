@@ -98,12 +98,19 @@ pub(crate) fn roof_cover(roofs: &[game_sim::mobpit::earth::Roof]) -> Vec<f32> {
     }
     let side = (2. * HALF / C) as usize + 1;
     let mut cover = vec![0.; side * side];
+    let mut previous = None;
     for r in roofs {
-        let [i, j] = r.corner.map(|v| ((v + HALF) / C).round() as usize);
-        for y in j.saturating_sub(3)..=(j + 4).min(side - 1) {
-            for x in i.saturating_sub(3)..=(i + 4).min(side - 1) {
+        // Count a covered cell once, regardless of how many decks it has.
+        if previous == Some(r.post) {
+            continue;
+        }
+        previous = Some(r.post);
+        let [i, j] = r.corner.map(|v| ((v + HALF) / C).round() as isize);
+        for y in (j - 3).max(0)..=(j + 4).min(side as isize - 1) {
+            for x in (i - 3).max(0)..=(i + 4).min(side as isize - 1) {
                 let d2 = (x as f32 - i as f32 - 0.5).powi(2) + (y as f32 - j as f32 - 0.5).powi(2);
-                cover[x + y * side] += (-0.32 * d2).exp() * (0.32 / std::f32::consts::PI);
+                cover[x as usize + y as usize * side] +=
+                    (-0.32 * d2).exp() * (0.32 / std::f32::consts::PI);
             }
         }
     }
@@ -111,7 +118,7 @@ pub(crate) fn roof_cover(roofs: &[game_sim::mobpit::earth::Roof]) -> Vec<f32> {
 }
 
 impl TerrainMesh {
-    /// Expose only the outside of a single supported interval per cell.
+    /// Expose only the outside of supported intervals in each cell.
     /// Adjacent cells can differ at either end, including a step on the
     /// ceiling alone. Never submit the two hidden faces between them.
     pub(crate) fn append_roofs(
@@ -121,10 +128,25 @@ impl TerrainMesh {
         use game_sim::mobpit::TERRAIN_CELL as C;
         use std::collections::BTreeMap;
         let index = |[x, y]: [f32; 2]| [x, y].map(|v| ((v + HALF) / C).round() as i32);
-        let lookup: BTreeMap<_, _> = roofs.iter().map(|r| (index(r.corner), r)).collect();
+        let mut lookup = BTreeMap::new();
+        for r in roofs {
+            lookup
+                .entry(index(r.corner))
+                .or_insert_with(Vec::new)
+                .push(r);
+        }
         let width = (HALF * 2. / C) as usize + 1;
         let mut extra = Vec::new();
-        for (&[u, v], r) in &lookup {
+        for r in roofs {
+            let [u, v] = index(r.corner);
+            // Retain the neighbour's two-metre apron for occlusion only.
+            // Its mesh owns the geometry beyond the shared line.
+            if [u, v]
+                .into_iter()
+                .any(|i| !(0..width as i32 - 1).contains(&i))
+            {
+                continue;
+            }
             let [x, z] = r.corner;
             let (l, h) = (r.base, r.top);
             let mut face = |normal: [f32; 3], corners: [[f32; 3]; 4], sheltered: bool| {
@@ -172,12 +194,17 @@ impl TerrainMesh {
                         );
                     }
                 };
-                if let Some(other) = lookup.get(&[u + du, v + dv]) {
-                    edge(l, h.min(other.base), other.base < h);
-                    edge(l.max(other.top), h, false);
-                } else {
-                    edge(l, h, false);
+                let mut ceiling = h;
+                if let Some(others) = lookup.get(&[u + du, v + dv]) {
+                    for other in others {
+                        if other.base >= ceiling || other.top <= l {
+                            continue;
+                        }
+                        edge(l.max(other.top), ceiling, ceiling < h);
+                        ceiling = ceiling.min(other.base);
+                    }
                 }
+                edge(l, ceiling, ceiling < h);
             }
         }
         extra
@@ -238,6 +265,47 @@ mod tests {
             }
         }
         assert_eq!(inside, 2);
+    }
+
+    #[test]
+    fn the_neighbouring_room_occludes_each_storey_without_sealing_the_tunnel() {
+        use game_sim::mobpit::earth::Roof;
+        let mut mesh = visible_terrain(&terrain(&PitRoomContext {
+            seed: 9,
+            x: 4,
+            y: 0,
+        }));
+        let start = mesh.positions.len();
+        let bank = Roof {
+            post: 44 * 89 + 83,
+            corner: [HALF - 0.5, 0.],
+            top: 0.,
+            base: -7.,
+            depth: 0.,
+        };
+        let deck = |top, base| Roof {
+            post: bank.post + 1,
+            corner: [HALF, 0.],
+            top,
+            base,
+            depth: -top,
+        };
+        let high = deck(0., -0.5);
+        let stack = [bank, high, deck(-2.5, -3.), deck(-5.5, -6.)];
+        assert_eq!(roof_cover(&stack), roof_cover(&[bank, high]));
+        let extra = mesh.append_roofs(&stack);
+        // The three intervals belong to the other room. Its faces are
+        // absent here, and it can occlude only rock, never open space.
+        let mut openings = Vec::new();
+        for (i, face) in mesh.positions[start..].chunks_exact(12).enumerate() {
+            assert!(face.chunks_exact(3).all(|v| v[0] <= HALF));
+            if face.chunks_exact(3).all(|v| v[0] == HALF) {
+                assert_eq!(mesh.normals[start + i * 12], 1.);
+                assert!(extra[4 * i..4 * i + 4].iter().all(|v| v.sheltered));
+                openings.push((face[1], face[7]));
+            }
+        }
+        assert_eq!(openings, [(-2.5, -0.5), (-5.5, -3.), (-7., -6.)]);
     }
 
     #[test]

@@ -23,8 +23,15 @@ fn fx_life(id:f32,hot:bool)->f32{
     return max(.001,mix(range.x,range.y,fx_hash(vec3f(id,u.custom[0].z,3.7))));
 }
 
+// Stay slightly clear of the solid ceiling so a camera inside the
+// volume can see its clipped cap through the opaque depth test.
+fn fx_roof()->f32 {return u.custom[6].x-u.custom[6].y-.01;}
+
 fn deform(p:vec3f,n:vec3f,uv:vec2f)->vec3f{
     let fx=u.custom[0];
+    if fx.x==2. && u.custom[6].x>0. {
+        return vec3f(p.x,min(p.y,fx_roof()/max(.001,length(u.model[1].xyz))),p.z);
+    }
     if fx.x!=6. {return p;}
     let counts=u.custom[1];
     let cold=u.custom[2];
@@ -43,13 +50,14 @@ fn deform(p:vec3f,n:vec3f,uv:vec2f)->vec3f{
     let up=vec3f(u.model[0].y,u.model[1].y,u.model[2].y);
     let accel=up*select(fx.w,-9.8,hot);
     let center=dir*rate*t+.5*accel*t*t;
+    if u.custom[6].x>0. && center.y>u.custom[6].x {return vec3f(0.);}
     let tangent=dir*rate+accel*t;
     let forward=tangent/max(.0001,length(tangent));
     let normal=cross(forward,side);
     if hot {
         // A short incandescent wake trails the tip along its actual arc.
-        let width=.008+.00078*rate;
-        let tail=min(.031,t)*(1.-uv.y);
+        let width=.008+.00108*rate;
+        let tail=min(.037,t)*(1.-uv.y);
         return center-tangent*tail+(p.x*side+p.z*normal)*width;
     }
     let seed=fx_hash(phase.zxy);
@@ -70,16 +78,42 @@ fn fx_volume(s:VertexOut,cloud:bool)->vec4f{
     let eye=(u.camera.xyz-origin)/max(.001,size);
     let ray=normalize(s.position-u.camera.xyz);
     let p=(s.position-origin)/max(.001,size);
-    let inside=length(eye)<=1.;
-    if !inside && dot(p,ray)>.001 {discard;}
+    let capped=!cloud && u.custom[6].x>0.;
+    let roof=fx_roof()/max(.001,size);
+    let inside=length(eye)<=1. && (!capped || eye.y<=roof);
     let mid=eye-ray*dot(ray,eye);
     let r=length(mid);
     let thickness=sqrt(max(0.,1.-r*r));
+    var entry=select(mid-ray*thickness,eye,inside);
+    var exit=select(mid+ray*thickness,p,inside);
+    var share=1.;
+    if capped {
+        // Intersect the spherical ray interval with the half-space below
+        // the cap. From inside the camera is the start, even looking up.
+        let center=-dot(ray,eye);
+        let first=max(0.,center-thickness);
+        let last=center+thickness;
+        var begin=first;
+        var end=last;
+        if abs(ray.y)<.00001 {
+            if eye.y>roof {discard;}
+        } else {
+            let cut=(roof-eye.y)/ray.y;
+            if ray.y>0. {end=min(end,cut);} else {begin=max(begin,cut);}
+        }
+        if end<=begin {discard;}
+        // Only the near proxy surface contributes for an outside eye.
+        // A flattened cap need not have a radial surface normal.
+        if !inside && dot(p-eye,ray)>.5*(begin+end) {discard;}
+        entry=eye+ray*begin;
+        exit=eye+ray*end;
+        share=clamp((end-begin)/max(.0001,last-first),0.,1.);
+    } else if !inside && dot(p,ray)>.001 {discard;}
     // A grazing ray traverses less soot. Without the path length,
     // the enclosure of an airburst leaves a hard circular edge.
-    let path=select(smoothstep(0.,.56,thickness),1.,cloud || inside);
-    let core=select(.56,.819,cloud);
-    let slide=select(vec3f(.28,-1.63,.12),vec3f(.055,-.225,-.031),cloud)*age;
+    let path=select(smoothstep(0.,.79,thickness),1.,cloud || inside)*share;
+    let core=select(.47,.819,cloud);
+    let slide=select(vec3f(.54,-2.79,.23),vec3f(.055,-.225,-.031),cloud)*age;
     var density=0.;
     var scatter=0.;
     var flame=0.;
@@ -87,13 +121,24 @@ fn fx_volume(s:VertexOut,cloud:bool)->vec4f{
     // cloud space so rotation, recoil and zoom do not slide the pattern.
     for(var j=0u;j<4u;j++){
         let sample_at=(f32(j)+.5)*.25;
-        let q=select(mid+ray*thickness*(sample_at*2.-1.),mix(eye,p,sample_at),inside);
-        let cell=q*vec3f(3.7,3.1,3.7)+slide+seed*.39;
+        let q=mix(entry,exit,sample_at);
+        // The core expands while the outer folds turn back up its sides.
+        // Neither the curl nor the turbulence affects gameplay smoke.
+        var cell=q*vec3f(3.7,3.1,3.7)+slide+seed*.39;
+        if !cloud {
+            let roll=1.-exp(-8.*age);
+            cell+=roll*vec3f(q.x*q.y,.38-dot(q.xz,q.xz),q.y*q.z)*1.8;
+        }
         let swell=fx_noise(cell);
         let curl=fx_noise(cell.yzx*2.47+slide*1.6+vec3f(swell,0.,-swell));
         let d=.67*swell+.33*curl;
-        let edge=length(q)+(.46-d)*select(.84,.3,cloud);
-        let falloff=1.-smoothstep(core-.17,1.02,edge);
+        var edge=length(q)+(.46-d)*select(1.34,.3,cloud);
+        var detail=.5;
+        if !cloud {
+            detail=fx_noise(cell*4.8+vec3f(1.3*swell,2.*curl,age));
+            edge+=.043+.3*max(.0,-q.y)+.18*(.5-detail);
+        }
+        let falloff=1.-smoothstep(core-.17,select(.91,1.02,cloud),edge);
         let mass=falloff*(.23+d)*.79*path;
         let amount=(1.-density)*clamp(mass,0.,1.);
         density+=amount;
@@ -102,8 +147,9 @@ fn fx_volume(s:VertexOut,cloud:bool)->vec4f{
         if !cloud {
             // Hot pockets roll out of a bright core. The near layer of
             // soot can hide one pocket without cooling the whole shell.
-            let heat=1.06-length(q)*.77+(curl-.45)*.64+(swell-.5)*.58-age*2.16;
-            flame+=amount*smoothstep(.03,.72,heat);
+            let heat=1.13-length(q)*.69+(curl-.46)*1.1+(swell-.55)*.8-age*2.24
+                +.43*(detail-.5);
+            flame+=amount*smoothstep(.04,.84,heat);
         }
     }
     let fine=fx_noise(p*27.+slide*3.);
@@ -111,7 +157,7 @@ fn fx_volume(s:VertexOut,cloud:bool)->vec4f{
     var color=mix(vec3f(.155,.20,.222),vec3f(.79,.831,.791),lighting);
     // Only gameplay smoke must remain opaque across its sight blocker.
     var alpha=select(density,max(density,1.-smoothstep(core,core+.093,r)),cloud);
-    if inside {alpha=max(.96,density);color+=vec3f(.061,.074,.078);}
+    if inside {alpha=max(.96*share,density);color+=vec3f(.061,.074,.078);}
     if cloud && !inside {
         // The cloud is centred a metre above the burst. Fade the thin
         // outer skirt where the front of the proxy meets the floor.
@@ -119,12 +165,18 @@ fn fx_volume(s:VertexOut,cloud:bool)->vec4f{
         alpha*=skirt;
     }
     if !cloud {
+        // Fold over before the proxy's tangent. A thin noisy skin at
+        // grazing angles otherwise traces a perfect spherical outline.
+        if !inside {
+            let edge=r+.24*(.5-fx_noise(p*4.4+slide+seed*.39))+.08*(.5-fine);
+            alpha*=1.-smoothstep(.59,.95,edge);
+        }
         let fire=clamp(flame/max(.03,density),0.,1.);
-        let soot=mix(vec3f(.075,.064,.059),vec3f(.56,.52,.46),lighting);
-        let hot=smoothstep(.08,.93,fire);
-        let glow=vec3f(1.16,.38+.77*hot,.078+.71*hot*hot);
-        color=mix(soot,glow,smoothstep(.024,.55,fire));
-        alpha*=1.-smoothstep(.27,1.,age);
+        let soot=mix(vec3f(.04,.035,.031),vec3f(.39,.34,.3),lighting);
+        let hot=smoothstep(.08,.94,fire);
+        let glow=vec3f(1.25+.62*hot,.16+.88*hot*hot,.026+.48*pow(hot,5.));
+        color=mix(soot,glow,smoothstep(.015,.54,fire));
+        alpha*=(1.-smoothstep(.24,1.,age))*(1.-.31*smoothstep(.37,.82,age));
         if !inside && u.custom[0].w>=0. {
             let above=p.y*size+u.custom[0].w;
             alpha*=smoothstep(-.02,.25,above+.083*(fine-.5));
@@ -148,7 +200,7 @@ fn shade(s:VertexOut,base:vec4f)->vec4f{
         let hot=s.uv.x<u.custom[1].x;
         let t=age/fx_life(s.uv.x,hot);
         let chip=mix(u.custom[4],u.custom[5],fx_hash(vec3f(s.uv.x,1.,fx.z)));
-        let spark=vec4f(mix(base.rgb*.72,base.rgb+.62,s.uv.y),.65+.35*s.uv.y);
+        let spark=vec4f(mix(base.rgb*.68,base.rgb*2.+.95,s.uv.y),.48+.52*s.uv.y);
         let fragment=select(chip,spark,hot);
         return vec4f(fragment.rgb,fragment.a*(1.-smoothstep(.32,1.,t)));
     }

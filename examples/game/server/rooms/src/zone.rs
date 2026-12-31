@@ -390,6 +390,8 @@ pub struct PitView {
     pub cabins: Vec<u8>,
     /// Settled voxel runs beneath this room, empty on untouched ground.
     pub earth: Vec<u8>,
+    /// Measured water surfaces over edited beds and connected ponds.
+    pub pools: Vec<u8>,
 }
 
 /// One authoritative four-metre patch in the room's current fireline.
@@ -854,6 +856,13 @@ pub struct WorldTiers {
 /// What services deliver into a room.
 #[derive(Debug, Clone, PartialEq, GameEvent)]
 pub enum PitMessage {
+    /// Last sampled surface and cumulative liquid on an active pond edge.
+    #[game_event(id = 27)]
+    WaterEdge {
+        seed: u32,
+        sent: u64,
+        lanes: Vec<rooms::earth::Share>,
+    },
     /// The current ground and water connections along a shared side.
     #[game_event(id = 22)]
     Passage(crate::seams::PassageSoil),
@@ -1092,6 +1101,7 @@ pub fn game_surface() -> GameSurface {
         .pure::<TellPiecesFn>()
         .pure::<WaysOutFn>()
         .pure::<rooms::earth::TellEarthFn>()
+        .pure::<rooms::earth::TellPoolsFn>()
         .pure::<rooms::earth::SurveyEarthFn>()
         .pure::<rooms::earth::camera::TunnelViewFn>()
         .pure::<rooms::MarkerPatchFn>()
@@ -1335,16 +1345,27 @@ pub struct PitRules {
 /// Ground height under `(x, y)`: the terrain, a ramp or a platform; 0
 /// over a hole (the fall is the player's step's business).
 fn floor_at(ground: &Colliders, x: f32, y: f32) -> f32 {
-    standing_floor(ground, [x, y], false).unwrap_or(0.)
+    standing_floor(ground, [x, y], None).unwrap_or(0.)
 }
 
-// Resolve the surface again at admission. A roof might have been
-// opened, or the bed cut deeper, while the player was away.
-fn standing_floor(ground: &Colliders, at: [f32; 2], underground: bool) -> Option<f32> {
-    let mask = if underground {
-        GROUND_MASK
-    } else {
-        GROUND_MASK | rooms::LAYER_SOIL
+// Older snapshots only distinguished the top from the bed. Keep the
+// actual foot height in a gallery so a middle deck survives hibernation.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum SavedFloor {
+    Height(f32),
+    Legacy(bool),
+}
+
+fn standing_floor(
+    ground: &Colliders,
+    at: [f32; 2],
+    underground: Option<SavedFloor>,
+) -> Option<f32> {
+    let mask = match underground {
+        Some(SavedFloor::Height(z)) => return rooms::floor_from(ground, at, z),
+        Some(SavedFloor::Legacy(true)) => GROUND_MASK,
+        _ => GROUND_MASK | rooms::LAYER_SOIL,
     };
     ground.ground_at(at, mask).map(|g| g.height)
 }
@@ -1763,6 +1784,13 @@ struct Snapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     earth: Vec<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pools: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    water_edges: Vec<[u64; 4]>,
+    /// Millimetres held behind a full tunnel ceiling, keyed by terrain post.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    water_pressure: Vec<[u16; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     city_damage: Vec<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     parking: Vec<u8>,
@@ -1786,8 +1814,8 @@ struct Parked {
     face: f32,
     hp: i32,
     /// Earlier saves have a single exposed surface at each position.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    underground: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    underground: Option<SavedFloor>,
 }
 
 /// Most players a room remembers (oldest forgotten first).
@@ -1798,8 +1826,8 @@ struct SavedMob {
     id: u32,
     x: f32,
     y: f32,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    underground: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    underground: Option<SavedFloor>,
     face: f32,
     hp: i32,
     dead: bool,
@@ -1851,6 +1879,7 @@ pub struct MobPit {
     movement: RoomMovement,
     /// Cached between impacts for the global view and snapshots.
     earth: Vec<u8>,
+    runoff: rooms::earth::Runoff,
     /// The room's old wall, if it has one.
     ruin: Option<ruin::Ruin>,
     buildings: Vec<city::Building>,
@@ -1986,13 +2015,14 @@ impl MobPit {
             .map(|(id, _)| *id)
     }
 
-    fn underground(&self, x: f32, y: f32, z: f32) -> bool {
-        self.movement.cuts().has_gallery()
+    fn underground(&self, x: f32, y: f32, z: f32) -> Option<SavedFloor> {
+        (self.movement.cuts().has_gallery()
             && self
                 .movement
                 .ground()
                 .ground_at([x, y], rooms::LAYER_SOIL)
-                .is_some_and(|cap| z + PLAYER_HEIGHT * 0.5 < cap.height)
+                .is_some_and(|cap| z + PLAYER_HEIGHT * 0.5 < cap.height))
+        .then_some(SavedFloor::Height(z))
     }
 
     /// Where `player` stands now, unless it is dead or handed off.
@@ -3529,6 +3559,7 @@ impl Zone for MobPit {
             pillars,
             movement,
             earth: Vec::new(),
+            runoff: Default::default(),
             departed: Vec::new(),
             transfers: TransferIds::default(),
             pending: HashMap::new(),
@@ -3651,12 +3682,22 @@ impl Zone for MobPit {
             // Low positions are valid on a submerged bed. Never admit a
             // carried player below the receiving floor or inside a trench.
             .filter(|s| {
-                s.z >= 0.
-                    || self
-                        .movement
-                        .ground()
-                        .ground_at([s.x, s.y], GROUND_MASK)
-                        .is_some_and(|g| s.z + 0.02 >= g.height)
+                let ground = self.movement.ground();
+                let at = [s.x, s.y];
+                let above_bed = s.z >= 0.
+                    || ground
+                        .ground_at(at, GROUND_MASK)
+                        .is_some_and(|g| s.z + 0.02 >= g.height);
+                // A low position can be on any deck. Leave room for a
+                // crouch but reject a torso embedded in a retained slab.
+                above_bed
+                    && (!self.movement.cuts().has_gallery()
+                        || !ground.overlaps(
+                            at,
+                            0.01,
+                            [s.z + 0.02, s.z + PLAYER_HEIGHT * 0.65],
+                            rooms::LAYER_SOIL,
+                        ))
             })
             .map(|s| {
                 rooms::canonicalize(MoveState {
@@ -3818,6 +3859,27 @@ impl Zone for MobPit {
             return;
         }
         self.landscape.advance(ctx);
+        if self.tick.is_multiple_of(3) {
+            if self
+                .runoff
+                .advance(&mut self.movement, |p| self.landscape.regional_level(p))
+            {
+                self.landscape.flood(ctx, &self.runoff, &self.movement);
+            }
+            let sent = ctx.unix_ms();
+            for ((dx, dy), lanes) in self.runoff.offers(sent) {
+                let (x, y) = self.room.room;
+                let to = room_zone((x + dx, y + dy));
+                ctx.send_zone(
+                    &to,
+                    &PitMessage::WaterEdge {
+                        seed: self.room.seed,
+                        sent,
+                        lanes,
+                    },
+                );
+            }
+        }
         let (swings, charges) = self.step_players(ctx);
         // A tide update or a player's fracture may change support before
         // this tick's melee and movement. Static contact is cached by point.
@@ -3857,6 +3919,22 @@ impl Zone for MobPit {
             PitMessage::KillSettled(update) => self.receive_kill(ctx, from, update),
             PitMessage::SeamView { .. } => {}
             PitMessage::Passage(soil) => self.receive_passage(ctx, &from.zone, soil),
+            PitMessage::WaterEdge { seed, sent, lanes } => {
+                let Some((x, y)) = parse_room(&from.zone) else {
+                    return;
+                };
+                let (rx, ry) = self.room.room;
+                let step = (x.saturating_sub(rx), y.saturating_sub(ry));
+                if seed == self.room.seed
+                    && self
+                        .runoff
+                        .receive(&mut self.movement, step, sent, &lanes, |p| {
+                            self.landscape.regional_level(p)
+                        })
+                {
+                    self.landscape.flood(ctx, &self.runoff, &self.movement);
+                }
+            }
             PitMessage::Wall(wall) if parse_room(&from.zone) == Some((wall.x, wall.y)) => {
                 self.hear_walls(&[wall]);
             }
@@ -4043,6 +4121,7 @@ impl Zone for MobPit {
             // service.
             PitMessage::SeamView { .. }
             | PitMessage::Passage(_)
+            | PitMessage::WaterEdge { .. }
             | PitMessage::Wall(_)
             | PitMessage::Blow(_)
             | PitMessage::IceFracture { .. }
@@ -4141,6 +4220,9 @@ impl Zone for MobPit {
                 .map(|fleet| fleet.save(&self.players))
                 .unwrap_or_default(),
             landscape: self.landscape.snapshot(),
+            pools: self.runoff.packet().to_vec(),
+            water_edges: self.runoff.counters(),
+            water_pressure: self.runoff.pressure(),
             earth: if self.street.ruts_dirty {
                 self.movement.cuts().pack()
             } else {
@@ -4218,6 +4300,13 @@ impl Zone for MobPit {
         if let Some(cuts) = rooms::earth::Excavation::unpack(&snapshot.earth) {
             self.movement.set_cuts(cuts);
             self.earth = snapshot.earth;
+            self.runoff.restore_with_pressure(
+                &mut self.movement,
+                &snapshot.pools,
+                &snapshot.water_edges,
+                &snapshot.water_pressure,
+                |p| self.landscape.regional_level(p),
+            );
             self.refresh_ground(ctx);
         }
         self.city_damage = city::Damage::read(&snapshot.city_damage);
@@ -4367,6 +4456,7 @@ impl Project<PitView> for MobPit {
             PitViewRest {
                 epoch: self.landscape.second,
                 earth: self.earth.clone(),
+                pools: self.runoff.packet().to_vec(),
                 crops: self.landscape.crops(),
                 plantings: self.landscape.plantings(),
                 strike: self.landscape.strike,

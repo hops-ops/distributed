@@ -75,7 +75,7 @@ impl Frame<'_> {
             rain: if sheltered { 0. } else { self.rain },
             // Use the displayed root. Platforms and frozen water already
             // carry it above the surface even in a deep basin.
-            depth: (room.stage([x, y]) - z) / breed.scale(),
+            depth: (room.stage_at_feet([x, y], z) - z) / breed.scale(),
         }
     }
 
@@ -411,15 +411,16 @@ impl Walker {
             let printed = env.tracks.companion(pet, room, point, i, &env.air);
             let force = self.gait.step_force(i);
             if local && force > 0. {
-                let surface = if room.stage([point[0], point[1]]) > point[2] + 0.025 {
-                    paw::WADE
-                } else if !printed {
-                    paw::FIRM
-                } else if env.air.frost > 0.05 {
-                    paw::SNOW
-                } else {
-                    paw::LOOSE
-                };
+                let surface =
+                    if room.stage_at_feet([point[0], point[1]], point[2]) > point[2] + 0.025 {
+                        paw::WADE
+                    } else if !printed {
+                        paw::FIRM
+                    } else if env.air.frost > 0.05 {
+                        paw::SNOW
+                    } else {
+                        paw::LOOSE
+                    };
                 let offset = Vector3::new(delta.x.into(), (h * scale).into(), -f64::from(delta.y));
                 env.footfalls.add(surface, force, self.offset + offset);
             }

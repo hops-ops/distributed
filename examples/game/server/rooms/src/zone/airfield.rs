@@ -265,7 +265,7 @@ mod tests {
         let [x, y] = fleet.0[3].step();
         let place = Parked {
             principal: "South".into(),
-            underground: false,
+            underground: None,
             x,
             y,
             hp: PLAYER_HP,
@@ -288,7 +288,7 @@ mod tests {
         let seed = rooms::DEFAULT_SEED;
         let door = Parked {
             principal: "Return".into(),
-            underground: false,
+            underground: None,
             x: TERMINAL.center[0],
             y: TERMINAL.center[1] - TERMINAL.half[1] - 2.,
             hp: PLAYER_HP,

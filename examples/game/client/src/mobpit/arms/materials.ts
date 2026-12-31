@@ -64,10 +64,10 @@ export const IMPACT: Record<Material, ImpactLook> = {
 
 // Ballistic debris clears the short fireball before falling back.
 export const BLAST: ImpactLook = {
-	sparks: { count: 14, colour: [1, 0.65, 0.19, 1], power: [10, 21], life: [0.14, 0.31] },
+	sparks: { count: 14, colour: [1, 0.65, 0.19, 1], power: [9, 20], life: [0.2, 0.49] },
 	chips: {
 		count: 10, colour: [0.39, 0.32, 0.27, 1], colour2: [0.17, 0.14, 0.13, 1],
-		size: [0.035, 0.104], power: [3.7, 8.3], gravity: -9.8, life: [0.38, 0.71]
+		size: [0.049, 0.15], power: [4.2, 8.6], gravity: -9.8, life: [0.56, 1.17]
 	}
 };
 

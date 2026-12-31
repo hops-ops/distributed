@@ -1,6 +1,7 @@
+import { poolLevel } from './pools.ts';
 import { PIT_WORLD, type MobpitPures, type PitRoomContext, type RoomTerrain } from '#mobpit';
 import { MARKET } from './coppercross.ts';
-import { iceAt, waterLevel, type RoomSurvey, type SoilRoof } from './map-survey.ts';
+import { iceAt, waterLevel, type RoomSurvey, type SoilRoof, type SurfacePool } from './map-survey.ts';
 
 export const MAP_TILE_SIZE = 128;
 const HALF = PIT_WORLD.half;
@@ -62,7 +63,7 @@ const iceLead: RGB = [91, 148, 174];
 /** The exact planar triangles used by visibleTerrain and the simulation's
  * bed survey. A cell bordering a missing sample has no visible floor. */
 export function surveyPoint(terrain: Survey, x: number, y: number, earth?: RoomSurvey['earth']):
-	{ height: number; dx: number; dy: number; cut?: number; dry?: boolean; roof?: SoilRoof } | undefined {
+	{ height: number; dx: number; dy: number; cut?: number; dry?: boolean; water?: number; roof?: SoilRoof; above?: SurfacePool } | undefined {
 	if (terrain.cell <= 0 || terrain.nx < 2 || terrain.ny < 2) return undefined;
 	const u = (x - terrain.minX) / terrain.cell;
 	const v = (y - terrain.minY) / terrain.cell;
@@ -96,6 +97,23 @@ export function surveyPoint(terrain: Survey, x: number, y: number, earth?: RoomS
 	const north = fx > fy ? d - b : c - a;
 	const surface = { height: a + east * fx + north * fy, dx: east / terrain.cell, dy: north / terrain.cell };
 	const roof = earth?.roofs?.get(k);
+	if (earth?.pools?.size) {
+		const level = poolLevel(earth.pools, k, terrain.nx, fx, fy, [a, b, c, d]);
+		if (level !== undefined) {
+			// A finite pool uses the highest supporting deck below its head.
+			// Its liquid cannot occupy the passage below that intact rock.
+			const support = roof && level !== null && [roof, ...(roof.below ?? [])]
+				.find(deck => deck.top > surface.height && deck.top <= level);
+			if (support && level !== null) return {
+				...surface, cut, dry: true, water: surface.height, roof,
+				above: { level, bed: support.top }
+			};
+			return {
+				...surface, cut, dry: level === null, water: level ?? surface.height,
+				...(roof && roof.top > surface.height ? { roof } : {})
+			};
+		}
+	}
 	if (roof && roof.top > surface.height) return { ...surface, cut, dry: true, roof };
 	return cut > 0 || dry ? { ...surface, cut, dry } : surface;
 }
@@ -122,16 +140,20 @@ export function rasterTopography(terrain: Survey, biome: number, size = MAP_TILE
 			let color = hole;
 			let light = 1;
 			if (sample) {
-				const depth = (live ? waterLevel(live, x, y) : PIT_WORLD.waterLevel) - sample.height;
+				const depth = (sample.water ?? (live ? waterLevel(live, x, y) : PIT_WORLD.waterLevel)) - sample.height;
 				const slope = Math.hypot(sample.dx, sample.dy);
 				if (sample.roof) {
 					// The upper surface remains walkable. Hatch the ground over
 					// the lower route in gold, leaving any open cut brown.
 					const roof = sample.roof;
-					const clear = roof.base - sample.height;
-					color = blend(land, [175, 164, 125], clamp(roof.top * 0.19));
+					const clear = (roof.below?.at(-1) ?? roof).base - sample.height;
+					color = sample.above && sample.above.bed === roof.top && sample.above.level > sample.above.bed
+						? blend(shallowWater, deepWater, 1 - Math.exp(-(sample.above.level - sample.above.bed) * 2.4))
+						: blend(land, [175, 164, 125], clamp(roof.top * 0.19));
 					const stripe = (row + col) % 5 < 2;
-					color = blend(color, stripe ? [244, 201, 122] : [43, 53, 41], clamp(clear * 0.33));
+					const shade: RGB = depth > 0 && !sample.dry || sample.above && sample.above.level > sample.above.bed
+						? deepWater : [43, 53, 41];
+					color = blend(color, stripe ? [244, 201, 122] : shade, clamp(clear * 0.33));
 				} else if (depth > 0 && !sample.dry) {
 					// Pale, thin shoreline and depth-dependent teal. Darker basin
 					// tones and subtle 25 cm bathymetric contours reveal crossings.
