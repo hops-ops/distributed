@@ -7,56 +7,7 @@
  *     node tests/browser/offline-review.mjs
  */
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
-
-const { chromium } = createRequire(`${process.env.PLAYWRIGHT}/package.json`)('playwright-core');
-const { outputFiles } = await build({
-	entryPoints: [fileURLToPath(new URL('./offline-review-page.mjs', import.meta.url))],
-	bundle: true,
-	format: 'iife',
-	platform: 'browser',
-	write: false,
-	// The fixtures use Node only for the fake browser, which is not used here.
-	plugins: [
-		{
-			name: 'no-node',
-			setup(within) {
-				within.onResolve({ filter: /^node:/ }, () => ({ path: 'node', namespace: 'none' }));
-				within.onLoad({ filter: /.*/, namespace: 'none' }, () => ({ contents: 'module.exports = {}' }));
-			}
-		}
-	]
-});
-const server = createServer((request, response) => {
-	const script = request.url === '/page.js';
-	response.setHeader('content-type', script ? 'text/javascript' : 'text/html');
-	response.end(script ? outputFiles[0].text : '<script src="/page.js"></script>');
-});
-await new Promise((resolve) => server.listen(0, resolve));
-const url = `http://localhost:${server.address().port}/`;
-const browser = await chromium.launch();
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function open(context, options, queries = ['all']) {
-	const page = await context.newPage();
-	await page.goto(url);
-	await page.evaluate(([given, names]) => start(given, names), [options, queries]);
-	return page;
-}
-
-async function inContext(run) {
-	const context = await browser.newContext();
-	try {
-		await run(context);
-	} finally {
-		await context.close();
-	}
-}
-
-console.log('Chromium', browser.version());
+import { close, inContext, open, unconnected, url, wait } from './chromium.mjs';
 
 try {
 	await inContext(async (context) => {
@@ -72,7 +23,7 @@ try {
 		assert.equal(user, undefined);
 		assert.doesNotMatch(text, /ada/);
 		await page.close();
-		const bob = await open(context, { user: 'bob', session: 'bob', online: false });
+		const bob = await unconnected(context, { user: 'bob', session: 'bob' });
 		await wait(300);
 		assert.equal(await bob.evaluate(() => shown()), '[{}]');
 	});
@@ -82,17 +33,51 @@ try {
 		const page = await open(context, { user: 'ada', session: 'ada' });
 		await wait(500);
 		await page.close();
-		const again = await open(context, { user: 'ada', session: 'ada', online: false });
+		const again = await unconnected(context, { user: 'ada', session: 'ada' });
 		await wait(300);
 		assert.match(await again.evaluate(() => shown()), /ada\/todos/);
 		assert.equal(await again.evaluate(() => offline.get().unconfirmed), true);
-		const other = await open(context, { user: 'ada', session: 'ada', online: false }, []);
+		const other = await unconnected(context, { user: 'ada', session: 'ada' }, []);
 		await wait(300);
 		await other.evaluate(() => offline.signOut());
 		await wait(200);
 		assert.equal(await again.evaluate(() => shown()), '[{}]');
 	});
 	console.log('a page opened again shows the copy, until ada signs out in another tab');
+
+	// The second finding of the third review: bob is signed in, and the page names ada.
+	for (const latency of [0, 300]) {
+		await inContext(async (context) => {
+			const page = await open(context, { user: 'ada', session: 'ada' });
+			await wait(500);
+			assert.equal((await page.evaluate(() => disk())).queries, 1);
+			await page.close();
+			const wrong = await open(context, { user: 'ada', session: 'bob', latency });
+			await wait(latency + 700);
+			const seen = await wrong.evaluate(() => [...window.seen]);
+			assert.match(seen.at(-1), /bob\//);
+			assert.deepEqual(seen.filter((text) => text.includes('ada/')), [], `latency ${latency} ms`);
+			assert.equal(await wrong.evaluate(() => offline.get().reason), 'user-mismatch');
+			assert.equal((await wrong.evaluate(() => disk())).user, 'bob');
+		});
+	}
+	console.log('a page that names ada while bob is signed in shows nothing of hers, at 0 and 300 ms latency');
+
+	// The browser knows by itself that there is no network, and that it is back.
+	await inContext(async (context) => {
+		await (await open(context, { user: 'ada', session: 'ada' })).waitForTimeout(500);
+		const page = await context.newPage();
+		await page.goto(url);
+		await context.setOffline(true);
+		await page.evaluate(() => start({ user: 'ada', session: 'ada', latency: 300 }, ['all']));
+		await wait(300);
+		assert.match(await page.evaluate(() => shown()), /ada\/todos/);
+		assert.equal(await page.evaluate(() => offline.get().unconfirmed), true);
+		await context.setOffline(false);
+		await wait(3_000);
+		assert.deepEqual(await page.evaluate(() => offline.get()), { status: 'on', unconfirmed: false });
+	});
+	console.log('without a network the copy is shown, and with it the answer');
 
 	// A page that ends while it still writes may lose what it wrote.
 	for (const after of [150, 300]) {
@@ -122,6 +107,5 @@ try {
 	});
 	console.log('a tab whose main thread is paused keeps no other from storing');
 } finally {
-	await browser.close();
-	server.close();
+	await close();
 }

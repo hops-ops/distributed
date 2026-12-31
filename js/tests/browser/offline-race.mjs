@@ -1,62 +1,14 @@
 /**
  * Pages of a real Chromium that open, save and sign out at the same moment, in
- * whatever order it lets them. Fails if two users' rows meet, or if a copy
- * outlives its sign-out.
+ * whatever order it lets them, with a slow disk and clocks that disagree. Fails
+ * if two users' rows meet, or if a copy outlives its sign-out.
  *
  *   npm run build && PLAYWRIGHT=<directory with node_modules/playwright-core> \
  *     ROUNDS=12 node tests/browser/offline-race.mjs
  */
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { close, inContext, open, url, wait } from './chromium.mjs';
 
-const { chromium } = createRequire(`${process.env.PLAYWRIGHT}/package.json`)('playwright-core');
-const { outputFiles } = await build({
-	entryPoints: [fileURLToPath(new URL('./offline-review-page.mjs', import.meta.url))],
-	bundle: true,
-	format: 'iife',
-	platform: 'browser',
-	write: false,
-	// The fixtures use Node only for the fake browser, which is not used here.
-	plugins: [
-		{
-			name: 'no-node',
-			setup(within) {
-				within.onResolve({ filter: /^node:/ }, () => ({ path: 'node', namespace: 'none' }));
-				within.onLoad({ filter: /.*/, namespace: 'none' }, () => ({ contents: 'module.exports = {}' }));
-			}
-		}
-	]
-});
-const server = createServer((request, response) => {
-	const script = request.url === '/page.js';
-	response.setHeader('content-type', script ? 'text/javascript' : 'text/html');
-	response.end(script ? outputFiles[0].text : '<script src="/page.js"></script>');
-});
-await new Promise((resolve) => server.listen(0, resolve));
-const url = `http://localhost:${server.address().port}/`;
-const browser = await chromium.launch();
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function open(context, options, queries = ['all']) {
-	const page = await context.newPage();
-	await page.goto(url);
-	await page.evaluate(([given, names]) => start(given, names), [options, queries]);
-	return page;
-}
-
-async function inContext(run) {
-	const context = await browser.newContext();
-	try {
-		await run(context);
-	} finally {
-		await context.close();
-	}
-}
-
-console.log('Chromium', browser.version());
 const rounds = Number(process.env.ROUNDS ?? 15);
 const read = (page) => page.evaluate(() => disk());
 let kept = 0;
@@ -89,46 +41,52 @@ try {
 	}
 	console.log(`four tabs of two users at once, ${rounds} times: one owner, only their rows (${kept} queries kept)`);
 
-	// Every tab of ada named her before ada signed out in the first one.
-	const outcomes = [];
+	// ada signs out while three more tabs of hers open: slowly, and with other clocks.
+	const HOUR = 3_600_000;
+	const outcomes = { answered: 0, late: 0 };
 	for (let round = 0; round < rounds * 2; round += 1) {
 		await inContext(async (context) => {
-			const first = await open(context, { user: 'ada', session: 'ada' });
+			const first = await context.newPage();
+			await first.goto(url);
+			await first.evaluate(() => {
+				localStorage.setItem('session', 'ada');
+				start({ user: 'ada' }, ['all']);
+			});
 			const tabs = await Promise.all([0, 1, 2].map(async () => {
 				const page = await context.newPage();
 				await page.goto(url);
 				return page;
 			}));
 			await wait(250);
+			assert.equal((await read(first)).user, 'ada');
 			const at = Date.now() + 150;
-			const times = await Promise.all([
-				...tabs.map((page) => page.evaluate(async (at) => {
+			const shifts = [[-HOUR, 0, HOUR], [-500, 500, 0], [HOUR, -HOUR, -HOUR]][round % 3];
+			const openings = [[0, 0, 0], [0, 120, 400], [400, 400, 0], [30, 60, 90]][round % 4];
+			await Promise.all([
+				...tabs.map((page, tab) => page.evaluate(async ([at, shift, opening]) => {
 					while (Date.now() < at) await new Promise((r) => setTimeout(r, 0));
-					start({ user: 'ada', session: 'ada' }, ['all', 'open']);
-					return performance.timeOrigin + performance.now();
-				}, at)),
+					start({ user: 'ada', shift, opening }, ['all', 'open']);
+				}, [at, shifts[tab], openings[tab]])),
 				first.evaluate(async (at) => {
 					while (Date.now() < at) await new Promise((r) => setTimeout(r, 0));
-					const called = performance.timeOrigin + performance.now();
+					localStorage.removeItem('session');
 					await offline.signOut();
-					return called;
-				}, at + 4 + (round % 12))
+				}, at + (round % 5 === 0 ? 200 : 4) + (round % 12))
 			]);
-			await wait(900);
+			const answered = await Promise.all(tabs.map((page) => page.evaluate(() => shown().includes('ada/'))));
+			// Longer than the store waits before it asks again.
+			await wait(2_600);
+			outcomes.answered += answered.filter(Boolean).length;
+			outcomes.late += openings.filter((opening) => opening > 200).length;
 			const { user, queries } = await read(first);
-			const out = times.pop();
-			outcomes.push({ namedBefore: times.every((time) => time < out), left: user !== undefined, queries });
+			assert.deepEqual([user, queries], [undefined, 0], `round ${round}: a copy outlived its sign-out`);
 		});
 	}
-	const fair = outcomes.filter(({ namedBefore }) => namedBefore);
-	const left = fair.filter(({ left }) => left).length;
 	console.log(
-		`sign-out after three tabs named ada: ${fair.length} of ${outcomes.length} rounds, ` +
-			`the copy was there again in ${left} (${fair.filter(({ queries }) => queries > 0).length} with rows)`
+		`sign-out while three tabs of ada's open, ${rounds * 2} times, with clocks up to an hour apart: no copy left ` +
+			`(${outcomes.answered} tabs had their answers, ${outcomes.late} opened the database 400 ms late)`
 	);
-	assert.ok(fair.length > 0, 'no round in which the sign-out came last');
-	assert.equal(left, 0, 'a copy outlived its sign-out');
+	assert.ok(outcomes.answered > 0 && outcomes.late > 0);
 } finally {
-	await browser.close();
-	server.close();
+	await close();
 }
