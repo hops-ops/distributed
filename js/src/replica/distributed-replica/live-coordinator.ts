@@ -44,6 +44,14 @@ function liveErrorIsRetryable(error: unknown): boolean {
 
 type Watch = ReplicaWatchState<unknown, GraphqlVariables>;
 
+/** A request that is under way. */
+type Flight = {
+	readonly done: Promise<void>;
+	readonly controller: AbortController;
+	/** Nobody on the page asked for it: see {@link LiveCoordinator.fetch}. */
+	quiet: boolean;
+};
+
 /** Admit one transport result into the replica; returns its envelope. */
 type WriteResult = <TData, TVariables extends GraphqlVariables>(
 	artifact: ReplicaOperationArtifact<TData, TVariables>,
@@ -80,10 +88,7 @@ export class LiveCoordinator {
 	readonly #offline: () => ReplicaOfflineObserver | undefined;
 	readonly #watches = new Map<string, Set<Watch>>();
 	readonly #queryStates = new Map<string, QueryState>();
-	readonly #inFlight = new Map<string, Promise<void>>();
-	readonly #inFlightAborts = new Map<string, AbortController>();
-	/** Requests in flight that nobody on the page asked for: see {@link fetch}. */
-	readonly #quiet = new Set<string>();
+	readonly #inFlight = new Map<string, Flight>();
 	readonly #lives = new Map<string, LiveEntry>();
 	readonly #connectionListeners = new Set<
 		(connection: ReplicaLiveConnection) => void
@@ -177,7 +182,7 @@ export class LiveCoordinator {
 	}
 
 	request(key: string): Promise<void> | undefined {
-		return this.#inFlight.get(key);
+		return this.#inFlight.get(key)?.done;
 	}
 
 	/** An operation's query state, created on first use. */
@@ -220,11 +225,9 @@ export class LiveCoordinator {
 
 	/** Abandon a collected operation: its request and its query state. */
 	forget(key: string): void {
-		const controller = this.#inFlightAborts.get(key);
+		const flight = this.#inFlight.get(key);
 		this.#inFlight.delete(key);
-		this.#inFlightAborts.delete(key);
-		this.#quiet.delete(key);
-		controller?.abort();
+		flight?.controller.abort();
 		this.#queryStates.delete(key);
 		this.#noteConnection();
 	}
@@ -263,8 +266,7 @@ export class LiveCoordinator {
 	}
 
 	closeTransports(): void {
-		for (const controller of this.#inFlightAborts.values()) controller.abort();
-		this.#inFlightAborts.clear();
+		for (const { controller } of this.#inFlight.values()) controller.abort();
 		for (const [key, entry] of this.#lives) {
 			this.#operations.retireLive(key);
 			entry.active = false;
@@ -277,7 +279,6 @@ export class LiveCoordinator {
 		}
 		this.#lives.clear();
 		this.#inFlight.clear();
-		this.#quiet.clear();
 	}
 
 	disconnect(): void {
@@ -311,7 +312,8 @@ export class LiveCoordinator {
 		const state = this.state(watch.key);
 		const existing = this.#inFlight.get(watch.key);
 		if (existing) {
-			if (!quiet && this.#quiet.delete(watch.key)) {
+			if (existing.quiet && !quiet) {
+				existing.quiet = false;
 				state.fetching = true;
 				this.emit(watch.key, false);
 			}
@@ -329,7 +331,7 @@ export class LiveCoordinator {
 					})
 				);
 			}
-			return existing;
+			return existing.done;
 		}
 
 		if (this.#diagnostics.enabled) {
@@ -346,9 +348,7 @@ export class LiveCoordinator {
 				})
 			);
 		}
-		if (quiet) {
-			this.#quiet.add(watch.key);
-		} else {
+		if (!quiet) {
 			state.fetching = true;
 			this.emit(watch.key, false);
 		}
@@ -376,8 +376,7 @@ export class LiveCoordinator {
 		const offline = this.#offline();
 		let asked: unknown;
 		let unreached = false;
-		let flight: Promise<void>;
-		flight = Promise.resolve(offline?.opened)
+		const done = Promise.resolve(offline?.opened)
 			.then(() => {
 				asked = offline?.asked();
 				return this.#transport!.fetch(request);
@@ -423,7 +422,7 @@ export class LiveCoordinator {
 					return;
 				}
 				if (
-					this.#quiet.has(watch.key) &&
+					flight.quiet &&
 					result.extensions?.distributed !== undefined &&
 					result.errors?.length
 				) {
@@ -447,7 +446,7 @@ export class LiveCoordinator {
 				if (this.#inFlight.get(watch.key) !== flight) return;
 				if (controller.signal.aborted) return;
 				this.#offline()?.failed(error, watch.key, unreached);
-				if (this.#quiet.has(watch.key)) return;
+				if (flight.quiet) return;
 				// The reopen owns recovery: it refreshes again once it is back.
 				if (state.live === 'reconnecting') return;
 				state.errors = stableErrors(state.errors, [graphqlError(error)]);
@@ -455,14 +454,12 @@ export class LiveCoordinator {
 			.finally(() => {
 				if (this.#inFlight.get(watch.key) !== flight) return;
 				this.#inFlight.delete(watch.key);
-				this.#inFlightAborts.delete(watch.key);
-				this.#quiet.delete(watch.key);
 				state.fetching = false;
 				this.emit(watch.key, false);
 			});
+		const flight: Flight = { done, controller, quiet };
 		this.#inFlight.set(watch.key, flight);
-		this.#inFlightAborts.set(watch.key, controller);
-		return flight;
+		return done;
 	}
 
 	retainLive<TData, TVariables extends GraphqlVariables>(
@@ -673,7 +670,7 @@ export class LiveCoordinator {
 		const supersededFlight =
 			entry.operationGeneration === undefined
 				? undefined
-				: this.#inFlight.get(watch.key);
+				: this.request(watch.key);
 		const refresh = (): void => {
 			if (
 				this.#authority.sequence !== authorizationGeneration ||
@@ -847,7 +844,7 @@ export class LiveCoordinator {
 			);
 			if (watch !== undefined) void this.fetch(watch, true);
 		};
-		const running = this.#inFlight.get(key);
+		const running = this.request(key);
 		if (running === undefined) {
 			refresh();
 		} else {
