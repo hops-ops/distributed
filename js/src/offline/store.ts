@@ -47,9 +47,9 @@ type Asked = Readonly<{ seen: Seen | undefined; at: number }>;
 type Source =
 	/** An answer that names its user, to a request sent after the epoch was read. */
 	| Readonly<{ kind: 'answer'; at: number }>
-	/** One to an earlier request: it may be older than a sign-out. */
+	/** One to an earlier request, or before there was a store: it may be older than a sign-out. */
 	| Readonly<{ kind: 'early' }>
-	/** It does not say whose rows it brings, or this page did not ask: the server rendered it. */
+	/** It does not say whose rows it brings, as a page that the server rendered. */
 	| Readonly<{ kind: 'nameless' }>;
 
 type Watched = {
@@ -263,7 +263,7 @@ export class OfflineStore implements OfflineCopy {
 		if (this.#closed) return;
 		const { user } = scope;
 		const counts = asked?.seen !== undefined && asked.seen === this.#seen;
-		if (asked === undefined || user === undefined) this.#source = { kind: 'nameless' };
+		if (user === undefined) this.#source = { kind: 'nameless' };
 		else if (counts) this.#source = { kind: 'answer', at: asked.at };
 		else this.#source = { kind: 'early' };
 		if (user !== undefined && user !== this.#options.user) {

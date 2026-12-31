@@ -1064,6 +1064,19 @@ test('a query answered before the store was opened is asked for once more', asyn
 	assert.ok(world.profile.now() - world.stored[0].confirmedAt < HOUR / 4);
 });
 
+test('so is one whose request was under way when the store was opened', async () => {
+	const world = new World();
+	const page = world.open({ offline: false });
+	page.render('all');
+	page.openOffline('ada');
+	await world.advance(OPENING + SAVED);
+	assert.equal(page.shown('all').status, 'ready');
+	assert.equal(world.stored.length, 0, 'it was asked for before anybody looked at the disk');
+	await world.advance(ASKED);
+	assert.equal(page.requests.length, 2);
+	assert.equal(world.stored.length, 1);
+});
+
 test('the same rows make the same page on the server, whenever it is rendered', async () => {
 	const world = new World();
 	const first = await rendered(world);
