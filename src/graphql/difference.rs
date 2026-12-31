@@ -27,6 +27,7 @@ use std::hash::BuildHasher;
 use async_graphql::{Name, Response, Value};
 use serde::{Deserialize, Serialize};
 
+use super::client_manifest::DISTRIBUTED_CLIENT_PROTOCOL_VERSION;
 use super::compile::SelectionNode;
 use super::protocol::{
     DistributedDifference, DistributedDifferenceV1, DistributedEnvelopeV1, DistributedLiveMode,
@@ -502,8 +503,8 @@ fn apply(
 /// `frame` itself when it is complete, or `last`, the complete frame before
 /// it, with what `frame` says changed. `None` when `frame` is not the one
 /// after `last`, because one was lost, repeated or overtaken, or its change is
-/// none of `last`: the reader has to subscribe again, and the first frame of a
-/// subscription is complete.
+/// none of `last`, or it says anything besides what changed: the reader has to
+/// subscribe again, and the first frame of a subscription is complete.
 pub fn follow(
     last: Option<&serde_json::Value>,
     frame: serde_json::Value,
@@ -524,8 +525,16 @@ pub fn follow(
             .is_none_or(|number| number == expected)
             .then_some(frame);
     }
-    let DistributedDifferenceV1 { difference, .. } =
-        serde_json::from_value(protocol.clone()).ok()?;
+    let DistributedDifferenceV1 {
+        protocol_version,
+        difference,
+    } = serde_json::from_value(protocol.clone()).ok()?;
+    // Whoever checks the frame that this makes, a gateway its scope, sees the
+    // envelope of `last`. So what the difference has of one must be nothing.
+    let bare = frame["data"].is_null() && frame.get("errors").is_none();
+    if !bare || protocol_version != DISTRIBUTED_CLIENT_PROTOCOL_VERSION {
+        return None;
+    }
     let (last, mut envelope) = last.filter(|_| difference.frame == expected)?;
     let (snapshot, live) = (envelope.snapshot.as_mut()?, envelope.live.as_mut()?);
 

@@ -193,50 +193,8 @@ impl Tenants {
         project_item_with_id(repository, bus, sequence, id, tenant).await;
     }
 
-    /// A gateway that passes each tenant's token on, with `delivery`.
     async fn gateway(&self, delivery: NativeDeliveryOptions) -> (Server, Arc<NativeDelivery>) {
-        let capabilities = GraphqlCapabilities {
-            queries: true,
-            live: true,
-            ..Default::default()
-        };
-        let config = GatewayConfig {
-            bindings: vec![Binding::new(
-                "api",
-                BindingKind::Graphql {
-                    executor: GraphqlExecutor::Remote {
-                        origin: self.origin.origin.clone(),
-                    },
-                    capabilities,
-                    delivery: DeliveryCapabilities {
-                        snapshots: delivery.snapshots.is_some(),
-                        coalescing: delivery.coalescing.is_some(),
-                        live_sharing: delivery.live.is_some(),
-                    },
-                    schema_extensions: vec![],
-                },
-            )],
-            routes: vec![Route::new("api", RoutePath::prefix("/graphql"), "api")],
-        }
-        .build()
-        .unwrap();
-        let delivery = Arc::new(NativeDelivery::new(delivery).unwrap());
-        let auth = NativeAuth::new(|credentials| async move {
-            let token = credentials.authorization.ok_or(AuthError::Unauthorized)?;
-            let token = token.trim_start_matches("Bearer ").to_owned();
-            let shared = Identity::verified("proxy", "shared", vec!["user".into()], u64::MAX);
-            RequestContext::from_provider(
-                Some(shared.unwrap()),
-                "v1",
-                BackendCredential::Bearer(token),
-            )
-            .map_err(|_| AuthError::Unavailable)
-        });
-        let binding = GraphqlBinding::Remote(RemoteGraphql::default());
-        let binding = NativeBinding::GraphqlWithDelivery(binding, delivery.clone());
-        let gateway =
-            NativeGateway::new(config, patient_gateway(), [("api".into(), binding)], auth).unwrap();
-        (serve(gateway.router()).await, delivery)
+        gateway(&self.origin, delivery).await
     }
 
     fn live(&self, tenant: &str) -> BoxStream<'static, async_graphql::Response> {
@@ -245,6 +203,55 @@ impl Tenants {
         session.set("x-tenant", tenant);
         self.engine.execute_stream(&session, Request::new(LIVE))
     }
+}
+
+/// A gateway before `origin` that passes each client's token on, with `delivery`.
+pub(crate) async fn gateway(
+    origin: &Server,
+    delivery: NativeDeliveryOptions,
+) -> (Server, Arc<NativeDelivery>) {
+    let capabilities = GraphqlCapabilities {
+        queries: true,
+        live: true,
+        ..Default::default()
+    };
+    let config = GatewayConfig {
+        bindings: vec![Binding::new(
+            "api",
+            BindingKind::Graphql {
+                executor: GraphqlExecutor::Remote {
+                    origin: origin.origin.clone(),
+                },
+                capabilities,
+                delivery: DeliveryCapabilities {
+                    snapshots: delivery.snapshots.is_some(),
+                    coalescing: delivery.coalescing.is_some(),
+                    live_sharing: delivery.live.is_some(),
+                },
+                schema_extensions: vec![],
+            },
+        )],
+        routes: vec![Route::new("api", RoutePath::prefix("/graphql"), "api")],
+    }
+    .build()
+    .unwrap();
+    let delivery = Arc::new(NativeDelivery::new(delivery).unwrap());
+    let auth = NativeAuth::new(|credentials| async move {
+        let token = credentials.authorization.ok_or(AuthError::Unauthorized)?;
+        let token = token.trim_start_matches("Bearer ").to_owned();
+        let shared = Identity::verified("proxy", "shared", vec!["user".into()], u64::MAX);
+        RequestContext::from_provider(
+            Some(shared.unwrap()),
+            "v1",
+            BackendCredential::Bearer(token),
+        )
+        .map_err(|_| AuthError::Unavailable)
+    });
+    let binding = GraphqlBinding::Remote(RemoteGraphql::default());
+    let binding = NativeBinding::GraphqlWithDelivery(binding, delivery.clone());
+    let gateway =
+        NativeGateway::new(config, patient_gateway(), [("api".into(), binding)], auth).unwrap();
+    (serve(gateway.router()).await, delivery)
 }
 
 /// The ids of the rows in one answer or frame.
@@ -320,9 +327,9 @@ pub async fn two_tenants_do_not_share_a_live_read_of_the_gateway(db: Db) {
             ..Default::default()
         })
         .await;
-    let mut a = subscribe(&gateway, "tenant-a").await;
+    let mut a = subscribe(&gateway, "tenant-a", false).await;
     assert_eq!(ids(&frame(&mut a).await), ["of-a"]);
-    let mut b = subscribe(&gateway, "tenant-b").await;
+    let mut b = subscribe(&gateway, "tenant-b", false).await;
     assert_eq!(ids(&frame(&mut b).await), ["of-b"]);
     tenants.commit(3, "new-of-a", "tenant-a").await;
     assert_eq!(ids(&frame(&mut a).await), ["new-of-a", "of-a"]);
@@ -331,7 +338,88 @@ pub async fn two_tenants_do_not_share_a_live_read_of_the_gateway(db: Db) {
     assert_eq!(ids(&frame(&mut b).await), ["new-of-b", "of-b"]);
 }
 
-async fn subscribe(gateway: &Server, tenant: &str) -> Socket {
+/// A client of a tenant, and the last complete frame it was sent or put
+/// together.
+struct Client {
+    tenant: &'static str,
+    differences: bool,
+    socket: Socket,
+    shown: Option<Value>,
+}
+
+/// Each tenant has clients that ask for differences and that do not. Nothing
+/// that one of them is sent names a row of the other tenant, and the numbers
+/// of its frames do not count that tenant's commits.
+pub async fn no_frame_or_difference_of_one_tenant_reaches_another(db: Db) {
+    let tenants = Tenants::new(db).await;
+    let (gateway, delivery) = tenants
+        .gateway(NativeDeliveryOptions {
+            live: Some(LiveLimits::default()),
+            ..Default::default()
+        })
+        .await;
+    let mut clients = Vec::new();
+    for (tenant, first) in [("tenant-a", "of-a"), ("tenant-b", "of-b")] {
+        for differences in [true, false, true] {
+            let mut socket = subscribe(&gateway, tenant, differences).await;
+            let shown = frame(&mut socket).await;
+            assert_eq!(ids(&shown), [first]);
+            clients.push(Client {
+                tenant,
+                differences,
+                socket,
+                shown: Some(shown),
+            });
+        }
+    }
+    let scope = |client: &Client| {
+        let shown = client.shown.as_ref().unwrap();
+        shown["extensions"]["distributed"]["cacheScope"].clone()
+    };
+    assert_ne!(scope(&clients[0]), scope(&clients[3]));
+    let upstreams = tenants.engine.live_subscriber_count();
+    assert_eq!(
+        (delivery.live_counts().0, upstreams),
+        (2, 2),
+        "one upstream for each tenant, whatever its clients ask for"
+    );
+    // A tenant's clients read on only after commits of the other one, whose
+    // frames would come first if they went astray.
+    for (sequence, tenant) in [
+        (3, "tenant-b"),
+        (4, "tenant-b"),
+        (5, "tenant-a"),
+        (6, "tenant-a"),
+    ] {
+        let id = format!("{sequence}-of-{tenant}");
+        tenants.commit(sequence, &id, tenant).await;
+        for client in clients.iter_mut().filter(|client| client.tenant == tenant) {
+            let sent = frame(&mut client.socket).await;
+            let difference = &sent["extensions"]["distributed"]["difference"];
+            assert_eq!(difference.is_object(), client.differences, "{sent}");
+            let text = sent.to_string();
+            assert!(text.contains(&id), "{tenant} was sent {text}");
+            let other = ["tenant-a", "tenant-b"][usize::from(tenant == "tenant-a")];
+            assert!(!text.contains(other), "{tenant} was sent {text}");
+            client.shown = follow(client.shown.as_ref(), sent);
+            assert!(client.shown.is_some(), "not the next frame: {text}");
+        }
+    }
+    for client in &clients {
+        let own = if client.tenant == "tenant-a" {
+            ["5-of-tenant-a", "6-of-tenant-a", "of-a"]
+        } else {
+            ["3-of-tenant-b", "4-of-tenant-b", "of-b"]
+        };
+        let shown = client.shown.as_ref().unwrap();
+        assert_eq!(ids(shown), own);
+        // The first frame, and one for each commit of its own tenant.
+        let number = shown["extensions"]["distributed"]["live"]["frame"].as_u64();
+        assert_eq!(number, client.differences.then_some(3));
+    }
+}
+
+async fn subscribe(gateway: &Server, tenant: &str, differences: bool) -> Socket {
     let mut request = format!("{}/graphql/ws", gateway.origin.replace("http:", "ws:"))
         .into_client_request()
         .unwrap();
@@ -344,7 +432,9 @@ async fn subscribe(gateway: &Server, tenant: &str) -> Socket {
     let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
     for message in [
         json!({"type": "connection_init"}),
-        json!({"id": "1", "type": "subscribe", "payload": {"query": LIVE}}),
+        json!({"id": "1", "type": "subscribe", "payload": {
+            "query": LIVE, "extensions": {"distributed": {"differences": differences}},
+        }}),
     ] {
         let message = WsMessage::Text(message.to_string().into());
         socket.send(message).await.unwrap();

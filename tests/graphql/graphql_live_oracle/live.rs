@@ -6,14 +6,13 @@
 
 use std::time::Duration;
 
-use async_graphql::{Request, Response, Value};
 use common::graphql::Db;
 use common::with_repository;
-use distributed::graphql::{follow, GraphqlEngine};
+use distributed::graphql::follow;
 use distributed::microsvc::Session;
 use distributed::table::{RowValues, TableMutation, TableWritePlan};
 use distributed::ReadModelWritePlanStore;
-use futures_util::StreamExt;
+use futures_util::stream::{BoxStream, StreamExt};
 use serde_json::{json, Value as Json};
 use tokio::sync::mpsc;
 use tokio::time::{timeout_at, Instant};
@@ -138,11 +137,14 @@ impl View<'_> {
 }
 
 /// What one live query sent. `None` is its end, which must never come.
-type Frames = UnboundedReceiverStream<Option<Response>>;
+type Frames = UnboundedReceiverStream<Option<Json>>;
+
+/// Runs an operation for a session, and gives what a client is sent for it.
+pub type Operate = Box<dyn Fn(&Session, Json) -> BoxStream<'static, Json> + Send + Sync>;
 
 pub struct Live<'a> {
     pub projector: Option<Projector>,
-    pub engine: GraphqlEngine,
+    pub operate: Operate,
     /// The rows at the start, then after each commit.
     pub states: Vec<State>,
     /// `commits[n]` led from `states[n]` to `states[n + 1]`.
@@ -160,13 +162,11 @@ impl Live<'_> {
         view.next = self.states.len() - 1;
         view.frames = 0;
         view.shown = None;
-        let mut request = Request::new(format!("subscription {}", view.document));
+        let mut request = json!({ "query": format!("subscription {}", view.document) });
         if view.differences {
-            let ask = json!({ "differences": true });
-            let ask = Value::from_json(ask).expect("an extension is JSON");
-            request.extensions.insert("distributed".into(), ask);
+            request["extensions"] = json!({ "distributed": { "differences": true } });
         }
-        let mut stream = self.engine.execute_stream(&view.session, request);
+        let mut stream = (self.operate)(&view.session, request);
         let pace = view.pace;
         let (frames, received) = mpsc::unbounded_channel();
         // Its own task, as a transport has: a live query runs its reads inside
@@ -208,9 +208,10 @@ impl Live<'_> {
     pub async fn ask(&mut self) {
         let state = self.states.last().expect("a state");
         for view in &mut self.views {
-            let request = Request::new(format!("query {}", view.document));
-            let response = self.engine.execute(&view.session, request).await;
-            let (answer, _) = Answer::of(json!(response)).unwrap_or_else(|errors| {
+            let request = json!({ "query": format!("query {}", view.document) });
+            let response = (self.operate)(&view.session, request).next().await;
+            let response = response.expect("a query is answered");
+            let (answer, _) = Answer::of(response).unwrap_or_else(|errors| {
                 panic!(
                     "the one-shot query failed: {errors}\n{}",
                     describe(view, &self.commits)
@@ -276,7 +277,7 @@ impl Live<'_> {
 
     /// Check one frame: the answer at a later commit than the last frame's,
     /// permitted there, and news.
-    fn accept(&mut self, index: usize, frame: Option<Response>) {
+    fn accept(&mut self, index: usize, frame: Option<Json>) {
         let view = &self.views[index];
         let fail = |why: &str| -> ! {
             panic!(
@@ -287,7 +288,6 @@ impl Live<'_> {
         let Some(frame) = frame else {
             fail("was dropped: its live query ended");
         };
-        let frame = json!(frame);
         let shown = match follow(view.shown.as_ref(), frame.clone()) {
             Some(shown) => shown,
             None => fail(&format!(
