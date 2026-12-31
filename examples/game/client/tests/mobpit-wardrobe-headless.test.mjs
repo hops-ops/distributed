@@ -42,23 +42,25 @@ test('settled kills unlock equipment, covered boxers grant flight, and saves sur
 				const frames = shape === undefined
 					? [wardrobeFrame({ look, gear }, true)]
 					: fittingFrames({ look, gear, physique: shape }, true);
-				const before = events.length;
+				// The room answers every request once: "busy", or what came of it. Asked again before
+				// that, it says "saved" twice, and the second would be taken for the next change's.
+				const answers = () => events.filter(e => !['current', 'earned', 'looted'].includes(e.status));
 				const deadline = Date.now() + 8_000;
 				for (;;) {
+					const before = answers().length;
 					for (const frame of frames) {
-						pit.client.sendInput(frame);
+						assert.notEqual(pit.client.sendInput(frame), undefined, 'room takes the fitting');
 						await sleep(34);
 					}
-					for (let i = 0; i < 10; i++) {
+					while (answers().length === before) {
+						assert.ok(Date.now() < deadline, 'fitting did not settle');
 						await command();
-						const answer = events.slice(before).find(e => !['busy', 'current', 'earned'].includes(e.status));
-						if (answer) {
-							assert.equal(answer.status, expected);
-							if (expected === 'saved') assert.deepEqual([answer.look, answer.gear], [look, gear]);
-							return answer;
-						}
 					}
-					assert.ok(Date.now() < deadline, 'fitting did not settle');
+					const answer = answers()[before];
+					if (answer.status === 'busy') continue;
+					assert.equal(answer.status, expected);
+					if (expected === 'saved') assert.deepEqual([answer.look, answer.gear], [look, gear]);
+					return answer;
 				}
 			};
 			return { pit, events, command, change, principal: api.last.principal };
