@@ -75,11 +75,13 @@ const DEBOUNCE: Duration = Duration::from_millis(100);
 /// costs one execution per interval and no frame waits longer than it.
 const ROUTED_INTERVAL: Duration = Duration::from_millis(25);
 
-/// The most plans one statement executes, and the most binds and bytes of SQL
-/// it may come to: well below what SQLite and PostgreSQL accept.
+/// The most plans one statement executes, and the most binds, bytes of SQL and
+/// [`SqlPlan::reads_from`] it may come to. SQLite refuses 32,767 binds, and a
+/// `WITH` after 1,000 of what it reads from; PostgreSQL 65,536 binds.
 const MOST_TOGETHER: usize = 32;
 const MOST_BINDS_TOGETHER: usize = 16_384;
 const MOST_SQL_TOGETHER: usize = 256 << 10;
+const MOST_READ_TOGETHER: usize = 900;
 
 /// Wakes a producer that waits for a change.
 type Wake = oneshot::Sender<()>;
@@ -672,8 +674,9 @@ impl LiveRead for PlanRead {
     }
 
     fn statement(&self, resume: &RequestedLiveResume) -> (&str, usize) {
-        let SqlPlan { sql, binds, .. } = self.form(resume);
-        (sql, most_together(sql.len(), binds.len()))
+        let plan = self.form(resume);
+        let most = most_together(plan.sql.len(), plan.binds.len(), plan.reads_from);
+        (&plan.sql, most)
     }
 
     fn interest(&self, held: &Self::Held) -> Interest {
@@ -691,11 +694,13 @@ impl LiveRead for PlanRead {
     }
 }
 
-/// How many plans of `sql` bytes and `binds` binds each one statement holds.
-fn most_together(sql: usize, binds: usize) -> usize {
+/// How many plans one statement holds, each of `sql` bytes and `binds` binds,
+/// that reads from `from` things.
+fn most_together(sql: usize, binds: usize, from: usize) -> usize {
     MOST_TOGETHER
         .min(MOST_SQL_TOGETHER / sql.max(1))
         .min(MOST_BINDS_TOGETHER / binds.max(1))
+        .min(MOST_READ_TOGETHER / from.max(1))
 }
 
 impl PlanRead {

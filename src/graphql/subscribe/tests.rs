@@ -546,13 +546,15 @@ async fn a_closed_hub_ends_every_subscriber() {
     assert_eq!(registry.len(), 0);
 }
 
-/// SQLite takes 32,766 binds and PostgreSQL 65,535.
+/// SQLite takes 32,766 binds and PostgreSQL 65,535. The random reads of
+/// `routing_tests::review` show how often SQLite reads from something.
 #[test]
-fn one_statement_holds_as_many_plans_as_its_binds_and_sql_allow() {
-    assert_eq!(most_together(2_000, 4), 32);
-    assert_eq!(most_together(2_000, 1_000), 16);
-    assert_eq!(most_together(100_000, 4), 2);
-    assert_eq!(most_together(2_000, 20_000), 0);
+fn one_statement_holds_as_many_plans_as_the_database_takes() {
+    assert_eq!(most_together(2_000, 4, 2), 32);
+    assert_eq!(most_together(2_000, 1_000, 2), 16);
+    assert_eq!(most_together(100_000, 4, 2), 2);
+    assert_eq!(most_together(2_000, 4, 100), 9);
+    assert_eq!(most_together(2_000, 20_000, 2), 0);
 }
 
 /// The push gate's hash: equal payloads hash equal, a changed one does not.
