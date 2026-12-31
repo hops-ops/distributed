@@ -30,10 +30,10 @@ const ASK_AGAIN = { baseMs: 2_000, maxMs: 60_000 };
 
 /**
  * When each page (its globals) last said who is signed in: it named a user, or
- * deleted a copy; and when it has done deleting. A page's words have an order,
- * also within one millisecond, and the last one counts.
+ * deleted a copy. A page's words have an order, also within one millisecond,
+ * and the last one counts.
  */
-const pages = new WeakMap<OfflineBrowser, { saidAt: number; erased: Promise<unknown> }>();
+const lastWords = new WeakMap<OfflineBrowser, number>();
 
 type Watched = {
 	readonly operation: RenderedOperation;
@@ -166,15 +166,13 @@ export class OfflineStore implements OfflineCopy {
 
 	/** The time of a word about who is signed in, later than this page's last. */
 	#say(): number {
-		const last = pages.get(this.#browser);
-		const saidAt = Math.max(this.#browser.Date.now(), (last?.saidAt ?? 0) + 1);
-		pages.set(this.#browser, { saidAt, erased: last?.erased ?? Promise.resolve() });
+		const last = lastWords.get(this.#browser) ?? 0;
+		const saidAt = Math.max(this.#browser.Date.now(), last + 1);
+		lastWords.set(this.#browser, saidAt);
 		return saidAt;
 	}
 
 	async #open(): Promise<void> {
-		// What this page deleted before it named this user is not this copy.
-		await pages.get(this.#browser)!.erased;
 		this.#database = await OfflineDatabase.open(
 			this.#browser,
 			this.#name,
@@ -519,7 +517,7 @@ export class OfflineStore implements OfflineCopy {
 	};
 
 	#askLater(): void {
-		if (this.#closed || this.#askTimer !== undefined) return;
+		if (this.#askTimer !== undefined) return;
 		this.#asked += 1;
 		this.#askTimer = this.#browser.setTimeout(this.#ask, backoffDelay(this.#asked, ASK_AGAIN));
 	}
@@ -559,16 +557,12 @@ export class OfflineStore implements OfflineCopy {
 
 	/**
 	 * Delete the copy (`OfflineDatabase.erase`) and tell the other tabs. What
-	 * this page still has under way for it finds it gone.
+	 * this store still has under way finds it gone; one that this page opens
+	 * afterwards begins after it, for a browser opens a database in the order it
+	 * was asked to.
 	 */
-	#erase(user?: string): Promise<void> {
-		const erasing = this.#eraseSaid(this.#say(), user);
-		const page = pages.get(this.#browser)!;
-		page.erased = Promise.allSettled([page.erased, erasing]);
-		return erasing;
-	}
-
-	async #eraseSaid(saidAt: number, user?: string): Promise<void> {
+	async #erase(user?: string): Promise<void> {
+		const saidAt = this.#say();
 		try {
 			const database = await OfflineDatabase.open(
 				this.#browser,

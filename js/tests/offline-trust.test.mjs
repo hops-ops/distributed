@@ -228,6 +228,34 @@ test('a page that is slow to open the database does not undo a sign-out', async 
 	assert.doesNotMatch(world.profile.rawText(), /ada\/|"ada"/);
 });
 
+test('nor does it take the copy from who was named after it', async () => {
+	const world = new World();
+	const late = world.open({ offline: false });
+	const opened = slowToOpen(late.tab);
+	late.openOffline('ada');
+	late.render('all');
+	await world.settle();
+	world.session = 'bob';
+	const next = world.open();
+	next.render('all');
+	await world.advance(SAVED);
+	opened();
+	await world.advance(SAVED);
+	assert.equal(late.state.reason, 'replaced');
+	assert.equal(next.state.status, 'on');
+	assert.deepEqual([world.copy.user, world.stored.length], ['bob', 1]);
+});
+
+test('a page that ends before its database is open leaves the disk as it is', async () => {
+	const { world } = await visited();
+	const page = world.open({ user: 'bob' });
+	page.offline.destroy();
+	await world.advance(SAVED);
+	assert.deepEqual([world.copy.user, world.stored.length], ['ada', 1]);
+	assert.equal(page.tab.connections.size, 0);
+	assert.equal(world.profile.channels.size, 0);
+});
+
 test('nor does one undo a refusal', async () => {
 	const { world } = await visited();
 	const second = world.open({ offline: false });
@@ -297,8 +325,10 @@ test('a full disk does not keep a copy from being deleted, for good', async () =
 	await page.offline.signOut();
 	assert.equal(page.state.error, undefined);
 	assert.deepEqual([world.copy, world.stored], [undefined, []]);
-	// When there is room again, no answer brings it back.
+	// When there is room again, no answer brings it back, also not one under
+	// other rights, for which a copy would begin again.
 	world.profile.fail.put = undefined;
+	world.service.role = 'guest';
 	world.online = true;
 	other.render('all');
 	await world.advance(SAVED);
@@ -847,6 +877,16 @@ test('no more than a hundred queries are kept, the latest answers', async () => 
 	assert.ok(rows.has('search:149') && !rows.has('search:50'));
 });
 
+/** From now on the list of todos fails in every answer, and nothing else. */
+function failInPart(world) {
+	const answer = world.service.answer.bind(world.service);
+	world.service.answer = (user, query) => {
+		const { extensions } = answer(user, query);
+		extensions.distributed.snapshot.records = [];
+		return { data: {}, errors: [{ message: 'the list failed', path: ['todos'] }], extensions };
+	};
+}
+
 /** What a server rendered for ada with `queries`. */
 async function rendered(world, queries = ['all']) {
 	const server = world.open({ offline: false });
@@ -875,6 +915,34 @@ test('a page rendered on the server is asked for once, and counts from that answ
 	assert.equal(world.stored.length, 2);
 	assert.equal(world.stored.find(({ key }) => key.includes('query:all')).confirmedAt, at);
 	assert.equal(page.requests.length, 2);
+});
+
+test('nor is one asked for again whose answers are never whole', async () => {
+	const world = new World();
+	const state = await rendered(world);
+	failInPart(world);
+	const page = world.open();
+	page.replica.hydrate(state, state.scope);
+	page.render('all');
+	await world.advance(HOUR / 4);
+	assert.equal(page.shown('all').complete, true);
+	assert.equal(page.requests.length, 1);
+	assert.deepEqual(world.stored, []);
+});
+
+test('a page is asked for too when its rows come later', async () => {
+	const world = new World();
+	const state = await rendered(world);
+	world.online = false;
+	const page = world.open();
+	page.render('all');
+	await world.advance(ASKED);
+	assert.equal(page.requests.length, 1, 'there is nothing to ask again for');
+	world.online = true;
+	page.replica.hydrate(state, state.scope);
+	await world.advance(ASKED + SAVED);
+	assert.equal(page.requests.length, 2);
+	assert.equal(world.stored.length, 1);
 });
 
 test('a page out of a cache does not extend a lifetime', async () => {
@@ -1301,15 +1369,26 @@ test('an answer in which something failed does not extend a lifetime', async () 
 	await world.advance(SAVED);
 	const [{ confirmedAt }] = world.stored;
 	await world.advance(HOUR / 2);
-	const answer = world.service.answer.bind(world.service);
-	world.service.answer = (user, query) => {
-		const { extensions } = answer(user, query);
-		extensions.distributed.snapshot.records = [];
-		return { data: {}, errors: [{ message: 'the list failed', path: ['todos'] }], extensions };
-	};
+	failInPart(world);
 	await page.refresh('all');
 	await world.advance(SAVED);
 	assert.equal(page.shown('all').complete, true, 'what it had stays');
+	assert.equal(world.stored[0].confirmedAt, confirmedAt);
+});
+
+test('nor does one from a server that is behind', async () => {
+	const world = new World();
+	world.service.write('ada', 'todos', '1');
+	const page = world.open();
+	page.render('all');
+	await world.advance(SAVED);
+	const [{ confirmedAt }] = world.stored;
+	await world.advance(HOUR / 2);
+	const behind = new World().service;
+	world.service.answer = (...query) => behind.answer(...query);
+	await page.refresh('all');
+	await world.advance(SAVED);
+	assert.match(json(page.shown('all').data), /todos\/1@1\.2/, 'the later rows stay');
 	assert.equal(world.stored[0].confirmedAt, confirmedAt);
 });
 
