@@ -1,7 +1,7 @@
 //! What a blow does. Some of its work goes into what holds the piece that it
 //! lands on. The rest goes into the piece, which comes apart in the way of its
 //! material.
-use super::{roll, Breaks, Cells, Cluster, Form, Joint, Piece, Plan, Seat, V3};
+use super::{contact, roll, Breaks, Cells, Cluster, Form, Joint, Piece, Plan, Seat, GROUND, V3};
 use std::collections::BTreeMap;
 
 /// Something that hits.
@@ -163,7 +163,7 @@ impl Cluster {
         let parts = crack(plan, piece, own, deep, key);
         if parts != [piece] {
             self.shake(blow.at);
-            self.leave(plan, place, parts);
+            self.leave(plan, vec![(place, parts)]);
         }
     }
 
@@ -211,8 +211,8 @@ impl Cluster {
                 self.part(i);
             }
         }
-        for place in (0..self.pieces.len()).rev() {
-            let piece = self.pieces[place];
+        let mut broken = Vec::new();
+        for (place, &piece) in self.pieces.iter().enumerate() {
             let (seat, frame) = (piece.seat(plan), plan.frame(&piece));
             let on = frame.find(blow.at);
             let [lo, hi] = seat.ends().map(|p| p.map(|v| 1e-3 * f32::from(v)));
@@ -242,9 +242,12 @@ impl Cluster {
             };
             let parts = crack(plan, piece, own, deep, key ^ place as u32);
             if parts != [piece] {
-                self.shake(blow.at);
-                self.leave(plan, place, parts);
+                broken.push((place, parts));
             }
+        }
+        if !broken.is_empty() {
+            self.shake(blow.at);
+            self.leave(plan, broken);
         }
     }
 
@@ -265,61 +268,80 @@ impl Cluster {
         parts.into_iter().map(alone).collect()
     }
 
-    /// Break a piece across its longest side, so far along it on its lattice.
-    pub(super) fn snap(&mut self, plan: &Plan, place: usize, at: f32) {
-        let piece = self.pieces[place];
-        let seat = piece.seat(plan);
-        self.shake(piece.center(plan));
-        let key = u32::from(piece.seat) ^ (0x3a9f << (piece.cells.count() % 13));
-        let halves = across(seat, piece.cells, at, key);
-        self.leave(plan, place, parts(seat, piece.seat, &halves));
+    /// Break pieces across their longest side, each so far along it on its lattice.
+    pub(super) fn snap(&mut self, plan: &Plan, all: &[(usize, f32)]) {
+        let halves = |&(place, at): &(usize, f32)| {
+            let piece = self.pieces[place];
+            let seat = piece.seat(plan);
+            self.shake(piece.center(plan));
+            let key = u32::from(piece.seat) ^ (0x3a9f << (piece.cells.count() % 13));
+            let halves = across(seat, piece.cells, at, key);
+            (place, parts(seat, piece.seat, &halves))
+        };
+        let broken = all.iter().map(halves).collect();
+        self.leave(plan, broken);
     }
 
-    /// Put what is left of a piece in its place. The joints around it are as weak
-    /// as they were, and carry as much.
-    pub(super) fn leave(&mut self, plan: &Plan, place: usize, parts: Vec<Piece>) {
-        // Take it out, with its joints.
-        self.pieces.swap_remove(place);
-        let (place, last) = (place as u16, self.pieces.len() as u16);
-        let mut worn = Vec::new();
-        self.joints.retain_mut(|joint| {
-            let [a, b] = joint.of;
-            for of in &mut joint.of {
-                if *of == last {
-                    *of = place;
+    /// Put what is left of some pieces in their places. The joints around them are as
+    /// weak as they were, and carry as much. A part of a piece touches only what all of
+    /// it did, and its other parts.
+    pub(super) fn leave(&mut self, plan: &Plan, broken: Vec<(usize, Vec<Piece>)>) {
+        let broken: BTreeMap<_, _> = broken.into_iter().collect();
+        let mut pieces = Vec::with_capacity(self.pieces.len() + broken.len());
+        // Where each of them is now, or its parts are.
+        let goes = |(place, piece): (usize, Piece)| {
+            let from = pieces.len() as u16;
+            match broken.get(&place) {
+                Some(parts) => pieces.extend(parts),
+                None => pieces.push(piece),
+            }
+            from..pieces.len() as u16
+        };
+        let goes: Vec<_> = self.pieces.drain(..).enumerate().map(goes).collect();
+        let mut felt = contact::Felt::default();
+        let mut meet = |a: u16, b: u16| {
+            let both = [a, b].map(|p| &pieces[usize::from(p)]);
+            contact::between(plan, both, [a, b], &mut felt)
+        };
+        let mut joints = Vec::with_capacity(self.joints.len());
+        for joint in self.joints.drain(..) {
+            let [a, b] = joint.of.map(usize::from);
+            if !broken.contains_key(&a) && !broken.contains_key(&b) {
+                let of = [a, b].map(|p| goes.get(p).map_or(GROUND, |to| to.start));
+                joints.push(Joint { of, ..joint });
+                continue;
+            }
+            let first = joints.len();
+            for a in goes[a].clone() {
+                match goes.get(b) {
+                    Some(b) => joints.extend(b.clone().filter_map(|b| meet(a, b))),
+                    None => joints.extend(contact::ground(plan, &pieces[usize::from(a)], a)),
                 }
             }
-            if a != place && b != place {
-                return true;
-            }
-            let other = if a == place { b } else { a };
-            let other = if other == last { place } else { other };
-            let left = joint.left / (joint.area * joint.bond.toughness);
-            // The new part comes first in its joints, and this force is the first
-            // one's.
-            let sign = if a == place { 1. } else { -1. };
-            worn.push((other, left, joint.center, joint.force.map(|v| sign * v)));
-            false
-        });
-        let from = self.joints.len();
-        for part in parts {
-            self.lay(plan, part);
-        }
-        for (other, left, center, force) in worn {
-            let new = self.joints[from..].iter_mut();
-            let mut new: Vec<_> = new.filter(|j| j.of[1] == other).collect();
+            let new = &mut joints[first..];
             let all: f32 = new.iter().map(|j| j.area).sum();
-            for joint in &mut new {
-                joint.left *= left;
+            for part in new {
+                part.left *= joint.left / (joint.area * joint.bond.toughness);
                 // They share what the piece carried, which goes on along the same
                 // line.
-                let [x, y, z, a, b, c] = force.map(|v| v * f64::from(joint.area / all));
-                let off = std::array::from_fn(|k| center[k] - joint.center[k]);
+                let share = f64::from(part.area / all);
+                let [x, y, z, a, b, c] = joint.force.map(|v| v * share);
+                let off = std::array::from_fn(|k| joint.center[k] - part.center[k]);
                 let turn = super::cross(off, [x, y, z].map(|v| v as f32));
                 let [d, e, f] = turn.map(f64::from);
-                joint.force = [x, y, z, a + d, b + e, c + f];
+                part.force = [x, y, z, a + d, b + e, c + f];
             }
         }
+        for place in broken.keys() {
+            for a in goes[*place].clone() {
+                let seat = pieces[usize::from(a)].seat;
+                if !self.parted.contains(&[seat, seat]) {
+                    joints.extend((goes[*place].start..a).filter_map(|b| meet(a, b)));
+                }
+            }
+        }
+        self.pieces = pieces;
+        self.joints = joints;
     }
 }
 

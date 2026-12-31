@@ -617,8 +617,8 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let chips=clamp((grit-.81)*5.+.36*clouds,0.,1.);
         let section=cut+.075*clouds+.12*(grains-.84)+.055*sin(CUT_TURN*dot(tile,vec2(4.,6.)));
         let margin=smoothstep(.0,.082,cut+.036*(chips-.48));
-        let dark=vec3(.094,.045,.021)*(.72+.43*grains);
-        let clay=mix(vec3(.163,.072,.038),vec3(.37,.203,.106),.48+.42*clouds);
+        let dark=vec3(.080,.054,.034)*(.72+.43*grains);
+        let clay=mix(vec3(.150,.098,.055),vec3(.315,.228,.143),.48+.42*clouds);
         let flint=mix(vec3(.073,.056,.043),vec3(.46,.41,.32),smoothstep(.77,.92,grit));
         let gravel=mix(vec3(.197,.159,.123),flint,.12+.15*chips);
         // Vertical steps inside the roof expose the same rock as the
@@ -649,10 +649,24 @@ fn shade(s:VertexOut, base:vec4<f32>)->vec4<f32>{
         let fragments=cobbles(tile*40.+vec2(.033,-.06)*clouds,221.,.77,vec4(0.));
         let rock=smoothstep(.075,.305,fragments.z+.12*clouds)*(1.-.77*mass);
         face=mix(face,flint,.16*chips*detail);
+        // Earth that was thrown up lies there in clods of all sizes, and crumbs between.
+        var clods=vec4(0.);
+        if detail>0. {
+            let heap=detail*(1.-.6*mass)*mix(1.,.35,f32(wall));
+            let at=vec3(tile.x*40.,7.,tile.y*40.);
+            // None is round.
+            let ragged=.075*(vec2(stone_noise(at,1300.),stone_noise(at.zyx,1300.))-.5);
+            clods=cobbles(tile*40.+ragged,300.,mix(1.,.45,heap),vec4(0.));
+            if clods.z<=0. {clods=cobbles(tile.yx*40.+.6*ragged+vec2(3.3,1.7),760.,mix(1.,.30,heap),vec4(0.))*vec4(1.,1.,.6,1.);}
+            let clod=smoothstep(.0,.16,clods.z);
+            let crumb=stone_noise(at,2200.)*.5+.5*mix(.5,stone_noise(at.zyx,7000.),1.-smoothstep(.002,.006,metre));
+            face*=mix(1.,mix(.62,.86+.26*clods.w,clod)*(.52+.96*crumb),heap);
+            clods*=clod*heap;
+        }
         face=mix(face,mix(vec3(.084,.055,.039),vec3(.41,.34,.22),fragments.w),rock*.88);
         cobble=mix(cobble,vec4(0.,0.,rock,fragments.w),margin);
         let relief_map=textureSampleLevel(normal_map,normal_sampler,tile*28.,mip).xy*2.-1.;
-        let chips_n=relief_map*.27+fragments.xy*rock*.39+(block.zw-.5)*.34*intact;
+        let chips_n=relief_map*.27+clods.xy*.42*(1.-rock)+fragments.xy*rock*.39+(block.zw-.5)*.34*intact;
         let side_n=select(vec3(chips_n,0.),vec3(0.,chips_n.y, -chips_n.x),along_z);
         cut_relief=vec4(select(vec3(chips_n.x,0.,-chips_n.y),side_n,wall),margin);
         face=mix(face,face*vec3(.65,.83,.97),overhang);

@@ -93,6 +93,21 @@ pub enum CanvasOutput {
     Retained,
 }
 
+/// Optional lighting pass on resolved HDR colour and scene depth, before
+/// exposure and bloom. The matrix is the camera's world transform.
+pub trait PhotoPass {
+    /// # Errors
+    ///
+    /// Return a GPU error if the frame cannot be processed.
+    fn apply(
+        &mut self,
+        renderer: &Renderer,
+        frame: &RenderTarget,
+        camera: &PerspectiveCamera,
+        world: three_rs_wasm::math::Matrix4,
+    ) -> Result<(), GpuError>;
+}
+
 /// Mounted WebGPU renderer. Games keep one of these for the page lifetime.
 pub struct GpuApp {
     canvas: HtmlCanvasElement,
@@ -103,6 +118,7 @@ pub struct GpuApp {
     configuration: wgpu::SurfaceConfiguration,
     target: RenderTarget,
     photo: Option<photo::Photo>,
+    lighting_pass: Option<Box<dyn PhotoPass>>,
     retained_frame: bool,
     scene: Scene,
     camera_node: Object3D,
@@ -260,6 +276,7 @@ impl GpuApp {
             configuration,
             target,
             photo,
+            lighting_pass: None,
             scene,
             camera_node,
             box_geom,
@@ -679,6 +696,11 @@ impl GpuApp {
         begin_target_copy(&self.renderer, self.drawn())
     }
 
+    /// Install or remove a lighting pass for photographic frames.
+    pub fn set_photo_pass(&mut self, pass: Option<Box<dyn PhotoPass>>) {
+        self.lighting_pass = pass;
+    }
+
     fn draw(&mut self) -> Result<(), GpuError> {
         self.renderer
             .render(&mut self.scene, self.camera_node, &self.target)
@@ -687,9 +709,13 @@ impl GpuApp {
             .scene
             .get(self.camera_node)
             .map_err(|err| GpuError(err.to_string()))?;
+        let world = camera.matrix_world;
         if let (Some(photo), NodeKind::Camera(Camera::Perspective(camera))) =
             (&mut self.photo, &camera.kind)
         {
+            if let Some(pass) = &mut self.lighting_pass {
+                pass.apply(&self.renderer, &self.target, camera, world)?;
+            }
             photo.take(
                 &self.renderer,
                 camera,

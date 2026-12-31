@@ -371,7 +371,7 @@ impl SkyCycle {
             );
             // The ground throws back more of the light, the more the sun lies on it.
             *ground = Color(
-                palette(0x8c7164).0.lerp(palette(0x3b496e).0, s.night) * (1. + 0.9 * s.sunlight),
+                palette(0x7f7a62).0.lerp(palette(0x3b496e).0, s.night) * (1. + 0.9 * s.sunlight),
             );
             // Shade is about half as bright as the sun on a wall, as in a photo.
             *intensity = std::f64::consts::PI

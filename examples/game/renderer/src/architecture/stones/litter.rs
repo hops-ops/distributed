@@ -108,7 +108,7 @@ fn powdery(material: Material) -> f32 {
 /// (m), how many corners they have, and how long and how tall they are for that.
 fn crumbs(material: Material) -> (f32, [f32; 2], usize, f32, f32) {
     match material.traits().breaks {
-        Breaks::Chunks => (350., [0.006, 0.060], 5, 1.3, 0.8),
+        Breaks::Chunks => (350., [0.006, 0.060], 5, 1.3, 0.7),
         Breaks::Crumbles => (350., [0.005, 0.045], 5, 1.5, 0.6),
         Breaks::Splinters => (100., [0.020, 0.110], 4, 9., 0.12),
         Breaks::Shatters => (1200., [0.006, 0.034], 3, 1.9, 0.02),
@@ -117,8 +117,8 @@ fn crumbs(material: Material) -> (f32, [f32; 2], usize, f32, f32) {
     }
 }
 
-/// Something that lies there: a flat cone with few corners, a little into the
-/// ground so that it does not float.
+/// Something that lies there: a lump of stone with a slanting top, or a flat cone with
+/// few corners. It is a little into the ground so that it does not float.
 fn crumb(skin: &mut Skin, at: V3, size: f32, material: Material, inside: bool, key: u32) {
     let roll = |k: u32| unit(key ^ k.wrapping_mul(0x9e37_79b1));
     let (_, _, corners, long, tall) = crumbs(material);
@@ -132,19 +132,36 @@ fn crumb(skin: &mut Skin, at: V3, size: f32, material: Material, inside: bool, k
             at[2] + up,
         ]
     };
-    let ring: Vec<V3> = (0..corners as u32)
-        .map(|i| {
-            let part = turn + TAU * (i as f32 + 0.3 * (roll(10 + i) - 0.5)) / corners as f32;
-            let far = 0.7 + 0.5 * roll(20 + i);
-            place(far * part.cos(), far * part.sin(), -0.002)
-        })
-        .collect();
+    let corner = |i: u32| {
+        let part = turn + TAU * (i as f32 + 0.3 * (roll(10 + i) - 0.5)) / corners as f32;
+        let far = 0.7 + 0.5 * roll(20 + i);
+        [far * part.cos(), far * part.sin()]
+    };
+    let ring: Vec<_> = (0..corners as u32).map(corner).collect();
     let peak = size * tall * (0.6 + 0.6 * roll(3));
-    let lean = if corners > 4 { 0.6 } else { 0.2 };
-    let top = place(lean * (roll(4) - 0.5), lean * (roll(5) - 0.5), peak + 0.001);
+    let lean = [4, 5].map(|k| roll(k) - 0.5);
+    let foot = |i: usize| place(ring[i][0], ring[i][1], -0.002);
+    let next = |i: usize| (i + 1) % corners;
+    let mut faces = Vec::with_capacity(3 * corners);
+    if matches!(material.traits().breaks, Breaks::Chunks | Breaks::Crumbles) {
+        let head = |i: usize| {
+            let [x, y] = ring[i].map(|v| v * (0.45 + 0.4 * roll(30 + i as u32)));
+            place(x, y, peak * (0.7 + 0.8 * (x * lean[0] + y * lean[1])))
+        };
+        // From its middle, as a corner may lie farther in than those beside it.
+        let middle = place(0., 0., peak * 0.7);
+        for i in 0..corners {
+            faces.push([foot(i), foot(next(i)), head(next(i))]);
+            faces.push([foot(i), head(next(i)), head(i)]);
+            faces.push([head(i), head(next(i)), middle]);
+        }
+    } else {
+        let [x, y] = lean.map(|v| v * if corners > 4 { 0.6 } else { 0.2 });
+        let top = place(x, y, peak + 0.001);
+        faces.extend((0..corners).map(|i| [foot(i), foot(next(i)), top]));
+    }
     let code = f32::from(material as u8) + 4. * 8192.;
-    for i in 0..corners {
-        let face = [ring[i], ring[(i + 1) % corners], top];
+    for face in faces {
         let [u, v] = [1, 2].map(|j: usize| std::array::from_fn(|k| face[j][k] - face[0][k]));
         let [x, y, z] = dressed::norm(dressed::cross(u, v));
         // The other way around, as up and y change places.
@@ -200,7 +217,8 @@ impl Powder {
                 }
                 let part = (1. - (far / reach).powi(2)).max(0.).powi(2);
                 let amount = litres * part / (reach * reach);
-                let up = floors.below([x, y, at[2]]);
+                // What broke low also lies on a slab beside it that is a little higher.
+                let up = floors.below([x, y, at[2] + STEP]);
                 let films = self.0.entry([i, j]).or_default();
                 match films.iter_mut().find(|f| (f.up - up).abs() < 0.05) {
                     Some(film) => {
@@ -216,6 +234,27 @@ impl Powder {
                     }),
                 }
             }
+        }
+    }
+
+    fn level(&self, at: [i32; 2], up: f32) -> Option<Film> {
+        let films = self.0.get(&at)?.iter();
+        films.copied().find(|f| (f.up - up).abs() < 0.12)
+    }
+
+    /// It ends in nothing where its floor ends.
+    fn fade(&mut self) {
+        let ends = |[i, j]: [i32; 2], up| {
+            let mut around = (0..9).map(|k| [i - 1 + k / 3, j - 1 + k % 3]);
+            around.any(|at| self.level(at, up).is_none())
+        };
+        let mut rims = Vec::new();
+        for (&at, films) in &self.0 {
+            let films = films.iter().enumerate();
+            rims.extend(films.filter(|(_, f)| ends(at, f.up)).map(|(n, _)| (at, n)));
+        }
+        for (at, n) in rims {
+            self.0.get_mut(&at).expect("it lies there")[n].amount = 0.;
         }
     }
 
@@ -241,12 +280,8 @@ impl Powder {
         places.sort_unstable_by_key(|p| *p.0);
         for (&[i, j], films) in places {
             for film in films {
-                let level = |i: i32, j: i32| {
-                    let films = self.0.get(&[i, j])?.iter();
-                    films.copied().find(|f| (f.up - film.up).abs() < 0.12)
-                };
                 let corners = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]];
-                let films = corners.map(|[i, j]| level(i, j));
+                let films = corners.map(|at| self.level(at, film.up));
                 let Some(films) = films.into_iter().collect::<Option<Vec<_>>>() else {
                     continue;
                 };
@@ -380,8 +415,9 @@ impl Litter {
         for (_, (sum, litres, of)) in heaps {
             powder.strew(&floors, sum.map(|v| v / litres), litres, of);
         }
-        litter.powder = powder.skin(plan);
         litter.buried = powder.buries();
+        powder.fade();
+        litter.powder = powder.skin(plan);
         litter
     }
 }
@@ -440,6 +476,30 @@ mod tests {
     }
 
     #[test]
+    fn powder_ends_in_nothing() {
+        let (plan, left) = broken(1.);
+        let powder = litter(&plan, &left).powder;
+        let mut sides: HashMap<[[i32; 2]; 2], Vec<f32>> = HashMap::new();
+        let corners: Vec<_> = places(&powder)
+            .zip(powder.colors.as_chunks::<4>().0)
+            .collect();
+        for quad in corners.as_chunks::<4>().0 {
+            for i in 0..4 {
+                let ends = [quad[i], quad[(i + 1) % 4]];
+                let mut side = ends.map(|(p, _)| [p[0], p[2]].map(|v| (v / STEP).round() as i32));
+                side.sort_unstable();
+                sides
+                    .entry(side)
+                    .or_default()
+                    .extend(ends.map(|(_, c)| c[3]));
+            }
+        }
+        let rims = sides.values().filter(|thick| thick.len() == 2);
+        let most = rims.flatten().fold(0., |a: f32, &b| a.max(b));
+        assert!(!sides.is_empty() && most < 0.03, "{most}");
+    }
+
+    #[test]
     fn it_is_the_same_each_time_and_stays_when_more_breaks() {
         let (plan, left) = broken(0.7);
         let [a, b] = [0, 1].map(|_| litter(&plan, &left));
@@ -473,6 +533,6 @@ mod tests {
             }
         }
         let faces = litter.solid.indices.len() / 3;
-        assert!(faces < 6 * CRUMBS as usize, "{faces}");
+        assert!(faces < 16 * CRUMBS as usize, "{faces}");
     }
 }

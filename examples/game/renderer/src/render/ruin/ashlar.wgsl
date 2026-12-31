@@ -126,11 +126,19 @@ fn ashlar(c:Cut,kind:i32)->Finish{
     color=mix(color,lime*(.75+.5*sand.y),joint.fill*old);
     relief=relief*(1.-joint.fill)+joint.relief*old*(1.-.75*floor_*smoothstep(.40,.65,path.z+.4*(broad.x-.5)));
 
-    // A break is clean, and lighter than what stood in the weather.
-    core*=(.78+.44*sand.x)*(.85+.30*dent.x);
-    color=mix(color,core,.92*c.fresh);
-    relief+=c.fresh*(.016*lump.x+.006*dent.x+.001*sand.y);
     // None was set quite like the next, so each has a light of its own.
-    let tilt=(r.xyz-.5)*mix(.16,.05,max(f32(carved),floor_));
+    var tilt=(r.xyz-.5)*mix(.16,.05,max(f32(carved),floor_));
+    // A break is clean, and paler than what stood in the weather.
+    if c.fresh>0. {
+        let large=scars(c,q+.030*(lump-.5),.120);
+        let small=scars(c,q.zxy+.010*(dent-.5),.034);
+        // Where the blow fell it is crushed.
+        let crushed=smoothstep(.40,.62,broad.y);
+        core=1.1*mix(core,vec3(dot(core,vec3(.3,.6,.1))),.30)*(.72+.56*sand.x)*(.82+.36*grit.x);
+        core*=(.80+.36*large.tone)*mix(1.,.84+.32*small.tone,crushed);
+        color=mix(color,core,.95*c.fresh);
+        relief=mix(relief,large.relief+.6*small.relief+.0012*grit.x+.0005*sand.y,c.fresh);
+        tilt=mix(tilt,.95*large.tilt+mix(.20,.70,crushed)*small.tilt,c.fresh);
+    }
     return Finish(color,relief,tilt,mix(.92,.88,f32(kind==1))-.46*trodden*(1.-joint.fill)*(1.-grime),0.);
 }
