@@ -245,22 +245,9 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
 
     db.create_tables(state.tables.iter().map(|table| table.schema))
         .await;
-    #[cfg(feature = "gateway-graphql-native")]
-    let engine = match front {
-        Front::Engine => engine,
-        Front::Gateway => engine.gateway_versions(gateway::versions(&db, &state).await),
-    };
-    let engine = engine.build().expect("the generated engine is valid");
-    #[cfg(feature = "gateway-graphql-native")]
-    let mut shared = None;
-    let (operate, clients): (Operate, usize) = match front {
-        Front::Engine => (operate(engine), 1),
-        #[cfg(feature = "gateway-graphql-native")]
-        Front::Gateway => {
-            let gateway = shared.insert(gateway::Gateway::before(engine).await);
-            (gateway.operate(), 3)
-        }
-    };
+    let connection = connect(front, engine, &db, &state).await;
+    // Behind a gateway, whose clients share what they read.
+    let clients = if front == Front::Engine { 1 } else { 3 };
     let first = generate::first_commit(&mut rng, &state);
     let mut projector = (writes == Writes::Projector).then(Projector::default);
     let state = live::write(&db, &mut projector, &state, &first).await;
@@ -313,7 +300,7 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
         .collect();
     let mut live = Live {
         projector,
-        operate,
+        operate: connection.operate,
         states: vec![state],
         commits: Vec::new(),
         coverage: Coverage {
@@ -335,7 +322,7 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
     }
     live.settle().await;
     #[cfg(feature = "gateway-graphql-native")]
-    if let Some(gateway) = shared.as_ref().filter(|_| writes != Writes::Plan) {
+    if let (Some(gateway), true) = (&connection.gateway, writes != Writes::Plan) {
         gateway::assert_shared(gateway, &live.views);
     }
 
@@ -367,6 +354,32 @@ async fn check_seed(seed: u64, db: Db, front: Front) -> Coverage {
         live.count_silences(commits, &frames);
     }
     live.coverage
+}
+
+/// How subscribers reach the origin.
+struct Connection {
+    operate: Operate,
+    #[cfg(feature = "gateway-graphql-native")]
+    gateway: Option<gateway::Gateway>,
+}
+
+/// Build `engine`, whose tables exist, and what is in front of it.
+async fn connect(front: Front, engine: GraphqlEngineBuilder, db: &Db, state: &State) -> Connection {
+    #[cfg(feature = "gateway-graphql-native")]
+    if front == Front::Gateway {
+        let engine = engine.gateway_versions(gateway::versions(db, state).await);
+        let gateway = gateway::Gateway::before(engine.build().expect("engine")).await;
+        return Connection {
+            operate: gateway.operate(),
+            gateway: Some(gateway),
+        };
+    }
+    let _ = (front, db, state);
+    Connection {
+        operate: operate(engine.build().expect("the generated engine is valid")),
+        #[cfg(feature = "gateway-graphql-native")]
+        gateway: None,
+    }
 }
 
 /// Run operations at `engine` itself.

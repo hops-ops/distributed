@@ -15,13 +15,13 @@ const READ: &str = "t0(order_by: [{ id: asc }]) {
 /// Rows of `t0`, each with one of `t1`, that a role reads under `policy` or all of them.
 struct Table {
     db: Db,
-    engine: GraphqlEngine,
+    connection: Connection,
     projector: Option<Projector>,
     state: State,
 }
 
 impl Table {
-    async fn new(writes: Writes, policy: Option<FilterExpr>) -> Self {
+    async fn new(front: Front, writes: Writes, policy: Option<FilterExpr>) -> Self {
         let db = Db::sqlite().await;
         let state = State::empty(&causal::SCHEMAS);
         let grant = |table: &model::Table| Grant {
@@ -34,13 +34,13 @@ impl Table {
         };
         let role = state.tables.iter().map(grant).map(Some).collect();
         let engine = engine(&db, db.read_model_changes(), writes, &state, &[role]);
-        let engine = engine.build().expect("engine");
         db.create_tables(state.tables.iter().map(|table| table.schema))
             .await;
+        let connection = connect(front, engine, &db, &state).await;
         let projector = (writes == Writes::Projector).then(Projector::default);
         let mut table = Self {
             db,
-            engine,
+            connection,
             projector,
             state,
         };
@@ -77,29 +77,28 @@ impl Table {
     }
 
     fn subscribe(&self, differences: bool) -> Subscriber {
-        let mut request = Request::new(format!("subscription {{ {READ} }}"));
-        let ask = async_graphql::Value::from_json(json!({ "differences": differences }));
-        request
-            .extensions
-            .insert("distributed".into(), ask.unwrap());
+        let request = json!({
+            "query": format!("subscription {{ {READ} }}"),
+            "extensions": { "distributed": { "differences": differences } },
+        });
         let mut session = session("role0", "u0");
         session.set(TENANT_CLAIM, TENANTS[0]);
         Subscriber {
-            frames: self.engine.execute_stream(&session, request),
+            frames: (self.connection.operate)(&session, request),
             shown: None,
         }
     }
 }
 
 struct Subscriber {
-    frames: stream::BoxStream<'static, async_graphql::Response>,
+    frames: stream::BoxStream<'static, Json>,
     shown: Option<Json>,
 }
 
 impl Subscriber {
     /// The next frame as it was sent.
     async fn next(&mut self) -> Json {
-        let frame = json!(self.frames.next().await.expect("a live query has no end"));
+        let frame = self.frames.next().await.expect("a live query has no end");
         assert_eq!(frame.get("errors"), None);
         self.shown = follow(self.shown.as_ref(), frame.clone());
         assert!(self.shown.is_some(), "it does not follow: {frame}");
@@ -131,9 +130,19 @@ fn modes() -> [(Writes, Option<FilterExpr>); 3] {
 
 #[tokio::test]
 async fn each_subscriber_of_one_execution_counts_its_own_frames() {
+    each_subscriber_counts_its_own_frames(Front::Engine).await;
+}
+
+#[cfg(feature = "gateway-graphql-native")]
+#[tokio::test]
+async fn each_client_of_a_gateway_counts_its_own_frames() {
+    each_subscriber_counts_its_own_frames(Front::Gateway).await;
+}
+
+async fn each_subscriber_counts_its_own_frames(front: Front) {
     for (writes, policy) in modes() {
-        let mode = format!("{writes:?}, row policy: {}", policy.is_some());
-        let mut table = Table::new(writes, policy).await;
+        let mode = format!("{front:?}, {writes:?}, row policy: {}", policy.is_some());
+        let mut table = Table::new(front, writes, policy).await;
         let mut early = table.subscribe(true);
         assert_eq!(kind(&early.next().await), (Some(1), false));
         table.set_level(30, 1000).await;
@@ -147,7 +156,12 @@ async fn each_subscriber_of_one_execution_counts_its_own_frames() {
         let (to_early, to_late, whole) =
             futures_util::join!(early.next(), late.next(), plain.next());
         assert_eq!(kind(&to_early), (Some(3), true));
-        assert_eq!(kind(&to_late), (Some(2), true));
+        // Behind a gateway, a client that came late may have moved to the
+        // subscription that `early` reads. It was not sent the frame before
+        // there, so it gets the next one complete, once.
+        let (number, is_difference) = kind(&to_late);
+        assert_eq!(number, Some(2));
+        assert!(is_difference || front != Front::Engine);
         assert_eq!(kind(&whole), (None, false));
         let row = &whole["data"]["t0"][30];
         let changed = match writes {
@@ -158,6 +172,9 @@ async fn each_subscriber_of_one_execution_counts_its_own_frames() {
         };
         let change = json!({ "items": [[0, 30], changed, [31, ROWS - 31]] });
         for frame in [&to_early, &to_late] {
+            if difference(frame).is_none() {
+                continue;
+            }
             assert_eq!(frame["data"], Json::Null);
             assert_eq!(difference(frame).unwrap()["change"], change);
         }
@@ -165,11 +182,13 @@ async fn each_subscriber_of_one_execution_counts_its_own_frames() {
             assert_eq!(subscriber.shown.as_ref().unwrap()["data"], whole["data"]);
         }
 
-        let (whole, difference) = (whole.to_string().len(), to_early.to_string().len());
+        let (whole, small) = (whole.to_string().len(), to_early.to_string().len());
         println!(
-            "{mode}: one changed row of {ROWS} is {whole} bytes whole, {difference} as a difference"
+            "{mode}: one changed row of {ROWS} is {whole} bytes whole, {small} as a difference"
         );
-        assert!(difference * 15 < whole, "{difference} bytes for {whole}");
+        assert!(small * 15 < whole, "{small} bytes for {whole}");
+        table.set_level(30, 3000).await;
+        assert_eq!(kind(&late.next().await), (Some(3), true));
     }
 }
 
@@ -177,7 +196,7 @@ async fn each_subscriber_of_one_execution_counts_its_own_frames() {
 #[tokio::test]
 async fn a_subscriber_that_missed_a_result_gets_the_difference_to_the_next() {
     for (writes, policy) in modes() {
-        let mut table = Table::new(writes, policy).await;
+        let mut table = Table::new(Front::Engine, writes, policy).await;
         let (mut quick, mut slow) = (table.subscribe(true), table.subscribe(true));
         quick.next().await;
         slow.next().await;
