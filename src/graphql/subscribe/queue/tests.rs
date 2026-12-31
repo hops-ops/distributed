@@ -55,8 +55,11 @@ impl LiveRead for Numbered {
         Ok(reads.iter().map(answer).collect())
     }
 
-    fn statement(&self, _: &RequestedLiveResume) -> (&str, usize) {
-        (self.statement, 8)
+    fn statement(&self, resume: &RequestedLiveResume) -> (&str, usize) {
+        match resume {
+            RequestedLiveResume::Cursors(_) => (self.statement, 8),
+            _ => ("from the start", 8),
+        }
     }
 
     fn touched_by(&self, (): &(), _: &ReadModelChange) -> bool {
@@ -179,6 +182,25 @@ async fn reads_of_one_statement_execute_together() {
     assert_eq!(batches, [vec![8], vec![1, 3, 4, 6], vec![2, 5], vec![7]]);
     let own: Vec<_> = (0..9_u32).map(|number| Some(Value::from(number))).collect();
     assert_eq!(answers, own, "each read has its own answer");
+}
+
+#[tokio::test]
+async fn a_read_that_resumes_may_have_another_statement() {
+    let (setup, first) = Setup::new().await;
+    let queue = Arc::clone(&setup.queue);
+    let from_the_start = |number| {
+        let read = setup.read(number, "a");
+        let queued = queue.execute(Reason::Other, &read, RequestedLiveResume::Absent, None);
+        tokio::spawn(queued.finish(None))
+    };
+    let mut starting = vec![from_the_start(1)];
+    let resuming = [2, 3].map(|number| setup.queue(Reason::Other, number, "a"));
+    starting.push(from_the_start(4));
+    let (_, batches) = setup
+        .finish([first].into_iter().chain(resuming).collect())
+        .await;
+    assert_eq!(batches, [[1, 4], [2, 3]]);
+    assert!(join_all(starting).await.iter().all(Result::is_ok));
 }
 
 #[tokio::test]
