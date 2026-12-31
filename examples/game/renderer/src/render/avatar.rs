@@ -562,37 +562,7 @@ impl Avatar {
                     self.index,
                     outfit.physique,
                 )?;
-                let kind = outfit.fabric(&node.name);
-                if self.wardrobe.portrait && node.name == "Plait_cuff" {
-                    // It sits on locks of the pit, and would float beside a few hairs.
-                    node.visible = false;
-                }
-                if self.wardrobe.portrait && (4. ..=5.).contains(&kind) {
-                    // Its hairs are all of the hair, and cast its shadow. The locks that the
-                    // pit draws would show between them. But a loc is a lock, and between
-                    // curls one looks deep into the hair.
-                    if kind == 5. {
-                        self.wardrobe.comb(&node.name, mesh)?;
-                        node.cast_shadow = true;
-                    } else if !matches!(cut, 7 | 9 | 12) {
-                        node.visible = false;
-                    }
-                }
-                self.wardrobe.compact_mesh(&mut mesh.geometry)?;
-                let properties = Arc::make_mut(&mut mesh.materials[0]).properties_mut();
-                if matches!(node.name.as_str(), "Face" | "Toes") || node.name.starts_with("Body_") {
-                    properties.color = skin;
-                }
-                properties.vertex_uniforms[6] = outfit.pigment(&node.name);
-                properties.vertex_uniforms[7][0] = kind;
-                let portrait = self.wardrobe.portrait
-                    && ((4. ..=5.).contains(&kind) || node.name.starts_with("Hairline"));
-                properties.vertex_uniforms[7][1] = if portrait {
-                    2.
-                } else {
-                    f32::from(outfit.close)
-                };
-                let channel = |shift: u32| ((target >> shift) & 255) as f32 / 255.;
+                let mut kind = outfit.fabric(&node.name);
                 let style = match node.name.as_str() {
                     "Braided_knot" | "Flyaways_1" => 1.,
                     "Side_part" | "Flyaways_2" => 2.,
@@ -612,6 +582,43 @@ impl Avatar {
                     "Lash" => 2.,
                     _ => 0.,
                 };
+                if self.wardrobe.portrait && node.name == "Plait_cuff" {
+                    // It sits on locks of the pit, and would float beside a few hairs.
+                    node.visible = false;
+                }
+                // Its hairs are all of the hair of a portrait. But a loc is a lock.
+                if self.wardrobe.portrait && kind == 5. {
+                    self.wardrobe.comb(&node.name, false, mesh)?;
+                } else if self.wardrobe.portrait && kind == 4. && cut != 12 {
+                    // In place of the locks that the pit draws, some hairs cast the shadow
+                    // of all. The engine takes the range of a node for the picture, and
+                    // draws all of it for a lamp.
+                    node.visible = node.cast_shadow;
+                    if node.visible {
+                        kind = 5.;
+                        node.draw_range = Some(DrawRange {
+                            start: 0,
+                            count: Some(0),
+                        });
+                        self.wardrobe
+                            .comb(&format!("Flyaways_{style}"), true, mesh)?;
+                    }
+                }
+                self.wardrobe.compact_mesh(&mut mesh.geometry)?;
+                let properties = Arc::make_mut(&mut mesh.materials[0]).properties_mut();
+                if matches!(node.name.as_str(), "Face" | "Toes") || node.name.starts_with("Body_") {
+                    properties.color = skin;
+                }
+                properties.vertex_uniforms[6] = outfit.pigment(&node.name);
+                properties.vertex_uniforms[7][0] = kind;
+                let portrait = self.wardrobe.portrait
+                    && ((4. ..=5.).contains(&kind) || node.name.starts_with("Hairline"));
+                properties.vertex_uniforms[7][1] = if portrait {
+                    2.
+                } else {
+                    f32::from(outfit.close)
+                };
+                let channel = |shift: u32| ((target >> shift) & 255) as f32 / 255.;
                 properties.vertex_uniforms[8] = [channel(16), channel(8), channel(0), style];
                 properties.vertex_uniforms[9][3] =
                     outfit.wear_slot(&node.name).map_or(-1., |slot| slot as f32);
