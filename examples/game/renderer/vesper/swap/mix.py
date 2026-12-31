@@ -150,13 +150,14 @@ class Shot:
         forehead = head & (self.y > 0.68) & (self.x < 0.2)
         # Most single hairs on a cheek are narrower than a pixel, and so are only edges.
         whiskers = (self.edge | np.isin(self.kind, (4, 5))) & (self.x > 0.12)
+        temple = whiskers & ~brows & (self.x > 0.15)
         gaze = away(eyes & (self.y < 0.69)) < 2
         neck = (self.kind == 3) | ((self.kind == 1) & (self.y <= jaw))
         cloth = self.kind >= 8
         return {
             "ears": ears,
             "hair": growth | (((away(growth | shaded) < 10) | forehead) & ~(gaze & (away(strands) > 2.5))),
-            "eyes": self.pieces(eyes, self.eye),
+            "eyes": self.pieces(eyes & (away(temple) > 6), self.eye),
             "nose": self.pieces(nose & (away(growth) > 2) & (away(whiskers) > 4), self.x < 0.1),
             "mouth": self.pieces(lips, self.x < 0.05),
             "neck": neck & (away(cloth) > 14),
