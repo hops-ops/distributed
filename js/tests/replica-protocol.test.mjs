@@ -416,18 +416,48 @@ function commandMetadata(options = {}) {
 	}).command;
 }
 
-test('a scope that names another user is another scope', () => {
-	const replica = createDistributedReplica();
-	const frame = (user, id) => {
-		const envelope = wireFrame({ rows: [{ id, title: user }] });
-		envelope.extensions.distributed.user = user;
-		return envelope;
-	};
-	replica.writeResult(Todos, {}, frame('ada', 'todo-1'), 'network');
-	assert.equal(replica.scope.user, 'ada');
-	replica.writeResult(Todos, {}, frame('bob', 'todo-2'), 'network');
-	assert.equal(replica.scope.user, 'bob');
-	assert.doesNotMatch(JSON.stringify(replica.dehydrate()), /ada/);
+const named = (user) => {
+	const envelope = wireFrame({ rows: [{ id: 'todo-1', title: 'first' }] });
+	if (user !== undefined) envelope.extensions.distributed.user = user;
+	return envelope;
+};
+
+test('servers that do and do not name the user of one scope serve one page', () => {
+	for (const order of [['ada', undefined], [undefined, 'ada']]) {
+		const replica = createDistributedReplica();
+		replica.writeResult(Todos, {}, named(order[0]), 'network');
+		const { authorizationGeneration: generation, scope } = replica;
+		assert.equal(scope.user, order[0]);
+		for (const user of [order[1], ...order]) {
+			replica.writeResult(Todos, {}, named(user), 'network');
+			assert.equal(replica.authorizationGeneration, generation, 'the replica was emptied');
+			assert.deepEqual(replica.scope, scope);
+		}
+	}
+});
+
+test('a name is a string or absent', () => {
+	for (const user of ['', 7, null, {}]) {
+		assert.throws(
+			() => createDistributedReplica().writeResult(Todos, {}, named(user), 'network'),
+			/extensions\.distributed\.user/
+		);
+		const server = createDistributedReplica();
+		server.writeResult(Todos, {}, named('ada'), 'network');
+		const state = server.dehydrate();
+		const page = createDistributedReplica();
+		assert.equal(page.hydrate(state, { ...server.scope, user }), false);
+		assert.equal(page.hydrate({ ...state, scope: { ...state.scope, user } }, server.scope), false);
+		assert.equal(page.hydrate(state, server.scope), true);
+	}
+});
+
+test('who the user of a dehydrated state is, its authority says', () => {
+	const server = createDistributedReplica();
+	server.writeResult(Todos, {}, named(undefined), 'network');
+	const page = createDistributedReplica();
+	assert.equal(page.hydrate(server.dehydrate(), { ...server.scope, user: 'ada' }), true);
+	assert.equal(page.scope.user, 'ada');
 });
 
 test('authorized replacement snapshots render without a causal index vector', () => {

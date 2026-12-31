@@ -1,7 +1,7 @@
 /**
- * Second review of the offline copy (PR #623). A skipped test proves a defect:
- * without its `skip` it fails for the reason in its message. Run one with
- * `npm run build && node --test tests/offline-review-2.test.mjs`.
+ * What the second review of the offline copy (PR #623) found. Two defects are
+ * older than the copy and still there: without its `skip` such a test fails for
+ * the reason in its message.
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -148,28 +148,24 @@ test("rows of the user before that reach the next user's page are not stored", a
 
 /* 2. Servers of two versions behind one address. */
 
-test(
-	'a page whose live socket is still at a server that does not name the user comes to rest',
-	{ skip: 'review finding 3: an answer that names nobody is another scope, and empties the cache' },
-	async () => {
-		const world = new World();
-		// The socket was opened before the deployment; requests reach the new server.
-		const { page, sockets, requests } = cookiePage(world, { oldSocket: true });
-		page.render('all', { live: true });
-		page.render('open');
-		for (let turn = 0; turn < 20; turn += 1) await arrive();
-		assert.equal(sockets.length, 1);
-		assert.ok(requests.length < 10, `${requests.length} requests while no time passed`);
-		assert.equal(page.shown('all').complete && page.shown('open').complete, true);
-	}
-);
+test('a page whose live socket is still at a server that does not name the user comes to rest', async () => {
+	const world = new World();
+	// The socket was opened before the deployment; requests reach the new server.
+	const { page, sockets, requests } = cookiePage(world, { oldSocket: true });
+	page.render('all', { live: true });
+	page.render('open');
+	for (let turn = 0; turn < 20; turn += 1) await arrive();
+	assert.equal(sockets.length, 1);
+	assert.ok(requests.length < 10, `${requests.length} requests while no time passed`);
+	assert.equal(page.shown('all').complete && page.shown('open').complete, true);
+});
 
 /* 3. A session that is over keeps its copy, or never stops asking. */
 
-/** ada's page at a server that refuses her token, with an identity provider that says no. */
-function revokedPage(world, provider) {
+/** A server that refuses ada's token, and an identity provider that says no. */
+function revoked(provider) {
 	let renewing = false;
-	const { page, client } = clientPage(world, {
+	return {
 		session: {
 			getAuth: async () => (renewing ? provider() : { accessToken: 'ada-1' }),
 			renew: async () => {
@@ -177,9 +173,10 @@ function revokedPage(world, provider) {
 			}
 		},
 		fetch: async () => Response.json({ error: 'revoked' }, { status: 401 })
-	});
-	return { page, client };
+	};
 }
+
+const revokedPage = (world, provider) => clientPage(world, revoked(provider));
 
 /** `getAuth` rejects, but only so often: the replica asks again without end (see below). */
 function refusing(limit) {
@@ -192,20 +189,74 @@ function refusing(limit) {
 	return provider;
 }
 
-test(
-	'a refused credential that cannot be renewed because `getAuth` rejects deletes the copy',
-	{ skip: 'review finding 4: the refusal is dropped with the request the rejection aborted' },
-	async () => {
+test('a refused credential that cannot be renewed because `getAuth` rejects deletes the copy', async () => {
+	const world = await visited();
+	const { page } = revokedPage(world, refusing(3));
+	page.openOffline('ada');
+	page.render('all');
+	await arrive();
+	await world.advance(SAVED);
+	assert.deepEqual([world.copy, world.stored], [undefined, []]);
+	assert.equal(page.state.reason, 'refused');
+});
+
+/** A server that opens sockets, but refuses the credential of each. */
+class RefusingSocket {
+	constructor() {
+		setImmediate(() => this.onopen?.({}));
+	}
+	send() {
+		setImmediate(() => this.onclose?.({ code: 4401, reason: 'unauthenticated', wasClean: true }));
+	}
+	close() {}
+}
+
+for (const [name, use] of [
+	['a live query', (page) => page.render('all', { live: true })],
+	[
+		'a command',
+		(page, client) =>
+			client.transport
+				.dispatch({ operation: 'mutation', document: 'mutation M { m }', variables: {}, contractId: 'c' })
+				.catch(() => undefined)
+	]
+]) {
+	test(`so does that of ${name}, on a page that asks for nothing else`, async () => {
 		const world = await visited();
-		const { page } = revokedPage(world, refusing(3));
+		const { page, client } = clientPage(world, {
+			...revoked(refusing(3)),
+			webSocket: RefusingSocket
+		});
 		page.openOffline('ada');
-		page.render('all');
+		await world.settle();
+		assert.equal(world.stored.length, 1);
+		use(page, client);
 		await arrive();
 		await world.advance(SAVED);
-		assert.deepEqual([world.copy, world.stored], [undefined, []]);
 		assert.equal(page.state.reason, 'refused');
-	}
-);
+		assert.deepEqual([world.copy, world.stored], [undefined, []]);
+	});
+}
+
+test('an identity provider that cannot be reached says nothing about the copy', async () => {
+	const world = await visited();
+	const provider = refusing(3);
+	const { page } = clientPage(world, {
+		session: { getAuth: provider },
+		fetch: async () => {
+			throw new TypeError('fetch failed');
+		}
+	});
+	page.openOffline('ada');
+	page.render('all');
+	await arrive();
+	await world.advance(SAVED);
+	assert.equal(provider.asked > 0, true);
+	assert.equal(page.state.status, 'on');
+	assert.deepEqual([world.copy.user, world.stored.length], ['ada', 1]);
+	// But nobody knows whose session it is, so it is not shown either.
+	assert.equal(page.shown('all').complete, false);
+});
 
 test('a refused credential that is not renewed deletes the copy', async () => {
 	const world = await visited();
@@ -252,71 +303,67 @@ async function columnOfTheCopy() {
 	return { world, page };
 }
 
-test(
-	'a command does not compute its prediction from a value of the copy',
-	{ skip: 'review finding 6: `replicaCommandReadRecord` reads the copy and does not say so' },
-	async () => {
-		const { page } = await columnOfTheCopy();
-		// What `reduce_known_record` reduces: a record that lacks a field is not predicted.
-		const record = page.replica[replicaCommandReadRecord](TODO, '1');
-		assert.equal(record?.done, undefined, 'the server says "yes"');
-	}
-);
+test('a command does not compute its prediction from a value of the copy', async () => {
+	const { page } = await columnOfTheCopy();
+	// What `reduce_known_record` reduces: a record that lacks a field is not predicted.
+	const record = page.replica[replicaCommandReadRecord](TODO, '1');
+	assert.equal(record?.done, undefined, 'the server says "yes"');
+});
 
 /* 5. The copy that a mismatch leaves behind. */
 
-test(
-	'a mismatch deletes the copy of the user before',
-	{ skip: 'review finding 7: only a copy of the user the application named is deleted' },
-	async () => {
-		const world = new World();
-		const page = world.open();
-		page.render('all');
-		await world.advance(SAVED);
-		// bob signs in, and the application forgets `invalidateAuthorization`.
-		page.openOffline('bob');
-		await world.advance(SAVED);
-		assert.equal(page.state.reason, 'user-mismatch');
-		assert.doesNotMatch(world.profile.rawText(), /ada\//, 'README: "deletes the copy"');
-	}
-);
+test('a mismatch leaves the copy of the user the server names, to them alone', async () => {
+	const world = new World();
+	const page = world.open();
+	page.render('all');
+	await world.advance(SAVED);
+	// The application misnames ada, or bob signs in and it forgets
+	// `invalidateAuthorization`. The rows are ada's, as the server says, and the
+	// next page that is theirs may need them.
+	page.openOffline('bob');
+	await world.advance(SAVED);
+	assert.equal(page.state.reason, 'user-mismatch');
+	assert.equal(world.copy.user, 'ada');
+	world.online = false;
+	const bob = world.open({ user: 'bob' });
+	bob.render('all');
+	await world.settle();
+	assert.equal(bob.shown('all').complete, false);
+	assert.doesNotMatch(world.profile.rawText(), /ada\//, 'gone once bob opens his');
+});
 
 /* 6. Signing out while another page opens. */
 
-test(
-	'a page that was still opening the database when ada signed out does not bring the copy back',
-	{ skip: 'review finding 8: the page hears no message before its database is open, and then creates the copy' },
-	async () => {
-		const world = await visited();
-		const first = world.open();
-		await world.settle();
-		const second = world.open({ offline: false });
-		const opened = Promise.withResolvers();
-		const { indexedDB } = second.tab;
-		second.tab.indexedDB = {
-			// Chromium does it by itself when pages race: `browser/offline-race.mjs`.
-			open(...args) {
-				const request = indexedDB.open(...args);
-				return new Proxy(request, {
-					get: (target, name) => target[name],
-					set(target, name, handler) {
-						target[name] =
-							name === 'onsuccess'
-								? (event) => void opened.promise.then(() => handler(event))
-								: handler;
-						return true;
-					}
-				});
-			}
-		};
-		second.openOffline('ada');
-		second.render('all');
-		await arrive();
-		assert.match(json(second.shown('all').data), /ada\//, 'it had its answer before');
-		await first.offline.signOut();
-		assert.deepEqual([world.copy, world.stored], [undefined, []]);
-		opened.resolve();
-		await world.advance(SAVED);
-		assert.deepEqual([world.copy, world.stored], [undefined, []], 'ada signed out');
-	}
-);
+test('a page that was still opening the database when ada signed out does not bring the copy back', async () => {
+	const world = await visited();
+	const first = world.open();
+	await world.settle();
+	const second = world.open({ offline: false });
+	const opened = Promise.withResolvers();
+	const { indexedDB } = second.tab;
+	second.tab.indexedDB = {
+		// Chromium does it by itself when pages race: `browser/offline-race.mjs`.
+		open(...args) {
+			const request = indexedDB.open(...args);
+			return new Proxy(request, {
+				get: (target, name) => target[name],
+				set(target, name, handler) {
+					target[name] =
+						name === 'onsuccess'
+							? (event) => void opened.promise.then(() => handler(event))
+							: handler;
+					return true;
+				}
+			});
+		}
+	};
+	second.openOffline('ada');
+	second.render('all');
+	await arrive();
+	assert.match(json(second.shown('all').data), /ada\//, 'it had its answer before');
+	await first.offline.signOut();
+	assert.deepEqual([world.copy, world.stored], [undefined, []]);
+	opened.resolve();
+	await world.advance(SAVED);
+	assert.deepEqual([world.copy, world.stored], [undefined, []], 'ada signed out');
+});

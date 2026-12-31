@@ -1,8 +1,7 @@
 /**
- * Second review of the offline copy: pages of a real Chromium that open, save
- * and sign out at the same moment, which the fake browser puts in order.
- * Fails if two users' rows meet; counts how often a copy outlives its sign-out
- * (review finding 8, whose test is in `../offline-review-2.test.mjs`).
+ * Pages of a real Chromium that open, save and sign out at the same moment, in
+ * whatever order it lets them. Fails if two users' rows meet, or if a copy
+ * outlives its sign-out.
  *
  *   npm run build && PLAYWRIGHT=<directory with node_modules/playwright-core> \
  *     ROUNDS=12 node tests/browser/offline-race.mjs
@@ -57,7 +56,6 @@ async function inContext(run) {
 	}
 }
 
-
 console.log('Chromium', browser.version());
 const rounds = Number(process.env.ROUNDS ?? 15);
 const read = (page) => page.evaluate(() => disk());
@@ -106,9 +104,8 @@ try {
 			const times = await Promise.all([
 				...tabs.map((page) => page.evaluate(async (at) => {
 					while (Date.now() < at) await new Promise((r) => setTimeout(r, 0));
-					const called = performance.timeOrigin + performance.now();
 					start({ user: 'ada', session: 'ada' }, ['all', 'open']);
-					return called;
+					return performance.timeOrigin + performance.now();
 				}, at)),
 				first.evaluate(async (at) => {
 					while (Date.now() < at) await new Promise((r) => setTimeout(r, 0));
@@ -124,7 +121,13 @@ try {
 		});
 	}
 	const fair = outcomes.filter(({ namedBefore }) => namedBefore);
-	console.log(`sign-out after three tabs named ada: ${fair.length} rounds, the copy was there again in ${fair.filter(({ left }) => left).length}, with rows in ${fair.filter(({ queries }) => queries > 0).length}`);
+	const left = fair.filter(({ left }) => left).length;
+	console.log(
+		`sign-out after three tabs named ada: ${fair.length} of ${outcomes.length} rounds, ` +
+			`the copy was there again in ${left} (${fair.filter(({ queries }) => queries > 0).length} with rows)`
+	);
+	assert.ok(fair.length > 0, 'no round in which the sign-out came last');
+	assert.equal(left, 0, 'a copy outlived its sign-out');
 } finally {
 	await browser.close();
 	server.close();

@@ -5,7 +5,10 @@
  * What is modelled is what goes wrong in a real browser: a transaction ends as
  * soon as no request of it is pending, all of it is undone when it aborts, a
  * newer version waits for older connections, and a killed tab takes its
- * unfinished work with it.
+ * unfinished work with it. The disk works off requests to open in their order,
+ * and lets a transaction that writes begin when all before it have ended; but
+ * each tab hears of what happened to it, and of what others say, in its own
+ * time ({@link FakeProfile.latency}).
  */
 import { FakeScheduler } from './game-harness.mjs';
 
@@ -25,6 +28,8 @@ export class FakeProfile {
 	 * transaction that adds something (`put`; a full disk still deletes).
 	 */
 	fail = {};
+	/** How many turns of the event loop a tab waits for the next thing it hears. */
+	latency = () => 1;
 	databases = new Map();
 	channels = new Set();
 	busy = 0;
@@ -81,6 +86,17 @@ export class FakeProfile {
 		);
 	}
 
+	/** Tell a tab something, after all that is on its way to it on the same line. */
+	tell(line, tab, run) {
+		line.last = line.last.then(() =>
+			this.work(async () => {
+				for (let turns = this.latency(); turns > 0; turns -= 1) await macrotask();
+				if (tab.alive) run();
+			})
+		);
+		return line.last;
+	}
+
 	async work(run) {
 		this.busy += 1;
 		try {
@@ -97,6 +113,8 @@ export class FakeTab {
 	#timers = new Set();
 	#listeners = new Map();
 	connections = new Set();
+	/** What the disk tells this tab. */
+	line = { last: Promise.resolve() };
 	alive = true;
 	/** Which messages arrive in time; a page the browser froze hears none. */
 	hears = () => true;
@@ -111,6 +129,7 @@ export class FakeTab {
 		this.indexedDB = { open: (name, version) => openDatabase(profile, tab, name, version) };
 		this.BroadcastChannel = class {
 			onmessage = null;
+			line = { last: Promise.resolve() };
 			#closed = false;
 			constructor(name) {
 				this.name = name;
@@ -123,14 +142,13 @@ export class FakeTab {
 				const receivers = [...profile.channels].filter(
 					(channel) => channel !== this && channel.name === this.name
 				);
-				void profile.work(async () => {
-					await macrotask();
-					for (const channel of receivers) {
-						if (channel.tab.alive && channel.tab.hears(data) && profile.channels.has(channel)) {
+				for (const channel of receivers) {
+					profile.tell(channel.line, channel.tab, () => {
+						if (channel.tab.hears(data) && profile.channels.has(channel)) {
 							channel.onmessage?.({ data: structuredClone(data) });
 						}
-					}
-				});
+					});
+				}
 			}
 			close() {
 				this.#closed = true;
@@ -199,7 +217,9 @@ function openDatabase(profile, tab, name, version) {
 			stores: new Map(),
 			connections: new Set(),
 			opened: Promise.resolve(),
-			tail: Promise.resolve()
+			/** The end of the last transaction that writes, and of those that read since. */
+			written: Promise.resolve(),
+			read: []
 		});
 	}
 	const database = profile.databases.get(name);
@@ -229,12 +249,12 @@ function openDatabase(profile, tab, name, version) {
 				upgrade.die();
 				return failRequest(request, error);
 			}
-			await macrotask();
-			return request.onsuccess?.({});
+			return profile.tell(tab.line, tab, () => request.onsuccess?.({}));
 		}
 		if (!tab.alive) return;
 		request.result = new FakeConnection(profile, tab, database);
-		request.onsuccess?.({});
+		// The next in line does not wait until this tab has heard.
+		profile.tell(tab.line, tab, () => request.onsuccess?.({}));
 	};
 	// One request after the other, so that two tabs cannot both upgrade.
 	database.opened = database.opened.then(() => profile.work(open));
@@ -299,16 +319,21 @@ class FakeConnection {
 		for (const name of names) {
 			if (!this.#database.stores.has(name)) throw failure('NotFoundError');
 		}
-		const transaction = new FakeTransaction(this.#profile, this, this.#database, names, mode);
+		const transaction = new FakeTransaction(
+			this.#profile, this.#tab, this, this.#database, names, mode
+		);
 		this.#open += 1;
-		// One at a time is an order a browser may choose too.
-		this.#database.tail = this.#database.tail.then(() =>
+		const database = this.#database;
+		const before = mode === 'readwrite' ? [database.written, ...database.read] : [database.written];
+		const ended = Promise.all(before).then(() =>
 			this.#profile.work(async () => {
 				await transaction.run();
 				this.#open = Math.max(0, this.#open - 1);
 				this.#leave();
 			})
 		);
+		if (mode === 'readwrite') Object.assign(database, { written: ended, read: [] });
+		else database.read.push(ended);
 		return transaction;
 	}
 }
@@ -318,6 +343,7 @@ class FakeTransaction {
 	oncomplete = null;
 	onabort = null;
 	#profile;
+	#tab;
 	#connection;
 	#database;
 	#names;
@@ -327,8 +353,9 @@ class FakeTransaction {
 	#aborted = false;
 	#added = false;
 
-	constructor(profile, connection, database, names, mode) {
+	constructor(profile, tab, connection, database, names, mode) {
 		this.#profile = profile;
+		this.#tab = tab;
 		this.#connection = connection;
 		this.#database = database;
 		this.#names = names;
@@ -349,15 +376,17 @@ class FakeTransaction {
 		);
 		while (!this.#aborted && !this.#connection.dead && this.#requests.length > 0) {
 			const { request, work } = this.#requests.shift();
-			this.#active = true;
 			try {
 				request.result = work();
-				request.onsuccess?.({});
 			} catch (error) {
 				this.error = request.error = error;
-				request.onerror?.({});
 				this.#aborted = true;
 			}
+			await this.#tell(() => {
+				this.#active = true;
+				if (request.error === null) request.onsuccess?.({});
+				else request.onerror?.({});
+			});
 			await macrotask();
 			this.#active = false;
 		}
@@ -368,11 +397,15 @@ class FakeTransaction {
 		}
 		if (this.#aborted || this.#connection.dead) {
 			for (const [name, rows] of before) this.#database.stores.get(name).rows = rows;
-			if (!this.#connection.dead) this.onabort?.({});
-		} else {
-			this.oncomplete?.({});
 		}
-		await macrotask();
+		// The next transaction does not wait until this tab has heard.
+		void this.#tell(() => (this.#aborted ? this.onabort : this.oncomplete)?.({}));
+	}
+
+	#tell(run) {
+		return this.#profile.tell(this.#tab.line, this.#tab, () => {
+			if (!this.#connection.dead) run();
+		});
 	}
 
 	objectStore(name) {

@@ -2,7 +2,8 @@
  * Random sequences of what happens to a page with an offline copy, against a
  * model of the rules in `src/offline/index.ts`. The model knows what the
  * service answered to whom and what each page showed; it never looks into the
- * store. After every step:
+ * store. Every tab hears from the disk and from the other tabs after a random
+ * while, so what pages do at one moment meets in any order. After every step:
  *
  * - the disk holds exactly the queries the model expects, all of one user, and
  *   nothing of a table that is not opted in and no prediction;
@@ -125,6 +126,18 @@ class Model {
 				mine && (state.scope === undefined || (raced(state) && state.page.state.status === 'on'));
 			state.known = undefined;
 		}
+	}
+
+	/** What {@link rewind} goes back to. */
+	mark() {
+		return { copy: this.copy, pages: [...this.pages.values()].map((state) => ({ ...state })) };
+	}
+
+	/** The page that was opened since did nothing to the copy. */
+	rewind({ copy, pages }, opened) {
+		this.copy = copy;
+		opened.on = false;
+		for (const { page, on, known } of pages) Object.assign(this.pages.get(page), { on, known });
 	}
 
 	sweep(now) {
@@ -255,6 +268,8 @@ class Model {
 async function walk(seed, stats) {
 	const { below, chance, pick, some } = random(seed);
 	const world = new World();
+	const wait = random(~seed);
+	world.profile.latency = () => (wait.chance(0.2) ? wait.below(20) : wait.below(3));
 	const model = new Model();
 	const trace = [];
 	const now = () => world.profile.now();
@@ -381,6 +396,16 @@ async function walk(seed, stats) {
 		},
 		async signOut() {
 			const state = pick(live().filter(({ user }) => user !== null));
+			if (state !== undefined && world.session !== null && chance(0.5)) {
+				// Another page is still opening, and may have had its answers.
+				world.online = true;
+				const late = openPage();
+				for (const query of some(QUERIES)) render(late, query);
+				for (let turns = below(30); turns > 0; turns -= 1) {
+					await new Promise((resolve) => setImmediate(resolve));
+				}
+				stats.raced += 1;
+			}
 			world.session = null;
 			if (state === undefined) return;
 			await state.page.offline.signOut();
@@ -402,9 +427,16 @@ async function walk(seed, stats) {
 		async confuse() {
 			if (live().length >= MAX_PAGES) await closePage(pick(live()));
 			world.online = chance(0.8);
+			const before = model.mark();
 			const state = openPage({ user: pick(['ada', 'bob']) });
 			for (const query of some(QUERIES)) render(state, query);
-			if (world.online && state.user !== world.session) stats.confused += 1;
+			if (!world.online || state.user === world.session) return;
+			stats.confused += 1;
+			// The server may have denied it before it took over the copy of the
+			// other user, which then stays. Only the disk can tell.
+			await world.settle();
+			const kept = before.copy !== undefined && world.copy?.user === before.copy.user;
+			if (kept && before.copy.user !== state.user) model.rewind(before, state);
 		},
 		async renew() {
 			const state = pick(live());
@@ -506,7 +538,7 @@ test('offline copies follow their rules in any order of events', async () => {
 	const seeds = only === undefined ? Array.from({ length: SEEDS }, (_, at) => at + 1) : [Number(only)];
 	const stats = {
 		reopened: 0, shown: 0, unavailable: 0, predicted: 0, crashed: 0,
-		signedOut: 0, switched: 0, confused: 0, renewed: 0, mixed: 0, deployed: 0, failed: 0
+		signedOut: 0, raced: 0, switched: 0, confused: 0, renewed: 0, mixed: 0, deployed: 0, failed: 0
 	};
 	for (const seed of seeds) await walk(seed, stats);
 	if (process.env.OFFLINE_STATS) console.log(stats);
@@ -514,7 +546,7 @@ test('offline copies follow their rules in any order of events', async () => {
 	// The walk must have been through what it is meant to test.
 	const least = {
 		reopened: 200, shown: 200, unavailable: 200, predicted: 20, crashed: 20,
-		signedOut: 20, switched: 20, confused: 20, renewed: 20, mixed: 20, deployed: 20, failed: 10
+		signedOut: 20, raced: 5, switched: 20, confused: 20, renewed: 20, mixed: 20, deployed: 20, failed: 10
 	};
 	for (const [name, count] of Object.entries(least)) {
 		assert.ok(stats[name] >= count, `${name}: only ${stats[name]} of ${count}: ${JSON.stringify(stats)}`);

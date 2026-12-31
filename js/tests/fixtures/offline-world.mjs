@@ -14,6 +14,10 @@ export const HOUR = 60 * 60 * 1000;
 export const LIFETIME = HOUR;
 /** Longer than the delay of a save. */
 export const SAVED = 600;
+/** Longer than the store waits before it asks again. */
+export const ASKED = 2_100;
+/** How long it takes to open a page. */
+export const OPENING = 10;
 export const OPTED_IN = Object.freeze(['notes', 'todos']);
 
 const scalar = (field, nullable = false) => ({
@@ -78,6 +82,17 @@ const ROOTS = {
 				scalar('id'),
 				scalar('title'),
 				relation('notes', 'many', false, 'notes', 'Note', ['id', 'text']),
+				relation('pinned', 'one', true, 'notes', 'Note', ['id', 'text'])
+			])
+		),
+	/** The list of `all` with a row in it that may be absent, and nothing else. */
+	pins: () =>
+		list(
+			'todos',
+			'todos',
+			normalized('Todo', [
+				scalar('id'),
+				scalar('title'),
 				relation('pinned', 'one', true, 'notes', 'Note', ['id', 'text'])
 			])
 		),
@@ -229,6 +244,12 @@ export class Service {
 				...inside(row, ['todos', String(at)])
 			}));
 		const all = () => true;
+		const pinned = (todo, path) => {
+			const [note] = live('notes', (row) => row.todo === todo.id && row.pinned);
+			return note === undefined
+				? null
+				: expose('notes', 'Note', note, [...path, 'pinned'], ['id', 'text']);
+		};
 		const data = {
 			all: () => ({ todos: todos(all, ['id', 'title']) }),
 			states: () => ({ todos: todos(all, ['id', 'title', 'done']) }),
@@ -236,13 +257,11 @@ export class Service {
 			notes: () => ({
 				todos: todos(all, ['id', 'title'], (todo, path) => ({
 					notes: nested('notes', 'Note', todo, [...path, 'notes']),
-					pinned: (([note]) =>
-						note === undefined
-							? null
-							: expose('notes', 'Note', note, [...path, 'pinned'], ['id', 'text']))(
-						live('notes', (row) => row.todo === todo.id && row.pinned)
-					)
+					pinned: pinned(todo, path)
 				}))
+			}),
+			pins: () => ({
+				todos: todos(all, ['id', 'title'], (todo, path) => ({ pinned: pinned(todo, path) }))
 			}),
 			count: () => ({ todo_count: { count: `${user}/count/${live('todos').length}` } }),
 			private: () => ({
@@ -302,12 +321,8 @@ export class World {
 	/** What the server said to every query of every page, in order. */
 	answers = [];
 
-	constructor() {
-		// The replica notes the wall-clock time of each answer.
-		Date.now = () => this.profile.now();
-	}
-
 	open(options) {
+		this.profile.clock.time += OPENING;
 		const page = new Page(this, options);
 		this.pages.add(page);
 		return page;
