@@ -528,6 +528,41 @@ async fn a_failed_shared_execution_ends_every_subscriber_and_the_entry() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_envelope_that_cannot_be_issued_ends_its_subscriber_alone() {
+    let (hub, registry, store) = (ChangeHub::new(), registry(8), Store::default());
+    let subscribe = |frames: usize| {
+        let mut left = frames;
+        let read = Counted {
+            store: store.clone(),
+            gate: None,
+            resumable: false,
+        };
+        let record = move |_: &Arc<()>| {
+            left = left.checked_sub(1).ok_or_else(evidence_failed)?;
+            Ok(())
+        };
+        let from = RequestedLiveResume::Absent;
+        registry.subscribe(&hub, "q", from, || read, Box::new(record))
+    };
+    // The one who started the read is the one whose envelope fails.
+    let (mut one, mut other) = (subscribe(1), subscribe(9));
+    assert_eq!(
+        (next_value(&mut one).await, next_value(&mut other).await),
+        (0, 0)
+    );
+    store.set(1);
+    touch(&hub);
+    assert!(one.next().await.expect("failure frame").is_err());
+    assert!(one.next().await.is_none(), "a failure is terminal");
+    assert_eq!(next_value(&mut other).await, 1);
+    store.set(2);
+    touch(&hub);
+    assert_eq!(next_value(&mut other).await, 2);
+    drop(one);
+    assert_eq!((registry.len(), registry.subscriber_count()), (1, 1));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_closed_hub_ends_every_subscriber() {
     let (registry, store) = (registry(8), Store::default());
     let hub = ChangeHub::new();

@@ -3581,6 +3581,21 @@ on_each_dialect! {
         a_shared_read_gives_everyone_tokens_of_their_own,
         everyone_resumes_a_shared_read_from_their_own_cursors,
     }
+    shared_reads_review::{
+        #[ignore = "PR 647 review: a resume that fails ends the live reads of others"]
+        the_history_one_person_resumes_from_ends_nobody_else,
+        #[ignore = "PR 647 review: one timeout ends everyone who shares the read"]
+        one_timeout_does_not_end_everyone_who_watches,
+        cursors_of_somebody_else_are_refused_however_one_comes,
+        tokens_are_equal_for_the_same_person_only,
+        everyone_is_told_what_their_own_surface_shows,
+        everyone_starts_over_in_another_epoch,
+        everyone_is_told_of_a_new_revision_alone,
+        everyone_is_answered_by_their_own_document,
+        a_claim_spelled_in_another_way_is_the_same_read,
+        #[ignore = "measurement: PEOPLE watch a list of ROWS rows"]
+        what_a_frame_costs_a_crowd,
+    }
     tenants::{
         an_answer_kept_for_one_tenant_is_not_given_to_another,
         two_tenants_who_ask_at_once_do_not_share_the_answer,
@@ -3663,5 +3678,6 @@ on_each_dialect! {
 mod difference_review;
 mod load;
 mod shared_reads;
+mod shared_reads_review;
 mod tenants;
 mod upstream;
