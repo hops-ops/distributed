@@ -41,6 +41,13 @@ impl Viewer<'_> {
     }
 }
 
+/// Some members are asked for under another name, or under two.
+pub const RENAMED: &str = "x_";
+
+fn original(key: &str) -> &str {
+    key.strip_prefix(RENAMED).unwrap_or(key)
+}
+
 /// One selected list, object or aggregate, and what is selected inside it.
 #[derive(Clone, Debug)]
 pub struct Selection {
@@ -65,11 +72,27 @@ impl Selection {
     }
 
     pub fn render(&self) -> String {
-        let related: Vec<String> = self.related.iter().map(Selection::render).collect();
-        let rows = format!("{{ {} {} }}", self.columns.join(" "), related.join(" "));
+        let related = self.related.iter().enumerate();
+        let related: Vec<String> = related
+            .map(|(n, related)| match n % 2 {
+                0 => related.render(),
+                _ => format!("{RENAMED}{}: {}", related.key(), related.render()),
+            })
+            .collect();
+        let columns = self.columns.iter().enumerate();
+        let columns: Vec<String> = columns
+            .map(|(n, column)| match n % 3 {
+                0 => column.clone(),
+                1 => format!("{RENAMED}{column}: {column}"),
+                _ => format!("{column} {RENAMED}{column}: {column}"),
+            })
+            .collect();
+        // The generated clients ask for the name of each object.
+        let columns = columns.join(" ");
+        let rows = format!("{{ __typename {columns} {} }}", related.join(" "));
         let head = format!("{}{}", self.key(), self.arguments);
         if self.aggregate {
-            format!("{head} {{ aggregate {{ count }} nodes {rows} }}")
+            format!("{head} {{ __typename aggregate {{ __typename count }} nodes {rows} }}")
         } else {
             format!("{head} {rows}")
         }
@@ -245,13 +268,18 @@ impl State {
         let granted = viewer.grants[read.table]
             .as_ref()
             .map_or(&[][..], |grant| &grant.columns);
-        object.len() == read.columns.len() + read.related.len()
+        let model = &self.tables[read.table].schema.model_name;
+        object.len() == 1 + read.columns.len() + read.columns.len() / 3 + read.related.len()
             && object.iter().all(|(key, value)| {
-                if let Some(related) = read.related.iter().find(|related| related.key() == *key) {
+                let key = original(key);
+                if key == "__typename" {
+                    return value == model;
+                }
+                if let Some(related) = read.related.iter().find(|related| related.key() == key) {
                     let rows = self.related(read.table, row, &related.field);
                     return self.permits_field(viewer, related, rows, value);
                 }
-                granted.contains(key)
+                granted.iter().any(|column| column == key)
                     && row.get(key).is_some_and(|stored| {
                         renders_as(self.tables[read.table].column_type(key), stored, value)
                     })
@@ -383,11 +411,12 @@ impl State {
     }
 }
 
-/// The value of `data`'s only key, when that key is `key`.
-fn only_key<'a>(data: &'a Json, key: &str) -> Option<&'a Json> {
+/// The value of `data`'s only key, when that key is `key` or its other name.
+pub fn only_key<'a>(data: &'a Json, key: &str) -> Option<&'a Json> {
     data.as_object()
         .filter(|fields| fields.len() == 1)
-        .and_then(|fields| fields.get(key))
+        .and_then(|fields| fields.iter().next())
+        .and_then(|(name, value)| (original(name) == key).then_some(value))
 }
 
 /// A literal, or a claim header parsed as the column it is compared with.

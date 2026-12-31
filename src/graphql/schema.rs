@@ -282,6 +282,7 @@ pub fn build_role_schema(
                     #[cfg(feature = "gateway")]
                     let recorder = ctx.data_opt::<super::delivery::PlanRecorder>().cloned();
                     let selection = compile::selection_from_field(ctx.field());
+                    super::engine::keep_field_errors(&ctx);
                     SubscriptionFieldFuture::new(async move {
                         let inner = inner.ok_or_else(|| {
                             async_graphql::Error::new("GraphqlEngine not in request data")
@@ -302,7 +303,9 @@ pub fn build_role_schema(
                                 recorder.record(plan),
                             );
                         }
-                        super::subscribe::live_query_stream(&inner, role, plan, protocol)
+                        super::subscribe::live_query_stream(
+                            &inner, role, plan, &selection, protocol,
+                        )
                     })
                 },
             ),

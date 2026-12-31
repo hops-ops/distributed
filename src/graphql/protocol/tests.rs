@@ -470,6 +470,7 @@ fn stream_frames_are_immutable_fifo_and_do_not_bleed_forward() {
                 mode: DistributedLiveMode::Resumable,
                 reset: true,
                 cursors: vec![first.indexes[0].resume.clone().unwrap()],
+                frame: None,
             }),
         )
         .unwrap();
@@ -480,6 +481,7 @@ fn stream_frames_are_immutable_fifo_and_do_not_bleed_forward() {
                 mode: DistributedLiveMode::Resumable,
                 reset: false,
                 cursors: vec![second.indexes[0].resume.clone().unwrap()],
+                frame: None,
             }),
         )
         .unwrap();

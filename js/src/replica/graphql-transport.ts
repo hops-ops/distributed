@@ -224,7 +224,7 @@ export function createReplicaGraphqlTransport(
 			request: ReplicaTransportRequest<TData, TVariables>,
 			observer: ReplicaLiveObserver<TData>
 		): () => void {
-			return subscribeReplicaOperation(connection, request, observer);
+			return subscribeReplicaOperation(connection, { differences: true, ...request }, observer);
 		},
 
 		async query<
@@ -267,6 +267,7 @@ type LiveRequest<TVariables extends GraphqlVariables> = {
 	readonly variables: TVariables;
 	readonly extensions?: ReplicaTransportRequest<unknown, TVariables>['extensions'];
 	readonly resume?: ReplicaTransportRequest<unknown, TVariables>['resume'];
+	readonly differences?: boolean;
 	readonly signal?: AbortSignal;
 };
 
@@ -301,6 +302,7 @@ function subscribeReplicaOperation<
 		},
 		{
 			variables: request.variables,
+			differences: request.differences === true,
 			...(request.extensions === undefined
 				? {}
 				: { extensions: request.extensions }),

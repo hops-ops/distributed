@@ -236,6 +236,8 @@ impl<R: LiveRuntime> LiveCoordinator<R> {
     }
     /// Input for (re)opening the group's upstream: the remaining unexpired
     /// consumer with the latest expiry, resuming at the last retained cursor.
+    /// Its frames are complete, whoever asked for differences: a consumer joins
+    /// at any one of them, and each has to prove its own freshness.
     /// None means no consumer can authorize the upstream any more.
     pub fn upstream(&mut self, generation: u64, now: u64) -> Option<LiveInput<R::Source>> {
         let group = self.groups.get(&generation)?;
@@ -247,6 +249,11 @@ impl<R: LiveRuntime> LiveCoordinator<R> {
             .max_by_key(|consumer| consumer.input.admission.expires_at)?
             .input
             .clone();
+        if let Some(serde_json::Value::Object(distributed)) =
+            input.request.pointer_mut("/extensions/distributed")
+        {
+            distributed.remove("differences");
+        }
         if let Some(frame) = group.history.back() {
             let cursors =
                 R::frame(frame).payload()["extensions"]["distributed"]["live"]["cursors"].clone();
@@ -716,6 +723,21 @@ mod tests {
         assert_eq!(h.cancelled(), 1);
     }
 
+    #[test]
+    fn a_shared_upstream_never_sends_differences() {
+        let mut h = Harness::new(LiveLimits::default());
+        let plain = h.join("plain");
+        h.emit(plain.generation, frame(1, "plain"));
+        let mut asked = resume(0);
+        asked["extensions"]["distributed"]["differences"] = true.into();
+        let lease = h.join_as("asked", asked, NOW + 30, 16).unwrap();
+        let upstream = h.live.upstream(lease.generation, NOW).unwrap();
+        assert_eq!(upstream.request, resume(0));
+        // Whether a consumer asked is not part of what it reads: it meets the
+        // others at their next equal cursor.
+        h.emit(lease.generation, frame(1, "asked"));
+        assert_eq!(h.live.counts().handoffs, 1);
+    }
     #[test]
     fn expired_consumers_end_and_never_authorize_the_upstream() {
         let mut h = Harness::new(LiveLimits::default());

@@ -7,6 +7,7 @@ import {
 	unrefTimer,
 	type Scheduler
 } from './lib/backoff.js';
+import { follow, type FollowedFrame } from './difference.js';
 import {
 	DistributedProtocolError,
 	distributedLiveResumeExtensions,
@@ -47,6 +48,12 @@ export type SubscribeOptions<
 	 * @internal Application code must not synthesize resume tokens.
 	 */
 	resume?: readonly DistributedLiveCursor[];
+	/**
+	 * Ask the server to send only what changed after the first frame.
+	 * `onNext` gets complete results all the same.
+	 * @internal
+	 */
+	differences?: boolean;
 	/**
 	 * Framework-owned GraphQL request extensions.
 	 * @internal Generated transports, not application code, supply this value.
@@ -112,12 +119,15 @@ export class GraphqlWsError extends Error {
 	readonly retryable: boolean;
 	/** WebSocket close code, when the socket closed. */
 	readonly code: number | undefined;
+	/** What the server said changed is no change of what it had sent. */
+	readonly misfit: boolean;
 
-	constructor(message: string, retryable: boolean, code?: number) {
+	constructor(message: string, retryable: boolean, code?: number, misfit = false) {
 		super(message);
 		this.name = 'GraphqlWsError';
 		this.retryable = retryable;
 		this.code = code;
+		this.misfit = misfit;
 	}
 }
 
@@ -179,6 +189,9 @@ type Subscription = {
 	readonly id: string;
 	readonly payload: Readonly<Record<string, unknown>>;
 	readonly handlers: GqlWsHandlers<unknown>;
+	/** Whether it asked for differences, and the frame the next one changes. */
+	readonly differences: boolean;
+	frame: FollowedFrame | undefined;
 	link: Link | undefined;
 	closed: boolean;
 };
@@ -375,7 +388,7 @@ export function createGraphqlWsConnection(
 			case 'next': {
 				let result: GqlWsResult<unknown>;
 				try {
-					result = parseNextPayload<unknown>(message.payload);
+					result = parseNextPayload<unknown>(completed(subscription, message.payload));
 				} catch (error) {
 					drop(subscription);
 					subscription.handlers.onError?.(error);
@@ -492,13 +505,13 @@ export function createGraphqlWsConnection(
 					'GraphQL subscriptions require a WebSocket implementation in this runtime; pass { webSocket } in the options'
 				);
 			}
-			const extensions = mergeRequestExtensions(
-				subscribeOptions.extensions,
-				subscribeOptions.resume === undefined ||
-					subscribeOptions.resume.length === 0
-					? undefined
-					: distributedLiveResumeExtensions(subscribeOptions.resume)
-			);
+			const { resume, differences = false } = subscribeOptions;
+			const extensions = mergeRequestExtensions(subscribeOptions.extensions, {
+				...(resume === undefined || resume.length === 0
+					? {}
+					: distributedLiveResumeExtensions(resume).distributed),
+				...(differences ? { differences } : {})
+			});
 			nextId += 1;
 			const subscription: Subscription = {
 				// Never reused, so a frame of an ended operation matches nothing.
@@ -509,6 +522,8 @@ export function createGraphqlWsConnection(
 					...(extensions === undefined ? {} : { extensions })
 				}),
 				handlers: handlers as GqlWsHandlers<unknown>,
+				differences,
+				frame: undefined,
 				link: undefined,
 				closed: false
 			};
@@ -591,21 +606,32 @@ function describe(value: unknown): string {
 	return value === undefined ? 'unknown error' : String(value);
 }
 
+/**
+ * The complete result that a frame stands for. One that does not follow the
+ * last ends the subscription as a lost socket does: its owner subscribes
+ * again, and a subscription starts with a complete result.
+ */
+function completed(subscription: Subscription, payload: unknown): unknown {
+	if (!subscription.differences) return payload;
+	subscription.frame = follow(subscription.frame, payload);
+	if (subscription.frame === undefined) {
+		const message = 'a live frame does not follow the last one';
+		throw new GraphqlWsError(message, true, undefined, true);
+	}
+	return subscription.frame.payload;
+}
+
+/** `base` with what this transport adds to its `distributed` member. */
 function mergeRequestExtensions(
 	base: Readonly<Record<string, unknown>> | undefined,
-	resume: Readonly<Record<string, unknown>> | undefined
+	added: Readonly<Record<string, unknown>>
 ): Readonly<Record<string, unknown>> | undefined {
-	if (base === undefined) return resume;
-	if (resume === undefined) return base;
+	if (Object.keys(added).length === 0) return base;
 	const baseDistributed = requestExtensionRecord(
-		base.distributed,
+		base?.distributed ?? {},
 		'request.extensions.distributed'
 	);
-	const resumeDistributed = requestExtensionRecord(
-		resume.distributed,
-		'request.extensions.distributed'
-	);
-	for (const key of Object.keys(resumeDistributed)) {
+	for (const key of Object.keys(added)) {
 		if (Object.hasOwn(baseDistributed, key)) {
 			throw new DistributedProtocolError(
 				'DISTRIBUTED_PROTOCOL_INVALID',
@@ -615,10 +641,7 @@ function mergeRequestExtensions(
 	}
 	return Object.freeze({
 		...base,
-		distributed: Object.freeze({
-			...baseDistributed,
-			...resumeDistributed
-		})
+		distributed: Object.freeze({ ...baseDistributed, ...added })
 	});
 }
 

@@ -31,12 +31,13 @@
 //! only at the moment its value is yielded. When the last subscriber leaves,
 //! the producer stops and the entry is removed.
 
+use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
 use std::future::Future;
 use std::hash::Hash;
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -48,7 +49,7 @@ use tokio::time::Instant;
 
 use crate::read_model::ReadModelChange;
 
-use super::compile::{BindValue, QueryPlan, SqlPlan};
+use super::compile::{BindValue, QueryPlan, SelectionNode, SqlPlan};
 use super::engine::EngineInner;
 use super::execute::{execute_plans, ExecuteError, Executed, ProtocolEvidence, ProtocolRead};
 use super::external_roots::{ExternalKey, ExternalRead};
@@ -646,6 +647,9 @@ impl<R: LiveRead> Subscriber<R> {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PlanKey {
     role: String,
+    /// What the document calls the root field: the evidence of a row starts
+    /// with it, and the SQL has nothing of it.
+    root: String,
     sql: Arc<str>,
     binds: Vec<BindValue>,
     tables: Vec<String>,
@@ -804,6 +808,7 @@ pub(crate) fn live_query_stream(
     inner: &Arc<EngineInner>,
     role: String,
     plan: QueryPlan,
+    selection: &SelectionNode,
     protocol: Option<ProtocolResponseAccumulator>,
 ) -> Result<LiveQueryStream, async_graphql::Error> {
     let plan: Arc<SqlPlan> = match plan {
@@ -830,11 +835,13 @@ pub(crate) fn live_query_stream(
                 client_error("INTERNAL", "authorized GraphQL role surface is unavailable")
             })?;
             let scope = accumulator.token_scope().map_err(|_| evidence_failed())?;
+            accumulator.show(selection).map_err(|_| evidence_failed())?;
             Some((role_surface, Arc::new(scope)))
         }
     };
     let key = PlanKey {
         role,
+        root: selection.response_key.clone(),
         sql: Arc::clone(&plan.sql),
         binds: plan.binds.clone(),
         tables: plan.tables_touched.clone(),
@@ -861,7 +868,7 @@ pub(crate) fn live_query_stream(
         .subscribe(&inner.change_hub, key, resume, read, record))
 }
 
-fn evidence_failed() -> async_graphql::Error {
+pub(super) fn evidence_failed() -> async_graphql::Error {
     client_error("INTERNAL", "query evidence encoding failed")
 }
 
@@ -876,10 +883,15 @@ pub fn response_hash(value: &Value) -> u64 {
     hash_json(value)
 }
 
+/// The keys of every hash that stands for a frame or a part of one. They are
+/// this process's own: whoever could make two values with one hash could hide
+/// a change from the others who see it.
+pub(super) static KEYS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+
 /// Hash the JSON encoding of `value` as it is produced, without building the
 /// string.
-fn hash_json(value: &impl serde::Serialize) -> u64 {
-    use std::hash::Hasher;
+pub(super) fn hash_json(value: &impl serde::Serialize) -> u64 {
+    use std::hash::{BuildHasher, Hasher};
 
     struct HashWriter(std::collections::hash_map::DefaultHasher);
     impl std::io::Write for HashWriter {
@@ -892,7 +904,7 @@ fn hash_json(value: &impl serde::Serialize) -> u64 {
         }
     }
 
-    let mut writer = HashWriter(Default::default());
+    let mut writer = HashWriter(KEYS.build_hasher());
     // Encoding a GraphQL value cannot fail; if it ever did, the partial
     // encoding still hashes deterministically.
     let _ = serde_json::to_writer(&mut writer, value);

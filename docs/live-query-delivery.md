@@ -13,14 +13,16 @@ Every live response declares `extensions.distributed.live.mode`:
   usual resume validation, reset, replay and causal reconciliation rules apply.
 
 A failed execution has no result and therefore no `live` metadata. It is sent
-as the terminal failure frame described below.
+as the terminal failure frame described below. A result in which a field failed
+has both: `errors` as a query would say them, and the live query goes on.
 
 ## Shared execution at the origin
 
-Subscribers whose live roots are the same read share one producer. A catalog
-root is the same read when its role, compiled SQL and every bind (row policies
-and claim values included) match and, with the causal protocol on, its cache
-scope does too; an external root when its role, root, arguments and session
+A subscription has one root field; one with more is refused. Subscribers whose
+live roots are the same read share one producer. A catalog root is the same read
+when its role, response key, compiled SQL and every bind (row policies and claim
+values included) match and, with the causal protocol on, its cache scope does
+too; an external root when its role, root, arguments and session
 match. The first subscriber's frame is the producer's first execution; a later
 one opens with its own read, which honours its own resume cursors. After that,
 each change that can alter the read executes it once, and the frame goes to
@@ -226,6 +228,82 @@ themselves. Announce them in the same transaction, by table:
 ```sql
 INSERT INTO distributed_read_model_changes (change) VALUES ('{"tables":["todos"]}');
 ```
+
+## Differences
+
+After its first frame, a subscription that asks for differences is sent only
+what changed. The replica's live transport asks, with the request extension
+`extensions.distributed.differences: true`, so no application code does. Any
+other client gets complete frames, and so does one whose server does not know
+the extension.
+
+Each frame of such a subscription has a number: `live.frame` in a complete
+frame, `difference.frame` in a difference. It counts the frames of that
+subscription from 1 and nothing else, so it says nothing of other people's
+rows. A difference applies to the frame before it. Its `data` is `null`, and
+its `extensions.distributed` has only `protocolVersion` and `difference`:
+
+| member | |
+| --- | --- |
+| `frame` | the number of this frame |
+| `change` | what changed in the value of the root field, and in the revisions of its rows; absent when only the members below did |
+| `records`, `indexes`, `observations` | those of the complete frame: the records without a `path`, the positions, and the commands whose effects the frame includes; absent when empty |
+
+Everything else is as in the last complete frame, except that `live.cursors`
+is the `resume` of each index and `live.reset` is `false` in `resumable` mode.
+
+A change is one of three:
+
+- `{ "value": .., "records": [..] }`: another value in this place, with the
+  evidence of each row in it. A record's `path` starts at the value. The order
+  of records says nothing, in a complete frame neither.
+- `{ "fields": { "title": <change> }, "revision": ["1", "8"] }`: the same row.
+  Its selected columns and relationships that changed, and its new incarnation
+  and revision if they did. A JSON column is one value, sent whole whatever
+  changed inside it.
+- `{ "items": [[0, 17], [17, <change>], { "value": .. }, [18, 32]] }`: the same
+  list. All of its items now, in order: `[place, count]` items of the last list
+  as they were, `[place, change]` one that changed, or a new one.
+
+A row that left a list is just not among the items. The difference does not say
+whether it was deleted, changed or hidden. A row that enters has all its
+selected columns, a row that stays only those that changed, and one that only
+moved none. The server decides membership and order: the client applies no
+filter. A row is known by its evidence in `snapshot.records`. One without it
+(nothing wrote its revision) is known by its content, so when it changes it is
+sent as a new one.
+
+The server finds a difference between two answers that GraphQL resolved for
+this subscriber, the ones that a client without differences would be sent. It
+therefore holds nothing that the next complete frame would not, and a client
+that applies it holds what that frame says. It saves bytes, not work: the server
+resolves each answer as it does for a complete frame. A commit that leaves a
+subscriber's result as it was sends it nothing.
+
+A frame without `difference` is complete and replaces everything. The server
+sends one first, so also after a reconnect; for an answer with errors, and after
+it; when a resumable read could not replay; and when the two answers have
+nothing in common. A subscriber that was too slow and missed some results gets
+the difference between the last one it was sent and the newest.
+
+A client that gets a number other than the next, or a difference that does not
+fit its last result, shows nothing of it: a place the list does not have or that
+was taken already, a member the object does not have, a change of another kind of
+value. It ends the subscription and opens it again as after a lost connection
+(below), which starts with a complete frame. If a difference does not fit then
+either, the replica asks for complete frames for as long as the query is live,
+and reports it once as the diagnostic event `differences-refused`.
+
+To find differences the server keeps an outline of the last answer for each
+subscriber that asked ([memory](live/memory.md)): a 64-bit hash of each value
+with its place. Two values of one place with the same hash would hide a change,
+and the client would go on showing the old value. The hashes are keyed anew in
+each process, so nobody can look for such values, and by chance it happens, in a
+result of a thousand values, to one change in 10^16. The next change of that
+value repairs it, and so does any complete frame, as after a reconnect.
+
+A gateway that shares a live read among its clients asks its origin for complete
+frames, because each client joins at another one.
 
 ## Failed live executions
 
