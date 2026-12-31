@@ -5,7 +5,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createDistributedClient } from '../dist/client.js';
+import { GraphqlHttpError } from '../dist/index.js';
+import { replicaCommandAwaitsFetch } from '../dist/replica/command-runtime/symbols.js';
 import { SAVED, World } from './fixtures/offline-world.mjs';
+import { COMMAND_SCHEMA_HASH, commandArtifact, commandRuntime } from './fixtures/replica-commands.mjs';
 
 const json = JSON.stringify;
 const MINUTE = 60_000;
@@ -328,4 +331,179 @@ test('a page the server rendered is stored also if the network fails once', asyn
 	await world.advance(10 * MINUTE);
 	assert.equal(world.stored.length, 1, `after ${page.requests.length} request`);
 	assert.equal(page.shown('all').status, 'ready');
+});
+
+/* 6. What the copy still reaches. */
+
+test("a page that names ada while bob is signed in does not show him her rows", async () => {
+	const world = await visited();
+	world.session = 'bob';
+	const page = world.open({ user: 'ada' });
+	// The server can be reached, and answers a moment later than the disk.
+	const { answer } = world.service;
+	const answered = Promise.withResolvers();
+	world.service.answer = async (...query) => {
+		world.profile.busy -= 1;
+		await answered.promise;
+		world.profile.busy += 1;
+		return answer.apply(world.service, query);
+	};
+	const shown = [];
+	page.render('all').subscribe(({ data }) => shown.push(json(data)));
+	await world.settle();
+	answered.resolve();
+	await world.advance(SAVED);
+	assert.equal(page.state.reason, 'user-mismatch');
+	assert.match(shown.at(-1), /bob\//);
+	assert.deepEqual(shown.filter((data) => /ada\//.test(data)), []);
+});
+
+test('whether a command has to wait for a row is not read off the copy', async () => {
+	const plan = { required: false, dependencies: [], models: ['Todo'], relationships: [] };
+	const awaits = [];
+	for (const offline of [false, true]) {
+		const world = await visited(['states']);
+		const answer = world.service.answer.bind(world.service);
+		world.service.answer = (user, query) => {
+			if (query === 'states') throw new GraphqlHttpError(503);
+			return answer(user, query);
+		};
+		const page = world.open({ offline });
+		page.render('count');
+		page.render('states');
+		await world.advance(SAVED);
+		assert.equal(page.replica.scope.user, 'ada', 'commands are allowed');
+		page.replica.createOptimisticLayer('command', (writer) =>
+			writer.writeRecord({ id: 'Todo', identityFields: ['id'] }, '1', { fields: { title: 'mine' } })
+		);
+		// The base holds no todo: only a fetch can bring the row.
+		awaits.push(page.replica[replicaCommandAwaitsFetch]('command', plan));
+	}
+	assert.deepEqual(awaits, [true, true], 'without and with offline use');
+});
+
+test('the page of a new server is one that the client of the version before takes', async () => {
+	const world = new World();
+	const server = world.open({ offline: false });
+	server.render('all');
+	await world.settle();
+	// `parseAuthoritativeScope` of v5.19.0 refuses a scope with any other member,
+	// and a client whose hydration is refused empties its replica.
+	assert.deepEqual(Object.keys(server.replica.dehydrate().scope).sort(), [
+		'authorizationGeneration',
+		'cacheScope',
+		'protocolVersion',
+		'schemaHash'
+	]);
+});
+
+/* What was tried and holds. */
+
+test('a page that ends at any moment while the copy changes hands leaves one user on the disk', async () => {
+	let moments = 0;
+	for (let turns = 0; turns < 60; turns += 1) {
+		const world = await visited(['all', 'open']);
+		world.session = 'bob';
+		const page = world.open();
+		page.render('all');
+		page.render('open');
+		// Long enough for the answers; the save is under way when the time is up.
+		if (turns % 2 === 1) await world.settle().then(() => page.tab.dispatch('visibilitychange'));
+		for (let turn = 0; turn < turns; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+		page.kill();
+		await world.settle();
+		const rows = json(world.stored);
+		const { user } = world.copy;
+		assert.doesNotMatch(rows, user === 'ada' ? /bob\// : /ada\//, `after ${turns} turns`);
+		if (user === 'bob' && world.stored.length > 0) moments += 1;
+		// Whoever comes next finds a copy that works, or none.
+		const next = world.open();
+		next.render('all');
+		await world.advance(SAVED);
+		assert.deepEqual([next.state.status, world.copy.user], ['on', 'bob'], `after ${turns} turns`);
+		assert.doesNotMatch(world.profile.rawText(), /ada\//);
+	}
+	assert.ok(moments > 0, 'none of them was past the change');
+});
+
+test('a store that was replaced neither reads, writes nor asks any more', async () => {
+	const world = await visited(['all', 'open']);
+	const first = world.open();
+	first.render('all');
+	await world.advance(SAVED);
+	// The same application in another tab, with one more table.
+	const second = world.open({ offline: false });
+	second.models = [...second.models, 'secrets'];
+	second.openOffline('ada');
+	second.render('all');
+	await world.advance(SAVED);
+	assert.equal(first.state.reason, 'replaced');
+	const { gets, puts } = world.traffic;
+	const [read, written, asked] = [gets.length, puts.length, first.requests.length];
+	first.tab.dispatch('visibilitychange');
+	first.tab.dispatch('online');
+	first.render('states', { live: false });
+	world.service.write('ada', 'todos', '1');
+	await first.refresh('all');
+	await world.advance(10 * MINUTE);
+	first.offline.destroy();
+	await world.advance(MINUTE);
+	assert.deepEqual([gets.length, puts.length], [read, written]);
+	assert.equal(first.requests.length, asked + 2, 'the new query, and what the test refreshed');
+	assert.equal(first.shown('all').stale, false);
+	assert.equal(second.state.status, 'on');
+	assert.equal(first.tab.timerCount(), 0);
+});
+
+test('every tab asks once per query when the network is back, however often it hears so', async () => {
+	const queries = ['all', 'states', 'open', 'notes', 'count'];
+	const world = await visited(queries);
+	world.online = false;
+	const pages = [world.open(), world.open(), world.open()];
+	for (const page of pages) for (const query of queries) page.render(query);
+	const asked = () => pages.reduce((sum, page) => sum + page.requests.length, 0);
+	await world.advance(5 * MINUTE);
+	const before = asked();
+	await world.advance(5 * MINUTE);
+	assert.ok(asked() - before <= 6 * queries.length * pages.length, 'at most once a minute');
+	const offline = asked();
+	world.online = true;
+	for (let times = 0; times < 5; times += 1) for (const page of pages) page.tab.dispatch('online');
+	await world.settle();
+	for (const page of pages) page.tab.dispatch('online');
+	await world.advance(10 * MINUTE);
+	assert.equal(asked() - offline, queries.length * pages.length);
+	// Nor does one that signs out, or is closed by the application.
+	for (const page of pages) {
+		page.refresh('all');
+		await page.offline.signOut();
+		assert.equal(page.tab.timerCount(), 0);
+	}
+});
+
+test('commands that were bound before the store was opened are refused until a server answers', async () => {
+	const world = new World();
+	world.service.schema = COMMAND_SCHEMA_HASH;
+	await visited(['all'], world);
+	world.online = false;
+	const page = world.open({ offline: false });
+	const { run, requests } = commandRuntime(
+		page.replica,
+		commandArtifact({ model: { id: 'Todo', identityFields: ['id'] } })
+	);
+	page.openOffline('ada');
+	page.render('all');
+	await world.settle();
+	assert.deepEqual([page.shown('all').complete, page.state.unconfirmed], [true, true]);
+	const refused = () =>
+		assert.rejects(run({ id: '1', title: 'PREDICTED' }), {
+			code: 'REPLICA_COMMAND_AUTHORITY_UNAVAILABLE'
+		});
+	await refused();
+	page.replica.invalidateAuthorization();
+	await refused();
+	await page.offline.signOut();
+	await refused();
+	assert.deepEqual(requests, []);
+	assert.doesNotMatch(json(page.shown('all').data), /PREDICTED/);
 });
