@@ -5,7 +5,7 @@ import test from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { relink, withheld } from '../../renderer/fauna/bundle.mjs';
 import { coarsen, readGlb, splitGlb, writeGlb } from '../../renderer/fauna/split.mjs';
-import { bones, cast, climate, dice, mesh, palette, roomSeed, site, terrain, wildlife } from '../src/mobpit/wildlife.ts';
+import { bones, cast, climate, dice, fur, mesh, palette, roomSeed, site, terrain, wildlife } from '../src/mobpit/wildlife.ts';
 
 const attribute = (array, itemSize) => ({ array, itemSize });
 const triangle = (extra = {}) => ({
@@ -462,6 +462,40 @@ test('a textured species is drawn in detail once its picture is decoded', { skip
 	assert.equal(near(third), undefined);
 	assert.ok(third.models.some((m) => m.level === 1));
 	assert.match(String(warn.mock.calls[0].arguments[0]), /No coat for horse/);
+});
+
+// The renderer refuses a model with a wrong joint or number, and one
+// material draws an animal, so every species is tried.
+test('every shipped species becomes one mesh with its close detail', { skip: !built && 'run `npm run build:renderer`', timeout: 240_000 }, async () => {
+	const [{ animalLibrary }, { addCloseDetail }, { GLTFLoader }] = await Promise.all(
+		['anima/index.js', 'anima/detail.js', 'three/loaders/GLTFLoader.js'].map((path) => import(new URL(path, fauna).href)));
+	const parse = async (name) => {
+		const glb = gunzipSync(await readFile(new URL(`glb/${name}.glbz`, fauna)));
+		return new GLTFLoader().parseAsync(glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength), '');
+	};
+	const { species } = JSON.parse(await readFile(new URL('index.json', fauna), 'utf8'));
+	const tally = { strands: 0, tiles: 0 };
+	const kinds = new Set();
+	for (const [key, shipped] of Object.entries(species)) {
+		const level = animalLibrary(await parse(key), await parse(`${key}-far`)).get(key);
+		const [plainer, m] = [mesh(level), mesh(fur(addCloseDetail, level))];
+		const vertices = m.positions.length / 3;
+		assert.ok(m.positions.every(Number.isFinite) && m.normals.every(Number.isFinite) && m.uvs.every(Number.isFinite), `${key} is finite`);
+		assert.ok(m.colors.every((c) => c >= 0 && c <= 1), `${key} keeps its colours in range`);
+		assert.ok(m.joints.every((j) => j < m.bones) && m.indices.every((i) => i < vertices), `${key} points at its own bones and vertices`);
+		assert.equal(m.bones, plainer.bones, key);
+		assert.deepEqual(Array.from(m.surface.subarray(0, 2)), Array.from(plainer.surface.subarray(0, 2)), `${key} keeps its roughness`);
+		assert.ok(m.indices.length >= plainer.indices.length, key);
+		assert.equal(m.uvs.length, m.tiles || shipped.coat ? vertices * 2 : 0, `${key} has uvs for a picture or tiles only`);
+		assert.ok(!(m.tiles && shipped.coat), `${key} has a picture or tiles`);
+		assert.equal(m.surface[2] > 0 && m.surface[2] <= 2, !!m.tiles, `${key} has a relief of ${m.surface[2]}`);
+		if (m.tiles) assert.deepEqual([m.tiles.pigment.length, m.tiles.relief.length], [256 * 256 * 4, 256 * 256 * 4], key);
+		if (m.tiles) kinds.add(m.tiles.kind);
+		tally.strands += m.indices.length > plainer.indices.length;
+		tally.tiles += !!m.tiles;
+	}
+	assert.deepEqual(tally, { strands: 202, tiles: 119 });
+	assert.deepEqual([...kinds].sort(), ['fleece coat', 'fur coat', 'hide coat', 'short coat']);
 });
 
 test('a plain mammal near by wears strands and a tiled coat, and a bird wears strands', { skip: !built && 'run `npm run build:renderer`', timeout: 120_000 }, async () => {

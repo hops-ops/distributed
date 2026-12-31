@@ -63,6 +63,22 @@ const NEAR = 0;
 const FAR = 1;
 const opaque = (part: Part): boolean => !part.mat.transparent;
 
+/** A near level with animaJS's close detail, where it has any for the animal.
+ * Strands of fur or feather join the coat's own vertices and joints, so they
+ * cost no draw. A skin is groomed too: it gets tiles of strands to repeat
+ * over it. A bird's tiles cover some of its parts, and one material draws
+ * them all, so it gets the strands alone. `grow` is animaJS's `addCloseDetail`. */
+export function fur(grow: (level: Model, options: { coat: boolean }) => { close?: Model }, level: Model): Model {
+	const close = grow(level, { coat: (level.anchors.skin ?? 0) > 0 }).close;
+	if (!close) return level;
+	// A groomed coat keeps its roughness in a ramp for each vertex, which
+	// the renderer's material has not. The skin's own stays.
+	close.parts.forEach((part, i) => {
+		if (part.mat.roughnessMap) part.mat.roughness = level.parts[i]!.mat.roughness;
+	});
+	return { ...level, parts: close.parts };
+}
+
 /** Bones of a level: the skin's joints, then one for each rigid part copy. */
 export function bones(level: Model): number {
 	const joints = level.anchors.skin ?? 0;
@@ -342,7 +358,6 @@ type Runtime = {
 	world(options: object): World;
 	sampler(options: { world: World; actor: Actor; model: Model; ground: unknown; water: unknown }): (seconds: number) => (Pose & { up: Vec; forward: Vec; bank?: number; pitch?: number }) | null;
 	parse(glb: ArrayBuffer): Promise<unknown>;
-	/** A near level with animaJS's fur or feather strands, where it grows any. */
 	fur(level: Model): Model;
 };
 
@@ -377,20 +392,7 @@ async function runtime(root: string, read: Read): Promise<Runtime> {
 		world: world.createWildlife,
 		sampler: motion.makeWildlifePose,
 		parse: (glb) => new loader.GLTFLoader().parseAsync(glb, ''),
-		// The strands share the coat's vertices and joints, so they cost no
-		// draw. A skin is groomed too: it gets tiles of strands to repeat over
-		// it. A bird's tiles cover some of its parts, and one material draws
-		// them all, so it gets the strands alone.
-		fur: (level) => {
-			const close: Model | undefined = detail.addCloseDetail(level, { coat: (level.anchors.skin ?? 0) > 0 }).close;
-			if (!close) return level;
-			// A groomed coat keeps its roughness in a ramp for each vertex,
-			// which the renderer's material has not. The skin's own stays.
-			close.parts.forEach((part, i) => {
-				if (part.mat.roughnessMap) part.mat.roughness = level.parts[i]!.mat.roughness;
-			});
-			return { ...level, parts: close.parts };
-		}
+		fur: (level) => fur(detail.addCloseDetail, level)
 	};
 }
 

@@ -324,6 +324,13 @@ mod tests {
             },
             "surface",
         );
+        refused(
+            Mesh {
+                surface: &[0.8, 0., 2.5],
+                ..TRIANGLE
+            },
+            "surface",
+        );
         let mut positions = [0.; 9];
         positions[4] = f32::NAN;
         refused(
