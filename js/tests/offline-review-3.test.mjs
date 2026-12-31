@@ -55,6 +55,12 @@ function opening(world, user) {
 	return { page, opened };
 }
 
+/** What the README asks for: end the session at the server, then sign out of the copy. */
+async function signOut(world, page) {
+	world.session = null;
+	await page.offline.signOut();
+}
+
 /* 1. A refusal of one credential ends the store of the next. */
 
 /**
@@ -168,7 +174,7 @@ test('a clock that is corrected by a moment does not let an opening page undo a 
 	// The device hears from its time server, and then ada signs out.
 	world.profile.shifted -= 500;
 	await world.advance(100);
-	await first.offline.signOut();
+	await signOut(world, first);
 	assert.deepEqual([world.copy, world.stored], [undefined, []]);
 	opened();
 	await world.advance(SAVED);
@@ -184,7 +190,7 @@ test('nor does one that is set back while the page that signs out is open', asyn
 	const { page: late, opened } = opening(world, 'ada');
 	late.render('all');
 	await world.advance(1_000);
-	await first.offline.signOut();
+	await signOut(world, first);
 	assert.deepEqual([world.copy, world.stored], [undefined, []]);
 	opened();
 	await world.advance(SAVED);
@@ -255,6 +261,24 @@ test('a page learns who the user is also if an older server answered first', asy
 	assert.equal(page.state.status, 'on', `the store is ${page.state.reason}`);
 });
 
+test("rows that a server without names sends for another user are not stored as ada's", async () => {
+	const world = await visited();
+	// A scope that is a tenant's or a role's, not a user's. No server has issued
+	// one so far (`claim_keys` always holds the user id): the rule rests on it.
+	const scope = world.service.scope.bind(world.service);
+	world.service.scope = () => scope('ada');
+	const page = world.open();
+	page.render('all');
+	await world.advance(SAVED);
+	unnamed(world);
+	world.session = 'bob';
+	// The client was told of the new credential, and emptied the replica.
+	page.replica.invalidateAuthorization();
+	await world.advance(SAVED);
+	assert.match(json(page.shown('all').data), /bob\//);
+	assert.doesNotMatch(json(world.stored), /bob\//, `in the copy of ${world.copy?.user}`);
+});
+
 test('a copy of the user the server names outlives a page that names somebody else', async () => {
 	const world = await visited();
 	// The network is slower than the disk, as it always is.
@@ -276,7 +300,7 @@ test('a disk that is full until the copy is deleted does not forget the sign-out
 	late.render('all');
 	await world.settle();
 	world.profile.fail.put = new DOMException('disk full', 'QuotaExceededError');
-	await first.offline.signOut();
+	await signOut(world, first);
 	assert.deepEqual([world.copy, world.stored], [undefined, []]);
 	// Deleting it made room again.
 	world.profile.fail.put = undefined;
