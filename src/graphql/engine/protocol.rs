@@ -197,11 +197,7 @@ pub(crate) fn resolve_protocol_preset(
 ) -> Option<DistributedTrustedPreset> {
     use base64::Engine as _;
 
-    // Match SQL row-policy claim lookup exactly: applications commonly
-    // normalize HTTP header names to lowercase before constructing Session.
-    let raw = session
-        .get(&descriptor.name)
-        .or_else(|| session.get(&descriptor.name.to_ascii_lowercase()))?;
+    let raw = session.get(&descriptor.name)?;
     let value = match descriptor.codec.as_str() {
         "string" | "string_unvalidated_timestamp" => serde_json::Value::String(raw.to_string()),
         "base64" => {

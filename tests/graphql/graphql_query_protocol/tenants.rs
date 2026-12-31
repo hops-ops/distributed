@@ -20,8 +20,8 @@ const QUERY: &str = "query Mine { causal_query_views { id } }";
 const LIVE: &str = "subscription Mine { causal_query_views { id } }";
 const SHARED: &str = r#"query Shared { documents(where: {shares: {id: {_neq: ""}}}) { id } }"#;
 
-/// Every user may read every document. No projector writes the shares, so an
-/// answer that depends on them alone still counts as complete, and is kept.
+/// Every user may read every document. No projector writes the shares, so that
+/// an answer depends on them does not stop the gateway from keeping it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ReadModel)]
 #[readmodel(table = "documents", primary_key = ["id"])]
 struct Document {
@@ -36,6 +36,50 @@ struct Share {
     id: String,
     document_id: String,
     tenant: String,
+}
+
+fn documents() -> SurfaceProjector {
+    SurfaceProjector::new("project_documents")
+        .facts([FACT_NAME])
+        .models(["Document"])
+}
+
+/// Project one document and share it with `tenant`.
+async fn share_document(repository: &Db, id: &str, tenant: &str) {
+    let bus = InMemoryBus::new();
+    let fact = ItemChanged {
+        id: id.into(),
+        ..Default::default()
+    };
+    repository.seed::<Document>([]).await;
+    bus.publish_message(fact_message("documents", 1, "share".into(), &fact))
+        .await
+        .unwrap();
+    with_repository!(repository, repository => {
+        let routes = Routes::new()
+            .with_read_model_store(repository.clone())
+            .causal_projector::<ItemChanged>(documents())
+            .model::<Document>()
+            .handle(|context: CausalProjectorContext, fact: ItemChanged| async move {
+                let document = Document { id: fact.id, shares: vec![] };
+                context.project(&document).await?;
+                Ok::<(), HandlerError>(())
+            });
+        Service::new()
+            .named(SERVICE_ID)
+            .routes(routes)
+            .with_bus(bus)
+            .run(RunOptions::until_idle())
+            .await
+            .unwrap();
+    });
+    repository
+        .seed([Share {
+            id: "share".into(),
+            document_id: id.into(),
+            tenant: tenant.into(),
+        }])
+        .await;
 }
 
 struct Tenants {
@@ -86,17 +130,7 @@ async fn authenticate(
 impl Tenants {
     async fn new(db: Db) -> Self {
         let fixture = protocol_fixture_before_the_first_write(db, 10).await;
-        let document = Document {
-            id: "for-b".into(),
-            shares: vec![],
-        };
-        let share = Share {
-            id: "share".into(),
-            document_id: "for-b".into(),
-            tenant: "tenant-b".into(),
-        };
-        fixture.repository.seed([document]).await;
-        fixture.repository.seed([share]).await;
+        share_document(&fixture.repository, "for-b", "tenant-b").await;
         let tables = ["causal_query_views", "documents", "document_shares"];
         let versions = GatewayVersionStore::install(
             &fixture.repository.graphql_pool(),
@@ -128,12 +162,7 @@ impl Tenants {
                             .rows(col("tenant").eq(claim("X-Tenant"))),
                     ),
                 )
-                .client_projectors([
-                    projector(),
-                    SurfaceProjector::new("project_documents")
-                        .facts(["document.changed"])
-                        .models(["Document"]),
-                ])
+                .client_projectors([projector(), documents()])
                 .change_stream(fixture.repository.read_model_changes())
                 .gateway_versions(versions)
                 .statement_timeout(HUNG)
