@@ -30,8 +30,23 @@ fn vesper_pupil()->f32 {
 
 // Light that comes past the lids. Skin lets the red through.
 fn vesper_lids(up:f32,low:f32)->vec3<f32> {
-    let shade=(1.-.6*exp(-up/1.1))*(1.-.5*exp(-up/5.))*(1.-.2*exp(-low/.45))*mix(.6,1.,smoothstep(.3,5.5,up+low));
+    let shade=(1.-.45*exp(-up/1.4))*(1.-.45*exp(-up/5.))*(1.-.15*exp(-low/.45))*mix(.8,1.,smoothstep(.3,5.5,up+low));
     return pow(vec3(shade),vec3(.82,1.06,1.1));
+}
+
+// An eye lies deep beside the nose. What comes from across it lights the skin around the ball,
+// and less of the ball.
+fn vesper_across(axes:mat3x3<f32>)->f32 {
+    var shade=1.;
+    if STAGE {
+        for(var i=0u;i<light_count();i++) {
+            if vesper_key(i) {
+                let lamp=(u.view*vec4(u.light_position[i].xyz,0.)).xyz*axes;
+                shade*=1.-.32*smoothstep(.2,.55,-lamp.x)*smoothstep(0.,.3,lamp.z);
+            }
+        }
+    }
+    return shade;
 }
 
 fn vesper_look(s:VertexOut,painted:vec3<f32>,pigment:vec3<f32>)->vec3<f32> {
@@ -103,6 +118,7 @@ fn vesper_look(s:VertexOut,painted:vec3<f32>,pigment:vec3<f32>)->vec3<f32> {
     // At the nose the opening ends in a small lump of flesh, which faces out of it.
     let lump=1.-smoothstep(2.2,3.8,length(p-vec2(-12.,-1.3)));
     color=mix(color,vec3(.36,.17,.14),lump);
+    color*=vesper_across(axes);
 
     // Light also bends on its way in and gathers across from where it came.
     let bowl=normalize(vec3(-vec2(.5,.35)*seen/EYE_IRIS.x,1.));
@@ -113,7 +129,7 @@ fn vesper_look(s:VertexOut,painted:vec3<f32>,pigment:vec3<f32>)->vec3<f32> {
     let tears=exp(-vesper_sq((low-.2)/wide))*min(1.,.2/wide)*gap;
     wet=normalize(mix(wet,normalize(vec3(wet.x,.62,.78)),.85*tears));
     // The white is not as smooth as the cornea.
-    let rough=mix(vec2(mix(.4,.08,cornea)),vec2(.6,.8),tears);
+    let rough=mix(vec2(mix(.4,.13,cornea)),vec2(.6,.8),tears);
     vesper_eye=VesperEye(normalize(axes*mix(soft,bowl,iris)),normalize(axes*wet),rough,vesper_eye.clear*gap
         *(1.-.85*exp(-vesper_sq(over/.22))),hole);
     return color;

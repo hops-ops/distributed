@@ -235,7 +235,7 @@ function lashes(ctx, skin) {
 			const outward = eye ? -1 : 1;
 			const edge = new T.CatmullRomCurve3(ids.map((id) => skin.p[id]));
 			const wide = edge.getLength();
-			const count = upper ? 104 : 40;
+			const count = upper ? 92 : 40;
 			let tuft = { left: 0 };
 			for (let i = 0; i < count; i++) {
 				if (!tuft.left--) {
@@ -252,7 +252,7 @@ function lashes(ctx, skin) {
 				// The lower ones stand below the edge, which is bare and wet.
 				root.add(V(0, upper ? -0.25 + 0.6 * row : -0.35 - 0.4 * row, upper ? 0.15 + 0.35 * row : 0.1).multiplyScalar(mm));
 				// Longest just outside the middle, and hardly any at the nose.
-				const reach = mix(0.45, 1, smooth(0, 0.6, f)) * mix(1, 0.78, smooth(0.8, 1, f));
+				const reach = mix(0.45, 1, smooth(0, 0.6, f)) * mix(1, 0.6, smooth(0.7, 1, f));
 				const length = (upper ? (refined ? 10 : 8.6) : 4.4) * reach * tuft.long * (upper ? 0.72 + 0.35 * rand() : 0.45 + 0.75 * rand()) * mm;
 				const meet = (0.75 * (tuft.middle - f) * wide) / length;
 				const fan = outward * (mix(-0.38, 0.95, f) + tuft.lean + meet + (rand() - 0.5) * 0.12);
@@ -269,7 +269,7 @@ function lashes(ctx, skin) {
 							.add(V(0, (sin(a) * length) / 4, 0))
 					);
 				}
-				out.hair(points, V(0, upper ? 1 : -1, 0.6).normalize(), (upper ? 0.4 : 0.24) * mm, 0.2 + 0.15 * rand(), { id, blunt: 0.08 });
+				out.hair(points, V(0, upper ? 1 : -1, 0.6).normalize(), (upper ? 0.32 : 0.24) * mm, 0.2 + 0.15 * rand(), { id, blunt: 0.08 });
 			}
 		}
 	out.replace(ctx, 'Lash');

@@ -49,6 +49,8 @@ struct Setup {
     rim: Softbox,
     /// What the room gives back from above, from below, and how much of it.
     fill: (u32, u32, f64),
+    /// The f-number of the lens for a face.
+    stop: f64,
 }
 
 /// A key hangs no more than 25 degrees above the eyes. Those mirror it in the upper half of
@@ -70,6 +72,7 @@ const SETUPS: [Setup; 4] = [
             size: [0.3, 1.2],
         },
         fill: (0xe2ebf6, 0xb8a698, 1.85),
+        stop: 2.,
     },
     // The last sun through a frame of silk of one square metre, and what it leaves behind.
     Setup {
@@ -87,6 +90,7 @@ const SETUPS: [Setup; 4] = [
             size: [0.4, 1.],
         },
         fill: (0xa9c0ea, 0xc08a6c, 1.45),
+        stop: 2.,
     },
     // A night: a cold lamp behind 160 cm of cloth, and a warm bulb in a window.
     Setup {
@@ -104,6 +108,7 @@ const SETUPS: [Setup; 4] = [
             size: [0.3, 0.3],
         },
         fill: (0x8fb0f5, 0x706a86, 1.),
+        stop: 2.,
     },
     // The softbox closer by, in a dark room. One side of a face is lit and the other in the
     // shade, and little gets to the paper: it is more than twice as far from the lamp.
@@ -122,8 +127,14 @@ const SETUPS: [Setup; 4] = [
             size: [0.3, 1.4],
         },
         fill: (0xe6edf5, 0xc4b4a6, 0.44),
+        // At f/2 the lashes of the farther eye are one dark clump beside a turned face.
+        stop: 4.,
     },
 ];
+
+fn setup(preset: u8) -> &'static Setup {
+    SETUPS.get(usize::from(preset)).unwrap_or(&SETUPS[0])
+}
 
 /// How long everything is left alone before the figure holds its breath for a picture, and
 /// how long it takes to come to rest, in milliseconds.
@@ -327,7 +338,7 @@ impl FittingRoom {
         target: Vector3,
         extent: f64,
     ) -> Result<(), JsValue> {
-        let setup = SETUPS.get(usize::from(preset)).unwrap_or(&SETUPS[0]);
+        let setup = setup(preset);
         let first = frame == 0;
         let point = lens::spread(frame);
         let hemi = self.gpu.hemi_node();
@@ -642,8 +653,9 @@ impl FittingRoom {
         } else {
             depth(head) - 0.1
         };
-        // From f/5.6 for a figure to f/2 for a face. What moves is sharp all over.
-        let opening = focal / 1000. / (5.6 - 3.6 * zoom) / 2. * f64::from(u8::from(frame > 0));
+        // From f/5.6 for a figure to the `stop` for a face. What moves is sharp all over.
+        let stop = 5.6 + (setup(sky).stop - 5.6) * zoom;
+        let opening = focal / 1000. / stop / 2. * f64::from(u8::from(frame > 0));
         // Other orders of the same points, or a side of the lens would go with a side of
         // the pixel and of the lamp.
         let [x, y] = lens::spread(frame * 27 % 64);

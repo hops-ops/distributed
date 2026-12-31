@@ -230,8 +230,10 @@ it, so generate the models again after every bake or the brows are double.
   the same places on the mesh, both read off by eye. `grow.py` takes that region from this one
   picture, bent so that they meet, and nothing of the eyeball. The crease of the upper lid and
   the lower lashes are the photograph's. The upper lashes are not: the painted lid is half as
-  high as ours, and their roots would be drawn out over all of it. What is behind the edge of a
-  lid no picture shows, and it is flesh. Mark the eyes again after a new shoot or a new fit.
+  high as ours, and their roots would be drawn out over all of it. Nor is the black line that
+  they make on the edge of that lid: on the mesh the edge is a flat rim, and has the colour of
+  flesh in the shade. What is behind it no picture shows, and it is flesh too. Mark the eyes
+  again after a new shoot or a new fit.
 
 The `views` in each `bake.json` are those it was baked from, and
 [`kael.json`](footage/kael.json) records how the dressed ones were painted.
@@ -303,6 +305,10 @@ every clip. `TONES` has the colour of each person's iris, ring by ring, and `IRI
 it is. All are duller than their names: an iris returns a third of the light that the
 white beside it does. The lids get no painted shade. The studio darkens them by how little
 sky they see, down to a tenth, and `lighten` takes that away: the brow shades them enough.
+Beside a photograph two hollows were still more than a stop too dark, between the nose and
+the brow and beside the outer corner, and it gives them light that no lamp of ours does. The
+white of the eye on the far side of the nose was half a stop too bright: in the creator
+`vesper_across` takes a third of the light from an eye whose lamp hangs across the nose.
 
 An eye shows every lamp once. In the fitting room the film of tears mirrors the
 [lamps](#the-fitting-rooms-light-and-camera) themselves, so a glint moves with the
@@ -469,7 +475,8 @@ dark: look at Kael's eyes after you move one.
   frames, each through another point of the pixel, the lens and the lamps, are
   added up ([`still.rs`](../src/render/fitting/still.rs)). That gives a depth of
   field at f/2, focused on the closer eye, shadows of the real lamps and edges
-  without steps. The light inside skin is drawn again for each of them. After that
+  without steps. Portrait has f/4: at f/2 the lashes of the farther eye ran together into
+  one dark clump beside a turned face. The light inside skin is drawn again for each of them. After that
   the room only shows the picture until something changes. With reduced motion it
   begins after 0.3 s.
 - **While it moves** the figure gets what the device keeps up with. The creator has
@@ -548,6 +555,11 @@ uv run vesper/swap/judge.py score <out> --set into-held             # reads <out
   and each version of the part, by any name, in one folder. The photographs were painted
   over the mesh of their day: after a new fit of the head a part no longer lies exactly
   where they have it, and that counts against the new one.
+- **The border** of a part is bent to meet the photograph, and an eyeball is not. Up to the
+  fourth round it was: irises had a straight side and the lamp in them was slanted, and
+  judges named both. A part is not blurred to match. At the edge of a lid ours was clearly
+  sharper than one photograph of six (1.0 against 1.3 pixels), but skin and iris were as soft
+  or softer in all six, and would get worse.
 - **A judge** gets a folder of eight pictures, no two of the same person from the same
   side, nor in the same condition if there are eight, and the text in `<out>/questions`.
   Give it nothing else: `key.json` and this page say what is compared. All pictures have
