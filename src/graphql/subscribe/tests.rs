@@ -332,6 +332,22 @@ async fn a_closed_hub_ends_every_subscriber() {
     assert_eq!(registry.len(), 0);
 }
 
+/// On a multi-threaded runtime (paused time has one thread) the producer may
+/// publish its first frame on another worker before `subscribe` returns. That
+/// frame is still the subscriber's first: nothing else comes until a change.
+///
+/// One round rarely hits that interleaving, so this runs many.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_frame_published_during_subscribe_is_delivered() {
+    let store = Store::default();
+    for round in 0..20_000 {
+        let (hub, registry) = (ChangeHub::new(), registry(8));
+        let mut stream = follow(&registry, &hub, "q", &store);
+        let first = tokio::time::timeout(Duration::from_secs(30), next_value(&mut stream)).await;
+        assert_eq!(first, Ok(0), "round {round}: the first frame was dropped");
+    }
+}
+
 /// The push gate's hash: equal payloads hash equal, a changed one does not.
 #[test]
 fn response_hash_stable() {
