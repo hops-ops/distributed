@@ -30,8 +30,15 @@ export class FakeProfile {
 	fail = {};
 	/** How many turns of the event loop a tab waits for the next thing it hears. */
 	latency = () => 1;
+	/**
+	 * What `navigator.onLine` says. A browser that is connected to anything at
+	 * all says `true`, so only a request tells that there is no network.
+	 */
+	reportsOnline = true;
 	databases = new Map();
 	channels = new Set();
+	/** What each transaction asked for, in order. */
+	durabilities = [];
 	busy = 0;
 
 	constructor(start = Date.UTC(2026, 0, 1)) {
@@ -118,13 +125,17 @@ export class FakeTab {
 	alive = true;
 	/** Which messages arrive in time; a page the browser froze hears none. */
 	hears = () => true;
+	/** How far the clock is ahead of the profile's, as this tab reads it. */
+	shifted = 0;
 
 	constructor(profile, missing) {
 		this.#profile = profile;
 		const tab = this;
-		this.Date = { now: () => profile.now() };
+		this.Date = { now: () => profile.now() + this.shifted };
+		this.navigator = { get onLine() { return profile.reportsOnline; } };
 		this.IDBKeyRange = {
-			upperBound: (upper) => ({ holds: (key) => key <= upper })
+			upperBound: (upper) => ({ holds: (key) => key <= upper }),
+			lowerBound: (lower) => ({ holds: (key) => key >= lower })
 		};
 		this.indexedDB = { open: (name, version) => openDatabase(profile, tab, name, version) };
 		this.BroadcastChannel = class {
@@ -314,7 +325,7 @@ class FakeConnection {
 		if (this.#database.connections.size === 0) this.#database.unblock?.();
 	}
 
-	transaction(names, mode) {
+	transaction(names, mode, { durability } = {}) {
 		if (this.#closed) throw failure('InvalidStateError', 'the connection is closing');
 		for (const name of names) {
 			if (!this.#database.stores.has(name)) throw failure('NotFoundError');
@@ -323,6 +334,7 @@ class FakeConnection {
 			this.#profile, this.#tab, this, this.#database, names, mode
 		);
 		this.#open += 1;
+		this.#profile.durabilities.push(durability);
 		const database = this.#database;
 		const before = mode === 'readwrite' ? [database.written, ...database.read] : [database.written];
 		const ended = Promise.all(before).then(() =>

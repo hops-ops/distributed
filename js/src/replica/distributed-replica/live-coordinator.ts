@@ -7,6 +7,7 @@ import type {
 	ReplicaTransport,
 	ReplicaWriteSource
 } from '../types.js';
+import type { ReplicaOfflineObserver } from '../offline-hook.js';
 import {
 	EMPTY_ERRORS,
 	LIVE_FAILURE_RETRY_BASE_MS,
@@ -50,7 +51,8 @@ type WriteResult = <TData, TVariables extends GraphqlVariables>(
 	envelope: ReplicaResultEnvelope<TData>,
 	source: ReplicaWriteSource,
 	requestRevision?: string,
-	responseProjectionGeneration?: number
+	responseProjectionGeneration?: number,
+	asked?: unknown
 ) => DistributedProtocolEnvelope;
 
 /**
@@ -75,11 +77,13 @@ export class LiveCoordinator {
 		artifact: ReplicaOperationArtifact<unknown, GraphqlVariables>,
 		key: string
 	) => Readonly<Record<string, unknown>> | undefined;
-	readonly #failed: (error: unknown) => void;
+	readonly #offline: () => ReplicaOfflineObserver | undefined;
 	readonly #watches = new Map<string, Set<Watch>>();
 	readonly #queryStates = new Map<string, QueryState>();
 	readonly #inFlight = new Map<string, Promise<void>>();
 	readonly #inFlightAborts = new Map<string, AbortController>();
+	/** Requests in flight that nobody on the page asked for: see {@link fetch}. */
+	readonly #quiet = new Set<string>();
 	readonly #lives = new Map<string, LiveEntry>();
 	readonly #connectionListeners = new Set<
 		(connection: ReplicaLiveConnection) => void
@@ -100,8 +104,8 @@ export class LiveCoordinator {
 			artifact: ReplicaOperationArtifact<unknown, GraphqlVariables>,
 			key: string
 		) => Readonly<Record<string, unknown>> | undefined;
-		/** Hears why a request or stream of the current generation ended for good. */
-		failed: (error: unknown) => void;
+		/** The offline store, if there is one. */
+		offline: () => ReplicaOfflineObserver | undefined;
 	}) {
 		this.#transport = options.transport;
 		this.#scheduler = options.scheduler;
@@ -112,7 +116,7 @@ export class LiveCoordinator {
 		this.#diagnostics = options.diagnostics;
 		this.#write = options.write;
 		this.#freshness = options.freshness;
-		this.#failed = options.failed;
+		this.#offline = options.offline;
 	}
 
 	addWatch(watch: Watch): void {
@@ -219,6 +223,7 @@ export class LiveCoordinator {
 		const controller = this.#inFlightAborts.get(key);
 		this.#inFlight.delete(key);
 		this.#inFlightAborts.delete(key);
+		this.#quiet.delete(key);
 		controller?.abort();
 		this.#queryStates.delete(key);
 		this.#noteConnection();
@@ -272,11 +277,18 @@ export class LiveCoordinator {
 		}
 		this.#lives.clear();
 		this.#inFlight.clear();
+		this.#quiet.clear();
 	}
 
+	/**
+	 * Ask for an operation over HTTP, unless it is up to date or being asked for.
+	 * A `quiet` request is no business of the page: its state does not tell of
+	 * it, and only an answer without errors changes anything.
+	 */
 	fetch<TData, TVariables extends GraphqlVariables>(
 		watch: ReplicaWatchState<TData, TVariables>,
-		force: boolean
+		force: boolean,
+		quiet = false
 	): Promise<void> {
 		if (!this.#transport) return Promise.resolve();
 		if (!force && watch.materialized.complete && !watch.materialized.stale) {
@@ -292,8 +304,13 @@ export class LiveCoordinator {
 			}
 			return Promise.resolve();
 		}
+		const state = this.state(watch.key);
 		const existing = this.#inFlight.get(watch.key);
 		if (existing) {
+			if (!quiet && this.#quiet.delete(watch.key)) {
+				state.fetching = true;
+				this.emit(watch.key, false);
+			}
 			if (this.#diagnostics.enabled) {
 				this.#diagnostics.event(
 					Object.freeze({
@@ -311,7 +328,6 @@ export class LiveCoordinator {
 			return existing;
 		}
 
-		const state = this.state(watch.key);
 		if (this.#diagnostics.enabled) {
 			this.#diagnostics.event(
 				Object.freeze({
@@ -326,8 +342,12 @@ export class LiveCoordinator {
 				})
 			);
 		}
-		state.fetching = true;
-		this.emit(watch.key, false);
+		if (quiet) {
+			this.#quiet.add(watch.key);
+		} else {
+			state.fetching = true;
+			this.emit(watch.key, false);
+		}
 		const operationGeneration = this.#operations.generation(watch.key);
 		const authorizationGeneration = this.#authority.sequence;
 		const projectionGeneration = this.#clocks.projectionGeneration;
@@ -349,9 +369,15 @@ export class LiveCoordinator {
 			extensions: this.#requestExtensions(watch.artifact, watch.key),
 			signal: controller.signal
 		});
+		const offline = this.#offline();
+		let asked: unknown;
+		let unreached = false;
 		let flight: Promise<void>;
-		flight = Promise.resolve()
-			.then(() => this.#transport!.fetch(request))
+		flight = Promise.resolve(offline?.opened)
+			.then(() => {
+				asked = offline?.asked();
+				return this.#transport!.fetch(request);
+			})
 			.then((result) => {
 				if (this.#authority.sequence !== authorizationGeneration) {
 					if (this.#diagnostics.enabled) {
@@ -392,19 +418,32 @@ export class LiveCoordinator {
 					}
 					return;
 				}
+				if (
+					this.#quiet.has(watch.key) &&
+					result.extensions?.distributed !== undefined &&
+					result.errors?.length
+				) {
+					return;
+				}
 				this.#write(
 					watch.artifact,
 					watch.variables,
 					result,
 					'network',
 					requestRevision,
-					projectionGeneration
+					projectionGeneration,
+					asked
 				);
+			}, (error: unknown) => {
+				// How `fetch` says that no answer came.
+				unreached = (error as Partial<Error> | undefined)?.name === 'TypeError';
+				throw error;
 			})
 			.catch((error: unknown) => {
 				if (this.#inFlight.get(watch.key) !== flight) return;
 				if (controller.signal.aborted) return;
-				this.#failed(error);
+				this.#offline()?.failed(error, watch.key, unreached);
+				if (this.#quiet.has(watch.key)) return;
 				// The reopen owns recovery: it refreshes again once it is back.
 				if (state.live === 'reconnecting') return;
 				state.errors = stableErrors(state.errors, [graphqlError(error)]);
@@ -413,6 +452,7 @@ export class LiveCoordinator {
 				if (this.#inFlight.get(watch.key) !== flight) return;
 				this.#inFlight.delete(watch.key);
 				this.#inFlightAborts.delete(watch.key);
+				this.#quiet.delete(watch.key);
 				state.fetching = false;
 				this.emit(watch.key, false);
 			});
@@ -442,6 +482,20 @@ export class LiveCoordinator {
 			startRevision: this.#operations.allocateIndexRevision()
 		};
 		this.#lives.set(watch.key, entry);
+		const offline = this.#offline();
+		if (offline === undefined) return this.#openLive(watch, entry);
+		void offline.opened.then(() => {
+			if (entry.active) this.#openLive(watch, entry);
+		});
+	}
+
+	#openLive<TData, TVariables extends GraphqlVariables>(
+		watch: ReplicaWatchState<TData, TVariables>,
+		entry: LiveEntry
+	): void {
+		if (!watch.artifact.live || !this.#transport?.subscribe) return;
+		const state = this.state(watch.key);
+		const asked = this.#offline()?.asked();
 		const resume = this.#operations.resumeCursors(watch.key);
 		try {
 			const unsubscribe = this.#transport.subscribe(
@@ -515,7 +569,8 @@ export class LiveCoordinator {
 								result,
 								'live',
 								undefined,
-								projectionGeneration
+								projectionGeneration,
+								asked
 							);
 							// Accepted without a snapshot, an error-only frame is the
 							// receipt-only failure frame: it admitted nothing.
@@ -533,7 +588,7 @@ export class LiveCoordinator {
 							entry.failures = undefined;
 							if (reconnected) this.emit(watch.key, false);
 						} catch (error) {
-							this.#failed(error);
+							this.#offline()?.failed(error);
 							state.live = 'error';
 							state.errors = stableErrors(state.errors, [graphqlError(error)]);
 							this.emit(watch.key, false);
@@ -547,7 +602,7 @@ export class LiveCoordinator {
 							this.#failLive(watch, entry, undefined);
 							return;
 						}
-						this.#failed(error);
+						this.#offline()?.failed(error);
 						this.#operations.retireLive(watch.key);
 						entry.active = false;
 						this.#lives.delete(watch.key);
@@ -641,6 +696,16 @@ export class LiveCoordinator {
 		} else {
 			void supersededFlight.then(refresh, refresh);
 		}
+	}
+
+	/**
+	 * Have an operation answered to a request that is sent now, quietly. Its live
+	 * stream begins anew too: the one before would go on answering to the request
+	 * that opened it, and overtake this one with every frame.
+	 */
+	askAnew(watch: Watch): void {
+		void this.fetch(watch, true, true);
+		if (this.streaming(watch.key)) this.restartLive(watch.key);
 	}
 
 	restartLive(key: string): void {

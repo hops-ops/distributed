@@ -18,18 +18,25 @@ export const replicaRefused = Symbol('distributed.replica.refused');
 
 /** What the replica tells the store. None of these may throw. */
 export type ReplicaOfflineObserver = Readonly<{
+	/** Requests are sent once this has resolved, which it does soon in any case. */
+	opened: Promise<void>;
+	/** A request or subscription is being sent; what `scoped` gets with its answers. */
+	asked(): unknown;
 	/** A watch or retained handle of an operation began (one of maybe several). */
 	rendered(key: string, operation: RenderedOperation): void;
 	/** The last watch or retained handle of an operation ended. */
 	released(key: string): void;
-	/** The scope and user that an answer names, before any of its rows is shown. */
-	scoped(scope: ReplicaAuthoritativeScope): void;
-	/** Server state was admitted under the replica's scope. */
-	admitted(): void;
-	/** The server gave a complete answer to this very operation. */
+	/**
+	 * The scope and user that an answer names, before any of its rows is shown.
+	 * Without `asked` this page did not ask for it: the server rendered it.
+	 */
+	scoped(scope: ReplicaAuthoritativeScope, asked?: unknown): void;
+	/** It is a complete answer to this very operation. */
 	answered(key: string): void;
-	/** The server refused a request, or it did not get there. */
-	failed(error: unknown): void;
+	/** It was admitted under the replica's scope; `key`: as an answer to this. */
+	admitted(key?: string): void;
+	/** A request (for `key`) failed; `unreached`: no answer came to it at all. */
+	failed(error: unknown, key?: string, unreached?: boolean): void;
 	/** The credential or its rights changed: the cache is about to be emptied. */
 	purged(): void;
 	/** Another store took this one's place. */
@@ -42,8 +49,8 @@ export type ReplicaOfflineHost = {
 		engine: CacheEngine;
 		rendered: ReadonlyMap<string, RenderedOperation>;
 		/**
-		 * Ask the server again for these watched operations or, without `keys`,
-		 * for every one that is incomplete or stale.
+		 * Ask the server again for these watched operations, without a word of it on
+		 * the page, or without `keys` for every one that is incomplete or stale.
 		 */
 		ask(keys?: ReadonlySet<string>): void;
 	}>;

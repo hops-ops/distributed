@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { createDistributedClient } from '../dist/client.js';
 import { GraphqlHttpError } from '../dist/index.js';
 import { replicaCommandReadRecord } from '../dist/replica/command-runtime/symbols.js';
-import { SAVED, World } from './fixtures/offline-world.mjs';
+import { HELD, SAVED, World } from './fixtures/offline-world.mjs';
 
 const json = JSON.stringify;
 const TODO = { id: 'Todo', identityFields: ['id'] };
@@ -311,7 +311,7 @@ async function columnOfTheCopy() {
 	world.service.write('ada', 'todos', '1', { done: 'yes' });
 	const answer = world.service.answer.bind(world.service);
 	world.service.answer = (user, query) => {
-		if (query === 'states') throw new GraphqlHttpError(503);
+		if (query === 'states') throw new TypeError('Failed to fetch');
 		return answer(user, query);
 	};
 	const page = world.open();
@@ -350,7 +350,9 @@ test('a mismatch leaves the copy of the user the server names, to them alone', a
 	bob.render('all');
 	await world.settle();
 	assert.equal(bob.shown('all').complete, false);
-	assert.doesNotMatch(world.profile.rawText(), /ada\//, 'gone once bob opens his');
+	assert.doesNotMatch(json(bob.shown('all').data), /ada\//);
+	// No server has said that it is his now.
+	assert.deepEqual([world.copy.user, world.stored.length], ['ada', 1]);
 });
 
 /* 6. Signing out while another page opens. */
@@ -380,7 +382,7 @@ test('a page that was still opening the database when ada signed out does not br
 	};
 	second.openOffline('ada');
 	second.render('all');
-	await arrive();
+	await world.advance(HELD);
 	assert.match(json(second.shown('all').data), /ada\//, 'it had its answer before');
 	await first.offline.signOut();
 	assert.deepEqual([world.copy, world.stored], [undefined, []]);

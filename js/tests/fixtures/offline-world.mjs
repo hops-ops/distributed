@@ -16,6 +16,8 @@ export const LIFETIME = HOUR;
 export const SAVED = 600;
 /** Longer than the store waits before it asks again. */
 export const ASKED = 2_100;
+/** Longer than the first requests of a page wait for the database. */
+export const HELD = 100;
 /** How long it takes to open a page. */
 export const OPENING = 10;
 export const OPTED_IN = Object.freeze(['notes', 'todos']);
@@ -336,8 +338,13 @@ export class World {
 		return this.profile.advance(ms);
 	}
 
+	/** The one record beside the queries: the epoch, and the owner of the copy. */
+	get head() {
+		return this.profile.databases.get(DATABASE)?.stores.get('copy')?.rows.get('head');
+	}
+
 	get copy() {
-		return this.profile.databases.get(DATABASE)?.stores.get('copy')?.rows.get('owner');
+		return this.head?.owner;
 	}
 
 	/** The keys of the queries that were read from (`gets`) and written to the disk (`puts`). */

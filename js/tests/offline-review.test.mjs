@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { createDistributedClient } from '../dist/client.js';
 import { GraphqlHttpError, GraphqlWsError } from '../dist/index.js';
 import { createDistributedReplica } from '../dist/replica/index.js';
-import { LIFETIME, SAVED, World, artifact } from './fixtures/offline-world.mjs';
+import { ASKED, LIFETIME, SAVED, World, artifact } from './fixtures/offline-world.mjs';
 import {
 	COMMAND_SCHEMA_HASH,
 	atomicResponse,
@@ -241,7 +241,7 @@ test('a query leaves the screen when its own lifetime ends, also beside a newer 
 	assert.equal(later.shown('states').complete, false);
 });
 
-test('a clock set back does not extend a lifetime', async () => {
+test('a clock set back keeps a copy that much longer each time, as nothing compares clocks', async () => {
 	const world = await visited();
 	// Each time to a moment after the last answer, so its age is never negative.
 	for (let time = 0; time < 5; time += 1) {
@@ -250,7 +250,9 @@ test('a clock set back does not extend a lifetime', async () => {
 		world.profile.clock.time -= LIFETIME / 2;
 	}
 	const page = await reopened(world);
-	assert.equal(page.shown('all').complete, false, 'shown 2.5 lifetimes after the last answer');
+	assert.equal(page.shown('all').complete, true);
+	await world.advance(LIFETIME);
+	assert.equal(page.shown('all').complete, false, 'but not once the clock is left alone');
 });
 
 /**
@@ -389,7 +391,7 @@ test('a page that wakes after another user signed in takes the copy off the scre
 	world.online = false;
 	page.tab.dispatch('visibilitychange');
 	await world.settle();
-	assert.equal(page.state.reason, 'replaced');
+	assert.deepEqual(page.state, { status: 'on', unconfirmed: false });
 	assert.equal(page.shown('all').complete, false);
 });
 
@@ -408,9 +410,12 @@ test("a page left behind does not make another user's copy its own (`create: fal
 	world.session = 'ada';
 	await page.refresh('all');
 	await world.advance(SAVED);
-	assert.equal(page.state.reason, 'replaced');
 	assert.equal(world.copy.user, 'bob');
 	assert.doesNotMatch(world.profile.rawText(), /ada\//);
+	// Only what the server says after it knows of him.
+	await world.advance(ASKED);
+	assert.equal(world.copy.user, 'ada');
+	assert.doesNotMatch(world.profile.rawText(), /bob\//);
 });
 
 test("a page that is refused does not delete another user's copy (`erase(owner)`)", async () => {
@@ -464,7 +469,7 @@ test('rows seen under the rights before are not saved under the new ones (`sameO
 	next.offline.destroy();
 	next.openOffline('ada');
 	await world.advance(SAVED);
-	assert.equal(page.state.reason, 'replaced');
+	assert.equal(page.shown('all').status, 'ready');
 	assert.equal(world.copy.scope.authorizationGeneration, 'rights:guest');
 	assert.equal(saved(world, 'all'), undefined);
 });

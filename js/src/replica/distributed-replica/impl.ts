@@ -246,7 +246,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 				envelope,
 				source,
 				requestRevision,
-				responseProjectionGeneration
+				responseProjectionGeneration,
+				asked
 			) =>
 				this.#writeCanonicalResult(
 					artifact,
@@ -254,10 +255,11 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 					envelope,
 					source,
 					requestRevision,
-					responseProjectionGeneration
+					responseProjectionGeneration,
+					asked
 				),
 			freshness: (artifact, key) => this.#freshness(artifact, key),
-			failed: (error) => this.#offline?.failed(error)
+			offline: () => this.#offline
 		});
 		this.#engine.setDerivedIndexReconciler(this.#derivedIndexReconciler);
 		this.#diagnostics.sync();
@@ -397,7 +399,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			rendered: this.#renderedOperations,
 			ask: (keys) => {
 				for (const watch of this.#live.watchedOperations()) {
-					if (keys?.has(watch.key) ?? true) void this._fetch(watch, keys !== undefined);
+					if (keys === undefined) void this._fetch(watch, false);
+					else if (keys.has(watch.key)) this.#live.askAnew(watch);
 				}
 			}
 		};
@@ -638,12 +641,14 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 	}
 
 	dehydrate(): ReplicaDehydratedState {
-		const scope = this.#authority.publicScope();
-		if (scope === undefined) {
+		const established = this.#authority.publicScope();
+		if (established === undefined) {
 			throw new Error(
 				'cannot dehydrate replica before the server establishes an authoritative scope'
 			);
 		}
+		// Whose rows these are only an answer of the server says, not a state.
+		const { user: _, ...scope } = established;
 		const reachable = reachableConfirmedState(
 			this.#engine.extract(),
 			this.#renderedOperations,
@@ -662,7 +667,7 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		});
 		return Object.freeze({
 			version: 1 as const,
-			scope,
+			scope: Object.freeze(scope),
 			payload
 		});
 	}
@@ -726,7 +731,6 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		);
 		if (rejection !== undefined) return rejected(rejection);
 		const preserveLocalCommandState = this.#authority.scope !== undefined;
-		// Who the user is, the state does not get to say either.
 		this.#offline?.scoped(expectedScope);
 
 		if (mode === 'reauthorize') {
@@ -833,7 +837,8 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		envelope: ReplicaResultEnvelope<TData>,
 		source: ReplicaWriteSource,
 		requestRevision?: string,
-		responseProjectionGeneration?: number
+		responseProjectionGeneration?: number,
+		asked?: unknown
 	): DistributedProtocolEnvelope {
 		const extensions = parseGraphqlResponseExtensions(envelope.extensions);
 		const parsedEnvelope: ReplicaResultEnvelope<TData> = Object.freeze({
@@ -859,9 +864,10 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 			source,
 			distributed,
 			requestRevision,
-			responseProjectionGeneration
+			responseProjectionGeneration,
+			asked
 		);
-		this.#offline?.admitted();
+		this.#offline?.admitted(key);
 		if (accepted) this.#notifyResultObservers(parsedEnvelope);
 		return distributed;
 	}
@@ -874,11 +880,12 @@ export class DistributedReplicaImpl implements DistributedReplicaApi {
 		source: ReplicaWriteSource,
 		distributed: DistributedProtocolEnvelope,
 		requestRevision: string | undefined,
-		responseProjectionGeneration: number | undefined
+		responseProjectionGeneration: number | undefined,
+		asked: unknown
 	): boolean {
 		const previousScope = this.#authority.scope;
 		const staged = this.#authority.stage(artifact, distributed, source);
-		this.#offline?.scoped(distributed);
+		this.#offline?.scoped(distributed, asked);
 
 		const snapshot = distributed.snapshot;
 		const live = distributed.live;
