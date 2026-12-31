@@ -360,7 +360,7 @@ mod tests {
     use super::super::{open_sides, room_colliders, RoomMovement, DEFAULT_SEED, LASER_MASK};
     use super::*;
     use distributed_game::collide::Ray;
-    use distributed_game_world::masonry::Frame;
+    use distributed_game_world::masonry::{wire, Frame};
 
     fn rooms() -> impl Iterator<Item = (PitRoomContext, u8)> {
         let all = (-6..6).flat_map(|x| (-6..6).map(move |y| (x, y)));
@@ -434,6 +434,37 @@ mod tests {
         let all = room.ruin().expect("walls").seats.len();
         assert_eq!(usize::from(others[3].end), all);
     }
+
+    #[test]
+    fn a_shot_goes_through_a_hole_and_stops_beside_it() {
+        let (ctx, _) = rooms().find(|(_, bits)| bits & 1 != 0).expect("a wall");
+        let mut room = RoomMovement::new(ctx);
+        let plan = room.ruin().expect("walls").clone();
+        let mut left: Vec<_> = (0..plan.seats.len() as u16)
+            .map(|s| plan.whole(s))
+            .collect();
+        left.retain(|p| {
+            let [lo, hi] = plan.box_of(p.seat(&plan));
+            let hole = [[HALF - 0.6, 8.6, 0.5], [HALF + 0.6, 9.4, 1.1]];
+            (0..3).any(|k| hi[k] < hole[0][k] || lo[k] > hole[1][k])
+        });
+        room.tell(&ruin::PiecesReport {
+            seed: ctx.seed,
+            x: ctx.x,
+            y: ctx.y,
+            damage: wire::pack_damage(&plan, &left).concat(),
+            ..Default::default()
+        });
+        let solids = room.colliders();
+        let shot = |y: f32| {
+            let ray = Ray::new([HALF - 2., y, 0.8], [1., 0., 0.], 2.6).mask(LASER_MASK);
+            solids.raycast(&ray).map(|hit| hit.point[0])
+        };
+        assert_eq!(shot(9.), None);
+        let at = shot(11.).expect("a stone");
+        assert!((at - HALF).abs() < 0.4, "{at}");
+    }
+
     #[test]
     fn a_room_knows_of_the_far_half_of_a_wall_by_the_seats_of_that_room() {
         let (north, south) = (2, 3);

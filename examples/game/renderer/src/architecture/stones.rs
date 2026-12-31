@@ -276,7 +276,8 @@ pub(crate) struct Skin {
     /// break.
     pub uv: Vec<f32>,
     pub uv1: Vec<f32>,
-    /// Half of what a dressed face measures along the other two sides (m).
+    /// Half of what a dressed face measures along the other two sides (m), and which of
+    /// its edges are bare.
     pub uv2: Vec<f32>,
     /// A number of the piece, how near an edge it is or how high in its room
     /// if it is dressed, how much its built face looks up or -1 inside of a
@@ -787,11 +788,12 @@ impl Skin {
     /// Pieces that hold together, where they were built.
     pub fn cluster(plan: &Plan, pieces: &[Piece]) -> Self {
         let mut skin = Self::default();
+        let seats: Vec<_> = pieces.iter().map(|p| p.seat).collect();
         for piece in pieces {
             if rough(piece.seat(plan)) {
                 skin.stone(plan, piece, None);
             } else {
-                skin.dress(plan, piece, false, |_, _| false);
+                skin.dress(plan, piece, false, &seats, |_, _| false);
             }
         }
         let stones = stones(plan, pieces);
@@ -835,8 +837,8 @@ impl Skin {
                 let buries = |axis: usize, side: u8| {
                     dressed::buried(plan, seat(piece), near, &whole, axis, side)
                 };
-                if !far || !self.outline(plan, piece, distant, buries) {
-                    self.dress(plan, piece, distant, buries);
+                if !far || !self.outline(plan, piece, distant, near, buries) {
+                    self.dress(plan, piece, distant, near, buries);
                 }
             }
             return;
@@ -952,6 +954,43 @@ mod tests {
         }
         grid.lay(&seat, &piece);
         assert_eq!(grid.cells, expected.cells);
+    }
+
+    #[test]
+    fn a_face_is_bare_where_no_stone_was_laid_beside_it() {
+        // Two steps: the upper one stands on the back of the lower ones.
+        let block = |at, size| Seat::new(at, size, Material::Limestone);
+        let plan = Plan {
+            frames: vec![Frame::level([0.; 3])],
+            ground: vec![0],
+            seats: vec![
+                block([0, 0, 0], [800, 600, 200]),
+                block([800, 0, 0], [800, 600, 200]),
+                block([0, 300, 200], [1600, 300, 200]),
+            ],
+            halls: Vec::new(),
+        };
+        let mut skin = Skin::default();
+        let first = plan.whole(0);
+        skin.dress(&plan, &first, true, &plan.neighbours()[0], |_, _| false);
+        let marks = |out: V3| {
+            let normals = skin.normals.as_chunks::<3>().0.iter();
+            let faces = normals.zip(skin.uv2.as_chunks::<2>().0);
+            let mut on: Vec<_> = faces
+                .filter(|(n, _)| (0..3).all(|k| (n[k] - out[k]).abs() < 0.01))
+                .map(|(_, uv2)| uv2.map(|v| (v / 128.).floor()))
+                .collect();
+            on.dedup();
+            on
+        };
+        // Mesh axes are x, up and y. Along x the next one is at the upper end only.
+        let (left, front) = (1., 1.);
+        assert_eq!(marks([0., 1., 0.]), [[left, front + 2.]], "its tread");
+        // The upper step is not flush with its front, so nothing is laid on that edge.
+        let (below, above) = (1., 2.);
+        assert_eq!(marks([0., 0., -1.]), [[left, below + above]], "its front");
+        assert_eq!(marks([0., 0., 1.]), [[left, below]], "its back");
+        assert_eq!(marks([-1., 0., 0.]), [[3., below]], "its end");
     }
 
     #[test]
@@ -1268,10 +1307,13 @@ mod tests {
             sum
         };
         let all = draw(&pieces);
-        // A jar on a shelf shows hundreds of sides, and rightly so. Of the six
-        // that the others have, more than half are hidden.
-        let round = |p: &&Piece| matches!(plan.seats[usize::from(p.seat)].form, Form::Round { .. });
-        let flat: Vec<_> = pieces.iter().filter(|p| !round(p)).copied().collect();
+        // A jar on a shelf shows hundreds of sides, and rightly so, and an old stone
+        // has worn edges. Of the six that the others have, more than half are hidden.
+        let six = |p: &&Piece| {
+            let seat = p.seat(&plan);
+            seat.material != Material::Limestone && !matches!(seat.form, Form::Round { .. })
+        };
+        let flat: Vec<_> = pieces.iter().filter(six).copied().collect();
         let sides = draw(&flat).indices.len() / 6;
         println!("{} pieces, {sides} sides", flat.len());
         assert!(sides < 3 * flat.len());
@@ -1584,7 +1626,7 @@ mod tests {
                 let done = if rough(seat) {
                     skin.slab(&plan, &piece, None)
                 } else {
-                    skin.outline(&plan, &piece, true, |_, _| false)
+                    skin.outline(&plan, &piece, true, &[], |_, _| false)
                 };
                 let whole = seat.cells.count() == seat.volume();
                 assert!(done || !whole, "{seat:?}");

@@ -20,7 +20,7 @@ const RIBBED: u8 = 5;
 
 impl Skin {
     pub(super) fn bars(&mut self, plan: &Plan, piece: &Piece) {
-        let mut dress = Dress::of(plan, piece, false);
+        let mut dress = Dress::of(plan, piece, false, &[]);
         dress.code = f32::from(Material::Steel as u8) + 32. * f32::from(RIBBED);
         let seat = dress.seat;
         for rod in seat.rods() {

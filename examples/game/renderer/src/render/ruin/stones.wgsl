@@ -12,6 +12,9 @@ struct Cut {
     // half of what it measures.
     on:vec2<f32>,
     half:vec2<f32>,
+    // Along which of its edges nothing was laid: along both, 1 at the lower end and
+    // 2 at the upper one.
+    bare:vec2<f32>,
     // Which side of the piece the face is across: 0 is a short end, 1 a narrow
     // side, 2 a wide one, and 3 is a break.
     face:i32,
@@ -105,6 +108,11 @@ fn rim(half:vec2<f32>,on:vec2<f32>,worn:f32)->f32{
     let turn=max(vec2(worn)-far,vec2(0.));
     return select(min(far.x,far.y),worn-length(turn),min(turn.x,turn.y)>0.);
 }
+// To the closest edge along which nothing was laid, or far away.
+fn free(c:Cut)->f32{
+    let far=vec4(c.half+c.on,c.half-c.on)+9.*(1.-vec4(c.bare%2.,floor(.5*c.bare)));
+    return min(min(far.x,far.y),min(far.z,far.w));
+}
 // The mortar between two pieces. It lies behind their faces, so one sees it
 // from aside less than from in front, and their edges cast a shadow on it.
 struct Bed {
@@ -118,16 +126,21 @@ struct Bed {
 struct Ditch {on:vec2<f32>,half:vec2<f32>,deep:f32,wide:f32,worn:f32,fill:f32,pixel:f32};
 var<private> ditch:Ditch;
 fn mortar(c:Cut,wide:f32,deep:f32,worn:f32)->Bed{
-    let here=rim(c.half,c.on,worn);
+    // Where nothing was laid against it the face might as well go on for a metre.
+    let low=c.bare%2.;
+    let high=floor(.5*c.bare);
+    let half=c.half+.5*(low+high);
+    let place=c.on+.5*(low-high);
+    let here=rim(half,place,worn);
     let near=1.-smoothstep(.5,1.6,c.pixel/wide);
-    let on=c.on-c.eye.xy/max(c.eye.z,.3)*deep*near;
-    let there=rim(c.half,on,worn);
-    let over=covers(c,here,wide);
-    let fill=over*mix(1.,covers(c,there,wide),near);
-    let round=1.-smoothstep(0.,worn,here-wide);
-    ditch=Ditch(on,c.half,deep,wide,worn,fill,c.pixel);
+    let on=place-c.eye.xy/max(c.eye.z,.3)*deep*near;
+    let there=rim(half,on,worn);
+    let fill=covers(c,here,wide)*mix(1.,covers(c,there,wide),near);
+    let edge=min(here-wide,rim(c.half,c.on,worn));
+    let round=1.-smoothstep(0.,worn,edge);
+    ditch=Ditch(on,half,deep,wide,worn,fill,c.pixel);
     let down=1.-smoothstep(-1.5,1.5,(here-wide)/c.pixel);
-    return Bed(fill,here-wide,-deep*down*fine(c,3.*wide)-.35*worn*round*round*fine(c,worn));
+    return Bed(fill,edge,-deep*down*fine(c,3.*wide)-.35*worn*round*round*fine(c,worn));
 }
 // How much of the sun gets past the edges of its pieces into a joint.
 fn into_joint()->f32{
@@ -207,7 +220,9 @@ fn shade(surface:VertexOut,base:vec4<f32>)->vec4<f32>{
     var bed=1.;
     // On a rough piece a corner carries how near an edge it is, or where it is
     // on a flat side and half of that. The stones on those have round corners.
-    let gap=select(s.uv2,-s.color.ga,plain)-abs(select(on,s.uv2,plain));
+    let bare=select(vec2(0.),floor(s.uv2/128.),dressed);
+    let size=s.uv2-128.*bare;
+    let gap=select(size,-s.color.ga,plain)-abs(select(on,s.uv2,plain));
     var edge=min(gap.x,gap.y);
     if plain {
         let bend=.95*min(-s.color.g,-s.color.a);
@@ -217,8 +232,8 @@ fn shade(surface:VertexOut,base:vec4<f32>)->vec4<f32>{
         edge=.07-.14*s.color.g;
     }
     let steep=length(climbs);
-    let over=select((dot(on,climbs)+dot(s.uv2,abs(climbs)))/max(steep,.1),50.,steep<.1);
-    let cut=Cut(q,built,on,s.uv2,side,edge,tone,(code%8192)/32,fresh,up,high,inside,away,pixel,-v/away*frame,select(built,s.position,dressed),level,rise,dot(tall,s.uv2-on),over);
+    let over=select((dot(on,climbs)+dot(size,abs(climbs)))/max(steep,.1),50.,steep<.1);
+    let cut=Cut(q,built,on,size,bare,side,edge,tone,(code%8192)/32,fresh,up,high,inside,away,pixel,-v/away*frame,select(built,s.position,dressed),level,rise,dot(tall,size-on),over);
     if dressed {
         let material=code%32;
         look=finish(cut,material);

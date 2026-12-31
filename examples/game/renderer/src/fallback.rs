@@ -207,7 +207,7 @@ pub fn fallback_room(
         let Some(plan) = site.filter(bowl).and_then(|site| site.plan(key, ground)) else {
             continue;
         };
-        for piece in plan.built().pieces {
+        for piece in (0..plan.seats.len() as u16).map(|seat| plan.whole(seat)) {
             let color = landmark::look(piece.seat(&plan)).0;
             for side in piece.sides(&plan) {
                 let [a, b, c, d] = side.map(|[x, y, up]| [x, up, y]);
