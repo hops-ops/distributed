@@ -212,27 +212,29 @@ impl NativeLive {
         self.state.lock().ok()?.upstream(generation, super::now())
     }
     /// Hand on the next frame of the upstream, which is `payload`, with what it
-    /// says changed. `None` when nobody is left to read it.
+    /// says changed. `None` when nobody is left to read it, and an error when
+    /// it cannot be shared.
     fn emit(
         &self,
         generation: u64,
         input: &LiveInput<LiveSourceFactory>,
         payload: serde_json::Value,
         changes: Option<String>,
-    ) -> Option<Arc<LiveFrame>> {
-        let frame =
-            LiveFrame::from_origin(&input.admission, payload, None, self.limits.frame_bytes).ok();
-        let mut state = self.state.lock().ok()?;
+    ) -> Result<Option<Arc<LiveFrame>>, String> {
+        let limit = self.limits.frame_bytes;
+        let frame = LiveFrame::from_origin(&input.admission, payload, None, limit)
+            .map_err(|error| format!("a frame cannot be shared: {error}"))?;
+        let Ok(mut state) = self.state.lock() else {
+            return Ok(None);
+        };
         // What the upstream sent last, and so what the changes are to, is what
         // the group has last: one that was no news to it has the same content.
-        let frame = frame.map(|frame| match (state.last(generation), changes) {
-            (Some(last), Some(changes)) => Arc::new(frame.follows(last, changes)),
-            _ => Arc::new(frame),
+        let frame = Arc::new(match (state.last(generation), changes) {
+            (Some(last), Some(changes)) => frame.follows(last, changes),
+            _ => frame,
         });
-        state
-            .emit(generation, frame.clone(), self.now_ms(), super::now())
-            .then_some(frame)
-            .flatten()
+        let is_read = state.emit(generation, Some(frame.clone()), self.now_ms(), super::now());
+        Ok(is_read.then_some(frame))
     }
 }
 async fn drive(owner: Weak<NativeLive>, generation: u64) -> LiveEnd {
@@ -257,11 +259,14 @@ async fn drive(owner: Weak<NativeLive>, generation: u64) -> LiveEnd {
                     tracing::warn!("a difference of a shared live upstream does not fit");
                     return Ok(None);
                 };
-                last = owner
-                    .upgrade()
-                    .and_then(|owner| owner.emit(generation, &input, payload, changes));
+                last = match owner.upgrade() {
+                    Some(owner) => owner.emit(generation, &input, payload, changes)?,
+                    None => None,
+                };
                 if last.is_none() {
-                    return Err("upstream no longer owned".to_owned());
+                    // Its last consumer left, or moved to an older upstream of
+                    // the same read.
+                    return Ok(Some(LiveEnd::ConsumerLeft));
                 }
             }
             Ok(Some(LiveEnd::Complete))
@@ -323,14 +328,18 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
     }
+    async fn soon<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(10), future)
+            .await
+            .unwrap()
+    }
     async fn wait(condition: impl Fn() -> bool) {
-        tokio::time::timeout(Duration::from_secs(10), async {
+        soon(async {
             while !condition() {
                 tokio::task::yield_now().await;
             }
         })
-        .await
-        .unwrap();
+        .await;
     }
 
     #[tokio::test]
@@ -511,7 +520,7 @@ mod tests {
             }
         }
         async fn open(&mut self) -> mpsc::UnboundedSender<serde_json::Value> {
-            self.opened.recv().await.unwrap()
+            soon(self.opened.recv()).await.unwrap()
         }
     }
     /// A client that reads frames as its protocol says.
@@ -522,7 +531,7 @@ mod tests {
     impl Consumer {
         /// The next frame as it was sent.
         async fn next(&mut self) -> serde_json::Value {
-            let frame = self.lease.next().await.unwrap().unwrap();
+            let frame = soon(self.lease.next()).await.unwrap().unwrap();
             let sent: serde_json::Value = serde_json::from_str(&self.lease.text(frame)).unwrap();
             self.shown = follow(self.shown.as_ref(), sent.clone());
             assert!(self.shown.is_some(), "does not follow: {sent}");
@@ -626,6 +635,42 @@ mod tests {
             LiveEnd::ResetRequired
         );
         assert_eq!(live.counts().upstreams, 1);
+    }
+
+    /// An upstream that nobody reads any more did not fail, as when a consumer
+    /// moved from its own to an older one. One with a frame that cannot be
+    /// shared did, and the log says why.
+    #[tokio::test]
+    async fn only_an_upstream_that_failed_is_logged_as_failed() {
+        let logs = common::logs::Logs::new();
+        let _here = tracing::dispatcher::set_default(&logs.dispatch());
+        let live = NativeLive::new(LiveLimits::default()).unwrap();
+        let mut origin = Origin::new();
+        let mut first = origin.join(&live, true);
+        let upstream = origin.open().await;
+        upstream.send(numbered(5, 1)).unwrap();
+        first.next().await;
+        let mut second = origin.join_with(&live, resume(4), true);
+        let own = origin.open().await;
+        own.send(numbered(5, 1)).unwrap();
+        second.next().await;
+        soon(own.closed()).await;
+        assert_eq!((live.counts().groups, live.counts().handoffs), (1, 1));
+        let failed = || logs.containing("shared live upstream failed");
+        assert_eq!(failed().len(), 0, "{:?}", failed());
+
+        let mut foreign = numbered(6, 2);
+        foreign["extensions"]["distributed"]["cacheScope"] = "bob".into();
+        upstream.send(foreign).unwrap();
+        for consumer in [&mut first, &mut second] {
+            let end = consumer.lease.next().await.unwrap_err();
+            assert_eq!(end, LiveEnd::ResetRequired);
+        }
+        let [line] = &failed()[..] else {
+            panic!("{:?}", failed());
+        };
+        let reason = "a frame cannot be shared: Ineligible";
+        assert_eq!(line.field("reason"), Some(reason));
     }
 
     /// One commit is one encoded difference and one encoded complete frame,

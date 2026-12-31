@@ -195,6 +195,9 @@ impl LiveFrame {
         let evidence = super::snapshot::evidence(&payload, admission, false, true)
             .ok_or(DeliveryError::Ineligible)?;
         let protocol = &payload["extensions"]["distributed"];
+        if !protocol["live"].is_object() {
+            return Err(DeliveryError::Ineligible);
+        }
         let cursors = &protocol["live"]["cursors"];
         let cursor = if protocol["live"]["mode"] == "resumable"
             && protocol["snapshot"]["indexesComparable"] == true

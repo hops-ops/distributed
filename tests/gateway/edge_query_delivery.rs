@@ -389,6 +389,15 @@ fn live_scope_replay_and_proof_sensitive_frames() {
     .is_err());
     let mut payload: serde_json::Value = serde_json::from_slice(&snapshot(&admitted).body).unwrap();
     payload["extensions"]["distributed"]["live"] = json!({"mode":"resumable","cursors":[{"projection":"todos","position":"2","token":"cursor"}]});
+    let mut query_answer = payload.clone();
+    query_answer["extensions"]["distributed"]
+        .as_object_mut()
+        .unwrap()
+        .remove("live");
+    assert_eq!(
+        LiveFrame::from_origin(&admitted, query_answer, None, 4096).unwrap_err(),
+        DeliveryError::Ineligible
+    );
     let first = LiveFrame::from_origin(&admitted, payload.clone(), None, 4096).unwrap();
     assert!(
         first.same_frame(&LiveFrame::from_origin(&admitted, payload.clone(), None, 4096).unwrap())
