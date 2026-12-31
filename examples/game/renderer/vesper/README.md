@@ -538,37 +538,41 @@ node vesper/generate.mjs /path/to/gnm-studio                        # the models
 ```
 
 `<gnm>` holds `gnm_body.npz` and `gnm_head.npz` of the [GNM revision](#source-and-notices)
-that the studio uses. Without a `.bin` a model is, byte for byte, what it was. The fit only
-moves vertices, so it costs nothing in a frame.
+that the studio uses. Both `.bin`, 142 KB each, are in the repository, so the models build
+without GNM or the pictures. The fit only moves vertices and costs nothing in a frame.
 
 - **The marks** in `shape/<name>.json` are set by eye: up to 32 [points](shape/points.json)
   in a picture, the edge of the cheeks and the jaw, and from the side the line from the
-  forehead to the chin. A third number says how unsure a mark is, such as a chin in a beard.
+  forehead to the chin and the one below the jaw. A third number says how unsure a mark is,
+  such as a chin in a beard, or the brows of the turned portraits, which frown.
 - **A front and a turned picture are not enough.** Both say little about how far a nose
   comes forward. With those two alone the marks met, and the noses came 4 and 8 mm too far
   and the foreheads fell back. Look at the clay from the side before anything else.
-- **The cost of a shape** counts from the average person, not from the head we had: that
-  one has a shape 4.9 deviations out for Lyra, and the fit would keep it there. Now it is 1.7.
-- **Lips and lids** are held: lips stay closed, and lids lie about 1 mm from the eye as
-  before, though 2.5 mm at the worst place of Kael's.
-- **What it does not do.** A cheek has no marks: the hollow in Lyra's comes from the
-  sliders and stays.
+- **What has no mark is the average person's.** The fit starts from GNM's mean and not from
+  the head we had. That one had forms that no person's shape has: the hollow in Lyra's cheek
+  and the hard corner of the lower lip came from the studio's sliders, and stayed as long as
+  the fit started there. A beard hides a jaw, and Kael had a double chin without the line
+  below it.
+- **Lips, lids and folds.** Lips stay closed. Lids lie on the eye as before: 0.4 mm away at
+  the median and 1.3 at most, where it was 1.15. No triangle of the skin is turned over;
+  the heads we had have one and three.
 
 How it went is in the same file. Median and largest error at the marks, in mm, from the
 front, turned and from the side:
 
 | | before | with the fit |
 |---|---|---|
-| Kael | 1.8 / 8.7, 2.8 / 9.6, 2.4 / 6.8 | 0.7 / 4.6, 0.9 / 5.4, 0.7 / 2.6 |
-| Lyra | 2.2 / 6.9, 1.6 / 7.6, 1.8 / 8.0 | 0.6 / 4.6, 1.3 / 5.9, 0.6 / 4.3 |
+| Kael | 1.8 / 8.8, 2.5 / 10.7, 2.5 / 9.6 | 0.6 / 5.7, 0.9 / 8.6, 0.6 / 3.4 |
+| Lyra | 2.3 / 7.1, 1.6 / 7.3, 2.0 / 8.1 | 0.7 / 2.6, 1.4 / 5.8, 0.5 / 3.9 |
 
 At 60°, in pictures that the fit has not seen, the median only goes from 2.1 to 1.8 and
 from 1.7 to 1.5, the largest from 6.5 to 2.8 and from 6.1 to 4.7. The portraits of one
 person do not agree with each other either: the largest errors are at the brows, the tip of
 the nose and the chin.
 
-After a new fit, bake the [skin](#photographed-skin) again, measure `LIDS` for the eyes and
-`--lift` for the [beard](footage), and rebuild models and thumbnails.
+After a new fit, bake the [skin](#photographed-skin) again, measure `--lift` for the
+[beard](footage), and rebuild models and thumbnails. `LIDS` are moves and not places: on
+these heads they are within 0.3 mm of what they were.
 
 ## Data and layering
 

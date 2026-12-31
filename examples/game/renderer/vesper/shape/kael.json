@@ -40,14 +40,6 @@
 					785,
 					2
 				],
-				"left ala": [
-					876,
-					797
-				],
-				"right ala": [
-					752,
-					797
-				],
 				"subnasale": [
 					819,
 					823
@@ -138,6 +130,34 @@
 				"left ear outer": [
 					1094,
 					700
+				],
+				"right nostril inner": [
+					791,
+					805,
+					1
+				],
+				"right nostril top": [
+					781,
+					799,
+					1
+				],
+				"left nostril inner": [
+					833,
+					810,
+					1
+				],
+				"left nostril top": [
+					845,
+					799,
+					1
+				],
+				"left wing": [
+					876,
+					797
+				],
+				"right wing": [
+					752,
+					797
 				]
 			},
 			"outline": [
@@ -252,17 +272,17 @@
 				"left brow inner": [
 					517,
 					660,
-					1.5
+					8
 				],
 				"left brow middle": [
 					627,
 					652,
-					1.5
+					8
 				],
 				"left brow outer": [
 					706,
 					686,
-					1.5
+					8
 				],
 				"left ear outer": [
 					957,
@@ -356,6 +376,21 @@
 					744,
 					841,
 					1
+				],
+				"left brow inner": [
+					430,
+					660,
+					1.5
+				],
+				"left brow middle": [
+					485,
+					652,
+					1.5
+				],
+				"left brow outer": [
+					537,
+					675,
+					1.5
 				]
 			},
 			"profile": [
@@ -407,85 +442,100 @@
 					367,
 					790
 				]
+			],
+			"under": [
+				[
+					455,
+					1040
+				],
+				[
+					480,
+					1046
+				],
+				[
+					510,
+					1048
+				],
+				[
+					540,
+					1050
+				],
+				[
+					560,
+					1053
+				]
 			]
 		}
 	],
 	"fit": {
 		"before": [
 			{
-				"median mm": 1.84,
-				"largest mm": 8.71
+				"median mm": 1.75,
+				"largest mm": 8.83
 			},
 			{
-				"median mm": 2.77,
-				"largest mm": 9.59
+				"median mm": 2.46,
+				"largest mm": 10.71
 			},
 			{
-				"median mm": 2.4,
-				"largest mm": 6.82
+				"median mm": 2.5,
+				"largest mm": 9.6
 			}
 		],
 		"mixed": [
 			{
-				"median mm": 0.85,
-				"largest mm": 4.92
+				"median mm": 0.8,
+				"largest mm": 5.93
+			},
+			{
+				"median mm": 1.33,
+				"largest mm": 8.83
+			},
+			{
+				"median mm": 0.68,
+				"largest mm": 3.78
+			}
+		],
+		"largest share": 1.95,
+		"fitted": [
+			{
+				"median mm": 0.64,
+				"largest mm": 5.69
 			},
 			{
 				"median mm": 0.93,
-				"largest mm": 6.61
+				"largest mm": 8.58
 			},
 			{
-				"median mm": 0.6,
-				"largest mm": 2.87
+				"median mm": 0.63,
+				"largest mm": 3.43
 			}
 		],
-		"shares before": {
-			"largest": 2.67,
-			"length": 11.0
-		},
-		"shares mixed": {
-			"largest": 2.75,
-			"length": 6.04
-		},
-		"fitted": [
-			{
-				"median mm": 0.67,
-				"largest mm": 4.64
-			},
-			{
-				"median mm": 0.89,
-				"largest mm": 5.4
-			},
-			{
-				"median mm": 0.66,
-				"largest mm": 2.59
-			}
-		],
-		"largest move mm": 15.4,
+		"largest move mm": 14.1,
 		"views": [
 			[
-				-0.01088,
-				-0.0054,
-				0.0132,
-				0.01394,
-				-0.08373,
-				1.6417
+				-0.01018,
+				-0.00833,
+				0.01184,
+				0.01432,
+				-0.08364,
+				1.67293
 			],
 			[
-				0.03031,
-				-0.62463,
-				0.04497,
-				-0.02529,
-				-0.0877,
-				1.76961
+				-0.00493,
+				-0.66868,
+				0.06637,
+				-0.02282,
+				-0.09001,
+				1.79156
 			],
 			[
-				-0.07591,
-				-1.33944,
-				0.11226,
-				-0.02661,
-				-0.09304,
-				1.90582
+				-0.00367,
+				-1.29104,
+				0.07393,
+				-0.02807,
+				-0.08918,
+				1.91959
 			]
 		]
 	}

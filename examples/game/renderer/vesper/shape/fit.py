@@ -10,17 +10,20 @@
 Reads shape/<name>.json. For each picture of the same face it has "size", "points", where the
 points of points.json are, in pixels from the corner and, for one that is hidden or has no
 corner to aim at, how unsure that is in millimetres, "outline", places on the edge of the
-cheeks and the jaw, "profile", places on the middle of the face seen from the side, and
-"turned", about how many degrees the head is turned to its left, if that is much. Writes
-shape/<name>.bin, which generate.mjs adds to the model, and puts into the json how it went.
+cheeks and the jaw, "profile" and "under", places on the middle of the face and below the
+chin seen from the side, and "turned", about how many degrees the head is turned to its
+left, if that is much. Writes shape/<name>.bin, which generate.mjs adds to the model, and
+puts into the json how it went.
 
- 1. The head is placed before each lens, and the 170 head shapes of GNM are mixed until the
-    points meet. Each is a normal variable among people: the further from 0 it is, what our
-    head has of it included, the more it costs, so the face is one that there could be. A
-    picture does not say how large a head is or where: ours keeps its size and its neck.
+ 1. The average person of GNM is placed before each lens, and its 170 head shapes are mixed
+    until the points meet. Each is a normal variable among people: the further from 0 it is,
+    the more it costs, so the face is one that there could be. Our own head is not in it: the
+    studio's sliders hollow a cheek as no shape does, and where there is no mark that would
+    stay. A picture does not say how large a head is or where: ours keeps its size and neck.
  2. What is still missing moves the skin around each point, smoothly and to 0 where the head
     ends. One picture says nothing about how far a point is from the lens; the one from
     another side does.
+ 3. Lips are closed and lids lie on the eyes as they did, and no triangle is left turned over.
 
 <gnm> holds gnm_body.npz and gnm_head.npz of GNM v4: huggingface.co/google/gnm-v4, Apache
 License 2.0. The studio's body has the vertices of the first, in its order.
@@ -42,8 +45,9 @@ HERE = Path(__file__).parent
 LENS = 85 / 24
 # How sure a mark is, in millimetres on the face. An outline has no corner to aim at.
 MARK, EDGE = 0.7, 1.5
-# Our head is a mix of the shapes up to this, in square metres over all its vertices.
-DOUBT = 1e-5
+# The kinds of edges, and the direction in which such a place says where the edge is: across
+# the picture or down.
+EDGES = {"outline": 0, "profile": 0, "under": 1}
 # About what a head turns.
 PIVOT = np.array([0, 1.6, 0.05])
 
@@ -52,11 +56,20 @@ def group(gnm, name):
     return gnm["vertex_groups"][list(gnm["vertex_group_names"]).index(name)] > 0.5
 
 
+def ball(positions):
+    """The middle and the radius of the sphere that these lie on."""
+    middle = positions.mean(0)
+    around = positions - middle
+    found = np.linalg.lstsq(np.c_[2 * around, np.ones(len(around))], (around**2).sum(1), rcond=None)[0]
+    return middle + found[:3], np.sqrt(found[3] + found[:3] @ found[:3])
+
+
 class Head:
     def __init__(self, body, head, rest):
         self.rest = rest.astype(float)
-        template = body["template_vertex_positions"].astype(float)
+        self.template = template = body["template_vertex_positions"].astype(float)
         self.eyes = {side: group(body, f"{side}_eye") for side in ("left", "right")}
+        self.outside = group(body, "eye_exteriors")
         self.sockets = group(body, "eye_sockets")
         self.side = np.sign(template[:, 0])
         self.joints = [str(name) for name in body["joint_names"]]
@@ -68,8 +81,8 @@ class Head:
         links = np.unique(links, axis=0)
         # What can be the edge of a face: a cheek or the jaw, or from the side its middle.
         cheek = face & (abs(x) > 0.025)
-        middle = skin & (abs(x) < 0.025) & (y > 1.48) & (z > 0.09)
-        self.edge = {"outline": links[cheek[links].all(1)], "profile": links[middle[links].all(1)]}
+        middle = skin & (abs(x) < 0.025) & (y > 1.48) & (z > 0.05)
+        self.edge = dict.fromkeys(EDGES, links[middle[links].all(1)]) | {"outline": links[cheek[links].all(1)]}
 
         # Both models have the same head at rest, in another place and order. Only at the neck
         # the one with a body goes on differently.
@@ -91,26 +104,26 @@ class Head:
         turns = [np.cross(axis, place) for axis in np.eye(3)]
         ways = np.stack([*(np.tile(axis, (len(place), 1)) for axis in np.eye(3)), *turns, place]).reshape(7, -1)
         shapes -= (np.linalg.lstsq(ways.T, shapes.reshape(count, -1).T, rcond=None)[0].T @ ways).reshape(shapes.shape)
-        # What our head has of the shapes already.
-        apart = (self.rest[same] - scale * template[same]).ravel()
-        apart -= np.linalg.lstsq(ways.T, apart, rcond=None)[0] @ ways
-        flat = shapes.reshape(count, -1)
-        self.now = np.linalg.solve(flat @ flat.T + DOUBT * np.eye(count), flat @ apart)
+        # The way from our head to that of the average person, in the place and size of ours. The
+        # studio's sliders make forms that no mix of the shapes has, a hollow in a cheek say.
+        average = (scale * template[same] - self.rest[same]).ravel()
+        average -= np.linalg.lstsq(ways.T, average, rcond=None)[0] @ ways
         # Below, down to where clothes have been cut to the body, the skin goes from one to
         # the other.
-        self.shapes = np.zeros((count, *self.rest.shape))
-        self.shapes[:, same] = shapes
+        every = np.zeros((count + 1, *self.rest.shape))
+        every[:, same] = np.concatenate([shapes, average.reshape(1, -1, 3)])
         self.skin = np.flatnonzero(skin & (y > 1.40))
         self.held = np.zeros(len(template), bool)
         self.held[same] = True
         self.still = y < 1.42
-        self.bend = self.bending()
+        self.around, self.bend = self.bending()
         fixed = (self.held | self.still)[self.skin]
         loose = ~fixed
-        flat = self.shapes[:, self.skin].transpose(1, 0, 2).reshape(len(self.skin), -1)
+        flat = every[:, self.skin].transpose(1, 0, 2).reshape(len(self.skin), -1)
         solve = splu(self.bend[loose][:, loose].tocsc())
         flat[loose] = solve.solve(-(self.bend[loose][:, fixed] @ flat[fixed]))
-        self.shapes[:, self.skin] = flat.reshape(len(self.skin), count, 3).transpose(1, 0, 2)
+        every[:, self.skin] = flat.reshape(len(self.skin), count + 1, 3).transpose(1, 0, 2)
+        self.shapes, self.average = every[:-1], every[-1]
         # numpy warns of overflow in products on some Macs where there is none.
         assert np.isfinite(self.shapes).all()
         # The lips lie on each other and the lids on the eyes.
@@ -124,7 +137,7 @@ class Head:
             self.lids[side] = around[away < 1.2e-3]
 
     def bending(self):
-        """The cost of a move of the skin that is not that of the skin around, as a matrix."""
+        """As matrices: the move of the skin around each vertex, and the cost of another one."""
         place = np.full(len(self.rest), -1)
         place[self.skin] = np.arange(len(self.skin))
         faces = place[self.triangles]
@@ -132,8 +145,9 @@ class Head:
         a, b = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]).T
         near = 1 / np.maximum(np.linalg.norm(self.rest[self.skin[a]] - self.rest[self.skin[b]], axis=1), 1e-4)
         links = coo_matrix((np.r_[near, near], (np.r_[a, b], np.r_[b, a])), (len(self.skin),) * 2).tocsr()
-        away = diags(1 / np.asarray(links.sum(1)).ravel()) @ links - diags(np.ones(len(self.skin)))
-        return (away.T @ away + 1e-7 * diags(np.ones(len(self.skin)))).tocsr()
+        around = diags(1 / np.asarray(links.sum(1)).ravel()) @ links
+        away = around - identity(len(self.skin))
+        return around, (away.T @ away + 1e-7 * identity(len(self.skin))).tocsr()
 
     def closed(self, moves):
         """What is missing after such moves for the lips to meet and the lids to lie on the
@@ -152,11 +166,11 @@ class Head:
                 row(pair, [axis, -axis], -axis @ (moves[pair[0]] - moves[pair[1]]))
         for side, eye in self.eyes.items():
             around = np.flatnonzero(self.sockets & (self.side == self.side[eye][0]))
-            before, after = self.rest[eye], (self.rest + moves)[eye]
+            before, after = (ball(positions[eye & self.outside]) for positions in (self.rest, self.rest + moves))
             for lid in self.lids[side]:
-                out = (self.rest + moves)[lid] - after.mean(0)
-                gap = np.linalg.norm(self.rest[lid] - before.mean(0)) - np.ptp(before[:, 0]) / 2
-                out, reach = out / np.linalg.norm(out), np.linalg.norm(out) - np.ptp(after[:, 0]) / 2
+                out = (self.rest + moves)[lid] - after[0]
+                gap = np.linalg.norm(self.rest[lid] - before[0]) - before[1]
+                out, reach = out / np.linalg.norm(out), np.linalg.norm(out) - after[1]
                 row([lid, *around], [out, *np.tile(-out / len(around), (len(around), 1))], gap - reach)
         columns = 3 * np.array(vertices)[:, None] + np.arange(3)
         ways = coo_matrix(
@@ -184,6 +198,31 @@ class Head:
             moves[eye] = moves[self.sockets & (self.side == self.side[eye][0])].mean(0)
         return moves
 
+    def unfolded(self, moves):
+        """Where a triangle of the skin has turned over, its corners go along with the skin around,
+        seen from the average person: our own head has folds at the corners of its lips."""
+        own = moves - self.average
+        faces = self.triangles[np.isin(self.triangles, self.skin).all(1)]
+        place = np.full(len(self.rest), -1)
+        place[self.skin] = np.arange(len(self.skin))
+
+        def facing(positions):
+            a, b, c = positions[faces].transpose(1, 0, 2)
+            across = np.cross(b - a, c - a)
+            return across / np.linalg.norm(across, axis=1)[:, None]
+
+        before = facing(self.template)
+        patch = np.zeros(len(self.rest), bool)
+        for turn in range(300):
+            turned = (before * facing(self.rest + self.average + own)).sum(1) < 0.2
+            if not turned.any():
+                return self.average + own
+            patch[faces[turned]] = True
+            if turn % 30 == 29:
+                patch[faces[patch[faces].any(1)]] = True
+            own[patch] = (self.around @ own[self.skin])[place[patch]]
+        raise AssertionError(f"{turned.sum()} triangles stay turned over")
+
     def joined(self, moves):
         """How far each joint moves: an eye turns about its own middle."""
         joints = np.zeros((len(self.joints), 3))
@@ -200,8 +239,9 @@ class Picture:
         self.at = np.array([marks["points"][name][:2] for name in names], float)
         self.unsure = np.array([(*marks["points"][name], MARK)[2] for name in names])
         self.names = names
-        self.outline = np.array([*marks.get("outline", []), *marks.get("profile", [])], float).reshape(-1, 2)
-        self.kinds = [kind for kind in ("outline", "profile") for _ in marks.get(kind, [])]
+        self.outline = np.array([place for kind in EDGES for place in marks.get(kind, [])], float).reshape(-1, 2)
+        self.kinds = [kind for kind in EDGES for _ in marks.get(kind, [])]
+        self.ways = np.array([EDGES[kind] for kind in self.kinds], int)
         self.turned = np.radians(marks.get("turned", 0))
         self.head = head
 
@@ -213,16 +253,19 @@ class Picture:
         return self.size / 2 + focal * np.stack([seen[:, 0], -seen[:, 1]], 1) / away[:, None], away
 
     def edges(self, view, positions):
-        """Where the face ends at the height of each place on the outline: on the line between
-        which two vertices, and how far along it."""
+        """Where the face ends at each place on an edge: on the line between which two vertices,
+        and how far along it."""
         seen, _ = self.see(view, positions)
         found = []
-        for kind, (x, y) in zip(self.kinds, self.outline):
+        for kind, way, place in zip(self.kinds, self.ways, self.outline):
             a, b = self.head.edge[kind].T
-            along = (y - seen[a, 1]) / np.where(seen[a, 1] == seen[b, 1], np.inf, seen[b, 1] - seen[a, 1])
-            across = np.sign(x - self.size / 2) * (seen[a, 0] + along * (seen[b, 0] - seen[a, 0]))
+            level, start, end = place[1 - way], seen[a, 1 - way], seen[b, 1 - way]
+            along = (level - start) / np.where(start == end, np.inf, end - start)
+            # An edge below is the lowest there is, one beside the farthest from the middle.
+            out = 1 if way else np.sign(place[0] - self.size / 2)
+            across = out * (seen[a, way] + along * (seen[b, way] - seen[a, way]))
             here = (along >= 0) & (along <= 1)
-            assert here.any(), f"the outline has a place beside no face: {x:.0f}, {y:.0f}"
+            assert here.any(), f"an edge has a place beside no face: {place}"
             most = np.where(here, across, -np.inf).argmax()
             found.append((a[most], b[most], along[most]))
         return np.array(found).reshape(-1, 3)
@@ -234,7 +277,8 @@ class Picture:
         a, b, along = edges[:, 0].astype(int), edges[:, 1].astype(int), edges[:, 2:]
         seen, away = self.see(view, positions[a] * (1 - along) + positions[b] * along)
         # Along an edge a place can be anywhere.
-        return points, (self.outline[: len(edges)] - seen)[:, 0] * 1000 * away / (LENS * self.size)
+        missed = (self.outline - seen)[np.arange(len(edges)), self.ways] if len(edges) else np.zeros(0)
+        return points, missed * 1000 * away / (LENS * self.size)
 
     def sight(self, view, positions, edges):
         """For each direction in which a mark was seen, what of a move of every vertex counts
@@ -246,7 +290,8 @@ class Picture:
         shares = np.r_[np.ones(2 * len(self.ids)), 1 - along, along]
         count = len(self.ids)
         rows = np.r_[np.arange(2 * count), np.tile(2 * count + np.arange(len(edges)), 2)]
-        ways = shares[:, None] * np.where((rows >= count)[:, None] & (rows < 2 * count)[:, None], -up, right)
+        down = np.r_[np.repeat([0, 1], count), self.ways, self.ways]
+        ways = shares[:, None] * np.where(down[:, None], -up, right)
         ways = coo_matrix(
             (ways.ravel(), (np.repeat(rows, 3), (3 * vertices[:, None] + np.arange(3)).ravel())),
             (2 * count + len(edges), positions.size),
@@ -257,7 +302,8 @@ class Picture:
 
 def mix(head, pictures, cost=None):
     """The place of the head in each picture and the shares of the shapes, by turns with where
-    the edges are. Without a cost the head stays as it is."""
+    the edges are. Without a cost it is our head as it is."""
+    base = head.rest if cost is None else head.rest + head.average
     count, views = len(head.shapes), 6 * len(pictures)
     found = np.zeros(views + count)
     found[1:views:6] = [picture.turned for picture in pictures]
@@ -266,12 +312,12 @@ def mix(head, pictures, cost=None):
     edges = [np.zeros((0, 3)) for _ in pictures]
     for turn in range(30):
         used = np.unique(np.concatenate([np.r_[p.ids, e[:, :2].astype(int).ravel()] for p, e in zip(pictures, edges)]))
-        rest, shapes = head.rest[used], head.shapes[:, used]
-        here = np.zeros_like(head.rest)
+        rest, shapes = base[used], head.shapes[:, used]
+        here = np.zeros_like(base)
 
         def misses(x):
             here[used] = rest + np.tensordot(x[views:], shapes, 1)
-            missed = [(cost or 0) * (head.now + x[views:])]
+            missed = [(cost or 0) * x[views:]]
             for picture, view, edge in zip(pictures, x[:views].reshape(-1, 6), edges):
                 points, sides = picture.misses(view, here, edge)
                 missed += [(points / picture.unsure[:, None]).ravel(), sides / EDGE]
@@ -283,7 +329,7 @@ def mix(head, pictures, cost=None):
         found[:free] = least_squares(part, start[:free], x_scale=scale[:free], loss="soft_l1", f_scale=2).x
         if turn > 1 and np.abs((found - start) / scale).max() < 0.1:
             break
-        positions = head.rest + np.tensordot(found[views:], head.shapes, 1)
+        positions = base + np.tensordot(found[views:], head.shapes, 1)
         edges = [p.edges(view, positions) for p, view in zip(pictures, found[:views].reshape(-1, 6))]
     return found[:views].reshape(-1, 6), found[views:]
 
@@ -322,13 +368,14 @@ if __name__ == "__main__":
     before = mix(head, pictures)[0]
     record = {"before": summaries(before, head.rest)}
     views, shares = mix(head, pictures, args.cost)
-    moves = np.tensordot(shares, head.shapes, 1)
+    moves = head.average + np.tensordot(shares, head.shapes, 1)
     mixed = head.rest + moves
     record["mixed"] = summaries(views, mixed)
-    for when, now in (("before", head.now), ("mixed", head.now + shares)):
-        record[f"shares {when}"] = {"largest": round(float(abs(now).max()), 2), "length": round(float(np.linalg.norm(now)), 2)}
+    record["largest share"] = round(float(abs(shares).max()), 2)
     sights = [p.sight(v, mixed, p.edges(v, mixed)) for p, v in zip(pictures, views)]
     moves += head.eased([*sights, head.closed(moves)], args.free)
+    # A lid turns a little with the eye: once more, now without the marks.
+    moves = head.unfolded(moves + head.eased([head.closed(moves)], args.free))
     record["fitted"] = summaries(views, head.rest + moves)
     record["largest move mm"] = round(float(1000 * np.linalg.norm(moves, axis=1).max()), 1)
     record["views"] = np.round(views, 5).tolist()

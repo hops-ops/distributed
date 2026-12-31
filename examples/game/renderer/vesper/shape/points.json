@@ -10,6 +10,8 @@
 	"nose tip": 26035,
 	"left ala": 19820,
 	"right ala": 26476,
+	"left wing": 23391,
+	"right wing": 29986,
 	"lip top": 24018,
 	"subnasale": 26053,
 	"left lip peak": 24041,
@@ -30,5 +32,9 @@
 	"left brow outer": 20682,
 	"right brow outer": 27333,
 	"left ear outer": 21798,
-	"right ear outer": 28441
+	"right ear outer": 28441,
+	"left nostril top": 23431,
+	"right nostril top": 30026,
+	"left nostril inner": 19787,
+	"right nostril inner": 26443
 }
