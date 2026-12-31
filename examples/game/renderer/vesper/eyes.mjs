@@ -366,6 +366,21 @@ function lighten({ position, color }, middle, outward, deep) {
 	}
 }
 
+// The studio has no floor, shirt or lips to throw light up, and makes a black bar of the
+// underside of the nose. Only the holes in it are dark, and these are the darkest there.
+function underNose({ position, color }, { y }) {
+	const near = [];
+	for (let i = 0; i < position.count; i++) {
+		const far = 1000 * Math.hypot(position.getX(i), 2 * (position.getY(i) - y + 0.042));
+		if (far < 34 && position.getZ(i) > 0.1) near.push([i, far]);
+	}
+	const open = Math.max(...near.map(([i]) => color.getW(i)));
+	for (const [i, far] of near) {
+		const lit = color.getW(i) / open;
+		color.setW(i, open * mix(lit, 1, 0.9 * step(0.4, 0.65, lit) * (1 - step(22, 34, far))));
+	}
+}
+
 export function eyes(ctx, name) {
 	const mesh = ctx.group.getObjectByName('Eyes'),
 		face = ctx.group.getObjectByName('Face').geometry,
@@ -385,6 +400,7 @@ export function eyes(ctx, name) {
 	for (let i = 0; i < color.count; i++) tone.setXYZW(i, color.getX(i), color.getY(i), color.getZ(i), color.getX(i));
 	face.setAttribute('color', tone);
 	for (const { middle, outward } of sides) lighten(face.attributes, middle, outward, ctx.options.frame === 'female' ? 0.2 : 0.7);
+	underNose(face.attributes, sides[0].middle);
 	const up = new T.Quaternion().setFromAxisAngle(new T.Vector3(1, 0, 0), -UP);
 	for (const { tracks } of ctx.clips)
 		for (const { name, values } of tracks)

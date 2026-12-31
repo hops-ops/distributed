@@ -119,6 +119,19 @@ var<private> vesper_glow:vec3<f32>;
 // And the share of what fell a quarter of a millimetre away: closer than a texel of that.
 var<private> vesper_soft:vec3<f32>;
 
+// The light on the cheek, for the side of the nose that faces it.
+var<private> vesper_beside:vec3<f32>;
+
+// The fold behind the wing of the nose, which the mesh is too coarse for. It goes down behind
+// the wing and round under it, crisp to the cheek and soft to the wing. In the atlas, mm from
+// the middle of the face and down: there the side of the wing lies flat.
+fn vesper_fold(uv:vec2<f32>)->f32 {
+    let at=800.*vec2(abs(uv.x-.2497),.765-uv.y);
+    let past=length(max(at-vec2(15.,0.),vec2(0.)))-4.9;
+    let line=exp(-.5*vesper_sq(past/select(.45,1.3,past<0.)));
+    return line*smoothstep(10.,19.,at.x)*smoothstep(-13.,-5.,at.y);
+}
+
 fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     let kind=u.custom[7].x;
     let grown=STAGE && kind==5. && u.custom[7].y>=2.;
@@ -157,6 +170,11 @@ fn shade(s:VertexOut,base:vec4<f32>)->vec4<f32>{
     // Its linear .5 is the chosen tone. It replaces the paint skipped below.
     let photo=(kind==1. || kind==3.) && vesper_photographed();
     if photo {color*=2.;}
+    if STAGE && kind==1. {
+        // What light there is in a nostril has been through flesh.
+        color*=mix(vec3(1.6,.78,.62),vec3(1.),smoothstep(.08,.3,s.color.r));
+        color*=mix(vec3(1.),vec3(.52,.38,.34),vesper_fold(s.uv));
+    }
     if kind==1. {
         let uv=s.uv1*vec2(180.,240.);
         let strand=vesper_noise(vec2(abs(uv.x-90.)+.25*uv.y,uv.y*.38)*1.6);

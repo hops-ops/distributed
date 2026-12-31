@@ -429,6 +429,20 @@ so no atlas stretches them. They fade before a pixel is too large for them.
 The loader measures how thick the ears are, and a light behind one shines
 through, red.
 
+A nose needs four things more in the creator:
+
+- The studio's shade is black under a nose, with nothing below to throw light up. `underNose`
+  in [eyes.mjs](eyes.mjs) takes it out of alpha there and leaves it in the holes.
+- A nostril is a hole that lets a little light through flesh. It has no shine of its own, which
+  was grey, and is a dark red.
+- The cheek lights the side of the nose that faces it. That side had a third to a half of the
+  light it has in the portraits. The skin there reads the widest of the three blurs 12 mm further
+  out (`vesper_beside`).
+- The mesh is too coarse for the fold behind the wing. `vesper_fold` draws it in the atlas,
+  because in the chart the side of the wing has hardly any width and the line smears over it.
+
+The tip has fewer pores than the cheeks, not more, and more gloss.
+
 [Hair](fibre.mjs) is made of opaque locks with a masked ribbon on each, and of
 hairs drawn [one by one](strands.mjs): the brows, the lashes and the short beard.
 Such a hair is a ribbon three times as wide as itself, marked by a `u` below

@@ -309,12 +309,7 @@ fn carry_shape(face: &mut Node) -> Result<Arc<BufferGeometry>, String> {
             4 => color.get_component(i, 3).map_err(error)?,
             _ => paint[i].x,
         };
-        let shade = if red == paint[i].x {
-            paint[i]
-        } else {
-            tone * red
-        };
-        put(&mut lit, shade);
+        put(&mut lit, tone * red);
     }
     let mut copy = geometry.clone();
     for (geometry, values) in [(geometry, values), (&mut copy, lit)] {
