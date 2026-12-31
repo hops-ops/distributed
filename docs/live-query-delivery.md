@@ -56,7 +56,8 @@ a read costs and how it fails stays its own all the same:
   in the queue and each executes alone, so a failure ends only the read that
   caused it;
 - a read whose last execution took more than 500ms, alone or shared, executes
-  alone the next time, so a slow read makes others wait at most once.
+  alone the next time, until it is quick again. A read that turns slow holds up
+  those it shares that one statement with.
 
 PostgreSQL's JIT is off for a shared statement. It would compile one whose
 plans are together expensive, which costs more than many cheap plans take.
