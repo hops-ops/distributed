@@ -1100,6 +1100,23 @@ test('a page that is hidden saves at once', async () => {
 	assert.equal(world.stored.length, 1);
 });
 
+test('a row that another answer changed is saved with every query that shows it', async () => {
+	const world = new World();
+	const page = world.open();
+	page.render('all');
+	page.render('open');
+	await world.advance(SAVED);
+	const at = world.profile.now();
+	world.service.write('ada', 'todos', '1');
+	await page.refresh('all');
+	await world.advance(SAVED);
+	await page.close();
+	const next = await reopened(world, ['open']);
+	assert.match(json(next.shown('open').data), /todos\/1@1\.2/);
+	const open = world.stored.find(({ key }) => key.includes('query:open'));
+	assert.ok(open.confirmedAt < at, 'its own answer is the older one');
+});
+
 test('only what changed is written, and only what is missing is read', async () => {
 	const world = new World();
 	const page = world.open();
