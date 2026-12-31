@@ -108,13 +108,21 @@ impl OpenMat {
 
 #[wasm_bindgen]
 impl OpenMat {
-    pub fn reset(&mut self, mode: u8, swap: bool) {
-        self.bout = Bout::new(match mode {
+    pub fn reset(&mut self, mode: u8, swap: bool, armed: bool) {
+        let mode = match mode {
             1 => Mode::Counter,
             2 => Mode::Spar,
             3 => Mode::Versus,
             _ => Mode::Practice,
-        });
+        };
+        self.bout = if armed {
+            Bout::armed(mode)
+        } else {
+            Bout::new(mode)
+        };
+        for fighter in &mut self.fighters {
+            fighter.reset_practice_trail();
+        }
         self.swap = swap;
         self.director = Director::default();
         self.distance = 0.;
@@ -142,6 +150,7 @@ impl OpenMat {
     pub fn status(&self) -> String {
         let b = &self.bout;
         let feedback = b.feedback;
+        let actions = b.players.map(|p| p.action.spec(b.armed));
         let pair = b.exchange;
         let window = pair.and_then(|p| match p.action {
             Action::Clinch => Some((GRIP_OPEN, GRIP_END - 1)),
@@ -155,7 +164,11 @@ impl OpenMat {
             "health":b.players.map(|p|p.health), "gap":b.gap(), "face":b.facing(0),
             "action":b.players.map(|p|format!("{:?}",p.action)),
             "age":b.players.map(|p|p.age),
-            "cue":b.players.map(|p|p.action.contact()),
+            "armed": b.armed,
+            "cue": actions.map(|a| a.contact),
+            "active": actions.map(|a| a.active),
+            "reach": actions.map(|a| a.reach),
+            "maxReach": ([Action::Slash,Action::Cleave,Action::Bash].map(|a|a.spec(true).reach).into_iter().max()),
             "parry":b.players.map(|p|p.parry),
             "slip":b.players.map(|p|p.slip_delay),
             "lead":pair.map(|p|p.lead),
@@ -215,6 +228,9 @@ impl OpenMat {
             self.fighters[i ^ first]
                 .practice(scene, p, clock)
                 .map_err(js)?;
+            self.fighters[i ^ first]
+                .practice_effects(scene, p, reduced)
+                .map_err(js)?;
         }
         if let NodeKind::Mesh(m) = &mut scene.get_mut(self.stage).map_err(js)?.kind {
             Arc::make_mut(&mut m.materials[0])
@@ -241,7 +257,10 @@ impl OpenMat {
             self.bout.players[0].action,
             Action::Shoulder | Action::Hip | Action::Slam
         );
-        let distance = (if lifting || reduced {
+        // Keep the blade in view during the overhead windup and recovery.
+        let distance = (if self.bout.armed {
+            5.8_f64
+        } else if lifting || reduced {
             5.45_f64
         } else {
             4.78_f64
@@ -250,10 +269,11 @@ impl OpenMat {
         self.focus += (middle - self.focus) * ease;
         self.distance += (distance - self.distance) * ease;
         // A fast shot can outrun a damped pan on a narrow screen.
-        let required = (hi - self.focus).max(self.focus - lo) + 0.38;
+        let margin = if self.bout.armed { 0.82 } else { 0.38 };
+        let required = (hi - self.focus).max(self.focus - lo) + margin;
         self.distance = self.distance.max(required / (0.26 * aspect.max(0.15)));
         let yaw = view.clamp(-0.67, 0.67);
-        let center = Vector3::new(self.focus, 0.88, 0.);
+        let center = Vector3::new(self.focus, if self.bout.armed { 1.08 } else { 0.88 }, 0.);
         scene.get_mut(camera).map_err(js)?.position =
             center + Vector3::new(yaw.sin(), 0.135, yaw.cos()) * self.distance;
         scene.look_at(camera, center).map_err(js)?;

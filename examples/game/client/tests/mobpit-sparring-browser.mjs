@@ -3,12 +3,13 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { weaponMoves } from '../src/mobpit/sparring/weapons.ts';
 import { moves } from '../src/mobpit/sparring/moves.ts';
 import { webGpuArgs } from './helpers/webgpu-launch.mjs';
 
 // The local mat needs neither a room nor a prediction guest. Serve the real
 // page with its compiled renderer and allow the bank next to that renderer.
-test('Open Mat plays both roles through the rules, including counter windows and recovery', { timeout: 150_000 }, async t => {
+async function openMat(t, query) {
 	const root = fileURLToPath(new URL('../', import.meta.url));
 	const server = await createServer({
 		root, configFile: false, logLevel: 'warn',
@@ -33,11 +34,16 @@ test('Open Mat plays both roles through the rules, including counter windows and
 		if (/Invalid CommandBuffer|does not match the size of the other attachments/.test(m.text())) errors.push(m.text());
 	});
 	page.on('websocket', ws => { if (new URL(ws.url()).pathname.startsWith('/zones/')) errors.push(ws.url()); });
-	await page.goto(server.resolvedUrls.local[0] + 'mobpit/sparring/?move=shoulder&swap=1&tick=67');
+	await page.goto(server.resolvedUrls.local[0] + 'mobpit/sparring/?' + query);
 	const stage = page.locator('#stage');
 	const time = page.locator('#timeline');
 	await page.waitForFunction(() => document.querySelector('#overlay').hidden || document.querySelector('#heading').textContent.startsWith('Unable'));
 	assert.ok(await page.locator('#overlay').isHidden(), await page.locator('#detail').textContent());
+	return { page, stage, time, errors };
+}
+
+test('Open Mat plays both roles through the rules, including counter windows and recovery', { timeout: 150_000 }, async t => {
+	const { page, stage, time, errors } = await openMat(t, 'move=shoulder&swap=1&tick=67');
 	assert.equal(await page.locator('#tag').textContent(), 'Shoulder throw');
 	assert.equal(await page.locator('#p1 h2').textContent(), 'Lyra');
 	assert.equal(await page.locator('#pause').getAttribute('aria-label'), 'Resume');
@@ -119,5 +125,53 @@ test('Open Mat plays both roles through the rules, including counter windows and
 		const hp = Number(await page.locator('#p1 output').textContent());
 		assert.ok(mode === 1 ? hp === 100 : hp < 100, 'Only a scoring bout lowers health');
 	}
+	assert.deepEqual(errors, []);
+});
+
+test('Sword and shield resolves each drill and returns to unarmed play', { timeout: 150_000 }, async t => {
+	const { page, stage, time, errors } = await openMat(t, 'kit=sword&move=sword-parry&tick=16');
+	assert.equal(await stage.getAttribute('data-kit'), 'sword');
+	assert.equal(await page.locator('#beat:visible').textContent(), 'Parried');
+	const contacts = {
+		slash: [[10, 'Slash']], cleave: [[16, 'Cleave']], 'shield-bash': [[19, 'Shield bash']],
+		'shield-block': [[34, 'Blocked']], 'sword-parry': [[16, 'Parried'], [28, 'Slash']]
+	};
+	assert.deepEqual(weaponMoves.map(m => m.id), Object.keys(contacts));
+	for (const move of weaponMoves) {
+		await page.locator('#moves').getByText(move.name, { exact: true }).click();
+		for (const [tick, outcome] of contacts[move.id]) {
+			await time.fill(String(tick));
+			assert.equal(await page.locator('#beat:visible').textContent(), outcome, move.id);
+			await page.locator('#swap').click();
+			assert.equal(await time.inputValue(), String(tick));
+			assert.equal(await page.locator('#beat:visible').textContent(), outcome, move.id);
+		}
+		await time.fill(String(move.duration));
+		assert.equal(await stage.getAttribute('data-action'), 'Ready');
+		assert.equal(await stage.getAttribute('data-partner'), 'Ready');
+	}
+
+	// Holding a shield past the parry window blocks the sword. A bash
+	// breaks the same guard. Neither player can enter the clinch here.
+	await page.locator('[data-mode="3"]').click();
+	await page.keyboard.down('ShiftRight');
+	await page.waitForFunction(() => document.querySelector('#stage').dataset.partner === 'Cover');
+	await page.keyboard.press('j');
+	await page.waitForFunction(() => document.querySelector('#beat').textContent === 'Blocked');
+	assert.equal(await page.locator('#p2 output').textContent(), '100');
+	await page.waitForFunction(() => document.querySelector('#stage').dataset.action === 'Ready');
+	await page.keyboard.press('l');
+	await page.waitForFunction(() => document.querySelector('#p2 output').textContent === '92');
+	await page.keyboard.up('ShiftRight');
+	await page.locator('[data-mode="0"]').click();
+	await page.setViewportSize({ width: 393, height: 852 });
+	await page.locator('[data-key="32"]').tap();
+	await page.waitForFunction(() => document.querySelector('#stage').dataset.action === 'Cleave');
+	assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 393);
+	await page.locator('[data-kit="unarmed"]').tap();
+	assert.equal(await stage.getAttribute('data-kit'), 'unarmed');
+	assert.equal(await page.locator('#moves button').count(), moves.length);
+	await page.locator('[data-key="64"]').tap();
+	await page.waitForFunction(() => document.querySelector('#stage').dataset.action === 'Clinch');
 	assert.deepEqual(errors, []);
 });

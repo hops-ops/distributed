@@ -4,7 +4,7 @@ export interface Mat {
 	readonly hz: number;
 	step(player: number, partner: number): void;
 	status(): string;
-	reset(mode: number, swap: boolean): void;
+	reset(mode: number, swap: boolean, armed?: boolean): void;
 	draw(alpha: number, elapsedMs: number, reduced: boolean, yaw: number): void;
 	free(): void;
 }

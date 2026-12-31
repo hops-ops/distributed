@@ -361,3 +361,72 @@ fn striking_hands_use_the_unarmed_fist_and_release_into_grappling() {
     let weapon = Hand::new(1.).finger("right_hand_middle_2", Q::IDENTITY, hilt, fist);
     assert!(weapon.angle_between(hilt) < 1e-6);
 }
+
+#[test]
+fn armed_actions_equip_both_casts_and_fit_contact_surfaces() {
+    use game_sim::mobpit::sparring::Equipment;
+    let bank =
+        Bank::parse(include_bytes!("../../vesper/motion/sparring/poses.bin").to_vec()).unwrap();
+    let k = player("kael");
+    let l = player("lyra");
+    for swap in [false, true] {
+        let mut rigs = [rig("kael", &k), rig("lyra", &l)];
+        if swap {
+            rigs.swap(0, 1);
+        }
+        for leader in [0, 1] {
+            for (action, key) in [
+                (Action::Slash, LIGHT),
+                (Action::Cleave, HEAVY),
+                (Action::Bash, GRAB),
+            ] {
+                for block in [false, true] {
+                    let mut director = Director::default();
+                    let mut bout = Bout::armed(Mode::Versus);
+                    let cue = action.spec(true).contact.unwrap();
+                    let mut contacts = 0;
+                    for tick in 0..40 {
+                        let mut inputs = [0; 2];
+                        if tick == 0 {
+                            inputs[leader] = key;
+                        }
+                        if block && tick > 1 {
+                            inputs[1 - leader] = GUARD;
+                        }
+                        director.step(&bank, &mut bout, &rigs, inputs);
+                        let poses = director.sample(&bank, &bout, &rigs, 0.);
+                        for pose in poses {
+                            assert_eq!(pose.equipment, Equipment::SwordShield);
+                            assert!(pose.frame.q.iter().all(|q| q.is_normalized()));
+                            assert!(pose.soles.iter().all(|v| v.y >= -0.002));
+                        }
+                        if bout.players[leader].action == action && bout.players[leader].age == cue
+                        {
+                            contacts += 1;
+                            let (attack, victim) = (&rigs[leader], &rigs[1 - leader]);
+                            let sign = f64::from(bout.facing(leader));
+                            let target = if bout.players[1 - leader].action == Action::Cover {
+                                armed::shield(victim, &poses[1 - leader])
+                            } else {
+                                victim.torso(&poses[1 - leader]).0
+                                    + V::new(0., -0.13, -0.098 * sign)
+                            } - V::Z * 0.018 * sign;
+                            let error = if action == Action::Bash {
+                                armed::shield(attack, &poses[leader]).distance(target)
+                            } else {
+                                let arm = attack.arm(&poses[leader], 0);
+                                let (_, edge, hilt) = armed::blade(attack);
+                                let start = arm.hand + arm.wrist * hilt;
+                                let line = arm.wrist * edge;
+                                let along = ((target - start).dot(line)).clamp(0.12, 0.913);
+                                (start + line * along).distance(target)
+                            };
+                            assert!(error < 0.15,"{action:?} swap={swap} lead={leader} blocked={block} contact error={error}");
+                        }
+                    }
+                    assert_eq!(contacts, 1, "{action:?} did not reach its contact cue");
+                }
+            }
+        }
+    }
+}

@@ -1,6 +1,7 @@
 //! One stage coordinate system for both performers. +Z points to screen right
 //! in the model space beneath the Vesper mount. The author of a throw can
 //! cross the receiver without a 180-degree flip halfway through the clip.
+mod armed;
 mod bank;
 mod contact;
 mod support;
@@ -17,7 +18,7 @@ pub use bank::Bank;
 use bank::Take;
 #[cfg(target_arch = "wasm32")]
 use distributed_game_three::three_rs_wasm::math::{Quaternion as Q, Vector3 as V};
-use game_sim::mobpit::sparring::{Action, Bout, Exchange, Fighter, GRIP_OPEN};
+use game_sim::mobpit::sparring::{Action, Bout, Equipment, Exchange, Fighter, GRIP_OPEN};
 #[cfg(not(target_arch = "wasm32"))]
 use glam::{DQuat as Q, DVec3 as V};
 use std::f64::consts::PI;
@@ -35,6 +36,9 @@ pub struct Pose {
     pub frame: Frame,
     pub hands: [Hand; 2],
     pub strain: f64,
+    pub equipment: Equipment,
+    pub sweep: Option<(f64, bool)>,
+    pub shield_impact: Option<(f64, bool)>,
     pub soles: [V; 2],
 }
 
@@ -44,6 +48,9 @@ impl Pose {
             frame,
             hands: [Hand::new(curl); 2],
             strain: 0.,
+            equipment: Equipment::None,
+            sweep: None,
+            shield_impact: None,
             soles: [V::ZERO; 2],
         }
     }
@@ -100,7 +107,9 @@ impl Director {
             let p = bout.players[i];
             let age = f64::from(p.age) + alpha;
             let facing = f64::from(bout.facing(i));
-            let mut pose = if let Some(pair) = bout.exchange {
+            let mut pose = if bout.armed {
+                armed::standing(bout, &rigs[i], i, age, self.moving[i])
+            } else if let Some(pair) = bout.exchange {
                 paired(bank, pair, i, age)
             } else if p.action == Action::Rise {
                 rise(bank, self.previous, i, &p, facing, age)
@@ -148,7 +157,11 @@ impl Director {
                 );
             }
         }
-        contact::meet(&mut cast, rigs, bout, alpha);
+        if bout.armed {
+            armed::meet(&mut cast, rigs, bout, alpha);
+        } else {
+            contact::meet(&mut cast, rigs, bout, alpha);
+        }
         for (i, (pose, rig)) in cast.iter_mut().zip(rigs).enumerate() {
             let p = bout.players[i];
             let t = f64::from(p.age) + alpha;
@@ -161,7 +174,10 @@ impl Director {
                 | Action::Jab
                 | Action::Cross
                 | Action::Hook
-                | Action::Uppercut => 1. - self.moving[i],
+                | Action::Uppercut
+                | Action::Slash
+                | Action::Cleave
+                | Action::Bash => 1. - self.moving[i],
                 Action::Rise => smooth((t - 26.) / 8.),
                 Action::Reach | Action::Lift | Action::Shoot => 1. - smooth(t / 5.),
                 _ => 0.,

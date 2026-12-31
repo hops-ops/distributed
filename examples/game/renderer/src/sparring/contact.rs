@@ -3,19 +3,19 @@
 use super::{Action, Body, Bout, Exchange, Pose, Q, V};
 use crate::locomotion::{bend, smooth};
 
-struct Arm {
-    socket: V,
-    parent: Q,
-    arm: Q,
-    fore: Q,
-    wrist: Q,
-    elbow: V,
-    hand: V,
-    grip: V,
+pub(super) struct Arm {
+    pub(super) socket: V,
+    pub(super) parent: Q,
+    pub(super) arm: Q,
+    pub(super) fore: Q,
+    pub(super) wrist: Q,
+    pub(super) elbow: V,
+    pub(super) hand: V,
+    pub(super) grip: V,
 }
 
 impl Body<'_> {
-    fn torso(&self, pose: &Pose) -> (V, Q) {
+    pub(super) fn torso(&self, pose: &Pose) -> (V, Q) {
         let mut origin = self.rest + pose.frame.hips;
         let mut q = pose.frame.q[0];
         for (i, bone) in self.arms.chain[0][..3].iter().enumerate() {
@@ -34,7 +34,7 @@ impl Body<'_> {
         chest + q * self.neck + q * pose.frame.q[4] * self.head
     }
 
-    fn arm(&self, pose: &Pose, side: usize) -> Arm {
+    pub(super) fn arm(&self, pose: &Pose, side: usize) -> Arm {
         let (chest, turn) = self.torso(pose);
         let base = 6 + 4 * side;
         let q = &pose.frame.q;

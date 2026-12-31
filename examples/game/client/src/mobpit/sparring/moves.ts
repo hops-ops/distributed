@@ -63,8 +63,11 @@ export const labels: Record<string, string> = {
 	Cover: 'Guard', Slip: 'Dodge', Hit: 'Hit', Stagger: 'Stagger', Reach: 'Grab',
 	Shoot: 'Double-leg', Lift: 'Push kick', Clinch: 'Clinch', Knee: 'Clinch knee',
 	Shoulder: 'Shoulder throw', Reap: 'Outer reap', Double: 'Double-leg', Sprawl: 'Sprawl', Control: 'Top control',
-	Bridge: 'Bridge escape', Slam: 'Body slam', Kick: 'Push kick', Break: 'Break', Rise: 'Recovery'
+	Bridge: 'Bridge escape', Slam: 'Body slam', Kick: 'Push kick', Break: 'Break', Rise: 'Recovery',
+	Slash: 'Slash', Cleave: 'Cleave', Bash: 'Shield bash'
 };
+
+export const PARRY_TICKS = 5;
 
 export interface Status {
 	tick: number;
@@ -75,6 +78,11 @@ export interface Status {
 	action: string[];
 	age: number[];
 	cue: (number | null)[];
+	/** The shared action definitions supply these for weapon timing and range. */
+	armed: boolean;
+	active: ([number, number] | null)[];
+	reach: number[];
+	maxReach: number;
 	parry: number[];
 	slip: number[];
 	lead: number | null;
@@ -113,7 +121,7 @@ export function cue(s: Status, mode: number): [string, string, number?] {
 	const incoming = s.cue[1], till = incoming === null ? null : incoming - s.age[1];
 	if (!local && till !== null && till >= 0) {
 		const sprawl = s.action[1] === 'Shoot';
-		return [labels[s.action[1]], till < 5 ? 'Tap Shift now' : sprawl ? 'Prepare to sprawl' : 'Prepare to parry', (till + 1) / ((incoming ?? 0) + 1)];
+		return [labels[s.action[1]], till < PARRY_TICKS ? 'Tap Shift now' : sprawl ? 'Prepare to sprawl' : 'Prepare to parry', (till + 1) / ((incoming ?? 0) + 1)];
 	}
 	if (s.action[0] === 'Rise') return ['Recovery', 'Back to your feet'];
 	if (s.parry[0] > 0) return ['Guard', 'Parry ready'];

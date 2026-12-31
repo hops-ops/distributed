@@ -311,3 +311,143 @@ fn mixed_commands_keep_the_exchange_atomic_and_bound_the_mat() {
         }
     }
 }
+
+#[test]
+fn equipped_actions_use_shared_specs_and_score_at_most_once() {
+    for lead in 0..2 {
+        for (input, action, animation, damage) in [
+            (LIGHT, Action::Slash, Animation::SwordSlash, 12),
+            (HEAVY, Action::Cleave, Animation::SwordCleave, 20),
+            (GRAB, Action::Bash, Animation::ShieldBash, 8),
+        ] {
+            let mut b = Bout::armed(Mode::Versus);
+            let spec = action.spec(true);
+            assert_eq!(spec.animation, animation);
+            assert_eq!(spec.equipment, Equipment::SwordShield);
+            assert_eq!(spec.hands, [HandPose::Grip; 2]);
+            assert_eq!(spec.damage, damage);
+            assert_eq!(spec.active, spec.contact.map(|cue| [cue, cue + 2]));
+            let mut input_pair = [0; 2];
+            input_pair[lead] = input;
+            b.step(input_pair);
+            assert_eq!(b.players[lead].action, action);
+            let [first, last] = spec.active.unwrap();
+            wait(&mut b, first - 1);
+            assert_eq!(b.feedback.kind, ResultKind::None);
+            assert_eq!(b.players[1 - lead].health, 100);
+            wait(&mut b, 1);
+            assert_eq!(b.feedback.kind, ResultKind::Landed);
+            assert_eq!(b.feedback.action, action);
+            assert_eq!(b.players[1 - lead].health, 100 - damage);
+            wait(&mut b, spec.duration - first + 25);
+            assert_eq!(b.feedback.serial, 1);
+            assert_eq!(b.players[1 - lead].health, 100 - damage);
+            assert!(last < spec.duration);
+            assert!(b.exchange.is_none());
+        }
+    }
+}
+
+#[test]
+fn held_shields_protect_and_timed_parries_open_a_counter() {
+    for (key, action) in [
+        (LIGHT, Action::Slash),
+        (HEAVY, Action::Cleave),
+        (GRAB, Action::Bash),
+    ] {
+        let cue = action.contact().unwrap();
+        let mut held = Bout::armed(Mode::Versus);
+        for tick in 0..=cue {
+            held.step([if tick == 0 { key } else { 0 }, GUARD]);
+        }
+        if action == Action::Bash {
+            assert_eq!(held.feedback.kind, ResultKind::Landed);
+            assert_eq!(held.players[1].health, 100 - action.spec(true).damage);
+            assert_eq!(held.players[1].action, Action::Stagger);
+        } else {
+            assert_eq!(held.feedback.kind, ResultKind::Blocked);
+            assert_eq!(held.feedback.points, 0);
+            assert_eq!(held.players[1].health, 100);
+        }
+
+        let mut timed = Bout::armed(Mode::Versus);
+        for tick in 0..=cue {
+            timed.step([
+                if tick == 0 { key } else { 0 },
+                if tick == cue - 2 { GUARD } else { 0 },
+            ]);
+        }
+        assert_eq!(timed.players[1].health, 100);
+        assert_eq!(timed.feedback.kind, ResultKind::Parried);
+        assert_eq!(timed.players[0].action, Action::Stagger);
+        // Let the parry window expire before throwing the riposte.
+        wait(&mut timed, 4);
+        timed.step([0, LIGHT]);
+        wait(&mut timed, Action::Slash.contact().unwrap());
+        assert_eq!(timed.feedback.kind, ResultKind::Landed);
+        assert_eq!(timed.feedback.who, 1);
+        assert_eq!(timed.players[0].health, 88);
+    }
+}
+
+#[test]
+fn weapons_connect_late_in_the_window_and_miss_at_its_end() {
+    let mut start = Bout::armed(Mode::Versus);
+    let spec = Action::Slash.spec(true);
+    let [first, last] = spec.active.unwrap();
+    // After the attack's lunge there are still 100 mm to cover.
+    start.players[0].x = -950;
+    start.players[1].x = 890;
+    start.step([LIGHT, 0]);
+    wait(&mut start, first - 1);
+    start.step([0; 2]);
+    assert_eq!(start.players[0].age, first);
+    assert_eq!(start.feedback.kind, ResultKind::None);
+    let mut missed = start.clone();
+    wait(&mut missed, last - first);
+    assert_eq!(missed.feedback.kind, ResultKind::Missed);
+    assert_eq!(missed.feedback.serial, 1);
+
+    start.step([0, LEFT]);
+    assert_eq!(start.feedback.kind, ResultKind::None);
+    start.step([0, LEFT]);
+    assert_eq!(start.players[0].age, last);
+    assert_eq!(start.feedback.kind, ResultKind::Landed);
+    assert_eq!(start.players[1].health, 88);
+    wait(&mut start, 20);
+    assert_eq!(start.feedback.serial, 1);
+}
+
+#[test]
+fn equipped_practice_keeps_health_and_cpu_can_finish_a_round() {
+    for mode in [Mode::Practice, Mode::Counter, Mode::Spar] {
+        let mut b = Bout::armed(mode);
+        for _ in 0..2200 {
+            b.step([if mode == Mode::Practice { LIGHT } else { 0 }, 0]);
+            assert!(b.exchange.is_none());
+        }
+        assert_eq!(b.winner, (mode == Mode::Spar).then_some(1));
+        if mode != Mode::Spar {
+            assert_eq!(b.players.map(|p| p.health), [100, 100]);
+        }
+        assert_ne!(b.feedback.serial, 0);
+    }
+}
+
+#[test]
+fn a_single_weapon_cue_can_win_or_evade_a_trade() {
+    let mut trade = Bout::armed(Mode::Versus);
+    trade.step([LIGHT; 2]);
+    wait(&mut trade, Action::Slash.contact().unwrap() + 3);
+    assert_eq!(trade.feedback.serial, 1);
+    assert_eq!(trade.players.map(|p| p.health), [100, 88]);
+
+    let mut slip = Bout::armed(Mode::Versus);
+    slip.step([LIGHT, 0]);
+    wait(&mut slip, Action::Slash.contact().unwrap() - 1);
+    slip.step([0, EVADE]);
+    wait(&mut slip, 5);
+    assert_eq!(slip.feedback.kind, ResultKind::Evaded);
+    assert_eq!(slip.players[1].health, 100);
+    assert_eq!(slip.feedback.serial, 1);
+}

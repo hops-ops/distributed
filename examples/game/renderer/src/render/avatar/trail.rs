@@ -217,6 +217,18 @@ impl Trail {
                 direction: yaw * direction,
             });
         }
+        self.ribbon(scene, age, width, origin, yaw, melee.cut())
+    }
+
+    fn ribbon(
+        &mut self,
+        scene: &mut Scene,
+        age: f64,
+        width: f64,
+        origin: Vector3,
+        yaw: Quaternion,
+        cut: u8,
+    ) -> Result<(), String> {
         if self.samples.len() < 2 {
             if let Some(mesh) = self.mesh {
                 scene.get_mut(mesh).map_err(error)?.visible = false;
@@ -229,7 +241,7 @@ impl Trail {
         let mut indices = Vec::with_capacity((count - 1) * 18);
         for (i, sample) in self.samples.iter().enumerate() {
             let fade = (1. - (age - sample.age) / 0.085).powi(2);
-            let tint = match melee.cut() {
+            let tint = match cut {
                 3 => [1., 0.57, 0.15],
                 2 => [0.67, 0.52, 1.],
                 _ => [0.34, 0.88, 1.],
@@ -364,4 +376,60 @@ fn draw(
         *mesh_id = Some(id);
     }
     Ok(())
+}
+
+// The mat already places both models in one fixed frame. A replay seek
+// starts a new ribbon. Impact sparks come only from resolved guard events.
+impl super::Avatar {
+    pub(in crate::render) fn reset_practice_trail(&mut self) {
+        self.trail.samples.clear();
+    }
+
+    pub(in crate::render) fn practice_effects(
+        &mut self,
+        scene: &mut Scene,
+        pose: &crate::sparring::Pose,
+        reduced: bool,
+    ) -> Result<(), String> {
+        let trail = &mut self.trail;
+        if let Some((elapsed, parry)) = pose
+            .shield_impact
+            .filter(|(t, _)| !reduced && (0.0..0.225).contains(t))
+        {
+            let (joint, at) = trail.shield;
+            let (center, _) = trail.transform(scene, joint, at, Vector3::Z)?;
+            trail.impact(scene, center, elapsed, parry)?;
+        } else if let Some(mesh) = trail.sparks {
+            scene.get_mut(mesh).map_err(error)?.visible = false;
+        }
+        let Some((age, cleave)) = pose
+            .sweep
+            .filter(|(t, _)| !reduced && (-0.135..0.14).contains(t))
+        else {
+            trail.samples.clear();
+            if let Some(mesh) = trail.mesh {
+                scene.get_mut(mesh).map_err(error)?.visible = false;
+            }
+            return Ok(());
+        };
+        // Standard Vesper sword. Direction is sampled after the hand solve.
+        let point = trail.grip + trail.direction * 0.913;
+        let (tip, direction) = trail.transform(scene, trail.hand, point, trail.direction)?;
+        trail
+            .samples
+            .retain(|s| s.age < age && age - s.age <= 0.085);
+        trail.samples.push_back(Edge {
+            age,
+            tip,
+            direction,
+        });
+        trail.ribbon(
+            scene,
+            age,
+            0.43,
+            Vector3::ZERO,
+            Quaternion::IDENTITY,
+            if cleave { 3 } else { 1 },
+        )
+    }
 }

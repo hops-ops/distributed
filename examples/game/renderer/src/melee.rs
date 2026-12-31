@@ -446,6 +446,98 @@ impl Rig {
         pose
     }
 
+    /// Armed actions in Open Mat share the same weapon and shield basis
+    /// as room melee. Sample the windup, contact and follow-through from the
+    /// supplied action clock, independent of renderer framerate.
+    pub(crate) fn mat_frame(
+        &self,
+        animation: game_sim::mobpit::sparring::Animation,
+        age: f64,
+        cue: f64,
+        duration: f64,
+        walk: Option<Frame>,
+        recoil: f64,
+    ) -> Frame {
+        use crate::motion_bank::Clip;
+        use game_sim::mobpit::sparring::Animation::*;
+        let armed = Self {
+            sword: true,
+            shield: true,
+            ..*self
+        };
+        let ready = Key {
+            cover: 0.68,
+            turn: [-15., -24., 8., 2.],
+            edge: [-0.16, 1., 0.56],
+            ..READY
+        };
+        let mut upper = armed.pose(ready);
+        let mut frame = Clip::Guard.sample(age * 0.006);
+        match animation {
+            SwordSlash | SwordCleave => {
+                let (wind, hit, follow) = if animation == SwordSlash {
+                    (WIDE, CROSS, HIGH_LEFT)
+                } else {
+                    (CROWN, CHOP, FINISH)
+                };
+                let attack = age <= cue;
+                let mut stroke = if attack {
+                    let mut windup = armed.pose(wind);
+                    windup.blend(armed.pose(hit), smooth((age - cue * 0.5) / (cue * 0.5)));
+                    windup
+                } else {
+                    let mut release = armed.pose(hit);
+                    release.blend(armed.pose(follow), smooth((age - cue) / 3.5));
+                    release
+                };
+                let weight = smooth(age / (cue * 0.46))
+                    * smooth((duration - age) / (duration - cue - 3.).max(1.));
+                // Keep the shield between the body and the other fighter
+                // while the weapon arm cuts.
+                for index in 10..14 {
+                    stroke.q[index] = stroke.q[index].slerp(upper.q[index], 0.6);
+                }
+                upper.blend(stroke, weight);
+                let capture = if attack {
+                    Clip::Strike.sample(age / cue)
+                } else {
+                    Clip::Recover.sample((age - cue) / (duration - cue))
+                };
+                frame.blend(&capture, 0.3 * weight);
+            }
+            ShieldCover | ShieldBash => {
+                let mut shield = armed.guard(&Melee::default());
+                if animation == ShieldBash {
+                    let attack = smooth(age / cue) * smooth((duration - age) / (duration - cue));
+                    shield.hips.z += 0.11 * attack;
+                    shield.q[1] = Q::from_rotation_x(0.15 * attack) * shield.q[1];
+                    upper.blend(shield, attack.max(0.45));
+                } else {
+                    upper = shield;
+                    upper.hips.z -= 0.065 * recoil;
+                    upper.q[2] *= Q::from_rotation_x(-0.22 * recoil);
+                }
+            }
+            ArmedReaction => {
+                let fade =
+                    recoil.max((std::f64::consts::PI * (age / duration.max(1.)).min(1.)).sin());
+                upper.hips.y -= 0.07 * fade;
+                upper.hips.z -= 0.07 * fade;
+                upper.q[2] *= Q::from_rotation_x(-0.26 * fade);
+            }
+            _ => {}
+        }
+        frame.q[..14].copy_from_slice(&upper.q);
+        frame.hips = upper.hips;
+        if let Some(gait) = walk {
+            // Locomotion stays compatible with the pose layer's upper body.
+            for i in 14..22 {
+                frame.q[i] = gait.q[i];
+            }
+        }
+        frame
+    }
+
     pub fn apply(&self, melee: &Melee, motion: &Motion, body: &mut Frame) -> Footwork {
         let ready = melee.stance;
         let mut feet = Footwork::default();

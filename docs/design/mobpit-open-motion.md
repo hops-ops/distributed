@@ -99,11 +99,33 @@ support points, including double-legs at both edges of the mat. They
 cannot rule out mesh intersections or drift in every frame, outfit and
 viewing angle.
 
+## Sword and shield in Open Mat
+
+[Action specifications](../../examples/game/server/sim/src/mobpit/sparring/specs.rs)
+give each action its timing, movement, reach and effect. Equipped actions also
+select the animation, equipment, hand poses and IK targets. Existing unarmed
+poses still use their own selection logic. Both kits use the same 60 Hz bout.
+The [five armed drills](../../examples/game/client/src/mobpit/sparring/weapons.ts)
+drive it with player inputs, including a parry followed by a return slash.
+
+| Attack | Reach | Damage | Against held guard |
+| --- | ---: | ---: | --- |
+| Slash | 1.65 m | 12 | Blocked |
+| Cleave | 1.75 m | 20 | Blocked |
+| Shield bash | 1.08 m | 8 | Breaks guard |
+
+Each attack has three active ticks. The first eligible contact resolves once.
+The first five ticks of guard can parry. Holding through a later cut prevents
+damage. The simulation measures fighter separation, not blade or mesh collisions.
+The [pose solver](../../examples/game/renderer/src/sparring/armed.rs) fits the
+weapon to the partner or shield and plays the reaction. Equipment comes from
+Vesper. This is local practice and does not change room combat.
+
 ## Preview equipment
 
 The [prop module](../../examples/game/renderer/vesper/motion/preview-props.mjs)
 creates original geometry for the offline Open Motion viewer. It runs only
-in the preview. Open Mat keeps its unarmed rules and the motion banks retain
+in the preview. Open Mat renders its own equipment. The motion banks retain
 their original samples.
 
 Use **With props** in the source list. Toggle **Props** at a paused frame

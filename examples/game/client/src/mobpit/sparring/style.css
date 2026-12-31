@@ -46,7 +46,12 @@ nav button[aria-pressed=true],nav button[aria-pressed=true]:hover{color:var(--in
 main{display:grid;grid-template-columns:minmax(0,1fr) clamp(272px,23.8vw,356px);gap:16px}
 #ring,aside{background:#151e1f;border:1px solid #293637;border-radius:12px;overflow:hidden}
 #ring{display:flex;flex-direction:column;min-width:0}
-#stage{flex:auto;position:relative;min-height:clamp(410px,calc(100svh - 282px),950px);overflow:hidden;isolation:isolate}
+#equipment{display:flex;align-items:center;gap:13px;min-height:46px;padding:6px 15px;border-bottom:1px solid var(--line);background:#192323}
+.kit-label{font:700 11px var(--mono);text-transform:uppercase;color:var(--muted);letter-spacing:.12em}
+#kits{display:flex;gap:3px;background:#101819;border:1px solid #334040;border-radius:6px;padding:2px}
+#kits button{transition:none;padding:5px 13px;border-radius:4px;font-size:12px;font-weight:650;color:var(--muted);white-space:nowrap}
+#kits button[aria-pressed=true]{color:var(--ink);background:var(--signal)}
+#stage{flex:auto;position:relative;min-height:clamp(410px,calc(100svh - 328px),950px);overflow:hidden;isolation:isolate}
 canvas{position:absolute;width:100%;height:100%;display:block;touch-action:none;cursor:grab;outline:none}
 canvas:active{cursor:grabbing}
 #stage:after{content:"";position:absolute;inset:0;background:linear-gradient(#091515cc,transparent 23%,transparent 74%,#071415b0 100%);pointer-events:none}
@@ -195,6 +200,10 @@ td,th{border-bottom:1px solid var(--line);padding:6px 4px}
 	#message{bottom:3%}
 	footer{font-size:10px;gap:3px;flex-wrap:wrap}
 	dialog table{font-size:12px}
+	#equipment{padding:6px 10px}
+	#kits{flex:1}
+	#kits button{flex:1}
+	.armed #pad .directions{grid-column:1/-1}
 }
 @media (max-height:540px) and (orientation:landscape){
 	header{min-height:56px;padding:5px 0}

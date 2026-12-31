@@ -1,6 +1,7 @@
 import { mount, type Mat } from './assets.ts';
 import { Inputs } from './controls.ts';
 import { cue, labels, moves, sample, type Status, type Technique } from './moves.ts';
+import { weaponCue, weaponMoves } from './weapons.ts';
 
 const find = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const button = (selector: string) => find<HTMLButtonElement>(selector);
@@ -8,6 +9,7 @@ const canvas = find<HTMLCanvasElement>('canvas');
 const dialog = find<HTMLDialogElement>('dialog');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const modes = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-mode]'));
+const kits = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-kit]'));
 const cards = new Map<Technique, HTMLButtonElement>();
 const overlay = find('#overlay');
 const resume = button('#continue');
@@ -20,6 +22,7 @@ const bar = find('#meter');
 const timeline = find<HTMLInputElement>('#timeline');
 const beat = find('#beat');
 let mat: Mat, state: Status, demo: Technique | undefined;
+let armed = false;
 let mode = 0, swap = false, paused = false, slow = false, loaded = false;
 let last = 0, phase = 0, yaw = 0.14, refresh = true, demoTick = 0;
 const inputs = new Inputs(() => {
@@ -55,7 +58,7 @@ function reset(next?: Technique) {
 	demoTick = 0;
 	phase = 0;
 	refresh = true;
-	mat.reset(demo ? 3 : mode, swap);
+	mat.reset(demo ? 3 : mode, swap, armed);
 	state = JSON.parse(mat.status());
 	pause(false);
 	for (const [i, el] of modes.entries()) el.setAttribute('aria-pressed', String(mode === i));
@@ -78,7 +81,7 @@ function reset(next?: Technique) {
 	if (!demo && mode > 0) {
 		pause(true);
 		setOverlay(['', 'Read the attack', 'Spar with ' + names[Number(!swap)], 'Two players'][mode],
-			['', 'Tap guard just before contact. Break a grip with grab.', 'First to empty the other health bar wins.', 'Player 1 uses WASD and JKL. Player 2 uses arrows and 123.'][mode], 'Begin');
+			['', armed ? 'Tap guard just before a blow lands. Bash breaks a held shield.' : 'Tap guard just before contact. Break a grip with grab.', 'First to empty the other health bar wins.', 'Player 1 uses WASD and JKL. Player 2 uses arrows and 123.'][mode], 'Begin');
 	}
 	sync();
 }
@@ -95,7 +98,7 @@ function sync() {
 	}
 	const [tag, prompt, amount] = demo
 		? [demo.name, demo.tip, undefined] as const
-		: cue(state, mode);
+		: armed ? weaponCue(state, mode) : cue(state, mode);
 	label('#tag', tag);
 	label('#prompt', prompt);
 	bar.hidden = amount === undefined;
@@ -103,17 +106,18 @@ function sync() {
 	const hit = state.event;
 	beat.hidden = hit.serial === 0 || state.tick - hit.tick > 19;
 	if (!beat.hidden) {
-		const caption = hit.kind === 'Landed' ? labels[hit.action] : hit.kind;
+		const caption = hit.kind === 'Landed' ? (labels[hit.action] ?? hit.action) : hit.kind;
 		label('#beat', caption + (hit.points && !demo && mode >= 2 ? '  +' + hit.points : ''));
 		beat.dataset.who = String(hit.who);
 	}
 	const grip = state.lead === 0 && state.action[0] === 'Clinch';
 	const top = state.lead === 0 && state.action[0] === 'Control';
 	const held = state.lead === 1 && ['Control', 'Clinch'].includes(state.action[0]);
-	label('[data-key="16"] span', grip ? 'Knee' : top ? 'Punch' : 'Light');
-	label('[data-key="32"] span', grip ? 'Throw' : 'Heavy');
-	label('[data-key="64"] span', grip || top ? 'Release' : held ? 'Escape' : 'Grab');
+	label('[data-key="16"] span', armed ? 'Slash' : grip ? 'Knee' : top ? 'Punch' : 'Light');
+	label('[data-key="32"] span', armed ? 'Cleave' : grip ? 'Throw' : 'Heavy');
+	label('[data-key="64"] span', armed ? 'Bash' : grip || top ? 'Release' : held ? 'Escape' : 'Grab');
 	find('[data-key="256"]').classList.toggle('waiting', state.slip[0] > 0);
+	find('#stage').dataset.kit = armed ? 'sword' : 'unarmed';
 	find('#stage').dataset.action = state.action[0];
 	find('#stage').dataset.partner = state.action[1];
 	if (state.winner !== null) {
@@ -127,7 +131,7 @@ function sync() {
 function step() {
 	if (state.winner !== null) return;
 	if (demo && demoTick === demo.duration) {
-		mat.reset(3, swap);
+		mat.reset(3, swap, armed);
 		demoTick = 0;
 	}
 	const [a, b] = demo ? sample(demo, demoTick++) : inputs.read();
@@ -143,7 +147,7 @@ function seek(tick: number) {
 	if (!demo) return;
 	pause(true);
 	phase = 0;
-	mat.reset(3, swap);
+	mat.reset(3, swap, armed);
 	demoTick = Math.max(0, Math.min(demo.duration, tick));
 	for (let i = 0; i < demoTick; i++) mat.step(...sample(demo, i));
 	state = JSON.parse(mat.status());
@@ -204,33 +208,67 @@ button('#reset').onclick = () => reset(demo);
 button('#finish').onclick = () => reset();
 button('#pause').onclick = () => paused ? begin() : pause(true);
 resume.onclick = begin;
-let lastGroup = '';
-for (const move of moves) {
-	if (lastGroup !== move.group) {
-		const group = document.createElement('h3');
-		group.textContent = move.group;
-		lastGroup = move.group;
-		find('#moves').append(group);
+function showKit() {
+	for (const el of kits) el.setAttribute('aria-pressed', String(el.dataset.kit === (armed ? 'sword' : 'unarmed')));
+	document.body.classList.toggle('armed', armed);
+	find('#pad .modifiers').hidden = armed;
+	label('[data-key="128"] span', armed ? 'Cover' : 'Guard');
+	// Preserve the linked motion credits when switching back to unarmed.
+	find('#credit').hidden = armed;
+	find('#weapon-credit').hidden = !armed;
+	find('#unarmed-help').hidden = armed;
+	find('#weapon-help').hidden = !armed;
+	for (const [id, hands, sword] of [
+		['#help-light', 'Light chain', 'Slash'], ['#help-heavy', 'Heavy', 'Cleave'],
+		['#help-grab', 'Grab / escape', 'Shield bash'], ['#help-guard', 'Guard / parry', 'Cover / parry']
+	] as const) label(id, armed ? sword : hands);
+	find('#help-modifiers').hidden = armed;
+	const list = find('#moves');
+	list.replaceChildren();
+	cards.clear();
+	let lastGroup = '';
+	for (const move of armed ? weaponMoves : moves) {
+		if (lastGroup !== move.group) {
+			const group = document.createElement('h3');
+			group.textContent = move.group;
+			lastGroup = move.group;
+			list.append(group);
+		}
+		const el = document.createElement('button');
+		const title = document.createElement('span');
+		title.textContent = move.name;
+		el.append(title);
+		for (const [i, key] of move.keys.entries()) {
+			if (i) el.append('›');
+			const cap = document.createElement('kbd');
+			cap.textContent = key;
+			el.append(cap);
+		}
+		el.title = move.tip;
+		el.onclick = () => {
+			reset(move);
+			if (matchMedia('(max-width: 850px)').matches) find('#stage').scrollIntoView({ block: 'start' });
+		};
+		list.append(el);
+		cards.set(move, el);
 	}
-	const el = document.createElement('button');
-	const title = document.createElement('span');
-	title.textContent = move.name;
-	el.append(title);
-	for (const [i, key] of move.keys.entries()) {
-		if (i) el.append('›');
-		const cap = document.createElement('kbd');
-		cap.textContent = key;
-		el.append(cap);
-	}
-	el.title = move.tip;
-	el.onclick = () => {
-		reset(move);
-		if (matchMedia('(max-width: 850px)').matches) find('#stage').scrollIntoView({ block: 'start' });
-	};
-	find('#moves').append(el);
-	cards.set(move, el);
+	label('#count', String(cards.size));
 }
-label('#count', String(moves.length));
+
+for (const el of kits) el.onclick = () => {
+	if (!loaded || armed === (el.dataset.kit === 'sword')) return;
+	armed = el.dataset.kit === 'sword';
+	showKit();
+	reset();
+	const url = new URL(location.href);
+	if (armed) url.searchParams.set('kit', 'sword');
+	else url.searchParams.delete('kit');
+	url.searchParams.delete('move');
+	url.searchParams.delete('tick');
+	// The standalone file can be opened with a kit query, but file://
+	// browsing contexts cannot safely rewrite their query through History.
+	if (url.protocol !== 'file:') history.replaceState(null, '', url);
+};
 
 for (const [id, credits] of [['#guide', false], ['#licenses', true]] as const) {
 	button(id).onclick = () => {
@@ -292,8 +330,10 @@ async function boot() {
 	mat = await mount(canvas, text => label('#detail', text));
 	loaded = true;
 	const query = new URLSearchParams(location.search);
-	const requested = moves.find(m => m.id === query.get('move'));
-	swap = !!requested && query.get('swap') === '1';
+	const requested = [...moves, ...weaponMoves].find(m => m.id === query.get('move'));
+	armed = requested ? weaponMoves.includes(requested) : query.get('kit') === 'sword';
+	swap = (!!requested || armed) && query.get('swap') === '1';
+	showKit();
 	reset(requested);
 	// Review links replay the drill up to a simulation tick, just like the slider.
 	const tick = query.get('tick');

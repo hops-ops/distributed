@@ -1174,7 +1174,13 @@ impl Avatar {
         let look = vesper::starter(if first { "Kael" } else { "Lyra" });
         let look = DYE.set(look, if first { 4 } else { 5 });
         let look = TRIM.set(look, if first { 1 } else { 0 });
-        let kit = Kit(LEGS.set(vesper::EVERYDAY, 1));
+        let armed = pose.equipment == game_sim::mobpit::sparring::Equipment::SwordShield;
+        let everyday = LEGS.set(vesper::EVERYDAY, 1);
+        let kit = Kit(if armed {
+            vesper::SHIELD.set(SWORD.set(everyday, 1), 2)
+        } else {
+            everyday
+        });
         self.dress(
             scene,
             Outfit {

@@ -2,6 +2,8 @@
 //! Inputs describe intent. The simulation owns reach, interruptions, damage
 //! and who gets up on which side. No render frame or animation file can hit.
 mod opponent;
+mod specs;
+pub use specs::{ActionSpec, Animation, Effect, Equipment, GuardEffect, HandPose, Ik, Movement};
 #[cfg(test)]
 mod tests;
 
@@ -67,86 +69,27 @@ pub enum Action {
     Kick,
     Break,
     Rise,
+    Slash,
+    Cleave,
+    Bash,
 }
 
 impl Action {
-    /// A live target can still get out of the way until this tick.
+    pub fn spec(self, armed: bool) -> ActionSpec {
+        specs::for_action(self, armed)
+    }
+
+    /// The first tick on which contact is possible.
     pub fn contact(self) -> Option<u16> {
-        match self {
-            Self::Jab => Some(7),
-            Self::Cross => Some(8),
-            Self::Hook => Some(9),
-            Self::Uppercut => Some(14),
-            Self::BodyShot => Some(11),
-            Self::Reach => Some(10),
-            Self::Shoot => Some(13),
-            Self::Lift => Some(12),
-            _ => None,
-        }
+        self.spec(false).contact
     }
 
     pub fn duration(self) -> u16 {
-        match self {
-            Self::Ready | Self::Cover => 0,
-            Self::Jab => 14,
-            Self::Cross => 15,
-            Self::Hook => 20,
-            Self::Uppercut => 26,
-            Self::BodyShot => 25,
-            Self::Fold => 14,
-            Self::Slip => 16,
-            Self::Hit => 10,
-            Self::Stagger => 19,
-            Self::Reach => 21,
-            Self::Shoot | Self::Lift => 25,
-            Self::Clinch => GRIP_END,
-            Self::Knee => 30,
-            Self::Shoulder => 55,
-            Self::Hip => 49,
-            Self::Ground => 30,
-            Self::Reap => 51,
-            Self::Double => 43,
-            Self::Sprawl => 32,
-            Self::Control => BRIDGE_END + 1,
-            Self::Bridge => 53,
-            Self::Slam => 72,
-            Self::Kick => 24,
-            Self::Break => 15,
-            Self::Rise => 35,
-        }
+        self.spec(false).duration
     }
 
     pub fn reach(self) -> i32 {
-        match self {
-            Self::Jab | Self::Cross => 1190,
-            Self::Hook => 1100,
-            Self::Uppercut | Self::BodyShot => 1060,
-            Self::Reach => 1240,
-            Self::Shoot => 1480,
-            Self::Lift => 1500,
-            _ => 0,
-        }
-    }
-
-    fn damage(self) -> u8 {
-        match self {
-            Self::Jab => 7,
-            Self::Cross => 9,
-            Self::Hook => 13,
-            Self::Uppercut => 16,
-            Self::BodyShot => 11,
-            Self::Hip => 21,
-            Self::Ground => 10,
-            Self::Knee => 13,
-            Self::Shoulder => 24,
-            Self::Reap => 20,
-            Self::Double => 16,
-            Self::Sprawl => 6,
-            Self::Bridge => 9,
-            Self::Slam => 28,
-            Self::Kick => 10,
-            _ => 0,
-        }
+        self.spec(false).reach
     }
 
     pub fn reversible(self) -> bool {
@@ -159,19 +102,7 @@ impl Action {
     /// The grip or entry has already been won. Score once on the impact,
     /// never on the selection button or on every grounded frame.
     pub fn impact(self) -> Option<u16> {
-        match self {
-            Self::Knee => Some(15),
-            Self::Shoulder => Some(36),
-            Self::Hip => Some(33),
-            Self::Ground => Some(18),
-            Self::Reap => Some(28),
-            Self::Double => Some(27),
-            Self::Sprawl => Some(14),
-            Self::Bridge => Some(31),
-            Self::Slam => Some(51),
-            Self::Kick => Some(5),
-            _ => None,
-        }
+        self.spec(false).impact
     }
 }
 
@@ -217,6 +148,7 @@ pub struct Fighter {
     previous: u16,
     queue: u16,
     buffer: u8,
+    resolved: bool,
 }
 
 impl Fighter {
@@ -227,6 +159,7 @@ impl Fighter {
     fn start(&mut self, action: Action) {
         self.action = action;
         self.age = 0;
+        self.resolved = false;
         self.parry = 0;
         if !matches!(action, Action::Ready | Action::Jab | Action::Cross) {
             self.chain = 0;
@@ -251,7 +184,7 @@ impl Fighter {
         edge
     }
 
-    fn command(&mut self, edge: u16, sign: i32) -> i32 {
+    fn command(&mut self, edge: u16, sign: i32, armed: bool) -> i32 {
         let keys = self.previous;
         let end = self.action.duration();
         if end != 0 && self.age >= end {
@@ -286,7 +219,15 @@ impl Fighter {
             } else {
                 keys & (LIGHT | DOWN)
             };
-            if request & GRAB != 0 {
+            if armed {
+                if request & GRAB != 0 {
+                    self.start(Action::Bash);
+                } else if request & HEAVY != 0 {
+                    self.start(Action::Cleave);
+                } else if request & LIGHT != 0 {
+                    self.start(Action::Slash);
+                }
+            } else if request & GRAB != 0 {
                 self.start(if request & DOWN != 0 {
                     Action::Shoot
                 } else {
@@ -314,15 +255,10 @@ impl Fighter {
             }
         }
         let dir = i32::from(keys & RIGHT != 0) - i32::from(keys & LEFT != 0);
-        match self.action {
-            Action::Ready => dir * 55,
-            Action::Cover => dir * 23,
-            Action::Slip if self.age < 7 => -sign * 79,
-            Action::Stagger if self.age < 6 => -sign * 31,
-            Action::Hit | Action::Fold if self.age < 4 => -sign * 14,
-            action if self.age < 5 && action.contact().is_some() => sign * 18,
-            _ => 0,
-        }
+        self.action
+            .spec(armed)
+            .movement
+            .displacement(self.age, dir, sign)
     }
 }
 
@@ -380,6 +316,7 @@ impl Exchange {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bout {
     pub mode: Mode,
+    pub armed: bool,
     pub tick: u32,
     pub players: [Fighter; 2],
     pub exchange: Option<Exchange>,
@@ -392,6 +329,7 @@ impl Bout {
     pub fn new(mode: Mode) -> Self {
         Self {
             mode,
+            armed: false,
             tick: 0,
             players: [-540, 540].map(|x| Fighter {
                 x,
@@ -402,6 +340,13 @@ impl Bout {
             feedback: Feedback::default(),
             winner: None,
             opponent: opponent::Opponent::default(),
+        }
+    }
+
+    pub fn armed(mode: Mode) -> Self {
+        Self {
+            armed: true,
+            ..Self::new(mode)
         }
     }
 
@@ -425,10 +370,11 @@ impl Bout {
     }
 
     fn hit(&mut self, who: usize, action: Action, blocked: bool) {
+        let spec = action.spec(self.armed);
         let amount = if blocked {
-            action.damage() / 4
+            spec.blocked_damage
         } else {
-            action.damage()
+            spec.damage
         };
         let target = &mut self.players[1 - who];
         if matches!(self.mode, Mode::Spar | Mode::Versus) {
@@ -464,12 +410,25 @@ impl Bout {
         let other = 1 - who;
         let attack = self.players[who].action;
         let target = self.players[other];
-        if attack.contact() != Some(self.players[who].age) {
+        let spec = attack.spec(self.armed);
+        let Some([first, last]) = spec.active.filter(|_| spec.contact.is_some()) else {
+            return;
+        };
+        let age = self.players[who].age;
+        if self.players[who].resolved || !(first..=last).contains(&age) {
             return;
         }
-        if target.action == Action::Slip && target.age < 7 {
+        // A weapon can find a target throughout its active window. Only
+        // record a miss after the last eligible tick has passed.
+        let in_reach = self.gap() <= spec.reach;
+        let evaded = target.action == Action::Slip && target.age < 7;
+        if !evaded && !in_reach && age != last {
+            return;
+        }
+        self.players[who].resolved = true;
+        if evaded {
             self.report(other, ResultKind::Evaded, attack, 0);
-        } else if self.gap() > attack.reach() {
+        } else if !in_reach {
             self.report(who, ResultKind::Missed, attack, 0);
         } else if target.parry > 0 && attack == Action::Shoot {
             // A timed defense against a shot transfers the lead to the
@@ -481,36 +440,28 @@ impl Bout {
             self.players[other].parry = 0;
             self.players[who].start(Action::Stagger);
             self.report(other, ResultKind::Parried, attack, 0);
-        } else if matches!(attack, Action::Reach | Action::Shoot)
-            || (attack == Action::Lift && target.action != Action::Cover)
-        {
-            let center = (self.players[0].x + self.players[1].x) / 2;
-            let action = match attack {
-                Action::Reach => Action::Clinch,
-                Action::Shoot => Action::Double,
-                _ => Action::Kick,
-            };
-            self.enter(who, action, center, self.facing(who), false);
-            if action == Action::Clinch {
-                self.report(who, ResultKind::Gripped, action, 0);
-            }
         } else {
-            let blocked = target.action == Action::Cover;
-            self.hit(
-                who,
-                if attack == Action::Lift {
-                    Action::Kick
-                } else {
-                    attack
-                },
-                blocked,
-            );
+            let guarding = target.action == Action::Cover;
+            let (strike, reaction, guard_effect) = match spec.effect {
+                Effect::Entry {
+                    action,
+                    guard_stops,
+                } if !guarding || !guard_stops => {
+                    let center = (self.players[0].x + self.players[1].x) / 2;
+                    self.enter(who, action, center, self.facing(who), false);
+                    if action == Action::Clinch {
+                        self.report(who, ResultKind::Gripped, action, 0);
+                    }
+                    return;
+                }
+                Effect::Entry { action, .. } => (action, Action::Hit, GuardEffect::Block),
+                Effect::Strike { reaction, guard } => (attack, reaction, guard),
+                Effect::None => return,
+            };
+            let blocked = guarding && guard_effect == GuardEffect::Block;
+            self.hit(who, strike, blocked);
             if !blocked {
-                self.players[other].start(if attack == Action::BodyShot {
-                    Action::Fold
-                } else {
-                    Action::Hit
-                });
+                self.players[other].start(reaction);
             }
         }
     }
@@ -621,7 +572,7 @@ impl Bout {
         let sign = self.facing(0);
         let old = self.players.map(|p| p.x);
         for (i, key) in edge.into_iter().enumerate() {
-            let delta = self.players[i].command(key, if i == 0 { sign } else { -sign });
+            let delta = self.players[i].command(key, if i == 0 { sign } else { -sign }, self.armed);
             self.players[i].x = (self.players[i].x + delta).clamp(-EDGE, EDGE);
         }
         if self.gap() < SPACE {
@@ -652,7 +603,7 @@ impl Bout {
         if self.mode != Mode::Versus {
             inputs[1] = self
                 .opponent
-                .command(self.mode, self.players, self.exchange);
+                .command(self.mode, self.players, self.exchange, self.armed);
         }
         let edge = [
             self.players[0].advance(inputs[0]),

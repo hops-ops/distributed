@@ -331,13 +331,20 @@ open the link in a WebGPU browser. Use **Practice** for a passive partner,
 for a shared keyboard or gamepads. Only the last two modes use health.
 The mat never writes to a character, save or leaderboard.
 
-Hold **J** to box. Press **L**, wait for the clinch prompt, then press
+Choose **Unarmed** and hold **J** to box. Press **L**, wait for the clinch prompt, then press
 **K** to throw. From standing, **S + L** shoots for both legs. On top,
 tap **J** to strike or **L** to release. Underneath, tap **L** when the
 bridge window opens or hold **Shift** through the punch. See **Controls**
 for the second player and the touch and gamepad layouts.
 
-Select any of the sixteen techniques for a demonstration, swap roles,
+Choose [Sword and shield](http://localhost:5173/mobpit/sparring/?kit=sword)
+for **J** slash, **K** overhead cleave and **L** close-range shield bash.
+Hold **Shift** to block cuts, or tap just before impact and press **J** to
+counter. A bash breaks a held guard. **E** evades. Pause the
+[parry drill at contact](http://localhost:5173/mobpit/sparring/?kit=sword&move=sword-parry&tick=16)
+and advance to tick 28 to see the return cut.
+
+Select one of sixteen unarmed or five equipped drills, swap roles,
 drag to orbit or scrub through contact. **T** toggles half speed, **Esc**
 pauses, **,** and **.** step through a demo, and **R** restarts it. Try
 [a shoulder throw](http://localhost:5173/mobpit/sparring/?move=shoulder)

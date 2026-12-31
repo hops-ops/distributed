@@ -24,6 +24,13 @@
 	</header>
 	<main>
 		<div id="ring">
+			<section id="equipment" aria-label="Fighter equipment">
+				<span class="kit-label">Kit</span>
+				<div id="kits" role="group" aria-label="Combat kit">
+					<button data-kit="unarmed" aria-pressed="true">Unarmed</button>
+					<button data-kit="sword" aria-pressed="false">Sword &amp; shield</button>
+				</div>
+			</section>
 			<section id="stage" aria-label="Sparring">
 				<canvas aria-label="Kael and Lyra on the practice mat. Drag to turn the camera."></canvas>
 				<div class="hud">
@@ -82,6 +89,7 @@
 	<footer>
 		<span id="connection">Local practice</span>
 		<span id="credit">Motion by <a href="https://booca.org" target="_blank" rel="noopener">Booca All Sports</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a></span>
+		<span id="weapon-credit" hidden>Vesper &amp; open motion library</span>
 		<button id="licenses">Credits</button>
 	</footer>
 	<dialog aria-labelledby="dialog-title">
@@ -93,19 +101,26 @@
 				<thead><tr><th>Action</th><th>Player 1</th><th>Player 2</th><th>Gamepad</th></tr></thead>
 				<tbody>
 					<tr><td>Move</td><td>A / D</td><td>← / →</td><td>Left stick</td></tr>
-					<tr><td>High / low</td><td>W / S</td><td>↑ / ↓</td><td>Stick ↑ / ↓</td></tr>
-					<tr><td>Light chain</td><td>J</td><td>1</td><td>X / □</td></tr>
-					<tr><td>Heavy</td><td>K</td><td>2</td><td>A / ×</td></tr>
-					<tr><td>Grab / escape</td><td>L</td><td>3</td><td>B / ○</td></tr>
-					<tr><td>Guard / parry</td><td>Left Shift</td><td>Right Shift</td><td>Y / △</td></tr>
+					<tr id="help-modifiers"><td>High / low</td><td>W / S</td><td>↑ / ↓</td><td>Stick ↑ / ↓</td></tr>
+					<tr><td id="help-light">Light chain</td><td>J</td><td>1</td><td>X / □</td></tr>
+					<tr><td id="help-heavy">Heavy</td><td>K</td><td>2</td><td>A / ×</td></tr>
+					<tr><td id="help-grab">Grab / escape</td><td>L</td><td>3</td><td>B / ○</td></tr>
+					<tr><td id="help-guard">Guard / parry</td><td>Left Shift</td><td>Right Shift</td><td>Y / △</td></tr>
 					<tr><td>Dodge</td><td>E</td><td>0</td><td>LB / L1</td></tr>
 				</tbody>
 			</table>
-			<p>Hold light to box. From standing, press low + light for a body shot or low + heavy for a push kick.</p>
-			<h3>In a clinch</h3>
-			<p>Press light for a knee, high + light for a hip throw, heavy for a shoulder throw, low + heavy for an outer reap or high + heavy for a body slam. Tap grab again to break. The defender can also press grab to escape or tap guard as the throw starts to reverse it.</p>
-			<h3>On the mat</h3>
-			<p>Low + grab shoots for both legs. Tap guard just before a shot connects to sprawl. Holding guard leaves you open to the takedown. With top control, press light to throw one ground punch or grab to release. The bottom fighter can press grab to bridge before the punch starts, or hold guard to cover through impact. On touch screens, hold the high or low modifier while tapping an action.</p>
+			<div id="unarmed-help">
+				<p>Hold light to box. From standing, press low + light for a body shot or low + heavy for a push kick.</p>
+				<h3>In a clinch</h3>
+				<p>Press light for a knee, high + light for a hip throw, heavy for a shoulder throw, low + heavy for an outer reap or high + heavy for a body slam. Tap grab again to break. The defender can also press grab to escape or tap guard as the throw starts to reverse it.</p>
+				<h3>On the mat</h3>
+				<p>Low + grab shoots for both legs. Tap guard just before a shot connects to sprawl. Holding guard leaves you open to the takedown. With top control, press light to throw one ground punch or grab to release. The bottom fighter can press grab to bridge before the punch starts, or hold guard to cover through impact. On touch screens, hold the high or low modifier while tapping an action.</p>
+			</div>
+			<div id="weapon-help" hidden>
+				<h3>Sword &amp; shield</h3>
+				<p>Slash is a quick cut. Cleave takes longer to wind up and does more damage. Shield bash is a short-range attack that can break a held guard.</p>
+				<p>Hold Shift to block a sword strike. Tap Shift just before an attack connects to parry and stagger the attacker. Release guard and press slash to riposte. Press E to dodge.</p>
+			</div>
 			<p>Esc pauses or resumes. R resets and T toggles half speed. Drag the stage to orbit. In a demo, scrub the slider or use comma and period to step backward and forward. Press an attack key to try it yourself. Use a fresh press just before a strike lands to parry it. Holding guard reduces damage.</p>
 		</div>
 		<div id="notices" hidden>

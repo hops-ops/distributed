@@ -18,6 +18,7 @@ impl Opponent {
         mode: Mode,
         players: [Fighter; 2],
         pair: Option<Exchange>,
+        armed: bool,
     ) -> u16 {
         if mode == Mode::Practice {
             return 0;
@@ -59,7 +60,7 @@ impl Opponent {
         }
         let gap = (them.x - me.x).abs();
         let approach = if them.x > me.x { RIGHT } else { LEFT };
-        if gap > 1060 {
+        if gap > if armed { 990 } else { 1060 } {
             return approach;
         }
         if self.delay > 0 {
