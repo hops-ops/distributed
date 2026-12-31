@@ -1,6 +1,5 @@
 // The biker jacket, the varsity jacket, the hoodie, the vest and the tunic, sewn on cloth that hangs
 // (coat.mjs) with the tools of sewing.mjs. The denim jacket has a pattern of its own (trucker.mjs).
-import * as T from 'three';
 import { cuts, hang, DENIM, FLEECE, LEATHER, MELTON, WOOL } from '/coat.mjs';
 import { trucker } from '/trucker.mjs';
 import { tailor, bare, line, level, cut, part, mirrored, reaches } from '/sewing.mjs';
@@ -66,13 +65,14 @@ function block(ctx, coat, id, cloth) {
 // Turned into a jacket's own collar and lapels: from q0 to q1 of the way from the front to the nape.
 const turned = (sew, into, surface, w0, w1, n, how = {}) => sew.panel(into, (u, v) => surface(mix(w0, w1, u), v), n, 9, { left: 'free', right: 'free', bottom: 'butt', top: 'free', flip: true, ...how });
 
-// A collar that stands on the neckline and leans to the neck a little. It may begin a little way
-// down the cloth, `lap` metres, where the edge of that is too coarse to follow the neckline.
-const upright = ({ c, neckline, above, sheet }, lap = 0) => sheet((w) => {
-	const { root, out, lying } = neckline(w);
+// A collar that stands on the neckline and leans to the neck, `lean(q)` metres for a metre of its
+// height at q of the way from the front to the nape. It may begin a little way down the cloth, `lap`
+// metres, where the edge of that is too coarse to follow the neckline.
+const upright = ({ c, neckline, above, sheet, evenly }, { lap = 0, lean = () => 0.12 } = {}) => sheet(evenly((w) => {
+	const { q, root, out, lying } = neckline(w);
 	const foot = lap ? lying(out(lap)).shapes.map(({ at, out }) => [at.clone().addScaledVector(out, 0.003)]) : [[], []];
-	return { from: () => root.from, shapes: root.shapes.map((at, k) => new T.CatmullRomCurve3([...foot[k], ...[0, 0.5, 1].map((t) => above(at, c.rib * t, 0.12 * t))])) };
-}, -1);
+	return { from: () => root.from, shapes: root.shapes.map((at, k) => [...foot[k], ...[0, 0.5, 1].map((t) => above(at, c.rib * t, lean(q) * t))]) };
+}), -1);
 
 const SNAP = [[0.0062, -0.003], [0.0062, 0.0008], [0.0046, 0.0022], [0, 0.0024]];
 
@@ -149,7 +149,9 @@ function varsity(ctx, coat, triangles) {
 	const knitted = { dyes: [rib, ivory, rib, ivory, rib], shares: [0, 0.26, 0.4, 0.6, 0.74, 1], bottom: 'fold', top: 'fold', lift: 0.0026 };
 	sew.girdle(knit, HEM, BAND + 0.004, knitted);
 	sew.ring(knit, coat.arm.gathered + 0.004, -c.sleeve, knitted);
-	sew.strips(knit, upright(sew), 40, sew.heights(0, 1, [0, 0.7, 0.86, 1]), [rib, ivory, rib], [2, 1, 1], { left: 'fold', right: 'fold', bottom: 'butt', top: 'fold', lift: 0.001 });
+	// The neck is round and the neckline wide: knitted ribbing closes the room at its sides.
+	const lean = (q) => 0.12 + 0.75 * smooth((q - 0.25) / 0.25) - 0.3 * smooth((q - 0.7) / 0.3);
+	sew.strips(knit, upright(sew, { lean }), 40, sew.heights(0, 1, [0, 0.7, 0.86, 1]), [rib, ivory, rib], [2, 1, 1], { left: 'fold', right: 'fold', bottom: 'butt', top: 'fold', lift: 0.001 });
 	for (const side of sides) {
 		cord(metal, (t) => edge(side, t), 0.0024, 28, { color: steel, lift: 0.002, flat: 0.8 });
 		const pocket = sew.pocket(side);
@@ -255,7 +257,7 @@ function tunic(ctx, coat, triangles) {
 	}
 	const stud = (spot) => sew.turned(metal, spot, [[0.005, 0], [0.0034, 0.0024], [0, 0.0032]], { lift: 0.0048, color: gold, n: 6 });
 	for (let j = 0; j < 7; j++) stud(front(1)(0, mix(-c.drop - 0.03, WAIST + 0.03, j / 6)));
-	panel(trim, upright(sew, 0.009), 30, 3, { bottom: 'butt', top: 'fold', lift: 0.002, color: hide });
+	panel(trim, upright(sew, { lap: 0.009 }), 30, 3, { bottom: 'butt', top: 'fold', lift: 0.002, color: hide });
 	for (const side of sides) {
 		const arm = (u, y) => sleeve(side)(2 * u - 0.72, y);
 		const flip = side < 0;

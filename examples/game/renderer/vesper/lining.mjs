@@ -196,8 +196,11 @@ export function tucked(ctx, name, figure) {
 	// The skin is left out under a long sleeve, so it can be tight in the armpit too.
 	const { left_arm: tip } = figure.joints;
 	const tight = ({ x, y }) => max(smooth((tip.x + 0.012 - abs(x)) / 0.03), 1 - smooth((hypot(abs(x) - tip.x - 0.016, y - tip.y + 0.068) - 0.06) / 0.03));
+	// Under the vest it sinks below the shirt that is there too. A raised arm would push it out.
+	const { covered } = vest(tip);
+	const deep = (p) => mix(0.002, -0.01, smooth((covered(p) - 0.3) / 0.4));
 	const thermal = worn('Thermal_Knit');
-	thermal.position.set(pressed(figure, thermal.position, tight, () => 0.002, thermal.index).position);
+	thermal.position.set(pressed(figure, thermal.position, tight, deep, thermal.index).position);
 	for (const [top, lies] of [['shirt_3_Top_Textile', 0.0035], ['shirt_4_Textile', 0.0045]]) {
 		const collar = worn(top);
 		put(collar, raised(figure, worn('Liner_Top_Textile'), collar.position, lies));
