@@ -59,9 +59,19 @@ stays its own all the same:
 - when it fails, for whatever reason, its reads go back to where they stood
   in the queue and each executes alone, so a failure ends only the read that
   caused it;
-- a read whose last execution took more than 500ms, alone or shared, executes
-  alone the next time, until it is quick again. A read that turns slow holds up
-  those it shares that one statement with.
+- when the database takes more than 500ms for a statement (the wait for a
+  connection does not count), one of its reads may be the reason. Half as many
+  of them execute together the next time, and half of those after that, so a
+  read that is always slow is alone after at most five statements, which the
+  others in them wait for. A read that executed without others and was slow
+  shares next with at most 15 that were too;
+- unless most of the last eight statements were that slow: then the server is
+  the reason, not a read, and more statements would make it slower. (Those of
+  reads that already execute alone do not count.) A slow read stays unnoticed
+  for as long as that lasts, and holds up those it executes with for no longer
+  than `statement_timeout`;
+- after any other statement each of its reads may share the next with twice as
+  many. A read that was alone and is quick again has company after five.
 
 PostgreSQL's JIT is off for a shared statement. It would compile one whose
 plans are together expensive, which costs more than many cheap plans take.

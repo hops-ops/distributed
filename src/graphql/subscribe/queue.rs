@@ -14,7 +14,8 @@
 //! What a read costs and how it fails is its own. An execution ends when
 //! nobody waits for it any more. One that several reads share takes no longer
 //! than one of them may, and if it fails they go back to where they stood and
-//! each executes alone. So does, from then on, a read that was slow.
+//! each executes alone. If it was slow and others are not, one of its reads is:
+//! the next time half of them execute together, until that one is alone.
 
 use std::collections::BTreeMap;
 use std::future::poll_fn;
@@ -32,7 +33,7 @@ const OTHERS_TURN: u64 = 8;
 /// How far into the queue a worker looks for reads to execute together.
 const LOOKAHEAD: usize = 256;
 
-/// A read whose last execution took longer executes alone.
+/// An execution that the database takes longer for is slow.
 const SLOW: Duration = Duration::from_millis(500);
 
 /// Why a read executes, in the order they do.
@@ -60,6 +61,8 @@ struct Waiting<R: LiveRead> {
     jobs: BTreeMap<Place, Job<R>>,
     /// How many executions began.
     begun: u64,
+    /// Which of the last executions were slow, a bit for each.
+    slow: u8,
     workers: usize,
 }
 
@@ -101,6 +104,7 @@ impl<R: LiveRead> Queue<R> {
             waiting: Mutex::new(Waiting {
                 jobs: BTreeMap::new(),
                 begun: 0,
+                slow: 0,
                 workers: 0,
             }),
             queued: AtomicU64::new(0),
@@ -164,6 +168,7 @@ impl<R: LiveRead> Worker<R> {
                 }
                 taken
             };
+            let (_, most) = jobs[0].statement();
             let mut reads = Vec::with_capacity(jobs.len());
             let mut done = Vec::with_capacity(jobs.len());
             for job in jobs {
@@ -184,16 +189,29 @@ impl<R: LiveRead> Worker<R> {
                     .unwrap_or_else(|_| Err(client_error("INTERNAL", "internal error"))),
                 () = all_left(&mut done) => continue,
             };
-            let span = Span {
-                began,
-                ended: lock(&queue.waiting).begun,
+            let (span, one_is_slow) = {
+                let mut waiting = lock(&queue.waiting);
+                let span = Span {
+                    began,
+                    ended: waiting.begun,
+                };
+                let one_is_slow = matches!(&executed, Ok((_, took)) if waiting.blames(*took, most));
+                (span, one_is_slow)
             };
-            let alone = executed.is_err() || started.elapsed() > SLOW;
+            // Half of them execute together next, which shows in which half the
+            // slow one is. A read that had no company may only have been
+            // unlucky, so it is not alone next, but with others like it.
+            let suspects = if reads.len() > 1 { reads.len() } else { most };
             for (shared, _) in &reads {
-                shared.alone.store(alone, Ordering::Relaxed);
+                let company = match &executed {
+                    Err(_) => 1,
+                    Ok(_) if one_is_slow => (suspects / 2).max(1),
+                    Ok(_) => shared.company.load(Ordering::Relaxed).saturating_mul(2),
+                };
+                shared.company.store(company, Ordering::Relaxed);
             }
             let results: Vec<_> = match executed {
-                Ok(answers) => answers.into_iter().map(Ok).collect(),
+                Ok((answers, _)) => answers.into_iter().map(Ok).collect(),
                 Err(error) if done.len() == 1 => vec![Err(error)],
                 // Which of them it is shows when each executes alone.
                 Err(_) => continue,
@@ -257,8 +275,11 @@ impl<R: LiveRead> Waiting<R> {
                     .range(*first..)
                     .skip(1)
                     .take(LOOKAHEAD)
-                    // A refresh does not wait for the rows of others.
-                    .filter(|(place, job)| place.0 == first.0 && job.statement().0 == statement)
+                    // A refresh does not wait for the rows of others, nor a
+                    // read for those that may be slow.
+                    .filter(|(place, job)| {
+                        place.0 == first.0 && job.statement() == (statement, most)
+                    })
                     .map(|(place, _)| *place)
                     .take(most - 1),
             );
@@ -268,15 +289,26 @@ impl<R: LiveRead> Waiting<R> {
         let jobs = places.iter().filter_map(|place| self.jobs.remove(place));
         (self.begun, jobs.collect())
     }
+
+    /// Whether one of its reads is to blame for the time an execution `took`,
+    /// which might have had `most`: it was slow, and most of the last ones
+    /// were not. If they were, so is the server.
+    fn blames(&mut self, took: Duration, most: usize) -> bool {
+        let slow = took > SLOW;
+        // One that is alone for being slow says nothing about the server.
+        if most > 1 {
+            self.slow = self.slow << 1 | u8::from(slow);
+        }
+        slow && self.slow.count_ones() <= u8::BITS / 2
+    }
 }
 
 impl<R: LiveRead> Job<R> {
-    /// [`LiveRead::statement`], unless the read executes alone.
+    /// [`LiveRead::statement`], with no more company than the read may have.
     fn statement(&self) -> (&str, usize) {
-        match self.shared.alone.load(Ordering::Relaxed) {
-            true => ("", 1),
-            false => self.shared.read.statement(&self.resume),
-        }
+        let (statement, most) = self.shared.read.statement(&self.resume);
+        let company = self.shared.company.load(Ordering::Relaxed);
+        (statement, most.min(company))
     }
 }
 

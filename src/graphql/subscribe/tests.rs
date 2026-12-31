@@ -61,7 +61,7 @@ impl LiveRead for Counted {
 
     async fn execute(
         reads: &[(&Self, RequestedLiveResume)],
-    ) -> LiveResult<Vec<(LiveFrame<Payload>, ())>> {
+    ) -> LiveResult<(Vec<(LiveFrame<Payload>, ())>, Duration)> {
         let [(read, _resume)] = reads else {
             unreachable!("it has no statement in common with others");
         };
@@ -88,7 +88,7 @@ impl LiveRead for Counted {
             },
             meta: Payload::clone(&store.payload),
         };
-        Ok(vec![(frame, ())])
+        Ok((vec![(frame, ())], Duration::ZERO))
     }
 
     fn touched_by(&self, _held: &(), change: &ReadModelChange) -> bool {

@@ -20,7 +20,7 @@ impl LiveRead for Page {
 
     async fn execute(
         reads: &[(&Self, RequestedLiveResume)],
-    ) -> LiveResult<Vec<(LiveFrame<()>, HeldRows)>> {
+    ) -> LiveResult<(Vec<(LiveFrame<()>, HeldRows)>, Duration)> {
         let [(page, _)] = reads else {
             unreachable!("it has no statement in common with others");
         };
@@ -32,7 +32,8 @@ impl LiveRead for Page {
             next: RequestedLiveResume::Absent,
             meta: (),
         };
-        Ok(vec![(frame, page.read.hold(&Scanned::default()))])
+        let held = page.read.hold(&Scanned::default());
+        Ok((vec![(frame, held)], page.takes))
     }
 
     fn touched_by(&self, held: &HeldRows, change: &ReadModelChange) -> bool {
