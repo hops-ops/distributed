@@ -287,6 +287,19 @@ test('what the copy stood for is asked for again soon, if it is lost once more',
 	assert.equal(page.shown('all').status, 'ready');
 });
 
+test('what is old is asked for again, also while an answer to what the copy stood for hangs', async () => {
+	const { world, page } = await halfOffline();
+	world.online = false;
+	// `count` was answered more than half a lifetime ago.
+	await world.advance(HOUR / 3);
+	world.online = true;
+	page.requests.length = 0;
+	page.render('secrets');
+	await world.advance(ASKED);
+	assert.equal(page.shown('all').fetching, true);
+	assert.equal(page.requests.filter((query) => query === 'count').length, 1);
+});
+
 test('a query that is lost though others are answered is asked for ever more seldom', async () => {
 	const { world, page, answers } = await halfOffline();
 	answers.all = () => {

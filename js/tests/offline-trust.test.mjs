@@ -2550,6 +2550,7 @@ test('rows of which nobody knows whose they are do not become those of the next 
 		{ id: undefined },
 		{ count: '1' },
 		{ saves: undefined },
+		{ erased: undefined },
 		{ owner: { user: undefined } },
 		{ owner: { models: undefined } },
 		{ owner: { scope: undefined } }
@@ -2568,7 +2569,8 @@ test('rows of which nobody knows whose they are do not become those of the next 
 		next.render('count');
 		await world.advance(SAVED);
 		assert.deepEqual([world.copy.user, world.stored.length], ['bob', 1]);
-		assert.ok(Number.isSafeInteger(world.head.count) && Number.isSafeInteger(world.head.saves));
+		const { count, saves, erased } = world.head;
+		assert.ok([count, saves, erased].every(Number.isSafeInteger));
 		assert.doesNotMatch(world.profile.rawText(), /ada\//);
 	}
 });

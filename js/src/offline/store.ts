@@ -324,7 +324,7 @@ export class OfflineStore implements OfflineCopy {
 	/**
 	 * There is a network. So nothing of the copy stays on the screen, not even for
 	 * the queries that have no answer yet. Their watches ask for them at once, for
-	 * they lack rows now; if that is lost, the store asks again soon (`#failed`).
+	 * they lack rows now, and the store asks for all that it still misses soon.
 	 */
 	#reached(): void {
 		if (this.#closed) return;
@@ -336,6 +336,7 @@ export class OfflineStore implements OfflineCopy {
 		this.#browser.clearTimeout(this.#askTimer);
 		this.#askTimer = undefined;
 		this.#asks = 0;
+		this.#askLater();
 	}
 
 	/** Not reaching the server says nothing about the copy; being refused does. */
