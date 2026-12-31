@@ -22,7 +22,7 @@ function baseTop(ctx) {
 	mesh.geometry = g;
 }
 
-function restShape(p, male, looseTop, out) {
+export function restShape(p, male, looseTop, out) {
 	let { x, y, z } = p;
 	const v = y * (male ? 1.7 / 1.82 : 1);
 	out.copy(p);

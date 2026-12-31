@@ -31,7 +31,7 @@ def nearest_skin(model):
     from rig import triangles
     from scipy.spatial import cKDTree
 
-    corners, uv = triangles(model, "^(Face|Body_(0|16|32|96))$")
+    corners, uv = triangles(model, "^(Face|Body_(0|16|32|96|128|160|224))$")
     edges = corners[:, 1:] - corners[:, :1]
     area = np.linalg.norm(np.cross(edges[:, 0], edges[:, 1]), axis=1)
     good = area > 1e-10

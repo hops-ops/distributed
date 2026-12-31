@@ -77,7 +77,7 @@ export const shoots = {
 		frames: 8,
 		fov: 30,
 		elevation: [0],
-		wear: [/^Jeans/, /^(Face|Body_(0|16|32|96))$/, /^Liner_Top_Textile$/, /^Sneakers/],
+		wear: [/^Jeans/, /^(Face|Body_(0|16|32|96|128|160|224))$/, /^Liner_Top_Textile$/, /^Sneakers/],
 		chart: legs
 	},
 	// A whole dressed person, for the beard, which has no atlas of its own: vesper/footage

@@ -233,7 +233,9 @@ export function textiles(ctx, name) {
 			continue;
 		const g = mesh.geometry,
 			{ position, normal, seam } = g.attributes;
-		const edge = tee ? shapeShirt(g, width, height) : [];
+		// A draped shirt has its folds, and its own pattern in uv (tee.mjs).
+		const draped = tee && seam;
+		const edge = tee && !draped ? shapeShirt(g, width, height) : [];
 		const uv = [],
 			chart = [],
 			depth = [];
@@ -255,7 +257,7 @@ export function textiles(ctx, name) {
 		g.setAttribute('uv1', new T.Float32BufferAttribute(chart, 2));
 		g.setAttribute('uv2', new T.Float32BufferAttribute(depth, 2));
 		g.deleteAttribute('seam');
-		if (!g.attributes.uv || tee || woven) {
+		if (!g.attributes.uv || (tee && !draped) || woven) {
 			g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
 			g.deleteAttribute('tangent');
 		}
@@ -270,7 +272,11 @@ export function textiles(ctx, name) {
 			if (denim) g.attributes.color.applyMatrix3(new T.Matrix3().multiplyScalar(1.26));
 			material.normalScale.setScalar(denim ? 0.53 : tee ? 0.45 : 0.59);
 			material.roughness = denim ? 0.77 : tee ? 0.805 : 0.855;
-			if (tee) material.side = T.FrontSide;
+			// A shell shows its outside only. Cloth that hangs also turns its back in a fold.
+			if (tee) material.side = draped ? T.DoubleSide : T.FrontSide;
+			// Any tile shows as one across a whole shirt. This one has its knit from the
+			// shader (vesper_jersey), where the eye is close enough to see it.
+			if (draped) material.map = material.normalMap = null;
 			// The original tangent frame describes the old sewing pattern.
 			// Rebuild after reparameterizing, including collapsed seam UVs.
 			if (!g.attributes.tangent) {

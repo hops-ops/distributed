@@ -127,6 +127,16 @@ the cornea and the maps of the iris and the white come from
 ["nobody"](https://github.com/EddizEge/nobody), copyright (c) 2026 Ediz Ege
 Mercan, MIT License: the terms are those under "Skin shading".
 
+## The hanging T-shirt
+
+[`drape.mjs`](drape.mjs) is our own code after published methods: Miles Macklin, Matthias
+Müller and Nuttapong Chentanez, *XPBD: Position-Based Simulation of Compliant Constrained
+Dynamics* (2016), Macklin and others, *Small Steps in Physics Simulation* (2019), and
+Miklós Bergou and others, *A Quadratic Bending Model for Inextensible Surfaces* (2006).
+That a garment should be cut flat, sewn and draped, and its lifted arms kept as shape keys,
+we learned from reading [Humanoit](https://github.com/azakhary/humanoit). No code, pattern,
+model or other data of it is used.
+
 ## The camera of the fitting room
 
 The tone curve, the sharpening and the grain in

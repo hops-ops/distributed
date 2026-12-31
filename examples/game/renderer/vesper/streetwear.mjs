@@ -430,7 +430,7 @@ function tops(k) {
 		k.ctx.group.getObjectByName('Crew neck T-shirt').geometry,
 		new T.MeshBasicMaterial({ side: T.DoubleSide })
 	);
-	const print = (x, h, r = 0.006) => {
+	const print = (x, h, r = 0.0018) => {
 		const ray = new T.Raycaster(V(x, k.Y(h), 0.43), V(0, 0, -1));
 		const q = ray.intersectObject(tee)[0];
 		const p = q ? q.point : trunk(x / 0.19, h, 0.018);
@@ -438,21 +438,22 @@ function tops(k) {
 		return p;
 	};
 	chest('shirt_4_Front');
-	grid(cloth, 0x3e4950, 3, 10, (u, v) => print(0.028 * (u - 0.5), 1.225 + 0.103 * v));
-	for (let i = 0; i < 3; i++) stud(print(0, 1.246 + 0.032 * i, 0.01), 0.005, plate, ivory);
+	// Fine enough to lie on the folds.
+	grid(cloth, 0x3e4950, 7, 26, (u, v) => print(0.028 * (u - 0.5), 1.225 + 0.103 * v));
+	for (let i = 0; i < 3; i++) stud(print(0, 1.246 + 0.032 * i, 0.003), 0.005, plate, ivory);
 	// Original sunset and chevron motif. All five colors are vertex
 	// attributes. It adds no new texture downloads.
 	chest('shirt_5_Front');
 	const sun = [0xad3d32, 0xc04d37, 0xcf6242, 0xdb7841, 0xe89d53, 0xe2b25d, 0xf0c981];
 	for (const [i, color] of sun.entries()) {
-		grid(cloth, color, 11, 2, (u, v) => {
+		grid(cloth, color, 28, 3, (u, v) => {
 			const y = -0.024 + (i + v * 0.8) * 0.0118;
 			return print((2 * u - 1) * Math.sqrt(Math.max(0, 0.059 ** 2 - y * y)), 1.222 + y);
 		});
 	}
 	for (const side of sides) {
-		grid(cloth, 0x243444, 9, 2, (u, v) => print(side * 0.079 * u, 1.153 + 0.068 * u + 0.03 * v, 0.01));
-		grid(cloth, 0x3b8a88, 9, 2, (u, v) => print(side * 0.059 * u, 1.126 + 0.049 * u + 0.013 * v, 0.011));
+		grid(cloth, 0x243444, 22, 7, (u, v) => print(side * 0.079 * u, 1.153 + 0.068 * u + 0.03 * v, 0.0026));
+		grid(cloth, 0x3b8a88, 18, 4, (u, v) => print(side * 0.059 * u, 1.126 + 0.049 * u + 0.013 * v));
 	}
 	tee.material.dispose();
 }
