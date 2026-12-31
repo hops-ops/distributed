@@ -195,7 +195,12 @@ fn main(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) gid3: v
   var results = vec2f(0.0);
   if (is_cleared) {
     if (PASS_INDEX != 1u) {
-      results.x = select(0.0, 1.0, all_in_light);
+      // All-sky tiles are cleared without the light bit. Those pixels are
+      // non-receivers and must stay lit. Receivers keep the cleared value.
+      let pd = clamp(did, vec2i(0), P.dims - 1);
+      let depth = textureLoad(t_depth, pd, 0).r;
+      let is_receiver = depth > 0.0 && depth < 1.0;
+      results.x = select(1.0, select(0.0, 1.0, all_in_light), is_receiver);
       do_write = true;
     }
   } else {

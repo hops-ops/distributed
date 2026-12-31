@@ -748,9 +748,10 @@ impl DemoGpu {
             }
         }
         let data = slice.get_mapped_range();
-        self.last_score = reduce_metrics(&data, self.signal)?;
+        let score = reduce_metrics(&data, self.signal);
         drop(data);
         self.partials_read.unmap();
+        self.last_score = score?;
         Ok(())
     }
 }

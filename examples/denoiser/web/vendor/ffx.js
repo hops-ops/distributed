@@ -665,7 +665,10 @@ fn main(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) gid3: v
   var results = vec2f(0.0);
   if (is_cleared) {
     if (PASS_INDEX != 1u) {
-      results.x = select(0.0, 1.0, all_in_light);
+      let pd = clamp(did, vec2i(0), P.dims - 1);
+      let depth = textureLoad(t_depth, pd, 0).r;
+      let is_receiver = depth > 0.0 && depth < 1.0;
+      results.x = select(select(0.0, 1.0, all_in_light), select(1.0, select(0.0, 1.0, all_in_light), is_receiver), PASS_INDEX == 2u);
       do_write = true;
     }
   } else {
@@ -683,8 +686,10 @@ fn main(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) gid3: v
       shadow_sum = r.yz;
       results = vec2f(shadow_sum.x / weight_sum, shadow_sum.y / (weight_sum * weight_sum));
       do_write = true;
-    } else if (inb && PASS_INDEX == 2u) {
-      results = vec2f(1.0, 0.0);
+    } else if (inb) {
+      // Passes 0 and 1 keep the previous zero history. Only the final pass
+      // writes visibility 1 for sky and other non-receivers.
+      results = vec2f(select(0.0, 1.0, PASS_INDEX == 2u), 0.0);
       do_write = true;
     }
   }
