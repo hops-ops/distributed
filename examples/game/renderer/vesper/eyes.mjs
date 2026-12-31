@@ -368,7 +368,9 @@ function lighten({ position, color }, middle, outward, deep) {
 
 // The studio has no floor, shirt or lips to throw light up, and makes a black bar of the
 // underside of the nose. Only the holes in it are dark, and these are the darkest there.
-function underNose({ position, color }, { y }) {
+// Into Lyra's one looks from the side as well: they are holes from the rim up, with the wall
+// between them, and turn softly into skin below it. `sill` is where, in metres below the eyes.
+function underNose({ position, color }, { y }, sill) {
 	const near = [];
 	for (let i = 0; i < position.count; i++) {
 		const far = 1000 * Math.hypot(position.getX(i), 2 * (position.getY(i) - y + 0.042));
@@ -376,8 +378,11 @@ function underNose({ position, color }, { y }) {
 	}
 	const open = Math.max(...near.map(([i]) => color.getW(i)));
 	for (const [i, far] of near) {
-		const lit = color.getW(i) / open;
-		color.setW(i, open * mix(lit, 1, 0.9 * step(0.4, 0.65, lit) * (1 - step(22, 34, far))));
+		const lit = color.getW(i) / open,
+			hole = sill ? step(-sill, 0.003 - sill, position.getY(i) - y) : 1,
+			skin = step(mix(0.1, 0.4, hole), mix(0.8, 0.65, hole), lit),
+			wall = sill ? 0.4 * hole * (1 - step(0.4, 0.6, lit)) : 0;
+		color.setW(i, open * mix(lit, 1, 0.9 * skin * (1 - step(22, 34, far))) * (1 - wall));
 	}
 }
 
@@ -399,8 +404,9 @@ export function eyes(ctx, name) {
 	const tone = new T.Float32BufferAttribute(new Float32Array(4 * color.count), 4);
 	for (let i = 0; i < color.count; i++) tone.setXYZW(i, color.getX(i), color.getY(i), color.getZ(i), color.getX(i));
 	face.setAttribute('color', tone);
-	for (const { middle, outward } of sides) lighten(face.attributes, middle, outward, ctx.options.frame === 'female' ? 0.2 : 0.7);
-	underNose(face.attributes, sides[0].middle);
+	const lyra = ctx.options.frame === 'female';
+	for (const { middle, outward } of sides) lighten(face.attributes, middle, outward, lyra ? 0.2 : 0.7);
+	underNose(face.attributes, sides[0].middle, lyra && 0.041);
 	const up = new T.Quaternion().setFromAxisAngle(new T.Vector3(1, 0, 0), -UP);
 	for (const { tracks } of ctx.clips)
 		for (const { name, values } of tracks)

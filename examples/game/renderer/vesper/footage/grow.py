@@ -356,6 +356,11 @@ if __name__ == "__main__":
     deep = hollow[..., None] * np.minimum(np.log(blur(skin, q / 80) / tone(skin, np.maximum(apart, hollow), q / 40)), 0)
     beside = 0.65 * ellipse(at, (0, 0.555), (0.05, 0.04), 0.6)[..., None] * np.minimum(np.log(fold[0].mean(2) / fold[1].mean(2)), 0)[..., None]
     skin /= np.exp((1 - lips)[..., None] * np.minimum(deep, beside))
+    # The painter's fold behind a wing can be a hard line beside the mesh's, which the shader
+    # draws. A soft one stays.
+    wing = ellipse(at, (0.053, 0.532), (0.011, 0.024), 0.5)
+    line = np.log(blur(skin, 1) / tone(skin, np.maximum(apart, wing), q / 60))
+    skin /= np.exp(wing[..., None] * np.minimum(line + 0.4, 0))
     # The skin between nose and lip has patches of light as well, in a colour of their own.
     # So has the hollow below the lower one.
     below = np.maximum(0.8 * ellipse(at, (0, 0.508), (0.045, 0.02), 0.5), 0.6 * ellipse(at, (0, 0.443), (0.05, 0.02), 0.5)) * (1 - lips)

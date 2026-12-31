@@ -435,11 +435,15 @@ A nose needs four things more in the creator:
   in [eyes.mjs](eyes.mjs) takes it out of alpha there and leaves it in the holes.
 - A nostril is a hole that lets a little light through flesh. It has no shine of its own, which
   was grey, and is a dark red.
+  From the side one looks into Lyra's. `underNose` keeps it a hole only from the rim up, or it
+  is a notch twice as high as that of her portrait. Kael's rim is lower, and his does not need it.
 - The cheek lights the side of the nose that faces it. That side had a third to a half of the
   light it has in the portraits. The skin there reads the widest of the three blurs 12 mm further
   out (`vesper_beside`).
 - The mesh is too coarse for the fold behind the wing. `vesper_fold` draws it in the atlas,
   because in the chart the side of the wing has hardly any width and the line smears over it.
+  [`grow.py`](footage/grow.py) takes out the painter's own where it is a hard line, or there are
+  two side by side.
 
 The tip has fewer pores than the cheeks, not more, and more gloss.
 
