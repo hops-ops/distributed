@@ -31,10 +31,11 @@ paint() {
 	cp "$takes/$1/actor.json" "$record"
 }
 
-# grow <model>: once both its skin and the beard are baked.
+# grow <model>: once both its skin and the beard are baked. vesper/skin/<model>/eyes.json says
+# where the painted eyes are: set it again after another shoot.
 grow() {
 	[ -f "$bakes/$1/skin.npz" ] && [ -f "$bakes/kael/beard.npz" ] || return 0
-	uv run vesper/footage/grow.py "vesper/skin/$1" "$bakes/$1" "$bakes/kael"
+	uv run vesper/footage/grow.py "vesper/skin/$1" "$bakes/$1" "$bakes/kael" "$shoots/$1/head" "$work/skin/$1/head"
 }
 
 case $layer in

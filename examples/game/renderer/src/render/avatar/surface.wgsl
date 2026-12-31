@@ -265,7 +265,6 @@ fn transform_surface(s:VertexOut,base:LitSurface)->LitSurface {
             thin=.095+dermis.r*.71;
             let grain=vesper_noise(s.uv1*vec2(179.,245.))-.5;
             m.normal=vesper_relief(s,m.normal,(dermis.b-.5)*.0011*near);
-            if STAGE && near>0. {m.normal=vesper_tilt(s,m.normal,.0001*near*vesper_fold(xy).yz);}
             place=vec3((s.uv1.x-.5)*180.,xy.y,s.color.a*1000.);
             // Above 2, alpha is not the depth but how thin an ear is (template.rs), and too
             // steep for pores. Red goes three times as far through one as green and blue:

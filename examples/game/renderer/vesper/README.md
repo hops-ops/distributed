@@ -223,10 +223,15 @@ it, so generate the models again after every bake or the brows are double.
 - [`grow.py`](footage/grow.py) parts a head into skin and hair. A pixel's colour lies
   between the two, and how far along is how much hair there is. It also takes out most
   of the shade that the photograph has in the sockets and beside the nose, and the shine
-  on the lower lip, where the game's own light puts them again. The painted eye, with its
-  lashes and the creases below it, is not quite where the eye of the mesh is: the lids
-  become plain flesh, with a dark line where the upper lashes stand and wet red at the
-  nose. A brow is thinned, most at the temple, because the hairs of `strands.mjs` grow in it.
+  on the lower lip, where the game's own light puts them again.
+- **A painter's eye is not where the mesh has it**: Lyra's was 3 to 4 mm too low and the inner
+  ends of the brows as much, so the painted lid with its lashes lay on the cheek as a red
+  strip. `skin/<model>/eyes.json` pairs places on the lids and brows of the front picture with
+  the same places on the mesh, both read off by eye. `grow.py` takes that region from this one
+  picture, bent so that they meet, and nothing of the eyeball. The crease of the upper lid and
+  the lower lashes are the photograph's. The upper lashes are not: the painted lid is half as
+  high as ours, and their roots would be drawn out over all of it. What is behind the edge of a
+  lid no picture shows, and it is flesh. Mark the eyes again after a new shoot or a new fit.
 
 The `views` in each `bake.json` are those it was baked from, and
 [`kael.json`](footage/kael.json) records how the dressed ones were painted.
@@ -340,7 +345,8 @@ its veins, with the nose at u = 0. `TANGENT` carries the frame of the eye, and
 `TEXCOORD_1` the millimetres to the upper and the lower lid, measured on the
 finished face. The [eye shader](../src/render/avatar/eye.wgsl) bends the view at
 the cornea and finds it again on the iris 2.6 mm behind, opens the pupil in the
-dark, shades the ball under the lids and lays a line of tears on the lower one.
+dark, draws a dark ring where the iris ends, shades the ball under the lids and
+lays a line of tears on the lower one.
 Its lengths are those of `eyes.mjs`: change both together. `LIDS` in
 [avatar.rs](../src/render/avatar.rs) holds how far each expression moves the
 lids, so their shade follows a blink, and stays with them when the eyes look
@@ -358,6 +364,8 @@ sky they see, down to a tenth, and `lighten` takes that away: the brow shades th
 An eye shows every lamp once. In the fitting room the film of tears mirrors the
 [lamps](#the-fitting-rooms-light-and-camera) themselves, so a glint moves with the
 lamp, the head and the gaze, and a lamp that hangs high goes behind the upper lid.
+A photographer's lamp is nearer to the lens than ours, and in the portraits the glint touches
+the pupil. Ours lay at the edge of the iris, so the film sees each lamp 40% closer to the lens.
 A reflector below the face adds a faint, wide glint low in the iris, which is what is
 left when the head turns away from the key. What lies behind the film has no
 highlight of its own. In the pit the sun's is that of the renderer.
@@ -447,8 +455,8 @@ and the shaved style bypasses the map. Ordinary glTF viewers see zero
 occlusion strength because they cannot select a channel by style.
 The short beard, brows and lashes follow the facial expressions. Close
 detail enters below 8 m and leaves above 10 m with game LOD enabled: all single
-hairs and masked ribbons are part of it, 19,300 triangles for Kael in everyday
-clothes and 13,800 for Lyra. From further away brows and beard are painted, and
+hairs and masked ribbons are part of it, 19,100 triangles for Kael in everyday
+clothes and 12,400 for Lyra. From further away brows and beard are painted, and
 hair is its locks.
 
 With the first figure in the pit the renderer asks for the programs of all that both
@@ -605,10 +613,13 @@ uv run vesper/swap/judge.py score <out> --set into-held             # reads <out
   turn of the whole face and is only moved. Ears differ too much for that: mark their
   top and lobe by eye, in `<shots>/held/ears.json`.
 - **A change** of one part is judged against the part as it was. Mix the new pictures with
-  `--base <shots>/mixed/into-held` of the earlier round, or the photographs get the tones of
-  the new skin, and put `<n>-untouched.png` and each version of the part, by any name, in
-  one folder. The photographs were painted over the mesh of their day: after a new fit of the
-  head a part no longer lies exactly where they have it, and that counts against the new one.
+  `--base <shots>/mixed/into-held` of the earlier round, or the photographs get the tones
+  of the new skin. `mix.py` stops if such a picture differs from its base away from the
+  part: a few stray pixels at the outline of a head once counted as eye, and left smudges
+  beside it that the judges found before they looked at the eyes. Put `<n>-untouched.png`
+  and each version of the part, by any name, in one folder. The photographs were painted
+  over the mesh of their day: after a new fit of the head a part no longer lies exactly
+  where they have it, and that counts against the new one.
 - **A judge** gets a folder of eight pictures, no two of the same person from the same
   side, nor in the same condition if there are eight, and the text in `<out>/questions`.
   Give it nothing else: `key.json` and this page say what is compared. All pictures have
@@ -638,6 +649,8 @@ without GNM or the pictures. The fit only moves vertices and costs nothing in a 
   in a picture, the edge of the cheeks and the jaw, and from the side the line from the
   forehead to the chin and the one below the jaw. A third number says how unsure a mark is,
   such as a chin in a beard, or the brows of the turned portraits, which frown.
+- **Ear lobes** of GNM end in a square corner, with or without a fit. The last step makes the
+  skin round there. It moves about 210 vertices, none by more than 1.2 mm.
 - **A front and a turned picture are not enough.** Both say little about how far a nose
   comes forward. With those two alone the marks met, and the noses came 4 and 8 mm too far
   and the foreheads fell back. Look at the clay from the side before anything else.

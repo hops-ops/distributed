@@ -23,7 +23,8 @@ puts into the json how it went.
  2. What is still missing moves the skin around each point, smoothly and to 0 where the head
     ends. One picture says nothing about how far a point is from the lens; the one from
     another side does.
- 3. Lips are closed and lids lie on the eyes as they did, and no triangle is left turned over.
+ 3. Lips are closed and lids lie on the eyes as they did, no triangle is left turned over, and
+    ear lobes are round.
 
 <gnm> holds gnm_body.npz and gnm_head.npz of GNM v4: huggingface.co/google/gnm-v4, Apache
 License 2.0. The studio's body has the vertices of the first, in its order.
@@ -48,6 +49,8 @@ MARK, EDGE = 0.7, 1.5
 # The kinds of edges, and the direction in which such a place says where the edge is: across
 # the picture or down.
 EDGES = {"outline": 0, "profile": 0, "under": 1}
+# How far from the mark of an ear lobe the skin is made round, in metres.
+LOBE = 0.01
 # About what a head turns.
 PIVOT = np.array([0, 1.6, 0.05])
 
@@ -223,6 +226,19 @@ class Head:
             own[patch] = (self.around @ own[self.skin])[place[patch]]
         raise AssertionError(f"{turned.sum()} triangles stay turned over")
 
+    def rounded(self, moves, lobes):
+        """GNM's ear lobes end in a square corner. Smooth the skin there, and swell it again as
+        much, or an ear would shrink: Taubin, A signal processing approach to fair surface design,
+        1995."""
+        places = (self.rest + moves)[self.skin]
+        away = cKDTree((self.rest + moves)[lobes]).query(places)[0]
+        share = np.exp(-((away / LOBE) ** 2))[:, None]
+        for much in [0.6, -0.61] * 40:
+            places += much * share * (self.around @ places - places)
+        out = moves.copy()
+        out[self.skin] = places - self.rest[self.skin]
+        return out
+
     def joined(self, moves):
         """How far each joint moves: an eye turns about its own middle."""
         joints = np.zeros((len(self.joints), 3))
@@ -376,6 +392,7 @@ if __name__ == "__main__":
     moves += head.eased([*sights, head.closed(moves)], args.free)
     # A lid turns a little with the eye: once more, now without the marks.
     moves = head.unfolded(moves + head.eased([head.closed(moves)], args.free))
+    moves = head.rounded(moves, [points["left lobe"], points["right lobe"]])
     record["fitted"] = summaries(views, head.rest + moves)
     record["largest move mm"] = round(float(1000 * np.linalg.norm(moves, axis=1).max()), 1)
     record["views"] = np.round(views, 5).tolist()
